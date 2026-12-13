@@ -7,7 +7,6 @@ export {
 export {
   composeCompanionDynamicPrompt, composeCompanionStaticSystemPrompt, composeCompanionSystemPrompt,
   createTeachingSkillRegistry, DEFAULT_TEACHING_SKILL_REGISTRY, inferTeachingCraftSignals, renderStudyMethodSkill,
-  resolveHintRung, type HintRung, type RestraintBudget,
   resolveProactivityMode, selectTeachingSkills, TEACHING_SKILLS, MAINTENANCE_ASSET_TEMPLATES,
   type CompanionPromptInput, type MaintenanceAssetTemplate, type MaintenanceAssetTemplateId,
   type ProactivityMode, type TeachingCraftInferenceInput, type TeachingCraftSignals,
@@ -27,7 +26,7 @@ export {
 export {
   runCompanionTurn, runCompanionAgent, type CompanionMessage, type CompanionTurnOptions, type StudyAgentOptions,
 } from './skills/companion-skill.ts';
-export { runTeachingTurn, runIntroTeachingTurn } from './skills/intro-diagnostic-skill.ts';
+export { runTeachingTurn, runIntroTeachingTurn } from './intro-diagnostic.ts';
 
 export type TeachingEvidence = { id: string; title: string };
 export type TeachingAction = 'diagnostic_question' | 'transfer_question' | 'targeted_explanation' | 'clarifying_question';

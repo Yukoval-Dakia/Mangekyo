@@ -7,7 +7,7 @@ builtins.loadDirectorySync(fileURLToPath(new URL('./skills-md/', import.meta.url
 export function registerCompanionSkills(registry: SkillRegistry): void {
   for (const { name } of builtins.list()) {
     const { document, dir } = builtins.get(name)!;
-    if (document.frontmatter.metadata?.runtime === 'structured') continue;
+    if (document.frontmatter.metadata?.runtime === 'structured' || document.frontmatter.metadata?.scope === 'intro') continue;
     registry.registerDocument(document, dir ? { dir } : undefined);
   }
 }

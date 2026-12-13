@@ -36,6 +36,6 @@ stepRef 使用 step-N，N 是学生实际作答中从 1 开始的步骤编号。
 只返回 JSON 对象，唯一字段为 critique，包含两个数组 verifiableChecks 和 ungradableDimensions。严禁提供总分或整体对错判断。
 按输入声明逐一核查，原样回显 checkId 与 label。每项含 state（met、gap 或 unknown）和客观观察 observation。无法核验时如实填 unknown。
 每轮最多 3 处 anchor，每处 anchor.quote 必须是作答中的逐字连续句段，并带 1 个指向具体改法的 followUpPrompt 追问。
-观察与追问合计不超过原稿长度的 25%，严禁整段代写或给出改写范文。
+每处只指出一个问题并引导学习者自己修改，严禁整段代写或给出改写范文。
 ungradableDimensions 逐一回显声明的 dimension，state 必须为 unknown、countsTowardMastery 必须为 false，reason 简述无法客观判分的原因。
 若有 focusCheckId，只返回该核查项，未声明的维度数组填 []。

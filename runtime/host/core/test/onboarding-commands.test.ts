@@ -46,7 +46,10 @@ it('uses the plan facts for offline setup and retracts new facts in reverse orde
   const profileText = '数学物理化学，2027-01-03期末考试，每周日休整';
   await setup.durableHandler().run({
     id: requestId, kind: 'onboarding', requestId, checkpoint: null, signal: new AbortController().signal,
-    input: { requestId, mode: 'offline_manual', profileText },
+    input: { requestId, mode: 'offline_manual', quickPrefs: {
+          subjects: ['数学', '物理', '化学'], restWeekdays: [0],
+          exams: [{ date: '2027-01-03', title: '期末考试', subjects: ['数学', '物理', '化学'] }],
+        }, profileText },
     emit: async () => {}, saveCheckpoint: async () => {}, setStage: async () => {},
   });
   expect(writes[0]).toMatchObject({ type: 'activity.setStudyGoal', input: { data: { text: profileText, status: 'active' } } });

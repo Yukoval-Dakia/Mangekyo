@@ -160,12 +160,13 @@ describe('MAN-115 空库原位开始', () => {
     expect(input.value).toBe(hint);
     expect(state.run).not.toHaveBeenCalled();
     await setInputValue(input, '想把电磁感应理清楚');
+    await setInputValue(view.container.querySelector<HTMLInputElement>('details input')!, '物理、电子工程');
     await clickElement(button(view.container, '开始准备')!);
     await clickElement(button(view.container, '开始准备')!);
     expect(state.run).toHaveBeenCalledTimes(2);
     for (const call of state.run.mock.calls) {
       expect(call).toEqual(['onboarding', 'req-man115', {
-        profileText: '想把电磁感应理清楚', timeZone: expect.any(String), mode: 'auto',
+        profileText: '想把电磁感应理清楚', quickPrefs: { subjects: ['物理', '电子工程'] }, timeZone: expect.any(String), mode: 'auto',
       }, expect.anything()]);
     }
     expect(refresh).toHaveBeenCalledOnce();

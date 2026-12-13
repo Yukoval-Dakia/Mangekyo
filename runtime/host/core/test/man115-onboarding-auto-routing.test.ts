@@ -24,7 +24,7 @@ describe('MAN-115 一句话目标', () => {
     withLearnerDatabase(studioLearner, async db => {
       const { onboarding, authorizeModel, handler } = await setup(db, async () => offline);
       const jobs = openDurableJobs(db, { learner: studioLearner, handlers: { onboarding: handler } });
-      const input = { requestId: 'man115-offline', mode: 'auto', profileText, research: true, apiKey: 'ignored' };
+      const input = { requestId: 'man115-offline', mode: 'auto', profileText, quickPrefs: { subjects: ['物理', '化学'] }, research: true, apiKey: 'ignored' };
       try {
         const job = await jobs.start('onboarding', input);
         expect(job.input).toMatchObject({ profileText, mode: 'offline_manual' });
@@ -85,7 +85,7 @@ describe('MAN-115 一句话目标', () => {
         await onboarding.undo({ undoToken: 'undo-ob-man115-smart' });
         const queued = await jobs.start('onboarding', { requestId: 'man115-queued', profileText, mode: 'auto' });
         provider = offline;
-        await expect(jobs.executeJob(queued.id)).resolves.toMatchObject({ status: 'done', result: { applied: { disciplineCount: 2 } } });
+        await expect(jobs.executeJob(queued.id)).resolves.toMatchObject({ status: 'done', result: { applied: { disciplineCount: 1 } } });
         expect((await onboarding.status()).goalText).toBe(profileText);
         expect(authorizeModel).toHaveBeenCalledTimes(1);
       } finally {

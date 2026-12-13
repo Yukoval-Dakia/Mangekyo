@@ -157,7 +157,7 @@ export function formatUserBubbleText(raw: string): { readonly badge?: string; re
   const trimmed = raw.trim();
   const feynman = FEYNMAN_PROMPT_RE.exec(trimmed);
   if (feynman) {
-    const rest = feynman[1]!.replace(/^我想用自己的话把「([^」]+)」的思路讲给你听，请按四轮费曼反驳协议[^\n]*\n?/, '用自己的话讲「$1」\n').trim();
+    const rest = feynman[1]!.trim();
     return { badge: '我来教同伴', text: rest || '我来用自己的话讲给你听' };
   }
   const pivot = PIVOT_PROMPT_RE.exec(trimmed);

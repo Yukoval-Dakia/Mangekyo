@@ -127,16 +127,16 @@ describe.skipIf(!testDatabaseUrl)('intake question cards in PostgreSQL', () => {
       const ask = (question: string, key: string, extra = {}) => session('POST', '/api/sessions', {
         caseId: 'companion', requestId: 'companion-edit-' + key, question, ...extra,
       });
-      expect((await ask('第 3 题原答应是 B', 'scratch', { scratchDraft: {} })).status).toBe(409);
-      const preview = await ask('第 3 题原答应是 B', 'first');
+      expect((await ask('[更正原答] 3 B', 'scratch', { scratchDraft: {} })).status).toBe(409);
+      const preview = await ask('[更正原答] 3 B', 'first');
       expect(preview.body).toMatchObject({ kind: 'intake-correction', proposal: {
         materialId: material.id, number: '3', original: 'D', edit: { draftId, expectedRev: 2, text: 'B' },
       } });
       const { edit } = preview.body.proposal;
-      const stale = await ask('第 3 题我当时选的是 C，不是 D，帮我改过来。', 'second');
+      const stale = await ask('[更正原答] 3 D -> C', 'second');
       expect(stale.body.proposal.edit.text).toBe('C');
       expect(await cards()).toMatchObject({ studentAnswer: { text: 'D' }, historicalGrade: { verdict: 'incorrect' } });
-      expect((await ask('第3题我当时选的是 B，不是 A，帮我改过来。', 'mismatch')).body.proposal).toBeUndefined();
+      expect((await ask('[更正原答] 3 A -> B', 'mismatch')).body.proposal).toBeUndefined();
       const save = (data: unknown) => session('POST', `/api/materials/${material.id}/correction`, data);
       expect((await Promise.all([save(edit), save(edit)])).map(x => x.status)).toEqual([200, 200]);
       expect((await save(stale.body.proposal.edit)).status).toBe(409);
@@ -147,15 +147,15 @@ describe.skipIf(!testDatabaseUrl)('intake question cards in PostgreSQL', () => {
       expect(history.rows.map(r => r.rev)).toEqual([1, 2, 3]);
       expect(history.rows[2]?.author).toBe('learner');
       await finish('ambiguous-edit', extraction);
-      const ambiguous = await ask('第 3 题原答应是 B', 'ambiguous');
+      const ambiguous = await ask('[更正原答] 3 B', 'ambiguous');
       expect(ambiguous.body).toMatchObject({ kind: 'intake-correction', message: expect.stringContaining('多') });
       expect(ambiguous.body).not.toHaveProperty('proposal');
       const attachment = { id: material.id, mode: 'ask' };
-      const scoped = await ask('第 3 题原答应是 C', 'scoped', { attachment });
+      const scoped = await ask('[更正原答] 3 C', 'scoped', { attachment });
       expect(scoped.body.proposal.original).toBe('B');
       await mutateFactAccess(db, material.id, { purpose: ['storage'], bumpEpoch: true });
       expect((await save(scoped.body.proposal.edit)).status).not.toBe(200);
-      expect((await ask('第 3 题原答应是 C', 'revoked', { attachment })).body).not.toHaveProperty('proposal');
+      expect((await ask('[更正原答] 3 C', 'revoked', { attachment })).body).not.toHaveProperty('proposal');
       await mutateFactAccess(db, material.id, { purpose: ['storage', 'teaching'], bumpEpoch: true });
       expect((await save(scoped.body.proposal.edit)).status).toBe(409);
       expect((await cards())?.studentAnswer.text).toBe('B');

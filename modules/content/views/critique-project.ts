@@ -4,7 +4,6 @@ export const studioProjectType = 'content.studioProject' as const;
 export const STUDIO_PROJECT_EXCLUDED_FROM_COGNITION = true as const;
 export const MAX_PRESSURE_TEST_QUESTIONS = 2;
 export const MAX_ANCHOR_ANNOTATIONS_PER_ROUND = 3;
-export const MAX_REWRITE_RATIO = 0.25;
 export const MAX_REWRITE_PARAGRAPHS = 1;
 export const MIN_VOICE_HABIT_WORKS = 2;
 export const studioProjectKinds = ['essay', 'code', 'research', 'project'] as const;
@@ -99,9 +98,6 @@ const FULL_REWRITE_MARKERS = [
 ] as const;
 const trimmed = (value: unknown, label: string) => text(value, label).trim();
 const trimmedList = (items: readonly unknown[], label: string) => items.map(item => trimmed(item, label));
-const normalizeTokens = (input: string) =>
-  input.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(/\s+/).filter(Boolean);
-
 export const isStudioProjectExcludedFromCognition = (fact: { readonly type?: string; readonly value?: unknown }): boolean =>
   fact.type === studioProjectType || (isPlainObject(fact.value) && fact.value.excludeFromCognition === true);
 
@@ -196,13 +192,11 @@ export function appendDraftRevision(
   return { ...project, stage: 'draft', drafts: [...project.drafts, rev], updatedAt: createdAt };
 }
 
-/** Rejects ghostwriting / full-text rewrites (>1 paragraph or >25% of learner draft). */
 export function noFullRewriteGuard(draftBody: string, feedbackText: string): RewriteGuardResult {
   const [cleanDraft, cleanFeedback] = [draftBody.trim(), feedbackText.trim()];
   if (!cleanDraft || !cleanFeedback) return { allowed: true, ratio: 0 };
   if (FULL_REWRITE_MARKERS.some(marker => cleanFeedback.toLowerCase().includes(marker)))
     return { allowed: false, ratio: 1, reason: '不能全文代写，请指出具体问题，再提一个引导修改的问题。' };
-  const [draftTokens, feedbackTokens] = [normalizeTokens(cleanDraft), normalizeTokens(cleanFeedback)];
   const [draftChars, feedbackChars] = [Array.from(cleanDraft).length, Array.from(cleanFeedback).length];
   const charRatio = draftChars > 0 ? feedbackChars / draftChars : 0;
   if (
@@ -211,13 +205,10 @@ export function noFullRewriteGuard(draftBody: string, feedbackText: string): Rew
   ) {
     return { allowed: false, ratio: Number(Math.min(1, charRatio).toFixed(3)), reason: '单次局部建议不得超过 1 个自然段，禁止全文代写。' };
   }
-  const draftSet = new Set(draftTokens);
-  const overlap = draftTokens.length ? feedbackTokens.filter(t => draftSet.has(t)).length / draftTokens.length : 0;
-  const effectiveRatio = Math.min(1, Math.max(overlap, charRatio));
-  const rounded = Number(effectiveRatio.toFixed(3));
-  return effectiveRatio > MAX_REWRITE_RATIO && feedbackChars >= 60
-    ? { allowed: false, ratio: rounded, reason: '单条或单轮反馈改写比例超过 25% 上限，禁止替学习者全文代写。' }
-    : { allowed: true, ratio: rounded };
+  const copied = cleanFeedback.includes(cleanDraft);
+  return copied
+    ? { allowed: false, ratio: 1, reason: '请只摘录需要讨论的句段，避免整篇复制原稿。' }
+    : { allowed: true, ratio: Number(Math.min(1, charRatio).toFixed(3)) };
 }
 
 export function allowedNextCritiqueLayers(project: StudioProject): readonly CritiqueLayer[] {

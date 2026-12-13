@@ -187,7 +187,7 @@ const scratchDraftWire = (s: ScratchAskPayload) => ({
 const EmptySlot = ({ title, description }: { title: string; description: string }) =>
   <div className="companion-sheet-scroll"><CalmEmptyCard compact title={title} description={description} /></div>;
 type PaperHintRef = { readonly paperId?: string | undefined; readonly itemId?: string | undefined };
-type PaperHintTarget = { readonly paperId: string; readonly paperRev: number; readonly itemId: string };
+type PaperHintTarget = { readonly paperId: string; readonly paperRev: number; readonly itemId: string; readonly explicit?: true };
 const pendingScratchHintTargets = new Map<string, PaperHintTarget>();
 function readPaperHintTarget(preferred?: PaperHintRef | null): PaperHintTarget | null {
   const paperId = PAPER_ROUTE.exec(location.pathname)?.[1];
@@ -197,7 +197,7 @@ function readPaperHintTarget(preferred?: PaperHintRef | null): PaperHintTarget |
   if (question?.dataset.wbv2PaperId !== paperId || !Number.isSafeInteger(paperRev) || paperRev < 1) return null;
   if (preferred) {
     if (preferred.paperId && preferred.paperId !== paperId) return null;
-    if (preferred.itemId) return { paperId, paperRev, itemId: preferred.itemId };
+    if (preferred.itemId) return { paperId, paperRev, itemId: preferred.itemId, explicit: true };
   }
   const itemId = question?.dataset.wbv2QuestionId;
   return itemId ? { paperId, paperRev, itemId } : null;
@@ -215,13 +215,13 @@ const CoreTurnItem = memo(function CoreTurnItem(p: {
   const label = hintRung === 1 ? '再多给半步' : '展开讲透';
   const footer = !isCarePauseTurn(p.turn) && message?.trim() && (
     <div className="companion-footnote-line">
-      {!p.turn.epistemicProbe && p.onHint && action === 'companion_reply' && (hintRung === 1 || hintRung === 2) && (
+      {p.onHint && action === 'companion_reply' && (hintRung === 1 || hintRung === 2) && (
         <button type="button" className="companion-half-step" onClick={() => p.onHint?.(label)}>{label}</button>
       )}
       {!p.turnOnly && !isTurnOnlySession({ turn: p.turn }) && action === 'companion_reply' && (
         <SaveCuriosity text={companionMarkdown(p.turn.answer?.trim() || message)} />
       )}
-      {!p.turn.epistemicProbe && p.variant === 'page' && (
+      {p.variant === 'page' && (
         <SmBtn type="button" onClick={() => void copySource(message, '已复制 Markdown')}>复制 Markdown</SmBtn>
       )}
     </div>
@@ -554,11 +554,12 @@ export function CompanionCorePane({
     if (fromScratch && session.id) pendingScratchHintTargets.delete(session.id);
     if (pendingTarget && pendingTarget.priorTurnId !== last.turnId) hintTargetRef.current = null;
     if (last.action !== 'companion_reply' || isCarePauseTurn(last) || !last.message?.trim()) return;
-    if (last.hintRung !== 1 && last.hintRung !== 2 && last.hintRung !== 3) return;
-    const key = `${last.turnId}:${last.hintRung}`;
+    // 引用题项或提交草稿后实际展示帮助即记受助。旧会话保留原有分级。
+    if (!target.explicit && !last.hintRung) return;
+    const key = last.turnId;
     if (recordedHintsRef.current.has(key)) return;
     recordedHintsRef.current.add(key);
-    const level = last.hintRung === 1 ? 'hint_l1' : last.hintRung === 2 ? 'hint_l2' : 'solution';
+    const level = last.hintRung === 3 ? 'solution' : last.hintRung === 2 ? 'hint_l2' : 'hint_l1';
     void recordHintExposure(target.paperId, {
       itemId: target.itemId, paperRev: target.paperRev, level, companionPrompt: true,
     }).catch(() => {});

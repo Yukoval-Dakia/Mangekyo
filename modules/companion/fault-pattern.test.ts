@@ -46,7 +46,8 @@ describe('MAN-9 FaultPattern, Inhibition Anchors & Master-Teacher Craft', () => 
 
     const lateral = composeLateralIntuitionPrompt({ channel: 'life_analogy', conceptTitle: '导数', intuitionAnchors: [{ domain: '骑行/跑步配速', metaphor: '配速表读数' }] });
     expect(lateral).toContain('严禁写出本题具体算式');
-    expect(lateral).toContain('mount_artifact');
+    expect(lateral).toContain('mkx');
+    expect(lateral).not.toContain('mount_artifact');
     expect(lateral).toContain('配速表读数');
 
     expect(buildFallbackMasterFirst30s({ explanation: '先看守恒量。再列能量方程。' })?.candidateOpenings.length).toBeGreaterThan(0);

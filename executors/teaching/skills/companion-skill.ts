@@ -15,8 +15,7 @@ import {
   type CompanionMemoryHandle, type CompanionMemoryPacket, type CompanionMessage, type CompanionTurnHandle,
   type CompanionTurnOptions, type PreparedPythonAttempts, type StudyAgentOptions,
 } from '../companion-tools.ts';
-import { guardCompanionStream } from './companion-restraint.ts';
-import { checkCompanionReceipts } from '../companion-receipts.ts';
+import { checkCompanionReceipts, pendingCompanionReceipt } from '../companion-receipts.ts';
 import { evaluateCrisisSupport, type CarePauseSignal } from '../crisis-support.ts';
 import type { FirstTurnJitContext } from '../first-turn-jit.ts';
 import type { TeachingActivity, TeachingDependencies } from '../index.ts';
@@ -27,13 +26,12 @@ import type { LearningTools, StandingDirectiveDraft } from '../learning-tools.ts
 import { McpTurnConnections, type McpServer } from '../mcp-client.ts';
 import { prepareAgentLesson, studyKit, type StudyKit } from '../study-kit.ts';
 import {
-  companionInlineCitationGuidance, companionText, feynmanTurnMeta, formatFeynmanRoundDirective, inferFeynmanPhase,
-  type HintRung, type TeachingCraftSignals,
+  companionInlineCitationGuidance, companionText, DEFAULT_TEACHING_SKILL_REGISTRY, type TeachingCraftSignals,
 } from '../teaching-skills.ts';
 import {
   assembleCompanionFeedback, composeCompanionMaterial, createOpenMemoryRegionHandler, isMetadataOnlyLearningMemory,
   shouldForwardCompanionProgress, validateFirstTurnJitConfig, walkCompanionHistory,
-  type GuardableTurn, type HistoryReply, type ProbeHistory, type ProbeOutcome,
+  type GuardableTurn, type HistoryReply,
 } from '../turn-context.ts';
 import { ChangedEvidence } from '../turn-errors.ts';
 import type {
@@ -113,7 +111,7 @@ export class InteractionSuspended extends Error {}
 
 export async function runCompanionAgent(
   initial: AgentTurnMessage[],
-  options: StudyAgentOptions & { discoverTools?: boolean; metadataOnlyMessage?: AgentTurnMessage; probeOnly?: true; useMkx?: boolean },
+  options: StudyAgentOptions & { discoverTools?: boolean; metadataOnlyMessage?: AgentTurnMessage; useMkx?: boolean },
   streamReply = false,
 ) {
   const connections = new McpTurnConnections();
@@ -153,7 +151,7 @@ export async function runCompanionAgent(
     const built = await buildCompanionSpecs({
       ...options,
       connections,
-      getPrivateSources: () => messages.flatMap(m => (typeof m.content === 'string' && m.role !== 'system' ? [m.content] : [])),
+      privateSources: () => messages.flatMap(m => typeof m.content === 'string' && m.role !== 'system' ? [m.content] : []),
       onResultMeta(callId, name, isError, content, preview, delivery) {
         if (!nonCitationTools.has(name) && !name.startsWith('mcp_') && !isError) collectToolCitations(allowedCitationIds, content, preview);
         if (preview) previews.set(callId, preview);
@@ -162,14 +160,9 @@ export async function runCompanionAgent(
     });
     const { residentHints } = built;
     const specs = options.interaction ? [...built.specs, options.interaction.tool] : built.specs;
-    const skills = built.skills ?? options.skillRegistry;
-    // Preserve the advertised tool schemas and cache key, but only permit the learner prompt during a micro-check.
+    const skills = built.skills ?? options.skillRegistry ?? (options.interaction ? DEFAULT_TEACHING_SKILL_REGISTRY : undefined);
     const registry = new ToolRegistry({
-      synonyms: companionSynonyms,
-      specs: options.probeOnly ? [...specs, ...skills?.createTools() ?? []].map(spec => {
-        if (spec === options.interaction?.tool) return spec;
-        return { ...spec, execute: async () => ({ isError: true, content: '只需一句话，不使用工具。', summary: '未调用工具' }) };
-      }) : specs,
+      synonyms: companionSynonyms, specs,
       toolSurface: {
         kind: specs.some(spec => spec.discoverable) ? 'progressive' : 'resident',
         archive: Boolean(options.tools || options.learningTools),
@@ -201,7 +194,7 @@ export async function runCompanionAgent(
       }
     > = {
       id: 'companion',
-      ...(skills && !options.probeOnly ? { skills } : {}),
+      ...(skills ? { skills } : {}),
       hooks: {
         beforeToolCall: mountGuard.beforeToolCall,
         afterModelCall: ({ telemetry }) => options.onRound?.(telemetry),
@@ -324,9 +317,6 @@ export async function runCompanionTurn(
   trace?: string[];
   completion?: 'receipts_only';
   carePause?: CarePauseSignal;
-  hintRung?: HintRung;
-  epistemicProbe?: true;
-  epistemicOutcome?: ProbeOutcome;
   savedTurnState?: unknown;
 }> {
   if (typeof question !== 'string' || !question.trim() || question.length > 4000)
@@ -334,36 +324,27 @@ export async function runCompanionTurn(
   const crisis = evaluateCrisisSupport(question);
   if (crisis) return { message: crisis.message, carePause: crisis.carePause };
   const unified = Boolean(dependencies.learningTools);
-  const feynman = !prepare ? inferFeynmanPhase(publicHistory, question) : undefined;
-  const turnDeps = feynman?.active && !dependencies.teachCompanion ? { ...dependencies, teachCompanion: true as const } : dependencies;
-  const { messages: turnMsgs, budget, quiet, probe, useMkx } =
-    planCompanionTurn(question, publicHistory, material, turnDeps, prepare, preference);
-  if (feynman?.active) {
-    const at = turnMsgs.findIndex(m => m.role !== 'system');
-    turnMsgs.splice(at === -1 ? turnMsgs.length : at, 0, { role: 'system', content: formatFeynmanRoundDirective(feynman) });
-  }
+  const { messages: turnMsgs, useMkx } = planCompanionTurn(question, publicHistory, material, dependencies, prepare, preference);
   if (!prepare) {
-    if (probe === 'skip') return { message: '好，先跳过。', epistemicOutcome: 'skipped_probe' };
-    const { guardEffect, onProgress, onTextDelta, finish } = guardCompanionStream(turnDeps, budget, probe);
+    // Never publish an unverified acknowledgement before the write receipt arrives.
+    let pending = '', released = 0;
     const result = await runCompanionAgent(turnMsgs, {
-      ...turnDeps, useMkx, ...(probe === 'ask' && { probeOnly: true as const }), discoverTools: true,
-      runEffect: guardEffect(turnDeps.runEffect), onProgress, ...(turnDeps.onTextDelta && { onTextDelta }),
-      // Reasoning and tool previews can echo the private evaluation header before the reply is validated.
-      ...(probe && turnDeps.onActivity && { onActivity: (activity: TeachingActivity) => {
-        if (activity.kind === 'tool') return turnDeps.onActivity?.(activity);
+      ...dependencies, useMkx, discoverTools: true,
+      async onProgress(progress) {
+        if (progress.phase !== 'replying' || !pendingCompanionReceipt(progress.message)) await dependencies.onProgress?.(progress);
+      },
+      ...(dependencies.onTextDelta && { async onTextDelta(delta: string) {
+        pending += delta;
+        if (pendingCompanionReceipt(pending)) return;
+        await dependencies.onTextDelta?.(pending);
+        released += pending.length;
+        pending = '';
       } }),
     }, true);
-    if (result.completion) return result;
-    const { message, outcome } = await finish(result.message);
-    return {
-      ...result, message,
-      ...(budget && !quiet && { hintRung: budget.hintRung }),
-      ...(probe === 'ask' && { epistemicProbe: true as const }),
-      ...(outcome && { epistemicOutcome: outcome }),
-      ...(outcome === 'stuck' && { hintRung: 1 as const }),
-    };
+    if (pending && result.message.length > released) await dependencies.onTextDelta?.(result.message.slice(released));
+    return result;
   }
-  const result = await runCompanionAgent(turnMsgs, turnDeps);
+  const result = await runCompanionAgent(turnMsgs, dependencies);
   let kit = studyKit(extractJsonObject(result.message));
   if (!kit && (dependencies.tools || unified)) {
     const rep = await runCompanionAgent(
@@ -440,7 +421,7 @@ export async function executeCompanionTurn<
       hasJitRefusal: boolean;
       hasJitEvidence: boolean;
       priorReferenceIds: readonly string[];
-      probeHistory?: ProbeHistory;
+      focusId?: string | undefined;
     }) => Promise<TeachingCraftSignals | undefined>;
     expandLearningMemory: (e: TExpand, step: number) => Promise<CompanionMemoryPacket<TWitness, TExpand> | undefined>;
     withHistoryRead: <T>(
@@ -543,16 +524,12 @@ export async function executeCompanionTurn<
   );
   history.retain.forEach(keep => keep());
   history.priorBasis.forEach((w, k) => inherited.set(k, w));
-  const feynman = submission.caseId === 'companion' ? inferFeynmanPhase(history.messages, submission.answer ?? answer) : undefined;
-  const teachCompanion = feynman?.active === true;
   if (inherited.size) ledger.markWorkspaceDispatch();
   await onProgress({ phase: 'thinking' });
   const material = composeCompanionMaterial({ caseId: submission.caseId, ridingLesson, averageSpeed, attachment });
   const hostCraft = await ports.loadTeachingCraft?.({
     historyLength: history.messages.length,
-    ...(!teachCompanion && (!classroom || classroom.mode === 'chat') && {
-      probeHistory: history.probeHistory,
-    }),
+    focusId: history.focusId,
     hasCurrentObject: Boolean(currentObject || submission.currentObject),
     hasContextMaterial: Boolean(material?.trim() || learningMemory?.context?.trim() || evidenceMessage?.trim()),
     hasJitRefusal: Boolean(jit?.context.slots.pedagogy?.refusal),
@@ -582,7 +559,7 @@ export async function executeCompanionTurn<
     !workspace && !classroom && !isPrepareTurn && submission.agentVersion
       ? purePresentationWorkspace(ports.openWorkspace({ prior: [], beliefTools: false }))
       : undefined;
-  const agentWorkspace = teachCompanion && workspace ? purePresentationWorkspace(workspace) : workspace ?? conceptualPresentation;
+  const agentWorkspace = workspace ?? conceptualPresentation;
   const turnMemory =
     memoryTurn && (learningMemory || jit || Boolean(assembledContext)) && hasTurnInput
       ? ports.openTurnMemory({ answer, beliefTools, workspace })
@@ -627,7 +604,8 @@ export async function executeCompanionTurn<
     readonly mounted?: readonly string[];
     readonly deliveries?: readonly SavedDelivery[];
   };
-  const interaction = !teachingCraft?.sealedAssessment && !teachingCraft?.carePaused ? params.interaction : undefined;
+  const interaction = !teachingCraft?.sealedAssessment && !teachingCraft?.carePaused && !teachingCraft?.hasActiveRefusal &&
+    teachingCraft?.dialoguePacing !== 'stop_grilling_anchor' ? params.interaction : undefined;
   const applyTurnState = (saved: unknown) => {
     if (!saved || typeof saved !== 'object') return;
     const {
@@ -677,7 +655,7 @@ export async function executeCompanionTurn<
       turnMemory?.hasPending(),
   );
   const canOffer = params.allowDirectiveDraft && !submission.turnOnly &&
-    submission.caseId === 'companion' && !classroom && !teachCompanion && attachment?.mode !== 'prepare' &&
+    submission.caseId === 'companion' && !classroom && attachment?.mode !== 'prepare' &&
     submission.attachment?.mode !== 'prepare' && !teachingCraft?.carePaused && !teachingCraft?.sealedAssessment &&
     !teachingCraft?.hasActiveRefusal && Boolean(submission.agentVersion);
   const { savedTurnState, ...result } = await runCompanionTurn(
@@ -695,24 +673,17 @@ export async function executeCompanionTurn<
         initialDeliveries: restoredDeliveries,
         bindAgentState: fn => { readAgentState = fn; },
       }),
-      hintHistory: history.hintHistory,
       mkxCanary: submission.caseId === 'companion' && !classroom && !publishedFormalArtifact &&
         attachment?.mode !== 'prepare' && submission.attachment?.mode !== 'prepare' &&
         (params.mkxCanary ?? process.env.MANGEKYO_COMPANION_MKX === '1'),
       ...(canOffer && { offerDirective: (draft: StandingDirectiveDraft) => { standingDirectiveDraft = draft; } }),
-      ...(history.probeHistory.parentProbe && {
-        prevEpistemicProbe: true,
-        prevEpistemicProbeInContext: Boolean(history.probeHistory.parentProbeInContext),
-      }),
       ...(classroom?.mode === 'chat' && { classroomChat: true }),
       structuredLesson: Boolean(classroom && classroom.mode !== 'chat'),
       provider: settings,
       runEffect,
       ...(params.signal ? { signal: params.signal } : {}),
-      ...(teachCompanion ? { teachCompanion: true } : {}),
-      ...(learningV1 && !classroom ? { trackPhaticReplies: true } : {}),
       ...(learningMemory && isMetadataOnlyLearningMemory(learningMemory.bundle) ? { metadataOnlyLearningMemory: true } : {}),
-      ...(toolsV1 && !teachCompanion ? { learningTools: toolsV1 } : {}),
+      ...(toolsV1 ? { learningTools: toolsV1 } : {}),
       async onProgress(p) {
         if (shouldForwardCompanionProgress(p, Boolean(classroom || workspace?.publishedFormalArtifact() || turnMemory?.hasPending())))
           await onProgress(p);
@@ -728,9 +699,9 @@ export async function executeCompanionTurn<
       ...(jit ? { jitContext: jit.context } : currentObject ? { currentLearningObject: JSON.stringify(currentObject.view) } : {}),
       ...(learningMemory?.context ? { learningMemory: learningMemory.context } : {}),
       ...(assembledContext ? { assembledContext } : {}),
-      ...(turnMemory && !teachCompanion ? { memoryTools: turnMemory.execute, onMemoryDelivered: turnMemory.onDelivered, beliefTools } : {}),
+      ...(turnMemory ? { memoryTools: turnMemory.execute, onMemoryDelivered: turnMemory.onDelivered, beliefTools } : {}),
       ...(openMemoryRegion ? { openMemoryRegion } : {}),
-      ...(ports.editHandoutBlocks && !teachCompanion ? { editHandoutBlocks: ports.editHandoutBlocks } : {}),
+      ...(ports.editHandoutBlocks ? { editHandoutBlocks: ports.editHandoutBlocks } : {}),
       ...(classroom
         ? { tools: { ...(workspace ? { workspace: { ...workspace, presentationOnly: true as const } } : {}) } }
         : submission.agentVersion
@@ -738,7 +709,7 @@ export async function executeCompanionTurn<
               tools: {
                 exaApiKey: settings.exaApiKey,
                 checkPublicQuery: true,
-                mcpServers: teachCompanion ? [] : mcpServers,
+                mcpServers,
                 ...(agentWorkspace ? { workspace: agentWorkspace } : {}),
                 allowSearch: submission.allowSearch === true && settings.allowSearch,
               },
@@ -759,9 +730,6 @@ export async function executeCompanionTurn<
   const message = classroom || isPrepareTurn ? result.message : checkCompanionReceipts(result.message, {
     draft: Boolean(standingDirectiveDraft), memory: memoryWrites.length > 0,
   });
-  const feynmanMeta = teachCompanion && !isPrepareTurn
-    ? feynmanTurnMeta(history.messages, submission.answer ?? answer, message)
-    : undefined;
   const citedIds = new Set(extractCitedIds(message));
   const citedRecall = companionRecallCitations(assembledContext, slotKey)
     .filter(({ witness }) => citedIds.has(witness.id))
@@ -769,7 +737,7 @@ export async function executeCompanionTurn<
   const workspaceBasis = ledger.mergedWorkspaceBasis(workspace?.basis())?.filter(w => w.id !== slotKey);
   return assembleCompanionFeedback({
     result: {
-      ...result, message, ...(feynmanMeta?.active ? { feynman: feynmanMeta } : {}),
+      ...result, message,
       ...(standingDirectiveDraft && !result.carePause && !result.completion && { standingDirectiveDraft }),
     },
     generated, publishedFormalArtifact: Boolean(workspace?.publishedFormalArtifact()), attachment,

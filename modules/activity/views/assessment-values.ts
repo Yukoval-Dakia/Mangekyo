@@ -344,7 +344,6 @@ export function formalAssessmentValue(
 // 完全数据驱动（核查维度由题目/语境配置传入，0 行学科硬编码），且永远不折算假总分：
 // 本契约不携带任何 numeric score，ungradable 维度强制 unknown 且不计入掌握度。
 export const critiqueAnchorCap = 3;
-export const critiqueRewriteRatioLimit = 0.25;
 export const critiqueBannedPhrases = ['以下是为您重写', '修改后的完整版本', '完整改写稿', 'here is the rewritten'] as const;
 export const verifiableCheckStates = ['met', 'gap', 'unknown'] as const;
 export type VerifiableCheckState = (typeof verifiableCheckStates)[number];
@@ -372,12 +371,9 @@ const critiqueText = (value: unknown, label: string, limit: number): string => {
   if (charLen(parsed) > limit) throw new Error(`${label}过长。`);
   return parsed;
 };
-const assertNoGhostwriting = (draft: string | undefined, pieces: readonly string[]): void => {
+const assertNoGhostwriting = (pieces: readonly string[]): void => {
   const joined = pieces.join('');
   if (critiqueBannedPhrases.some(phrase => joined.toLowerCase().includes(phrase))) throw new Error('检测到全文代写倾向，请改为锚点诊断与追问。');
-  if (draft !== undefined && charLen(joined) > Math.floor(charLen(draft) * critiqueRewriteRatioLimit)) {
-    throw new Error('批注总量超过原稿 25% 上限，严禁全文代写。');
-  }
   if (pieces.some(piece => piece.split(/\r?\n\s*\r?\n+/).filter(p => charLen(p.trim()) >= 20).length > 1 && charLen(piece) >= 80)) {
     throw new Error('单条批注不得超过一个自然段，严禁整段代写。');
   }
@@ -446,8 +442,8 @@ export function openCritiqueValue(value: unknown, draft?: string): OpenCritique 
         },
         recheck => JSON.stringify([recheck.checkId, recheck.checkedAt]), true,
       );
-  assertNoGhostwriting(undefined, ungradableDimensions.map(item => item.reason));
-  assertNoGhostwriting(draft, verifiableChecks.flatMap(check => [check.observation, check.followUpPrompt ?? '']));
+  assertNoGhostwriting(ungradableDimensions.map(item => item.reason));
+  assertNoGhostwriting(verifiableChecks.flatMap(check => [check.observation, check.followUpPrompt ?? '']));
   return {
     verifiableChecks, ungradableDimensions,
     ...(rechecks?.length ? { rechecks } : {}),

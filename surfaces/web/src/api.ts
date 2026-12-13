@@ -63,9 +63,8 @@ export type FeynmanTurnMetaWire = Readonly<{
   blocksSpoiler: true;
 }>;
 export interface Turn {
-  /** Present only on non-quiet hint replies, as decided by the teaching executor. */
+  /** Historical replies only. */
   hintRung?: 1 | 2 | 3;
-  epistemicProbe?: true;
   standingDirectiveDraft?: {
     draftId: string; text: string; expiresAtMs: number;
     match: { kind: 'concept_mistake' | 'paper_returned' | 'exam_approaching'; domain?: string; examDate?: string };

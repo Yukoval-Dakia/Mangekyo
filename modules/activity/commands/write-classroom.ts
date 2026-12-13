@@ -1,7 +1,6 @@
 import { defineCommand, factId, type FactId, type FactWrite, type JsonObject, type Revision } from '@mangekyo/kernel';
 import {
   applyHandoutPatch,
-  buildClassroomAttemptFact,
   markHandoutBlockDistilled,
   markHandoutQuestionHelpExposed,
   presentHandoutBlock,
@@ -29,8 +28,8 @@ import {
 } from '../views/classroom-values.ts';
 import { object } from '../views/study-values.ts';
 import { studyTurn, studyTurnType } from '../views/turn-values.ts';
-import { int32Revision, isNonEmptyString, optionalRecord } from '../views/validation.ts';
-import { workbookAttemptType } from '../views/workbook-values.ts';
+import { int32Revision, isNonEmptyString, isUlid, optionalRecord } from '../views/validation.ts';
+import { classroomCheckSummary, interactiveCheck, interactiveCheckType } from '../views/interactive-check.ts';
 
 type ParsedClassroomCommand =
   | { readonly id: FactId; readonly op: 'start' | 'prep' }
@@ -215,12 +214,15 @@ export default defineCommand({
           submissionRef: { id: parsed.submissionId, rev: 1 as Revision },
         });
         const steps = syncHandoutSteps(recorded.handout, state.lastTurnId);
-        const attempt = buildClassroomAttemptFact({
-          classroomId: parsed.id,
-          topic: state.topic,
-          block: recorded.block,
-          requestId: parsed.requestId,
-          helpExposed: parsed.helpExposed,
+        const { answerState, snapshot: question } = recorded.block;
+        if (!answerState) throw new ClassroomConflict('题目尚未作答。');
+        const check = interactiveCheck({
+          checkId: parsed.submissionId, sessionId: state.sessionId, turnId: state.lastTurnId,
+          conceptIds: isUlid(question.conceptId) ? [question.conceptId] : [],
+          intent: 'micro_check', promptSummary: classroomCheckSummary(question.prompt, recorded.block.title),
+          response: { answers: [{ slotId: 'answer', path: '', value: { kind: 'text', value: answerState.answer } }] },
+          outcome: answerState.result === 'correct' || answerState.result === 'incorrect' ? answerState.result : 'unknown',
+          occurredAt: answerState.submittedAt,
         });
         return [
           {
@@ -232,9 +234,9 @@ export default defineCommand({
           {
             kind: 'create',
             id: parsed.submissionId,
-            factType: workbookAttemptType,
-            data: attempt,
-            purpose: ['teaching', 'background-research'],
+            factType: interactiveCheckType,
+            data: check,
+            purpose: ['storage', 'teaching'],
           },
         ];
       }

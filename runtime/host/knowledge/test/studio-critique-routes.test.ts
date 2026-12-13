@@ -236,7 +236,7 @@ it('wires real lock_spine and studio-critique-skill with clean unconfigured fall
       };
       expect(lensRes).toMatchObject({ skillSource: 'llm', degraded: false, readerLensNote: expect.stringContaining('半年后维护者') });
 
-      // MAN-133: short 60-char draft degrades excess-ratio LLM critique to pure anchor observation (HTTP 200, no 400)
+      // MAN-301: preserve all three anchored comments on a short draft through persistence.
       const shortCreated = (await degradedApi.post('/api/studio-critique/projects', {
         op: 'create', title: 'Rust 异步取消安全分析', kind: 'code', goal: '保证异步任务取消时不泄漏状态',
       })) as { project: { id: string; summaryMarkdown: string } };
@@ -247,9 +247,14 @@ it('wires real lock_spine and studio-critique-skill with clean unconfigured fall
         op: 'lock_spine', id: spid, thesisOrGoal: '取消点前后必须满足状态不变量',
         structureNodes: '1. 状态封装\n2. Drop 兜底', counterTensions: '取消可能发生在任意 await',
       });
-      await degradedApi.post('/api/studio-critique/projects', {
-        op: 'draft', id: spid, body: 'async fn send_once(tx: Sender) { let item = pop(); tx.send(item).await; }',
-      });
+      const shortDraft = [
+        'async fn send_once(tx: Sender) {',
+        '    // transfer queued item',
+        '    let item = pop();',
+        '    tx.send(item).await;',
+        '}',
+      ].join('\n');
+      await degradedApi.post('/api/studio-critique/projects', { op: 'draft', id: spid, body: shortDraft });
       const verboseApi = mountHandlers({
         db,
         loadProvider: async () => ({
@@ -264,6 +269,10 @@ it('wires real lock_spine and studio-critique-skill with clean unconfigured fall
               id: 'm-long', quote: 'tx.send(item).await',
               observation: '这段代码在 pop() 之后立即进入 await 挂起点，如果外部 select! 取消了当前 future，已经弹出的 item 就会永久丢失且无法回滚到原队列中。',
               promptQuestion: '你是否考虑改用 reserve() 先占坑再在同步阶段提交，从而确保在任意 await 边界被取消时队列状态仍然保持一致？',
+            }, {
+              id: 'm-queue', quote: 'pop()', observation: '这里已经改变队列。', promptQuestion: '取出后谁负责保留数据？',
+            }, {
+              id: 'm-send', quote: 'send_once', observation: '发送失败的处理尚未体现。', promptQuestion: '失败时调用者需要得到什么？',
             }],
           }),
         }),
@@ -271,8 +280,10 @@ it('wires real lock_spine and studio-critique-skill with clean unconfigured fall
       const shortCrit = (await verboseApi.post('/api/studio-critique/projects', { op: 'critique', id: spid, layer: 'macro' })) as {
         rewriteGuardDegraded: boolean; project: { summaryMarkdown: string; drafts: { annotations: { layer: string }[] }[] };
       };
-      expect(shortCrit.rewriteGuardDegraded).toBe(true);
-      expect(shortCrit.project.drafts.at(-1)?.annotations).toHaveLength(1);
+      expect(shortCrit.rewriteGuardDegraded).toBeUndefined();
+      expect(shortCrit.project.drafts.at(-1)?.annotations).toMatchObject([
+        { id: 'm-long', quote: 'tx.send(item).await' }, { id: 'm-queue', quote: 'pop()' }, { id: 'm-send', quote: 'send_once' },
+      ]);
       expect(shortCrit.project.summaryMarkdown).toContain('已定主干');
       expect(shortCrit.project.summaryMarkdown).not.toMatch(/\(code\)|`draft`|v0-spine \(pinned\)|零污染/);
     }, { postgres: false });

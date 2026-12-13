@@ -21,6 +21,7 @@ const turn: Turn = {
   turnId: 't1', action: 'companion_reply', message: '先看单位。', answer: '不会做', hintRung: 1,
   model: 'm', reads: [], evidenceIds: [], rationale: '',
 };
+const { hintRung: _legacy, ...reply } = turn;
 function mount(mode: 'page' | 'lens', turns: Turn[], status: Session['status'] = 'ready') {
   const initial: Session = { id: 'session', currentTurnId: turns.at(-1)!.turnId!, caseId: 'companion', status, turns };
   return mountComponent(<CompanionCorePane mode={mode} settings={settings} initial={initial} active={false} />);
@@ -121,7 +122,7 @@ it('草稿提问切题后再发送，按草稿捕获的原题项记录提示曝�
   document.body.append(question);
   const replySession: Session = {
     id: 'session', currentTurnId: 't2', caseId: 'companion', status: 'ready',
-    turns: [turn, { ...turn, turnId: 't2', hintRung: 1 }],
+    turns: [turn, { ...reply, turnId: 't2' }],
   };
   vi.spyOn(transport, 'sessionEvents').mockReturnValue(
     { addEventListener() {}, removeEventListener() {}, close() {} } as unknown as EventSource,
@@ -158,7 +159,7 @@ it('普通题目引用切题后再发送，按被引用题项记录提示曝光�
   document.body.append(question);
   const replySession: Session = {
     id: 'session', currentTurnId: 't2', caseId: 'companion', status: 'ready',
-    turns: [turn, { ...turn, turnId: 't2', hintRung: 1 }],
+    turns: [turn, { ...reply, turnId: 't2' }],
   };
   vi.spyOn(transport, 'sessionEvents').mockReturnValue(
     { addEventListener() {}, removeEventListener() {}, close() {} } as unknown as EventSource,

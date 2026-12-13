@@ -16,6 +16,7 @@ import { purpose, RequestError, stableId, studioHost, studioLearner, teachingRea
 import { readOwnStudyTurn } from '../core/reading.ts';
 
 const text = { type: 'string' };
+const interactiveAgents = new Set(['companion', 'intro-diagnostic']);
 const stale = () => new RequestError(409, '这次追问已结束，请继续对话。');
 const storedPrompt = (raw: unknown) => {
   const rec = optionalRecord(raw);
@@ -94,7 +95,7 @@ async function verifyConcepts(tx: ReadTransaction, ids: readonly string[]) {
 
 export async function currentPrompt(tx: ReadTransaction, turnId: string): Promise<InteractionPrompt | undefined> {
   const row = await readAgentSuspension(tx, { turnId });
-  if (!row || row.agentId !== 'companion') return;
+  if (!row || !interactiveAgents.has(row.agentId)) return;
   const { request } = row.payload as PendingTurn;
   if (typeof request?.interaction?.id !== 'string') return;
   const { promptMkx, fallback, slots, skippable } = parseLearnerPrompt(storedPrompt(request.checkpoint));
@@ -118,7 +119,7 @@ export async function respondToInteraction(
 ) {
   const host = studioHost(db);
   const row = await host.snapshot(tx => readAgentSuspension(tx, { interactionId: checkId }));
-  if (!row || row.agentId !== 'companion' || !await authorize(row.sessionId, row.turnId)) throw stale();
+  if (!row || !interactiveAgents.has(row.agentId) || !await authorize(row.sessionId, row.turnId)) throw stale();
   const pending = row.payload as PendingTurn;
   const prompt = parseLearnerPrompt(storedPrompt(pending.request.checkpoint));
   const { conceptIds, intent, fallback } = prompt;
@@ -139,7 +140,7 @@ export async function respondToInteraction(
     },
   });
   const source = await host.snapshot(async tx => studyTurn((await readOwnStudyTurn(tx, row.turnId)).value));
-  const cold = intent === 'diagnose' && !source.parentId && !source.currentObject && !source.attachment && !source.classroom &&
+  const cold = row.agentId === 'companion' && intent === 'diagnose' && !source.parentId && !source.currentObject && !source.attachment && !source.classroom &&
     conceptIds.length === 1 && prompt.check.evaluator === 'discrete' && !!prompt.check.criteria && outcome !== 'skipped' &&
     witnessedColdProbe(pending);
   await host.boundHandler([activity], hooks)({

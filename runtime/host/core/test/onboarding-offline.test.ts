@@ -18,7 +18,10 @@ it('restores a withdrawn offline curriculum and preserves the original undo wind
       const stages: string[] = [];
       const result = await onboarding.durableHandler().run({
         id: requestId, kind: 'onboarding', requestId, checkpoint: null, signal: new AbortController().signal,
-        input: { requestId, mode: 'offline_manual', profileText: '数学物理化学，2027-01-03期末考试，每周日休整' },
+        input: { requestId, mode: 'offline_manual', quickPrefs: {
+          subjects: ['数学', '物理', '化学'], restWeekdays: [0],
+          exams: [{ date: '2027-01-03', title: '期末考试', subjects: ['数学', '物理', '化学'] }],
+        }, profileText: '数学物理化学，2027-01-03期末考试，每周日休整' },
         emit: async () => {}, saveCheckpoint: async () => {}, setStage: async stage => { stages.push(stage); },
       });
       expect(stages).toEqual(['parsing_profile', 'writing_workspace', 'authorizing_model', 'done']);

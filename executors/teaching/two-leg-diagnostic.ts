@@ -14,8 +14,6 @@ const reasonText = {
 
 export type DiagnosticReason = keyof typeof reasonText;
 
-export const twoLegDiagnosticFormat = '选择 diagnostic_question 时基于 originalLegs 仅改一个正数条件输出 diagnosticLegs（两项含 speed/duration），并用 diagnosticReasons 选 1-2 项依据（ambiguous_original/assisted_only/missing_method/response_unclear；选 assisted_only 须引用 evidenceIds），省略 rationale 与 nextStep。';
-
 export function readDiagnosticReasons(value: unknown, evidenceIds: readonly string[]): DiagnosticReason[] | undefined {
   if (!Array.isArray(value) || !value.length || value.length > 2) return undefined;
   if (!value.every((r): r is DiagnosticReason => typeof r === 'string' && Object.hasOwn(reasonText, r))) return undefined;

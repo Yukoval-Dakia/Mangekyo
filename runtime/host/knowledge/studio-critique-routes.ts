@@ -85,7 +85,7 @@ function buildSafeAnchor(
 ): StudioAnchorAnnotation {
   const { obs, q } = CRITIQUE_FALLBACK[layer];
   const quote = preferredQuote?.trim().slice(0, 60) || draftBody.split(/\r?\n/).find(l => l.trim())?.trim().slice(0, 60) || title;
-  return { id, layer, quote, observation: obs.slice(0, 22), promptQuestion: q.slice(0, 24) };
+  return { id, layer, quote, observation: obs, promptQuestion: q };
 }
 
 const LENS_NAMES: Record<ReaderLens, string> = { reviewer: '审稿人', layperson: '外行读者', future_maintainer: '半年后维护者' };
@@ -148,11 +148,12 @@ function safeAnnotations(output: StudioCritiqueSkillOutput, layer: CritiqueLayer
   const annotations = output.annotations ?? [];
   const feedback = annotations.map(a => `${a.observation} ${a.promptQuestion}`);
   const safe = (text: string) => noFullRewriteGuard(body, text).allowed;
-  if (feedback.length && safe(feedback.join('\n')) && feedback.every(safe)) {
+  if (feedback.length && annotations.every(a => body.includes(a.quote)) && safe(feedback.join('\n')) && feedback.every(safe)) {
     return { items: annotations.map(a => ({ ...a, layer })), degraded: false };
   }
   const first = annotations[0];
-  const anchor = buildSafeAnchor(layer, body, title, first?.id || `anchor-${layer}-1`, first?.quote);
+  const quote = first?.quote && body.includes(first.quote) ? first.quote : undefined;
+  const anchor = buildSafeAnchor(layer, body, title, first?.id || `anchor-${layer}-1`, quote);
   return { items: [anchor], degraded: true };
 }
 

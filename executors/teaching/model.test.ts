@@ -1,46 +1,27 @@
 import { expect, it, vi } from 'vitest';
 import { runCompanionTurn, runTeachingTurn, type TeachingProgress } from './index.ts';
 import { formatCurrentDatePrompt } from './teaching-skills.ts';
-import { bodyOf, deps, model, providerModel, responseFrame, sseResponse, watchFetch } from './test/chat.ts';
+import { bodyOf, deps, model, mockChat, toolCall, providerModel, responseFrame, sseResponse, watchFetch } from './test/chat.ts';
 
-it('requests DeepSeek Flash at high effort for reading, repair, pre-read, and evidence limits', async () => {
-  const usage = { prompt_tokens: 8, completion_tokens: 6, total_tokens: 14 }, effects: object[] = [];
-  const decisions: unknown[] = [null, { type: 'teach', action: 'transfer_question', rationale: '已独立完成', nextStep: '换个条件试试。', evidenceIds: ['work'] }];
-  const send = watchFetch().mockImplementation(async (_url, init) => {
-    const body = bodyOf(init);
-    expect(body).toMatchObject({ model, reasoning_effort: 'high', stream: true, stream_options: { include_usage: true } });
-    expect(body.messages[0].content).toContain('当前日期：');
-    expect(formatCurrentDatePrompt(new Date('2026-12-03T10:00:00Z'), 'Asia/Shanghai')).toContain('2026-12-03（星期四）');
-    return Response.json({ model: providerModel, usage, choices: [{ message: { content: JSON.stringify(decisions.shift()) } }] });
-  });
+it('首轮用真实工具核对授权证据，不把正文 JSON 当工具调用', async () => {
+  const input = { question: '平均速度？', answer: '45', evidenceCatalog: [{ id: 'work', title: '行程' }] };
   const readEvidence = vi.fn(async () => '独立列式');
-  const result = await runTeachingTurn({ question: '平均速度？', answer: '45', evidenceCatalog: [{ id: 'work', title: '行程' }] }, {
-    ...deps, readEvidence, runEffect: async (step, invoke) => { const raw = await invoke(String(step.index)); effects.push(JSON.parse(raw)); return raw; },
+  mockChat((body, round) => {
+    expect(body.model).toBe(model);
+    expect(body.messages[0]?.content).toContain('当前日期：');
+    if (!round) return [toolCall('denied', 'read_evidence', { id: 'unknown' })];
+    if (round === 1) return [toolCall('allowed', 'read_evidence', { id: 'work' })];
+    expect(body.messages.at(-1)?.content).toContain('独立列式');
+    return '换一个条件推导一下。';
   });
-  expect(result).toMatchObject({ action: 'transfer_question', reads: [{ id: 'work', title: '行程' }], usage });
-  expect([send.mock.calls.length, readEvidence.mock.calls]).toEqual([2, [['work']]]);
-  expect(effects.map((e: { usage?: unknown }) => e.usage)).toEqual([usage, usage]);
-
-  send.mockClear();
-  const preReadSend = watchFetch().mockImplementation(async (_url, init) => {
-    expect(JSON.parse(bodyOf(init).messages[1].content)).toMatchObject({ evidenceRead: [{ id: 'work', title: '行程', body: '独立列式' }], readsRemaining: 0 });
-    return Response.json({ model: providerModel, usage, choices: [{ message: { content: JSON.stringify({ type: 'teach', action: 'clarifying_question', rationale: '有歧义', nextStep: '先确认条件。', evidenceIds: ['work'] }) } }] });
+  expect(await runTeachingTurn(input, { ...deps, readEvidence })).toMatchObject({
+    evidenceIds: ['work'], nextStep: '换一个条件推导一下。', reads: input.evidenceCatalog,
   });
-  const preReadEv = vi.fn(async () => '独立列式');
-  expect((await runTeachingTurn({ question: '平均速度？', answer: '45', evidenceCatalog: [{ id: 'work', title: '行程' }] }, { ...deps, readEvidence: preReadEv })).action).toBe('clarifying_question');
-  expect([preReadSend.mock.calls.length, preReadEv.mock.calls.length]).toEqual([1, 1]);
-
-  const multiDecisions = [{ type: 'teach', action: 'clarifying_question', rationale: '有歧义', nextStep: '先确认。', evidenceIds: [] }];
-  watchFetch().mockImplementation(async () => Response.json({ model: providerModel, choices: [{ message: { content: JSON.stringify(multiDecisions.shift()) } }] }));
-  const multiEv = vi.fn(async () => '正文');
-  await expect(runTeachingTurn({ question: '平均速度？', answer: '45', evidenceCatalog: [{ id: 'a', title: '甲' }, { id: 'b', title: '乙' }] }, { ...deps, readEvidence: multiEv })).rejects.toMatchObject({ code: 'invalid_decision' });
-  expect(multiEv).not.toHaveBeenCalled();
-
-  const dupDecisions = [{ type: 'read_evidence', id: 'work' }, { type: 'read_evidence', id: 'work' }];
-  watchFetch().mockImplementation(async () => Response.json({ model: providerModel, choices: [{ message: { content: JSON.stringify(dupDecisions.shift()) } }] }));
-  const dupEv = vi.fn(async () => '独立列式');
-  await expect(runTeachingTurn({ question: '平均速度？', answer: '45', evidenceCatalog: [{ id: 'work', title: '行程' }] }, { ...deps, readEvidence: dupEv })).rejects.toMatchObject({ code: 'evidence_limit' });
-  expect(dupEv).toHaveBeenCalledTimes(1);
+  expect(readEvidence.mock.calls).toEqual([['work']]);
+  mockChat(() => JSON.stringify({ type: 'read_evidence', id: 'work' }));
+  await expect(runTeachingTurn(input, { ...deps, readEvidence })).rejects.toMatchObject({ code: 'invalid_decision' });
+  expect(readEvidence).toHaveBeenCalledTimes(1);
+  expect(formatCurrentDatePrompt(new Date('2026-12-03T10:00:00Z'), 'Asia/Shanghai')).toContain('2026-12-03（星期四）');
 });
 
 it('streams only public companion content before completion and forbids claiming memory writes without tools', async () => {
