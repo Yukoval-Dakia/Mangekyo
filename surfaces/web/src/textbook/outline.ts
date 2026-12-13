@@ -77,6 +77,20 @@ export function blockTitle(body: Body): string {
   }
 }
 
+export function blockExcerpt(block: Block, tree: ReadonlyMap<string | null, readonly Block[]>, maxChars = 800): string {
+  const parts: string[] = [];
+  const visit = (item: Block, depth: number) => {
+    const kids = tree.get(item.id) ?? [];
+    if (item.body.kind !== 'list' || !kids.length) {
+      const text = blockTitle(item.body).trim();
+      if (text) parts.push(text);
+    }
+    if (depth < 4) for (const child of kids) visit(child, depth + 1);
+  };
+  visit(block, 0);
+  return parts.join('\n').slice(0, maxChars).trim();
+}
+
 export function outline(blocks: readonly Block[]) {
   const children = new Map<string | null, Block[]>();
   for (const block of blocks) {

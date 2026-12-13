@@ -13,7 +13,7 @@ import { Disclosure } from '../ui/Disclosure';
 import { showUndoToast } from '../ui/UndoToast.tsx';
 import { link, type Block, type Body, type Edit, type Page, type QuickEdit } from './contract.ts';
 import { ElasticBlockChrome, TextbookZoomContext, type ElasticBlockView } from './ElasticTextbookWidgets.tsx';
-import { blockTitle, outline, REF_ROLES, relatedLabel } from './outline.ts';
+import { blockExcerpt, blockTitle, outline, REF_ROLES, relatedLabel } from './outline.ts';
 import { SteadyBookmark, useSteadyBookmarks } from './SteadyBookmark.tsx';
 import { BlockPulseMarks } from './TextbookPulse';
 
@@ -413,11 +413,13 @@ export function BlockTree({
     const isPinned = Boolean(pins?.length || currentPin || children.some(c => Boolean(extractBlockThoughtPin(c.body))));
     const openKind = panel?.id === block.id ? panel.kind : null;
     const assisting = assistingBlockId === block.id;
+    const canTeach = !pinned && Boolean(page.purpose?.some(p => p === 'teaching' || p === 'all'));
     const ask = (prompt?: string) => openDeskLens('companion', {
-      ...(!pinned && page.accessEpoch && page.purpose?.some(p => p === 'teaching' || p === 'all') ? {
+      ...(canTeach && { currentObject: { kind: 'page' as const, id: page.id, rev: page.rev } }),
+      ...(canTeach && page.accessEpoch ? {
         textbookAsk: { kind: 'text_ask', pageId: page.id, rev: page.rev, accessEpoch: page.accessEpoch, blockId: block.id },
       } : {}),
-      title: page.title, conceptId: page.id, conceptTitle: page.title, anchorText: blockTitle(block.body).slice(0, 140), prompt,
+      title: page.title, conceptId: page.id, conceptTitle: page.title, anchorText: blockExcerpt(block, tree), prompt,
     });
     const blockConcepts = linkedConcepts?.filter(c => c.blockId === block.id) ?? [];
     const List = block.body.kind === 'list' && block.body.order === 'number' ? 'ol' : 'ul';
