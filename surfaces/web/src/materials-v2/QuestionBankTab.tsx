@@ -142,7 +142,7 @@ const FlatQuestionCard = memo(function FlatQuestionCard({
         {compound && <Chip tone="info">复合大题 · {compound.partCount} 小问</Chip>}
       </div>
       <h3 className="mv2-item-title">{question.title}</h3>
-      {question.verificationSummary && <p className="mv2-author-label">{question.verificationSummary}</p>}
+      {question.verificationSummary && <p className="mv2-author-label">{assessmentNote(question.verificationSummary)}</p>}
       {compound && question.summary && <div className="mv2-compound-summary"><Message text={question.summary} /></div>}
       <PromptDisclosure prompt={question.prompt} structure={question.structure} summary={question.summary} />
       <div className="mv2-item-actions">
@@ -392,7 +392,7 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
           fromPool: result.source === 'variant_pool', interactive: result.questions.some(q => q.format === 'interactive'),
           verificationNotes: [...new Set(result.questions.flatMap(q =>
             q.verificationStatus === 'unverified_ai' || q.verification?.status === 'unverified'
-              ? [q.verification?.summary || '待人工核验'] : [],
+              ? [assessmentNote(q.verification?.summary || '待人工核验')] : [],
           ))],
           ...(result.selectionPlan ? { selectionPlan: result.selectionPlan } : {}),
         },

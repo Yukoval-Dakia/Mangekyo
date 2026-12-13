@@ -49,7 +49,7 @@ it.each([
     expect(submit).toHaveBeenCalledWith({
       requestId: expect.any(String), count: 2, issuePaper: false, format: expect.any(String), ...expected,
     });
-    expect(document.body.textContent).toContain('独立盲解完成 1/2 路。待人工核验。');
+    expect(document.body.textContent).toContain('已完成 1/2 次答案核对。待人工核验。');
   } finally {
     await view.unmount();
   }
@@ -63,7 +63,8 @@ it('MAN-292 教学授权与上次提交的内容冲突时不再重复提示开�
   const conflict = '教学授权和上次提交的不同，请刷新后重试。';
   vi.spyOn(transport, 'api').mockImplementation(async (path, init) => {
     if (path === '/iqdb/questions') return { questions: [
-      { id, rev: 1, title: '单题', prompt: '求值', status: 'release_ready', teachingAuthorized: false },
+      { id, rev: 1, title: '单题', prompt: '求值', status: 'release_ready', teachingAuthorized: false,
+        verificationSummary: '题干与评分要求仍需复核；Python 验算通过。待人工核验。' },
     ] };
     if (path === `/iqdb/questions/${id}/teaching`) {
       const body = init?.body as { includeSourceMaterial?: boolean };
@@ -74,6 +75,8 @@ it('MAN-292 教学授权与上次提交的内容冲突时不再重复提示开�
   const view = await mountComponent(<MaterialsPage materials={[]} onNavigate={vi.fn()} onCaptureMaterial={vi.fn()} />);
   const button = (label: string) => [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === label);
   try {
+    expect(document.body.textContent).toContain('题干与评分要求仍需复核。待人工核验。');
+    expect(document.body.textContent).toContain('查看来源');
     await clickElement(button('允许用于出题与练习')!);
     const confirm = '确认同时开放来源原件与本题';
     await clickElement(button(confirm)!);

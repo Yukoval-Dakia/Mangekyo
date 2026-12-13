@@ -36,7 +36,7 @@ export function ViewProvenanceLink({
   const href = `/materials/records/${encodeURIComponent(id)}`;
   return (
     <Button variant="text" size="sm" href={href} onNavigate={onNavigate}>
-      查看溯源
+      查看来源
     </Button>
   );
 }

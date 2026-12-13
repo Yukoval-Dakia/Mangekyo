@@ -5,7 +5,7 @@ import {
 } from '../authoring-shared.ts';
 import { submittedInputIds, validateInteractiveArtifactV1, type InteractiveArtifactV1 } from '@mangekyo/presentation-runtime';
 import { sanitizeAssessmentContract, sanitizeResponseSchema } from './question-assessment-contract.ts';
-import { numericAnswerValue } from '../python-ast-check.ts';
+import { hasPythonCalculation, numericAnswerValue } from '../python-ast-check.ts';
 import {
   canSaveAuthoredQuestion, verifyAuthoredQuestionDraft, type AuthoredQuestionVerification, type PythonCheckVerifier,
 } from './question-verifier-skill.ts';
@@ -125,7 +125,10 @@ function sanitizeDiscriminator(raw: unknown): AuthoredQuestionDiscriminator | un
   return term && scope ? { term, scope, ...contrast } : undefined;
 }
 
-const cleanPythonCheck = (v: unknown) => (typeof v === 'string' && v.trim() && v.trim().length <= 500 ? v.trim() : undefined);
+function cleanPythonCheck(value: unknown) {
+  const expression = typeof value === 'string' ? value.trim() : '';
+  return expression.length <= 500 && hasPythonCalculation(expression) ? expression : undefined;
+}
 
 function sanitizeHints(raw: unknown): AuthoredQuestionDraft['hints'] | undefined {
   if (!Array.isArray(raw) || raw.length !== 3) return undefined;

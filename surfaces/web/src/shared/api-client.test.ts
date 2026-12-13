@@ -238,7 +238,7 @@ describe('api transport core & helpers', () => {
     expect(describeAuthoringOrigin({
       source: 'ai_authored',
       questions: [{ id: 'q1', prompt: 'p', href: '/q/1', verification: { status: 'verified', method: 'dual_solve', pythonChecked: true } }],
-    })).toContain('Python 验算');
+    })).toBe('答案已核对');
     expect(describeAuthoringError(new ApiError(503, 'raw', 'model_unavailable')).kind).toBe('model_unavailable');
   });
 });

@@ -21,6 +21,10 @@ const secondPass = [
 ];
 const thirdPass = ['防剧透隔离', '右侧透镜', '已会块', '未学块', '请求标识', '评分标准批改'];
 const fourthPass = ['学情与对账', '盲审草稿', '未闭环错因', '阶段错因'];
+const fifthPass = [
+  '查看溯源', '独立盲解', '独立双解', '独立验算：', '已通过独立验算', '尚未执行独立验算',
+  '已用 Python 验算', 'Python 验算(?:通过|未完成|结果为假)',
+];
 const roots = ['surfaces/web/src', 'runtime/host', 'modules', 'surfaces/shared', 'executors/teaching'];
 
 // 事实类型可出现在协议、比较和映射键中，不能用作标签或默认文案。
@@ -60,7 +64,7 @@ it('MAN-313 保留事实类型声明和映射键，拦截标签、默认值与�
 function checkLearnerCopy(dir) {
   const hits = [];
   const firstPass = dir === 'surfaces/web/src' || dir === 'runtime/host' ? jargon : [];
-  const terms = [...firstPass, ...secondPass, ...thirdPass, ...fourthPass, 'intakeDocument'];
+  const terms = [...firstPass, ...secondPass, ...thirdPass, ...fourthPass, ...fifthPass, 'intakeDocument'];
   const general = new RegExp(terms.join('|'));
   // 记忆预览按字数展示。模型用量明细仍需要准确的计费单位。
   const memory = new RegExp(general.source + '|\\btokens?\\b', 'i');
@@ -89,5 +93,5 @@ function checkLearnerCopy(dir) {
 }
 
 for (const dir of roots) {
-  it(`MAN-275 / MAN-281 / MAN-292 / MAN-314 ${dir} 的提示、标签和报错用学习者能理解的说法`, () => checkLearnerCopy(dir));
+  it(`MAN-275 / MAN-281 / MAN-292 / MAN-314 / MAN-324 ${dir} 的提示、标签和报错用学习者能理解的说法`, () => checkLearnerCopy(dir));
 }

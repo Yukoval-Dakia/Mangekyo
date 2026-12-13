@@ -28,7 +28,8 @@ multi-scheme-best parameters:{schemes:[{schemeId?,match?:"all"|"proportional",we
 
 ## python-check
 
-若题型为可数值或逻辑验算的题目，可附一行纯 Python 验算表达式 pythonCheck（仅用基础算术、比较与 math/Fraction/Decimal，不含 import 或 lambda）。
+需要数值计算的题目可附一行检验答案的 Python 布尔表达式 pythonCheck（仅用基础算术、比较与 math/Fraction/Decimal，不含 import 或 lambda）。
+纯文字简答题和实验设计说明题不填 pythonCheck，严禁写 True、1 == 1 等恒真占位式。
 
 ## interaction-required
 
@@ -58,7 +59,7 @@ multi-scheme-best parameters:{schemes:[{schemeId?,match?:"all"|"proportional",we
 "variant":{"relation":"single_condition"|"representation_transfer"|"numbers_only"|"confusable",
 "preserved":[string],"changed":[string],"spoilsNext":"none"|"former"|"latter"|"unknown"},
 "discriminator":{"term":string,"scope":string,"change":string,"before":string,"after":[string,string]},
-"pythonCheck":string{{parts}}{{interaction}}}]}。
+"pythonCheck"?:string{{parts}}{{interaction}}}]}。
 
 ## rigor
 

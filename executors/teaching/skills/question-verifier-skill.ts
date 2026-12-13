@@ -4,7 +4,7 @@ import {
 } from '@mangekyo/executor-agent-platform';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
 import { resolveBackgroundProvider, type BackgroundSkillOptions } from '../authoring-shared.ts';
-import { runIsolatedPythonCheck, type PythonCheckVerifier } from '../python-ast-check.ts';
+import { hasPythonCalculation, runIsolatedPythonCheck, type PythonCheckVerifier } from '../python-ast-check.ts';
 import { assessmentQualityIssues, type QuestionQualityIssue } from './assessment-quality.ts';
 import { rigorRules, type QuestionDiscipline } from './question-rigor.ts';
 import { answerParts, compareAnswers, numberedAnswers } from './question-answer-comparison.ts';
@@ -76,16 +76,17 @@ export const QuestionVerifierSolvers: readonly [
 ];
 
 async function verifyPythonChecks(expressions: readonly string[], options: QuestionVerificationOptions) {
-  if (!expressions.length) return undefined;
+  const checks = expressions.filter(hasPythonCalculation);
+  if (!checks.length) return undefined;
   const verify = options.pythonVerifier ?? runIsolatedPythonCheck;
   let incomplete: Awaited<ReturnType<PythonCheckVerifier>> | undefined;
-  for (const expr of expressions) {
+  for (const expr of checks) {
     if (options.signal?.aborted) return { ran: false };
     try {
       const result = await verify(expr, options.signal);
       if (result.ran && result.passed === false) return result;
       if (!result.ran || result.passed !== true) incomplete ??= { ran: false, detail: result.detail ?? '验算未返回布尔结果。' };
-    } catch { incomplete ??= { ran: false, detail: 'Python 验算执行失败。' }; }
+    } catch { incomplete ??= { ran: false, detail: '数值验算未完成。' }; }
   }
   return incomplete ?? { ran: true, passed: true };
 }
@@ -198,7 +199,7 @@ export async function verifyAuthoredQuestionDraft(
   draft: QuestionVerificationDraft, options: QuestionVerificationOptions = {},
 ): Promise<AuthoredQuestionVerification> {
   if (options.verify === false) {
-    return { status: 'unverified', method: 'none', solverAnswers: [], pythonChecked: false, summary: '尚未执行独立验算' };
+    return { status: 'unverified', method: 'none', solverAnswers: [], pythonChecked: false, summary: '尚未核对' };
   }
   if (options.signal?.aborted) throw new TeachingError('provider_timeout', '后台模型请求已取消。');
   const parts = draft.partAnswers ?? answerParts(draft.answer);
@@ -232,21 +233,21 @@ export async function verifyAuthoredQuestionDraft(
   }
   if (conflicts.size || pythonPassed === false || review?.issues?.length) {
     const reasons = [
-      pythonPassed === false && 'Python 验算结果为假',
+      pythonPassed === false && '数值验算未通过',
       review?.issues?.length && '题干缺少必要条件或与评分要求冲突',
-      conflicts.size && (parts ? `第 ${[...conflicts].join('、')} 问存在答案冲突` : '参考答案与独立盲解存在实质冲突'),
+      conflicts.size && (parts ? `第 ${[...conflicts].join('、')} 问存在答案冲突` : '答案核对存在冲突'),
     ].filter(Boolean);
     return { ...evidence, status: 'conflict', summary: reasons.join('；'), notes: reasons.join('；') };
   }
-  const pythonNote = pythonPassed ? 'Python 验算通过' : python ? 'Python 验算未完成' : '';
+  const pythonNote = pythonPassed ? '数值验算已通过' : python ? '数值验算未完成' : '';
   const auditMissing = audit && review?.issues === undefined;
   if (!auditMissing && hasDual && !unknown.length && !incomplete && (!python || pythonPassed === true)) {
-    const summary = pythonPassed ? '已通过独立双解与 Python 验算' : '已通过独立双解验算';
+    const summary = pythonPassed ? '答案已核对，数值验算已通过' : '答案已核对';
     return { ...evidence, status: 'verified', summary };
   }
   const reasons = [
     auditMissing && '题干与评分要求仍需复核',
-    !hasDual && `独立盲解完成 ${solverAnswers.length}/2 路`,
+    !hasDual && `已完成 ${solverAnswers.length}/2 次答案核对`,
     incomplete && '部分小题缺少可比对的答案',
     unknown.length && (reviewed.length === unknown.length && reviewed.every(v => v === 'equivalent')
       ? '语义复核未发现实质矛盾' : '答案的表述或条件仍需复核'),
