@@ -178,11 +178,11 @@ studioPgTest('MAN-299 挂起前 save_belief 暂存写入在真实 PG 续跑完�
     expect(started.status, JSON.stringify(started.body)).toBe(202);
     await runWorker();
     const checkId = await readPrompt(origin, started.body.id);
-    expect((await db.query("SELECT 1 FROM facts WHERE type='companion.memoryClaim'")).rowCount).toBe(0);
+    expect((await db.query("SELECT 1 FROM facts WHERE type='companion.claim'")).rowCount).toBe(0);
     expect((await api('POST', '/api/interactions/' + checkId + '/respond', { answers })).status).toBe(202);
     await runWorker();
     const claims = await db.query<{ raw: string }>(
-      "SELECT r.data::text AS raw FROM facts f JOIN fact_revs r ON r.fact_id=f.id WHERE f.type='companion.memoryClaim'",
+      "SELECT r.data::text AS raw FROM facts f JOIN fact_revs r ON r.fact_id=f.id WHERE f.type='companion.claim'",
     );
     expect(claims.rows).toHaveLength(1);
     expect(claims.rows[0]?.raw).toContain('画受力图');
