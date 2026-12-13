@@ -123,6 +123,7 @@ export type AgentHarnessHooks = {
 export type AgentTurnState = {
   readonly turnId: string; round: number; effectBase?: number; messages: AgentTurnMessage[]; trace: string[];
   toolCallCount: number; nudges: number; midFlowRetries: number; continuations?: number; toolsEnabled: boolean;
+  limitedToolCalls?: Record<string, number>;
   activeDiscoveredTools: string[]; activatedSkills?: string[]; archivedResults?: Record<string, ArchivedHandleSnapshot>;
   doomLoop?: DoomLoopState; compaction?: CompactionCheckpoint; roundTelemetry?: AgentRoundTelemetry[];
   wrapUpReason?: WrapUpReason; protocolLeakRetries?: number;
@@ -274,6 +275,7 @@ const cloneState = (state: AgentTurnState): AgentTurnState => ({
   ...state,
   messages: [...state.messages], trace: [...state.trace], activeDiscoveredTools: [...state.activeDiscoveredTools],
   ...definedProps({
+    limitedToolCalls: state.limitedToolCalls ? { ...state.limitedToolCalls } : undefined,
     activatedSkills: state.activatedSkills ? [...state.activatedSkills] : undefined,
     archivedResults: state.archivedResults ? { ...state.archivedResults } : undefined,
     roundTelemetry: state.roundTelemetry ? [...state.roundTelemetry] : undefined,
@@ -706,6 +708,12 @@ async function runLoop<TInput, TOutput>(
           let preTripped = false;
           const execInner = async (): Promise<ToolExecutionOutput & { summary: string }> => {
             if (overBudget) return toolFail('limit_exceeded', 'Use existing results.', 'Tool budget exhausted');
+            if (!resumed && toolSpec?.maxCallsPerTurn !== undefined) {
+              const counts = state.limitedToolCalls ??= {};
+              const count = (Object.hasOwn(counts, name) ? counts[name]! : 0) + 1;
+              if (count > toolSpec.maxCallsPerTurn) return toolFail('limit_exceeded', 'Use existing results.', 'Tool limit');
+              counts[name] = count;
+            }
             if (!parsedArgs) return toolFail('invalid_args', 'Expected JSON object.', 'Invalid args', { field: 'arguments' });
             if (resumed) return { ...replay.result, summary: replay.result.summary ?? label };
             for (const h of hookList) {
@@ -896,6 +904,7 @@ export async function runAgent<I, O>(spec: AgentSpec<I, O>, input: I, options: A
     }
     if (prior?.kind === 'suspended') {
       const checkpoint = { ...identity, sessionId: options.checkpointStore.sessionId, id: prior.id };
+      if (prior.queued) return resumeAgent(checkpoint, prior.queued, spec, input, options);
       return { kind: 'suspended' as const, checkpoint, interaction: (prior.payload as PendingTurn).request.interaction };
     }
     return runLoop(spec, input, { ...options, turnId }, prior?.kind === 'resumed' ? (prior.payload as Resume) : undefined);

@@ -7,7 +7,7 @@ type AgentTurn = { readonly agentId: string; readonly turnId: string };
 export type AgentCheckpoint = AgentTurn & { readonly sessionId: string; readonly id: string };
 export type AgentCheckpointBeginResult =
   | void
-  | { readonly kind: 'suspended'; readonly id: string; readonly payload: unknown }
+  | { readonly kind: 'suspended'; readonly id: string; readonly payload: unknown; readonly queued?: ToolExecutionOutput }
   | { readonly kind: 'resumed'; readonly payload: unknown }
   | { readonly kind: 'completed'; readonly result: unknown };
 export type AgentCheckpointTakeResult =

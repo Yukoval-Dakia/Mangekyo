@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import {
   assembleCompletionRequest, createMcpToolSpecs, defineToolSpec, formatCurrentDatePrompt, PromptComposer, type SkillRegistry,
-  type AgentTurnMessage, type EffectLedgerPort, type McpPort, type ToolDefinition, type ToolSpec,
+  type AgentCheckpointStore, type AgentTurnMessage, type EffectLedgerPort, type McpPort, type ToolDefinition, type ToolSpec,
 } from '@mangekyo/executor-agent-platform';
 import {
   invokeWatchedCompletion, profileFor, providerEndpoint, publicAssistantContent, TeachingError, verifyTeachingModel, type CompletionUsage,
@@ -38,6 +38,7 @@ import {
 
 export type CompanionMessage = { role: 'user' | 'assistant'; content: string };
 export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
+  interaction?: { tool: ToolSpec; store: AgentCheckpointStore; answered: boolean } | undefined;
   turnId?: string;
   onRound?: (telemetry: import('@mangekyo/contracts/agent-harness').AgentRoundTelemetry) => void;
   learningTools?: LearningTools;
@@ -549,7 +550,8 @@ export function planCompanionTurn(
   const chat = !prepare && !deps.structuredLesson && !deps.teachCompanion;
   const text = (deps.classroomChat ? question.replace(/^(?:\[[^\n]*\]\n)+/, '') : question).trim();
   const skip = chat && deps.prevEpistemicProbe && text === '真懂了，先跳过';
-  const allowed = chat && !quiet && (!inferred.dialoguePacing || inferred.dialoguePacing === 'gentle_probe');
+  const allowed = chat && !deps.interaction?.answered && !quiet &&
+    (!inferred.dialoguePacing || inferred.dialoguePacing === 'gentle_probe');
   const responding = allowed && deps.prevEpistemicProbe && deps.prevEpistemicProbeInContext !== false && !skip;
   const stuckCue = /不懂|不明白|想不出|不知道|(?<!没)卡住|卡在|没懂|没明白|想不通|没思路|不确定/;
   const cannotSolve = /不会(?:做|算|写|解|这道?题)|(?:^|[，,。！!？?\s])(?:我|还是|仍然?|真|实在|确实|完全)不会(?:$|[，,。！!？?…~\s])/;
@@ -573,9 +575,10 @@ export function planCompanionTurn(
         { hasWorkspace: Boolean(workspace), toolsOpen, includeSkillCatalog: progressiveSkillTools, skillRegistry: deps.skillRegistry },
         companionCrisisGuidance,
       );
-  const dynamicCraft = prepare ? '' : composeCompanionDynamicPrompt({
-    signals: { ...craftSignals, restraintBudget: budget }, hasWorkspace: Boolean(workspace), toolsOpen, progressiveSkillTools,
-  });
+  const dynamicCraft = prepare ? '' : epistemicCheckNeeded && deps.interaction
+    ? companionText('interactive-probe') : composeCompanionDynamicPrompt({
+      signals: { ...craftSignals, restraintBudget: budget }, hasWorkspace: Boolean(workspace), toolsOpen, progressiveSkillTools,
+    });
   const hasPresentation = Boolean(deps.learningTools?.definitions.mount_artifact || workspace?.presentationTool);
   const useMkx = deps.mkxCanary && (unified || workspace) && chat && !deps.classroomChat &&
     !probe && budget?.hintRung !== 1 && !inferred.sealedAssessment && deps.provider.visualMode !== 'simple';

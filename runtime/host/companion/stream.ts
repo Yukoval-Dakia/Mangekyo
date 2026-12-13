@@ -1,7 +1,9 @@
+import { currentPrompt } from './interactions.ts';
 import type { ServerResponse } from 'node:http';
 import type { TeachingProgress } from '@mangekyo/teaching';
 import {
-  listCurrentSlotFacts, readSlotStatus, readTurnStreamEvents, type Db, type ExternalSourceReadScope, type Manifest, type ReadTransaction,
+  ensureAgentCheckpoints, listCurrentSlotFacts, readSlotStatus, readTurnStreamEvents,
+  type Db, type ExternalSourceReadScope, type Manifest, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import type { WorkRef } from '@mangekyo/kernel/host-api';
@@ -14,7 +16,7 @@ import {
   completeTurnStreamState as completeTurnStream,
   formatSseEvent,
   listenForTurnStreamEvents as listenForSessionEvents,
-  prepareTurnStreamTable as prepareSessionEvents,
+  prepareTurnStreamTable,
   publishTurnStreamActivity,
   publishTurnStreamDelta,
   publishTurnStreamProgress,
@@ -29,7 +31,12 @@ import {
 } from './sessions.ts';
 import { requireSessionTurn, resolveTurnAuthority } from '../knowledge/session-history.ts';
 
-export { completeTurnStream, listenForSessionEvents, prepareSessionEvents };
+export { completeTurnStream, listenForSessionEvents };
+
+export async function prepareSessionEvents(db: Db) {
+  await prepareTurnStreamTable(db);
+  await ensureAgentCheckpoints(db);
+}
 
 export const publishSessionDelta = (db: Db, session: string, turnId: string, seq: number, delta: string) =>
   publishTurnStreamDelta(db, session, turnId, seq, delta, studioLearner);
@@ -96,6 +103,7 @@ async function readSessionEvent(scope: ExternalSourceReadScope, sessionId: strin
     return {
       session,
       mounts,
+      prompt: authority === 'authorized' && status === 'pending' ? await currentPrompt(tx, row.id) : undefined,
       authority,
       row: {
         ...row,
@@ -109,6 +117,11 @@ async function readSessionEvent(scope: ExternalSourceReadScope, sessionId: strin
       },
     };
   });
+}
+
+export async function authorizeInteraction(db: Db, session: string, turn: string) {
+  const event = await readSessionEvent(externalSourceReadScope(db, studioLearner), session);
+  return event.session.currentTurnId === turn && !!event.prompt;
 }
 
 export function serveSessionEvents(
@@ -164,7 +177,7 @@ export function serveSessionEvents(
       const {
         session,
         row,
-        authority,
+        authority, prompt,
         mounts: { snapshots: artifacts, unconfirmed },
       } = await readSessionEvent(scope, sessionId);
       setAuthorized(authority === 'authorized');
@@ -196,6 +209,7 @@ export function serveSessionEvents(
       const eventId = [
         currentTurnId,
         row.revision ?? 0,
+        ...(prompt ? [prompt.checkId] : []),
         Number(Boolean(row.draft)),
         ...artifacts.map(a => `${a.mountId}-${a.viewSeq}`),
         ...(partial.mountPermissionsPartial ? ['partial', ...partial.unconfirmedMountIds] : []),
@@ -210,6 +224,7 @@ export function serveSessionEvents(
         frame:
           mountFrame +
           formatSseEvent('progress', eventId, data) +
+          (prompt ? formatSseEvent('interaction_prompt', eventId, { session, prompt }) : '') +
           artifacts.map(a => formatSseEvent('artifact-snapshot', eventId, a)).join(''),
         onDelivered: commitMountKey,
       };

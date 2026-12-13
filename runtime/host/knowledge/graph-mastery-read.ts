@@ -1,12 +1,13 @@
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import {
-  isFactUnavailable, readable, readLearnerClock, snapshotFactReaders,
+  factId, isFactUnavailable, listFactIds, readable, readLearnerClock, snapshotFactReaders,
   type BusWitness, type ExternalSourceCheck, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import {
   conceptForecastSignals, readPaperConceptQuestions, readConceptAttemptEvidence,
 } from '@mangekyo/module-activity/views/concept-evidence';
 import { projectGraphMastery, withCapturedPaperReview } from '@mangekyo/module-activity/views/graph-mastery-evidence';
+import { interactiveCheck, interactiveCheckType, interactiveEvents } from '@mangekyo/module-activity/views/interactive-check';
 import { shadowCognitionEvent } from '@mangekyo/module-activity/views/shadow-observation-evidence';
 import { busWitnessOf } from '@mangekyo/module-activity/views/validation';
 import { readAuthorizedKnowledgeGraph } from '@mangekyo/module-content/views/knowledge-graph-overview';
@@ -18,6 +19,7 @@ import { readCurrentQuestionVerification } from './iqdb.ts';
 import { readAuthorizedRetention } from './learner-radar.ts';
 import { masteryEvaluator } from './mastery-evaluator.ts';
 import { readActiveMisconceptionConceptIds } from './misconception-read.ts';
+import { listMemoryHolds } from './memory-holds.ts';
 import { readShadowEvidence } from './shadow-observations.ts';
 import { createKnowledgeGraphAccess } from './source-read.ts';
 
@@ -60,8 +62,25 @@ export async function readMasterySnapshot(
         busWitnessOf(mount.turn, 'following'), busWitnessOf(concept, 'pinned')],
     }] : [],
   );
-  const shadowKeys = new Set(auxiliaryEvidence.flatMap(({ witnesses }) => witnesses.map(busWitnessKey)));
-  const shadowRead = graphEvidenceReader(tx, readers, teachingPurpose, check);
+  const auxiliaryRead = graphEvidenceReader(tx, readers, teachingPurpose, check);
+  if (python) {
+    const held = await listMemoryHolds(tx);
+    const ids = await listFactIds(tx, { types: [interactiveCheckType], purpose: teachingPurpose, order: 'changed_desc', limit: 256 });
+    for (const id of ids) {
+      if (held.has(id)) continue;
+      const fact = await readable(() => auxiliaryRead.fact(id, { mode: 'following' }));
+      if (!fact) continue;
+      const { turnId, sessionId } = interactiveCheck(fact.value);
+      if (!turnId || held.has(turnId) || (sessionId && held.has(sessionId))) continue;
+      const turn = await readable(() => auxiliaryRead.fact(factId(turnId), { mode: 'following' }));
+      if (!turn || turn.type !== 'activity.studyTurn') continue;
+      for (const event of interactiveEvents(fact)) {
+        if (held.has(event.concept_ids[0]!) || !conceptSet.has(factId(event.concept_ids[0]!))) continue;
+        auxiliaryEvidence.push({ event, witnesses: [busWitnessOf(fact, 'following'), busWitnessOf(turn, 'following')] });
+      }
+    }
+  }
+  const auxiliaryKeys = new Set(auxiliaryEvidence.flatMap(({ witnesses }) => witnesses.map(busWitnessKey)));
   const cognition = python
     ? await projectGraphMastery({
         tx, links: graph.questionConceptLinks, read, isUnavailable: isFactUnavailable,
@@ -72,7 +91,7 @@ export async function readMasterySnapshot(
       }, masteryEvaluator('graph', python, async refs => {
         const opened: BusWitness[] = [];
         for (const ref of refs) {
-          const f = await (shadowKeys.has(busWitnessKey(ref)) ? shadowRead : read).reopen(ref).catch(() => undefined);
+          const f = await (auxiliaryKeys.has(busWitnessKey(ref)) ? auxiliaryRead : read).reopen(ref).catch(() => undefined);
           if (f && f.ref.id === ref.id && f.ref.rev === ref.rev &&
               f.accessEpoch === ref.accessEpoch && (!ref.type || f.type === ref.type)) {
             opened.push(ref);

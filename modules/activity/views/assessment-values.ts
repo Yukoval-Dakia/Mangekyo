@@ -113,7 +113,7 @@ const inputKey = ({ slotId, path }: AssessmentInputAddress): string => JSON.stri
 const addresses = (value: unknown, label: string): AssessmentInputAddress[] =>
   uniqueList(value, label, label, e => inputAddress(record(e, label, ['slotId', 'path'])), inputKey);
 
-function answerValue(value: unknown, kind: AnswerKind): AssessmentAnswerValue {
+export function answerValue(value: unknown, kind: AnswerKind): AssessmentAnswerValue {
   if (kind === 'numeric') {
     const row = record(value, '数值作答', ['kind', 'value', 'unit']);
     if ((typeof row.value !== 'number' && typeof row.value !== 'string') || numericAnswerRational(row.value) === null) {

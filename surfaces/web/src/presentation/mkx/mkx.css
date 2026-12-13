@@ -234,3 +234,10 @@
   .mkx[data-capture] .mkx-Stage:has(.mkx-draw-hit) .mkx-static { pointer-events: none; }
   .mkx[data-capture] .mkx-static .mkx-Drag { pointer-events: all; }
 }
+
+.mkx-interaction {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+  overflow-x: auto;
+}

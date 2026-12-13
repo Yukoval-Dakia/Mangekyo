@@ -173,6 +173,24 @@ export async function openStudioRetrieval(
     };
   }
   async function openSignal(fact: FactSnapshot, basis: GatewayWitness[], concept?: string): Promise<SoftSignal | undefined> {
+    if (fact.type === 'activity.interactiveCheck') {
+      const data = record(fact);
+      if (typeof data.turnId !== 'string' || data.outcome === 'skipped') return;
+      const turn = await open(data.turnId);
+      if (!turn || turn.type !== 'activity.studyTurn' || record(turn).turnOnly) return;
+      if (typeof data.sessionId === 'string' && held.has(data.sessionId)) return;
+      basis.push(witness(turn));
+      if (!Array.isArray(data.conceptIds)) return;
+      for (const id of data.conceptIds) {
+        const node = await openNode(id);
+        if (!node?.concept) return;
+        basis.push(...node.witnesses);
+      }
+      return {
+        topic: 'context', state: 'context', text: short(data.promptSummary, 160),
+        why: '来自即时追问，可结合当时的回答复盘。', pedagogy: 0.4,
+      };
+    }
     if (fact.type === memoryAssertionType) return openAssertion(fact, basis, concept);
     if (fact.type === mistakeCrystalType) return openCrystal(fact, basis);
     if (['learner.studyMark', 'activity.workbookAttempt'].includes(fact.type)) return openActivitySignal(fact, access, basis);

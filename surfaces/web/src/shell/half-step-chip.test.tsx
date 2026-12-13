@@ -186,26 +186,44 @@ it('普通题目引用切题后再发送，按被引用题项记录提示曝光�
   } finally { await view.unmount(); }
 });
 
-it.each(['page', 'lens'] as const)('%s 微验只挂一枚跳过胶囊，点击直接提交且不要求评分', async mode => {
-  const probe: Turn = { ...turn, turnId: 't2', epistemicProbe: true, message: '如果速度减半，时间如何变化？' };
-  vi.spyOn(transport, 'sessionEvents').mockReturnValue(
-    { addEventListener() {}, removeEventListener() {}, close() {} } as unknown as EventSource,
-  );
-  const api = vi.spyOn(transport, 'api').mockResolvedValue({
-    id: 'session', currentTurnId: 't3', caseId: 'companion', status: 'ready',
-    turns: [probe, { ...turn, turnId: 't3', message: '好，先跳过。', hintRung: undefined }],
-  });
-  const view = await mount(mode, [{ ...probe, turnId: 't1' }, probe]);
+it.each(['page', 'lens'] as const)('MAN-299 %s 追问用 MKX 作答，跳过不伪造聊天消息', async mode => {
+  const session: Session = { id: 'session', currentTurnId: 't2', caseId: 'companion', status: 'pending', turns: [turn] };
+  const stream = Object.assign(new EventTarget(), { close() {} });
+  vi.spyOn(transport, 'sessionEvents').mockReturnValue(stream as unknown as EventSource);
+  const api = vi.spyOn(transport, 'api').mockResolvedValue(session);
+  vi.spyOn(transport, 'apiFetch').mockResolvedValue(new Response('{}'));
+  const post = vi.spyOn(transport, 'apiPost').mockResolvedValue({});
+  const prompt = {
+    checkId: 'probe', promptMkx: '<InputSlot inputKind="text" bindSlot="s"/>', fallback: '速度减半会怎样？',
+    slots: [{ slotId: 's', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] }], skippable: mode === 'page',
+  };
+  localStorage.setItem('mangekyo:visual-mode', mode === 'page' ? 'simple' : 'rich');
+  const view = await mountComponent(<CompanionCorePane mode={mode} settings={settings} initial={session} active />);
   try {
-    const chips = view.container.querySelectorAll<HTMLButtonElement>('.companion-half-step');
-    expect(chips).toHaveLength(1);
-    expect(chips[0]!.textContent).toBe('真懂了，先跳过');
-    expect(view.container.querySelector('input[type=range], [role=slider]')).toBeNull();
-    expect(view.container.textContent).not.toMatch(/overconfidence|理解度|掌握错觉/);
-    await clickElement(chips[0]!);
-    const sent = api.mock.calls.filter(([url]) => url.endsWith('/answers'));
-    expect(sent).toHaveLength(1);
-    expect(sent[0]![1]).toMatchObject({ body: { parentId: 't2', answer: '真懂了，先跳过' } });
+    await act(async () => {
+      for (const name of ['progress', 'interaction_prompt']) stream.dispatchEvent(new MessageEvent(name, {
+        lastEventId: 't2:1', data: JSON.stringify({ session, phase: 'checking', ...(name === 'interaction_prompt' && { prompt }) }),
+      }));
+    });
+    const block = view.container.querySelector('.mkx[data-capture="prompt"]');
+    expect(block).toBeTruthy();
+    expect(view.container.querySelector<HTMLTextAreaElement>('textarea:not(.mkx textarea)')?.disabled).toBe(false);
+    const buttons = [...view.container.querySelectorAll<HTMLButtonElement>('.mkx-interaction button')];
+    const skip = buttons.find(b => b.textContent === '跳过');
+    if (mode === 'page') {
+      expect(block?.querySelector('.mkx-fallback')?.textContent).toContain(prompt.fallback);
+      await clickElement(skip!);
+      expect(post).toHaveBeenCalledWith('/interactions/probe/respond', { skipped: true });
+    } else {
+      expect(skip).toBeUndefined();
+      await setInputValue(block!.querySelector<HTMLInputElement>('[aria-label="s"]')!, '时间翻倍');
+      await clickElement(buttons.find(b => b.textContent === '提交回答')!);
+      expect(post).toHaveBeenCalledWith('/interactions/probe/respond', {
+        answers: [{ slotId: 's', path: '', value: { kind: 'text', value: '时间翻倍' } }],
+      });
+    }
+    expect(api.mock.calls.filter(([url]) => url.endsWith('/answers'))).toHaveLength(0);
+    expect(view.container.querySelector('.mkx-interaction')).toBeNull();
   } finally { await view.unmount(); }
 });
 

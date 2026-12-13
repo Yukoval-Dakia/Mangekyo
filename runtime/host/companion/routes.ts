@@ -12,7 +12,8 @@ import { openMemoryNetwork } from '../research/memory-network.ts';
 import { recallDisplayToken, type RecallHttp } from './recall.ts';
 import { caseId, getSession, recentConversations, type openStudio } from './sessions.ts';
 import { correctionUnavailable, previewOriginalAnswer, requestedOriginalAnswer } from './original-answer.ts';
-import { serveSessionEvents } from './stream.ts';
+import { respondToInteraction } from './interactions.ts';
+import { authorizeInteraction, serveSessionEvents } from './stream.ts';
 import type { openWorkspaceAccess } from './workspace-access.ts';
 
 function knownMountIds(query: URLSearchParams) {
@@ -123,6 +124,9 @@ export function createCompanionRoutePack({ db, studio, workspace, memoryManageme
     post('/api/sessions/:ulid/recall/display', (input, [id], req) => recall.display(id!, input, req.headers));
     postOne('/api/sessions/:ulid/recall/submit', (id, input) => recall.submit(id, input));
     get('/api/sessions/:ulid', ([id], url) => getSession(db, id!, recall.project, knownMountIds(url.searchParams)));
+    postOne('/api/interactions/:ulid/respond', async (id, input) =>
+      respondToInteraction(db, await studioModule('activity'), id, input, studio.requeueTurn,
+        (session, turn) => authorizeInteraction(db, session, turn)), 202);
     postOne('/api/sessions/:ulid/abandon', async (id, input) => ({
       abandoned: typeof input.turnId === 'string' && ulidExact.test(input.turnId) && await studio.abandonInteraction(id, input.turnId),
     }));

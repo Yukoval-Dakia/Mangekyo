@@ -1,0 +1,140 @@
+import { expect, vi } from 'vitest';
+import { acknowledgeStartedWork, relayPending } from '../../../../kernel/src/work/index.ts';
+import { createAgentCheckpointStore } from '@mangekyo/kernel/host-api';
+import { responseFrame, sseResponse, toolCall } from '../../../../executors/teaching/test/chat.ts';
+import { stableId, studioLearner } from '../../core/identity.ts';
+import { openStudio, getSession } from '../sessions.ts';
+import pg from 'pg';
+import { testDatabaseUrl } from '../../../../kernel/test/learner-database.ts';
+import { openRecallHttp } from '../recall.ts';
+import { listenForSessionEvents, prepareSessionEvents } from '../stream.ts';
+import { teach } from '../teach.ts';
+import { openStudioTestConfig } from './fixtures/studio-config.ts';
+import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
+import { studioPgTest } from './fixtures/studio-pg.ts';
+import { loadStudioTestModules, studioTestCommands } from './modules.ts';
+
+const answers = [{ slotId: 's', path: '', value: { kind: 'text', value: '四' } }];
+const prompt = {
+  promptMkx: '<InputSlot bindSlot="s" inputKind="text" placeholder="二加二等于几？"/>',
+  slots: [{ slotId: 's', schemaVersion: '1', fields: [{ kind: 'text', path: '' }] }],
+  fallback: '二加二等于几？', intent: 'micro_check', check: { evaluator: 'discrete', criteria: answers },
+};
+
+async function readPrompt(origin: string, turn: string) {
+  const abort = new AbortController();
+  const timeout = setTimeout(() => abort.abort(), 3500);
+  try {
+    const res = await fetch(origin + '/api/sessions/' + turn + '/events', { signal: abort.signal });
+    expect(res.status).toBe(200);
+    const reader = res.body!.getReader();
+    let body = '';
+    for (;;) {
+      const packet = await reader.read();
+      if (packet.done) throw new Error(body);
+      body += new TextDecoder().decode(packet.value);
+      const data = body.match(/event: ?interaction_prompt\r?\ndata: ?(.+)\r?\n/);
+      if (!data) continue;
+      expect(body).not.toContain('criteria');
+      const value = JSON.parse(data[1]!).prompt;
+      expect(value).toMatchObject({ skippable: true, fallback: prompt.fallback });
+      return value.checkId as string;
+    }
+  } finally {
+    clearTimeout(timeout);
+    abort.abort();
+  }
+}
+
+studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on free text', async db => {
+  const config = openStudioTestConfig('man-299-');
+  const baseUrl = 'http://127.0.0.1:9/v1';
+  const model = 'm-context';
+  config.writeSettings({ version: 2, activeProviderId: 'default', mcpServers: [], providers: [{
+    id: 'default', label: '追问', apiKey: 'test-key', credentialRevision: 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7',
+    baseUrl, protocol: 'openai', model, reasoningEffort: 'high',
+  }] });
+  const [activity] = await loadStudioTestModules('activity');
+  await prepareSessionEvents(db);
+  const stop = await listenForSessionEvents(db, () => new pg.Client({ connectionString: testDatabaseUrl }));
+  const studio = await openStudio(db, activity);
+  const { origin, close } = await startStudioHttp(db, { recall: openRecallHttp(db, activity) }, { sessions: studio });
+  const api = studioJsonApi<{ id: string; currentTurnId: string }>(origin);
+  const actualFetch = globalThis.fetch;
+  const results = new Map<string, string>();
+  let round = 0;
+  const conceptId = stableId('interaction', 'addition');
+  const mock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    if (!String(url).startsWith(baseUrl)) return actualFetch(url, init);
+    const req = JSON.parse(String(init?.body));
+    for (const msg of req.messages) if (msg.role === 'tool') results.set(msg.tool_call_id, msg.content);
+    const call = toolCall('ask-' + round, 'ask_learner', {
+      ...prompt, ...(round === 1 && { intent: 'probe' }), ...(round === 4 && { intent: 'diagnose', conceptIds: [conceptId] }),
+    });
+    const done = [3, 5].includes(round++);
+    const delta = done ? { content: '我们继续学习加法。' } : { tool_calls: [{ index: 0, ...call }] };
+    return sseResponse(responseFrame(delta, model, done ? 'stop' : 'tool_calls') + 'data: [DONE]\n\n');
+  });
+  async function runWorker() {
+    await relayPending(db, async (_, intent) => {
+      const ref = await acknowledgeStartedWork(db, intent, 'pending');
+      if (ref) await teach(db, ref);
+    }, 'pending');
+  }
+  const start = async (requestId: string) => {
+    const started = await api('POST', '/api/sessions', { caseId: 'companion', requestId, question: '请考考我的加法' });
+    expect(started.status, JSON.stringify(started.body)).toBe(202);
+    await runWorker();
+    return started.body.id;
+  };
+  try {
+    const turn = await start('first-probe');
+    const store = createAgentCheckpointStore(db, studioLearner, turn);
+    expect(await store.status(turn), JSON.stringify(await getSession(db, turn))).toBe('suspended');
+    const first = await readPrompt(origin, turn);
+    const respond = (id: string, input: object) => api('POST', '/api/interactions/' + id + '/respond', input);
+    expect((await respond(first, { skipped: true, answers })).status).toBe(400);
+    expect((await respond(first, { answers })).status).toBe(202);
+    expect((await respond(first, { answers })).status).toBe(409);
+    await runWorker();
+    expect(JSON.parse(results.get('ask-0')!)).toMatchObject({ answers, outcome: 'correct' });
+    const second = await readPrompt(origin, turn);
+    expect(second).not.toBe(first);
+    expect((await respond(second, { skipped: true })).status).toBe(202);
+    await runWorker();
+    expect(JSON.parse(results.get('ask-1')!)).toMatchObject({ skipped: true });
+    expect(results.get('ask-2')).toContain('limit_exceeded');
+    expect(await store.status(turn)).toBe('completed');
+    expect((await getSession(db, turn)).status).toBe('ready');
+    const checks = await db.query(`SELECT r.data->>'outcome' AS outcome, r.data->>'evidenceTier' AS tier
+      FROM facts f JOIN fact_revs r ON r.fact_id=f.id WHERE f.type='activity.interactiveCheck' ORDER BY r.tick`);
+    expect(checks.rows).toEqual([{ outcome: 'correct', tier: 'assisted' }, { outcome: 'skipped', tier: 'assisted' }]);
+    expect((await db.query("SELECT 1 FROM retrieval_index WHERE fact_type='activity.interactiveCheck'")).rowCount).toBe(1);
+    expect((await db.query("SELECT 1 FROM facts WHERE type IN ('content.asset','activity.workbookPaper','activity.workbookAttempt')"))
+      .rowCount).toBe(0);
+    const { send } = studioTestCommands(db, [activity], 'interactive', 'teaching');
+    await send('activity.saveWorkspaceEntry', 'addition', {
+      id: conceptId, entry: { kind: 'concept', title: '加法', body: '计算总数', tags: [], links: [] }, basis: [],
+    });
+    const cold = await start('cold-probe');
+    const coldId = await readPrompt(origin, cold);
+    expect((await respond(coldId, { answers })).status).toBe(202);
+    await runWorker();
+    expect((await db.query("SELECT data->>'evidenceTier' AS tier FROM fact_revs WHERE fact_id=$1", [coldId])).rows)
+      .toEqual([{ tier: 'independent_witnessed' }]);
+    const other = await start('next-probe');
+    const pending = await readPrompt(origin, other);
+    const next = await api('POST', '/api/sessions/' + other + '/answers', {
+      answer: '换个话题', requestId: 'new-topic', parentId: other,
+    });
+    expect(next.status).toBe(202);
+    expect(next.body.currentTurnId).not.toBe(other);
+    expect(await createAgentCheckpointStore(db, studioLearner, other).status(other)).toBe('abandoned');
+    expect((await respond(pending, { answers })).status).toBe(409);
+  } finally {
+    mock.mockRestore();
+    await stop();
+    await close();
+    config.close();
+  }
+}, { timeout: 20000 });

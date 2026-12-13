@@ -36,7 +36,7 @@ export function frozenAnswerSets(item: Item, criterion: AssessmentCriterion, rel
   return parsedSets;
 }
 
-function matchesFrozenValue(expected: AssessmentAnswerValue, actual: AssessmentAnswerValue) {
+export function matchesFrozenValue(expected: AssessmentAnswerValue, actual: AssessmentAnswerValue) {
   if (expected.kind !== 'numeric' || actual.kind !== 'numeric') return sameJsonValue(expected, actual);
   const [left, right] = [numericAnswerRational(expected.value), numericAnswerRational(actual.value)];
   return expected.unit === actual.unit && left !== null && right !== null && compareRationals(left, right) === 0;

@@ -167,7 +167,10 @@ async function adjustmentEvidence(tx: k.ReadTransaction, check: k.ExternalSource
   return { mode: 'adjust' as const, evidence, ...(!evidence.length ? { noteOnly: true } : {}), evidenceTurn };
 }
 
-export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.CommandHooks) {
+export function openClassrooms(
+  db: k.Db, activity: LoadedModule, hooks: k.CommandHooks,
+  abandonInteraction?: (session: string, turn: string) => Promise<boolean>,
+) {
   const host = hc.studioHost(db);
   const readScope = <T>(readOnly: boolean, fn: (tx: k.ReadTransaction, check: k.ExternalSourceCheck) => Promise<T>) =>
     externalScope(db, { readOnly }).read(fn);
@@ -537,6 +540,10 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
       const blockId = typeof raw.blockId === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(raw.blockId) ? raw.blockId : undefined;
       const block = blockId ? { blockId } : {};
       const turnId = k.factId(k.stableId('classroom-chat', id, requestId));
+      if (abandonInteraction) {
+        const { state } = await handleErrors(() => readScope(true, (tx, check) => readClassroom(tx, id, check)));
+        if (state.lastTurnId !== turnId) await abandonInteraction(state.sessionId, state.lastTurnId);
+      }
       const classroom = await updateClassroom(
         id,
         requestId,

@@ -342,7 +342,10 @@ function calculationEvidence(scope: TextbookMasteryScope, buckets: ReadonlyMap<s
   }
 
   for (const { event, witnesses } of batch?.auxiliaryEvidence ?? []) {
-    if (event.help_level === 'independent' || event.help_level === 'unknown' || event.exam_pacing ||
+    const witnessed = event.method === 'interactive_check' && event.concept_ids.length === 1 &&
+      witnesses.some(w => w.type === 'activity.interactiveCheck' && w.id === event.ref && w.rev === event.rev) &&
+      witnesses.some(w => w.type === 'activity.studyTurn');
+    if ((!witnessed && event.help_level === 'independent') || event.help_level === 'unknown' || event.exam_pacing ||
         !(Date.parse(event.occurred_at) <= cutoff) || !witnesses.length ||
         !witnesses.every(ref => isLocalMasteryWitness(ref, scope))) continue;
     const linked = event.concept_ids.filter(id => concepts.has(id));

@@ -415,7 +415,7 @@ function bindTurnMcp(grants: TurnRequest['grants'], agent: boolean, settings: Pr
   return { mcpGrants: grants, mcpRevision: mcpRevision(grants, settings) };
 }
 
-async function queueSubmittedTurn(tx: DbTransaction, tick: Tick, id: FactId) {
+async function queueSubmittedTurn(tx: DbTransaction, tick: Tick, id: FactId, resume = false) {
   const submission = studyTurn((await readOwnStudyTurn(tx, id)).value);
   if (submission.classroom?.mode === 'prepared') return;
   const origin = submission.parentId ? await readOriginTurn(tx, submission.sessionId) : submission;
@@ -433,7 +433,9 @@ async function queueSubmittedTurn(tx: DbTransaction, tick: Tick, id: FactId) {
   }
   if (origin.attachment && !(await attachmentCurrent(tx, origin)))
     throw new RequestError(409, '选段的原件或版本已经变化，请重新打开原文。');
-  await tx.insert('slot_state', { learner_id: tx.learner, slot_type: slotType, slot_key: id, scope_keys: '{}', changed_tick: tick });
+  if (!resume) {
+    await tx.insert('slot_state', { learner_id: tx.learner, slot_type: slotType, slot_key: id, scope_keys: '{}', changed_tick: tick });
+  }
   const deriver = submission.learningToolsVersion ? learningToolsMethod : guarded ? confirmedTeachingMethod : methodName;
   await requestWork(tx, tick, { slotType, slotKey: id, deriver }, guarded ? 'routed_pending' : 'pending');
 }
@@ -600,8 +602,9 @@ export async function openStudio(
   }
 
   return {
-    classrooms: openClassrooms(db, activity, hooks),
+    classrooms: openClassrooms(db, activity, hooks, abandonInteraction),
     abandonInteraction,
+    requeueTurn: (tx: DbTransaction, tick: Tick, id: FactId) => queueSubmittedTurn(tx, tick, id, true),
     start: async (selected: CaseId, reqId: string, question?: unknown, shared?: unknown, ...rest: unknown[]) => {
       const answer = isAgentCase(selected) ? requestText(question, 'question', '请输入 1 至 4000 字的问题。', 4000) : null;
       let attachment;

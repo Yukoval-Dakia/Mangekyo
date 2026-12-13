@@ -10,3 +10,13 @@ export {
 export { SIM_CHANNEL, simBindings, simPatch, type SimState } from './sim.ts';
 export { SIM_SHELL } from './sim-shell.ts';
 export { forbiddenMkxAssessmentText, validateMkxAssessmentBindings, type MkxSlot } from './assessment.ts';
+
+/** Only the public capture contract crosses SSE. Grading criteria stay on the server. */
+export type InteractionPrompt = {
+  visualMode?: 'simple';
+  checkId: string;
+  promptMkx: string;
+  fallback: string;
+  slots: readonly import('./assessment.ts').MkxSlot[];
+  skippable: boolean;
+};

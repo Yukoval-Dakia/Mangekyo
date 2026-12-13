@@ -1,4 +1,4 @@
-export { createAgentCheckpointStore, ensureAgentCheckpoints } from './agent-checkpoints.ts';
+export { createAgentCheckpointStore, ensureAgentCheckpoints, readAgentSuspension, queueAgentResponse } from './agent-checkpoints.ts';
 // Host-only kernel runtime barrel (ADR-0018, ADR-0027): explicit named exports only.
 // Every name below is imported by runtime/host; never reintroduce `export *` here.
 export {
@@ -76,3 +76,4 @@ export {
   readLatestTodoUnavailable, readTodo, recordTodoEvent, rememberTodoUnavailable, saveFactWatermark, type TodoDeferral, todoSlot,
   type TodoSpec
 } from './work/todos.ts';
+export { indexLearningCheck } from './retrieval-store.ts';

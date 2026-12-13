@@ -4,7 +4,7 @@ import {
 import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import {
   AgentBudgets, extractJsonObject, globalTurnSteeringRegistry, runAgent, ToolRegistry,
-  type AgentSpec, type AgentTurnMessage,
+  type AgentRunOptions, type AgentSpec, type AgentTurnMessage,
 } from '@mangekyo/executor-agent-platform';
 import { providerProtocol, TeachingError, type CompletionUsage } from '@mangekyo/executor-llm-transport';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
@@ -109,6 +109,8 @@ function purePresentationWorkspace<TWitness extends TurnWorkspaceWitness, TWrite
   };
 }
 
+export class InteractionSuspended extends Error {}
+
 export async function runCompanionAgent(
   initial: AgentTurnMessage[],
   options: StudyAgentOptions & { discoverTools?: boolean; metadataOnlyMessage?: AgentTurnMessage; probeOnly?: true; useMkx?: boolean },
@@ -156,14 +158,16 @@ export async function runCompanionAgent(
         if (delivery) deliveries.set(callId, delivery);
       },
     });
-    const { specs, residentHints } = built;
+    const { residentHints } = built;
+    const specs = options.interaction ? [...built.specs, options.interaction.tool] : built.specs;
     const skills = built.skills ?? options.skillRegistry;
-    // Preserve the advertised tool schemas and cache key, but never execute a tool for a micro-check.
+    // Preserve the advertised tool schemas and cache key, but only permit the learner prompt during a micro-check.
     const registry = new ToolRegistry({
       synonyms: companionSynonyms,
-      specs: options.probeOnly ? [...specs, ...skills?.createTools() ?? []].map(spec => ({
-        ...spec, execute: async () => ({ isError: true, content: '只需一句话，不使用工具。', summary: '未调用工具' }),
-      })) : specs,
+      specs: options.probeOnly ? [...specs, ...skills?.createTools() ?? []].map(spec => {
+        if (spec === options.interaction?.tool) return spec;
+        return { ...spec, execute: async () => ({ isError: true, content: '只需一句话，不使用工具。', summary: '未调用工具' }) };
+      }) : specs,
       toolSurface: {
         kind: specs.some(spec => spec.discoverable) ? 'progressive' : 'resident',
         archive: Boolean(options.tools || options.learningTools),
@@ -236,49 +240,54 @@ export async function runCompanionAgent(
       if (streamReply && options.onActivity) return options.onActivity(a);
     };
     const previewState = new Map<string, { lastAt: number; lastSig: string }>();
-    return (
-      await runAgent(spec, messages, {
-        provider: options.provider,
-        ...(options.signal ? { signal: options.signal } : {}),
-        ...(options.turnId ? { turnId: options.turnId, steeringRegistry: globalTurnSteeringRegistry } : {}),
-        effectLedger: ledgerFromRunEffect(
-          options.runEffect,
-          { jitContext: Boolean(options.jitContext), learningMemory: Boolean(options.learningMemory) },
-          u => {
-            lastUsage = u;
-          },
-        ),
-        requireDispatch: Boolean(options.jitContext),
-        legacyReadOrder: !options.learningTools,
-        ...(options.turnTimeoutMs !== undefined ? { turnTimeoutMs: options.turnTimeoutMs } : {}),
-        useRecoveryGuard: Boolean(options.learningTools),
-        sink: {
-          ...forwardProgress(options.onProgress),
-          ...(streamReply && options.onTextDelta ? { onTextDelta: options.onTextDelta } : {}),
-          onThinking: delta => emit({ kind: 'thinking', delta }),
-          onToolStart: info => emit({ kind: 'tool', step: { ...info, status: 'running' } }),
-          onToolCallDelta: info => {
-            if (!streamReply || !options.onActivity || info.name !== 'mount_artifact' || mountGuard.exhausted()) return;
-            const now = Date.now();
-            const prev = previewState.get(info.id);
-            if (prev && now - prev.lastAt < PREVIEW_THROTTLE_MS) return;
-            const preview = extractStreamingArtifactPreview(info.arguments);
-            if (!preview) return;
-            const bounded = compactStreamingPreview(preview);
-            const sig = JSON.stringify(bounded);
-            if (prev?.lastSig === sig) return;
-            previewState.set(info.id, { lastAt: now, lastSig: sig });
-            return emit({ kind: 'artifact_preview', id: info.id, view: bounded });
-          },
-          onToolEnd: info => {
-            if (info.status === 'done' && info.name === 'propose_standing_directive') receipts.draft = true;
-            if (info.status === 'done' && info.name === 'save_belief') receipts.memory = true;
-            return emit({ kind: 'tool', step: info });
-          },
+    const runOptions: AgentRunOptions = {
+      provider: options.provider,
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.turnId ? { turnId: options.turnId, steeringRegistry: globalTurnSteeringRegistry } : {}),
+      effectLedger: ledgerFromRunEffect(
+        options.runEffect,
+        { jitContext: Boolean(options.jitContext), learningMemory: Boolean(options.learningMemory) },
+        u => {
+          lastUsage = u;
         },
-      })
-    ).output;
+      ),
+      requireDispatch: Boolean(options.jitContext),
+      legacyReadOrder: !options.learningTools,
+      ...(options.turnTimeoutMs !== undefined ? { turnTimeoutMs: options.turnTimeoutMs } : {}),
+      useRecoveryGuard: Boolean(options.learningTools),
+      sink: {
+        ...forwardProgress(options.onProgress),
+        ...(streamReply && options.onTextDelta ? { onTextDelta: options.onTextDelta } : {}),
+        onThinking: delta => emit({ kind: 'thinking', delta }),
+        onToolStart: info => emit({ kind: 'tool', step: { ...info, status: 'running' } }),
+        onToolCallDelta: info => {
+          if (!streamReply || !options.onActivity || info.name !== 'mount_artifact' || mountGuard.exhausted()) return;
+          const now = Date.now();
+          const prev = previewState.get(info.id);
+          if (prev && now - prev.lastAt < PREVIEW_THROTTLE_MS) return;
+          const preview = extractStreamingArtifactPreview(info.arguments);
+          if (!preview) return;
+          const bounded = compactStreamingPreview(preview);
+          const sig = JSON.stringify(bounded);
+          if (prev?.lastSig === sig) return;
+          previewState.set(info.id, { lastAt: now, lastSig: sig });
+          return emit({ kind: 'artifact_preview', id: info.id, view: bounded });
+        },
+        onToolEnd: info => {
+          if (info.status === 'done' && info.name === 'propose_standing_directive') receipts.draft = true;
+          if (info.status === 'done' && info.name === 'save_belief') receipts.memory = true;
+          return emit({ kind: 'tool', step: info });
+        },
+      },
+    };
+    if (!options.interaction) return (await runAgent(spec, messages, runOptions)).output;
+    const outcome = await runAgent(spec, messages, {
+      ...runOptions, checkpointStore: options.interaction.store, maxSuspensions: 2,
+    });
+    if (outcome.kind === 'suspended') throw new InteractionSuspended();
+    return outcome.result.output;
   } catch (error) {
+    if (error instanceof InteractionSuspended) throw error;
     throw mapAgentErrorToTeachingError(error);
   } finally {
     await connections.close();
@@ -378,6 +387,7 @@ export async function executeCompanionTurn<
     slotKey: string;
     slotType: string;
     submission: TTurn;
+    interaction?: StudyAgentOptions['interaction'];
     learningV1: boolean;
     mkxCanary?: boolean;
     allowDirectiveDraft?: boolean;
@@ -598,6 +608,7 @@ export async function executeCompanionTurn<
     material,
     {
       turnId: slotKey,
+      interaction: !teachingCraft?.sealedAssessment && !teachingCraft?.carePaused ? params.interaction : undefined,
       hintHistory: history.hintHistory,
       mkxCanary: submission.caseId === 'companion' && !classroom && !publishedFormalArtifact &&
         attachment?.mode !== 'prepare' && submission.attachment?.mode !== 'prepare' &&

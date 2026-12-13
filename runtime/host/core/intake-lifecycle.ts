@@ -151,7 +151,7 @@ export const teachingErasure: SessionErasure = {
     await deleteSessionEffects(tx, { learner, label: 'bus-passage-annotation', sourceIds: erased });
     const ownerAndErasedSet = new Set([...erased, ...owners]);
     const erasedSet = new Set(erased);
-    const currentTypes = ['activity.studyTurn', calcArtifactFactType, 'content.calcArtifact'];
+    const currentTypes = ['activity.studyTurn', 'activity.interactiveCheck', calcArtifactFactType, 'content.calcArtifact'];
     const [currentRows, rev1Rows] = await Promise.all([
       readFactsWithRevs(tx, { learnerId: learner, types: currentTypes, includeRetracted: true, includeTombstoned: true }),
       readFactRevHistory(tx, {
@@ -185,6 +185,7 @@ type IntakeWorkPair = { readonly document: FactSnapshot; readonly material: Fact
 export class StoppedIntakeWork extends Error {}
 
 const plainFactErasureTypes = new Set([
+  'activity.interactiveCheck',
   'activity.studyTurn',
   'content.textbookPage',
   'activity.workbookPaper',
