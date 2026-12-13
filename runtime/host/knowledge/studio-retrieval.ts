@@ -157,16 +157,39 @@ export async function openStudioRetrieval(
       basis.some(ref => ref.id === item.id && ref.rev === item.rev && ref.epoch === item.accessEpoch))) return;
     return { ...misconception, text: short(assertion.text, 60) };
   }
-  const causes = memoAsync(async (concept: string) => {
+  const allCauses = memoAsync(async () => {
     const canRead = typeof recipient === 'function' ? recipient : () => true;
-    return (await readMisconceptions(tx, canRead, concept ? [concept] : undefined)).items;
+    return (await readMisconceptions(tx, canRead)).items;
   });
+  async function loadExtraCandidates() {
+    const items = await allCauses();
+    const out = [];
+    for (const item of items) {
+      const { fact, value, sources } = item;
+      if (fact.type !== 'learner.misconception' || held.has(fact.ref.id) || held.has(value.id) || held.has(value.conceptId) ||
+          sources.some(s => held.has(s.ref.id)) || (ownTurn && sources.some(s => s.ref.id === ownTurn))) continue;
+      let latestMs = 0;
+      for (const s of sources) {
+        const raw = record(s).submittedAt ?? record(s).occurredAt ?? record(s).declaredAt;
+        const ts = typeof raw === 'string' ? Date.parse(raw) : NaN;
+        if (Number.isFinite(ts) && ts > latestMs) latestMs = ts;
+      }
+      out.push({
+        id: fact.ref.id, rev: fact.ref.rev, epoch: fact.accessEpoch, type: fact.type, tier: 'warm' as const,
+        concepts: [value.conceptId], terms: value.rule, tags: value.errorStage ? [value.errorStage] : [],
+        occurredAt: latestMs > 0 ? new Date(latestMs) : now, validUntil: null, floor: 0.45,
+        hits: 0, misses: 0, streak: 0, basis: sources.map(s => s.ref.id), lexical: 0,
+        recentRank: null, examId: null, conclusionTier: 'deductive' as const,
+      });
+    }
+    return out;
+  }
   async function openCause(fact: FactSnapshot, basis: GatewayWitness[]): Promise<SoftSignal | undefined> {
     const raw = record(fact);
     const concept = String(raw.conceptId ?? (raw.scope as { object?: string })?.object ?? '');
     if (held.has(concept)) return;
-    const item = (await causes(concept)).find(m => m.fact.ref.id === fact.ref.id);
-    if (!item || (ownTurn && item.sources.some(s => s.ref.id === ownTurn))) return;
+    const item = (await allCauses()).find(m => m.fact.ref.id === fact.ref.id);
+    if (!item || held.has(item.value.id) || (ownTurn && item.sources.some(s => s.ref.id === ownTurn))) return;
     for (const s of item.sources) {
       if (!await openMatching(witness(s))) return;
       basis.push(witness(s));
@@ -240,7 +263,7 @@ export async function openStudioRetrieval(
     return softPoint(fact, basis, held, signal);
   }
 
-  return { held, now, openNode, openEdge, openCandidate };
+  return { held, now, openNode, openEdge, openCandidate, loadExtraCandidates };
 }
 
 export async function retrieveStudioContext(

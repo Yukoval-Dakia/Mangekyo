@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { recallStudy } from '@mangekyo/executor-memory-engine/facade';
 import { factId, listLiveFactRows, stableId } from '@mangekyo/kernel/host-api';
 import { buildPocketCheatSheetData } from '@mangekyo/module-plan/views/offline-deliverables';
 import { extractTodaySignalsFromC5 } from '@mangekyo/module-plan/views/today-c5-signals';
@@ -10,6 +11,7 @@ import { createLearnerContextAssembler, loadAuthoringBasis } from '../learner-co
 import { examMisconceptions } from '../organizer.ts';
 import { readMisconceptions } from '../misconceptions.ts';
 import { readRecallPreview } from '../recall-preview.ts';
+import { retrieveStudioContext } from '../studio-retrieval.ts';
 import { readElasticSediments } from '../textbook-sediments.ts';
 
 const id = (key: string) => factId(stableId('MAN-303', key));
@@ -125,12 +127,8 @@ it('MAN-303 暂不带入收起聚合后的整条错因，且回忆预览精确�
     const send = host.boundHandler([await studioModule('activity'), await studioModule('learner')], createStudioCommandHooks());
     const c1 = id('c1'), c2 = id('c2'), pMulti = id('paper-multi'), att1 = id('att-1'), att2 = id('att-2');
     await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
-      await seedStudioFact(tx, tick, c1, 'content.asset', {
-        kind: 'concept', title: '牛顿第一定律', canonicalName: '牛顿第一定律', aliases: [], merged_into: null,
-      }, purpose);
-      await seedStudioFact(tx, tick, c2, 'content.asset', {
-        kind: 'concept', title: '欧姆定律', canonicalName: '欧姆定律', aliases: [], merged_into: null,
-      }, purpose);
+      await seedStudioFact(tx, tick, c1, 'content.asset', { kind: 'concept', title: '牛顿第一定律', blocks: [] }, purpose);
+      await seedStudioFact(tx, tick, c2, 'content.asset', { kind: 'concept', title: '欧姆定律', blocks: [] }, purpose);
     }));
     await send({
       type: 'activity.saveWorkbookPaper', purpose: 'storage', requestId: 'man303-multi-paper',
@@ -163,9 +161,19 @@ it('MAN-303 暂不带入收起聚合后的整条错因，且回忆预览精确�
     const preview2 = await host.snapshot(tx => readRecallPreview(tx, m2.fact.ref.id, m2.fact.ref.rev, m2.fact.accessEpoch));
     expect(preview2?.excerpt).toContain('第二题欧姆计算');
     expect(preview2?.excerpt).not.toContain('第一题惯性判断');
+    const recalledBefore = await host.snapshot(tx =>
+      retrieveStudioContext(tx, { scene: 'companion_turn', query: '惯性判断', anchors: [c1] }, () => true, recallStudy),
+    );
+    expect(recalledBefore.keypoints.some(k => k.topic === 'misconception' && k.factRef?.id === m1.fact.ref.id)).toBe(true);
     await host.lockedTx(tx => tx.withLearnerWrite(tick =>
       seedStudioFact(tx, tick, id('hold-m1'), 'companion.memoryHold', { target: m1.fact.ref.id, held: true }, ['storage'])));
     const afterHold = (await host.snapshot(tx => readMisconceptions(tx, () => true))).items;
     expect(afterHold.some(i => i.value.conceptId === c1)).toBe(false);
     expect(afterHold.some(i => i.value.conceptId === c2)).toBe(true);
+    const recalledAfter = await host.snapshot(tx =>
+      retrieveStudioContext(tx, { scene: 'companion_turn', query: '惯性判断', anchors: [c1] }, () => true, recallStudy),
+    );
+    expect(recalledAfter.keypoints.some(k => k.topic === 'misconception' &&
+      (k.factRef?.id === m1.fact.ref.id || k.sourceRefs.some(r => r.id === att2)))).toBe(false);
+    expect(recalledAfter.keypoints.some(k => k.topic === 'misconception' && k.factRef?.id === m2.fact.ref.id)).toBe(true);
   }, { postgres: Boolean(testDatabaseUrl) }));
