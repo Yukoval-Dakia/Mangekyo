@@ -26,6 +26,7 @@ import {
 } from './workbook-correction.ts';
 import { workbookCorrectionTarget, workbookCorrectionType, type SavedCorrection } from './workbook-correction-values.ts';
 import { workbookStepVerdicts } from './workbook-derivation.ts';
+import type { StepAssessment } from './workbook-step-checks.ts';
 import { isWorkbookUnavailable } from './workbook-read-helpers.ts';
 import {
   independentlyAuthoredPaper, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType,
@@ -131,7 +132,7 @@ export async function loadWorkbookDetail<
   tx: ReadTransaction, paperId: FactId, snapshot: WorkbookPaperSnapshot,
   projectQuestions: (paper: WorkbookPaper, mount: PaperMount) => Promise<TQuestion[]>,
   formalAssessment: (paper: WorkbookPaper, ref: FactRevisionRef) => Promise<{
-    view: TFormal; result: Parameters<typeof workbookCorrectionItems>[2];
+    view: TFormal; result: StepAssessment | undefined;
   } | undefined>,
   attemptLimit?: number,
 ) {
@@ -199,7 +200,7 @@ export async function loadWorkbookDetail<
 
 export async function readWorkbookCorrectionHistory(
   tx: ReadTransaction, data: ReturnType<typeof workbookCorrectionTarget>,
-  formalResult: (paper: WorkbookPaper, ref: FactRevisionRef) => Promise<Parameters<typeof workbookCorrectionItems>[2]>,
+  formalResult: (paper: WorkbookPaper, ref: FactRevisionRef) => Promise<StepAssessment | undefined>,
 ) {
   const read = storageRead(tx);
   const { fact, attempt, question, index } = await openWorkbookCorrectionTarget(read, data);

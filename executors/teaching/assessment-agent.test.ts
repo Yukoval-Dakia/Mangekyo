@@ -12,6 +12,10 @@ it.each([
   const result = await assessWithAgent({question:'求平均速度', answer:'150÷3=45', rubric:'看模型与数值'}, deps);
   expect(result.verdict).toBe(expected);
   expect(result.evidence).toEqual(expected === 'pending' ? [] : ['150÷3=45']);
+  expect(result.checks).toEqual(expected === 'pending' ? undefined : [
+    { criterion: '总量模型', status: 'met', evidence: quote },
+    { criterion: '除法', status: 'unmet', evidence: quote },
+  ]);
 });
 
 it('sends only the approved search topic and reuses the completed search on replay', async () => {

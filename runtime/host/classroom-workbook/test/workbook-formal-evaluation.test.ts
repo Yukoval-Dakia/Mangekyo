@@ -69,3 +69,59 @@ it('正式评阅按题序执行，未授权、未交和超预算题不发送', a
     });
   }, { postgres: false });
 }, 25_000);
+
+it('MAN-273 正式评估按各项原文定位，修补回执与重读使用同一份分项依据', async () => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const paperId = factId(stableId('formal-step-checks'));
+    const ref = { id: paperId, rev: 1 };
+    const draft = workbookDraft({
+      title: '电磁感应', questions: [{ id: 'q1', kind: 'rubric', prompt: '推导感应电流', rubric: '总分 9 分' }],
+    });
+    const assessmentRelease = prepareWorkbookRelease({
+      items: [{
+        itemId: 'q1', promptRef: ref, slots: [{ slotId: 'answer', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] }],
+        criteria: [{
+          criterionId: 'result', inputs: [{ slotId: 'answer', path: '' }], evaluator: workbookTextEvaluator, maximum: 9,
+          missingEvidence: 'insufficient-evidence', parameters: { routeId: 'physics' },
+          source: { kind: 'product-rubric', ref, path: '/questions/0/rubric' },
+        }],
+      }],
+    }, paperId, draft);
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+      seedStudioFact(tx, tick, paperId, workbookPaperType, { ...draft, assessmentRelease, savedAt: new Date().toISOString() },
+        ['storage', workbookAssessmentPurpose])));
+    const assessment = openWorkbookAssessment(db, {
+      async resolveAssessmentRoute(id) {
+        return {
+          id, async reserve() { return true; },
+          async score(_, dispatch) {
+            return dispatch(async () => ({
+              state: 'scored', reportedModel: 'fixture', feedback: '请检查列式', quote: 'E=BLv', earned: 6,
+              checks: [
+                { criterion: '电动势', status: 'met', evidence: 'E=BLv' },
+                { criterion: '电流', status: 'unmet', evidence: 'I=ER' },
+                { criterion: '能量', status: 'met', evidence: 'W=Q' },
+              ],
+            }));
+          },
+        };
+      },
+    });
+    const workbook = openWorkbook(db, await studioModule('activity'), { assessment });
+    const answers = { q1: 'E=BLv\nI=ER\nW=Q' };
+    await workbook.submit(paperId, { requestId: 'step-attempt', answers, assessmentConsent: ['q1'] });
+    await relayPending(db, ref => assessment.execute(ref));
+    const attempt = (await workbook.get(paperId)).attempts[0]!;
+    expect(attempt.stepVerdicts?.q1).toMatchObject([
+      { status: 'valid' }, { stepIndex: 1, status: 'first_divergence', tentative: false }, { status: 'valid' },
+    ]);
+    const repair = { itemId: 'q1', attemptRev: attempt.rev, requestId: 'step-repair', revisedStepText: 'I=E/R' };
+    await expect(workbook.repairStep(paperId, attempt.id, { ...repair, repairedStepIndex: 2 }, '0')).rejects.toThrow();
+    const receipt = await workbook.repairStep(paperId, attempt.id, { ...repair, repairedStepIndex: 1 }, '0');
+    expect(receipt).toMatchObject({ evidenceTrack: 'assisted_weak', independentStrongEvidence: false });
+    expect(receipt.stepVerdicts[1]).toMatchObject({ stepIndex: 1, stepText: 'I=E/R' });
+    const restored = (await workbook.get(paperId)).attempts[0]!;
+    expect(restored.stepVerdicts?.q1).toEqual(receipt.stepVerdicts);
+    expect(restored.answers).toEqual(answers);
+  }, { postgres: false });
+}, 25_000);

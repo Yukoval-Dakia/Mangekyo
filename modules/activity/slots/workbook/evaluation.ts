@@ -1,7 +1,7 @@
 import { isAssessmentErrorStage, type AssessmentCriterion } from '../../views/assessment-values.ts';
 import { optionalRecord, sameJsonValue } from '../../views/validation.ts';
 import type { WorkbookEvaluation } from '../../views/workbook-assessment-values.ts';
-import { gradingText as text, type GradingConstraints } from '../../views/workbook-grading-rules.ts';
+import { gradingText as text, workbookChecks, type GradingConstraints } from '../../views/workbook-grading-rules.ts';
 
 export function parseWorkbookReply(value: unknown, checkLinkBudget: boolean) {
   const { state, reportedModel, feedback, quote, earned, error_stage, materialEvidence: links } = optionalRecord(value) ?? {};
@@ -12,7 +12,11 @@ export function parseWorkbookReply(value: unknown, checkLinkBudget: boolean) {
   ) return null;
   if (state === 'insufficient-evidence') return { state, reportedModel } as const;
   if (!text(feedback, 1500) || !text(quote, 500)) return null;
-  const details = { ...(error_stage == null ? {} : { error_stage }), ...(links === undefined ? {} : { materialEvidence: links }) };
+  const checks = workbookChecks(optionalRecord(value)?.checks);
+  const details = {
+    ...(error_stage == null ? {} : { error_stage }), ...(links === undefined ? {} : { materialEvidence: links }),
+    ...(checks && { checks }),
+  };
   if (state === 'qualitative') return { state, reportedModel, feedback, quote, ...details } as const;
   return state === 'scored' && typeof earned === 'number' && Number.isFinite(earned)
     ? ({ state, reportedModel, feedback, quote, earned, ...details } as const)
@@ -47,7 +51,8 @@ export function assessWorkbookReceipt(
     pairs.set(link.criterionRef, { quote: link.quote, materialQuote: link.materialQuote });
   }
   const links = pairs.size ? { materialEvidence: Object.fromEntries(pairs) } : {};
-  const verified = { receipt: { ...observed, quote: reply.quote }, ...links };
+  const checks = reply.checks?.filter(check => answer.includes(check.evidence));
+  const verified = { receipt: { ...observed, quote: reply.quote, ...(checks?.length && { checks }) }, ...links };
   const feedback = { feedback: reply.feedback, evidence: criterion.inputs };
   const stage = reply.error_stage ? { errorStage: reply.error_stage } : {};
   if (reply.state === 'qualitative' && criterion.maximum === null) {

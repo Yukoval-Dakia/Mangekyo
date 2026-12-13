@@ -17,6 +17,7 @@ import {
   isAssessmentErrorStage, openCritiqueValue, type AssessmentErrorStage, type AssessmentRelease, type OpenCritique,
 } from './assessment-values.ts';
 import { isValidScore, openFactOrNull, optionalRecord, parseEnum, recordAt, sameJsonValue, tryOr } from './validation.ts';
+import { workbookChecks, type WorkbookCheck } from './workbook-grading-rules.ts';
 import {
   checkWorkbookQuestionAttachments, parseWorkbookQuestionAttachments,
   type WorkbookQuestionAttachments, type WorkbookQuestionAttachmentViews,
@@ -125,6 +126,7 @@ export type WorkbookRubricAssessment = {
   rubricVersion: string; rubric: string; providerBaseUrl: string; requestedModel?: string; providerId?: string;
   providerProtocol?: string; verdict: WorkbookAssessmentVerdict; score?: { earned: number; maximum: number };
   critique?: OpenCritique;
+  checks?: readonly WorkbookCheck[];
   errorStage?: WorkbookErrorStage; feedback: string; evidence: string[]; trace: string[]; reportedModel?: string;
 };
 export type WorkbookRubricAssessmentView = WorkbookRubricAssessment & { id: string };
@@ -276,6 +278,7 @@ export function workbookAssessmentResult(input: unknown, draft?: string) {
   if (score && !isValidScore(score)) throw new Error('批改得分无效。');
   const verdict = parseEnum(row.verdict, assessmentVerdicts, () => new Error('评分标准批改结果无效。'));
   const evidence = stringList(row.evidence, '批改依据');
+  const checks = workbookChecks(row.checks);
   const { errorStage } = row;
   if (errorStage !== undefined && (!isAssessmentErrorStage(errorStage) || (verdict !== 'incorrect' && verdict !== 'partial') || !evidence.length ||
       (score !== undefined && score.earned >= score.maximum))) throw new Error('错步分类须有错答判定及合法枚举。');
@@ -283,6 +286,7 @@ export function workbookAssessmentResult(input: unknown, draft?: string) {
   if (critique && score) throw new Error('开放作答双轨批注不得携带伪总分。');
   return {
     ...(critique && { critique }),
+    ...(checks && { checks }),
     verdict, ...(score ? { score: { earned: score.earned, maximum: score.maximum } } : {}),
     ...(errorStage === undefined ? {} : { errorStage }),
     feedback: text(row.feedback, '批改说明', 8000), evidence, trace: stringList(row.trace, '工具轨迹'),

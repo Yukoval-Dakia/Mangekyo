@@ -24,6 +24,7 @@ const errorStages = ['reading', 'modeling', 'strategy', 'execution', 'expression
 type ErrorStage = (typeof errorStages)[number];
 export type Assessment = {
   verdict: 'correct' | 'partial' | 'incorrect' | 'pending'; feedback: string;
+  checks?: readonly { criterion: string; status: 'met' | 'unmet' | 'partial'; evidence: string }[];
   score?: { earned: number; maximum: number }; errorStage?: ErrorStage;
   evidence: string[]; trace: string[]; materialEvidence?: readonly MaterialEvidence[];
   reportedModel?: string; usage?: CompletionUsage;
@@ -105,6 +106,7 @@ function parseAssessmentOutput(
   }
   if (gatePending || !Array.isArray(output.checks) || !output.checks.length || output.checks.length > 12) return pending;
   const feedback: string[] = [], materialEvidence: MaterialEvidence[] = [];
+  const checks: NonNullable<Assessment['checks']>[number][] = [];
   const seenRefs = new Set<string>();
   let earned = 0, rawEarned = 0, possible = 0, materialMissing = false, hasCredit = false;
   for (const item of output.checks as Record<string, unknown>[]) {
@@ -128,7 +130,14 @@ function parseAssessmentOutput(
       }
     }
     if (!missingLink && (item.status === 'correct' || item.status === 'partial')) hasCredit = true;
-    let mark: string = labels[missingLink ? 'incorrect' : item.status];
+    const status = missingLink ? 'incorrect' : item.status;
+    let mark: string = labels[status];
+    if (status !== 'pending') {
+      checks.push({
+        criterion: item.criterion, evidence: item.quote,
+        status: status === 'correct' ? 'met' : status === 'incorrect' ? 'unmet' : 'partial',
+      });
+    }
     if (maximum !== undefined && output.verdict !== 'pending') {
       const e = item.earned as number, p = item.possible as number;
       if (!Number.isFinite(e) || !Number.isFinite(p) || e < 0 || p < e || p <= 0 ||
@@ -157,6 +166,7 @@ function parseAssessmentOutput(
     typeof output.error_stage === 'string' && evidence.size && (score === undefined || score.earned < score.maximum)
     ? { errorStage: output.error_stage as ErrorStage } : {};
   return { verdict, ...(score ? { score } : {}), ...errorStage, feedback: feedback.join('\n'), evidence: [...evidence],
+    ...(checks.length && verdict !== 'pending' ? { checks } : {}),
     ...(materialEvidence.length ? { materialEvidence } : {}),
     ...audit };
 }
