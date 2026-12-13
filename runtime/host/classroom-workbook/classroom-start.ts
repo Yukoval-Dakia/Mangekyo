@@ -65,9 +65,11 @@ export async function prepareDirectLesson(
     if (!hc.sameActiveProvider(settings, current) || !isDeepStrictEqual(extra, meta)
       || revision !== await hc.workspaceRouteRevision(current)) throw conflict('课堂材料或模型配置已变更，请重新确认。');
   };
-  const rationale = source ? `${source.view.title}\n${source.view.content}` : start.rationale;
+  const currentLearningObject = source ? { title: source.view.title, content: source.view.content } : undefined;
   const input = {
-    topic: start.topic, isDay1FirstLesson: true, ...(rationale ? { rationale } : {}),
+    topic: start.topic, isDay1FirstLesson: true,
+    ...(start.rationale ? { rationale: start.rationale } : {}),
+    ...(currentLearningObject ? { currentLearningObject } : {}),
     ...(snapshot.plan ? { studySteps: snapshot.plan.steps.map(step => step.title) } : {}),
   };
   const prepare = (id: string) => prepareClassroomHandout(input, {

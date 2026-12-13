@@ -13,6 +13,7 @@ import { facultyModelBudget } from '../core/faculty-model-budget.ts';
 
 export type ClassroomPrepSkillInput = {
   readonly topic: string; readonly minutes: number; readonly conceptId?: string; readonly rationale?: string;
+  readonly currentLearningObject?: { readonly title: string; readonly content: string };
   readonly studySteps?: readonly string[];
   readonly isDay1FirstLesson?: boolean; readonly maxBlocks?: number; readonly targetMinutes?: number;
 };
@@ -122,10 +123,16 @@ export async function prepareClassroomHandout(
   const minutes = day1 ? day1.targetMinutes : clampInt(raw.minutes, 5, 90, 20);
   const conceptId = validConceptId(raw.conceptId);
   const rationale = typeof raw.rationale === 'string' && raw.rationale.trim() ? cleanText(raw.rationale, 320) : undefined;
+  const rawObject = isRecord(raw.currentLearningObject) ? raw.currentLearningObject : undefined;
+  const objectContent = rawObject ? cleanText(rawObject.content, 3000) : '';
+  const currentLearningObject = objectContent
+    ? { title: cleanText(rawObject?.title, 200) || topic, content: objectContent }
+    : undefined;
   const studySteps = Array.isArray(raw.studySteps) ? raw.studySteps.slice(0, 12).map(s => cleanText(s, 180)).filter(Boolean) : [];
   const day1Meta = day1 ? { isDay1FirstLesson: true as const, targetMinutes: day1.targetMinutes } : {};
+  const fallbackFocus = rationale ?? (currentLearningObject ? `${currentLearningObject.title}\n${currentLearningObject.content}` : undefined);
   const fallback = (reason: string): PreparedClassroomHandout => ({
-    blocks: buildDegradedHandoutBlocks(topic, rationale, conceptId, isDay1FirstLesson), source: 'fallback', reason, ...day1Meta,
+    blocks: buildDegradedHandoutBlocks(topic, fallbackFocus, conceptId, isDay1FirstLesson), source: 'fallback', reason, ...day1Meta,
   });
 
   const route = options.loadProvider
@@ -145,7 +152,8 @@ export async function prepareClassroomHandout(
   try {
     const skillInput: ClassroomPrepSkillInput = {
       ...(studySteps.length ? { studySteps } : {}),
-      topic, minutes, ...(conceptId ? { conceptId } : {}), ...(rationale ? { rationale } : {}), ...(day1 ?? {}),
+      topic, minutes, ...(conceptId ? { conceptId } : {}), ...(rationale ? { rationale } : {}),
+      ...(currentLearningObject ? { currentLearningObject } : {}), ...(day1 ?? {}),
     };
     const timeoutMs = options.timeoutMs ?? 90_000;
     const deadline = AbortSignal.timeout(timeoutMs);

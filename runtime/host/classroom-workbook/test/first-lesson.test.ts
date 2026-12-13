@@ -7,6 +7,7 @@ import { mutateFactAccess } from '../../companion/test/fixtures/studio-pg.ts';
 import { openStudio } from '../../companion/sessions.ts';
 import { slotType, stableId, studioHost, studioLearner, studioModule, teachingRead } from '../../core/identity.ts';
 import { syncWorkspaceRouteAuthorization } from '../../core/settings.ts';
+import { prepareClassroomHandout } from '../../knowledge/classroom-prep.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
 
 type Room = Awaited<ReturnType<Awaited<ReturnType<typeof openStudio>>['classrooms']['start']>>;
@@ -162,6 +163,20 @@ it.each(['model', 'unconfigured', 'unavailable', 'failed'])('MAN-270 direct firs
       const calls = requests.length;
       expect((await api('POST', root, input)).body.id).toBe(body.id);
       expect(requests).toHaveLength(calls);
+      if (mode === 'model') {
+        const longContent = '前置背景条件说明。'.repeat(50) + '尾部核心问题与作答依据：电阻 R=0.4 Ω 时的安培力计算。';
+        const prepared = await prepareClassroomHandout(
+          { topic, isDay1FirstLesson: true, currentLearningObject: { title: '长作答记录', content: longContent } },
+          {
+            requestId: 'man270-long-object',
+            loadProvider: async () => mockProviderSettings({
+              baseUrl: model.origin + '/v1', credentialRevision: 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7',
+            }),
+          },
+        );
+        expect(prepared.source).toBe('model');
+        expect(requests.at(-1)).toContain('尾部核心问题与作答依据：电阻 R=0.4 Ω 时的安培力计算。');
+      }
       const path = [root, body.id].join('/');
       expect((await api('GET', path)).body.steps).toEqual(body.steps);
       const stored = await studioHost(db).snapshot(tx => teachingRead(tx).fact(body.id, { mode: 'following' }));
