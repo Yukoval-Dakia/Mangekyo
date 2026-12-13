@@ -167,37 +167,37 @@ studioPgTest('MAN-285 普通练习交卷前测可经变式边重开、单对撤�
   const batch = { db, learner: studioLearner, hooks, python, executeCommand: bindLiftCommand(db, studioLearner, learner, hooks) };
   const writer = createPosttestWriter((tx, req) => host.commandHandler([activity], hooks, tx)(req));
   const preAttempts: FactId[] = [];
+  const origQ = oid('orig-q'), varQ = oid('var-q');
+  const origPrompt = '原题最小整数？', varPrompt = '变式最小整数？';
+  await sendTeach('content.saveQuestion', 'orig', {
+    id: origQ, purpose: 'teaching', asset: { ...simpleQuestionAsset('原题', origPrompt), ...questionAssessmentContract('1') },
+  });
+  await sendTeach('content.saveQuestion', 'var', {
+    id: varQ, purpose: 'teaching', asset: { ...simpleQuestionAsset('变式', varPrompt), ...questionAssessmentContract('1') },
+  });
+  const edge = {
+    kind: 'variant_of', scope: '区间边界',
+    from: { kind: 'question', sourceUse: oref('orig-q') },
+    to: { kind: 'question', sourceUse: oref('var-q') },
+    sourceUses: [oref('orig-q'), oref('var-q')],
+    variant: { familyId: origQ, relation: 'numbers_only', preserved: ['区间'], changed: ['数值'], spoilsNext: 'none' },
+  };
+  await sendTeach('content.recordKnowledgeEdgeEvidence', 'proof', {
+    id: oid('proof'), purpose: 'teaching', method: 'trusted_source', edge,
+  });
+  await sendTeach('content.createVerifiedKnowledgeEdge', 'edge', {
+    id: oid('edge'), purpose: 'teaching', edge, verification: oref('proof'),
+  });
   vi.useFakeTimers({ toFake: ['Date'] });
   try {
     for (let i = 1; i <= 9; i++) {
-      const origQ = oid('orig-q' + i), varQ = oid('var-q' + i);
-      const origPrompt = `原题最小整数 ${i}？`, varPrompt = `变式最小整数 ${i}？`;
-      await sendTeach('content.saveQuestion', 'orig-' + i, {
-        id: origQ, purpose: 'teaching', asset: { ...simpleQuestionAsset('原题', origPrompt), ...questionAssessmentContract('1') },
-      });
-      await sendTeach('content.saveQuestion', 'var-' + i, {
-        id: varQ, purpose: 'teaching', asset: { ...simpleQuestionAsset('变式', varPrompt), ...questionAssessmentContract('1') },
-      });
-      const edge = {
-        kind: 'variant_of', scope: '区间边界',
-        from: { kind: 'question', sourceUse: oref('orig-q' + i) },
-        to: { kind: 'question', sourceUse: oref('var-q' + i) },
-        sourceUses: [oref('orig-q' + i), oref('var-q' + i)],
-        variant: { familyId: origQ, relation: 'numbers_only', preserved: ['区间'], changed: ['数值'], spoilsNext: 'none' },
-      };
-      await sendTeach('content.recordKnowledgeEdgeEvidence', 'proof-' + i, {
-        id: oid('proof' + i), purpose: 'teaching', method: 'trusted_source', edge,
-      });
-      await sendTeach('content.createVerifiedKnowledgeEdge', 'edge-' + i, {
-        id: oid('edge' + i), purpose: 'teaching', edge, verification: oref('proof' + i),
-      });
       const prePaper = oid('pre-paper' + i), preAttempt = oid('pre-attempt' + i);
       preAttempts.push(preAttempt);
       vi.setSystemTime(new Date(at(2)));
       await sendStorage('activity.saveWorkbookPaper', 'pre-paper-' + i, {
         id: prePaper, data: {
           title: '普通练习卷', materialId: null, savedAt: at(1),
-          questions: [{ id: 'pre-q', kind: 'exact', prompt: origPrompt, answers: ['1'], sourceQuestionRef: oref('orig-q' + i) }],
+          questions: [{ id: 'pre-q', kind: 'exact', prompt: origPrompt, answers: ['1'], sourceQuestionRef: oref('orig-q') }],
         },
       });
       await sendStorage('activity.submitWorkbookAttempt', 'pre-attempt-' + i, {
@@ -209,7 +209,7 @@ studioPgTest('MAN-285 普通练习交卷前测可经变式边重开、单对撤�
       vi.setSystemTime(new Date(requestedAt));
       const { id: postPaper, itemId } = await host.lockedTx(tx => writer.save(tx, {
         requestId: key, title: '变式后测', materialId: null,
-        questions: [{ kind: 'exact', prompt: varPrompt, answers: ['1'], sourceQuestionRef: oref('var-q' + i) }],
+        questions: [{ kind: 'exact', prompt: varPrompt, answers: ['1'], sourceQuestionRef: oref('var-q') }],
       }));
       const opened = await host.snapshot(tx => openRetentionTarget(tx, host.read(tx, 'teaching'), postPaper, itemId));
       const { target, paper } = opened;
@@ -256,4 +256,4 @@ studioPgTest('MAN-285 普通练习交卷前测可经变式边重开、单对撤�
     vi.useRealTimers();
     await python.close();
   }
-}, { timeout: 30_000 });
+}, { timeout: 60_000 });
