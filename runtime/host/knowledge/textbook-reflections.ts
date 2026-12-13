@@ -28,6 +28,10 @@ function teachingReader(tx: ReadTransaction, check?: ExternalSourceCheck) {
   return createExternalSourceReader(tx, { base, purpose: 'teaching', ...(check && { check }) });
 }
 
+function storageReader(tx: ReadTransaction) {
+  return snapshotFactReaders(tx)('storage', fact => fact.ref.learner === tx.learner);
+}
+
 type Link = { pageId: FactId; conceptId: FactId; blockId?: string };
 
 async function teachingLinks(
@@ -65,6 +69,7 @@ export async function readReflectionPins(
   const empty = { pending: [], pinned: [] };
   if (page.archived || !allowsPersonalSediments(fact.purpose)) return empty;
   const read = teachingReader(tx, check);
+  const storage = storageReader(tx);
   const links = acceptedLinks ?? await teachingLinks(tx, read, { pageId: fact.ref.id });
   if (!links.length) return empty;
   const valid = await catchUnavailable(async () => {
@@ -112,7 +117,7 @@ export async function readReflectionPins(
     } else if (row.type === workbookCorrectionType) {
       const data = tryOr(() => workbookCorrection(row.data));
       if (!data?.note || (data.verdict !== 'correct' && (data.verdict !== undefined || data.correctedAnswer !== undefined))) continue;
-      const submission = await readAvailable(() => read.fact(data.attempt.id, { mode: 'following' }));
+      const submission = await readAvailable(() => storage.fact(data.attempt.id, { mode: 'following' }));
       if (submission?.type !== workbookAttemptType || submission.ref.rev !== data.attempt.rev ||
           submission.accessEpoch !== data.accessEpoch) continue;
       const attempt = workbookAttempt(submission.value);
@@ -129,7 +134,7 @@ export async function readReflectionPins(
       const matches = availableLinks.filter(item => concepts?.includes(item.conceptId));
       const link = matches.find(item => item.blockId) ?? matches[0];
       const blockId = prior?.blockId ?? link?.blockId ?? fallback?.id;
-      if (!link || !blockId || !await openWorkbookStudySource(tx, read, read, data.paperId, submission, data.itemId)) continue;
+      if (!link || !blockId || !await openWorkbookStudySource(tx, storage, read, data.paperId, submission, data.itemId)) continue;
       sources.push({
         ...source, blockId, conceptId: link.conceptId, origin: 'workbook', corrected: true, note: data.note,
         questionLabel: `${attempt.paper.title} · 第 ${index + 1} 题`,

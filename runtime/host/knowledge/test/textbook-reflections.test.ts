@@ -59,15 +59,14 @@ it('MAN-152 按实际授权回读订正与同伴原话，拒绝、钉入及撤�
         questions: [{ id: 'q1', kind: 'exact', prompt: '是否守恒', answers: ['是'], explanation: '看外力', conceptIds: [conceptId] }],
       } },
     });
-    await share(paperId, 1, true);
     await handle({
       type: 'activity.submitWorkbookAttempt', purpose: 'storage', requestId: 'reflections-attempt',
       input: { id: attempt, data: { paperId, requestId: 'reflections-attempt-01', submittedAt: now, answers: { q1: '否' } } },
     });
-    await share(attempt, 1, true);
+    // 默认试卷与作答仅保留 storage 用途；仅将订正本身授权为 teaching 时反思即可正常回流活教材。
     await handle({
       type: 'activity.recordWorkbookCorrection', purpose: 'storage', requestId: 'reflections-correction',
-      input: { id: correction, data: { paperId, note, attempt: { id: attempt, rev: 2 }, itemId: 'q1', correctedAnswer: '是' } },
+      input: { id: correction, data: { paperId, note, attempt: { id: attempt, rev: 1 }, itemId: 'q1', correctedAnswer: '是' } },
     });
     expect((await get()).pending.map(item => item.thoughtPin)).toEqual([question]);
     await share(correction, 1, true);
