@@ -10,7 +10,7 @@
 
 ## 权威文档（冲突时自上而下裁决）
 1. **产品宪法**：`docs/PRD.md`（愿景、场景、承诺、5 地方 + 交入、D01–D10 范围、§11 推翻条件）
-2. **不可逆架构裁决**：`docs/adr/`（34 份现行 ADR 文档，不含 `superseded/`；已取代的 `0004`/`0009`/`0010`/`0012` 归档于 `docs/adr/superseded/`）
+2. **不可逆架构裁决**：`docs/adr/`（35 份现行 ADR 文档，不含 `superseded/`；已取代的 `0004`/`0009`/`0010`/`0012` 归档于 `docs/adr/superseded/`）
 3. **唯一架构与边界规范**：`docs/ARCHITECTURE.md`（内核语义、统一总线与 6 逻辑记忆权威、`cognition@6.1` 与三态信念、`AgentPlatform`、三色自治、9 大平台原语复用地图、Anti-Goodhart Gate v2）
 4. **术语与部署**：`GLOSSARY.md`（唯一术语表，语义变更就地修改）、`docs/deploy/self-hosted.md`（单机部署与备份恢复）；任务与缺陷追踪以 Linear Team `Mangekyo`（`MAN-*`）为唯一权威
 
@@ -24,7 +24,7 @@
 ## Anti-Goodhart Gate v2 必跑门禁（提交前全绿）
 - `pnpm check:contracts`：校验 `.swarm-contracts/FROZEN.sha256` 冻结跨包契约
 - `pnpm build:kernel && pnpm typecheck`：内核构建 + 全仓与 Web 类型检查
-- `pnpm check:structure`：运行时全局禁令、全层反压行（含 `surfaces/web`）、15 项语义棘轮（含 `overlongCodeLines` 反水平压缩、`runtimeHostLayerViolations` 宿主内部分层、`moduleRootSubpathExports` 模块门面收口、`moduleRootFiles` 模块根文件归位、`webRawFetchCalls` 前端统一传输、`hostDeepInternalImports` 宿主深引边界与 `dangerousHtml` 原始 HTML 注入归零）、独立零容忍 `testLayerInversions`（测试禁止 `kernel -> modules/runtime`、`modules -> runtime`、`shared -> modules`，fixture 辅助文件白名单，见 ADR-0029）、Shrink-Only 行数上限（唯一基线在 `scripts/ratchet-baselines.json`，只在发版准备时由 `pnpm release:prepare` 末段跑 `pnpm ratchet:down`（`--release`），普通 PR 不改基线）与 AST `no-orphan-wiring` 可达性审计
+- `pnpm check:structure`：运行时全局禁令、全层反压行（含 `surfaces/web`）、15 项语义棘轮（含 `overlongCodeLines` 反水平压缩、`runtimeHostLayerViolations` 宿主内部分层、`moduleRootSubpathExports` 模块门面收口、`moduleRootFiles` 模块根文件归位、`webRawFetchCalls` 前端统一传输、`hostDeepInternalImports` 宿主深引边界与 `dangerousHtml` 原始 HTML 注入归零）、视图只读边界、单文件行数上限、独立零容忍 `testLayerInversions`（测试禁止 `kernel -> modules/runtime`、`modules -> runtime`、`shared -> modules`，fixture 辅助文件白名单，见 ADR-0029）与 AST `no-orphan-wiring` 可达性审计均保持硬阻断；包级 `lineBudgets`（唯一基线在 `scripts/ratchet-baselines.json`）按 ADR-0040 处于 `advisory` 软观测模式（仅输出提醒、`--release` 不再收紧）
 - `pnpm check:architecture-map`：机检 `docs/ARCHITECTURE.md §5` 九原语地图「唯一权威入口」列的全部仓库路径（展开 `{a,b}` 与通配符后逐个断言存在），缺失即非零退出；紧随 `check:structure` 之后运行。
 - `pnpm check:baseline-direction`：基线变更须由本次新增或修改的 `docs/adr/*.md` 正文覆盖对应桶或子键。发版流程可为该检查设置 `MANGEKYO_RATCHET_RELEASE=1`，仅豁免全部变更叶子均为数值下调的 diff；release 合并后的 main push 以 `MANGEKYO_RATCHET_POST_MERGE=1` 复核，同样只豁免纯数值下调。只收紧语义项可显式运行 `node scripts/check-structure.mjs --update-ratchet --semantic-only`。本地无 base 时跳过方向检查并提示。
 - `pnpm check:test-budget`：跨语言测试健康度报告（`test-health-report`，`modules`/`surfaces/web` 诚实下限，warning 即非零失败，见 ADR-0029）
