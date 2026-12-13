@@ -142,6 +142,9 @@ export async function eraseOriginal(
     }
     return tx.withLearnerWrite(async tick => {
       await tx.insert('erasure_requests', { learner_id: tx.learner, request_id: request.requestId, root_id: request.root, expected_rev: request.expectedRev, generation: tick, object_removed: !hasObject });
+      // Checkpoints contain full model context, including derived references with no per-message source index.
+      const table = await tx.query("SELECT 1 WHERE to_regclass(format('%I.agent_checkpoints', current_schema())) IS NOT NULL");
+      if (table.rowCount) await tx.query('DELETE FROM agent_checkpoints WHERE learner_id=$1', [tx.learner]);
       await erasePayloads(tx, ids, tick, commandTypes, sessionErasure);
       return { generation: tick, object_removed: !hasObject };
     });

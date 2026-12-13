@@ -4,7 +4,7 @@ import { runAgent, type AgentRunOptions, type AgentRunResult, type AgentSpec } f
 import type { UsageAggregator } from './sanitize-kit.ts';
 import type { EffectLedgerPort, ToolRegistry } from './tool-registry.ts';
 
-export type SubagentRunOptions = Omit<AgentRunOptions, 'stepMode' | 'resumeState'> & {
+export type SubagentRunOptions = AgentRunOptions & {
   readonly subagentId?: string;
   readonly allowedTools?: readonly string[];
   readonly parentTools?: ToolRegistry;

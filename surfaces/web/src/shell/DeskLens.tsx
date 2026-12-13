@@ -404,7 +404,12 @@ export function CompanionCorePane({
     setSteer(prev => ({ ...prev, sending: true, error: '' }));
     const reqId = requestId();
     try {
-      await postTurn(`${sessionPath(sessionId)}/answers`, { parentId: session.currentTurnId, answer: text }, reqId);
+      const response = await postTurn(`${sessionPath(sessionId)}/answers`, { parentId: session.currentTurnId, answer: text }, reqId);
+      if (response.currentTurnId !== session.currentTurnId) {
+        setSteer({ draft: '', sending: false, error: '', list: [] });
+        chat.reload();
+        return;
+      }
       setSteer(prev => ({ ...prev, draft: '', sending: false, list: [...prev.list, { id: reqId, text }] }));
       pinToBottom();
     } catch (error) { setSteer(prev => ({ ...prev, sending: false, error: formatLearnerError(error, '中途插话暂时未送达，内容已保留，可重试。') })); }

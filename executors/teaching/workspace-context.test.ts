@@ -29,7 +29,7 @@ it('buildCompanionTurnMessages preserves static systemMessages[0] (B0/B1/B2/B5) 
 it('bounds large Python and Exa results while keeping tool pairs and the newest result', () => {
   const results = createToolResultArchive(), previews = new WeakMap();
   const result = (name: string, output: string, step: number) => {
-    const {content, preview} = results.publish(name, step, output, 800);
+    const {content, preview} = results.publish(name, step, output, 800, name === 'python' ? 'calc' : 'res');
     const message = {role:'tool' as const, tool_call_id:name, content};
     previews.set(message, preview);
     return message;

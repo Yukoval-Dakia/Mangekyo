@@ -97,24 +97,24 @@ export class SkillRegistry {
     const skill = this.skills.get(name.trim());
     if (!skill) {
       const available = [...this.skills.keys()].sort().slice(0, 12).join(', ');
-      return { ok: false, message: `未找到名为 "${name}" 的技能。可用技能：${available || '无'}。` };
+      return { ok: false, message: `Unknown skill "${name}". Available: ${available || 'none'}.` };
     }
     return { ok: true, skill };
   }
 
   readResource(name: string, relPath: string): { readonly ok: true; readonly content: string } | { readonly ok: false; readonly message: string } {
     const skill = this.skills.get(name.trim());
-    if (!skill) return { ok: false, message: `未找到技能 "${name}"。` };
+    if (!skill) return { ok: false, message: `Unknown skill "${name}".` };
     const safePath = normalizeSkillResourcePath(relPath);
-    if (!safePath) return { ok: false, message: `非法资源路径 "${relPath}"，仅允许技能目录内相对路径。` };
+    if (!safePath) return { ok: false, message: `Invalid relative resource path "${relPath}".` };
     const inline = skill.inlineResources?.get(safePath);
     if (inline !== undefined) return { ok: true, content: inline };
     if (!skill.dir || !skill.resources.includes(safePath)) {
-      return { ok: false, message: `技能 "${name}" 不含资源 "${safePath}"。可用资源：${skill.resources.join(', ') || '无'}。` };
+      return { ok: false, message: `Missing "${safePath}" in "${name}". Available: ${skill.resources.join(', ') || 'none'}.` };
     }
     const full = path.resolve(skill.dir, safePath);
-    if (!full.startsWith(path.resolve(skill.dir) + path.sep)) return { ok: false, message: '资源路径超出技能目录边界。' };
-    if (statSync(full).size > MAX_RESOURCE_BYTES) return { ok: false, message: `资源 "${safePath}" 超出 ${MAX_RESOURCE_BYTES} 字节上限。` };
+    if (!full.startsWith(path.resolve(skill.dir) + path.sep)) return { ok: false, message: 'Resource outside skill directory.' };
+    if (statSync(full).size > MAX_RESOURCE_BYTES) return { ok: false, message: `"${safePath}" exceeds ${MAX_RESOURCE_BYTES} bytes.` };
     return { ok: true, content: readFileSync(full, 'utf8') };
   }
 
@@ -123,9 +123,9 @@ export class SkillRegistry {
     return [
       {
         name: 'read_skill',
-        description: '按名称加载 <available_skills> 目录中匹配的 SKILL.md 完整操作细则与附带参考列表。',
+        description: 'Load the SKILL.md instructions and resource list by name from <available_skills>.',
         parameters: { type: 'object', properties: { name: { type: 'string', minLength: 1, maxLength: 64 } }, required: ['name'], additionalProperties: false },
-        access: 'read', journaled: false, label: '加载教学技能',
+        access: 'read', journaled: false, label: 'Load skill',
         summarizeArgs: args => (typeof args.name === 'string' ? args.name : undefined),
         execute: async args => {
           const res = this.readSkill(typeof args.name === 'string' ? args.name : '');
@@ -142,12 +142,12 @@ export class SkillRegistry {
       },
       {
         name: 'read_skill_resource',
-        description: '读取已加载技能目录中 references/ 下的具体参考文档（路径取自 read_skill 返回的 resources）。',
+        description: 'Read a reference using a resource path returned by read_skill.',
         parameters: {
           type: 'object', required: ['name', 'path'], additionalProperties: false,
           properties: { name: { type: 'string', minLength: 1, maxLength: 64 }, path: { type: 'string', minLength: 1, maxLength: 200 } },
         },
-        access: 'read', journaled: false, label: '读取技能参考',
+        access: 'read', journaled: false, label: 'Read skill reference',
         summarizeArgs: args => `${String(args.name ?? '')}/${String(args.path ?? '')}`,
         execute: async args => {
           const res = this.readResource(typeof args.name === 'string' ? args.name : '', typeof args.path === 'string' ? args.path : '');

@@ -2,7 +2,7 @@ import type { TextbookAsk } from './shell/desk-lens-events';
 import type { PacingWire } from './shell/dialogue-pacing';
 import { useEffect, useRef, useState } from 'react';
 import {
-  api, ApiError, formatLearnerError, remember, remembered, requestId, sessionEvents, sessionPath,
+  api, apiFetch, ApiError, formatLearnerError, remember, remembered, requestId, sessionEvents, sessionPath,
   type Session, type SessionEvent, type StudyAttachment,
 } from './api';
 import { saveOriginalAnswer, type AnswerPreview } from './original-answer';
@@ -438,6 +438,26 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       readAssessment.current = undefined;
     };
   }, [active, bindMounts, caseId, refresh, seedHints, sessionId]);
+
+  const viewing = useRef<string | null>(null);
+  useEffect(() => {
+    viewing.current = active && caseId === 'companion' ? sessionId : null;
+    const turnId = session?.currentTurnId;
+    if (!viewing.current || !sessionId || session?.id !== sessionId || !turnId || session.status !== 'pending') return;
+    const abandon = () => {
+      void apiFetch(`/api${sessionPath(sessionId)}/abandon`, {
+        method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ turnId }), emitAuth: false,
+      }).catch(() => { /* The next submission also abandons an unanswered interaction. */ });
+    };
+    window.addEventListener('pagehide', abandon);
+    return () => {
+      window.removeEventListener('pagehide', abandon);
+      viewing.current = null;
+      // Let the next effect distinguish navigation from a normal turn update or StrictMode remount.
+      queueMicrotask(() => { if (viewing.current !== sessionId) abandon(); });
+    };
+  }, [active, caseId, sessionId, session?.id, session?.currentTurnId, session?.status]);
 
   useEffect(() => setLive(EMPTY_LIVE), [sessionId]);
   useEffect(() => {

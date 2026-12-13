@@ -10,7 +10,7 @@ import { composeConceptualSurgeryPrompt, type ConceptualSurgeryInput } from './s
 export type ProactivityMode = 'quiet' | 'balanced' | 'navigator';
 export type TeachingSkillCategory = 'bridge_extend' | 'proactive_intro' | 'background_research';
 export type TeachingSkillId =
-  | 'knowledge-bridge' | 'boundary-probe' | 'spiral-revisit' | 'concept-crystallizer' | 'curiosity-seeder'
+  | 'companion' | 'knowledge-bridge' | 'boundary-probe' | 'spiral-revisit' | 'concept-crystallizer' | 'curiosity-seeder'
   | 'gap-scout' | 'micro-sprint-guide' | 'living-asset-expander' | 'conceptual-surgery' | 'master-teacher-craft'
   | 'exam-spec-intel' | 'grounded-corpus' | 'studio-critique-skill';
 export type MaintenanceAssetTemplateId = 'prereq_bridge_note' | 'confusion_contrast_card' | 'next_horizon_hook';
@@ -48,7 +48,7 @@ export type MaintenanceAssetTemplate = {
   readonly output: string; readonly prompt: string;
 };
 
-export const companionText = teachingSkillSections('companion');
+export const companionText = teachingSkillSections('companion', 'guidance');
 
 const briefPatterns = ['直接说结论', '直接给结论', '别展开', '不要展开', '简短答', '不要扩展', '只回答这个'];
 const PHATIC_RE =
@@ -171,7 +171,7 @@ export function resolveProactivityMode(signals: TeachingCraftSignals): Proactivi
 }
 
 const TEACHING_SKILL_ORDER: readonly TeachingSkillId[] = [
-  'knowledge-bridge', 'boundary-probe', 'spiral-revisit', 'concept-crystallizer', 'curiosity-seeder',
+  'companion', 'knowledge-bridge', 'boundary-probe', 'spiral-revisit', 'concept-crystallizer', 'curiosity-seeder',
   'gap-scout', 'micro-sprint-guide', 'living-asset-expander', 'conceptual-surgery', 'master-teacher-craft',
   'exam-spec-intel', 'grounded-corpus', 'studio-critique-skill',
 ];

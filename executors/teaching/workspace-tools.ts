@@ -1,3 +1,4 @@
+import { teachingToolResult } from './tool-result.ts';
 import { isRecord } from '@mangekyo/kernel';
 import { learningToolError } from './tool-error.ts';
 import { posIntSchema, stringListSchema, textSchema, toolDef, unexpectedToolField } from './tool-input.ts';
@@ -288,6 +289,12 @@ export function presentationTool(schema: object, bindings: string) {
       },
     }, ['view'],
   );
+}
+
+export function workspaceToolResult(
+  output: string, summary: string, publish: Parameters<typeof teachingToolResult>[2], image?: StudyImage,
+) {
+  return teachingToolResult(output, { summary, ...(image ? { image } : {}) }, publish);
 }
 
 export const workspaceWriteResult = (

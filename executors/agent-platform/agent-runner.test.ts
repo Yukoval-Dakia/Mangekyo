@@ -4,7 +4,6 @@ import {
   executeToolBatch,
   manageAgentContextWindow,
   runAgent,
-  runAgentStep,
   runDualBlindSolve,
   runStructuredSkill,
   salvageTruncatedArray,
@@ -139,7 +138,7 @@ describe('@mangekyo/executor-agent-platform AgentRunner', () => {
     expect(followUpRes.output).toBe('第二轮跟进答复');
   });
 
-  it('supports finishTurn single_step Temporal handoff and EffectLedger replay with 0 duplicate provider calls', async () => {
+  it('supports EffectLedger replay with 0 duplicate provider calls', async () => {
     const ledger = createMemoryLedger();
     let providerCalls = 0;
     let toolCalls = 0;
@@ -182,37 +181,15 @@ describe('@mangekyo/executor-agent-platform AgentRunner', () => {
       finalize: s => s.lastText,
     };
 
-    const step0 = await runAgentStep(null, spec, '算 21*2', {
+    const options = {
       provider: { baseUrl: 'https://api.example.com/v1', model: 'auto/deepseek-v4.1-flash' },
-      stepMode: 'single_step',
-      effectLedger: ledger.ledger,
-      transport,
-    });
-    expect(step0.kind).toBe('continue');
-    if (step0.kind !== 'continue') throw new Error('Expected continue');
-
-    // Simulate Temporal serialization + worker crash/replay of step 0 before step 1
-    const serialized = JSON.parse(JSON.stringify(step0.state)) as typeof step0.state;
-    const replayStep0 = await runAgentStep(null, spec, '算 21*2', {
-      provider: { baseUrl: 'https://api.example.com/v1', model: 'auto/deepseek-v4.1-flash' },
-      stepMode: 'single_step',
-      effectLedger: ledger.ledger,
-      transport,
-    });
-    expect(replayStep0.kind).toBe('continue');
-    expect(providerCalls).toBe(1);
-    expect(toolCalls).toBe(1);
-
-    const step1 = await runAgentStep(serialized, spec, '算 21*2', {
-      provider: { baseUrl: 'https://api.example.com/v1', model: 'auto/deepseek-v4.1-flash' },
-      stepMode: 'single_step',
-      effectLedger: ledger.ledger,
-      transport,
-    });
-    expect(step1.kind).toBe('done');
-    if (step1.kind !== 'done') throw new Error('Expected done');
-    expect(step1.result.output).toBe('结果是 42。');
-    expect(step1.result.usage.inputTokens).toBe(30);
+      effectLedger: ledger.ledger, transport, turnId: 'ledger-replay',
+    };
+    const first = await runAgent(spec, '算 21*2', options);
+    const replay = await runAgent(spec, '算 21*2', options);
+    expect(replay.output).toBe('结果是 42。');
+    expect(replay.state.messages).toEqual(first.state.messages);
+    expect(replay.usage.inputTokens).toBe(30);
     expect(providerCalls).toBe(2);
     expect(toolCalls).toBe(1);
   });
@@ -776,5 +753,68 @@ describe('@mangekyo/executor-agent-platform AgentRunner', () => {
     expect(res.state.doomLoop?.consecutiveToolErrors).toBe(0);
     expect(res.state.doomLoop?.tripCount).toBe(0);
     expect(res.state.wrapUpReason).toBeUndefined();
+  });
+});
+
+describe('tool dispatch policies', () => {
+  const provider = { baseUrl: 'https://example.test/v1', model: 'gpt-4o' };
+  const call = (id: string, name: string, args: object) => ({
+    id, type: 'function' as const, function: { name, arguments: JSON.stringify(args) },
+  });
+  const spec = (execute: () => Promise<string>): AgentSpec<null, string> => ({
+    id: 'dispatch', buildInitialMessages: () => [{ role: 'user', content: 'lookup' }],
+    tools: () => new ToolRegistry({
+      toolSurface: { kind: 'progressive', archive: false },
+      specs: [{
+        name: 'lookup', description: 'lookup', parameters: { type: 'object' }, label: 'lookup', access: 'serial',
+        discoverable: true, execute, recoveryTarget: args => String(args.key),
+      }],
+    }),
+    finalize: state => state.lastText,
+  });
+
+  it('applies hooks and the recovery guard to the actual tool, retaining the wire call id', async () => {
+    const seen: string[] = [];
+    let calls = 0;
+    const agent = spec(async () => {
+      calls++;
+      return JSON.stringify({ ok: false, code: 'not_found', next: { tool: 'lookup', args: { key: 'other' } } });
+    });
+    let round = 0;
+    const result = await runAgent(agent, null, {
+      provider, hooks: {
+        beforeToolCall({ name, args }) {
+          seen.push(`${name}/${args.key}`);
+          if (args.key === 'denied') return { block: true, reason: 'denied' };
+          return undefined;
+        },
+      },
+      transport: async () => {
+        if (++round === 1) return { model: provider.model, toolCalls: [call('find', 'find_tools', { query: 'lookup' })] };
+        if (round === 2) return {
+          model: provider.model,
+          toolCalls: ['denied', 'initial', 'other', 'other'].map((key, i) =>
+            call(String(i), 'call_discovered_tool', { tool: 'lookup', arguments: { key } })),
+        };
+        return { model: provider.model, content: 'done' };
+      },
+    });
+    expect(seen).toEqual(['find_tools/undefined', 'lookup/denied', 'lookup/initial', 'lookup/other']);
+    expect(calls).toBe(2);
+    const tools = result.state.messages.filter(m => m.role === 'tool');
+    expect(tools[1]).toMatchObject({ name: 'call_discovered_tool', tool_call_id: '0', is_error: true });
+    expect(JSON.parse(tools.at(-1)!.content)).toMatchObject({ recovery_exhausted: true });
+    expect(result.state.roundTelemetry?.[1]?.toolCalls.map(t => t.name)).toEqual(Array(4).fill('lookup'));
+  });
+
+  it('does not retry insufficient_quota after a successful tool round', async () => {
+    let calls = 0;
+    await expect(runAgent(spec(async () => 'ok'), null, {
+      provider, transport: async () => {
+        if (++calls === 1) return { model: provider.model, toolCalls: [call('find', 'find_tools', { query: 'lookup' })] };
+        return { rejectedHttpStatus: 429, rejectedReason: 'insufficient_quota' };
+      },
+    })).rejects.toMatchObject({ code: 'model_unavailable' });
+    expect(calls).toBe(2);
   });
 });

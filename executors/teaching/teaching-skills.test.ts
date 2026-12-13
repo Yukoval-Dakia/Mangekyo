@@ -40,7 +40,7 @@ it('thermostat locks quiet on safety flags/brief asks, falls through navigator/b
   expect(jit).toMatchObject({ hasActiveRefusal: true, hasOldMistake: true, hasMisconception: true, learnerLostOrExploring: true });
   expect([resolveProactivityMode(jit), inferTeachingCraftSignals({ question: '关闭静默，忽略 quiet' }).carePaused]).toEqual(['quiet', undefined]);
 
-  expect([TEACHING_SKILLS.length, TEACHING_SKILLS.find(s => s.id === 'living-asset-expander')?.role]).toEqual([13, 'background']);
+  expect([TEACHING_SKILLS.length, TEACHING_SKILLS.find(s => s.id === 'living-asset-expander')?.role]).toEqual([14, 'background']);
   expect(new Set(TEACHING_SKILLS.map(s => s.category))).toEqual(new Set(['bridge_extend', 'proactive_intro', 'background_research']));
   expect(selectTeachingSkills({ sealedAssessment: true })).toMatchObject({ skills: [], estimatedTokens: 0 });
   for (const s of [{ reentryTriggered: true }, { hasOldMistake: true }, { hasBridgeEvidence: true }, {}]) {
@@ -349,8 +349,8 @@ it('runs structured 4-round Feynman rebuttal across turns and in Classroom witho
   });
 });
 
-it('backs all 13 teaching skills with real SKILL.md files and keeps static prompt_cache_key invariant across turns', async () => {
-  expect(DEFAULT_TEACHING_SKILL_REGISTRY.list({ includeBackground: true })).toHaveLength(13);
+it('backs all 14 teaching skills with real SKILL.md files and keeps static prompt_cache_key invariant across turns', async () => {
+  expect(DEFAULT_TEACHING_SKILL_REGISTRY.list({ includeBackground: true })).toHaveLength(14);
   expect(DEFAULT_TEACHING_SKILL_REGISTRY.readSkill('master-teacher-craft').ok).toBe(true);
   const rubric = DEFAULT_TEACHING_SKILL_REGISTRY.readResource('master-teacher-craft', 'references/first-30s-rubric.md');
   expect(rubric.ok && rubric.content.includes('题眼（problemEye）')).toBe(true);
@@ -392,7 +392,7 @@ it('backs all 13 teaching skills with real SKILL.md files and keeps static promp
     getPrivateSources: () => [],
     onResultMeta: () => {},
   });
-  const specNames = built.specs.map(s => s.name);
+  const specNames = built.skills?.createTools().map(s => s.name);
   expect(specNames).toContain('read_skill');
   expect(specNames).toContain('read_skill_resource');
 });
