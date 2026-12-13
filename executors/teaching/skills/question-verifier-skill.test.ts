@@ -30,6 +30,8 @@ it.each([
   ['(1) 2²；(2) 10⁻³', '(1) 22；(2) 7', '(1) 22；(2) 7', 'conflict'],
   ['(1) sqrt(2) m；(2) 3 s', '(1) \\sqrt{2} m；(2) 3 s', '①sqrt(2) m；②3 s', 'verified'],
   ['(1) sqrt(2) m；(2) 3 s', '(1) sqrt(2) m；(2) 4 s', '(1) sqrt(2) m；(2) 3 s', 'conflict'],
+  ['(0,0)', '(0,0)', '(0, 0)', 'verified'],
+  ['(2,1)', '(2, 1)', '(2,1)', 'verified'],
 ])('compares the full authored answer %s with both blind solves', async (answer, first, second, status) => {
   const solutions = [first, second];
   const solve = mockChat((_, round) => JSON.stringify({ answer: solutions[round] }));

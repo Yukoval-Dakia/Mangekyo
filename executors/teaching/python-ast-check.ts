@@ -455,11 +455,19 @@ const intervalPiece = /^(\[|\()\s*([^,]+),([^,]+?)\s*(\]|\))$/u;
 
 function invalidNumericInterval(value: string, parsed: readonly Interval[] | null): boolean {
   if (parsed) return false;
+  const hasIntervalPrefix = /^interval\s*(?=[[(])/iu.test(value);
   const pieces = value.replace(/^interval\s*(?=[[(])/iu, '').split(/\s*(?:∪|\\cup)\s*/u);
-  return pieces.every(piece => {
+  let explicitInterval = hasIntervalPrefix || pieces.length > 1;
+  for (const piece of pieces) {
     const match = intervalPiece.exec(piece);
-    return match && endpoint(match[2]!.trim()) !== null && endpoint(match[3]!.trim()) !== null;
-  });
+    if (!match) return false;
+    const min = endpoint(match[2]!.trim()), max = endpoint(match[3]!.trim());
+    if (min === null || max === null) return false;
+    if (match[1] === '[' || match[4] === ']' || typeof min === 'string' || typeof max === 'string') {
+      explicitInterval = true;
+    }
+  }
+  return explicitInterval;
 }
 
 const units = new Map<string, readonly [dimension: string, scale: number]>([

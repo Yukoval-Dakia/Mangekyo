@@ -29,6 +29,7 @@ export function answerParts(answer: string): readonly string[] | undefined {
 function normalizeClaim(raw: string): string {
   return preserveUnicodeExponents(raw).normalize('NFKC').trim()
     .replace(/\s*(?:-{1,2}>|=>|→|⇒|\\(?:longrightarrow|rightarrow|implies|to)\b)\s*/gu, '→')
+    .replace(/\s*,\s*/gu, ',')
     .replace(/\s+/gu, ' ').replace(/[。；;]+$/u, '').trim();
 }
 

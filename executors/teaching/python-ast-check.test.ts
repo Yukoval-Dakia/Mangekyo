@@ -74,4 +74,15 @@ describe('compareMathematicalAnswers', () => {
     expect(compareMathematicalAnswers('[\\frac{1}{3}, 2)', '[1/3, 2)')).toBe(true);
     expect(answersEquivalent('\\frac{x}{2}', 'x/2')).toBe(true);
   });
+
+  it('does not misclassify coordinate pairs as invalid intervals while still catching malformed intervals', () => {
+    expect(compareMathematicalAnswers('(0,0)', '(0,0)')).toBeNull();
+    expect(compareMathematicalAnswers('(2,1)', '(2,1)')).toBeNull();
+    expect(answersEquivalent('(0,0)', '(0,0)')).toBe(true);
+    expect(answersEquivalent('(2,1)', '(2,1)')).toBe(true);
+    expect(compareMathematicalAnswers('(1,2)', '(2,1)')).toBeNull();
+    expect(compareMathematicalAnswers('[0,1]', '[1,0]')).toBe(false);
+    expect(compareMathematicalAnswers('(-∞,0)', '[-∞,0)')).toBe(false);
+    expect(compareMathematicalAnswers('(1,2)', 'Interval(2,1)')).toBe(false);
+  });
 });
