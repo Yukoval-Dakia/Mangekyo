@@ -1,3 +1,7 @@
+import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
+import { MkxBlock } from './presentation/mkx/MkxBlock.tsx';
+import type { CaptureProps } from './presentation/mkx/capture.ts';
+import { useVisualMode } from './presentation/visual-mode.ts';
 import { useMemo } from 'react';
 import { answerControlView } from '@mangekyo/contracts/answer-control';
 import { validateArtifact } from '../../shared/presentation';
@@ -31,6 +35,7 @@ export type StructuredBlockWire =
       readonly question?: { readonly id: string; readonly rev: number };
       readonly workbook?: { readonly id: string; readonly rev: number; readonly itemId: string };
     }
+  | { readonly kind: 'mkx'; readonly id: string; readonly source: string; readonly fallback: string; readonly title?: string }
   | { readonly kind: 'interaction'; readonly id: string; readonly view: unknown }
   | { readonly kind: 'list'; readonly id: string; readonly order: 'bullet' | 'number'; readonly items: readonly StructuredBlockWire[] }
   | { readonly kind: 'reference'; readonly id: string; readonly role: 'question' | 'work' | 'citation' };
@@ -111,7 +116,16 @@ function InteractionBlock({ view }: { readonly view: unknown }) {
   );
 }
 
-export function StructuredBlocks({ blocks, className }: { readonly blocks: readonly StructuredBlockWire[]; readonly className?: string }) {
+function QuestionDiagram({ block, capture }: { block: Extract<StructuredBlockWire, { kind: 'mkx' }>; capture: CaptureProps }) {
+  const visualMode = useVisualMode();
+  return <MkxBlock {...block} {...capture} mode="assessment" visualMode={visualMode} />;
+}
+
+export function StructuredBlocks({ blocks, className, capture }: {
+  readonly blocks: readonly StructuredBlockWire[];
+  readonly className?: string;
+  readonly capture?: CaptureProps | undefined;
+}) {
   if (!blocks.length) return null;
   return (
     <div className={className ?? 'iqdb-blocks'}>
@@ -145,6 +159,9 @@ export function StructuredBlocks({ blocks, className }: { readonly blocks: reado
               </figure>
             );
           }
+          case 'mkx':
+            return capture ? <QuestionDiagram key={block.id} block={block} capture={capture} />
+              : <p key={block.id}>{stripMkxToFallback(block.fallback)}</p>;
           case 'interaction':
             return <InteractionBlock key={block.id} view={block.view} />;
           case 'list':
@@ -152,7 +169,7 @@ export function StructuredBlocks({ blocks, className }: { readonly blocks: reado
               <ol key={block.id} className={`iqdb-list iqdb-list--${block.order}`}>
                 {block.items.map((item, idx) => (
                   <li key={item.id ?? idx}>
-                    <StructuredBlocks blocks={[item]} className="iqdb-list-item" />
+                    <StructuredBlocks capture={capture} blocks={[item]} className="iqdb-list-item" />
                   </li>
                 ))}
               </ol>

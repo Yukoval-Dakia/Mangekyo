@@ -2,6 +2,8 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { SIM_CHANNEL, simBindings, simPatch, type SimState } from '@mangekyo/presentation-runtime/mkx';
 import { makeNonce, readM3ETokens } from '../canvas-theme.ts';
 import { usePageDocState } from '../page-doc-state.ts';
+import { binding, type Binding } from './capture.ts';
+import { isRecord, safeParseJson } from '../../shared/safe-values.ts';
 import { brush, numeric, raw, type NodeProps } from './bindings.ts';
 
 function simTheme() {
@@ -17,6 +19,41 @@ function simTheme() {
 
 type Status = 'loading' | 'playing' | 'paused' | 'slow' | 'error';
 
+type Sample = number | boolean | (number | boolean)[];
+
+function readSnapshot(patch: unknown, keys: string[], inputs: SimState) {
+  if (!isRecord(patch) || !isRecord(patch.state) || typeof patch.elapsedSec !== 'number' ||
+    !Number.isFinite(patch.elapsedSec) || patch.elapsedSec < 0) return;
+  const state: Record<string, Sample> = Object.create(null);
+  const scalar = (value: unknown): value is number | boolean => typeof value === 'boolean' || Number.isFinite(value);
+  for (const key of keys) {
+    const value = patch.state[key];
+    if (scalar(value) || (Array.isArray(value) && value.length > 0 && value.length <= 32 && value.every(scalar))) state[key] = value;
+    else return;
+  }
+  return { kind: 'sim-snapshot', inputs, state, elapsedSec: patch.elapsedSec };
+}
+
+function SnapshotFields({ keys, target, inputs }: { keys: string[]; target: Binding; inputs: SimState }) {
+  const saved = isRecord(target.data.state) ? target.data.state : {};
+  const [draft, edit] = useState<Record<string, string>>({});
+  const [elapsedSec, setElapsed] = useState(Number(target.data.elapsedSec ?? 0));
+  const state = Object.fromEntries(keys.map(key => [key, Object.hasOwn(draft, key) ? safeParseJson(draft[key]) : saved[key]]));
+  const sample = readSnapshot({ state, elapsedSec }, keys, inputs);
+  return <fieldset className="mkx-node mkx-draw" disabled={target.disabled}>
+    <legend>{target.label} · 仿真状态</legend>
+    <label>时间（秒）<input type="number" min={0} step="any" value={elapsedSec}
+      onChange={e => setElapsed(Number(e.target.value))} /></label>
+    <small>填写数值、true、false 或数组，如 [1,2]。</small>
+    {keys.map(key => <label key={key}>{key}
+      <input value={Object.hasOwn(draft, key) ? draft[key] : JSON.stringify(saved[key]) ?? ''}
+        onChange={e => edit({ ...draft, [key]: e.target.value })} />
+    </label>)}
+    <button type="button" disabled={target.disabled || !sample}
+      onClick={() => sample && target.structured(sample)}>记录当前状态</button>
+  </fieldset>;
+}
+
 function Session({ node, scene }: NodeProps) {
   const { attrs, raw: script } = node;
   const width = Number(raw(attrs.width)) || 640;
@@ -24,6 +61,10 @@ function Session({ node, scene }: NodeProps) {
   const fps = Number(raw(attrs.fps)) || 60;
   const controls = !!numeric(attrs.controls, scene.vars);
   const bind = useMemo(() => simBindings(attrs.bind), [attrs.bind]);
+  const target = binding({ node, scene });
+  const captureKeys = target && simBindings(attrs.captureKeys);
+  const pending = useRef<SimState | undefined>(undefined);
+  const [invalid, setInvalid] = useState(false);
   const { values, setSymValues } = usePageDocState(scene.scopeId);
   const iframe = useRef<HTMLIFrameElement>(null);
   const known = useRef<SimState | null>(null);
@@ -40,7 +81,7 @@ function Session({ node, scene }: NodeProps) {
 
   function init() {
     known.current = simPatch(values, bind);
-    post('init', { width, height, fps, bind, script, state: known.current, theme: simTheme() });
+    post('init', { width, height, fps, bind, script, ...(captureKeys && { captureKeys }), state: known.current, theme: simTheme() });
   }
 
   useLayoutEffect(() => {
@@ -53,6 +94,12 @@ function Session({ node, scene }: NodeProps) {
       if (msg.action === 'ready') setStatus('playing');
       if (msg.action === 'error') setStatus('error');
       if (msg.action === 'slow') setStatus('slow');
+      if (msg.action === 'snapshot' && pending.current && captureKeys && target) {
+        const sample = readSnapshot(msg.patch, captureKeys, pending.current);
+        pending.current = undefined;
+        setInvalid(!sample);
+        if (sample) target.structured(sample);
+      }
       if (msg.action === 'state') {
         const clean = simPatch(msg.patch, bind);
         Object.assign(known.current, clean);
@@ -66,7 +113,7 @@ function Session({ node, scene }: NodeProps) {
       observer.disconnect();
       window.removeEventListener('message', receive);
     };
-  }, [live, failed, bind, nonce, post, setSymValues]);
+  }, [live, failed, bind, nonce, post, setSymValues, captureKeys, target]);
 
   useLayoutEffect(() => {
     if (!live || !loading) return;
@@ -107,6 +154,14 @@ function Session({ node, scene }: NodeProps) {
         {loading && <span role="status">{scene.fallback} · 正在准备演示</span>}
         {failed && <span role="status">{scene.fallback} · 演示暂时无法运行</span>}
       </div>
+      {target && captureKeys && !loading && !failed && <>
+        <button type="button" disabled={target.disabled} onClick={() => {
+          pending.current = simPatch(scene.vars, bind?.filter(k => !captureKeys.includes(k)) ?? []);
+          post('snapshot');
+        }}>记录当前状态</button>
+        <small role="status">{invalid ? '当前状态不完整，请调整后重试。' :
+          target.data.kind === 'sim-snapshot' && '已记录 ' + target.data.elapsedSec + ' 秒处的状态'}</small>
+      </>}
       {slow && <small role="status">这段演示运行较慢，已自动暂停。可以重试或重置演示。</small>}
       {loading && controls && <div aria-hidden="true" className="mkx-sim-reserve" />}
       {failed && <button type="button" onClick={retry}>重试</button>}
@@ -124,6 +179,13 @@ function Session({ node, scene }: NodeProps) {
 }
 
 export function MkxSimFrame({ node, scene }: NodeProps) {
+  const target = binding({ node, scene });
+  if (scene.capture?.readOnly || scene.simple) {
+    const keys = simBindings(node.attrs.captureKeys);
+    const bind = simBindings(node.attrs.bind);
+    return target && keys ? <SnapshotFields keys={keys} target={target}
+      inputs={simPatch(scene.vars, bind?.filter(k => !keys.includes(k)) ?? [])} /> : <p>{scene.fallback}</p>;
+  }
   if (node.closed && !node.raw?.trim()) return <p className="mkx-fallback">{scene.fallback}</p>;
   // Keep the frame alive across bus updates and streamed siblings. A new program gets a fresh realm and nonce.
   const key = JSON.stringify([node.raw, node.attrs]);

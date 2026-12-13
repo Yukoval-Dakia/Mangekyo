@@ -196,3 +196,41 @@
   .mkx-sim-reserve, .mkx-Sim button { min-height: 44px; }
   .mkx-Sim button:first-child { background: var(--primary); color: var(--on-primary); }
 }
+
+@layer surfaces {
+  .mkx[data-capture] :is(button, input, textarea, select, summary) {
+    box-sizing: border-box;
+    min-inline-size: 44px;
+    min-block-size: 44px;
+    max-inline-size: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .mkx[data-capture] :is(input:not([type="checkbox"], [type="range"]), textarea, select) {
+    display: block;
+    inline-size: 100%;
+    border-radius: var(--shape-sm);
+    padding: var(--space-sm);
+    border: 1px solid var(--outline);
+    background: var(--surface-container-lowest);
+    color: var(--on-surface);
+    cursor: text;
+    font: inherit;
+  }
+  .mkx[data-capture] textarea { white-space: pre-wrap; resize: vertical; }
+  .mkx[data-capture] :is(label, fieldset, .mkx-options, .mkx-order, button > *) { min-width: 0; }
+  .mkx[data-capture] button[aria-checked="true"] { background: var(--primary); color: var(--on-primary); }
+  .mkx[data-capture] button .mkx-Formula { color: inherit; max-width: 100%; }
+  .mkx-options, .mkx-order { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-xs); }
+  .mkx-options[data-layout="grid"] { grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); }
+  .mkx-options[data-layout="inline"] { display: flex; flex-wrap: wrap; }
+  .mkx-options small { grid-column: 1 / -1; }
+  .mkx-order, .mkx-draw { padding: 0; border: none; margin: 0; }
+  .mkx-order li, .mkx-coordinates { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-xs); }
+  .mkx-order li button:first-child { flex: 1 1 6rem; justify-content: start; }
+  .mkx-coordinates label { flex: 1 1 4rem; }
+  .mkx-draw-hit { touch-action: none; cursor: crosshair; }
+  .mkx[data-capture] .mkx-Drag > circle[stroke="transparent"] { stroke-width: 46px; }
+  .mkx[data-capture] .mkx-Stage:has(.mkx-draw-hit) .mkx-static { pointer-events: none; }
+  .mkx[data-capture] .mkx-static .mkx-Drag { pointer-events: all; }
+}

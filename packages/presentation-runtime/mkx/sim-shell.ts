@@ -196,6 +196,16 @@ function mountSim(init, send) {
         if (ink && raw.fillStyle === ink) raw.fillStyle = theme.onSurface;
         if (ink && raw.strokeStyle === ink) raw.strokeStyle = theme.onSurface;
       } else if (!state) return;
+      else if (msg.action === "snapshot" && Array.isArray(init.captureKeys)) {
+        const snapshot = Object.create(null);
+        const scalar = v => Number.isFinite(v) || typeof v === "boolean";
+        for (const key of init.captureKeys) {
+          const value = state[key] ?? symbols[key];
+          if (scalar(value)) snapshot[key] = value;
+          else if (Array.isArray(value) && value.length <= 32 && value.every(scalar)) snapshot[key] = value.slice();
+        }
+        return emit("snapshot", { state: snapshot, elapsedSec: time });
+      }
       else if (msg.action === "pause") return pause();
       else if (msg.action === "play") return play();
       else if (msg.action === "reset") return restart();

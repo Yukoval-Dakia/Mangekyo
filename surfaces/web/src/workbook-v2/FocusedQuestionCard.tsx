@@ -29,6 +29,7 @@ import {
   AssessTrigger, MarkCorrectedButton, RubricAssessmentCard, verdictMeta, type CorrectionReflection,
 } from './RubricAssessmentCard.tsx';
 import { extractBankSchemaSlots, replaceBankAnswerRow, type BankSchemaSlot } from './sitting-draft.ts';
+import { questionBindings, workbookCapture } from './mkx-question.ts';
 import { TopologyAnswerEditor } from './TopologyAnswerEditor.tsx';
 import { TransferBridgeStrip } from './TransferBridgeStrip.tsx';
 import { parseTraceSteps, TraceInputEditor, type TraceStepEntry } from './TraceInputEditor.tsx';
@@ -157,6 +158,13 @@ function formatStructuredBankAnswer(raw: string, view: InteractiveArtifact | nul
         return `${label}：${formatSelectionIds(node, s.ids.filter((id): id is string => typeof id === 'string'))}`;
       }
       if (s.kind === 'range' && typeof s.value === 'number') return `${label}：${formatQty(s.value, s.unit)}`;
+      if (s.kind === 'order' && Array.isArray(s.ids)) return `${label}：${s.ids.join(' → ')}`;
+      if (s.kind === 'vectors' && Array.isArray(s.vectors)) return `${label}：${s.vectors.length} 条矢量`;
+      if (s.kind === 'points' && Array.isArray(s.points)) return `${label}：${s.points.length} 个点`;
+      if (s.kind === 'point') return `${label}：(${s.x}, ${s.y})`;
+      if (s.kind === 'pairs' && Array.isArray(s.pairs)) return `${label}：${s.pairs.length} 对`;
+      if (s.kind === 'groups' && isRecord(s.groups)) return `${label}：${Object.keys(s.groups).length} 组`;
+      if (s.kind === 'sim-snapshot') return `${label}：已记录 ${s.elapsedSec} 秒处的状态`;
       if (s.kind === 'diagram' && Array.isArray(s.segments)) return `${label}：${s.segments.length} 条线段`;
       if (s.kind === 'circuit' && Array.isArray(s.components) && Array.isArray(s.wires)) {
         return `${label}：${s.components.length} 个元件，${s.wires.length} 条连线`;
@@ -440,15 +448,25 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
     const result = compileArtifact(answerControlView(question.interaction) ?? question.interaction);
     return result.ok ? result.view : null;
   }, [question]);
-  const schemaSlots = question.kind === 'bank' && Array.isArray(question.responseSchema)
-    ? extractBankSchemaSlots(question.responseSchema).slots : [];
-  const codeQuestion = useMemo(() => detectCodeQuestion(question), [question]);
+  const schemaSlots = useMemo(() => question.kind === 'bank'
+    ? extractBankSchemaSlots(question.responseSchema).slots : [], [question]);
+  const blocks = useMemo(() => structuredBlocksFromUnknown(question.blocks), [question.blocks]);
+  const { hasMkx, bound } = useMemo(() => questionBindings(blocks, schemaSlots), [blocks, schemaSlots]);
+  const codeQuestion = useMemo(() => {
+    const spec = detectCodeQuestion(question);
+    return spec && !bound(spec.slotId, spec.path) ? spec : null;
+  }, [question, bound]);
   const objectiveChoices = useMemo(
     () => (question.kind === 'exact' ? parseObjectiveChoices(question.prompt) : []),
     [question.kind, question.prompt],
   );
   const isStructuredBank = isStructuredBankSchema(schemaSlots);
-  const topologyInputs = question.kind === 'bank' ? question.topologyInputs : undefined;
+  const boardNodes = nodeMapOf(artifact);
+  const remaining = schemaSlots.map(slot => ({
+    ...slot,
+    fields: slot.fields.filter(field => !bound(slot.slotId, field.path) && !(!field.path && boardNodes.has(slot.slotId))),
+  })).filter(slot => slot.fields.length);
+  const topologyInputs = question.kind === 'bank' ? question.topologyInputs?.filter(t => !bound(t.slotId, t.path)) : undefined;
   const topologyInteraction = question.kind === 'bank' ? question.interaction : undefined;
   const sandboxResult = submitted
     ? (assessment?.sandboxResult ?? assessment?.codeSandboxResult ?? feedback?.sandboxResult ?? feedback?.codeSandboxResult) : undefined;
@@ -575,7 +593,10 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
           <MathText text={foldTexEscapes(question.prompt)} />
         </MarkLayer>
       </div>
-      <StructuredBlocks blocks={structuredBlocksFromUnknown(question.blocks)} />
+      <StructuredBlocks key={question.id} blocks={blocks} capture={hasMkx && question.kind === 'bank'
+        ? workbookCapture(schemaSlots, isStructuredBank, submitted ? rawShownAnswer ?? '' : answer,
+          Boolean(disabled || submitted), next => onAnswer(question.id, next))
+        : undefined} />
       <QuestionContext
         itemId={question.id} readingContext={question.readingContext} historical={submitted} referencesAllowed={submitted}
         source={submitted && question.sourceQuestionRef
@@ -601,7 +622,7 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
         <div className="wbv2-artifact">
           <ArtifactView view={artifact} mount={{ mountId: `workbook-${paperId}-${question.id}`, stateRev: 0 }}
             unavailable={lockedActions} readOnly={submitted}
-            onBridgeSubmit={payload => { if (!submitted) captureBridgeSubmit(payload); }}
+            onBridgeSubmit={payload => { if (!submitted && !disabled) captureBridgeSubmit(payload); }}
             onAction={req => { if (!submitted && !disabled) applyBoardAnswers((req as ArtifactIntentV1).action.answers); }} />
           {!submitted && isStructuredBank ? (
             <div className="wbv2-board-note" role="status">
@@ -620,10 +641,10 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
             <CodeSandboxCard spec={codeQuestion} rawAnswer={answer} onRawAnswerChange={encoded => onAnswer(question.id, encoded)}
               submitted={false} disabled={disabled}
               onRunPublicSample={encoded => runCodePublicSample(paperId, question.id, { answer: encoded })} />
-          ) : isStructuredBank && !artifact ? (
-            <StructuredSlotEditors question={question} schemaSlots={schemaSlots} answer={answer}
+          ) : isStructuredBank && (!artifact || hasMkx) && remaining.length ? (
+            <StructuredSlotEditors question={question} schemaSlots={remaining} answer={answer}
               disabled={Boolean(disabled)} onAnswer={onAnswer} />
-          ) : !(isStructuredBank && artifact) ? (
+          ) : !(isStructuredBank && artifact) && !(hasMkx && !remaining.length) ? (
             <div className="wbv2-answer">
               {objectiveChoices.length >= 2 && (
                 <div className="wbv2-choices" role="radiogroup" aria-label="选择题选项">

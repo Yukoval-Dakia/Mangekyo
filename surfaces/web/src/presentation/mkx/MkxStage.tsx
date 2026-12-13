@@ -2,6 +2,8 @@ import { useId, type ReactNode } from 'react';
 import { evaluateMathExpr } from '@mangekyo/presentation-runtime/math-expr';
 import { sanitizeStreamingSvgPath, type MkxAttribute, type MkxElement } from '@mangekyo/presentation-runtime/mkx';
 import { brush, content, numbers, numeric, raw, shown, text, type NodeProps, type Values } from './bindings.ts';
+import { binding } from './capture.ts';
+import { MkxDrawLayer } from './MkxDrawLayer.tsx';
 import { MkxDrag, type Box } from './MkxDrag.tsx';
 
 const tones: Record<string, string> = {
@@ -151,7 +153,9 @@ export function MkxStage({ node, scene }: NodeProps) {
       }
     });
   }
-  return (
+  const layers = node.children.filter((child): child is MkxElement =>
+    child.kind === 'element' && child.tag === 'DrawLayer' && (scene.simple || shown(child, vars)));
+  const render = (hit?: ReactNode, inkLayer?: ReactNode) => (
     <svg className="mkx-Stage" viewBox={[x, y, width, height].join(' ')} style={{ aspectRatio: `${width} / ${height}` }}
       data-surface={raw(a.surface)} aria-label={text(a.label ?? a.title, vars) || '互动图解'}
       stroke="currentColor" fill="none" strokeLinecap="round" strokeLinejoin="round"
@@ -161,7 +165,40 @@ export function MkxStage({ node, scene }: NodeProps) {
           <path d="M0 0L10 5L0 10L2 5Z" fill="context-stroke" stroke="none" />
         </marker>
       </defs>
-      <g transform={origin.length === 2 ? `translate(${origin.join(' ')})` : undefined}>{shapes(node)}</g>
+      <g transform={origin.length === 2 ? `translate(${origin.join(' ')})` : undefined}>
+        {hit}
+        {inkLayer ? <g className="mkx-static">{shapes(node)}</g> : shapes(node)}
+        {inkLayer}
+      </g>
     </svg>
   );
+  if (!scene.capture) return render();
+  const [dx = 0, dy = 0] = origin;
+  const local = { x: x - dx, y: y - dy, width, height };
+  return <>
+    {layers.length ? <MkxDrawLayer node={node} scene={scene} layers={layers} box={local} marker={marker} render={render} />
+      : !scene.simple && render()}
+    {scene.simple && <DragInputs node={node} scene={scene} />}
+  </>;
+}
+
+function DragInputs({ node, scene }: NodeProps) {
+  return <>{node.children.map((child, i) => {
+    if (child.kind !== 'element') return null;
+    if (child.tag === 'Group') return <DragInputs key={i} node={child} scene={scene} />;
+    const target = binding({ node: child, scene });
+    if (!target || child.tag !== 'Drag') return null;
+    const point = child.attrs.mode !== 'angle' && !['x', 'y'].includes(raw(child.attrs.axis));
+    return <div className="mkx-choices" key={i}>
+      {(point ? ['x', 'y'] : ['']).map(axis => <label key={axis}>{target.label} {axis}
+        <input type="number" step="any" disabled={target.disabled}
+          value={point ? String(target.data[axis] ?? '') : target.value}
+          onChange={e => {
+            const value = Number(e.target.value);
+            if (point) target.structured({ kind: 'point', x: Number(target.data.x ?? 0), y: Number(target.data.y ?? 0), [axis]: value });
+            else target.change({ kind: 'numeric', value, unit: null });
+          }} />
+      </label>)}
+    </div>;
+  })}</>;
 }

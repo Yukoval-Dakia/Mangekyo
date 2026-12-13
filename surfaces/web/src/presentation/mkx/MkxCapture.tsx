@@ -1,0 +1,161 @@
+import { useState, type KeyboardEvent, type ReactNode } from 'react';
+import type { MkxElement } from '@mangekyo/presentation-runtime/mkx';
+import MathText from '../../math-text.tsx';
+import { isRecord, readStringList } from '../../shared/safe-values.ts';
+import { raw, type NodeProps } from './bindings.ts';
+import { type Binding } from './capture.ts';
+
+type Props = NodeProps & { target: Binding; render: (item: MkxElement) => ReactNode };
+type Item = { id: string; side: string; body: ReactNode };
+type ListProps = { items: Item[]; target: Binding; node: MkxElement };
+
+export function navigate(event: KeyboardEvent<HTMLElement>, select = false) {
+  const { key, target, currentTarget } = event;
+  if (!(target instanceof HTMLButtonElement) || target.disabled || event.defaultPrevented || event.altKey) return;
+  if (key === 'Enter' || key === ' ') {
+    event.preventDefault();
+    target.click();
+    return;
+  }
+  const step = ['ArrowDown', 'ArrowRight'].includes(key) ? 1 : ['ArrowUp', 'ArrowLeft'].includes(key) ? -1 : 0;
+  if (!step) return;
+  event.preventDefault();
+  const buttons = [...currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
+  const next = buttons[(buttons.indexOf(target) + step + buttons.length) % buttons.length];
+  next?.focus();
+  if (select) next?.click();
+}
+
+function Choices({ items, node, target }: ListProps) {
+  const min = Number(raw(node.attrs.minSelect) || 0);
+  const max = Number(raw(node.attrs.maxSelect) || items.length);
+  const single = max === 1;
+  const ids = readStringList(target.data.ids);
+  function choose(id: string) {
+    if (!single && (ids.includes(id) ? ids.length <= min : ids.length >= max)) return;
+    const next = single ? [id] : ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id];
+    target.structured({ kind: 'selection', ids: next });
+  }
+  return <div className="mkx-options" role={single ? 'radiogroup' : 'group'} aria-label={target.label}
+    data-layout={raw(node.attrs.layout)} onKeyDown={e => navigate(e, single)}>
+    {items.map(({ id, body }, i) => {
+      const active = ids.includes(id);
+      return <button type="button" key={id} disabled={target.disabled} onClick={() => choose(id)}
+        {...(single ? { role: 'radio', 'aria-checked': active, tabIndex: active || (!ids.length && !i) ? 0 : -1 }
+          : { 'aria-pressed': active })}>{body}</button>;
+    })}
+    {!single && <small role="status">已选 {ids.length} 项，{min ? '至少 ' + min + ' 项，' : ''}最多 {max} 项</small>}
+  </div>;
+}
+
+function Order({ items, target }: ListProps) {
+  const saved = readStringList(target.data.ids, true);
+  const ids = [...new Set([...saved, ...items.map(item => item.id)])].filter(id => items.some(item => item.id === id));
+  function move(index: number, delta: number) {
+    const to = index + delta;
+    if (to < 0 || to >= ids.length) return;
+    const next = [...ids];
+    next.splice(to, 0, ...next.splice(index, 1));
+    target.structured({ kind: 'order', ids: next });
+  }
+  return <div className="mkx-node" role="group" aria-label={target.label} onKeyDown={navigate}>
+    <small>用方向键调整顺序。按空格或回车确认当前顺序。</small>
+    <ol aria-live="polite" className="mkx-order">
+      {ids.map((id, i) => <li key={id}>
+        <button type="button" disabled={target.disabled} onClick={() => move(i, 0)} onKeyDown={e => {
+          if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+          e.preventDefault();
+          move(i, e.key === 'ArrowUp' ? -1 : 1);
+        }}>{i + 1}. {items.find(item => item.id === id)?.body}</button>
+        <button type="button" disabled={target.disabled || !i} aria-label={'上移 ' + id} onClick={() => move(i, -1)}>↑</button>
+        <button type="button" disabled={target.disabled || i === ids.length - 1}
+          aria-label={'下移 ' + id} onClick={() => move(i, 1)}>↓</button>
+      </li>)}
+    </ol>
+    <small role="status">{saved.length ? '顺序已记录' : '尚未确认顺序'}</small>
+  </div>;
+}
+
+function Matches({ items, target, node }: ListProps) {
+  const [picked, pick] = useState<string>();
+  const group = node.attrs.mode === 'group';
+  const { pairs, groups } = target.data;
+  const links = new Map<string, string>();
+  if (group && isRecord(groups)) {
+    for (const [bucket, members] of Object.entries(groups)) for (const id of readStringList(members)) links.set(id, bucket);
+  } else if (Array.isArray(pairs)) {
+    for (const pair of pairs) {
+      if (Array.isArray(pair) && typeof pair[0] === 'string' && typeof pair[1] === 'string') links.set(pair[0], pair[1]);
+    }
+  }
+  function save() {
+    pick(undefined);
+    if (!group) return target.structured({ kind: 'pairs', pairs: [...links] });
+    const buckets: Record<string, string[]> = Object.create(null);
+    for (const [id, bucket] of links) (buckets[bucket] ??= []).push(id);
+    target.structured({ kind: 'groups', groups: buckets });
+  }
+  function connect(id: string) {
+    if (!picked) return;
+    if (!group) for (const [left, right] of links) if (right === id) links.delete(left);
+    links.set(picked, id);
+    save();
+  }
+  return <div role="group" className="mkx-node" aria-label={target.label} onKeyDown={navigate}>
+    <small>{group ? '先选择项目，再选择分组。' : '先选择左项，再选择右项。'}</small>
+    <div className="mkx-choices">
+      {items.filter(item => group ? item.side !== 'bucket' : item.side === 'left').map(({ id, body }) =>
+        <button key={id} type="button" aria-pressed={picked === id} disabled={target.disabled}
+          onClick={() => pick(id === picked ? undefined : id)}>{body}</button>)}
+    </div>
+    <div className="mkx-choices">
+      {items.filter(item => item.side === (group ? 'bucket' : 'right')).map(({ id, body }) =>
+        <button key={id} type="button" disabled={target.disabled || !picked} onClick={() => connect(id)}>{body}</button>)}
+    </div>
+    <div aria-live="polite">
+      {[...links].map(([from, to]) => <div className="mkx-choices" key={from}>
+        {items.find(item => item.id === from)?.body} → {items.find(item => item.id === to)?.body}
+        <button type="button" disabled={target.disabled} aria-label={'撤销 ' + from}
+          onClick={() => { links.delete(from); save(); }}>撤销</button>
+      </div>)}
+    </div>
+  </div>;
+}
+
+export function CaptureInput({ node, target, simple }: { node: MkxElement; target: Binding; simple: boolean }) {
+  const { inputKind, unit, placeholder } = node.attrs;
+  const number = inputKind === 'numeric' || node.tag === 'Slider';
+  const common = { value: target.value, disabled: target.disabled, placeholder: raw(placeholder), 'aria-label': target.label };
+  const changeText = (value: string) => target.change({ kind: 'text', value });
+  return <div className="mkx-node">
+    <label>{target.label} {raw(unit)}
+      {inputKind === 'code'
+        ? <textarea {...common} spellCheck={false} rows={5} onChange={e => changeText(e.currentTarget.value)} />
+        : number
+          ? <input {...common} inputMode="decimal" type="number" step="any" onChange={e => {
+            const { valueAsNumber, value } = e.currentTarget;
+            // Keep significant zeroes and exponents for criteria that check written precision.
+            const numeric = String(valueAsNumber) === value ? valueAsNumber : value;
+            target.change({ kind: 'numeric', value: Number.isFinite(valueAsNumber) ? numeric : '', unit: raw(unit) || null });
+          }} />
+          : <input {...common} type="text" onChange={e => changeText(e.currentTarget.value)} />}
+    </label>
+    {inputKind === 'expr' && !simple && target.value && <div className="mkx-Formula" aria-live="polite">
+      <MathText text={'$' + target.value.replace(/\$/g, '\\textdollar{}') + '$'} />
+    </div>}
+  </div>;
+}
+
+export function MkxCapture({ node, scene, target, render }: Props) {
+  if (node.tag === 'InputSlot') return <CaptureInput node={node} target={target} simple={!!scene.simple} />;
+  const items = node.children.flatMap(item => {
+    if (item.kind !== 'element') return [];
+    const id = raw(item.attrs.value ?? item.attrs.id);
+    const body = item.children.length ? render(item) : raw(item.attrs.label) || id;
+    return [{ id, body, side: raw(item.attrs.side) }];
+  });
+  const props = { items, node, target };
+  if (node.tag === 'ChoiceGroup') return <Choices {...props} />;
+  if (node.tag === 'OrderList') return <Order {...props} />;
+  return <Matches {...props} />;
+}

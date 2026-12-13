@@ -6,6 +6,8 @@ import { Inline, InlineNotesOnly } from './Inline.tsx';
 import MathText from '../../math-text.tsx';
 import { sanitizeSymKey } from '../page-doc-state.ts';
 import { brush, content, format, numeric, raw, shown, text, type NodeProps, type Scene, type Values } from './bindings.ts';
+import { binding, toggleState } from './capture.ts';
+import { CaptureInput, MkxCapture } from './MkxCapture.tsx';
 import { MkxSimFrame } from './MkxSimFrame.tsx';
 import { MkxStage } from './MkxStage.tsx';
 
@@ -188,6 +190,7 @@ function plainNodes(nodes: readonly MkxNode[], scene: Scene): string {
     if (n.kind === 'expr') return text(n, scene.vars);
     if (n.tag === 'SymbolRole' || !shown(n, scene.vars)) return '';
     if (n.tag === 'SymVal') return symValueText(n, scene);
+    if (scene.simple && n.tag === 'Formula') return formula(n, scene.vars);
     return plainNodes(n.children, scene) || text(n.attrs.label ?? n.attrs.title, scene.vars);
   }).join('');
 }
@@ -196,22 +199,44 @@ function Control({ node, scene }: NodeProps) {
   const { tag, attrs: a } = node;
   const { vars, update } = scene;
   const bind = raw(a.bind);
-  const label = text(a.label ?? a.title, vars) || bind;
+  const target = binding({ node, scene });
+  const label = text(a.label ?? a.title, vars) || bind || target?.label;
+  const disabled = target?.disabled ?? scene.capture?.readOnly;
+  if (scene.simple && target && tag === 'Slider') return <CaptureInput target={target} node={node} simple />;
   const value = vars[bind] ?? numeric(a.value ?? a.checked, vars);
   if (tag === 'Preset') {
     const patch = preset(raw(a.set ?? a.values), vars);
-    return <button type="button" onClick={() => update(patch)}>
+    return <button type="button" disabled={disabled} onClick={() => update(patch)}>
       {label || plainNodes(node.children, scene)}
     </button>;
   }
   if (tag === 'Toggle') {
-    return <label><input type="checkbox" checked={!!value} onChange={e => update({ [bind]: Number(e.target.checked) })} />
+    const toggle = target && toggleState(node, target);
+    return <label><input type="checkbox" checked={toggle?.checked ?? !!value} disabled={disabled}
+      onKeyDown={e => {
+        if (target && e.key === 'Enter') { e.preventDefault(); e.currentTarget.click(); }
+      }}
+      onChange={e => {
+        if (toggle) toggle.toggle(e.target.checked);
+        else update({ [bind]: Number(e.target.checked) });
+      }} />
       {label}</label>;
   }
+  const position = target?.value ? Number(target.value) : value;
+  function setPosition(next: number) {
+    if (target) target.change({ kind: 'numeric', value: next, unit: text(a.unit, vars) || null });
+    else update({ [bind]: next });
+  }
   return <label>
-    <span>{label}</span><output>{format(value)} {text(a.unit, vars)}</output>
+    <span>{label}</span><output>{format(position)} {text(a.unit, vars)}</output>
     <input type="range" min={numeric(a.min, vars)} max={numeric(a.max, vars, 100)} step={numeric(a.step, vars, 1)}
-      value={value} onChange={e => update({ [bind]: Number(e.target.value) })} />
+      value={position} disabled={disabled} onChange={e => setPosition(Number(e.target.value))}
+      onKeyDown={e => {
+        if (target && (e.key === ' ' || e.key === 'Enter')) {
+          e.preventDefault();
+          setPosition(Number(e.currentTarget.value));
+        }
+      }} />
   </label>;
 }
 
@@ -264,7 +289,16 @@ function body({ node, scene }: NodeProps): ReactNode {
 
 export function MkxLayout({ node, scene }: NodeProps) {
   const { tag, attrs: a } = node;
-  if (!shown(node, scene.vars)) return null;
+  if (!scene.simple && !shown(node, scene.vars)) return null;
+  const target = binding({ node, scene });
+  if (target && ['InputSlot', 'ChoiceGroup', 'OrderList', 'MatchBoard'].includes(tag)) {
+    return <MkxCapture node={node} scene={scene} target={target}
+      render={item => scene.simple ? plainNodes(item.children, scene) || raw(item.attrs.value ?? item.attrs.id)
+        : renderMkxChildren(item, scene)} />;
+  }
+  if (scene.simple && !target && tag !== 'Stage') {
+    return <>{node.children.map((child, i) => child.kind === 'element' && <MkxLayout key={i} node={child} scene={scene} />)}</>;
+  }
   if (tag === 'Sym' || tag === 'SymVal') return inlineSymbol(node, scene);
   if (tag === 'Sim') return <MkxSimFrame node={node} scene={scene} />;
   if (tag === 'Stage') return <MkxStage node={node} scene={scene} />;

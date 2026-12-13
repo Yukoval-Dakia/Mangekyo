@@ -1,3 +1,4 @@
+import type { MkxSlot } from '@mangekyo/presentation-runtime/mkx';
 import { remember, remembered } from '../api';
 import { bindDeletionWatermark, observedDeletionWatermark } from '../deletion-watermark';
 import { enqueue } from '../offline-queue';
@@ -17,10 +18,11 @@ export type SittingDraft = {
   hadAttachments?: boolean; consentedIds?: string[]; assessmentExcludedIds?: string[];
   timing?: Record<string, ItemTiming>;
 };
-export type BankSchemaSlot = {
-  readonly slotId: string; readonly schemaVersion?: string;
-  readonly fields: readonly { readonly path: string; readonly kind: string }[];
-};
+export type BankSchemaSlot = MkxSlot;
+
+function isAnswerKind(kind: unknown): kind is MkxSlot['fields'][number]['kind'] {
+  return kind === 'numeric' || kind === 'text' || kind === 'structured' || kind === 'trace' || kind === 'attachment';
+}
 
 const REQUEST_ID_RE = /^[A-Za-z0-9_-]{8,100}$/;
 const MAX_DURATION_MS = 86_400_000;
@@ -106,7 +108,8 @@ export function extractBankSchemaSlots(responseSchema: unknown): {
   for (const entry of rawSlots) {
     if (!isRecord(entry) || typeof entry.slotId !== 'string' || !entry.slotId || !Array.isArray(entry.fields)) continue;
     const fields = entry.fields.flatMap(f =>
-      isRecord(f) && typeof f.path === 'string' && typeof f.kind === 'string' ? [{ path: f.path, kind: f.kind }] : [],
+      isRecord(f) && typeof f.path === 'string' && isAnswerKind(f.kind)
+        ? [{ path: f.path, kind: f.kind, ...(f.hostTextFallback === true && { hostTextFallback: true }) }] : [],
     );
     if (fields.length) {
       const schemaVersion = typeof entry.schemaVersion === 'string' ? entry.schemaVersion : undefined;
@@ -183,7 +186,8 @@ export function buildSubmissionBody(
       .flatMap(entry => (entry.state.phase === 'done' ? [{ originalId: entry.state.originalId, rev: entry.state.rev }] : []));
     if (done.length) questionAttachments[q.id] = done;
   }
-  const requiresConsent = questions.filter(q => q.kind === 'rubric' || (q.kind === 'bank' && q.requiresAssessmentConsent === true)).map(q => q.id);
+  const requiresConsent = questions.filter(q =>
+    q.kind === 'rubric' || (q.kind === 'bank' && q.requiresAssessmentConsent === true)).map(q => q.id);
   const preSubmitRevisions = checkSnapshot && paper.revision !== undefined
     ? questions.flatMap(q => {
         const orig = checkSnapshot.get(q.id);
