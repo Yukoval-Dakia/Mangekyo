@@ -398,7 +398,7 @@ export function openWorkbookAppealHost(
       }
       const resolved = resolveCriterionEvidence(rule, criterion, submission);
       if (!resolved.ready) return { pending: '缺少需要复核的作答，申诉待复核。' };
-      const itemAnswers = workbookReviewAnswers(rule, submission);
+      const itemAnswers = workbookReviewAnswers(rule, criterion, submission);
       const answer = resolved.answers.length === 1 && resolved.answers[0]?.kind === 'text'
         ? resolved.answers[0].value : JSON.stringify(itemAnswers);
       const rubric = review.kind === 'rubric' ? bankTextRubric(rule, criterion) : '按原题要求核对实际作答。';

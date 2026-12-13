@@ -199,7 +199,7 @@ it.each(['inputs-only', 'sim-snapshot'])('MAN-265 grades the recorded %s through
     expect(miss.outcome).not.toHaveProperty('earned');
     expect(workbookCriterionReview(criterion, miss.outcome)).toMatchObject({ kind: 'fast-pass' });
     if (!snapshot) {
-      const review = workbookReviewAnswers(simItem, miss.attempt);
+      const review = workbookReviewAnswers(simItem, criterion, miss.attempt);
       expect(review[0]?.value).toEqual({ kind: 'structured', value: { kind: 'sim-snapshot', inputs: { v: 3 } } });
       expect(altered({ state: { v: 0 } }).outcome).toMatchObject({ state: 'scored', earned: 2 });
     }
@@ -232,4 +232,35 @@ it('restores recorded inputs-only Sim parameters in readOnly review without unde
   expect(mounted.container.textContent).toContain('已记录参数：v=5');
   expect(mounted.container.textContent).toContain('已记录参数 v=5');
   expect(mounted.container.textContent).not.toContain('undefined');
+});
+
+it('strips client sim state only when reviewing an inputs-only criterion sharing the same slot', () => {
+  const slots = [{ slotId: 'run', schemaVersion: '1', fields: [{ path: '/trial', kind: 'structured' as const }] }];
+  const inputsOnly = {
+    ...common, criterionId: 'closed', inputs: [{ slotId: 'run', path: '/trial' }],
+    evaluator: { id: 'state-predicate', version: '1' },
+    parameters: { mode: 'inputs-only', inputBounds: { v: { min: 0, max: 6 } }, assertions: [{ expression: 'v==5' }] },
+  };
+  const simSnapshot = {
+    ...common, criterionId: 'final', inputs: [{ slotId: 'run', path: '/trial' }],
+    evaluator: { id: 'state-predicate', version: '1' },
+    parameters: {
+      mode: 'sim-snapshot', inputBounds: { v: { min: 0, max: 6 } }, stateFields: { x: 'number' },
+      assertions: [{ expression: 'x<0' }], invariants: [{ expression: 'x<=v' }],
+    },
+  };
+  const simItem = { itemId: 'q', slots, criteria: [inputsOnly, simSnapshot] };
+  const release = { releaseRef: ref(10), items: [simItem] };
+  validateBankItem(simItem, release.releaseRef);
+  const recorded = JSON.stringify([{
+    slotId: 'run', path: '/trial',
+    value: { kind: 'structured', value: { kind: 'sim-snapshot', inputs: { v: 3 }, state: { x: 2 }, elapsedSec: 1.5 } },
+  }]);
+  const submission = frozenWorkbookSubmission(release, ref(11), { q: recorded });
+  expect(workbookReviewAnswers(simItem, inputsOnly, submission)[0]?.value).toEqual({
+    kind: 'structured', value: { kind: 'sim-snapshot', inputs: { v: 3 } },
+  });
+  expect(workbookReviewAnswers(simItem, simSnapshot, submission)[0]?.value).toEqual({
+    kind: 'structured', value: { kind: 'sim-snapshot', inputs: { v: 3 }, state: { x: 2 }, elapsedSec: 1.5 },
+  });
 });

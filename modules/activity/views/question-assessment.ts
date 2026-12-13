@@ -75,13 +75,12 @@ export const criterionAnswers = (item: Item, criterion: AssessmentCriterion, sub
   criterion.inputs.map(({ slotId, path }) => submission.answers.find(a => a.itemId === item.itemId && a.slotId === slotId && a.path === path)?.value);
 
 // Preserve the submitted draft for replay, but never let a closed-form review rely on client-computed state.
-export function workbookReviewAnswers(item: Item, submission: AssessmentSubmission) {
+export function workbookReviewAnswers(item: Item, criterion: AssessmentCriterion, submission: AssessmentSubmission) {
+  const closedForm = criterion.evaluator.id === statePredicateEvaluator.id &&
+    optionalRecord(criterion.parameters)?.mode === 'inputs-only';
   return submission.answers.filter(row => row.itemId === item.itemId).map(row => {
-    if (row.value.kind !== 'structured') return row;
-    const controlsOnly = item.criteria.some(c => c.evaluator.id === statePredicateEvaluator.id &&
-      optionalRecord(c.parameters)?.mode === 'inputs-only' &&
-      c.inputs.some(input => input.slotId === row.slotId && input.path === row.path));
-    if (!controlsOnly) return row;
+    if (!closedForm || row.value.kind !== 'structured') return row;
+    if (!criterion.inputs.some(input => input.slotId === row.slotId && input.path === row.path)) return row;
     const inputs = optionalRecord(row.value.value)?.inputs ?? null;
     return { ...row, value: { kind: 'structured' as const, value: { kind: 'sim-snapshot', inputs } } };
   });

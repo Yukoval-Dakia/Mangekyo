@@ -259,7 +259,7 @@ export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = 
         if (!route || routeId !== route.id) return pending('暂无可用且已获准的批改模型。');
         const automatic = route.automatic === true && consent === false;
         if (!explicit && !automatic) return pending(missingConsent);
-        const itemAnswers = workbookReviewAnswers(item, submission);
+        const itemAnswers = workbookReviewAnswers(item, criterion, submission);
         const attachmentOnly = resolved.answers.every(value => value.kind === 'attachment');
         const answer = attachmentOnly ? '' : resolved.answers.length === 1 && resolved.answers[0]?.kind === 'text'
           ? resolved.answers[0].value : JSON.stringify(itemAnswers);
