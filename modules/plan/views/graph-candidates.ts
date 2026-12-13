@@ -1,3 +1,4 @@
+import type { CompressionMotifSelection } from './fire-compression.ts';
 import type { PlanRule } from './rules.ts';
 import type { PlanCandidate } from './today.ts';
 
@@ -38,7 +39,7 @@ function conceptPractice({ title, masteryLevel, errorStageCount, linkedQuestionC
 export function projectGraphAndBankCandidates(
   sources: readonly GraphConceptCandidateSource[],
   rules: readonly PlanRule[],
-  options?: { readonly limit?: number },
+  options?: { readonly limit?: number; readonly motifConceptId?: string },
 ): PlanCandidate[] {
   const scopeSet = new Set<string>();
   const weightByTerm = new Map<string, number>();
@@ -73,10 +74,12 @@ export function projectGraphAndBankCandidates(
         + (inProgress ? 18 : 0)
         + (source.linkedQuestionCount > 0 ? 15 : 0)
         + (retention < 0.65 ? Math.round((0.65 - retention) * 40) : 0);
-      return { source, inExam: examWeight !== null, inProgress, priority };
+      const motif = source.id === options?.motifConceptId;
+      return { source, inExam: examWeight !== null, inProgress, priority, motif };
     })
-    .filter(({ source, inExam, inProgress }) => source.masteryLevel !== 'solid' || source.errorStageCount > 0 || inExam || inProgress)
-    .sort((a, b) => b.priority - a.priority || a.source.id.localeCompare(b.source.id))
+    .filter(({ source, inExam, inProgress, motif }) =>
+      motif || source.masteryLevel !== 'solid' || source.errorStageCount > 0 || inExam || inProgress)
+    .sort((a, b) => Number(b.motif) - Number(a.motif) || b.priority - a.priority || a.source.id.localeCompare(b.source.id))
     .slice(0, options?.limit ?? 6);
 
   return ranked.map(({ source, inExam, inProgress }) => {
@@ -110,6 +113,24 @@ export function projectGraphAndBankCandidates(
       ...(source.goalId ? { goalId: source.goalId } : {}),
       ...(source.retrievability !== null ? { retention: source.retrievability } : {}),
       linkedQuestionCount: Math.max(0, Math.floor(count)),
+    };
+  });
+}
+
+export function annotateCompressionMotif(
+  candidates: readonly PlanCandidate[],
+  selection: Pick<CompressionMotifSelection, 'motifConceptId' | 'coveredCount' | 'badgeLabel'> | null,
+): readonly PlanCandidate[] {
+  if (!selection) return candidates;
+  const { motifConceptId, badgeLabel, coveredCount } = selection;
+  return candidates.map(candidate => {
+    if (candidate.open?.kind !== 'activity' || candidate.open.id !== motifConceptId) return candidate;
+    return {
+      ...candidate,
+      title: `${badgeLabel}：${candidate.topic}`,
+      minutes: Math.min(candidate.minutes, 8),
+      durationBasis: '只练一道综合题，先温习相关的基础点。',
+      compression: { motifConceptId, badgeLabel, coveredPrereqCount: coveredCount },
     };
   });
 }

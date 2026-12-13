@@ -54,6 +54,7 @@ export type TodayCandidate = {
   reason: string;
   state?: 'in-progress' | 'completed';
   linkedQuestionCount?: number;
+  compression?: { readonly motifConceptId: string; readonly coveredPrereqCount: number; readonly badgeLabel: string };
   firstCut?: TodayFirstCut;
 };
 

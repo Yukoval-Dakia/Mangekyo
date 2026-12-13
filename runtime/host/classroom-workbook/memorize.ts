@@ -15,6 +15,7 @@ import {
   type ReadContext,
   type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
+import { factSubmittedAt } from '@mangekyo/module-activity/views/today-values';
 import { workbookStudyReaders } from '@mangekyo/module-activity/views/workbook-study-source';
 import { readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
 import { importVocabDeckCommand, updateVocabDeckCommand, vocabDeck, vocabDeckType } from '@mangekyo/module-content/views/vocab-deck';
@@ -28,6 +29,10 @@ import { arr, rec, str } from '@mangekyo/module-learner/views/mastery';
 import { collectSingleConceptFaultWitnesses, type FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { recordVocabEncounterCommand, vocabEncounterId, type VocabEncounter } from '@mangekyo/module-learner/views/vocab-encounter';
 import { projectFaultMicrocardDrips } from '@mangekyo/module-plan/views/asymmetric-recipe';
+import {
+  collectCompressionInputs, compressReviewCards, projectCompressionReceipt, resolveCompressionOutcome, selectCompressionMotif,
+} from '@mangekyo/module-plan/views/fire-compression';
+import { computeFireCredit } from '@mangekyo/module-plan/views/fire-credit';
 import { assessScheduleBacklog, composeMemorizeSession } from '@mangekyo/module-plan/views/vocab-deck-practice';
 import { todaySettings } from '../core/activity-requests.ts';
 import * as hc from '../core/index.ts';
@@ -110,6 +115,37 @@ async function extractMemorizeFlowContext(tx: ReadTransaction, snap: FlowGraphSn
   );
   const contextHits = [texts, stems, graphTitles].map(text => text.slice(0, 2000).trim()).filter(Boolean);
   return { faultWitnesses, conceptTitles, attemptPaperIds, contextHits };
+}
+
+function reviewCompression(snap: FlowGraphSnapshot, now: string) {
+  let lastOpenedAt = '';
+  for (const fact of snap.factsById.values()) {
+    if (fact.type !== 'activity.workbookAttempt' && fact.type !== 'activity.studyRecord') continue;
+    const at = factSubmittedAt(fact.data);
+    if (at && at > lastOpenedAt) lastOpenedAt = at;
+  }
+  if (!lastOpenedAt) return null;
+  const inputs = collectCompressionInputs(snap, now);
+  const selection = selectCompressionMotif({ ...inputs, lastOpenedAt, now });
+  return selection && { ...inputs, selection };
+}
+
+async function compressionFeedback(tx: ReadTransaction, encounter: VocabEncounter, submissionId: string) {
+  const { conceptId, signal, createdAt: now } = encounter;
+  if (!conceptId) return {};
+  const { snap } = await hc.loadAuthorizedRecordFlowSnapshot(tx, { purpose: hc.purpose });
+  if (!snap.factsById.has(conceptId)) return {};
+  const compression = reviewCompression(snap, now);
+  if (compression?.selection.motifConceptId !== conceptId) return {};
+  const resolution = resolveCompressionOutcome({
+    ...compression, submissionId, stepIds: [encounter.key],
+    outcome: signal.outcome === 'revealed' ? 'partial' : signal.outcome,
+    helpLevel: signal.outcome === 'revealed' ? 'solution_seen' : signal.hintUsed ? 'hinted' : 'independent',
+  });
+  if (resolution.kind === 'fallback') return { compressionFallback: resolution };
+  if (resolution.kind !== 'credit') return {};
+  const receipt = projectCompressionReceipt(computeFireCredit(resolution.fireInput));
+  return receipt ? { compressionReceipt: receipt } : {};
 }
 
 let sharedMemorizePythonHost: PythonDeriverHost | undefined;
@@ -217,12 +253,14 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
       const { schedules, stoppingSignal } = await schedule(tx, asOf);
       const confusableMap = await memRead.readMemorizeConfusableMap(tx, teaching(tx));
       let rows = found.rows;
+      let reviewSnapshot: FlowGraphSnapshot | undefined;
       if (!deckId || deckId === 'personal') {
         const [revokedIds, { snap }, { crystals }] = await Promise.all([
           readRevokedDripIds(tx),
           hc.loadAuthorizedRecordFlowSnapshot(tx, { purpose: hc.purpose }),
           readMistakeCrystals(tx, () => true),
         ]);
+        reviewSnapshot = snap;
         const { faultWitnesses, contextHits: hits, ...context } = await extractMemorizeFlowContext(tx, snap, plan === 'today');
         contextHits.push(...hits);
         rows = memRead.mergeMistakeMicrocardRows(rows, {
@@ -239,12 +277,14 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
           })),
         });
       }
+      const cards = composeMemorizeSession(rows, schedules, day, limitOf(params.get('size'), 8), {
+        confusableMap,
+        ...(contextHits.length ? { contextHits } : {}),
+        ...(plan ? { plan } : {}),
+      });
+      const compression = reviewSnapshot && cards.some(card => card.conceptId) && reviewCompression(reviewSnapshot, asOf);
       return {
-        cards: composeMemorizeSession(rows, schedules, day, limitOf(params.get('size'), 8), {
-          confusableMap,
-          ...(contextHits.length ? { contextHits } : {}),
-          ...(plan ? { plan } : {}),
-        }),
+        cards: compression ? compressReviewCards(cards, compression.selection) : cards,
         day,
         source: found.source,
         ...(stoppingSignal ? { stoppingSignal } : {}),
@@ -273,14 +313,19 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
       const data = hc.parseRequest(
         () => vocabEncounter.schema.parse({ ...input, createdAt: new Date().toISOString() }), '记忆记录无效。',
       );
-      const encounterData = { ...data, requestKey: hc.clientRequest(requestKey) };
-      const id = vocabEncounterId(encounterData.requestKey);
-      if (!(await optionalFact(teaching(tx), id)))
+      const clientKey = hc.clientRequest(requestKey);
+      const id = vocabEncounterId(clientKey);
+      const existing = await optionalFact(teaching(tx), id);
+      const recorded = existing ? vocabEncounter.schema.parse(existing.value) : data;
+      const encounterData = { ...recorded, requestKey: clientKey };
+      const feedback = await compressionFeedback(tx, encounterData, id);
+      if (!existing)
         await run(tx, { type: recordVocabEncounterCommand, id, input: encounterData }, requestKey, watermark);
       const stabilizedCardCount = await recordMicrocard(tx, encounterData, watermark);
       const { schedules } = await schedule(tx, encounterData.createdAt);
       const value = schedules.get(encounterData.key);
       return {
+        ...feedback,
         key: encounterData.key,
         level: value?.level ?? 0,
         dueDay: value?.dueDay ?? encounterData.day,

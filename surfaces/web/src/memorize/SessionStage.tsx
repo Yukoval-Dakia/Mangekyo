@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { cloudAudioPlayer } from '../shared/cloud-tts';
 import { citeToCompanionDrawer } from '../shell/AppShell';
 import { isImeComposing } from '../ui/ime';
-import type { MemorizeCardKind, MemorizeOutcome, SessionCard } from './api';
+import type { CompressionReceiptView, MemorizeCardKind, MemorizeOutcome, SessionCard } from './api';
 import { Backtrace } from './Backtrace';
 import { FormulaText } from './FormulaText';
 import {
@@ -310,6 +310,24 @@ function ShadowTask({ card, settle, resetKey, onMistake, onAnswered }: TaskProps
   );
 }
 
+function CompressionReceiptCard({ receipt }: { readonly receipt: CompressionReceiptView }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="recite-compression-receipt" data-open={open ? 'yes' : 'no'}>
+      <button type="button" className="text-button recite-compression-toggle" aria-expanded={open} onClick={() => setOpen(v => !v)}>
+        {open ? '▾ ' : '▸ '}{receipt.headline}
+      </button>
+      {open && (
+        <ul>
+          {receipt.points.map(point => (
+            <li key={point.prereqConceptId}>{point.label}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export function SessionStage({
   session, onExit, fromHref, onNavigate,
 }: {
@@ -361,6 +379,8 @@ export function SessionStage({
             {reportError} <button type="button" className="text-button" onClick={session.retryReports}>重试保存</button>
           </p>
         ) : null}
+        {done && session.compressionReceipt && <CompressionReceiptCard receipt={session.compressionReceipt} />}
+        {done && session.compressionFallback && <p>{session.compressionFallback}</p>}
         <div className="recite-error-actions" style={{ justifyContent: 'center' }}>
           {isErr && <button type="button" className="primary-button" onClick={session.reload}>重试</button>}
           <a className={isErr ? 'tonal-button' : 'primary-button'} href={fromHref} onClick={e => { e.preventDefault(); onExit(); }}>

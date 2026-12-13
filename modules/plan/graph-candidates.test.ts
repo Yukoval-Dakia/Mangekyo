@@ -4,7 +4,7 @@ import {
   projectLearnerModelFlowSignals, projectRecordFlow, type RawFlowDerivation,
 } from '../learner/views/record-flow.ts';
 import { flowEdge, flowFact } from '../learner/test/evidence.ts';
-import { projectGraphAndBankCandidates } from './views/graph-candidates.ts';
+import { annotateCompressionMotif, projectGraphAndBankCandidates } from './views/graph-candidates.ts';
 import type { PlanRule } from './views/rules.ts';
 import { planToday } from './derivers/today/schedule.ts';
 
@@ -42,4 +42,19 @@ describe('Track CHAIN-1 end-to-end event chain: RecordFlow -> Agent flow -> /tod
     expect(planned.shortlist.every(id => !id.startsWith('pack/'))).toBe(true);
     expect(planToday({ ...planInput, rules: [], candidates: [] })).toMatchObject({ items: [], shortlist: [] });
   });
+});
+
+it('MAN-124 在候选截断前保留母题，只给命中的概念挂短时压缩标签', () => {
+  const sources = ['other', 'motif', 'third'].map(id => ({
+    id, title: id, rev: 2, linkedQuestionCount: 6, linkedAttemptCount: 1, errorStageCount: 0,
+    masteryLevel: id === 'motif' ? 'solid' as const : 'fragile' as const, retrievability: 0.8,
+  }));
+  const base = projectGraphAndBankCandidates(sources, [], { limit: 2, motifConceptId: 'motif' });
+  const badgeLabel = '省力清盘 · 1 题带过 4 个旧点';
+  const out = annotateCompressionMotif(base, { motifConceptId: 'motif', coveredCount: 4, badgeLabel });
+  expect(out[0]?.minutes).toBeLessThanOrEqual(8);
+  expect(out[0]?.title).toContain(badgeLabel);
+  expect(out[0]?.compression).toEqual({ coveredPrereqCount: 4, motifConceptId: 'motif', badgeLabel });
+  expect(out[1]).toBe(base[1]);
+  expect(annotateCompressionMotif(base, null)).toBe(base);
 });

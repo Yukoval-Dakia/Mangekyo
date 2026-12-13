@@ -395,6 +395,7 @@ type CandidateFilters = {
 };
 
 type ScoringContext = CandidateFilters & {
+  returnPlanning: boolean;
   catalog: ReadonlyMap<string, PlanCandidate>; probeResults: ReadonlyMap<string, PlanCandidate | null> | null;
   upcomingSchoolwork: ReadonlyMap<string, SchoolworkRule>; deadlines: ReadonlyMap<string, string>; progress: ReadonlySet<string>;
   exam: ReturnType<typeof examPolicy>['exam']; preferShort: boolean; standardRhythm: boolean; duration: TodayDuration | undefined;
@@ -437,6 +438,10 @@ function scoreEvidence(candidate: PlanCandidate, info: number, ctx: ScoringConte
     );
   if (candidate.highConfidenceWrong && candidate.kind === 'counterexample') add(45, '高信心错答后先做最小反例。');
   if (ctx.probing) add(70 * info, '长假后先摸底，再按结果重排。');
+  if (ctx.returnPlanning && candidate.compression) {
+    const { coveredPrereqCount, badgeLabel } = candidate.compression;
+    add(55 + Math.min(30, coveredPrereqCount * 6), badgeLabel);
+  }
   const probe = ctx.probeResults?.get(candidate.topic);
   if (probe?.returnProbeResult === 'incorrect') add(30, `本轮摸底在「${candidate.topic}」答错，优先复查。`);
   else if (probe?.returnProbeResult === 'correct')
@@ -564,7 +569,7 @@ function rankCandidate(candidate: PlanCandidate, ctx: ScoringContext, tradeoffs:
 
 function selectTodayItems(params: ScoringContext & {
   remaining: number; freeWindows: number[]; explicitPackIds: ReadonlySet<string>; probesLeft: number;
-  pendingProtectedCount: number; returnPlanning: boolean; protectedIds: ReadonlySet<string>; conflicts: Conflict[];
+  pendingProtectedCount: number; protectedIds: ReadonlySet<string>; conflicts: Conflict[];
 }) {
   const tradeoffs: Tradeoff[] = [];
   const feasible: Ranked[] = [];

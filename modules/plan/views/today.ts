@@ -38,6 +38,7 @@ export type PlanCandidate = {
   pendingCorrection?: PendingCorrectionSummary; freshMaterial?: FreshMaterialSummary;
   firstCut?: { readonly href: string };
   examPrep?: { kind: 'archetype'; coveredQuestionCount: number } | { kind: 'first-aid' | 'timed' };
+  compression?: { coveredPrereqCount: number; badgeLabel: string; motifConceptId: string };
   linkedQuestionCount?: number;
 };
 

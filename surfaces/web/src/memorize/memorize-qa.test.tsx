@@ -41,6 +41,8 @@ function makeSession(cards: readonly SessionCard[], overrides: Partial<ReturnTyp
     useHint: vi.fn(),
     retryReports: vi.fn(),
     reload: vi.fn(),
+    compressionReceipt: undefined,
+    compressionFallback: undefined,
     ...overrides,
   };
 }
