@@ -6,11 +6,17 @@ import type { CurrentObject } from '../current-record';
 import { Icon, Mark, type IconName } from '../icons';
 import { readStoredPurpose, type IntakePurpose } from '../intake-purpose';
 import { OfflineStatus } from '../offline-status';
+import { cloudAudioPlayer } from '../shared/cloud-tts';
 import { isSafeInternalHref } from '../shared/safe-navigation';
 import { defineWindowEvent } from '../ui/event-bus';
 import { isImeComposing } from '../ui/ime';
 import { UndoToastHost } from '../ui/UndoToast';
 import type { ChatLink, Material, Resource } from '../workspace';
+import { CarePauseContext, useShellCarePause } from './care-pause';
+import { CarePauseNotice } from './CarePauseNotice';
+import { CommandPalette } from './CommandPalette';
+import { CrisisSupportSheet } from './CrisisSupportSheet';
+import { HelpSheet } from './HelpSheet';
 import { AuthGate } from './AuthGate';
 import {
   OPEN_DESK_LENS_EVENT, OPEN_PEN_SCRATCH_EVENT, UPDATE_SPOILER_SHIELD_EVENT,
@@ -23,14 +29,13 @@ import { UpdateReadyBar } from './UpdateReadyBar';
 const lazyNamed = <M extends Record<K, ComponentType<any>>, K extends keyof M>(load: () => Promise<M>, key: K) =>
   lazy(() => load().then(m => ({ default: m[key] })));
 
-const CommandPalette = lazy(() => import('./CommandPalette'));
 const AiActivityDrawer = lazyNamed(() => import('./AiActivityDrawer'), 'AiActivityDrawer');
 const UnifiedDeskLens = lazyNamed(() => import('./DeskLens'), 'UnifiedDeskLens');
-const HelpSheet = lazyNamed(() => import('./HelpSheet'), 'HelpSheet');
 const UnifiedCaptureSheet = lazyNamed(() => import('../ui/UnifiedCaptureSheet'), 'UnifiedCaptureSheet');
 
 export type ReferenceRequest = {
   readingAid?: import('./ReferenceWorkslot').ReadingAidRequest;
+  recall?: import('./inline-citations').RecallCitation;
   ref?: string | undefined; id?: string | undefined; title?: string | undefined;
   returnAnchor?: { route: string; blockId?: string | undefined; scrollY: number } | undefined;
 };
@@ -98,7 +103,13 @@ export function AppShell({
   const [captureOpen, setCaptureOpen] = useState(false);
   const [capturePurpose, setCapturePurpose] = useState<IntakePurpose>(readStoredPurpose);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [help, setHelp] = useState(false);
+  const [help, setHelp] = useState<'support' | 'shortcuts' | null>(null);
+  const care = useShellCarePause();
+  useEffect(() => {
+    if (!care.active) return;
+    cloudAudioPlayer.setCarePaused(true);
+    return () => cloudAudioPlayer.setCarePaused(false);
+  }, [care.active]);
   const [authRequired, setAuthRequired] = useState(() => isAuthRequired());
   const [authHint, setAuthHint] = useState<string | undefined>(undefined);
   const layersRef = useRef({ penScratchOpen, paletteOpen, help, captureOpen, drawer });
@@ -144,7 +155,7 @@ export function AppShell({
       setActiveCitation({ ...detail, seq: ++seqs.current.cite });
       openLens('companion');
     };
-    const onOpenHelp = () => setHelp(true);
+    const onOpenHelp = () => setHelp('support');
     const onAuthRequired = (event: Event) => {
       const detail = (event as CustomEvent<{ message?: string }>).detail;
       if (detail?.message) setAuthHint(detail.message);
@@ -157,7 +168,7 @@ export function AppShell({
     if (isAuthRequired()) setAuthRequired(true);
     const onOpenReference = (event: Event) => {
       const detail = (event as CustomEvent<ReferenceRequest>).detail;
-      if (!detail || (!detail.ref && !detail.id && !detail.readingAid)) return;
+      if (!detail || (!detail.ref && !detail.id && !detail.readingAid && !detail.recall)) return;
       setReadingReturn(null);
       setReferenceRequest(detail);
       openLens('reference');
@@ -181,21 +192,21 @@ export function AppShell({
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         setDrawer('none');
-        setHelp(false);
+        setHelp(null);
         setCaptureOpen(false);
         setPaletteOpen(open => !open);
         return;
       }
       if ((event.metaKey || event.ctrlKey) && !event.altKey && (event.key === '/' || (!event.shiftKey && event.code === 'Slash'))) {
         event.preventDefault();
-        setHelp(open => !open);
+        setHelp(open => open === 'shortcuts' ? null : 'shortcuts');
         return;
       }
       if (event.key === 'Escape') {
         const layers = layersRef.current;
-        if (layers.penScratchOpen) setPenScratchOpen(false);
+        if (layers.help) setHelp(null);
+        else if (layers.penScratchOpen) setPenScratchOpen(false);
         else if (layers.paletteOpen) setPaletteOpen(false);
-        else if (layers.help) setHelp(false);
         else if (layers.captureOpen) setCaptureOpen(false);
         else if (layers.drawer !== 'none') setDrawer('none');
         else return;
@@ -303,8 +314,9 @@ export function AppShell({
     </nav>
   );
 
-  return (
-    <div className="product-shell" data-focus={focusingPaper || undefined} data-drawer={drawer}
+  const shell = (
+    <div className="product-shell" data-calm-deescalate={care.active || undefined}
+      data-focus={focusingPaper || undefined} data-drawer={drawer}
       data-workslot-open={lensOpen ? 'true' : undefined} onClick={interceptLinks}>
       <a className="skip-content" href="#main-content">跳到正文</a>
       {!focusingPaper && (
@@ -323,8 +335,8 @@ export function AppShell({
             <button type="button" onClick={switchTheme} aria-label={themeLabel} title={themeLabel}>
               <Icon name={theme === 'dark' ? 'sun' : 'theme'} /><span className="rail-util-label">{theme === 'dark' ? '浅色' : '深色'}</span>
             </button>
-            <button type="button" onClick={() => setHelp(true)} aria-label="需要帮助（⌘/）" title="需要帮助（⌘/）">
-              <Icon name="help" /><span className="rail-util-label">帮助</span>
+            <button type="button" onClick={() => setHelp('shortcuts')} aria-label="快捷键速查" title="快捷键速查（⌘/）">
+              <kbd>⌘/</kbd>
             </button>
           </div>
         </aside>
@@ -343,6 +355,7 @@ export function AppShell({
             </nav>
           </div>
           <div className="top-actions">
+            <button type="button" className="top-support" onClick={() => setHelp('support')}>需要帮助</button>
             {!focusingPaper && (
               <>
                 <button type="button" className="icon-button top-mobile-search" aria-label="快速搜索与命令"
@@ -380,6 +393,7 @@ export function AppShell({
           </div>
         </header>
         <main id="main-content" className="page-body">
+          {care.active && <CarePauseNotice />}
           <OfflineStatus onOpenMaterial={onSavedMaterial} />
           {!updateQuiet && <UpdateReadyBar stale={stale} data={updates.data} />}
           {readingReturn && (
@@ -439,9 +453,10 @@ export function AppShell({
             onNavigate={navigate}
           />
         )}
-        {paletteOpen && <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} onNavigate={navigate} />}
-        {help && <HelpSheet onClose={() => setHelp(false)} />}
       </Suspense>
+      {paletteOpen && <CommandPalette open onClose={() => setPaletteOpen(false)} onNavigate={navigate} onHelp={setHelp} />}
+      {help === 'shortcuts' && <HelpSheet onClose={() => setHelp(null)} />}
+      {help === 'support' && <CrisisSupportSheet onClose={() => setHelp(null)} />}
       <UndoToastHost />
       {authRequired && (
         <AuthGate hint={authHint} onUnlocked={() => {
@@ -452,4 +467,5 @@ export function AppShell({
       )}
     </div>
   );
+  return <CarePauseContext.Provider value={care}>{shell}</CarePauseContext.Provider>;
 }

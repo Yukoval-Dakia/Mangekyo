@@ -1,8 +1,9 @@
+import { CarePauseContext, useCheckCarePause } from './care-pause';
 import { StandingDirectiveCard } from './StandingDirectiveCard';
 import { recordHintExposure } from '../workbook-v2/api';
 import { LEAVE_SPACE_HINT, useLeaveSpaceGate } from './dialogue-pacing';
 import { stripArtifactAnchors } from '@mangekyo/presentation-runtime';
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   api, apiFetch, formatLearnerError, isCarePauseTurn, remember, remembered, requestId, sessionPath, submissionId,
   type Session, type Settings, type StudyAttachment, type Turn,
@@ -25,7 +26,7 @@ import { isRecord, isUlid } from '../shared/safe-values';
 import { SpeechDictationButton } from '../shared/SpeechControls';
 import type { IntakePurpose } from '../intake-purpose';
 import {
-  Banner, Button, CalmEmptyCard, Chip, Disclosure, extractSingleCurrentObject, formatStudyObjectCompanionContext,
+  Banner, Button, CalmEmptyCard, Chip, ConnectedGroup, Disclosure, extractSingleCurrentObject, formatStudyObjectCompanionContext,
   IconButton, isImeComposing, JumpToLatestButton, SegmentedItem, SegmentedList, showUndoToast, StudyObjectChips,
   studyObjectKey, StudyObjectPickerTrigger, SurfaceCard, useAutoScrollFeed, useLiveResource, type StudyObjectItem,
 } from '../ui';
@@ -190,6 +191,7 @@ const CoreTurnItem = memo(function CoreTurnItem(p: {
   onSkip?: ((text: string) => void) | undefined;
 }) {
   const { hintRung, message, action } = p.turn;
+  const paused = useContext(CarePauseContext).active;
   const label = hintRung === 1 ? '再多给半步' : '展开讲透';
   const footer = !isCarePauseTurn(p.turn) && message?.trim() && (
     <div className="companion-footnote-line">
@@ -218,7 +220,7 @@ const CoreTurnItem = memo(function CoreTurnItem(p: {
                   sessionId={p.sessionId} turnId={p.turn.turnId} />
               )}
           </>} />
-        {p.variant === 'page' && !p.closure && p.turn.answer?.startsWith(teachCompanionMarker) && !p.turn.carePause?.active && (
+        {!paused && p.variant === 'page' && !p.closure && p.turn.answer?.startsWith(teachCompanionMarker) && !isCarePauseTurn(p.turn) && (
           <li className="turn"><a href="/today?duration=3min">去「今天」选独立练习</a>，找一道需要用到刚才方法的新题，独立作答。</li>
         )}
       </ReadReply.Provider>
@@ -523,6 +525,7 @@ export function CompanionCorePane({
     }).catch(() => {});
   }, [active, isTurnOnly, session?.id, session?.status, turns]);
   const latest = turns.at(-1);
+  useCheckCarePause(isCarePauseTurn(latest) ? latest?.turnId ?? session?.id : undefined);
   const allowInvite = useFeynmanInvites(active && caseId === 'companion' && !turnScoped && !isCarePauseTurn(latest));
   const live = isCarePauseTurn(latest) ? undefined : chat.liveFeynman ?? latest?.feynman;
   useEffect(() => {
@@ -574,12 +577,10 @@ export function CompanionCorePane({
   const problemAction = chat.retryOperation || chat.problem?.source === 'read' ? <SmBtn onClick={chat.retry}>{chat.retryOperation ? '重试原请求' : '重试'}</SmBtn> : undefined;
   const routeHost = attachment && route ? `${URL.canParse(route.baseUrl) ? new URL(route.baseUrl).host : route.providerId} / ${route.model}` : '';
   const pickerLabel = pickedItems.length > 0 ? `已选 ${pickedItems.length} 项` : '选学习项';
-  const sectionOpts = sections.map((s, i) => <option key={s.label + i} value={i}>{s.label}</option>);
   const sourcePicker = sections.length > 1 ? (
-    <label className="field material-focus-picker"><span>想重点讨论哪一段？</span>
-      <select value={activeExcerptIndex} disabled={busy || Boolean(chat.retryOperation)} onChange={e => setExcerptIndex(Number(e.currentTarget.value))}>{sectionOpts}</select>
-      <small>默认带上开头一段，可以换成更贴近你问题的部分。</small>
-    </label>
+    <ConnectedGroup ariaLabel="想重点讨论哪一段？" size="sm" className="material-focus-picker" roving
+      value={String(activeExcerptIndex)} onChange={value => setExcerptIndex(Number(value))}
+      options={sections.map(({ label }, i) => ({ value: String(i), label, disabled: busy || Boolean(chat.retryOperation) }))} />
   ) : <p className="field-help">{excerpt ? '这份材料会一起带给同伴。' : '这份材料暂时没有可读正文，可以先打开原文查看。'}</p>;
   const threadContent = <>
     {isPage && shared && <a className="context-tag" href={materialPath(shared.id)}><Icon name="book" />{shared.title}</a>}

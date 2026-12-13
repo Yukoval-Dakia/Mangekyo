@@ -18,6 +18,7 @@ export type PageMinefieldInput = {
   readonly thoughtPins?: readonly { readonly id: string; readonly note: string }[];
   readonly mistakeCrystals?: readonly PageMinefieldCrystal[];
 };
+export type DogEarRef = { readonly id: string; readonly rev: number };
 export type Page = TextbookPage & {
   id: string;
   rev: number;
@@ -25,6 +26,7 @@ export type Page = TextbookPage & {
   accessEpoch?: string;
   minefield?: PageMinefieldInput;
   preExamCalmShield?: boolean;
+  dogEaredMap?: Readonly<Record<string, DogEarRef>>;
   elastic?: {
     blocks?: readonly ElasticBlockView[]; suppressDiffs?: boolean;
     recommendedZoom?: TextbookZoomLevel; autoThinnedCount?: number; autoThinSummary?: string;

@@ -103,3 +103,23 @@
     transition: opacity 120ms ease !important;
   }
 }
+
+/* 包括挂到 body 的同伴抽屉，保留用户自己的浅色与深色主题。 */
+:root:has(.product-shell[data-calm-deescalate]) {
+  --primary: var(--secondary);
+  --primary-container: var(--secondary-container);
+  --on-primary-container: var(--on-secondary-container);
+  --tertiary: var(--on-surface-variant);
+  --tertiary-container: var(--surface-container-low);
+  --on-tertiary-container: var(--on-surface);
+  --pulse: var(--outline);
+}
+:root:has(.product-shell[data-calm-deescalate]),
+:root:has(.product-shell[data-calm-deescalate]) *,
+:root:has(.product-shell[data-calm-deescalate]) *::before,
+:root:has(.product-shell[data-calm-deescalate]) *::after,
+:root:has(.product-shell[data-calm-deescalate]) dialog::backdrop {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}

@@ -30,6 +30,7 @@ import { textSlice } from '../core/reading.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
+import { permitsRecallFact } from '../knowledge/companion-recall.ts';
 import { listScopedMemoryIds, listScopedUnderstandingIds } from '../research/research-reads.ts';
 import { openUnderstandingCitations } from '../knowledge/understanding-read.ts';
 import { hardKeypointCandidates, type HardMemoryInput } from '../research/memory-network.ts';
@@ -43,6 +44,7 @@ export type MemoryPacket = NonNullable<Awaited<ReturnType<typeof readMemoryGatew
 type CollectOptions = {
   ownTurn?: string; management?: boolean; query?: string; beliefTools?: boolean;
   retrieval?: 'companion_turn' | 'classroom_prep'; retrievalQuery?: string; retrievalAnchors?: readonly string[];
+  tutoring?: boolean;
 };
 
 function keypointRequest(scope: StudioMemoryScope, options: CollectOptions) {
@@ -73,6 +75,10 @@ async function collectRecall(
   const wantsScopedMemory = wantsMemory || wantsPreferences;
   const wantsCourse = wants('course_knowledge');
   const wantsAnswer = wants('current_answer');
+  const canRecall: WorkspaceSourceRecipient = Object.assign(
+    (fact: FactSnapshot) => maySend(fact) && (!options.tutoring || permitsRecallFact(fact)),
+    maySend.recipientId ? { recipientId: maySend.recipientId } : {},
+  );
   const dropped = new Map<OmissionCause, number>();
   const drop = (cause: OmissionCause) => {
     if (wantsKeypoints || cause === 'held') dropped.set(cause, (dropped.get(cause) ?? 0) + 1);
@@ -159,6 +165,8 @@ async function collectRecall(
       if (expired) drop('expired');
       return;
     }
+    if (options.tutoring && claim.version === 1 && claim.authority !== 'directive' &&
+        (!canRecall(fact) || !canRecall(source) || !opened.basis.every(canRecall))) return;
     const scopeBasis = opened.basis.map(witness);
     const origin = witness(source);
     if (heldBlocked(fact, [origin], scopeBasis)) return;
@@ -193,10 +201,11 @@ async function collectRecall(
   }
 
   async function collectUnderstanding(fact: FactSnapshot) {
+    if (!canRecall(fact)) return;
     const value = trySync(() => extractedUnderstanding(fact.value));
     if (!value) return drop('revoked');
     if (value.ttl && value.ttl <= at) return drop('expired');
-    const sources = await openUnderstandingCitations(tx, value.evidence_refs, purpose, maySend);
+    const sources = await openUnderstandingCitations(tx, value.evidence_refs, purpose, canRecall);
     if (sources.length !== value.evidence_refs.length) return drop('revoked');
     const spec = buildUnderstandingRecallSpec(fact, value, sources, requested);
     if (!spec) return drop('basis_stale');
@@ -285,7 +294,8 @@ async function collectRecall(
     if (!match) return;
     const { basis } = matched.get(linkKey(match))!;
     if (heldBlocked(fact, memory.links, memory.evidence, basis)) return;
-    const reviewed = await openReviewedMemory(tx, fact, memory, maySend);
+    if (!canRecall(fact)) return;
+    const reviewed = await openReviewedMemory(tx, fact, memory, canRecall);
     if (!reviewed) return;
     const { originals, value } = reviewed;
     add('memory', {
@@ -333,7 +343,7 @@ async function collectRecall(
   if (!wantsKeypoints) return { results, omissions };
   let packet: RecallPacket | undefined;
   const { keypoints, graph: retrievedGraph, witnesses, bytes, expiresAt } = await retrieveStudioContext(
-    tx, keypointRequest(scope, options), maySend,
+    tx, keypointRequest(scope, options), canRecall,
     async (inner, request, ports) => {
       const result = await recallStudy(inner, request, ports);
       packet = result.packet;
@@ -364,7 +374,7 @@ export async function readMemoryGateway(options: {
     const collected = await collectRecall(
       tx, scope, new Date().toISOString(), regions, maySend,
       {
-        management: intent === 'management', ...queryOpts,
+        management: intent === 'management', tutoring: intent === 'tutoring', ...queryOpts,
         ...(automatic
           ? {
               retrieval: options.scene ?? 'companion_turn', retrievalQuery: options.retrievalQuery ?? '',

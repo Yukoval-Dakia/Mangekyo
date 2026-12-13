@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { citationSigner } from '../core/settings.ts';
+import { readRecallPreview } from './recall-preview.ts';
 import {
   canonicalJsonString, commandId, createBusScope, createCommandReadContext, deleteSessionEffects, FactNotFoundError,
   isFactUnavailable, isKernelErrorKind, listEffectRows, listLiveFactRows, readAvailable,
@@ -1056,9 +1057,17 @@ export const createBusSurfaceRoutePack =
         ...(kinds.length ? { kinds } : {}), includeActions: sp.get('actions') !== '0',
       });
     });
-    kit.get('/api/bus/resolve', (_p, { searchParams: sp }) =>
-      sp.get('ref') === null ? resolveBusPreview(db, sp.get('id') ?? '') : resolveBusPassage(db, sp.get('ref')!),
-    );
+    kit.get('/api/bus/resolve', async (_p, { searchParams: sp }) => {
+      const ref = sp.get('ref');
+      if (ref !== null) return resolveBusPassage(db, ref);
+      const id = sp.get('id') ?? '';
+      if (sp.get('view') !== 'recall') return resolveBusPreview(db, id);
+      const rev = Number(sp.get('rev'));
+      const epoch = sp.get('epoch') ?? '';
+      if (!ulidExact.test(id) || !isInt32Revision(rev) || !/^\d{1,20}$/.test(epoch)) return HIDDEN_NOT_FOUND;
+      const preview = await studioHost(db).snapshot(tx => readRecallPreview(tx, id as FactId, rev, epoch));
+      return preview ? { hidden: false as const, ...preview } : HIDDEN_NOT_FOUND;
+    });
     kit.get('/api/bus/reading-aids', async (_p, { searchParams: sp }) => {
       const mode = sp.get('mode');
       const selection = mode === 'comparison' || mode === 'prerequisite' ? ({ mode, refs: sp.getAll('ref') } as const) : undefined;

@@ -5,6 +5,7 @@ import {
 } from '@mangekyo/kernel';
 import { manifestFactInputs, readLocalReceiptBases } from '@mangekyo/kernel/host-api';
 import type { StudyObjectWitness } from '@mangekyo/module-activity/views/current-object';
+import { studyTurnType } from '@mangekyo/module-activity/views/turn-values';
 import { claimType } from '@mangekyo/module-companion/views/claim';
 import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
 import { extractedUnderstanding } from '@mangekyo/module-companion/views/understanding';
@@ -20,8 +21,31 @@ import type { WorkspaceSourceRecipient } from './source-read.ts';
 const asRecord = (v: unknown): Record<string, unknown> | null =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
 
+export type ExplicitHoldExemption = {
+  readonly ids?: ReadonlySet<string>;
+  readonly sessionId?: string;
+};
+
+type TurnFocusSource = {
+  readonly sessionId?: string;
+  readonly currentObject?: { readonly kind: string; readonly id: string };
+};
+
+export function explicitTurnFocus(turn?: TurnFocusSource, origin?: TurnFocusSource): ExplicitHoldExemption | undefined {
+  const ids = new Set<string>();
+  if (turn?.currentObject?.kind === 'attempt') ids.add(turn.currentObject.id);
+  if (origin?.currentObject?.kind === 'attempt') ids.add(origin.currentObject.id);
+  const sessionId = turn?.sessionId ?? origin?.sessionId;
+  if (!ids.size && !sessionId) return undefined;
+  return { ...(ids.size ? { ids } : {}), ...(sessionId ? { sessionId } : {}) };
+}
+
 export async function teachingMemoryBasis(
-  tx: ReadTransaction, manifest: Manifest, turn: string, maySend: WorkspaceSourceRecipient = () => true,
+  tx: ReadTransaction,
+  manifest: Manifest,
+  turn: string,
+  maySend: WorkspaceSourceRecipient = () => true,
+  explicit?: ExplicitHoldExemption,
 ) {
   if ((await revalidateManifest(tx, manifest)).kind !== 'valid') return;
   const turns = new Set([turn]);
@@ -36,21 +60,26 @@ export async function teachingMemoryBasis(
   const uniquePairs = dedupeWitnesses(facts);
   const uniqueIds = new Set(uniquePairs.map(f => f.id));
   const statuses = await listFactsStatus(tx, [...uniqueIds]);
+  const statusByAllId = new Map(statuses.map(s => [s.id, s]));
   const memory = statuses.filter(s => s.type === claimType || s.type === memoryAssertionType);
   const statusById = new Map(memory.map(s => [s.id, s]));
   // Superseding rows may be outside the manifest, but must have the same type as their predecessor.
   const live = memory.length ? await listLiveFactRows(tx, { types: [...new Set(memory.map(s => s.type))] }) : [];
   const liveById = new Map(live.map(row => [row.id, row]));
+  const storage = storageRead(tx);
   const held = await listMemoryHolds(tx);
   if (auto.some(refs => refs?.some(({ id }) => held.has(id)))) return;
   for (const id of uniqueIds) {
-    if (!held.has(id)) continue;
+    if (!held.has(id) || explicit?.ids?.has(id)) continue;
+    if (explicit?.sessionId && statusByAllId.get(id)?.type === studyTurnType) {
+      const stored = await readAvailable(() => storage.fact(id, { mode: 'following' }));
+      if (asRecord(stored?.value)?.sessionId === explicit.sessionId) continue;
+    }
     // Explicit refusal belongs to non-holdable B0. A pause must never suppress that guard.
     const row = liveById.get(id);
     if (row?.type !== claimType || asRecord(row.data)?.category !== 'refusal') return;
   }
   const supersededByType = collectSupersededClaimIds(live, { ownTurn: turn, correctionBasisIds: uniqueIds });
-  const storage = storageRead(tx);
 
   const ids = new Set<string>();
   const objects: StudyObjectWitness[] = [];

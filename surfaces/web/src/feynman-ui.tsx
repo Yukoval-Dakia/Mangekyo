@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { api, apiPost, formatLearnerError, issueGraphQuickPaper, type FeynmanTurnMetaWire, type Turn } from './api';
 import { normalizeKnowledgeGraphResponse } from './knowledge-graph/normalize';
 import { navigateSpa } from './shared/safe-navigation';
+import { CarePauseContext } from './shell/care-pause';
 import { openDeskLens, type TeachingAnchor } from './shell/desk-lens-events';
 import { link, type Page } from './textbook/contract';
 import { submissionId, triggerNearMissVerify } from './workbook-v2/api';
@@ -56,7 +57,8 @@ export function FeynmanRibbon({ feynman }: { feynman?: FeynmanTurnMetaWire | und
 type Alignment = { campaignArc: { phase: string; daysToExam?: number | null; policy?: { calmShield?: boolean } } };
 
 export function useFeynmanInvites(enabled = true) {
-  const options = { enabled, refreshOnFocus: true, keepStaleOnError: false };
+  const paused = useContext(CarePauseContext).active;
+  const options = { enabled: enabled && !paused, refreshOnFocus: true, keepStaleOnError: false };
   const care = useLiveResource<{ pause: { active: boolean } }>({ ...options, path: '/care/support' });
   const arc = useLiveResource<Alignment>({ ...options, path: '/strategic/alignment' }).data?.campaignArc;
   return enabled && care.data?.pause?.active === false && Boolean(arc) && !arc?.policy?.calmShield &&

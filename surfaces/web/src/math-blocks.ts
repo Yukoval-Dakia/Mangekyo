@@ -202,9 +202,16 @@ export function parseMarkdownTable(block: string): ParsedMarkdownTable | null {
   return { headers, alignments, rows };
 }
 
+function lastUnescapedTexDelimiter(text: string, close: boolean): number {
+  const re = close ? /(?<!\\)(?:\\\\)*\\\]/g : /(?<!\\)(?:\\\\)*\\\[/g;
+  let last = -1;
+  for (const match of text.matchAll(re)) last = match.index + match[0].length - 2;
+  return last;
+}
+
 /**
  * Splits markdown into stable top-level blocks on blank lines while keeping
- * fenced code blocks, multi-line `$$...$$` display math, and pipe tables intact.
+ * fenced code blocks, multi-line `$$...$$` / `\[...\]` display math, and pipe tables intact.
  */
 export function splitMarkdownBlocks(source: string): string[] {
   if (!source) return [];
@@ -212,7 +219,7 @@ export function splitMarkdownBlocks(source: string): string[] {
   const blocks: string[] = [];
   let current: string[] = [];
   let inFence: { char: string; len: number } | null = null;
-  let inDisplayMath = false;
+  let inDisplayMath: '$$' | '\\[' | null = null;
 
   const flush = () => {
     const joined = current.join('\n').trim();
@@ -235,11 +242,26 @@ export function splitMarkdownBlocks(source: string): string[] {
         continue;
       }
     }
-    if (inFence === null && trimmed.startsWith('$$')) {
+    if (inFence === null && (inDisplayMath === null || inDisplayMath === '$$') && trimmed.startsWith('$$')) {
       const count = (trimmed.match(/\$\$/g) ?? []).length;
-      if (count === 1) inDisplayMath = !inDisplayMath;
+      if (count === 1) inDisplayMath = inDisplayMath === '$$' ? null : '$$';
       current.push(line);
       continue;
+    }
+    if (inFence === null && (inDisplayMath === null || inDisplayMath === '\\[')) {
+      const scan = inDisplayMath === null ? line.replace(/`[^`\n]*`/g, '') : line;
+      const lastOpen = lastUnescapedTexDelimiter(scan, false);
+      const lastClose = lastUnescapedTexDelimiter(scan, true);
+      if (inDisplayMath === null && lastOpen > lastClose) {
+        inDisplayMath = '\\[';
+        current.push(line);
+        continue;
+      }
+      if (inDisplayMath === '\\[' && lastClose !== -1) {
+        if (lastOpen <= lastClose) inDisplayMath = null;
+        current.push(line);
+        continue;
+      }
     }
     if (inFence === null && !inDisplayMath && trimmed === '') {
       flush();

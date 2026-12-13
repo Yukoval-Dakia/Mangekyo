@@ -14,7 +14,6 @@ import { isPracticeMount, TurnArtifacts, type ApplySnapshot } from '../presentat
 import type { ArtifactSnapshotV1 } from '../presentation/session-artifacts';
 import type { LiveArtifactPreview } from '../stream-delta';
 import { AgentThinkingSteps, TurnFootnote } from './AgentThinkingSteps';
-import { CarePauseNotice } from './CarePauseNotice';
 import { stripCitationsText } from './inline-citations';
 import { CompanionWriteReceipt, TurnConsentControl } from './turn-receipts';
 
@@ -210,7 +209,6 @@ export const ThreadTurn = memo(function ThreadTurn({
         {carePause ? (
           <>
             {turn.message && <Message text={turn.message} onNavigate={onNavigate} />}
-            <CarePauseNotice />
             {mounts.length > 0 && <TurnArtifacts mounts={[...mounts]} apply={applySnapshot} live={false} />}
           </>
         ) : (

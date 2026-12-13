@@ -1,5 +1,6 @@
 import type { TeachingDependencies, TeachingProgress } from '../index.ts';
 import type { RestraintBudget } from '../teaching-skills.ts';
+import { INLINE_CITE_ID_PATTERN } from '@mangekyo/presentation-runtime/inline-citations';
 
 // Match the mastery mirror vocabulary at the executor boundary. Only remove standalone opening praise.
 const praise = [
@@ -26,13 +27,24 @@ function firstSentenceOutsideMath(text: string) {
   return first ? text.slice(0, first.index + first[0].length).trimEnd() : text;
 }
 
+function visiblePrefix(text: string, limit: number) {
+  let start = 0;
+  for (const citation of text.matchAll(INLINE_CITE_ID_PATTERN)) {
+    const plain = [...text.slice(start, citation.index)];
+    if (plain.length > limit) return text.slice(0, start) + plain.slice(0, limit).join('');
+    limit -= plain.length;
+    start = citation.index + citation[0].length;
+  }
+  return text.slice(0, start) + [...text.slice(start)].slice(0, limit).join('');
+}
+
 /** Apply the same guard to cumulative stream text and the settled reply, including recovered effects. */
 export function restrainReply(text: string, budget?: RestraintBudget): string {
   const reply = stripPraise(text);
   if (!reply.trim()) return budget?.hintRung === 3 && budget.stopGrilling
     ? '先把已知条件和目标分开，再用一个简单例子核对它们的关系。' : '你想先核对哪一步？';
   if (budget?.hintRung !== 1) return reply;
-  const prefix = [...reply].slice(0, budget.maxChars).join('');
+  const prefix = visiblePrefix(reply, budget.maxChars);
   const ends = sentenceEndsOutsideMath(reply, prefix);
   const last = ends[budget.maxSentences - 1] ?? (reply.length > prefix.length ? ends.at(-1) : undefined);
   if (last) return prefix.slice(0, last.index + last[0].length).trimEnd();

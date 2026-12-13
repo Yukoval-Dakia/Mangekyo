@@ -10,9 +10,19 @@ type DirectiveRow = {
   directive: { text: string; status: 'active' | 'paused' | 'cancelled'; fireCount: number };
 };
 type PlaybookEntry = {
-  id: string; rev: number; status: string; triggerWhen: readonly string[]; actionHow: readonly string[];
+  id: string; rev: number; status: string; polarity?: 'effective' | 'anti_pattern' | string;
+  triggerWhen: readonly string[]; actionHow: readonly string[];
   governance: { sticky?: true; learnerPin?: boolean };
-  evidence: { summary: { muHat: number; probPositive: number; nEff: number; distinctDays: number } } | null;
+  evidence: {
+    summary?: {
+      muHat: number;
+      probPositive: number;
+      nEff: number;
+      distinctDays: number;
+      eligiblePairs?: number;
+      verdict?: 'verified' | 'anti_verified' | 'demoted' | 'stale_review' | 'inconclusive' | string;
+    };
+  } | null;
 };
 type DraftSummary = { id: string; title: string; status: string };
 type DraftDetail = { id: string; page: { summary?: string; blocks?: readonly { content?: string; text?: string; markdown?: string }[] } };
@@ -31,9 +41,25 @@ function draftExcerpt(detail: DraftDetail): string {
 
 function liftCaption(entry: PlaybookEntry): string {
   const s = entry.evidence?.summary;
-  if (!s) return '等待 72h–14d 跨天实证样本';
-  const pct = `${s.muHat >= 0 ? '+' : ''}${Math.round(s.muHat * 100)}%`;
-  return `72h–14d Lift ${pct} · 正向 ${Math.round(s.probPositive * 100)}% · ${s.distinctDays} 天`;
+  if (!s) return '还要再观察几天才知道有没有用';
+  switch (s.verdict) {
+    case 'verified':
+      return typeof s.eligiblePairs === 'number' && s.eligiblePairs > 0
+        ? `已通过 ${s.eligiblePairs} 组独立前后测验证，这套做法确实有帮助`
+        : '已通过独立前后测验证，这套做法确实有帮助';
+    case 'stale_review':
+      return '60 天没有新证据了，先放着等复核';
+    case 'demoted':
+      return entry.polarity === 'anti_pattern'
+        ? '独立前后测显示这套做法其实有帮助，这条雷区提示已解除'
+        : '你表达过不适用或练习表现偏弱，已建议先停用';
+    case 'anti_verified':
+      return '根据你的反馈或练习表现，这条雷区提示已生效，建议避开';
+    default:
+      return s.distinctDays > 0
+        ? `还在攒证据：目前观测到 ${s.distinctDays} 天，再多几次才敢下结论`
+        : '还在攒证据：样本还不够，再多几次才敢下结论';
+  }
 }
 
 function DeskRow({ title, sub, actions, body, callout }: {

@@ -1,6 +1,7 @@
 import type { FactId, Revision, Tick } from '@mangekyo/kernel';
 import { learnerPreference, type PreferenceScope } from '../facts/preference/values.ts';
 
+export const textbookDogEarActivity = 'textbook-dog-ear';
 export const learnerPreferenceType = 'learner.preference';
 export const declarePreferenceCommand = 'learner.declarePreference';
 export const revisePreferenceCommand = 'learner.revisePreference';

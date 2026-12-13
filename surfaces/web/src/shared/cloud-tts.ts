@@ -340,6 +340,12 @@ export class CloudAudioPlayer {
   private worklet: Promise<void> | undefined;
   private rate = 1;
   private paused = false;
+  private carePaused = false;
+
+  setCarePaused(active: boolean): void {
+    this.carePaused = active;
+    if (active) this.stop();
+  }
 
   stop(): void {
     this.complete(this.generation, false);
@@ -379,6 +385,10 @@ export class CloudAudioPlayer {
     text: string,
     opts: CloudSpeakOptions & { rate?: number; onEnded?: (completed: boolean) => void } = {},
   ): Promise<PlaybackResult> {
+    if (this.carePaused) {
+      opts.onEnded?.(false);
+      return aborted;
+    }
     this.stop();
     if (typeof Audio === 'undefined') return { ...failed, message: unavailableMessage };
     const generation = this.generation;
@@ -537,6 +547,7 @@ export class CloudAudioPlayer {
   }
 
   prefetch(text: string, opts: CloudSpeakOptions = {}): void {
+    if (this.carePaused) return;
     void synthesizeCloudAudio(text, opts).catch(() => {});
   }
 

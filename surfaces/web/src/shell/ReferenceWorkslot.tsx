@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { api, readReadingAids, sanitizeLearnerText, type ReadingAidAddress, type ReadingAidDetails, type ReadingAidSelection } from "../api";
 import { Icon } from "../icons";
+import { postMemoryHold } from "../memory-overview/memory-overview-data";
 import { DialogHost } from "../ui";
 import { showUndoToast } from "../ui/UndoToast";
 import type { ReferenceRequest } from "./AppShell";
+import type { RecallCitation } from "./inline-citations";
 
 type Passage = {
   ref: string; granularity: "passage" | "block" | "page" | "document"; degraded: boolean; degradationReason?: string;
@@ -178,6 +180,50 @@ function ReadingAidBody({ aid, navigate }: { aid: ReadingAidRequest; navigate(hr
 }
 
 /** Lightweight read-only reference preview sharing the dockable side workslot with Companion drawer. */
+type RecallPreview = { hidden: true } | { hidden: false; excerpt: string };
+
+function RecallPreviewBody({ citation }: { citation: RecallCitation }) {
+  const [result, setResult] = useState<RecallPreview>();
+  const [readError, setReadError] = useState(false);
+  const [hold, setHold] = useState<'idle' | 'pending' | 'held' | 'failed'>('idle');
+  const { id, rev, epoch } = citation;
+  useEffect(() => {
+    let active = true;
+    const query = new URLSearchParams({ view: 'recall', id, rev: String(rev), epoch });
+    api<RecallPreview>(`/bus/resolve?${query}`)
+      .then(value => { if (active) setResult(value); })
+      .catch(() => { if (active) setReadError(true); });
+    return () => { active = false; };
+  }, [id, rev, epoch]);
+
+  async function holdRecall() {
+    setHold('pending');
+    try {
+      await postMemoryHold(id, true);
+      setHold('held');
+    } catch {
+      setHold('failed');
+    }
+  }
+
+  if (hold === 'held') return <p role="status">已收起这条记忆。之后的同伴对话会跳过它。</p>;
+  if (readError) return <p role="alert">暂时无法读取这条出处，请稍后重试。</p>;
+  if (!result) return <p role="status">正在读取出处…</p>;
+  if (result.hidden) return <p role="status">这条出处已不可用。</p>;
+  const excerpt = sanitizeLearnerText(result.excerpt);
+  return (
+    <article className="reference-preview">
+      {excerpt && <blockquote className="reference-passage">{excerpt}</blockquote>}
+      <div className="reference-actions">
+        <button type="button" className="text-button" disabled={hold === 'pending'} onClick={() => void holdRecall()}>
+          别再提这条
+        </button>
+      </div>
+      {hold === 'failed' && <p role="alert">暂时无法收起这条记忆，请重试。</p>}
+    </article>
+  );
+}
+
 export function ReferenceWorkslot({ open, request, onClose, onNavigate, onNavigateOriginal, onReturnNavigate }: {
   open: boolean;
   request: ReferenceRequest | undefined;
@@ -201,6 +247,16 @@ export function ReferenceWorkslot({ open, request, onClose, onNavigate, onNaviga
       .catch(() => { if (!cancelled) setError(true); });
     return () => { cancelled = true; };
   }, [open, key, request?.ref]);
+
+  const recall = request?.recall;
+  if (recall) return (
+    <DialogHost
+      open={open} variant="side" dockable onClose={onClose} showScrim={false} className="reference-workslot"
+      title="过往学习" ariaLabel="出处查阅面板"
+    >
+      {open && <RecallPreviewBody key={`${recall.id}:${recall.rev}:${recall.epoch}`} citation={recall} />}
+    </DialogHost>
+  );
 
   const aid = request?.readingAid;
   if (aid) {

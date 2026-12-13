@@ -144,8 +144,7 @@
   .material-focus-heading > div { display: grid; gap: 4px; min-width: 0; }
   .material-focus-heading h2 { margin: 0; font-size: var(--type-title-lg); }
   .material-focus-heading a { overflow-wrap: anywhere; color: var(--primary); }
-  .material-focus-picker select { width: 100%; }
-  .material-focus-picker small { display: block; margin-top: 4px; color: var(--on-surface-variant); font-size: var(--type-meta); line-height: 1.5; }
+  .material-focus-picker .m3-connected-item { scroll-snap-align: center; }
   .material-focus-preview p { margin: 8px 0 0; max-height: 220px; overflow-y: auto; white-space: pre-wrap; font-size: var(--type-body-sm); line-height: 1.7; }
 
   .companion-icon-button {

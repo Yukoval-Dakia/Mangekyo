@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from '../deletion-watermark';
+import { CarePauseContext } from '../shell/care-pause';
 import { Icon } from '../icons';
 import { Button } from '../ui';
 import { cloudAudioPlayer } from './cloud-tts';
@@ -128,14 +129,15 @@ export function SpeechDictationButton({
   const [notice, setNotice] = useState('');
   const [draft, setDraft] = useState<string>();
   const [voiceDraft, setVoiceDraft] = useState<VoiceDraft>();
-  const [paused, setPaused] = useState(false);
+  const [sourcePaused, setPaused] = useState(false);
+  const paused = useContext(CarePauseContext).active || sourcePaused;
   const pointer = useRef<number | null>(null);
   const listening = phase === 'listening';
   const timerText = formatSpeechTimer(elapsedSec, SPEECH_MAX_SECONDS);
   const label = listening ? `停止口述 ${timerText}` : phase === 'starting' ? '等待麦克风' : phase === 'transcribing'
     ? `转写中 ${timerText}` : source ? '说一段' : compact ? '口述' : '开始口述（最长 60 秒）';
 
-  useEffect(() => { if (disabled) active.current?.cancel(); }, [disabled]);
+  useEffect(() => { if (disabled || paused) active.current?.cancel(); }, [disabled, paused]);
   const sourceMode = Boolean(source);
   useEffect(() => {
     if (!sourceMode || !canRecord) return;

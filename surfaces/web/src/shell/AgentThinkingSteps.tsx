@@ -110,8 +110,11 @@ export const TurnFootnote = memo(function TurnFootnote({ turn, onNavigate, extra
   const [open, setOpen] = useState(false);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const resolved = useMemo(() => resolveTurnCitations(turn), [turn]);
-  const basisItems: readonly TurnBasisChip[] = resolved.cited.length > 0 ? resolved.cited : resolved.all;
-  const allItems = resolved.cited.length > 0 ? [...resolved.cited, ...resolved.background] : resolved.all;
+  const cited = resolved.cited.filter(chip => !chip.recall);
+  const allItems = cited.length > 0
+    ? [...cited, ...resolved.background.filter(chip => !chip.recall)]
+    : resolved.all.filter(chip => !chip.recall);
+  const basisItems: readonly TurnBasisChip[] = cited.length > 0 ? cited : allItems;
   const rationale = useMemo(() => turn.reads.reduce((acc, item) => acc.replaceAll(item.id, item.title), turn.rationale).trim(), [turn.reads, turn.rationale]);
 
   useEffect(() => {
