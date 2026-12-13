@@ -1,6 +1,6 @@
 import { useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { MkxElement } from '@mangekyo/presentation-runtime/mkx';
-import MathText from '../../math-text.tsx';
+import MathText, { renderMathRuns } from '../../math-text.tsx';
 import { isRecord, readStringList } from '../../shared/safe-values.ts';
 import { numeric, raw, text, type NodeProps, type Values } from './bindings.ts';
 import { type Binding } from './capture.ts';
@@ -140,6 +140,7 @@ export function CaptureInput({ node, target, vars, simple }: { node: MkxElement;
   const isSlider = node.tag === 'Slider';
   const number = inputKind === 'numeric' || isSlider;
   const unitText = text(unit, vars);
+  const label = text(node.attrs.label ?? node.attrs.title, vars) || target.label;
   const lo = isSlider ? numeric(node.attrs.min, vars) : undefined;
   const hi = isSlider ? Math.max(lo!, numeric(node.attrs.max, vars, 100)) : undefined;
   const rawStep = isSlider ? numeric(node.attrs.step, vars, 1) : undefined;
@@ -150,11 +151,11 @@ export function CaptureInput({ node, target, vars, simple }: { node: MkxElement;
     value: invalid ? draft : target.value,
     disabled: target.disabled,
     placeholder: raw(placeholder),
-    'aria-label': target.label,
+    'aria-label': label,
   };
   const changeText = (value: string) => target.change({ kind: 'text', value });
   return <div className="mkx-node">
-    <label>{target.label} {unitText}
+    <label>{renderMathRuns(label, simple)} {renderMathRuns(unitText, simple)}
       {inputKind === 'code'
         ? <textarea {...common} spellCheck={false} rows={5} onChange={e => changeText(e.currentTarget.value)} />
         : number
@@ -193,7 +194,8 @@ export function MkxCapture({ node, scene, target, render }: Props) {
   const items = node.children.flatMap(item => {
     if (item.kind !== 'element') return [];
     const id = raw(item.attrs.value ?? item.attrs.id);
-    const body = item.children.length ? render(item) : raw(item.attrs.label) || id;
+    const body = item.children.length ? render(item)
+      : renderMathRuns(text(item.attrs.label ?? item.attrs.title, scene.vars) || id, scene.simple);
     return [{ id, body, side: raw(item.attrs.side) }];
   });
   const props = { items, node, target };

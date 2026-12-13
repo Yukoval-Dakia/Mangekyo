@@ -1,6 +1,8 @@
 import type { KeyboardEvent, PointerEvent, SyntheticEvent } from 'react';
 import { evaluateMathExpr } from '@mangekyo/presentation-runtime/math-expr';
-import { stripInline, type InlineNode, type MkxAttribute, type MkxElement, type MkxNode } from '@mangekyo/presentation-runtime/mkx';
+import {
+  mapDollarMath, stripInline, type InlineNode, type MkxAttribute, type MkxElement, type MkxNode,
+} from '@mangekyo/presentation-runtime/mkx';
 import { sanitizeSymKey, type SymRoleTone, type SymValue } from '../page-doc-state.ts';
 
 type Attr = MkxAttribute | undefined;
@@ -42,7 +44,9 @@ export function format(n: number) {
 
 export function text(a: Attr, vars: Values): string {
   if (typeof a === 'object') return format(numeric(a, vars, NaN));
-  return raw(a).replace(/\{([^{}]+)\}/g, (_, expr) => format(evaluateMathExpr(expr, vars)));
+  const value = raw(a);
+  const interpolate = (part: string) => part.replace(/\{([^{}]+)\}/g, (_, expr) => format(evaluateMathExpr(expr, vars)));
+  return value.includes('$') ? mapDollarMath(value, interpolate, span => span).join('') : interpolate(value);
 }
 
 export function content(nodes: MkxNode[], vars: Values) {

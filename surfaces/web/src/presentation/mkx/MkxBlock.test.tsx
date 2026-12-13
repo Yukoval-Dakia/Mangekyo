@@ -444,3 +444,49 @@ it('MAN-310 preserves nested element text inside Preset buttons without nesting 
   await clickElement(button);
   expect(button.textContent).toBe('速度归零（当前 0 m/s）');
 });
+
+describe('MAN-315 容器数学排版', () => {
+  it('renders intact TeX and updates adjacent expressions in both text and attributes', async () => {
+    const source = '<State name="v" initial={3}/><Callout title="公式 $\\sqrt{2gH}$，速度 {v}">' +
+      '取 $L_1=1\\,\\text{m}$、$CO_3^{2-}$，当前速度 {v} m/s，$$\\frac{a}{b}$$</Callout><Slider bind="v"/>';
+    mounted = await mountComponent(<MkxBlock source={source} />);
+    const tex = () => [...mounted.container.querySelectorAll('.katex annotation')].map(n => n.textContent);
+    const expected = ['\\sqrt{2gH}', 'L_1=1\\,\\text{m}', 'CO_3^{2-}', '\\frac{a}{b}'];
+    expect(tex()).toEqual(expected);
+    expect(find('.mkx-Callout .katex-display .mfrac')).toBeTruthy();
+    expect(contents()).not.toMatch(/\$|—/);
+    expect(contents()).toContain('当前速度 3 m/s');
+    await setInputValue(find('input') as HTMLInputElement, '12');
+    expect(find('.mkx-Callout strong').textContent).toContain('速度 12');
+    expect(contents()).toContain('当前速度 12 m/s');
+    expect(tex()).toEqual(expected);
+  });
+
+  it('keeps notes, ink, marks, math and linked symbols in the same inline run', async () => {
+    const store = await diagram('<Callout>$q$ :mark[$B L_1 I$]{kind=key} :ink[$x^{2}$]{tone=warn}' +
+      ':note[$\\text{m}$] <Sym id="x">$x$</Sym> <SymVal id="x" unit="$\\text{m}$"/></Callout>');
+    const run = find('.mkx-Callout > span');
+    expect(run.querySelectorAll('.katex')).toHaveLength(6);
+    expect(run.querySelector('p')).toBeNull();
+    expect(run.textContent).not.toMatch(/\$|—/);
+    for (const selector of ['mark', '.mk-ink', '.mk-note', '.mk-sym-value']) {
+      expect(run.querySelector(selector + ' .katex')).toBeTruthy();
+    }
+    await clickElement(find('.mk-note-toggle'));
+    expect(find('.mk-note').getAttribute('data-open')).toBe('true');
+    await clickElement(find('.mkx-Callout .mk-sym .katex'));
+    expect(store.getSnapshot('lesson').activeSym).toBe('x');
+    expect(find('.mkx-Callout .mk-sym-value').getAttribute('data-sym-active')).toBe('true');
+  });
+
+  it('reveals only requested math and keeps prices, escapes and adjacent Markdown literal', async () => {
+    const source = '<PredictGate skippable prompt="若 $L_1=1\\,\\text{m}$" reveal="$$\\frac{a}{b}$$">' +
+      '花费 $5 和 $10，\\$20 **普通文字**</PredictGate>';
+    mounted = await mountComponent(<MkxBlock source={source} />);
+    expect(find('.mkx-PredictGate strong .katex annotation').textContent).toBe('L_1=1\\,\\text{m}');
+    expect(find('.katex-display')).toBeNull();
+    await clickElement(find('.mkx-PredictGate button'));
+    expect(find('.katex-display')).toBeTruthy();
+    expect(contents()).toContain('花费 $5 和 $10，$20 **普通文字**');
+  });
+});

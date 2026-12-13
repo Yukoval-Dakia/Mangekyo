@@ -72,3 +72,17 @@ describe('MAN-310 位置、枚举与基数', () => {
     '<SymbolRole sym="a" tone="accent"></SymbolRole>', '<SymbolRole sym="a" tone="accent">字</SymbolRole>',
   ])('rejects %s', source => expect(validateMkxSource(source).ok).toBe(false));
 });
+
+it('MAN-315 leaves brackets and directive-like syntax inside math opaque', () => {
+  const expression = '$\\text{:note[内]}$';
+  const unit = '$\\text{m}$';
+  const interval = '$x\\in[0,1)$';
+  const display = '$$\\frac{a}{b}$$';
+  const source = expression + mark(unit) + ':ink[' + interval + ']{tone=accent}:note[' + display + ']';
+  expect(parseInline(source, { mkx: true })).toEqual([
+    { kind: 'text', text: expression }, { kind: 'mark', highlight: 'key', text: unit },
+    { kind: 'ink', tone: 'accent', text: interval }, { kind: 'note', number: 1, text: display },
+  ]);
+  expect(stripMkxToFallback(source)).toBe(expression + unit + interval + '（' + display + '）');
+  expect(parseInline('花费 $5 和 $10 ' + mark('金额')).at(-1)?.kind).toBe('mark');
+});

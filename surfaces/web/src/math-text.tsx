@@ -1,4 +1,4 @@
-import { hasInline } from '@mangekyo/presentation-runtime/mkx';
+import { hasInline, mapDollarMath } from '@mangekyo/presentation-runtime/mkx';
 import { Inline, inlineMarkdown } from './presentation/mkx/Inline.tsx';
 import {
   memo, useId, useMemo, type AnchorHTMLAttributes, type HTMLAttributes, type KeyboardEvent,
@@ -198,13 +198,15 @@ function SymInline({
   );
 }
 
-const MathText = memo(function MathText({ text, streaming = false, citations, onNavigate, symScopeId, textbook }: {
+interface MathTextProps {
   textbook?: boolean;
   text: string; streaming?: boolean;
   citations?: ReadonlyMap<string, IndexedCitation> | undefined;
   onNavigate?: ((href: string) => void) | undefined;
   symScopeId?: string | undefined;
-}) {
+}
+
+function MarkdownText({ text, streaming = false, citations, onNavigate, symScopeId, textbook }: MathTextProps) {
   const hasSym = useMemo(() => hasSymDirective(text), [text]);
   const inlineId = useId();
   const inline = useMemo(() => hasInline(text, streaming) ? inlineMarkdown(text, streaming, inlineId) : null,
@@ -223,7 +225,7 @@ const MathText = memo(function MathText({ text, streaming = false, citations, on
         const href = typeof props.href === 'string' ? props.href : '';
         if (inline && href.startsWith(inline.prefix)) {
           const node = inline.nodes[Number(href.slice(inline.prefix.length))];
-          if (node && node.kind !== 'text') return <Inline node={node} />;
+          if (node && node.kind !== 'text') return <Inline node={node} renderText={renderMathRuns} />;
         }
         if (hasSym) {
           const parsed = parseSymHref(href);
@@ -268,6 +270,22 @@ const MathText = memo(function MathText({ text, streaming = false, citations, on
 
   if (plainFastPath) return text ? <p>{text}</p> : null;
   return <>{blocks.map((block, index) => <MathBlock key={index} block={block} components={components} />)}</>;
+}
+
+// MKX labels are plain text with isolated equations. Never parse the surrounding text as Markdown.
+const MathText = memo(function MathText(props: MathTextProps & { mathOnly?: boolean }) {
+  if (!props.mathOnly) return <MarkdownText {...props} />;
+  return <>{mapDollarMath<ReactNode>(props.text, part => part.replace(/\\\$/g, '$'), (span, at) => {
+    const display = span.startsWith('$$');
+    const width = display ? 2 : 1;
+    const tex = span.slice(width, -width).replace(/\\?\$/g, '\\textdollar{}');
+    const block = display ? '$$\n' + tex + '\n$$' : '$' + tex + '$';
+    return <MathBlock key={at} block={block} components={INLINE_CELL_COMPONENTS} />;
+  })}</>;
 });
+
+export function renderMathRuns(value: string, simple = false) {
+  return !simple && value.includes('$') ? <MathText text={value} mathOnly /> : value;
+}
 
 export default MathText;

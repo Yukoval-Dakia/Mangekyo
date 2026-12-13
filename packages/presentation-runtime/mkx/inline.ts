@@ -1,3 +1,5 @@
+import { mapDollarMath, scanDollar } from './dollar-math.ts';
+
 // Keep multi-backtick spans, tilde fences and unfinished streaming examples opaque.
 export function outsideCode(source: string, transform: (part: string, last: boolean) => string,
   code: (part: string) => string = part => part, mkx = false,
@@ -44,10 +46,18 @@ export function hasInline(source: string, streaming = false) {
 }
 
 // Scan paired delimiters once, including nested links. Never expand a directive inside another one.
-function closePair(source: string, open: number, left: string, right: string) {
+function closePair(source: string, open: number, left: string, right: string, mkx?: { streaming: boolean }) {
   let depth = 1;
   let i = open + 1;
   for (; i < source.length && source[i] !== '\n'; i++) {
+    // Raw MKX may contain comparisons inside math. The Markdown scan already masks equations.
+    if (mkx) {
+      if (source[i] === '<' || source[i] === '>') return open;
+      if (source[i] === '$') {
+        i = scanDollar(source, i, mkx.streaming).end - 1;
+        continue;
+      }
+    }
     if (source[i] === left) depth++;
     if (source[i] === right && !--depth) break;
   }
@@ -59,14 +69,16 @@ function plainLabel(text: string) {
 }
 
 // Keep directive attributes in a single mkx text node. Ordinary {expressions} still go through the math validator.
-export function inlineEnd(source: string, start: number) {
+export function inlineEnd(source: string, start: number, streaming = false) {
   const opening = /:(mark|ink|note)\[/y;
   opening.lastIndex = start;
   if (!opening.test(source)) return start;
-  const close = closePair(source, opening.lastIndex - 1, '[', ']');
+  const close = closePair(source, opening.lastIndex - 1, '[', ']', { streaming });
+  if (close === opening.lastIndex - 1) return start;
   if (source[close] !== ']') return close;
   if (source[close + 1] !== '{') return close + 1;
-  const end = closePair(source, close + 1, '{', '}');
+  const end = closePair(source, close + 1, '{', '}', { streaming });
+  if (end === close + 1) return start;
   return end + Number(source[end] === '}');
 }
 
@@ -76,10 +88,11 @@ export function parseInline(source: string, { streaming = false, mkx = false, fa
   if (!hasInline(source, streaming)) return [{ kind: 'text', text: source }];
   const nodes: InlineNode[] = [];
   // Preserve UTF-16 offsets so opaque code can be copied verbatim, even inside links or quotes.
-  const scan = outsideCode(source, part => part, code => code.replace(/[^\n]/g, '\0'), mkx);
+  const prose = outsideCode(source, part => part, code => code.replace(/[^\n]/g, '\0'), mkx);
+  const scan = mapDollarMath(prose, part => part, part => '~'.repeat(part.length), streaming).join('');
   const tokens = new RegExp([
     /^ {0,3}>[^\n]*|^ {0,3}\[[^\]\n]+\]:[^\n]*/.source,
-    /\n[ \t\r]*\n|\\[$:]|\$\$?|\\[[(]|\[|:(mark|ink|note)\[|:[a-z]*$|https?:\/\/[^\s<>]+/.source,
+    /\n[ \t\r]*\n|\\[$:]|\\[[(]|\[|:(mark|ink|note)\[|:[a-z]*$|https?:\/\/[^\s<>]+/.source,
   ].join('|'), 'gm');
   let start = 0;
   function flush(end: number) {
@@ -99,8 +112,8 @@ export function parseInline(source: string, { streaming = false, mkx = false, fa
       tokens.lastIndex = end + 1;
       continue;
     }
-    if (token === '$' || token === '$$' || token === '\\[' || token === '\\(') {
-      const close = token === '\\[' ? '\\]' : token === '\\(' ? '\\)' : token;
+    if (token === '\\[' || token === '\\(') {
+      const close = token === '\\[' ? '\\]' : '\\)';
       const end = scan.indexOf(close, tokens.lastIndex);
       if (end < 0) break;
       tokens.lastIndex = end + close.length;
@@ -124,7 +137,7 @@ export function parseInline(source: string, { streaming = false, mkx = false, fa
     flush(at);
     if (!complete && streaming && end === scan.length) return nodes;
     const attr = attrs ? scan.slice(close + 2, last) : '';
-    const plain = complete && label.trim() && !/[\0\r\n<>[\]{}`$]|https?:\/\/|href\s*=/i.test(label);
+    const plain = complete && label.trim() && !/[\0\r\n<>[\]{}`$]|https?:\/\/|href\s*=/i.test(scan.slice(body, close));
     const kind = /^kind=(key|condition|trap)$/.exec(attr)?.[1];
     const tone = /^tone=(\w+)$/.exec(attr)?.[1];
     if (plain && tag === 'mark' && (kind === 'key' || kind === 'condition' || kind === 'trap')) {
