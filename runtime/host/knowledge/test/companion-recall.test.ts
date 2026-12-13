@@ -10,7 +10,7 @@ import { createRecallTimeHorizon, permitsCompanionRecall } from '../companion-re
 import { createLearnerContextAssembler } from '../learner-context.ts';
 import { readCurrentLearningObject } from '../current-learning-object.ts';
 import { readRecallPreview } from '../recall-preview.ts';
-import { explicitTurnFocusIds, teachingMemoryBasis } from '../teaching-memory-basis.ts';
+import { explicitTurnFocus, teachingMemoryBasis } from '../teaching-memory-basis.ts';
 
 const now = '2026-12-07T10:00:00Z';
 const id = (key: string) => factId(stableId('MAN-128', key));
@@ -70,7 +70,7 @@ it('MAN-128 同伴动态记忆自然呈现，保留见证并在每轮复验授�
     const analogy = '我把分数类比成披萨，分母告诉我切成几份';
     await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
       const entries = [
-        ['analogy', { answer: analogy, submittedAtMs: Date.parse(old) }, enabled],
+        ['analogy', { answer: analogy, sessionId: id('analogy'), submittedAtMs: Date.parse(old) }, enabled],
         ['mood', { answer: '那道方程题让我陷入情绪低谷' }, enabled],
         ['parents', { answer: '爸妈逼我考第一，分数题做不下去' }, enabled],
         ['exam-breakdown', { answer: '考前崩溃，做不出积分题' }, enabled],
@@ -113,6 +113,16 @@ it('MAN-128 同伴动态记忆自然呈现，保留见证并在每轮复验授�
     expect(await memory.manage(id('analogy'), { action: 'hold', requestId: 'man128-hold-01' })).toMatchObject({ status: 'held' });
     expect(await preview('analogy')).toBeUndefined();
     expect(recalls(await assemble())).toEqual([]);
+    const turnManifest = await host.snapshot(async tx => parseManifest({
+      version: 1, learner: tx.learner, purpose: 'teaching', gatherTick: await readLearnerClock(tx),
+      inputs: [{ kind: 'fact', id: id('analogy'), rev: 1, accessEpoch: '0', mode: 'following' }],
+    }));
+    expect(await host.snapshot(tx => teachingMemoryBasis(
+      tx, turnManifest, id('other-turn'), () => true, explicitTurnFocus({ sessionId: id('other-session') }),
+    ))).toBeUndefined();
+    expect(await host.snapshot(tx => teachingMemoryBasis(
+      tx, turnManifest, id('followup-turn'), () => true, explicitTurnFocus({ sessionId: id('analogy') }),
+    ))).toBeDefined();
   }, { postgres: false });
 });
 
@@ -178,7 +188,7 @@ it('MAN-128 召回冻结题面前复验题源与接收人授权并将依赖纳�
     }));
     expect(await host.snapshot(tx => teachingMemoryBasis(tx, manifest, id('turn-auto')))).toBeUndefined();
     expect(await host.snapshot(tx => teachingMemoryBasis(
-      tx, manifest, id('turn-focus'), () => true, explicitTurnFocusIds({ currentObject: { kind: 'attempt', id: attemptId } }),
+      tx, manifest, id('turn-focus'), () => true, explicitTurnFocus({ currentObject: { kind: 'attempt', id: attemptId } }),
     ))).toBeDefined();
   }, { postgres: false });
 });

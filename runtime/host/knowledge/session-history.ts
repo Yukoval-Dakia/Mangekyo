@@ -13,7 +13,7 @@ import { RequestError } from '../core/endpoint-kit.ts';
 import { workspaceGrantChecker } from '../core/harness.ts';
 import { attachmentCurrent, readOwnStudyTurn } from '../core/reading.ts';
 import { slotType } from '../core/identity.ts';
-import { explicitTurnFocusIds, teachingMemoryBasis } from './teaching-memory-basis.ts';
+import { explicitTurnFocus, teachingMemoryBasis } from './teaching-memory-basis.ts';
 import { teachingResultAuthority } from './source-read.ts';
 
 export type DisplayTurn = TeachingFeedback & {
@@ -48,7 +48,7 @@ export async function resolveTurnAuthority(
   if (!allowed) return 'withdrawn';
   if (!manifest) return 'authorized';
   if (check) return (await teachingResultAuthority(tx, turnId, submission, manifest, grantCurrent, check, undefined, use)).state;
-  return (await teachingMemoryBasis(tx, parseManifest(manifest), turnId, undefined, explicitTurnFocusIds(submission)))
+  return (await teachingMemoryBasis(tx, parseManifest(manifest), turnId, undefined, explicitTurnFocus(submission)))
     ? 'authorized'
     : 'withdrawn';
 }
