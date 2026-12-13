@@ -7,13 +7,13 @@ import { loadStudioTestModules, studioTestCommands } from '../../companion/test/
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { zeroEffectCircuitState, type ZeroEffectOutcome } from '@mangekyo/module-companion/views/data-entropy';
 import { beatBudgetSplit } from '@mangekyo/module-companion/views/faculty-overview';
-import { directiveMatchesEvent, standingDirective } from '@mangekyo/module-companion/views/standing-directive';
+import { directiveMatchesEvent, manageStandingDirectiveCommand, standingDirective } from '@mangekyo/module-companion/views/standing-directive';
 import { parseFacultyCruiseOutput, type FacultyCruiseInput } from '../../../../executors/teaching/skills/faculty-orchestrator-skill.ts';
 import { facultyBlindRehearsalSkill } from '../../../../executors/teaching/skills/faculty-blind-rehearsal-skill.ts';
 import { facultyRepresentationResearchSkill } from '../../../../executors/teaching/skills/faculty-representation-research-skill.ts';
 import {
   dreamingAdmission, dreamingFailureCircuitState, FACULTY_CHILD_JOB_KIND, openFacultyOrchestrator,
-  type DreamingFailureRecord,
+  openStandingMandates, type DreamingFailureRecord,
 } from '../faculty-orchestrator.ts';
 import {
   classifyCruiseBeat, conformFlywheelStepOutcome, toOrchestratorDecisionEnvelope,
@@ -78,6 +78,25 @@ describe('85/15 beat budget split', () => {
 
 describe('standing directive pre-filter', () => {
   const base = { text: '盯着课堂录音库', status: 'active' as const, directivesVersion: 1 as const, fireCount: 0 };
+  it('MAN-245 区分错题和交卷范围，临考只在前三天内触发一次', () => {
+    const domain = '受力分析';
+    const wrong = standingDirective({ ...base, match: { kind: 'concept_mistake', domain } });
+    const returned = standingDirective({ ...base, match: { kind: 'paper_returned', domain } });
+    const event = { kind: 'workbook.attempt', summary: '受力分析、电场' };
+    expect(directiveMatchesEvent(wrong, event)).toBe(false);
+    expect(directiveMatchesEvent(wrong, { ...event, mistakes: '电场' })).toBe(false);
+    expect(directiveMatchesEvent(wrong, { ...event, mistakes: domain })).toBe(true);
+    expect(directiveMatchesEvent(returned, event)).toBe(true);
+    expect(directiveMatchesEvent(returned, { ...event, kind: 'connector.delta' })).toBe(false);
+    const kind = 'exam_approaching';
+    const exam = standingDirective({ ...base, match: { kind, examDate: '2027-01-02' } });
+    const due = { kind, summary: '2026-12-30' };
+    expect(directiveMatchesEvent(exam, { kind, summary: '2026-12-29' })).toBe(false);
+    expect(directiveMatchesEvent(exam, due)).toBe(true);
+    expect(directiveMatchesEvent(exam, { kind, summary: '2027-01-02' })).toBe(false);
+    expect(directiveMatchesEvent({ ...exam, lastFiredAt: '2026-12-30T00:00:00Z' }, due)).toBe(false);
+  });
+
   it('keyword matches are lowercase-insensitive and paused directives never fire', () => {
     const keyword = standingDirective({ ...base, match: { kind: 'keywords', keywords: ['notion', '录音'] } });
     expect(directiveMatchesEvent(keyword, { kind: 'connector.delta', summary: 'Notion 新增了一条录音笔记' })).toBe(true);
@@ -353,5 +372,127 @@ describe('MAN-64 faculty representation research & presentation_clarity blind re
     expect(verdict.verdict).toBe('rework');
     expect(verdict.findings[0]?.category).toBe('presentation_clarity');
   });
+});
+
+it('MAN-245 同次定时巡航命中多条临考嘱托并在中断后重试时，固定嘱托集合且幂等续跑剩余嘱托', async ({ onTestFinished }) => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const modules = await loadStudioTestModules('companion');
+    const [companion] = modules;
+    const { send } = studioTestCommands(db, modules, 'exam-retry', 'background-research');
+    const m1 = factId(stableId('exam-mandate-1'));
+    const m2 = factId(stableId('exam-mandate-2'));
+    await send(manageStandingDirectiveCommand, 'exam-create-1', {
+      action: 'create', id: m1, text: '考前三天检查力学错题', match: { kind: 'exam_approaching', examDate: '2027-01-02' },
+    });
+    await send(manageStandingDirectiveCommand, 'exam-create-2', {
+      action: 'create', id: m2, text: '考前三天检查电磁易错点', match: { kind: 'exam_approaching', examDate: '2027-01-02' },
+    });
+    const cruiseAtMs = Date.parse('2026-12-30T12:00:00.000Z');
+    const scheduled: string[] = [];
+    let failSecond = true;
+    const schedule = vi.fn(async (req: { readonly entrypoint: string }) => {
+      if (req.entrypoint === 'concept-map-reorg' && failSecond) {
+        failSecond = false;
+        throw new Error('transient-temporal-error');
+      }
+      scheduled.push(req.entrypoint);
+      return true;
+    });
+    const skill = vi.spyOn(authoring, 'runBackgroundSkill').mockResolvedValue({
+      usage: { model: 'offline', durationMs: 1 },
+      output: {
+        decisions: [
+          {
+            decision: 'Now', dedupKey: 'exam-m1', goal: '力学考前复核', scopeKey: 'mech', budgetUsd: 0.1,
+            rationale: '临考嘱托1', mandateId: m1, entrypoint: 'playbook-distiller',
+          },
+          {
+            decision: 'Now', dedupKey: 'exam-m2', goal: '电磁考前复核', scopeKey: 'em', budgetUsd: 0.1,
+            rationale: '临考嘱托2', mandateId: m2, entrypoint: 'concept-map-reorg',
+          },
+        ],
+        inquiryProposals: [],
+      },
+    });
+    onTestFinished(() => skill.mockRestore());
+    const faculty = openFacultyOrchestrator({
+      db, modules, isResearchEnabled: async () => true, flywheel: { schedule },
+      loadProvider: async () => flatten(defaultStored()), now: () => cruiseAtMs,
+    });
+    const request = { orchestratorRef: faculty.requestOrchestratorRef(), cruiseAtMs };
+    await expect(faculty.advance(request, new AbortController().signal)).rejects.toThrow('transient-temporal-error');
+    const mandates = openStandingMandates(db, companion);
+    const mid = new Map((await mandates.read()).map(row => [row.id, row.directive.fireCount]));
+    expect(mid.get(m1)).toBe(1);
+    expect(mid.get(m2)).toBe(0);
+    await expect(faculty.advance(request, new AbortController().signal)).resolves.toMatchObject({ status: 'waiting' });
+    expect(skill).toHaveBeenCalledTimes(1);
+    expect(scheduled).toEqual(['playbook-distiller', 'concept-map-reorg']);
+    const after = new Map((await mandates.read()).map(row => [row.id, row.directive.fireCount]));
+    expect(after.get(m1)).toBe(1);
+    expect(after.get(m2)).toBe(1);
+  }, { postgres: false });
+});
+
+it('MAN-245 临考嘱托已派生运行中子任务时，后续跨时间桶巡航不再重复选中或重复创建子任务', async ({ onTestFinished }) => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const modules = await loadStudioTestModules('companion');
+    const { send } = studioTestCommands(db, modules, 'exam-inflight', 'background-research');
+    const m1 = factId(stableId('exam-inflight-mandate'));
+    await send(manageStandingDirectiveCommand, 'exam-inflight-create', {
+      action: 'create', id: m1, text: '考前三天整理力学错题页', match: { kind: 'exam_approaching', examDate: '2027-01-02' },
+    });
+    const jobs = openDurableJobs(db, {
+      learner: studioLearner,
+      handlers: { [FACULTY_CHILD_JOB_KIND]: { lane: 'bg-staff-speculative', run: async () => ({}) } },
+    });
+    const seenMandates: string[][] = [];
+    const skill = vi.spyOn(authoring, 'runBackgroundSkill').mockImplementation(async (_skill, rawInput) => {
+      const input = rawInput as { mandates?: readonly { id: string }[] };
+      seenMandates.push((input.mandates ?? []).map(m => m.id));
+      return {
+        usage: { model: 'offline', durationMs: 1 },
+        output: {
+          decisions: input.mandates?.length
+            ? [{
+                decision: 'Now', dedupKey: 'exam-page', goal: '生成力学考前复核页', scopeKey: 'mech', budgetUsd: 0.1,
+                rationale: '嘱托', mandateId: input.mandates[0]!.id, targetKind: 'textbook_page',
+              }]
+            : [],
+          inquiryProposals: [],
+        },
+      };
+    });
+    onTestFinished(() => skill.mockRestore());
+    const t1 = Date.parse('2026-12-30T12:00:00.000Z');
+    const faculty = openFacultyOrchestrator({
+      db, modules, jobs, isResearchEnabled: async () => true,
+      loadProvider: async () => flatten(defaultStored()), now: () => t1,
+    });
+    const ref = faculty.requestOrchestratorRef();
+    const first = await faculty.advance({ orchestratorRef: ref, cruiseAtMs: t1 }, new AbortController().signal);
+    expect(first).toEqual({ status: 'advanced', spawnedChildren: 1 });
+    // 跨五分钟时间桶再次巡航时，原任务仍为 running，不应再将 m1 选入 mandates 或创建第二个子任务。
+    const second = await faculty.advance({ orchestratorRef: ref, cruiseAtMs: t1 + 600_000 }, new AbortController().signal);
+    expect(second).toMatchObject({ status: 'waiting' });
+    expect(seenMandates).toEqual([[m1], []]);
+    expect(await jobs.list({ kind: FACULTY_CHILD_JOB_KIND, status: 'running' })).toHaveLength(1);
+    // 而可重复触发的 concept_mistake 嘱托，在前一个子任务运行中收到新事件时不应被丢弃。
+    const mRepeat = factId(stableId('repeat-mistake-mandate'));
+    await send(manageStandingDirectiveCommand, 'repeat-mistake-create', {
+      action: 'create', id: mRepeat, text: '每次受力出错都复核', match: { kind: 'concept_mistake', domain: '受力' },
+    });
+    const ev1 = await faculty.advance({
+      orchestratorRef: ref, wakeRef: 'wake-attempt-1', cruiseAtMs: t1 + 900_000,
+      wakeHint: { beat: 'fast', eventKind: 'workbook.attempt', directiveIds: [mRepeat] },
+    }, new AbortController().signal);
+    const ev2 = await faculty.advance({
+      orchestratorRef: ref, wakeRef: 'wake-attempt-2', cruiseAtMs: t1 + 900_000,
+      wakeHint: { beat: 'fast', eventKind: 'workbook.attempt', directiveIds: [mRepeat] },
+    }, new AbortController().signal);
+    expect(ev1).toEqual({ status: 'advanced', spawnedChildren: 1 });
+    expect(ev2).toEqual({ status: 'advanced', spawnedChildren: 1 });
+    expect(await jobs.list({ kind: FACULTY_CHILD_JOB_KIND, status: 'running' })).toHaveLength(3);
+  }, { postgres: false });
 });
 

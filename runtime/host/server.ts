@@ -23,7 +23,6 @@ import { newUlid } from '@mangekyo/kernel/host-api';
 import {
   acknowledgeStartedWork, ensureRoutedTodoTrigger, finishWork, readWork, relayPending, type WorkRef,
 } from '@mangekyo/kernel/host-api';
-import { enqueueWork } from '@mangekyo/kernel/host-api';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { externalBlockDeriver } from '@mangekyo/module-capture/views/external-block-work';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
@@ -58,6 +57,7 @@ import { FACULTY_CHILD_JOB_KIND, openFacultyOrchestrator, type FacultyOrchestrat
 import {
   backgroundExtractionRecipient, bindLiftCommand, correctionRetestDeriver, createDefaultCorrectionAuthority,
   createModelCompetitionScheduler, createStudioPreSubmitAuthority,
+  enqueueFacultyWake, facultyEvents, facultyWakeSlot, readFacultyAttempt,
   isRetentionSlot, openKnowledgeMaintenance, openPlaybookEffectiveness, openResearch, openRetention,
   openRetentionComparison, openStandingMandates, openTransparency, prepareClassroomHandout, resolveCruiseBudgetUsd,
   retentionComparisonWork, runWeeklyLiftV2, type UnderstandingTransport,
@@ -150,8 +150,6 @@ const embeddingSync = createEmbeddingSyncScheduler(db, studioLearner, {
   onSynced: r => console.log(`[embeddings] synced ${r.indexed} facts for ${r.model} (${r.dim}d, remaining=${r.remaining})`),
 });
 const pythonHost = createPythonDeriverHost();
-const facultyWakeSlot = 'companion.facultyWake';
-const facultyEvents = { connector: 'connector.delta', attempt: 'workbook.attempt' } as const;
 const facultyEnabled = async (tx: Parameters<typeof currentResearchSettings>[0]) =>
   (await currentResearchSettings(tx))?.enabled === true && !(await carePause.paused(tx));
 
@@ -176,7 +174,7 @@ const onStudioFactsChanged: typeof research.activityChanged = async (tx, tick, c
           ? facultyEvents.connector
           : undefined;
       if (event)
-        await enqueueWork(tx, tick, { slotType: facultyWakeSlot, slotKey: `${event}:${change.ref.id}`, deriver: 'studio/faculty-wake-v1' });
+        await enqueueFacultyWake(tx, tick, event, change.ref.id);
     }
   }
   afterFactUpdate(changes);
@@ -200,6 +198,7 @@ const codeSandbox: WorkbookAssessmentHost['runCodeSandbox'] =
   resolveCodeSandboxRunner()?.run as WorkbookAssessmentHost['runCodeSandbox'];
 const workbookAssessment = openWorkbookAssessment(db, {
   ...createDefaultWorkbookAssessmentHost(), ...(codeSandbox ? { runCodeSandbox: codeSandbox } : {}), ...(assessmentHost ?? {}),
+  onCompleted: research.assessmentCompleted,
 });
 const retentionComparison = openRetentionComparison(db, pythonHost);
 const configuredRetentionMethod = process.env.MANGEKYO_RETENTION_METHOD || defaultRetentionMethod;
@@ -311,7 +310,6 @@ const faculty: FacultyOrchestrator = openFacultyOrchestrator({
   },
   ...openFacultyArtifacts(db, content, companion, studioHooks, facultyEnabled),
   cruiseBudgetUsd: resolveCruiseBudgetUsd(process.env.MANGEKYO_CRUISE_BUDGET_USD),
-  isResearchEnabled: facultyEnabled,
 });
 scheduleMaintEvent = eventTrigger =>
   void durableJobs.start('research_maintenance', {
@@ -532,8 +530,9 @@ async function runWorkerLoop(signal: AbortSignal) {
       if (!work) return true;
       if (work.slotType !== facultyWakeSlot) return research.relayWake(client, queue, ref, id);
       const [kind, sourceId] = work.slotKey.split(':');
-      if (sourceId && (kind === facultyEvents.connector || kind === facultyEvents.attempt)) {
+      if (sourceId && (kind === facultyEvents.connector || kind === facultyEvents.attempt || kind === facultyEvents.assessed)) {
         const event = await studioHost(db).snapshot(async tx => {
+          if (kind === facultyEvents.attempt || kind === facultyEvents.assessed) return readFacultyAttempt(tx, factId(sourceId), kind);
           const source = await readAvailable(() =>
             createAuthorizedFactReader(tx, 'background-research', () => true).fact(factId(sourceId), { mode: 'following' }),
           );

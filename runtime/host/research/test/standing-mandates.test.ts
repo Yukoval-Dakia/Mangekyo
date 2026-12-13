@@ -9,7 +9,7 @@ import { openStandingMandates } from '../faculty-orchestrator.ts';
 const fid = (tag: string) => factId(stableId('standing-mandates-test', tag));
 
 describe('openStandingMandates', () => {
-  it('MAN-73 surfaces active companion.claim directives inside openStandingMandates.read() while filtering forgotten/superseded ones', async () => {
+  it('MAN-245 不把普通偏好、拒绝或已遗忘的记忆投影成生效嘱托', async () => {
     await withLearnerDatabase(studioLearner, async db => {
       const [companion] = await loadStudioTestModules('companion');
       const write = factWriter(db, { learner: studioLearner, purpose: 'storage' });
@@ -34,9 +34,7 @@ describe('openStandingMandates', () => {
         },
       ], 1);
       const rows = await openStandingMandates(db, companion).read();
-      expect(rows.some(r => r.source === 'companion_directive' && r.directive.text === '每周六彻底休息，不要排任何学习任务')).toBe(true);
-      expect(rows.some(r => r.directive.text === '旧规则：周日休息')).toBe(false);
-      expect(rows.some(r => r.directive.text === '已遗忘规则')).toBe(false);
+      expect(rows).toEqual([]);
     }, { postgres: Boolean(testDatabaseUrl) });
   });
 });

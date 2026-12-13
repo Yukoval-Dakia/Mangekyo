@@ -63,6 +63,10 @@ export interface Turn {
   /** Present only on non-quiet hint replies, as decided by the teaching executor. */
   hintRung?: 1 | 2 | 3;
   epistemicProbe?: true;
+  standingDirectiveDraft?: {
+    draftId: string; text: string; expiresAtMs: number;
+    match: { kind: 'concept_mistake' | 'paper_returned' | 'exam_approaching'; domain?: string; examDate?: string };
+  };
   feynman?: FeynmanTurnMetaWire;
   workspaceBasis?: readonly TurnWorkspaceWitness[];
   backgroundUnderstanding?: { allowed: boolean; rev: number; accessEpoch: string };

@@ -13,6 +13,7 @@ import {
 } from '@mangekyo/kernel/host-api';
 import { readActivitySubmissionBirth, workbookLinkCandidates } from '@mangekyo/module-activity/views/evidence-read';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
+import { workbookAttemptView } from '@mangekyo/module-activity/views/workbook-assessment-values';
 import { workbookBankPaperId } from '@mangekyo/module-activity/views/workbook-operations';
 import {
   sameWorkbookJson, setWorkbookResearchUse, workbookAttempt, workbookAttemptType,
@@ -42,6 +43,7 @@ import task from '@mangekyo/module-plan/facts/organizer-task';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { clientRequest, RequestError, resolveAuthorizedProvider, runAuthorizedModelRoute } from '../core/endpoint-kit.ts';
 import { stableId, studioHost, teachingRead } from '../core/identity.ts';
+import { readSavedWorkbookAssessment, readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import { readMissedPosttest } from '../knowledge/learner-radar.ts';
 import { eligibleExtraction } from '../knowledge/understanding-read.ts';
 import { scanForegroundActive } from './research-maintenance.ts';
@@ -63,6 +65,56 @@ import {
 } from './research-understanding.ts';
 
 export { researchDecision, reviewGoal };
+
+export const facultyWakeSlot = 'companion.facultyWake';
+export const facultyEvents = {
+  connector: 'connector.delta', attempt: 'workbook.attempt', assessed: 'on_attempt_assessed',
+} as const;
+export type FacultyAttemptEventKind = typeof facultyEvents.attempt | typeof facultyEvents.assessed;
+
+export async function enqueueFacultyWake(
+  tx: DbTransaction, tick: Tick, event: typeof facultyEvents[keyof typeof facultyEvents], id: FactId,
+) {
+  await enqueueWork(tx, tick, { slotType: facultyWakeSlot, slotKey: `${event}:${id}`, deriver: 'studio/faculty-wake-v1' });
+}
+
+export async function readFacultyAttempt(
+  tx: ReadTransaction, id: FactId, kind: FacultyAttemptEventKind = facultyEvents.attempt,
+) {
+  const fact = await whenAvailable(() => researchReader(tx).fact(id, { mode: 'following' }));
+  if (fact?.type !== workbookAttemptType || !allowsResearch(fact)) return;
+  const attempt = workbookAttempt(fact.value);
+  const { paper } = attempt;
+  let feedback = attempt.feedback;
+  let pendingBank: Set<string> | undefined;
+  if (kind === facultyEvents.assessed) {
+    if (!paper.assessmentRelease || !paper.questions.some(q => q.kind === 'bank')) return;
+    let formalResult;
+    const direct = await readWorkbookAssessment(tx, paper.assessmentRelease, fact.ref).catch(() => undefined);
+    if (direct && 'result' in direct && direct.result) {
+      formalResult = direct.result;
+    } else {
+      const paperFact = await whenAvailable(() =>
+        createCommandReadContext(tx, storagePurpose).fact(paper.assessmentRelease!.releaseRef.id, { mode: 'following' }),
+      );
+      const saved = paperFact
+        ? await readSavedWorkbookAssessment(tx, paper.assessmentRelease.releaseRef, fact, paperFact).catch(() => undefined)
+        : undefined;
+      formalResult = saved?.result;
+    }
+    if (!formalResult) return;
+    pendingBank = new Set(attempt.feedback.filter(item => item.result === 'pending').map(item => item.questionId));
+    feedback = workbookAttemptView(fact.ref.id, attempt, [], formalResult).feedback;
+  }
+  const wrong = new Set(feedback.filter(item =>
+    (item.result === 'incorrect' || item.result === 'partial') && (!pendingBank || pendingBank.has(item.questionId)),
+  ).map(item => item.questionId));
+  const mistakes = paper.questions.filter(q => wrong.has(q.id)).map(q => q.prompt);
+  return {
+    kind, summary: [paper.title, ...paper.questions.map(q => q.prompt)].join(' '),
+    ...(mistakes.length && { mistakes: [paper.title, ...mistakes].join(' ') }),
+  };
+}
 
 const wakeSlot = 'companion.researchWake';
 const wake = { slotType: wakeSlot, slotKey: settingsId, deriver: 'studio/research-wake-v1' };
@@ -117,6 +169,12 @@ export function openResearch(
           (await settings(tx))?.enabled
         ) {
           await enqueueWork(tx, tick, wake);
+          if (change.factType === workbookAttemptType && change.kind === 'set_purpose' && !(await held(tx)) &&
+              await readFacultyAttempt(tx, change.ref.id)) {
+            await enqueueFacultyWake(tx, tick, facultyEvents.attempt, change.ref.id);
+            if ((await readFacultyAttempt(tx, change.ref.id, facultyEvents.assessed))?.mistakes)
+              await enqueueFacultyWake(tx, tick, facultyEvents.assessed, change.ref.id);
+          }
         }
       }
     },
@@ -175,6 +233,7 @@ export function openResearch(
     if (!created) return;
     const fact = await whenAvailable(() => researchReader(tx).fact(created.ref.id, { mode: 'pinned', rev: created.ref.rev }));
     if (!fact || !allowsResearch(fact)) return;
+    if (!(await held(tx))) await enqueueFacultyWake(tx, tick, facultyEvents.attempt, created.ref.id);
     await recordTodoEvent(tx, tick, { type: 'on_attempt_submitted', subject: workbookAttempt(fact.value).paperId });
     await enqueueWork(tx, tick, wake);
   };
@@ -197,6 +256,12 @@ export function openResearch(
       (await whenAvailable(() => researchReader(tx).fact(factId(id), { mode: 'following' })))
     )
       await enqueueWork(tx, tick, wake);
+  };
+
+  const assessmentCompleted = async (tx: DbTransaction, tick: Tick, attemptId: FactId) => {
+    if (!(await settings(tx))?.enabled || (await held(tx))) return;
+    const assessed = await readFacultyAttempt(tx, attemptId, facultyEvents.assessed);
+    if (assessed?.mistakes) await enqueueFacultyWake(tx, tick, facultyEvents.assessed, attemptId);
   };
 
   const advance = async ({ coordinatorRef }: { coordinatorRef: string }, signal: AbortSignal) =>
@@ -250,7 +315,7 @@ export function openResearch(
     );
 
   return {
-    read, permission, retentionReview, workbookChanged, activityChanged, turnCompleted, advance,
+    read, permission, retentionReview, workbookChanged, activityChanged, turnCompleted, assessmentCompleted, advance,
     async configure(input: Record<string, unknown>) {
       const { requestId, revision, value: enabled } = researchSettingInput(input, 0, 'enabled');
       const choices: Record<string, string | number | boolean> = revision === 0 ? initialResearchSettings() : {};

@@ -17,7 +17,7 @@ import type { TeachingDependencies } from './index.ts';
 import { collectAllowedCitationIds } from '@mangekyo/presentation-runtime/inline-citations';
 import {
   adaptWorkspaceResult, buildLearningToolSpecs, narrowWorkspaceDefinitions, residentTaskHints, saveBeliefDefinition,
-  toolCallSummary, toolDisplayLabel, type DeliveredToolRange, type LearningTools,
+  standingDirectiveSpec, toolCallSummary, toolDisplayLabel, type DeliveredToolRange, type LearningTools,
 } from './learning-tools.ts';
 import { callMcpTool, discoverMcpTools, type McpServer, type McpTurnConnections } from './mcp-client.ts';
 import { pythonAttemptSelection } from './python-attempt-selection.ts';
@@ -37,6 +37,7 @@ export type CompanionMessage = { role: 'user' | 'assistant'; content: string };
 export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
   turnId?: string;
   learningTools?: LearningTools;
+  offerDirective?: Parameters<typeof standingDirectiveSpec>[0];
   beliefTools?: boolean;
   jitContext?: FirstTurnJitContext;
   assembledContext?: AssembledLearnerContext;
@@ -119,7 +120,8 @@ export type PreparedPythonAttempts =
 export type CompanionToolsConfig = Readonly<
   Pick<
     StudyAgentOptions,
-    'provider' | 'runEffect' | 'learningTools' | 'memoryTools' | 'openMemoryRegion' | 'editHandoutBlocks' | 'beliefTools' | 'tools'
+    'offerDirective' | 'provider' | 'runEffect' | 'learningTools' | 'memoryTools' | 'openMemoryRegion'
+    | 'editHandoutBlocks' | 'beliefTools' | 'tools'
   >
 > & {
   readonly connections: McpTurnConnections;
@@ -429,13 +431,16 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
       ]
     : [];
 
+  const draftSpecs = cfg.offerDirective ? [standingDirectiveSpec(cfg.offerDirective)] : [];
   if (cfg.learningTools) {
     const learningSpecs = buildLearningToolSpecs(cfg.learningTools, model, (callId, out) => {
       cfg.onResultMeta(callId, 'learning', Boolean(out.isError), '', out.preview, out.delivery);
     });
     const skillSpecs = (cfg.skillRegistry ?? DEFAULT_TEACHING_SKILL_REGISTRY).createTools();
     return {
-      specs: [...learningSpecs, ...skillSpecs, ...handoutSpec, ...builtinSpecs.filter(s => s.name === 'exa_search'), ...mcpSpecs],
+      specs: [
+        ...learningSpecs, ...draftSpecs, ...skillSpecs, ...handoutSpec, ...builtinSpecs.filter(s => s.name === 'exa_search'), ...mcpSpecs,
+      ],
       residentHints: residentTaskHints,
     };
   }
@@ -499,7 +504,10 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
         },
       ]
     : [];
-  return { specs: [...builtinSpecs, ...nativeSpecs, ...handoutSpec, ...openMemSpec, ...memSpecs, ...mcpSpecs], residentHints: undefined };
+  return {
+    specs: [...builtinSpecs, ...draftSpecs, ...nativeSpecs, ...handoutSpec, ...openMemSpec, ...memSpecs, ...mcpSpecs],
+    residentHints: undefined,
+  };
 }
 
 export function ledgerFromRunEffect(
@@ -606,6 +614,10 @@ export function planCompanionTurn(
     ...(dynamicCraft ? [sys(dynamicCraft, 'dynamic')] : []),
     sys(formatCurrentDatePrompt(), 'dynamic'),
     ...(deps.teachCompanion && !prepare ? [sys(teachCompanionPrompt)] : []),
+    ...(deps.offerDirective ? [sys(
+      '仅当学习者在本轮明确要求今后持续跟踪错题、交卷或考前复核时，调用一次 propose_standing_directive。' +
+      '按原话选择事件和关键词，考前需明确日期，不能猜测。不要用 save_belief 代存，不承诺已经生效，不追问旧草案。',
+    )] : []),
     ...(deps.learningTools?.definitions.save_method_template ? [sys(
       '共同拟定具名学法时先与学习者核对名称与步骤。请对方用单独一行「请保存学法〈名称〉」或「请修订学法〈名称〉」确认后，用 find_tools 查找 save_method_template 并用 call_discovered_tool 调用。',
     )] : []),

@@ -1,5 +1,5 @@
 import {
-  isFactUnavailable, listCurrentSlotFacts, parseManifest, readSlotStatus,
+  isFactUnavailable, listCurrentSlotFacts, parseManifest, readEffectReceipt, readSlotStatus,
   type ExternalSourceCheck, type ReadTransaction,
 } from '@mangekyo/kernel';
 import { unavailableReply, type TeachingFeedback } from '@mangekyo/teaching/session-feedback';
@@ -8,6 +8,7 @@ import type { ForegroundDigest } from '@mangekyo/module-activity/views/foregroun
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { turnResearchAccess } from '@mangekyo/module-activity/views/study-values';
 import type { WorkspaceWitness } from '../core/context.ts';
+import { readCarePauseStatus } from '../core/care-pause.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
 import { workspaceGrantChecker } from '../core/harness.ts';
 import { attachmentCurrent, readOwnStudyTurn } from '../core/reading.ts';
@@ -59,6 +60,12 @@ export async function requireSessionTurn(tx: ReadTransaction, id: string) {
   }
 }
 
+export const directiveDecisionKey = (turnId: string, draftId: string) => ({
+  ownerKind: 'session' as const, ownerId: turnId, stepKey: draftId, label: 'standing-directive-decision',
+});
+
+export const directiveDraftLifetimeMs = 86_400_000;
+
 export async function readSessionHistory(tx: ReadTransaction, session: string, check?: ExternalSourceCheck): Promise<SessionTurnView[]> {
   const rows = await listCurrentSlotFacts(tx, {
     factType: 'activity.studyTurn',
@@ -82,6 +89,14 @@ export async function readSessionHistory(tx: ReadTransaction, session: string, c
     let feedback = authority === 'authorized' ? (row.value as DisplayTurn | null) : null;
     if (!feedback && row.settled && !row.error) feedback = unavailableReply(submission.model, authority === 'unconfirmed') as DisplayTurn;
     const isCrisis = Boolean(((row.value ?? feedback) as { carePause?: unknown } | null)?.carePause);
+    if (feedback?.standingDirectiveDraft) {
+      const age = Date.now() - (feedback.repliedAtMs ?? 0);
+      if (isCrisis || !row.derivationId || age < 0 || age >= directiveDraftLifetimeMs ||
+          await readEffectReceipt(tx, directiveDecisionKey(row.id, row.derivationId)) || (await readCarePauseStatus(tx)).active) {
+        const { standingDirectiveDraft: _draft, ...rest } = feedback;
+        feedback = rest;
+      }
+    }
     const isPreparedSeed =
       stored.classroom?.mode === 'prepared' ||
       (!row.derivationId && !row.settled && !row.error && stored.classroom?.mode === 'start' && !(await readSlotStatus(tx, slotType, row.id)));

@@ -1,11 +1,12 @@
 import { useState, type ReactNode } from 'react';
 import { api, formatLearnerError, requestId, submissionId } from '../api';
-import { Banner, Button, Chip, SurfaceCard, showUndoToast, type ChipTone } from '../ui';
+import { Banner, Button, Chip, SurfaceCard, showUndoToast, useLiveResource, type ChipTone } from '../ui';
+import { changeStandingDirective, directivePath, subscribeDirectives } from '../standing-directives';
 import { useResource } from '../workspace';
 
 type ResearchState = { enabled: boolean; pace: string; jitPrep: boolean };
 type DirectiveRow = {
-  id: string; rev: number; source?: 'standing' | 'companion_directive';
+  id: string; rev: number;
   directive: { text: string; status: 'active' | 'paused' | 'cancelled'; fireCount: number };
 };
 type PlaybookEntry = {
@@ -62,7 +63,9 @@ function DeskSection({ label, count, empty, foot, children }: {
 
 export function FacultyDeskCard() {
   const settings = useResource<ResearchState>('/research/settings');
-  const directives = useResource<DirectiveRow[]>('/research/standing-directives');
+  const directives = useLiveResource<DirectiveRow[]>({
+    path: directivePath, subscribe: subscribeDirectives, refreshOnFocus: true, watchDeletionWatermark: true,
+  });
   const playbooks = useResource<{ entries: readonly PlaybookEntry[] }>('/research/playbooks/effectiveness');
   const drafts = useResource<{ drafts: readonly DraftSummary[] }>('/research/faculty-drafts');
   const [busyKey, setBusyKey] = useState('');
@@ -123,23 +126,18 @@ export function FacultyDeskCard() {
       </div>
       {error && <Banner tone="danger">{error}</Banner>}
 
-      <DeskSection label="长期嘱托" count={directiveRows.length} empty="暂无长期嘱托。" foot="直接对同伴说即可新增嘱托（如：下次考前帮我盯紧受力分析错题）。">
+      <DeskSection label="长期嘱托" count={directiveRows.length} empty="暂无长期嘱托。"
+        foot="告诉同伴你希望长期关注什么，确认回复中的草案后生效。">
         {directiveRows.map(row => {
-          if (row.source === 'companion_directive') {
-            return (
-              <DeskRow
-                key={row.id} title={row.directive.text} sub="来自同伴对话 · 生效中"
-                actions={<Button size="sm" variant="text" href="/me?section=memory">在记忆中管理</Button>}
-              />
-            );
-          }
           const on = row.directive.status === 'active';
-          const act = (action: 'pause' | 'resume' | 'cancel', done: string) =>
-            offlinePost(
-              `dir:${row.id}`, '/research/standing-directives',
-              { action, id: row.id, expectedRev: row.rev }, directives.reload, done,
-            );
           const toggleText = on ? '已暂停这条嘱托。' : '已恢复这条嘱托。';
+          const act = async (action: 'pause' | 'resume' | 'cancel', done: string) => {
+            if (busy) return;
+            setBusyKey(row.id);
+            try {
+              await changeStandingDirective({ action, id: row.id, expectedRev: row.rev }, done);
+            } finally { setBusyKey(''); }
+          };
           return (
             <DeskRow
               key={row.id} title={row.directive.text} sub={`${on ? '生效中' : '已暂停'} · 已触发 ${row.directive.fireCount} 次`}

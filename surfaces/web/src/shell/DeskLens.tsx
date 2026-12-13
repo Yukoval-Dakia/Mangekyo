@@ -1,3 +1,4 @@
+import { StandingDirectiveCard } from './StandingDirectiveCard';
 import { recordHintExposure } from '../workbook-v2/api';
 import { LEAVE_SPACE_HINT, useLeaveSpaceGate } from './dialogue-pacing';
 import { stripArtifactAnchors } from '@mangekyo/presentation-runtime';
@@ -209,7 +210,14 @@ const CoreTurnItem = memo(function CoreTurnItem(p: {
       <ReadReply.Provider value={p.variant === 'page'}>
         <ThreadTurn variant={p.variant} turn={p.turn} sessionId={p.sessionId} materialId={p.materialId} mounts={p.mounts}
           applySnapshot={p.applySnapshot} reload={p.reload} discuss={p.discuss} onNavigate={p.onNavigate}
-          footer={<>{p.closure}{footer}</>} />
+          footer={<>
+            {p.closure}{footer}
+            {action === 'companion_reply' && !p.turnOnly && !isCarePauseTurn(p.turn) && !isTurnOnlySession({ turn: p.turn }) &&
+              p.sessionId && p.turn.turnId && p.turn.standingDirectiveDraft && (
+                <StandingDirectiveCard key={p.turn.standingDirectiveDraft.draftId} draft={p.turn.standingDirectiveDraft}
+                  sessionId={p.sessionId} turnId={p.turn.turnId} />
+              )}
+          </>} />
         {p.variant === 'page' && !p.closure && p.turn.answer?.startsWith(teachCompanionMarker) && !p.turn.carePause?.active && (
           <li className="turn"><a href="/today?duration=3min">去「今天」选独立练习</a>，找一道需要用到刚才方法的新题，独立作答。</li>
         )}
