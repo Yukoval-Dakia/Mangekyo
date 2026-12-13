@@ -1,3 +1,4 @@
+import { MasteryEvidence } from '../memory-overview/MasteryEvidence';
 import { ConceptTraces } from '../ui/ProcessTraceAnchorPill';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -47,11 +48,12 @@ const ASSIST_MSG: Record<TextbookAssistAction, string> = {
 const conceptHref = (conceptId: string) => '/materials?tab=concepts&concept=' + encodeURIComponent(conceptId);
 
 export function CoverConceptStrip({
-  page, concepts, editable, pickerAnchor, blockLabel, onOpenPicker, onConceptsChange,
+  page, concepts, editable, pickerAnchor, blockLabel, onOpenPicker, onConceptsChange, onCorrection,
 }: {
   page: Page; concepts: readonly TextbookLinkedConcept[]; editable: boolean;
   pickerAnchor: string | null | undefined; blockLabel: (id: string) => string;
   onOpenPicker: (anchor: string | null | undefined) => void;
+  onCorrection?: () => void;
   onConceptsChange: (next: readonly TextbookLinkedConcept[]) => void;
 }) {
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -150,6 +152,7 @@ export function CoverConceptStrip({
             </button>
             {open && (
               <div className="tb-menu" role="menu">
+                <MasteryEvidence conceptId={c.id} onChange={onCorrection} />
                 <ConceptTraces key={c.id} id={c.id} />
                 <button type="button" disabled={busy} onClick={() => void drawPaper(c)}>{busy ? '正在抽题…' : '抽巩固题'}</button>
                 <a href={conceptHref(c.id)} onClick={() => setActiveId(null)}>进入知识点与错题</a>
@@ -582,7 +585,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
             {page && (
               <CoverConceptStrip
                 page={page} concepts={concepts} editable={editable} pickerAnchor={pickerAnchor}
-                blockLabel={blockLabel} onOpenPicker={setPickerAnchor} onConceptsChange={setConcepts}
+                blockLabel={blockLabel} onOpenPicker={setPickerAnchor} onConceptsChange={setConcepts} onCorrection={ed.refreshConcepts}
               />
             )}
           </header>

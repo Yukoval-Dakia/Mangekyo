@@ -91,11 +91,13 @@ export function normalizeMistakeItems(rawMistakes: readonly RawMistakeEntry[] | 
     if (!paperId || !questionId) return null;
     const cluster = entry.recurringErrorCluster;
     const attemptId = readTrimmed(entry.attemptId);
+    const conceptId = Array.isArray(entry.conceptIds) && readTrimmed(entry.conceptIds[0]);
     return {
       key: `${paperId}:${questionId}`,
       paperId,
       questionId,
       ...(attemptId ? { attemptId } : {}),
+      ...(conceptId ? { conceptId } : {}),
       title: humanText(entry.title) ?? '原卷错题',
       prompt: readTrimmed(entry.prompt) ?? '',
       answer: readTrimmed(entry.answer) ?? '',

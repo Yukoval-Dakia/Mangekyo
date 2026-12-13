@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { api, deletedSubmission, submissionId } from './api';
+import { AnswerCorrection, submissionTarget } from './memory-overview/InlineCorrection';
 import { PageTitle, ReadState } from './workspace';
 import { paperPracticePath } from './builtin-packs';
 import { RecurringErrorStrip, type ErrorCluster } from './recurring-error-strip';
@@ -15,6 +16,7 @@ import { MonsterShellStripOverlay, PastWorkContrastCard, type ContrastPairView, 
 import './review.css';
 
 export type ReviewEntry = {
+  attemptId?: string; conceptIds?: readonly string[];
   paperId: string; title: string; questionId: string; prompt: string;
   recurringErrorCluster?: ErrorCluster;
   shellStrip?: ShellStripView | null; contrastPairs?: readonly ContrastPairView[];
@@ -110,6 +112,9 @@ function ReviewCard({item, focused, onNavigate,
         <MathText text={foldTexEscapes(item.prompt)} />
       </div><MathText text={`上次回答　${foldTexEscapes(item.answer)}`} />
     <RecurringErrorStrip initial={item.recurringErrorCluster} reopen={reopen}/>
+    {item.conceptIds?.[0] && (
+      <AnswerCorrection conceptId={item.conceptIds[0]} targetSubmissionId={submissionTarget(item.attemptId, questionId)} />
+    )}
     <MonsterShellStripOverlay strip={item.shellStrip} {...(onNavigate ? { onNavigate } : {})} />
     <PastWorkContrastCard pairs={item.contrastPairs ?? []} />
     <Disclosure variant="card" lazy summary="看参考答案"><MathText text={foldTexEscapes(item.expected)} />{item.explanation && <Message text={item.explanation} />}</Disclosure>

@@ -1,3 +1,4 @@
+import { submissionTarget } from '../memory-overview/InlineCorrection';
 import { normalizeArchetypeFolding } from '../materials-v2/archetype-adapter';
 import type { RawMistakeEntry, RawQuestionCatalogResponse } from '../materials-v2/types';
 import type { Material } from '../workspace';
@@ -41,7 +42,10 @@ export function linkResources(
       const { paperId, questionId, sourceRef } = review;
       const id = `${paperId}#${questionId}`;
       if (review.conceptIds?.includes(node.id) || questions.has(sourceRef?.id ?? questionId) || questions.has(id)) {
-        mistakes.set(id, { id, paperId, title: review.prompt || review.title });
+        mistakes.set(id, {
+          id, paperId, title: review.prompt || review.title,
+          targetSubmissionId: submissionTarget(review.attemptId, questionId),
+        });
       }
     }
     const sources = node.sources.map(item => {

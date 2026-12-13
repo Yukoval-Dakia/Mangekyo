@@ -1,4 +1,5 @@
 import { createContext, lazy, Suspense, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { MasteryEvidence } from '../memory-overview/MasteryEvidence';
 import { submissionId } from '../api';
 import { navigateSpa } from '../shared/safe-navigation';
 import { openDeskLens } from '../shell/desk-lens-events';
@@ -13,6 +14,7 @@ const onVis = (cb: () => void) => {
 };
 type Selection = { blockId: string; conceptId: string };
 type PulseCtx = {
+  refresh: () => void;
   rows: PulseRows; requestFor: (key: string) => string; selected: Selection | null;
   toggle: (v: Selection | null) => void; openPaper: (id: string) => void;
   conceptTitles?: ReadonlyMap<string, string>;
@@ -65,6 +67,7 @@ export function TextbookPulse({ initial, read, conceptTitles, children }: {
 
   return (
     <Pulse.Provider value={{
+      refresh: () => reload(n => n + 1),
       rows, selected, ...(conceptTitles ? { conceptTitles } : {}), openPaper: setPaper,
       toggle: v => { select(v); if (v) reload(n => n + 1); },
       requestFor: key => {
@@ -106,6 +109,8 @@ export function BlockPulseMarks({ blockId }: { blockId: string }) {
               <div className="tb-menu tb-pulse-popup" onKeyDown={e => {
                 if (e.key === 'Escape') { pulse.toggle(null); document.getElementById('tb-' + blockId)?.focus(); }
               }}>
+                <MasteryEvidence conceptId={row.conceptId} onChange={pulse.refresh}
+                  basis={row.history?.kind === 'recent-error' ? '最近有题做错了' : row.history ? '之前独立答对过' : undefined} />
                 {row.candidate ? (
                   <Claim key={row.candidate.key} candidate={row.candidate} requestFor={pulse.requestFor} open={pulse.openPaper} />
                 ) : (

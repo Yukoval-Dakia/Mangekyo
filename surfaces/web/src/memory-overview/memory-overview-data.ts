@@ -256,8 +256,8 @@ export function memoryOverviewPath(path = '/memory/overview', dismissedIds = rea
   return `${path}?${params.toString()}`;
 }
 
-export const fetchMemoryOverview = async (path = '/memory/overview'): Promise<MemoryOverviewResponse> =>
-  normalizeOverview(await api<unknown>(memoryOverviewPath(path), { cache: 'no-store' }));
+export const fetchMemoryOverview = async (path = '/memory/overview', signal?: AbortSignal): Promise<MemoryOverviewResponse> =>
+  normalizeOverview(await api<unknown>(memoryOverviewPath(path), { cache: 'no-store', ...(signal ? { signal } : {}) }));
 
 export async function fetchRetentionComparisons(path = '/retention/comparisons'): Promise<RetentionComparisonReport | null> {
   try {

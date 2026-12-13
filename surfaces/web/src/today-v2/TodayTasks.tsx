@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import type { AuthoringUiError } from '../api';
 import { AuthoringFeedback } from '../AuthoringFeedback';
 import { DRAFT_LABEL, handoutReady } from '../classroom-contract';
+import { recordCorrection } from '../memory-overview/InlineCorrection';
 import { MathLabel } from '../math-text';
 import { Icon } from '../icons';
 import type { TodayMemorizeSummary } from '../memorize/session-model';
@@ -98,7 +99,32 @@ type TaskActionProps = {
   onStartConceptPractice: (candidate: TodayCandidate) => void;
   onOpenPack?: ((ref: ActivityRef) => void) | undefined; onNavigate?: Nav;
 };
+type Swap = (id: string, skipped: boolean) => void;
+
+function RecommendationReason({ entry, onSwap }: { entry: ScheduledEntry; onSwap: Swap | undefined }) {
+  const [busy, setBusy] = useState(false);
+  const { candidate } = entry;
+  const conceptId = candidate.conceptId ?? (isConceptCandidate(candidate) ? candidate.open?.id : undefined);
+  async function swap() {
+    if (!onSwap || !conceptId || busy) return;
+    setBusy(true);
+    const result = await recordCorrection({ conceptId, kind: 'feel_solid_verify' },
+      '这次先换掉，等下次独立作答再判断。', () => onSwap(candidate.id, false));
+    setBusy(false);
+    if (result.ok) onSwap(candidate.id, true);
+  }
+  return (
+    <>
+      {plainWhySentence(entry)}
+      {conceptId && onSwap && !entry.isProtected && !candidate.state && (
+        <Button variant="text" size="sm" loading={busy} onClick={() => void swap()}>这块我稳了，先换掉</Button>
+      )}
+    </>
+  );
+}
+
 type TaskCardProps = TaskActionProps & {
+  onSwap?: Swap | undefined;
   entry: ScheduledEntry; conceptIssueError?: { conceptId: string; message: string } | null;
   onSignalFriction?: ((candidate: TodayCandidate) => void) | undefined;
 };
@@ -177,7 +203,7 @@ function FocusCard({
 
 function ReadyRow({
   title, why, action, done, offlineUnavailable, extra,
-}: { title: string; why: string; action: ReactNode; done?: boolean; offlineUnavailable?: boolean; extra?: ReactNode }) {
+}: { title: string; why: ReactNode; action: ReactNode; done?: boolean; offlineUnavailable?: boolean; extra?: ReactNode }) {
   return (
     <SegmentedItem
       className="tv2-ready-item"
@@ -232,7 +258,7 @@ export function FocusRoomCard({ room, onNavigate }: { room: ActiveRoom; onNaviga
   );
 }
 
-export function FocusTaskCard({ entry, conceptIssueError, onSignalFriction, ...rest }: TaskCardProps) {
+export function FocusTaskCard({ entry, onSwap, conceptIssueError, onSignalFriction, ...rest }: TaskCardProps) {
   const { candidate } = entry;
   const mutedOffline = Boolean(rest.offlineUnavailable);
   const chips = (
@@ -254,7 +280,7 @@ export function FocusTaskCard({ entry, conceptIssueError, onSignalFriction, ...r
     <FocusCard
       tone={mutedOffline ? 'low' : 'primary'}
       className={mutedOffline ? 'tv2-focus tv2-focus--offline-muted' : 'tv2-focus'}
-      chips={chips} title={candidate.title} why={plainWhySentence(entry)}
+      chips={chips} title={candidate.title} why={<RecommendationReason entry={entry} onSwap={onSwap} />}
       extra={<>{alert}<RecoveryFootnote entry={entry} /></>}
       actions={
         <>
@@ -268,7 +294,7 @@ export function FocusTaskCard({ entry, conceptIssueError, onSignalFriction, ...r
   );
 }
 
-export function ReadyTaskItem({ entry, conceptIssueError, onSignalFriction: _, ...rest }: TaskCardProps) {
+export function ReadyTaskItem({ entry, onSwap, conceptIssueError, onSignalFriction: _, ...rest }: TaskCardProps) {
   const { candidate } = entry;
   const completed = candidate.state === 'completed';
   const mutedOffline = Boolean(rest.offlineUnavailable) && !completed;
@@ -281,7 +307,7 @@ export function ReadyTaskItem({ entry, conceptIssueError, onSignalFriction: _, .
   return (
     <ReadyRow
       title={candidate.title}
-      why={mutedOffline ? '连上网就能继续了。' : plainWhySentence(entry)}
+      why={mutedOffline ? '连上网就能继续了。' : <RecommendationReason entry={entry} onSwap={onSwap} />}
       done={completed}
       offlineUnavailable={mutedOffline}
       extra={<>{alert}<RecoveryFootnote entry={entry} /></>}

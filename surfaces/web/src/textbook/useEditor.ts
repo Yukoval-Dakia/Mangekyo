@@ -91,6 +91,19 @@ export function useEditor(address: Address) {
   const ready = page !== null;
   const pinned = address.rev !== undefined;
   const { id, rev } = address;
+  const conceptRead = useRef(0);
+  const refreshConcepts = async () => {
+    if (!alive.current) return;
+    const request = ++conceptRead.current;
+    const next = await readPage(rev === undefined ? { id } : { id, rev }).catch(() => null);
+    if (!alive.current || request !== conceptRead.current) return;
+    if (!next || next.id !== id || next.rev !== page?.rev || next.accessEpoch !== page.accessEpoch) {
+      say('暂时没能更新知识点，请稍后再看。');
+      return;
+    }
+    show(current => current?.rev === next.rev && current.accessEpoch === next.accessEpoch
+      ? { ...current, linkedConcepts: next.linkedConcepts ?? [] } : current);
+  };
   const dogEars = useDogEars(page, async () => {
     const next = await readPage({ id }).catch(() => null);
     if (!next?.elastic || !next.dogEaredMap || next.id !== id || next.rev !== page?.rev || next.accessEpoch !== page.accessEpoch) {
@@ -243,6 +256,6 @@ export function useEditor(address: Address) {
 
   return {
     page, dogEars, draft, edit, ready, busy, pinned, conflict, lastReceipt, notice, undo,
-    save, quickCommit, stage, abandon, rebase, reread: () => retry(n => n + 1),
+    save, quickCommit, stage, abandon, rebase, refreshConcepts, reread: () => retry(n => n + 1),
   };
 }

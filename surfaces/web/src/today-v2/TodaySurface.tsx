@@ -120,6 +120,7 @@ export function TodaySurface({
     Workbook: typeof import('../workbook-v2').WorkbookSurface;
     activity: BlindStrategyProps['activity']; initial: StrategyPrompt;
   } | null>(null);
+  const [skips, setSkips] = useState<{ day: string; ids: string[] }>({ day: '', ids: [] });
   const [savingRule, setSavingRule] = useState(false);
   const [probeOptIn] = useState(() => new URLSearchParams(location.search).get('probe') === '1');
   const [mutationError, setMutationError] = useState('');
@@ -470,9 +471,25 @@ export function TodaySurface({
       if (typeof text === 'string' && text.trim()) entry.recoveryRhythm = text;
     }
   }
+  const skipped = skips.day === plan.day ? skips.ids : [];
+  const onSwap = (id: string, skip: boolean) => setSkips(previous => {
+    const ids = previous.day === plan.day ? previous.ids.filter(key => key !== id) : [];
+    return { day: plan.day, ids: skip ? [...ids, id] : ids };
+  });
   const rawOpenEntries = scheduledEntries.filter(e => e.candidate.state !== 'completed');
+  const recommendations = rawOpenEntries.filter(e => offline || e.isProtected || !skipped.includes(e.candidate.id));
+  const swappedOut = recommendations.length < rawOpenEntries.length;
+  if (swappedOut) {
+    const taken = new Set([...scheduledEntries, ...(plan.manualItems ?? [])].map(entry => entry.candidate.id));
+    for (const candidate of plan.alternatives) {
+      if (recommendations.length >= rawOpenEntries.length) break;
+      if (!candidate.open || candidate.state || skipped.includes(candidate.id) || taken.has(candidate.id)) continue;
+      recommendations.push({ candidate, why: [], actions: [], isProtected: false });
+      taken.add(candidate.id);
+    }
+  }
   const partitionedOffline = offline ? partitionOfflineEntries(rawOpenEntries, cachedOfflineKeys) : null;
-  const openEntries = partitionedOffline ? [...partitionedOffline.ready, ...partitionedOffline.onlineOnly] : rawOpenEntries;
+  const openEntries = partitionedOffline ? [...partitionedOffline.ready, ...partitionedOffline.onlineOnly] : recommendations;
   const isOfflineUnavailable = (entry: ScheduledEntry) => offline && !isEntryOfflineReady(entry, cachedOfflineKeys);
   const doneEntries = scheduledEntries.filter(e => e.candidate.state === 'completed');
   const hasScheduledVocab = openEntries.some(e => e.candidate.open?.kind === 'vocab');
@@ -522,6 +539,7 @@ export function TodaySurface({
   const signOff = !dismissed.signOff && plan.signOffCard?.visible ? plan.signOffCard : null;
   const signoffVisible = Boolean(signOff && activeDay);
 
+  const swapRecommendation = offline || roamActive ? undefined : onSwap;
   const taskSharedProps = {
     mode, duration, roamActive, issuingConceptId: issue.conceptId, conceptIssueError: issue.error,
     onOpenStrategy: openStrategy, onStartConceptPractice: startConceptPractice,
@@ -529,7 +547,8 @@ export function TodaySurface({
   };
   const renderReadyItems = (entries: readonly ScheduledEntry[]) =>
     entries.map(entry => (
-      <ReadyTaskItem key={entry.candidate.id} entry={entry} offlineUnavailable={isOfflineUnavailable(entry)} {...taskSharedProps} />
+      <ReadyTaskItem key={entry.candidate.id} entry={entry} offlineUnavailable={isOfflineUnavailable(entry)} {...taskSharedProps}
+        onSwap={openEntries.includes(entry) ? swapRecommendation : undefined} />
     ));
   const renderReadyDisclosure = (entries: readonly ScheduledEntry[], summary: string, ariaLabel: string) =>
     entries.length > 0 && (
@@ -701,7 +720,7 @@ export function TodaySurface({
             {focusKind === 'room' && activeRoom && <FocusRoomCard room={activeRoom} onNavigate={onNavigate} />}
             {focusKind === 'task' && openEntries[0] && (
               <FocusTaskCard
-                entry={openEntries[0]}
+                entry={openEntries[0]} onSwap={swapRecommendation}
                 offlineUnavailable={isOfflineUnavailable(openEntries[0])}
                 {...taskSharedProps}
                 onSignalFriction={c => recordLocalFriction(c.title)}
@@ -726,7 +745,10 @@ export function TodaySurface({
             {renderReadyDisclosure(doneEntries, `今天已完成 ${doneEntries.length} 项`, '已完成任务')}
           </>
         )}
-        {((emptyLibrary && plan.goal) ||
+        {swappedOut && focusKind === 'none' && (
+          <p className="tv2-muted" role="status">暂时没有下一项推荐，今天可以先歇一歇。</p>
+        )}
+        {!swappedOut && ((emptyLibrary && plan.goal) ||
           (!plan.resting && focusKind === 'none' && !manualItems.length && !doneEntries.length && !plan.examTaper)) && (
           <TodayEmptyStart
             postExamRecovery={plan.campaign === 'recovery'}
@@ -780,7 +802,7 @@ export function TodaySurface({
         <TodayArrangementPanel
           day={plan.day} summary={plan.assumedMinutes ? `${plan.budgetBasis} · 调整今日安排` : '调整今日安排'}
           locks={locks} exams={examRules} tasksById={tasksById}
-          adjustableEntries={[...openEntries.filter(e => !e.isProtected), ...manualItems]}
+          adjustableEntries={[...rawOpenEntries.filter(e => !e.isProtected), ...manualItems]}
           alternateChoices={alternateChoices}
           planActions={signoffVisible ? plan.actions.filter(a => a !== 'rest') : plan.actions} locked={locked}
           defaultOpen={new URLSearchParams(location.search).has('adjust')} onApplyRule={applyRule}

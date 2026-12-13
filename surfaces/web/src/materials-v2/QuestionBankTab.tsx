@@ -4,6 +4,7 @@ import {
   listDurableJobs, requestId, submissionId, subscribeDurableJobEvents,
   type AuthoringUiError, type AuthorQuestionsInput, type AuthorQuestionsResponse, type DurableJobRecord, type QuestionSelectionPlan,
 } from '../api';
+import { AnswerCorrection, submissionTarget } from '../memory-overview/InlineCorrection';
 import { AuthoringFeedback } from '../AuthoringFeedback';
 import { QuestionFormatPicker, useQuestionFormat } from '../QuestionFormatPicker';
 import { SelectionPlanPanel } from '../SelectionPlanPanel';
@@ -202,6 +203,9 @@ const MistakeCard = memo(function MistakeCard({
         <span className="mv2-anchor-source">{[mistake.occurredAt, mistake.title].filter(Boolean).join(' · ')}</span>
         <Chip tone="danger">错题</Chip>
         {mistake.recurringCount !== null && <Chip tone="amber">同类 ×{mistake.recurringCount}</Chip>}
+        {mistake.conceptId && (
+          <AnswerCorrection conceptId={mistake.conceptId} targetSubmissionId={submissionTarget(mistake.attemptId, mistake.questionId)} />
+        )}
       </div>
       <div className="mv2-mistake-prompt"><Message text={mistake.prompt} /></div>
       {mistake.answer && (

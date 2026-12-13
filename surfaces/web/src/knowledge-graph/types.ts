@@ -4,7 +4,9 @@ import type { Settings } from '../api.ts';
 export type MasteryStatus = 'steady' | 'fading' | 'fragile' | 'unknown';
 export type MasteryFilter = 'all' | 'steady' | 'needs-work' | 'unknown';
 
-export type ConceptResource = { id: string; title: string; paperId?: string | undefined; factType?: string | undefined };
+export type ConceptResource = {
+  id: string; title: string; paperId?: string | undefined; factType?: string | undefined; targetSubmissionId?: string | undefined;
+};
 
 export type EvolutionRef = ConceptResource & {
   kind: 'textbook' | 'source' | 'question' | 'mistake';

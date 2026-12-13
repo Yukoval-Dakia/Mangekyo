@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   api, ApiError, authorIqdbQuestions, describeAuthoringError, describeAuthoringOrigin,
   generatePersonalTextbook, requestId, workspaceRecordFlow,
@@ -8,6 +8,8 @@ import { AuthoringFeedback } from '../AuthoringFeedback.tsx';
 import { rememberRoom, rejected, roomPath, writeRoom, type ClassroomWrite } from '../classroom-contract.ts';
 import { attemptVerdictLabel, errorStageLabel, recordKindLabel, relationLabel } from '../learning-labels.ts';
 import { Icon } from '../icons.tsx';
+import { AnswerCorrection, submissionTarget } from '../memory-overview/InlineCorrection';
+import { MasteryEvidence } from '../memory-overview/MasteryEvidence';
 import { chatRoute } from '../model-route.ts';
 import { QuestionFormatPicker, useQuestionFormat } from '../QuestionFormatPicker.tsx';
 import { SelectionPlanPanel } from '../SelectionPlanPanel.tsx';
@@ -84,7 +86,8 @@ function resourceMeta(key: typeof resources[number]['key'], item: ConceptResourc
   return ['capture.source', 'activity.intakeDocument', 'activity.textMaterial'].includes(item.factType ?? '') ? '原件' : '记录';
 }
 
-function ResourceGroups({ node, onNavigate }: {
+function ResourceGroups({ node, onNavigate, onChange }: {
+  onChange: (() => void) | undefined;
   node: KnowledgeGraphNode; onNavigate: ((href: string) => void) | undefined;
 }) {
   const groups = resources.filter(({ key }) => node[key].length);
@@ -106,6 +109,9 @@ function ResourceGroups({ node, onNavigate }: {
                     <span className="kg-row-meta" data-mistake={key === 'mistakes' || undefined}>{resourceMeta(key, item)}</span>
                     <Icon name="chevron" />
                   </a>
+                  {key === 'mistakes' && (
+                    <AnswerCorrection conceptId={node.id} targetSubmissionId={item.targetSubmissionId} onChange={onChange} />
+                  )}
                 </li>
               );
             })}
@@ -137,6 +143,8 @@ export function ConceptDetailPanel({
   contrastPairs?: readonly ContrastPairView[]; shellStrip?: ShellStripView | null;
 }) {
   const relations = useMemo(() => relatedEdges(node.id, nodes, edges, pending), [node.id, nodes, edges, pending]);
+  const [expandedConcept, setExpandedConcept] = useState<string>();
+  const expanded = expandedConcept === node.id;
   const [lesson, setLesson] = useState<{ state: 'idle' | 'starting' | 'no-route' } | { state: 'error'; message: string }>({
     state: 'idle',
   });
@@ -247,7 +255,9 @@ export function ConceptDetailPanel({
   };
 
   const paperReview = node.mastery.recentPaperReview;
-  const provGroups = flow
+  const provGroups: {
+    key: string; href: string | undefined; title: string; tag: ReactNode; meta: ReactNode; correction?: ReactNode;
+  }[][] = flow
     ? [
         (flow.provenance ?? []).map(e => ({
           key: e.id, href: e.href || undefined, title: e.title,
@@ -261,6 +271,9 @@ export function ConceptDetailPanel({
             </Chip>
           ),
           meta: errorStageLabel(a.errorStage) ?? undefined,
+          correction: ['incorrect', 'partial', 'wrong'].includes(a.verdict) && (
+            <AnswerCorrection conceptId={node.id} targetSubmissionId={submissionTarget(a.attemptId, a.itemId)} onChange={onIdeaSaved} />
+          ),
         })),
         flow.misconceptions.slice(0, 3).map(m => ({
           key: m.id, href: m.evidenceHref || undefined, title: m.summary, tag: <Chip tone="amber">错因</Chip>, meta: undefined,
@@ -278,9 +291,14 @@ export function ConceptDetailPanel({
     <div className="kg-detail-body">
       {showTitle && <h3 className="kg-detail-title">{node.title}</h3>}
       <div className="kg-actions">
-        <Chip tone={MASTERY_TONE[node.mastery.status]}>{masterySummary(node)}</Chip>
+        <Chip tone={MASTERY_TONE[node.mastery.status]} selected={expanded}
+          onClick={() => setExpandedConcept(expanded ? undefined : node.id)}>{masterySummary(node)}</Chip>
         <span className="kg-muted">{masteryHint(node.mastery.status)}</span>
       </div>
+      {expanded && (
+        <MasteryEvidence key={node.id} conceptId={node.id} onChange={onIdeaSaved} onNavigate={onNavigate}
+          basis={node.mastery.independentCount ? `独立作答过 ${node.mastery.independentCount} 次` : undefined} />
+      )}
       {node.evolution?.mode === 'compressed' && (
         <ConceptEvolutionCard card={node.evolution} onNavigate={onNavigate} onSaved={onIdeaSaved} />
       )}
@@ -373,7 +391,7 @@ export function ConceptDetailPanel({
       )}
 
       {node.evolution?.mode !== 'compressed' && (
-        <ResourceGroups node={node} onNavigate={onNavigate} />
+        <ResourceGroups node={node} onNavigate={onNavigate} onChange={onIdeaSaved} />
       )}
       <ConceptTraces id={node.id} />
       <PastWorkContrastCard pairs={contrastPairs ?? []} {...(onSelectQuestion ? { onSelectQuestion } : {})} />
@@ -399,6 +417,7 @@ export function ConceptDetailPanel({
                       <span className="kg-ellipsis">{row.title}</span>
                       {row.meta && <span className="kg-row-meta">{row.meta}</span>}
                     </a>
+                    {row.correction}
                   </li>
                 ))}
               </ul>
