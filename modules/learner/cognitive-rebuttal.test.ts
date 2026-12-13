@@ -231,5 +231,21 @@ describe('MAN-123 cognitive rebuttal projection -> cognition@6.1 mathematical in
       data: { kind: 'lucky_guess', conceptId: 'A', targetSubmissionId: 'm1', declaredAt: atDay(1.2) },
     }]);
     expect(bOnly.events.find(e => e.ref === 'm1')?.claim_ids).toEqual([]);
+    const sameAttemptItems = withRebuttals(mkSlice({
+      as_of_at: atDay(2),
+      events: [
+        mkEv('["att-multi","q1"]', ['A'], {
+          fact_ref: { id: 'att-multi', rev: 1 }, item_id: 'q1', occurred_at: atDay(1), outcome: 'incorrect',
+        }),
+        mkEv('["att-multi","q2"]', ['A'], {
+          fact_ref: { id: 'att-multi', rev: 1 }, item_id: 'q2', occurred_at: atDay(1), outcome: 'incorrect',
+        }),
+      ],
+    }), [{
+      id: 'reb-q1', rev: 1,
+      data: { kind: 'execution_slip', conceptId: 'A', targetSubmissionId: 'att-multi#q1', declaredAt: atDay(1.2) },
+    }]);
+    expect(sameAttemptItems.events.find(e => e.item_id === 'q1')?.claim_ids).toContain('rebuttal:execution_slip:reb-q1');
+    expect(sameAttemptItems.events.find(e => e.item_id === 'q2')?.claim_ids).toEqual([]);
   });
 });

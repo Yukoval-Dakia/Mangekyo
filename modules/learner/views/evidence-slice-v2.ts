@@ -147,13 +147,21 @@ const eventConceptCount = (event: EvidenceEventV2) => {
   for (const criterion of event.criteria ?? []) for (const link of criterion.kc_links) ids.add(link.kc_id);
   return ids.size;
 };
+function targetMatchesEvent(event: EvidenceEventV2, targetId: string): boolean {
+  if (event.ref === targetId || eventFactRef(event).id === targetId) return true;
+  const hash = targetId.indexOf('#');
+  if (hash <= 0) return false;
+  const [submissionId, targetItemId] = [targetId.slice(0, hash), targetId.slice(hash + 1)];
+  if (eventFactRef(event).id !== submissionId) return false;
+  return event.item_id === targetItemId || event.ref === JSON.stringify([submissionId, targetItemId]);
+}
 function rebuttalTargets(events: readonly EvidenceEventV2[], data: CognitiveRebuttal): number[] {
   const { kind, targetSubmissionId: targetId, conceptId, declaredAt } = data;
   if (kind !== 'lucky_guess' && kind !== 'execution_slip') return [];
   const outcomes = [kind === 'lucky_guess' ? 'correct' : 'incorrect', 'partial'];
   const candidates = events.flatMap((event, index) => {
     if (event.help_level !== 'independent' || !outcomes.includes(event.outcome)) return [];
-    if (targetId && event.ref !== targetId && eventFactRef(event).id !== targetId) return [];
+    if (targetId && !targetMatchesEvent(event, targetId)) return [];
     return [index];
   });
   const matches = candidates.filter(i => eventTargetsConcept(events[i]!, conceptId));

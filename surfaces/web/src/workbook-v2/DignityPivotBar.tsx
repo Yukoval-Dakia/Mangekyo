@@ -199,7 +199,8 @@ export function SlipMisconceptionMicroProbe({
         pendingMessage: '正在保存手滑归因…',
         successMessage: receipt => receipt.message,
         execute: () => submitCognitiveRebuttal({
-          kind: 'careless_slip', conceptId: conceptId ?? itemId, title, targetSubmissionId: attemptId,
+          kind: 'careless_slip', conceptId: conceptId ?? itemId, title,
+          targetSubmissionId: attemptId ? `${attemptId}#${itemId}` : undefined,
         }),
         getUndoToken: receipt => receipt.undo?.undoToken,
         onUndo: async (_token, { undo }) => {
