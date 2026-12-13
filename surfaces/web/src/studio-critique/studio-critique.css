@@ -14,13 +14,12 @@
   .sc-panel > .m3-btn {
     align-self: flex-start; }
 
-  .sc-field,
-  .sc-select {
+  .sc-field {
     width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box;
     padding: 0.55rem 0.75rem; border-radius: var(--shape-md); border: 1px solid var(--outline);
     background: var(--surface-container-lowest); color: var(--on-surface); font: inherit; font-size: var(--type-body);
   }
-  .sc-select { width: auto; flex: 1 1 220px; }
+  .sc-row input { width: auto; flex: 1 1 220px; }
 
   .sc-note { display: grid; gap: 0.4rem; justify-items: start; min-width: 0; padding: 0.75rem; border-radius: var(--shape-md); background: var(--surface-container-lowest); border: 1px solid var(--outline-variant); }
   .sc-note blockquote { margin: 0.2rem 0; padding-left: 0.65rem; border-left: 3px solid var(--outline); color: var(--on-surface-variant); }
@@ -32,8 +31,7 @@
   }
   @media (max-width: 767px) {
     .sc-root { padding: 1rem 0.75rem; }
-    .sc-field,
-    .sc-select { font-size: 16px; min-height: 44px; }
+    .sc-field { font-size: 16px; min-height: 44px; }
   }
 }
 

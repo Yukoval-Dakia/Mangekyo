@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { handleInternalLinkClick } from '../shared/safe-navigation';
 
 export interface ConnectedOption<T extends string = string> {
@@ -11,7 +11,7 @@ export interface ConnectedOption<T extends string = string> {
 }
 
 export function ConnectedGroup<T extends string>({
-  options, value, onChange, onNavigate, role = 'radiogroup', size = 'md', fill = false, ariaLabel, className,
+  options, value, onChange, onNavigate, role = 'radiogroup', size = 'md', fill = false, ariaLabel, className, roving = false,
 }: {
   options: readonly ConnectedOption<T>[];
   value: T;
@@ -19,14 +19,30 @@ export function ConnectedGroup<T extends string>({
   onNavigate?: ((href: string) => void) | undefined;
   role?: 'tablist' | 'radiogroup' | 'group' | undefined;
   size?: 'sm' | 'md' | undefined;
+  roving?: boolean;
   fill?: boolean | undefined;
   ariaLabel: string;
   className?: string | undefined;
 }) {
+  const group = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const row = group.current;
+    if (!roving || !row || row.scrollWidth <= row.clientWidth) return;
+    row.querySelector('[aria-checked=true]')?.scrollIntoView?.({ inline: 'center', block: 'nearest' });
+  }, [roving, value, options.length]);
   const classes = ['m3-connected-group', size === 'sm' ? 'm3-connected-group--sm' : '', fill ? 'm3-connected-group--fill' : '', className ?? ''].filter(Boolean).join(' ');
   const itemRole = role === 'tablist' ? 'tab' : role === 'radiogroup' ? 'radio' : undefined;
   return (
-    <div className={classes} role={role} aria-label={ariaLabel}>
+    <div ref={group} className={classes} role={role} aria-label={ariaLabel}
+      onKeyDown={roving ? e => {
+        const step = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
+        if (!step || !(e.target instanceof HTMLButtonElement)) return;
+        e.preventDefault();
+        const buttons = [...e.currentTarget.querySelectorAll('button')].filter(button => !button.disabled);
+        const next = buttons[(buttons.indexOf(e.target) + step + buttons.length) % buttons.length];
+        next?.focus();
+        next?.click();
+      } : undefined}>
       {options.map((opt) => {
         const active = opt.value === value;
         const stateProps = role === 'tablist' ? { 'aria-selected': active } : role === 'radiogroup' ? { 'aria-checked': active } : { 'aria-pressed': active };
@@ -53,7 +69,9 @@ export function ConnectedGroup<T extends string>({
           );
         }
         return (
-          <button key={opt.value} type="button" role={itemRole} disabled={opt.disabled} className="m3-connected-item" {...stateProps} onClick={() => !opt.disabled && !active && onChange?.(opt.value)}>
+          <button key={opt.value} type="button" role={itemRole} disabled={opt.disabled} className="m3-connected-item"
+            {...stateProps} tabIndex={roving && !active ? -1 : undefined}
+            onClick={() => !opt.disabled && !active && onChange?.(opt.value)}>
             {body}
           </button>
         );

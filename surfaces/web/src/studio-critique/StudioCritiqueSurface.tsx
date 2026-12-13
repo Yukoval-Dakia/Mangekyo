@@ -3,7 +3,7 @@ import { api, ApiError } from '../api';
 import { ProcessTraceAnchorPill, type RevisionPair } from '../ui/ProcessTraceAnchorPill';
 import { CuriosityEcho, exploreCuriosity, type Echo } from '../CuriosityEcho';
 import MathText from '../math-text';
-import { Banner, Button, Chip, ConnectedGroup, SurfaceCard } from '../ui';
+import { Banner, Button, Chip, ConnectedGroup, isImeComposing, SurfaceCard } from '../ui';
 import './studio-critique.css';
 
 type Tab = 'studio' | 'curiosity' | 'autonomy';
@@ -54,6 +54,9 @@ export function StudioCritiqueSurface() {
     autonomy: AutonomyView | null;
   }>({ projects: [], notes: [], echo: null, autonomy: null });
   const [activeId, setActiveId] = useState('');
+  const [title, setTitle] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [composing, setComposing] = useState(false);
   const [forms, setForms] = useState({ draftText: '', openQ: '' });
   const [autonomyUi, setAutonomyUi] = useState<{ overrideFull: boolean; soloActive: boolean; revealed: Record<string, boolean> }>({
     overrideFull: false,
@@ -162,6 +165,16 @@ export function StudioCritiqueSurface() {
     return next;
   }
 
+  async function createProject() {
+    if (!title?.trim() || composing || creating) return;
+    setCreating(true);
+    const created = await postAction('/studio-critique/projects', {
+      op: 'create', title: title.trim(), kind: 'essay', goal: '聚焦核心论点与结构张力',
+    }, '已创建作品简报。');
+    setCreating(false);
+    if (created) setTitle(null);
+  }
+
   return (
     <section className="sc-root" aria-label="长文打磨与随手灵感">
       <header className="sc-header">
@@ -178,35 +191,31 @@ export function StudioCritiqueSurface() {
       {tab === 'studio' && (
         <div className="sc-grid">
           <SurfaceCard tone="low" className="sc-panel">
-            <div className="sc-row">
-              {data.projects.length > 0 && (
-                <select className="sc-select" aria-label="选择开放作品" value={active?.id ?? ''} onChange={e => {
-                  const nextId = e.target.value;
-                  setActiveId(nextId);
-                  setForms(f => ({ ...f, draftText: '' }));
-                  void loadCuriosity(data.projects.find(p => p.id === nextId));
-                }}>
-                {data.projects.map(p => (
-                  <option key={p.id} value={p.id}>
-                    {p.title}（{STAGE_LABELS[p.stage] ?? p.stage}）
-                  </option>
-                ))}
-              </select>
-              )}
-              <Button
-                variant="filled"
-                size="sm"
-                onClick={() =>
-                  void postAction(
-                    '/studio-critique/projects',
-                    { op: 'create', title: '新开放作品', kind: 'essay', goal: '聚焦核心论点与结构张力' },
-                    '已创建作品简报。',
-                  )
-                }
-              >
-                新建作品
-              </Button>
-            </div>
+            {active && <ConnectedGroup ariaLabel="选择开放作品" size="sm" roving value={active.id}
+              options={data.projects.map(p => ({ value: p.id, label: `${p.title}（${STAGE_LABELS[p.stage]}）`, disabled: creating }))}
+              onChange={id => {
+                setActiveId(id);
+                setForms(f => ({ ...f, draftText: '' }));
+                void loadCuriosity(data.projects.find(p => p.id === id));
+              }} />}
+            {title === null ? (
+              <Button size="sm" onClick={() => setTitle('')}>新建作品</Button>
+            ) : (
+              <div className="sc-row">
+                <input autoFocus className="sc-field" aria-label="作品标题" placeholder="给这篇作品起个标题" value={title}
+                  disabled={creating} onChange={e => setTitle(e.currentTarget.value)}
+                  onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
+                  onKeyDown={e => {
+                    if (composing || isImeComposing(e)) return;
+                    if (e.key === 'Enter') void createProject();
+                    if (e.key === 'Escape') setTitle(null);
+                  }} />
+                <Button size="sm" loading={creating} disabled={!title.trim() || composing}
+                  onClick={createProject}>确认创建</Button>
+                <Button size="sm" variant="text" disabled={creating}
+                  onClick={() => { setComposing(false); setTitle(null); }}>取消</Button>
+              </div>
+            )}
             {active ? (
               <>
                 <div className="sc-markdown">
@@ -294,7 +303,7 @@ export function StudioCritiqueSurface() {
               onArchive={id => setData(prev => ({ ...prev, echo: null, notes: prev.notes.filter(n => n.id !== id) }))} />
           )}
           <div className="sc-row">
-            <input className="sc-field sc-select" aria-label="随手灵感" maxLength={240} value={forms.openQ}
+            <input className="sc-field" aria-label="随手灵感" maxLength={240} value={forms.openQ}
               onChange={e => setForms(f => ({ ...f, openQ: e.target.value }))} placeholder="写下一个想慢慢琢磨的问题…" />
             <Button variant="tonal" size="sm" disabled={!forms.openQ.trim()} onClick={async () => {
               const body = { action: 'add', question: forms.openQ, purpose: 'curiosity' };
