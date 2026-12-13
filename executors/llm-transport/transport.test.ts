@@ -195,7 +195,7 @@ describe('@mangekyo/executor-llm-transport', () => {
     const huge = { baseUrl: 'https://api.example.com/v1', model: 'group/powerful', capabilities: { contextWindow: 1_048_576, maxOutputTokens: 1_048_576, supportsVision: true, supportsReasoning: true, supportsTools: true } };
     const msgs = [{ role: 'user', content: '解释康德的先验范畴' }];
     const maxOut = resolveModelMaxOutputTokens(huge, { messages: msgs });
-    expect(maxOut).toBeGreaterThan(1_000_000);
+    expect(maxOut).toBe(65_536);
     expect(() => checkCompletionRequest(huge, JSON.stringify({ model: huge.model, max_tokens: maxOut, messages: msgs }))).not.toThrow();
     expect(resolveModelMaxOutputTokens({ baseUrl: 'https://api.example.com/v1', model: 'auto/deepseek-v4.1-flash' })).toBe(128_000);
     expect(resolveModelMaxOutputTokens({ baseUrl: 'https://api.example.com/v1', model: 'deepseek-v3' })).toBe(8_192);
@@ -224,6 +224,42 @@ describe('@mangekyo/executor-llm-transport', () => {
     it.each(['max_tokens', 'max_completion_tokens'])('rejects an explicit %s that overflows the window', field => {
       expect(() => checkCompletionRequest(provider, body(2_000, { [field]: contextWindow - 1_000 })))
         .toThrow(RouteCapabilityError);
+    });
+
+    it('checks max_output_tokens and instructions with a Responses input', () => {
+      const request = { input: 'x'.repeat(3_600), instructions: 'x'.repeat(3_600) };
+      expect(() => checkCompletionRequest(provider, JSON.stringify({ ...request, max_output_tokens: 65_536 }))).not.toThrow();
+      expect(() => checkCompletionRequest(provider, JSON.stringify({ ...request, max_output_tokens: contextWindow - 1_500 })))
+        .toThrow(RouteCapabilityError);
+    });
+
+    it('counts top-level system prompts with Messages input', () => {
+      const messages = [{ role: 'user', content: 'hello' }];
+      const system = [{ type: 'text', text: 'x'.repeat(3_600) }];
+      const request = { messages, system, max_tokens: contextWindow - 500 };
+      expect(() => checkCompletionRequest(provider, JSON.stringify(request))).toThrow(RouteCapabilityError);
+    });
+
+    it.each([
+      { window: 128_000, characters: 414_000 },
+      { window: contextWindow, characters: 3_330_000 },
+    ])('reserves an extra 10% of estimated input in a $window-token window', ({ window, characters }) => {
+      const route = { ...provider, capabilities: { ...provider.capabilities, contextWindow: window, maxOutputTokens: window } };
+      const messages = [{ role: 'user', content: 'x'.repeat(characters) }];
+      const estimatedInput = Math.ceil(JSON.stringify([messages, null]).length / 3.6);
+      const output = resolveModelMaxOutputTokens(route, { messages });
+
+      expect(output).toBe(window - estimatedInput - Math.ceil(estimatedInput * 0.1));
+      expect(() => checkCompletionRequest(route, JSON.stringify({ messages, max_tokens: output }))).not.toThrow();
+    });
+
+    it('keeps the quarter-window ceiling on small routes', () => {
+      const small = { ...provider, capabilities: { ...provider.capabilities, contextWindow: 63, maxOutputTokens: 64 } };
+      const messages = [{ role: 'user', content: 'hello' }];
+      const output = resolveModelMaxOutputTokens(small, { messages, explicitCap: 0 });
+
+      expect(output).toBe(15);
+      expect(() => checkCompletionRequest(small, JSON.stringify({ messages, max_tokens: output }))).not.toThrow();
     });
 
     it('still reserves the declared output budget when it is below the window', () => {

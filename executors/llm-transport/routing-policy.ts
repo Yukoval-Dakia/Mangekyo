@@ -72,21 +72,33 @@ export function checkRouteCapability(profile: ModelRoute, requirement: RouteRequ
   return { ok: true };
 }
 
-function estimateWireInputTokens(messages: readonly unknown[], tools?: unknown): number {
+type CompletionInput = {
+  readonly messages?: readonly unknown[] | undefined;
+  readonly tools?: unknown;
+  readonly system?: unknown;
+  readonly instructions?: unknown;
+  readonly responseFormat?: unknown;
+};
+
+function estimateWireInputTokens({ messages = [], tools, system, instructions, responseFormat }: CompletionInput): number {
   let imageTokens = 0;
   const sanitized = messages.map(raw => {
     if (!isRecord(raw) || !Array.isArray(raw.content)) return raw;
     return {
       ...raw,
       content: raw.content.map(part => {
-        if (!isRecord(part) || part.type !== 'image_url') return part;
-        const detail = isRecord(part.image_url) ? part.image_url.detail : undefined;
+        if (!isRecord(part) || (part.type !== 'image_url' && part.type !== 'input_image')) return part;
+        const detail = isRecord(part.image_url) ? part.image_url.detail : part.detail;
         imageTokens += detail === 'low' ? 256 : 1_024;
-        return { type: 'image_url' };
+        return { type: part.type };
       }),
     };
   });
-  const text = JSON.stringify([sanitized, tools]);
+  const prompt = [sanitized, tools];
+  if (system !== undefined) prompt.push(system);
+  if (instructions !== undefined) prompt.push(instructions);
+  if (responseFormat !== undefined) prompt.push(responseFormat);
+  const text = JSON.stringify(prompt);
   const nonAscii = text.replace(/[\x00-\x7f]/g, '').length;
   return Math.ceil(nonAscii * 1.45 + (text.length - nonAscii) / 3.6) + imageTokens;
 }
@@ -95,52 +107,66 @@ const minimumCompletionOutputTokens = 256;
 
 /**
  * Derive outbound `max_tokens` from the active model's capabilities (`maxOutputTokens`
- * and `contextWindow` headroom), optionally bounded downward by an explicit caller ceiling.
+ * and `contextWindow` headroom). An explicit ceiling keeps its requested budget for the route check.
  */
 export function resolveModelMaxOutputTokens(
   provider: TeachingProvider,
-  opts?: {
-    readonly explicitCap?: number | undefined;
-    readonly messages?: readonly unknown[] | undefined;
-    readonly tools?: unknown;
-  },
+  opts?: CompletionInput & { readonly explicitCap?: number | undefined },
 ): number {
   const model = provider.model ?? teachingProfile.model;
   const protocol = provider.protocol ?? 'openai';
   const caps = provider.capabilities ?? inferModelCapabilities(model, protocol);
   const authoritative = Boolean(provider.capabilities || hasCatalogModel(model));
-  let limit = caps.maxOutputTokens;
   if (opts?.explicitCap !== undefined && Number.isFinite(opts.explicitCap) && opts.explicitCap > 0) {
     const requested = Math.floor(opts.explicitCap);
-    limit = authoritative ? Math.min(limit, requested) : requested;
+    return Math.max(minimumCompletionOutputTokens, authoritative ? Math.min(caps.maxOutputTokens, requested) : requested);
   }
-  if (opts?.messages && caps.contextWindow > 0) {
-    const estimatedInput = estimateWireInputTokens(opts.messages, opts.tools);
-    const headroom = Math.max(minimumCompletionOutputTokens, caps.contextWindow - estimatedInput);
-    limit = Math.min(limit, headroom);
+
+  const windowIsOutputLimit = caps.contextWindow > 0 && caps.maxOutputTokens >= caps.contextWindow;
+  const defaultLimit = windowIsOutputLimit
+    ? Math.max(1, Math.min(65_536, Math.floor(caps.contextWindow / 4)))
+    : Math.floor(caps.maxOutputTokens);
+  const minimumOutput = windowIsOutputLimit
+    ? Math.min(minimumCompletionOutputTokens, defaultLimit)
+    : minimumCompletionOutputTokens;
+  if (opts && caps.contextWindow > 0) {
+    const estimatedInput = estimateWireInputTokens(opts);
+    const safetyMargin = windowIsOutputLimit ? Math.ceil(estimatedInput * 0.1) : 0;
+    const headroom = caps.contextWindow - estimatedInput - safetyMargin;
+    return Math.max(minimumOutput, Math.floor(Math.min(defaultLimit, headroom)));
   }
-  return Math.max(minimumCompletionOutputTokens, Math.floor(limit));
+  return Math.max(minimumOutput, defaultLimit);
 }
 
 /** Check the actual outbound prompt after the caller has compacted eligible history.
  *  Keep model-specific tokenization approximate and count images independently of base64 length.
  */
 export function checkCompletionRequest(provider: TeachingProvider, body: string): void {
-  let wire: { messages?: unknown; tools?: unknown; max_tokens?: unknown; max_completion_tokens?: unknown } | null;
+  let wire: unknown;
   try { wire = JSON.parse(body); } catch { return; }
-  if (!Array.isArray(wire?.messages)) return;
+  if (!isRecord(wire)) return;
+  const requestInput = wire.messages ?? wire.input;
+  const messages = typeof requestInput === 'string' ? [requestInput] : requestInput;
+  if (!Array.isArray(messages)) return;
   const model = provider.model ?? teachingProfile.model;
   const profile = { ...provider, model, protocol: provider.protocol ?? 'openai' };
   const caps = provider.capabilities ?? inferModelCapabilities(model, profile.protocol);
-  const hasImages = wire.messages.some(message =>
-    Boolean(message && typeof message === 'object' && Array.isArray((message as { content?: unknown }).content) &&
-      ((message as { content: unknown[] }).content.some(part => Boolean(part && typeof part === 'object' && (part as { type?: string }).type === 'image_url')))),
+  const hasImages = messages.some(message =>
+    isRecord(message) && Array.isArray(message.content) && message.content.some(part =>
+      isRecord(part) && (part.type === 'image_url' || part.type === 'input_image'),
+    ),
   );
   const gate = checkRouteCapability(profile, { vision: hasImages, tools: Array.isArray(wire.tools) && wire.tools.length > 0 });
   if (!gate.ok) throw new RouteCapabilityError(`模型「${model}」。${gate.reason}`);
 
-  const input = estimateWireInputTokens(wire.messages, wire.tools);
-  const requestedOutput = wire.max_completion_tokens ?? wire.max_tokens;
+  const input = estimateWireInputTokens({
+    messages,
+    tools: wire.tools,
+    system: wire.system,
+    instructions: wire.instructions,
+    responseFormat: wire.response_format ?? (isRecord(wire.text) ? wire.text.format : undefined),
+  });
+  const requestedOutput = wire.max_completion_tokens ?? wire.max_tokens ?? wire.max_output_tokens;
   // A gateway can advertise the whole window as its output ceiling. Reserve room for both input and output.
   const defaultOutput = caps.maxOutputTokens < caps.contextWindow
     ? caps.maxOutputTokens

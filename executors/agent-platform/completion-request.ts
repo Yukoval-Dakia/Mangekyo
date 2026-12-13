@@ -22,6 +22,8 @@ export function assembleCompletionRequest(input: CompletionRequest): string {
     max_tokens: resolveModelMaxOutputTokens(input.provider, {
       ...(input.explicitMaxTokens !== undefined ? { explicitCap: input.explicitMaxTokens } : {}),
       messages: input.messages,
+      ...(input.tools ? { tools: input.tools } : {}),
+      ...(input.responseFormat ? { responseFormat: input.responseFormat } : {}),
     }),
     ...(stream && protocol === 'openai' ? { stream_options: { include_usage: true } } : {}),
     ...(input.temperature !== undefined ? { temperature: input.temperature } : {}),

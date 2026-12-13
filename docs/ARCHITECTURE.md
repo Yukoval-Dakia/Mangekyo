@@ -235,7 +235,9 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
   `runtime/host/knowledge/competition-evidence.ts` 为作答回执和后台推导共用题源、历史错因与独立性核验。
   `runtime/host/classroom-workbook/inhibition.ts` 只从获准的错因规律提取检查词，按题位和卷版投影，毕业确认仅随本次交卷返回。
 - **LLM 上下文预算**　`executors/llm-transport/routing-policy.ts` 校验输入估算与输出预留之和。
-  缺省输出按声明的输出上限预留。若声明的输出上限达到或超过上下文窗口，预留 256 token 与窗口四分之一向上取整两者中的较小值。
+  组装请求时，若声明的输出上限达到或超过上下文窗口，缺省输出最多取 65,536 token 与窗口四分之一向下取整的较小值，
+  并从窗口余量扣除输入估算的 10%。组装和校验都将消息、工具定义及响应格式计入输入估算。
+  校验未携带输出预算的请求时，按声明的输出上限预留。若该上限达到或超过窗口，则预留 256 token 与窗口四分之一向上取整的较小值。
   调用方提供正数输出预算时按请求值校验。
 - **费曼反驳**　`executors/teaching/teaching-skills.ts` 从学习者发言与同伴确认推导四轮状态，随同伴反馈和 SSE 返回。讲解不写掌握度。
   `surfaces/web/src/feynman-ui.tsx` 复用变式池和知识图谱单题；原话经 `runtime/host/knowledge/textbook.ts` 的段落蒸馏进入 L2 待审，保留原段。
