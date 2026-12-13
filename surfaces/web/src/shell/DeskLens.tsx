@@ -187,7 +187,7 @@ const scratchDraftWire = (s: ScratchAskPayload) => ({
 const EmptySlot = ({ title, description }: { title: string; description: string }) =>
   <div className="companion-sheet-scroll"><CalmEmptyCard compact title={title} description={description} /></div>;
 type PaperHintRef = { readonly paperId?: string | undefined; readonly itemId?: string | undefined };
-type PaperHintTarget = { readonly paperId: string; readonly paperRev: number; readonly itemId: string; readonly explicit?: true };
+type PaperHintTarget = { readonly paperId: string; readonly paperRev: number; readonly itemId: string };
 const pendingScratchHintTargets = new Map<string, PaperHintTarget>();
 function readPaperHintTarget(preferred?: PaperHintRef | null): PaperHintTarget | null {
   const paperId = PAPER_ROUTE.exec(location.pathname)?.[1];
@@ -197,7 +197,7 @@ function readPaperHintTarget(preferred?: PaperHintRef | null): PaperHintTarget |
   if (question?.dataset.wbv2PaperId !== paperId || !Number.isSafeInteger(paperRev) || paperRev < 1) return null;
   if (preferred) {
     if (preferred.paperId && preferred.paperId !== paperId) return null;
-    if (preferred.itemId) return { paperId, paperRev, itemId: preferred.itemId, explicit: true };
+    if (preferred.itemId) return { paperId, paperRev, itemId: preferred.itemId };
   }
   const itemId = question?.dataset.wbv2QuestionId;
   return itemId ? { paperId, paperRev, itemId } : null;
@@ -554,8 +554,7 @@ export function CompanionCorePane({
     if (fromScratch && session.id) pendingScratchHintTargets.delete(session.id);
     if (pendingTarget && pendingTarget.priorTurnId !== last.turnId) hintTargetRef.current = null;
     if (last.action !== 'companion_reply' || isCarePauseTurn(last) || !last.message?.trim()) return;
-    // 引用题项或提交草稿后实际展示帮助即记受助。旧会话保留原有分级。
-    if (!target.explicit && !last.hintRung) return;
+    // 在试卷页收到同伴回复即记受助，避免未带旧 hintRung 的直接求助绕过独立性记录。
     const key = last.turnId;
     if (recordedHintsRef.current.has(key)) return;
     recordedHintsRef.current.add(key);

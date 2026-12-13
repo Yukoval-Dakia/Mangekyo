@@ -187,6 +187,37 @@ it('普通题目引用切题后再发送，按被引用题项记录提示曝光�
   } finally { await view.unmount(); }
 });
 
+it('MAN-301 试卷页直接输入求助且回复无旧 hintRung 时仍记录当前题项的帮助曝光', async () => {
+  history.replaceState(null, '', `/papers/${paperId}`);
+  const question = document.createElement('article');
+  Object.assign(question.dataset, { wbv2QuestionId: 'q7', wbv2PaperRev: '5', wbv2PaperId: paperId });
+  document.body.append(question);
+  const replySession: Session = {
+    id: 'session', currentTurnId: 't2', caseId: 'companion', status: 'ready',
+    turns: [turn, { ...reply, turnId: 't2' }],
+  };
+  vi.spyOn(transport, 'sessionEvents').mockReturnValue(
+    { addEventListener() {}, removeEventListener() {}, close() {} } as unknown as EventSource,
+  );
+  const api = vi.spyOn(transport, 'api').mockImplementation((async (path: string) => {
+    if (path === `/papers/${paperId}/help-exposure`) return { recorded: true };
+    return replySession;
+  }) as typeof transport.api);
+  const initial: Session = { id: 'session', currentTurnId: 't1', caseId: 'companion', status: 'ready', turns: [turn] };
+  const view = await mountComponent(<CompanionCorePane mode="lens" settings={settings} initial={initial} active={true} />);
+  try {
+    await setInputValue(view.container.querySelector('textarea')!, '给我提示');
+    await clickElement(view.container.querySelector<HTMLButtonElement>('button[type=submit]')!);
+    question.dataset.wbv2QuestionId = 'q8';
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    const exposures = api.mock.calls.filter(([p]) => p === `/papers/${paperId}/help-exposure`);
+    expect(exposures).toHaveLength(1);
+    expect(exposures[0]).toEqual([`/papers/${paperId}/help-exposure`, {
+      method: 'POST', body: { paperRev: 5, itemId: 'q7', level: 'hint_l1', companionPrompt: true },
+    }]);
+  } finally { await view.unmount(); }
+});
+
 it.each(['page', 'lens'] as const)('MAN-299 %s 追问用 MKX 作答，跳过不伪造聊天消息', async mode => {
   const session: Session = { id: 'session', currentTurnId: 't2', caseId: 'companion', status: 'pending', turns: [turn] };
   const stream = Object.assign(new EventTarget(), { close() {} });
