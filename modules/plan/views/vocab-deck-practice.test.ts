@@ -111,15 +111,15 @@ describe('memorizeDistractors & composeMemorizeSession', () => {
     }));
     const rows: EnrichedSessionRow[] = words.map(w => row(w.key, w.head));
     const schedules = new Map(words.filter(w => w.dueLevel !== undefined).map(w => [w.key, { level: 1, dueDay: '2026-12-08' }]));
-    const contextHits = ['In today reading we saw vocab4999 and vocab2500 clearly.'];
+    const contextHits = ['In today reading we saw vocab4998 and vocab2499 clearly.'];
     const start = performance.now();
     const today = projectVocabDeckPractice({ words, contextHits, day: '2026-12-08' });
     const session = composeMemorizeSession(rows, schedules, '2026-12-08', 8, { plan: 'today', contextHits });
     const elapsedMs = performance.now() - start;
-    expect(today?.evidence.slice(0, 2)).toEqual(['vocab2500', 'vocab4999']);
+    expect(today?.evidence.slice(0, 2)).toEqual(['vocab2499', 'vocab4998']);
     expect(session).toHaveLength(8);
     expect(today?.evidence).toEqual(session.map(c => c.key));
-    expect(session.slice(0, 2).map(c => c.key)).toEqual(['vocab2500', 'vocab4999']);
+    expect(session.slice(0, 2).map(c => c.key)).toEqual(['vocab2499', 'vocab4998']);
     expect(session[0]?.distractors).toHaveLength(3);
     expect(elapsedMs).toBeLessThan(150);
   });

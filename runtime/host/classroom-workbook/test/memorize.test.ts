@@ -160,6 +160,48 @@ describe('memorize host: plan=today contextHits & fault_microcard stabilization 
     }, { postgres: false });
   }, 25_000);
 
+  it('MAN-122: 到期 ≥24 张时 overview 静默进入积压态，session 零新卡且 ≤8 条，overview 不外传原始逾期总数', async () => {
+    await withLearnerDatabase(studioLearner, async db => {
+      const host = studioHost(db);
+      const deckId = factId(stableId('vocab-deck', 'man122-avalanche'));
+      // 30 张已复习且当日到期（答错 → dueDay = 当日）+ 6 张从未复习的新卡。
+      const overdue = Array.from({ length: 30 }, (_, i) => ({ head: `overdue${i}`, lang: 'en' as const, gloss: `g${i}`, mediaKeys: [], tags: [] }));
+      const fresh = Array.from({ length: 6 }, (_, i) => ({ head: `fresh${i}`, lang: 'en' as const, gloss: `f${i}`, mediaKeys: [], tags: [] }));
+      await host.lockedTx(tx =>
+        tx.withLearnerWrite(async tick => {
+          await seedStudioFact(tx, tick, deckId, vocabDeckType, {
+            title: 'MAN-122 雪崩词书', lang: 'en', entryCount: overdue.length + fresh.length, mediaCount: 0,
+            enabled: true, importedAt: '2026-12-08T00:00:00.000Z', mediaManifest: [],
+          }, ['storage']);
+          await seedStudioFact(tx, tick, vocabDeckChunkId(String(deckId), 0), vocabDeckChunkType, {
+            deckId: String(deckId), index: 0, entries: [...overdue, ...fresh],
+          }, ['storage']);
+        }),
+      );
+      const noCognition = {
+        derive: async () => ({ kind: 'failed' as const, reason: 'test cognition unavailable' }),
+        warmup: () => {},
+        close: async () => {},
+      };
+      const memorize = openMemorize(db, { onFactsChanged: async () => {} }, noCognition);
+      for (const [index, entry] of overdue.entries()) {
+        await memorize.encounter({
+          requestId: `man122-encounter-${index}`, key: entry.head, lang: entry.lang, day: '2026-12-08',
+          signal: { outcome: 'incorrect', hintUsed: false, latencyMs: 900, taskMode: 'recognize', sourceOrigin: 'imported' },
+        }, '0');
+      }
+      const overview = await memorize.overview(new URLSearchParams({ day: '2026-12-08' }));
+      expect(overview.backlog).toEqual({ active: true, sweetZoneCount: 0 });
+      expect(JSON.stringify(overview.backlog)).not.toContain('30');
+      expect(JSON.stringify(overview)).not.toContain('逾期');
+
+      const session = await memorize.session(new URLSearchParams({ deck: String(deckId), day: '2026-12-08', size: '8' }));
+      expect(session.cards).toHaveLength(8);
+      expect(session.cards.every(c => c.head.startsWith('overdue'))).toBe(true);
+      expect(session).not.toHaveProperty('backlog');
+    }, { postgres: false });
+  }, 25_000);
+
   it('encounter 保留 conceptId/dripId 并写入 fault_microcard 驱动 Today 同构变式回攻', async () => {
     await withLearnerDatabase(studioLearner, async db => {
       const memorize = openMemorize(db);

@@ -176,6 +176,45 @@ describe('projectMemorizeEvidenceForCognition & mistake microcard merge', () => 
     expect(countStabilizedDripEncounters([parsed, lapsed]).get('drip:att1:kc-domain')).toBeUndefined();
   });
 
+  it('MAN-122: 练习词投影原样透传 cognition@6.1 的 R(t) 与最近复习时间，供积压态判定', async () => {
+    const deckId = factId('01ARZ3NDEKTSV4RRFFQ69G5FAV');
+    const entries = [
+      { head: 'sweet', lang: 'en' as const, gloss: '甜区', mediaKeys: [], tags: [] },
+      { head: 'ice', lang: 'en' as const, gloss: '冰盒', mediaKeys: [], tags: [] },
+    ];
+    const tx = {
+      learner: 'L1',
+      query: async (sql: string, params: readonly unknown[] = []) => {
+        const types = params.find(Array.isArray) as string[] | undefined;
+        return sql.includes('FROM facts') && types?.includes(vocabDeckType) ? { rows: [{ id: String(deckId) }] } : { rows: [] };
+      },
+    } as unknown as ReadTransaction;
+    const read = {
+      fact: async (id: FactId) => {
+        if (id === deckId) return {
+          ref: { id: deckId, rev: 1 }, type: vocabDeckType,
+          value: { title: 'MAN-122', lang: 'en', entryCount: entries.length, mediaCount: 0, enabled: true, importedAt: '2026-12-08T00:00:00Z', mediaManifest: [] },
+        };
+        if (id === vocabDeckChunkId(String(deckId), 0)) return {
+          ref: { id, rev: 1 }, type: 'content.vocabDeckChunk', value: { deckId: String(deckId), index: 0, entries },
+        };
+        return undefined;
+      },
+    } as unknown as ReadContext;
+    const schedules = new Map([
+      ['sweet', { key: 'sweet', lang: 'en' as const, level: 1 as const, dueDay: '2026-12-01', lastOutcome: 'correct' as const, updatedAt: '2026-12-04T10:00:00.000Z', encounters: 3, rLong: 0.62, rMrr: 0.8 }],
+      ['ice', { key: 'ice', lang: 'en' as const, level: 1 as const, dueDay: '2026-12-01', lastOutcome: 'incorrect' as const, updatedAt: '2026-12-04T10:00:00.000Z', encounters: 4, rLong: 0.1, rMrr: 0.8 }],
+    ]);
+    const words = await readVocabPracticeWords(
+      tx, { material: read, question: read }, read, async () => undefined, '2026-12-08', schedules,
+    );
+    const byKey = new Map(words.map(word => [word.key, word]));
+    expect(byKey.get('sweet')?.schedule).toMatchObject({ rLong: 0.62, updatedAt: '2026-12-04T10:00:00.000Z' });
+    expect(byKey.get('ice')?.schedule).toMatchObject({ rLong: 0.1 });
+    expect(byKey.get('sweet')?.dueLevel).toBe(1);
+    expect(byKey.get('ice')?.dueLevel).toBe(1);
+  });
+
   it('5000 词读取 readVocabPracticeWords 为 O(N) 查重且耗时 < 150ms', async () => {
     const deckId = factId('01ARZ3NDEKTSV4RRFFQ69G5FAV');
     const total = 5000;

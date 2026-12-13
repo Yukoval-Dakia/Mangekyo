@@ -13,6 +13,7 @@ type PracticeWord = {
 export type SessionSchedule = {
   readonly level: number; readonly dueDay: string; readonly lapseStreak?: number;
   readonly rLong?: number; readonly rMrr?: number; readonly stabilityDays?: number; readonly crossingAt?: string;
+  readonly updatedAt?: string;
 };
 export type EnrichedSessionRow = SessionRow & { readonly topic?: string };
 export type EnrichedSessionCard = SessionCard & { readonly topic?: string };
@@ -38,6 +39,73 @@ function createContextMatcher(contextHits: readonly string[] | undefined) {
     return hits.some(hit => re.test(hit));
   };
 }
+/** MAN-122 反雪崩积压态：对外只暴露「是否生效」与「可救条数」，原始逾期总数永不下发。 */
+export type MemorizeBacklogState = { readonly active: boolean; readonly sweetZoneCount: number };
+export type BacklogProbe = {
+  readonly due: boolean; readonly r?: number; readonly lastReviewedAt?: string; readonly iceboxed?: boolean;
+};
+export const [BACKLOG_DUE_THRESHOLD, BACKLOG_GAP_DAYS, BACKLOG_RESCUE_CAP, ICEBOX_REFLUX_CAP, ICEBOX_R_MAX] =
+  [24, 5, 8, 2, 0.25] as const;
+const [SWEET_R_MIN, SWEET_R_MAX] = [0.45, 0.88] as const;
+const inSweetZone = (r: number | undefined): boolean => r !== undefined && r >= SWEET_R_MIN && r <= SWEET_R_MAX;
+const isIceboxedSchedule = (r: number | undefined, lapseStreak = 0): boolean =>
+  r !== undefined && r < ICEBOX_R_MAX && lapseStreak <= 0;
+const dayIndexOf = (stamp: string): number => {
+  const ms = Date.parse(stamp.length === 10 ? `${stamp}T00:00:00Z` : stamp);
+  return Number.isFinite(ms) ? Math.floor(ms / 86_400_000) : Number.NaN;
+};
+const probeOf = (due: boolean, r?: number, lastReviewedAt?: string, iceboxed?: boolean): BacklogProbe => ({
+  due,
+  ...(r === undefined ? {} : { r }),
+  ...(lastReviewedAt ? { lastReviewedAt } : {}),
+  ...(iceboxed ? { iceboxed: true } : {}),
+});
+/** 汇总积压态：可救到期卡 ≥ 24 或（仍有可救卡且断档 ≥ 5 天）即静默触发；仅剩冰盒卡时自然退出。 */
+export function assessMemorizeBacklog(cards: readonly BacklogProbe[], day: string): MemorizeBacklogState {
+  let rescuableDueCount = 0;
+  let sweetZoneCount = 0;
+  let newestIndex = Number.NEGATIVE_INFINITY;
+  for (const card of cards) {
+    if (card.due && !card.iceboxed) {
+      rescuableDueCount += 1;
+      if (inSweetZone(card.r)) sweetZoneCount += 1;
+    }
+    if (card.lastReviewedAt) {
+      const index = dayIndexOf(card.lastReviewedAt);
+      if (!Number.isNaN(index) && index > newestIndex) newestIndex = index;
+    }
+  }
+  const gapDays = newestIndex === Number.NEGATIVE_INFINITY ? 0 : Math.max(0, dayIndexOf(day) - newestIndex);
+  const active = rescuableDueCount > 0 && (rescuableDueCount >= BACKLOG_DUE_THRESHOLD || gapDays >= BACKLOG_GAP_DAYS);
+  return { active, sweetZoneCount };
+}
+/** 以有效范围内已复习排程评估积压；支持按启用词书/有效卡键集合过滤，避免停用词书污染积压态。 */
+export function assessScheduleBacklog(
+  schedules: ReadonlyMap<string, SessionSchedule>, day: string, activeKeys?: ReadonlySet<string>,
+): MemorizeBacklogState {
+  const probes: BacklogProbe[] = [];
+  for (const [key, schedule] of schedules) {
+    if (activeKeys && !activeKeys.has(key)) continue;
+    const r = typeof schedule.rLong === 'number' ? schedule.rLong : undefined;
+    const iceboxed = isIceboxedSchedule(r, schedule.lapseStreak ?? 0);
+    probes.push(probeOf(isVocabScheduleDue(schedule, day), r, schedule.updatedAt, iceboxed));
+  }
+  return assessMemorizeBacklog(probes, day);
+}
+/** 积压态选卡：命中优先 → 甜区按 R 降序 → 其余可救卡按 R 降序；新卡严格 0%，冰盒卡仅命中可入。 */
+function triageBacklogPick<T extends { readonly key: string }>(
+  hits: readonly T[], due: readonly T[], rOf: (word: T) => number | undefined,
+  savable: (word: T) => boolean, cap: number,
+): T[] {
+  const byRetrievability = (items: readonly T[]) => [...items].sort((a, b) => (rOf(b) ?? 0) - (rOf(a) ?? 0));
+  const queue = [
+    ...byRetrievability(hits),
+    ...byRetrievability(due.filter(word => inSweetZone(rOf(word)))),
+    ...byRetrievability(due.filter(word => !inSweetZone(rOf(word)) && savable(word))),
+  ];
+  const seen = new Set<string>();
+  return queue.filter(item => !seen.has(item.key) && Boolean(seen.add(item.key))).slice(0, cap);
+}
 function chooseWords<T extends PracticeWord>(
   rows: readonly T[], day: string, size: number, contextHits?: readonly string[], schedules?: ReadonlyMap<string, SessionSchedule>,
 ) {
@@ -47,23 +115,41 @@ function chooseWords<T extends PracticeWord>(
     const due = schedule ? isVocabScheduleDue(schedule, day) : row.dueLevel !== undefined;
     const { rLong, rMrr, lapseStreak = row.lapseStreak ?? 0 } = schedule ?? {};
     const gap = typeof rLong === 'number' && typeof rMrr === 'number' ? rLong - rMrr : 0;
-    return { row, schedule, due, gap, lapseStreak, hit: match?.(row) };
+    return { key: row.key, row, schedule, due, gap, lapseStreak, hit: match?.(row) };
   });
+  const rLongOf = (card: typeof ranked[number]) =>
+    typeof card.schedule?.rLong === 'number' ? card.schedule.rLong : undefined;
+  // 近期答错（lapseStreak > 0）说明刚有具体卡点，不能当作深遗忘冰盒卡静默归池。
+  const iceboxed = (card: typeof ranked[number]) => isIceboxedSchedule(rLongOf(card), card.lapseStreak);
+  const activeKeys = new Set(ranked.map(card => card.key));
+  const backlog = schedules ? assessScheduleBacklog(schedules, day, activeKeys) : assessMemorizeBacklog(
+    ranked.map(card => probeOf(card.due, card.schedule?.rLong, card.schedule?.updatedAt, iceboxed(card))), day,
+  );
   const byUrgency = (a: typeof ranked[number], b: typeof ranked[number]) =>
     Number(b.due) - Number(a.due) || a.gap - b.gap || b.lapseStreak - a.lapseStreak;
   const hits = ranked.filter(c => c.hit).sort(byUrgency);
   const due = ranked.filter(c => c.due && !c.hit).sort(byUrgency);
   const fresh = ranked.filter(c => !c.schedule && !c.due && !c.hit);
-  const count = Math.min(size, hits.length);
-  const quota = Math.ceil((size - count) * 0.6);
-  const chosen = hits.concat(due.slice(0, quota), fresh, due.slice(quota)).slice(0, size);
-  return { chosen, count };
+  if (backlog.active) {
+    const cap = Math.min(size, BACKLOG_RESCUE_CAP);
+    // 积压态严格 0% 新卡：上下文命中仅放行已排程/已复习卡（保留冰盒回流），拦截未排程新卡。
+    const backlogHits = hits.filter(c => Boolean(c.schedule) || c.due);
+    const chosen = triageBacklogPick(backlogHits, due, rLongOf, card => !iceboxed(card), cap);
+    return { chosen, count: chosen.filter(c => c.hit).length, backlog };
+  }
+  const reflux = due.filter(iceboxed).slice(0, ICEBOX_REFLUX_CAP);
+  const duePool = due.filter(card => !iceboxed(card));
+  const seeded = [...hits, ...reflux];
+  const seededHits = Math.min(size, seeded.length);
+  const quota = Math.ceil((size - seededHits) * 0.6);
+  const chosen = seeded.concat(duePool.slice(0, quota), fresh, duePool.slice(quota)).slice(0, size);
+  return { chosen, count: chosen.filter(c => c.hit).length, backlog };
 }
-/** 今日 5 分钟记忆编排：交集命中优先最多 8；其余按 60% 到期 + 40% 新卡补足；不足 3 不投影。 */
+/** 今日 5 分钟记忆编排：命中优先；积压态静默切抢救甜区 + 零新卡 + 冰盒；否则 60% 到期 + 40% 新卡；不足 3 不投影。 */
 export function projectVocabDeckPractice(input: {
   readonly words: readonly PracticeWord[]; readonly contextHits: readonly string[]; readonly day: string;
 }): PlanCandidate | undefined {
-  const { chosen: selection, count } = chooseWords(input.words, input.day, 8, input.contextHits);
+  const { chosen: selection, count, backlog } = chooseWords(input.words, input.day, 8, input.contextHits);
   const chosen = selection.map(c => c.row);
   if (chosen.length < 3) return undefined;
   const qaWords = chosen.filter(w => w.deckKind === 'qa' || isQaMemorizeCard(w));
@@ -71,6 +157,16 @@ export function projectVocabDeckPractice(input: {
   const qaTitles = [...new Set(qaWords.map(w => w.deckTitle?.trim()).filter((t): t is string => Boolean(t)))];
   const action = `${isQa ? '复习' : '背'} ${chosen.length} `;
   const total = action + (isQa ? '张记忆卡' : '个词');
+  if (backlog.active) {
+    return {
+      id: `vocab-deck:${input.day}`, topic: isQa ? (qaTitles.length === 1 ? qaTitles[0]! : '记忆卡复习') : '词汇记忆',
+      kind: 'review', minutes: 5, input: 'tap',
+      title: `5 分钟轻回温（${chosen.length} 条将忘${isQa ? '要点' : '词句'}）`,
+      durationBasis: '一组记忆卡约 5 分钟，按客观表现排程。', open: { kind: 'vocab', id: 'session', rev: 1 },
+      reason: `忙了一阵子，先挑 ${chosen.length} 条快淡掉但一秒能捞回来的，其余旧卡已安静归池，没有欠债。`,
+      evidence: chosen.map(w => w.key), delayImpact: '',
+    };
+  }
   return {
     id: `vocab-deck:${input.day}`, topic: isQa ? (qaTitles.length === 1 ? qaTitles[0]! : '记忆卡复习') : '词汇记忆',
     kind: 'review', minutes: 5, input: 'tap',
@@ -124,7 +220,7 @@ export function memorizeDistractors(
   if (picked.length < 3) pickHashed(idx.get(lang) ?? [], key, lang, seen, picked);
   return picked;
 }
-/** 会话选卡纯逻辑：plan=today 时优先命中 contextHits；其余按 cognition@6.1 到期 60% + 新词 40% 补足。 */
+/** 会话选卡纯逻辑：命中优先；积压态降序可提取度先救将忘、新卡 0%、深遗忘入冰盒；否则 cognition@6.1 到期 60% + 新词 40%。 */
 export function composeMemorizeSession(
   rows: readonly EnrichedSessionRow[], schedules: ReadonlyMap<string, SessionSchedule>,
   day: string, size: number, options?: MemorizeSessionOptions,

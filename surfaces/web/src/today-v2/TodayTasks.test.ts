@@ -2,6 +2,8 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { offlinePackCacheKey, offlinePaperCacheKey } from '../offline/client-store.ts';
+import type { Overview } from '../memorize/api';
+import { summarizeTodayMemorize } from '../memorize/session-model';
 import { partitionOfflineEntries } from './today-plan.ts';
 import {
   classifyExamLossScopes,
@@ -9,6 +11,7 @@ import {
   OfflinePackCard,
   pickLighterAlternative,
   PostExamRecoveryCard,
+  ReadyMemorizeItem,
   ReadyTaskItem,
   TodayArrangementPanel,
   TodayEmptyStart,
@@ -268,5 +271,49 @@ describe('TodayTasks warmup, exam loss attribution, offline pack, and exam rules
       }),
     );
     expect(debriefHtml).toContain('多元微积分、大学物理·波动光学、Rust 异步并发');
+  });
+});
+
+describe('MAN-122 反雪崩：Today 积压态轻回温卡片', () => {
+  const backlogOverview: Overview = {
+    day: '2026-12-09',
+    personal: [],
+    decks: [{
+      id: '01ARZ3NDEKTSV4RRFFQ69G5FAV', title: 'TOEFL 高频', lang: 'en', entryCount: 500, mediaCount: 0,
+      enabled: true, learned: 40, hasAudio: false, hasExamples: false, deckKind: 'vocab', dueCount: 96,
+    }],
+    backlog: { active: true, sweetZoneCount: 41 },
+  };
+
+  it('积压态零原始逾期总数、温和 5 分钟轻回温文案、无推迟表单与 FSRS 参数弹窗', () => {
+    const summary = summarizeTodayMemorize(backlogOverview);
+    expect(summary).not.toBeNull();
+    expect(summary!.count).toBeLessThanOrEqual(8);
+    expect(summary!.focusTitle).toContain('5 分钟轻回温');
+    expect(summary!.focusWhy).toContain('没有欠债');
+    expect(summary!.focusTitle).not.toContain('96');
+    expect(summary!.focusWhy).not.toContain('96');
+    expect(summary!.rowWhy).not.toContain('96');
+
+    const html = renderToStaticMarkup(createElement(ReadyMemorizeItem, { summary: summary!, featured: true }));
+    expect(html).toContain('5 分钟轻回温');
+    expect(html).toContain('没有欠债');
+    expect(html).not.toContain('96');
+    expect(html).not.toContain('逾期');
+    expect(html).not.toContain('推迟');
+    expect(html).not.toMatch(/FSRS|参数|设置排序/);
+    expect(html).not.toMatch(/type="date"|<form/);
+
+    const rowHtml = renderToStaticMarkup(createElement(ReadyMemorizeItem, { summary: summary! }));
+    expect(rowHtml).toContain('记忆轻回温');
+    expect(rowHtml).not.toContain('逾期');
+    expect(rowHtml).not.toContain('96');
+
+    const calm = summarizeTodayMemorize({
+      day: '2026-12-09',
+      personal: [{ kind: 'personal', key: 'a', language: 'en', head: 'a', title: 'a', occurrences: [] }],
+    });
+    expect(calm).not.toBeNull();
+    expect(calm!.focusTitle).not.toContain('轻回温');
   });
 });
