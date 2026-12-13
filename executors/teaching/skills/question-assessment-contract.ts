@@ -20,22 +20,35 @@ const uniqueStrings = (v: unknown, limit: number, textLimit: number): string[] |
   return entries.length === v.length && new Set(entries).size === entries.length ? entries : null;
 };
 
+// Only reason codes and array positions are loggable. Validator detail can quote model output.
+export type RejectQuestion = (reason: string, detail?: string) => null;
+const discard: RejectQuestion = () => null;
+
 /** Validate and normalize answer slots exactly as the frozen response_schema contract declares them. */
-export function sanitizeResponseSchema(input: unknown, allowedSlotIds?: ReadonlySet<string>): MkxSlot[] | null {
-  if (!Array.isArray(input) || !input.length || input.length > 32) return null;
+export function sanitizeResponseSchema(
+  input: unknown, allowedSlotIds?: ReadonlySet<string>, reject: RejectQuestion = discard,
+): MkxSlot[] | null {
+  if (!Array.isArray(input) || !input.length || input.length > 32) return reject('response_schema:expected_1_to_32_slots');
   const slots: MkxSlot[] = [];
   const seen = new Set<string>();
-  for (const entry of input) {
-    if (!isRecord(entry)) return null;
+  for (const [index, entry] of input.entries()) {
+    const at = 'response_schema[' + index + ']:';
+    if (!isRecord(entry)) return reject(at + 'expected_object');
     const slotId = tokenText(entry.slotId), schemaVersion = tokenText(entry.schemaVersion);
-    if (!slotId || !schemaVersion || seen.has(slotId) || (allowedSlotIds && !allowedSlotIds.has(slotId)) || !Array.isArray(entry.fields) || !entry.fields.length) return null;
+    if (!slotId || seen.has(slotId)) return reject(at + 'invalid_or_duplicate_slotId');
+    if (!schemaVersion) return reject(at + 'schemaVersion_requires_string_token');
+    if (allowedSlotIds && !allowedSlotIds.has(slotId)) return reject(at + 'slotId_not_in_submit_inputs');
+    if (!Array.isArray(entry.fields) || !entry.fields.length) return reject(at + 'missing_fields');
     seen.add(slotId);
     const paths = new Set<string>();
     const fields: MkxSlot['fields'][number][] = [];
-    for (const field of entry.fields) {
-      if (!isRecord(field) || typeof field.path !== 'string' || !jsonPointer.test(field.path) || paths.has(field.path)) return null;
+    for (const [i, field] of entry.fields.entries()) {
+      const fieldAt = at + 'fields[' + i + ']:';
+      if (!isRecord(field) || typeof field.path !== 'string' || !jsonPointer.test(field.path) || paths.has(field.path)) {
+        return reject(fieldAt + 'expected_unique_JSON_pointer_path');
+      }
       const kind = answerKinds.find(candidate => candidate === field.kind);
-      if (!kind) return null;
+      if (!kind) return reject(fieldAt + 'invalid_kind');
       paths.add(field.path);
       fields.push({ path: field.path, kind });
     }
@@ -188,37 +201,52 @@ const parameterValidators: Readonly<Record<string, (p: Record<string, unknown>, 
 const extendedEvaluators = new Set(['multi-scheme-best@1', 'range-constraint@1', 'numeric-equivalence@1']);
 
 /** Validate frozen assessment criteria against the interactive evaluator protocols and declared slots. */
-export function sanitizeAssessmentContract(input: unknown, slots: readonly Record<string, unknown>[], mkx = false) {
-  if (!Array.isArray(input) || !input.length || input.length > 32) return null;
+export function sanitizeAssessmentContract(
+  input: unknown, slots: readonly Record<string, unknown>[], mkx = false, reject: RejectQuestion = discard,
+) {
+  const limit = mkx ? 16 : 32;
+  if (!Array.isArray(input) || !input.length || input.length > limit) return reject('assessment_contract:expected_1_to_' + limit);
   const criteria = [];
   const seen = new Set<string>();
-  for (const entry of input) {
-    if (!isRecord(entry)) return null;
+  for (const [index, entry] of input.entries()) {
+    const at = 'assessment_contract[' + index + ']:';
+    if (!isRecord(entry)) return reject(at + 'expected_object');
     const criterionId = tokenText(Object.hasOwn(entry, 'criterionId') ? entry.criterionId : entry.id);
-    if (!criterionId || seen.has(criterionId) || !Array.isArray(entry.inputs) || !entry.inputs.length) return null;
+    if (!criterionId || seen.has(criterionId)) return reject(at + 'invalid_or_duplicate_criterionId');
+    if (!Array.isArray(entry.inputs) || !entry.inputs.length) return reject(at + 'missing_inputs');
     seen.add(criterionId);
     const addresses = new Set<string>(), boundKinds: string[] = [];
-    for (const address of entry.inputs) {
-      if (!isRecord(address)) return null;
-      const slotId = tokenText(address.slotId), p = typeof address.path === 'string' && jsonPointer.test(address.path) ? address.path : null;
+    for (const [i, address] of entry.inputs.entries()) {
+      const inputAt = at + 'inputs[' + i + ']:';
+      if (!isRecord(address)) return reject(inputAt + 'expected_object');
+      const slotId = tokenText(address.slotId);
+      const p = typeof address.path === 'string' && jsonPointer.test(address.path) ? address.path : null;
       const key = slotId && p !== null ? JSON.stringify([slotId, p]) : null;
-      if (!key || addresses.has(key)) return null;
+      if (!key || addresses.has(key)) return reject(inputAt + 'invalid_or_duplicate_slotId_path');
       addresses.add(key);
       const fields = slots.find(s => s.slotId === slotId)?.fields;
       const field = Array.isArray(fields) ? fields.find(f => isRecord(f) && f.path === p) : undefined;
-      if (!isRecord(field) || typeof field.kind !== 'string') return null;
+      if (!isRecord(field) || typeof field.kind !== 'string') return reject(inputAt + 'slotId_path_not_in_response_schema');
       boundKinds.push(field.kind);
     }
     const evaluator = evaluatorRef(entry.evaluator);
     const key = evaluator ? `${evaluator.id}@${evaluator.version}` : '';
     const validator = parameterValidators[key] ?? (mkx ? mkxValidators[key] : undefined);
-    if (!evaluator || !validator || Object.hasOwn(entry, 'source') || !finiteNumber(entry.maximum) || entry.maximum <= 0
-        || (entry.missingEvidence !== 'insufficient-evidence' && entry.missingEvidence !== 'allow-qualitative')) return null;
-    if ((key === 'selection-constraint@1' || key === 'topology-equivalence@1') && !boundKinds.every(k => k === 'structured')) return null;
-    if (extendedEvaluators.has(key) && !boundKinds.every(k => k === 'numeric' || k === 'text' || k === 'structured')) return null;
-    if (!isRecord(entry.parameters)) return null;
+    if (!evaluator || !validator) return reject(at + 'unsupported_evaluator_id_or_version');
+    if (Object.hasOwn(entry, 'source')) return reject(at + 'remove_source');
+    if (!finiteNumber(entry.maximum) || entry.maximum <= 0) return reject(at + 'maximum_must_be_positive');
+    if (entry.missingEvidence !== 'insufficient-evidence' && entry.missingEvidence !== 'allow-qualitative') {
+      return reject(at + 'invalid_missingEvidence');
+    }
+    if ((key === 'selection-constraint@1' || key === 'topology-equivalence@1') && !boundKinds.every(k => k === 'structured')) {
+      return reject(at + 'requires_structured_fields');
+    }
+    if (extendedEvaluators.has(key) && !boundKinds.every(k => k === 'numeric' || k === 'text' || k === 'structured')) {
+      return reject(at + 'requires_numeric_text_or_structured_fields');
+    }
+    if (!isRecord(entry.parameters)) return reject(at + 'missing_parameters');
     const { diagnosticRules: _privateRules, ...params } = entry.parameters;
-    if (!validator(mkx ? params : entry.parameters, entry.inputs.length)) return null;
+    if (!validator(mkx ? params : entry.parameters, entry.inputs.length)) return reject(at + 'invalid_parameters_or_input_count:' + key);
     criteria.push({
       criterionId, inputs: entry.inputs, evaluator, parameters: entry.parameters,
       maximum: entry.maximum, missingEvidence: entry.missingEvidence,
@@ -256,17 +284,31 @@ export type MkxQuestionFields = {
 
 // Both author and independent verifier check the public block before any blind solve.
 // The host subsequently validates every evaluator against the frozen question revision.
-export function sanitizeMkxQuestion(item: { mkx?: unknown; response_schema?: unknown; assessment_contract?: unknown }) {
+export function sanitizeMkxQuestion(
+  item: { mkx?: unknown; response_schema?: unknown; assessment_contract?: unknown }, reject: RejectQuestion = discard,
+) {
   const { mkx } = item;
-  if (!isRecord(mkx) || mkx.kind !== 'mkx' || !exactKeys(mkx, ['kind', 'source', 'fallback']) ||
-      typeof mkx.source !== 'string' || !nonEmpty(mkx.fallback, 1000) || forbiddenMkxAssessmentText(mkx.fallback) ||
-      isSpoilerMarkup(mkx.source) || isSpoilerMarkup(mkx.fallback)) return null;
-  const slots = sanitizeResponseSchema(item.response_schema);
+  if (!isRecord(mkx) || mkx.kind !== 'mkx' || !exactKeys(mkx, ['kind', 'source', 'fallback']) || typeof mkx.source !== 'string') {
+    return reject('mkx_invalid:expected_kind_source_fallback');
+  }
+  if (!nonEmpty(mkx.fallback, 1000)) return reject('mkx_invalid:fallback_length_1_to_1000');
+  if (forbiddenMkxAssessmentText(mkx.fallback) || isSpoilerMarkup(mkx.source) || isSpoilerMarkup(mkx.fallback)) {
+    return reject('mkx_invalid:unsafe_or_spoiler_content');
+  }
+  const slots = sanitizeResponseSchema(item.response_schema, undefined, reject);
   if (!slots) return null;
-  const criteria = sanitizeAssessmentContract(item.assessment_contract, slots, true);
-  if (!criteria || criteria.length > 16) return null;
+  const criteria = sanitizeAssessmentContract(item.assessment_contract, slots, true, reject);
+  if (!criteria) return null;
   const parsed = validateMkxSource(mkx.source, { mode: 'assessment', declaredSlots: slots });
-  if (!parsed.ok || !validateMkxAssessmentBindings(parsed.doc, slots, criteria).ok) return null;
+  if (!parsed.ok) {
+    const reason = parsed.error.startsWith('Invalid mkx attribute value:') ? 'attribute_value'
+      : parsed.error.startsWith('Unsupported mkx attribute:') ? 'unsupported_attribute'
+      : parsed.error === 'Undeclared binding' ? 'undeclared_binding'
+      : parsed.error === 'Incompatible binding kind' ? 'incompatible_binding_kind' : 'source';
+    return reject('mkx_invalid:' + reason, parsed.error);
+  }
+  const bindings = validateMkxAssessmentBindings(parsed.doc, slots, criteria);
+  if (!bindings.ok) return reject('mkx_invalid:bindings', bindings.error);
   return {
     mkx: { kind: 'mkx' as const, source: mkx.source, fallback: mkx.fallback },
     response_schema: slots, assessment_contract: criteria,

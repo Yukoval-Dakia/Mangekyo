@@ -49,33 +49,49 @@ function hasDiagram(interaction: unknown): boolean {
     section.nodes.some(node => isRecord(node) && (node.kind === 'scene' || node.kind === 'curve')));
 }
 
-export function isSelfContainedPrompt(prompt: string, interaction?: unknown): boolean {
+function promptIssue(prompt: string, interaction?: unknown): string | undefined {
   const text = prompt.replace(partLabel, '');
   const diagram = hasDiagram(interaction);
-  if (!diagram && /如图|如下图|见图|图中所示/u.test(text)) return false;
+  if (!diagram && /如图|如下图|见图|图中所示/u.test(text)) return 'missing_diagram';
   for (const { subject, reference, evidence } of references) {
     const match = reference.exec(text);
     if (!match || (diagram && subject === '装置')) continue;
     const after = text.slice(match.index + match[0].length);
     if (/^(?:由.+组成|如下[:：]|[:：]|[（(].+?[)）]|(?:为|是(?!否)|指).+?[，；])/u.test(after)) continue;
-    if (!evidence.test(text.slice(0, match.index))) return false;
+    if (!evidence.test(text.slice(0, match.index))) return 'missing_antecedent:' + subject;
   }
   const bareTask = /^(?:求|计算|写出|分析|说明)\s*(?:结果|原因|pH|电荷守恒等式)[。？?]?$/iu;
-  return text !== '' && (text === prompt || !bareTask.test(text));
+  if (!text || (text !== prompt && bareTask.test(text))) return 'missing_shared_stem';
+  return;
+}
+
+export function isSelfContainedPrompt(prompt: string, interaction?: unknown): boolean {
+  return !promptIssue(prompt, interaction);
 }
 
 // The model identifies the required givens. Only verbatim evidence surviving sanitization counts.
-export function passesRigorCheck(raw: unknown, prompt: string, calculatorAllowed?: boolean, interaction?: unknown): boolean {
-  if (!isRecord(raw) || !isSelfContainedPrompt(prompt, interaction)) return false;
+export function rigorIssue(raw: unknown, prompt: string, calculatorAllowed?: boolean, interaction?: unknown): string | undefined {
+  const issue = promptIssue(prompt, interaction);
+  if (issue) return issue;
+  if (!isRecord(raw)) return 'missing_rigor';
   const { experiment, decimal, premises } = raw;
   if (experiment !== null && experiment !== 'exploration') {
-    if (!isRecord(experiment) || experiment.kind !== 'verification' ||
-        experiment.variables !== 1 || experiment.conclusions !== 1 || experiment.countercase !== false) return false;
+    if (!isRecord(experiment) || experiment.kind !== 'verification') return 'invalid_experiment';
+    if (experiment.variables !== 1) return 'verification_requires_one_variable';
+    if (experiment.conclusions !== 1) return 'verification_requires_one_conclusion';
+    if (experiment.countercase !== false) return 'verification_countercase_must_be_false';
   }
   const given = (quote: unknown) => typeof quote === 'string' && quote.trim() !== '' && prompt.includes(quote);
-  if (!Array.isArray(premises) || !premises.every(given)) return false;
-  if (decimal === null) return true;
-  if (!isRecord(decimal) || typeof decimal.calculatorAllowed !== 'boolean' || !Array.isArray(decimal.constants)) return false;
-  if (calculatorAllowed !== false && decimal.calculatorAllowed) return true;
-  return decimal.constants.length > 0 && decimal.constants.every(given);
+  if (!Array.isArray(premises) || !premises.every(given)) return 'premises_require_verbatim_quotes';
+  if (decimal === null) return;
+  if (!isRecord(decimal) || typeof decimal.calculatorAllowed !== 'boolean' || !Array.isArray(decimal.constants)) {
+    return 'decimal_requires_calculatorAllowed_and_constants';
+  }
+  if (calculatorAllowed !== false && decimal.calculatorAllowed) return;
+  if (!decimal.constants.length || !decimal.constants.every(given)) return 'constants_require_verbatim_quotes';
+  return;
+}
+
+export function passesRigorCheck(raw: unknown, prompt: string, calculatorAllowed?: boolean, interaction?: unknown): boolean {
+  return !rigorIssue(raw, prompt, calculatorAllowed, interaction);
 }

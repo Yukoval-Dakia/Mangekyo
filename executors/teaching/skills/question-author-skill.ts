@@ -5,13 +5,13 @@ import {
 } from '../authoring-shared.ts';
 import { submittedInputIds, validateInteractiveArtifactV1, type InteractiveArtifactV1 } from '@mangekyo/presentation-runtime';
 import {
-  sanitizeAssessmentContract, sanitizeMkxQuestion, sanitizeResponseSchema, type MkxQuestionFields,
+  sanitizeAssessmentContract, sanitizeMkxQuestion, sanitizeResponseSchema, type MkxQuestionFields, type RejectQuestion,
 } from './question-assessment-contract.ts';
 import { hasPythonCalculation, numericAnswerValue } from '../python-ast-check.ts';
 import {
   canSaveAuthoredQuestion, verifyAuthoredQuestionDraft, type AuthoredQuestionVerification, type PythonCheckVerifier,
 } from './question-verifier-skill.ts';
-import { passesRigorCheck, questionPromptWithMaterials, rigorSelfCheck, type QuestionDiscipline } from './question-rigor.ts';
+import { questionPromptWithMaterials, rigorIssue, rigorSelfCheck, type QuestionDiscipline } from './question-rigor.ts';
 import type { ConceptAuthoringContext } from './textbook-author-skill.ts';
 
 export type { AuthoredQuestionVerification, PythonCheckVerifier } from './question-verifier-skill.ts';
@@ -61,7 +61,9 @@ type AuthorTaskInput = {
   readonly format: QuestionAuthorFormat; readonly validateInteraction?: QuestionAuthorOptions['validateInteraction'];
 };
 
-const variantRelations = new Set<AuthoredQuestionVariantRelation>(['single_condition', 'representation_transfer', 'numbers_only', 'confusable']);
+const variantRelations = new Set<AuthoredQuestionVariantRelation>([
+  'single_condition', 'representation_transfer', 'numbers_only', 'confusable',
+]);
 const spoilsNextValues = new Set<AuthoredQuestionSpoilsNext>(['none', 'former', 'latter', 'unknown']);
 const normalizedPrompt = (v: string) => cleanBody(v, 8_000);
 const questionText = teachingSkillSections('question-author-skill');
@@ -135,16 +137,19 @@ function cleanPythonCheck(value: unknown) {
   return expression.length <= 500 && hasPythonCalculation(expression) ? expression : undefined;
 }
 
-function sanitizeHints(raw: unknown): AuthoredQuestionDraft['hints'] | undefined {
-  if (!Array.isArray(raw) || raw.length !== 3) return undefined;
+function sanitizeHints(raw: unknown): AuthoredQuestionDraft['hints'] | string {
+  if (!Array.isArray(raw) || raw.length !== 3) return 'hints_invalid:expected_three_strings';
   const [l1, l2, l3] = raw.map(v => cleanText(v, 1_600));
-  return l1 && l2 && l3 && !/[\r\n\u2028\u2029]/u.test(l1) && [...l1].length <= 25 ? [l1, l2, l3] : undefined;
+  if (!l1 || !l2 || !l3) return 'hints_invalid:empty_or_non_string';
+  if ([...l1].length > 25) return 'hints_invalid:L1_exceeds_25_characters';
+  return [l1, l2, l3];
 }
 
-function contractConsistent(view: InteractiveArtifactV1, contract: readonly Record<string, unknown>[], answer: string): boolean {
+function contractIssue(view: InteractiveArtifactV1, contract: readonly Record<string, unknown>[], answer: string): string | undefined {
   const nodes = new Map(view.sections.flatMap(s => s.nodes).map(n => [n.id, n]));
   const numAns = numericAnswerValue(answer);
-  for (const c of contract) {
+  for (const [index, c] of contract.entries()) {
+    const at = 'contract_inconsistent:assessment_contract[' + index + ']:';
     const ev = c.evaluator as { id: string; version: string },
       key = `${ev.id}@${ev.version}`;
     const inputs = c.inputs as readonly { slotId: string }[],
@@ -161,9 +166,11 @@ function contractConsistent(view: InteractiveArtifactV1, contract: readonly Reco
           )
             continue;
           const node = nodes.get(inputs[i]?.slotId ?? '');
-          if (!node || node.kind !== 'selection') return false;
+          if (!node || node.kind !== 'selection') return at + 'expected_selection_node';
           const items = new Set(node.items.map(it => it.id));
-          if (!Array.isArray(exp.value.ids) || exp.value.ids.some(id => typeof id !== 'string' || !items.has(id))) return false;
+          if (!Array.isArray(exp.value.ids) || exp.value.ids.some(id => typeof id !== 'string' || !items.has(id))) {
+            return at + 'unknown_selection_item_id';
+          }
         }
       }
     }
@@ -177,66 +184,77 @@ function contractConsistent(view: InteractiveArtifactV1, contract: readonly Reco
               ? numericAnswerValue(p.expected.trim())
               : null;
         const tol = typeof p.tolerance === 'number' && Number.isFinite(p.tolerance) ? p.tolerance : 0;
-        if (exp !== null && Math.abs(numAns - exp) > tol) return false;
+        if (exp !== null && Math.abs(numAns - exp) > tol) return at + 'answer_outside_expected_tolerance';
       } else if (key === 'range-constraint@1') {
-        if (typeof p.min === 'number' && typeof p.max === 'number' && (numAns < p.min || numAns > p.max)) return false;
+        if (typeof p.min === 'number' && typeof p.max === 'number' && (numAns < p.min || numAns > p.max)) {
+          return at + 'answer_outside_min_max';
+        }
         if (
           !(typeof p.min === 'number' && typeof p.max === 'number') &&
           typeof p.target === 'number' &&
           typeof p.tolerance === 'number' &&
           Math.abs(numAns - p.target) > p.tolerance
         )
-          return false;
+          return at + 'answer_outside_target_tolerance';
       }
     }
   }
-  return true;
+  return;
 }
 
-function sanitizeInteraction(item: Record<string, unknown>, validate?: QuestionAuthorOptions['validateInteraction']) {
+function sanitizeInteraction(
+  item: Record<string, unknown>, reject: RejectQuestion, validate?: QuestionAuthorOptions['validateInteraction'],
+) {
   const checked = validateInteractiveArtifactV1(item.interaction);
-  if (!checked.ok || (validate && !validate(checked.view).ok)) return null;
-  const responseSchema = sanitizeResponseSchema(item.response_schema, submittedInputIds(checked.view));
-  const assessmentContract = responseSchema ? sanitizeAssessmentContract(item.assessment_contract, responseSchema) : null;
-  if (
-    !responseSchema ||
-    !assessmentContract ||
-    !contractConsistent(checked.view, assessmentContract, typeof item.answer === 'string' ? item.answer : '')
-  )
-    return null;
+  if (!checked.ok) {
+    const reason = checked.error.startsWith('duplicate ID ') ? 'duplicate_id'
+      : checked.error.startsWith('view requires ') ? 'missing_answerable_submit'
+      : checked.error.startsWith('view') ? 'schema' : 'binding';
+    return reject('interaction_invalid:' + reason, checked.error);
+  }
+  const extra = validate?.(checked.view);
+  if (extra && !extra.ok) return reject('interaction_invalid:custom_validation', extra.error);
+  const responseSchema = sanitizeResponseSchema(item.response_schema, submittedInputIds(checked.view), reject);
+  if (!responseSchema) return null;
+  const assessmentContract = sanitizeAssessmentContract(item.assessment_contract, responseSchema, false, reject);
+  if (!assessmentContract) return null;
+  const issue = contractIssue(checked.view, assessmentContract, typeof item.answer === 'string' ? item.answer : '');
+  if (issue) return reject(issue);
   return { interaction: checked.view, responseSchema, assessmentContract };
 }
 
 function sanitizeParts(
   raw: unknown, concepts: ReadonlySet<string>, shared: string, calculatorAllowed?: boolean,
-): readonly AuthoredQuestionPart[] | null {
-  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 6) return null;
+): readonly AuthoredQuestionPart[] | string {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 6) return 'parts_invalid:expected_1_to_6';
   const parts: AuthoredQuestionPart[] = [],
     labels = new Set<string>();
-  for (const v of raw) {
-    if (!isRecord(v)) return null;
+  for (const [index, v] of raw.entries()) {
+    const at = 'parts[' + index + ']:';
+    if (!isRecord(v)) return at + 'expected_object';
     const label = cleanText(v.label, 40),
       prompt = questionPromptWithMaterials(v),
       answer = cleanBody(v.answer, 4_000);
-    if (!label || !prompt || !answer || labels.has(label)) return null;
-    if (!passesRigorCheck(v.rigor, shared + '\n' + prompt, calculatorAllowed)) return null;
+    if (!label || !prompt || !answer) return at + 'requires_label_prompt_answer';
+    if (labels.has(label)) return at + 'duplicate_label';
+    const issue = rigorIssue(v.rigor, shared + '\n' + prompt, calculatorAllowed);
+    if (issue) return at + 'rigor_failed:' + issue;
     const explanation = cleanBody(v.explanation, 4_000);
     const rubric = Array.isArray(v.rubric)
       ? v.rubric.map(i => cleanText(i, 500))
       : v.rubric === undefined
         ? undefined
         : cleanBody(v.rubric, 8_000);
-    const hints = sanitizeHints(v.hints),
+    const hints = v.hints === undefined ? undefined : sanitizeHints(v.hints),
       variant = sanitizeVariant(v.variant),
       pythonCheck = cleanPythonCheck(v.pythonCheck);
-    if (
-      (Array.isArray(rubric) ? rubric.length > 12 || rubric.some(i => !i) : rubric === '') ||
-      (v.explanation !== undefined && !explanation) ||
-      (v.hints !== undefined && !hints) ||
-      (v.variant !== undefined && !variant) ||
-      (v.conceptIds !== undefined && (!Array.isArray(v.conceptIds) || v.conceptIds.some(id => typeof id !== 'string')))
-    )
-      return null;
+    if (Array.isArray(rubric) ? rubric.length > 12 || rubric.some(i => !i) : rubric === '') return at + 'invalid_rubric';
+    if (v.explanation !== undefined && !explanation) return at + 'invalid_explanation';
+    if (typeof hints === 'string') return at + hints;
+    if (v.variant !== undefined && !variant) return at + 'invalid_variant';
+    if (v.conceptIds !== undefined && (!Array.isArray(v.conceptIds) || v.conceptIds.some(id => typeof id !== 'string'))) {
+      return at + 'invalid_conceptIds';
+    }
     labels.add(label);
     parts.push({
       label,
@@ -253,11 +271,21 @@ function sanitizeParts(
   return parts;
 }
 
+type Rejection = { index: number | null; reason: string; detail?: string };
+
+function failBatch(rejections: Rejection[]): never {
+  // Validator messages can contain arbitrary attribute values, node IDs or property names.
+  console.warn('[question-author]', rejections.map(({ index, reason }) => ({ index, reason })));
+  throw new Error('候选题检查失败：' + JSON.stringify(rejections));
+}
+
 function sanitizeQuestions(
   raw: Record<string, unknown>,
   { context, mode, format, validateInteraction, mkxCanary }: AuthorTaskInput,
 ): SanitizedQuestionCandidate[] {
-  if (!Array.isArray(raw.questions)) throw new AuthoringError('model_failed', '没能生成题目，请再试一次。');
+  if (!Array.isArray(raw.questions) || !raw.questions.length) {
+    failBatch([{ index: null, reason: 'questions:expected_nonempty_array' }]);
+  }
   const concepts = new Set([
     ...(context.concept ? [context.concept.id] : []),
     ...(context.relatedConcepts?.map(c => c.id) ?? []),
@@ -271,40 +299,41 @@ function sanitizeQuestions(
   ]);
   const existing = new Set(context.existingQuestionPrompts?.map(normalizedPrompt) ?? []);
   if (context.sourceQuestion?.prompt.trim()) existing.add(normalizedPrompt(context.sourceQuestion.prompt));
-  const drafts: SanitizedQuestionCandidate[] = [];
-  for (const item of raw.questions) {
-    if (!isRecord(item)) continue;
+  function candidate(item: unknown, reject: RejectQuestion): SanitizedQuestionCandidate | null {
+    if (!isRecord(item)) return reject('expected_question_object');
     const title = cleanText(item.title, 240),
       prompt = questionPromptWithMaterials(item, 8_000, raw),
       answer = cleanBody(item.answer, 4_000),
       explanation = cleanBody(item.explanation, 8_000),
       hints = sanitizeHints(item.hints);
     const promptKey = normalizedPrompt(prompt);
-    if (!title || !prompt || !answer || !explanation || !hints || existing.has(promptKey)) continue;
+    const missing = Object.entries({ title, prompt, answer, explanation }).filter(([, value]) => !value).map(([key]) => key);
+    if (missing.length) return reject('missing_fields:' + missing.join(','));
+    if (typeof hints === 'string') return reject(hints);
+    if (existing.has(promptKey)) return reject('duplicate_prompt');
     const calculatorAllowed = context.discipline_context?.calculatorAllowed;
     const wantsMkx = mkxCanary && format !== 'text' && item.mkx !== undefined;
-    const mkx = wantsMkx ? sanitizeMkxQuestion(item) : null;
-    if (wantsMkx && (!mkx || item.interaction !== undefined || item.parts !== undefined)) continue;
-    const interactionPayload = format === 'text' || item.interaction === undefined ? null : sanitizeInteraction(item, validateInteraction);
-    if (!passesRigorCheck(item.rigor, prompt, calculatorAllowed, interactionPayload?.interaction ?? mkx?.mkx)) continue;
+    if (item.parts !== undefined && (format === 'interactive' || wantsMkx || item.interaction !== undefined ||
+        item.response_schema !== undefined || item.assessment_contract !== undefined)) return reject('parts_conflict');
+    if (wantsMkx && item.interaction !== undefined) return reject('mkx_invalid:interaction_conflict');
+    const mkx = wantsMkx ? sanitizeMkxQuestion(item, reject) : null;
+    if (wantsMkx && !mkx) return null;
+    const interactionPayload = format === 'text' || item.interaction === undefined
+      ? null : sanitizeInteraction(item, reject, validateInteraction);
+    if (format === 'interactive' && !interactionPayload && !mkx) {
+      return item.interaction === undefined ? reject('missing_interactive_payload') : null;
+    }
+    const issue = rigorIssue(item.rigor, prompt, calculatorAllowed, interactionPayload?.interaction ?? mkx?.mkx);
+    if (issue) return reject('rigor_failed:' + issue);
     const parts = item.parts === undefined ? undefined : sanitizeParts(item.parts, concepts, prompt, calculatorAllowed);
-    if (
-      parts === null ||
-      (parts &&
-        (format === 'interactive' ||
-          item.interaction !== undefined ||
-          item.response_schema !== undefined ||
-          item.assessment_contract !== undefined))
-    )
-      continue;
-    if (format === 'interactive' && !interactionPayload && !mkx) continue;
+    if (typeof parts === 'string') return reject(parts);
     const pythonCheck = cleanPythonCheck(item.pythonCheck),
       errorStage = cleanText(item.errorStage, 80) || context.sourceQuestion?.errorStage || undefined;
     const variantRationale = cleanText(item.variantRationale, 800);
     const variant = sanitizeVariant(item.variant),
       discriminator = sanitizeDiscriminator(item.discriminator);
     existing.add(promptKey);
-    drafts.push({
+    return {
       mode,
       title,
       prompt,
@@ -337,25 +366,40 @@ function sanitizeQuestions(
         : format === 'interactive' || format === 'auto'
           ? { format: 'text' as const }
           : {}),
-    });
+    };
   }
+  const drafts: SanitizedQuestionCandidate[] = [];
+  const rejections: Rejection[] = [];
+  for (const [index, item] of raw.questions.entries()) {
+    const draft = candidate(item, (reason, detail) => {
+      rejections.push({ index, reason, ...(detail && { detail: detail.slice(0, 500) }) });
+      return null;
+    });
+    if (draft) drafts.push(draft);
+  }
+  if (!drafts.length) failBatch(rejections);
   return drafts;
 }
 
 export const QuestionAuthorSkill: StructuredSkillSpec<AuthorTaskInput, SanitizedQuestionCandidate[]> = {
   id: 'question-author',
   mode: 'background_deep',
-  autoRepairRounds: 0,
+  autoRepairRounds: 1,
   buildPrompt: ({ context, mode, count, format, mkxCanary }) => [
     { role: 'system', content: systemPrompt(mode, count, format, mkxCanary) },
     { role: 'user', content: `请围绕「${context.topic.trim() || '当前错题'}」出题。上下文：\n${JSON.stringify(context)}` },
   ],
   parse(extracted, _raw, input) {
-    const candidates = sanitizeQuestions(extracted, input).slice(0, input.count);
-    if (!candidates.length) throw new AuthoringError('model_failed', '新题还没通过检查，请再试一次。');
-    return candidates;
+    return sanitizeQuestions(extracted, input).slice(0, input.count);
   },
+  repairPrompt: (_raw, reason) => questionText('repair').replace('{{reason}}', () => reason),
 };
+
+const answerConflict = '本次生成的题目均存在实质答案冲突，未加入题库。';
+
+export function questionFailureMessage(message?: string) {
+  return message === answerConflict ? answerConflict : '新题还没通过检查，请再试一次。';
+}
 
 export async function authorQuestionsWithModel(
   context: QuestionContext,
@@ -366,6 +410,7 @@ export async function authorQuestionsWithModel(
   const count = Math.max(1, Math.min(3, Math.trunc(options.count ?? (options.mode === 'concept_gap' ? 2 : 1))));
   const mkxCanary = options.mkxCanary === true;
   const format = options.format ?? (mkxCanary ? 'auto' : 'text');
+  let result: QuestionAuthorResult;
   try {
     const { output: candidates, usage } = await runBackgroundSkill(
       QuestionAuthorSkill,
@@ -389,10 +434,12 @@ export async function authorQuestionsWithModel(
         ),
       })),
     );
-    const questions = verified.filter(q => canSaveAuthoredQuestion(q.verification));
-    if (!questions.length) throw new AuthoringError('model_failed', '本次生成的题目均存在实质答案冲突，未加入题库。');
-    return { questions, usage };
+    result = { questions: verified.filter(q => canSaveAuthoredQuestion(q.verification)), usage };
   } catch (error) {
-    throw mapTeachingErrorToAuthoringError(error);
+    const mapped = mapTeachingErrorToAuthoringError(error);
+    if (mapped.code !== 'model_failed') throw mapped;
+    throw new AuthoringError('model_failed', questionFailureMessage(), { cause: error });
   }
+  if (!result.questions.length) throw new AuthoringError('model_failed', answerConflict);
+  return result;
 }
