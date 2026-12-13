@@ -77,7 +77,7 @@ import {
 } from '@mangekyo/module-plan/views/today';
 import { integer } from '@mangekyo/module-plan/views/validation';
 import {
-  countStabilizedMicrocardsByDrip, type MicroDrillProgressRecord,
+  countStabilizedMicrocardsByDrip, parseMicroDrillStudyRecord, type MicroDrillProgressRecord,
 } from '@mangekyo/module-plan/views/micro-drill';
 import { projectVocabDeckPractice } from '@mangekyo/module-plan/views/vocab-deck-practice';
 import { projectVocabRehearsal } from '@mangekyo/module-plan/views/vocab-rehearsal';
@@ -312,7 +312,11 @@ export function openOrganizer(
     }
 
     function recordCompletion(fact: FactSnapshot) {
-      const submittedAt = factSubmittedAt(fact.value);
+      const micro = fact.type === studyRecordType && typeof (fact.value as { text?: unknown }).text === 'string'
+        ? parseMicroDrillStudyRecord((fact.value as { text: string }).text)
+        : null;
+      const microRecordedAt = micro?.recordedAt ? tryOr(() => new Date(micro.recordedAt!).toISOString()) : undefined;
+      const submittedAt = factSubmittedAt(fact.value) ?? microRecordedAt;
       const submittedDay = submittedAt && dayOf(submittedAt);
       if (tomorrowTarget && submittedDay === tomorrowTarget.day)
         tomorrowCompleted.add(todayCompletion(fact, tomorrowTarget.day, dayOf));
@@ -348,6 +352,7 @@ export function openOrganizer(
     }
     async function indexFacts(read: GatherContext['read']) {
       const sealed: { materialId: string; authorized: boolean }[] = [];
+      const seenStudyRecords = new Set<string>();
       const types = offline ? candidateFactTypes : todayFactTypes;
       for await (const fact of readFactCollection(tx, read, types, { pinTypes: [workbookPaperType] })) {
         if (isCuriosityIsolated(fact)) continue;
@@ -361,6 +366,7 @@ export function openOrganizer(
             break;
           case workbookAttemptType:
           case studyRecordType:
+            if (fact.type === studyRecordType) seenStudyRecords.add(id);
             recordCompletion(fact);
             break;
           case cognitiveRebuttalType: {
@@ -409,6 +415,9 @@ export function openOrganizer(
           }
         }
         if (fact.type !== studyRecordType) pendingFacts.push(fact);
+      }
+      for await (const fact of readFactCollection(tx, host.read(tx, purpose), [studyRecordType])) {
+        if (!seenStudyRecords.has(fact.ref.id) && !isCuriosityIsolated(fact)) recordCompletion(fact);
       }
       for (const { materialId, authorized } of sealed) collectExamReturn(returnReceipts, materials.get(materialId), authorized);
     }

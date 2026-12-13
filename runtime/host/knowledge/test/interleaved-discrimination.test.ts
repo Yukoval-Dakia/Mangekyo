@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { expect, it } from 'vitest';
 import { factId, type Db, type Revision } from '@mangekyo/kernel/host-api';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
+import { studyRecordType } from '@mangekyo/module-activity/views/turn-values';
 import { assetType, questionTextBlocks } from '@mangekyo/module-content/views/asset-contract';
 import { knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
 import {
@@ -43,7 +44,7 @@ const grants = ['storage', 'teaching'];
 const left = ['等差数列', '已知相邻项差为 2', '先作差', '固定差', '差不变', '把差改成比'];
 const right = ['等比数列', '已知相邻项比为 2', '先作商', '固定比', '比不变', '把比改成差'];
 
-async function seed(db: Db) {
+async function seed(db: Db, q0Blocks?: ReturnType<typeof questionTextBlocks>) {
   await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
     const save = (key: string, type: string, data: unknown) => seedStudioFact(tx, tick, id(key), type, data, grants);
     const edge = (key: string, kind: string, a: string, b: string, from = 'concept', to = 'concept') => {
@@ -61,7 +62,8 @@ async function seed(db: Db) {
       await save(key, assetType, { kind: 'concept', title: chapter, tags: ['学科：数学'], blocks: [] });
       await save('ch' + key, assetType, { kind: 'textbook', title: '第' + (k + 1) + '章 ' + chapter, blocks: [] });
       await save('q' + key, assetType, {
-        kind: 'question', title: '母题标签' + key, promptBlockId: 'prompt', blocks: questionTextBlocks(prompt!),
+        kind: 'question', title: '母题标签' + key, promptBlockId: 'prompt',
+        blocks: k === 0 && q0Blocks ? q0Blocks : questionTextBlocks(prompt!),
       });
       await seedStudioFact(tx, tick, await questionStateId(q), questionStateType, {
         questionId: q, restrictions: [], last: null, recheck: 0,
@@ -140,19 +142,83 @@ it('MAN-158 从授权图谱排入今天，打开时不泄题，首答开始冷�
       feedback: { correct: false, current: { term: '固定比' }, neighbor: { term: '固定差' } }, next: null,
     });
     now = '2026-12-18T08:59:59.999Z';
-    expect((await today()).items).toHaveLength(0);
+    const activeWeek = { lastOpenedAt: '2026-12-17T09:00:00.000Z' };
+    expect((await today(activeWeek)).items).toHaveLength(0);
     now = '2026-12-18T09:00:00.000Z';
-    const refreshed = (await today()).items[0]?.candidate;
+    const refreshed = (await today(activeWeek)).items[0]?.candidate;
     expect(refreshed?.focus).toBe('strategy_selection');
     const rule = await api.rule({ requestId: 'limit-strategy', expectedRev: null, data: { kind: 'daily_budget', minutes: 2 } }, '0');
-    expect(await today()).toMatchObject({ budgetMinutes: 2, items: [], totalMinutes: 0 });
-    await expect(api.open(new URLSearchParams({ ...input, id: refreshed!.open!.id, rev: '1' }))).rejects.toMatchObject({ status: 409 });
+    expect(await today(activeWeek)).toMatchObject({ budgetMinutes: 2, items: [], totalMinutes: 0 });
+    await expect(api.open(new URLSearchParams({ ...input, ...activeWeek, id: refreshed!.open!.id, rev: '1' })))
+      .rejects.toMatchObject({ status: 409 });
     await api.rule({ requestId: 'restore-budget', id: rule.id, expectedRev: rule.rev, data: { kind: 'daily_budget', minutes: 10 } }, '0');
-    expect((await today()).items[0]?.candidate.focus).toBe('strategy_selection');
+    expect((await today(activeWeek)).items[0]?.candidate.focus).toBe('strategy_selection');
     await api.rule({
       requestId: 'exam-soon', expectedRev: null,
       data: { kind: 'exam', date: '2026-12-20', scope: ['数学'], weights: [] },
     }, '0');
-    expect((await today()).items.some(i => i.candidate.focus === 'strategy_selection')).toBe(false);
+    expect((await today(activeWeek)).items.some(i => i.candidate.focus === 'strategy_selection')).toBe(false);
+  }, { postgres: false });
+}, 30_000);
+
+it('MAN-158 排除依赖图式块的题目，并允许含参考答案的纯文本题入选', async () => {
+  const [activity, plan] = await loadStudioTestModules('activity', 'plan');
+  const opts = new URLSearchParams({ timeZone: 'UTC', duration: '3min', mode: 'one-hand' });
+  const textWithAnswer = questionTextBlocks(left[1]!, '参考答案：先作差', '评分要点：写出公差');
+  await withLearnerDatabase(studioLearner, async db => {
+    await seed(db, [
+      ...textWithAnswer,
+      {
+        id: 'diagram', parentId: 'prompt',
+        body: {
+          kind: 'image', alt: '电路图',
+          source: { fact: { learner: studioLearner, id: id('ch0'), rev: 1 as Revision }, type: assetType, anchor: { kind: 'whole' } },
+        },
+      },
+    ]);
+    const api = openOrganizer(db, activity, plan, { onFactsChanged: async () => {} }, undefined, undefined, () => '2026-12-11T09:00:00.000Z');
+    expect((await api.today(opts)).items).toHaveLength(0);
+  }, { postgres: false });
+  await withLearnerDatabase(studioLearner, async db => {
+    await seed(db, textWithAnswer);
+    const api = openOrganizer(db, activity, plan, { onFactsChanged: async () => {} }, undefined, undefined, () => '2026-12-11T09:00:00.000Z');
+    expect((await api.today(opts)).items.map(i => i.candidate.focus)).toEqual(['strategy_selection']);
+  }, { postgres: false });
+}, 30_000);
+
+it('MAN-158 盲选作答的 recordedAt 计入活跃日与最近活动，用于回归首周静默', async () => {
+  await withLearnerDatabase(studioLearner, async db => {
+    await seed(db);
+    const [activity, plan] = await loadStudioTestModules('activity', 'plan');
+    let now = '2026-12-01T09:00:00.000Z';
+    const api = openOrganizer(db, activity, plan, { onFactsChanged: async () => {} }, undefined, undefined, () => now);
+    const opts = { timeZone: 'UTC', duration: '3min', mode: 'one-hand' };
+    const http = todayHttp(api);
+    const today = () => http<Awaited<ReturnType<typeof api.today>>>('/api/today?' + new URLSearchParams(opts));
+    const first = await today();
+    const ref = first.items[0]!.candidate.open!;
+    await http('/api/today/submit', {
+      ...opts, ...ref, kind: 'strategy_selection', consent: 'teaching',
+      index: 0, choice: 0, requestId: 'blind-activity-day-0', deletionWatermark: '0',
+    });
+    // 断档 15 天后回到 12-16（无 lastOpenedAt），latestActivityAt 识别长断档回归并自动静默。
+    now = '2026-12-16T09:00:00.000Z';
+    expect((await today()).items).toHaveLength(0);
+    // 12-10 回归学习后，次日 12-11 虽仅间隔 1 天，但因 12-01 已计入 activityDays 仍处于回归首周。
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, id('return-day'), studyRecordType, {
+        title: '回归日复盘', text: '继续练习', submittedAt: '2026-12-10T09:00:00.000Z',
+      }, grants);
+    }));
+    now = '2026-12-11T09:00:00.000Z';
+    expect((await today()).items).toHaveLength(0);
+    // 12-15 继续学习，满 7 天后的 12-18 解除首周静默，盲选恢复出现。
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, id('steady-day'), studyRecordType, {
+        title: '保持节奏', text: '继续练习', submittedAt: '2026-12-15T09:00:00.000Z',
+      }, grants);
+    }));
+    now = '2026-12-18T09:00:00.000Z';
+    expect((await today()).items.map(i => i.candidate.focus)).toEqual(['strategy_selection']);
   }, { postgres: false });
 }, 30_000);

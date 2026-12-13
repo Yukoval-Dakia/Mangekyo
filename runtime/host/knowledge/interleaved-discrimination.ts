@@ -2,7 +2,9 @@ import {
   factId, listLiveFactRows, snapshotFactReaders, stableId, type FactSnapshot, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { studyRecordType } from '@mangekyo/module-activity/views/turn-values';
-import { assetType, checkQuestionTeachingSources, questionAsset, questionPrompt } from '@mangekyo/module-content/views/asset-contract';
+import {
+  assetType, checkQuestionTeachingSources, publicQuestionBlocks, questionAsset, questionPrompt,
+} from '@mangekyo/module-content/views/asset-contract';
 import { knowledgeEdgeType, openKnowledgeEdgeRevision, type KnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
 import { extractDiscipline } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { openQuestionMetaDraft, readQuestionState, validateQuestionMetaReferences } from '@mangekyo/module-content/views/question-state';
@@ -42,7 +44,8 @@ async function readQuestion(
   read: ReturnType<typeof strategyReader>, question: FactSnapshot, conceptId: string, chapterTitle: string,
 ): Promise<InterleavedQuestion | null> {
   const asset = questionAsset(question.value);
-  if (asset.blocks.some(block => block.body.kind === 'sharedMaterial')) return null;
+  if (asset.blocks.some(block => block.body.kind === 'sharedMaterial') ||
+    publicQuestionBlocks(asset).some(block => block.id !== asset.promptBlockId)) return null;
   await checkQuestionTeachingSources(read, asset);
   const { state } = await readQuestionState(read, question.ref.id);
   if (state.arithmeticPractice || state.restrictions.length) return null;
