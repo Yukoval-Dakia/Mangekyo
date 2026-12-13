@@ -184,12 +184,14 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
       const day = dayOf(params);
       const limit = limitOf(params.get('limit'), 8);
       const { schedules } = await schedule(tx);
-      const [personal, decks] = await Promise.all([
+      const [personal, decks, activeRows] = await Promise.all([
         memRead.readDeckCards(tx, study, teaching(tx), study.answer, day, limit),
         memRead.readVocabDecks(tx, storage(tx), day, schedules),
+        memRead.readMemorizeSessionRows(tx, study, storage(tx), study.answer, null),
       ]);
-      // MAN-122：积压态只下发「是否生效 + 可救条数」，原始逾期总数始终留在宿主内。
-      const backlog = assessScheduleBacklog(schedules, day);
+      // MAN-122：积压态只按当前启用范围内的词卡评估并仅下发「是否生效 + 可救条数」，原始逾期总数始终留在宿主内。
+      const activeKeys = new Set((activeRows?.rows ?? []).map(row => row.key));
+      const backlog = assessScheduleBacklog(schedules, day, activeKeys);
       return { day, personal, decks, ...(backlog.active ? { backlog } : {}) };
     });
   const queue = (params: URLSearchParams) =>

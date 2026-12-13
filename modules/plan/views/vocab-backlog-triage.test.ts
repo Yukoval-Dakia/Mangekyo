@@ -121,6 +121,38 @@ describe('MAN-122 FSRS 反雪崩：composeMemorizeSession 积压态', () => {
     expect(composeMemorizeSession(rows, schedules, DAY, 8).length).toBeLessThanOrEqual(8);
     expect(assessScheduleBacklog(schedules, DAY)).toEqual({ active: true, sweetZoneCount: 60 });
   });
+
+  it('仅剩冰盒卡时自然退出积压态，允许温柔回流与新卡继续学习而不死锁', () => {
+    const { rows, schedules, iceboxKeys } = fixture(0, 30, 5);
+    expect(assessScheduleBacklog(schedules, DAY)).toEqual({ active: false, sweetZoneCount: 0 });
+    const cards = composeMemorizeSession(rows, schedules, DAY, 8);
+    expect(cards.length).toBeGreaterThan(0);
+    expect(cards.filter(c => iceboxKeys.includes(c.key)).length).toBeLessThanOrEqual(ICEBOX_REFLUX_CAP);
+    expect(cards.some(c => c.key.startsWith('fresh'))).toBe(true);
+  });
+
+  it('积压态的上下文命中严格排除未排程新卡（0% 新卡节流），但保留已复习冰盒卡回流', () => {
+    const { rows, schedules, iceboxKeys, freshKeys } = fixture(25, 2, 5);
+    const hitFresh = freshKeys[0]!;
+    const hitIce = iceboxKeys[0]!;
+    const keys = composeMemorizeSession(rows, schedules, DAY, 8, {
+      plan: 'today',
+      contextHits: [`reading mentions ${hitFresh} and ${hitIce}`],
+    }).map(c => c.key);
+    expect(keys).not.toContain(hitFresh);
+    expect(keys).toContain(hitIce);
+    expect(keys.every(k => !k.startsWith('fresh'))).toBe(true);
+  });
+
+  it('排除已停用词书的排程后再判定积压，新词书不被旧词书逾期锁死', () => {
+    const disabled = fixture(30, 0, 0);
+    const activeRows = [row('activeFresh1'), row('activeFresh2'), row('activeFresh3')];
+    const cards = composeMemorizeSession(activeRows, disabled.schedules, DAY, 8);
+    expect(cards.map(c => c.key)).toEqual(['activeFresh1', 'activeFresh2', 'activeFresh3']);
+    expect(assessScheduleBacklog(disabled.schedules, DAY, new Set(activeRows.map(r => r.key)))).toEqual({
+      active: false, sweetZoneCount: 0,
+    });
+  });
 });
 
 describe('MAN-122 FSRS 反雪崩：积压阈值边界', () => {
