@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import type { TextbookLinkedConcept } from '../api';
-import MathText from '../math-text.tsx';
+import MathTextView from '../math-text.tsx';
 import { ArtifactView } from '../presentation/ArtifactView.tsx';
 import { isRecord, safeParseJson } from '../shared/safe-values.ts';
 import { openDeskLens } from '../shell/desk-lens-events';
@@ -191,6 +191,10 @@ function PedagogicalCalloutView({ callout }: { readonly callout: PedagogicalCall
       )}
     </section>
   );
+}
+
+function MathText({ text }: { text: string }) {
+  return <MathTextView textbook text={text} />;
 }
 
 function renderTextWithCalcImages(text: string) {

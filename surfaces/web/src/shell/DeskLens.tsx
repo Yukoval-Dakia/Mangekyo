@@ -293,8 +293,10 @@ export function CompanionCorePane({
     const saved = remembered(draftKey);
     if (saved !== null) return saved;
     if (!isPage) return '';
+    const query = typeof location !== 'undefined' ? new URLSearchParams(location.search) : null;
+    if (prepare && query?.get('probe') === '1') return '请根据这段材料出几道摸底题，等我答完再讲解。';
     return prepare ? '请结合这段材料准备一份短讲义和可以自测的练习题。'
-      : typeof location !== 'undefined' && new URLSearchParams(location.search).has('review')
+      : query?.has('review')
         ? '根据我这些实际错答，我在哪一步可能有困难？请引用其中一题，给我一道能验证你判断的追问。' : '';
   });
   const sections = useMemo(() => materialSections(source?.text ?? ''), [source?.text]);

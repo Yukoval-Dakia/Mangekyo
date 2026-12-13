@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { Db, GatherContext, ReadTransaction } from '@mangekyo/kernel/host-api';
+import { materialType } from '@mangekyo/module-activity/views/library-values';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import {
   gradeWorkbook, workbookAttemptType, workbookGradingVersion, workbookPaper, workbookPaperType,
@@ -135,6 +136,16 @@ it('节点练习保留规范与旧请求的两种回放 ID，先校验请求再�
   expect(nodePracticeRequest({ requestId: 'short' }, 'node')).toEqual({ error: '抽题请求标识无效。' });
   expect(nodePracticeRequest({ requestId, count: 6 }, 'node')).toEqual({ error: '抽题数量须为 1 到 5。' });
   expect(nodePracticeRequest({ requestId, durationMinutes: 241 }, 'node')).toEqual({ error: '练习时长无效。' });
+});
+
+it('连交三份笔记时仍能做原先的摸底题', async () => {
+  const api = await organizer();
+  const options = new URLSearchParams({ timeZone: 'UTC', debugPack: '1' });
+  const before = (await api.today(options)).items.map(item => item.candidate.id);
+  for (const title of ['生物', '物理', '化学']) add(materialType, { title, text: title, savedAt: now });
+  const after = (await api.today(options)).items.map(item => item.candidate);
+  expect(after.filter(item => item.freshMaterial)).toHaveLength(1);
+  expect(after.some(item => before.includes(item.id))).toBe(true);
 });
 
 it('45 分钟筛选后不再补入短内容包，已锁项目仍受保护', async () => {

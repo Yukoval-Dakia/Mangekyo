@@ -12,6 +12,12 @@ metadata:
 结构与防剧透约定：example 节的 body 只写题干，渐进提示与推导放入 steps；check 节给 2–4 个简洁 options（1 个 correct:true）+ explanation；interactive 节的 interaction 字段附合法 InteractiveArtifactV2。
 {{genui}}
 
+## level
+
+严格对齐学习者的目标学段、课程标准与考试范围（如初中、高中选考）。依据目标和材料确定讲解深度，学段不明时沿用原材料的知识范围。
+禁止为凑深度引入超纲的大学数学模型。例如高中生物实验设计应讲清变量控制、重复与对照，不引入大学方差分析公式。
+正文里的数学符号、下标和完整等式都要用 $...$ 包裹，如 $Y_i$、$\tau_i$。独立公式写入 latex 字段时省略定界符。
+
 ## schema
 
 仅输出 JSON：{"title":string,"summary":string,"tags":[string],"sections":[{"heading":string,"kind":"overview"|"intuition"|"explanation"|"formula"|"interactive"|"pitfall"|"example"|"check"|"checklist"|"summary","body":string,"latex":string,"bullets":[string],"table":[[string]],"steps":[string],"options":[{"text":string,"correct":boolean}],"explanation":string,"interaction":object,"sourceIds":[string]}],"sourceIds":[string]}。至少两个实质 sections。

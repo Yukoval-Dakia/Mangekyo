@@ -17,7 +17,7 @@ import { applyMicroFilter, type TodayHostView } from './today-extras.ts';
 import { applyTriageToCandidates } from './triage-policy.ts';
 import { oneOf } from '../facts/common/fields.ts';
 
-export { projectFreshMaterialCandidates } from './fresh-materials.ts';
+export { isFirstHourMaterial, projectFreshMaterialCandidates } from './fresh-materials.ts';
 export { projectGraphAndBankCandidates } from './graph-candidates.ts';
 export { projectPendingCorrectionCandidates } from './pending-corrections.ts';
 export const planTodayDeriver = 'plan/today';

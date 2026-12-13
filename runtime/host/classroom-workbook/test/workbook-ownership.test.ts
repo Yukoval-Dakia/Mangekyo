@@ -1,3 +1,4 @@
+import { defaultStored, flatten } from '@mangekyo/executor-llm-transport/settings';
 import { beforeEach, expect, it, vi } from 'vitest';
 import {
   FactNotFoundError, FactReadDeniedError, factId, stableId,
@@ -21,7 +22,7 @@ vi.mock('@mangekyo/kernel', async original => ({
   ...await original<object>(), createCommandReadContext: () => ({ fact }), listLiveFactRows: rows,
   readFactCommandBirth: async () => ({ data: {} }), readFactOrigin: async () => ({ tick: '1' }),
   listFactsStatus: async (_tx: unknown, ids: FactId[]) => Promise.all(ids.map(async id => ({ id, type: (await fact(id)).type }))),
-  readSlotDerivations: async () => [],
+  readSlotDerivations: async () => [], readLearnerClock: async () => '1',
 }));
 vi.mock('@mangekyo/kernel/host-api', async original => ({
   ...await original<object>(), assertDeletionWatermark: watermark, assertUnburned: vi.fn(),
@@ -29,6 +30,7 @@ vi.mock('@mangekyo/kernel/host-api', async original => ({
 }));
 vi.mock('../../core/index.ts', async original => ({
   ...await original<object>(), storageRead: () => ({ fact }), openIntakeObjects: () => ({}),
+  loadSettings: async () => flatten(defaultStored('http://127.0.0.1:3425/v1', 'paid')),
   studioHost: () => ({ lockedTx, snapshot: lockedTx, boundHandler: () => handle }),
 }));
 
@@ -108,6 +110,18 @@ it('帮助挂载拒绝重复卷版，非评分标准题在发出批改请求前�
   await expect(workbook.assess(paperId, attemptId, {
     requestId: 'rubric-assess', questionId: 'q1', consent: workbookAssessmentConsent, providerBaseUrl: 'fixture',
   })).rejects.toMatchObject({ status: 400, message: '这道题没有可用的参考要点。' });
+  expect(handle).not.toHaveBeenCalled();
+});
+
+it('同地址改用带密钥模型后拒绝旧的本机零费请求', async () => {
+  const draft = workbookDraft({ title: '生物', questions: [{ id: 'q1', kind: 'rubric', prompt: '说明理由', rubric: '检查结果。' }] });
+  const frozen = workbookPaper({ ...draft, savedAt });
+  saved.set(paperId, { type: workbookPaperType, value: frozen });
+  saved.set(attemptId, { type: workbookAttemptType, value: { ...submitted, paper: frozen, ...gradeWorkbook(frozen, { q1: '理由' }) } });
+  await expect(open().assess(paperId, attemptId, {
+    requestId: 'local-only', questionId: 'q1', consent: workbookAssessmentConsent,
+    providerBaseUrl: 'http://127.0.0.1:3425/v1', localOnly: true,
+  })).rejects.toMatchObject({ status: 409, message: expect.stringContaining('重新确认') });
   expect(handle).not.toHaveBeenCalled();
 });
 

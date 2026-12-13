@@ -199,6 +199,26 @@ describe('MAN-103 Today authoring target', () => {
     await view.unmount();
   });
 
+  it('从新笔记带着原文去出摸底题', async () => {
+    state.plan = plan({
+      items: [{
+        candidate: candidate({
+          id: 'material:m1@1', kind: 'review', title: '生物实验', open: { kind: 'material', id: 'm1', rev: 1 },
+          freshMaterial: { savedAt: new Date().toISOString() },
+        }),
+        why: [], actions: [],
+      }],
+      reentryPlan: undefined,
+    });
+    const onNavigate = vi.fn();
+    const view = await mountComponent(<TodaySurface onNavigate={onNavigate} />);
+    const link = [...view.container.querySelectorAll('a')].find(item => item.textContent?.includes('出摸底题'));
+    expect(link).toBeDefined();
+    await clickElement(link!);
+    expect(onNavigate).toHaveBeenCalledWith('/companion?mode=prepare&probe=1&material=m1');
+    await view.unmount();
+  });
+
   it('shows a gap-anchored first cut card and deep-links into the real source slice', async () => {
     const materialId = '01ARZ3NDEKTSV4RRFFQ69G5FZZ';
     const href = `/materials/saved/${materialId}?cut=m1%3Ap14%3Aready&cutQuote=%E8%99%9A%E4%BD%8D%E7%A7%BB#:~:text=%E8%99%9A%E4%BD%8D%E7%A7%BB`;

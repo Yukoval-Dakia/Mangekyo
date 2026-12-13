@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FirstCutProjection, FirstCutSlice } from '@mangekyo/module-content/views/source-gap-cut';
+import { planToday } from '../derivers/today/schedule.ts';
 import { projectFreshMaterialCandidates, type FreshMaterialSource } from './fresh-materials.ts';
 
 const now = '2026-12-09T08:00:00.000Z';
@@ -55,4 +56,17 @@ describe('MAN-144 fresh material first cut projection', () => {
     expect(candidate?.firstCut).toBeUndefined();
     expect(candidate?.title).toBe('梳理刚交入的《分析力学第 2 章》');
   });
+});
+
+it('首小时的三份笔记给摸底题留位，满一小时后恢复普通排序', () => {
+  const run = (savedAt: string, budget: number) => planToday({
+    now, timeZone: 'Asia/Shanghai', constraints: { budget_min: budget, locks: [], deadlines: [] },
+    candidates: projectFreshMaterialCandidates(['m1', 'm2', 'm3'].map(id =>
+      source({ id, title: id, firstCut: null, savedAt })), now),
+  }).items.map(i => i.candidate);
+  const recent = run('2026-12-09T07:00:01.000Z', 30);
+  expect(recent.filter(c => c.freshMaterial).length).toBeLessThanOrEqual(1);
+  expect(recent.some(c => c.open?.kind === 'pack')).toBe(true);
+  expect(run(now, 6).some(c => c.open?.kind === 'pack')).toBe(true);
+  expect(run('2026-12-09T07:00:00.000Z', 30).filter(c => c.freshMaterial)).toHaveLength(3);
 });

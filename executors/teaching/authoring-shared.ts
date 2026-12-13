@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { isLocalServiceHost } from '@mangekyo/executor-connectors/http';
+import { isLocalZeroCostProvider } from '@mangekyo/executor-llm-transport/settings';
 import {
   checkProviderOutcome, profileFor, providerEndpoint, providerIdentifier,
   providerProtocol, TeachingError,
@@ -77,10 +77,7 @@ export function mapAgentErrorToTeachingError(error: unknown): Error {
   return error instanceof Error ? error : new TeachingError('provider_response', '模型请求失败。');
 }
 
-export function isLocalZeroCostProvider(provider: Pick<TeachingProvider, 'baseUrl' | 'apiKey'>): boolean {
-  if (provider.apiKey?.trim()) return false;
-  try { return isLocalServiceHost(new URL(provider.baseUrl).hostname); } catch { return false; }
-}
+export { isLocalZeroCostProvider };
 
 export function resolveBackgroundProvider(raw: BackgroundLlmProvider | null | undefined) {
   if (!raw || typeof raw.baseUrl !== 'string' || !raw.baseUrl.trim()) throw new TeachingError('provider_unavailable', '尚未配置可用的后台 AI 模型。');

@@ -8,6 +8,21 @@ import { studioLearner } from '../identity.ts';
 import { visionIntakeRoute } from '../intake-vision.ts';
 import { openIntake } from '../intake.ts';
 
+it('从 Markdown 的首个非空行取标题，保留手填标题', () =>
+  withLearnerDatabase(studioLearner, async db => {
+    const config = openStudioTestConfig('intake-heading-', {}, { intake: true });
+    try {
+      const [capture, content] = await loadStudioTestModules('capture', 'content');
+      const intake = openIntake(db, capture, content);
+      const note = {
+        requestId: 'heading-01', filename: '笔记.md', purposePreset: 'learning',
+        bytes: Buffer.from('\n\r\n# **高二生物** > *错因* \x60总结\x60 #\r\n## 一、神经调节\n1. **个体**'),
+      };
+      await expect(intake.capture(note)).resolves.toMatchObject({ title: '高二生物 错因 总结' });
+      await expect(intake.capture({ ...note, requestId: 'heading-02', title: '自定 #1' })).resolves.toMatchObject({ title: '自定 #1' });
+    } finally { config.close(); }
+  }, { postgres: false }));
+
 it('shares one capture across single-file and page replay while binding purpose, order and extraction', { timeout: 15_000 }, () =>
   withLearnerDatabase(studioLearner, async db => {
     const config = openStudioTestConfig('intake-replay-', {}, { intake: true });

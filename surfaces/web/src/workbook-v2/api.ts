@@ -117,6 +117,8 @@ export const assessRubric = (
     requestId: string; questionId: string; consent: 'send-question-answer-rubric'; providerBaseUrl: string;
     route?: { providerId: string; model: string; protocol: string; baseUrl: string; reasoningEffort: string };
     publicSearchQuery?: string;
+    localOnly?: boolean;
+    accountRevision?: string | undefined;
   },
 ) => post<WorkbookV2Detail>(attemptPath(paperId, attemptId, '/assessments'), body);
 export const markCorrected = (

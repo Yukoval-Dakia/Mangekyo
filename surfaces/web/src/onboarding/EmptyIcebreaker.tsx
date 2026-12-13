@@ -7,7 +7,7 @@ import { subscribeDeletionWatermark } from '../deletion-watermark';
 import type { IntakeMetadata } from '../intake';
 import { Banner, Button, DurableJobProgressBar, isImeComposing, showUndoToast, SurfaceCard } from '../ui';
 import { CaptureReceipt } from '../ui/CaptureReceipt';
-import { submitIntake } from '../ui/UnifiedCaptureSheet';
+import { submitIntake, suggestedCaptureTitle } from '../ui/UnifiedCaptureSheet';
 
 export type EmptyIcebreakerProps = {
   hasModel?: boolean | undefined;
@@ -84,7 +84,7 @@ export function EmptyIcebreaker({ hasModel, onNavigate, onOpenSettings, onReceip
       uploadId.current ??= submissionId();
       const saved = await submitIntake({
         id: uploadId.current, purposePreset: 'save_only', extraction: 'local', signal: controller.signal,
-        title: file?.name.slice(0, 120) || trimmed.slice(0, 60), files: file ? [file] : [], text: trimmed,
+        title: suggestedCaptureTitle(trimmed, file), files: file ? [file] : [], text: trimmed,
         note: file && trimmed ? trimmed : undefined,
       });
       if (controller.signal.aborted || saved.purposePreset !== 'save_only') return;
