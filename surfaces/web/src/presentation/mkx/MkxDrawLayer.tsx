@@ -49,9 +49,11 @@ function Editor({ node, scene, active, box, marker, render }: DrawProps & { acti
   const pin = wire && ports.length > 0;
   function snap(value: number, start: number, size: number) {
     const end = start + size;
-    if (!grid) return Math.max(start, Math.min(end, value));
+    const clamped = Math.max(start, Math.min(end, value));
+    if (!grid || grid <= 0) return clamped;
     const low = Math.ceil(start / grid);
     const high = Math.floor(end / grid);
+    if (low > high) return clamped;
     return Math.max(low, Math.min(high, Math.round(value / grid))) * grid;
   }
   function save(lines: typeof edges) {

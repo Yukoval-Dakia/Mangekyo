@@ -259,6 +259,14 @@ it('clamps Drag coordinate inputs in textOnly mode to declared bounds', async ()
   expect(last().value).toEqual({ kind: 'point', x: 50, y: 80 });
 });
 
+it('falls back to viewport clamping when snapGrid has no grid points inside Stage viewBox', async () => {
+  await show('<Stage viewBox="1 1 2 2"><DrawLayer bindSlot="s" tools="point" snapGrid="5"/></Stage>');
+  await input('[aria-label="x 坐标"]', '2.5');
+  await input('[aria-label="y 坐标"]', '9');
+  await clickElement(button('添加点'));
+  expect(last().value).toEqual({ kind: 'points', points: [[2.5, 3]] });
+});
+
 it('treats root slot maps as controlled and never edits a locked list or pair', async () => {
   const source = '<OrderList bindSlot="s"><OrderItem value="a"/><OrderItem value="b"/></OrderList>' +
     '<MatchBoard bindSlot="p" mode="pair"><MatchItem side="left" id="x"/><MatchItem side="right" id="y"/></MatchBoard>';
