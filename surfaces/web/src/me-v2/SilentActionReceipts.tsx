@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
+import { subscribeDeletionWatermark } from '../deletion-watermark';
 import { CARE_PAUSE_CHANGED_EVENT, RESEARCH_SETTINGS_CHANGED_EVENT } from '../research';
 import { Disclosure, SurfaceCard } from '../ui';
 
@@ -27,7 +28,15 @@ export function SilentActionReceipts() {
   const [researchDisabled, setResearchDisabled] = useState<boolean>();
 
   useEffect(() => {
-    const controller = new AbortController();
+    let controller = new AbortController();
+    const load = () => {
+      controller.abort();
+      controller = new AbortController();
+      const current = controller;
+      void api<SilentReceiptsData>('/research/silent-receipts', { cache: 'no-store', signal: current.signal })
+        .then(result => { if (!current.signal.aborted) setData(result); })
+        .catch(() => undefined);
+    };
     const careChanged = (event: Event) => {
       const active = flag(event);
       if (active !== undefined) setCarePaused(active);
@@ -36,13 +45,16 @@ export function SilentActionReceipts() {
       const enabled = flag(event);
       if (enabled !== undefined) setResearchDisabled(!enabled);
     };
+    const unsubscribeWatermark = subscribeDeletionWatermark(() => {
+      setData(undefined);
+      load();
+    });
     window.addEventListener(CARE_PAUSE_CHANGED_EVENT, careChanged);
     window.addEventListener(RESEARCH_SETTINGS_CHANGED_EVENT, researchChanged);
-    void api<SilentReceiptsData>('/research/silent-receipts', { cache: 'no-store', signal: controller.signal })
-      .then(result => { if (!controller.signal.aborted) setData(result); })
-      .catch(() => undefined);
+    load();
     return () => {
       controller.abort();
+      unsubscribeWatermark();
       window.removeEventListener(CARE_PAUSE_CHANGED_EVENT, careChanged);
       window.removeEventListener(RESEARCH_SETTINGS_CHANGED_EVENT, researchChanged);
     };

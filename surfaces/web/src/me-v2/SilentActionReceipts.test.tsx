@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent } from '../__tests__/dom-harness.ts';
+import { latestKey } from '../deletion-watermark';
 import { CARE_PAUSE_CHANGED_EVENT, RESEARCH_SETTINGS_CHANGED_EVENT } from '../research';
 import { SilentActionReceipts } from './SilentActionReceipts.tsx';
 
@@ -71,6 +72,25 @@ describe('MAN-168 静默回执折叠区', () => {
     const view = await mountComponent(<SilentActionReceipts />);
     await flushMicrotasks(8);
     expect(view.container.textContent).toContain('已暂停 · 暂无静默整理记录');
+    await view.unmount();
+  });
+
+  it('撤权或删除水位变化时清除旧缓存并重新核验回执', async () => {
+    const fetcher = vi.fn<(_input: RequestInfo | URL) => Promise<Response>>()
+      .mockResolvedValueOnce(new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ...data, totalCount: 0, receipts: [] }), {
+        status: 200, headers: { 'Content-Type': 'application/json' },
+      }));
+    vi.stubGlobal('fetch', fetcher);
+    const view = await mountComponent(<SilentActionReceipts />);
+    await flushMicrotasks(8);
+    await clickElement(view.container.querySelector('button')!);
+    expect(view.container.textContent).toContain(basis);
+    window.dispatchEvent(new Event(latestKey));
+    await flushMicrotasks(8);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(view.container.textContent).not.toContain(basis);
+    expect(view.container.textContent).toContain('0 项');
     await view.unmount();
   });
 });
