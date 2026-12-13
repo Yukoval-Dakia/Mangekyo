@@ -4,6 +4,7 @@ import {
   hasInline, isMkxRoot, isSymRoleTone, type SymRoleTone, type InlineNode,
   mkxSummary, stripMkxToFallback, type MkxOptions, parseInline, parseMkx, validateMkxDocument, type MkxElement, type MkxNode,
 } from '@mangekyo/presentation-runtime/mkx';
+import { isRecord } from '../../shared/safe-values.ts';
 import { PageDocStateProvider, sanitizeSymKey, usePageDocScope, usePageDocState, type SymValue } from '../page-doc-state.ts';
 import { numeric, raw, type Scene, type Values } from './bindings.ts';
 import { renderMathRuns } from '../../math-text.tsx';
@@ -111,7 +112,16 @@ function Body({ model, scopeId, streaming, fallback, capture, simple }: BodyProp
     const initial = compute(model, {}).vars;
     for (const node of model.captures) {
       const target = binding({ node, scene: { capture, vars: initial } });
-      if (!target || !['Drag', 'Slider', 'Toggle'].includes(node.tag)) continue;
+      if (!target) continue;
+      if (node.tag === 'Sim') {
+        if (capture.readOnly && target.data.kind === 'sim-snapshot' && isRecord(target.data.inputs)) {
+          for (const [key, val] of Object.entries(target.data.inputs)) {
+            if (typeof val === 'number' || typeof val === 'boolean') controlled[key] = Number(val);
+          }
+        }
+        continue;
+      }
+      if (!['Drag', 'Slider', 'Toggle'].includes(node.tag)) continue;
       const [first, second] = node.tag === 'Drag' ? dragBindings(node, initial) : [raw(node.attrs.bind)];
       if (!first) continue;
       if (node.tag === 'Toggle') controlled[first] = Number(toggleState(node, target).checked);

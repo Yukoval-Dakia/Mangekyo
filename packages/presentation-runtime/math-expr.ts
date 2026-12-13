@@ -183,11 +183,11 @@ export function compileAssessmentMathExpr(expr: string, variables: readonly stri
   const names = new Set(variables);
   const pending = [tree];
   let steps = 0;
-  let undeclared = false;
+  const references = new Set<string>();
   while (pending.length) {
     const node = pending.pop()!;
     if (++steps > MAX_STEPS) throw new MathExpressionBudgetExceeded();
-    if (node.kind === 'variable' && !names.has(node.name)) undeclared = true;
+    if (node.kind === 'variable') references.add(node.name);
     switch (node.kind) {
       case 'call': pending.push(...node.args); break;
       case 'unary': pending.push(node.arg); break;
@@ -195,6 +195,7 @@ export function compileAssessmentMathExpr(expr: string, variables: readonly stri
       case 'conditional': pending.push(node.test, node.yes, node.no); break;
     }
   }
-  if (undeclared) invalid();
-  return (vars: Readonly<Record<string, number>>) => evaluateTree(tree, vars);
+  if ([...references].some(name => !names.has(name))) invalid();
+  const evaluate = (vars: Readonly<Record<string, number>>) => evaluateTree(tree, vars);
+  return Object.assign(evaluate, { references: [...references] as readonly string[] });
 }

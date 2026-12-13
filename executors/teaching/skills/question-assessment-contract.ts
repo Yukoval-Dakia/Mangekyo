@@ -1,4 +1,7 @@
-import { isRecord } from '@mangekyo/kernel';
+import {
+  forbiddenMkxAssessmentText, validateMkxAssessmentBindings, validateMkxSource, type MkxSlot,
+} from '@mangekyo/presentation-runtime/mkx';
+import { isSpoilerMarkup, isRecord } from '@mangekyo/kernel';
 import { normalizeScientificNotation } from '../python-ast-check.ts';
 
 const jsonToken = /^[A-Za-z0-9_][A-Za-z0-9_.:-]*$/;
@@ -18,20 +21,23 @@ const uniqueStrings = (v: unknown, limit: number, textLimit: number): string[] |
 };
 
 /** Validate and normalize answer slots exactly as the frozen response_schema contract declares them. */
-export function sanitizeResponseSchema(input: unknown, allowedSlotIds?: ReadonlySet<string>): Record<string, unknown>[] | null {
+export function sanitizeResponseSchema(input: unknown, allowedSlotIds?: ReadonlySet<string>): MkxSlot[] | null {
   if (!Array.isArray(input) || !input.length || input.length > 32) return null;
-  const slots: Record<string, unknown>[] = [], seen = new Set<string>();
+  const slots: MkxSlot[] = [];
+  const seen = new Set<string>();
   for (const entry of input) {
     if (!isRecord(entry)) return null;
     const slotId = tokenText(entry.slotId), schemaVersion = tokenText(entry.schemaVersion);
     if (!slotId || !schemaVersion || seen.has(slotId) || (allowedSlotIds && !allowedSlotIds.has(slotId)) || !Array.isArray(entry.fields) || !entry.fields.length) return null;
     seen.add(slotId);
-    const paths = new Set<string>(), fields: Record<string, unknown>[] = [];
+    const paths = new Set<string>();
+    const fields: MkxSlot['fields'][number][] = [];
     for (const field of entry.fields) {
-      if (!isRecord(field) || typeof field.path !== 'string' || !jsonPointer.test(field.path) || paths.has(field.path)
-          || typeof field.kind !== 'string' || !answerKinds.includes(field.kind as (typeof answerKinds)[number])) return null;
+      if (!isRecord(field) || typeof field.path !== 'string' || !jsonPointer.test(field.path) || paths.has(field.path)) return null;
+      const kind = answerKinds.find(candidate => candidate === field.kind);
+      if (!kind) return null;
       paths.add(field.path);
-      fields.push({ path: field.path, kind: field.kind });
+      fields.push({ path: field.path, kind });
     }
     slots.push({ slotId, schemaVersion, fields });
   }
@@ -182,9 +188,10 @@ const parameterValidators: Readonly<Record<string, (p: Record<string, unknown>, 
 const extendedEvaluators = new Set(['multi-scheme-best@1', 'range-constraint@1', 'numeric-equivalence@1']);
 
 /** Validate frozen assessment criteria against the interactive evaluator protocols and declared slots. */
-export function sanitizeAssessmentContract(input: unknown, slots: readonly Record<string, unknown>[]): Record<string, unknown>[] | null {
+export function sanitizeAssessmentContract(input: unknown, slots: readonly Record<string, unknown>[], mkx = false) {
   if (!Array.isArray(input) || !input.length || input.length > 32) return null;
-  const criteria: Record<string, unknown>[] = [], seen = new Set<string>();
+  const criteria = [];
+  const seen = new Set<string>();
   for (const entry of input) {
     if (!isRecord(entry)) return null;
     const criterionId = tokenText(Object.hasOwn(entry, 'criterionId') ? entry.criterionId : entry.id);
@@ -204,13 +211,64 @@ export function sanitizeAssessmentContract(input: unknown, slots: readonly Recor
     }
     const evaluator = evaluatorRef(entry.evaluator);
     const key = evaluator ? `${evaluator.id}@${evaluator.version}` : '';
-    const validator = parameterValidators[key];
+    const validator = parameterValidators[key] ?? (mkx ? mkxValidators[key] : undefined);
     if (!evaluator || !validator || Object.hasOwn(entry, 'source') || !finiteNumber(entry.maximum) || entry.maximum <= 0
         || (entry.missingEvidence !== 'insufficient-evidence' && entry.missingEvidence !== 'allow-qualitative')) return null;
     if ((key === 'selection-constraint@1' || key === 'topology-equivalence@1') && !boundKinds.every(k => k === 'structured')) return null;
     if (extendedEvaluators.has(key) && !boundKinds.every(k => k === 'numeric' || k === 'text' || k === 'structured')) return null;
-    if (!isRecord(entry.parameters) || !validator(entry.parameters, entry.inputs.length)) return null;
-    criteria.push({ criterionId, inputs: entry.inputs, evaluator, parameters: entry.parameters, maximum: entry.maximum, missingEvidence: entry.missingEvidence });
+    if (!isRecord(entry.parameters)) return null;
+    const { diagnosticRules: _privateRules, ...params } = entry.parameters;
+    if (!validator(mkx ? params : entry.parameters, entry.inputs.length)) return null;
+    criteria.push({
+      criterionId, inputs: entry.inputs, evaluator, parameters: entry.parameters,
+      maximum: entry.maximum, missingEvidence: entry.missingEvidence,
+    });
   }
   return criteria;
+}
+
+const mkxValidators: typeof parameterValidators = {
+  'set-order-relation@1': (p, n) => n === 1 && ['selection', 'order', 'groups', 'pairs'].includes(String(p.kind)) &&
+    (Array.isArray(p.expected) || isRecord(p.expected)),
+  'symbolic-equivalence@1': (p, n) => n === 1 && nonEmpty(p.expected, 2048),
+  'geometry-vector-constraint@1': p => Array.isArray(p.constraints) && p.constraints.length > 0,
+  'state-predicate@1': p => {
+    const snapshot = p.mode === 'sim-snapshot';
+    if (!snapshot && p.mode !== 'inputs-only') return false;
+    if (p.masteryWeightMode !== undefined && !['full', 'formative-only'].includes(String(p.masteryWeightMode))) return false;
+    if (!snapshot && !isRecord(p.inputBounds) && !Array.isArray(p.variables)) return false;
+    if (snapshot && (!isRecord(p.inputBounds) || !isRecord(p.stateFields))) return false;
+    if (!snapshot && (p.stateFields !== undefined || p.invariants !== undefined)) return false;
+    const checks = snapshot ? p.invariants : [];
+    return Array.isArray(checks) && (!snapshot || checks.length > 0) &&
+      Array.isArray(p.assertions) && p.assertions.length > 0 && p.assertions.length + checks.length <= 16 &&
+      [...checks, ...p.assertions].every(row => isRecord(row) && nonEmpty(row.expression, 2048));
+  },
+  'workbook-text-rubric@1': p => nonEmpty(p.rubric, 8000) && nonEmpty(p.routeId, 128),
+  'numeric-tolerance@1': parameterValidators['numeric-equivalence@1']!,
+};
+
+export type MkxQuestionFields = {
+  readonly mkx?: { readonly kind: 'mkx'; readonly source: string; readonly fallback: string };
+  readonly response_schema?: readonly Record<string, unknown>[];
+  readonly assessment_contract?: readonly Record<string, unknown>[];
+};
+
+// Both author and independent verifier check the public block before any blind solve.
+// The host subsequently validates every evaluator against the frozen question revision.
+export function sanitizeMkxQuestion(item: { mkx?: unknown; response_schema?: unknown; assessment_contract?: unknown }) {
+  const { mkx } = item;
+  if (!isRecord(mkx) || mkx.kind !== 'mkx' || !exactKeys(mkx, ['kind', 'source', 'fallback']) ||
+      typeof mkx.source !== 'string' || !nonEmpty(mkx.fallback, 1000) || forbiddenMkxAssessmentText(mkx.fallback) ||
+      isSpoilerMarkup(mkx.source) || isSpoilerMarkup(mkx.fallback)) return null;
+  const slots = sanitizeResponseSchema(item.response_schema);
+  if (!slots) return null;
+  const criteria = sanitizeAssessmentContract(item.assessment_contract, slots, true);
+  if (!criteria || criteria.length > 16) return null;
+  const parsed = validateMkxSource(mkx.source, { mode: 'assessment', declaredSlots: slots });
+  if (!parsed.ok || !validateMkxAssessmentBindings(parsed.doc, slots, criteria).ok) return null;
+  return {
+    mkx: { kind: 'mkx' as const, source: mkx.source, fallback: mkx.fallback },
+    response_schema: slots, assessment_contract: criteria,
+  };
 }

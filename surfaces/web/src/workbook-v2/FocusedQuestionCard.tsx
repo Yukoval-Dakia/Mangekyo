@@ -165,7 +165,18 @@ function formatStructuredBankAnswer(raw: string, view: InteractiveArtifact | nul
       if (s.kind === 'point') return `${label}：(${s.x}, ${s.y})`;
       if (s.kind === 'pairs' && Array.isArray(s.pairs)) return `${label}：${s.pairs.length} 对`;
       if (s.kind === 'groups' && isRecord(s.groups)) return `${label}：${Object.keys(s.groups).length} 组`;
-      if (s.kind === 'sim-snapshot') return `${label}：已记录 ${s.elapsedSec} 秒处的状态`;
+      if (s.kind === 'sim-snapshot') {
+        const pairs = isRecord(s.inputs)
+          ? Object.entries(s.inputs)
+              .filter(([, value]) => typeof value === 'number' || typeof value === 'boolean')
+              .map(([k, value]) => `${k}=${value}`)
+              .join('，')
+          : '';
+        if (typeof s.elapsedSec === 'number' && Number.isFinite(s.elapsedSec)) {
+          return `${label}：已记录 ${s.elapsedSec} 秒处的状态${pairs ? `（${pairs}）` : ''}`;
+        }
+        return pairs ? `${label}：已记录参数 ${pairs}` : `${label}：已记录当前参数`;
+      }
       if (s.kind === 'diagram' && Array.isArray(s.segments)) return `${label}：${s.segments.length} 条线段`;
       if (s.kind === 'circuit' && Array.isArray(s.components) && Array.isArray(s.wires)) {
         return `${label}：${s.components.length} 个元件，${s.wires.length} 条连线`;

@@ -75,7 +75,9 @@ export function checkQuestionMkx(
   if (!bodies.length) return;
   const slots = contract.response_schema === undefined ? [] : assessmentSlots(contract.response_schema);
   const docs = bodies.map(body => parseMkxBlock(body, 'assessment', slots).doc);
-  const criteria = (contract.assessment_contract ?? []).map(row => ({ inputs: criterionInputs(row.inputs) }));
+  const criteria = (contract.assessment_contract ?? []).map(row => ({
+    inputs: criterionInputs(row.inputs), evaluator: row.evaluator, parameters: row.parameters,
+  }));
   const covered = interactionCovered(context, slots, contract.assessment_contract);
   const result = validateMkxAssessmentBindings(docs, slots, criteria, covered);
   const releaseCovered = releaseSlots ? interactionCovered(context, releaseSlots, contract.assessment_contract) : undefined;

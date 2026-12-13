@@ -1,3 +1,4 @@
+import { validateBankItem } from '@mangekyo/module-activity/views/question-assessment';
 import type { FactSnapshot, JsonObject, ReadTransaction } from '@mangekyo/kernel/host-api';
 import { isSelfContainedPrompt } from '@mangekyo/teaching/skills/question-author-skill';
 import type { AuthoringBasisInput, ConceptAuthoringContext } from '@mangekyo/module-learner/views/authoring-basis';
@@ -71,12 +72,13 @@ export function buildWorkspaceQuestionCommands(...args: Parameters<typeof buildW
 export async function buildAuthoredQuestionCommands(input: Parameters<typeof buildAuthoredQuestionDrafts>[0]) {
   const { questions, drafts } = await buildAuthoredQuestionDrafts(input);
   for (const { prompt, draftIndex } of questions) {
-    if (!isSelfContainedPrompt(prompt, input.drafts[draftIndex]?.interaction))
+    if (!isSelfContainedPrompt(prompt, input.drafts[draftIndex]?.interaction ?? input.drafts[draftIndex]?.mkx))
       throw new RequestError(422, '题目缺少共用题干或图示，请补齐条件后重试。', 'invalid_args');
   }
   const commands = [];
   // Preserve issuance order and the keys used by retries and receipts.
-  for (const { key, question, parentEdge, meta, edges } of drafts) {
+  for (const { key, question, parentEdge, meta, edges, mkxRelease } of drafts) {
+    if (mkxRelease) validateBankItem(mkxRelease.items[0]!, mkxRelease.releaseRef);
     commands.push({ key: `question-${key}`, type: saveQuestionCommand, input: question } as const);
     if (parentEdge) commands.push(edgeCommand(`part-of-${key}`, parentEdge));
     if (meta) commands.push({ key: `meta-${key}`, type: proposeQuestionMetaCommand, input: meta } as const);

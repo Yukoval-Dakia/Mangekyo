@@ -30,3 +30,11 @@ metadata:
 已确认缺常数、机制或边界条件记 missing-given，评分要求或答案与题干冲突记 conflicting-criterion。不得将可推导的结论误判为漏给前提。
 输出严格 JSON 对象，含 comparisons 和 qualitySignals 两个数组。comparisons 每项含原 pair 编号、verdict 和简短 reason。
 qualitySignals 每项含 kind 与 detail（简述具体缺项或冲突依据），最多四项，无缺陷填 []。
+
+## mkx
+
+独立检查 mkx 交互与纯文本 fallback 能否完整表达题意。逐项比对控件、槽位路径及类型、标准输入、可选标识、分值和参考解。
+核验私有 diagnosticRules 每标准不超过 8 条，题面与 Sim 脚本无答案字面量、判分阈值、正确性反馈、隐藏评分或提交逻辑。
+逐项代入参考解核对判定式。可闭式计算必须使用 inputs-only，仅用输入复算。仅连续 ODE、碰撞、波动确需终态才允许 sim-snapshot。
+检查 inputBounds、captureKeys 与 stateFields 一致，独立推导守恒量或单调关系，尝试篡改终态，拒绝恒真或与状态无关的不变量。
+核对形成性探究使用 formative-only。对可确认的不一致或剧透必须在 qualitySignals 写入 conflicting-criterion 和具体依据。

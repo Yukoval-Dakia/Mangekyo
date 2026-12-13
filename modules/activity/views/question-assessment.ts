@@ -74,6 +74,18 @@ export function validateBankItem(item: Item, releaseRef: AssessmentRevisionRef) 
 export const criterionAnswers = (item: Item, criterion: AssessmentCriterion, submission: AssessmentSubmission) =>
   criterion.inputs.map(({ slotId, path }) => submission.answers.find(a => a.itemId === item.itemId && a.slotId === slotId && a.path === path)?.value);
 
+// Preserve the submitted draft for replay, but never let a closed-form review rely on client-computed state.
+export function workbookReviewAnswers(item: Item, criterion: AssessmentCriterion, submission: AssessmentSubmission) {
+  const closedForm = criterion.evaluator.id === statePredicateEvaluator.id &&
+    optionalRecord(criterion.parameters)?.mode === 'inputs-only';
+  return submission.answers.filter(row => row.itemId === item.itemId).map(row => {
+    if (!closedForm || row.value.kind !== 'structured') return row;
+    if (!criterion.inputs.some(input => input.slotId === row.slotId && input.path === row.path)) return row;
+    const inputs = optionalRecord(row.value.value)?.inputs ?? null;
+    return { ...row, value: { kind: 'structured' as const, value: { kind: 'sim-snapshot', inputs } } };
+  });
+}
+
 export function resolveCriterionEvidence(item: Item, criterion: AssessmentCriterion, submission: AssessmentSubmission):
   | { readonly ready: false; readonly outcome: AssessmentCriterionOutcome }
   | { readonly ready: true; readonly key: { itemId: string; criterionId: string }; readonly answers: AssessmentAnswerValue[]; readonly evidence: AssessmentCriterion['inputs'] } {

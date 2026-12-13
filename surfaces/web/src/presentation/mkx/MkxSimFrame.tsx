@@ -4,7 +4,7 @@ import { makeNonce, readM3ETokens } from '../canvas-theme.ts';
 import { usePageDocState } from '../page-doc-state.ts';
 import { binding, type Binding } from './capture.ts';
 import { isRecord, safeParseJson } from '../../shared/safe-values.ts';
-import { brush, numeric, raw, type NodeProps } from './bindings.ts';
+import { brush, format, numeric, raw, type NodeProps } from './bindings.ts';
 
 function simTheme() {
   const { theme, tokens } = readM3ETokens();
@@ -34,14 +34,36 @@ function readSnapshot(patch: unknown, keys: string[], inputs: SimState) {
   return { kind: 'sim-snapshot', inputs, state, elapsedSec: patch.elapsedSec };
 }
 
+function formatSimInputs(inputs: unknown): string {
+  if (!isRecord(inputs)) return '';
+  return Object.entries(inputs)
+    .filter(([, value]) => typeof value === 'number' || typeof value === 'boolean')
+    .map(([key, value]) => `${key}=${typeof value === 'number' ? format(value) : String(value)}`)
+    .join('，');
+}
+
 function SnapshotFields({ keys, target, inputs }: { keys: string[]; target: Binding; inputs: SimState }) {
+  if (!keys.length) {
+    const saved = target.data.kind === 'sim-snapshot' ? formatSimInputs(target.data.inputs) : '';
+    return <div className="mkx-node mkx-draw">
+      <button type="button" disabled={target.disabled}
+        onClick={() => target.structured({ kind: 'sim-snapshot', inputs })}>记录当前参数</button>
+      {saved && <small role="status">已记录参数：{saved}</small>}
+    </div>;
+  }
+  return <StateFields keys={keys} target={target} inputs={inputs} />;
+}
+
+function StateFields({ keys, target, inputs }: { keys: string[]; target: Binding; inputs: SimState }) {
   const saved = isRecord(target.data.state) ? target.data.state : {};
+  const savedInputs = target.data.kind === 'sim-snapshot' ? formatSimInputs(target.data.inputs) : '';
   const [draft, edit] = useState<Record<string, string>>({});
   const [elapsedSec, setElapsed] = useState(Number(target.data.elapsedSec ?? 0));
   const state = Object.fromEntries(keys.map(key => [key, Object.hasOwn(draft, key) ? safeParseJson(draft[key]) : saved[key]]));
   const sample = readSnapshot({ state, elapsedSec }, keys, inputs);
   return <fieldset className="mkx-node mkx-draw" disabled={target.disabled}>
     <legend>{target.label} · 仿真状态</legend>
+    {savedInputs && <small>已记录参数：{savedInputs}</small>}
     <label>时间（秒）<input type="number" min={0} step="any" value={elapsedSec}
       onChange={e => setElapsed(Number(e.target.value))} /></label>
     <small>填写数值、true、false 或数组，如 [1,2]。</small>
@@ -156,14 +178,21 @@ function Session({ node, scene }: NodeProps) {
       </div>
       {target && captureKeys && !loading && !failed && <>
         <button type="button" disabled={target.disabled} onClick={() => {
-          pending.current = simPatch(
+          const inputs = simPatch(
             { ...scene.vars, ...values, ...(known.current ?? {}) },
             bind?.filter(k => !captureKeys.includes(k)) ?? [],
           );
+          if (!captureKeys.length) return target.structured({ kind: 'sim-snapshot', inputs });
+          pending.current = inputs;
           post('snapshot');
-        }}>记录当前状态</button>
+        }}>{captureKeys.length ? '记录当前状态' : '记录当前参数'}</button>
         <small role="status">{invalid ? '当前状态不完整，请调整后重试。' :
-          target.data.kind === 'sim-snapshot' && '已记录 ' + target.data.elapsedSec + ' 秒处的状态'}</small>
+          target.data.kind === 'sim-snapshot' && (captureKeys.length
+            ? '已记录 ' + target.data.elapsedSec + ' 秒处的状态'
+            : (() => {
+                const recorded = formatSimInputs(target.data.inputs);
+                return recorded ? '已记录参数：' + recorded : '已记录当前参数';
+              })())}</small>
       </>}
       {slow && <small role="status">这段演示运行较慢，已自动暂停。可以重试或重置演示。</small>}
       {loading && controls && <div aria-hidden="true" className="mkx-sim-reserve" />}

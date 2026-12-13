@@ -235,6 +235,7 @@ export type AuthoredQuestionDraftInput = {
   };
   readonly verification?: { readonly status: string; readonly method?: string; readonly summary?: string };
   readonly format?: 'text' | 'interactive';
+  readonly mkx?: { readonly kind: 'mkx'; readonly source: string; readonly fallback: string };
   readonly interaction?: Readonly<Record<string, unknown>>;
   readonly response_schema?: readonly Readonly<Record<string, unknown>>[];
   readonly assessment_contract?: readonly Readonly<Record<string, unknown>>[];
@@ -242,6 +243,7 @@ export type AuthoredQuestionDraftInput = {
 type AuthoredQuestionDraft = {
   readonly key: string;
   readonly question: JsonObject;
+  readonly mkxRelease?: ReturnType<typeof freezeQuestionAssessment>;
   readonly parentEdge?: JsonObject;
   readonly meta?: JsonObject;
   readonly edges: { name: string; value: JsonObject }[];
@@ -460,7 +462,8 @@ export async function buildAuthoredQuestionDrafts(input: {
       conceptIds: draft.conceptIds?.length ? draft.conceptIds : (input.conceptIds ?? []),
     };
     if (draft.parts === undefined) return [entry];
-    if (!input.learner || draft.format === 'interactive' || draft.interaction || draft.response_schema || draft.assessment_contract)
+    if (!input.learner || draft.format === 'interactive' || draft.interaction || draft.mkx ||
+        draft.response_schema || draft.assessment_contract)
       invalid('parts', '组合题需要内核学习者作用域和文字题契约。');
     const labels = new Set<string>();
     array(draft.parts, 'parts', 6, 1);
@@ -511,6 +514,9 @@ export async function buildAuthoredQuestionDrafts(input: {
     }
     if (draft.format !== undefined && draft.format !== 'text' && draft.format !== 'interactive') invalid('format', '题目形式无效。');
     const interaction = opt(draft.interaction, v => jsonObject(v, 'interaction'));
+    if (draft.mkx && (interaction || !draft.response_schema || !draft.assessment_contract)) {
+      invalid('mkx', '交互题须提供独立题面、作答位与评估标准。');
+    }
     const title = draft.title?.trim() || safeSlice(prompt, 80);
     const sub = parent
       ? buildSubQuestionAsset({ learner: input.learner!, parent, title, prompt, answer, ...compact({ rubric }) })
@@ -518,6 +524,7 @@ export async function buildAuthoredQuestionDrafts(input: {
     if (sub?.basis) basis.push(...sub.basis);
     const blocks = [
       ...(sub?.blocks ?? questionTextBlocks(prompt, answer, rubric)),
+      ...(draft.mkx ? [{ id: 'mkx', parentId: null, body: draft.mkx }] : []),
       ...(interaction ? [{ id: 'interaction', parentId: null, body: { kind: 'interaction', view: interaction } }] : []),
       ...(explanation ? [{ id: 'explanation', parentId: null, body: { kind: 'text', text: explanation } }] : []),
       ...(draft.verification?.status === 'unverified' ? [{
@@ -539,24 +546,27 @@ export async function buildAuthoredQuestionDrafts(input: {
         basis: basis.length ? basis : undefined,
       }),
     };
-    const question = guard('drafts', '题目不符合题库事实契约。', () => {
+    const { question, mkxRelease } = guard('drafts', '题目不符合题库事实契约。', () => {
       const parsed = parseQuestionDraft({ id, asset, purpose });
       if (!('asset' in parsed)) throw new Error('题目缺少资产体。');
-      if (parsed.asset.response_schema !== undefined && parsed.asset.assessment_contract !== undefined) {
-        const frozen = freezeQuestionAssessment(parsed.asset, { id, rev: 1 as Revision }).items[0]!;
+      const question = { id, asset: parsed.asset, purpose } as unknown as JsonObject;
+      const release = parsed.asset.response_schema && parsed.asset.assessment_contract
+        ? freezeQuestionAssessment(parsed.asset, { id, rev: 1 as Revision }) : undefined;
+      const frozen = release?.items[0];
+      if (frozen) {
         for (const criterion of frozen.criteria)
           if (isExtendedQuestionEvaluator(criterion.evaluator)) validateExtendedQuestionCriterion(criterion, frozen.slots);
       }
-      return { id, asset: parsed.asset, purpose } as unknown as JsonObject;
+      return { question, mkxRelease: draft.mkx ? release : undefined };
     });
-    return { question, basis, concepts };
+    return { question, basis, concepts, mkxRelease };
   }
 
   const questions: { readonly id: FactId; readonly prompt: string; readonly difficulty?: string; readonly draftIndex: number }[] = [];
   const projected: AuthoredQuestionDraft[] = [];
   for (const item of entries) {
     const { draft, id, key } = item;
-    const { question, basis, concepts } = prepareQuestion(item);
+    const { question, basis, concepts, mkxRelease } = prepareQuestion(item);
     const edges: AuthoredQuestionDraft['edges'] = [];
     if ('isParent' in item) {
       projected.push({ key, question, edges });
@@ -573,7 +583,7 @@ export async function buildAuthoredQuestionDrafts(input: {
     };
     const parentEdge = 'parent' in item ? await relation('part_of', 'question', item.parent, `question-part:${item.order}`) : undefined;
     const meta = questionMetadataDraft({ id }, draft, { purpose, questionEpoch, basis, concepts });
-    projected.push({ key, question, ...compact({ parentEdge }), meta, edges });
+    projected.push({ key, question, ...compact({ parentEdge, mkxRelease }), meta, edges });
     // The authoring receipt has no material resolver. Keep the pinned reference on the asset, expand only the receipt.
     const prompt = 'parent' in item ? formatQuestionPromptWithSharedMaterials({
       prompt: item.prompt, sharedMaterials: [{ pieces: [{ text: drafts[item.draftIndex]!.prompt }] }],
