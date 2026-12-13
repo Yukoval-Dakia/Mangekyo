@@ -535,13 +535,17 @@ export function collectToolCitations(allowedCitationIds: Set<string>, content: s
   collectAllowedCitationIds(preview, allowedCitationIds);
 }
 
+const RECALL_CITATION_TYPES = new Set([
+  'companion.claim', 'companion.memoryAssertion', 'companion.mistakeCrystal', 'activity.studyTurn', 'activity.workbookAttempt',
+]);
+
 export function companionRecallCitations(context: AssembledLearnerContext | undefined) {
   const refs = new Map(context?.witnesses.map(witness => [`${witness.id}:${witness.rev}`, witness]));
   return (context?.blocks ?? []).flatMap(block => {
     if ((block.id !== 'B6' && block.id !== 'B7') || !block.renderedText) return [];
     return block.items.flatMap((item, index) => {
       const witness = refs.get(`${item.factId}:${item.rev}`);
-      if (!witness || !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(witness.id)) return [];
+      if (!witness || !RECALL_CITATION_TYPES.has(witness.type) || !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(witness.id)) return [];
       return [{ witness, block: block.id, index: index + 1 }];
     });
   });

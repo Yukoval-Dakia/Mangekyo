@@ -24,18 +24,22 @@ describe('inline-citations', () => {
         omissions: [], watermark: [], staleFallbackUsed: false,
         blocks: [{
           id: 'B7', cache: 'dynamic', estimatedTokens: 24, provenance: 'learner_declared', renderedText: text,
-          items: [{ text, factId: validA, rev: 1, sourceLabel: '先前作答', surfacesVisible: ['copilot'] }],
+          items: [
+            { text: '你上次跟读「Hello」时自评「还差口气」。', factId: validB, rev: 1, sourceLabel: '跟读自评', surfacesVisible: ['copilot'] },
+            { text, factId: validA, rev: 1, sourceLabel: '先前作答', surfacesVisible: ['copilot'] },
+          ],
         }],
         witnesses: [
+          { id: validB, rev: 1, epoch: '0', type: 'activity.shadowObservation' },
           { id: validA, rev: 1, epoch: '0', type: 'activity.studyTurn' },
-          { id: validB, rev: 1, epoch: '0', type: 'content.asset' },
         ],
       },
     });
     expect(result.message).toBe(`记得上个月那道分数题吗？[[cite:${validA}]]`);
     const messages = bodyOf(send.mock.calls[0]?.[1]).messages as { content: string }[];
     const prompt = messages.map(message => message.content).join('\n');
-    expect(prompt).toContain(`B7 第 1 条 [[cite:${validA}]]`);
+    expect(prompt).toContain(`B7 第 2 条 [[cite:${validA}]]`);
+    expect(prompt).not.toContain(`[[cite:${validB}]]`);
     expect(prompt).toContain(`<data label="B7">\n${text}\n</data>`);
     expect(prompt).toContain('禁用数据库汇报腔');
     expect(prompt).toContain('还记得上个月那道题吗？');
