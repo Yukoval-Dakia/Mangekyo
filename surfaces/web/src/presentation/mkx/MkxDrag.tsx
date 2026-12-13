@@ -143,23 +143,29 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
   const max = bounds[1] ?? (angle ? 180 : path ? 1 : vertical ? box.y + box.height : box.x + box.width);
   const cx = numeric(a.cx, vars, box.x + box.width / 2);
   const cy = numeric(a.cy, vars, box.y + box.height / 2);
-  const value = target?.value ? Number(target.value) :
-    typeof target?.data.x === 'number' ? target.data.x : vars[first] ?? (target ? numeric(vertical ? a.y : a.x, vars) : 0);
-  const x = vertical ? numeric(a.x, vars, cx) : value;
-  const savedY = typeof target?.data.y === 'number' ? target.data.y : vars[second!] ?? (target ? numeric(a.y, vars) : 0);
-  const y = xy ? savedY : vertical ? value : numeric(a.y, vars, cy);
+  const firstChild = node.children.find(n => n.kind === 'element');
+  const custom = Boolean(firstChild);
+  const boundState = Boolean(first && first in vars) || Boolean(second && second in vars);
+  const baseX = numeric(a.x ?? firstChild?.attrs.cx ?? firstChild?.attrs.x, vars, 0);
+  const baseY = numeric(a.y ?? firstChild?.attrs.cy ?? firstChild?.attrs.y, vars, 0);
+  const hasScalar = Boolean(target?.value) && Number.isFinite(Number(target?.value));
+  const value = hasScalar ? Number(target!.value) :
+    typeof target?.data.x === 'number' ? target.data.x : vars[first] ?? (target ? (angle ? 0 : vertical ? baseY : baseX) : 0);
+  const x = vertical ? numeric(a.x, vars, custom ? baseX : cx) : value;
+  const savedY = typeof target?.data.y === 'number' ? target.data.y : vars[second!] ?? (target ? baseY : 0);
+  const y = xy ? savedY : vertical ? value : numeric(a.y, vars, custom ? baseY : cy);
   const pathName = raw(a.path);
   const inline = path ? sanitizeStreamingSvgPath(pathName) : '';
   const events = brush(node, scene);
   const [position, setPosition] = useState<Point>();
-  const custom = node.children.some(n => n.kind === 'element');
+  const followCustom = Boolean(target && custom && !boundState);
   useLayoutEffect(() => {
-    if (!group.current || !path || custom || xy || max <= min) return;
+    if (!group.current || !path || (custom && !followCustom) || xy || max <= min) return;
     const at = track(group.current, pathName);
     const next = at?.(clamp((value - min) / (max - min), 0, 1));
     setPosition(old => old?.x === next?.x && old?.y === next?.y ? old : next);
     // Each new document prefix or state snapshot can move a referenced path without changing its id.
-  }, [path, pathName, value, min, max, custom, xy, scene.vars]);
+  }, [path, pathName, value, min, max, custom, followCustom, xy, scene.vars]);
 
   function handle() {
     if (custom && !target) return children;
@@ -169,10 +175,15 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
       const radians = value * Math.PI / 180;
       point = { x: cx + radius * Math.cos(radians), y: cy + radius * Math.sin(radians) };
     } else if (path && !xy) point = position ?? { x: cx, y: cy };
+    const dx = point.x - baseX;
+    const dy = point.y - baseY;
+    const shift = followCustom
+      ? angle ? (value ? `rotate(${value} ${cx} ${cy})` : undefined) : (dx || dy ? `translate(${dx} ${dy})` : undefined)
+      : undefined;
     return <>
       {target && !locked && <circle cx={point.x} cy={point.y} r={1} fill="transparent" stroke="transparent"
         vectorEffect="non-scaling-stroke" strokeWidth={46} pointerEvents="all" />}
-      {custom ? children : <circle cx={point.x} cy={point.y} r={8}
+      {custom ? (shift ? <g transform={shift}>{children}</g> : children) : <circle cx={point.x} cy={point.y} r={8}
         fill={events['data-sym-tone'] ? 'currentColor' : 'var(--primary)'} stroke="var(--surface-container-lowest)" />}
     </>;
   }
@@ -181,8 +192,10 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
     const hit = magnet ? detent(n, stops, Math.min(8, (max - min) * 0.04)) : undefined;
     setSnapped(hit !== undefined);
     const value = clamp(hit ?? n, min, max);
-    if (target) target.change({ kind: 'numeric', value, unit: null });
-    else scene.update({ [first]: value });
+    if (target) {
+      target.change({ kind: 'numeric', value, unit: null });
+      if (first && first in vars) scene.update({ [first]: value });
+    } else scene.update({ [first]: value });
   }
 
   function pair(p: Point, magnet: boolean) {
@@ -201,8 +214,10 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
     setSnapped(selected !== p);
     const x = clamp(selected.x, bounds[0] ?? box.x, bounds[2] ?? box.x + box.width);
     const y = clamp(selected.y, bounds[1] ?? box.y, bounds[3] ?? box.y + box.height);
-    if (target) target.structured({ kind: 'point', x, y });
-    else scene.update({ [first]: x, [second]: y });
+    if (target) {
+      target.structured({ kind: 'point', x, y });
+      if (first && second && first in vars && second in vars) scene.update({ [first]: x, [second]: y });
+    } else scene.update({ [first]: x, [second]: y });
   }
 
   function along(el: SVGGElement, point: Point, step = 0) {

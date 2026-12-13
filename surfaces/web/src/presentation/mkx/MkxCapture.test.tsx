@@ -232,3 +232,28 @@ it('treats root slot maps as controlled and never edits a locked list or pair', 
   await clickElement(button('撤销'));
   expect(report).not.toHaveBeenCalled();
 });
+
+it('translates custom Drag children without State to recorded slot coordinates and in readOnly playback', async () => {
+  const source = stage(
+    '<Drag bindSlot="pt"><Circle cx="10" cy="10" r="8"/></Drag>' +
+    '<Drag bindSlot="sx" axis="x" bounds={[0,100]}><Circle cx="10" cy="20" r="6"/></Drag>' +
+    '<Drag bindSlot="ang" mode="angle" cx={50} cy={50} bounds={[0,360]}><Line x1="50" y1="50" x2="80" y2="50"/></Drag>',
+  );
+  await show(source);
+  const handles = () => mounted.container.querySelectorAll('.mkx-Drag');
+  await pressKey(handles()[0]!, 'ArrowRight');
+  await pressKey(handles()[0]!, 'ArrowDown');
+  expect(last().value).toEqual({ kind: 'point', x: 11, y: 11 });
+  expect(handles()[0]!.querySelector('g[transform]')?.getAttribute('transform')).toBe('translate(1 1)');
+  await pressKey(handles()[1]!, 'ArrowRight');
+  expect(last()).toEqual({ kind: 'numeric', value: 11, unit: null });
+  expect(handles()[1]!.querySelector('g[transform]')?.getAttribute('transform')).toBe('translate(1 0)');
+  await mounted.rerender(<MkxBlock mode="assessment" readOnly source={source} onSlotChange={report} slotValues={{
+    pt: { kind: 'structured', value: { kind: 'point', x: 45, y: 30 } },
+    sx: { kind: 'numeric', value: 60, unit: null },
+    ang: { kind: 'numeric', value: 90, unit: null },
+  }} />);
+  expect(handles()[0]!.querySelector('g[transform]')?.getAttribute('transform')).toBe('translate(35 20)');
+  expect(handles()[1]!.querySelector('g[transform]')?.getAttribute('transform')).toBe('translate(50 0)');
+  expect(handles()[2]!.querySelector('g[transform]')?.getAttribute('transform')).toBe('rotate(90 50 50)');
+});
