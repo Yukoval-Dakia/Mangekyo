@@ -41,6 +41,7 @@
     "./views/question-structure": "./views/question-structure.ts",
     "./views/question-verification": "./views/question-verification.ts",
     "./views/reading-preflight": "./views/reading-preflight.ts",
+    "./views/reading-position": "./views/reading-position.ts",
     "./views/source-gap-cut": "./views/source-gap-cut.ts",
     "./views/source-reconciler": "./views/source-reconciler.ts",
     "./views/study-method-template": "./views/study-method-template.ts",

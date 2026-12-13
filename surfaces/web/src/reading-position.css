@@ -1,0 +1,10 @@
+@layer surfaces {
+  .reading-resume.text-button {
+    padding-inline: 0;
+    color: var(--on-surface-variant);
+    font-weight: 500;
+    text-align: start;
+  }
+  .reading-resume-open > .m3e-collapse,
+  .reading-resume-open > .m3e-collapse > .m3e-collapse-inner { transition: none; }
+}

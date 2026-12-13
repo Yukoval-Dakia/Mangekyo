@@ -38,6 +38,7 @@ import { previewLearnerContext } from './learner-context.ts';
 import { openMotifBreakdown } from './motif-breakdown.ts';
 import type { openOrganizer, openRelationReview } from './organizer.ts';
 import { openPacketTriageService } from './packet-triage.ts';
+import { createReadingPositionRoutePack } from './reading-position.ts';
 import { createStrategicAlignmentRoutePack, openStrategicAlignment } from './strategic-alignment.ts';
 import { createStudioCritiqueRoutePack } from './studio-critique-routes.ts';
 import type { openTextbook } from './textbook.ts';
@@ -363,6 +364,7 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     createStrategicAlignmentRoutePack(openStrategicAlignment(db))(kit);
     createStudioCritiqueRoutePack({ db })(kit);
     createBusSurfaceRoutePack(db)(kit);
+    createReadingPositionRoutePack(db)(kit);
     post('/api/materials/:ulid/public-link', (input, [sourceId]) => handlePublicLinkRead(db, { ...input, sourceId }, deps.publicLinkDeps));
     for (const decision of ['accept', 'reject'] as const) {
       postOne(`/api/proposals/:seg/${decision}`, (id, input) =>

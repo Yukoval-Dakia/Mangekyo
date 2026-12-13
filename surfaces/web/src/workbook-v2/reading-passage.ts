@@ -29,8 +29,11 @@ export function numberParagraphs(text: string, options: { readonly start?: numbe
   const paragraphs: NumberedParagraph[] = [];
   const start = options.start ?? 1;
   const scope = options.scope ?? '';
-  for (const piece of normalized.split(/\n{2,}/)) {
+  let offset = 0;
+  for (const piece of normalized.split(/(\n{2,})/)) {
     const trimmed = piece.trim();
+    const trimmedOffset = offset + piece.length - piece.trimStart().length;
+    offset += piece.length;
     if (!trimmed) continue;
     const body = trimmed.replace(softBreak, '');
     const anchor = `${scope}p${String(start + paragraphs.length).padStart(2, '0')}`;
@@ -39,7 +42,7 @@ export function numberParagraphs(text: string, options: { readonly start?: numbe
       text: body,
       anchor,
       sentences: anchorSentences(anchor, body),
-      source: { text: trimmed, offset: normalized.indexOf(trimmed) },
+      source: { text: trimmed, offset: trimmedOffset },
     });
   }
   return paragraphs;
