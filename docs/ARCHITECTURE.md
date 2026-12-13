@@ -37,7 +37,7 @@ packages/contracts              ← @mangekyo/contracts：零外部依赖的跨�
 - **离线校准边界**：本仓库**不存在** `research/gpu-lab/` 目录。GPU 群体先验校准与离线标杆对照在仓库外独立进行，线上只读加载经人工评审、版本固定入仓的紧凑 JSON 先验包（`executors/python-deriver/priors/`），`executors/python-deriver/` 永久保持纯 Python stdlib、零 GPU/网络/PyTorch/numpy/scipy 依赖（[ADR-0011](adr/0011-dynamic-learning-environment-and-cognition-v4.md)）。
 - **依赖方向硬规则**（由 `scripts/check-structure.mjs` 与 `kernel/test/package-boundary/check.mjs` 强制校验）：
   - `packages/contracts/` 零外部依赖，仅允许包内相对导入（严禁依赖 `packages/presentation-runtime`）。
-  - `packages/presentation-runtime/`（[ADR-0016](adr/0016-presentation-runtime-and-contracts-slim.md)、[ADR-0041](adr/0041-genui-4-streaming-mkx.md)）零第三方外部依赖、零 Node/网络/存储访问，仅允许包内相对导入与 `@mangekyo/contracts`。
+  - `packages/presentation-runtime/`（[ADR-0016](adr/0016-presentation-runtime-and-contracts-slim.md)、[ADR-0041](adr/0041-genui-4-streaming-mkx.md)、[ADR-0042](adr/0042-genui-4-composable-assessment.md)）零第三方外部依赖、零 Node/网络/存储访问，仅允许包内相对导入与 `@mangekyo/contracts`。
   - `kernel/` 不依赖任何 `packages/presentation-runtime`、`modules/*`、`executors/*`、`runtime/*` 或 `surfaces/*`（仅可引用 `@mangekyo/contracts`）。
   - `modules/*` 仅允许依赖 `@mangekyo/kernel`（包根）、`@mangekyo/contracts`、`@mangekyo/presentation-runtime` 及其他模块真实公开的 `./facts/*`、`./slots/*`、`./views/*` 导出；严禁触达 `Db`、SQL、网络、`process.env`、模型 SDK、Agent SDK 或跨模块内部路径。
   - `executors/*` 仅允许依赖 `@mangekyo/kernel`、`@mangekyo/contracts`、`@mangekyo/presentation-runtime` 与自身外部适配依赖，不得依赖 `modules/*`、`runtime/*` 或 `surfaces/*`。
