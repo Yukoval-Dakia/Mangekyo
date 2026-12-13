@@ -54,19 +54,32 @@ const invalidForecast = () => new Error('保持预测请求格式无效。');
 const forecastItem = patternParser(ITEM_ID_PATTERN, invalidForecast);
 const priorAttempt = factIdParser(() => new Error('需要记录标识。'));
 
+function forecastField<T>(field: string, value: unknown, parse: (value: unknown) => T): T {
+  try {
+    return parse(value);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : invalidForecast().message;
+    throw Object.assign(new Error(message), { field, missing: value === undefined });
+  }
+}
+
 export function retentionFreezeRequest(input: Record<string, unknown>) {
   const { requestId, priorAttemptIds = [], through, condition: requested = 'same-item' } = input;
-  const itemId = forecastItem(input.itemId);
-  const condition = parseEnum(requested, ['same-item', 'variant'], invalidForecast);
-  const ids = parseUniqueList(priorAttemptIds, 10, priorAttempt, id => id, invalidForecast).sort();
-  return { requestId: workbookRequestId(requestId), itemId, priorAttemptIds: ids, through: retentionDeadline(through), condition };
+  const itemId = forecastField('itemId', input.itemId, forecastItem);
+  const condition = forecastField('condition', requested, value => parseEnum(value, ['same-item', 'variant'] as const, invalidForecast));
+  const ids = forecastField('priorAttemptIds', priorAttemptIds, value => parseUniqueList(value, 10, priorAttempt, id => id, invalidForecast));
+  return {
+    requestId: forecastField('requestId', requestId, workbookRequestId),
+    itemId, priorAttemptIds: ids.sort(), through: forecastField('through', through, retentionDeadline), condition,
+  };
 }
 
 export function retentionFollowupRequest(input: Record<string, unknown>) {
+  const scheduledAt = forecastField('scheduledAt', input.scheduledAt, retentionDeadline);
+  const requestId = forecastField('requestId', input.requestId, workbookRequestId);
   if (Object.keys(input).length !== 2) throw invalidForecast();
-  const scheduledAt = retentionDeadline(input.scheduledAt);
   return {
-    requestId: workbookRequestId(input.requestId), scheduledAt,
+    requestId, scheduledAt,
     through: retentionDeadline(new Date(Date.parse(scheduledAt) + 86_400_000).toISOString()),
   };
 }

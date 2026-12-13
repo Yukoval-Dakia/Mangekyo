@@ -1,6 +1,7 @@
 import type { Db, DurableJobManager } from '@mangekyo/kernel/host-api';
 import type { RoutePack } from '../core/context.ts';
-import { studioLearner } from '../core/identity.ts';
+import { readJsonBody, sendJson } from '../core/endpoint-kit.ts';
+import { clientRequest, studioLearner } from '../core/identity.ts';
 import { openFacultyDraftShelf } from './faculty-artifacts.ts';
 import type { openPlaybookEffectiveness, openStandingMandates } from './faculty-orchestrator.ts';
 import type { openKnowledgeMaintenance } from './research-maintenance.ts';
@@ -14,17 +15,16 @@ export type ResearchRouteDeps = {
   readonly retentionComparison: ReturnType<typeof openRetentionComparison>; readonly transparency: ReturnType<typeof openTransparency>;
   readonly maintenance?: ReturnType<typeof openKnowledgeMaintenance>; readonly playbooks?: ReturnType<typeof openPlaybookEffectiveness>;
   readonly mandates?: ReturnType<typeof openStandingMandates>;
-  readonly jobs?: DurableJobManager; readonly includeExamForecast?: boolean;
+  readonly jobs?: DurableJobManager;
 };
 
 export function createResearchRoutePack(deps: ResearchRouteDeps): RoutePack {
   const { db, research, retention, retentionComparison, transparency, maintenance, jobs } = deps;
   return kit => {
-    const { json, get, post, put, pendingStatus, getOne, putOne, postOne } = kit;
+    const { get, post, put, pendingStatus, getOne, putOne, postOne } = kit;
     get('/api/ai/activity', () => transparency.aiActivity());
     get('/api/knowledge/graph', (_p, url) => transparency.knowledgeGraph(url.searchParams));
     get('/api/memory/overview', (_p, url) => transparency.memoryOverview(url.searchParams));
-    if (deps.includeExamForecast !== false) get('/api/plan/exam-forecast', () => transparency.examForecast());
     get('/api/research/settings', () => research.read());
     put('/api/research/settings', input => research.configure(input));
     get('/api/research/overnight-digest', () => transparency.overnightDigest());
@@ -43,9 +43,14 @@ export function createResearchRoutePack(deps: ResearchRouteDeps): RoutePack {
       kit.offline('/api/research/standing-directives', deps.mandates.write);
     }
     if (maintenance) {
-      json('POST', '/api/research/maintenance/run', (_p, url) => {
+      kit.raw('POST', '/api/research/maintenance/run', async (req, res, _params, url) => {
         const force = !url.searchParams.has('automatic');
-        return jobs ? jobs.runAndWait('research_maintenance', { force }) : maintenance.run({ force });
+        const hasBody = Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding'] !== undefined;
+        const input = hasBody ? await readJsonBody(req) : {};
+        const requestId = input.requestId === undefined ? undefined : clientRequest(input.requestId);
+        const options = { force, ...(requestId ? { requestId } : {}) };
+        if (jobs) sendJson(res, 202, { job: await jobs.start('research_maintenance', options) });
+        else sendJson(res, 200, await maintenance.run(options));
       });
     }
     get('/api/papers/:ulid/attempts/:ulid/research-permission', ([p, a]) => research.permission(p!, a!));

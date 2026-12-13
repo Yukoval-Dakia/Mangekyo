@@ -45,7 +45,7 @@ function studio(mode) {
 const base = 'http://127.0.0.1:' + port;
 const api = studioJsonApi(base, (response, path, body, status = 200) =>
   assert.equal(response.status, status, path + ' ' + JSON.stringify(body)));
-const post = (action, fields, status) => api('notion/selections/' + action,
+const post = (action, fields, status) => api('connectors/notion/selections/' + action,
   { deletionWatermark: '0', expectedEpoch: '1', selectionId: 'course', ...fields }, 'POST', status);
 const reader = { id: 'studio:learning-reader', purpose: 'learning' };
 const pool = new pg.Pool({ connectionString: database, options: '-c search_path=' + schema });
@@ -59,7 +59,7 @@ async function until(probe) {
 let temporalConnection;
 try {
   studio('web');
-  await until(async () => (await fetch(base + '/api/notion/settings').catch(() => undefined))?.ok);
+  await until(async () => (await fetch(base + '/api/connectors/notion/settings').catch(() => undefined))?.ok);
   await post('grant', { requestId: 'grant-course', expectedEpoch: '0', root: { kind: 'data-source', id: root },
     preset: 'learning', recipients: [reader] });
   const first = await post('sync', { requestId: 'sync-first' });

@@ -10,7 +10,7 @@ import { isUlidToken } from './recall-budget.ts';
 
 export class AdversarialInputError extends Error {
   readonly reason: 'malformed' | 'unavailable' | 'ineligible';
-  constructor(reason: AdversarialInputError['reason'], message: string) {
+  constructor(reason: AdversarialInputError['reason'], message: string, readonly field?: string) {
     super(message);
     this.reason = reason;
   }
@@ -42,21 +42,22 @@ const conceptOf = (fact: RawFlowFact | undefined, id = fact?.id) => {
   const data = optionalRecord(fact?.data);
   return id !== undefined && data?.kind === 'concept' ? { id, title: text(data.title, 120) } : undefined;
 };
-const optionalUlid = (value: unknown, label: string): string | undefined => {
+const optionalUlid = (value: unknown, label: string, field: string): string | undefined => {
   if (value === undefined) return undefined;
-  if (!isUlidToken(value)) throw new AdversarialInputError('malformed', `${label}无效。`);
+  if (!isUlidToken(value)) throw new AdversarialInputError('malformed', `${label}无效。`, field);
   return value;
 };
 
 export function parseAdversarialInput(raw: unknown): AdversarialRequestInput {
   const v = optionalRecord(raw) ?? {};
-  if (v.kind !== 'spot_the_flaw' && v.kind !== 'mastery_bridge') throw new AdversarialInputError('malformed', '活动类型无效。');
+  if (v.kind !== 'spot_the_flaw' && v.kind !== 'mastery_bridge')
+    throw new AdversarialInputError('malformed', '活动类型无效。', 'kind');
   return compact({
     kind: v.kind,
-    questionId: optionalUlid(v.questionId, '题目标识'),
-    attemptId: optionalUlid(v.attemptId, '作答标识'),
-    conceptId: optionalUlid(v.conceptId, '概念标识'),
-    targetConceptId: optionalUlid(v.targetConceptId, '目标概念标识'),
+    questionId: optionalUlid(v.questionId, '题目标识', 'questionId'),
+    attemptId: optionalUlid(v.attemptId, '作答标识', 'attemptId'),
+    conceptId: optionalUlid(v.conceptId, '概念标识', 'conceptId'),
+    targetConceptId: optionalUlid(v.targetConceptId, '目标概念标识', 'targetConceptId'),
     learnerStickingPoint: text(v.learnerStickingPoint),
   } as const);
 }

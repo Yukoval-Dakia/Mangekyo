@@ -17,7 +17,7 @@ describe('MAN-112 /api/research/overnight-digest HTTP surface', () => {
       const transparency = openTransparency(db);
       // 仅覆盖新增的两条路由：其余 research/retention 依赖在本用例中不被调用。
       const pack = createResearchRoutePack({
-        db, transparency, includeExamForecast: false,
+        db, transparency,
         research: {} as ResearchRouteDeps['research'], retention: {} as ResearchRouteDeps['retention'],
         retentionComparison: {} as ResearchRouteDeps['retentionComparison'],
       });

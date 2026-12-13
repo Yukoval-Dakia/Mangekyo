@@ -20,7 +20,7 @@ describe('MAN-168 /api/research/silent-receipts', () => {
       const carePause = openCarePause(db, companion);
       const transparency = openTransparency(db, undefined, studioLearner, { carePaused: carePause.paused });
       const pack = createResearchRoutePack({
-        db, transparency, includeExamForecast: false,
+        db, transparency,
         research: {} as ResearchRouteDeps['research'], retention: {} as ResearchRouteDeps['retention'],
         retentionComparison: {} as ResearchRouteDeps['retentionComparison'],
       });

@@ -33,8 +33,8 @@ import {
   workspaceRouteRevision,
 } from '../core/harness.ts';
 import {
-  confirmedTeachingMethod, firstTurn, learningToolsMethod, methodName, modelRecipientId, nextTurn, purpose,
-  requestCommand, RequestError, slotType, studioHost, studioLearner, studioModule, textbookUndoId,
+  confirmedTeachingMethod, fieldError, firstTurn, learningToolsMethod, methodName, modelRecipientId, nextTurn, purpose,
+  requestCommand, RequestError, requestText, slotType, studioHost, studioLearner, studioModule, textbookUndoId,
 } from '../core/identity.ts';
 import { attachmentCurrent, attachmentSources, readMaterialText, readOwnStudyTurn, textSlice } from '../core/reading.ts';
 import { blockUnconfirmedTeachingWork, cancelPendingTurnWork, readSubmittedTurnReplay } from '../core/session-effects.ts';
@@ -157,7 +157,6 @@ export function scheduleSessionTitle(
     .finally(() => { titleInFlight.delete(input.sessionId); });
 }
 
-export { introductoryStudyCases as cases } from '@mangekyo/teaching/examples';
 export { unconfirmedReplyMessage, unavailableReplyMessage } from '@mangekyo/teaching/session-feedback';
 export { readOwnStudyTurn, RequestError };
 
@@ -178,7 +177,7 @@ const readOriginTurn = async (tx: ReadTransaction, session: string) =>
 export type CaseId = StudyCaseId;
 export const isAgentCase = (selected: string) => selected === 'companion' || selected === 'riding';
 export function caseId(value: unknown): CaseId {
-  if (!isStudyCaseId(value)) throw new RequestError(400, '对话类型无效。');
+  if (!isStudyCaseId(value)) throw fieldError('caseId', '对话类型无效。', value);
   return value;
 }
 
@@ -364,10 +363,6 @@ const effectiveRequest = (request: TurnRequest, turnOnly?: boolean): TurnRequest
   turnOnly ? { ...request, grants: [], currentObject: undefined, allowBackgroundUnderstanding: false } : request;
 const requestedAccount = (route: unknown) =>
   route && typeof route === 'object' && 'accountRevision' in route ? route.accountRevision : undefined;
-const requireText = (value: unknown, message: string) => {
-  if (typeof value !== 'string' || !value.trim() || value.length > 4000) throw new RequestError(400, message);
-  return value.trim();
-};
 
 export type EphemeralScratchDraft = {
   readonly cropMode: 'lasso' | 'ink'; readonly route: string; readonly title: string; readonly strokeCount: number;
@@ -422,12 +417,13 @@ function buildTurnRequest(
   attachment?: TurnRequest['attachment'],
 ): TurnRequest {
   const textbookAsk = ask === undefined ? undefined : tryOr(() => textbookAskTarget(ask));
-  if (ask !== undefined && !textbookAsk) throw new RequestError(400, '教材追问位置无效。');
+  if (ask !== undefined && !textbookAsk) throw fieldError('textbookAsk', '教材追问位置无效。', ask);
   const grants = tryOr(() => studyMcpGrants(requestedMcp));
-  if (!grants) throw new RequestError(400, '本轮 MCP 工具选择无效。');
+  if (!grants) throw fieldError('mcpGrants', '本轮 MCP 工具选择无效。', requestedMcp);
   const currentObject = studyCurrentObjectRequest(requestedObject);
-  if (currentObject === null) throw new RequestError(400, '当前学习对象须包含类型、ID 和版本。');
-  if (requestedBackground !== undefined && typeof requestedBackground !== 'boolean') throw new RequestError(400, '本轮后台理解授权无效。');
+  if (currentObject === null) throw fieldError('currentObject', '当前学习对象须包含类型、ID 和版本。', requestedObject);
+  if (requestedBackground !== undefined && typeof requestedBackground !== 'boolean')
+    throw fieldError('allowBackgroundUnderstanding', '本轮后台理解授权无效。', requestedBackground);
   return {
     id: parent ? nextTurn(session, parent) : factId(session), command: requestCommand(req),
     session, parent, answer, ...(attachment ? { attachment } : {}),
@@ -628,7 +624,7 @@ export async function openStudio(
   return {
     classrooms: openClassrooms(db, activity, hooks),
     start: async (selected: CaseId, reqId: string, question?: unknown, shared?: unknown, ...rest: unknown[]) => {
-      const answer = isAgentCase(selected) ? requireText(question, '请输入 1 至 4000 字的问题。') : null;
+      const answer = isAgentCase(selected) ? requestText(question, 'question', '请输入 1 至 4000 字的问题。', 4000) : null;
       let attachment;
       if (shared !== undefined) {
         if (selected !== 'companion') throw new RequestError(400, '请在自由对话中使用个人材料。');
@@ -640,8 +636,8 @@ export async function openStudio(
       return (await replay(req)) ?? submitOrReplay(req, selected);
     },
     answer: async (session: string, parent: unknown, input: unknown, reqId: string, ...rest: unknown[]) => {
-      const text = requireText(input, '请输入 1 至 4000 字的回答。');
-      if (!isUlid(parent)) throw new RequestError(400, '提交时须指明当前问题。');
+      const text = requestText(input, 'answer', '请输入 1 至 4000 字的回答。', 4000);
+      if (!isUlid(parent)) throw fieldError('parentId', '提交时须指明当前问题。', parent);
       const req = buildTurnRequest(reqId, session, parent, text, rest);
       const prior = await replay(req);
       if (prior) return prior;

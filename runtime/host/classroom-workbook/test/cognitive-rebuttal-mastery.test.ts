@@ -106,7 +106,7 @@ it('MAN-153 认知反驳改变图谱、学情与校准考分，撤回后恢复',
         async function readMastery() {
           const graph = await get<Awaited<ReturnType<Transparency['knowledgeGraph']>>>('/api/knowledge/graph');
           const memory = await get<Awaited<ReturnType<Transparency['memoryOverview']>>>('/api/memory/overview');
-          const forecast = await get<Awaited<ReturnType<Transparency['examForecast']>>>('/api/plan/exam-forecast');
+          const forecast = await transparency.examForecast();
           const { masteryPulse } = await get<{ masteryPulse: { blocks: { concepts: readonly {
             conceptId: string; state: string; masteryInterval?: readonly [number, number];
           }[] }[] } }>(`/api/textbooks/${page.id}`);
@@ -194,7 +194,7 @@ it('MAN-153 认知反驳改变图谱、学情与校准考分，撤回后恢复',
             expect(await readMastery()).toEqual(baseline);
             const restored = await currentForecast();
             expect(restored?.id).toBeTruthy();
-            expect(await get('/api/plan/exam-forecast')).toEqual(baseline.forecast);
+            expect(await transparency.examForecast()).toEqual(baseline.forecast);
             expect((await currentForecast())?.id).toBe(restored?.id);
           }
           const teachingGraph = '/api/knowledge/graph?purpose=teaching';

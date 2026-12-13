@@ -2,10 +2,16 @@ import { randomUUID } from 'node:crypto';
 import type { ServerResponse } from 'node:http';
 import type { ConnectorFieldSchema, ConnectorRegistry, SourceConnector } from '@mangekyo/executor-connectors';
 import type { RoutePack } from './context.ts';
-import { RequestError, requestError, sendJson } from './endpoint-kit.ts';
+import { RequestError, sendJson } from './endpoint-kit.ts';
 import type { ExternalSourceHost } from './external-source-host.ts';
+import { fieldError } from './identity.ts';
 
-export interface ConnectorRouteDeps { readonly registry: ConnectorRegistry; readonly externalSourceHost?: ExternalSourceHost; readonly mountLegacyAliases?: boolean }
+export interface ConnectorRouteDeps {
+  readonly registry: ConnectorRegistry;
+  readonly externalSourceHost?: ExternalSourceHost;
+  /** Accepted by the frozen core assembly. Only registered OAuth callbacks use legacy paths. */
+  readonly mountLegacyAliases?: boolean;
+}
 
 export { createDefaultConnectorRegistry } from './external-source-host.ts';
 
@@ -31,12 +37,12 @@ function validateConfigInput(schema: readonly ConnectorFieldSchema[], input: Rec
     const value = input[field.key];
     if (value === undefined) continue;
     if (field.type === 'boolean') {
-      if (typeof value !== 'boolean') throw new RequestError(400, `配置项 ${field.label} 必须为布尔值。`);
+      if (typeof value !== 'boolean') throw fieldError(field.key, `配置项 ${field.label} 必须为布尔值。`, value);
       continue;
     }
-    if (typeof value !== 'string') throw new RequestError(400, `配置项 ${field.label} 格式无效。`);
+    if (typeof value !== 'string') throw fieldError(field.key, `配置项 ${field.label} 格式无效。`, value);
     if (field.type === 'select' && field.options && value && !field.options.some(o => o.value === value))
-      throw new RequestError(400, `配置项 ${field.label} 选项无效。`);
+      throw fieldError(field.key, `配置项 ${field.label} 选项无效。`, value);
   }
 }
 
@@ -54,7 +60,7 @@ const sendRedirect = (res: ServerResponse, result: { location: string; clearCook
   res.writeHead(302, { Location: result.location, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'Set-Cookie': result.clearCookie }).end();
 };
 
-export function createConnectorRoutePack({ registry, externalSourceHost, mountLegacyAliases = false }: ConnectorRouteDeps): RoutePack {
+export function createConnectorRoutePack({ registry, externalSourceHost }: ConnectorRouteDeps): RoutePack {
   const requireConnector = (id: string): SourceConnector => {
     const found = registry.get(id);
     if (!found) throw new RequestError(404, `未找到连接器：${id}。`);
@@ -94,7 +100,7 @@ export function createConnectorRoutePack({ registry, externalSourceHost, mountLe
   };
   const handleDisconnect = (id: string, input: Record<string, unknown>) => {
     const connector = requireConnector(id);
-    if (input.confirmed !== true) throw requestError(400, '请确认断开外部连接。');
+    if (input.confirmed !== true) throw fieldError('confirmed', '请确认断开外部连接。', input.confirmed);
     if (!connector.disconnect) throw new RequestError(400, '该连接器不支持断开操作。');
     return runConnector(() => connector.disconnect!(modeOf(input, 'api_key'), async activeMode => { await externalSourceHost?.clearConnectorLocal?.(id, activeMode); }), 500, '断开连接失败。');
   };
@@ -115,21 +121,6 @@ export function createConnectorRoutePack({ registry, externalSourceHost, mountLe
 
   return kit => {
     const { raw, get, post, offline } = kit;
-    const mountConnector = (prefix: string, opts: { fixedId?: string; configPath: string; verifyPath: string }) => {
-      const idOf = (p: readonly string[]) => opts.fixedId ?? p[0]!;
-      const shift = opts.fixedId ? 0 : 1;
-      const cbPath = (id: string) => (opts.fixedId ? `${prefix}/oauth/callback` : `/api/connectors/${id}/oauth/callback`);
-      get(`${prefix}/settings`, (p, url) => handleSettings(idOf(p), url.host));
-      post(`${prefix}${opts.configPath}`, (input, p, req) => handleSaveConfig(idOf(p), input, req.headers.host));
-      post(`${prefix}/oauth/start`, (input, p, req, res) => handleStartOAuth(idOf(p), input, req.headers.host, cbPath(idOf(p)), v => res.setHeader('Set-Cookie', v)));
-      post(`${prefix}/oauth/disconnect`, (input, p) => handleDisconnect(idOf(p), input));
-      raw('GET', `${prefix}/oauth/callback`, async (req, res, p, url) => sendRedirect(res, await handleCallback(idOf(p), cbPath(idOf(p)), req.headers.cookie, req.headers.host, url)));
-      offline(`${prefix}/selections/(grant|revoke|sync)`, (input, _wm, p) => requireHost('mutate', '选源管理').call(externalSourceHost, idOf(p), p[shift]!, input));
-      offline(`${prefix}/sources/:ulid/(purpose|retract)`, (input, _wm, p) => requireHost('mutate', '来源管理').call(externalSourceHost, idOf(p), p[shift + 1]!, input, p[shift]!));
-      raw('GET', `${prefix}/sources/:ulid`, async (_req, res, p, url) => requireHost('read', '来源读取').call(externalSourceHost, idOf(p), p[shift]!, url.searchParams.get('view'), data => sendJson(res, 200, data)));
-      offline(`${prefix}${opts.verifyPath}`, (input, _wm, p) => requireHost('verifyResource', '远程核验').call(externalSourceHost, idOf(p), input));
-    };
-
     get('/api/connectors', async (_p, url) => ({
       connectors: await Promise.all(registry.list().map(async c => ({ descriptor: c.descriptor, status: await c.getAuthStatus(url.host) }))),
     }));
@@ -137,9 +128,25 @@ export function createConnectorRoutePack({ registry, externalSourceHost, mountLe
       const c = requireConnector(id!);
       return { descriptor: c.descriptor, connected: c.hasActiveRemote(), status: await c.getAuthStatus(url.host) };
     });
-    mountConnector('/api/connectors/:slug', { configPath: '/config', verifyPath: '/verify' });
-    if (mountLegacyAliases) {
-      for (const { prefix, connector } of registry.legacyPrefixOwners()) mountConnector(prefix, { fixedId: connector.descriptor.id, configPath: '/oauth/config', verifyPath: '/mcp/verify' });
+    get('/api/connectors/:slug/settings', ([id], url) => handleSettings(id!, url.host));
+    post('/api/connectors/:slug/config', (input, [id], req) => handleSaveConfig(id!, input, req.headers.host));
+    post('/api/connectors/:slug/oauth/start', (input, [id], req, res) =>
+      handleStartOAuth(id!, input, req.headers.host, `/api/connectors/${id}/oauth/callback`, v => res.setHeader('Set-Cookie', v)));
+    post('/api/connectors/:slug/oauth/disconnect', (input, [id]) => handleDisconnect(id!, input));
+    raw('GET', '/api/connectors/:slug/oauth/callback', async (req, res, [id], url) =>
+      sendRedirect(res, await handleCallback(id!, url.pathname, req.headers.cookie, req.headers.host, url)));
+    offline('/api/connectors/:slug/selections/(grant|revoke|sync)', (input, _wm, [id, action]) =>
+      requireHost('mutate', '选源管理').call(externalSourceHost, id!, action!, input));
+    offline('/api/connectors/:slug/sources/:ulid/(purpose|retract)', (input, _wm, [id, sourceId, action]) =>
+      requireHost('mutate', '来源管理').call(externalSourceHost, id!, action!, input, sourceId));
+    raw('GET', '/api/connectors/:slug/sources/:ulid', async (_req, res, [id, sourceId], url) =>
+      requireHost('read', '来源读取').call(externalSourceHost, id!, sourceId!, url.searchParams.get('view'), data => sendJson(res, 200, data)));
+    offline('/api/connectors/:slug/verify', (input, _wm, [id]) =>
+      requireHost('verifyResource', '远程核验').call(externalSourceHost, id!, input));
+    // A configured OAuth redirect URI is registered with the provider and can outlive a deployment.
+    for (const { prefix, connector } of registry.legacyPrefixOwners()) {
+      raw('GET', `${prefix}/oauth/callback`, async (req, res, _params, url) =>
+        sendRedirect(res, await handleCallback(connector.descriptor.id, url.pathname, req.headers.cookie, req.headers.host, url)));
     }
   };
 }

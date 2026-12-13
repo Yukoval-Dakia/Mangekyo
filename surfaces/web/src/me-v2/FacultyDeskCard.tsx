@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { api, formatLearnerError, requestId, submissionId } from '../api';
+import { api, formatLearnerError, requestId, runResearchMaintenance, submissionId } from '../api';
 import { Banner, Button, Chip, SurfaceCard, showUndoToast, useLiveResource, type ChipTone } from '../ui';
 import { changeStandingDirective, directivePath, subscribeDirectives } from '../standing-directives';
 import { useResource } from '../workspace';
@@ -122,7 +122,7 @@ export function FacultyDeskCard() {
     });
 
   const runCruise = () => void runAction('cruise', async () => {
-    const res = await api<{ ran?: boolean; reason?: string }>('/research/maintenance/run', { method: 'POST' });
+    const res = await runResearchMaintenance();
     directives.reload();
     playbooks.reload();
     drafts.reload();

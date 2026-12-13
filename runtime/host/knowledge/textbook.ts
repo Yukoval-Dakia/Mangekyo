@@ -74,7 +74,9 @@ import {
   runConfirmedEndpointEffect, type ProviderResolution,
 } from '../core/endpoint-kit.ts';
 import { checkStudioExternalFact, confirmExternalSourceRead } from '../core/external-source-host.ts';
-import { parseRequest, purpose as teaching, purposeReader, studioHost, studioLearner, studioModule } from '../core/identity.ts';
+import {
+  fieldError, parseField, parseRequest, purpose as teaching, purposeReader, studioHost, studioLearner, studioModule,
+} from '../core/identity.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot, loadRecordFlowSnapshot } from '../core/record-flow.ts';
 import { findTextbookEditReceipt } from '@mangekyo/module-content/views/textbook-receipt';
 import { readSavedWorkbookAssessment } from '../core/workbook-assessment-read.ts';
@@ -361,6 +363,21 @@ async function readTransitionPrimer(
   }
   return selectTransitionPrimer({ ...(campaignPhase !== undefined ? { campaignPhase } : {}), openingTitle: page.title, concepts });
 }
+export function parseTextbookGenerateRequest(input: Record<string, unknown>) {
+  const requestId = clientRequest(input.requestId);
+  const mode = input.mode ?? 'full';
+  if (mode !== 'full' && mode !== 'cheatsheet') throw fieldError('mode', '教材模式无效。', mode);
+  const topic = str(input.topic);
+  const conceptId = input.conceptId === undefined ? undefined : parseField(input.conceptId, 'conceptId', pageId);
+  const { conceptIds } = input;
+  if (conceptIds !== undefined && !Array.isArray(conceptIds)) throw fieldError('conceptIds', '知识点标识列表无效。', conceptIds);
+  const extraConceptIds = [...new Set(conceptIds?.map((value, i) => parseField(value, `conceptIds.${i}`, pageId)))].slice(0, 8);
+  const primaryConceptId = conceptId ?? extraConceptIds[0];
+  if (!topic && !primaryConceptId) throw fieldError('topic', '请提供主题或知识点标识。', input.topic);
+  const allConceptIds = primaryConceptId ? [...new Set([primaryConceptId, ...extraConceptIds])] : [];
+  return { requestId, mode, topic, primaryConceptId, allConceptIds } as const;
+}
+
 export function openTextbook(
   db: Db, contentModule: LoadedModule, hooks: CommandHooks, pulse?: TextbookPulseHost,
   issueBank?: (
@@ -396,7 +413,7 @@ export function openTextbook(
   };
   const invalid = (message: string): never => { throw requestError(400, message); };
   const parseInput = <T>(parse: () => T) => parseRequest(parse, '教材数据无效。');
-  const parsedPageId = (v: unknown) => parseInput(() => pageId(v));
+  const parsedPageId = (v: unknown, field = 'pageId') => parseField(v, field, pageId);
   const scopedLearner = (v: unknown): LearnerId => {
     if (typeof v !== 'string') return invalid('学习者标识无效。');
     try { return learnerId(v); } catch { return invalid('学习者标识无效。'); }
@@ -960,17 +977,8 @@ export function openTextbook(
       }
     },
     generate: async (input: Record<string, unknown>, signal?: AbortSignal, onStage?: (stage: string) => Promise<void> | void) => {
-      const [learner, requestId] = [defaultLearner(input.learner), clientRequest(input.requestId)];
-      const mode = input.mode ?? 'full';
-      if (mode !== 'full' && mode !== 'cheatsheet') return invalid('教材模式无效。');
-      const topic = str(input.topic);
-      const conceptId = input.conceptId === undefined ? undefined : parsedPageId(input.conceptId);
-      const extraConceptIds = input.conceptIds === undefined ? []
-        : !Array.isArray(input.conceptIds) ? invalid('知识点标识列表无效。')
-        : [...new Set(input.conceptIds.map(parsedPageId))].slice(0, 8);
-      const primaryConceptId = conceptId ?? extraConceptIds[0];
-      const allConceptIds = [...new Set([...(primaryConceptId ? [primaryConceptId] : []), ...extraConceptIds])];
-      if (!topic && !primaryConceptId) invalid('请提供主题或知识点标识。');
+      const learner = defaultLearner(input.learner);
+      const { requestId, mode, topic, primaryConceptId, allConceptIds } = parseTextbookGenerateRequest(input);
       await onStage?.('connect');
       let prepared!: { context: ConceptAuthoringContext; witnesses: ReturnType<typeof authoringWitnesses> };
       const authored = await runAuthoringEffect({
@@ -1048,9 +1056,10 @@ export function openTextbook(
       signal?: AbortSignal,
     ) => {
       const [learner, id, requestId] = [defaultLearner(input.learner), parsedPageId(input.id), clientRequest(input.requestId)];
-      const [blockId, action] = [parseInput(() => key(input.blockId)), input.action];
-      if (action !== 'analogy' && action !== 'interactive_lab' && action !== 'micro_check') return invalid('共创助手动作无效。');
-      if (input.note !== undefined && typeof input.note !== 'string') return invalid('补充说明无效。');
+      const [blockId, action] = [parseField(input.blockId, 'blockId', key), input.action];
+      if (action !== 'analogy' && action !== 'interactive_lab' && action !== 'micro_check')
+        throw fieldError('action', '共创助手动作无效。', action);
+      if (input.note !== undefined && typeof input.note !== 'string') throw fieldError('note', '补充说明无效。', input.note);
       const note = typeof input.note === 'string' && input.note.trim() ? input.note.trim().slice(0, 240) : undefined;
       const snap = await runRead(learner, async (tx, check) => {
         const fact = await readFact(tx, check, STORAGE, id);
@@ -1104,13 +1113,13 @@ export function openTextbook(
       learner?: unknown; id: unknown; requestId?: unknown; conceptId?: unknown; title?: unknown; summary?: unknown; blockId?: unknown;
     }) => {
       const [learner, id, requestId] = [defaultLearner(input.learner), parsedPageId(input.id), clientRequest(input.requestId)];
-      const blockId = input.blockId == null || input.blockId === '' ? undefined : parseInput(() => key(input.blockId));
-      const targetConceptId = input.conceptId == null || input.conceptId === '' ? undefined : parsedPageId(input.conceptId);
+      const blockId = input.blockId == null || input.blockId === '' ? undefined : parseField(input.blockId, 'blockId', key);
+      const targetConceptId = input.conceptId == null || input.conceptId === '' ? undefined : parsedPageId(input.conceptId, 'conceptId');
       const rawTitle = str(input.title);
       const normalized = !targetConceptId && rawTitle.length <= 120 ? normalizeKnowledgeName(rawTitle) : '';
       if (!targetConceptId && !normalized)
-        invalid('请指定已有知识点或输入新知识点名称。');
-      if (input.summary != null && typeof input.summary !== 'string') invalid('知识点摘要无效。');
+        throw fieldError('title', '请指定已有知识点或输入新知识点名称。', input.title);
+      if (input.summary != null && typeof input.summary !== 'string') throw fieldError('summary', '知识点摘要无效。', input.summary);
       const summary = str(input.summary).slice(0, 600);
       const linked = await writeTx(learner, async tx => {
         const read = createCommandReadContext(tx, STORAGE);
@@ -1166,7 +1175,7 @@ export function openTextbook(
       return { ...linked, ...(blockId ? { blockId } : {}), linkedConcepts: await linkedConceptsOf(learner, id) };
     },
     unlinkConcept: async (input: { learner?: unknown; id: unknown; edgeId: unknown }) => {
-      const [learner, id, edgeId] = [defaultLearner(input.learner), parsedPageId(input.id), parsedPageId(input.edgeId)];
+      const [learner, id, edgeId] = [defaultLearner(input.learner), parsedPageId(input.id), parsedPageId(input.edgeId, 'edgeId')];
       await writeTx(learner, async tx => {
         const edgeFact = await readFollowingOr404(createCommandReadContext(tx, STORAGE), edgeId, '找不到该知识点关联。');
         const ev = edgeFact.value as EdgeShapeLike;

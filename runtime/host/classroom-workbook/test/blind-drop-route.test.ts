@@ -27,7 +27,7 @@ const sharp: (bytes: Buffer) => {
   metadata(): Promise<{ width?: number; height?: number }>;
 } = requireImage('sharp');
 
-it('queues anchorless PDF and photo, preserves diagnosed diagrams and serves printable four-corner paper', { timeout: 60_000 }, () =>
+it('queues anchorless PDF and photo and preserves diagnosed diagrams', { timeout: 20_000 }, () =>
   withLearnerDatabase(studioLearner, async db => {
     const config = openStudioTestConfig('mangekyo-blind-drop-', {}, { intake: true });
     const [capture, content, activity] = await loadStudioTestModules('capture', 'content', 'activity');
@@ -54,13 +54,7 @@ it('queues anchorless PDF and photo, preserves diagnosed diagrams and serves pri
     });
     const studio = await startStudioHttp(db, { intake, workbook, iqdb, capturePapers: papers });
     try {
-      const template = await fetch(endpoint + '/template');
-      expect(template.headers.get('content-type')).toBe('application/pdf');
-      const pdf = new Uint8Array(await template.arrayBuffer());
-      const pages = await rasterizeIntakePdf(Buffer.from(pdf), 1);
-      expect(pages).toHaveLength(1);
-      if (!pages[0]) throw new Error('A4 template could not be rasterized');
-      expect(await sharp(pages[0]).metadata()).toMatchObject({ width: 1190, height: 1684 });
+      expect((await fetch(endpoint + '/template')).status).toBe(404);
       const photo = new Uint8Array(await sharp(Buffer.from(
         '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="240"><rect width="400" height="240" fill="white"/><path d="M40 48H200V192H40Z" fill="none" stroke="black" stroke-width="3"/></svg>',
       )).png().toBuffer());

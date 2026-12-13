@@ -195,7 +195,7 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
     });
   const unmark = (input: Record<string, unknown>, watermark?: string) =>
     host.lockedTx(async tx => {
-      const id = parseUlid(input.id, '标词记录无效。');
+      const id = parseUlid(input.id, '标词记录无效。', 'id');
       return run(tx, { type: withdrawStudyMark, id, input: { id } }, reqId(input.requestId), watermark);
     });
   async function occurrence(tx: ReadTransaction, id: string, unavailable: string) {
@@ -211,7 +211,7 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
       if (kind !== 'personal' || typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)
         || new Date(day).toJSON()?.slice(0, 10) !== day)
         throw fail(400, '回看记录无效。');
-      const { id, rev, mark } = await occurrence(tx, parseUlid(input.id, '标词记录无效。'), '这条原句当前无法回看。');
+      const { id, rev, mark } = await occurrence(tx, parseUlid(input.id, '标词记录无效。', 'id'), '这条原句当前无法回看。');
       await run(tx, {
         type: 'learner.completeStudyMark', id: `${id}:${rev}:${day}`,
         input: { cueId: id, cueRev: rev, day, materialId: mark.kind === 'material' ? mark.materialId : mark.paperId },
@@ -487,7 +487,7 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
     readMedia,
     routes(kit: hc.StudioRouteKit) {
       kit.get('/api/memorize/overview', (_p, url) => overview(url.searchParams));
-      kit.get('/api/memorize/card', (_p, url) => card(parseUlid(url.searchParams.get('id'), '标词记录无效。')));
+      kit.get('/api/memorize/card', (_p, url) => card(parseUlid(url.searchParams.get('id') ?? undefined, '标词记录无效。', 'id')));
       kit.get('/api/memorize/session', (_p, url) => session(url.searchParams));
       kit.offline('/api/memorize/marks', mark, 201);
       kit.offline('/api/memorize/marks/withdraw', unmark);

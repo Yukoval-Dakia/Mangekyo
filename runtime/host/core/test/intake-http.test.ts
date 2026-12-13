@@ -3,7 +3,7 @@ import { Socket } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 import { FactNotFoundError, LifecycleError, type Db, type LoadedModule } from '@mangekyo/kernel/host-api';
 import { intakeFileLimit, intakeMultiPageBodyLimit } from '@mangekyo/module-capture/views/intake-document';
-import { IntakeInputError, prepareIntakeAppendPages } from '@mangekyo/module-capture/views/intake-operations';
+import { IntakeInputError, parseIntakePrivacy, prepareIntakeAppendPages } from '@mangekyo/module-capture/views/intake-operations';
 import { IntakeQuestionConfirmConflict } from '@mangekyo/module-content/views/intake-question-bank';
 import { endpointRequestId, isRequestError, requestError } from '../endpoint-kit.ts';
 import * as identity from '../identity.ts';
@@ -115,6 +115,19 @@ it('reads the learnerNote multipart field exactly once and rejects duplicates', 
 });
 
 describe('intake routing, download headers and failures', () => {
+  it('uses the first validation issue path and preserves a structured error from nested parsers', () => {
+    const schemaError = Object.assign(new Error('格式错误。'), {
+      issues: [{ path: ['items', 0, 'id'], message: '题目标识无效。' }, { path: ['title'], message: '缺少标题。' }],
+    });
+    const validate = () => identity.parseRequest(() => { throw schemaError; });
+    expect(() => identity.parseRequest(validate)).toThrowError(expect.objectContaining({
+      status: 400, message: '题目标识无效。', responseCode: 'invalid_field', field: 'items.0.id',
+    }));
+    expect(() => endpointRequestId({})).toThrowError(expect.objectContaining({ responseCode: 'missing_field', field: 'requestId' }));
+    expect(() => readIntakeValue(() => parseIntakePrivacy({ purposePreset: 'ephemeral_24h', expiresAt: 'bad-date' })))
+      .toThrowError(expect.objectContaining({ responseCode: 'invalid_field', field: 'expiresAt' }));
+  });
+
   it('uses the same request errors for endpoint validation and erasure before any writes', async () => {
     const failure = requestError(409, '冲突', 'conflict');
     expect(failure).toBeInstanceOf(identity.RequestError);
@@ -140,7 +153,9 @@ describe('intake routing, download headers and failures', () => {
     ] as const) {
       const error = new IntakeInputError(reason, '校验失败');
       expect(() => readIntakeValue(() => { throw error; })).toThrowError(expect.objectContaining({ status, message: error.message }));
-      expect(formatIntakeErrorResponse(error, 'fallback')).toEqual({ status, body: { error: error.message } });
+      expect(formatIntakeErrorResponse(error, 'fallback')).toEqual({
+        status, body: { error: error.message, ...(status === 400 ? { code: 'invalid_request' } : {}) },
+      });
     }
     const unknown = new Error('internal');
     expect(() => readIntakeValue(() => { throw unknown; })).toThrow(unknown);
@@ -183,7 +198,7 @@ describe('intake routing, download headers and failures', () => {
     expect(formatIntakeErrorResponse(new identity.RequestError(409, '冲突'), 'fallback')).toEqual({ status: 409, body: { error: '冲突' } });
     expect(formatIntakeErrorResponse(new SyntaxError('bad json'), 'fallback', { syntaxMessage: 'JSON 无效' })).toEqual({
       status: 400,
-      body: { error: 'JSON 无效' },
+      body: { error: 'JSON 无效', code: 'invalid_body' },
     });
     const unknown = formatIntakeErrorResponse(new Error('secret internals'), 'fallback');
     expect(unknown.status).toBe(500);

@@ -75,7 +75,7 @@ studioPgTest('ExternalSourceGuard enforces recipient scoping, tombstones, and ze
   expect(await host.snapshot(tx => externalSourceSendBasis(tx, witness, maySendA, undefined, 'learning'))).toHaveLength(1);
   await expect(host.snapshot(tx => externalSourceSendBasis(tx, witness, maySendB, undefined, 'learning'))).rejects.toThrow();
 
-  // 2. Dynamic /api/connectors list, status, settings contract, 404 on missing source, and legacy prefix alias.
+  // 2. Canonical connector discovery, settings, and missing-source behavior.
   const { origin, close } = await startStudioHttp(db, { externalSources: externalHost });
   try {
     const api = studioJsonApi<Record<string, unknown>>(origin);
@@ -92,8 +92,7 @@ studioPgTest('ExternalSourceGuard enforces recipient scoping, tombstones, and ze
     expect(missing.status).toBe(404);
     if (connector.descriptor.legacyRoutePrefix) {
       const aliasSettings = await api('GET', `${connector.descriptor.legacyRoutePrefix}/settings`);
-      expect(aliasSettings.status).toBe(200);
-      expect(aliasSettings.body.watermark).toBe(settings.body.watermark);
+      expect(aliasSettings.status).toBe(404);
     }
   } finally {
     await close();

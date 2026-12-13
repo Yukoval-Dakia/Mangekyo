@@ -109,10 +109,7 @@ export function createHostCoreHttp(options: StudioHttpOptions & { readonly route
     ...(options.oauthCallbackPath ? { oauthCallbackPath: options.oauthCallbackPath } : {}),
     ...(options.customErrorResponse ? { customErrorResponse: options.customErrorResponse } : {}),
     ...(options.beforeRoutes ? { beforeRoutes: options.beforeRoutes } : {}),
-    isExpectedRequestError: error =>
-      (isRequestError(error)
-        ? { status: error.status, message: error.message, ...(error.responseCode && { responseCode: error.responseCode }) }
-        : undefined) ?? options.isExpectedRequestError?.(error),
+    isExpectedRequestError: error => isRequestError(error) ? error : options.isExpectedRequestError?.(error),
   });
 }
 
@@ -185,6 +182,7 @@ export function serve(
       db,
       carePause,
       includeSpeech: true,
+      includeStudyMethod: true,
       ...(externalSources ? { externalSourceHost: externalSources, connectors: externalSources.registry } : {}),
       ...opt('declarationSurface', declarationSurface),
       ...opt('jobs', jobs),
@@ -233,6 +231,7 @@ export function serve(
   return createHostCoreHttp({
     port,
     routePacks,
+    ...(externalSources ? { oauthCallbackPaths: connectorOAuthCallbackPaths(externalSources.registry) } : {}),
     customErrorResponse: error => (error instanceof TextbookConflictError ? { status: 409, body: error.toJSON() } : undefined),
     isExpectedRequestError: error => (error instanceof RecallRequestError ? { status: error.status, message: error.message } : undefined),
     beforeRoutes: (req, res, path, method) => handleIntakeRequest(student.intake, req, res, path, method, capturePapers, workbook),

@@ -19,8 +19,3 @@ export const first45Histories = {
     unitWork,
   ],
 };
-
-export const introductoryStudyCases = [
-  { id: 'independent', title: '学习史一', description: '首次独立完成分段行程题并留有完整草稿。', question: first45Question, initialAnswer: first45Answer },
-  { id: 'workedExample', title: '学习史二', description: '过去在看过完整例题后作答过同一类题。', question: first45Question, initialAnswer: first45Answer },
-] as const;

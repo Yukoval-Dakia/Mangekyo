@@ -550,7 +550,7 @@ export function openWorkbookAppealHost(
     async runPublicSample(paperId: string, itemId: string, body: Record<string, unknown>) {
       const answer = typeof body.answer === 'string' ? body.answer : '';
       if (!answer.trim()) fail(400, '请先编写代码或填写模板槽位后再试跑。');
-      const pid = hc.endpointFactId(paperId, '试卷标识');
+      const pid = hc.endpointFactId(paperId, '试卷标识', 'paperId');
       const opened = await host.snapshot(async tx => {
         const fact = await optionalFact(host.read(tx, 'storage'), pid);
         if (!fact || fact.type !== workbookPaperType) return fail(404, '找不到这份试卷。');
