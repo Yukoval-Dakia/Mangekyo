@@ -64,6 +64,27 @@ import {
 
 export { researchDecision, reviewGoal };
 
+export const facultyWakeSlot = 'companion.facultyWake';
+export const facultyEvents = { connector: 'connector.delta', attempt: 'workbook.attempt' } as const;
+
+export async function enqueueFacultyWake(
+  tx: DbTransaction, tick: Tick, event: typeof facultyEvents[keyof typeof facultyEvents], id: FactId,
+) {
+  await enqueueWork(tx, tick, { slotType: facultyWakeSlot, slotKey: `${event}:${id}`, deriver: 'studio/faculty-wake-v1' });
+}
+
+export async function readFacultyAttempt(tx: ReadTransaction, id: FactId) {
+  const fact = await whenAvailable(() => researchReader(tx).fact(id, { mode: 'following' }));
+  if (fact?.type !== workbookAttemptType || !allowsResearch(fact)) return;
+  const { paper, feedback } = workbookAttempt(fact.value);
+  const wrong = new Set(feedback.filter(item => item.result === 'incorrect').map(item => item.questionId));
+  const mistakes = paper.questions.filter(q => wrong.has(q.id)).map(q => q.prompt);
+  return {
+    kind: facultyEvents.attempt, summary: [paper.title, ...paper.questions.map(q => q.prompt)].join(' '),
+    ...(mistakes.length && { mistakes: [paper.title, ...mistakes].join(' ') }),
+  };
+}
+
 const wakeSlot = 'companion.researchWake';
 const wake = { slotType: wakeSlot, slotKey: settingsId, deriver: 'studio/research-wake-v1' };
 const idleRecheckMs = 60_000;
@@ -117,6 +138,9 @@ export function openResearch(
           (await settings(tx))?.enabled
         ) {
           await enqueueWork(tx, tick, wake);
+          if (change.factType === workbookAttemptType && change.kind === 'set_purpose' && !(await held(tx)) &&
+              await readFacultyAttempt(tx, change.ref.id))
+            await enqueueFacultyWake(tx, tick, facultyEvents.attempt, change.ref.id);
         }
       }
     },
@@ -175,6 +199,7 @@ export function openResearch(
     if (!created) return;
     const fact = await whenAvailable(() => researchReader(tx).fact(created.ref.id, { mode: 'pinned', rev: created.ref.rev }));
     if (!fact || !allowsResearch(fact)) return;
+    if (!(await held(tx))) await enqueueFacultyWake(tx, tick, facultyEvents.attempt, created.ref.id);
     await recordTodoEvent(tx, tick, { type: 'on_attempt_submitted', subject: workbookAttempt(fact.value).paperId });
     await enqueueWork(tx, tick, wake);
   };

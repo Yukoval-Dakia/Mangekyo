@@ -119,7 +119,8 @@ it('renders AI-Native FacultyDeskCard without heavy creation forms', () => {
   expect(html).toContain('教研团工作台');
   expect(html).toContain('立即巡航');
   expect(html).toContain('长期嘱托');
-  expect(html).toContain('直接对同伴说即可新增嘱托');
+  expect(html).toContain('确认回复中的草案后生效');
+  expect(html).not.toContain('<select');
   expect(html).toContain('教学法实证本');
   expect(html).toContain('盲审草稿架');
   expect(html).not.toContain('<form');

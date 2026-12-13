@@ -78,6 +78,25 @@ describe('85/15 beat budget split', () => {
 
 describe('standing directive pre-filter', () => {
   const base = { text: '盯着课堂录音库', status: 'active' as const, directivesVersion: 1 as const, fireCount: 0 };
+  it('MAN-245 区分错题和交卷范围，临考只在前三天内触发一次', () => {
+    const domain = '受力分析';
+    const wrong = standingDirective({ ...base, match: { kind: 'concept_mistake', domain } });
+    const returned = standingDirective({ ...base, match: { kind: 'paper_returned', domain } });
+    const event = { kind: 'workbook.attempt', summary: '受力分析、电场' };
+    expect(directiveMatchesEvent(wrong, event)).toBe(false);
+    expect(directiveMatchesEvent(wrong, { ...event, mistakes: '电场' })).toBe(false);
+    expect(directiveMatchesEvent(wrong, { ...event, mistakes: domain })).toBe(true);
+    expect(directiveMatchesEvent(returned, event)).toBe(true);
+    expect(directiveMatchesEvent(returned, { ...event, kind: 'connector.delta' })).toBe(false);
+    const kind = 'exam_approaching';
+    const exam = standingDirective({ ...base, match: { kind, examDate: '2027-01-02' } });
+    const due = { kind, summary: '2026-12-30' };
+    expect(directiveMatchesEvent(exam, { kind, summary: '2026-12-29' })).toBe(false);
+    expect(directiveMatchesEvent(exam, due)).toBe(true);
+    expect(directiveMatchesEvent(exam, { kind, summary: '2027-01-02' })).toBe(false);
+    expect(directiveMatchesEvent({ ...exam, lastFiredAt: '2026-12-30T00:00:00Z' }, due)).toBe(false);
+  });
+
   it('keyword matches are lowercase-insensitive and paused directives never fire', () => {
     const keyword = standingDirective({ ...base, match: { kind: 'keywords', keywords: ['notion', '录音'] } });
     expect(directiveMatchesEvent(keyword, { kind: 'connector.delta', summary: 'Notion 新增了一条录音笔记' })).toBe(true);

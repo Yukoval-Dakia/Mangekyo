@@ -13,7 +13,7 @@ import type {
   FlywheelScheduleRequest, FlywheelStepOutcome, FlywheelTriggerKind, FlywheelWatchSpec, OrchestratorDecisionEnvelope,
 } from '@mangekyo/kernel';
 import {
-  createAuthorizedFactReader, createCommandReadContext, factId, isFactUnavailable, listFactIds, listLiveFactRows, readAvailable,
+  createAuthorizedFactReader, createCommandReadContext, factId, isFactUnavailable, listFactIds, readAvailable,
   stableId as kernelStableId, type CommandHooks, type Db, type DbTransaction, type DurableJobHandler,
   type DurableJobManager, type FactId, type FactReadOptions, type FactSnapshot, type Json, type ReadContext,
   type ReadTransaction,
@@ -36,6 +36,7 @@ import {
   directiveMatchesEvent, manageStandingDirectiveCommand, standingDirective,
   standingDirectiveType, type StandingDirective,
 } from '@mangekyo/module-companion/views/standing-directive';
+import { isoDayAt } from '@mangekyo/module-plan/views/today-extras';
 import { openWitness } from '@mangekyo/module-learner/views/memory-evidence';
 import {
   governPlaybookCommand, openReflection, playbook, playbookType, playbookValidUntil, retirePlaybookCommand, statusFromLift,
@@ -47,7 +48,7 @@ import {
   clientRequest, confirmedEndpointCall, isRequestError, requestError, resolveAuthorizedProvider, runAuthorizedModelRoute,
 } from '../core/endpoint-kit.ts';
 import { runDurableEndpointEffect } from '../core/http-kit.ts';
-import { loadedCommandSchema, stableId, studioHost, studioLearner, ulidExact } from '../core/identity.ts';
+import { stableId, studioHost, studioLearner, ulidExact } from '../core/identity.ts';
 import { readPlaybookEvidence } from '../knowledge/learner-context.ts';
 import type { FacultyDraft, FacultyReviewPort } from './faculty-artifacts.ts';
 import { dispatchFacultySignals } from './faculty-signals.ts';
@@ -55,6 +56,8 @@ import { scanForegroundActive } from './research-maintenance.ts';
 import {
   facultyModelBudget, listLiveFacts, MS_PER_DAY, openTrackedSource, parseLiveFacts, readLiveFact, recheckFactBasis, trySync,
 } from './research-shared.ts';
+import { openDirectiveActions } from './standing-mandates.ts';
+import { readCarePauseStatus } from '../core/care-pause.ts';
 import { currentResearchSettings } from '../knowledge/research-settings.ts';
 
 export function resolveCruiseBudgetUsd(raw: string | undefined): number {
@@ -315,7 +318,8 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
   const hooks = deps.hooks ?? createStudioCommandHooks();
   const now = () => deps.now?.() ?? Date.now();
   const learnerKey = String(studioLearner);
-  const isEnabled = deps.isResearchEnabled ?? (async (tx: ReadTransaction) => (await currentResearchSettings(tx))?.enabled === true);
+  const configured = deps.isResearchEnabled ?? (async (tx: ReadTransaction) => (await currentResearchSettings(tx))?.enabled === true);
+  const isEnabled = async (tx: ReadTransaction) => await configured(tx) && !(await readCarePauseStatus(tx, now())).active;
   const researchEnabled = () => host.snapshot(isEnabled);
   const dreamingStateId = () => stableFactId('dreaming-state', learnerKey);
   const localRouteAvailable = async (task: 'background' | 'authoring') => {
@@ -357,7 +361,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
   }
 
   async function markMandate(tx: DbTransaction, id: string, rev: number, runId: string, firedAt: string) {
-    if (await readActiveMandate(tx, PURPOSE, id, rev)) {
+    if (await isEnabled(tx) && await readActiveMandate(tx, PURPOSE, id, rev)) {
       await emit(
         tx, manageStandingDirectiveCommand, { action: 'mark_fired', id, expectedRev: rev, firedAt },
         stableId('mandate-execution', id, runId), 'learner',
@@ -420,8 +424,11 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
   }
 
   async function advance(request: FacultyOrchestratorRequest, signal: AbortSignal) {
-    if (!(await researchEnabled())) return { status: 'disabled' as const };
     const wallNow = now();
+    const pause = await host.snapshot(async tx => await configured(tx) ? readCarePauseStatus(tx, wallNow) : undefined);
+    if (!pause) return { status: 'disabled' as const };
+    // disabled 会终止常驻工作流。安心暂停只推迟巡航，恢复后仍能处理定时嘱托。
+    if (pause.active) return { status: 'waiting' as const, recheckAtMs: wallNow + BEAT_RECHECK_MS.fast };
     const nowMs = request.cruiseAtMs ?? Math.floor(wallNow / 300_000) * 300_000;
     const wait = (recheckAtMs = nowMs + 60_000) => ({ status: 'waiting' as const, recheckAtMs });
     const beat = classifyCruiseBeat(request.wakeHint);
@@ -439,7 +446,12 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
     if (signal.aborted) return wait();
 
     const configuredBudgetUsd = deps.cruiseBudgetUsd ?? 0;
-    const directiveIds = request.wakeHint?.directiveIds ?? [];
+    const directiveIds = request.wakeHint?.directiveIds ?? (eventKind ? [] : await host.snapshot(async tx => {
+      const today = isoDayAt(new Date(wallNow).toISOString(), Intl.DateTimeFormat().resolvedOptions().timeZone);
+      if (!today) return [];
+      const scheduled = (await listStandingDirectives(tx)).filter(row => row.directive.match.kind === 'exam_approaching');
+      return matchStandingDirectives(scheduled, { kind: 'exam_approaching', summary: today }).map(row => row.directiveId);
+    }));
     const batchCount = Math.max(1, Math.ceil(directiveIds.length / MAX_NOW));
     const split = beatBudgetSplit(beat, configuredBudgetUsd > 0 ? configuredBudgetUsd : 1);
     const phase1 = await host.snapshot(async tx => {
@@ -704,7 +716,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
   };
   async function wakeOnEvent(
     client: TemporalClient, taskQueue: string, wakeRef: string,
-    event: { readonly kind: FacultyWakeEventKind; readonly summary: string },
+    event: MandateWakeEvent & { readonly kind: FacultyWakeEventKind },
   ): Promise<boolean> {
     if (!(await researchEnabled())) return false;
     const { directiveIds, watchMatches } = await host.snapshot(async tx => ({
@@ -731,11 +743,10 @@ export type FacultyOrchestrator = ReturnType<typeof openFacultyOrchestrator>;
 
 type StandingDirectiveRow = {
   readonly id: FactId; readonly rev: number; readonly directive: StandingDirective;
-  readonly source?: 'standing' | 'companion_directive';
 };
 type MandateWakeEvent = {
   readonly kind: string; readonly summary: string;
-  readonly factChanges?: readonly { readonly factType: string; readonly factId: string }[];
+  readonly mistakes?: string;
 };
 type MatchedMandate = {
   readonly directiveId: FactId; readonly rev: number; readonly text: string; readonly matchKind: StandingDirective['match']['kind'];
@@ -757,53 +768,11 @@ export async function readActiveMandate(
     ? fact : undefined;
 }
 
-async function listAllLearnerDirectives(tx: ReadTransaction): Promise<StandingDirectiveRow[]> {
-  const standing = await listStandingDirectives(tx);
-  const claimRows = await listLiveFactRows(tx, { types: ['companion.claim'], order: 'changed_desc' });
-  const nowMs = Date.now();
-  const superseded = new Set<string>();
-  for (const row of claimRows) {
-    const sup = row.data && typeof row.data === 'object' ? (row.data as { supersedes?: { id?: unknown } }).supersedes?.id : undefined;
-    if (typeof sup === 'string') superseded.add(sup);
-  }
-  const seenText = new Set(standing.map(r => r.directive.text.trim()));
-  const fromCompanion: StandingDirectiveRow[] = [];
-  for (const row of claimRows) {
-    if (superseded.has(row.id) || !row.data || typeof row.data !== 'object') continue;
-    const d = row.data as Record<string, unknown>;
-    if (d.authority !== 'directive' || d.action === 'forget') continue;
-    if (d.category !== 'preference' && d.category !== 'refusal') continue;
-    if (typeof d.valid_until === 'string' && Date.parse(d.valid_until) <= nowMs) continue;
-    const text = typeof d.text === 'string' ? d.text.trim().slice(0, 800) : '';
-    if (!text || seenText.has(text)) continue;
-    seenText.add(text);
-    fromCompanion.push({
-      id: row.id, rev: row.currentRev, source: 'companion_directive',
-      directive: { text, match: { kind: 'any_delta' }, status: 'active', directivesVersion: 1, fireCount: 0 },
-    });
-  }
-  return [...standing, ...fromCompanion];
-}
-
 export function openStandingMandates(db: Db, companion: LoadedModule) {
   const host = studioHost(db);
-  const command = host.boundHandler([companion], createStudioCommandHooks());
   return {
-    read: () => host.snapshot(listAllLearnerDirectives),
-    write(input: Record<string, unknown>, deletionWatermark: string) {
-      if (input.action === 'mark_fired') throw requestError(400, '不能直接写入触发回执。');
-      const requestId = clientRequest(input.requestId);
-      const id = input.action === 'create' ? kernelStableId('standing-directive', host.learner, requestId) : input.id;
-      let parsed: Json;
-      try {
-        parsed = loadedCommandSchema(companion, manageStandingDirectiveCommand).schema.parse({ ...input, id }) as Json;
-      } catch (error) {
-        throw requestError(400, error instanceof Error ? error.message : '长期嘱托格式无效。');
-      }
-      return command({
-        actor: 'learner', purpose: 'storage', type: manageStandingDirectiveCommand, requestId, deletionWatermark, input: parsed,
-      });
-    },
+    read: () => host.snapshot(listStandingDirectives),
+    write: openDirectiveActions(db, companion),
   };
 }
 

@@ -503,6 +503,7 @@ export async function teach(
       feedback = await executeCompanionTurn(
         {
           slotKey, slotType, submission, learningV1, ...(memoryTurn && { memoryTurn }), ledger,
+          allowDirectiveDraft: !origin.turnOnly && origin.attachment?.mode !== 'prepare',
           ...(original.teaching && origin.attachment ? { attachment: origin.attachment } : {}),
           settings, grants, mcpServers, ridingLesson, averageSpeed, onProgress, signal: turnAbort.signal,
           runEffect: runModelEffect,

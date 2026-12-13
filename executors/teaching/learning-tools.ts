@@ -12,6 +12,56 @@ import {
   type ReceiveStudyImage, type StudyImage, type WorkspaceWriteReceipt,
 } from './workspace-tools.ts';
 
+export type StandingDirectiveDraft = {
+  text: string;
+  match: { kind: 'concept_mistake' | 'paper_returned'; domain?: string }
+    | { kind: 'exam_approaching'; examDate: string; domain?: string };
+};
+
+const directiveDefinition = toolDef(
+  'propose_standing_directive', '仅起草一条跨会话后台教研嘱托，学习者点击确认前不生效。', {
+    kind: { type: 'string', enum: ['concept_mistake', 'paper_returned', 'exam_approaching'] },
+    domain: { type: 'string', minLength: 1, maxLength: 40, description: '原话中的单一学科或考点关键词，如受力分析。' },
+    examDate: { type: 'string', description: '仅临考触发需要，学习者指定的考试日期 YYYY-MM-DD。' },
+    text: { type: 'string', minLength: 1, maxLength: 120, description: '只写后台要做的事，如「复核错因并备好补丁」。' },
+  }, ['kind', 'text'],
+);
+
+export function standingDirectiveSpec(offer: (draft: StandingDirectiveDraft) => void): ToolSpec {
+  return defineToolSpec(directiveDefinition, {
+    access: 'serial', journaled: false, label: '起草长期嘱托',
+    async execute(args) {
+      const { kind, examDate } = args;
+      const text = typeof args.text === 'string' ? args.text.trim() : '';
+      const domain = typeof args.domain === 'string' ? args.domain.trim() : '';
+      const invalid = () => ({
+        isError: true, summary: '未起草嘱托',
+        content: formatLearningResult(toolFailure('invalid_args', '请核对触发条件和单句任务，临考需明确日期。', {
+          tool: 'propose_standing_directive', args: {},
+        })),
+      });
+      if (!text || text.length > 120 || /[\r\n]/.test(text + domain) || domain.length > 40 ||
+          (args.domain !== undefined && !domain)) return invalid();
+      const scope = domain ? { domain } : {};
+      let match: StandingDirectiveDraft['match'];
+      let when: string;
+      if (kind === 'exam_approaching') {
+        if (typeof examDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(examDate) || !Number.isFinite(Date.parse(examDate)) ||
+            new Date(examDate).toISOString().slice(0, 10) !== examDate) return invalid();
+        match = { kind, examDate, ...scope };
+        when = `在 ${examDate} ${domain}考试前三天内`;
+      } else {
+        if ((kind !== 'concept_mistake' && kind !== 'paper_returned') || examDate !== undefined) return invalid();
+        match = { kind, ...scope };
+        when = kind === 'concept_mistake' ? `每当获准教研的${domain}作答出现错题时` : `每次提交并授权教研的${domain}试卷后`;
+      }
+      const draft = { text: `${when}，后台帮你${text}`, match };
+      offer(draft);
+      return { summary: '已起草长期嘱托，待确认', content: JSON.stringify({ ok: true, pending: draft }) };
+    },
+  });
+}
+
 export const hostedReads = ['search_learning', 'open_learning', 'read_context'] as const;
 export const hostedWrites = ['save_page', 'save_question', 'save_belief', 'save_edge', 'manage_activity'] as const;
 export const onDemandTools = ['external_source_read', 'save_method_template', 'query_learner_model'] as const;
@@ -422,6 +472,7 @@ export function learningHostDefinitions(
 }
 
 export const residentTaskHints: Readonly<Record<string, readonly string[]>> = {
+  propose_standing_directive: ['长期嘱托', '盯紧', '考前', '交卷后'],
   save_belief: ['记忆', '记住', '牢记', '偏好', '长期', '更正', '忘记', '撤回', 'belief', 'memory', 'remember', 'forget', 'preference'],
   retrieve_memory: ['检索记忆', '查记忆', '旧记忆', 'retrieve'],
   save_page: ['保存教材', '写教材', '修改教材', 'save_page'],
@@ -456,6 +507,7 @@ export const residentTaskHints: Readonly<Record<string, readonly string[]>> = {
 };
 
 const toolLabels: Record<string, string> = {
+  propose_standing_directive: '起草长期嘱托',
   search_workspace: '检索学习资料',
   search_learning: '检索学习资料',
   open_learning: '打开学习原文',

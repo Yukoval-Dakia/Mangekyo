@@ -45,7 +45,7 @@ import { listRecentStudyConversations } from '@mangekyo/module-activity/views/st
 import { listPriorTeachingWrites } from '@mangekyo/module-companion/views/teaching-writes';
 import { listPinnedTeachingMetadata } from '@mangekyo/module-companion/views/teaching-metadata';
 import {
-  readSessionHistory,
+  directiveDraftLifetimeMs, readSessionHistory,
   type DisplayTurn, type SessionTurnView,
 } from '../knowledge/session-history.ts';
 import { currentObjectAlias, readCurrentLearningObject } from '../knowledge/current-learning-object.ts';
@@ -310,6 +310,11 @@ async function readSessionView(
         ]);
         return {
           ...projectTeachingFeedback(value, projectedRecall),
+          ...(value.standingDirectiveDraft && row.derivationId && value.repliedAtMs && {
+            standingDirectiveDraft: {
+              ...value.standingDirectiveDraft, draftId: row.derivationId, expiresAtMs: value.repliedAtMs + directiveDraftLifetimeMs,
+            },
+          }),
           ...(writes && { writes }),
           turnId: row.id,
           artifacts: mounts.get(row.id)?.snapshots ?? [],

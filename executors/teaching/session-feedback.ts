@@ -4,6 +4,7 @@ import type { StudyKit } from './study-kit.ts';
 export type TeachingFeedback = {
   classroomPlan?: string[]; studyKit?: StudyKit; trace?: string[]; completion?: 'receipts_only';
   repliedAtMs?: number;
+  standingDirectiveDraft?: import('./learning-tools.ts').StandingDirectiveDraft;
   epistemicProbe?: true;
   epistemicOutcome?: 'skipped_probe' | 'confirmed' | 'stuck';
   action: string; rationale: string; message: string; model: string; reasoningEffort?: string;

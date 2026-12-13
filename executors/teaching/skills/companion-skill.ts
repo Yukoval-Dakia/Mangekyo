@@ -17,7 +17,7 @@ import { evaluateCrisisSupport, type CarePauseSignal } from '../crisis-support.t
 import type { FirstTurnJitContext } from '../first-turn-jit.ts';
 import type { TeachingActivity, TeachingDependencies } from '../index.ts';
 import { collectAllowedCitationIds, sanitizeInlineCitations, stripIncompleteCiteSuffix } from '@mangekyo/presentation-runtime/inline-citations';
-import type { LearningTools } from '../learning-tools.ts';
+import type { LearningTools, StandingDirectiveDraft } from '../learning-tools.ts';
 import { McpTurnConnections, type McpServer } from '../mcp-client.ts';
 import { prepareAgentLesson, studyKit, type StudyKit } from '../study-kit.ts';
 import {
@@ -347,6 +347,7 @@ export async function executeCompanionTurn<
     slotType: string;
     submission: TTurn;
     learningV1: boolean;
+    allowDirectiveDraft?: boolean;
     memoryTurn?: string;
     teachingCraft?: TeachingCraftSignals;
     attachment?: { readonly id: string; readonly title: string; readonly text: string; readonly mode?: string };
@@ -552,6 +553,11 @@ export async function executeCompanionTurn<
       workspace?.publishedFormalArtifact() ||
       turnMemory?.hasPending(),
   );
+  let standingDirectiveDraft: StandingDirectiveDraft | undefined;
+  const canOffer = params.allowDirectiveDraft && !submission.turnOnly &&
+    submission.caseId === 'companion' && !classroom && !teachCompanion && attachment?.mode !== 'prepare' &&
+    submission.attachment?.mode !== 'prepare' && !teachingCraft?.carePaused && !teachingCraft?.sealedAssessment &&
+    !teachingCraft?.hasActiveRefusal && Boolean(submission.agentVersion);
   const result = await runCompanionTurn(
     answer,
     history.messages,
@@ -559,6 +565,7 @@ export async function executeCompanionTurn<
     {
       turnId: slotKey,
       hintHistory: history.hintHistory,
+      ...(canOffer && { offerDirective: (draft: StandingDirectiveDraft) => { standingDirectiveDraft = draft; } }),
       ...(history.probeHistory.parentProbe && {
         prevEpistemicProbe: true,
         prevEpistemicProbeInContext: Boolean(history.probeHistory.parentProbeInContext),
@@ -615,7 +622,10 @@ export async function executeCompanionTurn<
     ? feynmanTurnMeta(history.messages, submission.answer ?? answer, result.message)
     : undefined;
   return assembleCompanionFeedback({
-    result: { ...result, ...(feynmanMeta?.active ? { feynman: feynmanMeta } : {}) },
+    result: {
+      ...result, ...(feynmanMeta?.active ? { feynman: feynmanMeta } : {}),
+      ...(standingDirectiveDraft && !result.carePause && !result.completion && { standingDirectiveDraft }),
+    },
     generated, publishedFormalArtifact: Boolean(workspace?.publishedFormalArtifact()), attachment,
     historyNotice: history.historyNotice,
     learningMemoryDigest: learningMemory?.context ? learningMemory.receipt.digest : undefined,
