@@ -103,6 +103,7 @@ import {
   loadedCommandSchema, loadedDeriver, parseRequest, purpose, purposeReader, studioHost, studioLearner, studioModule,
 } from '../core/identity.ts';
 import { loadRecordFlowSnapshot } from '../core/record-flow.ts';
+import { examDisciplines } from './exam-disciplines.ts';
 import { projectInterleavedDiscriminationCandidate, readMasterySnapshot } from './graph-mastery-read.ts';
 import { readTodayRecoveryRhythm } from './recovery-rhythm.ts';
 import { readShadowWarmup } from './shadow-observations.ts';
@@ -699,8 +700,13 @@ export function openOrganizer(
         goal = { id: current.witness.id, rev: current.witness.rev, text: current.text, status: current.status };
       await indexFacts(read);
       const flowSnap = offline?.flowSnap ?? await loadRecordFlowSnapshot(tx);
+      let gatheredRules = offline?.candidateRules ?? rules.map(r => r.data);
       graphSources = offline?.graphSources ?? collectGraphConceptSources(flowSnap, goal?.id);
-      const gatheredRules = offline?.candidateRules ?? rules.map(r => r.data);
+      if (!offline && gatheredRules.some(rule => rule.kind === 'exam')) {
+        const disciplines = examDisciplines(flowSnap);
+        gatheredRules = gatheredRules.map(disciplines.rule);
+        graphSources = graphSources.map(disciplines.concept);
+      }
       hostView = resolveTodayHostView(
         { ...restSettings, day, paused, duration: durationParam, ...(latestActivityAt !== undefined ? { latestActivityAt } : {}) },
         gatheredRules, goal ? [goal] : [], graphSources,
@@ -735,10 +741,12 @@ export function openOrganizer(
       let examPocketTopics: readonly string[] | undefined;
       if (check && !paused && !c5Signals.carePaused && (reviewWindow || campaignPhase === 'shield' || reentry)) {
         const snapshot = await readMasterySnapshot(tx, storagePurpose, check, restSettings.now, purpose, python);
+        const subjects = new Map(graphSources.map(source => [source.id, source.subject]));
         const concepts = snapshot.graph.nodes.filter(node => node.entityKind === 'concept').map(({ id, title, discipline }) => {
           const reading = snapshot.mastery.get(id);
           const condition = reading?.independentCount ? steadyStateCondition(reading.status) : undefined;
-          const concept = { conceptId: id, title, ...(discipline ? { subject: discipline } : {}) };
+          const subject = subjects.get(id) ?? discipline;
+          const concept = { conceptId: id, title, ...(subject ? { subject } : {}) };
           return condition
             ? { ...concept, state: 'observed' as const, condition }
             : { ...concept, state: 'unknown' as const };
@@ -835,14 +843,15 @@ export function openOrganizer(
       const [assembled, flowSnap, { all, candidateRules }] = await Promise.all([
         assembleTodayC5(tx, settings.now, settings.timeZone), loadRecordFlowSnapshot(tx), readPlanRules(tx),
       ]);
-      const graphSources = collectGraphConceptSources(flowSnap);
+      const disciplines = examDisciplines(flowSnap);
+      const graphSources = collectGraphConceptSources(flowSnap).map(disciplines.concept);
       const signals = extractTodaySignalsFromC5(assembled);
-      const { weakTopics, exam } = projectOfflineTopics(day, all, graphSources, signals.refusedTopics);
+      const { weakTopics, exam } = projectOfflineTopics(day, all.map(disciplines.rule), graphSources, signals.refusedTopics);
       const offline = { day, ...settings, ...signals, weakTopics };
       if (!exam) return offline;
       try {
         const gathered = await gatherToday(tx, params, calendarSettings, check, {
-          flowSnap, graphSources, assembled, signals, candidateRules,
+          flowSnap, graphSources, assembled, signals, candidateRules: candidateRules.map(disciplines.rule),
         });
         return {
           ...offline, mistakeCrystals: gathered.paused || gathered.c5Signals.carePaused ? [] : gathered.c5Signals.mistakeCrystals,

@@ -342,3 +342,18 @@ describe('MAN-122 反雪崩：Today 积压态轻回温卡片', () => {
     expect(calm!.focusTitle).not.toContain('轻回温');
   });
 });
+
+it('MAN-334 考后恢复卡把中英重复学科归并，保留取舍和自定义学科标题', () => {
+  const scopes = ['physics', 'CHEMISTRY', 'biology', '物理', 'math', 'mathematics', 'astro']
+    .map(scopeId => ({ scopeId, label: scopeId }));
+  const result = classifyExamLossScopes(scopes, [
+    { scopeId: '数学', tier: 'parked' }, { scopeId: 'astro', tier: 'core', label: '天文学' },
+  ]);
+  expect(result.plannedConcessions.map(item => item.scopeLabel)).toEqual(['数学']);
+  expect(result.unexpectedGaps.map(item => item.scopeLabel)).toEqual(['物理', '化学', '生物', '天文学']);
+  const html = renderToStaticMarkup(createElement(PostExamRecoveryCard, {
+    ...result, offline: false, originalHref: '', correction: null, onOpenCorrection: () => {},
+  }));
+  expect(html).toContain('物理、化学、生物');
+  expect(html).not.toMatch(/physics|chemistry|biology|math|astro/i);
+});

@@ -1,3 +1,4 @@
+import { examScopeTitle } from '@mangekyo/contracts';
 import { randomUUID } from 'node:crypto';
 import {
   canonicalJsonString, commandId, factId, listFactsStatus, readFactRevHistory, readFactsWithRevs, stableId,
@@ -23,8 +24,9 @@ export type ManifestEntry = { factId: FactId; type: string; priorRev: number; pr
 type WorkspaceCommand = { command: HostCommandInput & { input: Json & { id: FactId } }; factType: string };
 
 function examRule(exam: OnboardingExam, disciplines: OnboardingPlan['disciplines']) {
-  const subjects = [...new Set(exam.subjects.filter(Boolean))];
-  const scope = subjects.length ? subjects : disciplines.map(d => d.title);
+  const subjects = exam.subjects.filter(Boolean).map(subject =>
+    resolveOnboardingDiscipline(disciplines, subject)?.title ?? subject);
+  const scope = [...new Set((subjects.length ? subjects : disciplines.map(d => d.title)).map(examScopeTitle))];
   const base = scope.length ? Math.floor(100 / scope.length) : 0;
   const weights = scope.map((topic, i) => ({ topic, weight: i === scope.length - 1 ? 100 - base * i : base }));
   return { kind: 'exam', date: exam.date, title: exam.title, scope, weights };
