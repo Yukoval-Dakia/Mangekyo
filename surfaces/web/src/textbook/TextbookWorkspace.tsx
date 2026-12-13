@@ -18,6 +18,7 @@ import {
   TextbookZoomProvider, TextbookZoomRail, readingModeCode, type ElasticBlockView, type TextbookZoomLevel,
 } from './ElasticTextbookWidgets.tsx';
 import { ExamMinefieldPanel } from './ExamMinefieldPanel.tsx';
+import { MasteredBridgeStrip } from './MasteredBridgeStrip.tsx';
 import { blockTitle, outline, tocEntryText } from './outline.ts';
 import { PageProposals } from './ProposalReview';
 import {
@@ -404,13 +405,18 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
         page={page} editable={editable} pinned={pinned} stage={start} onQuickCommit={ed.quickCommit}
         onAssist={handleAssist} assistingBlockId={assistingId} busy={busy} expandAll={zoomLevel === 0}
         linkedConcepts={concepts} {...(editable ? { onLinkBlockConcept: (b: Block) => setPickerAnchor(b.id) } : {})}
-        {...(compare ? {
+        {...(aidAddress && (compare || links?.masteredBridge) ? {
           readingComparison: {
-            blockId: compare.address.blockId,
-            trigger: (
-              <button type="button" className="text-button" id={readingAidTriggerId(compare.address, 'comparison')}
-                onClick={e => openReadingAid(compare.address, { mode: 'comparison', refs: compare.refs }, e.currentTarget)}>对读出处</button>
-            ),
+            blockId: aidAddress.blockId,
+            trigger: <>
+              {compare && (
+                <button type="button" className="text-button" id={readingAidTriggerId(compare.address, 'comparison')}
+                  onClick={e => openReadingAid(compare.address, { mode: 'comparison', refs: compare.refs }, e.currentTarget)}>
+                  对读出处
+                </button>
+              )}
+              <MasteredBridgeStrip bridge={links?.masteredBridge} />
+            </>,
           },
         } : {})}
         elasticBlocks={elasticMap}

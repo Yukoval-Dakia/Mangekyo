@@ -27,6 +27,7 @@
     "./views/knowledge-entity": "./views/knowledge-entity.ts",
     "./views/knowledge-graph-overview": "./views/knowledge-graph-overview.ts",
     "./views/knowledge-reads": "./views/knowledge-reads.ts",
+    "./views/mastered-transfer-bridge": "./views/mastered-transfer-bridge.ts",
     "./views/packet-triage": "./views/packet-triage.ts",
     "./views/paper-capsules": "./views/paper-capsules.ts",
     "./views/parse": "./views/parse.ts",
