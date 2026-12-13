@@ -629,7 +629,10 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
         firedMandate = mandate;
       } else if (deps.jobs && d.targetKind) {
         const requestId = stableId('faculty-child', cruiseKey, d.dedupKey, mandate?.id ?? '');
-        if (mandate) {
+        const isOneShotExam = Boolean(
+          mandate && phase1.directives.some(r => r.id === mandate.id && r.directive.match.kind === 'exam_approaching'),
+        );
+        if (mandate && isOneShotExam) {
           const running = await deps.jobs.list({ kind: FACULTY_CHILD_JOB_KIND, status: 'running', limit: 100 });
           if (running.some(j => j.requestId !== requestId && (j.input as { mandateId?: unknown } | null)?.mandateId === mandate.id)) {
             return 0;

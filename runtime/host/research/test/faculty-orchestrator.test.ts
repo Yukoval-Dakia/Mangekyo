@@ -456,7 +456,7 @@ it('MAN-245 临考嘱托已派生运行中子任务时，后续跨时间桶巡�
           decisions: input.mandates?.length
             ? [{
                 decision: 'Now', dedupKey: 'exam-page', goal: '生成力学考前复核页', scopeKey: 'mech', budgetUsd: 0.1,
-                rationale: '临考嘱托', mandateId: m1, targetKind: 'textbook_page',
+                rationale: '嘱托', mandateId: input.mandates[0]!.id, targetKind: 'textbook_page',
               }]
             : [],
           inquiryProposals: [],
@@ -477,6 +477,22 @@ it('MAN-245 临考嘱托已派生运行中子任务时，后续跨时间桶巡�
     expect(second).toMatchObject({ status: 'waiting' });
     expect(seenMandates).toEqual([[m1], []]);
     expect(await jobs.list({ kind: FACULTY_CHILD_JOB_KIND, status: 'running' })).toHaveLength(1);
+    // 而可重复触发的 concept_mistake 嘱托，在前一个子任务运行中收到新事件时不应被丢弃。
+    const mRepeat = factId(stableId('repeat-mistake-mandate'));
+    await send(manageStandingDirectiveCommand, 'repeat-mistake-create', {
+      action: 'create', id: mRepeat, text: '每次受力出错都复核', match: { kind: 'concept_mistake', domain: '受力' },
+    });
+    const ev1 = await faculty.advance({
+      orchestratorRef: ref, wakeRef: 'wake-attempt-1', cruiseAtMs: t1 + 900_000,
+      wakeHint: { beat: 'fast', eventKind: 'workbook.attempt', directiveIds: [mRepeat] },
+    }, new AbortController().signal);
+    const ev2 = await faculty.advance({
+      orchestratorRef: ref, wakeRef: 'wake-attempt-2', cruiseAtMs: t1 + 900_000,
+      wakeHint: { beat: 'fast', eventKind: 'workbook.attempt', directiveIds: [mRepeat] },
+    }, new AbortController().signal);
+    expect(ev1).toEqual({ status: 'advanced', spawnedChildren: 1 });
+    expect(ev2).toEqual({ status: 'advanced', spawnedChildren: 1 });
+    expect(await jobs.list({ kind: FACULTY_CHILD_JOB_KIND, status: 'running' })).toHaveLength(3);
   }, { postgres: false });
 });
 
