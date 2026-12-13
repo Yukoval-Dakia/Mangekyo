@@ -12,7 +12,7 @@ import {
 import { declarePreferenceCommand, learnerPreferenceType } from '@mangekyo/module-learner/views/understanding';
 import goal from '@mangekyo/module-plan/facts/goal';
 import rule from '@mangekyo/module-plan/facts/rule';
-import type { OnboardingExam, OnboardingPlan } from '@mangekyo/teaching/skills/onboarding-skill';
+import { resolveOnboardingDiscipline, type OnboardingExam, type OnboardingPlan } from '@mangekyo/teaching/skills/onboarding-skill';
 import { loadedCommandSchema, purpose, researchSettingsId } from './identity.ts';
 import type { HostCommandInput, LearnerHost } from './learner-host.ts';
 
@@ -107,8 +107,7 @@ export async function prepareWorkspace(
   for (const [i, exam] of (plan.exams ?? []).entries()) addRule(`exam:${i}`, examRule(exam, plan.disciplines));
   for (const weekday of plan.restWeekdays ?? []) addRule(`rest:${weekday}`, { kind: 'rest_weekday', weekday });
 
-  const disciplines = new Map<string, SourceUse>();
-  for (const [i, d] of plan.disciplines.entries()) {
+  const disciplines = plan.disciplines.map((d, i) => {
     const { learningScope, mastery, assessment, boundaries } = d;
     const source = add(modules.content, 'content.saveDisciplineContext', `d:${i}`, {
       id: mkId('disc', d.key || String(i)), purpose: ['storage', 'teaching'], title: d.title,
@@ -119,13 +118,15 @@ export async function prepareWorkspace(
         boundaries: boundaries.length ? boundaries : [`先围绕${d.title}的当前学习目标，暂时跳过还没学到的内容。`],
       },
     }, 'content.disciplineContext');
-    disciplines.set(d.title, source).set(d.key, source);
-  }
+    return { key: d.key, title: d.title, source };
+  });
 
   const concepts = new Map<string, SourceUse>();
   const names = new Map<FactId, SourceUse>();
   for (const [i, c] of plan.concepts.entries()) {
     if (concepts.has(c.key)) throw new Error('Duplicate onboarding concept key');
+    const discipline = resolveOnboardingDiscipline(disciplines, c.subject);
+    if (!discipline) throw new Error('无法唯一确定知识点所属的学科。');
     const nameId = await knowledgeNameId('concept', c.title);
     let source = names.get(nameId);
     if (!source) {
@@ -136,12 +137,11 @@ export async function prepareWorkspace(
         const restoring = current.name != null && current.name.retractedRev !== null;
         const [existing] = restoring ? await listFactsStatus(tx, [id]) : [];
         const restoreId = restoring ? commandId(stableId('ob-cmd', requestId, 'content.restoreKnowledgeEntity', `c:${i}`)) : undefined;
-        const discipline = disciplines.get(c.subject) ?? disciplines.values().next().value!;
         source = add(modules.content, 'content.createKnowledgeEntity', `c:${i}`, {
-          id, purpose, summary: (c.summary || c.subject).trim(),
+          id, purpose, summary: (c.summary || discipline.title).trim(),
           entity: { kind: 'concept', canonicalName: c.title, aliases: [], merged_into: null },
           resolution: {
-            decision: 'no-match', reason: restoring ? '冷启动恢复' : '冷启动初始化', candidates: [], sourceUses: [discipline],
+            decision: 'no-match', reason: restoring ? '冷启动恢复' : '冷启动初始化', candidates: [], sourceUses: [discipline.source],
           },
           ...(restoring && { restore: true, assetExists: Boolean(existing), nameSticky: current.name!.sticky }),
         }, 'content.knowledgeEntity', purpose, restoreId);
@@ -181,7 +181,6 @@ export async function prepareWorkspace(
     freezeQuestionAssessment(questionAsset(asset), question);
     for (const key of new Set(q.conceptKeys)) {
       const concept = concepts.get(key);
-      // The manual fallback questions can refer to concepts omitted by the model.
       if (concept) {
         addEdge(
           `t:${i}:${key}`, mkId('tgt', `${i}:${key}`), 'targets_concept', `冷启动摸底：${q.difficulty}`,

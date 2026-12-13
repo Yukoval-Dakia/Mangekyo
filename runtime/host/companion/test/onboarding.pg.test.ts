@@ -1,5 +1,6 @@
 import { expect } from 'vitest';
-import { commandId, openDurableJobs, stableId } from '@mangekyo/kernel/host-api';
+import { commandId, listLiveFactRows, openDurableJobs, stableId } from '@mangekyo/kernel/host-api';
+import { assetType, parseAsset } from '@mangekyo/module-content/views/asset-contract';
 import { configureResearch, researchPurpose } from '@mangekyo/module-companion/views/research';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { openOnboarding } from '../../core/onboarding.ts';
@@ -28,16 +29,60 @@ const llmPlan = {
   honestyNote: '常规校历估算。',
 };
 
-studioPgTest('runs onboarding durable job silently, supports 10s idempotent undo, and expires after 10s', async db => {
-  const [activity, capture, plan, content, companion, learner] = await loadStudioTestModules('activity', 'capture', 'plan', 'content', 'companion', 'learner');
-  const mockLlm = await startMockServer((_req, res) => {
+function mockPlan(response: object) {
+  return startMockServer((_req, res) => {
     res.writeHead(200, { 'content-type': 'text/event-stream' });
-    res.end(
-      `data: ${JSON.stringify({ model: 'mock-model-v2', choices: [{ index: 0, delta: { role: 'assistant', content: JSON.stringify(llmPlan) }, finish_reason: null }] })}\n\n` +
-      `data: ${JSON.stringify({ model: 'mock-model-v2', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 120, completion_tokens: 80 } })}\n\n` +
-      `data: [DONE]\n\n`,
-    );
+    const model = 'mock-model-v2';
+    const delta = { role: 'assistant', content: JSON.stringify(response) };
+    const usage = { prompt_tokens: 120, completion_tokens: 80 };
+    res.write(`data: ${JSON.stringify({ model, choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({ model, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage })}\n\n`);
+    res.end('data: [DONE]\n\n');
   });
+}
+
+studioPgTest('MAN-320 浙江物化生建档后，九张概念卡各自只引用本科的学科资产', async db => {
+  const [plan, content, companion, learner] = await loadStudioTestModules('plan', 'content', 'companion', 'learner');
+  const curriculum = [
+    { key: 'phy', subject: '物理', titles: ['受力分析', '牛顿第二定律', '动能定理'] },
+    { key: 'chem', subject: '化学', titles: ['电荷守恒', '物料守恒', '质子守恒'] },
+    { key: 'bio', subject: '生物', titles: ['对照实验变量控制', '结果与结论区分', '胰岛素反馈调节'] },
+  ];
+  const disciplines = curriculum.map(({ key, subject }) => ({ key, title: `高中${subject}（浙江选考）` }));
+  const concepts = curriculum.flatMap(({ subject, titles }) => titles.map(title => ({ subject, title })));
+  const server = await mockPlan({ disciplines, concepts });
+  const onboarding = openOnboarding(db, { plan, content, companion, learner }, {
+    loadProvider: async () => mockProviderSettings({ baseUrl: server.origin + '/v1', model: 'mock-model', apiKey: 'test' }),
+    authorizeModel: async () => {},
+  });
+  const jobs = openDurableJobs(db, { learner: studioLearner, handlers: { onboarding: onboarding.durableHandler() } });
+  try {
+    const job = await jobs.start('onboarding', { requestId: 'man320-sciences', profileText: '浙江高二选考物理、化学、生物', mode: 'llm' });
+    await expect(jobs.executeJob(job.id)).resolves.toMatchObject({
+      status: 'done', result: { applied: { disciplineCount: 3, conceptCount: 9 } },
+    });
+    const rows = await db.snapshot({ learner: studioLearner }, tx => listLiveFactRows(tx, { types: [assetType] }));
+    const assets = rows.map(row => ({ id: row.id, asset: parseAsset(row.data) }));
+    const cards = assets.filter(({ asset }) => asset.kind === 'concept');
+    expect(cards).toHaveLength(9);
+    for (const { subject, titles } of curriculum) {
+      const source = assets.find(({ asset }) => asset.kind === 'discipline' && asset.title === `高中${subject}（浙江选考）`);
+      expect(source).toBeDefined();
+      for (const title of titles) {
+        const card = cards.find(({ asset }) => asset.title === title);
+        expect(card?.asset.basis?.map(ref => ref.id), title).toEqual([source!.id]);
+      }
+    }
+  } finally {
+    jobs.stop();
+    await server.close();
+  }
+});
+
+studioPgTest('runs onboarding durable job silently, supports 10s idempotent undo, and expires after 10s', async db => {
+  const [activity, capture, plan, content, companion, learner] =
+    await loadStudioTestModules('activity', 'capture', 'plan', 'content', 'companion', 'learner');
+  const mockLlm = await mockPlan(llmPlan);
   let modelEnabled = true, authorizedCalls = 0, nowMs = Date.parse('2026-11-24T08:00:00+08:00');
   const onboarding = openOnboarding(db, { plan, content, companion, learner }, {
     loadProvider: async () => ({ ...mockProviderSettings({ id: 'mock', baseUrl: modelEnabled ? `${mockLlm.origin}/v1` : '', model: 'mock-model', reasoningEffort: 'low', apiKey: 'test' }), allowSearch: false }),

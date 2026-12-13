@@ -72,9 +72,11 @@ describe('MAN-115 一句话目标', () => {
         expect(first.input.mode).toBe('llm');
         await expect(jobs.executeJob(first.id)).resolves.toMatchObject({ status: 'done', error: null });
         expect(await onboarding.status()).toMatchObject({
-          goalText: response.goalText, disciplineCount: 1, conceptCount: 1, questionCount: 2,
+          goalText: response.goalText, disciplineCount: 1, conceptCount: 1, questionCount: 1,
         });
         const assets = await db.snapshot({ learner: studioLearner }, tx => listLiveFactRows(tx, { types: [assetType] }));
+        const questions = assets.map(row => parseAsset(row.data)).filter(asset => asset.kind === 'question');
+        expect(questions.map(q => q.title)).toEqual(['物理起步摸底']);
         const discipline = assets.map(row => parseAsset(row.data)).find(asset => asset.kind === 'discipline');
         expect(discipline?.discipline_context).toMatchObject({
           learningScope: '受力分析', calculatorAllowed: false,

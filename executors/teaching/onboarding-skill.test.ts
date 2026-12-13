@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { CompletionTransport, TeachingProvider } from '@mangekyo/executor-llm-transport';
-import { buildManualOnboardingPlan, parseOnboardingInput, runOnboardingSkill } from './skills/onboarding-skill.ts';
+import {
+  buildManualOnboardingPlan, parseOnboardingInput, resolveOnboardingDiscipline, runOnboardingSkill,
+} from './skills/onboarding-skill.ts';
 
 const provider: TeachingProvider = {
   baseUrl: 'https://api.example.com/v1', apiKey: 'test-key', model: 'gpt-4o',
@@ -18,7 +20,8 @@ describe('onboarding-skill', () => {
     const manual = buildManualOnboardingPlan(parsed);
     expect(manual.source).toBe('offline_manual');
     expect(manual.disciplines.map(d => d.title)).toEqual(['物理', '化学']);
-    expect(manual.starterQuestions).toHaveLength(2);
+    expect(manual.concepts.map(c => c.subject)).toEqual(['d0', 'd1']);
+    expect(manual.starterQuestions.map(q => q.subject)).toEqual(['d0', 'd1']);
   });
 
   it('runs OnboardingSkill on AgentPlatform transport and rejects missing provider or bad JSON', async () => {
@@ -122,6 +125,91 @@ describe('onboarding-skill', () => {
   });
 });
 
+describe('MAN-320 多科建档', () => {
+  const disciplines = [
+    { key: 'Phy', title: '高中物理（浙江选考）', calculatorAllowed: true },
+    { key: 'Chem', title: '高中化学（浙江选考）', calculatorAllowed: false },
+    { key: 'Bio', title: '高中生物（浙江选考）', calculatorAllowed: false },
+  ];
+  const input = parseOnboardingInput({ profileText: '浙江高二物理、化学、生物' }, '2026-12-01', 'Asia/Shanghai');
+  const rigor = { experiment: null, decimal: null, premises: [] };
+  const question = { title: '摸底', prompt: '写出计算过程。', answer: '略', rigor };
+  async function parse(raw: object) {
+    const transport: CompletionTransport = async () => ({ model: provider.model, content: JSON.stringify({ disciplines, ...raw }) });
+    return (await runOnboardingSkill(input, { provider, transport })).plan;
+  }
+
+  it('简称、核心名、完整标题及大小写混合的 key 均写回原始 key', async () => {
+    const subjects = [
+      '物理', ' 高中物理（浙江选考） ', ' phy ',
+      '化学', '高中化学', 'CHEM',
+      '生物', '高 中 生物 (高二)', '高中生物（浙江选考）',
+    ];
+    const keys = ['Phy', 'Phy', 'Phy', 'Chem', 'Chem', 'Chem', 'Bio', 'Bio', 'Bio'];
+    expect(subjects.map(s => resolveOnboardingDiscipline(disciplines, s)?.key)).toEqual(keys);
+    const plan = await parse({
+      concepts: subjects.map((subject, i) => ({ subject, title: `概念${i}` })),
+      starterQuestions: ['物理', '化学', '生物', '高中化学', 'bio', '高中物理（浙江选考）'].map(subject => ({ ...question, subject })),
+    });
+    expect(plan.concepts.map(c => c.subject)).toEqual(keys);
+    expect(plan.starterQuestions.map(q => q.subject)).toEqual(['Phy', 'Chem', 'Bio', 'Chem', 'Bio', 'Phy']);
+  });
+
+  it('精确和核心名匹配优先于子串，反向包含也要求唯一', () => {
+    const choices = [
+      { key: 'ap', title: '化学 (AP)' }, { key: 'organic', title: '有机化学' },
+    ];
+    expect(resolveOnboardingDiscipline(choices, '化学')).toBe(choices[0]);
+    expect(resolveOnboardingDiscipline(choices, '高中有机化学')).toBeUndefined();
+    expect(resolveOnboardingDiscipline(disciplines, '选修高中生物')).toBe(disciplines[2]);
+    const variants = [...choices, { key: 'ib', title: '化学（IB）' }];
+    expect(resolveOnboardingDiscipline(variants, '化学')).toBeUndefined();
+    expect(resolveOnboardingDiscipline(variants, '化学 (AP)')).toBe(choices[0]);
+    expect(resolveOnboardingDiscipline(choices.slice(0, 1), '')).toBe(choices[0]);
+  });
+
+  it('忽略大小写后重复的 key 无法安全写回', async () => {
+    const duplicate = [...disciplines, { key: 'CHEM', title: '有机化学' }];
+    expect(resolveOnboardingDiscipline(duplicate, 'Chem')).toBeUndefined();
+    await expect(parse({ disciplines: duplicate, concepts: [{ subject: '化学', title: '电离' }] })).rejects.toThrow('标识重复');
+  });
+
+  it.each(['高中', '历史', '', '（浙江选考）'])('多科无法唯一识别「%s」时拒绝概念并过滤该起步题', async subject => {
+    expect(resolveOnboardingDiscipline(disciplines, subject)).toBeUndefined();
+    await expect(parse({ concepts: [{ subject, title: '未知归属' }] })).rejects.toThrow('无法唯一确定');
+    const plan = await parse({
+      concepts: [{ subject: '化学', title: '电离' }],
+      starterQuestions: [{ ...question, subject }, { ...question, subject: '化学' }],
+    });
+    expect(plan.starterQuestions.map(q => q.subject)).toEqual(['Chem']);
+  });
+
+  it('分科读取计算器许可，化生缺对数常数时拦截，物理及有常数的题目保留', async () => {
+    const decimal = { calculatorAllowed: true, constants: [] };
+    const prompt = '计算 lg 2，保留两位小数。';
+    const item = { ...question, prompt, rigor: { ...rigor, decimal } };
+    const constant = 'lg 2 ≈ 0.3010';
+    const plan = await parse({
+      concepts: [{ key: 'c0', subject: '物理', title: '运动' }, { key: 'c1', subject: '化学', title: '电离' }],
+      starterQuestions: [
+        ...['物理', '化学', '生物'].map(subject => ({ ...item, subject })),
+        {
+          ...item, subject: '化学', prompt: prompt + constant, conceptKeys: ['c0', 'c1'],
+          rigor: { ...rigor, decimal: { ...decimal, constants: [constant] } },
+        },
+      ],
+    });
+    expect(plan.starterQuestions).toMatchObject([{ subject: 'Phy' }, { subject: 'Chem', conceptKeys: ['c1'] }]);
+  });
+
+  it('补题按模型计划关联概念，不沿用离线计划中的顺序和编号', async () => {
+    const plan = await parse({ concepts: [{ key: 'c0', subject: '化学', title: '电离' }] });
+    expect(plan.starterQuestions).toMatchObject([
+      { subject: 'Phy', conceptKeys: [] }, { subject: 'Chem', conceptKeys: ['c0'] }, { subject: 'Bio', conceptKeys: [] },
+    ]);
+  });
+});
+
 it('摸底自检过滤错误评分分支、缺常数和未声明机制，保留合格题', async () => {
   const rigor = { experiment: null, decimal: null, premises: [] };
   const base = { title: '弱酸', subject: '化学', prompt: '写出 pH 的表达式。', answer: '3 − ½ lg 1.8', rigor };
@@ -144,6 +232,7 @@ it('摸底自检过滤错误评分分支、缺常数和未声明机制，保留�
   const input = parseOnboardingInput({ profileText: '浙江选考' }, '2026-12-01', 'Asia/Shanghai');
   const result = await runOnboardingSkill(input, { provider, transport });
   expect(system).toContain('单一自变量');
+  expect(system).toContain('disciplines[].key');
   expect(system).toContain('唯一预期结论');
   expect(system).toContain('非整指数');
   expect(system).toContain('阻断');

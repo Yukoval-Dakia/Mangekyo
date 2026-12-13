@@ -46,6 +46,30 @@ export type OnboardingPlan = {
   source: Exclude<OnboardingMode, 'auto'>;
 };
 
+function disciplineCore(title: string) {
+  return title.replace(/\s+/gu, '').replace(/(?:[（(][^（）()]*[）)])+$/u, '');
+}
+
+/** 同一优先级有多个候选时停止，避免用学科顺序消歧。 */
+export function resolveOnboardingDiscipline<T extends { key: string; title: string }>(
+  disciplines: readonly T[], subject: string,
+): T | undefined {
+  if (disciplines.length === 1) return disciplines[0];
+  const value = subject.trim();
+  if (!value) return undefined;
+  const key = value.toLowerCase();
+  const exact = disciplines.filter(d => d.key.trim().toLowerCase() === key || d.title.trim() === value);
+  if (exact.length) return exact.length === 1 ? exact[0] : undefined;
+
+  const core = disciplineCore(value);
+  if (!core) return undefined;
+  const candidates = disciplines.map(d => ({ discipline: d, name: disciplineCore(d.title) }));
+  const same = candidates.filter(c => c.name === core);
+  if (same.length) return same.length === 1 ? same[0]?.discipline : undefined;
+  const partial = candidates.filter(c => c.name && (c.name.includes(core) || core.includes(c.name)));
+  return partial.length === 1 ? partial[0]?.discipline : undefined;
+}
+
 const KNOWN_SUBJECTS = [
   '语文', '数学', '英语', '物理', '化学', '生物', '历史', '地理', '政治',
   '技术', '信息技术', '通用技术', '物理竞赛', '高等数学', '线性代数', '概率论', '计算机',
@@ -112,6 +136,22 @@ export function parseOnboardingInput(raw: unknown, currentDate: string, timeZone
   };
 }
 
+function manualQuestions(disciplines: OnboardingPlan['disciplines'], concepts: OnboardingPlan['concepts']) {
+  return disciplines.slice(0, 4).map(({ key, title }, i) => {
+    const concept = concepts.find(c => c.subject === key);
+    return {
+      key: `q${i}`,
+      subject: key,
+      title: `${title}起步摸底`,
+      prompt: `请用自己的话写出「${title}」目前最卡壳的一个概念及你尝试过的步骤。`,
+      answer: '给出具体概念名称、关键条件与卡住的那一步推理。',
+      rubric: '1. 说清目标概念；2. 指出关键条件或步骤断点。',
+      conceptKeys: concept ? [concept.key] : [],
+      difficulty: 'foundation' as const,
+    };
+  });
+}
+
 export function buildManualOnboardingPlan(input: OnboardingInput): OnboardingPlan {
   const subjects = KNOWN_SUBJECTS.filter(s => input.profileText.includes(s)).slice(0, 4);
   const picked = subjects.length ? subjects : ['核心学科'];
@@ -120,6 +160,21 @@ export function buildManualOnboardingPlan(input: OnboardingInput): OnboardingPla
     campaign = input.quickPrefs?.campaign ?? 'steady';
   const exams = extractProfileExams(input.profileText, picked);
   const restWeekdays = extractRestWeekdays(input.profileText);
+  const disciplines = picked.map((title, i) => ({
+    key: `d${i}`,
+    title,
+    learningScope: `${stage}${title}主线内容`,
+    mastery: '独立完成基础到中档题并能自检错因',
+    assessment: ['摸底自测', '错因复盘'],
+    boundaries: ['暂不提前超纲扩展'],
+  }));
+  const concepts = disciplines.map(({ key, title }, i) => ({
+    key: `c${i}`,
+    subject: key,
+    title: `${title}核心概念起步`,
+    summary: `${stage}${title}首轮聚焦起点`,
+    semesterTag: stage,
+  }));
   return {
     goalText: cleanText(input.profileText, 200),
     campaign,
@@ -129,32 +184,10 @@ export function buildManualOnboardingPlan(input: OnboardingInput): OnboardingPla
     companionMemo: `背景：${cleanText(input.profileText, 240)}；节奏：${campaign}，每日 ${dailyMinutes} 分钟。${
       input.quickPrefs?.teachingStyle ? `风格：${input.quickPrefs.teachingStyle}` : ''
     }`,
-    disciplines: picked.map((title, i) => ({
-      key: `d${i}`,
-      title,
-      learningScope: `${stage}${title}主线内容`,
-      mastery: '独立完成基础到中档题并能自检错因',
-      assessment: ['摸底自测', '错因复盘'],
-      boundaries: ['暂不提前超纲扩展'],
-    })),
-    concepts: picked.map((subject, i) => ({
-      key: `c${i}`,
-      subject,
-      title: `${subject}核心概念起步`,
-      summary: `${stage}${subject}首轮聚焦起点`,
-      semesterTag: stage,
-    })),
+    disciplines,
+    concepts,
     edges: [],
-    starterQuestions: picked.map((subject, i) => ({
-      key: `q${i}`,
-      subject,
-      title: `${subject}起步摸底`,
-      prompt: `请用自己的话写出「${subject}」目前最卡壳的一个概念及你尝试过的步骤。`,
-      answer: '给出具体概念名称、关键条件与卡住的那一步推理。',
-      rubric: '1. 说清目标概念；2. 指出关键条件或步骤断点。',
-      conceptKeys: [`c${i}`],
-      difficulty: 'foundation' as const,
-    })),
+    starterQuestions: manualQuestions(disciplines, concepts),
     honestyNote: '已按离线规则初始化最小起点，可在图谱和设置中随时调整。',
     source: 'offline_manual',
   };
@@ -167,7 +200,7 @@ function learnerHonestyNote(value: unknown): string {
     word => /^rubrics?$/i.test(word) ? '参考要点' : word);
 }
 
-function sanitizeOnboardingPlan(raw: Record<string, unknown>, input: OnboardingInput): OnboardingPlan {
+function parseOnboardingPlan(raw: Record<string, unknown>, input: OnboardingInput): OnboardingPlan {
   const fallback = buildManualOnboardingPlan(input);
   const disciplines = (Array.isArray(raw.disciplines) ? raw.disciplines : [])
     .filter(isRecord)
@@ -182,18 +215,27 @@ function sanitizeOnboardingPlan(raw: Record<string, unknown>, input: OnboardingI
       ...(typeof d.calculatorAllowed === 'boolean' ? { calculatorAllowed: d.calculatorAllowed } : {}),
     }))
     .filter(d => d.title);
+  if (new Set(disciplines.map(d => d.key.toLowerCase())).size !== disciplines.length) {
+    throw new Error('学习计划中的学科标识重复。');
+  }
   const concepts = (Array.isArray(raw.concepts) ? raw.concepts : [])
     .filter(isRecord)
     .slice(0, 12)
     .map((c, i) => ({
       key: cleanText(c.key, 40) || `c${i}`,
-      subject: cleanText(c.subject, 60) || (disciplines[0]?.title ?? '核心学科'),
+      subject: cleanText(c.subject, 60),
       title: cleanText(c.title, 80),
       summary: cleanText(c.summary, 240),
       semesterTag: cleanText(c.semesterTag, 40) || '当前',
     }))
-    .filter(c => c.title);
-  const cKeys = new Set(concepts.map(c => c.key));
+    .filter(c => c.title)
+    .map(c => {
+      const discipline = resolveOnboardingDiscipline(disciplines, c.subject);
+      if (!discipline) throw new Error('无法唯一确定知识点所属的学科。');
+      return { ...c, subject: discipline.key };
+    });
+  if (!disciplines.length || !concepts.length) throw new Error('学习计划还缺少学科或知识点。');
+  const conceptSubjects = new Map(concepts.map(c => [c.key, c.subject]));
   const edges = (Array.isArray(raw.edges) ? raw.edges : [])
     .filter(isRecord)
     .slice(0, 16)
@@ -203,30 +245,29 @@ function sanitizeOnboardingPlan(raw: Record<string, unknown>, input: OnboardingI
       kind: (e.kind === 'prereq_of' ? 'prereq_of' : 'related_to') as 'prereq_of' | 'related_to',
       rationale: cleanText(e.rationale, 200) || '先修依赖',
     }))
-    .filter(e => e.fromKey && e.toKey && e.fromKey !== e.toKey && cKeys.has(e.fromKey) && cKeys.has(e.toKey));
+    .filter(e => e.fromKey !== e.toKey && conceptSubjects.has(e.fromKey) && conceptSubjects.has(e.toKey));
   const starterQuestions = (Array.isArray(raw.starterQuestions) ? raw.starterQuestions : [])
     .filter(isRecord)
     .slice(0, 6)
     .map((q, i) => ({
+      discipline: resolveOnboardingDiscipline(disciplines, cleanText(q.subject, 60)),
       rigor: q.rigor,
       key: cleanText(q.key, 40) || `q${i}`,
-      subject: cleanText(q.subject, 60) || (disciplines[0]?.title ?? '核心学科'),
       title: cleanText(q.title, 100),
       prompt: cleanText(q.prompt, 1200),
       answer: cleanText(q.answer, 800),
       rubric: cleanText(q.rubric, 600) || '核对关键思路与最终结果',
-      conceptKeys: stringList(q.conceptKeys, 4, 40).filter(k => cKeys.has(k)),
+      conceptKeys: stringList(q.conceptKeys, 4, 40),
       difficulty: (q.difficulty === 'core' || q.difficulty === 'stretch' ? q.difficulty : 'foundation') as
         | 'foundation'
         | 'core'
         | 'stretch',
     }))
-    .filter(q => {
-      const discipline = disciplines.find(d => d.title === q.subject || d.key === q.subject);
-      return q.title && q.prompt && q.answer && passesRigorCheck(q.rigor, q.prompt, discipline?.calculatorAllowed);
-    })
-    .map(({ rigor, ...question }) => question);
-  if (!disciplines.length || !concepts.length) throw new Error('学习计划还缺少学科或知识点。');
+    .flatMap(({ discipline, rigor, conceptKeys, ...q }) => {
+      if (!discipline || !q.title || !q.prompt || !q.answer) return [];
+      if (!passesRigorCheck(rigor, q.prompt, discipline.calculatorAllowed)) return [];
+      return [{ ...q, subject: discipline.key, conceptKeys: conceptKeys.filter(k => conceptSubjects.get(k) === discipline.key) }];
+    });
   const disciplineTitles = disciplines.map(d => d.title);
   const rawExams: OnboardingExam[] = (Array.isArray(raw.exams) ? raw.exams : [])
     .filter(isRecord)
@@ -251,7 +292,7 @@ function sanitizeOnboardingPlan(raw: Record<string, unknown>, input: OnboardingI
     disciplines,
     concepts,
     edges,
-    starterQuestions: starterQuestions.length ? starterQuestions : fallback.starterQuestions,
+    starterQuestions: starterQuestions.length ? starterQuestions : manualQuestions(disciplines, concepts),
     honestyNote: learnerHonestyNote(raw.honestyNote) || '由 AI 推演初始化，可随时在图谱或设置中调整或 10 秒内撤回。',
     source: 'llm',
   };
@@ -289,7 +330,7 @@ export const OnboardingSkill: AgentSpec<OnboardingInput & { allowSearch?: boolea
   finalize(state, input) {
     const parsed = extractJsonObject(state.lastText);
     if (!parsed) throw new Error('暂时没能生成学习计划，请再试一次。');
-    return sanitizeOnboardingPlan(parsed, input);
+    return parseOnboardingPlan(parsed, input);
   },
 };
 
