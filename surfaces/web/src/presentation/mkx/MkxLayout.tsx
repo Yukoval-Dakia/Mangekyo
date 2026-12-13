@@ -6,7 +6,7 @@ import { Inline, InlineNotesOnly } from './Inline.tsx';
 import MathText, { renderMathRuns } from '../../math-text.tsx';
 import { sanitizeSymKey } from '../page-doc-state.ts';
 import { brush, content, format, numeric, raw, shown, text, type NodeProps, type Scene, type Values } from './bindings.ts';
-import { binding, toggleState } from './capture.ts';
+import { binding, caption, toggleState } from './capture.ts';
 import { CaptureInput, MkxCapture } from './MkxCapture.tsx';
 import { MkxSimFrame } from './MkxSimFrame.tsx';
 import { MkxStage } from './MkxStage.tsx';
@@ -15,7 +15,7 @@ function annotate(key: string, tex: string) {
   return sanitizeSymKey(key) === key ? `\\htmlData{sym=${key}}{${tex}}` : tex;
 }
 
-function formula({ attrs }: MkxElement, vars: Values) {
+function formula({ attrs }: MkxElement, vars: Values, plain = false) {
   const symbols = Object.entries(parseMkxSyms(raw(attrs.syms)) ?? {})
     .map(([key, tex]) => [key, tex.replace(/\\\\(?=[A-Za-z])/g, '\\')] as const)
     .filter(([, tex]) => tex.length)
@@ -37,7 +37,8 @@ function formula({ attrs }: MkxElement, vars: Values) {
         else if (source[i] === '}') depth--;
         i++;
       }
-      result += annotate(macro[1]!, source.slice(start, depth ? i : i - 1));
+      const body = source.slice(start, depth ? i : i - 1);
+      result += plain ? body : annotate(macro[1]!, body);
       continue;
     }
     const dynamic = /^\{\{([^{}]+)\}\}/.exec(tail) ??
@@ -51,7 +52,7 @@ function formula({ attrs }: MkxElement, vars: Values) {
     const symbol = symbols.find(([, body]) => tail.startsWith(body) &&
       !(/^\\[A-Za-z]+$/.test(body) && /[A-Za-z]/.test(tail[body.length] ?? '')));
     if (symbol) {
-      result += annotate(symbol[0], symbol[1]);
+      result += plain ? symbol[1] : annotate(symbol[0], symbol[1]);
       i += symbol[1].length;
       continue;
     }
@@ -192,7 +193,7 @@ function plainNodes(nodes: readonly MkxNode[], scene: Scene): string {
     if (n.kind === 'expr') return text(n, scene.vars);
     if (n.tag === 'SymbolRole' || !shown(n, scene.vars)) return '';
     if (n.tag === 'SymVal') return symValueText(n, scene);
-    if (scene.simple && n.tag === 'Formula') return formula(n, scene.vars);
+    if (n.tag === 'Formula') return formula(n, scene.vars, true);
     return plainNodes(n.children, scene) || text(n.attrs.label ?? n.attrs.title, scene.vars);
   }).join('');
 }
@@ -202,9 +203,9 @@ function Control({ node, scene }: NodeProps) {
   const { vars, update } = scene;
   const bind = raw(a.bind);
   const target = binding({ node, scene });
-  const caption = text(a.label ?? a.title, vars);
-  const label = tag === 'Slider' && !scene.capture && /^[a-z]$/i.test(bind) && !caption.trim()
-    ? `参数 ${bind}` : caption || bind || target?.label;
+  const fallback = tag === 'Toggle' && /^[a-z]$/i.test(bind) ? '开关选项'
+    : tag === 'Slider' && /^[a-z]$/i.test(bind) ? `参数 ${bind}` : bind;
+  const label = target?.label || caption(node, vars) || fallback;
   const disabled = target?.disabled ?? scene.capture?.readOnly;
   if (scene.simple && target && tag === 'Slider') return <CaptureInput target={target} node={node} vars={vars} simple />;
   const value = vars[bind] ?? numeric(a.value ?? a.checked, vars);
@@ -298,8 +299,7 @@ export function MkxLayout({ node, scene }: NodeProps) {
   const target = binding({ node, scene });
   if (target && ['InputSlot', 'ChoiceGroup', 'OrderList', 'MatchBoard'].includes(tag)) {
     return <MkxCapture node={node} scene={scene} target={target}
-      render={item => scene.simple ? plainNodes(item.children, scene) || raw(item.attrs.value ?? item.attrs.id)
-        : renderMkxChildren(item, scene)} />;
+      plain={item => plainNodes(item.children, scene)} render={item => renderMkxChildren(item, scene)} />;
   }
   if (scene.simple && !target && tag !== 'Stage') {
     return <>{node.children.map((child, i) => child.kind === 'element' && <MkxLayout key={i} node={child} scene={scene} />)}</>;

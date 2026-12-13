@@ -1,7 +1,7 @@
 import type { JsonObject } from '@mangekyo/contracts';
 import type { MkxElement, MkxSlot } from '@mangekyo/presentation-runtime/mkx';
 import { isRecord, readStringList, type StructuredBankAnswerRow } from '../../shared/safe-values.ts';
-import { raw, type Scene } from './bindings.ts';
+import { raw, text, type Scene, type Values } from './bindings.ts';
 
 // Only the three writable answer variants. Attachments and trace custody stay in Workbook.
 export type MkxAnswer =
@@ -20,7 +20,23 @@ function isRows(values: NonNullable<CaptureProps['slotValues']>): values is read
   return Array.isArray(values);
 }
 
-export function binding({ node, scene }: { node: MkxElement; scene: Pick<Scene, 'capture'> }) {
+const defaultLabels: Record<string, string> = {
+  InputSlot: '作答',
+  DrawLayer: '作图区',
+  ChoiceGroup: '选项',
+  OrderList: '排序',
+  MatchBoard: '配对',
+  Slider: '数值调节',
+  Toggle: '开关选项',
+  Drag: '拖动调节',
+  Sim: '仿真实验',
+};
+
+export function caption({ attrs }: MkxElement, vars: Values) {
+  return text(attrs.label, vars).trim() || text(attrs.title, vars).trim();
+}
+
+export function binding({ node, scene }: { node: MkxElement; scene: Pick<Scene, 'capture' | 'vars'> }) {
   const capture = scene.capture;
   const slot = raw(node.attrs.bindSlot);
   const path = raw(node.attrs.bindPath);
@@ -37,7 +53,7 @@ export function binding({ node, scene }: { node: MkxElement; scene: Pick<Scene, 
     if (!disabled && (!field || field.kind === next.kind)) capture?.onSlotChange?.(slot, path, next);
   }
   return {
-    label: raw(node.attrs.label ?? node.attrs.title) || slot + path,
+    label: caption(node, scene.vars) || defaultLabels[node.tag] || '作答',
     value, data, disabled, kind: field?.kind, change,
     structured: (value: JsonObject) => change({ kind: 'structured', value }),
   };
