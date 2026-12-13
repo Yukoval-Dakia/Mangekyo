@@ -1,6 +1,10 @@
 // Pure, zero-dependency, scope-isolated view-state bus for GenUI 3.7 three-way brushing
 // (prose <-> formula <-> micro_canvas via `data-sym` / `data-sym-value`). Strictly view-only; zero domain writes.
 
+import { sanitizeSymKey } from '../../../packages/presentation-runtime/mkx/index.ts';
+
+export { sanitizeSymKey, SYM_KEY_RE } from '../../../packages/presentation-runtime/mkx/index.ts';
+
 export type SymValue = string | number;
 
 export interface PageDocStateSnapshot {
@@ -18,20 +22,11 @@ export interface PageDocStateStore {
   resetScope(scopeId: string): void;
 }
 
-export const SYM_KEY_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
 export const MK_SYM_PREFIX = '#mk-sym-';
 export const MK_SYM_VAL_PREFIX = '#mk-sym-val-';
 export const MK_SYM_BOTH_PREFIX = '#mk-sym-both-';
 const SYM_DETECT_RE = /\bdata-sym(?:-value)?=|\\htmlData\s*\{[^}]*sym(?:-value)?=|#mk-sym(?:-val|-both)?-/;
-const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_SYM_VALUE_CHARS = 240;
-
-export function sanitizeSymKey(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed || FORBIDDEN_KEYS.has(trimmed) || !SYM_KEY_RE.test(trimmed)) return null;
-  return trimmed;
-}
 
 export function sanitizeSymValue(raw: unknown): SymValue | undefined {
   if (typeof raw === 'number') return Number.isFinite(raw) ? raw : undefined;

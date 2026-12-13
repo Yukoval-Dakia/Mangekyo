@@ -9,7 +9,7 @@ import { assessmentMessage, decodeAssessment, sameAssessment } from './artifact-
 import { ArtifactView } from './ArtifactView.tsx';
 import { CalcBindingStrip } from './CalcBindingBadge.tsx';
 import { ConceptVisualStage } from './ConceptVisualStage.tsx';
-import { evaluateMathExpr } from '../../../shared/presentation/math-expr.ts';
+import { evaluateMathExpr } from '@mangekyo/presentation-runtime/math-expr';
 import {
   BASE_CANVAS_CSS,
   dispatchMicroCanvasLocked,
