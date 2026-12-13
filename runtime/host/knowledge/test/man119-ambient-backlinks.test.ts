@@ -3,6 +3,7 @@ import { factId, readLearnerClock, type Db, type Revision } from '@mangekyo/kern
 import { locateQuoteInBlocks } from '@mangekyo/module-capture/views/passage-location';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
+import { openWorkspaceAccess } from '../../companion/workspace-access.ts';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import { displayPaperItems, mutateFactAccess, seedStudioFact, simpleQuestionAsset } from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
@@ -76,7 +77,7 @@ async function setup(db: Db) {
       expect(JSON.stringify(result)).not.toContain('水流');
     }
   };
-  return { read, hidden, close: http.close };
+  return { read, hidden, api, close: http.close };
 }
 
 it('只显示聚焦块关联的个人原注，满 21 天才可见，超过两条时截断', async () => {
@@ -196,6 +197,53 @@ it('获准的独立作答经核验的先修边浮现，撤销原卷教学用途�
       const ref = links[0]!.ref;
       expect((await read(ref)).ambientPassage?.quote).toBe(answer);
       await mutateFactAccess(db, id('paper'), { purpose: ['storage'] });
+      await hidden(ref);
+    } finally {
+      await close();
+    }
+  }, { postgres: false });
+}, 30_000);
+
+it('经真实批注命令创建后默认私密，显式授予教学用途后浮现历史回响，撤权即隐藏', async () => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const { read, hidden, api, close } = await setup(db);
+    try {
+      const [activity, content, capture, plan] = await loadStudioTestModules('activity', 'content', 'capture', 'plan');
+      const { send } = studioTestCommands(db, [activity], 'man119-note-auth', 'storage');
+      const access = openWorkspaceAccess(db, activity, content, capture, plan);
+      const createdAt = daysAgo(30);
+      const projection = locateQuoteInBlocks([{ id: 'b', text }], { blockId: 'b', quote: text })!;
+      const passageRef = encodePassageRef(passagePayloadFromProjection(id('old'), 1 as Revision, projection));
+      const annId = id('real-note');
+      await send('activity.savePassageAnnotation', 'create-note', {
+        digest: 'a'.repeat(64), expectedRev: null,
+        data: {
+          annotationId: annId, sourceId: id('old'), requestId: 'req-real-note', kind: 'note',
+          ref: passageRef, rev: 1, anchor: { blockId: 'b' }, note: '类比：速度就像水流。',
+          createdAt, updatedAt: createdAt, basis: [{ id: id('old'), rev: 1, epoch: '0' }],
+        },
+      });
+      expect((await read()).ambientBacklinks).toEqual([]);
+      const listedBefore = await api('GET', '/api/bus/annotations?sourceId=' + id('old'));
+      expect(listedBefore.status).toBe(200);
+      expect((listedBefore.body as unknown as { items: unknown[] }).items).toMatchObject([
+        { annotationId: annId, factRev: 1, teaching: false },
+      ]);
+      await expect(access.setTeaching(annId, {
+        expectedRev: 1, enabled: true, purpose: 'background-research',
+      })).rejects.toMatchObject({ status: 404 });
+      const granted = await access.setTeaching(annId, { expectedRev: 1, enabled: true });
+      expect(granted).toMatchObject({ id: annId, rev: 2, teaching: true, changed: true });
+      const listedAfter = await api('GET', '/api/bus/annotations?sourceId=' + id('old'));
+      expect((listedAfter.body as unknown as { items: unknown[] }).items).toMatchObject([
+        { annotationId: annId, factRev: 2, teaching: true },
+      ]);
+      const links = (await read()).ambientBacklinks;
+      expect(links).toMatchObject([{ relationLabel: '你 1 个月前的类比', excerpt: '类比：速度就像水流。', ageDays: 30 }]);
+      const ref = links[0]!.ref;
+      expect((await read(ref)).ambientPassage?.quote).toBe(text);
+      const revoked = await access.setTeaching(annId, { expectedRev: 2, enabled: false });
+      expect(revoked).toMatchObject({ id: annId, rev: 3, teaching: false, changed: true });
       await hidden(ref);
     } finally {
       await close();

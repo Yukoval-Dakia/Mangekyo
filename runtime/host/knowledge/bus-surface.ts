@@ -1195,14 +1195,15 @@ export async function listBusAnnotations(db: Db, rawSourceId: string) {
     });
     const openAnchor = memoAsync(ann.readAnchor);
     const items = [];
-    for (const { data } of rows.toReversed()) {
+    for (const { currentRev, purpose, data } of rows.toReversed()) {
       const record = annotationFact.schema.parse(data);
       const payload = !record.deleted && annotationAnchor(record.ref);
       if (!payload) continue;
       const resolved = await openAnchor(record.ref, payload);
       if (resolved) {
         const { quote, start, end, occurrenceIndex, page } = resolved.projection;
-        items.push({ ...annotationResponse(record), quote, start, end, occurrenceIndex, page });
+        const teaching = purpose.includes('teaching');
+        items.push({ ...annotationResponse(record), factRev: currentRev, teaching, quote, start, end, occurrenceIndex, page });
       }
     }
     return { hidden: false as const, sourceId, items };

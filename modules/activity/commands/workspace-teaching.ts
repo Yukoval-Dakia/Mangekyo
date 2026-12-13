@@ -6,6 +6,7 @@ import { isWorkbookAnswerDisplay } from '../views/workbook-presentation.ts';
 import { workbookPresentationType } from '../views/workbook-presentation-values.ts';
 import { workbookPaperType, workbookResearchPurpose } from '../views/workbook-values.ts';
 import entryFact from '../facts/workspace-entry.ts';
+import passageAnnotation from '../facts/passage-annotation.ts';
 import { setWorkspaceTeachingCommand, workspaceShareableTypes } from '../views/workspace-entry-values.ts';
 import { setWorkspaceTeachingInput } from './workspace/inputs.ts';
 
@@ -18,7 +19,8 @@ export default defineCommand({
     const { use } = input;
     const revokingTurn = !input.enabled && current.type === 'activity.studyTurn' && studyTurn(current.value).caseId === 'companion';
     const sharingAnswerDisplay = use === 'teaching' && current.type === workbookPresentationType && isWorkbookAnswerDisplay(current.value);
-    if (!revokingTurn && !sharingAnswerDisplay && !workspaceShareableTypes.includes(current.type)) {
+    const sharingPassageAnnotation = use === 'teaching' && current.type === passageAnnotation.type;
+    if (!revokingTurn && !sharingAnswerDisplay && !sharingPassageAnnotation && !workspaceShareableTypes.includes(current.type)) {
       throw new Error('这类记录不能从工作区开放。');
     }
     if (!revokingTurn && use === workbookResearchPurpose && current.type !== workbookPaperType &&

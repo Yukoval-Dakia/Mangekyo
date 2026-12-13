@@ -32,6 +32,7 @@ type PageStatus = 'pending' | 'ready' | 'fallback' | 'failed';
 type PassageNotice = { quote: string; degraded: boolean; degradationReason?: string; staleRevision?: boolean; latestRev?: number };
 type AnnotationItem = {
   annotationId: string; ref: string; kind: 'highlight' | 'note'; note?: string;
+  factRev?: number; teaching?: boolean;
   quote: string; start?: number; end?: number; occurrenceIndex?: number;
 };
 type SchoolPhotoScene = 'blackboard' | 'homework_sheet' | 'syllabus_toc' | 'exam_paper';
@@ -588,6 +589,15 @@ function OriginalDetails({
                   <span className="intake-annotation-quote">{item.quote.length > 60 ? `${item.quote.slice(0, 60)}…` : item.quote}</span>
                 </button>
                 {item.note && <p className="intake-annotation-note">{item.note}</p>}
+                {item.kind === 'note' && item.factRev !== undefined && (
+                  <button type="button" className="text-button"
+                    onClick={() => void api(`/workspace/access/records/${encodeURIComponent(item.annotationId)}`, {
+                      method: 'PUT',
+                      body: { expectedRev: item.factRev, enabled: !item.teaching },
+                    }).then(() => setAnnotationSeq(n => n + 1)).catch(() => undefined)}>
+                    {item.teaching ? '取消教学回响' : '允许教学回响'}
+                  </button>
+                )}
                 <button type="button" className="text-button intake-annotation-delete"
                   onClick={() => void api('/bus/annotations', {
                     method: 'POST',
