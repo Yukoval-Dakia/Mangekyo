@@ -1,4 +1,4 @@
-import { collectCalibration, type ClosureContext } from './metacognitive-evidence.ts';
+import { collectCalibration, type CalibrationBasis, type ClosureContext } from './metacognitive-evidence.ts';
 import { sameProblemStuckRounds } from '../core/dialogue-pacing.ts';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
 import { turnTask } from '@mangekyo/executor-llm-transport/routes';
@@ -23,7 +23,7 @@ import {
   listEffectLabels, listFactIds, listLiveFactRows, parseManifest, readDerivationSlot, readEffectiveDerivation, readFactOrigin,
   readReadyWork, readWork, recordLocalRead, runEffect, snapshotFactReaders, type WorkRef,
   recipientId as makeRecipientId, stableId, turnOnlyPurpose, type Db, type DbTransaction,
-  type ExternalSourceCheck, type ExternalSourceRecipient, type FactId, type FactSnapshot, type Json, type Manifest, type ReadTransaction,
+  type ExternalSourceCheck, type ExternalSourceRecipient, type FactId, type Json, type Manifest, type ReadTransaction,
   type StudyMethodTemplateWire, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { classroomReply } from '@mangekyo/module-activity/views/classroom-values';
@@ -209,7 +209,7 @@ async function loadCraftEvidence(tx: ReadTransaction, referenceIds: readonly str
 }
 
 export async function loadTeachingCraft(
-  tx: ReadTransaction, input: TeachingCraftHostInput, basis: FactSnapshot[] = [],
+  tx: ReadTransaction, input: TeachingCraftHostInput, basis: CalibrationBasis[] = [],
 ): Promise<TeachingCraftSignals> {
   const now = Date.now();
   const carePaused = input.carePaused ?? await readPaused(tx, input.carePauseId);
@@ -594,7 +594,7 @@ export async function teach(
           },
           loadTeachingCraft: context =>
             host.snapshot(async tx => {
-              const basis: FactSnapshot[] = [];
+              const basis: CalibrationBasis[] = [];
               const text = submission.answer ?? '';
               const craft = await loadTeachingCraft(tx, {
                 ...(guard && submission.workspaceRevision && submission.caseId === 'companion' && !submission.turnOnly &&
@@ -620,9 +620,9 @@ export async function teach(
                 ],
               }, basis);
               if (basis.length) ledger.markWorkspaceDispatch();
-              for (const fact of basis) {
-                ledger.trackFact('calibration:' + fact.ref.id, fact);
-                ledger.trackExternal(toWitness(fact, 'following'));
+              for (const { fact, mode } of basis) {
+                ledger.trackFact(`calibration:${fact.ref.id}:${fact.ref.rev}:${mode}`, fact, mode);
+                ledger.trackExternal(toWitness(fact, mode));
               }
               return craft;
             }),

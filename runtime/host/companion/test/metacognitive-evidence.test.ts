@@ -14,7 +14,7 @@ import { learningToolsMethod, slotType, stableId, studioLearner } from '../../co
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import { displayPaperItems } from './fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
-import { earlyClosure, type ClosureContext } from '../metacognitive-evidence.ts';
+import { earlyClosure, type CalibrationBasis, type ClosureContext } from '../metacognitive-evidence.ts';
 import { loadTeachingCraft, teach } from '../teach.ts';
 
 const id = (key: string) => factId(stableId('man145', key));
@@ -86,8 +86,31 @@ it('只从实时教学授权下的自评和下一次独立作答形成话题提�
       expect((await craft()).epistemicCheckNeeded).toBeUndefined();
     }
     await write([{ kind: 'create', id: id('assertion'), factType: 'activity.studyTurn', purpose, data: turn }], ++n);
-    expect((await craft()).epistemicCheckNeeded).toBe(true);
+    const basis: CalibrationBasis[] = [];
+    const checked = await db.snapshot({ learner: studioLearner }, tx => loadTeachingCraft(tx, {
+      closure, slotKey: id('slot'), historyLength: 2, classroom: false, classroomId: id('room'),
+      carePaused: false, carePauseId: id('care'), referenceIds: [id('a')], hasCurrentObject: true, sessionId: id('session'),
+      hasContextMaterial: true, hasJitEvidence: false, hasJitRefusal: false,
+    }, basis));
+    expect(checked.epistemicCheckNeeded).toBe(true);
+    expect(basis).toContainEqual(expect.objectContaining({
+      mode: 'pinned',
+      fact: expect.objectContaining({ ref: expect.objectContaining({ id: id('paperb'), rev: 2 }) }),
+    }));
     await runDialogue(db, activity);
+    // 冻结试卷按 rev 1 授权教学后又被修订到 rev 2 时，校准证据必须保留 pinned 模式，整轮 teach 不被误判为过期。
+    const pinnedPaper = {
+      title: 'd', savedAt: at(4), materialId: null,
+      questions: [{ id: 'q', kind: 'numeric', prompt: '2+2', answer: 4, unit: null, tolerance: 0, conceptIds: [id('concept')] }],
+    };
+    await write([{ kind: 'create', id: id('paperd'), factType: 'activity.workbookPaper', purpose, data: pinnedPaper }], ++n);
+    await displayPaperItems(openWorkbook(db, activity), id('paperd'), 1, ['q']);
+    await send('activity.submitWorkbookAttempt', 'attemptd', { id: id('d'), data: {
+      paperId: id('paperd'), paperRev: 1, submittedAt: at(5), requestId: id('requestd'), answers: { q: '5' },
+    } });
+    await grant('d');
+    await write([{ kind: 'correct', id: id('paperd'), expectedRev: 1 as Revision, data: { ...pinnedPaper, title: 'd-revised' } }], ++n);
+    await runDialogue(db, activity, 'man145-pinned-', '我确定答案是5', id('d'));
     await attempt('c', 6, 8, '9');
     expect((await craft('懂了', { submittedAtMs: Date.parse(at(8)), history: {
       parentReplyAtMs: Date.parse(at(8)) - 2000, parentLength: 90, outcomes: [],
@@ -98,8 +121,11 @@ it('只从实时教学授权下的自评和下一次独立作答形成话题提�
     expect((await craft('我确定答案是3')).epistemicCheckNeeded).toBeUndefined();
   }, { postgres: false }));
 
-async function runDialogue(db: Parameters<typeof openStudio>[0], activity: Parameters<typeof openStudio>[1]) {
-  const config = openStudioTestConfig('man145-');
+async function runDialogue(
+  db: Parameters<typeof openStudio>[0], activity: Parameters<typeof openStudio>[1],
+  prefix = 'man145-', closeText = '懂了', attemptId = id('a'),
+) {
+  const config = openStudioTestConfig(prefix);
   const sent: string[] = [];
   const model = await startMockServer((_req, res, body) => {
     sent.push(body);
@@ -130,15 +156,15 @@ async function runDialogue(db: Parameters<typeof openStudio>[0], activity: Param
       return db.snapshot({ learner: studioLearner }, async tx =>
         (await readCurrentTeachingFeedback(tx, slotType, turn)).rows[0]?.value);
     };
-    const session = await studio.start('companion', 'man145-start', '帮我讲一下这题', undefined, undefined, route,
-      { kind: 'attempt', id: id('a'), rev: 2 });
+    const session = await studio.start('companion', `${prefix}start`, '帮我讲一下这题', undefined, undefined, route,
+      { kind: 'attempt', id: attemptId, rev: 2 });
     expect(await settle(session.id)).toMatchObject({ action: 'companion_reply' });
-    const probe = await studio.answer(session.id, session.id, '懂了', 'man145-close', undefined, route);
+    const probe = await studio.answer(session.id, session.id, closeText, `${prefix}close`, undefined, route);
     expect(await settle(probe.currentTurnId)).toMatchObject({ epistemicProbe: true, message: '如果加数减一，和还一样吗？' });
     const check = sent.find(body => body.includes('反事实微验'));
     expect(check).not.toMatch(/mild_overconfidence|masteryIllusionAlerts|skipped_probe/);
     const count = sent.length;
-    const skip = await studio.answer(session.id, probe.currentTurnId, '真懂了，先跳过', 'man145-skip', undefined, route);
+    const skip = await studio.answer(session.id, probe.currentTurnId, '真懂了，先跳过', `${prefix}skip`, undefined, route);
     expect(await settle(skip.currentTurnId)).toMatchObject({ epistemicOutcome: 'skipped_probe', message: '好，先跳过。' });
     expect(sent).toHaveLength(count);
   } finally {

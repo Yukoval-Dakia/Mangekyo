@@ -19,6 +19,11 @@ import { purpose } from '../core/identity.ts';
 import { openWorkbookQuestionSources } from '../knowledge/source-read.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 
+export type CalibrationBasis = {
+  readonly fact: FactSnapshot;
+  readonly mode: 'pinned' | 'following';
+};
+
 export type ClosureContext = {
   guard: AutonomyGuardState;
   maySend?: ExternalSourceRecipient;
@@ -63,12 +68,15 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
   const focusId = input.focusId ?? input.history.focusId;
   const focus = focusId && await open(focusId);
   if (focusId && !focus) return;
-  const witnesses = new Map<string, FactSnapshot>();
+  const witnesses = new Map<string, CalibrationBasis>();
+  const recordWitness = (fact: FactSnapshot, mode: 'pinned' | 'following') => {
+    witnesses.set(`${fact.ref.id}:${fact.ref.rev}:${mode}`, { fact, mode });
+  };
   const verified = new Set<string>();
   const verifyAttempt = async (fact: FactSnapshot) => {
     if (verified.has(fact.ref.id)) return true;
     const opened = await openWorkbookQuestionSources(tx, fact, {
-      purpose, maySend, track: basis => witnesses.set(basis.ref.id, basis),
+      purpose, maySend, track: (basis, mode = 'following') => recordWitness(basis, mode),
     });
     if (!opened) return false;
     verified.add(fact.ref.id);
@@ -77,7 +85,7 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
   const topics = new Set<FactSnapshot['ref']['id']>();
   let factualConflict = false;
   if (focus) {
-    witnesses.set(focus.ref.id, focus);
+    recordWitness(focus, 'following');
     if (focus.type === 'content.asset') topics.add(focus.ref.id);
     if (focus.type === workbookAttemptType) {
       const attempt = workbookAttempt(focus.value);
@@ -129,12 +137,17 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
         row.occurredAt > claim.recordedAt && row.questionId !== source.questionId && row.outcome !== 'unknown');
       if (!next || !next.itemId || used.has(next.submission.id)) continue;
       used.add(next.submission.id);
-      witnesses.set(id, fact);
-      for (const ref of [source.submission, ...source.basisRefs, next.submission, ...next.basisRefs]) {
+      recordWitness(fact, 'following');
+      for (const ref of [source.submission, next.submission]) {
         const basis = await open(ref.id);
         if (!basis || basis.ref.rev !== ref.rev) return;
         if (basis.type === workbookAttemptType && !await verifyAttempt(basis)) return;
-        witnesses.set(ref.id, basis);
+        recordWitness(basis, 'following');
+      }
+      for (const ref of [...source.basisRefs, ...next.basisRefs]) {
+        const basis = await catchUnavailable(() => read.fact(ref.id, { mode: 'pinned', rev: ref.rev }), isFactUnavailable);
+        if (!basis || basis.ref.rev !== ref.rev) return;
+        recordWitness(basis, 'pinned');
       }
       observations.push({
         id, itemId: next.itemId, attemptId: next.submission.id, conceptId: next.conceptId,
