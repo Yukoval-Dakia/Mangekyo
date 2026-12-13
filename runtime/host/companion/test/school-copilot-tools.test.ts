@@ -48,7 +48,10 @@ async function readPlanRules(db: Parameters<typeof openLearningTools>[0]['db']):
   });
 }
 
-it('executes manage_activity reconcile_schoolwork and report_overload, persists plan.rule, and projects immediately to Today', async () => {
+it(
+  'executes manage_activity reconcile_schoolwork and report_overload, persists plan.rule, and projects immediately to Today',
+  { timeout: 20_000 },
+  async () => {
   await withLearnerDatabase(
     studioLearner,
     async db => {

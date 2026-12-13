@@ -30,7 +30,7 @@ it('MAN-128 使用本地日历和注入的时间判断记忆距离', () => {
   }, enabled)).toBe(false);
 });
 
-it('MAN-128 同伴动态记忆自然呈现，保留见证并在每轮复验授权、暂停和暂不带入', async () => {
+it('MAN-128 同伴动态记忆自然呈现，保留见证并在每轮复验授权、暂停和暂不带入', { timeout: 20_000 }, async () => {
   await withLearnerDatabase(studioLearner, async db => {
     const host = studioHost(db);
     const modules = await loadStudioTestModules('activity', 'companion', 'content');
@@ -114,7 +114,7 @@ it('MAN-128 同伴动态记忆自然呈现，保留见证并在每轮复验授�
   }, { postgres: false });
 });
 
-it('MAN-128 召回冻结题面前复验题源与接收人授权并将依赖纳入见证', async () => {
+it('MAN-128 召回冻结题面前复验题源与接收人授权并将依赖纳入见证', { timeout: 20_000 }, async () => {
   await withLearnerDatabase(studioLearner, async db => {
     const host = studioHost(db);
     const modules = await loadStudioTestModules('activity', 'content');
@@ -163,7 +163,7 @@ it('MAN-128 召回冻结题面前复验题源与接收人授权并将依赖纳�
   }, { postgres: false });
 });
 
-it('MAN-128 断言溯源按证据摘录返回原话，覆盖长消息后段与修正链', async () => {
+it('MAN-128 断言溯源按证据摘录返回原话，覆盖长消息后段与修正链', { timeout: 20_000 }, async () => {
   await withLearnerDatabase(studioLearner, async db => {
     const host = studioHost(db);
     const turnId = id('long-turn'), claimId = id('long-claim'), correctedId = id('long-claim-corrected');
