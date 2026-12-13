@@ -6,6 +6,7 @@ import {
   paperIssuance, paperIssuanceType, paperRunType, projectNewPaper,
 } from '@mangekyo/module-capture/views/paper';
 import { assetType } from '@mangekyo/module-content/views/asset-contract';
+import { knowledgeNameId, knowledgeNameType, normalizeKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
 import { stableId, storageRead, studioHost, studioLearner } from '../../core/identity.ts';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import { openWorkbookAssessment, workbookAssessmentSlot } from '../../classroom-workbook/workbook-assessment.ts';
@@ -205,9 +206,13 @@ studioPgTest('MAN-159 改稿只收真实批注与相邻稿次，HTTP 声明和�
     await project('draft', { body: '第三稿。' });
     expect(await bundle()).toEqual([pair.summary]);
     const essayConcept = id('essay-concept');
+    const nameId = await knowledgeNameId('concept', '实验误差');
     await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
       await seedStudioFact(tx, tick, essayConcept, assetType, {
-        kind: 'concept', title: '实验误差', canonicalName: '实验误差', aliases: [],
+        kind: 'concept', title: '实验误差', blocks: [], aliases: [], merged_into: null,
+      }, ['storage', 'teaching']);
+      await seedStudioFact(tx, tick, nameId, knowledgeNameType, {
+        kind: 'concept', normalized: normalizeKnowledgeName('实验误差'), entityId: essayConcept,
       }, ['storage', 'teaching']);
     }));
     const linkedBundle = async () => (await api('GET', `/api/memory/process-traces/${essayConcept}`)).body;
