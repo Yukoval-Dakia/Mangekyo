@@ -10,7 +10,8 @@ type DirectiveRow = {
   directive: { text: string; status: 'active' | 'paused' | 'cancelled'; fireCount: number };
 };
 type PlaybookEntry = {
-  id: string; rev: number; status: string; triggerWhen: readonly string[]; actionHow: readonly string[];
+  id: string; rev: number; status: string; polarity?: 'effective' | 'anti_pattern' | string;
+  triggerWhen: readonly string[]; actionHow: readonly string[];
   governance: { sticky?: true; learnerPin?: boolean };
   evidence: {
     summary?: {
@@ -43,18 +44,22 @@ function liftCaption(entry: PlaybookEntry): string {
   switch (s.verdict) {
     case 'verified': {
       const percent = Math.round(Math.abs(s.muHat) * 100);
-      const prefix = `最近 ${s.distinctDays} 天用下来，做对的比例`;
-      if (percent === 0) return `${prefix}差不多`;
+      if (percent === 0) return '已验证：用过之后做对的比例差不多';
       const direction = s.muHat > 0 ? '高' : '低';
-      return `${prefix}大约${direction}了 ${percent}%`;
+      return `已验证：用过之后做对的比例大约${direction}了 ${percent}%`;
     }
     case 'stale_review':
       return '60 天没有新证据了，先放着等复核';
     case 'demoted':
+      return entry.polarity === 'anti_pattern'
+        ? '后续独立练习未见明显拖累，这条雷区提示已解除'
+        : '用过之后反而更容易错，已建议停用';
     case 'anti_verified':
       return '用过之后反而更容易错，已建议停用';
     default:
-      return `还在攒证据：只用过 ${s.distinctDays} 天，再多几次才敢下结论`;
+      return s.distinctDays > 0
+        ? `还在攒证据：目前观测到 ${s.distinctDays} 天，再多几次才敢下结论`
+        : '还在攒证据：样本还不够，再多几次才敢下结论';
   }
 }
 
