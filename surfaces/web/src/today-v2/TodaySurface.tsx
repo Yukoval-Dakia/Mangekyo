@@ -504,7 +504,7 @@ export function TodaySurface({
   const existingWarmupRule = warmup ? findRule('lock', d => d.warmup?.timeZone === warmup.timeZone) : undefined;
   const showWarmup = Boolean(warmup && (warmup.state === 'locked' || (warmup.state === 'suggested' && !dismissed.warmup)));
   const derivedLoss = classifyExamLossScopes(
-    (plan.examSchedule?.recent?.scope ?? []).map(topic => ({ scopeId: topic, label: topic })),
+    (plan.examSchedule?.recent?.scope ?? []).map(scopeId => ({ scopeId })),
     triageEntries,
   );
   const plannedConcessions = plan.examLossAttribution?.plannedConcessions ?? derivedLoss.plannedConcessions;

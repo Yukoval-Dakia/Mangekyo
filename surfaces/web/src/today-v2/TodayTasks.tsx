@@ -1,3 +1,4 @@
+import { examScopeLabel, examScopeTitle } from '@mangekyo/contracts';
 import { useState, type ReactNode } from 'react';
 import type { AuthoringUiError } from '../api';
 import { AuthoringFeedback } from '../AuthoringFeedback';
@@ -50,18 +51,21 @@ export function classifyExamLossScopes(
   readonly plannedConcessions: readonly PostExamAttributionItemView[];
   readonly unexpectedGaps: readonly PostExamAttributionItemView[];
 } {
-  const byId = new Map(entries.map(e => [e.scopeId, e]));
+  const byId = new Map(entries.map(e => [examScopeTitle(e.scopeId), e]));
   const plannedConcessions: PostExamAttributionItemView[] = [];
   const unexpectedGaps: PostExamAttributionItemView[] = [];
   const seen = new Set<string>();
   const rawScopes = scopes.length ? scopes : entries.map(e => ({ scopeId: e.scopeId, ...(e.label ? { label: e.label } : {}) }));
   for (const s of rawScopes) {
     const scopeId = s.scopeId.trim();
-    if (!scopeId || seen.has(scopeId) || scopeId.startsWith('question:')) continue;
-    seen.add(scopeId);
-    const entry = byId.get(scopeId);
+    if (!scopeId || scopeId.startsWith('question:')) continue;
+    const key = examScopeTitle(scopeId);
+    const entry = byId.get(key);
     const tier = entry?.tier ?? 'core';
-    const scopeLabel = s.label?.trim() || entry?.label?.trim() || scopeId;
+    const scopeLabel = examScopeLabel(s, entry?.label);
+    if (seen.has(key) || seen.has(scopeLabel)) continue;
+    seen.add(key);
+    seen.add(scopeLabel);
     if (tier === 'capped' || tier === 'parked') {
       const note = tier === 'capped'
         ? entry?.capBoundary ? `按计划做到这里：${entry.capBoundary}` : '按原计划只做一部分'

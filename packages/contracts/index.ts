@@ -31,3 +31,20 @@ export function isDialogueWritingActive(signals: Partial<DialogueWritingSignals>
   return signals.isScratching === true || (signals.draftRevisionCount ?? 0) >= DIALOGUE_PACING.revisionBurst ||
     (pause >= DIALOGUE_PACING.pauseStartMs && pause < DIALOGUE_PACING.pauseEndMs);
 }
+
+// 旧考试范围可能以学科 key 入库。只转换完整学科名，保留自定义考点的原文和大小写。
+const examDisciplines = new Map([
+  ['physics', '物理'], ['chemistry', '化学'], ['biology', '生物'], ['math', '数学'], ['mathematics', '数学'],
+  ['chinese', '语文'], ['english', '英语'], ['history', '历史'], ['geography', '地理'], ['politics', '政治'],
+]);
+
+export function examScopeTitle(value: string): string {
+  const topic = value.trim();
+  return examDisciplines.get(topic.toLowerCase()) ?? topic;
+}
+
+export function examScopeLabel(scope: { scopeId: string; label?: string }, entryLabel?: string): string {
+  const label = scope.label?.trim();
+  const id = scope.scopeId.trim();
+  return examScopeTitle(label && label !== id ? label : entryLabel?.trim() || id);
+}

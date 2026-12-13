@@ -258,6 +258,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 校园共驾 | `modules/plan/commands/record-school-rule.ts`、`modules/plan/views/school-copilot.ts` | 拍照驱动 SchoolPulse 与纸质页码划题路线 | |
 | 维护 | `modules/plan/views/{maintenance-policy,silent-action-receipts}.ts` | 维护信号、执行资格、预算和静默回执 | |
 | 考试节律 | `modules/plan/views/{campaign-and-micro,exam-taper,today,today-c5-signals}.ts` | 考试排序、冲刺和恢复窗口，今天 C5 零模型直读 | |
+| 考试范围 | `packages/contracts/index.ts`（`examScopeTitle`）、`runtime/host/knowledge/exam-disciplines.ts` | 建档与考前考后共用学科别名，按授权来源归科 | |
 | 计划装配 | `runtime/host/knowledge/organizer.ts` | 同一快照复用筛选，离线主题提前返回，回退考试范围时先滤拒绝再截取 | |
 | 标词与卷面 | `modules/learner/views/study-mark-read.ts`、`modules/activity/views/workbook-study-source.ts` | 校验标词片段，冻结题面与作答依据，仅保留最近一卷 | |
 | 通勤 | `modules/plan/views/{vocab-deck-practice,offline-deliverables}.ts`、`surfaces/web/src/shared/{cloud-tts,commute-audio}.ts`、`surfaces/web/src/today-v2/TodayCommuteAudio.tsx` | 记忆卡交集命中、到期和新卡排序，口袋 A4 折叠卡拍回核销与书签落库，通勤串讲可选纯静听或提问后停 4 秒再揭晓，播放与离线预取共用分段键 | 禁止通勤盲测 |
