@@ -457,8 +457,9 @@ export function CompanionCorePane({
     const effectiveRecord = turnScoped ? undefined :
       (activeFocus?.currentObject ?? selectedRecord ?? extractSingleCurrentObject(pickedItems));
     const signals = !turnScoped && caseId === 'companion' ? pacing.metadata() : undefined;
-    const voiceAsk = quote && textbookAsk?.kind === 'voice_ask' && value.trim()
-      ? { ...textbookAsk, purpose: 'learning' as const, question: value.trim().slice(0, 400) } : undefined;
+    const learnerAsk = textbookAsk && (textbookAsk.kind === 'text_ask' || (quote && textbookAsk.kind === 'voice_ask')) &&
+      !teaching && value.trim()
+      ? { ...textbookAsk, purpose: 'learning' as const, question: value.trim() } : undefined;
     const isScratchSubmit = Boolean(scratchAsk && !attachment && !source);
     const preferredHint = isScratchSubmit && scratchAsk
       ? { paperId: scratchAsk.context.paperId, itemId: scratchAsk.context.questionId }
@@ -472,10 +473,10 @@ export function CompanionCorePane({
     else if (sessionId) {
       const hasExtra = pickedItems.length > 0 || Boolean(quote);
       const override = appendCanvasSummary(hasExtra ? composedPayload : rawDraft, bridgeStatesRef.current, 4000) ?? (hasExtra ? composedPayload : undefined);
-      ok = await chat.send(permitted, route, effectiveRecord, allowBg, override, signals, voiceAsk);
+      ok = await chat.send(permitted, route, effectiveRecord, allowBg, override, signals, learnerAsk);
     } else if (excerptValid) {
       const att: StudyAttachment | undefined = source ? { id: source.id, title: source.title, text: excerpt!.text, mode: prepare ? 'prepare' : 'ask' } : undefined;
-      ok = await chat.start(turnScoped ? rawDraft : composedPayload, att, permitted, route, effectiveRecord, allowBg, signals, voiceAsk);
+      ok = await chat.start(turnScoped ? rawDraft : composedPayload, att, permitted, route, effectiveRecord, allowBg, signals, learnerAsk);
     }
     if (ok) {
       pacing.reset();
@@ -916,9 +917,11 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
       ) : (
         <CompanionCorePane key={activeSession?.id ?? `new:${cite.seq}`} mode="lens" active={open} initial={activeSession} settings={settings}
           curiosity={cite.curiosity} motif={cite.motif} quote={cite.quote} quoteHintItem={cite.hintItem} attachment={cite.attachment}
-          onClearQuote={sent => cite.curiosity ? setCite({ quote: '', seq: cite.seq + 1 }) : patchCite({
-            quote: '', attachment: undefined, hintItem: undefined, motif: sent ? cite.motif : undefined,
-          })}
+          onClearQuote={sent => {
+            if (!sent && citationFocus?.textbookAsk) setCitationFocus(null);
+            if (cite.curiosity) setCite({ quote: '', seq: cite.seq + 1 });
+            else patchCite({ quote: '', attachment: undefined, hintItem: undefined, motif: sent ? cite.motif : undefined });
+          }}
           scratchAsk={scratchAsk} onClearScratch={() => { setScratchAsk(null); clearPendingScratchAsk(); }}
           onSessionReady={setActiveSession} onOpenSettings={onOpenSettings} onReloadChats={chats.reload} onNavigate={onOpenCompanion} activeFocus={shownFocus ?? undefined} />
       )}

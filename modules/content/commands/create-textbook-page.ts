@@ -15,6 +15,7 @@ export default defineCommand({
   } },
   async write(ctx, input): Promise<readonly FactWrite[]> {
     const { page } = input;
+    if (page.reflectionDecisions) throw new Error('教材边注只能由本人在已有教材中确认。');
     if (page.archived || page.retiredBlockIds || page.movedBlocks || page.mergedFrom) throw new Error('教材归档或移动记录必须由现有页生成。');
     if (page.parentPageId && textbookPageFrom(await ctx.read.fact(page.parentPageId, { mode: 'following' })).archived) throw new Error('教材父页已归档。');
     if (page.basis) await checkTextbookBasis(ctx.read, page.basis);

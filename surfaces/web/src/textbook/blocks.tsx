@@ -6,7 +6,7 @@ import { isRecord, safeParseJson } from '../shared/safe-values.ts';
 import { openDeskLens } from '../shell/desk-lens-events';
 import { Disclosure } from '../ui/Disclosure';
 import { showUndoToast } from '../ui/UndoToast.tsx';
-import { link, type Block, type Body, type Edit, type Page } from './contract.ts';
+import { link, type Block, type Body, type Edit, type Page, type QuickEdit } from './contract.ts';
 import { ElasticBlockChrome, type ElasticBlockView } from './ElasticTextbookWidgets.tsx';
 import { blockTitle, outline, REF_ROLES, relatedLabel } from './outline.ts';
 import { SteadyBookmark, useSteadyBookmarks } from './SteadyBookmark.tsx';
@@ -352,7 +352,7 @@ export function BlockTree({
   readingComparison, linkedConcepts, onLinkBlockConcept, conceptFooter,
 }: {
   page: Page; editable: boolean; pinned: boolean; stage: (edit: Edit, original: Block | null) => void;
-  onQuickCommit?: (edit: Edit, original: Block | null) => Promise<boolean>;
+  onQuickCommit?: (edit: QuickEdit, original: Block | null) => Promise<boolean>;
   onAssist?: (block: Block, action: TextbookAssistAction) => Promise<void> | void;
   assistingBlockId?: string | null; busy?: boolean; expandAll?: boolean; guided?: boolean;
   activeBlockId?: string | undefined;
@@ -381,7 +381,11 @@ export function BlockTree({
   function renderList(list: readonly Block[], numbered = false): ReactNode {
     if (!guided || expandAll || !elasticBlocks) return list.map(block => row(block));
     const positions = numbered ? new Map(list.map((block, index) => [block.id, index + 1])) : undefined;
-    const groups = bookmarks.group(list, block => Boolean(tree.get(block.id)?.length));
+    const groups = bookmarks.group(list, block =>
+      Boolean(tree.get(block.id)?.length ||
+        page.reflections?.pending.some(item => item.blockId === block.id) ||
+        page.reflections?.pinned.some(item => item.blockId === block.id))
+    );
     return groups.map(group => {
       const start = positions?.get(group[0]!.id);
       return group.length === 1 ? row(group[0]!, false, start) : (
@@ -401,7 +405,8 @@ export function BlockTree({
     };
     const children = tree.get(block.id) ?? [];
     const currentPin = extractBlockThoughtPin(block.body);
-    const isPinned = Boolean(currentPin || children.some(c => Boolean(extractBlockThoughtPin(c.body))));
+    const pins = page.reflections?.pinned.filter(item => item.blockId === block.id);
+    const isPinned = Boolean(pins?.length || currentPin || children.some(c => Boolean(extractBlockThoughtPin(c.body))));
     const openKind = panel?.id === block.id ? panel.kind : null;
     const assisting = assistingBlockId === block.id;
     const blockConcepts = linkedConcepts?.filter(c => c.blockId === block.id) ?? [];
@@ -415,6 +420,9 @@ export function BlockTree({
           }}>
           <div className="tb-margin-tools" data-active={openKind || assisting ? 'true' : undefined}>
             <button type="button" className="tb-tool-btn" onClick={() => openDeskLens('companion', {
+              ...(!pinned && page.accessEpoch && page.purpose?.some(p => p === 'teaching' || p === 'all') ? {
+                textbookAsk: { kind: 'text_ask', pageId: page.id, rev: page.rev, accessEpoch: page.accessEpoch, blockId: block.id },
+              } : {}),
               title: page.title, conceptId: page.id, conceptTitle: page.title, anchorText: blockTitle(block.body).slice(0, 140),
             })}>问同伴</button>
             {editable && onAssist && (
@@ -497,6 +505,22 @@ export function BlockTree({
             <BodyView body={block.body} pageId={page.id} pageRev={page.rev} blockId={block.id} pinned={pinned} />
             <BlockResourceLink page={page} block={block} />
           </ElasticBlockChrome>
+          {pins?.map(pin => (
+            <aside className="tb-reflection-pin" aria-label="我的思维图钉" key={pin.sourceId}>{pin.thoughtPin}</aside>
+          ))}
+          {editable && onQuickCommit && page.reflections?.pending.filter(item => item.blockId === block.id).map(item => {
+            const { kind, blockId, sourceId, sourceRev, accessEpoch, conceptId } = item;
+            const decide = (decision: 'accept' | 'dismiss') => void onQuickCommit(
+              { kind, blockId, sourceId, sourceRev, accessEpoch, conceptId, decision }, null,
+            );
+            return (
+              <aside key={sourceId} className="tb-reflection-row">
+                <span title={item.thoughtPin}>{item.sourceLabel}：『{item.thoughtPin}』</span>
+                <button className="text-button" disabled={busy} type="button" onClick={() => decide('accept')}>钉在段旁</button>
+                <button className="text-button" disabled={busy} type="button" onClick={() => decide('dismiss')}>先不用</button>
+              </aside>
+            );
+          })}
           {conceptFooter?.blockId === block.id && conceptFooter.content}
           {assisting && <p className="tb-assist-status" role="status">教研团正在补强这一节…</p>}
         </article>

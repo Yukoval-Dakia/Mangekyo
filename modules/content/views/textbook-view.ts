@@ -102,7 +102,8 @@ export async function pageView(read: ReadContext, fact: FactSnapshot): Promise<T
     const witness = await checkBodyReference(read, fact.ref.learner, block.id, block.body);
     if (witness) references.push(witness);
   }
-  return { kind: 'textbook', ...fact.ref, accessEpoch: fact.accessEpoch, purpose: fact.purpose, ...page, references };
+  const { reflectionDecisions: _, ...visible } = page;
+  return { kind: 'textbook', ...fact.ref, accessEpoch: fact.accessEpoch, purpose: fact.purpose, ...visible, references };
 }
 
 export function textbookWriteReceipt(receipt: CommandReceipt, requestId: string, edit: {

@@ -47,9 +47,9 @@ function studyCurrentObject(input: unknown) {
 export function textbookAskTarget(input: unknown) {
   const { pageId, rev, accessEpoch, kind, blockId, purpose, question } = object(input);
   const badQuestion = question !== undefined &&
-    (typeof question !== 'string' || !question.trim() || question.length > 400);
+    (typeof question !== 'string' || !question.trim() || question.length > 4000);
   if (purpose !== 'learning' || !isSourceFactId(pageId) || !isInt32Revision(rev) || !isTick(accessEpoch) ||
-      (kind !== 'ink_ask' && kind !== 'voice_ask') || typeof blockId !== 'string' || !blockId.trim() ||
+      (kind !== 'ink_ask' && kind !== 'voice_ask' && kind !== 'text_ask') || typeof blockId !== 'string' || !blockId.trim() ||
       blockId.length > 200 || badQuestion) {
     throw new Error('教材追问位置无效。');
   }

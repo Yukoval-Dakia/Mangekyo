@@ -6,6 +6,10 @@ import type { PulseReader, PulseRows } from './pulse-projection.ts';
 
 export type { TextbookBlock as Block, TextbookBlockBody as Body };
 export type Edit = Extract<TextbookEdit, { kind: 'rewrite' | 'insert' | 'move' | 'delete_block' }>;
+export type QuickEdit = Edit | Extract<TextbookEdit, { kind: 'learner_reflection_pin' }>;
+export type ReflectionPatch = Omit<Extract<QuickEdit, { kind: 'learner_reflection_pin' }>, 'decision'> & {
+  readonly thoughtPin: string; readonly sourceLabel: string; readonly sticky: boolean;
+};
 export type PageMinefieldCrystal = {
   readonly id: string;
   readonly conceptId: string;
@@ -20,6 +24,7 @@ export type PageMinefieldInput = {
 };
 export type DogEarRef = { readonly id: string; readonly rev: number };
 export type Page = TextbookPage & {
+  reflections?: { pending: readonly ReflectionPatch[]; pinned: readonly ReflectionPatch[] };
   id: string;
   rev: number;
   purpose?: readonly string[];
@@ -36,13 +41,14 @@ export type Page = TextbookPage & {
   curiosityEcho?: import('../CuriosityEcho').Echo | null;
   transitionPrimer?: import('./TransitionPrimerStrip.tsx').TransitionPrimerView | null;
 };
-export type Address = { id: string; rev?: number; block?: string };
+export type Address = { id: string; rev?: number; block?: string; warmStart?: string };
 export const seenKey = (id: string) => `mangekyo-textbook-seen:${id}`;
 
 export function link(address: Address) {
   const parts = new URLSearchParams({ textbook: address.id });
   if (address.rev !== undefined) parts.set('rev', String(address.rev));
   if (address.block) parts.set('block', address.block);
+  if (address.warmStart) parts.set('warmStart', address.warmStart);
   return '#' + parts.toString();
 }
 
@@ -50,5 +56,9 @@ export function fromHash(defaultId: string): Address {
   const parts = new URLSearchParams(location.hash.slice(1));
   const rev = parts.get('rev');
   const block = parts.get('block');
-  return { id: parts.get('textbook') || defaultId, ...(rev === null ? {} : { rev: Number(rev) }), ...(block ? { block } : {}) };
+  const warmStart = parts.get('warmStart');
+  return {
+    id: parts.get('textbook') || defaultId, ...(warmStart ? { warmStart } : {}),
+    ...(rev === null ? {} : { rev: Number(rev) }), ...(block ? { block } : {}),
+  };
 }

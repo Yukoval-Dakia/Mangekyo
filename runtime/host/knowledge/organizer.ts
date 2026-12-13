@@ -1,3 +1,4 @@
+import { readWarmStartAnchor } from './textbook-reflections.ts';
 import { recallStudy } from '@mangekyo/executor-memory-engine/facade';
 import type { RecallPacket } from '@mangekyo/contracts/recall';
 import { createPythonDeriverHost, type PythonDeriverHost } from '@mangekyo/python-deriver';
@@ -857,6 +858,7 @@ export function openOrganizer(
         const shadowWarmup = paused || today.resting || taper?.stage === 'exam_day'
           ? undefined : await readShadowWarmup(tx, restSettings.now, check);
         const reentry = reentryPlan?.triggered === true;
+        const warmStartAnchor = reentry && !taper ? await readWarmStartAnchor(tx, check, reentryPlan) : null;
         let steadyStateNote = null;
         if (campaignPhase === 'shield' || reentry) {
           const { graph, mastery } = await readMasterySnapshot(tx, storagePurpose, check, restSettings.now, purpose, python);
@@ -877,7 +879,8 @@ export function openOrganizer(
           alternatives: input.candidates.filter(c => shortlist.has(c.id)),
           rules, goal, observedThrough: input.observedThrough, openedAt: restSettings.now,
           ...(input.rollingLoad ? { rollingLoad: input.rollingLoad } : {}),
-          campaignState, reentryPlan: taper ? null : reentryPlan, asymmetricRecipe,
+          campaignState, asymmetricRecipe,
+          reentryPlan: taper ? null : { ...reentryPlan, warmStartAnchor },
           steadyStateNote,
           ...(shadowWarmup ? { shadowWarmup } : {}),
           asymmetricAllocation: projectTodayTrackAllocation(asymmetricRecipe, scheduled, today.budgetMinutes),

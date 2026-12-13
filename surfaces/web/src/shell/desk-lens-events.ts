@@ -5,7 +5,7 @@ export type TeachingAnchor =
   | { kind: 'page'; pageId: string; blockId: string; rev: number }
   | { kind: 'question'; paperId: string; itemId: string };
 export type TextbookAsk = {
-  kind: 'ink_ask' | 'voice_ask'; pageId: string; rev: number; accessEpoch: string; blockId: string;
+  kind: 'ink_ask' | 'voice_ask' | 'text_ask'; pageId: string; rev: number; accessEpoch: string; blockId: string;
 };
 export type MotifAnchor = { edgeId: string; day: string; pageId?: string | undefined };
 export type BacktraceLensPayload = {

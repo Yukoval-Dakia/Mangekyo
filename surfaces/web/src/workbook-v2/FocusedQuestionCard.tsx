@@ -24,7 +24,9 @@ import { MasterCraftPanel } from './MasterCraftPanel.tsx';
 import { OwnWordsHint, OwnWordsTakeawayEditor, formatExpectedValue } from './OwnWordsTakeaway.tsx';
 import { type PaperAttachmentController, QuestionAttachmentUploader, ReviewAttachmentWall } from './QuestionAttachmentUploader.tsx';
 import { ReviewActionsCard, type ReviewActionsProps } from './ReviewActionsCard.tsx';
-import { AssessTrigger, MarkCorrectedButton, RubricAssessmentCard, verdictMeta } from './RubricAssessmentCard.tsx';
+import {
+  AssessTrigger, MarkCorrectedButton, RubricAssessmentCard, verdictMeta, type CorrectionReflection,
+} from './RubricAssessmentCard.tsx';
 import { extractBankSchemaSlots, replaceBankAnswerRow, type BankSchemaSlot } from './sitting-draft.ts';
 import { TopologyAnswerEditor } from './TopologyAnswerEditor.tsx';
 import { TransferBridgeStrip } from './TransferBridgeStrip.tsx';
@@ -357,7 +359,7 @@ export type FocusedQuestionCardProps = {
   assessmentDestination?: { model: string; baseUrl: string } | undefined;
   scratch?: string; onScratchChange?: (value: string) => void;
   correction?: { attemptRev: number; recorded: boolean } | undefined; correctionBusy?: boolean | undefined;
-  reviewActions?: ReviewActionsProps | undefined; onCorrect?: (() => void) | undefined;
+  reviewActions?: ReviewActionsProps | undefined; onCorrect?: ((reflection: CorrectionReflection) => void) | undefined;
   submitted: boolean; disabled?: boolean | undefined; onCite?: ((citation: CompanionCitation) => void) | undefined;
   hideSharedMaterial?: boolean | undefined; criteria?: readonly WorkbookFormalCriterion[] | undefined;
   materialAnchors?: readonly WorkbookMaterialAnchor[] | undefined;
@@ -753,7 +755,8 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
           )}
           {props.correction && props.onCorrect && (
             <div className="wbv2-correction-row">
-              <MarkCorrectedButton busy={props.correctionBusy === true} recorded={props.correction.recorded === true}
+              <MarkCorrectedButton key={attemptId + '/' + question.id}
+                busy={props.correctionBusy === true} recorded={props.correction.recorded === true}
                 onMark={props.onCorrect} />
             </div>
           )}

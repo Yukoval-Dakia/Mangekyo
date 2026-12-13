@@ -2,7 +2,7 @@ import type { FactId, FactSnapshot, Revision } from '@mangekyo/kernel';
 import { checkedEdit, readCopy, rebuildTextbookDraft, sameTextbookBlockPosition } from '../facts/textbook/revision.ts';
 import { pushMapValue } from './content-guard.ts';
 import { compact, editSequence, fields, key, list, opt, optionalKey, pageId, record, revision, text } from './parse.ts';
-import { textbookUpdateSource, type TextbookUpdateSource } from './asset-contract.ts';
+import { parseReflectionDecision, textbookUpdateSource, type ReflectionDecision, type TextbookUpdateSource } from './asset-contract.ts';
 import {
   checkTextbookBasis, locateTextbookBlock, mergeTextbookBasis, parseTextbookBasis,
   parseTextbookBlockBody, parseTextbookPage, textbookPageFrom, verifyTextbookBodyReference,
@@ -11,6 +11,7 @@ import {
 
 type BlockPlacement = { readonly parentId: string | null; readonly beforeId: string | null };
 export type TextbookEdit = { readonly blockId: string } & (
+  | ReflectionDecision
   | { readonly kind: 'rewrite'; readonly body: TextbookBlockBody }
   | ({ readonly kind: 'insert'; readonly body: TextbookBlockBody } & BlockPlacement)
   | ({ readonly kind: 'move' } & BlockPlacement)
@@ -67,6 +68,7 @@ function parseEdit(input: unknown): TextbookEdit {
   const value = record(input);
   const blockId = key(value.blockId);
   switch (value.kind) {
+    case 'learner_reflection_pin': return parseReflectionDecision(value);
     case 'rewrite':
       return withKeys(value, ['kind', 'blockId', 'body'], () => ({ kind: 'rewrite', blockId, body: parseTextbookBlockBody(value.body) }));
     case 'insert':
@@ -101,6 +103,7 @@ export function parseTextbookRevision(input: unknown): TextbookRevision {
   const value = record(input);
   fields(value, 'id', 'expectedRev', 'clientEditSeq', 'edits', 'basis', 'updateSource');
   const edits = list(value.edits).map(parseEdit);
+  if (edits.length > 1 && edits.some(edit => edit.kind === 'learner_reflection_pin')) throw new Error('教材边注须单独确认。');
   if (!edits.length) throw new Error('教材修订必须包含编辑。');
   if (new Set(edits.map(edit => edit.blockId)).size !== edits.length) throw new Error('同一教材修订内每个块只能编辑一次。');
   return {

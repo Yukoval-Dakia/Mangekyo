@@ -62,7 +62,7 @@ const pulseQuestionHref = (q: FactSnapshot) =>
 const edgeIdsOf = (edgeRows: readonly { readonly id: FactId; readonly kind: string }[], ...kinds: string[]) =>
   edgeRows.filter(row => kinds.includes(row.kind)).map(row => row.id);
 
-async function pulseDimensions(
+export async function pulseDimensions(
   tx: ActivityEvidenceReadScope, read: Pick<ReadContext, 'fact'>, source: WorkbookSourceQuestionRef, cutoff: Tick,
 ) {
   const basis: BusWitness[] = [];
