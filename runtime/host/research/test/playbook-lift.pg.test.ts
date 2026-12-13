@@ -234,7 +234,7 @@ studioPgTest('MAN-285 普通练习交卷前测可经变式边重开、单对撤�
       }));
       await host.lockedTx(async tx => {
         const turn = oid('turn' + i);
-        await recordMemoryUtilization(tx, 'companion_turn', turn, [{ fact: { id: book, rev: 2 }, feedback: 'used' }]);
+        await recordMemoryUtilization(tx, 'companion_turn', turn, [{ fact: { id: book, rev: 1 }, feedback: 'used' }]);
         await tx.query('UPDATE memory_utilization SET recorded_at=$1 WHERE event_source=$2', [at(i + 3), turn]);
       });
       vi.setSystemTime(new Date(at(i + 7)));
