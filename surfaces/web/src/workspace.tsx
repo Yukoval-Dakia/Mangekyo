@@ -3,6 +3,7 @@ import { api, remember, remembered, requestId, type Settings } from './api';
 import { EraseOriginal, ErasureProgress, readErasure } from './erasure';
 import { Icon } from './icons';
 import type { IntakeMetadata } from './intake';
+import { MaterialReadingPosition, ReadingResumeHint, ReadingText, readingScope } from './reading-position';
 import { DialogHost, useLiveResource } from './ui';
 
 const MaterialOriginal = lazy(() => import('./intake').then(m => ({ default: m.MaterialOriginal })));
@@ -93,7 +94,8 @@ function SavedVoiceOriginal({ id, onErase }: { id: string; onErase: () => void }
       <ReadState resource={reading} />
       {metadata?.blocks?.map(block => (
         <div key={block.id} id={block.id} className="reading-plain-text formatted-reply">
-          <Suspense fallback={<p>{block.text}</p>}><MathText text={block.text} /></Suspense>
+          <ReadingText text={block.text} scope={readingScope(`${id}-${block.id}`)}
+            render={text => <Suspense fallback={<p>{text}</p>}><MathText text={text} /></Suspense>} />
         </div>
       ))}
       {metadata?.hasAudio && (
@@ -161,6 +163,12 @@ export function SavedMaterial({
     setStart(true);
     setErasure(readErasure(id));
   };
+  const plainBody = m && (
+    <section className="reading-plain-text formatted-reply" aria-label="材料正文">
+      <ReadingText text={m.text} scope={readingScope(m.id)}
+        render={text => <Suspense fallback={<p>{text}</p>}><MathText text={text} /></Suspense>} />
+    </section>
+  );
   function jumpToQuestionCards(event: React.MouseEvent<HTMLAnchorElement>) {
     const target = document.getElementById('intake-question-cards');
     if (!target) return;
@@ -178,7 +186,7 @@ export function SavedMaterial({
       </a>
       <ReadState resource={library} />
       {m ? (
-        <article className="reading-paper">
+        <MaterialReadingPosition key={m.id} sourceId={m.id}>
           <PageTitle title={m.title} meta={`${sourceLabel} · ${purposeLabel}`}>
             {questionCardCount > 0 && (
               <a className="intake-cards-jump" href="#intake-question-cards" onClick={jumpToQuestionCards}>
@@ -186,6 +194,7 @@ export function SavedMaterial({
               </a>
             )}
           </PageTitle>
+          <ReadingResumeHint />
           {cutBar && (
             <section className="m3-card intake-details" aria-label="本次咬合切口">
               <p><strong>本次咬合切口</strong> · 只切今天用得上的一小段，读完就收口。</p>
@@ -227,28 +236,16 @@ export function SavedMaterial({
             />
           </Suspense>}
           {m.kind !== 'voice' && plainTextMaterial && (
-            <Suspense
-              fallback={
-                <section className="reading-plain-text formatted-reply" aria-label="材料正文">
-                  <p>{m.text}</p>
-                </section>
-              }
-            >
+            <Suspense fallback={plainBody}>
               <VocabCuePanel
                 materialId={m.id}
                 text={m.text}
                 onNavigate={onNavigate}
-                fallback={
-                  <section className="reading-plain-text formatted-reply" aria-label="材料正文">
-                    <Suspense fallback={<p>{m.text}</p>}>
-                      <MathText text={m.text} />
-                    </Suspense>
-                  </section>
-                }
+                fallback={plainBody}
               />
             </Suspense>
           )}
-        </article>
+        </MaterialReadingPosition>
       ) : refreshing ? (
         <p role="status" className="muted">
           正在读取…

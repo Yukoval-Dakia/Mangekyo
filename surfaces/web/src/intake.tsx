@@ -6,6 +6,7 @@ import { Icon } from './icons';
 import { IntakeQuestionCards } from './IntakeQuestionCards';
 import MathText from './math-text';
 import { scrollToQuote } from './passage-anchor';
+import { ReadingText, readingScope, useReadingResume } from './reading-position';
 import { navigateHref } from './shared/safe-navigation';
 import { formatFileSize } from './today-v2/shared';
 import { Banner, Disclosure } from './ui';
@@ -128,6 +129,9 @@ function OriginalDetails({
   const [annotationSeq, setAnnotationSeq] = useState(0);
   const [pageImageFailed, setPageImageFailed] = useState<ReadonlySet<number>>(new Set());
   const [pageAnchorStatus, setPageAnchorStatus] = useState('');
+  const readingResume = useReadingResume();
+  const readingJump = readingResume?.jump;
+  const [disclosure, setDisclosure] = useState<{ open: boolean; jump: typeof readingJump }>();
 
   const latest = useRef(receipt);
   const readGen = useRef(0);
@@ -434,6 +438,9 @@ function OriginalDetails({
   );
   const { extraction: ex, original: orig } = metadata;
   const fileSizeText = formatFileSize(orig.size) ?? `${orig.size} B`;
+  const fromLink = typeof location !== 'undefined' && new URLSearchParams(location.search).has('fulltext');
+  const fullTextOpen = (disclosure?.jump === readingJump ? disclosure?.open : undefined) ??
+    (Boolean(readingJump) || metadata.characterCount <= 4000 || fromLink);
 
   return (
     <section className={sectionClass} aria-label="原件与完整抽取">
@@ -549,7 +556,8 @@ function OriginalDetails({
       )}
       {ex.warnings.map(w => <Banner key={w} tone="amber" className="intake-details">{w}</Banner>)}
       {ex.status !== 'pending' && metadata.fullText !== null && (
-        <Disclosure className="intake-details" defaultOpen={metadata.characterCount <= 4000 || new URLSearchParams(location.search).has('fulltext')}
+        <Disclosure className={readingJump ? 'intake-details reading-resume-open' : 'intake-details'} open={fullTextOpen}
+          onOpenChange={open => setDisclosure({ open, jump: readingJump })}
           summary={`完整文字 · ${metadata.characterCount} 字`}>
           {passageState === 'hidden' && <Banner tone="amber">这条出处已被撤回或不再可用，原文内容不再可见。</Banner>}
           {passageNotice && (
@@ -566,7 +574,12 @@ function OriginalDetails({
           </button>
           <div ref={fulltextRef} className="intake-fulltext formatted-reply"
             data-ask-scope data-source-id={metadata.id} data-page-rev={metadata.revision}>
-            {plainSelection ? <div style={{ whiteSpace: 'pre-wrap' }}>{metadata.fullText}</div> : <MathText text={metadata.fullText} />}
+            {readingResume ? (
+              <ReadingText text={metadata.fullText} scope={readingScope(id)} plain={plainSelection}
+                render={text => <MathText text={text} />} />
+            ) : plainSelection
+              ? <div style={{ whiteSpace: 'pre-wrap' }}>{metadata.fullText}</div>
+              : <MathText text={metadata.fullText} />}
           </div>
           <SelectionAskBar
             pageTitle={metadata.title} defaultRev={metadata.revision} materialText={metadata.fullText}

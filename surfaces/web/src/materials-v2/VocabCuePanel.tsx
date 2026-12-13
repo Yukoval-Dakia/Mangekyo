@@ -2,11 +2,40 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNod
 import { formatLearnerError } from '../api';
 import { subscribeDeletionWatermark } from '../deletion-watermark';
 import { Icon } from '../icons';
+import { readingScope } from '../reading-position';
+import { numberParagraphs } from '../workbook-v2/reading-passage';
 import { useResource } from '../workspace';
 import { markVocabCue, vocabCuePath, type VocabCueReading, type VocabCueWord } from './vocab-cue';
-import { firstWordIndex, isVocabText, rovingWordStop, tokenizeVocabText } from './vocab-cue-text';
+import { firstWordIndex, isVocabText, rovingWordStop, tokenizeVocabText, type VocabToken } from './vocab-cue-text';
 
 type Navigate = ((href: string) => void) | undefined;
+
+function anchoredVocabulary(text: string, scope: string, tokens: readonly VocabToken[], word: (index: number) => ReactNode) {
+  const crlf = text.matchAll(/\r\n/g);
+  let lineEnd = crlf.next().value;
+  let extra = 0;
+  const paragraphs = numberParagraphs(text, { scope }).map(({ anchor, source }) => {
+    while (lineEnd && lineEnd.index - extra < source.offset) {
+      extra++;
+      lineEnd = crlf.next().value;
+    }
+    return { anchor, offset: source.offset + extra };
+  });
+  let tokenIndex = 0;
+  return paragraphs.map(({ anchor, offset }, i) => {
+    const end = paragraphs[i + 1]?.offset ?? text.length;
+    const children: ReactNode[] = [];
+    let token = tokens[tokenIndex];
+    while (token && token.index < end) {
+      const tokenEnd = token.index + token.raw.length;
+      if (token.kind === 'word') children.push(word(tokenIndex));
+      else children.push(text.slice(Math.max(token.index, i === 0 ? 0 : offset), Math.min(tokenEnd, end)));
+      if (tokenEnd > end) break;
+      token = tokens[++tokenIndex];
+    }
+    return <span key={anchor} id={anchor} data-reading-paragraph tabIndex={-1}>{children}</span>;
+  });
+}
 
 function StuckContext({ word, onNavigate }: { readonly word: VocabCueWord; readonly onNavigate: Navigate }) {
   const [open, setOpen] = useState(false);
@@ -124,6 +153,22 @@ export function VocabCuePanel({ materialId, text, fallback, onNavigate }: {
     }
   }
 
+  function renderWord(index: number) {
+    const token = tokens[index];
+    if (token?.kind !== 'word') return null;
+    const state = states.get(token.word)?.state ?? 'unknown';
+    const key = `${token.word}-${index}`;
+    return canMark ? (
+      <button
+        type="button" key={key} className="vc-word" data-state={state}
+        tabIndex={index === stop ? 0 : -1} aria-pressed={selected === index}
+        ref={node => { if (node) wordRefs.current.set(index, node); else wordRefs.current.delete(index); }}
+        onFocus={() => setStopIndex(index)}
+        onClick={() => setSelected(selected === index ? null : index)}
+      >{token.raw}</button>
+    ) : <span key={key} className="vc-word vc-word-static" data-state={state}>{token.raw}</span>;
+  }
+
   return (
     <section className="vc-panel" aria-label="选读提示">
       <header className="vc-head">
@@ -133,20 +178,7 @@ export function VocabCuePanel({ materialId, text, fallback, onNavigate }: {
           : reading ? <Summary reading={reading} onNavigate={onNavigate} /> : <p className="vc-empty">正在读取词汇记录…</p>}
       </header>
       <div className="vc-text" role="group" aria-label="材料正文，点按或用方向键选择英文单词" onKeyDown={onTextKey}>
-        {tokens.map((token, index) => token.kind === 'text' ? token.raw : canMark ? (
-          <button
-            type="button" key={`${token.word}-${index}`} className="vc-word"
-            data-state={states.get(token.word)?.state ?? 'unknown'}
-            tabIndex={index === stop ? 0 : -1} aria-pressed={selected === index}
-            ref={node => { if (node) wordRefs.current.set(index, node); else wordRefs.current.delete(index); }}
-            onFocus={() => setStopIndex(index)}
-            onClick={() => setSelected(selected === index ? null : index)}
-          >
-            {token.raw}
-          </button>
-        ) : (
-          <span key={`${token.word}-${index}`} className="vc-word vc-word-static" data-state={states.get(token.word)?.state ?? 'unknown'}>{token.raw}</span>
-        ))}
+        {anchoredVocabulary(text, readingScope(materialId), tokens, renderWord)}
       </div>
       <div className="vc-bar" role="group" aria-label="词汇标记" data-active={selected !== null}>
         {!canMark ? (

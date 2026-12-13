@@ -31,6 +31,7 @@ import {
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { calcArtifactFactType } from '@mangekyo/module-content/views/calc-artifact-binding';
 import { planIntakeBankErasure } from '@mangekyo/module-content/views/intake-answer-reference';
+import { readingPositionId, readingPositionType } from '@mangekyo/module-content/views/reading-position';
 import { memorizeErasurePlan } from '@mangekyo/module-learner/views/memorize-erasure';
 import { intakeIdFor, RequestError, slotType, stableId, studioHost, studioLearner } from './identity.ts';
 import { readIntakeValue } from './intake-http.ts';
@@ -191,6 +192,12 @@ const plainFactErasureTypes = new Set([
   'activity.organizerNote',
 ]);
 
+async function readingPositionErasureIds(tx: ReadTransaction, sourceId: FactId) {
+  const id = readingPositionId(sourceId);
+  const [status] = await listFactsStatus(tx, [id]);
+  return status?.type === readingPositionType ? [id] : [];
+}
+
 export const enqueueIntakeWork = (tx: DbTransaction, tick: Tick, slotType: string, deriver: string, intakeId: string) =>
   requestCatalogedWork(tx, tick, { slotType, slotKey: intakeId, deriver }, '{}', { reuseSlot: true, pendingState: 'routed_pending' });
 
@@ -322,15 +329,21 @@ export function openIntakeLifecycle(db: Db, removeObject: (id: FactId) => Promis
           const plain = plainFactErasureTypes.has(material.type) || (material.type === materialType && !doc);
           if (plain) {
             if (material.ref.rev !== rev) throw new LifecycleError(409, '记录已更新，请刷新后重试擦除。');
-            return { ids: [root], commandTypes: [], hasObject: false };
+            const bookmarks = material.type === materialType ? await readingPositionErasureIds(tx, root) : [];
+            return { ids: [root, ...bookmarks], commandTypes: [], hasObject: false };
           }
           const sourcePlan = readIntakeValue(() => planIntakeErasureTarget(
             root, rev, { type: material.type, rev: material.ref.rev, value: material.value },
             doc && { id: doc.ref.id, type: doc.type, rev: doc.ref.rev, value: doc.value },
           ));
           if (sourcePlan.kind === 'conflict') throw new LifecycleError(409, sourcePlan.message);
-          const [bankPlan, memorizePlan] = await Promise.all([planIntakeBankErasure(tx, root, sourcePlan), memorizeErasurePlan(tx, root)]);
-          return { ids: [...bankPlan.ids, ...memorizePlan.ids], commandTypes: [...bankPlan.commandTypes, ...memorizePlan.commandTypes] };
+          const [bankPlan, memorizePlan, bookmarks] = await Promise.all([
+            planIntakeBankErasure(tx, root, sourcePlan), memorizeErasurePlan(tx, root), readingPositionErasureIds(tx, root),
+          ]);
+          return {
+            ids: [...bankPlan.ids, ...memorizePlan.ids, ...bookmarks],
+            commandTypes: [...bankPlan.commandTypes, ...memorizePlan.commandTypes],
+          };
         },
         () => removeObject(root).catch(err => { if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err; }),
         teachingErasure,
