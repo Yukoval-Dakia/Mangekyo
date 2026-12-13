@@ -268,6 +268,7 @@ export async function runEffect(
   });
   if (reservation.kind !== 'invoke') return reservation;
   let dispatchError: { value: unknown } | undefined;
+  let supersededAtDispatch = false;
   const checkDispatch = async (tx: DbTransaction) => {
     try {
       if (tx.learner !== learner) throw new Error('Effect dispatch learner mismatch');
@@ -276,7 +277,15 @@ export async function runEffect(
       if (!basis) await assertDeletionWatermark(tx, reservation.deletionWatermark);
       const active = await queryOne(tx, `SELECT 1 FROM effects WHERE ${BY_IDENTITY} AND state='started' AND started_tick=$6
         AND provider_effect_id=$7 AND ${MAY_SETTLE}`, [...identity, reservation.tick, reservation.providerEffectId]);
-      if (!active) throw new LifecycleError(409, '原发送凭据已失效。', 'effect_dispatch_stale');
+      if (!active) {
+        if (localAttempt) {
+          const current = await queryOne<{ provider_effect_id: string }>(
+            tx, `SELECT provider_effect_id FROM effects WHERE ${BY_IDENTITY}`, identity,
+          );
+          if (!current || current.provider_effect_id !== reservation.providerEffectId) supersededAtDispatch = true;
+        }
+        throw new LifecycleError(409, '原发送凭据已失效。', 'effect_dispatch_stale');
+      }
     } catch (error) {
       dispatchError = { value: error };
       throw error;
@@ -304,6 +313,7 @@ export async function runEffect(
     }
     if (dispatchError && error === dispatchError.value) {
       if (budget) await db.tx({ learner }, tx => tx.withLearnerWrite(() => settleActualAmount(tx, 0))).catch(() => {});
+      if (supersededAtDispatch) return { kind: 'unknown', providerEffectId: reservation.providerEffectId, superseded: true } as const;
       throw error;
     }
     outcome = { kind: 'unknown', providerEffectId: reservation.providerEffectId };

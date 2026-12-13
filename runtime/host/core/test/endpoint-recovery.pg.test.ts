@@ -7,7 +7,8 @@ import { mockProviderSettings } from '../../companion/test/fixtures/studio-confi
 import { seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
 import { createStudioCommandHooks } from '../command-hooks.ts';
 import { stableId, studioHost, studioLearner, studioModule } from '../identity.ts';
-import { externalSourceRecipient, runConfirmedEndpointEffect } from '../endpoint-kit.ts';
+import { externalSourceRecipient, isRequestError, requestError, runConfirmedEndpointEffect } from '../endpoint-kit.ts';
+import { dispatchLockedEffect, runDurableEndpointEffect } from '../http-kit.ts';
 
 const local = { baseUrl: 'http://127.0.0.1:4000/v1', apiKey: '' };
 const paid = { baseUrl: 'https://model.example/v1', apiKey: 'fixture' };
@@ -133,4 +134,55 @@ studioPgTest('MAN-290 switching to a local route never reclaims a previously pai
   await expect(attempt(2, () => runConfirmedEndpointEffect(db, { ...endpoint, provider: local }, send)))
     .rejects.toMatchObject({ responseCode: 'effect_outcome_unknown' });
   expect(send).toHaveBeenCalledTimes(1);
+});
+
+studioPgTest('MAN-290 pre-dispatch takeover aborts displaced attempt without failing the shared job', async db => {
+  const reserved = Promise.withResolvers<void>();
+  const resumeOld = Promise.withResolvers<void>();
+  const finishNew = Promise.withResolvers<string>();
+  const sendOld = vi.fn(async () => 'old');
+  const sendNew = vi.fn(async () => finishNew.promise);
+  let calls = 0;
+  const jobs = openDurableJobs(db, {
+    learner: studioLearner,
+    handlers: {
+      demo: {
+        lane: 'user-async',
+        run: ctx => {
+          const isOld = ++calls === 1;
+          return runDurableEndpointEffect(
+            db,
+            { ownerId: stableId('studio-endpoint-effects'), stepKey: 'pre-dispatch:man290', label: 'demo', input: {}, learner: studioLearner },
+            async (_effectId, checkDispatch) => {
+              if (isOld) {
+                reserved.resolve();
+                await resumeOld.promise;
+                return dispatchLockedEffect(db, studioLearner, checkDispatch, async () => {}, sendOld, async outcome => outcome);
+              }
+              return dispatchLockedEffect(db, studioLearner, checkDispatch, async () => {}, sendNew, async outcome => outcome);
+            },
+            {
+              makeError: requestError, mapError: () => undefined, isKnownRequestError: isRequestError,
+              localZeroCost: true, signal: ctx.signal,
+            },
+          );
+        },
+      },
+    },
+  });
+  const job = await jobs.start('demo', { requestId: 'man290-pre-dispatch' });
+  const old = runWithActivityHeartbeat(signal => jobs.executeJob(job.id, { signal: signal! }), {
+    intervalMs: 5000, stallTimeoutMs: 240_000, sendHeartbeat: vi.fn(), attempt: { scope: 'workflow:pre-dispatch', number: 1 },
+  });
+  await reserved.promise;
+  const newer = runWithActivityHeartbeat(signal => jobs.executeJob(job.id, { signal: signal! }), {
+    intervalMs: 5000, stallTimeoutMs: 240_000, sendHeartbeat: vi.fn(), attempt: { scope: 'workflow:pre-dispatch', number: 2 },
+  });
+  await vi.waitFor(() => expect(sendNew).toHaveBeenCalledTimes(1));
+  resumeOld.resolve();
+  await expect(old).rejects.toThrow('Effect reservation no longer active');
+  expect(sendOld).not.toHaveBeenCalled();
+  expect((await jobs.get(job.id))?.status).toBe('running');
+  finishNew.resolve('ok');
+  await expect(newer).resolves.toMatchObject({ status: 'done', result: 'ok' });
 });
