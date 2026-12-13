@@ -75,6 +75,7 @@
     "./views/retention-posttest": "./views/retention-posttest.ts",
     "./views/sealed-practice": "./views/sealed-practice.ts",
     "./views/shadow-observation": "./views/shadow-observation.ts",
+    "./views/shadow-observation-evidence": "./views/shadow-observation-evidence.ts",
     "./views/shadow-observation-values": "./views/shadow-observation-values.ts",
     "./views/source-values": "./views/source-values.ts",
     "./views/sources-existed": "./views/sources-existed.ts",

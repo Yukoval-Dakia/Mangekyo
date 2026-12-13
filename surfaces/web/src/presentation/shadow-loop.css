@@ -16,6 +16,12 @@
     line-height: 1.6; background: var(--secondary-container); color: var(--on-secondary-container);
   }
   .sl-lanes { display: flex; flex-wrap: wrap; gap: 8px; }
+  .sl-self-assessment {
+    display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: var(--shape-full);
+    background: var(--surface-container);
+  }
+  .sl-self-assessment .sl-action { border-color: transparent; background: transparent; }
+  .sl-self-assessment .sl-action[aria-pressed="true"] { background: var(--secondary-container); opacity: 1; }
   .sl-action {
     appearance: none; min-height: 36px; padding: 0 14px; border: 1px solid var(--line); border-radius: var(--shape-full);
     background: var(--surface); color: var(--ink); font: 500 13px / 1 inherit; cursor: pointer;

@@ -461,6 +461,7 @@ def _extract_observations(slice_data, now_days, default_irt, ts_cache):
     has_omissions = bool(omissions)
     independent_obs, seen_identities = [], {}
     assisted_by_kc, axis_events_seen = defaultdict(list), defaultdict(list)
+    shadow_warmup_kcs = set()
     high_conf_errors_by_kc, anomalies_by_stage = defaultdict(set), defaultdict(set)
     lucky_guess_refs, all_event_kcs, rebuttal_events = set(), set(), []
     rebuttal_kinds_valid = ("lucky_guess", "execution_slip", "feel_shaky", "feel_solid_verify")
@@ -541,6 +542,13 @@ def _extract_observations(slice_data, now_days, default_irt, ts_cache):
         if at_days > now_days or (has_omissions and omission_matches(event, omissions)):
             continue
         if "exam_pacing" in event or "exam_pacing_item" in event:
+            continue
+        if event.get("method") == "shadow_self_assessment":
+            # Self-assessments have zero mastery weight. A reported difficulty can ask for a hint.
+            if event["help_level"] == "hinted":
+                all_event_kcs.update(event["concept_ids"])
+                if event["outcome"] == "incorrect":
+                    shadow_warmup_kcs.update(event["concept_ids"])
             continue
         help_level, novelty = event["help_level"], event["item_novelty"]
         is_independent = help_level == "independent"
@@ -671,6 +679,7 @@ def _extract_observations(slice_data, now_days, default_irt, ts_cache):
         "high_conf_errors_by_kc": high_conf_errors_by_kc, "lucky_guess_refs": lucky_guess_refs,
         "anomalies_by_stage": anomalies_by_stage, "axis_events_seen": axis_events_seen, "all_event_kcs": all_event_kcs,
         "rebuttal_events": rebuttal_events,
+        "shadow_warmup_kcs": shadow_warmup_kcs,
     }
 
 

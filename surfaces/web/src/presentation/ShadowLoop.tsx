@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   decodeAudio, fetchShadowObservations, openRecorder, playBuffer, recordingMimeType,
-  saveShadowObservation, stopStream, type ShadowObservationView,
+  saveShadowObservation, stopStream, type ShadowObservationView, type ShadowRating,
 } from './shadow-loop';
 import { useLocalSpeech } from '../shared/local-speech';
 import './shadow-loop.css';
@@ -21,10 +21,12 @@ const SOURCE_STATUS = {
 type LoopState = {
   demoReady: boolean; takeSeconds: number | null; recording: boolean; playing: 'demo' | 'mine' | 'alternate' | null;
   error: string; note: string; noteOpen: boolean; observations: readonly ShadowObservationView[]; saving: boolean;
+  ratedTake: ShadowRating | null; difference: string;
 };
 
 const INITIAL: LoopState = {
-  demoReady: false, takeSeconds: null, recording: false, playing: null, error: '', note: '', noteOpen: false, observations: [], saving: false,
+  demoReady: false, takeSeconds: null, recording: false, playing: null,
+  error: '', note: '', noteOpen: false, observations: [], saving: false, ratedTake: null, difference: '',
 };
 
 export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, resolve }: {
@@ -43,6 +45,8 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, r
   resolveRef.current = resolve;
   const demoBuf = useRef<AudioBuffer | null>(null);
   const mineBuf = useRef<AudioBuffer | null>(null);
+  const loopRef = useRef<HTMLDivElement>(null);
+  const loopId = `shadow-${mountId}-${encodeURIComponent(nodeId)}`;
 
   const [state, setState] = useState<LoopState>(INITIAL);
   const patch = useCallback((p: Partial<LoopState>) => setState(prev => ({ ...prev, ...p })), []);
@@ -80,7 +84,11 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, r
     if (sessionId) {
       const opGen = gen.current;
       fetchShadowObservations(mountId)
-        .then(list => { if (active && opGen === gen.current) patch({ observations: list }); }).catch(() => {});
+        .then(list => {
+          if (!active || opGen !== gen.current) return;
+          const item = list.find(observation => observation.nodeId === nodeId);
+          if (item) setState(cur => cur.observations[0] ? cur : { ...cur, observations: [item] });
+        }).catch(() => {});
     }
     return () => {
       gen.current += 1;
@@ -93,6 +101,10 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, r
       ctx.current = null;
     };
   }, [assetId, mountId, nodeId, label, sessionId, audioContext, halt, releaseRecorder, patch]);
+
+  useEffect(() => {
+    if (location.hash === `#${loopId}`) loopRef.current?.scrollIntoView?.({ block: 'center' });
+  }, [loopId]);
 
   useEffect(() => {
     const release = () => { halt(); releaseRecorder(); };
@@ -188,7 +200,7 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, r
           if (takeGen !== gen.current) return;
           if (!buf) return patch({ recording: false, error: '这段录音无法回放，请再试一次。' });
           mineBuf.current = buf;
-          patch({ recording: false, takeSeconds: buf.duration });
+          patch({ recording: false, takeSeconds: buf.duration, ratedTake: null, difference: '' });
         });
       });
     } catch (err) {
@@ -199,18 +211,22 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, r
     }
   };
 
-  const save = async () => {
-    if (!state.note.trim() || state.saving || !sessionId) return;
+  const save = async (rating?: ShadowRating) => {
+    const note = state.note.trim();
+    if (state.saving || !sessionId || (rating ? state.ratedTake !== null : !note)) return;
     patch({ saving: true, error: '' });
     const opGen = gen.current;
     try {
-      const res = await saveShadowObservation({ mountId, nodeId, note: state.note.trim() });
+      const res = await saveShadowObservation({ mountId, nodeId, ...(rating ? { rating } : { note }) });
       if (opGen !== gen.current) return;
       setState(cur => ({
         ...cur,
         saving: false,
-        note: '',
-        observations: res.observation ? [res.observation, ...cur.observations.filter(i => i.id !== res.observation!.id)] : cur.observations,
+        note: rating ? cur.note : '',
+        observations: res.observation ? [res.observation] : cur.observations,
+        ...(rating && res.observation ? {
+          ratedTake: rating, difference: rating === 'needs_work' ? res.difference?.trim() ?? '' : '',
+        } : {}),
       }));
     } catch (err) {
       if (opGen === gen.current) patch({ saving: false, error: err instanceof Error ? err.message : '观察没有保存，请重试。' });
@@ -223,11 +239,13 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, r
   const statusText = state.playing ? PLAYING_STATUS[state.playing]
     : state.recording ? '正在录音，说完点「停止录音」（最长 20 秒）。' : SOURCE_STATUS[demoSource];
   const sourceTag = demoSource === 'artifact' ? '示范音' : demoSource === 'cloud-tts' ? '云端语音示范' : null;
-  const noteVisible = hasTake || state.observations.length > 0 || state.noteOpen;
+  const savedNote = state.observations[0]?.note;
+  const noteVisible = hasTake || Boolean(savedNote) || state.noteOpen;
 
   return (
     <div
-      className="sl-loop" data-mount={mountId} data-node={nodeId} {...(sessionId ? { 'data-session': sessionId } : {})}
+      ref={loopRef} id={loopId} className="sl-loop" data-mount={mountId} data-node={nodeId}
+      {...(sessionId ? { 'data-session': sessionId } : {})}
       data-demo-source={demoSource} data-playing={state.playing ?? 'none'} data-take={hasTake}
     >
       <p className="sl-title">
@@ -243,7 +261,8 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, r
         >
           {state.playing === 'demo' ? '停止' : demoSource === 'loading' ? '加载云端语音…' : '听原句'}
         </button>
-        <button type="button" className="sl-action sl-action-record" disabled={!canRecord && !state.recording} onClick={() => void record()}>
+        <button type="button" className="sl-action sl-action-record"
+          disabled={state.saving || (!canRecord && !state.recording)} onClick={() => void record()}>
           {state.recording ? '停止录音' : hasTake ? '重录一遍' : '跟读一遍'}
         </button>
         {hasTake && (
@@ -262,11 +281,24 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, r
                 {state.playing === 'alternate' ? '停止' : '连播对比'}
               </button>
             )}
+            {sessionId && (
+              <div className="sl-self-assessment" role="group" aria-label="跟读自评">
+                <button type="button" className="sl-action" aria-pressed={state.ratedTake === 'correct'}
+                  disabled={state.saving || state.recording || state.ratedTake !== null} onClick={() => void save('correct')}>
+                  这句我读对了
+                </button>
+                <button type="button" className="sl-action" aria-pressed={state.ratedTake === 'needs_work'}
+                  disabled={state.saving || state.recording || state.ratedTake !== null} onClick={() => void save('needs_work')}>
+                  还差口气
+                </button>
+              </div>
+            )}
           </>
         )}
       </div>
       <p className="sl-status" id={statusId} role="status">{statusText}<span className="sl-privacy">录音仅留在本页内存，不上传</span></p>
       {state.error && <p className="sl-error" role="alert">{state.error}</p>}
+      {state.difference && <p className="sl-status" role="status">{state.difference}</p>}
       {sessionId && noteVisible && (
         <div className="sl-note">
           <label className="sl-note-label" htmlFor={`sl-note-${nodeId}`}>记一句下次要调整的地方</label>
@@ -284,11 +316,9 @@ export function ShadowLoop({ sessionId, mountId, nodeId, assetId, label, lang, r
       {sessionId && !noteVisible && (
         <button type="button" className="text-button" onClick={() => patch({ noteOpen: true })}>+ 记一句调整点</button>
       )}
-      {state.observations.length > 0 && (
+      {savedNote && (
         <ul className="sl-observations" aria-label="已保存的跟读观察">
-          {state.observations.map(item => (
-            <li key={item.id}>{item.sentence !== undefined && <q>{item.sentence}</q>}<span>{item.note}</span></li>
-          ))}
+          <li><span>{savedNote}</span></li>
         </ul>
       )}
     </div>

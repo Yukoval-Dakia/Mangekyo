@@ -19,6 +19,7 @@ export type GraphMasteryEvidenceInput = {
   readonly tx: Parameters<typeof readConceptAttemptEvidence>[0]; readonly links: Parameters<typeof readConceptAttemptEvidence>[2];
   readonly read: EvidenceRead;
   readonly isUnavailable: (error: unknown) => boolean; readonly evidence?: ConceptEvidence; readonly conceptGraph?: CanonicalEvidenceSliceV2['concept_graph'];
+  readonly auxiliaryEvidence?: TextbookMasteryEvidenceBatch['auxiliaryEvidence'];
 };
 
 export async function withCapturedPaperReview(
@@ -111,7 +112,7 @@ export async function buildGraphMasteryBatch(
       conceptGraph, authorization: { purpose: [scope.purpose], recipient_id: scope.recipientId, inputs: [] },
     }),
     anchors: anchored.map(({ anchor }) => anchor),
-    rebuttals,
+    rebuttals, ...(input.auxiliaryEvidence?.length ? { auxiliaryEvidence: input.auxiliaryEvidence } : {}),
     completeConceptIds: conceptIds.filter(id => !incomplete.has(id)),
   };
 }

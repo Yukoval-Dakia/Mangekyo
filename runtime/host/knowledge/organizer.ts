@@ -96,6 +96,7 @@ import {
 } from '../core/identity.ts';
 import { loadRecordFlowSnapshot } from '../core/record-flow.ts';
 import { readMasterySnapshot } from './graph-mastery-read.ts';
+import { readShadowWarmup } from './shadow-observations.ts';
 import {
   projectInterleavedDiscriminationCandidate, strategyAnswer, strategyEvidenceId, strategyPrompt,
 } from './interleaved-discrimination.ts';
@@ -847,6 +848,8 @@ export function openOrganizer(
             .flatMap(c => (c.open && c.state !== 'completed' ? [{ title: c.title, open: c.open }] : [])),
         };
         const campaignPhase = alignment?.campaignArc.phase ?? campaignState.phase;
+        const shadowWarmup = paused || today.resting || taper?.stage === 'exam_day'
+          ? undefined : await readShadowWarmup(tx, restSettings.now, check);
         const reentry = reentryPlan?.triggered === true;
         let steadyStateNote = null;
         if (campaignPhase === 'shield' || reentry) {
@@ -869,6 +872,7 @@ export function openOrganizer(
           ...(input.rollingLoad ? { rollingLoad: input.rollingLoad } : {}),
           campaignState, reentryPlan: taper ? null : reentryPlan, asymmetricRecipe,
           steadyStateNote,
+          ...(shadowWarmup ? { shadowWarmup } : {}),
           asymmetricAllocation: projectTodayTrackAllocation(asymmetricRecipe, scheduled, today.budgetMinutes),
           tomorrowWarmup: resolveTomorrowWarmupPreview(restSettings.now, restSettings.timeZone, paused || Boolean(taper), {
             ...input, rollingLoad: null, candidates: tomorrowCandidates,

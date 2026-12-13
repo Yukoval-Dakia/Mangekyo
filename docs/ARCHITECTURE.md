@@ -220,6 +220,10 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
   IQDB 和图谱快卷仍冻结受支持的结构化题版，并保留 `unverified_ai` 标记。冻结与作答沿用题版、来源和教学用途校验。
 - **活教材**　`runtime/host/knowledge/textbook-sediments.ts` 复用教学授权和作答证据，向弹性投影提供近 30 天的错因、订正与明确授权的块级追问。
   `activity.studyTurn` 仅关联已发送追问的位置和时间，不归档临时草稿或声音。
+- **跟读自评（MAN-164）**　`modules/activity/views/shadow-observation-evidence.ts` 与
+  `runtime/host/knowledge/shadow-observations.ts` 共用挂载授权与观察投影。只在依据指向唯一概念时将自评送入
+  `cognition@6.1` 辅助通道。自评对掌握度更新的权重为零，「还差口气」可作为提示信号。
+  活教材沿用弹性投影收薄三次自评正确的同一句。「今天」满 24 小时才提示回听，同伴经 C5 引用学习者自评。
 - **前置原位补读（MAN-137）**　`runtime/host/knowledge/bus-surface.ts` 在教学快照内复验教材或讲义、先修边、独立作答与唯一解释。
   `modules/content/views/reading-preflight.ts` 按阅读顺序定位首次引用，每页至多两条。错因只取同题见证或已核验的失分环节。
   活教材与课堂共用 `surfaces/web/src/textbook/ElasticTextbookWidgets.tsx` 原位展开，不触发测验，不写掌握度。
