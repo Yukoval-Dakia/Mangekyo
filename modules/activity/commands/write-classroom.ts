@@ -70,7 +70,7 @@ const followUpTurn = (
   classroom: Record<string, unknown>,
 ) =>
   studyTurn({
-    ...origin,
+    ...origin, submittedAtMs: Date.now(),
     ...(origin.workspaceRevision ? { memoryVersion: 1 } : {}),
     parentId,
     answer,

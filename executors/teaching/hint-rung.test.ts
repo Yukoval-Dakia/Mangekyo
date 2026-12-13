@@ -15,6 +15,8 @@ const hint = (question: string, ...history: string[]) => resolveHintRung({ quest
 
 it('只计算连续求助，推进短语不能凭空起步或跨过普通对话', () => {
   expect(resolveHintRung({ question: ask })).toEqual({ hintRung: 1, maxSentences: 2, maxChars: 80 });
+  for (const plain of ['不会', '不会。', '这一步不会']) expect(hint(plain)).toBe(1);
+  expect(hint('不会', ask)).toBe(2);
   expect(hint('仍然不会', ask)).toBe(2);
   expect(hint('没懂', ask, '还不明白')).toBe(3);
   expect(hint(half, ask)).toBe(2);
@@ -109,11 +111,11 @@ it('沿已授权同一父链推进，不要求重新附带材料，切换对象�
   };
   const reply: HistoryReply<TurnWorkspaceWitness> = {
     id: 'r', manifest: { inputs: [] }, memoryBasis: { ids: new Set(), objects: [] },
-    value: { action: 'companion_reply', message: '先看单位。', reads: [] },
+    value: { action: 'companion_reply', message: '先看单位。', reads: [], repliedAtMs: 1200, epistemicOutcome: 'confirmed' },
   };
   const settings = mockSettings({ baseUrl: 'u', model: 'm', activeProviderId: 'default' });
   for (const focus of [undefined, 'a', 'b']) {
-    const submission = { ...prior, answer: half, parentId: 'p', currentObject: focus ? { basisDigest: focus } : undefined };
+    const submission: GuardableTurn = { ...prior, answer: half, parentId: 'p', currentObject: focus ? { basisDigest: focus } : undefined };
     const history = await walkCompanionHistory({ submission, settings, grants: [], slotType: 'reply' }, {
       readPriorTurn: async () => ({ ref: { id: 'p' as FactId, rev: 1 }, accessEpoch: '0' as Tick, data: prior }),
       readReply: async () => reply, savedExternalWitnesses: async (): Promise<readonly TurnWorkspaceWitness[]> => [],
@@ -122,6 +124,9 @@ it('沿已授权同一父链推进，不要求重新附带材料，切换对象�
       trackFact() {}, trackFeedback() {}, trackAssessment() {}, trackRetention() {}, trackExternal() {},
     });
     expect(history.messages).toHaveLength(2);
+    expect(history.probeHistory).toEqual(focus === 'b' ? { outcomes: [] } : {
+      parentReplyAtMs: 1200, parentLength: 5, outcomes: ['confirmed'],
+    });
     expect(resolveHintRung({ question: half }, history.hintHistory)?.hintRung).toBe(focus === 'b' ? undefined : 2);
   }
   const chain: Record<string, GuardableTurn> = {

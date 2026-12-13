@@ -18,6 +18,8 @@ export type MaintenanceAssetTemplateId = 'prereq_bridge_note' | 'confusion_contr
 export type TensionForkKind = 'general_vs_clever' | 'principle_vs_stoploss';
 /** Host-authoritative safety flags (carePaused/hasActiveRefusal/sealedAssessment) cannot be cleared by learner text. */
 export type TeachingCraftSignals = {
+  readonly epistemicCheckNeeded?: boolean | undefined;
+  readonly probeResponse?: 'evaluate' | 'stuck' | undefined;
   readonly restraintBudget?: RestraintBudget | undefined;
   readonly carePaused?: boolean | undefined; readonly hasActiveRefusal?: boolean | undefined;
   readonly sealedAssessment?: boolean | undefined; readonly prefersBrief?: boolean | undefined;
@@ -76,19 +78,20 @@ export type RestraintBudget =
   | { hintRung: 2 }
   | { hintRung: 3; stopGrilling: boolean };
 
-const HELP = /卡住|卡在|卡壳|没思路|不会|不懂|不明白|不理解|没懂|没明白|想不[通出]|做不出|从哪[里儿]?下手|怎么(?:办|做|解|想|入手|列式|切入|破题)/;
+const HELP = /(?<!没)卡住|卡在|卡壳|没思路|不会|不懂|不明白|不理解|没懂|没明白|想不[通出]|做不出|从哪[里儿]?下手|怎么(?:办|做|解|想|入手|列式|切入|破题)/;
 const ASK_HINT = /给.{0,5}提示|提示一下|求提示|请提示|^提示[。！？!?]*$|\bhint\b/i;
 const EXPAND = /讲透|^展开[。！？!?]*$|详细一点|详细(?:讲|说|解释|拆解)|完整(?:讲|解|拆|过程|分析)|展开(?:讲|说|解释|拆解)|直接给(?:我)?(?:答案|解法|过程)/;
 const STOP_LOSS = /【温和止损|主动止损|请止损|别再问了|不要再问了/;
 const HALF_STEP = /^(?:再多给半步|再给半步|再提示一点|再讲半步|然后呢)[。！？!?]*$/;
 
-function nextHintLevel(text: string, previous: number) {
+function nextHintLevel(text: string, previous: number, probeEvaluate = false) {
   const request = text.replace(/\p{Cf}/gu, '').trim();
   if (/^(?:我)?(?:没卡住|已经懂了|懂了|不用提示|我会做了)[。！？!?]*$/.test(request)) return 0;
   if (HALF_STEP.test(request)) return previous ? previous + 1 : 0;
   const noSpoilers = /(?:别|不要|不给|不许|禁止|不剧透|不要给出).{0,8}(?:完整|答案|讲透|展开)/;
   if (STOP_LOSS.test(request) || (!hasAny(request, briefPatterns) && !noSpoilers.test(request) && EXPAND.test(request))) return 3;
-  return HELP.test(request) || ASK_HINT.test(request) || hasAny(request, first30sPatterns) ? previous + 1 : 0;
+  return (!probeEvaluate && HELP.test(request)) || ASK_HINT.test(request) || hasAny(request, first30sPatterns)
+    ? previous + 1 : 0;
 }
 
 /** Only consecutive learner requests in the current focus advance the ladder. */
@@ -98,11 +101,12 @@ export function resolveHintRung(
 ): RestraintBudget | undefined {
   if (signals.carePaused || signals.dialoguePacing === 'stop_grilling_anchor') return { hintRung: 3, stopGrilling: true };
   if (signals.dialoguePacing === 'free_coexplore') return undefined;
+  if (signals.probeResponse === 'stuck') return { hintRung: 1, maxSentences: 2, maxChars: 80 };
   let level = 0;
   for (const turn of history) {
     if (turn.role === 'user') level = nextHintLevel(turn.content ?? '', level);
   }
-  level = nextHintLevel(signals.question ?? '', level);
+  level = nextHintLevel(signals.question ?? '', level, signals.probeResponse === 'evaluate');
   if (level >= 3) return { hintRung: 3, stopGrilling: STOP_LOSS.test(signals.question ?? '') };
   if (level === 2) return { hintRung: 2 };
   if (level === 1) return { hintRung: 1, maxSentences: 2, maxChars: 80 };
@@ -363,6 +367,12 @@ export function composeCompanionDynamicPrompt(input: CompanionPromptInput & { re
   const selection = selectTeachingSkills(signals);
   const stop = budget?.hintRung === 3 && budget.stopGrilling;
   const explore = signals.dialoguePacing === 'free_coexplore';
+  if (selection.mode !== 'quiet' && !budget && !explore && signals.dialoguePacing !== 'stop_grilling_anchor') {
+    if (signals.epistemicCheckNeeded) return '只给 1 句不超过 50 字的反事实微验，以“如果”开头，轻轻换一个条件问刚才哪步仍成立。' +
+      '允许跳过，不欢呼、不打分、不提诊断、不调用工具，不附加解释或其他问题。';
+    if (signals.probeResponse === 'evaluate') return '核对上一问的回答。只有理由和结论都正确才以“对，”开头，用一句话简短确认。' +
+      '若确有错误，以“先看”开头给一个最小提示。证据不足、换题或没作答时正常回应，不猜测对错。';
+  }
   const parts: string[] = [];
   if (stop) {
     if (signals.sealedAssessment) parts.push('当前处于封卷评估期，绝不泄露答案、完整解法或可反推答案的关键步骤。');

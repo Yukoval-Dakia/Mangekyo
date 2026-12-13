@@ -1,3 +1,4 @@
+import { collectCalibration, type CalibrationBasis, type ClosureContext } from './metacognitive-evidence.ts';
 import { sameProblemStuckRounds } from '../core/dialogue-pacing.ts';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
 import { turnTask } from '@mangekyo/executor-llm-transport/routes';
@@ -80,6 +81,7 @@ async function readPaused(tx: ReadTransaction, id: string, port?: { paused?: (tx
   return port?.paused ? port.paused(tx) : (await readCarePause(storageRead(tx), factId(id))).active;
 }
 export type TeachingCraftHostInput = {
+  readonly closure?: ClosureContext;
   readonly slotKey: string; readonly sessionId: string; readonly classroom: boolean;
   readonly referenceIds: readonly string[]; readonly carePaused?: boolean | undefined;
   readonly carePauseId: string; readonly classroomId: string; readonly historyLength: number;
@@ -206,7 +208,9 @@ async function loadCraftEvidence(tx: ReadTransaction, referenceIds: readonly str
   return out;
 }
 
-export async function loadTeachingCraft(tx: ReadTransaction, input: TeachingCraftHostInput): Promise<TeachingCraftSignals> {
+export async function loadTeachingCraft(
+  tx: ReadTransaction, input: TeachingCraftHostInput, basis: CalibrationBasis[] = [],
+): Promise<TeachingCraftSignals> {
   const now = Date.now();
   const carePaused = input.carePaused ?? await readPaused(tx, input.carePauseId);
   const mayStartCold = input.historyLength === 0 && !input.hasCurrentObject && !input.hasContextMaterial && !input.hasJitEvidence;
@@ -218,7 +222,10 @@ export async function loadTeachingCraft(tx: ReadTransaction, input: TeachingCraf
     input.classroom ? classroomTemplate(tx, input.classroomId, input.sessionId) : undefined,
     loadCraftEvidence(tx, input.referenceIds),
   ]);
+  const calibration = input.closure && !carePaused && !sealed && !refusal ? await collectCalibration(tx, input.closure) : undefined;
+  if (calibration) basis.push(...calibration);
   return {
+    ...(calibration && { epistemicCheckNeeded: true }),
     ...(carePaused ? { carePaused: true } : {}),
     ...(sealed ? { sealedAssessment: true } : {}),
     ...(refusal ? { hasActiveRefusal: true } : {}),
@@ -490,6 +497,7 @@ export async function teach(
       };
 
       const carePauseId = factId(stableId('care-pause', studioLearner));
+      let guard: ClosureContext['guard'] | undefined;
       let carePaused: boolean | undefined;
       const pausedForTurn = async (tx: ReadTransaction) => carePaused ??= await readPaused(tx, carePauseId, carePause);
       feedback = await executeCompanionTurn(
@@ -578,14 +586,26 @@ export async function teach(
                 timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
               });
             });
+            if ('guard' in context && context.dialoguePacing === 'gentle_probe') guard = context.guard;
             contextInputs = context.witnesses.map(workspaceInput);
             if (contextInputs.length) ledger.markWorkspaceDispatch();
             context.witnesses.forEach(ledger.trackExternal);
             return context;
           },
           loadTeachingCraft: context =>
-            host.snapshot(async tx =>
-              loadTeachingCraft(tx, {
+            host.snapshot(async tx => {
+              const basis: CalibrationBasis[] = [];
+              const text = submission.answer ?? '';
+              const craft = await loadTeachingCraft(tx, {
+                ...(guard && submission.workspaceRevision && submission.caseId === 'companion' && !submission.turnOnly &&
+                  context.probeHistory && submission.attachment?.mode !== 'prepare' && {
+                    closure: {
+                      guard, history: context.probeHistory, maySend,
+                      text: submission.classroom ? text.replace(/^(?:\[[^\n]*\]\n)+/, '') : text,
+                      focusId: submission.currentObject?.id ?? context.probeHistory.focusId,
+                      submittedAtMs: submission.submittedAtMs,
+                    },
+                  }),
                 ...context, slotKey, sessionId: submission.sessionId, classroom: Boolean(submission.classroom),
                 carePauseId, carePaused: await pausedForTurn(tx),
                 classroomId: factId(stableId('classroom', submission.sessionId)),
@@ -598,8 +618,14 @@ export async function teach(
                     ].filter((id): id is string => Boolean(id)),
                   ),
                 ],
-              }),
-            ),
+              }, basis);
+              if (basis.length) ledger.markWorkspaceDispatch();
+              for (const { fact, mode } of basis) {
+                ledger.trackFact(`calibration:${fact.ref.id}:${fact.ref.rev}:${mode}`, fact, mode);
+                ledger.trackExternal(toWitness(fact, mode));
+              }
+              return craft;
+            }),
           expandLearningMemory: (expand, step) =>
             memoryGateway(`memory-region:${step}`, { expand }, false),
           withHistoryRead: fn =>
@@ -717,6 +743,7 @@ export async function teach(
     const isCrisis = Boolean(feedback.carePause);
     if (isCrisis) await carePause?.pause(slotKey);
     if (cancelled()) return;
+    if (companion && !isCrisis && !submission.turnOnly) feedback = { ...feedback, repliedAtMs: Date.now() };
     await settle(feedback, submission.allowBackgroundUnderstanding === true && !isCrisis);
     if (companion && !isCrisis) scheduleFirstReplyTitle(db, submission, feedback);
   } catch (error) {

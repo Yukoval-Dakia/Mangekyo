@@ -99,6 +99,8 @@ export function studyTurn(input: unknown) {
   const optField = (key: string, limit: number) => value[key] === undefined ? undefined : field(value, key, limit);
   return compact({
     sessionId: factId(field(value, 'sessionId')), caseId,
+    ...(typeof value.submittedAtMs === 'number' && Number.isSafeInteger(value.submittedAtMs) &&
+      value.submittedAtMs > 0 && value.submittedAtMs <= 8.64e15 && { submittedAtMs: value.submittedAtMs }),
     // 由已校验的位置派生查询键，教材只需读取本页的追问。
     textbookAsk: ask, textbookPageId: ask?.pageId,
     parentId: value.parentId === null ? null : factId(field(value, 'parentId')), answer,

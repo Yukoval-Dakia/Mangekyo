@@ -36,13 +36,15 @@ export function resolveTurnPacing(input: {
   carePaused: boolean; sameProblemStuckRounds: number; overriddenByLearner: boolean;
 }, question: string) {
   const { sameProblemStuckRounds, overriddenByLearner, hoursToExam, consecutiveFailures, carePaused } = input;
-  const safetyFallbackReason = resolveHintRungSafetyFallback({
+  const guard = {
     localHour: localHourAt(input.nowMs, input.timeZone), hoursToExam, consecutiveFailures, carePaused,
     frictionSignalActive: sameProblemStuckRounds >= 2,
-  });
-  return deriveDialoguePacingMode(
+  };
+  const safetyFallbackReason = resolveHintRungSafetyFallback(guard);
+  const decision = deriveDialoguePacingMode(
     { safetyFallbackReason, overriddenByLearner },
     { frustrationCue: question, sameProblemStuckRounds },
     question.startsWith('【好奇心旷野】') || isHypothesisBoundaryQuestion(question),
   );
+  return { ...decision, guard };
 }

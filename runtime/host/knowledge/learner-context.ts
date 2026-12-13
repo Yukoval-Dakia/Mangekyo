@@ -425,7 +425,7 @@ export function createLearnerContextAssembler(
         ...(input.blindRehearsal !== undefined ? { blindRehearsal: input.blindRehearsal } : {}),
       });
       if (!pacing || pacing.mode === 'leave_space' || !assembled.blocks.some(block => block.id === 'B1')) return assembled;
-      return { ...assembled, dialoguePacing: pacing.mode };
+      return { ...assembled, dialoguePacing: pacing.mode, guard: pacing.guard };
     },
   } satisfies LearnerContextAssemblerPort;
 }

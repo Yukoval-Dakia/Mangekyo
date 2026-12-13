@@ -8,6 +8,7 @@ import {
   invokeWatchedCompletion, profileFor, providerEndpoint, publicAssistantContent, TeachingError, verifyTeachingModel, type CompletionUsage,
 } from '@mangekyo/executor-llm-transport';
 import { createStudyTools, pythonCodeError, type PythonAttemptsRead } from './agent-tools.ts';
+import { isPrematureClosureSignal } from './phatic-message.ts';
 import { artifactMountTrace } from './artifact-trace.ts';
 import { createSimpleEffectLedger } from './authoring-shared.ts';
 import { companionCrisisGuidance } from './crisis-support.ts';
@@ -69,6 +70,9 @@ export type CompanionTurnOptions = StudyAgentOptions & {
   readonly teachCompanion?: true;
   readonly hintHistory?: readonly CompanionMessage[];
   readonly structuredLesson?: boolean;
+  readonly prevEpistemicProbe?: boolean;
+  readonly prevEpistemicProbeInContext?: boolean;
+  readonly classroomChat?: boolean;
 };
 export type CompanionTurnHandle<TWitness extends TurnWorkspaceWitness, TWrite> = NonNullable<
   NonNullable<StudyAgentOptions['tools']>['workspace']
@@ -559,14 +563,26 @@ export function planCompanionTurn(
   const toolsOpen = unified || Boolean(workspace || deps.memoryTools);
   const hasCurrentObject = Boolean(deps.currentLearningObject || jitContext?.slots.anchor || deps.teachingCraft?.hasCurrentObject);
   const hasContextMaterial = Boolean(material?.trim() || deps.learningMemory?.trim() || deps.classroomEvidence?.trim());
-  const craftSignals = inferTeachingCraftSignals({
+  const inferred = inferTeachingCraftSignals({
     question, publicHistory, jitSlots: jitContext?.slots, hasLearningTools: unified,
     hasWriteTools: unified || Boolean(workspace && !workspace.presentationOnly) || Boolean(deps.memoryTools),
     hasCurrentObject, hasContextMaterial, override: deps.teachingCraft,
   });
-  const budget = prepare || deps.structuredLesson || deps.teachCompanion ? undefined
-    : resolveHintRung(craftSignals, deps.hintHistory ?? publicHistory);
-  const quiet = resolveProactivityMode(craftSignals) === 'quiet';
+  const quiet = resolveProactivityMode(inferred) === 'quiet';
+  const chat = !prepare && !deps.structuredLesson && !deps.teachCompanion;
+  const text = (deps.classroomChat ? question.replace(/^(?:\[[^\n]*\]\n)+/, '') : question).trim();
+  const skip = chat && deps.prevEpistemicProbe && text === '真懂了，先跳过';
+  const allowed = chat && !quiet && (!inferred.dialoguePacing || inferred.dialoguePacing === 'gentle_probe');
+  const responding = allowed && deps.prevEpistemicProbe && deps.prevEpistemicProbeInContext !== false && !skip;
+  const stuckCue = /不懂|不明白|想不出|不知道|(?<!没)卡住|卡在|没懂|没明白|想不通|没思路|不确定/;
+  const cannotSolve = /不会(?:做|算|写|解|这道?题)|(?:^|[，,。！!？?\s])(?:我|还是|仍然?|真|实在|确实|完全)不会(?:$|[，,。！!？?…~\s])/;
+  const stuck = responding && (stuckCue.test(text) || cannotSolve.test(text));
+  const epistemicCheckNeeded = allowed && !deps.prevEpistemicProbe && inferred.epistemicCheckNeeded === true &&
+    isPrematureClosureSignal(text);
+  const probeResponse = stuck ? 'stuck' : responding && !isPrematureClosureSignal(text) ? 'evaluate' : undefined;
+  const craftSignals: TeachingCraftSignals = { ...inferred, epistemicCheckNeeded, probeResponse };
+  const budget = chat ? resolveHintRung(craftSignals, deps.hintHistory ?? publicHistory) : undefined;
+  const probe = skip ? 'skip' : epistemicCheckNeeded ? 'ask' : stuck ? 'stuck' : !budget ? probeResponse : undefined;
   const progressiveSkillTools = Boolean(deps.skillRegistry || unified);
   const sys = (content: string, cache?: 'static' | 'dynamic'): AgentTurnMessage => (
     { role: 'system', content, ...(cache ? { cache } : {}) }
@@ -629,5 +645,5 @@ export function planCompanionTurn(
     ...(deps.classroomEvidence ? [usr(deps.classroomEvidence)] : []),
     usr(question),
   ];
-  return { messages, budget, quiet };
+  return { messages, budget, quiet, probe } as const;
 }
