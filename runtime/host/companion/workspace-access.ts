@@ -14,6 +14,7 @@ import { studyRecordType } from '@mangekyo/module-activity/views/turn-values';
 import { readFrozenWorkbookRecord } from '@mangekyo/module-activity/views/workbook-bank';
 import { workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
 import { workbookPresentationType } from '@mangekyo/module-activity/views/workbook-presentation-values';
+import passageAnnotation from '@mangekyo/module-activity/facts/passage-annotation';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { isWorkbookUnavailable } from '@mangekyo/module-activity/views/workbook-read-helpers';
 import {
@@ -358,7 +359,8 @@ export function openWorkspaceAccess(
       const checked = validateWorkspaceTeachingRequest({
         row,
         allowedType: (allowedTypes.has(row.type) && row.type !== assetType)
-          || row.type === workbookPresentationType || row.type === workbookCorrectionType,
+          || row.type === workbookPresentationType || row.type === workbookCorrectionType
+          || (use === 'teaching' && row.type === passageAnnotation.type),
         synthetic: row.type === studyRecordType && syntheticStudyRecords.has(row.id),
         purposes: purposesOf(row.purpose), use, expectedRev, enabled, ...(link ? { link } : {}),
       });

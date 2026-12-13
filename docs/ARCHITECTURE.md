@@ -234,6 +234,8 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
   `runtime/host/knowledge/shadow-observations.ts` 共用挂载授权与观察投影。只在依据指向唯一概念时将自评送入
   `cognition@6.1` 辅助通道。自评对掌握度更新的权重为零，「还差口气」可作为提示信号。
   活教材沿用弹性投影收薄三次自评正确的同一句。「今天」满 24 小时才提示回听，同伴经 C5 引用学习者自评。
+- **历史回响（MAN-119）**　`runtime/host/knowledge/bus-surface.ts` 仅投影至少 21 天前的教学授权原注和独立作答。
+  `surfaces/web/src/shell/ReferenceWorkslot.tsx` 最多展示两条，点击时按固定阅读块、原证修订和授权代次重验，沿用原句返回。
 - **前置原位补读（MAN-137）**　`runtime/host/knowledge/bus-surface.ts` 在教学快照内复验教材或讲义、先修边、独立作答与唯一解释。
   `modules/content/views/reading-preflight.ts` 按阅读顺序定位首次引用，每页至多两条。错因只取同题见证或已核验的失分环节。
   活教材与课堂共用 `surfaces/web/src/textbook/ElasticTextbookWidgets.tsx` 原位展开，不触发测验，不写掌握度。
