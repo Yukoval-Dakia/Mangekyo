@@ -27,7 +27,10 @@ function stubBook() {
       blocks: summaries.map((line, index) => ({
         blockId: 'b' + index, parentId: null, outlineIndex: index, layer: 'skill_scaffold',
         dogEared: pinned === 'b' + index, depth: line && pinned !== 'b' + index ? 'collapsed' : 'expanded',
-        inlineMeta: {}, collapsedInvariantLine: line, rethickenedByClock: false,
+        inlineMeta: index === 1 ? {
+          faultInhibitionAnchor: { trigger: '碰撞前后', trap: '漏看外力冲量', check: '先画系统边界' },
+        } : {},
+        collapsedInvariantLine: line, rethickenedByClock: false,
         personalSediments: index ? [] : [{ kind: 'mistake', text: '漏掉外力', sourceLabel: '错因', date: '12 月 9 日' }],
       })),
     },
@@ -69,6 +72,8 @@ it('仅归束连续收薄段，保留单段、个人真迹与原位书签，全�
   expect(bar.textContent).toContain('已稳固的 2 段');
   expect(bar.textContent).toContain('总动量不变、动能不增');
   expect(find('article#tb-b0')).toBeNull();
+  expect(find('.tb-bundle .tb-sediments').textContent).toContain('漏掉外力');
+  expect(find('.tb-bundle .tb-elastic-anchor').textContent).toContain('先画系统边界');
   expect(find('#tb-b3 .tb-elastic-collapsed').textContent).toContain('质心不动');
   expect(action('b2')).toBeNull();
   await clickElement(bar);
@@ -76,6 +81,8 @@ it('仅归束连续收薄段，保留单段、个人真迹与原位书签，全�
   expect(bar.getAttribute('aria-expanded')).toBe('true');
   expect(find('#tb-b0').textContent).toContain('完整推导一');
   expect(find('#tb-b0 .tb-sediments').textContent).toContain('漏掉外力');
+  expect(view.container.querySelectorAll('.tb-sediments')).toHaveLength(1);
+  expect(view.container.querySelectorAll('.tb-elastic-anchor')).toHaveLength(1);
   expect(find('#tb-b1').textContent).toContain('完整推导二');
   expect(scroll).not.toHaveBeenCalled();
   await clickElement(bar);

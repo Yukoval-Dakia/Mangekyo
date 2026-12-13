@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Disclosure } from '../ui/Disclosure';
 import type { Block } from './contract.ts';
-import type { ElasticBlockView } from './ElasticTextbookWidgets.tsx';
+import { FaultInhibitionAnchorStrip, PersonalSedimentStrip, type ElasticBlockView } from './ElasticTextbookWidgets.tsx';
 import { stripSymMarkup, tocEntryText } from './outline.ts';
 
 export function useSteadyBookmarks(views?: ReadonlyMap<string, ElasticBlockView>) {
@@ -81,6 +81,11 @@ export function SteadyBookmark({ blocks, views, row, numbered, start, activeBloc
     return (line ? stripSymMarkup(line) : tocEntryText(block.body).title).slice(0, 24);
   }).join('、');
   const items = blocks.map((block, index) => row(block, true, numbered && start !== undefined ? start + index : undefined));
+  const collapsedSediments = open ? [] : blocks.flatMap(block => views.get(block.id)?.personalSediments ?? []);
+  const collapsedAnchors = open ? [] : blocks.flatMap(block => {
+    const anchor = views.get(block.id)?.inlineMeta.faultInhibitionAnchor;
+    return anchor ? [{ id: block.id, anchor }] : [];
+  });
   return (
     <li className="tb-bundle">
       {!open && blocks.map(block => (
@@ -98,6 +103,8 @@ export function SteadyBookmark({ blocks, views, row, numbered, start, activeBloc
           ? <ol className="tb-bundle-items" {...(start !== undefined ? { start } : {})}>{items}</ol>
           : <ul className="tb-bundle-items">{items}</ul>)}
       </Disclosure>
+      {!open && <PersonalSedimentStrip items={collapsedSediments} />}
+      {!open && collapsedAnchors.map(({ id, anchor }) => <FaultInhibitionAnchorStrip key={id} anchor={anchor} />)}
     </li>
   );
 }

@@ -83,14 +83,19 @@ const renderBadges = (b: ElasticBlockView) => (
     {b.inlineMeta.thoughtPin && <span className="tb-elastic-pin">📌 {b.inlineMeta.thoughtPin}</span>}
   </>
 );
-const renderAnchor = (a: ElasticBlockView['inlineMeta']['faultInhibitionAnchor']) => a && (
-  <div className="tb-elastic-anchor" aria-label="易错提醒">
-    <span>触发：{a.trigger}</span><span>陷阱：{a.trap}</span><span>核对：{a.check}</span>
-  </div>
-);
+export function FaultInhibitionAnchorStrip({ anchor }: {
+  readonly anchor: ElasticBlockView['inlineMeta']['faultInhibitionAnchor'];
+}) {
+  if (!anchor) return null;
+  return (
+    <div className="tb-elastic-anchor" aria-label="易错提醒">
+      <span>触发：{anchor.trigger}</span><span>陷阱：{anchor.trap}</span><span>核对：{anchor.check}</span>
+    </div>
+  );
+}
 
 /** Additive personal-trace strip: dates and sources sit beside the original sticky text, never over it. */
-function PersonalSedimentStrip({ items }: { readonly items: readonly PersonalSediment[] }) {
+export function PersonalSedimentStrip({ items }: { readonly items: readonly PersonalSediment[] }) {
   if (!items.length) return null;
   return (
     <ul className="tb-sediments" aria-label="个人真迹">
@@ -169,7 +174,7 @@ export function ElasticBlockChrome({ block, expandAll = false, bundleOpen, dogEa
           <span className="tb-elastic-invariant">{block.collapsedInvariantLine ?? meta?.summary ?? '已掌握的核心要点'}</span>
           {renderBadges(block)}
           <button type="button" className="m3-btn m3-btn--outlined m3-btn--sm" onClick={() => setOpened(true)}>展开细看</button>
-          {renderAnchor(m.faultInhibitionAnchor)}
+          <FaultInhibitionAnchorStrip anchor={m.faultInhibitionAnchor} />
         </div>
       </ReadingPatchMargin>
     );
@@ -185,7 +190,7 @@ export function ElasticBlockChrome({ block, expandAll = false, bundleOpen, dogEa
           {renderBadges(block)}
         </div>
       )}
-      {renderAnchor(m.faultInhibitionAnchor)}
+      <FaultInhibitionAnchorStrip anchor={m.faultInhibitionAnchor} />
       <ReadingPatchMargin blockId={block.blockId} patches={ctx?.prereqMicroPatches}>{children}</ReadingPatchMargin>
       {dogEars && (block.dogEared || (effectiveZoom === 1 && block.depth === 'collapsed')) && (
         <button type="button" className="m3-btn m3-btn--text m3-btn--sm tb-dogear"
