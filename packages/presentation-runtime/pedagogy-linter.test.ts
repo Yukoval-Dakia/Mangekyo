@@ -145,6 +145,8 @@ describe('ArtifactPedagogyLinter (MAN-96)', () => {
       '<p>题目</p><p style="visibility:hidden">答案</p>',
       '<p>题目</p><p hidden>答案</p>',
       '<pre><code>if x:\n    print(x)\nprint("done")</code></pre>',
+      '<p><a href="#detail">详细推导</a></p><div id="detail">步骤</div>',
+      '<ol start="3"><li>加热</li><li>冷却</li></ol>',
     ]) {
       const preserved = makeCanvasArtifact({ markup: lossy });
       expect(lintArtifactPedagogy(preserved).view.sections[0]!.nodes[0]!.kind).toBe('micro_canvas');

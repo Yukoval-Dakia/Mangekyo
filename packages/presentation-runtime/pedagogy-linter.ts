@@ -112,13 +112,22 @@ const entities: Record<string, string> = {
   alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', theta: 'θ', lambda: 'λ', mu: 'μ', pi: 'π', sigma: 'σ', omega: 'ω',
   Delta: 'Δ', Sigma: 'Σ', Omega: 'Ω', mdash: '—', ndash: '–', hellip: '…', ldquo: '“', rdquo: '”', lsquo: '‘', rsquo: '’',
 };
-const lossyInline = /<(?:sup|sub|ruby|rt|rp|pre)\b/i;
+const losslessTag = new RegExp(
+  '^(?:div|section|article|header|footer|main|p|br|span|strong|b|em|i|small|mark'
+    + '|blockquote|ul|li|h[1-6]|table|thead|tbody|tfoot|tr|th|td|hr)$',
+);
 const hiddenCss = new RegExp(
   '(?:display\\s*:\\s*none|visibility\\s*:\\s*(?:hidden|collapse)'
     + '|opacity\\s*:\\s*0(?:\\.0+)?(?:\\s*[;}\'"]|$)|content-visibility\\s*:\\s*hidden|white-space\\s*:\\s*pre)',
   'i',
 );
-const hiddenAttr = /<[a-z][^>]*\s(?:hidden(?:\s*=|\s|\/|>)|aria-hidden\s*=\s*['"]?true\b)/i;
+const hiddenAttr = /<[a-z][^>]*\s(?:hidden(?:\s*=|\s|\/|>)|aria-hidden\s*=\s*['"]?true\b|colspan\s*=|rowspan\s*=)/i;
+function hasLossyMarkup(content: string) {
+  for (const [, name] of content.matchAll(tags)) {
+    if (name && !losslessTag.test(name.toLowerCase())) return true;
+  }
+  return hiddenAttr.test(content);
+}
 function plain(s: string): string | null {
   let lossy = false;
   const decoded = s.replace(tags, '').replace(/&(#x[0-9a-f]+|#\d+|[a-z][a-z0-9]+);/gi, (raw, key: string) => {
@@ -143,7 +152,7 @@ function plain(s: string): string | null {
 function nativeContent(node: MicroCanvasNodeV2, markup: string): InteractiveNodeV2 {
   const { id, label = id } = node;
   const content = markup.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
-  if (lossyInline.test(content) || hiddenAttr.test(content) || hiddenCss.test(markup) || hiddenCss.test(node.style ?? '')) return node;
+  if (hasLossyMarkup(content) || hiddenCss.test(markup) || hiddenCss.test(node.style ?? '')) return node;
   // Only transpose a single rectangular comparison table. Preserve surrounding prose and ragged rows as text.
   const table = content.replace(/<\/?(?:div|section|article)\b[^>]*>/gi, '').trim();
   if (/^<table\b/i.test(table) && /<\/table>$/i.test(table) && !/<(?:caption|table)\b/i.test(table.slice(1))) {
