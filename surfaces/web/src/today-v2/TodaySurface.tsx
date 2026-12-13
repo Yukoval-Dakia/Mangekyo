@@ -4,7 +4,7 @@ import {
   api, ApiError, authorIqdbQuestions, describeAuthoringError,
   issueGraphQuickPaper, requestId, submissionId, type AuthoringUiError,
 } from '../api';
-import { bindDeletionWatermark, observedDeletionWatermark, subscribeDeletionWatermark, synchronizeDeletion } from '../deletion-watermark';
+import { bindDeletionWatermark, observedDeletionWatermark, synchronizeDeletion } from '../deletion-watermark';
 import { summarizeTodayMemorize } from '../memorize/session-model';
 import { offlinePackCacheKey, readGuardedValue, subscribeQueueChanged, writeGuardedValue } from '../offline/client-store';
 import { enqueue, type OutboxReplayEvent } from '../offline/offline-outbox';
@@ -15,7 +15,6 @@ import {
   Banner, Button, CalmEmptyCard, Chip, ConnectedGroup, Disclosure,
   DurableJobProgressBar, LoadingIndicator, SegmentedList, showUndoToast, SurfaceCard, type ConnectedOption,
 } from '../ui';
-import type { BlindStrategyProps, StrategyPrompt } from '../workbook-v2/BlindStrategyCard';
 import { ExamTaperSection } from './ExamTaperToday';
 import {
   formatExpiredWindowLabel, isEntryOfflineReady, partitionOfflineEntries,
@@ -116,10 +115,6 @@ function QuietStatusCard({
 export function TodaySurface({
   mode = 'any', duration, reentry, onNavigate, onFocusDraft, hasModel, onOpenSettings, onLibrarySaved, onCiteToCompanion, emptyLibrary,
 }: TodaySurfaceProps) {
-  const [blind, setBlind] = useState<{
-    Workbook: typeof import('../workbook-v2').WorkbookSurface;
-    activity: BlindStrategyProps['activity']; initial: StrategyPrompt;
-  } | null>(null);
   const [skips, setSkips] = useState<{ day: string; ids: string[] }>({ day: '', ids: [] });
   const [savingRule, setSavingRule] = useState(false);
   const [probeOptIn] = useState(() => new URLSearchParams(location.search).get('probe') === '1');
@@ -287,7 +282,6 @@ export function TodaySurface({
     });
   };
 
-  useEffect(() => subscribeDeletionWatermark(() => setBlind(null)), []);
   if (paused) {
     return (
       <section className="tv2" aria-label="今天">
@@ -300,11 +294,6 @@ export function TodaySurface({
       </section>
     );
   }
-  if (blind && plan && !plan.resting && !offline) {
-    return <blind.Workbook hideChapterCue initial={blind.initial} activity={blind.activity}
-      onExit={() => { setBlind(null); reload(); }} />;
-  }
-
   if (!plan) {
     return (
       <section className="tv2" aria-label="今天">
@@ -364,22 +353,9 @@ export function TodaySurface({
     });
   };
 
-  function openStrategy(ref: ActivityRef) {
-    void runLocked('issue', async () => {
-      setMutationError('');
-      const watermark = observedDeletionWatermark();
-      const activity = { id: ref.id, rev: ref.rev, timeZone, mode, ...(duration && { duration }), lastOpenedAt: plan!.openedAt };
-      const query = new URLSearchParams({ ...activity, kind: 'strategy_selection', rev: String(ref.rev) });
-      try {
-        const [initial, { WorkbookSurface }] = await Promise.all([
-          api<StrategyPrompt>(`/today/open?${query}`, { cache: 'no-store' }),
-          import('../workbook-v2'),
-        ]);
-        if (watermark === observedDeletionWatermark()) setBlind({ Workbook: WorkbookSurface, initial, activity });
-      } catch (failure) {
-        setApiError(failure, '暂时无法打开盲选起手式。');
-      }
-    });
+  function openStrategy(candidate: TodayCandidate) {
+    handoffToCompanion(candidate.title,
+      '请从我学过的内容里选两道容易混淆的题，让我盲选第一步。一次一题，先隐藏章节和解法，等我选完再对比。', candidate.topic);
   }
 
   async function openPackActivity(ref: ActivityRef) {

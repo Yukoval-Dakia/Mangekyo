@@ -20,7 +20,6 @@ import {
   markCorrected, recheckCritique, setAttemptTeaching, type FaultPatternWire,
 } from './api.ts';
 import { WorkbookBacktraceReview } from './DualBacktraceDrawer.tsx';
-import type { BlindStrategyProps } from './BlindStrategyCard';
 import { ExamPacingMirrorCard, PacingOpeningReminder } from './ExamPacingMirror.tsx';
 import { FocusedQuestionCard } from './FocusedQuestionCard.tsx';
 import { useRubricGrading } from './rubric-grading.ts';
@@ -82,9 +81,8 @@ export type WorkbookSurfaceProps = {
   modelSettings?: Resource<Settings> | undefined; printHref?: string | undefined; singleQuestionOnly?: boolean | undefined;
 };
 
-export function WorkbookSurface(props: WorkbookSurfaceProps | (BlindStrategyProps & { modelSettings?: never })) {
+export function WorkbookSurface(props: WorkbookSurfaceProps) {
   const [loadVersion, setLoadVersion] = useState(0);
-  if ('hideChapterCue' in props) return <div className="wbv2"><FocusedQuestionCard {...props} /></div>;
   return <WorkbookSession key={`${props.paperId}:${loadVersion}`} {...props} onReload={() => setLoadVersion(v => v + 1)} />;
 }
 
@@ -833,8 +831,6 @@ function WorkbookSession({
   const currentCorrection = submittedAttempt && current && currentFeedback && (currentCorrected || isMistake(currentReviewVerdict)) &&
     currentFeedback.answer != null && correctionItemIds.has(current.id) && typeof submittedAttempt.rev === 'number'
     ? { attemptRev: submittedAttempt.rev, recorded: currentCorrected } : undefined;
-  const currentTimeValueState = submittedAttempt?.examTimeValue?.kind === 'observed' && current
-    ? submittedAttempt.examTimeValue.items.find(item => item.item_id === current.id)?.state : undefined;
   const handleDeferCurrent = () => {
     if (!current || submittedAttempt || sitting?.frozen) return;
     if (!flaggedItems.has(current.id)) toggleFlag(current.id);
@@ -903,7 +899,6 @@ function WorkbookSession({
         } : undefined,
         criteria: formalCriteria?.filter(c => c.itemId === current.id), materialAnchors: currentMaterialAnchors,
         onJumpToMaterial: jumpToMaterial, materialFocus: readingGroup ? null : materialFocus,
-        timeValueState: currentTimeValueState, tenSecondCheck: faultPattern?.anchor.tenSecondCheck,
       } : {
         preSubmitCue: cue?.key === cueKey ? cue.text : undefined, cueMount,
         l0Source: (l0Sources ?? paper.l0Sources)?.[current.id], openedHint: openedHints[current.id],

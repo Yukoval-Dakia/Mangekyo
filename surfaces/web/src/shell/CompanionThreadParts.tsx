@@ -9,7 +9,6 @@ import { Message, ReadReply } from '../message';
 import { RelationReceipt } from '../relation-receipt';
 import { SpeechReadAloudButton } from '../shared/SpeechControls';
 import { PageWriteReceipt } from '../textbook/PageWriteReceipt';
-import { StudyCards } from '../study-tools';
 import { MkxBlock } from '../presentation/mkx/MkxBlock';
 import { useVisualMode } from '../presentation/visual-mode';
 import { ArtifactView } from '../presentation/ArtifactView';
@@ -205,11 +204,11 @@ function UserTurnBubble({ variant, text }: { variant: ThreadVariant; text?: stri
 
 /** One completed turn in either Companion surface. */
 export const ThreadTurn = memo(function ThreadTurn({
-  variant, turn, sessionId, materialId, mounts, applySnapshot, reload, onNavigate, discuss, footer,
+  variant, turn, sessionId, mounts, applySnapshot, reload, onNavigate, footer,
 }: {
-  variant: ThreadVariant; turn: Turn; sessionId?: string | undefined; materialId?: string | undefined;
+  variant: ThreadVariant; turn: Turn; sessionId?: string | undefined;
   mounts: readonly ArtifactSnapshotV1[]; applySnapshot: ApplySnapshot; reload: () => void;
-  onNavigate?: ((href: string) => void) | undefined; discuss?: ((question: string, answer: string) => void) | undefined;
+  onNavigate?: ((href: string) => void) | undefined;
   footer?: ReactNode;
 }) {
   const carePause = isCarePauseTurn(turn);
@@ -230,7 +229,14 @@ export const ThreadTurn = memo(function ThreadTurn({
           />
         )}
         {!!turn.writes?.length && <TurnWriteReceipts turn={turn} />}
-        {turn.recall && sessionId && <StudyCards kit={turn.recall} sessionId={sessionId} materialId={materialId} discuss={discuss} />}
+        {turn.recall && !carePause && (
+          <section className="study-cards" aria-label="当时的自测">
+            <h4>{turn.recall.title}</h4>
+            <ol>{turn.recall.items.map(({ prompt, learnerAnswer }, i) => (
+              <li key={i}>{prompt}{learnerAnswer && <p>我的回答：{learnerAnswer}</p>}</li>
+            ))}</ol>
+          </section>
+        )}
         {!carePause && (
           <TurnFootnote
             turn={turn} onNavigate={onNavigate}

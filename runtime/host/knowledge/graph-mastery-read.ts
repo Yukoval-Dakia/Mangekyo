@@ -1,6 +1,6 @@
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import {
-  factId, isFactUnavailable, listFactIds, readable, readLearnerClock, snapshotFactReaders,
+  factId, isFactUnavailable, listFactIds, listLiveFactRows, readable, readLearnerClock, snapshotFactReaders, stableId, type FactSnapshot,
   type BusWitness, type ExternalSourceCheck, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import {
@@ -10,11 +10,11 @@ import { projectGraphMastery, withCapturedPaperReview } from '@mangekyo/module-a
 import { interactiveCheck, interactiveCheckType, interactiveEvents } from '@mangekyo/module-activity/views/interactive-check';
 import { shadowCognitionEvent } from '@mangekyo/module-activity/views/shadow-observation-evidence';
 import { busWitnessOf } from '@mangekyo/module-activity/views/validation';
-import { readAuthorizedKnowledgeGraph } from '@mangekyo/module-content/views/knowledge-graph-overview';
+import { extractDiscipline, readAuthorizedKnowledgeGraph } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowledge-mastery';
 import { busWitnessKey } from '@mangekyo/module-learner/views/memory-evidence';
-import { createExternalSourceReader, verifyExternalSourceFact } from '../core/external-source-host.ts';
-import { purpose as teachingPurpose } from '../core/identity.ts';
+import { checkStudioExternalFact, createExternalSourceReader, verifyExternalSourceFact } from '../core/external-source-host.ts';
+import { purpose } from '../core/identity.ts';
 import { readCurrentQuestionVerification } from './iqdb.ts';
 import { readAuthorizedRetention } from './learner-radar.ts';
 import { masteryEvaluator } from './mastery-evaluator.ts';
@@ -22,6 +22,21 @@ import { readActiveMisconceptionConceptIds } from './misconception-read.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import { readShadowEvidence } from './shadow-observations.ts';
 import { createKnowledgeGraphAccess } from './source-read.ts';
+import {
+  assetType, checkQuestionTeachingSources, publicQuestionBlocks, questionAsset, questionPrompt,
+} from '@mangekyo/module-content/views/asset-contract';
+import { knowledgeEdgeType, openKnowledgeEdgeRevision, type KnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
+import { openQuestionMetaDraft, readQuestionState, validateQuestionMetaReferences } from '@mangekyo/module-content/views/question-state';
+import {
+  buildInterleavedDiscriminationPack, interleavedQuiet, permitsInterleaving,
+  type InterleavedConcept, type InterleavedContext, type InterleavedQuestion,
+} from '@mangekyo/module-plan/views/interleaved-discrimination';
+import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
+import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
+import { recordFlowAttempts } from '@mangekyo/module-learner/views/record-flow';
+import type { PlanCandidate } from '@mangekyo/module-plan/views/today';
+import { matchesC5Refusal } from '@mangekyo/module-plan/views/today-c5-signals';
+import { asRecord, trimmedStr } from '@mangekyo/module-plan/views/validation';
 
 export const graphEvidenceReader = (
   tx: ReadTransaction, readers: ReturnType<typeof snapshotFactReaders>, use: string, check: ExternalSourceCheck,
@@ -29,7 +44,7 @@ export const graphEvidenceReader = (
 
 export async function readMasterySnapshot(
   tx: ReadTransaction, use: string, check: ExternalSourceCheck, asOf: string,
-  retentionUse = teachingPurpose, python?: Pick<PythonDeriverHost, 'derive'>,
+  retentionUse = purpose, python?: Pick<PythonDeriverHost, 'derive'>,
 ) {
   const readers = snapshotFactReaders(tx);
   const read = graphEvidenceReader(tx, readers, use, check);
@@ -62,10 +77,10 @@ export async function readMasterySnapshot(
         busWitnessOf(mount.turn, 'following'), busWitnessOf(concept, 'pinned')],
     }] : [],
   );
-  const auxiliaryRead = graphEvidenceReader(tx, readers, teachingPurpose, check);
+  const auxiliaryRead = graphEvidenceReader(tx, readers, purpose, check);
   if (python) {
     const held = await listMemoryHolds(tx);
-    const ids = await listFactIds(tx, { types: [interactiveCheckType], purpose: teachingPurpose, order: 'changed_desc', limit: 256 });
+    const ids = await listFactIds(tx, { types: [interactiveCheckType], purpose, order: 'changed_desc', limit: 256 });
     for (const id of ids) {
       if (held.has(id)) continue;
       const fact = await readable(() => auxiliaryRead.fact(id, { mode: 'following' }));
@@ -113,4 +128,106 @@ export async function readMasterySnapshot(
       tx, { ...read, slot: readCurrentQuestionVerification(tx) }, use, graph.questionConceptLinks, mastery,
     ),
   };
+}
+
+const eligibleFact = (fact: FactSnapshot) => {
+  const data = asRecord(fact.value);
+  const presets = [data.privacyPreset, data.purposePreset, data.d06Tier, data.privacy, data.purpose].flat().map(trimmedStr);
+  return !isCuriosityIsolated(fact) && data.turnOnly !== true &&
+    permitsInterleaving(fact.purpose) && permitsInterleaving([purpose, ...presets]);
+};
+
+function strategyReader(tx: ReadTransaction) {
+  const reader = snapshotFactReaders(tx)(purpose, eligibleFact);
+  return {
+    async fact(...args: Parameters<typeof reader.fact>) {
+      const fact = await reader.fact(...args);
+      await checkStudioExternalFact(tx, fact, purpose, 'learner');
+      return fact;
+    },
+  };
+}
+
+async function readQuestion(
+  read: ReturnType<typeof strategyReader>, question: FactSnapshot, conceptId: string, chapterTitle: string,
+): Promise<InterleavedQuestion | null> {
+  const asset = questionAsset(question.value);
+  if (asset.blocks.some(block => block.body.kind === 'sharedMaterial') ||
+    publicQuestionBlocks(asset).some(block => block.id !== asset.promptBlockId)) return null;
+  await checkQuestionTeachingSources(read, asset);
+  const { state } = await readQuestionState(read, question.ref.id);
+  if (state.arithmeticPractice || state.restrictions.length) return null;
+  const { draft } = await openQuestionMetaDraft(read, question.ref);
+  validateQuestionMetaReferences(draft);
+  const meta = draft.append_metadata;
+  const tag = meta?.tags.find(t => t.kind === 'discriminator' && t.contrast);
+  if (!tag?.contrast || !meta) return null;
+  const solution = meta.solutions.find(s => !s.method.includes('作答耗时校准'));
+  const strategy = solution?.method && solution.method !== '参考解法' ? solution.method :
+    meta.tags.find(t => t.kind === 'optional_method')?.term ?? meta.hint_ladder?.l1 ?? solution?.hints?.[0];
+  if (!strategy || strategy.length > 160) return null;
+  return {
+    questionId: question.ref.id, conceptId, chapterTitle, strategy, prompt: questionPrompt(asset),
+    discriminator: { term: tag.term, ...tag.contrast }, purpose: question.purpose,
+  };
+}
+
+export async function projectInterleavedDiscriminationCandidate(
+  tx: ReadTransaction, context: InterleavedContext, refusedTopics: readonly string[],
+) {
+  if (interleavedQuiet(context)) return null;
+  const possible = await listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose, jsonField: ['kind', 'confusable'], limit: 1 });
+  if (!possible.length) return null;
+  const { snapshots, snap } = await loadAuthorizedRecordFlowSnapshot(tx, {
+    purpose, include: async (_, fact) => eligibleFact(fact),
+  });
+  const read = strategyReader(tx);
+  const relations: KnowledgeEdge[] = [];
+  for (const fact of snapshots.values()) {
+    if (fact.type !== knowledgeEdgeType ||
+      !['confusable', 'targets_concept', 'maps_to_chapter'].includes(trimmedStr(asRecord(fact.value).kind))) continue;
+    const opened = await openKnowledgeEdgeRevision({ learner: tx.learner, read }, fact.ref.id, { mode: 'following' })
+      .catch(() => null);
+    if (!opened) continue;
+    const { edge } = opened;
+    if ([edge.from, edge.to].every(e => snapshots.get(e.sourceUse.id)?.ref.rev === e.sourceUse.rev)) relations.push(edge);
+  }
+  const edges = relations.filter(e => e.kind === 'confusable' && e.from.kind === 'concept' && e.to.kind === 'concept')
+    .map(e => ({ kind: e.kind, from: e.from.sourceUse.id, to: e.to.sourceUse.id, scope: e.scope, purpose: [purpose] }));
+  const concepts: InterleavedConcept[] = [];
+  const questions: InterleavedQuestion[] = [];
+  const chapters = new Map<string, string>();
+  for (const edge of relations) {
+    if (edge.kind !== 'maps_to_chapter') continue;
+    const chapter = asRecord(snapshots.get(edge.to.sourceUse.id)?.value);
+    if (!chapter.archived && trimmedStr(chapter.title)) chapters.set(edge.from.sourceUse.id, trimmedStr(chapter.title));
+  }
+  for (const id of new Set(edges.flatMap(e => [e.from, e.to]))) {
+    const concept = snapshots.get(id);
+    const mastery = snap.masteryByConcept?.get(id);
+    const subject = extractDiscipline(concept?.value);
+    if (!concept || !subject || mastery?.beliefState !== 'observed') continue;
+    if (matchesC5Refusal({ title: trimmedStr(asRecord(concept.value).title), topic: subject }, refusedTopics)) continue;
+    concepts.push({
+      id, subject, purpose: concept.purpose, beliefState: mastery.beliefState, stabilityDays: mastery.stabilityDays ?? null,
+      lastAttemptAt: recordFlowAttempts(id, snap).find(a => a.verdict !== 'unanswered')?.occurredAt ?? null,
+    });
+    for (const link of relations) {
+      if (link.kind !== 'targets_concept' || link.to.sourceUse.id !== id) continue;
+      const question = snapshots.get(link.from.sourceUse.id);
+      const chapter = chapters.get(link.from.sourceUse.id) ?? chapters.get(id);
+      if (question?.type !== assetType || !chapter) continue;
+      const item = await readQuestion(read, question, id, chapter).catch(() => null);
+      if (item) questions.push(item);
+    }
+  }
+  const pack = buildInterleavedDiscriminationPack({ context, concepts, edges, questions });
+  if (!pack) return null;
+  const id = stableId('blind-strategy', context.day, JSON.stringify(pack));
+  return {
+    id: 'strategy:' + id, focus: pack.focus, kind: 'probe', topic: pack.subject, minutes: pack.minutes,
+    title: '盲选起手式 · ' + pack.subject, input: 'tap', open: { kind: 'activity', id, rev: 1 },
+    reason: '和同伴一起辨析易混的旧题，只选第一步。', evidence: pack.items.map(item => item.questionId),
+    durationBasis: '两道题，只辨起手式。', delayImpact: '可以留到下次再辨析。',
+  } satisfies PlanCandidate;
 }

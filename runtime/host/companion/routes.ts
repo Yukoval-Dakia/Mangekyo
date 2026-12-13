@@ -9,7 +9,6 @@ import { stableId, studioHost, studioLearner, studioModule, ulidExact } from '..
 import { openClaimFact } from '../research/memory-overview.ts';
 import type { openMemoryManagement } from './memory-management.ts';
 import { openMemoryNetwork } from '../research/memory-network.ts';
-import { recallDisplayToken, type RecallHttp } from './recall.ts';
 import { caseId, getSession, recentConversations, type openStudio } from './sessions.ts';
 import { correctionUnavailable, previewOriginalAnswer, requestedOriginalAnswer } from './original-answer.ts';
 import { respondToInteraction } from './interactions.ts';
@@ -25,10 +24,9 @@ function knownMountIds(query: URLSearchParams) {
 export type CompanionRouteDeps = {
   readonly db: Db; readonly studio: Awaited<ReturnType<typeof openStudio>>;
   readonly workspace: ReturnType<typeof openWorkspaceAccess>; readonly memoryManagement: ReturnType<typeof openMemoryManagement>;
-  readonly recall: RecallHttp;
 };
 
-export function createCompanionRoutePack({ db, studio, workspace, memoryManagement, recall }: CompanionRouteDeps): RoutePack {
+export function createCompanionRoutePack({ db, studio, workspace, memoryManagement }: CompanionRouteDeps): RoutePack {
   return ({ raw, get, post, put, getOne, putOne, postOne, offline }) => {
     get('/api/workspace/access', (_p, url) => workspace.list(url.searchParams));
     getOne('/api/workspace/records/:ulid/flow', id => workspace.flow(id));
@@ -111,19 +109,11 @@ export function createCompanionRoutePack({ db, studio, workspace, memoryManageme
       );
     }, 202);
     raw('GET', '/api/sessions/:ulid/events', (_req, res, [id], url) =>
-      serveSessionEvents(db, id!, url.searchParams.get('watchMounts') === '1', res, recall.project, knownMountIds(url.searchParams), {
+      serveSessionEvents(db, id!, url.searchParams.get('watchMounts') === '1', res, knownMountIds(url.searchParams), {
         includeMounts: url.searchParams.get('includeMounts') === '1',
       }),
     );
-    get('/api/sessions/:ulid/recall/state', ([id], url) => recall.readState(id!, url.searchParams));
-    post('/api/sessions/:ulid/recall/reveal', async (input, [id], _req, res) => {
-      const { data, token } = await recall.reveal(id!, input);
-      res.setHeader(recallDisplayToken, token);
-      return data;
-    });
-    post('/api/sessions/:ulid/recall/display', (input, [id], req) => recall.display(id!, input, req.headers));
-    postOne('/api/sessions/:ulid/recall/submit', (id, input) => recall.submit(id, input));
-    get('/api/sessions/:ulid', ([id], url) => getSession(db, id!, recall.project, knownMountIds(url.searchParams)));
+    get('/api/sessions/:ulid', ([id], url) => getSession(db, id!, knownMountIds(url.searchParams)));
     postOne('/api/interactions/:ulid/respond', async (id, input) =>
       respondToInteraction(db, await studioModule('activity'), id, input, studio.requeueTurn,
         (session, turn) => authorizeInteraction(db, session, turn)), 202);

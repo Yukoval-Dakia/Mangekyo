@@ -16,13 +16,12 @@ import { isRecord, parseStructuredBankAnswerRows, readTrimmed, type StructuredBa
 import { PEN_SCRATCH_STATE_EVENT, setDeskLensSpoilerShield, togglePenScratchLayer } from '../shell/desk-lens-events.ts';
 import { Button, Chip } from '../ui';
 import { recordHintExposure, runCodePublicSample } from './api.ts';
-import { BlindStrategyCard, type BlindStrategyProps } from './BlindStrategyCard';
 import { CodeSandboxCard, detectCodeQuestion } from './CodeSandboxCard.tsx';
 import { DerivationEcfPanel, type StepVerdictWire } from './DerivationEcfPanel.tsx';
 import { StuckReorientationRow } from './StuckReorientationRow.tsx';
 import type { StuckReorientation } from './types.ts';
 import { AnswerCorrection, submissionTarget } from '../memory-overview/InlineCorrection';
-import { buildDignityPivotPrompt, DignityPivotBar, SlipMisconceptionMicroProbe } from './DignityPivotBar.tsx';
+import { buildDignityPivotPrompt, DignityPivotBar } from './DignityPivotBar.tsx';
 import { MasterCraftPanel } from './MasterCraftPanel.tsx';
 import { OwnWordsHint, OwnWordsTakeawayEditor, formatExpectedValue } from './OwnWordsTakeaway.tsx';
 import { type PaperAttachmentController, QuestionAttachmentUploader, ReviewAttachmentWall } from './QuestionAttachmentUploader.tsx';
@@ -36,7 +35,7 @@ import { TopologyAnswerEditor } from './TopologyAnswerEditor.tsx';
 import { TransferBridgeStrip } from './TransferBridgeStrip.tsx';
 import { parseTraceSteps, TraceInputEditor, type TraceStepEntry } from './TraceInputEditor.tsx';
 import type {
-  CompanionCitation, ExamTimeValueState, FocusedQuestion, HintLadder, L0Source, MasterFirst30sWire, OpenedHintState, ReviewAttachment,
+  CompanionCitation, FocusedQuestion, HintLadder, L0Source, MasterFirst30sWire, OpenedHintState, ReviewAttachment,
   SavedTakeawayState, WorkbookFormalCriterion, WorkbookMaterialAnchor, WorkbookV2Assessment, WorkbookV2Feedback,
 } from './types.ts';
 
@@ -391,8 +390,7 @@ export type FocusedQuestionCardProps = {
   onJumpToMaterial?: ((anchor: WorkbookMaterialAnchor) => void) | undefined;
   assessmentConsent?: boolean | undefined; onAssessmentConsent?: ((consented: boolean) => void) | undefined;
   materialFocus?: { readonly excerpt: string; readonly nonce: number } | null | undefined;
-  onDefer?: (() => void) | undefined; timeValueState?: ExamTimeValueState | undefined;
-  tenSecondCheck?: string | undefined;
+  onDefer?: (() => void) | undefined;
   preSubmitCue?: string | undefined;
   cueMount?: HTMLDivElement | null;
   graduation?: string | undefined;
@@ -400,8 +398,7 @@ export type FocusedQuestionCardProps = {
   onRepairStep?: ((repairedStepIndex: number, revisedStepText: string) => void) | undefined;
 };
 
-export function FocusedQuestionCard(props: FocusedQuestionCardProps | BlindStrategyProps) {
-  if ('hideChapterCue' in props) return <BlindStrategyCard {...props} />;
+export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
   if (props.submitted && props.frozenTextOnly) {
     // Render only the pinned text. Markdown images, structured blocks, reading
     // references, attachments and review tools all require the question grant.
@@ -545,7 +542,7 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
   const currentResolution = appeal?.status === 'resolved' && !appeal.stale ? appeal.resolution : undefined;
   const reviewStatus = currentResolution?.verdict ?? assessment?.verdict ?? feedback?.result;
   const conceptId = question.conceptIds?.[0] ?? feedback?.dualBacktrace?.target?.conceptIds?.[0];
-  const showMicroProbe = submitted && (reviewStatus === 'wrong' || reviewStatus === 'incorrect' || reviewStatus === 'partial');
+  const reviewMistake = submitted && (reviewStatus === 'wrong' || reviewStatus === 'incorrect' || reviewStatus === 'partial');
   const verdict = verdictMeta(currentResolution) ?? (assessment?.critique ? { label: '已批注', tone: 'info' as const } : null) ??
     verdictMeta(assessment) ??
     (feedback ? (VERDICT_MAP[feedback.result] ?? { label: '未作答', tone: 'info' as const }) : null);
@@ -565,7 +562,8 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
     kind: 'question', paperId, itemId: question.id, title, excerpt,
     ...(focusLabel ? { focusLabel } : {}), ...(withAttempt ? attemptObj : {}),
   });
-  const cite = makeCite(qLabel, excerptOf(question.prompt), undefined, true);
+  const stem = excerptOf(question.prompt);
+  const cite = makeCite(qLabel, stem, undefined, true);
   const handlePaste = (event: ClipboardEvent<HTMLElement>) => {
     if (submitted || disabled || !props.attachmentController) return;
     const files = Array.from(event.clipboardData?.files ?? []).filter(
@@ -774,14 +772,22 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
           {props.stepVerdicts && props.stepVerdicts.length >= 2 && (
             <DerivationEcfPanel stepVerdicts={props.stepVerdicts} busy={props.repairBusy === true} onRepairStep={props.onRepairStep} />
           )}
-          {showMicroProbe && (
-            <SlipMisconceptionMicroProbe itemId={question.id} conceptId={conceptId} title={qLabel}
-              onCorrection={props.onCorrection}
-              prompt={excerptOf(question.prompt, 180)} paperId={paperId} attemptId={attemptId}
-              verdict={reviewStatus === 'partial' ? 'partial' : 'incorrect'}
-              timeValueState={props.timeValueState} tenSecondCheck={props.tenSecondCheck}
-              mistakeSummary={feedback?.dualBacktrace?.similarMistakes?.[0]?.inference.mechanismSummary ?? assessment?.feedback}
-              onRequestConceptSurgery={onCite ? p => onCite(makeCite(`${qLabel} · 概念诊断`, p, '概念偏差定向拆解', true)) : undefined} />
+          {reviewMistake && conceptId && attemptId && (
+            <AnswerCorrection conceptId={conceptId} targetSubmissionId={submissionTarget(attemptId, question.id)}
+              onChange={props.onCorrection} />
+          )}
+          {submitted && onCite && attemptId && (
+            <div className="wbv2-variant-row">
+              {reviewMistake && <Button variant="tonal" size="sm" onClick={() => onCite(makeCite(
+                qLabel, `请带我做一次 10 秒自查，只换一个条件问我，先别说答案。\n${stem}`, '10 秒自查', true,
+              ))}>和同伴做 10 秒自查</Button>}
+              <Button variant="tonal" size="sm" onClick={() => onCite(makeCite(
+                qLabel, `请换个例子让我给推理找茬，等我指出哪一步有问题再讲解。\n${stem}`, '推理找茬', true,
+              ))}>给推理找茬</Button>
+              {conceptId && <Button variant="text" size="sm" onClick={() => onCite(makeCite(
+                qLabel, `请用我熟悉的知识打个比方，指出类比的界限。\n${stem}`, '换个类比', true,
+              ))}>换个类比</Button>}
+            </div>
           )}
           {props.criteria?.map(({ criterionId, earned, maximum, grader_audit: audit }) => audit && (
             <section key={criterionId} className="wbv2-feedback-row" aria-label="数值精度核验">

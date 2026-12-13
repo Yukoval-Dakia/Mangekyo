@@ -4,10 +4,6 @@ import { studioModule } from '../identity.ts';
 import {
   encodeCursor, prepareOrganizerNote, todaySettings, workspaceCatalogPage, workspaceCatalogQuery, WorkspaceCatalogInputError,
 } from '../activity-requests.ts';
-import {
-  displaySigner, parseDisplayBody, readMount, recallDisplayToken, RecallRequestError, recallSubmitInput, verifyDisplayReceipt,
-} from '../../companion/recall-http-support.ts';
-
 const id = factId('1'.repeat(26));
 const source = factId('2'.repeat(26));
 
@@ -43,23 +39,4 @@ it('normalizes note drafts, revisions and restores with the loaded activity comm
   });
   expect(() => prepareOrganizerNote(activity, { id, rev: 3, restoreRev: 3 }, source)).toThrow('只能恢复更早的版本');
   expect(() => prepareOrganizerNote({ ...activity, commands: new Map() }, draft, id)).toThrow('activity.organizerCreateNote');
-});
-
-it('binds a visible display token to the learner, session, mounted item and reveal', () => {
-  const mount = readMount({ turnId: source, derivationId: id, itemId: id });
-  const sessionId = source;
-  const receipt = { sessionId, mount, requestId: 'request-1', revealId: id };
-  const sign = displaySigner('learner', Buffer.alloc(32, 1));
-  const headers = { 'sec-fetch-site': 'same-origin', [recallDisplayToken]: sign(receipt).toString('hex') };
-  const body = { mount, requestId: receipt.requestId, revealId: id, observed: 'mounted-visible' };
-  const parsed = parseDisplayBody(body, headers);
-  expect(verifyDisplayReceipt({ ...parsed, sessionId }, sign)).toEqual({ mount, revealId: id });
-  const otherLearner = displaySigner('another-learner', Buffer.alloc(32, 1));
-  expect(verifyDisplayReceipt({ ...parsed, sessionId }, otherLearner)).toBeNull();
-  expect(verifyDisplayReceipt({ ...parsed, sessionId, mount: { ...mount, itemId: source } }, sign)).toBeNull();
-  expect(verifyDisplayReceipt({ ...parsed, sessionId: id }, sign)).toBeNull();
-  expect(verifyDisplayReceipt({ ...parsed, sessionId, revealId: source }, sign)).toBeNull();
-  expect(() => parseDisplayBody(body, { ...headers, 'sec-fetch-site': 'cross-site' })).toThrow(RecallRequestError);
-  expect(() => parseDisplayBody({ ...body, observed: 'hidden' }, headers)).toThrow(RecallRequestError);
-  expect(() => recallSubmitInput({ mount, requestId: receipt.requestId, answer: '回答', extra: 1 })).toThrow('请求字段无效');
 });

@@ -22,7 +22,7 @@ studioPgTest('publishes transient PostgreSQL deltas to authorized SSE streams', 
     `SELECT (SELECT count(*) FROM facts), (SELECT count(*) FROM fact_revs), (SELECT count(*) FROM derivations), (SELECT count(*) FROM effects)`)).rows[0]!);
   const stop = await listenForSessionEvents(db, () => new pg.Client({ connectionString: testDatabaseUrl }));
   try {
-    await serveSessionEvents(db, session, false, response, async () => { throw new Error('unused'); });
+    await serveSessionEvents(db, session, false, response);
     await vi.waitFor(() => expect(frames.at(-1)).toContain('event: progress'), { timeout: 5000 });
     const before = await counts();
     expect(await publishSessionDelta(db, session, turn, 1, '你好')).toBe(2);

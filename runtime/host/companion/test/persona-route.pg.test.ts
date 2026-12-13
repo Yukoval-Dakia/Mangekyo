@@ -26,7 +26,7 @@ function mountPersonaRoutes(deps: CompanionRouteDeps) {
 studioPgTest('persona 服务端单一写入口：24h 临时完整帮助往返 + 过期自然回弹 + 旧风格字段可撤销', async db => {
   const personaId = factId(stableId('companion-persona', studioLearner));
   const host = studioHost(db);
-  const api = mountPersonaRoutes({ db, studio: {} as never, workspace: {} as never, memoryManagement: {} as never, recall: {} as never });
+  const api = mountPersonaRoutes({ db, studio: {} as never, workspace: {} as never, memoryManagement: {} as never });
 
   const empty = (await api.get('/api/me/persona')) as { persona: Record<string, unknown>; temporaryFullSupportActive: boolean };
   expect(empty.persona).toEqual({ addressAs: '你' });

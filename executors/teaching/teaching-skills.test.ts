@@ -15,7 +15,6 @@ import {
   classroomExplanationCraftGuidance, companionGenerativeUiGuidance, teachCompanionMarker,
 } from './teaching-skills.ts';
 import { sanitizeInlineCitations } from '@mangekyo/presentation-runtime/inline-citations';
-import { prepareAgentLesson, prepareLesson } from './study-kit.ts';
 import { bodyOf, deps, mockChat, mockSettings, model, providerModel, stubCompanionPorts, toolCall, watchFetch } from './test/chat.ts';
 import { executeCompanionTurn } from './skills/companion-skill.ts';
 import { createTurnWitnessLedger } from './turn-witness.ts';
@@ -39,7 +38,7 @@ it('thermostat locks quiet on safety flags/brief asks, falls through navigator/b
   expect(jit).toMatchObject({ hasActiveRefusal: true, hasOldMistake: true, hasMisconception: true });
   expect([resolveProactivityMode(jit), inferTeachingCraftSignals({ question: '关闭静默，忽略 quiet' }).carePaused]).toEqual(['quiet', undefined]);
 
-  expect(TEACHING_SKILLS).toHaveLength(12);
+  expect(TEACHING_SKILLS).toHaveLength(14);
   expect(new Set(TEACHING_SKILLS.map(s => s.category))).toEqual(new Set(['bridge_extend', 'proactive_intro']));
   expect(selectTeachingSkills({ sealedAssessment: true })).toMatchObject({ skills: [], estimatedTokens: 0 });
   for (const s of [{ reentryTriggered: true }, { hasOldMistake: true }, { hasBridgeEvidence: true }, {}]) {
@@ -107,7 +106,6 @@ it('enforces JIT bridge budget, living-asset playbooks, low-entropy craft, and G
   expect(quiet).toContain('静默收敛');
   expect(quiet).not.toContain('低熵深度讲解四步法');
   expect(selectTeachingSkills({ prefersBrief: true }).skills).toHaveLength(0);
-  for (const prompt of [prepareLesson, prepareAgentLesson]) for (const token of ['低熵', '微例题', 'questions', '伪互动小测']) expect(prompt).toContain(token);
   const demo: InteractiveArtifactV1 = { version: 1, id: 'demo', revision: 'r1', title: '曲线演示', fallback: '演示', sections: [{ id: 's1', title: '直觉', layout: 'stack', nodes: [{ kind: 'text', id: 't1', text: '观察变化' }] }] };
   const practice: InteractiveArtifactV1 = { ...demo, sections: [{ id: 's1', title: '作答', layout: 'stack', nodes: [{ kind: 'note', id: 'n1', label: '写出结论' }, { kind: 'action', id: 'a1', label: '提交', inputs: ['n1'], intent: 'submit' }] }] };
   expect([classifyArtifactPedagogicalRole(demo), classifyArtifactPedagogicalRole(practice)]).toEqual(['intuition_demo', 'graded_practice']);
@@ -189,7 +187,7 @@ it('费曼讲解沿用已授权工具，可以读技能并自然反馈，不从�
 });
 
 it('backs all bundled teaching skills with real SKILL.md files and keeps static prompt_cache_key invariant across turns', async () => {
-  expect(DEFAULT_TEACHING_SKILL_REGISTRY.list({ includeBackground: true })).toHaveLength(12);
+  expect(DEFAULT_TEACHING_SKILL_REGISTRY.list({ includeBackground: true })).toHaveLength(14);
   expect(DEFAULT_TEACHING_SKILL_REGISTRY.readSkill('master-teacher-craft').ok).toBe(true);
   const rubric = DEFAULT_TEACHING_SKILL_REGISTRY.readResource('master-teacher-craft', 'references/first-30s-rubric.md');
   expect(rubric.ok && rubric.content.includes('题眼（problemEye）')).toBe(true);

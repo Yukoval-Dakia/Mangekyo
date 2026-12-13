@@ -3,7 +3,7 @@ import {
 } from '@mangekyo/presentation-runtime';
 import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import {
-  AgentBudgets, extractJsonObject, globalTurnSteeringRegistry, runAgent, ToolRegistry,
+  AgentBudgets, globalTurnSteeringRegistry, runAgent, ToolRegistry,
   type AgentRunOptions, type AgentSpec, type AgentTurnMessage,
 } from '@mangekyo/executor-agent-platform';
 import { providerProtocol, TeachingError, type CompletionUsage } from '@mangekyo/executor-llm-transport';
@@ -24,7 +24,6 @@ import {
 } from '@mangekyo/presentation-runtime/inline-citations';
 import type { FeynmanTurnMeta, LearningTools, StandingDirectiveDraft } from '../learning-tools.ts';
 import { McpTurnConnections, type McpServer } from '../mcp-client.ts';
-import { prepareAgentLesson, studyKit, type StudyKit } from '../study-kit.ts';
 import {
   companionInlineCitationGuidance, companionText, DEFAULT_TEACHING_SKILL_REGISTRY, type TeachingCraftSignals,
 } from '../teaching-skills.ts';
@@ -347,7 +346,6 @@ export async function runCompanionTurn(
 ): Promise<{
   message: string;
   reportedModel?: string;
-  studyKit?: StudyKit;
   trace?: string[];
   completion?: 'receipts_only';
   carePause?: CarePauseSignal;
@@ -357,46 +355,24 @@ export async function runCompanionTurn(
     throw new TeachingError('invalid_input', '请输入有效的学习问题。');
   const crisis = evaluateCrisisSupport(question);
   if (crisis) return { message: crisis.message, carePause: crisis.carePause };
-  const unified = Boolean(dependencies.learningTools);
   const { messages: turnMsgs, useMkx } = planCompanionTurn(question, publicHistory, material, dependencies, prepare, preference);
-  if (!prepare) {
-    // Never publish an unverified acknowledgement before the write receipt arrives.
-    let pending = '', released = 0;
-    const result = await runCompanionAgent(turnMsgs, {
-      ...dependencies, useMkx, discoverTools: true,
-      async onProgress(progress) {
-        if (progress.phase !== 'replying' || !pendingCompanionReceipt(progress.message)) await dependencies.onProgress?.(progress);
-      },
-      ...(dependencies.onTextDelta && { async onTextDelta(delta: string) {
-        pending += delta;
-        if (pendingCompanionReceipt(pending)) return;
-        await dependencies.onTextDelta?.(pending);
-        released += pending.length;
-        pending = '';
-      } }),
-    }, true);
-    if (pending && result.message.length > released) await dependencies.onTextDelta?.(result.message.slice(released));
-    return result;
-  }
-  const result = await runCompanionAgent(turnMsgs, dependencies);
-  let kit = studyKit(extractJsonObject(result.message));
-  if (!kit && (dependencies.tools || unified)) {
-    const rep = await runCompanionAgent(
-      [
-        { role: 'system', content: `${prepareAgentLesson} 修复下列草稿的字段或长度。保持原题内容，只返回有效 JSON。` },
-        { role: 'user', content: result.message },
-      ],
-      {
-        provider: dependencies.provider,
-        ...(dependencies.signal ? { signal: dependencies.signal } : {}),
-        ...(dependencies.jitContext ? { jitContext: dependencies.jitContext } : {}),
-        runEffect: (s, c) => dependencies.runEffect({ ...s, index: 1000 + s.index }, c),
-      },
-    );
-    kit = studyKit(extractJsonObject(rep.message));
-  }
-  if (!kit) throw new TeachingError('provider_response', '模型返回的讲义或题目格式不完整，本次未生成练习。');
-  return { ...result, message: kit.lesson, studyKit: kit };
+  // Never publish an unverified acknowledgement before the write receipt arrives.
+  let pending = '', released = 0;
+  const result = await runCompanionAgent(turnMsgs, {
+    ...dependencies, useMkx, discoverTools: true,
+    async onProgress(progress) {
+      if (progress.phase !== 'replying' || !pendingCompanionReceipt(progress.message)) await dependencies.onProgress?.(progress);
+    },
+    ...(dependencies.onTextDelta && { async onTextDelta(delta: string) {
+      pending += delta;
+      if (pendingCompanionReceipt(pending)) return;
+      await dependencies.onTextDelta?.(pending);
+      released += pending.length;
+      pending = '';
+    } }),
+  }, true);
+  if (pending && result.message.length > released) await dependencies.onTextDelta?.(result.message.slice(released));
+  return result;
 }
 
 export async function executeCompanionTurn<

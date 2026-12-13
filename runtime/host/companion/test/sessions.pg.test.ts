@@ -91,6 +91,39 @@ studioPgTest('enables workspace tools for authorized attachment turns and serves
     { id: deniedId, rev: 1, epoch: deniedEpoch, type: 'activity.textMaterial' },
     { id: stableId('missing-basis'), rev: 1, epoch: '0', type: 'content.asset' },
   ]);
+  const turnId = stableId('old-prepare'), version = stableId('old-kit');
+  await send('activity.submitTurn', 'old-turn', {
+    id: turnId, data: { ...followOrigin, sessionId: turnId, attachment: { ...followOrigin.attachment, mode: 'prepare' } },
+  }, 'teaching');
+  const questions = [{ prompt: '三组各四枚，一共几枚？', answer: '十二枚' }, { prompt: '三组各五枚呢？', answer: '十五枚' }];
+  const studyKit = { title: '回忆练习', lesson: '已完成讲义', questions };
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => seedStudioReply(tx, tick, {
+    turnId, id: version, deriver: 'activity/evidence-tutor-learning-tools-v1', rememberHead: true,
+    reply: { model: 'm-test', message: '旧回复', studyKit },
+    manifest: { version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick,
+      inputs: [{ kind: 'fact', id: turnId, rev: 1, accessEpoch: '0', mode: 'following' }] },
+  })));
+  const count = async () => (await db.query('SELECT count(*) AS n FROM facts')).rows;
+  const before = await count();
+  const replay = async () => (await getSession(db, turnId)).turns[0]!;
+  const prompts = questions.map(({ prompt }) => ({ prompt }));
+  expect((await replay()).recall?.items).toEqual(prompts);
+  expect(await count()).toEqual(before);
+  const issued = stableId('recall-issuance', turnId, version);
+  const items = questions.map((q, i) => ({ ...q, itemId: stableId('recall-item', turnId, version, String(i)) }));
+  await send('activity.issueRecall', 'issued', {
+    id: issued, data: { turn: { id: turnId, rev: 1 }, version, items, materials: [{ ref: { id: fullId, rev: 1 }, accessEpoch: fullEpoch }] },
+  }, 'teaching');
+  await send('activity.submitRecall', 'response', {
+    id: stableId('old-response'), data: { issuance: { id: issued, rev: 1 }, itemId: items[0]!.itemId,
+      responseId: 'answer', answer: '我猜十枚', observation: 'unknown' },
+  });
+  const history = await replay();
+  expect(history.message).toBe(studyKit.lesson);
+  expect(history.recall?.items).toEqual([{ ...prompts[0], learnerAnswer: '我猜十枚' }, prompts[1]]);
+  expect(JSON.stringify(history)).not.toContain('十二枚');
+  expect(history).not.toHaveProperty('studyKit');
+
   const follow = await studio.answer(followParent, followParent, '继续追问', 'req-follow', undefined, route);
   expect(await saved(db, follow.currentTurnId)).toMatchObject({ workspaceRevision: 'wrev-1', learningToolsVersion: 1, memoryVersion: 1, agentVersion: 2 });
   await expect(studio.answer(followParent, followParent, '继续追问', 'req-follow', undefined, route)).resolves.toMatchObject({ currentTurnId: follow.currentTurnId });
@@ -129,6 +162,7 @@ studioPgTest('enables workspace tools for authorized attachment turns and serves
 
   await send('activity.correctIntakeText', 'correct-full', { materialId: fullId, intakeId: stableId('intake-document', fullId), expectedRev: 1, text: '更正后的正文。' });
   expect(await db.snapshot({ learner: studioLearner }, tx => attachmentCurrent(tx, firstTurn))).toBe(false);
+  expect((await replay()).recall).toBeUndefined();
 });
 
 studioPgTest('steers pending companion turn with HTTP 202 instead of 409 and deduplicates by requestId', async db => {

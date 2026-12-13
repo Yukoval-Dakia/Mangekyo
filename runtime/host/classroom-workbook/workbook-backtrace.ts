@@ -1,10 +1,6 @@
-import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { forecastType, readAnyRetentionMethod, type RetentionForecast } from '@mangekyo/module-learner/views/retention';
-import type { BackgroundLlmTransport } from '@mangekyo/teaching/authoring-shared';
-import { generateMasteryBridgeAnalogy, generateSpotTheFlawActivity } from '@mangekyo/teaching/skills/adversarial-skill';
 import * as k from '@mangekyo/kernel/host-api';
-import { facultyModelBudget, type FacultySpendReservation } from '../core/faculty-model-budget.ts';
 import { workbookReadFailure } from '../core/activity-requests.ts';
 import { loadPaperItemBacktrace } from '@mangekyo/module-activity/views/backtrace-evidence';
 import { readPosttestIssuanceBirth, workbookLinkCandidates, workbookWitnessesBy } from '@mangekyo/module-activity/views/evidence-read';
@@ -12,7 +8,6 @@ import * as nm from '@mangekyo/module-activity/views/near-miss-scan';
 import * as bt from '@mangekyo/module-activity/views/workbook-backtrace-values';
 import { memoWorkbookRead } from '@mangekyo/module-activity/views/workbook-context-read';
 import { workbookAttempt, type WorkbookSourceQuestionRef } from '@mangekyo/module-activity/views/workbook-values';
-import { AdversarialInputError, parseAdversarialInput, prepareAdversarialInput } from '@mangekyo/module-companion/views/adversarial-inputs';
 import { backtrace } from '@mangekyo/module-plan/views/retention-backtrace';
 import { projectBacktraceFaultDrips } from '@mangekyo/module-plan/views/backtrace-drip';
 import { projectTransferBridge, type TransferBridgeTraceTarget } from '@mangekyo/module-plan/views/transfer-bridge';
@@ -37,11 +32,6 @@ type Ref = bt.WorkbookTraceQuestionRef;
 type OpenedTarget = Awaited<ReturnType<typeof openRetentionTarget>>;
 type BacktraceAttempt = Parameters<typeof backtrace>[1][number];
 export type StudioBacktraceInput = { paper: Ref; itemId: string; question: Ref; attemptRef?: Ref };
-export type W3Deps = {
-  readonly loadProvider?: () => Promise<ProviderSettings | null>;
-  readonly transport?: BackgroundLlmTransport;
-  readonly jobs?: k.DurableJobManager;
-};
 const traceUnavailable = (error: unknown) =>
   k.isFactUnavailable(error) || error instanceof bt.WorkbookTraceReadError || error instanceof hc.RequestError;
 const allowUnavailable = <T>(work: Promise<T>) => work.catch(error => (traceUnavailable(error) ? undefined : Promise.reject(error)));
@@ -217,80 +207,6 @@ export function workbookBacktrace(tx: k.ReadTransaction, reader: FactReader, fac
     ).then(v => v ?? null);
 }
 
-function adversarialInput<T>(parse: () => T, raw?: Record<string, unknown>): T {
-  try {
-    return parse();
-  } catch (error) {
-    if (!(error instanceof AdversarialInputError)) throw error;
-    if (error.reason === 'malformed' && error.field) throw hc.fieldError(error.field, error.message, raw?.[error.field]);
-    throw hc.requestError(error.reason === 'unavailable' ? 404 : 400, error.message, 'invalid_input');
-  }
-}
-
-export function createAdversarialActivity(
-  db: k.Db, deps: Omit<W3Deps, 'jobs'> = {}, reserveFacultySpend?: FacultySpendReservation,
-) {
-  const host = hc.openStudioEndpointHost(db);
-  const run = async (raw: Record<string, unknown>, signal?: AbortSignal) => {
-    const requestId = hc.endpointRequestId(raw);
-    const request = adversarialInput(() => parseAdversarialInput(raw), raw);
-    const facultyKey = request.kind === 'spot_the_flaw'
-      ? `adv-spot-${request.attemptId}-${request.questionId}` : `adv-bridge-${request.targetConceptId}`;
-    const backgroundCruise = raw.backgroundCruise === true || requestId === hc.stableId('faculty-adv', facultyKey);
-    const purpose = backgroundCruise ? 'background-research' : hc.purpose;
-    const budget = typeof raw.budgetUsd === 'number' && Number.isFinite(raw.budgetUsd) ? Math.max(0, raw.budgetUsd) : 0;
-    const resolution = (await hc.resolveAuthorizedProvider({ task: 'authoring', loadProvider: deps.loadProvider }))!;
-    const { preparedInput, snapshots } = await host.snapshot(async tx => {
-      const { snap, snapshots } = await hc.loadAuthorizedRecordFlowSnapshot(tx, {
-        purpose, maySend: resolution.maySend, workbookEvidence: request.kind === 'mastery_bridge',
-      });
-      const preparedInput = adversarialInput(() => prepareAdversarialInput(snap, request, new Date().toISOString()));
-      return { preparedInput, snapshots };
-    });
-    return hc.runConfirmedEndpointEffect(
-      db,
-      {
-        scope: 'adversarial',
-        requestId,
-        input: { ...request, provider: resolution.provider.model } as k.Json,
-        facts: snapshots,
-        maySend: resolution.maySend,
-        purpose,
-        ...(signal ? { signal } : {}),
-        missing: () => hc.requestError(502, '模型未返回有效活动内容。'),
-      },
-      async providerEffectId => {
-        const transport = backgroundCruise
-          ? facultyModelBudget(budget, reserveFacultySpend)(resolution.provider.activeProviderId, async () => {
-            signal?.throwIfAborted();
-            await resolution.authorize?.();
-          })
-          : deps.transport;
-        const options = {
-          provider: resolution.provider,
-          requestId: providerEffectId,
-          ...(transport && { transport }),
-          ...(signal ? { signal } : {}),
-        };
-        return preparedInput.kind === 'spot_the_flaw'
-          ? generateSpotTheFlawActivity(preparedInput.input, options)
-          : generateMasteryBridgeAnalogy(preparedInput.input, options);
-      },
-    );
-  };
-  return {
-    run,
-    durableHandler: () => ({
-      prepare: async (raw: Record<string, unknown>) => {
-        const requestId = hc.endpointRequestId(raw);
-        adversarialInput(() => parseAdversarialInput(raw), raw);
-        return { requestId, input: raw };
-      },
-      run: (ctx: { input: Record<string, unknown>; signal: AbortSignal }) => run(ctx.input, ctx.signal),
-    }),
-  };
-}
-
 function visibleBacktraceEntries<T extends { evidence: { attemptId: string; itemId?: string } }>(
   entries: readonly T[], anchor: TransferBridgeTraceTarget | undefined,
 ) {
@@ -299,10 +215,9 @@ function visibleBacktraceEntries<T extends { evidence: { attemptId: string; item
   return index < 5 ? entries.slice(0, 5) : [...entries.slice(0, 4), entries[index]!];
 }
 
-export function w3RoutePack(db: k.Db, issueBank: IssueBank, deps: W3Deps = {}): hc.RoutePack {
+export function w3RoutePack(db: k.Db, issueBank: IssueBank): hc.RoutePack {
   const host = hc.openStudioEndpointHost(db);
   const nearMissOwner = hc.stableId('studio-near-miss-verify');
-  const adversarial = createAdversarialActivity(db, deps);
   return kit => {
     kit.get('/api/papers/:ulid/items/:item/backtrace', ([rawPaper, rawItem], url) =>
       host.readGuarded(async (tx, check) => {
@@ -345,8 +260,6 @@ export function w3RoutePack(db: k.Db, issueBank: IssueBank, deps: W3Deps = {}): 
         return faultMicrocardDrips.length ? { ...enriched, faultMicrocardDrips } : enriched;
       }),
     );
-    kit.post('/api/activities/adversarial', async raw =>
-      deps.jobs ? { job: await deps.jobs.start('adversarial_activity', raw) } : adversarial.run(raw), deps.jobs ? 202 : 200);
     kit.offline(
       '/api/papers/:ulid/items/:item/near-miss-verify',
       (raw, watermark, [rawPaper, rawItem]) => {

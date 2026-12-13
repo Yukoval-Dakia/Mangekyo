@@ -93,7 +93,7 @@ async function seed(db: Db, q0Blocks?: ReturnType<typeof questionTextBlocks>) {
   }));
 }
 
-it('MAN-158 从授权图谱排入今天，打开时不泄题，首答开始冷却且同包可以完成', async () => {
+it('MAN-158 从授权图谱排入今天，同伴作答后冷却七天且不泄题', async () => {
   await withLearnerDatabase(studioLearner, async db => {
     await seed(db);
     const [activity, plan] = await loadStudioTestModules('activity', 'plan');
@@ -111,10 +111,10 @@ it('MAN-158 从授权图谱排入今天，打开时不泄题，首答开始冷�
     const ref = first.items[0]!.candidate.open!;
     const input = { ...opts, ...ref, kind: 'strategy_selection', consent: 'teaching' };
     const open = () => http('/api/today/open?' + new URLSearchParams({ ...input, rev: String(ref.rev) }));
-    expect(await open()).toEqual({ index: 0, total: 2, prompt: left[1], choices: ['先作差', '先作商'].sort() });
+    await expect(open()).rejects.toMatchObject({ status: 400 });
+    await expect(api.submit({ ...input, index: 0, choice: 0 }, '0')).rejects.toMatchObject({ status: 400 });
     paused = true;
     expect((await today()).items).toHaveLength(0);
-    await expect(open()).rejects.toMatchObject({ status: 409 });
     paused = false;
     for (const extra of [{ mode: 'roam' }, { reducedPressure: '1' }, { lastOpenedAt: '2026-11-18T05:00:00Z' }])
       expect((await today(extra)).items).toHaveLength(0);
@@ -122,25 +122,15 @@ it('MAN-158 从授权图谱排入今天，打开时不泄题，首答开始冷�
     for (const target of [id('pair'), id('0'), id('q0'), id('target1'), id('ch0'), meta]) {
       await mutateFactAccess(db, target, { purpose: ['storage'] });
       expect((await today()).items).toHaveLength(0);
-      await expect(open()).rejects.toMatchObject({ status: 409 });
       await mutateFactAccess(db, target, { purpose: grants });
     }
-    const choice = ['先作差', '先作商'].sort().indexOf('先作差');
-    const answer = (index: number) => http('/api/today/submit', {
-      ...input, index, choice, requestId: 'blind-answer-' + index, deletionWatermark: '0',
-    });
-    await expect(answer(1)).rejects.toMatchObject({ status: 409 });
-    expect(await answer(0)).toMatchObject({
-      feedback: { correct: true, chapterTitle: '第1章 等差数列' }, next: { index: 1, prompt: right[1] },
-    });
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, id('check'), 'activity.interactiveCheck', {
+        checkId: id('check'), intent: 'discriminate', evidenceTier: 'assisted', occurredAt: now, conceptIds: [id('0')],
+        promptSummary: '你会选哪一步？', outcome: 'unknown', response: { answers: [] },
+      }, grants);
+    }));
     expect((await today()).items).toHaveLength(0);
-    now = '2026-12-11T09:01:00.000Z';
-    await mutateFactAccess(db, meta, { purpose: ['storage'] });
-    await expect(answer(1)).rejects.toMatchObject({ status: 409 });
-    await mutateFactAccess(db, meta, { purpose: grants });
-    expect(await answer(1)).toMatchObject({
-      feedback: { correct: false, current: { term: '固定比' }, neighbor: { term: '固定差' } }, next: null,
-    });
     now = '2026-12-18T08:59:59.999Z';
     const activeWeek = { lastOpenedAt: '2026-12-17T09:00:00.000Z' };
     expect((await today(activeWeek)).items).toHaveLength(0);
@@ -149,8 +139,6 @@ it('MAN-158 从授权图谱排入今天，打开时不泄题，首答开始冷�
     expect(refreshed?.focus).toBe('strategy_selection');
     const rule = await api.rule({ requestId: 'limit-strategy', expectedRev: null, data: { kind: 'daily_budget', minutes: 2 } }, '0');
     expect(await today(activeWeek)).toMatchObject({ budgetMinutes: 2, items: [], totalMinutes: 0 });
-    await expect(api.open(new URLSearchParams({ ...input, ...activeWeek, id: refreshed!.open!.id, rev: '1' })))
-      .rejects.toMatchObject({ status: 409 });
     await api.rule({ requestId: 'restore-budget', id: rule.id, expectedRev: rule.rev, data: { kind: 'daily_budget', minutes: 10 } }, '0');
     expect((await today(activeWeek)).items[0]?.candidate.focus).toBe('strategy_selection');
     await api.rule({
@@ -197,10 +185,14 @@ it('MAN-158 盲选作答的 recordedAt 计入活跃日与最近活动，用于�
     const today = () => http<Awaited<ReturnType<typeof api.today>>>('/api/today?' + new URLSearchParams(opts));
     const first = await today();
     const ref = first.items[0]!.candidate.open!;
-    await http('/api/today/submit', {
-      ...opts, ...ref, kind: 'strategy_selection', consent: 'teaching',
-      index: 0, choice: 0, requestId: 'blind-activity-day-0', deletionWatermark: '0',
-    });
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      const legacy = {
+        kind: 'strategy_selection', taskId: 'strategy:' + ref.id, day: now.slice(0, 10), recordedAt: now, outcome: 'correct',
+      };
+      await seedStudioFact(tx, tick, stableId('strategy-answer', ref.id, '0'), studyRecordType, {
+        title: '盲选起手式', text: '第 1 题 · 选对了\n[micro-drill:v1] ' + JSON.stringify(legacy),
+      }, grants);
+    }));
     // 断档 15 天后回到 12-16（无 lastOpenedAt），latestActivityAt 识别长断档回归并自动静默。
     now = '2026-12-16T09:00:00.000Z';
     expect((await today()).items).toHaveLength(0);

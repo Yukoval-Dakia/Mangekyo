@@ -58,6 +58,17 @@ it('loads every bundled SKILL.md by its directory name and keeps the companion c
   expect(new Set(catalog)).toEqual(new Set(dirs));
 });
 
+it.each([
+  ['conceptual-surgery', 'probe'], ['companion', 'micro_check'], ['discrimination', 'discriminate'], ['adversarial', 'probe'],
+])('MAN-301 %s is discoverable and asks a skippable question with assisted evidence', (id, intent) => {
+  const skill = DEFAULT_TEACHING_SKILL_REGISTRY.get(id)!.document;
+  expect(skill.frontmatter.metadata?.runtime).toBe('agent');
+  expect(skill.body).toContain('ask_learner');
+  expect(skill.body).toContain('skippable 为 true');
+  expect(skill.body).toContain('intent 为 ' + intent);
+  expect(skill.body).toContain('跳过即停');
+});
+
 it('bounds skill role, category, body size, and description to the declared teaching contract', () => {
   const files = readSkillFiles();
   expect(new Set(TEACHING_SKILLS.map(skill => skill.category))).toEqual(SKILL_CATEGORIES);

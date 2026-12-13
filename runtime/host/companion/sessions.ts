@@ -55,7 +55,6 @@ import {
 import { currentObjectAlias, readCurrentLearningObject } from '../knowledge/current-learning-object.ts';
 import { studioJitCounter, type StudioJitCounter } from '../knowledge/learner-context.ts';
 import { recoverTurnMemoryReceipts } from '../research/memory-overview.ts';
-import type { RecallHttp } from './recall.ts';
 import { questionWriteStatus } from './workspace-access.ts';
 
 export const SESSION_TITLE_STEP_KEY = 'session-title:v1';
@@ -288,8 +287,6 @@ async function readSessionView(
   session: string,
   check: ExternalSourceCheck,
   knownMounts: ReadonlySet<string>,
-  scope: ReturnType<typeof externalSourceReadScope>,
-  recall?: RecallHttp['project'],
 ) {
   const timeline = await readSessionHistory(tx, session, check);
   const last = timeline.at(-1);
@@ -309,12 +306,9 @@ async function readSessionView(
       .map(async row => {
         const value = row.feedback ?? (unavailableReply(row.submission.model) as DisplayTurn);
         const rawWrites = row.feedback?.writes ?? [...(recovered.get(row.id) ?? []), ...(memory.get(row.id) ?? [])];
-        const [writes, projectedRecall] = await Promise.all([
-          rawWrites.length ? projectWrites(tx, rawWrites, check) : undefined,
-          row.derivationId && value.studyKit ? recall?.(session, row.id, row.derivationId, value.studyKit, scope) : undefined,
-        ]);
+        const writes = rawWrites.length ? await projectWrites(tx, rawWrites, check) : undefined;
         return {
-          ...projectTeachingFeedback(value, projectedRecall),
+          ...projectTeachingFeedback(value),
           ...(value.standingDirectiveDraft && row.derivationId && value.repliedAtMs && {
             standingDirectiveDraft: {
               ...value.standingDirectiveDraft, draftId: row.derivationId, expiresAtMs: value.repliedAtMs + directiveDraftLifetimeMs,
@@ -359,11 +353,10 @@ export const sessionMountPermissions = (db: Db, session: string) =>
 export const getSession = (
   db: Db,
   session: string,
-  projectRecall?: RecallHttp['project'],
   knownMounts: ReadonlySet<string> = new Set(),
 ) => {
   const scope = externalSourceReadScope(db, studioLearner);
-  return scope.read((tx, check) => readSessionView(tx, session, check, knownMounts, scope, projectRecall));
+  return scope.read((tx, check) => readSessionView(tx, session, check, knownMounts));
 };
 
 type TurnRequest = StudyTurnReplay & { id: FactId; command: CommandId; requestedRoute: unknown };
@@ -450,8 +443,7 @@ function verifyTurnRoute(requested: unknown, settings: ProviderSettings, origin:
 export async function openStudio(
   db: Db,
   activity: LoadedModule,
-  { projectRecall, jitCounters = [], enableJit = false }: {
-    projectRecall?: RecallHttp['project'];
+  { jitCounters = [], enableJit = false }: {
     jitCounters?: readonly StudioJitCounter[];
     enableJit?: boolean | (() => Promise<boolean>);
   } = {},
@@ -470,7 +462,7 @@ export async function openStudio(
   await blockUnconfirmedTeachingWork(host.lockedTx, slotType, confirmAccount().message);
   const isJitEnabled = typeof enableJit === 'function' ? enableJit : async () => enableJit;
   const steerReqs = new Map<string, { turnId: string; text: string }>();
-  const loadSession = (session: string) => getSession(db, session, projectRecall);
+  const loadSession = (session: string) => getSession(db, session);
   async function lastTurn(session: string, answering?: string) {
     const last = (await loadHistory(db, session)).at(-1);
     if (!last) throw new RequestError(404, '学习会话不存在。');

@@ -4,13 +4,11 @@ import { describe, expect, it } from 'vitest';
 import {
   buildDignityPivotPrompt,
   buildFeynmanPhaseSteps,
-  classifyMicroProbeOutcome,
   DIGNITY_PIVOT_ACTIONS,
   DignityPivotBar,
-  SlipMisconceptionMicroProbe,
 } from './DignityPivotBar.tsx';
 
-describe('DignityPivotBar & SlipMisconceptionMicroProbe', () => {
+describe('DignityPivotBar', () => {
   it('exposes all 6 calm non-stigmatizing pivot actions and builds safe prompts', () => {
     expect(DIGNITY_PIVOT_ACTIONS.map(a => a.label)).toEqual([
       '换个例子或画张图',
@@ -58,62 +56,6 @@ describe('DignityPivotBar & SlipMisconceptionMicroProbe', () => {
     ]) {
       expect(html).toContain(label);
     }
-  });
-
-  it('classifies slip vs misconception outcomes without ever inflating mastery', () => {
-    const slip = classifyMicroProbeOutcome({
-      choice: 'careless_slip',
-      title: '第 2 题',
-      timeValueState: 'fast-slip',
-      tenSecondCheck: '先查符号与单位',
-    });
-    expect(slip).toMatchObject({
-      choice: 'careless_slip',
-      rebuttalKind: 'careless_slip',
-      inflatesMastery: false,
-      suggestedByPacing: true,
-    });
-
-    const conceptWithBacktrace = classifyMicroProbeOutcome({
-      choice: 'concept_misconception',
-      title: '牛顿第一定律',
-      timeValueState: 'time-sink',
-      hasBacktraceTarget: true,
-    });
-    expect(conceptWithBacktrace).toMatchObject({
-      choice: 'concept_misconception',
-      deskLensSlot: 'backtrace',
-      inflatesMastery: false,
-      suggestedByPacing: true,
-    });
-
-    const conceptCompanion = classifyMicroProbeOutcome({
-      choice: 'concept_misconception',
-      title: '随堂题',
-      hasBacktraceTarget: false,
-    });
-    expect(conceptCompanion).toMatchObject({
-      choice: 'concept_misconception',
-      deskLensSlot: 'companion',
-      inflatesMastery: false,
-      suggestedByPacing: false,
-    });
-
-    const html = renderToStaticMarkup(createElement(SlipMisconceptionMicroProbe, {
-      itemId: 'q2',
-      conceptId: 'c-newton',
-      title: '第 2 题',
-      verdict: 'incorrect',
-      timeValueState: 'fast-slip',
-      tenSecondCheck: '先核对加速度方向与正方向是否一致',
-    }));
-    expect(html).toContain('10 秒自查');
-    expect(html).toContain('这题答得很快');
-    expect(html).toContain('先核对加速度方向与正方向是否一致');
-    expect(html).toContain('写错了或看错了条件');
-    expect(html).toContain('思路卡住了或理解有偏差');
-    expect(html).toContain('先跳过');
-    expect(html).not.toContain('<dialog');
   });
 
   it('builds structured 4-round Feynman rebuttal steps across rounds 1 to 4', () => {
