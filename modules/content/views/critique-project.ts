@@ -222,7 +222,9 @@ export function noFullRewriteGuard(draftBody: string, feedbackText: string): Rew
 
 export function allowedNextCritiqueLayers(project: StudioProject): readonly CritiqueLayer[] {
   const seen = new Set(project.drafts.flatMap(d => [...(d.critiqueLayer ? [d.critiqueLayer] : []), ...d.annotations.map(n => n.layer)]));
-  return !seen.has('macro') ? ['macro'] : !seen.has('meso') ? ['macro', 'meso'] : ['macro', 'meso', 'micro'];
+  // 同一稿只保留最近一轮批注。已通过的层级也证明此前的层级已完成。
+  if (seen.has('meso') || seen.has('micro')) return critiqueLayers;
+  return seen.has('macro') ? ['macro', 'meso'] : ['macro'];
 }
 
 export function applyLayeredCritique(

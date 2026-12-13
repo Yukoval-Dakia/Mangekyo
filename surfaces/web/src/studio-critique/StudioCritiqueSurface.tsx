@@ -63,30 +63,59 @@ export function StudioCritiqueSurface() {
   const [status, setStatus] = useState('');
 
   const latestLoad = useRef(0);
-  const loadAll = useCallback(async (fullSupport: boolean) => {
-    const load = ++latestLoad.current;
-    const [pRes, aRes] = await Promise.all([
-      safeApi<{ projects?: StudioProjectView[] }>('/studio-critique/projects', {}),
-      safeApi<AutonomyView | null>(
-        `/learner/autonomy-readiness?streak=4&accuracy=0.85&tactics=先画受力边界&override=${fullSupport ? 'full_support' : 'auto'}`,
-        null,
-      ),
-    ]);
-    const projects = Array.isArray(pRes.projects) ? pRes.projects : [];
-    const project = projects.find(p => p.id === activeId) ?? projects[0];
+  const latestProjects = useRef(0);
+  const writtenProjects = useRef(new Map<string, { epoch: number; project: StudioProjectView }>());
+  const projectWriteTail = useRef<Promise<unknown>>(Promise.resolve());
+  const latestCuriosity = useRef(0);
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
+
+  const loadCuriosity = useCallback(async (project?: StudioProjectView) => {
+    const load = ++latestCuriosity.current;
     const shelf = project ? undefined : await safeApi<Shelf>('/textbooks', {});
     const recent = shelf?.pages?.[0] ?? shelf?.legacyNotes?.[0];
     const keywords = project ? [project.title, project.brief.goal].join(',') : recent?.title;
     const query = new URLSearchParams(keywords ? { keywords } : { context: 'recent' });
     const cRes = await safeApi<{ notes?: CuriosityNoteView[]; echo?: Echo }>(`/curiosity/wilderness?${query}`, {});
-    if (load !== latestLoad.current) return;
+    if (load !== latestCuriosity.current) return;
     setData(prev => ({
-      projects,
+      ...prev,
       notes: Array.isArray(cRes.notes) ? cRes.notes : [],
       echo: cRes.echo ?? null,
+    }));
+  }, []);
+
+  const loadAll = useCallback(async (fullSupport: boolean) => {
+    const load = ++latestLoad.current;
+    const projectsEpoch = latestProjects.current;
+    const [pRes, aRes] = await Promise.all([
+      safeApi<{ projects?: StudioProjectView[] }>('/studio-critique/projects', {}),
+      safeApi<AutonomyView | null>(
+        `/learner/autonomy-readiness?override=${fullSupport ? 'full_support' : 'auto'}`,
+        null,
+      ),
+    ]);
+    if (load !== latestLoad.current) return;
+    const fetched = Array.isArray(pRes.projects) ? pRes.projects : [];
+    const merged = fetched.map(item => {
+      const newer = writtenProjects.current.get(item.id);
+      return newer && newer.epoch > projectsEpoch ? newer.project : item;
+    });
+    for (const [pid, entry] of writtenProjects.current) {
+      if (entry.epoch > projectsEpoch && !merged.some(item => item.id === pid)) {
+        merged.push(entry.project);
+      }
+    }
+    setData(prev => ({
+      ...prev,
+      projects: merged,
       autonomy: aRes ?? prev.autonomy,
     }));
-  }, [activeId]);
+    if (projectsEpoch === latestProjects.current) {
+      const project = merged.find(p => p.id === activeIdRef.current) ?? merged[0];
+      await loadCuriosity(project);
+    }
+  }, [loadCuriosity]);
 
   useEffect(() => {
     void loadAll(autonomyUi.overrideFull);
@@ -95,20 +124,42 @@ export function StudioCritiqueSurface() {
   const active = data.projects.find(p => p.id === activeId) ?? data.projects[0] ?? null;
   const latestDraft = active?.drafts.at(-1) ?? null;
   const outline = forms.draftText.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  const nextLayer = active?.allowedNextLayers?.at(-1);
+  const nextLayer = active?.allowedNextLayers?.at(-1)?.toLowerCase()
+    ?? (latestDraft && !latestDraft.annotations.length ? 'macro' : undefined);
+  const canCritique = latestDraft && nextLayer && !latestDraft.annotations.some(note => note.layer.toLowerCase() === nextLayer);
 
   async function postAction(path: string, body: Record<string, unknown>, okMsg: string) {
-    try {
-      const result = await api<{ project?: StudioProjectView }>(path, { method: 'POST', body });
-      if (body.op === 'create' && result?.project) setActiveId(result.project.id);
-      if (body.op === 'lock_spine' || body.op === 'create') setForms(f => ({ ...f, draftText: '' }));
-      setStatus(okMsg);
-      await loadAll(autonomyUi.overrideFull);
-      return true;
-    } catch (err) {
-      setStatus(err instanceof ApiError ? '操作未通过护栏校验，请检查主干设定或层级顺序。' : '网络暂时不太稳定，请稍后重试。');
-      return false;
-    }
+    const run = async () => {
+      try {
+        const result = await api<{ project?: StudioProjectView }>(path, { method: 'POST', body });
+        const project = result?.project;
+        if (project) {
+          const epoch = ++latestProjects.current;
+          writtenProjects.current.set(project.id, { epoch, project });
+          if (body.op === 'create') {
+            setActiveId(project.id);
+            void loadCuriosity(project);
+          }
+          setData(prev => ({
+            ...prev,
+            projects: prev.projects.some(item => item.id === project.id)
+              ? prev.projects.map(item => item.id === project.id ? project : item)
+              : [...prev.projects, project],
+          }));
+        }
+        if (body.op === 'lock_spine' || body.op === 'create') setForms(f => ({ ...f, draftText: '' }));
+        setStatus(okMsg);
+        if (!project) await loadAll(autonomyUi.overrideFull);
+        return true;
+      } catch (err) {
+        setStatus(err instanceof ApiError ? '操作未通过护栏校验，请检查主干设定或层级顺序。' : '网络暂时不太稳定，请稍后重试。');
+        return false;
+      }
+    };
+    if (path !== '/studio-critique/projects') return run();
+    const next = projectWriteTail.current.then(run, run);
+    projectWriteTail.current = next;
+    return next;
   }
 
   return (
@@ -130,8 +181,10 @@ export function StudioCritiqueSurface() {
             <div className="sc-row">
               {data.projects.length > 0 && (
                 <select className="sc-select" aria-label="选择开放作品" value={active?.id ?? ''} onChange={e => {
-                  setActiveId(e.target.value);
+                  const nextId = e.target.value;
+                  setActiveId(nextId);
                   setForms(f => ({ ...f, draftText: '' }));
+                  void loadCuriosity(data.projects.find(p => p.id === nextId));
                 }}>
                 {data.projects.map(p => (
                   <option key={p.id} value={p.id}>
@@ -170,9 +223,15 @@ export function StudioCritiqueSurface() {
                     </Chip>
                   ))}
                 </div>
+                {active.stage === 'brief' && outline.length < 3 && (
+                  <p className="sc-muted" id="studio-spine-hint">
+                    先写一行核心论点，再分行写至少两个结构要点。锁定主干后就能提交新稿。
+                  </p>
+                )}
                 <textarea
                   className="sc-field"
                   aria-label={active.stage === 'brief' ? '作品主干' : '作品草稿内容'}
+                  aria-describedby={active.stage === 'brief' && outline.length < 3 ? 'studio-spine-hint' : undefined}
                   rows={5}
                   value={forms.draftText}
                   onChange={e => setForms(f => ({ ...f, draftText: e.target.value }))}
@@ -200,7 +259,7 @@ export function StudioCritiqueSurface() {
           </SurfaceCard>
           <SurfaceCard as="aside" tone="low" className="sc-panel">
             <h2 className="sc-h2">分层红笔锚点（每轮 ≤ 3 处）</h2>
-            {active && latestDraft && nextLayer && !latestDraft.annotations.length && (
+            {active && canCritique && (
               <Button size="sm" variant="tonal" onClick={() => void postAction('/studio-critique/projects', {
                 op: 'critique', id: active.id, layer: nextLayer,
               }, '已为本稿标注修改建议。')}>请求{LAYER_LABELS[nextLayer]}批注</Button>
