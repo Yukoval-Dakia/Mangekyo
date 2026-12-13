@@ -158,14 +158,18 @@ const scratchDraftWire = (s: ScratchAskPayload) => ({
 const EmptySlot = ({ title, description }: { title: string; description: string }) => <div className="companion-sheet-scroll"><CalmEmptyCard compact title={title} description={description} /></div>;
 type PaperHintTarget = { readonly paperId: string; readonly paperRev: number; readonly itemId: string };
 const pendingScratchHintTargets = new Map<string, PaperHintTarget>();
-function readPaperHintTarget(): PaperHintTarget | null {
+function readPaperHintTarget(scratch?: ScratchAskPayload | null): PaperHintTarget | null {
   const paperId = PAPER_ROUTE.exec(location.pathname)?.[1];
   if (!paperId) return null;
   const question = document.querySelector<HTMLElement>('[data-wbv2-question-id]');
-  const itemId = question?.dataset.wbv2QuestionId;
   const paperRev = Number(question?.dataset.wbv2PaperRev);
-  if (!itemId || question?.dataset.wbv2PaperId !== paperId || !Number.isSafeInteger(paperRev) || paperRev < 1) return null;
-  return { paperId, paperRev, itemId };
+  if (question?.dataset.wbv2PaperId !== paperId || !Number.isSafeInteger(paperRev) || paperRev < 1) return null;
+  if (scratch) {
+    if (scratch.context.paperId && scratch.context.paperId !== paperId) return null;
+    if (scratch.context.questionId) return { paperId, paperRev, itemId: scratch.context.questionId };
+  }
+  const itemId = question?.dataset.wbv2QuestionId;
+  return itemId ? { paperId, paperRev, itemId } : null;
 }
 
 const CoreTurnItem = memo(function CoreTurnItem(p: {
@@ -403,11 +407,12 @@ export function CompanionCorePane({
     const effectiveRecord = turnScoped ? undefined :
       (activeFocus?.currentObject ?? selectedRecord ?? extractSingleCurrentObject(pickedItems));
     const signals = !turnScoped && caseId === 'companion' ? pacing.metadata() : undefined;
-    const paperTarget = !turnScoped ? readPaperHintTarget() : null;
+    const isScratchSubmit = Boolean(scratchAsk && !attachment && !source);
+    const paperTarget = !turnScoped ? readPaperHintTarget(isScratchSubmit ? scratchAsk : undefined) : null;
     hintTargetRef.current = paperTarget ? { priorTurnId: session?.currentTurnId ?? null, target: paperTarget } : null;
     let ok = false;
     if (turnScoped && (sessionId || !isTurnOnly)) ok = await startPrivateTurn(value.trim());
-    else if (scratchAsk && !attachment && !source) ok = await submitScratchTurn(scratchAsk, effectiveRecord, paperTarget);
+    else if (isScratchSubmit && scratchAsk) ok = await submitScratchTurn(scratchAsk, effectiveRecord, paperTarget);
     else if (attachment && !sessionId) ok = await chat.start(value.trim(), attachment, undefined, route, undefined, undefined, signals);
     else if (sessionId) {
       const hasExtra = pickedItems.length > 0 || Boolean(quote);

@@ -111,3 +111,40 @@ it('讲透、静默、危机、空回复和待机中的轮次不提供推进', a
   try { expect(pending.container.querySelector('.companion-half-step')).toBeNull(); }
   finally { await pending.unmount(); }
 });
+
+it('草稿提问切题后再发送，按草稿捕获的原题项记录提示曝光而非当前题目', async () => {
+  history.replaceState(null, '', `/papers/${paperId}`);
+  const question = document.createElement('article');
+  Object.assign(question.dataset, { wbv2QuestionId: 'q8', wbv2PaperRev: '5', wbv2PaperId: paperId });
+  document.body.append(question);
+  const replySession: Session = {
+    id: 'session', currentTurnId: 't2', caseId: 'companion', status: 'ready',
+    turns: [turn, { ...turn, turnId: 't2', hintRung: 1 }],
+  };
+  vi.spyOn(transport, 'sessionEvents').mockReturnValue(
+    { addEventListener() {}, removeEventListener() {}, close() {} } as unknown as EventSource,
+  );
+  const api = vi.spyOn(transport, 'api').mockImplementation((async (path: string) => {
+    if (path === `/papers/${paperId}/help-exposure`) return { recorded: true };
+    return replySession;
+  }) as typeof transport.api);
+  const scratchAsk = {
+    id: 'sc1', cropMode: 'lasso' as const, strokeCount: 4, mimeType: 'image/png' as const, persisted: false as const,
+    imageDataUrl: 'data:image/png;base64,AA==', bounds: { x: 0, y: 0, width: 100, height: 80 },
+    userBubble: '看下这一步', context: { route: `/papers/${paperId}`, title: '第 1 题', paperId, questionId: 'q7' },
+  };
+  const initial: Session = { id: 'session', currentTurnId: 't1', caseId: 'companion', status: 'ready', turns: [turn] };
+  const view = await mountComponent(
+    <CompanionCorePane mode="lens" settings={settings} initial={initial} scratchAsk={scratchAsk} active={true} />,
+  );
+  try {
+    const submitBtn = view.container.querySelector<HTMLButtonElement>('button[type=submit]')!;
+    await clickElement(submitBtn);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    const exposures = api.mock.calls.filter(([p]) => p === `/papers/${paperId}/help-exposure`);
+    expect(exposures).toHaveLength(1);
+    expect(exposures[0]).toEqual([`/papers/${paperId}/help-exposure`, {
+      method: 'POST', body: { paperRev: 5, itemId: 'q7', level: 'hint_l1', companionPrompt: true },
+    }]);
+  } finally { await view.unmount(); }
+});
