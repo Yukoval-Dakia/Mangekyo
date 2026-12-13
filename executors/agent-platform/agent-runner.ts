@@ -917,5 +917,5 @@ export async function resumeAgent<I, O>(
   const taken = await options.checkpointStore.take(checkpoint, result);
   if (!taken) throw new AgentError('invalid_input', 'Checkpoint no longer pending');
   if (taken.kind === 'completed') return { kind: 'done' as const, result: taken.result as AgentRunResult<O> };
-  return runLoop(spec, input, options, { pending: taken.pending as PendingTurn, result });
+  return runLoop(spec, input, { ...options, turnId: checkpoint.turnId }, { pending: taken.pending as PendingTurn, result });
 }

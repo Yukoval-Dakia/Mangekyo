@@ -123,8 +123,18 @@ it.skipIf(!testDatabaseUrl)('preserves a custom turn limit and archive across mo
     const start = await runAgent(agent, null, { ...options, maxSuspensions: 1 });
     if (start.kind !== 'suspended') throw new Error('Expected suspension');
     now += 86_400_000;
-    const result = await resumeAgent(start.checkpoint, answer, agent, null, options);
+    const ledgerProviders: string[] = [];
+    const result = await resumeAgent(start.checkpoint, answer, agent, null, {
+      ...options,
+      effectLedger: {
+        runEffect: async (step, invoke) => {
+          ledgerProviders.push(step.provider);
+          return invoke(`eff-${ledgerProviders.length}`);
+        },
+      },
+    });
     if (result.kind !== 'done') throw new Error('Suspension cap was reset');
+    expect(ledgerProviders).toContain('turn:steer');
     expect(Object.values(result.result.state.archivedResults ?? {})[0]?.value).toBe('x'.repeat(10_000));
     expect(result.result.output).toBe('complete');
     expect(calls).toBe(3);
