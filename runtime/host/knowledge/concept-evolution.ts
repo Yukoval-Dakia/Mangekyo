@@ -1,6 +1,6 @@
 import {
-  factId, isFactUnavailable, isRecord, readable, readFactsWithRevs, type ExternalSourceCheck, type FactId, type ReadTransaction,
-  type FactReadOptions, type snapshotFactReaders,
+  factId, isFactUnavailable, isRecord, readable, readFactRevHistory, readFactsWithRevs, type ExternalSourceCheck,
+  type FactId, type FactReadOptions, type ReadTransaction, type snapshotFactReaders,
 } from '@mangekyo/kernel/host-api';
 import { isSourceFactId } from '@mangekyo/module-activity/views/source-values';
 import { readConceptAttemptEvidence, readPaperConceptQuestions } from '@mangekyo/module-activity/views/concept-evidence';
@@ -18,11 +18,68 @@ import { extractPassageBlocks } from './bus-surface.ts';
 import { createKnowledgeGraphAccess } from './source-read.ts';
 
 type Metadata = { author: string; sticky: boolean; currentRev: number };
-function sourceEvidence(title: string, link: EvolutionLink, meta?: Metadata): EvolutionEvidence[] {
+type RevRow = Awaited<ReturnType<typeof readFactRevHistory>>[number];
+const noteText = (data: unknown) =>
+  isRecord(data) ? [data.text, data.markdown, data.body].find((v): v is string => typeof v === 'string' && !!v.trim()) : undefined;
+
+function revisionBlockPins(data: unknown): Map<string, string> {
+  const pins = new Map<string, string>();
+  if (!isRecord(data) || !Array.isArray(data.blocks)) return pins;
+  for (const raw of data.blocks) {
+    if (!isRecord(raw) || typeof raw.id !== 'string' || !isRecord(raw.body) || raw.body.kind !== 'text') continue;
+    if (typeof raw.body.text !== 'string') continue;
+    const pin = readBlockAnnotations({ id: raw.id, parentId: null, body: { kind: 'text', text: raw.body.text } }).thoughtPin;
+    if (pin) pins.set(raw.id, pin);
+  }
+  return pins;
+}
+
+function learnerPinBlocks(history: readonly RevRow[] | undefined, targetRev: number): Set<string> {
+  if (!history?.length) return new Set();
+  let prev = new Map<string, string>();
+  const authors = new Map<string, string>();
+  for (const row of history) {
+    if (row.rev > targetRev) break;
+    if (row.kind !== 'value') {
+      prev = new Map();
+      authors.clear();
+      continue;
+    }
+    const next = revisionBlockPins(row.data);
+    for (const [id, pin] of next) {
+      if (prev.get(id) !== pin) authors.set(id, row.author);
+    }
+    for (const id of [...authors.keys()]) {
+      if (!next.has(id)) authors.delete(id);
+    }
+    prev = next;
+  }
+  return new Set([...authors.entries()].filter(([, author]) => author === 'learner').map(([id]) => id));
+}
+
+function learnerAuthoredNote(history: readonly RevRow[] | undefined, targetRev: number, meta?: Metadata): boolean {
+  if (!history?.length) return meta?.author === 'learner' && meta.currentRev === targetRev;
+  let prev: string | undefined;
+  let author: string | undefined;
+  for (const row of history) {
+    if (row.rev > targetRev) break;
+    if (row.kind !== 'value') {
+      prev = undefined;
+      author = undefined;
+      continue;
+    }
+    const next = noteText(row.data);
+    if (next !== prev) author = next ? row.author : undefined;
+    prev = next;
+  }
+  return author === 'learner';
+}
+
+function sourceEvidence(title: string, link: EvolutionLink, meta?: Metadata, history?: readonly RevRow[]): EvolutionEvidence[] {
   const { fact, resource, blockId } = link;
   const { rev } = fact.ref;
-  const mine = meta?.author === 'learner' && meta.currentRev === rev;
   const page = fact.type === textbookPageType ? textbookPageFrom(fact) : undefined;
+  const learnerPins = page ? learnerPinBlocks(history, rev) : new Set<string>();
   const data = isRecord(fact.value) ? fact.value : {};
   const at = [data.updatedAt, data.savedAt, data.createdAt, data.occurredAt, data.recordedAt]
     .find((v): v is string => typeof v === 'string');
@@ -31,11 +88,12 @@ function sourceEvidence(title: string, link: EvolutionLink, meta?: Metadata): Ev
   const rows: EvolutionEvidence[] = [];
   for (const passage of passages) {
     const block = blocks.get(passage.id);
-    const pinChild = mine && block && block.body.kind !== 'text'
-      ? page?.blocks.findLast(b => b.parentId === block.id && b.body.kind === 'text' && !!readBlockAnnotations(b).thoughtPin)
+    const pinChild = block && block.body.kind !== 'text'
+      ? page?.blocks.findLast(b =>
+        b.parentId === block.id && b.body.kind === 'text' && learnerPins.has(b.id) && !!readBlockAnnotations(b).thoughtPin)
       : undefined;
     const pinBlock = pinChild ?? block;
-    const pin = mine && pinBlock ? readBlockAnnotations(pinBlock).thoughtPin : undefined;
+    const pin = pinBlock && learnerPins.has(pinBlock.id) ? readBlockAnnotations(pinBlock).thoughtPin : undefined;
     const section = conceptMaterialSection(title, passage.text);
     const summary = block && shelfExcerpt([block]);
     if (rows.length && !pin && !section && (!summary || rows.some(row => row.summary))) continue;
@@ -46,8 +104,8 @@ function sourceEvidence(title: string, link: EvolutionLink, meta?: Metadata): Ev
     });
   }
   const note = fact.type === 'activity.organizerNote' || fact.type === 'activity.workspaceEntry';
-  if (note && mine && meta.sticky && link.explains && !blockId) {
-    const text = [data.text, data.markdown, data.body].find((v): v is string => typeof v === 'string' && !!v.trim());
+  if (note && meta?.sticky && meta.currentRev === rev && learnerAuthoredNote(history, rev, meta) && link.explains && !blockId) {
+    const text = noteText(data);
     if (text) rows.push({ ref: { ...resource, kind: 'source', rev }, purpose: fact.purpose, at, pin: text });
   }
   return rows.length ? rows : [{ ref: { ...resource, kind: page ? 'textbook' : 'source', rev }, purpose: fact.purpose, at }];
@@ -74,6 +132,11 @@ export async function readConceptEvolution(
   for (const row of ids.size ? await readFactsWithRevs(tx, { ids: [...ids], purpose }) : []) {
     if (permitsConceptEvidence(row, row.data)) metadata.set(row.id, row);
   }
+  const historyIds = [...metadata.keys()];
+  const histories = Map.groupBy(
+    historyIds.length ? await readFactRevHistory(tx, { factIds: historyIds, order: 'rev_asc' }) : [],
+    row => row.factId,
+  );
   const papers = await readPaperConceptQuestions(tx, read, isFactUnavailable);
   const { attempts } = await readConceptAttemptEvidence(
     tx, read, graph.questionConceptLinks, isFactUnavailable, { purpose, limit: 256 },
@@ -96,7 +159,7 @@ export async function readConceptEvolution(
           const id = data.source.id;
           if (!isSourceFactId(id) || !await readable(() => read.fact(factId(id), { mode: 'following' }))) continue;
         }
-        evidence.push(...sourceEvidence(node.title, link, meta));
+        evidence.push(...sourceEvidence(node.title, link, meta, histories.get(link.fact.ref.id)));
       }
     }
     const questions = new Map<string, EvolutionRef>();
