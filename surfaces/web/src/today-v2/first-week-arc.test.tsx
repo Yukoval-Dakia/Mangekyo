@@ -177,6 +177,21 @@ describe('MAN-141 first-week arc on Today', () => {
     await view.unmount();
   });
 
+  it('MAN-252 offers an optional link to yesterday’s lesson and stays quiet on rest days', async () => {
+    const firstLessonReview = { title: '明天验一验', prompt: '换个例子，说说惯性。', classroomId: '01ARZ3NDEKTSV4RRFFQ69G5FA1' };
+    state.plan = plan({ firstLessonReview });
+    const view = await mountComponent(<TodaySurface />);
+    expect(view.container.textContent).toContain(firstLessonReview.title);
+    expect(view.container.textContent).toContain(firstLessonReview.prompt);
+    expect(view.container.querySelector(`a[href="/classroom/${firstLessonReview.classroomId}"]`)?.textContent).toContain('回看微课');
+    expect(view.container.querySelector('[role="dialog"]')).toBeNull();
+    await view.unmount();
+    state.plan = plan({ firstLessonReview, resting: true });
+    const quiet = await mountComponent(<TodaySurface />);
+    expect(quiet.container.textContent).not.toContain(firstLessonReview.title);
+    await quiet.unmount();
+  });
+
   it('shows the Day 2 memory reason on the top card and stays silent when inactive', async () => {
     const memoryReason = '昨天你花 3 分钟弄通了「楞次定律方向」，今天换一道同类题，1 分钟试手看它有没有留下来。';
     state.plan = plan({

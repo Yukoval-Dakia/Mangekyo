@@ -166,6 +166,7 @@ export type TodayFirstWeekArc = {
 export type TodayPlanV2 = {
   day: string;
   firstWeekArc?: TodayFirstWeekArc | null;
+  firstLessonReview?: { title: string; prompt: string; classroomId: string } | null;
   openedAt: string;
   overview: { retained: string[]; faded: string[]; unknown: string[] } | null;
   goal: { id: string; rev: number; text: string | null; status: string } | null;

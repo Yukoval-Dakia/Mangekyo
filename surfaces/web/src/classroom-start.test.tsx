@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, setInputValue } from './__tests__/dom-harness.ts';
+import { ClassroomRoom } from './classroom.tsx';
 import { ClassroomStart } from './classroom-start.tsx';
 import { TodaySurface } from './today-v2/TodaySurface.tsx';
 import { dismissUndoToast, UndoToastHost } from './ui/UndoToast.tsx';
@@ -75,6 +76,19 @@ afterEach(() => {
   rememberedStore.clear();
   dismissUndoToast();
   history.replaceState(null, '', '/');
+});
+
+it('MAN-252 keeps the pending first lesson preview out of the interactive handout', async () => {
+  apiMock.mockImplementation(async (path: string) => path === '/classrooms/room' ? {
+    id: 'room', rev: 1, topic: '惯性', sessionId: 'session', minutes: 3, status: 'active', steps: [],
+    generation: 'pending', isDay1FirstLesson: true,
+    handout: { version: 2, rev: 1, blocks: [{ id: 'a', title: '预览', kind: 'explanation', markdown: '占位', status: 'presented' }] },
+  } : { running: [], recentTools: [] });
+  const view = await mountComponent(<ClassroomRoom id="room" />);
+  expect(view.container.querySelector('.classroom-progress')).not.toBeNull();
+  expect(view.container.textContent).not.toContain('占位');
+  expect(view.container.textContent).not.toContain('打印讲义');
+  await view.unmount();
 });
 
 describe('MAN-149 interactive DOM: zero-form classroom launch & 1-click lighter task replacement with UndoToast', () => {
