@@ -36,7 +36,7 @@ import {
 import { isInt32Revision, isPositiveRevision, tryFactId } from '@mangekyo/module-activity/views/validation';
 import { scoredFormalOutcome } from '@mangekyo/module-activity/views/workbook';
 import { selectWorkbookTrace, type WorkbookTraceProof } from '@mangekyo/module-activity/views/workbook-backtrace-values';
-import { includesBankReferences, readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
+import { hasUnverifiedBankQuestions, includesBankReferences, readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
 import { workbookCapsuleHandles, type CapsuleHandle } from '@mangekyo/module-activity/views/workbook-context-handles';
 import * as cr from '@mangekyo/module-activity/views/workbook-context-read';
 import { completedLegacyRubric, sameWorkbookDraft } from '@mangekyo/module-activity/views/workbook-assessment-values';
@@ -66,7 +66,7 @@ import {
   recurringErrorCluster, type RecurringErrorItemRef, type RecurringErrorRead,
 } from '@mangekyo/module-learner/views/recurring-error-cluster';
 import * as hc from '../core/index.ts';
-import { readCurrentQuestionVerification, workbookPartEdges } from '../knowledge/iqdb.ts';
+import { readCurrentQuestionVerification, workbookPartEdges, type IssueBank } from '../knowledge/iqdb.ts';
 import { openKnowledgeEdge, resolveSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import {
   isWorkbookExternalSource, retentionPurpose, selectedWorkbookRead, studioWorkbookEvidence,
@@ -632,9 +632,10 @@ let sharedPacingHost: PythonDeriverHost | undefined;
 
 export function openWorkbook(
   db: k.Db, activity: LoadedModule,
-  { capture, assessment = openWorkbookAssessment(db), onResearchFactsChanged, context = {}, preSubmit, pythonHost }: {
+  { capture, assessment = openWorkbookAssessment(db), onResearchFactsChanged, context = {}, preSubmit, pythonHost,
+    verificationConfigured = false }: {
     capture?: LoadedModule; context?: WorkbookContextAuthority; preSubmit?: WorkbookPreSubmitAuthority;
-    pythonHost?: PythonDeriverHost; assessment?: ReturnType<typeof openWorkbookAssessment>;
+    pythonHost?: PythonDeriverHost; assessment?: ReturnType<typeof openWorkbookAssessment>; verificationConfigured?: boolean;
     onResearchFactsChanged?: k.CommandHooks['onFactsChanged'];
   } = {},
 ) {
@@ -652,14 +653,15 @@ export function openWorkbook(
     [activity], hooks, tx,
     withQuestionSlot ? { bindCommandRead: (inner, _, base) => ({ ...base, slot: readCurrentQuestionVerification(inner) }) } : undefined,
   );
-  const saveBank = async (tx: k.DbTransaction, input: unknown, actor: 'learner' | 'companion' = 'learner') => {
+  const saveBank = async (
+    tx: k.DbTransaction, input: unknown, actor: 'learner' | 'companion' = 'learner', allowUnverifiedPractice = false,
+  ) => {
     if (!k.isJson(input) || !k.isRecord(input)) fail(400, '题库组卷格式无效。');
     const { requestId, title, questions, materialId, assessmentRelease } = input;
     if (assessmentRelease !== undefined) fail(400, '题库题项的评估契约由服务器冻结。');
     const paperId = hc.parseRequest(() => ops.workbookBankPaperId(requestId), '题库请求标识无效。');
     const bankDraft: unknown = { title, questions, materialId: materialId ?? null };
     if (!k.isJson(bankDraft) || !k.isRecord(bankDraft)) fail(400, '题库组卷格式无效。');
-    const refIds = Array.isArray(questions) ? questions.map(wb.workbookBankReference).flatMap(r => r ? [r.id] : []) : [];
     const commandKey = k.commandId(hc.stableId('save-workbook-paper', paperId));
     const deletionWatermark = hc.submittedWatermark(input);
     await assertUnburned(tx, 'fact', [paperId, ...(typeof materialId === 'string' ? [materialId] : [])]);
@@ -669,17 +671,21 @@ export function openWorkbook(
       } | undefined
     )?.input;
     try {
+      const refIds = Array.isArray(questions) ? questions.map(wb.workbookBankReference).flatMap(q => q ? [q.ref.id] : []) : [];
       if (refIds.length) await assertUnburned(tx, 'fact', refIds);
       const edges = previous ? previous.bankDraft?.partEdges : await workbookPartEdges(tx, refIds);
       const draft = edges && Object.keys(edges).length ? { ...bankDraft, partEdges: edges } : bankDraft;
       const receipt = await boundActivity(tx, true)({
         actor, purpose: storagePurpose, id: commandKey, type: wb.saveWorkbookPaperCommand,
         deletionWatermark,
-        input: { id: paperId, bankDraft: draft, savedAt: previous?.savedAt ?? new Date().toISOString() },
+        input: {
+          id: paperId, bankDraft: draft, savedAt: previous?.savedAt ?? new Date().toISOString(),
+          ...(allowUnverifiedPractice && !verificationConfigured ? { allowUnverifiedPractice: true } : {}),
+        },
       });
       if (receipt.state !== 'done' || !receipt.wrote.some(ref => ref.id === paperId)) throw new hc.RequestError(409, '试卷发放未完成。');
-      await readPaper(tx, paperId);
-      return { id: paperId };
+      const paper = await readPaper(tx, paperId);
+      return { id: paperId, ...(hasUnverifiedBankQuestions(paper) ? { verificationStatus: 'unverified_ai' as const } : {}) };
     } catch (error) {
       if (error instanceof k.LifecycleError || error instanceof hc.RequestError) throw error;
       if (error instanceof wb.WorkbookSourceMismatch || k.isKernelErrorKind(error, 'duplicate_command')) {
@@ -907,7 +913,7 @@ export function openWorkbook(
   }
 
   return {
-    get, readPaperSnapshot: readWorkbookPaperSnapshot,
+    get, readPaperSnapshot: readWorkbookPaperSnapshot, verificationConfigured,
     correct: (paperId: string, attemptId: string, input: Record<string, unknown>, deletionWatermark: string) => {
       const data = parseCorrectionInput(paperId, attemptId, input);
       return host.lockedTx(async tx => {
@@ -919,14 +925,13 @@ export function openWorkbook(
       saveBank(tx, {
         requestId, title: '订正后换数练习', deletionWatermark: await readDeletionWatermark(tx), questions: [{ sourceQuestionRef }],
       }, 'companion'),
-    issueBank: (
-      tx: k.DbTransaction,
-      input: { requestId: string; questionRefs: readonly { id: k.FactId; rev: k.Revision }[]; deletionWatermark?: string },
-    ) =>
-      saveBank(tx, {
-        requestId: input.requestId, title: '题库练习', deletionWatermark: input.deletionWatermark ?? '0',
-        questions: input.questionRefs.map(sourceQuestionRef => ({ sourceQuestionRef })),
-      } satisfies k.Json),
+    issueBank: ((tx, input) => {
+      const draft = 'draft' in input ? input.draft
+        : { title: '题库练习', questions: input.questionRefs.map(sourceQuestionRef => ({ sourceQuestionRef })) };
+      return saveBank(tx, {
+        ...draft, requestId: input.requestId, deletionWatermark: input.deletionWatermark ?? '0',
+      } satisfies k.Json, 'learner', input.allowUnverifiedPractice);
+    }) satisfies IssueBank,
     list: (): Promise<wb.WorkbookSummary[]> => host.snapshot(async tx => {
       const read = hc.storageRead(tx);
       return readWorkbookSummaries(
@@ -993,8 +998,14 @@ export function openWorkbook(
       }
     }),
     review: () => host.snapshot(tx => readWorkbookReview(tx, preSubmit)),
-    async save(input: unknown): Promise<WorkbookDetailWithAssessment> {
-      if (includesBankReferences(input)) return get((await host.lockedTx(tx => saveBank(tx, input))).id);
+    async save(input: unknown, options?: { graphPractice: true }): Promise<WorkbookDetailWithAssessment> {
+      if (includesBankReferences(input)) {
+        const saved = await host.lockedTx(async tx => {
+          const draft = options?.graphPractice ? { ...asRecord(input), deletionWatermark: await readDeletionWatermark(tx) } : input;
+          return saveBank(tx, draft, 'learner', options?.graphPractice);
+        });
+        return get(saved.id);
+      }
       const { paperId, draft, expectedIntakeRev } = hc.parseRequest(() => {
         const row = asRecord(input);
         const paperId = ops.workbookBankPaperId(row.requestId);

@@ -9,7 +9,7 @@ import { sameJsonValue } from '../../views/validation.ts';
 type Item = AssessmentRelease['items'][number];
 const frozenValueEvaluator = { id: 'frozen-value-match', version: '1' };
 
-export function localQuestionMethod({ evaluator }: AssessmentCriterion) {
+export function localQuestionMethod({ evaluator }: Pick<AssessmentCriterion, 'evaluator'>) {
   if (sameJsonValue(evaluator, selectionConstraintEvaluator)) return 'selection';
   if (sameJsonValue(evaluator, frozenValueEvaluator)) return 'frozen';
   if (isExtendedQuestionEvaluator(evaluator)) return 'extended';

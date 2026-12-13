@@ -1,11 +1,14 @@
-import { createCommandReadContext, factId, FactNotFoundError, isFactUnavailable, type FactId, type FactSnapshot, type ReadContext, type ReadTransaction } from '@mangekyo/kernel';
+import {
+  createCommandReadContext, factId, FactNotFoundError, isFactUnavailable, isRecord,
+  type FactId, type FactSnapshot, type ReadContext, type ReadTransaction,
+} from '@mangekyo/kernel';
 import {
   assetType, checkQuestionTeachingSources, freezeQuestionAssessment, questionAsset, questionPrompt,
-  questionSolutionFields, refreshPurposeOnlyTeachingSources,
+  questionSolutionFields, refreshPurposeOnlyTeachingSources, type QuestionAsset,
 } from '@mangekyo/module-content/views/asset-contract';
 import { openQuestionForRelease, questionVerificationKey, questionVerificationType, readQuestionState, type QuestionVerification } from '@mangekyo/module-content/views/question-release';
 import { parseQuestionMetaDraft } from '@mangekyo/module-content/views/question-state';
-import { validateBankItem } from './question-assessment.ts';
+import { isLocalQuestionCriterion, validateBankItem } from './question-assessment.ts';
 import { allowsPurpose, catchUnavailable, isFactUnavailableOrDenied, openFactOrNull, parseUniqueList, textValue, tryOr, unknownFieldsParser } from './validation.ts';
 import { object } from './study-values.ts';
 import { sourceQuestionRef, workbookRequestId } from './workbook-values.ts';
@@ -26,6 +29,14 @@ const questionRef = (input: unknown) => {
 };
 
 export type QuestionRef = ReturnType<typeof questionRef>;
+
+export function requiresBankPractice(asset: QuestionAsset): boolean {
+  return asset.blocks.some(({ body }) => body.kind === 'interaction') || Boolean(asset.assessment_contract?.some(({ evaluator }) =>
+    isRecord(evaluator) && typeof evaluator.id === 'string' && typeof evaluator.version === 'string' &&
+    isLocalQuestionCriterion({ evaluator: { id: evaluator.id, version: evaluator.version } }),
+  ));
+}
+
 const normalize = (value: string) => value.normalize('NFKC').toLowerCase();
 const mentions = (question: { title: string; prompt: string }, term: string) => normalize(`${question.title}\n${question.prompt}`).includes(normalize(term));
 const VALID_ERROR_STAGES = new Set(['reading', 'modeling', 'strategy', 'execution', 'expression']);
@@ -96,6 +107,7 @@ export async function inspectBankQuestion(
   const stored = await inspectStoredBankQuestion(read, fact, pinned);
   if (!stored) return;
   const asset = questionAsset(fact.value);
+  if (!allowsPurpose(fact.purpose, 'teaching')) return;
   await checkQuestionTeachingSources(read, asset);
   let status: 'restricted' | 'draft' | 'needs_verification' | 'release_ready' = stored.public.status;
   let reviewed = false;
@@ -113,10 +125,18 @@ export async function inspectBankQuestion(
     }
   }
   let practiceReady = status === 'release_ready';
+  let unverifiedBankContract: ReturnType<typeof freezeQuestionAssessment> | undefined;
   if (!practiceReady && options?.allowUnverifiedPractice && !reviewed && status !== 'restricted' && stored.public.prompt.trim()) {
     const { state } = await readQuestionState(read, fact.ref.id);
     if (!state.arithmeticPractice) {
-      if (asset.response_schema && asset.assessment_contract) {
+      if (requiresBankPractice(asset)) {
+        unverifiedBankContract = tryOr(() => {
+          const contract = freezeQuestionAssessment(asset, fact.ref);
+          validateBankItem(contract.items[0]!, contract.releaseRef);
+          return contract;
+        });
+        practiceReady = unverifiedBankContract !== undefined;
+      } else if (asset.response_schema && asset.assessment_contract) {
         const ref = { id: fact.ref.id, rev: fact.ref.rev };
         practiceReady = tryOr(() => {
           const contract = freezeQuestionAssessment(asset, ref);
@@ -137,6 +157,7 @@ export async function inspectBankQuestion(
     public: { ...stored.public, status, ...(practiceReady ? { practiceReady: true } : {}), verificationStatus },
     version: stored.version,
     reviewed,
+    unverifiedBankContract,
   };
 }
 
@@ -148,6 +169,7 @@ export async function inspectPurposeGrantedBankQuestion(storage: Pick<ReadContex
     ...stored,
     public: { ...stored.public, verificationStatus: 'pending' as const },
     reviewed: false,
+    unverifiedBankContract: undefined,
   };
 }
 
