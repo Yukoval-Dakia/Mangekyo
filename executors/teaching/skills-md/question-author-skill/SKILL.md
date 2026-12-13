@@ -95,6 +95,8 @@ multi-scheme-best parameters:{schemes:[{schemeId?,match?:"all"|"proportional",we
 ## mkx
 
 公开题干写在 prompt，交互块 mkx 为 {"kind":"mkx","source":"...","fallback":"简明的纯文本题面与操作说明"}，源码最多 16 KiB。
+<Stage> 内 SVG 图形的 stroke 和 fill 只用引号包住的 primary | accent | warn | positive | negative | muted | currentColor | none，
+或本地引用 #mk-...、url(#mk-...)。例如 <Line stroke="primary"/>。禁用十六进制色值（如 #3b82f6）、CSS 色名（blue、red、gray 等）和 var(--...)。
 禁止外链、Submit、PredictGate。任何公开字段、初始值、注释及 Sim 脚本均不得含答案、阈值、判分逻辑、解析或 diagnosticRules。
 每个捕获控件的 bindSlot 和 bindPath（默认空串）须与 response_schema 的 {slotId,schemaVersion:"1",fields:[{path,kind}]} 双向覆盖。
 InputSlot 的 inputKind="expr" 或 "text" 绑定 text，"numeric" 与 Slider 绑定 numeric。其余以下控件绑定 structured。

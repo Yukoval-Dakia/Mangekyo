@@ -24,7 +24,7 @@ export type StructuredSkillSpec<TInput, TOutput> = {
   readonly responseFormat?: ResponseFormatSpec;
   readonly buildPrompt: (input: TInput) => readonly AgentTurnMessage[];
   readonly extractObject?: (rawText: string, input: TInput) => Record<string, unknown> | undefined;
-  readonly parse: (extracted: Record<string, unknown>, rawText: string, input: TInput) => TOutput;
+  readonly parse: (extracted: Record<string, unknown>, rawText: string, input: TInput, phase?: 'initial' | 'repair') => TOutput;
   readonly repairPrompt?: (rawText: string, reason: string, input: TInput) => string;
   readonly salvageTruncated?: (rawText: string, input: TInput) => Record<string, unknown> | null;
 };
@@ -152,17 +152,17 @@ export async function runStructuredSkill<TInput, TOutput>(
     throw new AgentError('model_failed', `Empty model response for ${skill.id}.`);
   }
 
-  const tryExtractAndParse = (text: string): TOutput => {
+  const tryExtractAndParse = (text: string, phase: 'initial' | 'repair'): TOutput => {
     const obj = skill.extractObject?.(text, input) ?? extractJsonObject(text);
     if (!obj) throw new AgentError('model_failed', `Invalid JSON object for ${skill.id}.`);
-    return skill.parse(obj, text, input);
+    return skill.parse(obj, text, input, phase);
   };
   const trySalvage = (primaryText: string, fallbackText?: string): StructuredRunResult<TOutput> | null => {
     const salvagedObj = skill.salvageTruncated?.(primaryText, input) ?? (fallbackText ? skill.salvageTruncated?.(fallbackText, input) : null);
     return salvagedObj ? { output: skill.parse(salvagedObj, primaryText, input), rawText: primaryText, truncated: true, salvaged: true, usage: usage.finish(now()) } : null;
   };
-  const finishOk = (text: string, truncated: boolean): StructuredRunResult<TOutput> => ({
-    output: tryExtractAndParse(text), rawText: text, truncated, salvaged: false, usage: usage.finish(now()),
+  const finishOk = (text: string, truncated: boolean, phase: 'initial' | 'repair' = 'initial'): StructuredRunResult<TOutput> => ({
+    output: tryExtractAndParse(text, phase), rawText: text, truncated, salvaged: false, usage: usage.finish(now()),
   });
 
   const orSalvage = (err: unknown, primaryText: string, fallbackText?: string): StructuredRunResult<TOutput> => {
@@ -196,7 +196,7 @@ export async function runStructuredSkill<TInput, TOutput>(
       currentMaxTokens, 'repair', remainingMs(),
     );
     if (repaired.truncated || !repaired.text.trim()) throw parseErr;
-    return finishOk(repaired.text, false);
+    return finishOk(repaired.text, false, 'repair');
   }
 }
 

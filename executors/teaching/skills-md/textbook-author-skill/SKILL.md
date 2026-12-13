@@ -88,6 +88,8 @@ Layer 2 正文与 mkx 容器中的 <Sym id="v">速度</Sym>、<SymVal id="v" fal
 需要图文同色时，在 mkx 内声明 <SymbolRole sym="v" tone="primary"/>，tone 限 primary、accent、warn。
 同页同量同键同色，异量分键。公式只用 \sym{v}{v} 标出对应因子，等号、运算符和单位保持中性。禁颜色宏和自定义样式。
 Layer 3A 用 <State name="v" initial={2}/> 与只读 <Derive name="s" expr={3*v}/>，属性用引号或 {算术表达式}，e/E/pi/PI 保留。
+<Stage> 内 SVG 图形的 stroke 和 fill 只用引号包住的 primary | accent | warn | positive | negative | muted | currentColor | none，
+或本地引用 #mk-...、url(#mk-...)。例如 <Line stroke="primary"/>。禁用十六进制色值（如 #3b82f6）、CSS 色名（blue、red、gray 等）和 var(--...)。
 SVG 示例 <Stage viewBox="0 0 120 60"><Drag bind="v" axis="x" bounds={[1,100]}><Circle cx={v} cy={30} r={5} sym="v"/></Drag></Stage>。
 拖动物理量时，bounds 写物理量上下限，在直接子图元的 cx 或 cy 中用同一变量单调映射到画布坐标。例如杆长 0.5 到 1.5 米对应横坐标 200 到 340。
 <State name="L2" initial={1}/><Stage viewBox="0 0 360 210">

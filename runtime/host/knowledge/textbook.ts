@@ -6,7 +6,9 @@ import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import { pythonAttemptsLimit } from '@mangekyo/teaching/agent-tools';
 import { researchRepresentationWithModel } from '@mangekyo/teaching/skills/faculty-representation-research-skill';
-import { assistTextbookBlockWithModel, authorTextbookWithModel } from '@mangekyo/teaching/skills/textbook-author-skill';
+import {
+  assistTextbookBlockWithModel, authorTextbookWithModel, textbookFailureMessage,
+} from '@mangekyo/teaching/skills/textbook-author-skill';
 import { learningToolError, type ToolErrorCode, type ToolNext } from '@mangekyo/teaching/tool-error';
 import { openLearningLimit, type WorkspaceWriteReceipt } from '@mangekyo/teaching/workspace-tools';
 import { canonicalJsonString, matchKernelError } from '@mangekyo/kernel';
@@ -381,6 +383,26 @@ export function parseTextbookGenerateRequest(input: Record<string, unknown>) {
   if (!topic && !primaryConceptId) throw fieldError('topic', '请提供主题或知识点标识。', input.topic);
   const allConceptIds = primaryConceptId ? [...new Set([primaryConceptId, ...extraConceptIds])] : [];
   return { requestId, mode, topic, primaryConceptId, allConceptIds } as const;
+}
+
+// A replayed effect can predate the skill's public error mapping. Jobs also persist uncaught messages verbatim.
+function protectTextbookOutput<Input, Rest extends unknown[], Result>(
+  action: 'generate' | 'assist', run: (input: Input, signal?: AbortSignal, ...rest: Rest) => Promise<Result>,
+) {
+  return async (input: Input, signal?: AbortSignal, ...rest: Rest) => {
+    try {
+      return await run(input, signal, ...rest);
+    } catch (error) {
+      signal?.throwIfAborted();
+      const request = isRequestError(error) ? error : undefined;
+      const code = request?.responseCode;
+      if (request && request.status < 500 && code !== 'invalid_draft' && code !== 'invalid_input') throw request;
+      const timeout = request?.message === textbookFailureMessage(action, 'timeout');
+      const message = textbookFailureMessage(action, timeout ? 'timeout' : code);
+      if (request?.message !== message) console.warn('[textbook]', action, error instanceof Error ? error.message : 'unknown');
+      throw requestError(request?.status ?? 502, message, code ?? 'model_failed');
+    }
+  };
 }
 
 export function openTextbook(
@@ -949,7 +971,9 @@ export function openTextbook(
         return translateWrite(error);
       }
     },
-    generate: async (input: Record<string, unknown>, signal?: AbortSignal, onStage?: (stage: string) => Promise<void> | void) => {
+    generate: protectTextbookOutput('generate', async (
+      input: Record<string, unknown>, signal?: AbortSignal, onStage?: (stage: string) => Promise<void> | void,
+    ) => {
       const learner = defaultLearner(input.learner);
       const { requestId, mode, topic, primaryConceptId, allConceptIds } = parseTextbookGenerateRequest(input);
       await onStage?.('connect');
@@ -1026,8 +1050,8 @@ export function openTextbook(
         ...built.summary, href: `/textbooks/page#textbook=${encodeURIComponent(built.summary.id)}`,
         undo_token: commandId(stableId('textbook-generate', requestId, 'page')),
       };
-    },
-    assist: async (
+    }),
+    assist: protectTextbookOutput('assist', async (
       input: { learner?: unknown; id: unknown; requestId?: unknown; blockId?: unknown; action?: unknown; note?: unknown },
       signal?: AbortSignal,
     ) => {
@@ -1088,7 +1112,7 @@ export function openTextbook(
         return receipt.wrote[0]!.rev;
       });
       return { id, rev: handled, insertedBlockId, action, undo_token: cmdId, page: await get({ learner, id }) };
-    },
+    }),
     linkConcept: async (input: {
       learner?: unknown; id: unknown; requestId?: unknown; conceptId?: unknown; title?: unknown; summary?: unknown; blockId?: unknown;
     }) => {

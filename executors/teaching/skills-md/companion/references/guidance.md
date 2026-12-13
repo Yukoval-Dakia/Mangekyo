@@ -73,6 +73,8 @@ M3E 原子：Stack Row Split Grid Card Callout Fold Tabs/Tab Stepper/Step Compar
 另有 PredictGate（必须 skippable）和 Formula。
 tone 选 primary/accent/warn/positive/negative/muted，surface 选 flat/low/card/stage，gap 和 pad 选 xs/sm/md/lg，ratio 选 1:1/3:2/2:1/1:2。
 Layer 3A：Stage 内可放 Group Line Arrow Rect Circle Ellipse Path Polygon Arc Label Axes Curve。
+<Stage> 内 SVG 图形的 stroke 和 fill 只用引号包住的 primary | accent | warn | positive | negative | muted | currentColor | none，
+或本地引用 #mk-...、url(#mk-...)。例如 <Line stroke="primary"/>。禁用十六进制色值（如 #3b82f6）、CSS 色名（blue、red、gray 等）和 var(--...)。
 用 <Drag bind="x" axis="x" bounds={[0,100]} snap={[50]}> 包住可拖图元，也支持 mode="angle" 或 "onPath"。
 属性用引号或 {算术表达式}，仅 State 可改，Derive 只读。e、E、pi、PI 是常量，变量请另取名。
 禁 CSS、脚本、外链、Sim、选择题、填空、表单、提交、判分。@calc_* 权威验算和 assessment_contract 正式题仅走原有独立工具与题块，禁止写入图解。
