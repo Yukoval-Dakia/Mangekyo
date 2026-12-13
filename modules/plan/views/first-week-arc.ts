@@ -67,6 +67,7 @@ export type FirstWeekArcInput = {
 
 const isPrivate = (trace: FirstWeekTrace) =>
   (trace.privacyPreset !== undefined && trace.privacyPreset !== 'learning') ||
+  (trace.purpose !== undefined && !trace.purpose.includes('teaching') && !trace.purpose.includes('all')) ||
   (trace.purpose ?? []).some(purpose => PRIVATE_PRESETS.has(purpose) || purpose.startsWith('turn-only:'));
 
 const localParts = (at: string, timeZone: string) => {

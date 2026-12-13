@@ -7,7 +7,7 @@ import {
   gatherSnapshot, readCommandProposals, readFactCollection, readRecordedCommand, readValueRevisions,
   commandId, createBusScope, createCommandReadContext, factId, FactReadDeniedError, isFactNotFound, isFactReadDenied,
   isFactUnavailable, listFactsStatus, mapKernelError, readable, readFactCommandBirth, stableId,
-  type CommandHooks, type Db, type FactSnapshot, type Json, type LoadedModule, type ReadTransaction, type Revision,
+  type CommandHooks, type Db, type FactId, type FactSnapshot, type Json, type LoadedModule, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { openMountedWorkbookItems, readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
 import { allAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
@@ -284,6 +284,7 @@ export function openOrganizer(
     const microRecords: MicroDrillProgressRecord[] = [];
     const weekTraces: FirstWeekTrace[] = [];
     const weekPainPoints: FirstWeekTrace[] = [];
+    const weekTraceFactIds = new Map<string, FactId>();
     const [completed, tomorrowCompleted] = [new Set<string | null>(), new Set<string | null>()];
     const materials = new Map<string, FactSnapshot>();
     const paperById = new Map<string, FactSnapshot>();
@@ -319,15 +320,19 @@ export function openOrganizer(
       const parsed = collectTrackCompletionFromFact(lastCompletedByTrack, fact.type, fact.value, dayOf);
       if (parsed) {
         microRecords.push(parsed);
-        weekTraces.push({
-          id: `${fact.ref.id}:${parsed.taskId}`,
-          at: parsed.recordedAt ?? `${parsed.day}T12:00:00.000Z`,
-          title: parsed.taskId,
-          ...(parsed.conceptId ? { conceptId: parsed.conceptId } : {}),
-          ...(parsed.outcome === 'unknown' ? {} : { outcome: parsed.outcome }),
-          format: parsed.kind === 'sensory_anchor' ? 'visual' : parsed.kind === 'dual_source' ? 'reading' : 'practice',
-          purpose: fact.purpose,
-        });
+        if (isTeaching(fact)) {
+          const traceId = `${fact.ref.id}:${parsed.taskId}`;
+          weekTraceFactIds.set(traceId, fact.ref.id);
+          weekTraces.push({
+            id: traceId,
+            at: parsed.recordedAt ?? `${parsed.day}T12:00:00.000Z`,
+            title: parsed.taskId,
+            ...(parsed.conceptId ? { conceptId: parsed.conceptId } : {}),
+            ...(parsed.outcome === 'unknown' ? {} : { outcome: parsed.outcome }),
+            format: parsed.kind === 'sensory_anchor' ? 'visual' : parsed.kind === 'dual_source' ? 'reading' : 'practice',
+            purpose: fact.purpose,
+          });
+        }
       }
       if (!submittedAt || submittedDay !== previousDay) return;
       const title = fact.type === workbookAttemptType
@@ -352,9 +357,10 @@ export function openOrganizer(
             recordCompletion(fact);
             break;
           case cognitiveRebuttalType: {
-            if (offline) break;
+            if (offline || !isTeaching(fact)) break;
             const rebuttal = tryOr(() => cognitiveRebuttalFact.schema.parse(fact.value));
             if (rebuttal) {
+              weekTraceFactIds.set(id, fact.ref.id);
               weekTraces.push({
                 id,
                 at: rebuttal.declaredAt,
@@ -455,8 +461,20 @@ export function openOrganizer(
         visibleIntakeRepractice(pendingFacts, read),
       ]);
       if (!offline) {
+        const canTeachFact = async (fact: FactSnapshot) =>
+          isTeaching(fact) && await teaching.fact(fact.ref.id, { mode: 'following' }).then(() => true, () => false);
+        const retainedTraces: FirstWeekTrace[] = [];
+        for (const trace of weekTraces) {
+          const sourceId = weekTraceFactIds.get(trace.id);
+          if (!sourceId || await teaching.fact(sourceId, { mode: 'following' }).then(() => true, () => false)) {
+            retainedTraces.push(trace);
+          }
+        }
+        weekTraces.length = 0;
+        weekTraces.push(...retainedTraces);
         const readMountedItem = openMountedWorkbookItems(tx, createCommandReadContext(tx, storagePurpose));
         for (const fact of attemptsById.values()) {
+          if (!(await canTeachFact(fact))) continue;
           const submittedAt = factSubmittedAt(fact.value);
           const attempt = submittedAt === undefined ? undefined : tryOr(() => workbookAttempt(fact.value));
           if (!attempt || submittedAt === undefined) continue;
@@ -525,7 +543,7 @@ export function openOrganizer(
         }
         for (const source of captures.freshSources) {
           const material = materials.get(source.id);
-          if (!material || !isTeaching(material) || !source.redPenErrorCount) continue;
+          if (!material || !source.redPenErrorCount || !(await canTeachFact(material))) continue;
           weekPainPoints.push({
             id: `fresh:${source.id}`,
             at: source.savedAt,

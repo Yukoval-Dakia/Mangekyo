@@ -2,10 +2,20 @@ import { expect, it } from 'vitest';
 import { factId } from '../../../../kernel/src/declarations/ids.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { materialType } from '@mangekyo/module-content/views/text-material';
-import { seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
+import { mutateFactAccess, seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { studioLearner } from '../../core/identity.ts';
 import { openOrganizer } from '../organizer.ts';
+
+async function grantTeachingAccess(db: Parameters<typeof mutateFactAccess>[0], ids: readonly string[]) {
+  await mutateFactAccess(db, ids, { purpose: ['storage', 'teaching'] });
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async () => {
+    await tx.query(
+      'UPDATE fact_revs SET purpose=$2 WHERE learner_id=$1 AND fact_id=ANY($3::text[])',
+      [studioLearner, ['storage', 'teaching'], ids],
+    );
+  }));
+}
 
 it('MAN-141: Day 2 carries the real yesterday mistake into Today top-card reason and isolates save_only materials', async () => {
   await withLearnerDatabase(studioLearner, async db => {
@@ -14,6 +24,8 @@ it('MAN-141: Day 2 carries the real yesterday mistake into Today top-card reason
     const { send } = studioTestCommands(db, [activity, plan], 'man141-arc', 'storage', { hooks });
     const paperId = '01ARZ3NDEKTSV4RRFFQ69G5FA6';
     const attemptId = '01ARZ3NDEKTSV4RRFFQ69G5FA7';
+    const privatePaperId = '01ARZ3NDEKTSV4RRFFQ69G5FAA';
+    const privateAttemptId = '01ARZ3NDEKTSV4RRFFQ69G5FA9';
     const saveOnlyMaterialId = factId('01ARZ3NDEKTSV4RRFFQ69G5FA8');
     await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
       await seedStudioFact(
@@ -36,6 +48,19 @@ it('MAN-141: Day 2 carries the real yesterday mistake into Today top-card reason
     await send('activity.submitWorkbookAttempt', 'man141-attempt', {
       id: attemptId,
       data: { paperId, requestId: 'man141-attempt', submittedAt: '2026-12-08T21:05:00.000Z', answers: { q1: '9' } },
+    });
+    await grantTeachingAccess(db, [paperId, attemptId]);
+    await send('activity.saveWorkbookPaper', 'man141-priv-paper', {
+      id: privatePaperId,
+      data: {
+        title: '仅存储私密练习',
+        savedAt: '2026-12-08T22:45:00.000Z',
+        questions: [{ id: 'q1', kind: 'numeric', prompt: '私密题', answer: 1, tolerance: 0, unit: null, explanation: null }],
+      },
+    });
+    await send('activity.submitWorkbookAttempt', 'man141-priv-attempt', {
+      id: privateAttemptId,
+      data: { paperId: privatePaperId, requestId: 'man141-priv-attempt', submittedAt: '2026-12-08T22:50:00.000Z', answers: { q1: '8' } },
     });
 
     const day2Organizer = openOrganizer(db, activity, plan, hooks, undefined, undefined, () => '2026-12-09T10:00:00.000Z');
@@ -75,6 +100,10 @@ it('MAN-141: Day 2 carries the real yesterday mistake into Today top-card reason
     });
     const afterUndo = await day2Organizer.today(new URLSearchParams({ timeZone: 'UTC' }));
     expect(afterUndo.rules.some(rule => rule.data.kind === 'standard_rhythm')).toBe(false);
+
+    await mutateFactAccess(db, attemptId, { purpose: ['storage'] });
+    const afterRevoke = await day2Organizer.today(new URLSearchParams({ timeZone: 'UTC' }));
+    expect(afterRevoke.firstWeekArc).toMatchObject({ active: true, day2: null });
   }, { postgres: false });
 }, 25_000);
 
@@ -114,6 +143,7 @@ it('MAN-141: uses per-item pacing duration for Day 2 and ignores unread material
         answers: { q1: '1', q2: '9' },
       },
     });
+    await grantTeachingAccess(db, [paperId, attemptId]);
     await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
       await seedStudioFact(
         tx, tick, factId('01ARZ3NDEKTSV4RRFFQ69G5FB3'), materialType,

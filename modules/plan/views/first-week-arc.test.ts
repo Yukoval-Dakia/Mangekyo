@@ -7,7 +7,7 @@ const NOW = '2026-12-09T10:00:00.000Z';
 const TIME_ZONE = 'UTC';
 
 const trace = (overrides: Partial<FirstWeekTrace> & Pick<FirstWeekTrace, 'id' | 'at' | 'title'>): FirstWeekTrace => ({
-  purpose: ['storage'],
+  purpose: ['storage', 'teaching'],
   format: 'practice',
   ...overrides,
 });
@@ -136,15 +136,16 @@ describe('projectFirstWeekArc', () => {
     const privateTrace = (id: string, at: string, title: string, overrides: Partial<FirstWeekTrace> = {}) =>
       trace({ id, at, title, outcome: 'incorrect', ...overrides });
     const result = arcFor(2, [
+      privateTrace('storage-only', '2026-12-08T22:10:00.000Z', '仅存储撤回错题', { purpose: ['storage'] }),
       privateTrace('save-only', '2026-12-08T22:00:00.000Z', '仅保存错题', { privacyPreset: 'save_only' }),
-      privateTrace('turn-only', '2026-12-08T21:30:00.000Z', '仅本轮错题', { purpose: ['storage', 'turn-only'] }),
-      privateTrace('turn-scoped', '2026-12-08T21:00:00.000Z', '单回合错题', { purpose: ['storage', 'turn-only:t1'] }),
+      privateTrace('turn-only', '2026-12-08T21:30:00.000Z', '仅本轮错题', { purpose: ['storage', 'teaching', 'turn-only'] }),
+      privateTrace('turn-scoped', '2026-12-08T21:00:00.000Z', '单回合错题', { purpose: ['storage', 'teaching', 'turn-only:t1'] }),
       privateTrace('ephemeral', '2026-12-08T20:00:00.000Z', '临时错题', { privacyPreset: 'ephemeral_24h', format: 'visual' }),
       trace({ id: 'public', at: '2026-12-08T19:00:00.000Z', title: '公开错题', conceptTitle: '公开错题', outcome: 'incorrect' }),
     ]);
     if (!result.active || !result.day2) throw new Error('expected day 2');
     expect(result.day2.memoryReason).toContain('公开错题');
-    expect(result.day2.memoryReason).not.toMatch(/仅保存|仅本轮|单回合|临时|save_only|turn_only|ephemeral/u);
+    expect(result.day2.memoryReason).not.toMatch(/仅存储|仅保存|仅本轮|单回合|临时|save_only|turn_only|ephemeral/u);
   });
 
   it('Day 4 computes the rhythm only from authorized traces', () => {
