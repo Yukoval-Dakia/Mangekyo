@@ -103,7 +103,8 @@ export function isInterventionLiftOutcome(value: unknown, input: WireInput): val
     || result.verdict !== verdict(low, high) || result.verdict !== verdict(sentLow, sentHigh)) return false;
   return [...result.verificationRefs].every((sent, index) => {
     const ref = refs[index];
-    return ref !== undefined && isVerificationRef(sent) && sent.id === ref.id && sent.rev === ref.rev && sent.accessEpoch === ref.accessEpoch;
+    return ref !== undefined && isVerificationRef(sent) && sent.id === ref.id && sent.rev === ref.rev
+      && sent.accessEpoch === ref.accessEpoch;
   });
 }
 
@@ -166,11 +167,13 @@ export function isInterventionLiftV2Outcome(value: unknown, input: Lift2Input): 
   if (result.playbookId !== input.playbookId || result.version !== input.version
     || result.strategyId !== input.strategyId || result.polarity !== input.polarity) return false;
   const summary = result.summary;
-  if (!hasExactKeys(summary, ['verdict', 'muHat', 'probPositive', 'nEff', 'distinctDays', 'eligiblePairs', 'lastEvidenceAt', 'computedAt', 'reason'])) {
+  if (!hasExactKeys(summary, [
+    'verdict', 'muHat', 'probPositive', 'nEff', 'distinctDays', 'eligiblePairs', 'lastEvidenceAt', 'computedAt', 'reason',
+  ])) {
     return false;
   }
-  const confirmed = input.polarity === 'anti_pattern' ? 'anti_verified' : 'verified';
-  if (![confirmed, 'demoted', 'stale_review', 'inconclusive'].includes(summary.verdict as string)
+  const confirmed = input.polarity === 'anti_pattern' ? ['anti_verified'] : ['verified', 'provisional_effective'];
+  if (![...confirmed, 'demoted', 'stale_review', 'inconclusive'].includes(summary.verdict as string)
     || summary.computedAt !== input.asOf || typeof summary.reason !== 'string'
     || !isBoundedNumber(summary.muHat, -1, 1) || !isBoundedNumber(summary.probPositive, 0, 1)
     || !isBoundedNumber(summary.nEff, 0, 512) || !isSafeInt(summary.distinctDays, 0)
@@ -181,8 +184,8 @@ export function isInterventionLiftV2Outcome(value: unknown, input: Lift2Input): 
 
   // Check the evidence envelope. Statistics and verdict selection belong to Python.
   const refKey = ({ id, rev, accessEpoch }: VerificationRef) => JSON.stringify([id, rev, accessEpoch]);
-  const expected = new Map<string, number>();
-  const add = (ref: VerificationRef) => expected.set(refKey(ref), (expected.get(refKey(ref)) ?? 0) + 1);
+  const expected = new Set<string>();
+  const add = (ref: VerificationRef) => expected.add(refKey(ref));
   const asOf = Date.parse(input.asOf);
   for (const ep of input.episodes) {
     const start = Date.parse(ep.exposedAt);
@@ -206,11 +209,7 @@ export function isInterventionLiftV2Outcome(value: unknown, input: Lift2Input): 
   if (!Array.isArray(result.verificationRefs)) return false;
   for (const ref of result.verificationRefs) {
     if (!isVerificationRef(ref)) return false;
-    const id = refKey(ref);
-    const count = expected.get(id);
-    if (!count) return false;
-    if (count === 1) expected.delete(id);
-    else expected.set(id, count - 1);
+    if (!expected.delete(refKey(ref))) return false;
   }
   return expected.size === 0;
 }

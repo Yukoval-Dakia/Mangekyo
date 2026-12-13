@@ -253,6 +253,40 @@ describe('typed kernel query and store primitives', () => {
         expect(co).toHaveLength(1);
         expect(co[0]).toMatchObject({ factId: 'f-mem', eventSource: 'turn-1', coExposureCount: 1 });
       });
+
+      // Co-exposing a second playbook on the same turn freezes coExposureCount = 2 even if the peer is later cleared.
+      await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
+        await tx.insert('facts', {
+          learner_id: learner, id: 'f-pb2', type: 'learner.playbook', current_rev: 1,
+          purpose: ['teaching', 'storage'], sticky: false, created_tick: tick, changed_tick: tick,
+        });
+        await tx.insert('fact_revs', {
+          learner_id: learner, fact_id: 'f-pb2', rev: 1,
+          data: JSON.stringify({ version: '1', title: 'playbook beta' }),
+          purpose: ['teaching', 'storage'], sticky: false, kind: 'value', author: 'learner', command_id: 'c-3', tick,
+        });
+        await tx.insert('retrieval_index', {
+          learner_id: learner, fact_id: 'f-pb2', rev: 1, fact_type: 'learner.playbook', tier: 'warm',
+          concept_ids: ['c-grad'], tag_terms: ['ml'], alias_text: 'playbook beta',
+          embed_text: 'playbook beta', search_tsv: 'playbook:1 beta:2',
+          occurred_at: earlier, valid_at: earlier, recorded_tick: tick,
+          importance_floor: 0.4, basis_ids: [], source_ids: [], source_max_tick: tick,
+          conclusion_tier: 'explicit', cognitive_state: 'active',
+        });
+        await recordRetrievalUseInDb(tx, [
+          { factId: 'f-pb2', rev: 1, eventSource: 'turn-1', scene: 'companion_turn', feedback: 'used', eventId: 'ev-3' },
+        ]);
+      }));
+      await db.tx({ learner }, async tx => {
+        await tx.query("DELETE FROM retrieval_index WHERE learner_id=$1 AND fact_id='f-pb2'", [learner]);
+      });
+      await db.snapshot({ learner }, async tx => {
+        const coPb = await readCoRetrievalNeighbors(tx, {
+          factId: 'f-pb', version: '1', asOf: '2030-01-01T00:00:00.000Z', minAgeDays: 0,
+        });
+        expect(coPb).toHaveLength(1);
+        expect(coPb[0]).toMatchObject({ factId: 'f-pb', eventSource: 'turn-1', coExposureCount: 2 });
+      });
     }, { postgres: false }));
 
   it('covers work, effect, outbox, watermark, lock/notify, and turn stream primitives', { timeout: 25_000 }, () =>

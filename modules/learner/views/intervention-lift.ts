@@ -5,7 +5,7 @@ import type { RetentionForecast } from './retention.ts';
 export { interventionLiftType, playbookLiftSlotKey as interventionLiftKey } from './playbook.ts';
 export const interventionLiftMethod = 'learner/intervention-lift@1';
 
-const v2Verdicts = new Set(['verified', 'anti_verified', 'demoted', 'stale_review', 'inconclusive']);
+const v2Verdicts = new Set(['provisional_effective', 'verified', 'anti_verified', 'demoted', 'stale_review', 'inconclusive']);
 
 export function acceptInterventionLift(
   candidate: Outcome<unknown>, mode: 'v2' | 'history',
@@ -49,7 +49,9 @@ export type LiftAttemptObservation = {
   readonly submittedAt: string; readonly admittedAt: Tick; readonly result: 'correct' | 'incorrect';
   readonly score: number; readonly novelty: 'same' | 'isomorphic' | 'transfer'; readonly concepts: readonly string[];
 };
-export type LiftForecastRow = { readonly id: DerivationId; readonly key: string; readonly forecast: RetentionForecast };
+export type LiftForecastRow = {
+  readonly id: DerivationId; readonly key: string; readonly forecast: RetentionForecast; readonly effectiveTick?: Tick;
+};
 
 export function liftAttemptWindow(exposedMs: number, asOfMs: number, triggerConcepts: readonly string[]) {
   const from = exposedMs + dayMs;

@@ -20,7 +20,7 @@ type PlaybookEntry = {
       nEff: number;
       distinctDays: number;
       eligiblePairs?: number;
-      verdict?: 'verified' | 'anti_verified' | 'demoted' | 'stale_review' | 'inconclusive' | string;
+      verdict?: 'provisional_effective' | 'verified' | 'anti_verified' | 'demoted' | 'stale_review' | 'inconclusive' | string;
     };
   } | null;
 };
@@ -29,6 +29,7 @@ type DraftDetail = { id: string; page: { summary?: string; blocks?: readonly { c
 
 const PACE_LABELS: Readonly<Record<string, string>> = { gentle: '低频', standard: '常规', active: '高频' };
 const PLAYBOOK_META: Readonly<Record<string, { label: string; tone: ChipTone }>> = {
+  provisional_effective: { label: '初步有效', tone: 'neutral' },
   verified: { label: '已验证', tone: 'sage' }, candidate: { label: '观察中', tone: 'neutral' },
   disputed: { label: '有分歧', tone: 'amber' }, stale_review: { label: '待复核', tone: 'amber' }, demoted: { label: '建议退役', tone: 'amber' },
 };
@@ -43,6 +44,8 @@ function liftCaption(entry: PlaybookEntry): string {
   const s = entry.evidence?.summary;
   if (!s) return '还要再观察几天才知道有没有用';
   switch (s.verdict) {
+    case 'provisional_effective':
+      return '用这个方法后，你在日常练习中的表现好于预期。还需要独立前后测来验证。';
     case 'verified':
       return typeof s.eligiblePairs === 'number' && s.eligiblePairs > 0
         ? `已通过 ${s.eligiblePairs} 组独立前后测验证，这套做法确实有帮助`

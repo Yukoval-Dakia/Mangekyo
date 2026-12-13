@@ -46,6 +46,10 @@ it.each([
 
 it.each<{ evidence: Evidence; status: string; polarity?: 'effective' | 'anti_pattern'; caption: string }>([
   {
+    evidence: { summary: { ...summary, verdict: 'provisional_effective', muHat: 0.15 } },
+    status: 'provisional_effective', caption: '用这个方法后，你在日常练习中的表现好于预期。还需要独立前后测来验证。',
+  },
+  {
     evidence: { summary: { ...summary, distinctDays: 0, eligiblePairs: 8, verdict: 'verified', muHat: -0.08 } },
     status: 'verified', caption: '已通过 8 组独立前后测验证，这套做法确实有帮助',
   },
@@ -79,6 +83,7 @@ it.each<{ evidence: Evidence; status: string; polarity?: 'effective' | 'anti_pat
   const view = await mountPlaybook(evidence, status, polarity);
   try {
     const section = view.container.querySelector('[aria-label="教学法实证本"]')!;
+    if (status === 'provisional_effective') expect(section.querySelector('.m3-chip')?.textContent).toBe('初步有效');
     expect(section.querySelector('.sd-row .me-v2-foot')?.textContent).toBe(caption);
   } finally {
     await view.unmount();
