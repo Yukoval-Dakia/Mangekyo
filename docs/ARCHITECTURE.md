@@ -221,6 +221,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
   `kernel/src/retrieval-index.ts` 与 `kernel/src/retrieval-learning.ts` 按教学用途和上游来源投影材料、原件、教材页、工作区页和题干。
   宿主启动在 v24 初始化后调用 `ensureLearningRetrieval`，持迁移锁安装触发器并补投既有记录。
   `executors/memory-engine/embedding-backfill.ts` 回填同模型向量，工作区经 `runtime/host/knowledge/studio-retrieval.ts` 复验来源。
+- **后台教研（MAN-283）**　第 3 项复用存储身份与耐久待办投递设置和学习事件。错题、授权交入与纠偏共用按库四小时冷却。
+  第 8 项的 `runtime/host/research/faculty-budget.ts` 在模型发送前用内核效果记录登记费用上界，按学习者和宿主本地自然日累计。
 - **交入标题与教材排版（MAN-274）**　第 4 项交入入口与 Web 共用 `surfaces/shared/presentation/intake-title.ts` 读取笔记首行标题。
   第 6 项 `math-text.tsx` 经 `surfaces/web/src/math-blocks.ts` 识别数学定界符，仅在活教材正文启用裸公式修复。
 - **主观题批改（MAN-274）**　第 1 项 `provider-settings.ts` 统一判定本机无密钥模型，并为每个模型投影 `localZeroCost`。

@@ -6,7 +6,9 @@ export const facultyDispatchSignal = 'dispatchFacultyChild';
 export const FACULTY_CHILD_JOB_KIND = 'faculty_child';
 
 /** Closed event-kind allowlist preventing arbitrary free text from entering Temporal workflow history. */
-export const FACULTY_WAKE_EVENT_KINDS = ['connector.delta', 'workbook.attempt', 'on_attempt_assessed'] as const;
+export const FACULTY_WAKE_EVENT_KINDS = [
+  'connector.delta', 'workbook.attempt', 'on_attempt_assessed', 'intake.authorized', 'cognition.rebuttal',
+] as const;
 export type FacultyWakeEventKind = (typeof FACULTY_WAKE_EVENT_KINDS)[number];
 
 const WAKE_HINT_KEYS = new Set(['beat', 'eventKind', 'directiveIds', 'source']);

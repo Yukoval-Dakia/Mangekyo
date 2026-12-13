@@ -4,6 +4,7 @@ import { forecastType, readAnyRetentionMethod, type RetentionForecast } from '@m
 import type { BackgroundLlmTransport } from '@mangekyo/teaching/authoring-shared';
 import { generateMasteryBridgeAnalogy, generateSpotTheFlawActivity } from '@mangekyo/teaching/skills/adversarial-skill';
 import * as k from '@mangekyo/kernel/host-api';
+import { facultyModelBudget, type FacultySpendReservation } from '../core/faculty-model-budget.ts';
 import { workbookReadFailure } from '../core/activity-requests.ts';
 import { loadPaperItemBacktrace } from '@mangekyo/module-activity/views/backtrace-evidence';
 import { readPosttestIssuanceBirth, workbookLinkCandidates, workbookWitnessesBy } from '@mangekyo/module-activity/views/evidence-read';
@@ -226,15 +227,22 @@ function adversarialInput<T>(parse: () => T, raw?: Record<string, unknown>): T {
   }
 }
 
-export function createAdversarialActivity(db: k.Db, deps: Omit<W3Deps, 'jobs'> = {}) {
+export function createAdversarialActivity(
+  db: k.Db, deps: Omit<W3Deps, 'jobs'> = {}, reserveFacultySpend?: FacultySpendReservation,
+) {
   const host = hc.openStudioEndpointHost(db);
   const run = async (raw: Record<string, unknown>, signal?: AbortSignal) => {
     const requestId = hc.endpointRequestId(raw);
     const request = adversarialInput(() => parseAdversarialInput(raw), raw);
+    const facultyKey = request.kind === 'spot_the_flaw'
+      ? `adv-spot-${request.attemptId}-${request.questionId}` : `adv-bridge-${request.targetConceptId}`;
+    const backgroundCruise = raw.backgroundCruise === true || requestId === hc.stableId('faculty-adv', facultyKey);
+    const purpose = backgroundCruise ? 'background-research' : hc.purpose;
+    const budget = typeof raw.budgetUsd === 'number' && Number.isFinite(raw.budgetUsd) ? Math.max(0, raw.budgetUsd) : 0;
     const resolution = (await hc.resolveAuthorizedProvider({ task: 'authoring', loadProvider: deps.loadProvider }))!;
     const { preparedInput, snapshots } = await host.snapshot(async tx => {
       const { snap, snapshots } = await hc.loadAuthorizedRecordFlowSnapshot(tx, {
-        purpose: hc.purpose, maySend: resolution.maySend, workbookEvidence: request.kind === 'mastery_bridge',
+        purpose, maySend: resolution.maySend, workbookEvidence: request.kind === 'mastery_bridge',
       });
       const preparedInput = adversarialInput(() => prepareAdversarialInput(snap, request, new Date().toISOString()));
       return { preparedInput, snapshots };
@@ -247,15 +255,21 @@ export function createAdversarialActivity(db: k.Db, deps: Omit<W3Deps, 'jobs'> =
         input: { ...request, provider: resolution.provider.model } as k.Json,
         facts: snapshots,
         maySend: resolution.maySend,
-        purpose: hc.purpose,
+        purpose,
         ...(signal ? { signal } : {}),
         missing: () => hc.requestError(502, '模型未返回有效活动内容。'),
       },
       async providerEffectId => {
+        const transport = backgroundCruise
+          ? facultyModelBudget(budget, reserveFacultySpend)(resolution.provider.activeProviderId, async () => {
+            signal?.throwIfAborted();
+            await resolution.authorize?.();
+          })
+          : deps.transport;
         const options = {
           provider: resolution.provider,
           requestId: providerEffectId,
-          ...(deps.transport && { transport: deps.transport }),
+          ...(transport && { transport }),
           ...(signal ? { signal } : {}),
         };
         return preparedInput.kind === 'spot_the_flaw'

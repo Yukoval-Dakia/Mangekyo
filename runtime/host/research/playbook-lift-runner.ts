@@ -1,3 +1,4 @@
+import type { FacultySpendReservation } from '../core/faculty-model-budget.ts';
 import { cleanText, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import { embedTextsLocal } from '@mangekyo/executor-memory-engine/embedding-client';
 import { readLinkCandidates } from '@mangekyo/executor-memory-engine/link-before-create';
@@ -785,6 +786,7 @@ async function collectDistillSources(
 
 export function openPlaybookDistiller(
   db: Db, learner: LoadedModule, hooks: CommandHooks, enabled: (tx: ReadTransaction) => Promise<boolean>,
+  reserveSpend?: FacultySpendReservation,
 ) {
   const host = studioHost(db);
   return (request: FlywheelScheduleRequest): Promise<boolean> =>
@@ -795,7 +797,7 @@ export function openPlaybookDistiller(
         if (!(await enabled(tx)) || (await scanForegroundActive(tx)))
           throw requestError(409, '教法提炼已让路或已暂停。', 'yielded_to_foreground');
       };
-      const budget = facultyModelBudget(request.budgetUsd);
+      const budget = facultyModelBudget(request.budgetUsd, reserveSpend);
       const planned = await runAuthorizedModelRoute('authoring', async (route, audit) => {
         const { sources, facts } = await host.snapshot(async tx => {
           await active(tx);
