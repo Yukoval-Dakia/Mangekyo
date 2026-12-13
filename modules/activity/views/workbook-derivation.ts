@@ -77,12 +77,14 @@ export function workbookStepVerdicts(
 
   const compared = stepValidityAgainstReference(steps, reference, sameStep);
   const mismatch = compared.findIndex(s => s.valid === false);
-  // 只有整题错判时，最后一行是待核对的结论，不能据此把前面的推导判对。
-  const index = mismatch >= 0 ? mismatch : marked ?? steps.length - 1;
-  const tentative = mismatch < 0 && marked === undefined;
+  // 优先使用明确的逐步评阅依据；仅靠参考文本差异或整题错判时保持 tentative，避免把数学等价写法钉死为错误。
+  const index = marked !== undefined ? marked : mismatch >= 0 ? mismatch : steps.length - 1;
+  const tentative = marked === undefined;
   const minimalQuestion = !tentative
     ? '这一步用到的条件和运算都成立吗？'
-    : '目前只能确认整题有偏差，能从结论往前核对吗？';
+    : mismatch >= 0
+      ? '这一步和参考写法不同，条件和运算都成立吗？'
+      : '目前只能确认整题有偏差，能从结论往前核对吗？';
   const base = buildDerivationEcfView({
     steps: compared.map((s, i) => i === index ? { ...s, valid: false } : s), minimalQuestion,
   });
@@ -96,11 +98,18 @@ export function workbookStepVerdicts(
   const changes = steps.flatMap((s, i) => s.step === revised[i]?.step ? [] : [i]);
   const repaired = correction?.repairedStepIndex ?? changes[0];
   if (repaired === undefined || !revised[repaired] || changes.some(i => i !== repaired)) return verdicts;
-  const updated = verdicts.map(v => v.stepIndex === repaired ? { ...v, stepText: revised[repaired]!.step } : v);
-  if (repaired !== index) return tentative ? updated : verdicts;
   const target = revised[repaired].step;
+  const updated = verdicts.map(v => v.stepIndex === repaired ? { ...v, stepText: target } : v);
+  const stepMatchesRef = Boolean(reference[repaired] && sameStep(target, reference[repaired].step));
   const valid = correction?.verdict === 'correct' ||
-    (reference[index] && sameStep(target, reference[index].step)) ||
-    (index === steps.length - 1 && solutions.some(text => sameStep(target, text)));
+    stepMatchesRef ||
+    (repaired === steps.length - 1 && solutions.some(text => sameStep(target, text)));
+  if (repaired !== index) {
+    if (!tentative) return verdicts;
+    if (correction?.verdict === 'correct') {
+      return updated.map(v => v.status === 'first_divergence' ? { ...v, status: 'valid' as const } : v);
+    }
+    return stepMatchesRef ? updated.map(v => v.stepIndex === repaired ? { ...v, status: 'valid' as const } : v) : updated;
+  }
   return revalidateRepairedChain(updated, index, valid);
 }

@@ -63,25 +63,32 @@ it('MAN-250 HTTP 复盘只投影可订正的多步错答，拒绝无效修补并
       const paper = await api('POST', '/api/papers', {
         requestId: 'man250-paper', title: '力学卷',
         questions: [
-          { id: 'q1', kind: 'exact', prompt: '推导加速度', answers: [expected] },
+          { id: 'q1', kind: 'exact', prompt: '推导加速度', answers: [expected], explanation: '第 2 步公式变形有误' },
           { id: 'q2', kind: 'exact', prompt: '结果', answers: ['8'] },
           { id: 'q3', kind: 'exact', prompt: '写出名称', answers: ['牛顿'] },
           { id: 'q4', kind: 'exact', prompt: '再次推导', answers: [expected] },
           { id: 'q5', kind: 'exact', prompt: '求速度', answers: ['v=5'] },
+          { id: 'q6', kind: 'exact', prompt: '等价写法推导加速度', answers: [expected] },
         ],
       });
       expect(paper.status).toBe(201);
       const path = '/api/papers/' + paper.body.id;
       const submitted = await read('POST', path + '/attempts', {
         requestId: 'man250-submission',
-        answers: { q1: original, q2: '7', q3: '第一段\n第二段', q4: expected, q5: 's=10\nt=2\nv=6' },
+        answers: {
+          q1: original, q2: '7', q3: '第一段\n第二段', q4: expected, q5: 's=10\nt=2\nv=6', q6: 'ma=F\na=m/F\na=2',
+        },
       });
       expect(submitted.status, JSON.stringify(submitted.body)).toBe(200);
       const attempt = (await read('GET', path)).body.attempts[0]!;
-      expect(Object.keys(attempt.stepVerdicts!).sort()).toEqual(['q1', 'q5']);
+      expect(Object.keys(attempt.stepVerdicts!).sort()).toEqual(['q1', 'q5', 'q6']);
       expect(attempt.stepVerdicts?.q1?.map(s => s.status)).toEqual(['valid', 'first_divergence', 'unknown']);
+      expect(attempt.stepVerdicts?.q1?.[1]?.tentative).toBeUndefined();
       expect(attempt.stepVerdicts?.q5?.map(s => s.status)).toEqual(['unknown', 'unknown', 'first_divergence']);
       expect(attempt.stepVerdicts?.q5?.[2]?.tentative).toBe(true);
+      // 仅凭参考文本差异时保持 tentative，不把数学等价的 ma=F 钉死为已确认错误，且不阻止修补真正的第 2 步。
+      expect(attempt.stepVerdicts?.q6?.map(s => s.status)).toEqual(['first_divergence', 'unknown', 'unknown']);
+      expect(attempt.stepVerdicts?.q6?.[0]?.tentative).toBe(true);
       const route = path + '/attempts/' + attempt.id + '/step-repairs';
       const request = {
         requestId: 'man250-repair', itemId: 'q1', repairedStepIndex: 1, revisedStepText: 'a=F/m', attemptRev: attempt.rev,
@@ -100,6 +107,13 @@ it('MAN-250 HTTP 复盘只投影可订正的多步错答，拒绝无效修补并
       expect((await api('POST', route, { ...request, repairedStepIndex: 0 })).status).toBe(409);
       expect((await api('POST', route, { ...request, itemId: 'q4' })).status).toBe(409);
       expect((await read('GET', path)).body.attempts[0]?.corrections).toBeUndefined();
+      const equivRepair = await api('POST', route, {
+        ...request, requestId: 'man250-q6-step1', itemId: 'q6', repairedStepIndex: 1, revisedStepText: 'a=F/m',
+      });
+      expect(equivRepair.status).toBe(200);
+      expect((equivRepair.body.stepVerdicts as { stepIndex: number; status: string }[])[1]).toMatchObject({
+        stepIndex: 1, status: 'valid',
+      });
       const retry = await api('POST', route, { ...request, requestId: 'man250-retry', revisedStepText: 'a=mF' });
       expect(retry.status).toBe(200);
       expect((await read('GET', path)).body.attempts[0]?.stepVerdicts?.q1?.[1]).toMatchObject({
