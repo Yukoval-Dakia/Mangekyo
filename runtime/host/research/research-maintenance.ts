@@ -669,7 +669,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
           requestId: stableId('background-textbook', creation.dedupKey),
           draft: authored.draft,
           purpose: purposeFor(witnesses.map(w => w.id), true),
-          context: { hasSufficientBasis: true, ...topic, conceptIds: creation.conceptIds, witnesses },
+          context: { learner: host.learner, hasSufficientBasis: true, ...topic, conceptIds: creation.conceptIds, witnesses },
         });
         const at = clock().getTime();
         const outcome = await host.lockedTx(async tx => {

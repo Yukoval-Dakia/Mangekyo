@@ -30,6 +30,14 @@ export function isSpoilerText(text: string): boolean {
   return text.split(/\r?\n/).some(line => markedAnswerLine.test(line));
 }
 
+export function isSpoilerMarkup(source: string) {
+  if (isSpoilerText(source.replace(/<[^>]*>/g, '\n')) || /(?:答案|解析|评分标准|评分要点)\s*[：:]/u.test(source)) return true;
+  for (const match of source.matchAll(/\b([a-zA-Z_][\w-]*)["']?\s*[:=]/g)) {
+    if (isSpoilerBlockId(match[1])) return true;
+  }
+  return false;
+}
+
 export function withoutSpoilerBlocks<T>(entries: readonly T[]): T[] {
   const parents = new Map<string, unknown>();
   for (const entry of entries) {

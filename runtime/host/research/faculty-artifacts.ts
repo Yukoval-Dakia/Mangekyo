@@ -168,7 +168,7 @@ export function openFacultyArtifacts(
     representationPlan?: RepresentationResearchPlan,
   ) {
     const { summary, commands: [page, ...edges] } = await buildAuthoredTextbookCommands({
-      requestId: stableId(runId), draft, purpose: 'storage', context,
+      requestId: stableId(runId), draft, purpose: 'storage', context: { ...context, learner: host.learner },
     });
     if (!page) return { result: empty(emptyMsg) };
     const draftInput = { ...page.input, authoredEdges: edges.map(e => e.input) } as unknown as Record<string, Json>;

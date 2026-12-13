@@ -8,6 +8,7 @@ import {
 import { factId, stableId } from '@mangekyo/kernel/host-api';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { buildAuthoredTextbookCommands } from '../authoring.ts';
+import { parseTextbookPage } from '@mangekyo/module-content/views/asset-contract';
 import { projectElasticTextbook } from '@mangekyo/module-content/views/textbook-elastic';
 import { textbookShelfPage } from '@mangekyo/module-content/views/textbook-view';
 import { mockProviderSettings } from '../../companion/test/fixtures/studio-config.ts';
@@ -71,6 +72,61 @@ const unsafeLabCanvasCsp = {
     },
   ],
 };
+
+const diagram = { source: '<Card>观察双杆速度</Card>', fallback: '两杆速度逐渐接近。', title: '双杆实验' };
+
+it('prefers mkx, falls back to V2 and keeps independent formulas, checks, pinned questions and concept edges', async () => {
+  const conceptIds = [stableId('man282-momentum'), stableId('man282-induction')];
+  const questionId = stableId('man282-question');
+  const witnesses = [
+    ...conceptIds.map(id => ({ id, kind: 'concept', rev: 1 })),
+    { id: questionId, kind: 'question', rev: 3 },
+  ];
+  const lab = { kind: 'interactive', body: '', heading: '双杆', interaction: validLabV2 };
+  const broken = { ...diagram, source: '<Sim>fetch(url)</Sim>' };
+  const assist = { pageTitle: '动量', targetText: '双杆', action: 'interactive_lab' } as const;
+  expect(TextbookAssistSkill.parse({ ...lab, mkx: diagram }, '', assist)).toEqual({ kind: 'mkx', ...diagram });
+  for (const legacy of [{ interaction: validLabV2 }, { view: validLabV2 }, validLabV2]) {
+    expect(TextbookAssistSkill.parse({ ...legacy, mkx: broken }, '', assist))
+      .toMatchObject({ kind: 'interaction', view: { id: validLabV2.id } });
+  }
+  const check = {
+    heading: '微检验', kind: 'check', body: '末速度相等是否表示总动量为零？',
+    options: [{ text: '是' }, { text: '否', correct: true }], questionId,
+  };
+  const context = { topic: '动量', witnessFactIds: witnesses.map(w => w.id) };
+  const draft = TextbookAuthorSkill.parse({
+    title: '双杆', summary: '动量变化', sections: [
+      { ...lab, mkx: diagram },
+      { heading: '动量公式', kind: 'formula', body: '速度和质量决定动量。', latex: 'p=mv' },
+      check, { ...lab, mkx: broken }, { ...check, questionId: conceptIds[0] },
+    ],
+  }, '', { mode: 'full', context });
+  expect(draft.sections[0]?.interaction).toBeUndefined();
+  expect(draft.sections[3]?.interaction).toMatchObject({ id: validLabV2.id });
+  const result = await buildAuthoredTextbookCommands({
+    requestId: 'man282-build', context: { learner: studioLearner, witnesses, conceptIds }, draft,
+  });
+  const page = parseTextbookPage(result.commands[0]!.input.page);
+  expect(page.blocks.map(block => block.id)).toEqual([
+    'summary', 'section-1-lab', 'section-2-heading', 'section-2-body', 'section-2-formula',
+    'section-3-callout', 'section-3-question', 'section-4-lab', 'section-5-callout',
+  ]);
+  expect(page.blocks[1]).toEqual({ id: 'section-1-lab', parentId: null, body: { kind: 'mkx', ...diagram } });
+  expect(page.blocks[4]?.body).toEqual({ kind: 'formula', latex: 'p=mv' });
+  expect(page.blocks[5]?.body).toMatchObject({ text: expect.stringContaining('- [x] 否') });
+  expect(page.blocks[6]?.body).toEqual({
+    kind: 'reference', role: 'question', presentation: 'embed',
+    target: { type: 'content.asset', fact: { learner: studioLearner, id: questionId, rev: 3 }, anchor: { kind: 'whole' } },
+  });
+  expect(page.blocks[7]?.body).toMatchObject({ kind: 'interaction', view: { id: validLabV2.id } });
+  expect(textbookShelfPage({ ...page, blocks: page.blocks.slice(1) })).toMatchObject({ interactiveCount: 2, excerpt: diagram.fallback });
+  for (const id of conceptIds) {
+    expect(result.commands.map(c => c.input)).toContainEqual(expect.objectContaining({
+      edge: expect.objectContaining({ kind: 'explains', to: expect.objectContaining({ sourceUse: expect.objectContaining({ id }) }) }),
+    }));
+  }
+});
 
 describe('MAN-61 Living Textbook 2.0 authoring & sanitization', () => {
   it('sanitizes Living Textbook 2.0 sections, validates GenUI 3.0 interaction, and builds callout + native interaction blocks', async () => {
@@ -333,6 +389,12 @@ describe('MAN-61 openTextbook(...).assist sticky-safe co-authoring endpoint', ()
               usage: { model: 'mock-assist', reportedModel: 'mock-assist', durationMs: 5 },
             };
           }
+          if (input.action === 'interactive_lab' && input.note === '双杆') {
+            return assistTextbookBlockWithModel(input, {
+              provider: mockProviderSettings({ model: 'test', apiKey: '' }),
+              transport: async () => ({ model: 'test', content: JSON.stringify({ mkx: diagram }) }),
+            });
+          }
           if (input.action === 'interactive_lab') {
             return {
               body: { kind: 'interaction', view: validLabV2 },
@@ -408,6 +470,18 @@ describe('MAN-61 openTextbook(...).assist sticky-safe co-authoring endpoint', ()
         kind: 'interaction',
         view: { version: 2, id: 'lab-momentum' },
       });
+
+      const inserted = await textbook.assist({
+        learner: studioLearner, id: created.id, requestId: 'assist-req-mkx',
+        blockId: labRes.insertedBlockId, action: 'interactive_lab', note: '双杆',
+      });
+      expect(inserted.page.kind).toBe('textbook');
+      if (inserted.page.kind === 'textbook') {
+        const index = inserted.page.blocks.findIndex(b => b.id === labRes.insertedBlockId);
+        expect(inserted.page.blocks[index + 1]).toMatchObject({
+          id: inserted.insertedBlockId, parentId: null, body: { kind: 'mkx', ...diagram },
+        });
+      }
 
       // 3. micro_check inserts check callout block after b-pin; b-pin stays 100% untouched
       const checkRes = await textbook.assist({

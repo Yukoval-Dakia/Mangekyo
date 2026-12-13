@@ -27,7 +27,7 @@ export { manifestFactInputs, revalidateManifest } from './derivations/revalidate
 export { storeSettledValue } from './derivations/settled-value.ts';
 export { cancelPendingWork } from './work/index.ts';
 export {
-  isBusSpoilerProtected, isSpoilerBlockId, isSpoilerText, projectBusSpoilers, stripSpoilerFields, withoutSpoilerBlocks,
+  isBusSpoilerProtected, isSpoilerBlockId, isSpoilerMarkup, isSpoilerText, projectBusSpoilers, stripSpoilerFields, withoutSpoilerBlocks,
 } from './spoiler-policy.ts';
 export { classifyMutationToolError, cosineSimilarity, createBusScope, createToolError, guardAccess, rrfFuse } from './bus.ts';
 export {
