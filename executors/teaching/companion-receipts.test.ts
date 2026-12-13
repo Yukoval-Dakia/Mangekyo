@@ -183,10 +183,12 @@ it('MAN-299 挂起前暂存的 save_belief 与嘱托草案在续跑后完整提�
   });
   const ports = stubCompanionPorts();
   const committed: unknown[] = [];
+  let restoredCalcHandles: string[] = [];
   const runOnce = (answered: boolean) => {
     // 每次调用模拟跨进程重建空内存实例，验证检查点状态恢复。
     let staged: string[] = [];
     let workspaceWrites: { id: string; rev: number; title: string }[] = [];
+    let calcHandles: string[] = [];
     return executeCompanionTurn({
       slotKey, slotType, ledger, memoryTurn: slotKey, learningV1: true, settings, grants: [], mcpServers: [],
       allowDirectiveDraft: true, interaction: makeInteraction(answered),
@@ -231,11 +233,20 @@ it('MAN-299 挂起前暂存的 save_belief 与嘱托草案在续跑后完整提�
           if (name === 'open_learning') return { ok: true, data: { id: openedId, title: '受力分析笔记' } };
           if (name === 'save_page') {
             workspaceWrites.push({ id: 'page-before-suspend', rev: 1, title: '牛顿定律' });
+            calcHandles.push('@calc_chart_1');
             return { ok: true, data: { status: 'saved', id: 'page-before-suspend' } };
           }
           expect(name).toBe('save_belief');
           staged.push('mem-before-suspend');
           return { ok: true, data: { status: 'pending' } };
+        },
+        snapshot: () => (calcHandles.length ? { calcHandles: [...calcHandles] } : undefined),
+        restore: state => {
+          const items = (state as { calcHandles?: string[] } | undefined)?.calcHandles;
+          if (Array.isArray(items)) {
+            calcHandles = [...items];
+            restoredCalcHandles = [...items];
+          }
         },
         writeKeys: () => [], preparePython: async () => ({ ok: true, values: [] }),
         authorizeHandles: async () => ({ ok: true }), writes: () => [...workspaceWrites],
@@ -252,6 +263,7 @@ it('MAN-299 挂起前暂存的 save_belief 与嘱托草案在续跑后完整提�
   });
   const feedback = await runOnce(true);
   expect(committed).toEqual(['mem-before-suspend']);
+  expect(restoredCalcHandles).toEqual(['@calc_chart_1']);
   expect(feedback.message).toBe(replyWithCite);
   expect(feedback.standingDirectiveDraft).toMatchObject({ match: { kind: 'paper_returned' } });
   expect(feedback.writes).toEqual([

@@ -2,7 +2,7 @@ import { expect, vi } from 'vitest';
 import { acknowledgeStartedWork, relayPending } from '../../../../kernel/src/work/index.ts';
 import { createAgentCheckpointStore } from '@mangekyo/kernel/host-api';
 import { responseFrame, sseResponse, toolCall } from '../../../../executors/teaching/test/chat.ts';
-import { stableId, studioLearner } from '../../core/identity.ts';
+import { learningToolsMethod, stableId, studioLearner } from '../../core/identity.ts';
 import { openStudio, getSession } from '../sessions.ts';
 import pg from 'pg';
 import { testDatabaseUrl } from '../../../../kernel/test/learner-database.ts';
@@ -174,10 +174,11 @@ studioPgTest('MAN-299 挂起前 save_belief 暂存写入在真实 PG 续跑完�
     }
     return sseResponse(responseFrame({ content: '已记住你的偏好，我们继续。' }, model, 'stop') + 'data: [DONE]\n\n');
   });
+  const lane = { deriver: learningToolsMethod };
   const runWorker = () => relayPending(db, async (_, intent) => {
-    const ref = await acknowledgeStartedWork(db, intent, 'pending');
+    const ref = await acknowledgeStartedWork(db, intent, lane);
     if (ref) await teach(db, ref);
-  }, 'pending');
+  }, lane);
   try {
     const started = await api('POST', '/api/sessions', {
       caseId: 'companion', requestId: 'suspend-with-memory', question: '请记住我喜欢先画受力图，再考考我。', route,

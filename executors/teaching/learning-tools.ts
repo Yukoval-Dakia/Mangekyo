@@ -117,6 +117,8 @@ export type LearningTools = {
   ): Promise<LearningError | { ok: true; values: readonly PythonReadValue[]; warnings?: readonly LearningError[] }>;
   authorizeHandles(steps: readonly number[], consumerStep: number): Promise<LearningError | { ok: true }>;
   persistCalcArtifacts?(artifacts: readonly CalculationArtifact[], step: number): Promise<readonly PersistedCalcArtifact[]>;
+  snapshot?: () => unknown;
+  restore?: (state: unknown) => void;
   onDelivered?(range: DeliveredToolRange): void;
   writes(): readonly WorkspaceWriteReceipt[];
 };

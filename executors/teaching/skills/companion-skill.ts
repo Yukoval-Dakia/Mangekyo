@@ -610,30 +610,38 @@ export async function executeCompanionTurn<
     readonly memory?: unknown;
     readonly directive?: StandingDirectiveDraft;
     readonly workspace?: unknown;
+    readonly learningTools?: unknown;
     readonly citations?: readonly string[];
     readonly mounted?: readonly string[];
   };
   const interaction = !teachingCraft?.sealedAssessment && !teachingCraft?.carePaused ? params.interaction : undefined;
   const applyTurnState = (saved: unknown) => {
     if (!saved || typeof saved !== 'object') return;
-    const { memory, directive, workspace: savedWorkspace, citations, mounted } = saved as SuspendedTurnState;
+    const { memory, directive, workspace: savedWorkspace, learningTools: savedTools, citations, mounted } =
+      saved as SuspendedTurnState;
     if (memory !== undefined) turnMemory?.restore?.(memory);
     if (directive) standingDirectiveDraft = directive;
     if (savedWorkspace !== undefined) workspace?.restore?.(savedWorkspace);
+    if (savedTools !== undefined) toolsV1?.restore?.(savedTools);
     if (Array.isArray(citations)) restoredCitations = citations.filter((id): id is string => typeof id === 'string');
     if (Array.isArray(mounted)) restoredMounted = mounted.filter((id): id is string => typeof id === 'string');
   };
   const captureTurnState = (): SuspendedTurnState | undefined => {
     const memory = turnMemory?.used() ? turnMemory.snapshot?.() : undefined;
     const savedWorkspace = workspace?.snapshot?.();
+    const savedTools = toolsV1?.snapshot?.();
     const agent = readAgentState?.();
     const citations = agent?.citations.length ? agent.citations : restoredCitations.length ? restoredCitations : undefined;
     const mounted = agent?.mounted.length ? agent.mounted : restoredMounted.length ? restoredMounted : undefined;
-    if (memory === undefined && !standingDirectiveDraft && savedWorkspace === undefined && !citations && !mounted) return undefined;
+    if (
+      memory === undefined && !standingDirectiveDraft && savedWorkspace === undefined &&
+      savedTools === undefined && !citations && !mounted
+    ) return undefined;
     return {
       ...(memory !== undefined && { memory }),
       ...(standingDirectiveDraft && { directive: standingDirectiveDraft }),
       ...(savedWorkspace !== undefined && { workspace: savedWorkspace }),
+      ...(savedTools !== undefined && { learningTools: savedTools }),
       ...(citations && { citations }),
       ...(mounted && { mounted }),
     };
