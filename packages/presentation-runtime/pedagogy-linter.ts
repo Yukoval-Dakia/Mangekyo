@@ -112,10 +112,10 @@ const entities: Record<string, string> = {
   alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', theta: 'θ', lambda: 'λ', mu: 'μ', pi: 'π', sigma: 'σ', omega: 'ω',
   Delta: 'Δ', Sigma: 'Σ', Omega: 'Ω', mdash: '—', ndash: '–', hellip: '…', ldquo: '“', rdquo: '”', lsquo: '‘', rsquo: '’',
 };
-const lossyInline = /<(?:sup|sub|ruby|rt|rp)\b/i;
+const lossyInline = /<(?:sup|sub|ruby|rt|rp|pre)\b/i;
 const hiddenCss = new RegExp(
   '(?:display\\s*:\\s*none|visibility\\s*:\\s*(?:hidden|collapse)'
-    + '|opacity\\s*:\\s*0(?:\\.0+)?(?:\\s*[;}\'"]|$)|content-visibility\\s*:\\s*hidden)',
+    + '|opacity\\s*:\\s*0(?:\\.0+)?(?:\\s*[;}\'"]|$)|content-visibility\\s*:\\s*hidden|white-space\\s*:\\s*pre)',
   'i',
 );
 const hiddenAttr = /<[a-z][^>]*\s(?:hidden(?:\s*=|\s|\/|>)|aria-hidden\s*=\s*['"]?true\b)/i;
@@ -182,13 +182,24 @@ function themeStyle(css: string, reject: () => void) {
     (_, delimiter, property, value) => delimiter + property + semantic(value, reject));
 }
 function themeMarkup(markup: string, reject: () => void) {
-  return markup.replace(tags, (raw, name) => !name ? raw : raw.replace(attributes,
-    (attr: string, key: string, quoted: string, single: string, bare: string) => {
-      const value = quoted ?? single ?? bare;
-      if (/^style$/i.test(key)) return attr.replace(value, () => themeStyle(value, reject));
-      if (!/^(fill|stroke|color|stop-color)$/i.test(key)) return attr;
-      return attr.replace(value, () => semantic(value, reject));
-    })).replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_, start, css, end) => start + themeStyle(css, reject) + end);
+  let maskDepth = 0;
+  return markup.replace(tags, (raw, name) => {
+    if (!name) return raw;
+    const tag = name.toLowerCase();
+    if (tag === 'mask') {
+      if (raw.startsWith('</')) maskDepth = Math.max(0, maskDepth - 1);
+      else if (!raw.endsWith('/>')) maskDepth++;
+      return raw;
+    }
+    if (maskDepth > 0 || raw.startsWith('</')) return raw;
+    return raw.replace(attributes,
+      (attr: string, key: string, quoted: string, single: string, bare: string) => {
+        const value = quoted ?? single ?? bare;
+        if (/^style$/i.test(key)) return attr.replace(value, () => themeStyle(value, reject));
+        if (!/^(fill|stroke|color|stop-color)$/i.test(key)) return attr;
+        return attr.replace(value, () => semantic(value, reject));
+      });
+  }).replace(/(<style\b[^>]*>)([\s\S]*?)(<\/style>)/gi, (_, start, css, end) => start + themeStyle(css, reject) + end);
 }
 
 function lintCanvas(

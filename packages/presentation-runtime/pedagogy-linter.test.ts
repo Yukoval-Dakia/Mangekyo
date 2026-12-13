@@ -144,6 +144,7 @@ describe('ArtifactPedagogyLinter (MAN-96)', () => {
       '<style>.hidden{display:none}</style><p>题目</p><p class="hidden">答案</p>',
       '<p>题目</p><p style="visibility:hidden">答案</p>',
       '<p>题目</p><p hidden>答案</p>',
+      '<pre><code>if x:\n    print(x)\nprint("done")</code></pre>',
     ]) {
       const preserved = makeCanvasArtifact({ markup: lossy });
       expect(lintArtifactPedagogy(preserved).view.sections[0]!.nodes[0]!.kind).toBe('micro_canvas');
@@ -178,6 +179,15 @@ describe('ArtifactPedagogyLinter (MAN-96)', () => {
     expect(lintArtifactPedagogy(lint.view).findings).toEqual([]);
     const fixedHue = makeCanvasArtifact({ markup: '<svg><path stroke="#3559cf" /></svg>' });
     expect(lintArtifactPedagogy(fixedHue)).toMatchObject({ ok: false, selfHeal: { code: 'HARDCODED_DEAD_COLOR' } });
+    const luminanceMask = makeCanvasArtifact({
+      markup: '<svg viewBox="0 0 40 40"><defs><mask id="m"><rect width="40" height="40" fill="#fff"/>'
+        + '<circle cx="20" cy="20" r="8" fill="#000"/></mask></defs>'
+        + '<rect width="40" height="40" fill="var(--primary)" mask="url(#m)"/></svg>',
+    });
+    const maskLint = lintArtifactPedagogy(luminanceMask);
+    expect(maskLint.ok).toBe(true);
+    expect(maskLint.findings).toEqual([]);
+    expect(maskLint.view.sections[0]!.nodes[0]).toEqual(luminanceMask.sections[0]!.nodes[0]);
     const nearBudget = makeCanvasArtifact({ style: 'a{color:#000}'.repeat(1100) });
     expect(lintArtifactPedagogy(nearBudget)).toMatchObject({ ok: false, selfHeal: { code: 'INVALID_CANVAS' } });
   });
