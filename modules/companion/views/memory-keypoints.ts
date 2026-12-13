@@ -34,6 +34,7 @@ export type KeypointBrief = {
   readonly stats: { readonly hardCount: number; readonly softCount: number; readonly bytes: number };
 };
 export type NetworkSignal = {
+  readonly remediated?: boolean;
   readonly id: string; readonly kind: string; readonly title: string;
   readonly mastery: { level: string; score: number | null; retrievability: number | null; evidenceCount: number };
   readonly misconceptions: readonly { id: string; summary: string; status: string; supportCount: number; contradictCount: number }[];
@@ -153,6 +154,8 @@ export function walkMemoryGraph<Ref extends { id: string; rev: number }>(
   return { nodes, candidates, witnesses, omitted, graph: { nodeCount: nodes.size, edgeCount, capped } };
 }
 
+export const remediatedCaption = '订正后已经做对了，再练一次会更稳。';
+
 const MASTERY_WHY: Record<string, string> = {
   fragile: '近期独立作答仍出错，需要先巩固。',
   developing: '已有进展但未稳定，继续观察。',
@@ -194,7 +197,8 @@ export function softKeypointsFromSignals(
       candidates.push({
         lane: 'soft', topic: 'mastery', priority: 10,
         text: `${title}需巩固${verdicts ? `，近次作答${verdicts}` : ''}`,
-        state: signal.mastery.level, why: MASTERY_WHY[signal.mastery.level] ?? MASTERY_WHY.unknown!,
+        state: signal.mastery.level,
+        why: signal.remediated ? remediatedCaption : MASTERY_WHY[signal.mastery.level] ?? MASTERY_WHY.unknown!,
         path, sourceRefs: refs, truncated: false,
       });
     }

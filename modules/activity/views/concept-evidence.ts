@@ -185,6 +185,7 @@ export async function readConceptAttemptEvidence(
 ): Promise<{
   readonly attempts: readonly ConceptEvidenceRow[];
   readonly incompleteConceptIds: ReadonlySet<string>;
+  readonly unassistedRetries?: ReadonlySet<string>;
   readonly windowTruncated?: boolean;
 }> {
   const unavailable = (error: unknown) => isFactUnavailableOrDenied(error) || isUnavailable(error);
@@ -205,6 +206,7 @@ export async function readConceptAttemptEvidence(
   const correctionsByItem = await gradedCorrections(correctionIds, following);
   const readItem = openMountedWorkbookItems(tx, read, unavailable);
   const attempts: ConceptEvidenceRow[] = [];
+  const unassistedRetries = new Set<string>();
   const openAttempt = async (id: FactId) => {
     const submission = await following(id);
     if (!submission || (submission.type !== posttestSubmissionType && submission.type !== workbookAttemptType)) return;
@@ -304,7 +306,8 @@ export async function readConceptAttemptEvidence(
     };
     for (const item of questions) {
       const { question, matched } = item;
-      const { process } = await readItem(submission.ref, paperFact.ref, question.id, birth.tick, paperBirth);
+      const { process, unassistedRetry } = await readItem(submission.ref, paperFact.ref, question.id, birth.tick, paperBirth);
+      if (unassistedRetry) unassistedRetries.add(`${submission.ref.id}:${submission.ref.rev}:${question.id}`);
       if (process.exposure.kind === 'unknown') continue;
       const { outcome, scoreNorm, projected, appeal } = await itemGrade(item);
       const authorized = await authorizeConceptTargets(following, matched, question, paperFact.ref, outcome, projected?.criteria);
@@ -336,7 +339,7 @@ export async function readConceptAttemptEvidence(
     if (opened.submission.type === posttestSubmissionType) await appendPosttest(opened);
     else await appendWorkbook(opened);
   }
-  return { attempts, incompleteConceptIds, windowTruncated };
+  return { attempts, incompleteConceptIds, windowTruncated, unassistedRetries };
 }
 
 export async function readPaperConceptQuestions(

@@ -55,7 +55,7 @@ async function checkExternalFact(
 }
 
 type RecordFlowOptions = {
-  workbookEvidence?: boolean;
+  workbookEvidence?: boolean | Awaited<ReturnType<typeof readConceptAttemptEvidence>>;
   purpose?: string;
   maySend?: ExternalSourceRecipient;
   excludedIds?: ReadonlySet<string>;
@@ -149,9 +149,9 @@ async function loadRecordFlow(
   const workbookEvidence = new Map<string, { helpLevel: string; concepts: Set<string> }>();
   const snap = { ...indexRecordFlowSnapshot(allowed, derivations), workbookEvidence };
   if (!options.workbookEvidence || !allowed.some(fact => fact.type === workbookAttemptType)) return { snap, snapshots };
-  const { attempts, incompleteConceptIds } = await readConceptAttemptEvidence(
-    tx, basis, conceptLinksFromSnap(snap), isFactUnavailable,
-  );
+  const { attempts, incompleteConceptIds, unassistedRetries } = options.workbookEvidence === true
+    ? await readConceptAttemptEvidence(tx, basis, conceptLinksFromSnap(snap), isFactUnavailable)
+    : options.workbookEvidence;
   for (const { submission, itemId, conceptId, helpLevel } of attempts) {
     if (submission.type !== workbookAttemptType || !itemId || incompleteConceptIds.has(conceptId)) continue;
     const key = `${submission.id}:${submission.rev}:${itemId}`;
@@ -159,16 +159,16 @@ async function loadRecordFlow(
     group.concepts.add(conceptId);
     workbookEvidence.set(key, group);
   }
-  return { snap, snapshots };
+  return { snap: { ...snap, ...(unassistedRetries && { unassistedRetries }) }, snapshots };
 }
 
 export const loadAuthorizedRecordFlowSnapshot = (tx: ReadTransaction, options: RecordFlowOptions = {}) =>
   loadRecordFlow(tx, options, revalidateManifest);
 
 export const loadRecordFlowSnapshot = async (tx: ReadTransaction, excludedIds: ReadonlySet<string> = new Set()) =>
-  (await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'storage', excludedIds })).snap;
+  (await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'storage', excludedIds, workbookEvidence: true })).snap;
 
 export const readWorkspaceRecordFlow = async (tx: ReadTransaction, id: string, excludedIds: ReadonlySet<string> = new Set()) => {
-  const { snap } = await loadRecordFlow(tx, { excludedIds }, revalidateSnapshotManifest);
+  const { snap } = await loadRecordFlow(tx, { excludedIds, workbookEvidence: true }, revalidateSnapshotManifest);
   return projectRecordFlow(id, snap);
 };

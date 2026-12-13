@@ -147,7 +147,9 @@ async function openLearningBatch(
   read: (ref: string | SourceRefV1, track: SourceTrack) => Promise<OpenedLearningRecord | undefined>,
 ) {
   let flowSnapPromise: ReturnType<typeof loadAuthorizedRecordFlowSnapshot> | undefined;
-  const getFlowSnap = () => (flowSnapPromise ??= loadAuthorizedRecordFlowSnapshot(tx, { purpose, maySend: access.maySend }));
+  const getFlowSnap = () => (flowSnapPromise ??= loadAuthorizedRecordFlowSnapshot(tx, {
+    purpose, maySend: access.maySend, workbookEvidence: true,
+  }));
   function authorizedFlow({ snap, snapshots }: Awaited<ReturnType<typeof getFlowSnap>>, id: string, pinnedPage: boolean) {
     const projection = projectAgentRecordFlow(id, snap);
     if (!projection || !projection.witnessFactIds.every(fid => snapshots.has(fid))) return;

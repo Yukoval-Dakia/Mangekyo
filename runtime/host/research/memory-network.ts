@@ -7,7 +7,7 @@ import { readGoal } from '@mangekyo/module-activity/views/learning-overview';
 import { isInt32Revision, isNonEmptyString, isStorable, isUlid } from '@mangekyo/module-activity/views/validation';
 import { claimType } from '@mangekyo/module-companion/views/claim';
 import {
-  assembleKeypointBrief, softKeypointsFromSignals,
+  assembleKeypointBrief, remediatedCaption, softKeypointsFromSignals,
   type KeypointBrief, type KeypointCandidate, type NetworkSignal, type OmissionCause,
 } from '@mangekyo/module-companion/views/memory-keypoints';
 import cognitiveRebuttal from '@mangekyo/module-learner/facts/cognitive-rebuttal';
@@ -162,7 +162,8 @@ async function readMemoryNetwork({
       ...(item.evidenceHref ? { href: item.evidenceHref } : {}),
     }));
     const history = misconceptions.flatMap(item => histories.get(item.id) ?? []);
-    const statusText = status === 'unknown' && rhythm ? '已有独立作答记录，掌握状态待确认。' : STATUS_TEXT[status];
+    const statusText = signal.remediated && status !== 'steady' ? remediatedCaption
+      : status === 'unknown' && rhythm ? '已有独立作答记录，掌握状态待确认。' : STATUS_TEXT[status];
     return {
       conceptId: signal.id, title: signal.title, status, statusText, attempts,
       ...(rhythm ? { recoveryRhythm: { ...rhythm.pair, text: recoveryRhythmCaption(rhythm.pair) } } : {}),
