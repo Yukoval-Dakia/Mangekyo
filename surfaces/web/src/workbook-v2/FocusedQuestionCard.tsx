@@ -7,6 +7,7 @@ import {
 import { foldTexEscapes, StructuredBlocks, structuredBlocksFromUnknown, type StructuredBlockWire } from '../iqdb.tsx';
 import { QuietFeynmanInvite } from '../feynman-ui';
 import { assessmentNote } from '../learning-labels.ts';
+import { normalizeMathDelimiters } from '../math-blocks.ts';
 import MathText from '../math-text.tsx';
 import { MarkLayer, type MarkedSpan } from '../memorize/MarkLayer';
 import { ArtifactView } from '../presentation/ArtifactView.tsx';
@@ -392,6 +393,8 @@ export function FocusedQuestionCard(props: FocusedQuestionCardProps | BlindStrat
     // Render only the pinned text. Markdown images, structured blocks, reading
     // references, attachments and review tools all require the question grant.
     const { question, index, total, assessment, reviewAttachments } = props;
+    // Keep inline math on one line even when Markdown treats a lone CR as a paragraph break.
+    const prompt = question.prompt.replace(/\r\n?/g, '\n');
     const answer = formatSubmittedAnswer(props.submittedAnswer === undefined ? props.feedback?.answer : props.submittedAnswer, '');
     const media = question.blocks?.length || question.sharedMaterials?.length || reviewAttachments?.length ||
       (question.kind === 'bank' && question.interaction != null);
@@ -403,7 +406,9 @@ export function FocusedQuestionCard(props: FocusedQuestionCardProps | BlindStrat
           <Chip tone="sage">第 {index + 1} / {total} 题</Chip>
           {assessment && <Chip>{verdictMeta(assessment)?.label}{score && ` 得分 ${score.earned} / ${score.maximum}`}</Chip>}
         </header>
-        <div className="wbv2-prompt" style={{ whiteSpace: 'pre-wrap' }}>{question.prompt}</div>
+        <div className="wbv2-prompt" style={{ whiteSpace: 'pre-wrap' }}>
+          <MathText text={normalizeMathDelimiters(foldTexEscapes(prompt))} mathOnly />
+        </div>
         {Boolean(media) && <p className="wbv2-attach-note info">正在准备附加材料…</p>}
         {answer && <FeedbackRow label="你的作答"><span style={{ whiteSpace: 'pre-wrap' }}>{answer}</span></FeedbackRow>}
       </article>

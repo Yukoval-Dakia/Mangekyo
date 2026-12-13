@@ -27,6 +27,32 @@ describe('MAN-77 workbook focus experience', () => {
     vi.restoreAllMocks();
   });
 
+  it('MAN-321 交卷后只允许冻结文本时排版题干公式，隔离外链、附加材料和批阅工具', async () => {
+    const question: FocusedQuestion = {
+      id: 'physics', kind: 'numeric', unit: null,
+      prompt: '导轨间距为 $L_1=L$、\\\\(L_2=2L\\\\)，求 $v_1 / v_2$。\n[参考](https://example.org/)\n' +
+        '$x\r\r![题图](https://example.org/q.png)\r\ry$',
+      blocks: [{ kind: 'text', id: 'extra', text: '未授权的结构化材料' }],
+    };
+    const submittedAnswer = '$2$ ![作答](https://example.org/answer.png)';
+    const view = await mountComponent(
+      <FocusedQuestionCard paperId="paper-1" index={0} total={1} question={question}
+        answer="" onAnswer={() => {}} submitted frozenTextOnly submittedAnswer={submittedAnswer}
+        reviewAttachments={[{ originalId: 'photo', rev: 1, url: '/attachment.png', available: true }]}
+        assessEligible onAssess={() => {}}
+        assessmentDestination={{ model: 'model', baseUrl: 'https://example.org', authorized: true, scope: 'paper' }} />,
+    );
+    try {
+      const prompt = view.container.querySelector('.wbv2-prompt')!;
+      expect(prompt.querySelectorAll('.katex')).toHaveLength(3);
+      expect(prompt.textContent).not.toContain('$L_1=L$');
+      expect(prompt.textContent).not.toContain('$v_1 / v_2$');
+      expect(view.container.querySelector('.wbv2-feedback-value')?.textContent).toBe(submittedAnswer);
+      expect(view.container.textContent).not.toContain('未授权的结构化材料');
+      expect(view.container.querySelector('img, a, .iqdb-blocks, .wbv2-review-attach, button')).toBeNull();
+    } finally { await view.unmount(); }
+  });
+
   it('MAN-150 订正记录确认后才邀请，用题干开启同伴讲解', async () => {
     const card = (recorded: boolean) => (
       <FocusedQuestionCard paperId="paper-1" index={0} total={1} question={CHOICE_QUESTION}
