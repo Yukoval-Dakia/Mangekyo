@@ -95,7 +95,7 @@ const host = (events: readonly EvidenceEventV1[], omissions: CanonicalEvidenceSl
               representation: null,
               context: null,
               method: null,
-              uncertainty: { kind: 'interval', low: 0.1, high: 0.9 },
+              uncertainty: { kind: 'interval', low: ev.concept_ids[0] === 'solid' ? 0.4 : 0.1, high: 0.9 },
               evidence_refs: [{ ref: ev.ref, rev: ev.rev }],
               r_now: ev.outcome === 'incorrect' ? 0.45 : ev.concept_ids[0] === 'fading' ? 0.5 : 0.8,
             })),
@@ -265,7 +265,7 @@ it('projects real Python cognition@6.1 mastery on Postgres and hides revoked nod
   ),
 );
 
-it('transitions multi-novelty (same->isomorphic) to solid and stays conservative across representations', { timeout: 20_000 }, async ({
+it('keeps wide multi-novelty predictions fading and accepts narrow multi-item evidence', { timeout: 20_000 }, async ({
   onTestFinished,
 }) => {
   const python = createPythonDeriverHost();
@@ -301,8 +301,10 @@ it('transitions multi-novelty (same->isomorphic) to solid and stays conservative
       event('c-rep', 18, 'correct', 'independent', '2026-11-21T10:00:00.000Z', 'isomorphic', 'symbolic'),
     ],
   );
-  expect(view.concepts[0]).toMatchObject({ conceptId: 'c-prog', status: 'solid', independentAttempts: 4 });
-  expect(view.concepts[0]!.retrievability!).toBeGreaterThan(0.6);
+  expect(view.concepts[0]).toMatchObject({ conceptId: 'c-prog', status: 'fading', independentAttempts: 4 });
+  expect(view.concepts[0]!.retrievability!).toBeGreaterThan(0.72);
+  const [low, high] = view.concepts[0]!.masteryInterval!;
+  expect(high - low).toBeGreaterThan(0.5);
   expect(view.concepts[1]).toMatchObject({ conceptId: 'c-rep', status: 'fading', independentAttempts: 4 });
   expect(view.concepts[1]!.retrievability!).toBeLessThan(view.concepts[0]!.retrievability!);
 
@@ -340,4 +342,24 @@ it('MAN-221 does not treat the dynamic review target as a 60 percent forecast', 
     expect(masteryCrossing(time, target)).toBeUndefined();
   }
   expect(masteryCrossing('invalid', 0.6)).toBeUndefined();
+});
+
+it.each([
+  [0.66, [0.17, 0.95]],
+  [0.66, [0.50, 0.90]],
+  [0.90, [0.17, 0.95]],
+] as const)('MAN-288 概念保持率 %f、区间 %j 时，窄区间作答轴不能单独使图谱显示已稳', async (r_now, interval) => {
+  const { evidenceFor, evaluator } = host([event('solid', 1, 'correct')]);
+  const view = await projectGraphConceptMastery(
+    { ...scope, concepts: [{ conceptId: 'solid' }] },
+    evidenceFor(['solid']),
+    {
+      ...evaluator,
+      evaluate: async slice => ({
+        ...await evaluator.evaluate(slice),
+        beliefs_v2: [{ kc_id: 'solid', state: 'observed', r_now, interval }],
+      }),
+    },
+  );
+  expect(view.concepts[0]).toMatchObject({ status: 'fading', masteryInterval: interval });
 });

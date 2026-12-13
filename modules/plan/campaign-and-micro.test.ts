@@ -289,3 +289,43 @@ it('MAN-132 考后减压覆盖过期冲刺规则，显式手动切换仍优先',
   expect(postExamPlan.campaign).toBe('recovery');
   expect(postExamPlan.examSchedule.recent?.scope).toEqual(['大学物理·波动光学']);
 });
+
+const savedSprint: PlanRule = { kind: 'campaign', campaign: 'sprint' };
+
+it.each([
+  [1, 'decompress', 'deadline'],
+  [2, 'decompress', 'deadline'],
+  [3, 'steady', 'default'],
+  [6, 'steady', 'default'],
+  [28, 'steady', 'default'],
+] as const)('MAN-288 考后第 %i 天不会复活过期冲刺规则', (daysSinceExam, phase, source) => {
+  const now = `2026-12-${String(1 + daysSinceExam).padStart(2, '0')}T09:00:00+08:00`;
+  const rules = [exam, savedSprint];
+  expect(resolveCampaignState({ now, rules })).toMatchObject({ phase, source, daysToExam: null, daysSinceExam });
+  expect(
+    planToday({
+      now,
+      timeZone: 'Asia/Shanghai',
+      rules,
+      candidates: [],
+      constraints: { budget_min: 60, locks: [], deadlines: [] },
+    }).campaign,
+  ).toBe(phase === 'decompress' ? 'recovery' : phase);
+});
+
+it('MAN-288 下一场考试进入 14 天窗口仍冲刺，未登记任何考试时保留规则', () => {
+  const now = '2026-12-07T09:00:00+08:00';
+  const next = { ...exam, date: '2026-12-21' };
+  for (const rules of [
+    [exam, next],
+    [exam, savedSprint, next],
+  ]) {
+    expect(resolveCampaignState({ now, rules })).toMatchObject({
+      phase: 'sprint',
+      daysSinceExam: 6,
+      daysToExam: 14,
+      activeExamDate: next.date,
+    });
+  }
+  expect(resolveCampaignState({ now, rules: [savedSprint] })).toMatchObject({ phase: 'sprint', source: 'rule' });
+});

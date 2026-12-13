@@ -199,12 +199,12 @@ describe('MAN-221 exam threshold evidence', () => {
 
   it('distinguishes a current observation at 0.60 from a future projection', () => {
     const result = projectExamDayDecay(
-      [0.5999, 0.6, 0.6001].map(retrievability => ({ ...node, retrievability })),
+      [...[0.5999, 0.6, 0.6001, 0.72].map(retrievability => ({ ...node, retrievability })), { ...node, status: 'fading' }],
       asOf,
       asOf,
     );
-    expect(result.nodes.map(n => n.projectedStatus)).toEqual(['fading', 'fading', 'steady']);
-    expect(result.nodes.map(n => n.willCrossBeforeTarget)).toEqual([true, true, false]);
+    expect(result.nodes.map(n => n.projectedStatus)).toEqual(['fading', 'fading', 'fading', 'steady', 'fading']);
+    expect(result.nodes.map(n => n.willCrossBeforeTarget)).toEqual([true, true, false, false, false]);
     expect(result.crossingBeforeTargetCount).toBe(2);
   });
 

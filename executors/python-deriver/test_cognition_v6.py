@@ -78,3 +78,44 @@ class FatigueStoppingSignalTest(unittest.TestCase):
         )
         self.assertNotEqual(signal["reason"], "fatigue_early_stop")
         self.assertIsNone(signal["fatigue_kind"])
+
+
+class ColdStartTest(unittest.TestCase):
+    def replay(self, days, outcome="correct", novelty="same", as_of=None, version="cognition@6.1"):
+        events = [{
+            "ref": f"answer-{i}", "rev": 1, "occurred_at": f"2026-12-{day:02d}T08:{i:02d}:00Z",
+            "concept_ids": ["mechanics"], "help_level": "independent",
+            "item_novelty": novelty, "outcome": outcome,
+        } for i, day in enumerate(days)]
+        result = derive({
+            "as_of_at": f"2026-12-{as_of or days[-1]:02d}T08:10:00Z", "events": events, "candidate_pool": [],
+        }, method_version=version)
+        self.assertEqual(result["prior_bundle"]["status"], "verified_file")
+        belief = result["beliefs_v2"][0]
+        self.assertEqual(belief["state"], "observed")
+        self.assertLessEqual(belief["interval"][0], belief["probability"])
+        self.assertLessEqual(belief["probability"], belief["interval"][1])
+        return belief
+
+    def test_two_misses_lower_probability_and_upper_bound(self):
+        for novelty in ("same", "isomorphic", "transfer"):
+            with self.subTest(novelty=novelty):
+                first = self.replay([1], "incorrect", novelty)
+                second = self.replay([1, 2], "incorrect", novelty)
+                self.assertLess(second["probability"], first["probability"])
+                self.assertLess(second["probability"], 0.5)
+                self.assertLess(second["interval"][1], first["interval"][1])
+                self.assertLess(second["interval"][1], 0.90)
+
+    def test_spaced_recall_grows_stability_without_granting_transfer_or_cramming_credit(self):
+        days = [1, 3, 6, 10, 15]
+        curve = [self.replay(days[:n])["stability_days"] for n in range(1, 6)]
+        self.assertTrue(all(a < b for a, b in zip(curve, curve[1:])))
+        self.assertGreater(curve[-1], 1.6 * curve[0])
+        self.assertLess(self.replay([1] * 5)["stability_days"], 1.2 * curve[0])
+        self.assertLess(curve[-1], self.replay(days, novelty="isomorphic")["stability_days"])
+        last = self.replay(days)
+        paused = self.replay(days, as_of=31)
+        self.assertLess(paused["r_now"], last["r_now"])
+        self.assertLess(paused["probability"], last["probability"])
+        self.assertGreater(paused["interval"][1] - paused["interval"][0], 0.50)

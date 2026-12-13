@@ -19,7 +19,7 @@ from cognition_primitives import (
     ALPHA_SPACE_DEFAULT, BASE_S_LONG, EPS, ERROR_LOSS, FIRE_MAX_PATH_WEIGHT, FIRE_MIN_DURATION_MS,
     FIRE_SPEED_GATE_MS, FIRE_THETA_GATE, GH_NODES, GH_WEIGHTS, INIT_S_SHORT, KLI_COSTS, KLI_PROFILES,
     KNOWLEDGE_FORMS, MAX_STABILITY_DAYS, MIN_STABILITY_DAYS, NOVELTY, REFERENCE_PEEK_FIRE_MULT,
-    RHO_GRAPH, RT_FLUENCY_REF_MS, TAU_ENC_DAYS, TAU_PROBE_SQ,
+    RHO_GRAPH, RT_FLUENCY_REF_MS, SHIPPED_PRIOR_BUNDLE_VERSION, TAU_ENC_DAYS, TAU_PROBE_SQ,
     _build_encompassing_closure, _build_reverse_encompassing_closure, _clamp, _clamp_item_model,
     _confidence_weight, _days_to_iso, _extract_observations, _gh_predict, _parse_graph, _sigmoid,
     _stability_transition, _ts_to_days, _unit_recall_gain, anchored_long_retention, compute_crossing,
@@ -207,7 +207,7 @@ class CausalCognitiveState:
         )
         return p_phys, pred_var, r_map, r_long_map, r_short_map, i_enc_map, i_ret_map, conf_terms_map, dt_raw_map, jacs
 
-    def update_independent(self, obs):
+    def update_independent(self, obs, *, spaced_recall=False):
         """Apply strict causal EKF-IRT + FSRS-6/7 + FIRe 2.0 update for one independent observation."""
         at_days = obs["at_days"]
         kc_links = obs["kc_links"]
@@ -311,9 +311,14 @@ class CausalCognitiveState:
 
             # Dual-Track FSRS-6/7 stability update with same-day guard & reference_peek attenuation
             d_tilde = _sigmoid(-(self.mu[kc] - (prof["mu"] + self.stu_mu)))
+            # A repeated item supplies recall evidence as short-term memory fades, but no extra IRT or transfer credit.
+            recall_weight = w_nov
+            independent_pass = y >= 0.5 and not (is_ref_peek or is_lucky_guess or is_too_fast)
+            if spaced_recall and independent_pass and novelty == "same" and dt_raw is not None and dt_raw >= 0.5:
+                recall_weight += (NOVELTY["isomorphic"] - w_nov) * (1.0 - exp(-dt_raw / 3.0))
             self.s_long[kc], self.s_short[kc] = _stability_transition(
                 self.s_long[kc], self.s_short[kc], dt_raw, r_map[kc], y,
-                w_nov * w_conf * rt_mult, err_loss, w, ALPHA_SPACE_DEFAULT, d_tilde,
+                recall_weight * w_conf * rt_mult, err_loss, w, ALPHA_SPACE_DEFAULT, d_tilde,
                 same_day_passes=self.same_day_passes[kc],
                 s_long_day_start=day_start_s,
                 reference_peek=is_ref_peek,
@@ -538,9 +543,14 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
         for kli in KLI_PROFILES
     }
     irt_prior = loaded_prior["irt_prior"]
+    # The population bundle combines an easy item prior with an optimistic default skill prior.
+    # Center both for @6.1 without modifying the verified bundle, explicit item models or the @6 replay.
+    neutral_start = method_version == "cognition@6.1" and loaded_prior["version"] == SHIPPED_PRIOR_BUNDLE_VERSION
+    if neutral_start:
+        kli_profiles["procedural_fluency"]["mu"] = 0.0
     default_irt = (
         irt_prior["discrimination"]["mean"],
-        irt_prior["difficulty"]["mean"],
+        0.0 if neutral_start else irt_prior["difficulty"]["mean"],
         irt_prior["guess"]["mean"],
         irt_prior["slip"]["mean"],
     )
@@ -595,7 +605,7 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
     timeline.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
     for _, _, _, entry_kind, payload in timeline:
         if entry_kind == "obs":
-            state.update_independent(payload)
+            state.update_independent(payload, spaced_recall=method_version == "cognition@6.1")
             for kc, _ in payload["kc_links"]:
                 obs_by_kc[kc].append(payload)
         else:
@@ -682,7 +692,9 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
                 "basis_refs": list(state.fire_basis_refs[kc]), "prior_reason": "fire",
             }
         else:
-            belief = {**common, "state": "unknown", "reason": "missing-independent-scored-evidence", "needed": ["independent-scored-attempt"]}
+            belief = {
+                **common, "state": "unknown", "reason": "missing-independent-scored-evidence", "needed": ["independent-scored-attempt"],
+            }
 
         # Uncertainty-gated env_policy (n_indep >= 2 and var <= 0.65 gate)
         study_stage = meta.get("study_stage")
@@ -719,8 +731,11 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
         is_cramming_quadrant = bool(
             is_obs and (info["cramming_risk"] or (info["theta"] < 0.2 and info["r_short"] >= 0.75 and info["r_long"] < info["r_mrr"]))
         )
-        # Dual-phase interference: stagger/space during encoding (i_enc >= 0.25 while r_long low); contrast_pair during retrieval (i_ret >= 0.40 & r_long stable)
-        retrieval_contrast = bool(is_obs and ((info["i_ret"] >= 0.40 and info["r_long"] >= info["r_mrr"] * 0.80) or (info["i_enc"] >= 0.25 and info["r_long"] >= info["r_mrr"])))
+        # Stagger during encoding and contrast during retrieval once long-term retention is stable.
+        retrieval_contrast = bool(is_obs and (
+            (info["i_ret"] >= 0.40 and info["r_long"] >= info["r_mrr"] * 0.80)
+            or (info["i_enc"] >= 0.25 and info["r_long"] >= info["r_mrr"])
+        ))
         env_policy = {
             "knowledge_form": KNOWLEDGE_FORMS[kli],
             "local_scale": local_scale,
@@ -859,7 +874,8 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
                     fatigue_kind = "slow"
 
     fatigue_early_stop = fatigue_kind is not None
-    stop_recommended = bool(eligible_observed and ((due_count == 0 and high_unc_count == 0 and exam_urgent_count == 0) or fatigue_early_stop))
+    all_clear = due_count == 0 and high_unc_count == 0 and exam_urgent_count == 0
+    stop_recommended = bool(eligible_observed and (all_clear or fatigue_early_stop))
     if not eligible_observed:
         stop_reason = "no_observed_kcs"
     elif fatigue_early_stop:
@@ -896,7 +912,9 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
         "method_version": method_version,
         "state": "known" if has_known else "unknown",
         "state_vector": state_vector,
-        "uncertainty": state_vector[0]["uncertainty"] if len(state_vector) == 1 else unknown("multiple-dimensions" if state_vector else "missing-independent-scored-evidence"),
+        "uncertainty": state_vector[0]["uncertainty"] if len(state_vector) == 1 else unknown(
+            "multiple-dimensions" if state_vector else "missing-independent-scored-evidence"
+        ),
         "ranked_candidates": ranked_candidates,
         "anomalies": anomalies,
         "beliefs_v2": beliefs_v2,

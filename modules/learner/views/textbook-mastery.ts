@@ -14,7 +14,7 @@ import {
 import {
   buildFallbackCriterion, classifyMasteryState, compareId, DECIMAL_TICK_RE, deriveCanonicalOrigin,
   extractEventCoordinates, extractPriorBeliefMeta, indexBeliefsByKc, MASTERY_CROSSING_PROBABILITY,
-  type CanonicalDerivationOrigin,
+  type CanonicalDerivationOrigin, wideMasteryInterval,
 } from './mastery.ts';
 
 export { deriveCanonicalOrigin, type CanonicalDerivationOrigin } from './mastery.ts';
@@ -86,8 +86,10 @@ type VerifiedBucketRow = { readonly bucket: Bucket; readonly row: CognitionOutpu
 
 const NOVELTY_RANK: Readonly<Record<EvidenceEventV1['item_novelty'], number>> = { same: 0, isomorphic: 1, transfer: 2 };
 const eventKey = (id: string, rev: number) => JSON.stringify([id, rev]);
-const contextKey = (rep?: string | null, ctx?: string | null, method?: string | null) => JSON.stringify([rep ?? null, ctx ?? null, method ?? null]);
-const bucketKey = (novelty: string, rep?: string | null, ctx?: string | null, method?: string | null) => JSON.stringify([novelty, rep ?? null, ctx ?? null, method ?? null]);
+const contextKey = (rep?: string | null, ctx?: string | null, method?: string | null) =>
+  JSON.stringify([rep ?? null, ctx ?? null, method ?? null]);
+const bucketKey = (novelty: string, rep?: string | null, ctx?: string | null, method?: string | null) =>
+  JSON.stringify([novelty, rep ?? null, ctx ?? null, method ?? null]);
 const blockWitnesses = (block: TextbookMasteryBlock) => [block.page, ...(block.basis ?? [])];
 const edgeWitnesses = (link: TextbookMasteryBlock['concepts'][number]) => [link.edge, ...link.basis];
 const attemptWitnesses = ({ anchor }: Attempt) => [anchor.submission, anchor.question, ...anchor.basis];
@@ -227,7 +229,7 @@ function selectEffectiveBucket(entries: readonly VerifiedBucketRow[], latest: Ve
 }
 
 function conceptHistory(conceptId: string, entries: readonly VerifiedBucketRow[], scope: TextbookMasteryScope,
-  allowed: (ref: BusWitness) => boolean) {
+  allowed: (ref: BusWitness) => boolean, belief?: CognitionBeliefSummary) {
   const now = Date.parse(scope.asOf);
   if (entries.some(({ row }) => row.r_now === undefined || !(row.r_now >= 0 && row.r_now <= 1) ||
       (row.crossing_at !== undefined && !(Date.parse(row.crossing_at) >= now)))) return null;
@@ -247,7 +249,12 @@ function conceptHistory(conceptId: string, entries: readonly VerifiedBucketRow[]
   if (!latest) return null;
   const isWeak = eventKcIsWeak(latest.attempt.event, conceptId, MASTERY_CROSSING_PROBABILITY);
   const { row } = selectEffectiveBucket(entries, latest.entry, isWeak);
-  const state = classifyMasteryState({ isWeak, retrievability: row.r_now!, crossingAt: row.crossing_at, nowMs: now });
+  // Either the effective axis or the aggregate concept can rule out a steady label.
+  const axisInterval = row.uncertainty.kind === 'interval' ? [row.uncertainty.low, row.uncertainty.high] as const : undefined;
+  const interval = wideMasteryInterval(axisInterval) ? axisInterval : belief?.interval ?? axisInterval;
+  const state = classifyMasteryState({
+    isWeak, retrievability: Math.min(row.r_now!, belief?.r_now ?? 1), interval, crossingAt: row.crossing_at, nowMs: now,
+  });
 
   function selectAnchor(): TextbookMasteryAnchor | undefined {
     let error: Attempt | undefined;
@@ -273,19 +280,17 @@ function conceptHistory(conceptId: string, entries: readonly VerifiedBucketRow[]
       submissionId: submission.id, submissionRev: submission.rev, occurredAt: selected.event.occurred_at, itemId, href,
     };
   }
-  return { conceptId, state, anchor: selectAnchor(), row, attempts: allAttempts };
+  return { conceptId, state, anchor: selectAnchor(), row, interval, attempts: allAttempts };
 }
 
 type Projection = { concept: TextbookMasteryConcept; detail: VerifiedConceptMasteryDetail };
 function projectConcept(history: NonNullable<ReturnType<typeof conceptHistory>>, belief?: CognitionBeliefSummary): Projection {
-  const { conceptId, state, anchor, row, attempts } = history;
+  const { conceptId, state, anchor, row, attempts, interval } = history;
   const crossingAt = belief?.control_state?.crossing_at ?? row.crossing_at;
   const canonicalOrigin = deriveCanonicalOrigin(belief?.env_policy);
   const priorBelief = extractPriorBeliefMeta(belief);
   const policy = belief?.env_policy ? { envPolicy: belief.env_policy } : {};
   const crossing = crossingAt ? { crossingAt } : {};
-  const interval = belief?.interval ??
-    (row.uncertainty.kind === 'interval' ? [row.uncertainty.low, row.uncertainty.high] as const : undefined);
   const uncertainty = interval ? { masteryInterval: interval } : {};
   const probability = belief?.probability ?? row.mastery_prob;
   const fitStatus = readParameterFitStatus(belief?.parameter_fit?.fit_status);
@@ -391,8 +396,9 @@ export async function readConceptMastery(
   const currentResult = rebuttals.every(({ witness }) => allowed(witness)) &&
     auxiliaryWitnesses.every(allowed) ? result : null;
   for (const [concept, entries] of verifiedRows(currentResult, evaluator.methodVersion, buckets)) {
-    const history = conceptHistory(concept, entries, scope, allowed);
-    if (history) projections.set(concept, projectConcept(history, beliefsByKc.get(concept)));
+    const belief = beliefsByKc.get(concept);
+    const history = conceptHistory(concept, entries, scope, allowed, belief);
+    if (history) projections.set(concept, projectConcept(history, belief));
   }
 
   return {

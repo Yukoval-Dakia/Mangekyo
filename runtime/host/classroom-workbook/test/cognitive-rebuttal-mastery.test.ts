@@ -158,11 +158,12 @@ it('MAN-153 认知反驳改变图谱、学情与校准考分，撤回后恢复',
           await seedExamAndCalibration(db, sittings.slice(1, 3));
           vi.setSystemTime(new Date(asOf));
           const baseline = await readMastery();
-          expect(baseline.graph).toMatchObject({ status: 'steady', independentCount: 4, masteryInterval: expect.any(Array) });
+          expect(baseline.graph).toMatchObject({ status: 'fading', independentCount: 4, masteryInterval: expect.any(Array) });
           expect(baseline.memory).toMatchObject({ beliefState: 'observed', retrievability: baseline.graph.retrievability });
-          expect(baseline.pulse).toMatchObject({ state: 'steady', masteryInterval: expect.any(Array) });
+          expect(baseline.pulse).toMatchObject({ state: 'decaying', masteryInterval: expect.any(Array) });
           expect(baseline.forecast, JSON.stringify(baseline.forecast)).toMatchObject({ kind: 'interval', calibrationSampleCount: 2 });
           const width = (state: typeof baseline) => state.graph.masteryInterval![1] - state.graph.masteryInterval![0];
+          expect(width(baseline)).toBeGreaterThan(0.50);
           const currentForecast = () => db.snapshot({ learner: studioLearner }, tx => readEffectiveDerivation(tx, {
             slotType: 'predict.forecast', slotKey: stableId('exam-score-forecast', id('exam'), '1'), requireCurrent: true,
           }));
@@ -203,7 +204,7 @@ it('MAN-153 认知反驳改变图谱、学情与校准考分，撤回后恢复',
             return graph.nodes.find(n => n.id === conceptId)!.mastery;
           };
           const teachingBefore = await readTeachingMastery();
-          expect(teachingBefore.status).toBe('steady');
+          expect(teachingBefore.status).toBe('fading');
           await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
             seedStudioFact(tx, tick, id('storage-only'), cognitiveRebuttalType, {
               conceptId, kind: 'feel_shaky', declaredAt: asOf,

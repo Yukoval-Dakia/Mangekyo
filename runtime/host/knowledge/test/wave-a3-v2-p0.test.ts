@@ -97,7 +97,7 @@ const mastery = async (events: readonly EvidenceEventV1[], anchors: readonly Tex
       const first = slice.events[0];
       return { method_version: defaultRetentionMethod, state_vector: first ? [{ state: 'known', concept_id: first.concept_ids[0]!,
         item_novelty: first.item_novelty,
-        representation: null, context: null, method: null, uncertainty: { kind: 'interval', low: .1, high: .9 },
+        representation: null, context: null, method: null, uncertainty: { kind: 'interval', low: .5, high: .9 },
           evidence_refs: slice.events.map(e => ({ ref: e.ref, rev: e.rev })), r_now: .8 }] : [] };
     },
     reopen: async witnesses => witnesses,
@@ -588,15 +588,15 @@ it('生产链路: 4-KC formal assessment 零污染 + selectionEvidenceRows novel
     (['activity.retentionPosttest','activity.retentionPosttestSubmission','activity.recallIssuance','activity.recallSubmission',
     'activity.helpExposure']as const).every(t=>FLOW_FACT_TYPES.includes(t)),formalItemCriteriaV2([{criterionId:'c1',
     state:'partial'}]).outcome,halfDone.outcome,halfDone.scoreNorm,halfDone.criteria[0]?.outcome]).toEqual([['kc1'],true,[['partial',0.8],
-    ['unknown',null]],{sawSql:true,attempts:1,states:['steady','unknown','unknown','unknown']},0,['unknown','steady','unknown','unknown'],
-    [[k1],false,['steady','unknown','unknown','unknown']],['steady','unknown','unknown','unknown'],0.5,['transfer','transfer'],[['transfer',
-    true],['transfer',true]],['same','transfer'],['transfer','transfer'],['steady','unknown','unknown','unknown'],['fragile',2,'fragile',2,
-    'fragile'],'correct','10/10',null,false,{level:'unknown',score:null,retrievability:null,evidenceCount:0},{level:'unknown',score:null,
-    retrievability:null,evidenceCount:0},[['s1#i1','transfer'],['s2#i2','isomorphic'],['s3#i1','same']],'same','same',[['qb'],[['higher'],
-    ['higher'],['higher']]],[[qId,[k1]]],[false,[[qId,[k1],[k1]]],4,[[qElim,[k1],false,false]],[[k1,'covered_low_evidence','已覆盖（待补强证据）',
-    [qId],[qId]],[k3,'uncovered_no_question','题库暂无对应题，建议补缺',[],[]],[k4,'uncovered_no_question','题库暂无对应题，建议补缺',[],[]],['src-cov',
-    'uncovered_no_question','题库暂无对应题，建议补缺',[],[]]],[['zero_question_concept',k1],['zero_question_concept',k3],['zero_question_concept',k4],
-    ['zero_question_concept','src-cov']]],[16,false,'uncovered_all_exposed',true,'uncovered_no_question',false,true],[[{ref:{id:'s1',rev:1},
-    item_id:'i2',reason:'unwitnessed-independence'}],1,[{ref:{id:'u1',rev:1},reason:'unwitnessed-independence'}]],true,'unknown','unknown',
-    null,'correct']);
+    ['unknown',null]],{sawSql:true,attempts:1,states:['decaying','unknown','unknown','unknown']},0,['unknown','decaying','unknown',
+    'unknown'],[[k1],false,['decaying','unknown','unknown','unknown']],['decaying','unknown','unknown','unknown'],0.5,['transfer',
+    'transfer'],[['transfer',true],['transfer',true]],['same','transfer'],['transfer','transfer'],['steady','unknown','unknown','unknown'],
+    ['fragile',2,'fragile',2,'fragile'],'correct','10/10',null,false,{level:'unknown',score:null,retrievability:null,evidenceCount:0},
+    {level:'unknown',score:null,retrievability:null,evidenceCount:0},[['s1#i1','transfer'],['s2#i2','isomorphic'],['s3#i1','same']],'same',
+    'same',[['qb'],[['higher'],['higher'],['higher']]],[[qId,[k1]]],[false,[[qId,[k1],[k1]]],4,[[qElim,[k1],false,false]],[[k1,
+    'covered_low_evidence','已覆盖（待补强证据）',[qId],[qId]],[k3,'uncovered_no_question','题库暂无对应题，建议补缺',[],[]],[k4,'uncovered_no_question',
+    '题库暂无对应题，建议补缺',[],[]],['src-cov','uncovered_no_question','题库暂无对应题，建议补缺',[],[]]],[['zero_question_concept',k1],['zero_question_concept',
+    k3],['zero_question_concept',k4],['zero_question_concept','src-cov']]],[16,false,'uncovered_all_exposed',true,'uncovered_no_question',
+    false,true],[[{ref:{id:'s1',rev:1},item_id:'i2',reason:'unwitnessed-independence'}],1,[{ref:{id:'u1',rev:1},
+    reason:'unwitnessed-independence'}]],true,'unknown','unknown',null,'correct']);
 });

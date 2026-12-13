@@ -142,10 +142,13 @@ it(
           const afterGraph = await api('GET', '/api/knowledge/graph');
           const nodes = new Map((afterGraph.body.nodes as readonly { id: string; mastery: Record<string, unknown> }[]).map(n => [n.id,
             n.mastery]));
-          expect(nodes.get(id('c1'))).toMatchObject({ status: 'steady', retrievability: expect.any(Number) });
-          expect(Number(nodes.get(id('c1'))!.independentCount)).toBeGreaterThanOrEqual(3);
-          expect(nodes.get(id('c2'))).toMatchObject({ status: 'steady', retrievability: expect.any(Number) });
-          expect(Number(nodes.get(id('c2'))!.independentCount)).toBeGreaterThanOrEqual(2);
+          for (const [key, count] of [['c1', 3], ['c2', 2]] as const) {
+            const node = nodes.get(id(key))!;
+            expect(node).toMatchObject({ status: 'fading', retrievability: expect.any(Number) });
+            expect(Number(node.independentCount)).toBeGreaterThanOrEqual(count);
+            const [low, high] = node.masteryInterval as [number, number];
+            expect(high - low).toBeGreaterThan(0.50);
+          }
 
           // Exited cold_start & reached 100% weighted scope coverage (only awaiting posttest calibration reconciliations).
           expect(await transparency.examForecast()).toMatchObject({ kind: 'unknown', reason: 'uncalibrated_predictions' });

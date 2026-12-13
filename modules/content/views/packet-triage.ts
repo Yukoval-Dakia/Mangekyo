@@ -15,7 +15,7 @@ export const SOURCE_ERRATA_AUDIT_VERSION = 'source_errata_audit@1' as const;
 export type TriageBucket = 'must_do' | 'selective' | 'skip_redundant' | 'out_of_spec_mine';
 export type ErrataFlagKind = 'wrong_reference_answer' | 'out_of_syllabus' | 'missing_condition';
 export type PacketKcMastery = { readonly kcId: string } & (
-  | { readonly state: 'observed'; readonly r_now: number; readonly n_indep: number }
+  | { readonly state: 'observed'; readonly r_now: number; readonly n_indep: number; readonly wideInterval?: boolean }
   | { readonly state: 'unknown'; readonly r_now?: number; readonly n_indep?: number }
 );
 export type PacketQuestionItem = {
@@ -149,7 +149,7 @@ function buildPacketPreflight(
   const learnerMastery: Record<string, LearnerPrereqMastery> = Object.fromEntries(
     Object.entries(input.kcMastery ?? {}).map(([kcId, r]) => [kcId, {
       state: isObservedRow(r) ? 'observed' : 'unknown',
-      status: isObservedRow(r) && r.r_now < 0.5 ? 'weak' : isObservedRow(r) && r.r_now < 0.75 ? 'shaky' : 'steady',
+      status: !isObservedRow(r) || r.r_now < 0.5 ? 'weak' : r.r_now < 0.75 || r.wideInterval ? 'shaky' : 'steady',
       label: kcId,
     }]),
   );
@@ -210,9 +210,14 @@ export function runPacketTriage(input: PacketTriageInput): PacketTriageResult {
     const prior = stem ? firstByStem.get(stem) : undefined;
     if (stem && !prior) firstByStem.set(stem, item);
     const retention = minObservedRetention(item.kcIds ?? [], input.kcMastery ?? {});
+    const uncertain = item.kcIds?.some(id => {
+      const row = input.kcMastery?.[id];
+      return isObservedRow(row) && row.wideInterval;
+    });
     const keepReason = [
       item.faultPatternMatched ? '已关联个人错因' : null,
-      retention === null ? '考点保持率未知' : `关联考点最低保持率 ${Math.round(retention * 100)}%`,
+      uncertain ? '考点掌握区间较宽，需复测' :
+        retention === null ? '考点保持率未知' : `关联考点最低保持率 ${Math.round(retention * 100)}%`,
       prior ? `题干文字与 ${prior.numberLabel ?? prior.id} 相同，请核对原件` : null,
     ].filter(Boolean).join(' · ');
     const entry = { ...base, keepReason, duplicateOfId: prior?.id ?? null, similarity: prior ? 1 : null };

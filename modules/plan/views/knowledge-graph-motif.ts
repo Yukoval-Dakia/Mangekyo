@@ -99,14 +99,15 @@ export function projectExamDayDecay(
     const crossing = !valid || !known ? null : r <= MASTERY_CROSSING_PROBABILITY ? asOfMs
       : witness !== null && witness >= asOfMs ? witness : null;
     const willCrossBeforeTarget = crossing !== null && targetMs !== null ? crossing <= targetMs : current ? false : null;
-    const projectedStatus = current ? toConceptMasteryStatus(classifyMasteryState({
+    const projectedStatus = !current ? 'unknown' : node.status === 'fading' ? 'fading' : toConceptMasteryStatus(classifyMasteryState({
       isWeak: node.status === 'fragile', retrievability: r, nowMs: asOfMs, crossingAt: node.crossingAt ?? undefined,
-    })) : 'unknown';
+    }));
     return {
       id, title, entityKind, currentRetrievability: known ? r : null, projectedRetrievability: current ? r : null,
       projectedStatus, willCrossBeforeTarget, crossingAt: crossing === null ? null : new Date(crossing).toISOString(),
       daysUntilCrossing: crossing === null || asOfMs === null ? null : roundTo((crossing - asOfMs) / DAY_MS, 2),
-      suppressedByCalmShield: calmShieldActive, suppressedByStrategicBlank: node.strategicState === 'capped' || node.strategicState === 'parked',
+      suppressedByCalmShield: calmShieldActive,
+      suppressedByStrategicBlank: node.strategicState === 'capped' || node.strategicState === 'parked',
     };
   });
   const active = projectedNodes.filter(node => !node.suppressedByStrategicBlank);
