@@ -121,6 +121,28 @@ it('沿已授权同一父链推进，不要求重新附带材料，切换对象�
     expect(history.messages).toHaveLength(2);
     expect(resolveHintRung({ question: half }, history.hintHistory)?.hintRung).toBe(focus === 'b' ? undefined : 2);
   }
+  const chain: Record<string, GuardableTurn> = {
+    p1: { ...prior, answer: ask, currentObject: { basisDigest: 'a' } },
+    p2: { ...prior, answer: half, parentId: 'p1', currentObject: undefined },
+    b1: { ...prior, answer: ask, currentObject: { basisDigest: 'b' } },
+    b2: { ...prior, answer: half, parentId: 'b1', currentObject: undefined },
+  };
+  const walk = (parentId: string, focus: string) => walkCompanionHistory(
+    { submission: { ...prior, answer: '还是不会', parentId, currentObject: { basisDigest: focus } }, settings, grants: [], slotType: 'reply' },
+    {
+      readPriorTurn: async id => ({ ref: { id: id as FactId, rev: 1 }, accessEpoch: '0' as Tick, data: chain[id]! }),
+      readReply: async () => reply, savedExternalWitnesses: async (): Promise<readonly TurnWorkspaceWitness[]> => [],
+      isAssessmentSlot: () => false, isRetentionSlot: () => false, readAssessmentBasis: async () => undefined,
+      readRetentionBasis: async () => undefined, confirmExternalSend: async () => {}, proofKey: w => w.id,
+      trackFact() {}, trackFeedback() {}, trackAssessment() {}, trackRetention() {}, trackExternal() {},
+    },
+  );
+  const sameAfterGap = await walk('p2', 'a');
+  expect(sameAfterGap.hintHistory.map(m => m.content)).toEqual([ask, half]);
+  expect(resolveHintRung({ question: '还是不会' }, sameAfterGap.hintHistory)?.hintRung).toBe(3);
+  const switchedAfterGap = await walk('b2', 'a');
+  expect(switchedAfterGap.hintHistory).toEqual([]);
+  expect(resolveHintRung({ question: '还是不会' }, switchedAfterGap.hintHistory)?.hintRung).toBe(1);
 });
 
 it('第二阶跨 token 的吹捧开场不会流出，英文选项 A 也不会被当成 Awesome', async () => {

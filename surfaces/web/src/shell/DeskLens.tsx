@@ -156,16 +156,16 @@ const scratchDraftWire = (s: ScratchAskPayload) => ({
   ...(s.context.questionId ? { questionId: s.context.questionId } : {}), ...(s.context.paperId ? { paperId: s.context.paperId } : {}), ...(s.context.blockId ? { blockId: s.context.blockId } : {}),
 });
 const EmptySlot = ({ title, description }: { title: string; description: string }) => <div className="companion-sheet-scroll"><CalmEmptyCard compact title={title} description={description} /></div>;
-function recordCompanionHint(rung: 1 | 2) {
+type PaperHintTarget = { readonly paperId: string; readonly paperRev: number; readonly itemId: string };
+const pendingScratchHintTargets = new Map<string, PaperHintTarget>();
+function readPaperHintTarget(): PaperHintTarget | null {
   const paperId = PAPER_ROUTE.exec(location.pathname)?.[1];
-  if (!paperId) return;
+  if (!paperId) return null;
   const question = document.querySelector<HTMLElement>('[data-wbv2-question-id]');
   const itemId = question?.dataset.wbv2QuestionId;
   const paperRev = Number(question?.dataset.wbv2PaperRev);
-  if (!itemId || question?.dataset.wbv2PaperId !== paperId || !Number.isSafeInteger(paperRev) || paperRev < 1) return;
-  void recordHintExposure(paperId, {
-    itemId, paperRev, level: rung === 1 ? 'hint_l1' : 'hint_l2', companionPrompt: true,
-  }).catch(() => {});
+  if (!itemId || question?.dataset.wbv2PaperId !== paperId || !Number.isSafeInteger(paperRev) || paperRev < 1) return null;
+  return { paperId, paperRev, itemId };
 }
 
 const CoreTurnItem = memo(function CoreTurnItem(p: {
@@ -179,10 +179,7 @@ const CoreTurnItem = memo(function CoreTurnItem(p: {
   const footer = !isCarePauseTurn(p.turn) && message?.trim() && (
     <div className="companion-footnote-line">
       {p.onHint && action === 'companion_reply' && (hintRung === 1 || hintRung === 2) && (
-        <button type="button" className="companion-half-step" onClick={() => {
-          p.onHint?.(label);
-          recordCompanionHint(hintRung);
-        }}>{label}</button>
+        <button type="button" className="companion-half-step" onClick={() => p.onHint?.(label)}>{label}</button>
       )}
       {p.variant === 'page' && (
         <SmBtn type="button" onClick={() => void copySource(stripArtifactAnchors(message), '已复制 Markdown 原文')}>复制 Markdown</SmBtn>
@@ -267,6 +264,8 @@ export function CompanionCorePane({
   const excerpt = sections[activeExcerptIndex], excerptValid = !source || Boolean(excerpt?.text);
   const scrollRef = useRef<HTMLDivElement>(null), textarea = useRef<HTMLTextAreaElement>(null);
   const lastId = useRef<string | undefined>(initial?.id), appliedScratchRef = useRef('');
+  const hintTargetRef = useRef<{ priorTurnId: string | null; target: PaperHintTarget } | null>(null);
+  const recordedHintsRef = useRef<Set<string>>(new Set());
   const pending = busy || binding || scratchUi.sending || session?.status === 'pending';
   const { showJumpToLatest, scrollToBottom, pinToBottom } = useAutoScrollFeed(isPage
     ? { threshold: 48, deps: [streamingReply, session?.turns.length] }
@@ -345,7 +344,9 @@ export function CompanionCorePane({
       pinToBottom();
     } catch (error) { setSteer(prev => ({ ...prev, sending: false, error: formatLearnerError(error, '中途插话暂时未送达，内容已保留，可重试。') })); }
   }
-  async function submitScratchTurn(activeScratch: ScratchAskPayload, currentObject: CurrentObject | undefined): Promise<boolean> {
+  async function submitScratchTurn(
+    activeScratch: ScratchAskPayload, currentObject: CurrentObject | undefined, paperTarget: PaperHintTarget | null,
+  ): Promise<boolean> {
     const text = (value.trim() || activeScratch.userBubble).slice(0, 4000);
     setScratchUi(prev => ({ ...prev, sending: true, error: '' }));
     try {
@@ -354,7 +355,9 @@ export function CompanionCorePane({
         await postTurn(`${sessionPath(sessionId)}/answers`, { ...extra, parentId: session.currentTurnId, answer: text });
         chat.reload();
       } else {
-        onSessionReady?.(await postTurn('/sessions', { ...extra, caseId, question: text }));
+        const created = await postTurn('/sessions', { ...extra, caseId, question: text });
+        if (paperTarget) pendingScratchHintTargets.set(created.id, paperTarget);
+        onSessionReady?.(created);
         onReloadChats?.();
       }
       onClearScratch?.();
@@ -400,9 +403,11 @@ export function CompanionCorePane({
     const effectiveRecord = turnScoped ? undefined :
       (activeFocus?.currentObject ?? selectedRecord ?? extractSingleCurrentObject(pickedItems));
     const signals = !turnScoped && caseId === 'companion' ? pacing.metadata() : undefined;
+    const paperTarget = !turnScoped ? readPaperHintTarget() : null;
+    hintTargetRef.current = paperTarget ? { priorTurnId: session?.currentTurnId ?? null, target: paperTarget } : null;
     let ok = false;
     if (turnScoped && (sessionId || !isTurnOnly)) ok = await startPrivateTurn(value.trim());
-    else if (scratchAsk && !attachment && !source) ok = await submitScratchTurn(scratchAsk, effectiveRecord);
+    else if (scratchAsk && !attachment && !source) ok = await submitScratchTurn(scratchAsk, effectiveRecord, paperTarget);
     else if (attachment && !sessionId) ok = await chat.start(value.trim(), attachment, undefined, route, undefined, undefined, signals);
     else if (sessionId) {
       const hasExtra = pickedItems.length > 0 || Boolean(quote);
@@ -439,6 +444,26 @@ export function CompanionCorePane({
     history.replaceState(null, '', '/companion');
   };
   const turns = session?.turns ?? [];
+  useEffect(() => {
+    if (!active || isTurnOnly || session?.status !== 'ready') return;
+    const last = turns.at(-1);
+    if (!last?.turnId) return;
+    const fromScratch = session.id ? pendingScratchHintTargets.get(session.id) : undefined;
+    const pendingTarget = hintTargetRef.current;
+    const target = fromScratch ?? (pendingTarget && pendingTarget.priorTurnId !== last.turnId ? pendingTarget.target : null);
+    if (!target) return;
+    if (fromScratch && session.id) pendingScratchHintTargets.delete(session.id);
+    if (pendingTarget && pendingTarget.priorTurnId !== last.turnId) hintTargetRef.current = null;
+    if (last.action !== 'companion_reply' || isCarePauseTurn(last) || !last.message?.trim()) return;
+    if (last.hintRung !== 1 && last.hintRung !== 2) return;
+    const key = `${last.turnId}:${last.hintRung}`;
+    if (recordedHintsRef.current.has(key)) return;
+    recordedHintsRef.current.add(key);
+    void recordHintExposure(target.paperId, {
+      itemId: target.itemId, paperRev: target.paperRev,
+      level: last.hintRung === 1 ? 'hint_l1' : 'hint_l2', companionPrompt: true,
+    }).catch(() => {});
+  }, [active, isTurnOnly, session?.id, session?.status, turns]);
   const pendingMounts = session?.status === 'pending' && session.currentTurnId ? (mountsByTurnId.get(session.currentTurnId) ?? EMPTY_MOUNTS) : EMPTY_MOUNTS;
   const toolbarLocked = pending || fatalLock || Boolean(chat.retryOperation);
   const inputLocked = (pending && !canSteer) || fatalLock || Boolean(chat.retryOperation) || (!isPage && !route);

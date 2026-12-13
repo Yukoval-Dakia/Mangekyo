@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { clickElement, mountComponent, setInputValue } from '../__tests__/dom-harness.ts';
 import * as transport from '../api.ts';
@@ -49,21 +50,48 @@ it.each(['page', 'lens'] as const)('%s 只有最新受限回复可推进，点�
   } finally { await view.unmount(); }
 });
 
-it.each([1, 2] as const)('试卷上点击第 %s 阶按实际题项和版本记录已展示提示', async hintRung => {
+it.each([1, 2] as const)('试卷上第 %s 阶提示实际展示时即记录发送时绑定题项，切题再点推进不污染新题', async hintRung => {
   history.replaceState(null, '', `/papers/${paperId}`);
   const question = document.createElement('article');
   Object.assign(question.dataset, { wbv2QuestionId: 'q7', wbv2PaperRev: '5', wbv2PaperId: paperId });
   document.body.append(question);
-  const api = vi.spyOn(transport, 'api').mockResolvedValue({ recorded: true });
-  const view = await mount('lens', [turn, { ...turn, turnId: 't2', hintRung }]);
+  const replySession: Session = {
+    id: 'session', currentTurnId: 't2', caseId: 'companion', status: 'ready',
+    turns: [turn, { ...turn, turnId: 't2', hintRung }],
+  };
+  let resolveSend!: (session: Session) => void;
+  vi.spyOn(transport, 'sessionEvents').mockReturnValue(
+    { addEventListener() {}, removeEventListener() {}, close() {} } as unknown as EventSource,
+  );
+  const api = vi.spyOn(transport, 'api').mockImplementation((async (path: string) => {
+    if (path === '/sessions/session/answers') return new Promise<Session>(resolve => { resolveSend = resolve; });
+    if (path === `/papers/${paperId}/help-exposure`) return { recorded: true };
+    return replySession;
+  }) as typeof transport.api);
+  const initial: Session = { id: 'session', currentTurnId: 't1', caseId: 'companion', status: 'ready', turns: [turn] };
+  const view = await mountComponent(<CompanionCorePane mode="lens" settings={settings} initial={initial} active={true} />);
   try {
+    expect(api.mock.calls.filter(([p]) => p.endsWith('/help-exposure'))).toHaveLength(0);
+    const input = view.container.querySelector('textarea')!;
+    await setInputValue(input, hintRung === 1 ? '这题卡住了' : '再多给半步');
+    const submitBtn = view.container.querySelector<HTMLButtonElement>('button[type=submit]')!;
+    await clickElement(submitBtn);
+    question.dataset.wbv2QuestionId = 'q8';
+    await act(async () => {
+      resolveSend(replySession);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const exposures = api.mock.calls.filter(([p]) => p === `/papers/${paperId}/help-exposure`);
+    expect(exposures).toHaveLength(1);
+    expect(exposures[0]).toEqual([`/papers/${paperId}/help-exposure`, {
+      method: 'POST', body: { paperRev: 5, itemId: 'q7', level: hintRung === 1 ? 'hint_l1' : 'hint_l2', companionPrompt: true },
+    }]);
     const chips = view.container.querySelectorAll<HTMLButtonElement>('.companion-half-step');
     expect(chips).toHaveLength(1);
     await clickElement(chips[0]!);
     expect(view.container.querySelector('textarea')?.value).toBe(hintRung === 1 ? '再多给半步' : '展开讲透');
-    expect(api).toHaveBeenCalledExactlyOnceWith(`/papers/${paperId}/help-exposure`, {
-      method: 'POST', body: { paperRev: 5, itemId: 'q7', level: hintRung === 1 ? 'hint_l1' : 'hint_l2', companionPrompt: true },
-    });
+    expect(api.mock.calls.filter(([p]) => p.endsWith('/help-exposure'))).toHaveLength(1);
   } finally { await view.unmount(); }
 });
 
