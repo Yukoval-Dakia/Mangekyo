@@ -45,7 +45,8 @@ it('loads every bundled SKILL.md by its directory name and keeps the companion c
     expect(teachingSkillBody(dir), dir).toBe(document.body);
   }
 
-  const dirs = files.filter(({ document }) => document.frontmatter.metadata?.runtime !== 'structured').map(({ dir }) => dir);
+  const dirs = files.filter(({ document }) => document.frontmatter.metadata?.runtime !== 'structured' &&
+    document.frontmatter.metadata?.scope !== 'intro').map(({ dir }) => dir);
 
   const ordered = TEACHING_SKILLS.map(skill => skill.id);
   expect(ordered).toHaveLength(dirs.length);
@@ -62,7 +63,7 @@ it('bounds skill role, category, body size, and description to the declared teac
   expect(new Set(TEACHING_SKILLS.map(skill => skill.category))).toEqual(SKILL_CATEGORIES);
   for (const { dir, document } of files) {
     expect(document.frontmatter.description.length, dir).toBeLessThanOrEqual(DESCRIPTION_CHAR_CAP);
-    if (document.frontmatter.metadata?.runtime === 'structured') continue;
+    if (document.frontmatter.metadata?.runtime === 'structured' || document.frontmatter.metadata?.scope === 'intro') continue;
     const { role, category, description } = document.frontmatter;
     expect(SKILL_ROLES.has(role ?? ''), dir).toBe(true);
     expect(SKILL_CATEGORIES.has(category ?? ''), dir).toBe(true);

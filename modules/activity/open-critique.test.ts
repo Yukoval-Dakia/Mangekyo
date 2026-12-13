@@ -161,13 +161,13 @@ describe('MAN-107 开放作答「可核验事实 × unknown 诚实分轨」契�
     expect(critiqueOf({ verifiableChecks: noAnchor, ungradableDimensions: [] }, labDraft).verifiableChecks).toHaveLength(5);
   });
 
-  it('防代写硬守卫：超过原稿 25% 的批注与全文改写范文一律拒绝', () => {
+  it('防代写硬守卫：允许短稿批注，拒绝全文改写范文', () => {
     const longDraft = '原'.repeat(400);
     const verbose = [{
       checkId: 'c1', label: '核查', state: 'gap', observation: '观'.repeat(120), followUpPrompt: '改？',
     }];
-    expect(() => critiqueOf({ verifiableChecks: verbose, ungradableDimensions: [] }, longDraft)).toThrow('25%');
-    expect(() => critiqueOf({ verifiableChecks: verbose, ungradableDimensions: [] }, '短原稿')).toThrow('25%');
+    expect(() => critiqueOf({ verifiableChecks: verbose, ungradableDimensions: [] }, longDraft)).not.toThrow();
+    expect(() => critiqueOf({ verifiableChecks: verbose, ungradableDimensions: [] }, '短原稿')).not.toThrow();
     for (const phrase of ['以下是为您重写', '修改后的完整版本', '完整改写稿', 'here is the rewritten']) {
       expect(() => critiqueOf({
         verifiableChecks: [{ checkId: 'c1', label: '核查', state: 'gap', observation: phrase, followUpPrompt: '改？' }],

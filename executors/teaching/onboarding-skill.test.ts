@@ -14,7 +14,7 @@ describe('onboarding-skill', () => {
     expect(() => parseOnboardingInput({ profileText: 'a' }, '2026-12-01', 'Asia/Shanghai')).toThrow('至少 2 个字');
     const parsed = parseOnboardingInput({
       profileText: '高二冲刺物理和化学期中', mode: 'offline_manual',
-      quickPrefs: { stage: '高二', dailyMinutes: 900, campaign: 'sprint', teachingStyle: '先例题' },
+      quickPrefs: { stage: '高二', subjects: ['物理', '化学'], dailyMinutes: 900, campaign: 'sprint', teachingStyle: '先例题' },
     }, '2026-12-01', 'Asia/Shanghai');
     expect(parsed.quickPrefs?.dailyMinutes).toBe(480);
     const manual = buildManualOnboardingPlan(parsed);
@@ -55,10 +55,13 @@ describe('onboarding-skill', () => {
       .rejects.toThrow('暂时没能生成学习计划，请再试一次。');
   });
 
-  it('extracts Zhejiang 技术 subjects, exam dates, and weekly rest days without truncating 200-char goals (MAN-71)', async () => {
+  it('accepts explicit Zhejiang 技术 subjects, exam dates, and weekly rest days without truncating 200-char goals (MAN-71)', async () => {
     const profile = '我是浙江高二选考物理、化学、技术的学生，2026年12月9日高二月考，每周六彻底休息不安排学习任务，每天学习60分钟。';
     const manual = buildManualOnboardingPlan(
-      parseOnboardingInput({ profileText: profile, mode: 'offline_manual' }, '2026-11-08', 'Asia/Shanghai'),
+      parseOnboardingInput({ profileText: profile, mode: 'offline_manual', quickPrefs: {
+        subjects: ['物理', '化学', '技术'], restWeekdays: [6],
+        exams: [{ title: '高二月考', date: '2026-12-09', subjects: ['物理', '化学', '技术'] }],
+      } }, '2026-11-08', 'Asia/Shanghai'),
     );
     expect(manual.disciplines.map(d => d.title)).toEqual(['物理', '化学', '技术']);
     expect(manual.exams).toEqual([{ title: '高二月考', date: '2026-12-09', subjects: ['物理', '化学', '技术'] }]);
@@ -68,7 +71,7 @@ describe('onboarding-skill', () => {
     const llmTransport: CompletionTransport = async () => ({
       model: 'gpt-4o',
       content: JSON.stringify({
-        goalText: longGoal, campaign: 'steady', dailyMinutes: 60, companionMemo: '物化技',
+        goalText: longGoal, exams: manual.exams, restWeekdays: manual.restWeekdays, campaign: 'steady', dailyMinutes: 60, companionMemo: '物化技',
         disciplines: [{ key: 'd0', title: '物理', learningScope: '电磁感应', mastery: '稳定', assessment: ['小测'], boundaries: [] }],
         concepts: [{ key: 'c0', subject: '物理', title: '楞次定律', summary: '阻碍变化', semesterTag: '高二上' }],
         edges: [], starterQuestions: [], honestyNote: '估算',

@@ -499,7 +499,7 @@ export function openClassrooms(
         submissionId,
         helpExposed: effectiveHelpExposed,
       } as k.Json);
-      return { classroom, submissionId };
+      return { classroom, checkId: submissionId };
     },
     updateBlockState: (id: k.FactId, blockId: string, raw: Record<string, unknown>) => {
       if (!raw.patch || typeof raw.patch !== 'object' || Array.isArray(raw.patch))

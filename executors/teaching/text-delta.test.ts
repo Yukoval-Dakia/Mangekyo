@@ -7,10 +7,11 @@ import { deps, mockChat, mockSettings, model, providerModel, responseFrame, sseR
   toolCall,
   watchFetch,
 } from './test/chat.ts';
-import { teachCompanionMarker, teachCompanionPrompt } from './teaching-skills.ts';
+import { teachCompanionMarker, DEFAULT_TEACHING_SKILL_REGISTRY } from './teaching-skills.ts';
 import type { GuardableTurn } from './turn-context.ts';
 import { createTurnWitnessLedger } from './turn-witness.ts';
 
+const teachCompanionPrompt = DEFAULT_TEACHING_SKILL_REGISTRY.get('feynman-rebuttal')!.document.body;
 const settings = mockSettings();
 type Turn = GuardableTurn & { readonly classroom?: { readonly mode: string } };
 
@@ -95,12 +96,9 @@ it('exposes mount_artifact as resident and suppresses prepare/guarded companion 
     { ...base, answer: teachCompanionMarker + '合力为零时速度不变', workspaceRevision: 'workspace' },
   ] satisfies readonly Turn[]) {
     const deltas: string[] = [];
+    let system = '';
     mockChat(body => {
-      const system = body.messages.filter(m => m.role === 'system').map(m => m.content).join('\n');
-      if (submission.answer.startsWith(teachCompanionMarker)) {
-        expect(system).toContain(teachCompanionPrompt);
-        expect(system).toMatch(/绝不假装自己真的相信错误说法.*independent_check.*independent_transfer.*讲解本身不给掌握度记分/s);
-      } else expect(system).not.toContain(teachCompanionPrompt);
+      system = body.messages.map(m => m.content).join('\n');
       return 'classroom' in submission && submission.classroom ? JSON.stringify({ message: '开课正文。', steps: ['一', '二'] }) : '不能转发。';
     });
     await executeCompanionTurn({
@@ -111,6 +109,10 @@ it('exposes mount_artifact as resident and suppresses prepare/guarded companion 
         }),
     }, stubCompanionPorts(),
     );
+    if (submission.answer.startsWith(teachCompanionMarker)) {
+      expect(system).toContain(teachCompanionPrompt);
+      expect(system).toMatch(/ask_learner.*teach_back.*不计独立掌握度/s);
+    } else expect(system).not.toContain(teachCompanionPrompt);
     expect(deltas).toEqual([]);
   }
 });
@@ -339,5 +341,5 @@ it('streams mount_artifact toolCallDelta into artifact_preview for OpenAI & Anth
     .map(m => m.content)
     .join('\n');
   expect(richSys).toContain('rich');
-  expect(richSys).toContain('主动调用 mount_artifact');
+  expect(richSys).toContain('遵循本轮可用的图解协议');
 });

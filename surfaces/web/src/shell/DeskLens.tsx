@@ -215,13 +215,13 @@ const CoreTurnItem = memo(function CoreTurnItem(p: {
   const label = hintRung === 1 ? '再多给半步' : '展开讲透';
   const footer = !isCarePauseTurn(p.turn) && message?.trim() && (
     <div className="companion-footnote-line">
-      {!p.turn.epistemicProbe && p.onHint && action === 'companion_reply' && (hintRung === 1 || hintRung === 2) && (
+      {p.onHint && action === 'companion_reply' && (hintRung === 1 || hintRung === 2) && (
         <button type="button" className="companion-half-step" onClick={() => p.onHint?.(label)}>{label}</button>
       )}
       {!p.turnOnly && !isTurnOnlySession({ turn: p.turn }) && action === 'companion_reply' && (
         <SaveCuriosity text={companionMarkdown(p.turn.answer?.trim() || message)} />
       )}
-      {!p.turn.epistemicProbe && p.variant === 'page' && (
+      {p.variant === 'page' && (
         <SmBtn type="button" onClick={() => void copySource(message, '已复制 Markdown')}>复制 Markdown</SmBtn>
       )}
     </div>
@@ -554,11 +554,11 @@ export function CompanionCorePane({
     if (fromScratch && session.id) pendingScratchHintTargets.delete(session.id);
     if (pendingTarget && pendingTarget.priorTurnId !== last.turnId) hintTargetRef.current = null;
     if (last.action !== 'companion_reply' || isCarePauseTurn(last) || !last.message?.trim()) return;
-    if (last.hintRung !== 1 && last.hintRung !== 2 && last.hintRung !== 3) return;
-    const key = `${last.turnId}:${last.hintRung}`;
+    // 在试卷页收到同伴回复即记受助，避免未带旧 hintRung 的直接求助绕过独立性记录。
+    const key = last.turnId;
     if (recordedHintsRef.current.has(key)) return;
     recordedHintsRef.current.add(key);
-    const level = last.hintRung === 1 ? 'hint_l1' : last.hintRung === 2 ? 'hint_l2' : 'solution';
+    const level = last.hintRung === 3 ? 'solution' : last.hintRung === 2 ? 'hint_l2' : 'hint_l1';
     void recordHintExposure(target.paperId, {
       itemId: target.itemId, paperRev: target.paperRev, level, companionPrompt: true,
     }).catch(() => {});
@@ -575,7 +575,7 @@ export function CompanionCorePane({
   const canClose = allowInvite && !pending && !unavailable && !chat.retryOperation && !chat.outdatedDraft &&
     !chat.accountConflict && !chat.refreshingConflict && !sendBlocked && !value.trim() && !quote && !pickedItems.length;
   const teachingSource = activeFocus?.teaching;
-  const invitation = turns.findLast(t => t.feynman?.round === 1);
+  const invitation = turns.findLast(t => t.feynman?.round === 1) ?? turns.findLast(t => t.feynman?.active);
   const closure = canClose && live?.defensePassed && (
     <FeynmanClosureActions key={latest?.turnId} turns={turns} pageId={lastRecord?.kind === 'page' ? lastRecord.id : undefined}
       anchor={teachingSource?.prompt && invitation?.answer?.includes(teachingSource.prompt) ? teachingSource.teachingAnchor : undefined}

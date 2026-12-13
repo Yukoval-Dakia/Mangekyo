@@ -274,9 +274,9 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 同伴节拍 | `runtime/host/core/{dialogue-pacing,silent-action-effects}.ts` | 同伴节拍、安全回退与静默维护回执 | |
 | 备课 | `runtime/host/knowledge/classroom-prep.ts`、`modules/activity/views/classroom-handout.ts` | 首课短提示、常规备课，今天和课堂共用讲义来源与就绪状态 | |
 | 课堂 | `runtime/host/classroom-workbook/{classroom-start,classroom,exam-pacing-strategy,stuck-reorientation}.ts` | 开课装配、考期配速与卡壳改道 | |
-| 讲义换稿 | `modules/activity/commands/write-classroom.ts` | 重备复核外发授权并按独立请求去重，校验课堂版本后原子换稿，保留作答与学习记录 | |
-| 微验 | `runtime/host/companion/metacognitive-evidence.ts` | 授权独立作答与同话题微验 | |
-| 同伴提示 | `executors/teaching/{teaching-skills,skills/companion-restraint}.ts` | 三阶提示，首问最多两句 80 字，动态预算与多轮四阶段费曼反驳 | 零谄媚、安全回退保留防剧透 |
+| 讲义换稿 | `modules/activity/commands/write-classroom.ts` | 重备复核外发授权并按独立请求去重，校验课堂版本后原子换稿，保留作答与学习记录。课堂内联题与讲义冻结同事务记录 activity.interactiveCheck | assisted，不创建正式试卷作答 |
+| 微验 | `runtime/host/companion/{metacognitive-evidence,interactions}.ts` | 已授权自评与独立作答提供线索，ask_learner 负责暂停和恢复 | |
+| 同伴提示 | `executors/teaching/{teaching-skills,companion-tools,intro-diagnostic}.ts`、`executors/teaching/skills-md/{boundary-probe,feynman-rebuttal,intro-diagnostic-skill,studio-critique-protocol}/SKILL.md` | 技能注册、按需追问和首轮诊断，精修结构化协议单独装载 | 零谄媚、安全回退保留防剧透 |
 | 表达研究 | `executors/teaching/skills/faculty-representation-research-skill.ts` | 先诊断认知瓶颈和召回 craft Playbook，再规划信息层次与交互可视化 | 禁止硬编码提示词特调 |
 | 盲审 | `executors/teaching/skills/faculty-blind-rehearsal-skill.ts` | presentation_clarity 视觉表达门控 | 禁止盲审异常直接丢弃可读草稿 |
 | 创作 | `runtime/host/knowledge/{authoring,curiosity}.ts`、`modules/companion/views/maintenance-history.ts` | 题目与教材草稿装配成有序命令，维护历史投影 | |
@@ -366,7 +366,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
   并从窗口余量扣除输入估算的 10%。组装和校验都将消息、工具定义及响应格式计入输入估算。
   校验未携带输出预算的请求时，按声明的输出上限预留。若该上限达到或超过窗口，则预留 256 token 与窗口四分之一向上取整的较小值。
   调用方提供正数输出预算时按请求值校验。
-- **费曼反驳**　`executors/teaching/teaching-skills.ts` 从学习者发言与同伴确认推导四轮状态，随同伴反馈和 SSE 返回。讲解不写掌握度。
+- **费曼反驳**　学习者主动讲解时加载 feynman-rebuttal，沿用获准工具，以 ask_learner 收集可跳过的修正。讲解与受助作答均不写独立掌握度。
   `surfaces/web/src/feynman-ui.tsx` 复用变式池和知识图谱单题；原话经 `runtime/host/knowledge/textbook.ts` 的段落蒸馏进入 L2 待审，保留原段。
 - **跨域边界共创（MAN-151）**　`modules/plan/views/motif-breakdown-prompt.ts` 只读筛选双端有笔记或独立作答的母题，沿用 FIRe 禁传规则。
   `runtime/host/knowledge/motif-breakdown.ts` 按教学用途复核原边与对话，图谱和精读页脚共用每天一次的展示回执。

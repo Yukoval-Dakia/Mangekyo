@@ -16,12 +16,12 @@ it('keeps mathematical distinctions and code formatting in authored questions', 
 
 it.each([true, false])('keeps an unresolved batch and rejects a batch with only conflicts (%s)', async preserve => {
   const question = {
-    rigor, title: '条件变化', prompt: '判断条件变化对测量值的影响。', answer: '读数偏低',
+    rigor, title: '条件变化', prompt: '判断条件变化对测量值的影响。', answer: '2',
     explanation: '核对被测量的变化方向。', hints: ['回想量程', '比较数值', '给出结论'],
   };
   const transport: CompletionTransport = async (_url, _raw, _key, id) => {
     if (id.includes('-solve-2')) throw new TeachingError('provider_timeout', '第二路超时');
-    if (id.includes('-solve-1')) return { content: JSON.stringify({ answer: preserve ? '读数偏低' : '读数偏高' }) };
+    if (id.includes('-solve-1')) return { content: JSON.stringify({ answer: preserve ? '2' : '3' }) };
     return { content: JSON.stringify({ questions: [question] }) };
   };
   const result = authorQuestionsWithModel({ topic: '物理测量' }, {

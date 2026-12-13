@@ -47,6 +47,8 @@ async function readPrompt(origin: string, turn: string) {
 }
 
 studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on free text', async db => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(2026, 5, 15, 12, 0, 0));
   const config = openStudioTestConfig('man-299-');
   const baseUrl = 'http://127.0.0.1:9/v1';
   const model = 'm-context';
@@ -132,6 +134,7 @@ studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on
     expect(await createAgentCheckpointStore(db, studioLearner, other).status(other)).toBe('abandoned');
     expect((await respond(pending, { answers })).status).toBe(409);
   } finally {
+    vi.useRealTimers();
     mock.mockRestore();
     await stop();
     await close();
@@ -140,6 +143,8 @@ studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on
 }, { timeout: 20000 });
 
 studioPgTest('MAN-299 挂起前 save_belief 暂存写入在真实 PG 续跑完成后落库', async db => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(2026, 5, 15, 12, 0, 0));
   const config = openStudioTestConfig('man-299-mem-');
   const baseUrl = 'http://127.0.0.1:9/v1';
   const model = 'm-context';
@@ -195,6 +200,74 @@ studioPgTest('MAN-299 挂起前 save_belief 暂存写入在真实 PG 续跑完�
     expect(claims.rows).toHaveLength(1);
     expect(claims.rows[0]?.raw).toContain('画受力图');
   } finally {
+    vi.useRealTimers();
+    mock.mockRestore();
+    await stop();
+    await close();
+    config.close();
+  }
+}, { timeout: 20000 });
+
+studioPgTest('MAN-301 ask_learner(teach_back) 续跑后经 report_feynman_progress 持久化费曼完成信号', async db => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(2026, 5, 15, 12, 0, 0));
+  const config = openStudioTestConfig('man-301-feynman-');
+  const baseUrl = 'http://127.0.0.1:9/v1';
+  const model = 'm-context';
+  const quote = '只有合外力为零，系统动量才守恒。';
+  config.writeSettings({ version: 2, activeProviderId: 'default', mcpServers: [], providers: [{
+    id: 'default', label: '费曼', apiKey: 'test-key', credentialRevision: 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7',
+    baseUrl, protocol: 'openai', model, reasoningEffort: 'high',
+  }] });
+  const [activity] = await loadStudioTestModules('activity');
+  await prepareSessionEvents(db);
+  const stop = await listenForSessionEvents(db, () => new pg.Client({ connectionString: testDatabaseUrl }));
+  const studio = await openStudio(db, activity);
+  const { origin, close } = await startStudioHttp(db, { recall: openRecallHttp(db, activity) }, { sessions: studio });
+  const api = studioJsonApi<{ id: string }>(origin);
+  const actualFetch = globalThis.fetch;
+  let round = 0;
+  const mock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    if (!String(url).startsWith(baseUrl)) return actualFetch(url, init);
+    const step = round++;
+    if (step === 0) {
+      const ask = toolCall('ask-tb', 'ask_learner', {
+        promptMkx: '<InputSlot bindSlot="s" inputKind="text" placeholder="补充成立条件"/>',
+        slots: [{ slotId: 's', schemaVersion: '1', fields: [{ kind: 'text', path: '' }] }],
+        fallback: '二加二等于几？', intent: 'teach_back',
+      });
+      return sseResponse(responseFrame({ tool_calls: [{ index: 0, ...ask }] }, model, 'tool_calls') + 'data: [DONE]\n\n');
+    }
+    if (step === 1) {
+      const progress = toolCall('feynman-done', 'report_feynman_progress', {
+        phase: 'boundary_repair', defensePassed: true, learnerQuote: quote,
+      });
+      return sseResponse(responseFrame({ tool_calls: [{ index: 0, ...progress }] }, model, 'tool_calls') + 'data: [DONE]\n\n');
+    }
+    return sseResponse(responseFrame({ content: '条件补齐了，接下来可以独立试一道题。' }, model, 'stop') + 'data: [DONE]\n\n');
+  });
+  const runWorker = () => relayPending(db, async (_, intent) => {
+    const ref = await acknowledgeStartedWork(db, intent, 'pending');
+    if (ref) await teach(db, ref);
+  }, 'pending');
+  try {
+    const started = await api('POST', '/api/sessions', {
+      caseId: 'companion', requestId: 'feynman-teach-back',
+      question: '我给你讲一遍「动量守恒」的思路，请先复述，再追问我一个隐藏前提。',
+    });
+    expect(started.status, JSON.stringify(started.body)).toBe(202);
+    await runWorker();
+    const checkId = await readPrompt(origin, started.body.id);
+    const repairAnswers = [{ slotId: 's', path: '', value: { kind: 'text', value: quote } }];
+    expect((await api('POST', '/api/interactions/' + checkId + '/respond', { answers: repairAnswers })).status).toBe(202);
+    await runWorker();
+    const session = await getSession(db, started.body.id);
+    expect(session.status).toBe('ready');
+    expect((session.turns[0] as { feynman?: unknown }).feynman).toEqual({
+      active: true, round: 3, phase: 'boundary_repair', defensePassed: true, distilledLearnerQuote: quote, blocksSpoiler: true,
+    });
+  } finally {
+    vi.useRealTimers();
     mock.mockRestore();
     await stop();
     await close();

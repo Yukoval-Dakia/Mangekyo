@@ -318,24 +318,11 @@ export function createTurnProgressHandler(params: {
   };
 }
 
-export type ProbeOutcome = 'skipped_probe' | 'confirmed' | 'stuck';
-export type ProbeHistory = {
-  parentProbe?: true;
-  parentProbeInContext?: true;
-  focusId?: string;
-  parentReplyAtMs?: number;
-  parentLength?: number;
-  outcomes: ProbeOutcome[];
-};
-
 export type HistoryReply<TWitness extends TurnWorkspaceWitness> = TurnTrackedReply<TWitness> & {
   value: {
     action: string;
     message: string;
     memoryManagement?: true;
-    epistemicProbe?: true;
-    epistemicOutcome?: ProbeOutcome;
-    repliedAtMs?: number;
     carePause?: unknown;
     learningMemoryDigest?: string;
     workspaceBasis?: readonly TWitness[];
@@ -379,17 +366,7 @@ export async function walkCompanionHistory<
   },
 ) {
   const { submission, settings, grants, preference, memoryId, learningMemoryDigest, slotType } = params;
-  const probeHistory: ProbeHistory = { outcomes: [] };
-  const hintHistory: CompanionMessage[] = [];
-  const pendingHint: CompanionMessage[] = [];
-  let hintFocus = submission.currentObject?.basisDigest;
-  let hintOpen = true;
-  const closeHintChain = () => {
-    if (!hintOpen) return;
-    if (pendingHint.length) hintHistory.unshift(...pendingHint);
-    pendingHint.length = 0;
-    hintOpen = false;
-  };
+  let focusId: string | undefined;
   let historyNotice = '',
     previousId = submission.parentId,
     historyTokens = 0;
@@ -449,7 +426,6 @@ export async function walkCompanionHistory<
     }
     const { value: response, manifest } = reply;
     if (response.carePause || evaluateCrisisSupport(previous.answer)) {
-      closeHintChain();
       retain.splice(priorRetainIndex, 1);
       previousId = previous.parentId;
       continue;
@@ -459,7 +435,6 @@ export async function walkCompanionHistory<
       break;
     }
     if (response.action === 'memory_claim') {
-      closeHintChain();
       previousId = previous.parentId;
       continue;
     }
@@ -502,30 +477,7 @@ export async function walkCompanionHistory<
         }
       }
     }
-    // readReply already revalidated the complete teaching manifest. A retrieval change below
-    // bars replaying old text, but does not revoke these same-focus, local control signals.
-    const sameFocus = !hintFocus || !previous.currentObject || hintFocus === previous.currentObject.basisDigest;
-    if (hintOpen && sameFocus && response.action === 'companion_reply') {
-      if (!probeHistory.focusId && previous.currentObject?.id) probeHistory.focusId = previous.currentObject.id;
-      if (count === 0) {
-        const refs = response.workspaceBasis?.filter(w => w.type === 'activity.workbookAttempt' || w.type === 'content.asset');
-        if (!probeHistory.focusId && refs?.length === 1) probeHistory.focusId = refs[0]!.id;
-        if (response.epistemicProbe) {
-          probeHistory.parentProbe = true;
-          if (!retrievalChanged) probeHistory.parentProbeInContext = true;
-        }
-        if (response.repliedAtMs !== undefined) {
-          probeHistory.parentReplyAtMs = response.repliedAtMs;
-          probeHistory.parentLength = response.message.trim().length;
-        }
-      }
-      if (response.epistemicOutcome && probeHistory.outcomes.length < 12)
-        probeHistory.outcomes.push(response.epistemicOutcome);
-    }
     if (retrievalChanged) {
-      // Do not put prior memory or workspace text back in the prompt when retrieval changed.
-      if (sameFocus && (response.epistemicOutcome || (count === 0 && (probeHistory.parentProbe || probeHistory.parentReplyAtMs))))
-        retain.push(() => ports.trackFeedback(prior.ref.id, reply));
       historyNotice = '记忆范围或依据已变更，本轮从当前学习记录继续。';
       break;
     }
@@ -534,22 +486,12 @@ export async function walkCompanionHistory<
       if (input.kind === 'slot' && input.slotType === slotType && input.mode === 'following') coveredReplies.add(input.derivationId);
     }
     const request: CompanionMessage = { role: 'user', content: previous.answer };
-    // A follow-up need not reattach the object. Buffer unattached turns until an earlier focus confirms or resets them.
-    if (hintOpen) {
-      const priorFocus = previous.currentObject?.basisDigest;
-      if (!priorFocus) pendingHint.unshift(request);
-      else if (!hintFocus || priorFocus === hintFocus) {
-        hintFocus = priorFocus;
-        hintHistory.unshift(request, ...pendingHint);
-        pendingHint.length = 0;
-      } else {
-        pendingHint.length = 0;
-        hintOpen = false;
-      }
+    if (count === 0 && response.action === 'companion_reply') {
+      const refs = response.workspaceBasis?.filter(w => w.type === 'activity.workbookAttempt' || w.type === 'content.asset');
+      focusId = previous.currentObject?.id ?? (refs?.length === 1 ? refs[0]!.id : undefined);
     }
     messages.unshift(request, { role: 'assistant', content: response.message });
     previousId = previous.parentId;
   }
-  closeHintChain();
-  return { messages, historyNotice, retain, priorBasis, hintHistory, probeHistory };
+  return { messages, historyNotice, retain, priorBasis, focusId };
 }
