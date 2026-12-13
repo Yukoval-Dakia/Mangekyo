@@ -1,3 +1,4 @@
+import type { FacultySpendReservation } from '../core/faculty-model-budget.ts';
 import { lintTextbookBlocksPedagogy } from '@mangekyo/presentation-runtime/pedagogy-linter';
 import { runBackgroundSkill } from '@mangekyo/teaching/authoring-shared';
 import {
@@ -134,6 +135,7 @@ export function openFacultyDraftShelf(db: Db, jobs?: DurableJobManager) {
 
 export function openFacultyArtifacts(
   db: Db, content: LoadedModule, companion: LoadedModule, hooks: CommandHooks, enabled: (tx: ReadTransaction) => Promise<boolean>,
+  reserveSpend?: FacultySpendReservation,
 ) {
   const host = studioHost(db);
   const guard = createStudioExternalSourceGuard(db);
@@ -227,7 +229,7 @@ export function openFacultyArtifacts(
     }
     if (!step.targetArtifactId && step.targetKind === undefined) return empty('任务缺少可审阅的教材目标。');
     if (step.targetArtifactId && !ulidExact.test(step.targetArtifactId)) return empty('教材目标无效。');
-    const budget = facultyModelBudget(step.zeroCostOnly ? 0 : step.budgetUsd / 2);
+    const budget = facultyModelBudget(step.zeroCostOnly ? 0 : step.budgetUsd / 2, reserveSpend);
     if (step.targetKind === 'living_mine') {
       return runPulsed('authoring', ctx.signal, async (route, audit) => {
         const { snapshots, candidate, evidence } = await host.snapshot(async tx => {
@@ -352,7 +354,9 @@ export function openFacultyArtifacts(
     }
     const text = JSON.stringify(lint.blocks);
     if (text.length > 24_000) return { verdict: 'rework', findings: [], summary: '稿件超过盲审上限，请缩短。' };
-    const budget = facultyModelBudget(step.zeroCostOnly ? 0 : step.retainedDraftId ? step.budgetUsd : step.budgetUsd / 2);
+    const budget = facultyModelBudget(
+      step.zeroCostOnly ? 0 : step.retainedDraftId ? step.budgetUsd : step.budgetUsd / 2, reserveSpend,
+    );
     return runPulsed('assessment', ctx.signal, async (route, audit) => {
       const { facts, context, sources } = await host.snapshot(async tx => {
         await checkActive(tx, ctx.signal);

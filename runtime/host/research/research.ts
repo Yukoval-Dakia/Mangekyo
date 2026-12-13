@@ -13,7 +13,6 @@ import {
 } from '@mangekyo/kernel/host-api';
 import { readActivitySubmissionBirth, workbookLinkCandidates } from '@mangekyo/module-activity/views/evidence-read';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
-import { workbookAttemptView } from '@mangekyo/module-activity/views/workbook-assessment-values';
 import { workbookBankPaperId } from '@mangekyo/module-activity/views/workbook-operations';
 import {
   sameWorkbookJson, setWorkbookResearchUse, workbookAttempt, workbookAttemptType,
@@ -29,7 +28,7 @@ import {
 } from '@mangekyo/module-companion/views/research-triage-policy';
 import {
   allowRetentionReview, configureResearch, defaultResearchPace, isWorksheetProfile, publishWorksheet,
-  ResearchBasisChanged, researchEnabled, researchPace, researchPurpose, researchRetentionDays,
+  ResearchBasisChanged, researchDailyBudgetUsd, researchEnabled, researchPace, researchPurpose, researchRetentionDays,
   researchSettingsType, researchWorksheetType, retentionReviewPermission, retentionReviewPermissionType, worksheetDraft,
 } from '@mangekyo/module-companion/views/research';
 import { extractorProfile } from '@mangekyo/module-companion/views/understanding';
@@ -43,9 +42,10 @@ import task from '@mangekyo/module-plan/facts/organizer-task';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { clientRequest, RequestError, resolveAuthorizedProvider, runAuthorizedModelRoute } from '../core/endpoint-kit.ts';
 import { stableId, studioHost, teachingRead } from '../core/identity.ts';
-import { readSavedWorkbookAssessment, readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import { readMissedPosttest } from '../knowledge/learner-radar.ts';
 import { eligibleExtraction } from '../knowledge/understanding-read.ts';
+import { readFacultyStatus } from './faculty-budget.ts';
+import { enqueueFacultyWake, facultyEvents, readFacultyAttempt } from './faculty-wake.ts';
 import { scanForegroundActive } from './research-maintenance.ts';
 import { findResearchReviewWork, listResearchDeltas, listResearchReviewAttempts, readGrantedCorrectionBirth } from './research-reads.ts';
 import { inspectQuestion, loadExposedQuestionIds } from '../knowledge/iqdb.ts';
@@ -66,55 +66,7 @@ import {
 
 export { researchDecision, reviewGoal };
 
-export const facultyWakeSlot = 'companion.facultyWake';
-export const facultyEvents = {
-  connector: 'connector.delta', attempt: 'workbook.attempt', assessed: 'on_attempt_assessed',
-} as const;
-export type FacultyAttemptEventKind = typeof facultyEvents.attempt | typeof facultyEvents.assessed;
-
-export async function enqueueFacultyWake(
-  tx: DbTransaction, tick: Tick, event: typeof facultyEvents[keyof typeof facultyEvents], id: FactId,
-) {
-  await enqueueWork(tx, tick, { slotType: facultyWakeSlot, slotKey: `${event}:${id}`, deriver: 'studio/faculty-wake-v1' });
-}
-
-export async function readFacultyAttempt(
-  tx: ReadTransaction, id: FactId, kind: FacultyAttemptEventKind = facultyEvents.attempt,
-) {
-  const fact = await whenAvailable(() => researchReader(tx).fact(id, { mode: 'following' }));
-  if (fact?.type !== workbookAttemptType || !allowsResearch(fact)) return;
-  const attempt = workbookAttempt(fact.value);
-  const { paper } = attempt;
-  let feedback = attempt.feedback;
-  let pendingBank: Set<string> | undefined;
-  if (kind === facultyEvents.assessed) {
-    if (!paper.assessmentRelease || !paper.questions.some(q => q.kind === 'bank')) return;
-    let formalResult;
-    const direct = await readWorkbookAssessment(tx, paper.assessmentRelease, fact.ref).catch(() => undefined);
-    if (direct && 'result' in direct && direct.result) {
-      formalResult = direct.result;
-    } else {
-      const paperFact = await whenAvailable(() =>
-        createCommandReadContext(tx, storagePurpose).fact(paper.assessmentRelease!.releaseRef.id, { mode: 'following' }),
-      );
-      const saved = paperFact
-        ? await readSavedWorkbookAssessment(tx, paper.assessmentRelease.releaseRef, fact, paperFact).catch(() => undefined)
-        : undefined;
-      formalResult = saved?.result;
-    }
-    if (!formalResult) return;
-    pendingBank = new Set(attempt.feedback.filter(item => item.result === 'pending').map(item => item.questionId));
-    feedback = workbookAttemptView(fact.ref.id, attempt, [], formalResult).feedback;
-  }
-  const wrong = new Set(feedback.filter(item =>
-    (item.result === 'incorrect' || item.result === 'partial') && (!pendingBank || pendingBank.has(item.questionId)),
-  ).map(item => item.questionId));
-  const mistakes = paper.questions.filter(q => wrong.has(q.id)).map(q => q.prompt);
-  return {
-    kind, summary: [paper.title, ...paper.questions.map(q => q.prompt)].join(' '),
-    ...(mistakes.length && { mistakes: [paper.title, ...mistakes].join(' ') }),
-  };
-}
+export { facultyWakeSlot, readFacultyAttempt } from './faculty-wake.ts';
 
 const wakeSlot = 'companion.researchWake';
 const wake = { slotType: wakeSlot, slotKey: settingsId, deriver: 'studio/research-wake-v1' };
@@ -149,6 +101,10 @@ export function openResearch(
   understandingTransport?: UnderstandingTransport,
   correctionAuthority?: CorrectionRetestAuthority,
   carePause?: { paused: (tx: ReadTransaction, now?: number) => Promise<boolean> },
+  facultySettings: {
+    fallbackBudgetUsd?: number;
+    loadProvider?: NonNullable<Parameters<typeof resolveAuthorizedProvider>[0]>['loadProvider'];
+  } = {},
 ) {
   const host = studioHost(db);
   const held = (tx: ReadTransaction, now = Date.now()) => carePause?.paused(tx, now) ?? Promise.resolve(false);
@@ -164,6 +120,7 @@ export function openResearch(
           await cancelResearchTodos(tx);
           await expireResearchAnalysis(tx, Date.now(), (await settings(tx))?.retentionDays ?? initialResearchSettings().retentionDays);
           await enqueueWork(tx, tick, wake);
+          if ((await settings(tx))?.enabled) await enqueueFacultyWake(tx, tick, facultyEvents.settings, settingsId);
         } else if (
           (change.factType === workbookAttemptType || change.factType === retentionReviewPermissionType) &&
           (await settings(tx))?.enabled
@@ -187,8 +144,9 @@ export function openResearch(
       actor: 'learner', purpose: cmdPurpose, type, id: commandId(stableId(...keyParts)), input,
     });
 
-  const read = () =>
-    host.snapshot(async tx => {
+  const read = async () => {
+    const provider = await resolveAuthorizedProvider({ task: 'background', background: true, loadProvider: facultySettings.loadProvider });
+    return host.snapshot(async tx => {
       const current = await settings(tx);
       const defaults = initialResearchSettings();
       return {
@@ -197,8 +155,10 @@ export function openResearch(
         pace: current?.pace ?? defaultResearchPace,
         retentionDays: current?.retentionDays ?? defaults.retentionDays,
         jitPrep: current?.jitPrep ?? defaults.jitPrep,
+        ...await readFacultyStatus(tx, current, facultySettings.fallbackBudgetUsd ?? 0, provider, Date.now()),
       };
     });
+  };
 
   const permission = (paperId: string, attemptId: string) =>
     host.snapshot(async tx => {
@@ -325,6 +285,16 @@ export function openResearch(
         if (input.jitPrep !== undefined) choices.jitPrep = researchEnabled(input.jitPrep);
       } catch {
         throw new RequestError(400, '后台整理设置无效。');
+      }
+      if (input.dailyBudgetUsd !== undefined) {
+        try {
+          choices.dailyBudgetUsd = researchDailyBudgetUsd(input.dailyBudgetUsd);
+        } catch (error) {
+          throw new RequestError(400, (error as Error).message);
+        }
+        if (choices.dailyBudgetUsd > 0 && input.confirmPaidResearch !== true)
+          throw new RequestError(400, '请确认允许后台整理使用付费模型。');
+        if (input.confirmPaidResearch === true) choices.confirmPaidResearch = true;
       }
       await updateSettings(() =>
         runLearnerCmd(configureResearch, ['configure-research', requestId], { id: settingsId, revision, enabled, ...choices }),

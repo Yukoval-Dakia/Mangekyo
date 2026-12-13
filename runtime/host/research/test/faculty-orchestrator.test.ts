@@ -169,7 +169,7 @@ describe('cruise output suppression and caps', () => {
       onTestFinished(() => skill.mockRestore());
       try {
         const result = await faculty.advance({
-          orchestratorRef: faculty.requestOrchestratorRef(), cruiseAtMs: now,
+          orchestratorRef: await faculty.requestOrchestratorRef(), cruiseAtMs: now,
           wakeHint: { beat: 'fast', directiveIds: [mandate] },
         }, new AbortController().signal);
         expect(result).toEqual({ status: 'advanced', spawnedChildren: 1 });
@@ -419,7 +419,7 @@ it('MAN-245 同次定时巡航命中多条临考嘱托并在中断后重试时�
       db, modules, isResearchEnabled: async () => true, flywheel: { schedule },
       loadProvider: async () => flatten(defaultStored()), now: () => cruiseAtMs,
     });
-    const request = { orchestratorRef: faculty.requestOrchestratorRef(), cruiseAtMs };
+    const request = { orchestratorRef: await faculty.requestOrchestratorRef(), cruiseAtMs };
     await expect(faculty.advance(request, new AbortController().signal)).rejects.toThrow('transient-temporal-error');
     const mandates = openStandingMandates(db, companion);
     const mid = new Map((await mandates.read()).map(row => [row.id, row.directive.fireCount]));
@@ -469,7 +469,7 @@ it('MAN-245 临考嘱托已派生运行中子任务时，后续跨时间桶巡�
       db, modules, jobs, isResearchEnabled: async () => true,
       loadProvider: async () => flatten(defaultStored()), now: () => t1,
     });
-    const ref = faculty.requestOrchestratorRef();
+    const ref = await faculty.requestOrchestratorRef();
     const first = await faculty.advance({ orchestratorRef: ref, cruiseAtMs: t1 }, new AbortController().signal);
     expect(first).toEqual({ status: 'advanced', spawnedChildren: 1 });
     // 跨五分钟时间桶再次巡航时，原任务仍为 running，不应再将 m1 选入 mandates 或创建第二个子任务。

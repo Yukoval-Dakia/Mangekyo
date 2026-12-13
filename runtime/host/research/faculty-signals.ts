@@ -219,7 +219,7 @@ export async function dispatchFacultySignals(input: {
 
   const { jobs } = input;
   if (!jobs || !input.allowLlmDispatch || input.signal.aborted) return out;
-  const childBudget = input.zeroCostOnly ? 0 : Math.min(0.25, Math.max(0.05, input.budgetUsd / 2));
+  const childBudget = input.zeroCostOnly ? 0 : Math.min(0.25, input.budgetUsd / 2);
   const startUniqueJob = async (kind: string, reqId: string, payload: Record<string, unknown>) => {
     const existing = await jobs.list({ kind }).catch(() => []);
     if (existing.some(j => j.requestId === reqId)) return 0;
@@ -246,7 +246,9 @@ export async function dispatchFacultySignals(input: {
 
   if (scan.adversarial) {
     const { dedupKey, payload } = scan.adversarial;
-    out.adversarialDispatched = await startUniqueJob('adversarial_activity', stableId('faculty-adv', dedupKey), payload);
+    out.adversarialDispatched = await startUniqueJob('adversarial_activity', stableId('faculty-adv', dedupKey), {
+      ...payload, backgroundCruise: true, budgetUsd: childBudget,
+    });
   }
 
   if (scan.livingMine) {

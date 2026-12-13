@@ -3,24 +3,31 @@ import {
 } from '@mangekyo/executor-llm-transport';
 import { isLocalZeroCostProvider } from '@mangekyo/teaching/authoring-shared';
 
-export function facultyModelBudget(usd: number) {
+type FacultyRate = { model: string; inputPerMillion: number; outputPerMillion: number };
+export type FacultySpendReservation = (maximumMicros: number, local: boolean) => Promise<void>;
+
+export function facultyModelRate(
+  routeId: string, provider: { baseUrl: string; apiKey?: string | undefined; model?: string | undefined },
+) {
+  if (isLocalZeroCostProvider(provider)) return { inputPerMillion: 0, outputPerMillion: 0 };
+  try {
+    const rates = JSON.parse(process.env.MANGEKYO_FACULTY_MODEL_RATES ?? '{}') as Record<string, FacultyRate>;
+    const rate = rates[routeId];
+    if (!rate || rate.model !== provider.model ||
+        ![rate.inputPerMillion, rate.outputPerMillion].every(v => Number.isFinite(v) && v >= 0)) return undefined;
+    return rate;
+  } catch {
+    return undefined;
+  }
+}
+
+export function facultyModelBudget(usd: number, reserve?: FacultySpendReservation) {
   let remaining = Math.floor(usd * 1_000_000);
   return (routeId: string, authorize: () => Promise<void>): CompletionTransport => {
     const transport: CompletionTransport = async (endpoint, body, key, requestId, hooks, provider, signal) => {
-      const rates = JSON.parse(process.env.MANGEKYO_FACULTY_MODEL_RATES ?? '{}') as Record<
-        string,
-        { model: string; inputPerMillion: number; outputPerMillion: number }
-      >;
-      const rate =
-        rates[routeId] ??
-        (isLocalZeroCostProvider(provider) ? { model: provider.model, inputPerMillion: 0, outputPerMillion: 0 } : undefined);
-      if (
-        !rate ||
-        rate.model !== provider.model ||
-        ![rate.inputPerMillion, rate.outputPerMillion].every(v => Number.isFinite(v) && v >= 0)
-      ) {
-        throw new TeachingError('provider_configuration', '教研模型缺少可核对的价格上限。');
-      }
+      const local = isLocalZeroCostProvider(provider);
+      const rate = facultyModelRate(routeId, provider);
+      if (!rate) throw new TeachingError('provider_configuration', '后台整理缺少可核对的模型价格。');
       const { max_tokens, messages } = JSON.parse(body) as { max_tokens: number; messages: unknown[] };
       const maximum = Math.ceil(
         (Buffer.byteLength(body) + 64 * messages.length + 256) * rate.inputPerMillion + max_tokens * rate.outputPerMillion,
@@ -34,10 +41,14 @@ export function facultyModelBudget(usd: number) {
         {
           ...hooks,
           async dispatchRequest(send) {
-            if (!Number.isSafeInteger(maximum) || maximum > remaining)
-              throw new TeachingError('evidence_limit', '本次教研模型调用超出剩余支出。');
             await authorize();
+            if (!Number.isSafeInteger(maximum) || maximum < 0 || maximum > remaining || (!local && usd <= 0))
+              throw new TeachingError('evidence_limit', '本次教研模型调用超出剩余支出。');
             remaining -= maximum;
+            await reserve?.(maximum, local).catch(error => {
+              remaining += maximum;
+              throw error;
+            });
             reserved += maximum;
             return hooks.dispatchRequest ? hooks.dispatchRequest(send) : send();
           },
