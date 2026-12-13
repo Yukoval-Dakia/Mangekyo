@@ -1,7 +1,7 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
 import { fields, record, sourceUseOf } from '../views/parse.ts';
 import {
-  knowledgeEdgeEvidenceType, knowledgeUseKey, openKnowledgeWalkEdge, parseEdgeEvidence, parseEdgeWrite, verifyKnowledgeEdge,
+  knowledgeEdgeEvidenceType, knowledgeUseKey, motifCheckText, openKnowledgeWalkEdge, parseEdgeEvidence, parseEdgeWrite, verifyKnowledgeEdge,
 } from '../views/knowledge-edge.ts';
 import { edgePurposes } from './knowledge-edge/purposes.ts';
 
@@ -30,6 +30,12 @@ export default defineCommand({
           knowledgeUseKey(sourceUseOf(turn)) !== knowledgeUseKey(note.turnRef) || caseId !== 'companion' || turnOnly ||
           typeof answer !== 'string' || !answer.slice(note.offset).trim()) {
         throw new Error('边界笔记的原边或作答已变化。');
+      }
+      if (note.checkRef) {
+        const check = await ctx.read.fact(note.checkRef.id, { mode: 'following', requirePurpose: 'teaching' });
+        if (note.offset || knowledgeUseKey(sourceUseOf(check)) !== knowledgeUseKey(note.checkRef) || !motifCheckText(check, turn.ref.id))
+          throw new Error('反例作答已变化。');
+        sources.push(check);
       }
       sources.push(target.fact, turn);
     }

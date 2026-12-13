@@ -22,7 +22,9 @@ import type { TeachingActivity, TeachingDependencies } from '../index.ts';
 import {
   collectAllowedCitationIds, extractCitedIds, sanitizeInlineCitations, stripPendingCiteTail,
 } from '@mangekyo/presentation-runtime/inline-citations';
-import type { FeynmanTurnMeta, LearningTools, StandingDirectiveDraft } from '../learning-tools.ts';
+import {
+  motifReportSpec, type MotifReport, type FeynmanTurnMeta, type LearningTools, type StandingDirectiveDraft,
+} from '../learning-tools.ts';
 import { McpTurnConnections, type McpServer } from '../mcp-client.ts';
 import {
   companionInlineCitationGuidance, companionText, DEFAULT_TEACHING_SKILL_REGISTRY, type TeachingCraftSignals,
@@ -45,6 +47,7 @@ export type {
   CompanionTurnOptions, PreparedPythonAttempts, StudyAgentOptions,
 };
 const nonCitationTools = new Set([
+  'report_motif_counterexample',
   'exa_search', 'read_file', 'write_file', 'find_tools', 'run_sandbox', 'read_skill', 'read_skill_resource', 'report_feynman_progress',
 ]);
 const PREVIEW_THROTTLE_MS = 120;
@@ -108,7 +111,7 @@ function purePresentationWorkspace<TWitness extends TurnWorkspaceWitness, TWrite
 
 export class InteractionSuspended extends Error {}
 
-function extractLearnerUtterances(messages: readonly AgentTurnMessage[]): string[] {
+function extractLearnerUtterances(messages: readonly AgentTurnMessage[], probes?: Map<string, string>): string[] {
   const askIds = new Set<string>();
   const out: string[] = [];
   for (const msg of messages) {
@@ -127,9 +130,13 @@ function extractLearnerUtterances(messages: readonly AgentTurnMessage[]): string
     }
     if (msg.role === 'tool' && askIds.has(msg.tool_call_id) && typeof msg.content === 'string') {
       try {
-        const parsed = JSON.parse(msg.content) as { answers?: readonly { value?: { kind?: unknown; value?: unknown } }[] };
+        const parsed = JSON.parse(msg.content) as {
+          checkId?: string; answers?: readonly { value?: { kind?: unknown; value?: unknown } }[];
+        };
         for (const item of parsed.answers ?? []) {
-          if (item?.value?.kind === 'text' && typeof item.value.value === 'string') out.push(item.value.value);
+          if (item?.value?.kind !== 'text' || typeof item.value.value !== 'string') continue;
+          out.push(item.value.value);
+          if (parsed.checkId && parsed.answers?.length === 1) probes?.set(item.value.value.trim(), parsed.checkId);
         }
       } catch { /* ignore non-json tool payloads */ }
     }
@@ -190,6 +197,14 @@ export async function runCompanionAgent(
     });
     const { residentHints } = built;
     const specs = options.interaction ? [...built.specs, options.interaction.tool] : built.specs;
+    if (options.recordMotif) specs.push(motifReportSpec(options.recordMotif, learnerQuote => {
+      const probes = new Map<string, string>();
+      extractLearnerUtterances(liveMessages, probes);
+      const checkId = probes.get(learnerQuote);
+      if (checkId) return { learnerQuote, checkId };
+      if (options.motifAnswer?.trim() === learnerQuote) return { learnerQuote };
+      return undefined;
+    }));
     const skills = built.skills ?? options.skillRegistry ?? (options.interaction ? DEFAULT_TEACHING_SKILL_REGISTRY : undefined);
     const registry = new ToolRegistry({
       synonyms: companionSynonyms, specs,
@@ -597,6 +612,7 @@ export async function executeCompanionTurn<
     : undefined;
   let standingDirectiveDraft: StandingDirectiveDraft | undefined;
   let feynman: FeynmanTurnMeta | undefined;
+  let motif: MotifReport | undefined;
   let restoredCitations: string[] = [];
   let restoredMounted: string[] = [];
   type SavedDelivery = readonly [string, Parameters<NonNullable<StudyAgentOptions['onMemoryDelivered']>>[0]];
@@ -671,6 +687,9 @@ export async function executeCompanionTurn<
   const canFeynman = !submission.turnOnly && submission.caseId === 'companion' && !classroom &&
     attachment?.mode !== 'prepare' && submission.attachment?.mode !== 'prepare' &&
     !teachingCraft?.carePaused && !teachingCraft?.sealedAssessment && !teachingCraft?.hasActiveRefusal;
+  const motifAnchor = '【拆类比边界】\n';
+  const canReportMotif = interaction && canFeynman && !attachment && !submission.attachment &&
+    (answer.startsWith(motifAnchor) || history.messages.some(m => m.role === 'user' && m.content.startsWith(motifAnchor)));
   const canOffer = params.allowDirectiveDraft && canFeynman && Boolean(submission.agentVersion);
   const { savedTurnState, ...result } = await runCompanionTurn(
     answer,
@@ -691,6 +710,10 @@ export async function executeCompanionTurn<
         attachment?.mode !== 'prepare' && submission.attachment?.mode !== 'prepare' &&
         (params.mkxCanary ?? process.env.MANGEKYO_COMPANION_MKX === '1'),
       ...(canOffer && { offerDirective: (draft: StandingDirectiveDraft) => { standingDirectiveDraft = draft; } }),
+      ...(canReportMotif && {
+        motifAnswer: answer.startsWith(motifAnchor) ? answer.split('\n\n').slice(1).join('\n\n') : answer,
+        recordMotif: (report: MotifReport) => { motif = report; },
+      }),
       ...(canFeynman && { recordFeynman: (state: FeynmanTurnMeta) => { feynman = state; } }),
       ...(classroom?.mode === 'chat' && { classroomChat: true }),
       structuredLesson: Boolean(classroom && classroom.mode !== 'chat'),
@@ -754,6 +777,7 @@ export async function executeCompanionTurn<
     result: {
       ...result, message,
       ...(standingDirectiveDraft && !result.carePause && !result.completion && { standingDirectiveDraft }),
+      ...(motif && !result.carePause && !result.completion && { motif }),
       ...(feynman && !result.carePause && !result.completion && { feynman }),
     },
     generated, publishedFormalArtifact: Boolean(workspace?.publishedFormalArtifact()), attachment,

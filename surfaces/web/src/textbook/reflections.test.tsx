@@ -2,6 +2,7 @@
 import { expect, it, vi } from 'vitest';
 import { MarkCorrectedButton } from '../workbook-v2/RubricAssessmentCard.tsx';
 import { clickElement, mountComponent, setInputValue } from '../__tests__/dom-harness.ts';
+import { consumePendingCompanionBacktrace } from '../shell/desk-lens-events';
 import * as api from '../api';
 import * as navigation from '../shared/safe-navigation';
 import { BlockTree } from './blocks.tsx';
@@ -71,7 +72,7 @@ it('订正反思默认仅保存，只有勾选学习用途才提交 teaching', a
   } finally { await harness.unmount(); }
 });
 
-it('MAN-307 先做微检验，手动开练时把引用中的固定题版交给题库', async () => {
+it('MAN-307 历史微检验只读，手动开练时把引用中的固定题版交给题库', async () => {
   const watermark = await import('../draft-watermark');
   vi.spyOn(watermark, 'useDraftWatermark').mockReturnValue({ ready: true, notice: null });
   const issue = vi.spyOn(api, 'api').mockRejectedValue(new Error('题版已变化'));
@@ -86,8 +87,8 @@ it('MAN-307 先做微检验，手动开练时把引用中的固定题版交给�
   const view = await mountComponent(<BlockTree page={data} editable={false} pinned={false} stage={vi.fn()} />);
   try {
     expect(view.container.querySelector('a[href="/materials/records/bank"]')).toBeTruthy();
-    await clickElement(view.container.querySelectorAll<HTMLButtonElement>('.tb-choice-btn')[1]!);
-    expect(view.container.textContent).toContain('答对了');
+    expect(view.container.querySelector('.tb-callout--check button')).toBeNull();
+    expect(view.container.querySelector('.tb-callout--check')?.textContent).toContain('否');
     expect(issue).not.toHaveBeenCalled();
     await clickElement([...view.container.querySelectorAll('button')].find(b => b.textContent === '用这个版本开练')!);
     expect(issue).toHaveBeenCalledWith('/iqdb/papers', {
@@ -96,5 +97,22 @@ it('MAN-307 先做微检验，手动开练时把引用中的固定题版交给�
   } finally {
     await view.unmount();
     vi.restoreAllMocks();
+  }
+});
+
+it('随读微检验带原段落打开同伴，不调用教材写入', async () => {
+  const onAssist = vi.fn();
+  const data = { ...page, accessEpoch: '0', purpose: ['teaching'] };
+  const view = await mountComponent(<BlockTree page={data} editable pinned={false} stage={vi.fn()} onAssist={onAssist} />);
+  try {
+    const click = (text: string) => clickElement([...view.container.querySelectorAll('button')].find(b => b.textContent?.includes(text))!);
+    await click('AI 补强');
+    await click('出一道随读微检验');
+    expect(onAssist).not.toHaveBeenCalled();
+    expect(consumePendingCompanionBacktrace()).toMatchObject({
+      prompt: expect.stringContaining('随读微检验'), anchorText: '系统受力', textbookAsk: { pageId: 'p', blockId: 'b', rev: 1 },
+    });
+  } finally {
+    await view.unmount();
   }
 });

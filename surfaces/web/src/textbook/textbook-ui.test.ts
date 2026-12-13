@@ -291,7 +291,7 @@ describe('MAN-61 Living Textbook 2.0: Pedagogical callout parser & renderers', (
     }
   });
 
-  it('parses and renders structured pitfall alerts and 1-tap micro-checks without spoiling answers', () => {
+  it('parses and renders structured pitfall alerts and archived checks without spoiling answers', () => {
     const pitfallRaw = [
       '> [!pitfall] 桌面摩擦外力陷阱',
       '> 触发：题目写着粗糙桌面',
@@ -313,9 +313,7 @@ describe('MAN-61 Living Textbook 2.0: Pedagogical callout parser & renderers', (
       '> 解析：比较冲量大小即可判断近似条件。',
     ].join('\n');
     const check = parsePedagogicalCallout(checkRaw);
-    expect(check?.options).toHaveLength(2);
-    expect(check?.options?.[0]).toMatchObject({ label: 'A', correct: true });
-    expect(check?.options?.[1]).toMatchObject({ label: 'B', correct: false });
+    expect(check?.body).not.toContain('[x]');
     expect(check?.explanation).toBe('比较冲量大小即可判断近似条件。');
 
     const checkHtml = renderToStaticMarkup(createElement(BodyView, { body: { kind: 'text', text: checkRaw } }));
@@ -323,7 +321,7 @@ describe('MAN-61 Living Textbook 2.0: Pedagogical callout parser & renderers', (
     expect(checkHtml).toContain('随读微检验');
     expect(checkHtml).toContain('内力远大于外力且时间极短时可近似守恒');
     expect(checkHtml).toContain('只要有摩擦就绝不能用');
-    // Non-spoiler: explanation stays hidden until learner taps an option
+    // Non-spoiler: explanation stays hidden until explicitly opened
     expect(checkHtml).not.toContain('比较冲量大小即可判断近似条件。');
 
     const openCheckRaw = '> [!check] 思考题\n> 为什么完全非弹性碰撞损失的动能最大？\n> 解析：共速时相对速度为零。';

@@ -188,6 +188,7 @@ studioPgTest('MAN-301 从材料自测与错题复盘经 read_skill、ask_learner
     if (round === 0) expect(JSON.stringify(req.messages)).toContain(skill);
     if (round === 1) expect(req.messages.at(-1).content).toContain('skippable');
     const calls = [toolCall('read', 'read_skill', { name: skill }), toolCall('ask', 'ask_learner', { ...prompt, intent })];
+    if (skill === 'boundary-probe') calls.push(toolCall('report', 'report_motif_counterexample', { learnerQuote: '四' }));
     const call = calls[round++];
     const frame = call ? responseFrame({ tool_calls: [{ index: 0, ...call }] }, model, 'tool_calls')
       : responseFrame({ content: '再看看两组的总数。' }, model, 'stop');
@@ -196,6 +197,8 @@ studioPgTest('MAN-301 从材料自测与错题复盘经 read_skill、ask_learner
   try {
     for (const [name, kind, question] of [
       ['companion', 'micro_check', '请根据材料带我自测。'], ['discrimination', 'discriminate', '让我盲选第一步。'],
+      ['boundary-probe', 'probe', '【拆类比边界】\n请和我举反例。'],
+      ['studio-critique-skill', 'probe', '和我做一次开题压力测试。'],
       ['adversarial', 'probe', '给推理找茬。'], ['conceptual-surgery', 'probe', '做一次 10 秒自查。'],
     ] as const) {
       round = 0;
@@ -218,6 +221,7 @@ studioPgTest('MAN-301 从材料自测与错题复盘经 read_skill、ask_learner
       const done = await getSession(db, id);
       expect(done.turns[0]?.message).toBe('再看看两组的总数。');
       expect(done.turns[0]).not.toHaveProperty('recall');
+      if (name === 'boundary-probe') expect(done.turns[0]).toMatchObject({ motif: { learnerQuote: '四', checkId } });
       expect((await db.query("SELECT data->>'evidenceTier' AS tier FROM fact_revs WHERE fact_id=$1", [checkId])).rows)
         .toEqual([{ tier: 'assisted' }]);
     }

@@ -59,7 +59,8 @@ it('loads every bundled SKILL.md by its directory name and keeps the companion c
 });
 
 it.each([
-  ['conceptual-surgery', 'probe'], ['companion', 'micro_check'], ['discrimination', 'discriminate'], ['adversarial', 'probe'],
+  ['boundary-probe', 'probe'], ['studio-critique-skill', 'probe'], ['conceptual-surgery', 'probe'], ['companion', 'micro_check'],
+  ['discrimination', 'discriminate'], ['adversarial', 'probe'],
 ])('MAN-301 %s is discoverable and asks a skippable question with assisted evidence', (id, intent) => {
   const skill = DEFAULT_TEACHING_SKILL_REGISTRY.get(id)!.document;
   expect(skill.frontmatter.metadata?.runtime).toBe('agent');

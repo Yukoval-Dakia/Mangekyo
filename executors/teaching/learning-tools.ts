@@ -64,6 +64,28 @@ export function standingDirectiveSpec(offer: (draft: StandingDirectiveDraft) => 
   });
 }
 
+export type MotifReport = { learnerQuote: string; checkId?: string };
+
+export function motifReportSpec(record: (report: MotifReport) => void, source: (quote: string) => MotifReport | undefined) {
+  const tool = 'report_motif_counterexample';
+  const definition = toolDef(tool, '拆类比边界时，提议保留学习者本轮亲自举出的有效反例，等待本人确认。', {
+    learnerQuote: { type: 'string', minLength: 1, description: '不含引子的整段原话或本轮追问的完整回答。' },
+  }, ['learnerQuote']);
+  return defineToolSpec(definition, {
+    access: 'serial', journaled: false, label: '核对反例原话',
+    async execute(args) {
+      const quote = typeof args.learnerQuote === 'string' && args.learnerQuote.trim();
+      const report = quote && source(quote);
+      if (!report) return teachingToolResult(
+        formatLearningResult(toolFailure('invalid_args', '请逐字核对本轮反例。', { tool, args: {} }, 'learnerQuote')),
+        { summary: '未核实反例' },
+      );
+      record(report);
+      return teachingToolResult({ ok: true }, { summary: '反例待本人确认' });
+    },
+  });
+}
+
 export type FeynmanPhase = 'paraphrase' | 'counterexample' | 'boundary_repair' | 'independent_check';
 export type FeynmanTurnMeta = Readonly<{
   active: true;

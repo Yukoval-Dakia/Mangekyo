@@ -9,6 +9,7 @@ import {
 import { unavailableReply, type TeachingFeedback } from '@mangekyo/teaching/session-feedback';
 import type { WorkspaceWriteReceipt } from '@mangekyo/teaching/workspace-tools';
 import type { ForegroundDigest } from '@mangekyo/module-activity/views/foreground-digest';
+import { motifCheckText } from '@mangekyo/module-content/views/knowledge-edge';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { turnResearchAccess } from '@mangekyo/module-activity/views/study-values';
 import type { WorkspaceWitness } from '../core/context.ts';
@@ -16,7 +17,7 @@ import { readCarePauseStatus } from '../core/care-pause.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
 import { workspaceGrantChecker } from '../core/harness.ts';
 import { attachmentCurrent, readOwnStudyTurn } from '../core/reading.ts';
-import { purpose, slotType, storageRead } from '../core/identity.ts';
+import { purpose, slotType, storageRead, teachingRead, ulidExact } from '../core/identity.ts';
 import { explicitTurnFocus, teachingMemoryBasis } from './teaching-memory-basis.ts';
 import { teachingResultAuthority } from './source-read.ts';
 
@@ -143,6 +144,14 @@ export async function readSessionHistory(tx: ReadTransaction, session: string, c
     }
     if (!feedback && row.settled && !row.error) feedback = unavailableReply(submission.model, authority === 'unconfirmed') as DisplayTurn;
     const isCrisis = Boolean(((row.value ?? feedback) as { carePause?: unknown } | null)?.carePause);
+    if (feedback?.motif?.checkId) {
+      const { checkId, learnerQuote } = feedback.motif;
+      const source = ulidExact.test(checkId) && await readAvailable(() => teachingRead(tx).fact(factId(checkId), { mode: 'following' }));
+      if (!source || motifCheckText(source, row.id) !== learnerQuote) {
+        const { motif: _report, ...rest } = feedback;
+        feedback = rest;
+      }
+    }
     if (feedback?.standingDirectiveDraft) {
       const age = Date.now() - (feedback.repliedAtMs ?? 0);
       if (isCrisis || !row.derivationId || age < 0 || age >= directiveDraftLifetimeMs ||

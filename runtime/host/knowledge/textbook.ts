@@ -1071,7 +1071,7 @@ export function openTextbook(
     ) => {
       const [learner, id, requestId] = [defaultLearner(input.learner), parsedPageId(input.id), clientRequest(input.requestId)];
       const [blockId, action] = [parseField(input.blockId, 'blockId', key), input.action];
-      if (action !== 'analogy' && action !== 'interactive_lab' && action !== 'micro_check')
+      if (action !== 'analogy' && action !== 'interactive_lab')
         throw fieldError('action', '共创助手动作无效。', action);
       if (input.note !== undefined && typeof input.note !== 'string') throw fieldError('note', '补充说明无效。', input.note);
       const note = typeof input.note === 'string' && input.note.trim() ? input.note.trim().slice(0, 240) : undefined;

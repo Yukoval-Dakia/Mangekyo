@@ -132,7 +132,7 @@ export async function respondToInteraction(
   const { response, outcome } = result;
   const hooks = createStudioCommandHooks({
     async afterFactsChanged(tx, tick) {
-      const content = JSON.stringify({ ok: true, ...response, outcome });
+      const content = JSON.stringify({ ok: true, ...response, outcome, ...(intent === 'probe' && { checkId }) });
       if (!await queueAgentResponse(tx, row, { content })) throw stale();
       await verifyConcepts(tx, conceptIds);
       await indexLearningCheck(tx, checkId);

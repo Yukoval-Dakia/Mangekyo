@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { InteractionPrompt } from '@mangekyo/presentation-runtime/mkx';
 import { apiPost, formatLearnerError } from '../../api';
-import type { StructuredBankAnswerRow } from '../../shared/safe-values';
+import { readStringList, type StructuredBankAnswerRow } from '../../shared/safe-values';
 import { Button } from '../../ui';
 import { useVisualMode } from '../visual-mode';
 import { MkxBlock } from './MkxBlock';
@@ -36,4 +36,29 @@ export function Interaction({ prompt, onDone }: { prompt: InteractionPrompt; onD
       onClick={() => void respond(true)}>跳过</Button>}
     {error && <p role="alert">{error}</p>}
   </div>;
+}
+
+const choiceSlots = [{ slotId: 'choice', fields: [{ path: '', kind: 'structured' }] }] as const;
+
+export function ChoicePrompt<T extends string>({ label, choices, busy, selected, onSelect }: {
+  label: string;
+  choices: readonly (readonly [T, string])[];
+  busy: boolean;
+  selected?: T | null;
+  onSelect: (value: T) => void;
+}) {
+  // Keep OCR text out of the markup, including strings that look like MKX tags.
+  const labels = new Map(choices.map(([, text], index) => ['opt_' + index, text]));
+  const ids = [...labels.keys()];
+  const source = '<ChoiceGroup bindSlot="choice" maxSelect="1">' +
+    ids.map(id => '<Choice value="' + id + '"/>').join('') + '</ChoiceGroup>';
+  const picked = ids[choices.findIndex(([key]) => key === selected)];
+  return <MkxBlock mode="prompt" declaredSlots={choiceSlots} source={source} choiceLabels={labels} fallback={label}
+    readOnly={busy} slotValues={{ choice: { kind: 'structured', value: { kind: 'selection', ids: picked ? [picked] : [] } } }}
+    onSlotChange={(_, __, value) => {
+      if (value.kind !== 'structured') return;
+      const [id] = readStringList(value.value.ids);
+      const choice = id && choices[ids.indexOf(id)];
+      if (choice) onSelect(choice[0]);
+    }} />;
 }

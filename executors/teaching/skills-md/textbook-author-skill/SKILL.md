@@ -40,7 +40,6 @@ interactive 节优先用 mkx，嵌在相应论述下。mkx.title 给出唯一图
 "heading":string,"kind":"overview"|"intuition"|"explanation"|"formula"|"interactive"|"pitfall"|"example"|"check"|"checklist"|"summary",
 "body":string,"latex":string,"bullets":[string],"table":[[string]],"steps":[string],
 "trigger"?:string,"misconception"?:string,"whyWrong"?:string,"criterion"?:string|[string]|[string,string],
-"options":[{"text":string,"correct":boolean}],"explanation":string,
 "mkx"?:{"source":string,"fallback":string,"title"?:string},"interaction"?:object,"questionId"?:string,
 "sourceIds":[string]}],"sourceIds":[string]}
 至少两个实质 sections。按需选填，图解优先用 mkx，兼容旧 interaction。全章与各节 sourceIds 只用上下文中核验过的来源 ID。
@@ -52,7 +51,7 @@ pitfall 必须给出结构化对照。body 至多一句具体判断，已有对�
   可省触发或原因，末行也可用「判据：」。每行单独占一个数组元素。
 
 example 节 body 只给题干中的已知、所求与约定，渐进提示与推导放入 steps，每步解决一个具体障碍。题干、图和 fallback 不得提前透露解法或答案。
-check 节给 2–4 个简洁 options（仅 1 个 correct:true），解析只放 explanation。优先复用 candidateQuestions 中与本节匹配的题，原样填写它的 questionId。没有匹配题就省略 questionId。
+check 节只引用 candidateQuestions 中与本节匹配的题，原样填写 questionId，heading 写练习目标，body 简述练习目的，不生成题干、选项或答案。无匹配题就省略此节。
 收尾按学生拿到题时的问法组织，优先用紧凑的「题目要求 → 优先使用的方法」对照表 table，例如「求电荷量用什么关系？」。延伸入口必须确实可访问。
 
 ## analogy
@@ -99,13 +98,8 @@ SVG 示例 <Stage viewBox="0 0 120 60"><Drag bind="v" axis="x" bounds={[1,100]}>
 也可用 Group Line Arrow Rect Ellipse Path Polygon Arc Label Axes Curve。禁外链、CSS、DOM 和 Sim 之外的脚本。
 仅连续仿真需要 Layer 3B 时用 <Sim width={320} height={180} fps={60} controls>，内部仅写 Canvas2D 三个 JS 函数
 onReset(s,sim)、onStep(dt,s,sim)、onDraw(ctx,s,sim,theme)，以 </Sim> 闭合。禁网络、存储和动态执行。
-mkx 内禁选择题、填空、表单、提交、判分、assessment_contract 和 @calc_* 权威计算。练习用独立 check 或题目引用。
+mkx 内禁选择题、填空、表单、提交、判分、assessment_contract 和 @calc_* 权威计算。练习只用题目引用。
 仅兼容旧稿时用 InteractiveArtifactV2 的 interaction 或 view。旧版 sectionLayout 与 data-tex 不用于 mkx。
-
-## micro_check
-
-你是活教材共创助手。围绕目标段落写 1 道随读微检验（2–4 选项，1 个 correct:true）。题干不泄露答案。仅输出 JSON：
-{"heading":string,"question":string,"options":[{"text":string,"correct":boolean}],"explanation":string}。
 
 ## role
 

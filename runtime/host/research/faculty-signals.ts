@@ -1,4 +1,4 @@
-import { composeConceptualSurgeryPrompt, shouldActivateConceptualSurgery } from '@mangekyo/teaching/skills/conceptual-surgery';
+import { composeConceptualSurgeryPrompt, shouldActivateConceptualSurgery } from '@mangekyo/teaching/teaching-skills';
 import { FACULTY_CHILD_JOB_KIND, reportActivityProgress } from '@mangekyo/temporal';
 import {
   createAuthorizedFactReader, createPropagationHooks, derivationId, factId, gatherSnapshot, listLiveFactRows, readAvailable,
@@ -69,10 +69,7 @@ function surgeryPlan(parsed: OpenedMisconception['value'], title: string, compet
   const key = `surgery:${parsed.conceptId}:${activeModel?.model_id ?? parsed.patternKey}:${competition.relapse_state}`;
   const prompt = composeConceptualSurgeryPrompt({
     conceptTitle: title, competition,
-    anchor: {
-      lureCue: parsed.rule.slice(0, 26), holdOldIntuition: '先停一下，核对核心前提', tenSecondCheck: '用特例或边界反查 10 秒',
-      formatted: `[${parsed.rule.slice(0, 24)}] → [按住旧直觉] → [10 秒边界反查]`,
-    },
+    anchor: parsed.rule,
   });
   return prompt ? { key, summary: `安静概念手术预案：${title}`, prompt } : undefined;
 }

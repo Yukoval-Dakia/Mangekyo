@@ -58,6 +58,8 @@ export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
   onRound?: (telemetry: import('@mangekyo/contracts/agent-harness').AgentRoundTelemetry) => void;
   learningTools?: LearningTools;
   offerDirective?: Parameters<typeof standingDirectiveSpec>[0];
+  motifAnswer?: string;
+  recordMotif?: (report: import('./learning-tools.ts').MotifReport) => void;
   recordFeynman?: (state: FeynmanTurnMeta) => void;
   beliefTools?: boolean;
   jitContext?: FirstTurnJitContext;

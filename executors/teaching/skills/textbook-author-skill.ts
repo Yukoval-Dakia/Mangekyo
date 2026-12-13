@@ -53,7 +53,6 @@ export type ConceptAuthoringContext = {
 export type TextbookAuthorMode = 'full' | 'cheatsheet';
 export type TextbookSectionKind = 'overview' | 'intuition' | 'explanation' | 'formula' | 'interactive'
   | 'pitfall' | 'example' | 'check' | 'checklist' | 'summary';
-export type AuthoredTextbookCheckOption = { readonly text: string; readonly correct?: boolean };
 type TextbookDiagram = { readonly source: string; readonly fallback: string; readonly title?: string };
 export type AuthoredTextbookSection = {
   readonly mkx?: TextbookDiagram;
@@ -64,8 +63,8 @@ export type AuthoredTextbookSection = {
   readonly whyWrong?: string;
   readonly criterion?: string | readonly string[];
   readonly latex?: string; readonly bullets?: readonly string[]; readonly table?: readonly (readonly string[])[];
-  readonly steps?: readonly string[]; readonly options?: readonly AuthoredTextbookCheckOption[];
-  readonly explanation?: string; readonly interaction?: Record<string, unknown>; readonly sourceIds?: readonly string[];
+  readonly steps?: readonly string[];
+  readonly interaction?: Record<string, unknown>; readonly sourceIds?: readonly string[];
 };
 export type AuthoredTextbookDraft = {
   readonly mode: TextbookAuthorMode; readonly title: string; readonly summary: string;
@@ -73,7 +72,7 @@ export type AuthoredTextbookDraft = {
 };
 export type TextbookAuthorOptions = BackgroundSkillOptions & { readonly mode?: TextbookAuthorMode };
 export type TextbookAuthorResult = { readonly draft: AuthoredTextbookDraft; readonly usage: AuthoringUsage };
-export type TextbookAssistAction = 'analogy' | 'interactive_lab' | 'micro_check';
+export type TextbookAssistAction = 'analogy' | 'interactive_lab';
 export type TextbookAssistInput = {
   readonly pageTitle: string; readonly targetText: string; readonly surroundingContext?: string;
   readonly action: TextbookAssistAction; readonly note?: string; readonly assembledContext?: AssembledLearnerContext;
@@ -177,10 +176,6 @@ function readDiagram(
   return { mkx: { source, fallback, ...(title ? { title } : {}) } };
 }
 
-const sanitizeOptions = (raw: unknown): AuthoredTextbookCheckOption[] => (Array.isArray(raw)
-  ? raw.filter(isRecord).map(o => ({
-      text: cleanText(o.text, 300), ...(typeof o.correct === 'boolean' ? { correct: o.correct } : {}),
-    })).filter(o => o.text).slice(0, 5) : []);
 const quoteCallout = (tag: string, title: string, lines: readonly string[]) =>
   [`> [!${tag}] ${title}`, ...lines.flatMap(l => l.split(/\r?\n/)).map(l => `> ${l}`)].join('\n');
 const cleanList = (raw: unknown, maxLen: number, maxItems: number) =>
@@ -256,13 +251,11 @@ function parseSections(rawSections: unknown, allowedSources: ReadonlySet<string>
     const pitfall = kind === 'pitfall' ? pitfallFields(item, opts.cellMax) : undefined;
     const bullets = pitfall?.bullets ?? cleanList(item.bullets, opts.cellMax, 12);
     const steps = cleanList(item.steps, 800, 8);
-    const options = sanitizeOptions(item.options);
-    const explanation = cleanText(item.explanation, 1_000);
     const table = Array.isArray(item.table)
       ? item.table.filter(Array.isArray).map(r => r.map(v => cleanText(v, opts.cellMax)).slice(0, 6))
           .filter(r => r.some(Boolean)).slice(0, 12) : [];
     const issue = editorial ?? editorialError(heading, body, cleanText(interaction?.title), ...(pitfall?.rows ?? bullets),
-      ...steps, ...options.map(option => option.text), explanation, ...table.flat());
+      ...steps, ...table.flat());
     if (issue) {
       errors.push(`「${heading}」${issue}`);
       continue;
@@ -293,7 +286,7 @@ function parseSections(rawSections: unknown, allowedSources: ReadonlySet<string>
     sections.push({
       heading, kind, body, ...pitfall?.fields, ...(mkx ? { mkx } : {}), ...(questionId ? { questionId } : {}),
       ...(latex ? { latex } : {}), ...(bullets.length ? { bullets } : {}), ...(table.length ? { table } : {}),
-      ...(steps.length ? { steps } : {}), ...(options.length ? { options } : {}), ...(explanation ? { explanation } : {}),
+      ...(steps.length ? { steps } : {}),
       ...(interaction ? { interaction } : {}), ...(sourceIds.length ? { sourceIds } : {}),
     });
   }
@@ -373,7 +366,6 @@ export async function authorTextbookWithModel(
 const ASSIST_PROMPTS: Record<TextbookAssistAction, string> = {
   analogy: textbookText('analogy'),
   interactive_lab: withDiagramGuide('interactive_lab'),
-  micro_check: textbookText('micro_check'),
 };
 export const TextbookAssistSkill: StructuredSkillSpec<TextbookAssistInput, TextbookAssistBlockBody> = {
   id: 'textbook-assist', mode: 'background_deep', retryOnEmpty: 1, retryOnTruncated: true, autoRepairRounds: 1,
@@ -401,21 +393,11 @@ export const TextbookAssistSkill: StructuredSkillSpec<TextbookAssistInput, Textb
       throw new AuthoringError('model_failed', `互动实验没能通过安全或格式检查：${error}`);
     }
     const heading = cleanText(raw.heading, 120);
-    const options = sanitizeOptions(raw.options);
-    const issue = editorialError(heading, cleanText(raw.body), cleanText(raw.question), cleanText(raw.explanation),
-      ...options.map(option => option.text));
+    const issue = editorialError(heading, cleanText(raw.body));
     if (issue) throw new AuthoringError('model_failed', issue);
-    if (action === 'analogy') {
-      const lines = typeof raw.body === 'string' ? raw.body.split(/\r?\n/).map(l => cleanText(l, 1_500)).filter(Boolean) : [];
-      if (!heading || !lines.length) throw new AuthoringError('model_failed', '直觉换例缺少标题或正文。');
-      return { kind: 'text', text: quoteCallout('intuition', `直觉换例 · ${heading}`, lines) };
-    }
-    const question = cleanText(raw.question, 1_000);
-    const explanation = cleanText(raw.explanation, 1_000);
-    if (!heading || !question || options.length < 2 || !options.some(o => o.correct))
-      throw new AuthoringError('model_failed', '随读微检验缺少题干或有效选项。');
-    const lines = [question, ...options.map(o => `- [${o.correct ? 'x' : ' '}] ${o.text}`), ...(explanation ? [`解析：${explanation}`] : [])];
-    return { kind: 'text', text: quoteCallout('check', `随读微检验 · ${heading}`, lines) };
+    const lines = typeof raw.body === 'string' ? raw.body.split(/\r?\n/).map(l => cleanText(l, 1_500)).filter(Boolean) : [];
+    if (!heading || !lines.length) throw new AuthoringError('model_failed', '直觉换例缺少标题或正文。');
+    return { kind: 'text', text: quoteCallout('intuition', '直觉换例 · ' + heading, lines) };
   },
 };
 export async function assistTextbookBlockWithModel(
