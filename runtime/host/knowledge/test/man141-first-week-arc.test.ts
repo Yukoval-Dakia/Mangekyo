@@ -77,3 +77,68 @@ it('MAN-141: Day 2 carries the real yesterday mistake into Today top-card reason
     expect(afterUndo.rules.some(rule => rule.data.kind === 'standard_rhythm')).toBe(false);
   }, { postgres: false });
 }, 25_000);
+
+it('MAN-141: uses per-item pacing duration for Day 2 and ignores unread material uploads in Day 4 rhythm', async () => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const [activity, plan] = await loadStudioTestModules('activity', 'plan');
+    const hooks = { onFactsChanged: async () => {} };
+    const { send } = studioTestCommands(db, [activity, plan], 'man141-pacing', 'storage', { hooks });
+    const paperId = '01ARZ3NDEKTSV4RRFFQ69G5FB1';
+    const attemptId = '01ARZ3NDEKTSV4RRFFQ69G5FB2';
+    await send('activity.saveWorkbookPaper', 'man141-multi-paper', {
+      id: paperId,
+      data: {
+        title: '电磁综合小测',
+        savedAt: '2026-12-08T20:00:00.000Z',
+        questions: [
+          { id: 'q1', kind: 'numeric', prompt: '法拉第电磁感应', answer: 1, tolerance: 0, unit: null, explanation: null },
+          { id: 'q2', kind: 'numeric', prompt: '洛伦兹力方向', answer: 2, tolerance: 0, unit: null, explanation: null },
+        ],
+      },
+    });
+    await send('activity.submitWorkbookAttempt', 'man141-multi-attempt', {
+      id: attemptId,
+      data: {
+        paperId,
+        paperRev: 1,
+        requestId: 'man141-multi-attempt',
+        submittedAt: '2026-12-08T20:40:00.000Z',
+        effectiveDurationMs: 40 * 60_000,
+        pacing: {
+          version: 1,
+          items: [
+            { questionId: 'q1', effectiveDurationMs: 38 * 60_000, skipped: false, returned: false },
+            { questionId: 'q2', effectiveDurationMs: 2 * 60_000, skipped: false, returned: false },
+          ],
+        },
+        answers: { q1: '1', q2: '9' },
+      },
+    });
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(
+        tx, tick, factId('01ARZ3NDEKTSV4RRFFQ69G5FB3'), materialType,
+        { title: '未读讲义一', text: '纯文字讲义一', savedAt: '2026-12-08T21:00:00.000Z' },
+        ['storage', 'teaching'],
+      );
+      await seedStudioFact(
+        tx, tick, factId('01ARZ3NDEKTSV4RRFFQ69G5FB4'), materialType,
+        { title: '未读讲义二', text: '纯文字讲义二', savedAt: '2026-12-09T21:00:00.000Z' },
+        ['storage', 'teaching'],
+      );
+    }));
+
+    const day2Organizer = openOrganizer(db, activity, plan, hooks, undefined, undefined, () => '2026-12-09T10:00:00.000Z');
+    const day2 = await day2Organizer.today(new URLSearchParams({ timeZone: 'UTC' }));
+    expect(day2.firstWeekArc).toMatchObject({
+      active: true,
+      day2: { conceptTitle: '洛伦兹力方向', workMinutes: 2 },
+    });
+
+    const day4Organizer = openOrganizer(db, activity, plan, hooks, undefined, undefined, () => '2026-12-12T10:00:00.000Z');
+    const day4 = await day4Organizer.today(new URLSearchParams({ timeZone: 'UTC' }));
+    expect(day4.firstWeekArc).toMatchObject({ active: true });
+    if (day4.firstWeekArc?.active && day4.firstWeekArc.day4) {
+      expect(day4.firstWeekArc.day4.rhythm.inclination).toBeNull();
+    }
+  }, { postgres: false });
+}, 25_000);

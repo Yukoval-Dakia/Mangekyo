@@ -259,6 +259,7 @@ export function openOrganizer(
     const pendingFacts: FactSnapshot[] = [];
     const microRecords: MicroDrillProgressRecord[] = [];
     const weekTraces: FirstWeekTrace[] = [];
+    const weekPainPoints: FirstWeekTrace[] = [];
     const [completed, tomorrowCompleted] = [new Set<string | null>(), new Set<string | null>()];
     const materials = new Map<string, FactSnapshot>();
     const paperById = new Map<string, FactSnapshot>();
@@ -280,22 +281,42 @@ export function openOrganizer(
         attemptsById.set(fact.ref.id, fact);
         if (submittedAt !== undefined) {
           const attempt = tryOr(() => workbookAttempt(fact.value));
-          const minutes = attempt?.effectiveDurationMs === undefined ? undefined : attempt.effectiveDurationMs / 60_000;
-          for (const question of attempt?.paper.questions ?? []) {
+          const questions = attempt?.paper.questions ?? [];
+          const pacingByItem = new Map(attempt?.pacing?.items.map(item => [item.questionId, item.effectiveDurationMs]) ?? []);
+          const multi = questions.length > 1;
+          const totalMinutes = attempt?.effectiveDurationMs !== undefined && attempt.effectiveDurationMs > 0
+            ? attempt.effectiveDurationMs / 60_000
+            : undefined;
+          if (attempt && multi && totalMinutes !== undefined) {
+            weekTraces.push({
+              id: `session:${fact.ref.id}`,
+              at: submittedAt,
+              title: attempt.paper.title.slice(0, 120),
+              minutes: totalMinutes,
+              format: 'practice',
+              purpose: fact.purpose,
+            });
+          }
+          for (const question of questions) {
             const outcome = attempt?.feedback.find(item => item.questionId === question.id)?.result;
             if (outcome !== 'correct' && outcome !== 'partial' && outcome !== 'incorrect') continue;
-            weekTraces.push({
+            const itemMs = pacingByItem.get(question.id);
+            const itemMinutes = itemMs !== undefined && itemMs > 0 ? itemMs / 60_000 : (multi ? undefined : totalMinutes);
+            const baseTrace: FirstWeekTrace = {
               id: `${fact.ref.id}:${question.id}`,
               at: submittedAt,
               title: question.prompt.slice(0, 120),
               ...(question.conceptIds?.[0] ? { conceptId: question.conceptIds[0] } : {}),
-              ...(minutes === undefined ? {} : { minutes }),
               outcome,
               format: 'practice',
               ...(question.kind === 'exact' && question.selfCheck ? { independent: false } : {}),
               purpose: fact.purpose,
               href: `/papers/${attempt!.paperId}?from=/today&attempt=${fact.ref.id}&item=${question.id}`,
-            });
+            };
+            weekTraces.push(multi || itemMinutes === undefined ? baseTrace : { ...baseTrace, minutes: itemMinutes });
+            if (multi && (outcome === 'incorrect' || outcome === 'partial')) {
+              weekPainPoints.push(itemMinutes === undefined ? baseTrace : { ...baseTrace, minutes: itemMinutes });
+            }
           }
         }
       }
@@ -429,13 +450,12 @@ export function openOrganizer(
       if (!offline) {
         for (const source of captures.freshSources) {
           const material = materials.get(source.id);
-          if (!material || !isTeaching(material)) continue;
-          weekTraces.push({
+          if (!material || !isTeaching(material) || !source.redPenErrorCount) continue;
+          weekPainPoints.push({
             id: `fresh:${source.id}`,
             at: source.savedAt,
             title: source.title,
-            format: 'visual',
-            ...(source.redPenErrorCount ? { outcome: 'incorrect' as const } : {}),
+            outcome: 'incorrect',
             purpose: material.purpose,
             href: `/materials/saved/${source.id}`,
           });
@@ -535,16 +555,23 @@ export function openOrganizer(
       const accountAgeDays = Math.max(0, Math.round(
         (Date.parse(`${day}T00:00:00Z`) - Date.parse(`${firstTraceDay}T00:00:00Z`)) / 86_400_000,
       ));
+      const enrichTrace = (trace: FirstWeekTrace): FirstWeekTrace => ({
+        ...trace,
+        ...(trace.conceptId ? { conceptTitle: conceptTitles.get(trace.conceptId) ?? trace.title } : {}),
+      });
+      const enrichedTraces = weekTraces.map(enrichTrace);
+      const enrichedPain = weekPainPoints.map(enrichTrace);
+      const painIds = new Set(enrichedPain.map(trace => trace.id));
       const firstWeekArc = offline || paused
         ? { active: false as const }
         : projectFirstWeekArc({
             accountAgeDays,
             now: restSettings.now,
             timeZone: restSettings.timeZone,
-            traces: weekTraces.map(trace => ({
-              ...trace,
-              ...(trace.conceptId ? { conceptTitle: conceptTitles.get(trace.conceptId) ?? trace.title } : {}),
-            })),
+            traces: enrichedTraces,
+            ...(enrichedPain.length
+              ? { painPoints: [...enrichedPain, ...enrichedTraces.filter(trace => !painIds.has(trace.id))] }
+              : {}),
           });
       return {
         ...restSettings, observedThrough: snapshotTick, ...validate(todayDuration, durationParam),
