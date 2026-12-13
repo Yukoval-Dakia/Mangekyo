@@ -9,7 +9,8 @@ import type { FlywheelScheduleRequest } from '@mangekyo/kernel';
 import {
   cancelWork, commandId, createAuthorizedFactReader, createCommandReadContext, deleteWorkOutboxForWork, derivationId, factId,
   gatherSnapshot, isUneditedCompanionDraft, listFactIds, MissingSlotInputs, readAvailable, readCoRetrievalNeighbors,
-  readCurrentSlotOutcome, readCurrentValueDerivations, readRecordedCommand, requestCatalogedWork, requestWork, sealCandidate,
+  readCurrentSlotOutcome, readCurrentValueDerivations, readRecordedCommand, readSlotDerivations, requestCatalogedWork, requestWork,
+  sealCandidate,
   stableId, submitCandidate, type CandidateHooks, type CandidatePolicy, type CommandHooks, type Db, type DerivationId,
   type FactId, type FactSnapshot, type GatherContext, type Json, type LearnerId, type LoadedModule,
   type ReadContext, type ReadTransaction, type Revision, type Tick, type WorkRef,
@@ -63,6 +64,16 @@ const exposureSourceTypes = new Set([
 ]);
 const nonEmpty = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
 const validCoExposure = (n: number) => Number.isSafeInteger(n) && n >= 1 && n <= 16;
+const parseExposureRow = (raw: unknown, expectedFactId: FactId): LiftExposureRow | null => {
+  if (!isRecord(raw) || !nonEmpty(raw.factId) || !nonEmpty(raw.eventSource) || !nonEmpty(raw.recordedAt)) return null;
+  if (typeof raw.rev !== 'number' || !Number.isSafeInteger(raw.rev) || raw.rev < 1) return null;
+  if (typeof raw.coExposureCount !== 'number' || !validCoExposure(raw.coExposureCount)) return null;
+  const fId = trySync(() => factId(raw.factId as string));
+  const eId = trySync(() => factId(raw.eventSource as string));
+  return fId === expectedFactId && eId
+    ? { factId: fId, rev: raw.rev as Revision, eventSource: eId, recordedAt: raw.recordedAt, coExposureCount: raw.coExposureCount }
+    : null;
+};
 const sourceWitness = (s: FactSnapshot): WitnessRef => ({ id: s.ref.id, rev: s.ref.rev, accessEpoch: s.accessEpoch });
 const sameWitness = (a: { rev: number; accessEpoch: string }, b: WitnessRef) => a.rev === b.rev && a.accessEpoch === b.accessEpoch;
 const resolveAsOf = (asOf?: string, now?: () => Date) => asOf ?? (now ?? (() => new Date()))().toISOString();
@@ -376,12 +387,25 @@ function createLiftEvidenceReader(
     async exposures(playbookId, version, asOf) {
       if (exposures) return exposures;
       // Updating a playbook revision clears its retrieval index and usage rows.
-      // Replay only the current, still-authorized version's delivery timestamps.
-      // liftExposures reopens both witnesses and the two lanes reopen all scores.
-      const previous = await readCurrentSlotOutcome<{ exposureHistory?: LiftExposureRow[] }>(
-        tx, { learner, type: interventionLiftType, key: playbookLiftSlotKey(playbookId, version) }, liftV2Deriver, liftEvidencePurpose,
-      );
-      const saved = previous?.outcome.kind === 'value' ? previous.outcome.value.exposureHistory : undefined;
+      // Recover candidate delivery timestamps from prior non-shadow derivations even if one
+      // unrelated attempt was later revoked; liftExposures reopens each witness individually.
+      const priorRows = await readSlotDerivations(tx, {
+        slotTypes: [interventionLiftType],
+        slotKey: playbookLiftSlotKey(playbookId, version),
+        derivers: [liftV2Deriver],
+        isShadow: false,
+        limit: 16,
+      });
+      const saved = priorRows.flatMap(row => {
+        const val = isRecord(row.value) && row.value.kind === 'value' && isRecord(row.value.value)
+          ? row.value.value : null;
+        return Array.isArray(val?.exposureHistory)
+          ? val.exposureHistory.flatMap(item => {
+            const parsed = parseExposureRow(item, playbookId);
+            return parsed ? [parsed] : [];
+          })
+          : [];
+      });
       const rows = await readCoRetrievalNeighbors(tx, {
         factId: playbookId, version: String(version), asOf, limit: MAX_ITEMS, minAgeDays: 0,
       });

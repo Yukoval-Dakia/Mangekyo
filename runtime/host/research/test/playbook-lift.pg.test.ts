@@ -142,17 +142,18 @@ studioPgTest('MAN-285 周核验从试用、初步有效走到独立验证，负�
   }
 }, { timeout: 30_000 });
 
-studioPgTest('MAN-285 普通练习交卷前测可经变式边重开并晋升，且熵扫描可读教学用途核验', async db => {
+studioPgTest('MAN-285 普通练习交卷前测可经变式边重开、单对撤权后仍保曝光历史，且熵扫描可读教学核验', async db => {
   const [activity, content, learner] = await loadStudioTestModules('activity', 'content', 'learner');
   const host = studioHost(db);
   const { send: sendResearch } = studioTestCommands(db, [learner], 'lift-ord', 'background-research');
-  const { send: sendTeach } = studioTestCommands(db, [activity, content], 'lift-ord-teach', 'teaching');
+  const { send: sendTeach } = studioTestCommands(db, [content], 'lift-ord-teach', 'teaching');
+  const { send: sendStorage } = studioTestCommands(db, [activity], 'lift-ord-store', 'storage');
   const oid = (key: string) => factId(stableId('man-285-ord', key));
   const oref = (key: string) => ({ id: oid(key), rev: 1 as Revision, accessEpoch: '0' as Tick });
   const purpose = ['storage', 'teaching', 'background-research'];
   await host.tx(tx => tx.withLearnerWrite(async tick => {
     await seedStudioFact(tx, tick, oid('note'), 'activity.organizerNote', { title: '边界', markdown: '先画图', source: null }, purpose);
-    for (let i = 1; i <= 8; i++) await seedStudioFact(tx, tick, oid('turn' + i), 'activity.studyTurn', {}, purpose);
+    for (let i = 1; i <= 9; i++) await seedStudioFact(tx, tick, oid('turn' + i), 'activity.studyTurn', {}, purpose);
   }));
   const book = oid('book');
   await sendResearch('learner.proposePlaybook', 'book', {
@@ -165,9 +166,10 @@ studioPgTest('MAN-285 普通练习交卷前测可经变式边重开并晋升，�
   const python = createPythonDeriverHost();
   const batch = { db, learner: studioLearner, hooks, python, executeCommand: bindLiftCommand(db, studioLearner, learner, hooks) };
   const writer = createPosttestWriter((tx, req) => host.commandHandler([activity], hooks, tx)(req));
+  const preAttempts: FactId[] = [];
   vi.useFakeTimers({ toFake: ['Date'] });
   try {
-    for (let i = 1; i <= 8; i++) {
+    for (let i = 1; i <= 9; i++) {
       const origQ = oid('orig-q' + i), varQ = oid('var-q' + i);
       const origPrompt = `原题最小整数 ${i}？`, varPrompt = `变式最小整数 ${i}？`;
       await sendTeach('content.saveQuestion', 'orig-' + i, {
@@ -190,14 +192,15 @@ studioPgTest('MAN-285 普通练习交卷前测可经变式边重开并晋升，�
         id: oid('edge' + i), purpose: 'teaching', edge, verification: oref('proof' + i),
       });
       const prePaper = oid('pre-paper' + i), preAttempt = oid('pre-attempt' + i);
+      preAttempts.push(preAttempt);
       vi.setSystemTime(new Date(at(2)));
-      await sendTeach('activity.saveWorkbookPaper', 'pre-paper-' + i, {
+      await sendStorage('activity.saveWorkbookPaper', 'pre-paper-' + i, {
         id: prePaper, data: {
           title: '普通练习卷', materialId: null, savedAt: at(1),
           questions: [{ id: 'pre-q', kind: 'exact', prompt: origPrompt, answers: ['1'], sourceQuestionRef: oref('orig-q' + i) }],
         },
       });
-      await sendTeach('activity.submitWorkbookAttempt', 'pre-attempt-' + i, {
+      await sendStorage('activity.submitWorkbookAttempt', 'pre-attempt-' + i, {
         id: preAttempt, data: { paperId: prePaper, requestId: 'pre-attempt-' + i, submittedAt: at(2), answers: { 'pre-q': '0' } },
       });
       await mutateFactAccess(db, prePaper, { purpose });
@@ -244,6 +247,9 @@ studioPgTest('MAN-285 普通练习交卷前测可经变式边重开并晋升，�
     }
     const result = await runWeeklyLiftV2({ ...batch, reopenPairs: reopenRetentionPairs }, { asOf: at(30) });
     expect(result.results).toMatchObject([{ status: 'applied', verdict: 'verified', lanes: { lane2: 'computed' } }]);
+    await mutateFactAccess(db, preAttempts[8]!, { purpose: ['storage'], bumpEpoch: true });
+    const recomputed = await runWeeklyLiftV2({ ...batch, reopenPairs: reopenRetentionPairs }, { asOf: at(30) });
+    expect(recomputed.results).toMatchObject([{ status: 'applied', verdict: 'verified', lanes: { lane2: 'computed' } }]);
     const stale = await host.snapshot(tx => scanDataEntropy(tx, Date.parse(at(100))));
     expect(stale).toContainEqual(expect.objectContaining({ dimension: 'stale_verified_playbooks', subjectId: book }));
   } finally {
