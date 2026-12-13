@@ -306,6 +306,12 @@ it('constrains onPath 2D Drag in textOnly mode to path progress and respects Gro
   expect(last().value).toEqual({ kind: 'point', x: 70, y: 10 });
 });
 
+it('projects keyboard Enter confirmation onto the declared path for 2D onPath Drag', async () => {
+  await show(stage('<Drag mode="onPath" path="M10 20L90 20" bindSlot="s"/>'));
+  await pressKey(find('.mkx-Drag'), 'Enter');
+  expect(last().value).toEqual({ kind: 'point', x: 10, y: 20 });
+});
+
 it('treats root slot maps as controlled and never edits a locked list or pair', async () => {
   const source = '<OrderList bindSlot="s"><OrderItem value="a"/><OrderItem value="b"/></OrderList>' +
     '<MatchBoard bindSlot="p" mode="pair"><MatchItem side="left" id="x"/><MatchItem side="right" id="y"/></MatchBoard>';

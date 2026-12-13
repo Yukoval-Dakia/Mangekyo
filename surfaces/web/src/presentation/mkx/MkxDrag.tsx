@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { sanitizeStreamingSvgPath } from '@mangekyo/presentation-runtime/mkx';
 import { binding } from './capture.ts';
+import { sampleSvgPath } from './drawing.ts';
 import { brush, format, numbers, numeric, raw, text, type NodeProps, type Values } from './bindings.ts';
 
 export interface Box {
@@ -53,13 +54,17 @@ function track(el: SVGGElement, path: string) {
   const paths = el.ownerSVGElement?.querySelectorAll<SVGPathElement>('path[data-path]') ?? [];
   const geometry = Array.from(paths).find(p => p.getAttribute('data-path') === path.replace(/^#/, '')) ??
     el.querySelector<SVGPathElement>('path[data-track]');
-  const length = geometry?.getTotalLength?.();
-  if (!geometry || !length || !Number.isFinite(length)) return;
+  if (!geometry) return;
+  const length = geometry.getTotalLength?.();
+  const native = length && Number.isFinite(length) ? (t: number) => geometry.getPointAtLength(length * t) : undefined;
+  const fallback = native ? undefined : sampleSvgPath(geometry.getAttribute('d') ?? '');
+  if (!native && !fallback) return;
+  const sample = native ?? ((t: number) => fallback!.at(t));
   // Sample and compare in the handle's local space, including transforms on sibling groups.
   const pathMatrix = geometry.getScreenCTM?.();
   const toDrag = pathMatrix && inverseScreen(el)?.multiply(pathMatrix);
   return (t: number) => {
-    const point = geometry.getPointAtLength(length * t);
+    const point = sample(t);
     // Chrome can return a legacy SVGMatrix without DOMMatrix.transformPoint.
     if (!toDrag) return point;
     return {
@@ -232,13 +237,13 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
     } else scene.update({ [first]: x, [second]: y });
   }
 
-  function along(el: SVGGElement, point: Point, step = 0) {
+  function along(el: SVGGElement, point: Point, step = 0, magnet = !step) {
     const at = track(el, pathName);
     if (!at || (!xy && max <= min)) return;
     const progress = step && !xy ? (value - min) / (max - min) : nearest(point, at);
     const t = clamp(progress + step / 100, 0, 1);
-    if (xy) pair(at(t), !step);
-    else scalar(min + t * (max - min), !step);
+    if (xy) pair(at(t), magnet);
+    else scalar(min + t * (max - min), magnet);
   }
 
   function move(e: PointerEvent<SVGGElement>) {
@@ -258,6 +263,7 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
     if (locked) return;
     if (target && (e.key === ' ' || e.key === 'Enter')) {
       e.preventDefault();
+      if (path && xy) return along(e.currentTarget, { x, y }, 0, false);
       return xy ? pair({ x, y }, false) : scalar(value, false);
     }
     const dx = Number(e.key === 'ArrowRight') - Number(e.key === 'ArrowLeft');
