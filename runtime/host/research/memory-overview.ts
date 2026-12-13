@@ -320,7 +320,9 @@ function collectAttemptEvidence(inputs: GlassBoxInputs, overrides: OverviewOptio
     }
     if (st.refs.length < 4 && !st.refs.some(r => r.id === ref.id && r.rev === ref.rev)) st.refs.push(ref);
     stats.set(cid, st);
-    fireEvidence.push({ submissionId: ref.id, conceptId: cid, conceptLabel: title, outcome, helpLevel, stepIds: [itemId] });
+    fireEvidence.push({
+      submissionId: ref.id, submissionRev: ref.rev, conceptId: cid, conceptLabel: title, outcome, helpLevel, stepIds: [itemId],
+    });
     if (!overrides.weaknessSummary) weaknessSamples.push({
       evidenceRef: { ...ref, itemId }, occurredAt, outcome, conceptId: cid, helpLevel, ...error,
     });
@@ -347,20 +349,14 @@ async function readGlassBoxOverview(tx: ReadTransaction, asOf: string, nowMs: nu
   const conceptLabels = Object.fromEntries([...concepts].map(([id, c]) => [id, c.title]));
   const fireSummary = computeFireCredit({ edges: prereqEdges, evidence: fireEvidence, conceptLabels });
   const fireEdges = projectFireFreshnessEdges(fireSummary, prereqEdges);
-  const fireCreditByPrereq = new Map(fireSummary.credits.map(c => [c.prereqConceptId, c]));
   const fireBadgeByPrereq = new Map(fireEdges.map(e => [e.prereqConceptId, e.badgeLabel]));
   const decayInputs: ExamDecayNodeInput[] = [];
   const drafts = [...new Set<FactId>([...concepts.keys(), ...forecasts.keys()])].map(id => {
     const fc = forecasts.get(id);
     const st = stats.get(id);
-    const credit = fireCreditByPrereq.get(id);
     const independentCount = st?.count ?? 0;
     const observed = fc?.beliefState === 'observed' || independentCount > 0;
-    const priorBelief: CognitionPriorBeliefMeta | null = observed ? null : fc?.priorBelief ?? (credit ? {
-      priorReason: 'fire',
-      probability: Number(Math.min(0.85, Math.max(0.35, credit.implicitCredit)).toFixed(4)),
-      basisRefs: credit.sources.map(s => ({ id: s.submissionId, rev: 1 })),
-    } : null);
+    const priorBelief = observed ? null : fc?.priorBelief ?? null;
     const beliefState: ConceptBeliefState = observed ? 'observed' : priorBelief ? 'prior_belief' : 'unknown';
     const { retrievability = null, stabilityDays = null, crossingAt = null } = fc ?? {};
     const status = retrievability === null ? 'unknown' : toConceptMasteryStatus(classifyMasteryState({

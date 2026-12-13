@@ -20,7 +20,10 @@ describe('MAN-11 plan: preserved passthrough, FIRe encompasses, motif hub & exam
   });
   it('propagates FIRe credit on encompasses only (never shares_motif, never promotes to observed)', () => {
     const edges=[{edgeId:'e-enc',fromConceptId:'adv',toConceptId:'base',kind:'encompasses'as const,verified:true,weight:0.8},{edgeId:'e-motif',fromConceptId:'adv',toConceptId:'bio',kind:'shares_motif'as const,verified:true,weight:1},];
-    const summary=computeFireCredit({edges,pendingReviews:{base:1,bio:1},evidence:[{submissionId:'s1',conceptId:'adv',outcome:'correct',helpLevel:'independent',stepIds:['建模']}],});
+    const summary = computeFireCredit({
+      edges, pendingReviews: { base: 1, bio: 1 },
+      evidence: [{ submissionId: 's1', submissionRev: 3, conceptId: 'adv', outcome: 'correct', helpLevel: 'independent', stepIds: ['建模'] }],
+    });
     expect(summary.credits.map(c => [c.prereqConceptId, c.promotesToObserved])).toEqual([['base', false]]);
     expect(projectFireFreshnessEdges(summary, edges)).toMatchObject([{ edgeId: 'e-enc', kind: 'encompasses', promotesToObserved: false }]);
   });

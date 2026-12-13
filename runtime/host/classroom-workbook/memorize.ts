@@ -11,6 +11,7 @@ import {
   type CommandHooks,
   type Db,
   type DbTransaction,
+  type FactRef,
   type Json,
   type ReadContext,
   type ReadTransaction,
@@ -130,15 +131,19 @@ function reviewCompression(snap: FlowGraphSnapshot, now: string) {
   return selection && { ...inputs, selection };
 }
 
-async function compressionFeedback(tx: ReadTransaction, encounter: VocabEncounter, submissionId: string) {
-  const { conceptId, signal, createdAt: now } = encounter;
-  if (!conceptId) return {};
+async function loadEncounterCompression(tx: ReadTransaction, { conceptId, createdAt }: VocabEncounter) {
+  if (!conceptId) return null;
   const { snap } = await hc.loadAuthorizedRecordFlowSnapshot(tx, { purpose: hc.purpose });
-  if (!snap.factsById.has(conceptId)) return {};
-  const compression = reviewCompression(snap, now);
-  if (compression?.selection.motifConceptId !== conceptId) return {};
+  if (!snap.factsById.has(conceptId)) return null;
+  const compression = reviewCompression(snap, createdAt);
+  return compression?.selection.motifConceptId === conceptId ? compression : null;
+}
+
+function compressionFeedback(
+  compression: NonNullable<ReturnType<typeof reviewCompression>>, { signal, key }: VocabEncounter, submission: FactRef,
+) {
   const resolution = resolveCompressionOutcome({
-    ...compression, submissionId, stepIds: [encounter.key],
+    ...compression, submissionId: submission.id, submissionRev: submission.rev, stepIds: [key],
     outcome: signal.outcome === 'revealed' ? 'partial' : signal.outcome,
     helpLevel: signal.outcome === 'revealed' ? 'solution_seen' : signal.hintUsed ? 'hinted' : 'independent',
   });
@@ -318,9 +323,13 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
       const existing = await optionalFact(teaching(tx), id);
       const recorded = existing ? vocabEncounter.schema.parse(existing.value) : data;
       const encounterData = { ...recorded, requestKey: clientKey };
-      const feedback = await compressionFeedback(tx, encounterData, id);
-      if (!existing)
-        await run(tx, { type: recordVocabEncounterCommand, id, input: encounterData }, requestKey, watermark);
+      const compression = await loadEncounterCompression(tx, encounterData);
+      let submission = existing?.ref;
+      if (!existing) {
+        const receipt = await run(tx, { type: recordVocabEncounterCommand, id, input: encounterData }, requestKey, watermark);
+        submission = receipt.wrote.find(ref => ref.id === id);
+      }
+      const feedback = compression && submission ? compressionFeedback(compression, encounterData, submission) : {};
       const stabilizedCardCount = await recordMicrocard(tx, encounterData, watermark);
       const { schedules } = await schedule(tx, encounterData.createdAt);
       const value = schedules.get(encounterData.key);

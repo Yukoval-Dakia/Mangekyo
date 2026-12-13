@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { Db } from '@mangekyo/kernel/host-api';
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import { vocabDeckChunkId, vocabDeckType } from '@mangekyo/module-content/views/vocab-deck';
-import { vocabEncounterType, type VocabEncounter } from '@mangekyo/module-learner/views/vocab-encounter';
+import { vocabEncounterId, vocabEncounterType, type VocabEncounter } from '@mangekyo/module-learner/views/vocab-encounter';
 import { indexRecordFlowSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { openMemorize } from '../memorize.ts';
 
@@ -59,9 +59,11 @@ function practice() {
       trace.push('unlock');
       return receipt;
     },
-    boundHandler: () => async ({ input }: { input: VocabEncounter }) => {
+    boundHandler: () => async ({ input }: { input: VocabEncounter & { requestKey: string } }) => {
+      const id = vocabEncounterId(input.requestKey);
       trace.push('write');
-      history.push({ id: 'answer', data: input });
+      history.push({ id, data: input });
+      return { wrote: [{ learner: tx.learner, id, rev: 1 }] };
     },
   };
   const derive = vi.fn<PythonDeriverHost['derive']>(async () => {

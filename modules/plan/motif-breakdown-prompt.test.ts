@@ -79,7 +79,9 @@ describe('MAN-151 active analogy-breakdown co-creation projection', () => {
     ];
     const fire = computeFireCredit({
       edges, pendingReviews: { bio: 1 },
-      evidence: [{ submissionId: 's1', conceptId: 'phy', outcome: 'correct', stepIds: ['q1'], helpLevel: 'independent' }],
+      evidence: [
+        { submissionId: 's1', submissionRev: 1, conceptId: 'phy', outcome: 'correct', stepIds: ['q1'], helpLevel: 'independent' },
+      ],
     });
     expect(fire.credits).toHaveLength(0);
     expect(projectFireFreshnessEdges(fire, edges)).toHaveLength(0);

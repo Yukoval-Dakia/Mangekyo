@@ -39,10 +39,10 @@ const SAMPLE_OVERVIEW_RAW = {
     {
       conceptId: '01J00000000000000000000002',
       title: '复合函数拆解',
-      beliefState: 'prior_belief',
-      priorBelief: { priorReason: 'fire', probability: 0.72 },
+      beliefState: 'unknown',
+      priorBelief: null,
       stabilityDays: null,
-      retrievability: 0.72,
+      retrievability: null,
       crossingAt: null,
       independentCount: 0,
       fireBadge: 'FIRe 隐式保鲜 +75%（省 1 次基础复习）',
@@ -53,7 +53,7 @@ const SAMPLE_OVERVIEW_RAW = {
   ],
   beliefState: {
     '01J00000000000000000000001': 'observed',
-    '01J00000000000000000000002': 'prior_belief',
+    '01J00000000000000000000002': 'unknown',
   },
   stabilityDays: { '01J00000000000000000000001': 18.4 },
   weaknessSummary: {
@@ -180,8 +180,8 @@ describe('memory-overview glass-box calibration, 4-key rebuttal, and quiet mirro
     expect(empty.headline).toBe('做完几轮复测后，这里会公开我预测得准不准。');
   });
 
-  it('renders observed vs FIRe prior_belief badges, calibration scorecard, quiet mirror, and 4-key rebuttal buttons', () => {
-    const overview: MemoryOverviewResponse = normalizeOverview(SAMPLE_OVERVIEW_RAW);
+  it('renders FIRe badges without a prior belief, calibration, quiet mirror, and rebuttal buttons', () => {
+    const overview: MemoryOverviewResponse = normalizeOverview({ ...SAMPLE_OVERVIEW_RAW, fireEdges: [] });
     const html = renderToStaticMarkup(
       createElement(MemoryOverviewPanel, { initialOverview: overview, initialComparisons: SAMPLE_COMPARISONS }),
     );
@@ -191,7 +191,8 @@ describe('memory-overview glass-box calibration, 4-key rebuttal, and quiet mirro
     expect(html).toContain('3 周前卡壳原迹');
     expect(html).toContain('独立写出外层与内层导数乘积并化简。');
     expect(html).toContain('实测');
-    expect(html).toContain('由相关题推估');
+    expect(html).toContain('尚待实测');
+    expect(html).not.toContain('由相关题推估');
     expect(html).toContain('记忆稳态约 18 天');
     expect(html).toContain('考前预计回落至 58%');
     expect(html).toContain('FIRe 隐式保鲜 +75%（省 1 次基础复习）');
