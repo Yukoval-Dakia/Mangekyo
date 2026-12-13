@@ -106,10 +106,17 @@ export type PersonalCard = {
   readonly lapseStreak?: number;
 };
 
+/** MAN-122 积压态摘要：只有「是否生效 + 可救条数」，原始逾期总数不下发到前端。 */
+export type MemorizeBacklog = {
+  readonly active: boolean;
+  readonly sweetZoneCount: number;
+};
+
 export type Overview = {
   readonly day: string;
   readonly personal: readonly PersonalCard[];
   readonly decks?: readonly MemorizeDeckSummary[];
+  readonly backlog?: MemorizeBacklog;
 };
 
 export type MemorizeStoppingSignal = {
