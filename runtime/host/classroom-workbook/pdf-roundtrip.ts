@@ -1,5 +1,5 @@
 import type { IncomingMessage } from 'node:http';
-import { boundedFetch } from '@mangekyo/executor-connectors/http';
+import { readBoundedBytes, withBoundedFetch } from '@mangekyo/executor-connectors/http';
 import {
   pagePixelBox, paperImageIsBlurry, resolvePaperCrop, type PaperImage, type PixelBox,
 } from '@mangekyo/executor-document-extraction/paper-extraction';
@@ -559,8 +559,17 @@ export async function diagnosePdfReturnPage(db: Db, open: (tx: ReadTransaction) 
                 const { signal: outer, ...requestInit } = init ?? {};
                 return hc.dispatchLockedEffect(
                   db, host.learner, checkDispatch, authorize,
-                  () => boundedFetch(href, {
+                  () => withBoundedFetch(href, {
                     ...requestInit, redirect: 'error', timeoutMs: 600_000, ...(outer ? { signal: outer } : {}),
+                  }, async (response, signal) => {
+                    // Enforce the 16 MiB vision stream ceiling while buffering so oversized responses abort immediately.
+                    const bytes = response.body
+                      ? await readBoundedBytes(response, 16 * 1024 * 1024, () => new Error('Vision response too large'), signal)
+                      : undefined;
+                    const headers = new Headers(response.headers);
+                    headers.delete('content-length');
+                    headers.delete('content-encoding');
+                    return new Response(bytes, { status: response.status, statusText: response.statusText, headers });
                   }),
                   started => started,
                 );
