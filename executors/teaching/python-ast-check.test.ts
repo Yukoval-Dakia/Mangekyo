@@ -85,4 +85,12 @@ describe('compareMathematicalAnswers', () => {
     expect(compareMathematicalAnswers('(-∞,0)', '[-∞,0)')).toBe(false);
     expect(compareMathematicalAnswers('(1,2)', 'Interval(2,1)')).toBe(false);
   });
+
+  it('defers cross-scale Celsius and Kelvin comparisons to semantic review instead of flagging conflict', () => {
+    expect(compareMathematicalAnswers('0 °C', '273.15 K')).toBeNull();
+    expect(compareMathematicalAnswers('10 °C', '10 K')).toBeNull();
+    expect(compareMathematicalAnswers('20 °C', '20 ℃')).toBe(true);
+    expect(compareMathematicalAnswers('20 °C', '25 °C')).toBe(false);
+    expect(compareMathematicalAnswers('20 °C', '20 m')).toBe(false);
+  });
 });

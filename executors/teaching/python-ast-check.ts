@@ -596,7 +596,11 @@ export function compareMathematicalAnswers(left: string, right: string): boolean
   }
   if (!x || !y) return null;
   if (!sameQuantityLabel(x, y)) return null;
-  if (x.dimension !== y.dimension) return x.dimension && y.dimension && x.knownUnit && y.knownUnit ? false : null;
+  const isTempScale = (dimension: string) => dimension === 'celsius' || dimension === 'temperature';
+  if (x.dimension !== y.dimension) {
+    if (isTempScale(x.dimension) && isTempScale(y.dimension)) return null;
+    return x.dimension && y.dimension && x.knownUnit && y.knownUnit ? false : null;
+  }
   return numbersEquivalent(x.value, y.value);
 }
 
