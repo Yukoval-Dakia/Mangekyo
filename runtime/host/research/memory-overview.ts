@@ -1,5 +1,6 @@
 import {
-  matchesRef, openFactWith, openClaimEvidence, openClaimScope, openEvidenceWith, parseStoredClaim, readMemoryClaimOrigin,
+  queryCurrentMemoryClaims, matchesRef, openFactWith, openClaimEvidence, openClaimScope, openEvidenceWith,
+  parseStoredClaim, readMemoryClaimOrigin,
 } from '../knowledge/claim-evidence.ts';
 import {
   createCommandReadContext, factId, isFactUnavailable, listLiveFactRows, parseManifest, readable,
@@ -54,7 +55,7 @@ import rule from '@mangekyo/module-plan/facts/rule';
 import { microDrillDayFor } from '@mangekyo/module-plan/views/micro-drill';
 import { verifyExternalSourceFact } from '../core/external-source-host.ts';
 import { claimUndoToken, purpose as teachingPurpose, stableId } from '../core/identity.ts';
-import { claimTurn, collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
+import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { purposeAllows, trySync } from '../core/read-support.ts';
 import {
@@ -132,32 +133,6 @@ export async function readHiddenAssertionUndo(tx: ReadTransaction, id: string, a
   const cmdInput = parseJsonInput(cmd?.input) as { input?: { action?: unknown } } | null;
   if (!cmd || cmdInput?.input?.action !== 'hide-for-undo') return;
   return { action: 'restore-hidden', id, rev: fact.currentRev, accessEpoch: fact.accessEpoch, purposes: [...prevRev.purpose] };
-}
-
-export async function queryCurrentMemoryClaims(
-  tx: ReadTransaction,
-  options: { ownTurn?: string | undefined; management?: boolean; query?: string; before?: string; learner?: boolean; type?: string },
-) {
-  const { ownTurn, management, query, before, learner, type = claimType } = options;
-  const live = await listLiveFactRows(tx, { types: [type], order: 'created_desc_id_desc' });
-  const superseded = collectSupersededClaimIds(live, { ownTurn }).get(type);
-  const needle = query?.toLowerCase();
-  const filtered = live.filter(row => {
-    const d = asRecord(row.data);
-    if (type !== claimType && (!d || !('belief' in d))) return false;
-    if (ownTurn !== undefined && claimTurn(d) === ownTurn) return false;
-    if (superseded?.has(row.id)) return false;
-    if (needle !== undefined && !String(d?.text ?? d?.quote ?? '').toLowerCase().includes(needle)) return false;
-    if (before !== undefined && !(row.id < before)) return false;
-    if (!learner) {
-      const beliefForgotten = (d?.belief as { forgotten?: unknown } | undefined)?.forgotten;
-      if (d?.action === 'forget' || beliefForgotten === true || String(beliefForgotten) === 'true') return false;
-      if (!purposeAllows(row.purpose, 'teaching')) return false;
-    }
-    return true;
-  });
-  if (learner) filtered.sort((a, b) => cmpKey(b.id, a.id));
-  return filtered.slice(0, learner || management ? 51 : 24).map(row => ({ id: row.id as ClaimRef['id'], tick: row.createdTick }));
 }
 
 type OverviewOptions = {

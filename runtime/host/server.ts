@@ -62,7 +62,7 @@ import {
   retentionComparisonWork, runWeeklyLiftV2, type UnderstandingTransport,
 } from './research/index.ts';
 import { openPlaybookDistiller, type LiftRecomputeResult } from './research/playbook-lift-runner.ts';
-import type { StudioJitCounter } from './companion/first-turn-jit.ts';
+import type { StudioJitCounter } from './knowledge/learner-context.ts';
 import { serve } from './companion/http.ts';
 import { openMemoryManagement } from './companion/memory-management.ts';
 import { openRecallHttp } from './companion/recall.ts';

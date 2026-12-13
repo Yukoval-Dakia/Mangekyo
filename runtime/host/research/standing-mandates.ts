@@ -1,13 +1,13 @@
 import {
-  commandId, newUlid, readRecordedCommand, recordCompletedEffect, undoCommand,
+  newUlid, recordCompletedEffect,
   type Db, type DbTransaction, type ExternalSourceCheck, type Json, type LoadedModule, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { manageStandingDirectiveCommand } from '@mangekyo/module-companion/views/standing-directive';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { clientRequest, openStudioEndpointHost, requestError } from '../core/endpoint-kit.ts';
-import { loadedCommandSchema, stableId, studioLearner, ulidExact } from '../core/identity.ts';
+import { loadedCommandSchema, stableId, ulidExact } from '../core/identity.ts';
 import { directiveDecisionKey, readSessionHistory } from '../knowledge/session-history.ts';
-import { isRecord } from './research-shared.ts';
+import { undoDirective } from '../core/decisions.ts';
 
 export function openDirectiveActions(db: Db, companion: LoadedModule) {
   const host = openStudioEndpointHost(db);
@@ -28,19 +28,7 @@ export function openDirectiveActions(db: Db, companion: LoadedModule) {
   return async (input: Record<string, unknown>, watermark: string) => {
     const { action, sessionId, turnId, draftId, undo_token: token } = input;
     const requestId = clientRequest(input.requestId);
-    if (action === 'undo') {
-      if (typeof token !== 'string' || !ulidExact.test(token)) throw requestError(400, '没能确认要撤回的改动，请刷新后重试。');
-      const target = commandId(token);
-      const recorded = await host.snapshot(tx => readRecordedCommand(tx, target));
-      const envelope = recorded?.input;
-      if (recorded?.type !== manageStandingDirectiveCommand || !isRecord(envelope) || envelope.actor !== 'learner' ||
-          envelope.purpose !== 'storage' || !isRecord(envelope.input) || envelope.input.action === 'mark_fired')
-        throw requestError(404, '找不到对应的嘱托操作。');
-      return undoCommand(db, {
-        learner: studioLearner, commandId: target, requestId: stableId('undo-directive', token),
-        actor: 'learner', deletionWatermark: watermark, hooks,
-      });
-    }
+    if (action === 'undo') return undoDirective(db, token, watermark, hooks);
     if (action === 'pause' || action === 'resume' || action === 'cancel' || action === 'revise')
       return host.writeAtWatermark(watermark, tx => send(tx, requestId, input));
     if ((action !== 'create' && action !== 'dismiss') || typeof sessionId !== 'string' || !ulidExact.test(sessionId) ||

@@ -1,7 +1,8 @@
+import { onboardingUndoKey, undoOnboarding } from './decisions.ts';
 import { randomUUID } from 'node:crypto';
 import {
-  commandId, listFactIds, listFactsStatus, listLiveFactRows, patchEffectResult,
-  readEffectReceipt, readFactRevHistory, recordCompletedEffect, stableId,
+  listFactIds, listFactsStatus, listLiveFactRows,
+  readEffectReceipt, readFactRevHistory, recordCompletedEffect,
   type CommandHooks, type Db, type DurableJobHandler,
   type FactId, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
@@ -31,10 +32,6 @@ type Options = {
 const undoOnboardingCommand = 'plan.undoOnboardingWorkspace';
 const unavailableMessage = '请先在设置里连接一个可用的 AI 模型。';
 const retryMessage = '暂时没能准备好学习计划。可以再试一次。';
-const undoKey = (undoToken: string) => ({
-  ownerKind: 'session' as const, ownerId: `onboarding:${undoToken}`, stepKey: 'onboarding-undo', label: 'onboarding-undo',
-});
-
 type OnboardingResult = {
   applied: { goalId: FactId; disciplineCount: number; conceptCount: number; questionCount: number };
   undoToken: string; expiresAtMs: number; honestyNote: string;
@@ -42,7 +39,7 @@ type OnboardingResult = {
 };
 
 async function completedSetup(tx: ReadTransaction, undoToken: string) {
-  const receipt = await readEffectReceipt(tx, undoKey(undoToken));
+  const receipt = await readEffectReceipt(tx, onboardingUndoKey(undoToken));
   return (receipt?.result as { setup?: OnboardingResult } | undefined)?.setup;
 }
 
@@ -243,7 +240,7 @@ export function openOnboarding(
             await tx.withLearnerWrite(async tick => {
               if (usage) await recordCompletedEffect(tx, tick, setupReceipt(requestId, usage));
               await recordCompletedEffect(tx, tick, {
-                ...undoKey(undoToken), input: { requestId, undoToken, expiresAtMs },
+                ...onboardingUndoKey(undoToken), input: { requestId, undoToken, expiresAtMs },
                 result: { manifest, undoneAtMs: null, expiresAtMs, setup },
               });
             });
@@ -268,29 +265,14 @@ export function openOnboarding(
         };
       },
     }),
-    undo: async (raw: Record<string, unknown>) => {
-      const undoToken = typeof raw.undoToken === 'string' ? raw.undoToken.trim() : '';
-      if (!undoToken) throw new RequestError(400, '请选择要撤回的改动。');
-      const ownerId = `onboarding:${undoToken}`;
-      return host.lockedTx(async tx => {
-        const row = await readEffectReceipt(tx, undoKey(undoToken));
-        const result = row?.result as { manifest: ManifestEntry[]; undoneAtMs: number | null; expiresAtMs?: number } | undefined;
-        if (!result) throw new RequestError(404, '未找到可撤回的初始化记录。');
-        const receipt = { ok: true, status: 'undone', revertedCount: result.manifest.length } as const;
-        if (result.undoneAtMs !== null) return receipt;
-        if (result.expiresAtMs !== undefined && now().getTime() > Number(result.expiresAtMs))
-          throw new RequestError(409, '撤回时限（10 秒）已过，请在图谱或「我」页面中调整。', 'undo_expired');
-        const undoCmdId = commandId(stableId('ob-undo', undoToken));
-        const items = await undoItems(tx, result.manifest);
-        if (items.length) {
-          const handle = host.commandHandler(moduleList, hooks, tx, { crossModuleWrites: onboardingUndoWrites });
-          await host.runCommand(handle, {
-            actor: 'learner', purpose: 'storage', type: undoOnboardingCommand, id: undoCmdId, input: { items },
-          });
-        }
-        await patchEffectResult(tx, { ownerKind: 'session', ownerId, stepKey: 'onboarding-undo' }, { undoneAtMs: now().getTime() });
-        return receipt;
-      });
-    },
+    undo: (raw: Record<string, unknown>) => host.lockedTx(tx =>
+      undoOnboarding(tx, raw.undoToken, now, async (id, manifest) => {
+        const items = await undoItems(tx, manifest);
+        if (!items.length) return;
+        const handle = host.commandHandler(moduleList, hooks, tx, { crossModuleWrites: onboardingUndoWrites });
+        await host.runCommand(handle, {
+          actor: 'learner', purpose: 'storage', type: undoOnboardingCommand, id, input: { items },
+        });
+      })),
   };
 }

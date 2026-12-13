@@ -1,7 +1,7 @@
+import { listScopedUnderstandingIds } from '../../knowledge/context-regions.ts';
 import { expect, vi } from 'vitest';
 import { parseManifest } from '@mangekyo/kernel';
 import { readLearnerClock } from '@mangekyo/kernel/host-api';
-import { listScopedUnderstandingIds } from '../../research/research-reads.ts';
 import { teachingMemoryBasis } from '../../knowledge/teaching-memory-basis.ts';
 import { workspaceInput } from '../workspace-agent.ts';
 import { factId } from '../../../../kernel/src/declarations/ids.ts';
@@ -9,7 +9,7 @@ import { structuredClaim } from '@mangekyo/module-companion/views/claim';
 import { memoryHoldType } from '@mangekyo/module-companion/views/memory-keypoints';
 import { stableId, studioLearner } from '../../core/identity.ts';
 import { previewLearnerContext } from '../../knowledge/learner-context.ts';
-import { readMemoryGateway, type MemoryIntent, type RegionPage } from '../memory-gateway.ts';
+import { recallLearnerMemory, type MemoryIntent, type RegionPage } from '../../knowledge/learner-context.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import { seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 
@@ -124,12 +124,12 @@ studioPgTest('memory gateway memoryHold zero-leak covers management, history, pl
   });
 
   let sequence = 0;
-  const gateway = (intent: MemoryIntent, extra: GatewayExtra = {}) => readMemoryGateway({
+  const gateway = (intent: MemoryIntent, extra: GatewayExtra = {}) => recallLearnerMemory({
     db, owner: { kind: 'session', id: stableId('mh-session', `${intent}:${sequence++}`), step: 'memory' },
     scope: { preference: { subject: '物理' }, links: [], attempt: { id: attemptId, itemId: 'q1' } },
     intent, maxBytes: 8192, maySend: () => true, authorize: async () => {}, ...extra,
   });
-  const bundleOf = (packet: Awaited<ReturnType<typeof readMemoryGateway>>) => {
+  const bundleOf = (packet: Awaited<ReturnType<typeof recallLearnerMemory>>) => {
     expect(packet).toBeDefined();
     return packet!.bundle as Bundle;
   };

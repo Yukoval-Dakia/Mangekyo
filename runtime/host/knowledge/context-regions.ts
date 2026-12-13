@@ -1,73 +1,104 @@
-import { createHash } from 'node:crypto';
-import type { RecallPacket } from '@mangekyo/contracts/recall';
 import { recallStudy } from '@mangekyo/executor-memory-engine/facade';
 import {
-  factId, isFactReadDenied, readAvailable, readFactOrigin, readSlotStatus, recordLocalRead, snapshotFactReaders,
-  type Db, type FactSnapshot, type ReadTransaction,
+  factId, isFactReadDenied, readAvailable, readFactOrigin, readSlotStatus, listLiveFactRows,
+  type FactSnapshot, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { readGoal, readTasks, type LearningOverviewAccess } from '@mangekyo/module-activity/views/learning-overview';
+import { jsonContains } from '@mangekyo/module-activity/views/evidence-read';
 import { isSourceFactId } from '@mangekyo/module-activity/views/source-values';
+import type { ContextRead, MemoryRequest } from './learner-context.ts';
 import type { StudioMemoryScope } from '@mangekyo/module-activity/views/current-object';
-import { pushToMap, sameRevisionRef } from '@mangekyo/module-activity/views/validation';
-import { openHypothesisEvidence, openMemoryAnswer, openReviewedMemory } from '../knowledge/assertion-evidence.ts';
+import { pushToMap, compareAscii, compareTicksDesc } from '@mangekyo/module-activity/views/validation';
+import { openHypothesisEvidence, openMemoryAnswer, openReviewedMemory } from './assertion-evidence.ts';
 import { claimRecallValue } from '@mangekyo/module-companion/views/belief';
 import { memoryAssertion, memoryAssertionType, type MemoryLink } from '@mangekyo/module-companion/views/memory-assertion';
-import { compressKeypointText, HARD_CHARS, type OmissionCause } from '@mangekyo/module-companion/views/memory-keypoints';
+import {
+  compressKeypointText, HARD_CHARS, type KeypointCandidate, type OmissionCause,
+} from '@mangekyo/module-companion/views/memory-keypoints';
 import {
   buildHypothesisRecallValue, buildUnderstandingRecallSpec, matchesMemoryAssertionScope, resolveClaimRecallRegion,
 } from '@mangekyo/module-companion/views/memory-slice';
 import {
-  recallPacket, recallRegions, type MemoryIntent, type MemoryRegion, type RecallItem, type RecallRegions,
-  type RegionPage,
+  type MemoryRegion, type RecallItem, type RecallRegions,
 } from '@mangekyo/module-companion/views/recall-packet';
 import type { GatewayWitness, HardStudyPoint } from '@mangekyo/module-companion/views/study-context';
 import { extractedUnderstanding, isExtractedUnderstanding, understandingProjection } from '@mangekyo/module-companion/views/understanding';
 import { learnerPreferenceType } from '@mangekyo/module-learner/views/understanding';
 import { projectLearnerModelFlowSignals } from '@mangekyo/module-learner/views/record-flow';
 import { trySync } from '../core/read-support.ts';
-import { purpose, slotType, studioHost, studioLearner, toWitness } from '../core/identity.ts';
+import { purpose, slotType, toWitness } from '../core/identity.ts';
 import { textSlice } from '../core/reading.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
-import { resolveSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
-import { inventoryWitnesses, readCompanionInventory, type TrackGrade } from '../knowledge/companion-inventory.ts';
-import { listMemoryHolds } from '../knowledge/memory-holds.ts';
-import { conversationOrigin, permitsRecallFact } from '../knowledge/companion-recall.ts';
-import { listScopedMemoryIds, listScopedUnderstandingIds } from '../research/research-reads.ts';
-import { openUnderstandingCitations } from '../knowledge/understanding-read.ts';
-import { hardKeypointCandidates, type HardMemoryInput } from '../research/memory-network.ts';
-import { claimDeadline, openClaimBasis, parseStoredClaim } from '../knowledge/claim-evidence.ts';
-import { queryCurrentMemoryClaims } from '../research/memory-overview.ts';
-import { retrieveStudioContext } from '../knowledge/studio-retrieval.ts';
+import { resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
+import { inventoryWitnesses, readCompanionInventory } from './companion-inventory.ts';
+import { conversationOrigin, permitsRecallFact } from './companion-recall.ts';
+import { openUnderstandingCitations } from './understanding-read.ts';
+import { queryCurrentMemoryClaims, claimDeadline, openClaimBasis, parseStoredClaim } from './claim-evidence.ts';
+import { retrieveStudioContext } from './studio-retrieval.ts';
 
-export type { MemoryIntent, RegionPage };
-export type MemoryPacket = NonNullable<Awaited<ReturnType<typeof readMemoryGateway>>>;
+const asObj = (v: unknown) => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
 
-type CollectOptions = {
-  trackGrade?: TrackGrade | undefined; sessionId?: string; ownTurn?: string; management?: boolean; query?: string; beliefTools?: boolean;
-  retrieval?: 'companion_turn' | 'classroom_prep'; retrievalQuery?: string; retrievalAnchors?: readonly string[];
-  tutoring?: boolean; history?: boolean;
+export const listScopedUnderstandingIds = async (
+  tx: ReadTransaction, factType: string, context: string | null,
+) => {
+  const rows = (await listLiveFactRows(tx, { types: [factType], purpose: 'teaching', order: 'changed_desc' }))
+    .filter(r => {
+      const d = asObj(r.data);
+      const scope = asObj(d?.scope);
+      if (!d || !isExtractedUnderstanding(d) || 'belief' in d) return false;
+      return scope?.kind === 'general' || (scope?.kind === 'object' && context !== null && scope.object === context);
+    })
+    .slice(0, 24)
+    .map(r => ({ id: r.id as string }));
+  return { rows };
 };
 
-function keypointRequest(scope: StudioMemoryScope, options: CollectOptions) {
+function matchesScope(data: unknown, type: string, scope: StudioMemoryScope['preference'], links: readonly MemoryLink[]) {
+  const d = asObj(data);
+  if (!d) return false;
+  if (type === learnerPreferenceType) return d.scope !== undefined && jsonContains(scope, d.scope);
+  const target = asObj(d.scope);
+  return typeof scope.subject === 'string' && target?.subject === scope.subject &&
+    (target.activity == null || String(target.activity) === scope.activity) &&
+    Array.isArray(d.links) && d.links.some(entry => links.some(link => jsonContains(entry, link)));
+}
+
+export type HardMemoryInput = { source: 'goal' | 'refusal' | 'preference'; id: string; rev: number; text: string; declared?: boolean };
+
+const priority = { refusal: 1, preference: 2, goal: 3 };
+export function hardKeypoint({ source, id, rev, text, declared }: HardMemoryInput): KeypointCandidate {
+  const why = source === 'goal' ? '当前生效的学习目标是教学的硬底线。'
+    : source === 'refusal' ? '学习者明确拒绝的边界，绝不越过。'
+    : declared ? '学习者本人声明的核心学习偏好。' : '学习者保留的核心学习偏好。';
+  return {
+    state: 'active', text, truncated: false, sourceRefs: [{ id, rev }], factRef: { id, rev },
+    lane: 'hard', topic: source, priority: priority[source], why,
+  };
+}
+
+function keypointRequest({ scope, scene, retrievalAnchors, retrievalQuery, query }: MemoryRequest, automatic: boolean) {
   const anchors = new Set<string>();
   if (scope.attempt) anchors.add(scope.attempt.id);
   for (const link of scope.links) anchors.add(String(link.id));
   if (scope.preference.context) anchors.add(scope.preference.context);
-  for (const id of options.retrievalAnchors ?? []) anchors.add(id);
+  if (automatic) for (const id of retrievalAnchors ?? []) anchors.add(id);
   return {
-    scene: options.retrieval ?? 'companion_turn', query: options.retrievalQuery ?? options.query ?? '',
+    scene: automatic && scene ? scene : 'companion_turn', query: automatic ? retrievalQuery ?? '' : query ?? '',
     anchors: [...anchors], maxBytes: 2130,
   } as const;
 }
 
-async function collectRecall(
-  tx: ReadTransaction, scope: StudioMemoryScope, at: string, requested: readonly MemoryRegion[],
-  maySend: WorkspaceSourceRecipient, options: CollectOptions, automatic: boolean,
+export async function collectRecallRegions(
+  { tx, held, readers }: ContextRead, options: MemoryRequest, requested: readonly MemoryRegion[], automatic: boolean,
 ) {
-  const held = await listMemoryHolds(tx);
+  const { scope, maySend, intent, ownTurn, query } = options;
+  const management = intent === 'management';
+  const tutoring = intent === 'tutoring';
+  const filter = { management, ...(ownTurn && { ownTurn }), ...(query && { query }) };
+  const at = new Date().toISOString();
   const results: RecallRegions<GatewayWitness> = new Map();
   const add = (region: MemoryRegion, entry: RecallItem<GatewayWitness>) => pushToMap(results, region, entry);
-  const read = snapshotFactReaders(tx)(purpose, maySend);
+  const read = readers(purpose, maySend);
   const witness = (fact: FactSnapshot): GatewayWitness => toWitness(fact, 'following');
   const wants = (region: MemoryRegion) => requested.includes(region);
   const wantsKeypoints = wants('keypoints');
@@ -77,7 +108,7 @@ async function collectRecall(
   const wantsCourse = wants('course_knowledge');
   const wantsAnswer = wants('current_answer');
   const canRecall: WorkspaceSourceRecipient = Object.assign(
-    (fact: FactSnapshot) => maySend(fact) && (!options.tutoring || permitsRecallFact(fact)),
+    (fact: FactSnapshot) => maySend(fact) && (!tutoring || permitsRecallFact(fact)),
     maySend.recipientId ? { recipientId: maySend.recipientId } : {},
   );
   const dropped = new Map<OmissionCause, number>();
@@ -125,9 +156,8 @@ async function collectRecall(
     if (!wantsKeypoints) return;
     const { id, rev } = root;
     const { support = [], expiresAt, declared = false } = extra;
-    for (const point of hardKeypointCandidates([{ source, id, rev, text, declared }])) {
-      hard.push({ point, witnesses: [root, ...support], ...(expiresAt ? { expiresAt } : {}) });
-    }
+    const point = hardKeypoint({ source, id, rev, text, declared });
+    hard.push({ point, witnesses: [root, ...support], ...(expiresAt ? { expiresAt } : {}) });
   }
 
   const known = new Map<string, GatewayWitness>();
@@ -165,19 +195,19 @@ async function collectRecall(
   async function collectClaim(fact: FactSnapshot, row: { tick: string }) {
     const claim = parseStoredClaim(fact.value);
     if (!claim) return drop('revoked');
-    const opened = await openClaimBasis(tx, claim, open, scope.preference.context, options.management);
+    const opened = await openClaimBasis(tx, claim, open, scope.preference.context, management);
     if (opened.cause) return drop(opened.cause);
     const { source, evidence, excerpt, start } = opened;
     const expiresAt = claimDeadline(claim);
     const expired = expiresAt && expiresAt <= at;
-    if (expired && !options.management) return drop('expired');
-    const region = maySend(source) ? resolveClaimRecallRegion(claim, !!options.management, at, requested) : undefined;
+    if (expired && !management) return drop('expired');
+    const region = maySend(source) ? resolveClaimRecallRegion(claim, management, at, requested) : undefined;
     if (!region) {
       if (claim.version === 1 && claim.action === 'forget') return drop('revoked');
       if (expired) drop('expired');
       return;
     }
-    if (options.tutoring && claim.version === 1 && claim.authority !== 'directive' &&
+    if (tutoring && claim.version === 1 && claim.authority !== 'directive' &&
         (!canRecall(fact) || !canRecall(source) || !opened.basis.every(canRecall))) return;
     const scopeBasis = opened.basis.map(witness);
     const origin = witness(source);
@@ -321,10 +351,16 @@ async function collectRecall(
     await collectAnswer();
     if (wantsMemory || wantsCourse) await collectLinks();
     if (!wantsScopedMemory) return;
-    const { rows } = await listScopedMemoryIds(
-      tx, wantsPreferences ? learnerPreferenceType : null, wantsMemory ? memoryAssertionType : null,
-      JSON.stringify(scope.preference), JSON.stringify([...matched.values()].map(({ link }) => link)), wantsKeypoints,
-    );
+    const types = [wantsPreferences && learnerPreferenceType, wantsMemory && memoryAssertionType].filter(t => t !== false);
+    const links = [...matched.values()].map(({ link }) => link);
+    const counts = new Map<string, number>();
+    const live = await listLiveFactRows(tx, { types, ...(wantsKeypoints ? {} : { purpose }), order: 'changed_desc' });
+    const rows = live.filter(({ type, data }) => {
+      const count = counts.get(type) ?? 0;
+      if (count >= 24 || !matchesScope(data, type, scope.preference, links)) return false;
+      counts.set(type, count + 1);
+      return true;
+    }).sort((a, b) => compareTicksDesc(a.changedTick, b.changedTick) || compareAscii(a.id, b.id));
     await collectCandidates(rows, 'classify', collectScopedMemory);
   }
 
@@ -336,7 +372,7 @@ async function collectRecall(
       add('experience', { value: { turn: turn.ref.id, outcome: status }, sent: [witness(turn)] });
   }
 
-  if (wants('chronicle') && options.history) {
+  if (wants('chronicle') && intent === 'history') {
     for (const item of await readCompanionInventory(tx, maySend, Date.parse(at), options.trackGrade, held)) {
       if (options.trackGrade) item.grades.forEach(options.trackGrade);
       const witnesses = inventoryWitnesses(item);
@@ -348,9 +384,9 @@ async function collectRecall(
   if (wants('scheduled_tasks')) await collectTasks();
   if (wants('learner_model') && !automatic) await collectLearnerModel();
   if (wants('experience') && isSourceFactId(scope.experienceTurn)) await collectExperience(scope.experienceTurn);
-  if (wants('claims') || wantsPreferences) await collectCandidates(await queryCurrentMemoryClaims(tx, options), 'revoked', collectClaim);
-  if (options.management && options.beliefTools) {
-    const rows = await queryCurrentMemoryClaims(tx, { ...options, type: memoryAssertionType });
+  if (wants('claims') || wantsPreferences) await collectCandidates(await queryCurrentMemoryClaims(tx, filter), 'revoked', collectClaim);
+  if (management && options.beliefTools) {
+    const rows = await queryCurrentMemoryClaims(tx, { ...filter, type: memoryAssertionType });
     await collectCandidates(rows, 'skip', collectHypothesis);
   }
   if (wantsScopedMemory || wants('verified_playbooks')) {
@@ -361,15 +397,8 @@ async function collectRecall(
 
   const omissions: { cause: string; count: number }[] = [...dropped].map(([cause, count]) => ({ cause, count }));
   if (!wantsKeypoints) return { results, omissions };
-  let packet: RecallPacket | undefined;
-  const { keypoints, graph: retrievedGraph, witnesses, bytes, expiresAt } = await retrieveStudioContext(
-    tx, keypointRequest(scope, options), canRecall,
-    async (inner, request, ports) => {
-      const result = await recallStudy(inner, request, ports);
-      packet = result.packet;
-      return result;
-    },
-    hard, new Date(at), held,
+  const { keypoints, graph, witnesses, bytes, expiresAt, packet } = await retrieveStudioContext(
+    tx, keypointRequest(options, automatic), canRecall, recallStudy, hard, new Date(at), held,
   );
   omissions.push(...(packet?.omissions ?? []).map(({ cause, count, reason }) => ({ cause: reason ?? cause, count })));
   const hardCount = keypoints.filter(p => p.lane === 'hard').length;
@@ -379,74 +408,9 @@ async function collectRecall(
         const conversation = point.factRef && origins.get(point.factRef.id);
         return conversation ? { ...point, conversation } : point;
       }),
-      graph: retrievedGraph, stats: { hardCount, softCount: keypoints.length - hardCount, bytes },
+      graph, stats: { hardCount, softCount: keypoints.length - hardCount, bytes },
     },
     sent: [...witnesses], ...(expiresAt ? { expiresAt } : {}),
   });
   return { results, omissions, packet, keypoints };
-}
-
-export async function readMemoryGateway(options: {
-  db: Db; owner: { kind: 'session' | 'derivation'; id: string; step: string }; scope: StudioMemoryScope; intent: MemoryIntent;
-  maxBytes: number; expand?: RegionPage; maySend: WorkspaceSourceRecipient; authorize: (tx: ReadTransaction) => Promise<void>;
-  trackGrade?: TrackGrade | undefined; sessionId?: string; ownTurn?: string; query?: string; beliefTools?: boolean;
-  scene?: 'companion_turn' | 'classroom_prep';
-  retrievalQuery?: string; retrievalAnchors?: readonly string[];
-}) {
-  const { db, owner, scope, intent, maxBytes, expand, maySend, authorize, ownTurn, query } = options;
-  const regions = recallRegions(intent, maxBytes, expand);
-  const queryOpts = { ...(options.beliefTools ? { beliefTools: true } : {}), ...(ownTurn ? { ownTurn } : {}), ...(query ? { query } : {}) };
-  const automatic = !expand && intent === 'tutoring';
-  const collect = async (tx: ReadTransaction) => {
-    const collected = await collectRecall(
-      tx, scope, new Date().toISOString(), regions, maySend,
-      {
-        management: intent === 'management', tutoring: intent === 'tutoring', history: intent === 'history', ...queryOpts,
-        trackGrade: options.trackGrade, ...(options.sessionId && { sessionId: options.sessionId }),
-        ...(automatic
-          ? {
-              retrieval: options.scene ?? 'companion_turn', retrievalQuery: options.retrievalQuery ?? '',
-              retrievalAnchors: options.retrievalAnchors ?? [],
-            }
-          : {}),
-      },
-      automatic,
-    );
-    const assembled = recallPacket(
-      intent, regions, collected.results, automatic ? Math.min(3200, maxBytes) : maxBytes,
-      text => createHash('sha256').update(text).digest('hex'), expand, collected.omissions, automatic,
-    );
-    const packet = collected.packet;
-    // Only the single keypoint group that survived packing will be visible in the automatic user message.
-    const sentPreferences = automatic && assembled.bundle.data.keypoints?.length === 1
-      ? (collected.keypoints ?? []).flatMap(point => {
-          if (point.topic !== 'preference' || point.lane !== 'hard' || point.truncated || !point.factRef) return [];
-          const ref = point.factRef;
-          const source = assembled.receipt.sent.find(w => sameRevisionRef(w, ref));
-          return source ? [{ ...source, text: point.text }] : [];
-        })
-      : [];
-    if (!packet) return { ...assembled, sentPreferences };
-    const recall = { receipt: packet.receipt, degraded: packet.degraded, omissions: packet.omissions };
-    return { ...assembled, sentPreferences, receipt: { ...assembled.receipt, recall }, audit: { ...assembled.audit, recall } };
-  };
-  let recall: Awaited<ReturnType<typeof collect>> | undefined;
-  const receipt = await recordLocalRead(
-    db,
-    {
-      learner: studioLearner, ownerKind: owner.kind, ownerId: owner.id, stepKey: owner.step, label: 'local:learning-memory',
-      input: {
-        purpose, intent, maxBytes, scope, ...queryOpts,
-        ...(options.scene ? { scene: options.scene, anchors: options.retrievalAnchors ?? [] } : {}),
-        ...(expand ? { expand } : {}),
-      },
-    },
-    async tx => JSON.stringify((recall = await collect(tx)).audit),
-    authorize,
-  );
-  recall ??= await studioHost(db).snapshot(async tx => {
-    await authorize(tx);
-    return collect(tx);
-  });
-  return JSON.stringify(recall.audit) === receipt ? recall : undefined;
 }

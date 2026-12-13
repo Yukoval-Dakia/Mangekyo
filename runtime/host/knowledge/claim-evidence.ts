@@ -1,12 +1,14 @@
 import {
-  readAvailable, readFactOrigin, type FactId, type FactSnapshot, type ReadTransaction,
+  listLiveFactRows, readAvailable, readFactOrigin, type FactId, type FactSnapshot, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { recallClaimEvidence } from '@mangekyo/module-companion/views/belief';
 import {
   ClaimInputError, claimType, claimValue, matchesClaimEvidence, type ClaimRef,
 } from '@mangekyo/module-companion/views/claim';
 import { teachingRead } from '../core/identity.ts';
-import type { FactReader } from '../core/read-support.ts';
+import { claimTurn, collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
+import { compareAscii } from '@mangekyo/module-activity/views/validation';
+import { purposeAllows, type FactReader } from '../core/read-support.ts';
 
 export const matchesRef = (fact: FactSnapshot | undefined, ref: { rev: number; accessEpoch: string }) =>
   Boolean(fact && fact.ref.rev === ref.rev && fact.accessEpoch === ref.accessEpoch);
@@ -103,4 +105,30 @@ export async function activeClaimSupport(
   if (basis.cause) return;
   const support = [basis.source, ...basis.basis];
   return support.some(item => held.has(item.ref.id)) ? undefined : support;
+}
+
+export async function queryCurrentMemoryClaims(
+  tx: ReadTransaction,
+  options: { ownTurn?: string | undefined; management?: boolean; query?: string; before?: string; learner?: boolean; type?: string },
+) {
+  const { ownTurn, management, query, before, learner, type = claimType } = options;
+  const live = await listLiveFactRows(tx, { types: [type], order: 'created_desc_id_desc' });
+  const superseded = collectSupersededClaimIds(live, { ownTurn }).get(type);
+  const needle = query?.toLowerCase();
+  const filtered = live.filter(row => {
+    const d = row.data as Record<string, unknown> | null;
+    if (type !== claimType && (!d || typeof d !== 'object' || !('belief' in d))) return false;
+    if (ownTurn !== undefined && claimTurn(d) === ownTurn) return false;
+    if (superseded?.has(row.id)) return false;
+    if (needle !== undefined && !String(d?.text ?? d?.quote ?? '').toLowerCase().includes(needle)) return false;
+    if (before !== undefined && !(row.id < before)) return false;
+    if (!learner) {
+      const beliefForgotten = (d?.belief as { forgotten?: unknown } | undefined)?.forgotten;
+      if (d?.action === 'forget' || beliefForgotten === true || String(beliefForgotten) === 'true') return false;
+      if (!purposeAllows(row.purpose, 'teaching')) return false;
+    }
+    return true;
+  });
+  if (learner) filtered.sort((a, b) => compareAscii(b.id, a.id));
+  return filtered.slice(0, learner || management ? 51 : 24).map(row => ({ id: row.id as ClaimRef['id'], tick: row.createdTick }));
 }

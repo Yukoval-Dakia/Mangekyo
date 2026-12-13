@@ -4,7 +4,7 @@ import { factId, openDurableJobs, type Json } from '@mangekyo/kernel/host-api';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { createPythonDeriverHost } from '../../../../executors/python-deriver/host.ts';
-import { prepareFirstTurnJit, studioJitCounter } from '../../companion/first-turn-jit.ts';
+import { prepareFirstTurnJit, studioJitCounter } from '../../knowledge/learner-context.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { studioHost, studioLearner, stableId } from '../../core/identity.ts';
 import { readPlaybookRecall } from '../../knowledge/learner-context.ts';

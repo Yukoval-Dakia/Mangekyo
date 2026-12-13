@@ -1,6 +1,9 @@
 import {
+  decisionReplay, gardeningUndoRequest, gardeningUndoTarget, GARDENING_UNDO_WINDOW_MS, pendingGardeningProposal,
+} from '../core/decisions.ts';
+import {
   derivationId, expireGardeningJournal, factId, isExternalSourceUnconfirmed, isFactUnavailable, listEffectReceipts,
-  listFactsStatus, readEffectReceipt, readEffectiveDerivation, readLearnerClock, reclassifyRetrievalTiers, stableId,
+  listFactsStatus, readEffectiveDerivation, readLearnerClock, reclassifyRetrievalTiers, stableId,
   type CommandId, type Db, type DbTransaction, type ExternalSourceCheck, type FactId, type Json, type LoadedModule, type ReadTransaction,
   type Revision, type SlotRef, type Tick,
 } from '@mangekyo/kernel/host-api';
@@ -17,10 +20,10 @@ import {
 import { addSetValue, getOrInit, purposeAllowed } from '@mangekyo/module-content/views/content-guard';
 import { normalizeKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
 import { questionStateId } from '@mangekyo/module-content/views/question-state';
-import { arr, DAY_MS, rec } from '@mangekyo/module-learner/views/mastery';
+import { arr, rec } from '@mangekyo/module-learner/views/mastery';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';
-import { endpointDigest, openStudioEndpointHost, requestError } from '../core/endpoint-kit.ts';
+import { openStudioEndpointHost, requestError } from '../core/endpoint-kit.ts';
 import { createExternalSourceReader, externalSourceReadScope } from '../core/external-source-host.ts';
 import { studioLearner } from '../core/identity.ts';
 import { bindStudioSessionEffectWriter } from '../core/session-effects.ts';
@@ -32,7 +35,6 @@ export const GARDENING_DECISION_LABEL = 'kb-gardening-decision';
 export const GARDENING_GREEN_LABEL = 'kb-gardening-green';
 export const GARDENING_UNDO_LABEL = 'kb-gardening-undo';
 export const COMPANION_GENERATED_TAG = 'studio:companion-generated';
-export const GARDENING_UNDO_WINDOW_MS = 7 * DAY_MS;
 export const SILENT_GREEN_KINDS: readonly string[] = [
   'normalize_equivalent_alias', 'retire_invalid_edge', 'publish_mistake_crystal', 'retire_mistake_crystal', 'repoint_redirected_reference',
 ];
@@ -66,21 +68,11 @@ const bump = (map: Map<FactId, number>, id: FactId) => map.set(id, (map.get(id) 
 const edgeEndpointId = (raw: unknown): FactId | undefined =>
   ((raw as Record<string, unknown> | undefined)?.sourceUse as HostSourceUse | undefined)?.id as FactId | undefined;
 const isOriginalPage = (row: HostContentRow) => row.anyLearnerRev && !arr(row.data.tags).includes(COMPANION_GENERATED_TAG);
-class GardeningRejection extends Error {
-  constructor(readonly status: number, message: string, readonly code: string) {
-    super(message);
-  }
-}
-
-function classifyGardeningError(
-  error: unknown,
-  checks: { readonly isUnavailable: (e: unknown) => boolean; readonly isExternalUnconfirmed: (e: unknown) => boolean },
-): { status: number; message: string; code?: string } | null {
-  if (error instanceof GardeningRejection) return { status: error.status, message: error.message, code: error.code };
+function classifyGardeningError(error: unknown) {
   if (error && typeof error === 'object' && typeof (error as { status?: unknown }).status === 'number') return null;
-  if (checks.isExternalUnconfirmed(error))
+  if (isExternalSourceUnconfirmed(error))
     return { status: 503, message: '暂时无法核对外部来源，请稍后重试。', code: 'external_source_unconfirmed' };
-  if (checks.isUnavailable(error)) return { status: 403, message: '目标或依据当前不可读。', code: 'access_denied' };
+  if (isFactUnavailable(error)) return { status: 403, message: '目标或依据当前不可读。', code: 'access_denied' };
   if (error instanceof Error) {
     if (/Fact revision conflict|Fact already exists|冲突|已变化|已归档|已有同名/.test(error.message))
       return { status: 409, message: error.message, code: 'command_conflict' };
@@ -90,7 +82,7 @@ function classifyGardeningError(
   return null;
 }
 
-const reject = (status: number, message: string, code: string): never => { throw new GardeningRejection(status, message, code); };
+const reject = (status: number, message: string, code: string): never => { throw requestError(status, message, code); };
 const invalidReq = (msg: string): never => reject(400, msg, 'invalid_request');
 const guard = (msg: string): never => reject(403, msg, 'red_guardrail');
 const mismatch = (msg: string): never => reject(409, msg, 'proposal_mismatch');
@@ -609,16 +601,7 @@ async function planGardeningDecision(
   const requestedTargets = asStrings(request.targetIds);
   if (request.action === 'accept' && requestedTargets.length && request.proposalKind)
     assertNotRed(plan, requestedTargets, request.proposalKind);
-  const proposal = plan.yellow.find(i => i.proposalId === proposalId) ?? reject(404, '该园艺提案不存在或已被处理。', 'proposal_not_found');
-  if (request.proposalKind !== undefined && request.proposalKind !== proposal.proposalKind)
-    mismatch('提案类型与实时计划不匹配，请刷新后重试。');
-  if (request.targetIds !== undefined &&
-      (requestedTargets.length !== proposal.targetIds.length || proposal.targetIds.some((id, i) => id !== requestedTargets[i])))
-    mismatch('提案目标与实时计划不匹配，请刷新后重试。');
-  if (request.targetRevisions !== undefined &&
-      (!Array.isArray(request.targetRevisions) || request.targetRevisions.length !== proposal.targetIds.length ||
-       proposal.targetIds.some((id, i) => (entries.get(id)?.rev ?? 0) !== (request.targetRevisions as unknown[])[i])))
-    mismatch('这两个概念已更新，请核对新版本后再决定。');
+  const proposal = pendingGardeningProposal(plan.yellow, proposalId, request, requestedTargets, entries);
   return request.action === 'dismiss'
     ? { commands: [], decision: { proposalId, decision: 'dismiss' } }
     : planAcceptCommands(plan, proposal, request, entries);
@@ -714,13 +697,7 @@ function parseActionRequest(raw: Record<string, unknown>, requestId: string) {
       return fields;
     }),
   };
-  return { requestId, effectInput, effectDigest: endpointDigest(effectInput as Json) };
-}
-function parseUndoRequest(raw: Record<string, unknown>, requestId: string) {
-  const [actionId, undoToken] = [asStr(raw.actionId), asStr(raw.undo_token)];
-  if (!actionId || !undoToken) invalidReq('缺少撤回动作标识或凭据。');
-  const effectInput = { actionId, undoToken };
-  return { requestId, actionId, undoToken, effectInput, effectDigest: endpointDigest(effectInput as Json) };
+  return { requestId, effectInput };
 }
 export async function recordGreenAction(
   tx: DbTransaction, requestId: string, green: NonNullable<ExecutionPlan['green']>,
@@ -742,8 +719,7 @@ export async function recordGreenAction(
 }
 
 function openGardeningCore(db: Db, deps: GardeningHostDeps) {
-  const errChecks = { isUnavailable: isFactUnavailable, isExternalUnconfirmed: isExternalSourceUnconfirmed };
-  const host = openStudioEndpointHost(db, error => classifyGardeningError(error, errChecks));
+  const host = openStudioEndpointHost(db, classifyGardeningError);
   const modules = [deps.content, deps.learner, ...(deps.companion ? [deps.companion] : [])];
   const openRead = <T>(run: (tx: DbTransaction, check: ExternalSourceCheck) => Promise<T>) =>
     externalSourceReadScope(db, studioLearner).read(async () => {}, run);
@@ -800,15 +776,11 @@ function openGardeningCore(db: Db, deps: GardeningHostDeps) {
     }
     return receipts;
   };
-  const checkIdempotent = async (tx: ReadTransaction, stepKey: string, label: string, digest: string, conflictMsg: string) => {
-    const saved = await readEffectReceipt(tx, { ownerKind: 'session', ownerId: gardeningOwnerId, stepKey, label });
-    if (!saved) return undefined;
-    if (saved.input_digest !== digest || saved.state !== 'done') reject(409, conflictMsg, 'duplicate_request_conflict');
-    return saved.result;
-  };
   const runActions = async (tx: DbTransaction, check: ExternalSourceCheck, request: ReturnType<typeof parseActionRequest>) => {
     const stepKey = `action:${request.requestId}`;
-    const replayed = await checkIdempotent(tx, stepKey, GARDENING_ACTION_LABEL, request.effectDigest, '这次整理的内容和上次不同，请刷新后重试。');
+    const replayed = await decisionReplay(
+      tx, gardeningOwnerId, stepKey, GARDENING_ACTION_LABEL, request.effectInput as Json, '这次整理的内容和上次不同，请刷新后重试。',
+    );
     if (replayed !== undefined) return replayed;
     const recordEffect = bindStudioSessionEffectWriter(tx, gardeningOwnerId);
     let inbox = await loadInbox(tx, check);
@@ -836,23 +808,20 @@ function openGardeningCore(db: Db, deps: GardeningHostDeps) {
     await recordEffect(stepKey, GARDENING_ACTION_LABEL, request.effectInput, receipt);
     return receipt;
   };
-  const runUndo = async (tx: DbTransaction, check: ExternalSourceCheck, request: ReturnType<typeof parseUndoRequest>) => {
+  const runUndo = async (tx: DbTransaction, check: ExternalSourceCheck, request: ReturnType<typeof gardeningUndoRequest>) => {
     const stepKey = `undo:${request.requestId}`;
-    const replayed = await checkIdempotent(tx, stepKey, GARDENING_UNDO_LABEL, request.effectDigest, '要撤回的内容和上次不同，请刷新后重试。');
+    const { requestId, ...effectInput } = request;
+    const replayed = await decisionReplay(
+      tx, gardeningOwnerId, stepKey, GARDENING_UNDO_LABEL, effectInput, '要撤回的内容和上次不同，请刷新后重试。',
+    );
     if (replayed !== undefined) return replayed;
-    const greenRecord = (await readGardeningEffects(tx)).green
-      .find(row => row.actionId === request.actionId && row.undoToken === request.undoToken) ??
-      reject(404, '没能找到对应的整理记录，请刷新后重试。', 'undo_not_found');
-    if (greenRecord.undone) reject(409, '该动作已被撤回。', 'already_undone');
-    const recordedAt = greenRecord.recordedAt === null ? NaN : Date.parse(greenRecord.recordedAt);
-    if (!Number.isFinite(recordedAt) || Date.now() - recordedAt > GARDENING_UNDO_WINDOW_MS)
-      reject(409, '这条整理记录已超过 7 天撤回期。', 'undo_expired');
+    const greenRecord = gardeningUndoTarget((await readGardeningEffects(tx)).green, request);
     const verify = verifierFor(tx, check);
     const { entries } = await scanKbHostContent(tx, verify);
     const commands = await planGardeningUndo(tx, request.undoToken, greenRecord.result, entries, verify);
-    await executeCommands(tx, request.requestId, commands);
+    await executeCommands(tx, requestId, commands);
     const result = { status: 'undone', actionId: request.actionId, ref: commands.at(-1)?.input.id as string | undefined };
-    await bindStudioSessionEffectWriter(tx, gardeningOwnerId)(stepKey, GARDENING_UNDO_LABEL, request.effectInput, {
+    await bindStudioSessionEffectWriter(tx, gardeningOwnerId)(stepKey, GARDENING_UNDO_LABEL, effectInput, {
       ...result, undoToken: request.undoToken, executionStepKey: greenRecord.stepKey,
     });
     return result;
@@ -865,7 +834,7 @@ export function gardeningRoutePack(db: Db, deps: GardeningHostDeps): RoutePack {
   return kit => {
     kit.get('/api/kb/gardening', () => openRead(async (tx, check) => (await loadInbox(tx, check)).plan));
     kit.offline('/api/kb/gardening/actions', host.offlineGuarded(parseActionRequest, probe, runActions));
-    kit.offline('/api/kb/gardening/undo', host.offlineGuarded(parseUndoRequest, probe, runUndo));
+    kit.offline('/api/kb/gardening/undo', host.offlineGuarded(gardeningUndoRequest, probe, runUndo));
   };
 }
 type SilentGardeningDeps = GardeningHostDeps & {
@@ -900,7 +869,7 @@ export function openSilentGardening(db: Db, deps: SilentGardeningDeps) {
       const requestId = `silent:${stableId('kb-gardening-silent', actionId, at.toISOString())}`;
       try {
         await openRead((tx, check) => runActions(tx, check, {
-          requestId, effectDigest: `silent:${actionId}`,
+          requestId,
           effectInput: { batch: false, items: [{ action: 'apply_green', actionId }] },
         }));
         applied.push(actionId);

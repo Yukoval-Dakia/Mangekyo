@@ -4,7 +4,7 @@ import {
 } from '@mangekyo/kernel';
 import { expect, it } from 'vitest';
 import { stableId, studioLearner as learner, studioModule } from '../../core/identity.ts';
-import { undoTextbookReceipt } from '../textbook-undo.ts';
+import { undoTextbookReceipt } from '../../core/decisions.ts';
 
 const page = factId(stableId('undo', 'page'));
 const token = commandId(stableId('undo', 'adoption'));

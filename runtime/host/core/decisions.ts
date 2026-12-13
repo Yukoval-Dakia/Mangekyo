@@ -1,0 +1,398 @@
+import { bindGroupUndoJournal, nestedCommandInput, type UndoJournal } from '@mangekyo/module-content/views/textbook-undo-journal';
+import { isPlainObject, jsonDeepEqual, key } from '@mangekyo/module-content/views/parse';
+import {
+  changesTextbookPosition, groupTextbookEdits, parseTextbookRevision, type TextbookRevision,
+} from '@mangekyo/module-content/views/textbook-edits';
+import { methodUndoToken, type StudyMethodTemplate } from '@mangekyo/module-content/views/study-method-template';
+import { textbookPageFrom, type TextbookReadContext } from '@mangekyo/module-content/views/textbook-page';
+
+import type { GardeningYellowProposal } from '@mangekyo/module-companion/views/kb-gardening';
+import {
+  commandId, isFactUnavailable, isJson, isRecord, mapKernelError, patchEffectResult, readEffectReceipt, readFactsWithRevs,
+  readProposalById, readRecordedCommand, stableId, undoCommand, workerStorage,
+  type CommandHooks, type CommandId, type CommandReceipt, type Db, type DbTransaction, type FactId, type Json,
+  type LearnerId, type ReadContext, type ReadTransaction, type Revision,
+} from '@mangekyo/kernel/host-api';
+import { type GardeningGreenRow } from '@mangekyo/module-companion/views/kb-gardening-view';
+import { manageStandingDirectiveCommand } from '@mangekyo/module-companion/views/standing-directive';
+import { DAY_MS } from '@mangekyo/module-learner/views/mastery';
+import { createStudioCommandHooks } from './command-hooks.ts';
+import { endpointDigest, endpointFactId, RequestError, requestError } from './endpoint-kit.ts';
+import { parseRequest, studioHost, studioLearner, studioModule, textbookUndoId, ulidExact } from './identity.ts';
+import type { ManifestEntry } from './onboarding-workspace.ts';
+
+export const GARDENING_UNDO_WINDOW_MS = 7 * DAY_MS;
+export const OVERNIGHT_WINDOW_MS = DAY_MS;
+
+function requireWindow(now: number, until: number, message: string, code?: string) {
+  if (!Number.isFinite(now) || !Number.isFinite(until) || now > until) throw requestError(409, message, code);
+}
+
+function requiredToken(raw: unknown) {
+  if (typeof raw !== 'string' || !raw.trim()) throw requestError(400, '请选择要撤回的改动。');
+  return raw.trim();
+}
+
+export function commandUndoToken(raw: unknown, message = '没能确认要撤回的改动，请刷新后重试。') {
+  if (typeof raw !== 'string' || !ulidExact.test(raw)) throw requestError(400, message);
+  return commandId(raw);
+}
+
+// Only whole-command reversals go through kernel undo. A grouped edit or a manifest requires a compensating command.
+export function undoLearnerCommand(
+  db: Db, target: CommandId, key: readonly [string, ...string[]],
+  options: { learner?: LearnerId; hooks?: CommandHooks; deletionWatermark?: string; requestId?: string } = {},
+) {
+  return undoCommand(db, {
+    learner: studioLearner, ...options, hooks: options.hooks ?? createStudioCommandHooks(), actor: 'learner', commandId: target,
+    requestId: options.requestId?.trim() || stableId(...key, target),
+  });
+}
+
+export async function undoDirective(db: Db, raw: unknown, deletionWatermark: string, hooks: CommandHooks) {
+  const token = commandUndoToken(raw);
+  const recorded = await studioHost(db).snapshot(tx => readRecordedCommand(tx, token));
+  const envelope = recorded?.input;
+  if (recorded?.type !== manageStandingDirectiveCommand || !isRecord(envelope) || envelope.actor !== 'learner' ||
+      envelope.purpose !== 'storage' || !isRecord(envelope.input) || envelope.input.action === 'mark_fired')
+    throw requestError(404, '找不到对应的嘱托操作。');
+  return undoLearnerCommand(db, token, ['undo-directive'], { deletionWatermark, hooks });
+}
+
+export async function undoOvernight(
+  db: Db, learner: LearnerId, input: Record<string, unknown>, now: () => number,
+  find: (token: CommandId) => Promise<{ changedAt: string } | undefined>,
+) {
+  const token = commandUndoToken(requiredToken(input.undo_token));
+  const item = await find(token);
+  if (!item) throw requestError(404, '找不到这条仍在 24 小时内的后台成果。');
+  requireWindow(now(), Date.parse(item.changedAt) + OVERNIGHT_WINDOW_MS, '这条后台成果已超过 24 小时撤回期。');
+  const requestId = typeof input.requestId === 'string' ? input.requestId : '';
+  const receipt = await undoLearnerCommand(db, token, ['overnight-undo'], { learner, requestId }).catch(error => {
+    if (error instanceof Error && /Fact revision conflict|Command already undone|Command is not undoable/.test(error.message))
+      throw requestError(409, '这条成果已有后续变化，无法整体撤回。');
+    throw error;
+  });
+  return { status: 'undone' as const, commandId: receipt.commandId, ref: receipt.wrote[0] };
+}
+
+// Read inside the caller's learner lock. Replaying a completed decision precedes expiry and live-state checks.
+export async function decisionReplay(
+  tx: ReadTransaction, ownerId: string, stepKey: string | undefined, label: string, input: Json, message: string,
+) {
+  if (!stepKey) return;
+  const saved = await readEffectReceipt(tx, { ownerKind: 'session', ownerId, stepKey, label });
+  if (!saved) return;
+  if (saved.state !== 'done' || saved.input_digest !== endpointDigest(input))
+    throw requestError(409, message, 'duplicate_request_conflict');
+  return saved.result;
+}
+
+export const onboardingUndoKey = (token: string) => ({
+  ownerKind: 'session' as const, ownerId: `onboarding:${token}`, stepKey: 'onboarding-undo', label: 'onboarding-undo',
+});
+
+export async function undoOnboarding(
+  tx: DbTransaction, raw: unknown, now: () => Date, restore: (id: CommandId, manifest: ManifestEntry[]) => Promise<void>,
+) {
+  const token = requiredToken(raw);
+  const key = onboardingUndoKey(token);
+  const row = await readEffectReceipt(tx, key);
+  const result = row?.result as { manifest: ManifestEntry[]; undoneAtMs: number | null; expiresAtMs?: number } | undefined;
+  if (!result) throw requestError(404, '未找到可撤回的初始化记录。');
+  const receipt = { ok: true, status: 'undone', revertedCount: result.manifest.length } as const;
+  if (result.undoneAtMs !== null) return receipt;
+  if (result.expiresAtMs !== undefined)
+    requireWindow(now().getTime(), Number(result.expiresAtMs), '撤回时限（10 秒）已过，请在图谱或「我」页面中调整。', 'undo_expired');
+  await restore(commandId(stableId('ob-undo', token)), result.manifest);
+  await patchEffectResult(tx, key, { undoneAtMs: now().getTime() });
+  return receipt;
+}
+
+export function gardeningUndoRequest(raw: Record<string, unknown>, requestId: string) {
+  const { actionId, undo_token: undoToken } = raw;
+  if (!actionId || !undoToken || typeof actionId !== 'string' || typeof undoToken !== 'string')
+    throw requestError(400, '缺少撤回动作标识或凭据。', 'invalid_request');
+  return { requestId, actionId, undoToken };
+}
+
+export function gardeningUndoTarget(rows: readonly GardeningGreenRow[], { actionId, undoToken }: ReturnType<typeof gardeningUndoRequest>) {
+  const row = rows.find(item => item.actionId === actionId && item.undoToken === undoToken);
+  if (!row) throw requestError(404, '没能找到对应的整理记录，请刷新后重试。', 'undo_not_found');
+  if (row.undone) throw requestError(409, '该动作已被撤回。', 'already_undone');
+  requireWindow(Date.now(), Date.parse(row.recordedAt ?? '') + GARDENING_UNDO_WINDOW_MS, '这条整理记录已超过 7 天撤回期。', 'undo_expired');
+  return row;
+}
+
+// The first version historically allowed both the bare token and a :create suffix.
+export function templateToken({ templateId, version, replacesVersion, undoToken }: StudyMethodTemplate) {
+  const token = methodUndoToken(templateId, version, replacesVersion);
+  if (undoToken && undoToken !== token && (replacesVersion !== undefined || undoToken !== `${token}:create`))
+    throw requestError(400, '撤销令牌与版本链不匹配。', 'invalid_template');
+  return undoToken ?? token;
+}
+
+export const sameTemplateToken = (a: string, b: string) => a.replace(/:create$/, '') === b.replace(/:create$/, '');
+const UNDO_TOKEN_RE = /^undo:method-template:([^:]+):v(\d+)(?::(?:create|from-v(\d+)))?$/;
+export function undoTemplateId(token: string, strict = false) {
+  if (strict && !token.startsWith('undo:method-template:')) throw requestError(400, '撤销令牌格式无效。', 'invalid_template');
+  const match = UNDO_TOKEN_RE.exec(token);
+  const version = Number(match?.[2]);
+  if (!match || !Number.isSafeInteger(version) || version < 1) return undefined;
+  if (match[3] !== undefined) {
+    const from = Number(match[3]);
+    if (!Number.isSafeInteger(from) || from < 1 || from >= version) return undefined;
+  }
+  return match[1];
+}
+
+export function pendingGardeningProposal(
+  yellow: readonly GardeningYellowProposal[], proposalId: string,
+  request: { proposalKind?: string; targetIds?: unknown; targetRevisions?: unknown },
+  requestedTargets: readonly string[], entries: ReadonlyMap<string, { rev: number }>,
+) {
+  const proposal = yellow.find(item => item.proposalId === proposalId);
+  if (!proposal) throw requestError(404, '该园艺提案不存在或已被处理。', 'proposal_not_found');
+  const mismatch = (msg: string): never => { throw requestError(409, msg, 'proposal_mismatch'); };
+  if (request.proposalKind !== undefined && request.proposalKind !== proposal.proposalKind)
+    mismatch('提案类型与实时计划不匹配，请刷新后重试。');
+  if (request.targetIds !== undefined &&
+      (requestedTargets.length !== proposal.targetIds.length || proposal.targetIds.some((id, i) => id !== requestedTargets[i])))
+    mismatch('提案目标与实时计划不匹配，请刷新后重试。');
+  if (request.targetRevisions !== undefined &&
+      (!Array.isArray(request.targetRevisions) || request.targetRevisions.length !== proposal.targetIds.length ||
+       proposal.targetIds.some((id, i) => (entries.get(id)?.rev ?? 0) !== (request.targetRevisions as unknown[])[i])))
+    mismatch('这两个概念已更新，请核对新版本后再决定。');
+  return proposal;
+}
+
+const PROPOSAL_MODULES = new Set(['activity', 'capture', 'companion', 'content', 'learner', 'plan']);
+const RETIRE_PLAYBOOK_PREFIX = 'yellow:retire_playbook:';
+function translateProposalError(error: unknown): never {
+  if (error instanceof RequestError) throw error;
+  if (isFactUnavailable(error)) throw requestError(409, '提议目标或依据已不可用。', 'proposal_unavailable');
+  throw mapKernelError(error, {
+    proposal_not_found: () => requestError(404, '找不到该提议。', 'proposal_not_found'),
+    proposal_decided: () => requestError(409, '提议已被处理。', 'proposal_decided'),
+    revision_conflict: () => requestError(409, '目标事实版本已变化，请刷新后重试。', 'revision_conflict'),
+    duplicate_command: () => requestError(409, '同一审批请求已用于不同操作。', 'duplicate_command'),
+    retracted: () => requestError(409, '提议目标已撤回。', 'proposal_unavailable'),
+    otherwise: () => {
+      if (!(error instanceof Error)) return error;
+      if (/已变化|冲突|已存在|缺少/.test(error.message)) return requestError(409, error.message, 'proposal_conflict');
+      return /无效|不能|须|需要|最多/.test(error.message) ? requestError(400, error.message, 'invalid_request') : error;
+    },
+  });
+}
+async function retirePlaybook(db: Db, proposalId: string, id: CommandId, body: Record<string, unknown>) {
+  const rest = proposalId.slice(RETIRE_PLAYBOOK_PREFIX.length);
+  const parts = rest.startsWith('retire-playbook/') ? rest.slice('retire-playbook/'.length).split('/') : [];
+  const rawTarget = parts[0] || (typeof body.playbookId === 'string' ? body.playbookId
+    : Array.isArray(body.targetIds) ? String(body.targetIds[0] ?? '') : '');
+  const playbookId = endpointFactId(rawTarget, '策略标识', 'proposalId');
+  const host = studioHost(db);
+  return host.lockedTx(async tx => {
+    const recorded = await readRecordedCommand(tx, id);
+    if (recorded?.state === 'done') return recorded.receipt as CommandReceipt;
+    const [row] = await readFactsWithRevs(tx, { types: ['learner.playbook'], ids: [playbookId] });
+    if (!row) throw requestError(404, '找不到待退场策略或策略已退场。', 'proposal_not_found');
+    const data = isRecord(row.data) ? row.data : {};
+    if (row.sticky || (isRecord(data.governance) && data.governance.sticky === true))
+      throw requestError(403, '该策略已设置 sticky 保护，严禁自动退场。', 'red_guardrail');
+    const parsedRev = parts[1] && /^\d+$/.test(parts[1]) ? Number(parts[1]) : row.currentRev;
+    const expectedRev = typeof body.expectedRev === 'number' ? body.expectedRev : parsedRev;
+    if (expectedRev !== row.currentRev) throw requestError(409, '策略版本已变化，请刷新后重试。', 'revision_conflict');
+    const liftId = parts[2] || (typeof body.liftId === 'string' ? body.liftId : undefined);
+    const version = typeof body.version === 'number' ? body.version : typeof data.version === 'number' ? data.version : 1;
+    return host.boundHandler([await studioModule('learner')], createStudioCommandHooks(), tx)({
+      actor: 'learner', purpose: liftId ? 'background-research' : 'storage', type: 'learner.retirePlaybook', id,
+      input: { id: playbookId, expectedRev, ...(liftId && { version, liftId }) },
+    });
+  });
+}
+
+export async function handleUnifiedProposalDecision(
+  db: Db, handlers: {
+    relationReview: Record<'accept' | 'reject', (id: string) => Promise<unknown>>;
+    textbook: { proposal(scope: { learner: LearnerId; id: string }, id: string, selection?: { blockIds: unknown }): Promise<{
+      blockIds: readonly string[];
+    }> };
+  },
+  proposalId: string, action: 'accept' | 'reject', body: Record<string, unknown> = {},
+) {
+  const id = commandId(stableId('proposal-decision', action, proposalId));
+  const status = action === 'accept' ? 'confirmed' as const : 'rejected' as const;
+  const decision = (commandType: string, receipt?: CommandReceipt) => ({
+    status, proposalId, commandType, ...(receipt && { commandId: receipt.commandId, wrote: receipt.wrote }),
+  });
+  if (proposalId.startsWith(RETIRE_PLAYBOOK_PREFIX)) {
+    const receipt = action === 'accept' ? await retirePlaybook(db, proposalId, id, body).catch(translateProposalError) : undefined;
+    return decision('learner.retirePlaybook', receipt);
+  }
+  if (!ulidExact.test(proposalId)) throw requestError(400, '提议标识无效。', 'invalid_request', 'proposalId');
+  const host = studioHost(db);
+  const proposal = await host.snapshot(tx => readProposalById(tx, commandId(proposalId)));
+  if (!proposal) throw requestError(404, '找不到该提议。', 'proposal_not_found');
+  if (proposal.type === 'content.createKnowledgeEdge') return handlers.relationReview[action](proposalId);
+  const input = isRecord(proposal.input) ? proposal.input : {};
+  if (proposal.type === 'content.reviseTextbookPage') {
+    const pageId = input.id;
+    if (typeof pageId !== 'string' || !ulidExact.test(pageId)) throw requestError(400, '教材提议缺少有效页标识。');
+    const tbScope = { learner: studioLearner, id: pageId };
+    const blockIds = action === 'reject'
+      ? [] : Array.isArray(body.blockIds) ? body.blockIds : (await handlers.textbook.proposal(tbScope, proposalId)).blockIds;
+    return handlers.textbook.proposal(tbScope, proposalId, { blockIds });
+  }
+  const modName = proposal.type.split('.')[0] ?? '';
+  if (!PROPOSAL_MODULES.has(modName)) throw requestError(400, `暂不支持审批该类提议：${proposal.type}`);
+  const handle = host.commandHandler([await studioModule(modName)], createStudioCommandHooks({}));
+  const purpose = proposal.type === 'learner.retirePlaybook' && input.liftId != null
+    ? 'background-research' : (proposal.purpose || 'storage');
+  const receipt = await handle.decideProposal({
+    learner: studioLearner, id,
+    type: proposal.type, purpose, proposalId: commandId(proposalId), selection: action,
+  }, action === 'accept' ? async (_tx, proposedInput) => proposedInput : async () => null).catch(translateProposalError);
+  return decision(proposal.type, receipt);
+}
+
+const classroomUndoPrefix = 'undo:classroom-patch:';
+export const signClassroomUndo = (store: string, learner: LearnerId, id: FactId, cmdId: CommandId, expMs: number) =>
+  `${classroomUndoPrefix}${cmdId}:${expMs}:${stableId('classroom-l1-undo', store, learner, id, cmdId, String(expMs)).slice(-12)}` as const;
+
+export function textbookUndoToken(raw: unknown) {
+  if (typeof raw !== 'string' || !raw.startsWith(classroomUndoPrefix)) return parseRequest(() => commandId(key(raw)), '教材数据无效。');
+  const parts = raw.slice(classroomUndoPrefix.length).split(':');
+  const expires = parts[1] && /^\d+$/.test(parts[1]) ? Number(parts[1]) : NaN;
+  if (parts.length !== 3 || !Number.isSafeInteger(expires) || !parts[2]) throw requestError(400, '撤销令牌无效。');
+  return { token: commandUndoToken(parts[0], '撤销令牌无效。'), expires, raw };
+}
+
+export async function undoClassroomPatch(
+  db: Db, hooks: CommandHooks, learner: LearnerId, page: FactId,
+  { token, expires, raw }: Exclude<ReturnType<typeof textbookUndoToken>, string>, nowIso?: string,
+) {
+  const restoredBlockIds = await studioHost(db, { learner }).snapshot(async tx => {
+    if (signClassroomUndo(await workerStorage(tx), learner, page, token, expires) !== raw) throw requestError(400, '撤销令牌无效。');
+    const record = await readRecordedCommand(tx, token);
+    const change = nestedCommandInput(record ?? undefined) as TextbookRevision | undefined;
+    const applied = (record?.receipt as CommandReceipt | undefined)?.wrote?.[0];
+    if (record?.type !== 'content.reviseTextbookPage' || !['done', 'undone'].includes(record.state) ||
+        applied?.id !== page || change?.id !== page) throw requestError(404, '找不到可撤回的课堂沉淀。');
+    if (record.state === 'done') requireWindow(nowIso === undefined ? Date.now() : Date.parse(nowIso), expires, '10 秒撤销窗口已过。');
+    return (change.edits ?? []).map(edit => edit.blockId).filter(id => typeof id === 'string');
+  });
+  const receipt = await undoLearnerCommand(db, token, ['textbook-distill-undo', learner, page], { learner, hooks }).catch(error => {
+    if (error instanceof Error && error.message.startsWith('Command already undone:')) throw requestError(409, '该课堂沉淀已撤回。');
+    throw error;
+  });
+  return { status: 'reverted' as const, ref: receipt.wrote[0]!, restoredBlockIds };
+}
+
+export const undoTextbookCommand = 'content.undoTextbookWrite';
+const missingUndoMsg = '找不到可撤回的教材变更。';
+const badAdoptMsg = '教材采纳记录无效。';
+
+type TextbookUndoScope = UndoJournal & {
+  readonly read: TextbookReadContext['read'];
+  readonly send: (request: {
+    learner: LearnerId; id: CommandId; purpose: 'storage'; input: Json; type: typeof undoTextbookCommand; actor: 'learner';
+  },
+  bindRead?: (read: ReadContext) => ReadContext) => Promise<CommandReceipt>;
+};
+
+function writtenTextbookPage(receipt: CommandReceipt, learner: LearnerId, page: FactId) {
+  const [ref] = receipt.wrote;
+  if (receipt.state !== 'done' || receipt.wrote.length !== 1 || ref?.learner !== learner || ref.id !== page)
+    throw new Error(missingUndoMsg);
+  return ref;
+}
+
+type UndoRequest = {
+  learner: LearnerId; page: FactId; token: CommandId;
+  decisionId: (learner: LearnerId, page: FactId, proposalId: CommandId) => Promise<CommandId>;
+  storageProposalId: (learner: LearnerId, page: FactId, confirmationId: CommandId) => Promise<CommandId>;
+};
+
+async function readAdoption(
+  recorded: UndoJournal['recorded'], { learner, page, token, decisionId, storageProposalId }: UndoRequest,
+  proposalId: CommandId, selection: unknown,
+) {
+  const proposal = await recorded(proposalId);
+  const source = proposal?.input;
+  if (proposal?.type !== 'content.reviseTextbookPage' || proposal.state !== 'proposed' || !isPlainObject(source) ||
+      source.actor !== 'companion' || token !== await decisionId(learner, page, proposalId)) throw new Error(badAdoptMsg);
+  const revision = parseTextbookRevision(source.input);
+  if (Array.isArray(selection) && selection.length > 0 && selection.every(v => typeof v === 'string')) {
+    const selected = new Set(selection);
+    const edits = revision.edits.filter(edit => selected.has(edit.blockId));
+    if (revision.id !== page || source.purpose !== 'teaching' || edits.length !== selection.length) throw new Error(badAdoptMsg);
+    return { revision: { ...revision, edits }, confirmedGroup: false };
+  }
+  if (!isPlainObject(selection) || selection.page !== page || selection.action !== 'accept') throw new Error(badAdoptMsg);
+  const confirmedGroup = typeof selection.confirmationId === 'string' && source.purpose === 'storage' &&
+    proposalId === await storageProposalId(learner, page, commandId(selection.confirmationId));
+  if (revision.id !== page || (confirmedGroup ? revision.edits.length < 2
+    : source.purpose !== 'teaching' || groupTextbookEdits(revision.edits).length !== 1)) throw new Error(badAdoptMsg);
+  return { revision, confirmedGroup };
+}
+
+async function readUndoSource(recorded: UndoJournal['recorded'], request: UndoRequest) {
+  const { learner, page, token } = request;
+  const original = await recorded(token);
+  const envelope = isPlainObject(original?.input) ? original.input : undefined;
+  const change = nestedCommandInput(original);
+  const receipt = original?.receipt as CommandReceipt | undefined;
+  if (original?.state !== 'done' || receipt?.commandId !== token || !change) throw new Error(missingUndoMsg);
+  const { rev: appliedRev } = writtenTextbookPage(receipt, learner, page);
+  if (original.type === 'content.reviseTextbookPage' && change.id === page && change.expectedRev === appliedRev - 1) {
+    const edit = Array.isArray(change.edits) && change.edits.length === 1 ? change.edits[0] : undefined;
+    if (edit?.kind === 'insert_after' && typeof edit.blockId === 'string' && edit.blockId.startsWith('assist-'))
+      return { appliedRev, assist: edit.blockId as string };
+  }
+  if (original.type === 'content.reviseTextbookPage' && envelope?.actor === 'learner' &&
+      envelope.purpose === 'storage' && typeof change.proposalId === 'string') {
+    return { appliedRev, adoption: await readAdoption(recorded, request, commandId(change.proposalId), change.selection) };
+  }
+  if (envelope?.actor !== 'companion' || change.id !== page ||
+      !((original.type === 'content.createTextbookPage' && appliedRev === 1) ||
+        (original.type === 'content.reviseTextbookDraft' && change.expectedRev === appliedRev - 1))) throw new Error(missingUndoMsg);
+  return { appliedRev };
+}
+
+export async function undoTextbookReceipt(scope: TextbookUndoScope, request: UndoRequest) {
+  const { read, recorded, send } = scope;
+  const { learner, page, token } = request;
+  const { appliedRev, adoption, assist } = await readUndoSource(recorded, request);
+  const id = assist ? commandId(stableId('textbook-assist-undo', learner, page, token)) : textbookUndoId(token);
+  const priorRev = appliedRev === 1 ? null : (appliedRev - 1) as Revision;
+  async function sendUndo(input: Json, bindRead?: (read: ReadContext) => ReadContext) {
+    const result = await send({ learner, id, type: undoTextbookCommand, actor: 'learner', purpose: 'storage', input }, bindRead);
+    return { status: priorRev === null ? 'withdrawn' as const : 'reverted' as const, ref: writtenTextbookPage(result, learner, page) };
+  }
+  const previousUndo = await recorded(id);
+  if (previousUndo) {
+    const stored = nestedCommandInput(previousUndo);
+    if (previousUndo.type !== undoTextbookCommand || stored?.id !== page || !isJson(stored)) throw new Error('教材撤回记录无效。');
+    return sendUndo(stored);
+  }
+  const direct = { id: page, expectedRev: appliedRev, priorRev };
+  if ((!adoption && !assist) || priorRev === null) return sendUndo(direct);
+  const { rev: expectedRev } = (await read.fact(page, { mode: 'following' })).ref;
+  if (!(expectedRev > appliedRev)) return sendUndo(direct);
+
+  if (!adoption) return sendUndo({ id: page, expectedRev, priorRev, appliedRev, blockIds: [assist!] });
+  const { revision, confirmedGroup } = adoption;
+  const { edits } = revision;
+  const blockIds = edits.map(edit => edit.blockId);
+  const before = textbookPageFrom(await read.fact(page, { mode: 'pinned', rev: priorRev }));
+  const saved = textbookPageFrom(await read.fact(page, { mode: 'pinned', rev: appliedRev }));
+  const input = { id: page, expectedRev, priorRev, appliedRev, blockIds };
+  const moveBlockIds = edits.filter(changesTextbookPosition).map(edit => edit.blockId);
+  if (jsonDeepEqual(before.basis, saved.basis)) return sendUndo({ ...input, moveBlockIds });
+  const groupBasis = confirmedGroup || (edits.length > 1 && !!revision.basis?.length);
+  if (!groupBasis || !scope.revisionCommands) throw new Error('教材差异的依据已合入后续版本。');
+  const bindRead = bindGroupUndoJournal({
+    learner, id: page, expectedRev, appliedRev, blockIds, ...(confirmedGroup ? {} : { revision }),
+  }, { recorded, revisionCommands: scope.revisionCommands.bind(scope) });
+  return sendUndo({ ...input, pruneGroupBasis: true, moveBlockIds }, bindRead);
+}

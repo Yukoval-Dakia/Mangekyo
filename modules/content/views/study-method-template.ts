@@ -27,6 +27,7 @@ export type StudyMethodPlanInstance = {
 };
 
 const REVISION_FIELDS = ['name', 'goal', 'disciplineTags', 'steps', 'observationRequirements', 'author'] as const;
+export const studyMethodTemplateFields = ['templateId', 'version', ...REVISION_FIELDS, 'replacesVersion', 'undoToken'] as const;
 const textList = (value: unknown, label: string): readonly string[] => Object.freeze(list(value).map(entry => text(entry, label)));
 const conceptIdList = (value: unknown): readonly FactId[] => list(value).map(id => factId(text(id, '目标概念标识')));
 
@@ -66,9 +67,14 @@ function parseValidatedSteps<T extends StudyMethodStep>(raw: unknown, label: str
   return steps;
 }
 
+export function methodUndoToken(id: string, version: number, from?: number) {
+  const base = `undo:method-template:${id}:v${version}` as const;
+  return from === undefined ? base : `${base}:from-v${from}` as const;
+}
+
 export function parseStudyMethodTemplate(input: unknown): StudyMethodTemplate {
   const row = record(input);
-  fields(row, 'templateId', 'version', ...REVISION_FIELDS, 'replacesVersion', 'undoToken');
+  fields(row, ...studyMethodTemplateFields);
   const templateId = key(row.templateId);
   const version = positiveInt(row.version, '学法模板版本');
   const replacesVersion = opt(row.replacesVersion, v => positiveInt(v, '替代版本'));
@@ -78,7 +84,7 @@ export function parseStudyMethodTemplate(input: unknown): StudyMethodTemplate {
     if (!/^undo:method-template:/.test(candidate)) throw new Error('学法模板撤销令牌必须以 undo:method-template: 开头。');
     return candidate as StudyMethodTemplateWire['undoToken'];
   });
-  if (undoToken !== undefined && replacesVersion !== undefined && undoToken !== `undo:method-template:${templateId}:v${version}:from-v${replacesVersion}`) {
+  if (undoToken !== undefined && replacesVersion !== undefined && undoToken !== methodUndoToken(templateId, version, replacesVersion)) {
     throw new Error('学法模板撤销令牌与版本链不匹配。');
   }
   return Object.freeze(compact({
@@ -101,7 +107,7 @@ export function reviseStudyMethodTemplate(previous: StudyMethodTemplate, patch: 
   return parseStudyMethodTemplate({
     templateId: base.templateId, version: nextVersion,
     ...Object.fromEntries(REVISION_FIELDS.map(field => [field, delta[field] === undefined ? base[field] : delta[field]])),
-    replacesVersion: base.version, undoToken: `undo:method-template:${base.templateId}:v${nextVersion}:from-v${base.version}`,
+    replacesVersion: base.version, undoToken: methodUndoToken(base.templateId, nextVersion, base.version),
   });
 }
 

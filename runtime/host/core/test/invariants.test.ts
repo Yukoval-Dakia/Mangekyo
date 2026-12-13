@@ -1,8 +1,9 @@
+import { listScopedUnderstandingIds } from '../../knowledge/context-regions.ts';
 import { expect, it } from 'vitest';
 import { invariants } from '../../../../kernel/test/invariants.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { listPinnedTeachingMetadata } from '@mangekyo/module-companion/views/teaching-metadata';
-import { listResearchDeltas, listResearchReviewAttempts, listScopedUnderstandingIds } from '../../research/research-reads.ts';
+import { listResearchDeltas, listResearchReviewAttempts } from '../../research/research-reads.ts';
 import { factId, learnerId, listActiveFactsByTypes, listFactIds, snapshotFactReaders, type Tick } from '../../../../kernel/src/index.ts';
 invariants();
 it('enforces following requirePurpose cache isolation and revision purpose guards', () => {

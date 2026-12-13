@@ -6,7 +6,7 @@ import { workbookAppealGradeId, workbookAppealGradeType } from '@mangekyo/module
 import { stableId, studioHost, studioLearner } from '../../../core/identity.ts';
 import { createLearnerContextAssembler } from '../../../knowledge/learner-context.ts';
 import { openLearningTools } from '../../learning-tools.ts';
-import { readMemoryGateway } from '../../memory-gateway.ts';
+import { recallLearnerMemory } from '../../../knowledge/learner-context.ts';
 import { openWorkspaceTools } from '../../workspace-agent.ts';
 import { loadStudioTestModules, studioTestCommands } from '../modules.ts';
 import { mutateFactAccess, seedRubricAssessment, seedStudioFact } from './studio-pg.ts';
@@ -115,7 +115,7 @@ export async function verifyCompanionInventory(db: Db) {
   const tools = openLearningTools({
     db, turn, workspace, authorize, track, maySend, manageBeliefs: false, trackRetention: () => {},
     authorizeRemote: async () => true, saveBelief: async () => '', onDelivered: () => {},
-    readContext: async (intent, step) => (await readMemoryGateway({
+    readContext: async (intent, step) => (await recallLearnerMemory({
       db, owner: { kind: 'session', id: turn, step: String(step) }, scope: { preference: {}, links: [] },
       intent, maxBytes: 8192, maySend, authorize, sessionId, ownTurn: turn, trackGrade,
     }))?.bundle,

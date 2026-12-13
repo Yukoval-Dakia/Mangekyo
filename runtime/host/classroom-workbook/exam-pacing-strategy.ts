@@ -1,5 +1,6 @@
+import { undoLearnerCommand } from '../core/decisions.ts';
 import {
-  commandId, factId, mapKernelError, readFactCommandBirth, readRecordedCommand, undoCommand,
+  commandId, factId, mapKernelError, readFactCommandBirth, readRecordedCommand,
   type CommandHooks, type Db, type FactId, type FactSnapshot, type ReadContext, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import {
@@ -166,9 +167,7 @@ export async function undoPacingReminder(db: Db, hooks: CommandHooks, paperId: F
     if (record?.type !== proposePlaybookCommand || envelope?.input?.id !== id) {
       throw new RequestError(404, '找不到可撤回的配速提醒。');
     }
-    const undo = (command: typeof token) => undoCommand(host.boundDb(tx), {
-      learner: studioLearner, actor: 'learner', hooks, commandId: command, requestId: stableId('undo-pacing-reminder', command),
-    });
+    const undo = (command: typeof token) => undoLearnerCommand(host.boundDb(tx), command, ['undo-pacing-reminder'], { hooks });
     await undo(token);
     const grant = grantId(token);
     if ((await readRecordedCommand(tx, grant))?.type === setWorkbookResearchUse) await undo(grant);

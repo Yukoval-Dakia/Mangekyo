@@ -2,14 +2,14 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { FactReadDeniedError, factId, type Db, type ReadTransaction } from '@mangekyo/kernel/host-api';
 import { retrieveStudyContext, type HardStudyPoint, type RetrievalInput } from '@mangekyo/module-companion/views/study-context';
 import { stableId } from '../../core/identity.ts';
-import { readMemoryGateway, type MemoryIntent } from '../memory-gateway.ts';
+import { recallLearnerMemory, type MemoryIntent } from '../../knowledge/learner-context.ts';
 
 const id = (name: string) => factId(stableId('gateway-recall', name));
 const facts = new Map<string, { type: string; value: unknown }>();
 const held = new Set<string>();
 const denied = new Map<string, Error>();
 const rows = (type: string) => [...facts].flatMap(([id, fact]) =>
-  fact.type === type ? [{ id, type, data: fact.value, createdTick: '1', changedTick: '1', tick: '1' }] : [],
+  fact.type === type ? [{ id, type, data: fact.value, purpose: ['teaching'], createdTick: '1', changedTick: '1', tick: '1' }] : [],
 );
 const read = vi.fn(async (id: string) => {
   if (denied.has(id)) throw denied.get(id);
@@ -49,11 +49,6 @@ vi.mock('../../knowledge/understanding-read.ts', () => ({ openUnderstandingCitat
 vi.mock('../../knowledge/studio-retrieval.ts', () => ({
   retrieveStudioContext: (...args: Parameters<typeof retrieve>) => retrieve(...args),
 }));
-vi.mock('../../research/memory-overview.ts', () => ({ queryCurrentMemoryClaims: async () => rows('companion.claim') }));
-vi.mock('../../research/research-reads.ts', async original => ({
-  ...await original<object>(),
-  listScopedUnderstandingIds: async () => ({ rows: rows('companion.memoryAssertion') }),
-}));
 vi.mock('../../core/record-flow.ts', () => ({
   loadAuthorizedRecordFlowSnapshot: async () => ({ snap: {}, snapshots }),
 }));
@@ -61,7 +56,7 @@ vi.mock('@mangekyo/module-learner/views/record-flow', async original => ({
   ...await original<object>(), projectLearnerModelFlowSignals: () => signals(),
 }));
 
-const recall = (intent: MemoryIntent, maxBytes = 16384, blocked?: string) => readMemoryGateway({
+const recall = (intent: MemoryIntent, maxBytes = 16384, blocked?: string) => recallLearnerMemory({
   db: {} as Db, owner: { kind: 'session', id: id('session'), step: 'recall' },
   scope: { preference: {}, links: [] }, intent, maxBytes, maySend: fact => fact.ref.id !== blocked, authorize: async () => {},
 });

@@ -1,13 +1,15 @@
 import { createHash } from 'node:crypto';
 import {
-  readCurrentSlotOutcome, readCurrentValueDerivations,
+  factId, listFactIds, readFactOrigin, readLearnerClock, recordLocalRead, readCurrentSlotOutcome, readCurrentValueDerivations,
   listLiveFactRows, manifestFactInputs, parseManifest, readAvailable, revalidateManifest, snapshotFactReaders,
   SURFACE_BLOCK_MASKS, type AssembleLearnerContextInput, type AssembledLearnerContext, type ContextBlockId,
   type ContextSurface, type Db, type ExternalSourceCheck, type FactId, type FactSnapshot, type Json, type LearnerContextAssemblerPort,
   type LiveFactRow, type OmissionLedgerEntry, type PrivacyProfile, type ReadTransaction, type Revision,
   type StalenessWatermarkCheck, type Tick,
 } from '@mangekyo/kernel/host-api';
-import { compareAscii, compareTicksDesc, isNonEmptyString, memoAsync, recordAt } from '@mangekyo/module-activity/views/validation';
+import {
+  compareAscii, compareTicksDesc, sameRevisionRef, isNonEmptyString, memoAsync, recordAt,
+} from '@mangekyo/module-activity/views/validation';
 import { workspaceInput } from '@mangekyo/module-activity/views/workspace-entry-values';
 import {
   applySurfaceMask, ASSEMBLY_TYPES, CONTEXT_FACT_TYPES, createOmissionLedger, MEMORY_TYPES,
@@ -28,7 +30,7 @@ import { arr as asList, DAY_MS, rec as asRec, str } from '@mangekyo/module-learn
 import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
 import { assertionSupport } from './assertion-evidence.ts';
 import { activeClaimSupport, matchesRef, openFactWith } from './claim-evidence.ts';
-import { studioLearner, toWitness, ulidExact, type purposeReader } from '../core/identity.ts';
+import { purpose as teachingPurpose, studioLearner, toWitness, ulidExact, purposeReader } from '../core/identity.ts';
 import { purposeAllows, trySync } from '../core/read-support.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { companionOriginalTypes, companionProfile, readCompanionInventory, type TrackGrade } from './companion-inventory.ts';
@@ -36,9 +38,25 @@ import { listMemoryHolds } from './memory-holds.ts';
 import { readShadowEvidence, shadowCarePaused, shadowContextBasis } from './shadow-observations.ts';
 import { openWorkbookQuestionSources, type WorkspaceSourceRecipient } from './source-read.ts';
 import {
-  conversationOrigin, createRecallTimeHorizon, isStudyRecollection, permitsCompanionRecall, permitsRecallFact,
+  cleanRecallExcerpt, conversationOrigin, createRecallTimeHorizon, isStudyRecollection, permitsCompanionRecall, permitsRecallFact,
   recallDate, workbookRecallExcerpt, workbookRecallItemId,
 } from './companion-recall.ts';
+
+import { providerEndpoint, type TeachingProvider } from '@mangekyo/executor-llm-transport';
+import {
+  firstTurnJitMessages, type FirstTurnJitRoute, type FirstTurnJitSlots, type FirstTurnJitTokenizer, type JitEvidence,
+} from '@mangekyo/teaching/first-turn-jit';
+import { canonicalJsonString } from '@mangekyo/kernel';
+import type { studyTurn } from '@mangekyo/module-activity/views/turn-values';
+import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
+import type { WorkspaceWitness } from '../core/context.ts';
+import { textSlice } from '../core/reading.ts';
+import { studioWorkbookEvidence } from './posttest-reads.ts';
+import { readCurrentLearningObject } from './current-learning-object.ts';
+
+import type { StudioMemoryScope } from '@mangekyo/module-activity/views/current-object';
+import { recallPacket, recallRegions, type MemoryIntent, type RegionPage } from '@mangekyo/module-companion/views/recall-packet';
+import { collectRecallRegions } from './context-regions.ts';
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 const asStr = (v: unknown, max = 360) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '');
@@ -184,15 +202,32 @@ function contextExclusions(allLive: readonly LiveFactRow[], authorized: Readonly
   return { preOmissions, claimTurns };
 }
 
+async function contextRows(tx: ReadTransaction, purposes: readonly string[], types: readonly string[], before?: bigint) {
+  const [authorized, allLive] = await Promise.all([
+    listLiveFactRows(tx, {
+      types,
+      purposes: purposes.length ? purposes : [teachingPurpose], order: 'changed_desc',
+    }),
+    listLiveFactRows(tx, { types: before === undefined ? [...CONTEXT_FACT_TYPES] : ['companion.claim'] }),
+  ]);
+  // A private correction must still suppress its predecessor. Use the current revision's tick, not its birth.
+  const replaced = collectSupersededClaimIds(allLive);
+  const rows: LiveFactRow[] = [];
+  for (const row of authorized) {
+    if (before !== undefined && BigInt(row.changedTick) >= before) continue;
+    if (CONTEXT_FACT_TYPES.has(row.type) && !replaced.get(row.type)?.has(row.id)) rows.push(row);
+    if (rows.length === (before === undefined ? 160 : 24)) break;
+  }
+  return { rows, authorized, allLive };
+}
+
 function contextWindow(
   authorized: readonly LiveFactRow[], allLive: readonly LiveFactRow[], nowMs: number,
   rawRecallAllowed: (row: LiveFactRow) => boolean,
   held?: ReadonlySet<string>,
 ) {
-  const superseded = collectSupersededClaimIds(allLive);
   // The watermark covers all authorized rows, including turns outside the context window.
   const authorizedIds = new Set<string>();
-  const rows: LiveFactRow[] = [];
   let rawMax = 0n, consolidatedMax = 0n;
   for (const row of authorized) {
     const tick = BigInt(row.createdTick);
@@ -200,7 +235,6 @@ function contextWindow(
     if (WATERMARK_CONSOLIDATED_TYPES.has(row.type) && tick > consolidatedMax) consolidatedMax = tick;
     if (!CONTEXT_FACT_TYPES.has(row.type)) continue;
     authorizedIds.add(row.id);
-    if (rows.length < 160 && !superseded.get(row.type)?.has(row.id)) rows.push(row);
   }
   const { preOmissions, claimTurns } = contextExclusions(allLive, authorizedIds, nowMs);
   if (held?.size) {
@@ -221,7 +255,7 @@ function contextWindow(
       !claimTurns.has(r.id) && BigInt(r.createdTick) > consolidatedMax && rawRecallAllowed(r))
     .sort((a, b) => compareTicksDesc(a.createdTick, b.createdTick) || compareAscii(a.id, b.id))
     .slice(0, 3);
-  return { rows, preOmissions, watermark, freshRaw };
+  return { preOmissions, watermark, freshRaw };
 }
 
 function rawEvidenceText(row: LiveFactRow) {
@@ -231,7 +265,7 @@ function rawEvidenceText(row: LiveFactRow) {
     .map(f => asStr(f.note || f.questionId, 60)).filter(Boolean).slice(0, 2).join('；');
 }
 
-export async function openCrystalWitnesses(
+async function openCrystalWitnesses(
   snapshot: FactSnapshot, read: ReturnType<typeof purposeReader>, held: ReadonlySet<string>,
 ): Promise<FactSnapshot[] | undefined> {
   const sources: FactSnapshot[] = [];
@@ -349,6 +383,19 @@ async function liveAnchors(input: AssembleLearnerContextInput, purposes: readonl
   return anchors;
 }
 
+function contextPlaybook(
+  tx: ReadTransaction, snapshot: FactSnapshot, nowMs: number, purposes: readonly string[], held: ReadonlySet<string>,
+  check: (fact: FactSnapshot) => boolean | Promise<boolean>, readers: FactReaders, trials?: readonly string[],
+) {
+  return readPlaybookRecall(snapshot, nowMs, async ref => {
+    if (held.has(ref.id)) return;
+    return firstForPurpose(purposes, async p => {
+      const fact = await readAvailable(() => readers(p, () => true).reopen({ ...ref, mode: 'following' }));
+      return fact && await check(fact) ? fact : undefined;
+    });
+  }, tx, trials);
+}
+
 type PlaybookRecall = NonNullable<Awaited<ReturnType<typeof readPlaybookRecall>>>;
 function playbookCandidate(row: LiveFactRow, recall: PlaybookRecall) {
   const { title, steps, counters, basis, antiPattern, pinned, legacy, verified } = recall;
@@ -376,9 +423,16 @@ export function createLearnerContextAssembler(
     readonly alreadyInPrompt?: readonly (AssembledLearnerContext['witnesses'][number] & { readonly text: string })[];
   } = {},
 ) {
-  return {
+  const snapshot = async (): Promise<ContextRead> => ({ tx, held: await listMemoryHolds(tx), readers: snapshotFactReaders(tx) });
+  const assembler = {
+    async firstTurn(request: FirstTurnRequest) {
+      return firstTurnSlots(await snapshot(), request);
+    },
+    async recall(request: MemoryRequest) {
+      return assembleRecall(await snapshot(), request);
+    },
     async assemble(input: AssembleLearnerContextInput) {
-      const heldFactIds = await listMemoryHolds(tx);
+      const { held: heldFactIds, readers: factReaders } = await snapshot();
       const parsedNow = Date.parse(input.now);
       const nowMs = Number.isFinite(parsedNow) ? parsedNow : Date.now();
       const purposes = input.purposeMask.length ? input.purposeMask : SURFACE_BLOCK_MASKS[input.surface].defaultPurposeMask;
@@ -387,18 +441,12 @@ export function createLearnerContextAssembler(
       const companion = options.companionRecall;
       const profile = companion?.workspace && !companion.carePaused && input.surface === 'copilot' &&
         input.privacyProfile === 'standard' && effectivePurposeMask.includes('teaching') && !input.blindRehearsal;
-      const [authorized, allLive] = await Promise.all([
-        listLiveFactRows(tx, {
-          types: profile ? [...ASSEMBLY_TYPES, ...companionOriginalTypes] : ASSEMBLY_TYPES,
-          purposes: effectivePurposeMask.length ? effectivePurposeMask : ['teaching'],
-          order: 'changed_desc',
-        }),
-        listLiveFactRows(tx, { types: [...CONTEXT_FACT_TYPES] }),
-      ]);
+      const types = profile ? [...ASSEMBLY_TYPES, ...companionOriginalTypes] : ASSEMBLY_TYPES;
+      const { authorized, allLive, rows } = await contextRows(tx, effectivePurposeMask, types);
       const recallPaused = companion && (companion.carePaused || input.privacyProfile === 'ephemeral_24h');
       const soften = companion ? createRecallTimeHorizon(nowMs, input.timeZone) : undefined;
       const occurredAt = new Map<string, string | number>();
-      const { rows, watermark, freshRaw, preOmissions } = contextWindow(authorized, allLive, nowMs, row => {
+      const { watermark, freshRaw, preOmissions } = contextWindow(authorized, allLive, nowMs, row => {
         if (!companion) return true;
         if (recallPaused || heldFactIds.has(row.id) || !permitsCompanionRecall(row.type, row.data, row.purpose)) return false;
         return row.type === 'activity.studyTurn'
@@ -431,15 +479,7 @@ export function createLearnerContextAssembler(
       let hoursToExam: number | null = null;
       let overriddenByLearner = false;
       const playbooks: ReturnType<typeof playbookCandidate>[] = [];
-      const factReaders = snapshotFactReaders(tx);
 
-      const reopenPlaybook = async (ref: ReturnType<typeof witness>) => {
-        if (heldFactIds.has(ref.id)) return;
-        return firstForPurpose(effectivePurposeMask, async p => {
-          const fact = await readAvailable(() => factReaders(p, () => true).reopen({ ...ref, mode: 'following' }));
-          return fact && await input.recipientCheck(fact) ? fact : undefined;
-        });
-      };
       async function includeFact(row: LiveFactRow, blockId: ContextBlockId) {
         const omit = (cause: 'held' | 'purpose_denied') => { preOmissions.push({ cause, blockId, count: 1 }); };
         const snapshot = toSnapshot(tx, row);
@@ -465,7 +505,9 @@ export function createLearnerContextAssembler(
         }
         if (row.type === 'learner.playbook') {
           if (heldFactIds.has(row.id)) return omit('held');
-          const recall = await readPlaybookRecall(snapshot, nowMs, reopenPlaybook, tx);
+          const recall = await contextPlaybook(
+            tx, snapshot, nowMs, effectivePurposeMask, heldFactIds, input.recipientCheck, factReaders,
+          );
           if (!recall) return omit('purpose_denied');
           playbooks.push(playbookCandidate(row, recall));
           return;
@@ -599,7 +641,8 @@ export function createLearnerContextAssembler(
       if (!pacing || pacing.mode === 'leave_space' || !assembled.blocks.some(block => block.id === 'B1')) return assembled;
       return { ...assembled, dialoguePacing: pacing.mode, guard: pacing.guard };
     },
-  } satisfies LearnerContextAssemblerPort;
+  };
+  return assembler satisfies LearnerContextAssemblerPort;
 }
 
 export async function previewLearnerContext(
@@ -723,17 +766,14 @@ export async function collectCraftPlaybookSignals(
   tx: ReadTransaction, purpose: string, maySend: (fact: FactSnapshot) => boolean, trialConcepts: readonly string[] = [],
 ) {
   const held = await listMemoryHolds(tx);
-  const read = snapshotFactReaders(tx)(purpose, maySend);
+  const readers = snapshotFactReaders(tx);
   const rows = await listLiveFactRows(tx, { types: ['learner.playbook'], purpose, order: 'changed_desc' });
   const items: (PlaybookRecall & { id: string })[] = [];
   for (const row of rows.slice(0, 32)) {
     if (held.has(row.id)) continue;
     const snap = toSnapshot(tx, row);
     if (!maySend(snap)) continue;
-    const recall = await readPlaybookRecall(
-      snap, Date.now(), ref => held.has(ref.id) ? Promise.resolve(undefined) : read.reopen({ ...ref, mode: 'following' }),
-      tx, trialConcepts,
-    );
+    const recall = await contextPlaybook(tx, snap, Date.now(), [purpose], held, maySend, readers, trialConcepts);
     if (!recall) continue;
     items.push({ ...recall, id: row.id, basis: [snap, ...recall.basis] });
   }
@@ -901,4 +941,293 @@ async function collectCognitionB6Signals(
   if (chosen) pushB6('交互策略', 28, `env_policy(${await resolveLabel(chosen.kcId)}): ${chosen.text}`, chosen.basis);
   const recent = [...observations.values()].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 2);
   return { items, omissions, failures: recent.filter(o => o.failed).map(o => o.basis) };
+}
+
+export type ContextRead = { tx: ReadTransaction; held: ReadonlySet<string>; readers: FactReaders };
+
+async function recordedContext<T>(
+  db: Db, request: Parameters<typeof recordLocalRead>[1] & { learner: ReadTransaction['learner'] },
+  authorize: Access['authorize'],
+  collect: (assembler: ReturnType<typeof createLearnerContextAssembler>) => Promise<T | undefined>,
+  serialize: (result: T) => string,
+) {
+  let opened: T | undefined;
+  const receipt = await recordLocalRead(db, request, async tx => {
+    opened = await collect(createLearnerContextAssembler(tx));
+    return opened === undefined ? '' : serialize(opened);
+  }, authorize);
+  if (!receipt) return;
+  opened ??= await db.snapshot({ learner: request.learner }, async tx => {
+    await authorize(tx);
+    return collect(createLearnerContextAssembler(tx));
+  });
+  return opened !== undefined && serialize(opened) === receipt ? opened : undefined;
+}
+
+export type StudioJitCounter = FirstTurnJitRoute & {
+  readonly id: string; readonly providerId: string; readonly tokenizer: FirstTurnJitTokenizer;
+};
+type RouteSettings = TeachingProvider & { activeProviderId: string; protocol: FirstTurnJitRoute['protocol']; model: string };
+type Turn = ReturnType<typeof studyTurn>;
+type Access = { maySend: WorkspaceSourceRecipient; authorize(tx: ReadTransaction): Promise<void> };
+type FirstTurnRequest = {
+  turn: string; submission: Turn; settings: RouteSettings; counter: StudioJitCounter; maySend: WorkspaceSourceRecipient;
+};
+
+const boundTokens = (t: string) => Math.max(1, Math.ceil([...t].reduce((n, c) => n + (c.charCodeAt(0) > 0x7f ? 1.5 : 0.35), 0)));
+const defaultTokenizer: FirstTurnJitTokenizer = {
+  countTextTokens: t => boundTokens(t) + 4,
+  countInputTokens: f => f.reduce((s, m) => s + boundTokens(m.content) + 12, 8),
+};
+const jitCandidateTypes = ['companion.mistakeCrystal', 'learner.playbook', 'companion.claim', 'learner.preference'] as const;
+export function studioJitCounter(counters: readonly StudioJitCounter[], settings: RouteSettings) {
+  const endpoint = providerEndpoint(settings);
+  return counters.length
+    ? counters.find(c =>
+        c.providerId === settings.activeProviderId && c.model === settings.model
+        && c.protocol === settings.protocol && c.endpoint === endpoint)
+    : {
+        id: 'default-char-bound-v1', providerId: settings.activeProviderId, model: settings.model,
+        protocol: settings.protocol, endpoint, tokenizer: defaultTokenizer,
+      };
+}
+
+async function oldMistake(
+  tx: ReadTransaction, turnTick: bigint, current: WorkspaceWitness, maySend: WorkspaceSourceRecipient,
+  read: ReturnType<typeof purposeReader>, held: ReadonlySet<string>,
+) {
+  const open = (id: string, reader: ReturnType<typeof purposeReader>) => {
+    const basis: WorkspaceWitness[] = [];
+    return readAvailable(async () => {
+      const fact = await reader.fact(factId(id), { mode: 'following' });
+      if (fact.type !== workbookAttemptType) return;
+      const source = await openWorkbookQuestionSources(tx, fact, { maySend, track: (ref, mode) => basis.push(toWitness(ref, mode)) });
+      return source && { ...source, fact, basis: [toWitness(fact, 'following'), ...basis] };
+    });
+  };
+  const attempt = await open(current.id, read);
+  const question = attempt?.attempt.paper.questions[0];
+  if (
+    !attempt || attempt.fact.ref.rev !== current.rev || !question || attempt.attempt.paper.questions.length !== 1
+    || attempt.attempt.paper.assessmentRelease || question.kind === 'rubric'
+  ) return;
+  const attemptTick = BigInt(attempt.birth.tick);
+  const ids = (
+    await listFactIds(tx, {
+      types: [workbookAttemptType], purpose: teachingPurpose, jsonField: ['paperId', attempt.paper.id], order: 'created_desc',
+    })
+  ).filter(id => id !== current.id && !held.has(id));
+  // A run of correct answers can span the whole history. Only cache the current attempt.
+  const history = purposeReader(tx, maySend);
+  let checked = 0;
+  for (const id of ids) {
+    const older = await open(id, history);
+    if (!older || !permitsRecallFact(older.fact) || older.basis.some(ref => held.has(ref.id)) ||
+        BigInt(older.birth.tick) >= attemptTick ||
+        !older.attempt.feedback.some(i => i.questionId === question.id && i.result === 'incorrect')) continue;
+    const revOrigin = await readFactOrigin(tx, older.fact.ref.id, older.fact.ref.rev);
+    if (!revOrigin || BigInt(revOrigin.tick) >= turnTick) continue;
+    const answer = older.birth.unchanged && older.paper.rev === attempt.paper.rev ? older.attempt.answers[question.id] : undefined;
+    if (answer != null && String(answer).trim() !== '') {
+      return {
+        evidence: { ref: id, rev: older.fact.ref.rev, text: '同版题目旧答判错：' + textSlice(String(answer), 0, 36).content },
+        basis: [...attempt.basis, ...older.basis],
+      };
+    }
+    if (++checked >= 4) break;
+  }
+  return undefined;
+}
+
+const textLimits = { misconception: 36, refusal: 24, claimRule: 28, prefRule: 28 };
+
+async function firstTurnSlots(
+  { tx, readers, held }: ContextRead, { turn, submission, settings, counter, maySend }: FirstTurnRequest,
+) {
+  const selection = submission.currentObject;
+  const current = selection && await readCurrentLearningObject(tx, selection, maySend);
+  if (selection && (!current || current.basisDigest !== selection.basisDigest)) return;
+  const origin = await readFactOrigin(tx, factId(turn));
+  const turnTick = origin && BigInt(origin.tick);
+  const read = readers(teachingPurpose, maySend);
+  const extraBasis: WorkspaceWitness[] = [];
+  const concepts = new Set(current?.basis.map(ref => ref.id) ?? []);
+  async function collectAttempt(root: WorkspaceWitness) {
+    const older = turnTick === undefined ? undefined : await oldMistake(tx, turnTick, root, maySend, read, held);
+    const fact = await openFactWith(read, factId(root.id));
+    if (fact?.type !== workbookAttemptType) return older;
+    const attempt = workbookAttempt(fact.value);
+    const evidence = studioWorkbookEvidence(teachingPurpose, maySend);
+    const tracked = readers(teachingPurpose, maySend, { onRead: (item, mode) => extraBasis.push(toWitness(item, mode)) });
+    const cutoff = await readLearnerClock(tx);
+    for (const itemId of new Set(attempt.feedback.map(i => i.questionId))) {
+      if (!itemId) continue;
+      const ids = await readAvailable(async () => {
+        const target = await evidence.openRetentionTarget(tx, tracked, factId(attempt.paperId), itemId);
+        return evidence.readItemDimensions(tx, tracked, target.question.sourceQuestionRef, cutoff);
+      });
+      ids?.forEach(id => concepts.add(id));
+    }
+    return older;
+  }
+  const older = current && selection?.kind === 'attempt' ? await collectAttempt(current.root) : undefined;
+  const rows = turnTick === undefined ? [] : (await contextRows(tx, [teachingPurpose], jitCandidateTypes, turnTick)).rows;
+  const nowMs = Date.now();
+  const input = {
+    now: new Date(nowMs).toISOString(), recipientCheck: async (fact: FactSnapshot) => maySend(fact),
+    ...(selection && { currentObject: { ...selection, kind: selection.kind ?? 'object' } }),
+  };
+  const captured: Partial<Record<keyof typeof textLimits, JitEvidence>> = {};
+  const playbookCandidates = [];
+  for (const row of rows) {
+    const fact = toSnapshot(tx, row);
+    const data = asRec(row.data);
+    const block = activeBlock(row.type, data, nowMs, false);
+    if (!block || (block !== 'B0' && held.has(row.id)) || !maySend(fact)) continue;
+    // A source can be much larger than the slot. Keep only its witness between candidates.
+    if (row.type === 'learner.playbook') {
+      const recall = await contextPlaybook(tx, fact, nowMs, [teachingPurpose], held, maySend, snapshotFactReaders(tx), [...concepts]);
+      if (recall) playbookCandidates.push({
+        ...recall, root: toWitness(fact, 'following'), basis: recall.basis.map(s => toWitness(s, 'following')),
+      });
+      continue;
+    }
+    if (row.type === 'companion.claim' && (data.authority !== 'directive' || data.valid_until != null)) continue;
+    const slot = block === 'B0' ? 'refusal' : block === 'B6' ? 'misconception'
+      : row.type === 'learner.preference' ? 'prefRule' : 'claimRule';
+    const raw = slot === 'misconception' ? data.rule : data.text;
+    if (captured[slot] || typeof raw !== 'string' || !raw.trim() || (slot === 'misconception' && !permitsRecallFact(fact))) continue;
+    const support = MEMORY_TYPES.has(row.type) ? await memoryBasis(
+      tx, fact, input, nowMs, [teachingPurpose], held, snapshotFactReaders(tx), slot === 'misconception' ? permitsRecallFact : undefined,
+    ) : [];
+    if (!support) continue;
+    extraBasis.push(...support, toWitness(fact, 'following'));
+    const text = slot === 'misconception' ? cleanRecallExcerpt(raw) : raw;
+    captured[slot] = { ref: row.id, rev: fact.ref.rev, text: textSlice(text, 0, textLimits[slot]).content };
+  }
+  const { misconception, refusal, prefRule, claimRule } = captured;
+  const selected = pickPlaybookRecall(playbookCandidates);
+  const exposedPlaybooks: JitEvidence[] = [];
+  const playbooks = selected.map(({ root, pinned, trial, antiPattern, title, counters, steps, basis }) => {
+    extraBasis.push(root, ...basis);
+    const text = [
+      pinned ? '你的偏好' : trial && '试用教法', antiPattern && '避免', title !== root.id && title,
+      ...(antiPattern && counters.length ? counters : steps).slice(0, 2),
+    ].filter(Boolean).join('：');
+    const evidence = { ref: root.id, rev: root.rev, text: textSlice(text, 0, 28).content };
+    if (!antiPattern) exposedPlaybooks.push(evidence);
+    return evidence;
+  });
+  const rules = [prefRule, claimRule].filter(item => item !== undefined);
+  const joined = textSlice(rules.map(item => item.text).join('；'), 0, 48);
+  const rule = rules[0] && { ...rules[0], text: joined.content };
+  const sentPreferences = (joined.nextOffset === null ? rules : rules.slice(0, 1)).flatMap(item => {
+    const source = extraBasis.find(w => w.id === item.ref && w.rev === item.rev);
+    return source ? [{ ...source, text: item.text }] : [];
+  });
+  const slots: FirstTurnJitSlots = {
+    ...(current && { anchor: { version: {
+      ref: current.root.id, rev: current.root.rev, text: current.view.alias + ' · ' + textSlice(current.view.title, 0, 40).content,
+    } } }),
+    ...(misconception && { misconception }),
+    ...(older && { bridge: { oldMistake: older.evidence } }),
+    ...((playbooks.length || refusal) && { pedagogy: { ...(playbooks.length && { playbooks }), ...(refusal && { refusal }) } }),
+    ...(rule && { rules: { rule } }),
+  };
+  const witnesses = [...(current?.basis ?? []), ...(older?.basis ?? []), ...extraBasis];
+  const basis = [...new Map(witnesses.map(item => [canonicalJsonString(workspaceInput(item)), item])).values()];
+  const context = { version: 1 as const, slots, tokenizer: counter.tokenizer };
+  const messages = firstTurnJitMessages(context, settings);
+  const digest = sha256(canonicalJsonString(messages));
+  return {
+    context, sentPreferences,
+    receipt: JSON.stringify({ digest, basis }),
+    basis,
+    current,
+    exposedPlaybooks,
+  };
+}
+
+export async function prepareFirstTurnJit(
+  db: Db, learner: ReadTransaction['learner'], turn: string, submission: Turn,
+  settings: RouteSettings, counter: StudioJitCounter, access: Access,
+) {
+  return recordedContext(db, {
+    learner,
+    ownerKind: 'session',
+    ownerId: turn,
+    stepKey: 'jit-v1',
+    label: 'local:first-turn-jit',
+    input: {
+      version: 1,
+      purpose: teachingPurpose,
+      providerId: settings.activeProviderId,
+      endpoint: counter.endpoint,
+      protocol: settings.protocol,
+      model: settings.model,
+      reasoningEffort: settings.reasoningEffort ?? 'high',
+      workspaceRevision: submission.workspaceRevision!,
+      accountRevision: submission.accountRevision!,
+      counter: counter.id,
+    },
+  }, access.authorize, assembler =>
+    assembler.firstTurn({ turn, submission, settings, counter, maySend: access.maySend }), jit => jit.receipt);
+}
+
+export const jitWitnessesCurrent = (tx: ReadTransaction, basis: readonly WorkspaceWitness[], maySend: WorkspaceSourceRecipient) =>
+  readAvailable(async () => {
+    const read = purposeReader(tx, maySend);
+    for (const item of basis) await read.reopen({ ...workspaceInput(item), type: item.type });
+    return true;
+  }).then(Boolean);
+
+export type { MemoryIntent, RegionPage };
+export type MemoryPacket = NonNullable<Awaited<ReturnType<typeof recallLearnerMemory>>>;
+
+export type MemoryRequest = {
+  db: Db; owner: { kind: 'session' | 'derivation'; id: string; step: string }; scope: StudioMemoryScope; intent: MemoryIntent;
+  maxBytes: number; expand?: RegionPage; maySend: WorkspaceSourceRecipient; authorize: (tx: ReadTransaction) => Promise<void>;
+  trackGrade?: TrackGrade | undefined; sessionId?: string; ownTurn?: string; query?: string; beliefTools?: boolean;
+  scene?: 'companion_turn' | 'classroom_prep';
+  retrievalQuery?: string; retrievalAnchors?: readonly string[];
+};
+
+const memoryQuery = ({ beliefTools, ownTurn, query }: MemoryRequest) => ({
+  ...(beliefTools && { beliefTools }), ...(ownTurn && { ownTurn }), ...(query && { query }),
+});
+
+export function recallLearnerMemory(options: MemoryRequest) {
+  const { db, owner, scope, intent, maxBytes, expand, authorize } = options;
+  return recordedContext(db, {
+    learner: studioLearner, ownerKind: owner.kind, ownerId: owner.id, stepKey: owner.step, label: 'local:learning-memory',
+    input: {
+      purpose: teachingPurpose, intent, maxBytes, scope, ...memoryQuery(options),
+      ...(options.scene ? { scene: options.scene, anchors: options.retrievalAnchors ?? [] } : {}),
+      ...(expand ? { expand } : {}),
+    },
+  }, authorize, assembler => assembler.recall(options), result => JSON.stringify(result.audit));
+}
+
+async function assembleRecall(snapshot: ContextRead, options: MemoryRequest) {
+  const { intent, maxBytes, expand } = options;
+  const regions = recallRegions(intent, maxBytes, expand);
+  const automatic = !expand && intent === 'tutoring';
+  const collected = await collectRecallRegions(snapshot, options, regions, automatic);
+  const assembled = recallPacket(
+    intent, regions, collected.results, automatic ? Math.min(3200, maxBytes) : maxBytes,
+    sha256, expand, collected.omissions, automatic,
+  );
+  const packet = collected.packet;
+  // Only the single keypoint group that survived packing will be visible in the automatic user message.
+  const sentPreferences = automatic && assembled.bundle.data.keypoints?.length === 1
+    ? (collected.keypoints ?? []).flatMap(point => {
+        if (point.topic !== 'preference' || point.lane !== 'hard' || point.truncated || !point.factRef) return [];
+        const ref = point.factRef;
+        const source = assembled.receipt.sent.find(w => sameRevisionRef(w, ref));
+        return source ? [{ ...source, text: point.text }] : [];
+      })
+    : [];
+  if (!packet) return { ...assembled, sentPreferences };
+  const recall = { receipt: packet.receipt, degraded: packet.degraded, omissions: packet.omissions };
+  return { ...assembled, sentPreferences, receipt: { ...assembled.receipt, recall }, audit: { ...assembled.audit, recall } };
 }

@@ -1,5 +1,6 @@
+import { commandUndoToken, undoLearnerCommand } from '../core/decisions.ts';
 import {
-  commandId, factId, mapKernelError, readRecordedCommand, undoCommand,
+  commandId, factId, mapKernelError, readRecordedCommand,
   type CommandReceipt, type Db, type DbTransaction, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { readGoal } from '@mangekyo/module-activity/views/learning-overview';
@@ -20,16 +21,16 @@ import {
 import { recoveryRhythmCaption } from '@mangekyo/module-learner/views/recovery-rhythm';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { endpointCommand, endpointRequestId, openStudioEndpointHost, requestError } from '../core/endpoint-kit.ts';
-import { parseRequest, stableId, studioLearner, studioModule } from '../core/identity.ts';
+import { parseRequest, stableId, studioModule } from '../core/identity.ts';
 import { checkDogEarTarget, parseDogEarScope } from '../knowledge/textbook-dog-ears.ts';
 import { readProcessTraces, resolveProcessTrace } from '../knowledge/process-trace.ts';
+import { hardKeypoint, type HardMemoryInput } from '../knowledge/context-regions.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import type { RecoveryRhythms } from '../knowledge/recovery-rhythm.ts';
 import { enqueueFacultyFactWakes } from './faculty-wake.ts';
 import { readMemoryChangeCounts } from './research-reads.ts';
 import type { MemoryOverviewResponse } from './memory-overview.ts';
 
-export type HardMemoryInput = { source: 'goal' | 'refusal' | 'preference'; id: string; rev: number; text: string; declared?: boolean };
 export type MemoryNetworkView = Awaited<ReturnType<typeof readMemoryNetwork>>;
 
 const STATUS_TEXT = {
@@ -64,29 +65,6 @@ function rethrowPreferenceError(error: unknown): never {
   });
 }
 
-export function hardKeypointCandidates(inputs: readonly HardMemoryInput[]): KeypointCandidate[] {
-  return inputs.map(input => {
-    const base = {
-      state: 'active',
-      text: input.text,
-      truncated: false,
-      sourceRefs: [{ id: input.id, rev: input.rev }],
-      factRef: { id: input.id, rev: input.rev },
-    };
-    if (input.source === 'goal')
-      return { ...base, lane: 'hard' as const, topic: 'goal' as const, priority: 3, why: '当前生效的学习目标是教学的硬底线。' };
-    if (input.source === 'refusal')
-      return { ...base, lane: 'hard' as const, topic: 'refusal' as const, priority: 1, why: '学习者明确拒绝的边界，绝不越过。' };
-    return {
-      ...base,
-      lane: 'hard' as const,
-      topic: 'preference' as const,
-      priority: 2,
-      why: input.declared ? '学习者本人声明的核心学习偏好。' : '学习者保留的核心学习偏好。',
-    };
-  });
-}
-
 export function buildKeypointBrief(input: {
   readonly hard: readonly HardMemoryInput[];
   readonly extraSoft?: readonly KeypointCandidate[];
@@ -103,7 +81,7 @@ export function buildKeypointBrief(input: {
     input.revisionFor ?? (() => undefined),
   );
   return assembleKeypointBrief({
-    candidates: [...hardKeypointCandidates(input.hard), ...(input.extraSoft ?? []), ...softCandidates],
+    candidates: [...input.hard.map(hardKeypoint), ...(input.extraSoft ?? []), ...softCandidates],
     held: input.held,
     ...(input.dropped ? { dropped: input.dropped } : {}),
     graph,
@@ -327,11 +305,7 @@ export function openMemoryNetwork(db: Db) {
       };
     },
     undoCognitiveRebuttal: async (id: string, input: Record<string, unknown>) => {
-      let targetCmd;
-      try {
-        if (typeof input.undo_token !== 'string') throw new Error('missing');
-        targetCmd = commandId(input.undo_token);
-      } catch { throw requestError(400, '没能确认要撤回的改动，请刷新后重试。'); }
+      const targetCmd = commandUndoToken(input.undo_token);
       await host.snapshot(async tx => {
         const rec = await readRecordedCommand(tx, targetCmd);
         const wroteId = (rec?.receipt as CommandReceipt | undefined)?.wrote?.[0]?.id;
@@ -339,10 +313,7 @@ export function openMemoryNetwork(db: Db) {
           throw requestError(404, '这次更正已无法撤回。');
         }
       });
-      const receipt = await undoCommand(db, {
-        learner: studioLearner, commandId: targetCmd, requestId: stableId('undo-cognitive-rebuttal', id, targetCmd),
-        actor: 'learner', hooks: createStudioCommandHooks(),
-      }).catch(err => {
+      const receipt = await undoLearnerCommand(db, targetCmd, ['undo-cognitive-rebuttal', id]).catch(err => {
         if (err instanceof Error && err.message.startsWith('Command already undone:')) throw requestError(409, '该纠偏已撤回。');
         rethrowPreferenceError(err);
       });

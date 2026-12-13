@@ -72,15 +72,14 @@ import { hypothesisIsHead, checkMemoryClaimsCurrent, checkMemoryClaimsCurrentBat
 import { openObjectiveCitations } from '@mangekyo/module-companion/views/objective-evidence';
 import type { WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { openHypothesisObject, type OpenedCurrentLearningObject } from '../knowledge/current-learning-object.ts';
-import type { MemoryPacket } from './memory-gateway.ts';
-import { openClaimEvidence, parseStoredClaim } from '../knowledge/claim-evidence.ts';
+import type { MemoryPacket } from '../knowledge/learner-context.ts';
+import { queryCurrentMemoryClaims, openClaimEvidence, parseStoredClaim } from '../knowledge/claim-evidence.ts';
 import {
   claimUndoToken,
   claimWitness,
   managedClaimEvidence,
   openClaimFact,
   openUnderstandingEvidence,
-  queryCurrentMemoryClaims,
   readHiddenAssertionUndo,
   turnMemoryKey,
 } from '../research/memory-overview.ts';

@@ -4,7 +4,7 @@ import { materialType } from '@mangekyo/module-content/views/text-material';
 import { researchPurpose } from '@mangekyo/module-companion/views/research';
 import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { stableId, studioLearner } from '../../core/identity.ts';
-import { undoTextbookCommand } from '../textbook.ts';
+import { undoTextbookCommand } from '../../core/decisions.ts';
 import { openUnderstandingActivity } from '../understanding-read.ts';
 
 const id = factId(stableId('understanding-page'));

@@ -43,6 +43,7 @@ for (const scenario of scenarios) {
     let revoke: (() => Promise<unknown>) | undefined;
     const create = context.createLearnerContextAssembler;
     const assembly = vi.spyOn(context, 'createLearnerContextAssembler').mockImplementation((tx, options) => ({
+      ...create(tx, options),
       async assemble(input) {
         const result = await create(tx, options).assemble(input);
         witnessed ||= result.witnesses.some(w => w.id === id);

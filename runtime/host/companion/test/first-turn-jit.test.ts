@@ -4,7 +4,7 @@ import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
-import { jitWitnessesCurrent, prepareFirstTurnJit, studioJitCounter } from '../first-turn-jit.ts';
+import { jitWitnessesCurrent, prepareFirstTurnJit, studioJitCounter } from '../../knowledge/learner-context.ts';
 
 const settings = {
   activeProviderId: 'local', protocol: 'openai' as const, baseUrl: 'http://127.0.0.1:9901/v1', model: 'jit-test',

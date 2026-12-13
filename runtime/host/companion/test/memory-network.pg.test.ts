@@ -9,7 +9,7 @@ import { closeServer, freePort, listenLoopback } from './fixtures/studio-http.ts
 import { openMemoryNetwork } from '../../research/memory-network.ts';
 import { openTransparency } from '../../research/transparency.ts';
 import { openMemoryManagement } from '../memory-management.ts';
-import { readMemoryGateway } from '../memory-gateway.ts';
+import { recallLearnerMemory } from '../../knowledge/learner-context.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import { simpleQuestionAsset, studioPgTest } from './fixtures/studio-pg.ts';
 
@@ -188,7 +188,7 @@ studioPgTest('memory network keypoints: compressed brief, zero raw injection, ho
       belief: { turn: turnId, supersedes: null, forgotten: false } } }],
   }, 'companion');
 
-  const gateway = (ownerId: string) => readMemoryGateway({
+  const gateway = (ownerId: string) => recallLearnerMemory({
     db, owner: { kind: 'session', id: ownerId, step: 'memory' },
     scope: { preference: {}, links: [{ kind: 'concept', id: c2 }], attempt: { id: attemptId, itemId: 'item2' } },
     intent: 'tutoring', maxBytes: 8192, maySend: () => true, authorize: async () => {},
