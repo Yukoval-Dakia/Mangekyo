@@ -47,8 +47,9 @@ export function createReadingPositionRoutePack(db: Db): RoutePack {
     getOne(path, rawId => {
       const id = factId(rawId);
       return guard.readScope(host.learner, { readOnly: true }).read(async (tx, check) => {
-        const canSave = await retainedSource(tx, id, check);
-        const position = canSave ? await readReadingPosition(storageRead(tx), id) : null;
+        const retained = await retainedSource(tx, id, check);
+        const position = retained ? await readReadingPosition(storageRead(tx), id) : null;
+        const canSave = retained && !(await readCarePauseStatus(tx)).active;
         return { position, canSave };
       });
     });

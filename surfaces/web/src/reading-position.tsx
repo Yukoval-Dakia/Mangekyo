@@ -137,8 +137,6 @@ function trackReading(root: HTMLElement, record: (anchor: string) => void) {
 }
 
 async function savePosition(path: string, bookmark: Bookmark) {
-  const care = await apiFetch('/api/care/support', { keepalive: true });
-  if (!care.ok || (await care.json())?.pause?.active !== false) return false;
   const response = await apiFetch('/api' + path, {
     method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...bookmark, requestId: requestId() }),

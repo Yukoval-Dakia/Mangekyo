@@ -4,6 +4,7 @@ import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { clickElement, mountComponent } from './__tests__/dom-harness';
 import type { IntakeMetadata } from './intake';
 import { numberParagraphs } from './workbook-v2/reading-passage';
+import { ReadingText } from './reading-position';
 import { SavedMaterial } from './workspace';
 
 const id = '01KF0000000000000000000169';
@@ -31,8 +32,7 @@ function setup({ temporary = false, paused = false, long = false } = {}) {
       posts.push(position!);
       return Response.json({ saved: true });
     }
-    if (url === path) return Response.json({ position, canSave: !temporary });
-    if (url === '/api/care/support') return Response.json({ pause: { active: paused } });
+    if (url === path) return Response.json({ position, canSave: !temporary && !paused });
     if (url === `/api/materials/${id}`) {
       await originalReady;
       return Response.json({ ...metadata, characterCount: long ? fullText.length : 100 });
@@ -87,7 +87,11 @@ it('reopens the long original at the numbered paragraph after one selection save
   const paragraph = paragraphIn(first.container)!;
   await select(paragraph);
   expect(posts).toHaveLength(0);
+  const callsBeforeHide = fetch.mock.calls.length;
   await act(async () => { window.dispatchEvent(new Event('pagehide')); });
+  expect(fetch.mock.calls[callsBeforeHide]?.[0]).toBe(path);
+  expect(fetch.mock.calls[callsBeforeHide]?.[1]).toMatchObject({ method: 'POST', keepalive: true });
+  expect(fetch.mock.calls.some(([url]) => url === '/api/care/support')).toBe(false);
   await first.unmount();
   expect(posts).toHaveLength(1);
   expect(posts[0]).toMatchObject({ paragraphAnchor: expectedAnchor });
@@ -154,4 +158,17 @@ it.each([{ temporary: true }, { paused: true }])('keeps selection local when wri
   await view.unmount();
   expect(posts).toEqual([]);
   expect(fetch.mock.calls.filter(([url]) => url === path)).toHaveLength(1);
+});
+
+it('keeps multi-line TeX display math blocks intact across blank lines', async () => {
+  const rendered: string[] = [];
+  const tex = '引言\n\n\\[\nx^2\n\ny^2\n\\]\n\n结论';
+  const view = await mountComponent(
+    <ReadingText text={tex} scope={`${id}-`} render={block => { rendered.push(block); return <p>{block}</p>; }} />,
+  );
+  try {
+    expect(rendered).toEqual(['引言', '\\[\nx^2\n\ny^2\n\\]', '结论']);
+  } finally {
+    await view.unmount();
+  }
 });

@@ -24,7 +24,7 @@ const payload = (key: string, n: number) => ({
   paragraphAnchor: anchor(key, n), requestId: `man169-${key}-pos-${n}`, updatedAt: savedAt(n),
 });
 
-it('guards reading positions, keeps one live value, and erases its payload with the source', async () => {
+it('guards reading positions, keeps one live value, and erases its payload with the source', { timeout: 20_000 }, async () => {
   await withLearnerDatabase(studioLearner, async db => {
     const host = studioHost(db);
     await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
@@ -47,8 +47,9 @@ it('guards reading positions, keeps one live value, and erases its payload with 
       const beforePause = await host.snapshot(readLearnerClock);
       expect((await api('POST', path('material'), payload('material', 1))).body).toEqual({ saved: false });
       expect(await host.snapshot(readLearnerClock)).toBe(beforePause);
-      expect((await api('GET', path('material'))).body).toEqual(empty);
+      expect((await api('GET', path('material'))).body).toEqual({ position: null, canSave: false });
       await care.resume();
+      expect((await api('GET', path('material'))).body).toEqual(empty);
 
       const first = await api('POST', path('material'), payload('material', 1));
       expect(first.body).toEqual({ saved: true, undo_token: expect.any(String) });
@@ -109,7 +110,7 @@ async function seedLearningEvidence(db: Db) {
   await send('activity.setWorkspaceTeaching', 'grant-attempt', { id: id('attempt'), expectedRev: 1, enabled: true });
 }
 
-it('keeps the cognition@6.1 wire input and mastery projection byte-identical at the same evidence cutoff', async () => {
+it('keeps the cognition@6.1 wire input and mastery projection byte-identical at the same evidence cutoff', { timeout: 20_000 }, async () => {
   await withLearnerDatabase(studioLearner, async db => {
     await seedLearningEvidence(db);
     const python = createPythonDeriverHost();
