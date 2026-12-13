@@ -69,7 +69,9 @@ export async function runStructuredSkill<TInput, TOutput>(
   const usage = new UsageAggregator(profile.model, startedAtMs), initialMessages = skill.buildPrompt(input);
   let nativeSchemaActive = Boolean(skill.jsonSchema || skill.responseFormat), stepCounter = 0;
 
-  const invokeOnce = async (messages: readonly AgentTurnMessage[], maxTokens: number, suffix: string, remainingBudgetMs?: number) => {
+  const invokeOnce = async (
+    messages: readonly AgentTurnMessage[], maxTokens: number | undefined, suffix: string, remainingBudgetMs?: number,
+  ) => {
     const wire = messages.map(m => (m.role === 'system' ? { role: 'system', content: m.content, ...(m.cache ? { cache: m.cache } : {}) } : m));
     const useAnthropicTool = nativeSchemaActive && protocol === 'anthropic' && Boolean(skill.jsonSchema);
     const openAiFormat: ResponseFormatSpec | undefined = nativeSchemaActive && protocol === 'openai'
@@ -85,7 +87,8 @@ export async function runStructuredSkill<TInput, TOutput>(
     const sendPayload = async (withSchema: boolean, tag: string) => {
       const idx = stepCounter++, anthropicForced = withSchema && useAnthropicTool && skill.jsonSchema;
       const body = assembleCompletionRequest({
-        provider: options.provider, stream, messages: wire, explicitMaxTokens: maxTokens,
+        provider: options.provider, stream, messages: wire,
+        ...(maxTokens !== undefined ? { explicitMaxTokens: maxTokens } : {}),
         ...(temperature !== undefined ? { temperature } : {}), reasoningEffort,
         ...(skill.cacheTtl ? { cacheTtl: skill.cacheTtl } : {}),
         ...(withSchema && openAiFormat ? { responseFormat: openAiFormat } : {}),
@@ -131,14 +134,15 @@ export async function runStructuredSkill<TInput, TOutput>(
     }
   };
 
-  let emptyRetries = 0, currentMaxTokens = initialMaxTokens;
+  let emptyRetries = 0, currentMaxTokens = explicitMax === undefined ? undefined : initialMaxTokens;
   const remainingMs = () => (options.timeoutMs !== undefined ? options.timeoutMs - (now() - startedAtMs) : Infinity);
 
   let attempt = await invokeOnce(initialMessages, currentMaxTokens, 'init', options.timeoutMs);
   while (!attempt.text.trim() && emptyRetries < maxEmptyRetries && remainingMs() >= minRetryBudgetMs) {
     emptyRetries += 1;
-    if (attempt.truncated && skill.retryOnTruncated && currentMaxTokens < maxRetryTokens) {
-      currentMaxTokens = Math.min(maxRetryTokens, currentMaxTokens * 2);
+    const retryBase = currentMaxTokens ?? initialMaxTokens;
+    if (attempt.truncated && skill.retryOnTruncated && retryBase < maxRetryTokens) {
+      currentMaxTokens = Math.min(maxRetryTokens, retryBase * 2);
     }
     attempt = await invokeOnce(initialMessages, currentMaxTokens, `empty-${emptyRetries}`, remainingMs());
   }
@@ -165,9 +169,10 @@ export async function runStructuredSkill<TInput, TOutput>(
     if (salvaged) return salvaged;
     throw err;
   };
-  if (attempt.truncated && skill.retryOnTruncated && currentMaxTokens < maxRetryTokens && remainingMs() >= minRetryBudgetMs) {
+  const retryBase = currentMaxTokens ?? initialMaxTokens;
+  if (attempt.truncated && skill.retryOnTruncated && retryBase < maxRetryTokens && remainingMs() >= minRetryBudgetMs) {
     try {
-      const retryAttempt = await invokeOnce(initialMessages, Math.min(maxRetryTokens, currentMaxTokens * 2), 'trunc-retry', remainingMs());
+      const retryAttempt = await invokeOnce(initialMessages, Math.min(maxRetryTokens, retryBase * 2), 'trunc-retry', remainingMs());
       if (retryAttempt.text.trim()) {
         try { return finishOk(retryAttempt.text, retryAttempt.truncated); } catch (retryErr) {
           return orSalvage(retryErr, retryAttempt.text, attempt.text);
