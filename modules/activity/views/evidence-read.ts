@@ -290,7 +290,7 @@ async function itemHistory(
   const { refs, revTicks, getPaperRevData, submitted, submissionFence } = await papers();
   const targetData = await getPaperRevData(target.paper.id, target.paper.rev);
   const targetQuestion = asRecords(optionalRecord(targetData)?.questions).find(q => q.id === target.itemId);
-  if (!targetQuestion) return { seen: false, cross_help: false };
+  if (!targetQuestion) return { seen: false, cross_help: false, cross_exposure: false, cross_feedback: false };
   const sourceId = asText(optionalRecord(targetQuestion.sourceQuestionRef)?.id);
   const rev1Rows = history ?? await readWorkbookHistory(tx);
   const fence = await submissionFence(rev1Rows, before, ownIssuance);
@@ -315,7 +315,8 @@ async function itemHistory(
     collectMatches(pRef.id, row.id, 1, true, await getPaperRevData(pRef.id as FactId, pRef.rev as Revision));
   }
   let seen = matches.some(m => m.controlled);
-  let crossHelp = false;
+  let crossExposure = false;
+  let crossFeedback = false;
   const winStart = windowStart === undefined ? undefined : BigInt(windowStart);
   const matchesByMount = Map.groupBy(matches, m => m.mountId);
   const matchesByMountRev = Map.groupBy(matches, m => `${m.mountId}:${m.mountRev}`);
@@ -325,7 +326,7 @@ async function itemHistory(
     if (!mounted || !questions.length || !await submitted(row.id, row.type)) return;
     const hit = mounted.filter(m => questions.some(q => q.id === m.itemId && matchesTarget(m.paperId, q)));
     seen ||= hit.length > 0;
-    crossHelp ||= (winStart === undefined || BigInt(row.tick) >= winStart) &&
+    crossFeedback ||= (winStart === undefined || BigInt(row.tick) >= winStart) &&
       hit.some(m => m.paperId !== target.paper.id && hasFeedbackFor(data, m.itemId));
   };
   const observePresentation = async (row: Rev1FactRow, data: Record<string, unknown>) => {
@@ -339,7 +340,7 @@ async function itemHistory(
       : await birthOf(readTx, row.id, workbookPresentationType, [recordWorkbookPresentationCommand], 'learner');
     if (!birth) return;
     seen = true;
-    crossHelp ||= (exposure || data.kind === 'solution') && hit.some(m => m.paperId !== target.paper.id);
+    crossExposure ||= (exposure || data.kind === 'solution') && hit.some(m => m.paperId !== target.paper.id);
   };
   const observe = async (row: Rev1FactRow) => {
     const data = BigInt(row.tick) < fence ? optionalRecord(row.data) : undefined;
@@ -350,7 +351,7 @@ async function itemHistory(
     else if (row.type === workbookAttemptType || row.type === posttestSubmissionType) await observeSubmission(row, data);
   };
   for (const row of rev1Rows) await observe(row);
-  return { seen, cross_help: crossHelp };
+  return { seen, cross_help: crossExposure || crossFeedback, cross_exposure: crossExposure, cross_feedback: crossFeedback };
 }
 
 export async function validatesWorkbookHistory(
@@ -441,11 +442,12 @@ export function openMountedWorkbookItems(
     });
     const mounts: HelpTarget[] = [...revs].map(rev => ({ activityId: paper.id, issuance: { id: paper.id, rev }, item: { itemId } }));
     const relevant = events.filter(({ value }) => mounts.some(mount => helpAppliesTo(value, mount)));
-    const unassisted = coverage.displayed && !coverage.revealed && !omitted && !relevant.length &&
-      !(await itemHistory(tx, { paper, itemId }, cutoff, undefined, windowStart, rev1Rows, papers)).cross_help;
+    const history = await itemHistory(tx, { paper, itemId }, cutoff, undefined, windowStart, rev1Rows, papers);
+    const noExposure = coverage.displayed && !coverage.revealed && !omitted && !relevant.length && !history.cross_exposure;
+    const priorFeedback = coverage.priorFeedback || history.cross_feedback;
     // A retry after grading can resolve a mistake, but cannot count as fresh mastery evidence.
-    const process = projectMountedHelpProcess(submission, cutoff, mounts, relevant, unassisted && !coverage.priorFeedback);
-    return { process, relevant, unassistedRetry: unassisted && coverage.priorFeedback };
+    const process = projectMountedHelpProcess(submission, cutoff, mounts, relevant, noExposure && !priorFeedback);
+    return { process, relevant, unassistedRetry: noExposure && priorFeedback };
   };
 }
 
