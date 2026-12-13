@@ -8,7 +8,6 @@ import Markdown, { defaultUrlTransform, type Components, type ExtraProps, type O
 import math from 'remark-math';
 import renderMath from 'rehype-katex';
 import { mathOptions } from './presentation/math-options.ts';
-import 'katex/dist/katex.min.css';
 import { transformCitationsToMarkdown, type IndexedCitation } from './shell/inline-citations';
 import { openReferenceWorkslot } from './shell/AppShell';
 import {
@@ -25,10 +24,22 @@ export { parseMarkdownTable, remendStreamingMarkdown, splitMarkdownBlocks };
 const MK_CITE_PREFIX = '#mk-cite-';
 const REMARK_PLUGINS: NonNullable<Options['remarkPlugins']> = [math];
 
-function prepareMath(node: MarkdownElement) {
+function isMathCode(node: MarkdownChild | undefined, className: string) {
+  if (node?.type !== 'element' || node.tagName !== 'code') return false;
   const classes = node.properties.className;
+  return Array.isArray(classes) && classes.includes(className);
+}
+
+function prepareMath(node: MarkdownElement) {
+  if (node.tagName === 'p') {
+    // CSS :only-child ignores the text surrounding an inline equation.
+    const content = node.children.filter(child => child.type !== 'text' || child.value.trim() !== '');
+    if (content.length === 1 && isMathCode(content[0], 'math-inline')) {
+      node.properties.dataStandaloneMath = 'true';
+    }
+  }
   // Both remark-math and fenced math blocks emit <code class="language-math">.
-  if (node.tagName === 'code' && Array.isArray(classes) && classes.includes('language-math')) {
+  if (isMathCode(node, 'language-math')) {
     for (const child of node.children) {
       if (child.type === 'text') child.value = normalizeMathLineBreaks(child.value);
     }
@@ -93,10 +104,12 @@ const MathBlock = memo(function MathBlock({ block, components }: { readonly bloc
       </div>
     );
   }
+  // remark-math needs separate delimiter lines for display mode.
+  const display = /^\$\$((?:\\.|[^\\$\n])+)\$\$$/.exec(block);
   return (
     <Markdown skipHtml remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS}
       urlTransform={urlTransform} {...(components ? { components } : {})}>
-      {block}
+      {display ? `$$\n${display[1]}\n$$` : block}
     </Markdown>
   );
 });

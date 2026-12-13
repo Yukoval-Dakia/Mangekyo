@@ -6,6 +6,7 @@
 @layer reset, tokens, primitives, shell, surfaces, overrides;
 
 @import "./reset.css" layer(reset);
+@import "katex/dist/katex.min.css" layer(reset);
 @import "./tokens.css" layer(tokens);
 @import "./motion.css" layer(tokens);
 @import "./primitives.css" layer(primitives);
@@ -14,26 +15,26 @@
 
 @layer overrides {
   .katex-display {
-    display: block !important;
-    text-align: center !important;
-    max-width: 100% !important;
-    overflow: auto hidden !important;
+    display: block;
+    text-align: center;
+    max-width: 100%;
+    overflow: auto hidden;
     -webkit-overflow-scrolling: touch;
-    margin-block: 0.8em !important;
-    padding-block: 0.25em !important;
+    margin-block: 0.8em;
+    padding-block: 0.25em;
   }
 
   /* Keep the scroll origin at the first glyph even when the equation exceeds the measure. */
   .katex-display > .katex {
-    display: block !important;
+    display: block;
     width: max-content; margin-inline: auto; padding-inline: 0.15em;
-    max-width: none !important;
-    font-size: 1.32em !important;
-    line-height: 1.5 !important;
+    max-width: none;
+    font-size: 1.32em;
+    line-height: 1.5;
   }
   .katex { max-width: 100%; font-size: 1.1em; }
   :is(.ro-toc-title, .concept-formula-math, .tb-formula) .katex-display {
-    margin-block: 0.25em !important;
+    margin-block: 0.25em;
   }
 
   :is(.formatted-reply, .turn-message, .companion-drawer-reply, .wbv2-prompt, .classroom-block-body, .sc-markdown, .tb-blocks) {
@@ -43,14 +44,14 @@
   }
 
   :is(.formatted-reply, .turn-message, .wbv2-prompt, .tb-blocks) p:has(.katex) { max-width: 100%; overflow: auto hidden; }
-  :is(.formatted-reply, .turn-message, .tb-blocks) p:has(> .katex:only-child) {
+  :where(.formatted-reply, .turn-message, .tb-blocks) p[data-standalone-math="true"] {
     text-align: center; margin-block: 0.8em; padding-block: 0.25em;
   }
-  :is(.formatted-reply, .turn-message, .tb-blocks) p:has(> .katex:only-child) > .katex { font-size: 1.28em; }
+  :where(.formatted-reply, .turn-message, .tb-blocks) p[data-standalone-math="true"] > .katex { font-size: 1.28em; }
   .tb-blocks .tb-choice-text :is(p, .katex-display, .katex-display > .katex) {
-    text-align: left !important; margin: 0 !important;
+    text-align: left; margin: 0; padding: 0;
   }
-  .tb-blocks .tb-choice-text :is(p > .katex, .katex-display > .katex) { font-size: 1.1em !important; }
+  .tb-blocks .tb-choice-text :is(p, .katex-display) > .katex { font-size: 1.1em; }
 
   :is(.formatted-reply, .turn-message, .companion-drawer-reply, .wbv2-prompt, .classroom-block-body, .sc-markdown, .tb-blocks) {
     & :is(pre, table:not(.md-table, .tb-grid table)) {
