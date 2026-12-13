@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import type { Db, ReadTransaction } from '@mangekyo/kernel/host-api';
+import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { materialType } from '@mangekyo/module-content/views/text-material';
 import { assetType, textbookPageType } from '@mangekyo/module-content/views/asset-contract';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
@@ -8,13 +9,19 @@ import { studioLearner } from '../../core/identity.ts';
 import { openStrategicAlignment } from '../strategic-alignment.ts';
 
 const now = '2026-12-11T00:00:00Z';
+const board = (materialId: string) => ({
+  id: 'photo-' + materialId, type: intakeFactType, data: {
+    materialId, original: { mediaType: 'image/jpeg' }, extraction: { drafts: { schoolScene: 'blackboard', chapterId: '本章' } },
+  },
+});
 const rows = [
+  board('old'), board('new'),
   { id: 't2', type: triagePolicyType, data: { entries: [{ scopeId: '光学', tier: 'parked' }] } },
   { id: 'p2', type: textbookPageType, data: { title: '下章' } },
-  { id: 'new', type: materialType, data: { title: '较新名称', chapterId: '本章', savedAt: now } },
+  { id: 'new', type: materialType, data: { title: '较新名称', savedAt: now } },
   { id: 'p1', type: textbookPageType, data: { title: '本章' } },
   { id: 't1', type: triagePolicyType, data: { entries: [{ scopeId: '力学', tier: 'capped' }] } },
-  { id: 'old', type: materialType, data: { title: '较旧名称', chapterId: '本章', savedAt: now } },
+  { id: 'old', type: materialType, data: { title: '较旧名称', savedAt: now } },
   { id: 'current', type: assetType, data: { title: '本章' } },
   { id: 'next', type: assetType, data: { title: '下章' } },
   { id: 'extra', type: assetType, data: { title: '额外先修' } },

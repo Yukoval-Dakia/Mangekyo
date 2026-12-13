@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { api, ApiError, formatLearnerError, remember, remembered, requestId } from '../api';
 import { isRecord, readNumber, readTrimmed, safeParseJson } from '../shared/safe-values';
+import { schoolReliefNote } from '../shared/school-relief';
 import { Banner, Button, Chip, SurfaceCard, showUndoToast } from '../ui';
 import type { CampaignMode, RhythmPanelProps } from './types';
 
@@ -241,7 +242,7 @@ export function RhythmPanel({ campaignRecommendation, onCampaignChange }: Rhythm
   const daysToExam = arc?.daysToExam ?? info.daysToExam;
   const examTag = daysToExam === null || daysToExam === undefined ? '' : daysToExam === 0 ? ' · 今日考试' : ` · 距考试 ${daysToExam} 天`;
   const autoNotes = strategic ? [
-    pulse && pulse.relievedChapters.length ? `在学校经常练习，已减少练习量：${pulse.relievedChapters.map(c => c.label).join('、')}` : '',
+    schoolReliefNote(pulse?.relievedChapters ?? []),
     pulse && pulse.lookaheadPaving.length ? `下周先修铺路：${pulse.lookaheadPaving.map(p => p.label).join('、')}` : '',
     arc && arc.activeDormantScopeIds.length ? `暂时放下 ${arc.activeDormantScopeIds.length} 章，大考前再复习` : '',
   ].filter(Boolean) : [];

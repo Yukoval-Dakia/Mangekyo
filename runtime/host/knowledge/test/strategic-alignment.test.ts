@@ -33,46 +33,50 @@ it('serializes strategic patches, rejects stale revisions and undoes through the
   }, { postgres: Boolean(testDatabaseUrl) });
 });
 
-it('detects SchoolPulse high-frequency chapters from real capture.source and workbookAttempt facts without double-counting', async () => {
-  const deduped = extractRecentSchoolIngests([
-    { id: 'mat-1', type: 'activity.textMaterial', data: { title: '数列', savedAt: '2026-05-08T08:00:00.000Z' } },
-    {
-      id: 'paper-1',
-      type: 'activity.workbookPaper',
-      data: { title: '数列', materialId: 'mat-1', savedAt: '2026-05-08T08:01:00.000Z', questions: [{ id: 'q1' }] },
+it('MAN-312 数字卷和重复提交不计入校内进度，关联的纸卷原件只计一次', () => {
+  const savedAt = '2026-05-08T08:00:00.000Z';
+  const paper = { title: '数列模拟卷', materialId: 'mat-1', savedAt, questions: Array(12).fill({}) };
+  const rows = [
+    { id: 'mat-1', type: 'activity.textMaterial', data: { title: paper.title, savedAt } },
+    { id: 'paper-1', type: 'activity.workbookPaper', data: paper },
+    ...['a1', 'a2'].map(id => ({
+      id, type: 'activity.workbookAttempt', data: { paperId: 'paper-1', submittedAt: savedAt, paper },
+    })),
+  ];
+  expect(extractRecentSchoolIngests(rows)).toEqual([]);
+  const scan = {
+    id: 'scan', type: 'activity.intakeDocument', data: {
+      materialId: 'mat-1', original: { mediaType: 'application/pdf' },
+      extraction: { drafts: { schoolScene: 'exam_paper', chapterId: '数列', questions: [{}] } },
     },
-    {
-      id: 'att-1',
-      type: 'activity.workbookAttempt',
-      data: {
-        paperId: 'paper-1',
-        submittedAt: '2026-05-08T09:00:00.000Z',
-        paper: { title: '数列', materialId: 'mat-1', questions: [{ id: 'q1' }] },
-      },
-    },
+  };
+  expect(extractRecentSchoolIngests([...rows, scan])).toEqual([
+    { id: 'mat-1', chapterId: '数列', chapterLabel: paper.title, ingestedAt: savedAt, sourceKind: 'paper', itemCount: 1 },
   ]);
-  expect(deduped).toHaveLength(1);
-  expect(deduped[0]).toMatchObject({ id: 'att-1', chapterId: '数列', sourceKind: 'paper', itemCount: 1 });
+});
 
+it('MAN-312 文本、普通 PDF 和线上答卷附件不能凭标题或文件格式触发减负', () => {
+  const recordedAt = '2026-05-08T09:00:00.000Z';
+  const unit = { title: '数列模拟卷', blocks: [] };
+  const capture = { recordedAt, unit, originals: [{ mediaType: 'image/jpeg' }] };
+  expect(extractRecentSchoolIngests([
+    { id: 'text', type: 'capture.source', data: { kind: 'text', recordedAt, unit, originals: [] } },
+    { id: 'attachment', type: 'capture.source', data: { ...capture, kind: 'photo', workbookAttachment: { paperId: 'p' } } },
+    { id: 'pdf', type: 'capture.source', data: {
+      kind: 'pdf', recordedAt, unit: { title: '读书摘记', blocks: [] }, originals: [{ mediaType: 'application/pdf' }],
+    } },
+    { id: 'notes', type: 'activity.intakeDocument', data: {
+      title: '数列模拟卷', savedAt: recordedAt, original: { mediaType: 'text/plain' },
+    } },
+  ])).toEqual([]);
+});
+
+it('MAN-312 线上交两次卷不减负，同章纸卷回传达到阈值后才减负', async () => {
   await withLearnerDatabase(studioLearner, async db => {
     const [activity, capture] = await loadStudioTestModules('activity', 'capture');
     const { send } = studioTestCommands(db, [activity, capture], 'school-pulse', 'storage');
-    const sourceId1 = stableId('src', 'seq-1');
     const paperId = stableId('paper', 'seq-1');
-    const attemptId = stableId('attempt', 'seq-1');
-
-    await send(captureSourceCommand, 'ingest-seq-1', {
-      id: sourceId1,
-      purpose: ['storage'],
-      envelope: {
-        kind: 'text',
-        occurredAt: '2026-05-08T09:00:00.000Z',
-        recordedAt: '2026-05-08T09:00:00.000Z',
-        retentionPolicy: 'retained',
-        originals: [],
-        unit: { kind: 'capture', title: '数列', blocks: [] },
-      },
-    });
+    const service = openStrategicAlignment(db, { now: () => '2026-05-10T12:00:00.000Z' });
     await send('activity.saveWorkbookPaper', 'save-paper-seq', {
       id: paperId,
       data: {
@@ -82,12 +86,28 @@ it('detects SchoolPulse high-frequency chapters from real capture.source and wor
         questions: [{ id: 'q1', kind: 'numeric', prompt: '1+2=?', answer: 3, tolerance: 0, unit: null, explanation: null }],
       },
     });
-    await send('activity.submitWorkbookAttempt', 'submit-attempt-seq', {
-      id: attemptId,
-      data: { paperId, requestId: 'req-seq-attempt-1', submittedAt: '2026-05-09T10:00:00.000Z', answers: { q1: '3' } },
-    });
+    for (const n of [1, 2]) {
+      await send('activity.submitWorkbookAttempt', 'submit-seq-' + n, {
+        id: stableId('attempt', 'seq-' + n),
+        data: { paperId, requestId: 'req-seq-' + n, submittedAt: '2026-05-09T10:00:00.000Z', answers: { q1: '3' } },
+      });
+    }
+    const digital = await service.getAlignment();
+    expect(digital.schoolPulse).toMatchObject({ activeChapterId: null, autoRelievedChapterIds: [], relievedChapters: [] });
+    expect(applySchoolPulseRelief([{ id: 'extra', chapterId: '数列' }], digital.schoolPulse).kept).toHaveLength(1);
 
-    const service = openStrategicAlignment(db, { now: () => '2026-05-10T12:00:00.000Z' });
+    for (const n of [1, 2]) {
+      const id = stableId('src', 'seq-' + n);
+      await send(captureSourceCommand, 'return-seq-' + n, {
+        id, purpose: ['storage'],
+        envelope: {
+          kind: 'paper-return', occurredAt: null, recordedAt: '2026-05-09T11:00:00.000Z', retentionPolicy: 'retained',
+          originals: [{ name: 'seq.jpg', mediaType: 'image/jpeg', size: 2048, sha256: String(n).repeat(64), blobRef: id }],
+          unit: { kind: 'capture', title: '数列', blocks: [] },
+        },
+      });
+      if (n === 1) expect((await service.getAlignment()).schoolPulse.relievedChapters).toEqual([]);
+    }
     const snap = await service.getAlignment();
     expect(snap.schoolPulse.activeChapterId).toBe('数列');
     expect(snap.schoolPulse.autoRelievedChapterIds).toEqual(['数列']);
@@ -136,7 +156,7 @@ it('commits real policy/phase state changes on action=decide and atomically reve
   }, { postgres: Boolean(testDatabaseUrl) });
 });
 
-it('MAN-59: photographed blackboard + homework_sheet + syllabus_toc drive SchoolPulse relief, lookaheadPaving, and paperPageRoutes', async () => {
+it('MAN-59 板书、作业单和目录照片驱动校内减负、先修铺路和纸质划题路线', async () => {
   await withLearnerDatabase(studioLearner, async db => {
     const [capture, content] = await loadStudioTestModules('capture', 'content');
     const { send } = studioTestCommands(db, [capture, content], 'photo-pulse', 'storage', {

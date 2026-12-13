@@ -3,7 +3,7 @@ import {
   commandId, isKernelErrorKind, listLiveFactRows, readCurrentValueDerivations, readRecordedCommand,
   type CommandReceipt, type Db, type Json, type LearnerId, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import { workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
+import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import {
@@ -16,7 +16,9 @@ import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge
 import { campaignArcType, normalizeCampaignArcPhase } from '@mangekyo/module-plan/views/campaign-arc';
 import { subjectPostureType } from '@mangekyo/module-plan/views/capacity-ledger';
 import { planRuleType } from '@mangekyo/module-plan/views/rules';
-import type { ChapterSequenceUnit, KnownPrereqMastery, RecentSchoolIngest, SchoolPulseResult } from '@mangekyo/module-plan/views/school-pulse';
+import type {
+  ChapterSequenceUnit, KnownPrereqMastery, RecentSchoolIngest, SchoolPulseResult,
+} from '@mangekyo/module-plan/views/school-pulse';
 import {
   ALIGNMENT_UNDO_WINDOW_MS, alignmentDecisionType, extractStrategicStateFromFacts, projectStrategicAlignment,
   StrategicInputError, type RawStrategicFactRow, type StrategicAlignmentAction, type StrategicAlignmentSnapshot,
@@ -31,10 +33,7 @@ import { buildPaperPageRouteSummary, type PaperPageRouteSummaryItem } from './pa
 
 const [saveCommand, undoCommand] = ['plan.saveStrategicAlignment', 'plan.undoStrategicAlignment'] as const;
 const FACT_TYPES = new Set<string>([campaignArcType, triagePolicyType, subjectPostureType, alignmentDecisionType, planRuleType]);
-const INGEST_KINDS = new Map<string, NonNullable<RecentSchoolIngest['sourceKind']>>([
-  [captureSourceType, 'handout'], [intakeFactType, 'notes'], [materialType, 'notes'],
-  [workbookPaperType, 'paper'], [workbookAttemptType, 'paper'],
-]);
+const INGEST_TYPES = [captureSourceType, intakeFactType, materialType, workbookAttemptType];
 const GRAPH_TYPES = new Set<string>([knowledgeEdgeType, textbookPageType, assetType]);
 export type SchoolPaperPageRoute = PaperPageRouteSummaryItem & {
   readonly materialId: string; readonly triageId: string; readonly title: string;
@@ -51,38 +50,32 @@ type RouteSource = {
 };
 const arr = (v: unknown): readonly unknown[] => (Array.isArray(v) ? v : []);
 const SCENE_SOURCE_KIND = { homework_sheet: 'homework', blackboard: 'notes', exam_paper: 'paper' } as const;
-const schoolPaper = (type: string, d: Record<string, unknown>) =>
-  type === workbookAttemptType ? asObj(d.paper) : type === workbookPaperType ? d : undefined;
 function* schoolSources(rows: readonly RawStrategicFactRow[]) {
   const intakeByMat = new Map<string, Record<string, unknown>>();
   const materialIds = new Set<string>();
-  const attempted = new Set<string>();
-  const paperMaterials = new Set<string>();
   for (const { id, type, data } of rows) {
-    const d = asObj(data);
-    const materialId = str(schoolPaper(type, d)?.materialId);
-    if (materialId) paperMaterials.add(materialId);
-    if (type === intakeFactType && str(d.materialId)) intakeByMat.set(str(d.materialId), d);
+    if (type === intakeFactType && str(data.materialId)) intakeByMat.set(str(data.materialId), data);
     if (type === materialType) materialIds.add(id);
-    if (type === workbookAttemptType && str(d.paperId)) attempted.add(str(d.paperId));
   }
   for (const { id, type, data } of rows) {
-    const d = asObj(data);
-    const mat = type === intakeFactType ? str(d.materialId) : '';
-    if (type === workbookPaperType && attempted.has(id)) continue;
-    if (type === materialType && paperMaterials.has(id)) continue;
-    if (mat && (materialIds.has(mat) || paperMaterials.has(mat))) continue;
-    const intake = type === materialType ? intakeByMat.get(id) : undefined;
-    yield { id, type, d, matId: mat || id, intake };
+    if (type === captureSourceType) {
+      if (data.workbookAttachment || !arr(data.originals).length) continue;
+      if (data.kind !== 'photo' && data.kind !== 'pdf' && data.kind !== 'paper-return') continue;
+      yield { id, matId: id, d: data, envelope: data, intake: undefined };
+      continue;
+    }
+    // 交入记录保存原件和识别结果，配对的材料卡保存交入时间。转成练习卷后仍只算这份原件。
+    const intake = type === materialType ? intakeByMat.get(id) : type === intakeFactType ? data : undefined;
+    if (!intake || (type === intakeFactType && materialIds.has(str(intake.materialId)))) continue;
+    const media = str(asObj(intake.original).mediaType);
+    if (!media.startsWith('image/') && media !== 'application/pdf') continue;
+    yield { id, matId: str(intake.materialId) || id, d: data, envelope: asObj(intake.envelope), intake };
   }
 }
 
-function schoolIngest(type: string, d: Record<string, unknown>, intake?: Record<string, unknown>) {
-  const paper = schoolPaper(type, d);
-  const envelope = type === intakeFactType ? asObj(d.envelope) : type === captureSourceType ? d : undefined;
-  const title = str(d.title) || str(paper?.title) || str(intake?.title) || str(asObj(envelope?.unit).title);
-  const ingestedAt = str(d.ingestedAt) || str(d.createdAt) || str(d.savedAt) ||
-    (type === workbookAttemptType ? str(d.submittedAt) : str(envelope?.recordedAt) || str(envelope?.occurredAt));
+function schoolIngest(d: Record<string, unknown>, envelope: Record<string, unknown>, intake?: Record<string, unknown>) {
+  const title = str(d.title) || str(intake?.title) || str(asObj(envelope.unit).title);
+  const ingestedAt = str(d.ingestedAt) || str(d.createdAt) || str(d.savedAt) || str(envelope.recordedAt) || str(envelope.occurredAt);
   const ext = asObj(intake?.extraction ?? d.extraction);
   const drafts = asObj(ext.drafts);
   const questions = arr(drafts.questions).map(asObj);
@@ -91,8 +84,7 @@ function schoolIngest(type: string, d: Record<string, unknown>, intake?: Record<
   const meta = normalizeSchoolPulseMeta({ ...drafts, ...ext }, inferSchoolPulseMetadataFromText(title, body));
   const chapterId = str(d.chapterId) || meta.chapterId || str(d.topic) || arr(ext.conceptTags).map(str).find(Boolean) ||
     questions.flatMap(q => arr(q.conceptTags).map(str)).find(Boolean) || title;
-  const kind = type === captureSourceType && d.kind === 'paper-return' ? 'paper' : INGEST_KINDS.get(type);
-  return { title, ingestedAt, paper, questions, meta, chapterId, kind } as const;
+  return { title, ingestedAt, questions, meta, chapterId };
 }
 
 function analyzeSchoolIngests(rows: readonly RawStrategicFactRow[]) {
@@ -110,10 +102,14 @@ function analyzeSchoolIngests(rows: readonly RawStrategicFactRow[]) {
     if (stats.total) attemptStats.set(topic, stats);
   }
   let chapterSequence: readonly SchoolChapterEntry[] = [];
-  for (const { id, type, d, matId, intake } of schoolSources(rows)) {
-    const { title, ingestedAt, paper, questions, meta, chapterId, kind } = schoolIngest(type, d, intake);
-    const feedback = type === workbookAttemptType ? arr(d.feedback) : [];
-    if (feedback.length) recordAttempt(str(paper?.chapterId) || str(paper?.topic) || title, feedback);
+  // 站内答卷只提供掌握度反馈，不能证明校内练习或增加交入次数。
+  for (const { type, data } of rows) {
+    if (type !== workbookAttemptType) continue;
+    const paper = asObj(data.paper);
+    recordAttempt(str(paper.chapterId) || str(paper.topic) || str(paper.title), arr(data.feedback));
+  }
+  for (const { id, d, matId, envelope, intake } of schoolSources(rows)) {
+    const { title, ingestedAt, questions, meta, chapterId } = schoolIngest(d, envelope, intake);
     if (!chapterSequence.length && meta.chapterSequence?.length) chapterSequence = meta.chapterSequence;
     if (meta.paperPageRoute?.length && !routes.has(matId)) {
       routes.set(matId, {
@@ -121,12 +117,13 @@ function analyzeSchoolIngests(rows: readonly RawStrategicFactRow[]) {
       });
     }
     if (meta.schoolScene === 'syllabus_toc' || !chapterId || !ingestedAt) continue;
-    const sourceKind = meta.schoolScene ? SCENE_SOURCE_KIND[meta.schoolScene] : kind;
-    const itemCount = arr(paper?.questions).length || feedback.length || questions.length ||
+    if (!meta.schoolScene && envelope.kind !== 'paper-return' && !questions.length && !meta.paperPageRoute?.length) continue;
+    const sourceKind = meta.schoolScene ? SCENE_SOURCE_KIND[meta.schoolScene] : 'paper';
+    const itemCount = questions.length ||
       meta.paperPageRoute?.reduce((n, r) => n + r.items.length, 0);
     recent.push({
       id, chapterId, ingestedAt, chapterLabel: meta.chapterTitle || title || chapterId,
-      ...(sourceKind ? { sourceKind } : {}), ...(itemCount ? { itemCount } : {}),
+      sourceKind, ...(itemCount ? { itemCount } : {}),
     });
   }
   return { recentIngests10d: recent, chapterSequence, routeSources: [...routes.values()], attemptStats };
@@ -271,7 +268,7 @@ export function openStrategicAlignment(db: Db, options: { readonly learner?: Lea
     tx: ReadTransaction, params?: URLSearchParams, at?: string,
   ): Promise<StrategicAlignmentHostSnapshot> => {
     const [facts, cognitionRows, forecastRows] = await Promise.all([
-      queryFacts(tx, [...FACT_TYPES, ...INGEST_KINDS.keys(), ...GRAPH_TYPES]),
+      queryFacts(tx, [...FACT_TYPES, ...INGEST_TYPES, ...GRAPH_TYPES]),
       readCurrentValueDerivations<unknown>(tx, 'learner.cognition', 8).catch(() => []),
       readCurrentValueDerivations<unknown>(tx, 'predict.forecast', 24).catch(() => []),
     ]);
