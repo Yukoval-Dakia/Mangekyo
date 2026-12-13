@@ -33,8 +33,10 @@ import { purposeAllows, trySync } from '../core/read-support.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import { readShadowEvidence, shadowCarePaused, shadowContextBasis } from './shadow-observations.ts';
+import { openWorkbookQuestionSources } from './source-read.ts';
 import {
-  createRecallTimeHorizon, isStudyRecollection, permitsCompanionRecall, permitsRecallFact, recallDate, workbookRecallExcerpt,
+  createRecallTimeHorizon, isStudyRecollection, permitsCompanionRecall, permitsRecallFact,
+  recallDate, workbookRecallExcerpt, workbookRecallItemId,
 } from './companion-recall.ts';
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -279,6 +281,39 @@ async function firstForPurpose<T>(purposes: readonly string[], read: (purpose: s
   return undefined;
 }
 
+export async function openAuthorizedWorkbookRecall(
+  tx: ReadTransaction,
+  submission: FactSnapshot,
+  itemId: string | undefined,
+  purposes: readonly string[],
+  held: ReadonlySet<string>,
+  recipientCheck: (fact: FactSnapshot) => boolean | Promise<boolean> = () => true,
+): Promise<{ readonly excerpt: string; readonly basis: ContextBasis } | undefined> {
+  const targetItem = workbookRecallItemId(submission.value, itemId);
+  if (!targetItem) return;
+  const excerpt = workbookRecallExcerpt(submission.value, targetItem);
+  if (!excerpt) return;
+  return firstForPurpose(purposes, async purpose => {
+    if (!purposeAllows(submission.purpose, purpose)) return;
+    const tracked: { fact: FactSnapshot; mode: 'pinned' | 'following' }[] = [];
+    let opened: Awaited<ReturnType<typeof openWorkbookQuestionSources>>;
+    try {
+      opened = await openWorkbookQuestionSources(tx, submission, {
+        purpose,
+        maySend: fact => !held.has(fact.ref.id) && permitsRecallFact(fact),
+        track: (fact, mode) => { tracked.push({ fact, mode: mode ?? 'following' }); },
+      }, targetItem);
+    } catch {
+      return undefined;
+    }
+    if (!opened) return;
+    for (const { fact } of tracked) {
+      if (held.has(fact.ref.id) || !permitsRecallFact(fact) || !(await recipientCheck(fact))) return;
+    }
+    return { excerpt, basis: tracked.map(({ fact, mode }) => toWitness(fact, mode)) };
+  });
+}
+
 async function liveAnchors(input: AssembleLearnerContextInput, purposes: readonly string[], readers: FactReaders) {
   const anchors: ContextCandidateItem[] = [];
   if (input.currentObject) {
@@ -424,16 +459,27 @@ export function createLearnerContextAssembler(
         preOmissions.push({ cause: 'budget', blockId: 'B5', count: playbooks.length - selected.length });
       candidates.push(...selected, ...await liveAnchors(input, effectivePurposeMask, factReaders));
       for (const row of freshRaw) {
-        if (heldFactIds.has(row.id) || !(await input.recipientCheck(toSnapshot(tx, row)))) continue;
-        const text = companion && row.type === 'activity.workbookAttempt'
-          ? asStr(workbookRecallExcerpt(row.data), 140)
-          : rawEvidenceText(row);
+        const snapshot = toSnapshot(tx, row);
+        if (heldFactIds.has(row.id) || !(await input.recipientCheck(snapshot))) continue;
+        let text = rawEvidenceText(row);
+        let basis: ContextBasis = [];
+        if (companion && row.type === 'activity.workbookAttempt') {
+          const verified = await openAuthorizedWorkbookRecall(
+            tx, snapshot, undefined, effectivePurposeMask, heldFactIds, input.recipientCheck,
+          );
+          if (!verified) {
+            preOmissions.push({ cause: 'purpose_denied', blockId: 'B7', count: 1 });
+            continue;
+          }
+          text = asStr(verified.excerpt, 140);
+          basis = verified.basis;
+        }
         const date = companion ? recallDate(row.data) : undefined;
         if (date !== undefined) occurredAt.set(row.id, date);
         if (text) candidates.push({
           blockId: 'B7', provenance: 'learner_declared', factId: row.id, rev: row.currentRev, epoch: String(row.accessEpoch),
           factType: row.type, text, sourceLabel: companion ? '先前作答' : '最新原始证据（巩固未追平直读）',
-          conclusionTier: 'explicit', priority: 36,
+          conclusionTier: 'explicit', priority: 36, ...(basis.length ? { basis } : {}),
         });
       }
 

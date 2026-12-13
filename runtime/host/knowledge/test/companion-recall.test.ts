@@ -1,9 +1,9 @@
 import { expect, it } from 'vitest';
-import { factId } from '@mangekyo/kernel/host-api';
+import { factId, listLiveFactRows } from '@mangekyo/kernel/host-api';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { openMemoryManagement } from '../../companion/memory-management.ts';
-import { loadStudioTestModules } from '../../companion/test/modules.ts';
+import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { mutateFactAccess, seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
 import { createRecallTimeHorizon, permitsCompanionRecall } from '../companion-recall.ts';
 import { createLearnerContextAssembler } from '../learner-context.ts';
@@ -32,19 +32,36 @@ it('MAN-128 使用本地日历和注入的时间判断记忆距离', () => {
 it('MAN-128 同伴动态记忆自然呈现，保留见证并在每轮复验授权、暂停和暂不带入', async () => {
   await withLearnerDatabase(studioLearner, async db => {
     const host = studioHost(db);
-    const old = '2026-11-12T10:20:30Z';
+    const modules = await loadStudioTestModules('activity', 'companion', 'content');
+    const [activity, companion] = modules;
+    const { send } = studioTestCommands(db, modules, 'man128', 'teaching');
+    const old = '2026-11-12T10:20:30.000Z';
+    const paperId = id('paper');
     const attempts = ['first', 'second', 'third'].map(key => id(key));
-    const attempt = {
-      submittedAt: old, answers: { q: '先画向量图' },
-      paper: { questions: [{ id: 'q', prompt: '画出物体的受力图' }] },
-      feedback: [{ questionId: 'q', result: 'incorrect' }],
-    };
+    await send('activity.saveWorkbookPaper', 'paper', {
+      id: paperId,
+      data: {
+        title: '受力分析练习', materialId: null, savedAt: old,
+        questions: [{ id: 'q', kind: 'numeric', prompt: '画出物体的受力图', answer: 2, tolerance: 0, unit: null, explanation: null }],
+      },
+    }, 'storage');
+    await send('activity.setWorkspaceTeaching', 'paper-use', { id: paperId, expectedRev: 1, enabled: true }, 'storage');
+    for (const [idx, attemptId] of attempts.entries()) {
+      await send('activity.submitWorkbookAttempt', `att-${idx}`, {
+        id: attemptId, data: { paperId, requestId: `man128-att-${idx}`, submittedAt: old, answers: { q: '1' } },
+      }, 'storage');
+      await send('activity.setWorkspaceTeaching', `att-use-${idx}`, { id: attemptId, expectedRev: 1, enabled: true }, 'storage');
+    }
+    const attemptRows = await host.snapshot(tx => listLiveFactRows(tx, { types: ['activity.workbookAttempt'] }));
+    const attemptRefs = attempts.map(aid => {
+      const row = attemptRows.find(r => r.id === aid)!;
+      return { id: aid, rev: row.currentRev, accessEpoch: String(row.accessEpoch), itemId: 'q' };
+    });
     await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
-      for (const attemptId of attempts) await seedStudioFact(tx, tick, attemptId, 'activity.workbookAttempt', attempt, enabled);
       await seedStudioFact(tx, tick, id('crystal'), 'companion.mistakeCrystal', {
         conceptId: id('concept'), patternKey: 'vectors',
-        sourceRefs: attempts.map(id => ({ id, rev: 1, accessEpoch: '0', itemId: 'q' })),
-        rule: `${old} learner.errorCrystallization ${id('rule')}：列受力方程先选正方向`,
+        sourceRefs: attemptRefs,
+        rule: `2026-11-12T10:20:30Z learner.errorCrystallization ${id('rule')}：列受力方程先选正方向`,
       }, enabled);
     }));
     const analogy = '我把分数类比成披萨，分母告诉我切成几份';
@@ -79,19 +96,66 @@ it('MAN-128 同伴动态记忆自然呈现，保留见证并在每轮复验授�
     expect(recalls(await assemble('ephemeral_24h'))).toEqual([]);
     expect(recalls(await assemble('standard', true))).toEqual([]);
 
-    const preview = (key: string, epoch = '0') => host.snapshot(tx => readRecallPreview(tx, id(key), 1, epoch, new Date(now)));
+    const preview = (key: string, rev = 1, epoch = '0') =>
+      host.snapshot(tx => readRecallPreview(tx, id(key), rev, epoch, new Date(now)));
     expect(await preview('crystal')).toEqual({ excerpt: '画出物体的受力图' });
     expect(await preview('analogy')).toEqual({ excerpt: analogy });
-    expect(await preview('analogy', '1')).toBeUndefined();
+    expect(await preview('analogy', 1, '1')).toBeUndefined();
     expect(await preview('parents')).toBeUndefined();
     await mutateFactAccess(db, attempts[0]!, { purpose: ['storage'], bumpEpoch: true });
     expect(await preview('crystal')).toBeUndefined();
     expect((await assemble()).witnesses.map(w => w.id)).toEqual([id('analogy')]);
 
-    const [activity, companion] = await loadStudioTestModules('activity', 'companion');
-    const memory = openMemoryManagement(db, activity, companion);
+    const memory = openMemoryManagement(db, activity!, companion!);
     expect(await memory.manage(id('analogy'), { action: 'hold', requestId: 'man128-hold-01' })).toMatchObject({ status: 'held' });
     expect(await preview('analogy')).toBeUndefined();
     expect(recalls(await assemble())).toEqual([]);
+  }, { postgres: false });
+});
+
+it('MAN-128 召回冻结题面前复验题源与接收人授权并将依赖纳入见证', async () => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const host = studioHost(db);
+    const modules = await loadStudioTestModules('activity', 'content');
+    const { send } = studioTestCommands(db, modules, 'man128-src', 'teaching');
+    const old = '2026-11-12T10:20:30.000Z';
+    const matId = id('src-mat'), paperId = id('src-paper'), attemptId = id('src-attempt');
+    await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, matId, 'activity.textMaterial', {
+        title: '力学讲义', text: '受力分析例题',
+      }, enabled);
+    }));
+    await send('activity.saveWorkbookPaper', 'src-paper', {
+      id: paperId,
+      data: {
+        title: '讲义配套卷', materialId: matId, savedAt: old,
+        questions: [{ id: 'q1', kind: 'numeric', prompt: '求斜面滑块加速度', answer: 5, tolerance: 0, unit: null, explanation: null }],
+      },
+    }, 'storage');
+    await send('activity.setWorkspaceTeaching', 'src-paper-use', { id: paperId, expectedRev: 1, enabled: true }, 'storage');
+    await send('activity.submitWorkbookAttempt', 'src-att', {
+      id: attemptId, data: { paperId, requestId: 'man128-src-att', submittedAt: old, answers: { q1: '3' } },
+    }, 'storage');
+    await send('activity.setWorkspaceTeaching', 'src-att-use', { id: attemptId, expectedRev: 1, enabled: true }, 'storage');
+    const [attRow] = await host.snapshot(tx => listLiveFactRows(tx, { types: ['activity.workbookAttempt'] }));
+
+    const assembleWith = (denyId?: string) => host.snapshot(tx =>
+      createLearnerContextAssembler(tx, { companionRecall: { carePaused: false } }).assemble({
+        ...input, privacyProfile: 'standard', query: '斜面滑块怎么做？',
+        recipientCheck: async fact => fact.ref.id !== denyId,
+      }));
+    const ok = await assembleWith();
+    expect(recalls(ok).map(b => b.renderedText).join('\n')).toContain('求斜面滑块加速度');
+    expect(ok.witnesses.map(w => w.id)).toEqual(expect.arrayContaining([attemptId, paperId, matId]));
+    expect(await host.snapshot(tx => readRecallPreview(tx, attemptId, attRow!.currentRev, String(attRow!.accessEpoch), new Date(now))))
+      .toEqual({ excerpt: '求斜面滑块加速度' });
+
+    const deniedByRecipient = await assembleWith(matId);
+    expect(recalls(deniedByRecipient).map(b => b.renderedText).join('\n')).not.toContain('求斜面滑块加速度');
+
+    await mutateFactAccess(db, matId, { purpose: ['storage'], bumpEpoch: true });
+    expect(recalls(await assembleWith()).map(b => b.renderedText).join('\n')).not.toContain('求斜面滑块加速度');
+    expect(await host.snapshot(tx => readRecallPreview(tx, attemptId, attRow!.currentRev, String(attRow!.accessEpoch), new Date(now))))
+      .toBeUndefined();
   }, { postgres: false });
 });

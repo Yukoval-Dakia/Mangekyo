@@ -7,11 +7,13 @@ import { arr, rec } from '@mangekyo/module-learner/views/mastery';
 import { teachingRead } from '../core/identity.ts';
 import { trySync } from '../core/read-support.ts';
 import { openFactWith } from './claim-evidence.ts';
-import { cleanRecallExcerpt, isStudyRecollection, permitsCompanionRecall, recallText, workbookRecallExcerpt } from './companion-recall.ts';
-import { memoryBasis } from './learner-context.ts';
+import { cleanRecallExcerpt, isStudyRecollection, permitsCompanionRecall, recallText } from './companion-recall.ts';
+import { memoryBasis, openAuthorizedWorkbookRecall } from './learner-context.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 
-function originalExcerpt(source: FactSnapshot, root: FactSnapshot) {
+async function originalExcerpt(
+  tx: ReadTransaction, source: FactSnapshot, root: FactSnapshot, held: ReadonlySet<string>,
+): Promise<string> {
   const data = rec(source.value);
   if (root.type === 'companion.memoryAssertion' && isExtractedUnderstanding(root.value)) {
     const understanding = trySync(() => extractedUnderstanding(root.value));
@@ -29,7 +31,8 @@ function originalExcerpt(source: FactSnapshot, root: FactSnapshot) {
     const rootData = rec(root.value);
     const ref = [...arr(rootData.sourceRefs), ...arr(rootData.evidence_refs), ...arr(rootData.evidence)]
       .map(rec).find(ref => ref.id === source.ref.id);
-    return workbookRecallExcerpt(data, typeof ref?.itemId === 'string' ? ref.itemId : undefined);
+    const itemId = typeof ref?.itemId === 'string' ? ref.itemId : undefined;
+    return (await openAuthorizedWorkbookRecall(tx, source, itemId, ['teaching'], held))?.excerpt ?? '';
   }
   return '';
 }
@@ -65,7 +68,7 @@ export async function readRecallPreview(
     sources.push(root);
   }
   for (const source of sources) {
-    const original = originalExcerpt(source, root);
+    const original = await originalExcerpt(tx, source, root, held);
     if (!permitsCompanionRecall(source.type, source.value, source.purpose, original)) continue;
     const excerpt = cleanRecallExcerpt(original);
     if (excerpt) return { excerpt: [...excerpt].slice(0, 360).join('') };

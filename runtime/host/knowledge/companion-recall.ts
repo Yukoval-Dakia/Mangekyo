@@ -42,11 +42,17 @@ export function isStudyRecollection(text: string): boolean {
 export const permitsRecallFact = (fact: { type: string; value: unknown; purpose: readonly string[] }) =>
   permitsCompanionRecall(fact.type, fact.value, fact.purpose);
 
+export function workbookRecallItemId(value: unknown, itemId?: string): string | undefined {
+  if (typeof itemId === 'string' && itemId) return itemId;
+  const feedback = arr(rec(value).feedback).map(rec);
+  const hit = feedback.find(row => row.result === 'incorrect' || row.result === 'partial')?.questionId;
+  return typeof hit === 'string' && hit ? hit : undefined;
+}
+
 export function workbookRecallExcerpt(value: unknown, itemId?: string): string {
   const data = rec(value);
-  const feedback = arr(data.feedback).map(rec);
-  const item = itemId ?? feedback.find(row => row.result === 'incorrect' || row.result === 'partial')?.questionId;
-  if (typeof item !== 'string') return '';
+  const item = workbookRecallItemId(data, itemId);
+  if (!item) return '';
   const answer = rec(data.answers)[item];
   const question = arr(rec(data.paper).questions).map(rec).find(question => question.id === item);
   return recallText(question?.prompt) || (typeof answer === 'number' ? String(answer) : recallText(answer));
