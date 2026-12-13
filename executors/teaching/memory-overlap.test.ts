@@ -155,7 +155,7 @@ function runTurn(jit: boolean, revoke?: 'before' | 'after') {
       execute: unused, onDelivered: unused, commit: async () => [], hasPending: () => false, used: () => false,
     }),
     openLearningTools: () => ({
-      freezeDiscoveredTools: true, definitions: learningHostDefinitions(true, ['tutoring']),
+      definitions: learningHostDefinitions(true, ['tutoring']),
       execute: unused, writeKeys: unused, preparePython: unused, authorizeHandles: unused, writes: () => [],
     }),
   });

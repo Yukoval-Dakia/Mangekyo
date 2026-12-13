@@ -5,6 +5,7 @@ import {
   defineToolSpec,
   extractJsonObject,
   extractJsonValue,
+  findToolsSpec,
   PromptComposer,
   repairInvalidJsonEscapes,
   salvageTruncatedArray,
@@ -140,6 +141,10 @@ describe('@mangekyo/executor-agent-platform JsonRepair, ToolRegistry & PromptCom
     const plain = new ToolRegistry({ specs, toolSurface: { kind: 'resident', archive: false } });
     expect(names(plain)).toEqual(['read']);
     expect(names(plain, ['detail'])).toEqual(['read', 'detail']);
+    const explicitFind = new ToolRegistry({ specs: [...specs, findToolsSpec], toolSurface: { kind: 'resident', archive: false } });
+    expect(names(explicitFind)).toEqual(['read', 'find_tools']);
+    expect(names(explicitFind, ['detail'])).toEqual(['read', 'detail', 'find_tools']);
+    expect(explicitFind.has('call_discovered_tool')).toBe(true);
     expect(names(new ToolRegistry({ specs }))).toEqual(['read', 'open_tool_result']);
     const frozen = new ToolRegistry({ specs: [resident], toolSurface: { kind: 'progressive', archive: true } });
     expect(names(frozen)).toEqual(['read', 'open_tool_result']);
