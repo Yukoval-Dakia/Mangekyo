@@ -1,8 +1,9 @@
 import { useId, type ReactNode } from 'react';
 import { evaluateMathExpr } from '@mangekyo/presentation-runtime/math-expr';
 import { sanitizeStreamingSvgPath, type MkxAttribute, type MkxElement } from '@mangekyo/presentation-runtime/mkx';
-import { brush, content, numbers, numeric, raw, shown, text, type NodeProps, type Values } from './bindings.ts';
+import { brush, content, format, numbers, numeric, raw, shown, text, type NodeProps, type Values } from './bindings.ts';
 import { binding } from './capture.ts';
+import { sampleSvgPath } from './drawing.ts';
 import { MkxDrawLayer } from './MkxDrawLayer.tsx';
 import { clamp, dragRange, MkxDrag, type Box } from './MkxDrag.tsx';
 
@@ -178,18 +179,55 @@ export function MkxStage({ node, scene }: NodeProps) {
   return <>
     {layers.length ? <MkxDrawLayer node={node} scene={scene} layers={layers} box={local} marker={marker} render={render} />
       : !scene.simple && render()}
-    {scene.simple && <DragInputs node={node} scene={scene} box={local} />}
+    {scene.simple && <DragInputs stage={node} node={node} scene={scene} box={local} />}
   </>;
 }
 
-function DragInputs({ node, scene, box }: NodeProps & { box: Box }) {
+function findStagePath(parent: MkxElement, pathName: string): string {
+  const targetId = pathName.replace(/^#/, '');
+  for (const child of parent.children) {
+    if (child.kind !== 'element') continue;
+    if (child.tag === 'Path' && raw(child.attrs.id) === targetId) return raw(child.attrs.d);
+    if (child.tag === 'Group') {
+      const nested = findStagePath(child, pathName);
+      if (nested) return nested;
+    }
+  }
+  return '';
+}
+
+function DragInputs({ stage, node, scene, box }: NodeProps & { stage: MkxElement; box: Box }) {
   return <>{node.children.map((child, i) => {
     if (child.kind !== 'element') return null;
-    if (child.tag === 'Group') return <DragInputs key={i} node={child} scene={scene} box={box} />;
+    if (child.tag === 'Group') return <DragInputs key={i} stage={stage} node={child} scene={scene} box={box} />;
     const target = binding({ node: child, scene });
     if (!target || child.tag !== 'Drag') return null;
+    const onPath = child.attrs.mode === 'onPath';
     const point = child.attrs.mode !== 'angle' && !['x', 'y'].includes(raw(child.attrs.axis));
     const range = dragRange(child, scene.vars, box);
+    if (point && onPath) {
+      const pathName = raw(child.attrs.path);
+      const track = sampleSvgPath(findStagePath(stage, pathName) || pathName);
+      if (!track) return <div className="mkx-choices" key={i}><small>{target.label} · 轨迹未就绪</small></div>;
+      const px = target.data.x;
+      const py = target.data.y;
+      const hasPoint = typeof px === 'number' && typeof py === 'number';
+      const progress = hasPoint ? String(Number(track.nearestT({ x: px, y: py }).toFixed(4))) : '';
+      return <div className="mkx-choices" key={i}>
+        <label>{target.label} 轨迹进度
+          <input type="number" min={0} max={1} step="any" disabled={target.disabled} value={progress}
+            onChange={e => {
+              const parsed = e.currentTarget.valueAsNumber;
+              if (!Number.isFinite(parsed)) return;
+              const pt = track.at(clamp(parsed, 0, 1));
+              const x = clamp(pt.x, range.x[0], range.x[1]);
+              const y = clamp(pt.y, range.y[0], range.y[1]);
+              target.structured({ kind: 'point', x, y });
+            }} />
+        </label>
+        {hasPoint && <small role="status">({format(px)}, {format(py)})</small>}
+      </div>;
+    }
     return <div className="mkx-choices" key={i}>
       {(point ? (['x', 'y'] as const) : ([''] as const)).map(axis => {
         const [min, max] = axis === 'x' ? range.x : axis === 'y' ? range.y : [range.min, range.max];

@@ -267,6 +267,25 @@ it('falls back to viewport clamping when snapGrid has no grid points inside Stag
   expect(last().value).toEqual({ kind: 'points', points: [[2.5, 3]] });
 });
 
+it('constrains onPath 2D Drag in textOnly mode to path progress rather than arbitrary coordinates', async () => {
+  const source = stage(
+    '<Path id="diag" d="M0 0L100 100"/>' +
+    '<Drag mode="onPath" path="#diag" bindSlot="p1"/>' +
+    '<Drag mode="onPath" path="M0 10L100 10" bounds={[20,0,80,100]} bindSlot="p2"/>',
+  );
+  await show(source, { textOnly: true });
+  expect(find('svg')).toBeNull();
+  const inputs = [...mounted.container.querySelectorAll<HTMLInputElement>('input[type=number]')];
+  expect(inputs).toHaveLength(2);
+  expect([inputs[0]!.min, inputs[0]!.max]).toEqual(['0', '1']);
+  await setInputValue(inputs[0]!, '0.5');
+  expect(last().value).toEqual({ kind: 'point', x: 50, y: 50 });
+  await setInputValue(inputs[1]!, '0');
+  expect(last().value).toEqual({ kind: 'point', x: 20, y: 10 });
+  await setInputValue(inputs[1]!, '1');
+  expect(last().value).toEqual({ kind: 'point', x: 80, y: 10 });
+});
+
 it('treats root slot maps as controlled and never edits a locked list or pair', async () => {
   const source = '<OrderList bindSlot="s"><OrderItem value="a"/><OrderItem value="b"/></OrderList>' +
     '<MatchBoard bindSlot="p" mode="pair"><MatchItem side="left" id="x"/><MatchItem side="right" id="y"/></MatchBoard>';
