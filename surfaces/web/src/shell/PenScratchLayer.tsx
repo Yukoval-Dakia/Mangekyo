@@ -189,7 +189,19 @@ export function PenScratchLayer({ route, open: controlledOpen, initialOpen = fal
   const askHere = () => {
     const snap = exportScratchSnapshot(draw.strokes, draw.lasso);
     if (!snap) return;
-    const context = captureScratchPageContext(route);
+    const { x, y, width, height } = snap.bounds;
+    const article = document.elementsFromPoint?.(x + width / 2, y + height / 2)
+      .map(node => node.closest<HTMLElement>('article[data-block-id]')).find(Boolean);
+    const page = article?.closest<HTMLElement>('[data-reading-source][data-textbook-epoch]')?.dataset;
+    const blockId = article?.dataset.blockId;
+    const context: ScratchAskContext = {
+      ...captureScratchPageContext(route),
+      ...(page?.readingSource && page.textbookEpoch && page.pageRev && blockId && {
+        blockId, textbookAsk: {
+          kind: 'ink_ask', pageId: page.readingSource, rev: Number(page.pageRev), accessEpoch: page.textbookEpoch, blockId,
+        },
+      }),
+    };
     openDeskLens('companion', {
       scratchAsk: { id: `scratch-${Date.now().toString(36)}-${++scratchAskSeq}`, ...snap, context, userBubble: buildScratchUserBubble(context, snap.cropMode), persisted: false },
     });

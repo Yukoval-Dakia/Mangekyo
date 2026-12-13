@@ -3,6 +3,7 @@ import { factId, stableId } from '@mangekyo/kernel/host-api';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { studioHost, studioLearner, studioModule } from '../../core/identity.ts';
+import { readElasticSediments } from '../textbook-sediments.ts';
 import { openTextbook, readTextbookMinefield } from '../textbook.ts';
 
 describe('MAN-55 openTextbook classroom L1/L2 distill, preExamCalmShield & real minefield crystals', () => {
@@ -233,6 +234,7 @@ describe('MAN-55 openTextbook classroom L1/L2 distill, preExamCalmShield & real 
       const textbook = openTextbook(db, content, hooks);
       const conceptId = factId(stableId('minefield-concept-1'));
       const crystalId = factId(stableId('minefield-crystal-1'));
+      const paperId = factId(stableId('minefield-paper'));
       const attempts = ['a1', 'a2', 'a3'].map(k => factId(stableId('minefield-attempt', k)));
 
       await db.tx({ learner: studioLearner }, async tx => {
@@ -252,8 +254,29 @@ describe('MAN-55 openTextbook classroom L1/L2 distill, preExamCalmShield & real 
           });
           await tx.insert('fact_revs', {
             learner_id: studioLearner, fact_id: aId, rev: 1,
-            data: JSON.stringify({ feedback: [{ questionId: 'q1', result: 'incorrect' }] }),
+            data: JSON.stringify({
+              paperId, submittedAt: new Date().toISOString(), feedback: [{ questionId: 'q1', result: 'incorrect' }],
+            }),
             purpose: ['storage', 'teaching'], sticky: false, source_derivation_id: null, kind: 'value', author: 'learner', command_id: 'seed', tick: '1', corrects_rev: null,
+          });
+        }
+        for (const [note, purpose, itemId] of [
+          ['红笔先画受力图', ['teaching'], 'q1'],
+          ['仅自己可见', ['storage'], 'q1'],
+          ['其他题位', ['teaching'], 'q2'],
+        ] as const) {
+          const id = factId(stableId('minefield-correction', note));
+          await tx.insert('facts', {
+            learner_id: studioLearner, id, type: 'activity.workbookCorrection', current_rev: 1,
+            access_epoch: 0, purpose: [...purpose], sticky: false, retracted_rev: null, created_tick: '2', changed_tick: '2',
+          });
+          await tx.insert('fact_revs', {
+            learner_id: studioLearner, fact_id: id, rev: 1,
+            data: JSON.stringify({
+              paperId, note, attempt: { id: attempts[0], rev: 1 }, itemId, accessEpoch: '0', correctedAt: new Date().toISOString(),
+            }),
+            purpose: [...purpose], sticky: false, source_derivation_id: null, kind: 'value',
+            author: 'learner', command_id: 'seed', tick: '2', corrects_rev: null,
           });
         }
       });
@@ -285,6 +308,20 @@ describe('MAN-55 openTextbook classroom L1/L2 distill, preExamCalmShield & real 
           title: '动量守恒考前速览',
           blocks: [{ id: 'b1', parentId: null, body: { kind: 'text', text: '[pin:先看外力再列式] 系统动量守恒' } }],
         },
+      });
+
+      const page = await textbook.get({ learner: studioLearner, id: created.id });
+      if (page.kind !== 'textbook') throw new Error('教材读取失败');
+      const sediments = await studioHost(db).snapshot(tx =>
+        readElasticSediments(tx, page, { b1: [{ conceptId, state: 'decaying' }] }, new Date().toISOString()),
+      );
+      expect(sediments.b1).toHaveLength(4);
+      expect(sediments.b1?.filter(entry => entry.kind === 'correction')).toMatchObject([
+        { text: '红笔先画受力图', anchor: { id: attempts[0], rev: 1 } },
+      ]);
+      expect(sediments.b1?.[0]).toMatchObject({
+        kind: 'mistake', conceptId, text: '列动量守恒前必须先核对系统合外力是否为零。',
+        anchor: { id: expect.stringMatching(/^[0-9A-HJKMNP-TV-Z]{26}$/), rev: 1 },
       });
 
       const minefield = await studioHost(db).snapshot(tx =>

@@ -40,3 +40,17 @@ it('retains the UTF-16 length limit, ordering and uniqueness of MCP tool names',
     expect(() => tools(...names)).toThrow('MCP 工具选择无效。');
   }
 });
+
+it('教材追问要求明确学习用途，拒绝临时回合、非法位置与客户端伪造的页面索引', () => {
+  const textbookAsk = {
+    kind: 'ink_ask', purpose: 'learning', pageId: sessionId, rev: 1, accessEpoch: '0',
+    blockId: 'b1', occurredAt: '2026-12-01T10:00:00.000Z',
+  };
+  expect(studyTurn({ ...turn, textbookAsk, textbookPageId: 'other' })).toMatchObject({ textbookAsk, textbookPageId: sessionId });
+  expect(studyTurn({ ...turn, textbookPageId: sessionId })).toStrictEqual(turn);
+  for (const purpose of [undefined, 'save_only', 'storage', 'turn_only', 'ephemeral_24h']) {
+    expect(() => studyTurn({ ...turn, textbookAsk: { ...textbookAsk, purpose } })).toThrow();
+  }
+  expect(() => studyTurn({ ...once, textbookAsk })).toThrow();
+  expect(() => studyTurn({ ...turn, textbookAsk: { ...textbookAsk, accessEpoch: '-1' } })).toThrow();
+});
