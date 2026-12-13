@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Banner, Button, Chip, FloatingToolbar } from '../ui';
+import { isImeComposing } from '../ui/ime';
 import { normalizeCodeSandboxResult } from './CodeSandboxCard.tsx';
 import { ExamTimeValueBar } from './ExamTimeValueBar.tsx';
 import { PdfExportButton } from './PdfExportReturnControls.tsx';
@@ -10,6 +11,91 @@ import type { FocusedQuestion, PreSubmitPitfall, ScorePair, WorkbookV2Attempt, W
 const NAV_VERDICT_LABELS: Readonly<Record<string, string>> = {
   correct: '正确', incorrect: '待订正', partial: '部分正确', pending: '待批改', unanswered: '未作答',
 };
+
+function attemptSummary(attempt: WorkbookV2Attempt, questions: readonly FocusedQuestion[]) {
+  const formalCriteria = attempt.formalAssessment?.criteria;
+  const sandboxList = [...(attempt.assessments ?? []), ...(attempt.feedback ?? [])]
+    .map(item => normalizeCodeSandboxResult(item.sandboxResult ?? item.codeSandboxResult)).filter(Boolean);
+  const hasUnknownSandbox = sandboxList.some(item => item!.verdict === 'unknown');
+  const qs = questions.length > 0 ? questions : (attempt.questions ?? []);
+  const allCodeSandbox = sandboxList.length > 0 && (qs.length === 0 || qs.every(q => q.kind === 'bank' && Boolean(q.codeSandbox)));
+  const score = hasUnknownSandbox || allCodeSandbox ? undefined : attempt.formalAssessment?.score;
+  const auditScore = score && formalCriteria?.some(c => c.grader_audit)
+    ? formalCriteria.reduce((sum, c) => sum + (c.grader_audit?.earned ?? c.earned ?? 0), 0) : undefined;
+  const scoreLabel = hasUnknownSandbox ? '暂时无法评分'
+    : allCodeSandbox ? '测试已完成（不折算总分）'
+    : score ? `${auditScore === undefined ? '' : '概念 '}${score.earned} / ${score.maximum} 分`
+    : attempt.total && typeof attempt.correctCount === 'number'
+      ? `答对 ${attempt.correctCount} / ${attempt.total}` : '已交卷';
+  return { scoreLabel, hasUnknownSandbox, auditScore, score };
+}
+
+function AttemptHistory({ attempts, questions, current, disabled, onSelect }: {
+  attempts: readonly WorkbookV2Attempt[]; questions: readonly FocusedQuestion[]; current: WorkbookV2Attempt;
+  disabled: boolean; onSelect: (attempt: WorkbookV2Attempt) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const disclosure = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const dismiss = (event: Event) => {
+      if (!disclosure.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || isImeComposing(event)) return;
+      event.preventDefault();
+      setOpen(false);
+      trigger.current?.focus();
+    };
+    document.addEventListener('click', dismiss);
+    document.addEventListener('focusin', dismiss);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('click', dismiss);
+      document.removeEventListener('focusin', dismiss);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [open]);
+
+  const limit = attempts.length > 4 ? 3 : attempts.length;
+  const earlier = attempts.slice(limit);
+  const selected = earlier.findIndex(attempt => attempt.id === current.id);
+  function label(attempt: WorkbookV2Attempt, number: number) {
+    return `第 ${number} 次 · ${attemptSummary(attempt, questions).scoreLabel}`;
+  }
+  function pill(attempt: WorkbookV2Attempt, number: number) {
+    return (
+      <button key={attempt.id} type="button" className="m3-chip m3-chip--interactive" disabled={disabled}
+        aria-pressed={attempt.id === current.id} title={new Date(attempt.submittedAt).toLocaleString('zh-CN')}
+        onClick={() => {
+          if (open) trigger.current?.focus();
+          setOpen(false);
+          onSelect(attempt);
+        }}>
+        {label(attempt, number)}
+      </button>
+    );
+  }
+  return (
+    <div className="wbv2-history tnum" role="group" aria-label="作答历史">
+      {attempts.slice(0, limit).map((attempt, i) => pill(attempt, attempts.length - i))}
+      {earlier.length > 0 && (
+        <div className="wbv2-earlier" ref={disclosure}>
+          <button type="button" ref={trigger} className="m3-chip m3-chip--interactive" disabled={disabled}
+            aria-expanded={open} aria-pressed={selected >= 0} onClick={() => setOpen(!open)}>
+            更早记录（+{earlier.length}）{selected >= 0 && label(current, earlier.length - selected)}
+          </button>
+          {open && (
+            <div className="wbv2-earlier-list" role="group" aria-label="更早记录">
+              {earlier.map((attempt, i) => pill(attempt, earlier.length - i))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function WorkbookHeader({
   paperId, paper, sitting, submittedAttempt, currentId, answeredCount, total,
@@ -42,21 +128,8 @@ export function WorkbookHeader({
       </header>
     );
   }
-  const formalCriteria = submittedAttempt.formalAssessment?.criteria;
-  const sandboxList = [...(submittedAttempt.assessments ?? []), ...(submittedAttempt.feedback ?? [])]
-    .map(item => normalizeCodeSandboxResult(item.sandboxResult ?? item.codeSandboxResult)).filter(Boolean);
-  const hasUnknownSandbox = sandboxList.some(item => item!.verdict === 'unknown');
-  const qs = paper.questions.length > 0 ? paper.questions : (submittedAttempt.questions ?? []);
-  const allCodeSandbox = sandboxList.length > 0 && (qs.length === 0 || qs.every(q => q.kind === 'bank' && Boolean(q.codeSandbox)));
-  const score = hasUnknownSandbox || allCodeSandbox ? undefined : submittedAttempt.formalAssessment?.score;
-  const auditScore = score && formalCriteria?.some(c => c.grader_audit)
-    ? formalCriteria.reduce((sum, c) => sum + (c.grader_audit?.earned ?? c.earned ?? 0), 0) : undefined;
-  const scoreLabel = hasUnknownSandbox ? '暂时无法评分'
-    : allCodeSandbox ? '测试已完成（不折算总分）'
-    : score ? `${auditScore === undefined ? '' : '概念 '}${score.earned} / ${score.maximum} 分`
-    : submittedAttempt.total && typeof submittedAttempt.correctCount === 'number'
-      ? `答对 ${submittedAttempt.correctCount} / ${submittedAttempt.total}` : '已交卷';
-  const hasHistory = (paper.attempts?.length ?? 0) > 1;
+  const { scoreLabel, hasUnknownSandbox, auditScore, score } = attemptSummary(submittedAttempt, paper.questions);
+  const attempts = paper.attempts ?? [];
   const gradingQueued = submittedAttempt.formalAssessment?.state === 'queued' || submittedAttempt.legacyAssessmentQueued === true;
   return (
     <section className="wbv2-review-digest" aria-label="本次作答">
@@ -82,15 +155,11 @@ export function WorkbookHeader({
           {printHref && <Button variant="text" size="sm" href={printHref}>打印</Button>}
         </div>
       </div>
-      {(hasHistory || gradingQueued || submittedAttempt.formalAssessment?.reason) && (
+      {(attempts.length > 0 || gradingQueued || submittedAttempt.formalAssessment?.reason) && (
         <div className="wbv2-digest-meta">
-          {hasHistory && (
-            <select aria-label="作答历史" className="wbv2-history-select" value={submittedAttempt.id} disabled={busyAction}
-              onChange={e => { const next = paper.attempts?.find(a => a.id === e.target.value); if (next) onSelectAttempt(next); }}>
-              {paper.attempts?.map((attempt, pos, list) => (
-                <option key={attempt.id} value={attempt.id}>第 {list.length - pos} 次 · {new Date(attempt.submittedAt).toLocaleString('zh-CN')}</option>
-              ))}
-            </select>
+          {attempts.length > 0 && (
+            <AttemptHistory attempts={attempts} questions={paper.questions} current={submittedAttempt}
+              disabled={busyAction} onSelect={onSelectAttempt} />
           )}
           {gradingQueued && (
             <Button variant="text" size="sm" disabled={busyAction} onClick={onRefreshPaper}>刷新批改进度</Button>

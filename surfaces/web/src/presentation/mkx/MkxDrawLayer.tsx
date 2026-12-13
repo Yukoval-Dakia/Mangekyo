@@ -15,19 +15,36 @@ type DrawProps = NodeProps & {
 
 export function MkxDrawLayer(props: DrawProps) {
   const [index, select] = useState(0);
-  const { layers, scene } = props;
-  const active = layers[index] ?? layers[0]!;
+  const { layers, scene, marker } = props;
+  if (layers.length === 1) return <div className="mkx-node"><Editor {...props} active={layers[0]!} visible /></div>;
+  const current = layers[index] ? index : 0;
   return <div className="mkx-node">
-    {layers.length > 1 && <label>作图层
-      <select value={index} onChange={e => select(Number(e.target.value))}>
-        {layers.map((node, i) => <option value={i} key={i}>{binding({ node, scene })?.label}</option>)}
-      </select>
-    </label>}
-    <Editor {...props} key={index} active={active} />
+    <div className="mkx-layer-tabs" role="tablist" aria-label="作图层" onKeyDown={event => navigate(event, true)}>
+      {layers.map((node, i) => (
+        <button key={i} type="button" role="tab" id={`${marker}-tab-${i}`} aria-controls={`${marker}-layer-${i}`}
+          aria-selected={current === i} tabIndex={current === i ? 0 : -1} onClick={() => select(i)}>
+          {i + 1} · {binding({ node, scene })?.label}
+        </button>
+      ))}
+    </div>
+    {layers.map((layer, i) => (
+      <div key={raw(layer.attrs.bindSlot) + ':' + raw(layer.attrs.bindPath)}
+        role="tabpanel" id={`${marker}-layer-${i}`} aria-labelledby={`${marker}-tab-${i}`}
+        hidden={current !== i} className={current === i ? 'mkx-node' : undefined}>
+        <Editor {...props} active={layer} visible={current === i} />
+      </div>
+    ))}
   </div>;
 }
 
-function Editor({ node, scene, active, box, marker, render }: DrawProps & { active: MkxElement }) {
+function Editor({ node, scene, active, box, marker, render, visible }: DrawProps & { active: MkxElement; visible: boolean }) {
+  const [selected, choose] = useState<Tool>();
+  const [pending, setPending] = useState<Point[]>([]);
+  const [cursor, setCursor] = useState<Point>([box.x, box.y]);
+  const [error, setError] = useState('');
+  const drag = useRef<{ id: number; x: number; y: number } | null>(null);
+  // 切层只卸载画布，保留每层未闭合的顶点和当前工具。
+  if (!visible) return null;
   const target = binding({ node: active, scene })!;
   const { data, disabled } = target;
   const tools = (raw(active.attrs.tools) || 'point').split(/[,|\s]+/) as Tool[];
@@ -35,13 +52,8 @@ function Editor({ node, scene, active, box, marker, render }: DrawProps & { acti
   const grid = Number(raw(active.attrs.snapGrid) || 0);
   const ports = terminals({ node, scene });
   const { edges, points } = readDrawing(data, ports);
-  const [selected, choose] = useState<Tool>();
   const tool = selected ?? tools.find(t => family(t) === data.kind) ?? tools[0]!;
   const kind = family(tool);
-  const [pending, setPending] = useState<Point[]>([]);
-  const [cursor, setCursor] = useState<Point>([box.x, box.y]);
-  const [error, setError] = useState('');
-  const drag = useRef<{ id: number; x: number; y: number } | null>(null);
   const count = points.length + edges.length;
   const full = disabled || count >= maximum;
   const wire = tool === 'wire';

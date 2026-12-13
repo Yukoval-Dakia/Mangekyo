@@ -23,16 +23,10 @@
   .mv2-bank-section { margin-top: 4px; }
   .mv2-author-sheet { align-content: start; }
   .mv2-author-field { display: grid; gap: 6px; }
-  .mv2-author-field select {
-    width: 100%;
-    min-height: 44px;
-    padding: 8px 12px;
-    border: 1px solid var(--outline-variant);
-    border-radius: 12px;
-    background: var(--surface);
-    color: var(--on-surface);
-    font: inherit;
-  }
+  fieldset.mv2-author-field { border: 0; margin: 0; padding: 0; min-width: 0; justify-items: start; }
+  .mv2-author-field legend { padding: 0 0 6px; }
+  .mv2-author-choices { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+  .mv2-author-choices .m3-chip { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: start; }
   .mv2-author-label, .mv2-count-inline { font-size: var(--type-meta); color: var(--on-surface-variant); }
   .mv2-author-label { font-weight: 640; }
   .mv2-slot-copy h2 {

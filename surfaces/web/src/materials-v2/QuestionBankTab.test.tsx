@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest';
-import { clickElement, mountComponent, setInputValue } from '../__tests__/dom-harness';
+import { clickElement, mountComponent } from '../__tests__/dom-harness';
 import * as transport from '../api';
 import * as lifecycle from '../deletion-watermark';
 import { MaterialsPage } from '../materials-page';
@@ -10,17 +10,25 @@ afterEach(() => {
   history.replaceState(null, '', '/materials');
 });
 
+const conceptId = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
 it.each([
-  ['auto', { mode: 'concept_gap' }],
-  ['concept:concept-a', { mode: 'concept_gap', conceptId: 'concept-a' }],
-  ['subject:物理', { mode: 'concept_gap', subject: '物理' }],
-  ['mistake:paper-a:q1', { mode: 'mistake_variant', attemptId: 'attempt-a', mistakeItemId: 'q1', sourceQuestionId: 'source-a' }],
-  ['mistake:paper-b:q2', { mode: 'concept_gap', attemptId: 'attempt-b', mistakeItemId: 'q2' }],
-])('submits exactly the selected authoring direction %s from Materials', async (selection, expected) => {
+  ['自动', '', { mode: 'concept_gap' }],
+  ['概念', '动量', { mode: 'concept_gap', conceptId }],
+  ['学科', '物理', { mode: 'concept_gap', subject: '物理' }],
+  ['近期错题', '原卷错题 · 动量计算错题', {
+    mode: 'mistake_variant', attemptId: 'attempt-a', mistakeItemId: 'q1', sourceQuestionId: 'source-a',
+  }],
+  ['近期错题', '原卷错题 · 运动分析错题', { mode: 'concept_gap', attemptId: 'attempt-b', mistakeItemId: 'q2' }],
+] as const)('MAN-333 按%s补题，提交所选的「%s」', async (direction, choice, expected) => {
   history.replaceState(null, '', '/materials?tab=papers');
   vi.spyOn(lifecycle, 'synchronizeDeletion').mockResolvedValue('0');
   vi.spyOn(transport, 'api').mockImplementation(async path => {
-    if (path === '/knowledge/graph?purpose=teaching') return { nodes: [{ id: 'concept-a', title: '动量', discipline: '物理' }] };
+    if (direction === '自动' && path === '/knowledge/graph?purpose=teaching') return { nodes: [] };
+    if (direction === '自动' && path === '/review') return [];
+    if (path === '/knowledge/graph?purpose=teaching') return { nodes: [
+      ...['力', '速度', '加速度', '位移', '能量', '功'].map((title, i) => ({ id: 'concept-' + i, title })),
+      { id: conceptId, title: '动量 ' + conceptId, discipline: '物理' },
+    ] };
     if (path === '/iqdb/questions') return { questions: [] };
     if (path === '/review') return [
       { paperId: 'paper-a', questionId: 'q1', prompt: '动量计算错题', attemptId: 'attempt-a', sourceRef: { id: 'source-a', rev: 1 } },
@@ -40,10 +48,36 @@ it.each([
   const button = (label: string) => [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === label)!;
   try {
     await clickElement(button('AI 补题'));
-    const target = document.querySelector<HTMLSelectElement>('.mv2-author-field select')!;
-    expect(target.value).toBe('auto');
-    expect(target.selectedOptions[0]?.textContent).toBe('自动按当前缺口补题');
-    if (selection !== 'auto') await setInputValue(target, selection);
+    const auto = button('按当前缺口自动补');
+    const field = auto.closest('fieldset')!;
+    expect(auto.getAttribute('aria-pressed')).toBe('true');
+    if (!choice) {
+      expect(field.querySelectorAll('button')).toHaveLength(1);
+    } else {
+      if (direction === '学科') {
+        await clickElement(button('概念'));
+        await clickElement(button('展开更多'));
+        await clickElement(button('动量'));
+        expect(button('立即补题').disabled).toBe(false);
+      }
+      await clickElement(button(direction));
+      expect(button('立即补题').disabled).toBe(true);
+      if (direction === '学科') {
+        await clickElement(button('概念'));
+        expect(field.textContent).not.toContain('动量');
+        await clickElement(button(direction));
+      }
+      if (direction === '概念') {
+        expect(field.querySelectorAll('.mv2-author-choices .m3-chip')).toHaveLength(6);
+        expect(field.textContent).not.toContain(choice);
+        await clickElement(button('展开更多'));
+      }
+      const chip = [...field.querySelectorAll('button')].find(b => b.textContent === choice)!;
+      await clickElement(chip);
+      expect(chip.getAttribute('aria-pressed')).toBe('true');
+      expect(auto.getAttribute('aria-pressed')).toBe('false');
+      expect(field.innerHTML).not.toMatch(/01ARZ3NDEKTSV4RRFFQ69G5FAV|concept-|paper-a|mistake:|subject:/);
+    }
     await clickElement(button('立即补题'));
     expect(submit).toHaveBeenCalledOnce();
     expect(submit).toHaveBeenCalledWith({
