@@ -38,5 +38,20 @@ export function examDisciplines(snap: FlowGraphSnapshot) {
     const [subject] = subjects;
     return subjects.size === 1 && subject ? { ...source, subject } : source;
   }
-  return { rule, concept };
+  function refused(topics: readonly string[]): readonly string[] {
+    if (!topics.length) return topics;
+    const out = new Set<string>();
+    for (const raw of topics) {
+      out.add(raw);
+      const direct = resolve(raw);
+      if (direct) out.add(direct);
+      const sep = raw.indexOf('·');
+      if (sep > 0) {
+        const head = resolve(raw.slice(0, sep));
+        if (head) out.add(`${head} · ${raw.slice(sep + 1).trim()}`);
+      }
+    }
+    return [...out];
+  }
+  return { rule, concept, refused };
 }

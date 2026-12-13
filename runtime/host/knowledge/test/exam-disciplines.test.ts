@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest';
 import { factId, stableId } from '@mangekyo/kernel/host-api';
 import { indexRecordFlowSnapshot, collectGraphConceptSources } from '@mangekyo/module-learner/views/record-flow';
+import { filterCandidatesByC5Refusals, matchesC5Refusal, type TodayC5Signals } from '@mangekyo/module-plan/views/today-c5-signals';
+import { projectGraphAndBankCandidates } from '@mangekyo/module-plan/views/today';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { studioHost, studioLearner, studioModule } from '../../core/identity.ts';
@@ -98,4 +100,28 @@ it('MAN-334 学科元数据中的自定义 key、slug 和标题等价，重名�
     kind: 'exam', date: '2026-12-08', scope: ['ASTRO', '天文学', 'lit'],
     weights: [{ topic: 'ASTRO', weight: 20 }, { topic: '天文学', weight: 30 }],
   })).toMatchObject({ scope: ['天文学', 'lit'], weights: [{ topic: '天文学', weight: 50 }] });
+});
+
+it('MAN-334 归一化学科时同步归一化普通今天候选的拒绝主题（含英文内置名与自定义别名）', () => {
+  const fact = { type: 'content.asset', rev: 1, author: 'learner', createdTick: '1' };
+  const snap = indexRecordFlowSnapshot([
+    { ...fact, id: 'disc-astro', data: { kind: 'discipline', title: '天文学', key: 'astro', slug: 'astronomy' } },
+    { ...fact, id: 'c-phys', data: { kind: 'concept', title: '动量守恒', discipline: 'physics' } },
+    { ...fact, id: 'c-astro', data: { kind: 'concept', title: '星等', tags: ['subject:astronomy'] } },
+    { ...fact, id: 'c-keep', data: { kind: 'concept', title: '原电池', discipline: 'chemistry' } },
+  ], []);
+  const disciplines = examDisciplines(snap);
+  const sources = collectGraphConceptSources(snap).map(disciplines.concept);
+  const candidates = projectGraphAndBankCandidates(sources, []);
+  const refusedTopics = disciplines.refused(['physics', 'astro']);
+  expect(refusedTopics).toEqual(expect.arrayContaining(['physics', '物理', 'astro', '天文学']));
+  const signals: TodayC5Signals = {
+    carePaused: false, refusedTopics, refusalNotices: [], preferredFormat: null, preferRoam: false, eveningCutoffHour: null,
+    goalText: null, ruleDirectives: [], rubricTopics: [], mistakeCrystals: [], cognitionCues: [],
+    optimalStopMinutes: null, fatigue: null, totalEstimatedTokens: 0,
+  };
+  const kept = filterCandidatesByC5Refusals(candidates, signals);
+  expect(kept.map(c => c.title)).toEqual(['了解概念：原电池']);
+  const matched = candidates.filter(c => matchesC5Refusal(c, refusedTopics)).map(c => c.title).sort();
+  expect(matched).toEqual(['了解概念：动量守恒', '了解概念：星等']);
 });

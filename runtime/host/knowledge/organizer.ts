@@ -702,8 +702,8 @@ export function openOrganizer(
       const flowSnap = offline?.flowSnap ?? await loadRecordFlowSnapshot(tx);
       let gatheredRules = offline?.candidateRules ?? rules.map(r => r.data);
       graphSources = offline?.graphSources ?? collectGraphConceptSources(flowSnap, goal?.id);
-      if (!offline && gatheredRules.some(rule => rule.kind === 'exam')) {
-        const disciplines = examDisciplines(flowSnap);
+      const disciplines = !offline && gatheredRules.some(rule => rule.kind === 'exam') ? examDisciplines(flowSnap) : undefined;
+      if (disciplines) {
         gatheredRules = gatheredRules.map(disciplines.rule);
         graphSources = graphSources.map(disciplines.concept);
       }
@@ -714,7 +714,9 @@ export function openOrganizer(
 
       const todayCandidates = await projectCandidates(read, gatheredRules, flowSnap, snapshotTick);
       assembled = offline?.assembled ?? await assembleTodayC5(tx, restSettings.now, restSettings.timeZone);
-      c5Signals = offline?.signals ?? extractTodaySignalsFromC5(assembled);
+      const rawSignals = offline?.signals ?? extractTodaySignalsFromC5(assembled);
+      c5Signals = disciplines && rawSignals.refusedTopics.length
+        ? { ...rawSignals, refusedTopics: disciplines.refused(rawSignals.refusedTopics) } : rawSignals;
       const rollingLoad = c5Signals.carePaused ? undefined : rollingLoadFor(gatheredRules);
       if (!offline && !paused) {
         const strategy = await projectInterleavedDiscriminationCandidate(tx, {
@@ -845,7 +847,8 @@ export function openOrganizer(
       ]);
       const disciplines = examDisciplines(flowSnap);
       const graphSources = collectGraphConceptSources(flowSnap).map(disciplines.concept);
-      const signals = extractTodaySignalsFromC5(assembled);
+      const rawSignals = extractTodaySignalsFromC5(assembled);
+      const signals = { ...rawSignals, refusedTopics: disciplines.refused(rawSignals.refusedTopics) };
       const { weakTopics, exam } = projectOfflineTopics(day, all.map(disciplines.rule), graphSources, signals.refusedTopics);
       const offline = { day, ...settings, ...signals, weakTopics };
       if (!exam) return offline;
