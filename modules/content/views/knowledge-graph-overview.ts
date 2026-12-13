@@ -95,7 +95,7 @@ function graphCandidates(rows: readonly LiveFactRow[]) {
 const firstNonEmpty = (raw: unknown, ...keys: string[]) =>
   isPlainObject(raw) ? keys.map(k => raw[k]).find((v): v is string => typeof v === 'string' && v.trim().length > 0)?.trim() : undefined;
 
-function extractDiscipline(raw: unknown): string | undefined {
+export function extractDiscipline(raw: unknown): string | undefined {
   const direct = firstNonEmpty(raw, 'discipline', 'subject');
   if (direct || !isPlainObject(raw) || !Array.isArray(raw.tags)) return direct;
   for (const tag of raw.tags) {

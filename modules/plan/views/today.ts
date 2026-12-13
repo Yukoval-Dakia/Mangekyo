@@ -39,6 +39,7 @@ export type PlanCandidate = {
   firstCut?: { readonly href: string };
   examPrep?: { kind: 'archetype'; coveredQuestionCount: number } | { kind: 'first-aid' | 'timed' };
   compression?: { coveredPrereqCount: number; badgeLabel: string; motifConceptId: string };
+  focus?: 'strategy_selection';
   linkedQuestionCount?: number;
 };
 

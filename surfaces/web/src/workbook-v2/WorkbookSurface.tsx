@@ -16,6 +16,7 @@ import {
   type FaultPatternWire,
 } from './api.ts';
 import { WorkbookBacktraceReview } from './DualBacktraceDrawer.tsx';
+import type { BlindStrategyProps } from './BlindStrategyCard';
 import { ExamPacingMirrorCard, PacingOpeningReminder } from './ExamPacingMirror.tsx';
 import { FocusedQuestionCard } from './FocusedQuestionCard.tsx';
 import { MistakeVariantBar } from './MistakeVariantBar.tsx';
@@ -73,8 +74,9 @@ export type WorkbookSurfaceProps = {
   modelSettings?: Resource<Settings> | undefined; printHref?: string | undefined; singleQuestionOnly?: boolean | undefined;
 };
 
-export function WorkbookSurface(props: WorkbookSurfaceProps) {
+export function WorkbookSurface(props: WorkbookSurfaceProps | (BlindStrategyProps & { modelSettings?: never })) {
   const [loadVersion, setLoadVersion] = useState(0);
+  if ('hideChapterCue' in props) return <div className="wbv2"><FocusedQuestionCard {...props} /></div>;
   return <WorkbookSession key={`${props.paperId}:${loadVersion}`} {...props} onReload={() => setLoadVersion(v => v + 1)} />;
 }
 

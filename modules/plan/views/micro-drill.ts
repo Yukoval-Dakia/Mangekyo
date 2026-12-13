@@ -1,6 +1,7 @@
 import { isoDayAt } from './today-extras.ts';
 
 export type MicroDrillKind =
+  | 'strategy_selection'
   | 'first_step'
   | 'partial_relay'
   | 'dual_source'
@@ -23,6 +24,7 @@ export type MicroDrillProgressRecord = {
 
 const MICRO_DRILL_MARKER = '[micro-drill:v1] ';
 const RECOGNIZED_KINDS = new Set<string>([
+  'strategy_selection',
   'first_step',
   'partial_relay',
   'dual_source',
@@ -50,6 +52,7 @@ const PERSONAL_TASK_ID_RE = /^personal:(?:a2|a3):[A-Za-z0-9:_-]{3,180}$/;
 const DRIP_TASK_ID_RE = /^drip:[A-Za-z0-9:_-]{3,190}$/;
 
 function isRecognizedMicroDrillTaskId(kind: string, taskId: string): boolean {
+  if (kind === 'strategy_selection') return /^strategy:[0-9A-HJKMNP-TV-Z]{26}$/.test(taskId);
   if (kind === 'fault_microcard') return DRIP_TASK_ID_RE.test(taskId);
   return ALL_CATALOG_TASK_IDS.has(taskId) || PERSONAL_TASK_ID_RE.test(taskId);
 }
