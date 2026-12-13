@@ -1,8 +1,8 @@
 import {
   learningToolFallback, toolFailure,
-  type LearningError, type LearningResult, type ToolArgs, type ToolDefinition,
+  type LearningError, type LearningResult, type ToolArgs,
 } from './learning-tools.ts';
-import { toolDef } from './workspace-tools.ts';
+import { toolDef, unexpectedToolField } from './tool-input.ts';
 
 export type ExternalSourceReadDiff = Readonly<{
   added: readonly string[]; removed: readonly string[]; edited: readonly string[]; moved: readonly string[];
@@ -26,7 +26,7 @@ export type ExternalSourceReadHostPort = {
 };
 
 export const externalSourceReadToolName = 'external_source_read';
-export const externalSourceReadDefinition: ToolDefinition = toolDef(
+export const externalSourceReadDefinition = toolDef(
   externalSourceReadToolName, '按需读取获准的外部来源笔记，可只读局部块或在同一 capture.source 上推进新修订。', {
     source_id: { type: 'string', minLength: 1, maxLength: 128 }, refresh: { type: 'boolean', default: false },
     block_ids: { type: 'array', minItems: 1, maxItems: 32, items: { type: 'string', minLength: 1 }, description: '最多 32 个非空 block_id，仅返回局部块。' },
@@ -37,7 +37,7 @@ const invalidArgs = (message: string, field?: string): { ok: false; error: Learn
   ({ ok: false, error: toolFailure('invalid_args', message, learningToolFallback(externalSourceReadToolName), field) });
 
 export function parseExternalSourceReadArgs(args: ToolArgs): { ok: true; input: ExternalSourceReadInput } | { ok: false; error: LearningError } {
-  const unknown = Object.keys(args).find(key => key !== 'source_id' && key !== 'refresh' && key !== 'block_ids');
+  const unknown = unexpectedToolField(args, externalSourceReadDefinition.function.parameters.properties);
   if (unknown) return invalidArgs(`工具不支持字段 ${unknown}。`, unknown);
   const sourceId = args.source_id;
   if (typeof sourceId !== 'string' || !sourceId.trim() || sourceId.length > 128) return invalidArgs('source_id 须为 1–128 个字符的非空字符串。', 'source_id');

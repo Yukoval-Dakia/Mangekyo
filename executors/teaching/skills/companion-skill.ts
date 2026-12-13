@@ -23,7 +23,7 @@ import type { LearningTools, StandingDirectiveDraft } from '../learning-tools.ts
 import { McpTurnConnections, type McpServer } from '../mcp-client.ts';
 import { prepareAgentLesson, studyKit, type StudyKit } from '../study-kit.ts';
 import {
-  companionInlineCitationGuidance, feynmanTurnMeta, formatFeynmanRoundDirective, inferFeynmanPhase,
+  companionInlineCitationGuidance, companionText, feynmanTurnMeta, formatFeynmanRoundDirective, inferFeynmanPhase,
   type HintRung, type TeachingCraftSignals,
 } from '../teaching-skills.ts';
 import {
@@ -47,13 +47,7 @@ const nonCitationTools = new Set([
 ]);
 const PREVIEW_THROTTLE_MS = 120;
 const PREVIEW_MAX_BYTES = 65_536;
-export const companionSchoolCopilotGuidance =
-  '校园共驾自然意图：当学习者提到今晚做了或要做校内作业（含主题、分钟数或卡住步骤），' +
-  '或提到作业太多、卷子压力大、发烧/请假缺课等突发情况时，绝不要让对方去填表单；' +
-  '直接调用 manage_activity（若未在常驻列表，先用 find_tools 查 "manage_activity" 再经 call_discovered_tool 调用）：' +
-  '校内作业用 action="reconcile_schoolwork"（传 topic，可选 minutes、stuckPrompt），' +
-  '过载/缺课用 action="report_overload"（传 sentence）。' +
-  '生效后用简短温暖的一句话告知已调整「今天」安排且随时可撤回，有卡点时只给防剧透 1 句启动思路。';
+export const companionSchoolCopilotGuidance = companionText('school-copilot');
 
 function compactStreamingPreview(view: InteractiveArtifactV2): InteractiveArtifactV2 {
   if (Buffer.byteLength(JSON.stringify(view), 'utf8') <= PREVIEW_MAX_BYTES) return view;

@@ -1,19 +1,10 @@
 import { isRecord } from '@mangekyo/kernel';
 import { learningToolError } from './tool-error.ts';
+import { posIntSchema, stringListSchema, textSchema, toolDef, unexpectedToolField } from './tool-input.ts';
+export { posIntSchema, stringListSchema, textSchema, toolDef } from './tool-input.ts';
 export { editHandoutBlocksTool } from './skills/classroom-skill.ts';
 
-// Product tools use the same call interface on both provider protocols.
-export const textSchema = { type: 'string' } as const;
-export const stringListSchema = { type: 'array', items: textSchema } as const;
-export const posIntSchema = { type: 'integer', minimum: 1 } as const;
 const text = textSchema, strings = stringListSchema, integer = posIntSchema;
-
-export function toolDef<K extends string>(name: K, description: string, properties: Record<string, unknown>, required: string[] = []) {
-  return {
-    type: 'function' as const,
-    function: { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } },
-  };
-}
 
 export const workspaceKinds = ['question', 'page', 'concept', 'relation', 'observation', 'annotation'] as const;
 export const openLearningLimit = 8;
@@ -157,9 +148,8 @@ export const workspaceDefinitions: ReturnType<typeof toolDef<string>>[] = [
     answer: text, rubric: text, id: { type: 'string', pattern: '^[0-9A-HJKMNP-TV-Z]{26}$', description: '仅更新时用已有 id；创建时省略。' }, rev: integer,
   }),
 ];
-export const memoryToolDefinitions = [
-  toolDef('retrieve_memory', '查找目前获准使用的旧记忆。根据学习者的自然语言判断目标，含糊时先问清。query 可省略，或传可能出现在旧条目中的一小段原文字词。', { query: text }),
-];
+export const retrieveMemoryDefinition = toolDef('retrieve_memory', '查找目前获准使用的旧记忆。根据学习者的自然语言判断目标，含糊时先问清。query 可省略，或传可能出现在旧条目中的一小段原文字词。', { query: text });
+export const memoryToolDefinitions = [retrieveMemoryDefinition];
 
 type WriteReference = { id: string; rev: number; title: string };
 type SavedObservation = { status: 'saved'; text: string; undo_token: string };
@@ -302,7 +292,7 @@ export function validateWorkspaceToolArgs(name: string, args: Record<string, unk
   const def = workspaceDefinitions.find(t => t.function.name === name);
   if (!def) return learningToolError('tool_unavailable', undefined, '请从本轮提供的工作区工具中选择。');
   const fields = def.function.parameters.properties;
-  const unknown = Object.keys(args).find(key => !Object.hasOwn(fields, key));
+  const unknown = unexpectedToolField(args, fields);
   if (!unknown) return undefined;
   return {
     ...learningToolError('invalid_args', unknown.slice(0, 60), '发现工具定义之外的字段。', {
