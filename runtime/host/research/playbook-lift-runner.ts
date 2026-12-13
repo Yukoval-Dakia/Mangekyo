@@ -423,10 +423,17 @@ function createLiftEvidenceReader(
       const rows = await readCoRetrievalNeighbors(tx, {
         factId: playbookId, version: String(version), asOf, limit: MAX_ITEMS, minAgeDays: 0,
       });
-      exposures = [...rows.map(row => ({
-        factId: row.factId as FactId, rev: row.rev as Revision, eventSource: row.eventSource as FactId,
-        recordedAt: new Date(row.recordedAt).toISOString(), coExposureCount: row.coExposureCount,
-      })), ...(saved ?? [])];
+      const merged = new Map<string, LiftExposureRow>();
+      for (const row of [...rows.map(r => ({
+        factId: r.factId as FactId, rev: r.rev as Revision, eventSource: r.eventSource as FactId,
+        recordedAt: new Date(r.recordedAt).toISOString(), coExposureCount: r.coExposureCount,
+      })), ...saved]) {
+        const prev = merged.get(row.eventSource);
+        merged.set(row.eventSource, prev ? {
+          ...prev, coExposureCount: Math.max(prev.coExposureCount, row.coExposureCount),
+        } : row);
+      }
+      exposures = [...merged.values()];
       return exposures;
     },
     async attemptIds(from, through) {
