@@ -19,6 +19,7 @@ import {
   TextbookZoomProvider, TextbookZoomRail, readingModeCode, type ElasticBlockView, type TextbookZoomLevel,
 } from './ElasticTextbookWidgets.tsx';
 import { ExamMinefieldPanel } from './ExamMinefieldPanel.tsx';
+import { MotifFooter } from './MotifFooter';
 import { MasteredBridgeStrip } from './MasteredBridgeStrip.tsx';
 import { blockTitle, outline, tocEntryText } from './outline.ts';
 import { PageProposals } from './ProposalReview';
@@ -586,6 +587,9 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
                 {blocks}
               </TextbookPulse>
             ) : blocks}
+          {page && editable && !calmShield && zoomLevel <= 1 && concepts.length > 0 && (
+            <MotifFooter key={`${page.id}:${page.rev}:${page.accessEpoch}:${concepts.map(c => c.id).join()}`} pageId={page.id} />
+          )}
           {page && !calmShield && <PageProposals key={page.id} id={page.id} />}
           <SelectionAskBar {...(page?.title ? { pageTitle: page.title } : {})} {...(page ? { defaultRev: page.rev } : {})} />
         </main>

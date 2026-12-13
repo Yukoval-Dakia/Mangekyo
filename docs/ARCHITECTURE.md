@@ -206,6 +206,9 @@ Web、Agent 工具、Memory Gateway、前哨与 Python 计算共用 **3 个内�
   调用方提供正数输出预算时按请求值校验。
 - **费曼反驳**　`executors/teaching/teaching-skills.ts` 从学习者发言与同伴确认推导四轮状态，随同伴反馈和 SSE 返回。讲解不写掌握度。
   `surfaces/web/src/feynman-ui.tsx` 复用变式池和知识图谱单题；原话经 `runtime/host/knowledge/textbook.ts` 的段落蒸馏进入 L2 待审，保留原段。
+- **跨域边界共创（MAN-151）**　`modules/plan/views/motif-breakdown-prompt.ts` 只读筛选双端有笔记或独立作答的母题，沿用 FIRe 禁传规则。
+  `runtime/host/knowledge/motif-breakdown.ts` 按教学用途复核原边与对话，图谱和精读页脚共用每天一次的展示回执。
+  学习者确认后，`content.recordKnowledgeEdgeEvidence` 仅追加边与作答见证及原话起点。两端读取时重开见证，边界笔记不能核验整条边。
 - **盲选起手式**　`modules/plan/views/interleaved-discrimination.ts` 只读筛选跨周易混对。
   `runtime/host/knowledge/interleaved-discrimination.ts` 在今天排程、打开和提交时复核教学授权与真实图谱依据。
   每包两题共用三分钟，首答沿用 `activity.recordEvidence` 微提记录启动七天冷却。答前只下发当前题干和两个起手式。

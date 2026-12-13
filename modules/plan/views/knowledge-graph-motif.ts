@@ -125,7 +125,6 @@ function summarizeNodeEvidence(node: MotifGraphNodeInput): string {
   const parts = [
     (node.notesCount ?? 0) > 0 ? `${node.notesCount} 篇本人笔记` : '',
     (node.independentCount ?? 0) > 0 ? `${node.independentCount} 次独立作答` : '',
-    (node.questionsCount ?? 0) > 0 ? `${node.questionsCount} 道原卷题` : '',
   ].filter(Boolean);
   return parts.join(' · ') || '已确认本人理解记录';
 }
@@ -161,7 +160,7 @@ export function projectCrossDomainMotifs(
     const groundedMembers: CrossDomainMotifMember[] = [];
     for (const node of [fromNode!, toNode!]) {
       const discipline = node.discipline?.trim() ?? '';
-      const hasEvidence = node.hasLearnerEvidence ?? ((node.notesCount ?? 0) + (node.independentCount ?? 0) + (node.questionsCount ?? 0) > 0);
+      const hasEvidence = node.hasLearnerEvidence ?? ((node.notesCount ?? 0) + (node.independentCount ?? 0) > 0);
       if (!discipline || !hasEvidence) continue;
       groundedDisciplines.add(discipline);
       groundedMembers.push({
