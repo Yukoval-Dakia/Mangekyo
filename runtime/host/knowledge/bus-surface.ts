@@ -19,7 +19,7 @@ import {
 import { workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { workspaceEntryBusFallback, workspaceQuestionBusRule } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
-import { intakeDocument } from '@mangekyo/module-capture/views/intake-document';
+import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import {
   locateQuoteInBlocks, projectPassageLocation,
   type PassageGranularity, type PassageProjection, type PassageTextBlock,
@@ -535,8 +535,17 @@ async function ambientNotes(
     const anchor = anchors.get(concept.sourceUse.id);
     if (!anchor || epKey(alignmentConcept(anchor)) !== epKey(concept)) continue;
     const target = otherEp(item.edge, concept.sourceUse.id);
-    targets.set(epKey(target), [anchor, item]);
-    targetSources.add(target.sourceUse.id);
+    if (target.blockId) {
+      targets.set(epKey(target), [anchor, item]);
+      targetSources.add(target.sourceUse.id);
+      continue;
+    }
+    if (target.kind !== 'source') continue;
+    const intakeSnap = await read.fact(target.sourceUse.id, { mode: 'pinned', rev: target.sourceUse.rev }).catch(quietAid);
+    if (intakeSnap?.type !== intakeFactType || !readingAllowed(intakeSnap.purpose, intakeSnap.value)) continue;
+    const matId = intakeDocument(intakeSnap.value).materialId;
+    targets.set(JSON.stringify([matId, target.sourceUse.rev, undefined]), [anchor, item]);
+    targetSources.add(matId);
   }
   const backlinks: AmbientBacklink[] = [];
   if (!targets.size) return backlinks;
@@ -551,30 +560,51 @@ async function ambientNotes(
     if (!(ageDays >= 21 && ageInDays(note.createdAt) >= 21)) return [];
     const relation = noteRelation(note.note, ageDays);
     if (!relation) return [];
-    const payload = decodePassageRef(note.ref);
-    if (!payload?.b || !payload.ch || payload.id !== note.sourceId || payload.rev !== note.rev) return [];
-    const path = targets.get(JSON.stringify([payload.id, payload.rev, payload.b]));
-    if (!path || payload.b !== note.anchor.blockId) return [];
-    return [{ row, note, payload, path, ageDays, ...relation }];
+    const payload = annotationAnchor(note.ref);
+    if (!payload?.ch || payload.id !== note.sourceId || payload.rev !== note.rev) return [];
+    if (payload.b && payload.b !== note.anchor.blockId) return [];
+    return [{ row, note, payload, ageDays, ...relation }];
   });
   const authors = await listRevisionProvenance(
     tx, candidates.map(({ row }) => ({ id: row.id, rev: row.currentRev as Revision })),
   );
-  for (const { row, note, payload, path, ageDays, excerpt, relationLabel } of candidates) {
+  for (const { row, note, payload, ageDays, excerpt, relationLabel } of candidates) {
     if (!authors.some(entry => entry.id === row.id && entry.author === 'learner')) continue;
     const evidence = await read.fact(row.id, { mode: 'following' }).catch(quietAid);
     if (!evidence || evidence.ref.rev !== row.currentRev || evidence.accessEpoch !== row.accessEpoch) continue;
     const sources = await Promise.all(note.basis.map(w => read.fact(w.id, { mode: 'following' }).catch(quietAid)));
     if (!note.basis.every((w, i) => sources[i]?.ref.rev === w.rev && sources[i]?.accessEpoch === w.epoch)) continue;
     const source = sources.find(item => item?.ref.id === payload.id);
-    if (!source || source.ref.rev !== payload.rev) continue;
-    const span = projectionFromPayload(extractPassageBlocks(source), payload);
-    if (!span || span.degraded || !span.quote.trim()) continue;
-    const passage = await readAidPassage(tx, read, payload.id, payload.rev, payload.b!).catch(quietAid);
+    if (!source) continue;
+    const path = targets.get(JSON.stringify([source.ref.id, source.ref.rev, payload.b]))
+      ?? (source.type === materialType ? targets.get(JSON.stringify([source.ref.id, payload.rev, undefined])) : undefined);
+    if (!path) continue;
+    const prefixed = note.ref.startsWith(OWN_REF) || note.ref.startsWith(INTAKE_REF);
+    let passage: ReadingAidPassage | undefined;
+    let extraSources: readonly FactId[] = [];
+    if (source.type === materialType) {
+      if (isScanLikeWithoutCoordinates(source)) continue;
+      const resolved = await readAvailable(() => readMaterialAnchor(tx, payload, 'teaching', !prefixed));
+      if (!resolved || resolved.projection.degraded || !resolved.projection.quote.trim()) continue;
+      if (resolved.sources.some(s => !readingAllowed(s.purpose, s.value))) continue;
+      const aidRef = (prefixed ? INTAKE_REF : '') + encodePassageRef(payload);
+      passage = {
+        ref: aidRef, rev: payload.rev, latestRev: resolved.latestRev, title: projectFact(source).title,
+        quote: resolved.projection.quote, href: `/materials/saved/${encodeURIComponent(source.ref.id)}?ref=${encodeURIComponent(aidRef)}`,
+      };
+      extraSources = resolved.sources.map(s => s.ref.id);
+    } else {
+      if (prefixed || !payload.b || source.ref.rev !== payload.rev) continue;
+      const span = projectionFromPayload(extractPassageBlocks(source), payload);
+      if (!span || span.degraded || !span.quote.trim()) continue;
+      const resolved = await readAidPassage(tx, read, payload.id, payload.rev, payload.b).catch(quietAid);
+      if (resolved) passage = { ...resolved, quote: span.quote };
+    }
     if (!passage) continue;
-    const ref = await ambientRef(tx, origin, blockId, evidence, path, note.basis.map(w => w.id), note.ref);
+    const proofSources = [...new Set([...note.basis.map(w => w.id), ...extraSources])];
+    const ref = await ambientRef(tx, origin, blockId, evidence, path, proofSources, note.ref);
     if (!ref) continue;
-    backlinks.push({ ref, ageDays, excerpt, relationLabel, passage: { ...passage, quote: span.quote } });
+    backlinks.push({ ref, ageDays, excerpt, relationLabel, passage });
     if (backlinks.length === ambientLimit) break;
   }
   return backlinks;
@@ -819,7 +849,14 @@ export async function readReadingAids(
         );
 
       const aligned = current ? await alignments([...concepts.keys()]) : [];
-      const echoes = await ambientNotes(tx, read, origin, blockId, aligned, ambientAnchors);
+      const materialAligned = current ? await edges(
+        alignmentKinds, 'either', [...concepts.keys()],
+        ({ kind, from, to }) =>
+          (from.kind === 'source' && !from.blockId && to.kind === 'concept' && !to.blockId && concepts.has(to.sourceUse.id)) ||
+          (kind !== 'explains' && to.kind === 'source' && !to.blockId && from.kind === 'concept' && !from.blockId &&
+            concepts.has(from.sourceUse.id)),
+      ) : [];
+      const echoes = await ambientNotes(tx, read, origin, blockId, [...aligned, ...materialAligned], ambientAnchors);
       const ambientBacklinks = () => echoes.map(({ passage: _, ...summary }) => summary);
       const ambientDetail = () => {
         const match = echoes.find(item => item.ref === selection?.refs[0]);
@@ -859,7 +896,6 @@ export async function readReadingAids(
           { conceptId: candidate.conceptId, quote: other.quote },
         );
       const comparison = current && other && diff ? { ...diff, passages: [current, other] as const } : null;
-      if (selection?.mode === 'comparison') return { comparison, prerequisites: [], ambientBacklinks: ambientBacklinks() };
 
       // 边轨仍按当前块选择。正文只在整页候选上做一次限额，滚动不改变锚点。
       const localRelations = new Map<FactId, number>();
@@ -889,6 +925,7 @@ export async function readReadingAids(
       const links = await targetLinksFor(ids);
       if (!links.length) {
         if (selection?.mode === 'ambient') return ambientDetail();
+        if (selection?.mode === 'comparison') return { comparison, prerequisites: [], ambientBacklinks: ambientBacklinks() };
         return { comparison, prerequisites: [], masteredBridge, ambientBacklinks: ambientBacklinks() };
       }
 
@@ -896,6 +933,7 @@ export async function readReadingAids(
       const asOf = new Date().toISOString();
       await appendPrerequisiteSteps(tx, allowed, read, origin, blockId, echoes, attempts, stepPaths);
       if (selection?.mode === 'ambient') return ambientDetail();
+      if (selection?.mode === 'comparison') return { comparison, prerequisites: [], ambientBacklinks: ambientBacklinks() };
       const mastery = projectBatchConceptMastery({ asOf, conceptIds: ids, attempts, incompleteConceptIds });
       const eligible = ids.filter(cid => mastery.get(cid)?.status === 'fragile' || mastery.get(cid)?.status === 'fading');
       if (!eligible.length) return { comparison, prerequisites: [], masteredBridge, ambientBacklinks: ambientBacklinks() };

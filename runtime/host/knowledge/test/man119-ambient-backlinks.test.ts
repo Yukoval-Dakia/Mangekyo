@@ -7,7 +7,7 @@ import { openWorkspaceAccess } from '../../companion/workspace-access.ts';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import { displayPaperItems, mutateFactAccess, seedStudioFact, simpleQuestionAsset } from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
-import { stableId, studioLearner } from '../../core/identity.ts';
+import { intakeIdFor, stableId, studioLearner } from '../../core/identity.ts';
 import { createBusSurfaceRoutePack, encodePassageRef, passagePayloadFromProjection } from '../bus-surface.ts';
 
 const id = (key: string) => factId(stableId('man119', key));
@@ -162,7 +162,7 @@ it('列表与固定预览同时隔离受限用途、撤权、代次变化、撤�
 
 it('获准的独立作答经核验的先修边浮现，撤销原卷教学用途即消失', async () => {
   await withLearnerDatabase(studioLearner, async db => {
-    const { read, hidden, close } = await setup(db);
+    const { read, hidden, api, close } = await setup(db);
     try {
       const [activity] = await loadStudioTestModules('activity');
       const { send } = studioTestCommands(db, [activity], 'man119-commands', 'storage');
@@ -196,6 +196,14 @@ it('获准的独立作答经核验的先修边浮现，撤销原卷教学用途�
       expect(links).toMatchObject([{ relationLabel: '先修根源', excerpt: answer, ageDays: 42 }]);
       const ref = links[0]!.ref;
       expect((await read(ref)).ambientPassage?.quote).toBe(answer);
+      const bookProj = locateQuoteInBlocks([{ id: 'b', text: '匀速运动' }], { blockId: 'b', quote: '匀速运动' })!;
+      const oldProj = locateQuoteInBlocks([{ id: 'b', text }], { blockId: 'b', quote: text })!;
+      const cmpParams = new URLSearchParams({ sourceId: id('book'), rev: '1', blockId: 'b', mode: 'comparison' });
+      cmpParams.append('ref', encodePassageRef(passagePayloadFromProjection(id('book'), 1 as Revision, bookProj)));
+      cmpParams.append('ref', encodePassageRef(passagePayloadFromProjection(id('old'), 1 as Revision, oldProj)));
+      const cmpDetail = await api('GET', '/api/bus/reading-aids?' + cmpParams);
+      expect(cmpDetail.status).toBe(200);
+      expect(cmpDetail.body.ambientBacklinks).toMatchObject([{ relationLabel: '先修根源', excerpt: answer, ageDays: 42 }]);
       await mutateFactAccess(db, id('paper'), { purpose: ['storage'] });
       await hidden(ref);
     } finally {
@@ -282,6 +290,61 @@ it('积累超过 256 条无关来源批注后仍能按关联来源命中并预�
       const links = (await read()).ambientBacklinks;
       expect(links).toMatchObject([{ relationLabel: '你 1 个月前的类比', excerpt: '类比：速度就像水流。', ageDays: 40 }]);
       expect((await read(links[0]!.ref)).ambientPassage?.quote).toBe(text);
+    } finally {
+      await close();
+    }
+  }, { postgres: false });
+}, 30_000);
+
+it('材料阅读页 own: 前缀批注经显式授教学权后浮现历史回响，撤掉交入原件授权即隐藏', async () => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const { read, hidden, api, close } = await setup(db);
+    try {
+      const [activity, content, capture, plan] = await loadStudioTestModules('activity', 'content', 'capture', 'plan');
+      const { send } = studioTestCommands(db, [activity], 'man119-own-anchor', 'storage');
+      const access = openWorkspaceAccess(db, activity, content, capture, plan);
+      const matId = id('mat-own');
+      const intakeId = intakeIdFor(matId);
+      await db.tx(scope, tx => tx.withLearnerWrite(async tick => {
+        await seedStudioFact(tx, tick, matId, 'activity.textMaterial', {
+          title: '物理笔记材料', text: '旧文本', kind: 'text',
+        }, teaching);
+        await seedStudioFact(tx, tick, intakeId, 'activity.intakeDocument', {
+          materialId: matId, title: '物理笔记材料',
+          original: { name: 'note.txt', mediaType: 'text/plain', size: 12, sha256: 'b'.repeat(64) },
+          extraction: {
+            status: 'ok', method: 'utf8', text, error: null, warnings: [], pages: null, truncated: false, characterCount: text.length,
+          },
+        }, teaching);
+        await seedStudioFact(tx, tick, id('edge-mat-own'), 'content.knowledgeEdge', {
+          ...edge('explains', { kind: 'source', sourceUse: { id: intakeId, rev: 1, accessEpoch: '0' } }, concept),
+        }, teaching);
+      }));
+      const issued = await api('POST', '/api/bus/own-anchors', {
+        id: matId, quote: text, start: 0, end: text.length,
+      });
+      expect(issued.status).toBe(201);
+      const ownRef = (issued.body as unknown as { ref: string; anchor: Record<string, unknown> }).ref;
+      expect(ownRef.startsWith('own:')).toBe(true);
+      const annId = id('mat-own-note');
+      const createdAt = daysAgo(35);
+      await send('activity.savePassageAnnotation', 'create-own-note', {
+        digest: 'c'.repeat(64), expectedRev: null,
+        data: {
+          annotationId: annId, sourceId: matId, requestId: 'req-own-note', kind: 'note',
+          ref: ownRef, rev: 1, anchor: { blockId: 'text' }, note: '类比：速度就像水流。',
+          createdAt, updatedAt: createdAt,
+          basis: [{ id: matId, rev: 1, epoch: '0' }, { id: intakeId, rev: 1, epoch: '0' }],
+        },
+      });
+      expect((await read()).ambientBacklinks).toEqual([]);
+      await access.setTeaching(annId, { expectedRev: 1, enabled: true });
+      const links = (await read()).ambientBacklinks;
+      expect(links).toMatchObject([{ relationLabel: '你 1 个月前的类比', excerpt: '类比：速度就像水流。', ageDays: 35 }]);
+      const ref = links[0]!.ref;
+      expect((await read(ref)).ambientPassage?.quote).toBe(text);
+      await mutateFactAccess(db, intakeId, { purpose: ['storage'] });
+      await hidden(ref);
     } finally {
       await close();
     }
