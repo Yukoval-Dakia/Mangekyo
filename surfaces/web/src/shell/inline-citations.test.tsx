@@ -82,6 +82,12 @@ describe('MAN-313 同伴回复依据', () => {
     const legacy = resolveTurnCitations(turn([intake]));
     expect(legacy.all[0]).toMatchObject({ badge: '原件', id: intakeId, href: `/materials/records/${intakeId}` });
 
+    const externalSource = { id: otherId, type: 'capture.source', kind: 'external', rev: 1, epoch: '0', title: '网页摘录' };
+    const voiceSource = { id: intakeId, type: 'capture.source', kind: 'voice', rev: 1, epoch: '0', title: '口述复盘' };
+    expect(resolveTurnCitations(turn([externalSource, voiceSource])).all.map(chip => chip.href)).toEqual([
+      `/materials/records/${otherId}`, `/materials/saved/${intakeId}`,
+    ]);
+
     const excerpt = '两杆满足 L1*v1 = L2*v2 时回路感应电动势为零。';
     const mergedTurn: Turn = {
       ...turn([material, intake]),

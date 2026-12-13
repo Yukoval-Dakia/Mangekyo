@@ -69,12 +69,14 @@ function witnessBadge(w: TurnWorkspaceWitness) {
   return kind && Object.hasOwn(WITNESS_KIND_LABELS, kind) ? WITNESS_KIND_LABELS[kind]! : typeLabel(w.type);
 }
 
-function witnessHref(type: string, id: string, savedMaterial = false): string | null {
+function witnessHref(type: string, id: string, savedMaterial = false, kind?: string): string | null {
   if (type === 'companion.memoryAssertion' || type === 'companion.claim' || type === 'learner.belief') return '/me?section=memory';
   if (type === 'plan.goal' || type === 'activity.studyGoal') return '/me?section=goals';
   if (!isUlid(id)) return null;
   const encoded = encodeURIComponent(id);
-  if (isTextMaterial(type) || type === 'capture.source' || (isIntake(type) && savedMaterial)) return `/materials/saved/${encoded}`;
+  if (isTextMaterial(type) || (isIntake(type) && savedMaterial) || (type === 'capture.source' && kind === 'voice')) {
+    return `/materials/saved/${encoded}`;
+  }
   if (type === 'activity.workbookPaper') return `/papers/${encoded}`;
   return `/materials/records/${encoded}`;
 }
@@ -156,7 +158,7 @@ function buildTurnBasisChips(turn: Turn) {
     chips.set(key, {
       key, id, badge: material ? typeLabel(w.type) : witnessBadge(w),
       label: (material && titles.get(id)) || title || typeLabel(w.type),
-      href: recall ? null : witnessHref(w.type, id, savedMaterial),
+      href: recall ? null : witnessHref(w.type, id, savedMaterial, w.kind?.trim()),
       readIds,
       ...(recall && { recall }),
     });
