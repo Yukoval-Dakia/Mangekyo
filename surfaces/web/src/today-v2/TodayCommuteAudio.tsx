@@ -5,9 +5,11 @@ import { Icon } from '../icons';
 import { readGuardedValue, writeGuardedValue } from '../offline/client-store';
 import { enqueue } from '../offline/offline-outbox';
 import { cloudAudioPlayer, offlineCommuteExpiry, saveOfflineCommute } from '../shared/cloud-tts';
+import { commuteClips, type CommuteClip, type CommuteMode } from '../shared/commute-audio';
 import { Banner, Button, Chip, Disclosure, SurfaceCard } from '../ui';
 import type { CommuteAudioBriefing, PocketCheatSheetData } from './today-types';
 
+const MODE_KEY = 'mangekyo:commute-mode';
 const SPEED_KEY = 'mangekyo:commute-speed';
 const COMMUTE_SPEEDS = [1, 1.25, 1.5] as const;
 type CommuteSpeed = (typeof COMMUTE_SPEEDS)[number];
@@ -49,6 +51,14 @@ const commuteEpisode = (data: CommuteAudioBriefing, timeZone: string) => `${data
 const fetchCommuteAudio = (timeZone: string, signal: AbortSignal) =>
   api<CommuteAudioBriefing>(`/today/commute-audio?timeZone=${encodeURIComponent(timeZone)}`, { signal, cache: 'no-store' });
 
+function readCommuteMode(): CommuteMode {
+  try {
+    return localStorage.getItem(MODE_KEY) === 'listen' ? 'listen' : 'recall';
+  } catch {
+    return 'recall';
+  }
+}
+
 function readCommuteSpeed(): CommuteSpeed {
   let saved: number | null = null;
   silently(() => { saved = Number(localStorage.getItem(SPEED_KEY)); });
@@ -76,6 +86,8 @@ export function TodayCommuteAudio({
   const [briefing, setBriefing] = useState<CommuteAudioBriefing | null>(null);
   const [playingIdx, setPlayingIdx] = useState<number | null>(null);
   const [paused, setPaused] = useState(false);
+  const [mode, setMode] = useState<CommuteMode>(readCommuteMode);
+  const [prompting, setPrompting] = useState(false);
   const [speechRate, setSpeechRate] = useState<CommuteSpeed>(readCommuteSpeed);
   const [bookmarks, setBookmarks] = useState<CommuteBookmark[]>([]);
   const [bookmarkToast, setBookmarkToast] = useState('');
@@ -86,8 +98,8 @@ export function TodayCommuteAudio({
   const loadAbort = useRef<AbortController | null>(null);
   const saveAbort = useRef<AbortController | null>(null);
   const playSequence = useRef(0);
-  const liveRef = useRef({ briefing, playingIdx, speechRate });
-  liveRef.current = { briefing, playingIdx, speechRate };
+  const liveRef = useRef({ briefing, playingIdx, speechRate, mode });
+  liveRef.current = { briefing, playingIdx, speechRate, mode };
 
   const patchAudio = (patch: Partial<typeof audio>) => setAudio(prev => ({ ...prev, ...patch }));
   const notifyTts = (text: string, unconfigured = false) => setTtsNotice({ text, unconfigured });
@@ -122,6 +134,8 @@ export function TodayCommuteAudio({
   const stopSpeech = useCallback(() => {
     playSequence.current += 1;
     cloudAudioPlayer.stop();
+    notifyTts('');
+    setPrompting(false);
     setPlayingIdx(null);
     setPaused(false);
   }, []);
@@ -155,37 +169,62 @@ export function TodayCommuteAudio({
   );
 
   const speakSegment = useCallback(
-    (data: CommuteAudioBriefing, index: number, rateOverride?: CommuteSpeed) => {
-      if (observedDeletionWatermark() !== generation) return;
-      if (index < 0 || index >= data.segments.length) return stopSpeech();
-      const seg = data.segments[index]!;
-      const sequence = ++playSequence.current;
+    (data: CommuteAudioBriefing, index: number) => {
+      if (observedDeletionWatermark() !== generation) return stopSpeech();
+      const segment = data.segments[index];
+      if (!segment) return stopSpeech();
+      const [first, reveal] = commuteClips(segment, liveRef.current.mode);
       onStartSpeaking?.();
       setPlayingIdx(index);
       setPaused(false);
-      notifyTts('正在准备云端语音…');
-      void cloudAudioPlayer
-        .play(seg.spokenText, {
-          rate: rateOverride ?? liveRef.current.speechRate,
-          commute: { episode: commuteEpisode(data, timeZone), segmentId: seg.segmentId, timeZone },
+
+      const playClip = (clip: CommuteClip, answer?: CommuteClip) => {
+        const sequence = ++playSequence.current;
+        const current = () => sequence === playSequence.current && observedDeletionWatermark() === generation;
+        let ended = false;
+        setPrompting(Boolean(answer));
+        notifyTts('正在准备云端语音…');
+        const interrupted = () => {
+          setPrompting(false);
+          setPlayingIdx(null);
+          setPaused(false);
+          notifyTts('语音已停止，可阅读本段文字。');
+        };
+        void cloudAudioPlayer.play(clip.spokenText, {
+          rate: liveRef.current.speechRate,
+          commute: { episode: commuteEpisode(data, timeZone), segmentId: clip.segmentId, timeZone },
           onEnded: completed => {
-            if (playSequence.current !== sequence) return;
-            if (completed) speakSegment(data, index + 1);
-            else {
-              setPlayingIdx(null);
-              setPaused(false);
-              notifyTts('语音已停止，可阅读本段文字。');
-            }
+            if (!current() || ended) return;
+            ended = true;
+            if (!completed) return interrupted();
+            if (!answer || !segment.retrievalCue) return speakSegment(data, index + 1);
+            const seconds = segment.retrievalCue.pauseSec;
+            notifyTts(`留 ${seconds} 秒在脑中顺一遍…`);
+            cloudAudioPlayer.waitForSilence(seconds * 1000, finished => {
+              if (!current()) return;
+              if (finished) playClip(answer);
+              else interrupted();
+            });
           },
-        })
-        .then(result => {
-          if (playSequence.current !== sequence) return;
-          if (result.ok) notifyTts(result.fromCache ? '云端人声 · 已缓存离线可播' : '云端人声');
-          else if (result.reason !== 'aborted') {
-            setPlayingIdx(null);
+        }).then(result => {
+          if (!current()) return;
+          if (result.ok) {
+            if (!ended) notifyTts(result.fromCache ? '云端人声 · 已缓存离线可播' : '云端人声');
+          } else if (answer && result.reason === 'offline') {
+            // An older download may contain only the original uninterrupted narration.
+            setPlayingIdx(index);
+            playClip(segment);
+          } else if (result.reason !== 'aborted') {
+            stopSpeech();
             notifyTts(result.message, result.reason === 'unconfigured');
           }
+        }).catch(() => {
+          if (!current()) return;
+          stopSpeech();
+          notifyTts('语音已停止，可阅读本段文字。');
         });
+      };
+      playClip(first, reveal);
     },
     [generation, onStartSpeaking, stopSpeech, timeZone],
   );
@@ -203,7 +242,7 @@ export function TodayCommuteAudio({
       ['nexttrack', () => {
         bookmarkCurrentSegment();
         const nextIdx = (liveRef.current.playingIdx ?? 0) + 1;
-        if (nextIdx < briefing.segments.length) speakSegment(briefing, nextIdx);
+        speakSegment(briefing, nextIdx);
       }],
       ['seekforward', () => bookmarkCurrentSegment()],
       ['previoustrack', () => speakSegment(briefing, Math.max(0, (liveRef.current.playingIdx ?? 0) - 1))],
@@ -219,16 +258,16 @@ export function TodayCommuteAudio({
     loadAbort.current?.abort();
     saveAbort.current?.abort();
     stopSpeech();
-  }, [stopSpeech]);
+  }, [generation, timeZone, stopSpeech]);
 
   useEffect(() => {
     if (!briefing) return;
     let active = true;
-    void offlineCommuteExpiry(commuteEpisode(briefing, timeZone), generation).then(expiry => {
+    void offlineCommuteExpiry(commuteEpisode(briefing, timeZone), generation, mode).then(expiry => {
       if (active) patchAudio({ savedUntil: expiry });
     });
     return () => { active = false; };
-  }, [briefing, timeZone, generation, offline]);
+  }, [briefing, timeZone, generation, offline, mode]);
 
   useEffect(() => {
     if (!audio.savedUntil) return;
@@ -261,8 +300,8 @@ export function TodayCommuteAudio({
         throw new Error('已更新通勤串讲，请重新选择离线保存。');
       }
       const episode = commuteEpisode(briefing, timeZone);
-      await saveOfflineCommute(episode, timeZone, briefing.segments, generation, controller.signal);
-      const expiry = await offlineCommuteExpiry(episode, generation);
+      await saveOfflineCommute(episode, timeZone, briefing.segments, generation, controller.signal, mode);
+      const expiry = await offlineCommuteExpiry(episode, generation, liveRef.current.mode);
       if (!controller.signal.aborted && observedDeletionWatermark() === generation) patchAudio({ savedUntil: expiry });
     } catch (error) {
       if (!controller.signal.aborted) patchAudio({ saveError: formatLearnerError(error, '本集语音暂时无法离线保存。') });
@@ -299,6 +338,16 @@ export function TodayCommuteAudio({
       if (isCurrent()) patchAudio({ loading: false });
     }
   }
+
+  const toggleMode = () => {
+    const next = mode === 'recall' ? 'listen' : 'recall';
+    liveRef.current.mode = next;
+    setMode(next);
+    silently(() => localStorage.setItem(MODE_KEY, next));
+    if (!briefing || playingIdx === null || !briefing.segments[playingIdx]?.retrievalCue) return;
+    stopSpeech();
+    if (!paused) speakSegment(briefing, playingIdx);
+  };
 
   const selectSpeechRate = (nextRate: CommuteSpeed) => {
     setSpeechRate(nextRate);
@@ -405,6 +454,9 @@ export function TodayCommuteAudio({
                   >{rate === 1.25 ? '1.25x' : `${rate.toFixed(1)}x`}</Button>
                 ))}
               </div>
+              <Button variant="outlined" size="sm" aria-pressed={mode === 'recall'} onClick={toggleMode}>
+                {mode === 'recall' ? '边听边想（停 4 秒）' : '纯静听'}
+              </Button>
               <Button variant="tonal" size="sm" onClick={() => bookmarkCurrentSegment()}>
                 {briefing.mediaSession.bookmarkActionLabel}（耳机下一曲也可盲按）
               </Button>
@@ -428,7 +480,9 @@ export function TodayCommuteAudio({
                     </button>
                     <button type="button" className="tv2-inline-link" onClick={() => bookmarkCurrentSegment(idx)}>记一下</button>
                   </div>
-                  <p className="tv2-muted">{seg.spokenText}</p>
+                  <p className="tv2-muted">
+                    {playingIdx === idx && prompting ? seg.retrievalCue?.promptText : seg.spokenText}
+                  </p>
                 </li>
               ))}
             </ol>

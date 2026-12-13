@@ -1,3 +1,5 @@
+import type { CommuteSegment } from '../shared/commute-audio';
+
 export type ActivityRef = { kind: 'activity' | 'pack' | 'material' | 'vocab'; id: string; rev: number };
 export type Duration = '3min' | '5min' | '15min' | '30min+' | '45min+';
 export type TodayMode = 'any' | 'one-hand' | 'voice' | 'roam';
@@ -134,7 +136,7 @@ export type PocketCheatSheetData = {
 export type CommuteAudioBriefing = {
   readonly version: 'commute-audio@2';
   readonly totalEstimatedSec: number;
-  readonly segments: readonly { readonly segmentId: string; readonly title: string; readonly spokenText: string }[];
+  readonly segments: readonly (CommuteSegment & { readonly title: string })[];
   readonly mediaSession: { readonly title: string; readonly artist: string; readonly album: string; readonly bookmarkActionLabel: string };
 };
 
