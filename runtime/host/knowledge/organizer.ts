@@ -8,6 +8,7 @@ import {
   gatherSnapshot, readCommandProposals, readFactCollection, readRecordedCommand, readValueRevisions,
   commandId, createBusScope, createCommandReadContext, factId, FactReadDeniedError, isFactNotFound, isFactReadDenied,
   isFactUnavailable, listFactsStatus, mapKernelError, readable, readFactCommandBirth, stableId,
+  type ExternalSourceCheck,
   type CommandHooks, type Db, type FactId, type FactSnapshot, type Json, type LoadedModule, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { openMountedWorkbookItems, readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
@@ -54,7 +55,7 @@ import { projectPostExamAutopsy, type PostExamAutopsyInput, type PostExamReturnR
 import type { GatherContext, Tick } from '@mangekyo/kernel';
 import { conceptVisualEnhancementFor } from '@mangekyo/module-plan/views/concept-visual';
 import todaySlot from '@mangekyo/module-plan/slots/today';
-import { deriveExamTaper, stableExamAssetTopics } from '@mangekyo/module-plan/views/exam-taper';
+import { deriveExamTaper, projectExamReview, stableExamAssetTopics } from '@mangekyo/module-plan/views/exam-taper';
 import { collectCompressionInputs, compressionGapDays, selectCompressionMotif } from '@mangekyo/module-plan/views/fire-compression';
 import { annotateCompressionMotif, projectGraphAndBankCandidates } from '@mangekyo/module-plan/views/graph-candidates';
 import { projectFirstWeekArc, type FirstWeekTrace } from '@mangekyo/module-plan/views/first-week-arc';
@@ -265,6 +266,7 @@ export function openOrganizer(
   };
   async function gatherToday(
     tx: ReadTransaction, params: URLSearchParams, settings: ReturnType<typeof calendar>,
+    check: ExternalSourceCheck | undefined,
     offline?: {
       candidateRules: PlanRule[];
       flowSnap: Awaited<ReturnType<typeof loadRecordFlowSnapshot>>;
@@ -288,6 +290,7 @@ export function openOrganizer(
     let tomorrowCandidates: PlanCandidate[] = [];
     let faultMicrocardDrips: readonly FaultMicrocardDripProposal[] = [];
     let stableExamTopics: readonly string[] = [];
+    let steadyStateNote: ReturnType<typeof buildSteadyStateNote> = null;
     let graphSources!: ReturnType<typeof collectGraphConceptSources>;
     const [rules, returnReceipts, examCorrections, previousCompletions]: [
       { id: string; rev: Revision; data: PlanRule }[], PostExamReturnReceipt[],
@@ -692,6 +695,29 @@ export function openOrganizer(
       ) && todayCandidates.every(candidate => isFirstHourMaterial(candidate, Date.parse(restSettings.now)));
       const taper = deriveExamTaper(gatheredRules, day);
       if (taper?.stage === 'quiet') stableExamTopics = stableExamAssetTopics(taper, graphSources, c5Signals.refusedTopics);
+      const campaignPhase = alignment?.campaignArc.phase ?? hostView.campaignState.phase;
+      const reentry = hostView.reentryPlan.triggered;
+      const reviewWindow = taper?.stage === 'exam_day' ? null : taper;
+      let examPocketTopics: readonly string[] | undefined;
+      if (check && !paused && !c5Signals.carePaused && (reviewWindow || campaignPhase === 'shield' || reentry)) {
+        const snapshot = await readMasterySnapshot(tx, storagePurpose, check, restSettings.now, purpose, python);
+        const concepts = snapshot.graph.nodes.filter(node => node.entityKind === 'concept').map(({ id, title, discipline }) => {
+          const reading = snapshot.mastery.get(id);
+          const condition = reading?.independentCount ? steadyStateCondition(reading.status) : undefined;
+          const concept = { conceptId: id, title, ...(discipline ? { subject: discipline } : {}) };
+          return condition
+            ? { ...concept, state: 'observed' as const, condition }
+            : { ...concept, state: 'unknown' as const };
+        });
+        const review = reviewWindow && projectExamReview(
+          reviewWindow, todayCandidates, c5Signals.refusedTopics, concepts, snapshot.attempts,
+        );
+        examPocketTopics = review?.pocketTopics;
+        if (!offline) steadyStateNote = buildSteadyStateNote({
+          campaignPhase, reentry, concepts: review?.concepts ?? concepts,
+          ...(review ? { pocketTopics: review.pocketTopics } : {}),
+        });
+      }
       const source = useBuiltinPacks ? [...todayCandidates, ...mergePackCandidatesWithCompletion(completed, day)] : todayCandidates;
       const { candidates, roamMode } = projectTodayCandidates(source, hostView, gatheredRules, day, rawMode, c5Signals, alignment);
       const retrieval = offline || paused ? undefined : await retrieveStudioContext(
@@ -739,6 +765,7 @@ export function openOrganizer(
       return {
         ...restSettings, observedThrough: snapshotTick, ...validate(todayDuration, durationParam),
         ...(goal ? { goal } : {}), rules: gatheredRules, candidates, firstWeekArc,
+        ...(examPocketTopics ? { examPocketTopics } : {}),
         ...(rollingLoad ? { rollingLoad } : {}),
         // The catalog already passed duration, lock, refusal and campaign filters. Do not refill it.
         ...(contentOrder?.length ? { contentOrder } : {}), includeBuiltinPacks: false, lastCompletedByTrack,
@@ -756,6 +783,7 @@ export function openOrganizer(
     const input = gathered.plan.data as Parameters<typeof planTodayDeriver.derive>[0];
     return {
       input, stableExamTopics, goal: goal as Goal | null, paused, rawMode, hostView, c5Signals, rules, alignment,
+      steadyStateNote: steadyStateNote as ReturnType<typeof buildSteadyStateNote>,
       tomorrowTarget, tomorrowCandidates, faultMicrocardDrips, previousCompletions, returnReceipts, examCorrections,
       assembled, recallMeta, strategy: strategy as Awaited<ReturnType<typeof projectInterleavedDiscriminationCandidate>>,
     };
@@ -763,7 +791,7 @@ export function openOrganizer(
 
   async function scheduledStrategy(tx: ReadTransaction, params: URLSearchParams, continuing?: string) {
     const settings = calendar(params);
-    const { input, strategy } = await gatherToday(tx, params, settings, undefined, continuing);
+    const { input, strategy } = await gatherToday(tx, params, settings, undefined, undefined, continuing);
     const outcome = await planTodayDeriver.derive(input);
     if (!strategy || strategy.candidate.open?.id !== params.get('id') || params.get('rev') !== '1' || outcome.kind !== 'value')
       throw requestError(409, '本次辨析已变化，请回到今天。');
@@ -775,7 +803,7 @@ export function openOrganizer(
   }
 
   const loadOfflineContext = (params: URLSearchParams) =>
-    host.snapshot(async tx => {
+    host.readGuarded(async (tx, check) => {
       const calendarSettings = calendar(params);
       const { dayOf, ...settings } = calendarSettings;
       const day = dayOf(settings.now);
@@ -788,7 +816,9 @@ export function openOrganizer(
       const offline = { day, ...settings, ...signals, weakTopics };
       if (!exam) return offline;
       try {
-        const gathered = await gatherToday(tx, params, calendarSettings, { flowSnap, graphSources, assembled, signals, candidateRules });
+        const gathered = await gatherToday(tx, params, calendarSettings, check, {
+          flowSnap, graphSources, assembled, signals, candidateRules,
+        });
         return { ...offline, examTaperTopics: projectOfflineExamTopics(exam, graphSources, signals.refusedTopics, gathered) };
       } catch (error) {
         console.warn('离线复习主题无法筛选，采用考试范围。', error instanceof RequestError ? error.status : 'unavailable');
@@ -833,10 +863,10 @@ export function openOrganizer(
       host.readGuarded(async (tx, check) => {
         const restSettings = calendar(params);
         const {
-          input, stableExamTopics, goal, paused, rawMode, hostView, c5Signals, rules, alignment,
+          input, stableExamTopics, steadyStateNote, goal, paused, rawMode, hostView, c5Signals, rules, alignment,
           tomorrowTarget, tomorrowCandidates, faultMicrocardDrips,
           previousCompletions, returnReceipts, examCorrections, assembled, recallMeta,
-        } = await gatherToday(tx, params, restSettings);
+        } = await gatherToday(tx, params, restSettings, check);
         const outcome = await planTodayDeriver.derive(input);
         if (outcome.kind !== 'value') throw new Error(outcome.reason);
         const { campaignState, reentryPlan, asymmetricRecipe } = hostView;
@@ -846,7 +876,8 @@ export function openOrganizer(
         const shortlist = new Set(today.shortlist);
         const examTaper = taper && {
           ...taper,
-          stableTopics: mergeStableTopics(stableExamTopics, taper.stableTopics),
+          ...(reentryPlan.triggered && reentryPlan.inactiveDays >= 14 ? { longBreakReentry: true } : {}),
+          stableTopics: mergeStableTopics(stableExamTopics, taper.stableTopics, taper.pocketTopics),
           reviews: taper.stage === 'exam_day' ? [] : scheduled
             .flatMap(c => (c.open && c.state !== 'completed' ? [{ title: c.title, open: c.open }] : [])),
         };
@@ -859,18 +890,6 @@ export function openOrganizer(
           ? undefined : await readShadowWarmup(tx, restSettings.now, check);
         const reentry = reentryPlan?.triggered === true;
         const warmStartAnchor = reentry && !taper ? await readWarmStartAnchor(tx, check, reentryPlan) : null;
-        let steadyStateNote = null;
-        if (campaignPhase === 'shield' || reentry) {
-          const { graph, mastery } = await readMasterySnapshot(tx, storagePurpose, check, restSettings.now, purpose, python);
-          const concepts = graph.nodes.filter(node => node.entityKind === 'concept').map(({ id, title }): SteadyStateConcept => {
-            const reading = mastery.get(id);
-            const condition = reading?.independentCount ? steadyStateCondition(reading.status) : undefined;
-            return condition
-              ? { conceptId: id, title, state: 'observed', condition }
-              : { conceptId: id, title, state: 'unknown' };
-          });
-          steadyStateNote = buildSteadyStateNote({ campaignPhase, reentry, concepts });
-        }
         return {
           ...today,
           ...(recoveryRhythm ? { recoveryRhythm } : {}),
@@ -1032,7 +1051,7 @@ export function openOrganizer(
       }
       const acknowledgment = res.ackMarkdown
         ? await organizerApi.note(
-            { requestId: `${reqId.slice(0, 88)}_ack`, title: `口袋卡已稳核销 · ${now().slice(0, 10)}`, markdown: res.ackMarkdown }, wm,
+            { requestId: `${reqId.slice(0, 88)}_ack`, title: `口袋卡已看完 · ${now().slice(0, 10)}`, markdown: res.ackMarkdown }, wm,
           )
         : undefined;
       return {

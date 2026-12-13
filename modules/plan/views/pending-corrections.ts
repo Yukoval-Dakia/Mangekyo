@@ -9,8 +9,12 @@ export type PendingCorrectionSource = {
   paperId: string; paperRev: number; attemptId: string; attemptRev: number;
   title: string; topic?: string; submittedAt: string; goalId?: string; items: readonly PendingCorrectionItem[];
 };
+export type PendingCorrectionItemAttempt = {
+  itemId: string; attemptId: string; attemptRev: number;
+};
 export type PendingCorrectionSummary = {
   incorrectCount: number; partialCount: number; itemIds: readonly string[]; attemptId: string; attemptRev: number;
+  itemAttempts?: readonly PendingCorrectionItemAttempt[];
 };
 
 function parseItem(input: unknown): PendingCorrectionItem {
@@ -51,7 +55,30 @@ export function pendingCorrectionSummary(input: unknown): PendingCorrectionSumma
   if (new Set(itemIds).size !== itemIds.length || incorrectCount + partialCount !== itemIds.length) {
     throw new Error('订正题项数量与汇总不一致。');
   }
-  return { incorrectCount, partialCount, itemIds, attemptId: text(row.attemptId), attemptRev: integer(row.attemptRev, 1, Number.MAX_SAFE_INTEGER) };
+  let itemAttempts: PendingCorrectionItemAttempt[] | undefined;
+  if (row.itemAttempts !== undefined) {
+    if (!Array.isArray(row.itemAttempts) || row.itemAttempts.length !== itemIds.length) {
+      throw new Error('订正题项作答映射与题项不一致。');
+    }
+    itemAttempts = row.itemAttempts.map(entry => {
+      const item = object(entry);
+      return {
+        itemId: text(item.itemId),
+        attemptId: text(item.attemptId),
+        attemptRev: integer(item.attemptRev, 1, Number.MAX_SAFE_INTEGER),
+      };
+    });
+    const mappedIds = itemAttempts.map(item => item.itemId);
+    if (new Set(mappedIds).size !== itemIds.length || mappedIds.some(id => !itemIds.includes(id))) {
+      throw new Error('订正题项作答映射与题项不一致。');
+    }
+  }
+  return {
+    incorrectCount, partialCount, itemIds,
+    attemptId: text(row.attemptId),
+    attemptRev: integer(row.attemptRev, 1, Number.MAX_SAFE_INTEGER),
+    ...(itemAttempts === undefined ? {} : { itemAttempts }),
+  };
 }
 
 function compareAttempts(a: PendingCorrectionSource, b: PendingCorrectionSource) {
@@ -99,6 +126,9 @@ export function projectPendingCorrectionCandidates(sources: readonly PendingCorr
       ...(source.goalId === undefined ? {} : { goalId: source.goalId }),
       pendingCorrection: {
         incorrectCount, partialCount, itemIds, attemptId: oldestPending.attemptId, attemptRev: oldestPending.attemptRev,
+        itemAttempts: items.map(({ item, attempt }) => ({
+          itemId: item.itemId, attemptId: attempt.attemptId, attemptRev: attempt.attemptRev,
+        })),
       },
     });
   }

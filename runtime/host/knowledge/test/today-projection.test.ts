@@ -377,3 +377,24 @@ it('离线筛选复用规则快照时仍隔离好奇心规则', async () => {
   expect(await gather.mock.results[0]?.value).toMatchObject({ plan: { data: { roamMode: false } } });
   expect(reads.flat().filter(type => type === planRuleType)).toHaveLength(1);
 });
+
+it.each([13, 14, 18])('MAN-280 考前三天离开 %i 天后只保留轻衔接，短时模式仍看得到未订正的第二题', async days => {
+  exam('2026-12-14');
+  const paperId = paper('积分');
+  const first = workbookPaper(facts.at(-1)!.value);
+  const value = workbookPaper({ ...first, questions: [...first.questions, { ...first.questions[0], id: 'q2' }] });
+  facts.at(-1)!.value = value;
+  const { answers, feedback } = gradeWorkbook(value, { q: '2', q2: '3' });
+  add(workbookAttemptType, {
+    paperId, requestId: 'attempt-' + paperId, gradingVersion: workbookGradingVersion,
+    submittedAt: '2026-12-10T16:00:00.000Z', answers, feedback, paper: value,
+  });
+  const api = await organizer();
+  const lastOpenedAt = new Date(Date.parse(now) - days * 86_400_000).toISOString();
+  const today = await api.today(new URLSearchParams({ timeZone: 'UTC', lastOpenedAt, mode: 'one-hand', duration: '3min', probe: '1' }));
+  expect(today.examTaper).toMatchObject({ stage: 'steady', pocketTopics: ['积分'], reviews: [] });
+  expect(Boolean(today.examTaper?.longBreakReentry)).toBe(days >= 14);
+  expect(today.steadyStateNote?.lines[1]).toContain('留神盘：积分；');
+  expect(today).toMatchObject({ reentryPlan: null, reentryConstraint: null, items: [], manualItems: [], totalMinutes: 0 });
+  expect(JSON.stringify(today.examTaper)).not.toMatch(/1\+1|answer|feedback/);
+});

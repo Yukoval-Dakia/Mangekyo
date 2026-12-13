@@ -124,8 +124,9 @@ export async function collectPendingCorrectionSources(
     const items: PendingCorrectionItem[] = [];
     const seen = new Set<string>();
     const recordItem = (itemId: string, outcome: string, source: 'attempt' | 'rubric', evidenceRef: string) => {
-      if ((outcome !== 'correct' && outcome !== 'incorrect' && outcome !== 'partial') || seen.has(evidenceRef)) return;
-      seen.add(evidenceRef);
+      const key = JSON.stringify([itemId, evidenceRef]);
+      if ((outcome !== 'correct' && outcome !== 'incorrect' && outcome !== 'partial') || seen.has(key)) return;
+      seen.add(key);
       items.push({
         itemId, outcome, source, evidenceRef,
         corrected: corrections.some(

@@ -16,7 +16,13 @@ export function ExamTaperSection({
 
   return (
     <>
-      {!offline && taper && <ExamTaperCard key={`${taper.date}:${taper.stage}`} data={{ ...taper, reviews, ...(steadyStateNote ? { steadyStateNote } : {}) }} onNavigate={onNavigate} />}
+      {!offline && taper && (
+        <ExamTaperCard
+          key={JSON.stringify([taper.date, taper.stage, taper.pocketTopics, taper.stableTopics])}
+          data={{ ...taper, reviews, ...(steadyStateNote ? { steadyStateNote } : {}) }}
+          onNavigate={onNavigate}
+        />
+      )}
       {(offline || canWrite) && <WorryDumpPad canOpen={!offline} {...(onFocusToday ? { onFocus: onFocusToday } : {})} />}
     </>
   );

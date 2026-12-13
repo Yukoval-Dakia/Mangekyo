@@ -1,5 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { describe, expect, it } from 'vitest';
+import { factId } from '@mangekyo/kernel/host-api';
+import { workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
+import { openWorkbook } from '../../classroom-workbook/workbook.ts';
+import { mutateFactAccess, seedRubricAssessment } from '../../companion/test/fixtures/studio-pg.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { createHttpRouteKit, type CompiledHttpRoute } from '../../core/http-kit.ts';
 import type { StudioRouteKit } from '../../core/context.ts';
@@ -98,8 +102,43 @@ describe('MAN-59: pocket cheatsheet reconcile & commute organizer bookmark HTTP 
 
       const snap = await organizer.snapshot(false);
       expect(snap.notes.some(n => n.title === '口袋卡待复盘 · PK-01 电磁感应')).toBe(true);
-      expect(snap.notes.some(n => n.title.startsWith('口袋卡已稳核销'))).toBe(true);
+      expect(snap.notes.some(n => n.title.startsWith('口袋卡已看完'))).toBe(true);
       expect(snap.notes.some(n => n.title === '通勤书签 · 电磁感应' && n.markdown.includes('磁感线方向'))).toBe(true);
     }, { postgres: false });
   });
 });
+
+it('MAN-280 考前三天归来，5/10 的未订正作答只显示主题，撤回依据后两处一起清空', async () => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const [activity, plan] = await Promise.all([studioModule('activity'), studioModule('plan')]);
+    const workbook = openWorkbook(db, activity, { onResearchFactsChanged: async () => {} });
+    const title = '动量守恒与碰撞模型';
+    const rubric = '写出碰撞前后动量的关系';
+    const paper = await workbook.save({
+      requestId: 'man280-paper', title,
+      questions: [{ id: 'q1', kind: 'rubric', prompt: '列式说明', rubric, rubricVersion: workbookRubricVersion }],
+    });
+    const result = await workbook.submit(paper.id, { requestId: 'man280-attempt', answers: { q1: '我的作答' } });
+    const attemptId = factId(result.attempts[0]!.id);
+    await seedRubricAssessment(db, {
+      paperId: factId(paper.id), attemptId, questionId: 'q1', requestId: 'man280-partial', rubric,
+      verdict: 'partial', score: { earned: 5, maximum: 10 }, feedback: '补上方向', evidence: ['我的作答'],
+    });
+    const now = Date.now();
+    const offset = (days: number) => new Date(now + days * 86_400_000).toISOString();
+    const organizer = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => offset(0));
+    await organizer.rule({
+      requestId: 'man280-exam', expectedRev: null,
+      data: { kind: 'exam', date: offset(3).slice(0, 10), scope: [], weights: [] },
+    });
+    const params = new URLSearchParams({ timeZone: 'UTC', lastOpenedAt: offset(-18), mode: 'one-hand' });
+    const today = await organizer.today(params);
+    expect(today.examTaper).toMatchObject({ stage: 'steady', longBreakReentry: true, pocketTopics: [title], reviews: [] });
+    expect(today.steadyStateNote?.lines[1]).toContain('留神盘：' + title);
+    expect(JSON.stringify([today.steadyStateNote, today.examTaper])).not.toMatch(/我的作答|列式说明|碰撞前后|补上方向|5\/10/);
+    await mutateFactAccess(db, attemptId, { retract: true });
+    const revoked = await organizer.today(params);
+    expect(revoked.examTaper?.pocketTopics).toEqual([]);
+    expect(revoked.steadyStateNote?.lines[1]).not.toContain(title);
+  }, { postgres: false });
+}, 25_000);

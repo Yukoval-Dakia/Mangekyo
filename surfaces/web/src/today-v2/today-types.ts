@@ -138,6 +138,7 @@ export type CommuteAudioBriefing = {
 };
 
 export type TodayExamTaper = {
+  readonly longBreakReentry?: boolean;
   readonly stage: 'steady' | 'quiet' | 'exam_day';
   readonly date: string;
   readonly title: string | null;

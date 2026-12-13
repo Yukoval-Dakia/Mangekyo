@@ -45,13 +45,15 @@ export function verbalizeRecapForTts(raw: string): string {
     .replace(/\\[a-zA-Z]+|[$\\^{}`*_#]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+const pocketReminder = (topic: string) => `想一想「${topic}」里容易忽略的地方，回忆一个熟悉的检查方法就好。`;
+
 export function buildFallbackPocketItems(data: ExamTaperCardData): readonly PocketCardRow[] {
   const topics = [...new Set([...data.pocketTopics, ...data.stableTopics].map(t => t.trim()).filter(Boolean))];
   return topics.slice(0, 6).map((topic, i) => ({
     code: `PK-${String(i + 1).padStart(2, '0')}`,
     topic,
     detail: data.pocketTopics.includes(topic)
-      ? `回想上次「${topic}」失分的那一步，写下你已经会用的检查动作。`
+      ? pocketReminder(topic)
       : `用自己的话回想一个你已经掌握的要点：${topic}。`,
   }));
 }
@@ -74,10 +76,9 @@ export function ExamTaperCard({ data, onNavigate }: { readonly data: ExamTaperCa
   const [reconcileStatus, setReconcileStatus] = useState('');
   const stopTimer = useRef<number | undefined>(undefined);
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  const notes = data.pocketTopics.map(topic => `回想上次「${topic}」失分的那一步，写下你已经会用的检查动作。`).slice(0, 3);
+  const notes = data.pocketTopics.slice(0, 3).map(pocketReminder);
   const recap = [...data.stableTopics.map(topic => `用自己的话回想一个你已经掌握的要点：${topic}。`), ...notes];
 
-  useEffect(() => setPocketRows(buildFallbackPocketItems(data)), [data]);
   useEffect(() => () => { window.clearTimeout(stopTimer.current); cloudAudioPlayer.stop(); }, []);
 
   function stop() {
@@ -126,9 +127,9 @@ export function ExamTaperCard({ data, onNavigate }: { readonly data: ExamTaperCa
     try {
       const receipt = await reconcilePocketCard(selected);
       setMarks({});
-      setReconcileStatus(receipt.summary || `已核销：稳固 ${receipt.stabilizedCount} 项，待复盘 ${receipt.flaggedCount} 项已存入整理夹。`);
+      setReconcileStatus(receipt.summary || `已保存，稳固 ${receipt.stabilizedCount} 项，待复盘 ${receipt.flaggedCount} 项已存入整理夹。`);
     } catch (error) {
-      setReconcileStatus(formatLearnerError(error, '口袋卡核销暂时未完成，请稍后重试。'));
+      setReconcileStatus(formatLearnerError(error, '防雷卡的勾选结果还没保存，请稍后再试。'));
     } finally { setReconciling(false); }
   }
 
@@ -138,17 +139,22 @@ export function ExamTaperCard({ data, onNavigate }: { readonly data: ExamTaperCa
       <SurfaceCard as="section" tone="low" className="tv2-focus">
         <h2>{STAGES[data.stage]}</h2>
         <p className="tv2-focus-why">{formatDayLabel(data.date)}{data.title && ` · ${data.title}`}</p>
+        {data.longBreakReentry && <p className="tv2-focus-why">欢迎回来，从上次停下的地方慢慢接上就好，不用赶进度。</p>}
         <SteadyStateNoteLines note={data.steadyStateNote} />
         {data.stage === 'exam_day' && <ol>{REMINDERS.map(text => <li key={text}>{text}</li>)}</ol>}
         {data.stage === 'steady' && (
           data.reviews.length
             ? <ul>{data.reviews.map(r => <li key={r.href}><a className="tv2-inline-link" href={r.href} onClick={e => handleSpaNavigation(e, r.href, onNavigate)}>{r.title}</a></li>)}</ul>
-            : <p className="tv2-focus-why">今天没有需要优先回看的旧漏。</p>
+            : !data.steadyStateNote && (
+              <p className="tv2-focus-why">{notes.length ? '轻轻看一眼下面的防雷卡就好。' : '今天没有特别需要回看的地方，安心休息吧。'}</p>
+            )
         )}
         {data.stage === 'quiet' && (
           <>
             <h3>已经掌握的内容</h3>
-            {data.stableTopics.length ? <ul>{data.stableTopics.map(t => <li key={t}>{t}</li>)}</ul> : <p className="tv2-focus-why">可以只回看下面这张卡。</p>}
+            {data.stableTopics.length
+              ? <ul>{data.stableTopics.map(t => <li key={t}>{t}</li>)}</ul>
+              : <p className="tv2-focus-why">{notes.length ? '可以只回看下面这张卡。' : '今天可以安心休息了。'}</p>}
             {recap.length > 0 && (
               <details>
                 <summary>5 分钟口语串讲</summary>
@@ -169,10 +175,12 @@ export function ExamTaperCard({ data, onNavigate }: { readonly data: ExamTaperCa
             : <p className="tv2-focus-why">近期暂无需要特别防雷的错因，安心休息即可。</p>}
           <div className="tv2-focus-actions">
             <Button variant="tonal" disabled={!notes.length} onClick={openUnifiedPrintSheet}>打印 A4 三折口袋卡</Button>
-            <Button variant="outlined" onClick={() => void toggleReconcile()}>{reconcileOpen ? '收起口袋卡核销' : '拍回/勾选口袋卡核销'}</Button>
+            <Button variant="outlined" disabled={!notes.length} onClick={() => void toggleReconcile()}>
+              {reconcileOpen && notes.length ? '收起勾选' : '勾选或拍回已看完的防雷卡'}
+            </Button>
           </div>
-          {reconcileOpen && (
-            <div className="tv2-cheatsheet-preview" aria-label="口袋卡核销面板">
+          {notes.length > 0 && reconcileOpen && (
+            <div className="tv2-cheatsheet-preview" aria-label="勾选防雷卡">
               <p className="tv2-muted">对照纸面编号勾选 [✓] 稳了 或 [?] 待复盘，待复盘项将自动写入整理夹。</p>
               <ul>
                 {pocketRows.map(row => (
@@ -191,7 +199,7 @@ export function ExamTaperCard({ data, onNavigate }: { readonly data: ExamTaperCa
               </ul>
               <div className="tv2-focus-actions">
                 <Button variant="filled" size="sm" loading={reconciling} disabled={!markedCount || reconciling} onClick={() => void submitReconcile()}>
-                  提交核销（已选 {markedCount} 项）
+                  保存勾选（已选 {markedCount} 项）
                 </Button>
               </div>
             </div>

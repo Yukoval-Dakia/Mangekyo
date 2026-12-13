@@ -49,7 +49,7 @@ describe('MAN-59: unified pocket cheat-sheet, [✓]/[?] reconciliation & commute
     expect(res.flaggedFollowUps).toHaveLength(1);
     expect(res.flaggedFollowUps[0]).toMatchObject({ code: 'PK-01', topic: '楞次定律', noteTitle: '口袋卡待复盘 · PK-01 楞次定律' });
     expect(res.ackMarkdown).toContain('PK-02 牛顿第二定律');
-    expect(res.summary).toContain('已核销 1 项已稳要点');
+    expect(res.summary).toContain('已确认 1 项已稳要点');
     expect(res.summary).toContain('1 项待复盘');
 
     expect(() => parsePocketCardMarks([])).toThrow(/至少提供/);

@@ -1,5 +1,7 @@
 import { expect, it } from 'vitest';
-import { deriveExamTaper, examTaperReviewTopics, stableExamAssetTopics } from './views/exam-taper.ts';
+import { projectPendingCorrectionCandidates } from './views/today.ts';
+import { buildSteadyStateNote } from './views/transfer-bridge.ts';
+import { deriveExamTaper, examTaperReviewTopics, projectExamReview, stableExamAssetTopics } from './views/exam-taper.ts';
 import { filterCandidatesByC5Refusals, type TodayC5Signals } from './views/today-c5-signals.ts';
 import type { PlanRule } from './views/rules.ts';
 import { planToday } from './derivers/today/schedule.ts';
@@ -108,4 +110,72 @@ it('MAN-233 limits fallback to witnessed solid topics in the nearest exam scope'
   expect(stableExamAssetTopics(quiet, assets)).toEqual(['力学', '折射', '干涉']);
   expect(stableExamAssetTopics(quiet, [])).toEqual([]);
   expect(stableExamAssetTopics(quiet, assets, ['力学'])).not.toContain('力学');
+});
+
+it.each(['partial', 'incorrect'] as const)('MAN-280 考前三天只投影获准且未订正的 %s，留神盘与防雷卡共用主题', outcome => {
+  const policy = deriveExamTaper(rules, '2026-12-05')!;
+  const source = {
+    paperId: 'p', paperRev: 1, attemptId: 'a', attemptRev: 1, submittedAt: '2026-12-04T08:00:00Z', title: '模拟卷',
+    items: [{ itemId: 'q', outcome, corrected: false, source: 'attempt' as const, evidenceRef: 'a@1' }],
+  };
+  const pending = projectPendingCorrectionCandidates([source]);
+  const topic = '动量守恒与碰撞模型';
+  const graph = [
+    { conceptId: 'momentum', title: topic, subject: '物理', state: 'unknown' },
+    { conceptId: 'refusal', title: '电场', subject: '物理', state: 'observed', condition: 'shaky' },
+    { conceptId: 'other', title: '电解', subject: '化学', state: 'observed', condition: 'shaky' },
+    { conceptId: 'prior', title: '折射', subject: '物理', state: 'prior_belief', condition: 'shaky' },
+  ] as const;
+  const attempt = { conceptId: 'momentum', submission: { id: 'a', rev: 1 }, itemId: 'q', outcome, exposure: 'independent' };
+  const review = projectExamReview(policy, pending, ['电场'], graph, [attempt]);
+  expect(review.pocketTopics).toEqual([topic]);
+  const note = buildSteadyStateNote(review)!;
+  expect(note.lines[1]).toContain('留神盘：' + topic);
+  expect(note.lines[2]).not.toContain(topic);
+  expect(note.lines.join('')).not.toMatch(/电场|电解|模拟卷/);
+  const corrected = projectPendingCorrectionCandidates([{ ...source, items: [{ ...source.items[0]!, corrected: true }] }]);
+  expect(projectExamReview(policy, corrected, ['电场'], graph, [attempt]).pocketTopics).toEqual([]);
+  for (const mismatch of [{ itemId: 'other' }, { exposure: 'exposed' }, { submission: { id: 'a', rev: 2 } }]) {
+    expect(projectExamReview(policy, pending, ['电场'], graph, [{ ...attempt, ...mismatch }]).pocketTopics).toEqual([]);
+  }
+});
+
+it('MAN-280 有独立观测的薄弱点即使没有订正任务也能进防雷卡，考试日收起', () => {
+  const concept = { conceptId: 'a', title: '电磁感应双杆模型', subject: '物理', state: 'observed', condition: 'shaky' } as const;
+  const topics = (day: string) => projectExamReview(deriveExamTaper(rules, day)!, [], [], [concept, concept], []).pocketTopics;
+  expect(topics('2026-12-05')).toEqual([concept.title]);
+  expect(topics('2026-12-08')).toEqual([]);
+});
+
+it('MAN-280 同一题册跨多次作答的待订正题分别按各自作答关联概念', () => {
+  const policy = deriveExamTaper(rules, '2026-12-05')!;
+  const pending = projectPendingCorrectionCandidates([
+    {
+      paperId: 'p-multi', paperRev: 1, attemptId: 'a1', attemptRev: 1,
+      submittedAt: '2026-12-03T08:00:00Z', title: '分次模拟卷',
+      items: [{ itemId: 'q1', outcome: 'incorrect', corrected: false, source: 'attempt', evidenceRef: 'a1@1' }],
+    },
+    {
+      paperId: 'p-multi', paperRev: 1, attemptId: 'a2', attemptRev: 2,
+      submittedAt: '2026-12-04T08:00:00Z', title: '分次模拟卷',
+      items: [{ itemId: 'q2', outcome: 'partial', corrected: false, source: 'rubric', evidenceRef: 'a2@2' }],
+    },
+  ]);
+  expect(pending[0]?.pendingCorrection?.itemAttempts).toEqual([
+    { itemId: 'q1', attemptId: 'a1', attemptRev: 1 },
+    { itemId: 'q2', attemptId: 'a2', attemptRev: 2 },
+  ]);
+  const graph = [
+    { conceptId: 'mech', title: '牛顿运动定律', subject: '物理', state: 'unknown' },
+    { conceptId: 'field', title: '带电粒子在电场中的偏转', subject: '物理', state: 'unknown' },
+  ] as const;
+  const attempts = [
+    { conceptId: 'mech', submission: { id: 'a1', rev: 1 }, itemId: 'q1', outcome: 'incorrect', exposure: 'independent' },
+    { conceptId: 'field', submission: { id: 'a2', rev: 2 }, itemId: 'q2', outcome: 'partial', exposure: 'independent' },
+  ];
+  const review = projectExamReview(policy, pending, [], graph, attempts);
+  expect(review.pocketTopics).toEqual(['牛顿运动定律', '带电粒子在电场中的偏转']);
+  const note = buildSteadyStateNote(review)!;
+  expect(note.lines[1]).toContain('牛顿运动定律');
+  expect(note.lines[1]).toContain('带电粒子在电场中的偏转');
 });

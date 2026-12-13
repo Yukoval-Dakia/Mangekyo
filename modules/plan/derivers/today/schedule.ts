@@ -651,7 +651,7 @@ function projectExamPlan(input: TodayInput, { exam, campaign, examSchedule, tape
     stage: taper.stage,
     date: taper.date,
     title: taper.title ?? null,
-    ...examTaperReviewTopics(taper, input.candidates),
+    ...examTaperReviewTopics(taper, input.candidates, input.examPocketTopics),
   };
   return {
     campaign,

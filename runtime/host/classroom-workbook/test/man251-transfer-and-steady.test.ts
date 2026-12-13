@@ -153,7 +153,7 @@ it('MAN-251 提交后用不同试卷上的独立错答连起迁移桥，并排�
   });
 });
 
-it('MAN-251 今天稳态提示和图谱共用实测薄弱、衰减及未知状态', { timeout: 30_000 }, async () => {
+it.each([1, 3])('MAN-251 / MAN-280 考前 %i 天，留神盘、防雷卡与图谱共用实测状态', { timeout: 30_000 }, async days => {
   await withTestDb(async db => {
     const f = await fixture(db);
     const now = new Date().toISOString();
@@ -169,7 +169,7 @@ it('MAN-251 今天稳态提示和图谱共用实测薄弱、衰减及未知状�
     }
     await f.send('plan.saveRule', 'exam', {
       id: f.id('exam'), expectedRev: null, data: {
-        kind: 'exam', date: dayOffset(now, 1).slice(0, 10), scope: ['不等式换向', '方程移项', '集合交集'], weights: [],
+        kind: 'exam', date: dayOffset(now, days).slice(0, 10), scope: ['不等式换向', '方程移项', '集合交集'], weights: [],
       },
     });
     const python = createPythonDeriverHost();
@@ -187,7 +187,8 @@ it('MAN-251 今天稳态提示和图谱共用实测薄弱、衰减及未知状�
             expect.objectContaining({ id: unknown, mastery: expect.objectContaining({ status: 'unknown', independentCount: 0 }) }),
           ]) },
         });
-        expect(await api('GET', '/api/today?timeZone=UTC')).toMatchObject({
+        const today = await api('GET', '/api/today?timeZone=UTC');
+        expect(today).toMatchObject({
           status: 200,
           body: { steadyStateNote: { lines: [
             expect.stringMatching(/^稳拿盘/),
@@ -195,6 +196,13 @@ it('MAN-251 今天稳态提示和图谱共用实测薄弱、衰减及未知状�
             expect.stringMatching(/^未摸底暂不瞎猜：集合交集；/),
           ] } },
         });
+        const { pocketTopics } = today.body.examTaper as { pocketTopics: string[] };
+        expect([...pocketTopics].sort()).toEqual(['不等式换向', '方程移项'].sort());
+        expect(today.body.steadyStateNote).toMatchObject({ lines: [
+          expect.any(String), `留神盘：${pocketTopics.join('、')}；轻轻留神，不临时加题。`, expect.any(String),
+        ] });
+        const sheet = await organizer.pocketCheatsheet(new URLSearchParams({ timeZone: 'UTC' }));
+        expect(sheet.data.panels[2].items.filter(item => item.tag === '考前防雷').map(item => item.title)).toEqual(pocketTopics);
       } finally { await close(); }
     } finally { await python.close(); }
   });
