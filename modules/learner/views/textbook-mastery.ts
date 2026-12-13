@@ -1,4 +1,5 @@
 import type { BusWitness, CanonicalEvidenceSliceV1, CanonicalEvidenceSliceV2, EvidenceEventV1, LearnerId, Tick } from '@mangekyo/kernel';
+import type { EvidenceEventV2 } from '@mangekyo/kernel';
 import { buildCanonicalEvidenceSliceV2 } from './evidence-slice-v2.ts';
 import { cognitiveRebuttalType, type CognitiveRebuttalRecord } from './cognitive-rebuttal-values.ts';
 import { busWitnessKey as witnessKey, isAttemptEvidenceType } from './memory-evidence.ts';
@@ -38,6 +39,9 @@ export type TextbookMasteryEvidenceBatch = {
   readonly anchors: readonly TextbookMasteryEvidenceAnchor[];
   readonly completeConceptIds?: readonly string[];
   readonly rebuttals?: readonly (CognitiveRebuttalRecord & { readonly witness: BusWitness })[];
+  readonly auxiliaryEvidence?: readonly {
+    readonly event: EvidenceEventV2; readonly witnesses: readonly BusWitness[];
+  }[];
 };
 export type TextbookMasteryEvaluator = {
   readonly methodVersion: string;
@@ -303,10 +307,11 @@ function projectConcept(history: NonNullable<ReturnType<typeof conceptHistory>>,
 }
 
 function calculationEvidence(scope: TextbookMasteryScope, buckets: ReadonlyMap<string, ConceptBuckets | null>,
-  batch: TextbookMasteryEvidenceBatch | null) {
+  batch: TextbookMasteryEvidenceBatch | null, concepts: ReadonlySet<string>) {
   const eventConcepts = new Map<ScoredEvent, string[]>();
   const usedWitnesses: BusWitness[] = [];
   const stabilityWitnesses: BusWitness[] = [];
+  const auxiliaryWitnesses: BusWitness[] = [];
   for (const [concept, byDimension] of buckets) {
     byDimension?.forEach(({ attempts }) => {
       for (const attempt of attempts.values()) {
@@ -331,7 +336,19 @@ function calculationEvidence(scope: TextbookMasteryScope, buckets: ReadonlyMap<s
     if (linked.length) events.push([ev, linked]);
   }
 
-  return { events, hasIndependent: eventConcepts.size > 0, calculationWitnesses: uniqueWitnesses(usedWitnesses), stabilityWitnesses };
+  for (const { event, witnesses } of batch?.auxiliaryEvidence ?? []) {
+    if (event.help_level === 'independent' || event.help_level === 'unknown' || event.exam_pacing ||
+        !(Date.parse(event.occurred_at) <= cutoff) || !witnesses.length ||
+        !witnesses.every(ref => isLocalMasteryWitness(ref, scope))) continue;
+    const linked = event.concept_ids.filter(id => concepts.has(id));
+    if (!linked.length) continue;
+    events.push([event, linked]);
+    auxiliaryWitnesses.push(...witnesses);
+  }
+  return {
+    events, calculationWitnesses: uniqueWitnesses([...usedWitnesses, ...auxiliaryWitnesses]),
+    stabilityWitnesses, auxiliaryWitnesses,
+  };
 }
 
 export async function readConceptMastery(
@@ -343,7 +360,8 @@ export async function readConceptMastery(
   const batch = conceptIds.size ? evidence : null;
   const coveredBuckets = batch ? evidenceBuckets(batch, scope, conceptIds) : null;
   const buckets = coveredBuckets ?? new Map<string, ConceptBuckets | null>();
-  const { events, hasIndependent, calculationWitnesses: attemptBasis, stabilityWitnesses } = calculationEvidence(scope, buckets, batch);
+  const { events, calculationWitnesses: attemptBasis, stabilityWitnesses, auxiliaryWitnesses } =
+    calculationEvidence(scope, buckets, batch, conceptIds);
   const rebuttals = batch?.rebuttals?.filter(({ id, rev, data, witness }) =>
     Boolean(buckets.get(data.conceptId)?.size) && witness.type === cognitiveRebuttalType && witness.mode === 'following' &&
     witness.id === id && witness.rev === rev && isLocalMasteryWitness(witness, scope)) ?? [];
@@ -363,14 +381,15 @@ export async function readConceptMastery(
     constraints: batch?.slice.constraints ?? { budget_min: null, locks: [], deadlines: [] },
     candidate_pool: batch?.slice.candidate_pool ?? [],
   });
-  const result = hasIndependent ? await evaluator.evaluate(wireSlice, calculationWitnesses) : null;
+  const result = events.length ? await evaluator.evaluate(wireSlice, calculationWitnesses) : null;
   const beliefsByKc = indexBeliefsByKc(result);
   const witnesses = uniqueWitnesses([...displayWitnesses, ...calculationWitnesses, ...stabilityWitnesses]);
   const current = new Set((witnesses.length ? await evaluator.reopen(witnesses) : []).map(witnessKey));
   const allowed = (ref: BusWitness) => current.has(witnessKey(ref));
 
   const projections = new Map<string, Projection>();
-  const currentResult = rebuttals.every(({ witness }) => allowed(witness)) ? result : null;
+  const currentResult = rebuttals.every(({ witness }) => allowed(witness)) &&
+    auxiliaryWitnesses.every(allowed) ? result : null;
   for (const [concept, entries] of verifiedRows(currentResult, evaluator.methodVersion, buckets)) {
     const history = conceptHistory(concept, entries, scope, allowed);
     if (history) projections.set(concept, projectConcept(history, beliefsByKc.get(concept)));

@@ -1,5 +1,6 @@
 import { api, apiFetch, apiPost, submissionId } from '../api';
 
+export type ShadowRating = 'correct' | 'needs_work';
 export type ShadowObservationView = {
   readonly id: string;
   readonly rev: number;
@@ -9,6 +10,7 @@ export type ShadowObservationView = {
   readonly assetId?: string | undefined;
   readonly sentence?: string | undefined;
   readonly note: string;
+  readonly selfAssessment?: { readonly rating: ShadowRating };
 };
 
 type ObservationList = readonly ShadowObservationView[];
@@ -17,12 +19,10 @@ export function fetchShadowObservations(mountId: string): Promise<ObservationLis
   return api<ObservationList>(`/activities/shadow-observations?mountId=${encodeURIComponent(mountId)}`);
 }
 
-export function saveShadowObservation(input: {
-  readonly mountId: string;
-  readonly nodeId: string;
-  readonly note: string;
-}): Promise<{ readonly observation: ShadowObservationView | null }> {
-  return apiPost<{ observation: ShadowObservationView | null }>('/activities/shadow-observations', {
+export function saveShadowObservation(
+  input: { readonly mountId: string; readonly nodeId: string } & ({ readonly note: string } | { readonly rating: ShadowRating }),
+): Promise<{ readonly observation: ShadowObservationView | null; readonly difference?: string }> {
+  return apiPost<{ observation: ShadowObservationView | null; difference?: string }>('/activities/shadow-observations', {
     requestId: submissionId(),
     ...input,
   });

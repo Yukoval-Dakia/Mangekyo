@@ -1,5 +1,6 @@
 import type { CuriosityEchoCandidate } from '@mangekyo/module-learner/views/curiosity-isolation';
 import { readCuriosity } from './curiosity.ts';
+import { readShadowEvidence } from './shadow-observations.ts';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import { pythonAttemptsLimit } from '@mangekyo/teaching/agent-tools';
@@ -525,8 +526,17 @@ export function openTextbook(
       for (const blk of mp?.blocks ?? []) if (blk.concepts?.length) masteryByBlock[blk.blockId] = blk.concepts;
       const asOf = new Date().toISOString();
       const sedimentsByBlock = input.rev === undefined ? await readElasticSediments(tx, view, masteryByBlock, asOf) : {};
+      const shadowLinesByBlock = new Map<string, string>();
+      if (input.rev === undefined && !input.expandAll) {
+        const bySentence = Map.groupBy(await readShadowEvidence(tx, asOf, { check }), row => row.evidence.sentence.trim());
+        for (const { id, body } of view.blocks) {
+          const selfAssessment = body.kind === 'text' ? bySentence.get(body.text.trim())?.[0]?.evidence : undefined;
+          if (selfAssessment?.thin) shadowLinesByBlock.set(id, selfAssessment.sentence);
+        }
+      }
       const elastic = projectElasticTextbook({
         page: { title: view.title, blocks: view.blocks }, asOf, masteryByBlock, preExamCalmShield, sedimentsByBlock,
+        shadowLinesByBlock,
         ...(input.expandAll ? { expandAllOverride: true } : {}),
         ...(alignment ? { campaignPhase: alignment.campaignArc.phase } : {}),
       });

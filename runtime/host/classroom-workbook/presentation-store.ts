@@ -35,7 +35,7 @@ import {
 import * as hc from '../core/index.ts';
 import { listArtifactActionReceipts } from '@mangekyo/module-activity/views/artifact-action-receipts';
 import { listTurnArtifactIds } from '@mangekyo/module-content/views/turn-artifacts';
-import { teachingResultAuthority } from '../knowledge/source-read.ts';
+import { readShadowMount } from '../knowledge/shadow-observations.ts';
 import { assertClassroomAction } from './classroom.ts';
 import {
   asRecord, externalScope, isPositiveInt, openFact, parseUlid, scanTypedFacts, sendPrivateBinary, sha256Canonical, type FactReader,
@@ -73,20 +73,12 @@ const calcExternalReader = (tx: k.ReadTransaction, check?: k.ExternalSourceCheck
   hc.createExternalSourceReader(tx, { purpose: hc.purpose, ...(check ? { check } : {}), remoteOnly: true });
 
 async function openAuthorizedMount(tx: k.ReadTransaction, mountId: string, check: k.ExternalSourceCheck, expectedSession?: string) {
-  const reader = hc.teachingRead(tx);
-  const source = await reader.fact(k.factId(mountId), { mode: 'following' });
-  if (source.type !== sh.mountedArtifactType || source.ref.rev !== 1) throw new MountUnavailable('作品不可用。');
-  const data = artifactMount(source.value);
-  if (expectedSession !== undefined && data.sessionId !== expectedSession) throw new MountUnavailable('作品不属于本次对话。');
-  const submission = studyTurn((await hc.readTeachingTurn(tx, data.turnId)).value);
-  if (submission.sessionId !== data.sessionId) throw new MountUnavailable('作品不属于本次对话。');
-  const work = await k.readSlotStatus(tx, hc.slotType, data.turnId);
-  if (!work || work.lastError) throw new MountUnavailable('此回合已停止。');
+  const mount = await readShadowMount(tx, mountId, check, expectedSession);
+  if (mount?.state === 'unconfirmed') throw new Error('__EXTERNAL_UNCONFIRMED__');
+  if (mount?.state !== 'authorized') throw new MountUnavailable('作品或其依据不可用。');
+  const { reader, source, data } = mount;
   const compiled = compileArtifact(data.view);
   if (!compiled.ok) throw new MountUnavailable('无法读取这个作品版本。');
-  const authority = (await teachingResultAuthority(tx, data.turnId, submission, data.manifest, hc.workspaceGrantChecker(tx), check)).state;
-  if (authority === 'unconfirmed') throw new Error('__EXTERNAL_UNCONFIRMED__');
-  if (authority === 'withdrawn') throw new MountUnavailable('作品的依据已变更。');
   const assets = (
     await Promise.all(
       [...shView.audioAssetIds(compiled.view)].map(async assetId => {

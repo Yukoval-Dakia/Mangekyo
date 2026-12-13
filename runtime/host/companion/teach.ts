@@ -29,6 +29,7 @@ import {
 import { classroomReply } from '@mangekyo/module-activity/views/classroom-values';
 import { memoryScopeForObject } from '@mangekyo/module-activity/views/current-object';
 import { buildForegroundDigest } from '@mangekyo/module-activity/views/foreground-digest';
+import { shadowObservationType } from '@mangekyo/module-activity/views/shadow-observation-values';
 import { averageSpeed, ridingLesson } from '@mangekyo/module-activity/views/starter';
 import { studyRecord, studyTurn, studyTurnType } from '@mangekyo/module-activity/views/turn-values';
 import { studyTurnForRouting } from '@mangekyo/module-activity/views/study-values';
@@ -297,6 +298,7 @@ export async function teach(
   let learningMemory: MemoryPacket | undefined;
   // Rendered context is evidence for this reply, never an implicit source for a learner-requested write.
   let contextInputs: readonly ReturnType<typeof workspaceInput>[] = [];
+  let contextIncludesShadow = false;
   let memoryScene: 'companion_turn' | 'classroom_prep' = 'companion_turn';
   let checkTurnAccount: (() => Promise<boolean>) | undefined;
   let attachmentOrigin: Submission | undefined;
@@ -339,6 +341,7 @@ export async function teach(
   async function revalidateInputs(tx: ReadTransaction, use: 'publish' | 'dispatch' = 'publish') {
     if ((checkTurnAccount && !(await checkTurnAccount())) || (attachmentOrigin && !(await attachmentCurrent(tx, attachmentOrigin))))
       stale();
+    if (contextIncludesShadow && await readPaused(tx, stableId('care-pause', learner), carePause)) stale();
     const resources = await externalSourceSendBasis(tx, ledger.externalWitnesses.values(), maySend).catch(stale);
     if (ledger.hasExpiredMemory(new Date().toISOString())) stale();
     if (jit) {
@@ -570,13 +573,14 @@ export async function teach(
             const { classroom, answer, currentObject: focus } = submission;
             const candidates = scratchCandidates(slotKey, classroom);
             const preferences = jit?.sentPreferences ?? learningMemory?.sentPreferences ?? [];
-            const context = await host.snapshot(async tx => {
+            const context = await confirmExternalSourceRead(db, learner, async (tx, check) => {
               const pacing = !classroom || classroom.mode === 'chat' ? {
                 sameProblemStuckRounds: sameProblemStuckRounds(slotKey, submission.parentId),
                 carePaused: await pausedForTurn(tx),
               } : undefined;
               return createLearnerContextAssembler(tx, {
                 ...(pacing && { pacing }),
+                externalCheck: check,
                 alreadyInPrompt: [...preferences, ...(!classroom && answer ? [{ ...toWitness(turn, 'following'), text: answer }] : [])],
                 candidates,
               }).assemble({
@@ -589,6 +593,7 @@ export async function teach(
             });
             if ('guard' in context && context.dialoguePacing === 'gentle_probe') guard = context.guard;
             contextInputs = context.witnesses.map(workspaceInput);
+            contextIncludesShadow = context.witnesses.some(witness => witness.type === shadowObservationType);
             if (contextInputs.length) ledger.markWorkspaceDispatch();
             context.witnesses.forEach(ledger.trackExternal);
             return context;

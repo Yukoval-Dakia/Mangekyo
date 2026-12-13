@@ -4,5 +4,5 @@ import { shadowObservation, shadowObservationType } from '../views/shadow-observ
 export default defineFact({
   type: shadowObservationType,
   schema: { parse: shadowObservation },
-  correctableFields: () => ['/note'],
+  correctableFields: () => ['/note', '/selfAssessment'],
 });

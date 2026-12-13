@@ -713,6 +713,9 @@ export function TodaySurface({
             {focusKind === 'memorize' && todayMemorize && (
               <ReadyMemorizeItem summary={todayMemorize} featured onNavigate={onNavigate} />
             )}
+            {plan.shadowWarmup && (
+              <Button variant="text" size="sm" href={plan.shadowWarmup.href} onNavigate={onNavigate}>回听上次跟读的那句话</Button>
+            )}
             {(showMemorizeInList || visibleReadyEntries.length > 0) && (
               <section className="tv2-section" aria-label="备好任务">
                 <div className="tv2-section-head"><h2>{roamActive ? '今天只听不考 · 轻浏览' : '接下来备好了'}</h2></div>

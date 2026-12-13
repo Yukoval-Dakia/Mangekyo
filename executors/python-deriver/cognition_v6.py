@@ -692,7 +692,7 @@ def derive(slice_data, prior_bundle_path=_USE_SHIPPED_DEFAULT, expected_prior_ve
         # Intervention tracks the ACTIVE high-confidence misconception set (cleared after two
         # independent passes); the all-time error history stays only in anomalies for audit (A4-19).
         has_hc_err = kc in state.active_hc_error_kcs
-        has_assist = bool(extracted["assisted_by_kc"].get(kc))
+        has_assist = bool(extracted["assisted_by_kc"].get(kc)) or kc in extracted["shadow_warmup_kcs"]
 
         if study_stage in ("not_started", "excluded"):
             local_scale = "blank"

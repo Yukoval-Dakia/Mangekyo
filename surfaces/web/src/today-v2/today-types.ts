@@ -177,6 +177,7 @@ export type TodayPlanV2 = {
   paused?: boolean;
   reentryPlan?: TodayReentryPlan | null;
   steadyStateNote?: { readonly lines: readonly [string, string, string] } | null;
+  shadowWarmup?: { readonly href: string };
   roamMode?: TodayRoamMode;
   rollingLoad?: TodayRollingLoad | null;
   examTaper?: TodayExamTaper | null;
