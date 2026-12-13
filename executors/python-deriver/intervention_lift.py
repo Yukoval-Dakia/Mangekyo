@@ -185,9 +185,10 @@ def _episode(value):
     base = ("exposure", "exposedAt", "feedback", "coExposureCount", "attempts")
     if not (_object(value, base) or _object(value, (*base, "resistanceCount"))):
         return False
+    resistance = value.get("resistanceCount", 0)
     if (not _ref(value["exposure"]) or value["feedback"] not in ("used", "negative")
             or not _integer(value["coExposureCount"]) or value["coExposureCount"] > 16
-            or ("resistanceCount" in value and (not _integer(value["resistanceCount"] - 1) or value["resistanceCount"] > 64))
+            or type(resistance) is not int or not 0 <= resistance <= 64
             or not isinstance(value["attempts"], list) or len(value["attempts"]) > 64):
         return False
     _instant(value["exposedAt"])
@@ -379,6 +380,8 @@ def derive2(input, method_version=LIFT2_METHOD_VERSION):
     if pair_latest is not None and (last_evidence is None or pair_latest > last_evidence):
         last_evidence = pair_latest
 
+    lane1_positive = (n_eff_residue >= 3 and distinct_days >= 3
+                      and mu_residue >= _PROMOTE_MU and prob_residue >= _PROMOTE_PROB)
     lane2_positive = (eligible >= _MIN_PAIRS and mu_pairs >= _PROMOTE_MU and prob_pairs >= _PROMOTE_PROB)
     stop_loss = negative_feedback > 0 or max_negative_streak >= 2 or resistance_total >= 2
 
@@ -410,13 +413,22 @@ def derive2(input, method_version=LIFT2_METHOD_VERSION):
         else:
             verdict = "verified"
             reason = "独立前后测越过晋升门槛。"
+    elif (polarity == "effective" and lane1_positive and not resistance_total
+          and (not eligible or mu_pairs >= 0)):
+        verdict = "provisional_effective"
+        reason = "日常练习表现好于预期，还需要独立前后测来验证。"
     else:
         verdict = "inconclusive"
         reason = "证据不足以晋升或止损。"
 
-    mu_hat = mu_residue if n_eff_residue >= n_eff_pairs else mu_pairs
-    n_eff = max(n_eff_residue, n_eff_pairs)
-    prob_positive = prob_residue if n_eff_residue >= n_eff_pairs else prob_pairs
+    # Report the lane behind the decision, even if the other has more samples.
+    use_pairs = verdict == "verified" or (lane2_positive and verdict == "demoted" and not stop_loss)
+    if verdict in ("inconclusive", "stale_review"):
+        use_pairs = n_eff_pairs > n_eff_residue
+    if use_pairs:
+        mu_hat, n_eff, prob_positive = mu_pairs, n_eff_pairs, prob_pairs
+    else:
+        mu_hat, n_eff, prob_positive = mu_residue, n_eff_residue, prob_residue
 
     def _iso(ms):
         return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.") + f"{ms % 1000:03d}Z"
@@ -437,5 +449,7 @@ def derive2(input, method_version=LIFT2_METHOD_VERSION):
             "computedAt": input["asOf"],
             "reason": reason,
         },
-        "verificationRefs": verification,
+        # One independent submission can inform both lanes. The fact command
+        # requires one witness per revision, even when consulted twice.
+        "verificationRefs": list({(r["id"], r["rev"], r["accessEpoch"]): r for r in verification}.values()),
     }}

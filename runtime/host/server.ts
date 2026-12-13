@@ -59,7 +59,7 @@ import {
   createModelCompetitionScheduler, createStudioPreSubmitAuthority,
   isRetentionSlot, openKnowledgeMaintenance, openPlaybookEffectiveness, openResearch, openRetention,
   openRetentionComparison, openStandingMandates, openTransparency, prepareClassroomHandout,
-  retentionComparisonWork, runWeeklyLiftV2, type UnderstandingTransport,
+  reopenRetentionPairs, retentionComparisonWork, runWeeklyLiftV2, type UnderstandingTransport,
 } from './research/index.ts';
 import { openPlaybookDistiller, type LiftRecomputeResult } from './research/playbook-lift-runner.ts';
 import type { StudioJitCounter } from './knowledge/learner-context.ts';
@@ -294,6 +294,7 @@ runLiftBatch = async (asOf, signal) =>
   (await runWeeklyLiftV2(
     {
       db, learner: studioLearner, python: pythonHost, hooks: studioHooks,
+      reopenPairs: reopenRetentionPairs,
       executeCommand: bindLiftCommand(db, studioLearner, learner, studioHooks),
     },
     { asOf, signal },

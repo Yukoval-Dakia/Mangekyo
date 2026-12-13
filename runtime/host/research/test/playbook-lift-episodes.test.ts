@@ -18,6 +18,7 @@ const fact = vi.fn(async (id: string) => {
 vi.mock('@mangekyo/kernel/host-api', async importOriginal => ({
   ...await importOriginal<typeof import('@mangekyo/kernel/host-api')>(),
   requestCatalogedWork: async () => {}, requestWork: async () => ({}), cancelWork: async () => {},
+  readCurrentSlotOutcome: async () => undefined,
   createCommandReadContext: () => ({ fact }), readCoRetrievalNeighbors: async () => events,
   gatherSnapshot: async (_db: unknown, _scope: unknown, gather: (ctx: object) => unknown) =>
     ({ plan: await gather({ read: { fact }, snapshotTick: '100' }) }),

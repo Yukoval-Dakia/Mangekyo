@@ -34,7 +34,7 @@ function finiteNumber(value: unknown, min: number, max: number) {
 }
 
 export function parseLiftVerdict(value: unknown): PlaybookLiftVerdict {
-  return oneOf(value, ['verified', 'anti_verified', 'demoted', 'stale_review'], 'Lift 判定无效。');
+  return oneOf(value, ['provisional_effective', 'verified', 'anti_verified', 'demoted', 'stale_review'], 'Lift 判定无效。');
 }
 
 function playbookScope(value: unknown = {}): Playbook['scope'] {
@@ -99,7 +99,7 @@ export function parsePlaybook(value: unknown): Playbook {
     category: 'craft',
     polarity,
     status: input.status === undefined ? 'candidate'
-      : oneOf(input.status, ['candidate', 'verified', 'disputed', 'stale_review', 'demoted'], '经验状态无效。'),
+      : oneOf(input.status, ['candidate', 'provisional_effective', 'verified', 'disputed', 'stale_review', 'demoted'], '经验状态无效。'),
     scope,
     preconditions: steps(input.preconditions),
     trigger_when: input.trigger_when === undefined ? [] : steps(input.trigger_when, true),

@@ -264,7 +264,7 @@ export async function scanDataEntropy(tx: ReadTransaction, nowMs: number): Promi
     const last = evidence?.summary.lastEvidenceAt;
     if (typeof last === 'string') {
       const age = Math.floor((nowMs - Date.parse(last)) / MS_PER_DAY);
-      if (age >= 60 && ['verified', 'anti_verified', 'stale_review'].includes(String(evidence?.summary.verdict)))
+      if (age >= 60 && ['provisional_effective', 'verified', 'anti_verified', 'stale_review'].includes(String(evidence?.summary.verdict)))
         push('stale_verified_playbooks', id, `方法已 ${age} 天无新证据`, age);
     }
   }
@@ -906,13 +906,13 @@ export function openPlaybookEffectiveness(db: Db, learner: LoadedModule) {
       const guard = createStudioExternalSourceGuard(db);
       return guard.readScope(studioLearner, { readOnly: true }).read(async (tx, check) => {
         const first = host.read(tx, 'storage');
-        const authorized: ReadContext = {
+        const authorized = (purpose: string): ReadContext => ({
           ...first,
           fact: async <Value = Json>(id: FactId, options: FactReadOptions) =>
             (await guard.verifyFact(
-              tx, await first.fact(id, options), 'background-research', check, false, 'learner',
+              tx, await first.fact(id, options), purpose, check, false, 'learner',
             )) as FactSnapshot<Value>,
-        };
+        });
         const entries = [];
         const now = Date.now();
         for (const id of await listPlaybookIds(tx)) {
@@ -923,9 +923,9 @@ export function openPlaybookEffectiveness(db: Db, learner: LoadedModule) {
           if (expiry && Date.parse(expiry) <= now) continue;
           let evidence;
           try {
-            await openReflection(authorized, entry);
-            evidence = await readPlaybookEvidence(tx, current);
-            if (evidence) await Promise.all(evidence.verificationRefs.map(ref => openWitness(authorized, ref, 'background-research')));
+            await openReflection(authorized('background-research'), entry);
+            evidence = await readPlaybookEvidence(tx, current, true);
+            if (evidence) await Promise.all(evidence.verificationRefs.map(ref => openWitness(authorized('teaching'), ref, 'teaching')));
           } catch (error) {
             if (!isFactUnavailable(error) && guard.isUncheckedError(error)) throw error;
             continue;
