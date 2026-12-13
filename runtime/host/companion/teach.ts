@@ -439,6 +439,8 @@ export async function teach(
         const [stream] = await readTurnStreamEvents(tx, { turnId: slotKey, ifTableMissing: 'empty' });
         if (stream?.manifest) {
           checkpointInputs = parseManifest(stream.manifest).inputs;
+          if (checkpointInputs.length) ledger.markWorkspaceDispatch();
+          for (const witness of await savedExternalSourceWitnesses(tx, checkpointInputs)) ledger.trackExternal(witness);
           answered = (await listFactIds(tx, {
             types: ['activity.interactiveCheck'], purpose, jsonField: ['turnId', slotKey], limit: 1,
           })).length > 0;
