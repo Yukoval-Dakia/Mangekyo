@@ -143,10 +143,17 @@ studioPgTest('MAN-299 挂起前 save_belief 暂存写入在真实 PG 续跑完�
   const config = openStudioTestConfig('man-299-mem-');
   const baseUrl = 'http://127.0.0.1:9/v1';
   const model = 'm-context';
+  const credRev = 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7';
+  const route = {
+    providerId: 'default', protocol: 'openai', baseUrl, model, reasoningEffort: 'high', accountRevision: credRev,
+  } as const;
   config.writeSettings({ version: 2, activeProviderId: 'default', mcpServers: [], providers: [{
-    id: 'default', label: '追问', apiKey: 'test-key', credentialRevision: 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7',
+    id: 'default', label: '追问', apiKey: 'test-key', credentialRevision: credRev,
     baseUrl, protocol: 'openai', model, reasoningEffort: 'high',
   }] });
+  config.writeAccess({
+    version: 1, routes: { default: { enabled: true, baseUrl, protocol: 'openai', revision: 'wrev-1', credentialRevision: credRev } },
+  });
   const [activity] = await loadStudioTestModules('activity');
   await prepareSessionEvents(db);
   const stop = await listenForSessionEvents(db, () => new pg.Client({ connectionString: testDatabaseUrl }));
@@ -173,7 +180,7 @@ studioPgTest('MAN-299 挂起前 save_belief 暂存写入在真实 PG 续跑完�
   }, 'pending');
   try {
     const started = await api('POST', '/api/sessions', {
-      caseId: 'companion', requestId: 'suspend-with-memory', question: '请记住我喜欢先画受力图，再考考我。',
+      caseId: 'companion', requestId: 'suspend-with-memory', question: '请记住我喜欢先画受力图，再考考我。', route,
     });
     expect(started.status, JSON.stringify(started.body)).toBe(202);
     await runWorker();
