@@ -28,7 +28,8 @@ async function fetchPause(signal: AbortSignal) {
 
 export function useShellCarePause() {
   const { data, reload, replace } = useLiveResource({ fetcher: fetchPause, refreshOnFocus: true });
-  const active = data?.active === true;
+  const expired = Boolean(data?.active && data.expiresAt && Date.parse(data.expiresAt) <= Date.now());
+  const active = data?.active === true && !expired;
   const announced = useRef(false);
   useEffect(() => {
     const sync = (event: Event) => {
@@ -56,7 +57,11 @@ export function useShellCarePause() {
   useEffect(() => {
     if (!data?.active || !data.expiresAt) return;
     const remaining = Date.parse(data.expiresAt) - Date.now();
-    if (!Number.isFinite(remaining) || remaining <= 0) return;
+    if (!Number.isFinite(remaining)) return;
+    if (remaining <= 0) {
+      replace({ active: false });
+      return;
+    }
     const timer = window.setTimeout(() => replace({ active: false }), remaining);
     return () => window.clearTimeout(timer);
   }, [data, replace]);

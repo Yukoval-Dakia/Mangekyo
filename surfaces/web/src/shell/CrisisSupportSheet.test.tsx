@@ -150,6 +150,26 @@ it('暂停到期时自动退出静谧态，不主动发送恢复命令', async (
   expect(fetcher.mock.calls.some(([url]) => url.startsWith(pause))).toBe(false);
 });
 
+it('延迟返回的已到期暂停响应会立即清除静谧态', async () => {
+  vi.useFakeTimers();
+  const end = Date.now() + 5_000;
+  let resolveSupport!: (response: Response) => void;
+  const fetcher = vi.fn(async (path: string) => {
+    if (path !== support) return json({});
+    return new Promise<Response>(resolve => { resolveSupport = resolve; });
+  });
+  vi.stubGlobal('fetch', fetcher);
+  view = await mountComponent(shell());
+  await act(async () => { await vi.advanceTimersByTimeAsync(6_000); });
+  await act(async () => {
+    resolveSupport(json({ pause: { active: true, expiresAt: new Date(end).toISOString() } }));
+    await Promise.resolve();
+  });
+  expect(find('[data-calm-deescalate]')).toBeNull();
+  expect(find('.care-pause-notice')).toBeNull();
+  expect(fetcher.mock.calls.some(([url]) => url.startsWith(pause))).toBe(false);
+});
+
 it('恢复请求超时时保留原状态和指引，可以稍后重试', async () => {
   const controller = new AbortController();
   const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
