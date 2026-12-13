@@ -1,3 +1,4 @@
+import { mapDollarMath } from '@mangekyo/presentation-runtime/mkx';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { api, formatLearnerError, remember, remembered, requestId, type Settings } from './api';
 import {
@@ -6,6 +7,8 @@ import {
 } from './classroom-contract';
 import { Dictation } from './classroom-voice';
 import { recordFromQuery, recordLabel } from './current-record';
+import { foldTexEscapes, normalizeMathDelimiters } from './math-blocks';
+import { MathLabel } from './math-text';
 import { Icon } from './icons';
 import { chatRoute } from './model-route';
 import { navigateSpa } from './shared/safe-navigation';
@@ -46,24 +49,41 @@ const cleanTopicLabel = (raw?: string) =>
   (raw ?? '').replace(/^(?:摸底自测|巩固练习|复习回顾|专项练习|梳理)[:：]\s*/u, '').replace(/（\d+\s*题）$/u, '').trim();
 const normTopicKey = (raw: string) => cleanTopicLabel(raw).toLowerCase().replace(/\s+/g, '');
 
-// Keep a whole clause if the soft limit falls within a quantity or a formula.
-function questionExcerpt(prompt: string, limit: number) {
-  if (prompt.length <= limit) return prompt;
-  let end = 0;
+// Prefer a clause, then a whole equation or a word boundary. Keep quantities and bracketed groups intact.
+export function questionExcerpt(raw: string, limit: number) {
+  if (raw.length <= limit) return raw;
+  const prompt = normalizeMathDelimiters(foldTexEscapes(raw)).trim();
+  const parts = mapDollarMath(prompt, text => ({ text, math: false }), text => ({ text, math: true }));
+  let clause = 0;
+  let fallback = 0;
   let depth = 0;
-  let math = false;
-  for (let i = 0; i < prompt.length; i++) {
-    const char = prompt[i]!;
-    if (char === '$') math = !math;
-    if (math) continue;
-    if ('([{（【'.includes(char)) depth++;
-    if (')]}）】'.includes(char)) depth = Math.max(0, depth - 1);
-    const boundary = /[。！？；，\n]/u.test(char) || (char === ',' && !/\d/u.test(prompt[i + 1] ?? ''));
-    if (depth || !boundary) continue;
-    if (i > limit) return prompt.slice(0, end || i).trim();
-    end = i;
+  let at = 0;
+  // Let a short final quantity or equation finish just beyond the preferred length.
+  const excerpt = (end: number) => {
+    const cut = end <= limit + 8 ? end : fallback || end;
+    return prompt.slice(0, clause || cut).trim();
+  };
+  for (const { text, math } of parts) {
+    if (math) {
+      if (!depth && at <= limit) fallback = at;
+      at += text.length;
+      if (!depth && at > limit) return excerpt(at);
+      if (!depth) fallback = at;
+      continue;
+    }
+    for (const char of text) {
+      if ('([{（【'.includes(char)) depth++;
+      if (')]}）】'.includes(char)) depth = Math.max(0, depth - 1);
+      if (!depth) {
+        const boundary = /[。！？；，\n]/u.test(char) || (char === ',' && !/\d/u.test(prompt[at + 1] ?? ''));
+        if (boundary && at > limit) return excerpt(at);
+        if (boundary) clause = at;
+        if (at < limit && /[\p{Script=Han}\s]/u.test(char)) fallback = at + char.length;
+      }
+      at += char.length;
+    }
   }
-  return end ? prompt.slice(0, end).trim() : prompt;
+  return excerpt(at);
 }
 
 function buildCuratedCourses(reviewData: ReviewQueue | undefined, todayData: TodayPlan | undefined): CuratedCourse[] {
@@ -110,7 +130,7 @@ function ShelfCard({
         <div className="classroom-card-chips">{chips}</div>
         {duration && <span className="classroom-card-duration">{duration}</span>}
       </div>
-      <h3 className="classroom-card-title">{title}</h3>
+      <h3 className="classroom-card-title"><MathLabel text={title} /></h3>
       {body}
       <div className="classroom-card-actions">{actions}</div>
     </SurfaceCard>
@@ -395,7 +415,7 @@ export function ClassroomStart({
                         ? '可以先做自查，也可以重新准备讲义。'
                         : room.blockCount
                           ? `共 ${room.blockCount} 块活讲义 · 已学 ${done}/${room.blockCount} 块`
-                          : `当前进度：${room.activeStepTitle ?? '进行中'}`}
+                          : <MathLabel text={`当前进度：${room.activeStepTitle ?? '进行中'}`} />}
                     </p>
                     {total > 0 && <div className="classroom-card-track" aria-hidden="true"><span style={{ width: `${pct}%` }} /></div>}
                   </>}
@@ -453,8 +473,8 @@ export function ClassroomStart({
                       {state === 'prepping' && <Chip tone="info">备讲义中…</Chip>}
                     </>}
                     body={<>
-                      <p className="classroom-course-reason">{course.reason}</p>
-                      {course.rationale && <p className="classroom-card-sub">{course.rationale}</p>}
+                      <p className="classroom-course-reason"><MathLabel text={course.reason} /></p>
+                      {course.rationale && <p className="classroom-card-sub"><MathLabel text={course.rationale} /></p>}
                       {!roomId && localPrep?.message && (
                         <p className={`classroom-course-status ${localPrep.status === 'error' ? 'is-error' : ''}`}>{localPrep.message}</p>
                       )}
@@ -500,7 +520,9 @@ export function ClassroomStart({
               return (
                 <SegmentedItem key={room.id} className="classroom-archive-item">
                   <a className="classroom-room-link" href={roomPath(room.id)} onClick={() => rememberRoom(room.id, room.topic)}>
-                    <div className="classroom-room-copy"><strong>{room.topic || '打开课堂记录'}</strong><span>{subtitle}</span></div>
+                    <div className="classroom-room-copy">
+                      <strong><MathLabel text={room.topic || '打开课堂记录'} /></strong><span>{subtitle}</span>
+                    </div>
                   </a>
                   <div className="classroom-archive-actions">
                     <Button variant="text" size="sm" href={roomPath(room.id)} onNavigate={onNavigate}>回看讲义</Button>

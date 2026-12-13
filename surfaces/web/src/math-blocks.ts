@@ -5,6 +5,9 @@
 
 import { dollarMathPattern } from '@mangekyo/presentation-runtime/mkx';
 
+const DOUBLED_TEX_ESCAPE = /\\\\(?=[A-Za-z()[\]])/g;
+export const foldTexEscapes = (text: string): string => text.replace(DOUBLED_TEX_ESCAPE, '\\');
+
 const FENCE_OPEN_RE = /^\s*(`{3,}|~{3,})/;
 const TEX_LENGTH = /^(?:[+-]\s*)?(?:\d+(?:\.\d*)?|\.\d+)\s*(?:pt|pc|in|bp|cm|mm|dd|cc|sp|em|ex|mu)$/i;
 

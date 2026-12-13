@@ -76,6 +76,7 @@ import {
   isWorkbookExternalSource, retentionPurpose, selectedWorkbookRead, studioWorkbookEvidence,
 } from '../knowledge/posttest-reads.ts';
 import { openWorkbookTeaching, parseCorrectionPurpose } from './workbook-teaching.ts';
+import { workbookReviewLabels } from './workbook-review-labels.ts';
 import { workbookInhibition } from './inhibition.ts';
 import { isPracticeWorkbook, submitWithPracticeCustody } from './sealed-practice.ts';
 import { asRecord, assertDone, externalScope, manifestValid, openFact, verdictFromScore } from './shared.ts';
@@ -472,6 +473,7 @@ export type ReviewErrorCluster = {
   readonly anchors: ReadonlyArray<Readonly<ClusterView['anchors'][number]>>;
 };
 export type WorkbookReviewEntry = ReviewEntry & {
+  readonly concept?: string;
   readonly question?: { readonly title: string };
   readonly recurringErrorCluster?: ReviewErrorCluster;
 };
@@ -631,15 +633,9 @@ async function readWorkbookReview(tx: k.ReadTransaction, preSubmit?: WorkbookPre
     reopen: (_scope, ref) =>
       openFact(authorized, ref.id, ref.mode === 'following' ? { mode: 'following' } : { mode: 'pinned', rev: ref.rev }),
   };
+  const withLabels = workbookReviewLabels(tx, authorized, maySend);
   return Promise.all(entries.map(async (item): Promise<WorkbookReviewEntry> => {
-    const ref = item.sourceRef;
-    const source = ref && await openFact(authorized, k.factId(ref.id), { mode: 'pinned', rev: ref.rev as k.Revision });
-    const question = source && (source.type === 'content.asset' || source.type === workspaceEntryType)
-      ? await resolveSource(tx, {
-          v: 1, fact: { ...ref, type: source.type }, anchor: { kind: 'question', itemId: 'question' },
-        }, { recipient: 'learner' })
-      : undefined;
-    const entry = question?.kind === 'question' ? { ...item, question: { title: question.title } } : item;
+    const entry = await withLabels(item);
     const current = latestByKey.get(`${entry.paperId}/${entry.questionId}`);
     if (!current) return entry;
     const extraHistory = (await preSubmit?.loadHistory?.(tx, scope, k.factId(entry.paperId))) ?? [];

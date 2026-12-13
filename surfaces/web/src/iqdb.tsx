@@ -6,17 +6,17 @@ import { useMemo } from 'react';
 import { answerControlView } from '@mangekyo/contracts/answer-control';
 import { validateArtifact } from '../../shared/presentation';
 import { isRecord } from '@mangekyo/contracts/presentation';
+import { foldTexEscapes } from './math-blocks.ts';
 import { Icon } from './icons.tsx';
 import MathText, { HighlightedMathText } from './math-text.tsx';
 import { ArtifactView } from './presentation/ArtifactView.tsx';
 import { Chip } from './ui';
 import './iqdb.css';
 
-const DOUBLED_TEX_ESCAPE = /\\\\(?=[A-Za-z()[\]])/g;
 const RICH_TEXT = /[$\\`*_~[\]<>#|\n]|^\s*(?:[-+•]|\d+\.)\s|https?:\/\//;
 const REF_LABELS = { citation: '出处', work: '作品', question: '关联题目' } as const;
 
-export const foldTexEscapes = (text: string): string => text.replace(DOUBLED_TEX_ESCAPE, '\\');
+export { foldTexEscapes } from './math-blocks.ts';
 
 export type StructuredParagraphWire = {
   readonly number: number;

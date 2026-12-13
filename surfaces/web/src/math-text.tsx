@@ -17,7 +17,7 @@ import {
 import { cleanHumanText, handleSpaNavigation } from './today-v2/shared';
 import { navigateSpa } from './shared/safe-navigation';
 import {
-  normalizeMathDelimiters, normalizeMathLineBreaks, parseMarkdownTable, remendStreamingMarkdown, splitMarkdownBlocks,
+  foldTexEscapes, normalizeMathDelimiters, normalizeMathLineBreaks, parseMarkdownTable, remendStreamingMarkdown, splitMarkdownBlocks,
 } from './math-blocks';
 
 export { parseMarkdownTable, remendStreamingMarkdown, splitMarkdownBlocks };
@@ -308,6 +308,11 @@ const MathText = memo(function MathText(props: MathTextProps & { mathOnly?: bool
     return <MathBlock key={at} block={block} components={INLINE_CELL_COMPONENTS} />;
   })}</>;
 });
+
+export function MathLabel({ text }: { text: string }) {
+  const normalized = text.includes('\\') ? normalizeMathDelimiters(foldTexEscapes(text)) : text;
+  return <MathText text={normalized} mathOnly />;
+}
 
 export function renderMathRuns(value: string, simple = false) {
   return !simple && value.includes('$') ? <MathText text={value} mathOnly /> : value;

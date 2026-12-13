@@ -9,6 +9,7 @@ import { CuriosityEcho } from './CuriosityEcho';
 import { ReadAloud } from './classroom-voice';
 import { ClassroomCopilotPane } from './ClassroomCopilotPane';
 import { ClassroomHandoutPane } from './ClassroomHandoutPane';
+import { MathLabel } from './math-text';
 import { Icon } from './icons';
 import { readSession, type MountedSession } from './presentation/session-artifacts';
 import { navigateSpa } from './shared/safe-navigation';
@@ -108,7 +109,7 @@ function ClassroomLegacySteps({
             return (
               <li key={step.id} className="classroom-legacy-card" data-status={step.status}>
                 <header className="classroom-legacy-head">
-                  <strong>{idx + 1}. {step.title}</strong>
+                  <strong>{idx + 1}. <MathLabel text={step.title} /></strong>
                   <Chip tone={step.status === 'active' ? 'sage' : 'neutral'}>{CLASSROOM_STEP_STATUS[step.status]}</Chip>
                 </header>
                 {(turn?.message || mounts.length > 0) && (
@@ -349,7 +350,8 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
 
   return (
     <div className="classroom-room" data-v2={hasHandout || undefined}>
-      <PageTitle title={room.topic} meta={`${CLASSROOM_STATUS_LABEL[room.status]} · ${room.minutes} 分钟${io.syncing ? ' · 同步中…' : ''}`}>
+      <PageTitle title={<MathLabel text={room.topic} />}
+        meta={`${CLASSROOM_STATUS_LABEL[room.status]} · ${room.minutes} 分钟${io.syncing ? ' · 同步中…' : ''}`}>
         <div className="classroom-title-actions">
           {nextReadingBlock && (
             <Button variant="tonal" size="sm" onClick={() => {
