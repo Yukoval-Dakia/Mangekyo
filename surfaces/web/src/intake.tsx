@@ -30,6 +30,7 @@ export type IntakeQuestionCard = Readonly<{
 }>;
 type FileMeta = Readonly<{ name: string; mediaType: string; size: number; sha256: string }>;
 type PageStatus = 'pending' | 'ready' | 'fallback' | 'failed';
+type PageChipStatus = PageStatus | 'retained';
 type PassageNotice = { quote: string; degraded: boolean; degradationReason?: string; staleRevision?: boolean; latestRev?: number };
 type AnnotationItem = {
   annotationId: string; ref: string; kind: 'highlight' | 'note'; note?: string;
@@ -71,19 +72,24 @@ const STATUS_LABELS = { pending: '等待识别', ok: '已识别文字', partial:
 const SCENE_LABELS: Record<SchoolPhotoScene, string> = {
   blackboard: '课堂板书', homework_sheet: '校内作业单', syllabus_toc: '教材目录 / 进度', exam_paper: '纸质试卷',
 };
-const PAGE_CHIP_TONE: Record<PageStatus, string> = { pending: 'neutral', ready: 'sage', fallback: 'amber', failed: 'danger' };
+const PAGE_CHIP_TONE: Record<PageChipStatus, string> = {
+  retained: 'neutral', pending: 'neutral', ready: 'sage', fallback: 'amber', failed: 'danger',
+};
 const APPEND_STATUS_ERRORS: Readonly<Record<number, string>> = {
   401: '当前操作需要确认访问权限。', 404: '这台后端还没有上线续拍加页，请更新后再试。', 409: '原件版本已更新，正在为你刷新最新状态。',
 };
 
 const typeLabel = (t: string) =>
   t === 'application/pdf' ? 'PDF' : t.startsWith('image/') ? '照片' : t === 'text/markdown' ? 'Markdown' : '文本';
+const isRetainedWithoutExtraction = (m: IntakeMetadata) =>
+  m.purposePreset === 'save_only' && m.extraction.method === 'learner' && m.extraction.status === 'failed';
 const extractionStatusLabel = (m: IntakeMetadata) =>
-  m.purposePreset === 'save_only' && m.extraction.method === 'learner' && m.extraction.status === 'failed' ? '原件已保存'
+  isRetainedWithoutExtraction(m) ? '原件已保存'
     : m.extraction.status !== 'pending' ? STATUS_LABELS[m.extraction.status]
       : m.requestedExtraction === 'mineru' ? '等待 MinerU 识别' : '等待视觉模型识别';
-const pageStatusLabel = (s: PageStatus, n?: number) =>
-  s === 'pending' ? '识别中' : s === 'ready' ? `已识别${typeof n === 'number' && n > 0 ? ` · ${n} 题` : ''}`
+const pageStatusLabel = (s: PageChipStatus, n?: number) =>
+  s === 'retained' ? '仅存原图' : s === 'pending' ? '识别中'
+    : s === 'ready' ? `已识别${typeof n === 'number' && n > 0 ? ` · ${n} 题` : ''}`
     : s === 'fallback' ? '基础回退' : '识别失败';
 const pickPulseMeta = (m: IntakeMetadata): SchoolPulseMeta => {
   const out: Record<string, unknown> = { ...m.drafts, ...m.extraction.drafts };
@@ -362,6 +368,7 @@ function OriginalDetails({
   const retryablePages = new Set(metadata.retryableVisionPages ?? []);
   const currentPage = Math.min(Math.max(1, activePage), pageCount ?? 1);
   const passageNotice = passageState && passageState !== 'hidden' ? passageState : null;
+  const retained = isRetainedWithoutExtraction(metadata);
   const fallbackStatus: PageStatus = metadata.intakeStatus === 'failed' || metadata.extraction.status === 'failed' ? 'failed'
     : metadata.intakeStatus === 'fallback' || metadata.extraction.method === 'vision_fallback' ? 'fallback'
       : metadata.intakeStatus === 'queued' || metadata.intakeStatus === 'extracting' || metadata.extraction.status === 'pending'
@@ -464,7 +471,7 @@ function OriginalDetails({
           <div className="intake-pages-strip" role="group" aria-label="切换页面">
             {Array.from({ length: pageCount }, (_, i) => i + 1).map(page => {
               const pex = pageExtractions.find(item => item.page === page);
-              const status = pex?.status ?? (pageCount === 1 ? fallbackStatus : 'pending');
+              const status = retained ? 'retained' : pex?.status ?? (pageCount === 1 ? fallbackStatus : 'pending');
               const count = pex?.questionCount ?? (pageCount === 1 ? initialQuestionCards.length : undefined);
               const label = pageCount > 1 ? `第 ${page} 页` : '原图';
               const statusText = pageStatusLabel(status, count);
@@ -552,7 +559,7 @@ function OriginalDetails({
       <Err msg={error} />
       {(pollPaused || error) && <button className="text-button" onClick={reload}>刷新状态</button>}
       {questionCardsFirst ? null : questionCards}
-      {ex.status === 'failed' && !canEnableLearning && !canUnseal && (
+      {ex.status === 'failed' && !retained && !canEnableLearning && !canUnseal && (
         <p className="error-text" role="alert">没有自动识别出文字：{ex.error ?? '原因未记录。'} 原件仍然保存，可以在下面手动补充。</p>
       )}
       {ex.warnings.map(w => <Banner key={w} tone="amber" className="intake-details">{w}</Banner>)}

@@ -25,7 +25,9 @@ export function projectIntakeMetadata(
   const { extraction, original } = document;
   const retryable = retryableVisionPages(document);
   const fullText = extraction.status === 'failed' || extraction.status === 'pending' ? null : extraction.text;
-  const intakeStatus: IntakeExtractionStage = extraction.status === 'pending' ? extraction.stage ?? 'queued'
+  const retained = document.purposePreset === 'save_only' && extraction.method === 'learner' && extraction.status === 'failed';
+  const intakeStatus: IntakeExtractionStage = retained ? 'ready'
+    : extraction.status === 'pending' ? extraction.stage ?? 'queued'
     : extraction.status === 'failed' ? 'failed'
     : extraction.method === 'vision_fallback' || extraction.stage === 'fallback' ? 'fallback' : 'ready';
   const canShareResearch = document.purposePreset === 'learning' || (extraction.status === 'corrected' && extraction.method === 'learner');
