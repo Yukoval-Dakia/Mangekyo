@@ -836,6 +836,7 @@ export function openOrganizer(
           ...projectTodayCopilotExtras({
             now: restSettings.now, timeZone: restSettings.timeZone, day, rules,
             queryMode: rawMode, c5Signals, protectedItems, items, carePaused: paused,
+            ...(alignment ? { calmShieldActive: alignment.campaignArc.policy.calmShield } : {}),
             schoolPulse: alignment?.schoolPulse ?? null,
           }),
           ...(alignment

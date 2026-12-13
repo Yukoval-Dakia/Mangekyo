@@ -121,6 +121,9 @@ describe('Today C5 direct read, psychological safety & school co-pilot', () => {
       }).signOffCard;
       expect(projectExam('2026-12-07')).toMatchObject({ trigger: 'optimal_stop_clear', line1: clearLine, line2: parkedLine });
       expect(projectExam('2026-12-08').trigger).toBe('optimal_stop_fatigue_rush');
+      expect(projectTodayCopilotExtras({ ...base, rules: [], calmShieldActive: true }).signOffCard).toMatchObject({
+        trigger: 'optimal_stop_clear', line1: clearLine, line2: parkedLine,
+      });
     });
   });
 
