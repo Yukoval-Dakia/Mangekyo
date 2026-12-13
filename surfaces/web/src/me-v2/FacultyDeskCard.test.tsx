@@ -5,7 +5,7 @@ import * as transport from '../api.ts';
 import { FacultyDeskCard } from './FacultyDeskCard.tsx';
 
 const summary = { muHat: 0.04, probPositive: 0.87, nEff: 37, distinctDays: 5 };
-type Evidence = { summary?: typeof summary & { verdict?: string } } | null;
+type Evidence = { summary?: typeof summary & { eligiblePairs?: number; verdict?: string } } | null;
 
 async function mountPlaybook(evidence: Evidence, status = 'candidate', polarity: 'effective' | 'anti_pattern' = 'effective') {
   const entry = {
@@ -46,16 +46,12 @@ it.each([
 
 it.each<{ evidence: Evidence; status: string; polarity?: 'effective' | 'anti_pattern'; caption: string }>([
   {
-    evidence: { summary: { ...summary, distinctDays: 0, verdict: 'verified', muHat: 0.12 } },
-    status: 'verified', caption: '已验证：用过之后做对的比例大约高了 12%',
+    evidence: { summary: { ...summary, distinctDays: 0, eligiblePairs: 8, verdict: 'verified', muHat: -0.08 } },
+    status: 'verified', caption: '已通过 8 组独立前后测验证，这套做法确实有帮助',
   },
   {
-    evidence: { summary: { ...summary, verdict: 'verified', muHat: -0.12 } },
-    status: 'verified', caption: '已验证：用过之后做对的比例大约低了 12%',
-  },
-  {
-    evidence: { summary: { ...summary, verdict: 'verified', muHat: 0 } },
-    status: 'verified', caption: '已验证：用过之后做对的比例差不多',
+    evidence: { summary: { ...summary, verdict: 'verified', muHat: 0.12 } },
+    status: 'verified', caption: '已通过独立前后测验证，这套做法确实有帮助',
   },
   {
     evidence: { summary: { ...summary, distinctDays: 0, verdict: 'inconclusive' } },
@@ -66,16 +62,16 @@ it.each<{ evidence: Evidence; status: string; polarity?: 'effective' | 'anti_pat
     status: 'stale_review', caption: '60 天没有新证据了，先放着等复核',
   },
   {
-    evidence: { summary: { ...summary, verdict: 'demoted' } },
-    status: 'demoted', polarity: 'effective', caption: '用过之后反而更容易错，已建议停用',
+    evidence: { summary: { ...summary, verdict: 'demoted', muHat: 0.75 } },
+    status: 'demoted', polarity: 'effective', caption: '你表达过不适用或练习表现偏弱，已建议先停用',
   },
   {
     evidence: { summary: { ...summary, verdict: 'demoted' } },
-    status: 'demoted', polarity: 'anti_pattern', caption: '后续独立练习未见明显拖累，这条雷区提示已解除',
+    status: 'demoted', polarity: 'anti_pattern', caption: '独立前后测显示这套做法其实有帮助，这条雷区提示已解除',
   },
   {
-    evidence: { summary: { ...summary, verdict: 'anti_verified' } },
-    status: 'verified', polarity: 'anti_pattern', caption: '用过之后反而更容易错，已建议停用',
+    evidence: { summary: { ...summary, verdict: 'anti_verified', muHat: 0.75 } },
+    status: 'verified', polarity: 'anti_pattern', caption: '根据你的反馈或练习表现，这条雷区提示已生效，建议避开',
   },
   { evidence: null, status: 'candidate', caption: '还要再观察几天才知道有没有用' },
   { evidence: {}, status: 'candidate', caption: '还要再观察几天才知道有没有用' },

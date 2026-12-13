@@ -19,6 +19,7 @@ type PlaybookEntry = {
       probPositive: number;
       nEff: number;
       distinctDays: number;
+      eligiblePairs?: number;
       verdict?: 'verified' | 'anti_verified' | 'demoted' | 'stale_review' | 'inconclusive' | string;
     };
   } | null;
@@ -42,20 +43,18 @@ function liftCaption(entry: PlaybookEntry): string {
   const s = entry.evidence?.summary;
   if (!s) return '还要再观察几天才知道有没有用';
   switch (s.verdict) {
-    case 'verified': {
-      const percent = Math.round(Math.abs(s.muHat) * 100);
-      if (percent === 0) return '已验证：用过之后做对的比例差不多';
-      const direction = s.muHat > 0 ? '高' : '低';
-      return `已验证：用过之后做对的比例大约${direction}了 ${percent}%`;
-    }
+    case 'verified':
+      return typeof s.eligiblePairs === 'number' && s.eligiblePairs > 0
+        ? `已通过 ${s.eligiblePairs} 组独立前后测验证，这套做法确实有帮助`
+        : '已通过独立前后测验证，这套做法确实有帮助';
     case 'stale_review':
       return '60 天没有新证据了，先放着等复核';
     case 'demoted':
       return entry.polarity === 'anti_pattern'
-        ? '后续独立练习未见明显拖累，这条雷区提示已解除'
-        : '用过之后反而更容易错，已建议停用';
+        ? '独立前后测显示这套做法其实有帮助，这条雷区提示已解除'
+        : '你表达过不适用或练习表现偏弱，已建议先停用';
     case 'anti_verified':
-      return '用过之后反而更容易错，已建议停用';
+      return '根据你的反馈或练习表现，这条雷区提示已生效，建议避开';
     default:
       return s.distinctDays > 0
         ? `还在攒证据：目前观测到 ${s.distinctDays} 天，再多几次才敢下结论`
