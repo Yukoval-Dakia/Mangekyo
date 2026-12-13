@@ -147,6 +147,9 @@ describe('ArtifactPedagogyLinter (MAN-96)', () => {
       '<pre><code>if x:\n    print(x)\nprint("done")</code></pre>',
       '<p><a href="#detail">详细推导</a></p><div id="detail">步骤</div>',
       '<ol start="3"><li>加热</li><li>冷却</li></ol>',
+      '<p style="text-transform:uppercase">m</p>',
+      '<p dir="rtl">12-34</p>',
+      '<p>模板占位符 {{x}} 保持字面显示</p>',
     ]) {
       const preserved = makeCanvasArtifact({ markup: lossy });
       expect(lintArtifactPedagogy(preserved).view.sections[0]!.nodes[0]!.kind).toBe('micro_canvas');
@@ -155,6 +158,8 @@ describe('ArtifactPedagogyLinter (MAN-96)', () => {
     expect(lintArtifactPedagogy(styledHidden).view.sections[0]!.nodes[0]!.kind).toBe('micro_canvas');
     const generatedCss = makeCanvasArtifact({ markup: '<p class="neg">5</p>', style: '.neg::before { content: "−"; }' });
     expect(lintArtifactPedagogy(generatedCss).view.sections[0]!.nodes[0]!.kind).toBe('micro_canvas');
+    const transformedCase = makeCanvasArtifact({ markup: '<p class="unit">m</p>', style: '.unit { text-transform: uppercase; }' });
+    expect(lintArtifactPedagogy(transformedCase).view.sections[0]!.nodes[0]!.kind).toBe('micro_canvas');
     const sectioned = lintArtifactPedagogy(makeCanvasArtifact({ markup: '<section>12</section><section>34</section>' }));
     expect(sectioned.view.sections[0]!.nodes[0]).toMatchObject({ kind: 'annotatedText', paragraphs: ['12', '34'] });
     const mdTable = makeCanvasArtifact({

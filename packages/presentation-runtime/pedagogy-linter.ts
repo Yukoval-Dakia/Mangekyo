@@ -37,9 +37,9 @@ function readAttributes(raw: string) {
 
 function viewBox(raw: string | undefined): Box | undefined {
   if (!raw) return;
-  const [left, top, width, height] = raw.split(/[\s,]+/).map(Number);
-  if (left === undefined || top === undefined || !width || !height) return;
-  return { left, top, right: left + width, bottom: top + height };
+  const [left, top, width, height] = raw.trim().split(/[\s,]+/).map(Number);
+  if (![left, top, width, height].every(Number.isFinite) || width! <= 0 || height! <= 0) return;
+  return { left: left!, top: top!, right: left! + width!, bottom: top! + height! };
 }
 
 // Only compare coordinates in the local viewBox. Transformed groups have a different coordinate system.
@@ -48,7 +48,8 @@ function overflows(tag: string, attrs: Map<string, string>, box: Box) {
   const outside = (x: number, y: number) => x < box.left || x > box.right || y < box.top || y > box.bottom;
   if (tag === 'line') return outside(value('x1'), value('y1')) || outside(value('x2'), value('y2'));
   if (tag === 'polygon' || tag === 'polyline') {
-    const points = attrs.get('points')?.split(/[\s,]+/).map(Number) ?? [];
+    const raw = attrs.get('points')?.trim();
+    const points = raw ? raw.split(/[\s,]+/).map(Number) : [];
     for (let i = 1; i < points.length; i += 2) {
       if (outside(points[i - 1]!, points[i]!)) return true;
     }
@@ -121,18 +122,12 @@ const losslessTag = new RegExp(
   '^(?:div|section|article|header|footer|main|p|br|span|strong|b|em|i|small|mark'
     + '|blockquote|ul|li|h[1-6]|table|thead|tbody|tfoot|tr|th|td|hr)$',
 );
-const hiddenCss = new RegExp(
-  '(?:display\\s*:\\s*none|visibility\\s*:\\s*(?:hidden|collapse)'
-    + '|opacity\\s*:\\s*0(?:\\.0+)?(?:\\s*[;}\'"]|$)|content-visibility\\s*:\\s*hidden'
-    + '|white-space\\s*:\\s*pre|::?(?:before|after)\\b|(?:^|[;{\\s])(?:content|counter-(?:reset|increment|set))\\s*:)',
-  'i',
-);
-const hiddenAttr = /<[a-z][^>]*\s(?:hidden(?:\s*=|\s|\/|>)|aria-hidden\s*=\s*['"]?true\b|colspan\s*=|rowspan\s*=)/i;
+const lossyAttr = /<[a-z][^>]*\s(?:hidden(?:\s*=|\s|\/|>)|aria-hidden\s*=\s*['"]?true\b|(?:colspan|rowspan|style|dir)\s*=)/i;
 function hasLossyMarkup(content: string) {
   for (const [, name] of content.matchAll(tags)) {
     if (name && !losslessTag.test(name.toLowerCase())) return true;
   }
-  return hiddenAttr.test(content);
+  return lossyAttr.test(content);
 }
 function plain(s: string): string | null {
   let lossy = false;
@@ -152,16 +147,15 @@ function plain(s: string): string | null {
     }
     return mapped;
   });
-  return lossy ? null : decoded.replace(/\s+/g, ' ').trim();
+  return lossy || decoded.includes('{{') ? null : decoded.replace(/\s+/g, ' ').trim();
 }
 
-const mdUnsafeCell = /[*_`[\]<>\\$~|]|^(?:[#>-]|\d+\.)/;
+const mdUnsafeCell = /[*_`[\]<>\\$~|]|^(?:[#>+-]|\d+\.)|https?:\/\//i;
 function nativeContent(node: MicroCanvasNodeV2, markup: string): InteractiveNodeV2 {
   const { id, label = id } = node;
-  const content = markup.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
-  if (hasLossyMarkup(content) || hiddenCss.test(markup) || hiddenCss.test(node.style ?? '')) return node;
+  if (node.style?.trim() || /<style\b/i.test(markup) || hasLossyMarkup(markup)) return node;
   // Only transpose a single rectangular comparison table. Preserve surrounding prose and ragged rows as text.
-  const table = content.replace(/<\/?(?:div|section|article)\b[^>]*>/gi, '').trim();
+  const table = markup.replace(/<\/?(?:div|section|article)\b[^>]*>/gi, '').trim();
   if (/^<table\b/i.test(table) && /<\/table>$/i.test(table) && !/<(?:caption|table)\b/i.test(table.slice(1))) {
     const rawRows = table.split(/<tr\b[^>]*>/i).slice(1).map(row =>
       row.split(/<t[hd]\b[^>]*>/i).slice(1).map(plain));
@@ -178,7 +172,7 @@ function nativeContent(node: MicroCanvasNodeV2, markup: string): InteractiveNode
     }
   }
   const blockBreak = /<(?:br|hr)\s*\/?>|<\/?(?:p|li|h[1-6]|div|section|article|header|footer|main|blockquote|tr)\b[^>]*>/i;
-  const rawParagraphs = content.replace(/<\/t[hd]>/gi, ' ').split(blockBreak).map(plain);
+  const rawParagraphs = markup.replace(/<\/t[hd]>/gi, ' ').split(blockBreak).map(plain);
   if (rawParagraphs.some(p => p === null)) return node;
   const paragraphs = (rawParagraphs as string[]).filter(Boolean);
   return paragraphs.length ? { kind: 'annotatedText', id, label, format: 'prose', paragraphs, segments: [] } : node;
