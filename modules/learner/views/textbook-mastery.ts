@@ -82,6 +82,7 @@ type ScoredEvent = Exclude<EvidenceEventV1, { readonly help_level: 'unknown' }>;
 type Attempt = { readonly event: ScoredEvent; readonly anchor: TextbookMasteryEvidenceAnchor };
 type Bucket = { readonly novelty: EvidenceEventV1['item_novelty']; readonly contextKey: string; readonly attempts: Map<string, Attempt> };
 type ConceptBuckets = Map<string, Bucket>;
+type AssistedDimensions = Map<string, Map<string, Set<string>>>;
 type VerifiedBucketRow = { readonly bucket: Bucket; readonly row: CognitionOutput['state_vector'][number] };
 
 const NOVELTY_RANK: Readonly<Record<EvidenceEventV1['item_novelty'], number>> = { same: 0, isomorphic: 1, transfer: 2 };
@@ -219,7 +220,12 @@ function evidenceBuckets(batch: TextbookMasteryEvidenceBatch, scope: TextbookMas
   return buckets;
 }
 
-function verifiedRows(result: CognitionOutput | null, version: string, buckets: ReadonlyMap<string, ConceptBuckets | null>) {
+function verifiedRows(
+  result: CognitionOutput | null,
+  version: string,
+  buckets: ReadonlyMap<string, ConceptBuckets | null>,
+  assistedDimensions: ReadonlyMap<string, ReadonlyMap<string, ReadonlySet<string>>>,
+) {
   const verified = new Map<string, readonly VerifiedBucketRow[]>();
   if (result?.method_version !== version) return verified;
   const byConcept = Map.groupBy(result.state_vector, row => row.concept_id);
@@ -227,15 +233,36 @@ function verifiedRows(result: CognitionOutput | null, version: string, buckets: 
     const rows = byConcept.get(concept);
     if (!byDimension || !rows) continue;
     const matched = new Map<Bucket, VerifiedBucketRow>();
+    const matchedAssisted = new Set<string>();
+    let invalid = false;
     for (const row of rows) {
-      const bucket = byDimension.get(bucketKey(row.item_novelty, row.representation, row.context, row.method));
-      const refs = new Map(row.evidence_refs.map(ref => [ref.ref, ref.rev]));
-      if (!bucket || row.state !== 'known' || row.uncertainty.kind !== 'interval' ||
-          row.evidence_refs.length !== bucket.attempts.size || refs.size !== bucket.attempts.size ||
-          ![...bucket.attempts].every(([ref, { event }]) => refs.get(ref) === event.rev) || matched.has(bucket)) break;
-      matched.set(bucket, { bucket, row });
+      const dimension = bucketKey(row.item_novelty, row.representation, row.context, row.method);
+      const bucket = byDimension.get(dimension);
+      if (bucket) {
+        const refs = new Map(row.evidence_refs.map(ref => [ref.ref, ref.rev]));
+        if (row.state !== 'known' || row.uncertainty.kind !== 'interval' ||
+            row.evidence_refs.length !== bucket.attempts.size || refs.size !== bucket.attempts.size ||
+            ![...bucket.attempts].every(([ref, { event }]) => refs.get(ref) === event.rev) || matched.has(bucket)) {
+          invalid = true;
+          break;
+        }
+        matched.set(bucket, { bucket, row });
+        continue;
+      }
+      const assistedRefs = assistedDimensions.get(concept)?.get(dimension);
+      const rowRefKeys = new Set(row.evidence_refs.map(ref => eventKey(ref.ref, ref.rev)));
+      if (!assistedRefs || row.state !== 'unknown' || row.uncertainty.kind !== 'unknown' ||
+          row.uncertainty.reason !== 'missing-independent-scored-evidence' ||
+          row.evidence_refs.length !== rowRefKeys.size || rowRefKeys.size !== assistedRefs.size ||
+          ![...assistedRefs].every(key => rowRefKeys.has(key)) || matchedAssisted.has(dimension)) {
+        invalid = true;
+        break;
+      }
+      matchedAssisted.add(dimension);
     }
-    if (matched.size === rows.length && matched.size === byDimension.size) verified.set(concept, [...matched.values()]);
+    if (!invalid && matched.size === byDimension.size && matched.size + matchedAssisted.size === rows.length) {
+      verified.set(concept, [...matched.values()]);
+    }
   }
   return verified;
 }
@@ -365,13 +392,28 @@ function calculationEvidence(scope: TextbookMasteryScope, buckets: ReadonlyMap<s
   }
 
   const events = [...eventConcepts];
+  const assistedDimensions: AssistedDimensions = new Map();
+  const trackAssisted = (ev: EvidenceEventV1, linked: readonly string[]) => {
+    const dimension = bucketKey(ev.item_novelty, ev.representation, ev.context, ev.method);
+    const refKey = eventKey(ev.ref, ev.rev);
+    for (const concept of linked) {
+      let byDimension = assistedDimensions.get(concept);
+      if (!byDimension) assistedDimensions.set(concept, byDimension = new Map());
+      let refs = byDimension.get(dimension);
+      if (!refs) byDimension.set(dimension, refs = new Set());
+      refs.add(refKey);
+    }
+  };
   const assistedOmissions = (batch?.slice.omissions ?? []) as readonly SliceOmission[];
   const cutoff = Date.parse(scope.asOf);
   for (const ev of batch?.slice.events ?? []) {
     if (ev.help_level === 'independent' || ev.help_level === 'unknown' || ev.exam_pacing || ev.exam_pacing_item ||
         !(Date.parse(ev.occurred_at) <= cutoff) || eventIsOmitted(ev, assistedOmissions)) continue;
     const linked = (eventAttributedKcIds(ev) ?? ev.concept_ids).filter(id => Boolean(buckets.get(id)?.size));
-    if (linked.length) events.push([ev, linked]);
+    if (linked.length) {
+      events.push([ev, linked]);
+      trackAssisted(ev, linked);
+    }
   }
 
   for (const { event, witnesses } of batch?.auxiliaryEvidence ?? []) {
@@ -381,11 +423,12 @@ function calculationEvidence(scope: TextbookMasteryScope, buckets: ReadonlyMap<s
     const linked = event.concept_ids.filter(id => concepts.has(id));
     if (!linked.length) continue;
     events.push([event, linked]);
+    trackAssisted(event, linked);
     auxiliaryWitnesses.push(...witnesses);
   }
   return {
     events, calculationWitnesses: uniqueWitnesses([...usedWitnesses, ...auxiliaryWitnesses]),
-    stabilityWitnesses, auxiliaryWitnesses,
+    stabilityWitnesses, auxiliaryWitnesses, assistedDimensions,
   };
 }
 
@@ -398,7 +441,7 @@ export async function readConceptMastery(
   const batch = conceptIds.size ? evidence : null;
   const coveredBuckets = batch ? evidenceBuckets(batch, scope, conceptIds) : null;
   const buckets = coveredBuckets ?? new Map<string, ConceptBuckets | null>();
-  const { events, calculationWitnesses: attemptBasis, stabilityWitnesses, auxiliaryWitnesses } =
+  const { events, calculationWitnesses: attemptBasis, stabilityWitnesses, auxiliaryWitnesses, assistedDimensions } =
     calculationEvidence(scope, buckets, batch, conceptIds);
   const rebuttals = batch?.rebuttals?.filter(({ id, rev, data, witness }) =>
     Boolean(buckets.get(data.conceptId)?.size) && witness.type === cognitiveRebuttalType && witness.mode === 'following' &&
@@ -428,7 +471,7 @@ export async function readConceptMastery(
   const projections = new Map<string, Projection>();
   const currentResult = rebuttals.every(({ witness }) => allowed(witness)) &&
     auxiliaryWitnesses.every(allowed) ? result : null;
-  for (const [concept, entries] of verifiedRows(currentResult, evaluator.methodVersion, buckets)) {
+  for (const [concept, entries] of verifiedRows(currentResult, evaluator.methodVersion, buckets, assistedDimensions)) {
     const belief = beliefsByKc.get(concept);
     const history = conceptHistory(concept, entries, scope, allowed, belief);
     if (history) projections.set(concept, projectConcept(history, belief));

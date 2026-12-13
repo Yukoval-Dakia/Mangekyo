@@ -383,24 +383,27 @@ it('MAN-299 独立冷测 interactive_check 入桶并匹配 state_vector，辅助
     { ...use(turnN, 'activity.studyTurn'), accessEpoch: watermark },
   ];
   const formal = event('c-mixed', 31, 'correct', 'independent', '2026-01-01T08:00:00.000Z', 'transfer');
+  const formalWithHinted = event('c-formal-hinted', 37, 'correct', 'independent', '2026-01-01T08:00:00.000Z', 'transfer');
   const view = await projectGraphConceptMastery(
     {
       ...scope,
       concepts: [
         { conceptId: 'c-probe-only' },
         { conceptId: 'c-mixed' },
+        { conceptId: 'c-formal-hinted' },
         { conceptId: 'c-hinted' },
         { conceptId: 'c-unwitnessed' },
       ],
     },
     {
-      completeConceptIds: ['c-probe-only', 'c-mixed', 'c-hinted', 'c-unwitnessed'],
-      anchors: [anchor(formal)],
-      slice: sliceOf(scope, [formal]),
+      completeConceptIds: ['c-probe-only', 'c-mixed', 'c-formal-hinted', 'c-hinted', 'c-unwitnessed'],
+      anchors: [anchor(formal), anchor(formalWithHinted)],
+      slice: sliceOf(scope, [formal, formalWithHinted]),
       auxiliaryEvidence: [
         { event: checkEvent('c-probe-only', 32, 'incorrect', 'independent'), witnesses: checkWitnesses(32, 62) },
         { event: checkEvent('c-mixed', 33, 'correct', 'independent'), witnesses: checkWitnesses(33, 63) },
         { event: checkEvent('c-mixed', 34, 'incorrect', 'hinted'), witnesses: checkWitnesses(34, 64) },
+        { event: checkEvent('c-formal-hinted', 38, 'incorrect', 'hinted'), witnesses: checkWitnesses(38, 68) },
         { event: checkEvent('c-hinted', 35, 'correct', 'hinted'), witnesses: checkWitnesses(35, 65) },
         {
           event: checkEvent('c-unwitnessed', 36, 'correct', 'independent'),
@@ -427,6 +430,10 @@ it('MAN-299 独立冷测 interactive_check 入桶并匹配 state_vector，辅助
   });
   expect(view.concepts[1]).toMatchObject({ conceptId: 'c-mixed', independentAttempts: 2 });
   expect(view.concepts[1]!.status).not.toBe('unknown');
-  expect(view.concepts[2]).toMatchObject({ conceptId: 'c-hinted', status: 'unknown', independentAttempts: 0 });
-  expect(view.concepts[3]).toMatchObject({ conceptId: 'c-unwitnessed', status: 'unknown', independentAttempts: 0 });
+  expect(view.concepts[2]).toMatchObject({ conceptId: 'c-formal-hinted', independentAttempts: 1 });
+  expect(view.concepts[2]!.status).not.toBe('unknown');
+  expect(view.concepts[2]!.recentEvidenceRefs).toHaveLength(1);
+  expect(view.concepts[2]!.recentEvidenceRefs[0]!.id).toBe(id(37));
+  expect(view.concepts[3]).toMatchObject({ conceptId: 'c-hinted', status: 'unknown', independentAttempts: 0 });
+  expect(view.concepts[4]).toMatchObject({ conceptId: 'c-unwitnessed', status: 'unknown', independentAttempts: 0 });
 });
