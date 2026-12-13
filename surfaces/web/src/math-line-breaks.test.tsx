@@ -53,15 +53,15 @@ describe('MAN-291 浙江化学三大守恒式', () => {
   });
 
   it('合法行距原样保留', () => {
-    for (const size of ['4pt', '0.5em', '-2pt', '-0.5em', ' 1.5ex ', '.5em', '2. cm', '1MU']) {
+    for (const size of ['4pt', '+2pt', '+ 2pt', '0.5em', '-2pt', '- 0.5em', ' 1.5ex ', '.5em', '2. cm', '1MU']) {
       const tex = 'a\\\\[' + size + ']b\\\\* [' + size + ']c';
       expect(normalizeMathLineBreaks(tex)).toBe(tex);
     }
-    const tex = 'a\\\\[4pt]b\\\\[0.5em]c\\\\[-2pt]d';
+    const tex = 'a\\\\[4pt]b\\\\[+2pt]c\\\\[+ 2pt]d\\\\[- 0.5em]e';
     const html = renderToStaticMarkup(<MathText text={'$$\n' + tex + '\n$$'} />);
     expect(html).toContain(tex);
     expect(html).not.toContain('katex-error');
-    expect(html.match(/class="mspace newline"/g)).toHaveLength(3);
+    expect(html.match(/class="mspace newline"/g)).toHaveLength(4);
   });
 
   it('定界符照常转换，普通代码中的 TeX 保持原样', () => {
