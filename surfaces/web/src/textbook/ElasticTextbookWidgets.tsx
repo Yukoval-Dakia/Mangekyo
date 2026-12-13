@@ -2,6 +2,7 @@ import { createContext, useContext, useState, type ReactNode } from 'react';
 import type { ElasticBlockProjection, ElasticDepthState } from '@mangekyo/contracts/wire';
 import type { ReadingMicroPatch } from '../api';
 import MathText from '../math-text';
+import { textbookRecordPath } from '../math-blocks';
 import { openDeskLens } from '../shell/desk-lens-events';
 import './textbook-elastic.css';
 
@@ -34,6 +35,7 @@ export interface BlockZoomPresentation {
   readonly showProvenanceAndDiffs: boolean; readonly enableInlineDeepPractice: boolean;
 }
 export interface TextbookZoomContextValue {
+  readonly conceptTitles?: ReadonlyMap<string, string>;
   readonly zoomLevel: TextbookZoomLevel; readonly pageId?: string | undefined; readonly pageTitle?: string | undefined;
   readonly prereqMicroPatches?: readonly ReadingMicroPatch[] | undefined;
   readonly blockMeta?: ReadonlyMap<string, { readonly kind: string; readonly summary: string }> | undefined;
@@ -58,7 +60,7 @@ export function resolveBlockZoomPresentation(
   return makePres(1, collapsed ? 'elastic_collapsed' : 'elastic_expanded', !collapsed);
 }
 
-const TextbookZoomContext = createContext<TextbookZoomContextValue | null>(null);
+export const TextbookZoomContext = createContext<TextbookZoomContextValue | null>(null);
 export function TextbookZoomProvider({ value, children }: { readonly value: TextbookZoomContextValue; readonly children: ReactNode }) {
   return <TextbookZoomContext.Provider value={value}>{children}</TextbookZoomContext.Provider>;
 }
@@ -187,7 +189,9 @@ export function ElasticBlockChrome({ block, sourceLink, expandAll = false, bundl
           data-reading-mode={modeCode} data-block-id={block.blockId}>
           <div className="tb-collapsed-summary">
             <PersonalSedimentStrip items={sediments} />
-            <span className="tb-elastic-invariant">{block.collapsedInvariantLine ?? meta?.summary ?? '已掌握的核心要点'}</span>
+            <span className="tb-elastic-invariant">
+              {(block.collapsedInvariantLine ?? meta?.summary ?? '已掌握的核心要点').replace(textbookRecordPath, '关联材料')}
+            </span>
             <button type="button" className="m3-btn m3-btn--outlined m3-btn--sm" onClick={() => setOpened(true)}>展开细看</button>
           </div>
           <MarginNotes blocks={[block]} />
@@ -224,7 +228,7 @@ export function ElasticBlockChrome({ block, sourceLink, expandAll = false, bundl
                 <a className="text-button"
                   href={`/materials/records/${encodeURIComponent(ctx.pageId)}?block=${encodeURIComponent(block.blockId)}`}>出处溯源</a>
               )}
-              <button type="button" className="m3-btn m3-btn--outlined m3-btn--sm" onClick={() => openDeskLens('backtrace', {
+              <button type="button" className="m3-btn m3-btn--text m3-btn--sm" onClick={() => openDeskLens('backtrace', {
                 title: ctx?.pageTitle ?? '活教材精读溯源', conceptId: ctx?.pageId, conceptTitle: ctx?.pageTitle,
                 summary: '活教材精读溯源', anchorText: m.thoughtPin ?? block.collapsedInvariantLine ?? meta?.summary,
               })}>侧栏对读</button>

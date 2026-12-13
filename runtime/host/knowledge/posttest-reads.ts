@@ -162,4 +162,5 @@ export const {
   readComparableWorkbookEvidence,
   readItemDimensions,
   readItemConceptLinks,
+  readPreSubmitIndependence,
 } = studioWorkbookEvidence(retentionPurpose, () => true);

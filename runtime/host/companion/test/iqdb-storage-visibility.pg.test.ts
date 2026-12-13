@@ -165,7 +165,9 @@ studioPgTest('shows storage questions without weakening teaching admission', asy
       expect(pendingMeta.rows.length).toBe(1);
       await expect(handle.decideProposal({ learner: studioLearner, purpose: 'teaching', id: commandId(stableId('accept-meta', aiBody.questions[0]!.id)), type: 'content.proposeQuestionMeta', proposalId: commandId(pendingMeta.rows[0]!.command_id), selection: 'accept' }, async (_tx, input) => input)).resolves.toMatchObject({ state: 'done' });
       const meta = await db.snapshot({ learner: studioLearner }, tx => tx.query<{ data: any }>(`SELECT r.data FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev) WHERE f.learner_id=$1 AND f.type='content.questionMetaDraft' AND r.data->>'id'=$2`, [studioLearner, aiBody.questions[0]!.id]));
-      expect(meta.rows[0]?.data.append_metadata).toMatchObject({ hint_ladder: { l1: '看连续性' }, solutions: [{ explanation: expect.stringContaining('独立验算') }], tags: expect.any(Array) });
+      expect(meta.rows[0]?.data.append_metadata).toMatchObject({
+        hint_ladder: { l1: '看连续性' }, solutions: [{ explanation: expect.stringContaining('答案已核对') }], tags: expect.any(Array),
+      });
       expect(llmCalls).toBe(2);
       await post('/api/iqdb/author', { requestId: 'auth-inter-001', mode: 'mistake_variant', sourceQuestionId: q2, format: 'interactive' });
       expect(llmCalls).toBe(3);

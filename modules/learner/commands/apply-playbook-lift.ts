@@ -29,11 +29,12 @@ export default defineCommand({
     if (outcome.playbookId !== id || outcome.version !== version || outcome.strategyId !== current.strategyId ||
         outcome.polarity !== current.polarity) throw new Error('实证与策略身份不符。');
     const refs = witnessList(outcome.verificationRefs);
-    for (const ref of refs) await openWitness(ctx.read, ref, 'background-research');
+    for (const ref of refs) await openWitness(ctx.read, ref, 'teaching');
     const summary = record(outcome.summary);
     const verdict = parseLiftVerdict(summary.verdict);
     if (verdict === 'anti_verified' && current.polarity !== 'anti_pattern' ||
-        verdict === 'verified' && current.polarity !== 'effective') throw new Error('实证判定与策略极性不符。');
+        (verdict === 'verified' || verdict === 'provisional_effective') && current.polarity !== 'effective')
+      throw new Error('实证判定与策略极性不符。');
     const stamped = playbook({ ...current, lift: {
       verdict, muHat: summary.muHat, probPositive: summary.probPositive, nEff: summary.nEff,
       distinctDays: summary.distinctDays, lastEvidenceAt: summary.lastEvidenceAt, computedAt: summary.computedAt,

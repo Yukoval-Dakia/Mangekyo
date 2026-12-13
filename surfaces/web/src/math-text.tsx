@@ -1,7 +1,7 @@
 import { hasInline, mapDollarMath } from '@mangekyo/presentation-runtime/mkx';
 import { Inline, inlineMarkdown } from './presentation/mkx/Inline.tsx';
 import {
-  memo, useId, useMemo, type AnchorHTMLAttributes, type HTMLAttributes, type KeyboardEvent,
+  memo, useId, useMemo, useRef, type AnchorHTMLAttributes, type HTMLAttributes, type KeyboardEvent,
   type MouseEvent, type PointerEvent, type ReactNode,
 } from 'react';
 import Markdown, { defaultUrlTransform, type Components, type ExtraProps, type Options } from 'react-markdown';
@@ -14,7 +14,8 @@ import {
   hasSymDirective, MK_SYM_BOTH_PREFIX, MK_SYM_PREFIX, MK_SYM_VAL_PREFIX, parseSymHref,
   sanitizeSymKey, transformSymSpansToMarkdown, usePageDocState,
 } from './presentation/page-doc-state.ts';
-import { handleSpaNavigation } from './today-v2/shared';
+import { cleanHumanText, handleSpaNavigation } from './today-v2/shared';
+import { navigateSpa } from './shared/safe-navigation';
 import {
   normalizeMathDelimiters, normalizeMathLineBreaks, parseMarkdownTable, remendStreamingMarkdown, splitMarkdownBlocks,
 } from './math-blocks';
@@ -163,22 +164,36 @@ function SymInline({
   readonly children?: ReactNode;
 }) {
   const { activeSym, values, symRoles, setActiveSym } = usePageDocState(scopeId);
+  const preview = useRef(false);
   symKey ??= valKey;
   const active = Boolean(symKey && activeSym === symKey);
   const liveVal = valKey && Object.hasOwn(values, valKey) ? values[valKey] : undefined;
   const cls = [baseClass, symKey ? 'mk-sym' : '', valKey ? 'mk-sym-value' : '', active ? 'is-sym-active' : '']
     .filter(Boolean).join(' ');
+  // A real click follows pointer entry and focus. Confirm that preview before allowing a second click to toggle it off.
+  const activate = () => {
+    preview.current = true;
+    if (symKey) setActiveSym(symKey);
+  };
+  const clear = () => {
+    preview.current = false;
+    if (active) setActiveSym(null);
+  };
   const interactive = symKey ? {
     role: 'button' as const,
     tabIndex: 0,
-    onFocus: () => setActiveSym(symKey),
-    onBlur: () => { if (active) setActiveSym(null); },
-    onPointerEnter: (e: PointerEvent<HTMLSpanElement>) => { if (e.pointerType !== 'touch') setActiveSym(symKey); },
-    onPointerLeave: (e: PointerEvent<HTMLSpanElement>) => { if (e.pointerType !== 'touch' && active) setActiveSym(null); },
-    onClick: () => setActiveSym(active ? null : symKey),
+    onFocus: activate,
+    onBlur: clear,
+    onPointerEnter: (e: PointerEvent<HTMLSpanElement>) => { if (e.pointerType !== 'touch') activate(); },
+    onPointerLeave: (e: PointerEvent<HTMLSpanElement>) => { if (e.pointerType !== 'touch') clear(); },
+    onClick: () => {
+      setActiveSym(active && !preview.current ? null : symKey);
+      preview.current = false;
+    },
     onKeyDown: (e: KeyboardEvent<HTMLSpanElement>) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
+        preview.current = false;
         setActiveSym(active ? null : symKey);
       }
     },
@@ -200,18 +215,20 @@ function SymInline({
 
 interface MathTextProps {
   textbook?: boolean;
+  recordTitles?: ReadonlyMap<string, string> | undefined;
   text: string; streaming?: boolean;
   citations?: ReadonlyMap<string, IndexedCitation> | undefined;
   onNavigate?: ((href: string) => void) | undefined;
   symScopeId?: string | undefined;
 }
 
-function MarkdownText({ text, streaming = false, citations, onNavigate, symScopeId, textbook }: MathTextProps) {
+function MarkdownText({ text, streaming = false, citations, onNavigate, symScopeId, textbook, recordTitles }: MathTextProps) {
   const hasSym = useMemo(() => hasSymDirective(text), [text]);
+  const hasRecords = textbook && text.includes('/materials/records/');
   const inlineId = useId();
   const inline = useMemo(() => hasInline(text, streaming) ? inlineMarkdown(text, streaming, inlineId) : null,
     [text, streaming, inlineId]);
-  const plainFastPath = !inline && !citations?.size && !hasSym && !RICH_TEXT_RE.test(text);
+  const plainFastPath = !inline && !citations?.size && !hasSym && !hasRecords && !RICH_TEXT_RE.test(text);
   const blocks = useMemo(() => {
     if (plainFastPath) return [] as string[];
     const source = inline?.markdown ?? text;
@@ -219,10 +236,18 @@ function MarkdownText({ text, streaming = false, citations, onNavigate, symScope
   }, [plainFastPath, inline, text, streaming, citations, textbook]);
 
   const components = useMemo<Components | undefined>(() => {
-    if (!inline && !citations?.size && !hasSym) return undefined;
+    if (!inline && !citations?.size && !hasSym && !hasRecords) return undefined;
     const out: Components = {
       a(props: AnchorHTMLAttributes<HTMLAnchorElement> & ExtraProps) {
         const href = typeof props.href === 'string' ? props.href : '';
+        if (hasRecords && href.startsWith('/materials/records/')) {
+          const id = href.slice('/materials/records/'.length).split(/[?#]/, 1)[0]!;
+          const title = props.children === '查看关联材料' && cleanHumanText(recordTitles?.get(id));
+          return <a className="tb-record-link" href={href} title={props.title}
+            onClick={e => handleSpaNavigation(e, href, onNavigate ?? navigateSpa)}>
+            {title || props.children}
+          </a>;
+        }
         if (inline && href.startsWith(inline.prefix)) {
           const node = inline.nodes[Number(href.slice(inline.prefix.length))];
           if (node && node.kind !== 'text') return <Inline node={node} renderText={renderMathRuns} />;
@@ -266,7 +291,7 @@ function MarkdownText({ text, streaming = false, citations, onNavigate, symScope
       };
     }
     return out;
-  }, [citations, inline, onNavigate, hasSym, symScopeId]);
+  }, [citations, inline, onNavigate, hasSym, symScopeId, hasRecords, recordTitles]);
 
   if (plainFastPath) return text ? <p>{text}</p> : null;
   return <>{blocks.map((block, index) => <MathBlock key={index} block={block} components={components} />)}</>;

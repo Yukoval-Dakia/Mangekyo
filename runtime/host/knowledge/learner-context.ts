@@ -393,7 +393,7 @@ function contextPlaybook(
       const fact = await readAvailable(() => readers(p, () => true).reopen({ ...ref, mode: 'following' }));
       return fact && await check(fact) ? fact : undefined;
     });
-  }, tx, trials);
+  }, tx, trials, purposes.includes(teachingPurpose));
 }
 
 type PlaybookRecall = NonNullable<Awaited<ReturnType<typeof readPlaybookRecall>>>;
@@ -405,8 +405,8 @@ function playbookCandidate(row: LiveFactRow, recall: PlaybookRecall) {
     provenance: 'system_inferred', conclusionTier: 'deductive', isAntiPattern: antiPattern, priority: antiPattern ? 23 : 28,
     basis: basis.map(f => toWitness(f, 'following')),
     text: [asStr(title, 64), steps.slice(0, 3).join('；'), caution].filter(Boolean).join(' · '),
-    sourceLabel: pinned ? '你的偏好' : antiPattern ? '避坑经验' : verified ? '已验证学法' : '历史学法',
-    antiPattern, pinned, legacy,
+    sourceLabel: pinned ? '你的偏好' : antiPattern ? '避坑经验' : verified ? '已验证学法' : recall.trial ? '试用教法' : '历史学法',
+    antiPattern, pinned, legacy, trial: recall.trial,
   } as const;
 }
 
@@ -681,7 +681,8 @@ export async function loadAuthoringBasis(
     listMemoryHolds(tx),
     assembleTeachingContext(tx, input.surface ?? 'copilot', maySend, { ...(input.topic ? { query: input.topic } : {}), anchorIds }),
     readMistakeCrystals(tx, maySend, input.conceptIds),
-    input.includeCraftPlaybooks ? collectCraftPlaybookSignals(tx, 'teaching', maySend, anchorIds) : Promise.resolve({ playbooks: [], facts: [] }),
+    input.includeCraftPlaybooks
+      ? collectCraftPlaybookSignals(tx, 'teaching', maySend, anchorIds) : Promise.resolve({ playbooks: [], facts: [] }),
   ]);
   const context = buildAuthoringBasis({
     ...input, snap, heldFactIds, mistakeCrystals: mistakeCrystalBasisInputs(crystals, heldFactIds),
@@ -694,15 +695,17 @@ export async function loadAuthoringBasis(
   return { context, snapshots: basis, craftPlaybooks: craft.playbooks };
 }
 
-export async function readPlaybookEvidence(tx: ReadTransaction, snapshot: FactSnapshot) {
+export async function readPlaybookEvidence(tx: ReadTransaction, snapshot: FactSnapshot, teaching = false) {
   const data = asRec(snapshot.value);
   if (typeof data.version !== 'number') return;
-  const slot = await readCurrentSlotOutcome<{
+  const key = playbookLiftSlotKey(snapshot.ref.id, data.version);
+  const load = (purpose: string) => readCurrentSlotOutcome<{
     playbookId: string; version: number; strategyId: string; polarity: unknown; summary?: unknown; verificationRefs?: unknown;
   }>(
-    tx, { learner: tx.learner, type: interventionLiftType, key: playbookLiftSlotKey(snapshot.ref.id, data.version) },
-    playbookLiftMethod, 'background-research',
+    tx, { learner: tx.learner, type: interventionLiftType, key },
+    playbookLiftMethod, purpose,
   );
+  const slot = (teaching ? await load(teachingPurpose) : undefined) ?? await load('background-research');
   if (slot?.outcome.kind !== 'value') return;
   const v = slot.outcome.value;
   if (v.playbookId !== snapshot.ref.id || v.version !== data.version) return;
@@ -726,25 +729,27 @@ function playbookPolicy(data: Record<string, unknown>, nowMs: number) {
   return { polarity, legacy, pinned, antiPattern, steps, counters } as const;
 }
 
-function matchesTrial(data: Record<string, unknown>, concepts: readonly string[]) {
+function matchesTrial(data: Record<string, unknown>, concepts: readonly string[], provisional: boolean) {
+  if (!recallTextList(asRec(data.scope).triggerConcepts).some(concept => concepts.includes(concept))) return false;
+  if (provisional) return true;
   if (data.status !== 'candidate' && data.status !== undefined) return false;
-  if (!['system_distilled', 'merged'].includes(String(asRec(data.dedup_meta).origin))) return false;
-  return recallTextList(asRec(data.scope).triggerConcepts).some(concept => concepts.includes(concept));
+  return ['system_distilled', 'merged'].includes(String(asRec(data.dedup_meta).origin));
 }
 
 export async function readPlaybookRecall(
   snapshot: FactSnapshot, nowMs: number,
   reopen: (ref: ReturnType<typeof witness>) => Promise<FactSnapshot | undefined>,
-  tx?: ReadTransaction, trialConcepts: readonly string[] = [],
+  tx?: ReadTransaction, trialConcepts: readonly string[] = [], teaching = true,
 ) {
   const data = asRec(snapshot.value);
   const policy = playbookPolicy(data, nowMs);
   if (!policy) return;
   const { polarity, legacy, pinned, antiPattern, steps, counters } = policy;
-  const evidence = !legacy && tx ? await readPlaybookEvidence(tx, snapshot) : undefined;
+  const evidence = !legacy && tx ? await readPlaybookEvidence(tx, snapshot, teaching) : undefined;
   const status = polarity === undefined ? data.status : statusFromLift(polarity, evidence?.summary.verdict);
   const verified = status === 'verified';
-  const trial = !antiPattern && status === 'candidate' && matchesTrial(data, trialConcepts);
+  const provisional = status === 'provisional_effective';
+  const trial = !antiPattern && (status === 'candidate' || provisional) && matchesTrial(data, trialConcepts, provisional);
   if (!legacy && !pinned && !verified && !trial) return;
   if (!steps.length && !counters.length) return;
   const refs = asList(asRec(data.reflection).evidence_refs ?? data.evidence_refs);
@@ -1108,10 +1113,11 @@ async function firstTurnSlots(
   const { misconception, refusal, prefRule, claimRule } = captured;
   const selected = pickPlaybookRecall(playbookCandidates);
   const exposedPlaybooks: JitEvidence[] = [];
-  const playbooks = selected.map(({ root, pinned, trial, antiPattern, title, counters, steps, basis }) => {
+  const playbooks = selected.map(({ root, pinned, trial, status, antiPattern, title, counters, steps, basis }) => {
     extraBasis.push(root, ...basis);
     const text = [
-      pinned ? '你的偏好' : trial && '试用教法', antiPattern && '避免', title !== root.id && title,
+      pinned ? '你的偏好' : status === 'provisional_effective' ? '初步有效' : trial && '试用教法',
+      antiPattern && '避免', title !== root.id && !ulidExact.test(title) && title,
       ...(antiPattern && counters.length ? counters : steps).slice(0, 2),
     ].filter(Boolean).join('：');
     const evidence = { ref: root.id, rev: root.rev, text: textSlice(text, 0, 28).content };

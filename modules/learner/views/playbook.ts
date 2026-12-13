@@ -54,30 +54,38 @@ export function protectedPlaybook(entry: Playbook) {
 
 export const playbookLiftSlotKey = (playbookId: string, version: number) => JSON.stringify([playbookId, version]);
 
-export function readPlaybookLift(read: ReadContext, learner: DerivationSnapshot<unknown>['slot']['learner'], id: FactId, proposal: Playbook) {
+export function readPlaybookLift(
+  read: ReadContext, learner: DerivationSnapshot<unknown>['slot']['learner'], id: FactId, proposal: Playbook,
+) {
   return read.slot({ learner, type: interventionLiftType, key: playbookLiftSlotKey(id, proposal.version) }, { mode: 'following' });
 }
 
 export function statusFromLift(polarity: PlaybookPolarity, verdict: unknown): PlaybookFactStatus {
   if (verdict === 'demoted' || verdict === 'stale_review') return verdict;
-  if (verdict === 'verified' || (polarity === 'anti_pattern' && verdict === 'anti_verified')) return 'verified';
+  if (polarity === 'effective' && verdict === 'provisional_effective') return verdict;
+  if ((polarity === 'effective' && verdict === 'verified') || (polarity === 'anti_pattern' && verdict === 'anti_verified'))
+    return 'verified';
   return 'candidate';
 }
 
 export function verifiedStatus(playbookId: string, proposal: Playbook, lift: DerivationSnapshot<unknown>, _at?: string): PlaybookStatus {
   const base = { playbookId, version: proposal.version, strategyId: proposal.strategyId, liftId: lift.id };
   const candidate = (reason: string): PlaybookStatus => ({ ...base, status: 'candidate', reason, verificationRefs: [] });
-  if (lift.slot.type !== interventionLiftType || lift.slot.key !== playbookLiftSlotKey(playbookId, proposal.version)) return candidate('策略核验槽不匹配。');
+  if (lift.slot.type !== interventionLiftType || lift.slot.key !== playbookLiftSlotKey(playbookId, proposal.version))
+    return candidate('策略核验槽不匹配。');
   if (lift.outcome.kind === 'unknown') return candidate(lift.outcome.reason);
   const result = record(lift.outcome.value);
-  if (result.playbookId !== undefined && (result.playbookId !== playbookId || result.version !== proposal.version || result.strategyId !== proposal.strategyId)) {
+  if (result.playbookId !== undefined && (result.playbookId !== playbookId || result.version !== proposal.version
+    || result.strategyId !== proposal.strategyId)) {
     return candidate('核验针对另一策略或版本。');
   }
+  let provisional = false;
   let positive = false;
   let negative = false;
   if (result.summary && typeof result.summary === 'object') {
     if (result.polarity !== proposal.polarity) return candidate('核验极性与策略不符。');
     const st = statusFromLift(proposal.polarity, record(result.summary).verdict);
+    provisional = st === 'provisional_effective';
     positive = st === 'verified';
     negative = st === 'demoted';
   } else {
@@ -88,6 +96,9 @@ export function verifiedStatus(playbookId: string, proposal: Playbook, lift: Der
   if (Array.isArray(result.verificationRefs) && result.verificationRefs.length) {
     try { refs = witnessList(result.verificationRefs); } catch { refs = []; }
   }
+  if (provisional) return {
+    ...base, status: 'provisional_effective', reason: '日常练习表现好于预期，还需要独立前后测来验证。', verificationRefs: refs,
+  };
   if (!positive && !negative) return candidate('独立证据尚不足以判断效果。');
   return {
     ...base,
@@ -110,7 +121,9 @@ export async function readVerifiedPlaybook(read: ReadContext, ref: Witness, at?:
   if (lift.slot.learner !== fact.ref.learner || verified.status !== 'verified') return null;
   let statusId = lift.id;
   if (lift.outcome.kind === 'value' && !record(lift.outcome.value).summary) {
-    const current = await read.slot<PlaybookStatus>({ learner: fact.ref.learner, type: understandingStatusType, key: ref.id }, { mode: 'following' });
+    const current = await read.slot<PlaybookStatus>(
+      { learner: fact.ref.learner, type: understandingStatusType, key: ref.id }, { mode: 'following' },
+    );
     if (current.slot.learner !== fact.ref.learner || current.slot.type !== understandingStatusType ||
         current.slot.key !== ref.id || current.outcome.kind !== 'value') return null;
     const checked = current.outcome.value;

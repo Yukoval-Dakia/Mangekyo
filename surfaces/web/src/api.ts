@@ -596,8 +596,7 @@ export function describeAuthoringOrigin(response: AuthorQuestionsResponse): stri
   if (response.source === 'variant_pool') return '已从题库选出你还没做过的同类题';
   const verified = response.questions.filter(q => q.verification?.status === 'verified');
   if (verified.length && verified.length < response.questions.length) return `${verified.length} 道题的两次解答一致`;
-  return verified.length
-    ? (verified.some(q => q.verification?.pythonChecked) ? '已用 Python 验算' : '答案已核对') : null;
+  return verified.length ? '答案已核对' : null;
 }
 export const authorIqdbQuestions = (
   input: AuthorQuestionsInput, options?: Pick<DurableJobOptions<AuthorQuestionsResponse>, 'signal' | 'onJob'>,

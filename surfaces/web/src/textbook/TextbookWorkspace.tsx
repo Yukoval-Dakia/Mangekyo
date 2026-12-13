@@ -457,7 +457,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
   const core = warm ? address.block : page && feynmanCore(page);
   const blocks = page && (
     <TextbookZoomProvider value={{
-      zoomLevel, pageId: page.id, pageTitle: page.title, blockMeta,
+      zoomLevel, pageId: page.id, pageTitle: page.title, blockMeta, conceptTitles,
       prereqMicroPatches: canAnchor ? links?.prereqMicroPatches : undefined,
     }}>
       <BlockTree

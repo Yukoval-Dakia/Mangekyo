@@ -46,7 +46,7 @@ async function readSelections(tx: ReadTransaction, read: FactReader, research: F
     if (type === playbookType) {
       const proposal = trySync(() => playbook(fact.value, { allowStatus: true }));
       if (!proposal || proposal.status !== 'verified') continue;
-      const evidence = await readPlaybookEvidence(tx, fact);
+      const evidence = await readPlaybookEvidence(tx, fact, true);
       if (evidence?.summary.verdict !== 'verified' || evidence.summary.muHat !== proposal.lift?.muHat) continue;
       const refs = [...proposal.evidence_refs, ...evidence.verificationRefs];
       const current = await Promise.all(refs.map(async ref => {

@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { sanitizeStreamingSvgPath } from '@mangekyo/presentation-runtime/mkx';
-import { binding } from './capture.ts';
+import { binding, caption } from './capture.ts';
 import { sampleSvgPath } from './drawing.ts';
-import { brush, format, numbers, numeric, raw, text, type NodeProps, type Values } from './bindings.ts';
+import { brush, format, numbers, numeric, raw, shown, type NodeProps, type Values } from './bindings.ts';
 
 export interface Box {
   x: number;
@@ -11,6 +11,54 @@ export interface Box {
   height: number;
 }
 type Point = Pick<Box, 'x' | 'y'>;
+const HANDLE_RADIUS = 8;
+type Projection = (delta: number) => number;
+
+// Freeze the other variables and the grab offset for this gesture. Direct SVG bindings stay absolute.
+function axisProjection(
+  node: NodeProps['node'], vars: Values, key: string, vertical: boolean,
+  min: number, max: number, value: number, span: number,
+): Projection | undefined {
+  const relative = (delta: number) => value + delta * (max - min) / span;
+  const coordinates = vertical ? ['cy', 'y', 'y1', 'y2'] : ['cx', 'x', 'x1', 'x2'];
+  const sample = { ...vars };
+  for (const child of node.children) {
+    if (child.kind !== 'element' || !shown(child, vars)) continue;
+    for (const name of coordinates) {
+      const attr = child.attrs[name];
+      if (attr === undefined) continue;
+      if (raw(attr).trim() === key) return undefined;
+      const at = (n: number) => {
+        sample[key] = n;
+        return numeric(attr, sample, NaN);
+      };
+      const from = at(min);
+      const to = at(max);
+      const start = at(value);
+      if (!Number.isFinite(to - from) || !Number.isFinite(start) || from === to) continue;
+      return delta => {
+        const goal = start + delta;
+        const fraction = (goal - from) / (to - from);
+        if (fraction <= 0) return min;
+        if (fraction >= 1) return max;
+        // Affine coordinates invert exactly, including reversed axes. Refine monotone curves by bisection.
+        let guess = min + fraction * (max - min);
+        let low = min;
+        let high = max;
+        for (let i = 0; i < 24; i++) {
+          const position = at(guess);
+          if (!Number.isFinite(position)) return relative(delta);
+          if (Math.abs(position - goal) < 1e-8) break;
+          if ((position < goal) === (from < to)) low = guess;
+          else high = guess;
+          guess = (low + high) / 2;
+        }
+        return guess;
+      };
+    }
+  }
+  return relative;
+}
 
 function inverseScreen(el: SVGGElement) {
   const m = el.getScreenCTM?.();
@@ -145,7 +193,7 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
     const next = localBox(group.current, view);
     setBox(old => old.x === next.x && old.y === next.y && old.width === next.width && old.height === next.height ? old : next);
   }, [view.x, view.y, view.width, view.height, vars]);
-  const pointer = useRef<number | null>(null);
+  const pointer = useRef<{ id: number; capture: Element; project?: Projection } | null>(null);
   const [snapped, setSnapped] = useState(false);
   const target = binding({ node, scene });
   const locked = target?.disabled ?? scene.capture?.readOnly;
@@ -157,7 +205,7 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
   const xy = target ? !!point : !angle && (axis === 'xy' || path) && !!second;
   const stops = numbers(a.snap, vars);
   const vertical = axis === 'y' && !angle && !path;
-  const { min, max, x: xRange, y: yRange } = dragRange(node, vars, box);
+  const { bounds, min, max, x: xRange, y: yRange } = dragRange(node, vars, box);
   const cx = numeric(a.cx, vars, box.x + box.width / 2);
   const cy = numeric(a.cy, vars, box.y + box.height / 2);
   const firstChild = node.children.find(n => n.kind === 'element');
@@ -168,9 +216,16 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
   const hasScalar = Boolean(target?.value) && Number.isFinite(Number(target?.value));
   const value = hasScalar ? Number(target!.value) :
     typeof target?.data.x === 'number' ? target.data.x : vars[first] ?? (target ? (angle ? 0 : vertical ? baseY : baseX) : 0);
-  const x = vertical ? numeric(a.x, vars, custom ? baseX : cx) : value;
+  const span = vertical ? box.height : box.width;
+  const start = vertical ? box.y : box.x;
+  const bounded = !angle && !path && !xy && bounds.length === 2 && max > min && first in vars;
+  // A default knob cannot travel even one diameter in a tiny domain. Give it a visible, inset track.
+  const inset = HANDLE_RADIUS * 2;
+  const scaled = bounded && !custom && !target && span > inset && (max - min < inset || max < start || min > start + span);
+  const coordinate = scaled ? start + HANDLE_RADIUS + clamp((value - min) / (max - min), 0, 1) * (span - inset) : value;
+  const x = vertical ? numeric(a.x, vars, custom ? baseX : cx) : coordinate;
   const savedY = typeof target?.data.y === 'number' ? target.data.y : vars[second!] ?? (target ? baseY : 0);
-  const y = xy ? savedY : vertical ? value : numeric(a.y, vars, custom ? baseY : cy);
+  const y = xy ? savedY : vertical ? coordinate : numeric(a.y, vars, custom ? baseY : cy);
   const pathName = raw(a.path);
   const inline = path ? sanitizeStreamingSvgPath(pathName) : '';
   const events = brush(node, scene);
@@ -192,6 +247,11 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
       const radians = value * Math.PI / 180;
       point = { x: cx + radius * Math.cos(radians), y: cy + radius * Math.sin(radians) };
     } else if (path && !xy) point = position ?? { x: cx, y: cy };
+    else if (bounded && firstChild && target) {
+      const { cx, cy, x, y } = firstChild.attrs;
+      if (cx ?? x) point.x = baseX;
+      if (cy ?? y) point.y = baseY;
+    }
     const dx = point.x - baseX;
     const dy = point.y - baseY;
     const shift = followCustom
@@ -200,7 +260,7 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
     return <>
       {target && !locked && <circle cx={point.x} cy={point.y} r={1} fill="transparent" stroke="transparent"
         vectorEffect="non-scaling-stroke" strokeWidth={46} pointerEvents="all" />}
-      {custom ? (shift ? <g transform={shift}>{children}</g> : children) : <circle cx={point.x} cy={point.y} r={8}
+      {custom ? (shift ? <g transform={shift}>{children}</g> : children) : <circle cx={point.x} cy={point.y} r={HANDLE_RADIUS}
         fill={events['data-sym-tone'] ? 'currentColor' : 'var(--primary)'} stroke="var(--surface-container-lowest)" />}
     </>;
   }
@@ -247,7 +307,7 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
   }
 
   function move(e: PointerEvent<SVGGElement>) {
-    if (locked || pointer.current !== e.pointerId) return;
+    if (locked || pointer.current?.id !== e.pointerId) return;
     const p = localPoint(e, view);
     if (!p) return;
     if (angle) {
@@ -256,7 +316,10 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
       scalar(degrees, true);
     } else if (path) along(e.currentTarget, p);
     else if (xy) pair(p, true);
-    else scalar(vertical ? p.y : p.x, true);
+    else {
+      const position = vertical ? p.y : p.x;
+      scalar(pointer.current.project?.(position) ?? position, true);
+    }
   }
 
   function keyboard(e: KeyboardEvent<SVGGElement>) {
@@ -276,26 +339,43 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
     else scalar(value + (vertical ? dy || dx : delta) * Math.min(1, (max - min) / 100), false);
   }
 
+  function begin(e: PointerEvent<SVGGElement>) {
+    if (locked || pointer.current !== null || e.button !== 0) return;
+    // Capturing on the parent would synthesize pointerleave on a symbol-bearing child and retarget its click.
+    const symbol = (e.target as Element).closest('[data-sym]');
+    const capture = symbol && e.currentTarget.contains(symbol) ? symbol : e.currentTarget;
+    pointer.current = { id: e.pointerId, capture };
+    capture.setPointerCapture?.(e.pointerId);
+    const key = capture.getAttribute('data-sym');
+    if (key) scene.setActiveSym(key);
+    if (bounded && (custom || scaled)) {
+      const project = axisProjection(node, vars, first, vertical, min, max, value, scaled ? span - inset : span);
+      const p = localPoint(e, view);
+      if (project && p) {
+        const origin = vertical ? p.y : p.x;
+        pointer.current.project = position => project(position - origin);
+        if (target) scalar(value, false);
+        return;
+      }
+    }
+    move(e);
+  }
+
   function finish(e: PointerEvent<SVGGElement>) {
-    if (pointer.current !== e.pointerId) return;
+    if (pointer.current?.id !== e.pointerId) return;
+    const { capture } = pointer.current;
     pointer.current = null;
-    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    if (capture.hasPointerCapture?.(e.pointerId)) capture.releasePointerCapture(e.pointerId);
   }
 
   return (
     <g ref={group} {...events} role="slider" tabIndex={locked ? -1 : 0} aria-disabled={locked}
       className="mkx-Drag" data-snapped={snapped || undefined}
-      aria-label={text(a.label ?? a.title, vars) || first || target?.label || '拖动调节'}
+      aria-label={target?.label || caption(node, vars) || '拖动调节'}
       aria-valuenow={value} aria-valuemin={min} aria-valuemax={xy ? xRange[1] : max}
       aria-valuetext={xy ? `${format(value)}, ${format(y)}` : format(value)}
       aria-orientation={vertical ? 'vertical' : 'horizontal'}
-      onPointerDown={e => {
-        if (locked || pointer.current !== null || e.button !== 0) return;
-        pointer.current = e.pointerId;
-        e.currentTarget.setPointerCapture?.(e.pointerId);
-        if (a.sym) scene.setActiveSym(raw(a.sym));
-        move(e);
-      }}
+      onPointerDown={begin}
       onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish} onKeyDown={keyboard}>
       {inline && <path data-track="" d={inline} stroke="none" fill="none" />}
       {handle()}

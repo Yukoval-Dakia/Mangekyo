@@ -58,6 +58,19 @@ studioPgTest('MAN-138 手账复核当前用途、作者、实证及墓碑，归�
       manifest: { version: 1, learner: studioLearner, purpose: 'background-research', gatherTick: tick,
         inputs: [{ kind: 'fact', ...ref('verify'), mode: 'following' }] },
     });
+    const teachId = { version: 1, polarity: 'effective', strategyId: 'strategy-teach' };
+    await seedStudioFact(tx, tick, id('pbTeach'), 'learner.playbook', {
+      ...teachId, scope: {}, status: 'verified', lift: summary, preconditions: ['条件'], counterexamples: [],
+      action_how: ['画图前先标定正方向'], exit_conditions: ['已验算'],
+      reflection: { rationale: '内部记录', metric: '内部指标', evidence_refs: [ref('note')] },
+    }, allUse);
+    await seedDerivationSlot(tx, tick, {
+      id: id('liftTeach'), slotType: interventionLiftType, slotKey: playbookLiftSlotKey(id('pbTeach'), 1),
+      deriver: playbookLiftMethod,
+      value: { kind: 'value', value: { ...teachId, playbookId: id('pbTeach'), summary, verificationRefs: [ref('verify')] } },
+      manifest: { version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick,
+        inputs: [{ kind: 'fact', ...ref('verify'), mode: 'following' }] },
+    });
   }));
   const port = await freePort();
   const core = createHostCoreRoutePack({ db, carePause: openCarePause(db, companion) });
@@ -70,13 +83,17 @@ studioPgTest('MAN-138 手账复核当前用途、作者、实证及墓碑，归�
     expect(response.headers.get('Content-Type')).toBe('text/markdown; charset=utf-8');
     expect(response.headers.get('Cache-Control')).toContain('no-store');
     const text = await response.text();
-    for (const excerpt of ['选择参照系', '先列出守恒条件', '验算时做量纲检查', '先让我复述一遍']) expect(text).toContain(excerpt);
+    for (const excerpt of ['选择参照系', '先列出守恒条件', '验算时做量纲检查', '画图前先标定正方向', '先让我复述一遍']) {
+      expect(text).toContain(excerpt);
+    }
     expect(text).toContain('要先看量纲');
     expect(text).not.toContain(id('tomb').slice(0, 20));
     expect(text).not.toMatch(/仅保存教材|私密回合|临时保留|墓碑正文|同伴生成批注|不导出|内部|暂停|strategy|[a-z\d]{26}/i);
     expect(decodeURIComponent(response.headers.get('Content-Disposition')!)).toContain('学习手账-2026-03-01至2026-04-04.md');
     await send('activity.setWorkspaceTeaching', 'withdraw', { id: id('verify'), expectedRev: 1, enabled: false });
-    expect(await (await get()).text()).not.toContain('验算时做量纲检查');
+    const withdrawnText = await (await get()).text();
+    expect(withdrawnText).not.toContain('验算时做量纲检查');
+    expect(withdrawnText).not.toContain('画图前先标定正方向');
     await eraseOriginal(db, scope, {
       actor: 'learner', confirmed: true, requestId: commandId(stableId('folio-erase')), root: id('ok'), expectedRev: 1,
     }, async () => ({ ids: [id('ok')], commandTypes: [] }), async () => {});

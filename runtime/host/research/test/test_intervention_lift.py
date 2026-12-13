@@ -50,4 +50,4 @@ def test_natural_residual_alone_stays_observational():
     }
     summary = derive2(payload)["value"]["summary"]
     assert summary["muHat"] > 0.12
-    assert summary["verdict"] == "inconclusive"
+    assert summary["verdict"] == "provisional_effective"

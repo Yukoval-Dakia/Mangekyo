@@ -45,6 +45,62 @@ it('isolates presentation, invalid pointers, undeclared fields, wrong kinds and 
   expect(report).not.toHaveBeenCalled();
 });
 
+it.each(['assessment', 'prompt'] as const)('MAN-323 hides single-letter bindings in %s mode', async mode => {
+  await show('<State name="r" initial={1}/><Slider bind="r" bindSlot="s"/>' +
+    '<Toggle bind="r" bindSlot="t"/>' + stage('<Drag axis="x" bind="r" bindSlot="s"/>'), {
+    mode, declaredSlots: [
+      { slotId: 's', fields: [{ kind: 'numeric', path: '' }] },
+      { slotId: 't', fields: [{ kind: 'text', path: '' }] },
+    ],
+  });
+  expect(find('.mkx-Slider label > span').textContent).toBe('数值调节');
+  expect(find('.mkx-Toggle label').textContent).toBe('开关选项');
+  expect(find('.mkx-Drag').getAttribute('aria-label')).toBe('拖动调节');
+});
+
+it.each([false, true])('MAN-323 keeps addresses and item IDs out of labels and bodies (textOnly=%s)', async textOnly => {
+  await show('<InputSlot inputKind="numeric" bindSlot="a" bindPath="/size" unit="m"/>' +
+    stage('<DrawLayer bindSlot="b" tools="vector"/>') +
+    '<ChoiceGroup bindSlot="c"><Choice value="opt_1"/><Choice value="opt_2" label="乙"/></ChoiceGroup>' +
+    '<OrderList bindSlot="ord"><OrderItem value="step_1">  甲  </OrderItem><OrderItem value="step_2"/></OrderList>' +
+    '<MatchBoard bindSlot="m"><MatchItem id="node_a" side="left"><Stack>左项</Stack></MatchItem>' +
+    '<MatchItem id="node_b" side="right"/></MatchBoard>', { textOnly });
+  expect(find('input[aria-label="作答"]').closest('label')?.textContent).toBe('作答 m');
+  expect(find('legend').textContent).toMatch(/^作图区 · 已记录 0 \/ /);
+  expect(find('[aria-label="选项"] button').textContent).toBe('第 1 项');
+  expect(button('乙')).toBeTruthy();
+  expect(find('[aria-label="排序"] [aria-label="上移 甲"]')).toBeTruthy();
+  expect(find('[aria-label="下移 第 2 项"]')).toBeTruthy();
+  await clickElement(button('左项'));
+  await clickElement(find('[aria-label="配对"] button:not([aria-pressed])'));
+  expect(button('撤销').getAttribute('aria-label')).toBe('撤销 左项');
+  expect(last().value.pairs).toEqual([['node_a', 'node_b']]);
+  const labels = [...mounted.container.querySelectorAll('[aria-label]')].map(el => el.getAttribute('aria-label'));
+  for (const value of [mounted.container.textContent, ...labels]) {
+    expect(value).not.toMatch(/a\/size|opt_|step_|node_|\b(?:a|b|c|ord)\b/);
+  }
+  expect(labels).not.toContain('m');
+});
+
+it('MAN-323 prefers author captions and extracts nested formulas without symbol IDs', async () => {
+  await show('<State name="r" initial={3}/><Slider bindSlot="s" bind="r" label="  " title="半径 {r}"/>' +
+    '<OrderList bindSlot="o" label="步骤"><OrderItem value="step_1"><Stack>电荷 <Formula expr="q" syms={{ charge: "q" }}/>' +
+    '</Stack></OrderItem></OrderList>');
+  expect(find('.mkx-Slider label > span').textContent).toBe('半径 3');
+  expect(find('[aria-label="步骤"] [aria-label="下移 电荷 q"]')).toBeTruthy();
+  expect(find('.mkx-order .katex')).toBeTruthy();
+});
+
+it('MAN-323 preserves graphical choices and limits only the accessible action text', async () => {
+  const title = '从第一步开始，仔细比较两种方法的计算结果，再写下结论。';
+  await show('<ChoiceGroup bindSlot="c"><Choice value="opt_1">' + stage('<Circle r="3"/>') + '</Choice></ChoiceGroup>' +
+    '<OrderList bindSlot="o"><OrderItem value="step_1" label="' + title + '"/></OrderList>');
+  expect(find('.mkx-options button circle')).toBeTruthy();
+  expect(find('.mkx-options button').textContent).toBe('第 1 项');
+  expect(find('.mkx-order button').textContent).toContain(title);
+  expect(find('.mkx-order [aria-label]').getAttribute('aria-label')).toBe('上移 ' + title.slice(0, 24));
+});
+
 it('uses controlled radio navigation in prompt mode and locks the recorded selection', async () => {
   await show(choice, { mode: 'prompt' });
   await pressKey(button('甲'), 'ArrowRight');
@@ -83,7 +139,7 @@ it('allows editing an exact-count multi-select ChoiceGroup instead of deadlockin
 it('previews expressions through MathText and keeps code, numeric units and escaped paths distinct', async () => {
   await show('<InputSlot inputKind="expr" bindSlot="e"/><InputSlot inputKind="code" bindSlot="code"/>' +
     '<InputSlot inputKind="numeric" bindSlot="n" bindPath="/a~1b/~0" unit="cm"/>');
-  await input('[aria-label="e"]', 'x^2');
+  await input('input[type=text][aria-label="作答"]', 'x^2');
   expect(find('.katex')).toBeTruthy();
   expect(last()).toEqual({ kind: 'text', value: 'x^2' });
   await input('textarea', 'a\nb');
@@ -98,7 +154,7 @@ it('records unchanged order explicitly and reorders by keys and buttons', async 
   expect(last().value).toEqual({ kind: 'order', ids: ['a', 'b'] });
   await pressKey(button('1. 甲'), 'ArrowDown');
   expect(last().value.ids).toEqual(['b', 'a']);
-  await clickElement(find('[aria-label="上移 a"]'));
+  await clickElement(find('[aria-label="上移 甲"]'));
   expect(last().value.ids).toEqual(['a', 'b']);
 });
 
@@ -106,10 +162,13 @@ it.each(['pair', 'group'])('records and undoes %s associations with native butto
   const side = mode === 'pair' ? 'right' : 'bucket';
   await show('<MatchBoard mode="' + mode + '" bindSlot="s"><MatchItem id="a" side="left"/>' +
     '<MatchItem id="b" side="' + side + '"/></MatchBoard>');
-  await pressKey(button('a'), ' ');
-  await pressKey(button('a'), 'ArrowRight');
-  expect(document.activeElement).toBe(button('b'));
-  await pressKey(button('b'), 'Enter');
+  const left = button('第 1 项');
+  const right = button('第 2 项');
+  await pressKey(left, ' ');
+  await pressKey(left, 'ArrowRight');
+  expect(document.activeElement).toBe(right);
+  await pressKey(right, 'Enter');
+  expect(button('撤销').getAttribute('aria-label')).toBe('撤销 第 1 项');
   expect(last().value).toEqual(mode === 'pair' ? { kind: 'pairs', pairs: [['a', 'b']] } : { kind: 'groups', groups: { b: ['a'] } });
   await clickElement(button('撤销'));
   expect(last().value).toEqual(mode === 'pair' ? { kind: 'pairs', pairs: [] } : { kind: 'groups', groups: {} });
@@ -171,8 +230,8 @@ it('supports stylus coordinates, snapping, limits, undo, clear and keyboard poly
 it('connects labelled terminals as component and pin addresses', async () => {
   await show(stage('<Circle id="a.1" label="A" cx="10" cy="20"/><Circle id="b.2" label="B" cx="30" cy="40"/>' +
     '<DrawLayer bindSlot="s" tools="wire"/>'));
-  await clickElement(button('a · 1'));
-  await clickElement(button('b · 2'));
+  await clickElement(button('A · 端子 1'));
+  await clickElement(button('B · 端子 2'));
   expect(last().value).toEqual({
     kind: 'circuit', components: [{ id: 'a', type: 'A', pins: ['1'] }, { id: 'b', type: 'B', pins: ['2'] }],
     wires: [{ from: ['a', '1'], to: ['b', '2'] }],
@@ -183,6 +242,7 @@ it('keeps only the requested scalar and bounded array state in an explicit sandb
   const source = '<State name="k" initial={4}/><Sim bindSlot="s" bind={["k"]} captureKeys={["x","values"]}>' +
     'function onReset(s){s.x=0;s.values=[1,2];s.privateValue=3} function onStep(dt,s){s.x++} function onDraw(){}</Sim>';
   await show(source);
+  expect(find('iframe').title).toBe('仿真实验');
   const { frames } = await connectSim(find<HTMLIFrameElement>('iframe'));
   await frames(1, 1);
   expect(report).not.toHaveBeenCalled();
@@ -221,22 +281,24 @@ it('offers text-only controls without SVG, formula preview or sandbox source and
   await show(source, { textOnly: true });
   expect(find('svg, iframe, .katex')).toBeNull();
   expect(mounted.container.textContent).not.toContain('onDraw');
-  const sliderInput = find<HTMLInputElement>('[aria-label="v"]');
+  expect(find('legend').textContent).toBe('仿真实验 · 仿真状态');
+  expect(find('.mkx-choices label').textContent).toBe('拖动调节 x');
+  const sliderInput = find<HTMLInputElement>('[aria-label="数值调节"]');
   expect([sliderInput.min, sliderInput.max, sliderInput.step]).toEqual(['0', '10', '1']);
-  await input('[aria-label="v"]', '0');
+  await input('[aria-label="数值调节"]', '0');
   expect(last()).toEqual({ kind: 'numeric', value: 0, unit: 'm' });
-  await input('[aria-label="v"]', '11');
+  await input('[aria-label="数值调节"]', '11');
   expect(sliderInput.getAttribute('aria-invalid')).toBe('true');
   expect(last()).toEqual({ kind: 'numeric', value: 0, unit: 'm' });
-  await input('[aria-label="v"]', '0.5');
+  await input('[aria-label="数值调节"]', '0.5');
   expect(sliderInput.getAttribute('aria-invalid')).toBe('true');
   expect(last()).toEqual({ kind: 'numeric', value: 0, unit: 'm' });
-  await input('[aria-label="v"]', '6');
+  await input('[aria-label="数值调节"]', '6');
   expect(sliderInput.getAttribute('aria-invalid')).toBeNull();
   expect(last()).toEqual({ kind: 'numeric', value: 6, unit: 'm' });
-  await input('[aria-label="num"]', '1.20');
+  await input('input[type=number][aria-label="作答"]', '1.20');
   expect(last()).toEqual({ kind: 'numeric', value: '1.20', unit: 'm' });
-  await input('[aria-label="e"]', 'x^2');
+  await input('input[type=text][aria-label="作答"]', 'x^2');
   expect(find('.katex')).toBeNull();
   await input('.mkx-choices label:first-child input', '2');
   await input('.mkx-choices label:last-child input', '4');
@@ -319,8 +381,8 @@ it('treats root slot maps as controlled and never edits a locked list or pair', 
     s: { kind: 'structured', value: { kind: 'order', ids: ['b', 'a'] } },
     p: { kind: 'structured', value: { kind: 'pairs', pairs: [['x', 'y']] } },
   }} />);
-  expect(button('1. b').disabled).toBe(true);
-  await pressKey(button('1. b'), 'ArrowDown');
+  expect(button('1. 第 2 项').disabled).toBe(true);
+  await pressKey(button('1. 第 2 项'), 'ArrowDown');
   await clickElement(button('撤销'));
   expect(report).not.toHaveBeenCalled();
 });
@@ -357,6 +419,10 @@ it('MAN-315 renders capture math without changing IDs or adding KaTeX in simple 
     '<MatchItem id="d" side="right">$BL_1I$</MatchItem></MatchBoard>';
   await show(source);
   expect(mounted.container.querySelectorAll('button .katex')).toHaveLength(4);
+  expect(find('[aria-label="上移 m"]')).toBeTruthy();
+  await clickElement(find('[aria-label="配对"] button'));
+  await clickElement(find('[aria-label="配对"] .mkx-choices:nth-of-type(2) button'));
+  expect(button('撤销').getAttribute('aria-label')).toBe('撤销 q');
   expect(find('button p')).toBeNull();
   await clickElement(find('[role="radio"] .katex'));
   expect(last().value).toEqual({ kind: 'selection', ids: ['a'] });
@@ -365,4 +431,37 @@ it('MAN-315 renders capture math without changing IDs or adding KaTeX in simple 
     expect(find('.katex')).toBeNull();
     expect(find('[role="radio"]').textContent).toBe('$CO_3^{2-}$');
   }
+});
+
+it('MAN-317 keeps unbound numeric slots in absolute SVG coordinates even with a short range', async () => {
+  await show(stage('<Drag axis="x" bounds={[0,10]} bindSlot="sx"/>'));
+  const drag = find('.mkx-Drag');
+  Object.assign(drag, { getScreenCTM: () => new DOMMatrix([2, 0, 0, 2, 60, 20]), setPointerCapture: vi.fn() });
+  await act(async () => {
+    drag.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 1, clientX: 74, clientY: 120 }));
+  });
+  expect(last()).toEqual({ kind: 'numeric', value: 7, unit: null });
+  expect(find('circle[r="8"]').getAttribute('cx')).toBe('7');
+});
+
+it('MAN-317 positions the assessment hit area on the mapped child and records physical units', async () => {
+  const source = '<State name="L2" initial={1}/>' + stage(
+    '<Drag axis="x" bind="L2" bounds={[0.5,1.5]} bindSlot="sx"><Circle cx={50*L2} cy={20} r={5}/></Drag>',
+  );
+  await show(source);
+  const hit = find('circle[stroke="transparent"]');
+  expect(hit.getAttribute('cx')).toBe('50');
+  const drag = find('.mkx-Drag');
+  Object.assign(drag, { getScreenCTM: () => new DOMMatrix(), setPointerCapture: vi.fn() });
+  await act(async () => {
+    hit.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 1, clientX: 52 }));
+  });
+  expect(last()).toEqual({ kind: 'numeric', value: 1, unit: null });
+  expect(hit.getAttribute('cx')).toBe('50');
+  await act(async () => {
+    drag.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 1, clientX: 62 }));
+  });
+  expect(last()).toEqual({ kind: 'numeric', value: 1.2, unit: null });
+  expect(hit.getAttribute('cx')).toBe('60');
+  expect(find('circle[r="5"]').getAttribute('cx')).toBe('60');
 });

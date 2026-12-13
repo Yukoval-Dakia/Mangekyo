@@ -15,10 +15,14 @@ const fact = vi.fn(async (id: string) => {
   if (id.startsWith('event')) return { ref, type: 'activity.studyTurn', purpose };
   return { ref, type: 'activity.workbookAttempt', value: { feedback: [] } };
 });
+const slotDerivations = vi.fn<() => Promise<readonly { value: unknown }[]>>(async () => []);
+const neighborRows = vi.fn(async () => events);
 vi.mock('@mangekyo/kernel/host-api', async importOriginal => ({
   ...await importOriginal<typeof import('@mangekyo/kernel/host-api')>(),
   requestCatalogedWork: async () => {}, requestWork: async () => ({}), cancelWork: async () => {},
-  createCommandReadContext: () => ({ fact }), readCoRetrievalNeighbors: async () => events,
+  readCurrentSlotOutcome: async () => undefined,
+  readSlotDerivations: () => slotDerivations(),
+  createCommandReadContext: () => ({ fact }), readCoRetrievalNeighbors: () => neighborRows(),
   gatherSnapshot: async (_db: unknown, _scope: unknown, gather: (ctx: object) => unknown) =>
     ({ plan: await gather({ read: { fact }, snapshotTick: '100' }) }),
 }));
@@ -52,4 +56,28 @@ it('lists candidates once per snapshot and honors a new snapshot without carryin
   await run();
   expect(fact.mock.calls.map(([id]) => id).filter(id => id !== book.id)).toEqual(['event10', 'event01']);
   expect(attempts).toHaveBeenCalledTimes(2);
+});
+
+it('recovers prior exposure history independently when current slot outcome is invalidated', async () => {
+  fact.mockClear();
+  neighborRows.mockResolvedValueOnce([]);
+  slotDerivations.mockResolvedValueOnce([{
+    value: {
+      kind: 'value',
+      value: {
+        exposureHistory: [{
+          factId: book.id, rev: 1, eventSource: '01KFS4BBB00000000000000000',
+          recordedAt: at('10'), coExposureCount: 1,
+        }],
+      },
+    },
+  }]);
+  fact.mockImplementation(async (id: string) => {
+    const ref = { id, rev: 1 };
+    if (id === book.id) return { ref, type: 'learner.playbook', value: { ...book, scope: { triggerConcepts: ['c'] } }, purpose };
+    if (id === '01KFS4BBB00000000000000000') return { ref, type: 'activity.studyTurn', purpose };
+    return { ref, type: 'activity.workbookAttempt', value: { feedback: [] } };
+  });
+  expect(await run()).toMatchObject({ status: 'skipped', lanes: { lane1: 'empty', lane2: 'unknown' } });
+  expect(fact).toHaveBeenCalledWith('01KFS4BBB00000000000000000', { mode: 'following' });
 });

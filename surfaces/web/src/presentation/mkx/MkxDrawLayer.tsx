@@ -136,8 +136,10 @@ function Editor({ node, scene, active, box, marker, render }: DrawProps & { acti
           }}>{labels[t]}</button>)}
       </div>
       <small>{grid ? '吸附间距 ' + grid + '。' : ''}逐点添加，切换作答类型前请先清空。</small>
-      {pin ? <div className="mkx-choices" onKeyDown={navigate}>{ports.map(({ point, pin }) =>
-        <button key={String(pin)} type="button" disabled={full} onClick={() => add(point)}>{pin.join(' · ')}</button>)}</div> :
+      {pin ? <div className="mkx-choices" onKeyDown={navigate}>{ports.map(({ point, pin, label }, i) =>
+        <button key={String(pin)} type="button" disabled={full} onClick={() => add(point)}>
+          {label && label + ' · '}端子 {i + 1}
+        </button>)}</div> :
         <div className="mkx-coordinates">
           {(['x', 'y'] as const).map((axis, i) => <label key={axis}>{axis}
             <input type="number" aria-label={axis + ' 坐标'} step={grid || 1} value={cursor[i]} disabled={full}

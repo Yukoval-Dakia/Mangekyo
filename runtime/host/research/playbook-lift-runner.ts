@@ -9,7 +9,8 @@ import type { FlywheelScheduleRequest } from '@mangekyo/kernel';
 import {
   cancelWork, commandId, createAuthorizedFactReader, createCommandReadContext, deleteWorkOutboxForWork, derivationId, factId,
   gatherSnapshot, isUneditedCompanionDraft, listFactIds, MissingSlotInputs, readAvailable, readCoRetrievalNeighbors,
-  readCurrentSlotOutcome, readCurrentValueDerivations, readRecordedCommand, requestCatalogedWork, requestWork, sealCandidate,
+  readCurrentSlotOutcome, readCurrentValueDerivations, readRecordedCommand, readSlotDerivations, requestCatalogedWork, requestWork,
+  sealCandidate,
   stableId, submitCandidate, type CandidateHooks, type CandidatePolicy, type CommandHooks, type Db, type DerivationId,
   type FactId, type FactSnapshot, type GatherContext, type Json, type LearnerId, type LoadedModule,
   type ReadContext, type ReadTransaction, type Revision, type Tick, type WorkRef,
@@ -17,7 +18,9 @@ import {
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { turnAllowsBackgroundUnderstanding } from '@mangekyo/module-activity/views/study-values';
 import { createLearnerHost, type LearnerHost } from '../core/learner-host.ts';
-import { posttestIssuance, posttestIssuanceType, posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
+import {
+  insideFrozenPosttestWindow, posttestIssuance, posttestIssuanceType, posttestSubmissionType,
+} from '@mangekyo/module-activity/views/retention-posttest';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {
   acceptInterventionLift, cognitionProbability, inLiftPosttestWindow, interventionLiftType, isTransferNovelty,
@@ -33,7 +36,7 @@ import { againstFrozenTarget } from '@mangekyo/module-learner/views/retention-vi
 import liftSlot from '@mangekyo/module-learner/slots/intervention-lift';
 import { isAttemptEvidenceType, openWitness } from '@mangekyo/module-learner/views/memory-evidence';
 import {
-  retentionNovelty, type RetentionForecast, type RetentionObservation, type RetentionTarget,
+  independentRetentionEvidence, retentionNovelty, type RetentionForecast, type RetentionObservation, type RetentionTarget,
 } from '@mangekyo/module-learner/views/retention';
 import { endpointDigest, requestError, runAuthorizedModelRoute } from '../core/endpoint-kit.ts';
 import { studioHost } from '../core/identity.ts';
@@ -43,14 +46,17 @@ import {
   openTrackedSource, purposeAllows, recheckFactBasis, runBudgetedFacultyEffect, safeInstant, trySync,
 } from './research-shared.ts';
 import {
-  openRetentionTarget, readItemDimensions, readPosttestIssuance, readWorkbookObservation, studioWorkbookEvidence,
+  openRetentionTarget, posttestAttemptFor, posttestIdFor, readComparableWorkbookEvidence, readItemDimensions,
+  readPosttestIssuance, readPreSubmitIndependence, readWorkbookObservation, retentionPurpose, studioWorkbookEvidence,
 } from '../knowledge/posttest-reads.ts';
 
 export { selectCognitionPrior, type LiftForecastRow };
-export const liftEvidencePurpose = 'background-research';
+// Controlled assessments are teaching-only. Distillation still requires background research consent.
+export const liftEvidencePurpose = retentionPurpose;
+const distillPurpose = 'background-research';
 export const liftV2Deriver = playbookLiftMethod;
 const MAX_ITEMS = 512;
-const ELIGIBLE_STATUSES = new Set(['candidate', 'verified', 'stale_review']);
+const ELIGIBLE_STATUSES = new Set(['candidate', 'provisional_effective', 'verified', 'stale_review']);
 const UNAVAILABLE_STATUSES = [403, 404, 409, 422] as const;
 const exposureSourceTypes = new Set([
   'activity.studyTurn', 'study.turn', 'activity.artifactAction', 'content.textbookPage',
@@ -58,6 +64,16 @@ const exposureSourceTypes = new Set([
 ]);
 const nonEmpty = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
 const validCoExposure = (n: number) => Number.isSafeInteger(n) && n >= 1 && n <= 16;
+const parseExposureRow = (raw: unknown, expectedFactId: FactId): LiftExposureRow | null => {
+  if (!isRecord(raw) || !nonEmpty(raw.factId) || !nonEmpty(raw.eventSource) || !nonEmpty(raw.recordedAt)) return null;
+  if (typeof raw.rev !== 'number' || !Number.isSafeInteger(raw.rev) || raw.rev < 1) return null;
+  if (typeof raw.coExposureCount !== 'number' || !validCoExposure(raw.coExposureCount)) return null;
+  const fId = trySync(() => factId(raw.factId as string));
+  const eId = trySync(() => factId(raw.eventSource as string));
+  return fId === expectedFactId && eId
+    ? { factId: fId, rev: raw.rev as Revision, eventSource: eId, recordedAt: raw.recordedAt, coExposureCount: raw.coExposureCount }
+    : null;
+};
 const sourceWitness = (s: FactSnapshot): WitnessRef => ({ id: s.ref.id, rev: s.ref.rev, accessEpoch: s.accessEpoch });
 const sameWitness = (a: { rev: number; accessEpoch: string }, b: WitnessRef) => a.rev === b.rev && a.accessEpoch === b.accessEpoch;
 const resolveAsOf = (asOf?: string, now?: () => Date) => asOf ?? (now ?? (() => new Date()))().toISOString();
@@ -84,9 +100,12 @@ type LiftExposureRow = {
 };
 export type LiftEvidenceReader = {
   readonly learner: LearnerId; readonly cutoff: Tick; readonly fact: ReadContext['fact'];
+  readonly rememberExposure?: (row: LiftExposureRow) => void;
   readonly exposures: (playbookId: FactId, version: number, asOf: string) => Promise<readonly LiftExposureRow[]>;
   readonly attemptIds: (from: string, through: string) => Promise<readonly FactId[]>;
-  readonly observeAttempt: (attemptId: FactId, itemId?: string) => Promise<LiftAttemptObservation | null>;
+  readonly observeAttempt: (
+    attemptId: FactId, itemId?: string, target?: RetentionTarget,
+  ) => Promise<LiftAttemptObservation | null>;
   readonly attemptItems?: (attemptId: FactId) => Promise<readonly string[]>;
   readonly observePosttest: (attemptId: FactId, forecast: LiftForecastRow) => Promise<LiftAttemptObservation | null>;
   readonly forecasts: () => Promise<readonly LiftForecastRow[]>;
@@ -132,7 +151,9 @@ type PlaybookLiftRunnerDeps = {
       deriver: string, input: unknown,
     ) => Promise<{ readonly kind: 'ok'; readonly outcome: unknown } | { readonly kind: 'failed'; readonly reason: string }>;
   };
-  readonly reopenPairs?: (playbookId: FactId, version: number, asOf: string) => Promise<readonly LiftPairAssembly[] | null>;
+  readonly reopenPairs?: (
+    playbookId: FactId, version: number, asOf: string, reader: LiftEvidenceReader, proposal: ReturnType<typeof parsePlaybook>,
+  ) => Promise<readonly LiftPairAssembly[] | null>;
   readonly reopenEpisodes?: (playbookId: FactId, version: number, asOf: string) => Promise<readonly LiftExposureInput[] | null>;
   readonly armLinks?: readonly LiftArmLink[];
   readonly priorLookup?: (submission: WitnessRef, occurredAt: string) => Promise<number | null>;
@@ -148,30 +169,39 @@ const skippedResult = (
   playbookId: FactId, reason: LiftSkipReason, extra?: { readonly lanes?: LiftLanes; readonly detail?: string },
 ): LiftRecomputeSkip => ({ status: 'skipped', playbookId, reason, ...extra });
 
-async function reopenLiftEpisodes(
+async function* liftExposures(
   reader: LiftEvidenceReader, identity: PlaybookIdentity, asOf: string,
-): Promise<readonly LiftExposureInput[]> {
+) {
   const rows = [...(await reader.exposures(identity.id, identity.version, asOf))].sort(
     (a, b) => b.recordedAt.localeCompare(a.recordedAt) || a.eventSource.localeCompare(b.eventSource),
   );
   const asOfMs = canonicalInstant(asOf, 'Lift 证据时刻无效。');
-  const episodes: LiftExposureInput[] = [];
   const seenExposures = new Set<string>();
-  const seenAttempts = new Set<string>();
-  let forecastRows: readonly LiftForecastRow[] | undefined;
-
   for (const row of rows) {
-    if (episodes.length >= MAX_ITEMS) break;
+    if (seenExposures.size >= MAX_ITEMS) break;
     if (seenExposures.has(row.eventSource)) continue;
     const pbFact = await readIfAvailable(() => reader.fact(identity.id, { mode: 'pinned', rev: row.rev }));
-    if (!pbFact || pbFact.type !== playbookType || !purposeAllows(pbFact.purpose, liftEvidencePurpose)) continue;
+    if (!pbFact || pbFact.type !== playbookType || !purposeAllows(pbFact.purpose, distillPurpose)) continue;
     const proposal = parsePlaybook(pbFact.value, { allowStatus: true });
     if (!samePlaybookIdentity(proposal, identity)) continue;
     const source = await readIfAvailable(() => reader.fact(row.eventSource, { mode: 'following' }));
-    if (!source || !exposureSourceTypes.has(source.type) || !purposeAllows(source.purpose, liftEvidencePurpose)) continue;
+    if (!source || !exposureSourceTypes.has(source.type) || !purposeAllows(source.purpose, distillPurpose)) continue;
     seenExposures.add(row.eventSource);
     const exposedMs = safeInstant(row.recordedAt);
     if (!validCoExposure(row.coExposureCount) || !Number.isFinite(exposedMs) || exposedMs > asOfMs) continue;
+    reader.rememberExposure?.(row);
+    yield { row, proposal, source, exposedMs };
+  }
+}
+
+async function reopenLiftEpisodes(
+  reader: LiftEvidenceReader, identity: PlaybookIdentity, asOf: string,
+): Promise<readonly LiftExposureInput[]> {
+  const asOfMs = canonicalInstant(asOf);
+  const episodes: LiftExposureInput[] = [];
+  const seenAttempts = new Set<string>();
+  let forecastRows: readonly LiftForecastRow[] | undefined;
+  for await (const { row, proposal, source, exposedMs } of liftExposures(reader, identity, asOf)) {
     const window = liftAttemptWindow(exposedMs, asOfMs, proposal.scope.triggerConcepts);
     const attempts: LiftExposureInput['attempts'][number][] = [];
     for (const attemptId of await reader.attemptIds(window.from, window.through)) {
@@ -206,13 +236,13 @@ async function reopenLiftEpisodes(
 
 async function openLinkedForecast(reader: LiftEvidenceReader, link: LiftArmLink, deliveredMs: number) {
   const fact = await readIfAvailable(() => reader.fact(link.intervention.id, { mode: 'following' }));
-  if (!fact || !sameWitness(sourceWitness(fact), link.intervention) || !purposeAllows(fact.purpose, liftEvidencePurpose)
+  if (!fact || !sameWitness(sourceWitness(fact), link.intervention) || !purposeAllows(fact.purpose, distillPurpose)
     || fact.type !== posttestIssuanceType) return null;
   const issuance = trySync(() => posttestIssuance(fact.value));
   if (!issuance || issuance.forecastKey !== link.forecastKey || issuance.startedAt !== link.deliveredAt
     || issuance.itemId !== link.plannedPosttestItem) return null;
   const row = await reader.forecast(link.forecastKey);
-  if (!row) return null;
+  if (!row || row.id !== issuance.forecastId) return null;
   const { target, window, observations } = row.forecast.input;
   if (target.paper.id !== issuance.paper.id || target.itemId !== issuance.itemId || target.itemId !== link.plannedBaselineItem
     || liftComparisonKey(target) !== link.comparisonKey || safeInstant(window.requestedAt) > deliveredMs
@@ -258,6 +288,72 @@ export async function reopenLiftPairs(
   return pairs.size ? [...pairs.values()] : null;
 }
 
+// A controlled variant can be answered immediately after issuance. The intervention
+// clock starts when this version of the playbook was actually shown, after the
+// comparison was frozen and before the learner opened the posttest.
+export async function reopenRetentionPairs(
+  id: FactId, version: number, asOf: string, reader: LiftEvidenceReader, proposal: ReturnType<typeof parsePlaybook>,
+): Promise<readonly LiftPairAssembly[]> {
+  const identity = { id, version, strategyId: proposal.strategyId, polarity: proposal.polarity };
+  const deliveries = [];
+  for await (const { row } of liftExposures(reader, identity, asOf)) {
+    if (row.coExposureCount === 1) deliveries.push(row);
+  }
+  if (!deliveries.length) return [];
+  deliveries.reverse(); // First eligible exposure after the plan, regardless of subsequent practice.
+
+  const pairs: LiftPairAssembly[] = [];
+  const used = new Set<FactId>();
+  const plans = [...await reader.forecasts()].sort((a, b) =>
+    a.forecast.input.window.requestedAt.localeCompare(b.forecast.input.window.requestedAt) || a.id.localeCompare(b.id));
+  for (const candidate of plans) {
+    const { target, window } = candidate.forecast.input;
+    const concept = target.dimensions?.kcId;
+    if (!concept || !proposal.scope.triggerConcepts.includes(concept) || target.condition === 'same-item') continue;
+    const issueId = posttestIdFor(candidate.id);
+    const fact = await readIfAvailable(() => reader.fact(issueId, { mode: 'following' }));
+    if (!fact || fact.type !== posttestIssuanceType || fact.ref.rev !== 1) continue;
+    const issuance = trySync(() => posttestIssuance(fact.value));
+    if (!issuance || issuance.forecastId !== candidate.id || issuance.forecastKey !== candidate.key
+      || issuance.effectiveTick !== candidate.effectiveTick
+      || issuance.paper.id !== target.paper.id || issuance.paper.rev !== target.paper.rev || issuance.itemId !== target.itemId
+      || issuance.gradingVersion !== target.gradingVersion || issuance.through !== window.through || issuance.startedAt > asOf) continue;
+    const delivery = deliveries.find(row => row.recordedAt > window.requestedAt && row.recordedAt <= issuance.startedAt);
+    if (!delivery || used.has(delivery.eventSource)) continue;
+    const frozen = await reader.forecast(candidate.key);
+    if (frozen?.id !== candidate.id) continue;
+    // A variant's pretest is in canonicalEvidence, not the same-item observations.
+    // Choose by time before opening either score. Never substitute a different attempt.
+    const prior = independentRetentionEvidence(frozen.forecast.input)
+      .filter(e => e.occurred_at <= window.requestedAt)
+      .sort((a, b) => b.occurred_at.localeCompare(a.occurred_at) || a.ref.localeCompare(b.ref))[0];
+    if (!prior) continue;
+    const beforeId = trySync(() => factId(prior.ref));
+    if (!beforeId) continue;
+    const afterId = posttestAttemptFor(issueId);
+    if (used.has(beforeId) || used.has(afterId)) continue;
+    const before = await reader.observeAttempt(beforeId, undefined, target);
+    const after = await reader.observePosttest(afterId, frozen);
+    const baseline = before && before.submission.rev === prior.rev && before.submittedAt === prior.occurred_at
+      && before.paperId !== target.paper.id && BigInt(before.admittedAt) <= BigInt(frozen.forecast.input.observedThrough)
+      ? { submission: before.submission, occurredAt: before.submittedAt, score: before.score, independent: true } : null;
+    const posttest = after && after.paperId === target.paper.id && after.paperRev === target.paper.rev
+      && insideFrozenPosttestWindow(after, window, issuance.effectiveTick)
+      && after.itemId === target.itemId && after.submittedAt <= asOf && isTransferNovelty(after.novelty)
+      ? { submission: after.submission, occurredAt: after.submittedAt, score: after.score, independent: true, novelty: after.novelty }
+      : null;
+    pairs.push({
+      intervention: sourceWitness(fact), plannedAt: window.requestedAt, deliveredAt: delivery.recordedAt,
+      plannedBaselineItem: before?.itemId ?? prior.ref, plannedPosttestItem: target.itemId,
+      comparisonKey: liftComparisonKey(target), baseline, posttest,
+    });
+    used.add(delivery.eventSource);
+    used.add(beforeId);
+    used.add(afterId);
+  }
+  return pairs;
+}
+
 function observationToAttempt(
   fact: FactSnapshot, observation: RetentionObservation, opened: Awaited<ReturnType<typeof openRetentionTarget>>,
 ): LiftAttemptObservation | null {
@@ -271,7 +367,10 @@ function observationToAttempt(
   };
 }
 
-function createLiftEvidenceReader(tx: ReadTransaction, read: ReadContext, learner: LearnerId, cutoff: Tick): LiftEvidenceReader {
+function createLiftEvidenceReader(
+  tx: ReadTransaction, read: ReadContext, learner: LearnerId, cutoff: Tick, history: Map<FactId, LiftExposureRow>,
+): LiftEvidenceReader {
+  let exposures: readonly LiftExposureRow[] | undefined;
   let candidates: { id: FactId; submittedAt: string }[] | undefined;
   async function openSubmissionTarget(attemptId: FactId, posttestOnly: boolean, targetItemId?: string) {
     const fact = await read.fact(attemptId, { mode: 'following' });
@@ -282,14 +381,60 @@ function createLiftEvidenceReader(tx: ReadTransaction, read: ReadContext, learne
     const paperId = issued?.issuance.paper.id ?? (attempt.paperId as FactId);
     return itemId ? { fact, opened: await openRetentionTarget(tx, read, paperId, itemId) } : null;
   }
+  async function projectAttempt(
+    fact: FactSnapshot, obs: RetentionObservation, opened: Awaited<ReturnType<typeof openRetentionTarget>>,
+  ): Promise<LiftAttemptObservation | null> {
+    let resolved = obs;
+    if (fact.type === workbookAttemptType && obs.exposure.kind === 'unknown') {
+      const paper = { id: opened.target.paper.id, rev: workbookAttempt(fact.value).paperRev ?? opened.target.paper.rev };
+      const { process } = await readPreSubmitIndependence(tx, paper, opened.target.itemId, fact.ref, obs.admittedAt);
+      resolved = { ...obs, exposure: process.exposure };
+    }
+    const projected = observationToAttempt(fact, resolved, opened);
+    return projected && {
+      ...projected, concepts: await readItemDimensions(tx, read, opened.question.sourceQuestionRef, cutoff),
+    };
+  }
   return {
     learner, cutoff, fact: read.fact,
+    rememberExposure: row => history.set(row.eventSource, row),
     async exposures(playbookId, version, asOf) {
-      const rows = await readCoRetrievalNeighbors(tx, { factId: playbookId, version: String(version), asOf, limit: MAX_ITEMS });
-      return rows.map(row => ({
-        factId: row.factId as FactId, rev: row.rev as Revision, eventSource: row.eventSource as FactId,
-        recordedAt: new Date(row.recordedAt).toISOString(), coExposureCount: row.coExposureCount,
-      }));
+      if (exposures) return exposures;
+      // Updating a playbook revision clears its retrieval index and usage rows.
+      // Recover candidate delivery timestamps from prior non-shadow derivations even if one
+      // unrelated attempt was later revoked; liftExposures reopens each witness individually.
+      const priorRows = await readSlotDerivations(tx, {
+        slotTypes: [interventionLiftType],
+        slotKey: playbookLiftSlotKey(playbookId, version),
+        derivers: [liftV2Deriver],
+        isShadow: false,
+        limit: 16,
+      });
+      const saved = priorRows.flatMap(row => {
+        const val = isRecord(row.value) && row.value.kind === 'value' && isRecord(row.value.value)
+          ? row.value.value : null;
+        return Array.isArray(val?.exposureHistory)
+          ? val.exposureHistory.flatMap(item => {
+            const parsed = parseExposureRow(item, playbookId);
+            return parsed ? [parsed] : [];
+          })
+          : [];
+      });
+      const rows = await readCoRetrievalNeighbors(tx, {
+        factId: playbookId, version: String(version), asOf, limit: MAX_ITEMS, minAgeDays: 0,
+      });
+      const merged = new Map<string, LiftExposureRow>();
+      for (const row of [...rows.map(r => ({
+        factId: r.factId as FactId, rev: r.rev as Revision, eventSource: r.eventSource as FactId,
+        recordedAt: new Date(r.recordedAt).toISOString(), coExposureCount: r.coExposureCount,
+      })), ...saved]) {
+        const prev = merged.get(row.eventSource);
+        merged.set(row.eventSource, prev ? {
+          ...prev, coExposureCount: Math.max(prev.coExposureCount, row.coExposureCount),
+        } : row);
+      }
+      exposures = [...merged.values()];
+      return exposures;
     },
     async attemptIds(from, through) {
       candidates ??= (await listLiveFacts(tx, { types: [workbookAttemptType, posttestSubmissionType], purpose: liftEvidencePurpose }))
@@ -310,11 +455,20 @@ function createLiftEvidenceReader(tx: ReadTransaction, read: ReadContext, learne
       }
       return [...new Set(attempt.feedback.flatMap(item => (item.questionId ? [item.questionId] : [])))];
     },
-    observeAttempt: (attemptId, targetItemId) =>
+    observeAttempt: (attemptId, targetItemId, frozenTarget) =>
       readIfAvailable(async () => {
         const ctx = await openSubmissionTarget(attemptId, false, targetItemId);
-        const projected = ctx && observationToAttempt(ctx.fact, await readWorkbookObservation(tx, read, ctx.opened, attemptId), ctx.opened);
-        return projected && { ...projected, concepts: await readItemDimensions(tx, read, ctx!.opened.question.sourceQuestionRef, cutoff) };
+        if (ctx) return projectAttempt(ctx.fact, await readWorkbookObservation(tx, read, ctx.opened, attemptId), ctx.opened);
+        if (!frozenTarget) return null;
+        const openedTarget = await openRetentionTarget(tx, read, frozenTarget.paper.id, frozenTarget.itemId);
+        if (openedTarget.target.paper.rev !== frozenTarget.paper.rev
+          || openedTarget.target.gradingVersion !== frozenTarget.gradingVersion) {
+          return null;
+        }
+        const fact = await read.fact(attemptId, { mode: 'following' });
+        if (fact.type !== workbookAttemptType) return null;
+        const { evidence, opened } = await readComparableWorkbookEvidence(tx, read, openedTarget, attemptId, cutoff);
+        return projectAttempt(fact, evidence.observation, opened);
       }),
     observePosttest: (attemptId, forecast) =>
       readIfAvailable(async () => {
@@ -334,7 +488,7 @@ function createLiftEvidenceReader(tx: ReadTransaction, read: ReadContext, learne
       );
       return rows.flatMap(r =>
         r.deriver === 'learner/retention-forecast@1' && r.value.kind === 'value' && isRecord(r.value.value)
-          ? [{ id: r.id as DerivationId, key: r.slot_key, forecast: r.value.value as RetentionForecast }]
+          ? [{ id: r.id as DerivationId, key: r.slot_key, effectiveTick: r.effective_tick, forecast: r.value.value as RetentionForecast }]
           : [],
       );
     },
@@ -438,7 +592,8 @@ export async function resolveLiftAttemptPriors(
 export async function* scanLiftCandidates(
   deps: Pick<PlaybookLiftRunnerDeps, 'db' | 'learner'>, limit: number, signal?: AbortSignal,
 ): AsyncGenerator<PlaybookIdentity & { readonly rev: Revision; readonly status: string; readonly lastEvidenceAt: string | null }> {
-  const rows = await deps.db.snapshot({ learner: deps.learner }, tx => listLiveFacts(tx, { types: [playbookType], order: 'id' }));
+  const rows = await deps.db.snapshot({ learner: deps.learner }, tx =>
+    listLiveFacts(tx, { types: [playbookType], purpose: liftEvidencePurpose, order: 'id' }));
   let yielded = 0;
   for (const row of rows) {
     if (signal?.aborted || yielded >= limit) return;
@@ -484,7 +639,7 @@ async function runLane<T>(
 
 async function gatherLiftInput(deps: PlaybookLiftRunnerDeps, tx: ReadTransaction, ctx: GatherContext, id: PlaybookIdentity, asOf: string) {
   const live = await createCommandReadContext(tx, liftEvidencePurpose).fact(id.id, { mode: 'following' });
-  if (live.type !== playbookType) throw new Error('需要待核验的策略。');
+  if (live.type !== playbookType || !purposeAllows(live.purpose, distillPurpose)) throw new Error('需要待核验的策略。');
   assertPlaybookIdentity(parsePlaybook(live.value, { allowStatus: true }), id);
   const fact = await ctx.read.fact(id.id, { mode: 'pinned', rev: live.ref.rev });
   if (fact.ref.rev !== live.ref.rev || fact.accessEpoch !== live.accessEpoch) throw new Error('策略修订在冻结前已变化。');
@@ -492,13 +647,15 @@ async function gatherLiftInput(deps: PlaybookLiftRunnerDeps, tx: ReadTransaction
   assertPlaybookIdentity(proposal, id);
   await openReflection(ctx.read, proposal);
 
-  const reader = createLiftEvidenceReader(tx, ctx.read, deps.learner, ctx.snapshotTick);
+  const history = new Map<FactId, LiftExposureRow>();
+  const reader = createLiftEvidenceReader(tx, ctx.read, deps.learner, ctx.snapshotTick, history);
   const l1 = await runLane(async () => {
     const cohort = deps.reopenEpisodes ? await deps.reopenEpisodes(id.id, id.version, asOf) : await reopenLiftEpisodes(reader, id, asOf);
     return cohort === null ? null : resolveLiftAttemptPriors(cohort, deps.priorLookup);
   });
   const l2 = await runLane(async () =>
-    deps.reopenPairs ? deps.reopenPairs(id.id, id.version, asOf) : deps.armLinks ? reopenLiftPairs(reader, deps.armLinks) : null,
+    deps.reopenPairs ? deps.reopenPairs(id.id, id.version, asOf, reader, proposal)
+      : deps.armLinks ? reopenLiftPairs(reader, deps.armLinks) : null,
   );
   const pairs = assembleLane2Pairs(l2.items, asOf);
   const lane2: LiftLaneState = l2.state === 'computed' && !pairs.length ? 'unknown' : l2.state;
@@ -512,7 +669,7 @@ async function gatherLiftInput(deps: PlaybookLiftRunnerDeps, tx: ReadTransaction
     for (const ref of refs) await openWitness(ctx.read, ref, liftEvidencePurpose);
   }
   return {
-    rev: live.ref.rev,
+    rev: live.ref.rev, exposureHistory: [...history.values()],
     lanes: { lane1: l1.state, lane2 } as LiftLanes,
     input: {
       playbookId: id.id, version: id.version, strategyId: proposal.strategyId, polarity: proposal.polarity,
@@ -535,7 +692,7 @@ async function cancelOwnedWork(deps: PlaybookLiftRunnerDeps, ref: WorkRef): Prom
 export async function runLiftRecompute(
   deps: PlaybookLiftRunnerDeps,
   playbook: PlaybookIdentity,
-  options: { readonly asOf?: string; readonly signal?: AbortSignal } = {},
+  options: { readonly asOf?: string; readonly signal?: AbortSignal; readonly retry?: boolean } = {},
 ): Promise<LiftRecomputeResult> {
   const asOf = resolveAsOf(options.asOf, deps.now);
   const signal = options.signal ?? deps.signal;
@@ -547,6 +704,7 @@ export async function runLiftRecompute(
   let lanes: LiftLanes = { lane1: 'unknown', lane2: 'unknown' };
   let owned: WorkRef | undefined;
   let expectedRev: Revision | undefined;
+  let exposureHistory: readonly LiftExposureRow[] = [];
   let failureReason: LiftSkipReason = 'pipeline_incomplete';
   const skip = async (reason: LiftSkipReason, detail?: string): Promise<LiftRecomputeResult> => {
     const cleanup = owned && (await cancelOwnedWork(deps, owned));
@@ -573,6 +731,7 @@ export async function runLiftRecompute(
         const assembled = await gatherLiftInput(deps, tx, ctx, playbook, asOf);
         lanes = assembled.lanes;
         expectedRev = assembled.rev;
+        exposureHistory = assembled.exposureHistory;
         return { kind: 'input' as const, data: assembled.input as unknown as Json, effects: [] };
       }),
     );
@@ -598,7 +757,18 @@ export async function runLiftRecompute(
     if (signal?.aborted) return skip('aborted');
 
     failureReason = 'pipeline_incomplete';
-    const submitted = await submitCandidate(deps.db, workRef, policy, sealed.id, derived.outcome, deps.hooks);
+    const { outcome } = derived;
+    const projection = exposureHistory.length && isRecord(outcome) && outcome.kind === 'value' && isRecord(outcome.value)
+      ? { ...outcome, value: { ...outcome.value, exposureHistory } } : outcome;
+    const submitted = await submitCandidate(deps.db, workRef, policy, sealed.id, projection, deps.hooks);
+    // Revocation can invalidate the previous current during submission. Regather once
+    // under the new permissions so a fresh stop-loss need not wait another week.
+    if (submitted.kind === 'retry' && options.retry !== false) {
+      owned = submitted.ref;
+      const cleanup = await cancelOwnedWork(deps, owned);
+      if (cleanup) return skip('pipeline_incomplete', cleanup);
+      return runLiftRecompute(deps, playbook, { ...options, asOf, retry: false });
+    }
     if (submitted.kind !== 'effective') return retrySkip(submitted);
     owned = undefined;
     if ((derived.outcome as { kind: string }).kind === 'unknown') return skip('outcome_unknown');
@@ -738,17 +908,17 @@ async function collectDistillSources(
 ) {
   const ids = subjectIds?.length
     ? subjectIds.slice(0, 8)
-    : await listFactIds(tx, { types: distillRawTypes, purpose: liftEvidencePurpose, order: 'created_desc', limit: 8 });
+    : await listFactIds(tx, { types: distillRawTypes, purpose: distillPurpose, order: 'created_desc', limit: 8 });
   const facts = new Map<FactId, FactSnapshot>();
-  const workbook = studioWorkbookEvidence(liftEvidencePurpose, maySend);
-  const read = createAuthorizedFactReader(tx, liftEvidencePurpose, maySend);
+  const workbook = studioWorkbookEvidence(distillPurpose, maySend);
+  const read = createAuthorizedFactReader(tx, distillPurpose, maySend);
   const sources: DistillSource[] = [];
   for (const id of ids) {
     const fact = await readAvailable(() => read.fact(id, { mode: 'following' }));
     if (!fact || !distillRawTypes.includes(fact.type)) continue;
     const basis = new Map<FactId, FactSnapshot>();
     const sample = await readDistillSample(fact, () =>
-      openTrackedSource(tx, id, liftEvidencePurpose, maySend, f => basis.set(f.ref.id, f)));
+      openTrackedSource(tx, id, distillPurpose, maySend, f => basis.set(f.ref.id, f)));
     if (!sample) continue;
     const { text, conceptIds } = sample;
     if (fact.type === 'activity.workbookAttempt') {
@@ -802,7 +972,7 @@ export function openPlaybookDistiller(
           witnesses: [...facts.values()].map(f => [f.ref.id, f.ref.rev, f.accessEpoch]),
         });
         const result = await runBudgetedFacultyEffect(db, {
-          scope: distillerSkill.id, key: basisDigest, input: { basisDigest }, facts, purpose: liftEvidencePurpose,
+          scope: distillerSkill.id, key: basisDigest, input: { basisDigest }, facts, purpose: distillPurpose,
           signal: request.signal, budget, route, audit, checkActive: active, staleMessage: '教法依据已变更。',
           missing: () => requestError(502, '提炼模型未给出确定回执。', 'effect_outcome_unknown'),
         }, (requestId, transport) =>
@@ -820,20 +990,22 @@ export function openPlaybookDistiller(
       }).catch(() => undefined);
       return host.lockedTx(async tx => {
         await active(tx);
-        await recheckFactBasis(tx, liftEvidencePurpose, planned.facts.values(), () => true, { message: '教法依据已变更。' });
-        const read = host.read(tx, liftEvidencePurpose);
+        await recheckFactBasis(tx, distillPurpose, planned.facts.values(), () => true, { message: '教法依据已变更。' });
+        const read = host.read(tx, distillPurpose);
         const id = commandId(stableId('playbook-distill', planned.basisDigest));
         if ((await readRecordedCommand(tx, id))?.state === 'done') return false;
         await openReflection(read, incoming);
         const embedding = embedded?.vectors[0];
-        const candidates = embedding && embedded ? await readLinkCandidates(tx, [playbookType], { model: embedded.model, vector: embedding }) : [];
+        const candidates = embedding && embedded
+          ? await readLinkCandidates(tx, [playbookType], { model: embedded.model, vector: embedding }) : [];
         const links = [];
         for (const row of candidates) {
           const fact = await readAvailable(() => read.fact(factId(row.id), { mode: 'following' }));
           if (!fact || fact.ref.rev !== row.rev) continue;
           const prev = parsePlaybook(fact.value, { allowStatus: true });
           const expires = playbookValidUntil(prev);
-          if (prev.status === 'demoted' || (expires && Date.parse(expires) <= Date.now()) || !(await readAvailable(() => openReflection(read, prev))))
+          if (prev.status === 'demoted' || (expires && Date.parse(expires) <= Date.now())
+            || !(await readAvailable(() => openReflection(read, prev))))
             continue;
           links.push({
             id: fact.ref.id, rev: fact.ref.rev, polarity: prev.polarity, learnerExplicit: prev.dedup_meta.learnerAuthored === true,
@@ -848,10 +1020,11 @@ export function openPlaybookDistiller(
           : {
               targetId: decision.targetId, targetRev: decision.targetRev, incoming,
               mode: decision.kind === 'merge' ? 'merge' : 'mark_disputed',
-              ...(decision.kind === 'dispute' ? { newId, preserveTarget: links.find(l => l.id === decision.targetId)?.protected === true } : {}),
+              ...(decision.kind === 'dispute'
+                ? { newId, preserveTarget: links.find(l => l.id === decision.targetId)?.protected === true } : {}),
             };
         const receipt = await host.boundHandler([learner], hooks, tx)({
-          actor: 'companion', purpose: liftEvidencePurpose,
+          actor: 'companion', purpose: distillPurpose,
           type: decision.kind === 'create' ? proposePlaybookCommand : linkPlaybookCommand, id, input: data as unknown as Json,
         });
         return receipt.state === 'done' && receipt.wrote.length > 0;

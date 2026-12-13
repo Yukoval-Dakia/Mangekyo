@@ -77,10 +77,38 @@ export const readRetrievalMaxTick = (tx: ReadTransaction, factType: string) => q
   COALESCE((SELECT COUNT(*)::int FROM tombstones WHERE learner_id=$1 AND kind='fact'), 0) AS "tombstoneCount",
   (txid_current_if_assigned() IS NOT NULL) AS "inWriteTx"`, [tx.learner, factType]).then(r => r ?? null, () => null);
 export async function recordRetrievalUseInDb(tx: ReadTransaction, entries: readonly RetrievalUseRecord[]) {
+  const playbookEvents = new Set<string>();
   for (const e of entries) {
     await tx.query('SELECT record_retrieval_use($1,$2,$3,$4,$5,$6,$7)', [
       tx.learner, e.factId, e.rev, e.eventId ?? e.eventSource, e.scene, e.feedback, e.eventSource,
     ]);
+    if (e.feedback === 'used' && e.eventSource) playbookEvents.add(e.eventSource);
+  }
+  for (const eventSource of playbookEvents) {
+    // Freeze the exposure-time co-exposure count monotonically on playbook rows so later
+    // revisions/deletions of co-exposed playbooks never reduce a confounded turn back to 1.
+    await tx.query(
+      `WITH counts AS (
+         SELECT GREATEST(
+           COUNT(DISTINCT f.id)::int,
+           COALESCE(MAX(substring(tag FROM '^coexp:([0-9]+)$')::int), 0)
+         ) AS co
+         FROM memory_utilization u
+         JOIN facts f ON (f.learner_id,f.id)=(u.learner_id,u.fact_id) AND f.type='learner.playbook'
+         LEFT JOIN LATERAL unnest(u.basis_ids) AS tag ON tag ~ '^coexp:[0-9]+$'
+         WHERE u.learner_id=$1 AND u.event_source=$2 AND u.feedback='used'
+       )
+       UPDATE memory_utilization u
+       SET basis_ids = array_append(
+         COALESCE((SELECT array_agg(x) FROM unnest(u.basis_ids) AS x WHERE x !~ '^coexp:[0-9]+$'), '{}'::text[]),
+         'coexp:' || (SELECT co FROM counts)
+       )
+       FROM facts f
+       WHERE (f.learner_id,f.id)=(u.learner_id,u.fact_id) AND f.type='learner.playbook'
+         AND u.learner_id=$1 AND u.event_source=$2 AND u.feedback='used'
+         AND (SELECT co FROM counts) > 0`,
+      [tx.learner, eventSource],
+    );
   }
 }
 export const readReasoningChainBatch = (tx: ReadTransaction, factIds: readonly string[], allowedPurposes: readonly string[]) => {
@@ -273,14 +301,20 @@ export const readCoRetrievalNeighbors = (
 ) => queryRows<Readonly<{
   factId: string; rev: number; eventSource: string; recordedAt: Date | string; coExposureCount: number;
 }>>(tx, `SELECT u.fact_id AS "factId", u.rev, u.event_source AS "eventSource", u.recorded_at AS "recordedAt",
-  COUNT(DISTINCT sf.id)::int AS "coExposureCount" FROM memory_utilization u
+  GREATEST(
+    COUNT(DISTINCT sf.id)::int,
+    CASE WHEN $5='learner.playbook' AND $6='used' THEN COALESCE(
+      (SELECT MAX(substring(tag FROM '^coexp:([0-9]+)$')::int) FROM unnest(u.basis_ids) AS tag WHERE tag ~ '^coexp:[0-9]+$'),
+      0
+    ) ELSE 0 END
+  ) AS "coExposureCount" FROM memory_utilization u
   JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(u.learner_id,u.fact_id,u.rev)
   LEFT JOIN memory_utilization s ON s.learner_id=u.learner_id AND s.event_source=u.event_source AND s.feedback=$6
   LEFT JOIN facts sf ON sf.learner_id=s.learner_id AND sf.id=s.fact_id AND sf.type=$5
   WHERE u.learner_id=$1 AND u.fact_id=$2 AND u.feedback=$6 AND r.data->>'version'=$3::text
     AND u.event_source IS NOT NULL AND u.event_source <> u.fact_id
     AND u.recorded_at <= $4::timestamptz - ($7::int * interval '1 day')
-  GROUP BY u.learner_id,u.fact_id,u.rev,u.event_source,u.recorded_at,u.event_id
+  GROUP BY u.learner_id,u.fact_id,u.rev,u.event_source,u.recorded_at,u.event_id,u.basis_ids
   ORDER BY u.recorded_at DESC, u.event_id DESC LIMIT $8`,
 [tx.learner, opts.factId, opts.version, opts.asOf, opts.coFactType ?? 'learner.playbook',
   opts.feedback ?? 'used', opts.minAgeDays ?? 1, opts.limit ?? 64]);

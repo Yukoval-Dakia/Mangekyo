@@ -12,11 +12,19 @@ import { sourceReference, sourceRefV1, type SourceRefV1 } from '@mangekyo/module
 import * as wb from '@mangekyo/module-activity/views/workbook-values';
 import { workbookAttemptView } from '@mangekyo/module-activity/views/workbook-assessment-values';
 import { isWorkbookUnavailable } from '@mangekyo/module-activity/views/workbook-read-helpers';
-import { formalDiagnosisSummary, workbookDiagnosisView, type WorkbookDiagnosisContext } from '@mangekyo/module-activity/views/workbook-views';
+import {
+  formalDiagnosisSummary,
+  workbookDiagnosisView,
+  type WorkbookDiagnosisContext,
+} from '@mangekyo/module-activity/views/workbook-views';
 import { intakeTextOf } from '@mangekyo/module-activity/views/workspace';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { diagnosisCrystals, readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
-import { readAuthorizedKnowledgeGraph, type QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
+import {
+  readAuthorizedKnowledgeGraph,
+  type AuthorizedKnowledgeGraph,
+  type QuestionConceptLink,
+} from '@mangekyo/module-content/views/knowledge-graph-overview';
 import {
   filterValidDiagnosisSignals,
   projectDiagnosisConceptHistory,
@@ -58,6 +66,26 @@ async function diagnosisImageCrop(
   };
 }
 
+export async function resolveDiagnosisConcepts(
+  reader: Pick<k.ReadContext, 'fact'>,
+  graph: Pick<AuthorizedKnowledgeGraph, 'nodes' | 'questionConceptLinks'>,
+  questions: readonly Pick<wb.WorkbookQuestion, 'sourceQuestionRef' | 'conceptIds'>[],
+) {
+  const match = matchConceptLinks(reader, graph.questionConceptLinks, k.isFactUnavailable);
+  const linked = new Set<k.FactId>();
+  for (const { sourceQuestionRef, conceptIds } of questions) {
+    for (const id of conceptIds ?? []) linked.add(id);
+    for (const link of await match(sourceQuestionRef, 'all')) linked.add(link.conceptId);
+  }
+  const concepts = new Map(graph.nodes.filter(node => linked.has(node.id)).map(node => [node.id, node.title]));
+  // 同一题版对同一概念只归因一次。历史卷和复测卷各自按冻结题版重新匹配授权边。
+  const byTarget = new Map<string, QuestionConceptLink>();
+  for (const link of graph.questionConceptLinks) {
+    if (concepts.has(link.conceptId)) byTarget.set(`${link.questionId}:${link.questionRev}:${link.conceptId}`, link);
+  }
+  return { concepts, conceptIds: [...concepts.keys()].sort(), links: [...byTarget.values()] };
+}
+
 async function readDiagnosisContext(
   tx: k.ReadTransaction,
   attempt: wb.WorkbookAttempt,
@@ -74,17 +102,12 @@ async function readDiagnosisContext(
   const unknown = { imageCrop: image, conceptHistory: noLinks, mastery: noLinks, retention: noLinks };
   try {
     const graph = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, reader, use, undefined, facts.preloadFollowing));
-    const match = matchConceptLinks(reader, graph.questionConceptLinks, k.isFactUnavailable);
-    const links: QuestionConceptLink[] = [];
-    for (const { sourceQuestionRef } of attempt.paper.questions) links.push(...await match(sourceQuestionRef, 'all'));
-    const linked = new Set(links.map(link => link.conceptId));
-    const concepts = new Map(graph.nodes.filter(node => linked.has(node.id)).map(node => [node.id, node.title]));
-    const conceptIds = [...concepts.keys()].sort();
+    const { concepts, conceptIds, links } = await resolveDiagnosisConcepts(reader, graph, attempt.paper.questions);
     if (!conceptIds.length) return unknown;
     const evidence = await readConceptAttemptEvidence(tx, reader, links, k.isFactUnavailable);
     const attempts: ConceptEvidenceRow[] = [];
     for (const row of evidence.attempts) {
-      if (await verifyEvidence([row.submission, ...row.basisRefs])) attempts.push(row);
+      if (concepts.has(row.conceptId) && await verifyEvidence([row.submission, ...row.basisRefs])) attempts.push(row);
     }
     const conceptHistory = projectDiagnosisConceptHistory(conceptIds, concepts, attempts);
     const retentionRows = await readAuthorizedRetention(tx, { callerPurpose: use, maySend: access.maySend }, async fact => {
@@ -93,7 +116,7 @@ async function readDiagnosisContext(
       return true;
     });
     const signals = filterValidDiagnosisSignals(
-      conceptForecastSignals(retentionRows.forecasts, graph.questionConceptLinks, conceptIds),
+      conceptForecastSignals(retentionRows.forecasts, links, conceptIds),
       concepts,
     );
     const retention = projectDiagnosisRetention(conceptIds, concepts, signals);

@@ -110,7 +110,7 @@ function Body({ model, scopeId, streaming, fallback, capture, simple }: BodyProp
     const controlled = { ...values };
     const initial = compute(model, {}).vars;
     for (const node of model.captures) {
-      const target = binding({ node, scene: { capture } });
+      const target = binding({ node, scene: { capture, vars: initial } });
       if (!target || !['Drag', 'Slider', 'Toggle'].includes(node.tag)) continue;
       const [first, second] = node.tag === 'Drag' ? dragBindings(node, initial) : [raw(node.attrs.bind)];
       if (!first) continue;

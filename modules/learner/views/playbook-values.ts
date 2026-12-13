@@ -13,9 +13,9 @@ export const understandingStatusType = 'learner.understandingStatus';
 export const liftType = interventionLiftType;
 
 export type PlaybookPolarity = 'effective' | 'anti_pattern';
-export type PlaybookFactStatus = 'candidate' | 'verified' | 'disputed' | 'stale_review' | 'demoted';
+export type PlaybookFactStatus = 'candidate' | 'provisional_effective' | 'verified' | 'disputed' | 'stale_review' | 'demoted';
 export type PlaybookOrigin = 'system_distilled' | 'learner_explicit' | 'merged' | 'weekly_reflection' | 'weekly_audit';
-export type PlaybookLiftVerdict = 'verified' | 'anti_verified' | 'demoted' | 'stale_review';
+export type PlaybookLiftVerdict = 'provisional_effective' | 'verified' | 'anti_verified' | 'demoted' | 'stale_review';
 export type PlaybookDedupMeta = {
   readonly origin: PlaybookOrigin;
   readonly learnerAuthored?: true;
@@ -71,7 +71,7 @@ export type PlaybookStatus = {
   playbookId: string;
   version: number;
   strategyId: string;
-  status: 'candidate' | 'verified' | 'demoted';
+  status: 'candidate' | 'provisional_effective' | 'verified' | 'demoted';
   reason: string;
   liftId: string | null;
   verificationRefs: Witness[];

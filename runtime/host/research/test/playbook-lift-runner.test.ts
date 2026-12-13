@@ -3,6 +3,7 @@ import {
   assembleLane2Pairs,
   liftV2Policy,
   reopenLiftPairs,
+  reopenRetentionPairs,
   resolveLiftAttemptPriors,
   selectCognitionPrior as hostSelectCognitionPrior,
   type LiftEvidenceReader,
@@ -13,7 +14,7 @@ import liftSlot from '@mangekyo/module-learner/slots/intervention-lift';
 import { liftAttemptWindow, selectCognitionPrior, type ExplicitPairInput } from '@mangekyo/module-learner/views/intervention-lift';
 import type { RetentionForecast } from '@mangekyo/module-learner/views/retention';
 import { derivationId, learnerId, type Outcome } from '@mangekyo/kernel';
-import type { FactId, Revision, Tick } from '@mangekyo/kernel/host-api';
+import { factId, stableId, type FactId, type FactSnapshot, type Revision, type Tick } from '@mangekyo/kernel/host-api';
 
 let seq = 0;
 function ref(): { id: FactId; rev: Revision; accessEpoch: Tick } {
@@ -335,4 +336,103 @@ it('keeps the first valid linkage, sorts identities, and scores closed boundarie
     expect(out?.posttest?.score).toBeNull();
   }
   expect(() => assembleLane2Pairs([], 'bad')).toThrow('实证时刻无效。');
+});
+
+it('passes frozen target when reopening ordinary workbook pretests in reopenRetentionPairs', async () => {
+  const learner = learnerId(ref().id);
+  const playbookId = factId(stableId('reopen-ordinary', 'book'));
+  const paperId = factId(stableId('reopen-ordinary', 'post-paper'));
+  const prePaperId = factId(stableId('reopen-ordinary', 'pre-paper'));
+  const preAttemptId = factId(stableId('reopen-ordinary', 'pre-attempt'));
+  const forecastId = derivationId(stableId('reopen-ordinary', 'forecast'));
+  const forecastKey = factId(stableId('reopen-ordinary', 'forecast-key'));
+  const issueId = factId(stableId('retention-posttest', forecastId));
+  const postAttemptId = factId(stableId('retention-posttest-attempt', issueId));
+  const eventSource = factId(stableId('reopen-ordinary', 'turn'));
+  const snap = <Value>(id: FactId, type: string, value: Value): FactSnapshot<Value> => ({
+    ref: { learner, id, rev: 1 as Revision }, type, purpose: ['teaching', 'background-research'], value, accessEpoch: '0' as Tick,
+  });
+  const target = {
+    activity: 'frozen-workbook-item' as const,
+    paper: { id: paperId, rev: 1 as Revision },
+    itemId: 'post-q1',
+    condition: 'variant' as const,
+    gradingVersion: 'workbook-v1' as const,
+    dimensions: { kcId: 'bounds' },
+  };
+  const forecast: LiftForecastRow = {
+    id: forecastId, key: forecastKey, effectiveTick: '5' as Tick,
+    forecast: {
+      method: { id: 'cognition' as const, version: '6.1' as const },
+      estimate: { kind: 'unknown' as const, reason: 'insufficient' },
+      input: {
+        target, observedThrough: '10' as Tick,
+        window: { requestedAt: '2026-01-05T00:00:00.000Z', through: '2026-01-29T00:00:00.000Z' },
+        observations: [],
+        canonicalEvidence: {
+          clock_watermark: '10', as_of_at: '2026-01-05T00:00:00.000Z',
+          constraints: { budget_min: null, locks: [], deadlines: [] }, candidate_pool: [],
+          events: [{
+            ref: preAttemptId, rev: 1, occurred_at: '2026-01-02T00:00:00.000Z', concept_ids: ['bounds'],
+            item_novelty: 'isomorphic' as const, help_level: 'independent' as const,
+            outcome: 'incorrect' as const, score_norm: 0, claim_ids: [],
+          }],
+        },
+      },
+    },
+  };
+  const seenTargets: unknown[] = [];
+  const pairs = await reopenRetentionPairs(playbookId, 1, AS_OF, {
+    learner, cutoff: '20' as Tick,
+    exposures: async () => [{
+      factId: playbookId, rev: 1 as Revision, eventSource,
+      recordedAt: '2026-01-06T00:00:00.000Z', coExposureCount: 1,
+    }],
+    fact: async <Value>(id: FactId): Promise<FactSnapshot<Value>> => {
+      if (id === eventSource) return snap(eventSource, 'activity.studyTurn', {} as Value);
+      if (id === playbookId) {
+        return snap(playbookId, 'learner.playbook', {
+          version: 1, strategyId: 'bounds', polarity: 'effective', scope: { triggerConcepts: ['bounds'] },
+          preconditions: ['区间题'], action_how: ['先画图'], counterexamples: [], exit_conditions: ['验算'],
+          reflection: { rationale: '区间边界', metric: '变式', evidence_refs: [{ id: eventSource, rev: 1, accessEpoch: '0' }] },
+        } as Value);
+      }
+      if (id === issueId) {
+        return snap(issueId, 'activity.retentionPosttest', {
+          forecastId, forecastKey, effectiveTick: '5', paper: target.paper, paperEpoch: '0',
+          itemId: target.itemId, gradingVersion: target.gradingVersion,
+          through: '2026-01-29T00:00:00.000Z', startedAt: '2026-01-07T00:00:00.000Z',
+          condition: 'studio-closed-workbook-v1',
+        } as Value);
+      }
+      throw new Error(`unexpected fact ${id}`);
+    },
+    attemptIds: async () => [],
+    forecasts: async () => [forecast],
+    forecast: async () => forecast,
+    observeAttempt: async (attemptId, itemId, frozenTarget) => {
+      seenTargets.push({ attemptId, itemId, frozenTarget });
+      if (!frozenTarget) return null;
+      return {
+        submission: { id: preAttemptId, rev: 1 as Revision, accessEpoch: '0' as Tick },
+        paperId: prePaperId, paperRev: 1 as Revision, itemId: 'pre-q1',
+        submittedAt: '2026-01-02T00:00:00.000Z', admittedAt: '4' as Tick,
+        result: 'incorrect', score: 0, novelty: 'same', concepts: ['bounds'],
+      };
+    },
+    observePosttest: async () => ({
+      submission: { id: postAttemptId, rev: 1 as Revision, accessEpoch: '0' as Tick },
+      paperId, paperRev: 1 as Revision, itemId: 'post-q1',
+      submittedAt: '2026-01-10T00:00:00.000Z', admittedAt: '12' as Tick,
+      result: 'correct', score: 1, novelty: 'isomorphic', concepts: ['bounds'],
+    }),
+  }, {
+    version: 1, strategyId: 'bounds', polarity: 'effective', scope: { triggerConcepts: ['bounds'] },
+  } as unknown as Parameters<typeof reopenRetentionPairs>[4]);
+  expect(seenTargets).toEqual([{ attemptId: preAttemptId, itemId: undefined, frozenTarget: target }]);
+  expect(pairs).toMatchObject([{
+    plannedBaselineItem: 'pre-q1',
+    baseline: { submission: { id: preAttemptId }, score: 0, independent: true },
+    posttest: { submission: { id: postAttemptId }, score: 1, independent: true, novelty: 'isomorphic' },
+  }]);
 });
