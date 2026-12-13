@@ -285,3 +285,41 @@ describe('MAN-154 KaTeX \\htmlData whitelist, page-level data-sym brushing & out
     expect(tocEntryText({ kind: 'formula', latex }).title).toBe('\\cos{\\theta}');
   });
 });
+
+it.each(['L2', 'B_0', 'v_1', 'q'])('MAN-317 preserves %s through hover, focus, click and SVG capture', async key => {
+  const text = `<Sym id="${key}">$L_2$</Sym> <SymVal id="${key}" fallback="1"/>`;
+  const source = `<State name="${key}" initial={1}/><Stack>${text}<Stage viewBox="0 0 360 210">` +
+    `<Drag bind="${key}" axis="x" bounds={[0.5,1.5]}><Circle sym="${key}" cx={200+(${key}-0.5)*140} cy={120} r={10}/>` +
+    '</Drag></Stage></Stack>';
+  const mounted = await mountComponent(<PageDocStateProvider scopeId="textbook:rods:live">
+    <BodyView body={{ kind: 'text', text }} />
+    <BodyView body={{ kind: 'mkx', source, title: '杆长', fallback: '等长' }} />
+  </PageDocStateProvider>);
+  try {
+    const root = mounted.container;
+    const active = () => root.querySelectorAll(`[data-sym="${key}"][data-sym-active="true"]`).length;
+    const dispatch = async (el: Element, type: string) => {
+      await act(async () => {
+        el.dispatchEvent(new PointerEvent(type, { pointerId: 7, pointerType: 'mouse', bubbles: true }));
+      });
+    };
+    const circle = root.querySelector('circle')!;
+    const capture = vi.fn();
+    Object.assign(circle, { setPointerCapture: capture });
+    for (const selector of ['.tb-text .katex-html', '.tb-text .mk-sym-value', '.mkx .katex-html', '.mkx .mk-sym-value', 'circle']) {
+      const el = root.querySelector(selector)!;
+      await dispatch(el, 'pointerover');
+      expect(active()).toBe(5);
+      await dispatch(el, 'pointerdown');
+      await act(async () => el.closest<HTMLElement>('[data-sym]')!.focus());
+      await dispatch(el, 'pointerup');
+      await clickElement(el);
+      expect(active()).toBe(5);
+      await dispatch(el, 'pointerout');
+      expect(active()).toBe(0);
+    }
+    expect(capture).toHaveBeenCalledWith(7);
+  } finally {
+    await mounted.unmount();
+  }
+});

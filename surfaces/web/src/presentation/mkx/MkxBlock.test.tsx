@@ -496,3 +496,86 @@ describe('MAN-315 容器数学排版', () => {
     expect(contents()).toContain('花费 $5, 当前 7, 预算 $10');
   });
 });
+
+describe('MAN-317 wide Stage and physical drag axes', () => {
+  const length = '<State name="L2" initial={1.0}/>';
+  const handle = '<Drag bind="L2" axis="x" bounds={[0.5,1.5]}>';
+  const circle = '<Circle cx={200 + (L2 - 0.5) * 140} cy={120} r={10}/>';
+  const source = length + '<Stack measure="wide"><Stage viewBox="0 0 360 210">' + handle + circle +
+    '</Drag></Stage><Compare><Metric value={L2}/><Metric value={1}/></Compare></Stack>';
+
+  it('centres and caps the drawing while retaining its intrinsic ratio and narrow-screen limit', async () => {
+    await diagram(source);
+    const svg = find('[data-measure="wide"] > svg.mkx-Stage');
+    expect(svg.getAttribute('preserveAspectRatio')).toBe('xMidYMid meet');
+    expect(svg.style.aspectRatio).toBe('360 / 210');
+    expect(svg.nextElementSibling?.classList.contains('mkx-Compare')).toBe(true);
+    expect(styles).toMatch(/\.mkx-Stage\s*\{[^}]*max-width: 100%/);
+    const sizing = styles.match(/\.mkx-Stage\s*\{[^}]*max-height:[^}]+\}/)?.[0];
+    for (const rule of ['display: block', 'width: auto', 'height: auto', 'max-height: clamp(240px, 46vh, 420px)', 'margin-inline: auto']) {
+      expect(sizing).toContain(rule);
+    }
+  });
+
+  it('keeps the grab offset, clamps in metres and lets the keyboard fine-tune the same value', async () => {
+    const store = await diagram(source);
+    const drag = dragHandle();
+    Object.assign(drag, { getScreenCTM: () => new DOMMatrix([2, 0, 0, 2, 60, 20]) });
+    const read = () => store.getSnapshot('lesson').values.L2;
+    const mouse = async (type: string, x: number) => {
+      await act(async () => {
+        drag.dispatchEvent(new PointerEvent(type, {
+          pointerType: 'mouse', pointerId: 1, bubbles: true, clientX: 60 + 2 * x, clientY: 260,
+        }));
+      });
+    };
+    await mouse('pointerdown', 274);
+    expect(read()).toBe(1);
+    await mouse('pointermove', 309);
+    expect(read()).toBeCloseTo(1.25);
+    expect(find('circle').getAttribute('cx')).toBe('305');
+    expect(find('.mkx-Metric').textContent).toContain('1.25');
+    await mouse('pointermove', 239);
+    expect(read()).toBeCloseTo(0.75);
+    await mouse('pointermove', 100);
+    expect(read()).toBe(0.5);
+    await mouse('pointermove', 360);
+    await mouse('pointerup', 360);
+    await pressKey(drag, 'ArrowRight');
+    expect(read()).toBe(1.5);
+    await pressKey(drag, 'ArrowLeft');
+    expect(read()).toBeCloseTo(1.49);
+    await pressKey(drag, 'ArrowDown');
+    expect(read()).toBeCloseTo(1.48);
+    await pressKey(drag, 'ArrowUp');
+    expect(read()).toBeCloseTo(1.49);
+  });
+
+  it('inverts a decreasing, nonlinear vertical coordinate and ignores constant endpoints', async () => {
+    const store = await diagram(length + stage('<Drag bind="L2" axis="y" bounds={[0.5,1.5]}>' +
+      '<Line x1={10} y1={90} x2={10} y2={90-32*L2*L2}/></Drag>'));
+    const drag = dragHandle();
+    await pointer(drag, 'pointerdown', 80, 136);
+    await pointer(drag, 'pointermove', 80, 100);
+    expect(store.getSnapshot('lesson').values.L2).toBeCloseTo(1.25);
+    expect(Number(find('line').getAttribute('y2'))).toBeCloseTo(40);
+  });
+
+  it('uses relative displacement for a fixed child and keeps a tiny default axis visible', async () => {
+    const store = await diagram(length + stage(handle + '<Circle cx={50} cy={20} r={5}/></Drag>' + handle + '</Drag>'));
+    const drag = dragHandle();
+    const knob = find('.mkx-Drag:last-child circle');
+    expect(knob.getAttribute('cx')).toBe('50');
+    await pointer(drag, 'pointerdown', 160, 60);
+    await pointer(drag, 'pointermove', 210, 60);
+    expect(store.getSnapshot('lesson').values.L2).toBeCloseTo(1.25);
+    expect(knob.getAttribute('cx')).toBe('71');
+    await pointer(drag, 'pointerup', 210, 60);
+    const second = find('.mkx-Drag:last-child');
+    Object.assign(second, { getScreenCTM: () => null, setPointerCapture: vi.fn() });
+    await pointer(second, 'pointerdown', 202, 120);
+    await pointer(second, 'pointermove', 160, 120);
+    expect(store.getSnapshot('lesson').values.L2).toBeCloseTo(1);
+    expect(knob.getAttribute('cx')).toBe('50');
+  });
+});

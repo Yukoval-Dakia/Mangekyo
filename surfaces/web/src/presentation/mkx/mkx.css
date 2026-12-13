@@ -148,8 +148,16 @@
   }
   .mkx-Slider output { color: var(--primary); font-variant-numeric: tabular-nums; }
   .mkx-Slider input { grid-column: 1 / -1; width: 100%; margin: 0; min-height: calc(2 * var(--space-lg)); }
-  .mkx-Stage { display: block; width: 100%; height: auto; }
+  .mkx-Stage {
+    display: block;
+    width: auto;
+    height: auto;
+    max-height: clamp(240px, 46vh, 420px);
+    margin-inline: auto;
+  }
   .mkx-Stage text { font-size: var(--type-body-sm); font-variant-numeric: tabular-nums; }
+  /* Unfilled handles should also respond inside the outline. Keep DrawLayer's static overlay inert. */
+  .mkx-Drag, .mkx:not([data-capture]) .mkx-Stage :is(circle, ellipse, rect)[data-sym] { pointer-events: visible; }
   .mkx-Drag { touch-action: none; user-select: none; cursor: grab; }
   .mkx-Drag:active { cursor: grabbing; }
   .mkx-node[data-sym], .mkx-Stage [data-sym]:not(.mkx-Drag) { cursor: pointer; }

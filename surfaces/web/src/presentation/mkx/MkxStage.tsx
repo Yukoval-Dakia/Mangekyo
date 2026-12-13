@@ -158,6 +158,7 @@ export function MkxStage({ node, scene }: NodeProps) {
     child.kind === 'element' && child.tag === 'DrawLayer' && (scene.simple || shown(child, vars)));
   const render = (hit?: ReactNode, inkLayer?: ReactNode) => (
     <svg className="mkx-Stage" viewBox={[x, y, width, height].join(' ')} style={{ aspectRatio: `${width} / ${height}` }}
+      preserveAspectRatio="xMidYMid meet"
       data-surface={raw(a.surface)} aria-label={text(a.label ?? a.title, vars) || '互动图解'}
       stroke="currentColor" fill="none" strokeLinecap="round" strokeLinejoin="round"
       {...ink(node, vars, !!events['data-sym-tone'])} {...events}>
