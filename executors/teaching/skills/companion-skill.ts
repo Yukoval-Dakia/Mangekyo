@@ -47,7 +47,7 @@ export type {
   CompanionTurnOptions, PreparedPythonAttempts, StudyAgentOptions,
 };
 const nonCitationTools = new Set([
-  'exa_search', 'python', 'read_file', 'write_file', 'find_tools', 'run_calculation', 'read_skill', 'read_skill_resource',
+  'exa_search', 'read_file', 'write_file', 'find_tools', 'run_sandbox', 'read_skill', 'read_skill_resource',
 ]);
 const PREVIEW_THROTTLE_MS = 120;
 const PREVIEW_MAX_BYTES = 65_536;

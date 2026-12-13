@@ -4,7 +4,8 @@ import {
   type AgentSpec, type AgentUsage,
 } from '@mangekyo/executor-agent-platform';
 import { type CompletionTransport, type TeachingProvider } from '@mangekyo/executor-llm-transport';
-import { buildStudyToolSpecs } from '../agent-tools.ts';
+import { sandboxSpec } from '../learning-tools.ts';
+import { buildSearchSpecs } from '../agent-tools.ts';
 import { mapAgentErrorToTeachingError } from '../authoring-shared.ts';
 import { passesRigorCheck, rigorSelfCheck } from './question-rigor.ts';
 
@@ -263,12 +264,11 @@ export const OnboardingSkill: AgentSpec<OnboardingInput & { allowSearch?: boolea
   parallelToolCalls: false,
   tools: input =>
     new ToolRegistry({
-      specs: buildStudyToolSpecs({
+      specs: [sandboxSpec(), ...buildSearchSpecs({
         allowSearch: input.allowSearch === true,
         ...(input.exaApiKey ? { exaApiKey: input.exaApiKey } : {}),
-        pythonDesc: '运行 Python 验证时间/权重计算。',
         searchDesc: '通过 Exa 核对公开考试时间或考纲（不得包含个人身份）。',
-      }),
+      })],
       toolSurface: { kind: 'resident', archive: false },
     }),
   buildInitialMessages: input => [

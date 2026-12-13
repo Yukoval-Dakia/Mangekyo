@@ -40,7 +40,7 @@ it('MAN-277 returns the exact lint location once and shares the hard stop with t
     }
     const names = body.tools.map(t => t.function.name);
     expect(names).not.toContain('mount_artifact');
-    expect(names).toContain('run_calculation');
+    expect(names).toContain('run_sandbox');
     for (const result of replies.slice(2)) {
       expect(result).toMatchObject({ ok: false, retryable: false, mountFailures: 2, message: expect.stringMatching(/禁止重试.*纯文字.*mkx/) });
       expect(result).not.toHaveProperty('next');

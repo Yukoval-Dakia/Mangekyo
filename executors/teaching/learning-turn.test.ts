@@ -17,7 +17,8 @@ import { companionSchoolCopilotGuidance, runCompanionAgent } from './skills/comp
 import { deps, mockChat, model, toolCall, type ChatRequest } from './test/chat.ts';
 import { hasDockerImage } from './test/docker.ts';
 
-const names = ['search_learning', 'open_learning', 'read_context', 'find_tools', 'save_page', 'save_question', 'save_belief', 'save_edge', 'manage_activity', 'run_calculation', 'open_tool_result'];
+const names = ['search_learning', 'open_learning', 'read_context', 'find_tools', 'save_page', 'save_question',
+  'save_belief', 'save_edge', 'manage_activity', 'run_sandbox', 'open_tool_result'];
 const companionNames = [...names, 'call_discovered_tool', 'read_skill', 'read_skill_resource'];
 const evidence = { id: '01M7WXCJFCDRQA3J4WW4HKBB2W', rev: 1, accessEpoch: '0', anchor: 'q1', excerpt: '2/5', direction: 'support' };
 const hypothesis = { category: 'hypothesis', action: 'remember', scope: 'general', text: '可能把分母相加', evidence_refs: [evidence] };
@@ -118,7 +119,7 @@ it('rechecks the same archived source before reading it, calculating from it or 
 
   const cases: [string, ToolArgs][] = [
     ['open_tool_result', { handle }],
-    ['run_calculation', { code: 'print(1)', inputs: [handle, handle] }],
+    ['run_sandbox', { code: 'print(1)', inputs: [handle, handle] }],
     ['save_page', { ref: 'page', insert_artifacts: [handle] }],
   ];
   for (const [index, [name, args]] of cases.entries()) {
@@ -268,7 +269,7 @@ it('honors the proxy instruction returned by find_tools while keeping the progre
   expect(executed).toEqual([tool]);
 });
 
-it('resolves loose find_tools hints, caps empty discovery, and replays golden run_calculation', async () => {
+it('resolves loose find_tools hints, caps empty discovery, and replays golden run_sandbox', async () => {
   const executed: string[] = [], replies: unknown[] = [];
   const host = binding(async name => (executed.push(name), { ok: true, data: { status: 'saved' } }));
   provider((body, round) => {
@@ -283,10 +284,12 @@ it('resolves loose find_tools hints, caps empty discovery, and replays golden ru
 
   const calcHost = binding(async () => { throw new Error('Expected an executor-owned calculation'); });
   const prepare = vi.spyOn(calcHost, 'preparePython'), reads = [{ method: 'attempts', args: { subject: 'math' } }];
-  provider((body, round) => !round ? [['run_calculation', { code: 'print(1)', reads }]] : (expect(JSON.parse(body.messages.at(-1)!.content)).toEqual({ ok: true, data: { text: '1' } }), undefined));
+  provider((body, round) => !round ? [['run_sandbox', { code: 'print(1)', reads }]] :
+    (expect(JSON.parse(body.messages.at(-1)!.content)).toEqual({ ok: true, data: { text: '1' } }), undefined));
   await runCompanionTurn('请验算。', [], undefined, {
     ...deps, learningTools: calcHost,
-    runEffect: (step, invoke) => step.provider === 'tool:run_calculation' ? Promise.resolve(JSON.stringify({ ok: true, text: '1', artifacts: [] })) : deps.runEffect(step, invoke),
+    runEffect: (step, invoke) => step.provider === 'tool:run_sandbox' ? Promise.resolve(JSON.stringify({ ok: true,
+      text: '1', artifacts: [] })) : deps.runEffect(step, invoke),
   });
   expect(prepare).toHaveBeenCalledExactlyOnceWith(reads, 1);
 });
@@ -304,7 +307,7 @@ it.skipIf(!hasDockerImage('mangekyo-calculation:1'))('uses Python handles for a 
   const authorize = vi.spyOn(host, 'authorizeHandles');
   const chartCode = `import mangekyo as mk, numpy as np\nfrom sympy import factor\nimport matplotlib.pyplot as plt\nrows = mk.attempts(subject='math'); rows.clear(); assert len(mk.attempts(subject='math')) == 1\ntry:\n    mk.attempts(subject='history')\nexcept ValueError:\n    pass\nelse:\n    raise RuntimeError("Undeclared read")\nassert not hasattr(mk, "mutate")\nprint(factor(12), mk.attempts(subject='math')[0]['id'])\nplt.plot(np.array([1, 2, 4])); plt.savefig("chart.png")\n`;
   provider((body, round) => {
-    if (!round) return [['run_calculation', { reads: [{ method: 'attempts', args: { subject: 'math' } }], code: chartCode }]];
+    if (!round) return [['run_sandbox', { reads: [{ method: 'attempts', args: { subject: 'math' } }], code: chartCode }]];
     if (round === 1) {
       const res = JSON.parse(body.messages.at(-1)!.content);
       expect.soft(res).toMatchObject({ ok: true, data: { text: '12 paper-a' }, artifacts: [{ name: 'chart.png', mediaType: 'image/png' }] });
@@ -319,7 +322,8 @@ it.skipIf(!hasDockerImage('mangekyo-calculation:1'))('uses Python handles for a 
     if (round === 3) {
       expect.soft(res).toEqual({ ok: true, data: radar, handle: expect.stringMatching(/^@res_/) });
       if (typeof res.handle !== 'string') return undefined;
-      return [['run_calculation', { inputs: [res.handle], code: "import json\nprint(json.loads(next(iter(inputs.values())))['data']['in_flight_todos']['item']['state'])" }]];
+      return [['run_sandbox', { inputs: [res.handle],
+        code: "import json\nprint(json.loads(next(iter(inputs.values())))['data']['in_flight_todos']['item']['state'])" }]];
     }
     expect.soft(res.data?.text?.trim()).toBe('ready');
     return undefined;
@@ -347,9 +351,11 @@ it('exposes unified save_belief catalog without legacy save_memory, recovers equ
   const host = binding(async (name, args) => (seen.push(name), name === 'open_learning' ? { ok: true, data: { opened: args } }
     : seen.filter(x => x === 'save_page').length === 1 ? toolFailure('evidence_not_opened', '先打开。', { tool: 'open_learning', args: { refs: ['source'] } }) : { ok: true, data: { saved: true } }));
   provider((body, r) => r === 0 ? [['save_page', { ref: 'page@1' }]] : r === 1 ? [['open_learning', { refs: 'source', lens: 'diagnose' }]]
-    : r === 2 ? [['save_page', { ref: 'page@2', title: '改' }]] : r === 3 ? [['run_calculation', { code: '1/0' }]]
-    : (expect(JSON.parse(body.messages.at(-1)!.content)).toMatchObject({ ok: false, code: 'invalid_args', next: { tool: 'run_calculation', args: {} }, message: expect.stringContaining('ZeroDivisionError') }), undefined));
-  await runCompanionTurn('测试恢复。', [], undefined, { ...deps, learningTools: host, runEffect: (step, invoke) => step.provider === 'tool:run_calculation'
+    : r === 2 ? [['save_page', { ref: 'page@2', title: '改' }]] : r === 3 ? [['run_sandbox', { code: '1/0' }]]
+    : (expect(JSON.parse(body.messages.at(-1)!.content)).toMatchObject({ ok: false, code: 'invalid_args', next: {
+      tool: 'run_sandbox', args: {} }, message: expect.stringContaining('ZeroDivisionError') }), undefined));
+  await runCompanionTurn('测试恢复。', [], undefined, { ...deps, learningTools: host, runEffect: (step, invoke) =>
+    step.provider === 'tool:run_sandbox'
     ? Promise.resolve(JSON.stringify({ ok: false, code: 'execution_failed', field: 'code', message: 'Traceback (most recent call last):\n  File "<study>", line 1\nZeroDivisionError: division by zero' })) : deps.runEffect(step, invoke) });
   expect(seen).toEqual(['save_page', 'open_learning', 'save_page']);
 });

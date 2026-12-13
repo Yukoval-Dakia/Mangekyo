@@ -8,11 +8,11 @@ import type { FirstTurnJitSlots } from './first-turn-jit.ts';
 import { composeConceptualSurgeryPrompt, type ConceptualSurgeryInput } from './skills/conceptual-surgery.ts';
 
 export type ProactivityMode = 'quiet' | 'balanced' | 'navigator';
-export type TeachingSkillCategory = 'bridge_extend' | 'proactive_intro' | 'background_research';
+export type TeachingSkillCategory = 'bridge_extend' | 'proactive_intro';
 export type TeachingSkillId =
   | 'companion' | 'knowledge-bridge' | 'boundary-probe' | 'spiral-revisit' | 'concept-crystallizer' | 'curiosity-seeder'
-  | 'gap-scout' | 'micro-sprint-guide' | 'living-asset-expander' | 'conceptual-surgery' | 'master-teacher-craft'
-  | 'exam-spec-intel' | 'grounded-corpus' | 'studio-critique-skill';
+  | 'gap-scout' | 'micro-sprint-guide' | 'conceptual-surgery' | 'master-teacher-craft'
+  | 'studio-critique-skill';
 export type MaintenanceAssetTemplateId = 'prereq_bridge_note' | 'confusion_contrast_card' | 'next_horizon_hook';
 export type TensionForkKind = 'general_vs_clever' | 'principle_vs_stoploss';
 /** Host-authoritative safety flags (carePaused/hasActiveRefusal/sealedAssessment) cannot be cleared by learner text. */
@@ -31,7 +31,7 @@ export type TeachingCraftSignals = {
   readonly studyMethodTemplate?: StudyMethodTemplateWire | null | undefined;
   readonly hasCompetingModel?: boolean | undefined; readonly conceptualSurgery?: ConceptualSurgeryInput | undefined;
   readonly wantsLateralIntuition?: boolean | undefined; readonly wantsMasterFirst30s?: boolean | undefined;
-  readonly wantsExamSpecIntel?: boolean | undefined; readonly tensionFork?: TensionForkKind | null | undefined;
+  readonly tensionFork?: TensionForkKind | null | undefined;
   readonly tensionContrast?: string | null | undefined;
   readonly dialoguePacing?: 'stop_grilling_anchor' | 'gentle_probe' | 'free_coexplore' | undefined;
 };
@@ -48,6 +48,14 @@ export type MaintenanceAssetTemplate = {
   readonly output: string; readonly prompt: string;
 };
 
+export const sessionTitlePrompt = teachingSkillBody('session-title');
+export const playbookDistillerPrompt = teachingSkillBody('playbook-distiller');
+const prepText = teachingSkillSections('classroom-prep');
+export function classroomPrepPrompt(firstLesson: boolean | undefined, rules: string) {
+  return firstLesson ? prepText('day-one').replace('{{rules}}', () => rules)
+    : prepText('standard').replace('{{genui}}', () => GENUI_CAPABILITY_REFERENCE);
+}
+
 export const companionText = teachingSkillSections('companion', 'guidance');
 
 const briefPatterns = ['直接说结论', '直接给结论', '别展开', '不要展开', '简短答', '不要扩展', '只回答这个'];
@@ -60,7 +68,7 @@ export const isPhaticGreeting = (text: string): boolean => {
 const lostPatterns = ['不知道从哪学', '接下来学什么', '怎么入门', '帮我规划路线', '帮我规划学习路线'];
 const lateralPatterns = ['换个角度', '换种说法', '打个比方', '生活类比', '直观理解', '直觉上', '几何意义', '几何画面', '极限情况', '看特例', '形象一点'];
 const first30sPatterns = ['第一步怎么想', '怎么想到这一步', '怎么想到这步', '从哪下手', '怎么破题', '找题眼', '题眼在哪', '起手思路', '答案看懂了', '怎么切入'];
-const examSpecPatterns = ['考纲', '考试大纲', '题型结构', '分值配比', '采分点', '评分标准', '评分细则', '超纲', '考不考', '考试范围', '地区卷', '考情'];
+
 const hasAny = (text: string, patterns: readonly string[]) => {
   const clean = text.replace(/\p{Cf}/gu, '');
   return patterns.some(p => clean.includes(p));
@@ -155,7 +163,6 @@ export function inferTeachingCraftSignals(input: TeachingCraftInferenceInput): T
     learnerLostOrExploring: flag(Boolean(question && hasAny(question, lostPatterns)), o.learnerLostOrExploring),
     wantsLateralIntuition: flag(Boolean(question && hasAny(question, lateralPatterns)), o.wantsLateralIntuition),
     wantsMasterFirst30s: flag(Boolean(question && hasAny(question, first30sPatterns)), o.wantsMasterFirst30s),
-    wantsExamSpecIntel: flag(Boolean(question && hasAny(question, examSpecPatterns)), o.wantsExamSpecIntel),
     tensionFork: o.tensionFork ?? (question ? inferTensionFork(question) : undefined),
   };
 }
@@ -172,8 +179,8 @@ export function resolveProactivityMode(signals: TeachingCraftSignals): Proactivi
 
 const TEACHING_SKILL_ORDER: readonly TeachingSkillId[] = [
   'companion', 'knowledge-bridge', 'boundary-probe', 'spiral-revisit', 'concept-crystallizer', 'curiosity-seeder',
-  'gap-scout', 'micro-sprint-guide', 'living-asset-expander', 'conceptual-surgery', 'master-teacher-craft',
-  'exam-spec-intel', 'grounded-corpus', 'studio-critique-skill',
+  'gap-scout', 'micro-sprint-guide', 'conceptual-surgery', 'master-teacher-craft',
+  'studio-critique-skill',
 ];
 
 export function createTeachingSkillRegistry(playbooks?: readonly PlaybookSkillInput[]): SkillRegistry {
@@ -222,20 +229,17 @@ export function selectTeachingSkills(signals: TeachingCraftSignals): TeachingSki
   }
   if (mode === 'quiet' || signals.dialoguePacing === 'free_coexplore') return { mode, skills: [], estimatedTokens: 0 };
   const canCrystallize = signals.hasWriteTools === true && (signals.historyTurnCount ?? 0) >= 4;
-  let primary: Exclude<TeachingSkillId, 'living-asset-expander'>;
-  let secondary: Exclude<TeachingSkillId, 'living-asset-expander'> | undefined;
+  let primary: TeachingSkillId;
+  let secondary: TeachingSkillId | undefined;
   const wantsMaster = signals.wantsLateralIntuition === true || signals.wantsMasterFirst30s === true;
   const hasMistake = signals.hasOldMistake === true || signals.hasMisconception === true;
   const hasBridge = signals.hasBridgeEvidence === true || signals.hasMasteredAnchor === true;
   if (mode === 'navigator') {
     primary = 'micro-sprint-guide';
-    secondary = hasMistake ? 'gap-scout' : signals.wantsExamSpecIntel === true ? 'exam-spec-intel' : 'curiosity-seeder';
+    secondary = hasMistake ? 'gap-scout' : 'curiosity-seeder';
   } else if (signals.hasCompetingModel === true) {
     primary = 'conceptual-surgery';
-    secondary = wantsMaster ? 'master-teacher-craft' : signals.wantsExamSpecIntel === true ? 'exam-spec-intel' : 'boundary-probe';
-  } else if (signals.wantsExamSpecIntel === true) {
-    primary = 'exam-spec-intel';
-    secondary = wantsMaster ? 'master-teacher-craft' : hasMistake ? 'spiral-revisit' : hasBridge ? 'knowledge-bridge' : 'boundary-probe';
+    secondary = wantsMaster ? 'master-teacher-craft' : 'boundary-probe';
   } else if (wantsMaster) {
     primary = 'master-teacher-craft';
     secondary = hasBridge ? 'knowledge-bridge' : 'boundary-probe';
@@ -520,21 +524,9 @@ export {
 } from './skills/conceptual-surgery.ts';
 export {
   buildFallbackMasterFirst30s, composeLateralIntuitionPrompt, composeMasterFirst30sPrompt, LATERAL_CHANNEL_LABELS,
-  parseMasterFirst30s, type LateralIntuitionAnchorRef, type LateralIntuitionChannel, type LateralIntuitionPromptInput,
+  type LateralIntuitionAnchorRef, type LateralIntuitionChannel, type LateralIntuitionPromptInput,
   type MasterFirst30sCard,
 } from './skills/master-teacher-craft.ts';
-export const EXAM_SPEC_INTEL_SKILL_PROMPT = teachingSkillBody('exam-spec-intel');
-export const GROUNDED_CORPUS_SKILL_PROMPT = teachingSkillBody('grounded-corpus');
-export {
-  resolveExamSpecIntel, sanitizePublicQuery, type ExamIntelAuthorityTier, type ExamIntelQuestionSlot, type ExamIntelSource,
-  type ExamSpecIntelProfile, type ExamSpecIntelQuery, type ExamSpecIntelResult, type ExternalSearchHit,
-  type ExternalSearchProvider,
-} from './skills/exam-spec-intel.ts';
-export {
-  BUILTIN_PUBLIC_DOMAIN_CORPUS, composeGroundedReadingQuestion, fetchGroundedPassage, verifyPassageVerbatim,
-  type CorpusFetchProvider, type GroundedCorpusQuery, type GroundedPassage, type GroundedReadingPartInput,
-  type GroundedReadingQuestionPayload, type PassageVerbatimVerification,
-} from './skills/grounded-corpus.ts';
 export {
   buildStudioCritiquePrompt, runStudioCritiqueSkill, studioCritiqueSkillSpec,
   type StudioCritiqueAction, type StudioCritiqueSkillInput, type StudioCritiqueSkillOutput,

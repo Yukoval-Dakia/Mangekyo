@@ -15,7 +15,7 @@ export function teachingToolResult(value: unknown, meta: ResultMeta = {}, publis
     payload.ok === false || payload.state === 'rejected' || payload.isError === true || typeof payload.error === 'string'
   );
   const result = publish && !isError
-    ? publish.archive.publish(publish.name, publish.step, content, undefined, publish.name === 'python' ? 'calc' : 'res')
+    ? publish.archive.publish(publish.name, publish.step, content, undefined, publish.name === 'run_sandbox' ? 'calc' : 'res')
     : { content };
   return { ...result, ...meta, isError } satisfies ToolExecutionOutput;
 }

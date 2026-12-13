@@ -29,21 +29,22 @@ it('buildCompanionTurnMessages preserves static systemMessages[0] (B0/B1/B2/B5) 
 it('bounds large Python and Exa results while keeping tool pairs and the newest result', () => {
   const results = createToolResultArchive(), previews = new WeakMap();
   const result = (name: string, output: string, step: number) => {
-    const {content, preview} = results.publish(name, step, output, 800, name === 'python' ? 'calc' : 'res');
+    const {content, preview} = results.publish(name, step, output, 800, name === 'run_sandbox' ? 'calc' : 'res');
     const message = {role:'tool' as const, tool_call_id:name, content};
     previews.set(message, preview);
     return message;
   };
   const user = { role: 'user', content: 'u'.repeat(22000) } as const;
-  const earlier = { role: 'assistant', tool_calls: [toolCall('python', 'python', {}), toolCall('exa_search', 'exa_search', {})], content: null,
+  const earlier = { role: 'assistant', tool_calls: [toolCall('run_sandbox', 'run_sandbox', {}), toolCall('exa_search',
+    'exa_search', {})], content: null,
     providerTurn: { protocol: 'anthropic', content: [{ type: 'thinking', signature: 'fixture' }] } } satisfies StudyMessage;
   const current = { role: 'assistant', tool_calls: [toolCall('read_workspace', 'read_workspace', {})], content: null } satisfies StudyMessage;
   const large = 'text read '.repeat(1150);
   const latest = result('read_workspace', large, 5);
-  const messages = [user, earlier, result('python', large, 1), result('exa_search', large, 2), current, latest];
+  const messages = [user, earlier, result('run_sandbox', large, 1), result('exa_search', large, 2), current, latest];
   const projected = projectWorkspaceContext(messages, previews);
   expect(Buffer.byteLength(JSON.stringify(projected))).toBeLessThanOrEqual(48 * 1024);
-  expect(projected.slice(1)).toMatchObject([earlier, { tool_call_id: 'python' }, { tool_call_id: 'exa_search' }, current, latest]);
+  expect(projected.slice(1)).toMatchObject([earlier, { tool_call_id: 'run_sandbox' }, { tool_call_id: 'exa_search' }, current, latest]);
   expect(projected[1]).toBe(earlier);
   const {handle} = JSON.parse(projected[2]!.content!);
   expect(handle).toMatch(/^@calc_/);

@@ -6,7 +6,7 @@ import { assessmentQuote } from './assessment-evidence.ts';
 export { assessmentQualityIssues } from './assessment-quality.ts';
 import { assessmentQualityIssues, type QuestionQualityIssue } from './assessment-quality.ts';
 import { runIsolatedPythonCheck, type PythonCheckVerifier } from '../python-ast-check.ts';
-import { buildStudyToolSpecs } from '../agent-tools.ts';
+import { buildSearchSpecs } from '../agent-tools.ts';
 import { createSimpleEffectLedger, forwardProgress } from '../authoring-shared.ts';
 import type { TeachingDependencies } from '../index.ts';
 
@@ -213,15 +213,14 @@ export async function assessWithAgent(
   const gated = spans.size > 0 || gateFields.some(field => input[field] !== undefined);
   const maximum = input.critique || input.maximum === null ? undefined : input.maximum ?? parseRubricMaximum(input.rubric);
   const pinnedQuery = options.publicSearchQuery?.trim();
-  const specs = buildStudyToolSpecs({
+  const specs = buildSearchSpecs({
     allowSearch: Boolean(pinnedQuery) && options.allowSearch === true, publishArchive: true,
     ...(options.exaApiKey ? { exaApiKey: options.exaApiKey } : {}), ...(pinnedQuery ? { pinnedQuery } : {}),
-    pythonDesc: '在隔离的 Python 中运算，以 print 输出结果。',
     searchDesc: `通过 Exa 搜索公开参考资料。${pinnedQuery ? `本轮只会检索学生指定的公开主题：${pinnedQuery}` : ''}`,
     summarizeResult: (_name, a, o) => `Exa 检索 · ${String(a.query ?? '').slice(0, 150)}\n${o.slice(0, 1400)}`,
   });
   const verify = options.verifyPython ?? runIsolatedPythonCheck;
-  const registry = new ToolRegistry({ specs: specs.filter(tool => tool.name === 'exa_search'), toolSurface: { kind: 'resident', archive: true } });
+  const registry = new ToolRegistry({ specs, toolSurface: { kind: 'resident', archive: true } });
   if (!input.critique) registry.register<{ expression: string }>({
     name: 'python_check', label: 'Python 验算', access: 'serial', journaled: false,
     description: '执行有界 Python 表达式并检查布尔断言。支持算术、比较及安全数学函数。',

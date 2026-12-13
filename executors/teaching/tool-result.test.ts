@@ -4,7 +4,7 @@ import { teachingToolResult } from './tool-result.ts';
 
 it('classifies errors before publishing and preserves legacy receipts, previews and delivery offsets', () => {
   const archive = createToolResultArchive();
-  const publish = { archive, name: 'python', step: 7 };
+  const publish = { archive, name: 'run_sandbox', step: 7 };
   for (const value of [{ ok: false, message: 'x'.repeat(10_000) }, { error: 'failed' }, { state: 'rejected' }, { isError: true }]) {
     expect(teachingToolResult(value, {}, publish)).toEqual({ content: JSON.stringify(value), isError: true });
   }

@@ -1,3 +1,6 @@
+import { openCapturePapers } from '../../classroom-workbook/capture-papers.ts';
+import { createStudioCommandHooks } from '../../core/command-hooks.ts';
+import { queuedVision } from '../../classroom-workbook/test/fixtures/queued-vision.ts';
 import { createRequire } from 'node:module';
 import { expect, it } from 'vitest';
 import type { Db } from '@mangekyo/kernel/host-api';
@@ -27,13 +30,14 @@ const studentStep = (text: string, bbox: PaperBox) => ({
 const local = (name: string, run: (db: Db) => Promise<void>) =>
   it(name, { timeout: 30_000 }, () => withLearnerDatabase(studioLearner, run, { postgres: Boolean(testDatabaseUrl) }));
 
-type Options = { readonly emptyFine?: true; readonly breakTransport?: true; readonly revoke?: true };
+type Options = { readonly emptyFine?: true; readonly breakTransport?: true; readonly revoke?: true; readonly rollback?: true };
 type View = { readonly revision: number; readonly pages: readonly { readonly width: number; readonly height: number;
   readonly assessment: { readonly steps: readonly { readonly text: string; readonly id: string;
     readonly evidenceCropRef: { readonly bbox: PaperBox } }[] } }[] };
 
 async function withReturnedPaper(db: Db, options: Options, run: (fixture: {
   readonly sourceId: string; readonly sent: readonly (readonly Buffer[])[]; readonly origin: string; readonly url: string;
+  readonly diagnose: () => Promise<Response>;
   readonly slotImage: string; readonly outside: PaperBox; readonly fourthSlot: PaperBox;
   readonly sheet: { readonly width: number; readonly height: number };
 }) => Promise<void>) {
@@ -62,7 +66,7 @@ async function withReturnedPaper(db: Db, options: Options, run: (fixture: {
   config.writeSettings({ version: 2, activeProviderId: vision.id, mcpServers: [], allowSearch: false, providers: [vision], routes: { vision: vision.id } });
   config.writeAccess({ version: 1, routes: { [vision.id]: { enabled: true, baseUrl: vision.baseUrl, protocol: vision.protocol,
     revision: 'vision-grant-2', credentialRevision: vision.credentialRevision } } });
-  const { papers, studio, workbook } = await openActivityCaptureStudio(db);
+  const { activity, capture, papers, studio, workbook } = await openActivityCaptureStudio(db);
   const { origin } = studio;
   try {
     ({ id: paperId } = await workbook.save({ requestId: 'man25-diagnostic', title: '题位诊断卷',
@@ -116,13 +120,36 @@ async function withReturnedPaper(db: Db, options: Options, run: (fixture: {
     expect(sent).toEqual([]);
     expect(await(await fetch(url,{headers:auth})).json()).toMatchObject({pages:[{canDiagnosePdf:true,assessment:{steps:[],grader_audit:[]}}],});
     expect(sent).toEqual([]);
-    await run({ sourceId, origin, url, slotImage, outside, fourthSlot: fourth.bbox, sent, sheet });
+    const diagnose = async () => {
+      const count = sent.length;
+      const response = await post(url + '/diagnostic', { sourceId });
+      if (response.status !== 202) return response;
+      const pending = await response.json() as { generation: string };
+      expect(pending).toMatchObject({ state: 'pending', generation: expect.any(String) });
+      const poll = () => post(url + '/diagnostic', { sourceId, generation: pending.generation });
+      expect(await (await poll()).json()).toEqual(pending);
+      expect(await (await post(url + '/diagnostic', { sourceId })).json()).toEqual(pending);
+      expect((await post(url + '/diagnostic', { sourceId, generation: 'stale' })).status).toBe(409);
+      expect(sent).toHaveLength(count);
+      const ref = await queuedVision(db, sourceId);
+      if (options.rollback) {
+        const worker = openCapturePapers(db, capture, activity, createStudioCommandHooks({
+          afterFactsChanged: async () => { throw new Error('temporary publish failure'); },
+        }));
+        await expect(worker.executePageVision(ref, false)).rejects.toThrow('temporary publish failure');
+        expect(await (await poll()).json()).toEqual(pending);
+        expect(sent).toHaveLength(4);
+      }
+      await papers.executePageVision(ref, false);
+      await papers.executePageVision(ref, false);
+      return poll();
+    };
+    await run({ diagnose, sourceId, origin, url, slotImage, outside, fourthSlot: fourth.bbox, sent, sheet });
   } finally { await studio.close(); config.close(); await model.close(); }
 }
 
 local('MAN-13/25 reads every slot, refines only three wrong questions, resumes known empty, and erases the receipts', db =>
-  withReturnedPaper(db, { emptyFine: true }, async ({ sourceId, origin, url, slotImage, outside, fourthSlot, sent, sheet }) => {
-    const diagnose = () => post(url + '/diagnostic', { sourceId });
+  withReturnedPaper(db, { emptyFine: true }, async ({ diagnose, sourceId, origin, url, slotImage, outside, fourthSlot, sent, sheet }) => {
     const empty = await diagnose();
     expect(empty.status, empty.ok ? '' : await empty.clone().text()).toBe(409);
     expect(await empty.json()).toMatchObject({ code: 'pdf_diagnostic_empty' });
@@ -176,9 +203,9 @@ local('MAN-13/25 reads every slot, refines only three wrong questions, resumes k
   }));
 
 local('MAN-25 never resends an unclear transport effect on another explicit diagnostic request', db =>
-  withReturnedPaper(db, { breakTransport: true }, async ({ sourceId, url, sent }) => {
+  withReturnedPaper(db, { breakTransport: true }, async ({ diagnose, sourceId, sent }) => {
     for (let i = 0; i < 2; i++) {
-      const response = await post(url + '/diagnostic', { sourceId });
+      const response = await diagnose();
       expect(response.status).toBe(409);
       expect(await response.json()).toMatchObject({ code: 'pdf_diagnostic_outcome_unknown' });
     }
@@ -186,10 +213,16 @@ local('MAN-25 never resends an unclear transport effect on another explicit diag
   }));
 
 local('MAN-25 stops diagnostic sends and publication when the original issuance access changes mid-call', db =>
-  withReturnedPaper(db, { revoke: true }, async ({ sourceId, url, sent }) => {
-    const response = await post(url + '/diagnostic', { sourceId });
+  withReturnedPaper(db, { revoke: true }, async ({ diagnose, sourceId, sent }) => {
+    const response = await diagnose();
     expect(response.status).toBe(409);
     expect(sent).toHaveLength(1);
     const { rows } = await db.query('SELECT rev FROM fact_revs WHERE fact_id=$1', [sourceId]);
     expect(rows).toEqual([{ rev: 1 }]);
+  }));
+
+local('MAN-298 retries a rolled-back PDF publication on another worker without resending any vision stage', db =>
+  withReturnedPaper(db, { rollback: true }, async ({ diagnose, sent }) => {
+    expect((await diagnose()).status).toBe(200);
+    expect(sent).toHaveLength(4);
   }));

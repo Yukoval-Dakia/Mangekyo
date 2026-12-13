@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, formatLearnerError } from '../api';
 import { ReadState, useResource } from '../workspace';
 import { ExamPostmortem, type Postmortem } from './exam-postmortem';
@@ -33,26 +33,54 @@ export function PaperOverlayReview({ path, runId }: { readonly path: string; rea
   const [error, setError] = useState('');
   const view = resource.error ? undefined : latest ?? resource.data;
   const busy = busyMode !== null;
-  const inFlight = useRef(false);
+  const inFlight = useRef<AbortController | null>(null);
+  useEffect(() => {
+    setLatest(undefined);
+    setBusyMode(null);
+    setError('');
+    return () => {
+      inFlight.current?.abort();
+      inFlight.current = null;
+    };
+  }, [path, runId]);
 
   async function runAction(
     mode: 'save' | 'diagnose', endpoint: string, body: object, fallbackError: string,
   ) {
     if (inFlight.current) return false;
-    inFlight.current = true;
+    const controller = new AbortController();
+    inFlight.current = controller;
+    const { signal } = controller;
     setBusyMode(mode);
     setError('');
     try {
-      setLatest(await api<View>(endpoint, { method: 'POST', body: { ...(runId ? { runId } : {}), ...body } }));
+      const payload = { ...(runId ? { runId } : {}), ...body };
+      type Pending = { state: 'pending'; generation: string };
+      const request = (input: object) => api<View | Pending>(endpoint, { method: 'POST', body: input, signal });
+      let result = await request(payload);
+      for (let i = 0; 'state' in result && i < 20; i++) {
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        signal.throwIfAborted();
+        result = await request({ ...payload, generation: result.generation });
+      }
+      signal.throwIfAborted();
+      if ('state' in result) {
+        setError('本页仍在后台分析，稍后刷新复盘即可查看。');
+        return false;
+      }
+      setLatest(result);
       return true;
     } catch (failure) {
+      if (signal.aborted) return false;
       setError(formatLearnerError(failure, fallbackError));
       setLatest(undefined);
       resource.reload();
       return false;
     } finally {
-      inFlight.current = false;
-      setBusyMode(null);
+      if (inFlight.current === controller) {
+        inFlight.current = null;
+        setBusyMode(null);
+      }
     }
   }
 

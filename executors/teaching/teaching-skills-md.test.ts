@@ -22,7 +22,7 @@ const SKILL_BUDGET_TOKENS = 450;
 const SKILL_BODY_TOKEN_CAP = 300;
 const DESCRIPTION_CHAR_CAP = 200;
 const SKILL_ROLES: ReadonlySet<string> = new Set(['primary', 'secondary', 'background']);
-const SKILL_CATEGORIES: ReadonlySet<string> = new Set(['bridge_extend', 'proactive_intro', 'background_research']);
+const SKILL_CATEGORIES: ReadonlySet<string> = new Set(['bridge_extend', 'proactive_intro']);
 
 type SkillFile = Readonly<{ dir: string; document: SkillDocument }>;
 
@@ -103,14 +103,11 @@ it('declares allowed-tools only from the real normalized tool set and treats exa
     }
   }
 
-  // exa_search only exists once public search is enabled, so it must stay out of resident host tools
-  // and must be declared by the single search-fact skill instead of every skill that mentions evidence.
   expect(Object.keys(hostDefinitions)).not.toContain('exa_search');
-  expect(declaredBy.get('exa_search')).toEqual(['exam-spec-intel']);
+  expect(declaredBy.has('exa_search')).toBe(false);
 
   // allowed-tools stays advisory: skill selection never consults it, so quiet/no-search turns keep working.
   expect(selectTeachingSkills({ prefersBrief: true })).toMatchObject({ mode: 'quiet', skills: [], estimatedTokens: 0 });
-  expect(selectTeachingSkills({ wantsExamSpecIntel: true }).primary?.id).toBe('exam-spec-intel');
 });
 
 it('keeps the fixed 450-token slot budget degrading conceptual-surgery plus master-teacher-craft predictably', () => {

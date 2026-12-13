@@ -1,7 +1,8 @@
 import { isRecord, type CanonicalEvidenceSliceV1, type Json } from '@mangekyo/kernel';
+import { pythonAttemptSelection } from './python-attempt-selection.ts';
 import type { ToolArgs } from './learning-tools.ts';
 
-const sdkMethods = {
+export const sdkMethods = {
   attempts: ['since', 'subject', 'paper_ids'], forgetting_risks: ['horizon_hours'], kg_prereqs: ['kc_id', 'depth'],
   questions: ['kc_ids', 'answer_exposed', 'limit'], evidence_slice: ['exam_pacing', 'since', 'paper_ids', 'exam_pacing_items'],
 } as const;
@@ -56,21 +57,18 @@ const sdkFields = {
   limit: { type: 'integer', minimum: 1, maximum: 30 },
 } as const;
 
-export const runCalculationDefinition = { type: 'function' as const, function: {
-  name: 'run_calculation',
-  description: '在隔离 Python 中统计、验算或生成图表。print 输出，绘图保存 PNG。在 reads 声明所需的 mangekyo 只读查询，代码中用相同参数。inputs 字典按本轮 @res_ 或 @calc_ 句柄取值。',
-  parameters: { type: 'object', additionalProperties: false, required: ['code'], properties: {
-    code: { type: 'string', minLength: 1, maxLength: 20_000 },
-    inputs: { type: 'array', maxItems: 8, items: { type: 'string' } },
-    reads: { type: 'array', maxItems: 8, items: { oneOf: Object.entries(sdkMethods).map(([method, fields]) => ({
-      type: 'object', required: ['method', 'args'], additionalProperties: false, properties: {
-        method: { type: 'string', enum: [method] },
-        args: { type: 'object', additionalProperties: false, ...(method === 'kg_prereqs' && { required: ['kc_id'] }),
-          properties: Object.fromEntries(fields.map(field => [field, sdkFields[field]])) },
-      },
-    })) } },
-  } },
-} };
+export const sandboxFields = {
+  code: { type: 'string', minLength: 1, maxLength: 20_000 },
+  attempts: pythonAttemptSelection,
+  inputs: { type: 'array', maxItems: 8, items: { type: 'string' } },
+  reads: { type: 'array', maxItems: 8, items: { oneOf: Object.entries(sdkMethods).map(([method, fields]) => ({
+    type: 'object', required: ['method', 'args'], additionalProperties: false, properties: {
+      method: { type: 'string', enum: [method] },
+      args: { type: 'object', additionalProperties: false, ...(method === 'kg_prereqs' && { required: ['kc_id'] }),
+        properties: Object.fromEntries(fields.map(field => [field, sdkFields[field]])) },
+    },
+  })) } },
+};
 
 function validField(field: keyof typeof sdkFields, value: unknown): boolean {
   const schema = sdkFields[field];

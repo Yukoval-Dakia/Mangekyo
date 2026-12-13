@@ -1,5 +1,4 @@
 import { teachingSkillSections } from '../skill-content.ts';
-import { isRecord } from '@mangekyo/kernel';
 import { clipText } from '../authoring-shared.ts';
 
 export type LateralIntuitionChannel = 'extreme_case' | 'geometric_picture' | 'life_analogy';
@@ -51,23 +50,6 @@ export function composeMasterFirst30sPrompt(input: { readonly prompt: string; re
     craftText('candidate-openings'),
     craftText('tempting-dead-end'),
   ].join('\n');
-}
-
-export function parseMasterFirst30s(raw: unknown): MasterFirst30sCard | undefined {
-  if (!isRecord(raw)) return undefined;
-  const problemEye = clipText(raw.problemEye ?? raw.problem_eye ?? raw.eye, 160);
-  const rawOpenings = raw.candidateOpenings ?? raw.candidate_openings ?? raw.openings;
-  const candidateOpenings = Array.isArray(rawOpenings)
-    ? rawOpenings.map(item => clipText(item, 140)).filter(Boolean).slice(0, 3)
-    : typeof rawOpenings === 'string' && clipText(rawOpenings, 140) ? [clipText(rawOpenings, 140)] : [];
-  const rawDead = raw.temptingDeadEnd ?? raw.tempting_dead_end ?? raw.deadEnd;
-  const trap = typeof rawDead === 'string' ? clipText(rawDead, 160)
-    : isRecord(rawDead) ? clipText(rawDead.trap ?? rawDead.path ?? rawDead.summary, 160) : '';
-  const retreatSignal = typeof rawDead === 'string'
-    ? clipText(raw.retreatSignal ?? raw.retreat_signal ?? '列式两步后仍消不掉关键未知量时立刻停手换路', 140)
-    : isRecord(rawDead) ? clipText(rawDead.retreatSignal ?? rawDead.retreat_signal ?? rawDead.signal, 160) : '';
-  if (!problemEye || !candidateOpenings.length || !trap) return undefined;
-  return { problemEye, candidateOpenings, temptingDeadEnd: { trap, retreatSignal: retreatSignal || '推演两步发现表达式越来越臃肿且未用到关键条件时立刻撤退。' } };
 }
 
 export function buildFallbackMasterFirst30s(input: { readonly prompt?: string; readonly rubric?: string; readonly explanation?: string | null }): MasterFirst30sCard | undefined {

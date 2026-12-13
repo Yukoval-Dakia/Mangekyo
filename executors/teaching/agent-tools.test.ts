@@ -4,7 +4,8 @@ import { PassThrough } from 'node:stream';
 import { ChildProcess, spawn } from 'node:child_process';
 import { createMcpToolSpecs, createToolResultArchive, ToolRegistry, type McpPort } from '@mangekyo/executor-agent-platform';
 import { createStudyTools, readPythonEnvelope } from './agent-tools.ts';
-import { createLearningTurnAdapter as createLearningTurn, learningHostDefinitions, publishLearningWithArchive } from './learning-tools.ts';
+import { createLearningTurnAdapter as createLearningTurn, learningHostDefinitions, publishLearningWithArchive,
+  sandboxSpec } from './learning-tools.ts';
 import { watchFetch } from './test/chat.ts';
 import { hasDockerImage } from './test/docker.ts';
 
@@ -16,6 +17,16 @@ vi.mock('node:dns/promises', async importOriginal => {
   const original = await importOriginal<typeof import('node:dns/promises')>();
   return { ...original, lookup: vi.fn(async () => [{ address: '104.18.32.7', family: 4 }]) };
 });
+async function sandbox(tools: ReturnType<typeof createStudyTools>, code: string) {
+  const spec = sandboxSpec('model', undefined, tools);
+  expect(spec.name).toBe('run_sandbox');
+  const output = await spec.execute({ code }, {
+    round: 0, step: 1, callId: 'calc', priorRead: Promise.resolve(), archive: createToolResultArchive(),
+  });
+  if (typeof output !== 'string' && 'kind' in output) throw new Error('Unexpected sandbox suspension');
+  return JSON.parse(typeof output === 'string' ? output : output.content);
+}
+
 const OK_ENVELOPE = '\n__MANGEKYO_RESULT__' + JSON.stringify({ status: 'ok', stdout: 'done', stderr: '', files: {}, images: {} }) + '\n';
 
 function fakeDockerChild(closeCode: number | null, stdoutText = '') {
@@ -38,16 +49,16 @@ it('reclaims the container on non-zero docker exit but not on exit 0', async () 
     return child;
   });
   const tools = createStudyTools();
-  expect(await tools.execute('python', { code: 'print(1)' })).toMatchObject({ ok: false });
+  expect(await sandbox(tools, 'print(1)')).toMatchObject({ ok: false });
   expect(spawnMock.mock.calls.filter(c => c[1]?.[0] === 'rm')).toHaveLength(1);
   spawnMock.mockClear();
   spawnMock.mockImplementationOnce(() => fakeDockerChild(0, OK_ENVELOPE));
-  expect(typeof await tools.execute('python', { code: 'print(1)' })).toBe('string');
+  expect(await sandbox(tools, 'print(1)')).toMatchObject({ ok: true, data: { text: 'done' } });
   expect(spawnMock.mock.calls.filter(c => c[1]?.[0] === 'rm')).toHaveLength(0);
 });
 
 it('exposes scratch tools, round-trips Unicode files, and enforces path/quota/argument bounds', async () => {
-  const scratch = ['python', 'read_file', 'write_file'];
+  const scratch = [ 'read_file', 'write_file'];
   for (const cred of [{}, { exaApiKey: 'secret' }]) {
     expect([...createStudyTools(cred).names]).toEqual(scratch);
     expect([...createStudyTools({ ...cred, allowSearch: true }).names]).toEqual([...scratch, 'exa_search']);
@@ -76,8 +87,8 @@ it('exposes scratch tools, round-trips Unicode files, and enforces path/quota/ar
   const send = watchFetch();
   expect(await tools.execute('nope', {})).toMatchObject({ ok: false, code: 'tool_unavailable' });
   expect(JSON.stringify(await tools.execute('x'.repeat(100_000), {})).length).toBeLessThan(700);
-  expect(await tools.execute('python', { code: '' })).toMatchObject({ ok: false, code: 'invalid_args' });
-  expect(await tools.execute('python', { code: 'x'.repeat(20_001) })).toMatchObject({ ok: false, code: 'budget_or_limit' });
+  expect(await sandbox(tools, '')).toMatchObject({ ok: false, code: 'invalid_args' });
+  expect(await sandbox(tools, 'x'.repeat(20_001))).toMatchObject({ ok: false, code: 'limit_exceeded' });
   expect(await tools.execute('exa_search', { query: 'wind' })).toMatchObject({ ok: false, code: 'tool_unavailable' });
   expect(send).not.toHaveBeenCalled();
 });
@@ -101,7 +112,7 @@ it('calls Exa with bounded fields, hides credentials on success/401, and handles
   expect(JSON.stringify(errOut)).not.toContain('secret-key');
 
   const archive = createToolResultArchive();
-  const archived = publishLearningWithArchive(archive, 'run_calculation', 1, 'plain '.repeat(1500), []);
+  const archived = publishLearningWithArchive(archive, 'run_sandbox', 1, 'plain '.repeat(1500), []);
   expect(JSON.parse(archived.content)).toMatchObject({ ok: true, archived: true, handle: expect.stringMatching(/^@calc_/), preview: { head: expect.any(String), tail: expect.any(String) }, next: { tool: 'open_tool_result', args: { handle: expect.stringMatching(/^@calc_/), start: 600 } } });
   expect(JSON.parse(publishLearningWithArchive(archive, 'read_context', 2, 'null'.padEnd(8500, ' '), []).content)).toMatchObject({ ok: true, archived: true });
   const turn = createLearningTurn({ definitions: learningHostDefinitions(false, ['tutoring']), execute: vi.fn(), writeKeys: () => [], preparePython: vi.fn(), authorizeHandles: async () => ({ ok: true }), writes: () => [] }, 'm');
@@ -146,9 +157,27 @@ it.skipIf(!hasDockerImage('python:3.12-alpine', { timeout: 3_000 }))(
     try {
       const tools = createStudyTools();
       await tools.execute('write_file', { name: 'data.txt', content: 'sea breeze\n' });
-      const output = await tools.execute('python', { code: 'from pathlib import Path\nprint(Path("data.txt").read_text().upper())\nPath("result.txt").write_text("42")' });
-      expect(output).toContain('SEA BREEZE');
-      expect(output).toContain('files: data.txt, result.txt');
+      const output = await sandbox(tools,
+        'from pathlib import Path\nprint(Path("data.txt").read_text().upper())\nPath("result.txt").write_text("42")');
+      expect(output.data.text).toContain('SEA BREEZE');
+      expect(output.artifacts).toMatchObject([{ name: 'data.txt' }, { name: 'result.txt' }]);
+      const id = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+      const attempts = { refs: [{ id }] };
+      const ctx = { round: 1, step: 2, callId: 'refs', priorRead: Promise.resolve(), archive: createToolResultArchive() };
+      const args = { code: 'import mangekyo as mk\nprint(mk.attempts()[0]["id"])', attempts };
+      expect(await sandboxSpec().execute(args, ctx)).toMatchObject({ isError: true });
+      const authorized = sandboxSpec('model', undefined, tools, async selection => {
+        expect(selection).toEqual(attempts);
+        return {
+          ok: true, rows: [{ id, submitted_at: '2026-01-01', results: [] }], issues: [],
+          witnesses: [{ id, rev: 2, epoch: '1', type: 'activity.workbookAttempt' }],
+        };
+      });
+      const result = await authorized.execute(args, ctx);
+      if (typeof result !== 'string' && 'kind' in result) throw new Error('Unexpected sandbox suspension');
+      expect(JSON.parse(typeof result === 'string' ? result : result.content)).toMatchObject({
+        ok: true, data: { text: id, sources: [{ id, rev: 2 }] },
+      });
       expect(await tools.execute('read_file', { name: 'result.txt' })).toBe('42');
     } finally {
       if (previous === undefined) delete process.env.MANGEKYO_CODE_SANDBOX_IMAGE;

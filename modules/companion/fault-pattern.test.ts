@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { formatInhibitionAnchor, INHIBITION_ANCHOR_MAX_CHARS, projectFaultPatterns } from './views/fault-pattern.ts';
 import { isLateralIntuitionKind, projectHelpExposure } from '@mangekyo/module-activity/views/help-exposure';
 import { helpExposure } from '../activity/views/help-exposure-values.ts';
-import { buildFallbackMasterFirst30s, composeConceptualSurgeryPrompt, composeLateralIntuitionPrompt, parseMasterFirst30s, selectTeachingSkills, shouldActivateConceptualSurgery } from '../../executors/teaching/teaching-skills.ts';
+import { buildFallbackMasterFirst30s, composeConceptualSurgeryPrompt, composeLateralIntuitionPrompt,
+  selectTeachingSkills, shouldActivateConceptualSurgery } from '../../executors/teaching/teaching-skills.ts';
 
 const ref = (n: string) => ({ id: factId(n.padStart(26, '0')), rev: 1 as Revision });
 
@@ -48,8 +49,6 @@ describe('MAN-9 FaultPattern, Inhibition Anchors & Master-Teacher Craft', () => 
     expect(lateral).toContain('mount_artifact');
     expect(lateral).toContain('配速表读数');
 
-    const parsed = parseMasterFirst30s({ problem_eye: '看到对称区间立刻检查奇偶性', candidate_openings: ['先拆奇偶项', '再换元化简'], tempting_dead_end: { trap: '直接硬求原函数', retreat_signal: '展开超三行未见化简立即撤退' } });
-    expect(parsed?.problemEye).toBe('看到对称区间立刻检查奇偶性');
     expect(buildFallbackMasterFirst30s({ explanation: '先看守恒量。再列能量方程。' })?.candidateOpenings.length).toBeGreaterThan(0);
   });
 });

@@ -25,7 +25,7 @@ title: 受力分析工作法
 category: bridge_extend
 role: primary
 description: 力学受力分析卡壳时加载，按隔离体与牛顿定律逐步核查。
-allowed-tools: [mount_artifact, run_calculation]
+allowed-tools: [mount_artifact, run_sandbox]
 metadata:
   domain: physics
 ---
@@ -35,7 +35,7 @@ metadata:
     expect(doc.frontmatter).toMatchObject({
       name: 'physics-fbd',
       title: '受力分析工作法',
-      allowedTools: ['mount_artifact', 'run_calculation'],
+      allowedTools: ['mount_artifact', 'run_sandbox'],
       metadata: { domain: 'physics' },
     });
 

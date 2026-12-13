@@ -1,5 +1,5 @@
 import { readCuriosity } from '../knowledge/curiosity.ts';
-import { rememberRevisionBurst } from '../core/dialogue-pacing.ts';
+import { withTurnHints } from '../core/dialogue-pacing.ts';
 import { evaluateCrisisSupport } from '@mangekyo/teaching/crisis-support';
 import * as k from '@mangekyo/kernel/host-api';
 import { bindClassroomRead, type AuthorizedClassroomSnapshot } from '@mangekyo/module-activity/views/classroom-command-read';
@@ -183,8 +183,9 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
     requestId: string,
     body: k.Json,
     readAuthorized: (tx: k.DbTransaction) => Promise<AuthorizedClassroomSnapshot>,
+    commandHooks = hooks,
   ) =>
-    handleErrors(() => host.boundHandler([activity], hooks, undefined, {
+    handleErrors(() => host.boundHandler([activity], commandHooks, undefined, {
       bindCommandRead: (tx, _req, base) => bindClassroomRead(base, () => readAuthorized(tx)),
     })({ purpose: hc.purpose, id: classroomCommandId(requestId), type: cls.classroomCommand, input: body }));
 
@@ -221,8 +222,10 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
       origin: loaded.origin,
       generation: loaded.generation,
     }),
+    commandHooks = hooks,
   ) => {
-    await runClassroomCommand(requestId, body, async tx => buildSnapshot(await readClassroom(tx, id, checkForTx(tx)), tx));
+    await runClassroomCommand(requestId, body, async tx =>
+      buildSnapshot(await readClassroom(tx, id, checkForTx(tx)), tx), commandHooks);
     return readView(id);
   };
   const printInSnapshot = async (tx: k.ReadTransaction, id: k.FactId, check: k.ExternalSourceCheck) => {
@@ -534,7 +537,6 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
       const blockId = typeof raw.blockId === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(raw.blockId) ? raw.blockId : undefined;
       const block = blockId ? { blockId } : {};
       const turnId = k.factId(k.stableId('classroom-chat', id, requestId));
-      rememberRevisionBurst(turnId, raw.pacing, JSON.stringify([id, blockId]));
       const classroom = await updateClassroom(
         id,
         requestId,
@@ -550,6 +552,7 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
             sealed: await hasUnansweredClassroomQuestion(tx, scopeIds),
           };
         },
+        withTurnHints(hooks, turnId, raw.pacing, [id, blockId]),
       );
       return { classroom, turnId };
     },

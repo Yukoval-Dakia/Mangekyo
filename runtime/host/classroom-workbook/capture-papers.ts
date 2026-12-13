@@ -38,9 +38,8 @@ import { readIntakeDiagramPng } from '../knowledge/routes.ts';
 import {
   posttestAttemptFor, readPosttestIssuance, retentionPurpose, selectedWorkbookRead, studioWorkbookEvidence,
 } from '../knowledge/posttest-reads.ts';
-import { openPaperReturnVision, type CapturePaperOptions } from './paper-return-vision.ts';
 import { openClassrooms } from './classroom.ts';
-import { commitPdfPaperPage, diagnosePdfReturnPage, readPdfCorrectionPasses, type PdfPageCommit } from './pdf-roundtrip.ts';
+import { commitPdfPaperPage, type PdfPageCommit } from './pdf-roundtrip.ts';
 import { externalScope, openFact, sendPrivateBinary } from './shared.ts';
 
 const printKinds = new Map<string, 'workbook' | 'posttest' | 'question' | 'textbook'>([
@@ -51,7 +50,7 @@ const printKinds = new Map<string, 'workbook' | 'posttest' | 'question' | 'textb
 ]);
 export type PaperStudioCommand = (type: string, data: k.Json, id?: k.CommandId, deletionWatermark?: string) => Promise<void>;
 export function openCapturePapers(
-  db: k.Db, capture: k.LoadedModule, activity: k.LoadedModule, hooks: k.CommandHooks, options: CapturePaperOptions = {},
+  db: k.Db, capture: k.LoadedModule, activity: k.LoadedModule, hooks: k.CommandHooks, options: hc.CapturePaperOptions = {},
 ) {
   const host = hc.studioHost(db);
   const classrooms = openClassrooms(db, activity, hooks);
@@ -123,16 +122,15 @@ export function openCapturePapers(
       facts: [issued, current],
     };
   }
-  const vision = openPaperReturnVision(db, capture, hooks, options, (tx, id, page) =>
-    printedBasis(tx, learnerRead(tx, externalScope(db, { readOnly: true }).check(tx)), id, page));
-  const paperRequest = <T>(work: () => Promise<T>) =>
+  const paperRequest = <T>(work: () => Promise<T>, background = false) =>
     work().catch(error => {
       if (error instanceof k.LifecycleError) throw error;
       if (error instanceof paperOps.PaperExtractionError)
         throw new hc.RequestError(error.reason === 'missing-pin' ? 422 : 409, error.message);
       if (k.isFactUnavailable(error)) throw new hc.RequestError(404, '找不到当前可读取的纸面依据。');
       if (error instanceof AnchoredPdfError || error instanceof AssetBasisError
-          || error instanceof WorkbookPresentationError || (error instanceof Error && error.constructor === Error)) throw stale();
+          || error instanceof WorkbookPresentationError
+          || (!background && error instanceof Error && error.constructor === Error)) throw stale();
       throw error;
     });
   const ifAvailable = <T>(work: () => Promise<T>) =>
@@ -207,7 +205,9 @@ export function openCapturePapers(
   }
   const write = <T>(
     run: (read: k.ReadContext, command: PaperStudioCommand, tx: k.DbTransaction) => Promise<T>,
-    options: { readonly cleanPdf?: string; readonly source?: k.FactId; readonly issuances?: readonly k.FactId[] } = {},
+    options: {
+      readonly cleanPdf?: string; readonly source?: k.FactId; readonly issuances?: readonly k.FactId[]; readonly background?: boolean;
+    } = {},
   ) =>
     paperRequest(async () => {
       const scope = externalScope(db, { readOnly: true });
@@ -239,7 +239,26 @@ export function openCapturePapers(
           },
         },
       );
-    });
+    }, options.background);
+  const vision = hc.openPaperReturnVision(db, capture, hooks, options,
+    (tx, request) => paperRequest(async () => {
+      const read = learnerRead(tx, externalScope(db, { readOnly: true }).check(tx));
+      const basis = await readPdfDiagnosticPage(read, request);
+      await admitSource(tx, read, basis.issue, basis.issuingSource);
+      await paperOps.openIssuedPaper(read, request.issuanceId);
+      return basis;
+    }),
+    (ref, request, result) => write(async (_read, command, tx) => {
+      await result.authorize(tx);
+      const { fact, issuance } = result.basis;
+      await command(recordPdfProcessDiagnostic, {
+        ...request, sourceRev: fact.ref.rev, sourceEpoch: fact.accessEpoch, issuanceEpoch: issuance.accessEpoch,
+        diagnostic: result.diagnostic, items: result.items,
+      }, undefined, result.watermark);
+      if (!await k.finishWork(host.boundDb(tx), ref)) throw stale();
+    }, { issuances: [request.issuanceId], background: true }),
+    (tx, id, page) => printedBasis(tx, learnerRead(tx, externalScope(db, { readOnly: true }).check(tx)), id, page),
+  );
   return {
     stale, executePageVision: vision.executePageVision, retryPageVision: vision.retryPageVision,
     pdfBasis: (id: k.FactId) =>
@@ -299,28 +318,12 @@ export function openCapturePapers(
         { issuances: [...new Set(pages.map(page => page.assignment.issuanceId))] },
       ),
     list: () => snapshot(listPapers),
-    diagnosePdf: (input: unknown, signal: AbortSignal) =>
+    diagnosePdf: (input: Record<string, unknown>) =>
       paperRequest(async () => {
         const request = parseInput(() => pdfDiagnosticRequest(input));
-        const scope = externalScope(db, { readOnly: true, signal });
-        await scope.read((tx, check) => openIssued(tx, learnerRead(tx, check), request.issuanceId));
-        const result = await diagnosePdfReturnPage(db, async tx => {
-          const read = learnerRead(tx, scope.check(tx));
-          const basis = await readPdfDiagnosticPage(read, request);
-          await admitSource(tx, read, basis.issue, basis.issuingSource);
-          await paperOps.openIssuedPaper(read, request.issuanceId);
-          return basis;
-        }, signal);
-        if (!result) return snapshot((tx, read) => readPaperReview({ tx, read, input: request }));
-        return write(async (read, command, tx) => {
-          await result.authorize(tx);
-          const { fact, issuance } = result.basis;
-          await command(recordPdfProcessDiagnostic, {
-            ...request, sourceRev: fact.ref.rev, sourceEpoch: fact.accessEpoch, issuanceEpoch: issuance.accessEpoch,
-            diagnostic: result.diagnostic, items: result.items,
-          }, undefined, result.watermark);
-          return readPaperReview({ tx, read, input: request });
-        }, { issuances: [request.issuanceId] });
+        await snapshot((tx, read) => openIssued(tx, read, request.issuanceId));
+        const pending = await host.lockedTx(tx => vision.queuePdf(tx, request, input.generation));
+        return pending ?? snapshot((tx, read) => readPaperReview({ tx, read, input: request }));
       }),
     review: (input: unknown) => paperRequest(() => snapshot((tx, read) => readPaperReview({ tx, read, input }))),
     recordReview: (input: k.Json) => {
@@ -378,7 +381,6 @@ export function openCapturePapers(
         install: () => Promise<void>;
         bytes?: Buffer;
         signal?: AbortSignal | undefined;
-        syncVision?: boolean;
       },
     ) => {
       const { source, purpose: selectedPurpose, ...assignment } = selection;
@@ -405,15 +407,6 @@ export function openCapturePapers(
         if ((await reviewBasis(tx)).witness !== basis?.witness) throw stale();
       };
       const visionConfig = basis?.allowed.length ? await vision.resolveVision() : null;
-      const syncVision = upload.syncVision ?? options.syncVisionDefault ?? false;
-      const bytes = upload.bytes;
-      const extracted = syncVision && basis && bytes && visionConfig
-        ? await paperRequest(() => vision.extract({ ...upload.original, bytes }, visionConfig, assignment.page, basis.allowed, async tx => {
-            await check(tx);
-            await authorize(tx);
-            if (await k.readRecordedCommand(tx, upload.command)) throw stale();
-          }, upload.signal))
-        : undefined;
       return write(
         async (read, command, tx) => {
           await check(tx);
@@ -427,7 +420,7 @@ export function openCapturePapers(
               id, assignment, upload.original, upload.title,
               previous ? previous.recordedAt : new Date().toISOString(),
               selectedPurpose,
-              previous ? previous.paperProcess?.[0] : extracted,
+              previous?.paperProcess?.[0],
             ),
             upload.command,
             upload.deletionWatermark,
@@ -442,7 +435,7 @@ export function openCapturePapers(
             try { await upload.install(); } catch { throw new hc.RequestError(500, '拍回原件未能保存。'); }
           }
           const uploadReceipt = paperOps.paperReturnUploadReceipt(receipt, id, sourceRev, upload.title, source, !prior);
-          if (!prior && !syncVision && visionConfig && basis && upload.bytes) await vision.queuePage(tx, id, visionConfig);
+          if (!prior && visionConfig) await vision.queuePage(tx, id, visionConfig);
           return { ...uploadReceipt, retryId, visionStatus: await vision.visionStatus(tx, id) };
         },
         { issuances: [assignment.issuanceId] },
@@ -610,7 +603,7 @@ async function readPaperReview({ tx, read, input }: OpenReview) {
         kind: 'black' as const, sha256: meta.pdfMeta.source.originals[0].sha256,
         ...(meta.pdfMeta.source.recordedAt ? { recordedAt: meta.pdfMeta.source.recordedAt } : {}),
       }] : []),
-      ...readPdfCorrectionPasses(meta.pdfMeta.source).map(c => ({ kind: 'red' as const, sha256: c.sha256, recordedAt: c.recordedAt })),
+      ...hc.readPdfCorrectionPasses(meta.pdfMeta.source).map(c => ({ kind: 'red' as const, sha256: c.sha256, recordedAt: c.recordedAt })),
     ] : undefined;
     return {
       ...page,
