@@ -91,7 +91,7 @@ export async function submitIntake({
   if (
     value.purposePreset !== purposePreset ||
     (value.purposePreset === 'ephemeral_24h' ? !value.shredded : !value.id || (files.length > 1 && value.pageCount !== files.length))
-  ) throw new Error('服务端回执与本次交入不符，草稿已保留。');
+  ) throw new Error('还不能确认这次交入是否成功，草稿已保留。');
 
   return value;
 }
@@ -230,7 +230,7 @@ export function UnifiedCaptureSheet({
         audioRef, transcript, transcriptConfirmed: true, purposePreset: effectivePurpose,
       }, watermark, ctrl.signal);
       if (value.kind !== 'voice' || value.purposePreset !== effectivePurpose || !value.captureReceipt || !value.id) {
-        throw new Error('服务端回执与本次口述不符，草稿已保留。');
+        throw new Error('还不能确认这次口述是否保存成功，草稿已保留。');
       }
       const result = showReceipt(value, '口述', null);
       if (embedded) onSaved?.(result);
@@ -276,7 +276,7 @@ export function UnifiedCaptureSheet({
 
     try {
       if (!navigator.onLine) {
-        if (purposePreset === 'ephemeral_24h') throw new Error('阅后即焚用途严禁写入本机持久队列，请联网后再使用。');
+        if (purposePreset === 'ephemeral_24h') throw new Error('阅后即焚的内容不会保存在本机，请联网后使用。');
         if (purposePreset !== 'save_only' && purposePreset !== 'learning') throw new Error('当前用途需要联网。');
         const pending = { id, title: finalTitle, purposePreset, extraction } as const;
         const learnerNote = note ? { learnerNote: note } : {};
@@ -423,10 +423,10 @@ export function UnifiedCaptureSheet({
       ) : receipt && (
         <div className="m3-capture-receipt" role="status" aria-live="polite" data-state={receipt.state}>
           <strong>{receipt.state === 'synced' ? receipt.pageCount ? `已收到 ${receipt.pageCount} 页` : '已收到原件'
-              : receipt.recognizeOffline ? '已稳妥存本机 · 出站自动识别' : '已稳妥存本机 · 待同步'}</strong>
+              : receipt.recognizeOffline ? '已保存在本机 · 联网后自动识别' : '已保存在本机 · 待同步'}</strong>
           <span className="m3-capture-receipt-copy">
             {receipt.pageCount && receipt.pageCount > 1 ? `${receipt.pageCount} 页` : '1 份'}「{receipt.title}」
-            {receipt.state === 'synced' ? '已收进材料库。' : '已稳妥存本机，出站恢复联网后自动静默同步，可以放心锁屏。'}
+            {receipt.state === 'synced' ? '已收进材料库。' : '联网后会自动同步，可以放心锁屏。'}
           </span>
           {receipt.note && <span className="m3-capture-receipt-note">你的原话已存：{receipt.note}</span>}
           <span className="m3-capture-receipt-actions">

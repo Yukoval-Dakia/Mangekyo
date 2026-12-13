@@ -334,7 +334,7 @@ describe('MAN-4 client-store, offline-outbox, and unified SSE', () => {
         kind: 'material', id: submissionId(), title: '临时敏感笔记', text: '不应该落入持久队列',
         purposePreset: 'ephemeral_24h',
       } as never),
-    ).rejects.toThrow(/ephemeral|24h|持久队列/);
+    ).rejects.toThrow('阅后即焚的内容不会保存在本机，请联网后使用。');
     expect(await pendingCount()).toBe(0);
 
     // Guarded kv keys only expose entries matching current watermark.
@@ -356,7 +356,7 @@ describe('MAN-4 client-store, offline-outbox, and unified SSE', () => {
 
     const summary = await readOutboxSummary();
     expect(summary).toMatchObject({ total: 3, questions: 2, notes: 2 });
-    expect(formatOfflineOutboxCopy(summary)).toBe('已稳妥存本机 · 出站自动判分（2 题 · 2 页笔记）');
+    expect(formatOfflineOutboxCopy(summary)).toBe('已保存在本机 · 联网后自动判分（2 题 · 2 页笔记）');
 
     const winTarget = new EventTarget();
     vi.stubGlobal('window', winTarget);

@@ -56,7 +56,7 @@ function buildCuratedCourses(reviewData: ReviewQueue | undefined, todayData: Tod
     if (title) {
       push({
         key: `review:${entry.id ?? title}`, title, sourceKind: 'mistake', minutes: '15',
-        reason: entry.faultSummary?.trim() || '针对近期错因安排的短微课，先厘清卡点再原位检验',
+        reason: entry.faultSummary?.trim() || '从最近做错的题入手，弄懂后再试一道',
       });
     }
   }
@@ -227,7 +227,7 @@ export function ClassroomStart({
     } catch (failure) {
       patchLaunch(controller.signal.aborted
         ? { pending: undefined, error: '已取消本次开课，可随时重新进入。' }
-        : { ...(rejected(failure) ? { pending: undefined } : {}), error: formatLearnerError(failure, '尚未收到开课回执，请稍后重试。') });
+        : { ...(rejected(failure) ? { pending: undefined } : {}), error: formatLearnerError(failure, '还不能确认是否已开课，请稍后再试。') });
     } finally {
       startAbort.current = null;
       sending.current = false;
@@ -246,7 +246,7 @@ export function ClassroomStart({
         setCardPreps(prev => ({ ...prev, [course.key]: { status: 'ready', roomId: res.classroom!.id, message: '活讲义已就绪，点击即可 0 秒上课' } }));
         activeClassrooms.reload();
       } else {
-        setCardPreps(prev => ({ ...prev, [course.key]: { status: 'queued', message: '教研团正在后台备讲义，就绪后自动出现在顶部' } }));
+        setCardPreps(prev => ({ ...prev, [course.key]: { status: 'queued', message: '教研团正在准备讲义，做好后会放在页面顶部' } }));
       }
     } catch (failure) {
       setCardPreps(prev => ({ ...prev, [course.key]: { status: 'error', message: formatLearnerError(failure, '后台备课请求失败，请稍后重试。') } }));
@@ -295,7 +295,7 @@ export function ClassroomStart({
   const allLoaded = [activeClassrooms, todayPlan, reviewQueue].every(r => r.data !== undefined || Boolean(r.error));
   const launchProgressBar = (
     <div className="classroom-prep-progress" role="status">
-      <LoadingIndicator inline label="教研团正在结合你的学习记录编排本课活讲义…" />
+      <LoadingIndicator inline label="教研团正在根据你的学习记录准备讲义…" />
       <Button type="button" variant="text" size="sm" onClick={() => startAbort.current?.abort()}>取消</Button>
     </div>
   );

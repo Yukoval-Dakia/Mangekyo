@@ -128,7 +128,7 @@ function CoPilotPanel({
           {relievedChapters.length > 0 && (
             <div className="tv2-focus-chips">
               <Chip tone="sage">
-                拍照感应：已自动减免校内已练章节 {relievedChapters.map(c => c.label).join('、')}
+                根据照片，已减少这些章节的重复练习： {relievedChapters.map(c => c.label).join('、')}
               </Chip>
             </div>
           )}

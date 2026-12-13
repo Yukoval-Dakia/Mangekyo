@@ -9,7 +9,7 @@ import {
 import { FormulaText } from './FormulaText';
 import { classifyMemorizeDeck } from './session-model';
 
-const STAGE_LINES = ['正在上传与读取文件…', '正在解析牌组数据库与字段…', '正在清洗卡片内容并整理媒体…'];
+const STAGE_LINES = ['正在上传与读取文件…', '正在读取卡片…', '正在整理卡片和图片、音频…'];
 const formatBytes = (bytes: number) =>
   bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 type Step =
@@ -196,7 +196,7 @@ export function AnkiImportDialog({
           </ul>
           <label className="vocab-switch-row">
             <span>
-              <strong>加入今日任务编排</strong>
+              <strong>加入每日复习</strong>
               <small>{previewIsQa ? '开启后每天自动排入到期的记忆卡；关闭则只在记忆库页手动开始' : '开启后每天自动排入到期的词；关闭则只在词书页手动开始'}</small>
             </span>
             <input type="checkbox" role="switch" checked={enabled} onChange={e => setEnabled(e.target.checked)} />
@@ -209,7 +209,7 @@ export function AnkiImportDialog({
                 : `当前：词头=${step.preview.mapping.head}，释义=${step.preview.mapping.gloss}`}
             >
               <p className="vocab-fineprint">
-                字段映射由牌组模板自动判定：{step.preview.mapping.head} → {previewIsQa ? '正面（问题）' : '词头'}，
+                已根据卡片模板识别内容：{step.preview.mapping.head} → {previewIsQa ? '正面（问题）' : '词头'}，
                 {step.preview.mapping.gloss} → {previewIsQa ? '背面（答案）' : '释义'}
                 {step.preview.mapping.example ? `，${step.preview.mapping.example} → 例句` : ''}
                 {step.preview.mapping.phonetic ? `，${step.preview.mapping.phonetic} → 音标` : ''}。若映射不对，请在 Anki 里调整牌组模板字段名后重新导出导入。

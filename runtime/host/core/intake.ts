@@ -729,7 +729,7 @@ export async function handleIntakeRequest(
     case 'intake': return receiveUpload();
     case 'voice':
     case 'voice-confirm': {
-      if (contentType !== 'application/json') return send(415, { error: '口述交入需要 JSON 请求。' });
+      if (contentType !== 'application/json') return send(415, { error: '这段口述的提交格式有误，请重试。' });
       try {
         const confirming = route.kind === 'voice-confirm';
         const input = await readJson(confirming ? 24_576 : MAX_VOICE_BODY_BYTES, '口述请求格式无效。');
@@ -747,7 +747,7 @@ export async function handleIntakeRequest(
         await intake.voice.metadata(factId(route.id)) ?? intake.metadata(route.id));
     case 'erasure':
       return contentType !== 'application/json'
-        ? send(415, { error: '需要 JSON 请求。' })
+        ? send(415, { error: '暂不支持这种提交格式，请刷新后重试。' })
         : runJson('删除未能完成。', async () => intake.lifecycle.erase(route.id, await readJson(4096, '删除请求格式无效。')), 200, { notFoundAs404: true });
     case 'original': return downloadOriginal(route.id);
     case 'original-page': return downloadOriginal(route.id, route.page);

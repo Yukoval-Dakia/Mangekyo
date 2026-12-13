@@ -323,7 +323,7 @@ export function studyMethodRoutePack(db: Db, sourceGuard?: ExternalSourceGuardPo
       _params: readonly string[],
       req: { headers: Record<string, unknown> },
     ) => {
-      if (deletionWatermark !== undefined && typeof deletionWatermark !== 'string') throw requestError(400, '删除水位格式无效。');
+      if (deletionWatermark !== undefined && typeof deletionWatermark !== 'string') throw requestError(400, '没能核对删除记录，请刷新后重试。');
       const header = req.headers['x-deletion-watermark'];
       return host.writeAtWatermark(typeof header === 'string' ? header : deletionWatermark, tx => run(tx, body));
     };

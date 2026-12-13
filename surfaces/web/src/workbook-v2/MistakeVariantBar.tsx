@@ -37,7 +37,7 @@ export function MistakeVariantBar({
       });
       const paperHref = result.paperHref || (result.paperId ? `/papers/${encodeURIComponent(result.paperId)}` : '');
       const href = paperHref || result.questions[0]?.href;
-      if (!href) throw new Error('变式回执未包含可打开的练习。');
+      if (!href) throw new Error('暂时打不开新练习，请稍后重试。');
       const prompt = result.questions[0]?.prompt?.trim();
       setState({
         phase: 'ready', origin: describeAuthoringOrigin(result), href, hasPaper: Boolean(paperHref),

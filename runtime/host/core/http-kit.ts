@@ -65,7 +65,7 @@ export async function readHttpJsonObject(
   req: IncomingMessage, makeError: HttpStatusErrorFactory, maxBytes = 1024 * 1024,
 ): Promise<Record<string, unknown>> {
   const contentType = req.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase();
-  if (contentType !== 'application/json') throw makeError(415, '需要 JSON 请求。');
+  if (contentType !== 'application/json') throw makeError(415, '暂不支持这种提交格式，请刷新后重试。');
   const raw = await readHttpBody(req, maxBytes, () => makeError(413, '请求内容过长。'));
   try {
     const value = JSON.parse(raw.toString('utf8'));
@@ -351,7 +351,7 @@ export function createLocalSpaHttpServer(options: SpaServerOptions) {
     return {
       status,
       body: {
-        ...requestErrorBody(status, expected?.message ?? '服务未能完成请求。', expected?.responseCode, expected?.field),
+        ...requestErrorBody(status, expected?.message ?? '这次操作没能完成，请稍后重试。', expected?.responseCode, expected?.field),
         ...(expected?.responseCode === 'model_unavailable' ? { next: 'settings' } : {}),
       },
     };

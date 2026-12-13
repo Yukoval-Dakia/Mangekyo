@@ -145,13 +145,13 @@ function isDuplicateMatch(existing: OutboxRow | undefined, command: PendingComma
 }
 
 export async function enqueue(command: PendingCommand): Promise<void> {
-  if (hasForbiddenEphemeralPurpose(command)) throw new Error('不留存临时 24h 内容严禁写入本机持久队列。');
+  if (hasForbiddenEphemeralPurpose(command)) throw new Error('阅后即焚的内容不会保存在本机，请联网后使用。');
   if (isCapture(command) && command.purposePreset !== undefined && command.purposePreset !== 'save_only' &&
     command.purposePreset !== 'learning') throw new Error('当前用途不支持本机待发。');
   const frozen = command.kind === 'paper' && 'submission' in command ? command.submission : undefined;
   const deletionWatermark = bindDeletionWatermark(command.id);
   if (frozen && (frozen.requestId !== command.id || frozen.deletionWatermark !== deletionWatermark)) {
-    throw new Error('待发交卷与原提交标识或删除水位不符。');
+    throw new Error('这次交卷与原来的记录不一致，请重新核对。');
   }
   try {
     await transactStore('outbox', 'readwrite', store => store.add({ ...command, deletionWatermark }));
@@ -272,17 +272,17 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
       if (!row) break;
       if (row.deletionWatermark === undefined) {
         if (row.position !== allowLegacyPosition) {
-          return { ...result, blocked: row.position, legacy: true, reason: '旧命令未保存删除水位。可按旧设备水位 0 核对或丢弃。' };
+          return { ...result, blocked: row.position, legacy: true, reason: '旧设备没记下当时的删除进度。可以重新核对，或丢弃这次提交。' };
         }
         row.deletionWatermark = '0';
       }
-      if (!validWatermark(row.deletionWatermark)) return { ...result, reason: '无法确认待发项的原删除水位。' };
+      if (!validWatermark(row.deletionWatermark)) return { ...result, reason: '暂时无法确认这项内容是否已删除。' };
 
       const original = BigInt(row.deletionWatermark);
       if (original > BigInt(lifecycle.watermark)) {
         lifecycle = await readLifecycleState();
         result.removed += await pruneAffectedOutbox(lifecycle.watermark, lifecycle.tombstones);
-        if (original > BigInt(lifecycle.watermark)) return { ...result, reason: '服务端尚未确认待发项的删除水位。' };
+        if (original > BigInt(lifecycle.watermark)) return { ...result, reason: '删除记录还没同步，请稍后重试。' };
       }
       if (shouldPruneForWatermark(row, original, BigInt(lifecycle.watermark), lifecycle.tombstones)) {
         await discardQueued(row.position);
@@ -312,7 +312,7 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
             watermarkRetries.set(row.position, attempts);
             continue;
           }
-          return { ...result, reason: '服务端未确认待发项已过期。' };
+          return { ...result, reason: '还不能确认这项内容是否已过期。' };
         }
         if (response.status === 410) {
           await discardQueued(row.position);
@@ -344,7 +344,7 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
       const receipt = (await response.json().catch(() => null)) as Record<string, unknown> | null;
       if (row.kind === 'paper-capture') {
         const capture = paperCaptureReceipt(row, receipt, effectiveWatermark);
-        if (!capture) return { ...result, reason: '试卷回执待核对，待发照片已保留。' };
+        if (!capture) return { ...result, reason: '还不能确认试卷是否已保存，照片仍保留在本机。' };
         await discardQueued(row.position, capture);
         result.paperCaptures = (result.paperCaptures ?? 0) + 1;
       } else {

@@ -17,14 +17,14 @@ export type ErasureRequestRecord = {
 const KEY_PREFIX = 'mangekyo:erase-original:';
 const storageKey = (id: string) => KEY_PREFIX + id;
 const ERASURE_CONSEQUENCES = [
-  '清除原件、修订、错因和检索索引，防止它们从备份中恢复。',
+  '删除原件、历史版本和相关错因，从搜索结果中移除，并防止从备份恢复。',
   '不影响无关记录。已发给外部模型的请求无法撤回。',
   '确认后不可撤销。',
 ] as const;
 const RECEIPT_STEPS = [
-  ['阻断读取', '已推进访问代次阻断读取'],
-  ['清除原件、派生与索引载荷', '已清除派生与索引载荷'],
-  ['写入防复活凭据', '已落无正文防复活凭据'],
+  ['停止访问原件', '已停止访问原件'],
+  ['清理原件和相关记录', '已清理原件和相关记录'],
+  ['防止原件从备份恢复', '已设置为不从备份恢复'],
 ] as const;
 
 /** 长按 1.5s 才触发；指针松开/移出/取消与键盘松开、Escape 一律撤销，误触不会删除。 */
@@ -104,7 +104,7 @@ export function ErasureRequestsList({ onNavigate }: { onNavigate?: ((href: strin
     const controller = new AbortController();
     void fetchErasureRequests(controller.signal)
       .then(items => { if (!controller.signal.aborted) setServerItems(items); })
-      .catch(() => { if (!controller.signal.aborted) setError('暂时无法从服务端读取原件删除记录，仅显示本机待核对请求。'); });
+      .catch(() => { if (!controller.signal.aborted) setError('暂时读不到完整的删除记录，只显示本机待确认的操作。'); });
     return () => controller.abort();
   }, []);
 
@@ -112,7 +112,7 @@ export function ErasureRequestsList({ onNavigate }: { onNavigate?: ((href: strin
   const entries = [
     ...(serverItems ?? []).map(item => ({
       key: item.requestId, href: '/materials/' + encodeURIComponent(item.rootId),
-      label: `${item.status === 'completed' ? '已完成清除' : '正在清理本机原件'} · ${item.rootId.slice(-6)}（世代 #${item.generation}）`,
+      label: `${item.status === 'completed' ? '已完成清除' : '正在清理本机原件'} · ${item.rootId.slice(-6)}（第 ${item.generation} 次清理）`,
     })),
     ...localIds.filter(id => !serverIds.has(id)).map(id => ({
       key: id, href: '/materials/' + encodeURIComponent(id), label: `查看待核对的原件删除请求 · ${id.slice(-6)}`,
@@ -143,7 +143,7 @@ export function ErasureRequestsList({ onNavigate }: { onNavigate?: ((href: strin
       ) : (
         <p className="me-v2-empty-inline">暂无原件删除请求。</p>
       )}
-      <p className="me-v2-foot">请在材料详情中发起原件的永久删除；列表会实时同步服务端清理状态。</p>
+      <p className="me-v2-foot">可以在材料详情里永久删除原件，再来这里查看进度。</p>
     </div>
   );
 }
@@ -155,7 +155,7 @@ export function EraseOriginal({ id, revision, onConfirmed }: { id: string; revis
     try {
       if (!readErasure(id)) localStorage.setItem(storageKey(id), JSON.stringify({ requestId: requestId(), expectedRev: revision }));
       onConfirmed();
-    } catch { setError('无法保存删除请求标识，操作尚未开始。'); }
+    } catch { setError('没能保存删除请求，删除尚未开始。'); }
   });
   return (
     <>
@@ -196,7 +196,7 @@ export function ErasureProgress({ id, initial, start, onReset }: { id: string; i
       void synchronizeDeletion().catch(() => {});
     } catch (failure) {
       setRejected(failure instanceof ApiError && (failure.status === 409 || failure.status === 403));
-      setError(failure instanceof ApiError ? failure.message : '删除结果尚未确认，请沿用原请求核对。');
+      setError(failure instanceof ApiError ? failure.message : '还不能确认是否已删除，请继续核对进度。');
     } finally { setBusy(false); }
   }
 
@@ -209,7 +209,7 @@ export function ErasureProgress({ id, initial, start, onReset }: { id: string; i
   }, [start]);
 
   const receipt = intent.receipt;
-  // 访问阻断与防复活凭据在同一事务落库。原件清理失败时仍须重试第二步。
+  // 停止访问与禁止恢复在同一事务生效。原件清理失败时仍须重试第二步。
   const blocked = receipt?.stages?.accessBlocked ?? receipt?.blocked;
   const onlinePurged = receipt?.stages?.onlinePurged ?? receipt?.original === 'removed';
   const stepDone = [blocked, onlinePurged, blocked && Boolean(receipt?.generation)];
@@ -230,7 +230,7 @@ export function ErasureProgress({ id, initial, start, onReset }: { id: string; i
       </ol>
       {error && <p role="alert">{error}</p>}
       {receipt?.original !== 'removed' && (
-        <button className="tonal-button" disabled={busy} onClick={() => void send()}>{busy ? '正在核对…' : '以原请求继续核对'}</button>
+        <button className="tonal-button" disabled={busy} onClick={() => void send()}>{busy ? '正在核对…' : '继续核对删除进度'}</button>
       )}
       {receipt && <p>离线备份、其他设备与外部副本无法远端核实；设备重连会自动同步删除记录。</p>}
       {rejected && !receipt && (

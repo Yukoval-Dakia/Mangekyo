@@ -50,7 +50,7 @@ export function SelectionPlanPanel({
         navigateHref(href, onNavigate);
         return;
       }
-      if (!result.questions.length) throw new Error('出题回执没有返回新题，请稍后重试。');
+      if (!result.questions.length) throw new Error('暂时没能生成新题，请稍后重试。');
       const origin = describeAuthoringOrigin(result);
       setGapResult({ index, text: `${origin ? `${origin} · ` : ''}已生成 ${result.questions.length} 道补缺题，可在题库中查看。` });
     } catch (failure) {

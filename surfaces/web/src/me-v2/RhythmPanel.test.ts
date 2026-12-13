@@ -21,7 +21,7 @@ describe('RhythmPanel merged rhythm card', () => {
     );
     expect(html).toContain('学习节奏与备考安排');
     expect(html).not.toContain('教研团自动节奏');
-    expect(html).toContain('自动推导：考前冲刺');
+    expect(html).toContain('建议节奏：考前冲刺');
     expect(html).toContain('距期中考试还有 5 天');
     expect(html).toContain('role="radiogroup"');
     expect(html).toContain('日常稳步');

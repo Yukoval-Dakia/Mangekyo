@@ -88,7 +88,7 @@ export function submittedWatermark(input: unknown): string {
   const raw = input && typeof input === 'object' && 'deletionWatermark' in input ? input.deletionWatermark : undefined;
   if (raw === undefined) return '0';
   if (typeof raw !== 'string' || !/^(0|[1-9][0-9]{0,18})$/.test(raw))
-    throw Object.assign(new LifecycleError(400, '删除水位无效。', 'invalid_field'), { field: 'deletionWatermark' });
+    throw Object.assign(new LifecycleError(400, '没能核对删除记录，请刷新后重试。', 'invalid_field'), { field: 'deletionWatermark' });
   return raw;
 }
 

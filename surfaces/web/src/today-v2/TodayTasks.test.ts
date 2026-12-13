@@ -61,11 +61,11 @@ describe('TodayTasks warmup, exam loss attribution, offline pack, and exam rules
       ],
     );
     expect(result.plannedConcessions.map(i => [i.scopeId, i.guiltFree, i.label])).toEqual([
-      ['conic-last', true, '计划内放行'],
-      ['opt-proof', true, '计划内放行'],
+      ['conic-last', true, '计划内取舍'],
+      ['opt-proof', true, '计划内取舍'],
     ]);
     expect(result.unexpectedGaps.map(i => [i.scopeId, i.guiltFree, i.label])).toEqual([
-      ['func-mono', false, '核心盘失分'],
+      ['func-mono', false, '值得回看的失分点'],
     ]);
   });
 
@@ -97,16 +97,16 @@ describe('TodayTasks warmup, exam loss attribution, offline pack, and exam rules
         correction: { title: '物理卷订正', href: '/papers/p1?item=q1' },
         offline: false,
         plannedConcessions: [
-          { scopeId: 'conic', scopeLabel: '圆锥压轴', attribution: 'planned_concession', guiltFree: true, label: '计划内放行' },
+          { scopeId: 'conic', scopeLabel: '圆锥压轴', attribution: 'planned_concession', guiltFree: true, label: '计划内取舍' },
         ],
         unexpectedGaps: [
-          { scopeId: 'func', scopeLabel: '函数单调性', attribution: 'unexpected_gap', guiltFree: false, label: '核心盘失分' },
+          { scopeId: 'func', scopeLabel: '函数单调性', attribution: 'unexpected_gap', guiltFree: false, label: '值得回看的失分点' },
         ],
         onOpenCorrection: () => {},
       }),
     );
-    expect(postExamHtml).toContain('计划内放行');
-    expect(postExamHtml).toContain('核心盘失分');
+    expect(postExamHtml).toContain('计划内取舍');
+    expect(postExamHtml).toContain('值得回看的失分点');
     expect(postExamHtml).toContain('圆锥压轴');
     expect(postExamHtml).toContain('函数单调性');
 
@@ -258,8 +258,8 @@ describe('TodayTasks warmup, exam loss attribution, offline pack, and exam rules
         onClose: () => {},
       }),
     );
-    expect(pendingPackHtml).toContain('已保存，待判');
-    expect(pendingPackHtml).toContain('本地不伪造对错');
+    expect(pendingPackHtml).toContain('作答已保存在本机');
+    expect(pendingPackHtml).toContain('联网后会自动提交并判分');
     expect(pendingPackHtml).not.toContain('判断准确');
     expect(pendingPackHtml).not.toContain('已定位偏差');
   });

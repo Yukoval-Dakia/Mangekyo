@@ -286,7 +286,7 @@ export async function readGuardedValue<T>(key: string, currentWatermark = readSt
 }
 
 export async function writeGuardedValue<T>(key: string, value: T, watermark = readStorageWatermark(WATERMARK_KEY)): Promise<void> {
-  if (!isWatermark(watermark)) throw new Error('无法确认缓存的删除水位。');
+  if (!isWatermark(watermark)) throw new Error('暂时无法核对本机的删除记录。');
   const row: KvRow = { key, value, deletionWatermark: watermark, updatedAt: Date.now() };
   await transactStore('kv', 'readwrite', (store) => store.put(row));
 }

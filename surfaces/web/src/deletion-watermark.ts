@@ -28,18 +28,18 @@ export function subscribeDeletionWatermark(change: () => void) {
 export async function readLifecycleState(): Promise<{ watermark: string; tombstones: readonly LifecycleTombstone[] }> {
   const response = await apiFetch('/api/lifecycle', { cache: 'no-store' });
   if (response.status === 401) throw new Error('当前操作需要确认访问权限。');
-  if (!response.ok) throw new Error('无法同步删除水位。');
+  if (!response.ok) throw new Error('没能同步删除记录，请稍后重试。');
   const state = (await response.json()) as { watermark?: unknown; tombstones?: unknown };
   const validList = Array.isArray(state.tombstones) && state.tombstones.every(
     (t: { id?: unknown; generation?: unknown } | null) =>
       Boolean(t) && typeof t?.id === 'string' && validWatermark(t.generation) && BigInt(t.generation) <= BigInt(String(state.watermark)),
   );
   if (!validWatermark(state.watermark) || response.headers.get(watermarkHeader) !== state.watermark || !validList) {
-    throw new Error('服务端未确认删除水位。');
+    throw new Error('还不能确认最新的删除记录。');
   }
   const last = localStorage.getItem(latestKey);
   if (last !== null && (!validWatermark(last) || BigInt(last) > BigInt(state.watermark))) {
-    throw new Error('服务端水位低于本机记录，待发内容已暂停。');
+    throw new Error('删除记录还没同步，已暂停发送。');
   }
   const tombstones = state.tombstones as readonly LifecycleTombstone[];
   if (last !== state.watermark) {
@@ -66,13 +66,13 @@ export function bindDeletionWatermark(id:string):string {
   const key = bindingKey(id);
   // Unbound IDs predate generation support. Generation zero can never advance their authority.
   const value = localStorage.getItem(key) ?? '0';
-  if (!validWatermark(value)) throw new Error('命令的原删除水位无法确认。');
+  if (!validWatermark(value)) throw new Error('暂时无法核对提交时的删除记录。');
   return value;
 }
 
 export function recordNewSubmission(id:string) {
   const value = localStorage.getItem(latestKey) ?? '0';
-  if (!validWatermark(value)) throw new Error('无法读取本机删除水位。');
+  if (!validWatermark(value)) throw new Error('暂时读不到本机的删除记录。');
   localStorage.setItem(bindingKey(id),value);
   return id;
 }
@@ -92,5 +92,5 @@ export function guardedPath(path:string) {
 
 export function verifyGenerationReceipt(response:Response, expected:string) {
   if (response.ok && response.headers.get(watermarkHeader) !== expected)
-    throw new Error('未收到服务端删除水位回执，结果待核对。');
+    throw new Error('还不能确认删除记录是否同步，请稍后再看。');
 }

@@ -13,10 +13,10 @@ import {
 describe('DignityPivotBar & SlipMisconceptionMicroProbe', () => {
   it('exposes all 6 calm non-stigmatizing pivot actions and builds safe prompts', () => {
     expect(DIGNITY_PIVOT_ACTIONS.map(a => a.label)).toEqual([
-      '换个生活/图像角度',
-      '只要这一步脚手架',
-      '先跳过·稍后回看',
-      '止损看清思路·约明日复测',
+      '换个例子或画张图',
+      '只提示这一步',
+      '先跳过',
+      '看思路，明天再练',
       '我来教同伴',
       '手写草稿',
     ]);
@@ -50,10 +50,10 @@ describe('DignityPivotBar & SlipMisconceptionMicroProbe', () => {
       prompt: '已知质量 m',
     }));
     for (const label of [
-      '换个生活/图像角度',
-      '只要这一步脚手架',
-      '先跳过·稍后回看',
-      '止损看清思路·约明日复测',
+      '换个例子或画张图',
+      '只提示这一步',
+      '先跳过',
+      '看思路，明天再练',
       '手写草稿',
     ]) {
       expect(html).toContain(label);
@@ -107,12 +107,12 @@ describe('DignityPivotBar & SlipMisconceptionMicroProbe', () => {
       timeValueState: 'fast-slip',
       tenSecondCheck: '先核对加速度方向与正方向是否一致',
     }));
-    expect(html).toContain('10 秒微探针');
-    expect(html).toContain('快错信号');
+    expect(html).toContain('10 秒自查');
+    expect(html).toContain('这题答得很快');
     expect(html).toContain('先核对加速度方向与正方向是否一致');
-    expect(html).toContain('笔误/看错条件 · 手滑');
-    expect(html).toContain('思路卡壳/旧直觉误导 · 概念偏差');
-    expect(html).toContain('暂不分流');
+    expect(html).toContain('写错了或看错了条件');
+    expect(html).toContain('思路卡住了或理解有偏差');
+    expect(html).toContain('先跳过');
     expect(html).not.toContain('<dialog');
   });
 
@@ -125,7 +125,7 @@ describe('DignityPivotBar & SlipMisconceptionMicroProbe', () => {
       expect(steps.filter(s => s.status === 'done')).toHaveLength(round - 1);
       expect(steps.find(s => s.status === 'current')?.round).toBe(round);
       expect(steps.filter(s => s.status === 'upcoming')).toHaveLength(4 - round);
-      expect(steps.map(s => s.label)).toEqual(['① 复述抓前提', '② 反例考验', '③ 边界修补', '④ 独立验真']);
+      expect(steps.map(s => s.label)).toEqual(['① 说说前提', '② 试个反例', '③ 补充条件', '④ 独立做题']);
     }
   });
 });

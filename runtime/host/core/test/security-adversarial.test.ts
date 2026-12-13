@@ -197,7 +197,7 @@ describe('body limits and client-safe errors', () => {
         expectHttp(await send('POST', protectedPath, json, [raw]), 400, invalidBody);
       }
       expectHttp(await send('POST', protectedPath, { ...auth, 'content-type': 'text/plain' }, ['{}']), 415, {
-        error: '需要 JSON 请求。',
+        error: '暂不支持这种提交格式，请刷新后重试。',
       });
       const limit = 1024 * 1024;
       const exact = '{"note":"' + 'a'.repeat(limit - 14) + '界"}';
@@ -254,7 +254,7 @@ describe('body limits and client-safe errors', () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       await withHttp(async send => {
-        expectHttp(await send('GET', '/api/unexpected', auth), 500, { error: '服务未能完成请求。' });
+        expectHttp(await send('GET', '/api/unexpected', auth), 500, { error: '这次操作没能完成，请稍后重试。' });
         expectHttp(await send('GET', '/api/expected', auth), 503, {
           error: '配置不可用', code: 'model_unavailable', next: 'settings',
         });

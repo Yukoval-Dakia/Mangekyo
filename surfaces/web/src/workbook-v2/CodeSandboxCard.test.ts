@@ -77,7 +77,9 @@ describe('workbook-v2 MAN-54 activations', () => {
       submitted: false,
       onRunPublicSample: async () => ({ available: true, publicCaseCount: 1 }),
     }));
-    expect(beforeSubmit).toContain('公开样例试跑');
+    expect(beforeSubmit).toContain('试跑样例');
+    expect(beforeSubmit).toContain('1 处填空');
+    expect(beforeSubmit).toContain('aria-label="填空 ①"');
 
     const afterSubmit = renderToStaticMarkup(createElement(CodeSandboxCard, {
       spec,

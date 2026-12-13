@@ -10,7 +10,7 @@ import * as workbook from './workbook-v2/api';
 import { DignityPivotBar } from './workbook-v2/DignityPivotBar';
 
 const quote = '只有合外力为零，系统动量才守恒。';
-const labels = ['① 复述抓前提', '② 反例考验', '③ 边界修补', '④ 独立验真'];
+const labels = ['① 说说前提', '② 试个反例', '③ 补充条件', '④ 独立做题'];
 const phases = ['paraphrase', 'counterexample', 'boundary_repair', 'independent_check'] as const;
 const settings: transport.Settings = {
   activeProviderId: 'p', model: 'test', protocol: 'openai', baseUrl: 'http://localhost', reasoningEffort: 'low',
@@ -107,7 +107,7 @@ it('MAN-150 仅用学习者原话提议，独立单题走练习入口，讲解�
     expect(view.container.querySelector('form, select, dialog')).toBeNull();
     expect(view.container.textContent).not.toMatch(/评分|掌握度\s*\+/);
     const buttons = [...view.container.querySelectorAll('button')];
-    expect(buttons.map(b => b.textContent)).toEqual(['顺手做 1 道换壳独立验真', '把这句原话钉进活教材']);
+    expect(buttons.map(b => b.textContent)).toEqual(['独立试一道同类题', '把这句原话钉进活教材']);
     const page = { id: 'p', rev: 5, title: '动量守恒', linkedConcepts: [{ id: 'c', title: '动量守恒', blockId: 'b' }] };
     read.mockImplementation(async path => path === '/textbooks?shelf=1' ? { pages: [page] } : page);
     await clickElement(buttons[1]!);

@@ -84,7 +84,7 @@ function ClassroomLegacySteps({
   return (
     <section className="classroom-stage" aria-label="课堂记录">
       {error && <Banner tone="danger">{error}</Banner>}
-      {!room.steps.length ? <Banner tone="amber">本课堂暂无步骤记录。</Banner> : (
+      {!room.steps.length ? <Banner tone="amber">这节课还没有学习记录。</Banner> : (
         <ol className="classroom-legacy-list">
           {room.steps.map((step, idx) => {
             const turn = step.turnId ? turnsById.get(step.turnId) : undefined;
@@ -264,7 +264,7 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
       if (failure instanceof ApiError && [403, 404].includes(failure.status)) setRoom(undefined);
       patchIo({
         ...(rejected(failure) ? { pending: undefined } : {}),
-        writeError: failure instanceof ApiError ? failure.message : '尚未收到操作回执，可重发原请求。',
+        writeError: failure instanceof ApiError ? failure.message : '还不能确认这一步是否完成，可以再试一次。',
       });
       return false;
     } finally {
@@ -341,7 +341,7 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
       </PageTitle>
       {io.writeError && (
         <Banner tone="danger" action={io.pending && !io.busy ? (
-          <Button variant="tonal" size="sm" onClick={() => void executeWrite(io.pending!)}>重发原请求</Button>
+          <Button variant="tonal" size="sm" onClick={() => void executeWrite(io.pending!)}>重试</Button>
         ) : undefined}>{io.writeError}</Banner>
       )}
       {room.generation === 'pending' && !hasHandout ? (

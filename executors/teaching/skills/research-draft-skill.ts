@@ -57,7 +57,7 @@ const makeSolver = (slot: 0 | 1, answer: number): StructuredSkillSpec<string, st
   id: 'research-solve', autoRepairRounds: 0,
   buildPrompt: question => [{ role: 'system', content: (slot === 0 ? '正向求解' : '独立换一种方法求解') + skillText('solve-output') }, { role: 'user', content: question }],
   parse(solution) {
-    if (solution.answer !== answer) throw new Error('变式独立验算不一致。');
+    if (solution.answer !== answer) throw new Error('这道变式题的解答不一致，需要再核对。');
     return prose(solution.reason);
   },
 });
@@ -72,6 +72,6 @@ export async function generateResearchDraft(profile: 'heavy_tutor_prep' | 'deep_
   const { title, question, answer } = (await runStructuredSkill(authorSkill, input, { provider: providerStub, transport: wrapCall(call, 'author'), stream: false })).output;
   const dual = await runDualBlindSolve({ draft: question, solvers: [makeSolver(0, answer), makeSolver(1, answer)], equivalent: (a, b) => a === b },
     { provider: providerStub, requestId: 'research', transport: wrapCall(call, 'solve'), stream: false });
-  if (dual.solverAnswers.length < 2) throw new Error('变式独立验算不一致。');
+  if (dual.solverAnswers.length < 2) throw new Error('这道变式题的解答不一致，需要再核对。');
   return { title, steps: [question, '验算答案：' + answer, ...dual.solverAnswers] };
 }

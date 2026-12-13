@@ -79,12 +79,15 @@ export function callModelName(call: AiUsageCallItem) {
 }
 
 export function callRoutingDetails(call: AiUsageCallItem) {
-  const reasons: Record<string, string> = { timeout: "超时", rate_limit: "限流", upstream_5xx: "服务错误", capability_mismatch: "能力不匹配", provider_unavailable: "服务不可用" };
+  const reasons: Record<string, string> = {
+    timeout: "超时", rate_limit: "请求太频繁", upstream_5xx: "服务错误",
+    capability_mismatch: "原模型不支持这项任务", provider_unavailable: "服务不可用",
+  };
   return [
-    call.fallbackHop ? `第 ${call.fallbackHop} 次备用路由${call.requestedModel ? `（原请求 ${call.requestedModel}）` : ""}` : null,
-    call.fallbackReason ? reasons[call.fallbackReason] ?? "路由变更" : null,
+    call.fallbackHop ? `已自动切换备用模型${call.requestedModel ? `（原模型 ${call.requestedModel}）` : ""}` : null,
+    call.fallbackReason ? reasons[call.fallbackReason] ?? (call.fallbackHop ? null : "模型已切换") : null,
     typeof call.cacheHitRate === "number" && Number.isFinite(call.cacheHitRate)
-      ? `缓存命中 ${(call.cacheHitRate * 100).toFixed(1)}%` : null,
+      ? `已复用 ${(call.cacheHitRate * 100).toFixed(1)}%` : null,
   ];
 }
 

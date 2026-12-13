@@ -259,7 +259,7 @@ export async function dispatchFrozenAttempt(args: {
     const next = await submitAttempt(paperId, immutable);
     const received = next?.attempts?.find(a => a.requestId === active.requestId);
     if (!received || next.id !== paperId || (immutable.paperRev !== undefined && received.paperRev !== immutable.paperRev)) {
-      throw new Error('尚未收到本次交卷回执，可重试原提交。');
+      throw new Error('还不能确认交卷是否成功，可以重试。');
     }
     const stillCurrent = isCurrentSitting();
     if (frozenRaw) retireDraft(paperId, frozenRaw, active.requestId);

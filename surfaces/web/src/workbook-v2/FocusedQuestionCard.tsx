@@ -6,6 +6,7 @@ import {
 } from '../../../shared/presentation/index.ts';
 import { foldTexEscapes, StructuredBlocks, structuredBlocksFromUnknown, type StructuredBlockWire } from '../iqdb.tsx';
 import { QuietFeynmanInvite } from '../feynman-ui';
+import { assessmentNote } from '../learning-labels.ts';
 import MathText from '../math-text.tsx';
 import { MarkLayer, type MarkedSpan } from '../memorize/MarkLayer';
 import { ArtifactView } from '../presentation/ArtifactView.tsx';
@@ -249,7 +250,7 @@ function HintLadderDisclosure({ paperId, paperRev, itemId, ladder, disabled }: {
     try {
       const result = await recordHintExposure(paperId, { paperRev, itemId, level: rung.level });
       if (!result.recorded || result.paperRev !== paperRev || result.itemId !== itemId || result.level !== rung.level || !result.text)
-        throw new Error('提示回执与本题不符。');
+        throw new Error('没能找到这道题的提示，请重试。');
       setRevealed(prev => ({ ...prev, [rung.key]: result.text }));
     } catch { setError('提示记录未能写入，请稍后重试。'); } finally { setBusyLevel(null); }
   }
@@ -284,7 +285,7 @@ function StructuredSlotEditors({ question, schemaSlots, answer, disabled, onAnsw
   const draftOf = (key: string, fallback: string) => (Object.hasOwn(slotDrafts, key) ? slotDrafts[key]! : fallback);
 
   return (
-    <div className="wbv2-bank-slots" role="group" aria-label="结构化作答位">
+    <div className="wbv2-bank-slots" role="group" aria-label="分项作答">
       {schemaSlots.flatMap(slot => slot.fields.map(field => {
         const fieldKey = `${slot.slotId}:${field.path}`;
         const label = field.path ? `${slot.slotId}${field.path}` : slot.slotId;
@@ -430,7 +431,7 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
     ? (assessment?.sandboxResult ?? assessment?.codeSandboxResult ?? feedback?.sandboxResult ?? feedback?.codeSandboxResult) : undefined;
   const lockedActions = artifact && (submitted || disabled)
     ? Object.fromEntries(artifactNodes(artifact).filter(n => n.kind === 'action')
-        .map(n => [n.id, submitted ? '本题已交卷，画板仅作回看。' : '本次作答已冻结。']))
+        .map(n => [n.id, submitted ? '本题已交卷，画板仅作回看。' : '本次作答暂时不能修改。']))
     : undefined;
   const structuredBoardSummary = isStructuredBank ? formatStructuredBankAnswer(answer, artifact) : null;
   const boardRecorded = isStructuredBank ? structuredBoardSummary !== null : answer.includes(BOARD_BEGIN);
@@ -696,10 +697,11 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
                 </FeedbackRow>
               )}
               {formattedExpected && (
-                <FeedbackRow label={question.kind === 'rubric' ? '评分标准' : '参考答案'}><MathText text={formattedExpected} /></FeedbackRow>
+                <FeedbackRow label={question.kind === 'rubric' ? '参考要点' : '参考答案'}><MathText text={formattedExpected} /></FeedbackRow>
               )}
               {(feedback?.explanation || hintLadder?.solution || masterFirst30s) && (
-                <MasterCraftPanel cleanSolution={feedback?.explanation ?? hintLadder?.solution ?? null}
+                <MasterCraftPanel
+                  cleanSolution={feedback?.explanation != null ? assessmentNote(feedback.explanation) : hintLadder?.solution ?? null}
                   masterFirst30s={masterFirst30s ?? null} heading="解析与审题视角" />
               )}
             </section>
@@ -727,8 +729,8 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
             </section>
           ))}
           {props.materialAnchors && props.materialAnchors.length > 0 && (
-            <section className="wbv2-material-anchors" aria-label="评分依据的原文锚点">
-              <span className="wbv2-material-anchors-title">评分依据 · 点击定位原文</span>
+            <section className="wbv2-material-anchors" aria-label="批改参考的原文">
+              <span className="wbv2-material-anchors-title">查看批改依据的原文</span>
               <ul>
                 {props.materialAnchors.map((anchor, aIdx) => (
                   <li key={`${anchor.criterionRef}:${aIdx}`}>

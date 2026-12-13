@@ -146,7 +146,7 @@ export function openTakeaway(db: k.Db, activity: k.LoadedModule, hooks: k.Comman
 
   async function takeawayUndo(tx: k.ReadTransaction, read: FactReader, handle: Handle, input: unknown) {
     const token = asRecord(input).undo_token;
-    if (typeof token !== 'string' || !token) throw reject(400, '撤回凭据无效。');
+    if (typeof token !== 'string' || !token) throw reject(400, '没能确认要撤回的改动，请刷新后重试。');
     let cmdId: k.CommandId;
     try { cmdId = k.commandId(token); } catch { throw reject(404, '找不到可撤回的口诀。'); }
     const recorded = await k.readRecordedCommand(tx, cmdId);
@@ -202,7 +202,7 @@ export function openTakeaway(db: k.Db, activity: k.LoadedModule, hooks: k.Comman
     const attempt = workbookAttempt(submitted.value);
     if (attempt.paperId !== paperId) throw reject(404, '作答与试卷不匹配。');
     const feedback = feedbackOf(attempt, itemId);
-    if (!feedback) throw reject(404, '本题位没有评分依据。');
+    if (!feedback) throw reject(404, '这道题还没有批改依据。');
     const [birth, appeal, formal, assessments] = await Promise.all([
       readActivitySubmissionBirth(tx, submitted.ref, workbookAttemptType),
       readWorkbookAppealGrade(read, paperId, submitted.ref, itemId),

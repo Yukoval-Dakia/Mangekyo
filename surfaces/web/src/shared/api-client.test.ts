@@ -123,8 +123,19 @@ describe('api transport core & helpers', () => {
     expect(sanitizeLearnerText('失败 host.docker.internal:8420/api')).toBe('失败');
   });
 
+  it('MAN-275 只翻译报错里的内部术语，保留学习材料原文和错误代码', () => {
+    for (const raw of ['schema 校验失败', '找不到 fact', '无效 JSON']) {
+      const error = new ApiError(400, raw, 'invalid_input');
+      expect(error.code).toBe('invalid_input');
+      expect(error.message).toBe('暂时读不到这份内容，请刷新后重试。');
+      expect(formatLearnerError(new Error(raw))).toBe(error.message);
+    }
+    expect(formatLearnerError('请说明学科评估方式与客观边界。')).toBe('请检查题目和参考要点后再试。');
+    expect(sanitizeLearnerText('JSON 语法笔记')).toBe('JSON 语法笔记');
+  });
+
   it('rejects guarded POST without requestId and binds deletionWatermark when requestId is present', async () => {
-    await expect(apiPost('/materials', { title: '讲义', text: '正文' })).rejects.toThrow('缺少提交标识');
+    await expect(apiPost('/materials', { title: '讲义', text: '正文' })).rejects.toThrow('没能提交，请刷新后重试。');
 
     const bodies: Record<string, unknown>[] = [];
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -223,7 +234,7 @@ describe('api transport core & helpers', () => {
     const goal = await updateTodayGoalStatus({ id: ulid, expectedRev: 2, status: 'paused', requestId: submissionId() });
     expect(goal).toEqual({ id: ulid, rev: 3 });
 
-    expect(describeAuthoringOrigin({ source: 'variant_pool', questions: [] })).toContain('命中题库');
+    expect(describeAuthoringOrigin({ source: 'variant_pool', questions: [] })).toContain('已从题库选出你还没做过的同类题');
     expect(describeAuthoringOrigin({
       source: 'ai_authored',
       questions: [{ id: 'q1', prompt: 'p', href: '/q/1', verification: { status: 'verified', method: 'dual_solve', pythonChecked: true } }],

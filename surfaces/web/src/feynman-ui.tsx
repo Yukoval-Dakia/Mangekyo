@@ -12,10 +12,10 @@ import './workbook-v2/workbook-v2.css';
 
 type Round = FeynmanTurnMetaWire['round'];
 const steps = [
-  { round: 1, phase: 'paraphrase', label: '① 复述抓前提' },
-  { round: 2, phase: 'counterexample', label: '② 反例考验' },
-  { round: 3, phase: 'boundary_repair', label: '③ 边界修补' },
-  { round: 4, phase: 'independent_check', label: '④ 独立验真' },
+  { round: 1, phase: 'paraphrase', label: '① 说说前提' },
+  { round: 2, phase: 'counterexample', label: '② 试个反例' },
+  { round: 3, phase: 'boundary_repair', label: '③ 补充条件' },
+  { round: 4, phase: 'independent_check', label: '④ 独立做题' },
 ] as const;
 
 export function buildFeynmanPhaseSteps(round: Round) {
@@ -42,7 +42,7 @@ export function useLensFeynman(selected: boolean) {
 
 export function FeynmanRibbon({ feynman }: { feynman?: FeynmanTurnMetaWire | undefined }) {
   if (!feynman?.active) return null;
-  const label = `费曼反驳第 ${feynman.round}/4 轮，讲解不计掌握度`;
+  const label = `讲给同伴听，第 ${feynman.round}/4 轮，讲解不计掌握度`;
   return (
     <ol className="wbv2-feynman-steps" aria-label={label} aria-live="polite">
       {buildFeynmanPhaseSteps(feynman.round).map(step => (
@@ -172,7 +172,7 @@ export function FeynmanClosureActions({ turns, pageId, anchor, onCheck }: Contex
 
   return (
     <div className="wbv2-feynman-closure">
-      <Button variant="tonal" size="sm" disabled={busy} onClick={() => void actOnReply('check')}>顺手做 1 道换壳独立验真</Button>
+      <Button variant="tonal" size="sm" disabled={busy} onClick={() => void actOnReply('check')}>独立试一道同类题</Button>
       {href ? <a href={href}>原话已提交，去教材审阅</a> : quote ? (
         <Button variant="outlined" size="sm" disabled={busy} onClick={() => void actOnReply('pin')}>把这句原话钉进活教材</Button>
       ) : null}

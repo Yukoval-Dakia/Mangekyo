@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { errorStageLabel } from '../learning-labels.ts';
+import { assessmentNote, errorStageLabel } from '../learning-labels.ts';
 import MathText from '../math-text.tsx';
 import { Button, Chip } from '../ui';
 import type { VerifiableCheckState, WorkbookV2Assessment, WorkbookV2Critique, WorkbookV2VerifiableCheck } from './types.ts';
@@ -9,8 +9,8 @@ export { errorStageLabel };
 export const CRITIQUE_ANCHOR_CAP = 3;
 export const verifiableCheckStateMeta: Record<VerifiableCheckState, { label: string; tone: 'sage' | 'amber' | 'info' }> = {
   met: { label: '已满足', tone: 'sage' },
-  gap: { label: '有缺口', tone: 'amber' },
-  unknown: { label: '保持 unknown', tone: 'info' },
+  gap: { label: '还需补充', tone: 'amber' },
+  unknown: { label: '暂时无法判断', tone: 'info' },
 };
 
 type AnchorSegment = { start: number; end: number; checkId: string };
@@ -60,7 +60,7 @@ export function OpenCritiquePanel({ critique, draft: original, onRecheck, busy, 
     const check = critique.verifiableChecks.find(entry => entry.checkId === segment.checkId)!;
     nodes.push(
       <button key={segment.checkId} type="button" className="wbv2-critique-anchor" aria-expanded={openCheckId === segment.checkId}
-        aria-label={`原稿锚点 · ${check.label}`} onClick={() => toggle(check)}>
+        aria-label={`查看批注 · ${check.label}`} onClick={() => toggle(check)}>
         {draft.slice(segment.start, segment.end)}
       </button>,
     );
@@ -73,12 +73,12 @@ export function OpenCritiquePanel({ critique, draft: original, onRecheck, busy, 
     onRecheck(openCheck.checkId, next);
   };
   return (
-    <div className="wbv2-critique" aria-label="开放作答双轨批注">
+    <div className="wbv2-critique" aria-label="作答批注">
       <div className="wbv2-critique-tracks">
-        <section className="wbv2-critique-track" aria-label="可核验硬核查">
-          <h4 className="wbv2-critique-title">可核验硬核查</h4>
+        <section className="wbv2-critique-track" aria-label="逐项核对">
+          <h4 className="wbv2-critique-title">逐项核对</h4>
           {segments.length > 0 && (
-            <p className="wbv2-critique-draft" aria-label="原稿原位批注">
+            <p className="wbv2-critique-draft" aria-label="原文批注">
               {nodes}
             </p>
           )}
@@ -103,9 +103,9 @@ export function OpenCritiquePanel({ critique, draft: original, onRecheck, busy, 
           </ul>
           {openCheck && (
             <div className="wbv2-critique-detail" role="group" aria-label={`核查详情 · ${openCheck.label}`}>
-              <p className="wbv2-critique-observation"><span>客观观察</span><MathText text={openCheck.observation} /></p>
+              <p className="wbv2-critique-observation"><span>核对结果</span><MathText text={assessmentNote(openCheck.observation)} /></p>
               {openCheck.followUpPrompt && (
-                <p className="wbv2-critique-followup"><span>改法追问</span><MathText text={openCheck.followUpPrompt} /></p>
+                <p className="wbv2-critique-followup"><span>想一想</span><MathText text={openCheck.followUpPrompt} /></p>
               )}
               {onRecheck && openSegment && (
                 <div className="wbv2-critique-recheck">
@@ -116,7 +116,7 @@ export function OpenCritiquePanel({ critique, draft: original, onRecheck, busy, 
                   </label>
                   {destination && (
                     <p className="wbv2-critique-note">
-                      点击复核将把题目、修改后的作答和评分标准发送至 {destination.model}（{destination.baseUrl}），可能产生费用。
+                      复核会把题目、修改后的作答和参考要点发给 {destination.model}（{destination.baseUrl}），可能产生费用。
                     </p>
                   )}
                   <Button variant="tonal" size="sm" loading={busy === true}
@@ -128,20 +128,20 @@ export function OpenCritiquePanel({ critique, draft: original, onRecheck, busy, 
             </div>
           )}
           {anchored.length > CRITIQUE_ANCHOR_CAP && (
-            <p className="wbv2-critique-note">每轮最多 {CRITIQUE_ANCHOR_CAP} 处原稿锚点批注。</p>
+            <p className="wbv2-critique-note">每轮最多 {CRITIQUE_ANCHOR_CAP} 处原文批注。</p>
           )}
         </section>
-        <section className="wbv2-critique-track wbv2-critique-track-unknown" aria-label="不打分 · 保持 unknown">
-          <h4 className="wbv2-critique-title">不打分 · 保持 unknown</h4>
-          {critique.ungradableDimensions.length === 0 && <p className="wbv2-critique-note">本题没有声明主观维度。</p>}
+        <section className="wbv2-critique-track wbv2-critique-track-unknown" aria-label="仅供参考，不打分">
+          <h4 className="wbv2-critique-title">仅供参考，不打分</h4>
+          {critique.ungradableDimensions.length === 0 && <p className="wbv2-critique-note">这道题没有额外建议。</p>}
           <ul className="wbv2-critique-dimensions">
             {critique.ungradableDimensions.map(dimension => (
               <li key={dimension.dimension} className="wbv2-critique-dimension">
                 <div className="wbv2-critique-check-head">
                   <span className="wbv2-critique-check-label">{dimension.dimension}</span>
-                  <Chip tone="info">unknown · 不计入掌握度</Chip>
+                  <Chip tone="info">不计入掌握度</Chip>
                 </div>
-                <p className="wbv2-critique-reason">{dimension.reason}</p>
+                <p className="wbv2-critique-reason">{assessmentNote(dimension.reason)}</p>
               </li>
             ))}
           </ul>
@@ -149,7 +149,7 @@ export function OpenCritiquePanel({ critique, draft: original, onRecheck, busy, 
       </div>
       {(critique.rechecks?.length ?? 0) > 0 && (
         <p className="wbv2-critique-trail" role="status">
-          已留存 {critique.rechecks!.length} 条单点复核修订轨迹 · 最近一次复核 {critique.rechecks!.at(-1)!.checkedAt}
+          已复核 {critique.rechecks!.length} 次 · 上次复核 {critique.rechecks!.at(-1)!.checkedAt}
         </p>
       )}
     </div>
@@ -173,7 +173,7 @@ export function RubricAssessmentCard({ assessment, draft, onRecheck, recheckBusy
   const stage = errorStageLabel(assessment.errorStage);
   const score = assessment.critique ? undefined : assessment.score;
   return (
-    <section className="wbv2-rubric" aria-label="评分标准批改结果">
+    <section className="wbv2-rubric" aria-label="批改结果">
       {(stage || score) && (
         <div className="wbv2-rubric-meta">
           {stage && <Chip tone="amber">错因 · {stage}</Chip>}
@@ -183,7 +183,7 @@ export function RubricAssessmentCard({ assessment, draft, onRecheck, recheckBusy
       {assessment.feedback.trim() !== '' && (
         <div className="wbv2-feedback-row">
           <span className="wbv2-feedback-label">批改说明</span>
-          <div className="wbv2-feedback-value"><MathText text={assessment.feedback} /></div>
+          <div className="wbv2-feedback-value"><MathText text={assessmentNote(assessment.feedback)} /></div>
         </div>
       )}
       {assessment.evidence.length > 0 && (
@@ -208,11 +208,11 @@ export function AssessTrigger({ assessing, onAssess, destination }: {
   destination: { model: string; baseUrl: string };
 }) {
   const [confirming, setConfirming] = useState(false);
-  if (assessing) return <p className="wbv2-attach-note info" role="status">正在按评分标准批改…</p>;
-  if (!confirming) return <Button variant="tonal" size="sm" onClick={() => setConfirming(true)}>按评分标准批改</Button>;
+  if (assessing) return <p className="wbv2-attach-note info" role="status">正在批改…</p>;
+  if (!confirming) return <Button variant="tonal" size="sm" onClick={() => setConfirming(true)}>批改</Button>;
   return (
     <div className="wbv2-confirm" role="group" aria-label="确认批改">
-      <p className="wbv2-confirm-text">本题、你的作答与评分标准会发送到以下服务，可能产生模型费用。</p>
+      <p className="wbv2-confirm-text">批改会把题目、你的作答和参考要点发给下方模型，可能产生费用。</p>
       <p className="wbv2-assessment-target"><strong>{destination.model}</strong><small>{destination.baseUrl}</small></p>
       <div className="wbv2-confirm-actions">
         <Button variant="filled" size="sm" onClick={() => { setConfirming(false); onAssess(); }}>确认批改</Button>

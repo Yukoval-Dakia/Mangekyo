@@ -99,19 +99,24 @@ export async function verifyAuthoredQuestionDraft(
   const pyNote = pythonResult && !pythonResult.ran && pythonResult.detail ? { notes: `Python 验算未运行：${pythonResult.detail}` } : {};
 
   if (mismatch || solversDisagree || pythonFailed) {
-    const reasons = [pythonFailed && 'Python 验算结果为假', mismatch && '独立盲解结果与参考答案不一致', solversDisagree && '两路独立盲解结果不一致'].filter(Boolean);
+    const reasons = [pythonFailed && 'Python 验算没有通过', mismatch && '重新解题的结果与参考答案不一致', solversDisagree && '两次解题的结果不一致'].filter(Boolean);
     const method: AuthoredQuestionVerification['method'] = hasDual && pythonRan ? 'dual_solve_and_python' : hasDual ? 'dual_solve' : pythonRan ? 'python_only' : 'none';
-    return { status: 'conflict', method, solverAnswers, pythonChecked: pythonRan, ...(pythonPassed !== undefined ? { pythonPassed } : {}), notes: reasons.join('；'), summary: '独立验算发现冲突' };
+    return {
+      status: 'conflict', method, solverAnswers, pythonChecked: pythonRan,
+      ...(pythonPassed !== undefined ? { pythonPassed } : {}), notes: reasons.join('；'), summary: '答案有出入，需要再核对',
+    };
   }
   if (hasDual) {
     return pythonRan && pythonPassed === true
-      ? { status: 'verified', method: 'dual_solve_and_python', solverAnswers, pythonChecked: true, pythonPassed: true, summary: '已通过独立双解与 Python 验算' }
-      : { status: 'verified', method: 'dual_solve', solverAnswers, pythonChecked: false, ...pyNote, summary: '已通过独立双解验算' };
+      ? { status: 'verified', method: 'dual_solve_and_python', solverAnswers, pythonChecked: true, pythonPassed: true,
+          summary: '两次解答一致，已用 Python 验算' }
+      : { status: 'verified', method: 'dual_solve', solverAnswers, pythonChecked: false, ...pyNote, summary: '两次解答一致' };
   }
   if (pythonRan && pythonPassed === true) {
     return solverAnswers.length === 0
-      ? { status: 'unverified', method: 'python_only', solverAnswers, pythonChecked: true, pythonPassed: true, notes: '两路独立盲解均未返回答案，仅凭自产验算不予采信。' }
-      : { status: 'verified', method: 'python_only', solverAnswers, pythonChecked: true, pythonPassed: true, summary: '已通过隔离 Python 验算' };
+      ? { status: 'unverified', method: 'python_only', solverAnswers, pythonChecked: true, pythonPassed: true,
+          notes: '两次解题都没有得出答案，只靠程序验算还无法确认。' }
+      : { status: 'verified', method: 'python_only', solverAnswers, pythonChecked: true, pythonPassed: true, summary: '已用 Python 验算' };
   }
   return { status: 'unverified', method: 'none', solverAnswers, pythonChecked: false, ...pyNote };
 }

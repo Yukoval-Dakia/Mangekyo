@@ -92,7 +92,7 @@ export function PdfExportReturnControls({ onReturned }: { readonly onReturned: (
     setError('');
     if (!value.size || value.size > 3 * 1024 * 1024) {
       setTraceFile(undefined);
-      setError('笔迹轨迹 JSON 须不超过 3 MiB。');
+      setError('笔迹文件不能超过 3 MiB。');
       return;
     }
     try {
@@ -102,7 +102,7 @@ export function PdfExportReturnControls({ onReturned }: { readonly onReturned: (
       setTraceFile({ name: value.name, json: text });
     } catch {
       setTraceFile(undefined);
-      setError('笔迹轨迹 JSON 格式无效（需包含 version: 1 与 pages 数组）。');
+      setError('读不到笔迹，请重新导出笔迹文件后再试。');
     }
   }
 
@@ -131,7 +131,7 @@ export function PdfExportReturnControls({ onReturned }: { readonly onReturned: (
       setTraceFile(undefined);
       onReturned(result.issuanceId);
     } catch (failure) {
-      setError(formatLearnerError(failure, '未收到回收回执，请重试。'));
+      setError(formatLearnerError(failure, '还不能确认是否交回成功，请重试。'));
     } finally {
       setBusy(false);
       pending.current = false;
@@ -146,16 +146,16 @@ export function PdfExportReturnControls({ onReturned }: { readonly onReturned: (
       onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); choose(e.dataTransfer.files[0]); }}>
       <div className="issued-panel-heading">
         <h2 id="pdf-return-heading">交回手写 PDF</h2>
-        <p>把标注 PDF 或完整卷面照片拖到这里；支持跨日红笔订正分层与可选笔迹轨迹 JSON。</p>
+        <p>把批注过的 PDF 或完整卷面照片拖到这里。不同日期的红笔订正会分开显示，也可以附上笔迹文件。</p>
       </div>
       <div className="study-actions">
         <input hidden ref={picker} type="file" accept="application/pdf,.pdf,image/png,image/jpeg,image/heic,image/heif,image/webp"
           aria-label="回传卷面" onChange={e => { choose(e.currentTarget.files?.[0]); e.currentTarget.value = ''; }} />
         <input hidden ref={tracePicker} type="file" accept="application/json,.json"
-          aria-label="笔迹轨迹 JSON" onChange={e => { void chooseTrace(e.currentTarget.files?.[0]); e.currentTarget.value = ''; }} />
+          aria-label="笔迹文件" onChange={e => { void chooseTrace(e.currentTarget.files?.[0]); e.currentTarget.value = ''; }} />
         <Button variant="tonal" size="sm" disabled={busy} onClick={() => picker.current?.click()}>选择卷面</Button>
         <Button variant="text" size="sm" disabled={busy} onClick={() => tracePicker.current?.click()}>
-          {traceFile ? '更换笔迹轨迹' : '附加笔迹轨迹 (可选)'}
+          {traceFile ? '更换笔迹文件' : '附上笔迹文件（可选）'}
         </Button>
         {file && <Button size="sm" loading={busy} onClick={() => void submit()}>交回试卷</Button>}
       </div>
@@ -181,7 +181,7 @@ export function PdfExportReturnControls({ onReturned }: { readonly onReturned: (
           </p>
           {firstSlot && previewLayers.length > 0 && (
             <div style={{ display: 'grid', gap: 8 }}>
-              <div role="group" aria-label="回执墨水层预览" style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              <div role="group" aria-label="交回后的笔迹预览" style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                 {previewModes.map(opt => (
                   <button key={opt.mode} type="button" className="tonal-button" aria-pressed={previewLayer === opt.mode}
                     onClick={() => setPreviewLayer(opt.mode)}>

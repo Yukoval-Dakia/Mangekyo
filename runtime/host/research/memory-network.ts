@@ -263,11 +263,11 @@ export function openMemoryNetwork(db: Db) {
     const data = { text: input.text ?? null, tags: [], scope: entryId ? { context: entryId } : {} };
     if (action === 'retract' && input.undo_token !== undefined) {
       const token = input.undo_token;
-      if (!isUlid(token)) throw requestError(400, '撤回凭据无效。');
+      if (!isUlid(token)) throw requestError(400, '没能确认要撤回的改动，请刷新后重试。');
       const command = await host.snapshot(tx => readRecordedCommand(tx, commandId(token)));
       const wrote = (command?.receipt as CommandReceipt | undefined)?.wrote?.[0];
       if (command?.type !== declarePreferenceCommand || wrote?.id !== id || wrote.rev !== input.expectedRev) {
-        throw requestError(409, '撤回凭据与声明不符。');
+        throw requestError(409, '这次撤回与所选记录不符，请刷新后重试。');
       }
     }
     const modules = [await studioModule('learner')];
@@ -328,12 +328,12 @@ export function openMemoryNetwork(db: Db) {
       try {
         if (typeof input.undo_token !== 'string') throw new Error('missing');
         targetCmd = commandId(input.undo_token);
-      } catch { throw requestError(400, '撤回凭据无效。'); }
+      } catch { throw requestError(400, '没能确认要撤回的改动，请刷新后重试。'); }
       await host.snapshot(async tx => {
         const rec = await readRecordedCommand(tx, targetCmd);
         const wroteId = (rec?.receipt as CommandReceipt | undefined)?.wrote?.[0]?.id;
         if (!rec || rec.type !== declareCognitiveRebuttalCommand || wroteId !== id) {
-          throw requestError(404, '找不到该纠偏对应的可撤回凭据。');
+          throw requestError(404, '这次更正已无法撤回。');
         }
       });
       const receipt = await undoCommand(db, {

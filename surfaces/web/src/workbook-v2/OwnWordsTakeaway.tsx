@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, formatLearnerError } from '../api.ts';
-import { errorStageLabel } from '../learning-labels.ts';
+import { assessmentNote, errorStageLabel } from '../learning-labels.ts';
 import MathText from '../math-text.tsx';
 import { Button } from '../ui';
 import { runOptimisticUndoAction } from '../ui/UndoToast';
@@ -224,7 +224,7 @@ export function OwnWordsTakeawayEditor({
     <div className="wbv2-takeaway">
       {pureIndependentHit && (
         <div className="wbv2-hit-quiet" role="status">
-          <em>命中你{daysLabel ? ` ${daysLabel}` : '之前'}留的口诀{reviewText ? '：' : ''}</em>
+          <em>你{daysLabel ? ` ${daysLabel}` : '之前'}留的口诀{reviewText ? '：' : ''}</em>
           {reviewText && <span>「{reviewText}」</span>}
         </div>
       )}
@@ -237,7 +237,8 @@ export function OwnWordsTakeawayEditor({
           <section className="wbv2-compare-col is-diverge">
             <h5>本次错步分叉 · {stageText}</h5>
             <div className="wbv2-compare-body">
-              {review?.explanation ? <MathText text={review.explanation} /> : formattedExpected ? <MathText text={`参考答案：${formattedExpected}`} /> : (
+              {review?.explanation ? <MathText text={assessmentNote(review.explanation)} />
+                : formattedExpected ? <MathText text={`参考答案：${formattedExpected}`} /> : (
                 <p>本题在「{stageText}」环节出现分叉，可结合旧口诀补一句更贴近错步的提醒。</p>
               )}
             </div>

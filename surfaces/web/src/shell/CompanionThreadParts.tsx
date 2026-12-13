@@ -111,7 +111,7 @@ export function InterleavedTurnBody({
 export function TurnWriteReceipts({ turn }: { turn: Turn }) {
   if (!turn.writes?.length) return null;
   return (
-    <ul className="read-list" aria-label="学习记录回执">
+    <ul className="read-list" aria-label="已保存的学习记录">
       {turn.writes.map(item =>
         item.relation ? (
           <RelationReceipt

@@ -28,8 +28,8 @@ export function useDraftWatermark(active = true) {
       window.removeEventListener('offline', check);
     };
   }, [active, retry]);
-  const notice = state === 'waiting' ? <p role="status">正在核对删除水位…</p> :
-    state === 'failed' ? <p role="status">暂时无法确认删除水位。
+  const notice = state === 'waiting' ? <p role="status">正在核对删除记录…</p> :
+    state === 'failed' ? <p role="status">暂时无法确认删除记录。
       <button type="button" className="text-button" onClick={() => setRetry(n => n + 1)}>重新核对</button></p> : null;
   return { ready: state === 'ready', notice };
 }

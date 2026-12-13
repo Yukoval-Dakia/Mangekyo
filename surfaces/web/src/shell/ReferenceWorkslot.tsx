@@ -355,7 +355,7 @@ export function ReferenceWorkslot({ open, request, onClose, onNavigate, onNaviga
             <strong>{result.title}</strong>
             <span className="reference-rev">版本 {result.pinnedRev ?? result.rev}</span>
             {result.spoilerProtected && <em className="dw-pill">未作答·防剧透</em>}
-            {passage?.degraded && <em className="dw-pill">定位已降级</em>}
+            {passage?.degraded && <em className="dw-pill">已跳到附近位置</em>}
           </header>
           {passage ? (
             <blockquote className="reference-passage">

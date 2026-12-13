@@ -167,7 +167,7 @@ describe('Presentation real component rendering', () => {
     );
     expect(fallbackHtml).toContain('安全回退文案');
     expect(fallbackHtml).toContain('@calc_a');
-    expect(fallbackHtml).toContain('已漂移，保留原冻结版本');
+    expect(fallbackHtml).toContain('结果有变化，仍显示原来的版本');
   });
 
   it('renders GenUI v2 NativeKit nodes, predict gate, and simple visualMode collapse', () => {

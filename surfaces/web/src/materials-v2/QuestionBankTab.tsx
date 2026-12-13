@@ -11,6 +11,7 @@ import { paperPracticePath } from '../builtin-packs';
 import { subscribeDeletionWatermark } from '../deletion-watermark';
 import { useDraftWatermark } from '../draft-watermark';
 import { Icon } from '../icons';
+import { assessmentNote } from '../learning-labels.ts';
 import { Message } from '../message';
 import { navigateHref } from '../shared/safe-navigation';
 import { Banner, Button, Chip, ConnectedGroup, Disclosure, EmptyState, LoadingIndicator, SideSheet, SurfaceCard } from '../ui';
@@ -46,7 +47,7 @@ const readServerMessage = (failure: unknown): string | undefined =>
 
 function describeCompoundGaps(gaps: readonly string[]): string {
   if (gaps.includes('question_unavailable')) return '部分小问当前不可读取或未获准教学授权。';
-  if (gaps.some(g => g === 'draft' || g === 'needs_verification' || g === 'restricted')) return '部分小问尚未通过独立验收。';
+  if (gaps.some(g => g === 'draft' || g === 'needs_verification' || g === 'restricted')) return '还有几道小问需要核对。';
   return gaps.includes('duration_unestimated') ? '整组练习时长尚未估算完成。' : '题目信息校验未通过，请刷新后再试。';
 }
 
@@ -197,7 +198,7 @@ const MistakeCard = memo(function MistakeCard({
         <Disclosure variant="card" lazy className="mv2-prompt-details" summary="看参考答案与解析">
           <div className="mv2-prompt-body">
             {mistake.expected && <div className="mv2-expected-answer"><Message text={mistake.expected} /></div>}
-            {mistake.explanation && <Message text={mistake.explanation} />}
+            {mistake.explanation && <Message text={assessmentNote(mistake.explanation)} />}
           </div>
         </Disclosure>
       )}
@@ -347,7 +348,7 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
       const result = await authorIqdbQuestions({
         requestId: requestId(), mode: 'concept_gap', count: 2, issuePaper: false, format: authorFormat,
       });
-      if (!result.questions.length) throw new Error('出题回执没有返回新题，请稍后重试。');
+      if (!result.questions.length) throw new Error('暂时没能生成新题，请稍后重试。');
       setAuthoring({
         busy: false, error: null,
         result: {
@@ -368,7 +369,7 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
     if (!onPracticeQuestion) {
       if (payload.kind === 'mistake-retry' && payload.paperId) return navigateTo(paperPracticePath(payload.paperId));
       if (payload.kind === 'bank-compound' && !payload.questionRefs?.length) {
-        return setActionNotice('这道复合大题的小问尚未全部通过独立验收，暂不能整组开练。');
+        return setActionNotice('还有几道小问需要核对，暂时不能整组练习。');
       }
       if (payload.kind !== 'bank-compound' && !payload.sourceRef) return setActionNotice('当前题目暂未绑定可直接开练的试卷入口。');
       if (!watermark.ready) return setActionNotice('正在同步当前学习状态，请稍后再试。');
@@ -438,7 +439,7 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
       );
       const text = includeSource
         ? (result.sourceMaterialAuthorized ? '已同时开放来源原件与本题，可用于出题与练习' : '已允许用于出题与练习')
-        : (result.changed ? '已允许用于出题与练习' : '该题已处于已授权状态');
+        : (result.changed ? '已允许用于出题与练习' : '你已允许用这道题出题和练习');
       setTeachingNotice({ key: teachingKey, tone: 'success', text });
       void reload(true);
     } catch (failure) {
@@ -501,7 +502,7 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
       };
   const clusterEmptyDesc = query
     ? '试试换一个关键词，或清空搜索查看全部母题。'
-    : mistakesOnly ? '已稳母题已收起；你可以关闭「只看错题」浏览全部归簇。' : '导入更多练习卷后，同源变式会自动收束到母题卡片中。';
+    : mistakesOnly ? '已掌握的母题已收起。关闭「只看错题」就能查看全部母题。' : '导入练习卷后，同一类题会放在一张母题卡片里。';
 
   return (
     <section className="mv2-bank" aria-label="题库与错题">
@@ -546,7 +547,7 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
         <div className="mv2-stack">
           <ArchetypeClustersPanel
             clusters={visibleClusters} mistakesOnly={mistakesOnly} citedKey={citedKey} onCite={handleCite} onNavigate={onNavigate}
-            emptyTitle={query ? '没有匹配的母题簇' : mistakesOnly ? '当前母题簇中没有待固或错题' : '还没有母题归簇'}
+            emptyTitle={query ? '没有匹配的母题' : mistakesOnly ? '暂时没有需要巩固的题' : '还没有整理好的母题'}
             emptyDescription={clusterEmptyDesc}
           />
           {visibleStandalone.length > 0 && (
@@ -560,7 +561,7 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
 
       <SideSheet
         open={authorSheetOpen} onClose={() => setAuthorSheetOpen(false)}
-        title="AI 生成概念补缺题" subtitle="针对薄弱概念自动补出 2 道针对性练习题并并入题库" mobileMode="bottom-sheet"
+        title="AI 生成概念补缺题" subtitle="为薄弱知识点出 2 道练习，保存到题库" mobileMode="bottom-sheet"
       >
         <div className="mv2-author-sheet">
           <div className="mv2-author-field">

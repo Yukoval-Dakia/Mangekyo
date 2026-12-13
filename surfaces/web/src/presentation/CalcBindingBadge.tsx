@@ -13,9 +13,9 @@ const MEDIA_LABELS: Record<CalcArtifactBinding['mediaKind'], string> = {
   table_json: '计算数据表', series_json: '数值序列', svg_plot: '矢量图像', png_plot: '位图图表',
 };
 const FREEZE_STATES = {
-  exact: { tone: 'exact', label: '冻结校验一致' },
-  drifted_keep_frozen: { tone: 'drifted', label: '已漂移，保留原冻结版本' },
-  missing_keep_frozen: { tone: 'missing', label: '来源不可用，保留原冻结出处' },
+  exact: { tone: 'exact', label: '与原结果一致' },
+  drifted_keep_frozen: { tone: 'drifted', label: '结果有变化，仍显示原来的版本' },
+  missing_keep_frozen: { tone: 'missing', label: '暂时找不到来源，仍显示原来的出处' },
 } as const;
 
 type Preview = { name?: string; previewSummary?: string; content?: string; table?: readonly (readonly string[])[]; image?: string };
@@ -62,8 +62,8 @@ function CalcArtifactPreview({ binding }: { binding: CalcArtifactBinding }) {
   }, [artifactId, artifactRev, mediaKind, outputSha256]);
 
   if (!isUlid(artifactId)) return null;
-  if (preview === undefined) return <p className="calc-artifact-fallback" role="status">正在读取冻结计算产物…</p>;
-  if (!preview) return <p className="calc-artifact-fallback" role="note">暂无法读取冻结预览 <code>{binding.handle}</code>。</p>;
+  if (preview === undefined) return <p className="calc-artifact-fallback" role="status">正在读取计算结果…</p>;
+  if (!preview) return <p className="calc-artifact-fallback" role="note">暂时无法预览计算结果。</p>;
   const caption = preview.previewSummary ?? preview.name ?? MEDIA_LABELS[mediaKind];
   if (preview.image) {
     return (
@@ -91,12 +91,13 @@ function DriftNotice({ status, entry }: { status: Exclude<FreezeStatus, 'exact'>
   return (
     <p className={`calc-drift-notice is-${state.tone}`} role="status">
       <strong>{state.label}</strong>
-      {entry && <> · <code>{entry.handle}</code> · 冻结 v{entry.frozenRev}{entry.currentRev !== undefined && ` · 当前 v${entry.currentRev}`}{entry.reason && ` · ${entry.reason}`}</>}
+      {entry && <> · <code>{entry.handle}</code> · 原版 v{entry.frozenRev}
+        {entry.currentRev !== undefined && ` · 当前 v${entry.currentRev}`}{entry.reason && ` · ${entry.reason}`}</>}
     </p>
   );
 }
 
-export function CalcBindingStrip({ bindings = [], verification, label = '冻结计算产物引用' }: {
+export function CalcBindingStrip({ bindings = [], verification, label = '引用的计算结果' }: {
   bindings?: readonly CalcArtifactBinding[] | undefined;
   verification?: CalcBindingsFreezeVerification | undefined;
   label?: string;
@@ -111,7 +112,8 @@ export function CalcBindingStrip({ bindings = [], verification, label = '冻结�
           const state = FREEZE_STATES[status];
           return (
             <div key={`${b.handle}:${b.artifactRev}:${b.outputSha256}`} className="calc-binding-unit">
-              <span className={`calc-binding-badge is-${state.tone}`} title={`冻结出处 ${b.handle} · v${b.artifactRev} · SHA-256 ${b.outputSha256}`}>
+              <span className={`calc-binding-badge is-${state.tone}`}
+                title={`原始出处 ${b.handle} · v${b.artifactRev} · SHA-256 ${b.outputSha256}`}>
                 <code className="calc-binding-handle">{b.handle}</code>
                 <span className="calc-binding-rev">v{b.artifactRev}</span>
                 <code className="calc-binding-hash">{b.outputSha256.slice(0, 8)}</code>

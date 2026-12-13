@@ -117,7 +117,7 @@ it('unlocks in-turn steer for pending companion turns and renders delivered stee
 it('renders AI-Native FacultyDeskCard without heavy creation forms', () => {
   const html = renderToStaticMarkup(createElement(FacultyDeskCard));
   expect(html).toContain('教研团工作台');
-  expect(html).toContain('立即巡航');
+  expect(html).toContain('立即整理');
   expect(html).toContain('长期嘱托');
   expect(html).toContain('确认回复中的草案后生效');
   expect(html).not.toContain('<select');

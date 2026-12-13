@@ -201,7 +201,7 @@ export async function generateMasteryBridgeAnalogy(
   const qualified = (Array.isArray(input.masteredAnchors) ? input.masteredAnchors : []).filter(
     a => Number.isFinite(a.mastery) && a.mastery >= 0.8 && !!a.id?.trim() && !!a.title?.trim(),
   );
-  if (!qualified.length) throw new AuthoringError('invalid_input', '缺少已彻底掌握（掌握度 ≥ 0.8）的旧稳锚点，无法生成个性化桥接类比。');
+  if (!qualified.length) throw new AuthoringError('invalid_input', '暂时没找到你熟悉的知识点来打比方。');
   const { output: analogy, usage } = await runAuthoringSkill(MasteryBridgeSkill, { input, targetTitle, qualified }, options);
   return { analogy, usage };
 }

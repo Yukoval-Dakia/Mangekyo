@@ -277,7 +277,7 @@ describe('memory-overview glass-box calibration, 4-key rebuttal, and quiet mirro
     );
     expect(html).toContain('AI 预测校准成绩单');
     expect(html).toContain('过去一段时间，系统说有 79% 把握的地方，你实际做对了 70%。');
-    expect(html).toContain('静默成长镜 · 链式求导');
+    expect(html).toContain('我的进步 · 链式求导');
     expect(html).toContain('3 周前卡壳原迹');
     expect(html).toContain('独立写出外层与内层导数乘积并化简。');
     expect(html).toContain('实测');
@@ -306,7 +306,7 @@ describe('memory-overview glass-box calibration, 4-key rebuttal, and quiet mirro
       createElement(MemoryOverviewPanel, { initialOverview: overview, initialComparisons: null }),
     );
     expect(html).toContain('做完几轮复测后，这里会公开我预测得准不准。');
-    expect(html).toContain('那些曾经卡住、后来静静走通的蜕变');
+    expect(html).toContain('隔两周再独立做一次，这里就有机会看到你从卡住到学会的过程。');
   });
 
   it('dispatches cognitive rebuttal actions against real rebuttal and memory endpoints', async () => {

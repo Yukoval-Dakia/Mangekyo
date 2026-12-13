@@ -157,7 +157,7 @@ export async function savePacingReminder(
 }
 
 export async function undoPacingReminder(db: Db, hooks: CommandHooks, paperId: FactId, input: Record<string, unknown>) {
-  const token = commandId(parseUlid(input.undo_token, '撤回凭据无效。', 'undo_token'));
+  const token = commandId(parseUlid(input.undo_token, '没能确认要撤回的改动，请刷新后重试。', 'undo_token'));
   const id = reminderId(paperId, token);
   const host = studioHost(db);
   return host.lockedTx(async tx => {

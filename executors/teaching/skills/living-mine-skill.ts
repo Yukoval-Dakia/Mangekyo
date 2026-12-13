@@ -87,7 +87,7 @@ export const RetroactiveReinterpretationSkill: StructuredSkillSpec<RetroTaskInpu
     },
   ],
   parse(parsed, _raw, { input, byId, globalSticky }) {
-    if (!Array.isArray(parsed.proposals)) throw new AuthoringError('model_failed', '回溯再解读回复缺少合法 proposals。');
+    if (!Array.isArray(parsed.proposals)) throw new AuthoringError('model_failed', '还没能整理出复习建议，请稍后重试。');
     const proposals: LiveReinterpretationProposal[] = [],
       emitted = new Set<string>();
     for (const item of parsed.proposals) {
@@ -125,7 +125,7 @@ export const RetroactiveReinterpretationSkill: StructuredSkillSpec<RetroTaskInpu
         undo_token: `undo-reinterp-${cleanText(input.pattern.id, 120) || 'pattern'}-${attemptId}-${targetSlot}`,
       });
     }
-    if (!proposals.length) throw new AuthoringError('model_failed', '回溯再解读没有产生任何合法活外衣提案。');
+    if (!proposals.length) throw new AuthoringError('model_failed', '回看这次作答后，暂时没有新的建议。');
     return proposals;
   },
 };
@@ -153,7 +153,7 @@ export async function runRetroactiveReinterpretation(
       if (raw.sticky === true) existing.stickyAll = true;
     }
   }
-  if (!attempts.length) throw new AuthoringError('invalid_input', '历史作答缺少合法的 attemptId。');
+  if (!attempts.length) throw new AuthoringError('invalid_input', '找不到之前的作答，请重新选择。');
   const { output: proposals, usage } = await runAuthoringSkill(
     RetroactiveReinterpretationSkill,
     { input, attempts, byId, globalSticky: new Set((input.lockedStickySlots ?? []).map(s => s.trim()).filter(Boolean)) },
@@ -205,7 +205,7 @@ export const EmergencyCardSkill: StructuredSkillSpec<EmergencyTaskInput, Authore
   ],
   parse(raw, _rawText, { ids }) {
     const sections = sanitizeTextbookSections(raw.sections, ids, { minBody: 6, cellMax: 400, sourceMax: 24 });
-    if (!sections) throw new AuthoringError('model_failed', '急救卡回复缺少 sections。');
+    if (!sections) throw new AuthoringError('model_failed', '急救卡的内容不完整，请再试一次。');
     const title = cleanText(raw.title, 240),
       summary = cleanText(raw.summary, 600);
     if (
@@ -215,7 +215,7 @@ export const EmergencyCardSkill: StructuredSkillSpec<EmergencyTaskInput, Authore
       !sections.some(s => s.kind === 'checklist' || (s.table?.length ?? 0) > 0) ||
       !sections.some(s => s.kind === 'pitfall')
     ) {
-      throw new AuthoringError('model_failed', '急救卡结构不完整：需要决策/速查结构与错因陷阱小节。');
+      throw new AuthoringError('model_failed', '急救卡还缺少速查要点或易错提醒，请再试一次。');
     }
     return {
       mode: 'cheatsheet',

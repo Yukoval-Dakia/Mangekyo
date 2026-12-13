@@ -50,8 +50,8 @@ export function WorkbookHeader({
   const score = hasUnknownSandbox || allCodeSandbox ? undefined : submittedAttempt.formalAssessment?.score;
   const auditScore = score && formalCriteria?.some(c => c.grader_audit)
     ? formalCriteria.reduce((sum, c) => sum + (c.grader_audit?.earned ?? c.earned ?? 0), 0) : undefined;
-  const scoreLabel = hasUnknownSandbox ? '保持 unknown · 暂无法评分'
-    : allCodeSandbox ? '客观断言已核验（不折算总分）'
+  const scoreLabel = hasUnknownSandbox ? '暂时无法评分'
+    : allCodeSandbox ? '测试已完成（不折算总分）'
     : score ? `${auditScore === undefined ? '' : '概念 '}${score.earned} / ${score.maximum} 分`
     : submittedAttempt.total && typeof submittedAttempt.correctCount === 'number'
       ? `答对 ${submittedAttempt.correctCount} / ${submittedAttempt.total}` : '已交卷';
@@ -178,7 +178,9 @@ export function WorkbookSubmitConfirm({
         <p>模型批改会把 {modelGradingIdsCount} 道已选题的题目、共用阅读材料、评分要求、你的作答和手写图发给{modelName ? ` ${modelName} ` : '已选模型'}。选择「只保存作答」时，这些题只记录答案。</p>
       ) : modelGradingTotal > 0 && <p>这些题会只保存作答。</p>}
       <div className="wbv2-confirm-actions">
-        {modelGradingIdsCount > 0 && <Button variant="filled" size="sm" disabled={submissionBlocked} onClick={() => onSubmit(true)}>交卷并请已选模型批改</Button>}
+        {modelGradingIdsCount > 0 && (
+          <Button variant="filled" size="sm" disabled={submissionBlocked} onClick={() => onSubmit(true)}>交卷并批改</Button>
+        )}
         <Button variant={modelGradingIdsCount ? 'tonal' : 'filled'} size="sm" disabled={submissionBlocked} onClick={() => onSubmit(false)}>
           {modelGradingTotal ? '只保存作答' : loading ? '直接交卷' : answeredCount < total ? '交已做部分' : '确认交卷'}
         </Button>
@@ -210,10 +212,10 @@ export function WorkbookBottomDock({
       {lock.uploading > 0 && <Banner tone="info" action={blockedAction}>尚有 {lock.uploading} 张手写图正在上传，完成后即可交卷。</Banner>}
       {lock.failed > 0 && <Banner tone="danger" action={blockedAction}>有 {lock.failed} 张图片上传失败，请重试或移除后再交卷。</Banner>}
       {queuedOffline && (
-        <Banner tone="sage">已保存，待判 · 已稳妥存本机，出站恢复联网后自动提交并判分（本地不伪造对错）。</Banner>
+        <Banner tone="sage">作答已保存在本机，联网后会自动交卷并判分。</Banner>
       )}
       {error && <p className="wbv2-error" role="alert">{error}</p>}
-      {frozen && !busy && !queuedOffline && <p className="wbv2-confirm-text" role="status">交卷回执待确认，重试会发送同一次作答。</p>}
+      {frozen && !busy && !queuedOffline && <p className="wbv2-confirm-text" role="status">还不能确认交卷是否成功，重试会发送同一次作答。</p>}
       {watermarkNotice}
       <div ref={cueMount} className="wbv2-cue-mount" />
       <FloatingToolbar ariaLabel="做题操作" className="wbv2-floating-submit">

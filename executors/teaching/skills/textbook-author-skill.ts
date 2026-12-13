@@ -127,10 +127,10 @@ function sanitizeDraft(raw: Record<string, unknown>, context: ConceptAuthoringCo
     ...(context.sourceSnippets?.map(s => s.id) ?? []), ...(context.concept ? [context.concept.id] : []), ...(context.witnessFactIds ?? []),
   ]);
   const sections = sanitizeTextbookSections(raw.sections, allowed, { minBody: 8, cellMax: 500, sourceMax: 16, includeLatex: true });
-  if (!sections) throw new AuthoringError('model_failed', '模型教材缺少 sections。');
+  if (!sections) throw new AuthoringError('model_failed', '这次没能生成教材章节，请重试。');
   const title = cleanText(raw.title, 240);
   const summary = cleanText(raw.summary, 600);
-  if (!title || !summary || sections.length < 2) throw new AuthoringError('model_failed', '模型教材结构不完整或实质小节不足。');
+  if (!title || !summary || sections.length < 2) throw new AuthoringError('model_failed', '教材内容还不完整，请重新生成。');
   const tags = [...new Set(cleanList(raw.tags, 40, 24))].slice(0, 12);
   return { mode, title, summary, tags, sections, sourceIds: whitelistedIds(raw.sourceIds, allowed, 16) };
 }
@@ -172,7 +172,7 @@ export const TextbookAssistSkill: StructuredSkillSpec<TextbookAssistInput, Textb
     if (action === 'interactive_lab') {
       const title = cleanText(raw.title, 160);
       const view = validateInteraction(isRecord(raw.view) ? { ...(title && !raw.view.title ? { title } : {}), ...raw.view } : raw);
-      if (!view) throw new AuthoringError('model_failed', '交互实验视图未通过安全或契约校验。');
+      if (!view) throw new AuthoringError('model_failed', '互动实验没能通过安全或格式检查，暂时无法展示。');
       return { kind: 'interaction', view };
     }
     const heading = cleanText(raw.heading, 120);

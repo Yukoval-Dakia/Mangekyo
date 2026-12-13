@@ -1,5 +1,6 @@
 import type { ArtifactVisualMode, ContextWitness } from '@mangekyo/contracts';
 import { readSseFrames, SseParseError, type SseFrame } from '@mangekyo/kernel/sse-parser';
+import { assessmentNote } from './learning-labels.ts';
 import { mountQuery, type PartialMountPermissions } from './presentation/mount-coverage.ts';
 import {
   bindDeletionWatermark, guardedPath, recordNewSubmission, synchronizeDeletion, verifyGenerationReceipt,
@@ -111,7 +112,7 @@ const TIMEOUT_MSG = '等待响应超时了，请稍后重试。';
 const BUSY_MSG = '模型或服务暂时繁忙，可稍后重试或切换模型。';
 const RATE_MSG = '模型请求有点频繁，请稍等片刻再试。';
 const SLUG_LABELS: Readonly<Record<string, string>> = {
-  model_unavailable: '尚未配置可用的 AI 模型，请先前往设置配置模型。',
+  model_unavailable: '请先在设置里连接一个可用的 AI 模型。',
   model_failed: '模型暂时未能完成回复，请稍后重试。', rate_limit_exceeded: RATE_MSG,
 };
 const HTTP_STATUS_MESSAGES: Readonly<Record<number, string>> = {
@@ -130,7 +131,7 @@ const SANITIZE_RULES: readonly [RegExp, string][] = [
   [/缺少适用评估或事前冻结的标定区间。?/g, '还没有足够的独立练习记录，做完几次独立练习后就能估算区间。'],
   [/knowledge-maintenance-call-v1|knowledge-maintenance-v1/gi, '知识库整理'],
   [/research-worker-v1|background-research-scout-v1/gi, '后台教研'],
-  [/model_unavailable/gi, '尚未配置可用模型'],
+  [/model_unavailable/gi, '请先在设置里连接模型'],
   [/(?:garden:)?[0-9A-HJKMNP-TV-Z]{26}/g, ''], [/\s*[（(]\s*HTTP\s+\d{3}\s*[）)]/gi, ''],
   [/(?:[：:]\s*)?\bHTTP\s+\d{3}\b/gi, ''], [JSON_BLOB_RE, ' '], [URL_RE, ' '],
   [/\b(?:UND_ERR_[A-Z_]+|ECONN[A-Z_]+|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE)\b/gi, ' '],
@@ -154,9 +155,16 @@ export function sanitizeLearnerText(raw: string): string {
   return SLUG_LABELS[trimmed.toLowerCase()]
     ?? SANITIZE_RULES.reduce((acc, [re, rep]) => acc.replace(re, rep), trimmed).trim();
 }
+// 错误里可能带有旧版本的诊断信息。文件名、题目和引用原文不走这条规则。
+function learnerErrorText(raw: string): string {
+  const cleaned = sanitizeLearnerText(raw);
+  if (/\b(?:schema|fact|json)\b/i.test(cleaned)) return '暂时读不到这份内容，请刷新后重试。';
+  if (/评估方式与客观边界|量规|评估契约/.test(cleaned)) return '请检查题目和参考要点后再试。';
+  return assessmentNote(cleaned).replace(/评分标准/g, '参考要点').replace(/记录缺口/g, '还缺少记录');
+}
 export class ApiError extends Error {
   constructor(readonly status: number, message?: string, readonly code?: string, readonly next?: string, readonly field?: string) {
-    const raw = message?.trim() ?? '', normalized = transportGuidance(raw) ?? sanitizeLearnerText(raw);
+    const raw = message?.trim() ?? '', normalized = transportGuidance(raw) ?? learnerErrorText(raw);
     super(isUsableLearnerText(normalized) ? normalized : httpStatusMessage(status));
   }
 }
@@ -172,7 +180,7 @@ export function formatLearnerError(error: unknown, fallback = '操作暂时没�
   if (hit) return hit;
   const bareHttp = /^HTTP\s+(\d{3})$/i.exec(messageOnly);
   if (bareHttp) return httpStatusMessage(Number(bareHttp[1]));
-  const cleaned = sanitizeLearnerText(messageOnly);
+  const cleaned = learnerErrorText(messageOnly);
   return isUsableLearnerText(cleaned) ? cleaned : apiError ? httpStatusMessage(apiError.status) : fallback;
 }
 
@@ -280,9 +288,9 @@ export async function apiJson<T>(path: string, options: ApiRequestOptions = {}):
   const { body, method, cache, signal } = options;
   let watermark: string | undefined;
   if (method === 'POST' && guardedPath(path)) {
-    if (!body || !('requestId' in body) || typeof body.requestId !== 'string') throw new Error('缺少提交标识。');
+    if (!body || !('requestId' in body) || typeof body.requestId !== 'string') throw new Error('没能提交，请刷新后重试。');
     watermark = bindDeletionWatermark(body.requestId);
-    if ('deletionWatermark' in body && body.deletionWatermark !== watermark) throw new Error('提交与原删除水位不符。');
+    if ('deletionWatermark' in body && body.deletionWatermark !== watermark) throw new Error('删除记录有更新，请核对后再提交。');
     await synchronizeDeletion();
   }
   const response = await apiFetch(`/api${path}`, {
@@ -572,10 +580,10 @@ export const unlinkTextbookConcept = (pageId: string, edgeId: string) =>
     `/textbooks/${encodeURIComponent(pageId)}/concepts/${encodeURIComponent(edgeId)}`, { method: 'DELETE' },
   );
 export function describeAuthoringOrigin(response: AuthorQuestionsResponse): string | null {
-  if (response.source === 'variant_pool') return '秒开 · 命中题库未曝光同族变式';
+  if (response.source === 'variant_pool') return '已从题库选出你还没做过的同类题';
   const verified = response.questions.filter(q => q.verification?.status === 'verified');
   return verified.length
-    ? (verified.some(q => q.verification?.pythonChecked) ? '已过独立双解 + Python 验算' : '已过独立双解验算') : null;
+    ? (verified.some(q => q.verification?.pythonChecked) ? '已用 Python 验算' : '答案已核对') : null;
 }
 export const authorIqdbQuestions = (
   input: AuthorQuestionsInput, options?: Pick<DurableJobOptions<AuthorQuestionsResponse>, 'signal' | 'onJob'>,
@@ -584,8 +592,8 @@ export const authorIqdbQuestions = (
 export function describeAuthoringError(error: unknown): AuthoringUiError {
   if (!(error instanceof ApiError)) return { kind: 'failed', message: formatLearnerError(error, '生成暂时失败，请检查网络后重试。') };
   if (error.status === 503 || error.code === 'model_unavailable') return {
-    kind: 'model_unavailable', message: '尚未配置可用的 AI 模型，请先前往设置配置模型后再试。',
-    actionHref: '/me?section=models', actionLabel: '前往配置模型',
+    kind: 'model_unavailable', message: '暂时没有可用的 AI 模型，请检查模型设置。',
+    actionHref: '/me?section=models', actionLabel: '查看模型设置',
   };
   if (error.status === 404) return {
     kind: 'no_basis', actionHref: '/intake', actionLabel: '去交入资料',

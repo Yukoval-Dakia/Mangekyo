@@ -74,13 +74,13 @@ export function PacketTriageView({ triageId, initialData }: {
   }, [busyId, data]);
 
   if (!data) {
-    return <EmptyState compact title="暂无大包划题单" description={error || '导入整套练习册或复习资料包后，会自动生成瘦身划题与排雷单。'} />;
+    return <EmptyState compact title="还没有划题单" description={error || '导入练习册或复习资料后，会帮你挑出值得练习的题，标出可能有误的题。'} />;
   }
   const { triage } = data;
   const kept = [...triage.mustDo, ...triage.selective];
   return (
-    <section className="pt-root" aria-label="大包资料瘦身划题">
-      <Banner tone="sage">已为你划掉 {Math.round(triage.cutRatio * 100)}% 冗余/已稳题（共 {triage.totalCount} 题），精选 {kept.length} 道真骨头。</Banner>
+    <section className="pt-root" aria-label="练习选题建议">
+      <Banner tone="sage">已为你划掉 {Math.round(triage.cutRatio * 100)}% 重复或已掌握的题（共 {triage.totalCount} 题），精选 {kept.length} 道练习。</Banner>
       {data.freshness?.warning && <Banner tone="amber">{data.freshness.warning}</Banner>}
       {error && <Banner tone="danger">{error}</Banner>}
       <div className="pt-stack">
@@ -88,7 +88,7 @@ export function PacketTriageView({ triageId, initialData }: {
           <SurfaceCard key={item.id} className="pt-card" pad="comfortable">
             <div className="pt-card-head">
               <div className="pt-chips">
-                <Chip tone={item.bucket === 'must_do' ? 'sage' : 'info'}>{item.bucket === 'must_do' ? '必做真骨头' : '可选加练'}</Chip>
+                <Chip tone={item.bucket === 'must_do' ? 'sage' : 'info'}>{item.bucket === 'must_do' ? '优先练习' : '可选加练'}</Chip>
                 {item.numberLabel && <Chip>{item.numberLabel}</Chip>}
                 {item.pageNumber && <Chip>第 {item.pageNumber} 页</Chip>}
               </div>
@@ -101,7 +101,7 @@ export function PacketTriageView({ triageId, initialData }: {
       </div>
       {triage.errataMines.length > 0 && (
         <div className="pt-stack">
-          <h3 className="pt-section-title">排雷警报（已自动划出 {triage.errataMines.length} 题）</h3>
+          <h3 className="pt-section-title">需要核对的题目（共 {triage.errataMines.length} 题）</h3>
           {triage.errataMines.map(item => (
             <SurfaceCard key={item.id} className="pt-card pt-card--mine" pad="compact">
               <div className="pt-card-head">
@@ -112,17 +112,22 @@ export function PacketTriageView({ triageId, initialData }: {
                 <Button size="sm" variant="text" disabled={busyId === item.id} onClick={() => void toggleItem(item.id, 'keep')}>仍要保留</Button>
               </div>
               <p className="pt-stem">{item.stemPreview}</p>
-              {item.strikeReason && <p className="pt-strike">{item.strikeReason}</p>}
+              {item.strikeReason && <p className="pt-strike">{item.strikeReason
+                .replace(/独立验算判定题干[^。]*。/g, '题目缺少条件，暂时无法确定唯一答案。')
+                .replace(/独立验算与教辅[^。]*。/g, '重新计算的结果与参考答案不一致，建议先核对。')
+                .replace(/独立验算结果为/g, '重新计算的结果是')}</p>}
             </SurfaceCard>
           ))}
         </div>
       )}
-      <Disclosure variant="card" summary={`已划掉 ${triage.struckOut.length} 道重复/已稳题（展开可一键捞回）`}>
+      <Disclosure variant="card" summary={`已划掉 ${triage.struckOut.length} 道重复或已掌握的题（可恢复）`}>
         <div className="pt-stack">
           {triage.struckOut.map((item, idx) => (
             <div key={item.id} className="pt-row">
               <div className="pt-struck-copy"><strong>{item.numberLabel || `第 ${idx + 1} 题`}</strong><span>{item.strikeReason ?? item.stemPreview}</span></div>
-              <Button size="sm" variant="tonal" disabled={busyId === item.id} onClick={() => void toggleItem(item.id, 'keep')}>一键捞回</Button>
+              <Button size="sm" variant="tonal" disabled={busyId === item.id} onClick={() => void toggleItem(item.id, 'keep')}>
+                恢复这道题
+              </Button>
             </div>
           ))}
         </div>

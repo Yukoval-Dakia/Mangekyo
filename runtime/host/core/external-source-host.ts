@@ -453,7 +453,7 @@ export function createStudioExternalSourceGuard(db: Db, registry = defaultRegist
       const currentWatermark = await studioHost(db, { learner }).snapshot(deletionWatermark);
       for (const item of new Map(resources.map(r => [externalSourceResourceKey(r), r])).values()) {
         if (item.watermark && item.watermark !== currentWatermark)
-          throw new ExternalSourceUnconfirmedError('删除水位已更新，需重新核验外部来源。');
+          throw new ExternalSourceUnconfirmedError('删除记录有更新，请重新核对外部来源。');
         const root = item.metadata?.root as ConnectorRoot | undefined;
         if (!root) throw new ExternalSourceUnconfirmedError('缺少外部来源根元数据，无法核验。');
         const remote = typeof item.metadata?.remote === 'string' ? item.metadata.remote : undefined;
@@ -872,7 +872,7 @@ export function openStudioExternalSourceHost(
     async mutate(connectorId, action, raw, sourceId) {
       const connector = registry.require(connectorId);
       const requestId = clientRequest(raw.requestId);
-      if (raw.deletionWatermark === undefined) throw new RequestError(400, '需要设备原始删除水位。');
+      if (raw.deletionWatermark === undefined) throw new RequestError(400, '请先同步这台设备的删除记录。');
       const watermark = submittedWatermark(raw);
       const { requestId: _r, deletionWatermark: _w, ...fields } = raw;
       if ((action === 'purpose' || action === 'retract') && sourceId) {

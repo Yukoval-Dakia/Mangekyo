@@ -15,9 +15,9 @@ export function formatOfflineOutboxCopy(summary: OutboxSummary): string {
   const other = summary.total - summary.questions - summary.notes;
   if (parts.length > 0) {
     const suffix = other > 0 ? ` · 另 ${other} 项` : '';
-    return `已稳妥存本机 · 出站自动判分（${parts.join(' · ')}${suffix}）`;
+    return `已保存在本机 · 联网后自动判分（${parts.join(' · ')}${suffix}）`;
   }
-  return summary.total > 0 ? `已稳妥存本机 · 出站自动同步（${summary.total} 项）` : '';
+  return summary.total > 0 ? `已保存在本机 · 联网后自动同步（${summary.total} 项）` : '';
 }
 import { handleSpaNavigation } from './today-v2/shared';
 import { materialPath } from './workspace';
@@ -41,7 +41,7 @@ export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: strin
     try {
       setSync(await synchronizeQueue(allowLegacyPosition));
     } catch {
-      setSync({ sent: 0, removed: 0, reason: '暂时无法确认同步或回执。' });
+      setSync({ sent: 0, removed: 0, reason: '暂时无法确认同步结果。' });
     } finally {
       running.current = false;
       setSyncing(false);
@@ -109,15 +109,15 @@ export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: strin
     <div className="offline-status" role="status" aria-live="polite" aria-busy={syncing || undefined} data-state={online ? 'online' : 'offline'} data-syncing={syncing ? 'true' : undefined}>
       <span className="offline-status-dot" aria-hidden="true" />
       <span className="offline-status-copy">
-        {!online && !count && '当前离线 · 已将本机缓存轻项置顶，随手拍笔记也可离线暂存。'}
+        {!online && !count && '当前离线，可以先做已下载的练习，笔记照片会暂存在本机。'}
         {count > 0 && (
           <>
             {formatOfflineOutboxCopy(summary)}
-            {online && (syncing ? ' · 正在静默同步…' : sync?.reason ? ` · ${sync.reason}` : '')}
+            {online && (syncing ? ' · 正在同步…' : sync?.reason ? ` · ${sync.reason}` : '')}
           </>
         )}
-        {sent > 0 && !count && <> 已静默同步 {sent} 项，判分结果已原地更新。</>}
-        {removed > 0 && <> 删除状态已变化，已清除 {removed} 项旧提交。需要时请重新明确交入。</>}
+        {sent > 0 && !count && <> 已同步 {sent} 项，判分结果已原地更新。</>}
+        {removed > 0 && <> 删除状态已变化，已清除 {removed} 项旧提交。如果还需要，请重新交入。</>}
       </span>
       {paperReceipts.map((receipt) => {
         const href = materialPath(receipt.id);
@@ -129,7 +129,11 @@ export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: strin
       })}
       {!online && <a className="text-button" href="/textbooks">离线自习：打开活教材</a>}
       {count > 0 && online && <button type="button" className="text-button" disabled={syncing} onClick={() => void reconcile()}>{syncing ? '同步中…' : '重新同步'}</button>}
-      {count > 0 && online && sync?.legacy && <button type="button" className="text-button" disabled={syncing} onClick={() => void reconcile(sync.blocked)}>按旧设备水位核对</button>}
+      {count > 0 && online && sync?.legacy && (
+        <button type="button" className="text-button" disabled={syncing} onClick={() => void reconcile(sync.blocked)}>
+          核对旧设备的提交
+        </button>
+      )}
       {count > 0 && online && sync?.blocked !== undefined && (confirmDiscard === sync.blocked ? (
         <span className="offline-discard-confirm">
           确认丢弃这项未同步提交？
@@ -137,7 +141,7 @@ export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: strin
           <button type="button" className="text-button" onClick={() => setConfirmDiscard(undefined)}>取消</button>
         </span>
       ) : (
-        <button type="button" className="text-button" disabled={syncing} onClick={() => setConfirmDiscard(sync.blocked)}>丢弃受阻项</button>
+        <button type="button" className="text-button" disabled={syncing} onClick={() => setConfirmDiscard(sync.blocked)}>丢弃这项提交</button>
       ))}
       {transientReceipt && <button type="button" className="text-button" onClick={() => setSync(undefined)} aria-label="关闭同步提示">关闭</button>}
     </div>

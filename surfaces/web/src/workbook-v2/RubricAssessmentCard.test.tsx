@@ -46,12 +46,13 @@ describe('MAN-107 RubricAssessmentCard 可核验 × unknown 双轨原位批注',
     vi.restoreAllMocks();
   });
 
-  it('物理分栏呈现「可核验硬核查」与「不打分 · 保持 unknown」，且不渲染量规评分条或伪总分', async () => {
+  it('物理分栏呈现「逐项核对」与「仅供参考，不打分」，且不渲染量规评分条或伪总分', async () => {
     const view = await mountComponent(<RubricAssessmentCard assessment={assessment(CRITIQUE)} draft={DRAFT} />);
     const tracks = Array.from(view.container.querySelectorAll<HTMLElement>('.wbv2-critique-track'));
-    expect(tracks.map(track => track.getAttribute('aria-label'))).toEqual(['可核验硬核查', '不打分 · 保持 unknown']);
+    expect(tracks.map(track => track.getAttribute('aria-label'))).toEqual(['逐项核对', '仅供参考，不打分']);
     expect(view.container.textContent).toContain('方案优雅度');
-    expect(view.container.textContent).toContain('unknown · 不计入掌握度');
+    expect(view.container.textContent).toContain('不计入掌握度');
+    expect(view.container.textContent).not.toContain('unknown');
     expect(view.container.textContent).not.toContain('得分');
     expect(view.container.querySelectorAll('svg, meter, progress')).toHaveLength(0);
     expect(anchorButtons(view.container)).toHaveLength(2);
@@ -61,7 +62,7 @@ describe('MAN-107 RubricAssessmentCard 可核验 × unknown 双轨原位批注',
     await view.unmount();
   });
 
-  it('点击原稿锚点展开该处的客观观察与 1 个改法追问', async () => {
+  it('点击原稿锚点展开该处的核对结果与 1 个想一想', async () => {
     const view = await mountComponent(<RubricAssessmentCard assessment={assessment(CRITIQUE)} draft={DRAFT} />);
     expect(view.container.querySelector('.wbv2-critique-detail')).toBeNull();
     const [first] = anchorButtons(view.container);
@@ -69,9 +70,9 @@ describe('MAN-107 RubricAssessmentCard 可核验 × unknown 双轨原位批注',
     await clickElement(first!);
     const detail = view.container.querySelector('.wbv2-critique-detail');
     expect(detail).not.toBeNull();
-    expect(detail!.textContent).toContain('客观观察');
+    expect(detail!.textContent).toContain('核对结果');
     expect(detail!.textContent).toContain('预计 5A 已超出 0-0.6A 电流表量程');
-    expect(detail!.textContent).toContain('改法追问');
+    expect(detail!.textContent).toContain('想一想');
     expect(detail!.textContent).toContain('你打算把滑动变阻器接成限流还是分压？');
     expect(first!.getAttribute('aria-expanded')).toBe('true');
     // 无锚点的客观核查走「查看观察与追问」入口，同样保持 unknown
@@ -120,7 +121,7 @@ describe('MAN-107 RubricAssessmentCard 可核验 × unknown 双轨原位批注',
     const view = await mountComponent(
       <RubricAssessmentCard assessment={assessment(trail)} draft={DRAFT} onRecheck={onRecheck} recheckBusy />,
     );
-    expect(view.container.textContent).toContain('已留存 1 条单点复核修订轨迹');
+    expect(view.container.textContent).toContain('已复核 1 次');
     expect(anchorButtons(view.container)[0]?.textContent).toBe('并预计电流约为 0.3A');
     expect(anchorButtons(view.container)).toHaveLength(2);
     const [first] = anchorButtons(view.container);
@@ -145,15 +146,16 @@ describe('MAN-107 RubricAssessmentCard 可核验 × unknown 双轨原位批注',
     expect(anchoredSegments('', many.verifiableChecks)).toHaveLength(0);
     const view = await mountComponent(<OpenCritiquePanel critique={many} draft={draft} />);
     expect(anchorButtons(view.container)).toHaveLength(3);
-    expect(view.container.textContent).toContain('每轮最多 3 处原稿锚点批注');
+    expect(view.container.textContent).toContain('每轮最多 3 处原文批注');
     await view.unmount();
   });
 
   it('没有双轨批注时保持原有量规卡片行为不变', async () => {
-    const plain: WorkbookV2Assessment = { ...assessment(), score: { earned: 1, maximum: 4 }, feedback: '按评分标准批改' };
+    const plain: WorkbookV2Assessment = { ...assessment(), score: { earned: 1, maximum: 4 }, feedback: '已按评分标准完成评阅。' };
     const view = await mountComponent(<RubricAssessmentCard assessment={plain} />);
     expect(view.container.querySelector('.wbv2-critique')).toBeNull();
     expect(view.container.textContent).toContain('得分 1 / 4');
+    expect(view.container.textContent).toContain('已完成批改。');
     await view.unmount();
   });
 });

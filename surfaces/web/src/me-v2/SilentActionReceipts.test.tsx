@@ -31,7 +31,7 @@ describe('MAN-168 静默回执折叠区', () => {
     await flushMicrotasks(8);
     const trigger = view.container.querySelector('button')!;
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
-    expect(trigger.textContent).toContain('教研团这周静默做了什么');
+    expect(trigger.textContent).toContain('教研团这周帮你做了什么');
     expect(trigger.textContent).toContain('6 项');
     expect(view.container.querySelectorAll('li, [role="dialog"], [aria-label="未读更新"], .m3-badge')).toHaveLength(0);
     await clickElement(trigger);
@@ -55,14 +55,14 @@ describe('MAN-168 静默回执折叠区', () => {
     const fetcher = get({ paused: true, carePaused: true });
     const view = await mountComponent(<SilentActionReceipts />);
     await flushMicrotasks(8);
-    expect(view.container.textContent).toContain('已暂停 · 上次静默整理：2 天前');
+    expect(view.container.textContent).toContain('已暂停 · 上次自动整理：2 天前');
     expect(view.container.textContent).not.toContain('6 项');
     window.dispatchEvent(new CustomEvent(CARE_PAUSE_CHANGED_EVENT, { detail: false }));
     await flushMicrotasks();
-    expect(view.container.textContent).toContain('教研团这周静默做了什么');
+    expect(view.container.textContent).toContain('教研团这周帮你做了什么');
     window.dispatchEvent(new CustomEvent(RESEARCH_SETTINGS_CHANGED_EVENT, { detail: false }));
     await flushMicrotasks();
-    expect(view.container.textContent).toContain('已暂停 · 上次静默整理：2 天前');
+    expect(view.container.textContent).toContain('已暂停 · 上次自动整理：2 天前');
     expect(fetcher).toHaveBeenCalledTimes(1);
     await view.unmount();
   });
@@ -71,7 +71,7 @@ describe('MAN-168 静默回执折叠区', () => {
     get({ paused: true, researchDisabled: true, lastSilentDaysAgo: null, receipts: [], totalCount: 0 });
     const view = await mountComponent(<SilentActionReceipts />);
     await flushMicrotasks(8);
-    expect(view.container.textContent).toContain('已暂停 · 暂无静默整理记录');
+    expect(view.container.textContent).toContain('已暂停 · 暂无自动整理记录');
     await view.unmount();
   });
 

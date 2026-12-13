@@ -166,6 +166,6 @@ export function openOvernightDigest(deps: Readonly<{
 
 const digestUndoToken = (input: Record<string, unknown>): CommandId => {
   const token = typeof input.undo_token === 'string' ? input.undo_token.trim() : '';
-  if (!token) throw new RequestError(400, '缺少撤回凭据。');
-  try { return commandId(token); } catch { throw new RequestError(400, '撤回凭据无效。'); }
+  if (!token) throw new RequestError(400, '请选择要撤回的改动。');
+  try { return commandId(token); } catch { throw new RequestError(400, '没能确认要撤回的改动，请刷新后重试。'); }
 };

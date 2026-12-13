@@ -48,7 +48,7 @@ export function BlindStrategyCard({ initial, activity, onExit }: BlindStrategyPr
         },
       }));
     } catch (failure) {
-      setError(failure instanceof ApiError ? failure.message : '没有收到作答回执，请返回今天查看。');
+      setError(failure instanceof ApiError ? failure.message : '还不能确认作答是否保存成功，请回「今天」查看。');
     }
   }
   function next() {
