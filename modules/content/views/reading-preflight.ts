@@ -1,4 +1,5 @@
-import { compact, dedupeBy } from './parse.ts';
+import { restrictedReadingPreset } from './mastered-transfer-bridge.ts';
+import { compact, dedupeBy, hasPurpose, ulidPattern } from './parse.ts';
 
 export const READING_PREFLIGHT_VERSION = 'reading_preflight@1' as const;
 
@@ -83,7 +84,7 @@ export function buildReadingPreflight(input: ReadingPreflightInput): ReadingPref
   const prereqMicroPatches = dedupeBy(
     input.sections.flatMap(sec => (sec.prereqIds ?? []).flatMap(prereqId => {
       const m = masteryMap[prereqId];
-      return m && m.state === 'observed' && m.status !== 'steady' ? [{
+      return m && m.state === 'observed' && (m.status === 'weak' || m.status === 'shaky') ? [{
         prereqId, label: m.label?.trim() || prereqId, status: m.status,
         patch: m.patchHint?.trim() || `阅读「${sec.heading}」前用 30 秒回看「${m.label ?? prereqId}」的定义与边界条件。`,
       }] : [];
@@ -101,14 +102,74 @@ export function buildReadingPreflight(input: ReadingPreflightInput): ReadingPref
 export type ReadingAnswerWitness = { readonly id: string; readonly rev: number; readonly itemId: string; readonly href?: string };
 export type ReadingPrerequisite<T> = Omit<PrereqMicroPatch, 'patch'> & { readonly evidence: ReadingAnswerWitness; readonly explanation: T };
 
-/** Select only grounded micro-patches. The host supplies one exact explanation per candidate. */
-export function selectReadingPrerequisites<T>(candidates: readonly (Pick<PrereqMicroPatch, 'prereqId' | 'label'> & {
+type ReadingCandidate<T> = Pick<PrereqMicroPatch, 'prereqId' | 'label'> & {
   readonly relation: number; readonly state: 'observed' | 'prior_belief' | 'unknown';
   readonly status: LearnerPrereqMastery['status']; readonly evidence?: ReadingAnswerWitness | undefined; readonly explanations: readonly T[];
-})[]): readonly ReadingPrerequisite<T>[] {
+};
+
+/** Select only grounded micro-patches. The host supplies one exact explanation per candidate. */
+export function selectReadingPrerequisites<T>(candidates: readonly ReadingCandidate<T>[]): readonly ReadingPrerequisite<T>[] {
   const eligible = candidates.flatMap(({ prereqId, label, relation, state, status, evidence, explanations }) =>
     state === 'observed' && (status === 'weak' || status === 'shaky') && evidence && explanations.length === 1
       ? [{ prereqId, label, status, evidence, explanation: explanations[0]!, relation }] : []);
   eligible.sort((a, b) => statusOrder(a.status, b.status) || b.relation - a.relation || a.prereqId.localeCompare(b.prereqId));
   return dedupeBy(eligible, r => r.prereqId, true).slice(0, MAX_PREREQ_MICRO_PATCHES).map(({ relation: _relation, ...row }) => row);
+}
+
+export type ReadingBlock = { readonly id: string; readonly text: string };
+type InlineCandidate = ReadingCandidate<{ readonly quote: string; readonly href?: string }> & {
+  readonly aliases?: readonly string[];
+  readonly purpose: readonly string[];
+  readonly purposePreset?: unknown;
+  readonly boundary?: string | undefined;
+};
+
+const visibleProse = (text: string) => text
+  .replace(/<!--[\s\S]*?-->|\[pin:[^\]]+\]/gu, ' ')
+  .replace(/!?\[([^\]]*)\]\([^)]+\)/gu, '$1')
+  .trim();
+
+function readingSentence(quote: string) {
+  const prose = visibleProse(quote);
+  if (/^>\s*\[!|^\s*[[{`]|"(?:[^"]+)"\s*:|\b(?:blockId|sourceUse|accessEpoch|factId|prereqId)\b/u.test(prose)) return;
+  const line = prose.split(/\r?\n/u).find(row => row.trim() && !/^\s*#/u.test(row))?.trim();
+  const sentence = line?.split(/(?<=[。！？!?])|(?<=\.)\s+/u)[0]?.trim();
+  return sentence && sentence.length <= 140 ? sentence : undefined;
+}
+
+// Keep Latin terms and TeX commands whole (e.g. "sin" must not match "sinh").
+function mentions(text: string, name: string) {
+  if (!name) return false;
+  const word = /[a-zA-Z0-9_]/;
+  for (let at = text.indexOf(name); at !== -1; at = text.indexOf(name, at + 1)) {
+    if (word.test(name[0]!) && word.test(text[at - 1] ?? '')) continue;
+    if (word.test(name.at(-1)!) && word.test(text[at + name.length] ?? '')) continue;
+    return true;
+  }
+  return false;
+}
+
+/** One page-wide selection, in rendered reading order. Never use proximity as a substitute for a reference. */
+export function projectReadingMicroPatches(blocks: readonly ReadingBlock[], candidates: readonly InlineCandidate[]) {
+  const allowed = candidates.filter(c => !ulidPattern.test(c.label) && readingSentence(c.label) === c.label &&
+    hasPurpose(c.purpose, 'teaching') &&
+    !c.purpose.some(restrictedReadingPreset) && !restrictedReadingPreset(c.purposePreset));
+  const selected = selectReadingPrerequisites(allowed.map(c => ({
+    ...c, explanations: c.explanations.map(source => ({ ...source, aliases: c.aliases, boundary: c.boundary })),
+  })));
+  const remaining = new Set(selected);
+  const prereqMicroPatches = blocks.flatMap(block => {
+    if (!remaining.size) return [];
+    const text = visibleProse(block.text);
+    if (!text || /^>\s*\[!(?:check|example)\]/iu.test(text)) return [];
+    return [...remaining].flatMap(item => {
+      const { prereqId, label, explanation: { aliases, quote, boundary, href } } = item;
+      if (![label, ...(aliases ?? [])].some(name => mentions(text, name.trim()))) return [];
+      remaining.delete(item);
+      const definition = readingSentence(quote);
+      const reminder = boundary && readingSentence(boundary);
+      return definition ? [{ blockId: block.id, prereqId, label, definition, ...compact({ boundary: reminder, href }) }] : [];
+    });
+  });
+  return { hasPreReadingQuiz: false, neverWritesMastery: true, prereqMicroPatches } as const;
 }

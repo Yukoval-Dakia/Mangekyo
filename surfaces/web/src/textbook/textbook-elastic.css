@@ -75,3 +75,31 @@
   .tb-workspace main[data-reading-mode="outline"] .tb-blocks article[data-block-id] { padding: 6px 4px; }
   @media (prefers-reduced-motion: reduce) { .tb-mode-btn { transition: none; } }
 }
+
+@layer surfaces {
+  .reading-patch-layout, .reading-patch-content { display: contents; }
+  .reading-patch-layout:has(> .reading-patch-margin) {
+    display: grid; min-width: 0; gap: 6px; container-type: inline-size;
+  }
+  .reading-patch-layout:has(> .reading-patch-margin) > .reading-patch-content {
+    display: grid; min-width: 0; gap: 10px;
+  }
+  .reading-patch-margin {
+    min-width: 0; align-self: start; font-size: var(--type-meta); color: var(--on-surface-variant);
+  }
+  .reading-patch > button {
+    display: block; width: 100%; padding: 5px 0; text-align: start; font: inherit; color: inherit;
+    overflow: hidden; white-space: nowrap; text-overflow: ellipsis; background: transparent; border: 0; cursor: pointer;
+  }
+  .reading-patch > button:is(:hover, [aria-expanded="true"]) { color: var(--primary); }
+  .reading-patch-body {
+    display: grid; gap: 4px; padding-block: 4px 8px; line-height: 1.55; overflow-wrap: anywhere; color: var(--on-surface);
+  }
+  .reading-patch-body a { width: fit-content; color: var(--primary); }
+  @container (min-width: 640px) {
+    .reading-patch-margin {
+      grid-column: 2; grid-row: 1; width: 240px; padding-inline-start: 10px; margin-inline-start: 8px;
+      border-inline-start: 2px solid var(--outline-variant);
+    }
+  }
+}

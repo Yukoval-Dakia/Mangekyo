@@ -16,7 +16,7 @@ import { sourceReference } from '@mangekyo/module-activity/views/source-values';
 import {
   INT32_MAX, isInt32Revision, memoAsync, optionalRecord, REQUEST_ID_PATTERN, tryOr,
 } from '@mangekyo/module-activity/views/validation';
-import { workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
+import { workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { workspaceEntryBusFallback, workspaceQuestionBusRule } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { intakeDocument } from '@mangekyo/module-capture/views/intake-document';
@@ -24,23 +24,27 @@ import {
   locateQuoteInBlocks, projectPassageLocation,
   type PassageGranularity, type PassageProjection, type PassageTextBlock,
 } from '@mangekyo/module-capture/views/passage-location';
+import { readMistakeCrystals } from '@mangekyo/module-companion/views/mistake-crystal-read';
 import { mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
 import {
   restrictedReadingPreset, selectMasteredTransferBridge, type MasteredBridgeCandidate, type MasteredTransferBridge,
 } from '@mangekyo/module-content/views/mastered-transfer-bridge';
-import { selectReadingPrerequisites, type ReadingPrerequisite } from '@mangekyo/module-content/views/reading-preflight';
+import {
+  projectReadingMicroPatches, selectReadingPrerequisites, type ReadingBlock, type ReadingPrerequisite,
+} from '@mangekyo/module-content/views/reading-preflight';
 import { compareReadingPassages, quoteAtOffsets, selectReadingSource, type ReadingDifference } from '@mangekyo/module-content/views/source-reconciler';
 import { materialType } from '@mangekyo/module-content/views/text-material';
 import {
   AssetBasisError, assetType, checkTextbookBasis, parseAsset, parseTextbookBasis, textbookPageFrom, textbookPageType,
 } from '@mangekyo/module-content/views/asset-contract';
-import { truncateSafeMath } from '@mangekyo/module-content/views/question-structure';
+import { extractBlockSummaryText } from '@mangekyo/module-content/views/textbook-elastic';
+import { orderedBlocks, truncateSafeMath } from '@mangekyo/module-content/views/question-structure';
 import {
   KnowledgeEdgeBasisError, knowledgeEdgeType, openKnowledgeWalkEdge, type KnowledgeEdge, type KnowledgeEndpoint,
 } from '@mangekyo/module-content/views/knowledge-edge';
 import type { QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowledge-mastery';
-import { arr as toList, rec as objVal, str as trimmed } from '@mangekyo/module-learner/views/mastery';
+import { arr as toList, ERROR_STAGE_META, rec as objVal, str as trimmed } from '@mangekyo/module-learner/views/mastery';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';
 import { endpointDigest, RequestError } from '../core/endpoint-kit.ts';
@@ -79,6 +83,7 @@ type ReadingAids = {
   readonly comparison: (ReadingDifference & { readonly passages: readonly [ReadingAidPassage, ReadingAidPassage] }) | null;
   readonly prerequisites: readonly ReadingPrerequisite<ReadingAidPassage>[];
   readonly masteredBridge?: MasteredTransferBridge | null;
+  readonly preflight?: ReturnType<typeof projectReadingMicroPatches>;
 };
 
 const ANNOTATION_OWNER = stableId('bus-passage-annotations-v1', studioLearner);
@@ -500,16 +505,12 @@ export async function readReadingAids(
     return noReadingAids;
   try {
     return await studioHost(db).snapshot(async tx => {
-      const authorized = createExternalSourceReader(tx, { purpose: 'teaching', base: snapshotFactReaders(tx)('teaching', () => true) });
-      const read = {
-        ...authorized,
-        async fact<Value = Json>(...args: Parameters<typeof authorized.fact>) {
-          const fact = await authorized.fact<Value>(...args);
-          if (restrictedReadingPreset(objVal(fact.value).purposePreset) || objVal(fact.value).archived === true)
-            throw new FactNotFoundError(fact.ref.id);
-          return fact;
-        },
+      const allowed = (fact: FactSnapshot) => {
+        const value = objVal(fact.value);
+        return !fact.purpose.some(restrictedReadingPreset) && !restrictedReadingPreset(value.purposePreset) &&
+          value.turnOnly !== true && value.archived !== true;
       };
+      const read = createExternalSourceReader(tx, { purpose: 'teaching', base: snapshotFactReaders(tx)('teaching', allowed) });
       const allEdges = await listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose: 'teaching', order: 'id' });
       const edges = async (
         kinds: readonly string[],
@@ -609,30 +610,58 @@ export async function readReadingAids(
         readAidPassage(tx, read, target.sourceUse.id, target.sourceUse.rev, target.blockId!, pinnedRef);
       const id = sourceId as FactId;
       const origin = await read.fact(id, { mode: 'following' });
+      const concepts = new Map<FactId, string>();
+      const pageTargets = new Set<FactId>();
+      const blocks: ReadingBlock[] = [];
+      let current: ReadingAidPassage | undefined;
+      let introId: FactId | undefined;
       if (origin.type === classroomType) {
         if (selection || origin.ref.rev !== rev) return noReadingAids;
         const room = classroomFact(origin.value);
-        if (room.status !== 'active' || room.handout?.archivedSnapshot) return noReadingAids;
-        const intro = room.handout?.blocks.find(b => b.kind === 'explanation' && b.status !== 'skipped' && b.conceptId);
-        if (intro?.kind !== 'explanation' || intro.id !== blockId || !intro.conceptId || !ulidExact.test(intro.conceptId))
-          return noReadingAids;
-        return { ...noReadingAids, masteredBridge: await readBridge([intro.conceptId as FactId]) };
+        if (room.status !== 'active' || !room.handout || room.handout.archivedSnapshot) return noReadingAids;
+        for (const block of room.handout.blocks) {
+          if (block.kind !== 'explanation' || block.status === 'skipped') continue;
+          blocks.push({ id: block.id, text: [block.title, block.markdown].join('\n') });
+          if (!block.conceptId || !ulidExact.test(block.conceptId)) continue;
+          if (!introId && block.id !== blockId) return noReadingAids;
+          introId ??= block.conceptId as FactId;
+          pageTargets.add(block.conceptId as FactId);
+        }
+        if (!introId) return noReadingAids;
+      } else {
+        const wholePage = !selection && origin.type === textbookPageType && origin.ref.rev === rev;
+        if (wholePage) {
+          const page = textbookPageFrom(origin);
+          await checkTextbookBasis(read, page.basis ?? []);
+          if (!page.blocks.some(block => block.id === blockId)) return noReadingAids;
+          for (const { id, body } of orderedBlocks(page)) {
+            if (isSpoilerBlockId(id) || (body.kind !== 'text' && body.kind !== 'formula' && body.kind !== 'table')) continue;
+            blocks.push({ id, text: extractBlockSummaryText(body) });
+          }
+        }
+        const anchors = await edges(
+          alignmentKinds, 'either', [id],
+          edge => {
+            const chapter = edge.from.sourceUse.id === id ? edge.from : edge.to;
+            const concept = otherEp(edge, id);
+            if (chapter.sourceUse.rev !== rev || concept.kind !== 'concept' || concept.blockId) return false;
+            return wholePage ? chapter.kind === 'chapter' : isAlignedBlock(chapter, concept) && chapter.blockId === blockId;
+          },
+          wholePage ? undefined : blockId,
+        );
+        if (!anchors.length) return noReadingAids;
+        for (const { edge } of anchors) {
+          const target = otherEp(edge, id).sourceUse.id;
+          pageTargets.add(target);
+          if (otherEp(edge, target).blockId === blockId) concepts.set(target, edge.scope);
+        }
+        if (concepts.size) {
+          const pin = selection?.mode === 'comparison' ? selection.refs[0] : undefined;
+          current = await readAidPassage(tx, read, id, rev, blockId, pin);
+          if (!current) concepts.clear();
+        }
+        if (!current && !wholePage) return noReadingAids;
       }
-      const anchors = await edges(
-        alignmentKinds,
-        'either',
-        [id],
-        ({ from, to }) =>
-          [[from, to], [to, from]].some(
-            ([a, b]) => a && b && isAlignedBlock(a, b) && a.sourceUse.id === id && a.sourceUse.rev === rev && a.blockId === blockId,
-          ),
-        blockId,
-      );
-      if (!anchors.length) return noReadingAids;
-      const pin = selection?.mode === 'comparison' ? selection.refs[0] : undefined;
-      const current = await readAidPassage(tx, read, id, rev, blockId, pin);
-      if (!current) return noReadingAids;
-      const concepts = new Map(anchors.map(({ edge }) => [otherEp(edge, id).sourceUse.id, edge.scope]));
       const alignments = (ids: readonly FactId[], kinds: readonly string[] = alignmentKinds) =>
         edges(
           kinds,
@@ -644,7 +673,7 @@ export async function readReadingAids(
         );
 
       const candidate = selectReadingSource(
-        (selection?.mode === 'prerequisite' ? [] : await alignments([...concepts.keys()])).flatMap(({ edge }) => {
+        (selection?.mode === 'prerequisite' || !current ? [] : await alignments([...concepts.keys()])).flatMap(({ edge }) => {
           const concept = edge.from.kind === 'concept' ? edge.from : edge.to;
           const target = otherEp(edge, concept.sourceUse.id);
           const alignedHeading = concepts.get(concept.sourceUse.id);
@@ -666,27 +695,33 @@ export async function readReadingAids(
         }),
       );
       const other = candidate && await passage(candidate.target, selection?.refs[1]).catch(quietAid);
-      const diff = candidate && other &&
+      const diff = current && candidate && other &&
         compareReadingPassages(
           { conceptId: candidate.conceptId, quote: current.quote },
           { conceptId: candidate.conceptId, quote: other.quote },
         );
-      const comparison = other && diff ? { ...diff, passages: [current, other] as const } : null;
+      const comparison = current && other && diff ? { ...diff, passages: [current, other] as const } : null;
       if (selection?.mode === 'comparison') return { comparison, prerequisites: [] };
 
+      // 边轨仍按当前块选择。正文只在整页候选上做一次限额，滚动不改变锚点。
+      const localRelations = new Map<FactId, number>();
       const relations = new Map<FactId, number>();
       for (const { edge } of await edges(
         ['prereq_of', 'prerequisite'],
         'to',
-        [...concepts.keys()],
+        [...pageTargets],
         ({ from, to, verification }) =>
           Boolean(verification) && from.kind === 'concept' && to.kind === 'concept' &&
-          !from.blockId && !to.blockId && concepts.has(to.sourceUse.id),
+          !from.blockId && !to.blockId && pageTargets.has(to.sourceUse.id),
       )) {
-        relations.set(edge.from.sourceUse.id, Math.max(relations.get(edge.from.sourceUse.id) ?? 0, edge.weight ?? edge.confidence ?? 0));
+        const source = edge.from.sourceUse.id;
+        const weight = edge.weight ?? edge.confidence ?? 0;
+        relations.set(source, Math.max(relations.get(source) ?? 0, weight));
+        if (concepts.has(edge.to.sourceUse.id)) localRelations.set(source, Math.max(localRelations.get(source) ?? 0, weight));
       }
       const ids = [...relations.keys()];
-      const masteredBridge = selection ? null : await readBridge([...concepts.keys()]);
+      const bridgeTargets = introId ? [introId] : [...concepts.keys()];
+      const masteredBridge = selection || !bridgeTargets.length ? null : await readBridge(bridgeTargets);
       const links = await targetLinksFor(ids);
       if (!links.length) return { comparison, prerequisites: [], masteredBridge };
 
@@ -708,6 +743,11 @@ export async function readReadingAids(
         }
         return exact;
       };
+      const mistakes = blocks.length ? eligible.filter(cid => {
+        const answer = latest.get(cid);
+        return answer?.submission.type === workbookAttemptType && (answer.outcome === 'incorrect' || answer.outcome === 'partial');
+      }) : [];
+      const crystals = mistakes.length ? (await readMistakeCrystals(tx, allowed, mistakes)).crystals : [];
       const patches = [];
       for (const prereqId of eligible) {
         const answer = latest.get(prereqId);
@@ -716,10 +756,27 @@ export async function readReadingAids(
         const verified = await read.fact(answer.submission.id, { mode: 'pinned', rev: answer.submission.rev }).catch(quietAid);
         if (verified?.type !== answer.submission.type) continue;
         const concept = await read.fact(prereqId, { mode: 'following' }).catch(quietAid);
-        if (!concept) continue;
+        if (concept?.type !== assetType) continue;
+        const asset = tryOr(() => parseAsset(concept.value));
+        if (asset?.kind !== 'concept' || asset.merged_into) continue;
+        await checkTextbookBasis(read, asset.basis ?? []);
+        const missed = answer.outcome === 'incorrect' || answer.outcome === 'partial';
+        const stage = missed && answer.errorStage && ERROR_STAGE_META[answer.errorStage];
+        let boundary = stage ? `上次在${stage.label}上失分，${stage.hint}` : undefined;
+        const [match, ambiguous] = crystals.filter(({ value }) => value.conceptId === prereqId &&
+          value.sourceRefs.some(ref => ref.id === verified.ref.id && ref.rev === verified.ref.rev &&
+            ref.accessEpoch === verified.accessEpoch && ref.itemId === answer.itemId));
+        if (match && !ambiguous) {
+          const sources = await Promise.all(match.value.sourceRefs.map(ref => read.reopen({ ...ref, mode: 'pinned' }).catch(quietAid)));
+          if (sources.every(source => source?.type === workbookAttemptType)) boundary = match.value.rule;
+        }
         patches.push({
           prereqId,
-          label: projectFact(concept).title,
+          label: asset.title,
+          aliases: asset.aliases,
+          purpose: concept.purpose,
+          purposePreset: objVal(concept.value).purposePreset,
+          boundary,
           relation: relations.get(prereqId)!,
           state: 'observed' as const,
           status: mastery.get(prereqId)?.status === 'fragile' ? ('weak' as const) : ('shaky' as const),
@@ -730,8 +787,12 @@ export async function readReadingAids(
           explanations: await openExplanations(links),
         });
       }
-      const prerequisites = selectReadingPrerequisites(patches);
+      const prerequisites = selectReadingPrerequisites(patches.flatMap(patch => {
+        const relation = localRelations.get(patch.prereqId);
+        return relation === undefined ? [] : [{ ...patch, relation }];
+      }));
       return {
+        ...(blocks.length ? { preflight: projectReadingMicroPatches(blocks, patches) } : {}),
         comparison,
         masteredBridge,
         prerequisites: selection?.mode === 'prerequisite'
@@ -1005,6 +1066,7 @@ export const createBusSurfaceRoutePack =
       return selection
         ? aids
         : {
+            ...(aids.preflight ?? projectReadingMicroPatches([], [])),
             masteredBridge: aids.masteredBridge ?? null,
             comparison: aids.comparison?.passages.map(({ ref }) => ref) ?? null,
             prerequisites: aids.prerequisites.map(({ prereqId, label, explanation }) => ({ prereqId, label, ref: explanation.ref })),

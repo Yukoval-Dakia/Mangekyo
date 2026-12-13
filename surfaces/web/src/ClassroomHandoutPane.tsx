@@ -6,6 +6,7 @@ import {
 import { Icon } from './icons';
 import MathText from './math-text';
 import { ArtifactView } from './presentation/ArtifactView';
+import { ReadingPatchMargin } from './textbook/ElasticTextbookWidgets';
 import { MasteredBridgeStrip } from './textbook/MasteredBridgeStrip';
 import { useReadingAidLinks } from './textbook/ReadingOrbitRail';
 import { Banner, Button, Chip, SurfaceCard } from './ui';
@@ -249,7 +250,9 @@ export function ClassroomHandoutPane({ room, focusedBlockId, onFocusBlock, onRoo
                 {block.kind === 'explanation' && (
                   <div className="classroom-block-body">
                     {block === intro && <MasteredBridgeStrip bridge={links?.masteredBridge} />}
-                    <MathText text={block.markdown} />
+                    <ReadingPatchMargin blockId={block.id} patches={links?.prereqMicroPatches}>
+                      <MathText text={block.markdown} />
+                    </ReadingPatchMargin>
                     {matchedPattern && index === 0 && (
                       <div className="classroom-block-anchor"><InhibitionAnchorCard pattern={matchedPattern} compact /></div>
                     )}
