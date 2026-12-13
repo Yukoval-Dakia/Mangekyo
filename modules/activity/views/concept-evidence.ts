@@ -8,7 +8,7 @@ import { indexLinksByQuestionRev } from '@mangekyo/module-learner/views/diagnosi
 import { eventAttributedKcIds, eventKcOutcome, formalItemCriteriaV2 } from '@mangekyo/module-learner/views/evidence-slice-v2';
 import { extractConceptForecastSignals } from '@mangekyo/module-learner/views/knowledge-mastery';
 import { masteryCrossing } from '@mangekyo/module-learner/views/mastery';
-import type { RetentionForecast } from '@mangekyo/module-learner/views/retention';
+import { readParameterFitStatus, type RetentionForecast } from '@mangekyo/module-learner/views/retention';
 import { widenedRevOr } from '@mangekyo/module-learner/views/widened-rev';
 import type { FormalAssessmentValue } from './assessment-values.ts';
 import {
@@ -361,9 +361,11 @@ export function conceptForecastSignals(
       (fact.type === workbookPaperType || fact.type === retentionPaperType) && fact.ref.id === paper.id);
     const ref = source && questionOf(workbookPaper(source.fact.value), itemId)?.sourceQuestionRef;
     const crossingAt = masteryCrossing(estimate.crossingAt, estimate.controlState?.r_mrr);
+    const fitStatus = readParameterFitStatus(estimate.fitStatus);
     return [{
       effectiveTick: view.effectiveTick, observedThrough: input.observedThrough, probability: estimate.probability,
       ...(crossingAt ? { crossingAt } : {}), ...(estimate.bucket?.kcId ? { kcId: estimate.bucket.kcId } : {}),
+      ...(fitStatus ? { fitStatus } : {}),
       paperQuestionIds: ref ? [`${ref.id}:${ref.rev}`] : [],
       basisRefs: facts.map(({ fact }) => factRefMeta(fact)),
     }];

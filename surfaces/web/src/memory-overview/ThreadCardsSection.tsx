@@ -50,10 +50,11 @@ function CollapseToggle({ open, label, chevron, onClick }: { open: boolean; labe
 }
 
 function ThreadCard({
-  thread, profile, decayNode, fireBadge, extraRefs, handlers,
+  thread, profile, decayNode, fireBadge, extraRefs, suppressFitQualifier, handlers,
 }: {
   thread: NetworkThread; profile?: ConceptBeliefProfile | undefined; decayNode?: ExamDecayNodeView | undefined;
   fireBadge?: string | null | undefined; extraRefs?: readonly { id: string; rev: number; href?: string | undefined }[] | undefined;
+  suppressFitQualifier: boolean;
   handlers: ThreadHandlers;
 }) {
   const [open, setOpen] = useState({ history: false, extras: false, managing: false, evidence: false });
@@ -124,6 +125,9 @@ function ThreadCard({
   const forecast = projPct === null && visible && (profile || decayNode)
     ? crossing == null ? '考前保持率未知' : crossing ? '考前预计降至 60% 或以下' : '考前预计高于 60%'
     : null;
+  const qualifyEstimate = profile?.fitStatus === 'prior_locked' && !suppressFitQualifier && !decayNode?.suppressedByCalmShield;
+  const firstQualifier = qualifyEstimate ? '（按通用水平估的，做够 8 题后会按你的情况修正）' : '';
+  const forecastQualifier = stabilityDays === null ? firstQualifier : qualifyEstimate ? '（按通用水平估的）' : '';
 
   return (
     <SurfaceCard as="article" className={`mn-thread is-${thread.status}`} id={`mn-node-${thread.conceptId}`}>
@@ -140,13 +144,18 @@ function ThreadCard({
 
       {(stabilityDays !== null || projPct !== null || effectiveFire || forecast) && (
         <div className="mn-meta-strip">
-          {stabilityDays !== null && <span className="mn-tag">记忆稳态约 {Math.round(stabilityDays)} 天</span>}
+          {stabilityDays !== null && (
+            <span className="mn-tag">记忆稳态约 {Math.round(stabilityDays)} 天{firstQualifier}</span>
+          )}
           {projPct !== null && (
             <span className={`mn-tag${willCross ? ' is-warn' : ''}`}>
               {willCross ? `考前预计回落至 ${projPct}%` : `考前预计保持 ${projPct}%`}
+              {forecastQualifier}
             </span>
           )}
-          {forecast && <span className={`mn-tag${willCross ? ' is-warn' : ''}`}>{forecast}</span>}
+          {forecast && (
+            <span className={`mn-tag${willCross ? ' is-warn' : ''}`}>{forecast}{crossing != null && forecastQualifier}</span>
+          )}
           {effectiveFire && <span className="mn-tag">{effectiveFire}</span>}
         </div>
       )}
@@ -292,14 +301,16 @@ function ThreadCard({
 }
 
 export function ThreadCardsSection({
-  threads, conceptProfiles, examDecay, fireEdges, weaknessSummary, settings: _settings, ...handlers
+  threads, conceptProfiles, examDecay, fireEdges, weaknessSummary, carePaused, calmShieldActive, settings: _settings, ...handlers
 }: {
   threads: readonly NetworkThread[]; conceptProfiles?: readonly ConceptBeliefProfile[] | undefined;
   examDecay?: ExamDecayView | undefined; fireEdges?: readonly FireFreshnessEdgeView[] | undefined;
   weaknessSummary?: WeaknessSummaryView | undefined; settings?: import('../api').Settings | undefined;
+  carePaused?: boolean | undefined; calmShieldActive?: boolean | undefined;
   onNavigate?: ((href: string) => void) | undefined;
 } & ThreadHandlers) {
   const [mode, setMode] = useState<'threads' | 'list'>('threads');
+  const suppressFitQualifier = Boolean(carePaused || calmShieldActive || examDecay?.calmShieldActive);
   const profileById = new Map((conceptProfiles ?? []).map(p => [p.conceptId, p]));
   const decayById = new Map((examDecay?.nodes ?? []).map(n => [n.id, n]));
   const fireByPrereq = new Map((fireEdges ?? []).map(e => [e.prereqConceptId, e.badgeLabel]));
@@ -329,6 +340,7 @@ export function ThreadCardsSection({
             <ThreadCard
               key={thread.conceptId} thread={thread} profile={profileById.get(thread.conceptId)}
               decayNode={decayById.get(thread.conceptId)} fireBadge={fireByPrereq.get(thread.conceptId)}
+              suppressFitQualifier={suppressFitQualifier}
               extraRefs={weakRefsById.get(thread.conceptId)} handlers={handlers}
             />
           ))}

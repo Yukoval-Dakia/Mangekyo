@@ -116,6 +116,35 @@ describe('learner/cognition@6.1 bidirectional FIRe, FSRS-6 w20/CMRR, ln(RT) & fr
     expect(pBelief?.state).toBe('prior_belief');
   });
 
+  it('保留 cognition@6.1 的参数适配状态，旧输出和无效枚举保留缺省', async () => {
+    const asOf = atDay(10);
+    const events = Array.from({ length: 8 }, (_, i) =>
+      mkEv(`s${i}`, ['K'], { occurred_at: atDay(i), item_novelty: 'same' }));
+    for (const [count, status] of [[1, 'prior_locked'], [8, 'intercept_adapted']] as const) {
+      const evidence = mkSlice({ as_of_at: asOf, events: events.slice(0, count) });
+      const output = await derive61(host, evidence);
+      expect(obs(output, 'K').parameter_fit).toMatchObject({ fit_status: status, effective_evidence: count });
+      const input: RetentionInput = {
+        target: {
+          activity: 'frozen-workbook-item', paper: { id: fid('p'), rev: rev(1) }, itemId: 'q',
+          condition: 'same-item', gradingVersion: '1', dimensions: { kcId: 'K' },
+        },
+        window: { requestedAt: asOf, through: asOf }, observedThrough: '100' as Tick, observations: [],
+        canonicalEvidence: evidence as unknown as NonNullable<RetentionInput['canonicalEvidence']>,
+      };
+      expect(freezeCognition(input, output).estimate).toMatchObject({ kind: 'probabilistic', fitStatus: status });
+
+      const legacyBelief = { kc_id: 'K', state: 'observed' } as const;
+      const invalidBelief = { ...legacyBelief, parameter_fit: { fit_status: 'prior_locked ' } };
+      for (const belief of [legacyBelief, invalidBelief]) {
+        const untrusted = { ...output, beliefs_v2: [belief] } as CognitionOutput;
+        const estimate = freezeCognition(input, untrusted).estimate;
+        expect(estimate.kind).toBe('probabilistic');
+        expect(estimate).not.toHaveProperty('fitStatus');
+      }
+    }
+  });
+
   it('R2: blocks too-fast/lucky-guess FIRe & ln(RT) bonus, and detects encompasses cycles without false positives', async () => {
     const validCg={nodes:[{kc_id:'H',kli_profile:'memory_discrimination'as const},{kc_id:'P',kli_profile:'memory_discrimination'as const}],edges:[{from_kc_id:'P',to_kc_id:'H',kind:'prereq_of',weight:0.8,verified:true,ref:{id:'ep',rev:1}},{from_kc_id:'H',to_kc_id:'P',kind:'encompasses',weight:0.8,verified:true,ref:{id:'ee',rev:1}},],}as unknown as NonNullable<WireSlice['concept_graph']>;
     const cycCg={nodes:[{kc_id:'A',kli_profile:'procedural_fluency'as const},{kc_id:'B',kli_profile:'procedural_fluency'as const}],edges:[{from_kc_id:'A',to_kc_id:'B',kind:'encompasses',weight:0.8,verified:true,ref:{id:'c1',rev:1}},{from_kc_id:'B',to_kc_id:'A',kind:'encompasses',weight:0.8,verified:true,ref:{id:'c2',rev:1}},],}as unknown as NonNullable<WireSlice['concept_graph']>;

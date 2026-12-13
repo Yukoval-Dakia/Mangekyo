@@ -37,7 +37,9 @@ import { playbookType } from '@mangekyo/module-learner/views/playbook';
 import { learnerPreferenceType, preferenceUnderstanding } from '@mangekyo/module-learner/views/understanding';
 import { classifyMasteryState, DAY_MS, masteryCrossing, num, toConceptMasteryStatus } from '@mangekyo/module-learner/views/mastery';
 import { indexRecordFlowSnapshot } from '@mangekyo/module-learner/views/record-flow';
-import { forecastType, type CognitionPriorBeliefMeta, type RetentionForecast } from '@mangekyo/module-learner/views/retention';
+import {
+  forecastType, readParameterFitStatus, type CognitionPriorBeliefMeta, type ParameterFitStatus, type RetentionForecast,
+} from '@mangekyo/module-learner/views/retention';
 import {
   projectWeaknessAndErrorSummary, type WeaknessAndErrorSummaryView, type WeaknessErrorSample,
 } from '@mangekyo/module-learner/views/weakness-error-summary';
@@ -65,6 +67,7 @@ export type ConceptBeliefProfile = {
   readonly priorBelief: CognitionPriorBeliefMeta | null; readonly stabilityDays: number | null;
   readonly retrievability: number | null; readonly crossingAt: string | null; readonly independentCount: number;
   readonly masteryInterval?: readonly [number, number];
+  readonly fitStatus?: ParameterFitStatus;
   readonly fireBadge: string | null; readonly examProjectedRetrievability: number | null;
   readonly examWillCrossBeforeTarget: boolean | null;
   readonly evidenceRefs: readonly { readonly id: string; readonly rev: number; readonly href?: string }[];
@@ -226,7 +229,7 @@ async function readOverviewForecasts(
   tx: ReadTransaction, { concepts, derivations }: GlassBoxInputs, { readStorage, readTeaching, cognition }: OverviewOptions,
 ) {
   const forecasts = new Map<FactId, Pick<ConceptBeliefProfile,
-    'beliefState' | 'priorBelief' | 'retrievability' | 'stabilityDays' | 'crossingAt' | 'masteryInterval'>>();
+    'beliefState' | 'priorBelief' | 'retrievability' | 'stabilityDays' | 'crossingAt' | 'masteryInterval' | 'fitStatus'>>();
   for (const row of derivations) {
     if (row.value.kind !== 'value') continue;
     const m = trySync(() => parseManifest(row.manifest));
@@ -239,10 +242,12 @@ async function readOverviewForecasts(
     const kcId = factId(rawKc);
     if (forecasts.has(kcId) || (!concepts.has(kcId) && !(await openFactWith(readStorage, kcId)))) continue;
     if (est.kind === 'probabilistic') {
+      const fitStatus = readParameterFitStatus(est.fitStatus);
       forecasts.set(kcId, {
         beliefState: 'observed', priorBelief: null, retrievability: est.probability,
         stabilityDays: num(est.stabilityDays),
         crossingAt: masteryCrossing(est.crossingAt, est.controlState?.r_mrr) ?? null,
+        ...(fitStatus ? { fitStatus } : {}),
       });
     } else if (est.kind === 'unknown' && est.priorBelief) {
       forecasts.set(kcId, {
@@ -258,6 +263,7 @@ async function readOverviewForecasts(
       beliefState: 'observed', priorBelief: null, retrievability: node.retrievability,
       stabilityDays: node.stabilityDays ?? null, crossingAt: node.masteryCrossingAt ?? null,
       ...(node.masteryInterval ? { masteryInterval: node.masteryInterval } : {}),
+      ...(node.fitStatus ? { fitStatus: node.fitStatus } : {}),
     });
   }
   return forecasts;
@@ -366,6 +372,7 @@ async function readGlassBoxOverview(tx: ReadTransaction, asOf: string, nowMs: nu
     return {
       conceptId: id, ...mastery, beliefState, priorBelief, independentCount,
       ...(fc?.masteryInterval ? { masteryInterval: fc.masteryInterval } : {}),
+      ...(fc?.fitStatus ? { fitStatus: fc.fitStatus } : {}),
       fireBadge: fireBadgeByPrereq.get(id) ?? null, evidenceRefs: st?.refs ?? [],
     };
   });

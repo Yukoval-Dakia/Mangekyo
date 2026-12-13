@@ -4,6 +4,7 @@ import {
   classifyMasteryState, DAY_MS, MASTERY_CROSSING_PROBABILITY, summarizeCorrectionMastery, toConceptMasteryStatus,
   type ConceptMasteryStatus,
 } from './mastery.ts';
+import type { ParameterFitStatus } from './retention.ts';
 
 export type { ConceptMasteryStatus } from './mastery.ts';
 
@@ -11,6 +12,7 @@ export type ConceptMasteryBasisRef = { readonly id: FactId; readonly rev: Revisi
 
 export type ConceptMasteryView = {
   readonly masteryCrossingAt?: string;
+  readonly fitStatus?: ParameterFitStatus;
   readonly status: ConceptMasteryStatus; readonly retrievability: number | null; readonly independentCount: number;
   readonly correctionCount?: number; readonly lastCorrectionAt?: string;
   readonly basisRefs: readonly ConceptMasteryBasisRef[];
@@ -28,6 +30,7 @@ export type ConceptAttemptEvidence = {
 export type ConceptForecastSignal = {
   readonly conceptId: FactId; readonly effectiveTick: Tick; readonly observedThrough: Tick;
   readonly probability: number; readonly crossingAt?: string; readonly basisRefs: readonly ConceptMasteryBasisRef[];
+  readonly fitStatus?: ParameterFitStatus;
 };
 
 export type BatchConceptMasteryInput = {
@@ -151,6 +154,7 @@ export function projectBatchConceptMastery(input: BatchConceptMasteryInput): Rea
     result.set(conceptId, {
       status: corrected.status, retrievability, independentCount: independent.length,
       ...(usableForecast?.crossingAt ? { masteryCrossingAt: usableForecast.crossingAt } : {}),
+      ...(usableForecast?.fitStatus ? { fitStatus: usableForecast.fitStatus } : {}),
       ...(corrected.correctionCount > 0 ? { correctionCount: corrected.correctionCount } : {}),
       ...(corrected.lastCorrectionAt ? { lastCorrectionAt: corrected.lastCorrectionAt } : {}),
       basisRefs,
@@ -257,7 +261,7 @@ export function projectCalibrationSummary(reconciliations: readonly CalibrationI
 export function extractConceptForecastSignals(
   forecasts: readonly {
     readonly effectiveTick: Tick; readonly observedThrough: Tick; readonly probability: number;
-    readonly crossingAt?: string; readonly kcId?: string;
+    readonly crossingAt?: string; readonly kcId?: string; readonly fitStatus?: ParameterFitStatus;
     readonly paperQuestionIds: readonly string[]; readonly basisRefs: readonly ConceptMasteryBasisRef[];
   }[],
   conceptIdSet: ReadonlySet<string>,
@@ -272,6 +276,7 @@ export function extractConceptForecastSignals(
       signals.push({
         conceptId, effectiveTick: row.effectiveTick, observedThrough: row.observedThrough,
         probability: row.probability, ...(row.crossingAt ? { crossingAt: row.crossingAt } : {}), basisRefs: row.basisRefs,
+        ...(row.fitStatus ? { fitStatus: row.fitStatus } : {}),
       });
     }
   }
