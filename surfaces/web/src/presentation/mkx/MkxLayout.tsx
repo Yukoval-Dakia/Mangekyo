@@ -202,7 +202,7 @@ function Control({ node, scene }: NodeProps) {
   const target = binding({ node, scene });
   const label = text(a.label ?? a.title, vars) || bind || target?.label;
   const disabled = target?.disabled ?? scene.capture?.readOnly;
-  if (scene.simple && target && tag === 'Slider') return <CaptureInput target={target} node={node} simple />;
+  if (scene.simple && target && tag === 'Slider') return <CaptureInput target={target} node={node} vars={vars} simple />;
   const value = vars[bind] ?? numeric(a.value ?? a.checked, vars);
   if (tag === 'Preset') {
     const patch = preset(raw(a.set ?? a.values), vars);

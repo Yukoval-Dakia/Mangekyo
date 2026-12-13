@@ -200,15 +200,27 @@ it('draws a dashed segment in one continuous touch and stops accepting changes w
   expect(report).toHaveBeenCalledTimes(1);
 });
 
-it('offers text-only controls without SVG, formula preview or sandbox source', async () => {
-  const source = '<Stack><Slider bindSlot="v" unit="m"/><InputSlot inputKind="expr" bindSlot="e"/>' +
+it('offers text-only controls without SVG, formula preview or sandbox source and keeps slider bounds', async () => {
+  const source = '<Stack><Slider bindSlot="v" min="0" max="10" step="1" unit="m"/>' +
+    '<InputSlot inputKind="numeric" bindSlot="num" unit="m"/><InputSlot inputKind="expr" bindSlot="e"/>' +
     stage('<Drag bindSlot="pt"/>') + '<Sim bindSlot="s" captureKeys={["n"]}>function onDraw(){}</Sim></Stack>';
   await show(source, { textOnly: true });
   expect(find('svg, iframe, .katex')).toBeNull();
   expect(mounted.container.textContent).not.toContain('onDraw');
+  const sliderInput = find<HTMLInputElement>('[aria-label="v"]');
+  expect([sliderInput.min, sliderInput.max, sliderInput.step]).toEqual(['0', '10', '1']);
   await input('[aria-label="v"]', '0');
   expect(last()).toEqual({ kind: 'numeric', value: 0, unit: 'm' });
-  await input('[aria-label="v"]', '1.20');
+  await input('[aria-label="v"]', '11');
+  expect(sliderInput.getAttribute('aria-invalid')).toBe('true');
+  expect(last()).toEqual({ kind: 'numeric', value: 0, unit: 'm' });
+  await input('[aria-label="v"]', '0.5');
+  expect(sliderInput.getAttribute('aria-invalid')).toBe('true');
+  expect(last()).toEqual({ kind: 'numeric', value: 0, unit: 'm' });
+  await input('[aria-label="v"]', '6');
+  expect(sliderInput.getAttribute('aria-invalid')).toBeNull();
+  expect(last()).toEqual({ kind: 'numeric', value: 6, unit: 'm' });
+  await input('[aria-label="num"]', '1.20');
   expect(last()).toEqual({ kind: 'numeric', value: '1.20', unit: 'm' });
   await input('[aria-label="e"]', 'x^2');
   expect(find('.katex')).toBeNull();
@@ -218,6 +230,16 @@ it('offers text-only controls without SVG, formula preview or sandbox source', a
   await input('fieldset label:last-of-type input', '[3,4]');
   await clickElement(button('记录当前状态'));
   expect(last().value.state).toEqual({ n: [3, 4] });
+});
+
+it('records sim-published bound inputs in snapshot even without matching State declarations', async () => {
+  const source = '<Sim bindSlot="s" bind={["k"]} captureKeys={["x"]}>' +
+    'function onReset(s, sim){sim.setState({k:4});s.x=0} function onStep(dt,s){s.x++} function onDraw(){}</Sim>';
+  await show(source);
+  const { frames } = await connectSim(find<HTMLIFrameElement>('iframe'));
+  await frames(1, 1);
+  await clickElement(button('记录当前状态'));
+  expect(last().value).toEqual({ kind: 'sim-snapshot', inputs: { k: 4 }, state: { x: 1 }, elapsedSec: 1 / 60 });
 });
 
 it('treats root slot maps as controlled and never edits a locked list or pair', async () => {

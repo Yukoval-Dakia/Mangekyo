@@ -2,7 +2,7 @@ import { useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { MkxElement } from '@mangekyo/presentation-runtime/mkx';
 import MathText from '../../math-text.tsx';
 import { isRecord, readStringList } from '../../shared/safe-values.ts';
-import { raw, type NodeProps } from './bindings.ts';
+import { numeric, raw, text, type NodeProps, type Values } from './bindings.ts';
 import { type Binding } from './capture.ts';
 
 type Props = NodeProps & { target: Binding; render: (item: MkxElement) => ReactNode };
@@ -122,24 +122,59 @@ function Matches({ items, target, node }: ListProps) {
   </div>;
 }
 
-export function CaptureInput({ node, target, simple }: { node: MkxElement; target: Binding; simple: boolean }) {
+function validSliderValue(value: number, min: number, max: number, step: number) {
+  if (!Number.isFinite(value) || value < min || value > max) return false;
+  const steps = Math.round((value - min) / step);
+  return Math.abs(value - (min + steps * step)) <= 1e-9 * Math.max(1, Math.abs(min), Math.abs(max), step);
+}
+
+export function CaptureInput({ node, target, vars, simple }: { node: MkxElement; target: Binding; vars: Values; simple: boolean }) {
   const { inputKind, unit, placeholder } = node.attrs;
-  const number = inputKind === 'numeric' || node.tag === 'Slider';
-  const common = { value: target.value, disabled: target.disabled, placeholder: raw(placeholder), 'aria-label': target.label };
+  const isSlider = node.tag === 'Slider';
+  const number = inputKind === 'numeric' || isSlider;
+  const unitText = text(unit, vars);
+  const lo = isSlider ? numeric(node.attrs.min, vars) : undefined;
+  const hi = isSlider ? Math.max(lo!, numeric(node.attrs.max, vars, 100)) : undefined;
+  const rawStep = isSlider ? numeric(node.attrs.step, vars, 1) : undefined;
+  const step = isSlider ? (rawStep! > 0 ? rawStep! : 1) : undefined;
+  const [draft, setDraft] = useState<string | null>(null);
+  const invalid = isSlider && !target.disabled && draft !== null;
+  const common = {
+    value: invalid ? draft : target.value,
+    disabled: target.disabled,
+    placeholder: raw(placeholder),
+    'aria-label': target.label,
+  };
   const changeText = (value: string) => target.change({ kind: 'text', value });
   return <div className="mkx-node">
-    <label>{target.label} {raw(unit)}
+    <label>{target.label} {unitText}
       {inputKind === 'code'
         ? <textarea {...common} spellCheck={false} rows={5} onChange={e => changeText(e.currentTarget.value)} />
         : number
-          ? <input {...common} inputMode="decimal" type="number" step="any" onChange={e => {
-            const { valueAsNumber, value } = e.currentTarget;
-            // Keep significant zeroes and exponents for criteria that check written precision.
-            const numeric = String(valueAsNumber) === value ? valueAsNumber : value;
-            target.change({ kind: 'numeric', value: Number.isFinite(valueAsNumber) ? numeric : '', unit: raw(unit) || null });
-          }} />
+          ? <input {...common} inputMode="decimal" type="number" min={lo} max={hi} step={step ?? 'any'}
+            aria-invalid={invalid || undefined} onChange={e => {
+              const { valueAsNumber, value } = e.currentTarget;
+              if (isSlider) {
+                if (value === '') {
+                  setDraft(null);
+                  target.change({ kind: 'numeric', value: '', unit: unitText || null });
+                  return;
+                }
+                if (!validSliderValue(valueAsNumber, lo!, hi!, step!)) {
+                  setDraft(value);
+                  return;
+                }
+                setDraft(null);
+                target.change({ kind: 'numeric', value: valueAsNumber, unit: unitText || null });
+                return;
+              }
+              // Keep significant zeroes and exponents for criteria that check written precision.
+              const parsed = String(valueAsNumber) === value ? valueAsNumber : value;
+              target.change({ kind: 'numeric', value: Number.isFinite(valueAsNumber) ? parsed : '', unit: unitText || null });
+            }} />
           : <input {...common} type="text" onChange={e => changeText(e.currentTarget.value)} />}
     </label>
+    {invalid && <small role="status">请输入 {lo} 到 {hi} 之间、步长为 {step} 的数值。</small>}
     {inputKind === 'expr' && !simple && target.value && <div className="mkx-Formula" aria-live="polite">
       <MathText text={'$' + target.value.replace(/\$/g, '\\textdollar{}') + '$'} />
     </div>}
@@ -147,7 +182,7 @@ export function CaptureInput({ node, target, simple }: { node: MkxElement; targe
 }
 
 export function MkxCapture({ node, scene, target, render }: Props) {
-  if (node.tag === 'InputSlot') return <CaptureInput node={node} target={target} simple={!!scene.simple} />;
+  if (node.tag === 'InputSlot') return <CaptureInput node={node} target={target} vars={scene.vars} simple={!!scene.simple} />;
   const items = node.children.flatMap(item => {
     if (item.kind !== 'element') return [];
     const id = raw(item.attrs.value ?? item.attrs.id);

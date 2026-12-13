@@ -156,7 +156,10 @@ function Session({ node, scene }: NodeProps) {
       </div>
       {target && captureKeys && !loading && !failed && <>
         <button type="button" disabled={target.disabled} onClick={() => {
-          pending.current = simPatch(scene.vars, bind?.filter(k => !captureKeys.includes(k)) ?? []);
+          pending.current = simPatch(
+            { ...scene.vars, ...values, ...(known.current ?? {}) },
+            bind?.filter(k => !captureKeys.includes(k)) ?? [],
+          );
           post('snapshot');
         }}>记录当前状态</button>
         <small role="status">{invalid ? '当前状态不完整，请调整后重试。' :
@@ -180,11 +183,12 @@ function Session({ node, scene }: NodeProps) {
 
 export function MkxSimFrame({ node, scene }: NodeProps) {
   const target = binding({ node, scene });
+  const { values } = usePageDocState(scene.scopeId);
   if (scene.capture?.readOnly || scene.simple) {
     const keys = simBindings(node.attrs.captureKeys);
     const bind = simBindings(node.attrs.bind);
     return target && keys ? <SnapshotFields keys={keys} target={target}
-      inputs={simPatch(scene.vars, bind?.filter(k => !keys.includes(k)) ?? [])} /> : <p>{scene.fallback}</p>;
+      inputs={simPatch({ ...scene.vars, ...values }, bind?.filter(k => !keys.includes(k)) ?? [])} /> : <p>{scene.fallback}</p>;
   }
   if (node.closed && !node.raw?.trim()) return <p className="mkx-fallback">{scene.fallback}</p>;
   // Keep the frame alive across bus updates and streamed siblings. A new program gets a fresh realm and nonce.
