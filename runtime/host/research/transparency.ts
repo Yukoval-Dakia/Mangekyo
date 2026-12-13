@@ -462,7 +462,7 @@ export function openTransparency(
         const asOf = new Date().toISOString();
         const {
           readers, read: readStorage, graph, attempts, incompleteConceptIds, attemptsWindowTruncated,
-          retention, mastery, cognition, shadowEvidence,
+          retention, mastery, cognition, shadowEvidence, unassistedRetries,
         } = await readMastery(tx, 'storage', check, asOf);
         const weaknessSummary = await gatherWeaknessOverview(tx, {
           asOf, read: readStorage, attemptEvidence: attempts, nodes: graph.nodes, links: graph.questionConceptLinks, mastery,
@@ -477,6 +477,7 @@ export function openTransparency(
           ...(cognition ? { cognition } : {}),
         });
         const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, {
+          workbookEvidence: { attempts, incompleteConceptIds, ...(unassistedRetries && { unassistedRetries }) },
           purpose: 'storage', include: async (_tx, fact) => externalCheck(tx, 'storage', check)(fact),
         });
         const timeZone = safeTimeZone(query?.get('timeZone') ?? undefined, Intl.DateTimeFormat().resolvedOptions().timeZone);

@@ -394,6 +394,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 - **独立作答证据**　宿主在同一授权快照中按需复核展示与帮助记录。Learner 按提交、修订、题项和概念对齐见证，选题和迁移桥共用事件投影。迁移桥至少需要两条不同、可评分且无反驳的独立证据。教材引子只取作答投影。
   `modules/activity/views/backtrace-evidence.ts` 从获准的原卷、材料和知识边读取跨场依据。自编题以原卷与题项定位。
   `runtime/host/knowledge/graph-mastery-read.ts` 为图谱与「今天」稳态提示共用掌握度读取，沿用独立作答与 cognition@6.1。
+  同题已有批改反馈时，`modules/activity/views/{evidence-read,concept-evidence}.ts` 单独保留已核验题面展示、无提示和答案暴露的重做凭据。
+  `modules/learner/views/record-flow.ts` 仅用它闭环同题更早的作答错因，保留演变记录，不向认知引擎追加独立样本（MAN-311）。
 - **FIRe 先修线索（MAN-249）**　图谱、学情和母题回执沿用作答事实标识及其真实修订号。学情独立展示 FIRe 徽标，先验仅取 cognition@6.1 的输出。
 - **认知反驳与考前预估（MAN-153）**　图谱、学情、考前预估和活教材共用经用途复核的认知反驳证据。
   考前预估将反驳修订列入清单。撤回使依赖的旧结果失效，`kernel/src/derivations/settled-value.ts` 在成功发布新结果时清除槽位错误。

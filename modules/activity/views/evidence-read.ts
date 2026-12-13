@@ -441,10 +441,11 @@ export function openMountedWorkbookItems(
     });
     const mounts: HelpTarget[] = [...revs].map(rev => ({ activityId: paper.id, issuance: { id: paper.id, rev }, item: { itemId } }));
     const relevant = events.filter(({ value }) => mounts.some(mount => helpAppliesTo(value, mount)));
-    const complete = coverage.displayed && !coverage.revealed && !coverage.priorFeedback && !omitted &&
-      !relevant.some(({ value }) => value.kind === 'opened') &&
+    const unassisted = coverage.displayed && !coverage.revealed && !omitted && !relevant.length &&
       !(await itemHistory(tx, { paper, itemId }, cutoff, undefined, windowStart, rev1Rows, papers)).cross_help;
-    return { process: projectMountedHelpProcess(submission, cutoff, mounts, relevant, complete), relevant };
+    // A retry after grading can resolve a mistake, but cannot count as fresh mastery evidence.
+    const process = projectMountedHelpProcess(submission, cutoff, mounts, relevant, unassisted && !coverage.priorFeedback);
+    return { process, relevant, unassistedRetry: unassisted && coverage.priorFeedback };
   };
 }
 

@@ -18,6 +18,27 @@ const facts=[flowFact(ID_CONCEPT,'content.asset','10',{kind:'concept',title:'电
 const derivations:RawFlowDerivation[]=[{id:'d1',slotType:'activity.workbookRubricAssessment',slotKey:`${ID_ATTEMPT}:q1`,value:{attemptId:ID_ATTEMPT,paperId:ID_PAPER,questionId:'q1',verdict:'incorrect',errorStage:'concept',score:{earned:2,maximum:10}}},{id:'d2',slotType:'activity.teachingFeedback',slotKey:ID_TURN,value:{message:'先判断原磁通量增减，再用增反减同确定感应磁场方向。',evidenceIds:[ID_CONCEPT]}},{id:'d3',slotType:'predict.forecast',slotKey:`${ID_PAPER}:q1`,effectiveTick:'20',value:{target:{paper:{id:ID_PAPER},itemId:'q1',dimensions:{kcId:ID_CONCEPT}},prediction:{probability:0.38}}},];
 
 describe('Track CHAIN-1 end-to-end event chain: RecordFlow -> Agent flow -> /today scheduler', () => {
+  it('MAN-311 今天移除已订正的错因提示，保留独立的同伴判断', () => {
+    const retry = flowFact('retry', 'activity.workbookAttempt', '21', {
+      paperId: ID_PAPER, submittedAt: '2026-11-24T11:30:00Z', helpLevel: 'independent',
+      feedback: [{ questionId: 'q1', result: 'correct' }],
+    });
+    const assessment = {
+      id: 'rubric', slotType: 'activity.workbookRubricAssessment', slotKey: `${ID_ATTEMPT}:q1`,
+      value: { attemptId: ID_ATTEMPT, questionId: 'q1', verdict: 'incorrect', errorStage: 'modeling' },
+    };
+    const reason = (rows: typeof facts) => {
+      const snap = indexRecordFlowSnapshot(rows, [assessment]);
+      return projectGraphAndBankCandidates(collectGraphConceptSources(snap), [])
+        .find(c => c.id === `concept:${ID_CONCEPT}@2`)?.reason;
+    };
+    const observed = facts.filter(fact => fact.id !== ID_ASSERTION);
+    expect(reason(observed)).toContain('存在 1 条未闭环错因');
+    expect(reason([...observed, retry])).toContain('订正后已经做对了');
+    expect(reason([...observed, retry])).not.toContain('未闭环错因');
+    expect(reason([...facts, retry])).toContain('存在 1 条未闭环错因');
+  });
+
   it('propagates wrong attempt + concept edges + companion turn into Agent open_learning/read_context and /today candidates', () => {
     const snap = indexRecordFlowSnapshot(facts, derivations);
     expect(projectRecordFlow(ID_CONCEPT, snap)?.mastery).toEqual({ level: 'unknown', score: null, retrievability: null, evidenceCount: 0 });

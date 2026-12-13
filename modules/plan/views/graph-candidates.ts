@@ -11,6 +11,7 @@ export type GraphConceptCandidateSource = {
   readonly masteryLevel: 'unknown' | 'fragile' | 'developing' | 'solid';
   readonly retrievability: number | null;
   readonly errorStageCount: number;
+  readonly remediated?: boolean;
   readonly linkedQuestionCount: number;
   readonly linkedAttemptCount: number;
   readonly goalId?: string;
@@ -22,7 +23,11 @@ const MASTERY_SCORE: Readonly<Record<GraphConceptCandidateSource['masteryLevel']
 const norm = (value: string) => value.normalize('NFKC').toLowerCase().trim();
 const matchesAny = (haystacks: readonly string[], term: string) => haystacks.some(h => h.includes(term) || term.includes(h));
 
-function conceptPractice({ title, masteryLevel, errorStageCount, linkedQuestionCount }: GraphConceptCandidateSource) {
+function conceptPractice({ title, masteryLevel, errorStageCount, linkedQuestionCount, remediated }: GraphConceptCandidateSource) {
+  if (remediated && !errorStageCount) return {
+    weak: false, kind: 'review' as const, title: `巩固练习：${title}`,
+    reason: '订正后已经做对了，再练一次会更稳',
+  };
   const weak = errorStageCount > 0 || masteryLevel === 'fragile';
   if (weak) return {
     weak, kind: 'review' as const, title: `巩固薄弱概念：${title}`,
@@ -107,7 +112,7 @@ export function projectGraphAndBankCandidates(
       open: { kind: 'activity', id: source.id, rev: source.rev },
       reason: reasonBits.join('，') || '来自知识图谱与学习档案的待巩固概念。',
       evidence: [ref],
-      delayImpact: practice.weak
+      delayImpact: source.remediated ? '晚些再练，也可以看看订正后是否还记得。' : practice.weak
         ? '推迟后该薄弱概念的错因会继续影响后续关联题型与综合卷表现。'
         : '推迟后该概念仍缺少独立作答证据，后续计划难以精准分配复习权重。',
       ...(source.goalId ? { goalId: source.goalId } : {}),

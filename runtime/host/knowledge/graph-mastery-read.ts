@@ -44,7 +44,7 @@ export async function readMasterySnapshot(
     }),
   };
   const misconceptions = await readActiveMisconceptionConceptIds(tx, read, check);
-  const { attempts, incompleteConceptIds, windowTruncated } = await readConceptAttemptEvidence(
+  const { attempts, incompleteConceptIds, windowTruncated, unassistedRetries } = await readConceptAttemptEvidence(
     tx, read, graph.questionConceptLinks, isFactUnavailable,
   );
   const retention = await readAuthorizedRetention(tx, { callerPurpose: retentionUse, maySend: () => true }, async fact =>
@@ -87,7 +87,8 @@ export async function readMasterySnapshot(
     incompleteConceptIds, activeMisconceptionConceptIds: misconceptions,
   });
   return {
-    readers, read, graph, attempts, incompleteConceptIds, attemptsWindowTruncated: windowTruncated, retention, shadowEvidence,
+    readers, read, graph, attempts, incompleteConceptIds, unassistedRetries,
+    attemptsWindowTruncated: windowTruncated, retention, shadowEvidence,
     ...(cognition ? { cognition: cognition.view } : {}),
     mastery: await withCapturedPaperReview(
       tx, { ...read, slot: readCurrentQuestionVerification(tx) }, use, graph.questionConceptLinks, mastery,
