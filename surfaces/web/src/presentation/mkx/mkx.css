@@ -1,5 +1,6 @@
 @layer surfaces {
   .mkx {
+    container: diagram / inline-size;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     gap: var(--space-md);
@@ -41,23 +42,24 @@
   .mkx [data-tone="negative"] { color: var(--error); }
   .mkx [data-tone="muted"] { color: var(--on-surface-variant); }
 
-  .mkx-Card, .mkx-Callout, .mkx-PredictGate, .mkx-Metric, .mkx-Fold, .mkx [data-surface="card"] {
+  .mkx-Card, .mkx-Callout, .mkx-PredictGate, .mkx-Fold, .mkx [data-surface="card"] {
     padding: var(--space-md);
     border-radius: var(--shape-lg-inc);
     background: var(--surface-container-low);
   }
   .mkx-Card, .mkx [data-surface="card"] {
     background: var(--surface-container-lowest);
-    box-shadow: var(--elevation-1);
+    border: 1px solid var(--surface-card-ring);
   }
   .mkx-Callout {
-    border-inline-start: var(--shape-xs) solid currentColor;
+    border: 1px solid var(--surface-card-ring);
     background: color-mix(in srgb, currentColor var(--state-hover), var(--surface-container-lowest));
   }
   .mkx-PredictGate { background: var(--tertiary-container); color: var(--on-tertiary-container); }
   .mkx [data-surface="low"], .mkx-Stage { background: var(--surface-container-low); border-radius: var(--shape-lg); }
   .mkx [data-surface="stage"] { background: var(--surface-container); border-radius: var(--shape-lg-inc); }
-  .mkx [data-surface="flat"] { background: none; box-shadow: none; }
+  .mkx :is(.mkx-Card, [data-surface="card"]) :is(.mkx-Card, .mkx-Metric),
+  .mkx [data-surface="flat"] { background: none; border: 0; padding: 0; }
   .mkx [data-gap="xs"] { gap: var(--space-xs); }
   .mkx [data-gap="sm"] { gap: var(--space-sm); }
   .mkx [data-gap="md"] { gap: var(--space-md); }
@@ -84,8 +86,7 @@
   .mkx-node[data-ratio="3:2"] { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
   .mkx-node[data-ratio="2:1"] { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
   .mkx-node[data-ratio="1:2"] { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
-  .mkx-Compare > div { padding: var(--space-sm); border-top: var(--shape-xs) solid var(--primary); }
-  .mkx-Compare > div:nth-child(even) { border-color: var(--tertiary); }
+  .mkx-Compare > div { padding-block: var(--space-sm); border-top: 1px solid var(--surface-card-ring); }
   .mkx-Timeline { counter-reset: event; }
   .mkx-Timeline > div {
     counter-increment: event;
@@ -152,6 +153,9 @@
     color: var(--primary);
     filter: drop-shadow(0 0 var(--shape-xs) var(--pulse));
     stroke-width: 2;
+  }
+  @container diagram (max-width: 560px) {
+    .mkx .mkx-node:is(.mkx-Split, .mkx-Grid, .mkx-Compare) { grid-template-columns: minmax(0, 1fr); }
   }
   @media (max-width: 560px) {
     .mkx .mkx-node:is(.mkx-Split, .mkx-Grid, .mkx-Compare) { grid-template-columns: minmax(0, 1fr); }

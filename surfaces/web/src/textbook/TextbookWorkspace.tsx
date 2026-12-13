@@ -16,7 +16,9 @@ import { isImeComposing } from '../ui';
 import { SelectionAskBar } from '../ui/DeepWorkKit.tsx';
 import { Disclosure } from '../ui/Disclosure';
 import { showUndoToast } from '../ui/UndoToast.tsx';
-import { BlockTree, BodyView, Fields, blockNames, buildThoughtPinEdit, extractBlockThoughtPin, newBodies, type TextbookAssistAction } from './blocks.tsx';
+import {
+  BlockTree, BodyView, Fields, blockNames, buildThoughtPinEdit, extractBlockThoughtPin, newBodies, type TextbookAssistAction,
+} from './blocks.tsx';
 import { fromHash, link, type Address, type Block, type Edit, type Page } from './contract.ts';
 import {
   TextbookZoomProvider, TextbookZoomRail, readingModeCode, type ElasticBlockView, type TextbookZoomLevel,
@@ -376,7 +378,8 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
     const allEntries = page ? outline(page.blocks).entries : [];
     const keyEntries = allEntries.filter(({ block: b }) =>
       b.body.kind === 'interaction' || b.body.kind === 'mkx' ||
-      (b.body.kind === 'text' && /^#{1,4}\s|^>\s*\[!(?:example|experiment|theorem|summary|warning|tip|pitfall)\]/i.test(b.body.text.trim())),
+      (b.body.kind === 'text' &&
+        /^#{1,4}\s|^>\s*\[!(?:example|experiment|theorem|summary|warning|tip|pitfall)\]/i.test(b.body.text.trim())),
     );
     const toc: TocHeading[] = (keyEntries.length >= 2 ? keyEntries : allEntries).slice(0, 24).map(({ block: b, depth }) => {
       const st = page?.pulse?.initial.get(b.id)?.[0]?.state;
@@ -565,7 +568,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
         <main ref={container} data-ask-scope="" data-page-rev={page?.rev} data-reading-source={id}
           data-textbook-epoch={canAnchor ? page?.accessEpoch : undefined}
           data-reading-mode={readingModeCode(zoomLevel)} data-narrow={narrow || undefined}
-          style={{ fontSize: fontSize === 'sm' ? '0.92em' : fontSize === 'lg' ? '1.12em' : undefined }}>
+          data-font-size={fontSize}>
           <header className="tb-cover">
             <div className="tb-path">活教材</div>
             <h1 id={'reading-heading-' + id}>{page?.title ?? pages.find(p => p.id === id)?.title ?? '活教材'}</h1>

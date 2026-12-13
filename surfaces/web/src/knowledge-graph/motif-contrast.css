@@ -11,8 +11,8 @@
     background: var(--surface-container-lowest); border: 1px solid var(--outline-variant);
   }
   .mc-box h4 { margin: 0; font-size: var(--type-label); color: var(--on-surface); }
-  .mc-box--bone { border-inline-start: 3px solid var(--primary); }
-  .mc-box--break { border-inline-start: 3px solid var(--tertiary); }
+  .mc-box--bone h4 { color: var(--ink-sage); }
+  .mc-box--break h4 { color: var(--ink-amber); }
   .mc-text { margin: 0; font-size: var(--type-body-sm); line-height: 1.65; color: var(--on-surface); }
   .mc-link-btn {
     border: 0; padding: 0; background: transparent; color: var(--primary); font-size: var(--type-meta); font-weight: 600;

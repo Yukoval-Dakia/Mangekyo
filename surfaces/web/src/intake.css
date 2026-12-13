@@ -28,7 +28,8 @@
     display: flex; justify-content: flex-end; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--outline-variant);
   }
   .intake-danger-zone .erasure-trigger { min-height: 40px; padding-inline: 12px; font-size: var(--type-body-sm); color: var(--error); }
-  .erasure-consequences, .erasure-receipt { display: grid; gap: 8px; margin: 14px 0 4px; padding-inline-start: 1.4em; font-size: var(--type-body-sm); line-height: 1.65; }
+  .erasure-consequences, .erasure-receipt { display: grid; gap: 8px; margin: 14px 0 4px; padding-inline-start: 1.4em;
+    font-size: var(--type-body-sm); line-height: 1.65; }
   .erasure-hold-button.tonal-button[data-armed] { border-color: var(--error); color: var(--error); background: var(--error-container); }
   .intake-cards-jump {
     display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 16px;
@@ -90,8 +91,8 @@
     display: grid; gap: 6px; padding: 11px 13px; border-radius: var(--shape-md); background: var(--surface-container-low);
     font-size: var(--type-body-sm);
   }
-  .intake-student-answer { border-inline-start: 3px solid var(--outline); }
-  .intake-red-pen { border-inline-start: 3px solid var(--error); }
+  .intake-student-answer { border: 1px solid var(--surface-card-ring); }
+  .intake-red-pen { background: var(--hl-coral); }
   .intake-student-answer > strong, .intake-red-pen > strong, .intake-shared-material > strong {
     color: var(--on-surface-variant); font-size: var(--type-meta);
   }

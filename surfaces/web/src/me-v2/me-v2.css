@@ -35,8 +35,8 @@
   .me-v2-goal-title-row { gap: 8px 10px; }
 
   .me-v2-goal-text {
-    margin: 0; padding: 16px 20px; border-inline-start: 3px solid var(--primary);
-    background: var(--surface-container-lowest); border-radius: 0 var(--shape-lg) var(--shape-lg) 0;
+    margin: 0; padding: 16px 20px; border: 1px solid var(--surface-card-ring);
+    background: var(--surface-container-lowest); border-radius: var(--shape-lg);
   }
   .me-v2-goal-text p {
     font-size: var(--type-body-lg); line-height: var(--type-body-lg-leading); white-space: pre-wrap; overflow-wrap: anywhere;
@@ -62,7 +62,7 @@
   }
   .me-v2-routes span,
   .about-updates-history small { color: var(--on-surface-variant); }
-  .about-updates-history li[data-active="true"] { box-shadow: inset 3px 0 0 var(--primary); }
+  .about-updates-history li[data-active="true"] { background: var(--hl-sage); }
   .about-updates-list { margin: 0; padding-inline-start: 18px; font-size: var(--type-body); line-height: 1.7; }
   .about-updates-progress { width: 100%; height: 6px; accent-color: var(--primary); }
 
@@ -83,7 +83,7 @@
   .sd-row-title { font-size: var(--type-body-sm); font-weight: 560; color: var(--on-surface); overflow-wrap: anywhere; }
   .sd-callout {
     display: grid; gap: 8px; padding: 14px 16px; border-radius: var(--shape-lg); background: var(--surface-container-lowest);
-    border-inline-start: 3px solid var(--primary);
+    border: 1px solid var(--surface-card-ring);
   }
   .sd-callout p { margin: 0; font-size: var(--type-body-sm); line-height: 1.55; color: var(--on-surface); }
 
@@ -127,7 +127,7 @@
   .study-folio-print h2 { font-size: 15pt; }
   .study-folio-print h3 { font-size: 13pt; }
   .study-folio-print :is(blockquote, ol, ul) { break-inside: avoid; margin: .6em 0; padding-inline-start: 1.6em; }
-  .study-folio-print blockquote { border-inline-start: 2pt solid #91968c; padding-inline-start: 1em; }
+  .study-folio-print blockquote { border-inline-start: 0.5pt solid #91968c; padding-inline-start: 1em; }
   .study-folio-print ol { list-style: decimal; }
   .study-folio-print ul { list-style: disc; }
 }

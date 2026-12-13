@@ -261,7 +261,7 @@ describe('MAN-61 Living Textbook 2.0: Pedagogical callout parser & renderers', (
     expect(html).toContain('tb-callout--example');
     expect(html).toContain('光滑轨道弹性碰撞');
     expect(html).toContain('质量 m 的小球以 v0 撞向静止的 2m 小球。');
-    expect(html).toContain('先想 3 秒，看第 1 步（共 2 步）');
+    expect(html).toContain('看第 1 步（共 2 步）');
     // Non-spoiler: step answers must NOT appear before learner reveals them
     expect(html).not.toContain('列动量守恒方程');
     expect(html).not.toContain('联立动能守恒解得反弹速度');
@@ -418,6 +418,14 @@ describe('MAN-174 Top10#7: textbook formulas render through the single MathText/
   const normalizedKatex = (latex: string, display: boolean) =>
     katex.renderToString(latex, { displayMode: display, trust: false, throwOnError: false, maxSize: 10 })
       .replace(/;"/g, '"');
+
+  it('uses the first row as column headers and keeps mathematical cells in the body', () => {
+    const body = { kind: 'table' as const, rows: [['物理量', '符号'], ['速度', '$v$']] };
+    const html = renderToStaticMarkup(createElement(BodyView, { body }));
+    expect(html).toContain('<thead><tr><th scope="col">');
+    expect(html).toContain('</thead><tbody><tr><td>');
+    expect(html).toContain('katex');
+  });
 
   it('renders formula blocks with the former display KaTeX markup and no raw HTML injection', () => {
     for (const latex of formulas) {

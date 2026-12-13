@@ -1,7 +1,7 @@
 @layer surfaces {
   .tb-reading-layout {
-    display: flex; align-items: flex-start; justify-content: center; gap: clamp(20px, 3vw, 40px);
-    max-width: 1060px; margin: 0 auto; padding: 24px clamp(16px, 2.6vw, 32px) 92px; min-width: 0; overflow-x: clip;
+    display: flex; align-items: flex-start; justify-content: center; gap: 24px;
+    max-width: 1340px; margin: 0 auto; padding: 24px 16px 92px; min-width: 0;
   }
   .tb-reading-layout > main { flex: 1 1 0; min-width: 0; }
   .ro-rail {
@@ -33,11 +33,11 @@
   .ro-dot.is-steady { background: var(--primary); }
   .ro-dot.is-decaying { background: color-mix(in srgb, var(--primary) 48%, var(--outline)); }
   .ro-dot.is-fragile { background: var(--tertiary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--tertiary) 22%, transparent); }
-  @media (max-width: 1079px) {
+  @container textbook (width < 1212px) {
     .tb-reading-layout { flex-direction: column; align-items: stretch; gap: 16px; padding: 16px 16px 76px; }
     .tb-reading-layout > main { flex: none; width: 100%; }
     .ro-rail {
-      position: static; width: 100%; padding-inline-start: 0; padding-top: 14px;
+      position: static; width: 100%; max-width: 1080px; margin-inline: auto; padding-inline-start: 0; padding-top: 14px;
       border-inline-start: 0; border-top: 1px solid var(--surface-card-ring);
     }
   }

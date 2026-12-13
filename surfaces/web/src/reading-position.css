@@ -19,7 +19,7 @@
   .source-inquiry blockquote {
     margin: 0;
     padding-inline: 12px;
-    border-inline-start: 2px solid var(--outline-variant);
+    border-inline-start: 1px solid var(--outline-variant);
     overflow-wrap: anywhere;
     white-space: pre-wrap;
     max-height: 12em;

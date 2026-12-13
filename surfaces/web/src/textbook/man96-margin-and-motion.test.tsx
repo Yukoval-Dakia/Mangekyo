@@ -36,9 +36,11 @@ it('正文和个人真迹保留在主栏，图钉、易错提醒和出处共用�
   expect(notes.querySelector('.tb-elastic-anchor')?.textContent).toContain('先画边界');
   expect(notes.querySelector('a[href="/original"]')).toBeTruthy();
   expect(notes.querySelector('a[href="/materials/records/p%2F1?block=b%2F1"]')).toBeTruthy();
-  const [inline, wide] = styles.split('@media (min-width: 1180px)');
+  const [inline, wide] = styles.split('@container reading (min-width: 900px)');
   expect(inline).toMatch(/\.tb-margin-notes\s*\{[^}]*grid-template-columns: minmax\(0, 1fr\)/);
   expect(inline).toContain('overflow-wrap: anywhere');
+  expect(styles).not.toContain('.tb-reading-layout:has(.tb-margin-notes)');
+  expect(wide).toContain('clamp(210px, 22cqi, 240px)');
   expect(wide).toMatch(/\.tb-margin-notes\s*\{[^}]*grid-column: 2/);
   await unmount();
 });

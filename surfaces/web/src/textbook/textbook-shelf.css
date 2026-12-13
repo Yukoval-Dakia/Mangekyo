@@ -28,7 +28,7 @@
     min-height: 158px; padding: 18px 20px 16px 24px; text-decoration: none; color: var(--on-surface);
     background: var(--surface-container-low); border: 1px solid var(--surface-card-ring);
     border-radius: var(--shape-sm) var(--shape-xl) var(--shape-xl) var(--shape-sm);
-    box-shadow: inset 7px 0 0 -1px color-mix(in srgb, var(--surface-card-sheen) 45%, transparent), var(--elevation-1);
+    box-shadow: var(--elevation-1);
     transition: background-color var(--dur-effects-fast) var(--motion-effects-fast), border-color var(--dur-effects-fast),
       box-shadow var(--dur-effects-default), transform var(--dur-expressive-spatial-fast) var(--motion-expressive-spatial-fast);
   }

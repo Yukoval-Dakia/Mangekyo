@@ -153,7 +153,7 @@
   .vc-context svg { width: 12px; height: 12px; }
   .vc-context-body {
     display: flex; flex-direction: column; gap: 6px; margin-top: 6px; padding: 10px 12px;
-    border-inline-start: 3px solid var(--tertiary); border-radius: var(--shape-sm); background: var(--surface-container-low);
+    border: 1px solid var(--surface-card-ring); border-radius: var(--shape-sm); background: var(--surface-container-low);
     font-size: var(--type-body-sm); line-height: 1.65; max-width: 48ch;
   }
   .vc-context-body q { quotes: '「' '」'; color: var(--on-surface); }
@@ -205,9 +205,11 @@
 }
 
 @layer surfaces {
-  .calm-gardening-panel .calm-gardening-item-expanded { display: grid; gap: 10px; margin-top: 10px; padding: 12px; background: var(--surface-container-low); border-radius: var(--shape-lg); }
+  .calm-gardening-panel .calm-gardening-item-expanded { display: grid; gap: 10px; margin-top: 10px; padding: 12px;
+    background: var(--surface-container-low); border-radius: var(--shape-lg); }
   .calm-gardening-dots { display: flex; gap: 10px; padding-block: 6px; }
-  .calm-gardening-dot { width: 10px; height: 10px; padding: 0; border: none; border-radius: 50%; background: var(--outline-variant, currentColor); opacity: 0.28; cursor: pointer; }
+  .calm-gardening-dot { width: 10px; height: 10px; padding: 0; border: none; border-radius: 50%; background: var(--outline-variant,
+    currentColor); opacity: 0.28; cursor: pointer; }
   .calm-gardening-dot:hover, .calm-gardening-dot:focus-visible { opacity: 0.55; }
   .calm-gardening-dot-active { opacity: 0.9; background: var(--primary); }
 }

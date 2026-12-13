@@ -480,10 +480,12 @@ input[type="checkbox"][role="switch"]:disabled { opacity: 0.48; cursor: default;
   border: 1px solid var(--outline-variant); border-radius: var(--shape-lg);
   background: var(--surface-container-lowest); box-shadow: var(--elevation-3);
 }
-.purpose-capsule-menu button { display: grid; gap: 3px; padding: 10px 12px; border: 0; border-radius: var(--shape-md); background: transparent; text-align: left; cursor: pointer; color: inherit; font: inherit; }
+.purpose-capsule-menu button { display: grid; gap: 3px; padding: 10px 12px; border: 0; border-radius: var(--shape-md);
+  background: transparent; text-align: left; cursor: pointer; color: inherit; font: inherit; }
 .purpose-capsule-menu button:hover, .purpose-capsule-menu button[aria-checked="true"] { background: var(--secondary-container); }
 .purpose-capsule-menu button[aria-disabled="true"] { opacity: 0.6; cursor: not-allowed; }
-.purpose-capsule-trigger > span:first-child, .purpose-capsule-menu button span, .purpose-transient-ribbon { color: var(--on-surface-variant); font-size: var(--type-meta); }
+.purpose-capsule-trigger > span:first-child, .purpose-capsule-menu button span, .purpose-transient-ribbon {
+  color: var(--on-surface-variant); font-size: var(--type-meta); }
 .purpose-capsule-menu button span { line-height: 1.5; }
 .purpose-transient-ribbon { white-space: nowrap; }
 .companion-mode-bar .purpose-capsule-menu {
@@ -492,7 +494,8 @@ input[type="checkbox"][role="switch"]:disabled { opacity: 0.48; cursor: default;
 }
 .m3-capture-form .purpose-capsule-menu { flex-basis: 100%; }
 [data-purpose-mode="turn_only"] :is(.learner-message, .companion-drawer-user) { border: 1px dashed var(--outline); }
-.m3-capture-form[data-purpose-mode] .m3-capture-input, .chat-composer[data-purpose-mode] textarea, .companion-drawer-composer[data-purpose-mode] textarea { border: 1px dashed var(--outline); border-radius: var(--shape-md); }
+.m3-capture-form[data-purpose-mode] .m3-capture-input, .chat-composer[data-purpose-mode] textarea,
+  .companion-drawer-composer[data-purpose-mode] textarea { border: 1px dashed var(--outline); border-radius: var(--shape-md); }
 .turns { list-style: none; padding: 0; display: grid; gap: 21px; }
 .turn { display: grid; gap: 14px; }
 .learner-message {
@@ -518,7 +521,7 @@ input[type="checkbox"][role="switch"]:disabled { opacity: 0.48; cursor: default;
 .research-sheet { margin-top: 12px; }
 .research-sheet ol { padding-inline-start: 1.6em; line-height: 1.7; }
 .research-sheet blockquote {
-  margin: 8px 0; padding-inline-start: 14px; border-left: 3px solid var(--outline-variant); overflow-wrap: anywhere;
+  margin: 8px 0; padding: 8px 14px; background: var(--surface-container-low); border-radius: var(--shape-sm); overflow-wrap: anywhere;
 }
 .study-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; }
 .study-actions a { color: var(--primary); font-weight: 600; }
@@ -536,11 +539,14 @@ input[type="checkbox"][role="switch"]:disabled { opacity: 0.48; cursor: default;
 .study-cards .m3e-disclosure p, .review-item .m3e-disclosure p { margin: 12px 0 0; }
 .study-cards .study-actions { margin-top: 18px; }
 .review-item h2 { font-size: 1.15rem; line-height: 1.6; }
-[data-ask-scope] mark[data-hl] { color: inherit; border-radius: 3px; padding: 0 1px; }
-[data-ask-scope] mark[data-hl="yellow"] { background: rgba(250, 204, 21, 0.34); }
-[data-ask-scope] mark[data-hl="green"] { background: rgba(74, 222, 128, 0.28); }
-[data-ask-scope] mark[data-hl="blue"] { background: rgba(96, 165, 250, 0.3); }
-[data-ask-scope] mark[data-hl="pink"] { background: rgba(244, 114, 182, 0.3); }
+[data-ask-scope] mark[data-hl] {
+  color: var(--on-surface); border-radius: 3px; padding: 0 2px;
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
+[data-ask-scope] mark[data-hl="yellow"] { background: var(--hl-amber); }
+[data-ask-scope] mark[data-hl="green"] { background: var(--hl-sage); }
+[data-ask-scope] mark[data-hl="blue"] { background: var(--hl-sky); }
+[data-ask-scope] mark[data-hl="pink"] { background: var(--hl-coral); }
 
 /* --- 13. Canonical Responsive Breakpoints (600 / 840px) --- */
 @media (pointer: coarse), (max-width: 839px) {
