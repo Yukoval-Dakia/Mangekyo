@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { clickElement, mountComponent, setInputValue } from '../__tests__/dom-harness.ts';
 import * as transport from '../api.ts';
@@ -32,6 +33,20 @@ afterEach(() => {
   history.replaceState(null, '', '/');
 });
 
+it('MAN-157 窄屏草稿提示独占一行，题卡滚动区与含检查词的操作坞分开占位', () => {
+  const css = readFileSync(import.meta.dirname + '/workbook-v2.css', 'utf8');
+  const mobile = css.split('@media (max-width: 599px) {')[1]!;
+  const note = mobile.match(/\.wbv2-desk-note\s*\{([^}]+)\}/)?.[1];
+  expect(note).toContain('flex: 1 0 100%');
+  expect(note).toContain('margin-inline-start: 0');
+  const focused = mobile.split(':has(.page-stage > .wbv2 > .wbv2-bottom-dock)')[1]!;
+  expect(focused).toContain('height: 100dvh');
+  expect(focused).toMatch(/\.wbv2-content\s*\{[^}]*overflow-y: auto/);
+  expect(focused).toMatch(/\.wbv2-bottom-dock\s*\{[^}]*position: static;[^}]*flex-shrink: 0/);
+  const gap = css.match(/\.wbv2\s*\{[^}]*gap:\s*(\d+)px/)?.[1];
+  expect(Number(gap)).toBeGreaterThanOrEqual(12);
+});
+
 it('MAN-247 选定后只有一行，不拦交卷，毕业只属于本次反馈，重做不再提示', async () => {
   const read = vi.spyOn(api, 'loadPreSubmitCue').mockResolvedValue({ itemId: 'q1', justGraduated: false, text: pause });
   const submit = vi.spyOn(api, 'submitAttempt').mockImplementation(async (_, body) => {
@@ -53,7 +68,10 @@ it('MAN-247 选定后只有一行，不拦交卷，毕业只属于本次反馈�
     expect(read).not.toHaveBeenCalled();
     await choose();
     expect(read).toHaveBeenCalledWith(paper.id, 3, 'q1', expect.any(AbortSignal));
-    const dock = container.querySelector('.wbv2-bottom-dock')!;
+    const content = container.querySelector('.wbv2 > .wbv2-content')!;
+    expect(content.querySelector('.wbv2-card .wbv2-desk-bar > .wbv2-desk-note')?.textContent).toContain('草稿仅存本机');
+    const dock = content.nextElementSibling!;
+    expect(dock.matches('.wbv2-bottom-dock')).toBe(true);
     expect(dock.querySelectorAll('.wbv2-inhibition')).toHaveLength(1);
     expect(dock.querySelector('.wbv2-inhibition')?.textContent).toBe(pause);
     expect(dock.textContent!.indexOf(pause)).toBeLessThan(dock.textContent!.lastIndexOf('交卷'));
