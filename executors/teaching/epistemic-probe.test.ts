@@ -40,7 +40,12 @@ it('静默、安全回退、备课、费曼、主动追问和已问过的回合�
   expect(planCompanionTurn('懂了', [], undefined, { ...enabled, teachCompanion: true }, false).probe).toBeUndefined();
   expect(planCompanionTurn('懂了，为何？', [], undefined, enabled, false).probe).toBeUndefined();
   expect(planCompanionTurn('懂了', [], undefined, follow, false).probe).toBeUndefined();
-  expect(planCompanionTurn('不会变，因为比例不变', [], undefined, follow, false).probe).not.toBe('stuck');
+  for (const answer of ['不会，因为速度减半时所需的时间会加倍', '不会', '不会变，因为比例不变', '我没卡住，时间会加倍']) {
+    expect(planCompanionTurn(answer, [], undefined, follow, false).probe).toBe('evaluate');
+  }
+  for (const blocked of ['我不会', '还是不会', '不会做', '卡住了', '我不确定']) {
+    expect(planCompanionTurn(blocked, [], undefined, follow, false).probe).toBe('stuck');
+  }
 });
 
 it('流式和落库同时拦截欢呼、内部诊断、多句或超长文本', async () => {

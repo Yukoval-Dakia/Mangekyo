@@ -574,8 +574,9 @@ export function planCompanionTurn(
   const skip = chat && deps.prevEpistemicProbe && text === '真懂了，先跳过';
   const allowed = chat && !quiet && (!inferred.dialoguePacing || inferred.dialoguePacing === 'gentle_probe');
   const responding = allowed && deps.prevEpistemicProbe && deps.prevEpistemicProbeInContext !== false && !skip;
-  const stuck = responding && !/^(?:我)?(?:没卡住|不会变|不成立|不会成立|不会改变)/.test(text) &&
-    /不懂|不会|不明白|想不出|不知道|卡住|卡在|没懂|没明白|想不通|没思路|不确定/.test(text);
+  const stuckCue = /不懂|不明白|想不出|不知道|(?<!没)卡住|卡在|没懂|没明白|想不通|没思路|不确定/;
+  const cannotSolve = /不会(?:做|算|写|解|这道?题)|(?:^|[，,。！!？?\s])(?:我|还是|仍然?|真|实在|确实|完全)不会(?:$|[，,。！!？?…~\s])/;
+  const stuck = responding && (stuckCue.test(text) || cannotSolve.test(text));
   const epistemicCheckNeeded = allowed && !deps.prevEpistemicProbe && inferred.epistemicCheckNeeded === true &&
     isPrematureClosureSignal(text);
   const probeResponse = stuck ? 'stuck' : responding && !isPrematureClosureSignal(text) ? 'evaluate' : undefined;
