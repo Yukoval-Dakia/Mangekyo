@@ -10,8 +10,12 @@ import { mapAgentErrorToTeachingError } from '../authoring-shared.ts';
 const onboardingPrompt = teachingSkillBody('onboarding-skill');
 
 export type OnboardingMode = 'llm' | 'offline_manual' | 'auto';
-export type OnboardingQuickPrefs = { stage?: string; dailyMinutes?: number; campaign?: 'steady' | 'sprint' | 'recovery'; teachingStyle?: string };
-export type OnboardingInput = { profileText: string; currentDate: string; timeZone: string; quickPrefs?: OnboardingQuickPrefs; mode?: OnboardingMode };
+export type OnboardingQuickPrefs = {
+  stage?: string; dailyMinutes?: number; campaign?: 'steady' | 'sprint' | 'recovery'; teachingStyle?: string
+};
+export type OnboardingInput = {
+  profileText: string; currentDate: string; timeZone: string; quickPrefs?: OnboardingQuickPrefs; mode?: OnboardingMode
+};
 export type OnboardingExam = { title: string; date: string; subjects: string[] };
 export type OnboardingPlan = {
   goalText: string;
@@ -117,7 +121,9 @@ export function buildManualOnboardingPlan(input: OnboardingInput): OnboardingPla
     dailyMinutes,
     ...(exams.length ? { exams } : {}),
     ...(restWeekdays.length ? { restWeekdays } : {}),
-    companionMemo: `背景：${cleanText(input.profileText, 240)}；节奏：${campaign}，每日 ${dailyMinutes} 分钟。${input.quickPrefs?.teachingStyle ? `风格：${input.quickPrefs.teachingStyle}` : ''}`,
+    companionMemo: `背景：${cleanText(input.profileText, 240)}；节奏：${campaign}，每日 ${dailyMinutes} 分钟。${
+      input.quickPrefs?.teachingStyle ? `风格：${input.quickPrefs.teachingStyle}` : ''
+    }`,
     disciplines: picked.map((title, i) => ({
       key: `d${i}`,
       title,
@@ -147,6 +153,13 @@ export function buildManualOnboardingPlan(input: OnboardingInput): OnboardingPla
     honestyNote: '已按离线规则初始化最小起点，可在图谱和设置中随时调整。',
     source: 'offline_manual',
   };
+}
+
+function learnerHonestyNote(value: unknown): string {
+  const note = cleanText(value, 240);
+  // 先匹配完整链接，保留域名、路径和查询参数中的原文。
+  return note.replace(/(?:https?:\/\/|www\.)[^\s，。！？；、（）「」<>]+|\brubrics?\b/gi,
+    word => /^rubrics?$/i.test(word) ? '参考要点' : word);
 }
 
 function sanitizeOnboardingPlan(raw: Record<string, unknown>, input: OnboardingInput): OnboardingPlan {
@@ -228,7 +241,7 @@ function sanitizeOnboardingPlan(raw: Record<string, unknown>, input: OnboardingI
     concepts,
     edges,
     starterQuestions: starterQuestions.length ? starterQuestions : fallback.starterQuestions,
-    honestyNote: cleanText(raw.honestyNote, 240) || '由 AI 推演初始化，可随时在图谱或设置中调整或 10 秒内撤回。',
+    honestyNote: learnerHonestyNote(raw.honestyNote) || '由 AI 推演初始化，可随时在图谱或设置中调整或 10 秒内撤回。',
     source: 'llm',
   };
 }

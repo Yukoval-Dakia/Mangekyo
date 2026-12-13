@@ -40,7 +40,9 @@ import { selectWorkbookTrace, type WorkbookTraceProof } from '@mangekyo/module-a
 import { hasUnverifiedBankQuestions, includesBankReferences, readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
 import { workbookCapsuleHandles, type CapsuleHandle } from '@mangekyo/module-activity/views/workbook-context-handles';
 import * as cr from '@mangekyo/module-activity/views/workbook-context-read';
-import { completedLegacyRubric, rubricAssessmentIdentity, sameWorkbookDraft } from '@mangekyo/module-activity/views/workbook-assessment-values';
+import {
+  completedLegacyRubric, rubricAssessmentIdentity, sameWorkbookDraft
+} from '@mangekyo/module-activity/views/workbook-assessment-values';
 import {
   prepareWorkbookAttachmentUpload, uniqueWorkbookAttachmentIds, WorkbookAttachmentError,
   workbookAttachmentRecordedAt, workbookAttachmentUrl, type WorkbookAttachmentUploadInput,
@@ -706,7 +708,7 @@ export function openWorkbook(
     if (!k.isJson(input) || !k.isRecord(input)) fail(400, '题库组卷格式无效。');
     const { requestId, title, questions, materialId, assessmentRelease } = input;
     if (assessmentRelease !== undefined) fail(400, '题库里的题目已有批改规则，组卷时不能修改。');
-    const paperId = hc.parseRequest(() => ops.workbookBankPaperId(requestId), '题库请求标识无效。');
+    const paperId = hc.parseRequest(() => ops.workbookBankPaperId(requestId), '这次没能组卷，请重新试一次。');
     const bankDraft: unknown = { title, questions, materialId: materialId ?? null };
     if (!k.isJson(bankDraft) || !k.isRecord(bankDraft)) fail(400, '题库组卷格式无效。');
     const commandKey = k.commandId(hc.stableId('save-workbook-paper', paperId));
@@ -937,10 +939,7 @@ export function openWorkbook(
         },
         authorize, selected.independent && !request.publicSearchQuery ? { manifest: selected.manifest } : undefined,
       );
-      if (effect.kind === 'unknown') {
-        const ref = effect.providerEffectId ? '请求标识 ' + effect.providerEffectId : '';
-        fail(409, '提供方的批改结果待核对，本次没有重复发送。' + ref);
-      }
+      if (effect.kind === 'unknown') fail(409, '还没确认这次批改的结果，暂时没有重复发送。');
       if (typeof effect.result !== 'string') throw new Error('提供方返回的批改结果无效。');
       return effect.result as Awaited<ReturnType<typeof invoke>>;
     };
@@ -1175,7 +1174,7 @@ export function openWorkbook(
       }, '试卷格式无效。');
       const readExisting = () => host.snapshot(tx => readPaperOrNull(tx, paperId));
       const checkDraft = (paper: wb.WorkbookPaper | null) => {
-        if (!paper || !sameWorkbookDraft(paper, draft)) fail(409, '同一个请求标识已经用于不同的试卷。');
+        if (!paper || !sameWorkbookDraft(paper, draft)) fail(409, '上次提交的是另一份试卷，请刷新后重试。');
       };
       const existing = await readExisting();
       if (existing) {
@@ -1190,7 +1189,10 @@ export function openWorkbook(
       try {
         await handle({
           purpose: storagePurpose, id: k.commandId(hc.stableId('save-workbook-paper', paperId)), type: wb.saveWorkbookPaperCommand,
-          input: { id: paperId, data: { ...draft, savedAt: new Date().toISOString() }, ...(expectedIntakeRev === undefined ? {} : { expectedIntakeRev }) },
+          input: {
+            id: paperId, data: { ...draft, savedAt: new Date().toISOString() },
+            ...(expectedIntakeRev === undefined ? {} : { expectedIntakeRev })
+          },
         });
       } catch (error) {
         if (error instanceof wb.WorkbookSourceMismatch) fail(409, error.message);
@@ -1232,7 +1234,7 @@ export function openWorkbook(
               const prior = await readRecordedCommand(tx, cmdId);
               const existing = prior ? await hc.storageRead(tx).fact(originalId, { mode: 'following' }) : null;
               if (itemId !== undefined && !paper.questions.some(q => q.id === itemId)) fail(400, '所选题号不在目标试卷中。');
-              if (prior && prior.type !== captureSourceCommand) fail(409, '同一个请求标识已用于其他操作。');
+              if (prior && prior.type !== captureSourceCommand) fail(409, '上次提交的内容不同，请刷新后重试。');
               const envelope = {
                 kind: 'photo', retentionPolicy: 'retained', occurredAt: null,
                 recordedAt: (existing && workbookAttachmentRecordedAt(existing)) ?? new Date().toISOString(),
@@ -1254,7 +1256,7 @@ export function openWorkbook(
           );
         } catch (error) {
           if (k.isFactUnavailable(error)) fail(409, '附件原件状态已变更。');
-          if (k.isKernelErrorKind(error, 'duplicate_command')) fail(409, '同一个请求标识已经用于不同的附件。');
+          if (k.isKernelErrorKind(error, 'duplicate_command')) fail(409, '附件和上次不同，请重新上传。');
           throw error;
         }
       });

@@ -38,7 +38,9 @@ import {
   withdrawKnowledgeEdgeCommand, type KnowledgeEdge,
 } from '@mangekyo/module-content/views/knowledge-edge';
 import { projectFirstCut, sourceGapCutInputForMaterial } from '@mangekyo/module-content/views/source-gap-cut';
-import { buildSavedEdgeRef, projectConfirmedRelationState, resolveOpenedRelationInputs } from '@mangekyo/module-content/views/workspace-slice';
+import {
+  buildSavedEdgeRef, projectConfirmedRelationState, resolveOpenedRelationInputs
+} from '@mangekyo/module-content/views/workspace-slice';
 import cognitiveRebuttalFact from '@mangekyo/module-learner/facts/cognitive-rebuttal';
 import { cognitiveRebuttalType } from '@mangekyo/module-learner/views/cognitive-rebuttal-values';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
@@ -51,7 +53,9 @@ import {
   completeVocabRehearsal, nextVocabRehearsal, vocabRehearsalForDay, vocabRehearsalRef,
 } from '@mangekyo/module-learner/views/vocab-rehearsal';
 import { projectFaultMicrocardDrips, type FaultMicrocardDripProposal } from '@mangekyo/module-plan/views/asymmetric-recipe';
-import { projectPostExamAutopsy, type PostExamAutopsyInput, type PostExamReturnReceipt } from '@mangekyo/module-plan/views/campaign-and-micro';
+import {
+  projectPostExamAutopsy, type PostExamAutopsyInput, type PostExamReturnReceipt
+} from '@mangekyo/module-plan/views/campaign-and-micro';
 import type { GatherContext, Tick } from '@mangekyo/kernel';
 import { conceptVisualEnhancementFor } from '@mangekyo/module-plan/views/concept-visual';
 import todaySlot from '@mangekyo/module-plan/slots/today';
@@ -173,8 +177,10 @@ export async function readVocabSchedules(tx: ReadTransaction, asOf: string, engi
 
 export function nodePracticeRequest(input: Record<string, unknown>, nodeId: string) {
   const { requestId, count, durationMinutes } = input;
-  if (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{8,100}$/.test(requestId)) return { error: '抽题请求标识无效。' };
-  if (count !== undefined && (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1 || count > 5)) return { error: '抽题数量须为 1 到 5。' };
+  if (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{8,100}$/.test(requestId)) return { error: '这次没能抽题，请重新试一次。' };
+  if (count !== undefined && (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1 || count > 5)) {
+    return { error: '抽题数量须为 1 到 5。' };
+  }
   if (durationMinutes !== undefined && (
     typeof durationMinutes !== 'number' || !Number.isSafeInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 240
   )) {
@@ -196,7 +202,7 @@ export function translateOrganizerError(error: unknown): Error {
   if (isFactNotFound(error)) return requestError(400, '链接的材料或要恢复的版本不存在。');
   if (isFactReadDenied(error)) return requestError(403, '这份材料当前无法链接。');
   return mapKernelError<Error>(error, {
-    duplicate_command: () => requestError(409, '同一个请求标识已经用于不同内容。'),
+    duplicate_command: () => requestError(409, '内容和上次不同，请刷新后重新提交。'),
     revision_conflict: () => requestError(409, '这条记录已在别处更新。请刷新后再试。'),
     not_found: () => requestError(404, '这条记录不存在。'),
     retracted: () => requestError(409, '这条记录已经撤回。'),

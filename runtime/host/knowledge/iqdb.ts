@@ -123,7 +123,7 @@ function classifySetQuestionTeachingError(error: unknown) {
   if (kind === 'not_found' || (reason !== undefined && reason !== 'purpose')) return requestError(404, '找不到这道题。');
   if (reason === 'purpose' || message === '题目来源未授权教学用途或依据已变化。') return requestError(409, sourcePermissionRequired);
   if (kind === 'revision_conflict' || message === '题目基版已变化。') return requestError(409, questionRevisionChanged);
-  if (kind === 'duplicate_command') return requestError(409, '同一个请求标识已经用于不同的教学授权。');
+  if (kind === 'duplicate_command') return requestError(409, '教学授权和上次提交的不同，请刷新后重试。');
   return error;
 }
 
@@ -505,7 +505,7 @@ export function openIqdb(
       ).catch(e =>
         Promise.reject(
           e instanceof Error && e.message === 'Workspace read receipt does not match the request'
-            ? new RequestError(409, '这个请求标识已经用于另一份提案。')
+            ? new RequestError(409, '上次提交的是另一份提案，请刷新后重试。')
             : e,
         ),
       );
@@ -555,7 +555,10 @@ export function openIqdb(
         if (!refs.length) throw requestError(409, '请重新选择当前获准且已独立验收的固定题版。');
         const inspected = await Promise.all(refs.map(ref => inspect(tx, ref.id, ref.rev)));
         if (inspected.every(item => item?.public.status === 'release_ready')) {
-          return { kind: 'bank' as const, issued: await issueBank(tx, { requestId: input.requestId, questionRefs: refs, deletionWatermark: watermark }) };
+          return {
+            kind: 'bank' as const,
+            issued: await issueBank(tx, { requestId: input.requestId, questionRefs: refs, deletionWatermark: watermark })
+          };
         }
         if (verificationConfigured || inspected.some(item => !item?.public.practiceReady)) {
           throw requestError(409, '请重新选择当前获准且已独立验收的固定题版。');

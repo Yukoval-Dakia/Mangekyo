@@ -7,12 +7,16 @@ import { asRecords, optionalRecord, recordAt, tryOr } from '@mangekyo/module-act
 import { readActivityFactHeads } from '@mangekyo/module-activity/views/evidence-read';
 import { classroomFact, classroomType } from '@mangekyo/module-activity/views/classroom-values';
 import { classroomPaperId, unansweredHandoutQuestions } from '@mangekyo/module-activity/views/classroom-handout';
-import { arithmeticPracticePaperId, openSealedPractice, practiceCustodyId, readPracticeCustody } from '@mangekyo/module-activity/views/sealed-practice';
+import {
+  arithmeticPracticePaperId, openSealedPractice, practiceCustodyId, readPracticeCustody
+} from '@mangekyo/module-activity/views/sealed-practice';
 import { releasePracticeFeedbackCommand, sealedPracticePurpose } from '@mangekyo/module-activity/views/practice-custody-values';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { saveWorkbookPaperCommand, workbookRequestId } from '@mangekyo/module-activity/views/workbook-values';
 import { randomInt } from 'node:crypto';
-import { arithmeticBounds, arithmeticPractice, arithmeticQuestionId, independentArithmeticV1, openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
+import {
+  arithmeticBounds, arithmeticPractice, arithmeticQuestionId, independentArithmeticV1, openArithmeticPractice
+} from '@mangekyo/module-content/views/arithmetic-practice';
 import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import { findPriorPractice, isPracticeIdUnavailable, parsePracticeAdmission } from '@mangekyo/module-content/views/generated-practice';
 import { saveQuestionCommand } from '../knowledge/authoring.ts';
@@ -146,7 +150,7 @@ async function resolvePracticeAdmission(
   if (prior) {
     const previous = prior.practice ? arithmeticPractice(prior.practice) : undefined;
     if (!previous || previous.generation !== independentArithmeticV1 || previous.operation !== operation) {
-      throw new RequestError(409, '同一个请求标识已经用于不同练习。');
+      throw new RequestError(409, '上次提交的是另一份练习，请刷新后重试。');
     }
     return previous;
   }
@@ -188,7 +192,7 @@ export function openPracticeAdmission(db: Db, content: LoadedModule, activity: L
           purpose: allowTeaching ? purpose : 'storage', type: saveQuestionCommand, id: command, deletionWatermark,
           input: { id: questionId, arithmeticPractice: practice, ...(allowTeaching ? {} : { purpose: 'storage' }) },
         }).catch(error => {
-          throw mapKernelError(error, { duplicate_command: () => new RequestError(409, '同一个请求标识已经用于不同练习。') });
+          throw mapKernelError(error, { duplicate_command: () => new RequestError(409, '上次提交的是另一份练习，请刷新后重试。') });
         });
         if (!prior) {
           await boundHandle({

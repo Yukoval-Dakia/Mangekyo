@@ -71,7 +71,9 @@ function ClassroomGenerationProgress({ resetKey, onOpenAiActivity }: { resetKey:
         ))}
       </ol>
       <p className="classroom-progress-detail">{detail} 首次备课通常需要 1–2 分钟，就绪后会立即呈现。</p>
-      {onOpenAiActivity && <Button variant="text" size="sm" className="classroom-progress-link" onClick={onOpenAiActivity}>查看实时备课进度</Button>}
+      {onOpenAiActivity && (
+        <Button variant="text" size="sm" className="classroom-progress-link" onClick={onOpenAiActivity}>查看实时备课进度</Button>
+      )}
     </SurfaceCard>
   );
 }
@@ -301,7 +303,9 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
     void markReadingBlockPresented(block.id);
   }, [markReadingBlockPresented]);
 
-  const focusedBlock = useMemo(() => room?.handout?.blocks.find(b => b.id === focus.blockId) ?? null, [room?.handout?.blocks, focus.blockId]);
+  const focusedBlock = useMemo(
+    () => room?.handout?.blocks.find(b => b.id === focus.blockId) ?? null, [room?.handout?.blocks, focus.blockId]
+  );
   const nextReadingBlock = useMemo(
     () => room?.status === 'active'
       ? room.handout?.blocks.find(b => (b.kind === 'explanation' || b.kind === 'mkx') && b.status === 'unpresented') : undefined,
@@ -316,7 +320,7 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
     if (typeof window === 'undefined') return;
     setDeskLensSpoilerShield(
       hasUnansweredQuestions
-        ? { active: true, label: '随堂题防剧透隔离', reason: '讲义内仍有未作答题目，右侧透镜仅给启发不剧透答案' }
+        ? { active: true, label: '还有随堂题没答', reason: '同伴侧栏只给提示，不直接透答案' }
         : { active: false },
     );
     return () => {

@@ -35,7 +35,7 @@ const parseOr400 = <T>(fn: () => T, msg: string): T => {
   return result;
 };
 export const readMount = (value: unknown) => parseOr400(() => parseRecallMount(value), '回忆题挂载标识无效。');
-export const readRequestId = (value: unknown) => parseOr400(() => workbookRequestId(value), '回忆题请求标识无效。');
+export const readRequestId = (value: unknown) => parseOr400(() => workbookRequestId(value), '这次回忆题操作无效，请重试。');
 
 export const displaySigner = (learner: string, key: Buffer) =>
   ({ sessionId, mount, revealId, requestId }: Omit<DisplayReceipt, 'token'>) =>
@@ -52,7 +52,8 @@ export function verifyDisplayReceipt(receipt: unknown, sign: ReturnType<typeof d
 export function parseDisplayBody(body: Record<string, unknown>, headers: DisplayHeaders) {
   const token = headers[recallDisplayToken];
   const { revealId, requestId, observed } = body;
-  if (headers['sec-fetch-site'] !== 'same-origin' || typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token) || observed !== 'mounted-visible') {
+  if (headers['sec-fetch-site'] !== 'same-origin' || typeof token !== 'string' ||
+    !/^[0-9a-f]{64}$/.test(token) || observed !== 'mounted-visible') {
     throw new RecallRequestError(403, '缺少获准的回忆题显示回执。');
   }
   if (Object.keys(body).length !== 4 || !isUlid(revealId)) throw new RecallRequestError(400, '回忆题显示回执格式无效。');

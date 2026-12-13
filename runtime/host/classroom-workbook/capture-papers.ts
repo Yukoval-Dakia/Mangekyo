@@ -419,7 +419,7 @@ export function openCapturePapers(
           await check(tx);
           const prior = await k.readRecordedCommand(tx, upload.command);
           if (!prior && basis) await authorize(tx);
-          if (prior && prior.type !== captureSourceCommand) throw new hc.RequestError(409, '同一个请求标识已用于普通交入。');
+          if (prior && prior.type !== captureSourceCommand) throw new hc.RequestError(409, '上次交入的是普通材料，请重新拍回纸卷。');
           const previous = prior ? sourceEnvelope((await read.fact(id, { mode: 'pinned', rev: sourceRev })).value) : undefined;
           await command(
             captureSourceCommand,

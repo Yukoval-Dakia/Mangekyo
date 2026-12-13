@@ -49,7 +49,7 @@ export function sharedMaterialWitnesses(materials: readonly JsonObject[] | undef
 export const independentlyAuthoredPaper = (paper: WorkbookPaper): boolean =>
   paper.materialId === null && paper.questions.every(q => !q.sourceQuestionRef);
 export const normalizeExactWorkbookAnswer = (value: string): string => value.normalize('NFKC').trim().replace(/\s+/g, ' ');
-export const workbookRequestId = patternParser(REQUEST_ID_PATTERN, () => new Error('请求标识无效。'));
+export const workbookRequestId = patternParser(REQUEST_ID_PATTERN, () => new Error('这次操作无效，请重试。'));
 
 export function checkWorkbookPacingItems(paper: WorkbookPaper, pacing: WorkbookAttempt['pacing']) {
   if (!pacing) return;

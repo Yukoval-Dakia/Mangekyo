@@ -125,13 +125,13 @@ export function BlockPulseMarks({ blockId }: { blockId: string }) {
                     summary: `活教材掌握脉冲：${stateLabel}`,
                     ...(row.history ? {
                       mistakeSummary: row.history.kind === 'recent-error'
-                        ? '存在近期错题，可在桌面透镜直接回溯原卷。'
-                        : '存在历史稳固作答，可在桌面透镜核对证据。',
+                        ? '最近有题做错了，可以在同伴侧栏回看原卷。'
+                        : '你之前答对过，可以在同伴侧栏查看作答记录。',
                     } : {}),
                     ...(anchorText ? { anchorText } : {}),
                   });
                   pulse.toggle(null);
-                }}>透镜查证</button>
+                }}>在同伴侧栏查看记录</button>
                 {row.history && <a href={row.history.href}>{row.history.kind === 'recent-error' ? '回看最近错题' : '回看旧稳题'}</a>}
               </div>
             )}

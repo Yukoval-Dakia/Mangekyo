@@ -808,7 +808,7 @@ function openGardeningCore(db: Db, deps: GardeningHostDeps) {
   };
   const runActions = async (tx: DbTransaction, check: ExternalSourceCheck, request: ReturnType<typeof parseActionRequest>) => {
     const stepKey = `action:${request.requestId}`;
-    const replayed = await checkIdempotent(tx, stepKey, GARDENING_ACTION_LABEL, request.effectDigest, '同一请求标识已用于不同园艺操作。');
+    const replayed = await checkIdempotent(tx, stepKey, GARDENING_ACTION_LABEL, request.effectDigest, '这次整理的内容和上次不同，请刷新后重试。');
     if (replayed !== undefined) return replayed;
     const recordEffect = bindStudioSessionEffectWriter(tx, gardeningOwnerId);
     let inbox = await loadInbox(tx, check);
@@ -838,7 +838,7 @@ function openGardeningCore(db: Db, deps: GardeningHostDeps) {
   };
   const runUndo = async (tx: DbTransaction, check: ExternalSourceCheck, request: ReturnType<typeof parseUndoRequest>) => {
     const stepKey = `undo:${request.requestId}`;
-    const replayed = await checkIdempotent(tx, stepKey, GARDENING_UNDO_LABEL, request.effectDigest, '同一请求标识已用于不同撤回操作。');
+    const replayed = await checkIdempotent(tx, stepKey, GARDENING_UNDO_LABEL, request.effectDigest, '要撤回的内容和上次不同，请刷新后重试。');
     if (replayed !== undefined) return replayed;
     const greenRecord = (await readGardeningEffects(tx)).green
       .find(row => row.actionId === request.actionId && row.undoToken === request.undoToken) ??

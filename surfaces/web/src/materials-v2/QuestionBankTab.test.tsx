@@ -54,3 +54,32 @@ it.each([
     await view.unmount();
   }
 });
+
+it('MAN-292 教学授权与上次提交的内容冲突时不再重复提示开放原件', async () => {
+  history.replaceState(null, '', '/materials?tab=papers');
+  vi.spyOn(lifecycle, 'synchronizeDeletion').mockResolvedValue('0');
+  vi.spyOn(transport, 'listDurableJobs').mockResolvedValue([]);
+  const id = '01KFS4AAA00000000000000003';
+  const conflict = '教学授权和上次提交的不同，请刷新后重试。';
+  vi.spyOn(transport, 'api').mockImplementation(async (path, init) => {
+    if (path === '/iqdb/questions') return { questions: [
+      { id, rev: 1, title: '单题', prompt: '求值', status: 'release_ready', teachingAuthorized: false },
+    ] };
+    if (path === `/iqdb/questions/${id}/teaching`) {
+      const body = init?.body as { includeSourceMaterial?: boolean };
+      throw new transport.ApiError(409, body.includeSourceMaterial ? conflict : '题目来源未授权教学用途，请先开放对应来源材料的教学权限。');
+    }
+    return [];
+  });
+  const view = await mountComponent(<MaterialsPage materials={[]} onNavigate={vi.fn()} onCaptureMaterial={vi.fn()} />);
+  const button = (label: string) => [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === label);
+  try {
+    await clickElement(button('允许用于出题与练习')!);
+    const confirm = '确认同时开放来源原件与本题';
+    await clickElement(button(confirm)!);
+    expect(document.body.textContent).toContain(conflict);
+    expect(button(confirm)).toBeUndefined();
+  } finally {
+    await view.unmount();
+  }
+});

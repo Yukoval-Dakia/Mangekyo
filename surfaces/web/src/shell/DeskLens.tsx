@@ -49,7 +49,7 @@ const SAVED_ROUTE = /^\/materials\/saved\/([0-9A-HJKMNP-TV-Z]{26})/;
 const AUTO_SPOILER_ROUTE = /^\/(?:papers\/[0-9A-HJKMNP-TV-Z]{26}|classroom\/(?:session|[0-9A-HJKMNP-TV-Z]{26}))(?:[/?#]|$)/;
 const LENS_TABS: readonly { id: DeskLensSlot; label: string }[] = [{ id: 'companion', label: '同伴' },
   { id: 'reference', label: '参考材料' }, { id: 'backtrace', label: '双轨溯源' }];
-export const DEFAULT_SPOILER_LABEL = '防剧透隔离生效 · 仅启发不给答案';
+export const DEFAULT_SPOILER_LABEL = '同伴侧栏只给提示，不直接透答案';
 export type DrawerFocus = {
   label: string; currentObject?: CurrentObject;
   textbookAsk?: TextbookAsk | undefined;
@@ -1062,7 +1062,7 @@ export function UnifiedDeskLens(p: UnifiedDeskLensProps) {
   };
   const stickySubbar = (
     <div className="desk-lens-subbar">
-      <div className="desk-lens-tabs" role="tablist" aria-label="桌面透镜工作槽">{LENS_TABS.map(tab => (
+      <div className="desk-lens-tabs" role="tablist" aria-label="同伴侧栏选项">{LENS_TABS.map(tab => (
         <button key={tab.id} type="button" role="tab" className="desk-lens-tab" aria-selected={p.slot === tab.id}
           data-active={p.slot === tab.id ? 'true' : undefined} onClick={() => p.onSlotChange(tab.id)}>{tab.label}</button>
       ))}</div>
@@ -1071,7 +1071,7 @@ export function UnifiedDeskLens(p: UnifiedDeskLensProps) {
   );
   return (
     <DialogHost open={p.open} variant="side" dockable onClose={p.onClose} showScrim={false} dataSpoilerShield={effectiveShield.active}
-      className="desk-lens-sheet companion-sheet" title="桌面透镜" ariaLabel="桌面透镜" stickySubbar={stickySubbar}>
+      className="desk-lens-sheet companion-sheet" title="同伴侧栏" ariaLabel="同伴侧栏" stickySubbar={stickySubbar}>
       {LENS_TABS.map(tab => <div key={tab.id} className="desk-lens-slot" role="tabpanel"
         aria-label={tab.label} hidden={p.slot !== tab.id}>{panels[tab.id]}</div>)}
     </DialogHost>
