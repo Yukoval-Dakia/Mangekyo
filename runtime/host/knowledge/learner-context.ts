@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
-  factId, listFactIds, readFactOrigin, readLearnerClock, recordLocalRead, readCurrentSlotOutcome, readCurrentValueDerivations,
+  factId, isFactUnavailable, listFactIds, readFactOrigin, readLearnerClock, recordLocalRead, readCurrentSlotOutcome,
+  readCurrentValueDerivations,
   listLiveFactRows, manifestFactInputs, parseManifest, readAvailable, revalidateManifest, snapshotFactReaders,
   SURFACE_BLOCK_MASKS, type AssembleLearnerContextInput, type AssembledLearnerContext, type ContextBlockId,
   type ContextSurface, type Db, type ExternalSourceCheck, type FactId, type FactSnapshot, type Json, type LearnerContextAssemblerPort,
@@ -23,7 +24,7 @@ import {
   interventionLiftType, pickPlaybookRecall, playbookLiftMethod, playbookLiftSlotKey, statusFromLift,
 } from '@mangekyo/module-learner/views/playbook';
 import {
-  buildAuthoringBasis, mistakeCrystalBasisInputs, type AuthoringBasisInput,
+  buildAuthoringBasis, mistakeCrystalBasisInputs, textbookQuestionLimit, type AuthoringBasisInput, type AuthoringCandidateQuestion,
 } from '@mangekyo/module-learner/views/authoring-basis';
 import { witness } from '@mangekyo/module-learner/views/memory-evidence';
 import { arr as asList, DAY_MS, rec as asRec, str } from '@mangekyo/module-learner/views/mastery';
@@ -34,6 +35,8 @@ import { purpose as teachingPurpose, studioLearner, toWitness, ulidExact, purpos
 import { purposeAllows, trySync } from '../core/read-support.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { companionOriginalTypes, companionProfile, readCompanionInventory, type TrackGrade } from './companion-inventory.ts';
+import { AssetBasisError, assetType, checkQuestionTeachingSources, questionAsset } from '@mangekyo/module-content/views/asset-contract';
+import { inspectQuestion, questionConceptIndex } from './iqdb-read.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import { readShadowEvidence, shadowCarePaused, shadowContextBasis } from './shadow-observations.ts';
 import { openWorkbookQuestionSources, type WorkspaceSourceRecipient } from './source-read.ts';
@@ -660,7 +663,9 @@ export async function previewLearnerContext(
   );
 }
 
-export type LoadAuthoringBasisInput = AuthoringBasisInput & { readonly surface?: ContextSurface; readonly includeCraftPlaybooks?: boolean };
+export type LoadAuthoringBasisInput = AuthoringBasisInput & {
+  readonly surface?: ContextSurface; readonly includeCraftPlaybooks?: boolean; readonly allowUnverifiedPractice?: boolean;
+};
 
 export const assembleTeachingContext = (
   tx: ReadTransaction, surface: ContextSurface, maySend: (fact: FactSnapshot) => boolean,
@@ -689,10 +694,44 @@ export async function loadAuthoringBasis(
     assembledContext,
   });
   const witnessIds = new Set(context.witnessFactIds);
+  const candidateQuestions: AuthoringCandidateQuestion[] = [];
+  if ((input.mode === 'full' || input.mode === 'cheatsheet') && context.conceptIds.length) {
+    const conceptsFor = questionConceptIndex(snap, heldFactIds);
+    const read = purposeReader(tx, fact => !heldFactIds.has(fact.ref.id) && maySend(fact));
+    for (const [questionId, fact] of snapshots) {
+      if (fact.type !== assetType || heldFactIds.has(questionId) || asRec(fact.value).kind !== 'question') continue;
+      const asset = trySync(() => questionAsset(fact.value));
+      if (!asset) continue;
+      // 题目已入库时，考查关系可能仍在待审。只补充题版直接引用的当前概念。
+      const linked = new Set(conceptsFor(questionId, asset));
+      for (const source of asset.basis ?? []) {
+        if (snapshots.get(source.id)?.ref.rev === source.rev) linked.add(source.id);
+      }
+      const conceptIds = context.conceptIds.filter(id => linked.has(id));
+      if (!conceptIds.length) continue;
+      const { id, rev } = fact.ref;
+      const bank = await inspectQuestion(tx, id, rev, input.allowUnverifiedPractice);
+      if (!bank?.public.practiceReady) continue;
+      try {
+        await checkQuestionTeachingSources(read, asset);
+      } catch (error) {
+        if (!(error instanceof AssetBasisError) && !isFactUnavailable(error)) throw error;
+        continue;
+      }
+      const prompt = asStr(bank.public.prompt, 240).toWellFormed();
+      if (!prompt) continue;
+      candidateQuestions.push({ questionId, rev, prompt, conceptIds });
+      witnessIds.add(questionId);
+      if (candidateQuestions.length >= textbookQuestionLimit) break;
+    }
+  }
   const basis = new Map(snapshots);
   for (const { fact } of crystals) if (basis.has(fact.ref.id) || witnessIds.has(fact.ref.id)) basis.set(fact.ref.id, fact);
   for (const fact of craft.facts) basis.set(fact.ref.id, fact);
-  return { context, snapshots: basis, craftPlaybooks: craft.playbooks };
+  return {
+    context: candidateQuestions.length ? { ...context, candidateQuestions, witnessFactIds: [...witnessIds] } : context,
+    snapshots: basis, craftPlaybooks: craft.playbooks,
+  };
 }
 
 export async function readPlaybookEvidence(tx: ReadTransaction, snapshot: FactSnapshot, teaching = false) {

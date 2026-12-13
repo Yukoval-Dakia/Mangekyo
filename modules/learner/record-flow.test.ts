@@ -360,6 +360,19 @@ describe('modules/learner/record-flow (Track FLOW-1)', () => {
     expect(ownSubject).toMatchObject({ subject: '物理', exerciseCount: 3 });
   });
 
+  it('MAN-307 书架保留排在普通邻居预算之后的教材概念边', () => {
+    const page = flowFact('page', 'content.textbookPage', '1', { title: '向量' });
+    const snap = indexRecordFlowSnapshot([
+      page, flowFact('linked', 'content.asset', '1', { kind: 'concept', title: '分解' }),
+      ...Array.from({ length: 24 }, (_, i) => [
+        flowFact(`q${i}`, 'content.asset', '1', { kind: 'question', title: `练习 ${i}` }),
+        flowEdge(`e${i}`, '2', 'related_to', 'question', `q${i}`, 'chapter', page.id),
+      ]).flat(),
+      flowEdge('link', '2', 'explains', 'chapter', page.id, 'concept', 'linked'),
+    ], []);
+    expect(projectTextbookShelf(snap, page.id).graphNeighbors.at(-1)).toMatchObject({ id: 'linked', relation: 'explains' });
+  });
+
   it('excludes crisis turns and duplicate edges before taking the first 24 neighbors', () => {
     const page = flowFact('page', 'content.textbookPage', '1', { title: '向量' });
     const turn = flowFact('turn', 'activity.studyTurn', '1', { sessionId: 'session' });
@@ -380,6 +393,21 @@ describe('modules/learner/record-flow (Track FLOW-1)', () => {
     expect(projectRecordFlow(page.id, snap)?.graphNeighbors).toEqual(shelf.graphNeighbors);
     expect(projectTextbookShelf(snap, turn.id)).toEqual({ graphNeighbors: [], exerciseCount: 0 });
     expect(projectTextbookShelf(snap, 'missing')).toEqual({ graphNeighbors: [], exerciseCount: 0 });
+  });
+
+  it('MAN-307 资料密集的十二个概念不会被记录流邻居挤出教材依据预算', () => {
+    const conceptIds = Array.from({ length: 12 }, (_, index) => `c${index}`);
+    const facts = conceptIds.flatMap(id => [
+      flowFact(id, 'content.asset', '1', { kind: 'concept', title: id, subject: '物理' }),
+      ...Array.from({ length: 12 }, (_, i) => [
+        flowFact(`${id}-q${i}`, 'content.asset', '1', { kind: 'question', title: '练习', prompt: `练习 ${id} ${i}` }),
+        flowEdge(`${id}-e${i}`, '2', 'targets_concept', 'question', `${id}-q${i}`, 'concept', id),
+      ]).flat(),
+    ]);
+    const context = buildConceptAuthoringContext({ conceptIds, mode: 'cheatsheet' }, indexRecordFlowSnapshot(facts, []));
+    expect(context.conceptIds).toEqual(conceptIds);
+    expect(context.witnessFactIds).toEqual(expect.arrayContaining([...conceptIds, ...context.sourceSnippets.map(item => item.id)]));
+    expect(context.witnessFactIds.length + 12).toBeLessThanOrEqual(128);
   });
 
   it('builds bounded Chinese authoring context from an attempt and rejects missing sources', () => {

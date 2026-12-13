@@ -350,3 +350,20 @@ it.each(['not JSON', JSON.stringify({ mkx: { source: brokenLine }, sections: [ov
     }
   },
 );
+
+it('MAN-307 只允许微检验使用候选和见证共有的题号', () => {
+  const candidate = { questionId: 'bank', rev: 2, prompt: '回路电流如何变化？', conceptIds: ['c'] };
+  const context = {
+    topic, candidateQuestions: [candidate, { ...candidate, questionId: 'missing' }], witnessFactIds: ['bank', 'other', 'c'],
+  };
+  const args = { ...input, context };
+  const messages = TextbookAuthorSkill.buildPrompt(args);
+  expect(messages.at(-1)?.content).toContain(JSON.stringify(candidate));
+  const section = (questionId: string, kind = 'check') => {
+    const raw = chapter({ ...overview, kind, questionId });
+    return TextbookAuthorSkill.parse(raw, '', args).sections[1];
+  };
+  expect(section('bank')?.questionId).toBe('bank');
+  for (const id of ['missing', 'other', 'c', 'invented']) expect(section(id)?.questionId).toBeUndefined();
+  expect(section('bank', 'example')?.questionId).toBeUndefined();
+});

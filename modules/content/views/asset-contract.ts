@@ -115,7 +115,7 @@ export type TextbookPage = TextbookPageState & {
   readonly updateSource?: TextbookUpdateSource;
 };
 
-const assetBasisLimit = 128;
+export const assetBasisLimit = 128;
 const purposeWideningStepLimit = 16;
 
 export const textbookUpdateSource = (value: unknown): TextbookUpdateSource =>

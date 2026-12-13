@@ -70,3 +70,31 @@ it('订正反思默认仅保存，只有勾选学习用途才提交 teaching', a
     expect(mark).toHaveBeenLastCalledWith({ note, purpose: 'teaching' });
   } finally { await harness.unmount(); }
 });
+
+it('MAN-307 先做微检验，手动开练时把引用中的固定题版交给题库', async () => {
+  const watermark = await import('../draft-watermark');
+  vi.spyOn(watermark, 'useDraftWatermark').mockReturnValue({ ready: true, notice: null });
+  const issue = vi.spyOn(api, 'api').mockRejectedValue(new Error('题版已变化'));
+  const text = '> [!check] 动量\n> 两杆末速度相同，总动量一定为零吗？\n> - [ ] 是\n> - [x] 否';
+  const data: Page = { ...page, blocks: [
+    { id: 'check', parentId: null, body: { kind: 'text', text } },
+    { id: 'ref', parentId: null, body: {
+      kind: 'reference', role: 'question', presentation: 'embed',
+      target: { fact: { learner: 'learner', id: 'bank', rev: 3 }, type: 'content.asset', anchor: { kind: 'whole' } },
+    } } as Page['blocks'][number],
+  ] };
+  const view = await mountComponent(<BlockTree page={data} editable={false} pinned={false} stage={vi.fn()} />);
+  try {
+    expect(view.container.querySelector('a[href="/materials/records/bank"]')).toBeTruthy();
+    await clickElement(view.container.querySelectorAll<HTMLButtonElement>('.tb-choice-btn')[1]!);
+    expect(view.container.textContent).toContain('答对了');
+    expect(issue).not.toHaveBeenCalled();
+    await clickElement([...view.container.querySelectorAll('button')].find(b => b.textContent === '用这个版本开练')!);
+    expect(issue).toHaveBeenCalledWith('/iqdb/papers', {
+      method: 'POST', body: { requestId: expect.any(String), sourceRef: { id: 'bank', rev: 3 } },
+    });
+  } finally {
+    await view.unmount();
+    vi.restoreAllMocks();
+  }
+});

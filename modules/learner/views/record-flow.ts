@@ -1,3 +1,4 @@
+import { isTextbookLinkKind } from '@mangekyo/module-content/views/textbook-mastery-pulse';
 import { workbookAppealGrade } from '../facts/workbook/appeal.ts';
 import { workbookAppealGradeType } from './workbook-appeal-grade.ts';
 import type {
@@ -1112,7 +1113,7 @@ function collectDerived(target: RawFlowFact, snap: FlowGraphSnapshot): RecordFlo
     .slice(0, 12).map(entry => entry.item);
 }
 
-function collectGraphNeighbors(targetId: string, snap: FlowGraphSnapshot): RecordFlowNeighbor[] {
+function collectGraphNeighbors(targetId: string, snap: FlowGraphSnapshot, shelf = false): RecordFlowNeighbor[] {
   const neighborMap = new Map<string, RecordFlowNeighbor>();
   for (const edge of snap.neighborsById.get(targetId) ?? []) {
     const other = snap.factsById.get(edge.targetId);
@@ -1123,13 +1124,14 @@ function collectGraphNeighbors(targetId: string, snap: FlowGraphSnapshot): Recor
       direction: edge.direction, href: recordHref(other, snap.factsById)
     });
   }
-  return [...neighborMap.values()].slice(0, 24);
+  const neighbors = [...neighborMap.values()];
+  return shelf ? neighbors.filter((n, i) => i < 24 || (n.kind === 'concept' && isTextbookLinkKind(n.relation))) : neighbors.slice(0, 24);
 }
 
 export function projectTextbookShelf(snap: FlowGraphSnapshot, id: string) {
   const target = snap.factsById.get(id);
   if (!target || isCrisisStudyTurn(target, snap)) return { graphNeighbors: [], exerciseCount: 0 };
-  const graphNeighbors = collectGraphNeighbors(id, snap);
+  const graphNeighbors = collectGraphNeighbors(id, snap, true);
   const conceptIds = [...new Set(graphNeighbors.filter(n => n.kind === 'concept').map(n => n.id))];
   const questions = [...graphNeighbors, ...conceptIds.flatMap(cid => collectGraphNeighbors(cid, snap))].filter(n => n.kind === 'question');
   const subject = factSubject(target) ?? conceptIds.map(cid => factSubject(snap.factsById.get(cid))).find(Boolean);
