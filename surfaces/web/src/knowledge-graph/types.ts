@@ -30,6 +30,7 @@ export type KnowledgeGraphNode = {
   evolution?: ConceptEvolutionCompression;
   mastery: {
     status: MasteryStatus;
+    readonly crammingRisk?: boolean;
     retrievability: number | null;
     independentCount: number;
     basisRefs: readonly unknown[];

@@ -365,7 +365,7 @@ function projectConcept(history: NonNullable<ReturnType<typeof conceptHistory>>,
       ...(probability !== undefined ? { masteryProbability: probability } : {}),
       ...(row.stability_days !== undefined ? { stabilityDays: row.stability_days } : {}),
       ...(fitStatus ? { fitStatus } : {}),
-      ...(belief?.control_state ? { controlState: belief.control_state } : {}),
+      ...(belief?.state === 'observed' && belief.control_state ? { controlState: belief.control_state } : {}),
       ...(priorBelief ? { priorBelief } : {}),
     },
   };

@@ -68,6 +68,7 @@ export type ConceptBeliefProfile = {
   readonly priorBelief: CognitionPriorBeliefMeta | null; readonly stabilityDays: number | null;
   readonly retrievability: number | null; readonly crossingAt: string | null; readonly independentCount: number;
   readonly masteryInterval?: readonly [number, number];
+  readonly crammingRisk?: boolean;
   readonly fitStatus?: ParameterFitStatus;
   readonly fireBadge: string | null; readonly examProjectedRetrievability: number | null;
   readonly examWillCrossBeforeTarget: boolean | null;
@@ -205,7 +206,8 @@ async function readOverviewForecasts(
   tx: ReadTransaction, { concepts, derivations }: GlassBoxInputs, { readStorage, readTeaching, cognition }: OverviewOptions,
 ) {
   const forecasts = new Map<FactId, Pick<ConceptBeliefProfile,
-    'beliefState' | 'priorBelief' | 'retrievability' | 'stabilityDays' | 'crossingAt' | 'masteryInterval' | 'fitStatus'>>();
+    'beliefState' | 'priorBelief' | 'retrievability' | 'stabilityDays' | 'crossingAt' |
+    'masteryInterval' | 'fitStatus' | 'crammingRisk'>>();
   for (const row of derivations) {
     if (row.value.kind !== 'value') continue;
     const m = trySync(() => parseManifest(row.manifest));
@@ -222,6 +224,7 @@ async function readOverviewForecasts(
       forecasts.set(kcId, {
         beliefState: 'observed', priorBelief: null, retrievability: est.probability,
         stabilityDays: num(est.stabilityDays), masteryInterval: est.interval,
+        ...(est.controlState?.cramming_risk === true ? { crammingRisk: true } : {}),
         crossingAt: masteryCrossing(est.crossingAt, est.controlState?.r_mrr) ?? null,
         ...(fitStatus ? { fitStatus } : {}),
       });
@@ -237,6 +240,7 @@ async function readOverviewForecasts(
     if (node.status === 'unknown') continue;
     forecasts.set(factId(node.conceptId), {
       beliefState: 'observed', priorBelief: null, retrievability: node.retrievability,
+      ...(node.crammingRisk === true ? { crammingRisk: true } : {}),
       stabilityDays: node.stabilityDays ?? null, crossingAt: node.masteryCrossingAt ?? null,
       ...(node.masteryInterval ? { masteryInterval: node.masteryInterval } : {}),
       ...(node.fitStatus ? { fitStatus: node.fitStatus } : {}),
@@ -344,6 +348,7 @@ async function readGlassBoxOverview(tx: ReadTransaction, asOf: string, nowMs: nu
     decayInputs.push({ id, entityKind, ...mastery });
     return {
       conceptId: id, ...mastery, beliefState, priorBelief, independentCount,
+      ...(beliefState === 'observed' && fc?.crammingRisk === true ? { crammingRisk: true } : {}),
       ...(fc?.masteryInterval ? { masteryInterval: fc.masteryInterval } : {}),
       ...(fc?.fitStatus ? { fitStatus: fc.fitStatus } : {}),
       fireBadge: fireBadgeByPrereq.get(id) ?? null, evidenceRefs: st?.refs ?? [],

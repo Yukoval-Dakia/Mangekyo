@@ -68,6 +68,7 @@ export type ConceptBeliefState = 'observed' | 'prior_belief' | 'unknown';
 export type ConceptPriorBelief = { priorReason: string; probability?: number; interval?: readonly [number, number] };
 export type ConceptBeliefProfile = {
   conceptId: string; title: string; beliefState: ConceptBeliefState; priorBelief: ConceptPriorBelief | null;
+  readonly crammingRisk?: boolean;
   stabilityDays: number | null; retrievability: number | null; crossingAt: string | null; independentCount: number;
   readonly fitStatus?: NonNullable<MasteryBeliefV2['parameter_fit']>['fit_status'];
   fireBadge: string | null; examProjectedRetrievability: number | null; examWillCrossBeforeTarget: boolean | null;
