@@ -48,6 +48,8 @@ function dragHandle() {
   // 100 × 100 drawing centered in a 300 × 200 viewport. Content origin is (60, 20).
   vi.spyOn(find('svg'), 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 20, 300, 200));
   const handle = find('.mkx-Drag');
+  // Exercise the rect fallback unless a test supplies real stage and group matrices.
+  Object.assign(handle, { getScreenCTM: () => null });
   Object.defineProperty(handle, 'setPointerCapture', { configurable: true, value: vi.fn() });
   return handle;
 }
@@ -112,6 +114,25 @@ describe('MAN-256 原生 mkx', () => {
     expect(store.getSnapshot('lesson').values).toMatchObject({ x: expectedX, y: expectedY });
   });
 
+  it.each(['x', 'xy'])('uses local defaults for %s under a centred origin and scaled group', async axis => {
+    const binding = axis === 'x' ? '"x"' : '{["x","y"]}';
+    const frame = (scale: number) => <MkxBlock source={state +
+      '<Stage viewBox="0 0 100 100" origin={[50,50]}>' +
+      `<Group scale={${scale}}><Drag axis="${axis}" bind=${binding}/></Group></Stage>`} />;
+    mounted = await mountComponent(frame(1));
+    const drag = dragHandle();
+    Object.assign(find('svg'), { getScreenCTM: () => new DOMMatrix([2, 0, 0, 2, 60, 20]) });
+    Object.assign(drag, { getScreenCTM: () => new DOMMatrix([4, 0, 0, 4, 160, 120]) });
+    await mounted.rerender(frame(2));
+    expect(drag.getAttribute('aria-valuemin')).toBe('-25');
+    expect(drag.getAttribute('aria-valuemax')).toBe('25');
+    await pointer(drag, 'pointerdown', 80, 60);
+    expect(drag.getAttribute('aria-valuenow')).toBe('-20');
+    expect(find('circle').getAttribute('cy')).toBe(axis === 'x' ? '0' : '-15');
+    await pointer(drag, 'pointermove', 10, 0);
+    expect(drag.getAttribute('aria-valuenow')).toBe('-25');
+  });
+
   it('projects onto an SVG path and writes progress or advances with the keyboard', async () => {
     const store = await diagram(stage('<Path id="rail" d="M0 0L100 0"/><Drag mode="onPath" path="#rail" bind="x"/>'));
     const drag = dragHandle();
@@ -141,7 +162,7 @@ describe('MAN-256 原生 mkx', () => {
     expect(find('circle').getAttribute('cx')).toBe('45');
     await mounted.rerender(frame('M0 0L40 0L80 0'));
     expect(find('circle').getAttribute('cx')).toBe('65');
-    await pointer(drag, 'pointerdown', 150, 20);
+    await pointer(drag, 'pointerdown', 110, 20);
     expect(drag.getAttribute('aria-valuenow')).toBe('0.25');
   });
 

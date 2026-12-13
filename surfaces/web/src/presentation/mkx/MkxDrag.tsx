@@ -10,16 +10,34 @@ export interface Box {
 }
 type Point = Pick<Box, 'x' | 'y'>;
 
+function inverseScreen(el: SVGGElement) {
+  const m = el.getScreenCTM?.();
+  return m && m.a * m.d !== m.b * m.c ? m.inverse() : undefined;
+}
+
+function localBox(el: SVGGElement, view: Box): Box {
+  const stage = el.ownerSVGElement?.getScreenCTM?.();
+  const matrix = stage && inverseScreen(el)?.multiply(stage);
+  if (!matrix) return view;
+  // Project the centre and half-extents of the viewBox onto the handle's local axes.
+  const { a, b, c, d, e, f } = matrix;
+  const x = view.x + view.width / 2;
+  const y = view.y + view.height / 2;
+  const width = Math.abs(a * view.width) + Math.abs(c * view.height);
+  const height = Math.abs(b * view.width) + Math.abs(d * view.height);
+  return { x: a * x + c * y + e - width / 2, y: b * x + d * y + f - height / 2, width, height };
+}
+
 function localPoint(e: PointerEvent<SVGGElement>, box: Box): Point | undefined {
   const svg = e.currentTarget.ownerSVGElement;
   if (!svg) return;
   // Include ancestor transforms, preserveAspectRatio letterboxing, scroll and browser zoom.
-  const matrix = e.currentTarget.getScreenCTM?.();
-  if (matrix && svg.createSVGPoint) {
-    const point = svg.createSVGPoint();
-    point.x = e.clientX;
-    point.y = e.clientY;
-    if (point.matrixTransform) return point.matrixTransform(matrix.inverse());
+  const matrix = inverseScreen(e.currentTarget);
+  if (matrix) {
+    return {
+      x: matrix.a * e.clientX + matrix.c * e.clientY + matrix.e,
+      y: matrix.b * e.clientX + matrix.d * e.clientY + matrix.f,
+    };
   }
   const rect = svg.getBoundingClientRect();
   const scale = Math.min(rect.width / box.width, rect.height / box.height);
@@ -38,8 +56,7 @@ function track(el: SVGGElement, path: string) {
   if (!geometry || !length || !Number.isFinite(length)) return;
   // Sample and compare in the handle's local space, including transforms on sibling groups.
   const pathMatrix = geometry.getScreenCTM?.();
-  const dragMatrix = el.getScreenCTM?.();
-  const toDrag = pathMatrix && dragMatrix ? dragMatrix.inverse().multiply(pathMatrix) : undefined;
+  const toDrag = pathMatrix && inverseScreen(el)?.multiply(pathMatrix);
   return (t: number) => {
     const point = geometry.getPointAtLength(length * t);
     // Chrome can return a legacy SVGMatrix without DOMMatrix.transformPoint.
@@ -98,9 +115,16 @@ function bindings({ attrs, children }: NodeProps['node'], vars: Values) {
   return keys.filter(key => key in vars);
 }
 
-export function MkxDrag({ node, scene, box, children }: NodeProps & { box: Box; children: ReactNode }) {
+export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box: Box; children: ReactNode }) {
   const { attrs: a } = node;
   const { vars } = scene;
+  const group = useRef<SVGGElement>(null);
+  const [box, setBox] = useState(view);
+  useLayoutEffect(() => {
+    if (!group.current) return;
+    const next = localBox(group.current, view);
+    setBox(old => old.x === next.x && old.y === next.y && old.width === next.width && old.height === next.height ? old : next);
+  }, [view.x, view.y, view.width, view.height, vars]);
   const pointer = useRef<number | null>(null);
   const [snapped, setSnapped] = useState(false);
   const [first = '', second] = bindings(node, vars);
@@ -121,7 +145,6 @@ export function MkxDrag({ node, scene, box, children }: NodeProps & { box: Box; 
   const pathName = raw(a.path);
   const inline = path ? sanitizeStreamingSvgPath(pathName) : '';
   const events = brush(node, scene);
-  const group = useRef<SVGGElement>(null);
   const [position, setPosition] = useState<Point>();
   const custom = node.children.some(n => n.kind === 'element');
   useLayoutEffect(() => {
@@ -180,7 +203,7 @@ export function MkxDrag({ node, scene, box, children }: NodeProps & { box: Box; 
 
   function move(e: PointerEvent<SVGGElement>) {
     if (pointer.current !== e.pointerId) return;
-    const p = localPoint(e, box);
+    const p = localPoint(e, view);
     if (!p) return;
     if (angle) {
       let degrees = Math.atan2(p.y - cy, p.x - cx) * 180 / Math.PI;
