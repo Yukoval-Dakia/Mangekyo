@@ -17,7 +17,7 @@ export { isTurnOnlySession } from './private-turn';
 
 const AUTO_SPOILER_ROUTE = /^\/(?:papers\/[0-9A-HJKMNP-TV-Z]{26}|classroom\/(?:session|[0-9A-HJKMNP-TV-Z]{26}))(?:[/?#]|$)/;
 const LENS_TABS: readonly { id: DeskLensSlot; label: string }[] = [{ id: 'companion', label: '同伴' },
-  { id: 'reference', label: '参考材料' }, { id: 'backtrace', label: '双轨溯源' }];
+  { id: 'reference', label: '参考材料' }, { id: 'backtrace', label: '来源对照' }];
 export const DEFAULT_SPOILER_LABEL = '同伴侧栏只给提示，不直接透答案';
 
 export const resolveSpoilerShield = (route: string, explicit?: SpoilerShieldState): SpoilerShieldState =>

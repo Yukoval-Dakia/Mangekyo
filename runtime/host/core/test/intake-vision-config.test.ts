@@ -1,6 +1,7 @@
 import { afterEach, expect, it } from 'vitest';
 import { openStudioTestConfig } from '../../companion/test/fixtures/studio-config.ts';
 import { resolveVisionIntakeTarget } from '../intake-vision.ts';
+import { intakeOptions } from '../intake.ts';
 
 const envVision = {
   MANGEKYO_VISION_OCR_BASE_URL: 'https://env-vision.test/v1',
@@ -27,6 +28,35 @@ afterEach(() => {
   config?.close();
   config = undefined;
 });
+
+async function optionsFor(host: string) {
+  config = openStudioTestConfig('man329-vision-');
+  const active = {
+    ...provider('auto/vision-v4.1-flash'), baseUrl: `https://${host}:8443/v1`,
+    capabilities: { source: 'manual', supportsVision: true, contextWindow: 8192, maxOutputTokens: 1024 },
+  };
+  config.writeSettings({
+    version: 2, activeProviderId: active.id, mcpServers: [], allowSearch: false,
+    providers: [active], routes: { vision: active.id },
+  });
+  config.writeAccess(grant(active));
+  return intakeOptions();
+}
+
+it.each([
+  '127.0.0.1', '127.0.0.2', 'localhost', '[::1]', '0.0.0.0', '10.0.1.2', '172.16.0.1', '172.31.255.254',
+  '192.168.1.1', '169.254.1.1', '[fc00::1]', '[fdff::1]', '[fe80::1]', '[febf::1]', '[::ffff:7f00:1]', 'vision.local',
+])('MAN-329 %s 隐藏内部地址和路由，仍显示识别模型', async host => {
+  await expect(optionsFor(host)).resolves.toMatchObject({
+    visionOcr: true, visionRecipient: '当前设置的图片识别模型（vision-v4.1-flash）',
+  });
+});
+
+it.each(['vision.example.org', '172.15.0.1', '172.32.0.1', '[2606:4700::1]'])(
+  'MAN-329 公网识别保留接收方 %s 和模型名', async host => {
+    await expect(optionsFor(host)).resolves.toMatchObject({ visionOcr: true, visionRecipient: `${host} · vision-v4.1-flash` });
+  },
+);
 
 it('MAN-174 resolves vision OCR from authorized settings, never from MANGEKYO_VISION_OCR_*', async () => {
   config = openStudioTestConfig('man174-vision-settings-', envVision);

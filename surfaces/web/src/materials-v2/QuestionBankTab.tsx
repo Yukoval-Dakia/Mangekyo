@@ -642,7 +642,7 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
           {authoring.result && (
             <Banner
               tone="sage"
-              action={<Button variant="tonal" size="sm" href={authoring.result.href} onNavigate={onNavigate}>打开首题溯源</Button>}
+              action={<Button variant="tonal" size="sm" href={authoring.result.href} onNavigate={onNavigate}>打开第一题</Button>}
             >
               {authoring.result.origin ? `${authoring.result.origin} · ` : ''}
               {authoring.result.fromPool

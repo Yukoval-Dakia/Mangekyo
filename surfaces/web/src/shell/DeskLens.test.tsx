@@ -52,14 +52,14 @@ it('双轨溯源从空槽更新为两条证据，跳转编码标识，提问和�
   const props = lensProps();
   const view = await mountComponent(<UnifiedDeskLens {...props} />);
   try {
-    const panel = view.container.querySelector('[role=tabpanel][aria-label="双轨溯源"]')!;
-    expect(panel.textContent).toContain('双轨溯源槽');
+    const panel = view.container.querySelector('[role=tabpanel][aria-label="来源对照"]')!;
+    expect(panel.textContent).toContain('来源对照');
     expect(panel.querySelector('button')).toBeNull();
     await view.rerender(<UnifiedDeskLens {...props} backtrace={evidence} />);
     expect(panel.querySelector('[aria-label="错题与作答轨"]')?.textContent).toContain(evidence.mistakeSummary);
     expect(panel.querySelector('blockquote')?.textContent).toBe(evidence.anchorText);
     expect(panel.querySelector('[aria-label="教材与概念轨"]')?.textContent).toContain(evidence.summary);
-    await clickElement(button(panel, '带着溯源问同伴'));
+    await clickElement(button(panel, '带着来源问同伴'));
     await clickElement(button(panel, '在参考槽预览'));
     expect(props.onAskFromBacktrace).toHaveBeenCalledWith(evidence);
     expect(props.onInspectBacktraceReference).toHaveBeenCalledWith(evidence);
@@ -93,8 +93,8 @@ it('切槽保留同伴输入，溯源引用可解除聚焦、移除，重复序�
     await clickElement(button(tabs, '参考材料'));
     expect(panel.hidden).toBe(true);
     expect(button(tabs, '参考材料').getAttribute('aria-selected')).toBe('true');
-    await clickElement(button(tabs, '双轨溯源'));
-    await clickElement(button(view.container, '带着溯源问同伴'));
+    await clickElement(button(tabs, '来源对照'));
+    await clickElement(button(view.container, '带着来源问同伴'));
     expect(panel.hidden).toBe(false);
     expect(button(tabs, '同伴').getAttribute('aria-selected')).toBe('true');
     expect(panel.querySelector('textarea')).toBe(draft);
@@ -104,7 +104,7 @@ it('切槽保留同伴输入，溯源引用可解除聚焦、移除，重复序�
     await clickElement(panel.querySelector('[aria-label="取消聚焦"]')!);
     expect(panel.textContent).toContain('当前：今天');
     await clickElement(panel.querySelector('[aria-label="移除引用"]')!);
-    await clickElement(button(tabs, '双轨溯源'));
+    await clickElement(button(tabs, '来源对照'));
     await clickElement(button(tabs, '同伴'));
     expect(panel.querySelector('.companion-quote-chip')).toBeNull();
     expect(draft.value).toBe('怎么选系统？');
