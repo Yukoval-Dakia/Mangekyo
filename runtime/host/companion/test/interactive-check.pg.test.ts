@@ -143,6 +143,8 @@ studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on
 }, { timeout: 20000 });
 
 studioPgTest('MAN-301 从材料自测与错题复盘经 read_skill、ask_learner 续跑，不发卷或下发答案', async db => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(2026, 5, 15, 12, 0, 0));
   const config = openStudioTestConfig('man-301-checks-');
   const baseUrl = 'http://127.0.0.1:9/v1';
   const model = 'm-context';
@@ -222,6 +224,7 @@ studioPgTest('MAN-301 从材料自测与错题复盘经 read_skill、ask_learner
     const old = ['activity.recallIssuance', 'activity.recallSubmission', 'activity.workbookPaper', 'activity.workbookAttempt'];
     expect((await db.query('SELECT 1 FROM facts WHERE type = ANY($1)', [old])).rowCount).toBe(0);
   } finally {
+    vi.useRealTimers();
     mock.mockRestore();
     await stop();
     await close();
