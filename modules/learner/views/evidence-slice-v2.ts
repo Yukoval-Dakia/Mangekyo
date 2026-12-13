@@ -142,6 +142,11 @@ const normalizeEvent = (event: SliceEvent): EvidenceEventV2 => ({
 
 const eventTargetsConcept = (event: EvidenceEventV2, conceptId: string) =>
   event.concept_ids.includes(conceptId) || Boolean(event.criteria?.some(c => c.kc_links.some(l => l.kc_id === conceptId)));
+const eventConceptCount = (event: EvidenceEventV2) => {
+  const ids = new Set(event.concept_ids);
+  for (const criterion of event.criteria ?? []) for (const link of criterion.kc_links) ids.add(link.kc_id);
+  return ids.size;
+};
 function rebuttalTargets(events: readonly EvidenceEventV2[], data: CognitiveRebuttal): number[] {
   const { kind, targetSubmissionId: targetId, conceptId, declaredAt } = data;
   if (kind !== 'lucky_guess' && kind !== 'execution_slip') return [];
@@ -152,7 +157,7 @@ function rebuttalTargets(events: readonly EvidenceEventV2[], data: CognitiveRebu
     return [index];
   });
   const matches = candidates.filter(i => eventTargetsConcept(events[i]!, conceptId));
-  if (targetId) return matches.length ? matches : candidates;
+  if (targetId) return matches;
   if (!matches.length) return [];
   const at = Date.parse(declaredAt);
   return [matches.findLast(i => !Number.isFinite(at) || Date.parse(events[i]!.occurred_at) <= at) ?? matches.at(-1)!];
@@ -181,8 +186,9 @@ export function projectCognitiveRebuttalsIntoEvents(
     });
     for (const index of targets) {
       const event = out[index]!;
-      if (event.help_level !== 'independent' || event.claim_ids.includes(signal)) continue;
-      out[index] = { ...event, claim_ids: [...event.claim_ids, signal] };
+      const scopedSignal = eventConceptCount(event) > 1 ? cognitiveRebuttalSignal(kind, r.id, conceptId) : signal;
+      if (event.help_level !== 'independent' || event.claim_ids.includes(scopedSignal)) continue;
+      out[index] = { ...event, claim_ids: [...event.claim_ids, scopedSignal] };
     }
   }
   return out;
