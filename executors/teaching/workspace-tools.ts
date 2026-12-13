@@ -156,6 +156,7 @@ export const workspaceDefinitions: ReturnType<typeof toolDef<string>>[] = [
     },
   }, ['refs']),
   toolDef('search_workspace', '找学习记录、题或笔记。用 conceptId 查有向知识边，用 sourceRef 重开版本。', {
+    subject: { ...text, description: '单独传学科名或「全部」，按科列出授权原件和近45天已批改错题。' },
     query: text, kind: { enum: ['attempt', 'paper', 'material', 'note', 'goal', 'task', ...workspaceKinds], type: 'string' },
     kinds: strings, tags: strings, since: text, related: text, cursor: text,
     conceptId: text, hops: { type: 'integer', minimum: 0, maximum: 2 }, edgeKinds: strings,

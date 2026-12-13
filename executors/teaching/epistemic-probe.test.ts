@@ -197,3 +197,36 @@ it('历史微验因检索摘要变化被省略时，保留直接跳过但不启�
   expect(same.probeHistory.parentProbe).toBe(true);
   expect(same.probeHistory.parentProbeInContext).toBe(true);
 });
+
+it('长讲解或薄弱、未测概念可独立触发一句轻验，无需历史自评', async () => {
+  const history = [{ role: 'assistant' as const, content: '速度变为原来的一半，走同样的路程所需时间就会加倍。'.repeat(4) }];
+  const question = '哦原来如此，我懂了，换下一个吧';
+  for (const targetConceptState of ['fragile', 'untested'] as const) {
+    const options = { ...deps, teachingCraft: { targetConceptState } };
+    expect(planCompanionTurn(question, [], undefined, options, false).probe).toBe('ask');
+    expect(planCompanionTurn('我懂了，为什么时间加倍？', history, undefined, options, false).probe).toBeUndefined();
+  }
+  expect(planCompanionTurn(question, history, undefined, deps, false).probe).toBe('ask');
+  for (const guard of [{ carePaused: true }, { dialoguePacing: 'stop_grilling_anchor' as const }, { independentTransferSolved: true }]) {
+    const options = { ...deps, teachingCraft: { ...guard, targetConceptState: 'fragile' as const } };
+    expect(planCompanionTurn(question, history, undefined, options, false).probe).toBeUndefined();
+  }
+  mockChat(() => '如果路程也减半呢？再来一题。');
+  const result = await runCompanionTurn(question, history, undefined, deps);
+  expect(result).toMatchObject({ epistemicProbe: true, message: '如果路程也减半呢？' });
+  const skipped = await runCompanionTurn('真懂了，先跳过', history, undefined, { ...deps, prevEpistemicProbe: true });
+  expect(skipped.epistemicOutcome).toBe('skipped_probe');
+});
+
+it('图解标记跨流式分片时，未挂载的引用不会闪现', async () => {
+  const frames = ['看这里。', '[', '[arti', 'fact:double-rail', ']', ']', '继续。'];
+  watchFetch().mockResolvedValue(sseResponse(
+    frames.map(content => responseFrame({ content })).join('') + responseFrame({}, undefined, 'stop') + 'data: [DONE]\r\n\r\n',
+  ));
+  const chunks: string[] = [];
+  const result = await runCompanionTurn('解释一下守恒。', [], undefined, {
+    ...deps, onTextDelta: delta => { chunks.push(delta); },
+  });
+  expect(chunks.join('')).toBe('看这里。继续。');
+  expect(result.message).toBe(chunks.join(''));
+});

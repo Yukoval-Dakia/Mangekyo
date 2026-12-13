@@ -1,4 +1,5 @@
 // Interleaved markdown/artifact turn segmentation and anchor stripping.
+import { mapOutsideCodeSpans } from './inline-citations.ts';
 import { MKX_MAX_BLOCKS, mkxSummary, splitMkxSegments, stripMkxToFallback, type MkxSegment } from './mkx/index.ts';
 import type { InterleavedArtifactRef, InterleavedSegment } from '@mangekyo/contracts/presentation';
 
@@ -18,6 +19,14 @@ function trimTrailingPartialAnchor(text: string): string {
   if (open < 0 || text.indexOf(']]', open) >= 0) return text;
   const tail = text.slice(open + 2).toLowerCase();
   return 'artifact'.startsWith(tail) || tail.startsWith('artifact:') ? text.slice(0, open) : text;
+}
+
+export function keepMountedArtifactAnchors(text: string, mounted: ReadonlySet<string>) {
+  return mapOutsideCodeSpans(text, (part, last) => {
+    const clean = last ? trimTrailingPartialAnchor(part) : part;
+    return clean.replace(ARTIFACT_ANCHOR_RE, (tag, id?: string) =>
+      (id ? mounted.has(id) : mounted.size > 0) ? tag : '');
+  });
 }
 
 function splitMarkdownBlocks(text: string): string[] {

@@ -29,8 +29,9 @@ import { purpose, slotType, studioHost, studioLearner, toWitness } from '../core
 import { textSlice } from '../core/reading.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
+import { inventoryWitnesses, readCompanionInventory, type TrackGrade } from '../knowledge/companion-inventory.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
-import { permitsRecallFact } from '../knowledge/companion-recall.ts';
+import { conversationOrigin, permitsRecallFact } from '../knowledge/companion-recall.ts';
 import { listScopedMemoryIds, listScopedUnderstandingIds } from '../research/research-reads.ts';
 import { openUnderstandingCitations } from '../knowledge/understanding-read.ts';
 import { hardKeypointCandidates, type HardMemoryInput } from '../research/memory-network.ts';
@@ -42,9 +43,9 @@ export type { MemoryIntent, RegionPage };
 export type MemoryPacket = NonNullable<Awaited<ReturnType<typeof readMemoryGateway>>>;
 
 type CollectOptions = {
-  ownTurn?: string; management?: boolean; query?: string; beliefTools?: boolean;
+  trackGrade?: TrackGrade | undefined; sessionId?: string; ownTurn?: string; management?: boolean; query?: string; beliefTools?: boolean;
   retrieval?: 'companion_turn' | 'classroom_prep'; retrievalQuery?: string; retrievalAnchors?: readonly string[];
-  tutoring?: boolean;
+  tutoring?: boolean; history?: boolean;
 };
 
 function keypointRequest(scope: StudioMemoryScope, options: CollectOptions) {
@@ -106,6 +107,17 @@ async function collectRecall(
     }
   }
   const hard: HardStudyPoint[] = [];
+  const origins = new Map<string, string>();
+  function conversationTag(root: FactSnapshot, sources: readonly FactSnapshot[]) {
+    if (!options.sessionId) return {};
+    const conversation = conversationOrigin({ sessionId: options.sessionId, turnId: options.ownTurn ?? '' },
+      sources.filter(f => f.type === 'activity.studyTurn').map(f => ({
+        id: f.ref.id, sessionId: (f.value as { sessionId?: unknown }).sessionId,
+      })));
+    if (!conversation) return {};
+    origins.set(root.ref.id, conversation);
+    return { conversation };
+  }
   function recordHard(
     root: GatewayWitness, source: HardMemoryInput['source'], text: string,
     extra: { support?: readonly GatewayWitness[]; expiresAt?: string | null | undefined; declared?: true } = {},
@@ -181,7 +193,7 @@ async function collectRecall(
       fragment: { field: 'answer' as const, start, end: start + excerpt.length },
     };
     add(region, {
-      value: claimRecallValue(fact, claim, row.tick, excerpt, !!options.beliefTools),
+      value: { ...claimRecallValue(fact, claim, row.tick, excerpt, !!options.beliefTools), ...conversationTag(fact, [source]) },
       sent: [root, quote], basis: scopeBasis, ...(expiresAt ? { expiresAt } : {}),
     });
   }
@@ -218,7 +230,7 @@ async function collectRecall(
     }
     if (object && object !== scope.preference.context) return;
     add(spec.region, {
-      value: spec.value, sent: [root, ...sources.map(s => s.basis[0]!)],
+      value: { ...spec.value, ...conversationTag(fact, sources.map(s => s.fact)) }, sent: [root, ...sources.map(s => s.basis[0]!)],
       basis: sources.flatMap(s => s.basis.slice(1)),
       ...(value.ttl ? { expiresAt: value.ttl } : {}),
     });
@@ -324,6 +336,14 @@ async function collectRecall(
       add('experience', { value: { turn: turn.ref.id, outcome: status }, sent: [witness(turn)] });
   }
 
+  if (wants('chronicle') && options.history) {
+    for (const item of await readCompanionInventory(tx, maySend, Date.parse(at), options.trackGrade, held)) {
+      if (options.trackGrade) item.grades.forEach(options.trackGrade);
+      const witnesses = inventoryWitnesses(item);
+      const sent = witnesses.filter(w => w.id === item.value.id);
+      add('chronicle', { value: item.value, sent, basis: witnesses.filter(w => w.id !== item.value.id) });
+    }
+  }
   if (wants('goal') || wantsKeypoints) await collectGoal();
   if (wants('scheduled_tasks')) await collectTasks();
   if (wants('learner_model') && !automatic) await collectLearnerModel();
@@ -354,7 +374,13 @@ async function collectRecall(
   omissions.push(...(packet?.omissions ?? []).map(({ cause, count, reason }) => ({ cause: reason ?? cause, count })));
   const hardCount = keypoints.filter(p => p.lane === 'hard').length;
   add('keypoints', {
-    value: { keypoints, graph: retrievedGraph, stats: { hardCount, softCount: keypoints.length - hardCount, bytes } },
+    value: {
+      keypoints: keypoints.map(point => {
+        const conversation = point.factRef && origins.get(point.factRef.id);
+        return conversation ? { ...point, conversation } : point;
+      }),
+      graph: retrievedGraph, stats: { hardCount, softCount: keypoints.length - hardCount, bytes },
+    },
     sent: [...witnesses], ...(expiresAt ? { expiresAt } : {}),
   });
   return { results, omissions, packet, keypoints };
@@ -363,7 +389,8 @@ async function collectRecall(
 export async function readMemoryGateway(options: {
   db: Db; owner: { kind: 'session' | 'derivation'; id: string; step: string }; scope: StudioMemoryScope; intent: MemoryIntent;
   maxBytes: number; expand?: RegionPage; maySend: WorkspaceSourceRecipient; authorize: (tx: ReadTransaction) => Promise<void>;
-  ownTurn?: string; query?: string; beliefTools?: boolean; scene?: 'companion_turn' | 'classroom_prep';
+  trackGrade?: TrackGrade | undefined; sessionId?: string; ownTurn?: string; query?: string; beliefTools?: boolean;
+  scene?: 'companion_turn' | 'classroom_prep';
   retrievalQuery?: string; retrievalAnchors?: readonly string[];
 }) {
   const { db, owner, scope, intent, maxBytes, expand, maySend, authorize, ownTurn, query } = options;
@@ -374,7 +401,8 @@ export async function readMemoryGateway(options: {
     const collected = await collectRecall(
       tx, scope, new Date().toISOString(), regions, maySend,
       {
-        management: intent === 'management', tutoring: intent === 'tutoring', ...queryOpts,
+        management: intent === 'management', tutoring: intent === 'tutoring', history: intent === 'history', ...queryOpts,
+        trackGrade: options.trackGrade, ...(options.sessionId && { sessionId: options.sessionId }),
         ...(automatic
           ? {
               retrieval: options.scene ?? 'companion_turn', retrievalQuery: options.retrievalQuery ?? '',

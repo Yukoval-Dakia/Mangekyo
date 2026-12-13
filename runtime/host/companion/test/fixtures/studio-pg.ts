@@ -1,7 +1,9 @@
 import { it, type TestOptions } from 'vitest';
 import { derivationId, storeSettledValue, type Db, type DbTransaction, type FactId, type Tick } from '@mangekyo/kernel/host-api';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../../kernel/test/learner-database.ts';
-import { workbookRubricAssessmentVersion, workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
+import {
+  workbookRubricAssessmentVersion, workbookRubricVersion, type WorkbookErrorStage,
+} from '@mangekyo/module-activity/views/workbook-values';
 import { slotType as turnSlotType, stableId, studioLearner } from '../../../core/identity.ts';
 
 export function studioPgTest(name: string, run: (db: Db) => Promise<void>, options: TestOptions = {}) {
@@ -57,12 +59,12 @@ export async function seedStudioTurn(
 
 export async function seedRubricAssessment(db: Db, {
   id, paperId, paperRev = 1, attemptId, attemptRev = 1, questionId, requestId = 'rubric-req',
-  verdict = 'correct', score, feedback = '正确', evidence = [], rubric = '请独立完成并结合题目思路核对。',
+  verdict = 'correct', score, errorStage, feedback = '正确', evidence = [], rubric = '请独立完成并结合题目思路核对。',
   assessedAt = new Date().toISOString(), purpose = 'storage', mode = 'pinned', accessEpoch = '0', extraInputs = [],
 }: {
   id?: string; paperId: FactId; paperRev?: number; attemptId: FactId; attemptRev?: number; questionId: string;
   requestId?: string; verdict?: 'correct' | 'partial' | 'incorrect'; score?: { earned: number; maximum: number };
-  feedback?: string; evidence?: string[]; rubric?: string; assessedAt?: string; purpose?: string;
+  feedback?: string; evidence?: string[]; rubric?: string; assessedAt?: string; purpose?: string; errorStage?: WorkbookErrorStage;
   mode?: 'pinned' | 'following'; accessEpoch?: string; extraInputs?: readonly { id: FactId; rev: number; accessEpoch: string; mode?: 'pinned' | 'following' }[];
 }) {
   const gradeId = derivationId(id ?? stableId('rubric-grade', attemptId, questionId));
@@ -78,7 +80,7 @@ export async function seedRubricAssessment(db: Db, {
       value: {
         paperId, attemptId, questionId, requestId, assessedAt, assessmentVersion: workbookRubricAssessmentVersion,
         rubricVersion: workbookRubricVersion, rubric, providerBaseUrl: 'fixture', verdict,
-        ...(score ? { score } : {}), feedback, evidence, trace: [],
+        ...(score ? { score } : {}), ...(errorStage && { errorStage }), feedback, evidence, trace: [],
       },
       manifest: { version: 1, learner: studioLearner, purpose, gatherTick: tick, inputs },
     }, { onSlotChanged: async () => {} });

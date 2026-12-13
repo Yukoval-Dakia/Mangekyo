@@ -70,3 +70,26 @@ it('MAN-277 counts schema failures before dispatch and suppresses mkx advice whe
   await runCompanionTurn(question, [], undefined, { ...deps, tools: { workspace }, mkxCanary: false });
   expect(execute).toHaveBeenCalledTimes(1);
 });
+
+it('只保留本轮成功挂载的图解，未挂载标记不进入正文、流和效果回执', async () => {
+  const ghost = '[[artifact:double-rail]]';
+  const real = '[[artifact:oscillator]]';
+  const workspace = {
+    presentationTool: tool, writes: () => [], execute: async () => JSON.stringify({ state: 'done', mountId: 'mount1' }),
+  };
+  mockChat((_, round) => !round ? [call('diagram')] : answer + ghost + real);
+  const chunks: string[] = [], effects: string[] = [];
+  const result = await runCompanionTurn(question, [], undefined, {
+    ...deps, tools: { workspace }, onTextDelta: delta => { chunks.push(delta); },
+    runEffect: async (step, invoke) => {
+      const value = await invoke(String(step.index));
+      effects.push(value);
+      return value;
+    },
+  });
+  expect(result.message).toBe(answer + real);
+  expect(chunks.join('')).toBe(answer + real);
+  expect(effects.join('')).not.toContain(ghost);
+  mockChat(() => answer + ghost + real);
+  expect((await runCompanionTurn(question, [], undefined, deps)).message).toBe(answer);
+});

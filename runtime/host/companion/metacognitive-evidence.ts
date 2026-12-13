@@ -10,6 +10,7 @@ import {
 } from '@mangekyo/module-activity/views/workbook-values';
 import evaluation from '@mangekyo/module-learner/facts/workbook-self-evaluation';
 import { detectSafetyFallback, type AutonomyGuardState } from '@mangekyo/module-learner/views/autonomy-fading';
+import { projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowledge-mastery';
 import { epistemicCheckNeeded } from '@mangekyo/module-learner/views/metacognitive-calibration';
 import { indexRecordFlowSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { projectMetacognitivePatterns, type MetacognitiveObservation } from '@mangekyo/module-plan/views/metacognitive-patterns';
@@ -56,7 +57,8 @@ function readClaim(fact: FactSnapshot) {
 }
 
 export async function collectCalibration(tx: ReadTransaction, input: ClosureContext) {
-  if (!earlyClosure(input) || detectSafetyFallback(input.guard)) return;
+  if (input.history.parentProbe || !isPrematureClosureSignal(input.text) || detectSafetyFallback(input.guard)) return;
+  const calibrate = earlyClosure(input);
   const held = await listMemoryHolds(tx);
   const maySend: ExternalSourceRecipient = Object.assign((fact: FactSnapshot) => {
     const data = optionalRecord(fact.value);
@@ -86,7 +88,7 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
   let factualConflict = false;
   if (focus) {
     recordWitness(focus, 'following');
-    if (focus.type === 'content.asset') topics.add(focus.ref.id);
+    if (focus.type === 'content.asset' && optionalRecord(focus.value)?.kind === 'concept') topics.add(focus.ref.id);
     if (focus.type === workbookAttemptType) {
       const attempt = workbookAttempt(focus.value);
       const item = attempt.paper.questions.length === 1 && attempt.paper.questions[0];
@@ -100,11 +102,14 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
     }
   }
 
+  let targetConceptState: 'fragile' | 'untested' | undefined;
   let independentTransferSolved = false;
   const observations: MetacognitiveObservation[] = [];
   const asOfAt = new Date(input.submittedAtMs ?? Date.now()).toISOString();
   if (topics.size) {
-    const { attempts } = await readConceptAttemptEvidence(tx, read, [], isFactUnavailable, evidenceWindow);
+    const { attempts, incompleteConceptIds, windowTruncated } = await readConceptAttemptEvidence(
+      tx, read, [], isFactUnavailable, evidenceWindow,
+    );
     const rows = attempts.filter(row => topics.has(row.conceptId) && row.evidenceKind !== 'correction' && row.occurredAt <= asOfAt)
       .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
     const latest = latestReadingEvidence(rows, topics, asOfAt);
@@ -117,7 +122,24 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
         break;
       }
     }
-    const ratings = independentTransferSolved ? [] : await listLiveFactRows(tx, {
+    if (independentTransferSolved) return { independentTransferSolved, basis: [] };
+    const mastery = projectBatchConceptMastery({
+      asOf: asOfAt, conceptIds: [...topics], attempts, incompleteConceptIds,
+    });
+    for (const [id, state] of mastery) {
+      if (held.has(id)) continue;
+      if (state.status === 'fragile') {
+        for (const ref of state.basisRefs) {
+          const fact = await catchUnavailable(() => read.fact(ref.id, { mode: 'pinned', rev: ref.rev }), isFactUnavailable);
+          if (!fact || (fact.type === workbookAttemptType && !await verifyAttempt(fact))) return;
+          recordWitness(fact, 'pinned');
+        }
+        targetConceptState = 'fragile';
+        break;
+      }
+      if (!windowTruncated && state.reason === 'no-independent-evidence') targetConceptState = 'untested';
+    }
+    const ratings = !calibrate ? [] : await listLiveFactRows(tx, {
       types: [evaluation.type, studyTurnType], order: 'changed_desc', ...evidenceWindow,
     });
     const used = new Set<string>();
@@ -163,5 +185,6 @@ export async function collectCalibration(tx: ReadTransaction, input: ClosureCont
     independentTransferSolved, outcomes: input.history.outcomes,
     metacognitiveEvents: observations.map(o => ({ claimedMastered: true, nextIndependentCorrect: o.verdict === 'correct' })),
   });
-  return needed ? [...witnesses.values()] : undefined;
+  if (!needed && !targetConceptState) return;
+  return { needed, targetConceptState, basis: [...witnesses.values()] };
 }

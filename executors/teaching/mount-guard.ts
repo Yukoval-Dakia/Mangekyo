@@ -20,6 +20,7 @@ function receipt(content: string) {
 
 /** One budget per agent run, shared by resident, legacy and discovered mount calls. */
 export function createMountGuard(registry: ToolRegistry, useMkx = false) {
+  const mounted = new Set<string>();
   let failures = 0;
   const exhausted = () => failures >= maxFailures;
   const stop = '本轮挂载失败已达上限，禁止重试或换工具挂载。请用纯文字讲清概念。' +
@@ -31,7 +32,15 @@ export function createMountGuard(registry: ToolRegistry, useMkx = false) {
   const transformToolResult: NonNullable<AgentSpec<unknown, unknown>['transformToolResult']> = (name, args, result) => {
     if (!isMount(name, args)) return result;
     const value = receipt(result.content);
-    if (!result.isError && value.ok !== false && !value.error && value.state !== 'rejected' && !exhausted()) return result;
+    if (!result.isError && value.ok !== false && !value.error && value.state !== 'rejected' && !exhausted()) {
+      if (value.state === 'done' && typeof value.mountId === 'string') {
+        const view = isRecord(args.view) ? args.view : args;
+        mounted.add(value.mountId);
+        mounted.add('work-' + value.mountId.toLowerCase());
+        for (const id of [view.id, view.drawingId]) if (typeof id === 'string') mounted.add(id);
+      }
+      return result;
+    }
     if (!exhausted()) {
       failures++;
       if (exhausted()) registry.unregister(mount);
@@ -48,5 +57,5 @@ export function createMountGuard(registry: ToolRegistry, useMkx = false) {
     });
     return { content, isError: true, summary: exhausted() ? '图解挂载已停止重试' : '挂载交互作品 · 未挂载' };
   };
-  return { beforeToolCall, transformToolResult, exhausted };
+  return { beforeToolCall, transformToolResult, exhausted, mounted };
 }

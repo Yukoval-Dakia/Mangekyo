@@ -1,3 +1,4 @@
+import { searchCompanionSubject } from '../knowledge/companion-inventory.ts';
 import { readDocumentImage } from '@mangekyo/executor-document-extraction/image';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
 import { toolFailure } from '@mangekyo/teaching/learning-tools';
@@ -686,6 +687,7 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
           text = JSON.stringify(radar.view);
           todoBasis = radar.todoBasis;
         } else if (pythonAttempts) text = JSON.stringify(await readPythonAttempts(tx, args, access));
+        else if (args.subject !== undefined) text = await searchCompanionSubject(tx, args, track, maySend, trackAssessment);
         else text = await workspaceSearch(tx, args, track, maySend);
         return JSON.stringify({
           text, witnesses: [...witnesses.values()], assessmentBasis, intakeImage, todoBasis, sourceProjection: 1,

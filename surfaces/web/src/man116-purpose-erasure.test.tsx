@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, setInputValue, type MountedHarness } from './__tests__/dom-harness.ts';
 import { EraseOriginal, ErasureProgress } from './erasure.tsx';
 import { isTransientPurpose, purposeCapsuleLabel, transientRibbonLabel } from './intake-purpose.ts';
+import { Companion } from './companion.tsx';
 import { CompanionCorePane } from './shell/DeskLens.tsx';
 import { UnifiedCaptureSheet, type UnifiedCaptureResult } from './ui/UnifiedCaptureSheet.tsx';
 import type { Settings, StudyAttachment } from './api.ts';
@@ -248,6 +249,30 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     expect(body.textbookAsk).toEqual(
       allowed ? { ...textbookAsk, purpose: 'learning', question: '为什么可以忽略摩擦力？\n\n我觉得它会改变总动量。' } : undefined,
     );
+    await view.unmount();
+  });
+
+  it('新对话能直接输入和发送，也能一键选择允许同伴阅读', async () => {
+    reply = () => json({ id: MATERIAL, caseId: 'companion', status: 'pending', currentTurnId: null, turns: [] }, 202);
+    const view = await mountComponent(createElement(Companion, {
+      settings, search: '', chats: { data: [], error: false, reload() {} }, onNavigate: vi.fn(),
+    }));
+    const button = (label: string) => [...view.container.querySelectorAll('button')].find(b => b.textContent.includes(label))!;
+    await choose(view.container, '只我自己存着');
+    await clickElement(button('新对话'));
+    expect(trigger(view.container)!.textContent).toContain('交给教研团一起学');
+    expect(button('选学习项').disabled).toBe(false);
+    const input = view.container.querySelector('textarea')!;
+    expect(input.disabled).toBe(false);
+    await setInputValue(input, '我的复习大纲里有哪些科目？');
+    const send = view.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(send.disabled).toBe(false);
+    await choose(view.container, '只我自己存着');
+    await clickElement(button('允许同伴阅读本对话'));
+    expect(trigger(view.container)!.textContent).toContain('交给教研团一起学');
+    await clickElement(send);
+    await flushMicrotasks(12);
+    expect(fetchLog.some(item => item.url.endsWith('/api/sessions') && item.init?.method === 'POST')).toBe(true);
     await view.unmount();
   });
 
