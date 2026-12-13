@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { isRecord, type AssembledLearnerContext } from '@mangekyo/kernel';
+import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import {
   assembleCompletionRequest, createMcpToolSpecs, defineToolSpec, formatCurrentDatePrompt, PromptComposer, type SkillRegistry,
   type AgentTurnMessage, type EffectLedgerPort, type McpPort, type ToolDefinition, type ToolSpec,
@@ -7,7 +7,7 @@ import {
 import {
   invokeWatchedCompletion, profileFor, providerEndpoint, publicAssistantContent, TeachingError, verifyTeachingModel, type CompletionUsage,
 } from '@mangekyo/executor-llm-transport';
-import { createStudyTools, pythonCodeError, studyToolDefinition, type PythonAttemptsRead, type StudyToolName } from './agent-tools.ts';
+import { createStudyTools, studyToolDefinition, type PythonAttemptsRead, type StudyToolName } from './agent-tools.ts';
 import { isPrematureClosureSignal } from './phatic-message.ts';
 import { artifactMountTrace } from './artifact-trace.ts';
 import { createSimpleEffectLedger } from './authoring-shared.ts';
@@ -17,18 +17,17 @@ import type { TeachingDependencies } from './index.ts';
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import { collectAllowedCitationIds } from '@mangekyo/presentation-runtime/inline-citations';
 import {
-  adaptWorkspaceResult, buildLearningToolSpecs, narrowWorkspaceDefinitions, residentTaskHints, saveBeliefDefinition,
+  adaptWorkspaceResult, buildLearningToolSpecs, sandboxSpec, narrowWorkspaceDefinitions, residentTaskHints, saveBeliefDefinition,
   standingDirectiveSpec, toolCallSummary, toolDisplayLabel, type DeliveredToolRange, type LearningTools,
 } from './learning-tools.ts';
 import { callMcpTool, discoverMcpTools, type McpServer, type McpTurnConnections } from './mcp-client.ts';
-import { pythonAttemptSelection } from './python-attempt-selection.ts';
 import { prepareAgentLesson, prepareLesson } from './study-kit.ts';
 import {
   companionGenerativeUiGuidance, companionRecallGuidance, companionText, companionToolDiscipline, companionVisualModeGuidance,
   composeCompanionDynamicPrompt, composeCompanionStaticSystemPrompt, resolveHintRung, resolveProactivityMode,
   DEFAULT_TEACHING_SKILL_REGISTRY, inferTeachingCraftSignals, teachCompanionPrompt, type TeachingCraftSignals,
 } from './teaching-skills.ts';
-import { pinPublicSearchArgs, resolveToolHandles, textSchema, toolDef } from './tool-input.ts';
+import { pinPublicSearchArgs } from './tool-input.ts';
 import { learningToolError } from './tool-error.ts';
 import type { TurnWorkspaceWitness } from './turn-witness.ts';
 import {
@@ -63,7 +62,6 @@ export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
     exaApiKey?: string;
     publicSearchQuery?: string;
     checkPublicQuery?: boolean;
-    pythonOnly?: boolean;
     mcpServers?: McpServer[];
     workspace?: StudyWorkspaceTools;
   };
@@ -146,10 +144,6 @@ const identityOrScore =
 const namePattern = /(?:我是|我叫|我叫作|姓名[为是：:]?|学生叫|学生姓名[为是：:]?)([A-Za-z][a-z]{1,24}|[\p{Script=Han}]{2,4})/u;
 const parallelReadOnlyWorkspace = new Set(['open_learning', 'search_workspace', 'read_workspace', 'read_learner_radar']);
 const descriptions: Record<StudyToolName, [string, Record<string, string>]> = {
-  python: [
-    '在隔离的 Python 中运算，以 print 输出结果。文件工具和 Python 共用当前工作目录，直接用文件名打开文件。',
-    { code: 'Python 3 程序' },
-  ],
   read_file: ['从本次任务的文件区读文本。', { name: '本次任务中的文件名' }],
   write_file: ['在本次任务的文件区保存文本供后续步骤读取。', { name: '文件名', content: '文本内容' }],
   exa_search: [
@@ -182,7 +176,6 @@ const staticSummaries: Record<string, string> = {
   save_belief: '登记本轮记忆操作',
 };
 const dynamicSummaries: Record<string, (a: Record<string, unknown>, o: string) => string> = {
-  python: (a, o) => `Python 验算 · ${o.slice(0, 360)}\n程序 · ${String(a.code ?? '').slice(0, 600)}`,
   exa_search: (a, o) => `Exa 检索 · ${String(a.query).slice(0, 150)}\n${o.slice(0, 1400)}`,
   write_file: (a, o) => `写文件 · ${String(a.name).slice(0, 96)} · ${o.slice(0, 120)}`,
   read_file: (a, o) => `读文件 · ${String(a.name).slice(0, 96)} · ${o.slice(0, 120)}`,
@@ -208,11 +201,7 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
     const [description, fields] = descriptions[name];
     const label = name === 'exa_search' && pinnedQuery
       ? `${description} 本轮只会检索学生指定的公开主题：${pinnedQuery}` : description;
-    const pythonOptions = name === 'python' ? {
-      inputs: { type: 'array', items: textSchema, maxItems: 8, description: '本轮工具结果句柄。' },
-      ...(workspace?.preparePythonAttempts && !workspace.presentationOnly && { attempts: pythonAttemptSelection }),
-    } : undefined;
-    return studyToolDefinition(name, label, fields, pythonOptions);
+    return studyToolDefinition(name, label, fields);
   }) ?? [];
 
   const mcpServers = cfg.tools?.mcpServers ?? [];
@@ -345,57 +334,12 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
           const content = typeof v === 'string' ? v : JSON.stringify(v);
           return publishTool(ctx, name, content, summarise(name, args, content));
         }
-        const resolved = name === 'python' && args.inputs !== undefined ? resolveToolHandles(ctx.archive, args.inputs) : undefined;
-        if (resolved && !resolved.ok) {
-          const error = resolved.code === 'invalid_args'
-            ? learningToolError('invalid_args', 'inputs', '请传最多 8 个本轮工具结果句柄。')
-            : learningToolError('not_found', 'handle', '请使用本轮工具结果中提供的句柄。');
-          return { content: JSON.stringify(error), summary: 'Python 验算 · 输入不可用', isError: true };
-        }
-        const inputs = resolved && Object.fromEntries(Object.entries(resolved.handles).map(([ref, handle]) => [ref, handle.value]));
-        let attempts: Extract<PreparedPythonAttempts, { ok: true }> | undefined;
-        if (name === 'python' && args.attempts !== undefined) {
-          if (!workspace?.preparePythonAttempts || workspace.presentationOnly || !isRecord(args.attempts)) {
-            return {
-              content: JSON.stringify(learningToolError('invalid_args', 'attempts', '工作区已开放时可选择已提交的作答引用。')),
-              summary: 'Python 验算 · 作答选择不可用',
-              isError: true,
-            };
-          }
-          const err = pythonCodeError(args.code);
-          if (err) return { content: JSON.stringify(err), summary: 'Python 验算 · 作答选择不可用', isError: true };
-          const prep = await workspace.preparePythonAttempts(args.attempts, ctx.step);
-          if (!prep.ok) return { content: JSON.stringify(prep), summary: 'Python 验算 · 作答选择不可用', isError: true };
-          attempts = prep;
-        }
-        const saved = JSON.parse(
-          await cfg.runEffect(
-            {
-              index: ctx.step,
-              model,
-              provider: `tool:${name}`,
-              requestDigest: hash(JSON.stringify({ name, args, step: ctx.step })),
-            },
-            async (_, dispatch) =>
-              JSON.stringify({
-                output: await tools!.execute(name, args, inputs, attempts?.rows, dispatch),
-                ...(name === 'python' ? { files: tools!.snapshotFiles() } : {}),
-              }),
-          ),
-        ) as { output: unknown; files?: Record<string, string> };
-        if (name === 'python' && saved.files) tools!.restoreFiles(saved.files);
-        const output =
-          typeof saved.output !== 'string'
-            ? JSON.stringify(saved.output)
-            : attempts
-              ? JSON.stringify({
-                  text: saved.output,
-                  sources: attempts.witnesses.map(({ id, rev }) => ({ id, rev })),
-                  ...(attempts.issues.length
-                    ? { ...learningToolError('partial_success', 'refs', '部分作答未打开，详见逐项结果。'), issues: attempts.issues }
-                    : {}),
-                })
-              : saved.output;
+        const saved = await cfg.runEffect(
+          { index: ctx.step, model, provider: `tool:${name}`, requestDigest: hash(JSON.stringify({ name, args, step: ctx.step })) },
+          async (_, dispatch) => JSON.stringify({ output: await tools!.execute(name, args, dispatch) }),
+        );
+        const value = JSON.parse(saved).output;
+        const output = typeof value === 'string' ? value : JSON.stringify(value);
         return publishTool(ctx, name, output, summarise(name, args, output));
       },
     });
@@ -430,6 +374,11 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
     };
   }
 
+  if (tools) {
+    const attempts = workspace?.presentationOnly ? undefined : workspace?.preparePythonAttempts;
+    builtinSpecs.unshift(sandboxSpec(model, undefined, tools, attempts, (id, out) =>
+      cfg.onResultMeta(id, 'run_sandbox', Boolean(out.isError), out.content, out.preview)));
+  }
   const narrowSaves = workspace?.narrowSaves;
   const nativeDefs = workspace
     ? [

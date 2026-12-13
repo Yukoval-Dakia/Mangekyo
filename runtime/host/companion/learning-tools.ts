@@ -404,7 +404,7 @@ export function openLearningTools(options: {
       } catch (error) {
         if (!isFactUnavailable(error)) throw error;
       }
-      return toolFailure('access_revoked', '该计算的原始读取已不再获准。', learningToolFallback('run_calculation'));
+      return toolFailure('access_revoked', '该计算的原始读取已不再获准。', learningToolFallback('run_sandbox'));
     },
     authorizeHandles: async () =>
       (await options.authorizeRemote())

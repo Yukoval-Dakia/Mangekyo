@@ -1,13 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
-  assessExamSpecFreshness, BUILTIN_EXAM_SPEC_PROFILES, createUnknownExamSpec, findBuiltinExamSpec,
+  assessExamSpecFreshness, createUnknownExamSpec, findBuiltinExamSpec,
   parseExamSpecProfile, reconcileExamSpecSources,
 } from '../../../../modules/content/views/exam-spec.ts';
 import { runPacketTriage, type PacketQuestionItem } from '@mangekyo/module-content/views/packet-triage';
 import { buildReadingPreflight, verifyVerbatimGrounding } from '../../../../modules/content/views/reading-preflight.ts';
 import { reconcileChapterSources } from '../../../../modules/content/views/source-reconciler.ts';
-import { resolveExamSpecIntel, sanitizePublicQuery } from '../../../../executors/teaching/skills/exam-spec-intel.ts';
-import { composeGroundedReadingQuestion, fetchGroundedPassage, verifyPassageVerbatim } from '../../../../executors/teaching/skills/grounded-corpus.ts';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { studioLearner } from '../../core/identity.ts';
 import { openPacketTriageService } from '../packet-triage.ts';
@@ -23,28 +21,12 @@ describe('MAN-18: ExamSpecProfile, Grounding, Reconciler, Preflight & 40-Page Pa
     expect(merged.syllabusInScope).not.toContain('纯文学史年份填空');
     expect(assessExamSpecFreshness(official, '2028-01-01', 180).status).toBe('stale');
     expect(createUnknownExamSpec({ region: '未知', examType: '统考', subject: '语文' }).status).toBe('unknown');
-
-    const cleaned = sanitizePublicQuery('学生张三 learner_01ARZ3NDEKTSV4RRFFQ69G5FAV test@a.com 13800138000 浙江 选考 语文 考纲');
-    expect(cleaned).not.toMatch(/张三|learner|test@a\.com|13800138000|01ARZ3NDEKTSV4RRFFQ69G5FAV/);
-    const unknownIntel = await resolveExamSpecIntel({ region: '未知省', examType: '联考', subject: '历史' }, { allowBuiltinRegistry: false });
-    expect(unknownIntel.profile.status).toBe('unknown');
-    expect(unknownIntel.profile.sources).toHaveLength(0);
   });
 
-  it('grounds Lu Xun public-domain passage verbatim, rejects fabricated quotes, and emits Zhejiang reading question', async () => {
-    const passage = await fetchGroundedPassage({ author: '鲁迅', workTitle: '故乡' });
-    expect(passage).not.toBeNull();
-    expect(verifyVerbatimGrounding('我冒了严寒，回到相隔二千余里，别了二十余年的故乡去。', passage!.text).grounded).toBe(true);
-    const badCheck = verifyPassageVerbatim('闰土在村口笑着递给我一杯热咖啡。', passage!);
-    expect(badCheck.ok).toBe(false);
-    expect(badCheck.ungroundedSentences).toHaveLength(1);
-
-    const intel = await resolveExamSpecIntel({ region: '浙江', examType: '学考', subject: '语文' }, { registry: BUILTIN_EXAM_SPEC_PROFILES });
-    const composite=composeGroundedReadingQuestion(passage!,intel.profile,[{label:'1',kind:'reading_mcq',points:3,answer:'C',prompt:'下列对文本相关内容和艺术特色的分析鉴赏，不正确的一项是',rubric:['紧扣原文细节判断'],explanation:'结合深冬荒村环境描写分析。',quotedSnippets:['苍黄的天底下，远近横着几个萧索的荒村，没有一些活气。'],},{label:'2',kind:'reading_short_answer',points:6,answer:'揭示等级隔阂与精神悲凉',prompt:'结合全文，简要分析中年闰土叫出“老爷！……”这一细节的深层意蕴。',rubric:['点出欢喜与凄凉交织的神情','紧扣“厚障壁”概括主旨'],explanation:'体现封建等级观念隔膜。',quotedSnippets:['我们之间已经隔了一层可悲的厚障壁了。'],},]);
-    expect(composite.sharedMaterial.kind).toBe('sharedMaterial');
-    expect(composite.sharedMaterial.sha256).toBe(passage!.sha256);
-    expect(composite.parts).toHaveLength(2);
-    expect(composite.examSpecRef.sourceUrls.length).toBeGreaterThan(0);
+  it('checks the supplied passage verbatim and rejects fabricated quotes', () => {
+    const passage = '我冒了严寒，回到相隔二千余里，别了二十余年的故乡去。';
+    expect(verifyVerbatimGrounding(passage, passage).grounded).toBe(true);
+    expect(verifyVerbatimGrounding('闰土在村口笑着递给我一杯热咖啡。', passage).grounded).toBe(false);
   });
 
   it('reconciles multi-source conflicts and builds zero-quiz collapsible reading preflight (<= 2 observed weak patches)', () => {

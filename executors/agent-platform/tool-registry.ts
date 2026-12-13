@@ -144,7 +144,7 @@ export function createToolResultArchive(initial?: Readonly<Record<string, Archiv
   function publish(tool: string, step: number, output: string, thresholdBytes = 8192): ToolExecutionOutput {
     const bytes = Buffer.byteLength(output);
     if (bytes <= thresholdBytes) return { content: output };
-    const handleId = store(tool === 'run_calculation' || tool === 'python' ? 'calc' : 'res', step, output);
+    const handleId = store(tool === 'run_sandbox' ? 'calc' : 'res', step, output);
     let headEnd = Math.min(600, output.length);
     if (splitsUtf16Surrogate(output, headEnd)) headEnd--;
     let tailStart = Math.max(headEnd, output.length - 300);

@@ -28,7 +28,7 @@ import { defaultRetentionMethod } from '@mangekyo/module-learner/views/retention
 import {
   artifactAssessmentSlot, createAdversarialActivity, createDefaultWorkbookAssessmentHost,
   defaultReadArtifactAssessmentWitness, executeArtifactAssessment, openCapturePapers, openClassrooms,
-  openLibrary, openMemorize, openPractice, openPracticeAdmission, openShadowAudio, openTakeaway, paperVisionDeriver, paperVisionSlot,
+  openLibrary, openMemorize, openPractice, openPracticeAdmission, openShadowAudio, openTakeaway,
   openWorkbook, openWorkbookAssessment, w3RoutePack, w5RoutePack, workbookAssessmentSlot, workbookBacktrace,
   workbookRubricAssessmentSlot,
   type ReadArtifactAssessmentWitness, type WorkbookAssessmentHost,
@@ -38,7 +38,7 @@ import { openCarePause } from './core/care-pause.ts';
 import { createStudioCommandHooks } from './core/command-hooks.ts';
 import { executeExternalBlockWork, openStudioExternalSourceHost } from './core/external-source-host.ts';
 import { confirmedTeachingMethod, learningToolsMethod, studioHost, studioLearner, studioModule } from './core/identity.ts';
-import { openVisionIntakeWork, visionIntakeRoute, visionIntakeSlot } from './core/intake-vision.ts';
+import { openVisionIntakeWork, paperVisionDeriver, paperVisionSlot, visionIntakeRoute, visionIntakeSlot } from './core/intake-vision.ts';
 import { cloudIntakeRoute, cloudIntakeSlot, mineruToken, openCloudIntakeWork, openIntake } from './core/intake.ts';
 import { openOnboarding } from './core/onboarding.ts';
 import { citationSigner, loadSettings, syncEnvModelWorkspaceAuthorization } from './core/settings.ts';

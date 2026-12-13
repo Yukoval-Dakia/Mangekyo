@@ -50,7 +50,7 @@ const baseTurn: Turn = {
   reads: [{ id: ULID_A, title: '动量守恒讲义', text: '系统不受外力时总动量保持不变。' }],
   evidenceIds: [ULID_A],
   writes: [],
-  trace: ['read_context', 'run_calculation'],
+  trace: ['read_context', 'run_sandbox'],
   model: 'claude-sonnet',
   workspaceBasis: [
     { id: ULID_A, rev: 1, epoch: '1', type: 'content.textbookPage', kind: 'textbook', title: '动量守恒讲义' },
@@ -204,7 +204,7 @@ describe('AgentThinkingSteps, TurnFootnote, CarePauseNotice & UpdateReadyBar', (
         chat: {
           liveToolSteps: [
             { id: '1', name: 'read_context', label: 'read_context', status: 'done', durationMs: 320 },
-            { id: '2', name: 'run_calculation', label: 'run_calculation', status: 'running' },
+            { id: '2', name: 'run_sandbox', label: 'run_sandbox', status: 'running' },
           ],
         },
       }),

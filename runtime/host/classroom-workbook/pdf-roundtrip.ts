@@ -1,39 +1,24 @@
 import type { IncomingMessage } from 'node:http';
-import { readBoundedBytes, withBoundedFetch } from '@mangekyo/executor-connectors/http';
-import {
-  pagePixelBox, paperImageIsBlurry, resolvePaperCrop, type PaperImage, type PixelBox,
-} from '@mangekyo/executor-document-extraction/paper-extraction';
-import { readPdfProcessVision } from '@mangekyo/executor-document-extraction/paper-process-vision';
 import { renderAnchoredExamPdf } from '@mangekyo/executor-document-extraction/pdf-return-extractor-export';
-import {
-  enclosePdfBoxes, pdfDiagnosticRasters, pdfMarkOwner, pdfPaperProcess, pdfStepHasInk, type PdfDiagnosticSlot,
-} from '@mangekyo/executor-document-extraction/pdf-return-extractor-process';
-import { pdfRasterPng } from '@mangekyo/executor-document-extraction/pdf-return-extractor-raster';
+import { pdfPaperProcess } from '@mangekyo/executor-document-extraction/pdf-return-extractor-process';
 import {
   extractReturnedPdf, readPdfReturnRasters, readPdfReturnSlot, type ExtractedPdfPage,
 } from '@mangekyo/executor-document-extraction/pdf-return-extractor';
-import { listEffectLabels } from '@mangekyo/kernel';
 import {
   canonicalJsonString, commandId, factId,
   type CommandId, type Db, type FactSnapshot, type Json, type ReadContext, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import { assertDeletionWatermark, assertUnburned, deletionWatermark } from '@mangekyo/kernel/host-api';
-import { runEffect } from '@mangekyo/kernel/host-api';
+import { assertDeletionWatermark, assertUnburned } from '@mangekyo/kernel/host-api';
 import {
-  bindPdfStrokeTrace, readStrokeTrace, summarizeStrokeHotspots, type StrokeTrace,
+  bindPdfStrokeTrace, readStrokeTrace, type StrokeTrace,
 } from '@mangekyo/module-capture/views/anchored-pdf-strokes';
 import { pdfPageMarks, type PdfAnchor } from '@mangekyo/module-capture/views/anchored-pdf';
 import { intakeFileLimit } from '@mangekyo/module-capture/views/intake-document';
-import { paperProcessDecoders } from '@mangekyo/module-capture/views/paper-process-decode';
-import {
-  paperBox, paperProcessQuestion, paperRedLoss, type PaperPageItem, type PaperProcessPage,
-} from '@mangekyo/module-capture/views/paper-process';
+import type { PaperProcessPage } from '@mangekyo/module-capture/views/paper-process';
 import {
   defaultPaperRunId, paperReturnCaptureInput, type collectPaperInput, type paperCollectionReceipt,
 } from '@mangekyo/module-capture/views/paper';
-import { captureObject, captureRef } from '@mangekyo/module-capture/views/parse';
-import type { readPdfDiagnosticPage } from '@mangekyo/module-capture/views/pdf-diagnostic-target';
-import { refinePdfSteps } from '@mangekyo/module-capture/views/pdf-process-diagnostic';
+import { captureRef } from '@mangekyo/module-capture/views/parse';
 import { anchoredPdfLayout as pdf, pdfReturnProtocol as protocol } from '@mangekyo/module-capture/views/pdf-return-protocol';
 import { captureSourceCommand, captureSourceType, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import * as hc from '../core/index.ts';
@@ -60,28 +45,6 @@ export type PdfPageCommit = {
 
 const missing = () => new hc.RequestError(404, '找不到已发行的 PDF 卷面。');
 const multipartOverheadLimit = 4 * 1024 * 1024;
-type PdfCorrectionPass = {
-  readonly slotPage: number; readonly name: string; readonly mediaType: 'image/png';
-  readonly size: number; readonly sha256: string; readonly recordedAt: string;
-  readonly warped: boolean; readonly blackPassSha256: string;
-};
-
-export function readPdfCorrectionPasses(source: ReturnType<typeof sourceEnvelope>): readonly PdfCorrectionPass[] {
-  return source.unit.blocks.flatMap(block => {
-    if (!block.id.startsWith('pdf-correction-pass-') || block.body.layer !== 'correction' || block.body.status !== 'known') return [];
-    try {
-      const row = JSON.parse(block.body.text) as Partial<PdfCorrectionPass>;
-      if (typeof row.slotPage !== 'number' || typeof row.sha256 !== 'string' || typeof row.name !== 'string'
-          || typeof row.size !== 'number' || typeof row.recordedAt !== 'string') return [];
-      return [{
-        slotPage: row.slotPage, name: row.name, mediaType: 'image/png', size: row.size,
-        sha256: row.sha256, recordedAt: row.recordedAt, warped: row.warped === true,
-        blackPassSha256: row.blackPassSha256 ?? source.originals[0]?.sha256 ?? '',
-      }];
-    } catch { return []; }
-  });
-}
-
 function mergeStrokeTraces(prior: StrokeTrace | undefined, next: StrokeTrace | undefined): StrokeTrace | undefined {
   if (!next) return prior;
   if (!prior) return next;
@@ -132,7 +95,7 @@ export async function commitPdfPaperPage(
   const data = prior.type === captureSourceType ? sourceEnvelope(prior.value) : undefined;
   const blackOrig = data?.originals[0];
   if (!data?.pdfReturn || !blackOrig) throw new hc.RequestError(409, '这页已回收，请核对原来的回执。');
-  const corrections = readPdfCorrectionPasses(data);
+  const corrections = hc.readPdfCorrectionPasses(data);
   const correctionReceipt = async (source: ReturnType<typeof captureRef>) => ({
     ...await collect(), source, created: false, correctionPass: true,
     blackPassSha256: blackOrig.sha256, redPassSha256: original.sha256,
@@ -159,7 +122,7 @@ export async function commitPdfPaperPage(
     throw new hc.RequestError(409, '这页已回收，请核对原来的回执。');
   }
   const corrMeta = { ...original, name: `page-${assignment.page}-correction-${slotPage}.png` };
-  const passMeta: PdfCorrectionPass = {
+  const passMeta: hc.PdfCorrectionPass = {
     slotPage, ...corrMeta, recordedAt: new Date().toISOString(), warped: pdfReturn.warped, blackPassSha256: blackOrig.sha256,
   };
   const corrBlock = {
@@ -265,9 +228,8 @@ export function registerPdfRoundtripRoutes(kit: hc.StudioRouteKit, db: Db, paper
     if (hc.digest(bytes) !== clean.sha256) throw new hc.RequestError(409, '冻结的原版 PDF 摘要不匹配。');
     return { title: printed.title, attemptId, pageLayoutManifest: manifest, bytes };
   };
-  kit.abortablePost('/api/capture/papers/:ulid/process/diagnostic', (input, signal, [id]) =>
-    papers.diagnosePdf({ ...input, issuanceId: id }, signal),
-  );
+  kit.post('/api/capture/papers/:ulid/process/diagnostic', (input, [id]) =>
+    papers.diagnosePdf({ ...input, issuanceId: id }), kit.pendingStatus);
   kit.raw('POST', '/api/papers/export-pdf', async (req, res) => {
     const input = await hc.readJsonBody(req);
     const basis = typeof input.issuanceId === 'string' ? await papers.pdfBasis(factId(input.issuanceId)) : undefined;
@@ -356,7 +318,7 @@ export function registerPdfRoundtripRoutes(kit: hc.StudioRouteKit, db: Db, paper
       paperRev: template.pageLayoutManifest.paperRev, layoutHash: template.pageLayoutManifest.layoutHash,
     };
     const objects = hc.openIntakeObjects(db);
-    const corr = readPdfCorrectionPasses(data).at(-1);
+    const corr = hc.readPdfCorrectionPasses(data).at(-1);
     const correction = corr && (layer === 'red' || layer === 'overlay')
       ? await objects.readPage(id, corr.slotPage, corr) : undefined;
     const image = await readPdfReturnSlot({
@@ -367,267 +329,4 @@ export function registerPdfRoundtripRoutes(kit: hc.StudioRouteKit, db: Db, paper
     if (!image) throw missing();
     sendPrivateBinary(res, 'image/png', image);
   });
-}
-
-type DiagnosticPage = Awaited<ReturnType<typeof readPdfDiagnosticPage>>;
-type DiagnosticRaster = ReturnType<typeof pdfDiagnosticRasters>;
-type DiagnosticStage = { readonly bbox: PixelBox; readonly slots: readonly PdfDiagnosticSlot[]; readonly verifyMarks: boolean };
-const pageSideLimit = 1800;
-
-const emptySlot = ({ slot: { index, number }, blackPixels }: PdfDiagnosticSlot) => ({
-  result: blackPixels <= 8 ? ('blank' as const) : ('unknown' as const),
-  question: { index, number, steps: [], audits: [] },
-});
-
-function decodeSteps(row: Record<string, unknown>, page: PaperProcessPage, slot: PdfDiagnosticSlot, bbox: PixelBox, hasRedInk: boolean) {
-  const { index, number } = slot.slot;
-  try {
-    const question = paperProcessDecoders.question(row, page, {
-      index,
-      number,
-      hasRedInk,
-      toPixels: box => pagePixelBox(box, bbox),
-      redOnlyAt: () => false,
-    });
-    const indices = new Map<number, number>();
-    const steps = question.steps.filter(
-      (s, i) => s.text && s.ink !== 'red' && pdfStepHasInk(slot, s.evidenceCropRef.bbox) && Boolean(indices.set(i, indices.size)),
-    );
-    const audits = question.audits.flatMap(a => (indices.has(a.step) ? [{ ...a, step: indices.get(a.step)! }] : []));
-    return { ...question, steps, audits };
-  } catch (error) {
-    if (!(error instanceof Error)) throw error;
-    return emptySlot(slot).question;
-  }
-}
-
-function decodePdfStage(value: unknown, page: PaperProcessPage, raster: DiagnosticRaster, stage: DiagnosticStage) {
-  const { slots: rows } = captureObject(value);
-  if (!Array.isArray(rows) || rows.length > stage.slots.length) throw new Error('PDF 视觉题位响应无效。');
-  const keyed = Map.groupBy(rows.map(captureObject), row => row.slot);
-  const parseMark = (raw: unknown) => {
-    try {
-      return pagePixelBox(paperBox(raw, 1000, 1000), stage.bbox);
-    } catch (error) {
-      if (!(error instanceof Error)) throw error;
-      return undefined;
-    }
-  };
-  return stage.slots.map(slot => {
-    const matches = keyed.get(slot.position) ?? [];
-    const [row] = matches;
-    if (slot.blackPixels <= 8 || matches.length !== 1 || !row) return emptySlot(slot);
-    const hasRedInk = stage.verifyMarks && raster.redPixels > 8 && pdfMarkOwner(raster, slot.bbox) === slot.position;
-    const question = decodeSteps(row, page, slot, stage.bbox, hasRedInk);
-    const loss = stage.verifyMarks ? paperRedLoss(row.observedLoss, 1000, 1000) : undefined;
-    const lossBox = loss && pagePixelBox(loss.bbox, stage.bbox);
-    const markBox = stage.verifyMarks ? parseMark(row.annotationBox) : undefined;
-    const verdict = markBox && pdfMarkOwner(raster, markBox) === slot.position ? row.result : undefined;
-    const observedLoss =
-      loss && lossBox && verdict !== 'correct' && pdfMarkOwner(raster, lossBox) === slot.position ? { ...loss, bbox: lossBox } : undefined;
-    return {
-      question,
-      result:
-        observedLoss || verdict === 'incorrect'
-          ? ('incorrect' as const)
-          : verdict === 'correct'
-            ? ('correct' as const)
-            : ('unknown' as const),
-      ...(observedLoss ? { observedLoss } : {}),
-    };
-  });
-}
-
-function readPdfStageReceipt(value: unknown, page: PaperProcessPage) {
-  if (!Array.isArray(value)) throw new Error('PDF 视觉回执无效。');
-  return value.map(item => {
-    const row = captureObject(item);
-    const observedLoss = paperRedLoss(row.observedLoss, page.width, page.height);
-    const result: PaperPageItem['result'] =
-      row.result === 'correct' || row.result === 'incorrect' || row.result === 'blank' ? row.result : 'unknown';
-    return { result, question: paperProcessQuestion(row.question, page), ...(observedLoss ? { observedLoss } : {}) };
-  });
-}
-
-function pdfClassifiedItems(raster: DiagnosticRaster, results: ReturnType<typeof readPdfStageReceipt>) {
-  const groups = new Map<number, { bbox: PixelBox; results: PaperPageItem['result'][] }>();
-  for (const [i, { slot, bbox }] of raster.slots.entries()) {
-    const group = groups.get(slot.index);
-    const result = results[i]?.result ?? 'unknown';
-    if (group) {
-      group.bbox = enclosePdfBoxes(group.bbox, bbox);
-      group.results.push(result);
-    } else groups.set(slot.index, { bbox, results: [result] });
-  }
-  return [...groups].map(([index, { bbox, results }]): PaperPageItem => ({
-    index, bbox, number: String(index),
-    result: results.includes('incorrect') ? 'incorrect'
-      : results.every(r => r === 'blank') ? 'blank'
-      : results.every(r => r === 'correct') ? 'correct' : 'unknown',
-  }));
-}
-
-const diagnosticSnapshotKey = ({ fact, issuingSource, issuance, run, original, process, issue }: DiagnosticPage) =>
-  canonicalJsonString({
-    run: [run.ref.id, run.accessEpoch], receipt: [fact.ref.id, fact.ref.rev, fact.accessEpoch],
-    issuance: [issuance.ref.id, issuance.ref.rev, issuance.accessEpoch],
-    issuingSource: [issuingSource.ref.id, issuingSource.ref.rev, issuingSource.accessEpoch],
-    page: process.page, sha256: original.sha256, layoutHash: issue.pdfSnapshot?.layoutHash ?? null,
-  });
-
-export async function diagnosePdfReturnPage(db: Db, open: (tx: ReadTransaction) => Promise<DiagnosticPage>, signal: AbortSignal) {
-  const host = hc.studioHost(db);
-  const { basis, watermark } = await host.snapshot(async tx => {
-    const basis = await open(tx);
-    if (!basis.pdfReturn.diagnostic && (await listEffectLabels(tx, 'session', basis.fact.ref.id)).has('pdf-process-vision-v1')) {
-      throw new hc.RequestError(409, '这页有旧版诊断发送记录，无法确认是否可以安全重试。', 'pdf_diagnostic_outcome_unknown');
-    }
-    return { basis, watermark: await deletionWatermark(tx) };
-  });
-  if (basis.pdfReturn.diagnostic) return undefined;
-  const { fact, issuance, issue, run, original, process, pdfReturn } = basis;
-  const [manifest, clean] = [issue.pdfSnapshot, issue.cleanPdf];
-  if (!manifest || !clean) throw new hc.RequestError(409, '缺少冻结的原版 PDF。');
-  const cleanBytes = Buffer.from(clean.data, 'base64');
-  if (hc.digest(cleanBytes) !== clean.sha256) throw new hc.RequestError(409, '冻结的原版 PDF 摘要不匹配。');
-  const frozen = diagnosticSnapshotKey(basis);
-  const authorize = async (tx: ReadTransaction) => {
-    await assertDeletionWatermark(tx, watermark);
-    if (diagnosticSnapshotKey(await open(tx)) !== frozen) throw new hc.RequestError(409, '回收原件或发卷授权已变更，请重新打开复盘。');
-  };
-  const objects = hc.openIntakeObjects(db);
-  const originalBytes = await objects.read(fact.ref.id, original);
-  if (pdfReturn.warped && (await paperImageIsBlurry(originalBytes, process)))
-    throw new hc.RequestError(422, '原页过于模糊，请重新拍摄。', 'pdf_diagnostic_blurred');
-  const template = { bytes: cleanBytes, attemptId: run.ref.id, pageLayoutManifest: manifest };
-  const anchor = {
-    issuanceId: issuance.ref.id, page: process.page, attemptId: run.ref.id,
-    paperRev: manifest.paperRev, layoutHash: manifest.layoutHash,
-  };
-  const rasters = await readPdfReturnRasters({ template, anchor, original: originalBytes, signal });
-  let raster = pdfDiagnosticRasters({ ...rasters, photo: pdfReturn.warped, protocol });
-  const corr = readPdfCorrectionPasses(basis.source).at(-1);
-  if (corr) {
-    const corrBytes = await objects.readPage(fact.ref.id, corr.slotPage, corr);
-    const corrRasters = await readPdfReturnRasters({ template, anchor, original: corrBytes, signal });
-    const { red, redPixels } = protocol.subtract({
-      clean: corrRasters.clean, returned: corrRasters.returned, bbox: raster.bbox, slotKind: 'answer', photo: corr.warped,
-    });
-    raster = { ...raster, annotation: { width: raster.annotation.width, height: raster.annotation.height, data: red }, redPixels };
-  }
-  const hotspots = summarizeStrokeHotspots(pdfReturn.strokeTrace, basis.sheet.slots, basis.sheet);
-  const fullStage: DiagnosticStage = { bbox: raster.bbox, slots: raster.slots, verifyMarks: true };
-  let coarse: ReturnType<typeof readPdfStageReceipt>;
-  let items: PaperPageItem[];
-  const refined = new Map<number, DiagnosticPage['process']['questions'][number]>();
-
-  if (raster.slots.some(slot => slot.blackPixels > 8)) {
-    const target = await hc.resolveVisionIntakeTarget();
-    if (!target) throw new hc.RequestError(409, '请先在设置中配置视觉模型。');
-    const recognize = async (image: PaperImage, stage: DiagnosticStage, red?: Buffer) => {
-      const [left, top, right, bottom] = stage.bbox;
-      const slots = stage.slots.map(({ slot, position, bbox: [l, t, r, b] }) => ({
-        slot: position, number: slot.number,
-        bbox: [
-          Math.floor(((l - left) * 1000) / (right - left)), Math.floor(((t - top) * 1000) / (bottom - top)),
-          Math.ceil(((r - left) * 1000) / (right - left)), Math.ceil(((b - top) * 1000) / (bottom - top)),
-        ] as const,
-      }));
-      const stageHotspots = hotspots.filter(h =>
-        stage.slots.some(s => s.slot.slotId === h.slotId && (!h.itemId || h.itemId === s.slot.itemId)),
-      );
-      const baseStep = hc.stableId('pdf-process-stage', issuance.ref.id, stage.verifyMarks ? 'page' : String(stage.slots[0]?.slot.index));
-      const input = {
-        frozen, bbox: stage.bbox, slots, imageSha256: hc.digest(Buffer.from(image.data, 'base64')),
-        redSha256: red ? hc.digest(red) : null, ...(stageHotspots.length ? { strokeHotspots: stageHotspots } : {}),
-      } as unknown as Json;
-      for (let attempt = 0; ; attempt++) {
-        signal.throwIfAborted();
-        let sentHere = false;
-        const effect = await runEffect(
-          db,
-          {
-            learner: host.learner, ownerKind: 'session', ownerId: fact.ref.id, label: 'pdf-process-vision-v2', input,
-            stepKey: attempt === 0 ? baseStep : hc.stableId('pdf-process-empty-retry', baseStep, String(attempt)),
-          },
-          async (_id, checkDispatch) => {
-            sentHere = true;
-            const output = await readPdfProcessVision(image, {
-              slots, stage: stage.verifyMarks ? 'page' : 'question', signal, visionConfig: target.config,
-              ...(red ? { annotationUrl: `data:image/png;base64,${red.toString('base64')}` } : {}),
-              ...(stageHotspots.length ? { strokeHotspots: stageHotspots } : {}),
-              parse: value => decodePdfStage(value, process, raster, stage) as unknown as Json,
-              fetch: (input, init) => {
-                const href = input instanceof Request ? input.url : input;
-                const { signal: outer, ...requestInit } = init ?? {};
-                return hc.dispatchLockedEffect(
-                  db, host.learner, checkDispatch, authorize,
-                  () => withBoundedFetch(href, {
-                    ...requestInit, redirect: 'error', timeoutMs: 600_000, ...(outer ? { signal: outer } : {}),
-                  }, async (response, signal) => {
-                    // Enforce the 16 MiB vision stream ceiling while buffering so oversized responses abort immediately.
-                    const bytes = response.body
-                      ? await readBoundedBytes(response, 16 * 1024 * 1024, () => new Error('Vision response too large'), signal)
-                      : undefined;
-                    const headers = new Headers(response.headers);
-                    headers.delete('content-length');
-                    headers.delete('content-encoding');
-                    return new Response(bytes, { status: response.status, statusText: response.statusText, headers });
-                  }),
-                  started => started,
-                );
-              },
-            });
-            if (output.kind === 'empty') return { kind: 'empty' };
-            const { output: rows, usage } = output.result;
-            return {
-              kind: 'read', rows,
-              trace: {
-                route: target.route, model: target.config.model, durationMs: usage.durationMs,
-                inputTokens: usage.inputTokens ?? null, outputTokens: usage.outputTokens ?? null,
-              },
-            };
-          },
-          authorize,
-        );
-        if (effect.kind !== 'done' || !effect.result || typeof effect.result !== 'object' || !('kind' in effect.result)) {
-          throw new hc.RequestError(409, '这次视觉请求的结果尚未确认。', 'pdf_diagnostic_outcome_unknown');
-        }
-        if (effect.result.kind === 'read' && 'rows' in effect.result) return readPdfStageReceipt(effect.result.rows, process);
-        if (effect.result.kind !== 'empty')
-          throw new hc.RequestError(409, '这次视觉请求的结果尚未确认。', 'pdf_diagnostic_outcome_unknown');
-        if (sentHere) throw new hc.RequestError(409, '视觉模型返回了空响应。请再次点击「分析本页笔迹」重试。', 'pdf_diagnostic_empty');
-      }
-    };
-    const [preview, red] = await Promise.all([
-      pdfRasterPng(raster.answer, pageSideLimit),
-      raster.redPixels > 8 ? pdfRasterPng(raster.annotation, pageSideLimit) : undefined,
-    ]);
-    coarse = await recognize({ mediaType: 'image/png', data: preview.toString('base64') }, fullStage, red);
-    items = pdfClassifiedItems(raster, coarse);
-    const wrong = items.filter(item => item.result === 'incorrect').slice(0, 3);
-    if (wrong.length) {
-      const pageBytes = await pdfRasterPng(raster.answer);
-      const maskedPage = { mediaType: 'image/png', bytes: pageBytes, sha256: hc.digest(pageBytes) };
-      for (const item of wrong) {
-        const slots = raster.slots.filter(slot => slot.slot.index === item.index);
-        const image = await resolvePaperCrop(maskedPage, { bbox: item.bbox, sha256: maskedPage.sha256 });
-        if (!image) continue;
-        const rows = await recognize(image, { bbox: item.bbox, slots, verifyMarks: false });
-        for (const [i, slot] of slots.entries()) {
-          const fine = rows[i]?.question;
-          const initial = coarse[slot.position - 1]?.question;
-          if (fine?.steps.length && initial) refined.set(slot.position, refinePdfSteps(initial, fine));
-        }
-      }
-    }
-  } else {
-    coarse = raster.slots.map(emptySlot);
-    items = pdfClassifiedItems(raster, coarse);
-  }
-  const diagnostic = raster.slots.map(({ slot: { itemId, slotId, index, number }, position }, i) => ({
-    itemId, slotId, question: refined.get(position) ?? coarse[i]?.question ?? { index, number, steps: [], audits: [] },
-    ...(coarse[i]?.observedLoss ? { observedLoss: coarse[i]!.observedLoss } : {}),
-  }));
-  return { basis, watermark, diagnostic, items, authorize };
 }

@@ -100,7 +100,7 @@ describe('non-blocking paper capture upload with retryId and single-page retry',
     }, { postgres: false });
   });
 
-  it('supports single-page retryPageVision after a failed Vision pass and syncVision compatibility mode', { timeout: 25_000 }, async () => {
+  it('queues single-page retries and explicit retry IDs on the same durable worker', { timeout: 25_000 }, async () => {
     await withLearnerDatabase(studioLearner, async db => {
       const { activity, capture, issuanceId } = await seedIssuedPaper(db);
       let attempt = 0;
@@ -126,28 +126,30 @@ describe('non-blocking paper capture upload with retryId and single-page retry',
       await papers.executePageVision(await queuedVision(db, failedSource), false);
 
       // Single-page retry recovers rev 2 with ready process
-      const retried = await papers.retryPageVision(failedSource, { bytes: sampleBytes, syncVision: true });
-      expect(retried).toMatchObject({ sourceId: failedSource, page: 1, visionStatus: 'ready' });
+      const retried = await papers.retryPageVision(failedSource);
+      expect(retried).toMatchObject({ sourceId: failedSource, page: 1, visionStatus: 'pending' });
       expect(retried.retryId).toBe(first.retryId);
+      await papers.executePageVision(await queuedVision(db, failedSource), false);
       const afterRetry = await db.snapshot({ learner: studioLearner }, tx =>
         createCommandReadContext(tx, 'storage').fact(failedSource, { mode: 'following' }),
       );
       expect(afterRetry.ref.rev).toBe(2);
       expect(sourceEnvelope(afterRetry.value).paperProcess?.[0]?.state).toBe('ready');
 
-      // Sync compatibility mode with explicit retryId awaits Vision inline
-      const syncSource = id('sync-src-1');
-      const explicitRetryId = id('explicit-retry-run');
-      const synced = await papers.upload(
-        { issuanceId, page: 1, original: 0, purpose: 'teaching', retryId: explicitRetryId, source: { id: syncSource, rev: 1 as Revision } },
+      const source = id('explicit-retry-page');
+      const retryId = id('explicit-retry-run');
+      const upload = await papers.upload(
+        { issuanceId, page: 1, original: 0, purpose: 'teaching', retryId, source: { id: source, rev: 1 as Revision } },
         {
-          command: commandId(stableId('man56-cmd', 'sync-1')), title: '同步兼容页',
-          original: sampleOriginal, deletionWatermark: '0', install: async () => {}, bytes: sampleBytes, syncVision: true,
+          command: commandId(stableId('man56-cmd', 'explicit-1')), title: '指定场次',
+          original: sampleOriginal, deletionWatermark: '0', install: async () => {}, bytes: sampleBytes,
         },
       );
-      expect(synced.visionStatus).toBe('ready');
-      expect(synced.retryId).toBe(explicitRetryId);
-      expect(synced.runId).toBe(explicitRetryId);
+      expect(upload).toMatchObject({ visionStatus: 'pending', retryId, runId: retryId });
+      expect(extractPaperProcess).toHaveBeenCalledTimes(2);
+      await papers.executePageVision(await queuedVision(db, source), false);
+      expect(await papers.retryPageVision(source)).toMatchObject({ visionStatus: 'ready', retryId });
+      expect(extractPaperProcess).toHaveBeenCalledTimes(3);
     }, { postgres: false });
   });
 

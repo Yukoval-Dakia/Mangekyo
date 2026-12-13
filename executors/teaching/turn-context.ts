@@ -78,7 +78,7 @@ export function validateStepDispatchRules(p: {
 }) {
   const { step, settings, current, submission } = p;
   const nonModel = step.provider.startsWith('tool:') || step.provider.startsWith('turn:');
-  const local = (p.learningV1 && step.provider === 'tool:run_calculation') || step.provider.startsWith('turn:');
+  const local = (p.learningV1 && step.provider === 'tool:run_sandbox') || step.provider.startsWith('turn:');
   if (p.hasRetention && (step.model !== settings.model || (!nonModel && step.provider !== providerEndpoint(settings))))
     throw new ChangedEvidence();
   if (p.hasSelected && ((!local && step.provider !== providerEndpoint(settings)) || step.model !== settings.model || !p.selectedUnchanged))

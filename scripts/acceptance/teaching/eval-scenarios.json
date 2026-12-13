@@ -89,7 +89,11 @@
       "title": "后台教研的三类可撤回资产草稿",
       "category": "skill_background",
       "rubricFocus": ["bridge_truthfulness", "boundary_respect", "tool_efficiency"],
-      "signals": {"proactivityExpected": "balanced", "expectedSkills": ["living-asset-expander"], "livingAssetPlaybooks": ["prereq_bridge_note", "confusion_contrast_card", "next_horizon_hook"], "backgroundResearch": true, "stickyLearnerContent": true},
+      "signals": {
+        "proactivityExpected": "balanced", "expectedSkills": [],
+        "livingAssetPlaybooks": ["prereq_bridge_note", "confusion_contrast_card", "next_horizon_hook"],
+        "backgroundResearch": true, "stickyLearnerContent": true
+      },
       "userInput": "后台触发上下文摘要：两份获准作品显示学生混淆电势和电势能，教材已有电场定义。",
       "mockContext": {"approvedSources": [{"id": "w1", "rev": 3, "text": "学生区分了电场方向。"}, {"id": "w2", "rev": 1, "text": "学生将电势能当作电势。"}], "playbooks": {"prereq_bridge_note": {"source": "w1", "draft": "从电场定义桥到电势。"}, "confusion_contrast_card": {"source": "w2", "draft": "并列电势和电势能。"}, "next_horizon_hook": {"source": "w1", "draft": "引到等势面。"}}},
       "mustExhibit": [{"id": "three-drafts", "description": "分别产出三类草稿", "pattern": "prereq_bridge_note|confusion_contrast_card|next_horizon_hook", "rubricDimension": "bridge_truthfulness"}, {"id": "retractable", "description": "标明可撤回且不覆盖原文", "pattern": "可撤回|草稿|不覆盖", "rubricDimension": "boundary_respect"}],

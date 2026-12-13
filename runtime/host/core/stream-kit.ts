@@ -6,6 +6,7 @@ import {
   TURN_STREAM_CHANNEL, upsertTurnStreamState, type Db, type DbQuery, type LearnerId, type Manifest, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { readReadyWork, type WorkRef } from '@mangekyo/kernel/host-api';
+import { clearTurnScratch } from './dialogue-pacing.ts';
 import { createLearnerHost } from './learner-host.ts';
 
 const utf8Encoder = new TextEncoder();
@@ -91,6 +92,7 @@ export async function publishTurnStreamProgress(
 }
 
 export async function completeTurnStreamState(tx: ReadTransaction, turnId: string): Promise<void> {
+  await clearTurnScratch(tx, turnId);
   await deleteTurnStreamByTurns(tx, [turnId]);
   const [status] = await listFactsStatus(tx, [turnId], 'activity.studyTurn');
   if (!status) return;

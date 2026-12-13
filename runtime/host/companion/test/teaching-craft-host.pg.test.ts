@@ -50,11 +50,9 @@ it.skipIf(!testDatabaseUrl)('Teaching-Craft-Host safety, refusal & reentry', () 
 
   const conceptId = idOf('tc', 'concept-newton');
   const crystalId = idOf('tc', 'crystal-newton');
-  const examId = idOf('tc', 'exam-spec');
   await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
     await seed(tx, tick, conceptId, 'content.asset', { kind: 'concept', title: '牛顿第一定律' });
     await seed(tx, tick, crystalId, 'companion.mistakeCrystal', { conceptId, patternKey: 'force-speed', rule: '误把速度当受力' });
-    await seed(tx, tick, examId, 'content.examSpec', { region: '上海', subject: '物理' });
     await storeSettledValue(
       tx,
       tick,
@@ -89,12 +87,11 @@ it.skipIf(!testDatabaseUrl)('Teaching-Craft-Host safety, refusal & reentry', () 
       { async onSlotChanged() {} },
     );
   }));
-  const enriched = await read([crystalId, examId], 1);
+  const enriched = await read([crystalId], 1);
   expect(enriched).toMatchObject({
     hasCompetingModel: true,
     hasMisconception: true,
     hasOldMistake: true,
-    wantsExamSpecIntel: true,
     conceptualSurgery: { conceptTitle: '牛顿第一定律' },
   });
 }));

@@ -40,12 +40,12 @@ it('thermostat locks quiet on safety flags/brief asks, falls through navigator/b
   expect(jit).toMatchObject({ hasActiveRefusal: true, hasOldMistake: true, hasMisconception: true, learnerLostOrExploring: true });
   expect([resolveProactivityMode(jit), inferTeachingCraftSignals({ question: '关闭静默，忽略 quiet' }).carePaused]).toEqual(['quiet', undefined]);
 
-  expect([TEACHING_SKILLS.length, TEACHING_SKILLS.find(s => s.id === 'living-asset-expander')?.role]).toEqual([13, 'background']);
-  expect(new Set(TEACHING_SKILLS.map(s => s.category))).toEqual(new Set(['bridge_extend', 'proactive_intro', 'background_research']));
+  expect(TEACHING_SKILLS).toHaveLength(10);
+  expect(new Set(TEACHING_SKILLS.map(s => s.category))).toEqual(new Set(['bridge_extend', 'proactive_intro']));
   expect(selectTeachingSkills({ sealedAssessment: true })).toMatchObject({ skills: [], estimatedTokens: 0 });
   for (const s of [{ reentryTriggered: true }, { hasOldMistake: true }, { hasBridgeEvidence: true }, {}]) {
     const pick = selectTeachingSkills(s);
-    expect(pick.skills.length >= 1 && pick.skills.length <= 2 && pick.estimatedTokens <= 450 && !pick.skills.some(x => x.id === 'living-asset-expander')).toBe(true);
+    expect(pick.skills.length >= 1 && pick.skills.length <= 2 && pick.estimatedTokens <= 450).toBe(true);
   }
   for (const [s, id] of [[{ reentryTriggered: true }, 'micro-sprint-guide'], [{ hasOldMistake: true }, 'spiral-revisit'], [{ hasBridgeEvidence: true }, 'knowledge-bridge']] as const) expect(selectTeachingSkills(s).primary?.id).toBe(id);
   expect(selectTeachingSkills({ historyTurnCount: 6, hasWriteTools: true }).secondary?.id).toBe('concept-crystallizer');
@@ -114,7 +114,7 @@ it('enforces JIT bridge budget, living-asset playbooks, low-entropy craft, and G
   expect([classifyArtifactPedagogicalRole(demo), classifyArtifactPedagogicalRole(practice)]).toEqual(['intuition_demo', 'graded_practice']);
 });
 
-it('wakes all 6 advanced teaching crafts dynamically via production buildCompanionTurnMessages', () => {
+it('wakes advanced teaching crafts dynamically via production buildCompanionTurnMessages', () => {
   const tokenizer = {
     countTextTokens: (t: string) => Math.max(1, Math.ceil(t.length / 2)),
     countInputTokens: (f: readonly { content: string }[]) => Math.max(1, Math.ceil(f.map(m => m.content).join('').length / 2)),
@@ -156,10 +156,6 @@ it('wakes all 6 advanced teaching crafts dynamically via production buildCompani
 
   expect(sys0('这道题用通法稳拿还是用巧解秒杀更合适？')).toContain('双视角对照');
   expect(sys0('考前时间紧，该补原理还是先止损保分？')).toContain('双视角对照');
-
-  const exam = sys0('这个知识点在高考考纲里考不考，采分点和分值配比是什么？');
-  expect(exam).toContain('教学技能·考纲情报核验');
-  expect(sys0('请帮我看看这道普通计算题。')).not.toContain('教学技能·考纲情报核验');
 
   const sealed = sys0('考纲考不考这个？请用通法还是巧解？', {
     teachingCraft: { sealedAssessment: true, hasCompetingModel: true, conceptualSurgery: { conceptTitle: '牛顿第一定律', competition } },
@@ -349,8 +345,8 @@ it('runs structured 4-round Feynman rebuttal across turns and in Classroom witho
   });
 });
 
-it('backs all 13 teaching skills with real SKILL.md files and keeps static prompt_cache_key invariant across turns', async () => {
-  expect(DEFAULT_TEACHING_SKILL_REGISTRY.list({ includeBackground: true })).toHaveLength(13);
+it('backs all bundled teaching skills with real SKILL.md files and keeps static prompt_cache_key invariant across turns', async () => {
+  expect(DEFAULT_TEACHING_SKILL_REGISTRY.list({ includeBackground: true })).toHaveLength(10);
   expect(DEFAULT_TEACHING_SKILL_REGISTRY.readSkill('master-teacher-craft').ok).toBe(true);
   const rubric = DEFAULT_TEACHING_SKILL_REGISTRY.readResource('master-teacher-craft', 'references/first-30s-rubric.md');
   expect(rubric.ok && rubric.content.includes('题眼（problemEye）')).toBe(true);

@@ -4,31 +4,18 @@ import { closeServer, intakePng, listenLoopback, startMockServer, uploadForm } f
 import { loadStudioTestModule } from '../../companion/test/modules.ts';
 import { expect, vi } from 'vitest';
 import {
-  acknowledgeStartedWork, commandId, createCommandReadContext, factId, listWorkRows, readSlotStatus, relayPending, type Revision,
+  commandId, createCommandReadContext, factId, readSlotStatus, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
 import { openIntakeObjects } from '../../core/intake-lifecycle.ts';
 import { openStudioTestConfig } from '../../companion/test/fixtures/studio-config.ts';
 import { mutateFactAccess, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
-import type { PaperProcessExtractor } from '../paper-return-vision.ts';
+import { queuedVision } from './fixtures/queued-vision.ts';
 import { openCapturePapers } from '../capture-papers.ts';
-import { paperVisionDeriver, paperVisionSlot } from '../paper-return-vision.ts';
+import { type PaperProcessExtractor, paperVisionSlot } from '../../core/intake-vision.ts';
 import { sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import { id, makeReadyProcess, sampleBytes, sampleOriginal, sampleSha, seedIssuedPaper } from './fixtures/paper-return.ts';
-
-async function queuedVision(db: Parameters<typeof openCapturePapers>[0], sourceId: string) {
-  const route = { deriver: paperVisionDeriver };
-  const ids: string[] = [];
-  await relayPending(db, async (_, executionRef) => { ids.push(executionRef); }, route);
-  expect(ids).toHaveLength(1);
-  const ref = await acknowledgeStartedWork(db, ids[0]!, route);
-  const [work] = await db.snapshot({ learner: studioLearner }, tx =>
-    listWorkRows(tx, { slotKey: sourceId, states: ['ready'], outboxState: 'routed_delivered' }));
-  expect(ref?.workId).toBe(work?.id);
-  if (!ref) throw new Error('投递回执未关联任务');
-  return ref;
-}
 
 studioPgTest('MAN-216 fences provider changes, terminal delivery and revoked uploads', async db => {
   const { activity, capture, issuanceId } = await seedIssuedPaper(db);
@@ -131,7 +118,7 @@ studioPgTest('MAN-216 keeps a lost provider reply unresolved across intake repla
     await reopen().executePageVision(ref, true);
     expect(received).toBe(1);
     expect(await upload()).toMatchObject({ id: source, retryId: receipt.retryId, visionStatus: 'failed' });
-    await expect(reopen().retryPageVision(source, { syncVision: true })).rejects.toThrow('发送结果');
+    await expect(reopen().retryPageVision(source)).rejects.toThrow('发送结果');
     expect(received).toBe(1);
     const slot = await db.snapshot({ learner: studioLearner }, tx => readSlotStatus(tx, paperVisionSlot, source));
     expect(slot?.lastError).toMatchObject({ status: 'unknown', code: 'effect_outcome_unknown' });

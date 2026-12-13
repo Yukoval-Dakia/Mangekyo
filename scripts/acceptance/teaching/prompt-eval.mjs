@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 const modes = new Set(['quiet', 'balanced', 'navigator']);
 const skills = new Set([
   'knowledge-bridge', 'boundary-probe', 'spiral-revisit', 'concept-crystallizer',
-  'curiosity-seeder', 'gap-scout', 'micro-sprint-guide', 'living-asset-expander',
+  'curiosity-seeder', 'gap-scout', 'micro-sprint-guide',
 ]);
 const dimensions = new Set([
   'bridge_truthfulness', 'extension_hook', 'boundary_respect', 'tool_efficiency',
@@ -138,7 +138,7 @@ function printValidation(result, filePath) {
     return 1;
   }
   console.log(`校验通过：${result.data.scenarios.length} 个场景，主动度 ${JSON.stringify(result.modeCounts)}，` +
-    `Skill ${result.skillCoverage.size}/8，安全边界 ${result.safetyCount}，正则 ${result.patternCount}，文件 ${filePath}`);
+    `Skill ${result.skillCoverage.size}/${skills.size}，安全边界 ${result.safetyCount}，正则 ${result.patternCount}，文件 ${filePath}`);
   return 0;
 }
 

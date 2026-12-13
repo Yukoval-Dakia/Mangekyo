@@ -1,5 +1,5 @@
 import { collectCalibration, type CalibrationBasis, type ClosureContext } from './metacognitive-evidence.ts';
-import { sameProblemStuckRounds } from '../core/dialogue-pacing.ts';
+import { readTurnHints, type EphemeralScratchDraft } from '../core/dialogue-pacing.ts';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
 import { turnTask } from '@mangekyo/executor-llm-transport/routes';
 import classroomDeclaration from '@mangekyo/module-activity/facts/classroom';
@@ -68,7 +68,7 @@ import { openLearningTools } from './learning-tools.ts';
 import { readMemoryGateway, type MemoryPacket } from './memory-gateway.ts';
 import { isMemoryConflict, openTurnMemory } from './memory-management.ts';
 import { teachingMemoryBasis } from '../knowledge/teaching-memory-basis.ts';
-import { caseId, clearEphemeralScratchDraft, isAgentCase, peekEphemeralScratchDraft, scheduleSessionTitle } from './sessions.ts';
+import { caseId, isAgentCase, scheduleSessionTitle } from './sessions.ts';
 import { completeTurnStream, publishSessionActivity, publishSessionDelta, publishTurnProgress } from './stream.ts';
 import { openWorkspaceTools, workspaceInput, workspaceProofKey, type WorkspaceWitness } from './workspace-agent.ts';
 
@@ -175,7 +175,7 @@ async function loadCraftEvidence(tx: ReadTransaction, referenceIds: readonly str
   const conceptIds = new Set<string>(ids.slice(0, 8));
   const out: {
     hasCompetingModel?: true; conceptualSurgery?: ConceptualSurgeryInput; hasMisconception?: true;
-    hasOldMistake?: true; hasBridgeEvidence?: true; wantsExamSpecIntel?: true;
+    hasOldMistake?: true; hasBridgeEvidence?: true;
   } = {};
   for (const fact of facts) {
     const data = optionalRecord(fact.value) ?? {};
@@ -189,7 +189,6 @@ async function loadCraftEvidence(tx: ReadTransaction, referenceIds: readonly str
       if (cid) conceptIds.add(cid);
     } else if (fact.type === 'activity.workbookCorrection') out.hasOldMistake = true;
     else if (fact.type === 'activity.organizerNote') out.hasBridgeEvidence = true;
-    else if (fact.type === 'content.examSpec') out.wantsExamSpecIntel = true;
     else if (fact.type === 'content.asset') conceptIds.add(fact.ref.id);
   }
   let best: { conceptId: string; competition: ConceptualSurgeryInput['competition']; score: number } | undefined;
@@ -247,9 +246,7 @@ const failTeaching = (
   failure: Parameters<typeof failTeachingWorkHost>[4],
 ) => failTeachingWorkHost((r, fn) => failWork(db, r as WorkRef, fn), completeTurnStream, ref, job, failure);
 
-function scratchCandidates(slotKey: string, classroom: Submission['classroom']) {
-  if (classroom) return [];
-  const scratch = peekEphemeralScratchDraft(slotKey);
+function scratchCandidates(scratch?: EphemeralScratchDraft) {
   if (!scratch) return [];
   const scope = [
     `位置=${scratch.title}`, `区域=${scratch.cropMode === 'lasso' ? '套索局部' : '有效墨迹'}`, `笔数=${scratch.strokeCount}`,
@@ -585,12 +582,13 @@ export async function teach(
           },
           assembleContext: async () => {
             const { classroom, answer, currentObject: focus } = submission;
-            const candidates = scratchCandidates(slotKey, classroom);
             const preferences = jit?.sentPreferences ?? learningMemory?.sentPreferences ?? [];
             const context = await confirmExternalSourceRead(db, learner, async (tx, check) => {
               const carePaused = await pausedForTurn(tx);
+              const hints = await readTurnHints(tx, slotKey, submission.parentId);
+              const candidates = scratchCandidates(classroom ? undefined : hints.scratch);
               const pacing = !classroom || classroom.mode === 'chat' ? {
-                sameProblemStuckRounds: sameProblemStuckRounds(slotKey, submission.parentId),
+                sameProblemStuckRounds: hints.rounds,
                 carePaused,
               } : undefined;
               return createLearnerContextAssembler(tx, {
@@ -774,7 +772,6 @@ export async function teach(
     if (!failure) throw error;
     await failTeaching(db, ref, job, failure);
   } finally {
-    clearEphemeralScratchDraft(slotKey);
     releaseActiveTurn(slotKey, turnAbort);
   }
 }

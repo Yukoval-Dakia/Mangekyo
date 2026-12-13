@@ -1,5 +1,6 @@
+import { sessionTitlePrompt } from '@mangekyo/teaching/teaching-skills';
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
-import { rememberRevisionBurst } from '../core/dialogue-pacing.ts';
+import { withTurnHints, parseEphemeralScratchDraft } from '../core/dialogue-pacing.ts';
 import { createHash } from 'node:crypto';
 import { globalTurnSteeringRegistry, runStructuredSkill, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import { turnTask } from '@mangekyo/executor-llm-transport/routes';
@@ -12,7 +13,7 @@ import {
 } from '@mangekyo/teaching/workspace-tools';
 import {
   ensureLearnerRow, factId, listFactsStatus, listLiveFactRows, readAvailable, readRecordedCommand, recordCompletedEffect, requestWork,
-  type CommandId, type DbTransaction, type LoadedModule, type Tick,
+  isRecord, type CommandId, type DbTransaction, type LoadedModule, type Tick,
   type Db, type ExternalSourceCheck, type FactId, type FactSnapshot, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import {
@@ -59,13 +60,6 @@ export const SESSION_TITLE_STEP_KEY = 'session-title:v1';
 export const SESSION_TITLE_LABEL = 'companion:session-title';
 const titleInFlight = new Set<string>();
 const titleFailedAt = new Map<string, number>();
-const TITLE_SYSTEM_PROMPT = `你是学习助手的对话命名器。
-请根据学习者的提问与同伴回复，生成一个简短、自然、具体的中文对话标题。
-要求：
-1. 6 到 16 个汉字为宜（最多 24 字），准确点出核心知识点、题目主题或困惑点；
-2. 彻底忽略「引用学习项」「换个视角看」「活动：我来教同伴」等系统前缀；
-3. 不要加引号、书名号、序号或末尾句号；
-4. 仅输出 JSON 对象：{"title":"你的标题"}。`;
 
 function sanitizeConversationTitle(raw: string): string {
   const firstLine =
@@ -104,7 +98,7 @@ export const conversationTitleSkill: StructuredSkillSpec<{ readonly question: st
       ...(reply?.trim() ? [`同伴回复摘录：\n${stripMkxToFallback(reply).slice(0, 500)}`] : []),
     ].join('\n\n');
     return [
-      { role: 'system', content: TITLE_SYSTEM_PROMPT },
+      { role: 'system', content: sessionTitlePrompt },
       { role: 'user', content: user },
     ];
   },
@@ -367,53 +361,6 @@ const effectiveRequest = (request: TurnRequest, turnOnly?: boolean): TurnRequest
 const requestedAccount = (route: unknown) =>
   route && typeof route === 'object' && 'accountRevision' in route ? route.accountRevision : undefined;
 
-export type EphemeralScratchDraft = {
-  readonly cropMode: 'lasso' | 'ink'; readonly route: string; readonly title: string; readonly strokeCount: number;
-  readonly questionId?: string; readonly paperId?: string; readonly blockId?: string; readonly expiresAt: number;
-};
-const SCRATCH_DRAFT_TTL_MS = 15 * 60 * 1000;
-const ephemeralScratchDrafts = new Map<string, EphemeralScratchDraft>();
-const boundedStr = (v: unknown, max: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined);
-
-export function parseEphemeralScratchDraft(input: unknown): EphemeralScratchDraft | undefined {
-  const o = optionalRecord(input);
-  if (!o) return undefined;
-  const route = boundedStr(o.route, 200), title = boundedStr(o.title, 160);
-  const strokeCount = typeof o.strokeCount === 'number' && Number.isSafeInteger(o.strokeCount) && o.strokeCount > 0 ? Math.min(o.strokeCount, 10_000) : 0;
-  if (!route || !title || !strokeCount) return undefined;
-  const questionId = boundedStr(o.questionId, 80), blockId = boundedStr(o.blockId, 80);
-  const paperId = isUlid(o.paperId) ? o.paperId : undefined;
-  return {
-    cropMode: o.cropMode === 'lasso' ? 'lasso' : 'ink', route, title, strokeCount, expiresAt: Date.now() + SCRATCH_DRAFT_TTL_MS,
-    ...(questionId ? { questionId } : {}), ...(paperId ? { paperId } : {}), ...(blockId ? { blockId } : {}),
-  };
-}
-function rememberEphemeralScratchDraft(turnId: string, raw: unknown) {
-  const parsed = parseEphemeralScratchDraft(raw);
-  if (!parsed) return;
-  const now = Date.now();
-  for (const [k, v] of ephemeralScratchDrafts) if (v.expiresAt <= now) ephemeralScratchDrafts.delete(k);
-  if (ephemeralScratchDrafts.size >= 32) {
-    const oldest = ephemeralScratchDrafts.keys().next().value;
-    if (oldest) ephemeralScratchDrafts.delete(oldest);
-  }
-  ephemeralScratchDrafts.set(turnId, parsed);
-}
-export function peekEphemeralScratchDraft(turnId: string): EphemeralScratchDraft | undefined {
-  const item = ephemeralScratchDrafts.get(turnId);
-  if (!item) return undefined;
-  if (item.expiresAt <= Date.now()) { ephemeralScratchDrafts.delete(turnId); return undefined; }
-  return item;
-}
-export function clearEphemeralScratchDraft(turnId: string): void { ephemeralScratchDrafts.delete(turnId); }
-
-function rememberPacing(req: TurnRequest, rest: readonly unknown[]) {
-  rememberEphemeralScratchDraft(req.id, rest[4]);
-  const scratch = peekEphemeralScratchDraft(req.id);
-  const focus = [req.currentObject?.id ?? req.session, scratch?.paperId, scratch?.questionId, scratch?.blockId];
-  rememberRevisionBurst(req.id, rest[5], JSON.stringify(focus));
-}
-
 function buildTurnRequest(
   req: string, session: string, parent: string | null, answer: string | null,
   [requestedMcp, requestedRoute, requestedObject, requestedBackground, , , ask]: unknown[],
@@ -505,9 +452,6 @@ export async function openStudio(
     },
   });
   const sources = await Promise.all(['capture', 'content'].map(studioModule));
-  const handleSubmit = host.boundHandler([activity, ...sources], hooks, undefined, {
-    crossModuleWrites: { 'activity.submitTurn': { set_purpose: [materialType, intakeFactType] } },
-  });
   await ensureLearnerRow(db, studioLearner);
   await blockUnconfirmedTeachingWork(host.lockedTx, slotType, confirmAccount().message);
   const isJitEnabled = typeof enableJit === 'function' ? enableJit : async () => enableJit;
@@ -550,7 +494,7 @@ export async function openStudio(
     };
   }
 
-  async function submit(request: TurnRequest, selected: CaseId) {
+  async function submit(request: TurnRequest, selected: CaseId, rest: readonly unknown[]) {
     const { id, session, parent, answer, attachment: requested } = request;
     if (request.allowBackgroundUnderstanding && selected !== 'companion')
       throw new RequestError(400, '本轮后台理解授权仅用于普通同伴对话。');
@@ -595,6 +539,13 @@ export async function openStudio(
       protocol: settings.protocol, baseUrl: settings.baseUrl,
       ...mcp,
     };
+    const scratch = selected === 'companion' && isRecord(rest[4]) && typeof rest[4].route === 'string' && rest[4].route.trim()
+      ? parseEphemeralScratchDraft(rest[4]) : undefined;
+    const focus = [currentObject?.id ?? session, scratch?.paperId, scratch?.questionId, scratch?.blockId];
+    const turnHooks = selected === 'companion' ? withTurnHints(hooks, id, rest[5], focus, scratch) : hooks;
+    const handleSubmit = host.boundHandler([activity, ...sources], turnHooks, undefined, {
+      crossModuleWrites: { 'activity.submitTurn': { set_purpose: [materialType, intakeFactType] } },
+    });
     await handleSubmit({
       purpose: turnOnly ? 'storage' : purpose, id: request.command, type: 'activity.submitTurn', input: { id, data } as Json,
     });
@@ -612,9 +563,9 @@ export async function openStudio(
     return sessionReply(request.session, existing.turnOnly);
   }
 
-  async function submitOrReplay(request: TurnRequest, selected: string) {
+  async function submitOrReplay(request: TurnRequest, selected: string, rest: readonly unknown[]) {
     try {
-      return await submit(request, caseId(selected));
+      return await submit(request, caseId(selected), rest);
     } catch (error) {
       const prior = await replay(request);
       if (prior) return prior;
@@ -635,8 +586,7 @@ export async function openStudio(
         if (!attachment) throw new RequestError(400, '请选择材料或其片段。');
       }
       const req = buildTurnRequest(reqId, firstTurn(reqId), null, answer, rest, attachment);
-      if (selected === 'companion') rememberPacing(req, rest);
-      return (await replay(req)) ?? submitOrReplay(req, selected);
+      return (await replay(req)) ?? submitOrReplay(req, selected, rest);
     },
     answer: async (session: string, parent: unknown, input: unknown, reqId: string, ...rest: unknown[]) => {
       const text = requestText(input, 'answer', '请输入 1 至 4000 字的回答。', 4000);
@@ -646,8 +596,7 @@ export async function openStudio(
       if (prior) return prior;
       const last = await lastTurn(session, parent);
       if (last.status !== 'pending') {
-        if (last.submission.caseId === 'companion') rememberPacing(req, rest);
-        return submitOrReplay(req, last.submission.caseId);
+        return submitOrReplay(req, last.submission.caseId, rest);
       }
       if (last.submission.caseId !== 'companion') throw new RequestError(409, '请先等同伴完成这一轮。');
       const existing = steerReqs.get(reqId);

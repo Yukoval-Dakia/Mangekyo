@@ -4,7 +4,7 @@ import { callStatelessMcpTool, McpTransportError } from '@mangekyo/executor-conn
 import { HttpValidationError, readBoundedText, withBoundedFetch } from '@mangekyo/executor-connectors/http';
 import { isRecord } from '@mangekyo/kernel';
 import { randomUUID } from 'node:crypto';
-import type { PythonRead } from './python-sdk.ts';
+import { sdkMethods, type PythonRead } from './python-sdk.ts';
 import { pinPublicSearchArgs, textSchema, toolDef } from './tool-input.ts';
 import { learningToolError, type ToolError, type ToolErrorCode } from './tool-error.ts';
 
@@ -15,7 +15,7 @@ const PYTHON_TIMEOUT_MS = 8_000, SEARCH_TIMEOUT_MS = 8_000;
 const calculationImage = 'mangekyo-calculation:1';
 const MAX_QUERY_CHARS = 500, MAX_SEARCH_RESPONSE_BYTES = 64 * 1024, MAX_SEARCH_RESULT_CHARS = 12_000;
 const EXA_ENDPOINT = 'https://api.exa.ai/search';
-const baseNames = ['python', 'read_file', 'write_file'] as const;
+const baseNames = ['read_file', 'write_file'] as const;
 const INVALID_FILENAME_MSG = '请输入一个不含路径或控制字符的文件名（可含中文、字母、数字、空格和常见符号，120 字以内）。';
 const unsafeFilenameCharacter = /[\\/\u0000-\u001f\u007f-\u009f\ufffd-\uffff]/u;
 const unsafeFilenameEdge = /^[\s.]+|[\s.]+$/u;
@@ -98,38 +98,22 @@ except Exception:
     emit({"status": "fatal", "detail": "invalid input"})
     raise SystemExit(0)
 
-if "attempts" in payload:
-    attempt_snapshot = json.dumps(payload["attempts"])
-    def attempts():
-        """Return a fresh copy of the submitted results selected for this call."""
-        return json.loads(attempt_snapshot)
-    sdk = types.ModuleType("mangekyo")
-    sdk.attempts = attempts
-    sys.modules["mangekyo"] = sdk
-
-if "sdk" in payload:
-    signatures = {
-        "attempts": ("since", "subject", "paper_ids"),
-        "forgetting_risks": ("horizon_hours",),
-        "kg_prereqs": ("kc_id", "depth"),
-        "questions": ("kc_ids", "answer_exposed", "limit"),
-        "evidence_slice": ("exam_pacing", "since", "paper_ids", "exam_pacing_items"),
-    }
-    sdk = types.ModuleType("mangekyo")
-    def reader(method, fields):
-        snapshots = [(entry["args"], json.dumps(entry["value"])) for entry in payload["sdk"] if entry["method"] == method]
-        def read(*args, **kwargs):
-            positional = dict(zip(fields, args))
-            if len(args) <= len(fields) and not positional.keys() & kwargs.keys():
-                supplied = dict(positional, **kwargs)
-                for selection, snapshot in snapshots:
-                    if supplied == selection:
-                        return json.loads(snapshot)
-            raise ValueError("Declare this mangekyo read with the same arguments in reads")
-        return read
-    for method, fields in signatures.items():
-        setattr(sdk, method, reader(method, fields))
-    sys.modules["mangekyo"] = sdk
+signatures = ${JSON.stringify(sdkMethods)}
+sdk = types.ModuleType("mangekyo")
+def reader(method, fields):
+    snapshots = [(entry["args"], json.dumps(entry["value"])) for entry in payload["sdk"] if entry["method"] == method]
+    def read(*args, **kwargs):
+        positional = dict(zip(fields, args))
+        if len(args) <= len(fields) and not positional.keys() & kwargs.keys():
+            supplied = dict(positional, **kwargs)
+            for selection, snapshot in snapshots:
+                if supplied == selection:
+                    return json.loads(snapshot)
+        raise ValueError("Declare this mangekyo read with the same arguments in reads")
+    return read
+for method, fields in signatures.items():
+    setattr(sdk, method, reader(method, fields))
+sys.modules["mangekyo"] = sdk
 
 work = "/tmp/workspace"
 try:
@@ -151,10 +135,9 @@ err = Cap(16000)
 status = "ok"
 try:
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        if "sdk" in payload:
-            for key, artifact in inputs.items():
-                if isinstance(artifact, dict) and artifact.get("mediaType") == "image/png":
-                    inputs[key] = base64.b64decode(artifact["value"])
+        for key, artifact in inputs.items():
+            if isinstance(artifact, dict) and artifact.get("mediaType") == "image/png":
+                inputs[key] = base64.b64decode(artifact["value"])
         exec(compile(code, "<study>", "exec"), {"__name__": "__main__", "inputs": inputs})
 except SystemExit as error:
     if error.code not in (None, 0):
@@ -176,7 +159,7 @@ try:
             continue
         try:
             size = os.path.getsize(path)
-            is_image = "sdk" in payload and name.endswith(".png")
+            is_image = name.endswith(".png")
             limit = TOTAL_LIMIT if is_image else FILE_LIMIT
             if size > limit or total + size > TOTAL_LIMIT or len(collected) + len(images) >= MAX_FILES:
                 continue
@@ -205,7 +188,7 @@ export type StudyTools = {
   names: readonly StudyToolName[];
   snapshotFiles: () => Record<string, string>;
   restoreFiles: (files: Record<string, string>) => void;
-  execute: (name: string, args: unknown, inputs?: Record<string, string>, attempts?: PythonAttemptRow[],
+  execute: (name: string, args: unknown,
     dispatch?: import('./index.ts').TeachingDispatch) => Promise<string | ToolError>;
 };
 
@@ -281,16 +264,17 @@ async function executePython(payload: string): Promise<PythonEnvelope | ToolErro
   return envelope;
 }
 
-export async function runCalculation(
+export async function runSandbox(
   code: string, inputs: Record<string, CalculationInput>, sdk: readonly (PythonRead & { value: unknown })[],
+  files?: Record<string, string>,
 ): Promise<ToolError | { ok: true; text: string; artifacts: CalculationArtifact[] }> {
   const error = pythonCodeError(code);
   if (error) return error;
-  const envelope = await executePython(JSON.stringify({ code, inputs, sdk }));
+  const envelope = await executePython(JSON.stringify({ code, inputs, sdk, files }));
   if ('ok' in envelope) return envelope;
   return {
     ok: true,
-    text: [envelope.stdout.trimEnd(), envelope.stderr.trimEnd()].filter(Boolean).join('\n') || '(no output)',
+    text: clip([envelope.stdout.trimEnd(), envelope.stderr.trimEnd()].filter(Boolean).join('\n'), MAX_PYTHON_RESULT_CHARS) || '(no output)',
     artifacts: [
       ...Object.entries(envelope.files).map(([name, value]) => ({ name, value })),
       ...Object.entries(envelope.images).map(([name, value]) => ({ name, value, mediaType: 'image/png' as const })),
@@ -313,13 +297,13 @@ function renderSearch(value: unknown): string {
   return lines.length ? clip(lines.join('\n\n'), MAX_SEARCH_RESULT_CHARS) : 'no results';
 }
 
-export function createStudyTools(options: { exaApiKey?: string; allowSearch?: boolean; pythonOnly?: boolean } = {}): StudyTools {
+export function createStudyTools(options: { exaApiKey?: string; allowSearch?: boolean } = {}): StudyTools {
   const workspace = new Map<string, string>();
   const rawKey = typeof options?.exaApiKey === 'string' ? options.exaApiKey.trim() : '';
   const exaApiKey = rawKey.length > 0 && rawKey.length <= 512 && !/[\u0000-\u001f\u007f]/u.test(rawKey) && rawKey.isWellFormed()
     ? rawKey : undefined;
   const searchEnabled = options?.allowSearch === true;
-  const selected: StudyToolName[] = options.pythonOnly ? ['python'] : [...baseNames];
+  const selected: StudyToolName[] = [...baseNames];
   if (searchEnabled) selected.push('exa_search');
   const names = Object.freeze(selected);
 
@@ -340,29 +324,6 @@ export function createStudyTools(options: { exaApiKey?: string; allowSearch?: bo
     if (!workspace.has(args.name) && workspace.size >= MAX_FILES) return fail('budget_or_limit', `文件数量限 ${MAX_FILES}，请复用现有文件。`, 'name');
     workspace.set(args.name, args.content);
     return `wrote ${args.name} (${bytes} bytes${previous === undefined ? '' : ', replaced'})`;
-  }
-
-  async function runPython(args: unknown, inputs?: Record<string, string>, attempts?: PythonAttemptRow[]): Promise<string | ToolError> {
-    const code = isRecord(args) ? args.code : undefined;
-    const error = pythonCodeError(code);
-    if (error) return error;
-    const envelope = await executePython(JSON.stringify({ code, files: Object.fromEntries(workspace), inputs, attempts }));
-    if ('ok' in envelope) return envelope;
-    const collected: Record<string, string> = {};
-    let total = 0;
-    for (const [file, content] of Object.entries(envelope.files)) {
-      const bytes = Buffer.byteLength(content);
-      if (Object.keys(collected).length >= MAX_FILES || total + bytes > MAX_WORKSPACE_BYTES) continue;
-      collected[file] = content;
-      total += bytes;
-    }
-    workspace.clear();
-    for (const [file, content] of Object.entries(collected)) workspace.set(file, content);
-    const parts = [envelope.stdout.trim() ? envelope.stdout.trimEnd() : '', envelope.stderr.trim() ? envelope.stderr.trimEnd() : ''].filter(Boolean);
-    if (!parts.length) parts.push('(no output)');
-    const changed = Object.keys(collected).sort();
-    if (changed.length) parts.push(`files: ${changed.join(', ')}`);
-    return clip(parts.join('\n'), MAX_PYTHON_RESULT_CHARS);
   }
 
   async function search(args: unknown, dispatch?: import('./index.ts').TeachingDispatch): Promise<string | ToolError> {
@@ -412,16 +373,18 @@ export function createStudyTools(options: { exaApiKey?: string; allowSearch?: bo
     }
   }
 
-  const handlers: Record<string, (args: unknown, inputs?: Record<string, string>, attempts?: PythonAttemptRow[], dispatch?: import('./index.ts').TeachingDispatch) => Promise<string | ToolError>> = {
-    python: runPython, read_file: readFile, write_file: writeFile, exa_search: (a, _i, _at, d) => search(a, d),
-  };
-  async function execute(name: string, args: unknown, inputs?: Record<string, string>, attempts?: PythonAttemptRow[], dispatch?: import('./index.ts').TeachingDispatch): Promise<string | ToolError> {
-    try { return handlers[name] ? await handlers[name](args, inputs, attempts, dispatch) : fail('tool_unavailable', '请使用本轮已开放的工具。', 'name'); }
-    catch { return fail('execution_failed', '工具未能完成。可调整输入或换用其他工具。'); }
-  }
-
   return {
-    names, execute, snapshotFiles: () => Object.fromEntries(workspace),
+    names,
+    async execute(name, args, dispatch) {
+      try {
+        if (name === 'read_file') return await readFile(args);
+        if (name === 'write_file') return await writeFile(args);
+        if (name === 'exa_search') return await search(args, dispatch);
+        return fail('tool_unavailable', '请使用本轮已开放的工具。', 'name');
+      } catch {
+        return fail('execution_failed', '工具未能完成。可调整输入或换用其他工具。');
+      }
+    }, snapshotFiles: () => Object.fromEntries(workspace),
     restoreFiles(files) {
       const entries = Object.entries(files);
       if (entries.length > MAX_FILES || entries.some(([name, text]) => !validFilename(name) || !validText(text) || Buffer.byteLength(text) > MAX_FILE_BYTES)
@@ -433,31 +396,33 @@ export function createStudyTools(options: { exaApiKey?: string; allowSearch?: bo
 }
 
 const studyToolFields: Readonly<Record<StudyToolName, readonly string[]>> = {
-  python: ['code'], read_file: ['name'], write_file: ['name', 'content'], exa_search: ['query'],
+  read_file: ['name'], write_file: ['name', 'content'], exa_search: ['query'],
 };
 
 export function studyToolDefinition(
-  name: StudyToolName, description: string, fieldDescriptions?: Readonly<Record<string, string>>, optional?: Record<string, unknown>,
+  name: StudyToolName, description: string, fieldDescriptions?: Readonly<Record<string, string>>,
 ) {
   const required = [...studyToolFields[name]];
   const properties = Object.fromEntries(required.map(field => [
     field, fieldDescriptions ? { ...textSchema, description: fieldDescriptions[field] } : textSchema,
   ]));
-  return toolDef(name, description, { ...properties, ...optional }, required);
+  return toolDef(name, description, properties, required);
 }
 
-export function buildStudyToolSpecs(opts: {
-  allowSearch?: boolean; exaApiKey?: string; pinnedQuery?: string; pythonDesc: string; searchDesc: string;
+export function buildSearchSpecs(opts: {
+  allowSearch?: boolean; exaApiKey?: string; pinnedQuery?: string; searchDesc: string;
   publishArchive?: boolean; summarizeResult?: (name: string, args: Record<string, unknown>, output: string) => string;
 }): ToolSpec[] {
-  const study = createStudyTools({ pythonOnly: true, allowSearch: opts.allowSearch === true, ...(opts.exaApiKey ? { exaApiKey: opts.exaApiKey } : {}) });
-  return study.names.map(name => defineToolSpec(studyToolDefinition(name, name === 'python' ? opts.pythonDesc : opts.searchDesc), {
-    access: 'serial', label: name === 'python' ? '运行 Python 验算' : '搜索公开参考资料',
+  if (!opts.allowSearch) return [];
+  const study = createStudyTools({ allowSearch: true, ...(opts.exaApiKey ? { exaApiKey: opts.exaApiKey } : {}) });
+  const name = 'exa_search';
+  return [defineToolSpec(studyToolDefinition(name, opts.searchDesc), {
+    access: 'serial', label: '搜索公开参考资料',
     ...(opts.summarizeResult ? { summarizeResult: (a: Record<string, unknown>, o: string) => opts.summarizeResult!(name, a, o) } : {}),
     async execute(args, ctx) {
       const out = await study.execute(name, pinPublicSearchArgs(name, args, opts.pinnedQuery));
       const raw = typeof out === 'string' ? out : JSON.stringify(out);
       return opts.publishArchive ? ctx.archive.publish(name, ctx.step, raw) : raw;
     },
-  }));
+  })];
 }
