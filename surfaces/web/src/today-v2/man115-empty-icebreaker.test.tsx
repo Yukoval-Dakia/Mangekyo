@@ -62,6 +62,32 @@ describe('MAN-115 空库原位开始', () => {
     }
   });
 
+  it('MAN-269 空库已有目标时可以沿用目标继续准备', async () => {
+    const goalText = '先练会画受力图';
+    state.requestId.mockReturnValue('man269-recover');
+    let fail!: (reason: Error) => void;
+    state.run.mockImplementationOnce(async (_kind, _id, _input, options) => {
+      options.onJob({ id: 'existing-job', status: 'running', stage: 'writing_workspace' });
+      return new Promise((_resolve, reject) => { fail = reject; });
+    });
+    const view = await mountComponent(<TodayEmptyStart {...props} hasGoal hasModel goalText={goalText} postExamRecovery />);
+    expect(view.container.textContent).toContain('继续完善初始化');
+    expect(view.container.textContent).not.toContain('你的学习空间已就绪');
+    expect(view.container.querySelector<HTMLInputElement>('input[aria-label="一句话学习目标"]')!.value).toBe(goalText);
+    await clickElement(button(view.container, '继续准备')!);
+    expect(state.run).toHaveBeenCalledWith('onboarding', 'man269-recover', {
+      profileText: goalText, timeZone: expect.any(String), mode: 'auto',
+    }, expect.anything());
+    expect(view.container.textContent).toContain('正在准备起步计划');
+    expect(view.container.textContent).not.toContain('writing_workspace');
+    await act(async () => { fail(new Error('暂时没能准备好学习计划。可以再试一次。')); });
+    expect(view.container.textContent).toContain('可以再试一次');
+    await view.rerender(<TodayEmptyStart {...props} emptyLibrary={false} hasGoal hasModel goalText={goalText} />);
+    expect(view.container.textContent).toContain('你的学习空间已就绪');
+    expect(view.container.textContent).not.toContain('继续完善初始化');
+    await view.unmount();
+  });
+
   it.each(['drop', 'paste'])('%s 保存原件，刷新材料库后仍能原位授权并看到首卡', async eventName => {
     state.apiFetch.mockResolvedValue({ ok: true, json: async () => saved });
     state.apiPost.mockResolvedValue(learning);

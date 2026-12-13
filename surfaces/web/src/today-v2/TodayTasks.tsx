@@ -313,10 +313,11 @@ export function ReadyMemorizeItem({
 }
 
 export function TodayEmptyStart({
-  emptyLibrary, hasGoal, roamActive, examTaperStage, postExamRecovery, expiredWindowLabel, authoringToday, authoringTodayError,
+  emptyLibrary, hasGoal, goalText, roamActive, examTaperStage, postExamRecovery, expiredWindowLabel,
+  authoringToday, authoringTodayError,
   onAuthorTodayPaper, hasModel, onOpenSettings, onLibrarySaved, onNavigate, navigateTo,
 }: {
-  emptyLibrary?: boolean | undefined; hasGoal?: boolean | undefined; roamActive?: boolean | undefined;
+  emptyLibrary?: boolean | undefined; hasGoal?: boolean | undefined; goalText?: string | null; roamActive?: boolean | undefined;
   examTaperStage?: 'steady' | 'quiet' | 'exam_day' | null | undefined;
   postExamRecovery?: boolean;
   expiredWindowLabel?: string | undefined; authoringToday: boolean; authoringTodayError: AuthoringUiError | null;
@@ -324,11 +325,13 @@ export function TodayEmptyStart({
   onLibrarySaved?: (() => void) | undefined; onNavigate?: Nav; navigateTo: (href: string) => void;
 }) {
   const [showReceipt, setShowReceipt] = useState(false);
-  if (examTaperStage || postExamRecovery) return null;
-  if (!roamActive && !expiredWindowLabel && !hasGoal && (emptyLibrary || showReceipt)) {
+  const recovering = Boolean(emptyLibrary && hasGoal);
+  if ((examTaperStage || postExamRecovery) && !recovering) return null;
+  if (emptyLibrary || showReceipt) {
     return (
       <EmptyIcebreaker
         hasModel={hasModel} onNavigate={onNavigate} onOpenSettings={onOpenSettings} onApplied={onLibrarySaved}
+        recovering={recovering} initialGoal={goalText ?? ''}
         onReceiptChange={visible => {
           setShowReceipt(visible);
           onLibrarySaved?.();

@@ -724,21 +724,22 @@ export function TodaySurface({
             )}
             {renderReadyDisclosure(overflowReadyEntries, manualItems.length ? '继续做' : '更多备选任务', '更多备选任务')}
             {renderReadyDisclosure(doneEntries, `今天已完成 ${doneEntries.length} 项`, '已完成任务')}
-            {focusKind === 'none' && !manualItems.length && !doneEntries.length && !plan.examTaper && (
-              <TodayEmptyStart
-                postExamRecovery={plan.campaign === 'recovery'}
-                emptyLibrary={emptyLibrary} hasGoal={Boolean(plan.goal)} roamActive={roamActive}
-                expiredWindowLabel={formatExpiredWindowLabel(plan)} authoringToday={authoring.busy}
-                authoringTodayError={authoring.error} onAuthorTodayPaper={authorTodayPaper}
-                hasModel={hasModel} onOpenSettings={onOpenSettings}
-                onLibrarySaved={() => {
-                  onLibrarySaved?.();
-                  reload();
-                }}
-                onNavigate={onNavigate} navigateTo={navigateTo}
-              />
-            )}
           </>
+        )}
+        {((emptyLibrary && plan.goal) ||
+          (!plan.resting && focusKind === 'none' && !manualItems.length && !doneEntries.length && !plan.examTaper)) && (
+          <TodayEmptyStart
+            postExamRecovery={plan.campaign === 'recovery'}
+            emptyLibrary={emptyLibrary} hasGoal={Boolean(plan.goal)} goalText={plan.goal?.text ?? null} roamActive={roamActive}
+            expiredWindowLabel={formatExpiredWindowLabel(plan)} authoringToday={authoring.busy}
+            authoringTodayError={authoring.error} onAuthorTodayPaper={authorTodayPaper}
+            hasModel={hasModel} onOpenSettings={onOpenSettings}
+            onLibrarySaved={() => {
+              onLibrarySaved?.();
+              reload();
+            }}
+            onNavigate={onNavigate} navigateTo={navigateTo}
+          />
         )}
 
         {showWarmup && warmup && (

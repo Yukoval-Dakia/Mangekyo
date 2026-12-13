@@ -349,8 +349,8 @@ function App() {
         <TodaySurface
           key={surfaceKey} mode={mode} {...(duration ? { duration } : {})}
           emptyLibrary={Boolean(
-            library.data !== undefined && (library.data.materials ?? []).length === 0 &&
-            !onboarding.data?.completed && onboarding.data?.needsOnboarding !== false
+            onboarding.data && !onboarding.data.hasDisciplines && !onboarding.data.hasConcepts &&
+            (onboarding.data.hasGoal || (library.data && (library.data.materials ?? []).length === 0))
           )}
           onNavigate={navigate} hasModel={onboarding.data?.hasModel}
           onOpenSettings={() => open('settings')}

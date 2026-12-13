@@ -11,6 +11,8 @@ import { submitIntake, suggestedCaptureTitle } from '../ui/UnifiedCaptureSheet';
 
 export type EmptyIcebreakerProps = {
   hasModel?: boolean | undefined;
+  recovering?: boolean;
+  initialGoal?: string;
   onNavigate?: ((href: string) => void) | undefined;
   onOpenSettings?: (() => void) | undefined;
   onReceiptChange?: (visible: boolean) => void;
@@ -20,12 +22,14 @@ export type EmptyIcebreakerProps = {
 const GOAL_HINTS = ['这周想把函数的单调性理清楚', '三十天后的物理期中，电磁感应最卡'];
 const ACCEPTED = '.pdf,.png,.jpg,.jpeg,.webp,.heic,.heif,.avif,.tif,.tiff,.txt,.md,.markdown';
 
-export function EmptyIcebreaker({ hasModel, onNavigate, onOpenSettings, onReceiptChange, onApplied }: EmptyIcebreakerProps) {
+export function EmptyIcebreaker({
+  hasModel, recovering, initialGoal = '', onNavigate, onOpenSettings, onReceiptChange, onApplied,
+}: EmptyIcebreakerProps) {
   const [text, setText] = useState('');
   const [file, setFile] = useState<File>();
   const [busy, setBusy] = useState<'save' | 'learn' | 'goal' | null>(null);
   const [receipt, setReceipt] = useState<IntakeMetadata>();
-  const [goal, setGoal] = useState('');
+  const [goal, setGoal] = useState(initialGoal);
   const [job, setJob] = useState<DurableJobRecord<OnboardingRunResult>>();
   const [error, setError] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
@@ -143,7 +147,7 @@ export function EmptyIcebreaker({ hasModel, onNavigate, onOpenSettings, onReceip
         profileText, timeZone, mode: 'auto',
       }, {
         onJob: started => {
-          setJob(started);
+          setJob({ ...started, stage: null });
           if (started.status === 'failed' || started.status === 'cancelled') goalRequest.current = null;
         },
         onEvent: ev => {
@@ -181,7 +185,8 @@ export function EmptyIcebreaker({ hasModel, onNavigate, onOpenSettings, onReceip
 
   return (
     <SurfaceCard as="section" tone="lowest" className="tv2-icebreaker" aria-label="开始学习">
-      <h2>今天从一份材料，或一句目标开始</h2>
+      <h2>{recovering ? '继续完善初始化' : '今天从一份材料，或一句目标开始'}</h2>
+      {recovering && <p className="tv2-muted">学习目标已保存，学科和知识点还没准备好。可以沿用下面的目标继续。</p>}
       {!receipt ? (
         <form
           className="tv2-focus" onSubmit={saveMaterial} onDragOver={e => e.preventDefault()}
@@ -232,7 +237,7 @@ export function EmptyIcebreaker({ hasModel, onNavigate, onOpenSettings, onReceip
       {!receipt && (
         <form className="tv2-focus" onSubmit={startGoal}>
           <input
-            className="tv2-input" aria-label="一句话学习目标" maxLength={200} value={goal} disabled={!!busy}
+            className="tv2-input" aria-label="一句话学习目标" maxLength={recovering ? 4000 : 200} value={goal} disabled={!!busy}
             placeholder="或者，写一句你现在想学的" onChange={e => setGoal(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter' && isImeComposing(e)) e.preventDefault(); }}
           />
@@ -243,7 +248,7 @@ export function EmptyIcebreaker({ hasModel, onNavigate, onOpenSettings, onReceip
               </button>
             ))}
             <Button variant="filled" type="submit" loading={busy === 'goal'} disabled={!!busy || goal.trim().length < 2}>
-              开始准备
+              {recovering ? '继续准备' : '开始准备'}
             </Button>
           </div>
         </form>
