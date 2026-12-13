@@ -1,12 +1,16 @@
 import { useState, type KeyboardEvent, type ReactNode } from 'react';
-import type { MkxElement } from '@mangekyo/presentation-runtime/mkx';
+import { mapDollarMath, type MkxElement } from '@mangekyo/presentation-runtime/mkx';
 import MathText, { renderMathRuns } from '../../math-text.tsx';
 import { isRecord, readStringList } from '../../shared/safe-values.ts';
 import { numeric, raw, text, type NodeProps, type Values } from './bindings.ts';
-import { type Binding } from './capture.ts';
+import { caption, type Binding } from './capture.ts';
 
-type Props = NodeProps & { target: Binding; render: (item: MkxElement) => ReactNode };
-type Item = { id: string; side: string; body: ReactNode };
+type Props = NodeProps & {
+  target: Binding;
+  plain: (item: MkxElement) => string;
+  render: (item: MkxElement) => ReactNode;
+};
+type Item = { id: string; side: string; body: ReactNode; text: string };
 type ListProps = { items: Item[]; target: Binding; node: MkxElement };
 
 export function navigate(event: KeyboardEvent<HTMLElement>, select = false) {
@@ -57,7 +61,8 @@ function Choices({ items, node, target }: ListProps) {
 
 function Order({ items, target }: ListProps) {
   const saved = readStringList(target.data.ids, true);
-  const ids = [...new Set([...saved, ...items.map(item => item.id)])].filter(id => items.some(item => item.id === id));
+  const byId = new Map(items.map(item => [item.id, item]));
+  const ids = [...new Set([...saved, ...byId.keys()])].filter(id => byId.has(id));
   function move(index: number, delta: number) {
     const to = index + delta;
     if (to < 0 || to >= ids.length) return;
@@ -68,16 +73,19 @@ function Order({ items, target }: ListProps) {
   return <div className="mkx-node" role="group" aria-label={target.label} onKeyDown={navigate}>
     <small>用方向键调整顺序。按空格或回车确认当前顺序。</small>
     <ol aria-live="polite" className="mkx-order">
-      {ids.map((id, i) => <li key={id}>
-        <button type="button" disabled={target.disabled} onClick={() => move(i, 0)} onKeyDown={e => {
-          if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
-          e.preventDefault();
-          move(i, e.key === 'ArrowUp' ? -1 : 1);
-        }}>{i + 1}. {items.find(item => item.id === id)?.body}</button>
-        <button type="button" disabled={target.disabled || !i} aria-label={'上移 ' + id} onClick={() => move(i, -1)}>↑</button>
-        <button type="button" disabled={target.disabled || i === ids.length - 1}
-          aria-label={'下移 ' + id} onClick={() => move(i, 1)}>↓</button>
-      </li>)}
+      {ids.map((id, i) => {
+        const { body, text } = byId.get(id)!;
+        return <li key={id}>
+          <button type="button" disabled={target.disabled} onClick={() => move(i, 0)} onKeyDown={e => {
+            if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+            e.preventDefault();
+            move(i, e.key === 'ArrowUp' ? -1 : 1);
+          }}>{i + 1}. {body}</button>
+          <button type="button" disabled={target.disabled || !i} aria-label={'上移 ' + text} onClick={() => move(i, -1)}>↑</button>
+          <button type="button" disabled={target.disabled || i === ids.length - 1}
+            aria-label={'下移 ' + text} onClick={() => move(i, 1)}>↓</button>
+        </li>;
+      })}
     </ol>
     <small role="status">{saved.length ? '顺序已记录' : '尚未确认顺序'}</small>
   </div>;
@@ -87,6 +95,7 @@ function Matches({ items, target, node }: ListProps) {
   const [picked, pick] = useState<string>();
   const group = node.attrs.mode === 'group';
   const { pairs, groups } = target.data;
+  const byId = new Map(items.map(item => [item.id, item]));
   const links = new Map<string, string>();
   if (group && isRecord(groups)) {
     for (const [bucket, members] of Object.entries(groups)) for (const id of readStringList(members)) links.set(id, bucket);
@@ -120,9 +129,9 @@ function Matches({ items, target, node }: ListProps) {
         <button key={id} type="button" disabled={target.disabled || !picked} onClick={() => connect(id)}>{body}</button>)}
     </div>
     <div aria-live="polite">
-      {[...links].map(([from, to]) => <div className="mkx-choices" key={from}>
-        {items.find(item => item.id === from)?.body} → {items.find(item => item.id === to)?.body}
-        <button type="button" disabled={target.disabled} aria-label={'撤销 ' + from}
+      {[...links].map(([from, to], i) => <div className="mkx-choices" key={from}>
+        {byId.get(from)?.body} → {byId.get(to)?.body}
+        <button type="button" disabled={target.disabled} aria-label={'撤销 ' + (byId.get(from)?.text ?? ordinal(i))}
           onClick={() => { links.delete(from); save(); }}>撤销</button>
       </div>)}
     </div>
@@ -140,7 +149,7 @@ export function CaptureInput({ node, target, vars, simple }: { node: MkxElement;
   const isSlider = node.tag === 'Slider';
   const number = inputKind === 'numeric' || isSlider;
   const unitText = text(unit, vars);
-  const label = text(node.attrs.label ?? node.attrs.title, vars) || target.label;
+  const { label } = target;
   const lo = isSlider ? numeric(node.attrs.min, vars) : undefined;
   const hi = isSlider ? Math.max(lo!, numeric(node.attrs.max, vars, 100)) : undefined;
   const rawStep = isSlider ? numeric(node.attrs.step, vars, 1) : undefined;
@@ -189,15 +198,31 @@ export function CaptureInput({ node, target, vars, simple }: { node: MkxElement;
   </div>;
 }
 
-export function MkxCapture({ node, scene, target, render }: Props) {
+function ordinal(index: number) {
+  return `第 ${index + 1} 项`;
+}
+
+function itemText(value: string) {
+  const clean = mapDollarMath(value, part => part, span => span.replace(/^\$+|\$+$/g, ''))
+    .join('').replace(/\\(?:text|mathrm)\{([^{}]*)\}/g, '$1').replace(/\s+/g, ' ').trim();
+  return [...clean].slice(0, 24).join('');
+}
+
+export function MkxCapture({ node, scene, target, plain, render }: Props) {
   if (node.tag === 'InputSlot') return <CaptureInput node={node} target={target} vars={scene.vars} simple={!!scene.simple} />;
-  const items = node.children.flatMap(item => {
-    if (item.kind !== 'element') return [];
+  const items: Item[] = [];
+  for (const item of node.children) {
+    if (item.kind !== 'element') continue;
     const id = raw(item.attrs.value ?? item.attrs.id);
-    const body = item.children.length ? render(item)
-      : renderMathRuns(text(item.attrs.label ?? item.attrs.title, scene.vars) || id, scene.simple);
-    return [{ id, body, side: raw(item.attrs.side) }];
-  });
+    const content = plain(item).trim();
+    const fallback = ordinal(items.length);
+    const label = content || caption(item, scene.vars) || fallback;
+    const body = scene.simple ? label : <>
+      {render(item)}
+      {!content && renderMathRuns(label)}
+    </>;
+    items.push({ id, body, side: raw(item.attrs.side), text: itemText(label) || fallback });
+  }
   const props = { items, node, target };
   if (node.tag === 'ChoiceGroup') return <Choices {...props} />;
   if (node.tag === 'OrderList') return <Order {...props} />;

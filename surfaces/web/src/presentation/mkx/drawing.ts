@@ -1,11 +1,12 @@
 import { sanitizeStreamingSvgPath } from '@mangekyo/presentation-runtime/mkx';
 import { isRecord } from '../../shared/safe-values.ts';
 import { numeric, raw, type NodeProps } from './bindings.ts';
+import { caption } from './capture.ts';
 
 export type Point = [number, number];
 type Pin = [string, string];
 type Edge = { from: Point; to: Point; style: 'solid' | 'dashed' };
-type Terminal = { point: Point; pin: Pin; type: string };
+type Terminal = { point: Point; pin: Pin; type: string; label: string };
 export type Tool = 'point' | 'vector' | 'segment' | 'dashed' | 'wire' | 'polygon';
 export const labels = { point: '点', vector: '矢量', segment: '线段', dashed: '虚线', wire: '连线', polygon: '多边形' };
 
@@ -30,7 +31,7 @@ export function terminals({ node, scene }: NodeProps): Terminal[] {
     const match = /^(.{1,120})\.([^.]{1,120})$/.exec(raw(id));
     if (!match) return [];
     const point: Point = [numeric(cx, scene.vars), numeric(cy, scene.vars)];
-    return [{ point, pin: [match[1]!, match[2]!], type: raw(label) || 'node' }];
+    return [{ point, pin: [match[1]!, match[2]!], type: raw(label) || 'node', label: caption(child, scene.vars) }];
   });
 }
 

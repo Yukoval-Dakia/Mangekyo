@@ -76,13 +76,14 @@ it.each(['rich', 'simple'])('grades the actual %s Workbook draft with the frozen
   expect(find('.wbv2-bank-slots')).toBeNull();
   expect(find('.mkx-Stage') !== null).toBe(mode === 'rich');
   expect(mounted.container.textContent).toContain('按提示选择、填写并作图');
-  expect(mounted.container.textContent).not.toMatch(/bindSlot|DrawLayer|lengthRatio/);
+  expect(mounted.container.textContent).not.toMatch(/bindSlot|DrawLayer|lengthRatio|a\/size/);
+  expect(find('.mkx-draw legend').textContent).toBe('作图区 · 已记录 0 / 1');
   await pressKey(button('选项甲'), ' ');
-  await setInputValue(find('[aria-label="a/size"]'), '4');
+  await setInputValue(find('[aria-label="作答"]'), '4');
   await clickElement(button('添加起点'));
   await setInputValue(find('[aria-label="x 坐标"]'), '5');
   await pressKey(find('[aria-label="x 坐标"]'), 'Enter');
-  await setInputValue(find('[aria-label="a/size"]'), '5');
+  await setInputValue(find('[aria-label="作答"]'), '5');
   const answer = save.mock.lastCall![1];
   const paper = { id: 'paper', revision: 1, title: '组合题', questions: [question] };
   const body = buildSubmissionBody(paper, paper.questions, {
@@ -97,7 +98,7 @@ it.each(['rich', 'simple'])('grades the actual %s Workbook draft with the frozen
     expect(evaluateBankCriterion(item, criterion, submission)).toMatchObject({ state: 'scored', earned: 2 });
   }
   await mounted.rerender(<Card submitted />);
-  expect(find('[aria-label="a/size"]').value).toBe('5');
+  expect(find('[aria-label="作答"]').value).toBe('5');
   expect(button('选项甲').getAttribute('aria-checked')).toBe('true');
   expect(find('.mkx button:not(:disabled), .mkx input:not(:disabled)')).toBeNull();
   await clickElement(button('清空'));
@@ -112,7 +113,7 @@ it('keeps a single root text field on the plain Workbook wire', async () => {
   };
   mounted = await mountComponent(<Card q={q} />);
   expect(find('.wbv2-answer')).toBeNull();
-  await setInputValue(find('[aria-label="s"]'), '保留原文');
+  await setInputValue(find('[aria-label="作答"]'), '保留原文');
   expect(save).toHaveBeenLastCalledWith('q', '保留原文');
 });
 
@@ -129,7 +130,7 @@ it('merges the host text editor and public interaction with a separate mkx field
   mounted = await mountComponent(<Card q={q} />);
   expect(mounted.container.querySelectorAll('.wbv2-bank-slot')).toHaveLength(1);
   await setInputValue(find('.wbv2-bank-slot textarea'), '说明');
-  await setInputValue(find('[aria-label="s/n"]'), '7');
+  await setInputValue(find('[aria-label="作答"]'), '7');
   await setInputValue(find('.wbv2-artifact textarea'), '补充说明');
   await clickElement(button('记录作答'));
   expect(JSON.parse(save.mock.lastCall![1])).toEqual([

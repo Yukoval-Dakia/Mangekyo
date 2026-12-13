@@ -45,7 +45,7 @@ function SnapshotFields({ keys, target, inputs }: { keys: string[]; target: Bind
     <label>时间（秒）<input type="number" min={0} step="any" value={elapsedSec}
       onChange={e => setElapsed(Number(e.target.value))} /></label>
     <small>填写数值、true、false 或数组，如 [1,2]。</small>
-    {keys.map(key => <label key={key}>{key}
+    {keys.map(key => <label key={key}>状态量 {key}
       <input value={Object.hasOwn(draft, key) ? draft[key] : JSON.stringify(saved[key]) ?? ''}
         onChange={e => edit({ ...draft, [key]: e.target.value })} />
     </label>)}
@@ -149,7 +149,7 @@ function Session({ node, scene }: NodeProps) {
       <div className="mkx-sim-surface" style={{ aspectRatio: width + ' / ' + height }}>
         {live && !failed && (
           <iframe ref={iframe} src="/sandbox/micro-canvas" sandbox="allow-scripts" referrerPolicy="no-referrer" onLoad={init}
-            title={raw(attrs.title ?? attrs.label) || '互动仿真'} />
+            title={target?.label || raw(attrs.title ?? attrs.label) || '互动仿真'} />
         )}
         {loading && <span role="status">{scene.fallback} · 正在准备演示</span>}
         {failed && <span role="status">{scene.fallback} · 演示暂时无法运行</span>}

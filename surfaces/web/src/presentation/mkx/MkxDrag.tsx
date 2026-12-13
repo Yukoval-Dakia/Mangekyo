@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { sanitizeStreamingSvgPath } from '@mangekyo/presentation-runtime/mkx';
-import { binding } from './capture.ts';
+import { binding, caption } from './capture.ts';
 import { sampleSvgPath } from './drawing.ts';
-import { brush, format, numbers, numeric, raw, shown, text, type NodeProps, type Values } from './bindings.ts';
+import { brush, format, numbers, numeric, raw, shown, type NodeProps, type Values } from './bindings.ts';
 
 export interface Box {
   x: number;
@@ -371,7 +371,7 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
   return (
     <g ref={group} {...events} role="slider" tabIndex={locked ? -1 : 0} aria-disabled={locked}
       className="mkx-Drag" data-snapped={snapped || undefined}
-      aria-label={text(a.label ?? a.title, vars) || first || target?.label || '拖动调节'}
+      aria-label={target?.label || caption(node, vars) || '拖动调节'}
       aria-valuenow={value} aria-valuemin={min} aria-valuemax={xy ? xRange[1] : max}
       aria-valuetext={xy ? `${format(value)}, ${format(y)}` : format(value)}
       aria-orientation={vertical ? 'vertical' : 'horizontal'}
