@@ -75,8 +75,10 @@ it(
         try {
           const initialGraph = await api('GET', '/api/knowledge/graph');
           expect(initialGraph.body.nodes).toEqual(expect.arrayContaining([
-            expect.objectContaining({ id: id('c1'), counts: expect.objectContaining({ questions: 0 }), mastery: expect.objectContaining({ status: 'unknown', independentCount: 0 }) }),
-            expect.objectContaining({ id: id('c2'), counts: expect.objectContaining({ questions: 0 }), mastery: expect.objectContaining({ status: 'unknown', independentCount: 0 }) }),
+            expect.objectContaining({ id: id('c1'), counts: expect.objectContaining({ questions: 0 }), mastery: expect.objectContaining({
+              status: 'unknown', independentCount: 0 }) }),
+            expect.objectContaining({ id: id('c2'), counts: expect.objectContaining({ questions: 0 }), mastery: expect.objectContaining({
+              status: 'unknown', independentCount: 0 }) }),
           ]));
           expect(await transparency.examForecast()).toMatchObject({ kind: 'unknown', reason: 'cold_start' });
 
@@ -97,7 +99,8 @@ it(
           ]);
 
           const countedGraph = await api('GET', '/api/knowledge/graph');
-          const countById = new Map((countedGraph.body.nodes as readonly { id: string; counts: { questions: number } }[]).map(n => [n.id, n.counts.questions]));
+          const countById = new Map((countedGraph.body.nodes as readonly { id: string; counts: { questions: number } }[]).map(n => [n.id,
+            n.counts.questions]));
           expect(countById.get(id('c1'))).toBe(2);
           expect(countById.get(id('c2'))).toBe(1);
           expect(countedGraph.body.nodes).toContainEqual(expect.objectContaining({
@@ -137,7 +140,8 @@ it(
           await presentAndSubmit(api, String(p3.body.id), ['q1'], 'man70-c1-att-3', { q1: '4x^3' });
 
           const afterGraph = await api('GET', '/api/knowledge/graph');
-          const nodes = new Map((afterGraph.body.nodes as readonly { id: string; mastery: Record<string, unknown> }[]).map(n => [n.id, n.mastery]));
+          const nodes = new Map((afterGraph.body.nodes as readonly { id: string; mastery: Record<string, unknown> }[]).map(n => [n.id,
+            n.mastery]));
           expect(nodes.get(id('c1'))).toMatchObject({ status: 'steady', retrievability: expect.any(Number) });
           expect(Number(nodes.get(id('c1'))!.independentCount)).toBeGreaterThanOrEqual(3);
           expect(nodes.get(id('c2'))).toMatchObject({ status: 'steady', retrievability: expect.any(Number) });
@@ -325,7 +329,8 @@ it(
             mastery: { status: 'fragile', independentCount: 1 },
           });
           const beforeMem = await api('GET', '/api/memory/overview');
-          const beforeWeak = (beforeMem.body as { weaknessSummary: { priorityConcepts: readonly Record<string, unknown>[] } }).weaknessSummary.priorityConcepts.find(c => c.conceptId === id('cErr'));
+          const beforeWeak = (beforeMem.body as { weaknessSummary: { priorityConcepts: readonly Record<string,
+            unknown>[] } }).weaknessSummary.priorityConcepts.find(c => c.conceptId === id('cErr'));
           expect(beforeWeak).toMatchObject({ uncorrectedErrorCount: 1 });
 
           // Submit a WRONG correction answer first: stays fragile & uncorrected.
@@ -352,10 +357,12 @@ it(
           const afterDetail = await api('GET', `/api/papers/${paperId}`);
           const afterAttempt = (afterDetail.body.attempts as readonly Record<string, unknown>[])[0]!;
           expect(afterAttempt.correctedItemIds).toContain('q1');
-          expect((afterAttempt.corrections as Record<string, unknown>).q1).toMatchObject({ verdict: 'correct', correctedAnswer: '9', note: '3乘3等于9' });
+          expect((afterAttempt.corrections as Record<string, unknown>).q1).toMatchObject({ verdict: 'correct', correctedAnswer: '9',
+            note: '3乘3等于9' });
 
           const afterGraph = await api('GET', '/api/knowledge/graph');
-          const cErrNode = (afterGraph.body.nodes as readonly { id: string; mastery: Record<string, unknown> }[]).find(n => n.id === id('cErr'))!;
+          const cErrNode = (afterGraph.body.nodes as readonly { id: string; mastery: Record<string, unknown> }[]).find(n =>
+            n.id === id('cErr'))!;
           expect(cErrNode.mastery).toMatchObject({
             status: 'fading',
             independentCount: 1,
@@ -366,7 +373,8 @@ it(
           expect(cErrNode.mastery.status).not.toBe('steady');
 
           const afterMem = await api('GET', '/api/memory/overview');
-          const afterWeak = (afterMem.body as { weaknessSummary: { priorityConcepts: readonly Record<string, unknown>[] } }).weaknessSummary.priorityConcepts.find(c => c.conceptId === id('cErr'));
+          const afterWeak = (afterMem.body as { weaknessSummary: { priorityConcepts: readonly Record<string,
+            unknown>[] } }).weaknessSummary.priorityConcepts.find(c => c.conceptId === id('cErr'));
           expect(afterWeak?.uncorrectedErrorCount ?? 0).toBe(0);
 
           // Backward compatibility: legacy boolean mark without correctedAnswer still works on q2.
