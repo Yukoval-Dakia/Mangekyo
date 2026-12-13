@@ -5,7 +5,7 @@ import {
   type SemanticTone, type TimelineNodeV2,
 } from '@mangekyo/presentation-runtime';
 import MathText from '../math-text.tsx';
-import { evaluateMathExpr } from '../../../shared/presentation/math-expr.ts';
+import { evaluateMathExpr } from '@mangekyo/presentation-runtime/math-expr';
 import {
   buildAxisTicks, formatReactiveScalar, formatTick, graphEdgeGeometry, isPresetActive,
   layoutGraph, readSketchPoints, resolveFieldRefPoints, roundScrubValue, scrubStepFor, sliceAnnotatedParagraph,
