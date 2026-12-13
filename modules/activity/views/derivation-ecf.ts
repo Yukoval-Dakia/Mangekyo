@@ -9,7 +9,7 @@ export type StepVerdict = {
   readonly stepIndex: number;
   readonly stepText: string;
   readonly status: DerivationStepStatus;
-  readonly tentative?: true;
+  readonly tentative?: boolean;
   readonly minimalQuestion?: string | undefined;
   readonly affectedByStep?: number | undefined;
 };

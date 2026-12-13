@@ -257,7 +257,7 @@ export type WorkbookV2Feedback = {
 export type StepVerdictWire = {
   readonly stepIndex: number; readonly stepText: string;
   readonly status: 'valid' | 'first_divergence' | 'carried_forward_valid' | 'unknown';
-  readonly tentative?: true;
+  readonly tentative?: boolean;
   readonly minimalQuestion?: string | undefined; readonly affectedByStep?: number | undefined;
 };
 

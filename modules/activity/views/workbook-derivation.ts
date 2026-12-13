@@ -1,10 +1,10 @@
-import type { AssessmentResult } from './assessment-values.ts';
 import {
   buildDerivationEcfView, revalidateRepairedChain, stepValidityAgainstReference, submittedSteps,
   type DerivationStepInput, type StepVerdict,
 } from './derivation-ecf.ts';
 import { optionalRecord } from './validation.ts';
 import { normalizeExactWorkbookAnswer } from './workbook-reference-values.ts';
+import { reviewedSteps, type StepAssessment } from './workbook-step-checks.ts';
 import type { WorkbookAnswer, WorkbookAttempt, WorkbookRubricAssessmentView } from './workbook-values.ts';
 
 type StepCorrection = { repairedStepIndex?: number; correctedAnswer?: WorkbookAnswer; verdict?: string };
@@ -15,14 +15,14 @@ const hasCalculations = (steps: readonly DerivationStepInput[]) => steps.filter(
 const NEGATED_STEP_FAULT = /(?:没|无|未|非|不(?:存在|是|算|会)?$)/u;
 const STEP_FAULT = /第\s*(\d+)\s*步([^，,；;。！？\n第]{0,20}?)(?:错|漏|不符|不成立|偏差|有误)/gu;
 
-function markedStep(comments: readonly string[], count: number) {
+function markedStep(comments: readonly string[], count: number, reviewed: ReadonlyMap<number, boolean>) {
   let earliest: number | undefined;
   for (const comment of comments) {
     for (const clause of comment.split(/[，,；;。！？\n]/u)) {
       for (const match of clause.matchAll(STEP_FAULT)) {
         if (NEGATED_STEP_FAULT.test(match[2]!.trim())) continue;
         const index = Number(match[1]) - 1;
-        if (index >= 0 && index < count && (earliest === undefined || index < earliest)) {
+        if (index >= 0 && index < count && !reviewed.get(index) && (earliest === undefined || index < earliest)) {
           earliest = index;
         }
       }
@@ -50,7 +50,7 @@ function closestReference(steps: readonly DerivationStepInput[], references: rea
 /** 只从已获准订正的冻结作答投影。评语仅用于定位，不把私有评分依据带回卷面。 */
 export function workbookStepVerdicts(
   attempt: WorkbookAttempt, itemId: string, grades: readonly WorkbookRubricAssessmentView[],
-  formal?: AssessmentResult, correction?: StepCorrection,
+  formal?: StepAssessment, correction?: StepCorrection,
 ): readonly StepVerdict[] {
   const steps = submittedSteps(attempt.answers[itemId]);
   if (steps.length < 2) return [];
@@ -81,11 +81,16 @@ export function workbookStepVerdicts(
   const explanation = feedback?.explanation;
   if (explanation && hasCalculations(submittedSteps(explanation))) solutions.push(explanation);
   const reference = closestReference(steps, solutions);
-  const marked = markedStep(comments, steps.length);
+  const { reviewed, hasChecks, numbered } = reviewedSteps(steps, itemId, grade, formal, item?.criteria);
+  const failed = steps.findIndex((_, i) => reviewed.get(i) === false);
+  const textStep = markedStep(comments, steps.length, reviewed);
+  const marked = failed >= 0 ? failed : textStep;
+  if (marked === undefined && hasChecks) return [];
   const explicit = /推导|列式|求证|证明|演算/u.test(question.prompt);
-  if (!hasCalculations(steps) && !explicit && marked === undefined && !hasCalculations(reference)) return [];
+  if (!hasCalculations(steps) && !explicit && !hasCalculations(reference) && !numbered && textStep === undefined) return [];
 
-  const compared = stepValidityAgainstReference(steps, reference, sameStep);
+  const compared = stepValidityAgainstReference(steps, reference, sameStep).map((s, i) =>
+    reviewed.has(i) ? { ...s, valid: reviewed.get(i) } : s);
   const mismatch = compared.findIndex(s => s.valid === false);
   // 优先使用明确的逐步评阅依据；仅靠参考文本差异或整题错判时保持 tentative，避免把数学等价写法钉死为错误。
   const index = marked !== undefined ? marked : mismatch >= 0 ? mismatch : steps.length - 1;
@@ -104,6 +109,8 @@ export function workbookStepVerdicts(
     minimalQuestion,
   });
   const verdicts = base.stepVerdicts.map(v => {
+    if (reviewed.get(v.stepIndex)) return { stepIndex: v.stepIndex, stepText: v.stepText, status: 'valid' as const };
+    if (v.stepIndex === failed) return { ...v, tentative: false };
     if (v.stepIndex < index && !compared[v.stepIndex]?.valid) return { ...v, status: 'unknown' as const };
     return tentative && v.stepIndex === index ? { ...v, tentative: true as const } : v;
   });

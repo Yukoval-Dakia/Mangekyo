@@ -96,3 +96,22 @@ describe('MAN-120 multi-step derivation ECF panel', () => {
     await view.unmount();
   });
 });
+
+it('MAN-273 只标红已确认的第 2 步，第 3 步满分时不提示牵连或修补', async () => {
+  const view = await mountComponent(
+    <FocusedQuestionCard paperId="p1" paperRev={1} index={0} total={1} question={QUESTION} answer="" onAnswer={() => {}}
+      submitted onRepairStep={vi.fn()} stepVerdicts={[
+        { stepIndex: 0, stepText: 'E=BLv', status: 'valid' },
+        { stepIndex: 1, stepText: 'I=ER', status: 'first_divergence', tentative: false },
+        { stepIndex: 2, stepText: 'W=Q', status: 'valid' },
+      ]} />,
+  );
+  try {
+    const panel = view.container.querySelector('.wbv2-ecf')!;
+    expect(panel.textContent).toContain('首个分岔点在第 2 步');
+    expect(panel.querySelectorAll('.is-divergence')).toHaveLength(1);
+    expect(panel.querySelector('.is-divergence')?.textContent).toContain('I=ER');
+    expect(panel.querySelector('li:last-child.is-valid')?.textContent).toBe('✓W=Q');
+    expect(panel.querySelectorAll('button')).toHaveLength(1);
+  } finally { await view.unmount(); }
+});

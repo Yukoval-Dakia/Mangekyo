@@ -493,7 +493,7 @@ const readPaperOrNull = async (tx: k.ReadTransaction, id: k.FactId): Promise<wb.
 const formalAssessment = async (tx: k.ReadTransaction, paper: wb.WorkbookPaper, ref: { id: k.FactId; rev: k.Revision }) => {
   if (!paper.assessmentRelease) return;
   const view = await readWorkbookAssessment(tx, paper.assessmentRelease, ref);
-  return { view, result: 'result' in view ? view.result : undefined };
+  return { view, result: 'result' in view ? { ...view.result, receipts: view.receipts } : undefined };
 };
 
 async function visiblePaperHints(tx: k.ReadTransaction, paperId: k.FactId, base: WorkbookDetailWithAssessment) {
