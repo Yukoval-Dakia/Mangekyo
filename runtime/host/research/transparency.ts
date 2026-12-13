@@ -49,6 +49,7 @@ import type { TextbookPulseHost } from '../knowledge/textbook.ts';
 import { readAiActivity } from './ai-activity.ts';
 import { readAuthorizedRetention } from '../knowledge/learner-radar.ts';
 import { finiteProbability, MS_PER_DAY } from './research-shared.ts';
+import { openOvernightDigest } from './overnight-digest.ts';
 
 const paperTypes = new Set<string>([workbookPaperType, retentionPaperType, posttestIssuanceType]);
 
@@ -317,8 +318,12 @@ export function openTransparency(
   db: Db,
   pulseHost?: TextbookPulseHost,
   learner: LearnerId = studioLearner,
-  extras?: { readonly gardening?: (tx: ReadTransaction, check: ExternalSourceCheck) => Promise<unknown> },
+  extras?: {
+    readonly gardening?: (tx: ReadTransaction, check: ExternalSourceCheck) => Promise<unknown>;
+    readonly carePaused?: (tx: ReadTransaction) => Promise<boolean>;
+  },
 ) {
+  const overnight = openOvernightDigest({ db, learner, ...(extras?.carePaused ? { carePaused: extras.carePaused } : {}) });
   const readScope = <T>(run: (tx: ReadTransaction, check: ExternalSourceCheck) => Promise<T>) =>
     externalSourceReadScope(db, learner, { readOnly: true }).read(run);
   const gatedReader = (tx: ReadTransaction, readers: ReturnType<typeof snapshotFactReaders>, use: string, check: ExternalSourceCheck) =>
@@ -516,5 +521,7 @@ export function openTransparency(
       }),
 
     aiActivity: () => readScope((tx, check) => readAiActivity(tx, new Date().toISOString(), check)),
+    overnightDigest: overnight.read,
+    undoOvernight: overnight.undo,
   };
 }

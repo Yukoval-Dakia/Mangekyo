@@ -24,6 +24,7 @@ import {
   type TodayMode, type TodayPlanV2, type TodaySurfaceProps,
 } from './today-types';
 import { TodayCoPilotPanel } from './TodayCoPilotPanel';
+import { OvernightDigestNote } from './OvernightDigestNote';
 import {
   classifyExamLossScopes, FocusRoomCard, FocusTaskCard, OfflinePackCard, PostExamRecoveryCard,
   ReadyMemorizeItem, ReadyTaskItem, ResumeCard, TodayArrangementPanel, TodayEmptyStart,
@@ -552,6 +553,7 @@ export function TodaySurface({
       )}
 
       <div className="tv2-body m3-calm-crossfade" data-roam={roamActive ? 'true' : 'false'}>
+        {!offline && !plan.paused && <OvernightDigestNote onNavigate={onNavigate} />}
         <ExamTaperSection
           plan={plan} evening={evening} offline={offline}
           mode={mode} {...(duration ? { duration } : {})} {...(onNavigate ? { onNavigate } : {})}
