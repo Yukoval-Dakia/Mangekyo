@@ -23,10 +23,10 @@ type MergeResult =
   | { pageId: string; undo_token: string }
   | { pageId: string; proposalId: string; blockId: string; before: string; addition: string };
 
-export function CaptureReceipt({ initial, updated, dismiss, embedded, progress, openOriginal }: {
+export function CaptureReceipt({ initial, updated, dismiss, embedded, progress, onNavigate, sealedBox }: {
   progress: IntakeMetadata | undefined;
   initial: IntakeMetadata; updated: (next: IntakeMetadata) => void; dismiss: () => void; embedded: boolean;
-  openOriginal?: (() => void) | undefined;
+  onNavigate?: ((href: string) => void) | undefined; sealedBox?: boolean;
 }) {
   const [local, setMeta] = useState(initial);
   const managed = progress?.id === local.id;
@@ -37,7 +37,11 @@ export function CaptureReceipt({ initial, updated, dismiss, embedded, progress, 
   const [message, setMessage] = useState('');
   const panel = useRef<HTMLDivElement>(null);
   const path = '/materials/' + encodeURIComponent(meta.id);
-  const receipt = meta.captureReceipt;
+  const block = meta.blocks?.[0]?.id;
+  const href = '/materials/saved/' + encodeURIComponent(meta.id);
+  const failed = meta.extraction?.status === 'failed' && !meta.extraction.characterCount;
+  const retained = failed && meta.extraction.method === 'learner' && meta.purposePreset === 'save_only';
+  const receipt = sealedBox || meta.purposePreset === 'turn_only' ? undefined : meta.captureReceipt;
   const learning = receipt?.state === 'learning' ? receipt : undefined;
   const concept = learning?.matchedConcept;
   const original = [meta.learnerNote, meta.fullText].filter(Boolean).join('\n').trim();
@@ -64,7 +68,9 @@ export function CaptureReceipt({ initial, updated, dismiss, embedded, progress, 
 
   async function change(suffix: string, fields: object) {
     const next = await apiPost<IntakeMetadata>(path + suffix, { expectedRev: meta.revision, ...fields });
-    if (next.id !== meta.id || next.captureReceipt?.state !== 'learning') throw new Error('暂时无法确认学习用途。');
+    const authorized = meta.kind === 'url' ? next.kind === 'url' && next.purposePreset === 'learning'
+      : next.captureReceipt?.state === 'learning';
+    if (next.id !== meta.id || !authorized) throw new Error('暂时无法确认学习用途。');
     setMeta(next);
     if (panel.current) updated(next);
   }
@@ -108,10 +114,21 @@ export function CaptureReceipt({ initial, updated, dismiss, embedded, progress, 
   const merge = actions.find(a => a.kind === 'merge_textbook');
   return (
     <div ref={panel} className="m3-capture-receipt" data-state="synced" aria-live="polite" role="status">
-      <strong>{learning ? '已收好，可以开始学习' : '已仅保存原件'}</strong>
+      <strong>{meta.kind === 'url' ? '公开链接已保存，未读取网页'
+        : failed && !retained ? '原件已保存，但未能自动识别出文字'
+          : learning || meta.purposePreset === 'learning' ? '已收好，可以开始学习'
+            : meta.purposePreset === 'turn_only' ? '已收好，仅本轮使用' : '已仅保存原件'}</strong>
+      {failed && !retained && (
+        <Banner tone="amber">
+          {meta.extraction.method === 'vision' && '本机未识别出文字。'}
+          可在材料详情查看原件，手动补充文字{meta.canRetryVision && '或重试识别'}。
+        </Banner>
+      )}
       <span className="m3-capture-receipt-copy">
         {meta.pageCount && meta.pageCount > 1 ? `${meta.pageCount} 页` : '1 份'}「{meta.title}」
-        {!learning && '仅本人可回看，未交给教研团。'}
+        {meta.purposePreset === 'save_only' && '仅本人可回看，未交给教研团。'}
+        {retained && '按你的选择，未安排文字识别。'}
+        {meta.kind === 'url' && meta.purposePreset === 'learning' && '已允许学习使用，可在材料详情选择「读取链接」。'}
       </span>
       {meta.learnerNote && <span className="m3-capture-receipt-note">你的原话已存：{meta.learnerNote}</span>}
       {learning && concept && (
@@ -123,7 +140,7 @@ export function CaptureReceipt({ initial, updated, dismiss, embedded, progress, 
             title="改挂到概念包" onChange={items => { if (items[0]) void link(items[0].id); }}
           />
           {learning.extractionPending && <span className="m3-capture-hint">正在识别原件，收起后也会继续。</span>}
-          {!learning.extractionPending && !original && <span className="m3-capture-hint">未识别出文字，可在材料详情补充原文。</span>}
+          {!failed && !learning.extractionPending && !original && <span className="m3-capture-hint">未识别出文字，可在材料详情补充原文。</span>}
           {merge && !result && !message && <span className="m3-capture-hint">
             {merge.autonomy === 'yellow_l2' ? '这一处有本人标记，先对比再决定。'
               : merge.pageId ? '追加到原段后，10 秒内可撤回。' : '将为这个主题新建一页，可撤回。'}
@@ -147,7 +164,7 @@ export function CaptureReceipt({ initial, updated, dismiss, embedded, progress, 
       <div className="m3-capture-receipt-actions">
         {receipt?.state === 'saved_only' && receipt.canUpgradeToLearning && (
           <Button size="sm" variant="tonal" loading={busy} onClick={() => void run(() => change('/enable-learning', {}))}>
-            现在让教研团吸收
+            {meta.kind === 'url' ? '允许学习使用' : '现在让教研团吸收'}
           </Button>
         )}
         {actions.map((action, index) => {
@@ -156,7 +173,10 @@ export function CaptureReceipt({ initial, updated, dismiss, embedded, progress, 
           return <Button key={action.kind} size="sm" variant={index ? 'text' : 'tonal'} onClick={() => perform(action)}
             disabled={busy || (!original && action.kind !== 'link_concept_bundle')}>{action.label}</Button>;
         })}
-        {openOriginal && <Button size="sm" variant="text" onClick={openOriginal}>打开材料</Button>}
+        {!!meta.questionCards?.length &&
+          <Button size="sm" href={href + '#intake-question-cards'} onNavigate={onNavigate}>开始作答</Button>}
+        <Button size="sm" variant="tonal" href={block ? href + '#' + encodeURIComponent(block) : href}
+          onNavigate={onNavigate}>查看材料</Button>
         <Button size="sm" variant="text" onClick={dismiss}>收好了</Button>
       </div>
     </div>

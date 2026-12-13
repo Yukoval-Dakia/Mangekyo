@@ -121,6 +121,23 @@ describe('MAN-4 client-store, offline-outbox, and unified SSE', () => {
     expect(calls).toEqual([['/api/memorize/encounter', '0'], ['/api/today/rules', '0']]);
   });
 
+  it('replays a link as an address and rejects a plain text receipt', async () => {
+    const text = 'https://example.org/lecture#one';
+    await enqueue({ kind: 'material', id: submissionId(), title: '讲义', text, purposePreset: 'save_only' });
+    let kind = 'text';
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/lifecycle') return lifecycleResp('0');
+      expect(url).toBe('/api/intake');
+      const file = (init?.body as FormData).get('file') as File;
+      expect(file.type).toBe('text/uri-list');
+      expect(await file.text()).toBe(text);
+      return okJson({ id: '01ARZ3NDEKTSV4RRFFQ69G5FAV', kind, text, purposePreset: 'save_only' }, '0');
+    }));
+    expect(await synchronizeQueue()).toMatchObject({ sent: 0 });
+    kind = 'url';
+    expect(await synchronizeQueue()).toMatchObject({ sent: 1 });
+  });
+
   it('replays explicit learning pages and keeps a mismatched receipt pending', async () => {
     const files = [new File(['one'], '01.png'), new File(['two'], '02.png')];
     await enqueue({ kind: 'paper-capture', id: submissionId(), files, purposePreset: 'learning', extraction: 'vision_llm' });

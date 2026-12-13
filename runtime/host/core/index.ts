@@ -9,6 +9,7 @@ export * from './http-kit.ts';
 export * from './identity.ts';
 export * from './intake.ts';
 export * from './intake-lifecycle.ts';
+export { projectLinkSource } from './intake-link.ts';
 export { projectVoiceSource, voiceSource } from './intake-voice-source.ts';
 export * from './intake-vision.ts';
 export * from './onboarding.ts';

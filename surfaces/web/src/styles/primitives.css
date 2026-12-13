@@ -585,11 +585,11 @@ mark.mk-hl {
     transform: translateY(104%);
   }
   .m3-sheet--bottom[data-open="true"] { transform: translateY(0); }
-  .m3-dialog--bottom {
+  .m3-dialog--bottom, .m3-dialog[data-mobile-mode="bottom-sheet"] {
     width: 100vw; max-width: 100vw; max-height: min(88dvh, calc(100dvh - 16px)); margin: auto 0 0;
     border-radius: var(--shape-xl) var(--shape-xl) 0 0; transform: translateY(100%);
   }
-  .m3-dialog--bottom[open] { transform: translateY(0); }
+  .m3-dialog--bottom[open], .m3-dialog[data-mobile-mode="bottom-sheet"][open] { transform: translateY(0); }
   .settings-dialog { border-radius: 24px; padding: 20px; }
   .m3e-disclosure-body { padding: 4px 14px 16px; }
 }

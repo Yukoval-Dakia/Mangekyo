@@ -3,6 +3,9 @@ import { markdownHeading } from '../../../shared/presentation/intake-title.ts';
 import { apiFetch, ApiError, formatLearnerError, submissionId } from '../api';
 import { Dictation } from '../classroom-voice';
 import { bindDeletionWatermark, subscribeDeletionWatermark, synchronizeDeletion, verifyGenerationReceipt } from '../deletion-watermark';
+import { captureTextFile, isLinkText } from '../intake-content';
+import { formatFileSize } from '../today-v2/shared';
+import { ConnectedGroup } from './ConnectedGroup';
 import { Icon } from '../icons';
 import type { IntakeMetadata } from '../intake';
 import { isTransientPurpose, purposePresets, readStoredPurpose, rememberPurpose, type IntakePurpose, type TemporaryIntakeReceipt,
@@ -24,25 +27,31 @@ export interface UnifiedCaptureResult {
   readonly temporary?: TemporaryIntakeReceipt; readonly offlineQueued?: boolean; readonly sealedBox?: boolean;
 }
 
-type BatchReceipt = {
-  readonly metadata?: IntakeMetadata;
-  readonly state: 'stored-local' | 'synced';
-  readonly id?: string; readonly href?: string;
-  readonly recognizeOffline?: boolean; readonly pageCount: number | null; readonly note?: string; readonly title: string;
-};
+type BatchReceipt =
+  | { metadata: IntakeMetadata; href: string; sealedBox: boolean }
+  | { title: string; recognizeOffline: boolean; link: boolean };
 
 export interface UnifiedCaptureSheetProps {
   progress?: IntakeMetadata | undefined;
-  open?: boolean; embedded?: boolean; initialTitle?: string; initialSealedBox?: boolean;
-  defaultPurpose?: IntakePurpose; onPurposeChange?: (purpose: IntakePurpose) => void;
-  draftKey?: string; titleDraftKey?: string; showTitleInput?: boolean;
+  open?: boolean; embedded?: boolean; defaultPurpose?: IntakePurpose; draftKey?: string;
   onClose?: () => void; onSaved?: (result: UnifiedCaptureResult) => void; onNavigate?: (href: string) => void;
 }
 
 export function suggestedCaptureTitle(text: string, file?: File): string {
   if (file) return /\.(?:txt|md|markdown)$/i.test(file.name) ? '' : file.name.replace(/\.[^.]+$/, '');
-  if (LINK_RE.test(text)) return text.slice(0, 240).toWellFormed();
-  return markdownHeading(text) ?? text.trimStart().split(/[\r\n]/, 1)[0]!.slice(0, 60).toWellFormed();
+  if (isLinkText(text)) return text.slice(0, 240).toWellFormed();
+  return markdownHeading(text, true) ?? '课后速记';
+}
+
+function previewKind(text: string, file?: File) {
+  if (!file && isLinkText(text)) return '公开链接';
+  const sample = file?.name ?? text.slice(0, 120);
+  const topic = /错题|错因|订正/.test(sample) ? '错题'
+    : /试卷|试题|考试|测试卷|模拟卷/.test(sample) ? '试卷'
+      : /讲义|课件/.test(sample) ? '讲义' : /笔记|速记/.test(sample) ? '笔记' : '';
+  const format = !file ? '' : isPhoto(file) ? '照片'
+    : file.type === 'application/pdf' || /\.pdf$/i.test(file.name) ? 'PDF' : '文档';
+  return [topic, format].filter(Boolean).join(' · ') || '笔记';
 }
 
 const ACCEPTED = '.pdf,.png,.jpg,.jpeg,.webp,.heic,.heif,.avif,.tif,.tiff,.txt,.md,.markdown';
@@ -51,12 +60,11 @@ const MAX_PAGES = 6;
 const MAX_MULTI_BYTES = 60 * 1024 * 1024;
 const VISION_TYPES = new Set(['image/png', 'image/jpeg', 'image/heic', 'image/heif', 'image/avif', 'image/tiff', 'image/webp']);
 const IMAGE_EXT = /\.(?:png|jpe?g|webp|heic|heif|avif|tiff?)$/i;
-const LINK_RE = /^https?:\/\/\S+$/i;
 const isPhoto = (f: File) => f.type.startsWith('image/') || IMAGE_EXT.test(f.name);
 const needsVision = (f: File) => VISION_TYPES.has(f.type) || f.type === 'application/pdf' || /\.pdf$/i.test(f.name) || IMAGE_EXT.test(f.name);
 
 async function postVoice<T>(path: string, input: object, watermark: string, signal: AbortSignal): Promise<T> {
-  const current = await synchronizeDeletion();
+  const current = await synchronizeDeletion(signal);
   if (current !== watermark) throw new Error('删除状态已变化，请重新录制。');
   const response = await apiFetch(path, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -69,13 +77,16 @@ async function postVoice<T>(path: string, input: object, watermark: string, sign
 }
 
 export async function submitIntake({
-  id, purposePreset, extraction, title, note, files, text, signal,
+  id, purposePreset, extraction, title, note, files, text, signal, question = false,
 }: {
   id: string; purposePreset: IntakePurpose; extraction: 'vision_llm' | 'local'; title: string;
-  note?: string | undefined; files: readonly File[]; text: string; signal: AbortSignal;
+  note?: string | undefined; files: readonly File[]; text: string; signal: AbortSignal; question?: boolean;
 }) {
+  const link = !question && !files.length && isLinkText(text);
+  if (link && purposePreset === 'ephemeral_24h') throw new Error('阅后即焚不读取网页，请粘贴需要的正文。');
   const watermark = bindDeletionWatermark(id);
-  await synchronizeDeletion();
+  await synchronizeDeletion(signal);
+  signal.throwIfAborted();
   const form = new FormData();
   form.set('extraction', extraction);
   form.set('purposePreset', purposePreset);
@@ -84,7 +95,8 @@ export async function submitIntake({
   form.set('title', title);
   if (note) form.set('learnerNote', note);
   if (files.length > 1) for (const f of files) form.append('files', f);
-  else form.set('file', files[0] ?? new File([text], '交入文本.txt', { type: 'text/plain' }));
+  else if (question) form.set('file', new File([text], '仅本轮提问.txt', { type: 'text/plain' }));
+  else form.set('file', files[0] ?? captureTextFile(text));
   const response = await apiFetch('/api/intake', { method: 'POST', body: form, signal });
   verifyGenerationReceipt(response, watermark);
   if (!response.ok) {
@@ -97,6 +109,7 @@ export async function submitIntake({
   const value = (await response.json()) as IntakeMetadata | TemporaryIntakeReceipt;
   if (
     value.purposePreset !== purposePreset ||
+    (link && (!('kind' in value) || value.kind !== 'url' || value.text !== text)) ||
     (value.purposePreset === 'ephemeral_24h' ? !value.shredded : !value.id || (files.length > 1 && value.pageCount !== files.length))
   ) throw new Error('还不能确认这次交入是否成功，草稿已保留。');
 
@@ -104,16 +117,14 @@ export async function submitIntake({
 }
 
 export function UnifiedCaptureSheet({
-  open = true, embedded = false, initialTitle = '', initialSealedBox = false, defaultPurpose,
-  onPurposeChange, draftKey = 'draft:quick-capture:text', titleDraftKey, showTitleInput = false,
+  open = true, embedded = false, defaultPurpose, draftKey = 'draft:quick-capture:text',
   onClose, onSaved, onNavigate, progress,
 }: UnifiedCaptureSheetProps) {
   const [savedText, setSavedText, clearText] = usePersistentDraft(draftKey);
-  const [savedTitle, setSavedTitle, clearTitle] = usePersistentDraft(titleDraftKey ?? 'draft:quick-capture:title', initialTitle);
-  const [temporaryDraft, setTemporaryDraft] = useState<{ text: string; title: string } | null>(null);
+  const [temporaryDraft, setTemporaryDraft] = useState<string | null>(null);
   const [files, setFiles] = useState<File[]>([]);
   const [previews, setPreviews] = useState<string[]>([]);
-  const [sealedBox, setSealedBox] = useState(initialSealedBox);
+  const [sealedBox, setSealedBox] = useState(false);
   const [purposeOverride, setPurposeOverride] = useState<IntakePurpose | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -133,27 +144,21 @@ export function UnifiedCaptureSheet({
   const effectivePurpose: IntakePurpose = sealedBox ? 'save_only' : (purposeOverride ?? savedPurpose);
 
   const ephemeral = effectivePurpose === 'ephemeral_24h';
-  const text = temporaryDraft?.text ?? savedText;
-  const title = temporaryDraft?.title ?? savedTitle;
-  function setText(next: string) {
-    if (ephemeral) setTemporaryDraft({ text: next, title });
-    else setSavedText(next);
-  }
-  function setTitle(next: string) {
-    if (ephemeral) setTemporaryDraft({ text, title: next });
-    else setSavedTitle(next);
-  }
+  const text = temporaryDraft ?? savedText;
+  const trimmed = text.trim();
+  const link = !files.length && isLinkText(trimmed);
+  const url = link && URL.canParse(trimmed) ? new URL(trimmed) : null;
+  const domain = url && !url.username && !url.password ? url.hostname : '';
+  const setText = ephemeral ? setTemporaryDraft : setSavedText;
   useEffect(() => {
-    if (ephemeral && (savedText || savedTitle)) {
-      setTemporaryDraft({ text, title });
+    if (ephemeral && savedText) {
+      setTemporaryDraft(text);
       clearText();
-      clearTitle();
-    } else if (!ephemeral && temporaryDraft) {
-      setSavedText(text);
-      setSavedTitle(title);
+    } else if (!ephemeral && temporaryDraft !== null) {
+      setSavedText(temporaryDraft);
       setTemporaryDraft(null);
     }
-  }, [ephemeral, savedText, savedTitle, temporaryDraft, text, title, clearText, clearTitle, setSavedText, setSavedTitle]);
+  }, [ephemeral, savedText, temporaryDraft, text, clearText, setSavedText]);
 
   useEffect(() => () => reqRef.current?.abort(), []);
   useEffect(() => subscribeDeletionWatermark(() => setReceipt(null)), []);
@@ -164,6 +169,7 @@ export function UnifiedCaptureSheet({
   }, [files]);
 
   function addFiles(incoming: readonly File[]) {
+    if (busy) return;
     setError('');
     setNotice('');
     if (!incoming.length) return;
@@ -210,18 +216,13 @@ export function UnifiedCaptureSheet({
     setPurposeOverride(null);
     setFiles([]);
     clearText();
-    if (titleDraftKey) clearTitle();
   }
 
-  function showReceipt(value: IntakeMetadata, title: string, pageCount: number | null, note?: string) {
-    const blockId = value.blocks?.[0]?.id;
-    const hash = blockId ? `#${encodeURIComponent(blockId)}` : '';
-    const href = `/materials/saved/${encodeURIComponent(value.id)}${hash}`;
-    setReceipt({
-      state: 'synced', id: value.id, href, metadata: value, pageCount: value.pageCount ?? pageCount,
-      title: value.title || title, ...(note ? { note } : {}),
-    });
-    return { id: value.id, href, metadata: value, sealedBox };
+  function showReceipt(metadata: IntakeMetadata) {
+    const block = metadata.blocks?.[0]?.id;
+    const href = '/materials/saved/' + encodeURIComponent(metadata.id) + (block ? '#' + encodeURIComponent(block) : '');
+    setReceipt({ metadata, href, sealedBox });
+    onSaved?.({ id: metadata.id, href, metadata, sealedBox });
   }
 
   async function confirmVoice({ audioRef, watermark }: { audioRef: string; watermark: string }, transcript: string) {
@@ -239,8 +240,7 @@ export function UnifiedCaptureSheet({
       if (value.kind !== 'voice' || value.purposePreset !== effectivePurpose || !value.captureReceipt || !value.id) {
         throw new Error('还不能确认这次口述是否保存成功，草稿已保留。');
       }
-      const result = showReceipt(value, '口述', null);
-      if (embedded) onSaved?.(result);
+      showReceipt(value);
       return true;
     } catch (failure) {
       setError(formatLearnerError(failure, '口述尚未确认，转写草稿已保留。'));
@@ -253,12 +253,13 @@ export function UnifiedCaptureSheet({
   async function runSubmit(purposePreset: IntakePurpose) {
     const useVision = purposePreset === 'learning' && hasImage;
     const extraction = useVision ? 'vision_llm' : 'local';
-    const trimmed = text.trim();
     if (busy || (!trimmed && !files.length)) return;
     if (files.length > 1 && files.reduce((s, f) => s + f.size, 0) > MAX_MULTI_BYTES) {
       return setError('多页合并总大小超过 60 MB，请分批交入。');
     }
-    const note = files.length > 0 && trimmed && !LINK_RE.test(trimmed) ? text : undefined;
+    if (link && ephemeral) return setError('阅后即焚不读取网页，请粘贴需要的正文。');
+    if (link && !domain) return setError('请检查链接地址。');
+    const note = files.length > 0 && trimmed ? text : undefined;
     if (note && note.length > 240) return setError('附带备注最多 240 字，请精简后再交入（不自动截断）。');
 
     setBusy(true);
@@ -269,61 +270,65 @@ export function UnifiedCaptureSheet({
     const ctrl = new AbortController();
     reqRef.current = ctrl;
 
-    const rawTitle = (showTitleInput ? title.trim() : '') || suggestedCaptureTitle(trimmed, files[0]);
-    const displayTitle = rawTitle || files[0]?.name || '课后速记';
-    const finalTitle = sealedBox && !rawTitle.startsWith('【考后封存】') ? `【考后封存】${displayTitle}` : rawTitle;
-    const fingerprint = JSON.stringify([purposePreset, extraction, trimmed, finalTitle, files.map(f => [f.name, f.size, f.lastModified])]);
-    if (!batchRef.current || batchRef.current.fingerprint !== fingerprint) batchRef.current = { fingerprint, id: submissionId() };
-    const id = batchRef.current.id;
-    const finish = (result: UnifiedCaptureResult) => {
-      batchRef.current = null;
-      if (embedded) onSaved?.(result);
-    };
-
+    const stopped = new Promise<never>((_, reject) => {
+      ctrl.signal.addEventListener('abort', () => reject(ctrl.signal.reason), { once: true });
+    });
+    const timeout = link ? window.setTimeout(() => ctrl.abort(), 30_000) : undefined;
     try {
+      const rawTitle = suggestedCaptureTitle(trimmed, files[0]);
+      const displayTitle = rawTitle || files[0]?.name || '课后速记';
+      const finalTitle = sealedBox && !rawTitle.startsWith('【考后封存】') ? `【考后封存】${displayTitle}` : rawTitle;
+      const attachments = files.map(f => [f.name, f.size, f.lastModified]);
+      const fingerprint = JSON.stringify([purposePreset, extraction, trimmed, finalTitle, attachments]);
+      if (batchRef.current?.fingerprint !== fingerprint) batchRef.current = { fingerprint, id: submissionId() };
+      const id = batchRef.current.id;
       if (!navigator.onLine) {
         if (purposePreset === 'ephemeral_24h') throw new Error('阅后即焚的内容不会保存在本机，请联网后使用。');
         if (purposePreset !== 'save_only' && purposePreset !== 'learning') throw new Error('当前用途需要联网。');
         const pending = { id, title: finalTitle, purposePreset, extraction } as const;
         const learnerNote = note ? { learnerNote: note } : {};
-        await enqueue(files.length > 1 ? { ...pending, ...learnerNote, kind: 'paper-capture', files }
+        const queued = enqueue(files.length > 1 ? { ...pending, ...learnerNote, kind: 'paper-capture', files }
           : files[0] ? { ...pending, ...learnerNote, kind: 'file', file: files[0] }
             : { ...pending, kind: 'material', text: trimmed },
         );
+        await Promise.race([queued, stopped]);
         clearDraft();
-        setReceipt({ state: 'stored-local', recognizeOffline: useVision, pageCount: files.length || 1,
-          title: finalTitle || displayTitle, ...(note ? { note } : {}),
-        });
-        finish({ id, offlineQueued: true, sealedBox });
+        setReceipt({ title: finalTitle || displayTitle, recognizeOffline: useVision, link });
+        batchRef.current = null;
+        onSaved?.({ id, offlineQueued: true, sealedBox });
         return;
       }
-      const value = await submitIntake({
+      const upload = submitIntake({
         id, purposePreset, extraction, title: finalTitle, note, files, text: trimmed, signal: ctrl.signal,
       });
+      const value = await Promise.race([upload, stopped]);
+      batchRef.current = null;
       clearDraft();
       if (value.purposePreset === 'ephemeral_24h') {
         setTemporaryText(value.text);
         setNotice('临时原件已销毁。');
-        finish({ temporary: value, sealedBox });
-        if (!embedded) onSaved?.({ temporary: value, sealedBox });
+        onSaved?.({ temporary: value, sealedBox });
       } else {
-        const pageCount = value.original.mediaType === 'application/pdf' ? null : files.length || 1;
-        finish(showReceipt(value, finalTitle, pageCount, note));
+        showReceipt(value);
       }
     } catch (failure) {
-      setError(formatLearnerError(failure, '交入尚未确认，草稿与附件已保留，请重试。'));
+      setError(ctrl.signal.aborted ? '已停止等待，草稿还在。可在材料库核对，或重试交入。'
+        : formatLearnerError(failure, '交入尚未确认，草稿与附件已保留，请重试。'));
     } finally {
+      window.clearTimeout(timeout);
+      reqRef.current = null;
       setBusy(false);
     }
   }
 
   const formId = embedded ? 'unified-capture-embedded' : 'unified-capture-sheet';
-  const canSubmit = !busy && (Boolean(text.trim()) || files.length > 0);
-  const submitButtons = (
+  const canSubmit = !busy && !(link && ephemeral) && (Boolean(trimmed) || files.length > 0);
+  const submitButtons = (<>
+    {busy && navigator.onLine && <Button variant="text" onClick={() => reqRef.current?.abort()}>停止等待</Button>}
     <Button variant="filled" type="submit" form={formId} loading={busy} disabled={!canSubmit}>
       {busy ? '正在交入…' : sealedBox ? '安全封存' : '按此用途交入'}
     </Button>
-  );
+  </>);
 
   const body = (
     <form
@@ -335,14 +340,10 @@ export function UnifiedCaptureSheet({
       onDragLeave={e => onDrag('leave', e)} onDrop={e => onDrag('drop', e)}
     >
       <div className="m3-capture-slot1" aria-label="课后 60 秒速记入口">
-        <div className="m3-capture-slot1-head">
-          <Chip tone="sage">课后 60 秒速记</Chip>
-          <span className="m3-capture-slot1-copy">先开口说两句，或拍黑板 / 作业单 / 目录 · 选择学习用途后可同步校内进度与划题</span>
-        </div>
         <div className="m3-capture-slot1-actions">
           <Dictation append={spoken => setText((text ? `${text}\n` : '') + spoken)} />
           <Button variant="tonal" size="sm" icon={<Icon name="document" />} disabled={busy} onClick={() => camRef.current?.click()}>
-            拍黑板 / 作业单 / 目录
+            拍照
           </Button>
           <Button variant="tonal" size="sm" icon={<Icon name="plus" />} disabled={busy} onClick={() => fileRef.current?.click()}>{files.length ? `已选 ${files.length} 份` : '选图 / PDF'}</Button>
           <button type="button" className="m3-chip m3-chip--interactive" aria-pressed={sealedBox} disabled={busy} onClick={() => setSealedBox(v => !v)}>
@@ -356,9 +357,6 @@ export function UnifiedCaptureSheet({
         </div>
       </div>
       {sealedBox && <Banner tone="sage">已切为情绪安全封存盒：仅私人保存，不评分、不催练、不触发后台教研，等你心情平复再打开。</Banner>}
-      {showTitleInput && (
-        <input className="m3-capture-title" value={title} disabled={busy} maxLength={240} placeholder="给这份材料起个标题（可留空自动生成）" aria-label="材料标题" onChange={e => setTitle(e.target.value)} />
-      )}
       <textarea
         className="m3-capture-input" rows={embedded ? 3 : 4} autoFocus={!embedded} value={text} disabled={busy} maxLength={4000}
         onChange={e => setText(e.target.value)}
@@ -377,12 +375,20 @@ export function UnifiedCaptureSheet({
       />
       <input ref={camRef} type="file" hidden accept="image/*" capture="environment" multiple onChange={e => { addFiles(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
       <input ref={fileRef} type="file" hidden accept={ACCEPTED} multiple onChange={e => { addFiles(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
+      {(files.length > 0 || trimmed) && (
+        <div className="m3-capture-preview" aria-live="polite">
+          <Chip tone="sage">{previewKind(trimmed, files[0])}</Chip>
+          {link ? <span>{domain || '请检查链接地址'} · 仅保存地址，不会自动读取网页</span>
+            : files.length ? <span>{files.length > 1 ? '按页码合并，可用箭头调整顺序' : '可在上方附上备注'}</span>
+              : <span>{suggestedCaptureTitle(trimmed)} · {trimmed.length} 字</span>}
+        </div>
+      )}
       {files.length > 0 && (
         <div className="m3-capture-files" aria-label="已附文件">
           {files.map((f, idx) => (
             <div key={`${f.name}-${idx}`} className="m3-capture-pill">
-              {previews[idx] && <img src={previews[idx]} alt="" width={28} height={28} />}
-              <span>{files.length > 1 ? `${idx + 1}. ` : ''}{f.name}</span>
+              {previews[idx] && <img src={previews[idx]} alt="" width={64} height={64} />}
+              <span>{files.length > 1 ? `${idx + 1}. ` : ''}{f.name} · {formatFileSize(f.size)}</span>
               {files.length > 1 && (
                 <button type="button" disabled={busy || idx === 0} aria-label={`上移第 ${idx + 1} 页`} onClick={() => moveFile(idx, -1)}>↑</button>
               )}
@@ -401,13 +407,19 @@ export function UnifiedCaptureSheet({
       )}
       {!sealedBox && (
         <>
-          <PurposeCapsule value={effectivePurpose} disabled={busy} onChange={setPurposeOverride} />
-          <p className="m3-capture-privacy">{purposePresets[effectivePurpose].privacy}</p>
-          <Button variant="text" type="button" disabled={busy || effectivePurpose === savedPurpose} onClick={() => {
-            rememberPurpose(effectivePurpose);
-            setDevicePurpose(effectivePurpose);
-            onPurposeChange?.(effectivePurpose);
-          }}>设为默认</Button>
+          <ConnectedGroup<IntakePurpose> fill roving={!isTransientPurpose(effectivePurpose)}
+            ariaLabel="交入用途" value={effectivePurpose} onChange={setPurposeOverride}
+            options={(['save_only', 'learning'] as const).map(value => ({ value, label: purposePresets[value].label, disabled: busy }))}
+          />
+          <div className="m3-capture-footer">
+            <PurposeCapsule value={effectivePurpose} disabled={busy} onChange={setPurposeOverride} />
+            <Button variant="text" type="button" disabled={busy || effectivePurpose === savedPurpose} onClick={() => {
+              rememberPurpose(effectivePurpose);
+              setDevicePurpose(effectivePurpose);
+            }}>设为默认</Button>
+          </div>
+          <p className="m3-capture-privacy">{link && ephemeral ? '阅后即焚不读取网页，请粘贴需要的正文。'
+            : purposePresets[effectivePurpose].privacy}</p>
         </>
       )}
       {temporaryText !== null && (
@@ -415,38 +427,19 @@ export function UnifiedCaptureSheet({
           <p className="m3-capture-temp">{temporaryText || '本机没有识别出文字。'}</p>
         </Disclosure>
       )}
-      {receipt?.metadata?.captureReceipt && (!sealedBox || receipt.metadata.kind === 'voice') &&
-        receipt.metadata.purposePreset !== 'turn_only' ? (
-        <CaptureReceipt key={receipt.id} initial={receipt.metadata} embedded={embedded} progress={progress}
+      {receipt && ('metadata' in receipt ? (
+        <CaptureReceipt key={receipt.metadata.id} initial={receipt.metadata} embedded={embedded} progress={progress}
           dismiss={() => { setReceipt(null); if (!embedded) onClose?.(); }}
-          openOriginal={receipt.metadata.kind === 'voice' && receipt.href ? () => {
-            if (embedded) onNavigate?.(receipt.href!);
-            else onSaved?.({ id: receipt.metadata!.id, href: receipt.href!, metadata: receipt.metadata!, sealedBox });
-          } : undefined}
-          updated={metadata => {
-            if (embedded) onSaved?.({ id: metadata.id, href: receipt.href!, metadata, sealedBox });
-          }}
+          onNavigate={onNavigate} sealedBox={receipt.sealedBox}
+          updated={metadata => onSaved?.({ id: metadata.id, href: receipt.href, metadata, sealedBox: receipt.sealedBox })}
         />
-      ) : receipt && (
-        <div className="m3-capture-receipt" role="status" aria-live="polite" data-state={receipt.state}>
-          <strong>{receipt.state === 'synced' ? receipt.pageCount ? `已收到 ${receipt.pageCount} 页` : '已收到原件'
-              : receipt.recognizeOffline ? '已保存在本机 · 联网后自动识别' : '已保存在本机 · 待同步'}</strong>
-          <span className="m3-capture-receipt-copy">
-            {receipt.pageCount && receipt.pageCount > 1 ? `${receipt.pageCount} 页` : '1 份'}「{receipt.title}」
-            {receipt.state === 'synced' ? '已收进材料库。' : '联网后会自动同步，可以放心锁屏。'}
-          </span>
-          {receipt.note && <span className="m3-capture-receipt-note">你的原话已存：{receipt.note}</span>}
-          <span className="m3-capture-receipt-actions">
-            {receipt.href && onNavigate && (
-              <Button variant="text" size="sm" onClick={() => {
-                if (!embedded) onSaved?.({ ...(receipt.id ? { id: receipt.id } : {}), href: receipt.href!, sealedBox });
-                else onNavigate(receipt.href!);
-              }}>打开材料</Button>
-            )}
-            <Button variant="text" size="sm" onClick={() => { setReceipt(null); if (!embedded) onClose?.(); }}>收好了</Button>
-          </span>
+      ) : (
+        <div className="m3-capture-receipt" role="status" data-state="stored-local">
+          <strong>{receipt.recognizeOffline ? '已保存在本机 · 联网后自动识别' : '已保存在本机 · 待同步'}</strong>
+          <span>「{receipt.title}」{receipt.link ? '联网后只同步链接，不读取网页。' : '联网后会自动同步。'}</span>
+          <Button variant="text" size="sm" onClick={() => { setReceipt(null); if (!embedded) onClose?.(); }}>收好了</Button>
         </div>
-      )}
+      ))}
       {notice && <Banner tone="sage">{notice}</Banner>}
       {error && <Banner tone="danger">{error}</Banner>}
       {embedded && (
@@ -461,15 +454,11 @@ export function UnifiedCaptureSheet({
   if (embedded) return body;
   return (
     <DialogHost
-      open={open} variant="bottom" dismissible={!busy} onClose={() => { if (!busy) onClose?.(); }}
+      open={open} variant="modal" mobileMode="bottom-sheet" dismissible={!busy} onClose={() => { if (!busy) onClose?.(); }}
       title={sealedBox ? '考后情绪封存盒' : '快速交入'}
-      subtitle={sealedBox ? '先安全收好，不评分也不打扰。' : '课后 60 秒口述或拍黑板 / 作业单 / 目录，选择学习用途后可同步校内进度与划题，无需选学科。'}
       className="m3-capture-sheet"
       footer={
         <div className="m3-capture-footer">
-          {onNavigate && (
-            <Button variant="text" size="sm" disabled={busy} onClick={() => onNavigate('/intake')}>完整交入页</Button>
-          )}
           <div className="m3-capture-footer-right">
             <Button variant="text" disabled={busy} onClick={() => !busy && onClose?.()}>取消</Button>
             {submitButtons}

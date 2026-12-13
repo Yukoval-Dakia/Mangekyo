@@ -4,7 +4,6 @@ import {
 } from '../api';
 import type { CurrentObject } from '../current-record';
 import { Icon, Mark, type IconName } from '../icons';
-import { readStoredPurpose, type IntakePurpose } from '../intake-purpose';
 import { OfflineStatus } from '../offline-status';
 import { cloudAudioPlayer } from '../shared/cloud-tts';
 import { isSafeInternalHref } from '../shared/safe-navigation';
@@ -77,11 +76,11 @@ const FOCUS_ROUTE_RE = new RegExp(
 
 export function AppShell({
   route, active, breadcrumb, settings, chats, onNavigate, onOpenSettings, onSavedMaterial,
-  aiActivityRequest, companionCitation, running, children,
+  captureRequest, aiActivityRequest, companionCitation, running, children,
 }: {
   route: string; active: string; breadcrumb: string[]; settings: Settings | undefined;
   chats: Resource<ChatLink[]>; materials: Material[]; onNavigate: (href: string, replace?: boolean) => void;
-  onOpenSettings: () => void; onSavedMaterial: (href: string) => void; aiActivityRequest?: number | undefined;
+  onOpenSettings: () => void; onSavedMaterial: () => void; captureRequest?: number; aiActivityRequest?: number | undefined;
   companionCitation?: (CompanionCitationPayload & { seq: number }) | undefined; running: boolean; children: ReactNode;
 }) {
   const updates = useUpdates();
@@ -101,7 +100,6 @@ export function AppShell({
   const [penScratchOpen, setPenScratchOpen] = useState(false);
   const [readingReturn, setReadingReturn] = useState<(() => void) | null>(null);
   const [captureOpen, setCaptureOpen] = useState(false);
-  const [capturePurpose, setCapturePurpose] = useState<IntakePurpose>(readStoredPurpose);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [help, setHelp] = useState<'support' | 'shortcuts' | null>(null);
   const care = useShellCarePause();
@@ -130,10 +128,10 @@ export function AppShell({
 
   useEffect(() => setExplicitSpoilerShield(undefined), [route]);
 
-  const openCapture = () => {
-    setCapturePurpose(readStoredPurpose());
-    setCaptureOpen(true);
-  };
+  const openCapture = () => setCaptureOpen(true);
+  useEffect(() => {
+    if (captureRequest) setCaptureOpen(true);
+  }, [captureRequest]);
 
   useEffect(() => {
     if (!aiActivityRequest || aiActivityRequest === seqs.current.ai) return;
@@ -394,7 +392,7 @@ export function AppShell({
         </header>
         <main id="main-content" className="page-body">
           {care.active && <CarePauseNotice />}
-          <OfflineStatus onOpenMaterial={onSavedMaterial} />
+          <OfflineStatus onOpenMaterial={href => { onSavedMaterial(); navigate(href); }} />
           {!updateQuiet && <UpdateReadyBar stale={stale} data={updates.data} />}
           {readingReturn && (
             <button type="button" className="text-button" onClick={() => {
@@ -444,12 +442,8 @@ export function AppShell({
         )}
         {captureOpen && (
           <UnifiedCaptureSheet
-            open={captureOpen} defaultPurpose={capturePurpose} onPurposeChange={setCapturePurpose}
             onClose={() => setCaptureOpen(false)}
-            onSaved={res => {
-              setCaptureOpen(false);
-              if (res.href) onSavedMaterial(res.href);
-            }}
+            onSaved={result => { if (result.metadata) onSavedMaterial(); }}
             onNavigate={navigate}
           />
         )}

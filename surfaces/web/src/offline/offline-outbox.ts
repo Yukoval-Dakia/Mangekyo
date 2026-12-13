@@ -1,3 +1,4 @@
+import { captureTextFile, isLinkText } from '../intake-content';
 import { apiFetch, notifyAuthRequired } from '../api';
 import {
   bindDeletionWatermark, readLifecycleState, validWatermark, verifyGenerationReceipt, watermarkHeader,
@@ -204,7 +205,7 @@ function bodyFor(row: OutboxRow, effectiveWatermark: string): { path: string; in
       for (const file of row.files) form.append('files', file);
     } else {
       form.set('title', row.title);
-      form.set('file', row.kind === 'file' ? row.file : new File([row.text], '交入文本.txt', { type: 'text/plain' }));
+      form.set('file', row.kind === 'file' ? row.file : captureTextFile(row.text));
     }
     return { path: '/api/intake', init: { method: 'POST', body: form } };
   }
@@ -245,6 +246,7 @@ function paperCaptureReceipt(
 function isReceiptValid(row: Exclude<OutboxRow, { kind: 'paper-capture' }>, receipt: Record<string, unknown> | null): boolean {
   if (!receipt) return false;
   if (row.kind === 'material' && row.purposePreset === undefined) return typeof receipt.id === 'string';
+  if (row.kind === 'material' && isLinkText(row.text) && (receipt.kind !== 'url' || receipt.text !== row.text)) return false;
   if (isCapture(row)) return captureReceiptMatches(row, receipt);
   if (row.kind === 'today-rule') return typeof receipt.id === 'string';
   if (row.kind === 'today-pack') return receipt.result === 'correct' || receipt.result === 'incorrect';

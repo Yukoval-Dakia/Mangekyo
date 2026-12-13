@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { mountComponent } from './__tests__/dom-harness';
+import { clickElement, mountComponent } from './__tests__/dom-harness';
 import { MaterialsPage } from './materials-page';
 
 vi.mock('./textbook/StudioTextbooks', () => ({ default: () => null }));
@@ -14,7 +14,9 @@ afterEach(() => {
 it.each(['intake', 'originals'])('MAN-314 /materials?tab=%s 直接打开交入原件，前进后退时同步展开状态', async tab => {
   const href = `/materials?tab=${tab}`;
   history.replaceState(null, '', href);
-  const view = await mountComponent(<MaterialsPage materials={[]} onNavigate={vi.fn()} onCaptureMaterial={vi.fn()} />);
+  const onCapture = vi.fn();
+  const navigateTo = vi.fn();
+  const view = await mountComponent(<MaterialsPage materials={[]} onNavigate={navigateTo} onCaptureMaterial={onCapture} />);
   const assertOriginals = (expanded: boolean) => {
     expect(view.container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain('教材与笔记');
     const panel = view.container.querySelector('[role="tabpanel"][aria-label="教材与笔记"]');
@@ -32,6 +34,11 @@ it.each(['intake', 'originals'])('MAN-314 /materials?tab=%s 直接打开交入�
   };
   try {
     assertOriginals(true);
+    const entries = [...view.container.querySelectorAll('button')].filter(button => button.textContent === '交入材料');
+    expect(entries).toHaveLength(1);
+    await clickElement(entries[0]!);
+    expect(onCapture).toHaveBeenCalledOnce();
+    expect(navigateTo).not.toHaveBeenCalled();
     await navigate('/materials?tab=textbooks');
     assertOriginals(false);
     await navigate(href);

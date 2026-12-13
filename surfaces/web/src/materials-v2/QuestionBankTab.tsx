@@ -536,9 +536,6 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
     : {
         title: query ? '没有匹配的题目' : '暂时没有获准用于学习的题目',
         description: query ? '试试清空搜索框，或切换到「只看错题」查看历史错题。' : '导入试卷或交入学习材料后，题目会出现在这里。',
-        action: !query
-          ? <Button variant="tonal" size="sm" icon={<Icon name="plus" />} onClick={() => navigateTo('/intake')}>交入材料</Button>
-          : undefined,
       };
   const clusterEmptyDesc = query
     ? '试试换一个关键词，或清空搜索查看全部母题。'

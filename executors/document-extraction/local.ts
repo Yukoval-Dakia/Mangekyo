@@ -45,7 +45,9 @@ const failure = (method: 'pdfkit' | 'vision' | 'utf8', error: string) => ({
   characterCount: 0,
 });
 
-const failedFromSwift = (kind: 'pdf' | 'image', message: string) => failure(kind === 'pdf' ? 'pdfkit' : 'vision', message);
+// vision denotes the local Apple Vision framework, never a model request.
+const failedFromSwift = (kind: 'pdf' | 'image', message: string) =>
+  kind === 'pdf' ? failure('pdfkit', message) : failure('vision', '本机未能识别图片文字。' + message);
 
 async function runSwift(args: string[], input?: Buffer, signal?: AbortSignal): Promise<{ readonly stdout: string; readonly stderr: string }> {
   const outcome = await runBoundedProcess({
