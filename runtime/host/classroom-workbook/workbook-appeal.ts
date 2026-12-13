@@ -21,7 +21,9 @@ import {
   evaluateBankCriterion, frozenWorkbookSubmission, isCodeTestSuiteCriterion, isLocalQuestionCriterion, resolveCriterionEvidence,
   workbookCriterionReview,
 } from '@mangekyo/module-activity/views/question-assessment';
-import { matchingRubricAssessment, scoredFormalOutcome, workbookGradingConstraints } from '@mangekyo/module-activity/views/workbook-assessment-values';
+import {
+  matchingRubricAssessment, scoredFormalOutcome, workbookGradingConstraints
+} from '@mangekyo/module-activity/views/workbook-assessment-values';
 import { readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
 import { bankTextRubric } from '@mangekyo/module-activity/views/workbook-grading-rules';
 import { feedbackOf, questionOf, releaseItemOf } from '@mangekyo/module-activity/views/workbook-read-helpers';
@@ -625,7 +627,7 @@ export function openWorkbookAppealHost(
             { type, purpose: 'storage', input, requestId, deletionWatermark: watermark },
           );
         } catch (error) {
-          if (k.isKernelErrorKind(error, 'duplicate_command')) fail(409, '请求标识已用于另一份复查记录。');
+          if (k.isKernelErrorKind(error, 'duplicate_command')) fail(409, '上次提交的是另一份复查记录，请刷新后重试。');
           throw error;
         }
         const fact = await read.fact(id, { mode: 'following' });

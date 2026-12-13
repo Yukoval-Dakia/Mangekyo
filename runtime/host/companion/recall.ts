@@ -179,7 +179,7 @@ export function openRecall(
         (tx, check) => readSource(tx, mount, false, check),
         (tx, check) =>
           run(tx, host.boundHandler([activity], hooks, tx), check).catch(error => {
-            throw mapKernelError(error, { duplicate_command: () => new RecallRequestError(409, '同一请求标识已用于不同回忆题操作。') });
+            throw mapKernelError(error, { duplicate_command: () => new RecallRequestError(409, '这次回忆题操作和上次不同，请刷新后重试。') });
           }),
       ),
     );

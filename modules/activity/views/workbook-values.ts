@@ -12,7 +12,9 @@ import {
   assessmentVerdicts, type feedbackResults, isQuestionId, isRawAnswer, isRubricVersion, maxQuestions, optionalText, record, text, timestamp,
 } from '../facts/workbook/fields.ts';
 import { draftQuestion, paperHeader, type WorkbookDiagramOverlay } from '../facts/workbook/questions.ts';
-import { assessmentConsent, assessmentDestination, workbookPacingFields, workbookPreSubmitRevisions } from '../facts/workbook/submission.ts';
+import {
+  assessmentConsent, assessmentDestination, workbookPacingFields, workbookPreSubmitRevisions
+} from '../facts/workbook/submission.ts';
 import {
   isAssessmentErrorStage, openCritiqueValue, type AssessmentErrorStage, type AssessmentRelease, type OpenCritique,
 } from './assessment-values.ts';
@@ -57,25 +59,36 @@ export type InlineWorkbookQuestionCore = WorkbookQuestionCore & {
 export type WorkbookRubricQuestion = InlineWorkbookQuestionCore & { kind: 'rubric'; rubric: string; rubricVersion: string };
 export type WorkbookBankQuestion = WorkbookQuestionCore & {
   kind: 'bank'; sourceQuestionRef: WorkbookSourceQuestionRef; sourceAccessEpoch: string; interaction?: JsonObject;
-  blocks?: readonly JsonObject[]; sharedMaterials: readonly JsonObject[]; sourceBasis: readonly TextbookBasis[]; verification: JsonObject; explanation: null;
+  blocks?: readonly JsonObject[]; sharedMaterials: readonly JsonObject[];
+  sourceBasis: readonly TextbookBasis[]; verification: JsonObject; explanation: null;
 };
 export type WorkbookQuestion =
   | (InlineWorkbookQuestionCore & { kind: 'numeric'; answer: number; tolerance: number; unit: string | null })
   | (InlineWorkbookQuestionCore & { kind: 'exact'; answers: string[]; selfCheck: boolean })
   | WorkbookRubricQuestion | WorkbookBankQuestion;
-export type WorkbookPaper = { title: string; materialId: string | null; savedAt: string; questions: WorkbookQuestion[]; assessmentRelease?: AssessmentRelease };
+export type WorkbookPaper = {
+  title: string; materialId: string | null; savedAt: string; questions: WorkbookQuestion[];
+  assessmentRelease?: AssessmentRelease
+};
 export type WorkbookDraft = Omit<WorkbookPaper, 'savedAt' | 'assessmentRelease'>;
 export type WorkbookAnswer = number | string | null;
 export type WorkbookExpected =
   | { kind: 'numeric'; value: number; tolerance: number; unit: string | null }
   | { kind: 'exact'; values: string[] }
   | { kind: 'rubric'; rubric: string; rubricVersion: string };
-export type WorkbookFeedback = { questionId: string; result: (typeof feedbackResults)[number]; answer: WorkbookAnswer; expected: WorkbookExpected; explanation: string | null };
+export type WorkbookFeedback = {
+  questionId: string; result: (typeof feedbackResults)[number]; answer: WorkbookAnswer;
+  expected: WorkbookExpected; explanation: string | null
+};
 type WorkbookAttemptFeedback = Omit<WorkbookFeedback, 'expected'> & { expected: WorkbookExpected | null; errorStage?: WorkbookErrorStage };
 type WorkbookPacingV1 = {
-  version: 1; items: ({ questionId: string; effectiveDurationMs: number } & ({ skipped: false; returned: false } | { skipped: true; returned: boolean }))[];
+  version: 1;
+  items: ({ questionId: string; effectiveDurationMs: number } &
+    ({ skipped: false; returned: false } | { skipped: true; returned: boolean }))[];
 };
-type WorkbookAttemptMeta = { paperRev?: Revision; pacing?: WorkbookPacingV1; requestId: string; submittedAt: string; effectiveDurationMs?: number };
+type WorkbookAttemptMeta = {
+  paperRev?: Revision; pacing?: WorkbookPacingV1; requestId: string; submittedAt: string; effectiveDurationMs?: number
+};
 export type WorkbookAssessmentDestination = {
   providerId: string; baseUrl: string; model: string; protocol: string; accountRevision: string;
 };
@@ -89,7 +102,10 @@ export type WorkbookAttempt = WorkbookAttemptShared & {
 };
 export type WorkbookAttemptRequest = WorkbookAttemptShared & {
   answers: Record<string, string | readonly Json[] | null>;
-  preSubmitRevisions?: readonly { readonly draftRequestId: string; readonly paperRev: Revision; readonly itemId: string; readonly originalAnswer: string | readonly Json[] | null }[];
+  preSubmitRevisions?: readonly {
+    readonly draftRequestId: string; readonly paperRev: Revision; readonly itemId: string;
+    readonly originalAnswer: string | readonly Json[] | null
+  }[];
 };
 type InlineQuestionView = Pick<
   InlineWorkbookQuestionCore, 'id' | 'prompt' | 'sourceQuestionRef' | 'sharedMaterials' | 'diagramOverlay' | 'conceptIds'
@@ -105,11 +121,14 @@ export type WorkbookQuestionView =
     responseSchema: AssessmentRelease['items'][number]['slots']; sharedMaterials: readonly JsonObject[];
     blocks?: readonly JsonObject[]; topologyInputs?: readonly QuestionTopologyInput[]; interaction?: JsonObject;
     requiresAssessmentConsent?: true; codeLanguage?: string;
-    codeSandbox?: true | { readonly slotId: string; readonly path: string; readonly templateCode: string; readonly slotIds: readonly string[] };
+    codeSandbox?: true | {
+      readonly slotId: string; readonly path: string; readonly templateCode: string; readonly slotIds: readonly string[]
+    };
   };
 export type WorkbookSourceView = { id: string; title: string | null; available: boolean };
 export type WorkbookSummary = {
-  id: string; title: string; questionCount: number; savedAt: string; sourceId: string | null; sourceTitle: string | null; attemptCount: number; lastAttemptAt: string | null;
+  id: string; title: string; questionCount: number; savedAt: string; sourceId: string | null;
+  sourceTitle: string | null; attemptCount: number; lastAttemptAt: string | null;
 };
 export type WorkbookCorrectionSummary = {
   readonly id: string; readonly correctedAnswer?: WorkbookAnswer; readonly verdict?: (typeof feedbackResults)[number];
@@ -134,7 +153,9 @@ export type WorkbookRubricAssessment = {
   errorStage?: WorkbookErrorStage; feedback: string; evidence: string[]; trace: string[]; reportedModel?: string;
 };
 export type WorkbookRubricAssessmentView = WorkbookRubricAssessment & { id: string };
-export type WorkbookAssessmentRequest = Pick<WorkbookRubricAssessment, 'requestId' | 'questionId' | 'publicSearchQuery' | 'providerBaseUrl'> & { consent: typeof workbookAssessmentConsent };
+export type WorkbookAssessmentRequest = Pick<
+  WorkbookRubricAssessment, 'requestId' | 'questionId' | 'publicSearchQuery' | 'providerBaseUrl'
+> & { consent: typeof workbookAssessmentConsent };
 export type WorkbookDetail = {
   id: string; revision?: Revision; pacingVersion?: 1; sealedPractice?: true; title: string; savedAt: string;
   source: WorkbookSourceView | null; questions: WorkbookQuestionView[]; attempts: WorkbookAttemptView[];
@@ -188,7 +209,7 @@ export function workbookAttemptRequest(input: unknown, mounted?: { paperId: Fact
 
 export function workbookAssessmentRequest(input: unknown): WorkbookAssessmentRequest {
   const row = record(input);
-  if (row.consent !== workbookAssessmentConsent) throw new Error('请明确同意本次评分标准批改。');
+  if (row.consent !== workbookAssessmentConsent) throw new Error('请先确认后再开始批改。');
   if (!isQuestionId(row.questionId)) throw new Error('题目标识无效。');
   return {
     requestId: workbookRequestId(row.requestId), questionId: row.questionId, consent: workbookAssessmentConsent,
@@ -232,7 +253,9 @@ export function workbookCritiqueDefinition(rubric: string) {
   return verifiableChecks.length || ungradableDimensions.length ? { verifiableChecks, ungradableDimensions } : undefined;
 }
 
-export function normalizeWorkbookAnswer(paper: WorkbookPaper, question: WorkbookQuestion, supplied: unknown, index: number): WorkbookAnswer {
+export function normalizeWorkbookAnswer(
+  paper: WorkbookPaper, question: WorkbookQuestion, supplied: unknown, index: number
+): WorkbookAnswer {
   const item = question.kind === 'bank' ? paper.assessmentRelease?.items.find(e => e.itemId === question.id) : undefined;
   const slot = item?.slots.length === 1 ? item.slots[0] : undefined;
   const plainText = slot?.fields.length === 1 && slot.fields[0]?.kind === 'text' && slot.fields[0].path === '';
@@ -263,7 +286,9 @@ export function gradeWorkbook(
   checkWorkbookQuestionAttachments(ids, questionAttachments);
   const answers: Record<string, WorkbookAnswer> = {};
   const feedback: WorkbookAttemptFeedback[] = paper.questions.map((question, index) => {
-    const graded = gradeWorkbookQuestion(paper, question, row[question.id] ?? null, index, (questionAttachments?.[question.id]?.length ?? 0) > 0);
+    const graded = gradeWorkbookQuestion(
+      paper, question, row[question.id] ?? null, index, (questionAttachments?.[question.id]?.length ?? 0) > 0,
+    );
     answers[question.id] = graded.answer;
     return graded.feedback;
   });
@@ -281,11 +306,12 @@ export function workbookAssessmentResult(input: unknown, draft?: string) {
   const reportedModel = optionalText(row.reportedModel, '模型标识', 240);
   const score = row.score === undefined ? undefined : record(row.score);
   if (score && !isValidScore(score)) throw new Error('批改得分无效。');
-  const verdict = parseEnum(row.verdict, assessmentVerdicts, () => new Error('评分标准批改结果无效。'));
+  const verdict = parseEnum(row.verdict, assessmentVerdicts, () => new Error('暂时读不到批改结果，请重新批改。'));
   const evidence = stringList(row.evidence, '批改依据');
   const checks = workbookChecks(row.checks);
   const { errorStage } = row;
-  if (errorStage !== undefined && (!isAssessmentErrorStage(errorStage) || (verdict !== 'incorrect' && verdict !== 'partial') || !evidence.length ||
+  if (errorStage !== undefined && (!isAssessmentErrorStage(errorStage) ||
+    (verdict !== 'incorrect' && verdict !== 'partial') || !evidence.length ||
       (score !== undefined && score.earned >= score.maximum))) throw new Error('错步分类须有错答判定及合法枚举。');
   const critique = row.critique === undefined ? undefined : openCritiqueValue(row.critique, draft);
   if (critique && score) throw new Error('开放作答双轨批注不得携带伪总分。');
@@ -301,9 +327,10 @@ export function workbookAssessmentResult(input: unknown, draft?: string) {
 
 export function workbookRubricAssessment(input: unknown): WorkbookRubricAssessment {
   const row = record(input);
-  if (row.assessmentVersion !== workbookRubricAssessmentVersion) throw new Error('评分标准批改版本不被识别。');
+  if (row.assessmentVersion !== workbookRubricAssessmentVersion) throw new Error('暂时无法读取这个版本的批改结果。');
   if (!isRubricVersion(row.rubricVersion)) throw new Error('评分标准版本无效。');
-  const opt = <K extends string>(key: K, label: string, max: number) => row[key] ? ({ [key]: text(row[key], label, max) } as Record<K, string>) : {};
+  const opt = <K extends string>(key: K, label: string, max: number) =>
+    row[key] ? ({ [key]: text(row[key], label, max) } as Record<K, string>) : {};
   return {
     attemptId: factId(String(row.attemptId)), paperId: factId(String(row.paperId)),
     questionId: text(row.questionId, '题目标识', 40), requestId: workbookRequestId(row.requestId),

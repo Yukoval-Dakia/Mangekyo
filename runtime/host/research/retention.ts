@@ -415,7 +415,7 @@ export function openRetention(
         const existing = await findSlot<RetentionForecast, ForecastScope>(tx, forecastSlot.type, key);
         if (existing) {
           if (!matchesRetentionFreezeScope(existing.scope_keys, { itemId, condition, through, priorAttemptIds }))
-            fail(409, '预测请求标识已使用。');
+            fail(409, '预测条件和上次不同，请刷新后重试。');
           return projectRetentionSlot(tx, key, existing);
         }
         const requestedAt = new Date().toISOString();
@@ -442,7 +442,7 @@ export function openRetention(
       return write(async tx => {
         const existing = await findSlot<RetentionForecast, ForecastScope>(tx, forecastSlot.type, key);
         if (existing) {
-          if (existing.scope_keys.window.scheduledAt !== scheduledAt) fail(409, '后测安排请求标识已使用。');
+          if (existing.scope_keys.window.scheduledAt !== scheduledAt) fail(409, '后测时间和上次安排的不同，请刷新后重试。');
           return { key, state: (await projectRetentionSlot(tx, key, existing)).state };
         }
         const requestedAt = new Date().toISOString();

@@ -175,7 +175,7 @@ export function openClassrooms(db: k.Db, activity: LoadedModule, hooks: k.Comman
     if (k.isFactUnavailable(error)) throw unavailable();
     if (error instanceof ho.ClassroomValidationError) throw new hc.RequestError(400, error.message);
     if (error instanceof clsView.ClassroomConflict) throw conflict(error.message);
-    throw k.mapKernelError(error, { duplicate_command: () => conflict('课堂请求标识已用于不同操作。') });
+    throw k.mapKernelError(error, { duplicate_command: () => conflict('这次课堂操作和上次不同，请刷新后重试。') });
   });
 
   const runClassroomCommand = (

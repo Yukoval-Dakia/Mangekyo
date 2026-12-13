@@ -1,4 +1,6 @@
-import { parseFactRevisionBasis, type FactId, type FactRevisionBasis, type FactSnapshot, type ReadContext, type Revision } from '@mangekyo/kernel';
+import {
+  parseFactRevisionBasis, type FactId, type FactRevisionBasis, type FactSnapshot, type ReadContext, type Revision
+} from '@mangekyo/kernel';
 import sourceFact from '@mangekyo/module-capture/facts/source';
 import {
   QUESTION_ID_PATTERN, REQUEST_ID_PATTERN, isInt32Revision, memoAsync, openAttachmentReader,
@@ -36,11 +38,14 @@ export type WorkbookQuestionAttachmentViews = Record<string, readonly WorkbookAt
 export type WorkbookAttachmentEvidence = Omit<WorkbookAttachmentView, 'available'> & { readonly mimeType: WorkbookAttachmentMimeType };
 
 export const workbookAttachmentUrl = (originalId: FactId): string => `/api/materials/${originalId}/original`;
-const isMimeType = (value: unknown): value is WorkbookAttachmentMimeType => typeof value === 'string' && (workbookAttachmentMimeTypes as readonly string[]).includes(value);
+const isMimeType = (value: unknown): value is WorkbookAttachmentMimeType =>
+  typeof value === 'string' && (workbookAttachmentMimeTypes as readonly string[]).includes(value);
 const matchesBytes = (bytes: Uint8Array, offset: number, sig: readonly number[]): boolean =>
   bytes.byteLength >= offset + sig.length && sig.every((b, i) => bytes[offset + i] === b);
 const attachmentSignatures: readonly (readonly [WorkbookAttachmentMimeType, readonly number[]])[] = [
-  ['image/png', [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]], ['image/jpeg', [0xff, 0xd8, 0xff]], ['image/webp', [0x52, 0x49, 0x46, 0x46]],
+  ['image/png', [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]],
+  ['image/jpeg', [0xff, 0xd8, 0xff]],
+  ['image/webp', [0x52, 0x49, 0x46, 0x46]],
 ];
 
 export function detectWorkbookAttachmentMimeType(bytes: Uint8Array, declaredType?: unknown): WorkbookAttachmentMimeType {
@@ -70,9 +75,10 @@ export function prepareWorkbookAttachmentUpload(input: WorkbookAttachmentUploadI
   if (rawScope !== 'inherit' && rawScope !== 'once') invalid('附件用途范围只支持 inherit 或 once。');
   const scope: WorkbookAttachmentScope = rawScope;
   const itemId = optPatternField(input.itemId, QUESTION_ID_PATTERN, '题目标识无效。');
-  const requestId = optPatternField(input.requestId, REQUEST_ID_PATTERN, '请求标识无效。');
+  const requestId = optPatternField(input.requestId, REQUEST_ID_PATTERN, '这次操作无效，请重试。');
   const leaf = (typeof input.filename === 'string' ? input.filename : '').replace(/\\/g, '/').split('/').at(-1) ?? '';
-  const name = leaf.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 180).toWellFormed() || `question-photo.${extensionByMimeType[mimeType]}`;
+  const name = leaf.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 180).toWellFormed() ||
+    `question-photo.${extensionByMimeType[mimeType]}`;
   return {
     requestId, ...(itemId ? { itemId } : {}), scope, mimeType, name,
     title: itemId ? `单题作答照片 ${itemId}` : '单题作答照片', size: input.bytes.byteLength,
@@ -116,10 +122,14 @@ export function parseWorkbookAttemptBasis(value: unknown): readonly FactRevision
   return entries.length ? entries : undefined;
 }
 
-export const checkWorkbookQuestionAttachments = (questionIds: ReadonlySet<string>, attachments: WorkbookQuestionAttachments | undefined): void => {
+export const checkWorkbookQuestionAttachments = (
+  questionIds: ReadonlySet<string>, attachments: WorkbookQuestionAttachments | undefined
+): void => {
   if (attachments && Object.keys(attachments).some(id => !questionIds.has(id))) invalid('单题附件题位与这份试卷不匹配。');
 };
-export const checkWorkbookAttachmentsBasis = (attachments: WorkbookQuestionAttachments | undefined, basis: readonly FactRevisionBasis[] | undefined): void => {
+export const checkWorkbookAttachmentsBasis = (
+  attachments: WorkbookQuestionAttachments | undefined, basis: readonly FactRevisionBasis[] | undefined
+): void => {
   if (!attachments) return;
   const byId = new Map((basis ?? []).map(entry => [entry.id, entry]));
   if (Object.values(attachments).flat().some(e => byId.get(e.originalId)?.rev !== e.rev)) invalid('归档作答缺少单题附件对应的依据。');
@@ -142,7 +152,10 @@ export function parseWorkbookAttachmentSource(
   return { mimeType: original.mediaType, scope: binding.scope };
 }
 
-type AttachmentAttemptLike = { readonly paperId: string; readonly questionAttachments?: WorkbookQuestionAttachments; readonly basis?: readonly FactRevisionBasis[] };
+type AttachmentAttemptLike = {
+  readonly paperId: string; readonly questionAttachments?: WorkbookQuestionAttachments;
+  readonly basis?: readonly FactRevisionBasis[]
+};
 
 export async function readWorkbookQuestionAttachments(
   open: (id: FactId) => Promise<FactSnapshot | null>, attempt: AttachmentAttemptLike, questionId: string,
@@ -155,8 +168,11 @@ export async function readWorkbookQuestionAttachments(
     const basis = basisById.get(entry.originalId);
     if (!basis || basis.rev !== entry.rev) continue;
     const snapshot = await open(entry.originalId);
-    const parsed = snapshot && matchesWorkbookAttachmentBasis(snapshot, basis) ? parseWorkbookAttachmentSource(snapshot, attempt.paperId, questionId) : null;
-    if (parsed) results.push({ originalId: entry.originalId, rev: entry.rev, url: workbookAttachmentUrl(entry.originalId), mimeType: parsed.mimeType, basis });
+    const parsed = snapshot && matchesWorkbookAttachmentBasis(snapshot, basis)
+      ? parseWorkbookAttachmentSource(snapshot, attempt.paperId, questionId) : null;
+    if (parsed) results.push({
+      originalId: entry.originalId, rev: entry.rev, url: workbookAttachmentUrl(entry.originalId), mimeType: parsed.mimeType, basis
+    });
   }
   return results;
 }
@@ -177,15 +193,19 @@ export async function projectWorkbookAttemptAttachments(
   return count > 0 ? projected : undefined;
 }
 
-export const workbookAttachmentRecordedAt = (fact: FactSnapshot): string | null => tryOr(() => sourceFact.schema.parse(fact.value).recordedAt) ?? null;
+export const workbookAttachmentRecordedAt = (fact: FactSnapshot): string | null =>
+  tryOr(() => sourceFact.schema.parse(fact.value).recordedAt) ?? null;
 
 export async function verifyWorkbookAttachmentManifestInputs(
   read: Pick<ReadContext, 'fact'>,
-  inputs: readonly { readonly kind: string; readonly id?: string; readonly rev?: number; readonly accessEpoch?: string; readonly mode?: string }[],
+  inputs: readonly {
+    readonly kind: string; readonly id?: string; readonly rev?: number; readonly accessEpoch?: string; readonly mode?: string
+  }[],
   unavailable: (error: unknown) => boolean,
 ): Promise<boolean> {
   for (const input of inputs) {
-    if (input.kind !== 'fact' || input.mode !== 'following' || typeof input.id !== 'string' || typeof input.rev !== 'number' || typeof input.accessEpoch !== 'string') return false;
+    if (input.kind !== 'fact' || input.mode !== 'following' || typeof input.id !== 'string' ||
+      typeof input.rev !== 'number' || typeof input.accessEpoch !== 'string') return false;
     const basis = parseFactRevisionBasis({ id: input.id, rev: input.rev, epoch: input.accessEpoch });
     const live = await openFactOrNull(read, basis.id, { mode: 'following' }, unavailable);
     if (!live || !matchesWorkbookAttachmentBasis(live, basis)) return false;

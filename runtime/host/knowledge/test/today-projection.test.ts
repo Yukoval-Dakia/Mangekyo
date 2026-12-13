@@ -133,7 +133,7 @@ it('节点练习保留规范与旧请求的两种回放 ID，先校验请求再�
   expect(nodePracticeRequest({ requestId, count: 2, durationMinutes: 15 }, 'node')).toEqual({
     canonicalId, count: 2, durationMinutes: 15, paperIds: [canonicalId, requestId].map(key => stableId('workbook-paper', key)),
   });
-  expect(nodePracticeRequest({ requestId: 'short' }, 'node')).toEqual({ error: '抽题请求标识无效。' });
+  expect(nodePracticeRequest({ requestId: 'short' }, 'node')).toEqual({ error: '这次没能抽题，请重新试一次。' });
   expect(nodePracticeRequest({ requestId, count: 6 }, 'node')).toEqual({ error: '抽题数量须为 1 到 5。' });
   expect(nodePracticeRequest({ requestId, durationMinutes: 241 }, 'node')).toEqual({ error: '练习时长无效。' });
 });

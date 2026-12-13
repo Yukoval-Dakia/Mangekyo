@@ -368,7 +368,9 @@ function WorkbookSession({
     ...draft, currentId: itemId,
     flaggedIds: draft.flaggedIds.includes(itemId) ? draft.flaggedIds.filter(id => id !== itemId) : [...draft.flaggedIds, itemId],
   }));
-  const modelGradingItems = questions.filter(q => answered.has(q.id) && (q.kind === 'rubric' || (q.kind === 'bank' && q.requiresAssessmentConsent)));
+  const modelGradingItems = questions.filter(q =>
+    answered.has(q.id) && (q.kind === 'rubric' || (q.kind === 'bank' && q.requiresAssessmentConsent))
+  );
   const gradingExceptions = Array.isArray(sitting?.assessmentExcludedIds) ? sitting.assessmentExcludedIds : [];
   const modelGradingIds = modelGradingItems.filter(q => !gradingExceptions.includes(q.id)).map(q => q.id);
   const includeInModelGrading = (itemId: string, included: boolean) => mutateSitting(draft => {
@@ -746,7 +748,7 @@ function WorkbookSession({
   useEffect(() => {
     if (typeof window === 'undefined') return;
     setDeskLensSpoilerShield(mode === 'sitting'
-      ? { active: true, label: '做题防剧透隔离', reason: '未交卷期间右侧透镜仅提供启发，不泄露原题答案' }
+      ? { active: true, label: '还没交卷', reason: '同伴侧栏只给提示，不直接透答案' }
       : { active: false });
     return () => { setDeskLensSpoilerShield({ active: false }); };
   }, [mode]);
@@ -998,7 +1000,7 @@ function WorkbookSession({
                 attemptRev={submittedAttempt.rev} questionId={current.id} questionIndex={index} questionPrompt={current.prompt}
                 onCite={onCiteToCompanion} onNavigate={onNavigateQuestion} />
               <div className="wbv2-variant-row">
-                <Button variant="tonal" size="sm" onClick={openBacktraceInLens}>在右侧透镜打开历史回溯</Button>
+                <Button variant="tonal" size="sm" onClick={openBacktraceInLens}>在同伴侧栏查看历史回溯</Button>
               </div>
               <WorkbookBacktraceReview key={`${reviewKey}:${current.id}:${deletionGeneration}`} open={backtraceOpen}
                 onOpen={() => setBacktraceOpen(true)} onClose={() => setBacktraceOpen(false)} paperId={paperId}

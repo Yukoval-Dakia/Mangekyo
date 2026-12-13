@@ -348,7 +348,7 @@ export function w3RoutePack(db: k.Db, issueBank: IssueBank, deps: W3Deps = {}): 
           const saved = await k.readEffectReceipt(tx, receipt);
           if (saved) {
             if (saved.input_digest !== digest || saved.state !== 'done')
-              throw hc.requestError(409, '同一请求标识已用于不同题项。', 'duplicate_request_conflict');
+              throw hc.requestError(409, '上次选的是另一道题，请重新选择。', 'duplicate_request_conflict');
             return nm.reopenNearMissReceipt(read, saved.result).catch(workbookReadFailure);
           }
           const { snap, snapshots } = await hc.loadAuthorizedRecordFlowSnapshot(tx, { purpose: hc.purpose });

@@ -329,6 +329,7 @@ export function ClassroomStart({
 
   const locked = Boolean(launch.pending);
   const allLoaded = [activeClassrooms, todayPlan, reviewQueue].every(r => r.data !== undefined || Boolean(r.error));
+  const emptyShelf = allLoaded && active.length === 0 && courseEntries.length === 0;
   const launchProgressBar = (
     <div className="classroom-prep-progress" role="status">
       <LoadingIndicator inline label="教研团正在准备这节课的讲义…" />
@@ -339,7 +340,9 @@ export function ClassroomStart({
   return (
     <div className="classroom-start">
       <PageTitle title="课堂" meta="教研团按你的错因、目标与讲义提前备好的微课">
-        <Button variant="tonal" size="sm" icon={<Icon name="plus" />} onClick={() => setCustomOpen(true)}>临时约课</Button>
+        {!emptyShelf && (
+          <Button variant="tonal" size="sm" icon={<Icon name="plus" />} onClick={() => setCustomOpen(true)}>临时约课</Button>
+        )}
       </PageTitle>
       {(!route || blocked) && (
         <Banner tone="amber" action={<Button variant="text" size="sm" href="/me?section=models" onNavigate={onNavigate}>前往设置模型</Button>}>
@@ -356,7 +359,9 @@ export function ClassroomStart({
       <section className="classroom-shelf" aria-label="教研团已备好">
         <div className="classroom-section-head">
           <h2>教研团已备好 · 直接上课</h2>
-          <span>{active.length > 0 ? `${active.length} 节活讲义就绪，点击 0 秒进入` : '点下方推荐微课即可开课或提前后台备讲义'}</span>
+          {!emptyShelf && (
+            <span>{active.length > 0 ? `${active.length} 节课已备好，点开就能学` : '选一节推荐微课直接开课，或先准备讲义'}</span>
+          )}
         </div>
         {active.length > 0 ? (
           <div className="classroom-ready-grid">
@@ -374,7 +379,9 @@ export function ClassroomStart({
                   </>}
                   body={<>
                     <p className="classroom-card-sub">
-                      {room.blockCount ? `共 ${room.blockCount} 块活讲义 · 已学 ${done}/${room.blockCount} 块` : `当前进度：${room.activeStepTitle ?? '进行中'}`}
+                      {room.blockCount
+                        ? `共 ${room.blockCount} 块活讲义 · 已学 ${done}/${room.blockCount} 块`
+                        : `当前进度：${room.activeStepTitle ?? '进行中'}`}
                     </p>
                     {total > 0 && <div className="classroom-card-track" aria-hidden="true"><span style={{ width: `${pct}%` }} /></div>}
                   </>}
@@ -387,10 +394,10 @@ export function ClassroomStart({
           <SurfaceCard tone="low" pad="compact" className="classroom-shelf-hint">
             <span>当前没有进行中的课堂——教研团已在下方按你的错因与节奏排好微课，点任意一节即可直接上课，或先后台备好活讲义。</span>
           </SurfaceCard>
-        ) : allLoaded ? (
+        ) : emptyShelf ? (
           <CalmEmptyCard
             title="教研团还在等你交入第一份学习资料"
-            description="交入笔记、错题或试卷后，教研团会自动为你排好微课并提前备好活讲义；现在也可以点右上角「临时约课」自选主题。"
+            description="交入笔记、错题或试卷后，教研团会为你安排微课、准备讲义。你也可以现在就选个主题开课。"
             action={<div className="classroom-card-actions">
               <Button variant="filled" size="sm" onClick={() => setCustomOpen(true)}>临时约课</Button>
               <Button variant="tonal" size="sm" href="/materials" onNavigate={onNavigate}>去材料库</Button>
@@ -408,7 +415,9 @@ export function ClassroomStart({
             </div>
             <div className="classroom-filter-pills" role="group" aria-label="课程状态筛选">
               <Chip selected={filter === 'all'} onClick={() => setFilter('all')}>全部 {courseEntries.length}</Chip>
-              <Chip selected={filter === 'pending'} onClick={() => setFilter('pending')}>待备课 {courseEntries.length - readyCourseCount}</Chip>
+              <Chip selected={filter === 'pending'} onClick={() => setFilter('pending')}>
+                待备课 {courseEntries.length - readyCourseCount}
+              </Chip>
               <Chip selected={filter === 'ready'} onClick={() => setFilter('ready')}>已备好 {readyCourseCount}</Chip>
             </div>
           </div>

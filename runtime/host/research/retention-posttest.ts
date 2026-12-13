@@ -55,7 +55,7 @@ export function createPosttestWriter(writeCommand: (tx: DbTransaction, request: 
       if (existing) {
         const previous = retentionPaper(existing.value);
         if (existing.type !== retentionPaperType || !sameWorkbookJson(previous, { ...paper, savedAt: previous.savedAt })) {
-          throw new RequestError(409, '冻结卷请求标识已使用。');
+          throw new RequestError(409, '试卷和上次提交的不同，请刷新后重试。');
         }
       } else {
         await write(tx, saveWorkbookPaperCommand, id, paper);

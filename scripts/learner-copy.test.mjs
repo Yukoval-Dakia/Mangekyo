@@ -6,7 +6,7 @@ import { expect, it } from 'vitest';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const jargon = [
-  '按评分标准批改', '评分标准批改', '评分标准题', '模板槽位', '槽位', '索引载荷', '防复活凭据', '撤回凭据',
+  '按评分标准批改', '评分标准题', '模板槽位', '槽位', '索引载荷', '防复活凭据', '撤回凭据',
   '冻结评分标准', '上游原件或派生来源', '备用路由', '路由变更', '世代 #', '独立加密临时载荷', '视觉识别路由',
   '独立验算', '评估方式与客观边界', '量规', '记录缺口', '保持 unknown', '可核验硬核查',
 ];
@@ -17,12 +17,14 @@ const secondPass = [
   '泊入', '核销', '静默清零', '高效甜点边缘', '已妥善收口',
   '完整抽取', '抽取失败', '已抽取文字', '部分抽取', '自动抽取到文字', '自动抽取文字', '后台可用你保存的更正文字', '允许后台使用更正文字',
 ];
+const thirdPass = ['防剧透隔离', '右侧透镜', '已会块', '未学块', '请求标识', '评分标准批改'];
 const roots = ['surfaces/web/src', 'runtime/host', 'modules', 'surfaces/shared', 'executors/teaching'];
 
 // 只解析命中候选词的文件。跳过注释、标识符和用于翻译历史报错的正则。
-it.each(roots)('MAN-275 / MAN-281 %s 的提示、标签和报错用学习者能理解的说法', dir => {
+it.each(roots)('MAN-275 / MAN-281 / MAN-292 %s 的提示、标签和报错用学习者能理解的说法', dir => {
   const hits = [];
-  const terms = dir === 'surfaces/web/src' || dir === 'runtime/host' ? [...jargon, ...secondPass] : secondPass;
+  const firstPass = dir === 'surfaces/web/src' || dir === 'runtime/host' ? jargon : [];
+  const terms = [...firstPass, ...secondPass, ...thirdPass];
   const general = new RegExp(terms.join('|'));
   // 记忆预览按字数展示。模型用量明细仍需要准确的计费单位。
   const memory = new RegExp(general.source + '|\\btokens?\\b', 'i');

@@ -81,7 +81,7 @@ export const editHandoutBlocksTool = {
   function: {
     name: 'edit_handout_blocks',
     description:
-      '原地调整课堂活讲义中尚未呈现（unpresented）的后续块：支持插入针对性补讲/反例/GenUI 2.0 交互块、替换未学题目、跳过已会块或删除冗余块。已呈现或已作答的块严格冻结，严禁触碰。不要强制塞入变式题或多余微探针。',
+      '原地调整课堂活讲义中尚未呈现（unpresented）的后续块：支持插入针对性补讲/反例/GenUI 2.0 交互块、替换未学题目、跳过已掌握的内容或删除冗余块。已呈现或已作答的块严格冻结，严禁触碰。不要强制塞入变式题或多余微探针。',
     parameters: {
       type: 'object',
       required: ['operations'],

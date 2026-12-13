@@ -2,7 +2,7 @@ import { defineCommand, type FactWrite } from '@mangekyo/kernel';
 import annotation from '../facts/passage-annotation.ts';
 import { positiveRevision, recordParser } from '../views/validation.ts';
 
-const invalid = () => new Error('批注版本或请求标识无效。');
+const invalid = () => new Error('批注信息无效，请刷新后重试。');
 
 export default defineCommand({
   type: 'activity.savePassageAnnotation', requiredPurpose: 'storage', destructive: true,

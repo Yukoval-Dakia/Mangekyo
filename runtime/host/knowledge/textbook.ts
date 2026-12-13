@@ -119,7 +119,7 @@ const staleConflict = (): TextbookWriteHttpError => ({ status: 409, message: '�
 
 function classifyTextbookWriteError(error: unknown): TextbookWriteHttpError | null {
   return matchKernelError<TextbookWriteHttpError | null>(error, {
-    duplicate_command: () => ({ status: 409, message: '同一个请求标识已经用于不同编辑。' }),
+    duplicate_command: () => ({ status: 409, message: '编辑内容和上次不同，请刷新后重试。' }),
     already_exists: () => ({ status: 409, message: '教材标识已经存在。' }),
     not_found: () => ({ status: 404, message: '找不到要编辑的教材或引用。' }),
     denied: () => ({ status: 403, message: '当前用途不能读取或引用这份内容。' }),
@@ -356,7 +356,8 @@ async function readTransitionPrimer(
   for (const concept of byId.values()) {
     const neighbors = snap.neighborsById.get(concept.conceptId) ?? [];
     const prereq = neighbors.some(neighbor =>
-      neighbor.direction === 'out' && (neighbor.relation === 'prereq_of' || neighbor.relation === 'prerequisite') && linked.has(neighbor.targetId));
+      neighbor.direction === 'out' && (neighbor.relation === 'prereq_of' || neighbor.relation === 'prerequisite') &&
+        linked.has(neighbor.targetId));
     const interleaved = neighbors.some(neighbor =>
       isTextbookLinkKind(neighbor.relation) && neighbor.targetId !== page.id &&
       snap.factsById.get(neighbor.targetId)?.type === textbookPageType);
@@ -406,7 +407,9 @@ export function openTextbook(
   const decisionId = (proposalId: string) => commandId(stableId('textbook-proposal-decision', proposalId));
   const classroomUndoPrefix = 'undo:classroom-patch:';
   const signClassroomUndo = (storeId: string, learner: LearnerId, id: FactId, cmdId: CommandId, expMs: number) =>
-    `${classroomUndoPrefix}${cmdId}:${expMs}:${stableId('classroom-l1-undo', storeId, learner, id, cmdId, String(expMs)).slice(-12)}` as const;
+    `${classroomUndoPrefix}${cmdId}:${expMs}:${stableId(
+      'classroom-l1-undo', storeId, learner, id, cmdId, String(expMs)
+    ).slice(-12)}` as const;
   const readCalmShield = async (override?: boolean) =>
     override !== undefined ? override : ((await strategic.getAlignment().catch(() => null))?.campaignArc.policy.calmShield ?? false);
   const candidateToEdit = (c: ClassroomDistillCandidate, existingIds: Set<string>): TextbookEdit => {
@@ -1098,7 +1101,9 @@ export function openTextbook(
         prepare: async resolution => {
           if (!resolution.maySend(snap.fact)) throw requestError(403, '当前模型尚未获准读取该教材。');
           const assembledContext = await hostFor(learner).snapshot(tx =>
-            assembleTeachingContext(tx, 'textbook_full', resolution.maySend, { query: `${snap.page.title} ${snap.targetText}`.slice(0, 160) })
+            assembleTeachingContext(tx, 'textbook_full', resolution.maySend, {
+              query: `${snap.page.title} ${snap.targetText}`.slice(0, 160)
+            })
               .catch(() => undefined),
           );
           return {

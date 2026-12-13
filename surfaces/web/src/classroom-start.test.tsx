@@ -92,6 +92,25 @@ it('MAN-252 keeps the pending first lesson preview out of the interactive handou
   await view.unmount();
 });
 
+it('MAN-292 有进行中的课堂时，仍能从顶栏临时约课', async () => {
+  apiMock.mockImplementation(async (path: string) => {
+    if (path === '/classrooms?status=active') return { items: [{ id: 'room', topic: '惯性' }] };
+    if (path === '/review') return [];
+    return { items: [], templates: MOCK_TEMPLATES };
+  });
+  const view = await mountComponent(<ClassroomStart settings={MOCK_SETTINGS} />);
+  try {
+    await flushMicrotasks(8);
+    expect(view.container.querySelector('.classroom-ready-card')?.textContent).toContain('惯性');
+    const buttons = [...view.container.querySelectorAll('button')].filter(b => b.textContent?.includes('临时约课'));
+    expect(buttons).toHaveLength(1);
+    await clickElement(buttons[0]!);
+    expect(view.container.querySelector('textarea[aria-label="这节课想学什么"]')).not.toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});
+
 describe('MAN-149 interactive DOM: zero-form classroom launch & 1-click lighter task replacement with UndoToast', () => {
   it('renders 2 pill groups (rhythm intent + snapped duration) with zero <select> or checkbox forms and launches cleanly', async () => {
     const postBodies: unknown[] = [];
@@ -113,9 +132,10 @@ describe('MAN-149 interactive DOM: zero-form classroom launch & 1-click lighter 
     const mounted = await mountComponent(<ClassroomStart settings={MOCK_SETTINGS} onNavigate={onNavigate} />);
     await flushMicrotasks(8);
 
-    const openBtn = Array.from(mounted.container.querySelectorAll('button')).find(b => b.textContent?.includes('临时约课'));
-    expect(openBtn).toBeTruthy();
-    await clickElement(openBtn!);
+    expect(mounted.container.textContent).toContain('教研团还在等你交入第一份学习资料');
+    const openButtons = [...mounted.container.querySelectorAll('button')].filter(b => b.textContent?.includes('临时约课'));
+    expect(openButtons).toHaveLength(1);
+    await clickElement(openButtons[0]!);
     await flushMicrotasks(4);
 
     // Zero <select> and zero engineering checkboxes inside the custom launch modal

@@ -1175,7 +1175,7 @@ describe('adversarial intake correction and retry preparation', () => {
     }
     expect(() =>
       prepareIntakeCorrection({ materialId, requestId: 'x', expectedRev: 2, text: 't' } as never, identity),
-    ).toThrow('请求标识无效');
+    ).toThrow('这次操作无效，请重试。');
   });
 
   it('rejects invalid vision retries and keeps valid ones intact', () => {
