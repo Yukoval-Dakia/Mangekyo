@@ -16,6 +16,7 @@ import {
   type CompanionTurnOptions, type PreparedPythonAttempts, type StudyAgentOptions,
 } from '../companion-tools.ts';
 import { guardCompanionStream } from './companion-restraint.ts';
+import { checkCompanionReceipts } from '../companion-receipts.ts';
 import { evaluateCrisisSupport, type CarePauseSignal } from '../crisis-support.ts';
 import type { FirstTurnJitContext } from '../first-turn-jit.ts';
 import type { TeachingActivity, TeachingDependencies } from '../index.ts';
@@ -119,8 +120,9 @@ export async function runCompanionAgent(
     const previews = new Map<string, string>();
     const deliveries = new Map<string, Parameters<NonNullable<StudyAgentOptions['onMemoryDelivered']>>[0]>();
     const allowedCitationIds = new Set<string>();
+    const receipts = { draft: false, memory: false };
     if (streamReply) {
-      for (const { witness } of companionRecallCitations(options.assembledContext)) allowedCitationIds.add(witness.id);
+      for (const { witness } of companionRecallCitations(options.assembledContext, options.turnId)) allowedCitationIds.add(witness.id);
     }
     const hasCitationTools = Boolean((workspace && !workspace.presentationOnly) || options.learningTools || options.memoryTools);
     for (const src of [
@@ -171,6 +173,8 @@ export async function runCompanionAgent(
     });
     const mountGuard = createMountGuard(registry, options.useMkx);
     const cleanReply = (text: string) => {
+      // JIT, read results and write receipts can independently reintroduce the current turn.
+      if (options.turnId) allowedCitationIds.delete(options.turnId);
       const cited = sanitizeInlineCitations(text, allowedCitationIds);
       return streamReply ? keepMountedArtifactAnchors(cited, mountGuard.mounted) : cited;
     };
@@ -223,7 +227,8 @@ export async function runCompanionAgent(
             ...meta,
           };
         if (!msg || msg.length > 12_000) throw new TeachingError('provider_response', '模型没有返回可用的答复。');
-        const message = options.useMkx || options.tools?.workspace?.presentationOnly ? limitCompanionDiagrams(msg) : msg;
+        const reply = options.useMkx || options.tools?.workspace?.presentationOnly ? limitCompanionDiagrams(msg) : msg;
+        const message = streamReply ? checkCompanionReceipts(reply, receipts) : reply;
         return { message, ...meta, ...(state.trace.length ? { trace: state.trace } : {}) };
       },
     };
@@ -265,7 +270,11 @@ export async function runCompanionAgent(
             previewState.set(info.id, { lastAt: now, lastSig: sig });
             return emit({ kind: 'artifact_preview', id: info.id, view: bounded });
           },
-          onToolEnd: info => emit({ kind: 'tool', step: info }),
+          onToolEnd: info => {
+            if (info.status === 'done' && info.name === 'propose_standing_directive') receipts.draft = true;
+            if (info.status === 'done' && info.name === 'save_belief') receipts.memory = true;
+            return emit({ kind: 'tool', step: info });
+          },
         },
       })
     ).output;
@@ -611,7 +620,9 @@ export async function executeCompanionTurn<
         if (shouldForwardCompanionProgress(p, Boolean(classroom || workspace?.publishedFormalArtifact() || turnMemory?.hasPending())))
           await onProgress(p);
       },
-      ...(onTextDelta && !suppressDelta ? { onTextDelta } : {}),
+      ...(onTextDelta && !suppressDelta ? {
+        onTextDelta: (delta: string) => turnMemory?.hasPending() ? undefined : onTextDelta(delta),
+      } : {}),
       ...(onActivity && !suppressDelta ? { onActivity } : {}),
       ...(params.embedTexts ? { embedTexts: params.embedTexts } : {}),
       ...(history.historyNotice ? { historyNotice: history.historyNotice } : {}),
@@ -646,17 +657,21 @@ export async function executeCompanionTurn<
       if (ports.isMemoryConflict(err)) throw new ChangedEvidence();
       throw err;
     })) ?? [];
+  // save_belief only stages a write. Recheck the command's actual receipts before publishing feedback.
+  const message = classroom || isPrepareTurn ? result.message : checkCompanionReceipts(result.message, {
+    draft: Boolean(standingDirectiveDraft), memory: memoryWrites.length > 0,
+  });
   const feynmanMeta = teachCompanion && !isPrepareTurn
-    ? feynmanTurnMeta(history.messages, submission.answer ?? answer, result.message)
+    ? feynmanTurnMeta(history.messages, submission.answer ?? answer, message)
     : undefined;
-  const citedIds = new Set(extractCitedIds(result.message));
-  const citedRecall = companionRecallCitations(assembledContext)
+  const citedIds = new Set(extractCitedIds(message));
+  const citedRecall = companionRecallCitations(assembledContext, slotKey)
     .filter(({ witness }) => citedIds.has(witness.id))
     .map(({ witness }) => ({ ...witness, kind: 'memory', title: '过往学习' }));
-  const workspaceBasis = ledger.mergedWorkspaceBasis(workspace?.basis());
+  const workspaceBasis = ledger.mergedWorkspaceBasis(workspace?.basis())?.filter(w => w.id !== slotKey);
   return assembleCompanionFeedback({
     result: {
-      ...result, ...(feynmanMeta?.active ? { feynman: feynmanMeta } : {}),
+      ...result, message, ...(feynmanMeta?.active ? { feynman: feynmanMeta } : {}),
       ...(standingDirectiveDraft && !result.carePause && !result.completion && { standingDirectiveDraft }),
     },
     generated, publishedFormalArtifact: Boolean(workspace?.publishedFormalArtifact()), attachment,
