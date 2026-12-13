@@ -63,4 +63,15 @@ describe('compareMathematicalAnswers', () => {
     expect(compareMathematicalAnswers('1 - 2^2', '-3')).toBe(true);
     expect(compareMathematicalAnswers('2^-2', '0.25')).toBe(true);
   });
+
+  it('preserves LaTeX fraction grouping under exponentiation and division', () => {
+    expect(compareMathematicalAnswers('\\frac{2}{3}^2', '4/9')).toBe(true);
+    expect(compareMathematicalAnswers('\\frac{2}{3}^2', '2/9')).toBe(false);
+    expect(compareMathematicalAnswers('2 / \\frac{2}{3}', '3')).toBe(true);
+    expect(compareMathematicalAnswers('2 / \\frac{2}{3}', '1/3')).toBe(false);
+    expect(compareMathematicalAnswers('-\\frac{2}{3}^2', '4/9')).toBeNull();
+    expect(compareMathematicalAnswers('{\\frac{1}{2}, 2}', '{2, 0.5}')).toBe(true);
+    expect(compareMathematicalAnswers('[\\frac{1}{3}, 2)', '[1/3, 2)')).toBe(true);
+    expect(answersEquivalent('\\frac{x}{2}', 'x/2')).toBe(true);
+  });
 });

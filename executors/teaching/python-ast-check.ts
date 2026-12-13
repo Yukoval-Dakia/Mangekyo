@@ -322,7 +322,7 @@ function normalizeAnswer(raw: string): string {
       .replace(/\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/gu, (_, num: string, den: string) => {
         const cn = num.trim(), cd = den.trim();
         const simple = (p: string) => /^[+-]?[A-Za-z0-9.]+$/u.test(p);
-        return `${simple(cn) ? cn : `(${cn})`}/${simple(cd) ? cd : `(${cd})`}`;
+        return `(${simple(cn) ? cn : `(${cn})`}/${simple(cd) ? cd : `(${cd})`})`;
       });
     if (next === text) break;
     text = next;
@@ -368,7 +368,7 @@ function decimalExact(raw: string): Exact | null {
 }
 
 function exactRational(raw: string): Exact | null {
-  const normalized = preserveUnicodeExponents(raw).normalize('NFKC').replace(/−/gu, '-');
+  const normalized = stripOuterParens(preserveUnicodeExponents(raw).normalize('NFKC').replace(/−/gu, '-'));
   const [left, right, extra] = normalizeScientificNotation(normalized).split('/');
   if (left === undefined || extra !== undefined) return null;
   const numerator = decimalExact(stripOuterParens(left.trim()));
@@ -593,7 +593,8 @@ export function compareMathematicalAnswers(left: string, right: string): boolean
 }
 
 export function answersEquivalent(left: string, right: string): boolean {
-  return compareMathematicalAnswers(left, right) ?? Boolean(left.trim() && normalizeAnswer(left) === normalizeAnswer(right));
+  return compareMathematicalAnswers(left, right) ??
+    Boolean(left.trim() && stripOuterParens(normalizeAnswer(left)) === stripOuterParens(normalizeAnswer(right)));
 }
 
 /** Parse a plain authored answer into a finite number, or null when it is not numeric. */
