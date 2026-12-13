@@ -1,12 +1,14 @@
 import type { AnswerSlot, AssessmentAnswerValue, AssessmentCriterion, AssessmentEvaluatorRef } from './assessment.ts';
-import { fitsAssessmentAnswerBudget } from './assessment-budget.ts';
+import { boundedDiagnosticRules, fitsAssessmentAnswerBudget } from './assessment-budget.ts';
 import { finiteNumber, isPlainObject, record } from './parse.ts';
 import { declaredSlotKinds } from './question-evaluators.ts';
 
 export type ComposableGrade = { readonly state: 'scored'; readonly proportion: number; readonly formalMatch?: boolean }
+  | { readonly state: 'escalate' }
   | { readonly state: 'ungradable'; readonly reason: string };
 
 export const scored = (proportion: number): ComposableGrade => ({ state: 'scored', proportion });
+export const fastPass = (matched: boolean): ComposableGrade => matched ? scored(1) : { state: 'escalate' };
 export const structured = (answer: AssessmentAnswerValue | undefined) =>
   answer?.kind === 'structured' && isPlainObject(answer.value) ? answer.value : undefined;
 
@@ -37,6 +39,7 @@ export function criterionEvaluator(
     if (criterion.evaluator.id !== ref.id || criterion.evaluator.version !== ref.version || criterion.maximum === null) {
       throw new Error('确定性判定须绑定已知版本与冻结满分。');
     }
+    boundedDiagnosticRules(record(criterion.parameters).diagnosticRules);
     return read(criterion, slots);
   };
   return {

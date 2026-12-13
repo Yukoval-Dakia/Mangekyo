@@ -4,6 +4,12 @@ const encoder = new TextEncoder();
 const slotBytes = 8 * 1024;
 const itemBytes = 16 * 1024;
 
+export function boundedDiagnosticRules(value: unknown): readonly unknown[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 8) throw new Error('每条标准最多支持 8 条错因规则。');
+  return value;
+}
+
 /** Count canonical JSON bytes without recursively walking an unbounded submitted tree. */
 export function fitsAssessmentAnswerBudget(answers: readonly { slotId: string; value: AssessmentAnswerValue }[]): boolean {
   const slots = new Map<string, number>();

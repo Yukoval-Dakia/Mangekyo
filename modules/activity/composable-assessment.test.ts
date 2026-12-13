@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { factId, type Json, type Revision } from '@mangekyo/kernel';
-import { assessmentRelease, assessmentResult, type AssessmentAnswerValue } from './views/assessment-values.ts';
-import { evaluateBankCriterion, frozenWorkbookSubmission, validateBankItem } from './views/question-assessment.ts';
+import { assessmentRelease, assessmentResult, readAssessmentScore, type AssessmentAnswerValue } from './views/assessment-values.ts';
+import { evaluateBankCriterion, frozenWorkbookSubmission, validateBankItem, workbookCriterionReview } from './views/question-assessment.ts';
 import { formalItemOutcome } from './views/workbook.ts';
 import type { WorkbookPaper } from './views/workbook-values.ts';
 
@@ -60,14 +60,31 @@ it('limits UTF-8 bytes per slot and per item, including multiple paths of one sl
   }
 });
 
-it('preserves symbolic concept points even when formal syntax differs', () => {
+it('keeps Fast-Pass diagnostics in the saved review signal without creating a score', () => {
   const { item, release } = fixture([criterion('expression', 'symbolic-equivalence', {
-    expected: 'x+1', formalExpected: 'x+1', variables: { x: { min: -2, max: 2 } },
+    expected: 'x+1', formalExpected: '1+x', variables: { x: { min: -2, max: 2 } },
+    diagnosticRules: [{
+      ruleId: 'constant-term', when: { answers: [value('1-x')] },
+      errorStage: 'execution', misconceptionTag: 'sign', feedback: '检查符号。',
+    }],
   })]);
-  const submission = frozenWorkbookSubmission(release, submissionRef, { q1: '1+x' });
-  const outcome = evaluateBankCriterion(item, item.criteria[0]!, submission);
+  const [expression] = item.criteria;
+  const submission = frozenWorkbookSubmission(release, submissionRef, { q1: '1-x' });
+  const outcome = evaluateBankCriterion(item, expression!, submission);
   const parsed = assessmentResult({ releaseRef, submissionRef, outcomes: [outcome] }, release, submission);
-  expect(parsed.outcomes[0]).toMatchObject({ state: 'scored', earned: 3, grader_audit: { matched: false, earned: 0 } });
+  expect(parsed.outcomes).toEqual([outcome]);
+  expect(outcome).toMatchObject({ state: 'pending', escalation: { reason: 'fast-pass-miss' } });
+  expect(outcome).not.toHaveProperty('earned');
+  expect(workbookCriterionReview(expression!, parsed.outcomes[0])).toEqual({
+    kind: 'fast-pass', escalation: {
+      reason: 'fast-pass-miss', diagnostic: { errorStage: 'execution', misconceptionTag: 'sign', feedback: '检查符号。' },
+    },
+  });
+  expect(readAssessmentScore(parsed, release, submission)).toBeNull();
+  const hit = frozenWorkbookSubmission(release, submissionRef, { q1: 'x+1' });
+  const scored = evaluateBankCriterion(item, expression!, hit);
+  expect(scored).toMatchObject({ state: 'scored', earned: 3, grader_audit: { matched: false, earned: 0 } });
+  expect(workbookCriterionReview(expression!, scored)).toBeUndefined();
 });
 
 it('excludes formative snapshot points from the evidence projection', () => {

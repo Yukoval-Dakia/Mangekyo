@@ -31,31 +31,18 @@ it('grades selections, orders, pairs and groups against independent scoring poli
   expect(score('groups', { x: ['a'] }, 'exact', { x: ['a'], y: ['a'] })).toMatchObject({ state: 'ungradable' });
 });
 
-it('probes equivalent expressions, skips reference poles and isolates formal checks', () => {
+it('gives literal full credit and escalates equivalent forms or unsupported syntax within budget', () => {
   const rule = criterion(symbolicEquivalenceEvaluator, {
-    expected: '(x^2-1)/(x-1)+sin(a)^2+cos(a)^2',
-    variables: { x: { min: 0, max: 2 }, a: { min: -3, max: 3 } }, formalExpected: 'x+2',
+    expected: 'x+2', variables: { x: { min: 0, max: 2 } }, formalExpected: 'x+2',
   });
   const grade = (value: string) => evaluateSymbolicEquivalence(rule, [{ kind: 'text', value }]);
-  expect(grade('2 + x')).toEqual({ state: 'scored', proportion: 1, formalMatch: false });
-  expect(grade('x + 2')).toEqual({ state: 'scored', proportion: 1, formalMatch: true });
-  expect(grade('1+x')).toEqual({ state: 'scored', proportion: 0, formalMatch: false });
-  expect(grade('x+2+0/max(0,x-1)')).toMatchObject({ proportion: 0 });
-  expect(grade('unknown+2')).toMatchObject({ state: 'ungradable' });
+  expect(grade(' x+2 ')).toEqual({ state: 'scored', proportion: 1, formalMatch: true });
+  for (const value of ['2 + x', '1+x', 'u+2', 'u=x; u+2', String.raw`\frac{2x+4}{2}`]) {
+    expect(grade(value)).toEqual({ state: 'escalate' });
+  }
+  expect(grade(Array(128).fill('1').join('+'))).toEqual({ state: 'escalate' });
   expect(grade(Array(129).fill('1').join('+'))).toMatchObject({ state: 'ungradable' });
-  const partialDomain = criterion(symbolicEquivalenceEvaluator, {
-    expected: 'sqrt(x-0.5)+1', variables: { x: { min: 0, max: 2 } },
-  });
-  expect(evaluateSymbolicEquivalence(partialDomain, [{ kind: 'text', value: '1+sqrt(x-0.5)' }]))
-    .toMatchObject({ state: 'scored', proportion: 1 });
-  const eightVars = Object.fromEntries(['a', 'b', 'c', 'd', 'f', 'g', 'h', 'k'].map(k => [k, { min: 0, max: 1 }]));
-  const highDim = criterion(symbolicEquivalenceEvaluator, { expected: 'h', variables: eightVars });
-  expect(evaluateSymbolicEquivalence(highDim, [{ kind: 'text', value: '19*k/17' }]))
-    .toMatchObject({ state: 'scored', proportion: 0 });
-  const fourVars = Object.fromEntries(['a', 'b', 'c', 'd'].map(k => [k, { min: 0, max: 1 }]));
-  const lowProbe = criterion(symbolicEquivalenceEvaluator, { expected: 'c', variables: fourVars, probeCount: 4 });
-  expect(evaluateSymbolicEquivalence(lowProbe, [{ kind: 'text', value: '7*d/5' }]))
-    .toMatchObject({ state: 'scored', proportion: 0 });
+  expect(grade(['u', ...Array(128).fill('1')].join('+'))).toMatchObject({ state: 'ungradable' });
   const tooManyProbes = criterion(symbolicEquivalenceEvaluator, { expected: '1', probeCount: 17 });
   expect(evaluateSymbolicEquivalence(tooManyProbes, [{ kind: 'text', value: '1' }])).toMatchObject({ state: 'ungradable' });
 });
@@ -75,19 +62,19 @@ it('combines geometric checks with tolerances, directed rays and bounded objects
   } });
   const points = { kind: 'structured', value: { kind: 'point', x: 0.08, y: 0.08 } } as const;
   expect(evaluateGeometryVectorConstraint(rule, [points, vectors()])).toMatchObject({ proportion: 1 });
-  expect(evaluateGeometryVectorConstraint(rule, [points, vectors(-1)])).toMatchObject({ proportion: 4 / 6 });
+  expect(evaluateGeometryVectorConstraint(rule, [points, vectors(-1)])).toEqual({ state: 'escalate' });
   const oversized = { kind: 'structured', value: { kind: 'points', points: Array.from({ length: 129 }, () => [0, 0]) } } as const;
   expect(evaluateGeometryVectorConstraint(rule, [oversized, vectors()])).toMatchObject({ state: 'ungradable' });
 });
 
-it('scores weighted controls and validates snapshot types, bounds and recomputed invariants', () => {
+it('escalates unmet state assertions and validates snapshot types, bounds and recomputed invariants', () => {
   const control = criterion(statePredicateEvaluator, {
     mode: 'inputs-only', variables: ['x', 'y'], assertions: [
       { expression: 'x+y==5', weight: 3 }, { expression: 'x<y' },
     ],
   }, 2);
   const controlValue = (value: number) => ({ kind: 'numeric', value, unit: null } as const);
-  expect(evaluateStatePredicate(control, [controlValue(3), controlValue(2)])).toMatchObject({ proportion: 0.75 });
+  expect(evaluateStatePredicate(control, [controlValue(3), controlValue(2)])).toEqual({ state: 'escalate' });
   expect(evaluateStatePredicate(control, [controlValue(2), controlValue(3)])).toMatchObject({ proportion: 1 });
   const snapshot = criterion(statePredicateEvaluator, {
     mode: 'sim-snapshot', masteryWeightMode: 'formative-only', inputBounds: { velocity: { min: 0, max: 5 } },
@@ -98,7 +85,7 @@ it('scores weighted controls and validates snapshot types, bounds and recomputed
   const simulation = (velocity: number, final: Json, settled: Json = true): AssessmentAnswerValue => ({
     kind: 'structured', value: { kind: 'sim-snapshot', inputs: { velocity }, elapsedSec: 2, state: { final, settled } },
   });
-  expect(evaluateStatePredicate(snapshot, [simulation(5, [3, 4])])).toMatchObject({ proportion: 0.5 });
+  expect(evaluateStatePredicate(snapshot, [simulation(5, [3, 4])])).toEqual({ state: 'escalate' });
   expect(evaluateStatePredicate(snapshot, [simulation(5, [4, 3])])).toMatchObject({ proportion: 1 });
   for (const value of [simulation(6, [0, 6]), simulation(5, [3, 3]), simulation(5, [3, 4], 1)]) {
     expect(evaluateStatePredicate(snapshot, [value])).toMatchObject({ state: 'ungradable' });

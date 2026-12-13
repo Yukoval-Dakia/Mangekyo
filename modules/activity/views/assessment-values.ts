@@ -55,6 +55,14 @@ type GraderAudit = {
   readonly matched: boolean; readonly proportion: number; readonly earned: number;
   readonly precisionMismatches: readonly { readonly field: (typeof precisionFields)[number]; readonly expected: number; readonly actual: number | null }[];
 };
+type FastPassEscalation = {
+  readonly reason: 'fast-pass-miss';
+  readonly diagnostic?: {
+    readonly errorStage: AssessmentErrorStage;
+    readonly misconceptionTag: string;
+    readonly feedback?: string;
+  };
+};
 export type AssessmentCriterionOutcome = { readonly itemId: string; readonly criterionId: string } & (
   | {
       readonly state: 'scored'; readonly earned: number; readonly evidence: readonly AssessmentInputAddress[];
@@ -66,7 +74,8 @@ export type AssessmentCriterionOutcome = { readonly itemId: string; readonly cri
       readonly state: 'partial'; readonly reason: string; readonly evidence: readonly AssessmentInputAddress[];
       readonly errorStage?: AssessmentErrorStage; readonly sandboxResult?: Json;
     }
-  | { readonly state: (typeof unresolvedStates)[number]; readonly reason: string }
+  | { readonly state: 'pending'; readonly reason: string; readonly escalation?: FastPassEscalation }
+  | { readonly state: Exclude<(typeof unresolvedStates)[number], 'pending'>; readonly reason: string }
 );
 export type AssessmentResult = {
   readonly releaseRef: AssessmentRevisionRef; readonly submissionRef: AssessmentRevisionRef;
@@ -204,8 +213,20 @@ function graderAudit(value: unknown, criterion: AssessmentCriterion, conceptEarn
   return { matched, proportion: Number(matched), earned, precisionMismatches: mismatches };
 }
 
+function fastPassEscalation(value: unknown): FastPassEscalation {
+  const { reason, diagnostic } = record(value, '升格信息', ['reason', 'diagnostic']);
+  if (reason !== 'fast-pass-miss') throw new Error('未知 Fast-Pass 升格原因。');
+  if (diagnostic === undefined) return { reason };
+  const row = record(diagnostic, '升格诊断', ['errorStage', 'misconceptionTag', 'feedback']);
+  return { reason, diagnostic: {
+    errorStage: choice(row.errorStage, assessmentErrorStages, '错步分类'),
+    misconceptionTag: text(row.misconceptionTag, '错因标签'),
+    ...(row.feedback === undefined ? {} : { feedback: text(row.feedback, '评语') }),
+  } };
+}
+
 function outcome(value: unknown, release: AssessmentRelease, submission: AssessmentSubmission): AssessmentCriterionOutcome {
-  const row = record(value, '评估结果', [...outcomeKeys, ...scoredKeys, 'reason']);
+  const row = record(value, '评估结果', [...outcomeKeys, ...scoredKeys, 'reason', 'escalation']);
   const key = { itemId: token(row.itemId, '题目标识'), criterionId: token(row.criterionId, '标准标识') };
   const criterion = release.items.find(i => i.itemId === key.itemId)?.criteria.find(c => c.criterionId === key.criterionId);
   if (!criterion) throw new Error(`题目 ${key.itemId} 的标准 ${key.criterionId} 未声明。`);
@@ -213,16 +234,21 @@ function outcome(value: unknown, release: AssessmentRelease, submission: Assessm
   if (submission.overBudgetItems?.includes(key.itemId) && state !== 'ungradable') throw new Error('超量作答须标为无法评分。');
   const submitted = new Set(submission.answers.filter(a => a.itemId === key.itemId).map(inputKey));
   const available = new Set(criterion.inputs.map(inputKey).filter(k => submitted.has(k)));
+  const inputsComplete = available.size === criterion.inputs.length;
   // 硬守卫：无冻结满分的条目（主观/审美维度）永不接受 scored 结果，杜绝伪总分流入掌握度折算。
   if (state === 'scored' && criterion.maximum === null) throw new Error('无冻结满分的标准禁止 scored，必须如实保持 unknown。');
   if (state !== 'scored' && state !== 'qualitative' && state !== 'partial') {
+    if (state === 'pending' && row.escalation !== undefined) {
+      record(row, '待复核的评估结果', [...outcomeKeys, 'reason', 'escalation']);
+      if (!inputsComplete || criterion.maximum === null) throw new Error('升格复核须有完整标准输入及冻结满分。');
+      return { ...key, state, reason: text(row.reason, '结果原因'), escalation: fastPassEscalation(row.escalation) };
+    }
     record(row, '未完成的评估结果', [...outcomeKeys, 'reason']);
     if (state === 'unsubmitted' && available.size > 0) throw new Error('已有标准输入，不能标为未交。');
     return { ...key, state, reason: text(row.reason, '结果原因') };
   }
   const evidence = addresses(row.evidence, '作答证据');
   if (!evidence.every(e => available.has(inputKey(e)))) throw new Error('证据须指向该标准已提交的输入。');
-  const inputsComplete = available.size === criterion.inputs.length;
   const sandbox = row.sandboxResult === undefined ? {} : { sandboxResult: parseAssessmentJson(row.sandboxResult) };
   const stageOf = (fullCredit: boolean) => {
     if (row.errorStage === undefined) return {};

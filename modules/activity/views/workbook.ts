@@ -95,6 +95,11 @@ export const workbookCorrectCount = (feedback: readonly Pick<WorkbookFeedback, '
   feedback.filter(({ result }) => result === 'correct').length;
 export const publicBankAssessment = (value: FormalAssessmentValue) => ({
   ...value,
+  result: { ...value.result, outcomes: value.result.outcomes.map(outcome =>
+    outcome.state === 'pending' && outcome.escalation
+      ? { ...outcome, escalation: { reason: outcome.escalation.reason } }
+      : outcome,
+  ) },
   criteria: value.criteria.map(({ source, ...criterion }) => ({ ...criterion, source: { kind: source.kind, ref: source.ref } })),
 });
 export const scoredFormalOutcome = (

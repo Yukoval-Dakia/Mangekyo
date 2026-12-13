@@ -38,8 +38,8 @@ it('matches the complete styled segment set under coordinate tolerance and endpo
   validateExtendedQuestionCriterion(rule, [{ slotId: 'result', schemaVersion: '1', fields: [{ path: '', kind: 'structured' }] }]);
   const dashed = { from: [4, 1.02], to: [0.02, 1], style: 'dashed' };
   const solid = { from: [0, 0], to: [4.04, 0], style: 'solid' };
-  expect(score(rule, { kind: 'diagram', segments: [dashed, solid] })).toBe(1);
-  expect(score(rule, { kind: 'diagram', segments: [{ ...dashed, style: 'solid' }, solid] })).toBe(0);
+  expect(score(rule, { kind: 'diagram', segments: [dashed, solid] })).toMatchObject({ state: 'scored', proportion: 1 });
+  expect(score(rule, { kind: 'diagram', segments: [{ ...dashed, style: 'solid' }, solid] })).toMatchObject({ state: 'scored', proportion: 0 });
 });
 
 it('matches pins by connectivity across component renaming and redundant net wires', () => {
@@ -49,16 +49,16 @@ it('matches pins by connectivity across component renaming and redundant net wir
   });
   const rule = topology(circuit(['one', 'two', 'three']));
   const submitted = circuit(['x', 'y', 'z']);
-  expect(score(rule, { ...submitted, wires: [...submitted.wires, { from: ['x', 'a'], to: ['z', 'b'] }] })).toBe(1);
-  expect(score(rule, { ...submitted, wires: [{ from: ['x', 'a'], to: ['y', 'b'] }, { from: ['y', 'b'], to: ['z', 'a'] }] })).toBe(0);
+  expect(score(rule, { ...submitted, wires: [...submitted.wires, { from: ['x', 'a'], to: ['z', 'b'] }] })).toMatchObject({ state: 'scored', proportion: 1 });
+  expect(score(rule, { ...submitted, wires: [{ from: ['x', 'a'], to: ['y', 'b'] }, { from: ['y', 'b'], to: ['z', 'a'] }] })).toMatchObject({ state: 'scored', proportion: 0 });
 });
 
 it('preserves circuit equivalence after reversing the component order in a symmetric ring', () => {
   const components = Array.from({ length: 14 }, (_, i) => ({ id: `c${i}`, type: 'device', pins: ['a', 'b'] }));
   const wires = components.map(({ id }, i) => ({ from: [id, 'b'], to: [`c${(i + 1) % components.length}`, 'a'] }));
   const ring = { kind: 'circuit', components, wires };
-  expect(score(topology(ring), { ...ring, components: [...components].reverse() })).toBe(1);
+  expect(score(topology(ring), { ...ring, components: [...components].reverse() })).toMatchObject({ state: 'scored', proportion: 1 });
   const disconnected = wires.filter((_, i) => i !== 6 && i !== 13);
   disconnected.push({ from: ['c6', 'b'], to: ['c0', 'a'] }, { from: ['c13', 'b'], to: ['c7', 'a'] });
-  expect(score(topology(ring), { ...ring, wires: disconnected })).toBe(0);
+  expect(score(topology(ring), { ...ring, wires: disconnected })).toMatchObject({ state: 'scored', proportion: 0 });
 });

@@ -12,7 +12,7 @@ import { workbookAppealRoutePack } from '../workbook-appeal.ts';
 import { openWorkbookAssessment, workbookAssessmentSlot } from '../workbook-assessment.ts';
 import { openWorkbook } from '../workbook.ts';
 
-it('按地址独立判分和评阅，未授权时仍记录客观结果，并对题面隐去私有规则', { timeout: 45_000 }, async () => {
+it('同题离散直判、Fast-Pass 和文字量规按地址处理，并保护私有诊断', { timeout: 45_000 }, async () => {
   await withLearnerDatabase(studioLearner, async db => {
     const [activity, content] = await loadStudioTestModules('activity', 'content');
     const { send } = studioTestCommands(db, [activity, content], 'man262-bank', 'teaching');
@@ -20,6 +20,8 @@ it('按地址独立判分和评阅，未授权时仍记录客观结果，并对�
     const selection = { slotId: 'pick', path: '' };
     const first = { slotId: 'explain', path: '/reason' };
     const second = { slotId: 'explain', path: '/example' };
+    const reading = { slotId: 'reading', path: '' };
+    const miss = { kind: 'text', value: '250 cm' };
     const rubric = '私有量规甲';
     const gold = '私有正确项';
     const reason = { kind: 'structured', value: { kind: 'selection', ids: ['wrong'] } };
@@ -29,9 +31,10 @@ it('按地址独立判分和评阅，未授权时仍记录客观结果，并对�
     await send('content.saveQuestion', ref.id, {
       id: ref.id, purpose: 'teaching',
       asset: {
-        ...simpleQuestionAsset('请选择，并分两处写下理由和例子。'),
+        ...simpleQuestionAsset('请选择，填写测量值，并分两处写下理由和例子。'),
         response_schema: [
           { slotId: selection.slotId, schemaVersion: '1', fields: [{ path: selection.path, kind: 'structured' }] },
+          { slotId: reading.slotId, schemaVersion: '1', fields: [{ path: reading.path, kind: 'text' }] },
           { slotId: first.slotId, schemaVersion: '1', fields: [first, second].map(({ path }) => ({ path, kind: 'text' })) },
         ],
         assessment_contract: [
@@ -40,6 +43,12 @@ it('按地址独立判分和评阅，未授权时仍记录客观结果，并对�
             kind: 'selection', expected: [gold], diagnosticRules: [{
               ruleId: 'private-test', when: { answers: [reason] }, errorStage: 'modeling', misconceptionTag: 'wrong-choice',
               feedback: '检查题意。',
+            }],
+          }),
+          mark('reading', 'numeric-tolerance', reading, {
+            expected: 2.5, tolerance: 0.01, unit: 'm', diagnosticRules: [{
+              ruleId: 'private-unit-test', when: { answers: [miss] }, errorStage: 'expression',
+              misconceptionTag: 'private-unit-tag', feedback: '检查单位是否等价。',
             }],
           }),
           mark('example', 'workbook-text-rubric', second, { rubric: '私有量规乙', routeId: 'example-v1' }),
@@ -63,15 +72,21 @@ it('按地址独立判分和评阅，未授权时仍记录客观结果，并对�
     const workbook = openWorkbook(db, activity, { assessment });
     const paper = await workbook.save({ requestId: 'man262-paper', title: '混排', questions: [{ sourceQuestionRef: ref }] });
     const publicPaper = JSON.stringify(await workbook.get(paper.id));
-    for (const secret of [gold, rubric, '私有量规乙', 'diagnosticRules', 'private-test']) expect(publicPaper).not.toContain(secret);
+    const secrets = [gold, rubric, '私有量规乙', 'diagnosticRules', 'private-test', 'private-unit-test', 'private-unit-tag'];
+    for (const secret of secrets) expect(publicPaper).not.toContain(secret);
     const rows = [
       { ...selection, value: reason }, { ...first, value: { kind: 'text', value: '文字理由' } },
       { ...second, value: { kind: 'text', value: '文字例子' } },
     ];
     let attemptId: string | undefined;
-    for (const consent of [false, true]) {
+    for (const { id, consent, matched } of [
+      { id: 'without-consent', consent: false, matched: false },
+      { id: 'full', consent: true, matched: true },
+      { id: 'needs-review', consent: true, matched: false },
+    ]) {
       await workbook.submit(paper.id, {
-        requestId: `man262-${consent}`, answers: { q1: rows }, ...(consent ? { assessmentConsent: ['q1'] } : {}),
+        requestId: `man262-${id}`, ...(consent ? { assessmentConsent: ['q1'] } : {}),
+        answers: { q1: [...rows, { ...reading, value: matched ? { kind: 'text', value: '2.5 m' } : miss }] },
       });
       const work: WorkRef[] = [];
       await relayPending(db, async (_, intent) => {
@@ -80,19 +95,23 @@ it('按地址独立判分和评阅，未授权时仍记录客观结果，并对�
       });
       expect(work).toHaveLength(1);
       await assessment.execute(work[0]!);
-      const attempt = (await workbook.get(paper.id)).attempts.find(a => a.requestId === `man262-${consent}`);
+      const attempt = (await workbook.get(paper.id)).attempts.find(a => a.requestId === `man262-${id}`);
       expect(attempt?.formalAssessment).toMatchObject({
-        score: consent ? { earned: 2, maximum: 6 } : null,
+        score: matched ? { earned: 4, maximum: 8 } : null,
         result: { outcomes: [
           { criterionId: 'reason', state: consent ? 'scored' : 'blocked' },
           { criterionId: 'choice', state: 'scored', earned: 0, errorStage: 'modeling', misconceptionTag: 'wrong-choice' },
+          matched ? { criterionId: 'reading', state: 'scored', earned: 2 }
+            : { criterionId: 'reading', state: 'pending', escalation: { reason: 'fast-pass-miss' } },
           { criterionId: 'example', state: consent ? 'scored' : 'blocked' },
         ] },
       });
-      expect(JSON.stringify(attempt)).not.toContain('diagnosticRules');
-      if (consent) attemptId = attempt?.id;
+      for (const secret of secrets) expect(JSON.stringify(attempt)).not.toContain(secret);
+      if (!matched) expect(attempt?.feedback).toMatchObject([{ result: 'pending' }]);
+      if (matched) attemptId = attempt?.id;
     }
-    expect(routes).toEqual([['reason-v1', '文字理由', rubric], ['example-v1', '文字例子', '私有量规乙']]);
+    const textRoutes = [['reason-v1', '文字理由', rubric], ['example-v1', '文字例子', '私有量规乙']];
+    expect(routes).toEqual([...textRoutes, ...textRoutes]);
 
     const config = openStudioTestConfig('man262-appeal-', { MANGEKYO_LLM_BASE_URL: '', MANGEKYO_LLM_API_KEY: '' });
     const prompts: { answer: string; rubric: string; maximum: number }[] = [];
@@ -115,7 +134,7 @@ it('按地址独立判分和评阅，未授权时仍记录客观结果，并对�
       const reviewed = await api('POST', `/api/papers/${paper.id}/attempts/${attemptId}/appeals`, {
         requestId: 'man262-appeal', itemId: 'q1', reason: '请逐项复核。',
       });
-      expect(reviewed.body).toMatchObject({ status: 'resolved', resolution: { score: { earned: 4, maximum: 6 } } });
+      expect(reviewed.body).toMatchObject({ status: 'resolved', resolution: { score: { earned: 6, maximum: 8 } } });
       expect(prompts).toMatchObject([
         { answer: '文字理由', rubric: `总分 2 分\n${rubric}`, maximum: 2 },
         { answer: '文字例子', rubric: '总分 2 分\n私有量规乙', maximum: 2 },

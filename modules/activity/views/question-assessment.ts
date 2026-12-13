@@ -1,7 +1,7 @@
 import type { FactId, Json, Revision } from '@mangekyo/kernel';
 import {
-  evaluateExtendedQuestionCriterion, evaluateNumericEquivalence, matchesSelectionConstraint,
-  isExtendedQuestionEvaluator, isNumericEquivalenceEvaluator, selectionConstraintEvaluator,
+  evaluateExtendedQuestionCriterion, matchesSelectionConstraint,
+  isExtendedQuestionEvaluator, selectionConstraintEvaluator,
   validateExtendedQuestionCriterion, validateSelectionConstraint,
 } from '@mangekyo/module-content/views/assessment';
 import { codeTestSuiteEvaluator, validateCodeTestSuiteCriterion } from '@mangekyo/module-content/views/code-sandbox-contract';
@@ -53,12 +53,12 @@ function localQuestionMethod({ evaluator }: Pick<AssessmentCriterion, 'evaluator
 export function validateBankItem(item: Item, releaseRef: AssessmentRevisionRef) {
   if (!item.criteria.length || item.criteria.length > 16) throw new Error('题库题需要 1–16 条评估标准。');
   for (const criterion of item.criteria) {
+    diagnosticRules(criterion);
     if (isWorkbookTextCriterion(criterion)) {
       bankTextRubric(item, criterion);
       continue;
     }
     const method = localQuestionMethod(criterion);
-    diagnosticRules(criterion);
     if (!method) throw new Error('题库评估方法当前不可用。');
     if (method === 'selection') {
       if (criterion.inputs.some(i => !item.slots.find(s => s.slotId === i.slotId)?.fields
@@ -89,6 +89,14 @@ export function resolveCriterionEvidence(item: Item, criterion: AssessmentCriter
   return { ready: true, key, answers: answers as AssessmentAnswerValue[], evidence };
 }
 
+export function workbookCriterionReview(criterion: AssessmentCriterion, outcome?: AssessmentCriterionOutcome) {
+  if (isWorkbookTextCriterion(criterion)) return { kind: 'rubric' as const };
+  if (outcome?.criterionId === criterion.criterionId && outcome.state === 'pending' && outcome.escalation) {
+    return { kind: 'fast-pass' as const, escalation: outcome.escalation };
+  }
+  return undefined;
+}
+
 export function evaluateBankCriterion(item: Item, criterion: AssessmentCriterion, submission: AssessmentSubmission): AssessmentCriterionOutcome {
   const resolved = resolveCriterionEvidence(item, criterion, submission);
   if (!resolved.ready) return resolved.outcome;
@@ -100,13 +108,21 @@ export function evaluateBankCriterion(item: Item, criterion: AssessmentCriterion
         ...key, state: 'scored' as const, earned, evidence, ...(grader_audit ? { grader_audit } : {}),
         ...(earned < criterion.maximum! ? matchDiagnostic(rules, complete) : {}),
       });
-    if (isNumericEquivalenceEvaluator(criterion.evaluator)) {
-      const { earned, grader_audit } = evaluateNumericEquivalence(criterion, complete);
-      return score(earned, grader_audit);
-    }
     const method = localQuestionMethod(criterion);
+    const escalate = (): AssessmentCriterionOutcome => {
+      const diagnostic = matchDiagnostic(rules, complete);
+      return { ...key, state: 'pending', reason: '需要进一步复核作答。',
+        escalation: { reason: 'fast-pass-miss', ...(diagnostic ? { diagnostic } : {}) } };
+    };
+    if (method === 'extended') {
+      const result = evaluateExtendedQuestionCriterion(criterion, complete);
+      if (result.state === 'escalate') return escalate();
+      if (result.state === 'ungradable') return { ...key, ...result };
+      return score(result.earned, result.grader_audit);
+    }
     if (method === 'composable') {
       const result = composable.get(criterion.evaluator.id)!.evaluate(criterion, complete);
+      if (result.state === 'escalate') return escalate();
       if (result.state === 'ungradable') return { ...key, ...result };
       const maximum = criterion.maximum!;
       const matched = result.formalMatch;
@@ -116,7 +132,6 @@ export function evaluateBankCriterion(item: Item, criterion: AssessmentCriterion
     }
     if (criterion.maximum === null || !method || method === 'code') throw new Error('确定性判题规则无效。');
     const proportion = method === 'selection' ? Number(matchesSelectionConstraint(criterion, complete))
-      : method === 'extended' ? evaluateExtendedQuestionCriterion(criterion, complete)
       : bestFrozenMatch(item, criterion, submission.releaseRef, complete);
     return score(criterion.maximum * proportion);
   } catch {

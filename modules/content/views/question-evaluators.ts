@@ -1,21 +1,26 @@
 import type { FactId, Json, Revision } from '@mangekyo/kernel';
 import type { AnswerSlot, AssessmentAnswerValue, AssessmentCriterion, AssessmentEvaluatorRef } from './assessment.ts';
+import { boundedDiagnosticRules, fitsAssessmentAnswerBudget } from './assessment-budget.ts';
 import {
   absRational, addRationals, choice, compact, compareRationals, fields, finiteNumber, intInRange, list,
   normalizeScientific, numericAnswerRational, opt, rationalOf, rationalToNumber, record, subtractRationals, type Rational,
 } from './parse.ts';
 import { matchesTopology, topologyRule } from './topology-equivalence.ts';
 
-export type ExtendedEvaluationResult = {
+type ExtendedScore = {
   readonly matched: boolean; readonly proportion: number; readonly earned: number;
   readonly bestSchemeIndex?: number; readonly bestSchemeId?: string;
 };
 type PrecisionField = 'significantFigures' | 'decimalPlaces';
-type NumericEvaluationResult = ExtendedEvaluationResult & {
-  readonly grader_audit?: ExtendedEvaluationResult & {
+type ScoredEvaluation = ExtendedScore & {
+  readonly state: 'scored';
+  readonly grader_audit?: ExtendedScore & {
     readonly precisionMismatches: readonly { readonly field: PrecisionField; readonly expected: number; readonly actual: number | null }[];
   };
 };
+export type ExtendedEvaluationResult = ScoredEvaluation
+  | { readonly state: 'escalate' }
+  | { readonly state: 'ungradable'; readonly reason: string };
 
 export const numericEquivalenceEvaluator = { id: 'numeric-equivalence', version: '1' } as const;
 const numericToleranceEvaluator = { id: 'numeric-tolerance', version: '1' } as const;
@@ -41,6 +46,7 @@ function requireCriterionHeader(criterion: AssessmentCriterion, ref: AssessmentE
   if (criterion.evaluator.id !== ref.id || criterion.evaluator.version !== ref.version) throw new Error('扩展题目评估需要已知判定器版本。');
   if (criterion.maximum === null) throw new Error(`${label}需要冻结满分。`);
   if (singleInput && criterion.inputs.length !== 1) throw new Error(`${label}只支持单个作答字段。`);
+  boundedDiagnosticRules(record(criterion.parameters).diagnosticRules);
   return criterion.maximum;
 }
 
@@ -134,22 +140,32 @@ export function validateNumericEquivalence(criterion: AssessmentCriterion, slots
   validateNumericSlot(criterion, slots);
 }
 
-export function evaluateNumericEquivalence(criterion: AssessmentCriterion, answers: readonly AssessmentAnswerValue[]): NumericEvaluationResult {
+export function evaluateNumericEquivalence(
+  criterion: AssessmentCriterion, answers: readonly AssessmentAnswerValue[],
+): ExtendedEvaluationResult {
   const rule = readNumericRule(criterion);
+  if (!fitsExtendedAnswerBudget(criterion, answers)) return overBudget;
   const { input, actual } = readSingleNumeric(answers, rule.accepts);
-  const matched = actual !== null && compareRationals(absRational(subtractRationals(actual, rule.expected)), rule.tolerance) <= 0;
-  const concept = { matched, proportion: Number(matched), earned: matched ? rule.maximum : 0 };
+  if (actual === null || compareRationals(absRational(subtractRationals(actual, rule.expected)), rule.tolerance) > 0) {
+    return { state: 'escalate' };
+  }
+  const concept = { state: 'scored' as const, matched: true, proportion: 1, earned: rule.maximum };
   if (!rule.precision.length) return concept;
-  const precision = matched && input ? writtenPrecision(normalizeScientific(String(input.number))) : null;
-  const precisionMismatches = matched ? rule.precision.flatMap(({ field, expected }) => {
+  const precision = input ? writtenPrecision(normalizeScientific(String(input.number))) : null;
+  const precisionMismatches = rule.precision.flatMap(({ field, expected }) => {
     const got = precision?.[field] ?? null;
     return got === expected ? [] : [{ field, expected, actual: got }];
-  }) : [];
-  const auditMatched = matched && !precisionMismatches.length;
-  return { ...concept, grader_audit: { matched: auditMatched, proportion: Number(auditMatched), earned: auditMatched ? rule.maximum : 0, precisionMismatches } };
+  });
+  const matched = precisionMismatches.length === 0;
+  const grader_audit = { matched, proportion: Number(matched), earned: matched ? rule.maximum : 0, precisionMismatches };
+  return { ...concept, grader_audit };
 }
 
-type SchemePlan = { readonly schemeId?: string; readonly weight: number; readonly match: 'all' | 'proportional'; readonly answers: readonly AssessmentAnswerValue[] };
+type SchemePlan = {
+  readonly schemeId?: string;
+  readonly weight: number;
+  readonly answers: readonly AssessmentAnswerValue[];
+};
 
 function comparableAnswer(value: unknown): AssessmentAnswerValue | null {
   try {
@@ -210,14 +226,14 @@ function readMultiSchemeRule(criterion: AssessmentCriterion) {
     });
     const weight = row.weight === undefined ? 1 : finiteNumber(row.weight, '方案权重');
     if (weight <= 0 || weight > 1) throw new Error('方案权重须在 (0, 1] 内。');
-    const match = choice(row.match ?? 'all', ['all', 'proportional'] as const, '方案匹配方式');
+    choice(row.match ?? 'all', ['all', 'proportional'] as const, '方案匹配方式');
     const answers = list(row.answers).map(v => {
       const parsed = comparableAnswer(v);
       if (!parsed) throw new Error('方案作答无效，或含附件、轨迹引用。');
       return parsed;
     });
     if (answers.length !== criterion.inputs.length) throw new Error('每套方案须覆盖所有标准输入。');
-    return { weight, match, answers, ...compact({ schemeId }) };
+    return { weight, answers, ...compact({ schemeId }) };
   });
   return { maximum, schemes };
 }
@@ -256,18 +272,13 @@ export function validateMultiSchemeBest(criterion: AssessmentCriterion, slots?: 
 
 export function evaluateMultiSchemeBest(criterion: AssessmentCriterion, answers: readonly AssessmentAnswerValue[]): ExtendedEvaluationResult {
   const { maximum, schemes } = readMultiSchemeRule(criterion);
-  if (answers.length !== criterion.inputs.length) throw new Error('请提供该标准的全部作答字段。');
-  let [bestProportion, bestIndex] = [0, -1];
-  for (const [index, scheme] of schemes.entries()) {
-    const hits = scheme.answers.filter((exp, i) => answersEqual(exp, answers[i]!)).length;
-    if (scheme.match === 'all' && hits !== scheme.answers.length) continue;
-    const proportion = scheme.weight * (scheme.match === 'all' ? 1 : hits / scheme.answers.length);
-    if (proportion > bestProportion + 1e-12) [bestProportion, bestIndex] = [proportion, index];
-  }
-  return {
-    matched: bestProportion > 0, proportion: bestProportion, earned: maximum * bestProportion,
-    ...compact({ bestSchemeIndex: bestIndex >= 0 ? bestIndex : undefined, bestSchemeId: bestIndex >= 0 ? schemes[bestIndex]?.schemeId : undefined }),
-  };
+  if (!fitsExtendedAnswerBudget(criterion, answers)) return overBudget;
+  const bestSchemeIndex = schemes.findIndex(scheme =>
+    scheme.weight === 1 && scheme.answers.every((expected, i) => answersEqual(expected, answers[i]!)),
+  );
+  if (bestSchemeIndex === -1) return { state: 'escalate' };
+  return { state: 'scored', matched: true, proportion: 1, earned: maximum, bestSchemeIndex,
+    ...compact({ bestSchemeId: schemes[bestSchemeIndex]?.schemeId }) };
 }
 
 function readRangeRule(criterion: AssessmentCriterion) {
@@ -294,7 +305,7 @@ function readRangeRule(criterion: AssessmentCriterion) {
   }
   const partialMargin = params.partialMargin === undefined ? 0 : rationalToNumber(finiteParam(params.partialMargin, '部分给分宽度'));
   if (!(partialMargin >= 0)) throw new Error('部分给分宽度必须非负。');
-  return { maximum, min, max, inclusiveMin, inclusiveMax, partialMargin, accepts: unitRequirement(normalizeUnit(params.unit), []) };
+  return { maximum, min, max, inclusiveMin, inclusiveMax, accepts: unitRequirement(normalizeUnit(params.unit), []) };
 }
 
 export function validateRangeConstraint(criterion: AssessmentCriterion, slots?: readonly AnswerSlot[]): void {
@@ -304,15 +315,21 @@ export function validateRangeConstraint(criterion: AssessmentCriterion, slots?: 
 
 export function evaluateRangeConstraint(criterion: AssessmentCriterion, answers: readonly AssessmentAnswerValue[]): ExtendedEvaluationResult {
   const rule = readRangeRule(criterion);
+  if (!fitsExtendedAnswerBudget(criterion, answers)) return overBudget;
   const { actual: value } = readSingleNumeric(answers, rule.accepts);
-  let proportion = 0;
-  if (value !== null) {
-    const [cmpMin, cmpMax] = [compareRationals(value, rule.min), compareRationals(value, rule.max)];
-    if (cmpMin < 0 || cmpMax > 0) {
-      if (rule.partialMargin > 0) proportion = Math.max(0, 1 - Math.max(0, rationalToNumber(absRational(subtractRationals(value, cmpMin < 0 ? rule.min : rule.max)))) / rule.partialMargin);
-    } else if ((cmpMin !== 0 || rule.inclusiveMin) && (cmpMax !== 0 || rule.inclusiveMax)) proportion = 1;
+  if (value === null) return { state: 'escalate' };
+  const [cmpMin, cmpMax] = [compareRationals(value, rule.min), compareRationals(value, rule.max)];
+  if (cmpMin < 0 || cmpMax > 0 || (cmpMin === 0 && !rule.inclusiveMin) || (cmpMax === 0 && !rule.inclusiveMax)) {
+    return { state: 'escalate' };
   }
-  return { matched: proportion > 0, proportion, earned: rule.maximum * proportion };
+  return { state: 'scored', matched: true, proportion: 1, earned: rule.maximum };
+}
+
+const overBudget = { state: 'ungradable', reason: '作答超出单槽位或单题载荷预算。' } as const;
+
+function fitsExtendedAnswerBudget(criterion: AssessmentCriterion, answers: readonly AssessmentAnswerValue[]) {
+  if (answers.length !== criterion.inputs.length) throw new Error('请提供该标准的全部作答字段。');
+  return fitsAssessmentAnswerBudget(answers.map((value, i) => ({ slotId: criterion.inputs[i]!.slotId, value })));
 }
 
 export const isExtendedQuestionEvaluator = (evaluator: AssessmentEvaluatorRef): boolean =>
@@ -326,19 +343,20 @@ function readTopologyCriterion(criterion: AssessmentCriterion, slots?: readonly 
 
 const numericDispatch = {
   validate: validateNumericEquivalence,
-  evaluate: (c: AssessmentCriterion, a: readonly AssessmentAnswerValue[]) => evaluateNumericEquivalence(c, a).proportion,
+  evaluate: evaluateNumericEquivalence,
 };
 const extendedDispatch = {
   [numericEquivalenceEvaluator.id]: numericDispatch,
   [numericToleranceEvaluator.id]: numericDispatch,
-  [multiSchemeBestEvaluator.id]: { validate: validateMultiSchemeBest, evaluate: (c: AssessmentCriterion, a: readonly AssessmentAnswerValue[]) => evaluateMultiSchemeBest(c, a).proportion },
-  [rangeConstraintEvaluator.id]: { validate: validateRangeConstraint, evaluate: (c: AssessmentCriterion, a: readonly AssessmentAnswerValue[]) => evaluateRangeConstraint(c, a).proportion },
+  [multiSchemeBestEvaluator.id]: { validate: validateMultiSchemeBest, evaluate: evaluateMultiSchemeBest },
+  [rangeConstraintEvaluator.id]: { validate: validateRangeConstraint, evaluate: evaluateRangeConstraint },
   [topologyEquivalenceEvaluator.id]: {
     validate: (c: AssessmentCriterion, s?: readonly AnswerSlot[]) => { readTopologyCriterion(c, s); },
-    evaluate: (c: AssessmentCriterion, a: readonly AssessmentAnswerValue[]) => {
+    evaluate: (c: AssessmentCriterion, a: readonly AssessmentAnswerValue[]): ExtendedEvaluationResult => {
       const rule = readTopologyCriterion(c);
-      if (a.length !== 1) throw new Error('请提供该标准的全部作答字段。');
-      return Number(a[0]?.kind === 'structured' && matchesTopology(rule, a[0].value));
+      if (!fitsExtendedAnswerBudget(c, a)) return overBudget;
+      const matched = a[0]?.kind === 'structured' && matchesTopology(rule, a[0].value);
+      return { state: 'scored', matched, proportion: Number(matched), earned: matched ? c.maximum! : 0 };
     },
   },
 } as const;
@@ -348,4 +366,6 @@ const dispatchOf = (id: string) => {
   return extendedDispatch[id as keyof typeof extendedDispatch];
 };
 export const validateExtendedQuestionCriterion = (criterion: AssessmentCriterion, slots?: readonly AnswerSlot[]): void => dispatchOf(criterion.evaluator.id).validate(criterion, slots);
-export const evaluateExtendedQuestionCriterion = (criterion: AssessmentCriterion, answers: readonly AssessmentAnswerValue[]): number => dispatchOf(criterion.evaluator.id).evaluate(criterion, answers);
+export const evaluateExtendedQuestionCriterion = (
+  criterion: AssessmentCriterion, answers: readonly AssessmentAnswerValue[],
+): ExtendedEvaluationResult => dispatchOf(criterion.evaluator.id).evaluate(criterion, answers);

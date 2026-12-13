@@ -17,6 +17,7 @@ import { evaluateCodeSandboxCriterion, type CodeSandboxRunner } from './workbook
 import { allAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
 import {
   evaluateBankCriterion, frozenWorkbookSubmission, isCodeTestSuiteCriterion, isLocalQuestionCriterion, resolveCriterionEvidence,
+  workbookCriterionReview,
 } from '@mangekyo/module-activity/views/question-assessment';
 import { matchingRubricAssessment, scoredFormalOutcome, workbookGradingConstraints } from '@mangekyo/module-activity/views/workbook-assessment-values';
 import { readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
@@ -243,6 +244,9 @@ export function openWorkbookAppealHost(
         );
       const score = scoredFormalOutcome(attempt.paper, question.id, outcomes);
       const model = isSandbox ? 'code-sandbox' : 'frozen-bank-rules';
+      if (outcomes.some((outcome, i) => workbookCriterionReview(rule.criteria[i]!, outcome)?.kind === 'fast-pass')) {
+        return { verdict: 'pending', feedback: '作答仍需要进一步复核。', model };
+      }
       if (!score)
         return {
           verdict: 'pending',
@@ -369,6 +373,7 @@ export function openWorkbookAppealHost(
       const outcome = isCodeTestSuiteCriterion(criterion)
         ? await evaluateCodeSandboxCriterion(rule, criterion, submission, options.runCodeSandbox)
         : evaluateBankCriterion(rule, criterion, submission);
+      if (workbookCriterionReview(criterion, outcome)?.kind === 'fast-pass') return { pending: '作答仍需要进一步复核。' };
       if (outcome.state !== 'scored') return { pending: '客观标准缺少可核验得分，申诉待复核。' };
       earned += outcome.earned;
       maximum += criterion.maximum!;

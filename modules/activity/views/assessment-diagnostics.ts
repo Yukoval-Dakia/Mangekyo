@@ -1,13 +1,11 @@
 import { nonEmptyText, token, type AssessmentAnswerValue, type AssessmentCriterion } from '@mangekyo/module-content/views/assessment';
-import { fitsAssessmentAnswerBudget } from '@mangekyo/module-content/views/assessment-budget';
+import { boundedDiagnosticRules, fitsAssessmentAnswerBudget } from '@mangekyo/module-content/views/assessment-budget';
 import { choice, jsonDeepEqual, record } from '@mangekyo/module-content/views/parse';
 import { assessmentErrorStages } from './assessment-values.ts';
 import { optionalRecord } from './validation.ts';
 
 export function diagnosticRules(criterion: AssessmentCriterion) {
-  const rules = optionalRecord(criterion.parameters)?.diagnosticRules;
-  if (rules === undefined) return [];
-  if (!Array.isArray(rules) || rules.length > 8) throw new Error('每条标准最多支持 8 条错因规则。');
+  const rules = boundedDiagnosticRules(optionalRecord(criterion.parameters)?.diagnosticRules);
   const ids = new Set<string>();
   return rules.map(rule => {
     const { ruleId, when, errorStage, misconceptionTag, feedback } = record(rule);
@@ -32,7 +30,7 @@ export function matchDiagnostic(
   rules: ReturnType<typeof diagnosticRules>, answers: readonly AssessmentAnswerValue[],
 ) {
   const match = rules.find(rule => jsonDeepEqual(rule.answers, answers));
-  if (!match) return {};
+  if (!match) return undefined;
   const { answers: _, ...diagnostic } = match;
   return diagnostic;
 }

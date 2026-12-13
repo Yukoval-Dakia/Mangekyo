@@ -11,6 +11,7 @@ import type { ReadVerifiedAssessmentPublicationEvidence } from '@mangekyo/module
 import { evaluateCodeSandboxCriterion, type CodeSandboxRunner } from './workbook-code-sandbox.ts';
 import {
   evaluateBankCriterion, frozenWorkbookSubmission, isCodeTestSuiteCriterion, isLocalQuestionCriterion, resolveCriterionEvidence,
+  workbookCriterionReview,
 } from '@mangekyo/module-activity/views/question-assessment';
 import * as wb from '@mangekyo/module-activity/views/workbook-assessment-values';
 import type { AssessmentCriterion, AssessmentItem } from '@mangekyo/module-content/views/assessment';
@@ -234,12 +235,17 @@ export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = 
         if (!(await readReadyWork(tx, ref)) || !(await manifestValid(tx, sealed.manifest))) throw new wb.AssessmentInputUnavailable();
       };
       const evaluate = async (item: AssessmentItem, criterion: AssessmentCriterion): Promise<wb.WorkbookEvaluation> => {
-        if (isBank && isLocalQuestionCriterion(criterion)) {
-          if (!isCodeTestSuiteCriterion(criterion)) return { outcome: evaluateBankCriterion(item, criterion, submission) };
+        if (isBank && isCodeTestSuiteCriterion(criterion)) {
           await db.snapshot(learnerScope, authorize);
           return { outcome: await evaluateCodeSandboxCriterion(item, criterion, submission, safeHost.runCodeSandbox) };
         }
         const { itemId } = item;
+        const local = isBank && isLocalQuestionCriterion(criterion) ? evaluateBankCriterion(item, criterion, submission) : undefined;
+        const review = workbookCriterionReview(criterion, local);
+        if (isBank && review?.kind !== 'rubric') {
+          // MAN-276 consumes Fast-Pass escalation here once the semantic review route is available.
+          return { outcome: local ?? { itemId, criterionId: criterion.criterionId, state: 'ungradable', reason: '题库评估方法不可用。' } };
+        }
         const resolved = resolveCriterionEvidence(item, criterion, submission);
         if (!resolved.ready) {
           const { outcome } = resolved;

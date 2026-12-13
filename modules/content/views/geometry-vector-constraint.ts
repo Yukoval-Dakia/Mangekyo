@@ -1,5 +1,5 @@
 import type { AnswerSlot, AssessmentAnswerValue, AssessmentCriterion } from './assessment.ts';
-import { boundedList, criterionEvaluator, nonNegative, requireInputKinds, scored, structured } from './composable-grading.ts';
+import { boundedList, criterionEvaluator, fastPass, nonNegative, requireInputKinds, structured } from './composable-grading.ts';
 import { choice, fields, finiteNumber, intInRange, record } from './parse.ts';
 
 export const geometryVectorConstraintEvaluator = { id: 'geometry-vector-constraint', version: '1' } as const;
@@ -167,7 +167,7 @@ function readRule(criterion: AssessmentCriterion, slots?: readonly AnswerSlot[])
   });
   return (answers: readonly AssessmentAnswerValue[]) => {
     const diagram = readDiagram(answers);
-    return scored(checks.filter(check => check(diagram)).length / checks.length);
+    return fastPass(checks.every(check => check(diagram)));
   };
 }
 

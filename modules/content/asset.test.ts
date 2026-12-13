@@ -78,13 +78,49 @@ describe('Wave Feature-1 pure authoring drafts', () => {
 });
 
 describe('Wave Feature-2 evaluators, gardening and workspace question commands', () => { const wid = (tail: string): FactId => factId(`01KFS4AAA000000000000000${tail}`), num = (value: number, unit: string | null = null) => ({ kind: 'numeric', value, unit }) as const, txt = (value: string) => ({ kind: 'text', value }) as const, brk = (ids: string[]) => ({ kind: 'structured', value: { kind: 'breaks', ids } }) as const, criterion = (evaluator: AssessmentCriterion['evaluator'], parameters: AssessmentCriterion['parameters'], inputs = 1, maximum = 3): AssessmentCriterion => ({ criterionId: 'c1', inputs: Array.from({ length: inputs }, (_, index) => ({ slotId: 's', path: `/${index}` })), evaluator, parameters, source: { kind: 'product-rubric', ref: { id: wid('21'), rev: 1 as Revision } }, maximum, missingEvidence: 'insufficient-evidence' });
-  it('scores rational-exact numeric, weighted multi-scheme order-insensitive breaks and decaying range answers', () => { const eq = criterion(numericEquivalenceEvaluator, { expected: '-1.5', tolerance: 0 }), slots: AnswerSlot[] = [{ slotId: 's', schemaVersion: '1', fields: [{ path: '/0', kind: 'text' }, { path: '/1', kind: 'structured' }] }];
-    expect(evaluateNumericEquivalence(eq, [txt('-6/4')])).toMatchObject({ matched: true, proportion: 1, earned: 3 }); expect(evaluateExtendedQuestionCriterion(eq, [txt('-6/4')])).toBe(1); expect(evaluateExtendedQuestionCriterion(criterion(numericEquivalenceEvaluator, { expected: 0.5, tolerance: 0.01 }), [txt('0.5 m/s')])).toBe(1); expect(evaluateExtendedQuestionCriterion(criterion(numericEquivalenceEvaluator, { expected: '2.5e-1', tolerance: 0, unit: 'kg' }), [txt('0.25 kg')])).toBe(1); expect(evaluateExtendedQuestionCriterion(criterion(numericEquivalenceEvaluator, { expected: 1, tolerance: 0, unit: 'kg' }), [num(1, 'g')])).toBe(0);
-    const schemes = criterion(multiSchemeBestEvaluator, { schemes: [{ schemeId: 'a', match: 'proportional', answers: [txt('甲'), brk(['x', 'y'])] }, { schemeId: 'b', weight: 0.5, answers: [txt('乙'), brk(['z'])] }] }, 2, 4), range = criterion(rangeConstraintEvaluator, { target: 10, tolerance: 2, partialMargin: 4 });
-    expect(evaluateMultiSchemeBest(schemes, [txt('甲'), brk(['y', 'x'])])).toMatchObject({ matched: true, proportion: 1, earned: 4, bestSchemeIndex: 0, bestSchemeId: 'a' }); expect(evaluateExtendedQuestionCriterion(schemes, [txt('乙'), brk(['z'])])).toBe(0.5); expect(evaluateExtendedQuestionCriterion(schemes, [txt('乙'), brk(['x', 'x'])])).toBe(0);
-    expect(evaluateRangeConstraint(range, [num(15)])).toMatchObject({ proportion: 0.25, earned: 0.75 }); expect(evaluateExtendedQuestionCriterion(range, [{ kind: 'structured', value: { kind: 'range', value: 9, unit: null } }])).toBe(1); expect(evaluateExtendedQuestionCriterion(range, [txt('20')])).toBe(0); expect(validateExtendedQuestionCriterion(schemes, slots)).toBeUndefined(); expect(() => validateExtendedQuestionCriterion(range, [{ slotId: 's', schemaVersion: '1', fields: [{ path: '/0', kind: 'attachment' }] }])).toThrow(); expect(isExtendedQuestionEvaluator(rangeConstraintEvaluator)).toBe(true); expect(isExtendedQuestionEvaluator({ id: 'x', version: '1' })).toBe(false); });
-  it('rejects overflowing numeric answers, empty intervals and exclusive-endpoint full credit', () => { const eq = criterion(numericEquivalenceEvaluator, { expected: 0.5, tolerance: 0 }), near = criterion(numericEquivalenceEvaluator, { expected: -0.25, tolerance: 0.001 }), openRange = criterion(rangeConstraintEvaluator, { min: 0, max: 10, inclusiveMin: false, inclusiveMax: true, partialMargin: 4 }); expect([evaluateExtendedQuestionCriterion(eq, [txt('.5')]), evaluateExtendedQuestionCriterion(near, [txt('-.25')]), evaluateExtendedQuestionCriterion(criterion(numericEquivalenceEvaluator, { expected: 1, tolerance: 0 }), [txt(`1.${'0'.repeat(309)}1`)])]).toEqual([1, 1, 0]);
-    expect(evaluateRangeConstraint(openRange, [num(0)])).toMatchObject({ proportion: 0, earned: 0 }); expect(() => validateExtendedQuestionCriterion(criterion(rangeConstraintEvaluator, { min: 2, max: 2, inclusiveMin: false }))).toThrow(); });
+  it('passes full numeric, scheme and range matches and escalates all other responses', () => {
+    const eq = criterion(numericEquivalenceEvaluator, { expected: '-1.5', tolerance: 0 });
+    const slots: AnswerSlot[] = [{ slotId: 's', schemaVersion: '1',
+      fields: [{ path: '/0', kind: 'text' }, { path: '/1', kind: 'structured' }] }];
+    expect(evaluateNumericEquivalence(eq, [txt('-6/4')])).toMatchObject({ state: 'scored', proportion: 1, earned: 3 });
+    expect(evaluateExtendedQuestionCriterion(eq, [txt('-6/4')])).toMatchObject({ state: 'scored', proportion: 1 });
+    const unit = criterion(numericEquivalenceEvaluator, { expected: 0.25, tolerance: 0, unit: 'kg' });
+    expect(evaluateExtendedQuestionCriterion(unit, [txt('0.25 kg')])).toMatchObject({ state: 'scored', proportion: 1 });
+    expect(evaluateExtendedQuestionCriterion(unit, [num(250, 'g')])).toEqual({ state: 'escalate' });
+    const schemes = criterion(multiSchemeBestEvaluator, { schemes: [
+      { schemeId: 'a', match: 'proportional', answers: [txt('甲'), brk(['x', 'y'])] },
+      { schemeId: 'b', weight: 0.5, answers: [txt('乙'), brk(['z'])] },
+    ] }, 2, 4);
+    expect(evaluateMultiSchemeBest(schemes, [txt('甲'), brk(['y', 'x'])])).toMatchObject({
+      state: 'scored', proportion: 1, earned: 4, bestSchemeIndex: 0, bestSchemeId: 'a',
+    });
+    expect(evaluateExtendedQuestionCriterion(schemes, [txt('乙'), brk(['z'])])).toEqual({ state: 'escalate' });
+    expect(evaluateExtendedQuestionCriterion(schemes, [txt('乙'), brk(['x', 'x'])])).toEqual({ state: 'escalate' });
+    const range = criterion(rangeConstraintEvaluator, { target: 10, tolerance: 2, partialMargin: 4 });
+    expect(evaluateRangeConstraint(range, [num(15)])).toEqual({ state: 'escalate' });
+    expect(evaluateExtendedQuestionCriterion(range, [{ kind: 'structured', value: { kind: 'range', value: 9, unit: null } }]))
+      .toMatchObject({ state: 'scored', proportion: 1 });
+    expect(evaluateExtendedQuestionCriterion(range, [txt('20')])).toEqual({ state: 'escalate' });
+    expect(validateExtendedQuestionCriterion(schemes, slots)).toBeUndefined();
+    const attachment: AnswerSlot = { slotId: 's', schemaVersion: '1', fields: [{ path: '/0', kind: 'attachment' }] };
+    expect(() => validateExtendedQuestionCriterion(range, [attachment])).toThrow();
+    expect(isExtendedQuestionEvaluator(rangeConstraintEvaluator)).toBe(true);
+    expect(isExtendedQuestionEvaluator({ id: 'x', version: '1' })).toBe(false);
+  });
+
+  it('escalates unparsed numbers and excluded endpoints and rejects an empty range rule', () => {
+    const eq = criterion(numericEquivalenceEvaluator, { expected: 0.5, tolerance: 0 });
+    const near = criterion(numericEquivalenceEvaluator, { expected: -0.25, tolerance: 0.001 });
+    expect(evaluateExtendedQuestionCriterion(eq, [txt('.5')])).toMatchObject({ state: 'scored', proportion: 1 });
+    expect(evaluateExtendedQuestionCriterion(near, [txt('-.25')])).toMatchObject({ state: 'scored', proportion: 1 });
+    const large = criterion(numericEquivalenceEvaluator, { expected: 1, tolerance: 0 });
+    expect(evaluateExtendedQuestionCriterion(large, [txt(`1.${'0'.repeat(309)}1`)])).toEqual({ state: 'escalate' });
+    const openRange = criterion(rangeConstraintEvaluator, { min: 0, max: 10, inclusiveMin: false, partialMargin: 4 });
+    expect(evaluateRangeConstraint(openRange, [num(0)])).toEqual({ state: 'escalate' });
+    expect(() => validateExtendedQuestionCriterion(
+      criterion(rangeConstraintEvaluator, { min: 2, max: 2, inclusiveMin: false }),
+    )).toThrow();
+  });
   it('selects gardening gaps deterministically and builds sticky-safe idempotent calibration proposals', () => { const promptRef = JSON.stringify({ v: 1, fact: { id: wid('30'), rev: 2, type: 'content.asset' }, anchor: { kind: 'block', blockId: 'prompt' } }), draft = parseQuestionMetaProposal({ id: wid('30'), expectedRev: 2, append_metadata: { solutions: [{ method: '参考解法', explanation: '略', source_ref: promptRef }], tags: [{ kind: 'target_skill', term: 'x', scope: '本题', source_ref: promptRef }], hint_ladder: { l1: '先看条件', l2: '列式', l3: '完整解', source_ref: promptRef } }, basis: [{ id: wid('30'), rev: 2, epoch: '7', type: 'content.asset' }] });
     const candidates = [{ id: wid('30'), rev: 2 as Revision, accessEpoch: '7', purpose: ['teaching'], title: 'T', prompt: 'P', metaDraft: { ...draft, sticky: true }, attemptDurationsMs: [30_000, 60_000, 40_000] }, { id: wid('31'), rev: 1 as Revision, accessEpoch: '0', purpose: ['teaching'], title: 'T2', prompt: 'P2', metaDraft: null }], picks = selectQuestionsForMetaGardening(candidates);
     expect(picks.map(entry => entry.candidate.id)).toEqual([wid('31'), wid('30')]); expect(picks[1]?.gaps).toEqual(['missing_discriminator', 'missing_time_calibration']); expect(picks[1]?.durationCalibration).toMatchObject({ sampleCount: 3, medianSeconds: 40, p75Seconds: 60 }); expect(picks[1]?.lockedStickyFields).toHaveLength(3);

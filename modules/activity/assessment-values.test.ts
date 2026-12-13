@@ -117,7 +117,13 @@ describe('frozen assessment values', () => {
     const submission = assessmentSubmission({ releaseRef, submissionRef, answers: [{ itemId: 'bank', ...input, schemaVersion: 'v1', value: { kind: 'text', value: '-6/4' } }] }, { releaseRef, items: [item] });
     expect(evaluateBankCriterion(item, item.criteria[0]!, submission)).toMatchObject({ state: 'scored', earned: 2 });
     const ranged = { ...item, criteria: [{ ...item.criteria[0]!, evaluator: rangeConstraintEvaluator, parameters: { target: 10, tolerance: 2, partialMargin: 4 } }] };
-    expect(evaluateBankCriterion(ranged,ranged.criteria[0]!,assessmentSubmission({releaseRef,submissionRef,answers:[{itemId:'bank',...input,schemaVersion:'v1',value:{kind:'text',value:'15'}}]},{releaseRef,items:[item]}))).toMatchObject({state:'scored',earned:0.5});
+    const rangedSubmission = (value: string) => assessmentSubmission({ releaseRef, submissionRef, answers: [
+      { itemId: 'bank', ...input, schemaVersion: 'v1', value: { kind: 'text', value } },
+    ] }, { releaseRef, items: [ranged] });
+    expect(evaluateBankCriterion(ranged, ranged.criteria[0]!, rangedSubmission('12')))
+      .toMatchObject({ state: 'scored', earned: 2 });
+    expect(evaluateBankCriterion(ranged, ranged.criteria[0]!, rangedSubmission('15')))
+      .toMatchObject({ state: 'pending', escalation: { reason: 'fast-pass-miss' } });
   });
 
   it('isolates written precision deductions from the persisted mastery score', () => {

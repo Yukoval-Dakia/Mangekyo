@@ -1,7 +1,7 @@
 import { compileAssessmentMathExpr } from '@mangekyo/presentation-runtime/math-expr';
 import type { AnswerSlot, AssessmentAnswerValue, AssessmentCriterion } from './assessment.ts';
 import {
-  boundedList, criterionEvaluator, mathVariable, numericBounds, requireInputKinds, scored, structured,
+  boundedList, criterionEvaluator, fastPass, mathVariable, numericBounds, requireInputKinds, structured,
 } from './composable-grading.ts';
 import { choice, fields, finiteNumber, intInRange, numericAnswerRational, rationalToNumber, record, text } from './parse.ts';
 
@@ -106,18 +106,17 @@ function readRule(criterion: AssessmentCriterion, slots?: readonly AnswerSlot[])
   const checks = assertions(params.assertions, reader.names, '判定断言');
   const invariants = snapshot ? assertions(params.invariants, reader.names, '守恒量断言') : [];
   if (checks.length + invariants.length > 16) throw new Error('断言超出预算。');
-  const denominator = checks.reduce((sum, check) => sum + check.weight, 0);
-  if (!Number.isFinite(denominator)) throw new Error('断言总权重无效。');
+  if (!Number.isFinite(checks.reduce((sum, check) => sum + check.weight, 0))) throw new Error('断言总权重无效。');
   return (answers: readonly AssessmentAnswerValue[]) => {
     const values = reader.read(answers);
     if (!invariants.every(check => check.test(values) === 1)) throw new Error('守恒量核验失败。');
-    let earned = 0;
+    let matched = true;
     for (const check of checks) {
       const result = check.test(values);
       if (result !== 0 && result !== 1) throw new Error('断言须返回布尔值。');
-      if (result === 1) earned += check.weight;
+      if (result === 0) matched = false;
     }
-    return scored(earned / denominator);
+    return fastPass(matched);
   };
 }
 
