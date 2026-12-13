@@ -214,4 +214,22 @@ it.each(['inputs-only', 'sim-snapshot'])('MAN-265 grades the recorded %s through
   await mounted.rerender(<Card q={q} submitted />);
   expect(find('iframe')).toBeNull();
   expect(button(snapshot ? '记录当前状态' : '记录当前参数').disabled).toBe(true);
+  expect(mounted.container.textContent).toContain('v=5');
+  expect(mounted.container.textContent).not.toContain('undefined');
+});
+
+it('restores recorded inputs-only Sim parameters in readOnly review without undefined summary text', async () => {
+  const source = '<State name="v" initial={1}/><Slider label="速度" bind="v" min={0} max={6} step={1}/>' +
+    '<Sim bindSlot="run" bind={["v"]} captureKeys={[]}>function onReset(){} function onStep(){} function onDraw(){}</Sim>';
+  const slots = [{ slotId: 'run', schemaVersion: '1', fields: [{ path: '', kind: 'structured' as const }] }];
+  const q: FocusedQuestion = { ...question, responseSchema: slots, blocks: [block('sim', source)] };
+  const recorded = JSON.stringify([
+    { slotId: 'run', path: '', value: { kind: 'structured', value: { kind: 'sim-snapshot', inputs: { v: 5 } } } },
+  ]);
+  mounted = await mountComponent(<FocusedQuestionCard question={q} index={0} total={1} paperId="paper" answer=""
+    submitted submittedAnswer={recorded} onAnswer={save} />);
+  expect(find('input[type="range"]').value).toBe('5');
+  expect(mounted.container.textContent).toContain('已记录参数：v=5');
+  expect(mounted.container.textContent).toContain('已记录参数 v=5');
+  expect(mounted.container.textContent).not.toContain('undefined');
 });

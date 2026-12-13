@@ -72,7 +72,7 @@ export function buildWorkspaceQuestionCommands(...args: Parameters<typeof buildW
 export async function buildAuthoredQuestionCommands(input: Parameters<typeof buildAuthoredQuestionDrafts>[0]) {
   const { questions, drafts } = await buildAuthoredQuestionDrafts(input);
   for (const { prompt, draftIndex } of questions) {
-    if (!isSelfContainedPrompt(prompt, input.drafts[draftIndex]?.interaction))
+    if (!isSelfContainedPrompt(prompt, input.drafts[draftIndex]?.interaction ?? input.drafts[draftIndex]?.mkx))
       throw new RequestError(422, '题目缺少共用题干或图示，请补齐条件后重试。', 'invalid_args');
   }
   const commands = [];

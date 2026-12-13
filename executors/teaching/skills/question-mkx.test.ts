@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import type { CompletionTransport } from '@mangekyo/executor-llm-transport';
 import { deps } from '../test/chat.ts';
 import { authorQuestionsWithModel, QuestionAuthorSkill } from './question-author-skill.ts';
+import { isSelfContainedPrompt } from './question-rigor.ts';
 import { verifyAuthoredQuestionDraft } from './question-verifier-skill.ts';
 
 const source = [
@@ -104,4 +105,17 @@ it.each([
 ])('blocks invalid mkx in both author and verifier before model requests, case %#', async draft => {
   expect(() => QuestionAuthorSkill.parse({ questions: [draft] }, '', input)).toThrow();
   await expect(verifyAuthoredQuestionDraft(draft, { verify: false })).resolves.toMatchObject({ status: 'conflict' });
+});
+
+it('recognizes validated mkx Stage/Sim diagrams in rigor and self-contained prompt checks', () => {
+  const diagramPrompt = '如图所示，调节速度使两秒内前进十米并完成作答。';
+  const [parsed] = QuestionAuthorSkill.parse({ questions: [{ ...question, prompt: diagramPrompt }] }, '', input);
+  expect(parsed?.mkx).toEqual(mkx);
+  expect(isSelfContainedPrompt(diagramPrompt, parsed?.mkx)).toBe(true);
+  const noDiagram = {
+    kind: 'mkx' as const,
+    source: '<ChoiceGroup bindSlot="p"><Choice value="a">甲</Choice></ChoiceGroup>',
+    fallback: '选一项',
+  };
+  expect(isSelfContainedPrompt(diagramPrompt, noDiagram)).toBe(false);
 });

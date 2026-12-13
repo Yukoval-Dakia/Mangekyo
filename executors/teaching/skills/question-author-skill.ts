@@ -286,7 +286,7 @@ function sanitizeQuestions(
     const mkx = wantsMkx ? sanitizeMkxQuestion(item) : null;
     if (wantsMkx && (!mkx || item.interaction !== undefined || item.parts !== undefined)) continue;
     const interactionPayload = format === 'text' || item.interaction === undefined ? null : sanitizeInteraction(item, validateInteraction);
-    if (!passesRigorCheck(item.rigor, prompt, calculatorAllowed, interactionPayload?.interaction)) continue;
+    if (!passesRigorCheck(item.rigor, prompt, calculatorAllowed, interactionPayload?.interaction ?? mkx?.mkx)) continue;
     const parts = item.parts === undefined ? undefined : sanitizeParts(item.parts, concepts, prompt, calculatorAllowed);
     if (
       parts === null ||

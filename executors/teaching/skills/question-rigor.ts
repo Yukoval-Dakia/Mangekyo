@@ -41,6 +41,9 @@ const references = Object.entries(antecedents).map(([subject, evidence]) => ({
 }));
 
 function hasDiagram(interaction: unknown): boolean {
+  if (isRecord(interaction) && interaction.kind === 'mkx' && typeof interaction.source === 'string') {
+    return /<(?:Stage|Sim)\b/.test(interaction.source);
+  }
   const sections = isRecord(interaction) && Array.isArray(interaction.sections) ? interaction.sections : [];
   return sections.some(section => isRecord(section) && Array.isArray(section.nodes) &&
     section.nodes.some(node => isRecord(node) && (node.kind === 'scene' || node.kind === 'curve')));
