@@ -13,17 +13,22 @@ const sameStep = (a: string, b: string) => normalizeExactWorkbookAnswer(a) === n
 const hasCalculations = (steps: readonly DerivationStepInput[]) => steps.filter(s => /[=＝⇒→∴]/u.test(s.step)).length >= 2;
 
 const NEGATED_STEP_FAULT = /(?:没|无|未|非|不(?:存在|是|算|会)?$)/u;
+const STEP_FAULT = /第\s*(\d+)\s*步([^，,；;。！？\n第]{0,20}?)(?:错|漏|不符|不成立|偏差|有误)/gu;
 
 function markedStep(comments: readonly string[], count: number) {
+  let earliest: number | undefined;
   for (const comment of comments) {
     for (const clause of comment.split(/[，,；;。！？\n]/u)) {
-      const match = /第\s*(\d+)\s*步([^，,；;。！？\n]{0,20}?)(?:错|漏|不符|不成立|偏差|有误)/u.exec(clause);
-      if (!match || NEGATED_STEP_FAULT.test(match[2]!.trim())) continue;
-      const index = Number(match[1]) - 1;
-      if (index >= 0 && index < count) return index;
+      for (const match of clause.matchAll(STEP_FAULT)) {
+        if (NEGATED_STEP_FAULT.test(match[2]!.trim())) continue;
+        const index = Number(match[1]) - 1;
+        if (index >= 0 && index < count && (earliest === undefined || index < earliest)) {
+          earliest = index;
+        }
+      }
     }
   }
-  return undefined;
+  return earliest;
 }
 
 function closestReference(steps: readonly DerivationStepInput[], references: readonly string[]) {

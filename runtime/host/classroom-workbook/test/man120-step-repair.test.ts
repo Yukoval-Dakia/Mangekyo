@@ -73,6 +73,10 @@ it('MAN-250 HTTP 复盘只投影可订正的多步错答，拒绝无效修补并
             id: 'q7', kind: 'exact', prompt: '否定评语与等价首步推导', answers: [expected],
             explanation: '第 1 步没有错误，第 2 步公式变形有误',
           },
+          {
+            id: 'q8', kind: 'exact', prompt: '倒序多处评语推导', answers: [expected],
+            explanation: '第 3 步代入有误，第 2 步公式变形有误',
+          },
         ],
       });
       expect(paper.status).toBe(201);
@@ -81,12 +85,12 @@ it('MAN-250 HTTP 复盘只投影可订正的多步错答，拒绝无效修补并
         requestId: 'man250-submission',
         answers: {
           q1: original, q2: '7', q3: '第一段\n第二段', q4: expected, q5: 's=10\nt=2\nv=6',
-          q6: 'ma=F\na=m/F\na=2', q7: 'ma=F\na=m/F\na=2',
+          q6: 'ma=F\na=m/F\na=2', q7: 'ma=F\na=m/F\na=2', q8: 'F=ma\na=m/F\na=3',
         },
       });
       expect(submitted.status, JSON.stringify(submitted.body)).toBe(200);
       const attempt = (await read('GET', path)).body.attempts[0]!;
-      expect(Object.keys(attempt.stepVerdicts!).sort()).toEqual(['q1', 'q5', 'q6', 'q7']);
+      expect(Object.keys(attempt.stepVerdicts!).sort()).toEqual(['q1', 'q5', 'q6', 'q7', 'q8']);
       expect(attempt.stepVerdicts?.q1?.map(s => s.status)).toEqual(['valid', 'first_divergence', 'unknown']);
       expect(attempt.stepVerdicts?.q1?.[1]?.tentative).toBeUndefined();
       expect(attempt.stepVerdicts?.q5?.map(s => s.status)).toEqual(['unknown', 'unknown', 'first_divergence']);
@@ -97,6 +101,9 @@ it('MAN-250 HTTP 复盘只投影可订正的多步错答，拒绝无效修补并
       // 明确评语含“第 1 步没有错误，第 2 步公式变形有误”且首步写法不同：忽略否定句并清除更早文本差异，唯一分岔点钉在第 2 步。
       expect(attempt.stepVerdicts?.q7?.map(s => s.status)).toEqual(['unknown', 'first_divergence', 'unknown']);
       expect(attempt.stepVerdicts?.q7?.[1]?.tentative).toBeUndefined();
+      // 倒序指出多处错误时（第 3 步先于第 2 步被提及），仍取最早出错的第 2 步作为首个分岔点。
+      expect(attempt.stepVerdicts?.q8?.map(s => s.status)).toEqual(['valid', 'first_divergence', 'unknown']);
+      expect(attempt.stepVerdicts?.q8?.[1]?.tentative).toBeUndefined();
       const route = path + '/attempts/' + attempt.id + '/step-repairs';
       const request = {
         requestId: 'man250-repair', itemId: 'q1', repairedStepIndex: 1, revisedStepText: 'a=F/m', attemptRev: attempt.rev,
@@ -114,6 +121,7 @@ it('MAN-250 HTTP 复盘只投影可订正的多步错答，拒绝无效修补并
       expect((await api('POST', route, { ...request, attemptRev: 2 })).status).toBe(409);
       expect((await api('POST', route, { ...request, repairedStepIndex: 0 })).status).toBe(409);
       expect((await api('POST', route, { ...request, itemId: 'q7', repairedStepIndex: 0 })).status).toBe(409);
+      expect((await api('POST', route, { ...request, itemId: 'q8', repairedStepIndex: 2 })).status).toBe(409);
       expect((await api('POST', route, { ...request, itemId: 'q4' })).status).toBe(409);
       expect((await read('GET', path)).body.attempts[0]?.corrections).toBeUndefined();
       const equivRepair = await api('POST', route, {
@@ -128,6 +136,13 @@ it('MAN-250 HTTP 复盘只投影可订正的多步错答，拒绝无效修补并
       });
       expect(q7Repair.status).toBe(200);
       expect((q7Repair.body.stepVerdicts as { stepIndex: number; status: string }[])[1]).toMatchObject({
+        stepIndex: 1, status: 'valid',
+      });
+      const q8Repair = await api('POST', route, {
+        ...request, requestId: 'man250-q8-step1', itemId: 'q8', repairedStepIndex: 1, revisedStepText: 'a=F/m',
+      });
+      expect(q8Repair.status).toBe(200);
+      expect((q8Repair.body.stepVerdicts as { stepIndex: number; status: string }[])[1]).toMatchObject({
         stepIndex: 1, status: 'valid',
       });
       const retry = await api('POST', route, { ...request, requestId: 'man250-retry', revisedStepText: 'a=mF' });
