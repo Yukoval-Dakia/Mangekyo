@@ -590,6 +590,9 @@ async function readPaperReview({ tx, read, input }: OpenReview) {
     ] : undefined;
     return {
       ...page,
+      ...(meta?.strokeHotspots?.length ? {
+        traceSource: { id: page.sourceId, rev: meta.sourceRev, runId: current.runId, issuanceId: current.issuanceId },
+      } : {}),
       ...(meta?.canDiagnosePdf ? { canDiagnosePdf: true } : {}),
       ...(slots ? { slots } : {}), ...(passes?.length ? { passes } : {}),
     };

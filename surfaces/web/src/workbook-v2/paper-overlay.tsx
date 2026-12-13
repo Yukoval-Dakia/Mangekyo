@@ -1,4 +1,5 @@
 import { useState, type CSSProperties } from 'react';
+import { ProcessTraceAnchorPill } from '../ui/ProcessTraceAnchorPill';
 import './paper-overlay.css';
 
 type Crop = { readonly bbox: readonly [number, number, number, number] };
@@ -18,6 +19,7 @@ export type PaperStrokeHotspot = {
   readonly bbox?: readonly [number, number, number, number];
 };
 export type PaperOverlayPage = {
+  readonly traceSource?: { id: string; rev: number; runId: string; issuanceId: string };
   readonly sourceId: string; readonly page: number; readonly width: number; readonly height: number;
   readonly state: 'ready' | 'blurred'; readonly canDiagnosePdf?: boolean; readonly feedback: string | null;
   readonly slots?: readonly PaperInkSlot[]; readonly passes?: readonly PaperInkPass[];
@@ -51,6 +53,7 @@ export type InkStackLayer = {
   readonly opacity: number; readonly blendMode?: 'multiply';
 };
 export type ProjectedHotspotMarker = {
+  readonly index: number;
   readonly key: string; readonly kind: 'pause' | 'erase';
   readonly label: string; readonly left: string; readonly top: string; readonly title: string;
 };
@@ -94,7 +97,7 @@ export function projectHotspotMarkers(
       ? `题位 ${h.slotId}：局部停顿 ${sec} 秒（共 ${h.count} 次）`
       : `题位 ${h.slotId}：局部擦除 ${h.count} 次（累计 ${sec} 秒）`;
     return {
-      key: `${h.itemId ?? ''}:${h.slotId}:${h.kind}:${i}`, kind: h.kind, label,
+      index: hotspots.indexOf(h), key: `${h.itemId ?? ''}:${h.slotId}:${h.kind}:${i}`, kind: h.kind, label,
       left: `${Math.round(clamp01(px) * 1000) / 10}%`, top: `${Math.round(clamp01(py) * 1000) / 10}%`, title,
     };
   });
@@ -147,11 +150,13 @@ export function PaperOverlay({ page, image, selectReading, busy, diagnose }: {
   const [layerMode, setLayerMode] = useState<InkLayerMode>('overlay');
   const [inkOpacity, setInkOpacity] = useState(1);
   const [slotIndex, setSlotIndex] = useState(0);
+  const [selectedHotspotKey, setSelectedHotspotKey] = useState<string | null>(null);
   const { steps, grader_audit, clarification } = page.assessment;
   const slots = page.slots ?? [], hotspots = page.strokeHotspots ?? [];
   const activeSlot = slots[Math.min(slotIndex, Math.max(0, slots.length - 1))];
   const stackLayers = activeSlot ? resolveInkLayerStack(activeSlot, layerMode, inkOpacity) : [];
   const slotMarkers = activeSlot ? projectHotspotMarkers(hotspots, activeSlot) : [];
+  const selectedMarker = slotMarkers.find(m => m.key === selectedHotspotKey) ?? null;
   const pageMarkers = projectHotspotMarkers(hotspots, 'page');
   const showLayerBar = slots.length > 0 || hotspots.length > 0;
 
@@ -213,9 +218,21 @@ export function PaperOverlay({ page, image, selectReading, busy, diagnose }: {
                 }} />
               ))}
               {slotMarkers.map(m => (
-                <span key={m.key} title={m.title} data-hotspot-kind={m.kind}
-                  style={{ ...markerStyle(m.kind, layerMode === 'hotspots'), left: m.left, top: m.top }}>{m.label}</span>
+                <button key={m.key} type="button" title={m.title} data-hotspot-kind={m.kind} aria-pressed={selectedHotspotKey === m.key}
+                  onClick={() => setSelectedHotspotKey(prev => (prev === m.key ? null : m.key))}
+                  style={{ ...markerStyle(m.kind, layerMode === 'hotspots' || selectedHotspotKey === m.key),
+                    pointerEvents: 'auto', cursor: 'pointer', left: m.left, top: m.top }}>
+                  {m.label}
+                </button>
               ))}
+            </div>
+          )}
+          {selectedMarker && activeSlot && (
+            <div role="region" aria-label="手写热区避坑锚" style={barStyle}>
+              <span>{selectedMarker.title}</span>
+              {page.traceSource && <ProcessTraceAnchorPill disabled={busy} trace={{
+                ...page.traceSource, kind: 'stroke_hotspot', index: selectedMarker.index,
+              }} />}
             </div>
           )}
         </div>

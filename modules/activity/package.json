@@ -66,6 +66,7 @@
     "./views/practice-custody-values": "./views/practice-custody-values.ts",
     "./views/practice-values": "./views/practice-values.ts",
     "./views/pre-submit-revision": "./views/pre-submit-revision.ts",
+    "./views/process-trace-asset": "./views/process-trace-asset.ts",
     "./views/question-assessment": "./views/question-assessment.ts",
     "./views/recall": "./views/recall.ts",
     "./views/recall-submission": "./views/recall-submission.ts",

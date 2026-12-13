@@ -679,6 +679,7 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
           ))}
           {codeQuestion && (
             <CodeSandboxCard spec={codeQuestion} rawAnswer={answer} submittedRawAnswer={rawShownAnswer}
+              anchor={attemptId && attemptRev ? { id: attemptId, rev: attemptRev, itemId: question.id } : undefined}
               onRawAnswerChange={encoded => onAnswer(question.id, encoded)} submitted disabled={disabled} sandboxResult={sandboxResult} />
           )}
           {attemptId && <TransferBridgeStrip paperId={paperId} questionId={question.id} questionNumber={index + 1} attemptId={attemptId} />}
