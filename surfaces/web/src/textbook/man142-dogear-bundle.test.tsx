@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { clickElement, mountComponent } from '../__tests__/dom-harness.ts';
+import { clickElement, flushMicrotasks, mountComponent } from '../__tests__/dom-harness.ts';
+import { cloudAudioPlayer } from '../shared/cloud-tts.ts';
 import { dismissUndoToast, UndoToastHost } from '../ui/UndoToast.tsx';
 import { TextbookWorkspace } from './TextbookWorkspace.tsx';
 
@@ -221,5 +222,22 @@ it('展开书签后将新挂载段落同步加入阅读位置观察并驱动阅�
     notify?.([{ target, isIntersecting: true }]);
   });
   expect(aidUrls.some(url => url.includes('blockId=b1'))).toBe(true);
+  await view.unmount();
+});
+
+it('伴读进入归束段落时自动展开对应书签并高亮定位真实段落', async () => {
+  stubBook();
+  vi.spyOn(cloudAudioPlayer, 'play').mockResolvedValue({ ok: true, fromCache: true });
+  vi.spyOn(cloudAudioPlayer, 'prefetch').mockImplementation(() => {});
+  const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => {});
+  const view = await mount();
+  expect(find('article#tb-b0')).toBeNull();
+  const speakBtn = [...view.container.querySelectorAll('button')].find(el => el.textContent === '伴读')!;
+  await clickElement(speakBtn);
+  await flushMicrotasks(8);
+  const article = find('article#tb-b0');
+  expect(article).not.toBeNull();
+  expect(article.classList.contains('is-speaking')).toBe(true);
+  expect(scroll).toHaveBeenCalled();
   await view.unmount();
 });

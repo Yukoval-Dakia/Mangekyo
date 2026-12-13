@@ -348,13 +348,14 @@ export function blockSource(block: Block, children: readonly Block[] = []): stri
 
 export function BlockTree({
   page, editable, pinned, stage, onQuickCommit, onAssist, assistingBlockId,
-  guided = true, dogEars, busy = false, expandAll = false, elasticBlocks,
+  guided = true, activeBlockId, dogEars, busy = false, expandAll = false, elasticBlocks,
   readingComparison, linkedConcepts, onLinkBlockConcept, conceptFooter,
 }: {
   page: Page; editable: boolean; pinned: boolean; stage: (edit: Edit, original: Block | null) => void;
   onQuickCommit?: (edit: Edit, original: Block | null) => Promise<boolean>;
   onAssist?: (block: Block, action: TextbookAssistAction) => Promise<void> | void;
   assistingBlockId?: string | null; busy?: boolean; expandAll?: boolean; guided?: boolean;
+  activeBlockId?: string | undefined;
   dogEars?: { pending: boolean; toggle: (blockId: string) => void } | undefined;
   conceptFooter?: { blockId: string; content: ReactNode } | undefined;
   elasticBlocks?: ReadonlyMap<string, ElasticBlockView>; readingComparison?: { blockId: string; trigger: ReactNode };
@@ -386,6 +387,7 @@ export function BlockTree({
       return group.length === 1 ? row(group[0]!, false, start) : (
         <SteadyBookmark key={'run:' + group[0]!.id} blocks={group} views={elasticBlocks} row={row}
           numbered={numbered} {...(start !== undefined ? { start } : {})}
+          {...(activeBlockId ? { activeBlockId } : {})}
           open={bookmarks.opened.has(group[0]!.id)} onChange={open => bookmarks.toggle(group, open)} />
       );
     });

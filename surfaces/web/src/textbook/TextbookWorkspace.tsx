@@ -251,14 +251,25 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
   useEffect(() => {
     speaking.current?.classList.remove('is-speaking');
     speaking.current = null;
-    if (!speech.anchor) return;
-    const article = [...(container.current?.querySelectorAll<HTMLElement>('article[data-block-id]') ?? [])]
-      .find(node => node.dataset.blockId === speech.anchor?.blockId);
-    if (!article) return;
-    article.classList.add('is-speaking');
-    article.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    syncCanvasSpeechStep(article, speech.anchor.stepIndex);
-    speaking.current = article;
+    const anchor = speech.anchor;
+    const root = container.current;
+    if (!anchor || !root) return;
+    const attach = () => {
+      const article = [...root.querySelectorAll<HTMLElement>('article[data-block-id]')]
+        .find(node => node.dataset.blockId === anchor.blockId);
+      if (!article) return false;
+      article.classList.add('is-speaking');
+      article.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      syncCanvasSpeechStep(article, anchor.stepIndex);
+      speaking.current = article;
+      return true;
+    };
+    if (attach()) return;
+    const observer = new MutationObserver(() => {
+      if (attach()) observer.disconnect();
+    });
+    observer.observe(root, { childList: true, subtree: true });
+    return () => observer.disconnect();
   }, [speech.anchor]);
   useEffect(() => () => speaking.current?.classList.remove('is-speaking'), []);
 
@@ -439,6 +450,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
           },
         } : {})}
         elasticBlocks={elasticMap} guided={zoomLevel === 1}
+        activeBlockId={speech.anchor?.blockId}
         dogEars={pinned ? undefined : ed.dogEars}
         conceptFooter={editable && zoomLevel !== 3 && core ? {
           blockId: core,

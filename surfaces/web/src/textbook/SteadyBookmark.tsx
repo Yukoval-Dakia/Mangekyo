@@ -46,16 +46,28 @@ export function useSteadyBookmarks(views?: ReadonlyMap<string, ElasticBlockView>
   return { opened, toggle, group };
 }
 
-export function SteadyBookmark({ blocks, views, row, numbered, start, open, onChange }: {
+export function SteadyBookmark({ blocks, views, row, numbered, start, activeBlockId, open, onChange }: {
   blocks: readonly Block[];
   views: ReadonlyMap<string, ElasticBlockView>;
   row: (block: Block, open: boolean, orderNumber?: number) => ReactNode;
   numbered: boolean;
   start?: number;
+  activeBlockId?: string;
   open: boolean;
   onChange: (open: boolean) => void;
 }) {
   const pendingFocus = useRef<string | null>(null);
+  const lastAutoOpened = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!activeBlockId) {
+      lastAutoOpened.current = undefined;
+      return;
+    }
+    if (activeBlockId !== lastAutoOpened.current && !open && blocks.some(block => block.id === activeBlockId)) {
+      lastAutoOpened.current = activeBlockId;
+      onChange(true);
+    }
+  }, [activeBlockId, blocks, onChange, open]);
   useEffect(() => {
     if (!open || !pendingFocus.current) return;
     const targetId = pendingFocus.current;
