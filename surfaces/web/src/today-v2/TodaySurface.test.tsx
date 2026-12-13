@@ -239,7 +239,8 @@ describe('MAN-103 Today authoring target', () => {
 
   it('shows a gap-anchored first cut card and deep-links into the real source slice', async () => {
     const materialId = '01ARZ3NDEKTSV4RRFFQ69G5FZZ';
-    const href = `/materials/saved/${materialId}?cut=m1%3Ap14%3Aready&cutQuote=%E8%99%9A%E4%BD%8D%E7%A7%BB#:~:text=%E8%99%9A%E4%BD%8D%E7%A7%BB`;
+    const href =
+      `/materials/saved/${materialId}?cut=m1%3Ap14%3Aready&cutQuote=%E8%99%9A%E4%BD%8D%E7%A7%BB#:~:text=%E8%99%9A%E4%BD%8D%E7%A7%BB`;
     state.plan = plan({
       items: [{
         candidate: candidate({

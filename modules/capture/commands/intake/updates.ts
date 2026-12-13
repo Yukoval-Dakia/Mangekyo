@@ -1,4 +1,5 @@
-import { factId, FactNotFoundError, type CommandContext, type FactId, type FactSnapshot, type FactWrite, type Revision } from '@mangekyo/kernel';
+import { factId, FactNotFoundError, type CommandContext, type FactId, type FactSnapshot,
+  type FactWrite, type Revision } from '@mangekyo/kernel';
 import materialFact from '@mangekyo/module-content/facts/material';
 import { buildDrafts, intakeExtraction, text } from '../../facts/intake/extraction.ts';
 import { captureObject as object, captureRecord, captureRev, compact } from '../../views/parse.ts';

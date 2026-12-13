@@ -230,7 +230,8 @@ export function buildPreClassHook(input: {
   return {
     durationSec: 90,
     topic: focus || '本节核心内容',
-    headline: `听课抓手：今天上课盯住这 ${bullets.filter(b => b.kind === 'turning_point').length} 个转折点${bullets.some(b => b.kind === 'trap') ? ' + 1 个你曾踩过的坑' : ''}`,
+    headline: `听课抓手：今天上课盯住这 ${bullets.filter(b => b.kind === 'turning_point')
+      .length} 个转折点${bullets.some(b => b.kind === 'trap') ? ' + 1 个你曾踩过的坑' : ''}`,
     bullets,
   };
 }

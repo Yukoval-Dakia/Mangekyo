@@ -191,7 +191,8 @@ it(
         items: [],
       });
       expect(extras.homeworkTriage.activeSchoolwork).toEqual([{ id: hwRes.data.ruleId, rev: 1, topic: '导数单调性大卷', minutes: 30 }]);
-      expect(extras.schoolStorm).toMatchObject({ id: stormRes.data.ruleId, rev: 1, kind: 'storm', severity: 'missed_class', date: day, until: '2026-12-08' });
+      expect(extras.schoolStorm).toMatchObject({ id: stormRes.data.ruleId, rev: 1,
+        kind: 'storm', severity: 'missed_class', date: day, until: '2026-12-08' });
 
       expect(await invoke({ action: 'reconcile_schoolwork', topic: '   ' }, 3)).toMatchObject({ ok: false, code: 'invalid_args' });
       expect(await invoke({ action: 'report_overload', sentence: '   ' }, 4)).toMatchObject({ ok: false, code: 'invalid_args' });

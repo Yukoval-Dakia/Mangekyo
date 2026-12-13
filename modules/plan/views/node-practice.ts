@@ -40,7 +40,8 @@ export type NodePracticeBasisItem = {
 };
 export type NodePracticeSelection =
   | { readonly kind: 'empty'; readonly suggestedAction: 'start_classroom'; readonly reason: '该知识点尚未收录可自测题，建议先开 10 分钟微课或拍入相关练习。' }
-  | { readonly kind: 'ready'; readonly title: string; readonly questionRefs: readonly string[]; readonly reason: string; readonly basis: readonly NodePracticeBasisItem[] };
+  | { readonly kind: 'ready'; readonly title: string; readonly questionRefs: readonly string[];
+    readonly reason: string; readonly basis: readonly NodePracticeBasisItem[] };
 
 const EMPTY_REASON = '该知识点尚未收录可自测题，建议先开 10 分钟微课或拍入相关练习。' as const;
 const MASTERY_STATES = ['solid', 'fading', 'weak', 'unknown'] as const;
@@ -151,7 +152,8 @@ function clusterParts<T extends PracticePart>(anchors: readonly T[], unattempted
     if (room <= 0) break;
     const siblings = groups.get(anchor.parentQuestionRef ?? '') ?? [anchor];
     const earlier = siblings
-      .filter(item => !selected.has(item.questionRef) && item.partOrder !== undefined && anchor.partOrder !== undefined && item.partOrder < anchor.partOrder)
+      .filter(item => !selected.has(item.questionRef) && item.partOrder !== undefined &&
+        anchor.partOrder !== undefined && item.partOrder < anchor.partOrder)
       .sort(byPart);
     const grouped = [anchor];
     for (const item of [...siblings.filter(s => selected.has(s.questionRef)), ...earlier]) {
@@ -243,7 +245,8 @@ export function selectQuestionsForConceptNode(input: SelectNodePracticeInput): N
 export function finalizeNodePracticeSelection(input: {
   readonly practice: SelectNodePracticeInput;
   readonly initial: Extract<NodePracticeSelection, { kind: 'ready' }>;
-  readonly selectionPlan: { readonly selected: readonly { readonly id: string }[]; readonly eliminated: readonly { readonly reasonCode: string }[] } | undefined;
+  readonly selectionPlan: { readonly selected: readonly { readonly id: string }[];
+    readonly eliminated: readonly { readonly reasonCode: string }[] } | undefined;
   readonly lockIds: Iterable<string>;
   readonly redPenRefs: readonly string[];
   readonly fillEarlierSiblings: boolean;
@@ -269,7 +272,8 @@ export function finalizeNodePracticeSelection(input: {
   const byRef = new Map(eligible.map(item => [item.questionRef, item]));
   const anchors = chosen.map(questionRef => byRef.get(questionRef) ?? { questionRef });
   const unattempted = fillEarlierSiblings ? [...byRef.values()].filter(i => i.lastAttemptedAt === null && i.lastOutcome === null) : [];
-  chosen = clusterParts(anchors, unattempted, practice.limit ?? Math.max(chosen.length, initial.questionRefs.length)).map(i => i.questionRef);
+  chosen = clusterParts(anchors, unattempted, practice.limit ?? Math.max(chosen.length,
+    initial.questionRefs.length)).map(i => i.questionRef);
 
   const consistent = selectQuestionsForConceptNode({
     ...practice,

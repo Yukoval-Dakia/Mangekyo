@@ -349,7 +349,8 @@ const methodStepProperties = {
 };
 const saveMethodTemplateDefinition = toolDef(
   'save_method_template',
-  '仅在学习者本轮明确确认保存或修订具名学法后调用。confirmedExcerpt 引用本轮完整一行，以「请保存」或「请修订」等明确指令开头并包含学法名称。新建从版本 1 开始；修订沿用 templateId，声明当前 replacesVersion，新 version 加 1。教同伴后须有防剧透的独立检查或独立迁移。工具成功后告知版本和课堂入口，保留撤销令牌。',
+  '仅在学习者本轮明确确认保存或修订具名学法后调用。confirmedExcerpt 引用本轮完整一行，以「请保存」或「请修订」等明确指令开头并包含学法名称。' +
+  '新建从版本 1 开始；修订沿用 templateId，声明当前 replacesVersion，新 version 加 1。教同伴后须有防剧透的独立检查或独立迁移。工具成功后告知版本和课堂入口，保留撤销令牌。',
   {
     confirmedExcerpt: textSchema,
     templateId: textSchema,
@@ -396,7 +397,8 @@ export function learningHostDefinitions(
     open_learning: renamed('open_learning'),
     read_context: toolDef(
       'read_context',
-      '读取已授权学习上下文。intent=tutoring/conversation 读当前辅导上下文（无需额外参数）；planning/execution/history 读对应视点；radar 读学情雷达（仅 radar 支持 horizon_hours）；从返回的 omitted.expand 可打开更多已授权内容。' +
+      '读取已授权学习上下文。intent=tutoring/conversation 读当前辅导上下文（无需额外参数）；planning/execution/history 读对应视点；' +
+      'radar 读学情雷达（仅 radar 支持 horizon_hours）；从返回的 omitted.expand 可打开更多已授权内容。' +
         (manageBeliefs ? '更正或忘记记忆前，用 intent="management" 与可选 query 查找原条目。' : ''),
       {
         intent: {

@@ -64,7 +64,8 @@ export function MemoryActionBar(p: {
         <Button variant="text" size="sm" disabled={p.busy} onClick={p.onEdit}>{p.editLabel ?? '修改'}</Button>
       )}
       {p.actions?.forget && (
-        <Button variant="text" size="sm" className="mn-danger-link" disabled={p.busy} onClick={() => p.onRun(() => p.onForget(p.actions!.forget!, p.id))}>
+        <Button variant="text" size="sm" className="mn-danger-link" disabled={p.busy}
+          onClick={() => p.onRun(() => p.onForget(p.actions!.forget!, p.id))}>
           记错了
         </Button>
       )}
@@ -126,7 +127,8 @@ export function KeypointRow({ point, handlers }: { point: NetworkKeypoint; handl
           }).slice(0, 2).map(source => (
             <a
               key={source.id} className="mn-source-chip" href={source.href}
-              onClick={e => { if (!source.href.startsWith('#') && handlers.onNavigate) handleInternalLinkClick(e, source.href, handlers.onNavigate, false); }}
+              onClick={e => { if (!source.href.startsWith('#') &&
+                handlers.onNavigate) handleInternalLinkClick(e, source.href, handlers.onNavigate, false); }}
             >{source.label}</a>
           ))}
           {point.why}
@@ -186,7 +188,8 @@ export function KeypointsPreviewCard({ keypoints, expanded, onExpand, ...handler
           <div className="m3e-collapse mn-preview-more" data-open={expanded}>
             <div className="m3e-collapse-inner">
               <ul className="mn-keypoint-list">
-                {rest.map(point => <KeypointRow key={`${point.factRef?.id ?? point.text}:${point.topic}`} point={point} handlers={handlers} />)}
+                {rest.map(point => <KeypointRow key={`${point.factRef?.id ?? point.text}:${point.topic}`}
+                  point={point} handlers={handlers} />)}
               </ul>
             </div>
           </div>

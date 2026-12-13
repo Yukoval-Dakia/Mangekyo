@@ -30,7 +30,8 @@ it('renders active storm protection banner with one-click retract and zero input
     data: { kind: 'storm', date: '2026-12-07', until: '2026-12-08', note: '发烧缺课两天', severity: 'missed_class' as const },
   };
   const html = renderPanel({
-    schoolStorm: { id: stormRule.id, rev: stormRule.rev, kind: 'storm', date: '2026-12-07', until: '2026-12-08', note: '发烧缺课两天', severity: 'missed_class' },
+    schoolStorm: { id: stormRule.id, rev: stormRule.rev, kind: 'storm', date: '2026-12-07',
+      until: '2026-12-08', note: '发烧缺课两天', severity: 'missed_class' },
     schoolRules: [stormRule],
     onRetractSchoolRule: () => {},
   });

@@ -71,12 +71,19 @@ export const studioCritiqueSkillSpec: StructuredSkillSpec<StudioCritiqueSkillInp
   ],
   parse(raw, _rawText, input) {
     if (input.action === 'pressure_test') {
-      if (!Array.isArray(raw.pressureTestQuestions) || raw.pressureTestQuestions.length < 1 || raw.pressureTestQuestions.length > 2) throw new Error('开题压测必须返回 1–2 个问题。');
-      return { action: 'pressure_test', pressureTestQuestions: raw.pressureTestQuestions.map((q, idx) => safeText(q, `pressureTestQuestions[${idx}]`, 240)) };
+      if (!Array.isArray(raw.pressureTestQuestions) || raw.pressureTestQuestions.length < 1 || raw.pressureTestQuestions.length > 2) {
+        throw new Error('开题压测必须返回 1–2 个问题。');
+      }
+      return {
+        action: 'pressure_test',
+        pressureTestQuestions: raw.pressureTestQuestions.map((q, idx) => safeText(q, `pressureTestQuestions[${idx}]`, 240)),
+      };
     }
     if (input.action === 'layered_critique') {
       const layer = raw.layer === 'macro' || raw.layer === 'meso' || raw.layer === 'micro' ? raw.layer : input.critiqueLayer ?? 'macro';
-      if (!Array.isArray(raw.annotations) || raw.annotations.length < 1 || raw.annotations.length > MAX_ANCHORS) throw new Error(`分层红笔必须返回 1–${MAX_ANCHORS} 条锚点批注。`);
+      if (!Array.isArray(raw.annotations) || raw.annotations.length < 1 || raw.annotations.length > MAX_ANCHORS) {
+        throw new Error(`分层红笔必须返回 1–${MAX_ANCHORS} 条锚点批注。`);
+      }
       const annotations = raw.annotations.map((entry, idx) => {
         const rec = isRecord(entry) ? entry : {};
         const quote = safeText(rec.quote, `annotations[${idx}].quote`, 240);
@@ -86,12 +93,20 @@ export const studioCritiqueSkillSpec: StructuredSkillSpec<StudioCritiqueSkillInp
         return { id: safeText(rec.id ?? `a-${idx + 1}`, 'id', 48), quote, observation, promptQuestion };
       });
       assertNotGhostwriting(input.draftBody, annotations.map(a => `${a.observation} ${a.promptQuestion}`).join(' '));
-      const codeSandboxSummary = typeof raw.codeSandboxSummary === 'string' && raw.codeSandboxSummary.trim() ? raw.codeSandboxSummary.trim().slice(0, 320) : undefined;
-      const readabilityNotes = Array.isArray(raw.readabilityNotes) ? raw.readabilityNotes.slice(0, 3).map((item, idx) => safeText(item, `readabilityNotes[${idx}]`, 200)) : undefined;
-      return { action: 'layered_critique', layer, annotations, ...(codeSandboxSummary ? { codeSandboxSummary } : {}), ...(readabilityNotes ? { readabilityNotes } : {}) };
+      const codeSandboxSummary = typeof raw.codeSandboxSummary === 'string' && raw.codeSandboxSummary.trim()
+        ? raw.codeSandboxSummary.trim().slice(0, 320) : undefined;
+      const readabilityNotes = Array.isArray(raw.readabilityNotes)
+        ? raw.readabilityNotes.slice(0, 3).map((item, idx) => safeText(item, `readabilityNotes[${idx}]`, 200)) : undefined;
+      return {
+        action: 'layered_critique', layer, annotations,
+        ...(codeSandboxSummary ? { codeSandboxSummary } : {}), ...(readabilityNotes ? { readabilityNotes } : {}),
+      };
     }
     if (input.action === 'specimen_dissection') {
-      return { action: 'specimen_dissection', structuralContrast: safeText(raw.structuralContrast, 'structuralContrast', 400), counterfactualPrompt: safeText(raw.counterfactualPrompt, 'counterfactualPrompt', 240) };
+      return {
+        action: 'specimen_dissection', structuralContrast: safeText(raw.structuralContrast, 'structuralContrast', 400),
+        counterfactualPrompt: safeText(raw.counterfactualPrompt, 'counterfactualPrompt', 240),
+      };
     }
     return { action: 'reader_lens', readerLensNote: safeText(raw.readerLensNote, 'readerLensNote', 500) };
   },
@@ -99,7 +114,10 @@ export const studioCritiqueSkillSpec: StructuredSkillSpec<StudioCritiqueSkillInp
 
 export async function runStudioCritiqueSkill(
   input: StudioCritiqueSkillInput,
-  runtime: { readonly provider: TeachingProvider; readonly transport?: CompletionTransport; readonly requestId?: string; readonly signal?: AbortSignal },
+  runtime: {
+    readonly provider: TeachingProvider; readonly transport?: CompletionTransport;
+    readonly requestId?: string; readonly signal?: AbortSignal;
+  },
 ): Promise<StudioCritiqueSkillOutput> {
   return (await runStructuredSkill(studioCritiqueSkillSpec, input, { ...runtime, stream: false })).output;
 }

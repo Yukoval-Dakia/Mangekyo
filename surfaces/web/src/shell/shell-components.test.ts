@@ -254,7 +254,7 @@ describe('inline-citations & aiActivity helpers', () => {
     expect(stripCitationsText('文本[[cite:not-ulid]][^]收尾')).toBe('文本收尾');
   });
 
-  it('MAN-72 & MAN-73: honest handout labels, no pivot bar on explanations, clean user bubbles, scrubbed JSON steps & unlocked failed composer', () => {
+  it('MAN-72 & MAN-73: handout labels, no pivot on explanations, clean bubbles, scrubbed JSON, unlocked failed composer', () => {
     const handoutHtml = renderToStaticMarkup(createElement(ClassroomHandoutPane, {
       room: {
         id: ULID_A, rev: 2, version: 2, topic: '牛顿定律', minutes: 15, sessionId: ULID_B, status: 'active',
@@ -305,7 +305,8 @@ describe('inline-citations & aiActivity helpers', () => {
       },
       settings: {
         activeProviderId: 'p1',
-        providers: [{ id: 'p1', label: 'Test', protocol: 'openai', baseUrl: 'http://127.0.0.1/v1', model: 'm', reasoningEffort: 'low', hasApiKey: true, accountRevision: '00000000-0000-4000-8000-000000000001' }],
+        providers: [{ id: 'p1', label: 'Test', protocol: 'openai', baseUrl: 'http://127.0.0.1/v1', model: 'm',
+          reasoningEffort: 'low', hasApiKey: true, accountRevision: '00000000-0000-4000-8000-000000000001' }],
         mcpServers: [],
       } as never,
     }));
