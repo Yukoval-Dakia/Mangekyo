@@ -45,7 +45,7 @@ function studio(mode) {
 const base = 'http://127.0.0.1:' + port;
 const api = studioJsonApi(base, (response, path, body, status = 200) =>
   assert.equal(response.status, status, path + ' ' + JSON.stringify(body)));
-const post = (action, fields, status) => api('notion/selections/' + action,
+const post = (action, fields, status) => api('connectors/notion/selections/' + action,
   { deletionWatermark: '0', expectedEpoch: '1', selectionId: 'course', ...fields }, 'POST', status);
 const reader = { id: 'studio:learning-reader', purpose: 'learning' };
 const pool = new pg.Pool({ connectionString: database, options: '-c search_path=' + schema });
