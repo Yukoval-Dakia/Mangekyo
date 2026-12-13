@@ -8,7 +8,7 @@ import { openLearningLimit, type WorkspaceWriteReceipt } from '@mangekyo/teachin
 import {
   gatherSnapshot, readCommandProposals, readFactCollection, readRecordedCommand, readValueRevisions,
   commandId, createBusScope, createCommandReadContext, factId, FactReadDeniedError, isFactNotFound, isFactReadDenied,
-  isFactUnavailable, listFactsStatus, listLiveFactRows, mapKernelError, readable, readFactCommandBirth, stableId,
+  isFactUnavailable, listFactsStatus, mapKernelError, readable, readFactCommandBirth, stableId,
   type ExternalSourceCheck,
   type CommandHooks, type Db, type FactId, type FactSnapshot, type Json, type LoadedModule, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
@@ -114,6 +114,7 @@ const validate = <I, V>(parse: (input: I) => V, input: I): V => parseRequest(() 
 const candidateFactTypes = [
   materialType, intakeFactType, studyTurnType, workbookPaperType,
   workbookAttemptType, workbookRubricAssessmentType, workbookCorrectionType, studyRecordType, cognitiveRebuttalType,
+  interactiveCheckType,
 ];
 const steadyStateCondition = (status: string): SteadyStateConcept['condition'] =>
   status === 'steady' || status === 'solid' ? 'steady' : normalizeWeaknessStatus(status) ? 'shaky' : undefined;
@@ -396,6 +397,23 @@ export function openOrganizer(
             if (fact.type === studyRecordType) seenStudyRecords.add(id);
             recordCompletion(fact);
             break;
+          case interactiveCheckType: {
+            const check = tryOr(() => interactiveCheck(fact.value));
+            const occurredAt = check && tryOr(() => new Date(check.occurredAt).toISOString());
+            if (!check || !occurredAt) break;
+            if (check.intent === 'discriminate' && isTeaching(fact) && occurredAt > (lastInterleavedAt ?? ''))
+              lastInterleavedAt = occurredAt;
+            if (occurredAt > (latestActivityAt ?? '')) latestActivityAt = occurredAt;
+            const occurredDay = !offline && dayOf(occurredAt);
+            if (occurredDay) {
+              const row = rollingDay(occurredDay);
+              if (row) {
+                row.active = true;
+                row.lateNight ||= isLateNightInstant(occurredAt, restSettings.timeZone);
+              }
+            }
+            break;
+          }
           case cognitiveRebuttalType: {
             if (offline || !isTeaching(fact)) break;
             const rebuttal = tryOr(() => cognitiveRebuttalFact.schema.parse(fact.value));
@@ -693,11 +711,6 @@ export function openOrganizer(
       c5Signals = offline?.signals ?? extractTodaySignalsFromC5(assembled);
       const rollingLoad = c5Signals.carePaused ? undefined : rollingLoadFor(gatheredRules);
       if (!offline && !paused) {
-        const [latest] = await listLiveFactRows(tx, {
-          types: [interactiveCheckType], purpose, jsonField: ['intent', 'discriminate'], order: 'created_desc', limit: 1,
-        });
-        const at = latest && interactiveCheck(latest.data).occurredAt;
-        if (at && at > (lastInterleavedAt ?? '')) lastInterleavedAt = at;
         const strategy = await projectInterleavedDiscriminationCandidate(tx, {
           day, now: restSettings.now, mode: rawMode, rules: gatheredRules,
           daysToExam: hostView.campaignState.daysToExam, carePaused: c5Signals.carePaused,

@@ -214,3 +214,64 @@ it('MAN-158 盲选作答的 recordedAt 计入活跃日与最近活动，用于�
     expect((await today()).items.map(i => i.candidate.focus)).toEqual(['strategy_selection']);
   }, { postgres: false });
 }, 30_000);
+
+it('MAN-158 新 interactiveCheck(discriminate) 计入活跃日与最近活动，避免误判断档并保留回归首周静默', async () => {
+  await withLearnerDatabase(studioLearner, async db => {
+    await seed(db);
+    const [activity, plan] = await loadStudioTestModules('activity', 'plan');
+    let now = '2026-12-16T09:00:00.000Z';
+    const api = openOrganizer(db, activity, plan, { onFactsChanged: async () => {} }, undefined, undefined, () => now);
+    const opts = { timeZone: 'UTC', duration: '3min', mode: 'one-hand' };
+    const http = todayHttp(api);
+    const today = () => http<Awaited<ReturnType<typeof api.today>>>('/api/today?' + new URLSearchParams(opts));
+    // 旧练习在 12-01、新辨析在 12-07；12-13 距新作答 6 天不触发回归，12-16 仅算断档 9 天而非 15 天。
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, id('old-study'), studyRecordType, {
+        title: '旧练习', text: '继续练习', submittedAt: '2026-12-01T09:00:00.000Z',
+      }, grants);
+      await seedStudioFact(tx, tick, id('new-discriminate'), 'activity.interactiveCheck', {
+        checkId: id('new-discriminate'), intent: 'discriminate', evidenceTier: 'assisted',
+        occurredAt: '2026-12-07T09:00:00.000Z', conceptIds: [id('0')],
+        promptSummary: '你会先怎么入手？', outcome: 'correct', response: { answers: [] },
+      }, grants);
+    }));
+    now = '2026-12-13T09:00:00.000Z';
+    expect((await today()).reentryPlan).toMatchObject({ triggered: false, inactiveDays: 6 });
+    now = '2026-12-16T09:00:00.000Z';
+    expect((await today()).reentryPlan).toMatchObject({ inactiveDays: 9 });
+  }, { postgres: false });
+
+  await withLearnerDatabase(studioLearner, async db => {
+    await seed(db);
+    const [activity, plan] = await loadStudioTestModules('activity', 'plan');
+    let now = '2026-12-16T09:00:00.000Z';
+    const api = openOrganizer(db, activity, plan, { onFactsChanged: async () => {} }, undefined, undefined, () => now);
+    const opts = { timeZone: 'UTC', duration: '3min', mode: 'one-hand' };
+    const http = todayHttp(api);
+    const today = () => http<Awaited<ReturnType<typeof api.today>>>('/api/today?' + new URLSearchParams(opts));
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, id('early-discriminate'), 'activity.interactiveCheck', {
+        checkId: id('early-discriminate'), intent: 'discriminate', evidenceTier: 'assisted',
+        occurredAt: '2026-12-01T09:00:00.000Z', conceptIds: [id('0')],
+        promptSummary: '你会先怎么入手？', outcome: 'correct', response: { answers: [] },
+      }, grants);
+    }));
+    // 12-01 的新辨析作答后断档 15 天到 12-16，识别为长断档回归并静默。
+    expect((await today()).items).toHaveLength(0);
+    // 12-10 回归学习后，12-11 因 12-01 已计入 activityDays 仍处于回归首周静默，12-18 恢复。
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, id('return-new'), studyRecordType, {
+        title: '回归日复盘', text: '继续练习', submittedAt: '2026-12-10T09:00:00.000Z',
+      }, grants);
+    }));
+    now = '2026-12-11T09:00:00.000Z';
+    expect((await today()).items).toHaveLength(0);
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, id('steady-new'), studyRecordType, {
+        title: '保持节奏', text: '继续练习', submittedAt: '2026-12-15T09:00:00.000Z',
+      }, grants);
+    }));
+    now = '2026-12-18T09:00:00.000Z';
+    expect((await today()).items.map(i => i.candidate.focus)).toEqual(['strategy_selection']);
+  }, { postgres: false });
+}, 30_000);
