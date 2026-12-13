@@ -2,14 +2,18 @@ import { useId, useLayoutEffect, useMemo, useRef } from 'react';
 import type { ArtifactVisualMode } from '@mangekyo/presentation-runtime';
 import {
   hasInline, isMkxRoot, isSymRoleTone, type SymRoleTone, type InlineNode,
-  mkxSummary, parseInline, parseMkx, validateMkxDocument, type MkxElement, type MkxNode,
+  mkxSummary, stripMkxToFallback, type MkxOptions, parseInline, parseMkx, validateMkxDocument, type MkxElement, type MkxNode,
 } from '@mangekyo/presentation-runtime/mkx';
 import { PageDocStateProvider, sanitizeSymKey, usePageDocScope, usePageDocState, type SymValue } from '../page-doc-state.ts';
 import { numeric, raw, type Scene, type Values } from './bindings.ts';
 import { renderMkxChildren } from './MkxLayout.tsx';
+import { binding, toggleState, type CaptureProps } from './capture.ts';
+import { dragBindings } from './MkxDrag.tsx';
 import './mkx.css';
 
-export interface MkxBlockProps {
+export interface MkxBlockProps extends CaptureProps {
+  mode?: MkxOptions['mode'];
+  textOnly?: boolean;
   source: string;
   id?: string | undefined;
   title?: string | undefined;
@@ -19,8 +23,10 @@ export interface MkxBlockProps {
   visualMode?: ArtifactVisualMode | undefined;
 }
 
-function prepare(source: string, streaming: boolean) {
-  const doc = parseMkx(source, { streaming });
+function prepare(source: string, options: MkxOptions) {
+  const { streaming = false } = options;
+  const doc = parseMkx(source, options);
+  const captures: MkxElement[] = [];
   const inline = new Map<MkxNode, InlineNode[]>();
   const count = { marks: 0, notes: 0 };
   const roles: [string, SymRoleTone][] = [];
@@ -31,6 +37,7 @@ function prepare(source: string, streaming: boolean) {
         inline.set(n, parseInline(n.text, { streaming, mkx: true }, count));
       }
       if (n.kind !== 'element') continue;
+      if (n.attrs.bindSlot) captures.push(n);
       if (n.tag === 'SymbolRole' && typeof n.attrs.sym === 'string' && isSymRoleTone(n.attrs.tone)) {
         roles.push([n.attrs.sym, n.attrs.tone]);
       }
@@ -49,11 +56,11 @@ function prepare(source: string, streaming: boolean) {
     }
   }
   visit(doc.children);
-  if (!validateMkxDocument(doc, source).ok) return;
+  if (!validateMkxDocument(doc, source, options).ok) return;
   const roots = doc.children.filter(isMkxRoot);
   const measure = roots.some(n => n.attrs.measure === 'wide') ? 'wide' :
     roots.some(n => n.attrs.measure === 'text') ? 'text' : undefined;
-  return roots.length || roles.length ? { doc, declarations, roles, measure, inline } : undefined;
+  return roots.length || roles.length || captures.length ? { doc, declarations, roles, measure, inline, captures } : undefined;
 }
 
 type Model = NonNullable<ReturnType<typeof prepare>>;
@@ -86,16 +93,39 @@ function compute(model: Model, values: Readonly<Record<string, SymValue>>) {
 }
 
 interface BodyProps {
+  capture: CaptureProps | undefined;
+  simple: boolean;
   model: Model;
   scopeId: string;
   streaming: boolean;
   fallback: string;
 }
 
-function Body({ model, scopeId, streaming, fallback }: BodyProps) {
+function Body({ model, scopeId, streaming, fallback, capture, simple }: BodyProps) {
   const { store, values, symRoles, activeSym, setActiveSym, setSymValues } = usePageDocState(scopeId);
   useLayoutEffect(() => store.registerSymRoles(scopeId, model.roles), [store, scopeId, model.roles]);
-  const { vars, display } = useMemo(() => compute(model, values), [model, values]);
+  const { vars, display } = useMemo(() => {
+    if (!capture) return compute(model, values);
+    const controlled = { ...values };
+    const initial = compute(model, {}).vars;
+    for (const node of model.captures) {
+      const target = binding({ node, scene: { capture } });
+      if (!target || !['Drag', 'Slider', 'Toggle'].includes(node.tag)) continue;
+      const [first, second] = node.tag === 'Drag' ? dragBindings(node, initial) : [raw(node.attrs.bind)];
+      if (!first) continue;
+      if (node.tag === 'Toggle') controlled[first] = Number(toggleState(node, target).checked);
+      if (node.tag === 'Slider' || node.tag === 'Drag') {
+        const x = target.value === '' ? target.data.x : Number(target.value);
+        if (typeof x === 'number') controlled[first] = x;
+        else delete controlled[first];
+        if (second) {
+          if (typeof target.data.y === 'number') controlled[second] = target.data.y;
+          else delete controlled[second];
+        }
+      }
+    }
+    return compute(model, controlled);
+  }, [model, values, capture]);
   const published = useRef<Record<string, SymValue>>({});
   const publishing = useRef(false);
   useLayoutEffect(() => {
@@ -113,6 +143,7 @@ function Body({ model, scopeId, streaming, fallback }: BodyProps) {
   }, [display, values, setSymValues]);
 
   function update(patch: Values) {
+    if (capture?.readOnly) return;
     const next = { ...values };
     for (const [name, value] of Object.entries(patch)) {
       if (model.declarations.get(name)?.tag === 'State' && Number.isFinite(value)) next[name] = value;
@@ -120,23 +151,33 @@ function Body({ model, scopeId, streaming, fallback }: BodyProps) {
     setSymValues(compute(model, next).display);
   }
 
-  const scene: Scene = { inline: model.inline, vars, values, symRoles, activeSym, setActiveSym, update, scopeId, streaming, fallback };
+  const scene: Scene = {
+    inline: model.inline, vars, values, symRoles, activeSym, setActiveSym, update, scopeId, streaming, fallback, capture, simple,
+  };
   return renderMkxChildren(model.doc, scene);
 }
 
-export function MkxBlock({ source, id, title, fallback, streaming = false, scopeId, visualMode }: MkxBlockProps) {
+export function MkxBlock(props: MkxBlockProps) {
+  const { source, id, title, fallback, streaming = false, scopeId, visualMode, mode = 'presentation', declaredSlots } = props;
+  const capture = mode === 'assessment' || mode === 'prompt' ? props : undefined;
+  const simple = visualMode === 'simple' || !!props.textOnly;
   const scope = usePageDocScope();
   const local = useId();
   const key = scopeId || scope?.scopeId || local;
-  const model = useMemo(() => visualMode === 'simple' ? undefined : prepare(source, streaming), [visualMode, source, streaming]);
+  const model = useMemo(() => simple && mode === 'presentation' ? undefined :
+    prepare(source, { streaming, mode, ...(declaredSlots && { declaredSlots }) }), [simple, source, streaming, mode, declaredSlots]);
   const heading = mkxSummary(title);
   const description = mkxSummary(fallback) || heading || '（互动图解）';
   if (!model) return <p className="mkx-fallback">{description}</p>;
 
-  const body = <Body key={key} scopeId={key} model={model} fallback={description} streaming={streaming} />;
+  const body = <Body key={capture ? JSON.stringify([key, source, !!capture.readOnly]) : key}
+    scopeId={key} model={model} fallback={description}
+    streaming={streaming} capture={capture} simple={simple} />;
   return (
-    <article className="mkx" data-measure={model.measure} data-mkx-id={id} data-sym-scope={key} aria-busy={streaming}>
+    <article className="mkx" data-capture={capture && mode} data-measure={model.measure} data-mkx-id={id}
+      data-sym-scope={key} aria-busy={streaming}>
       {heading && <h3>{heading}</h3>}
+      {capture && <p className={simple ? 'mkx-fallback' : 'visually-hidden'}>{stripMkxToFallback(description)}</p>}
       {scope || scopeId ? body : <PageDocStateProvider scopeId={key}>{body}</PageDocStateProvider>}
     </article>
   );

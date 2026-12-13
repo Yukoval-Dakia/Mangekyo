@@ -6,6 +6,8 @@ import { sanitizeSymKey, type SymRoleTone, type SymValue } from '../page-doc-sta
 type Attr = MkxAttribute | undefined;
 export type Values = Record<string, number>;
 export interface Scene {
+  capture?: import('./capture.ts').CaptureProps | undefined;
+  simple?: boolean;
   vars: Values;
   values: Readonly<Record<string, SymValue>>;
   inline: ReadonlyMap<MkxNode, InlineNode[]>;
