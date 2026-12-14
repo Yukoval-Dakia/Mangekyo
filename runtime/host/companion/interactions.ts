@@ -247,9 +247,10 @@ export async function respondToInteraction(
     throw new RequestError(400, '请按追问要求作答。');
   }
   const { response, outcome } = result;
+  const readable = response.answers && readableAnswers(prompt.promptMkx, response.answers);
   const content = JSON.stringify({
     ok: true, ...response, outcome, ...(intent === 'probe' && { checkId }),
-    ...(response.answers && { readableAnswers: readableAnswers(prompt.promptMkx, response.answers) }),
+    ...(readable && { readableAnswers: readable.agent }),
   });
   const hooks = createStudioCommandHooks({
     async afterFactsChanged(tx, tick, changes) {
@@ -269,6 +270,7 @@ export async function respondToInteraction(
     id: commandId(stableId('record-interaction', checkId)), purpose, type: recordInteractiveCheck,
     input: {
       checkId, conceptIds, intent, promptSummary: fallback, response, outcome, occurredAt: new Date().toISOString(),
+      ...(readable?.answerLabels && { answerLabels: readable.answerLabels }),
       evidenceTier: intent === 'self_check' ? 'self_report' : cold ? 'independent_witnessed' : 'assisted',
       turnId: row.turnId, sessionId: row.sessionId,
     },

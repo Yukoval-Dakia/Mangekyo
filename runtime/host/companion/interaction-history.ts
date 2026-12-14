@@ -20,8 +20,7 @@ export async function interactionUserMessage(tx: ReadTransaction, turn: SessionT
   return input?.op === 'chat' && input.turnId === turn.id && typeof input.message === 'string' ? input.message : null;
 }
 
-// The stored fact has no MKX or option labels. Only expose explicit learner values as text.
-function answerSummary(row: Record<string, unknown>) {
+function answerSummary(row: Record<string, unknown>, labels?: readonly string[] | null) {
   const answer = optionalRecord(row.value);
   const value = answer?.value;
   if (answer?.kind === 'text' && typeof value === 'string') return value;
@@ -32,8 +31,9 @@ function answerSummary(row: Record<string, unknown>) {
   if (data?.kind === 'point' && typeof data.x === 'number' && typeof data.y === 'number') return `(${data.x}, ${data.y})`;
   if ((data?.kind === 'selection' || data?.kind === 'order') && Array.isArray(data.ids) &&
       data.ids.every(id => typeof id === 'string')) {
-    if (data.kind === 'order') return '排序编号：' + data.ids.join(' → ');
-    return data.ids.length ? '所选编号：' + data.ids.join('、') : '未选中任何项';
+    if (data.kind === 'order') return labels ? '排序：' + labels.join(' → ') : `已排序 ${data.ids.length} 项`;
+    if (labels) return '已选：' + labels.join('、');
+    return data.ids.length ? `已选 ${data.ids.length} 项` : '未选中任何项';
   }
   return '仅保留作答记录';
 }
@@ -81,7 +81,8 @@ export async function sessionInteractionReceipts(
         !allowed.has(entry.turnId) || !visible.has(entry.turnId) || held.has(entry.turnId)) return [];
     const { turnId, checkId, promptSummary } = entry;
     const skipped = entry.outcome === 'skipped';
-    const answers = skipped ? [] : asRecords(optionalRecord(entry.response)?.answers).map(answerSummary);
+    const answers = skipped ? [] : asRecords(optionalRecord(entry.response)?.answers)
+      .map((answer, index) => answerSummary(answer, entry.answerLabels?.[index]));
     return [{ turnId, checkId, promptSummary, state: skipped ? 'skipped' as const : 'submitted' as const, answers }];
   });
 }

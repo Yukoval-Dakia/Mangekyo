@@ -1,9 +1,10 @@
 import type { AssessmentAnswerValue, AssessmentInputAddress } from '@mangekyo/module-content/views/assessment';
-import { optionalRecord } from '@mangekyo/module-activity/views/validation';
+import { checkOptionLabels, optionReceiptText } from '@mangekyo/module-activity/views/interactive-check';
+import { optionalRecord, tryOr } from '@mangekyo/module-activity/views/validation';
 import { parseMkx, simBindings, type MkxAttribute, type MkxElement, type MkxNode } from '@mangekyo/presentation-runtime/mkx';
 
 type Answer = AssessmentInputAddress & { value: AssessmentAnswerValue };
-type Control = { node: MkxElement; viewBox: string | undefined; inAxes: boolean };
+type Control = { node: MkxElement; viewBox: string | undefined; inAxes: boolean; conditional: boolean };
 
 function raw(attr?: MkxAttribute) {
   return typeof attr === 'object' ? attr.expr.trim() : attr?.toString();
@@ -17,19 +18,48 @@ function itemText(node: MkxNode): string {
   return node.children.map(itemText).join('').trim() || raw(expr ?? text ?? label ?? title ?? sym) || '';
 }
 
-function listAnswer(node: MkxElement, data: Record<string, unknown>) {
-  const labels = new Map<string, string>();
+function listItems(node: MkxElement) {
+  const items = new Map<string, MkxElement>();
   for (const child of node.children) {
     if (child.kind !== 'element') continue;
     const id = raw(child.attrs.value ?? child.attrs.id);
-    if (id) labels.set(id, itemText(child));
+    if (id) items.set(id, child);
   }
+  return items;
+}
+
+function selectedLabels(group: Control[] | undefined, answer: Answer) {
+  const data = answer.value.kind === 'structured' ? optionalRecord(answer.value.value) : undefined;
+  if (!group || !Array.isArray(data?.ids) || !data.ids.length || group.some(c => c.conditional)) return null;
+  let items = new Map<string, MkxElement>();
+  const node = group[0]!.node;
+  if (group.every(c => c.node.tag === 'Toggle') && data.kind === 'selection') {
+    for (const { node: toggle } of group) {
+      const { value, id, bind } = toggle.attrs;
+      const key = raw(value ?? id ?? bind) || 'true';
+      if (items.has(key)) return null;
+      items.set(key, toggle);
+    }
+  } else if (group.length === 1 && ((node.tag === 'ChoiceGroup' && data.kind === 'selection') ||
+      (node.tag === 'OrderList' && data.kind === 'order'))) {
+    items = listItems(node);
+  } else return null;
+  const ids = data.ids;
+  return tryOr(() => checkOptionLabels(answer, ids.map(id => {
+    const item = items.get(id);
+    items.delete(id);
+    return item && optionReceiptText(item);
+  }))) ?? null;
+}
+
+function listAnswer(node: MkxElement, data: Record<string, unknown>) {
+  const items = listItems(node);
   // Each option can occur once. Bound label expansion even for malformed, repeated IDs.
   const item = (id: unknown) => {
     if (typeof id !== 'string') return id;
-    const text = labels.get(id);
-    labels.delete(id);
-    return { id, text };
+    const child = items.get(id);
+    items.delete(id);
+    return { id, text: child && itemText(child) };
   };
   if (node.tag === 'ChoiceGroup' && Array.isArray(data.ids)) return { selected: data.ids.map(item) };
   if (node.tag === 'OrderList' && Array.isArray(data.ids)) return { ordered: data.ids.map(item) };
@@ -83,22 +113,23 @@ function describe({ node, viewBox, inAxes }: Control, value: AssessmentAnswerVal
 
 export function readableAnswers(source: string, answers: readonly Answer[]) {
   const controls = new Map<string, Control[]>();
-  function visit(nodes: readonly MkxNode[], viewBox?: string, inAxes = false) {
+  function visit(nodes: readonly MkxNode[], viewBox?: string, inAxes = false, conditionalParent = false) {
     for (const node of nodes) {
       if (node.kind !== 'element') continue;
       const { bindSlot, bindPath = '' } = node.attrs;
+      const conditional = conditionalParent || node.attrs.visible !== undefined;
       if (typeof bindSlot === 'string' && typeof bindPath === 'string') {
         const key = bindSlot + bindPath; // Slot IDs cannot contain '/', non-empty paths always begin with it.
         const group = controls.get(key) ?? [];
-        group.push({ node, viewBox, inAxes });
+        group.push({ node, viewBox, inAxes, conditional });
         controls.set(key, group);
       }
-      if (node.tag === 'Stage') visit(node.children, raw(node.attrs.viewBox));
-      else visit(node.children, viewBox, inAxes || node.tag === 'Axes');
+      if (node.tag === 'Stage') visit(node.children, raw(node.attrs.viewBox), false, conditional);
+      else visit(node.children, viewBox, inAxes || node.tag === 'Axes', conditional);
     }
   }
   visit(parseMkx(source, { mode: 'prompt' }).children);
-  return answers.map(answer => {
+  const agent = answers.map(answer => {
     const { slotId, path, value } = answer;
     const group = controls.get(slotId + path);
     if (!group?.length) return answer;
@@ -108,4 +139,6 @@ export function readableAnswers(source: string, answers: readonly Answer[]) {
     const detail = describe(group[0]!, value);
     return detail ? { slotId, path, ...detail } : answer;
   });
+  const labels = answers.map(answer => selectedLabels(controls.get(answer.slotId + answer.path), answer));
+  return { agent, ...(labels.some(Boolean) && { answerLabels: labels }) };
 }

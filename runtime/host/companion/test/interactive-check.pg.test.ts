@@ -371,7 +371,7 @@ const snapshot = { kind: 'sim-snapshot', inputs: { k: 4 }, state: { x: 2 }, elap
 const controls = `<Stack><Card>分别完成下列作图、调节和填写任务。</Card>
   <Clock name="t" controls/><State name="k" initial={4}/>
   <ChoiceGroup bindSlot="s" bindPath="/choice">
-    <Choice value="a">甲</Choice><Choice value="b"><Formula expr="x^2"/></Choice>
+    <Choice value="a">甲</Choice><Choice value="b"><Formula expr="x^2"/></Choice><Choice value="c">未选择的干扰项</Choice>
   </ChoiceGroup>
   <OrderList bindSlot="s" bindPath="/order"><OrderItem value="a">写式</OrderItem><OrderItem value="b">读题</OrderItem></OrderList>
   <MatchBoard bindSlot="s" bindPath="/pairs">
@@ -388,13 +388,14 @@ const controls = `<Stack><Card>分别完成下列作图、调节和填写任务�
     <Drag bindSlot="s" bindPath="/canvas" bind="p,q"/>
   </Stage>
   <Slider bindSlot="s" bindPath="/slider" bind="k" unit="s"/>
-  <Toggle bindSlot="s" bindPath="/toggle" bind="grid"/>
+  <Toggle bindSlot="s" bindPath="/toggle" bind="grid" label="否"/>
   <Toggle bindSlot="s" bindPath="/off" bind="trace"/>
   <Toggle bindSlot="s" bindPath="/textOff" bind="labels"/>
   <Sim bindSlot="s" bindPath="/sim" bind={["k"]} captureKeys={["x"]}>function onDraw(){}</Sim>
   <InputSlot bindSlot="s" bindPath="/n" inputKind="numeric" unit="m"/>
   <InputSlot bindSlot="s" bindPath="/e" inputKind="expr"/>
   <InputSlot bindSlot="s" bindPath="/c" inputKind="code"/>
+  <ChoiceGroup bindSlot="s" bindPath="/dynamic"><Choice value="d"><Formula expr="v={{k}}"/></Choice></ChoiceGroup>
 </Stack>`;
 
 studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径还原的语义，未设 check 时不代判', async db => {
@@ -406,6 +407,7 @@ studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径
     off: structured({ kind: 'selection', ids: [] }), textOff: { kind: 'text', value: 'false' },
     sim: structured(snapshot), n: numeric('2.00', 'm'),
     e: { kind: 'text', value: 'x+1' }, c: { kind: 'text', value: 'print(3)' },
+    dynamic: structured({ kind: 'selection', ids: ['d'] }),
   };
   const rows = Object.entries(data).map(([key, value]) => ({ slotId: 's', path: '/' + key, value }));
   const fields = rows.map(({ path, value }) => ({ path, kind: value.kind }));
@@ -415,7 +417,7 @@ studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径
   const probes = [
     { promptMkx: controls, slots: [{ slotId: 's', fields }] }, pack('ray-probe', 'axis'), pack('force-probe', 'forces'),
   ];
-  const { start, respond, runWorker, results, dispose } = await openInteraction(db, round =>
+  const { activity, origin, start, respond, runWorker, results, dispose } = await openInteraction(db, round =>
     round % 2 === 0 ? { ...probes[round / 2], intent: 'micro_check', fallback: '按图作答' } : undefined);
   async function submit(index: number, answers: object[]) {
     const turn = await start('genui-probe-' + index);
@@ -424,7 +426,29 @@ studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径
     expect((await respond(mounted!.checkId, { answers })).status).toBe(202);
     await runWorker();
     const receipt = JSON.parse(results.get('ask-' + index * 2)!);
-    if (index === 1) expect((await getSession(db, turn)).interactionReceipts?.[0]?.answers).toEqual(['所选编号：b']);
+    const reload = async () => (await studioJsonApi<Awaited<ReturnType<typeof getSession>>>(origin)(
+      'GET', '/api/sessions/' + turn)).body.interactionReceipts;
+    const history = await reload();
+    expect(history).toHaveLength(1);
+    if (index === 1) expect(history![0]!.answers).toEqual(['已选：' + receipt.readableAnswers[0].selected[0].text]);
+    if (index === 0) {
+      expect(history![0]!.answers.slice(0, 2)).toEqual(['已选：x^2、甲', '排序：读题 → 写式']);
+      expect(history![0]!.answers.slice(8, 11)).toEqual(['已选：否', '未选中任何项', 'false']);
+      expect(history![0]!.answers.at(-1)).toBe('已选 1 项');
+      expect(JSON.stringify(history)).not.toMatch(/未选择的干扰项|criteria|readableAnswers|<Formula|grid|\/choice/);
+      const { send } = studioTestCommands(db, [activity], 'man376', 'teaching');
+      const checkId = stableId('man376', 'legacy');
+      await send('activity.recordInteractiveCheck', 'legacy', {
+        checkId, turnId: turn, sessionId: turn, conceptIds: [], intent: 'micro_check', promptSummary: '旧题',
+        response: { answers: rows.slice(0, 2) }, outcome: 'unknown', occurredAt: new Date().toISOString(),
+      });
+      await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+        await seedStudioFact(tx, tick, stableId('man376', 'hold'), 'companion.memoryHold',
+          { target: mounted!.checkId, held: true }, ['storage']);
+      }));
+      expect(await reload()).toEqual([{ turnId: turn, checkId, state: 'submitted', promptSummary: '旧题',
+        answers: ['已选 2 项', '已排序 2 项'] }]);
+    }
     expect(receipt).toMatchObject({ ok: true, answers, outcome: 'unknown' });
     expect(await createAgentCheckpointStore(db, studioLearner, turn).status(turn)).toBe('completed');
     return receipt.readableAnswers;
@@ -442,6 +466,7 @@ studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径
       { control: 'Toggle', bind: 'trace', checked: false }, { control: 'Toggle', bind: 'labels', checked: false },
       { bind: ['k'], snapshot },
       { inputKind: 'numeric', value: '2.00', unit: 'm' }, { inputKind: 'expr', value: 'x+1' }, { inputKind: 'code', value: 'print(3)' },
+      { selected: [{ id: 'd', text: 'v={{k}}' }] },
     ]);
     const choice = structured({ kind: 'selection', ids: ['b'] });
     expect(await submit(1, [{ slotId: 'axis', path: '', value: choice }])).toMatchObject([

@@ -195,7 +195,8 @@ it('MAN-341 公网模型保留名称和服务商命名空间，只有模型标�
 it('MAN-363 随堂讲师在回执晚于续讲时仍按轮次留存，切换会话后清空', async () => {
   const stream = Object.assign(new EventTarget(), { close() {} });
   vi.spyOn(transport, 'sessionEvents').mockReturnValue(stream as unknown as EventSource);
-  const first = { turnId: 't1', checkId: 'first', promptSummary: '猜一猜', state: 'submitted', answers: ['向右'] };
+  const first = { turnId: 't1', checkId: 'first', promptSummary: '猜一猜', state: 'submitted',
+    answers: ['已选：否、向右', '排序：读题 → 写式', '已选 1 项'] };
   const session = { id: 'first', currentTurnId: 't1', status: 'pending', turns: [], interactionReceipts: [first] };
   const api = vi.spyOn(transport, 'api').mockResolvedValue(session);
   let resolve!: () => void;
@@ -229,6 +230,10 @@ it('MAN-363 随堂讲师在回执晚于续讲时仍按轮次留存，切换会�
     await view.rerender(pane('first'));
     const cards = [...view.container.querySelectorAll<HTMLElement>('.mkx-interaction')];
     expect(cards.map(card => card.dataset.state)).toEqual(['submitted', 'skipped']);
+    await clickElement(cards[0]!.querySelector('button')!);
+    expect(cards[0]!.textContent).toContain(first.answers.join('\n'));
+    expect(view.container.querySelector('.mkx-interaction-actions, .mkx-interaction input')).toBeNull();
+    expect(transport.apiPost).toHaveBeenCalledTimes(1);
     const text = cards[0]!.closest('li')!.textContent!;
     expect(text.indexOf(turn.answer!)).toBeLessThan(text.indexOf(prompt.fallback));
     expect(text.lastIndexOf(prompt.fallback)).toBeLessThan(text.indexOf(turn.message));
