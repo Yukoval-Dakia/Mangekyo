@@ -29,7 +29,7 @@ import {
   artifactIntentCommandId, handleArtifactIntent, projectArtifactMountState, projectArtifactSubmission,
 } from './host-authority.ts';
 import {
-  compileArtifact, savedArtifactCheckpoints, sentenceBreakQuestion,
+  artifactSchema, compileArtifact, savedArtifactCheckpoints, sentenceBreakQuestion,
   type Artifact, type ArtifactAction, type ArtifactIntentV1, type InteractiveArtifact,
 } from '../../../surfaces/shared/presentation/index.ts';
 import * as hc from '../core/index.ts';
@@ -167,6 +167,25 @@ const freezeBindings = (
   tx: k.ReadTransaction, view: InteractiveArtifact, raw: unknown, requireSandbox: boolean, check?: k.ExternalSourceCheck,
 ) => freezeCalcBindingsForMount(calcExternalReader(tx, check), view as unknown as k.JsonObject, raw, requireSandbox);
 
+// A local input can solicit an answer even if there is no action button. Advertise the
+// same subset that we allow on write, including through legacy manage_activity calls.
+const displayNodes = new Set(['text', 'steps', 'scene', 'asset']);
+// Audio assets become recording controls with or without a playback receipt.
+const staticDisplay = (view: InteractiveArtifact) => view.version === 1 && !view.interaction &&
+  view.sections.every(s => s.nodes.every(n => displayNodes.has(n.kind) && (n.kind !== 'asset' || n.media === 'image')));
+
+export function displayArtifactSchema() {
+  const view = structuredClone(artifactSchema);
+  const properties = view.properties!;
+  delete properties.interaction;
+  const nodes = properties.sections!.items!.properties!.nodes!.items!;
+  nodes.oneOf = nodes.oneOf!.filter(node => displayNodes.has(String(node.properties?.kind?.const)));
+  for (const node of nodes.oneOf) {
+    if (node.properties?.kind?.const === 'asset') node.properties.media = { enum: ['image'] };
+  }
+  return view;
+}
+
 export async function mountArtifact(
   db: k.Db,
   turnId: string,
@@ -174,12 +193,15 @@ export async function mountArtifact(
   args: Record<string, unknown>,
   authorize: (tx: k.ReadTransaction) => Promise<k.Manifest>,
   readWitness?: ReadArtifactAssessmentWitness,
+  displayOnly = false,
 ) {
   const checked = compileArtifact(args.view);
   if (!checked.ok) return { ...learningToolError('invalid_args', 'view', checked.error), selfHeal: checked.selfHeal };
   if (checked.view.version !== 1)
     return learningToolError('invalid_args', 'view.version', '旧版图解仅供回看，请直接写 mkx。');
   const prompt = args.predictionPrompt ?? null;
+  if (displayOnly && (prompt !== null || !staticDisplay(checked.view)))
+    return learningToolError('invalid_args', 'view', '本轮停问，只能展示静态内容。直接用正文解释即可，无需另做练习。');
   if (prompt !== null && (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 160))
     return learningToolError('invalid_args', 'predictionPrompt', '预测提示应为 1–160 字。');
   const id = k.stableId('artifact-mount', turnId, String(step));
@@ -222,8 +244,21 @@ export async function mountArtifact(
       actor: 'companion', purpose: hc.purpose, type: 'content.mountArtifact',
       id: k.commandId(k.stableId('mount-command', id)), input: { id, data } as unknown as k.Json,
     });
-    return { mountId: id, revision: view.revision, commandId: receipt.commandId, state: receipt.state };
+    const result = { mountId: id, revision: view.revision, commandId: receipt.commandId, state: receipt.state };
+    if (receipt.state !== 'done') return result;
+    // Reopen the same authorized projection used by the session and SSE. A write receipt alone grants no actions.
+    // A second call gets a new step ID. Never offer a repair after a committed write.
+    const opened = await externalScope(db, { readOnly: true }).read((tx, check) =>
+      projectMount(tx, data.sessionId, id, check)).catch(error => {
+        if (unavailableMount(error) || isUnconfirmed(error) || error instanceof CalcBindingUnavailableError) return;
+        throw error;
+      });
+    if (!opened || opened.mount.turnId !== turnId || opened.mount.status !== 'open' ||
+        (displayOnly && !staticDisplay(opened.snapshot.view)))
+      return learningToolError('access_revoked', 'view', '写入后无法确认作品可用，请勿重复挂载。');
+    return { ...result, turnId, actions: opened.grant.actions.map(a => a.intent) };
   } catch (error) {
+    if (unavailableMount(error)) return learningToolError('access_revoked', 'view', '当前无法展示该作品。');
     if (error instanceof cb.CalcArtifactSpoilerError || error instanceof CalcBindingUnavailableError)
       return learningToolError('invalid_args', 'calcBindings', error.message);
     if (isUnconfirmed(error)) return learningToolError('invalid_args', 'calcBindings', '暂时无法核对验算工件的外部来源，请稍后重试。');

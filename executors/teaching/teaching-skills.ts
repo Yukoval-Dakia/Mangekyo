@@ -112,6 +112,10 @@ export function inferTeachingCraftSignals(input: TeachingCraftInferenceInput): T
 const isQuietBlock = (s: TeachingCraftSignals) =>
   s.carePaused === true || s.hasActiveRefusal === true || s.prefersBrief === true;
 
+export function stopCompanionQuestions(s: TeachingCraftSignals = {}) {
+  return Boolean(s.carePaused || s.hasActiveRefusal || s.sealedAssessment || s.dialoguePacing === 'stop_grilling_anchor');
+}
+
 export function resolveProactivityMode(signals: TeachingCraftSignals): ProactivityMode {
   if (isQuietBlock(signals) || signals.sealedAssessment === true) return 'quiet';
   return signals.coldStartEmpty === true || signals.reentryTriggered === true || signals.learnerLostOrExploring === true
@@ -161,7 +165,7 @@ function resolveTensionContrastPrompt(signals: TeachingCraftSignals): string | u
 
 export function selectTeachingSkills(signals: TeachingCraftSignals): TeachingSkillSelection {
   const mode = resolveProactivityMode(signals);
-  if (signals.dialoguePacing === 'stop_grilling_anchor' && !signals.sealedAssessment && !signals.hasActiveRefusal) {
+  if (signals.dialoguePacing === 'stop_grilling_anchor' && mode !== 'quiet') {
     const primary = skillById.get('master-teacher-craft')!;
     return { mode, primary, skills: [primary], estimatedTokens: primary.estimatedTokens };
   }
@@ -296,7 +300,7 @@ export function composeCompanionDynamicPrompt(input: CompanionPromptInput & { re
   const signals = input.signals ?? {};
   const toolsOpen = input.toolsOpen === true || input.hasWorkspace === true || signals.hasLearningTools === true;
   const selection = selectTeachingSkills(signals);
-  const stop = signals.carePaused || signals.dialoguePacing === 'stop_grilling_anchor';
+  const stop = signals.carePaused || signals.hasActiveRefusal || signals.dialoguePacing === 'stop_grilling_anchor';
   const explore = signals.dialoguePacing === 'free_coexplore';
   if (stop) return [
     ...(signals.sealedAssessment ? [companionText('stop-sealed')] : []),

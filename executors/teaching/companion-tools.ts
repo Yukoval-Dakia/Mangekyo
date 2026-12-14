@@ -23,8 +23,8 @@ import {
 } from './learning-tools.ts';
 import { callMcpTool, discoverMcpTools, type McpServer, type McpTurnConnections } from './mcp-client.ts';
 import {
-  companionGenerativeUiGuidance, companionRecallGuidance, companionText, companionToolDiscipline, companionVisualModeGuidance,
-  composeCompanionDynamicPrompt, composeCompanionStaticSystemPrompt, resolveProactivityMode,
+  companionRecallGuidance, companionText, companionToolDiscipline,
+  composeCompanionDynamicPrompt, composeCompanionStaticSystemPrompt, resolveProactivityMode, stopCompanionQuestions,
   DEFAULT_TEACHING_SKILL_REGISTRY, inferTeachingCraftSignals, teachCompanionMarker, type TeachingCraftSignals,
 } from './teaching-skills.ts';
 import { pinPublicSearchArgs } from './tool-input.ts';
@@ -533,6 +533,7 @@ export function mergeTeachingCraft(base?: TeachingCraftSignals, host?: TeachingC
   return {
     ...base,
     ...host,
+    ...(base?.dialoguePacing === 'stop_grilling_anchor' ? { dialoguePacing: base.dialoguePacing } : {}),
     ...(base?.carePaused || host?.carePaused ? { carePaused: true } : {}),
     ...(base?.hasActiveRefusal || host?.hasActiveRefusal ? { hasActiveRefusal: true } : {}),
     ...(base?.sealedAssessment || host?.sealedAssessment ? { sealedAssessment: true } : {}),
@@ -569,10 +570,11 @@ export function planCompanionTurn(
     hasWriteTools: unified || Boolean(workspace && !workspace.presentationOnly) || Boolean(deps.memoryTools),
     hasCurrentObject, hasContextMaterial, override: deps.teachingCraft,
   });
-  const quiet = resolveProactivityMode(inferred) === 'quiet';
+  const stopQuestions = stopCompanionQuestions(inferred);
+  const quiet = stopQuestions || resolveProactivityMode(inferred) === 'quiet';
   const teachBack = !prepare && (deps.teachCompanion || question.startsWith(teachCompanionMarker));
   const chat = !prepare && !deps.structuredLesson && !teachBack;
-  const progressiveSkillTools = Boolean(deps.skillRegistry || unified || deps.interaction);
+  const progressiveSkillTools = Boolean(deps.skillRegistry || unified || (!stopQuestions && deps.interaction));
   const sys = (content: string, cache?: 'static' | 'dynamic'): AgentTurnMessage => (
     { role: 'system', content, ...(cache ? { cache } : {}) }
   );
@@ -583,22 +585,17 @@ export function planCompanionTurn(
   const dynamicCraft = composeCompanionDynamicPrompt({
     signals: inferred, hasWorkspace: Boolean(workspace), toolsOpen, progressiveSkillTools,
   });
-  const hasPresentation = Boolean(deps.learningTools?.definitions.mount_artifact || workspace?.presentationTool);
   const useMkx = deps.mkxCanary !== false && (unified || workspace) && chat && !deps.classroomChat &&
-    !inferred.sealedAssessment && deps.provider.visualMode !== 'simple';
-  const visualNote = useMkx ? undefined : companionVisualModeGuidance(deps.provider.visualMode);
-  const guidance = useMkx ? companionText('mkx') : companionGenerativeUiGuidance;
-  const visualMsgs = deps.provider.visualMode === 'simple'
-    ? (visualNote ? [sys(visualNote)] : [])
-    : [...(useMkx || hasPresentation ? [sys(guidance)] : []), ...(visualNote ? [sys(visualNote)] : [])];
+    !stopQuestions && deps.provider.visualMode !== 'simple';
   const rebuttal = deps.skillRegistry?.get('feynman-rebuttal') ?? DEFAULT_TEACHING_SKILL_REGISTRY.get('feynman-rebuttal');
+  const craft = [
+    dynamicCraft,
+    ...(prepare && !quiet ? [DEFAULT_TEACHING_SKILL_REGISTRY.get('companion')!.document.body] : []),
+    ...(teachBack && !quiet && rebuttal ? [rebuttal.document.body] : []),
+  ].join('\n');
   const systemMessages: AgentTurnMessage[] = [
     sys(staticHead, 'static'),
-    ...(dynamicCraft ? [sys(dynamicCraft, 'dynamic')] : []),
     sys(formatCurrentDatePrompt(), 'dynamic'),
-    ...(deps.interaction ? [sys(companionText('interactions'))] : []),
-    ...(prepare && !quiet ? [sys(DEFAULT_TEACHING_SKILL_REGISTRY.get('companion')!.document.body, 'dynamic')] : []),
-    ...(teachBack && !quiet && rebuttal ? [sys(rebuttal.document.body, 'dynamic')] : []),
     ...(deps.offerDirective ? [sys(
       'propose_standing_directive 是本轮常驻工具。仅当学习者在本轮明确要求今后持续跟踪错题、交卷或考前复核时，直接调用一次。' +
       '按原话选择事件和关键词，考前需明确日期，不能猜测。不要用 save_belief 代存，不承诺已经生效，不追问旧草案。',
@@ -611,13 +608,11 @@ export function planCompanionTurn(
       '依据不足用 read_context 按任务查询（日常答疑直接传 { intent: "tutoring" }，无需附加多余字段）。' +
       '学习者明确表达记住、更正或撤回时用 save_belief。工具使用要精炼：save_belief、save_page、search_learning、open_learning、read_context' +
       (deps.offerDirective ? '、propose_standing_directive' : '') +
-      (deps.learningTools?.definitions.mount_artifact ? '、mount_artifact' : '') +
       '、find_tools 都是本轮常驻工具，优先直接调用；连续两次 find_tools 找不到立即用已开放工具答复。',
     )] : []),
     sys(toolsOpen
       ? companionToolDiscipline
       : '本轮未挂载任何长期记忆或教材写入工具。绝不能声称「已记住」「已保存进长期记忆」「已建笔记」或「会记住」；请诚实说明当前未开启工作区记忆写入权限，这次约定只在当前对话有效，并指引其前往「我」→ 数据自主/设置开启。'),
-    ...visualMsgs,
     ...(deps.editHandoutBlocks ? [sys(
       '随堂讲义可以用 find_tools 查找 edit_handout_blocks，再经 call_discovered_tool 调整尚未呈现的后续讲义块。严禁改写已呈现或已作答的冻结块、强塞变式题或多余微探针。',
       'dynamic',
@@ -656,5 +651,5 @@ export function planCompanionTurn(
     ...(deps.classroomEvidence ? [usr(deps.classroomEvidence)] : []),
     usr(question),
   ];
-  return { messages, useMkx: Boolean(useMkx) } as const;
+  return { messages, useMkx: Boolean(useMkx), stopQuestions, craft } as const;
 }

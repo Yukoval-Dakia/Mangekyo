@@ -211,6 +211,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 后台教研 Agent | `executors/teaching/{skill-content,authoring-shared}.ts`、`executors/teaching/skills-md/{faculty-blind-rehearsal-skill,faculty-orchestrator-skill,faculty-representation-research-skill,living-mine-skill,maintenance-skill,question-author-skill,question-meta-garden-skill,question-verifier-skill,research-draft-skill,studio-critique-skill,textbook-author-skill}/SKILL.md` | `runAgent` 每阶段限读一次配方，有参考资料时可再读一次。一次提交，按技能至多修复一次，模型请求硬顶含降级与协议重试，逐轮汇总用量。盲解双路独立，仅复核阶段可接触私有答案 | 禁止将后台配方注入伴学目录，禁止给盲审注入人格或开放写工具 |
 | 结构化输出修复 | `executors/agent-platform/structured-runner.ts` | 解析时区分初稿和修复稿，技能可在修复稿中保留安全正文 | 首轮仍提供精确诊断 |
 | **3. 耐久作业、实时流与自更新** | `kernel/src/durable-jobs.ts`, `kernel/src/work/{demand,effects,index,work-queries}.ts`, `kernel/src/sse-parser.ts`, `executors/temporal/`, `ops/release-updater/`, `surfaces/web/src/offline/client-store.ts` | `durable_jobs` 为状态表 + `durable_job_events` 事件流；dispatch/status 由 owner 模块内 4 条 UPDATE 推进（`kernel/src/durable-jobs.ts:197,205,222,230`），跨模块只读、禁止第二写路径。宿主通过 `readDurableJobRequest` 精确查询请求的作业与状态；PG `LISTEN/NOTIFY`、Temporal 三车道（共享预打包 `workflowBundle`，教材和出题通过实际读流刷新进度）、断流续传（`Disconnect ≠ Cancel`）、前端唯一 IndexedDB `mangekyo-client-v1` + 唯一 `EventSource(?includeMounts=1)`、零 `docker.sock` PID 1 监管器 + Ed25519 签名不可变发行包 | 禁止新建第二个 `indexedDB.open` 或全局 `EventSource`；禁止手写 SSE 解析器；禁止前端 `abort` 直接取消后台作业；禁止 `openStudio` 启动时动态注入全局 PG DDL trigger |
+| ↳ 同伴失败恢复 | `executors/teaching/{turn-effect,turn-errors,turn-witness}.ts`、`runtime/host/core/session-effects.ts`、`runtime/host/knowledge/session-history.ts`、`runtime/host/companion/stream.ts`、`surfaces/web/src/recovery.tsx` | 复用槽位错误码。历史、事件流及续问重验流草稿的完整依据，续问继承其依赖。未确认调用暂停自动重发 | 草稿不作为有效回复。仅本轮不留失败草稿。仅确认工作区授权失效时引导检查权限，禁止透传上游错误正文 |
 | 后台调度 `schedule_agent_job` | `runtime/host/research/{schedule-agent-job,faculty-budget,event-hooks,research-maintenance}.ts` | 事件工作单只携带来源引用与触发信息。遇到未知指令，转发层结束工作单并在效果账本记录 `unsupported_instruction`，不复制载荷。已入队的维护任务返回相同原因。统一工作单、耐久入队、模型执行、按依据熔断、交互抢占、每日支出预留与撤权取消 | 禁止另建内存队列或重试时钟 |
 | 碎片归巢与备课 | `modules/content/views/recent-fragment-homing.ts`、`runtime/host/knowledge/recent-fragments.ts` | 按教学授权和概念边归束近三天的碎片 | 不新增模型巡检 |
 | 首批活教材 | `runtime/host/research/research-maintenance.ts` | 按学科选题，书架读取失败回执。空书架显式重试仅对规划与撰写跳过冷却和熔断 | 保留授权、照护暂停、预算和发布去重 |
@@ -316,7 +317,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 课堂 | `runtime/host/classroom-workbook/{classroom-start,classroom,exam-pacing-strategy,stuck-reorientation}.ts` | 开课装配、考期配速与卡壳改道 | |
 | 讲义换稿 | `modules/activity/commands/write-classroom.ts` | 重备复核外发授权并按独立请求去重，校验课堂版本后原子换稿，保留作答与学习记录。课堂内联题与讲义冻结同事务记录 activity.interactiveCheck | assisted，不创建正式试卷作答 |
 | 微验 | `runtime/host/companion/{metacognitive-evidence,interactions}.ts` | 已授权自评与独立作答提供线索，ask_learner 负责暂停和恢复。未指定 bindPath 时，字段与核验的 path 均默认为空字符串，挂起前校验绑定与教学授权 | |
-| 同伴提示 | `executors/teaching/{teaching-skills,companion-tools,intro-diagnostic}.ts` | 通用 Agent 根据学习目标和获准材料生成 MKX 追问，ask_learner 校验九类控件绑定，从常显题干生成公开摘要，历史自测只读回放 | 保留防剧透 |
+| 同伴提示 | `executors/teaching/{teaching-skills,companion-tools,intro-diagnostic,mount-guard,skills/companion-skill}.ts` | 通用 Agent 根据学习目标和获准材料生成 MKX 追问，ask_learner 校验九类控件绑定，从常显题干生成公开摘要，历史自测只读回放 | 保留防剧透 |
 | 同伴自测 | `executors/teaching/skills-md/{companion,conceptual-surgery,discrimination,adversarial}/SKILL.md` | 材料与随读自测、10 秒自查、盲选与找茬 | 受助证据 |
 | 讲解追问 | `executors/teaching/skills-md/{boundary-probe,feynman-rebuttal,studio-critique-dialogue}/SKILL.md` | 拆边界、费曼与开题压力测试 | 可跳过 |
 | 选段压测 | `executors/teaching/skills/studio-critique-skill.ts`、`runtime/host/knowledge/studio-critique-routes.ts` | 限一个反例问题 | 禁止改写 |
@@ -491,6 +492,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
   应用壳用 `data-calm-deescalate` 关闭动效，暂停期间 `surfaces/web/src/shared/cloud-tts.ts` 的共享播放器也停止朗读和预取。
 
 **MAN-299 即时追问**　同伴、教材追问和课堂聊天共用 `ask_learner`。每回合最多挂起两次。
+MAN-381 每次调用模型前，Agent 将实际开放的工具名传给上下文投影。停问（含封卷）撤下追问，作品挂载仅允许静态展示（素材限图片，音频会产生跟读入口），宿主对常驻和旧入口一并复核，其他工具仍按各自授权执行。正常轮次的本地探索控件不代表可以提交。成功挂起期间由页面接管作答，恢复时先前的作品操作权限视为未知，主动跳过后不重发。挂载写入后无法确认作品可用时，本轮不再重挂。
+作品写入后复用 `runtime/host/classroom-workbook/presentation-store.ts` 的会话投影，只有本轮开放的动作能作为操作依据。旧回执和展示图不代表有待答题卡。
 MAN-368 在 MKX 校验和绑定检查后从常显题干生成公开摘要，旧调用的独立 fallback 不参与生成。
 常显的静态 Formula 和 Metric 按阅读顺序进入摘要。Metric 只取实际展示的静态标签、值、单位和变化量，不读取被值替代的子内容。
 题干含动态插值、SymVal、需格式化的 Metric 或无法安全转写的公式时，工具返回题干修复提示，避免丢失已知条件。

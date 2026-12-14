@@ -1,58 +1,27 @@
-import type { ReactNode } from "react";
-import { formatLearnerError } from "./api";
+import type { Session } from './api';
 
-export const PRIVACY_HREF = "/me?section=privacy";
-export const MODELS_HREF = "/me?section=models";
-
-export function readableDetail(raw: string | undefined, max = 160) {
-  const text = raw?.trim();
-  if (!text) return "";
-  return text.length > max ? `${text.slice(0, max)}…` : text;
-}
-
-function isModelOrNetworkDetail(detail: string | undefined): boolean {
-  if (!detail) return false;
-  return /model|provider|rate_limit|timeout|upstream|connect|fetch|502|503|504|模型|网络|繁忙|超时/i.test(detail);
-}
-
-export function RecoveryGuide({
-  status, detail, onResend, resendLabel = '重新发送', resendDisabled, onOpenPrivacy, onOpenLink, children,
-}: {
-  status: 'unknown' | 'failed' | 'blocked'; detail?: string | undefined; onResend?: (() => void) | undefined;
-  resendLabel?: string; resendDisabled?: boolean | undefined; onOpenPrivacy?: (() => void) | undefined;
-  onOpenLink?: ((href: string) => void) | undefined; children?: ReactNode;
+export function RecoveryGuide({ session, onResend, resendDisabled, onOpenLink }: {
+  session: Session; onResend: () => void; resendDisabled: boolean; onOpenLink?: ((href: string) => void) | undefined;
 }) {
-  const rawSummary = readableDetail(detail);
-  const friendlyDetail = detail ? formatLearnerError(detail, '') : '';
-  const modelIssue = status !== 'blocked' && isModelOrNetworkDetail(detail);
-  const target = modelIssue ? MODELS_HREF : PRIVACY_HREF;
-  const text = status === 'unknown'
-    ? '刚才的执行尚未收到确认，请重新发送或检查设置。'
-    : status === 'blocked'
-      ? '这项任务已暂停，核对权限并放行后再继续。'
-      : modelIssue
-        ? '模型或网络暂时没能完成回复，你的输入已保留，可以直接重试或切换模型。'
-        : '这一轮没有顺利完成，你的输入已保留，可以直接重新发送。';
+  const unknown = session.status === 'unknown';
+  const kind = unknown && session.failureKind !== 'transport' ? 'unconfirmed' : session.failureKind;
+  const target = kind === 'workspace' ? '/me?section=privacy' : kind === 'model' ? '/me?section=models' : undefined;
+  const text = kind === 'length' ? '回复达到长度上限。可以缩小问题范围，或指出希望同伴从哪里继续。'
+    : kind === 'workspace' ? '这个模型的工作区访问已关闭。请核对权限后开始新对话。'
+    : kind === 'model' ? '当前模型未能完成回复。可以检查模型配置或切换模型。'
+    : kind === 'evidence' ? '本轮依据已变化，请重新核对后开始新对话。'
+    : kind === 'transport' ? '这次模型调用未能完成。'
+    : unknown ? '' : '这一轮没有顺利完成。';
   return (
     <div className="notice problem recovery-guide" role="alert">
-      <p>{text}{friendlyDetail && <span className="recovery-detail">原因：{friendlyDetail}</span>}</p>
-      {rawSummary && rawSummary !== friendlyDetail && (
-        <details className="m3-error-boundary-details"><summary>技术详情</summary><p>{rawSummary}</p></details>
-      )}
-      {children}
+      <p>{text}{unknown && '本轮结果尚未确认，不会自动重新发送。'}{session.pendingAnswer && '你的输入已保留。'}</p>
       <div className="recovery-actions">
-        {onResend && (
-          <button type="button" className="tonal-button" onClick={onResend} disabled={resendDisabled}>{resendLabel}</button>
+        {session.pendingAnswer && kind !== 'workspace' && kind !== 'evidence' && kind !== 'length' && (
+          <button type="button" className="tonal-button" onClick={onResend} disabled={resendDisabled}>重新发送</button>
         )}
-        <a
-          className="text-button" href={target}
-          onClick={event => {
-            if (onOpenLink) { event.preventDefault(); onOpenLink(target); }
-            else if (onOpenPrivacy && !modelIssue) { event.preventDefault(); onOpenPrivacy(); }
-          }}
-        >
-          {modelIssue ? '去切换或检查模型' : '前往检查工作区权限'}
-        </a>
+        {target && <a className="text-button" href={target} onClick={event => {
+          if (onOpenLink) { event.preventDefault(); onOpenLink(target); }
+        }}>{kind === 'workspace' ? '检查工作区权限' : '切换或检查模型'}</a>}
       </div>
     </div>
   );

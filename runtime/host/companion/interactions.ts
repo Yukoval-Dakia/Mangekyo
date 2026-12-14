@@ -244,6 +244,7 @@ export async function respondToInteraction(
   const readable = response.answers && readableAnswers(prompt.promptMkx, response.answers);
   const content = JSON.stringify({
     ok: true, ...response, outcome, ...(intent === 'probe' && { checkId }),
+    ...(response.skipped && { skippedBy: 'learner', questionClosed: true }),
     ...(readable && { readableAnswers: readable.agent }),
   });
   const hooks = createStudioCommandHooks({

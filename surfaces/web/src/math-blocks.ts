@@ -80,6 +80,25 @@ function splitByFences(text: string): { parts: string[]; unclosedFence: string |
   return { parts, unclosedFence: activeFence ? activeFence.char.repeat(activeFence.len) : null };
 }
 
+const completeDollarMath = new RegExp('^(?:' + dollarMathPattern + ')$');
+
+// A terminal partial reply must never use streaming's synthetic closing delimiters.
+export function interruptedMathTail(text: string): string {
+  const { parts, unclosedFence } = splitByFences(text);
+  if (unclosedFence) return '';
+  const tail = parts.at(-1)!.replace(/(`+)[^\n]*?\1/g, code => ' '.repeat(code.length));
+  let start = tail.length;
+  const plain = mapDollarMath(tail, s => s, (span, at) => {
+    if (!completeDollarMath.test(span)) start = at;
+    return ' '.repeat(span.length);
+  }, true).join('');
+  for (const [open, close] of [['\\[', '\\]'], ['\\(', '\\)']] as const) {
+    const at = plain.lastIndexOf(open);
+    if (at > plain.lastIndexOf(close) && plain[at - 1] !== '\\') start = Math.min(start, at);
+  }
+  return text.slice(text.length - tail.length + start);
+}
+
 /**
  * Auto-closes unclosed markdown & math delimiters while a reply is actively streaming,
  * preventing raw `**`, `` ` ``, `$`, `$$`, or `[text](url` flicker between frames.

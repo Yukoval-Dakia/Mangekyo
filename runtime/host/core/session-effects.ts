@@ -3,7 +3,7 @@ import {
   readFactsWithRevs, readRecordedCommand, readTurnStreamEvents, recordCompletedEffect, stableId, storeSettledValue,
   turnOnlyPurpose, type CommandId, type Db, type DbTransaction, type Json, type LearnerId, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
-import { finishWork } from '@mangekyo/kernel/host-api';
+import { finishWork, upsertTurnStreamState, type Manifest } from '@mangekyo/kernel/host-api';
 import { completeTurnStreamState } from './stream-kit.ts';
 
 const activeTurnControllers = new Map<string, AbortController>();
@@ -126,11 +126,17 @@ export async function failTeachingWorkHost<RefT>(
   completeTurnStream: (tx: ReadTransaction, turnId: string) => Promise<void>,
   ref: RefT,
   job: { slotType: string; slotKey: string },
-  error: { status: 'failed' | 'unknown'; message: string },
+  error: { status: 'failed' | 'unknown'; message: string; code?: string },
+  draft?: { text: string; validate: (tx: ReadTransaction) => Promise<Manifest> },
 ) {
   await failWork(ref, async (tx, tick) => {
+    const manifest = draft && await draft.validate(tx);
     await markSlotFailed(tx, job.slotType, job.slotKey, error, tick);
     await completeTurnStream(tx, job.slotKey);
+    // Keep only the validated public stream, never an effective reply or a raw provider result.
+    if (draft && manifest) await upsertTurnStreamState(tx, {
+      turnId: job.slotKey, phase: 'replying', message: draft.text, manifestJson: JSON.stringify(manifest),
+    });
   });
 }
 

@@ -2,7 +2,9 @@ import { teachingSkillSections } from './skill-content.ts';
 import { sanitizeTextbookSections } from './skills/textbook-author-skill.ts';
 import { deriveDialoguePacingMode } from '../../modules/learner/views/dialogue-pacing.ts';
 import { detectSafetyFallback } from '../../modules/learner/views/autonomy-fading.ts';
-import { companionText, composeCompanionDynamicPrompt, selectTeachingSkills } from './teaching-skills.ts';
+import { selectTeachingSkills, stopCompanionQuestions } from './teaching-skills.ts';
+import { ToolRegistry } from '@mangekyo/executor-agent-platform';
+import { createMountGuard } from './mount-guard.ts';
 import { expect, it } from 'vitest';
 import { goldenPassThreshold, runGoldenRegressions } from './golden-regression.ts';
 import { companionScenarios } from './test/golden/companion.ts';
@@ -27,10 +29,55 @@ it('连续受挫停追问切换直观锚点，封卷期叠加静默止损分支'
   expect(decision.mode).toBe('stop_grilling_anchor');
   const signals = { dialoguePacing: 'stop_grilling_anchor' as const, coldStartEmpty: true, hasOldMistake: true };
   expect(selectTeachingSkills(signals).skills.map(skill => skill.id)).toEqual(['master-teacher-craft']);
-  expect(composeCompanionDynamicPrompt({ signals })).not.toContain(companionText('stop-sealed'));
+  expect(stopCompanionQuestions(signals)).toBe(true);
   const sealedSignals = { ...signals, sealedAssessment: true };
   expect(selectTeachingSkills(sealedSignals)).toMatchObject({ mode: 'quiet', skills: [] });
-  expect(composeCompanionDynamicPrompt({ signals: sealedSignals })).toContain(companionText('stop-sealed'));
+  expect(stopCompanionQuestions({ sealedAssessment: true })).toBe(true);
+});
+
+it('MAN-381 只接受本轮可操作的挂载，拒绝旧回执和空结果，两个入口共用失败上限', () => {
+  let guard = createMountGuard(new ToolRegistry(), 'current');
+  const offered = ['ask_learner', 'mount_artifact'];
+  const state = () => guard.capabilities(offered, false);
+  const result = (data: unknown, name = 'mount_artifact') =>
+    guard.transformToolResult(name, { action: 'mount_artifact' }, { content: JSON.stringify(data), summary: '' });
+  expect(guard.capabilities([], false)).toMatchObject({ canAsk: false, canMount: false, latestMount: 'none', stopQuestions: false });
+  const mounted = { turnId: 'current', state: 'done', mountId: 'm', actions: ['submit'] };
+  result({ ok: true, data: mounted });
+  expect(state()).toMatchObject({ latestMount: 'actionable', actions: ['submit'] });
+  result({ ok: false, code: 'invalid_args' }, 'ask_learner');
+  expect(state()).toMatchObject({ latestAsk: 'failed', latestMount: 'actionable', actions: ['submit'] });
+  result({ ok: true, outcome: 'correct' }, 'ask_learner');
+  expect(state()).toMatchObject({ latestAsk: 'answered', latestMount: 'unknown', actions: [] });
+  result({ ...mounted, actions: [] });
+  expect(state()).toMatchObject({ latestMount: 'display', actions: [] });
+  guard = createMountGuard(new ToolRegistry(), 'current');
+  result({ ok: true, outcome: 'correct' }, 'ask_learner');
+  expect(state()).toMatchObject({ latestAsk: 'answered', latestMount: 'unknown', actions: [] });
+  expect(result({ ...mounted, turnId: 'old' }).isError).toBe(true);
+  expect(state()).toMatchObject({ canMount: true, latestMount: 'failed' });
+  const empty = result({ ok: true, data: {} }, 'manage_activity');
+  expect(JSON.parse(empty.content)).toMatchObject({ ok: false, retryable: false, mountFailures: 2 });
+  expect(state()).toMatchObject({ canMount: false, canAsk: true, latestMount: 'failed' });
+  const blockedRetry = JSON.parse(result({ ok: false, code: 'access_revoked' }, 'manage_activity').content);
+  expect(blockedRetry).toMatchObject({ code: 'limit_exceeded', retryable: false, mountFailures: 2 });
+  expect(blockedRetry.selfHeal).toBeUndefined();
+  for (const response of [{ ok: false, code: 'access_revoked' }, { ok: true, data: { state: 'proposed' } }]) {
+    guard = createMountGuard(new ToolRegistry(), 'current');
+    result(mounted);
+    expect(JSON.parse(result(response).content)).toMatchObject({ ok: false, retryable: false });
+    expect(result(mounted, 'manage_activity').isError).toBe(true);
+    expect(state()).toMatchObject({ canMount: false, actions: [] });
+  }
+  guard = createMountGuard(new ToolRegistry(), 'current');
+  result({ ok: true, outcome: 'skipped' }, 'ask_learner');
+  for (const name of ['mount_artifact', 'manage_activity']) {
+    const blocked = JSON.parse(result({ ok: false, code: 'access_revoked' }, name).content);
+    expect(blocked).toMatchObject({ ok: false, retryable: false, skippedBy: 'learner', questionClosed: true });
+    expect(blocked.selfHeal).toBeUndefined();
+    expect(state()).toMatchObject({ latestMount: 'unknown', actions: [], canMount: false });
+  }
+  expect(state()).toMatchObject({ canAsk: false, stopQuestions: true, latestAsk: 'skipped' });
 });
 
 it('MAN-355 accepts both live textbook examples verbatim, including English Sim callbacks', () => {

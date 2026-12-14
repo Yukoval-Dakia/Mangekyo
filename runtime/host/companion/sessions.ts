@@ -50,7 +50,7 @@ import { listRecentStudyConversations } from '@mangekyo/module-activity/views/st
 import { listPriorTeachingWrites } from '@mangekyo/module-companion/views/teaching-writes';
 import { listPinnedTeachingMetadata } from '@mangekyo/module-companion/views/teaching-metadata';
 import {
-  directiveDraftLifetimeMs, readSessionHistory,
+  directiveDraftLifetimeMs, readInterruptedReply, readSessionHistory,
   type DisplayTurn, type SessionTurnView, type WitnessMetadata,
 } from '../knowledge/session-history.ts';
 import { currentObjectAlias, readCurrentLearningObject } from '../knowledge/current-learning-object.ts';
@@ -293,6 +293,7 @@ async function readSessionView(
   const timeline = await readSessionHistory(tx, session, check);
   const last = timeline.at(-1);
   if (!last) throw new RequestError(404, '这次学习会话不存在。');
+  const partial = last.failureKind && await readInterruptedReply(tx, last.id, check);
   await enrichWorkspaceBasis(tx, timeline, check);
   const mounts = await readableTurnMounts(tx, session, timeline, check);
   const currentObject = last.submission.classroom || last.feedback?.action === 'reply_unavailable'
@@ -340,7 +341,8 @@ async function readSessionView(
       currentObject: { alias: currentObjectAlias(currentObject.kind), id: currentObject.id, rev: currentObject.rev },
     } : {}),
     ...(pendingAnswer && { pendingAnswer }),
-    ...(last.error ? { error: last.error } : {}),
+    ...(last.failureKind ? { error: last.error, failureKind: last.failureKind } : {}),
+    ...(partial !== undefined && { interruptedReply: partial?.value.message ?? null }),
     ...(last.status === 'pending' ? { artifacts: mounts.get(last.id)?.snapshots ?? [] } : {}),
     ...mountPermissionFields([...mounts.values()].flatMap(turn => turn.unconfirmed), knownMounts),
     turns,

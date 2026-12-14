@@ -1,10 +1,10 @@
 import { expect, vi } from 'vitest';
-import { acknowledgeStartedWork, relayPending } from '../../../../kernel/src/work/index.ts';
+import { acknowledgeStartedWork, relayPending, type WorkDeliveryLane } from '../../../../kernel/src/work/index.ts';
 import { createToolResultArchive } from '@mangekyo/executor-agent-platform';
 import { currentPrompt, learnerInteraction } from '../interactions.ts';
 import { blockWorkForSlot, createAgentCheckpointStore, requestWork, type Db } from '@mangekyo/kernel/host-api';
 import { responseFrame, sseResponse, toolCall } from '../../../../executors/teaching/test/chat.ts';
-import { learningToolsMethod, slotType, stableId, studioHost, studioLearner } from '../../core/identity.ts';
+import { confirmedTeachingMethod, learningToolsMethod, slotType, stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { openStudio, getSession, unavailableReplyMessage } from '../sessions.ts';
 import pg from 'pg';
@@ -14,7 +14,10 @@ import { teach } from '../teach.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 import { mutateFactAccess, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
-import { loadStudioTestModules, studioTestCommands } from './modules.ts';
+import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from './modules.ts';
+import { validateJsonSchemaArgs } from '@mangekyo/contracts/agent-harness';
+import { displayArtifactSchema, mountArtifact } from '../../classroom-workbook/presentation-store.ts';
+import { openCarePause } from '../../core/care-pause.ts';
 
 const answers = [{ slotId: 's', path: '', value: { kind: 'text', value: '四' } }];
 const prompt = {
@@ -81,8 +84,8 @@ studioPgTest('MAN-345 不存在、教学未授权、已合并或暂缓的知识�
 });
 
 async function openInteraction(db: Db, ask: (
-  round: number, receipts: ReadonlyMap<string, string>,
-) => Record<string, unknown> | string | undefined, workspace = false) {
+  round: number, receipts: ReadonlyMap<string, string>, messages: { role: string; content: unknown }[],
+) => Record<string, unknown> | string | Response | undefined, workspace = false) {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date(2026, 5, 15, 12, 0, 0));
   const config = openStudioTestConfig('man-299-');
@@ -112,23 +115,23 @@ async function openInteraction(db: Db, ask: (
     const req = JSON.parse(String(init?.body));
     for (const msg of req.messages) if (msg.role === 'tool') results.set(msg.tool_call_id, msg.content);
     canAsk.push(req.tools?.some((tool: { function: { name: string } }) => tool.function.name === 'ask_learner') ?? false);
-    const reply = ask(round, results);
+    const reply = ask(round, results, req.messages);
     const id = 'ask-' + round++;
+    if (reply instanceof Response) return reply;
     const delta = typeof reply === 'object'
-      ? { tool_calls: [{ index: 0, ...toolCall(id, 'ask_learner', reply) }] }
+      ? { tool_calls: [{ index: 0, ...toolCall(id, 'view' in reply ? 'mount_artifact' : 'ask_learner', reply) }] }
       : { content: reply ?? '我们继续学习。' };
     return sseResponse(responseFrame(delta, model, 'tool_calls' in delta ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n');
   });
-  async function runWorker() {
-    const lane = workspace ? { deriver: learningToolsMethod } : 'pending';
+  async function runWorker(lane: WorkDeliveryLane = workspace ? { deriver: learningToolsMethod } : 'pending') {
     await relayPending(db, async (_, intent) => {
       const ref = await acknowledgeStartedWork(db, intent, lane);
       if (ref) await teach(db, ref);
     }, lane);
   }
-  const start = async (requestId: string) => {
-    const started = await api('POST', '/api/sessions', { caseId: 'companion', requestId, question: '请考考我的加法',
-      ...(workspace && { route }) });
+  const start = async (requestId: string, question = '请考考我的加法', materialId?: string) => {
+    const started = await api('POST', '/api/sessions', { caseId: 'companion', requestId, question,
+      ...(materialId && { attachment: { id: materialId, mode: 'ask' } }), ...(workspace && { route }) });
     expect(started.status, JSON.stringify(started.body)).toBe(202);
     await runWorker();
     return started.body.id;
@@ -141,8 +144,66 @@ async function openInteraction(db: Db, ask: (
     await close();
     config.close();
   }
-  return { activity, api, origin, results, canAsk, runWorker, start, respond, dispose, route };
+  return { activity, api, origin, results, canAsk, runWorker, start, respond, dispose, route, config };
 }
+
+studioPgTest('MAN-377 历史和事件流区分截断、未确认调用和关闭工作区', async db => {
+  let length = true, continued = false;
+  const { api, origin, start, dispose, canAsk, route, config, runWorker } = await openInteraction(db, (round, _, messages) => {
+    if (round === 2) {
+      config.writeAccess({ version: 1, routes: {} });
+      return '失效后不可见';
+    }
+    continued = messages.some(m => m.role === 'assistant' && m.content === '先看 $Q');
+    if (!length) return sseResponse(responseFrame({}, 'm-context', 'stop') + responseFrame({ content: 'private-key 上游错误' }, 'm-context', 'stop'));
+    return sseResponse(responseFrame({ content: '先看 $Q' }, 'm-context', 'length') + 'data: [DONE]\n\n');
+  }, true);
+  try {
+    const path = '/api/sessions/' + await start('length-377');
+    for (const [status, failureKind] of [['failed', 'length'], ['unknown', 'transport'], ['failed', 'workspace']]) {
+      const { body } = await api('GET', path);
+      expect(body).toMatchObject({ status, failureKind });
+      const frame = await (await fetch(origin + path + '/events', { signal: AbortSignal.timeout(3000) })).text();
+      const terminal = JSON.parse(frame.match(/data: (.+)/)![1]!).session;
+      expect(terminal).toMatchObject({ status, failureKind });
+      if (length) {
+        for (const view of [body, terminal, (await api('GET', path)).body]) expect(view).toMatchObject({ interruptedReply: '先看 $Q' });
+        config.writeAccess({ version: 1, routes: {} });
+        expect((await api('GET', path)).body).toMatchObject({ interruptedReply: null });
+        config.writeAccess({ version: 1, routes: { default: {
+          enabled: true, baseUrl: route.baseUrl, protocol: route.protocol, revision: 'r1', credentialRevision: route.accountRevision,
+        } } });
+      } else expect(continued).toBe(true);
+      expect(JSON.stringify(body) + frame).not.toMatch(/private-key|test-key|上游错误|失效后不可见/);
+      if (failureKind === 'workspace') break;
+      length = false;
+      const post = await api('POST', path + '/answers', { parentId: body.currentTurnId, requestId: 'retry-' + failureKind, answer: '继续', route });
+      expect(post.status).toBe(202);
+      await runWorker();
+    }
+    expect(canAsk.length).toBe(3);
+  } finally { await dispose(); }
+}, { timeout: 20000 });
+
+studioPgTest('MAN-377 附件失效后刷新和事件流同时撤回截断草稿', async db => {
+  const { api, origin, dispose, route, runWorker } = await openInteraction(db, () =>
+    sseResponse(responseFrame({ content: '附件中的片段' }, 'm-context', 'length') + 'data: [DONE]\n\n'));
+  try {
+    const id = stableId('material', 'attachment-377');
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+      seedStudioFact(tx, tick, id, 'activity.textMaterial', { title: '材料', text: '附件中的片段' }, ['storage', 'teaching'])));
+    const start = await api('POST', '/api/sessions', { caseId: 'companion', requestId: 'attachment-377',
+      question: '请讲解', attachment: { id, mode: 'ask' }, route });
+    expect(start.status, JSON.stringify(start.body)).toBe(202);
+    await runWorker({ deriver: confirmedTeachingMethod });
+    const path = '/api/sessions/' + start.body.id;
+    expect((await api('GET', path)).body).toMatchObject({ interruptedReply: '附件中的片段', attachment: { id } });
+    await mutateFactAccess(db, id, { purpose: ['storage'], bumpEpoch: true });
+    const frame = await (await fetch(origin + path + '/events', { signal: AbortSignal.timeout(3000) })).text();
+    for (const view of [JSON.parse(frame.match(/data: (.+)/)![1]!).session, (await api('GET', path)).body])
+      expect(view).toMatchObject({ interruptedReply: null });
+  } finally { await dispose(); }
+});
 
 studioPgTest('MAN-372 a withdrawn workbook basis ends the turn without replaying it on refresh', async db => {
   const { activity, api, origin, runWorker, start, respond, dispose, canAsk, route } = await openInteraction(db, round =>
@@ -203,13 +264,19 @@ studioPgTest('MAN-372 a withdrawn workbook basis ends the turn without replaying
     expect(follow.status).toBe(202);
     const slotKey = follow.body.currentTurnId;
     expect(slotKey).not.toBe(turn);
-    for (const status of ['failed', 'unknown']) {
+    for (const [status, code, failureKind] of [
+      ['failed', '', 'failed'], ['failed', 'transport_error', 'transport'], ['unknown', 'other', 'unconfirmed'],
+    ] as const) {
       await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
-        blockWorkForSlot(tx, tick, slotType, slotKey, { status, message: '模型超时' })));
-      expect(await reload()).toMatchObject({ status, error: '模型超时' });
+        blockWorkForSlot(tx, tick, slotType, slotKey, { status, code, message: code ? '权限 超时 private-key' : '' })));
+      const current = await reload();
+      expect(current).toMatchObject({ status, failureKind, pendingAnswer: '换个话题' });
+      expect(JSON.stringify(current)).not.toMatch(/权限|超时|private-key/);
       await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
         requestWork(tx, tick, { slotType, slotKey, deriver: learningToolsMethod }, 'routed_pending')));
-      expect(await reload()).toMatchObject({ status: 'pending', currentTurnId: slotKey });
+      const retry = await reload();
+      expect(retry).toMatchObject({ status: 'pending', currentTurnId: slotKey });
+      expect(retry).not.toHaveProperty('failureKind');
     }
     await runWorker();
     expect((await reload()).status).toBe('ready');
@@ -250,8 +317,10 @@ studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on
     expect(await reload()).toEqual([submitted]);
     expect((await respond(second, { skipped: true })).status).toBe(202);
     await runWorker();
-    expect(JSON.parse(results.get('ask-1')!)).toMatchObject({ skipped: true });
-    expect(results.get('ask-2')).toContain('limit_exceeded');
+    expect(JSON.parse(results.get('ask-1')!)).toMatchObject({
+      ok: true, skipped: true, outcome: 'skipped', skippedBy: 'learner', questionClosed: true,
+    });
+    expect(JSON.parse(results.get('ask-2')!)).toMatchObject({ ok: false, code: 'tool_unavailable' });
     expect(await store.status(turn)).toBe('completed');
     expect((await getSession(db, turn)).status).toBe('ready');
     const skipped = { ...submitted, checkId: second, state: 'skipped', answers: [] };
@@ -302,6 +371,104 @@ const slider = (stroke: string) => ({
 });
 const invalidMarkup = { ok: false, code: 'invalid_args', field: 'promptMkx' };
 const checks = (db: Db) => db.query("SELECT id FROM facts WHERE type='activity.interactiveCheck'");
+
+const demo = {
+  version: 1, id: 'demo', revision: 'r1', title: '朝代', fallback: '唐在宋之前。',
+  sections: [{ id: 'main', layout: 'stack', title: '顺序', nodes: [{ kind: 'text', id: 'body', text: '唐 → 宋' }] }],
+};
+studioPgTest('MAN-381 停问时无提交动作的点选和文本框也不能冒充展示', async db => {
+  const controls = [
+    { kind: 'selection', id: 'pick', label: '顺序', layout: 'passage', items: [{ id: 'first', label: '唐' }], tail: '', selected: [] },
+    { kind: 'note', id: 'note', label: '说明理由' },
+  ];
+  const { start, results, dispose } = await openInteraction(db, round => {
+    const node = controls[round];
+    return node ? { view: { ...demo, sections: [{ ...demo.sections[0], nodes: [node] }] } } : undefined;
+  });
+  try {
+    vi.setSystemTime(new Date(2026, 5, 15, 23));
+    const turn = await start('read-only-381', '讲讲唐宋的先后顺序。');
+    expect(JSON.parse(results.get('ask-0')!)).toMatchObject({ ok: false, mountFailures: 1 });
+    expect(JSON.parse(results.get('ask-1')!)).toMatchObject({ ok: false, mountFailures: 2, retryable: false });
+    expect(await getSession(db, turn)).toMatchObject({ status: 'ready', turns: [{ artifacts: [] }] });
+  } finally { await dispose(); }
+});
+
+studioPgTest('MAN-381 停问作品保留图片，禁止音频转为跟读录音入口', async db => {
+  const asset = (media: string) => ({ ...demo, sections: [{ ...demo.sections[0],
+    nodes: [{ kind: 'asset', id: 'a', label: '唐宋', assetId: 'demo', media }] }] });
+  const schema = { ...displayArtifactSchema() };
+  expect(validateJsonSchemaArgs(schema, asset('image')).ok).toBe(true);
+  expect(validateJsonSchemaArgs(schema, asset('audio')).ok).toBe(false);
+  const { start, results, dispose } = await openInteraction(db, round =>
+    round < 2 ? { view: asset(round ? 'image' : 'audio') } : undefined, true);
+  try {
+    vi.setSystemTime(new Date(2026, 5, 15, 23));
+    const turn = await start('audio-381');
+    expect(JSON.parse(results.get('ask-0')!)).toMatchObject({ ok: false });
+    expect(JSON.parse(results.get('ask-1')!).data).toMatchObject({ state: 'done', actions: [] });
+    expect(await getSession(db, turn)).toMatchObject({ turns: [{ artifacts: [{
+      view: { sections: [{ nodes: [{ kind: 'text' }] }] },
+    }] }] });
+    const denied = await mountArtifact(db, turn, 3, { view: asset('audio') },
+      async () => { throw Error('unexpected write'); }, undefined, true);
+    expect(denied).toMatchObject({ ok: false, code: 'invalid_args', field: 'view' });
+  } finally { await dispose(); }
+});
+
+for (const mode of ['night', 'refusal', 'pause', 'sealed']) {
+  studioPgTest(`MAN-381 ${mode} 撤下追问，展示作品不能夹带预测`, async db => {
+    const { start, activity, canAsk, results, dispose } = await openInteraction(db, round =>
+      [{ view: demo, predictionPrompt: '哪个更早？' }, { view: demo }][round], true);
+    try {
+      const [companion] = await loadStudioTestModules('companion');
+      if (mode === 'night') vi.setSystemTime(new Date(2026, 5, 15, 23));
+      if (mode === 'pause') await openCarePause(db, companion).pause('pause-381');
+      if (mode === 'refusal') {
+        const { sendAs } = studioTestCommands(db, [activity, companion], 'refusal-381', 'teaching');
+        await saveTurnDirective(sendAs, stableId('refusal-381'), '不要考我', { kind: 'learner_request' });
+      }
+      const materialId = mode === 'sealed' ? stableId('material-381') : undefined;
+      if (materialId) {
+        const { send } = studioTestCommands(db, [activity], 'sealed-381', 'storage', { hooks: createStudioCommandHooks() });
+        await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+          seedStudioFact(tx, tick, materialId, 'activity.textMaterial', { title: '朝代', text: '唐和宋' }, ['storage', 'teaching'])));
+        await send('activity.saveWorkbookPaper', 'paper', { id: stableId('paper-381'), data: {
+          title: '历史', materialId, savedAt: new Date().toISOString(),
+          questions: [{ id: 'q1', kind: 'exact', prompt: '唐宋哪个在前？', answers: ['唐'], selfCheck: false }],
+        } });
+      }
+      const turn = await start('display-381', '讲讲唐宋的先后顺序。', materialId);
+      expect(canAsk).toEqual([false, false, false]);
+      expect(JSON.parse(results.get('ask-0')!)).toMatchObject({ ok: false, mountFailures: 1 });
+      const { data } = JSON.parse(results.get('ask-1')!);
+      expect(data).toMatchObject({ turnId: turn, state: 'done', actions: [] });
+      expect(await studioHost(db).snapshot(tx => currentPrompt(tx, turn))).toBeUndefined();
+      expect(await getSession(db, turn)).toMatchObject({
+        status: 'ready', turns: [{ artifacts: [{ mountId: data.mountId, predicting: false, submitted: false }] }],
+      });
+    } finally { await dispose(); }
+  });
+}
+
+studioPgTest('MAN-381 白天预测仅授权暂存，夜间续讲仍消费原题回执但不再追问', async db => {
+  const { start, runWorker, respond, results, canAsk, dispose } = await openInteraction(db, round =>
+    [{ view: demo, predictionPrompt: '哪个更早？' }, prompt][round], true);
+  try {
+    const turn = await start('resume-381');
+    const store = createAgentCheckpointStore(db, studioLearner, turn);
+    expect(await store.status(turn)).toBe('suspended');
+    expect(JSON.parse(results.get('ask-0')!).data).toMatchObject({ turnId: turn, actions: ['saveDraft'] });
+    const card = await studioHost(db).snapshot(tx => currentPrompt(tx, turn));
+    vi.setSystemTime(new Date(2026, 5, 15, 23));
+    expect((await respond(card!.checkId, { answers })).status).toBe(202);
+    await runWorker();
+    expect(canAsk).toEqual([true, true, false]);
+    expect(JSON.parse(results.get('ask-1')!)).toMatchObject({ ok: true, answers });
+    expect(await getSession(db, turn)).toMatchObject({ turns: [{ artifacts: [{ predicting: true, submitted: false }] }] });
+    expect(await store.status(turn)).toBe('completed');
+  } finally { await dispose(); }
+});
 
 studioPgTest('MAN-367 自由追问按回执纠正一次只挂起一张可作答卡', async db => {
   const { start, runWorker, respond, results, dispose } = await openInteraction(db, (round, receipts) => {

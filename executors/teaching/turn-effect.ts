@@ -89,6 +89,7 @@ export function createTeachingModelEffect<TReadTx, TWriteTx extends TReadTx = TR
       ledger.buildStepBasis({ step, jitReceipt: jit?.receipt, selectionReceipt, hasMemorySend: Boolean(memorySend) }),
       memorySend,
     );
+    let failedModelCall = false;
     const effect = await p
       .runEffect(
         recorded.request,
@@ -112,7 +113,13 @@ export function createTeachingModelEffect<TReadTx, TWriteTx extends TReadTx = TR
               throw error;
             }
           };
-          return recorded.invoke(requestId, dispatch);
+          try { return await recorded.invoke(requestId, dispatch); }
+          catch (error) {
+            // Progress hooks can reject after the dispatch transaction has already returned.
+            if (error instanceof ChangedEvidence || p.isLifecycleError(error)) dispatchDenied = error;
+            failedModelCall = recorded.request.label === 'teaching-model' && !dispatchDenied;
+            throw error;
+          }
         },
         async tx => {
           await p.bindSources(tx, await authorize(tx));
@@ -125,7 +132,7 @@ export function createTeachingModelEffect<TReadTx, TWriteTx extends TReadTx = TR
     if (dispatchDenied) throw p.isLifecycleError(dispatchDenied) ? new ChangedEvidence() : dispatchDenied;
     if (selected.length) await p.confirmResources(selected);
     if (needsFresh) await p.checkFreshEvidence();
-    if (effect.kind === 'unknown') throw new UncertainEffect(effect.providerEffectId);
+    if (effect.kind === 'unknown') throw new UncertainEffect(failedModelCall);
     return recorded.reply(effect.result);
   };
 }

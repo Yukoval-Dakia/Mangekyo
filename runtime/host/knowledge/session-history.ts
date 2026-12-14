@@ -1,4 +1,4 @@
-import { factId, readAvailable, stableId, type FactSnapshot, type Revision } from '@mangekyo/kernel/host-api';
+import { factId, listSlotStates, readAvailable, readTurnStreamEvents, stableId, type FactSnapshot, type Revision } from '@mangekyo/kernel/host-api';
 import issuanceFact from '@mangekyo/module-activity/facts/recall-issuance';
 import submissionFact from '@mangekyo/module-activity/facts/recall-submission';
 import { findLatestRecallSubmission } from '@mangekyo/module-activity/views/recall-submission';
@@ -7,6 +7,7 @@ import {
   type ExternalSourceCheck, type ReadTransaction,
 } from '@mangekyo/kernel';
 import { unavailableReply, type TeachingFeedback } from '@mangekyo/teaching/session-feedback';
+import { turnFailureView } from '@mangekyo/teaching/turn-errors';
 import type { WorkspaceWriteReceipt } from '@mangekyo/teaching/workspace-tools';
 import type { ForegroundDigest } from '@mangekyo/module-activity/views/foreground-digest';
 import { motifCheckText } from '@mangekyo/module-content/views/knowledge-edge';
@@ -40,7 +41,31 @@ export type SessionTurnView = {
   derivationId: string | null;
   status: SessionTurnStatus;
   error?: string;
+  failureKind?: ReturnType<typeof turnFailureView>['failureKind'];
 };
+
+// undefined keeps private drafts local. null explicitly withdraws a previously displayed server draft.
+export async function readInterruptedReply(tx: ReadTransaction, id: string, check: ExternalSourceCheck) {
+  // Display projections can omit a revoked attachment, and routing strips the root's turnOnly flag.
+  const submission = studyTurn((await requireSessionTurn(tx, id)).value);
+  const origin = submission.parentId ? studyTurn((await requireSessionTurn(tx, submission.sessionId)).value) : submission;
+  if (submission.turnOnly || origin.turnOnly) return;
+  if (submission.classroom || submission.caseId !== 'companion') return null;
+  const [slot] = await listSlotStates(tx, { slotTypes: [slotType], slotKey: id, limit: 1 });
+  const error = slot?.lastError as { status?: string; code?: string } | null;
+  if (slot?.pending !== 'none' || slot.currentId || !error ||
+      (error.status !== 'failed' && error.status !== 'unknown') || (error.code !== 'length' && error.code !== 'transport')) return null;
+  const [stream] = await readTurnStreamEvents(tx, { turnId: id, ifTableMissing: 'empty' });
+  if (stream?.phase !== 'replying' || !stream.message) return null;
+  const authority = await teachingResultAuthority(tx, id, submission, stream.manifest, workspaceGrantChecker(tx), check, origin, 'history');
+  if (authority.state !== 'authorized' || !authority.memoryBasis) return null;
+  const manifest = parseManifest(stream.manifest);
+  if (!manifest.inputs.some(i => i.kind === 'fact' && i.id === id)) return null;
+  return {
+    id, interrupted: true as const, manifest, memoryBasis: authority.memoryBasis,
+    value: { action: 'companion_reply', message: stream.message, reads: [] },
+  };
+}
 
 export async function resolveTurnAuthority(
   tx: ReadTransaction,
@@ -181,7 +206,7 @@ export async function readSessionHistory(tx: ReadTransaction, session: string, c
       derivationId: row.derivationId,
       status,
       ...(submission.caseId === 'companion' && !isCrisis ? { backgroundUnderstanding: turnResearchAccess(snapshot) } : {}),
-      ...(row.error ? { error: row.error.message } : {}),
+      ...(row.error ? turnFailureView(row.error) : {}),
     });
   }
   return result;

@@ -29,6 +29,7 @@ export type TurnMemoryPacket<TWitness extends TurnWorkspaceWitness = TurnWorkspa
 };
 export type TurnTrackedReply<TWitness extends TurnWorkspaceWitness = TurnWorkspaceWitness> = {
   id: string;
+  interrupted?: true;
   manifest: { inputs: readonly TurnManifestInput[] };
   memoryBasis: { ids: ReadonlySet<string>; objects: readonly TWitness[] };
 };
@@ -80,7 +81,10 @@ export function createTurnWitnessLedger<
     inputs.set(id, { kind: 'fact', id: fact.ref.id, rev: fact.ref.rev, accessEpoch: fact.accessEpoch, mode });
   };
   const trackFeedback = (id: string, reply: TurnTrackedReply<TWitness>) => {
-    inputs.set('feedback:' + id, { kind: 'slot', slotType, slotKey: id, derivationId: derivationId(reply.id), mode: 'following' });
+    // Drafts have no derivation. Carry every original dependency forward for revalidation and erasure.
+    if (reply.interrupted) {
+      for (const input of reply.manifest.inputs) inputs.set('partial:' + canonicalKey(input), input);
+    } else inputs.set('feedback:' + id, { kind: 'slot', slotType, slotKey: id, derivationId: derivationId(reply.id), mode: 'following' });
     for (const i of reply.manifest.inputs) {
       if (i.kind === 'fact' && reply.memoryBasis.ids.has(i.id)) inputs.set(`feedback-basis:${i.id}:${i.rev}:${i.accessEpoch}:${i.mode}`, i);
     }

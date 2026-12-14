@@ -150,7 +150,9 @@ export type AgentSpec<TInput, TOutput> = {
   readonly skills?: SkillRegistry | ((input: TInput) => SkillRegistry | Promise<SkillRegistry>);
   readonly buildInitialMessages: (input: TInput) => AgentTurnMessage[] | Promise<AgentTurnMessage[]>;
   readonly tools?: (input: TInput) => ToolRegistry | Promise<ToolRegistry>;
-  readonly transformContext?: (messages: AgentTurnMessage[], state: AgentTurnState) => AgentTurnMessage[] | Promise<AgentTurnMessage[]>;
+  readonly transformContext?: (
+    messages: AgentTurnMessage[], state: AgentTurnState, offeredTools: readonly string[],
+  ) => AgentTurnMessage[] | Promise<AgentTurnMessage[]>;
   /** Apply per-turn policy to all outcomes, including pre-execution validation and replayed results. */
   readonly transformToolResult?: (
     name: string, args: Record<string, unknown>, result: ToolExecutionOutput & { summary: string },
@@ -415,7 +417,9 @@ async function runLoop<TInput, TOutput>(
     let firstActivityAt: number | undefined;
     const markActivity = () => { if (firstActivityAt === undefined) firstActivityAt = now(); };
 
-    const prepared = spec.transformContext ? await spec.transformContext([...state.messages], state) : [...state.messages];
+    const prepared = spec.transformContext
+      ? await spec.transformContext([...state.messages], state, allowTools ? definitions.map(d => d.function.name) : [])
+      : [...state.messages];
     const committed = await manageCommittedContextWindow(prepared, {
       capabilities, round: state.round, ...definedProps({ checkpoint: state.compaction, compactor }),
     });
@@ -524,6 +528,8 @@ async function runLoop<TInput, TOutput>(
         usage: completion.usage,
       });
       if ('truncated' in completion && completion.truncated) {
+        // The final length frame (or a non-streamed completion) can contain additional visible text.
+        if (rawProviderText && options.sink?.onTextDelta) await hooks.content?.(rawProviderText);
         return JSON.stringify({ truncated: true, ...(content ? { content } : {}), ...sharedMeta });
       }
       const toolCalls = 'toolCalls' in completion && Array.isArray(completion.toolCalls) ? completion.toolCalls : [];
