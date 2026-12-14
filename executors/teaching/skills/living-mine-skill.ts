@@ -1,6 +1,8 @@
 import { teachingSkillSections } from '../skill-content.ts';
-import { cleanText, isRecord, stringList, whitelistedIds, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
-import { AuthoringError, runAuthoringSkill, type AuthoringUsage, type BackgroundSkillOptions } from '../authoring-shared.ts';
+import { cleanText, isRecord, stringList, whitelistedIds } from '@mangekyo/executor-agent-platform';
+import {
+  AuthoringError, runAuthoringSkill, type AuthoringUsage, type BackgroundSkill, type BackgroundSkillOptions,
+} from '../authoring-shared.ts';
 import type { MaintenanceAssetTemplateId } from './research-draft-skill.ts';
 import { sanitizeTextbookSections, type AuthoredTextbookDraft } from './textbook-author-skill.ts';
 
@@ -72,9 +74,10 @@ type RetroTaskInput = {
 
 const skillText = teachingSkillSections('living-mine-skill');
 
-export const RetroactiveReinterpretationSkill: StructuredSkillSpec<RetroTaskInput, readonly LiveReinterpretationProposal[]> = {
+export const RetroactiveReinterpretationSkill: BackgroundSkill<RetroTaskInput, readonly LiveReinterpretationProposal[]> = {
   id: 'retro-reinterpret',
   mode: 'background_deep',
+  recipe: 'living-mine-skill',
   autoRepairRounds: 0,
   buildPrompt: ({ input, attempts }) => [
     {
@@ -172,9 +175,10 @@ type EmergencyTaskInput = {
   readonly mistakeEvidence: readonly string[];
 };
 
-export const EmergencyCardSkill: StructuredSkillSpec<EmergencyTaskInput, AuthoredTextbookDraft> = {
+export const EmergencyCardSkill: BackgroundSkill<EmergencyTaskInput, AuthoredTextbookDraft> = {
   id: 'chapter-emergency-card',
   mode: 'background_deep',
+  recipe: 'living-mine-skill',
   autoRepairRounds: 0,
   buildPrompt: ({ input, title, kind, targetId, noteEvidence, mistakeEvidence }) => [
     {

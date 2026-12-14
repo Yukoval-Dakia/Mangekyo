@@ -183,7 +183,7 @@ it('费曼讲解沿用已授权工具，可以读技能并自然反馈，不从�
   });
   expect(result.message).toBe(reply);
   expect(result).not.toHaveProperty('feynman');
-  expect(skillRegistry.readResource('studio-critique-skill', 'references/prompt-protocol.md').ok).toBe(false);
+  expect(skillRegistry.readResource('studio-critique-dialogue', 'references/prompt-protocol.md').ok).toBe(false);
 });
 
 it('backs all bundled teaching skills with real SKILL.md files and keeps static prompt_cache_key invariant across turns', async () => {

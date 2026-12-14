@@ -2,8 +2,10 @@
 name: living-mine-skill
 title: 旧作再解读与急救卡
 description: 基于已核实的旧作答与笔记提出再解读或蒸馏速查卡。
+role: background
 metadata:
-  runtime: structured
+  runtime: agent
+  scope: background
 ---
 
 ## reinterpretation

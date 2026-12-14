@@ -1,5 +1,6 @@
+import type { BackgroundSkill } from '../authoring-shared.ts';
 import { teachingSkillBody } from '../skill-content.ts';
-import { cleanText, isRecord, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
+import { cleanText, isRecord } from '@mangekyo/executor-agent-platform';
 
 /** Context-clean blind rehearsal reviewer (no companion persona layer — C5 B1 strip). */
 export type BlindRehearsalSkillInput = Readonly<{
@@ -41,10 +42,11 @@ function parseFinding(raw: unknown): BlindRehearsalFinding | null {
   };
 }
 
-export const facultyBlindRehearsalSkill: StructuredSkillSpec<BlindRehearsalSkillInput, BlindRehearsalVerdict> = {
+export const facultyBlindRehearsalSkill: BackgroundSkill<BlindRehearsalSkillInput, BlindRehearsalVerdict> = {
   id: 'faculty-blind-rehearsal-v1',
   mode: 'background_deep',
   cacheTtl: '5m',
+  recipe: 'faculty-blind-rehearsal-skill',
   autoRepairRounds: 0,
   buildPrompt: input => [
     { role: 'system', content: sysPrompt },

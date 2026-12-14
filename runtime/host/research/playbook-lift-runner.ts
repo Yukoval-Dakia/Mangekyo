@@ -1,9 +1,8 @@
 import { playbookDistillerPrompt } from '@mangekyo/teaching/teaching-skills';
 import type { FacultySpendReservation } from '../core/faculty-model-budget.ts';
-import { cleanText, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
+import { cleanText, runStructuredSkill, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import { embedTextsLocal } from '@mangekyo/executor-memory-engine/embedding-client';
 import { readLinkCandidates } from '@mangekyo/executor-memory-engine/link-before-create';
-import { runBackgroundSkill } from '@mangekyo/teaching/authoring-shared';
 import { withActivityProgressPulse } from '@mangekyo/temporal';
 import type { FlywheelScheduleRequest } from '@mangekyo/kernel';
 import {
@@ -975,8 +974,12 @@ export function openPlaybookDistiller(
           scope: distillerSkill.id, key: basisDigest, input: { basisDigest }, facts, purpose: distillPurpose,
           signal: request.signal, budget, route, audit, checkActive: active, staleMessage: '教法依据已变更。',
           missing: () => requestError(502, '提炼模型未给出确定回执。', 'effect_outcome_unknown'),
-        }, (requestId, transport, signal) =>
-          runBackgroundSkill(distillerSkill, sources, { provider: route.provider, requestId, signal, transport }));
+        }, async (requestId, transport, signal) => {
+          const { output, usage } = await runStructuredSkill(distillerSkill, sources, {
+            provider: route.provider, requestId, signal, transport,
+          });
+          return { output, usage };
+        });
         return {
           result: { result: result.output.candidate, basisDigest, facts },
           ...(result.usage.reportedModel ? { servedModel: result.usage.reportedModel } : {}),

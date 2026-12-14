@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { CompletionTransport } from '@mangekyo/executor-llm-transport';
-import { deps } from '../test/chat.ts';
+import { deps, toolCall } from '../test/chat.ts';
 import { authorQuestionsWithModel, QuestionAuthorSkill } from './question-author-skill.ts';
 import { isSelfContainedPrompt } from './question-rigor.ts';
 import { verifyAuthoredQuestionDraft } from './question-verifier-skill.ts';
@@ -46,18 +46,25 @@ const question = {
 it('MAN-265 preserves the mixed contract for private review and only shares the public block with blind solvers', async () => {
   const requests: string[] = [];
   const transport: CompletionTransport = async (_url, raw, _key, id) => {
-    requests.push(JSON.parse(raw).messages.map((m: { content: string }) => m.content).join('\n'));
-    if (requests.length === 1) return { content: JSON.stringify({ questions: [question] }) };
-    if (id.includes('-solve-')) return { content: JSON.stringify({ answer: '5' }) };
-    return { content: JSON.stringify({ comparisons: [], qualitySignals: [] }) };
+    const { messages, tools } = JSON.parse(raw);
+    const usage = { prompt_tokens: 5, completion_tokens: 2, cache_read_input_tokens: 3, cache_total_input_tokens: 5 };
+    if (tools) {
+      const name = messages[0].content.includes('question-author-skill') ? 'question-author-skill' : 'question-verifier-skill';
+      return { toolCalls: [toolCall('read', 'read_skill', { name })], usage };
+    }
+    requests.push(messages.map((m: { content: string }) => m.content).join('\n'));
+    if (requests.length === 1) return { content: JSON.stringify({ questions: [question] }), usage };
+    if (id.includes('-solve-')) return { content: JSON.stringify({ answer: '5' }), usage };
+    return { content: JSON.stringify({ comparisons: [], qualitySignals: [] }), usage };
   };
-  const { questions } = await authorQuestionsWithModel(input.context, {
+  const { questions, usage } = await authorQuestionsWithModel(input.context, {
     provider: deps.provider, mode: input.mode, requestId: 'mkx-test', mkxCanary: true, transport,
   });
   expect(questions).toMatchObject([{
     mkx, response_schema: question.response_schema, assessment_contract: question.assessment_contract,
     verification: { status: 'verified' },
   }]);
+  expect(usage).toMatchObject({ inputTokens: 40, outputTokens: 16, totalTokens: 56, cacheReadTokens: 24, cacheHitRate: 0.6 });
   expect(requests[0]).toContain('inputs-only');
   expect(requests).toHaveLength(4);
   for (const blind of requests.slice(1, 3)) {

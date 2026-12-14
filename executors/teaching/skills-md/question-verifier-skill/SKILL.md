@@ -2,8 +2,10 @@
 name: question-verifier-skill
 title: 原创题独立验证
 description: 以两条独立解题路线核验原创题的答案。
+role: background
 metadata:
-  runtime: structured
+  runtime: agent
+  scope: background
 ---
 
 ## forward
