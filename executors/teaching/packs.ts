@@ -107,17 +107,19 @@ export function loadPacks(env: NodeJS.ProcessEnv) {
     const { evaluator, id, ...parameters } = f;
     return [{ key: pack.id + '/' + id, evaluator, parameters }];
   }));
-  const presets = packs.flatMap(p => p.mkxPresets.map(preset => ({
-    key: p.id + '/' + preset.id, preset, fastPass: p.fastPassPresets.filter(f => 'prompt' in f).find(f => f.prompt === preset.id),
-  })));
-  const policy = rubrics.length ? '\n本学科的考纲约束与量规（不可放宽，未知项不得计分）：' + JSON.stringify(rubrics) : '';
-  const previews = presets.map(({ preset, key, fastPass }) => {
+  const presets = packs.flatMap(p => p.mkxPresets.map(preset => {
+    const key = p.id + '/' + preset.id;
+    const fastPass = p.fastPassPresets.filter(f => 'prompt' in f).find(f => f.prompt === preset.id);
     const source = expandPreset(preset);
-    const preview = preset.fallback + '\n' + source;
-    if (preset.mode !== 'prompt') return preview;
-    const slots = fastPass
+    const slots = preset.mode !== 'prompt' ? undefined : fastPass
       ? [{ slotId: fastPass.slotId, schemaVersion: '1', fields: [{ path: '', kind: fastPass.expected.kind }] }]
       : mkxPromptSlots(parseMkx(source, { mode: 'prompt' }));
+    return { key, preset, source, slots, fastPass };
+  }));
+  const policy = rubrics.length ? '\n本学科的考纲约束与量规（不可放宽，未知项不得计分）：' + JSON.stringify(rubrics) : '';
+  const previews = presets.map(({ preset, key, source, slots }) => {
+    const preview = preset.fallback + '\n' + source;
+    if (!slots) return preview;
     return 'ask_learner promptMkx=@pack/' + key + ' slots=' + JSON.stringify(slots) + ' 预设勿传 check。\n' + preview;
   });
   const guidance = [policy, ...skills.map(s => s.document.frontmatter.description),
@@ -232,7 +234,7 @@ export class PackPromptError extends Error {
 }
 
 export function packPrompt(args: Record<string, unknown>, catalog = activePacks) {
-  const entry = catalog.presets.find(p => p.preset.mode === 'prompt' && '@pack/' + p.key === args.promptMkx);
+  const entry = catalog.presets.find(p => p.slots && '@pack/' + p.key === args.promptMkx);
   if (!entry) {
     if (typeof args.promptMkx === 'string' && args.promptMkx.startsWith('@pack/')) throw new PackPromptError('unknown');
     return args;

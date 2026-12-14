@@ -293,7 +293,7 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string, options
     const { tag, attrs } = node;
     if (!Object.hasOwn(attributes, tag) && !(capture && isCaptureTag(tag))) return `Unsupported mkx element: <${tag}>`;
     if (tag === 'Clock') {
-      if (capture) return 'Clock is presentation-only';
+      if (mode === 'assessment') return 'Clock is forbidden in assessment';
       if (attrs.name === undefined || node.children.length) return 'Clock requires a name and no children';
     }
     if (tag === 'Curve') {

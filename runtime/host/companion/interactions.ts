@@ -17,6 +17,7 @@ import { PackPromptError, packPrompt } from '@mangekyo/teaching/packs';
 import { onLearningChanges } from '../research/event-hooks.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { purpose, RequestError, stableId, studioHost, studioLearner, teachingRead } from '../core/identity.ts';
+import { readableAnswers } from './readable-answers.ts';
 import { readOwnStudyTurn } from '../core/reading.ts';
 
 const text = { type: 'string' };
@@ -24,12 +25,23 @@ const pathSchema = {
   ...text, default: '',
   description: '控件未写 bindPath 时传 "" 或省略，默认 ""。写了 bindPath="/x" 时必须传完全相同的 JSON Pointer "/x"。',
 };
-const example = {
-  promptMkx: '<InputSlot bindSlot="s" inputKind="text" placeholder="二加二等于几？"/>',
-  fallback: '二加二等于几？', intent: 'micro_check',
-  slots: [{ slotId: 's', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] }],
-  check: { evaluator: 'discrete', criteria: [{ slotId: 's', path: '', value: { kind: 'text', value: '四' } }] },
-};
+const examples = [
+  {
+    promptMkx: '<Stack><Card>点向哪边移动？</Card><Clock name="t" to={4} controls/>' +
+      '<Stage viewBox="0 0 200 60"><Point x={20+40*t} y={30}/></Stage>' +
+      '<ChoiceGroup bindSlot="dir" maxSelect="1"><Choice value="a">左</Choice><Choice value="b">右</Choice></ChoiceGroup></Stack>',
+    fallback: '播放动画，判断点向左还是向右移动。', intent: 'micro_check',
+    slots: [{ slotId: 'dir', fields: [{ kind: 'structured' }] }],
+  },
+  {
+    promptMkx: '<Stack><Card>把半径调到直径为 10 cm。</Card><State name="r" initial={2}/>' +
+      '<Stage viewBox="0 0 120 120"><Circle cx={60} cy={60} r={5*r}/></Stage>' +
+      '<Slider bind="r" min={1} max={10} unit="cm" bindSlot="s" label="半径"/></Stack>',
+    fallback: '用滑块调节圆的半径，使直径为 10 cm。', intent: 'micro_check',
+    slots: [{ slotId: 's', fields: [{ kind: 'numeric' }] }],
+    check: { evaluator: 'discrete', criteria: [{ slotId: 's', value: { kind: 'numeric', value: 5, unit: 'cm' } }] },
+  },
+];
 
 function withPaths(items: unknown, issue: 'fieldPath' | 'criterionPath') {
   if (!Array.isArray(items)) return items;
@@ -63,7 +75,7 @@ const hints = {
   criterionPath: ['check.criteria[].path', pathHint],
   slots: ['slots', '请声明 1 至 4 个不同的 slotId，每个 fields 至少含一个不重复的 path 和对应的 text、numeric 或 structured 类型。'],
   binding: ['slots', '控件 bindSlot、bindPath 和输出类型须与 slots 中的 slotId、path、kind 一一匹配。未写 bindPath 时用 path: ""。'],
-  markup: ['promptMkx', '请检查 MKX 标签闭合与属性，限 8 KiB。InputSlot 需 bindSlot 和 inputKind，例如 inputKind="text"。'],
+  markup: ['promptMkx', '请检查 MKX 标签闭合与属性，限 8 KiB。DrawLayer 放在 Stage 内，InputSlot 需 inputKind，作答控件均需 bindSlot。'],
   unsafe: ['promptMkx', '请从题面移除答案、解析、判分信息、外链或不安全内容。核验只写在 check 中。'],
   fallback: ['fallback', '请用 1 至 1000 字的纯文本写完整题意，不含标签、外链、答案或解析。'],
   check: ['check', 'check.criteria 须逐项匹配 slots 的 slotId、path 和 value.kind，未写 bindPath 时用 path: ""。无标准答案请省略 check。'],
@@ -96,8 +108,13 @@ export function learnerInteraction(db: Db, session: string, turn: string, simple
   const tool: ToolSpec = {
     name: 'ask_learner', label: '等你回答', access: 'serial', journaled: false, maxCallsPerTurn: 2,
     description: '在当前对话即时追问，最多两次。自评、信心用 self_check。fallback 给出完整纯文本题意，不泄题。仅引用已打开的知识点。' +
-      'check.criteria 是私有标准作答数组，顺序与 slots 一致。无标准答案或使用 @pack/ 模板时省略 check。' +
-      'fields 和 criteria 的 path 均须与控件 bindPath 一致，未写 bindPath 时传 "" 或省略。示例\n' + JSON.stringify(example),
+      '按题意用 GenUI 4.5 图题合一。<Stage> 内用 <Axes>、<Curve>、<Repeat>、<Label>、<Arrow>、<Drag>、<DrawLayer>，' +
+      '搭配 <Formula> 或 <Clock>。作答控件都写 bindSlot。structured 用 <ChoiceGroup>（Choice value）、<OrderList>（OrderItem value）、' +
+      '<MatchBoard>（MatchItem id 和 side）、<DrawLayer>、二维 <Drag bindSlot>、<Toggle bindSlot>、<Sim bindSlot>（须 captureKeys）。' +
+      'numeric 用 <Slider bindSlot>、单轴或角度 Drag。<InputSlot inputKind="numeric|expr|code|text"> 仅 numeric 用 numeric，其余用 text。' +
+      '可省略 check，直接读 readableAnswers 点评续讲。none 不判，discrete 核对对错，fast_pass 仅确认命中。@pack/ 模板勿传 check。' +
+      '私有 check.criteria 按 slots 字段顺序提供。fields 和 criteria 的 path 与 bindPath 一致，未写时省略或传 ""。示例\n' +
+      examples.map(example => JSON.stringify(example)).join('\n'),
     parameters: {
       type: 'object', additionalProperties: false, required: ['promptMkx', 'fallback', 'intent', 'slots'],
       properties: {
@@ -206,10 +223,13 @@ export async function respondToInteraction(
     throw new RequestError(400, '请按追问要求作答。');
   }
   const { response, outcome } = result;
+  const content = JSON.stringify({
+    ok: true, ...response, outcome, ...(intent === 'probe' && { checkId }),
+    ...(response.answers && { readableAnswers: readableAnswers(prompt.promptMkx, response.answers) }),
+  });
   const hooks = createStudioCommandHooks({
     async afterFactsChanged(tx, tick, changes) {
       await onLearningChanges(tx, tick, changes);
-      const content = JSON.stringify({ ok: true, ...response, outcome, ...(intent === 'probe' && { checkId }) });
       if (!await queueAgentResponse(tx, row, { content })) throw stale();
       await verifyConcepts(tx, conceptIds);
       await indexLearningCheck(tx, checkId);

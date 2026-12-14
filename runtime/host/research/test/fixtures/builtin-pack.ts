@@ -24,7 +24,7 @@ import { verifyPackReview } from './pack-review.ts';
 import { dispatchPackHooks, hookSlot, onLearningChanges } from '../../event-hooks.ts';
 
 type Example = {
-  id: string; skill: string; template: string; slotId: string; answer: string; preset: string;
+  id: string; skill: string; template: string; slotId: string; answer: string | { kind: 'selection'; ids: string[] }; preset: string;
   prompt: string; unit: string | null; miss: string; check: string; calculator: boolean;
   event: 'attempt.submitted' | 'source.ingested';
 };
@@ -68,9 +68,10 @@ async function interact(db: Db, { id, skill, template, slotId, answer, calculato
   const api = studioJsonApi<{ id: string }>(server.origin);
   const name = id + '-' + skill;
   const promptMkx = '@pack/' + id + '/' + template;
+  const kind = typeof answer === 'string' ? 'text' : 'structured';
   const calls = [
     toolCall('read', 'read_skill', { name }),
-    toolCall('ask', 'ask_learner', { promptMkx, slots: slots(slotId, 'text'), fallback: '请作答', intent: 'micro_check' }),
+    toolCall('ask', 'ask_learner', { promptMkx, slots: slots(slotId, kind), fallback: '请作答', intent: 'micro_check' }),
   ];
   const fetch = globalThis.fetch;
   const requests: ReturnType<typeof bodyOf>[] = [];
@@ -101,10 +102,11 @@ async function interact(db: Db, { id, skill, template, slotId, answer, calculato
     const preset = catalog.presets.find(p => p.preset.id === template)!.preset;
     expect(prompt).toMatchObject({ promptMkx: expect.stringContaining('bindSlot="' + slotId + '"'), fallback: preset.fallback });
     expect(prompt).not.toHaveProperty('check');
-    const answers = [{ slotId, path: '', value: { kind: 'text', value: answer } }];
+    const answers = [{ slotId, path: '', value: { kind, value: answer } }];
     expect((await api('POST', '/api/interactions/' + prompt!.checkId + '/respond', { answers })).status).toBe(202);
     await worker();
-    expect(JSON.parse(requests[2].messages.at(-1).content)).toMatchObject({ answers, outcome: 'correct' });
+    const outcome = kind === 'text' ? 'correct' : 'unknown';
+    expect(JSON.parse(requests[2].messages.at(-1).content)).toMatchObject({ answers, outcome });
     expect(await store.status(turn)).toBe('completed');
     expect((await getSession(db, turn)).status).toBe('ready');
   } finally {
