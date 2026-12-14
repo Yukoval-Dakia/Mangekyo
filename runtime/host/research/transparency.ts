@@ -19,7 +19,7 @@ import {
   composeKnowledgeGraphResponse, type KnowledgeGraphNodeDraft, type QuestionConceptLink,
 } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import {
-  projectCalibrationSummary, selectExamCalibration, examAttemptScore, projectExamMastery,
+  projectBatchConceptMastery, projectCalibrationSummary, selectExamCalibration, examAttemptScore, projectExamMastery,
   type CalibrationEvidence, type ConceptMasteryView,
 } from '@mangekyo/module-learner/views/knowledge-mastery';
 import { reconciliationType } from '@mangekyo/module-learner/views/retention';
@@ -78,13 +78,14 @@ export async function gatherWeaknessOverview(
     readonly asOf: string;
     readonly read: ReadContext;
     readonly attemptEvidence: readonly ConceptEvidenceRow[];
+    readonly suppressedItems: ReadonlySet<string>;
     readonly nodes: readonly KnowledgeGraphNodeDraft[];
     readonly links: readonly QuestionConceptLink[];
     readonly mastery: ReadonlyMap<FactId, ConceptMasteryView>;
   },
 ) {
   const [attemptFacts, grades] = await Promise.all([readWorkbookAttempts(tx, input.read, isFactUnavailable), allAssessments(tx)]);
-  const stageByKey = new Map<string, { readonly errorStage: ErrorStage; readonly itemId: string }>();
+  const stageByKey = new Map<string, ErrorStage>();
   const uncorrectedByConcept = new Map<FactId, number>();
   const uncorrectedRefsByConcept = new Map<FactId, WeaknessEvidenceRef[]>();
   const paperBySubmission = new Map<string, FactId>();
@@ -97,12 +98,13 @@ export async function gatherWeaknessOverview(
           .then(view => ('result' in view ? view.result : undefined))
           .catch(error => (isFactUnavailable(error) ? undefined : Promise.reject(error)))
       : undefined;
-    const byItem = new Map(attempt.paper.questions.map(q => [q.id, q] as const));
-    for (const entry of workbookMistakes(attempt, grades.get(id) ?? [], seen, formal, appeals)) {
-      const q = byItem.get(entry.questionId);
-      if (q && entry.errorStage) {
-        stageByKey.set(`${id}:${q.sourceQuestionRef?.id ?? attempt.paperId}`, { errorStage: entry.errorStage, itemId: entry.questionId });
-      }
+    const visible = (itemId: string) => !input.suppressedItems.has(`${id}:${itemId}`);
+    const byItem = new Map(attempt.paper.questions.filter(q => visible(q.id)).map(q => [q.id, q] as const));
+    if (!byItem.size) continue;
+    const filtered = byItem.size === attempt.paper.questions.length ? attempt
+      : { ...attempt, feedback: attempt.feedback.filter(f => visible(f.questionId)) };
+    for (const entry of workbookMistakes(filtered, grades.get(id) ?? [], seen, formal, appeals)) {
+      if (entry.errorStage) stageByKey.set(`${id}:${entry.questionId}`, entry.errorStage);
     }
     const eligible = workbookCorrectionItems(attempt, grades.get(id) ?? [], formal, appeals).filter(itemId => {
       const q = byItem.get(itemId);
@@ -136,9 +138,9 @@ export async function gatherWeaknessOverview(
   return projectWeaknessAndErrorSummary({
     asOf: input.asOf,
     errorSamples: input.attemptEvidence.map(row => {
-      const staged = stageByKey.get(`${row.submission.id}:${row.questionId}`);
+      const errorStage = stageByKey.get(`${row.submission.id}:${row.itemId}`);
       const paperId = row.basisRefs.find(ref => paperTypes.has(ref.type))?.id ?? paperBySubmission.get(row.submission.id);
-      const itemId = staged?.itemId ?? row.itemId;
+      const { itemId } = row;
       return {
         evidenceRef: {
           id: row.submission.id,
@@ -150,7 +152,7 @@ export async function gatherWeaknessOverview(
         outcome: row.outcome,
         conceptId: row.conceptId,
         helpLevel: row.exposure === 'independent' ? 'independent' : row.exposure === 'exposed' ? 'hinted' : 'unknown',
-        ...(staged?.errorStage === undefined ? {} : { errorStage: staged.errorStage }),
+        ...(errorStage === undefined ? {} : { errorStage }),
       };
     }),
     concepts: input.nodes.map(node => {
@@ -522,20 +524,24 @@ export function openTransparency(
         for (const { conceptId, submission, itemId } of attempts) {
           if (excluded.has(conceptId) || held.has(submission.id)) suppressedItems.add(`${submission.id}:${itemId}`);
         }
-        const samples = attempts.filter(row => !suppressedItems.has(`${row.submission.id}:${row.itemId}`));
-        const hidden = new Set(excluded);
-        if (samples.length < attempts.length) {
-          const sampled = new Set(samples.map(row => row.conceptId));
-          for (const row of attempts) if (!sampled.has(row.conceptId)) hidden.add(row.conceptId);
-        }
+        const affected = new Set<FactId>();
+        const samples = attempts.filter(row => {
+          if (!suppressedItems.has(`${row.submission.id}:${row.itemId}`)) return true;
+          affected.add(row.conceptId);
+          return false;
+        });
+        // 只为成长线重算受影响的概念，避免旧掌握证据把暂缓题目的链接带回来。
+        const visibleMastery = affected.size ? new Map([...mastery, ...projectBatchConceptMastery({
+          asOf, conceptIds: [...affected], attempts: samples, incompleteConceptIds,
+        })]) : mastery;
         const metacognitivePatterns = projectMetacognitivePatterns({
           grantOnlyRevisions: await linkedGrantRevisions(tx, growth),
           snap: { ...growth, suppressedConceptIds: excluded, suppressedErrorKeys: suppressedItems }, asOfAt: asOf,
         });
         const weaknessSummary = await gatherWeaknessOverview(tx, {
-          asOf, read: readStorage, links: graph.questionConceptLinks, mastery,
-          nodes: graph.nodes.filter(node => !hidden.has(node.id)),
-          attemptEvidence: samples,
+          asOf, read: readStorage, links: graph.questionConceptLinks, mastery: visibleMastery,
+          nodes: graph.nodes.filter(node => !excluded.has(node.id)),
+          attemptEvidence: samples, suppressedItems,
         });
         const overview = await readMemoryOverview(tx, asOf, {
           readStorage, readTeaching: graphEvidenceReader(tx, readers, teachingPurpose, check),

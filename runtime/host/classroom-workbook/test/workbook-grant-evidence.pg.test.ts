@@ -537,7 +537,7 @@ for (const cross of [false, true]) studioPgTest(`MAN-385 ${cross ? '跨科' : '�
   const keys = cross ? ['a', 'b'] : ['a', 'b', 'c'];
   for (const key of keys) {
     const target = id('paper-' + key);
-    if (cross) {
+    if (cross || key === 'a') {
       const title = key === 'a' ? '数学' : '物理';
       const source = id('discipline-' + key);
       await send('content.saveDisciplineContext', 'subject-' + key, {
@@ -550,7 +550,7 @@ for (const cross of [false, true]) studioPgTest(`MAN-385 ${cross ? '跨科' : '�
         resolution: { decision: 'no-match', reason: '新概念', candidates: [], sourceUses: [{ id: source, rev: 1, accessEpoch: '0' }] },
       }, 'teaching');
       item.conceptIds = [conceptId, concept];
-    }
+    } else item.conceptIds = [conceptId];
     await send('activity.saveWorkbookPaper', 'paper-' + key, { id: target, data: { ...paper, questions: [item] } });
     await displayPaperItems(workbook, target, 1, [item.id]);
     await submit(key, target, '只写第一步');
@@ -575,6 +575,19 @@ for (const cross of [false, true]) studioPgTest(`MAN-385 ${cross ? '跨科' : '�
     expect(result.weaknessSummary.sampleCount).toBe(count);
   };
   await check(keys.length);
+  if (!cross) {
+    const target = id('concept-a');
+    await claims.send('companion.setMemoryHold', 'hide-shared', { target, held: true });
+    const { weaknessSummary } = await overview();
+    const visible = weaknessSummary.priorityConcepts.find(c => c.conceptId === conceptId);
+    expect(weaknessSummary.sampleCount).toBe(2);
+    expect(visible?.uncorrectedErrorCount).toBe(2);
+    expect(visible?.evidenceRefs.map(ref => ref.id)).toEqual(expect.arrayContaining([id('b'), id('c')]));
+    expect(JSON.stringify(weaknessSummary)).not.toContain(id('a'));
+    expect(JSON.stringify(weaknessSummary)).not.toContain(id('paper-a'));
+    await claims.send('companion.setMemoryHold', 'restore-shared', { target, held: false });
+    await check(3);
+  }
   // 关闭时当前生效的评分退出证据流，重新授权后仍能匹配原会话。
   for (const [i, enabled] of [true, false, true].entries()) {
     await workbook.setTeaching(id('paper-a'), id('a'), { paperRev: i + 1, attemptRev: i + 1, enabled });
