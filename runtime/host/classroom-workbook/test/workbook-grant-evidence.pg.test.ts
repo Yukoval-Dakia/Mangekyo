@@ -339,29 +339,145 @@ studioPgTest('MAN-374 本人订正在试卷授权往返后仍可重开、去重�
   } finally { await server.close(); }
 });
 
-studioPgTest('MAN-374 不延续不可读、撤回或已擦除的订正，作答代次异常和实改后改回也不能继承', async db => {
-  const { host, workbook, submit } = await fixture(db);
+// 两条独立错答达到总览的最低样本数，即使待检作答或其题源后来不可读。
+async function weaknessFixture(db: Db) {
+  const base = await fixture(db);
+  const { workbook, question, paper, send, host, now } = base;
+  const target = id('baseline'), attempt = id('baseline-attempt');
+  const questions = [1, 2].map(i => ({ ...question, id: `b${i}`, prompt: `x+${i}=${i + 2}` }));
+  await send('activity.saveWorkbookPaper', 'baseline', { id: target, data: { ...paper, questions } });
+  await displayPaperItems(workbook, target, 1, ['b1', 'b2']);
+  await send('activity.submitWorkbookAttempt', 'baseline-attempt', {
+    id: attempt, data: { paperId: target, requestId: attempt, submittedAt: now, answers: { b1: '0', b2: '1' } },
+  });
+  const watermark = await host.snapshot(deletionWatermark);
+  const note = '仅我可见的移项反思';
+  await workbook.correct(target, attempt, { attemptRev: 1, itemId: 'b1', note }, watermark);
+  const saved = await workbook.correct(target, attempt, { attemptRev: 1, itemId: 'b2', answer: '2' }, watermark);
+  return { ...base, target, attempt, watermark, note, saved };
+}
+
+function checkPending(db: Db, paper: string, attempt: string) {
+  const overview = openTransparency(db);
+  return async (rev: number, ...items: string[]) => {
+    const [priority] = (await overview.memoryOverview()).weaknessSummary.priorityConcepts;
+    expect(priority).toMatchObject({
+      conceptId, uncorrectedErrorCount: items.length, nextAction: items.length ? 'review_mistake' : 'quick_paper',
+    });
+    expect(priority?.evidenceRefs.filter(ref => ref.itemId)).toEqual(
+      items.map(itemId => ({ id: attempt, rev, itemId, href: `/papers/${paper}` })),
+    );
+  };
+}
+
+studioPgTest('MAN-387 本人订正随授权往返保留，原卷、今天与总览区分待订正题位和独立错答', async db => {
+  const { workbook, activity, plan, target, attempt, note, saved } = await weaknessFixture(db);
+  const organizer = openOrganizer(db, activity, plan);
+  const python = createPythonDeriverHost();
+  const transparency = openTransparency(db, { python, backtrace: () => async () => null });
+  const server = await startStudioHttp(db, { organizer, workbook, transparency });
+  const overview = studioJsonApi<Awaited<ReturnType<typeof transparency.memoryOverview>>>(server.origin);
+  const today = studioJsonApi<Awaited<ReturnType<typeof organizer.today>>>(server.origin);
+  try {
+    for (const rev of [1, 2, 3]) {
+      if (rev > 1) await workbook.setTeaching(target, attempt, { paperRev: rev - 1, attemptRev: rev - 1, enabled: rev === 2 });
+      const sheet = await studioJsonApi(server.origin)('GET', `/api/papers/${target}`);
+      expect(sheet).toMatchObject({ status: 200, body: { attempts: [{
+        rev, correctedItemIds: ['b1', 'b2'], corrections: { b1: { note }, b2: saved },
+      }] } });
+      const day = await today('GET', '/api/today?timeZone=UTC');
+      expect(day.status).toBe(200);
+      expect(day.body.items.some(({ candidate }) => candidate.pendingCorrection)).toBe(false);
+      const result = await overview('GET', '/api/memory/overview');
+      expect(result.status).toBe(200);
+      expect(JSON.stringify([result.body, day.body])).not.toContain(note);
+      const { sampleCount, priorityConcepts } = result.body.weaknessSummary;
+      expect(sampleCount).toBe(2);
+      expect(priorityConcepts).toMatchObject([{
+        conceptId, status: rev === 1 ? 'fading' : 'weak', uncorrectedErrorCount: 0, nextAction: 'quick_paper',
+      }]);
+      const refs = priorityConcepts[0]!.evidenceRefs;
+      expect(refs.some(ref => ref.itemId)).toBe(false);
+      expect(refs).toContainEqual({ id: attempt, rev, href: `/papers/${target}` });
+      expect(refs.some(ref => ref.id === saved.id)).toBe(rev === 1);
+    }
+  } finally {
+    await server.close();
+    await python.close();
+  }
+});
+
+studioPgTest('MAN-387 同概念逐题读取最新订正，未判定的单步修补仍待完成，题源失效即移除引用', async db => {
+  const { activity, plan, workbook, question, paper, now, send, watermark } = await weaknessFixture(db);
+  const target = id('mixed'), attempt = id('mixed-attempt'), source = id('source');
+  await send('content.saveQuestion', 'source', {
+    id: source, purpose: 'teaching', asset: simpleQuestionAsset(topic, question.prompt),
+  }, 'teaching');
+  const step = {
+    id: 'step', kind: 'rubric', prompt: '说明推导', rubric: '等式变形', rubricVersion: workbookRubricVersion, conceptIds: [conceptId],
+  };
+  const questions = [question, { ...question, id: 'q2', sourceQuestionRef: { id: source, rev: 1 } }, step];
+  await send('activity.saveWorkbookPaper', 'mixed', { id: target, data: { ...paper, questions } });
+  await send('activity.submitWorkbookAttempt', 'mixed-attempt', {
+    id: attempt, data: { paperId: target, requestId: attempt, submittedAt: now, answers: { q1: '1', q2: '1', step: 'x+4=6\nx=3' } },
+  });
+  await seedRubricAssessment(db, { paperId: target, attemptId: attempt, questionId: step.id, rubric: step.rubric, verdict: 'partial' });
+  const correct = (itemId: string, answer: string) => workbook.correct(target, attempt, { attemptRev: 1, itemId, answer }, watermark);
+  await correct('q1', '2');
+  await correct('q2', '2');
+  await correct('q2', '3');
+  const repair = await workbook.repairStep(target, attempt, {
+    requestId: id('repair'), attemptRev: 1, itemId: step.id, repairedStepIndex: 1, revisedStepText: 'x=2',
+  }, watermark);
+  expect(repair).toMatchObject({ correctionVerdict: 'pending', independentStrongEvidence: false });
+  expect((await workbook.get(target)).attempts[0]).toMatchObject({ correctedItemIds: ['q1'] });
+  const today = await openOrganizer(db, activity, plan).today(new URLSearchParams({ timeZone: 'UTC' }));
+  expect(today.items.map(i => i.candidate.pendingCorrection).filter(Boolean)).toMatchObject([
+    { attemptId: attempt, itemIds: ['q2', 'step'], incorrectCount: 1, partialCount: 1 },
+  ]);
+  const pending = checkPending(db, target, attempt);
+  await pending(1, 'q2', 'step');
+  await mutateFactAccess(db, source, { purpose: ['teaching'] });
+  await pending(1, 'step');
+});
+
+studioPgTest('MAN-374 / MAN-387 不延续不可读、撤回或已擦除的订正，作答代次异常和实改后改回也不能继承', async db => {
+  const { host, workbook, submit, watermark } = await weaknessFixture(db);
   const attempt = id('first');
   await submit('first');
-  const watermark = await host.snapshot(deletionWatermark);
-  const correct = (note: string) => workbook.correct(paperId, attempt, { attemptRev: 1, itemId: 'q1', note }, watermark);
+  const correct = (note: string, answer?: string) => workbook.correct(paperId, attempt, { attemptRev: 1, itemId: 'q1', note, answer }, watermark);
   const hidden = await correct('已收回');
-  const withdrawn = await correct('已撤回');
+  const withdrawn = await correct('已撤回', '3');
   const erased = await correct('已擦除');
   const write = factWriter(db, { learner: studioLearner, purpose: 'storage' });
   const detail = async () => (await workbook.get(paperId)).attempts[0];
+  const pending = checkPending(db, paperId, attempt);
   await workbook.setTeaching(paperId, attempt, { paperRev: 1, attemptRev: 1, enabled: true });
+  await pending(2);
   await eraseOriginal(db, host.scope, {
     actor: 'learner', confirmed: true, requestId: commandId(id('erase')), root: erased.id, expectedRev: 1,
   }, async () => ({ ids: [erased.id], commandTypes: ['activity.recordWorkbookCorrection'], hasObject: false }), async () => {});
   expect((await detail())?.corrections?.q1?.id).toBe(withdrawn.id);
+  await pending(2, 'q1');
   await write([{ kind: 'retract', id: withdrawn.id, expectedRev: 1 as Revision }], 374);
   expect((await detail())?.corrections?.q1?.id).toBe(hidden.id);
+  await pending(2);
   await mutateFactAccess(db, hidden.id, { purpose: ['teaching'] });
   expect((await detail())?.corrections).toBeUndefined();
+  await pending(2, 'q1');
+  const claims = studioTestCommands(db, await loadStudioTestModules('companion'), id, 'storage');
+  for (const target of [attempt, conceptId]) {
+    await claims.send('companion.setMemoryHold', 'hold-' + target, { target, held: true });
+    // 此处只有一个概念。直接暂缓或通过旧作答暂缓时，成长线不再推荐该概念做新题。
+    const { weaknessSummary } = await openTransparency(db).memoryOverview();
+    expect(weaknessSummary).toMatchObject({ sampleCount: 0, priorityConcepts: [], topErrorStages: [] });
+    await claims.send('companion.setMemoryHold', 'release-' + target, { target, held: false });
+    await pending(2, 'q1');
+  }
   await mutateFactAccess(db, hidden.id, { purpose: ['storage'] });
   await mutateFactAccess(db, attempt, { bumpEpoch: true });
   expect((await detail())?.corrections).toBeUndefined();
+  await pending(2, 'q1');
   const { value } = await host.snapshot(tx => host.read(tx, 'storage').fact(attempt, { mode: 'following' }));
   const changed = { ...value as JsonObject, answers: { q1: '4' } };
   await write([{ kind: 'correct', id: attempt, expectedRev: 2 as Revision, data: changed }], 375);
@@ -370,6 +486,7 @@ studioPgTest('MAN-374 不延续不可读、撤回或已擦除的订正，作答�
   await mutateFactAccess(db, attempt, { bumpEpoch: true });
   expect(await detail()).toMatchObject({ rev: 4, correctionItemIds: ['q1'] });
   expect((await detail())?.corrections).toBeUndefined();
+  await pending(4, 'q1');
 });
 
 studioPgTest('MAN-337 同伴授权开关和研究用途变更保留首次独立错答、概念脉络及考前留神盘', async db => {

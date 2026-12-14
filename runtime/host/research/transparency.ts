@@ -11,8 +11,13 @@ import { allAssessments } from '@mangekyo/module-activity/views/learning-attempt
 import { posttestIssuanceType, retentionPaperType } from '@mangekyo/module-activity/views/retention-posttest';
 import { workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { workbookMistakes } from '@mangekyo/module-activity/views/workbook-assessment-values';
-import { readWorkbookCorrections, sameWorkbookCorrectionAttempt, workbookCorrectionItems } from '@mangekyo/module-activity/views/workbook-correction';
+import { readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
+import { historicalWorkbookMount, withWorkbookWorkspaceBasis } from '@mangekyo/module-activity/views/workbook-context-read';
+import {
+  correctionCompleted, personalWorkbookCorrections, readableCorrectionItems, readWorkbookCorrections, workbookCorrectionItems,
+} from '@mangekyo/module-activity/views/workbook-correction';
 import { listWorkbookCorrectionIds } from '@mangekyo/module-activity/views/workbook-operations';
+import { isWorkbookUnavailable } from '@mangekyo/module-activity/views/workbook-read-helpers';
 import { readWorkbookAttempts } from '@mangekyo/module-activity/views/workbook-views';
 import { projectPastWorkContrastPairs } from '@mangekyo/module-content/views/archetype-folding';
 import {
@@ -24,7 +29,7 @@ import {
 } from '@mangekyo/module-learner/views/knowledge-mastery';
 import { reconciliationType } from '@mangekyo/module-learner/views/retention';
 import type { GraphConceptMasteryView } from '@mangekyo/module-learner/views/graph-mastery';
-import { pushToMap } from '@mangekyo/module-activity/views/validation';
+import { catchUnavailable, pushToMap } from '@mangekyo/module-activity/views/validation';
 import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { projectWeaknessAndErrorSummary, type ErrorStage, type WeaknessEvidenceRef } from '@mangekyo/module-learner/views/weakness-error-summary';
 import { foldingInputsFromSnapshots, type QuestionPastWorkMetadata } from '@mangekyo/module-plan/views/archetype-folding-input';
@@ -78,6 +83,7 @@ export async function gatherWeaknessOverview(
     readonly asOf: string;
     readonly read: ReadContext;
     readonly attemptEvidence: readonly ConceptEvidenceRow[];
+    readonly held: ReadonlySet<string>;
     readonly suppressedItems: ReadonlySet<string>;
     readonly nodes: readonly KnowledgeGraphNodeDraft[];
     readonly links: readonly QuestionConceptLink[];
@@ -85,14 +91,16 @@ export async function gatherWeaknessOverview(
   },
 ) {
   const [attemptFacts, grades] = await Promise.all([readWorkbookAttempts(tx, input.read, isFactUnavailable), allAssessments(tx)]);
+  const sources = withWorkbookWorkspaceBasis(input.read);
   const stageByKey = new Map<string, ErrorStage>();
-  const uncorrectedByConcept = new Map<FactId, number>();
   const uncorrectedRefsByConcept = new Map<FactId, WeaknessEvidenceRef[]>();
   const paperBySubmission = new Map<string, FactId>();
   const seen = new Set<string>();
   const match = matchConceptLinks(input.read, input.links, isFactUnavailable);
   for (const { id, rev, attempt, fact, appeals } of attemptFacts) {
-    paperBySubmission.set(id, factId(attempt.paperId));
+    if (input.held.has(id)) continue;
+    const paperId = factId(attempt.paperId);
+    paperBySubmission.set(id, paperId);
     const formal = attempt.paper.assessmentRelease
       ? await readWorkbookAssessment(tx, attempt.paper.assessmentRelease, { id, rev }, { purpose: 'storage' })
           .then(view => ('result' in view ? view.result : undefined))
@@ -106,28 +114,29 @@ export async function gatherWeaknessOverview(
     for (const entry of workbookMistakes(filtered, grades.get(id) ?? [], seen, formal, appeals)) {
       if (entry.errorStage) stageByKey.set(`${id}:${entry.questionId}`, entry.errorStage);
     }
+    // 仅本人待订正题位沿用授权变更前的订正，独立错因和掌握依据仍取原证据。
     const eligible = workbookCorrectionItems(attempt, grades.get(id) ?? [], formal, appeals).filter(itemId => {
       const q = byItem.get(itemId);
       return Boolean(q?.sourceQuestionRef || q?.conceptIds?.length);
     });
-    if (!eligible.length) continue;
-    const correctionIds = await listWorkbookCorrectionIds(tx, factId(attempt.paperId), id);
-    const latestCorrectionByItem = new Map<string, { verdict?: string }>();
-    for (const saved of correctionIds.length ? ((await readWorkbookCorrections(correctionIds, input.read, isFactUnavailable)).get(id) ?? []) : []) {
-      if (sameWorkbookCorrectionAttempt(saved, fact as FactSnapshot)) latestCorrectionByItem.set(saved.itemId, saved);
-    }
-    const corrected = new Set([...latestCorrectionByItem].filter(([, s]) => s.verdict !== 'incorrect').map(([k]) => k));
-    const counted = new Set<FactId>();
-    for (const itemId of eligible) {
-      if (corrected.has(itemId)) continue;
+    if (!eligible.length || !await historicalWorkbookMount(tx, paperId, fact, input.read, isWorkbookUnavailable)) continue;
+    const openBank = () => readFrozenWorkbookBank(input.read, attempt.paper).then(() => true);
+    if (!await catchUnavailable(openBank, isWorkbookUnavailable)) continue;
+    const items = await readableCorrectionItems(sources, attempt, new Set(eligible));
+    if (!items.length) continue;
+    const correctionIds = await listWorkbookCorrectionIds(tx, paperId, id);
+    const rows = await readWorkbookCorrections(correctionIds, input.read, isFactUnavailable);
+    const prior = await personalWorkbookCorrections(tx, fact, paperId, items, rows.get(id) ?? []);
+    const latest = new Map(prior.map(saved => [saved.itemId, saved]));
+    for (const itemId of items) {
+      const saved = latest.get(itemId);
+      if (saved && correctionCompleted(saved)) continue;
       const q = byItem.get(itemId)!;
       const matched = await match(q.sourceQuestionRef);
       for (const conceptId of new Set([...matched.map(link => link.conceptId), ...(q.conceptIds ?? [])])) {
-        if (!counted.has(conceptId)) {
-          counted.add(conceptId);
-          uncorrectedByConcept.set(conceptId, (uncorrectedByConcept.get(conceptId) ?? 0) + 1);
+        if (!input.held.has(conceptId)) {
+          pushToMap(uncorrectedRefsByConcept, conceptId, { id, rev, itemId, href: `/papers/${paperId}` });
         }
-        pushToMap(uncorrectedRefsByConcept, conceptId, { id, rev, itemId, href: `/papers/${attempt.paperId}` });
       }
     }
   }
@@ -157,6 +166,7 @@ export async function gatherWeaknessOverview(
     }),
     concepts: input.nodes.map(node => {
       const mastery = input.mastery.get(node.id);
+      const uncorrected = uncorrectedRefsByConcept.get(node.id) ?? [];
       return {
         conceptId: node.id,
         title: node.title,
@@ -164,9 +174,9 @@ export async function gatherWeaknessOverview(
         retrievability: mastery?.retrievability ?? null,
         hasPracticeQuestions: node.counts.questions > 0,
         independentAttempts: mastery?.independentCount ?? 0,
-        uncorrectedErrorCount: uncorrectedByConcept.get(node.id) ?? 0,
+        uncorrectedErrorCount: uncorrected.length,
         evidenceRefs: [
-          ...(uncorrectedRefsByConcept.get(node.id) ?? []),
+          ...uncorrected,
           ...(mastery?.basisRefs ?? []).map(ref => {
             const paperId = paperTypes.has(ref.type) ? ref.id : paperBySubmission.get(ref.id);
             return { id: ref.id, rev: ref.rev, ...(paperId ? { href: `/papers/${paperId}` } : {}) };
@@ -541,7 +551,7 @@ export function openTransparency(
         const weaknessSummary = await gatherWeaknessOverview(tx, {
           asOf, read: readStorage, links: graph.questionConceptLinks, mastery: visibleMastery,
           nodes: graph.nodes.filter(node => !excluded.has(node.id)),
-          attemptEvidence: samples, suppressedItems,
+          attemptEvidence: samples, held, suppressedItems,
         });
         const overview = await readMemoryOverview(tx, asOf, {
           readStorage, readTeaching: graphEvidenceReader(tx, readers, teachingPurpose, check),
