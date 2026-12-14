@@ -1,6 +1,7 @@
 import type { MasteryBeliefV2 } from '@mangekyo/contracts/wire';
 import type { ReactNode } from 'react';
 import type { Settings } from '../api';
+import type { InterferenceKind } from '../shared/interference';
 
 export type MemoryActionSpec = { method: 'POST'; path: string; body: Record<string, unknown> };
 export type MemoryItemActions = {
@@ -70,6 +71,7 @@ export type ConceptPriorBelief = { priorReason: string; probability?: number; in
 export type ConceptBeliefProfile = {
   conceptId: string; title: string; beliefState: ConceptBeliefState; priorBelief: ConceptPriorBelief | null;
   readonly crammingRisk?: boolean;
+  readonly interferenceKind?: InterferenceKind;
   stabilityDays: number | null; retrievability: number | null; crossingAt: string | null; independentCount: number;
   readonly fitStatus?: NonNullable<MasteryBeliefV2['parameter_fit']>['fit_status'];
   fireBadge: string | null; examProjectedRetrievability: number | null; examWillCrossBeforeTarget: boolean | null;

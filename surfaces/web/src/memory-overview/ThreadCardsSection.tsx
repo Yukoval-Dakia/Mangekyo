@@ -1,7 +1,7 @@
 import { Fragment, useContext, useState } from 'react';
 import { issueGraphQuickPaper } from '../api';
 import { Icon } from '../icons';
-import { CRAMMING_RISK_LABEL, errorStageLabel } from '../learning-labels.ts';
+import { CRAMMING_RISK_LABEL, errorStageLabel, INTERFERENCE_LABEL } from '../learning-labels.ts';
 import { handleInternalLinkClick, navigateHref } from '../shared/safe-navigation';
 import { isUlid } from '../shared/safe-values';
 import { CarePauseContext } from '../shell/care-pause';
@@ -74,6 +74,8 @@ function ThreadCard({
   const beliefState: ConceptBeliefState = profile?.beliefState ?? (thread.attempts.length > 0 ? 'observed' : 'unknown');
   const beliefMeta = BELIEF_META[beliefState];
   const crammingRisk = profile?.beliefState === 'observed' && profile.crammingRisk === true;
+  const interference = profile?.beliefState === 'observed' && !decayNode?.suppressedByCalmShield
+    ? profile.interferenceKind : undefined;
   const stabilityDays = profile?.stabilityDays ?? null;
   const effectiveFire = fireBadge ?? profile?.fireBadge ?? null;
   const evidenceItems = [
@@ -147,7 +149,7 @@ function ThreadCard({
         {beliefState === 'prior_belief' ? '这是根据相关题目和基础知识估计的。你还没独立做过这道题，可以随时更正。' : thread.statusText}
       </p>
 
-      {(stabilityDays !== null || projPct !== null || effectiveFire || forecast || crammingRisk) && (
+      {(stabilityDays !== null || projPct !== null || effectiveFire || forecast || crammingRisk || interference) && (
         <div className="mn-meta-strip">
           {stabilityDays !== null && (
             <span className="mn-tag">记忆稳态约 {Math.round(stabilityDays)} 天{firstQualifier}</span>
@@ -163,6 +165,7 @@ function ThreadCard({
           )}
           {effectiveFire && <span className="mn-tag">{effectiveFire}</span>}
           {crammingRisk && <span className="mn-tag" data-cramming-risk="true">{CRAMMING_RISK_LABEL}</span>}
+          {interference && <span className="mn-tag" data-interference-kind={interference}>{INTERFERENCE_LABEL[interference]}</span>}
         </div>
       )}
 

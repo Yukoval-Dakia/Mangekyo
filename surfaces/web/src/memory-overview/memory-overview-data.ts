@@ -2,6 +2,7 @@ import { api, ApiError, requestId, submissionId } from '../api';
 import { safeInternalHref } from '../shared/safe-navigation';
 import { notifyTakeawayChange } from '../shared/takeaway-changes';
 import { isRecord, isUlid } from '../shared/safe-values';
+import { interferenceReader } from '../shared/interference';
 import type {
   CalibrationCurveBinView, CalibrationSummary, ConceptBeliefProfile, ConceptBeliefState, ExamDecayView,
   FireFreshnessEdgeView, GardeningHealth, MemoryActionSpec, MemoryItemActions, MemoryNetworkView,
@@ -93,7 +94,7 @@ const sanitizeWeakRefs = (raw: unknown): WeaknessEvidenceRefView[] =>
       return { id: r.id, rev: r.rev, ...(typeof r.itemId === 'string' ? { itemId: r.itemId } : {}), ...(href ? { href } : {}) };
     });
 
-const sanitizeConceptProfiles = (raw: unknown): ConceptBeliefProfile[] =>
+const sanitizeConceptProfiles = (raw: unknown, interference: ReturnType<typeof interferenceReader>): ConceptBeliefProfile[] =>
   asArray<ConceptBeliefProfile>(raw)
     .filter(p => isRecord(p) && typeof p.conceptId === 'string' && typeof p.title === 'string')
     .map(p => {
@@ -104,6 +105,7 @@ const sanitizeConceptProfiles = (raw: unknown): ConceptBeliefProfile[] =>
       return {
         conceptId: p.conceptId, title: p.title, beliefState: beliefStateOf(p.beliefState),
         ...(p.beliefState === 'observed' && p.crammingRisk === true ? { crammingRisk: true } : {}),
+        ...interference(p.conceptId, p),
         priorBelief: isRecord(p.priorBelief) && typeof p.priorBelief.priorReason === 'string'
           ? { priorReason: p.priorBelief.priorReason, ...(prob !== null ? { probability: prob } : {}) } : null,
         stabilityDays: finiteNum(p.stabilityDays), retrievability: finiteNum(p.retrievability),
@@ -236,7 +238,8 @@ export function normalizeOverview(value: unknown): MemoryOverviewResponse {
     lanes: isRecord(value.lanes) ? { rules: asArray(value.lanes.rules), playbooks: asArray<Playbook>(value.lanes.playbooks) } : undefined,
     memoryNetwork: sanitizeNetwork(value.memoryNetwork),
     gardening,
-    conceptProfiles: Array.isArray(value.conceptProfiles) ? sanitizeConceptProfiles(value.conceptProfiles) : undefined,
+    conceptProfiles: Array.isArray(value.conceptProfiles)
+      ? sanitizeConceptProfiles(value.conceptProfiles, interferenceReader(value)) : undefined,
     beliefState: isRecord(value.beliefState)
       ? Object.fromEntries(Object.entries(value.beliefState).map(([k, v]) => [k, beliefStateOf(v)])) : undefined,
     stabilityDays: isRecord(value.stabilityDays)

@@ -6,7 +6,9 @@ import {
 } from '../api.ts';
 import { AuthoringFeedback } from '../AuthoringFeedback.tsx';
 import { rememberRoom, rejected, roomPath, writeRoom, type ClassroomWrite } from '../classroom-contract.ts';
-import { attemptVerdictLabel, CRAMMING_RISK_LABEL, errorStageLabel, recordKindLabel, relationLabel } from '../learning-labels.ts';
+import {
+  attemptVerdictLabel, CRAMMING_RISK_LABEL, errorStageLabel, INTERFERENCE_LABEL, recordKindLabel, relationLabel,
+} from '../learning-labels.ts';
 import { Icon } from '../icons.tsx';
 import { AnswerCorrection, submissionTarget } from '../memory-overview/InlineCorrection';
 import { BoardNotes } from '../textbook/BoardNotes';
@@ -146,6 +148,7 @@ export function ConceptDetailPanel({
   const relations = useMemo(() => relatedEdges(node.id, nodes, edges, pending), [node.id, nodes, edges, pending]);
   const [expandedConcept, setExpandedConcept] = useState<string>();
   const expanded = expandedConcept === node.id;
+  const interference = node.mastery.status !== 'unknown' && node.mastery.interferenceKind;
   const [lesson, setLesson] = useState<{ state: 'idle' | 'starting' | 'no-route' } | { state: 'error'; message: string }>({
     state: 'idle',
   });
@@ -299,6 +302,7 @@ export function ConceptDetailPanel({
         {node.mastery.status !== 'unknown' && node.mastery.crammingRisk === true && (
           <span className="kg-muted" data-cramming-risk="true">{CRAMMING_RISK_LABEL}</span>
         )}
+        {interference && <span className="kg-muted" data-interference-kind={interference}>{INTERFERENCE_LABEL[interference]}</span>}
       </div>
       {expanded && (
         <MasteryEvidence key={node.id} conceptId={node.id} onChange={onIdeaSaved} onNavigate={onNavigate}

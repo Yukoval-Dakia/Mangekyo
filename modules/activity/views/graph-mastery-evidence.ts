@@ -2,7 +2,7 @@ import { isFactUnavailable, listFactIds, type BusWitness, type CanonicalEvidence
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import type { KnowledgeGraphMastery } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import {
-  projectGraphConceptMastery, type GraphConceptMasteryEvaluator, type GraphConceptMasteryView,
+  graphMasteryConceptGraph, projectGraphConceptMastery, type GraphConceptMasteryEvaluator, type GraphConceptMasteryView,
 } from '@mangekyo/module-learner/views/graph-mastery';
 import { summarizeCorrectionMastery } from '@mangekyo/module-learner/views/mastery';
 import type { TextbookMasteryEvidenceBatch, TextbookMasteryScope } from '@mangekyo/module-learner/views/textbook-mastery';
@@ -103,9 +103,7 @@ export async function buildGraphMasteryBatch(
     ...(row.attempt.scoreNorm !== undefined ? { score: row.attempt.scoreNorm } : {}), ...(row.attempt.errorStage !== undefined ? { errorStage: row.attempt.errorStage } : {}),
     ...(row.attempt.criteria?.length ? { criteria: row.attempt.criteria } : {}),
   }));
-  const conceptGraph: CanonicalEvidenceSliceV2['concept_graph'] = input.conceptGraph ?? {
-    nodes: conceptIds.map(kc_id => ({ kc_id, kli_profile: 'procedural_fluency' as const })), edges: [],
-  };
+  const conceptGraph = input.conceptGraph ?? graphMasteryConceptGraph(conceptIds, []);
   const rebuttals = await readMasteryRebuttals(asReadTx(input.tx), input.read, scope, requested, input.isUnavailable);
   return {
     slice: activityEvidenceSlice(scope.clockWatermark, scope.asOf, undefined, observations, {
@@ -158,6 +156,9 @@ export function mapGraphConceptMastery(view: GraphConceptMasteryView, attempts: 
     return [node.conceptId as FactId, {
       status: corr.status, retrievability: node.retrievability, independentCount: node.independentAttempts,
       ...(corr.status !== 'unknown' && node.crammingRisk === true ? { crammingRisk: true } : {}),
+      ...(node.beliefState ? { beliefState: node.beliefState } : {}),
+      ...(corr.status !== 'unknown' && node.beliefState === 'observed' && node.interferenceKind
+        ? { interferenceKind: node.interferenceKind } : {}),
       ...(node.masteryCrossingAt ? { masteryCrossingAt: node.masteryCrossingAt } : {}),
       ...(node.masteryInterval ? { masteryInterval: node.masteryInterval } : {}),
       ...(node.fitStatus ? { fitStatus: node.fitStatus } : {}),

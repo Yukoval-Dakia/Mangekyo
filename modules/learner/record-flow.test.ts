@@ -4,6 +4,25 @@ import {
 } from './views/record-flow.ts';
 import { flowEdge, flowFact } from './test/evidence.ts';
 
+it.each([
+  [0.45, 0.10, 'retrieval'], [0.10, 0.30, 'encoding'], [0.40, 0.25, 'retrieval'],
+  [0.39, 0.25, 'encoding'], [0.39, 0.24, undefined],
+] as const)('MAN-349 实测与冻结预测采用相同干扰优先级 (%s, %s)', (i_ret, i_enc, expected) => {
+  const control = { n_indep: 1, i_ret, i_enc };
+  const belief = { kc_id: 'a', state: 'observed', probability: 0.7, control_state: control };
+  const estimate = { kind: 'probabilistic', probability: 0.7, bucket: { kcId: 'b' }, controlState: control };
+  const { masteryByConcept } = indexRecordFlowSnapshot([], [
+    { id: 'a', slotType: 'learner.cognition', slotKey: 'a', value: { method_version: 'cognition@6.1', beliefs_v2: [belief] } },
+    { id: 'b', slotType: 'predict.forecast', slotKey: 'b', value: { method: { id: 'cognition', version: '6.1' }, estimate } },
+  ]);
+  for (const id of ['a', 'b']) {
+    const mastery = masteryByConcept?.get(id);
+    expect(mastery?.beliefState).toBe('observed');
+    if (expected) expect(mastery?.interferenceKind).toBe(expected);
+    else expect(mastery).not.toHaveProperty('interferenceKind');
+  }
+});
+
 it('邻接概念不污染掌握度、独立卷面行不串入概念视图、冻结卷回退且正式评卷新字段生效', () => {
   const snap2 = indexRecordFlowSnapshot(
     [

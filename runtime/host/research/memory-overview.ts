@@ -36,7 +36,9 @@ import {
 import type { RefusalBoundary } from '@mangekyo/module-learner/views/cognition';
 import { playbookType } from '@mangekyo/module-learner/views/playbook';
 import { learnerPreferenceType, preferenceUnderstanding, textbookDogEarActivity } from '@mangekyo/module-learner/views/understanding';
-import { classifyMasteryState, DAY_MS, masteryCrossing, num, toConceptMasteryStatus } from '@mangekyo/module-learner/views/mastery';
+import {
+  classifyMasteryState, DAY_MS, masteryCrossing, num, projectInterference, toConceptMasteryStatus,
+} from '@mangekyo/module-learner/views/mastery';
 import { contribution, contributionId, misconceptionType } from '@mangekyo/module-learner/views/misconception';
 import { indexRecordFlowSnapshot, type FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import {
@@ -70,6 +72,7 @@ export type ConceptBeliefProfile = {
   readonly retrievability: number | null; readonly crossingAt: string | null; readonly independentCount: number;
   readonly masteryInterval?: readonly [number, number];
   readonly crammingRisk?: boolean;
+  readonly interferenceKind?: 'retrieval' | 'encoding';
   readonly fitStatus?: ParameterFitStatus;
   readonly fireBadge: string | null; readonly examProjectedRetrievability: number | null;
   readonly examWillCrossBeforeTarget: boolean | null;
@@ -142,6 +145,7 @@ type OverviewOptions = {
   readonly readTeaching: Pick<ReadContext, 'fact'>;
   readonly check: ExternalSourceCheck;
   readonly calibration: CalibrationSummary;
+  readonly calmShieldActive?: boolean;
   readonly cognition?: import('@mangekyo/module-learner/views/graph-mastery').GraphConceptMasteryView;
   readonly weaknessSummary?: WeaknessAndErrorSummaryView;
   readonly metacognitivePatterns?: MetacognitivePatternView;
@@ -208,7 +212,7 @@ async function readOverviewForecasts(
 ) {
   const forecasts = new Map<FactId, Pick<ConceptBeliefProfile,
     'beliefState' | 'priorBelief' | 'retrievability' | 'stabilityDays' | 'crossingAt' |
-    'masteryInterval' | 'fitStatus' | 'crammingRisk'>>();
+    'masteryInterval' | 'fitStatus' | 'crammingRisk' | 'interferenceKind'>>();
   for (const row of derivations) {
     if (row.value.kind !== 'value') continue;
     const m = trySync(() => parseManifest(row.manifest));
@@ -226,6 +230,7 @@ async function readOverviewForecasts(
         beliefState: 'observed', priorBelief: null, retrievability: est.probability,
         stabilityDays: num(est.stabilityDays), masteryInterval: est.interval,
         ...(est.controlState?.cramming_risk === true ? { crammingRisk: true } : {}),
+        ...projectInterference(est.controlState),
         crossingAt: masteryCrossing(est.crossingAt, est.controlState?.r_mrr) ?? null,
         ...(fitStatus ? { fitStatus } : {}),
       });
@@ -242,6 +247,7 @@ async function readOverviewForecasts(
     forecasts.set(factId(node.conceptId), {
       beliefState: 'observed', priorBelief: null, retrievability: node.retrievability,
       ...(node.crammingRisk === true ? { crammingRisk: true } : {}),
+      ...(node.beliefState === 'observed' && node.interferenceKind ? { interferenceKind: node.interferenceKind } : {}),
       stabilityDays: node.stabilityDays ?? null, crossingAt: node.masteryCrossingAt ?? null,
       ...(node.masteryInterval ? { masteryInterval: node.masteryInterval } : {}),
       ...(node.fitStatus ? { fitStatus: node.fitStatus } : {}),
@@ -361,8 +367,11 @@ async function readGlassBoxOverview(tx: ReadTransaction, asOf: string, nowMs: nu
   const decayById = new Map(examDecay.nodes.map(n => [n.id, n]));
   const conceptProfiles: ConceptBeliefProfile[] = drafts.map(({ status: _s, ...d }) => {
     const decay = decayById.get(d.conceptId);
+    const kind = forecasts.get(d.conceptId)?.interferenceKind;
     return {
       ...d, examProjectedRetrievability: decay?.projectedRetrievability ?? null,
+      ...(kind && d.beliefState === 'observed' && !overrides.calmShieldActive && !decay?.suppressedByCalmShield
+        ? { interferenceKind: kind } : {}),
       examWillCrossBeforeTarget: decay?.willCrossBeforeTarget ?? null,
     };
   });

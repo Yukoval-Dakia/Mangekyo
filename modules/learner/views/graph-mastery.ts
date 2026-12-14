@@ -1,11 +1,32 @@
-import type { BusWitness, FactId, Revision } from '@mangekyo/kernel';
+import type { BusWitness, CanonicalEvidenceSliceV2, FactId, Revision } from '@mangekyo/kernel';
+import type { KnowledgeGraphEdge } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { evidenceTime } from './memory-evidence.ts';
-import type { ParameterFitStatus } from './retention.ts';
+import type { CognitionBeliefSummary, ParameterFitStatus } from './retention.ts';
 import {
   isLocalMasteryWitness, readConceptMastery,
   type TextbookMasteryEvaluator, type TextbookMasteryEvidenceBatch, type TextbookMasteryScope,
 } from './textbook-mastery.ts';
-import { DECIMAL_TICK_RE, masteryCrossing, toGraphMasteryStatus, type GraphMasteryStatus } from './mastery.ts';
+import {
+  cognitionEdgeWeight, DECIMAL_TICK_RE, masteryCrossing, projectInterference, toGraphMasteryStatus, type GraphMasteryStatus,
+} from './mastery.ts';
+
+export function graphMasteryConceptGraph(
+  conceptIds: readonly string[], edges: readonly KnowledgeGraphEdge[],
+): NonNullable<CanonicalEvidenceSliceV2['concept_graph']> {
+  const kept = new Set(conceptIds);
+  return {
+    nodes: conceptIds.map(kc_id => ({ kc_id, kli_profile: 'procedural_fluency' })),
+    // cognition@6.1 对混淆与对比关系使用同一双轨计算，v2 线协议统一为 confuses_with。
+    edges: edges.flatMap(({ id, rev, kind, fromId, toId, confidence, verified }) => {
+      if (kind !== 'confusable' && kind !== 'contrasts_with') return [];
+      if (fromId === toId || !kept.has(fromId) || !kept.has(toId)) return [];
+      return [{
+        from_kc_id: fromId, to_kc_id: toId, kind: 'confuses_with' as const,
+        weight: cognitionEdgeWeight(confidence), verified, ref: { id, rev },
+      }];
+    }),
+  };
+}
 
 export type GraphConceptNodeInput = {
   readonly conceptId: string;
@@ -32,6 +53,8 @@ export type GraphConceptMasteryNode = {
   readonly retrievability: number | null;
   readonly stabilityDays?: number;
   readonly crammingRisk?: boolean;
+  readonly beliefState?: CognitionBeliefSummary['state'];
+  readonly interferenceKind?: 'retrieval' | 'encoding';
   readonly fitStatus?: ParameterFitStatus;
   readonly masteryInterval?: readonly [number, number];
   readonly masteryProbability?: number;
@@ -91,6 +114,8 @@ export async function projectGraphConceptMastery(
         status: toGraphMasteryStatus(projection.state),
         retrievability: detail.retrievability,
         ...(detail.controlState?.cramming_risk === true ? { crammingRisk: true } : {}),
+        ...(detail.beliefState ? { beliefState: detail.beliefState } : {}),
+        ...(detail.beliefState === 'observed' ? projectInterference(detail.controlState) : {}),
         ...(detail.stabilityDays !== undefined ? { stabilityDays: detail.stabilityDays } : {}),
         ...(detail.fitStatus ? { fitStatus: detail.fitStatus } : {}),
         ...(detail.masteryInterval ? { masteryInterval: detail.masteryInterval } : {}),

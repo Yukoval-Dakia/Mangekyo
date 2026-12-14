@@ -28,7 +28,9 @@ export type KnowledgeGraphOverviewAccess = KnowledgeReadAccess & {
 };
 export type KnowledgeGraphNodeCounts = { readonly questions: number; readonly textbooks: number; readonly notes: number; readonly externalBlocks: number };
 export type KnowledgeGraphMastery = {
+  readonly beliefState?: 'observed' | 'prior_belief' | 'unknown';
   readonly crammingRisk?: boolean;
+  readonly interferenceKind?: 'retrieval' | 'encoding';
   readonly masteryCrossingAt?: string;
   readonly masteryInterval?: readonly [number, number];
   readonly fitStatus?: NonNullable<MasteryBeliefV2['parameter_fit']>['fit_status'];

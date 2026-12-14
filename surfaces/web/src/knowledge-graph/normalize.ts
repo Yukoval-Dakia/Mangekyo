@@ -1,4 +1,5 @@
 import { isRecord, pickString, readArray, readNumber } from '../shared/safe-values.ts';
+import { interferenceReader } from '../shared/interference.ts';
 import type { ContrastPairView, MotifCardView, ShellStripView } from './MotifContrastWidgets.tsx';
 import type {
   ConceptEvolutionCompression, EvolutionRef, EvolutionStep, HomedFragment,
@@ -81,7 +82,7 @@ function homedFragments(raw: unknown) {
   return items.length >= 2 ? { items } : undefined;
 }
 
-function normalizeNode(raw: unknown): KnowledgeGraphNode | null {
+function normalizeNode(raw: unknown, interference: ReturnType<typeof interferenceReader>): KnowledgeGraphNode | null {
   if (!isRecord(raw)) return null;
   const id = pickString(raw, 'id');
   if (!id) return null;
@@ -99,6 +100,7 @@ function normalizeNode(raw: unknown): KnowledgeGraphNode | null {
     mastery: {
       status,
       ...(observed && mastery.crammingRisk === true ? { crammingRisk: true } : {}),
+      ...(status !== 'unknown' ? interference(id, mastery) : {}),
       retrievability: typeof mastery.retrievability === 'number' ? mastery.retrievability : null,
       independentCount: readNumber(mastery.independentCount) ?? 0,
       basisRefs: refs(mastery.basisRefs ?? mastery.sourceRefs),
@@ -147,7 +149,8 @@ function normalizeProposal(raw: unknown): KnowledgeGraphPendingProposal | null {
 
 export function normalizeKnowledgeGraphResponse(raw: unknown): KnowledgeGraphResponse {
   const source = isRecord(raw) ? raw : {};
-  const nodes = readArray(source.nodes, normalizeNode);
+  const interference = interferenceReader(source);
+  const nodes = readArray(source.nodes, entry => normalizeNode(entry, interference));
   const nodeIds = new Set(nodes.map(node => node.id));
   return {
     asOf: pickString(source, 'asOf') ?? new Date().toISOString(),

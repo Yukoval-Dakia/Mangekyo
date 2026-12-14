@@ -11,7 +11,9 @@ export type { ConceptMasteryStatus } from './mastery.ts';
 export type ConceptMasteryBasisRef = { readonly id: FactId; readonly rev: Revision; readonly type: string };
 
 export type ConceptMasteryView = {
+  readonly beliefState?: 'observed' | 'prior_belief' | 'unknown';
   readonly crammingRisk?: boolean;
+  readonly interferenceKind?: 'retrieval' | 'encoding';
   readonly masteryCrossingAt?: string;
   readonly masteryInterval?: readonly [number, number];
   readonly fitStatus?: ParameterFitStatus;
@@ -31,6 +33,7 @@ export type ConceptAttemptEvidence = {
 
 export type ConceptForecastSignal = {
   readonly crammingRisk?: boolean;
+  readonly interferenceKind?: 'retrieval' | 'encoding';
   readonly interval?: readonly [number, number];
   readonly conceptId: FactId; readonly effectiveTick: Tick; readonly observedThrough: Tick;
   readonly probability: number; readonly crossingAt?: string; readonly basisRefs: readonly ConceptMasteryBasisRef[];
@@ -159,6 +162,8 @@ export function projectBatchConceptMastery(input: BatchConceptMasteryInput): Rea
     result.set(conceptId, {
       status: corrected.status, retrievability, independentCount: independent.length,
       ...(usableForecast?.crammingRisk === true ? { crammingRisk: true } : {}),
+      ...(usableForecast ? { beliefState: 'observed' as const } : {}),
+      ...(usableForecast?.interferenceKind ? { interferenceKind: usableForecast.interferenceKind } : {}),
       ...(usableForecast?.interval ? { masteryInterval: usableForecast.interval } : {}),
       ...(usableForecast?.crossingAt ? { masteryCrossingAt: usableForecast.crossingAt } : {}),
       ...(usableForecast?.fitStatus ? { fitStatus: usableForecast.fitStatus } : {}),
@@ -283,6 +288,7 @@ export function extractConceptForecastSignals(
         probability: row.probability, ...(row.crossingAt ? { crossingAt: row.crossingAt } : {}), basisRefs: row.basisRefs,
         ...(row.interval ? { interval: row.interval } : {}),
         ...(row.crammingRisk === true ? { crammingRisk: true } : {}),
+        ...(row.interferenceKind ? { interferenceKind: row.interferenceKind } : {}),
         ...(row.fitStatus ? { fitStatus: row.fitStatus } : {}),
       });
     }

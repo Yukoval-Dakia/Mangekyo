@@ -7,8 +7,8 @@ import type {
 } from '@mangekyo/kernel';
 import { eventAttributedKcIds, eventKcOutcome, formalItemCriteriaV2, type FormalCriterionOutcomeLike } from './evidence-slice-v2.ts';
 import {
-  arr, clip, DAY_MS, extractReleaseCriteriaByItem, num, parseCriterionMeta, parseProbInterval,
-  parseScoreText, parseTickOrZero, rec, str, summarizeCriteriaScore, ULID_RE, wideMasteryInterval,
+  arr, clip, cognitionEdgeWeight, DAY_MS, extractReleaseCriteriaByItem, num, parseCriterionMeta, parseProbInterval,
+  parseScoreText, parseTickOrZero, projectInterference, rec, str, summarizeCriteriaScore, ULID_RE, wideMasteryInterval,
 } from './mastery.ts';
 import {
   attemptHref, collectMisconceptions, summarizeAttempts, unassistedForReview, type AttemptItem,
@@ -29,6 +29,7 @@ export type RecordFlowMastery = {
   readonly retrievability: number | null; readonly evidenceCount: number;
   readonly beliefState?: 'observed' | 'prior_belief' | 'unknown';
   readonly crammingRisk?: boolean;
+  readonly interferenceKind?: 'retrieval' | 'encoding';
   readonly stabilityDays?: number | null; readonly priorBelief?: RecordFlowPriorBelief;
 };
 export type CognitionConceptEdgeKind = 'prereq_of' | 'confuses_with' | 'contrasts_with' | 'subskill_of' | 'encompasses';
@@ -406,13 +407,16 @@ function indexCognitionDerivation(val: Record<string, unknown>, deriv: RawFlowDe
     }
   };
   const putObs = (
-    kcId: string, score: number | null, rNow: number | null, ev: number, stab: number | null, cram: boolean, interval: unknown,
+    kcId: string, score: number | null, rNow: number | null, ev: number, stab: number | null,
+    ctrl: Record<string, unknown>, interval: unknown,
   ) => {
     if (score === null || rNow === null || score < 0 || score > 1 || rNow < 0 || rNow > 1 || ev <= 0) return;
+    const cram = ctrl.cramming_risk === true;
     put(kcId, {
       level: classifyFlowMastery(score, rNow, cram, interval), score, retrievability: rNow, evidenceCount: ev,
       beliefState: 'observed', ...(stab !== null ? { stabilityDays: stab } : {}),
-      ...(cram === true ? { crammingRisk: true } : {}),
+      ...(cram ? { crammingRisk: true } : {}),
+      ...projectInterference(ctrl),
     }, 2);
   };
   const putPrior = (kcId: string, reason: string, prior: Record<string, unknown>) => {
@@ -432,7 +436,7 @@ function indexCognitionDerivation(val: Record<string, unknown>, deriv: RawFlowDe
     const ctrl = rec(est.controlState);
     const ev = num(ctrl.n_indep) ?? (arr(est.evidenceRefs).length || Math.ceil(num(est.effectiveEvidence) ?? 0));
     return putObs(
-      kcId, num(est.masteryProb) ?? rNow, rNow, ev, num(est.stabilityDays) ?? num(ctrl.s_long), ctrl.cramming_risk === true, est.interval,
+      kcId, num(est.masteryProb) ?? rNow, rNow, ev, num(est.stabilityDays) ?? num(ctrl.s_long), ctrl, est.interval,
     );
   };
   const method = rec(val.method);
@@ -447,7 +451,7 @@ function indexCognitionDerivation(val: Record<string, unknown>, deriv: RawFlowDe
     if (str(b.state) !== 'observed') continue;
     const [score, ctrl] = [num(b.probability), rec(b.control_state)];
     const [ev, stab] = [num(ctrl.n_indep) ?? arr(b.evidence_refs).length, num(b.stability_days) ?? num(ctrl.s_long)];
-    putObs(kcId, score, num(b.r_now) ?? score, ev, stab, ctrl.cramming_risk === true, b.interval);
+    putObs(kcId, score, num(b.r_now) ?? score, ev, stab, ctrl, b.interval);
   }
   for (const raw of arr(val.state_vector)) {
     const row = rec(raw);
@@ -456,7 +460,7 @@ function indexCognitionDerivation(val: Record<string, unknown>, deriv: RawFlowDe
     const [rNow, ev] = [num(row.r_now), arr(row.evidence_refs).length || Math.ceil(num(row.effective_evidence) ?? 0)];
     const unc = rec(row.uncertainty);
     const interval = unc.kind === 'interval' ? [unc.low, unc.high] : undefined;
-    putObs(kcId, num(row.mastery_prob) ?? rNow, rNow, ev, num(row.stability_days), false, interval);
+    putObs(kcId, num(row.mastery_prob) ?? rNow, rNow, ev, num(row.stability_days), {}, interval);
   }
 }
 export function inferConceptKliProfile(fact: RawFlowFact | undefined, snap?: FlowGraphSnapshot): KliProfileV2 {
@@ -484,7 +488,7 @@ function cognitionEdges(facts: readonly RawFlowFact[], kept: ReadonlySet<string>
     if (seen.has(key)) continue;
     seen.add(key);
     edges.push({
-      from_kc_id: from, to_kc_id: to, kind, weight: Math.min(1, Math.max(0, num(d.weight) ?? num(d.confidence) ?? 0.8)),
+      from_kc_id: from, to_kc_id: to, kind, weight: cognitionEdgeWeight(num(d.weight) ?? d.confidence),
       verified: d.verified === true || Boolean(d.verification), ref: { id: f.id, rev: Math.max(1, f.rev) },
     });
   }

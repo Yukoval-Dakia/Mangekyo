@@ -8,7 +8,7 @@ import { indexLinksByQuestionRev } from '@mangekyo/module-learner/views/diagnosi
 import { eventAttributedKcIds, eventKcOutcome, formalItemCriteriaV2 } from '@mangekyo/module-learner/views/evidence-slice-v2';
 import { countsTowardWorkbookMastery } from './workbook-grading-rules.ts';
 import { extractConceptForecastSignals } from '@mangekyo/module-learner/views/knowledge-mastery';
-import { masteryCrossing } from '@mangekyo/module-learner/views/mastery';
+import { masteryCrossing, projectInterference } from '@mangekyo/module-learner/views/mastery';
 import { readParameterFitStatus, type RetentionForecast } from '@mangekyo/module-learner/views/retention';
 import { widenedRevOr } from '@mangekyo/module-learner/views/widened-rev';
 import type { FormalAssessmentValue } from './assessment-values.ts';
@@ -385,6 +385,7 @@ export function conceptForecastSignals(
       effectiveTick: view.effectiveTick, observedThrough: input.observedThrough, probability: estimate.probability,
       interval: estimate.interval,
       ...(estimate.controlState?.cramming_risk === true ? { crammingRisk: true } : {}),
+      ...projectInterference(estimate.controlState),
       ...(crossingAt ? { crossingAt } : {}), ...(estimate.bucket?.kcId ? { kcId: estimate.bucket.kcId } : {}),
       ...(fitStatus ? { fitStatus } : {}),
       paperQuestionIds: ref ? [`${ref.id}:${ref.rev}`] : [],

@@ -12,6 +12,7 @@ import { shadowCognitionEvent } from '@mangekyo/module-activity/views/shadow-obs
 import { busWitnessOf } from '@mangekyo/module-activity/views/validation';
 import { extractDiscipline, readAuthorizedKnowledgeGraph } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { projectBatchConceptMastery } from '@mangekyo/module-learner/views/knowledge-mastery';
+import { graphMasteryConceptGraph } from '@mangekyo/module-learner/views/graph-mastery';
 import { busWitnessKey } from '@mangekyo/module-learner/views/memory-evidence';
 import { checkStudioExternalFact, createExternalSourceReader, verifyExternalSourceFact } from '../core/external-source-host.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
@@ -139,6 +140,7 @@ export async function readMasterySnapshot(
   const cognition = python
     ? await projectGraphMastery({
         tx, links: graph.questionConceptLinks, read, isUnavailable: isFactUnavailable,
+        conceptGraph: graphMasteryConceptGraph(conceptIds, graph.edges),
         evidence: { attempts, incompleteConceptIds, ...(windowTruncated ? { windowTruncated } : {}) },
         auxiliaryEvidence,
         scope: { learner: tx.learner, purpose: use, recipientId: tx.learner, asOf, clockWatermark: await readLearnerClock(tx) },
