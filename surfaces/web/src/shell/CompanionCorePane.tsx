@@ -146,10 +146,11 @@ export function CompanionCorePane({
   const prompt = session?.status === 'pending' ? chat.prompt : undefined;
   const pending = busy || binding || scratchUi.sending || (session?.status === 'pending' && !prompt);
   const thread = useRef<HTMLOListElement>(null);
+  const notices = useRef<HTMLDivElement>(null);
   const pageFeed = useCallback(() => {
     const composer = textarea.current?.form;
     if (!composer) return;
-    const last = thread.current?.lastElementChild;
+    const last = notices.current?.lastElementChild ?? thread.current?.lastElementChild;
     const reply = last?.querySelector('.companion-turn');
     // Diagrams, artifacts and expanded evidence can follow the last paragraph.
     const block = reply && [...reply.children].findLast(el =>
@@ -380,6 +381,8 @@ export function CompanionCorePane({
   const sourceAsk = activeFocus?.sourceAsk;
   const jump = <JumpToLatestButton visible={showJumpToLatest}
     onClick={() => scrollToBottom(!isPage)} />;
+  const confirmation = !pending && !turnScoped && motif && !quote && latest &&
+    <MotifNoteConfirmation key={latest.turnId} anchor={motif} turn={latest} />;
   const threadContent = <>
     {sourceAsk && <SourceInquiry source={sourceAsk} busy={pending || fatalLock || Boolean(chat.retryOperation)}
       recipient={route?.accountRevision && !sendBlocked && !routeChanged ? recipient : null}
@@ -433,11 +436,9 @@ export function CompanionCorePane({
         </ol>
       </>
     )}
-    {!pending && !turnScoped && motif && !quote && latest && (
-      <MotifNoteConfirmation key={latest.turnId} anchor={motif} turn={latest} />
-    )}
-    {!isPage && jump}
-    <div className={isPage ? 'chat-notices' : 'desk-lens-notices'}>
+    {!isPage && <>{confirmation}{jump}</>}
+    <div ref={notices} className={isPage ? 'chat-notices' : 'desk-lens-notices'}>
+      {isPage && confirmation}
       {unavailable && <RecoveryGuide status={session?.status === 'unknown' ? 'unknown' : 'failed'}
         detail={session?.error} resendLabel="重新发送" resendDisabled={pending}
         onOpenLink={onNavigate ? href => onNavigate(href) : undefined} onResend={() => {

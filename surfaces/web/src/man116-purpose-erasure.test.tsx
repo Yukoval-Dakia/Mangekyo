@@ -185,6 +185,30 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     const lineTop = end - 80 - move.mock.lastCall![1]!;
     expect(lineTop).toBeGreaterThanOrEqual(60);
     expect(lineTop + 24).toBeLessThanOrEqual(130);
+    end = lineTop + 80;
+    await scroll();
+    end += 20;
+    await scroll();
+    move.mockClear();
+    end += 30;
+    await act(async () => { window.dispatchEvent(new Event('resize')); });
+    expect(move).not.toHaveBeenCalled();
+    expect(jump()).toBeTruthy();
+    expect(fetchLog.some(call => call.url.endsWith('/answers'))).toBe(false);
+    await view.unmount();
+  });
+
+  it('MAN-380 失败时跟随到重试操作，跳转本身不重发', async () => {
+    const view = await mountComponent(createElement(CompanionCorePane, { mode: 'page', settings, initial: {
+      id: MATERIAL, caseId: 'companion', currentTurnId: 't1', status: 'failed', pendingAnswer: '待重试', turns: [],
+    } }));
+    const root = view.container, bottom = window.innerHeight - 200;
+    vi.spyOn(root.querySelector('form')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, bottom, 320, 200));
+    vi.spyOn(root.querySelector('.recovery-guide')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, bottom, 320, 112));
+    const move = vi.spyOn(window, 'scrollBy').mockImplementation(() => {});
+    await act(async () => { window.dispatchEvent(new Event('scroll')); });
+    await clickElement(root.querySelector('.m3-jump-latest')!);
+    expect(move).toHaveBeenCalledWith(0, 112);
     expect(fetchLog.some(call => call.url.endsWith('/answers'))).toBe(false);
     await view.unmount();
   });

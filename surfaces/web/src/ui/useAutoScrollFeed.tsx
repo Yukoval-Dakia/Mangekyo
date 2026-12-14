@@ -52,8 +52,8 @@ export function useAutoScrollFeed({ containerRef, pageFeed, active = true, thres
     if (!page) return;
     const { visible, offset } = pagePosition(page);
     if (fromScroll) {
-      // Scrolling past the conversation into history suspends following, even while the reply is still readable.
-      pinnedRef.current = visible && (offset >= -threshold || window.scrollY === 0);
+      // A small upward scroll can leave the centred line visible. Resume only at the target.
+      pinnedRef.current = visible && offset <= 1 && (offset >= -threshold || window.scrollY === 0);
     } else if (pinnedRef.current && !visible && Math.abs(offset) > 1) {
       window.scrollBy(0, offset);
       return setIsAtBottom(pagePosition(page).visible);
