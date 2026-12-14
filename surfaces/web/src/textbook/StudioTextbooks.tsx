@@ -29,7 +29,9 @@ type ShelfPage = {
 };
 type Shelf = {
   pages: ShelfPage[]; enabled?: boolean; hasLearningBasis?: boolean;
-  preparing?: { title: string; reason: UpdateSource } | null; recommendedTopics?: { id: string; title: string }[];
+  bootstrapFailure?: { at?: string } | null;
+  preparing?: { title: string; reason: UpdateSource; jobId?: string } | null;
+  recommendedTopics?: { id: string; title: string }[];
 };
 
 const pagePath = (id: string) => '/textbooks/page' + link({ id });
@@ -117,12 +119,15 @@ export default function StudioTextbooks({
   const [bgJob, setBgJob] = useState<DurableJobRecord<GenerateTextbookResponse> | null>(null);
   const [pollPaused, setPollPaused] = useState<'timeout' | 'unreachable' | null>(null);
   const [jobCheckSeq, setJobCheckSeq] = useState(0);
+  const [bootstrapRetry, setBootstrapRetry] = useState<'idle' | 'pending' | 'failed'>('idle');
+  const [bootstrapJob, setBootstrapJob] = useState<string>();
   const intent = useRef<{ key: string; id: string } | null>(null);
   const submitAbort = useRef<AbortController | null>(null);
   const hadProgressRef = useRef(false);
   const kicked = useRef(false);
   const shelf = index.data;
   const hasActiveBgJob = bgJob?.status === 'running';
+  const failedBootstrap = shelf?.enabled !== false && Boolean(shelf?.bootstrapFailure);
   const progress = shelf?.enabled !== false && shelf?.preparing?.title?.trim() && SOURCES[shelf.preparing.reason] ? shelf.preparing : null;
   const shelfProgressKey = shelf
     ? `${shelf.pages.map(p => `${p.id}:${p.rev}`).join(',')}|${progress?.title ?? ''}:${progress?.reason ?? ''}`
@@ -137,7 +142,22 @@ export default function StudioTextbooks({
 
   useEffect(() => () => submitAbort.current?.abort(), []);
 
+  async function retryBootstrap() {
+    if (bootstrapRetry === 'pending') return;
+    kicked.current = true;
+    setBootstrapRetry('pending');
+    setPollPaused(null);
+    try {
+      await runResearchMaintenance(undefined, 'retryBootstrap');
+      setBootstrapRetry('idle');
+      index.reload();
+    } catch {
+      setBootstrapRetry('failed');
+    }
+  }
+
   useEffect(() => {
+    if (failedBootstrap || bootstrapRetry !== 'idle' || bootstrapJob || hadProgressRef.current) return;
     if (!active || editor || !shelf?.enabled || !shelf.hasLearningBasis || shelf.pages.length || progress || hasActiveBgJob || kicked.current) {
       return;
     }
@@ -147,7 +167,29 @@ export default function StudioTextbooks({
       .then(() => { if (alive) index.reload(); })
       .catch(() => undefined);
     return () => { alive = false; };
-  }, [active, editor, shelf?.enabled, shelf?.hasLearningBasis, Boolean(shelf?.pages.length), Boolean(progress), hasActiveBgJob]);
+  }, [
+    active, editor, shelf?.enabled, shelf?.hasLearningBasis, Boolean(shelf?.pages.length), Boolean(progress),
+    hasActiveBgJob, failedBootstrap, bootstrapRetry, bootstrapJob,
+  ]);
+
+  // 首批起草可能跨过轮询上限或两次模型调用间的空档。跟随已获准的作业直到终态，再读一次书架。
+  const preparingJob = progress?.jobId;
+  useEffect(() => {
+    if (preparingJob) setBootstrapJob(preparingJob);
+    else if (failedBootstrap || shelf?.pages.length || shelf?.enabled === false) setBootstrapJob(undefined);
+  }, [preparingJob, failedBootstrap, shelf?.pages.length, shelf?.enabled]);
+  useEffect(() => {
+    if (!active || editor || !bootstrapJob) return;
+    const ctrl = new AbortController();
+    const refresh = () => {
+      if (ctrl.signal.aborted) return;
+      setBootstrapJob(undefined);
+      setPollPaused(null);
+      index.reload();
+    };
+    void subscribeDurableJobEvents(bootstrapJob, undefined, ctrl.signal).then(refresh, refresh);
+    return () => ctrl.abort();
+  }, [active, editor, bootstrapJob, index.reload]);
 
   useEffect(() => {
     if (!active || editor) return;
@@ -252,6 +294,7 @@ export default function StudioTextbooks({
   if (editor) return (<><ReadState resource={index} />{shelf && <TextbookWorkspace pages={shelf.pages} />}</>);
 
   const pages = shelf?.pages ?? [];
+  const showRetry = failedBootstrap && !progress && !hasActiveBgJob && !bootstrapJob && bootstrapRetry !== 'pending';
   const subjects = [...new Set(pages.map(subjectOf))];
   const forms = [...new Set(pages.map(p => FORMS[p.form ?? 'note']))];
   const filters = [...new Set([...(subjects.length >= 2 ? subjects : []), ...(forms.length >= 2 ? forms : [])])];
@@ -326,13 +369,22 @@ export default function StudioTextbooks({
         )
       )}
       {shelf && !pages.length && (
-        shelf.hasLearningBasis ? (
+        shelf.hasLearningBasis || failedBootstrap ? (
           <section className="m3-card tb-shelf-start">
-            <p role="status">
-              {!pollPaused && progress?.reason === 'goal' ? '教研团已收到你的学习目标，正在为你准备首批章节…'
-                : !pollPaused && progress ? '教研团正在为你准备首批章节…'
-                : shelf.enabled ? '你可以先从已有的学习内容开始。' : '你可以按主题生成章节。'}
-            </p>
+            {showRetry ? (
+              <Banner action={
+                <Button type="button" variant="tonal" size="sm" disabled={busy} onClick={retryBootstrap}>重新起草</Button>
+              }>
+                {bootstrapRetry === 'failed' ? '这次没能完成起草，稍后可以再试。' : '首批活教材暂时没整理出来，可以再试一次。'}
+              </Banner>
+            ) : (
+              <p role="status">
+                {bootstrapRetry === 'pending' ? '教研团正在重新起草首批活教材…'
+                  : !pollPaused && progress?.reason === 'goal' ? '教研团已收到你的学习目标，正在为你准备首批章节…'
+                  : !pollPaused && (progress || bootstrapJob) ? '教研团正在为你准备首批章节…'
+                  : shelf.enabled ? '你可以先从已有的学习内容开始。' : '你可以按主题生成章节。'}
+              </p>
+            )}
             {!!shelf.recommendedTopics?.length && (
               <>
                 <p>或先点一个你现在最想看的主题</p>

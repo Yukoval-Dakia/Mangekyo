@@ -233,6 +233,72 @@ studioPgTest('bootstraps fresh summary-less goal via subset proposal and trips c
   expect(await maintenance.run({ eventTrigger: 'goal_established', now: () => new Date(t0 + 121 * 60_000) })).toMatchObject({ ran: true, authoredTextbookPages: 1, zeroOutputStreak: 0 });
 });
 
+studioPgTest('MAN-278 首批教材失败可见，显式重试穿过两层熔断并保留学科与暂停边界', async db => {
+  const [activity, companion, content, plan] = await loadStudioTestModules('activity', 'companion', 'content', 'plan');
+  const { sendAs: send } = studioTestCommands(db, [activity, content, plan], 'mt-bootstrap-retry', 'teaching');
+  const carePause = openCarePause(db, companion);
+  const goal = { id: factId(stableId('retry-goal')), data: { text: '复习动量守恒' } };
+  await send('activity.setStudyGoal', 'goal', goal, 'learner', 'storage');
+  for (const [title, subject] of [['动量守恒', '物理'], ['免疫调节', '生物'], ['氧化还原', '化学']] as const) {
+    await send('activity.saveWorkspaceEntry', title, {
+      id: factId(stableId('retry', title)), purpose: 'teaching', basis: [],
+      entry: { kind: 'concept', title, body: title + '的定义', tags: ['学科：' + subject], links: [] },
+    });
+  }
+  const observer = openKnowledgeMaintenance(db, { activity, content, carePause });
+  const targets: string[][] = [];
+  const shelves: Awaited<ReturnType<typeof observer.shelf>>[] = [];
+  let attempts = 0;
+  const maintenance = openKnowledgeMaintenance(db, {
+    activity, content, carePause,
+    loadProvider: async () => ({ ...provider, baseUrl: 'https://api.example.com/v1', apiKey: 'test' }),
+    agent: async ctx => {
+      targets.push([...(ctx.textbookTarget?.conceptIds ?? [])]);
+      shelves.push(await observer.shelf(true));
+      if (targets.length === 4) throw new AuthoringError('model_failed', '模拟规划失败');
+      return {
+        proposal: { shouldAct: false, rationale: '首批教材', suggestedEdges: [], suggestedSummaryUpdates: [] },
+        usage: { model: provider.model, durationMs: 1 },
+      };
+    },
+    authorTextbook: async ctx => {
+      if (++attempts <= 3) throw new AuthoringError('model_failed', '模拟失败');
+      return {
+        draft: { mode: 'full', title: ctx.topic, summary: '碰撞前后', tags: [], sourceIds: [], sections: [
+          { kind: 'overview', heading: '要点', body: '先选择研究对象。' },
+          { kind: 'pitfall', heading: '易错', body: '注意动量的方向。' },
+        ] },
+        usage: { model: provider.model, durationMs: 1 },
+      };
+    },
+  });
+  const t = Date.now();
+  const retry = (ms: number) => maintenance.run({ retryBootstrap: true, jobId: 'job-278', now: () => new Date(t + ms) });
+  expect(await maintenance.run({ now: () => new Date(t) })).toMatchObject({
+    reason: 'empty_textbook_bootstrap', failureCodes: ['model_failed'], authoredTextbookPages: 0,
+  });
+  expect((await observer.shelf(true)).bootstrapFailure).toEqual({ at: new Date(t).toISOString() });
+  expect((await observer.shelf(false)).bootstrapFailure).toBeNull();
+  expect(await maintenance.run()).toMatchObject({ ran: false, reason: 'no_maintenance_needed' });
+  await carePause.pause('pause-retry');
+  expect((await observer.shelf(true)).bootstrapFailure).toBeNull();
+  expect(await retry(1)).toMatchObject({ ran: false, reason: 'care_paused' });
+  await carePause.resume();
+  await retry(2);
+  await retry(3);
+  expect((await observer.shelf(true)).bootstrapFailure).toEqual({ at: new Date(t + 3).toISOString() });
+  expect(await maintenance.run()).toMatchObject({ ran: false, reason: 'circuit_breaker_open' });
+  expect(await retry(4)).toMatchObject({ ran: false, reason: 'model_failed' });
+  expect((await observer.shelf(true)).bootstrapFailure).toEqual({ at: new Date(t + 4).toISOString() });
+  expect(await retry(5)).toMatchObject({ ran: true, reason: 'empty_textbook_bootstrap', authoredTextbookPages: 1 });
+  expect(targets).toEqual(Array(5).fill([stableId('retry', '动量守恒')]));
+  for (const shelf of shelves) expect(shelf).toMatchObject({ preparing: { title: '动量守恒' }, bootstrapFailure: null });
+  expect(shelves.at(-1)?.preparing).toMatchObject({ jobId: 'job-278' });
+  expect((await observer.shelf(false)).bootstrapFailure).toBeNull();
+  expect((await observer.shelf(true)).bootstrapFailure).toBeNull();
+  expect(await retry(6)).toMatchObject({ ran: false, reason: 'no_maintenance_needed' });
+});
+
 studioPgTest('replays knowledge maintenance idempotently for the same requestId', async db => {
   const [activity, companion, content, plan] = await loadStudioTestModules('activity', 'companion', 'content', 'plan');
   const { send } = studioTestCommands(db, [activity, companion, content, plan], 'mt-retry', 'teaching');

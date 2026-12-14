@@ -1,3 +1,5 @@
+import { examScopeTitle } from '@mangekyo/contracts';
+import { extractDiscipline } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import {
   projectRecordFlow, type FlowGraphSnapshot, type RawFlowFact, type RecordFlowMasteryLevel, type RecordFlowView,
 } from '@mangekyo/module-learner/views/record-flow';
@@ -270,6 +272,35 @@ export function textbookMaintenanceTopics(input: MaintenanceBuildInput, goal?: T
   );
 }
 
+function textbookDiscipline(snap: FlowGraphSnapshot, id: string) {
+  const data = asRecord(snap.factsById.get(id)?.data);
+  const links = [...(snap.upstreamById.get(id) ?? []), ...(snap.neighborsById.get(id) ?? [])];
+  const disciplines = new Set(links.map(link => link.targetId).filter(key => isAssetKind(snap.factsById.get(key), 'discipline')));
+  if (disciplines.size > 1) return null;
+  const key = [...disciplines][0] || trimmedStr(data.disciplineId);
+  const node = snap.factsById.get(key);
+  const title = isAssetKind(node, 'discipline') ? trimmedStr(asRecord(node?.data).title) : '';
+  const label = title || extractDiscipline(data) || key;
+  return { key, subject: examScopeTitle(label).toLowerCase() };
+}
+
+function bootstrapScope(snap: FlowGraphSnapshot, first: string, concepts: readonly MaintenanceConceptInput[], sources: string[]) {
+  const scope = textbookDiscipline(snap, first);
+  const matches = (id: string, source: boolean) => {
+    const other = textbookDiscipline(snap, id);
+    if (!other || !scope) return false;
+    // 直接关联的错题、材料常无学科标注。若有明确标注，仍须与主概念一致。
+    if (source && !other.subject) return true;
+    // 两个确定的学科节点不能仅凭同名合并。无学科标注的旧概念仍可彼此配对。
+    return scope.key && other.key ? scope.key === other.key : scope.subject === other.subject;
+  };
+  const peer = concepts.find(({ id }) => id !== first && matches(id, false));
+  return {
+    conceptIds: peer ? [first, peer.id] : [first],
+    sourceIds: [...new Set(sources)].filter(id => matches(id, true)).slice(0, 6),
+  };
+}
+
 export function chooseTextbookMaintenanceTarget(
   snap: FlowGraphSnapshot,
   input: MaintenanceBuildInput,
@@ -307,8 +338,8 @@ export function chooseTextbookMaintenanceTarget(
     const first = conceptSources[0]!;
     if (concepts[1] || first.independentCount >= 2) {
       return {
-        title: first.concept.title, conceptIds: concepts.slice(0, 2).map(c => c.id),
-        sourceIds: [...new Set([...first.mistakes, ...first.materials])].slice(0, 6),
+        title: first.concept.title,
+        ...bootstrapScope(snap, first.concept.id, concepts, [...first.mistakes, ...first.materials]),
         goalId: goal.id, goalRevision: goal.rev, reason: 'goal',
       };
     }
@@ -529,7 +560,9 @@ export function buildMaintenanceContext(input: MaintenanceBuildInput, options: M
   const { validEdges, normalizedPages } = graph;
   const maxConcepts = Math.max(1, Math.min(32, cap(options.maxConcepts, MAX_CONCEPTS)));
   const maxSignals = Math.max(1, Math.min(20, cap(options.maxSignals, MAX_SIGNALS)));
-  const selectedConcepts = selectConcepts(graph, input.textbookTarget, maxConcepts);
+  const bootstrap = trigger === 'empty_textbook_bootstrap' ? input.textbookTarget : undefined;
+  const selectedConcepts = selectConcepts(graph, input.textbookTarget, maxConcepts)
+    .filter(c => !bootstrap || bootstrap.conceptIds.includes(c.id));
   const selectedIds = new Set(selectedConcepts.map(c => c.id));
   const selectedEdges = validEdges
     .filter(e => selectedIds.has(e.fromId) && selectedIds.has(e.toId))
@@ -543,7 +576,8 @@ export function buildMaintenanceContext(input: MaintenanceBuildInput, options: M
     trigger, basisDigest: basis.basisDigest,
     ...(input.eventTrigger ? { eventTrigger: input.eventTrigger } : {}),
     ...(input.textbookTarget ? { textbookTarget: input.textbookTarget } : {}),
-    concepts: selectedConcepts, edges: selectedEdges, recentSignals: selectSignals(input, maxSignals),
+    concepts: selectedConcepts, edges: selectedEdges,
+    recentSignals: selectSignals(input, maxSignals).filter(s => !bootstrap || bootstrap.sourceIds.includes(s.id)),
     ...(textbookPages.length ? { textbookPages } : {}),
   };
 }

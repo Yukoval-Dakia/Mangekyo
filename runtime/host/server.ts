@@ -63,7 +63,7 @@ import {
   backgroundExtractionRecipient, bindLiftCommand, correctionRetestDeriver, createDefaultCorrectionAuthority,
   createModelCompetitionScheduler, createStudioPreSubmitAuthority,
   isRetentionSlot, openKnowledgeMaintenance, openPlaybookEffectiveness, openResearch, openRetention,
-  openRetentionComparison, openStandingMandates, openTransparency, prepareClassroomHandout,
+  openRetentionComparison, openStandingMandates, openTransparency, parseBootstrapRetry, prepareClassroomHandout,
   reopenRetentionPairs, retentionComparisonWork, runWeeklyLiftV2, type UnderstandingTransport,
 } from './research/index.ts';
 import { openPlaybookDistiller, type LiftRecomputeResult } from './research/playbook-lift-runner.ts';
@@ -309,9 +309,15 @@ const durableJobs = openDurableJobs(db, {
     },
     research_maintenance: {
       lane: 'bg-staff-speculative',
+      prepare: async input => {
+        parseBootstrapRetry(input.retryBootstrap, input.force === true || input.eventTrigger !== undefined);
+        const requestId = typeof input.requestId === 'string' && input.requestId.trim() || crypto.randomUUID();
+        return { requestId, input };
+      },
       run: ctx =>
         maintenance.run({
-          force: ctx.input.force !== false, requestId: ctx.requestId, signal: ctx.signal,
+          force: ctx.input.force !== false, retryBootstrap: ctx.input.retryBootstrap === true,
+          requestId: ctx.requestId, jobId: ctx.id, signal: ctx.signal,
           ...(Array.isArray(ctx.input.sources) ? { sources: ctx.input.sources as AgentSource[] } : {}),
           ...(typeof ctx.input.eventTrigger === 'string'
             ? { eventTrigger: ctx.input.eventTrigger as MaintenanceEventTrigger }

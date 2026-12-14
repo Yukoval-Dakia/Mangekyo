@@ -37,6 +37,7 @@ export function quietReason(error: unknown): string | undefined {
 
 type AgentStep = {
   skillId: string;
+  retryBootstrap?: boolean;
   basisDigest: string;
   signal: AbortSignal;
   sources?: readonly AgentSource[];
@@ -84,7 +85,8 @@ async function execute<T>(
   };
   await host.snapshot(async tx => {
     await check(tx);
-    if ((await strikes(tx) ?? 0) >= 3) throw new RequestError(409, '等待新的学习依据。', 'circuit_breaker_open');
+    if (!step.retryBootstrap && (await strikes(tx) ?? 0) >= 3)
+      throw new RequestError(409, '等待新的学习依据。', 'circuit_breaker_open');
   });
   // Same-worker preemption is synchronous via the Temporal lane signal. Also observe changes committed by other workers.
   let checking = false;
