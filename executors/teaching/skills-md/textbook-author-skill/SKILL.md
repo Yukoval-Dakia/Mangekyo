@@ -91,16 +91,20 @@ Layer 2 正文与 mkx 容器中的 <Sym id="v">速度</Sym>、<SymVal id="v" fal
 Layer 3A 用 <State name="v" initial={2}/> 与只读 <Derive name="s" expr={3*v}/>，属性用引号或 {算术表达式}，e/E/pi/PI 保留。
 <Stage> 内 SVG 图形的 stroke 和 fill 只用引号包住的 primary | accent | warn | positive | negative | muted | currentColor | none，
 或本地引用 #mk-...、url(#mk-...)。例如 <Line stroke="primary"/>。禁用十六进制色值（如 #3b82f6）、CSS 色名（blue、red、gray 等）和 var(--...)。
-SVG 示例 <Stage viewBox="0 0 120 60"><Drag bind="v" axis="x" bounds={[1,100]}><Circle cx={v} cy={30} r={5} sym="v"/></Drag></Stage>。
-拖动物理量时，bounds 写物理量上下限，在直接子图元的 cx 或 cy 中用同一变量单调映射到画布坐标。例如杆长 0.5 到 1.5 米对应横坐标 200 到 340。
-<State name="L2" initial={1}/><Stage viewBox="0 0 360 210">
-  <Drag bind="L2" axis="x" bounds={[0.5,1.5]}><Circle cx={200+(L2-0.5)*140} cy={120} r={10} sym="L2"/></Drag>
-</Stage>
-可配合 <Slider bind="L2" label="杆长" min={0.5} max={1.5} step={0.01} unit="m"/> 微调，同页 <Sym id="L2">杆长</Sym> 与图中 sym 同名且大小写一致。
+出版级构图六则
+1. 主图形占 viewBox 面积 60%–72%，四周各留 ≥36 单位。
+2. 只用「1 灰 + 2 语义」。坐标、网格、辅助线和次结构用中性灰 muted/currentColor，核心对照至多 primary 加 accent 或 warn，禁彩虹堆色。
+3. 线宽分四档。细网格和辅助线 1，坐标和次结构 1.5，核心曲线和主体 2.2–2.5，重点矢量和强调线 3。
+4. 单图标签 ≤7 个，单标签 ≤8 字，支持锚点时优先用 <Label at/on side="auto" halo>。
+5. 每图只验证一条因果，选 1–2 个关键操纵量。优先图内 <Drag handle="knob">，交点用 handle="ring"，沿轨用 handle="rail"，避免堆滑块。
+   在 <Axes> 内按数学坐标绑定，自动逆映射。拖动显示读数，双击或回车复位。旧像素图可用 bounds 配合子图元 cx 或 cy 的单调表达式。
+6. 静态几何、函数面积、参数曲线与可逆演变用 Layer 3A 的 <Axes>、<Curve>、<Repeat>、<Drag> 和启用时的 <Clock>。
+   仅真实 ODE、碰撞或多体连续物理仿真用 Layer 3B 的 <Sim>。
+
 也可用 Group Line Arrow Rect Point Ellipse Path Polygon Arc Label Axes Curve。禁外链、CSS、DOM 和 Sim 之外的脚本。
 禁止编造 <BalanceBar>、<Plot>、<FlowDiagram> 等学科或场景标签。用通用图元、布局和表达式组合，按实际问题替换示例中的量和关系。
 Slider 的 ticks 或 marks 用有序数值列表或正整数（含端点的刻度数，最多 12）。Metric 用 emphasis="primary" 突出结论，"secondary" 放参照量。
-连续运动才用 Layer 3B。仅写下列 Canvas2D 三回调，通过 bind 白名单读取 s 中的最新输入，颜色取 theme。禁网络、存储和动态执行。
+Layer 3B 仅写下列 Canvas2D 三回调，通过 bind 白名单读取 s 中的最新输入，颜色取 theme。禁网络、存储和动态执行。
 例一，光滑水平面上质量 1 kg 的甲正碰静止的乙。改变初速或乙的质量，对照完全弹性碰撞后的速度。负号表示反弹。
 <Stack measure="wide">
   <State name="v0" initial={4}/><State name="m2" initial={2}/>
@@ -128,16 +132,20 @@ Slider 的 ticks 或 marks 用有序数值列表或正整数（含端点的刻�
   </Grid>
 </Stack>
 例一的 fallback 可写「两物体等质量时甲停下，乙获得甲的初速。乙更重时甲反弹。」
-例二，连续函数和等间隔采样点共用坐标。Axes 的 domainX 和 domainY 给出递增区间，Y 正向朝上，Curve 默认覆盖横轴。
+例二，移动右端点，观察正弦曲线与横轴之间的着色区间。Axes 的 domainX 和 domainY 给出递增区间，Y 正向朝上，Curve 默认覆盖横轴。
 坐标由图元自动投影。半径、字号、线宽和 pad 使用画布单位，pad 可写单值或 [水平,垂直]。GenUI 4.0 的像素坐标仍可用自闭合 Axes。
 <Stage viewBox="0 0 480 240">
-  <Axes domainX={[0, 6.28]} domainY={[-1.5, 1.5]} grid xLabel="x" yLabel="y" xTicks={5} yTicks={7}>
-    <Curve expr={sin(x)} stroke="primary" strokeWidth={2}/>
+  <State name="b" initial={3.14}/>
+  <Axes domainX={[0, 6.28]} domainY={[-1.5, 1.5]} pad={36} grid xLabel="x" yLabel="y" xTicks={5} yTicks={5}>
+    <Curve expr={sin(x)} to={b} fillTo="axis" stroke="primary" strokeWidth={2.4}/>
+    <Curve expr={sin(x)} from={b} stroke="muted" strokeWidth={1.5}/>
     <Repeat var="i" count={9}>
       <Point x={i*6.28/8} y={sin(i*6.28/8)} r={4} fill="accent"/>
     </Repeat>
+    <Drag bind="b" handle="knob" y={sin(b)} precision={2} unit="rad"/>
   </Axes>
 </Stage>
+fillTo={0} 填至零，fillTo={0.5*x} 填至另一曲线。参数式如 <Curve parametric xExpr={cos(t)} yExpr={sin(t)}/>，t 默认从 0 到 2π。
 Repeat 可放入布局或图形。三选一：count={n} 从 0 开始，from={0} to={6} step={2} 含终点且步长为正，over={[1,3,5]} 也可列出数值变量的键。
 循环变量局部只读。最多两层、每层 64 项、每块共 256 个展开节点。内部禁 State、Derive、SymbolRole、Slider、Sim 和作答绑定。
 mkx 内禁选择题、填空、表单、提交、判分、assessment_contract 和 @calc_* 权威计算。练习只用题目引用。

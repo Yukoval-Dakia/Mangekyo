@@ -278,6 +278,57 @@ describe('MAN-317 wide Stage and physical drag axes', () => {
   });
 });
 
+it('MAN-359 closes each finite area against its own reversed baseline and projects parametric samples', async () => {
+  await diagram(stage('<Curve expr={x} to={2} samples={2} fillTo={0} stroke="primary"/>' +
+    '<Curve expr={1/x} from={-2} to={2} samples={4} fillTo={0.5*x}/>' +
+    '<Axes domainX={[0,2]} domainY={[1,5]} pad={10}>' +
+    '<Curve xExpr={t} yExpr={1+t*t} from={0} to={2} samples={2} fillTo="axis"/></Axes>' +
+    '<Curve parametric xExpr={t} yExpr={t} samples={9999}/>'));
+  const areas = mounted.container.querySelectorAll('.mkx-curve-area');
+  expect(areas[0]?.getAttribute('d')).toBe('M0 0 L1 1 L2 2 L2 0 L1 0 L0 0 Z');
+  expect(areas[0]?.getAttribute('fill')).toBe('var(--primary)');
+  expect(areas[0]?.nextElementSibling?.getAttribute('fill')).toBe('none');
+  expect(areas[1]?.getAttribute('d')).toBe('M-2 -0.5 L-1 -1 L-1 -0.5 L-2 -1 Z M1 1 L2 0.5 L2 1 L1 0.5 Z');
+  expect(areas[2]?.getAttribute('d')).toBe('M10 90 L50 70 L90 10 L90 90 L50 90 L10 90 Z');
+  expect(find('svg > g > path:last-child').getAttribute('d')?.match(/[ML]/g)).toHaveLength(512);
+});
+
+it('MAN-359 drags in math units, shows a transient readout and restores initial state', async () => {
+  const store = await diagram(stage('<Axes domainX={[0,10]} domainY={[0,10]} pad={10}>' +
+    '<Drag bind="x" handle="knob" readout precision={1} unit="m"/>' +
+    '<Drag bind="x" axis="y" handle="rail" readout="false"/></Axes>'));
+  const drag = dragHandle();
+  const x = () => store.getSnapshot('lesson').values.x;
+  expect(find('.mkx-drag-rail[y1="90"][y2="10"]')).toBeTruthy();
+  await pointer(drag, 'pointerdown', 240, 120);
+  await pointer(drag, 'pointermove', 140, 120);
+  expect(x()).toBe(3.75);
+  expect(find('[data-dragging] .mkx-drag-readout').textContent).toBe('3.8 m');
+  await pointer(drag, 'pointerup', 140, 120);
+  expect(find('.mkx-drag-readout')).toBeNull();
+  await act(async () => { drag.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
+  expect(x()).toBe(10);
+  await pressKey(drag, 'ArrowLeft');
+  expect(x()).toBeCloseTo(9.9);
+  await pressKey(drag, 'Enter');
+  expect(x()).toBe(10);
+});
+
+it('MAN-359 follows a directly bound point with a ring and resets both axes', async () => {
+  const store = await diagram(stage('<Axes domainX={[0,40]} domainY={[0,40]} pad={10}>' +
+    '<Drag bind={["x","y"]} handle="ring"><Circle cx={x} cy={y} r={3}/></Drag></Axes>'));
+  const drag = dragHandle();
+  const hit = find('[data-handle="ring"] .mkx-drag-hit');
+  expect(hit.getAttribute('stroke-width')).toBe('46');
+  await pointer(drag, 'pointerdown', 120, 120);
+  await pointer(drag, 'pointermove', 160, 40);
+  expect(hit.getAttribute('cy')).toBe('10');
+  expect(find('.mkx-drag-readout').textContent).toBe('(20, 40)');
+  await pointer(drag, 'pointerup', 160, 40);
+  await pressKey(drag, 'Enter');
+  expect(store.getSnapshot('lesson').values).toMatchObject({ x: 10, y: 20 });
+});
+
 it('MAN-310 maintains a static role on prose, math and shapes across focus, conflict and removal', async () => {
   const store = createPageDocStateStore();
   const source = [

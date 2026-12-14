@@ -117,6 +117,23 @@ describe('resource and Sim guardrails', () => {
   });
 });
 
+it('MAN-359 accepts complete curves and literal handles and rejects partial or unsafe forms', () => {
+  for (const attrs of ['expr={x} fillTo="axis"', 'expr={x} fillTo={0}', 'expr={x} fillTo={0.5*x} fillOpacity={a}',
+    'parametric xExpr={cos(t)} yExpr={sin(t)}', 'xExpr={t} yExpr={t*t}']) {
+    expect(valid(`<Curve ${attrs}/>`)).toBe(true);
+  }
+  for (const attrs of ['', 'xExpr={t}', 'expr={x} yExpr={t}', 'parametric expr={x}', 'expr={x} fillTo="x+"',
+    'xExpr="bad(" yExpr={t}', 'expr={x} fillOpacity="bad("', 'parametric="yes" xExpr={t} yExpr={t}']) {
+    expect(valid(`<Curve ${attrs}/>`)).toBe(false);
+  }
+  for (const handle of ['ring', 'knob', 'rail']) {
+    expect(valid(`<Drag handle="${handle}" readout precision={2} unit="m"/>`)).toBe(true);
+  }
+  for (const attr of ['handle={ring}', 'handle="dial"', 'readout="yes"', 'precision="1+"', 'unit="https://evil"']) {
+    expect(valid(`<Drag ${attr}/>`)).toBe(false);
+  }
+});
+
 it('MAN-355 validates finite lists, role tokens and the whole Repeat subtree before expansion', () => {
   const repeat = (body: string) => '<Repeat var="i" count={3}><Group>' + body + '</Group></Repeat>';
   expect(valid('<Stage><Axes domainX={[0,10]} domainY={[-2,2]} grid pad={[30,20]} xTicks={5} yTicks={[-2,0,2]}>' +

@@ -432,6 +432,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
   IQDB 和图谱快卷仍冻结受支持的结构化题版，并保留 `unverified_ai` 标记。冻结与作答沿用题版、来源和教学用途校验。
 - **活教材**　`runtime/host/knowledge/textbook-sediments.ts` 复用教学授权和作答证据，向弹性投影提供近 30 天的错因、订正与明确授权的块级追问。
   `activity.studyTurn` 仅关联已发送追问的位置和时间，不归档临时草稿或声音。
+  MAN-359 第 6 项的 `surfaces/web/src/presentation/mkx/curve.tsx` 按连续段填充函数或参数曲线，每条至多采样 512 点。
+  `MkxDrag.tsx` 复用同一 Axes 投影与逆映射，演示复位读取声明初值，作答确认仍由捕获绑定处理。
   MAN-315 第 6 项的 MKX 解析、行内指令、属性插值与 Web 排版共用 `packages/presentation-runtime/mkx/dollar-math.ts` 的数学定界规则。
   公式内的花括号保留给 TeX，公式外的表达式随视图态更新。图解仅将公式交给 `MathText`，精简作答保留纯文本。
   MAN-318 编书沿用第 6 项的章节校验与修复，检查滑块中文标签和可见文本中的内部路径。旧稿演示滑块由 `MkxLayout.tsx` 补参数名，捕获模式沿用作答标签。

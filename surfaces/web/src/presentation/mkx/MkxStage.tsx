@@ -1,10 +1,10 @@
 import { Fragment, useId, type ReactNode } from 'react';
-import { evaluateMathExpr } from '@mangekyo/presentation-runtime/math-expr';
 import type { MkxAttribute, MkxElement } from '@mangekyo/contracts/presentation';
 import { sanitizeStreamingSvgPath } from '@mangekyo/presentation-runtime/mkx';
 import { brush, content, format, numbers, numeric, raw, shown, text, type NodeProps, type Scene, type Values } from './bindings.ts';
 import { MathAxes, mathPlane, planeCanvasMatrix, transformPlane, type MathPlane } from './axes.tsx';
 import { binding } from './capture.ts';
+import { MkxCurve } from './curve.tsx';
 import { applyMatrix, ID_MATRIX, invertMatrix, mulMatrix, parseSvgTransform, sampleSvgPath, type Matrix } from './drawing.ts';
 import { MkxDrawLayer } from './MkxDrawLayer.tsx';
 import { clamp, dragRange, MkxDrag, type Box } from './MkxDrag.tsx';
@@ -37,28 +37,6 @@ function ink(node: MkxElement, vars: Values, tinted: boolean) {
     markerEnd: paint(a.markerEnd),
     clipPath: paint(a.clipPath),
   };
-}
-
-function curve({ node, scene }: NodeProps, box: Box, plane?: MathPlane) {
-  const { attrs: a } = node;
-  const from = numeric(a.from ?? a.xMin, scene.vars, box.x);
-  const to = numeric(a.to ?? a.xMax, scene.vars, box.x + box.width);
-  const count = Math.floor(Math.min(512, Math.max(2, numeric(a.samples, scene.vars, 96))));
-  const vars = { ...scene.vars, x: from };
-  const path = [];
-  let move = true;
-  for (let i = 0; i <= count; i++) {
-    vars.x = from + (to - from) * i / count;
-    const y = evaluateMathExpr(raw(a.expr), vars);
-    const pt = plane ? plane.map(vars.x, y) : { x: vars.x, y };
-    if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
-      move = true;
-      continue;
-    }
-    path.push(`${move ? 'M' : 'L'}${pt.x} ${pt.y}`);
-    move = false;
-  }
-  return path.join(' ');
 }
 
 function arc({ attrs: a }: MkxElement, vars: Values, plane?: MathPlane) {
@@ -209,7 +187,7 @@ export function MkxStage({ node, scene }: NodeProps) {
             {shapes(n, scene, mapped)}
           </g>;
         }
-        case 'Curve': return <path key={i} {...p} d={curve({ node: n, scene }, plane?.domain ?? box, plane)} />;
+        case 'Curve': return <MkxCurve key={i} node={n} scene={scene} box={plane?.domain ?? box} plane={plane} ink={p} />;
         case 'Drag': return <MkxDrag key={i} node={n} scene={scene} box={box} plane={plane}
           render={childPlane => shapes(n, scene, childPlane)} />;
         default: return null;

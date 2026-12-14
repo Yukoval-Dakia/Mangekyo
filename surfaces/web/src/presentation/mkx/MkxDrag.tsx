@@ -3,7 +3,7 @@ import { sanitizeStreamingSvgPath } from '@mangekyo/presentation-runtime/mkx';
 import { binding, caption } from './capture.ts';
 import { transformPlane, type MathPlane } from './axes.tsx';
 import { sampleSvgPath } from './drawing.ts';
-import { brush, format, numbers, numeric, raw, shown, type NodeProps, type Values } from './bindings.ts';
+import { brush, format, numbers, numeric, raw, shown, text, type NodeProps, type Values } from './bindings.ts';
 
 export interface Box {
   x: number;
@@ -184,23 +184,40 @@ export function dragBindings({ attrs, children }: NodeProps['node'], vars: Value
   return keys.filter(key => key in vars);
 }
 
+function dragReadout(point: Point, view: Box, label: string) {
+  const width = Math.min(view.width, 16 + Array.from(label).reduce((n, c) => n + (c.charCodeAt(0) > 255 ? 13 : 8), 0));
+  const height = 24;
+  const left = clamp(point.x - width / 2, view.x, view.x + view.width - width);
+  const above = point.y - height - 16;
+  const top = above >= view.y ? above : Math.min(point.y + 16, view.y + view.height - height);
+  return <g className="mkx-drag-readout" pointerEvents="none" stroke="none" transform={`translate(${left} ${top})`}>
+    <rect width={width} height={height} rx={8} fill="var(--inverse-surface)" />
+    <text x={width / 2} y={height / 2} dominantBaseline="central" textAnchor="middle" fill="var(--inverse-on-surface)">
+      {label}
+    </text>
+  </g>;
+}
+
 export function MkxDrag({ node, scene, box: view, render, plane }: NodeProps & {
   box: Box; render: (plane?: MathPlane) => ReactNode; plane?: MathPlane | undefined;
 }) {
   const { attrs: a } = node;
   const { vars } = scene;
   const group = useRef<SVGGElement>(null);
+  const [dragging, setDragging] = useState(false);
   const [pixelBox, setBox] = useState(view);
   const box = plane?.domain ?? pixelBox;
   useLayoutEffect(() => {
-    if (plane || !group.current) return;
+    if ((plane && !dragging) || !group.current) return;
     const next = localBox(group.current, view);
     setBox(old => old.x === next.x && old.y === next.y && old.width === next.width && old.height === next.height ? old : next);
-  }, [view.x, view.y, view.width, view.height, vars, plane]);
+  }, [view.x, view.y, view.width, view.height, vars, plane, dragging]);
   const pointer = useRef<{ id: number; capture: Element; project?: Projection } | null>(null);
   const [snapped, setSnapped] = useState(false);
   const target = binding({ node, scene });
   const locked = target?.disabled ?? scene.capture?.readOnly;
+  const handleStyle = raw(a.handle);
+  const readout = a.readout === undefined ? !!handleStyle : raw(a.readout) === 'true';
   const point = target && !['x', 'y'].includes(raw(a.axis)) && a.mode !== 'angle';
   const [first = '', second = point ? '' : undefined] = dragBindings(node, vars);
   const axis = raw(a.axis) || (second || point ? 'xy' : 'x');
@@ -226,7 +243,8 @@ export function MkxDrag({ node, scene, box: view, render, plane }: NodeProps & {
   // A default knob cannot travel even one diameter in a tiny domain. Give it a visible, inset track.
   const inset = HANDLE_RADIUS * 2;
   const scaled = !plane && bounded && !custom && !target && span > inset && (max - min < inset || max < start || min > start + span);
-  const coordinate = scaled ? start + HANDLE_RADIUS + clamp((value - min) / (max - min), 0, 1) * (span - inset) : value;
+  const scale = (v: number) => scaled ? start + HANDLE_RADIUS + clamp((v - min) / (max - min), 0, 1) * (span - inset) : v;
+  const coordinate = scale(value);
   const x = vertical ? numeric(a.x, vars, custom ? baseX : cx) : coordinate;
   const savedY = typeof target?.data.y === 'number' ? target.data.y : vars[second!] ?? (target ? baseY : 0);
   const y = xy ? savedY : vertical ? coordinate : numeric(a.y, vars, custom ? baseY : cy);
@@ -243,10 +261,33 @@ export function MkxDrag({ node, scene, box: view, render, plane }: NodeProps & {
     // Each new document prefix or state snapshot can move a referenced path without changing its id.
   }, [path, pathName, value, min, max, custom, followCustom, xy, scene.vars]);
 
+  function rail() {
+    if (handleStyle !== 'rail' || angle || path || xy) return null;
+    const at = (v: number) => {
+      const coord = vertical ? firstChild?.attrs.cy ?? firstChild?.attrs.y : firstChild?.attrs.cx ?? firstChild?.attrs.x;
+      const pos = bounded && coord ? numeric(coord, { ...vars, [first]: v }, v) : scale(v);
+      const mx = vertical ? x : pos;
+      const my = vertical ? pos : y;
+      return plane ? plane.map(mx, my) : { x: mx, y: my };
+    };
+    const from = at(min);
+    const to = at(max);
+    return <line className="mkx-drag-rail" x1={from.x} y1={from.y} x2={to.x} y2={to.y} pointerEvents="none" />;
+  }
+
+  function label() {
+    const digits = clamp(numeric(a.precision, vars), 0, 10);
+    const number = (n: number) => a.precision === undefined ? format(n) : n.toFixed(digits);
+    const quantity = xy ? `(${number(value)}, ${number(y)})` : number(value);
+    const unit = text(a.unit, vars);
+    return unit ? `${quantity} ${unit}` : quantity;
+  }
+
   function handle() {
-    if (custom && !target) return render(plane);
+    if (custom && !target && !handleStyle && !readout) return render(plane);
     let point = { x, y };
-    if (angle) {
+    if (custom && !target) point = { x: baseX, y: baseY };
+    else if (angle) {
       const radius = Math.min(box.width, box.height) / 3;
       const radians = value * Math.PI / 180;
       point = { x: cx + radius * Math.cos(radians), y: cy + radius * Math.sin(radians) };
@@ -257,7 +298,8 @@ export function MkxDrag({ node, scene, box: view, render, plane }: NodeProps & {
       if (cy ?? y) point.y = baseY;
     }
     // SVG path samples are already in viewBox units. Other handles live in the mathematical domain.
-    if (plane && !(path && !xy && position)) point = plane.map(point.x, point.y);
+    const onTrack = path && !xy && position && (!custom || followCustom);
+    if (plane && !onTrack) point = plane.map(point.x, point.y);
     const origin = plane ? plane.map(baseX, baseY) : { x: baseX, y: baseY };
     const dx = point.x - origin.x;
     const dy = point.y - origin.y;
@@ -266,11 +308,20 @@ export function MkxDrag({ node, scene, box: view, render, plane }: NodeProps & {
     const shift = followCustom && !rotated
       ? angle ? (value ? `rotate(${value} ${cx} ${cy})` : undefined) : (dx || dy ? `translate(${dx} ${dy})` : undefined)
       : undefined;
+    const color = events['data-sym-tone'] ? 'currentColor' : 'var(--primary)';
+    const center = { cx: point.x, cy: point.y };
     return <>
-      {target && !locked && <circle cx={point.x} cy={point.y} r={1} fill="transparent" stroke="transparent"
+      {rail()}
+      {(target || handleStyle) && !locked && <circle className="mkx-drag-hit" {...center} r={1} fill="transparent" stroke="transparent"
         vectorEffect="non-scaling-stroke" strokeWidth={46} pointerEvents="all" />}
-      {custom ? (shift ? <g transform={shift}>{body}</g> : body) : <circle cx={point.x} cy={point.y} r={HANDLE_RADIUS}
-        fill={events['data-sym-tone'] ? 'currentColor' : 'var(--primary)'} stroke="var(--surface-container-lowest)" />}
+      {handleStyle && <circle className="mkx-drag-halo" {...center} r={14} fill={color} stroke="none" pointerEvents="none" />}
+      {handleStyle === 'ring'
+        ? <circle className="mkx-drag-core" {...center} r={HANDLE_RADIUS} fill="var(--surface-container-lowest)"
+            stroke={color} strokeWidth={2.5} pointerEvents="none" />
+        : (!custom || handleStyle) && <circle className="mkx-drag-core" {...center} r={HANDLE_RADIUS}
+            fill={color} stroke="var(--surface-container-lowest)" pointerEvents={handleStyle ? 'none' : undefined} />}
+      {custom && (shift ? <g transform={shift}>{body}</g> : body)}
+      {dragging && readout && !locked && dragReadout(point, pixelBox, label())}
     </>;
   }
 
@@ -337,8 +388,22 @@ export function MkxDrag({ node, scene, box: view, render, plane }: NodeProps & {
     }
   }
 
+  function reset() {
+    if (target || locked) return;
+    const initial = scene.initialVars[first];
+    if (initial === undefined) return;
+    const patch = { [first]: initial };
+    if (xy && second && scene.initialVars[second] !== undefined) patch[second] = scene.initialVars[second];
+    setSnapped(false);
+    scene.update(patch);
+  }
+
   function keyboard(e: KeyboardEvent<SVGGElement>) {
     if (locked) return;
+    if (!target && e.key === 'Enter' && scene.initialVars[first] !== undefined) {
+      e.preventDefault();
+      return reset();
+    }
     if (target && (e.key === ' ' || e.key === 'Enter')) {
       e.preventDefault();
       if (path && xy) return along(e.currentTarget, { x, y }, 0, false);
@@ -365,6 +430,7 @@ export function MkxDrag({ node, scene, box: view, render, plane }: NodeProps & {
     const symbol = (e.target as Element).closest('[data-sym]');
     const capture = symbol && e.currentTarget.contains(symbol) ? symbol : e.currentTarget;
     pointer.current = { id: e.pointerId, capture };
+    setDragging(true);
     capture.setPointerCapture?.(e.pointerId);
     const key = capture.getAttribute('data-sym');
     if (key) scene.setActiveSym(key);
@@ -385,17 +451,18 @@ export function MkxDrag({ node, scene, box: view, render, plane }: NodeProps & {
     if (pointer.current?.id !== e.pointerId) return;
     const { capture } = pointer.current;
     pointer.current = null;
+    setDragging(false);
     if (capture.hasPointerCapture?.(e.pointerId)) capture.releasePointerCapture(e.pointerId);
   }
 
   return (
     <g ref={group} {...events} role="slider" tabIndex={locked ? -1 : 0} aria-disabled={locked}
-      className="mkx-Drag" data-snapped={snapped || undefined}
+      className="mkx-Drag" data-snapped={snapped || undefined} data-dragging={dragging || undefined} data-handle={handleStyle || undefined}
       aria-label={target?.label || caption(node, vars) || '拖动调节'}
       aria-valuenow={value} aria-valuemin={min} aria-valuemax={xy ? xRange[1] : max}
-      aria-valuetext={xy ? `${format(value)}, ${format(y)}` : format(value)}
+      aria-valuetext={readout ? label() : xy ? `${format(value)}, ${format(y)}` : format(value)}
       aria-orientation={vertical ? 'vertical' : 'horizontal'}
-      onPointerDown={begin}
+      onDoubleClick={reset} onPointerDown={begin}
       onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish} onKeyDown={keyboard}>
       {inline && <path data-track="" d={inline} stroke="none" fill="none" />}
       {handle()}
