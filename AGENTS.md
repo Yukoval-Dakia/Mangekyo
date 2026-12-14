@@ -20,6 +20,7 @@
 - **单一写入、耐久执行与三色自治**：命令是事实唯一写入口；Temporal 是唯一耐久恢复权威；默认用途 `{storage}`；统一三色自治——绿灯（0 级静默 / 1 级授权内直落带 `undo_token`）、黄灯（2 级 `sticky`/园艺非打扰待审提议）、红灯（3 级目标/锁定/覆写原创/外发授权/超预算/永久删除须显式确认）。
 - **先查地图再动手**：新建任何能力前先查 `docs/ARCHITECTURE.md §5` 平台原语地图，已有原语必须直接复用或扩展，严禁重复造轮子；平台原语变更须同提交更新地图。
 - **反作弊与代码纪律**：严禁靠压行、改名、伪 `./facts/*` 导出、新增 `*Ports`/`*Deps` DI 袋或全局服务定位器绕过门禁；不复制旧项目 `the-learning-project` 代码；提交与验收关联 Linear `MAN-*`；与 owner 中文交流；重大不可逆裁决记入新 ADR。
+- **严禁 Prompt 变更检测测试（Change-Detector Tests，ADR-0045）**：严禁编写断言系统提示词、`SKILL.md`、工具 `description` 或内置包文案中自然语言关键词/措辞不变的测试（如 `toContain('...')` / `assert.match(..., /中文措辞/)`）。测试只验证真实行为与状态决策、协议/解析器校验、隐私/安全/防泄密边界、动态数据注入（用户/学科包自定义字段是否带入）与示例可执行性（如 `SKILL.md` 内 MKX 或工具 JSON 示例能通过真实 validator/schema）。
 
 ## Anti-Goodhart Gate v2 必跑门禁（提交前全绿）
 - `pnpm check:contracts`：校验 `.swarm-contracts/FROZEN.sha256` 冻结跨包契约

@@ -249,10 +249,11 @@ it('unblocks explanation presentation progression, preserves helpExposed, guards
   );
 }, 30_000);
 
-it('MAN-72 classroom-prep prompt injects GENUI capability reference, preserves valid mkx & drops fake non-ULID conceptIds', () => {
+it('MAN-72 classroom-prep expands dynamic input without retired V2 protocol, preserves valid mkx & drops fake non-ULID conceptIds', () => {
   const prompt = classroomPrepSkill.buildPrompt({ topic: 'v-t 图像面积', minutes: 15 });
-  expect(prompt[0]?.content).toContain('GenUI 4.0');
+  expect(prompt[0]?.content).not.toContain('{{genui}}');
   expect(prompt[0]?.content).not.toMatch(/micro_canvas|MangekyoBridge/);
+  expect(prompt.slice(1).map(m => m.content).join('\n')).toContain('v-t 图像面积');
   const parsed = classroomPrepSkill.parse(
     {
       blocks: [

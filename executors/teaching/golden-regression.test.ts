@@ -2,7 +2,7 @@ import { teachingSkillSections } from './skill-content.ts';
 import { sanitizeTextbookSections } from './skills/textbook-author-skill.ts';
 import { deriveDialoguePacingMode } from '../../modules/learner/views/dialogue-pacing.ts';
 import { detectSafetyFallback } from '../../modules/learner/views/autonomy-fading.ts';
-import { composeCompanionDynamicPrompt, selectTeachingSkills } from './teaching-skills.ts';
+import { companionText, composeCompanionDynamicPrompt, selectTeachingSkills } from './teaching-skills.ts';
 import { expect, it } from 'vitest';
 import { goldenPassThreshold, runGoldenRegressions } from './golden-regression.ts';
 import { companionScenarios } from './test/golden/companion.ts';
@@ -21,18 +21,20 @@ it('runs the 15 Scout, 10 tool and 3 companion golden regressions', async () => 
     expect(rate).toBeGreaterThanOrEqual(goldenPassThreshold);
 }, 60_000);
 
-it('连续受挫停追问切换直观锚点', () => {
+it('连续受挫停追问切换直观锚点，封卷期叠加静默止损分支', () => {
   const safetyFallbackReason = detectSafetyFallback({ localHour: 14, consecutiveFailures: 2 });
   const decision = deriveDialoguePacingMode({ safetyFallbackReason, overriddenByLearner: false });
   expect(decision.mode).toBe('stop_grilling_anchor');
   const signals = { dialoguePacing: 'stop_grilling_anchor' as const, coldStartEmpty: true, hasOldMistake: true };
   expect(selectTeachingSkills(signals).skills.map(skill => skill.id)).toEqual(['master-teacher-craft']);
   const prompt = composeCompanionDynamicPrompt({ signals });
-  expect(prompt).toContain('停止追问，只给 1 个直观锚点');
-  expect(prompt).not.toMatch(/第四拍|轻钩子|微冲刺/);
-  const sealed = composeCompanionDynamicPrompt({ signals: { ...signals, sealedAssessment: true } });
-  expect(sealed).toContain('封卷评估期');
-  expect(sealed).toContain('绝不泄露答案');
+  expect(prompt).toBe([companionText('stop'), companionText('stop-anchor')].join('\n'));
+  expect(prompt).not.toContain(companionText('navigator-route'));
+  const sealedSignals = { ...signals, sealedAssessment: true };
+  expect(selectTeachingSkills(sealedSignals)).toMatchObject({ mode: 'quiet', skills: [] });
+  expect(composeCompanionDynamicPrompt({ signals: sealedSignals })).toBe(
+    [companionText('stop-sealed'), companionText('stop'), companionText('stop-anchor')].join('\n'),
+  );
 });
 
 it('MAN-355 accepts both live textbook examples verbatim, including English Sim callbacks', () => {
