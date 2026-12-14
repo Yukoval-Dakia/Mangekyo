@@ -1,3 +1,4 @@
+import type { ExampleContrasts } from '@mangekyo/presentation-runtime/worked-example';
 import type { TextbookBlock, TextbookBlockBody, TextbookPage } from '../../../../modules/content/views/textbook-page.ts';
 import type { TextbookEdit } from '../../../../modules/content/views/textbook-edits.ts';
 import type { ElasticBlockView, TextbookZoomLevel } from './ElasticTextbookWidgets.tsx';
@@ -24,6 +25,7 @@ export type PageMinefieldInput = {
 };
 export type DogEarRef = { readonly id: string; readonly rev: number };
 export type Page = TextbookPage & {
+  readonly exampleContrasts?: ExampleContrasts;
   reflections?: { pending: readonly ReflectionPatch[]; pinned: readonly ReflectionPatch[] };
   id: string;
   rev: number;

@@ -1,3 +1,4 @@
+import type { ExampleContrasts } from '@mangekyo/presentation-runtime/worked-example';
 import type { CuriosityEchoCandidate } from '@mangekyo/module-learner/views/curiosity-isolation';
 import { readCuriosity } from './curiosity.ts';
 import { busFactReader } from '../core/read-support.ts';
@@ -556,6 +557,7 @@ export function openTextbook(
     includeCuriosity?: boolean;
   }): Promise<
     | (TextbookPageView & {
+        readonly exampleContrasts?: ExampleContrasts;
         readonly reflections?: Awaited<ReturnType<typeof readReflectionPins>>;
         readonly dogEaredMap?: Awaited<ReturnType<typeof readDogEars>>;
         readonly elastic?: ElasticTextbookProjection; readonly preExamCalmShield?: boolean;
@@ -589,8 +591,8 @@ export function openTextbook(
         ...textbookPageFrom(fact).reflectionDecisions?.map(item => item.sourceId) ?? [],
         ...reflections?.pending.map(item => item.sourceId) ?? [],
       ]);
-      const { sedimentsByBlock, anchors } = latest
-        ? await readElasticSediments(tx, view, masteryByBlock, asOf, reflectionIds)
+      const { sedimentsByBlock, anchors, exampleContrasts } = latest
+        ? await readElasticSediments(tx, view, masteryByBlock, asOf, reflectionIds, preExamCalmShield)
         : { sedimentsByBlock: {}, anchors: new Map<never, never>() };
       const pinned = new Set(reflections?.pinned.map(item => item.blockId));
       const shadowLinesByBlock = new Map<string, string>();
@@ -614,6 +616,7 @@ export function openTextbook(
       const curiosityEcho = input.includeCuriosity && purpose === STORAGE && input.rev === undefined
         ? (await readCuriosity(tx, [view.title, ...linkedConcepts.map(c => c.title)])).echo : null;
       return {
+        ...(exampleContrasts && { exampleContrasts }),
         ...view, ...pulseExtra, elastic, preExamCalmShield, linkedConcepts, ...(transitionPrimer ? { transitionPrimer } : {}),
         ...(input.includeCuriosity ? { curiosityEcho } : {}),
       };

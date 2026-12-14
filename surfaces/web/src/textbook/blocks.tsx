@@ -1,8 +1,10 @@
+import { parseWorkedExample, type ExampleContrast } from '@mangekyo/presentation-runtime/worked-example';
+import { WorkedExampleView } from './WorkedExampleView';
 import { useContext, useState, type ReactNode } from 'react';
 import { BankPractice } from '../bank-practice';
 import type { TextbookAssistAction, TextbookLinkedConcept } from '../api';
 import MathTextView from '../math-text.tsx';
-import { stripInline, stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
+import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import { AuthorNotes } from '../presentation/mkx/Inline';
 import { MkxBlock } from '../presentation/mkx/MkxBlock';
 import { useVisualMode } from '../presentation/visual-mode';
@@ -46,7 +48,6 @@ const PITFALL_ROLES: Readonly<Record<string, string>> = {
   判据: 'criterion', 正解: 'criterion', 正确判据: 'criterion', 核对: 'criterion', 核查: 'criterion',
 };
 const PITFALL_ROW_RE = new RegExp(`^(?:[-*•]\\s*)?(${Object.keys(PITFALL_ROLES).join('|')})\\s*[：:]\\s*(.+)$`);
-const STEP_SPLIT_RE = /^(?:---step---\s*(.*)|#{2,4}\s*(第\s*[0-9一二三四五六七八九十]+\s*步.*)|\[!step\][ \t]*(.*))$/i;
 const CHECK_OPT_RE = /^[-*+]\s*\[([ xX✓])\]\s*(.+)$/;
 const CHECK_EXPLAIN_RE = /^(?:\*\*)?(?:解析|要点|答案)(?:\*\*)?[：:]\s*(.*)$/;
 const KICKERS: Record<PedagogicalCalloutKind, string> = {
@@ -95,18 +96,7 @@ export function parsePedagogicalCallout(raw: string): PedagogicalCallout | null 
     });
     return { kind, title, body: prose.join('\n').trim(), ...(pitfallRows.length ? { pitfallRows } : {}) };
   }
-  if (kind === 'example') {
-    const stem: string[] = [];
-    const rawSteps: { title?: string; lines: string[] }[] = [];
-    for (const line of rest) {
-      const m = line.trim().match(STEP_SPLIT_RE);
-      if (m) rawSteps.push({ ...((m[1] || m[2] || m[3] || '').trim() ? { title: (m[1] || m[2] || m[3] || '').trim() } : {}), lines: [] });
-      else (rawSteps.length ? rawSteps[rawSteps.length - 1]!.lines : stem).push(line);
-    }
-    const steps = rawSteps.map(s => ({ ...(s.title ? { title: s.title } : {}), content: s.lines.join('\n').trim() }))
-      .filter(s => s.content || s.title);
-    return { kind, title, body: stem.join('\n').trim(), ...(steps.length ? { steps } : {}) };
-  }
+  if (kind === 'example') return parseWorkedExample(raw);
   const split = rest.findIndex(line => CHECK_EXPLAIN_RE.test(line.trim()));
   const body = rest.slice(0, split < 0 ? undefined : split).map(line => line.trim().replace(CHECK_OPT_RE, '\n$2\n')).join('\n').trim();
   const explanation = split < 0 ? '' : rest.slice(split).join('\n').trim().replace(CHECK_EXPLAIN_RE, '$1');
@@ -114,10 +104,8 @@ export function parsePedagogicalCallout(raw: string): PedagogicalCallout | null 
 }
 
 function PedagogicalCalloutView({ callout }: { readonly callout: PedagogicalCallout }) {
-  const [revealed, setRevealed] = useState(0);
   const [openExplain, setOpenExplain] = useState(false);
   const kicker = KICKERS[callout.kind];
-  const steps = callout.steps ?? [];
   return (
     <section className={`tb-callout tb-callout--${callout.kind}`} aria-label={callout.title}>
       <div className="tb-callout-head">
@@ -134,29 +122,6 @@ function PedagogicalCalloutView({ callout }: { readonly callout: PedagogicalCall
             <dd><MathText text={row.value} /></dd>
           </div>
         ))}</dl>
-      )}
-      {callout.kind === 'example' && steps.length > 0 && (
-        <div className="tb-steps">
-          {steps.slice(0, revealed).map((step, idx) => (
-            <div key={idx} className="tb-step-card">
-              <span className="tb-step-num">{idx + 1}</span>
-              <div className="tb-callout-body">
-                {step.title && <strong>{stripInline(step.title)}</strong>}
-                <MathText text={step.content} />
-              </div>
-            </div>
-          ))}
-          <div className="tb-step-controls">
-            <button type="button" className={`m3-btn m3-btn--${revealed < steps.length ? 'tonal' : 'text'} m3-btn--sm`}
-              onClick={() => setRevealed(c => (c < steps.length ? c + 1 : 0))}>
-              {revealed === 0 ? `看第 1 步（共 ${steps.length} 步）`
-                : revealed < steps.length ? `继续看第 ${revealed + 1} 步` : '收起解题步骤'}
-            </button>
-            {revealed > 0 && revealed < steps.length && (
-              <button type="button" className="m3-btn m3-btn--text m3-btn--sm" onClick={() => setRevealed(steps.length)}>全部展开</button>
-            )}
-          </div>
-        </div>
       )}
       {callout.kind === 'check' && callout.explanation && (
         <div className="tb-step-controls">
@@ -175,8 +140,11 @@ function MathText({ text }: { text: string }) {
   return <MathTextView textbook text={text} recordTitles={titles} />;
 }
 
-function renderTextWithCalcImages(text: string) {
+function renderTextWithCalcImages(text: string, contrast?: ExampleContrast) {
   const callout = parsePedagogicalCallout(text);
+  if (callout?.kind === 'example') {
+    return <WorkedExampleView key={text} example={{ ...callout, kind: 'example' }} contrast={contrast} />;
+  }
   if (callout) return <PedagogicalCalloutView callout={callout} />;
   const cleaned = text.replace(CALC_BINDING_RE, '').replace(STRIP_PIN_RE, '');
   const parts = cleaned.split(CALC_IMAGE_SPLIT_RE);
@@ -244,19 +212,22 @@ function EditorialTable({ rows }: Extract<Body, { kind: 'table' }>) {
   return rich && rows.some(r => r.some(c => c.includes(':note['))) ? <AuthorNotes>{table}</AuthorNotes> : table;
 }
 
-function EditorialBody({ body, id }: { body: Extract<Body, { kind: 'mkx' | 'text' }>; id: string | undefined }) {
+function EditorialBody({ body, id, contrast }: {
+  body: Extract<Body, { kind: 'mkx' | 'text' }>; id: string | undefined; contrast?: ExampleContrast | undefined;
+}) {
   const visualMode = useVisualMode();
   const simple = visualMode === 'simple';
   const content = body.kind === 'mkx' ? <MkxBlock {...body} id={id} visualMode={visualMode} /> :
-    renderTextWithCalcImages(stripMkxToFallback(body.text, { preserveSymbols: !simple }));
+    renderTextWithCalcImages(stripMkxToFallback(body.text, { preserveSymbols: !simple }), contrast);
   const source = body.kind === 'mkx' ? body.source : body.text;
   return !simple && source.includes(':note[') ? <AuthorNotes>{content}</AuthorNotes> : content;
 }
 
-export function BodyView({ body, pageId, pageRev, blockId, pinned }: {
+export function BodyView({ body, pageId, pageRev, blockId, pinned, contrast }: {
+  contrast?: ExampleContrast | undefined;
   body: Body; pageId?: string; pageRev?: number; blockId?: string; pinned?: boolean;
 }) {
-  if (body.kind === 'mkx' || body.kind === 'text') return <EditorialBody body={body} id={blockId} />;
+  if (body.kind === 'mkx' || body.kind === 'text') return <EditorialBody body={body} id={blockId} contrast={contrast} />;
   if (body.kind === 'formula') {
     const latex = stripMkxToFallback(body.latex, { preserveSymbols: true });
     return <div className="tb-formula"><MathText text={`$$\n${latex}\n$$`} /></div>;
@@ -516,7 +487,8 @@ export function BlockTree({
             {...(guided && view?.depth === 'collapsed' ? {
               open: bookmarks.opened.has(block.id), onOpenChange: (open: boolean) => bookmarks.toggle([block], open),
             } : {})}>
-            <BodyView body={block.body} pageId={page.id} pageRev={page.rev} blockId={block.id} pinned={pinned} />
+            <BodyView body={block.body} pageId={page.id} pageRev={page.rev} blockId={block.id} pinned={pinned}
+              contrast={pinned ? undefined : page.exampleContrasts?.[block.id]} />
             {block.body.kind === 'image' && <BlockResourceLink page={page} block={block} />}
           </ElasticBlockChrome>
           {pins?.map(pin => (

@@ -8,6 +8,7 @@
   },
   "exports": {
     ".": "./index.ts",
+    "./worked-example": "./worked-example.ts",
     "./math-expr": "./math-expr.ts",
     "./mkx": "./mkx/index.ts",
     "./validator": "./validator.ts",

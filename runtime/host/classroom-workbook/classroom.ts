@@ -1,3 +1,4 @@
+import { readExampleContrasts } from '../knowledge/example-contrast.ts';
 import { readCuriosity } from '../knowledge/curiosity.ts';
 import { withTurnHints } from '../core/dialogue-pacing.ts';
 import { evaluateCrisisSupport } from '@mangekyo/teaching/crisis-support';
@@ -195,11 +196,17 @@ export function openClassrooms(
   const view = async (tx: k.ReadTransaction, id: k.FactId, check: k.ExternalSourceCheck, printing = false) => {
     const { fact, state, generation, adjustmentFailed, carePause } = await readClassroom(tx, id, check);
     const handout = state.handout;
+    const exampleContrasts = !printing && !carePause && state.status !== 'archived' && handout
+      ? await readExampleContrasts(tx, handout.blocks.flatMap(block =>
+          block.kind === 'explanation' && block.conceptId
+            ? [{ id: block.id, text: block.markdown, concepts: [block.conceptId] }] : []), new Date().toISOString())
+      : undefined;
     const curiosityEcho = printing || carePause || state.status === 'active' ? null : (await readCuriosity(tx, [
       state.topic, ...state.steps.map(s => s.title), ...state.handout?.blocks.map(b => b.title) ?? [],
     ])).echo;
     return {
       ...(printing ? {} : { curiosityEcho }),
+      ...(exampleContrasts && { exampleContrasts }),
       id: fact.ref.id, rev: fact.ref.rev, ...(state.version === 2 ? { version: 2 as const } : {}),
       ...(state.isDay1FirstLesson ? { isDay1FirstLesson: true as const } : {}),
       topic: state.topic, minutes: state.minutes, sessionId: state.sessionId, status: state.status,
