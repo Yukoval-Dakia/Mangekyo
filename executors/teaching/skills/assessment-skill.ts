@@ -1,4 +1,3 @@
-import { activePacks } from '../packs.ts';
 import { teachingSkillSections } from '../skill-content.ts';
 import { AgentBudgets, extractJsonObject, runAgent, ToolRegistry, type AgentSpec } from '@mangekyo/executor-agent-platform';
 import { isRecord } from '@mangekyo/kernel';
@@ -222,7 +221,7 @@ export async function assessWithAgent(
   });
   const verify = options.verifyPython ?? runIsolatedPythonCheck;
   const registry = new ToolRegistry({ specs, toolSurface: { kind: 'resident', archive: true } });
-  if (!input.critique && activePacks.calculatorAllowed) registry.register<{ expression: string }>({
+  if (!input.critique) registry.register<{ expression: string }>({
     name: 'python_check', label: 'Python 验算', access: 'serial', journaled: false,
     description: '执行有界 Python 表达式并检查布尔断言。支持算术、比较及安全数学函数。',
     parameters: { type: 'object', additionalProperties: false, required: ['expression'],
@@ -236,8 +235,7 @@ export async function assessWithAgent(
     verifyModelFamily: true, parallelToolCalls: false,
     tools: () => registry,
     buildInitialMessages: i => [
-      { role: 'system', content: (i.critique ? critiqueInstructions : gated ? instructions + gateInstructions : instructions)
-        + activePacks.policy },
+      { role: 'system', content: i.critique ? critiqueInstructions : gated ? instructions + gateInstructions : instructions },
       { role: 'user', content: JSON.stringify({ ...i, maximum }) },
     ],
     finalize: state => parseAssessmentOutput(state.lastText, input, maximum, {

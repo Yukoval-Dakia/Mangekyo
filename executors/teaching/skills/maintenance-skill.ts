@@ -189,7 +189,6 @@ export async function proposeKnowledgeMaintenanceWithAgent(
   if (!context.concepts.length) return { proposal: noopProposal('当前知识图谱尚无概念节点，无需执行维护。'), usage: { model: profile.model, durationMs: 0 } };
   try {
     const { output: proposal, usage } = await runBackgroundSkill(MaintenanceSkill, context, options);
-    if (options.packRecipe && !proposal.suggestedEdges.length) return { proposal: noopProposal(proposal.rationale), usage };
     return { proposal, usage };
   } catch (error) {
     throw mapAgentErrorToTeachingError(error);

@@ -143,12 +143,6 @@ importers:
       '@mangekyo/presentation-runtime':
         specifier: workspace:*
         version: link:../../packages/presentation-runtime
-      yaml:
-        specifier: ^2.9.1
-        version: 2.9.1
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
 
   executors/temporal:
     dependencies:
@@ -4489,7 +4483,8 @@ snapshots:
 
   y18n@5.0.8: {}
 
-  yaml@2.9.1: {}
+  yaml@2.9.1:
+    optional: true
 
   yargs-parser@21.1.1: {}
 

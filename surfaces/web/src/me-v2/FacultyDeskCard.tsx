@@ -1,18 +1,10 @@
 import { useState, type ReactNode } from 'react';
 import { api, formatLearnerError, requestId, runResearchMaintenance, submissionId } from '../api';
-import { Banner, Button, Chip, Disclosure, SurfaceCard, showUndoToast, useLiveResource, type ChipTone } from '../ui';
+import { Banner, Button, Chip, SurfaceCard, showUndoToast, useLiveResource, type ChipTone } from '../ui';
 import { changeStandingDirective, directivePath, subscribeDirectives } from '../standing-directives';
 import { useResource } from '../workspace';
 
-type ActivePackSummary = {
-  title: string;
-  disciplines: readonly string[];
-  rules: readonly string[];
-  eventHookCount: number;
-  calculatorAllowed: boolean;
-  strictPrecision: boolean;
-};
-type ResearchState = { enabled: boolean; pace: string; jitPrep: boolean; activePacks?: readonly ActivePackSummary[] };
+type ResearchState = { enabled: boolean; pace: string; jitPrep: boolean };
 type DirectiveRow = {
   id: string; rev: number;
   directive: { text: string; status: 'active' | 'paused' | 'cancelled'; fireCount: number };
@@ -146,7 +138,6 @@ export function FacultyDeskCard() {
   const playbookRows = playbooks.data?.entries ?? [];
   const visibleDrafts = (drafts.data?.drafts ?? []).filter(d => !dismissed.includes(d.id));
   const activeCruise = settings.data?.enabled ?? false;
-  const packs = settings.data?.activePacks ?? [];
 
   return (
     <SurfaceCard as="article" tone="lowest" className="me-v2-subcard sd-panel" aria-labelledby="me-v2-faculty">
@@ -247,22 +238,6 @@ export function FacultyDeskCard() {
           />
         ))}
       </DeskSection>
-      {packs.length > 0 && (
-        <Disclosure className="sd-packs" summary={`当前启用的学科教研包：${packs.map(p => p.title).join(' · ')}`}>
-          {packs.map((pack, index) => (
-            <div className="me-v2-foot" key={index}>
-              <p><strong className="sd-row-title">{pack.title}</strong>
-                {pack.disciplines.length > 0 && ` · ${pack.disciplines.join('、')}`}
-              </p>
-              {pack.rules.length > 0 && <p>{pack.rules.join('；')}</p>}
-              <p>
-                课后自动整理 {pack.eventHookCount} 项 · {pack.calculatorAllowed ? '允许计算器' : '禁用计算器'}
-                {pack.strictPrecision && !pack.rules.includes('严格核对有效数字') && ' · 严格核对有效数字'}
-              </p>
-            </div>
-          ))}
-        </Disclosure>
-      )}
     </SurfaceCard>
   );
 }

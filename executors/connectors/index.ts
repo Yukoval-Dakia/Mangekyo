@@ -8,7 +8,6 @@ export * from './connector-types.ts';
 export * from './credential-vault.ts';
 export * from './mcp-transport.ts';
 export * from './registry.ts';
-export { packSource } from './pack-source.ts';
 
 function createApiKeyConnector(
   descriptor: ConnectorDescriptor, vault: CredentialVault, namespace: string, envFallbacks: readonly string[],

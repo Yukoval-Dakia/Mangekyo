@@ -202,7 +202,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 
 ## 5. 九大平台能力与复用地图（防重复造轮子权威清单）
 
-> 动手新建任何能力前，**必先核对本表**；已有原语一律直接复用或扩展，新增/扩展/退役平台原语须同步更新本节。「唯一权威入口」列由 `pnpm check:architecture-map` 机检：`{a,b}` 与通配符展开后逐个断言仓库路径存在，缺失即门禁失败。演进收敛方向（9 动作原子 × 6 领域模型原子、纯声明式插件基底 `mangekyo-pack/v1`、禁绝业务层脆弱正则与 Delete-First 反 Slop 铁律）见 [ADR-0044](adr/0044-unified-atomic-platform-and-plugin-substrate.md)。
+> 动手新建任何能力前，**必先核对本表**；已有原语一律直接复用或扩展，新增/扩展/退役平台原语须同步更新本节。「唯一权威入口」列由 `pnpm check:architecture-map` 机检：`{a,b}` 与通配符展开后逐个断言仓库路径存在，缺失即门禁失败。演进收敛方向（9 动作原子 × 6 领域模型原子、禁绝业务层脆弱正则与 Delete-First 反 Slop 铁律）见 [ADR-0044](adr/0044-unified-atomic-platform-and-plugin-substrate.md)。
 
 | 平台层 | 唯一权威入口 | 核心能力（直接复用） | 严禁重复造（Anti-Duplication） |
 | :--- | :--- | :--- | :--- |
@@ -211,8 +211,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 后台教研 Agent | `executors/teaching/{skill-content,authoring-shared}.ts`、`executors/teaching/skills-md/{faculty-blind-rehearsal-skill,faculty-orchestrator-skill,faculty-representation-research-skill,living-mine-skill,maintenance-skill,question-author-skill,question-meta-garden-skill,question-verifier-skill,research-draft-skill,studio-critique-skill,textbook-author-skill}/SKILL.md` | `runAgent` 每阶段限读一次配方，有参考资料时可再读一次。一次提交，按技能至多修复一次，模型请求硬顶含降级与协议重试，逐轮汇总用量。盲解双路独立，仅复核阶段可接触私有答案 | 禁止将后台配方注入伴学目录，禁止给盲审注入人格或开放写工具 |
 | 结构化输出修复 | `executors/agent-platform/structured-runner.ts` | 解析时区分初稿和修复稿，技能可在修复稿中保留安全正文 | 首轮仍提供精确诊断 |
 | **3. 耐久作业、实时流与自更新** | `kernel/src/durable-jobs.ts`, `kernel/src/work/{demand,effects,index,work-queries}.ts`, `kernel/src/sse-parser.ts`, `executors/temporal/`, `ops/release-updater/`, `surfaces/web/src/offline/client-store.ts` | `durable_jobs` 为状态表 + `durable_job_events` 事件流；dispatch/status 由 owner 模块内 4 条 UPDATE 推进（`kernel/src/durable-jobs.ts:197,205,222,230`），跨模块只读、禁止第二写路径。宿主通过 `readDurableJobRequest` 精确查询请求的作业与状态；PG `LISTEN/NOTIFY`、Temporal 三车道（共享预打包 `workflowBundle`，教材和出题通过实际读流刷新进度）、断流续传（`Disconnect ≠ Cancel`）、前端唯一 IndexedDB `mangekyo-client-v1` + 唯一 `EventSource(?includeMounts=1)`、零 `docker.sock` PID 1 监管器 + Ed25519 签名不可变发行包 | 禁止新建第二个 `indexedDB.open` 或全局 `EventSource`；禁止手写 SSE 解析器；禁止前端 `abort` 直接取消后台作业；禁止 `openStudio` 启动时动态注入全局 PG DDL trigger |
-| 声明式学科包 `mangekyo.pack/v1` | `executors/teaching/{pack-manifest,packs,skill-content,authoring-shared,companion-tools}.ts`、`executors/teaching/packs/{zj-gaokao-physics-chem-bio,academic-paper-reading}/mangekyo-pack.yaml`、`executors/teaching/skills/{assessment-skill,question-assessment-contract}.ts`、`executors/code-sandbox/validate.ts`、`executors/connectors/{pack-source,mcp-transport}.ts`、`runtime/host/{server,core/external-source-host,companion/interactions,research/event-hooks,research/research-maintenance}.ts` | [MAN-304 接入说明](deploy/packs.md)。按学科键装配内置与管理员包的技能、量规、图解和核验参数，同标识的管理员包整包优先，外源限保存，工具限已授权只读，后台仅生成待审关联 | 禁止宿主脚本、放宽用途或绕过统一调度 |
-| 后台调度 `schedule_agent_job` | `runtime/host/research/{schedule-agent-job,faculty-budget}.ts` | 统一工作单、耐久入队、模型执行、按依据熔断、交互抢占、每日支出预留与撤权取消 | 禁止另建内存队列或重试时钟 |
+| 后台调度 `schedule_agent_job` | `runtime/host/research/{schedule-agent-job,faculty-budget}.ts` | 维护任务在事件转发与耐久执行前拒绝未知字段。统一工作单、耐久入队、模型执行、按依据熔断、交互抢占、每日支出预留与撤权取消 | 禁止另建内存队列或重试时钟 |
 | 碎片归巢与备课 | `modules/content/views/recent-fragment-homing.ts`、`runtime/host/knowledge/recent-fragments.ts` | 按教学授权和概念边归束近三天的碎片 | 不新增模型巡检 |
 | 首批活教材 | `runtime/host/research/research-maintenance.ts` | 按学科选题，书架读取失败回执。空书架显式重试仅对规划与撰写跳过冷却和熔断 | 保留授权、照护暂停、预算和发布去重 |
 | 声明式 Event Hooks | `kernel/src/event-hooks.ts`、`runtime/host/research/event-hooks.ts` | 六类学习事件、纯条件、静音与内核效果账本冷却 | 仅可读投影、调度白名单技能或返回 L2 待审意图，禁止直写事实和弹窗 |
@@ -317,7 +316,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 课堂 | `runtime/host/classroom-workbook/{classroom-start,classroom,exam-pacing-strategy,stuck-reorientation}.ts` | 开课装配、考期配速与卡壳改道 | |
 | 讲义换稿 | `modules/activity/commands/write-classroom.ts` | 重备复核外发授权并按独立请求去重，校验课堂版本后原子换稿，保留作答与学习记录。课堂内联题与讲义冻结同事务记录 activity.interactiveCheck | assisted，不创建正式试卷作答 |
 | 微验 | `runtime/host/companion/{metacognitive-evidence,interactions}.ts` | 已授权自评与独立作答提供线索，ask_learner 负责暂停和恢复。未指定 bindPath 时，字段与核验的 path 均默认为空字符串，挂起前校验绑定与教学授权 | |
-| 同伴提示 | `executors/teaching/{teaching-skills,companion-tools,intro-diagnostic}.ts` | 追问共用 ask_learner，学科包按 MKX 绑定生成公开作答声明，历史自测只读回放 | 保留防剧透 |
+| 同伴提示 | `executors/teaching/{teaching-skills,companion-tools,intro-diagnostic}.ts` | 通用 Agent 根据学习目标和获准材料生成 MKX 追问，ask_learner 校验九类控件绑定，从常显题干生成公开摘要，历史自测只读回放 | 保留防剧透 |
 | 同伴自测 | `executors/teaching/skills-md/{companion,conceptual-surgery,discrimination,adversarial}/SKILL.md` | 材料与随读自测、10 秒自查、盲选与找茬 | 受助证据 |
 | 讲解追问 | `executors/teaching/skills-md/{boundary-probe,feynman-rebuttal,studio-critique-dialogue}/SKILL.md` | 拆边界、费曼与开题压力测试 | 可跳过 |
 | 选段压测 | `executors/teaching/skills/studio-critique-skill.ts`、`runtime/host/knowledge/studio-critique-routes.ts` | 限一个反例问题 | 禁止改写 |

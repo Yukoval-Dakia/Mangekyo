@@ -133,6 +133,12 @@ studioPgTest('MAN-300 冷却和事件工作单同事务提交，重开宿主后�
   await emit();
   await emit();
   expect(await work()).toHaveLength(1);
+  // An obsolete instruction must not be silently dropped and converted into another maintenance job.
+  await studioHost(db).lockedTx(tx => tx.withLearnerWrite(tick => schedule_agent_job.wake(tx, tick, {
+    slotType: hookSlot, deriver: 'studio/agent-hook-v1',
+    slotKey: JSON.stringify({ eventTrigger: 'material_ingested', sources: [], obsoleteInstruction: 'review' }),
+  })));
+  expect(await work()).toHaveLength(2);
   const jobs = openDurableJobs(db, {
     learner: studioLearner, handlers: { research_maintenance: { lane: 'bg-staff-speculative', run: async () => ({}) } },
   });

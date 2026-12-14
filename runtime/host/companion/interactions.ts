@@ -13,7 +13,6 @@ import { pointer } from '@mangekyo/module-content/views/assessment';
 import { isFactUnavailableOrDenied, isPlainObject, optionalRecord } from '@mangekyo/module-activity/views/validation';
 import { knowledgeEndpointKind } from '@mangekyo/module-content/views/knowledge-edge';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
-import { PackPromptError, packPrompt } from '@mangekyo/teaching/packs';
 import { onLearningChanges } from '../research/event-hooks.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { purpose, RequestError, stableId, studioHost, studioLearner, teachingRead } from '../core/identity.ts';
@@ -84,8 +83,6 @@ const hints = {
     '行内和独立公式只写可见算式，去掉 TeX 注释和隐藏内容。'],
   check: ['check', 'check.criteria 须逐项匹配 slots 的 slotId、path 和 value.kind，未写 bindPath 时用 path: ""。无标准答案请省略 check。'],
   conceptIds: ['conceptIds', '知识点可能未打开、未获教学授权、已合并或已暂缓。仅传最多四个已打开且获准的不同知识点 ID，或省略 conceptIds。'],
-  unknown: ['promptMkx', '未找到该 @pack/ 追问模板。请使用当前学科列出的模板名或直接提供 MKX。'],
-  sealed: ['check', '预设追问模板不可自带 check，请删除 check 后重试。'],
   args: ['arguments', '请按示例提供 promptMkx、intent 和 slots，skippable 只能是布尔值。'],
 } as const;
 
@@ -130,7 +127,7 @@ export function learnerInteraction(db: Db, session: string, turn: string, simple
       '搭配 <Formula> 或 <Clock>。作答控件都写 bindSlot。structured 用 <ChoiceGroup>（Choice value）、<OrderList>（OrderItem value）、' +
       '<MatchBoard>（MatchItem id 和 side）、<DrawLayer>、二维 <Drag bindSlot>、<Toggle bindSlot>、<Sim bindSlot>（须 captureKeys）。' +
       'numeric 用 <Slider bindSlot>、单轴或角度 Drag。<InputSlot inputKind="numeric|expr|code|text"> 仅 numeric 用 numeric，其余用 text。' +
-      '可省略 check，直接读 readableAnswers 点评续讲。none 不判，discrete 核对对错，fast_pass 仅确认命中。@pack/ 模板勿传 check。' +
+      '可省略 check，直接读 readableAnswers 点评续讲。none 不判，discrete 核对对错，fast_pass 仅确认命中。' +
       '私有 check.criteria 按 slots 字段顺序提供。fields 和 criteria 的 path 与 bindPath 一致，未写时省略或传 ""。示例\n' +
       examples.map(example => JSON.stringify(example)).join('\n'),
     parameters: {
@@ -162,15 +159,12 @@ export function learnerInteraction(db: Db, session: string, turn: string, simple
       let checkpoint;
       let prompt;
       try {
-        // Remove the model's draft before host expansion. Only the host can supply
-        // an authored summary. Otherwise the parser projects the visible MKX stem.
-        const { fallback, ...input } = args;
-        const { fallback: authored, ...expanded } = packPrompt(normalizePrompt(input));
-        prompt = parseLearnerPrompt({ ...expanded, fallback }, authored);
-        checkpoint = { ...expanded, promptSummary: prompt.fallback };
+        const { fallback, ...draft } = args;
+        const input = normalizePrompt(draft);
+        prompt = parseLearnerPrompt({ ...input, fallback });
+        checkpoint = { ...input, promptSummary: prompt.fallback };
       } catch (error) {
         if (error instanceof LearnerPromptError) return invalidArgs(error.issue, error.repair);
-        if (error instanceof PackPromptError) return invalidArgs(error.issue);
         return invalidArgs('args');
       }
       try {

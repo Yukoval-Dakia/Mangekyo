@@ -74,12 +74,6 @@
 
   .me-v2-subcard .settings-toggle { margin-block: 0; }
   .sd-panel { gap: 16px; }
-  .sd-packs { min-width: 0; overflow-wrap: anywhere; }
-  .sd-packs .m3e-disclosure-trigger {
-    padding-inline: 0; color: var(--on-surface-variant); font-size: var(--type-body-sm); font-weight: 500;
-  }
-  .sd-packs .m3e-disclosure-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .sd-packs .me-v2-foot + .me-v2-foot { margin-top: 12px; }
   .sd-section { display: grid; gap: 10px; min-width: 0; padding-top: 12px; border-top: 1px solid var(--outline-variant); }
   .sd-label { font-size: var(--type-meta); font-weight: 600; color: var(--on-surface-variant); }
   .sd-row {

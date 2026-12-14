@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { activePacks } from '@mangekyo/teaching/packs';
+import { resolveCodeSandboxRunner } from '@mangekyo/executor-code-sandbox';
 import { completionUsage } from '@mangekyo/executor-llm-transport';
 import { auditFromLedgerMeta } from '@mangekyo/executor-llm-transport/routing';
 import { assessmentModelRoute, scoreWithAgent } from './workbook-assessment-agent.ts';
@@ -116,10 +116,10 @@ function verifyPublication(paper: ReturnType<typeof workbookPaper>, evidence?: R
 
 export function openWorkbookAssessment(db: k.Db, host: WorkbookAssessmentHost = {}) {
   const { runCodeSandbox, ...withoutRunner } = host;
-  const resolved = runCodeSandbox === undefined ? undefined : activePacks.sandbox(runCodeSandbox);
+  const resolved = runCodeSandbox === undefined ? undefined : resolveCodeSandboxRunner(process.env, runCodeSandbox);
   const safeHost: WorkbookAssessmentHost = resolved === undefined
     ? (runCodeSandbox === undefined ? host : withoutRunner)
-    : { ...host, runCodeSandbox: resolved };
+    : { ...host, runCodeSandbox: resolved.run };
   const unfinishedFormalWork = (tx: k.DbTransaction, slotType: string) =>
     k.listWorkRows(tx, { slotTypes: [slotType], states: ['ready', 'waiting', 'blocked'] });
   const afterFactsChanged: k.CommandHooks['onFactsChanged'] = async (tx, tick, changes) => {
