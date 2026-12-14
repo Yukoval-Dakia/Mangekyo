@@ -1,5 +1,6 @@
 import { api, ApiError, apiUpload, deletedSubmission, requestId, submissionId } from '../api.ts';
 import { observedDeletionWatermark } from '../deletion-watermark.ts';
+import { notifyTakeawayChange } from '../shared/takeaway-changes';
 import { offlinePaperCacheKey, readGuardedValue, writeGuardedValue } from '../offline/client-store.ts';
 import type { ItemPacing } from '../workbook-pacing.ts';
 import type {
@@ -144,13 +145,20 @@ export const recheckCritique = (
   },
 ) => post<WorkbookV2Detail>(attemptPath(paperId, attemptId, '/critique-rechecks'), body);
 
-export const saveTakeaway = (
+export const saveTakeaway = async (
   paperId: string,
   attemptId: string,
   body: { requestId: string; attemptRev: number; itemId: string; text: string; concept?: OwnWordsConceptWitness | string },
-) => post<{ id: string; rev: number; undo_token: string }>(attemptPath(paperId, attemptId, '/takeaways'), body);
-export const undoTakeaway = (paperId: string, undoToken: string) =>
-  post<{ status: 'withdrawn'; id: string }>(paperPath(paperId, '/takeaways/undo'), { undo_token: undoToken });
+) => {
+  const saved = await post<{ id: string; rev: number; undo_token: string }>(attemptPath(paperId, attemptId, '/takeaways'), body);
+  notifyTakeawayChange();
+  return saved;
+};
+export const undoTakeaway = async (paperId: string, undoToken: string) => {
+  const result = await post<{ status: 'withdrawn'; id: string }>(paperPath(paperId, '/takeaways/undo'), { undo_token: undoToken });
+  notifyTakeawayChange();
+  return result;
+};
 export const openOwnWords = (paperId: string, body: { paperRev: number; itemId: string } & L0Source) =>
   post<{ kind: 'own-words'; text: string; displayRef: string }>(paperPath(paperId, '/takeaways/open'), body);
 export const confirmOwnWordsDisplay = (paperId: string, body: { paperRev: number; itemId: string; displayRef: string } & L0Source) =>

@@ -17,6 +17,7 @@ export type PocketCardReconcileResult = {
   readonly ackMarkdown: string | null; readonly summary: string;
 };
 export type PocketCheatSheetInput = {
+  readonly ownWordsByConcept?: Readonly<Record<string, string>>;
   readonly day: string; readonly goalText?: string | null; readonly mistakeCrystals?: readonly TodayC5MistakeCrystal[];
   readonly weakConcepts?: readonly { readonly id: string; readonly title: string; readonly note?: string }[];
   readonly minefields?: readonly { readonly id: string; readonly title: string; readonly detail: string }[];
@@ -29,6 +30,8 @@ export type CommuteAudioSegment = {
     readonly promptText: string;
     readonly pauseSec: number;
     readonly revealText: string;
+    /** 有私人回响时，云端朗读和离线保存只可使用这份原判据。 */
+    readonly narrationText?: string;
   };
 };
 export type CommuteAudioBriefing = {
@@ -37,6 +40,7 @@ export type CommuteAudioBriefing = {
   readonly mediaSession: { readonly title: string; readonly artist: string; readonly album: string; readonly bookmarkActionLabel: string };
 };
 export type CommuteAudioInput = {
+  readonly ownWordsByConcept?: Readonly<Record<string, string>>;
   readonly day: string; readonly now?: string; readonly timeZone?: string; readonly goalText?: string | null;
   readonly mistakeCrystals?: readonly TodayC5MistakeCrystal[];
   readonly weakTopics?: readonly { readonly id: string; readonly title: string; readonly summary?: string }[];
@@ -109,8 +113,19 @@ export function distinctMistakeCrystals(crystals: readonly TodayC5MistakeCrystal
   return [...byRule.values()];
 }
 
+function takeawayEchoes(words: PocketCheatSheetInput['ownWordsByConcept']) {
+  const used = new Set<string>();
+  return (id?: string) => {
+    if (!id || !words || !Object.hasOwn(words, id) || used.has(id)) return '';
+    const phrase = spokenPhrase(words[id] ?? '');
+    if (!phrase) return '';
+    used.add(id);
+    return `你上次自己记了一句：${phrase}。`;
+  };
+}
+
 export function buildPocketCheatSheetData(input: PocketCheatSheetInput): PocketCheatSheetData {
-  type RawItem = Omit<PocketCheatSheetItem, 'code'>;
+  type RawItem = Omit<PocketCheatSheetItem, 'code'> & { conceptId?: string | undefined };
   const dedupe = (items: readonly RawItem[], byDetail = false) => {
     const titles = new Set<string>();
     const details = new Set<string>();
@@ -124,7 +139,7 @@ export function buildPocketCheatSheetData(input: PocketCheatSheetInput): PocketC
     });
   };
   const p1Raw = dedupe(distinctMistakeCrystals(input.mistakeCrystals).map(c => ({
-    id: c.factId, title: c.conceptTitle?.trim().slice(0, 48) ?? '',
+    id: c.factId, conceptId: c.conceptId, title: c.conceptTitle?.trim().slice(0, 48) ?? '',
     detail: c.rule.trim().slice(0, 140), tag: '错因结晶',
   })), true).slice(0, 3).map((item, i) => ({
     ...item, id: item.id || `crystal-${i + 1}`, title: item.title || `错因 #${i + 1}`,
@@ -136,7 +151,7 @@ export function buildPocketCheatSheetData(input: PocketCheatSheetInput): PocketC
   const weakRaw: RawItem[] = (input.weakConcepts ?? [])
     .filter(c => c.title.trim())
     .map(c => ({
-      id: c.id, title: c.title.trim().slice(0, 48),
+      id: c.id, conceptId: c.id, title: c.title.trim().slice(0, 48),
       detail: (c.note?.trim() || '先回忆核心定义、前提条件和一条最简反例。').slice(0, 140), tag: '薄弱概念',
     }));
   const p2Raw = dedupe([...weakRaw.slice(0, stableRaw.length ? 2 : 3), ...stableRaw]).slice(0, 3);
@@ -153,8 +168,17 @@ export function buildPocketCheatSheetData(input: PocketCheatSheetInput): PocketC
       .map((t, i) => ({ id: `tip-${i + 1}`, title: `考前备忘 #${i + 1}`, detail: t.slice(0, 140), tag: '学法备忘' as const })),
   ]).slice(0, 3);
   let seq = 0;
+  const echoFor = takeawayEchoes(input.ownWordsByConcept);
   const stamp = (items: readonly RawItem[]): PocketCheatSheetItem[] =>
-    items.map(item => ({ ...item, code: `PK-${String(++seq).padStart(2, '0')}` }));
+    items.map(({ conceptId, ...item }) => {
+      const echo = echoFor(conceptId);
+      if (echo) {
+        const base = spokenPhrase(item.detail);
+        const budget = Math.max(60, 159 - echo.length);
+        item.detail = (base.length > budget ? base.slice(0, budget) + '…' : base + '。') + echo;
+      }
+      return { ...item, code: `PK-${String(++seq).padStart(2, '0')}` };
+    });
   const [p1, p2, p3] = [stamp(p1Raw), stamp(p2Raw), stamp(p3Raw)];
   return {
     title: '一页三折口袋急救卡',
@@ -285,11 +309,13 @@ function spokenPoint(raw: string) {
     .split(/[。！？!?；;\n]/, 1)[0]!.trim();
 }
 
-function retrievalCue(question: string, point: string) {
+function retrievalCue(question: string, point: string, echo = '') {
+  const narrationText = `${spokenPhrase(point)}。`;
   return {
     promptText: `${spokenPhrase(question)}？`,
     pauseSec: 4,
-    revealText: `${spokenPhrase(point)}。`,
+    revealText: narrationText + echo,
+    ...(echo && { narrationText }),
   };
 }
 
@@ -302,6 +328,7 @@ const makeSegment = (
 };
 
 export function buildCommuteAudioBriefing(input: CommuteAudioInput): CommuteAudioBriefing {
+  const echoFor = takeawayEchoes(input.ownWordsByConcept);
   const goalPhrase = input.goalText ? `围绕你当前的目标「${spokenPhrase(input.goalText)}」` : '顺着你最近的学习节奏';
   const crystals = distinctMistakeCrystals(input.mistakeCrystals).slice(0, 3);
   const taperTopics = uniqueTrimmed(input.examTaperTopics?.pocketTopics).map((title, i) => ({
@@ -337,7 +364,9 @@ export function buildCommuteAudioBriefing(input: CommuteAudioInput): CommuteAudi
         '在路上不用背完整推导，只要记住一个画面：下次读题看到这个触发条件，先停半秒把前提写稳，再往下迈第一步，就能把最容易白丢的那几分稳稳拿回来。',
       {
         ...(c.factId ? { sourceFactId: c.factId } : {}),
-        retrievalCue: retrievalCue(`${topic}，哪一步最容易漏掉`, point || '先把题目给的条件和结论需要的前提逐一对上'),
+        retrievalCue: retrievalCue(
+          `${topic}，哪一步最容易漏掉`, point || '先把题目给的条件和结论需要的前提逐一对上', echoFor(c.conceptId),
+        ),
       },
     ));
   }
@@ -350,7 +379,7 @@ export function buildCommuteAudioBriefing(input: CommuteAudioInput): CommuteAudi
       `下一段，轻温习「${cleanTitle}」。${summary}。不用强迫自己默背所有公式，只要在脑海里把它的因果顺序顺一遍：条件怎么进、结论怎么出、哪一步最容易漏条件，就算完成一次很漂亮的通勤预热。`,
       {
         conceptId: t.id,
-        retrievalCue: retrievalCue(`用到「${topic}」时，先要确认什么`, t.checkpoint),
+        retrievalCue: retrievalCue(`用到「${topic}」时，先要确认什么`, t.checkpoint, weakTopics.includes(t) ? echoFor(t.id) : ''),
       },
     ));
   }

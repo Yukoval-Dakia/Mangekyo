@@ -5,6 +5,25 @@ describe('MAN-338 考前错因按正文去重，口袋卡和通勤串讲保留�
   const day = '2026-12-14';
   const rule = '先用自己的话写出核心关系式并核对适用条件，再代入数值。';
   const conceptTitle = '动量守恒';
+  it('MAN-350 卡片和揭晓每概念只回响一次，口诀不进入朗读稿', () => {
+    const weakTopics = [{ id: 'a', title: conceptTitle }, { id: 'b', title: '比例' }];
+    const input = {
+      day, weakTopics, weakConcepts: weakTopics, ownWordsByConcept: { a: '先看 $F=ma$。', b: '再取 \\frac{1}{2}！' },
+      mistakeCrystals: [{ factId: 'x', conceptId: 'a', rule: rule.repeat(8) }],
+    };
+    const [first, second] = buildPocketCheatSheetData(input).panels;
+    const { segments } = buildCommuteAudioBriefing(input);
+    for (const texts of [
+      [...first.items, ...second.items].map(i => i.detail),
+      segments.flatMap(s => s.retrievalCue?.revealText ?? []),
+    ]) {
+      expect(texts[0]).toMatch(/你上次自己记了一句：先看 F=ma。$/u);
+      expect(texts[1]).not.toContain('自己记了一句');
+      expect(texts[2]).toMatch(/你上次自己记了一句：再取 2 分之 1。$/u);
+      expect(texts.join('')).not.toMatch(/[$\\^_{}]/u);
+    }
+    expect(segments.map(s => s.spokenText + (s.retrievalCue?.narrationText ?? '')).join('')).not.toMatch(/自己记了一句|[$\\^_{}]/u);
+  });
   const duplicates = [
     { factId: 'a', rule, conceptTitle },
     { factId: 'b', rule, conceptTitle: '动量定理' },

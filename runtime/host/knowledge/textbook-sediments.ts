@@ -6,6 +6,8 @@ import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-va
 import { readExampleContrasts } from './example-contrast.ts';
 import type { ExampleContrasts } from '@mangekyo/presentation-runtime/worked-example';
 import { readMisconceptions } from './misconceptions.ts';
+import { listMemoryHolds } from './memory-holds.ts';
+import { personalTakeaways } from './personal-takeaways.ts';
 import {
   allowsPersonalSediments, recentSediment, type ElasticMasteryConceptInput, type ElasticSedimentInput,
 } from '@mangekyo/module-content/views/textbook-elastic';
@@ -13,7 +15,7 @@ import type { TextbookPageView } from '@mangekyo/module-content/views/textbook-v
 
 export async function readElasticSediments(
   tx: ReadTransaction, page: TextbookPageView, mastery: Readonly<Record<string, readonly ElasticMasteryConceptInput[]>>, asOf: string,
-  reflectionIds: ReadonlySet<string> = new Set(), preExamCalmShield = false,
+  reflectionIds: ReadonlySet<string> = new Set(), preExamCalmShield = false, purpose = 'storage',
 ) {
   const out: Record<string, ElasticSedimentInput[]> = Object.create(null);
   const anchors = new Map<string, { trigger: string; trap: string; check: string }>();
@@ -61,6 +63,16 @@ export async function readElasticSediments(
     }
   }
   if (!byConcept.size) return result;
+  if (purpose === 'storage') {
+    const latest = await personalTakeaways(tx, new Set(byConcept.keys()), await listMemoryHolds(tx));
+    for (const [conceptId, { text, savedAt, purposes, anchor }] of latest) {
+      for (const blockId of byConcept.get(conceptId) ?? []) {
+        if (blocks.has(blockId)) (out[blockId] ??= []).push({
+          kind: 'own_words', conceptId, text, occurredAt: savedAt ?? asOf, purposes, anchor,
+        });
+      }
+    }
+  }
   const own = (fact: { ref: { learner: string }; purpose: readonly string[] }) =>
     fact.ref.learner === tx.learner && allowsPersonalSediments(fact.purpose);
   const { items: crystals } = await readMisconceptions(tx, own, [...byConcept.keys()]);

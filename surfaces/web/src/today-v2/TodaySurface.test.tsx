@@ -1,11 +1,23 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, mountComponent } from '../__tests__/dom-harness.ts';
+import { commuteClips, withoutPersonalReveal } from '../shared/commute-audio';
 import { resolveTodayAuthoringTarget, TodaySurface } from './TodaySurface.tsx';
 import type { ActiveRoom, TodayCandidate, TodayPlanV2 } from './today-types.ts';
 
 const CONCEPT_ID = '01ARZ3NDEKTSV4RRFFQ69G5FA0';
 const PAPER_ID = '01ARZ3NDEKTSV4RRFFQ69G5FA1';
+
+it('MAN-350 通勤口诀只留在本页揭晓，云端朗读和离线副本只取判据', () => {
+  const segment = {
+    segmentId: 's', spokenText: '串讲',
+    retrievalCue: { promptText: '想一想', pauseSec: 4, revealText: '判据。私人口诀', narrationText: '判据。' },
+  };
+  expect(commuteClips(segment, 'recall')[1]?.spokenText).toBe('判据。');
+  expect(JSON.stringify([commuteClips(segment, 'listen'), withoutPersonalReveal(segment)])).not.toContain('私人口诀');
+  expect(segment.retrievalCue.revealText).toContain('私人口诀');
+});
+
 const state = vi.hoisted(() => ({
   plan: null as unknown,
   activeRoom: null as unknown,

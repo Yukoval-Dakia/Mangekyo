@@ -3,6 +3,7 @@ import { api } from '../api';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from '../deletion-watermark';
 import { cloudAudioPlayer } from '../shared/cloud-tts';
 import { schoolReliefNote } from '../shared/school-relief';
+import { subscribeTakeawayChanges } from '../shared/takeaway-changes';
 import { Banner, Button, Chip, Disclosure, SurfaceCard } from '../ui';
 import { TodayCommuteAudio, TtsStatusLine, type TtsNotice } from './TodayCommuteAudio';
 import type { SchoolRuleRef, StoredRule, TodayHomeworkTriageState, TodayPreClassHook, TodaySchoolStorm } from './today-types';
@@ -65,6 +66,8 @@ function CoPilotPanel({
   generation,
 }: TodayCoPilotPanelProps & { generation: string }) {
   const [speakingHook, setSpeakingHook] = useState(false);
+  const [takeawayVersion, invalidateTakeaways] = useState(0);
+  useEffect(() => subscribeTakeawayChanges(() => invalidateTakeaways(n => n + 1)), []);
   const [hookNotice, setHookNotice] = useState<TtsNotice>({ text: '', unconfigured: false });
   const [fetchedPulse, setFetchedPulse] = useState<{
     schoolPulse?: TodaySchoolPulseView | null;
@@ -221,6 +224,7 @@ function CoPilotPanel({
 
       {!examQuiet && (
         <TodayCommuteAudio
+          key={takeawayVersion}
           timeZone={timeZone}
           offline={offline}
           generation={generation}
