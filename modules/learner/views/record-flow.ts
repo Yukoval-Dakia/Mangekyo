@@ -11,9 +11,10 @@ import {
   parseScoreText, parseTickOrZero, projectInterference, rec, str, summarizeCriteriaScore, ULID_RE, wideMasteryInterval,
 } from './mastery.ts';
 import {
-  attemptHref, collectMisconceptions, summarizeAttempts, unassistedForReview, type AttemptItem,
+  attemptHref, attemptItems, recordFlowAttemptQuestions, collectMisconceptions, summarizeAttempts, unassistedForReview, type AttemptItem,
 } from './record-flow-mistakes.ts';
 
+export { recordFlowAttemptQuestions } from './record-flow-mistakes.ts';
 export { formatErrorStageLabel } from './mastery.ts';
 
 export type RecordFlowMasteryLevel = 'unknown' | 'fragile' | 'developing' | 'solid';
@@ -133,6 +134,7 @@ type IndexedProvenanceLink = {
 export type FlowGraphSnapshot = {
   readonly unassistedRetries?: ReadonlySet<string>;
   readonly suppressedErrorKeys?: ReadonlySet<string>;
+  readonly hiddenAttemptItems?: ReadonlySet<string>;
   readonly suppressedConceptIds?: ReadonlySet<string>;
   readonly suppressedConceptTitles?: ReadonlySet<string>;
   readonly workbookEvidence?: ReadonlyMap<string, { helpLevel: string; concepts: ReadonlySet<string> }>;
@@ -292,17 +294,6 @@ function extractRefIdsFromValue(value: unknown, into: Set<string>, depth = 0): v
   }
   if (Array.isArray(obj.evidenceIds)) obj.evidenceIds.forEach(addId);
   else if ('evidenceIds' in obj) extractRefIdsFromValue(obj.evidenceIds, into, depth + 1);
-}
-
-export function recordFlowAttemptQuestions(attempt: unknown, currentPaper: unknown) {
-  const byItem = new Map<string, Record<string, unknown>>();
-  for (const paper of [rec(currentPaper), rec(rec(attempt).paper)]) {
-    for (const raw of arr(paper.questions)) {
-      const q = rec(raw);
-      if (str(q.id)) byItem.set(str(q.id), q);
-    }
-  }
-  return byItem;
 }
 
 /** Derive the session-wide D10 crisis scope once per snapshot. */
@@ -908,15 +899,6 @@ function* relatedFacts(ids: ReadonlySet<string>, index: ReadonlyMap<string, read
   for (const id of ids) yield* index.get(id) ?? [];
 }
 
-function* attemptItems(data: Record<string, unknown>, paper?: unknown) {
-  const questions = recordFlowAttemptQuestions(data, paper);
-  for (const raw of arr(data.feedback)) {
-    const feedback = rec(raw);
-    const itemId = str(feedback.questionId);
-    if (itemId) yield { itemId, feedback, question: questions.get(itemId) };
-  }
-}
-
 function collectAttempts(target: RawFlowFact, relatedIds: ReadonlySet<string>, snap: FlowGraphSnapshot) {
   const conceptId = factKind(target) === 'concept' ? target.id : undefined;
   function itemResult(key: string, fb: Record<string, unknown>, question: Record<string, unknown> | undefined, direct: boolean) {
@@ -944,6 +926,7 @@ function collectAttempts(target: RawFlowFact, relatedIds: ReadonlySet<string>, s
   const candidateAttempts = new Map<string, RawFlowFact>();
   for (const attempt of relatedFacts(relatedIds, snap.attemptsByFact)) candidateAttempts.set(attempt.id, attempt);
   const items = new Map<string, AttemptItem>();
+  const hiddenPapers = new Set<string>();
   for (const attempt of candidateAttempts.values()) {
     const data = rec(attempt.data);
     const paperId = str(data.paperId);
@@ -957,6 +940,12 @@ function collectAttempts(target: RawFlowFact, relatedIds: ReadonlySet<string>, s
       if (items.has(sig)) continue;
       const result = itemResult(sig, feedback, question, direct);
       if (!result) continue;
+      // 暂缓项自身保留恢复入口。即使题目没有有效评分，其他概念也不再带回共享题。
+      if (snap.hiddenAttemptItems && !snap.suppressedConceptIds?.has(target.id) &&
+          (snap.hiddenAttemptItems.has(sig) || arr(question?.conceptIds).some(id => snap.suppressedConceptIds?.has(str(id))))) {
+        hiddenPapers.add(paperId);
+        continue;
+      }
       const { verdict, errorStage, scoreText } = result;
       const row: RecordFlowAttempt = {
         paperId: paperId || attempt.id, paperTitle, attemptId: attempt.id, attemptRev: attempt.rev, itemId, verdict,
@@ -976,7 +965,8 @@ function collectAttempts(target: RawFlowFact, relatedIds: ReadonlySet<string>, s
       });
     }
   }
-  return summarizeAttempts([...items.values()]);
+  if (hiddenPapers.size) for (const { attempt } of items.values()) hiddenPapers.delete(attempt.paperId);
+  return { ...summarizeAttempts([...items.values()]), hiddenPapers };
 }
 
 function collectDiscussions(relatedIds: ReadonlySet<string>, snap: FlowGraphSnapshot): RecordFlowDiscussion[] {
@@ -1119,7 +1109,10 @@ function attemptContext(targetId: string, snap: FlowGraphSnapshot) {
     targetId, ...graphNeighbors.filter(n => !CONTEXTUAL_KINDS.has(n.kind)).map(n => n.id),
     ...(snap.paperIdsByMaterial.get(targetId) ?? []), ...(snap.paperIdsByQuestion.get(targetId) ?? []),
   ]);
-  return { target, graphNeighbors, relatedIds, ...collectAttempts(target, relatedIds, snap) };
+  const { hiddenPapers, ...results } = collectAttempts(target, relatedIds, snap);
+  for (const id of hiddenPapers) relatedIds.delete(id);
+  const visible = hiddenPapers.size ? graphNeighbors.filter(n => !hiddenPapers.has(n.id)) : graphNeighbors;
+  return { target, graphNeighbors: visible, relatedIds, ...results };
 }
 
 export const recordFlowAttempts = (targetId: string, snap: FlowGraphSnapshot) =>

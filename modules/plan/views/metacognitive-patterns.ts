@@ -214,10 +214,8 @@ function evidenceFromAttempt(
       ...asList(question.conceptIds).map(trimmedStr), ...witnessIds,
     ].filter(Boolean);
     const context = conceptContext(snap, [sourceQuestionId, itemId].filter(Boolean), directIds, lookup);
-    const key = `${attempt.id}:${itemId}`;
     const concepts = context.conceptIds;
-    if (snap.suppressedErrorKeys?.has(key) || concepts.some(cid =>
-      snap.suppressedConceptIds?.has(cid) || snap.suppressedErrorKeys?.has(`${cid}:${key}`))) return null;
+    if (concepts.some(cid => snap.suppressedConceptIds?.has(cid))) return null;
     const subject = context.subject;
     const questionId = sourceQuestionId || (factKind(questionFact) === 'question' ? itemId : undefined);
     const prompt = trimmedStr(question.prompt) || trimmedStr(question.text) ||
@@ -288,9 +286,24 @@ function collectEvidence(input: MetacognitivePatternInput) {
     (b.occurredAt ?? '').localeCompare(a.occurredAt ?? '') || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
+// 旧误区按「概念:作答:题位」暂缓。即使概念关联已变化，仍按原作答题位排除，保留题位里的冒号。
+export function suppressedAttemptItems(snap: FlowGraphSnapshot) {
+  const items = new Set<string>();
+  for (const key of snap.suppressedErrorKeys ?? []) {
+    const [prefix, id, item] = key.split(':', 3);
+    const type = id && snap.factsById.get(id)?.type;
+    const scoped = prefix && item !== undefined && (snap.suppressedConceptIds?.has(prefix)
+      || type === 'activity.workbookAttempt' || type === 'activity.retentionPosttestSubmission');
+    items.add(scoped ? key.slice(prefix.length + 1) : key);
+  }
+  return items;
+}
+
 export function projectMetacognitivePatterns(input: MetacognitivePatternInput): MetacognitivePatternView {
+  const hidden = suppressedAttemptItems(input.snap);
   const failures = collectEvidence(input).filter(ev =>
-    ev.helpLevel === 'independent' && (ev.verdict === 'incorrect' || ev.verdict === 'partial'));
+    ev.helpLevel === 'independent' && (ev.verdict === 'incorrect' || ev.verdict === 'partial')
+    && !hidden.has(`${ev.attemptId}:${ev.itemId}`) && !(ev.conceptId && input.snap.suppressedConceptIds?.has(ev.conceptId)));
   const groups = Map.groupBy(failures.filter(ev => ev.sessionId), ev => ev.errorStage);
 
   const metacognitiveHabits: MetacognitiveHabit[] = [];

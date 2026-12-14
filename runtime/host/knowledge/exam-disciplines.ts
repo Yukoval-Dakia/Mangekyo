@@ -45,8 +45,10 @@ export function examDisciplines(snap: FlowGraphSnapshot, allowed?: (id: string) 
     return input;
   }
   function concept(source: GraphConceptFlowSource): GraphConceptFlowSource {
-    const value = subject(source.id, source.subject);
-    return value ? { ...source, subject: value } : source;
+    // 返卷归因只接受明确学科或获准来源。记录流的展示字段也可能由主题填充。
+    const { subject: fallback, ...rest } = source;
+    const value = subject(source.id, allowed ? undefined : fallback);
+    return value ? { ...rest, subject: value } : rest;
   }
   return { rule, concept, refused: expandTopics };
 }

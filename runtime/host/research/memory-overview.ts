@@ -151,6 +151,8 @@ type OverviewOptions = {
   readonly metacognitivePatterns?: MetacognitivePatternView;
   readonly lastMirrorShownAt?: string;
   readonly attemptEvidence?: readonly ConceptEvidenceRow[];
+  readonly excluded?: ReadonlySet<string>;
+  readonly suppressedItems?: ReadonlySet<string>;
   readonly dismissedAnthologyIds?: readonly string[];
   readonly shadowEvidence?: readonly import('../knowledge/shadow-observations.ts').AuthorizedShadowEvidence[];
 };
@@ -265,14 +267,15 @@ function questionFeedback(fb: WorkbookAttempt['feedback'][number] | undefined, r
   return { outcome, helpLevel, error: fb?.errorStage ? { errorStage: fb.errorStage } : {} } as const;
 }
 
-function* linkedQuestionEvidence({ attempts, qConcepts }: GlassBoxInputs) {
+function* linkedQuestionEvidence({ attempts, qConcepts }: GlassBoxInputs, { excluded, suppressedItems }: OverviewOptions) {
   for (const { fact, attempt } of attempts) {
     const rawHelp = asRecord(fact.value)?.helpLevel;
     const submittedMs = Date.parse(attempt.submittedAt) || 0;
     const ref = { id: fact.ref.id, rev: fact.ref.rev, href: `/papers/${attempt.paperId}` };
     for (const [index, q] of attempt.paper.questions.entries()) {
       const linked = qConcepts.get(q.sourceQuestionRef?.id ?? q.id);
-      if (!linked) continue;
+      if (!linked || excluded?.has(ref.id) || suppressedItems?.has(`${ref.id}:${q.id}`)) continue;
+      if (excluded?.size && [...linked, ...(q.conceptIds ?? [])].some(id => excluded.has(id))) continue;
       // workbookAttempt restores feedback to paper order.
       const feedback = questionFeedback(attempt.feedback[index], rawHelp);
       const excerpt = (q.prompt || attempt.paper.title || '').trim();
@@ -293,7 +296,7 @@ function collectAttemptEvidence(inputs: GlassBoxInputs, overrides: OverviewOptio
   const weaknessSamples: WeaknessErrorSample[] = [];
   const metaObservations: MetacognitiveObservation[] = [];
 
-  for (const { ref, cid, submittedMs, item } of linkedQuestionEvidence(inputs)) {
+  for (const { ref, cid, submittedMs, item } of linkedQuestionEvidence(inputs, overrides)) {
     const { itemId, occurredAt, paperId, excerpt, outcome, helpLevel, error } = item;
     const workRefId = `${ref.id}:${itemId}`;
     const title = inputs.concepts.get(cid)?.title ?? cid;

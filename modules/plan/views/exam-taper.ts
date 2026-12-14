@@ -25,7 +25,9 @@ export function disciplineLookup(snap: FlowGraphSnapshot, allowed?: (id: string)
   }
   const resolve = (value: string) => aliases.get(value.trim().toLowerCase()) ?? examScopeTitle(value);
   function subject(id: string, fallback?: string) {
-    const direct = extractDiscipline(snap.factsById.get(id)?.data) ?? fallback;
+    if (allowed && !allowed(id)) return;
+    const data = asRecord(snap.factsById.get(id)?.data);
+    const direct = extractDiscipline(data) ?? (trimmedStr(asRecord(data.scope).subject) || fallback);
     if (direct) return resolve(direct);
     const links = snap.upstreamById.get(id) ?? [];
     const subjects = new Set(links.flatMap(link => titles.get(link.targetId) ?? []));

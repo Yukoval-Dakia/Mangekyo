@@ -1,6 +1,26 @@
 import { arr, clip, formatErrorStageLabel, rec, str } from './mastery.ts';
 import type { FlowGraphSnapshot, RawFlowFact, RecordFlowAttempt, RecordFlowMisconception } from './record-flow.ts';
 
+export function recordFlowAttemptQuestions(attempt: unknown, currentPaper: unknown) {
+  const byItem = new Map<string, Record<string, unknown>>();
+  for (const paper of [rec(currentPaper), rec(rec(attempt).paper)]) {
+    for (const raw of arr(paper.questions)) {
+      const q = rec(raw);
+      if (str(q.id)) byItem.set(str(q.id), q);
+    }
+  }
+  return byItem;
+}
+
+export function* attemptItems(data: Record<string, unknown>, paper?: unknown) {
+  const questions = recordFlowAttemptQuestions(data, paper);
+  for (const raw of arr(data.feedback)) {
+    const feedback = rec(raw);
+    const itemId = str(feedback.questionId);
+    if (itemId) yield { itemId, feedback, question: questions.get(itemId) };
+  }
+}
+
 export type AttemptItem = {
   attempt: RecordFlowAttempt;
   questionKey: string;

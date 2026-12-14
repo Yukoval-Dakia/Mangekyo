@@ -166,4 +166,5 @@ it('MAN-385 只计关联到当前作答的会话，概念标签区分学科，�
   expect(habits(snap)[0]).toMatchObject({ crossSubject: false, subjects: ['a'], sessionCount: 3, evidenceCount: 4 });
   expect(habits({ ...snap, suppressedConceptIds: new Set(['c0']) })).toEqual([]);
   expect(habits({ ...snap, suppressedErrorKeys: new Set(['c0:0:q']) })).toEqual([]);
+  expect(habits({ ...snap, suppressedErrorKeys: new Set(['old:0:q']) })).toEqual([]);
 });

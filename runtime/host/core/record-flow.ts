@@ -137,13 +137,12 @@ async function loadRecordFlow(
         const scope = str(rec(data.scope).object);
         if (scope) suppressedConceptIds.add(scope);
         const prefix = scope ? `${scope}:` : '';
-        if (Array.isArray(data.evidence)) {
-          for (const raw of data.evidence) {
-            const ev = rec(raw);
-            if (typeof ev.id === 'string' && typeof ev.itemId === 'string' && ev.id && ev.itemId) {
-              suppressedErrorKeys.add(`${prefix}${ev.id}:${ev.itemId}`);
-            }
-          }
+        const refs = data.version === 2 ? data.evidence_refs : data.evidence;
+        if (Array.isArray(refs)) for (const raw of refs) {
+          const ev = rec(raw);
+          const itemId = str(data.version === 2 ? ev.anchor : ev.itemId);
+          const id = str(ev.id);
+          if (id && itemId) suppressedErrorKeys.add(`${prefix}${id}:${itemId}`);
         }
       }
       continue;

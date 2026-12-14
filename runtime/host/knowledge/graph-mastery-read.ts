@@ -4,7 +4,7 @@ import {
   type BusWitness, type ExternalSourceCheck, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import {
-  conceptForecastSignals, readPaperConceptQuestions, readConceptAttemptEvidence,
+  conceptForecastSignals, readPaperConceptQuestions, readConceptAttemptEvidence, type ConceptEvidenceRow,
 } from '@mangekyo/module-activity/views/concept-evidence';
 import { projectGraphMastery, withCapturedPaperReview } from '@mangekyo/module-activity/views/graph-mastery-evidence';
 import { interactiveCheck, interactiveCheckType, interactiveEvents } from '@mangekyo/module-activity/views/interactive-check';
@@ -86,6 +86,7 @@ export async function readMotifNotes(tx: ReadTransaction, { read, pairs }: PairC
 export async function readMasterySnapshot(
   tx: ReadTransaction, use: string, check: ExternalSourceCheck, asOf: string,
   retentionUse = purpose, python?: Pick<PythonDeriverHost, 'derive'>, permits?: (fact: FactSnapshot) => boolean,
+  selectAttempts?: (rows: readonly ConceptEvidenceRow[]) => readonly ConceptEvidenceRow[],
 ) {
   const readers = snapshotFactReaders(tx);
   const read = graphEvidenceReader(tx, readers, use, check, permits);
@@ -102,9 +103,10 @@ export async function readMasterySnapshot(
     }),
   };
   const misconceptions = await readActiveMisconceptionConceptIds(tx, read, check);
-  const { attempts, incompleteConceptIds, windowTruncated, unassistedRetries } = await readConceptAttemptEvidence(
+  const { attempts: rows, incompleteConceptIds, windowTruncated, unassistedRetries } = await readConceptAttemptEvidence(
     tx, read, graph.questionConceptLinks, isFactUnavailable,
   );
+  const attempts = selectAttempts ? selectAttempts(rows) : rows;
   const retention = await readAuthorizedRetention(tx, { callerPurpose: retentionUse, maySend: () => true }, async fact =>
     Boolean(await readable(() => verifyExternalSourceFact(tx, fact, retentionUse, check, true))),
   );
