@@ -1,8 +1,7 @@
 import type { KeyboardEvent, PointerEvent, SyntheticEvent } from 'react';
 import { evaluateMathExpr } from '@mangekyo/presentation-runtime/math-expr';
-import {
-  mapDollarMath, stripInline, type InlineNode, type MkxAttribute, type MkxElement, type MkxNode,
-} from '@mangekyo/presentation-runtime/mkx';
+import type { InlineNode, MkxAttribute, MkxElement, MkxNode } from '@mangekyo/contracts/presentation';
+import { mapDollarMath, stripInline } from '@mangekyo/presentation-runtime/mkx';
 import { sanitizeSymKey, type SymRoleTone, type SymValue } from '../page-doc-state.ts';
 
 type Attr = MkxAttribute | undefined;

@@ -1,4 +1,3 @@
-import type { InteractiveArtifactV2 } from '@mangekyo/contracts/presentation';
 import type { CompletionUsage, TeachingProvider } from '@mangekyo/executor-llm-transport';
 
 export {
@@ -48,8 +47,7 @@ export type LiveToolStep = {
 };
 export type TeachingActivity =
   | { kind: 'thinking'; delta: string }
-  | { kind: 'tool'; step: LiveToolStep }
-  | { kind: 'artifact_preview'; id: string; view: InteractiveArtifactV2 };
+  | { kind: 'tool'; step: LiveToolStep };
 export type TeachingDispatch = <T>(send: () => Promise<T>) => Promise<T>;
 export type TeachingDependencies = {
   provider: TeachingProvider;

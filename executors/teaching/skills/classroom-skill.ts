@@ -81,7 +81,8 @@ export const editHandoutBlocksTool = {
   function: {
     name: 'edit_handout_blocks',
     description:
-      '原地调整课堂活讲义中尚未呈现（unpresented）的后续块：支持插入针对性补讲/反例/GenUI 2.0 交互块、替换未学题目、跳过已掌握的内容或删除冗余块。已呈现或已作答的块严格冻结，严禁触碰。不要强制塞入变式题或多余微探针。',
+      '原地调整课堂活讲义中尚未呈现（unpresented）的后续块：支持插入针对性补讲/反例/mkx 演示块、替换未学题目、跳过已掌握的内容或删除冗余块。' +
+      '已呈现或已作答的块严格冻结，严禁触碰。不要强制塞入变式题或多余微探针。',
     parameters: {
       type: 'object',
       required: ['operations'],
@@ -104,7 +105,7 @@ export const editHandoutBlocksTool = {
                 type: 'object',
                 properties: {
                   id: idStr,
-                  kind: { type: 'string', enum: ['explanation', 'question', 'artifact', 'mkx'] },
+                  kind: { type: 'string', enum: ['explanation', 'question', 'mkx'] },
                   title: { type: 'string', maxLength: 180 },
                   source: { type: 'string', maxLength: 16384, description: 'mkx 演示源码，不带围栏，不含判分或权威计算。' },
                   fallback: { type: 'string', maxLength: 1000, description: 'mkx 图解的纯文本摘要。' },
@@ -112,7 +113,6 @@ export const editHandoutBlocksTool = {
                   conceptId: idStr,
                   snapshot: obj,
                   gradingKey: obj,
-                  view: obj,
                 },
               },
             },

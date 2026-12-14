@@ -94,7 +94,7 @@ export interface Session extends PartialMountPermissions {
   error?: string; pendingAnswer?: string; currentTurnId?: string | null;
 }
 export type SessionEvent = PartialMountPermissions & {
-  prompt?: import('@mangekyo/presentation-runtime/mkx').InteractionPrompt;
+  prompt?: import('@mangekyo/contracts/presentation').InteractionPrompt;
   feynman?: FeynmanTurnMetaWire;
   authorizedMountIds?: string[];
   session: Pick<Session, 'id' | 'caseId' | 'status' | 'currentTurnId' | 'pendingAnswer'>;

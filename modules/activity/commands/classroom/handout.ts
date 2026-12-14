@@ -17,6 +17,7 @@ const replaceBlock = (doc: HandoutDocument, idx: number, next: HandoutBlock): Ha
 function normalizeDraftStrict(raw: unknown, fallbackId: string, op: 'insert' | 'replace'): HandoutBlock {
   const draft = optionalRecord(raw);
   if (!draft) throw new ClassroomValidationError(`${op} 操作必须提供 block 对象。`);
+  if (draft.kind === 'artifact') throw new ClassroomValidationError('旧版图解仅供回看，请使用 mkx。');
   try { return normalizeHandoutBlockDraft(op === 'replace' ? { ...draft, id: fallbackId } : draft, fallbackId); }
   catch (err) {
     if (err instanceof ClassroomValidationError || err instanceof ClassroomConflict) throw err;
@@ -170,6 +171,7 @@ export function recordHandoutQuestionAnswer(
 
 export function updateHandoutArtifactState(doc: HandoutDocument, blockId: string, patch: JsonObject): HandoutDocument {
   const { idx, current } = editableBlock(doc, blockId, 'artifact', ['已归档课堂的交互状态已冻结，不可修改。', '找不到对应交互讲义块。', '目标讲义块不是交互块。']);
+  if (current.view.version === 2) throw new ClassroomConflict('旧版图解仅供回看。');
   if (Buffer.byteLength(JSON.stringify(patch)) > 16_384) throw new ClassroomConflict('交互状态载荷过大。');
   return replaceBlock(doc, idx, {
     ...current, bridgeState: { ...(current.bridgeState ?? {}), ...patch },

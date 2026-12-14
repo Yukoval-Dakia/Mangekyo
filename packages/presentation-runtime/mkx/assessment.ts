@@ -1,16 +1,8 @@
-import { isRecord } from '@mangekyo/contracts/presentation';
-import type { MkxAttribute, MkxDocument, MkxElement, MkxNode } from './parser.ts';
+import {
+  isRecord, type MkxAttribute, type MkxDocument, type MkxElement, type MkxNode, type MkxSlot,
+} from '@mangekyo/contracts/presentation';
 import { simBindings } from './sim.ts';
 
-export type MkxSlot = {
-  readonly slotId: string;
-  readonly schemaVersion?: string;
-  readonly fields: readonly {
-    readonly path: string;
-    readonly kind: 'numeric' | 'text' | 'structured' | 'trace' | 'attachment';
-    readonly hostTextFallback?: boolean;
-  }[];
-};
 type SlotAddress = { readonly slotId: string; readonly path: string };
 type Criterion = {
   readonly inputs: readonly SlotAddress[];

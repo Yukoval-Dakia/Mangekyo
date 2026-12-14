@@ -1,13 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { splitInterleavedTurn, stripArtifactAnchors } from '../../../../packages/presentation-runtime/interleave.ts';
 import {
   artifactRequiresSubmission,
   compileArtifact,
-  extractStreamingArtifactPreview,
   interpolateReactiveText,
   MICRO_CANVAS_CSP,
   normalizeVisualMode,
-  validateBridgeMessage,
 } from '../../../../surfaces/shared/presentation/index.ts';
 import { parseTextbookBlockBody } from '../../../../modules/content/views/asset-contract.ts';
 import { publicAnswerControls } from '../../../../modules/content/views/question-controls.ts';
@@ -236,12 +233,7 @@ describe('GenUI 3.0 30-item cross-discipline benchmark & reactive contracts', ()
     expect(MICRO_CANVAS_CSP).toContain("default-src 'none'");
   });
 
-  it('validates MangekyoBridge protocol, Textbook interaction block, V2 publicAnswerControls, math expr, and visualMode settings', () => {
-    expect(validateBridgeMessage({ type: 'mangekyo:setState', nonce: 'n1', patch: { x: 2 } }, 'n1')?.type).toBe('mangekyo:setState');
-    expect(validateBridgeMessage({ type: 'mangekyo:setState', nonce: 'wrong', patch: { x: 2 } }, 'n1')).toBeUndefined();
-    expect(validateBridgeMessage({ type: 'mangekyo:submit', nonce: 'n1', capturePayload: { ans: 42 } }, 'n1')?.type).toBe('mangekyo:submit',
-    );
-
+  it('validates Textbook interaction block, V2 publicAnswerControls, math expr, and visualMode settings', () => {
     const view = sampleReactiveCanvas();
     expect(artifactRequiresSubmission({ ...view, capture: { slots: [{ id: 'ans', label: '答案', kind: 'quantity' }] } })).toBe(true);
 
@@ -268,7 +260,7 @@ describe('GenUI 3.0 30-item cross-discipline benchmark & reactive contracts', ()
     expect(publicSettings(flatten(merged)).visualMode).toBe('rich');
   });
 
-  it('blocks CSP override, forbidden HTML tags, math-expr prototype/stack crashes, and unsafe bridge payloads (R2 security)', () => {
+  it('blocks CSP override, forbidden HTML tags, math-expr prototype/stack crashes (R2 security)', () => {
     // 1. Custom permissive CSP is unconditionally overwritten with strict MICRO_CANVAS_CSP
     const customCsp=compileArtifact({version:2,id:'r2-csp',title:'CSP override',sections:[{id:'s1',title:'s',nodes:[{kind:'micro_canvas',id:'mc1',label:'c',markup:'<svg></svg>',csp:'default-src *'}]},
       ],});
@@ -294,13 +286,6 @@ describe('GenUI 3.0 30-item cross-discipline benchmark & reactive contracts', ()
     expect(Number.isNaN(evaluateMathExpr('('.repeat(5000) + '1' + ')'.repeat(5000), {}))).toBe(true);
     expect(Number.isNaN(evaluateMathExpr('('.repeat(80) + '1' + ')'.repeat(80), {}))).toBe(true);
     expect(Number.isNaN(evaluateMathExpr('1+'.repeat(1100) + '1', {}))).toBe(true);
-
-    // 4. Bridge validators: empty nonce, prototype pollution keys, circular/NaN/Infinity, UTF-8 byte cap
-    expect(validateBridgeMessage({ type: 'mangekyo:ready', nonce: '' }, '')).toBeUndefined();
-    const protoObj = JSON.parse('{"__proto__":{"polluted":true}}');
-    expect(validateBridgeMessage({ type: 'mangekyo:setState', nonce: 'n1', patch: protoObj }, 'n1')).toBeUndefined();
-    expect(validateBridgeMessage({ type: 'mangekyo:submit', nonce: 'n1', capturePayload: { nested: { constructor: 1 } } }, 'n1'),
-    ).toBeUndefined();
 
     // 5. Forgiving pre-sanitizer: strips null props on v1/v2, normalizes common LLM shorthand, rejects empty micro_canvas
     const v1WithNull = compileArtifact({ version: 1, id: 'n1', revision: 'r1', title: '图', fallback: '图', sections: [{ id: 's1', title: 's', layout: 'stack', nodes: [{ kind: 'scene', id: 'sc1', label: '图', description: '说明', width: 200, height: 100, objects: [{ kind: 'rect', id: 'r1', x: 10, y: 10, width: 40, height: 20, fill: 'ink', stroke: 'none', extra: null }],
@@ -377,19 +362,9 @@ describe('GenUI 3.0 30-item cross-discipline benchmark & reactive contracts', ()
     if (tall.ok && tall.view.version === 2) {
       expect(tall.view.sections[0].nodes[0].height).toBe(1200);
     }
-    expect(validateBridgeMessage({ type: 'mangekyo:height', nonce: 'n1', height: 2500 }, 'n1')).toEqual({
-      type: 'mangekyo:height',
-      nonce: 'n1',
-      height: 2500,
-    });
-    expect(validateBridgeMessage({ type: 'mangekyo:height', nonce: 'n1', height: 7500 }, 'n1')).toEqual({
-      type: 'mangekyo:height',
-      nonce: 'n1',
-      height: 6000,
-    });
   });
 
-  it('interpolates reactive text safely without harming LaTeX and extracts streaming artifact previews', () => {
+  it('interpolates reactive text safely without harming LaTeX', () => {
     expect(
       interpolateReactiveText('角={{theta:.1f}}°, n={{n:.2f}}, 整数={{whole}}, 尾零={{half}}, 全反射={{tir}}, 标签={{tag}}, 空={{nil}}', {
         theta: 41.84,
@@ -407,73 +382,9 @@ describe('GenUI 3.0 30-item cross-discipline benchmark & reactive contracts', ()
     // LaTeX double braces and missing keys remain completely untouched.
     const latex = '$\\frac{{a}}{{b}} + {{missing}} + {{123}} + {{a + b}} = {{x}}$';
     expect(interpolateReactiveText(latex, { x: 2.5 })).toBe('$\\frac{{a}}{{b}} + {{missing}} + {{123}} + {{a + b}} = 2.5$');
-
-    // Partial JSON with only title arrived -> streaming placeholder section.
-    const titleOnly = extractStreamingArtifactPreview('{"view":{"version":2,"title":"函数极限探索","simpleSummary":"拖动 x 观察逼近过程');
-    expect(titleOnly).toMatchObject({
-      version: 2,
-      id: 'streaming-preview',
-      revision: 'stream',
-      title: '函数极限探索',
-      streamingState: 'streaming',
-      fallback: '拖动 x 观察逼近过程',
-      sections: [
-        {
-          id: 'streaming-init',
-          title: '正在构建图解',
-          layout: 'stack',
-          nodes: [{ kind: 'text', id: 'streaming-hint', text: '拖动 x 观察逼近过程' }],
-        },
-      ],
-    });
-
-    // Partial JSON mid-node, dangling escape, trailing key/colon/partial literal -> drops half-baked node, keeps closed ones.
-    const midStream = extractStreamingArtifactPreview(
-      '{"view":{"version":2,"id":"live-1","title":"参数图","presets":[{"id":"p1","label":"默认","values":{"a":1}}],' +
-        '"sections":[{"id":"s1","title":"演示","nodes":[{"kind":"text","id":"t1","text":"a={{a}}"},{"kind":"text","id":"t2"',
-    );
-    expect(midStream?.id).toBe('live-1');
-    expect(midStream?.streamingState).toBe('streaming');
-    expect(midStream?.presets).toHaveLength(1);
-    expect(midStream?.sections[0]?.nodes).toEqual([{ kind: 'text', id: 't1', text: 'a={{a}}' }]);
-
-    const unicodeTail = extractStreamingArtifactPreview('{"view":{"title":"截断恢复\\u4e');
-    expect(unicodeTail?.title).toBe('截断恢复');
-    const trickyTail = extractStreamingArtifactPreview('{"view":{"title":"截断恢复","predictGate":{"prompt":"猜一猜","skippable":tr');
-    expect(trickyTail?.title).toBe('截断恢复');
-    expect(trickyTail?.predictGate).toEqual({ prompt: '猜一猜', skippable: true });
-
-    // Complete JSON stays marked streaming until final mount_artifact result replaces it.
-    const complete = extractStreamingArtifactPreview(
-      JSON.stringify({
-        view: {
-          version: 2,
-          id: 'done-1',
-          revision: 'r2',
-          title: '完整预览',
-          detents: [0, 1],
-          visualMode: 'rich',
-          sections: [{ id: 's1', title: '主图', nodes: [{ kind: 'text', id: 'n1', text: '正文' }] }],
-        },
-      }),
-    );
-    expect(complete).toMatchObject({
-      version: 2,
-      id: 'done-1',
-      revision: 'r2',
-      streamingState: 'streaming',
-      detents: [0, 1],
-      visualMode: 'rich',
-    });
-
-    // Malformed, non-JSON, empty, or server-only assessment_contract payloads return undefined without throwing.
-    expect(extractStreamingArtifactPreview('')).toBeUndefined();
-    expect(extractStreamingArtifactPreview('not json')).toBeUndefined();
-    expect(extractStreamingArtifactPreview('{"view":{')).toBeUndefined();
-    expect(extractStreamingArtifactPreview('{"view":{"title":"坏","assessment_contract":[]}}')).toBeUndefined();
   });
 
-  it('MAN-63 compiles sectionLayout tabs/split, section summary/badge, 64KB micro_canvas budget, and mangekyo:math bridge messages', () => {
+  it('MAN-63 compiles sectionLayout tabs/split, section summary/badge, 64KB micro_canvas budget bridge messages', () => {
     const richCanvasHtml = `<div class="mk-stack">${'<p>结构化层次块</p>'.repeat(1800)}</div>`;
     const compiled = compileArtifact({
       version: 2,
@@ -513,69 +424,5 @@ describe('GenUI 3.0 30-item cross-discipline benchmark & reactive contracts', ()
     if (badLayout.ok && badLayout.view.version === 2) {
       expect(badLayout.view.sectionLayout).toBeUndefined();
     }
-
-    expect(validateBridgeMessage({ type: 'mangekyo:math', nonce: 'n1', id: 'm1', tex: 'S_n - S_{n-1}', display: true }, 'n1')).toEqual({
-      type: 'mangekyo:math',
-      nonce: 'n1',
-      id: 'm1',
-      tex: 'S_n - S_{n-1}',
-      display: true,
-    });
-    expect(validateBridgeMessage({ type: 'mangekyo:math', nonce: 'n1', id: '', tex: 'x' }, 'n1')).toBeUndefined();
-    expect(validateBridgeMessage({ type: 'mangekyo:math', nonce: 'n1', id: 'm2', tex: '   ' }, 'n1')).toBeUndefined();
-  });
-
-  it('MAN-65 streams clean micro_canvas previews (trims broken tail, drops partial script) and interleaves inline turn segments', () => {
-    const partialCanvas = extractStreamingArtifactPreview(
-      '{"view":{"version":2,"id":"qc-demo","title":"浓度商演示","sectionLayout":"tabs","sections":[{"id":"s1","title":"互动","badge":"实验","summary":"拖动滑块","nodes":[{"kind":"micro_canvas","id":"mc1","label":"滑块","html":"<div class=\\"mk-card\\"><p>Q < K 时正向进行</p></div><div class=\\"incomp","script":"const broken = ("}]}]}}',
-    );
-    expect(partialCanvas?.sectionLayout).toBe('tabs');
-    expect(partialCanvas?.sections[0]?.badge).toBe('实验');
-    expect(partialCanvas?.sections[0]?.summary).toBe('拖动滑块');
-    const mcNode = partialCanvas?.sections[0]?.nodes[0];
-    expect(mcNode?.kind).toBe('micro_canvas');
-    if (mcNode?.kind === 'micro_canvas') {
-      expect(mcNode.html).toBe('<div class="mk-card"><p>Q < K 时正向进行</p></div>');
-      expect(mcNode.script).toBeUndefined();
-    }
-
-    const demoItem = { key: 'qc-demo', matchIds: ['mnt_1', 'qc-demo'], isPractice: false };
-    const practiceItem = { key: 'qc-check', matchIds: ['mnt_2', 'qc-check'], isPractice: true };
-
-    // Auto editorial interleaving: keeps intro + standalone display math above demo, puts tables/details below, keeps practice at bottom.
-    const msg = [
-      '浓度商衡量此刻反应走到哪一步：',
-      '$$Q_c = \\frac{[B]^b}{[A]^a}$$',
-      '### 三种关系对照\n\n当 $Q_c < K_c$ 时，反应正向进行。',
-    ].join('\n\n');
-    const autoSegs = splitInterleavedTurn(msg, [demoItem, practiceItem]);
-    expect(autoSegs.map(s => (s.kind === 'artifact' ? `art:${s.key}` : 'text'))).toEqual([
-      'text',
-      'art:qc-demo',
-      'text',
-      'art:qc-check',
-    ]);
-    expect(autoSegs[0]?.kind === 'text' && autoSegs[0].text).toContain('$$Q_c = \\frac{[B]^b}{[A]^a}$$');
-    expect(autoSegs[2]?.kind === 'text' && autoSegs[2].text).toContain('三种关系对照');
-
-    // Does NOT split between intro and its lone trailing formula while still streaming paragraph 1 + formula.
-    const leadOnlySegs = splitInterleavedTurn('浓度商定义：\n\n$$Q_c = \\frac{[B]^b}{[A]^a}$$', [demoItem], { streaming: true });
-    expect(leadOnlySegs.map(s => s.kind)).toEqual(['text', 'artifact']);
-
-    // Explicit [[artifact:<id>]] anchor places visual at exact requested spot and trims trailing partial anchor mid-stream.
-    const explicitSegs = splitInterleavedTurn(
-      '先看背景。\n\n[[artifact:qc-demo]]\n\n再做总结。\n\n[[artif',
-      [demoItem],
-      { streaming: true },
-    );
-    expect(explicitSegs).toEqual([
-      { kind: 'text', text: '先看背景。' },
-      { kind: 'artifact', key: 'qc-demo' },
-      { kind: 'text', text: '再做总结。' },
-    ]);
-
-    // Strips stray anchors cleanly when no artifacts are mounted.
-    expect(splitInterleavedTurn('正文 [[artifact:ghost]] 结尾', [])).toEqual([{ kind: 'text', text: '正文  结尾' }]);
-    expect(stripArtifactAnchors('前文\n\n[[artifact:qc-demo]]\n\n后文')).toBe('前文\n\n后文');
   });
 });

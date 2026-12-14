@@ -4,21 +4,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Artifact, GraphNodeV2, InteractiveArtifactV2, MangekyoBridge } from '@mangekyo/contracts/presentation';
 import { validateArtifact } from '@mangekyo/presentation-runtime';
 import type { Session } from '../api.ts';
-import { parseActivityEvent, upsertArtifactPreview } from '../stream-delta.ts';
+import { parseActivityEvent } from '../stream-delta.ts';
 import { assessmentMessage, decodeAssessment, sameAssessment } from './artifact-assessment.ts';
 import { ArtifactView } from './ArtifactView.tsx';
 import { CalcBindingStrip } from './CalcBindingBadge.tsx';
 import { ConceptVisualStage } from './ConceptVisualStage.tsx';
 import { evaluateMathExpr } from '@mangekyo/presentation-runtime/math-expr';
-import {
-  BASE_CANVAS_CSS,
-  dispatchMicroCanvasLocked,
-  dispatchMicroCanvasPatch,
-  hydrateCanvasMarkupMath,
-  MicroCanvasFrame,
-  microCanvasFrameKey,
-  renderCanvasMath,
-} from './MicroCanvasFrame.tsx';
 import {
   isPresetActive,
   layoutGraph,
@@ -32,7 +23,7 @@ import { authorizeMounts,
   receiptSnapshot,
   refreshDraftBases,
   streamSnapshot } from './session-artifacts.ts';
-import { formatCanvasStateSummary, TurnArtifactInteractionContext, TurnArtifacts } from './TurnArtifact.tsx';
+import { TurnArtifacts } from './TurnArtifact.tsx';
 import { InterleavedTurnBody } from '../shell/CompanionThreadParts.tsx';
 import { resolveEffectiveVisualMode, syncVisualModeFromServer } from './visual-mode.ts';
 
@@ -241,7 +232,7 @@ describe('Presentation real component rendering', () => {
     expect(noopBridge.getState()).toEqual({});
   });
 
-  it('renders MicroCanvasFrame via /sandbox/micro-canvas, cleanly offsets Graph edges/labels, and wires TurnArtifact callbacks', () => {
+  it('MAN-260 replays a historical turn with read-only graph and escaped canvas fallback', () => {
     const mcArtifact: InteractiveArtifactV2 = {
       version: 2,
       id: 'mc-ssr',
@@ -261,7 +252,7 @@ describe('Presentation real component rendering', () => {
               label: '化学平衡实验',
               markup: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"></svg>',
               height: 1100,
-              fallback: '平衡摘要',
+              fallback: '平衡摘要 <img src=x>',
             },
             {
               kind: 'graph',
@@ -284,39 +275,26 @@ describe('Presentation real component rendering', () => {
       ],
     };
 
+    const persisted = JSON.stringify({
+      id: 's1', caseId: 'companion', status: 'pending', currentTurnId: 't1', turns: [],
+      artifacts: [{
+        version: 1, sessionId: 's1', turnId: 't1', mountId: 'm_mc', viewSeq: 1, stateRev: 0,
+        view: mcArtifact, unavailable: {}, saved: [], commandId: null, submitted: false, predicting: false, prediction: null,
+      }],
+    });
+    const { mounts } = readSession(JSON.parse(persisted));
+    expect(mounts[0]?.view.sections[0]?.nodes).toMatchObject(mcArtifact.sections[0]!.nodes);
     const html = renderToStaticMarkup(
-      createElement(
-        TurnArtifactInteractionContext.Provider,
-        { value: { onPivotAction: () => {}, onBridgeStateChange: () => {}, onBridgeSubmit: () => {} } },
-        createElement(TurnArtifacts, {
-          live: false,
-          apply: () => {},
-          mounts: [
-            {
-              version: 1,
-              sessionId: 's1',
-              turnId: 't1',
-              mountId: 'm_mc',
-              viewSeq: 1,
-              stateRev: 0,
-              view: mcArtifact,
-              unavailable: {},
-              saved: [],
-              commandId: null,
-              submitted: false,
-              predicting: false,
-              prediction: null,
-            },
-          ],
-        }),
-      ),
+      createElement(InterleavedTurnBody, {
+        message: '旧版正文 [[artifact:mc-ssr]]', live: false, applySnapshot: () => {}, mounts,
+      }),
     );
-    expect(html).toContain('src="/sandbox/micro-canvas"');
-    expect(html).toContain('sandbox="allow-scripts"');
-    expect(html).not.toContain('allow-same-origin');
-    expect(html).not.toContain('srcdoc=');
-    expect(html).toContain('height:1100px');
-    expect(html).toContain('提交当前交互作答');
+    expect(html).toContain('旧版正文');
+    expect(html).not.toMatch(/iframe|srcdoc|artifact:|提交当前交互作答|sandbox|<script|<img/);
+    expect(html).toContain('历史图解 · 只读');
+    expect(html).toContain('化学平衡实验');
+    expect(html).toContain('平衡摘要 &lt;img');
+    expect(html).toContain('<fieldset disabled=""');
     expect(html).toContain('升温影响');
 
     // Graph edge starts cleanly outside x=86+64 (x1=152) and ends before x=306-64 (x2=240), with label halo.
@@ -379,7 +357,7 @@ describe('math-expr, artifact-assessment, and session-artifacts pure logic', () 
   });
 });
 
-describe('GenUI 3.0 reactive bus, NativeKit 3.0, visualMode, streaming preview, and MicroCanvas patch', () => {
+describe('Historical NativeKit layout and saved state', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });
@@ -662,7 +640,7 @@ describe('GenUI 3.0 reactive bus, NativeKit 3.0, visualMode, streaming preview, 
     expect(html).not.toContain('av-plot-svg');
   });
 
-  it('parses and upserts artifact_preview activity events, decodes calcSnapshots, and formats compact canvas summary', () => {
+  it('ignores retired artifact previews and decodes calcSnapshots', () => {
     const validPreview = parseActivityEvent(
       JSON.stringify({
         turnId: 'turn-live',
@@ -679,18 +657,7 @@ describe('GenUI 3.0 reactive bus, NativeKit 3.0, visualMode, streaming preview, 
         },
       }),
     );
-    expect(validPreview?.kind).toBe('artifact_preview');
-    if (validPreview?.kind === 'artifact_preview') {
-      expect(validPreview.id).toBe('art-1');
-      expect(validPreview.view.title).toBe('流式活文档预览');
-      const updated = upsertArtifactPreview([{ id: 'art-1', view: validPreview.view }], {
-        id: 'art-1',
-        view: { ...validPreview.view, title: '流式活文档 v2' },
-      });
-      expect(updated).toHaveLength(1);
-      expect(updated[0]!.view.title).toBe('流式活文档 v2');
-    }
-
+    expect(validPreview).toBeUndefined();
     const forbidden = parseActivityEvent(
       JSON.stringify({
         turnId: 'turn-live',
@@ -747,90 +714,9 @@ describe('GenUI 3.0 reactive bus, NativeKit 3.0, visualMode, streaming preview, 
         ],
       },
     });
-
-    const summary = formatCanvasStateSummary({
-      m1: { __hiddenLayers: ['verified'], __highlightIds: ['n1'], 'plot1:params': { a: 1 }, theta1: 41.8, n: 1.5 },
-    });
-    expect(summary).toBe('（当前交互画布状态：theta1=41.8, n=1.5）');
-    expect(summary.length).toBeLessThanOrEqual(180);
-    expect(formatCanvasStateSummary({ m1: { __hiddenLayers: ['verified'] } })).toBe('');
   });
 
-  it('keeps MicroCanvasFrame iframe key stable per node.id and dispatches mangekyo:patch and mangekyo:locked', () => {
-    const nodeV1 = {
-      kind: 'micro_canvas' as const,
-      id: 'mc_stable',
-      label: '光学实验台',
-      markup: '<svg id="s1"></svg>',
-      style: '.box{color:red}',
-      fallback: '文字回退',
-    };
-    const nodeV2 = {
-      ...nodeV1,
-      markup: '<svg id="s1"><circle r="10"/></svg>',
-      style: '.box{color:green}',
-    };
-
-    expect(microCanvasFrameKey(nodeV1)).toBe('mc_stable');
-    expect(microCanvasFrameKey(nodeV2)).toBe(microCanvasFrameKey(nodeV1));
-
-    const posted: unknown[] = [];
-    const fakeFrame = {
-      postMessage: (msg: unknown) => {
-        posted.push(msg);
-      },
-    };
-
-    // Unchanged markup/style is a no-op; changed markup/style emits in-place mangekyo:patch.
-    expect(
-      dispatchMicroCanvasPatch(
-        fakeFrame,
-        'nonce-1',
-        { bodyMarkup: nodeV1.markup, userStyle: nodeV1.style },
-        { bodyMarkup: nodeV1.markup, userStyle: nodeV1.style },
-      ),
-    ).toBe(false);
-    expect(
-      dispatchMicroCanvasPatch(
-        fakeFrame,
-        'nonce-1',
-        { bodyMarkup: nodeV1.markup, userStyle: nodeV1.style },
-        { bodyMarkup: nodeV2.markup, userStyle: nodeV2.style },
-      ),
-    ).toBe(true);
-    expect(posted[0]).toEqual({
-      type: 'mangekyo:patch',
-      nonce: 'nonce-1',
-      baseCss: BASE_CANVAS_CSS,
-      userStyle: nodeV2.style,
-      bodyMarkup: nodeV2.markup,
-    });
-
-    expect(dispatchMicroCanvasLocked(fakeFrame, 'nonce-1', true)).toBe(true);
-    expect(posted[1]).toEqual({ type: 'mangekyo:locked', nonce: 'nonce-1', locked: true });
-
-    const html = renderToStaticMarkup(
-      createElement(MicroCanvasFrame, { node: nodeV2, bridge: noopBridge, bridgeState: { theta1: 41.8 }, locked: true }),
-    );
-    expect(html).toContain('src="/sandbox/micro-canvas"');
-    expect(html).toContain('sandbox="allow-scripts"');
-  });
-
-  it('MAN-235 keeps only allowlisted symbol attributes in both canvas math paths', () => {
-    const tex = String.raw`a + \htmlData{sym=theta,sym-value=angle}{\theta}`;
-    const html = renderCanvasMath(tex);
-    expect(html).toContain('data-sym="theta"');
-    expect(html).toContain('data-sym-value="angle"');
-    expect(html).toContain('<math');
-    expect(hydrateCanvasMarkupMath(`<div data-tex-block="${tex}"></div>`)).toContain('data-sym="theta"');
-    for (const unsafe of [
-      String.raw`\htmlData{sym=theta,other=extra}{x}`, String.raw`\htmlData{sym=bad key}{x}`,
-      String.raw`\href{https://example.test/}{x}`, String.raw`\htmlStyle{color:red}{x}`,
-    ]) expect(renderCanvasMath(unsafe)).not.toMatch(/ (?:data-sym|data-other|href|src)=|style="color:red"/);
-    expect(BASE_CANVAS_CSS).not.toMatch(/@font-face|url\(/i);
-  });
-
-  it('MAN-63 renders sectionLayout tabs/split, badge/summary, KaTeX MathML hydration, and M3E micro-canvas kit styles', () => {
+  it('MAN-63 renders historical sectionLayout tabs/split and badge/summary', () => {
     const tabbedView: InteractiveArtifactV2 = {
       version: 2,
       id: 'man63-tabs',
@@ -889,92 +775,5 @@ describe('GenUI 3.0 reactive bus, NativeKit 3.0, visualMode, streaming preview, 
     expect(splitHtml).toContain('av-sections-split');
     expect(splitHtml).toContain('把递推化为望远镜消项结构');
     expect(splitHtml).toContain('先锁定');
-
-    // KaTeX MathML host pre-rendering inside micro-canvas markup (zero external asset URLs)
-    const mathMl = renderCanvasMath('a_{n+1} - a_n = f(n)', false);
-    expect(mathMl).toContain('<math xmlns="http://www.w3.org/1998/Math/MathML"');
-    expect(mathMl).not.toMatch(/\b(?:src|href)=|url\(/i);
-    const hydrated = hydrateCanvasMarkupMath(
-      '<div class="mk-stack"><span data-tex="S_n - S_{n-1}"></span><div data-tex-block="c = \\frac{q}{1-p}"></div></div>',
-    );
-    expect(hydrated).toContain('<math');
-    expect(hydrated).toContain('display="block"');
-    expect(BASE_CANVAS_CSS).toContain('.mk-tabs');
-    expect(BASE_CANVAS_CSS).toContain('.mk-tree-branches');
-    expect(BASE_CANVAS_CSS).toContain('.mk-stepper');
-    expect(BASE_CANVAS_CSS).toContain('.mk-split');
-    expect(BASE_CANVAS_CSS).toContain('.mk-carousel');
-    expect(BASE_CANVAS_CSS).toContain('.mk-hairline-list');
-    expect(BASE_CANVAS_CSS).toContain('.mk-kpi-strip');
-    expect(BASE_CANVAS_CSS).toContain('.mk-bar-row');
-  });
-
-  it('MAN-65 renders seamless single-canvas shell, streaming pill, script patch, and inline interleaved text -> canvas -> text', () => {
-    const singleCanvasView: InteractiveArtifactV2 = {
-      version: 2,
-      id: 'qc-inline',
-      revision: 'r1',
-      title: '拖动滑块改变此刻的浓度商',
-      fallback: '浓度商滑块摘要',
-      streamingState: 'streaming',
-      sections: [
-        {
-          id: 's1',
-          title: '互动区',
-          layout: 'stack',
-          nodes: [
-            {
-              kind: 'micro_canvas',
-              id: 'mc_qc',
-              label: '对反应 A ⇌ B 拖动滑块',
-              html: '<div class="mk-card"><div data-tex-block="Q_c = \\frac{[B]^b}{[A]^a}"></div></div>',
-              fallback: '滑块文字摘要',
-            },
-          ],
-        },
-      ],
-    };
-    const canvasOnlyHtml = renderToStaticMarkup(
-      createElement(ArtifactView, { view: singleCanvasView, mount: { mountId: 'preview_qc', stateRev: 0 }, onAction: () => {} }),
-    );
-    expect(canvasOnlyHtml).toContain('av-sheet--canvas-only');
-    expect(canvasOnlyHtml).toContain('av-mc-stream-pill');
-    expect(canvasOnlyHtml).not.toContain('av-streaming-foot');
-    expect(canvasOnlyHtml).not.toContain('<h3>互动区</h3>');
-    expect(canvasOnlyHtml).not.toContain('av-mc-head');
-
-    // Script arriving on final patch is forwarded in-place via mangekyo:patch.
-    const posted: unknown[] = [];
-    const fakeFrame = { postMessage: (msg: unknown) => posted.push(msg) };
-    expect(
-      dispatchMicroCanvasPatch(
-        fakeFrame,
-        'nonce-2',
-        { bodyMarkup: '<div>a</div>', userStyle: '', userScript: '' },
-        { bodyMarkup: '<div>a</div>', userStyle: '', userScript: 'window.MangekyoBridge.setState({ ready: 1 });' },
-      ),
-    ).toBe(true);
-    expect(posted[0]).toMatchObject({
-      type: 'mangekyo:patch',
-      nonce: 'nonce-2',
-      userScript: 'window.MangekyoBridge.setState({ ready: 1 });',
-    });
-
-    // InterleavedTurnBody places the demo micro_canvas strictly BETWEEN opening formula lead and trailing comparison text.
-    const interleavedHtml = renderToStaticMarkup(
-      createElement(InterleavedTurnBody, {
-        message: '先看浓度商的定义：\n\n$$Q_c = \\frac{[B]^b}{[A]^a}$$\n\n### 三种关系对照\n\n当 $Q_c < K_c$ 时向正反应方向进行。',
-        mounts: [],
-        previews: [{ id: 'tool_1', view: singleCanvasView }],
-        streaming: true,
-        live: true,
-      }),
-    );
-    const introPos = interleavedHtml.indexOf('先看浓度商的定义');
-    const iframePos = interleavedHtml.indexOf('src="/sandbox/micro-canvas"');
-    const tailPos = interleavedHtml.indexOf('三种关系对照');
-    expect(introPos).toBeGreaterThan(-1);
-    expect(iframePos).toBeGreaterThan(introPos);
-    expect(tailPos).toBeGreaterThan(iframePos);
   });
 });

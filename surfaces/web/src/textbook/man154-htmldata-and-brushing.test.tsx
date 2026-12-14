@@ -5,7 +5,6 @@ import { clickElement, flushMicrotasks, mountComponent } from '../__tests__/dom-
 import { ClassroomHandoutPane } from '../ClassroomHandoutPane.tsx';
 import { InterleavedTurnBody } from '../shell/CompanionThreadParts.tsx';
 import { mathOptions } from '../presentation/math-options.ts';
-import { hydrateCanvasMarkupMath, renderCanvasMath } from '../presentation/MicroCanvasFrame.tsx';
 import { createPageDocStateStore, PageDocStateProvider } from '../presentation/page-doc-state.ts';
 import { BodyView } from './blocks.tsx';
 import type { Page } from './contract.ts';
@@ -39,25 +38,6 @@ function makeInclineArtifact(id = 'incline_lab') {
   };
 }
 
-async function connectCanvas(iframe: HTMLIFrameElement) {
-  const posted: { type: string; nonce?: string; state?: Record<string, unknown> }[] = [];
-  const source = { postMessage: (msg: typeof posted[number]) => posted.push(msg) } as unknown as Window;
-  Object.defineProperty(iframe, 'contentWindow', { value: source, configurable: true });
-
-  async function send(data: Record<string, unknown>) {
-    await act(async () => {
-      window.dispatchEvent(new MessageEvent('message', { data, origin: 'null', source }));
-    });
-    await flushMicrotasks();
-  }
-
-  await send({ type: 'mangekyo:shell-ready' });
-  const nonce = posted.find(msg => msg.type === 'mangekyo:mount')?.nonce;
-  expect(nonce).toBeTruthy();
-  await send({ type: 'mangekyo:ready', nonce });
-  return { posted, drag: (patch: Record<string, unknown>) => send({ type: 'mangekyo:setState', nonce, patch }) };
-}
-
 describe('MAN-154 KaTeX \\htmlData whitelist, page-level data-sym brushing & outline sanitization', () => {
   afterEach(() => {
     location.hash = '';
@@ -75,22 +55,8 @@ describe('MAN-154 KaTeX \\htmlData whitelist, page-level data-sym brushing & out
     expect(mathOptions.trust({ command: '\\htmlData', attributes: {} })).toBe(false);
   });
 
-  it('renders \\htmlData cleanly without red errors in formula block, ReadingTocRail, and MicroCanvasFrame', async () => {
+  it('renders \\htmlData cleanly without red errors in formula block and ReadingTocRail', async () => {
     const formulaTex = 'f_s = \\mu \\htmlData{sym=theta}{\\cos\\theta} mg';
-
-    const canvasHtml = hydrateCanvasMarkupMath(`<span data-tex="${formulaTex}"></span>`);
-    expect(canvasHtml).toContain('data-sym="theta"');
-    expect(canvasHtml).not.toContain('#cc0000');
-    expect(canvasHtml).not.toContain('\\htmlData</mtext>');
-    expect(canvasHtml).toContain('cos');
-
-    // Unsafe command inside renderCanvasMath must still be rejected by KaTeX whitelist (no executable href attribute, red error token)
-    const unsafeCanvasHtml = renderCanvasMath('\\href{javascript:alert(1)}{click}', false);
-    expect(unsafeCanvasHtml).not.toContain('href=');
-    expect(unsafeCanvasHtml).toContain('#cc0000');
-    const unsafeClass = renderCanvasMath('\\htmlClass{malicious}{x}');
-    expect(unsafeClass).not.toContain('class="malicious"');
-    expect(unsafeClass).toContain('#cc0000');
 
     const mounted = await mountComponent(
       createElement(
@@ -119,7 +85,32 @@ describe('MAN-154 KaTeX \\htmlData whitelist, page-level data-sym brushing & out
     await mounted.unmount();
   });
 
-  it('syncs micro_canvas handle brushing across sibling prose and independent formula blocks in TextbookWorkspace', async () => {
+  it('replays saved V2 state with local tab navigation and no writes', async () => {
+    const section = (id: string, title: string, text: string) => ({
+      id, title, layout: 'stack', nodes: [{ id: id + '_text', kind: 'text', text }],
+    });
+    const body = JSON.parse(JSON.stringify({
+      kind: 'interaction', bridgeState: { __activeTab: 'second', v: 7 },
+      view: {
+        version: 2, id: 'archived', revision: 'r1', title: '历史读数', fallback: '保留当时读数', sectionLayout: 'tabs',
+        sections: [section('first', '条件', '初始条件'), section('second', '结果', '速度 {{v}} 米每秒')],
+      },
+    }));
+    const mounted = await mountComponent(createElement(BodyView, { body, pageId: 'archive', blockId: 'speed' }));
+    try {
+      expect(mounted.container.textContent).toContain('速度 7 米每秒');
+      expect(mounted.container.querySelector('fieldset')?.disabled).toBe(true);
+      const tabs = mounted.container.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+      await clickElement(tabs[0]!);
+      expect(mounted.container.textContent).toContain('初始条件');
+      expect(body.bridgeState).toEqual({ __activeTab: 'second', v: 7 });
+      expect(sessionStorage.getItem('mangekyo:tb-bridge:archive:speed')).toBeNull();
+    } finally {
+      await mounted.unmount();
+    }
+  });
+
+  it('MAN-260 keeps a stored micro_canvas inert alongside linked prose and formula blocks in TextbookWorkspace', async () => {
     const page: Page = {
       id: 'pg-incline',
       rev: 1,
@@ -176,9 +167,8 @@ describe('MAN-154 KaTeX \\htmlData whitelist, page-level data-sym brushing & out
     );
     await flushMicrotasks();
 
-    const iframe = mounted.container.querySelector('iframe.av-mc-frame') as HTMLIFrameElement | null;
-    expect(iframe).not.toBeNull();
-    const bridge = await connectCanvas(iframe!);
+    expect(mounted.container.querySelector('iframe, .av-canvas-fallback svg')).toBeNull();
+    expect(mounted.container.querySelector('.av-canvas-fallback')?.textContent).toContain('画布文字版');
 
     const proseSym = mounted.container.querySelector('article[data-block-id="b-prose"] [data-sym="theta"]') as HTMLElement | null;
     const proseVal = mounted.container.querySelector('article[data-block-id="b-prose"] [data-sym-value="regime"]') as HTMLElement | null;
@@ -187,24 +177,16 @@ describe('MAN-154 KaTeX \\htmlData whitelist, page-level data-sym brushing & out
     expect(proseVal?.textContent).toBe('默认静止');
     expect(formulaSym).not.toBeNull();
 
-    // Dragging handle in micro_canvas highlights sibling prose + independent formula block & updates live value
     const callsBeforeBrush = fetchMock.mock.calls.length;
-    await bridge.drag({ __symActive: 'theta', __symValues: { regime: '开始滑动' } });
+    await clickElement(proseSym!);
     expect(proseSym!.getAttribute('data-sym-active')).toBe('true');
     expect(formulaSym!.getAttribute('data-sym-active')).toBe('true');
-    expect(proseVal!.textContent).toBe('开始滑动');
     expect(fetchMock.mock.calls.length).toBe(callsBeforeBrush);
     expect(sessionStorage.getItem('mangekyo:tb-bridge:pg-incline:b-lab')).toBeNull();
 
-    // Clicking independent formula symbol toggles activeSym off across sibling prose + posts to canvas
     await clickElement(formulaSym!);
     expect(proseSym!.getAttribute('data-sym-active')).toBeNull();
     expect(formulaSym!.getAttribute('data-sym-active')).toBeNull();
-    const stateMsgs = bridge.posted.filter(msg => msg.type === 'mangekyo:state');
-    expect(stateMsgs.at(-1)?.state?.__symActive).toBeNull();
-    await clickElement(proseSym!);
-    expect(formulaSym!.getAttribute('data-sym-active')).toBe('true');
-    expect(bridge.posted.at(-1)).toMatchObject({ type: 'mangekyo:state', state: { __symActive: 'theta' } });
 
     await mounted.unmount();
   });

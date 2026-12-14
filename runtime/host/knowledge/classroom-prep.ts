@@ -33,20 +33,10 @@ const validConceptId = (raw: unknown): string | undefined =>
   typeof raw === 'string' && ULID_RE.test(raw.trim()) ? raw.trim() : undefined;
 const clampInt = (raw: unknown, lo: number, hi: number, fallback: number): number =>
   typeof raw === 'number' && Number.isInteger(raw) ? Math.max(lo, Math.min(hi, raw)) : fallback;
-function prepareArtifactDraft(raw: Record<string, unknown>, fallbackId: string): Record<string, unknown> {
-  if (raw.kind !== 'artifact' || !isRecord(raw.view)) return raw;
-  const v = raw.view;
-  const title = cleanText(v.title ?? raw.title, 180) || '交互图解';
-  const id = typeof v.id === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(v.id.trim()) ? v.id.trim() : `art-${fallbackId}`;
-  const revision = typeof v.revision === 'string' && v.revision.trim() ? v.revision.trim() : 'r1';
-  const fallback = typeof v.fallback === 'string' && v.fallback.trim() ? v.fallback.trim() : title;
-  return { ...raw, view: { ...v, version: v.version === 1 || v.version === 2 ? v.version : 2, id, revision, title, fallback } };
-}
-
 function toDraftBlock(raw: unknown, fallbackId: string, conceptId?: string): Record<string, unknown> | null {
   if (!isRecord(raw)) return null;
   try {
-    const n = normalizeHandoutBlockDraft(prepareArtifactDraft(raw, fallbackId), fallbackId);
+    const n = normalizeHandoutBlockDraft(raw, fallbackId);
     if (n.kind === 'explanation') {
       const cid = validConceptId(n.conceptId) ?? conceptId;
       return { id: n.id, kind: 'explanation', title: n.title, markdown: n.markdown, ...(cid ? { conceptId: cid } : {}) };
@@ -58,7 +48,7 @@ function toDraftBlock(raw: unknown, fallbackId: string, conceptId?: string): Rec
       return { id: n.id, kind: 'question', title: n.title, snapshot, ...(n.gradingKey ? { gradingKey: n.gradingKey } : {}) };
     }
     if (n.kind === 'mkx') return { id: n.id, kind: n.kind, title: n.title, source: n.source, fallback: n.fallback };
-    return { id: n.id, kind: 'artifact', title: n.title, view: n.view, ...(n.mountId ? { mountId: n.mountId } : {}) };
+    return null;
   } catch (err) {
     if (!process.env.VITEST) {
       console.warn(`[classroom-prep] dropped invalid ${String(raw.kind ?? 'unknown')} block (${fallbackId}):`,

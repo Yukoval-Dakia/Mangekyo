@@ -12,7 +12,6 @@ import { checkMotifQuote, MotifNoteConfirmation } from '../knowledge-graph/Motif
 import { Icon, Mark } from '../icons';
 import { Message } from '../message';
 import { Interaction } from '../presentation/mkx/Interaction';
-import { formatCanvasStateSummary, TurnArtifactInteractionContext, type TurnArtifactCallbacks } from '../presentation/TurnArtifact';
 import { PurposeCapsule } from '../purpose-capsule';
 import { RecoveryGuide } from '../recovery';
 import { SpeechDictationButton } from '../shared/SpeechControls';
@@ -45,13 +44,6 @@ export type DrawerFocus = {
   textbookAsk?: TextbookAsk | undefined;
   sourceAsk?: BacktraceLensPayload['sourceAsk'];
   teaching?: Pick<BacktraceLensPayload, 'teachingAnchor' | 'prompt'>;
-};
-
-type BridgeMap = Record<string, Readonly<Record<string, unknown>>>;
-const appendCanvasSummary = (text: string, states: BridgeMap, maxLen?: number): string | undefined => {
-  const summary = formatCanvasStateSummary(states);
-  const combined = summary && !text.includes('当前交互画布状态：') ? `${text}\n${summary}` : undefined;
-  return combined && (maxLen === undefined || combined.length <= maxLen) ? combined : undefined;
 };
 
 export interface CompanionCorePaneProps {
@@ -183,16 +175,6 @@ export function CompanionCorePane({
   const canSendContent = attachment || turnScoped
     ? Boolean((sessionId ? value : privateText).trim()) : Boolean(value.trim() || pickedItems.length > 0 || quote || scratchAsk);
   const mountsByTurnId = useMemo(() => mountsByTurn(session?.mounts), [session?.mounts]);
-  const bridgeStatesRef = useRef<BridgeMap>({});
-  const turnArtifactCallbacks = useMemo<TurnArtifactCallbacks>(() => ({
-    onPivotAction(prompt) {
-      const text = prompt.trim();
-      if (!text || pending || fatalLock || Boolean(chat.retryOperation)) return;
-      editText(appendCanvasSummary(text, bridgeStatesRef.current) ?? text);
-      textarea.current?.focus();
-    },
-    onBridgeStateChange(mountId, patch) { bridgeStatesRef.current[mountId] = { ...(bridgeStatesRef.current[mountId] ?? {}), ...patch }; },
-  }), [pending, fatalLock, chat.retryOperation, editText]);
   const postTurn = (path: string, body: Record<string, unknown>, reqId = requestId()) =>
     api<Session>(path, {
       method: 'POST', body: { requestId: reqId, route, mcpGrants: permitted, allowBackgroundUnderstanding: allowBg, ...body },
@@ -273,8 +255,7 @@ export function CompanionCorePane({
     else if (attachment && !sessionId) ok = await chat.start(value.trim(), attachment, undefined, route, undefined, undefined, signals);
     else if (sessionId) {
       const hasExtra = pickedItems.length > 0 || Boolean(quote);
-      const override = appendCanvasSummary(hasExtra ? composedPayload : rawDraft,
-        bridgeStatesRef.current, 4000) ?? (hasExtra ? composedPayload : undefined);
+      const override = hasExtra ? composedPayload : undefined;
       ok = await chat.send(permitted, route, effectiveRecord, allowBg, override, signals, learnerAsk);
     } else if (excerptValid) {
       const att: StudyAttachment | undefined = source ? { id: source.id, title: source.title,
@@ -283,7 +264,6 @@ export function CompanionCorePane({
     }
     if (ok) {
       pacing.reset();
-      bridgeStatesRef.current = {};
       if (!sessionId) {
         setOpening('');
         remember(draftKey, null);
@@ -380,7 +360,7 @@ export function CompanionCorePane({
         <p>写下你的问题，也可以贴出自己的解法。</p></div>
     ) : route ? <CalmEmptyCard compact title="随时问同伴" description="直接写下卡住的一步，或点上方「引用」带上当前页面内容。" /> : null)}
     {Boolean(turns.length || pending || prompt || interruptedReply) && (
-      <TurnArtifactInteractionContext.Provider value={turnArtifactCallbacks}>
+      <>
         <FeynmanRibbon feynman={live} />
         <ol className={isPage ? 'turns chat-thread' : 'drawer-thread'} data-purpose-mode={isTurnOnly ? 'turn_only' : undefined}>
           {turns.map((turn, i) => (
@@ -406,7 +386,7 @@ export function CompanionCorePane({
             </article></li>
           )}
         </ol>
-      </TurnArtifactInteractionContext.Provider>
+      </>
     )}
     {!pending && !turnScoped && motif && !quote && latest && (
       <MotifNoteConfirmation key={latest.turnId} anchor={motif} turn={latest} />

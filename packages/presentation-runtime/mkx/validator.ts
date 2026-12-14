@@ -2,9 +2,9 @@ import { isSymRoleTone } from './inline.ts';
 import { isMathExpr } from '../math-expr.ts';
 import { hasForbiddenCanvasCode } from '../normalize.ts';
 import {
-  exceedsMkxBudget, MKX_SYM_KEY_RE, parseMkx,
-  type MkxAttribute, type MkxDocument, type MkxElement, type MkxNode, type MkxOptions,
-} from './parser.ts';
+  MKX_VERSION, type MkxAttribute, type MkxDocument, type MkxElement, type MkxNode, type MkxOptions, type MkxValidation,
+} from '@mangekyo/contracts/presentation';
+import { exceedsMkxBudget, MKX_SYM_KEY_RE, parseMkx } from './parser.ts';
 import {
   checkMkxCaptures, forbiddenMkxAssessmentText, hasForbiddenMkxAssessmentNode, hasUnsafeMkxAssessmentSource,
   isCaptureTag, validCaptureAttribute,
@@ -194,9 +194,8 @@ function validValue(tag: string, key: string, attr: MkxAttribute): boolean {
   return isMathExpr(value);
 }
 
-export type MkxValidation = { ok: true; doc: MkxDocument; skippable?: boolean } | { ok: false; error: string };
-
 export function validateMkxDocument(doc: MkxDocument, rawSource: string, options: MkxOptions = {}): MkxValidation {
+  if (doc.protocol !== 'mkx' || doc.version !== MKX_VERSION) return { ok: false, error: 'Unsupported mkx version' };
   const { mode = 'presentation', declaredSlots } = options;
   const capture = mode === 'assessment' || mode === 'prompt';
   if (exceedsMkxBudget(rawSource, mode)) return { ok: false, error: mode === 'prompt' ? 'mkx exceeds 8 KiB' : 'mkx exceeds 16 KiB' };

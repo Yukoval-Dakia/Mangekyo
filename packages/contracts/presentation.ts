@@ -1,6 +1,6 @@
 // Single source of truth for the closed presentation schema, budgets, catalog,
 // and interactive artifact protocol types. Pure ES2024 TS (zero external deps);
-// runtime validators, normalizers, streaming preview, and micro-canvas kit live in `@mangekyo/presentation-runtime`.
+// runtime validators, normalizers and mkx parsing live in `@mangekyo/presentation-runtime`.
 import type { CalcArtifactBindingWire } from './wire.ts';
 
 export interface Schema<T = unknown> {
@@ -407,6 +407,7 @@ export type ServerAssessmentContract = {
   readonly rubric: string;
   readonly expectedBySlot: Readonly<Record<string, unknown>>;
 };
+/** Historical records only. New diagrams use mkx. */
 export type InteractiveArtifactV2 = {
   readonly version: 2;
   readonly id: string;
@@ -430,12 +431,78 @@ export type InteractiveArtifactV2 = {
 };
 export type InteractiveArtifact = InteractiveArtifactV1 | InteractiveArtifactV2;
 
-export type InterleavedArtifactRef = {
-  readonly key: string;
-  readonly matchIds: readonly string[];
-  readonly isPractice?: boolean | undefined;
+/** GenUI 4.0. The version identifies the parsed document, independent of the stored Markdown source. */
+export const MKX_VERSION = 1 as const;
+
+export type MkxSlot = {
+  readonly slotId: string;
+  readonly schemaVersion?: string;
+  readonly fields: readonly {
+    readonly path: string;
+    readonly kind: 'numeric' | 'text' | 'structured' | 'trace' | 'attachment';
+    readonly hostTextFallback?: boolean;
+  }[];
 };
 
-export type InterleavedSegment =
-  | { readonly kind: 'text'; readonly text: string }
-  | { readonly kind: 'artifact'; readonly key: string };
+export interface MkxOptions {
+  streaming?: boolean;
+  mode?: 'presentation' | 'prompt' | 'assessment';
+  declaredSlots?: readonly MkxSlot[];
+}
+
+export interface MkxMetadata {
+  id?: string | undefined;
+  title?: string | undefined;
+  fallback?: string | undefined;
+}
+
+export type MkxSegment =
+  | { kind: 'text'; text: string }
+  | (MkxMetadata & { kind: 'mkx'; source: string; closed: boolean });
+
+export interface MkxExpression {
+  kind: 'expr';
+  expr: string;
+}
+
+export type MkxAttribute = string | true | MkxExpression;
+export interface MkxElement {
+  kind: 'element';
+  tag: string;
+  attrs: Record<string, MkxAttribute>;
+  children: MkxNode[];
+  closed: boolean;
+  selfClosing?: boolean;
+  /** Only present on a closed Sim. Never inserted into the text tree. */
+  raw?: string;
+}
+export type MkxNode = MkxElement | MkxExpression | { kind: 'text'; text: string };
+export interface MkxDocument {
+  readonly protocol: 'mkx';
+  readonly version: typeof MKX_VERSION;
+  children: MkxNode[];
+  complete: boolean;
+  errors: string[];
+}
+
+export type MkxValidation = { ok: true; doc: MkxDocument; skippable?: boolean } | { ok: false; error: string };
+
+export type SymRoleTone = 'primary' | 'accent' | 'warn';
+export type InlineNode =
+  | { kind: 'text' | 'strong'; text: string }
+  | { kind: 'literal'; text: string; fallback: string }
+  | { kind: 'mark'; highlight: 'key' | 'condition' | 'trap'; text: string }
+  | { kind: 'ink'; tone: SymRoleTone; text: string }
+  | { kind: 'note'; number: number; text: string };
+
+export type SimState = Record<string, string | number | boolean>;
+
+/** Only the public capture contract crosses SSE. Grading criteria stay on the server. */
+export type InteractionPrompt = {
+  visualMode?: 'simple';
+  checkId: string;
+  promptMkx: string;
+  fallback: string;
+  slots: readonly MkxSlot[];
+  skippable: boolean;
+};

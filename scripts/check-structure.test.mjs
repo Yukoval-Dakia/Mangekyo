@@ -1257,7 +1257,7 @@ describe('check-structure Gate v2', () => {
     expect(testOnly.stats.semanticRatchets.dangerousHtml).toBe(0);
   });
 
-  it('keeps text-level HTML sink writes at zero outside the exact two-file allowlist (MAN-237)', async () => {
+  it('keeps text-level HTML sink writes at zero outside the Sim shell (MAN-260)', async () => {
     const leakingSink = await check({
       'runtime/companion/canvas.ts': "export function mount(el: HTMLElement, html: string) { el.innerHTML = html; }\n",
     });
@@ -1265,12 +1265,17 @@ describe('check-structure Gate v2', () => {
     expect(leakingSink.stats.semanticRatchets.htmlSinkWrites).toBe(1);
     expect(leakingSink.violations.some(v => v.includes('ratchet [htmlSinkWrites]'))).toBe(true);
 
-    const allowlistedKits = await check({
+    const retiredKit = await check({
       'packages/presentation-runtime/micro-canvas-kit.ts': "export const mount = (el: any, html: string) => { el.innerHTML = html; };\n",
+    });
+    expect(retiredKit.ok).toBe(false);
+    expect(retiredKit.stats.semanticRatchets.htmlSinkWrites).toBe(1);
+
+    const shell = await check({
       'runtime/host/core/http-kit.ts': "export const write = (el: any, html: string) => { el.innerHTML = html; };\n",
     });
-    expect(allowlistedKits.ok).toBe(true);
-    expect(allowlistedKits.stats.semanticRatchets.htmlSinkWrites).toBe(0);
+    expect(shell.ok).toBe(true);
+    expect(shell.stats.semanticRatchets.htmlSinkWrites).toBe(0);
   });
 
   it('keeps @mangekyo/runtime-host self-package subpaths inside the layer DAG (MAN-183)', async () => {

@@ -480,7 +480,8 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
     [question.kind, question.prompt],
   );
   const isStructuredBank = isStructuredBankSchema(schemaSlots);
-  const boardNodes = nodeMapOf(artifact);
+  const writableBoard = artifact?.version === 1;
+  const boardNodes = nodeMapOf(writableBoard ? artifact : null);
   const remaining = schemaSlots.map(slot => ({
     ...slot,
     fields: slot.fields.filter(field => !bound(slot.slotId, field.path) && !(!field.path && boardNodes.has(slot.slotId))),
@@ -495,27 +496,15 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
     : undefined;
   const structuredBoardSummary = isStructuredBank ? formatStructuredBankAnswer(answer, artifact) : null;
   const boardRecorded = isStructuredBank ? structuredBoardSummary !== null : answer.includes(BOARD_BEGIN);
-  function applyBoardAnswers(answers: Record<string, Answer>, fallbackSummary?: string) {
+  function applyBoardAnswers(answers: Record<string, Answer>) {
     if (!artifact) return;
     if (isStructuredBank) {
       const encoded = encodeStructuredBoardAnswers(schemaSlots, answer, answers);
       if (encoded !== null) onAnswer(question.id, encoded);
       return;
     }
-    const board = fallbackSummary ?? describeBoardAnswers(artifact, answers);
+    const board = describeBoardAnswers(artifact, answers);
     if (board) onAnswer(question.id, composeBoardAnswer(answer, board));
-  }
-  function captureBridgeSubmit(payload: Readonly<Record<string, unknown>>) {
-    const converted: Record<string, Answer> = {};
-    for (const [key, val] of Object.entries(payload)) {
-      if (typeof val === 'number' && Number.isFinite(val)) converted[key] = { kind: 'quantity', value: val, unit: '' };
-      else if (typeof val === 'string' && val.trim()) converted[key] = { kind: 'text', text: val };
-      else if (Array.isArray(val) && val.every((x): x is string => typeof x === 'string')) {
-        converted[key] = { kind: 'selection', ids: val };
-      }
-    }
-    const summary = Object.entries(payload).map(([k, v]) => `${k}：${typeof v === 'object' ? JSON.stringify(v) : String(v)}`).join('\n');
-    applyBoardAnswers(converted, summary || undefined);
   }
   const shared = useMemo(() => extractSharedMaterials(question.sharedMaterials), [question.sharedMaterials]);
   const hasSharedMaterials = !hideSharedMaterial && shared.materials.length > 0;
@@ -643,9 +632,8 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
         <div className="wbv2-artifact">
           <ArtifactView view={artifact} mount={{ mountId: `workbook-${paperId}-${question.id}`, stateRev: 0 }}
             unavailable={lockedActions} readOnly={submitted}
-            onBridgeSubmit={payload => { if (!submitted && !disabled) captureBridgeSubmit(payload); }}
             onAction={req => { if (!submitted && !disabled) applyBoardAnswers((req as ArtifactIntentV1).action.answers); }} />
-          {!submitted && isStructuredBank ? (
+          {!submitted && isStructuredBank && writableBoard ? (
             <div className="wbv2-board-note" role="status">
               {structuredBoardSummary
                 ? <><span>已记录画板作答，可直接交卷：</span>{structuredBoardSummary.split('\n').map((l, i) => <div key={i}>{l}</div>)}</>
@@ -662,10 +650,10 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
             <CodeSandboxCard spec={codeQuestion} rawAnswer={answer} onRawAnswerChange={encoded => onAnswer(question.id, encoded)}
               submitted={false} disabled={disabled}
               onRunPublicSample={encoded => runCodePublicSample(paperId, question.id, { answer: encoded })} />
-          ) : isStructuredBank && (!artifact || hasMkx) && remaining.length ? (
+          ) : isStructuredBank && (!writableBoard || hasMkx) && remaining.length ? (
             <StructuredSlotEditors question={question} schemaSlots={remaining} answer={answer}
               disabled={Boolean(disabled)} onAnswer={onAnswer} />
-          ) : !(isStructuredBank && artifact) && !(hasMkx && !remaining.length) ? (
+          ) : !(isStructuredBank && writableBoard) && !(hasMkx && !remaining.length) ? (
             <div className="wbv2-answer">
               {objectiveChoices.length >= 2 && (
                 <div className="wbv2-choices" role="radiogroup" aria-label="选择题选项">

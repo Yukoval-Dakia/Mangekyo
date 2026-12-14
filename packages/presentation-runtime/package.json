@@ -14,10 +14,7 @@
     "./validator": "./validator.ts",
     "./normalize": "./normalize.ts",
     "./reactive": "./reactive.ts",
-    "./streaming": "./streaming.ts",
-    "./interleave": "./interleave.ts",
     "./inline-citations": "./inline-citations.ts",
-    "./pedagogy-linter": "./pedagogy-linter.ts",
-    "./micro-canvas-kit": "./micro-canvas-kit.ts"
+    "./pedagogy-linter": "./pedagogy-linter.ts"
   }
 }

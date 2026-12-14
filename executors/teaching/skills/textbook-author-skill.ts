@@ -1,5 +1,4 @@
 import { teachingSkillSections } from '../skill-content.ts';
-import { normalizeArtifact, verifyArtifactSecurityAndBindings } from '@mangekyo/presentation-runtime';
 import {
   AgentError, cleanText, isRecord, PromptComposer, whitelistedIds,
 } from '@mangekyo/executor-agent-platform';
@@ -97,11 +96,6 @@ const sysPrompt = (mode: TextbookAuthorMode) => [
   SCHEMA_HINT,
 ].join('\n');
 
-const validateInteraction = (raw: unknown): Record<string, unknown> | undefined => {
-  const norm = normalizeArtifact(raw);
-  return norm.ok && verifyArtifactSecurityAndBindings(norm.view).ok ? (norm.view as unknown as Record<string, unknown>) : undefined;
-};
-
 function diagramLabel(value: unknown, limit: number) {
   if (typeof value !== 'string' || !value.isWellFormed()) return;
   const label = mkxSummary(cleanText(stripMkxToFallback(value), limit));
@@ -148,7 +142,7 @@ function diagramTextError(nodes: readonly MkxNode[], checkSliders = true): strin
 function readDiagram(
   raw: Record<string, unknown>, embedded?: Extract<MkxSegment, { kind: 'mkx' }>,
 ): { mkx?: TextbookDiagram; fallback?: string; error?: string; editorial?: string; invalidDiagram?: boolean } {
-  if (!embedded && raw.mkx === undefined && raw.source === undefined) return { error: '缺少 mkx 或有效的 interaction' };
+  if (!embedded && raw.mkx === undefined && raw.source === undefined) return { error: '缺少 mkx' };
   const data = isRecord(raw.mkx) ? raw.mkx : raw;
   const value = typeof raw.mkx === 'string' ? raw.mkx : data.source;
   const code = typeof value === 'string' ? value.trim() : '';
@@ -249,14 +243,13 @@ function parseSections(rawSections: unknown, allowedSources: ReadonlySet<string>
     let body = cleanText(stripPredictionGates(text), 8_000);
     const embedded = item.mkx === undefined && item.source === undefined ? fenced : undefined;
     const { mkx, fallback, error, editorial, invalidDiagram } = readDiagram(item, embedded);
-    const interaction = !mkx && item.interaction !== undefined ? validateInteraction(item.interaction) : undefined;
     const pitfall = kind === 'pitfall' ? pitfallFields(item, opts.cellMax) : undefined;
     const bullets = pitfall?.bullets ?? cleanList(item.bullets, opts.cellMax, 12);
     const steps = cleanList(item.steps, 800, 8);
     const table = Array.isArray(item.table)
       ? item.table.filter(Array.isArray).map(r => r.map(v => cleanText(v, opts.cellMax)).slice(0, 6))
           .filter(r => r.some(Boolean)).slice(0, 12) : [];
-    const issue = editorial ?? editorialError(heading, body, cleanText(interaction?.title), ...(pitfall?.rows ?? bullets),
+    const issue = editorial ?? editorialError(heading, body, ...(pitfall?.rows ?? bullets),
       ...steps, ...table.flat());
     if (issue) {
       errors.push(`「${heading}」${issue}`);
@@ -269,7 +262,7 @@ function parseSections(rawSections: unknown, allowedSources: ReadonlySet<string>
       );
       continue;
     }
-    if (kind === 'interactive' && !mkx && !interaction) {
+    if (kind === 'interactive' && !mkx) {
       const diagnostic = `「${heading}」mkx 校验失败：${error}`;
       if (invalidDiagram && fallback) degraded.push(diagnostic);
       else errors.push(diagnostic);
@@ -278,7 +271,7 @@ function parseSections(rawSections: unknown, allowedSources: ReadonlySet<string>
     }
     const hasContent = pitfall ? body || pitfall.rows.length : body.length >= opts.minBody;
     if (kind !== 'interactive' && !hasContent) {
-      if (!fallback || interaction) continue;
+      if (!fallback) continue;
       body = [body, fallback].filter(Boolean).join(' ');
     }
     const questionId = kind === 'check' && typeof item.questionId === 'string' && opts.questionIds?.has(item.questionId)
@@ -289,7 +282,7 @@ function parseSections(rawSections: unknown, allowedSources: ReadonlySet<string>
       heading, kind, body, ...pitfall?.fields, ...(mkx ? { mkx } : {}), ...(questionId ? { questionId } : {}),
       ...(latex ? { latex } : {}), ...(bullets.length ? { bullets } : {}), ...(table.length ? { table } : {}),
       ...(steps.length ? { steps } : {}),
-      ...(interaction ? { interaction } : {}), ...(sourceIds.length ? { sourceIds } : {}),
+      ...(sourceIds.length ? { sourceIds } : {}),
     });
   }
   return { sections, errors, degraded };
@@ -336,7 +329,7 @@ export const TextbookAuthorSkill: BackgroundSkill<
   parse: (extracted, _raw, { context, mode }, phase) => sanitizeDraft(extracted, context, mode, phase === 'repair'),
   repairPrompt: (_raw, reason) => [
     `教材校验失败：${reason}`,
-    '修正出错的章节，保留其余内容。每个 interactive 节必须有有效的 mkx（含 source 和纯文本 fallback）或 interaction。',
+    '修正出错的章节，保留其余内容。每个 interactive 节必须有有效的 mkx（含 source 和纯文本 fallback）。',
     '只返回完整教材 JSON，不要添加围栏或解释。',
   ].join('\n'),
 };
@@ -386,14 +379,6 @@ export const TextbookAssistSkill: BackgroundSkill<TextbookAssistInput, TextbookA
       const { mkx, error, editorial } = readDiagram(raw);
       if (editorial) throw new AuthoringError('model_failed', editorial);
       if (mkx) return { kind: 'mkx', ...mkx };
-      const title = cleanText(raw.title, 160);
-      for (const candidate of [raw.interaction, raw.view, raw]) {
-        if (!isRecord(candidate)) continue;
-        const view = validateInteraction(title && !candidate.title ? { ...candidate, title } : candidate);
-        const issue = editorialError(cleanText(view?.title));
-        if (issue) throw new AuthoringError('model_failed', issue);
-        if (view) return { kind: 'interaction', view };
-      }
       throw new AuthoringError('model_failed', `互动实验没能通过安全或格式检查：${error}`);
     }
     const heading = cleanText(raw.heading, 120);

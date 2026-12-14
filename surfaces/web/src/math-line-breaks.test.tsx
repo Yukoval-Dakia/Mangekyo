@@ -4,7 +4,6 @@ import { describe, expect, it } from 'vitest';
 import { foldTexEscapes, normalizeMathDelimiters, normalizeMathLineBreaks } from './math-blocks.ts';
 import MathText, { MathLabel } from './math-text.tsx';
 import { mathOptions } from './presentation/math-options.ts';
-import { hydrateCanvasMarkupMath } from './presentation/MicroCanvasFrame.tsx';
 import { MkxBlock } from './presentation/mkx/MkxBlock.tsx';
 import { BodyView } from './textbook/blocks.tsx';
 
@@ -31,10 +30,9 @@ describe('MAN-291 浙江化学三大守恒式', () => {
     expect(html.match(/class="mspace newline"/g)).toHaveLength(2);
   });
 
-  it.each([original, [charge, mass, hydroxide].join('\\\\')])('活教材、mkx 和微画布渲染 %s', latex => {
+  it.each([original, [charge, mass, hydroxide].join('\\\\')])('活教材和 mkx渲染 %s', latex => {
     expectChemistry(renderToStaticMarkup(<BodyView body={{ kind: 'formula', latex }} />));
     expectChemistry(renderToStaticMarkup(<MkxBlock source={'<Formula expr="' + latex + '" />'} />));
-    expectChemistry(hydrateCanvasMarkupMath('<div data-tex-block="' + latex + '"></div>'));
   });
 
   it.each([

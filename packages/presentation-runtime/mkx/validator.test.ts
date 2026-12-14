@@ -6,6 +6,17 @@ import {
 const valid = (source: string) => validateMkxSource(source).ok;
 
 describe('mkx vocabulary and pedagogy', () => {
+  it('versions complete, partial and erroneous trees and rejects unknown versions', () => {
+    const source = '<Card>正文</Card>';
+    for (const doc of [parseMkx(source), parseMkx('<Card>', { streaming: true }), parseMkx('</Card>')]) {
+      expect(doc).toMatchObject({ protocol: 'mkx', version: 1 });
+    }
+    const doc = JSON.parse(JSON.stringify(parseMkx(source)));
+    expect(validateMkxDocument(doc, source).ok).toBe(true);
+    expect(validateMkxDocument({ ...doc, version: 2 }, source).ok).toBe(false);
+    expect(validateMkxDocument({ ...doc, protocol: 'other' }, source).ok).toBe(false);
+  });
+
   it('allows the declared vocabulary and semantic tokens', () => {
     for (const tag of MKX_TAGS) {
       if (tag === 'SymbolRole') {

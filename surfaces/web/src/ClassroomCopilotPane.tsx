@@ -226,7 +226,7 @@ export function ClassroomCopilotPane({
     sessionId: room.sessionId,
     session: { status: 'pending', currentTurnId: activeTurnRef.current ?? 'live', pendingAnswer: live.user || undefined },
     sendingAnswer: live.user || undefined, streamingReply: live.text || undefined,
-    liveToolSteps: live.steps, liveArtifactPreviews: [], progressLabel: liveLabel || undefined, applySnapshot: NOOP_SNAPSHOT,
+    liveToolSteps: live.steps, progressLabel: liveLabel || undefined, applySnapshot: NOOP_SNAPSHOT,
   }) as unknown as ReturnType<typeof useConversation>, [room.sessionId, live.user, live.text, live.steps, liveLabel]);
   const hasUnanswered = !archived && (
     room.handout?.blocks.some(b => b.kind === 'question' && b.status !== 'answered' && b.status !== 'skipped') ?? false

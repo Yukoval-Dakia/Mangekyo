@@ -46,7 +46,7 @@
 
 ### D5：冻结契约 `packages/contracts/presentation.ts` 变更节奏（采纳方案 B）
 - **Phase 0–2 零触碰冻结契约**：不修改 `.swarm-contracts/FROZEN.sha256` 中的 `packages/contracts/presentation.ts` 与 `kernel/src/presentation-contract.ts`；全部 `mkx` 纯运行时独立放在 `packages/presentation-runtime/mkx/`，Web 渲染独立放在 `surfaces/web/src/presentation/mkx/`，与现行 GenUI 3.7 `InteractiveArtifactV2` 零耦合共存。
-- 待 Phase 1–2 灰度实测收敛后，在 Phase 3 走正式契约评审一次性将 `MkxDocument` 版本契约合入 `packages/contracts/presentation.ts` 并重签冻结哈希。
+- Phase 3（MAN-260）将 `MkxDocument` 版本契约合入 `packages/contracts/presentation.ts`，仅重签该文件的冻结哈希。
 
 ### D6：统一符号联动与 KaTeX 安全渲染边界（治理补充）
 - `<Formula expr="..." syms={{ Fn: "F_N", theta: "\\theta" }} />` 及行内简写宏 `\sym{Fn}{F_N}` 必须在渲染前经 `sanitizeSymKey` 校验键名，再安全展开为受 `surfaces/web/src/presentation/math-options.ts`（`trustSymHtmlData`、`maxSize: 10`、`throwOnError: false`）放行的 `\htmlData{sym=<id>}{<body>}`；
@@ -91,12 +91,15 @@
   - **退出门控（须实测达标后才进 Phase 2）**：端到端首帧图解延迟（TTFV）较 V2 实测下降、单次图解输出 Token 实测下降、流式解析 0 崩溃/0 源码碎片闪现、390px 移动端 0 溢出、TTS 与 `visualMode === 'simple'` 100% 优雅降级为 `fallback`、`pnpm test:golden` 全绿。
 - **Phase 2（`<Sim>` 仿真层 + `课堂` 活讲义 / `活教材` 接入）**：
   - 在 `/sandbox/micro-canvas` 新增纯 `<canvas>` `mangekyo:sim` 协议；接入 `课堂` 活讲义与 `活教材` 块级 `mkx` 源文本（接入 L2 行内 Diff）。
-- **Phase 3（冻结契约重签与 V2 渐进退役）**：
-  - 走正式契约评审将 `MkxDocument` 纳入 `packages/contracts/presentation.ts` 并重签 `.swarm-contracts/FROZEN.sha256`；`InteractiveArtifactV2` 降为历史只读兼容层，退役 `streaming.ts` 残缺 JSON 修补、`interleave.ts` 锚点缝合，并把 `micro-canvas-kit.ts` 移出 `ADR-0037` `htmlSinkWrites` 白名单。
+- **Phase 3（MAN-260，ADR-0044 Phase 3A 已落地）**
+  - `MkxDocument` 固定 `protocol: 'mkx'` 与 `version: 1`，解析、校验和 Web 共用契约。存量围栏仍按原始文本读取，无需重写。
+  - 删除 `streaming.ts`、`interleave.ts`、`micro-canvas-kit.ts` 与旧 iframe，收缩 ADR-0037 白名单。
+    `InteractiveArtifactV2` 仅供历史回看。旧锚点不参与排版，按保存顺序附卡，画布仅显示标签与摘要。保留独立 `Sim` 沙箱。
 
 ---
 
 ## 6. 回退机制
 
-- Phase 1–2 由独立灰度开关控制是否在系统提示词中启用 ```` ```mkx ```` 直出；关闭开关即可 0 成本回退至 GenUI 3.7 `mount_artifact` 路径。
+- Phase 3 起同伴概念图解默认直出。设置 `MANGEKYO_COMPANION_MKX=0` 可回退到纯文，受控 V1 工具独立保留。
+  如需恢复 Phase 2 行为，整体回滚 MAN-260（含冻结哈希与白名单），不迁移或重写已保存的教材、对话和题目。
 - 已持久化的 `mkx` 围栏在纯文本/老端/关闭渲染时天然降级为围栏首行 `fallback` 摘要，无需数据迁移或破坏既有事实表。

@@ -10,9 +10,9 @@ export {
   type SemanticTone, type ServerAssessmentContract, type TimelineNodeV2, type ViewNode,
 } from '../../../packages/contracts/presentation.ts';
 export {
-  drawingStroke, extractStreamingArtifactPreview, interpolateReactiveText, normalizeArtifact,
+  drawingStroke, interpolateReactiveText, normalizeArtifact,
   lintArtifactPedagogy, lintTextbookBlocksPedagogy, type PedagogyLintFinding, type PedagogyLintCode,
-  presentationCatalog, splitInterleavedTurn, stripArtifactAnchors, validateArtifact,
+  presentationCatalog, validateArtifact,
   verifyArtifactSecurityAndBindings,
 } from '../../../packages/presentation-runtime/index.ts';
 export * from './mount.ts';

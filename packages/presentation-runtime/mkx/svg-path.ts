@@ -1,4 +1,4 @@
-import type { MkxOptions } from './parser.ts';
+import type { MkxOptions } from '@mangekyo/contracts/presentation';
 
 const ARITY: Record<string, number> = {
   M: 2, L: 2, T: 2, H: 1, V: 1, C: 6, S: 4, Q: 4, A: 7, Z: 0,

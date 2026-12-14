@@ -177,6 +177,8 @@ export async function mountArtifact(
 ) {
   const checked = compileArtifact(args.view);
   if (!checked.ok) return { ...learningToolError('invalid_args', 'view', checked.error), selfHeal: checked.selfHeal };
+  if (checked.view.version !== 1)
+    return learningToolError('invalid_args', 'view.version', '旧版图解仅供回看，请直接写 mkx。');
   const prompt = args.predictionPrompt ?? null;
   if (prompt !== null && (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 160))
     return learningToolError('invalid_args', 'predictionPrompt', '预测提示应为 1–160 字。');
@@ -186,7 +188,6 @@ export async function mountArtifact(
   let assessment: unknown;
   if (args.sentenceBreaks !== undefined) {
     if (!prompt) return learningToolError('invalid_args', 'predictionPrompt', '正式断句须先保存预测。');
-    if (view.version !== 1) return learningToolError('invalid_args', 'sentenceBreaks', '正式断句仅适用于 v1 断句作品。');
     try {
       assessment = qualifyArtifactAssessment({ id: k.factId(id), rev: 1 as k.Revision }, view, prompt, args.sentenceBreaks, readWitness);
     } catch (error) {
@@ -250,6 +251,7 @@ export async function actOnArtifact(db: k.Db, session: string, raw: Record<strin
       throw conflict('同一操作身份的载荷不一致。');
     return confirmed(snapshot, existing.receipt);
   }
+  if (snapshot.view.version === 2) throw conflict('旧版图解仅供回看。');
   const execute = async ({ input }: { input: { intent: ArtifactIntentV1 } }) => {
     const { action } = input.intent;
     const estimate = action.answers.estimate;

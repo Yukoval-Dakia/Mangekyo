@@ -15,6 +15,7 @@ import {
   ClassroomConflict,
   ClassroomValidationError,
   handoutBlockToTextbookBlock,
+  parseHandoutDocument,
   projectPublicHandout,
 } from './views/classroom-handout.ts';
 
@@ -62,8 +63,11 @@ describe('Classroom 2.0 Handout domain & freeze rules', () => {
     ).toThrow(ClassroomConflict);
     expect(() => applyHandoutPatch(answered.handout, [{ op: 'skip', targetBlockId: 'b2' }], 'active')).toThrow(ClassroomConflict);
 
-    // Bridge state persistence + archive freeze
-    const withState = updateHandoutArtifactState(answered.handout, 'b3', { theta: 42 });
+    // A previously saved V2 can be archived, but neither edited nor re-created.
+    const withState = answered.handout;
+    expect(() => updateHandoutArtifactState(withState, 'b3', { theta: 42 })).toThrow('仅供回看');
+    const block = { kind: 'artifact' as const, view: sampleArtifact, title: '历史' };
+    expect(() => applyHandoutPatch(doc, [{ op: 'insert', block }], 'active')).toThrow('仅供回看');
     const archived = freezeHandoutArchive(withState, '2026-12-05T00:10:00.000Z');
     expect(archived.archivedSnapshot?.rev).toBe(withState.rev);
     expect(() => updateHandoutArtifactState(archived, 'b3', { theta: 45 })).toThrow(ClassroomConflict);
@@ -86,7 +90,10 @@ describe('Classroom 2.0 Handout domain & freeze rules', () => {
       kind: 'interaction',
       view: expect.objectContaining({ id: 'optics_demo' }),
     });
-    const withBridge = updateHandoutArtifactState(doc, 'a1', { theta: 41.8, n: 1.5 });
+    const withBridge = parseHandoutDocument(JSON.parse(JSON.stringify({
+      ...doc, blocks: doc.blocks.map(b => b.id === 'a1' ? { ...b, bridgeState: { theta: 41.8, n: 1.5 } } : b),
+    })));
+    expect(() => updateHandoutArtifactState(withBridge, 'a1', { theta: 0 })).toThrow('仅供回看');
     expect(handoutBlockToTextbookBlock(withBridge.blocks[1]!).body).toMatchObject({ kind: 'interaction', view: { id: 'optics_demo' },
       bridgeState: { theta: 41.8, n: 1.5 },
     });

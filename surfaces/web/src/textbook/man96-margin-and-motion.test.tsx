@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { act } from 'react';
 import { expect, it, vi } from 'vitest';
 import { clickElement, mountComponent } from '../__tests__/dom-harness.ts';
-import { MicroCanvasFrame } from '../presentation/MicroCanvasFrame.tsx';
+import { readM3ETokens } from '../presentation/canvas-theme.ts';
 import { BodyView } from './blocks.tsx';
 import { ElasticBlockChrome, TextbookZoomProvider, type ElasticBlockView } from './ElasticTextbookWidgets.tsx';
 
@@ -58,7 +58,7 @@ it('收薄与展开不丢失不变量或重复提醒，普通段不预留空边�
   await view.unmount();
 });
 
-it('沙箱挂载和主题切换只发送白名单令牌，弹簧动效尊重减少动态效果设置', async ({ onTestFinished }) => {
+it('仿真主题只读取白名单令牌', ({ onTestFinished }) => {
   const root = document.documentElement;
   const oldStyle = root.style.cssText;
   const oldTheme = root.dataset.theme;
@@ -68,36 +68,19 @@ it('沙箱挂载和主题切换只发送白名单令牌，弹簧动效尊重减�
   root.style.setProperty('--on-surface', '#222');
   root.style.setProperty('--private-token', 'private');
   root.dataset.theme = 'light';
-  const bridge = { getState: () => ({}), setState: vi.fn(), submit: vi.fn() };
-  const node = { kind: 'micro_canvas' as const, id: 'demo', label: '画布', markup: '<svg></svg>', fallback: '图解' };
-  const view = await mountComponent(<MicroCanvasFrame node={node} bridge={bridge} />);
-  onTestFinished(async () => {
-    await view.unmount();
+  onTestFinished(() => {
     root.style.cssText = oldStyle;
     if (oldTheme) root.dataset.theme = oldTheme;
     else delete root.dataset.theme;
   });
-  const postMessage = vi.fn();
-  const source = { postMessage } as unknown as Window;
-  Object.defineProperty(view.container.querySelector('iframe'), 'contentWindow', { value: source, configurable: true });
-  await act(async () => {
-    window.dispatchEvent(new MessageEvent('message', { data: { type: 'mangekyo:shell-ready' }, origin: 'null', source }));
+  const { tokens } = readM3ETokens();
+  expect(tokens).toMatchObject({
+    '--on-surface': '#222', '--motion-expressive-spatial-fast': spring, '--dur-expressive-spatial-fast': '350ms',
   });
-  const mount = postMessage.mock.calls[0]![0];
-  expect(mount).toMatchObject({
-    type: 'mangekyo:mount', theme: 'light', tokens: {
-      '--on-surface': '#222', '--motion-expressive-spatial-fast': spring, '--dur-expressive-spatial-fast': '350ms',
-    },
-  });
-  expect(mount.tokens).not.toHaveProperty('--private-token');
-  expect(mount.baseCss).toContain('var(--motion-expressive-spatial-fast');
-  expect(mount.baseCss).toContain('transform var(--mk-pop)');
-  expect(mount.baseCss).toContain('@media (prefers-reduced-motion: reduce)');
+  expect(tokens).not.toHaveProperty('--private-token');
   root.style.setProperty('--on-surface', '#eee');
   root.dataset.theme = 'dark';
-  await vi.waitFor(() => expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({
-    type: 'mangekyo:theme', nonce: mount.nonce, theme: 'dark', tokens: expect.objectContaining({ '--on-surface': '#eee' }),
-  }), '*'));
+  expect(readM3ETokens()).toMatchObject({ theme: 'dark', tokens: { '--on-surface': '#eee' } });
 });
 
 it('MAN-310 keeps personal notes first and moves author notes inline at 390px', async ({ onTestFinished }) => {

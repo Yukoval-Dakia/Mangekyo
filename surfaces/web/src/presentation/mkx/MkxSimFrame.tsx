@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { SIM_CHANNEL, simBindings, simPatch, type SimState } from '@mangekyo/presentation-runtime/mkx';
+import type { SimState } from '@mangekyo/contracts/presentation';
+import { SIM_CHANNEL, simBindings, simPatch } from '@mangekyo/presentation-runtime/mkx';
 import { makeNonce, readM3ETokens } from '../canvas-theme.ts';
 import { usePageDocState } from '../page-doc-state.ts';
 import { binding, type Binding } from './capture.ts';

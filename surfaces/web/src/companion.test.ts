@@ -135,7 +135,6 @@ it('unlocks in-turn steer for pending companion turns and renders delivered stee
       chat: {
         session: { status: 'pending', currentTurnId: base.currentTurnId, pendingAnswer: '原问题' },
         liveToolSteps: [],
-        liveArtifactPreviews: [],
         applySnapshot() {},
       } as unknown as Parameters<typeof PendingThreadTurn>[0]['chat'],
       progress: '同伴正在回复…',

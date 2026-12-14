@@ -19,11 +19,11 @@ import {
 import { safeParseJson } from './shared/safe-values';
 import {
   applyDeltaChunk, parseActivityEvent, parseDeltaEvent, progressDeltaState, reconcileProgressText,
-  upsertArtifactPreview, upsertToolStep, type DeltaState, type LiveArtifactPreview, type LiveToolStep,
+  upsertToolStep, type DeltaState, type LiveToolStep,
 } from './stream-delta';
 import { createSessionStream } from './ui/session-stream';
 
-export type { LiveArtifactPreview, LiveToolStep } from './stream-delta';
+export type { LiveToolStep } from './stream-delta';
 export const teachCompanionMarker = '[活动：我来教同伴]\n';
 
 type Operation = {
@@ -34,7 +34,7 @@ type LiveState = {
   prompt?: SessionEvent['prompt'];
   liveFeynman?: SessionEvent['feynman'];
   streamingReply?: string | undefined; interruptedReply?: string | undefined; thinkingText?: string | undefined;
-  liveToolSteps: readonly LiveToolStep[]; liveArtifactPreviews: readonly LiveArtifactPreview[];
+  liveToolSteps: readonly LiveToolStep[];
   progressLabel?: string | undefined; reconnecting: boolean;
 };
 type UiState = {
@@ -42,10 +42,10 @@ type UiState = {
   accountConflict: boolean; sendingAnswer?: string | undefined; problem?: { source: 'read' | 'write'; message: string } | undefined;
 };
 
-const EMPTY_LIVE: LiveState = { liveToolSteps: [], liveArtifactPreviews: [], reconnecting: false };
+const EMPTY_LIVE: LiveState = { liveToolSteps: [], reconnecting: false };
 const CLEAR_STREAM: Partial<LiveState> = {
   prompt: undefined, liveFeynman: undefined,
-  streamingReply: undefined, thinkingText: undefined, liveToolSteps: [], liveArtifactPreviews: [], progressLabel: undefined,
+  streamingReply: undefined, thinkingText: undefined, liveToolSteps: [], progressLabel: undefined,
 };
 const INITIAL_UI: UiState = {
   cancelling: false, conflict: false, refreshingConflict: false, invalidated: false, busy: false, accountConflict: false,
@@ -354,9 +354,6 @@ export function useConversation(caseId: string, active: boolean, initialSession?
           if (!item || !isPendingTurn(item.turnId)) return;
           if (item.kind === 'thinking') frames.pushThinking(item.delta);
           else if (item.kind === 'tool') setLive(prev => ({ ...prev, liveToolSteps: upsertToolStep(prev.liveToolSteps, item.step) }));
-          else if (item.kind === 'artifact_preview') {
-            setLive(prev => ({ ...prev, liveArtifactPreviews: upsertArtifactPreview(prev.liveArtifactPreviews, { id: item.id, view: item.view }) }));
-          }
           hydrateOnce();
         });
         on('interaction_prompt', e => {
@@ -377,7 +374,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
           if (previous?.currentTurnId && previous.currentTurnId !== turn) {
             frames.cancel();
             lifecycle.retire(previous.currentTurnId);
-            patchLive({ thinkingText: undefined, liveToolSteps: [], liveArtifactPreviews: [] });
+            patchLive({ thinkingText: undefined, liveToolSteps: [] });
           }
           const ids = update.authorizedMountIds;
           patchLive({ prompt: undefined });

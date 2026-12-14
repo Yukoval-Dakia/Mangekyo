@@ -1,22 +1,17 @@
 export { MKX_MAX_BYTES, parseMkx, splitMkxSegments } from './parser.ts';
-export type { MkxAttribute, MkxDocument, MkxElement, MkxExpression, MkxNode, MkxOptions, MkxSegment } from './parser.ts';
+export {
+  MKX_VERSION, type InlineNode, type InteractionPrompt, type MkxAttribute, type MkxDocument, type MkxElement,
+  type MkxExpression, type MkxMetadata, type MkxNode, type MkxOptions, type MkxSegment, type MkxSlot, type MkxValidation,
+  type SimState, type SymRoleTone,
+} from '@mangekyo/contracts/presentation';
 export { sanitizeStreamingSvgPath } from './svg-path.ts';
 export * from './validator.ts';
 export * from './inline.ts';
 export { dollarMathPattern, mapDollarMath } from './dollar-math.ts';
 export {
+  companionMarkdown, splitCompanionTurn, stripArtifactAnchors,
   MKX_MAX_BLOCKS, limitCompanionDiagrams, MKX_SYM, MKX_SYM_VALUE, mkxSummary, stripMkxToFallback, stripPendingSymTail,
 } from './fallback.ts';
-export { SIM_CHANNEL, simBindings, simPatch, type SimState } from './sim.ts';
+export { SIM_CHANNEL, simBindings, simPatch } from './sim.ts';
 export { SIM_SHELL } from './sim-shell.ts';
-export { forbiddenMkxAssessmentText, validateMkxAssessmentBindings, type MkxSlot } from './assessment.ts';
-
-/** Only the public capture contract crosses SSE. Grading criteria stay on the server. */
-export type InteractionPrompt = {
-  visualMode?: 'simple';
-  checkId: string;
-  promptMkx: string;
-  fallback: string;
-  slots: readonly import('./assessment.ts').MkxSlot[];
-  skippable: boolean;
-};
+export { forbiddenMkxAssessmentText, validateMkxAssessmentBindings } from './assessment.ts';

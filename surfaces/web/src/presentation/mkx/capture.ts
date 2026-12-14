@@ -1,5 +1,5 @@
 import type { JsonObject } from '@mangekyo/contracts';
-import type { MkxElement, MkxSlot } from '@mangekyo/presentation-runtime/mkx';
+import type { MkxElement, MkxSlot } from '@mangekyo/contracts/presentation';
 import { isRecord, readStringList, type StructuredBankAnswerRow } from '../../shared/safe-values.ts';
 import { raw, text, type Scene, type Values } from './bindings.ts';
 
