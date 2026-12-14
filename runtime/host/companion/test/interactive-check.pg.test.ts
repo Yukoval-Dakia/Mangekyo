@@ -371,10 +371,10 @@ const snapshot = { kind: 'sim-snapshot', inputs: { k: 4 }, state: { x: 2 }, elap
 const controls = `<Stack><Card>分别完成下列作图、调节和填写任务。</Card>
   <Clock name="t" controls/><State name="k" initial={4}/>
   <ChoiceGroup bindSlot="s" bindPath="/choice" visible={1}>
-    <Choice value="a" visible={1}>甲</Choice><Choice value="b"><Formula expr="x^2" syms={{ base: "x" }} visible={1}/></Choice>
+    <Choice value="1" visible={1}>1</Choice><Choice value="b"><Formula expr="x^2" syms={{ base: "x" }} visible={1}/></Choice>
     <Choice value="c">未选择的干扰项</Choice>
   </ChoiceGroup>
-  <OrderList bindSlot="s" bindPath="/order"><OrderItem value="a">写式</OrderItem><OrderItem value="b">读题</OrderItem></OrderList>
+  <OrderList bindSlot="s" bindPath="/order"><OrderItem value="写式">写式</OrderItem><OrderItem value="b">读题</OrderItem></OrderList>
   <MatchBoard bindSlot="s" bindPath="/pairs">
     <MatchItem id="a" side="left">力</MatchItem><MatchItem id="b" side="right">牛</MatchItem>
   </MatchBoard>
@@ -403,7 +403,7 @@ const controls = `<Stack><Card>分别完成下列作图、调节和填写任务�
 
 studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径还原的语义，未设 check 时不代判', async db => {
   const data = {
-    choice: structured({ kind: 'selection', ids: ['b', 'a'] }), order: structured({ kind: 'order', ids: ['b', 'a'] }),
+    choice: structured({ kind: 'selection', ids: ['b', '1'] }), order: structured({ kind: 'order', ids: ['b', '写式'] }),
     pairs: structured({ kind: 'pairs', pairs: [['a', 'b']] }), groups: structured({ kind: 'groups', groups: { b: ['a'] } }),
     draw: structured(vectors), drag: structured({ kind: 'point', x: -4, y: 8 }), canvas: structured({ kind: 'point', x: 40, y: 80 }),
     slider: numeric(4, 's'), toggle: structured({ kind: 'selection', ids: ['grid'] }),
@@ -427,6 +427,7 @@ studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径
     const turn = await start('genui-probe-' + index);
     const mounted = await studioHost(db).snapshot(tx => currentPrompt(tx, turn));
     expect(mounted, JSON.stringify([...results])).toBeDefined();
+    if (index === 1) expect((await respond(mounted!.checkId, { answers, answerLabels: [['b']] })).status).toBe(400);
     expect((await respond(mounted!.checkId, { answers })).status).toBe(202);
     await runWorker();
     const receipt = JSON.parse(results.get('ask-' + index * 2)!);
@@ -436,7 +437,7 @@ studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径
     expect(history).toHaveLength(1);
     if (index === 1) expect(history![0]!.answers).toEqual(['已选：' + receipt.readableAnswers[0].selected[0].text]);
     if (index === 0) {
-      expect(history![0]!.answers.slice(0, 2)).toEqual(['已选：x^2、甲', '排序：读题 → 写式']);
+      expect(history![0]!.answers.slice(0, 2)).toEqual(['已选：x^2、1', '排序：读题 → 写式']);
       expect(history![0]!.answers.slice(8, 11)).toEqual(['已选：否', '未选中任何项', 'false']);
       expect(history![0]!.answers.slice(-2)).toEqual(['已选 1 项', '已选 1 项']);
       expect(JSON.stringify(history)).not.toMatch(/未选择的干扰项|criteria|readableAnswers|<Formula|grid|\/choice/);
@@ -459,8 +460,8 @@ studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径
   }
   try {
     expect(await submit(0, rows)).toMatchObject([
-      { path: '/choice', selected: [{ id: 'b', text: 'x^2' }, { id: 'a', text: '甲' }] },
-      { ordered: [{ id: 'b', text: '读题' }, { id: 'a', text: '写式' }] },
+      { path: '/choice', selected: [{ id: 'b', text: 'x^2' }, { id: '1', text: '1' }] },
+      { ordered: [{ id: 'b', text: '读题' }, { id: '写式', text: '写式' }] },
       { pairs: [{ from: { id: 'a', text: '力' }, to: { id: 'b', text: '牛' } }] },
       { groups: [{ group: { id: 'b', text: '矢量' }, members: [{ id: 'a', text: '速度' }] }] },
       { control: 'DrawLayer', coordinateSystem: 'canvas-local', viewBox: '0 0 320 200', drawing: vectors },

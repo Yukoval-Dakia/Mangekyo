@@ -269,19 +269,15 @@ export function evaluateResponse(prompt: ReturnType<typeof parseLearnerPrompt>, 
   return { response: { answers }, outcome } as const;
 }
 
-// Position follows answersFor's canonical slot/field order. Never store a second copy of the IDs.
+// The host derives these from visible nodes in answersFor order. A displayed number
+// may equal its value. Never infer text from an ID or accept labels from the client.
 export function checkOptionLabels(answer: unknown, labels: unknown) {
   const value = isRecord(answer) && isRecord(answer.value) ? answer.value : undefined;
   const data = value?.kind === 'structured' && isRecord(value.value) ? value.value : undefined;
   if (!data || (data.kind !== 'selection' && data.kind !== 'order') || !Array.isArray(data.ids) ||
       !data.ids.every(id => typeof id === 'string') || new Set(data.ids).size !== data.ids.length ||
       !Array.isArray(labels) || !labels.length || labels.length !== data.ids.length) invalid();
-  const ids = new Set(data.ids);
-  return labels.map(label => {
-    const text = summary(label).trim();
-    if (ids.has(text)) invalid();
-    return text;
-  });
+  return labels.map(label => summary(label).trim());
 }
 
 function parseLabels(raw: unknown, answers: unknown) {

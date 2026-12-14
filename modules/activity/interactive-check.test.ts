@@ -23,7 +23,7 @@ function events(changes: object) {
 it('MAN-376 回执只接受与结构化已选项逐项对应的纯文本，提交方不能自填标签', () => {
   const value = { kind: 'structured', value: { kind: 'selection', ids: ['b'] } };
   const response = { answers: [{ slotId: 's', path: '', value }] };
-  for (const answerLabels of [[], [['b']], [['否', '是']], [['<Formula/>']], [['答案：否']], [{ id: 'b' }]]) {
+  for (const answerLabels of [[], [[]], [['否', '是']], [['<Formula/>']], [['答案：否']], [{ id: 'b' }]]) {
     expect(() => interactiveCheck({ ...check, response, answerLabels })).toThrow();
   }
   expect(() => evaluateResponse(parseLearnerPrompt(prompt), { ...check.response, answerLabels: [['否']] })).toThrow();
