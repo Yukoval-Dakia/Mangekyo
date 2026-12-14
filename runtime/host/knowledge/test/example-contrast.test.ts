@@ -7,6 +7,7 @@ import { openClassrooms } from '../../classroom-workbook/classroom.ts';
 import { mutateFactAccess, seedDerivationSlot, seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { studioHost, studioLearner as learner, studioModule } from '../../core/identity.ts';
+import { examMisconceptions } from '../organizer.ts';
 import { readElasticSediments } from '../textbook-sediments.ts';
 
 const id = (key: string) => factId(stableId('MAN-97', key));
@@ -38,6 +39,7 @@ it.each(['dominant', 'plausible'])('MAN-97 两个阅读入口只投影当前获�
     const book = (asOf = noon, shield = false) =>
       host.snapshot(tx => readElasticSediments(tx, page, mastery, asOf, new Set(), shield));
     const room = () => rooms.get(id('classroom'));
+    const reminder = () => host.snapshot(tx => examMisconceptions(tx, [conceptId], async () => {}));
     await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
       const put = (key: string, type: string, data: unknown) => seedStudioFact(tx, tick, id(key), type, data, purpose);
       await put('session', 'activity.studyTurn', {
@@ -93,6 +95,7 @@ it.each(['dominant', 'plausible'])('MAN-97 两个阅读入口只投影当前获�
     const { exampleContrasts } = await book();
     expect(Object.keys(exampleContrasts ?? {})).toEqual(['example']);
     expect(exampleContrasts?.example).toMatchObject({ slipIndex: 2, intuition: trap, check });
+    expect((await reminder())[0]?.rule).toBe(`留意「${trap}」这个易错点，${check}`);
     expect(exampleContrasts?.example?.lines).toHaveLength(4);
     expect(exampleContrasts?.example?.lines[2]).toContain(trap);
     expect(exampleContrasts?.example?.lines[3]).toContain('$+vt$');
@@ -122,6 +125,7 @@ it.each(['dominant', 'plausible'])('MAN-97 两个阅读入口只投影当前获�
       expect(await book()).not.toHaveProperty('exampleContrasts');
     } else {
       await mutateFactAccess(db, id('a'), { purpose: ['storage'] });
+      expect((await reminder())[0]?.rule).toBe(check);
       expect(await room()).not.toHaveProperty('exampleContrasts');
       expect(await book()).not.toHaveProperty('exampleContrasts');
     }

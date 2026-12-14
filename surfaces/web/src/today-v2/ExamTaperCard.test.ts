@@ -20,7 +20,7 @@ const quietData: ExamTaperCardData = {
   title: '物理期末',
   stableTopics: ['牛顿第二定律'],
   pocketTopics: ['电磁感应', '动量守恒'],
-  pocketNotes: [{ id: 'cause', detail: '先看磁通量的变化方向。' }],
+  pocketNotes: [{ id: 'cause', tag: '错因结晶', title: '楞次定律', detail: '先看磁通量的变化方向。' }],
   reviews: [],
 };
 
@@ -50,6 +50,7 @@ describe('MAN-59: ExamTaperCard, commute bookmark persistence & unified 60s clou
 
     expect(verbalizeRecapForTts('由 $\\frac{v^2}{R}$ 推导出 $a \\leq g$')).not.toMatch(/[$\\^{}]/);
     expect(html).toContain('先看磁通量的变化方向。');
+    expect(html).toContain('楞次定律');
 
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({
       stabilizedCount: 1, flaggedCount: 1,

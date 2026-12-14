@@ -141,7 +141,9 @@ export type CommuteAudioBriefing = {
 };
 
 export type TodayExamTaper = {
-  readonly pocketNotes?: readonly { readonly id: string; readonly detail: string }[];
+  readonly pocketNotes?: readonly {
+    readonly id: string; readonly title?: string; readonly detail: string; readonly tag?: '错因结晶' | '考前防雷';
+  }[];
   readonly longBreakReentry?: boolean;
   readonly stage: 'steady' | 'quiet' | 'exam_day';
   readonly date: string;

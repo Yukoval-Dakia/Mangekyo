@@ -177,3 +177,39 @@ it('MAN-303 暂不带入收起聚合后的整条错因，且回忆预览精确�
       (k.factRef?.id === m1.fact.ref.id || k.sourceRefs.some(r => r.id === att2)))).toBe(false);
     expect(recalledAfter.keypoints.some(k => k.topic === 'misconception' && k.factRef?.id === m2.fact.ref.id)).toBe(true);
   }, { postgres: Boolean(testDatabaseUrl) }));
+
+it('MAN-338 同一次检查关联多个概念时仅投影一个已授权标题，不从未授权概念补名', () =>
+  withLearnerDatabase(studioLearner, async db => {
+    const host = studioHost(db);
+    const checkId = id('multi-check');
+    const other = id('other');
+    const hidden = id('hidden');
+    const concepts = [conceptId, other, hidden];
+    await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, hidden, 'content.asset', { kind: 'concept', title: '未公开概念' }, ['storage']);
+      await seedStudioFact(tx, tick, checkId, 'activity.interactiveCheck', {
+        conceptIds: concepts, outcome: 'incorrect', errorStage: 'modeling',
+      }, purpose);
+      for (const cid of concepts) {
+        await seedStudioFact(tx, tick, id('cause-' + cid), 'learner.misconception', {
+          conceptId: cid, itemId: checkId, origin: 'activity.interactiveCheck',
+          source: { id: checkId, rev: 1, accessEpoch: '0' },
+        }, purpose);
+      }
+    }));
+    await host.snapshot(async tx => {
+      const { items } = await readMisconceptions(tx, () => true);
+      expect(items).toHaveLength(3);
+      const titles = new Map([[conceptId, '动量守恒']]);
+      const check = async () => {};
+      const titled = items.find(item => item.value.conceptId === conceptId)!.value;
+      expect(await examMisconceptions(tx, [conceptId, other], check, titles)).toEqual([
+        { factId: titled.id, conceptTitle: '动量守恒', rule: titled.rule },
+      ]);
+      const unknown = await examMisconceptions(tx, [hidden], check, titles);
+      expect(unknown).toHaveLength(1);
+      expect(unknown[0]).not.toHaveProperty('conceptTitle');
+      expect(JSON.stringify(unknown)).not.toContain('未公开概念');
+      expect(await examMisconceptions(tx, [], check, titles)).toEqual([]);
+    });
+  }, { postgres: false }), 30000);

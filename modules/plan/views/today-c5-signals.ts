@@ -1,6 +1,6 @@
 import type { AssembledLearnerContext, ContextBlockId } from '@mangekyo/kernel';
 
-export type TodayC5MistakeCrystal = { readonly factId: string; readonly rule: string };
+export type TodayC5MistakeCrystal = { readonly factId: string; readonly rule: string; readonly conceptTitle?: string };
 export type TodayC5Signals = {
   readonly carePaused: boolean; readonly refusedTopics: readonly string[]; readonly refusalNotices: readonly string[];
   readonly preferredFormat: 'audio' | 'reading' | 'practice' | null; readonly preferRoam: boolean;
