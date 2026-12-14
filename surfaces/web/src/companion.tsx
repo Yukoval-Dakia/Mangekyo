@@ -3,6 +3,7 @@ import { sessionPath, type Session, type Settings } from './api';
 import './companion.css';
 import { recordFromQuery, type CurrentObject } from './current-record';
 import { Icon } from './icons';
+import { Message } from './message';
 import {
   canSteerCompanionTurn, CompanionCorePane, isTurnOnlySession, materialSections, providerDisplayName,
 } from './shell/DeskLens';
@@ -19,12 +20,72 @@ type CompanionRouteProps = {
 };
 type RoomProps = CompanionRouteProps & { onNewChat: () => void };
 
+function ChatHistory({ chats, activeId }: { chats: Resource<ChatLink[]>; activeId?: string | undefined }) {
+  const historyList = chats.data ?? [];
+  if (historyList.length === 0 && chats.data) return null;
+  return (
+    <aside className="chat-history">
+      <div className="subhead"><h2>最近对话</h2></div>
+      <ReadState resource={chats} />
+      {historyList.map(c => (
+        <a href={chatPath(c.id)} key={c.id} aria-current={activeId === c.id ? 'page' : undefined}>
+          <Icon name="chat" /><span>{c.title}</span>
+        </a>
+      ))}
+    </aside>
+  );
+}
+
+export function LegacyReadOnlyChat({
+  session, chats, onNavigate, onNewChat,
+}: {
+  session: Session; chats: Resource<ChatLink[]>;
+  onNavigate?: ((href: string, replace?: boolean) => void) | undefined; onNewChat: () => void;
+}) {
+  const historyList = chats.data ?? [];
+  return (
+    <>
+      <PageTitle title="同伴">
+        <div className="companion-title-actions">
+          <Button variant="tonal" icon={<Icon name="plus" />} onClick={onNewChat}>新对话</Button>
+        </div>
+      </PageTitle>
+      <div className={historyList.length === 0 ? 'chat-layout chat-layout--empty' : 'chat-layout'}>
+        <section className="personal-chat" aria-label="历史对话只读记录">
+          <p role="status">这段旧版对话已归档为只读记录，无法继续追问；如需继续学习，请开始新对话。</p>
+          {session.turns.length > 0 ? (
+            <ol className="chat-thread">
+              {session.turns.map((turn, idx) => (
+                <li className="turn" key={turn.turnId ?? `${session.id}:${idx}`}>
+                  {turn.answer && <div className="learner-message"><p>{turn.answer}</p></div>}
+                  {turn.message && (
+                    <article className="companion-turn">
+                      <Message text={turn.message} onNavigate={onNavigate} />
+                    </article>
+                  )}
+                </li>
+              ))}
+            </ol>
+          ) : <p role="status">这条历史对话暂无可展示的回复内容。</p>}
+          <div className="companion-title-actions">
+            <Button variant="tonal" onClick={onNewChat}>开始新对话</Button>
+          </div>
+        </section>
+        <ChatHistory chats={chats} activeId={session.id} />
+      </div>
+    </>
+  );
+}
+
 function LinkedChat({ id, onNewChat, ...rest }: RoomProps & { id: string }) {
   const record = useResource<Session>(sessionPath(id));
   if (!record.data) {
     return <><PageTitle title="同伴" /><ReadState resource={record} /><Button variant="text" onClick={onNewChat}>开始新对话</Button></>;
   }
   if (record.data.id !== id) return <p role="alert">无法读取这次对话。</p>;
+  if (record.data.caseId === 'riding') {
+    return <LegacyReadOnlyChat session={record.data} chats={rest.chats} onNavigate={rest.onNavigate} onNewChat={onNewChat} />;
+  }
   if (record.data.caseId !== 'companion') {
     return <><PageTitle title="学习课堂" /><a href={`/classroom?session=${encodeURIComponent(id)}`}>打开这次课堂记录</a></>;
   }
@@ -84,15 +145,7 @@ function ChatRoom({
           prepare={prepare} entry={entry} onOpenSettings={onOpenSettings} onNavigate={onNavigate}
           onSessionCreated={handleSessionCreated} onReloadChats={chats.reload}
         />
-        {(historyList.length > 0 || !chats.data) && (
-          <aside className="chat-history">
-            <div className="subhead"><h2>最近对话</h2></div>
-            <ReadState resource={chats} />
-            {historyList.map(c => (
-              <a href={chatPath(c.id)} key={c.id} aria-current={activeId === c.id ? 'page' : undefined}><Icon name="chat" /><span>{c.title}</span></a>
-            ))}
-          </aside>
-        )}
+        <ChatHistory chats={chats} activeId={activeId} />
       </div>
     </>
   );

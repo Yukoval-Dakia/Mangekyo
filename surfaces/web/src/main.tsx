@@ -265,7 +265,7 @@ function App() {
     api<Session>(`/sessions/${encodeURIComponent(legacy)}`, { signal: c.signal })
       .then(s => {
         if (c.signal.aborted) return;
-        const target = s.caseId === 'companion'
+        const target = ['companion', 'riding'].includes(s.caseId)
           ? `/companion?session=${encodeURIComponent(s.id)}`
           : `/classroom/session?id=${encodeURIComponent(s.id)}`;
         navigate(target, true);

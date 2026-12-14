@@ -4,7 +4,9 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it, vi } from 'vitest';
 
-import { canSteerCompanionTurn, Companion, isTurnOnlySession, materialSections, providerDisplayName } from './companion.tsx';
+import {
+  canSteerCompanionTurn, Companion, isTurnOnlySession, LegacyReadOnlyChat, materialSections, providerDisplayName,
+} from './companion.tsx';
 import { playReadAloudChunk, ReadAloud, ReadAloudPurposeContext } from './classroom-voice.tsx';
 import { normalizeKnowledgeGraphResponse } from './knowledge-graph/normalize';
 import { FacultyDeskCard } from './me-v2/FacultyDeskCard.tsx';
@@ -142,6 +144,37 @@ it('renders Companion new-chat button as a live reset trigger and reacts to live
     createElement(Companion, { search: '?session=s-old', navSeq: 2, settings, chats, onNavigate() {} }),
   );
   expect(linkedHtml).toContain('开始新对话');
+});
+
+it('renders legacy riding sessions as read-only archives without a reply composer', () => {
+  const chats = { data: [{ id: 's-ride', title: '旧版起步对话', caseId: 'riding' }], error: false, reload() {} };
+  const html = renderToStaticMarkup(
+    createElement(LegacyReadOnlyChat, {
+      session: {
+        id: 's-ride',
+        caseId: 'riding',
+        status: 'ready',
+        turns: [{
+          turnId: 't1',
+          answer: '我的历史提问',
+          message: '这是历史回复内容',
+          rationale: '',
+          evidenceIds: [],
+          action: 'companion_reply',
+          reads: [],
+          model: 'm',
+        }],
+      },
+      chats,
+      onNewChat() {},
+    }),
+  );
+  expect(html).toContain('这段旧版对话已归档为只读记录');
+  expect(html).toContain('我的历史提问');
+  expect(html).toContain('这是历史回复内容');
+  expect(html).toContain('开始新对话');
+  expect(html).not.toContain('<textarea');
+  expect(html).not.toContain('<form');
 });
 
 it('reserves a readable tail gap above the sticky companion composer at desktop and mobile widths', () => {
