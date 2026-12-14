@@ -94,7 +94,10 @@ export function openOrganizerReview(
       const ownWordsByConcept = Object.fromEntries([...latest].map(([id, entry]) => [id, entry.text]));
       const pocketTopics = gathered.input.examPocketTopics ?? [];
       return {
-        sourceIds: [...gathered.assembled.witnesses.map(w => w.id), ...gathered.reviewSourceIds, ...allowed],
+        sourceIds: [
+          ...gathered.assembled.witnesses.map(w => w.id), ...gathered.reviewSourceIds, ...allowed,
+          ...[...latest.values()].flatMap(entry => [entry.anchor.id, entry.attemptId, entry.paperId]),
+        ],
         day, ...settings, ...gathered.c5Signals, ownWordsByConcept, examTaperTopics: { pocketTopics },
         reviewTopics: projectOfflineTopics(concepts, gathered.c5Signals.refusedTopics, ownWordsByConcept, pocketTopics),
       };

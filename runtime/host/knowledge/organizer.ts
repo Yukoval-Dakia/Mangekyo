@@ -232,7 +232,8 @@ export function openOrganizer(
       const refused = new Set<string>();
       if (signals.refusedTopics.length) {
         const local = examDisciplines(flowSnap);
-        const topics = local.refused(signals.refusedTopics);
+        const topics = [...new Set([...c5Signals.refusedTopics, ...local.refused(signals.refusedTopics)])];
+        c5Signals = { ...c5Signals, refusedTopics: topics };
         for (const source of sources) {
           const { title, subject } = local.concept(source);
           if (matchesC5Refusal({ title, topic: subject ?? '' }, topics)) refused.add(source.id);
@@ -309,6 +310,10 @@ export function openOrganizer(
         }
         reviewConcepts = review?.concepts ?? concepts;
         if (offline) {
+          for (const paperId of review?.pendingPaperIds ?? []) {
+            for (const id of planning.correctionSources.get(paperId) ?? []) reviewSourceIds.add(id);
+          }
+          for (const edge of snapshot.masteryEdges) if (edge.ref) reviewSourceIds.add(edge.ref.id);
           // 掌握依据可能不在 C5 窗口内。沿用实际推导输入，不单独计算掌握度。
           const selected = new Set(reviewConcepts.map(c => c.conceptId));
           for (const ref of snapshot.cognition?.basis ?? []) reviewSourceIds.add(ref.id);

@@ -135,13 +135,15 @@ export function projectExamReview(
     const linked = targets.flatMap(target => (byAttempt.get(target.attemptId) ?? []).filter(row =>
       row.submission.rev === target.attemptRev && row.itemId === target.itemId &&
       row.exposure === 'independent' && (row.outcome === 'partial' || row.outcome === 'incorrect')));
-    if (linked.length) return linked.flatMap(row => titles.get(row.conceptId) ?? []);
-    return inScope(policy, candidate.topic) ? [examScopeTitle(candidate.topic)] : [];
+    const labels = linked.length ? linked.flatMap(row => titles.get(row.conceptId) ?? [])
+      : inScope(policy, candidate.topic) ? [examScopeTitle(candidate.topic)] : [];
+    return labels.map(topic => ({ topic: topic.trim(), paperId: candidate.open?.id }));
   });
   const shaky = concepts.filter(c => c.state === 'observed' && c.condition === 'shaky').map(label);
-  const topics = [...pending, ...shaky].map(t => t.trim()).filter(Boolean);
+  const topics = [...pending.map(item => item.topic), ...shaky].map(t => t.trim()).filter(Boolean);
   const pocketTopics = policy.stage === 'exam_day' ? [] : [...new Set(topics)].slice(0, 3);
-  return { concepts, pocketTopics };
+  const pendingPaperIds = new Set(pending.flatMap(({ topic, paperId }) => paperId && pocketTopics.includes(topic) ? [paperId] : []));
+  return { concepts, pocketTopics, pendingPaperIds };
 }
 
 export function examTaperReviewTopics(

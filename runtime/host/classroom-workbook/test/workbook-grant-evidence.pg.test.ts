@@ -531,6 +531,50 @@ studioPgTest('MAN-374 / MAN-387 不延续不可读、撤回或已擦除的订正
   await pending(4, 'q1');
 });
 
+async function checkBookmarkEpochs(db: Db, organizer: ReturnType<typeof openOrganizer>, params: URLSearchParams,
+  segmentId: string, sources: readonly string[], teachingSource?: string) {
+  const episode = await organizer.commuteAudio(params);
+  let bookmark = episode.bookmarks[segmentId]!;
+  for (const source of sources) {
+    if (teachingSource) {
+      const teaching = source === teachingSource;
+      await mutateFactAccess(db, source, { purpose: teaching ? ['storage'] : ['storage', 'teaching'], bumpEpoch: true });
+      await mutateFactAccess(db, source, { purpose: teaching ? ['storage', 'teaching'] : ['storage'], bumpEpoch: true });
+    } else await mutateFactAccess(db, source, { bumpEpoch: true });
+    const fresh = await organizer.commuteAudio(params);
+    expect(fresh.segments).toEqual(episode.segments);
+    await expect(organizer.note(bookmark, bookmark.deletionWatermark)).rejects.toMatchObject({ status: 410 });
+    bookmark = fresh.bookmarks[segmentId]!;
+  }
+  await expect(organizer.note(bookmark, bookmark.deletionWatermark)).resolves.toMatchObject({ rev: 1 });
+}
+
+studioPgTest('MAN-388 未关联概念的待订正卷复核书签依据并按本人可读的学科别名排除', async db => {
+  const { activity, plan, send, paper, question, submit, now } = await fixture(db);
+  const target = id('pending'), title = '数学练习';
+  await send('activity.saveWorkbookPaper', 'pending', {
+    id: target, data: { ...paper, title, questions: [{ ...question, conceptIds: [] }] },
+  });
+  await submit('pending-answer', target);
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, id('local'),
+    'content.asset', { kind: 'discipline', title: '数学', key: '数A', blocks: [] }, ['storage'])));
+  const date = new Date(Date.parse(now) + 2 * 86_400_000).toISOString().slice(0, 10);
+  await send('plan.saveRule', 'exam', { id: id('exam'), expectedRev: null, data: { kind: 'exam', date, scope: [], weights: [] } });
+  const organizer = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => now);
+  const params = new URLSearchParams({ timeZone: 'UTC', format: 'html' });
+  const today = await organizer.today(params);
+  expect(today.examTaper?.pocketTopics).toContain(title);
+  const segment = (await organizer.commuteAudio(params)).segments.find(s => s.spokenText.includes(title))!;
+  await checkBookmarkEpochs(db, organizer, params, segment.segmentId, [target, id('pending-answer')]);
+  const [companion] = await loadStudioTestModules('companion');
+  const { sendAs } = studioTestCommands(db, [activity, companion], 'alias-388', 'teaching');
+  await saveTurnDirective(sendAs, id('refusal'), '不要推数A', { kind: 'learner_request' });
+  const filtered = await organizer.today(params);
+  expect(filtered.items.some(i => i.candidate.open?.id === target)).toBe(false);
+  expect(filtered.examTaper?.pocketTopics).not.toContain(title);
+  expect(JSON.stringify([await organizer.pocketCheatsheet(params), await organizer.commuteAudio(params)])).not.toContain(title);
+});
+
 studioPgTest('MAN-388 暂缓同卷错题仍保留独立答对项，拒绝仅本人可读的上游学科后不再推荐它', async db => {
   const { activity, plan, send, workbook, paper, question, now } = await fixture(db);
   const [companion] = await loadStudioTestModules('companion');
@@ -539,6 +583,13 @@ studioPgTest('MAN-388 暂缓同卷错题仍保留独立答对项，拒绝仅本�
     id: peer, purpose: 'teaching', entity: { kind: 'concept', canonicalName: '合并同类项', aliases: [], merged_into: null },
     resolution: { decision: 'no-match', reason: '新概念', candidates: [], sourceUses: [{ id: id('note'), rev: 1, accessEpoch: '0' }] },
   }, 'teaching');
+  const from = { id: conceptId, rev: 1, accessEpoch: '0' }, to = { id: peer, rev: 1, accessEpoch: '0' };
+  await send('content.createKnowledgeEdge', 'contrast', {
+    id: id('contrast'), purpose: 'teaching', edge: {
+      kind: 'confusable', scope: '代数方程', sourceUses: [from, to],
+      from: { kind: 'concept', sourceUse: from }, to: { kind: 'concept', sourceUse: to },
+    },
+  }, 'teaching');
   await send('activity.saveWorkbookPaper', 'mixed', { id: target, data: { ...paper, questions: [
     question, { ...question, id: 'q2', prompt: '解 2x+x=6', conceptIds: [peer] },
   ] } });
@@ -546,8 +597,14 @@ studioPgTest('MAN-388 暂缓同卷错题仍保留独立答对项，拒绝仅本�
   await send('activity.submitWorkbookAttempt', 'mixed-answer', {
     id: attempt, data: { paperId: target, requestId: attempt, submittedAt: now, answers: { q1: '1', q2: '2' } },
   });
-  const organizer = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => now);
+  const python = createPythonDeriverHost();
   const params = new URLSearchParams({ timeZone: 'UTC', format: 'html' });
+  try {
+    const evaluated = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => now, python);
+    const segment = (await evaluated.commuteAudio(params)).segments.find(s => s.conceptId === peer)!;
+    await checkBookmarkEpochs(db, evaluated, params, segment.segmentId, [id('contrast')]);
+  } finally { await python.close(); }
+  const organizer = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => now);
   const items = async () => (await organizer.pocketCheatsheet(params)).data.panels[1].items.map(i => [i.id, i.tag]);
   expect(await items()).toEqual([[conceptId, '薄弱概念'], [peer, '已稳要点']]);
   await studioTestCommands(db, [companion], id, 'storage').send('companion.setMemoryHold', 'hold', { target: attempt, held: true });
@@ -575,17 +632,7 @@ studioPgTest('MAN-388 暂缓同卷错题仍保留独立答对项，拒绝仅本�
   await compare(true);
   const episode = await organizer.commuteAudio(params);
   const segmentId = episode.segments.find(s => s.conceptId === peer)!.segmentId;
-  let bookmark = episode.bookmarks[segmentId]!;
-  for (const source of [discipline, id('edge'), attempt, target]) {
-    const teaching = source === discipline;
-    await mutateFactAccess(db, source, { purpose: teaching ? ['storage'] : ['storage', 'teaching'], bumpEpoch: true });
-    await mutateFactAccess(db, source, { purpose: teaching ? ['storage', 'teaching'] : ['storage'], bumpEpoch: true });
-    const fresh = await organizer.commuteAudio(params);
-    expect(fresh.segments).toEqual(episode.segments);
-    await expect(organizer.note(bookmark, bookmark.deletionWatermark)).rejects.toMatchObject({ status: 410 });
-    bookmark = fresh.bookmarks[segmentId]!;
-  }
-  await expect(organizer.note(bookmark, bookmark.deletionWatermark)).resolves.toMatchObject({ rev: 1 });
+  await checkBookmarkEpochs(db, organizer, params, segmentId, [discipline, id('edge'), attempt, target], discipline);
   await mutateFactAccess(db, peer, { purpose: ['storage'] });
   await compare(false);
   await mutateFactAccess(db, peer, { purpose: ['storage', 'teaching'] });
@@ -618,9 +665,9 @@ studioPgTest('MAN-388 考试日只有错因时仍向本人揭晓自留口诀，�
     data: { kind: 'exam', date: now.slice(0, 10), scope: [topic], weights: [] } });
   await submit('own');
   const text = '过桥先变号';
-  await openTakeaway(db, activity).mutate(paperId, id('own'), 'save', {
+  const memo = await openTakeaway(db, activity).mutate(paperId, id('own'), 'save', {
     requestId: id('memo'), attemptRev: 1, itemId: 'q1', text,
-  });
+  }) as { id: string };
   const check = async (visible: boolean) => {
     const sheet = await organizer.pocketCheatsheet(new URLSearchParams({ timeZone: 'UTC', format: 'html' }));
     const audio = await organizer.commuteAudio(params);
@@ -640,6 +687,8 @@ studioPgTest('MAN-388 考试日只有错因时仍向本人揭晓自留口诀，�
     expect([segment?.spokenText, segment?.retrievalCue?.narrationText].join('')).not.toContain(text);
   };
   await check(true);
+  const segment = (await organizer.commuteAudio(params)).segments.find(s => s.sourceFactId)!;
+  await checkBookmarkEpochs(db, organizer, params, segment.segmentId, [memo.id]);
   await mutateFactAccess(db, conceptId, { purpose: ['storage'] });
   await check(false);
   await mutateFactAccess(db, conceptId, { purpose: ['storage', 'teaching'] });

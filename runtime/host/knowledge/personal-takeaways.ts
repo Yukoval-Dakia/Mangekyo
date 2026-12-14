@@ -79,7 +79,7 @@ export function takeawayConceptReader(tx: ReadTransaction) {
 
 type RankedTakeaway = {
   text: string; savedAt?: string; savedMs: number; createdTick: bigint;
-  purposes: readonly string[]; anchor: { id: string; rev: number };
+  attemptId: string; paperId: string; purposes: readonly string[]; anchor: { id: string; rev: number };
 };
 
 function isNewerTakeaway(cand: RankedTakeaway, prev: RankedTakeaway): boolean {
@@ -107,7 +107,7 @@ export async function personalTakeaways(
     if (!conceptId || !allowed.has(conceptId) || held.has(conceptId)) continue;
     const candidate: RankedTakeaway = {
       text: meta.text, savedMs: savedAt ? Date.parse(savedAt) : Number.NaN, createdTick: BigInt(row.createdTick),
-      purposes: row.purpose, anchor: { id: row.id, rev: row.currentRev },
+      attemptId: meta.attemptId, paperId: meta.paperId, purposes: row.purpose, anchor: { id: row.id, rev: row.currentRev },
       ...(savedAt && { savedAt }),
     };
     const prev = latest.get(conceptId);
