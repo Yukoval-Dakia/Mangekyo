@@ -20,21 +20,29 @@ const issuedAt = (data?: Briefing) => Date.parse(Object.values(data?.bookmarks ?
 export async function cacheBriefing(
   zone: string, generation: string, data: Briefing, signal: AbortSignal,
 ) {
-  let expired = false;
+  const result: { status: 'stale' | 'expired' | 'accepted'; denied: string[] } = { status: 'stale', denied: [] };
   await transactStore('kv', 'readwrite', store => {
     const key = briefingKey(zone, generation);
     const current = store.get(key);
     const denied = store.get(expiredKey(zone, generation));
     denied.onsuccess = () => {
-      expired = hasExpiredRequest(data, denied.result?.value ?? []);
-      if (expired || signal.aborted || observedDeletionWatermark() !== generation) return;
-      // 较早发出的响应即使仍获准，也不能覆盖另一页已取得的更新一期。
-      if (issuedAt(current.result?.value) > issuedAt(data)) return;
+      if (signal.aborted || observedDeletionWatermark() !== generation) return;
+      result.denied = denied.result?.value ?? [];
+      if (hasExpiredRequest(data, result.denied)) {
+        result.status = 'expired';
+        return;
+      }
+      // 同一时刻的不同副本无法排序，保留已接受的版本，迟到响应也不能用于播放。
+      const previous = current.result?.value;
+      const incoming = issuedAt(data), latest = issuedAt(previous);
+      if (!Number.isFinite(incoming) || latest > incoming) return;
+      if (latest === incoming && JSON.stringify(previous) !== JSON.stringify(data)) return;
       store.put({ key, value: data, deletionWatermark: generation, updatedAt: Date.now() });
+      result.status = 'accepted';
     };
     return denied;
   });
-  return !expired;
+  return result;
 }
 
 type QueuedBookmark = Extract<OutboxRow, { kind: 'commute-bookmark' }>;

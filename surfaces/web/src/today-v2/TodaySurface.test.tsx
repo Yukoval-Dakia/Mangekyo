@@ -3,7 +3,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { act } from 'react';
 import { latestKey, subscribeDeletionWatermark, watermarkHeader } from '../deletion-watermark';
 import { beginBookmarkSave, removeBookmark, saveBookmark } from '../offline/commute-bookmarks';
-import { readGuardedValue } from '../offline/client-store';
+import { readGuardedValue, writeGuardedValue } from '../offline/client-store';
 import { discardQueued, readOutboxSummary, synchronizeQueue } from '../offline-queue';
 import { cloudAudioPlayer } from '../shared/cloud-tts';
 import { persistCommuteBookmark, TodayCommuteAudio } from './TodayCommuteAudio';
@@ -13,7 +13,7 @@ import { CloudTtsSettings } from '../CloudTtsSettings.tsx';
 import ttsSource from '../CloudTtsSettings.tsx?raw';
 import { EmptyIcebreaker } from '../onboarding/EmptyIcebreaker.tsx';
 import icebreakerSource from '../onboarding/EmptyIcebreaker.tsx?raw';
-import { commuteBookmarksKey, commuteClips, withoutPersonalReveal, type CommuteBookmark } from '../shared/commute-audio';
+import { bookmarkQueueId, commuteBookmarksKey, commuteClips, withoutPersonalReveal, type CommuteBookmark } from '../shared/commute-audio';
 import { ExamTaperSection } from './ExamTaperToday.tsx';
 import { resolveTodayAuthoringTarget, TodaySurface } from './TodaySurface.tsx';
 import type { ActiveRoom, TodayCandidate, TodayPlanV2 } from './today-types.ts';
@@ -497,7 +497,8 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
     expect(await briefing()).toEqual(audio);
     expect(mark()).toBe(button);
     for (const queued of [false, true]) {
-      const old = { ...request, commute: { ...request.commute, basis: 'expired-ui-' + queued } };
+      const at = new Date(Date.parse(request.commute.at) + 1).toISOString();
+      const old = { ...request, commute: { ...request.commute, at, basis: 'expired-ui-' + queued } };
       const data = { ...audio, bookmarks: { third: old } };
       state.transport.mockResolvedValue(data);
       await act(async () => { play.mock.calls.at(-1)![1]?.onEnded?.(false); });
@@ -539,7 +540,25 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
       expect(mark()).toBeTruthy();
       expect(await briefing()).toEqual(audio);
     }
-    await offline();
+    // 更旧、同刻不同依据和时间无效的响应都不能取代缓存或启动播放。
+    for (const at of ['2020-01-01T00:00:00Z', request.commute.at, 'invalid']) {
+      const third = { ...request, commute: { ...request.commute, basis: 'late', at } };
+      state.transport.mockResolvedValueOnce({ ...audio, segments: segments.slice(1), bookmarks: { third } });
+      const calls = play.mock.calls.length;
+      await load();
+      await vi.waitFor(() => expect(view.container.querySelector('.tv2-copilot-body > [role="alert"]')).toBeTruthy());
+      expect(play).toHaveBeenCalledTimes(calls);
+      expect(mark()).toBeTruthy();
+      expect(await briefing()).toEqual(audio);
+    }
+    // 模拟另一页登记失效但通知丢失，预取必须主动停播并撤下本页。
+    await clickElement(view.container.querySelector('li:first-child .tv2-commute-seg-head button')!);
+    stop.mockClear();
+    await writeGuardedValue('commute-expired:UTC:2', [bookmarkQueueId(request)], '2');
+    await clickElement(view.container.querySelector('.tv2-commute-player .tv2-copilot-actions > button:last-child')!);
+    await vi.waitFor(() => expect(mark()).toBeNull());
+    expect(stop).toHaveBeenCalled();
+    await persistCommuteBookmark(segments[2]!, { ...request, commute: { ...request.commute, basis: 'renewed' } }, true);
     watermark = '3';
     expect(await synchronizeQueue()).toMatchObject({ sent: 0, removed: 1 });
     await expect(offline()).rejects.toThrow();
