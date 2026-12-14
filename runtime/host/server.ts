@@ -504,8 +504,9 @@ async function runWorkerLoop(signal: AbortSignal) {
       (ref, terminal, cause) => pulse(() => executeExternalBlockWork(db, ref, terminal, cause)),
       { isRemoteUnavailable: e => e instanceof ExternalSourceTemporaryError },
     ),
-    // 即使移除了凭据，旧封存任务也需要本地收尾。
-    capLane('ocr-v1', cloudIntakeRoute.deriver, 'user-async', (ref, terminal) => pulse(() => cloudIntake.execute(ref, terminal))),
+    ...(await cloudIntake.prepareMineruLane()
+      ? [capLane('ocr-v1', cloudIntakeRoute.deriver, 'user-async', (ref, terminal) => pulse(() => cloudIntake.execute(ref, terminal)))]
+      : []),
     capLane('paper-return-vision-v1', paperVisionDeriver, 'user-async',
       (ref, terminal) => pulse(sig => capturePapers.executePageVision(ref, terminal, sig))),
     capLane('vision-ocr-v1', visionIntakeRoute.deriver, 'user-async',

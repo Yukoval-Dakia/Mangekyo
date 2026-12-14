@@ -10,7 +10,7 @@ import {
 import type { CrossModuleWrites } from '@mangekyo/kernel/host-api';
 import {
   classifyKernelError, commandId, createSettledDerivation, factId, isFactUnavailable, isKernelErrorKind, isRecord, LifecycleError,
-  parseManifest, readLearnerClock,
+  listWorkRows, parseManifest, readLearnerClock, requestWork,
   type CommandHooks, type CommandId, type Db, type DbTransaction, type FactId, type Json, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { cardsWithCapturedGrades } from '@mangekyo/module-activity/views/captured-paper-grade-view';
@@ -873,6 +873,28 @@ export function openCloudIntakeWork(
   pollIntervalMs = 2500,
 ) {
   return {
+    async prepareMineruLane() {
+      if (mineruToken()) return true;
+      // 无凭据时保留普通任务和上传回执的原代次。仅将封存件交给已有的默认队列，
+      // 以新代次隔离此前已投递的执行引用。重复启动不会再选中默认队列中的任务。
+      await studioHost(db).lockedTx(async tx => {
+        for (const outboxState of ['routed_pending', 'routed_delivered']) {
+          const rows = await listWorkRows(tx, {
+            slotTypes: [cloudIntakeSlot], deriver: cloudIntakeRoute.deriver, states: ['ready'], outboxState,
+          });
+          for (const { id, generation, slotKey } of rows) {
+            const ref = { learner: tx.learner, workId: id, generation };
+            const input = await cloudInput(tx, ref).catch(error => {
+              if (!cloudIntakeStopped(error)) throw error;
+              return null;
+            });
+            if (input?.sealed) await tx.withLearnerWrite(tick =>
+              requestWork(tx, tick, { slotType: cloudIntakeSlot, slotKey, deriver: cloudIntakeRoute.deriver }));
+          }
+        }
+      });
+      return false;
+    },
     execute: (ref: WorkRef, terminalFailure = false) =>
       runPendingIntakeWork(
         db,
