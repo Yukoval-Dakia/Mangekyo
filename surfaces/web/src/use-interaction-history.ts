@@ -1,39 +1,64 @@
 import { useMemo, useState } from 'react';
 import type { InteractionPrompt } from '@mangekyo/contracts/presentation';
-import type { Turn } from './api';
+import type { InteractionSummary, Session } from './api';
 import type { InteractionReceipt } from './presentation/mkx/Interaction';
 
+type Receipt = InteractionReceipt | InteractionSummary;
 type Entry = { turnId: string; receipt: InteractionReceipt };
-type History = { sessionId: string | null; entries: Entry[] };
+type History = { sessionId: string | null; turns: Session['turns'] | undefined; local: Map<string, Entry> };
 
 // The prompt may be cleared by SSE before the respond request resolves. Keep its original turn in the callback.
 export function useInteractionHistory(
-  sessionId: string | null, turnId: string | null | undefined, turns: readonly Turn[] | undefined, incoming: InteractionPrompt | undefined,
+  sessionId: string | null, turnId: string | null | undefined, session: Session | undefined, incoming: InteractionPrompt | undefined,
 ) {
-  const [history, setHistory] = useState<History>({ sessionId, entries: [] });
-  if (history.sessionId !== sessionId) setHistory({ sessionId, entries: [] });
+  const current = session?.id === sessionId ? session : undefined;
+  const { turns, interactionReceipts } = current ?? {};
+  const pending = current?.status === 'pending' ? current.currentTurnId : undefined;
+  const [history, setHistory] = useState<History>(() => ({ sessionId, turns, local: new Map() }));
 
-  const { byTurn, waiting } = useMemo(() => {
-    const byTurn = new Map<string, InteractionReceipt[]>();
-    const waiting: InteractionReceipt[] = [];
+  // SSE progress preserves the turns array. A fresh read supersedes local receipts, including any omissions.
+  if (history.sessionId !== sessionId || history.turns !== turns) {
+    const local = new Map<string, Entry>();
+    if (history.sessionId === sessionId) {
+      for (const summary of interactionReceipts ?? []) {
+        const entry = history.local.get(summary.checkId);
+        if (entry?.turnId === summary.turnId && entry.receipt.state === summary.state) local.set(summary.checkId, entry);
+      }
+    }
+    setHistory({ sessionId, turns, local });
+  }
+
+  const { byTurn, waiting, seen } = useMemo(() => {
+    const byTurn = new Map<string, Receipt[]>();
+    const waiting: Receipt[] = [];
+    const seen = new Set<string>();
     const loaded = new Set(turns?.map(turn => turn.turnId));
-    for (const { turnId, receipt } of history.entries) {
-      if (!loaded.has(turnId)) waiting.push(receipt);
-      else {
+    for (const summary of interactionReceipts ?? []) {
+      const { checkId, turnId } = summary;
+      if (seen.has(checkId) || (!loaded.has(turnId) && turnId !== pending)) continue;
+      seen.add(checkId);
+      const receipt = history.local.get(checkId)?.receipt ?? summary;
+      if (loaded.has(turnId)) {
         const items = byTurn.get(turnId) ?? [];
         items.push(receipt);
         byTurn.set(turnId, items);
-      }
+      } else waiting.push(receipt);
     }
-    return { byTurn, waiting };
-  }, [history, turns]);
+    for (const [id, entry] of history.local) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      if (entry.turnId === pending || entry.turnId === turnId) waiting.push(entry.receipt);
+    }
+    return { byTurn, waiting, seen };
+  }, [history, turns, interactionReceipts, pending, turnId]);
 
-  const prompt = turnId && !history.entries.some(({ receipt }) => receipt.prompt.checkId === incoming?.checkId) ? incoming : undefined;
+  const prompt = turnId && incoming && !seen.has(incoming.checkId) ? incoming : undefined;
   function finish(receipt: InteractionReceipt) {
     if (!turnId) return;
     setHistory(prev => {
-      if (prev.sessionId !== sessionId || prev.entries.some(item => item.receipt.prompt.checkId === receipt.prompt.checkId)) return prev;
-      return { sessionId, entries: [...prev.entries, { turnId, receipt }] };
+      const id = receipt.prompt.checkId;
+      if (prev.sessionId !== sessionId || prev.local.has(id)) return prev;
+      return { ...prev, local: new Map(prev.local).set(id, { turnId, receipt }) };
     });
   }
   return { prompt, finish, byTurn, waiting };

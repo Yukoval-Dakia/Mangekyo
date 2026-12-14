@@ -88,7 +88,12 @@ export interface Turn {
   reads: { id: string; title: string; text: string; workspace?: boolean }[];
   model: string; reasoningEffort?: string; reportedModel?: string; carePause?: TurnCarePause;
 }
+export interface InteractionSummary {
+  turnId: string; checkId: string; promptSummary: string;
+  state: 'submitted' | 'skipped'; answers: readonly string[];
+}
 export interface Session extends PartialMountPermissions {
+  interactionReceipts?: readonly InteractionSummary[];
   currentObject?: import('./current-record').BoundObject; artifacts?: unknown; attachment?: StudyAttachment;
   id: string; caseId: string; turns: Turn[]; status: 'pending' | 'ready' | 'failed' | 'unknown';
   error?: string; pendingAnswer?: string; currentTurnId?: string | null;

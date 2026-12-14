@@ -3,7 +3,7 @@ import { useAbandonInteraction } from './use-abandon-interaction';
 import { LEAVE_SPACE_HINT, useLeaveSpaceGate } from './shell/dialogue-pacing';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { Interaction, InteractionReceipts } from './presentation/mkx/Interaction';
-import { api, sessionEvents, sessionPath, type Session, type SessionEvent, type Turn } from './api';
+import { api, ApiError, sessionEvents, sessionPath, type Session, type SessionEvent, type Turn } from './api';
 import { chatClassroom, type Classroom, type HandoutBlock } from './classroom-contract';
 import { Dictation } from './classroom-voice';
 import type { useConversation } from './conversation';
@@ -71,7 +71,9 @@ export function ClassroomCopilotPane({
   room, focusedBlock, prefillPrompt, onClearPrefill, onClearFocus, onHandoutUpdated,
 }: ClassroomCopilotPaneProps) {
   const archived = room.status === 'archived';
-  const [turns, setTurns] = useState<Turn[]>([]);
+  const [loaded, setLoaded] = useState<Session>();
+  const session = loaded?.id === room.sessionId ? loaded : undefined;
+  const turns = session?.turns;
   const [live, setLive] = useState<CopilotLive>(EMPTY_LIVE);
   const [input, setInput] = useState('');
   const pacing = useLeaveSpaceGate(`${room.id}/${focusedBlock?.id ?? ''}`, Boolean(input.trim()));
@@ -82,12 +84,16 @@ export function ClassroomCopilotPane({
   const listRef = useRef<HTMLDivElement>(null);
   const activeTurnRef = useRef<string | undefined>(undefined);
   const latestLoadedTurnRef = useRef<string | undefined>(undefined);
+  const readNumber = useRef(0);
   const liveStepsRef = useRef<readonly LiveToolStep[]>([]);
   liveStepsRef.current = live.steps;
 
   useEffect(() => {
+    setLoaded(undefined);
     setPrompt(undefined);
+    setLive(EMPTY_LIVE);
     activeTurnRef.current = undefined;
+    latestLoadedTurnRef.current = undefined;
   }, [room.sessionId]);
 
   useEffect(() => {
@@ -98,14 +104,21 @@ export function ClassroomCopilotPane({
   }, [prefillPrompt, onClearPrefill]);
 
   const loadTurns = useCallback(async (signal?: AbortSignal) => {
+    const request = ++readNumber.current;
+    const stale = () => signal?.aborted || request !== readNumber.current;
     try {
       const data = await api<Session>(sessionPath(room.sessionId), { ...(signal ? { signal } : {}), cache: 'no-store' });
-      if (signal?.aborted) return;
-      const nextTurns = data.turns ?? [];
-      setTurns(nextTurns);
-      latestLoadedTurnRef.current = data.currentTurnId ?? nextTurns.at(-1)?.turnId;
+      if (stale() || data.id !== room.sessionId) return;
+      setLoaded(data);
+      latestLoadedTurnRef.current = data.status === 'pending' ? undefined : data.currentTurnId ?? data.turns.at(-1)?.turnId;
       if (data.status !== 'pending') setLive(prev => (prev.user ? { ...prev, user: '' } : prev));
-    } catch { /* ignore transient read errors while SSE remains active */ }
+    } catch (error) {
+      if (!stale() && error instanceof ApiError && [401, 403, 404, 409, 410].includes(error.status)) {
+        setLoaded(undefined);
+        setPrompt(undefined);
+        activeTurnRef.current = undefined;
+      }
+    }
   }, [room.sessionId]);
 
   useEffect(() => {
@@ -173,11 +186,14 @@ export function ClassroomCopilotPane({
           deltaState = undefined;
           setLive(EMPTY_LIVE);
           if (wasActive || hit.turnId !== latestLoadedTurnRef.current) {
-            void loadTurns();
+            void loadTurns(controller.signal);
             onHandoutUpdated();
           }
         });
         listen('session-error', () => {
+          ++readNumber.current;
+          setLoaded(undefined);
+          activeTurnRef.current = undefined;
           setPrompt(undefined);
           lifecycle.terminate();
           deltaState = undefined;
@@ -194,7 +210,7 @@ export function ClassroomCopilotPane({
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' });
-  }, [turns.length, live.text, live.user, incoming]);
+  }, [turns?.length, live.text, live.user, incoming]);
 
   const submitMessage = useCallback(async (text: string) => {
     const trimmed = text.trim();
@@ -216,12 +232,14 @@ export function ClassroomCopilotPane({
     }
   }, [archived, focusedBlock?.id, room.id, sending, pacing]);
 
-  const chatTurns = useMemo<Turn[]>(() => turns.filter((t, i) => i > 0 || Boolean(t.message)).map((t, i) => {
+  const { prompt, finish, byTurn, waiting } = useInteractionHistory(room.sessionId, activeTurnRef.current, session, incoming);
+  const chatTurns = useMemo<Turn[]>(() => (turns ?? []).flatMap((t, i) => {
+    if (t.turnId && byTurn.has(t.turnId)) return t;
+    if (!i && !t.message) return [];
     if (i > 0 && t.answer) return { ...t, answer: stripClassroomPromptPrefixes(t.answer) };
     const { answer: _dropped, ...rest } = t;
     return rest;
-  }), [turns]);
-  const { prompt, finish, byTurn, waiting } = useInteractionHistory(room.sessionId, activeTurnRef.current, chatTurns, incoming);
+  }), [turns, byTurn]);
   useAbandonInteraction(archived ? null : room.sessionId, prompt ? activeTurnRef.current : undefined);
   const interactionCards = <>
     <InteractionReceipts items={waiting} />
@@ -230,14 +248,15 @@ export function ClassroomCopilotPane({
   const runningTool = live.steps.find(step => step.status === 'running') ?? live.steps.at(-1);
   const liveLabel = runningTool?.name === 'edit_handout_blocks' && runningTool.status === 'running'
     ? '随堂讲师正在原地调整后续未呈现讲义块…' : live.notice;
-  const hasPending = Boolean(live.user || liveLabel || live.text);
+  const pendingUser = live.user || (session?.status === 'pending' && session.pendingAnswer) || undefined;
+  const hasPending = Boolean(pendingUser || liveLabel || live.text);
   const reloadTurns = useCallback(() => { void loadTurns(); }, [loadTurns]);
   const pendingChat = useMemo(() => ({
     sessionId: room.sessionId,
-    session: { status: 'pending', currentTurnId: activeTurnRef.current ?? 'live', pendingAnswer: live.user || undefined },
+    session: { status: 'pending', currentTurnId: activeTurnRef.current ?? 'live', pendingAnswer: pendingUser },
     sendingAnswer: live.user || undefined, streamingReply: live.text || undefined,
     liveToolSteps: live.steps, progressLabel: liveLabel || undefined, applySnapshot: NOOP_SNAPSHOT,
-  }) as unknown as ReturnType<typeof useConversation>, [room.sessionId, live.user, live.text, live.steps, liveLabel]);
+  }) as unknown as ReturnType<typeof useConversation>, [room.sessionId, live.user, live.text, live.steps, liveLabel, pendingUser]);
   const hasUnanswered = !archived && (
     room.handout?.blocks.some(b => b.kind === 'question' && b.status !== 'answered' && b.status !== 'skipped') ?? false
   );

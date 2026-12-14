@@ -12,7 +12,7 @@ import { listenForSessionEvents, prepareSessionEvents } from '../stream.ts';
 import { teach } from '../teach.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
-import { seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
+import { mutateFactAccess, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 
 vi.hoisted(() => {
@@ -160,12 +160,21 @@ studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on
     });
     const second = await readPrompt(origin, turn);
     expect(second).not.toBe(first);
+    const reload = async () => {
+      const { status, body } = await studioJsonApi<Awaited<ReturnType<typeof getSession>>>(origin)('GET', '/api/sessions/' + turn);
+      expect(status).toBe(200);
+      return body.interactionReceipts;
+    };
+    const submitted = { turnId: turn, checkId: first, promptSummary: prompt.fallback, state: 'submitted', answers: ['四'] };
+    expect(await reload()).toEqual([submitted]);
     expect((await respond(second, { skipped: true })).status).toBe(202);
     await runWorker();
     expect(JSON.parse(results.get('ask-1')!)).toMatchObject({ skipped: true });
     expect(results.get('ask-2')).toContain('limit_exceeded');
     expect(await store.status(turn)).toBe('completed');
     expect((await getSession(db, turn)).status).toBe('ready');
+    const skipped = { ...submitted, checkId: second, state: 'skipped', answers: [] };
+    expect(await reload()).toEqual([submitted, skipped]);
     const checks = await db.query(`SELECT r.data->>'outcome' AS outcome, r.data->>'evidenceTier' AS tier
       FROM facts f JOIN fact_revs r ON r.fact_id=f.id WHERE f.type='activity.interactiveCheck' ORDER BY r.tick`);
     expect(checks.rows).toEqual([{ outcome: 'correct', tier: 'assisted' }, { outcome: 'skipped', tier: 'assisted' }]);
@@ -191,6 +200,15 @@ studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on
     expect(next.body.currentTurnId).not.toBe(other);
     expect(await createAgentCheckpointStore(db, studioLearner, other).status(other)).toBe('abandoned');
     expect((await respond(pending, { answers })).status).toBe(409);
+    expect((await getSession(db, other)).interactionReceipts).toBeUndefined();
+    await mutateFactAccess(db, first, { purpose: ['storage'] });
+    expect(await reload()).toEqual([skipped]);
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      await tx.insert('tombstones', { learner_id: studioLearner, id: second, kind: 'fact', generation: tick });
+    }));
+    expect(await reload()).toBeUndefined();
+    await send('activity.setWorkspaceTeaching', 'revoke-turn', { id: cold, expectedRev: 1, enabled: false });
+    expect((await getSession(db, cold)).interactionReceipts).toBeUndefined();
   } finally {
     await dispose();
   }
@@ -256,6 +274,7 @@ studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径
     expect((await respond(mounted!.checkId, { answers })).status).toBe(202);
     await runWorker();
     const receipt = JSON.parse(results.get('ask-' + index * 2)!);
+    if (index === 1) expect((await getSession(db, turn)).interactionReceipts?.[0]?.answers).toEqual(['所选编号：b']);
     expect(receipt).toMatchObject({ ok: true, answers, outcome: 'unknown' });
     expect(await createAgentCheckpointStore(db, studioLearner, turn).status(turn)).toBe('completed');
     return receipt.readableAnswers;
