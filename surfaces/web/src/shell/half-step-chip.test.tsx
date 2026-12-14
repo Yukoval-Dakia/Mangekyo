@@ -6,6 +6,7 @@ import * as transport from '../api.ts';
 import type { Session, Settings, Turn } from '../api.ts';
 import { providerDisplayName } from './companion-route';
 import type { Route } from '../model-route';
+import { ClassroomCopilotPane } from '../ClassroomCopilotPane';
 import { CompanionCorePane } from './DeskLens.tsx';
 
 const provider = {
@@ -54,7 +55,7 @@ it.each(['page', 'lens'] as const)('MAN-299 %s 追问用 MKX 作答，跳过不�
   const stream = Object.assign(new EventTarget(), { close() {} });
   vi.spyOn(transport, 'sessionEvents').mockReturnValue(stream as unknown as EventSource);
   const api = vi.spyOn(transport, 'api').mockResolvedValue(session);
-  vi.spyOn(transport, 'apiFetch').mockResolvedValue(new Response('{}'));
+  const requests = vi.spyOn(transport, 'apiFetch').mockResolvedValue(new Response('{}'));
   const post = vi.spyOn(transport, 'apiPost').mockResolvedValue({});
   const prompt = {
     checkId: 'probe', promptMkx: '<InputSlot inputKind="text" label="你的判断" bindSlot="s"/>', fallback: '速度减半会怎样？',
@@ -87,12 +88,52 @@ it.each(['page', 'lens'] as const)('MAN-299 %s 追问用 MKX 作答，跳过不�
       });
     }
     expect(api.mock.calls.filter(([url]) => url.endsWith('/answers'))).toHaveLength(0);
-    expect(view.container.querySelector('.mkx-interaction')).toBeNull();
+    const state = mode === 'page' ? 'skipped' : 'submitted';
+    const receipt = () => view.container.querySelector(`.mkx-interaction[data-state="${state}"]`);
+    expect(receipt()?.textContent).toContain(mode === 'page' ? '已跳过' : '已提交');
+    expect(receipt()?.textContent).not.toMatch(/提交回答/);
+    expect(receipt()?.querySelector('.mkx-interaction-actions, .mkx')).toBeNull();
+    if (mode === 'lens') {
+      await clickElement(receipt()!.querySelector('button')!);
+      expect(receipt()?.querySelector('input')?.value).toBe('时间翻倍');
+      expect(receipt()?.querySelector('input')?.disabled).toBe(true);
+    }
+    await act(async () => {
+      window.dispatchEvent(new Event('pagehide'));
+      window.dispatchEvent(new Event('pageshow'));
+    });
+    expect(requests.mock.calls.some(([path]) => String(path).endsWith('/abandon'))).toBe(false);
     await act(async () => {
       stream.dispatchEvent(new MessageEvent('delta', { data: JSON.stringify({ turnId: 't2', seq: 0, delta: '续跑结论' }) }));
       await new Promise(resolve => setTimeout(resolve, 25));
     });
+    const label = mode === 'page' ? '已跳过' : '已提交';
     expect(view.container.textContent).toContain('续跑结论');
+    expect(view.container.textContent!.indexOf(label)).toBeLessThan(view.container.textContent!.indexOf('续跑结论'));
+    const ready = { ...session, status: 'ready', turns: [turn, { ...turn, turnId: 't2', answer: '再讲讲', message: '最后结论' }] };
+    api.mockResolvedValue(ready);
+    await act(async () => {
+      stream.dispatchEvent(new MessageEvent('complete', { data: JSON.stringify({ session: ready }) }));
+    });
+    const text = receipt()?.closest('li')?.textContent;
+    expect(text).toContain('最后结论');
+    expect(text!.indexOf('再讲讲')).toBeLessThan(text!.indexOf(label));
+    expect(text!.indexOf(label)).toBeLessThan(text!.indexOf('最后结论'));
+    if (mode === 'lens') {
+      const next = { ...ready, currentTurnId: 't3', status: 'pending' };
+      await act(async () => {
+        for (const type of ['progress', 'interaction_prompt']) stream.dispatchEvent(new MessageEvent(type, {
+          lastEventId: 't3:1', data: JSON.stringify({ session: next, prompt: { ...prompt, checkId: 'next' } }),
+        }));
+      });
+      const draft = view.container.querySelector<HTMLInputElement>('[data-state="pending"] .mkx input')!;
+      await setInputValue(draft, '新想法');
+      const scroll = vi.spyOn(window, 'scrollTo');
+      await clickElement(receipt()!.querySelector('button')!);
+      expect(view.container.querySelector('[data-state="pending"] .mkx input')).toBe(draft);
+      expect(draft.value).toBe('新想法');
+      expect(scroll).not.toHaveBeenCalled();
+    }
   } finally { await view.unmount(); }
 });
 
@@ -128,4 +169,33 @@ it('MAN-341 公网模型保留名称和服务商命名空间，只有模型标�
   expect(display('OpenRouter · anthropic/claude-sonnet')).toBe('OpenRouter · anthropic/claude-sonnet');
   expect(display('DeepSeek · auto-deepseek')).toBe('DeepSeek · auto-deepseek');
   expect(display('auto/group/flash')).toBe('api.openai.example · flash');
+});
+
+it('MAN-363 随堂讲师在回执晚于续讲时仍按轮次留存，切换会话后清空', async () => {
+  const stream = Object.assign(new EventTarget(), { close() {} });
+  vi.spyOn(transport, 'sessionEvents').mockReturnValue(stream as unknown as EventSource);
+  const session = { id: 'first', currentTurnId: 't1', status: 'pending', turns: [] };
+  const api = vi.spyOn(transport, 'api').mockResolvedValue(session);
+  let resolve!: () => void;
+  vi.spyOn(transport, 'apiPost').mockReturnValue(new Promise<void>(done => { resolve = done; }));
+  const pane = (sessionId: string) => <ClassroomCopilotPane focusedBlock={null} onClearFocus={vi.fn()} onHandoutUpdated={vi.fn()}
+    room={{ id: 'room', rev: 1, topic: '力学', minutes: 5, steps: [], activeStepId: null, sessionId, status: 'active' }} />;
+  const view = await mountComponent(pane('first'));
+  try {
+    const prompt = { checkId: 'p', skippable: true, fallback: '猜一猜', promptMkx: '<InputSlot inputKind="text" bindSlot="s"/>',
+      slots: [{ slotId: 's', fields: [{ path: '', kind: 'text' }] }] };
+    await act(async () => {
+      for (const type of ['progress', 'interaction_prompt']) {
+        stream.dispatchEvent(new MessageEvent(type, { data: JSON.stringify({ session, prompt, phase: 'checking' }) }));
+      }
+    });
+    await clickElement(view.container.querySelector('.mkx-interaction-actions button')!);
+    const ready = { ...session, status: 'ready', turns: [turn] };
+    api.mockResolvedValue(ready);
+    await act(async () => { stream.dispatchEvent(new MessageEvent('complete', { data: JSON.stringify({ session: ready }) })); });
+    await act(async () => resolve());
+    expect(view.container.querySelector('[data-state="skipped"]')?.closest('li')?.textContent).toContain(turn.message);
+    await view.rerender(pane('second'));
+    expect(view.container.querySelector('.mkx-interaction')).toBeNull();
+  } finally { await view.unmount(); }
 });

@@ -4,6 +4,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { clickElement, mountComponent, pressKey, setInputValue, type MountedHarness } from '../../__tests__/dom-harness.ts';
 import { connectSim } from '../../__tests__/sim-harness.ts';
 import type { StructuredBankAnswerRow } from '../../shared/safe-values.ts';
+import { Interaction, InteractionReceipts } from './Interaction';
+import { interactionCheck } from './interaction-completeness';
 import { MkxBlock, type MkxBlockProps } from './MkxBlock.tsx';
 
 let mounted: MountedHarness;
@@ -370,4 +372,78 @@ it('MAN-355 keeps the same math bounds in simple keyboard inputs', async () => {
   expect([Number(outerLink.getAttribute('x1')), Number(outerLink.getAttribute('y1'))]).toEqual([50, 50]);
   expect([Number(outerLink.getAttribute('x2')), Number(outerLink.getAttribute('y2'))]).toEqual([10, 80]);
   expect(Number(find('.mkx-Stage text[data-halo="on"]').getAttribute('y'))).toBeCloseTo(84.725, 1);
+});
+
+function question(promptMkx: string, kind: 'text' | 'numeric' | 'structured' = 'structured') {
+  return {
+    checkId: 'probe', promptMkx, fallback: '试试看', skippable: true,
+    slots: [{ slotId: 's', fields: [{ path: '', kind }] }],
+  };
+}
+
+it('MAN-363 按控件语义检查作答，保留零、显式关闭与有效快照', () => {
+  const cases: [string, 'text' | 'numeric' | 'structured', unknown[], unknown[]][] = [
+    ...['text', 'expr', 'code'].map(kind => [
+      `<InputSlot bindSlot="s" inputKind="${kind}"/>`, 'text', ['  ', {}], ['0'],
+    ] as [string, 'text', unknown[], unknown[]]),
+    ['<InputSlot bindSlot="s" inputKind="numeric"/>', 'numeric', ['', ' ', 'NaN', Infinity, false], [0, '0', '0.0']],
+    ['<Slider bindSlot="s"/>', 'numeric', ['', NaN], [0]],
+    [choice, 'structured', [{ kind: 'selection', ids: [] }, { kind: 'selection', ids: ['a', 'b'] }],
+      [{ kind: 'selection', ids: ['a'] }]],
+    [choice.replace('maxSelect="1"', 'minSelect="2"'), 'structured',
+      [{ kind: 'selection', ids: ['a', 'a'] }], [{ kind: 'selection', ids: ['a', 'b'] }]],
+    ['<Toggle bindSlot="s"/>', 'text', ['', 'no'], ['true', 'false']],
+    ['<Toggle bindSlot="s"/>', 'structured', [{}, { kind: 'selection' }], [{ kind: 'selection', ids: [] }]],
+    [stage('<Drag axis="x" bindSlot="s"/>'), 'numeric', ['', Infinity], [0]],
+    [stage('<Drag bindSlot="s"/>'), 'structured', [{ kind: 'point', x: 0 }], [{ kind: 'point', x: 0, y: 0 }]],
+    ['<OrderList bindSlot="s"><OrderItem value="a"/><OrderItem value="b"/></OrderList>', 'structured',
+      [{ kind: 'order', ids: [] }, { kind: 'order', ids: ['a'] }], [{ kind: 'order', ids: ['b', 'a'] }]],
+    ['<MatchBoard bindSlot="s"/>', 'structured', [{ kind: 'pairs', pairs: [[], ['a', ' ']] }],
+      [{ kind: 'pairs', pairs: [['a', 'b']] }]],
+    ['<MatchBoard bindSlot="s" mode="group"/>', 'structured', [{ kind: 'groups', groups: { a: [] } }],
+      [{ kind: 'groups', groups: { a: ['b'] } }]],
+    ['<Sim bindSlot="s" captureKeys={["x","y"]}>function onDraw(){}</Sim>', 'structured',
+      [{ kind: 'sim-snapshot', state: { x: 0 }, elapsedSec: 0 }, { kind: 'sim-snapshot', state: { x: 1, y: [] }, elapsedSec: 0 }],
+      [{ kind: 'sim-snapshot', state: { x: 0, y: [false, 1] }, elapsedSec: 0 }]],
+    ['<Sim bindSlot="s" bind={["k"]} captureKeys={[]}>function onDraw(){}</Sim>', 'structured',
+      [{ kind: 'sim-snapshot' }, { kind: 'sim-snapshot', inputs: {} }, { kind: 'sim-snapshot', inputs: { other: 1 } }],
+      [{ kind: 'sim-snapshot', inputs: { k: 0 } }]],
+  ];
+  for (const [source, kind, invalid, valid] of cases) {
+    const check = interactionCheck(question(source, kind));
+    const hint = (value: unknown) => check([{ slotId: 's', path: '', value: { kind, value } }]);
+    expect(check([]), source).toBeTruthy();
+    for (const value of invalid) expect(hint(value), source).toBeTruthy();
+    for (const value of valid) expect(hint(value), source).toBeUndefined();
+  }
+});
+
+it('MAN-363 未选足或清空画布后禁止提交，已交的图解和选择可回看，跳过只保留摘要', async () => {
+  const prompt = question(choice.replace('maxSelect="1"', 'minSelect="2" maxSelect="2"') +
+    draw('point').replace('bindSlot="s"', 'bindSlot="s" bindPath="/plot"'));
+  prompt.slots[0]!.fields.push({ path: '/plot', kind: 'structured' });
+  mounted = await mountComponent(<Interaction prompt={prompt} onDone={report} />);
+  const submit = () => button('提交回答');
+  expect(submit().disabled).toBe(true);
+  await clickElement(button('甲'));
+  expect(find('.mkx-interaction-actions').textContent).toContain('请至少选择 2 项');
+  await clickElement(button('乙'));
+  expect(submit().disabled).toBe(true);
+  await clickElement(button('添加点'));
+  expect(submit().disabled).toBe(false);
+  await clickElement(button('清空'));
+  expect(submit().disabled).toBe(true);
+  const answers = [
+    { slotId: 's', path: '', value: { kind: 'structured', value: { kind: 'selection', ids: ['a', 'b'] } } },
+    { slotId: 's', path: '/plot', value: { kind: 'structured', value: { kind: 'points', points: [[0, 0]] } } },
+  ];
+  await mounted.rerender(<InteractionReceipts items={[{ state: 'submitted', prompt, answers }]} />);
+  expect(find('.mkx')).toBeNull();
+  await clickElement(button('回看作答'));
+  expect(find('[data-state="submitted"] svg circle')).toBeTruthy();
+  expect(button('甲').disabled && button('甲').getAttribute('aria-pressed')).toBe('true');
+  expect(submit()).toBeUndefined();
+  await mounted.rerender(<InteractionReceipts items={[{ state: 'skipped', prompt }]} />);
+  expect(find('[data-state="skipped"]').textContent).toContain(prompt.fallback);
+  expect(find('button, .mkx')).toBeNull();
 });

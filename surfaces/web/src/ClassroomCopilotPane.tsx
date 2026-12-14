@@ -1,7 +1,8 @@
+import { useInteractionHistory } from './use-interaction-history';
 import { useAbandonInteraction } from './use-abandon-interaction';
 import { LEAVE_SPACE_HINT, useLeaveSpaceGate } from './shell/dialogue-pacing';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { Interaction } from './presentation/mkx/Interaction';
+import { Interaction, InteractionReceipts } from './presentation/mkx/Interaction';
 import { api, sessionEvents, sessionPath, type Session, type SessionEvent, type Turn } from './api';
 import { chatClassroom, type Classroom, type HandoutBlock } from './classroom-contract';
 import { Dictation } from './classroom-voice';
@@ -74,7 +75,7 @@ export function ClassroomCopilotPane({
   const [live, setLive] = useState<CopilotLive>(EMPTY_LIVE);
   const [input, setInput] = useState('');
   const pacing = useLeaveSpaceGate(`${room.id}/${focusedBlock?.id ?? ''}`, Boolean(input.trim()));
-  const [prompt, setPrompt] = useState<SessionEvent['prompt']>();
+  const [incoming, setPrompt] = useState<SessionEvent['prompt']>();
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -83,6 +84,11 @@ export function ClassroomCopilotPane({
   const latestLoadedTurnRef = useRef<string | undefined>(undefined);
   const liveStepsRef = useRef<readonly LiveToolStep[]>([]);
   liveStepsRef.current = live.steps;
+
+  useEffect(() => {
+    setPrompt(undefined);
+    activeTurnRef.current = undefined;
+  }, [room.sessionId]);
 
   useEffect(() => {
     if (!prefillPrompt) return;
@@ -188,9 +194,7 @@ export function ClassroomCopilotPane({
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' });
-  }, [turns.length, live.text, live.user]);
-
-  useAbandonInteraction(archived ? null : room.sessionId, prompt ? activeTurnRef.current : undefined);
+  }, [turns.length, live.text, live.user, incoming]);
 
   const submitMessage = useCallback(async (text: string) => {
     const trimmed = text.trim();
@@ -217,6 +221,12 @@ export function ClassroomCopilotPane({
     const { answer: _dropped, ...rest } = t;
     return rest;
   }), [turns]);
+  const { prompt, finish, byTurn, waiting } = useInteractionHistory(room.sessionId, activeTurnRef.current, chatTurns, incoming);
+  useAbandonInteraction(archived ? null : room.sessionId, prompt ? activeTurnRef.current : undefined);
+  const interactionCards = <>
+    <InteractionReceipts items={waiting} />
+    {!archived && prompt && <Interaction key={prompt.checkId} prompt={prompt} onDone={finish} />}
+  </>;
   const runningTool = live.steps.find(step => step.status === 'running') ?? live.steps.at(-1);
   const liveLabel = runningTool?.name === 'edit_handout_blocks' && runningTool.status === 'running'
     ? '随堂讲师正在原地调整后续未呈现讲义块…' : live.notice;
@@ -251,7 +261,7 @@ export function ClassroomCopilotPane({
           </div>
         )}
         <div ref={listRef} className="classroom-copilot-messages">
-          {chatTurns.length === 0 && !hasPending ? (
+          {chatTurns.length === 0 && !hasPending && !prompt && !waiting.length ? (
             <p className="classroom-copilot-empty">
               讲义里的段落、练习题和图解都可以问我。告诉我哪里卡住了，或者哪些内容可以跳过。
             </p>
@@ -259,17 +269,18 @@ export function ClassroomCopilotPane({
             <ol className="drawer-thread">
               {chatTurns.map((turn, idx) => (
                 <ThreadTurn key={turn.turnId ?? idx} variant="drawer" turn={turn} sessionId={room.sessionId}
+                  interactions={turn.turnId && byTurn.has(turn.turnId) && <InteractionReceipts items={byTurn.get(turn.turnId)} />}
                   mounts={EMPTY_MOUNTS} applySnapshot={NOOP_SNAPSHOT} reload={reloadTurns} />
               ))}
+              {!hasPending && (prompt || waiting.length > 0) && <li className="drawer-turn">{interactionCards}</li>}
               {hasPending && (
                 <PendingThreadTurn variant="drawer" chat={pendingChat}
+                  interactions={interactionCards}
                   progress={liveLabel || PHASE_LABELS.thinking} pendingMounts={EMPTY_MOUNTS} />
               )}
             </ol>
           )}
         </div>
-        {prompt && !archived && <Interaction key={prompt.checkId} prompt={prompt}
-          onDone={() => setPrompt(prev => prev === prompt ? undefined : prev)} />}
         {error && <Banner tone="danger">{error}</Banner>}
         {!archived && (
           <form className="classroom-copilot-form" onSubmit={(e: FormEvent) => {

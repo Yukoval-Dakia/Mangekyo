@@ -1,3 +1,4 @@
+import { useInteractionHistory } from './use-interaction-history';
 import { useAbandonInteraction } from './use-abandon-interaction';
 import type { TextbookAsk } from './shell/desk-lens-events';
 import type { PacingWire } from './shell/dialogue-pacing';
@@ -448,8 +449,9 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     };
   }, [active, bindMounts, caseId, refresh, seedHints, sessionId]);
 
-  useAbandonInteraction(active && caseId === 'companion' ? sessionId : null,
-    session?.id === sessionId && session?.status === 'pending' ? session.currentTurnId : undefined);
+  const promptTurn = session?.id === sessionId && session?.status === 'pending' ? session.currentTurnId : undefined;
+  const interactions = useInteractionHistory(sessionId, promptTurn, session?.turns, live.prompt);
+  useAbandonInteraction(active && caseId === 'companion' ? sessionId : null, interactions.prompt ? promptTurn : undefined);
 
   useEffect(() => setLive(EMPTY_LIVE), [sessionId]);
   useEffect(() => {
@@ -547,7 +549,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     const hasOverride = typeof overrideAnswer === 'string';
     const answer = (hasOverride ? overrideAnswer : draft?.text)?.trim();
     const parentId = session?.currentTurnId;
-    const canFollowUp = session && (live.prompt ||
+    const canFollowUp = session && (interactions.prompt ||
       session.status === 'ready' || session.status === 'failed' || session.status === 'unknown');
     if (!canFollowUp || !answer || !parentId || (!hasOverride && draft?.parentId !== parentId) || retryOperation || ui.accountConflict) {
       return Promise.resolve(false);
@@ -624,7 +626,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
 
   return {
     ...ui, ...live, sessionId, session: visibleSession, applySnapshot,
-    dismissPrompt: (id: string) => setLive(prev => prev.prompt?.checkId === id ? { ...prev, prompt: undefined } : prev),
+    interactions, prompt: interactions.prompt,
     correction, confirmOriginalAnswer, dismissCorrection: () => setCorrection(undefined),
     draft: draft?.text ?? '', outdatedDraft: Boolean(draft?.text.trim() && draft.parentId !== session?.currentTurnId),
     editDraft, clearInterruptedReply: () => patchLive({ interruptedReply: undefined }),

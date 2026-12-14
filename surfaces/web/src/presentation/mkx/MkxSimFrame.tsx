@@ -3,7 +3,7 @@ import type { SimState } from '@mangekyo/contracts/presentation';
 import { SIM_CHANNEL, simBindings, simPatch } from '@mangekyo/presentation-runtime/mkx';
 import { makeNonce, readM3ETokens } from '../canvas-theme.ts';
 import { usePageDocState } from '../page-doc-state.ts';
-import { binding, type Binding } from './capture.ts';
+import { binding, readSnapshot, type Binding } from './capture.ts';
 import { isRecord, safeParseJson } from '../../shared/safe-values.ts';
 import { brush, format, numeric, raw, type NodeProps } from './bindings.ts';
 
@@ -19,21 +19,6 @@ function simTheme() {
 }
 
 type Status = 'loading' | 'playing' | 'paused' | 'slow' | 'error';
-
-type Sample = number | boolean | (number | boolean)[];
-
-function readSnapshot(patch: unknown, keys: string[], inputs: SimState) {
-  if (!isRecord(patch) || !isRecord(patch.state) || typeof patch.elapsedSec !== 'number' ||
-    !Number.isFinite(patch.elapsedSec) || patch.elapsedSec < 0) return;
-  const state: Record<string, Sample> = Object.create(null);
-  const scalar = (value: unknown): value is number | boolean => typeof value === 'boolean' || Number.isFinite(value);
-  for (const key of keys) {
-    const value = patch.state[key];
-    if (scalar(value) || (Array.isArray(value) && value.length > 0 && value.length <= 32 && value.every(scalar))) state[key] = value;
-    else return;
-  }
-  return { kind: 'sim-snapshot', inputs, state, elapsedSec: patch.elapsedSec };
-}
 
 function formatSimInputs(inputs: unknown): string {
   if (!isRecord(inputs)) return '';

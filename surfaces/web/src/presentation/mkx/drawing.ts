@@ -18,13 +18,14 @@ export const family = (tool: Tool) => {
 
 function point(value: unknown): Point | undefined {
   if (Array.isArray(value) && value.length === 2 && value.every(Number.isFinite)) return [value[0], value[1]];
-  if (isRecord(value) && typeof value.x === 'number' && typeof value.y === 'number') return [value.x, value.y];
+  if (isRecord(value) && typeof value.x === 'number' && typeof value.y === 'number' &&
+      Number.isFinite(value.x) && Number.isFinite(value.y)) return [value.x, value.y];
   return;
 }
 
 // A labelled Stage circle can identify a terminal as id="part.pin" label="type".
 // Unlabelled drawings use one single-pin node per distinct coordinate.
-export function terminals({ node, scene }: NodeProps): Terminal[] {
+export function terminals({ node, scene }: { node: NodeProps['node']; scene: Pick<NodeProps['scene'], 'vars'> }): Terminal[] {
   return node.children.flatMap((child): Terminal[] => {
     if (child.kind !== 'element' || child.tag !== 'Circle') return [];
     const { id, label, cx, cy } = child.attrs;
