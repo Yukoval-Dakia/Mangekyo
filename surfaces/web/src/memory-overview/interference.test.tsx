@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from 'vitest';
-import { mountComponent } from '../__tests__/dom-harness.ts';
+import { clickElement, mountComponent } from '../__tests__/dom-harness.ts';
 import { ConceptDetailPanel } from '../knowledge-graph/ConceptDetailPanel.tsx';
 import { normalizeKnowledgeGraphResponse } from '../knowledge-graph/normalize.ts';
 import { CarePauseContext } from '../shell/care-pause.ts';
 import { MemoryOverviewPanel } from './MemoryOverviewPanel.tsx';
-import { normalizeOverview } from './memory-overview-data.ts';
+import { normalizeOverview, summarizeCalibrationScorecard } from './memory-overview-data.ts';
 import { ThreadCardsSection } from './ThreadCardsSection.tsx';
 
 it.each([
@@ -94,5 +94,80 @@ it('MAN-385 成长线逐字段接受最新快照，撤权、暂缓和静音后�
       await view.rerender(panel({ masteryIllusionAlerts: [] }));
       expect(checks()).toEqual([expect.stringContaining(habit.preStartHint)]);
     }
+  } finally { await view.unmount(); fetch.mockRestore(); }
+});
+
+function comparison(low: number, high: number, hits: [number, number], eligible = low + high) {
+  const scored = low + high;
+  return {
+    verdict: eligible === scored ? 'keep_active' : 'insufficient_sample',
+    recorded: { eligible, scored, brier: 0.189, calibrationError: 0.048, probabilityCoverage: 0.75 },
+    shadow: { eligible, scored, brier: 0.9, calibrationError: 0.8 },
+    calibrationCurve: [2, 8].map((binIndex, i) => {
+      const recordedCount = i ? high : low;
+      return {
+        binIndex, from: binIndex / 10, through: (binIndex + 1) / 10, label: i ? '80%–90%' : '20%–30%',
+        recordedCount, recordedMeanPredicted: i ? 0.802 : 0.206, recordedObservedRate: hits[i]! / recordedCount,
+        shadowCount: i ? low : high, shadowMeanPredicted: i ? 0.89 : 0.21, shadowObservedRate: i ? 0 : 1,
+      };
+    }),
+  };
+}
+
+it('MAN-386 以报告内原预测计分数为分母，按作答加权后才舍入', () => {
+  const paired = comparison(10, 10, [3, 8]);
+  expect(summarizeCalibrationScorecard(paired)).toMatchObject({
+    state: 'ready', sampleCount: 20, meanPredictedPct: 50, observedRatePct: 55, ecePct: 4.8, brier: 0.189,
+    bars: [{ count: 10, predicted: 0.206 }, { count: 10, predicted: 0.802 }],
+  });
+  expect(summarizeCalibrationScorecard(comparison(2, 21, [1, 6], 30))).toMatchObject({
+    state: 'ready', sampleCount: 23, meanPredictedPct: 75, observedRatePct: 30,
+  });
+  paired.calibrationCurve.pop();
+  expect(summarizeCalibrationScorecard(paired).state).toBe('empty');
+});
+
+it('MAN-386 仅充分样本展示可展开分档，影子或失败只回退到有效核对次数', async () => {
+  const small = comparison(1, 1, [0, 1]);
+  small.calibrationCurve.forEach(bin => { bin.recordedMeanPredicted = bin.from; });
+  expect(summarizeCalibrationScorecard(small)).toEqual({ state: 'counts', sampleCount: 2, correct: 1 });
+  const shadow = comparison(10, 10, [3, 8]);
+  shadow.recorded.scored = 0;
+  shadow.calibrationCurve.forEach(bin => { bin.recordedCount = 0; });
+  expect(summarizeCalibrationScorecard(shadow).state).toBe('empty');
+  const counts = { status: 'available', totalReconciliations: 9, confirmed: 3, missed: 1 };
+  const panel = (key: string, calibration?: object) =>
+    <MemoryOverviewPanel key={key} initialOverview={normalizeOverview({ calibration })} />;
+  let report: ReturnType<typeof comparison> | null = small;
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async url =>
+    String(url).includes('/retention/comparisons') && report ? Response.json(report) : new Response(null, { status: 503 }));
+  const view = await mountComponent(panel('small'));
+  const card = () => view.container.querySelector('.mn-cal-card');
+  const numbers = () => card()?.querySelector('.mn-sub')?.textContent?.match(/\d+%?/g);
+  try {
+    expect(numbers()).toEqual(['2', '1']);
+    expect(card()?.querySelector('details')).toBeNull();
+    report = comparison(10, 10, [3, 8]);
+    await view.rerender(panel('paired'));
+    expect(numbers()).toEqual(['20', '50%', '55%']);
+    const details = card()!.querySelector('details')!;
+    expect(details.open).toBe(false);
+    expect(details.querySelectorAll('li')).toHaveLength(2);
+    await clickElement(details.querySelector('summary')!);
+    expect(details.open).toBe(true);
+    report = shadow;
+    await view.rerender(panel('shadow', counts));
+    expect(numbers()).toEqual(['3', '1']);
+    expect(card()?.querySelector('details')).toBeNull();
+    await view.rerender(panel('missing', { ...counts, missed: undefined }));
+    expect(card()).toBeNull();
+    report = { ...shadow, calibrationCurve: [] };
+    await view.rerender(panel('empty'));
+    expect(card()).toBeNull();
+    report = null;
+    await view.rerender(panel('failed', counts));
+    expect(numbers()).toEqual(['3', '1']);
+    await view.rerender(panel('unavailable'));
+    expect(card()).toBeNull();
   } finally { await view.unmount(); fetch.mockRestore(); }
 });

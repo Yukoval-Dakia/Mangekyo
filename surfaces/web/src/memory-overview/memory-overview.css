@@ -122,15 +122,20 @@
   .mn-growth-check { display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
   .mn-growth-check p { margin: 0; }
   .mn-cal-card, .mn-mirror-card, .mn-digest { display: grid; gap: 12px; }
+  .mn-cal-card summary {
+    display: flex; align-items: center; min-height: 40px; cursor: pointer; color: var(--primary); font-size: var(--type-body-sm);
+  }
+  .mn-cal-card details[open] .mn-chevron { transform: rotate(-90deg); }
+  .mn-cal-card details > :is(ul, p) { margin-top: 10px; }
   .mn-cal-bars { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
   .mn-cal-row { display: grid; grid-template-columns: minmax(110px, 140px) minmax(0, 1fr); gap: 8px 12px; align-items: center; }
   .mn-cal-label, .mn-cal-val { font-size: var(--type-meta); color: var(--on-surface-variant); font-variant-numeric: tabular-nums; }
   .mn-cal-tracks { display: grid; gap: 4px; }
   .mn-cal-track {
-    display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px;
+    display: grid; grid-template-columns: minmax(0, 1fr) 8em; align-items: center; gap: 8px; text-align: right;
     background: var(--surface-container-low); border-radius: var(--shape-full); padding: 3px 10px 3px 4px;
   }
-  .mn-cal-bar-pred, .mn-cal-bar-obs { display: block; height: 8px; border-radius: var(--shape-full); min-width: 4px; }
+  .mn-cal-bar-pred, .mn-cal-bar-obs { display: block; height: 8px; border-radius: var(--shape-full); }
   .mn-cal-bar-pred { background: var(--secondary); opacity: 0.65; }
   .mn-cal-bar-obs { background: var(--primary); }
   .mn-mirror-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }

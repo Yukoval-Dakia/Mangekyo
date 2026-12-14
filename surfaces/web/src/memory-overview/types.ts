@@ -139,12 +139,10 @@ export type ThresholdAnthologyView = {
 export type CalibrationCurveBinView = {
   binIndex: number; from: number; through: number; label: string;
   recordedCount: number; recordedMeanPredicted: number | null; recordedObservedRate: number | null;
-  shadowCount: number; shadowMeanPredicted: number | null; shadowObservedRate: number | null;
 };
 export type RetentionComparisonReport = {
-  verdict: string; verdictReason: string; calibrationCurve: readonly CalibrationCurveBinView[]; nextEvidenceNeeded: number;
+  calibrationCurve: readonly CalibrationCurveBinView[];
   recorded: { eligible: number; scored: number; brier: number | null; calibrationError: number | null };
-  shadow: { eligible: number; scored: number; brier: number | null; calibrationError: number | null };
 };
 export type RebuttalKind = 'already_mastered' | 'guessed_downgrade' | 'careless_slip' | 'exclude_for_now' | 'feel_shaky' | 'feel_solid_verify';
 
