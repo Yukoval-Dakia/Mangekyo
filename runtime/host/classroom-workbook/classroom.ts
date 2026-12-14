@@ -311,7 +311,9 @@ export function openClassrooms(
     return readView(id);
   }
 
-  const prepInBackground = async (raw: Record<string, unknown>, prepared?: PreparedClassroomHandout) => {
+  const prepInBackground = async (
+    raw: Record<string, unknown>, prepared?: PreparedClassroomHandout, check?: (tx: k.ReadTransaction) => Promise<void>,
+  ) => {
     const requestId = hc.clientRequest(raw.requestId ?? k.stableId('cls-prep', String(raw.topic ?? 'topic'), String(Date.now())));
     const start = hc.parseRequest(() => cls.classroomStart(raw), '备课参数无效。');
     const lesson = prepared ?? await prepareClassroomHandout(raw, { db, requestId });
@@ -319,6 +321,7 @@ export function openClassrooms(
     return createClassroom(
       requestId, start, (id, start) => ({ id, op: 'prep', topic: start.topic }) as k.Json,
       async (tx, sessionId, start) => {
+        await check?.(tx);
         const settings = await hc.loadSettings('companion').catch(() => ({
           activeProviderId: 'local', protocol: 'openai', model: 'prepared', baseUrl: 'http://127.0.0.1', reasoningEffort: 'low',
         }));

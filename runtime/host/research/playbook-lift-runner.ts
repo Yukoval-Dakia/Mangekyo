@@ -40,9 +40,9 @@ import {
 } from '@mangekyo/module-learner/views/retention';
 import { endpointDigest, requestError, runAuthorizedModelRoute } from '../core/endpoint-kit.ts';
 import { studioHost } from '../core/identity.ts';
-import { scanForegroundActive } from './research-maintenance.ts';
+import { backgroundBlock, schedule_agent_job } from './schedule-agent-job.ts';
 import {
-  canonicalInstant, errorMessage, facultyModelBudget, finiteProbability, isRecord, isResearchUnavailable, listLiveFacts,
+  canonicalInstant, errorMessage, finiteProbability, isRecord, isResearchUnavailable, listLiveFacts,
   openTrackedSource, purposeAllows, recheckFactBasis, runBudgetedFacultyEffect, safeInstant, trySync,
 } from './research-shared.ts';
 import {
@@ -957,10 +957,10 @@ export function openPlaybookDistiller(
       if (request.budgetUsd < 0) return false;
       const active = async (tx: ReadTransaction) => {
         request.signal.throwIfAborted();
-        if (!(await enabled(tx)) || (await scanForegroundActive(tx)))
+        if (!(await enabled(tx)) || (await backgroundBlock(tx)))
           throw requestError(409, '教法提炼已让路或已暂停。', 'yielded_to_foreground');
       };
-      const budget = facultyModelBudget(request.budgetUsd, reserveSpend);
+      const budget = schedule_agent_job.budget(db, request.budgetUsd, reserveSpend);
       const planned = await runAuthorizedModelRoute('authoring', async (route, audit) => {
         const { sources, facts } = await host.snapshot(async tx => {
           await active(tx);
@@ -975,8 +975,8 @@ export function openPlaybookDistiller(
           scope: distillerSkill.id, key: basisDigest, input: { basisDigest }, facts, purpose: distillPurpose,
           signal: request.signal, budget, route, audit, checkActive: active, staleMessage: '教法依据已变更。',
           missing: () => requestError(502, '提炼模型未给出确定回执。', 'effect_outcome_unknown'),
-        }, (requestId, transport) =>
-          runBackgroundSkill(distillerSkill, sources, { provider: route.provider, requestId, signal: request.signal, transport }));
+        }, (requestId, transport, signal) =>
+          runBackgroundSkill(distillerSkill, sources, { provider: route.provider, requestId, signal, transport }));
         return {
           result: { result: result.output.candidate, basisDigest, facts },
           ...(result.usage.reportedModel ? { servedModel: result.usage.reportedModel } : {}),

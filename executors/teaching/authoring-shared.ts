@@ -73,7 +73,10 @@ export function mapAgentErrorToTeachingError(error: unknown): Error {
         : error.code === 'timeout' || error.code === 'aborted' ? 'provider_timeout'
           : error.code === 'budget_exceeded' ? 'evidence_limit' : 'provider_response';
     const message = error.code === 'timeout' && !error.cause ? '本轮教学用时已达上限。' : error.message;
-    return new TeachingError(code, message);
+    // Keep the dispatch refusal available to the scheduler after translating the public error.
+    const mapped = new TeachingError(code, message);
+    Object.defineProperty(mapped, 'cause', { value: error });
+    return mapped;
   }
   return error instanceof Error ? error : new TeachingError('provider_response', '模型请求失败。');
 }
@@ -165,7 +168,7 @@ export type SettingsUnderstandingTransportOptions<TRecipient = never> = {
 };
 export type SettingsUnderstandingTransport<TRecipient = never> = {
   readonly route: string; readonly cost: 0; readonly maySend?: TRecipient;
-  sample(request: { instructions: string; input: string; providerEffectId: string }): Promise<string>;
+  sample(request: { instructions: string; input: string; providerEffectId: string; signal?: AbortSignal }): Promise<string>;
 };
 
 export function createSettingsUnderstandingTransport<TRecipient = never>(
@@ -175,11 +178,11 @@ export function createSettingsUnderstandingTransport<TRecipient = never>(
   return {
     route: options.route?.trim() || 'settings:active', cost: 0 as const,
     ...(options.maySend !== undefined ? { maySend: options.maySend } : {}),
-    async sample({ instructions, input, providerEffectId }) {
+    async sample({ instructions, input, providerEffectId, signal }) {
       const { provider: resolved } = resolveBackgroundProvider(await loadProvider());
       if (!isLocalZeroCostProvider(resolved)) throw new TeachingError('provider_unavailable', '学习理解通道只接受本机无密钥回环端点。');
       const res = await invokeBackgroundCompletion(resolved, [{ role: 'system', content: instructions }, { role: 'user', content: input }], {
-        requestId: providerEffectId, requestPrefix: 'understanding',
+        requestId: providerEffectId, requestPrefix: 'understanding', ...(signal ? { signal } : {}),
         ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
         ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
         ...(options.transport ? { transport: options.transport } : {}),

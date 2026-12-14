@@ -1,3 +1,4 @@
+import { schedule_agent_job, quietReason } from './schedule-agent-job.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { withActivityProgressPulse } from '@mangekyo/temporal';
 import {
@@ -126,7 +127,7 @@ export type UnderstandingTransport = {
   route: string;
   cost: 0;
   maySend?: WorkspaceSourceRecipient;
-  sample(request: { instructions: string; input: string; providerEffectId: string }): Promise<string>;
+  sample(request: { instructions: string; input: string; providerEffectId: string; signal?: AbortSignal }): Promise<string>;
 };
 
 const mayResearch: WorkspaceSourceRecipient = fact =>
@@ -290,7 +291,10 @@ export function openUnderstandingExtraction(db: Db, companion: LoadedModule, tra
   const cancelTodoWork = (ref: WorkRef, todoId: string) => cancelWork(db, ref, tx => endDispatchedTodo(tx, todoId, 'cancelled'));
   const failTodoWork = (ref: WorkRef, todoId: string) => failWork(db, ref, tx => endDispatchedTodo(tx, todoId, 'failed'));
 
-  return async function execute(ref: WorkRef, todoId: string, settingsCurrent: (tx: ReadTransaction, rev: number) => Promise<boolean>) {
+  return async function execute(
+    ref: WorkRef, todoId: string, settingsCurrent: (tx: ReadTransaction, rev: number) => Promise<boolean>,
+    signal = new AbortController().signal,
+  ) {
     const prepare = async (tx: ReadTransaction) => {
       const todo = await readTodo(tx, todoId);
       if (todo?.state !== 'dispatched' || !(await readReadyWork(tx, ref)) || !(await settingsCurrent(tx, todo.spec.settingsRevision))) {
@@ -347,16 +351,19 @@ export function openUnderstandingExtraction(db: Db, companion: LoadedModule, tra
             input: { instructions, input, ...(source.basisDigest ? { basis: source.basisDigest } : {}) },
           },
           (effId, checkDispatch) =>
-            host.startLockedEffect(
+            schedule_agent_job.execute(db, {
+              skillId: 'understanding', basisDigest: source.basisDigest ?? JSON.stringify(source.ref), signal, check: matches,
+            }, active => host.startLockedEffect(
               async tx => {
                 await checkDispatch(tx);
                 await matches(tx);
-                const response = transport.sample({ instructions, input, providerEffectId: effId });
+                active.throwIfAborted();
+                const response = transport.sample({ instructions, input, providerEffectId: effId, signal: active });
                 void response.catch(() => {});
-                return response;
+                return { response };
               },
-              async response => readOutput(await response),
-            ),
+              async ({ response }) => readOutput(await response),
+            ), result => result.length > 0),
           matches,
         ),
       );
@@ -409,6 +416,7 @@ export function openUnderstandingExtraction(db: Db, companion: LoadedModule, tra
         [companion],
         createStudioCommandHooks({
           afterFactsChanged: async (tx, tick) => {
+            signal.throwIfAborted();
             const current = await readTodo(tx, todoId);
             const citations = entries.flatMap(e => e.data.evidence_refs);
             if (
@@ -445,7 +453,7 @@ export function openUnderstandingExtraction(db: Db, companion: LoadedModule, tra
     } catch (error) {
       if (
         !(
-          error instanceof ClaimInputError ||
+          signal.aborted || quietReason(error) || error instanceof ClaimInputError ||
           isFactUnavailable(error) ||
           (error instanceof Error && error.message === 'Effect identity already used with different input')
         )

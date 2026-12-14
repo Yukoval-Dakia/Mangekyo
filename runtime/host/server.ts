@@ -1,3 +1,8 @@
+import { hookSlot, onLearningChanges, onMasterySignals, relayHook } from './research/event-hooks.ts';
+import {
+  schedule_agent_job, quietReason, checkAgentSources, backgroundBlock, type AgentSource,
+} from './research/schedule-agent-job.ts';
+import type { MaintenanceEventTrigger } from '@mangekyo/module-plan/views/maintenance-policy';
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import { Client, Connection } from '@temporalio/client';
@@ -37,7 +42,7 @@ import { sourceBuildId } from './core/build.ts';
 import { openCarePause } from './core/care-pause.ts';
 import { createStudioCommandHooks } from './core/command-hooks.ts';
 import { executeExternalBlockWork, openStudioExternalSourceHost } from './core/external-source-host.ts';
-import { confirmedTeachingMethod, learningToolsMethod, studioHost, studioLearner, studioModule } from './core/identity.ts';
+import { confirmedTeachingMethod, learningToolsMethod, RequestError, studioHost, studioLearner, studioModule } from './core/identity.ts';
 import { openVisionIntakeWork, paperVisionDeriver, paperVisionSlot, visionIntakeRoute, visionIntakeSlot } from './core/intake-vision.ts';
 import { cloudIntakeRoute, cloudIntakeSlot, mineruToken, openCloudIntakeWork, openIntake } from './core/intake.ts';
 import { openOnboarding } from './core/onboarding.ts';
@@ -140,8 +145,13 @@ const understandingTransport =
 
 const carePause = openCarePause(db, companion);
 bindTtsCarePause(async () => (await carePause.read()).active);
+const { masterySnapshot } = openTransparency(db);
 const silentGardening = openSilentGardening(db, {
-  carePause, content, learner, companion, masterySnapshot: openTransparency(db).masterySnapshot,
+  carePause, content, learner, companion, async masterySnapshot(tx, check, asOf) {
+    const snapshot = await masterySnapshot(tx, check, asOf);
+    await onMasterySignals(tx, snapshot, Date.parse(asOf));
+    return snapshot;
+  },
 });
 const fallbackBudgetUsd = resolveCruiseBudgetUsd(process.env.MANGEKYO_CRUISE_BUDGET_USD);
 const facultyBudget = openFacultyBudget(db, fallbackBudgetUsd);
@@ -158,24 +168,23 @@ const facultyEnabled = async (tx: Parameters<typeof currentResearchSettings>[0])
   (await currentResearchSettings(tx))?.enabled === true && !(await carePause.paused(tx));
 
 const modelCompetitionSync = createModelCompetitionScheduler(db);
-const afterFactUpdate = (changes: Parameters<typeof maintenance.notifyFactsChanged>[0]) => {
+const afterFactUpdate: typeof research.activityChanged = async (tx, tick, changes) => {
   embeddingSync.trigger();
-  maintenance.notifyFactsChanged(changes);
+  await onLearningChanges(tx, tick, changes);
   modelCompetitionSync.notifyFactsChanged(changes);
 };
-let scheduleMaintEvent: ((t: Parameters<typeof maintenance.triggerForEvent>[0]) => void) | undefined;
 let runLiftBatch: (asOf: string, signal: AbortSignal) => Promise<readonly LiftRecomputeResult[]>;
 const onStudioFactsChanged: typeof research.activityChanged = async (tx, tick, changes) => {
   await research.activityChanged(tx, tick, changes);
   await enqueueFacultyFactWakes(tx, tick, changes);
-  afterFactUpdate(changes);
+  await afterFactUpdate(tx, tick, changes);
 };
 
 const maintenance = openKnowledgeMaintenance(db, {
   content, activity, learner, carePause, silentGardening,
   runLift: (asOf, signal) => runLiftBatch(asOf, signal),
   afterFactsChanged: onStudioFactsChanged,
-  scheduleTrigger: eventTrigger => scheduleMaintEvent?.(eventTrigger),
+  reserveSpend: facultyBudget.reserve,
 });
 const studioHooks = createStudioCommandHooks({ afterFactsChanged: onStudioFactsChanged });
 const intake = openIntake(db, capture, content, studioHooks);
@@ -229,7 +238,7 @@ const workbook = openWorkbook(db, activity, {
   preSubmit: createStudioPreSubmitAuthority(db),
   onResearchFactsChanged: async (tx, tick, changes) => {
     await research.workbookChanged(tx, tick, changes);
-    afterFactUpdate(changes);
+    await afterFactUpdate(tx, tick, changes);
   },
 });
 const pulseHost: TextbookPulseHost = {
@@ -244,6 +253,7 @@ const iqdb = openIqdb(db, Boolean(iqdbHost), workbook.issueBank, content, studio
   savePaper: workbook.save, pythonHost, mkxCanary: process.env.MANGEKYO_QUESTION_MKX === '1',
 });
 const onboarding = openOnboarding(db, { plan, content, companion, learner }, { hooks: studioHooks });
+const preemption = createLanePreemptionController();
 const durableJobs = openDurableJobs(db, {
   learner: studioLearner,
   handlers: {
@@ -266,12 +276,35 @@ const durableJobs = openDurableJobs(db, {
       lane: 'user-async',
       run: ctx =>
         withActivityProgressPulse(async () => {
-          const prepared = await prepareClassroomHandout(ctx.input, {
-            db, requestId: ctx.requestId, signal: ctx.signal, reserveFacultySpend: facultyBudget.reserve,
+          const prepare = (signal: AbortSignal) => prepareClassroomHandout(ctx.input, {
+            db, requestId: ctx.requestId, signal, reserveFacultySpend: facultyBudget.reserve,
           });
-          return openClassrooms(db, activity, studioHooks).prepInBackground({
-            ...ctx.input, requestId: ctx.requestId, jobId: `job-${ctx.requestId}`,
-          }, prepared);
+          const classroom = openClassrooms(db, activity, studioHooks);
+          const input = { ...ctx.input, requestId: ctx.requestId, jobId: `job-${ctx.requestId}` };
+          if (!ctx.input.backgroundCruise) return classroom.prepInBackground(input, await prepare(ctx.signal));
+          const task = preemption.registerPreemptible(ctx.signal);
+          const sources = (ctx.input.sources ?? []) as AgentSource[];
+          try {
+            const prepared = await schedule_agent_job.execute(db, {
+              skillId: 'classroom-prep', basisDigest: JSON.stringify([ctx.input.topic, sources]), signal: task.signal, sources,
+            }, async signal => {
+              const lesson = await prepare(signal);
+              if (lesson.reason === 'cruise_budget_zero') throw new RequestError(409, '后台备课已暂停。', 'faculty_budget_exhausted');
+              return lesson;
+            }, lesson => lesson.source === 'model');
+            if (prepared.source !== 'model') return { skipped: true };
+            return await classroom.prepInBackground(input, prepared, async tx => {
+              const reason = await backgroundBlock(tx);
+              if (reason) throw new RequestError(409, '后台备课已暂停。', reason);
+              await checkAgentSources(tx, sources);
+              task.signal.throwIfAborted();
+            });
+          } catch (error) {
+            if (task.signal.aborted || quietReason(error)) return { skipped: true };
+            throw error;
+          } finally {
+            task.dispose();
+          }
         }, { signal: ctx.signal }),
     },
     research_maintenance: {
@@ -279,8 +312,9 @@ const durableJobs = openDurableJobs(db, {
       run: ctx =>
         maintenance.run({
           force: ctx.input.force !== false, requestId: ctx.requestId, signal: ctx.signal,
+          ...(Array.isArray(ctx.input.sources) ? { sources: ctx.input.sources as AgentSource[] } : {}),
           ...(typeof ctx.input.eventTrigger === 'string'
-            ? { eventTrigger: ctx.input.eventTrigger as Parameters<typeof maintenance.triggerForEvent>[0] }
+            ? { eventTrigger: ctx.input.eventTrigger as MaintenanceEventTrigger }
             : {}),
         }),
     },
@@ -308,11 +342,6 @@ const faculty: FacultyOrchestrator = openFacultyOrchestrator({
   ...openFacultyArtifacts(db, content, companion, studioHooks, facultyEnabled, facultyBudget.reserve),
   cruiseBudgetUsd: fallbackBudgetUsd, reserveSpend: facultyBudget.reserve,
 });
-scheduleMaintEvent = eventTrigger =>
-  void durableJobs.start('research_maintenance', {
-    requestId: `event-maint-${eventTrigger}-${Math.floor(Date.now() / 5_000)}`, force: false, eventTrigger,
-  }).catch(() => undefined);
-
 async function openWeb() {
   const studio = await openStudio(db, activity, {
     jitCounters,
@@ -380,7 +409,6 @@ const stopRuntime = async (closePython: boolean) => {
 
 async function runWorkerLoop(signal: AbortSignal) {
   await research.reconcile();
-  const preemption = createLanePreemptionController();
   const withInteractive = async <T>(fn: () => Promise<T>): Promise<T> => {
     const release = preemption.beginInteractive();
     try {
@@ -406,9 +434,9 @@ async function runWorkerLoop(signal: AbortSignal) {
       const decision = await research.advance(request, sig);
       if (decision.status === 'waiting' && !signal.aborted && !preemption.isInteractiveActive() &&
           (await maintenance.shouldAutoDispatch())) {
-        void durableJobs
-          .start('research_maintenance', { requestId: `auto-maint-${Math.floor(Date.now() / (30 * 60_000))}`, force: false })
-          .catch(() => undefined);
+        await schedule_agent_job.enqueue(durableJobs, 'research_maintenance', {
+          requestId: `auto-maint-${Math.floor(Date.now() / (30 * 60_000))}`, force: false,
+        });
       }
       return decision;
     }) satisfies Parameters<typeof runManagedTemporalWorkerLoop>[0]['advanceCoordinator'],
@@ -517,12 +545,18 @@ async function runWorkerLoop(signal: AbortSignal) {
       });
     },
     relayDurableJobs: async (dispatch, lane) => {
-      await durableJobs.relayPendingJobs(job => dispatch(job.executionRef!, job.lane), lane);
+      await durableJobs.relayPendingJobs(async job => {
+        if (job.kind === 'research_maintenance' || job.kind === FACULTY_CHILD_JOB_KIND || job.input?.backgroundCruise) {
+          if (!await schedule_agent_job.admit(db, durableJobs, { id: job.id, input: job.input ?? {} })) return;
+        }
+        await dispatch(job.executionRef!, job.lane);
+      }, lane);
     },
     subscribeWake: onWake => bus.subscribe(bus.channelName(WORK_OUTBOX_CHANNEL), () => onWake(), { onConnected: onWake }),
     relayWake: async (client, ref, id) => {
       const work = await readWork(db, ref);
       if (!work) return true;
+      if (work.slotType === hookSlot) return relayHook(db, durableJobs, work.slotKey, ref, id);
       if (work.slotType !== facultyWakeSlot) return research.relayWake(client, queue, ref, id);
       return faculty.relayWake(client, queue, work.slotKey, ref, id);
     },

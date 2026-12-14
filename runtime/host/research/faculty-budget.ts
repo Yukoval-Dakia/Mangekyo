@@ -6,7 +6,31 @@ import { requestError, resolveAuthorizedProvider } from '../core/endpoint-kit.ts
 import { facultyModelRate } from '../core/faculty-model-budget.ts';
 import { stableId, studioHost } from '../core/identity.ts';
 import { currentResearchSettings } from '../knowledge/research-settings.ts';
-import { scanForegroundActive } from './research-maintenance.ts';
+import rule from '@mangekyo/module-plan/facts/rule';
+import { deriveExamTaper } from '@mangekyo/module-plan/views/exam-taper';
+import { listLiveFactRows, listWorkRows } from '@mangekyo/kernel/host-api';
+
+export async function examTaper(tx: ReadTransaction, at: number) {
+  const rules = await listLiveFactRows(tx, { types: [rule.type], purpose: 'storage' });
+  const day = isoDayAt(new Date(at).toISOString(), Intl.DateTimeFormat().resolvedOptions().timeZone)!;
+  return deriveExamTaper(rules.map(row => rule.schema.parse(row.data)), day);
+}
+
+async function scanForegroundActive(tx: ReadTransaction): Promise<boolean> {
+  const states = ['pending', 'ready', 'waiting'] as const;
+  return (
+    (await listWorkRows(tx, { states, slotTypes: ['activity.teachingFeedback', 'activity.studyFeedback'], limit: 1 })).length > 0 ||
+    (await listWorkRows(tx, { states, deriverPrefix: 'activity/', limit: 1 })).length > 0
+  );
+}
+
+export async function backgroundBlock(tx: ReadTransaction, at = Date.now()) {
+  if ((await readCarePauseStatus(tx, at)).active) return 'care_paused';
+  if (await examTaper(tx, at)) return 'exam_taper';
+  if (await scanForegroundActive(tx)) return 'yielded_to_foreground';
+  if ((await currentResearchSettings(tx))?.enabled === false) return 'research_disabled';
+  return undefined;
+}
 
 export function resolveCruiseBudgetUsd(raw: string | undefined): number {
   if (!raw?.trim()) return 0;
@@ -32,14 +56,15 @@ export function openFacultyBudget(db: Db, fallbackUsd: number, now: () => number
     reserve: (maximumMicros: number, local: boolean) => host.lockedTx(async tx => {
       const wallNow = now();
       const settings = await currentResearchSettings(tx);
-      if (!settings?.enabled || (await readCarePauseStatus(tx, wallNow)).active)
+      if (!settings?.enabled && !local)
         throw requestError(409, '后台整理已关闭或暂停。', 'research_disabled');
-      if (await scanForegroundActive(tx)) throw requestError(409, '正在为前台学习让路。', 'yielded_to_foreground');
+      const reason = await backgroundBlock(tx, wallNow);
+      if (reason) throw requestError(409, '后台整理已关闭或暂停。', reason);
       if (local) return;
       const limit = micros(limitUsd(settings, fallbackUsd));
       const day = dayKey(wallNow);
       const { row, reserved } = await readReservation(tx, day);
-      if (limit <= 0 || reserved + maximumMicros > limit)
+      if (!Number.isSafeInteger(maximumMicros) || maximumMicros < 0 || limit <= 0 || reserved + maximumMicros > limit)
         throw requestError(409, '今天的后台整理额度不足。', 'faculty_budget_exhausted');
       if (maximumMicros === 0) return;
       const result = { reserved: reserved + maximumMicros };

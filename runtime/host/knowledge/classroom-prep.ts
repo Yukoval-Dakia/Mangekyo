@@ -8,7 +8,7 @@ import {
 } from '@mangekyo/module-activity/views/classroom';
 import { normalizeHandoutBlockDraft } from '@mangekyo/module-activity/views/classroom-handout';
 import { resolveAuthorizedProvider, type Settings } from '../core/endpoint-kit.ts';
-import { studioHost } from '../core/identity.ts';
+import { RequestError, studioHost } from '../core/identity.ts';
 import { facultyModelBudget, type FacultySpendReservation } from '../core/faculty-model-budget.ts';
 
 export type ClassroomPrepSkillInput = {
@@ -158,6 +158,7 @@ export async function prepareClassroomHandout(
     return { blocks, source: 'model', ...(usage.reportedModel ? { model: usage.reportedModel } : {}), ...day1Meta };
   } catch (error) {
     if (options.signal?.aborted) throw error;
+    if (backgroundCruise && error instanceof Error && error.cause instanceof RequestError) throw error.cause;
     return fallback(error instanceof Error ? error.name : 'model_failed');
   }
 }

@@ -154,14 +154,20 @@ export async function readMasterySnapshot(
         return opened;
       }))
     : undefined;
+  const allForecasts = conceptForecastSignals(retention.forecasts, graph.questionConceptLinks, conceptIds);
+  const latestTickByConcept = new Map<string, bigint>();
+  for (const row of attempts) {
+    if (row.exposure !== 'independent') continue;
+    const tick = BigInt(row.recordedTick);
+    if (tick > (latestTickByConcept.get(row.conceptId) ?? -1n)) latestTickByConcept.set(row.conceptId, tick);
+  }
+  const currentForecasts = allForecasts.filter(s => BigInt(s.observedThrough) >= (latestTickByConcept.get(s.conceptId) ?? 0n));
   const mastery = cognition?.mastery ?? projectBatchConceptMastery({
-    asOf, conceptIds, attempts,
-    forecasts: conceptForecastSignals(retention.forecasts, graph.questionConceptLinks, conceptIds),
-    incompleteConceptIds, activeMisconceptionConceptIds: misconceptions,
+    asOf, conceptIds, attempts, forecasts: allForecasts, incompleteConceptIds, activeMisconceptionConceptIds: misconceptions,
   });
   return {
     readers, read, graph, attempts, incompleteConceptIds, unassistedRetries,
-    attemptsWindowTruncated: windowTruncated, retention, shadowEvidence,
+    attemptsWindowTruncated: windowTruncated, retention, shadowEvidence, forecasts: currentForecasts,
     ...(cognition ? { cognition: cognition.view } : {}),
     mastery: await withCapturedPaperReview(
       tx, { ...read, slot: readCurrentQuestionVerification(tx) }, use, graph.questionConceptLinks, mastery,

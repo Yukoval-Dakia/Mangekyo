@@ -1,3 +1,7 @@
+import { observeExamTaper } from './event-hooks.ts';
+import {
+  schedule_agent_job, backgroundBlock, agentSources, quietReason, checkAgentSources, type AgentSource,
+} from './schedule-agent-job.ts';
 import { createHash } from 'node:crypto';
 import { ProviderTransportFailure } from '@mangekyo/executor-llm-transport';
 import { AgentError } from '@mangekyo/executor-agent-platform';
@@ -56,12 +60,10 @@ import { readPlaybookEvidence } from '../knowledge/learner-context.ts';
 import type { FacultyDraft, FacultyReviewPort } from './faculty-artifacts.ts';
 import { facultyEvents, readFacultyWakeEvent } from './faculty-wake.ts';
 import { dispatchFacultySignals } from './faculty-signals.ts';
-import { scanForegroundActive } from './research-maintenance.ts';
 import {
-  facultyModelBudget, listLiveFacts, MS_PER_DAY, openTrackedSource, parseLiveFacts, readLiveFact, recheckFactBasis, trySync,
+  listLiveFacts, MS_PER_DAY, openTrackedSource, parseLiveFacts, readLiveFact, recheckFactBasis, trySync,
 } from './research-shared.ts';
 import { openDirectiveActions } from './standing-mandates.ts';
-import { readCarePauseStatus } from '../core/care-pause.ts';
 import { currentResearchSettings } from '../knowledge/research-settings.ts';
 
 export { resolveCruiseBudgetUsd } from './faculty-budget.ts';
@@ -138,6 +140,7 @@ export type FacultyFlywheelPort = { readonly schedule?: (request: FlywheelSchedu
 export type FacultyChildStepInput = {
   readonly goal: string; readonly scopeKey: string; readonly budgetUsd: number; readonly cruiseKey: string;
   readonly targetArtifactId?: string; readonly targetKind?: 'textbook_page' | 'cheatsheet' | 'living_mine';
+  readonly sources?: readonly AgentSource[];
   readonly livingMineKind?: 'emergency_card' | 'reinterpretation'; readonly needsBlindReview?: boolean;
   readonly zeroCostOnly?: boolean; readonly mandateId?: string; readonly mandateRev?: number; readonly retainedDraftId?: string;
 };
@@ -328,7 +331,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
   const learnerKey = String(studioLearner);
   const readBudgetUsd = async (tx: ReadTransaction) => (await currentResearchSettings(tx))?.dailyBudgetUsd ?? deps.cruiseBudgetUsd ?? 0;
   const configured = deps.isResearchEnabled ?? (async (tx: ReadTransaction) => (await currentResearchSettings(tx))?.enabled === true);
-  const isEnabled = async (tx: ReadTransaction) => await configured(tx) && !(await readCarePauseStatus(tx, now())).active;
+  const isEnabled = async (tx: ReadTransaction) => await configured(tx) && !(await backgroundBlock(tx, now()));
   const researchEnabled = () => host.snapshot(isEnabled);
   const dreamingStateId = () => stableFactId('dreaming-state', learnerKey);
   const localRouteAvailable = async (task: 'background' | 'authoring') => {
@@ -434,10 +437,16 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
 
   async function advance(request: FacultyOrchestratorRequest, signal: AbortSignal) {
     const wallNow = now();
-    const pause = await host.snapshot(async tx => await configured(tx) ? readCarePauseStatus(tx, wallNow) : undefined);
+    const pause = await host.snapshot(async tx => await configured(tx) ? { reason: await backgroundBlock(tx, wallNow) } : undefined);
     if (!pause) return { status: 'disabled' as const };
     // disabled 会终止常驻工作流。安心暂停只推迟巡航，恢复后仍能处理定时嘱托。
-    if (pause.active) return { status: 'waiting' as const, recheckAtMs: wallNow + BEAT_RECHECK_MS.fast };
+    if (pause.reason === 'exam_taper') {
+      const policy = await observeExamTaper(db, wallNow);
+      if (policy) return {
+        status: 'waiting' as const, recheckAtMs: wallNow + BEAT_RECHECK_MS[policy.stage === 'exam_day' ? 'medium' : 'slow'],
+      };
+    }
+    if (pause.reason) return { status: 'waiting' as const, recheckAtMs: wallNow + BEAT_RECHECK_MS.fast };
     const nowMs = request.cruiseAtMs ?? Math.floor(wallNow / 300_000) * 300_000;
     const wait = (recheckAtMs = nowMs + 60_000) => ({ status: 'waiting' as const, recheckAtMs });
     const beat = classifyCruiseBeat(request.wakeHint);
@@ -541,13 +550,14 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
         if (configuredBudgetUsd <= 0 && !routeLocalFree) {
           throw requestError(409, '每日后台整理额度为零。', 'cruise_budget_zero');
         }
-        const cruiseBudget = facultyModelBudget(
+        const cruiseBudget = schedule_agent_job.budget(
+          db,
           configuredBudgetUsd > 0 ? (configuredBudgetUsd * 0.5 ** (audit(undefined).fallbackHop + 1)) / (2 * batchCount) : 0,
           deps.reserveSpend,
         );
         const live = async (tx: ReadTransaction) => {
           signal.throwIfAborted();
-          if (!(await isEnabled(tx)) || (await scanForegroundActive(tx)))
+          if (!(await isEnabled(tx)))
             throw requestError(409, '后台教研已让路或已暂停。', 'yielded_to_foreground');
         };
         const { input, facts } = await host.snapshot(async tx => {
@@ -572,13 +582,16 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
             const outcome = await confirmedEndpointCall(
               db, checkDispatch, facts.values(), route.maySend,
               async () => {
-                const completed = await runBackgroundSkill(facultyCruiseSkill, input, {
+                const sources = agentSources(facts.values());
+                const completed = await schedule_agent_job.execute(db, {
+                  skillId: facultyCruiseSkill.id, basisDigest: stableId(beat, JSON.stringify(sources), ...batch), sources, signal,
+                }, signal => runBackgroundSkill(facultyCruiseSkill, input, {
                   provider: route.provider, requestId, signal,
                   transport: cruiseBudget(route.provider.activeProviderId, async () => {
                     await route.authorize?.();
                     signal.throwIfAborted();
                   }),
-                });
+                }), result => result.output.decisions.length + result.output.inquiryProposals.length > 0);
                 return {
                   ...completed, servedModelAudit: audit(completed.usage.reportedModel), sourceFactIds,
                   witnesses: [...facts.values()].map(f => ({ id: f.ref.id, rev: f.ref.rev, epoch: f.accessEpoch })),
@@ -645,7 +658,8 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
             return 0;
           }
         }
-        await deps.jobs.start(FACULTY_CHILD_JOB_KIND, {
+        await schedule_agent_job.enqueue(deps.jobs, FACULTY_CHILD_JOB_KIND, {
+          sources: resolved.witnesses,
           goal: d.goal, scopeKey: d.scopeKey, budgetUsd, cruiseKey, targetKind: d.targetKind, needsBlindReview: true,
           ...(configuredBudgetUsd <= 0 && resolved.routeLocalFree ? { zeroCostOnly: true } : {}),
           ...(d.targetArtifactId ? { targetArtifactId: d.targetArtifactId } : {}),
@@ -686,7 +700,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
         if (!resolved || signal.aborted) continue;
         const dueWatches = phase1.dueWatches.filter(row => resolved.dueWatches.some(w => w.id === row.id && w.rev === row.rev));
         const application = await host.lockedTx(async tx => {
-          if (!(await isEnabled(tx)) || (await scanForegroundActive(tx)) || signal.aborted) return;
+          if (!(await isEnabled(tx)) || signal.aborted) return;
           const read = createAuthorizedFactReader(tx, PURPOSE, resolved.maySend);
           const firedInCruise = new Set<string>();
           for (const w of resolved.witnesses) {
@@ -748,9 +762,21 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
         const { mandateId, mandateRev } = input;
         if (mandateId && mandateRev && !(await host.snapshot(tx => readActiveMandate(tx, PURPOSE, mandateId, mandateRev))))
           return outcome('no_op');
-        const runCtx = { runId, signal: ctx.signal };
-        const execution = await deps.childExecutor?.(input, runCtx);
+        const available = async () => host.snapshot(async tx => {
+          if (input.sources) await checkAgentSources(tx, input.sources);
+          return true;
+        }).catch(error => {
+          if (!quietReason(error)) throw error;
+          return false;
+        });
+        if (!await available()) return outcome('no_op');
+        const runCtx = { runId, signal: ctx.signal, ...(input.sources ? { sources: input.sources } : {}) };
+        const execution = await deps.childExecutor?.(input, runCtx).catch(error => {
+          if (!quietReason(error)) throw error;
+          return undefined;
+        });
         reportActivityProgress();
+        if (!await available()) return outcome('no_op');
         const draft = execution?.draft;
         const draftId = draft && (await deps.retainChildDraft?.(input, draft, runCtx));
         const blind = draft && (await deps.reviewChildArtifact?.(input, draft, runCtx).catch(() => undefined));
@@ -762,6 +788,7 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
         const refs = published.length ? published : (execution?.wroteFactRefs ?? []);
         if (refs.length || draftId) {
           await host.lockedTx(async tx => {
+            if (input.sources) await checkAgentSources(tx, input.sources);
             if (mandateId && mandateRev) await markMandate(tx, mandateId, mandateRev, runId, new Date(now()).toISOString());
             if (refs.length) {
               await emit(tx, recordBlackboardCommand, {

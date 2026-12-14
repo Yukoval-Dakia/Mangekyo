@@ -11,6 +11,7 @@ import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { optionalRecord } from '@mangekyo/module-activity/views/validation';
 import { knowledgeEndpointKind } from '@mangekyo/module-content/views/knowledge-edge';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
+import { onLearningChanges } from '../research/event-hooks.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { purpose, RequestError, stableId, studioHost, studioLearner, teachingRead } from '../core/identity.ts';
 import { readOwnStudyTurn } from '../core/reading.ts';
@@ -131,7 +132,8 @@ export async function respondToInteraction(
   }
   const { response, outcome } = result;
   const hooks = createStudioCommandHooks({
-    async afterFactsChanged(tx, tick) {
+    async afterFactsChanged(tx, tick, changes) {
+      await onLearningChanges(tx, tick, changes);
       const content = JSON.stringify({ ok: true, ...response, outcome, ...(intent === 'probe' && { checkId }) });
       if (!await queueAgentResponse(tx, row, { content })) throw stale();
       await verifyConcepts(tx, conceptIds);

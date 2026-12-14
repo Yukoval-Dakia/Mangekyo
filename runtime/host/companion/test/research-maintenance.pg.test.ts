@@ -3,8 +3,8 @@ import { factId, type Revision } from '../../../../kernel/src/declarations/ids.t
 import { AuthoringError } from '../../../../executors/teaching/authoring-shared.ts';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
-import { runLivingMineMaintenanceAddons } from '../../research/research-maintenance.ts';
-import { buildAuthoredTextbookCommands } from '../../knowledge/authoring.ts';
+import { livingMineTasks } from '../../research/research-maintenance.ts';
+import { prepareBook } from '../../knowledge/textbook-publishing.ts';
 import { questionMetaDraftId } from '@mangekyo/module-content/views/question-state';
 import { stableId, studioLearner } from '../../core/identity.ts';
 import { openTransparency } from '../../research/transparency.ts';
@@ -285,7 +285,7 @@ studioPgTest('replays knowledge maintenance idempotently for the same requestId'
   expect(completed[0]!.step_key).toBe('knowledge-maintenance-v1');
 });
 
-it('runLivingMineMaintenanceAddons respects sticky guardrails and compresses unlocked emergency cards', async () => {
+it('livingMineTasks respects sticky guardrails and compresses unlocked emergency cards', async () => {
   const id = (k: string) => factId(stableId('addons', k));
   const cS = id('cS'), c5 = id('c5');
   const snapshots = new Map<string, any>([
@@ -294,17 +294,23 @@ it('runLivingMineMaintenanceAddons respects sticky guardrails and compresses unl
     ...['n1', 'n2', 'n3'].map(k => [id(k), { ref: { id: id(k), rev: 1 }, type: 'activity.organizerNote', purpose: ['storage'], value: { title: k, markdown: k, source: { id: cS } } }] as const),
     ...['a1', 'a2', 'a3'].map(k => [id(k), { ref: { id: id(k), rev: 1 }, type: 'activity.workbookAttempt', purpose: ['storage'], value: { feedback: [{ result: 'incorrect', errorStage: 'concept' }] } }] as const),
   ]);
-  let compressCalled = 0, reinterpretCalled = 0;
-  const mockCard = { draft: { mode: 'cheatsheet', title: '考前急救卡', summary: '核心避坑摘要', sections: [{ heading: '错因坑', kind: 'pitfall', body: '注意极限前提条件。' }, { heading: '速查单', kind: 'checklist', body: '三步核查极限存在性。' }] } };
-  const addonBase = { snapshots, purpose: 'storage' as const, teachingIds: new Set<string>(), executeCommand: async () => ({ state: 'done' as const }), compressionPurpose: 'storage' as const, buildCommands: buildAuthoredTextbookCommands };
-  await runLivingMineMaintenanceAddons({ ...addonBase, stickyIds: new Set([cS, id('a1'), id('a2'), id('a3')]), nowMs: 1,
-    witnesses: () => [{ id: c5, rev: 1, accessEpoch: '0', type: 'content.asset', kind: 'concept', title: '可压缩概念' }],
-    modelCall: async (_s, _i, fn) => ({ outcome: 'ok', value: await fn('pe1') }),
-    compress: async () => { compressCalled += 1; return mockCard; }, reinterpret: async () => { reinterpretCalled += 1; return { proposals: [] }; } });
-  expect([compressCalled, reinterpretCalled]).toEqual([0, 0]);
-  expect((await runLivingMineMaintenanceAddons({ ...addonBase, stickyIds: new Set(), nowMs: 2,
-    witnesses: () => [{ id: cS, rev: 1, accessEpoch: '0', type: 'content.asset', kind: 'concept', title: '置顶概念' }],
-    modelCall: async (_s, _i, fn) => ({ outcome: 'ok', value: await fn('pe2') }), compress: async () => mockCard })).compressedEmergencyCards).toBe(1);
+  const locked = livingMineTasks(snapshots, 'storage', new Set([cS, id('a1'), id('a2'), id('a3')]));
+  expect(locked.card).toBeUndefined();
+  expect(locked.overlay).toBeNull();
+  const { card } = livingMineTasks(snapshots, 'storage', new Set());
+  expect(card?.candidate.targetId).toBe(cS);
+  const book = await prepareBook({
+    requestId: card!.key, purpose: 'storage',
+    context: {
+      hasSufficientBasis: true, topic: card!.candidate.targetTitle,
+      witnesses: [{ id: cS, rev: 1, accessEpoch: '0', type: 'content.asset', kind: 'concept', title: '置顶概念' }],
+    },
+    draft: { mode: 'cheatsheet', title: '考前急救卡', summary: '核心避坑摘要', sections: [
+      { heading: '错因坑', kind: 'pitfall', body: '注意极限前提条件。' },
+      { heading: '速查单', kind: 'checklist', body: '三步核查极限存在性。' },
+    ] },
+  });
+  expect(book.summary.title).toBe('考前急救卡');
 });
 
 studioPgTest('再解读提议只新增分析，拒绝无教学授权、无关目标和改写作答，重放只写一次', async db => {

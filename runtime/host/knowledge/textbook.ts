@@ -36,7 +36,7 @@ import {
 import { normalizeKnowledgeName, openKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
 import { compact, editSequence, hasPurpose, key, pageId, revision, sourceUseOf } from '@mangekyo/module-content/views/parse';
 import { textbookConceptLimit } from '@mangekyo/module-content/views/textbook-authoring';
-import { buildAuthoredTextbookCommands } from './authoring.ts';
+import { authorBook, prepareBook, publishBook } from './textbook-publishing.ts';
 import {
   applyClassroomDistillPatch, distillClassroomBlocks, type ClassroomDistillCandidate,
 } from '@mangekyo/module-content/views/textbook-classroom-patch';
@@ -425,7 +425,6 @@ export function openTextbook(
   const hostFor = (learner: LearnerId) => studioHost(db, { learner });
   const contentHandler = (learner: LearnerId, tx?: DbTransaction) => hostFor(learner).commandHandler([contentModule], hooks, tx);
   const strategic = openStrategicAlignment(db);
-  const authorFn = authoring?.authorTextbook ?? authorTextbookWithModel;
   const assistFn = authoring?.assistBlock ?? assistTextbookBlockWithModel;
   const researchFn = authoring?.researchRepresentation ?? (authoring?.authorTextbook ? undefined : researchRepresentationWithModel);
   const effectReqId = (
@@ -1035,19 +1034,22 @@ export function openTextbook(
                   if (signal?.aborted) throw err;
                 }
               }
-              return authorFn(
-                { ...context, ...(craftPlaybooks.length ? { craftPlaybooks } : {}), ...(representationPlan ? { representationPlan } : {}) },
+              return authorBook(
                 {
-                  mode, provider: resolution.provider, requestId: providerEffectId, transport: authoringTransport,
-                  ...(signal ? { signal } : {}),
+                  ...context, mode, ...(craftPlaybooks.length ? { craftPlaybooks } : {}),
+                  ...(representationPlan ? { representationPlan } : {}),
                 },
+                {
+                  provider: resolution.provider, requestId: providerEffectId, transport: authoringTransport,
+                  ...(signal ? { signal } : {}),
+                }, authoring?.authorTextbook,
               );
             },
           };
         },
       });
       await onStage?.('writing');
-      const built = await buildAuthoredTextbookCommands({
+      const built = await prepareBook({
         requestId, draft: authored.draft, purpose: teaching,
         context: {
           learner, hasSufficientBasis: true, topic: prepared.context.topic,
@@ -1056,16 +1058,15 @@ export function openTextbook(
           candidateQuestions: prepared.context.candidateQuestions ?? [],
         },
       }).catch(rethrowEndpointError);
-      const bound = hostFor(learner).boundHandler([contentModule], hooks);
-      for (const cmd of built.commands) {
-        await bound({
-          actor: cmd.key === 'page' ? 'companion' : 'learner', purpose: teaching, type: cmd.type,
-          id: commandId(stableId('textbook-generate', requestId, cmd.key)), input: cmd.input,
-        }).catch(translateWrite);
-      }
+      const token = commandId(stableId('textbook-generate', requestId, 'page'));
+      await hostFor(learner).lockedTx(async tx => {
+        signal?.throwIfAborted();
+        const bound = hostFor(learner).boundHandler([contentModule], hooks, tx);
+        await publishBook(bound, teaching, token, built.page, { requestId, edges: built.edges });
+      }).catch(translateWrite);
       return {
         ...built.summary, href: `/textbooks/page#textbook=${encodeURIComponent(built.summary.id)}`,
-        undo_token: commandId(stableId('textbook-generate', requestId, 'page')),
+        undo_token: token,
       };
     }),
     assist: protectTextbookOutput('assist', async (

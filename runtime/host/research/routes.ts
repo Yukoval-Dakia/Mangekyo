@@ -1,3 +1,4 @@
+import { schedule_agent_job } from './schedule-agent-job.ts';
 import type { Db, DurableJobManager } from '@mangekyo/kernel/host-api';
 import type { RoutePack } from '../core/context.ts';
 import { readJsonBody, sendJson } from '../core/endpoint-kit.ts';
@@ -49,7 +50,7 @@ export function createResearchRoutePack(deps: ResearchRouteDeps): RoutePack {
         const input = hasBody ? await readJsonBody(req) : {};
         const requestId = input.requestId === undefined ? undefined : clientRequest(input.requestId);
         const options = { force, ...(requestId ? { requestId } : {}) };
-        if (jobs) sendJson(res, 202, { job: await jobs.start('research_maintenance', options) });
+        if (jobs) sendJson(res, 202, { job: await schedule_agent_job.enqueue(jobs, 'research_maintenance', options) });
         else sendJson(res, 200, await maintenance.run(options));
       });
     }
