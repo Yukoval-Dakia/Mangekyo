@@ -1,15 +1,32 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api, type Settings } from '../api';
 import { chatRoute, type Route } from '../model-route';
+import { isInternalServiceHost, modelDisplayName } from '../settings-draft';
 
 export function providerDisplayName(settings: Settings | undefined, route: Route | undefined): string | null {
-  const label = settings?.providers.find(p => p.id === route?.providerId)?.label.trim();
-  if (label) return label;
   if (!route) return null;
-  try {
-    const host = new URL(route.baseUrl).hostname.toLowerCase();
-    return ['localhost', '127.0.0.1', '[::1]', '::1'].includes(host) ? '本机模型' : host.replace(/^www\./, '').split('.')[0] || null;
-  } catch { return null; }
+  const provider = settings?.providers.find(p => p.id === route.providerId);
+  const label = provider?.label.trim() ?? '';
+  const vendor = provider?.vendorName?.trim();
+  const address = route.baseUrl.trim();
+  const endpoint = address.includes('://') ? address : `http://${address.startsWith(':') ? 'localhost' : ''}${address}`;
+  const url = URL.canParse(endpoint) ? new URL(endpoint) : undefined;
+  const legacy = label.includes('本地代理') || vendor?.includes('本地代理');
+  const parts = label.split('·').map(part => part.trim());
+  if (legacy || url?.port === '3425' || (url && isInternalServiceHost(url.hostname))) {
+    // 内网入口也可能转发到外部服务，不能承诺仅在本机处理。
+    const suffix = parts.length > 1 ? parts.at(-1) : undefined;
+    const model = [route.model, provider?.model, suffix].map(modelDisplayName)
+      .find(name => name.length > 1 && !name.includes('本地代理'));
+    if (model) return `当前已配置的同伴模型（${model}）`;
+    if (!settings && url?.port === '11434' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) return '本机模型';
+    return '当前已配置的同伴模型';
+  }
+  const service = modelDisplayName(vendor) || url?.hostname;
+  const clean = parts.map(modelDisplayName).filter(Boolean).join(' · ');
+  if (!clean || clean === '默认模型') return service || null;
+  if (parts.length === 1 && service && (clean !== label || label === route.model)) return `${service} · ${clean}`;
+  return clean;
 }
 
 const sameRoute = (a: Route | undefined, b: Route | undefined) => a === b ||

@@ -40,8 +40,38 @@ it('keeps astral characters intact at UTF-16 excerpt boundaries', () => {
 it('names the receiving service without exposing the model slug', () => {
   expect(providerDisplayName(settings, route)).toBe('课堂云助手');
   expect(providerDisplayName(undefined, { ...route, baseUrl: 'http://127.0.0.1:11434/v1' })).toBe('本机模型');
-  expect(providerDisplayName(undefined, { ...route, baseUrl: 'https://api.openai.example/v1' })).toBe('api');
+  expect(providerDisplayName(undefined, route)).toBe('api.openai.example');
   expect(providerDisplayName(undefined, undefined)).toBeNull();
+});
+
+it.each(['[::1]', '[fd01::1]', '10.1.2.3', '172.31.1.2', '192.168.1.3', 'gateway.local', 'gateway', 'relay.example:3425'])(
+  'MAN-341 内网或转发入口 %s 只展示可读模型名', host => {
+    const target = { ...route, baseUrl: `http://${host}/v1`, model: 'auto/group/flash' };
+    expect(providerDisplayName(undefined, target)).toBe('当前已配置的同伴模型（flash）');
+    expect(providerDisplayName(undefined, { ...target, model: 'm' })).toBe('当前已配置的同伴模型');
+  },
+);
+
+it.each([':3425', '127.0.0.1:3425/v1', 'localhost', '[::1]', 'host.docker.internal'])(
+  'MAN-341 简写的服务地址 %s 也不显示内部路由', baseUrl => {
+    expect(providerDisplayName(undefined, { ...route, baseUrl, model: 'group/flash' })).toBe('当前已配置的同伴模型（flash）');
+  },
+);
+
+it('MAN-341 历史代理依次采用当前模型、已存模型、标签中的模型', () => {
+  const provider = { ...settings.providers[0]!, vendorName: '本地代理', label: '旧服务 · group/flash', model: 'auto/pro' };
+  const saved = { ...settings, providers: [provider] };
+  expect(providerDisplayName(saved, { ...route, model: 'qwen2.5:14b' })).toBe('当前已配置的同伴模型（qwen2.5:14b）');
+  expect(providerDisplayName(saved, route)).toBe('当前已配置的同伴模型（pro）');
+  const legacy = { ...provider, vendorName: '', label: '本地代理 · group/flash', model: '' };
+  expect(providerDisplayName({ ...settings, providers: [legacy] }, route)).toBe('当前已配置的同伴模型（flash）');
+});
+
+it('MAN-341 公网模型保留名称和服务商命名空间，只有模型标识时补上域名', () => {
+  const display = (label: string) => providerDisplayName({ ...settings, providers: [{ ...settings.providers[0]!, label }] }, route);
+  expect(display('OpenRouter · anthropic/claude-sonnet')).toBe('OpenRouter · anthropic/claude-sonnet');
+  expect(display('DeepSeek · auto-deepseek')).toBe('DeepSeek · auto-deepseek');
+  expect(display('auto/group/flash')).toBe('api.openai.example · flash');
 });
 
 it('keeps internal graph and question proposals out of learner review', () => {
