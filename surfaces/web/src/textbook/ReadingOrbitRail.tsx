@@ -9,9 +9,9 @@ import { BoardNotes } from './BoardNotes';
 import './reading-orbit.css';
 
 export interface TocHeading {
-  readonly id: string; readonly title: string; readonly isFormula?: boolean; readonly depth?: number; readonly state?: PulseConcept['state'];
+  readonly id: string; readonly title: string; readonly isFormula?: boolean;
+  readonly depth?: number; readonly state?: PulseConcept['state'];
 }
-const FONT_LABELS = { sm: ['A-', '缩小字号'], md: ['A', '标准字号'], lg: ['A+', '放大字号'] } as const;
 
 export function useReadingAidBlock(container: RefObject<HTMLElement | null>, enabled: boolean, sourceKey: string, selected?: string) {
   const [current, setCurrent] = useState<{ key: string; id: string }>();
@@ -112,25 +112,14 @@ export function openReadingAid(address: ReadingAidAddress, selection: ReadingAid
   if (anchor) openReferenceWorkslot({ readingAid: { ...selection, address, anchor } });
 }
 
-export function ReadingTocRail({ pageId, items, activeId, fontSize, narrow, onFontSize, onNarrowChange, reading }: {
+export function ReadingTocRail({ pageId, items, activeId, reading }: {
   pageId?: string;
-  items: readonly TocHeading[]; activeId?: string; fontSize: 'sm' | 'md' | 'lg'; narrow: boolean;
+  items: readonly TocHeading[]; activeId?: string;
   reading?: { address: ReadingAidAddress; links: ReadingAidLinks };
-  onFontSize: (size: 'sm' | 'md' | 'lg') => void; onNarrowChange: (narrow: boolean) => void;
 }) {
   return (
-    <aside className="ro-rail" aria-label="本章脉络与排版控制">
-      <div className="ro-head">
-        <span className="ro-title">本章脉络</span>
-        <div className="ro-bar" role="toolbar" aria-label="字号与栏宽">
-          {(['sm', 'md', 'lg'] as const).map(sz => (
-            <button key={sz} type="button" className="m3-chip m3-chip--interactive ro-type-btn"
-              aria-pressed={fontSize === sz} aria-label={FONT_LABELS[sz][1]} onClick={() => onFontSize(sz)}>{FONT_LABELS[sz][0]}</button>
-          ))}
-          <button type="button" className="m3-chip m3-chip--interactive ro-type-btn"
-            aria-pressed={narrow} aria-label="切换窄栏阅读" onClick={() => onNarrowChange(!narrow)}>窄栏</button>
-        </div>
-      </div>
+    <aside className="ro-rail" aria-label="本章脉络">
+      <span className="ro-title">本章脉络</span>
       {pageId && <BoardNotes key={pageId} id={pageId} mode="rail" />}
       <ol className="ro-toc-list">{items.map(item => (
         <li key={item.id} data-depth={Math.min(2, item.depth ?? 0)}>

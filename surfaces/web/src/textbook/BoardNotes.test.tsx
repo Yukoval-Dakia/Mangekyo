@@ -6,6 +6,7 @@ import { UnifiedCaptureSheet } from '../ui/UnifiedCaptureSheet';
 import { BacktraceSlotView } from '../shell/BacktraceSlotView';
 import { BoardAnchors, BoardNotes } from './BoardNotes';
 import { ReadingTocRail } from './ReadingOrbitRail';
+import { TextbookWorkspace } from './TextbookWorkspace';
 import { BodyView } from './blocks';
 
 afterEach(() => {
@@ -38,14 +39,15 @@ it.each(['accept', 'reject'])('MAN-109 · 边注轨安静呈现提议，处理 %
     links = url.endsWith('/accept') ? [{ ...link, edgeId: 'edge', undoToken: 'token' }] : [];
     return Response.json({ status: 'saved' });
   }));
-  const view = await mountComponent(<ReadingTocRail pageId="page" items={[]} fontSize="md" narrow={false}
-    onFontSize={vi.fn()} onNarrowChange={vi.fn()} />);
+  const view = await mountComponent(<ReadingTocRail pageId="page" items={[]} />);
   const click = async (label: string) => {
     await clickElement([...view.container.querySelectorAll('button')].find(el => el.textContent?.includes(label))!);
     await flushMicrotasks();
   };
   try {
-    expect(view.container.querySelectorAll('.ro-rail .board-notes')).toHaveLength(1);
+    const rail = view.container.querySelector('aside[aria-label="本章脉络"]')!;
+    expect(rail.querySelectorAll('.board-notes')).toHaveLength(1);
+    expect([...rail.querySelectorAll('button')].some(b => /^(A[-+]?|窄栏)$/.test(b.textContent))).toBe(false);
     expect(view.container.querySelector('dialog')).toBeNull();
     await click(decision === 'accept' ? '采纳' : '忽略');
     expect(actions).toEqual(['/api/proposals/p/' + decision]);
@@ -91,6 +93,29 @@ it('MAN-109 · 空列表持续轮询新提议，且概念中心保留章节目�
     await rail.unmount();
     vi.useRealTimers();
   }
+});
+
+it('MAN-356 · 章节工具切换实际阅读字号与栏宽，Escape 关闭并回焦', async ({ onTestFinished }) => {
+  const page = { id: 'page', kind: 'textbook', title: '数列', rev: 1, blocks: [], preExamCalmShield: true };
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(page)));
+  const { container, unmount } = await mountComponent(<TextbookWorkspace pages={[page]} />);
+  onTestFinished(unmount);
+  const main = container.querySelector('main')!;
+  const more = container.querySelector('.tb-topbar button[aria-label="更多章节工具"]')!;
+  await clickElement(more);
+  const control = (label: string) => container.querySelector(`.tb-topbar .tb-menu button[aria-label="${label}"]`)!;
+  for (const [label, size] of [['放大字号', 'lg'], ['缩小字号', 'sm'], ['标准字号', 'md']] as const) {
+    await clickElement(control(label));
+    expect([main.dataset.fontSize, control(label).getAttribute('aria-pressed')]).toEqual([size, 'true']);
+  }
+  for (const narrow of [true, false]) {
+    await clickElement(control('切换窄栏阅读'));
+    expect(main.hasAttribute('data-narrow')).toBe(narrow);
+    expect(control('切换窄栏阅读').getAttribute('aria-pressed')).toBe(String(narrow));
+  }
+  await act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
+  expect(more.getAttribute('aria-expanded')).toBe('false');
+  expect(document.activeElement).toBe(more);
 });
 
 it('MAN-347 · 板书锚点渲染两种行内公式，展开图片保留原始摘要', async ({ onTestFinished }) => {

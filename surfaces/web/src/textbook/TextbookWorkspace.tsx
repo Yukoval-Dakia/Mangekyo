@@ -15,6 +15,7 @@ import { parseQuickPaperResponse } from '../shared/safe-values';
 import { openDeskLens } from '../shell/desk-lens-events';
 import { isImeComposing } from '../ui';
 import { SelectionAskBar } from '../ui/DeepWorkKit.tsx';
+import { DESKTOP_QUERY } from '../ui/DialogHost';
 import { Disclosure } from '../ui/Disclosure';
 import { showUndoToast } from '../ui/UndoToast.tsx';
 import {
@@ -41,6 +42,7 @@ import {
 import { useEditor } from './useEditor.ts';
 import './textbook.css';
 
+const FONT_LABELS = { sm: ['A-', '缩小字号'], md: ['A', '标准字号'], lg: ['A+', '放大字号'] } as const;
 type PageRef = { id: string; title: string };
 const ASSIST_MSG: Record<TextbookAssistAction, string> = {
   analogy: '已补充直觉例子', interactive_lab: '已插入互动图解',
@@ -250,7 +252,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
   const zoomLevel = manualZoom ?? (address.warmStart ? 0 : page?.elastic?.recommendedZoom ?? 1);
   const autoThinNote = manualZoom === undefined ? page?.elastic?.autoThinSummary : undefined;
   const canAnchor = !pinned && page?.purpose?.some(p => p === 'teaching' || p === 'all');
-  const [fontSize, setFontSize] = useState<'sm' | 'md' | 'lg'>('md');
+  const [fontSize, setFontSize] = useState<keyof typeof FONT_LABELS>('md');
   const [narrow, setNarrow] = useState(false);
   const [menu, setMenu] = useState<'chapter' | 'more' | null>(null);
   const [query, setQuery] = useState('');
@@ -258,6 +260,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
   const [scrollTarget, setScrollTarget] = useState<string | null>(null);
   const [concepts, setConcepts] = useState<readonly TextbookLinkedConcept[]>([]);
   const [pickerAnchor, setPickerAnchor] = useState<string | null | undefined>(undefined);
+  const topbar = useRef<HTMLDivElement>(null);
   const container = useRef<HTMLElement>(null);
   const form = useRef<HTMLElement>(null);
   const [speech, setSpeech] = useState<{ status: SpeechStatus; anchor: SpeechQueueItem | null; hint: string }>({
@@ -269,6 +272,27 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
     onStatus: status => setSpeech(prev => ({ ...prev, status })),
     onError: hint => setSpeech(prev => ({ ...prev, status: 'idle', hint })),
   }), []);
+
+  useEffect(() => {
+    if (!menu) return;
+    const popover = topbar.current?.querySelector('.tb-popover[data-open]');
+    const closeOutside = (event: Event) => {
+      if (event.target instanceof Node && !popover?.contains(event.target)) setMenu(null);
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      setMenu(null);
+      popover?.querySelector('button')?.focus();
+    };
+    document.addEventListener('pointerdown', closeOutside);
+    document.addEventListener('focusin', closeOutside);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside);
+      document.removeEventListener('focusin', closeOutside);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [menu]);
 
   useEffect(() => () => voice.stop(), [voice]);
   useEffect(() => {
@@ -427,7 +451,11 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
   };
   const interruptSpeech = () => {
     const at = voice.interrupt();
-    if (!at || !page) return;
+    // A modal companion would cover the resume and pin actions on smaller screens.
+    if (at && window.matchMedia?.(DESKTOP_QUERY).matches) askAboutSegment(at);
+  };
+  const askAboutSegment = (at: SpeechQueueItem) => {
+    if (!page) return;
     const block = page.blocks.find(item => item.id === at.blockId);
     openDeskLens('companion', {
       title: page.title, conceptId: page.id, conceptTitle: page.title, itemId: at.blockId,
@@ -500,11 +528,14 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
 
   return (
     <>
-      <div className="tb-topbar" role="region" aria-label="章节导航与阅读模式">
+      <div ref={topbar} className="tb-topbar" role="region" aria-label="章节导航与阅读模式">
         <div className="tb-topbar-left">
-          <a className="tb-crumb-back" href="/textbooks">‹ 活教材书架</a>
+          <a className="tb-crumb-back" href="/textbooks" aria-label="‹ 活教材书架">
+            ‹ <span className="tb-long-label">活教材</span>书架
+          </a>
           {pages.length > 1 && (
-            <Disclosure className="tb-popover" variant="inline" summary="切换章节" triggerClassName="tb-bar-btn"
+            <Disclosure className="tb-popover" variant="inline" triggerClassName="tb-bar-btn"
+              triggerLabel="切换章节" summary={<><span className="tb-long-label">切换</span>章节</>}
               open={menu === 'chapter'} onOpenChange={o => setMenu(o ? 'chapter' : null)}>
               <div className="tb-menu tb-chapter-menu">
                 <input type="search" aria-label="查找章节" placeholder="搜索章节…" value={query} onChange={e => setQuery(e.target.value)} />
@@ -516,24 +547,8 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
             </Disclosure>
           )}
         </div>
-        <TextbookZoomRail zoomLevel={zoomLevel} onZoomChange={setZoomLevel} />
+        <TextbookZoomRail compact zoomLevel={zoomLevel} onZoomChange={setZoomLevel} />
         <div className="tb-topbar-actions">
-          <div className="tb-speech" role="group" aria-label="语音伴读">
-            {speech.status === 'playing' ? (
-              <button type="button" className="m3-btn m3-btn--tonal m3-btn--sm" onClick={interruptSpeech}>暂停 · 插话</button>
-            ) : (
-              <button type="button" className="m3-btn m3-btn--text m3-btn--sm" disabled={!ready || pinned}
-                title="只朗读屏幕上的教材，不写入掌握度"
-                onClick={() => speech.status === 'interrupted' ? voice.resume() : startSpeech()}>
-                {speech.status === 'interrupted' ? '继续伴读' : '伴读'}
-              </button>
-            )}
-            {speech.status === 'interrupted' && speech.anchor && (
-              <button type="button" className="m3-btn m3-btn--text m3-btn--sm" disabled={!editable || busy}
-                onClick={() => void pinSpeechSegment()}>钉回该段</button>
-            )}
-            {speech.hint && <span className="tb-speech-hint" role="status">{speech.hint}</span>}
-          </div>
           <button type="button" className="m3-btn m3-btn--tonal m3-btn--sm" disabled={!page} onClick={() => page && openDeskLens(
             'companion', { title: page.title, conceptId: page.id, conceptTitle: page.title, summary: pageExcerpt.slice(0, 180) },
           )}>问同伴</button>
@@ -541,6 +556,19 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
             <Disclosure className="tb-popover tb-popover--end" variant="inline" summary="⋯" triggerLabel="更多章节工具"
               triggerClassName="m3-btn m3-btn--text m3-btn--sm" open={menu === 'more'} onOpenChange={o => setMenu(o ? 'more' : null)}>
               <div className="tb-menu">
+                <div className="tb-menu-label">阅读排版</div>
+                <div className="tb-typeset" role="group" aria-label="字号与栏宽">
+                  {(['sm', 'md', 'lg'] as const).map(size => (
+                    <button key={size} type="button" aria-label={FONT_LABELS[size][1]} aria-pressed={fontSize === size}
+                      onClick={() => setFontSize(size)}>{FONT_LABELS[size][0]}</button>
+                  ))}
+                  <button type="button" aria-label="切换窄栏阅读" aria-pressed={narrow}
+                    onClick={() => setNarrow(!narrow)}>窄栏</button>
+                </div>
+                {speech.status === 'idle' && (
+                  <button type="button" disabled={!ready || pinned} title="只朗读屏幕上的教材，不写入掌握度"
+                    onClick={() => { setMenu(null); startSpeech(); }}>语音伴读</button>
+                )}
                 {editable && <div className="tb-menu-label">插入段落</div>}
                 {editable && Object.entries(newBodies).map(([key, body]) => (
                   <button key={key} type="button" onClick={() => start(
@@ -564,6 +592,23 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
             </Disclosure>
           )}
         </div>
+        {(speech.status !== 'idle' || speech.hint) && (
+          <div className="tb-speech" role="group" aria-label="语音伴读">
+            {speech.status === 'playing' ? (
+              <button type="button" className="m3-btn m3-btn--tonal m3-btn--sm" onClick={interruptSpeech}>暂停 · 插话</button>
+            ) : speech.status === 'interrupted' && (
+              <button type="button" className="m3-btn m3-btn--text m3-btn--sm" disabled={!ready || pinned}
+                onClick={() => voice.resume()}>继续伴读</button>
+            )}
+            {speech.status === 'interrupted' && speech.anchor && <>
+              <button type="button" className="m3-btn m3-btn--text m3-btn--sm" disabled={!editable || busy}
+                onClick={() => void pinSpeechSegment()}>钉回该段</button>
+              <button type="button" className="tb-speech-ask m3-btn m3-btn--text m3-btn--sm"
+                onClick={() => speech.anchor && askAboutSegment(speech.anchor)}>就此插话</button>
+            </>}
+            {speech.hint && <span className="tb-speech-hint" role="status">{speech.hint}</span>}
+          </div>
+        )}
       </div>
       <div className="tb-reading-layout">
         <main ref={container} data-ask-scope="" data-page-rev={page?.rev} data-reading-source={id}
@@ -661,7 +706,7 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
           <ReadingTocRail {...(page && canAnchor && !calmShield && { pageId: page.id })}
             items={tocItems} {...(blockId || address.block ? { activeId: 'tb-' + (blockId || address.block) } : {})}
             {...(aidAddress && links ? { reading: { address: aidAddress, links } } : {})}
-            fontSize={fontSize} narrow={narrow} onFontSize={setFontSize} onNarrowChange={setNarrow} />
+          />
         )}
       </div>
     </>
