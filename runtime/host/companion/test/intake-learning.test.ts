@@ -143,14 +143,17 @@ it('upgrades retained originals once and protects private annotations and one-tu
     });
     expect(sealedRes.status).toBe(201);
     const sealed = (await sealedRes.json()) as IntakeMetadata;
-    expect(sealed.title).toBe('【考后封存】月考数学');
-    expect((await api('POST', `/api/materials/${sealed.id}/enable-learning`, { expectedRev: sealed.revision })).status).toBe(409);
-    const unsealed = await api('POST', `/api/materials/${sealed.id}/enable-learning`, {
-      expectedRev: sealed.revision,
-      unsealConfirmed: true,
+    const endpoint = `/api/materials/${sealed.id}/enable-learning`;
+    const choice = { expectedRev: sealed.revision, expectedMaterialRev: sealed.materialRev, unsealConfirmed: true };
+    expect((await api('POST', endpoint, choice)).status).toBe(409);
+    expect((await api('PUT', `/api/workspace/access/records/${sealed.id}`, { expectedRev: sealed.materialRev, enabled: true })).status).toBe(409);
+    const submit = (backgroundResearch: boolean) => api('POST', endpoint, { ...choice, teachingConfirmed: true, backgroundResearch });
+    const responses = await Promise.all([submit(true), submit(false)]);
+    expect(responses.map(r => r.status).sort()).toEqual([200, 409]);
+    const accepted = responses[0]!.status === 200;
+    expect((await submit(accepted)).body).toMatchObject({
+      revision: 3, materialRev: 2, teaching: true, purposePreset: 'learning', backgroundResearch: accepted ? 'allowed' : 'private',
     });
-    expect(unsealed.status).toBe(200);
-    expect(unsealed.body).toMatchObject({ id: sealed.id, purposePreset: 'learning', teaching: true });
     const signed = await citation(learned.body.revision);
     expect(signed.status).toBe(201);
     const pending = await start('revoked-before-send', { ...attachment, selection: { materialRev: signed.body.materialRev,

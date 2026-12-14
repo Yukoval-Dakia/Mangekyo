@@ -1,7 +1,7 @@
 import { defineCommand } from '@mangekyo/kernel';
 import {
   intakeDocument, intakeFactType, intakeResearchPermission, intakeResearchPurpose, IntakeResearchConflict,
-  materialType, setIntakeResearchCommand,
+  isSealedIntake, materialType, setIntakeResearchCommand,
 } from '../views/intake-document.ts';
 
 export default defineCommand({
@@ -13,9 +13,11 @@ export default defineCommand({
     const fact = await ctx.read.fact(input.intakeId, { mode: 'following' });
     if (material.type !== materialType || fact.type !== intakeFactType || fact.ref.rev !== input.expectedRev)
       throw new IntakeResearchConflict('原件版本已变更，请刷新后重试。');
-    const { materialId, extraction, purposePreset } = intakeDocument(fact.value);
+    const { materialId, extraction, purposePreset, title } = intakeDocument(fact.value);
     if (extraction.status === 'pending')
       throw new IntakeResearchConflict('当前原件正在识别中，请等待本轮识别完成后再调整后台用途。');
+    if (input.enabled && isSealedIntake(title) && purposePreset !== 'learning')
+      throw new IntakeResearchConflict('请先核对封存材料的用途。');
     if (input.enabled && purposePreset === 'turn_only')
       throw new IntakeResearchConflict('仅本轮使用的原件不能开放后台用途。');
     if (materialId !== input.materialId || (input.enabled && purposePreset !== 'learning' && (extraction.status !== 'corrected' || extraction.method !== 'learner')))

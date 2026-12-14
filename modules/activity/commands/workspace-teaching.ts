@@ -1,4 +1,5 @@
 import { defineCommand, type FactWrite } from '@mangekyo/kernel';
+import { IntakeLearningConflict, isSealedIntake } from '@mangekyo/module-capture/views/intake-document';
 import intake from '@mangekyo/module-capture/facts/intake';
 import { materialType, storagePurpose } from '../views/library-values.ts';
 import { studyTurn, turnResearchPurpose } from '../views/turn-values.ts';
@@ -34,8 +35,12 @@ export default defineCommand({
     if ('intakeId' in input && input.intakeId !== undefined) {
       if (current.type !== materialType) throw new Error('只有材料可以关联交入记录。');
       const intakeFact = await ctx.read.fact(input.intakeId, { mode: 'following' });
-      if (intakeFact.type !== intake.type || intake.schema.parse(intakeFact.value).materialId !== current.ref.id) {
+      const doc = intakeFact.type === intake.type && intake.schema.parse(intakeFact.value);
+      if (!doc || doc.materialId !== current.ref.id) {
         throw new Error('材料与交入记录不匹配。');
+      }
+      if (input.enabled && isSealedIntake(doc.title) && doc.purposePreset !== 'learning') {
+        throw new IntakeLearningConflict('请在原件详情中核对用途并确认解封。');
       }
       targets.push(intakeFact);
     }

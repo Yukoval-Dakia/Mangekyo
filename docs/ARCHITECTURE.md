@@ -387,6 +387,11 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
   第 8 项的 `runtime/host/research/faculty-budget.ts` 在模型发送前用内核效果记录登记费用上界，按学习者和宿主本地自然日累计。
 - **随处交入（MAN-81）**　第 4 项由 `runtime/host/core/intake-link.ts` 保存公开链接原件，读取沿用知识层显式授权入口。
   第 7 项由 `surfaces/web/src/ui/UnifiedCaptureSheet.tsx` 统一全局、材料与交入页。
+- **封存件解封（MAN-408）**　第 4 项由 `surfaces/web/src/{intake,IntakeLearningConsent}.tsx` 展示原件与用途。
+  `runtime/host/core/{intake,intake-vision}.ts` 校验识别接收方与授权代次，排队后不改投其他模型。
+  `modules/capture/commands/{enable-intake-learning,set-intake-research}.ts` 核对版本，教学覆盖原件和文档，可选后台教研只授权文档。
+  `modules/activity/commands/workspace-teaching.ts` 阻止从工作区绕过解封。
+  第 3 项 `runtime/host/research/{research,event-hooks,faculty-wake}.ts` 按文档教研权限唤醒。
 - **交入标题与教材排版（MAN-274）**　第 4 项交入入口与 Web 共用 `surfaces/shared/presentation/intake-title.ts` 读取笔记首行标题。
   第 6 项 `math-text.tsx` 经 `surfaces/web/src/math-blocks.ts` 识别数学定界符，仅在活教材正文启用裸公式修复。
 - **主观题批改（MAN-274）**　第 1 项 `provider-settings.ts` 统一判定本机无密钥模型，并为每个模型投影 `localZeroCost`。

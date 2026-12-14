@@ -4,6 +4,7 @@ import { saveOriginalAnswer } from './original-answer';
 import { ApiError, api, apiFetch, requestId, type Settings } from './api';
 import { EraseOriginal } from './erasure';
 import { Icon } from './icons';
+import { IntakeLearningConsent, type UnsealChoice } from './IntakeLearningConsent';
 import { IntakeQuestionCards } from './IntakeQuestionCards';
 import MathText from './math-text';
 import { scrollToQuote } from './passage-anchor';
@@ -47,6 +48,7 @@ type SchoolPulseMeta = Readonly<{
 }>;
 type SchoolPulseDrafts = SchoolPulseMeta & { questions: readonly unknown[] };
 export type IntakeMetadata = {
+  materialRev?: number; needsVision?: boolean;
   kind?: 'voice' | 'url'; blocks?: readonly { id: string; text: string }[]; hasAudio?: boolean;
   captureReceipt?: CaptureReceiptData;
   learnerNote?: string; purposePreset?: 'save_only' | 'learning' | 'turn_only'; revision: number; teaching?: boolean;
@@ -157,6 +159,7 @@ function OriginalDetails({
 
   const latest = useRef(receipt);
   const readGen = useRef(0);
+  const originalRef = useRef<HTMLAnchorElement>(null);
   const fulltextRef = useRef<HTMLDivElement | null>(null);
   const appendInput = useRef<HTMLInputElement>(null);
   const correctionIntent = useRef<{ text: string; revision: number; requestId: string } | null>(null);
@@ -170,13 +173,13 @@ function OriginalDetails({
   const canEnableLearning = isSaveOnlyLocked && !isSealedExam;
   const isScan = metadata?.original.mediaType === 'application/pdf' || metadata?.original.mediaType.startsWith('image/');
   useEffect(() => {
-    if ((!canEnableLearning && !canUnseal) || !isScan || metadata?.fullText?.trim()) return;
+    if (!canEnableLearning || !isScan || metadata?.fullText?.trim()) return;
     return abortable(
       signal => api<{ visionRecipient?: string }>('/intake/options', { signal }),
       o => setVisionRecipient(o.visionRecipient ?? ''),
       () => setVisionRecipient(undefined),
     );
-  }, [canEnableLearning, canUnseal, isScan, metadata?.fullText]);
+  }, [canEnableLearning, isScan, metadata?.fullText]);
   const refParams = new URLSearchParams(typeof location === 'undefined' ? '' : location.search);
   const ownRef = refParams.get('ownRef');
   const refParam = ownRef ?? refParams.get('ref');
@@ -298,8 +301,11 @@ function OriginalDetails({
     'research', '/research-permission', 'PUT', m => ({ expectedRev: m.revision, enabled }),
     { conflict: '原件版本已更新。请核对最新状态后重试。', fallback: '后台用途未更新，请重试。' },
   );
-  const enableLearning = (unseal = false) => (unseal ? canUnseal : canEnableLearning) && mutate(
-    'learning', '/enable-learning', 'POST', m => ({ expectedRev: m.revision, ...(unseal ? { unsealConfirmed: true } : {}) }),
+  const enableLearning = (unseal?: UnsealChoice) => (unseal ? canUnseal : canEnableLearning) && mutate(
+    'learning', '/enable-learning', 'POST', m => ({
+      expectedRev: m.revision,
+      ...(unseal && { ...unseal, unsealConfirmed: true, teachingConfirmed: true, expectedMaterialRev: m.materialRev }),
+    }),
     { reload: true, notifyChanged: true, useApiMessage: true, fallback: '学习用途未能更新，请重试。' },
   );
   const retryVision = (page?: number) => mutate(
@@ -473,7 +479,7 @@ function OriginalDetails({
           <h2>原件与识别文字</h2>
           <p>{orig.name} · {typeLabel(orig.mediaType)} · {fileSizeText}</p>
         </div>
-        <a className="tonal-button" href={`/api/materials/${encodedId}/original`} download={orig.name}><Icon name="document" /> 下载原件</a>
+        <a ref={originalRef} className="tonal-button" href={`/api/materials/${encodedId}/original`} download={orig.name}><Icon name="document" /> 下载原件</a>
       </header>
       {metadata.teaching && metadata.purposePreset === 'learning' && board && (
         <section aria-label="课堂原图锚点">
@@ -519,7 +525,7 @@ function OriginalDetails({
                 {busyAction === `page:${currentPage}` ? `正在重试第 ${currentPage} 页…` : `重试第 ${currentPage} 页`}
               </button>
             )}
-            {pageCount < 6 && <>
+            {!canUnseal && pageCount < 6 && <>
               <input ref={appendInput} type="file" accept=".png,.jpg,.jpeg,.webp,.heic,.heif,.avif,.tif,.tiff" multiple hidden
                 onChange={e => {
                   const files = Array.from(e.target.files ?? []);
@@ -567,10 +573,15 @@ function OriginalDetails({
           )}
         </div>
       )}
-      {canUnseal && actionPanel(
-        'learning', '正在解封…', '我准备好了，解封复盘', () => void enableLearning(true),
-        '这份试卷正安静地收在考后封存盒里，不会被主动推送。等你调整好节奏、想回头复盘时，点击下方即可温和解封。',
-      )}
+      {canUnseal && <>
+        <IntakeLearningConsent key={`${metadata.materialRev}:${metadata.revision}`} material={metadata} busy={isBusy}
+          onConfirm={choice => void enableLearning(choice)}
+          onView={() => {
+            setDisclosure({ open: true, jump: readingJump });
+            requestAnimationFrame(() => (fulltextRef.current ?? originalRef.current)?.focus());
+          }} />
+        <Err msg={actionErr.learning} />
+      </>}
       {canEnableLearning && actionPanel('learning', '正在更新…', '用于学习并识别', () => void enableLearning(), undefined, learningHint)}
       {isScan && !metadata.fullText?.trim() && <>
         <button type="button" className="text-button" onClick={() => void copyPageAnchor(currentPage)}>复制第 {currentPage} 页出处</button>
@@ -602,7 +613,7 @@ function OriginalDetails({
           <button type="button" className="text-button" aria-pressed={plainSelection} onClick={() => setPlainSelection(v => !v)}>
             {plainSelection ? '显示排版' : '按原文选段'}
           </button>
-          <div ref={fulltextRef} className="intake-fulltext formatted-reply"
+          <div ref={fulltextRef} tabIndex={-1} className="intake-fulltext formatted-reply"
             data-ask-scope data-source-id={metadata.id} data-page-rev={metadata.revision}>
             {readingResume ? (
               <ReadingText text={metadata.fullText} scope={readingScope(id)} plain={plainSelection}
@@ -655,12 +666,13 @@ function OriginalDetails({
         <div className="intake-research">
           <label>
             <input type="checkbox" checked={metadata.backgroundResearch !== 'private'}
-              disabled={isBusy || metadata.backgroundResearch === 'all'}
-              onChange={e => void changeResearch(e.target.checked)} />{' '}允许教研团使用修改后的文字
+              disabled={isBusy || ex.status === 'pending' || metadata.backgroundResearch === 'all'}
+              onChange={e => void changeResearch(e.target.checked)} />{' '}允许后台教研使用文档及其中的文字
           </label>
           <p className="field-help">
             {metadata.backgroundResearch === 'all' ? '这份原件已设置为全部用途。' :
-              (metadata.backgroundResearch === 'private' ? '开启后，' : '') + '教研团会按你修改后的文字继续帮你整理。'}
+              ex.status === 'pending' ? '本轮识别结束后可调整后台教研权限。' :
+              metadata.backgroundResearch === 'private' ? '后台教研未开启。' : '教研团可整理文档中的文字。取消勾选即可撤回。'}
           </p>
           {busyAction === 'research' && <p className="field-help" role="status">正在更新用途…</p>}
           <Err msg={actionErr.research} />

@@ -60,7 +60,7 @@ import {
   openIntakeObjects, readPendingIntakeWork, runPendingIntakeWork, sameIntakeWorkSnapshot, StoppedIntakeWork,
 } from './intake-lifecycle.ts';
 import {
-  completeVisionIntake, enqueueVisionIntake, resolveVisionIntakeConfig,
+  completeVisionIntake, enqueueVisionIntake, resolveVisionIntakeTarget, visionConsentKey,
   type VisionIntakeInput, type VisionOcrCallTelemetry,
 } from './intake-vision.ts';
 import { openIntakeLink } from './intake-link.ts';
@@ -199,6 +199,8 @@ const translateIntakeVisionRetryError = translateWith({
   revConflict: '原文版本已经变更，请刷新后再重试视觉识别。', duplicateCommand: '同一个重试标识已经用于不同请求。',
 });
 const translateIntakeResearchError = translateWith({
+  duplicateCommand: '这份材料已提交了不同的用途选择，请刷新后核对。',
+  revConflict: '材料或文档已更新，请刷新后核对。',
   conflict: err => (err instanceof IntakeResearchConflict || err instanceof IntakeLearningConflict ? err.message : null),
 });
 
@@ -277,7 +279,7 @@ export function openIntake(
   );
   const metadataFor = async (materialId: string, watermark?: string) => {
     const f = await readFacts(materialId, watermark, true);
-    return { ...projectFacts(f), teaching: f.teaching, captureReceipt: f.captureReceipt! };
+    return { ...projectFacts(f), materialRev: f.material.ref.rev, teaching: f.teaching, captureReceipt: f.captureReceipt! };
   };
   const metadataOrNull = (materialId: string, watermark: string) =>
     metadataFor(materialId, watermark).catch(e => (e instanceof RequestError && e.status === 404 ? null : Promise.reject(e)));
@@ -591,6 +593,9 @@ export function openIntake(
           return saved;
         }
         await host.lockedTx(async tx => {
+          if (data.visionConsent && data.visionConsent !== visionConsentKey(await resolveVisionIntakeTarget())) {
+            throw new IntakeLearningConflict('识别接收方或授权已变化，请重新核对。');
+          }
           const cmd = (phase: 'authorize' | 'activate', expectedRev: number) => ({
             purpose: intakePurpose,
             type: enableIntakeLearningCommand,
@@ -649,8 +654,9 @@ export function openIntake(
 const cardRouteRegex = new RegExp(`^/api/materials/(${ulidPattern})/(question-cards|confirm-drafts)$`);
 
 export async function intakeOptions() {
-  const vision = await resolveVisionIntakeConfig();
-  const options = { mineru: Boolean(mineruToken()), visionOcr: Boolean(vision) };
+  const target = await resolveVisionIntakeTarget();
+  const vision = target?.config;
+  const options = { mineru: Boolean(mineruToken()), visionOcr: Boolean(vision), visionConsent: visionConsentKey(target) };
   if (!vision || !URL.canParse(vision.baseUrl)) return options;
   const { hostname } = new URL(vision.baseUrl);
   const host = normalizeHost(hostname);

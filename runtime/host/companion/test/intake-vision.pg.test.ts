@@ -6,7 +6,11 @@ import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/le
 import { intakeIdFor } from '../../core/intake-lifecycle.ts';
 import { visionIntakeRoute } from '../../core/intake-vision.ts';
 import { openVisionIntakeWork } from '../../core/intake-vision.ts';
-import { openIntake, type IntakeMetadata } from '../../core/intake.ts';
+import { intakeOptions, openIntake, type IntakeMetadata } from '../../core/intake.ts';
+import { createStudioCommandHooks } from '../../core/command-hooks.ts';
+import { enqueueFacultyFactWakes, readFacultyWakeEvent } from '../../research/faculty-wake.ts';
+import { onLearningChanges } from '../../research/event-hooks.ts';
+import { openResearch } from '../../research/research.ts';
 import { studioLearner } from '../../core/identity.ts';
 import { boardNotes } from '../../knowledge/board-notes.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
@@ -222,5 +226,89 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     expect((await post('erasure', { requestId: 'mp-erase', expectedRev: retried.revision, confirmation: 'permanently-delete-original' })).status).toBe(200);
     expect((await fetch(`${origin}/api/materials/${receipt.id}`)).status).toBe(404);
     expect((await openTransparency(db).aiActivity()).usage.recentCalls.every(c => !(c.label === 'vision-ocr' && c.ownerId === receipt.id))).toBe(true);
+  });
+
+  it('封存扫描件必须确认当前接收方，重复提交只排一次，换路由后不向新模型发送', async () => {
+    setModel('group/powerful');
+    const { receipt } = await postForm('/api/intake', uploadForm({
+      requestId: 'sealed-vision', title: '【考后封存】扫描卷', deletionWatermark: await watermark(),
+    }, [{ filename: 'scan.png', content: png, mediaType: 'image/png' }]));
+    const id = intakeIdFor(factId(receipt.id));
+    const submit = (visionConsent?: string, target = intake) => target.enableLearning(receipt.id, {
+      expectedRev: receipt.revision, expectedMaterialRev: receipt.materialRev, unsealConfirmed: true,
+      teachingConfirmed: true, backgroundResearch: false, visionConsent,
+    });
+    const history = async () => (await db.query(
+      "SELECT purpose,data->>'purposePreset' AS preset FROM fact_revs WHERE fact_id=$1 ORDER BY rev", [id],
+    )).rows;
+    const initial = { purpose: ['storage'], preset: 'save_only' };
+    const granted = { purpose: ['storage', 'teaching'], preset: 'learning' };
+    const consent = (await intakeOptions()).visionConsent;
+    await expect(submit()).rejects.toMatchObject({ status: 409 });
+    setModel('group/another-vision-model');
+    await expect(submit(consent)).rejects.toMatchObject({ status: 409 });
+    expect(await history()).toEqual([initial]);
+    setModel('group/powerful');
+    const [capture, content] = await loadStudioTestModules('capture', 'content');
+    const broken = openIntake(db, capture, content, {
+      async onFactsChanged(_tx, _tick, changes) {
+        if (changes.some(change => change.kind === 'correct')) throw Error('rollback');
+      },
+    });
+    await expect(submit(consent, broken)).rejects.toThrow('rollback');
+    expect(await history()).toEqual([initial]);
+    expect(await intake.metadata(receipt.id)).toMatchObject({ materialRev: 1, teaching: false });
+    const work = async () => (await db.query('SELECT generation FROM work WHERE slot_key=$1', [id])).rows;
+    expect(await work()).toEqual([]);
+    await Promise.all([submit(consent), submit(consent)]);
+    expect(await history()).toEqual([initial, { ...granted, preset: 'save_only' }, granted]);
+    expect(await work()).toEqual([{ generation: '1' }]);
+    const requests = modelRequests.length;
+    setModel('group/another-vision-model');
+    await openVisionIntakeWork(db, intake, { fallbackExtractLocal: localOk }).execute(await workFor());
+    expect(modelRequests).toHaveLength(requests);
+    expect(await intake.metadata(receipt.id)).toMatchObject({ intakeStatus: 'fallback', backgroundResearch: 'private' });
+  });
+
+  it('全局教研开启仍按封存件用途排队，撤回后旧授权重放不能重新开放', async () => {
+    const [capture, content, activity, companion] = await loadStudioTestModules('capture', 'content', 'activity', 'companion');
+    const research = openResearch(db, activity, companion, { route: 'isolated', cost: 0, async sample() { throw Error(); } });
+    await research.configure({ requestId: 'enable-research', revision: 0, enabled: true });
+    const host = openIntake(db, capture, content, createStudioCommandHooks({
+      async afterFactsChanged(tx, tick, changes) {
+        await research.activityChanged(tx, tick, changes);
+        await enqueueFacultyFactWakes(tx, tick, changes);
+        await onLearningChanges(tx, tick, changes);
+      },
+    }));
+    const queue = async () => (await db.query<{ slot_type: string; generation: string }>(
+      'SELECT slot_type, generation FROM work ORDER BY id',
+    )).rows;
+    const generation = (rows: Awaited<ReturnType<typeof queue>>) =>
+      Number(rows.find(row => row.slot_type === 'companion.researchWake')?.generation);
+    const before = await queue();
+    for (const backgroundResearch of [false, true]) {
+      const saved = await host.capture({ requestId: 'sealed-' + backgroundResearch, deletionWatermark: await watermark(), title: '【考后封存】复盘',
+        filename: 'exam.txt', bytes: Buffer.from('原文'), purposePreset: 'save_only' });
+      if (!('id' in saved)) throw Error();
+      const id = intakeIdFor(factId(saved.id));
+      const choice = { expectedRev: 1, expectedMaterialRev: 1, teachingConfirmed: true, unsealConfirmed: true, backgroundResearch };
+      const enable = () => host.enableLearning(saved.id, choice);
+      await expect(host.enableLearning(saved.id, { ...choice, expectedMaterialRev: 2 })).rejects.toMatchObject({ status: 409 });
+      expect(await queue()).toEqual(before);
+      const learned = await enable();
+      const event = () => db.snapshot({ learner: studioLearner }, tx => readFacultyWakeEvent(tx, 'intake.authorized', id));
+      expect(Boolean(await event())).toBe(backgroundResearch);
+      if (!backgroundResearch) expect(await queue()).toEqual(before);
+      else {
+        const pending = await queue();
+        expect(pending).toHaveLength(before.length + 1);
+        expect(generation(pending)).toBe(generation(before) + 1);
+        await host.setResearch(saved.id, { expectedRev: learned.revision, enabled: false });
+        expect(await event()).toBeUndefined();
+        expect(await enable()).toMatchObject({ revision: 4, backgroundResearch: 'private' });
+        expect(await queue()).toEqual(pending);
+      }
+    }
   });
 });

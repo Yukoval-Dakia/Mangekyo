@@ -138,6 +138,9 @@ export const completeVisionIntake = (
 const routeKey = ({ config, route, grant }: VisionTarget) =>
   k.canonicalJsonString([route, grant, config.baseUrl, config.model, config.protocol ?? null]);
 
+export const visionConsentKey = (target: VisionTarget | null) =>
+  stableId('intake-vision-consent', target ? routeKey(target) : 'local-only');
+
 type VisionConfigReader = () => VisionLlmConfig | null | Promise<VisionLlmConfig | null>;
 
 function visionResolver(custom?: VisionConfigReader) {
@@ -291,6 +294,8 @@ export function openVisionIntakeWork(
           const pageInputs = await readPages(frozen.material.ref.id, plan, signal);
           if (!Array.isArray(pageInputs)) return publish(pageInputs);
           resolved = await resolveVision();
+          // 排队后更改接收方或重新授权，不能沿用原先确认替换模型。仍可尝试本地识别。
+          if (frozen.value.visionConsent && frozen.value.visionConsent !== visionConsentKey(resolved)) resolved = null;
           const visionConfig = resolved?.config ?? null;
           const totalPages = pdf ? pageInputs.length : plan.totalPages;
           const prompt = frozen.value.blindDrop ? blindDropOcrPrompt : buildVisionPaperOcrPrompt;
