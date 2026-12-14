@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import * as onboardingSkill from '@mangekyo/teaching/skills/onboarding-skill';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { createCommandHandler } from '../../../../kernel/src/commands/handle.ts';
 import { FactReadDeniedError } from '../../../../kernel/src/commands/reads.ts';
@@ -21,6 +22,8 @@ import { createStudioCommandHooks } from '../command-hooks.ts';
 import { openStudioExternalSourceHost } from '../external-source-host.ts';
 import { researchSettingsId, stableId, studioLearner } from '../identity.ts';
 import { openOnboarding } from '../onboarding.ts';
+import { openOrganizer } from '../../knowledge/organizer.ts';
+import { mockProviderSettings } from '../../companion/test/fixtures/studio-config.ts';
 import { loadStudioTestModules } from '../../companion/test/modules.ts';
 
 const suite = testDatabaseUrl ? describe : describe.skip;
@@ -293,7 +296,9 @@ suite('P0 data integrity regressions (PG18)', () => {
   });
 
   it('keeps onboarding undo and rerun strictly append-only with zero DELETE and monotonic fact_revs', async () => {
-    const [plan, content, companion, learner] = await loadStudioTestModules('plan', 'content', 'companion', 'learner');
+    const [plan, content, companion, learner, activity] = await loadStudioTestModules(
+      'plan', 'content', 'companion', 'learner', 'activity',
+    );
     await withLearnerDatabase(
       studioLearner,
       async db => {
@@ -324,13 +329,19 @@ suite('P0 data integrity regressions (PG18)', () => {
         FOR EACH ROW EXECUTE FUNCTION forbid_append_only_violation()`);
         await db.query(`CREATE TRIGGER p0_strict_facts_update BEFORE UPDATE ON facts
         FOR EACH ROW EXECUTE FUNCTION forbid_append_only_violation()`);
+        const skill = vi.spyOn(onboardingSkill, 'runOnboardingSkill').mockImplementation(async input => ({
+          plan: { ...onboardingSkill.buildManualOnboardingPlan(input), source: 'llm', campaign: 'sprint' },
+        }));
         try {
-          let nowMs = Date.parse('2026-11-24T08:00:00+08:00');
+          const nowMs = Date.parse('2026-11-24T08:00:00+08:00');
+          const organizer = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => '2026-11-25T08:00:00Z');
+          const today = () => organizer.today(new URLSearchParams({ timeZone: 'UTC' }));
           const onboarding = openOnboarding(
             db,
             { plan, content, companion, learner },
             {
               now: () => new Date(nowMs),
+              loadProvider: async () => mockProviderSettings(),
               authorizeModel: async () => {},
             },
           );
@@ -345,19 +356,23 @@ suite('P0 data integrity regressions (PG18)', () => {
             },
           });
 
-          const runOffline = async (requestId: string) => {
+          const runSetup = async (requestId: string, quickPrefs: Json, mode = 'llm') => {
             const job = await jobs.start('onboarding', {
-              requestId,
+              requestId, quickPrefs, mode,
               profileText: '高二物理冲刺',
               timeZone: 'Asia/Shanghai',
-              mode: 'offline_manual',
             });
             const finished = await jobs.get(job.id);
             expect(finished?.status).toBe('done');
             return finished!.result as { undoToken: string };
           };
 
-          const first = await runOffline('p0-onboard-1');
+          const exams = [{ date: '2026-12-15', title: '期末' }];
+          const first = await runSetup('p0-onboard-1', { exams });
+          const automatic = await today();
+          expect(automatic.rules.some(r => r.data.kind === 'campaign')).toBe(false);
+          expect(automatic.campaignState).toMatchObject({ daysToExam: 20, phase: 'steady', source: 'default' });
+          expect(automatic.campaignState.description).not.toContain('距考 4–14 天');
           expect((await onboarding.status()).completed).toBe(true);
           await onboarding.undo({ undoToken: first.undoToken });
           expect((await onboarding.status()).completed).toBe(false);
@@ -377,7 +392,8 @@ suite('P0 data integrity regressions (PG18)', () => {
           }
 
           // Second onboarding revives retracted deterministic facts via append-only rev 3
-          const second = await runOffline('p0-onboard-2');
+          const second = await runSetup('p0-onboard-2', { exams, campaign: 'sprint' }, 'offline_manual');
+          expect((await today()).campaignState).toMatchObject({ source: 'rule', phase: 'sprint', daysToExam: 20 });
           expect((await onboarding.status()).completed).toBe(true);
           const settingsAfterRerun = (
             await db.query<{ current_rev: number; retracted_rev: number | null; access_epoch: string }>(
@@ -402,6 +418,10 @@ suite('P0 data integrity regressions (PG18)', () => {
             { rev: 3, kind: 'value', corrects_rev: 2 },
             { rev: 4, kind: 'retraction', corrects_rev: 3 },
           ]);
+
+          const third = await runSetup('p0-onboard-3', {});
+          expect((await today()).campaignState).toMatchObject({ source: 'rule', phase: 'sprint', daysToExam: null });
+          await onboarding.undo({ undoToken: third.undoToken });
 
           // Verify priorRev > 0 undo path appends rev 3 restoring rev 1 without deleting rev 2
           const prefId = factId(stableId('p0-ob', 'prior-pref'));
@@ -449,6 +469,7 @@ suite('P0 data integrity regressions (PG18)', () => {
             { rev: 3, kind: 'value', corrects_rev: 2, text: '旧偏好' },
           ]);
         } finally {
+          skill.mockRestore();
           await db.query('DROP TRIGGER IF EXISTS p0_no_delete_fact_revs ON fact_revs');
           await db.query('DROP TRIGGER IF EXISTS p0_no_delete_facts ON facts');
           await db.query('DROP TRIGGER IF EXISTS p0_strict_facts_update ON facts');

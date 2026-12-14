@@ -77,7 +77,7 @@ const PHASE_META: Readonly<Record<CampaignPhase, { label: string; description: s
     },
   },
   sprint: {
-    label: '考前聚焦', description: '距考 4–14 天：收敛新内容，主攻高频失分点、母题与错题回炉。',
+    label: '考前聚焦', description: '收敛新内容，主攻高频失分点、母题与错题回炉。',
     policy: {
       maxNewLoad: 'restricted', focusKinds: ['archetype', 'first-aid', 'timed'],
       suppressHeavyNewTasks: false, prioritizeCheatsheetAndArchetypes: true,
@@ -171,8 +171,11 @@ export function resolveCampaignState(input: CampaignStateInput): CampaignStateVi
   const inTaperWindow = daysToExam !== null && daysToExam <= 3;
   const active = phase === 'sprint' ? upcoming : phase === 'decompress' ? previous : (upcoming ?? previous);
   const meta = phase === 'sprint' && inTaperWindow ? (daysToExam <= 1 ? TAPER_META.quiet : TAPER_META.taper) : PHASE_META[phase];
+  const description = phase === 'sprint' && daysToExam !== null && daysToExam >= 4 && daysToExam <= 14
+    ? `距考 4–14 天：${meta.description}`
+    : meta.description;
   return {
-    phase, source, ...meta, daysToExam, daysSinceExam,
+    phase, source, ...meta, description, daysToExam, daysSinceExam,
     ...(active ? { activeExamRef: active.ref, activeExamDate: active.date } : {}),
   };
 }

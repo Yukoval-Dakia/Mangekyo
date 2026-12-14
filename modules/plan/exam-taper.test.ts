@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { projectPendingCorrectionCandidates } from './views/today.ts';
+import { resolveCampaignState } from './views/campaign-and-micro.ts';
 import { buildSteadyStateNote } from './views/transfer-bridge.ts';
 import { deriveExamTaper, projectExamReview } from './views/exam-taper.ts';
 import type { PlanRule } from './views/rules.ts';
@@ -25,6 +26,19 @@ const plan = (now: string) => planToday({
   now, timeZone: 'Asia/Shanghai', rules, candidates: [aid, novel, stable, inProgress],
   lastOpenedAt: '2026-11-01T08:00:00Z',
   constraints: { budget_min: null, deadlines: [], locks: [] },
+});
+
+it('MAN-353 冲刺说明只在真实考期窗口内标注距考天数', () => {
+  const manual: PlanRule = { kind: 'campaign', campaign: 'sprint' };
+  const now = '2026-11-18T08:00:00Z';
+  for (const [daysToExam, exams] of [[20, rules], [null, []]] as const) {
+    const state = resolveCampaignState({ now, rules: [manual, ...exams] });
+    expect(state).toMatchObject({ phase: 'sprint', source: 'rule', daysToExam });
+    expect(state.description).not.toContain('距考 4–14 天');
+  }
+  expect(resolveCampaignState({ now: '2026-11-28T08:00:00Z', rules })).toMatchObject({
+    source: 'deadline', daysToExam: 10, description: expect.stringContaining('距考 4–14 天'),
+  });
 });
 
 it('only offers witnessed old review at T-72, even after a long break and with a new drill locked', () => {
