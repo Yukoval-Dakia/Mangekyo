@@ -410,7 +410,8 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
   state.transport.mockResolvedValue(audio);
   const play = vi.spyOn(cloudAudioPlayer, 'play').mockResolvedValue({ ok: true, fromCache: true });
   const stop = vi.spyOn(cloudAudioPlayer, 'stop');
-  const view = await mountComponent(<TodayCommuteAudio timeZone="UTC" generation="2" offline={false} onCompanionHandoff={vi.fn()} />);
+  const renderAudio = (key: string) => <TodayCommuteAudio key={key} timeZone="UTC" generation="2" offline={false} onCompanionHandoff={vi.fn()} />;
+  const view = await mountComponent(renderAudio('initial'));
   const offline = () => persistCommuteBookmark(segments[2]!, request, true);
   try {
     await clickElement(view.container.querySelector('button[aria-expanded]')!);
@@ -505,18 +506,15 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
       await load();
       await vi.waitFor(() => expect(play).toHaveBeenCalledTimes(calls));
       expect(await briefing()).toEqual(data);
-      let release!: () => void;
-      state.transport.mockImplementationOnce(() => new Promise(resolve => {
-        release = () => resolve({ ...data, segments: data.segments.slice(1) });
-      }));
+      const pending = Promise.withResolvers<typeof audio>();
+      state.transport.mockReturnValueOnce(pending.promise);
       await prefetch();
       stop.mockClear();
-      if (queued) {
-        await act(async () => {
-          await persistCommuteBookmark(segments[2]!, old, true);
-          expect(await synchronizeQueue()).toMatchObject({ removed: 1 });
-        });
-      } else await clickElement(mark()!);
+      if (queued) await act(async () => {
+        await persistCommuteBookmark(segments[2]!, old, true);
+        expect(await synchronizeQueue()).toMatchObject({ removed: 1 });
+      });
+      else await clickElement(mark()!);
       await vi.waitFor(() => expect(mark()).toBeNull());
       expect(stop).toHaveBeenCalled();
       await act(async () => { play.mock.calls.at(-1)![1]?.onEnded?.(true); });
@@ -526,16 +524,18 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
       for (const local of [true, false]) await expect(persistCommuteBookmark(segments[2]!, old, local)).rejects.toMatchObject({ status: 410 });
       expect(saves).toHaveLength(count + 1);
       expect(await readOutboxSummary()).toMatchObject({ total: 0 });
-      state.transport.mockRejectedValueOnce(new TypeError('offline'));
-      await load();
-      expect(mark()).toBeNull();
-      await load();
-      expect(await briefing()).toBeNull();
-      state.transport.mockResolvedValue(audio);
-      await act(async () => { window.dispatchEvent(new Event('online')); });
+      pending.resolve(queued ? audio : data); // 旧 410 不得取消在途的新节目。
+      if (!queued) {
+        await view.rerender(renderAudio('reload'));
+        await clickElement(view.container.querySelector('button[aria-expanded]')!);
+        state.transport.mockRejectedValueOnce(new TypeError('offline'));
+        await load();
+        await vi.waitFor(() => expect(view.container.querySelector('[role="alert"]')).toBeTruthy());
+        expect(mark()).toBeNull();
+        state.transport.mockResolvedValue(audio);
+        await act(async () => { window.dispatchEvent(new Event('online')); });
+      }
       await vi.waitFor(() => expect(mark()).toBeTruthy());
-      await act(async () => release());
-      expect(mark()).toBeTruthy();
       expect(await briefing()).toEqual(audio);
     }
     // 更旧、同刻不同依据和时间无效的响应都不能取代缓存或启动播放。

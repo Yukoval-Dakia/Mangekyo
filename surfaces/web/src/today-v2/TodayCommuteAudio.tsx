@@ -117,6 +117,7 @@ export function TodayCommuteAudio({
   const deniedKey = expiredKey(timeZone, generation);
   const loadAbort = useRef<AbortController | null>(null);
   const saveAbort = useRef<AbortController | null>(null);
+  const download = useRef<AbortController | null>(null);
   const playSequence = useRef(0);
   const liveRef = useRef({ briefing, playingIdx, speechRate, mode, bookmarks });
   liveRef.current = { briefing, playingIdx, speechRate, mode, bookmarks };
@@ -132,20 +133,19 @@ export function TodayCommuteAudio({
     setPaused(false);
   }, []);
 
-  const invalidate = useCallback((ids: readonly string[], accepted?: AbortSignal) => {
+  const invalidate = useCallback((ids: readonly string[]) => {
     for (const id of ids) denied.current.add(id);
+    if (liveRef.current.bookmarks.some(item => item.queueId && ids.includes(item.queueId))) {
+      setBookmarks(items => items.filter(item => !item.queueId || !ids.includes(item.queueId)));
+    }
     const current = liveRef.current.briefing;
     if (!current || !hasExpiredRequest(current, ids)) return;
     liveRef.current.briefing = null;
     if (liveRef.current.playingIdx !== null) stopSpeech();
     else notifyTts('');
-    // 撤下旧节目时保留已经通过复核、即将替换它的请求。
-    for (const ref of [loadAbort, saveAbort]) {
-      if (ref.current && ref.current.signal !== accepted) {
-        ref.current.abort();
-        ref.current = null;
-      }
-    }
+    // 只有已经开始的语音下载绑定当前节目。仍在取回或核验的简报按自己的依据裁决。
+    download.current?.abort();
+    download.current = null;
     setBriefing(null);
     setExpired(true);
     setBookmarkToast('');
@@ -162,7 +162,7 @@ export function TodayCommuteAudio({
     if (signal.aborted || observedDeletionWatermark() !== generation) return false;
     const allowed = !!data && (fromCache || result?.status === 'accepted') &&
       !hasExpiredRequest(data, [...denied.current, ...ids]);
-    invalidate(ids, allowed ? signal : undefined);
+    invalidate(ids);
     if (result?.status === 'stale') throw new Error('串讲已有更新，请重新获取。');
     return allowed;
   }
@@ -203,11 +203,17 @@ export function TodayCommuteAudio({
     remember('commute-briefing-cache', null);
     const refresh = () => {
       const expected = ++revision;
-      void readGuardedValue<string[]>(deniedKey, generation).then(ids => {
-        if (ids && revision === expected && observedDeletionWatermark() === generation) invalidate(ids);
+      const current = () => revision === expected && observedDeletionWatermark() === generation;
+      void readGuardedValue<string[]>(deniedKey, generation).then(async ids => {
+        if (!ids?.length || !current()) return;
+        invalidate(ids);
+        if (liveRef.current.briefing) return;
+        // 刷新后恢复失效入口，但不能让旧拒绝记录遮住另一页已取得的新节目。
+        const cached = await readGuardedValue<CommuteAudioBriefing>(briefingKey(timeZone, generation), generation);
+        if (current() && !liveRef.current.briefing) setExpired(!cached || hasExpiredRequest(cached, [...denied.current]));
       }).catch(() => {});
       void readGuardedValue<CommuteBookmark[]>(bookmarksKey, generation).then(items => {
-        if (revision === expected && observedDeletionWatermark() === generation) setBookmarks(items ?? []);
+        if (current()) setBookmarks((items ?? []).filter(item => !item.queueId || !denied.current.has(item.queueId)));
       }).catch(() => {});
     };
     const unsubscribe = subscribeQueueChanged(detail => {
@@ -404,7 +410,9 @@ export function TodayCommuteAudio({
       const fresh = await fetchCommuteAudio(timeZone, controller.signal);
       if (fresh.version !== 'commute-audio@2') throw new Error('当前串讲版本无法离线保存。');
       if (controller.signal.aborted || observedDeletionWatermark() !== generation) return;
-      if (!await acceptBriefing(fresh, controller.signal)) throw new Error('这期串讲已失效，请重新获取。');
+      if (!await acceptBriefing(fresh, controller.signal) || hasExpiredRequest(fresh, [...denied.current])) {
+        throw new Error('这期串讲已失效，请重新获取。');
+      }
       if (controller.signal.aborted || observedDeletionWatermark() !== generation) return;
       if (commuteEpisode(fresh, timeZone) !== commuteEpisode(briefing, timeZone) ||
           JSON.stringify(fresh.segments) !== JSON.stringify(briefing.segments)) {
@@ -416,12 +424,14 @@ export function TodayCommuteAudio({
         throw new Error('已更新通勤串讲，请重新选择离线保存。');
       }
       const episode = commuteEpisode(briefing, timeZone);
+      download.current = controller;
       await saveOfflineCommute(episode, timeZone, briefing.segments, generation, controller.signal, mode);
       const expiry = await offlineCommuteExpiry(episode, generation, liveRef.current.mode);
       if (!controller.signal.aborted && observedDeletionWatermark() === generation) patchAudio({ savedUntil: expiry });
     } catch (error) {
       if (!controller.signal.aborted) patchAudio({ saveError: formatLearnerError(error, '本集语音暂时无法离线保存。') });
     } finally {
+      if (download.current === controller) download.current = null;
       if (saveAbort.current === controller) saveAbort.current = null;
       if (!controller.signal.aborted) patchAudio({ savingOffline: false });
     }
@@ -439,12 +449,12 @@ export function TodayCommuteAudio({
     try {
       const data = offline ? null : await fetchCommuteAudio(timeZone, controller.signal).catch(() => null);
       if (!isCurrent()) return;
-      const cached = data ?? (expired ? null :
-        await readGuardedValue<CommuteAudioBriefing>(briefingKey(timeZone, generation), generation).catch(() => null));
+      const cached = data ?? await readGuardedValue<CommuteAudioBriefing>(briefingKey(timeZone, generation), generation);
       if (!isCurrent()) return;
       const allowed = await acceptBriefing(cached, controller.signal, !data);
       if (!isCurrent()) return;
       if (!cached) {
+        if (!liveRef.current.briefing && denied.current.size) setExpired(true);
         patchAudio({ error: '通勤串讲暂时无法读取，请联网后重新获取。' });
         return;
       }
