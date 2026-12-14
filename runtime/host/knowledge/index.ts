@@ -9,3 +9,4 @@ export * from './source-read.ts';
 export * from './strategic-alignment.ts';
 export * from './studio-critique-routes.ts';
 export * from './textbook.ts';
+export { textbookGenerateHandler } from './textbook-job.ts';

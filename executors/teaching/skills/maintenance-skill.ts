@@ -139,11 +139,11 @@ function sanitizeProposal(raw: Record<string, unknown>, context: KnowledgeMainte
     if (suggestedTextbookUpdates.length >= 2 || !isRecord(item)) continue;
     const pageId = typeof item.pageId === 'string' ? item.pageId.trim() : '', changeSummary = cleanText(item.changeSummary, 240);
     const rationale = cleanText(item.rationale, 320), suggestedAddition = cleanText(item.suggestedAddition, 4_000);
-    if (!pageIds.has(pageId) || !changeSummary || !rationale) continue;
+    if (!pageIds.has(pageId) || !changeSummary) continue;
     const updateConceptIds = whitelistedIds(item.conceptIds, conceptIds, 8);
     suggestedTextbookUpdates.push({
       pageId, ...(updateConceptIds.length ? { conceptIds: updateConceptIds } : {}),
-      changeSummary, rationale, ...(suggestedAddition ? { suggestedAddition } : {}),
+      changeSummary, rationale: rationale || rawRationale, ...(suggestedAddition ? { suggestedAddition } : {}),
     });
   }
   const suggestedQuestions: KnowledgeMaintenanceQuestionSuggestion[] = [];
@@ -164,9 +164,6 @@ function sanitizeProposal(raw: Record<string, unknown>, context: KnowledgeMainte
       ...(difficulty ? { difficulty } : {}), ...(errorStage ? { errorStage } : {}),
     });
   }
-  const hasAction = suggestedEdges.length > 0 || suggestedPrepNote !== undefined || suggestedTextbookUpdates.length > 0
-    || suggestedTextbookPages.length > 0 || suggestedQuestions.length > 0;
-  if (!hasAction) return noopProposal(rawRationale || '校验后无有效高信号维护项，保持现状。');
   return {
     shouldAct: true, rationale: rawRationale || '发现需要维护的高信号知识点或关联。',
     suggestedEdges, suggestedSummaryUpdates: [],

@@ -17,3 +17,17 @@ it('MAN-286 后台补题只接受通过自检的完整题干，保留 Python 验
   }, '', context);
   expect(proposal.suggestedQuestions).toMatchObject([{ prompt: sharedStem + ' ' + question.prompt, pythonCheck: complete.pythonCheck }]);
 });
+
+it('MAN-272 校验后保留明确研判与缺正文的有效增补，拒绝越界页', () => {
+  const context = {
+    concepts: [{ id: 'c', title: '平衡移动' }], edges: [], recentSignals: [], currentDate: '2026-12-14',
+    textbookPages: [{ id: 'p', title: '恒温恒压', conceptIds: ['c'] }],
+  };
+  const decision = { shouldAct: true, rationale: '补强恒温恒压' };
+  expect(MaintenanceSkill.parse(decision, '', context)).toMatchObject(decision);
+  const update = { pageId: 'p', changeSummary: '补充充入氩气前后的对比' };
+  const parsed = MaintenanceSkill.parse({
+    ...decision, suggestedTextbookUpdates: [{ ...update, pageId: 'unknown' }, update],
+  }, '', context);
+  expect(parsed.suggestedTextbookUpdates).toEqual([{ ...update, rationale: decision.rationale }]);
+});

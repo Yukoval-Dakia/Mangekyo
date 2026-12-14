@@ -1,5 +1,6 @@
 import { buildWhere, type MaybeLearnerQuery, queryOne, queryRows, requireLearner, updateOrInsert } from '../db/insert.ts';
 import type { DbQuery, DbTransaction, ReadTransaction } from '../db/types.ts';
+import type { DurableJobStatus } from '../durable-jobs.ts';
 import type { Tick } from '../declarations/ids.ts';
 
 const CHANNEL_RE = /^[a-z][a-z0-9_]{0,62}$/;
@@ -45,6 +46,13 @@ export function listWorkRows(tx: MaybeLearnerQuery, q: WorkRowsQuery = {}) {
     LEFT JOIN slot_state s ON (s.learner_id,s.slot_type,s.slot_key)=(w.learner_id,w.slot_type,w.slot_key)
     ${outboxJoin} ${b.tail(order, q.limit)}`, b.params);
 }
+export function readDurableJobRequest(tx: ReadTransaction, kind: string, requestId: string) {
+  return queryOne<{ id: string; status: DurableJobStatus }>(
+    tx, 'SELECT id, status FROM durable_jobs WHERE learner_id=$1 AND kind=$2 AND request_id=$3',
+    [tx.learner, kind, requestId],
+  );
+}
+
 export function listEffectRows(tx: MaybeLearnerQuery, q: EffectRowsQuery = {}) {
   type Row = Readonly<{
     ownerKind: 'derivation' | 'session'; ownerId: string; stepKey: string; label: string; state: 'started' | 'done' | 'unknown';

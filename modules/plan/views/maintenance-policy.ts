@@ -1,5 +1,6 @@
 import { examScopeTitle } from '@mangekyo/contracts';
 import { fragmentPreview, fragmentTypes, learningMaterialIds, recentCapture } from '@mangekyo/module-content/views/recent-fragment-homing';
+import { canonicalErrorStage, ERROR_STAGE_META } from '@mangekyo/module-learner/views/mastery';
 import { recentFlowFragments } from '@mangekyo/module-learner/views/authoring-basis';
 import { extractDiscipline } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import {
@@ -91,6 +92,7 @@ export type PlannedKnowledgeEdgeProposal = {
 export type PlannedPrepNote = SuggestedPrepNote & { readonly dedupKey: string; readonly basis: readonly MaintenanceConceptUse[] };
 export type PlannedTextbookUpdate = Omit<SuggestedTextbookUpdate, 'conceptIds'> & {
   readonly commandType: 'content.reviseTextbookPage'; readonly dedupKey: string;
+  readonly forceProposal?: true;
   readonly pageUse: MaintenanceConceptUse; readonly basis: readonly MaintenanceConceptUse[];
 };
 export type PlannedTextbookCreation = { readonly dedupKey: string; readonly mode: 'full' | 'cheatsheet'; readonly title: string; readonly conceptIds: readonly string[]; readonly target: TextbookMaintenanceTarget };
@@ -99,6 +101,7 @@ export type MaintenanceActionPlan = {
   readonly shouldAct: boolean; readonly rationale: string;
   readonly edgeProposals: readonly PlannedKnowledgeEdgeProposal[]; readonly prepNote: PlannedPrepNote | null;
   readonly textbookUpdates: readonly PlannedTextbookUpdate[]; readonly textbookCreations: readonly PlannedTextbookCreation[];
+  readonly questionGap?: MaintenanceContextConcept;
   readonly questionDrafts: readonly PlannedQuestionDraft[]; readonly rejectedCount: number;
 };
 export type PlanMaintenanceOptions = {
@@ -169,6 +172,8 @@ export function extractMaintenanceInputFromFlow(
   snap: FlowGraphSnapshot,
   meta: Pick<MaintenanceBuildInput, 'currentDate' | 'nowMs' | 'carePaused' | 'lastRunAtMs' | 'lastRunTick'> & {
     readonly accessEpochs?: ReadonlyMap<string, string>;
+    readonly misconceptionStages?: ReadonlyMap<string, ReadonlySet<string>>;
+    readonly misconceptionTick?: string;
   },
 ): MaintenanceBuildInput {
   snap = learningSnapshot(snap, meta.nowMs);
@@ -176,7 +181,7 @@ export function extractMaintenanceInputFromFlow(
   const edges: MaintenanceEdgeInput[] = [];
   const recentSignals: MaintenanceSignalInput[] = [];
   const textbookPages: MaintenanceTextbookPageInput[] = [];
-  let maxTick = 0n;
+  let maxTick = toBigIntTick(meta.misconceptionTick);
 
   function revisionOf({ id, rev }: RawFlowFact) {
     const accessEpoch = meta.accessEpochs?.get(id);
@@ -207,7 +212,8 @@ export function extractMaintenanceInputFromFlow(
     concepts.push({
       ...revisionOf(fact), title, ...(summary ? { summary } : {}),
       masteryLevel: flow.mastery.level, attemptCount: flow.attempts.length,
-      errorStages: dedupeStrings(stages, 8, 48), linkedQuestionCount: questions.length, updatedTick: fact.createdTick,
+      errorStages: dedupeStrings([...(meta.misconceptionStages?.get(fact.id) ?? []), ...stages], 8, 48),
+      linkedQuestionCount: questions.length, updatedTick: fact.createdTick,
     });
     if (flow.graphNeighbors.length === 0) {
       const excerpt = summary ? `孤立概念：${summary}` : '尚未建立知识关系边的孤立概念';
@@ -609,6 +615,36 @@ function textbookCreation(
   return { dedupKey: `${target.goalId ?? 'no-goal'}:${key}:${mode}`, mode, title: target.title, conceptIds, target };
 }
 
+function maintenanceGap(context: MaintenanceContext, rationale: string, prep: PlannedPrepNote | null) {
+  const pages = context.textbookPages ?? [];
+  const target = context.textbookTarget;
+  const ids = new Set(rationale.split(/[^a-zA-Z0-9_-]+/));
+  const named = (item: { id: string; title: string }) => ids.has(item.id) || rationale.includes(item.title);
+  const needsQuestion = (c: MaintenanceContextConcept) =>
+    c.errorStages.length > 0 || (c.masteryLevel === 'fragile' && c.linkedQuestionCount === 0);
+  const priority = (concept: MaintenanceContextConcept) =>
+    prep?.focusConceptIds.includes(concept.id) || named(concept) ? 2 : target?.conceptIds.includes(concept.id) ? 1 : 0;
+  const candidates = context.concepts.filter(c => needsQuestion(c) || priority(c) === 2)
+    .sort((a, b) => priority(b) - priority(a));
+  const page = pages.find(p => p.id === target?.pageId) ?? pages.find(p => ids.has(p.id)) ?? pages.find(named) ??
+    candidates.map(c => pages.find(p => p.conceptIds.includes(c.id))).find(Boolean);
+  if (!page) return { questionGap: candidates.find(needsQuestion) };
+  const concept = candidates.find(c => page.conceptIds.includes(c.id)) ??
+    context.concepts.find(c => page.conceptIds.includes(c.id));
+  const title = concept?.title ?? page.title;
+  const stage = canonicalErrorStage(concept?.errorStages[0]);
+  const check = stage ? ERROR_STAGE_META[stage].hint : '先说清适用条件，再举一个条件改变后需要重新判断的例子。';
+  const focus = prep && concept && prep.focusConceptIds.includes(concept.id) ? prep : null;
+  const source = target?.pageId === page.id && context.recentSignals.find(s => target.sourceIds.includes(s.id));
+  const reason = focus?.summary || rationale || (source && `对照「${source.title}」检查你的判断。`) || '';
+  const summary = `补充「${title}」的${stage ? ERROR_STAGE_META[stage].shortLabel : '条件辨析'}自查`;
+  return { update: {
+    pageId: page.id, changeSummary: summary, rationale: reason || summary,
+    ...(concept && { conceptIds: [concept.id] }),
+    suggestedAddition: [`复盘「${title}」时，${check}`, reason, focus?.actionSteps[0]].filter(Boolean).join(' '),
+  } };
+}
+
 export function planMaintenanceActions(
   proposal: MaintenanceProposal,
   context: MaintenanceContext,
@@ -617,12 +653,8 @@ export function planMaintenanceActions(
   const rationale = cleanBounded(proposal.rationale, 500);
   const target = context.textbookTarget?.pageId ? undefined : context.textbookTarget;
   const bootstrap = target && context.trigger === 'empty_textbook_bootstrap' && target.conceptIds.length > 0;
-  if (!proposal.shouldAct && !bootstrap) {
-    return {
-      shouldAct: false, rationale, edgeProposals: [], prepNote: null,
-      textbookUpdates: [], textbookCreations: [], questionDrafts: [], rejectedCount: 0,
-    };
-  }
+  // A negative verdict never authorizes incidental model actions. An independently evidenced gap may still need review.
+  const explicit = proposal.shouldAct || bootstrap ? proposal : undefined;
 
   const conceptById = new Map(context.concepts.map(c => [c.id, c]));
   const useOf = (id: string): MaintenanceConceptUse => options.conceptUses?.get(id) ?? { id, rev: 1, accessEpoch: '0' };
@@ -641,7 +673,7 @@ export function planMaintenanceActions(
 
   const seenEdges = new Set(context.edges.map(edgeKey));
   const maxEdges = Math.min(MAX_EDGE_PROPOSALS, cap(options.maxEdges, MAX_EDGE_PROPOSALS));
-  const edgeProposals = collect(proposal.suggestedEdges, maxEdges, (raw): PlannedKnowledgeEdgeProposal | null => {
+  const edgeProposals = collect(explicit?.suggestedEdges, maxEdges, (raw): PlannedKnowledgeEdgeProposal | null => {
     if (!VALID_EDGE_KINDS.has(raw.kind)) return null;
     const edge = admitEdge(raw, raw.kind, conceptById, seenEdges);
     if (!edge) return null;
@@ -678,27 +710,33 @@ export function planMaintenanceActions(
       actionSteps: dedupeStrings(raw.actionSteps ?? [], 6, 200),
     };
   }
-  const prepNote = proposal.suggestedPrepNote ? planNote(proposal.suggestedPrepNote) : null;
-  if (proposal.suggestedPrepNote && !prepNote) rejectedCount += 1;
+  const prepNote = explicit?.suggestedPrepNote ? planNote(explicit.suggestedPrepNote) : null;
+  if (explicit?.suggestedPrepNote && !prepNote) rejectedCount += 1;
 
   const validPages = new Map((context.textbookPages ?? []).map(p => [p.id, p]));
   const maxUpdates = Math.min(1, nonNegInt(options.maxTextbookUpdates, 1));
-  const textbookUpdates = collect(proposal.suggestedTextbookUpdates, maxUpdates, (raw): PlannedTextbookUpdate | null => {
+  function planUpdate(raw: SuggestedTextbookUpdate, review = false): PlannedTextbookUpdate | null {
     const pageId = cleanBounded(raw.pageId, 128), changeSummary = cleanBounded(raw.changeSummary, 600);
     const suggestedAddition = cleanBounded(raw.suggestedAddition, 4000);
     const page = validPages.get(pageId);
-    if (!page || !changeSummary || !suggestedAddition) return null;
+    if (!page || !changeSummary) return null;
+    const reason = cleanBounded(raw.rationale, 500) || rationale;
     const explicitBasis = dedupeStrings(raw.conceptIds ?? [], 8, 128).filter(id => conceptById.has(id));
     const conceptBasis = explicitBasis.length ? explicitBasis : (page.conceptIds ?? []).filter(id => conceptById.has(id)).slice(0, 8);
     const pageUse = options.pageUses?.get(pageId) ?? useOf(pageId);
     return {
       commandType: 'content.reviseTextbookPage', dedupKey: `maintenance-textbook:${context.currentDate}:${pageId}`,
       pageId, pageUse, basis: conceptBasis.length > 0 ? conceptBasis.map(useOf) : [pageUse],
-      changeSummary, rationale: cleanBounded(raw.rationale, 500) || '依据已获准教材页与概念证据补充维护', suggestedAddition,
+      changeSummary, rationale: reason || '依据已获准教材页与概念证据补充维护',
+      suggestedAddition: suggestedAddition || [changeSummary, reason].filter(Boolean).join(' '),
+      ...((review || !suggestedAddition) && { forceProposal: true }),
     };
-  });
+  }
+  const complete = (raw: SuggestedTextbookUpdate) => Number(Boolean(cleanBounded(raw.suggestedAddition, 4000)));
+  const updates = explicit?.suggestedTextbookUpdates?.toSorted((a, b) => complete(b) - complete(a));
+  const textbookUpdates = collect(updates, maxUpdates, planUpdate);
 
-  const textbookCreations = collect(proposal.suggestedTextbookPages, 1, raw => {
+  const textbookCreations = collect(explicit?.suggestedTextbookPages, 1, raw => {
     if (!target || (raw.mode !== 'full' && raw.mode !== 'cheatsheet')) return null;
     if (!cleanBounded(raw.title, 240) || !cleanBounded(raw.basis, 500)) return null;
     const ids = new Set((raw.conceptIds ?? []).map(id => cleanBounded(id, 128)).filter(Boolean));
@@ -711,7 +749,7 @@ export function planMaintenanceActions(
   const seenQuestions = new Set<string>();
   const maxDrafts = Math.min(2, nonNegInt(options.maxQuestionDrafts, 2));
   const validDiffs = new Set(['foundation', 'standard', 'challenge']);
-  const questionDrafts = collect(proposal.suggestedQuestions, maxDrafts, raw => {
+  const questionDrafts = collect(explicit?.suggestedQuestions, maxDrafts, raw => {
     const conceptId = cleanBounded(raw.conceptId, 128), concept = conceptById.get(conceptId);
     if (!concept || (!needsReview(concept) && concept.linkedQuestionCount !== 0)) return null;
     if (raw.difficulty !== undefined && !validDiffs.has(raw.difficulty)) return null;
@@ -734,8 +772,19 @@ export function planMaintenanceActions(
     };
   });
 
-  const shouldAct = prepNote !== null || [edgeProposals, textbookUpdates, textbookCreations, questionDrafts].some(list => list.length > 0);
-  return { shouldAct, rationale, edgeProposals, prepNote, textbookUpdates, textbookCreations, questionDrafts, rejectedCount };
+  let questionGap: MaintenanceContextConcept | undefined;
+  const actions = [edgeProposals, textbookUpdates, textbookCreations, questionDrafts];
+  if (actions.every(list => !list.length)) {
+    const gap = maintenanceGap(context, proposal.shouldAct ? rationale : '', prepNote);
+    const update = maxUpdates && gap.update && planUpdate(gap.update, true);
+    if (update) textbookUpdates.push(update);
+    if (maxDrafts) questionGap = gap.questionGap;
+  }
+  const shouldAct = !!prepNote || !!questionGap || actions.some(list => list.length > 0);
+  return {
+    shouldAct, rationale, edgeProposals, prepNote, textbookUpdates, textbookCreations,
+    questionDrafts, ...(questionGap && { questionGap }), rejectedCount,
+  };
 }
 
 export const YELLOW_PROPOSAL_TTL_MS = 14 * 86_400_000;
