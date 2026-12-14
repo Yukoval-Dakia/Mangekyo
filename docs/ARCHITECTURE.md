@@ -317,7 +317,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 课堂 | `runtime/host/classroom-workbook/{classroom-start,classroom,exam-pacing-strategy,stuck-reorientation}.ts` | 开课装配、考期配速与卡壳改道 | |
 | 讲义换稿 | `modules/activity/commands/write-classroom.ts` | 重备复核外发授权并按独立请求去重，校验课堂版本后原子换稿，保留作答与学习记录。课堂内联题与讲义冻结同事务记录 activity.interactiveCheck | assisted，不创建正式试卷作答 |
 | 微验 | `runtime/host/companion/{metacognitive-evidence,interactions}.ts` | 已授权自评与独立作答提供线索，ask_learner 负责暂停和恢复。未指定 bindPath 时，字段与核验的 path 均默认为空字符串，挂起前校验绑定与教学授权 | |
-| 同伴提示 | `executors/teaching/{teaching-skills,companion-tools,intro-diagnostic}.ts` | 通用 Agent 根据学习目标和获准材料生成 MKX 追问，ask_learner 校验九类控件绑定，从常显题干生成公开摘要，历史自测只读回放 | 保留防剧透 |
+| 同伴提示 | `executors/teaching/{teaching-skills,companion-tools,intro-diagnostic,mount-guard,skills/companion-skill}.ts` | 通用 Agent 根据学习目标和获准材料生成 MKX 追问，ask_learner 校验九类控件绑定，从常显题干生成公开摘要，历史自测只读回放 | 保留防剧透 |
 | 同伴自测 | `executors/teaching/skills-md/{companion,conceptual-surgery,discrimination,adversarial}/SKILL.md` | 材料与随读自测、10 秒自查、盲选与找茬 | 受助证据 |
 | 讲解追问 | `executors/teaching/skills-md/{boundary-probe,feynman-rebuttal,studio-critique-dialogue}/SKILL.md` | 拆边界、费曼与开题压力测试 | 可跳过 |
 | 选段压测 | `executors/teaching/skills/studio-critique-skill.ts`、`runtime/host/knowledge/studio-critique-routes.ts` | 限一个反例问题 | 禁止改写 |
@@ -492,6 +492,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
   应用壳用 `data-calm-deescalate` 关闭动效，暂停期间 `surfaces/web/src/shared/cloud-tts.ts` 的共享播放器也停止朗读和预取。
 
 **MAN-299 即时追问**　同伴、教材追问和课堂聊天共用 `ask_learner`。每回合最多挂起两次。
+MAN-381 每次调用模型前，Agent 将实际开放的工具名传给上下文投影。停问（含封卷）撤下追问，作品挂载仅允许静态展示（素材限图片，音频会产生跟读入口），宿主对常驻和旧入口一并复核，其他工具仍按各自授权执行。正常轮次的本地探索控件不代表可以提交。成功挂起期间由页面接管作答，恢复时先前的作品操作权限视为未知，主动跳过后不重发。挂载写入后无法确认作品可用时，本轮不再重挂。
+作品写入后复用 `runtime/host/classroom-workbook/presentation-store.ts` 的会话投影，只有本轮开放的动作能作为操作依据。旧回执和展示图不代表有待答题卡。
 MAN-368 在 MKX 校验和绑定检查后从常显题干生成公开摘要，旧调用的独立 fallback 不参与生成。
 常显的静态 Formula 和 Metric 按阅读顺序进入摘要。Metric 只取实际展示的静态标签、值、单位和变化量，不读取被值替代的子内容。
 题干含动态插值、SymVal、需格式化的 Metric 或无法安全转写的公式时，工具返回题干修复提示，避免丢失已知条件。
