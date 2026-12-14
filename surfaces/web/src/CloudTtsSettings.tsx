@@ -127,7 +127,7 @@ export function CloudTtsSettings() {
       <label className="settings-toggle settings-card">
         <span>
           <strong>启用云端语音合成</strong>
-          <small>{saved?.available ? saved.resolvedLabel || '云端接口已就绪' : '尚未配置可用 OpenAI 兼容接口'}</small>
+          <small>{saved?.available ? saved.resolvedLabel || '云端接口已就绪' : '尚未配置可用云端语音服务'}</small>
         </span>
         <input type="checkbox" role="switch" checked={draft.enabled} onChange={e => patch({ enabled: e.target.checked })} />
       </label>
@@ -136,17 +136,17 @@ export function CloudTtsSettings() {
           <label className="field">
             <span>接口来源</span>
             <select value={draft.mode} onChange={e => patch({ mode: e.target.value as Draft['mode'] })}>
-              <option value="inherit">复用当前 OpenAI 兼容模型接口（推荐）</option>
+              <option value="inherit">复用当前已配置的模型服务（推荐）</option>
               <option value="custom">独立配置 TTS 接口</option>
             </select>
           </label>
           <div className="settings-cap-badges">
             <Chip tone={saved?.available ? 'sage' : 'amber'}>
               {saved?.resolvedSource === 'inherited'
-                ? `已复用：${saved.resolvedLabel || 'OpenAI 兼容接口'}`
+                ? `已复用：${saved.resolvedLabel || '当前模型服务'}`
                 : saved?.resolvedSource === 'custom'
                   ? '已配置独立接口'
-                  : '尚未配置可用 OpenAI 兼容接口'}
+                  : '尚未配置可用云端语音服务'}
             </Chip>
           </div>
           <div className="settings-grid">

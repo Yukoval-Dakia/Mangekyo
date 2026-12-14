@@ -8,7 +8,10 @@ export function formatIsoDate(raw: unknown): string | null {
   if (match?.[1]) return match[1];
   const parsed = Date.parse(trimmed);
   if (!Number.isFinite(parsed)) return null;
-  const date = new Date(parsed);
+  return formatLocalDate(new Date(parsed));
+}
+
+export function formatLocalDate(date: Date): string {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');

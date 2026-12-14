@@ -85,6 +85,12 @@
   .tv2-icebreaker .m3-chip { max-width: 100%; white-space: normal; height: auto; min-height: 32px; }
   .tv2-icebreaker .tv2-input { width: 100%; box-sizing: border-box; }
   .tv2-icebreaker textarea { min-height: 84px; padding: 10px 12px; resize: vertical; }
+  .tv2-icebreaker-options {
+    display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; margin: 12px 0 0; padding: 0; border: 0;
+  }
+  .tv2-icebreaker-options legend { padding: 0 0 6px; }
+  .tv2-icebreaker-options .m3-chip { justify-content: center; min-width: 36px; min-height: 36px; padding-inline: 9px; }
+  .tv2-icebreaker-options .m3-chip[aria-pressed="true"] { background: var(--primary); color: var(--on-primary); }
   .tv2-icebreaker-receipt {
     display: grid; gap: 8px; padding: 12px 14px; border-radius: var(--shape-lg); background: var(--secondary-container);
     color: var(--on-secondary-container); font-size: var(--type-body-sm);

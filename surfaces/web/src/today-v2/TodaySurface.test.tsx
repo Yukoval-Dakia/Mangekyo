@@ -1,6 +1,10 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { clickElement, mountComponent } from '../__tests__/dom-harness.ts';
+import { clickElement, mountComponent, setInputValue } from '../__tests__/dom-harness.ts';
+import { CloudTtsSettings } from '../CloudTtsSettings.tsx';
+import ttsSource from '../CloudTtsSettings.tsx?raw';
+import { EmptyIcebreaker } from '../onboarding/EmptyIcebreaker.tsx';
+import icebreakerSource from '../onboarding/EmptyIcebreaker.tsx?raw';
 import { resolveTodayAuthoringTarget, TodaySurface } from './TodaySurface.tsx';
 import type { ActiveRoom, TodayCandidate, TodayPlanV2 } from './today-types.ts';
 
@@ -12,14 +16,17 @@ const state = vi.hoisted(() => ({
   author: vi.fn(),
   issue: vi.fn(),
   transport: vi.fn(),
+  runDurableJob: vi.fn(),
 }));
 
 vi.mock('../api', async importOriginal => {
   const actual = await importOriginal<typeof import('../api.ts')>();
   return {
     ...actual, authorIqdbQuestions: state.author, issueGraphQuickPaper: state.issue,
-    api: (path: string, options: Parameters<typeof actual.api>[1]) => path.startsWith('/today/open?') || path === '/today/submit'
-      ? state.transport(path, options) : Promise.resolve({}),
+    runDurableJob: state.runDurableJob,
+    api: (path: string, options: Parameters<typeof actual.api>[1]) =>
+      path.startsWith('/today/open?') || path === '/today/submit' || path === '/tts/settings'
+        ? state.transport(path, options) : Promise.resolve({}),
   };
 });
 vi.mock('./today-plan', async importOriginal => {
@@ -261,5 +268,40 @@ it('MAN-117 暂停期间收起学习安排和摸底邀请，保留帮助入口',
   } finally {
     await view.unmount();
     state.plan = null;
+  }
+});
+
+it('MAN-352 离线建档按本地日历提交考试和休息日，云端语音复用提示面向学习者', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(2026, 11, 14, 0, 15));
+  state.runDurableJob.mockResolvedValueOnce({ applied: { questionCount: 0 }, expiresAtMs: 0, honestyNote: '' });
+  const view = await mountComponent(<EmptyIcebreaker hasModel={false} />);
+  const { container } = view;
+  try {
+    await clickElement(container.querySelector('summary')!);
+    expect(icebreakerSource).not.toMatch(/type\s*=\s*["'](?:date|checkbox)["']/);
+    expect(container.querySelector('input[type="date"], input[type="checkbox"]')).toBeNull();
+    expect(container.querySelector('[aria-pressed="true"]')?.textContent).toBe('暂无考试');
+    const buttons = [...container.querySelectorAll('button')];
+    await clickElement(buttons.find(button => button.textContent === '约 1 个月后')!);
+    await clickElement(container.querySelector('[aria-label="周日"]')!);
+    expect(container.querySelector('[aria-label="周日"]')?.getAttribute('aria-pressed')).toBe('true');
+    await setInputValue(container.querySelector<HTMLInputElement>('[aria-label="一句话学习目标"]')!, '学好物理');
+    await clickElement(buttons.find(button => button.textContent === '开始准备')!);
+    expect(state.runDurableJob.mock.calls[0]?.[2]).toMatchObject({
+      profileText: '学好物理', quickPrefs: { exams: [{ date: '2027-01-13' }], restWeekdays: [0] },
+    });
+    const jargon = /OpenAI 兼容(?:模型)?接口/;
+    expect(ttsSource).not.toMatch(jargon);
+    for (const available of [false, true]) {
+      state.transport.mockResolvedValueOnce({ available, resolvedSource: available ? 'inherited' : 'unconfigured' });
+      await view.rerender(<CloudTtsSettings key={String(available)} />);
+      expect(container.textContent).toContain(available ? '已复用：当前模型服务' : '尚未配置可用云端语音服务');
+      expect(container.textContent).toContain('复用当前已配置的模型服务（推荐）');
+      expect(container.textContent).not.toMatch(jargon);
+    }
+  } finally {
+    vi.useRealTimers();
+    await view.unmount();
   }
 });

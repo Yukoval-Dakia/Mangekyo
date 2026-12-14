@@ -5,6 +5,7 @@ import {
 } from '../api';
 import { subscribeDeletionWatermark } from '../deletion-watermark';
 import type { IntakeMetadata } from '../intake';
+import { formatLocalDate } from '../shared/format-time';
 import { Banner, Button, DurableJobProgressBar, isImeComposing, showUndoToast, SurfaceCard } from '../ui';
 import { CaptureReceipt } from '../ui/CaptureReceipt';
 import { submitIntake, suggestedCaptureTitle } from '../ui/UnifiedCaptureSheet';
@@ -20,7 +21,15 @@ export type EmptyIcebreakerProps = {
 };
 
 const GOAL_HINTS = ['这周想把函数的单调性理清楚', '三十天后的物理期中，电磁感应最卡'];
+const EXAM_OPTIONS = [
+  [0, '暂无考试'], [14, '约 2 周后'], [30, '约 1 个月后'], [60, '约 2 个月后'], [90, '约 3 个月后'],
+] as const;
 const ACCEPTED = '.pdf,.png,.jpg,.jpeg,.webp,.heic,.heif,.avif,.tif,.tiff,.txt,.md,.markdown';
+
+function examDateAfter(days: number) {
+  const now = new Date();
+  return formatLocalDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() + days));
+}
 
 export function EmptyIcebreaker({
   hasModel, recovering, initialGoal = '', onNavigate, onOpenSettings, onReceiptChange, onApplied,
@@ -31,7 +40,7 @@ export function EmptyIcebreaker({
   const [receipt, setReceipt] = useState<IntakeMetadata>();
   const [goal, setGoal] = useState(initialGoal);
   const [subjectList, setSubjectList] = useState('');
-  const [examDate, setExamDate] = useState('');
+  const [examDays, setExamDays] = useState(0);
   const [restWeekdays, setRestWeekdays] = useState<number[]>([]);
   const [job, setJob] = useState<DurableJobRecord<OnboardingRunResult>>();
   const [error, setError] = useState('');
@@ -148,7 +157,7 @@ export function EmptyIcebreaker({
     }
     const quickPrefs = {
       ...(subjects.length && { subjects }),
-      ...(examDate && { exams: [{ title: '阶段考试', date: examDate, subjects }] }),
+      ...(examDays > 0 && { exams: [{ title: '阶段考试', date: examDateAfter(examDays), subjects }] }),
       ...(restWeekdays.length && { restWeekdays }),
     };
     const text = JSON.stringify([profileText, quickPrefs]);
@@ -262,16 +271,29 @@ export function EmptyIcebreaker({
               <summary>补充学科和时间安排（选填）</summary>
               <label>学科<input className="tv2-input" value={subjectList} disabled={!!busy}
                 placeholder="用逗号分隔，最多四门" onChange={e => setSubjectList(e.target.value)} /></label>
-              <label>考试日期<input type="date" value={examDate} disabled={!!busy} onChange={e => setExamDate(e.target.value)} /></label>
-              <fieldset disabled={!!busy}>
+              <fieldset className="tv2-icebreaker-options" disabled={!!busy}>
+                <legend>考试日期</legend>
+                {EXAM_OPTIONS.map(([days, label]) => (
+                  <button
+                    key={days} type="button" className="m3-chip m3-chip--interactive"
+                    aria-pressed={examDays === days} onClick={() => setExamDays(days)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </fieldset>
+              <fieldset className="tv2-icebreaker-options" disabled={!!busy}>
                 <legend>每周休息日</legend>
                 {Array.from('日一二三四五六', (day, i) => (
-                  <label key={day}>
-                    <input type="checkbox" checked={restWeekdays.includes(i)} onChange={e => {
-                      const selected = e.target.checked;
-                      setRestWeekdays(days => selected ? [...days, i].sort() : days.filter(d => d !== i));
-                    }} />周{day}
-                  </label>
+                  <button
+                    key={day} type="button" className="m3-chip m3-chip--interactive"
+                    aria-label={`周${day}`} aria-pressed={restWeekdays.includes(i)}
+                    onClick={() => setRestWeekdays(days =>
+                      days.includes(i) ? days.filter(d => d !== i) : [...days, i].sort((a, b) => a - b)
+                    )}
+                  >
+                    {day}
+                  </button>
                 ))}
               </fieldset>
             </details>
