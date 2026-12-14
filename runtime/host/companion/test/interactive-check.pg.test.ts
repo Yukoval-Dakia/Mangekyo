@@ -370,8 +370,9 @@ const vectors = { kind: 'vectors', vectors: [{ from: [160, 100], to: [160, 40] }
 const snapshot = { kind: 'sim-snapshot', inputs: { k: 4 }, state: { x: 2 }, elapsedSec: 1 };
 const controls = `<Stack><Card>分别完成下列作图、调节和填写任务。</Card>
   <Clock name="t" controls/><State name="k" initial={4}/>
-  <ChoiceGroup bindSlot="s" bindPath="/choice">
-    <Choice value="a">甲</Choice><Choice value="b"><Formula expr="x^2"/></Choice><Choice value="c">未选择的干扰项</Choice>
+  <ChoiceGroup bindSlot="s" bindPath="/choice" visible={1}>
+    <Choice value="a" visible={1}>甲</Choice><Choice value="b"><Formula expr="x^2" syms={{ base: "x" }} visible={1}/></Choice>
+    <Choice value="c">未选择的干扰项</Choice>
   </ChoiceGroup>
   <OrderList bindSlot="s" bindPath="/order"><OrderItem value="a">写式</OrderItem><OrderItem value="b">读题</OrderItem></OrderList>
   <MatchBoard bindSlot="s" bindPath="/pairs">
@@ -389,6 +390,7 @@ const controls = `<Stack><Card>分别完成下列作图、调节和填写任务�
   </Stage>
   <Slider bindSlot="s" bindPath="/slider" bind="k" unit="s"/>
   <Toggle bindSlot="s" bindPath="/toggle" bind="grid" label="否"/>
+  <Toggle bindSlot="s" bindPath="/toggle" bind="other" label="隐藏的开关" visible={0}/>
   <Toggle bindSlot="s" bindPath="/off" bind="trace"/>
   <Toggle bindSlot="s" bindPath="/textOff" bind="labels"/>
   <Sim bindSlot="s" bindPath="/sim" bind={["k"]} captureKeys={["x"]}>function onDraw(){}</Sim>
@@ -396,6 +398,7 @@ const controls = `<Stack><Card>分别完成下列作图、调节和填写任务�
   <InputSlot bindSlot="s" bindPath="/e" inputKind="expr"/>
   <InputSlot bindSlot="s" bindPath="/c" inputKind="code"/>
   <ChoiceGroup bindSlot="s" bindPath="/dynamic"><Choice value="d"><Formula expr="v={{k}}"/></Choice></ChoiceGroup>
+  <ChoiceGroup bindSlot="s" bindPath="/note"><Choice value="n" label="隐藏的标题">:note[提示]</Choice></ChoiceGroup>
 </Stack>`;
 
 studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径还原的语义，未设 check 时不代判', async db => {
@@ -408,6 +411,7 @@ studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径
     sim: structured(snapshot), n: numeric('2.00', 'm'),
     e: { kind: 'text', value: 'x+1' }, c: { kind: 'text', value: 'print(3)' },
     dynamic: structured({ kind: 'selection', ids: ['d'] }),
+    note: structured({ kind: 'selection', ids: ['n'] }),
   };
   const rows = Object.entries(data).map(([key, value]) => ({ slotId: 's', path: '/' + key, value }));
   const fields = rows.map(({ path, value }) => ({ path, kind: value.kind }));
@@ -434,7 +438,7 @@ studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径
     if (index === 0) {
       expect(history![0]!.answers.slice(0, 2)).toEqual(['已选：x^2、甲', '排序：读题 → 写式']);
       expect(history![0]!.answers.slice(8, 11)).toEqual(['已选：否', '未选中任何项', 'false']);
-      expect(history![0]!.answers.at(-1)).toBe('已选 1 项');
+      expect(history![0]!.answers.slice(-2)).toEqual(['已选 1 项', '已选 1 项']);
       expect(JSON.stringify(history)).not.toMatch(/未选择的干扰项|criteria|readableAnswers|<Formula|grid|\/choice/);
       const { send } = studioTestCommands(db, [activity], 'man376', 'teaching');
       const checkId = stableId('man376', 'legacy');
@@ -462,11 +466,12 @@ studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径
       { control: 'DrawLayer', coordinateSystem: 'canvas-local', viewBox: '0 0 320 200', drawing: vectors },
       { control: 'Drag', coordinateSystem: 'axes-math', bind: 'u,v', value: { x: -4, y: 8 } },
       { control: 'Drag', coordinateSystem: 'canvas-local', bind: 'p,q', value: { x: 40, y: 80 } },
-      { bind: 'k', value: 4, unit: 's' }, { bind: 'grid', checked: true },
+      { bind: 'k', value: 4, unit: 's' }, { toggles: [{ bind: 'grid', checked: true }, { bind: 'other', checked: false }] },
       { control: 'Toggle', bind: 'trace', checked: false }, { control: 'Toggle', bind: 'labels', checked: false },
       { bind: ['k'], snapshot },
       { inputKind: 'numeric', value: '2.00', unit: 'm' }, { inputKind: 'expr', value: 'x+1' }, { inputKind: 'code', value: 'print(3)' },
       { selected: [{ id: 'd', text: 'v={{k}}' }] },
+      { selected: [{ id: 'n', text: ':note[提示]' }] },
     ]);
     const choice = structured({ kind: 'selection', ids: ['b'] });
     expect(await submit(1, [{ slotId: 'axis', path: '', value: choice }])).toMatchObject([

@@ -1,5 +1,5 @@
 import type { AssessmentAnswerValue, AssessmentInputAddress } from '@mangekyo/module-content/views/assessment';
-import { checkOptionLabels, optionReceiptText } from '@mangekyo/module-activity/views/interactive-check';
+import { checkOptionLabels, fixedVisibility, optionReceiptText } from '@mangekyo/module-activity/views/interactive-check';
 import { optionalRecord, tryOr } from '@mangekyo/module-activity/views/validation';
 import { parseMkx, simBindings, type MkxAttribute, type MkxElement, type MkxNode } from '@mangekyo/presentation-runtime/mkx';
 
@@ -30,17 +30,16 @@ function listItems(node: MkxElement) {
 
 function selectedLabels(group: Control[] | undefined, answer: Answer) {
   const data = answer.value.kind === 'structured' ? optionalRecord(answer.value.value) : undefined;
-  if (!group || !Array.isArray(data?.ids) || !data.ids.length || group.some(c => c.conditional)) return null;
-  let items = new Map<string, MkxElement>();
+  if (!group || !Array.isArray(data?.ids) || !data.ids.length) return null;
+  let items = new Map<string, MkxElement | undefined>();
   const node = group[0]!.node;
   if (group.every(c => c.node.tag === 'Toggle') && data.kind === 'selection') {
-    for (const { node: toggle } of group) {
+    for (const { node: toggle, conditional } of group) {
       const { value, id, bind } = toggle.attrs;
       const key = raw(value ?? id ?? bind) || 'true';
-      if (items.has(key)) return null;
-      items.set(key, toggle);
+      items.set(key, conditional || items.has(key) ? undefined : toggle);
     }
-  } else if (group.length === 1 && ((node.tag === 'ChoiceGroup' && data.kind === 'selection') ||
+  } else if (group.length === 1 && !group[0]!.conditional && ((node.tag === 'ChoiceGroup' && data.kind === 'selection') ||
       (node.tag === 'OrderList' && data.kind === 'order'))) {
     items = listItems(node);
   } else return null;
@@ -117,7 +116,7 @@ export function readableAnswers(source: string, answers: readonly Answer[]) {
     for (const node of nodes) {
       if (node.kind !== 'element') continue;
       const { bindSlot, bindPath = '' } = node.attrs;
-      const conditional = conditionalParent || node.attrs.visible !== undefined;
+      const conditional = conditionalParent || !fixedVisibility(node);
       if (typeof bindSlot === 'string' && typeof bindPath === 'string') {
         const key = bindSlot + bindPath; // Slot IDs cannot contain '/', non-empty paths always begin with it.
         const group = controls.get(key) ?? [];

@@ -82,20 +82,29 @@ function visibleText(text: string) {
   return parseInline(text, { mkx: true }).filter(part => part.kind !== 'note').map(part => visibleRun(part.text)).join('');
 }
 
+export function fixedVisibility({ attrs }: MkxElement) {
+  const value = typeof attrs.visible === 'object' ? attrs.visible.expr.trim() : attrs.visible;
+  if (value === '0' || value === 'false') return false;
+  if (value === undefined || value === true || value === 'true' || value === '1') return true;
+  return undefined;
+}
+
 // Store only the static display text of selected items, never the Agent's authored expressions.
 export function optionReceiptText(node: MkxElement) {
-  if (node.attrs.visible !== undefined) invalid();
+  if (!fixedVisibility(node)) invalid();
   if (node.tag !== 'Toggle') {
     const text = node.children.map(child => {
       if (child.kind === 'text') return visibleText(child.text);
-      if (child.kind !== 'element' || child.attrs.visible !== undefined) invalid();
-      if (child.tag === 'Formula' && !child.attrs.syms) return staticFormula(child.attrs.expr);
+      if (child.kind !== 'element' || !fixedVisibility(child)) invalid();
+      if (child.tag === 'Formula') return staticFormula(child.attrs.expr);
       if (child.tag === 'Sym' && child.children.every(n => n.kind === 'text')) {
         return child.children.map(n => visibleText(n.text)).join('');
       }
       return invalid();
     }).join('').trim();
     if (text) return text;
+    // Notes can occupy the body even when their text is omitted from the receipt.
+    if (node.children.some(child => child.kind !== 'text' || child.text.trim())) invalid();
   }
   const caption = node.attrs.label ?? node.attrs.title;
   if (typeof caption !== 'string') invalid();
@@ -124,9 +133,8 @@ function promptSummary(nodes: readonly MkxNode[]) {
       }
       if (node.kind !== 'element') continue;
       const { tag, attrs } = node;
-      const visibility = typeof attrs.visible === 'object' ? attrs.visible.expr.trim() : attrs.visible;
-      if (visibility === '0' || visibility === 'false') continue;
-      const fixed = visibility === undefined || visibility === true || visibility === 'true' || visibility === '1';
+      const fixed = fixedVisibility(node);
+      if (fixed === false) continue;
       if (tag === 'Repeat' || tag === 'Tabs' || tag === 'Stepper') {
         // The scene decides which children mount and how many times. Reject
         // any stem fragment here instead of guessing or publishing every branch.
