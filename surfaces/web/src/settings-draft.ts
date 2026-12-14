@@ -64,7 +64,7 @@ export const VENDOR_PRESETS = [
 
 const VENDOR_URL_HINTS: readonly [string, string][] = [
   ['api.deepseek.com', 'DeepSeek'], ['api.openai.com', 'OpenAI'], ['api.anthropic.com', 'Claude'],
-  ['openrouter.ai', 'OpenRouter'], [':11434', '本地 Ollama'], [':3425', '本地代理'],
+  ['openrouter.ai', 'OpenRouter'], [':11434', '本地 Ollama'], [':3425', '已配置服务'],
 ];
 
 const EFFORT_LABELS: Record<string, string> = {
@@ -74,18 +74,23 @@ const EFFORT_LABELS: Record<string, string> = {
 
 const PRIVATE_HOST_RE = /(?:^|\.)(?:localhost|local|internal)\.?$|^(?:0|10|127|169\.254|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.[\d.]+$/i;
 
+export function isInternalServiceHost(hostname: string): boolean {
+  if (hostname.startsWith('[')) return /^\[(?:::|f[cd][\da-f]{2}:|fe[89ab][\da-f]:)/i.test(hostname);
+  return PRIVATE_HOST_RE.test(hostname) || !hostname.includes('.');
+}
+
+/** 只清理显示名，保留服务商命名空间和请求使用的原始模型标识。 */
+export function modelDisplayName(model = ''): string {
+  return model.trim().replace(/^(?:(?:auto|group)\/\s*)+/i, '');
+}
+
 /** 对外展示简洁服务名，不把内部 Docker 网关地址或内网主机名直接暴露给学生。 */
 export function friendlyServiceHost(baseUrl: string): string {
   const trimmed = baseUrl.trim();
   if (!trimmed) return '未填写地址';
   try {
     const { hostname } = new URL(trimmed);
-    if (hostname.startsWith('[')) {
-      const internal = /^\[(?:::|f[cd][\da-f]{2}:|fe[89ab][\da-f]:)/i.test(hostname);
-      return internal ? '本机 / 内网服务' : hostname;
-    }
-    if (PRIVATE_HOST_RE.test(hostname) || !hostname.includes('.')) return '本机 / 内网服务';
-    return hostname;
+    return isInternalServiceHost(hostname) ? '本机 / 内网服务' : hostname;
   } catch {
     return PRIVATE_HOST_RE.test(trimmed) ? '本机 / 内网服务' : '自定义服务';
   }

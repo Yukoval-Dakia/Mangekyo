@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { clickElement, mountComponent, setInputValue } from './__tests__/dom-harness';
 import type { Settings } from './api';
 import { OriginalsOverview } from './materials-page';
-import { UnifiedDeskLens } from './shell/DeskLens';
+import { CompanionCorePane, providerDisplayName, UnifiedDeskLens } from './shell/DeskLens';
 import { clearPendingCompanionBacktrace, OPEN_DESK_LENS_EVENT } from './shell/desk-lens-events';
 import { SavedMaterial } from './workspace';
 
@@ -15,7 +15,7 @@ const text = `# 气体\n\n${quote}接着查表。\n\n## 附录\n${table}`;
 const material = { id, title: '旧讲义', text, learningUse: true, borrowedSliceCount: 2, lastOpenedAt: '2024-01-03T02:00:00Z' };
 const noop = () => {};
 const route = {
-  protocol: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', model: 'test', reasoningEffort: 'low',
+  protocol: 'openai' as const, baseUrl: 'http://127.0.0.1:11434/v1', model: 'test', reasoningEffort: 'low',
   accountRevision: '00000000-0000-4000-8000-000000000001',
 };
 const settings = { ...route, activeProviderId: 'p', providers: [{ ...route, id: 'p', label: '本机', hasKey: true }] } as Settings;
@@ -27,6 +27,35 @@ afterEach(() => {
   document.getSelection()?.removeAllRanges();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+const flash = 'deepseek-v4.1-flash';
+const companion = `当前已配置的同伴模型（${flash}）`;
+
+it.each([
+  ['http://127.0.0.1:3425', '本地代理', `auto/${flash}`, companion],
+  ['http://localhost:3425', '已配置服务', `group/${flash}`, companion],
+  ['http://host.docker.internal:3425', '已配置服务', `auto/group/${flash}`, companion],
+  ['https://api.deepseek.com', 'DeepSeek', `auto/${flash}`, `DeepSeek · ${flash}`],
+  ['https://api.openai.com', 'OpenAI', 'group/gpt-4o', 'OpenAI · gpt-4o'],
+])('MAN-341 在追问、材料摘录和引用中说明 %s 的接收方', async (host, vendorName, model, expected) => {
+  const target = { ...route, baseUrl: `${host}/v1`, model };
+  const provider = { ...settings.providers[0]!, ...target, vendorName, label: `${vendorName} · ${model}` };
+  const configured = { ...settings, ...target, providers: [provider] };
+  expect(providerDisplayName(configured, { ...target, providerId: provider.id })).toBe(expected);
+  const sourceAsk = { id, materialRev: 2, start: text.indexOf(quote), quote };
+  const view = await mountComponent(<>
+    <CompanionCorePane mode="lens" active={false} settings={configured} activeFocus={{ label: material.title, sourceAsk }}
+      attachment={{ id, title: material.title, text: quote, mode: 'ask' }} />
+    <CompanionCorePane mode="page" active={false} settings={configured} source={material} />
+  </>);
+  try {
+    const content = view.container.textContent;
+    expect(content).toContain(`追问前提时，仅将这段原话随问题发送给${expected}。`);
+    expect(content).toContain(`摘录会发送给${expected}并保存在这次对话中。`);
+    expect(content).toContain(`接收方 ${expected}`);
+    expect(content).not.toMatch(/本地代理|auto\/|group\/|3425|host\.docker\.internal/);
+  } finally { await view.unmount(); }
 });
 
 it('旧原件在书架可搜索，只有借用次数和上次翻阅时间', async () => {

@@ -359,19 +359,18 @@ export function CompanionCorePane({
     <SmBtn type="button" onClick={chat.retry}>重试</SmBtn></>;
   const problemAction = chat.retryOperation || chat.problem?.source === 'read'
     ? <SmBtn onClick={chat.retry}>{chat.retryOperation ? '重试原请求' : '重试'}</SmBtn> : undefined;
-  const routeHost = attachment && route ? `${URL.canParse(route.baseUrl)
-    ? new URL(route.baseUrl).host : route.providerId} / ${route.model}` : '';
+  const recipient = providerDisplayName(allSettings, route);
   const pickerLabel = pickedItems.length > 0 ? `已选 ${pickedItems.length} 项` : '选学习项';
   const sourceAsk = activeFocus?.sourceAsk;
   const threadContent = <>
     {sourceAsk && <SourceInquiry source={sourceAsk} busy={pending || fatalLock || Boolean(chat.retryOperation)}
-      recipient={route?.accountRevision && !sendBlocked && !routeChanged ? providerDisplayName(allSettings, route) : null}
+      recipient={route?.accountRevision && !sendBlocked && !routeChanged ? recipient : null}
       onAsk={(prompt, selected) => chat.start(prompt, selected, [], route, undefined, false)} />}
     {isPage && shared && <a className="context-tag" href={materialPath(shared.id)}><Icon name="book" />{shared.title}</a>}
     {isPage && source && !sessionId && (
       <CompanionMaterialFocus source={source} prepare={prepare} sections={sections} activeExcerptIndex={activeExcerptIndex}
         setExcerptIndex={setExcerptIndex} disabled={busy || Boolean(chat.retryOperation)}
-        recipient={providerDisplayName(allSettings, route)} />
+        recipient={recipient} />
     )}
     {!isPage && !route && <CalmEmptyCard compact title="尚未配置可用模型" description="不连模型也能先翻看已有教材、错题与历史对话，配置好模型后即可实时提问。"
       action={onOpenSettings ? <SmBtn v="tonal" onClick={onOpenSettings}>前往学习设置</SmBtn> : undefined}
@@ -457,8 +456,8 @@ export function CompanionCorePane({
       )}
       {(attachment || (quote && (!turnScoped || curiosity))) && (
         <div className="companion-quote-chip">
-          <span>{attachment?.selection?.once ? '仅本轮 · ' : ''}{attachment?.text ?? quote}{routeHost &&
-            <small> · 接收方 {routeHost}</small>}</span>
+          <span>{attachment?.selection?.once ? '仅本轮 · ' : ''}{attachment?.text ?? quote}{attachment && recipient &&
+            <small> · 接收方 {recipient}</small>}</span>
           {onClearQuote && <IconButton label="移除引用" size="sm" onClick={() => onClearQuote()}><Icon name="close" /></IconButton>}
         </div>
       )}

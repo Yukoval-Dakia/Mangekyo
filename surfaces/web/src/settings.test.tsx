@@ -2,7 +2,8 @@
 import { createElement } from 'react';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { clickElement, mountComponent } from './__tests__/dom-harness.ts';
-import { friendlyServiceHost } from './settings-draft.ts';
+import type { Settings } from './api';
+import { draftFromSettings, friendlyServiceHost } from './settings-draft.ts';
 import { SettingsDialog } from './settings.tsx';
 
 const settingsFixture = {
@@ -71,6 +72,13 @@ describe('SettingsDialog 减法（MAN-80）', () => {
     expect(text).not.toContain('3425');
     expect(text).toContain('本机 / 内网服务');
     await view.unmount();
+  });
+
+  it('MAN-341 为 3425 转发入口推断中性服务名，保留实际请求的路由', () => {
+    const provider = { ...settingsFixture.providers[0]!, vendorName: undefined, model: 'auto/group/flash' };
+    const draft = draftFromSettings({ ...settingsFixture, ...provider, providers: [provider] } as Settings);
+    expect(draft.vendors[0]?.name).toBe('已配置服务');
+    expect(draft.vendors[0]?.models[0]?.model).toBe('auto/group/flash');
   });
 
   it('friendlyServiceHost 对公网服务显示域名、对内网服务显示友好标签', () => {

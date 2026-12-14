@@ -7,7 +7,7 @@ import { IntakeQuestionCards } from './IntakeQuestionCards';
 import MathText from './math-text';
 import { scrollToQuote } from './passage-anchor';
 import { ReadingText, readingScope, useReadingResume } from './reading-position';
-import { friendlyServiceHost } from './settings-draft';
+import { friendlyServiceHost, modelDisplayName } from './settings-draft';
 import { navigateHref } from './shared/safe-navigation';
 import { formatFileSize } from './today-v2/shared';
 import { Banner, Disclosure } from './ui';
@@ -117,7 +117,7 @@ function visionLearningHint(recipient?: string) {
   if (!host || !route) return `会用${recipient}读取原件。`;
   // 旧版宿主也会把内网地址和模型路径放在这里。
   if (friendlyServiceHost(`https://${host}`) !== host) return fallback;
-  const model = route.split('/').at(-1) || '图片识别模型';
+  const model = modelDisplayName(route) || '图片识别模型';
   return `会把原件发送到 ${host}，由 ${model} 识别。`;
 }
 
