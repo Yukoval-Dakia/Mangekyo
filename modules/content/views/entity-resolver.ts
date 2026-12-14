@@ -403,9 +403,15 @@ function boardPhraseScore(label: string, hints: readonly string[]) {
   return specificity + Math.min(2, independent.length - 1);
 }
 
-export function resolveBoardTopic(
-  hints: readonly string[], entries: readonly { id: string; title: string; aliases?: readonly string[] }[],
-) {
+type BoardEntry = { id: string; title: string; aliases?: readonly string[] };
+
+export function resolveBoardTopic(hints: readonly string[], entries: readonly BoardEntry[]) {
+  const match = matchBoardTopic(hints, entries);
+  return match === 'ambiguous' ? undefined : match;
+}
+
+// 只有 undefined 表示零命中，歧义不能交给下一层提示消解。
+export function matchBoardTopic(hints: readonly string[], entries: readonly BoardEntry[]): FactId | 'ambiguous' | undefined {
   const candidates = entries.map(({ id, title, aliases }) => ({
     id: factId(id), kind: 'concept' as const, canonicalName: title, ...(aliases && { aliases }),
   }));
@@ -423,13 +429,15 @@ export function resolveBoardTopic(
   const direct = resolveKnowledgeEntity({ kind: 'concept', name: name!, aliases }, candidates);
   if (direct.targetId) return direct.targetId;
   // 完整命中冲突或高分近似撞名时，弱证据不能推翻原有的消歧决定。
-  if (direct.score >= DEFAULTS.semanticLink) return;
+  if (direct.score >= DEFAULTS.semanticLink) return 'ambiguous';
   const ranked = candidates.map(entry => ({
     id: entry.id,
     score: Math.max(...[entry.canonicalName, ...entry.aliases ?? []].map(label => boardPhraseScore(label, names))),
   })).sort((a, b) => b.score - a.score);
   const [first, second] = ranked;
-  return first && first.score >= 4 && first.score - (second?.score ?? 0) >= 2 ? first.id : undefined;
+  if (first && first.score >= 4 && first.score - (second?.score ?? 0) >= 2) return first.id;
+  // 弱短语或待消歧的近似名称仍是标题证据，不能按零命中回退。
+  return first?.score || direct.decision === 'needs_agent_disambiguation' ? 'ambiguous' : undefined;
 }
 
 export function resolveProposalConceptIds(

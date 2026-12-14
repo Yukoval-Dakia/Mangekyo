@@ -8,6 +8,7 @@ import { visionIntakeRoute } from '../../core/intake-vision.ts';
 import { openVisionIntakeWork } from '../../core/intake-vision.ts';
 import { openIntake, type IntakeMetadata } from '../../core/intake.ts';
 import { studioLearner } from '../../core/identity.ts';
+import { boardNotes } from '../../knowledge/board-notes.ts';
 import { openTransparency } from '../../research/transparency.ts';
 import { loadStudioTestModules } from './modules.ts';
 import { closeServer, jsonBody, listenLoopback, startMockServer, testIntakeServer, uploadForm } from './fixtures/studio-http.ts';
@@ -47,7 +48,7 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     return { response, elapsed: Date.now() - started, receipt: await response.json() as IntakeMetadata };
   };
   const watermark = async () => (await intake.lifecycle.state()).watermark;
-  const capture = async (requestId: string) => postForm('/api/intake', uploadForm({ requestId,
+  const capture = async (requestId: string, title?: string) => postForm('/api/intake', uploadForm({ requestId, title,
     deletionWatermark: await watermark(), purposePreset: 'learning' }, [{ filename: 'paper.png', content: png, mediaType: 'image/png' }]));
   const capturePages = async (requestId: string, pages: readonly Uint8Array<ArrayBuffer>[], extraction?: string) => postForm('/api/intake', uploadForm({
     requestId, deletionWatermark: await watermark(), purposePreset: 'learning', extraction,
@@ -90,6 +91,36 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     await openVisionIntakeWork(db, intake).execute(stale);
     expect(await intake.metadata(corrected.id)).toMatchObject({ fullText: '人工更正', extraction: { status: 'corrected', method: 'learner' } });
     expect((await db.query("SELECT count(*)::int AS count FROM facts WHERE type ILIKE '%question%'")).rows[0]).toEqual({ count: 0 });
+  });
+
+  it('MAN-348 · 板书按标题待审，只有标题零命中才回退正文', async () => {
+    const seed = async (requestId: string, title: string) => {
+      const { receipt } = await postForm('/api/intake', uploadForm({
+        requestId, purposePreset: 'learning', deletionWatermark: await watermark(),
+      }, [{ filename: 'topic.txt', content: title, mediaType: 'text/plain' }]));
+      const linked = await intake.linkConcept(receipt.id, { expectedRev: receipt.revision, conceptId: null, title });
+      return linked.captureReceipt.matchedConcept!.id!;
+    };
+    const rods = await seed('board-rods', '双杆模型与安培力耦合');
+    const momentum = await seed('board-momentum', '动量守恒与冲量');
+    const scan = async (requestId: string, title: string, summary: string) => {
+      const { receipt } = await capture(requestId, title);
+      const board = { artifactKind: 'board_or_notes', spatialAnchors: [{ summary, bbox: [0, 0, 500, 500] }] };
+      await openVisionIntakeWork(db, intake, {
+        resolveVisionConfig: () => ({ baseUrl: modelOrigin, model: 'vision-strong' }),
+        fetch: async () => Response.json({ choices: [{ message: { content: JSON.stringify(board) } }] }),
+      }).execute(await workFor());
+      expect((await intake.metadata(receipt.id)).extraction.spatialAnchors?.[0]?.summary).toBe(summary);
+      const notes = await db.snapshot({ learner: studioLearner }, async tx =>
+        [...await boardNotes(tx, rods), ...await boardNotes(tx, momentum)]);
+      return notes.filter(note => note.materialId === receipt.id).map(({ targetId, proposalId, edgeId }) => ({
+        targetId, proposalId, edgeId,
+      }));
+    };
+    const pending = (targetId: string) => [{ targetId, proposalId: expect.any(String), edgeId: undefined }];
+    expect(await scan('board-lesson', '电磁感应双杆模型课堂板书', '由动量守恒推导')).toEqual(pending(rods));
+    expect(await scan('board-draft', 'IMG_001.jpg', '由动量守恒推导')).toEqual(pending(momentum));
+    expect(await scan('board-conflict', '双杆模型与动量守恒', '动量守恒与冲量')).toEqual([]);
   });
 
   it('runs explicit PDF vision intake through the same page OCR and draft contracts', async () => {
