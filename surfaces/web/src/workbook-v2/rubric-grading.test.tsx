@@ -116,6 +116,23 @@ it('MAN-279 批改中立即切至冻结题面，出分不重取许可，答案�
   } finally { await view.unmount(); }
 });
 
+it('MAN-336 按题保留批改、批注和普通失败原因，并与重试按钮分隔', async () => {
+  const { view, button } = await start(3);
+  vi.spyOn(api, 'assessRubric')
+    .mockRejectedValueOnce(new transport.ApiError(502, '批改未完成，原作答已保留。'))
+    .mockRejectedValueOnce(new transport.ApiError(502, '批注未完成，原作答和此前批注已保留。'))
+    .mockRejectedValueOnce(new transport.ApiError(503, '服务暂时不可用。'));
+  try {
+    await clickElement(button('批改整卷（3 道待批）')!);
+    const alerts = [...view.container.querySelectorAll('.wbv2-error[role="alert"]')];
+    expect(alerts.map(alert => alert.textContent)).toEqual([
+      '第 1 题批改未完成，原作答已保留。 重试第 1 题',
+      '第 2 题批注未完成，原作答和此前批注已保留。 重试第 2 题',
+      '第 3 题批改未完成。服务暂时不可用。 重试第 3 题',
+    ]);
+  } finally { await view.unmount(); }
+});
+
 it('MAN-279 六题并发有界，超时不阻塞后续题，单独重试保留其他五题成绩', async () => {
   const { view, button, nav, paper } = await start(6);
   const pending = new Map<string, ReturnType<typeof Promise.withResolvers<WorkbookV2Detail>>>();

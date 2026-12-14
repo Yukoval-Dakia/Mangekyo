@@ -218,6 +218,9 @@ it('出题失败后保留原位重试入口，且重试时不重复写入纠偏'
 
 it.each([false, true])('今天按候选换卡，撤回后恢复原卡，候选为空 %s', async noNext => {
   await mount(<TodaySurface />, { noNext });
+  const reason = view.container.querySelector('.tv2-focus-why > .tv2-why-row');
+  expect(reason?.textContent).toBe(`${first.reason} ${swap}`);
+  expect(reason?.querySelector('button')?.textContent).toBe(swap);
   await click(swap);
   recorded('feel_solid_verify');
   const focus = () => view.container.querySelector('[aria-label="今日主焦点"] h2')?.textContent;
