@@ -139,10 +139,11 @@ export async function readMasterySnapshot(
     }
   }
   const auxiliaryKeys = new Set(auxiliaryEvidence.flatMap(({ witnesses }) => witnesses.map(busWitnessKey)));
+  const conceptGraph = python && graphMasteryConceptGraph(conceptIds, graph.edges);
   const cognition = python
     ? await projectGraphMastery({
         tx, links: graph.questionConceptLinks, read, isUnavailable: isFactUnavailable,
-        conceptGraph: graphMasteryConceptGraph(conceptIds, graph.edges),
+        conceptGraph,
         evidence: { attempts, incompleteConceptIds, ...(windowTruncated ? { windowTruncated } : {}) },
         auxiliaryEvidence,
         scope: { learner: tx.learner, purpose: use, recipientId: tx.learner, asOf, clockWatermark: await readLearnerClock(tx) },
@@ -172,6 +173,7 @@ export async function readMasterySnapshot(
   });
   return {
     readers, read, graph, attempts, incompleteConceptIds, unassistedRetries,
+    masteryEdges: conceptGraph?.edges ?? [],
     attemptsWindowTruncated: windowTruncated, retention, shadowEvidence, forecasts: currentForecasts,
     ...(cognition ? { cognition: cognition.view } : {}),
     mastery: await withCapturedPaperReview(

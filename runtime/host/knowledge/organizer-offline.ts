@@ -4,23 +4,22 @@ import {
 } from '@mangekyo/kernel/host-api';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
-import { collectGraphConceptSources } from '@mangekyo/module-learner/views/record-flow';
 import {
   buildCommuteAudioBriefing, buildPocketCheatSheetData, parsePocketCardMarks, reconcilePocketCardMarks,
   renderPocketCheatSheetHtml,
 } from '@mangekyo/module-plan/views/offline-deliverables';
 import { checkPack } from '@mangekyo/module-plan/views/offline-pack';
-import { projectOfflineExamTopics, projectOfflineTopics } from '@mangekyo/module-plan/views/organizer-slice';
+import type { SteadyStateConcept } from '@mangekyo/module-plan/views/transfer-bridge';
+import { projectOfflineTopics } from '@mangekyo/module-plan/views/organizer-slice';
 import ruleFact from '@mangekyo/module-plan/facts/rule';
 import { planRuleType, type PlanRule } from '@mangekyo/module-plan/views/rules';
-import { extractTodaySignalsFromC5, type TodayC5Signals } from '@mangekyo/module-plan/views/today-c5-signals';
+import type { TodayC5Signals } from '@mangekyo/module-plan/views/today-c5-signals';
 import { integer } from '@mangekyo/module-plan/views/validation';
 import { todaySettings } from '../core/activity-requests.ts';
 import { endpointRequestId, type openStudioEndpointHost, RequestError } from '../core/endpoint-kit.ts';
 import { parseRequest } from '../core/identity.ts';
-import { examDisciplines } from './exam-disciplines.ts';
 import { personalTakeaways } from './personal-takeaways.ts';
-import { planningFlow, assembleTodayC5, teachingConcept } from './organizer-planning.ts';
+import { planningFlow, teachingConcept } from './organizer-planning.ts';
 
 export const validate = <I, V>(parse: (input: I) => V, input: I): V => parseRequest(() => parse(input), '内容格式无效。');
 
@@ -33,22 +32,20 @@ export function parseOfflinePackSubmit(input: Record<string, unknown>) {
 export type OfflineSnapshot = {
   flow: Awaited<ReturnType<typeof planningFlow>>;
   candidateRules: PlanRule[];
-  graphSources: ReturnType<typeof collectGraphConceptSources>;
-  assembled: Awaited<ReturnType<typeof assembleTodayC5>>;
-  signals: TodayC5Signals;
+  examRules: readonly { id: string; date: string }[];
 };
 
 type GatherOfflinePlan = (
   tx: ReadTransaction, params: URLSearchParams, settings: ReturnType<typeof todaySettings>,
   check: ExternalSourceCheck, offline: OfflineSnapshot,
-) => Promise<NonNullable<Parameters<typeof projectOfflineExamTopics>[3]> & { c5Signals: TodayC5Signals; examSourceIds: readonly string[] }>;
+) => Promise<{
+  input: { examPocketTopics?: readonly string[] }; reviewConcepts: readonly SteadyStateConcept[] | undefined;
+  c5Signals: TodayC5Signals; paused: boolean; reviewSourceIds: ReadonlySet<string>;
+  assembled: { witnesses: readonly { id: string }[] };
+}>;
 
 export function openOrganizerReview(
   host: ReturnType<typeof openStudioEndpointHost>, now: () => string,
-  dailyMistakeCrystals: (
-    tx: ReadTransaction, check: ExternalSourceCheck, signals: TodayC5Signals,
-    flow: OfflineSnapshot['flow'], graph: OfflineSnapshot['graphSources'],
-  ) => Promise<TodayC5Signals['mistakeCrystals']>,
   gatherToday: GatherOfflinePlan, saveNote: (input: unknown, wm?: string) => Promise<{ id: FactId; rev: Revision }>,
 ) {
   const calendar = (params: URLSearchParams, at = now()) => validate(
@@ -74,40 +71,36 @@ export function openOrganizerReview(
       const calendarSettings = calendar(params, at);
       const { dayOf, ...settings } = calendarSettings;
       const day = dayOf(settings.now);
-      const [flow, { all, candidateRules, examRules }] = await Promise.all([planningFlow(tx), readPlanRules(tx)]);
-      const { held, flowSnap } = flow;
-      const assembled = await assembleTodayC5(tx, settings.now, settings.timeZone, flowSnap.suppressedConceptIds);
-      const disciplines = examDisciplines(flowSnap);
-      const graphSources = collectGraphConceptSources(flowSnap).filter(s => !held.has(s.id)).map(disciplines.concept);
-      const rawSignals = extractTodaySignalsFromC5(assembled);
-      const signals = { ...rawSignals, refusedTopics: disciplines.refused(rawSignals.refusedTopics) };
-      const { weakTopics, exam } = projectOfflineTopics(
-        day, all.map(disciplines.rule), graphSources.filter(s => teachingConcept(flowSnap, s.id)),
-        signals.refusedTopics, flowSnap.suppressedConceptTitles,
-      );
-      // 只注入两份个人交付物，绝不回传到 C5 或 gatherToday。held 已含 suppressedConceptIds。
-      const latest = await personalTakeaways(tx, new Set(graphSources.map(s => s.id)), held);
-      const ownWordsByConcept = Object.fromEntries([...latest].map(([id, entry]) => [id, entry.text]));
-      const sourceIds = assembled.witnesses.map(w => w.id);
-      if (exam) for (const rule of examRules) if (rule.date === exam.policy.date) sourceIds.push(rule.id);
-      const offline = { day, ...settings, ...signals, weakTopics, ownWordsByConcept, sourceIds };
-      if (!exam) {
-        const mistakeCrystals = await dailyMistakeCrystals(tx, check, signals, flow, graphSources);
-        return { ...offline, mistakeCrystals };
-      }
+      const [flow, { candidateRules, examRules }] = await Promise.all([planningFlow(tx), readPlanRules(tx)]);
+      const empty = {
+        day, ...settings, sourceIds: [], goalText: null, ruleDirectives: [], mistakeCrystals: [], reviewTopics: [], ownWordsByConcept: {},
+      };
+      let gathered;
       try {
-        const gathered = await gatherToday(tx, params, calendarSettings, check, {
-          flow, graphSources, assembled, signals, candidateRules: candidateRules.map(disciplines.rule),
-        });
-        return {
-          ...offline, mistakeCrystals: gathered.c5Signals.mistakeCrystals,
-          sourceIds: [...sourceIds, ...gathered.examSourceIds, ...(gathered.reviewConcepts ?? []).map(c => c.conceptId)],
-          examTaperTopics: projectOfflineExamTopics(exam, graphSources, signals.refusedTopics, gathered),
-        };
+        gathered = await gatherToday(tx, params, calendarSettings, check, { flow, candidateRules, examRules });
       } catch (error) {
-        console.warn('离线复习主题无法筛选，采用考试范围。', error instanceof RequestError ? error.status : 'unavailable');
-        return { ...offline, mistakeCrystals: [], examTaperTopics: projectOfflineExamTopics(exam, graphSources, signals.refusedTopics) };
+        console.warn('离线复习依据不可用。', error instanceof RequestError ? error.status : 'unavailable');
+        return empty;
       }
+      if (gathered.paused || gathered.c5Signals.carePaused) return empty;
+      const concepts = gathered.reviewConcepts ?? [];
+      // 口诀只供本人查看，不进入计划输入、C5 或云端朗读。
+      const allowed = new Set(concepts.map(c => c.conceptId));
+      // 考试日没有第二折复习项，第一折已核实的错因仍可关联本人的口诀。
+      for (const { conceptId } of gathered.c5Signals.mistakeCrystals) {
+        if (conceptId && teachingConcept(flow.flowSnap, conceptId)) allowed.add(conceptId);
+      }
+      const latest = await personalTakeaways(tx, allowed, flow.held);
+      const ownWordsByConcept = Object.fromEntries([...latest].map(([id, entry]) => [id, entry.text]));
+      const pocketTopics = gathered.input.examPocketTopics ?? [];
+      return {
+        sourceIds: [
+          ...gathered.assembled.witnesses.map(w => w.id), ...gathered.reviewSourceIds, ...allowed,
+          ...[...latest.values()].flatMap(entry => [entry.anchor.id, entry.attemptId, entry.paperId]),
+        ],
+        day, ...settings, ...gathered.c5Signals, ownWordsByConcept, examTaperTopics: { pocketTopics },
+        reviewTopics: projectOfflineTopics(concepts, gathered.c5Signals.refusedTopics, ownWordsByConcept, pocketTopics),
+      };
     };
 
   // 以原播出时间还原跨日缓存，依据和授权始终取当前事务。
@@ -118,7 +111,6 @@ export function openOrganizerReview(
     // 期次由整期的选材决定。撤权再授权后，即使段落文字恢复，也不能接受旧缓存。
     const sources = new Set<string>([
       ...context.sourceIds,
-      ...context.weakTopics.map(t => t.id),
       ...context.mistakeCrystals.flatMap(c => c.conceptId ? [c.conceptId] : []),
     ]);
     const statuses = await listFactsStatus(tx, [...sources]);
@@ -154,7 +146,7 @@ export function openOrganizerReview(
   const deliverables = {
     pocketCheatsheet: async (params: URLSearchParams) => {
       const ctx = await host.readGuarded(offlineContext(params));
-      const data = buildPocketCheatSheetData({ ...ctx, weakConcepts: ctx.weakTopics, playbookTips: ctx.ruleDirectives });
+      const data = buildPocketCheatSheetData({ ...ctx, playbookTips: ctx.ruleDirectives });
       return params.get('format') === 'html' ? { html: renderPocketCheatSheetHtml(data), data } : { data };
     },
     reconcilePocketCheatsheet: async (input: Record<string, unknown>, wm?: string) => {

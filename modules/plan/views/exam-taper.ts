@@ -10,7 +10,8 @@ import { reviewTopicLabels, type SteadyStateConcept } from './transfer-bridge.ts
 /** 仅用本次获准的学科资产。旧建档的概念可能只有学科来源引用，没有 subject。 */
 export function disciplineLookup(snap: FlowGraphSnapshot, allowed?: (id: string) => boolean) {
   const titles = new Map<string, string>();
-  const aliases = new Map<string, string | null>();
+  const aliases = new Map<string, { title: string | null; ids: Set<string> }>();
+  const sourceIds = new Set<string>();
   for (const fact of snap.factsById.values()) {
     if (allowed && !allowed(fact.id)) continue;
     const data = asRecord(fact.data);
@@ -20,20 +21,51 @@ export function disciplineLookup(snap: FlowGraphSnapshot, allowed?: (id: string)
     titles.set(fact.id, title);
     for (const value of [fact.id, data.key, data.slug, extractDiscipline(data)]) {
       const key = trimmedStr(value).toLowerCase();
-      if (key) aliases.set(key, aliases.has(key) && aliases.get(key) !== title ? null : title);
+      if (!key) continue;
+      const alias = aliases.get(key) ?? { title, ids: new Set<string>() };
+      if (alias.title !== title) alias.title = null;
+      alias.ids.add(fact.id);
+      aliases.set(key, alias);
     }
   }
-  const resolve = (value: string) => aliases.get(value.trim().toLowerCase()) ?? examScopeTitle(value);
+  // 别名冲突也参与归科判断，重放时需复核所有命中的来源。
+  function resolve(value: string) {
+    const alias = aliases.get(value.trim().toLowerCase());
+    if (alias) for (const id of alias.ids) sourceIds.add(id);
+    return alias?.title ?? examScopeTitle(value);
+  }
+  function directSubject(id: string) {
+    const data = asRecord(snap.factsById.get(id)?.data);
+    return extractDiscipline(data) ?? trimmedStr(asRecord(data.scope).subject);
+  }
+  function upstreamSubjects(id: string) {
+    const names = new Set<string>();
+    for (const link of snap.upstreamById.get(id) ?? []) {
+      const title = titles.get(link.targetId);
+      if (!title) continue;
+      sourceIds.add(link.targetId);
+      if (link.edgeFactId) sourceIds.add(link.edgeFactId);
+      names.add(title);
+    }
+    return names;
+  }
   function subject(id: string, fallback?: string) {
     if (allowed && !allowed(id)) return;
-    const data = asRecord(snap.factsById.get(id)?.data);
-    const direct = extractDiscipline(data) ?? (trimmedStr(asRecord(data.scope).subject) || fallback);
+    const direct = directSubject(id) || fallback;
     if (direct) return resolve(direct);
-    const links = snap.upstreamById.get(id) ?? [];
-    const subjects = new Set(links.flatMap(link => titles.get(link.targetId) ?? []));
-    return subjects.size === 1 ? [...subjects][0] : undefined;
+    const names = upstreamSubjects(id);
+    return names.size === 1 ? [...names][0] : undefined;
   }
-  return { resolve, subject };
+  // 展示优先使用直接学科。拒绝检查必须覆盖所有来源，即使已知直接学科。
+  function refusalSubjects(id: string, fallback?: string) {
+    if (allowed && !allowed(id)) return new Set<string>();
+    const names = upstreamSubjects(id);
+    const direct = directSubject(id);
+    if (direct) names.add(resolve(direct));
+    if (fallback) names.add(resolve(fallback));
+    return names;
+  }
+  return { resolve, subject, refusalSubjects, sourceIds };
 }
 
 const stages = {
@@ -118,13 +150,15 @@ export function projectExamReview(
     const linked = targets.flatMap(target => (byAttempt.get(target.attemptId) ?? []).filter(row =>
       row.submission.rev === target.attemptRev && row.itemId === target.itemId &&
       row.exposure === 'independent' && (row.outcome === 'partial' || row.outcome === 'incorrect')));
-    if (linked.length) return linked.flatMap(row => titles.get(row.conceptId) ?? []);
-    return inScope(policy, candidate.topic) ? [examScopeTitle(candidate.topic)] : [];
+    const labels = linked.length ? linked.flatMap(row => titles.get(row.conceptId) ?? [])
+      : inScope(policy, candidate.topic) ? [examScopeTitle(candidate.topic)] : [];
+    return labels.map(topic => ({ topic: topic.trim(), paperId: candidate.open?.id }));
   });
   const shaky = concepts.filter(c => c.state === 'observed' && c.condition === 'shaky').map(label);
-  const topics = [...pending, ...shaky].map(t => t.trim()).filter(Boolean);
+  const topics = [...pending.map(item => item.topic), ...shaky].map(t => t.trim()).filter(Boolean);
   const pocketTopics = policy.stage === 'exam_day' ? [] : [...new Set(topics)].slice(0, 3);
-  return { concepts, pocketTopics };
+  const pendingPaperIds = new Set(pending.flatMap(({ topic, paperId }) => paperId && pocketTopics.includes(topic) ? [paperId] : []));
+  return { concepts, pocketTopics, pendingPaperIds };
 }
 
 export function examTaperReviewTopics(
@@ -142,16 +176,12 @@ export function examTaperReviewTopics(
   };
 }
 
-export function stableExamAssetTopics(policy: ExamTaperPolicy, assets: readonly {
-  readonly title: string;
-  readonly subject?: string;
-  readonly masteryLevel: string;
-  readonly retrievability: number | null;
-}[], refusedTopics: readonly string[] = []) {
+export function stableExamAssetTopics(
+  policy: ExamTaperPolicy, assets: readonly SteadyStateConcept[], refusedTopics: readonly string[] = [],
+) {
   const refusals = [...refusedTopics, ...refusedTopics.map(examScopeTitle)];
   const visible = assets.filter(asset => inScope(policy, asset.title, asset.subject) &&
     !matchesC5Refusal({ title: asset.title, topic: examScopeTitle(asset.subject ?? '') }, refusals));
-  return [...new Set(visible.filter(asset => asset.masteryLevel === 'solid' &&
-    (asset.retrievability === null || asset.retrievability >= 0.7))
-    .map(reviewTopicLabels(visible)))].slice(0, 3);
+  return [...new Set(visible.filter(asset => asset.state === 'observed' && asset.condition === 'steady')
+    .map(reviewTopicLabels(visible)))];
 }

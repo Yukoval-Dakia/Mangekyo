@@ -86,6 +86,7 @@ vi.mock('../api', async importOriginal => {
     api: (path: string, options: Parameters<typeof actual.api>[1]) =>
       path === '/organizer/notes' ? actual.api(path, options) :
       path.startsWith('/today/commute-audio?') || path.startsWith('/today/open?') ||
+        path.startsWith('/today/pocket-cheatsheet?') ||
         path === '/today/submit' || path === '/tts/settings'
         ? state.transport(path, options) : Promise.resolve({}),
   };
@@ -138,6 +139,21 @@ describe('MAN-103 Today authoring target', () => {
     state.plan = null;
     state.activeRoom = null;
     window.history.replaceState(null, '', '/today');
+  });
+
+  it('MAN-388 纸卡预览在每项保留自己的状态，清空后不残留旧判定', async () => {
+    const panel = { panelIndex: 2, heading: '第二折 · 概念回看' };
+    const items = [{ id: 'a', tag: '已稳要点', title: '功' }, { id: 'b', tag: '薄弱概念', title: '功率' }];
+    const view = await mountComponent(<TodayCommuteAudio timeZone="UTC" generation="1" offline={false} onCompanionHandoff={vi.fn()} />);
+    try {
+      await clickElement(view.container.querySelector('button[aria-expanded="false"]')!);
+      for (const shown of [items, []]) {
+        state.transport.mockResolvedValue({ panels: [{ ...panel, items: shown }], totalItems: shown.length });
+        await clickElement([...view.container.querySelectorAll('button')].find(el => el.textContent?.includes('预览 A4'))!);
+        const preview = view.container.querySelector('[aria-label="口袋折叠卡预览"]')!;
+        expect([...preview.querySelectorAll('li')].map(li => li.textContent)).toEqual(shown.map(i => i.tag + ' · ' + i.title));
+      }
+    } finally { await view.unmount(); }
   });
 
   it.each([

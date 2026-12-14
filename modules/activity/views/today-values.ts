@@ -128,7 +128,7 @@ export async function collectPendingCorrectionSources(
   const sources = withWorkbookWorkspaceBasis(read);
   const rows: {
     paperId: string; paperRev: number; attemptId: string; attemptRev: number;
-    title: string; submittedAt: string; items: readonly PendingCorrectionItem[];
+    title: string; submittedAt: string; items: readonly PendingCorrectionItem[]; sourceIds: readonly string[];
   }[] = [];
   for (const attemptFact of attempts) {
     const attempt = workbookAttempt(attemptFact.value);
@@ -143,12 +143,14 @@ export async function collectPendingCorrectionSources(
         concepts.set(question.id, [...new Set([...ids, ...question.conceptIds])]);
       }
     }
+    const sourceIds = new Set<string>([paper.ref.id, attemptFact.ref.id]);
     const corrected = new Set<string>();
     const saved = byAttempt.get(attemptFact.ref.id);
     if (saved && await historicalWorkbookMount(tx, paper.ref.id, attemptFact, read, isWorkbookUnavailable)) {
       const answered = attempt.feedback.filter(f => f.answer !== null).map(f => f.questionId);
       const prior = await personalWorkbookCorrections(tx, attemptFact, paper.ref.id, answered, saved);
       const latest = new Map(prior.map(row => [row.itemId, row]));
+      for (const row of latest.values()) sourceIds.add(row.id);
       const completed = new Set([...latest.values()].filter(correctionCompleted).map(row => row.itemId));
       const openBank = () => readFrozenWorkbookBank(read, attempt.paper).then(() => true);
       if (completed.size && await catchUnavailable(openBank, isWorkbookUnavailable)) {
@@ -157,7 +159,8 @@ export async function collectPendingCorrectionSources(
     }
     const items: PendingCorrectionItem[] = [];
     const seen = new Set<string>();
-    const recordItem = (itemId: string, outcome: string, source: 'attempt' | 'rubric', evidenceRef: string) => {
+    const recordItem = (itemId: string, outcome: string, source: 'attempt' | 'rubric', ref: { id: string; rev: number }) => {
+      const evidenceRef = `${ref.id}@${ref.rev}`;
       const key = JSON.stringify([itemId, evidenceRef]);
       if ((outcome !== 'correct' && outcome !== 'incorrect' && outcome !== 'partial') || seen.has(key)) return;
       seen.add(key);
@@ -169,28 +172,31 @@ export async function collectPendingCorrectionSources(
         if (suppressedErrorKeys?.has(error)) return;
         if (ids?.length && ids.every(id => suppressedConceptIds?.has(id) || suppressedErrorKeys?.has(`${id}:${error}`))) return;
       }
+      sourceIds.add(ref.id);
       items.push({ itemId, outcome, source, evidenceRef, corrected: corrected.has(itemId) });
     };
     const appeals = await readWorkbookAppealGrades(read, attempt.paperId, attemptFact.ref, attempt.paper.questions);
-    for (const [itemId, grade] of appeals) recordItem(itemId, grade.verdict, 'rubric', `${grade.ref.id}@${grade.ref.rev}`);
+    for (const [itemId, grade] of appeals) recordItem(itemId, grade.verdict, 'rubric', grade.ref);
     for (const fb of attempt.feedback) {
       if (!appeals.has(fb.questionId) && fb.answer !== null) {
-        recordItem(fb.questionId, fb.result, 'attempt', `${attemptFact.ref.id}@${attemptFact.ref.rev}`);
+        recordItem(fb.questionId, fb.result, 'attempt', attemptFact.ref);
       }
     }
     for (const rubricFact of rubrics) {
       const grade = workbookRubricAssessment(rubricFact.value);
       if (!appeals.has(grade.questionId) && grade.attemptId === attemptFact.ref.id && grade.paperId === attempt.paperId) {
-        recordItem(grade.questionId, grade.verdict, 'rubric', `${rubricFact.ref.id}@${rubricFact.ref.rev}`);
+        recordItem(grade.questionId, grade.verdict, 'rubric', rubricFact.ref);
       }
     }
     for (const grade of settledRubrics?.get(attemptFact.ref.id) ?? []) {
-      if (!appeals.has(grade.questionId) && grade.paperId === attempt.paperId) recordItem(grade.questionId, grade.verdict, 'rubric', `${grade.id}@1`);
+      if (!appeals.has(grade.questionId) && grade.paperId === attempt.paperId) {
+        recordItem(grade.questionId, grade.verdict, 'rubric', { id: grade.id, rev: 1 });
+      }
     }
     if (!items.length) continue;
     rows.push({
       paperId: paper.ref.id, paperRev: paper.ref.rev, attemptId: attemptFact.ref.id, attemptRev: attemptFact.ref.rev,
-      title: current.title, submittedAt: attempt.submittedAt, items,
+      title: current.title, submittedAt: attempt.submittedAt, items, sourceIds: [...sourceIds],
     });
   }
   return rows;
