@@ -28,7 +28,7 @@ studioPgTest('MAN-379 今天只归因本次返卷中当前获准、已判定且�
   const now = () => date + 'T12:00:00.000Z';
   const organizer = openOrganizer(db, activity, plan, hooks, undefined, undefined, now);
   const { send } = studioTestCommands(db, [activity], 'man379', 'storage');
-  const { origin, close } = await startStudioHttp(db, { organizer });
+  const { origin, close } = await startStudioHttp(db, { organizer, workbook: openWorkbook(db, activity) });
   const api = studioJsonApi<Awaited<ReturnType<typeof organizer.today>>>(origin);
   const today = async () => {
     const res = await api('GET', '/api/today?timeZone=UTC');
@@ -72,7 +72,7 @@ studioPgTest('MAN-379 今天只归因本次返卷中当前获准、已判定且�
     await submit('unconfirmed', { pending: '解答', mixed: '3' });
     expect((await today()).postExamAutopsy).toMatchObject({ originalHref, correction: null });
     expect((await today()).examLossAttribution).toBeUndefined();
-    await submit('full-score', { a: '2' });
+    await submit('full-score', { a: '2', b: '2' });
     expect((await today()).examLossAttribution).toBeUndefined();
     const first = await submit('one-loss', { a: '3', a2: '4', b: '2' });
     const one = await today();
@@ -104,14 +104,29 @@ studioPgTest('MAN-379 今天只归因本次返卷中当前获准、已判定且�
     } });
     await share(attemptId);
     expect((await today()).examLossAttribution).toBeUndefined();
+    const paperPath = '/api/papers/' + paperId;
+    const correct = (itemId = 'a', attemptRev = 2) => api('POST', paperPath + '/attempts/' + attemptId + '/corrections', {
+      itemId, attemptRev, requestId: 'photo-correction', note: '漏写单位',
+    });
+    expect((await correct()).status).toBe(403);
     const gradeId = stableId(workbookAppealGradeType, paperId, attemptId, 'a', '2');
     await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, gradeId, workbookAppealGradeType, {
       paperId, attemptId, itemId: 'a', attemptRev: 2, verdict: 'partial', resolvedAt: now(),
       basis: { version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick,
         inputs: [{ kind: 'fact', mode: 'following', id: originalId, rev: 1, accessEpoch: '0' }] },
     }, ['storage', 'teaching'])));
+    expect((await today()).postExamAutopsy?.correction?.href).toContain(attemptId);
+    expect((await correct('b')).status).toBe(403);
+    expect((await correct('a', 1)).status).toBe(403);
+    const saved = await correct();
+    expect(saved).toMatchObject({ status: 200, body: { note: '漏写单位' } });
+    expect((await correct()).body).toEqual(saved.body);
+    const refreshed = await studioJsonApi<{ attempts: unknown[] }>(origin)('GET', paperPath);
+    expect(refreshed.body.attempts).toContainEqual(expect.objectContaining({ id: attemptId, correctionItemIds: ['a'], correctedItemIds: ['a'] }));
+    expect((await today()).postExamAutopsy?.correction).toBeNull();
     expect((await today()).examLossAttribution?.unexpectedGaps).toMatchObject([{ scopeLabel: '物理' }]);
     await mutateFactAccess(db, originalId, { purpose: ['storage'], bumpEpoch: true });
+    expect((await correct()).status).toBe(403);
     expect((await today()).examLossAttribution).toBeUndefined();
     await submit('retry-exam', { a: '3' });
     const retry = stableId('retry');

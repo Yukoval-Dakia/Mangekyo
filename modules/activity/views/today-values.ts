@@ -144,22 +144,30 @@ export async function collectPendingCorrectionSources(
       }
     }
     const sourceIds = new Set<string>([paper.ref.id, attemptFact.ref.id]);
+    const answered = new Set(attempt.feedback.filter(f => f.answer !== null).map(f => f.questionId));
+    const photos = attempt.feedback.filter(f => f.answer === null && f.result !== 'unanswered').map(f => f.questionId);
     const corrected = new Set<string>();
     const saved = byAttempt.get(attemptFact.ref.id);
-    if (saved && await historicalWorkbookMount(tx, paper.ref.id, attemptFact, read, isWorkbookUnavailable)) {
-      const answered = attempt.feedback.filter(f => f.answer !== null).map(f => f.questionId);
-      const prior = await personalWorkbookCorrections(tx, attemptFact, paper.ref.id, answered, saved);
+    if ((saved || photos.length) && await historicalWorkbookMount(tx, paper.ref.id, attemptFact, read, isWorkbookUnavailable)) {
+      const prior = await personalWorkbookCorrections(tx, attemptFact, paper.ref.id, [...answered, ...photos], saved ?? []);
       const latest = new Map(prior.map(row => [row.itemId, row]));
       for (const row of latest.values()) sourceIds.add(row.id);
       const completed = new Set([...latest.values()].filter(correctionCompleted).map(row => row.itemId));
+      const verify = new Set([...photos, ...completed]);
       const openBank = () => readFrozenWorkbookBank(read, attempt.paper).then(() => true);
-      if (completed.size && await catchUnavailable(openBank, isWorkbookUnavailable)) {
-        for (const id of await readableCorrectionItems(sources, attempt, completed)) corrected.add(id);
+      if (verify.size && await catchUnavailable(openBank, isWorkbookUnavailable)) {
+        for (const id of await readableCorrectionItems(sources, attempt, verify)) {
+          if (completed.has(id)) corrected.add(id);
+          if (answered.has(id)) continue;
+          answered.add(id);
+          for (const photo of attempt.questionAttachments?.[id] ?? []) sourceIds.add(photo.originalId);
+        }
       }
     }
     const items: PendingCorrectionItem[] = [];
     const seen = new Set<string>();
     const recordItem = (itemId: string, outcome: string, source: 'attempt' | 'rubric', ref: { id: string; rev: number }) => {
+      if (!answered.has(itemId)) return;
       const evidenceRef = `${ref.id}@${ref.rev}`;
       const key = JSON.stringify([itemId, evidenceRef]);
       if ((outcome !== 'correct' && outcome !== 'incorrect' && outcome !== 'partial') || seen.has(key)) return;

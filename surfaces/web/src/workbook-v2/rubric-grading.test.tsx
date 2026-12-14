@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { clickElement, mountComponent } from '../__tests__/dom-harness.ts';
+import { clickElement, mountComponent, setInputValue } from '../__tests__/dom-harness.ts';
 import * as transport from '../api.ts';
 import * as deletion from '../deletion-watermark.ts';
 import { useWorkbookPresentation } from '../workbook-presentation.tsx';
@@ -16,7 +16,7 @@ const grade = (questionId: string): WorkbookV2Assessment => ({
   feedback: '还缺一步推导', evidence: [],
 });
 
-async function start(count: number, submitted = true) {
+async function start(count: number, submitted = true, photo = false) {
   vi.spyOn(deletion, 'synchronizeDeletion').mockResolvedValue('0');
   vi.spyOn(api, 'loadPreSubmitPitfalls').mockResolvedValue([]);
   vi.spyOn(api, 'loadReviewActions').mockResolvedValue({ selfEvaluations: {}, appeals: {} });
@@ -43,9 +43,12 @@ async function start(count: number, submitted = true) {
     attempts: submitted ? [{
       id: 'attempt', rev: 1, paperRev: 2, requestId: 'original', submittedAt: '2026-01-02T00:00:00Z',
       questions, feedback: questions.map(q => ({
-        questionId: q.id, result: 'pending', answer: '我的作答 ' + q.id,
+        questionId: q.id, result: 'pending', answer: photo ? null : '我的作答 ' + q.id,
         ...(q.id === 'q2' && { expected: '受控答案', explanation: '受控解析' }),
       })),
+      ...(photo && { correctionItemIds: ['q1'], questionAttachments: {
+        q1: [{ originalId: 'photo', rev: 1, url: '/api/materials/photo/original', available: true }],
+      } }),
       assessments,
     }] : [],
   });
@@ -64,6 +67,20 @@ async function start(count: number, submitted = true) {
   const nav = (n: number) => view.container.querySelectorAll<HTMLButtonElement>('.wbv2-num')[n - 1]!;
   return { view, button, nav, paper, held, solution, grants, requests };
 }
+
+it('MAN-404 纯照片正式评分后可填写反思并刷新为已订正', async () => {
+  const { view, paper } = await start(1, true, true);
+  try {
+    const refreshed = paper();
+    vi.spyOn(api, 'loadPaper').mockResolvedValue({ ...refreshed, attempts: [{ ...refreshed.attempts![0]!, correctedItemIds: ['q1'] }] });
+    const mark = vi.spyOn(api, 'markCorrected').mockResolvedValue({ id: 'saved' });
+    await setInputValue(view.container.querySelector<HTMLTextAreaElement>('.wbv2-correction-note textarea')!, '漏写单位');
+    await clickElement(view.container.querySelector<HTMLButtonElement>('.wbv2-correction-note button')!);
+    expect(mark).toHaveBeenCalledWith('paper', 'attempt', expect.objectContaining({ attemptRev: 1, itemId: 'q1', note: '漏写单位' }));
+    expect(view.container.querySelector('.wbv2-corrected-badge')).toBeTruthy();
+    expect(view.container.querySelector('.wbv2-correction-note')).toBeNull();
+  } finally { await view.unmount(); }
+});
 
 it('MAN-279 批改中立即切至冻结题面，出分不重取许可，答案解析单独授权', async () => {
   const { view, button, nav, paper, held, solution, grants, requests } = await start(2);

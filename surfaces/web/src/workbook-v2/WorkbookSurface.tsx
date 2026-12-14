@@ -834,8 +834,8 @@ function WorkbookSession({
       (!assessment || (!assessment.critique && assessment.verdict === 'pending'));
   }).map(q => q.id) : [];
   const currentAssessEligible = Boolean(current && pendingIds.includes(current.id));
-  const currentCorrection = submittedAttempt && current && currentFeedback && (currentCorrected || isMistake(currentReviewVerdict)) &&
-    currentFeedback.answer != null && correctionItemIds.has(current.id) && typeof submittedAttempt.rev === 'number'
+  // 正式评分可判定纯照片失分，原始反馈仍可能是 pending。订正资格以宿主核验后的题位为准。
+  const currentCorrection = submittedAttempt && current && correctionItemIds.has(current.id) && typeof submittedAttempt.rev === 'number'
     ? { attemptRev: submittedAttempt.rev, recorded: currentCorrected } : undefined;
   const handleDeferCurrent = () => {
     if (!current || submittedAttempt || sitting?.frozen) return;

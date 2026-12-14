@@ -5,7 +5,8 @@ import {
 import type { AssessmentResult } from './assessment-values.ts';
 import { sameHelpRef } from './help-exposure-values.ts';
 import { materialType } from './library-values.ts';
-import { catchUnavailable, memoAsync, openFactOrNull, optionalRecord, scoreReleaseItem } from './validation.ts';
+import { catchUnavailable, memoAsync, openAttachmentReader, openFactOrNull, optionalRecord, scoreReleaseItem } from './validation.ts';
+import { readWorkbookQuestionAttachments } from './workbook-attachments.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import { withWorkbookWorkspaceBasis } from './workbook-context-read.ts';
 import { isWorkbookUnavailable, releaseItemOf } from './workbook-read-helpers.ts';
@@ -80,8 +81,8 @@ export function workbookCorrectionItems(
 ): string[] {
   const latest = new Map(assessments.map(grade => [grade.questionId, grade.verdict]));
   const byItem = Map.groupBy(formal?.outcomes ?? [], outcome => outcome.itemId);
-  return attempt.feedback.filter(({ questionId, answer, result }) => {
-    if (answer === null) return false;
+  return attempt.feedback.filter(({ questionId, result }) => {
+    if (result === 'unanswered') return false;
     const appeal = appeals?.get(questionId);
     const item = !appeal && releaseItemOf(attempt.paper, questionId);
     if (item) {
@@ -93,13 +94,24 @@ export function workbookCorrectionItems(
   }).map(({ questionId }) => questionId);
 }
 
+// 原答只有照片时，须重开该题的整组原件，不能用其他题的照片或失效的引用代替。
+async function openAnsweredItem(read: Pick<ReadContext, 'fact'>, attempt: WorkbookAttempt, question: WorkbookQuestion) {
+  if (attempt.answers[question.id] == null) {
+    const photos = await readWorkbookQuestionAttachments(openAttachmentReader(read), attempt, question.id);
+    if (!photos.length || photos.length !== attempt.questionAttachments?.[question.id]?.length) {
+      throw new WorkbookSourceMismatch('找不到该题完整可读的原作答。');
+    }
+  }
+  await openWorkbookCorrectionSource(read, attempt.paper.materialId, question);
+}
+
 export async function readableCorrectionItems(
   sources: Pick<ReadContext, 'fact'>, attempt: WorkbookAttempt, eligible: ReadonlySet<string>,
 ) {
   const ids: string[] = [];
   for (const question of attempt.paper.questions) {
     if (!eligible.has(question.id)) continue;
-    const open = () => openWorkbookCorrectionSource(sources, attempt.paper.materialId, question);
+    const open = () => openAnsweredItem(sources, attempt, question);
     if (await catchUnavailable(() => open().then(() => true), isWorkbookUnavailable)) ids.push(question.id);
   }
   return ids;
@@ -128,11 +140,10 @@ export async function openWorkbookCorrectionTarget(read: ReadContext, target: Re
   const attempt = workbookAttempt(fact.value);
   const index = attempt.paper.questions.findIndex(item => item.id === target.itemId);
   const question = attempt.paper.questions[index];
-  if (attempt.paperId !== target.paperId || !question ||
-      !attempt.feedback.some(item => item.questionId === target.itemId && item.answer !== null)) {
+  if (attempt.paperId !== target.paperId || !question) {
     throw new WorkbookSourceMismatch('在这份作答中找不到已提交的题位。');
   }
-  await openWorkbookCorrectionSource(withWorkbookWorkspaceBasis(read), attempt.paper.materialId, question);
+  await openAnsweredItem(withWorkbookWorkspaceBasis(read), attempt, question);
   await readFrozenWorkbookBank(read, attempt.paper);
   return { fact, attempt, question, index };
 }
