@@ -24,8 +24,8 @@ function applyChange(row: BookmarkRow, change: Change) {
   if (change.kind === 'begin') {
     // 异常关闭的标签页无法清理请求。仅保留一天内的在途标识，不保存正文。
     const { attempt } = change;
-    row.attempts = attempts.filter(a => a.startedAt > Date.now() - 86_400_000 &&
-      (a.segmentId !== attempt.segmentId || a.queueId === attempt.queueId));
+    const cutoff = Date.now() - 86_400_000;
+    row.attempts = attempts.filter(a => a.startedAt > cutoff);
     row.attempts.push(attempt);
     return;
   }
@@ -45,7 +45,8 @@ function applyChange(row: BookmarkRow, change: Change) {
   } else {
     const { item, token } = change;
     if (token && !attempts.some(a => a.token === token && a.queueId === item.queueId)) return;
-    row.attempts = attempts.filter(a => a.token !== token && (a.segmentId !== item.segmentId || a.queueId === item.queueId));
+    // 另一页可能仍持旧依据，发起或完成保存都不代表同段的其他请求已失效。
+    if (token) row.attempts = attempts.filter(a => a.token !== token);
     if (item.persisted === 'queued' && items.some(b => b.segmentId === item.segmentId && b.persisted === 'saved')) return;
     row.value = [item, ...items.filter(b => b.segmentId !== item.segmentId)].slice(0, 12);
   }

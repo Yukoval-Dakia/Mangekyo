@@ -470,11 +470,18 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
       status = 403;
       expect(await synchronizeQueue()).toMatchObject({ failed: 2 });
       expect(await cached()).toMatchObject([{ segmentId: 'next', persisted: 'saved' }]);
-      await persistCommuteBookmark(segments[2]!, stale, true);
-      const freshSave = await beginBookmarkSave(request);
-      expect(await synchronizeQueue()).toMatchObject({ removed: 1 });
-      expect(await saveBookmark(request, { ...third, persisted: 'saved' }, freshSave)).toBe(true);
-      expect(await cached()).toMatchObject([{ segmentId: 'third', persisted: 'saved' }, { segmentId: 'next' }]);
+      // 旧页在线被拒或离线入队，均不能取消另一页同段新依据的在途保存。
+      for (const order of ['replay-first', 'save-first', 'online']) {
+        if (order !== 'replay-first') await removeBookmark('UTC', '2', third);
+        const freshSave = await beginBookmarkSave(request);
+        const oldSave = persistCommuteBookmark(segments[2]!, stale, order !== 'online');
+        if (order === 'online') await expect(oldSave).rejects.toMatchObject({ status: 410 });
+        else await oldSave;
+        if (order === 'replay-first') expect(await synchronizeQueue()).toMatchObject({ removed: 1 });
+        expect(await saveBookmark(request, { ...third, persisted: 'saved' }, freshSave)).toBe(true);
+        if (order === 'save-first') expect(await synchronizeQueue()).toMatchObject({ removed: 1 });
+        expect(await cached()).toMatchObject([{ segmentId: 'third', persisted: 'saved' }, { segmentId: 'next' }]);
+      }
       await offline();
     });
     watermark = '3';
