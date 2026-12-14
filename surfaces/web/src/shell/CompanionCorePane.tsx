@@ -124,6 +124,24 @@ export function CompanionCorePane({
   const activeExcerptIndex = Math.min(excerptIndex, Math.max(0, sections.length - 1));
   const excerpt = sections[activeExcerptIndex], excerptValid = !source || Boolean(excerpt?.text);
   const scrollRef = useRef<HTMLDivElement>(null), textarea = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    const shell = isPage && textarea.current?.closest<HTMLElement>('.product-shell');
+    if (!shell || !viewport) return;
+    // Some mobile keyboards shrink only the visual viewport, leaving fixed and sticky controls behind.
+    const sync = () => {
+      const inset = viewport.scale === 1 ? Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) : 0;
+      shell.style.setProperty('--companion-keyboard', `${inset}px`);
+    };
+    sync();
+    viewport.addEventListener('resize', sync);
+    viewport.addEventListener('scroll', sync);
+    return () => {
+      viewport.removeEventListener('resize', sync);
+      viewport.removeEventListener('scroll', sync);
+      shell.style.removeProperty('--companion-keyboard');
+    };
+  }, [isPage]);
   const lastId = useRef<string | undefined>(initial?.id), appliedScratchRef = useRef('');
   const prompt = session?.status === 'pending' ? chat.prompt : undefined;
   const pending = busy || binding || scratchUi.sending || (session?.status === 'pending' && !prompt);
@@ -344,6 +362,9 @@ export function CompanionCorePane({
   const recipient = providerDisplayName(allSettings, route);
   const pickerLabel = pickedItems.length > 0 ? `已选 ${pickedItems.length} 项` : '选学习项';
   const sourceAsk = activeFocus?.sourceAsk;
+  // On narrow pages, laying out skipped turns mid-animation can move the bottom past the scroll target.
+  const jump = <JumpToLatestButton visible={showJumpToLatest}
+    onClick={() => scrollToBottom(!isPage || window.matchMedia('(min-width: 600px)').matches)} />;
   const threadContent = <>
     {sourceAsk && <SourceInquiry source={sourceAsk} busy={pending || fatalLock || Boolean(chat.retryOperation)}
       recipient={route?.accountRevision && !sendBlocked && !routeChanged ? recipient : null}
@@ -400,7 +421,7 @@ export function CompanionCorePane({
     {!pending && !turnScoped && motif && !quote && latest && (
       <MotifNoteConfirmation key={latest.turnId} anchor={motif} turn={latest} />
     )}
-    <JumpToLatestButton visible={showJumpToLatest} onClick={() => scrollToBottom(true)} />
+    {!isPage && jump}
     <div className={isPage ? 'chat-notices' : 'desk-lens-notices'}>
       {unavailable && <RecoveryGuide status={session?.status === 'unknown' ? 'unknown' : 'failed'}
         detail={session?.error} resendLabel="重新发送" resendDisabled={pending}
@@ -517,7 +538,8 @@ export function CompanionCorePane({
           onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) &&
           !isImeComposing(e)) e.currentTarget.form?.requestSubmit(); }} />
       {!pending && pacing.muted && <p className="companion-leave-space-hint">{LEAVE_SPACE_HINT}</p>}
-      <SpeechDictationButton key={draftKey} append={spoken => activeEdit(activeValue + spoken)} disabled={inputLocked} send={sendControl} />
+      <SpeechDictationButton key={draftKey} append={spoken => activeEdit(activeValue + spoken)}
+        disabled={inputLocked} leading={isPage && jump} send={sendControl} />
     </form>
   );
   if (isPage) return <section className="personal-chat" aria-label="学习同伴">{threadContent}{composerForm}</section>;

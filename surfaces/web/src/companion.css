@@ -127,7 +127,7 @@
     padding-top: 8px; border-top: 1px solid var(--outline-variant); font-size: var(--type-meta); }
 
   .personal-chat .chat-composer {
-    position: sticky; bottom: calc(14px + var(--shell-bottom-nav-h) + env(safe-area-inset-bottom)); z-index: 10;
+    position: sticky; bottom: calc(14px + max(var(--shell-bottom-nav-h), env(safe-area-inset-bottom))); z-index: 10;
     border: 1px solid color-mix(in srgb, var(--outline-variant) 55%, transparent); border-radius: var(--shape-xl);
     background: var(--surface-container-lowest); box-shadow: var(--elevation-2); padding: 14px 18px 14px; display: grid; gap: 10px;
     transition: background-color var(--dur-effects-fast) var(--motion-effects-fast),
@@ -137,14 +137,14 @@
     background: var(--surface-container-lowest); border-color: color-mix(in srgb, var(--primary) 45%, transparent);
     box-shadow: var(--elevation-3), 0 0 0 2px color-mix(in srgb, var(--primary) 26%, transparent);
   }
-  .personal-chat .m3-jump-latest { bottom: calc(226px + var(--shell-bottom-nav-h) + env(safe-area-inset-bottom)); justify-self: center; }
+  .personal-chat .m3-jump-latest { position: static; margin: 0 auto 0 0; min-height: 44px; }
   .chat-composer textarea { width: 100%; resize: none; color: var(--on-surface); border: 0; background: transparent; padding: 3px 0;
     min-height: 64px; }
   .chat-composer > div { color: var(--on-surface-variant); font-size: 12px; }
   .chat-composer .primary-button { min-height: 37px; }
   .chat-composer > div:not(.companion-composer-bar):not(.companion-mode-bar):not(.companion-record-bar):not(.sop-chips) { display: grid;
     gap: 6px; align-items: stretch; }
-  .chat-composer > .companion-composer-bar { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: nowrap; }
+  .chat-composer > .companion-composer-bar { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
   .companion-composer-bar > button { flex: none; white-space: nowrap; }
 
   .companion-record-bar {
@@ -241,7 +241,23 @@
     .chat-history { margin-top: 6px; }
     .chat-welcome { padding: 20px 0; }
   }
+  @media (max-width: 599px) and (pointer: coarse) {
+    .personal-chat .chat-composer textarea { font-size: max(1em, 16px); }
+  }
   @media (max-width: 599px) {
+    .personal-chat .chat-composer {
+      max-height: calc(100dvh - var(--shell-bottom-nav-h) - var(--top-bar-height) - 22px);
+      overflow-y: auto;
+    }
+    /* Let the menu scroll in the space left by the draft and action row, even with a keyboard. */
+    .personal-chat .chat-composer:has(.purpose-capsule-menu) { display: flex; flex-direction: column; }
+    .chat-composer .companion-mode-bar:has(.purpose-capsule-menu) {
+      display: grid; grid-template-columns: auto 1fr; justify-items: start; min-height: 120px; overflow: auto;
+    }
+    .chat-composer .purpose-capsule:has(.purpose-capsule-menu) { display: contents; }
+    .chat-composer .purpose-capsule-menu {
+      position: static; grid-column: 1 / -1; order: 1; align-self: stretch; width: 100%;
+    }
     .companion-title-actions { width: 100%; justify-content: flex-start; }
     .companion-icon-button { width: 44px; height: 44px; }
     .companion-footnote-trigger, .companion-footnote-more { min-height: 36px; display: inline-flex; align-items: center; }

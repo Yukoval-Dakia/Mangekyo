@@ -479,6 +479,19 @@ a.mk-cite-badge:hover { background: var(--primary); color: var(--on-primary); }
     display: inline-flex; box-shadow: var(--elevation-2); cursor: pointer;
   }
   .mobile-capture-fab:active { border-radius: var(--shape-md); transform: scale(0.94); box-shadow: var(--elevation-1); }
+  /* Reserve a navigation slot so capture cannot cover reading or composing controls. */
+  .product-shell:not([data-focus]):has(.tb-workspace, .personal-chat) {
+    --shell-bottom-nav-h: calc(var(--mobile-bar-height) + env(safe-area-inset-bottom) + var(--companion-keyboard, 0px));
+    --capture-fab-size: 44px;
+    --capture-fab-bottom: calc(var(--shell-bottom-nav-h) - var(--mobile-bar-height) + 10px);
+    --capture-clearance: calc(var(--shell-bottom-nav-h) + 16px);
+  }
+  .product-shell:has(.tb-workspace, .personal-chat) .mobile-nav {
+    bottom: var(--companion-keyboard, 0px); padding-inline-end: calc(var(--capture-fab-size) + 16px);
+  }
+  .product-shell:has(.tb-workspace, .personal-chat) .mobile-capture-fab {
+    right: 8px; border-radius: var(--shape-lg); box-shadow: none;
+  }
 }
 @media (min-width: 840px) {
   .page-body { width: min(1120px, 100%); }

@@ -171,6 +171,12 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     expect(form().getAttribute('data-purpose-mode')).toBeNull();
 
     await setInputValue(view.container.querySelector('textarea')!, '这道题我卡在哪一步？');
+    const height = vi.spyOn(document.documentElement, 'scrollHeight', 'get').mockReturnValue(3000);
+    await act(async () => { window.dispatchEvent(new Event('scroll')); });
+    await clickElement(form().querySelector('.m3-jump-latest')!);
+    expect(form().querySelector('.m3-jump-latest')).toBeNull();
+    expect(posted).toHaveLength(0);
+    height.mockRestore();
     await clickElement(trigger(view.container)!);
     const ephemeral = menuItems(view.container).find(b => b.textContent?.includes('阅后即焚'))!;
     expect(ephemeral.getAttribute('aria-disabled')).toBe('true');
