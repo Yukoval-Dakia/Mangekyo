@@ -137,14 +137,18 @@ function iterations({ attrs: a }: MkxElement, vars: Values) {
 // Plan once per block render. React retries and independent child renders never spend the budget twice.
 export function planRepeats(nodes: MkxNode[], root: Scene) {
   let remaining = 256;
-  function collect(children: MkxNode[]) {
+  function collect(children: MkxNode[], vars: Values) {
     const repeats: MkxElement[] = [];
     let cost = 0;
     function visit(node: MkxNode) {
-      cost++;
-      if (node.kind !== 'element') return;
-      if (node.tag === 'Repeat') repeats.push(node);
-      else node.children.forEach(visit);
+      if (node.kind === 'element') {
+        if (!shown(node, vars)) return;
+        cost++;
+        if (node.tag === 'Repeat') repeats.push(node);
+        else node.children.forEach(visit);
+      } else {
+        cost++;
+      }
     }
     children.forEach(visit);
     return { repeats, cost };
@@ -153,14 +157,14 @@ export function planRepeats(nodes: MkxNode[], root: Scene) {
     for (const node of nodes) {
       if (!remaining) return;
       if (!shown(node, scene.vars) || !node.children.length) continue;
-      const { repeats, cost } = collect(node.children);
       const scopes: Scene[] = [];
       scene.repeats.set(node, scopes);
       const name = raw(node.attrs.var);
       for (const value of iterations(node, scene.vars)) {
-        if (remaining < cost) break;
-        remaining -= cost;
         const vars = Object.freeze(Object.assign(Object.create(null), scene.vars, { [name]: value }));
+        const { repeats, cost } = collect(node.children, vars);
+        if (cost && remaining < cost) break;
+        remaining -= cost;
         const values = Object.freeze(Object.assign(Object.create(null), scene.values, { [name]: value }));
         const local: Scene = {
           ...scene, vars, values, repeats: new Map(),
@@ -174,5 +178,5 @@ export function planRepeats(nodes: MkxNode[], root: Scene) {
       }
     }
   }
-  plan(collect(nodes).repeats, root);
+  plan(collect(nodes, root.vars).repeats, root);
 }

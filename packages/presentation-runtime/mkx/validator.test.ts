@@ -122,7 +122,7 @@ it('MAN-355 validates finite lists, role tokens and the whole Repeat subtree bef
   expect(valid('<Stage><Axes domainX={[0,10]} domainY={[-2,2]} grid pad={[30,20]} xTicks={5} yTicks={[-2,0,2]}>' +
     repeat('<Point x={i} y={2}/>') + '</Axes></Stage><Slider ticks={[0,5,10]} marks={5}/>' +
     '<Metric emphasis="primary"/><Metric emphasis="secondary"/>')).toBe(true);
-  for (const name of ['"__proto__"', '"prototype"', '"constructor"', '"e"', '"E"', '"pi"', '"PI"', '{x}']) {
+  for (const name of ['"__proto__"', '"prototype"', '"constructor"', '"e"', '"E"', '"pi"', '"PI"', '"sample-index"', '"1"', '{x}']) {
     expect(valid('<Repeat var=' + name + ' count={1}/>')).toBe(false);
   }
   for (const bad of ['<State/>', '<Derive/>', '<Sim/>', '<Slider/>', '<SymbolRole sym="k" tone="warn"/>',

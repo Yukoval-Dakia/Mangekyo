@@ -242,7 +242,9 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string, options
     if (!Object.hasOwn(attributes, tag) && !(capture && isCaptureTag(tag))) return `Unsupported mkx element: <${tag}>`;
     if (tag === 'Repeat') {
       const name = attrs.var;
-      if (typeof name !== 'string' || !validKey(name) || ['e', 'E', 'pi', 'PI'].includes(name)) return 'Invalid Repeat variable';
+      if (typeof name !== 'string' || !/^[A-Za-z_]\w*$/.test(name) || !validKey(name) || ['e', 'E', 'pi', 'PI'].includes(name)) {
+        return 'Invalid Repeat variable';
+      }
       const range = attrs.from !== undefined || attrs.to !== undefined || attrs.step !== undefined;
       if (Number(attrs.over !== undefined) + Number(attrs.count !== undefined) + Number(range) !== 1 ||
           (range && (attrs.from === undefined || attrs.to === undefined))) return 'Invalid Repeat range';
