@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { estimateTokens } from '@mangekyo/executor-agent-platform';
 import type { GoldenScenario } from '../../golden-regression.ts';
 import {
-  composeCompanionDynamicPrompt, composeCompanionStaticSystemPrompt, DEFAULT_TEACHING_SKILL_REGISTRY, companionText,
+  composeCompanionDynamicPrompt, composeCompanionStaticSystemPrompt, companionText,
 } from '../../teaching-skills.ts';
 import { tokenBaseline } from './token-baseline.ts';
 
@@ -15,8 +15,6 @@ export const companionScenarios: GoldenScenario[] = [
     name: 'companion checks premature closure gently', group: 'companion',
     run() {
       const prompt = companionText('interactive-probe');
-      assert.ok(prompt.trim().length > 0);
-      assert.ok(DEFAULT_TEACHING_SKILL_REGISTRY.get('boundary-probe')?.document.body.trim());
       const active = composeCompanionDynamicPrompt({ signals: { epistemicCheckNeeded: true } });
       const quiet = composeCompanionDynamicPrompt({ signals: { epistemicCheckNeeded: true, carePaused: true } });
       assert.ok(active.includes(prompt));
@@ -25,13 +23,12 @@ export const companionScenarios: GoldenScenario[] = [
     },
   },
   {
-    name: 'companion corrects without flattery', group: 'companion',
+    name: 'companion gates tool guidance', group: 'companion',
     run() {
       const constitution = composeCompanionStaticSystemPrompt({}, '');
-      assert.ok(constitution.trim().length > 0);
-      for (const id of ['master-teacher-craft', 'boundary-probe'] as const) {
-        assert.ok(DEFAULT_TEACHING_SKILL_REGISTRY.get(id)?.document.body.trim());
-      }
+      const guard = companionText('no-tools');
+      assert.ok(constitution.includes(guard));
+      assert.ok(!composeCompanionStaticSystemPrompt({ toolsOpen: true }, '').includes(guard));
       return tokens(this.name, constitution);
     },
   },

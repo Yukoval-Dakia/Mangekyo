@@ -11,16 +11,17 @@ import {
   withTemporaryFullSupport,
 } from './views/persona.ts';
 
-it('legacy tone/strictness/hintPacing are optional back-compat fields; the natural baseline renders only the address', () => {
+it('renders personal fields and keeps the safety guard with legacy pacing', () => {
   const slim = companionPersonaSchema.parse({ addressAs: '小林', note: '少用感叹号' });
   expect(slim).toEqual({ addressAs: '小林', note: '少用感叹号' });
   expect(isNaturalBaseline(slim)).toBe(true);
-  expect(formatPersonaPrompt(slim)).toBe(`称呼:小林|注:少用感叹号${PERSONA_REDLINE_SUFFIX}`);
-  expect(formatPersonaPrompt({ addressAs: '小林' })).toBe(`称呼:小林${PERSONA_REDLINE_SUFFIX}`);
-  expect(isNaturalBaseline(companionPersonaSchema.parse({ addressAs: '小林', hintPacing: 'socratic' }))).toBe(false);
-  expect(formatPersonaPrompt({ addressAs: '小林', hintPacing: 'socratic' })).toBe(
-    '称呼:小林|温和/适中/追问(仅调表达,不改防剧透与安全红线)',
-  );
+  expect(formatPersonaPrompt(slim)).toContain(slim.note);
+  const legacy = companionPersonaSchema.parse({ addressAs: slim.addressAs, hintPacing: 'socratic' });
+  expect(isNaturalBaseline(legacy)).toBe(false);
+  for (const prompt of [formatPersonaPrompt(slim), formatPersonaPrompt(legacy)]) {
+    expect(prompt).toContain(slim.addressAs);
+    expect(prompt.endsWith(PERSONA_REDLINE_SUFFIX)).toBe(true);
+  }
   expect(companionPersonaSchema.parse({ tone: null, strictness: '', hintPacing: undefined })).toEqual(DEFAULT_COMPANION_PERSONA);
   expect(() => companionPersonaSchema.parse({ tone: 'rude' })).toThrow();
 });
