@@ -15,7 +15,7 @@
 
   .chat-layout { display: grid; gap: 20px; align-items: start; }
   .personal-chat { --companion-composer-clearance: 120px; min-width: 0; background: transparent; padding: 4px 0 24px; border-radius: 0; }
-  .personal-chat .chat-thread { padding-bottom: var(--companion-composer-clearance); }
+  .personal-chat .chat-thread + .chat-notices { padding-bottom: var(--companion-composer-clearance); }
   .chat-thread,
   .chat-thread p,
   .chat-history span { overflow-wrap: anywhere; }
