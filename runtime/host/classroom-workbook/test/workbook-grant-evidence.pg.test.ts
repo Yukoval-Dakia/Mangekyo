@@ -3,9 +3,10 @@ import { factId, isFactUnavailable, revisionsOnlyChangeGrants, type Db, type Rev
 import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
 import { createPythonDeriverHost } from '@mangekyo/python-deriver';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
-import { displayPaperItems, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import { displayPaperItems, mutateFactAccess, simpleQuestionAsset, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
+import { personalTakeaways } from '../../knowledge/personal-takeaways.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
 import { openStrategicAlignment } from '../../knowledge/strategic-alignment.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
@@ -43,11 +44,12 @@ async function fixture(db: Db) {
   return { activity, content, plan, send, host, workbook, now, question, paper, submit, evidence };
 }
 
-studioPgTest('MAN-350 亲笔口诀只回流至本人，概念暂缓或撤回后三处同步消失', async db => {
-  const { activity, content, plan, send, submit } = await fixture(db);
+studioPgTest('MAN-350 / MAN-360 练习册无概念参数时新旧口诀只回流至本人，暂缓或撤回后三处同步消失', async db => {
+  const { activity, content, plan, send, submit, host } = await fixture(db);
   const [companion] = await loadStudioTestModules('companion');
-  const hold = (held: boolean) => studioTestCommands(db, [companion], 'man350', 'storage')
-    .send('companion.setMemoryHold', String(held), { target: conceptId, held });
+  const claims = studioTestCommands(db, [companion], id, 'storage');
+  const hold = (target: string, held: boolean) =>
+    claims.send('companion.setMemoryHold', `hold-${target}-${held}`, { target, held });
   const page = { learner: studioLearner, id: id('page') };
   await send('content.createTextbookPage', 'page', {
     id: page.id, clientEditSeq: 0, purpose: ['storage', 'teaching'],
@@ -57,14 +59,24 @@ studioPgTest('MAN-350 亲笔口诀只回流至本人，概念暂缓或撤回后�
   await submit('first');
   const takeaways = openTakeaway(db, activity);
   const oldText = '旧口诀别回退';
-  const oldSaved = await takeaways.mutate(paperId, id('earlier'), 'save', {
-    requestId: id('save-old'), attemptRev: 1, itemId: 'q1', concept: { id: conceptId, rev: 1, accessEpoch: '0' }, text: oldText,
+  // 直接走原命令，复现旧宿主未传概念时只绑定作答的记录。
+  const oldId = id('old-claim');
+  await claims.send('activity.saveOwnWordsTakeaway', 'save-old', {
+    id: oldId, binding: {
+      paperId, attempt: { id: id('earlier'), rev: 1 }, itemId: 'q1',
+      requestId: id('save-old'), text: oldText, savedAt: new Date().toISOString(),
+    },
   });
+  await mutateFactAccess(db, conceptId, { bumpEpoch: true });
   const text = '过桥先变号';
   const saved = await takeaways.mutate(paperId, id('first'), 'save', {
-    requestId: id('save'), attemptRev: 1, itemId: 'q1', concept: { id: conceptId, rev: 1, accessEpoch: '0' }, text,
-  });
-  const oldId = (oldSaved as { id: string }).id;
+    requestId: id('save'), attemptRev: 1, itemId: 'q1', text,
+  }) as { id: string };
+  const claim = (key: string) => host.snapshot(tx => host.read(tx, 'storage').fact(factId(key), { mode: 'following' }));
+  expect((await claim(oldId)).value).toMatchObject({ scope: { object: id('earlier') } });
+  expect((await claim(saved.id)).value).toMatchObject({ scope: { object: conceptId, basis: [
+    { id: conceptId, rev: 1, accessEpoch: '1' }, { id: id('first') },
+  ] } });
   await studioTestCommands(db, [activity, companion], 'man350-grant', 'storage', {
     crossModuleWrites: { 'activity.setWorkspaceTeaching': { set_purpose: ['companion.claim'] } },
   }).send('activity.setWorkspaceTeaching', 'grant-old', { id: oldId, expectedRev: 1, enabled: true });
@@ -87,20 +99,63 @@ studioPgTest('MAN-350 亲笔口诀只回流至本人，概念暂缓或撤回后�
     await check(true);
     expect(JSON.stringify(await textbook.get(page))).not.toContain(oldText);
     expect(JSON.stringify(await textbook.get({ ...page, purpose: 'teaching' }))).not.toContain(text);
-    await hold(true);
+    await hold(conceptId, true);
     await check(false);
-    await hold(false);
+    await check(false, oldText);
+    await hold(conceptId, false);
+    for (const target of [saved.id, id('first')]) {
+      await hold(target, true);
+      await check(false);
+      await hold(target, false);
+    }
     await check(true);
     await takeaways.mutate(paperId, undefined, 'undo', saved);
     await check(false);
     await check(true, oldText);
-    await takeaways.mutate(paperId, undefined, 'undo', oldSaved);
+    expect(JSON.stringify(await textbook.get({ ...page, purpose: 'teaching' }))).not.toContain(oldText);
+    await hold(id('earlier'), true);
+    await check(false, oldText);
+    await hold(id('earlier'), false);
+    await check(true, oldText);
+    await takeaways.mutate(paperId, undefined, 'undo', { undo_token: id('save-old') });
     await check(false, oldText);
     expect(fetch).not.toHaveBeenCalled();
   } finally {
     fetch.mockRestore();
     await python.close();
   }
+});
+
+studioPgTest('MAN-360 来源题仅沿本人可读的目标边绑定口诀，重试保留首次见证', async db => {
+  const { activity, send, host, paper, question, submit } = await fixture(db);
+  const target = id('linked-paper'), source = { id: id('source'), rev: 1, accessEpoch: '0' };
+  await send('content.saveQuestion', 'source', {
+    id: source.id, purpose: 'teaching', asset: simpleQuestionAsset(topic, question.prompt),
+  }, 'teaching');
+  const item = { ...question, conceptIds: [id('missing')], sourceQuestionRef: { id: source.id, rev: 1 } };
+  await send('activity.saveWorkbookPaper', 'linked', { id: target, data: { ...paper, questions: [item] } });
+  await submit('linked-attempt', target);
+  const takeaways = openTakeaway(db, activity);
+  const save = (text: string) => takeaways.mutate(target, id('linked-attempt'), 'save', {
+    requestId: id(text), attemptRev: 1, itemId: 'q1', text,
+  }) as Promise<{ id: string }>;
+  const latest = () => host.snapshot(tx => personalTakeaways(tx, new Set([conceptId]), new Set()));
+  const legacy = await save('旧提醒');
+  expect((await latest()).size).toBe(0);
+  const concept = { id: conceptId, rev: 1, accessEpoch: '0' };
+  await send('content.createKnowledgeEdge', 'target', { id: id('target'), purpose: 'teaching', edge: {
+    kind: 'targets_concept', scope: topic, sourceUses: [source, concept],
+    from: { kind: 'question', sourceUse: source }, to: { kind: 'concept', sourceUse: concept },
+  } }, 'teaching');
+  expect(await save('旧提醒')).toEqual(legacy);
+  expect((await latest()).get(conceptId)?.text).toBe('旧提醒');
+  const saved = await save('新提醒');
+  const claim = await host.snapshot(tx => host.read(tx, 'storage').fact(factId(saved.id), { mode: 'following' }));
+  expect(claim.value).toMatchObject({ scope: { object: conceptId } });
+  await takeaways.mutate(target, undefined, 'undo', saved);
+  await mutateFactAccess(db, id('target'), { purpose: ['teaching'] });
+  await save('不能沿此边回流');
+  expect((await latest()).size).toBe(0);
 });
 
 studioPgTest('MAN-337 同伴授权开关和研究用途变更保留首次独立错答、概念脉络及考前留神盘', async db => {

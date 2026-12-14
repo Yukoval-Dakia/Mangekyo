@@ -26,6 +26,7 @@ import { createStudioCommandHooks, purpose, RequestError, requestError as reject
 import {
   asRecord, assertDone, openFact, parseRev, verdictFromScore, type FactReader,
 } from './shared.ts';
+import { claimAnchorOf, takeawayAttemptReader, takeawayConceptReader, type ClaimAnchor } from '../knowledge/personal-takeaways.ts';
 import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 
 type Handle = (request: { id: k.CommandId; type: string; input: unknown; purpose: string }) => Promise<k.CommandReceipt>;
@@ -34,39 +35,10 @@ type Mount = {
   issuance: { id: k.FactId; rev: k.Revision };
   source: { paperId: k.FactId; attempt: { id: k.FactId; rev: k.Revision }; itemId: string };
 };
-type ClaimAnchor = {
-  paperId: string; itemId: string; attemptId: string; attemptRev: number;
-  text?: string; conceptId?: string; savedAt?: string;
-};
 type MatchedTakeaway = {
   claim: k.FactSnapshot; meta: ClaimAnchor; sourceAttemptFact: k.FactSnapshot; sourceAttempt: ReturnType<typeof workbookAttempt>;
 };
 
-function claimAnchorOf(value: unknown): ClaimAnchor | undefined {
-  const row = asRecord(value);
-  const scope = asRecord(row.scope);
-  const { paperId, itemId } = asRecord(scope.anchor);
-  const basis = Array.isArray(scope.basis) ? scope.basis.at(-1) : undefined;
-  if (typeof paperId !== 'string' || typeof itemId !== 'string') return undefined;
-  if (!paperId || !itemId || typeof basis?.id !== 'string' || typeof basis.rev !== 'number') return undefined;
-  return {
-    paperId, itemId, attemptId: basis.id, attemptRev: basis.rev,
-    ...(typeof row.text === 'string' ? { text: row.text } : {}),
-    ...(typeof scope.object === 'string' && scope.object !== basis.id ? { conceptId: scope.object } : {}),
-    ...(typeof row.savedAt === 'string' ? { savedAt: row.savedAt } : {}),
-  };
-}
-
-function attemptReader(read: FactReader, current?: { fact: k.FactSnapshot; attempt: ReturnType<typeof workbookAttempt> }) {
-  return memoAsync(async (attemptId: string, attemptRev: number) => {
-    if (current?.fact.ref.id === attemptId && current.fact.ref.rev === attemptRev) return current;
-    try {
-      const fact = await openFact(read, k.factId(attemptId), { mode: 'pinned', rev: attemptRev as k.Revision });
-      if (fact?.type === workbookAttemptType) return { fact, attempt: workbookAttempt(fact.value) };
-    } catch { return null; }
-    return null;
-  });
-}
 const refOf = (value: unknown) => {
   const r = asRecord(value);
   return { id: k.factId(typeof r.id === 'string' ? r.id : ''), rev: parseRev(r.rev) };
@@ -138,15 +110,20 @@ export function openTakeaway(db: k.Db, activity: k.LoadedModule, hooks: k.Comman
 
   async function takeawaySave(tx: k.ReadTransaction, handle: Handle, paperId: k.FactId, attemptId: k.FactId, input: unknown) {
     const value = asRecord(input);
-    const [requestId, itemId, concept] = [tk.requestId(value.requestId), tk.itemId(value.itemId), conceptOf(value.concept)];
+    const requestId = tk.requestId(value.requestId), itemId = tk.itemId(value.itemId);
     const id = k.factId(stableId('own-words-takeaway', requestId, paperId, attemptId, itemId));
     const command = k.commandId(stableId('save-own-words-takeaway', id));
     const recorded = await k.readRecordedCommand(tx, command);
-    const prevSavedAt = (recorded?.input as { input?: { binding?: { savedAt?: unknown } } } | undefined)?.input?.binding?.savedAt;
+    const previous = asRecord(asRecord(recorded?.input).input);
+    const prevSavedAt = asRecord(previous.binding).savedAt;
     const binding = {
       paperId, attempt: { id: attemptId, rev: parseRev(value.attemptRev) }, itemId, requestId,
       text: tk.text(value.text), savedAt: typeof prevSavedAt === 'string' ? prevSavedAt : new Date().toISOString(),
     };
+    // 重试沿用首次命令的概念见证（包括没有见证），避免题目关联或授权变化破坏幂等。
+    const concept = conceptOf(value.concept) ?? (recorded
+      ? conceptOf(previous.concept)
+      : await takeawayConceptReader(tx)({ paperId, attemptId, attemptRev: binding.attempt.rev, itemId }));
     const receipt = await handle({
       id: command, type: tk.saveOwnWordsTakeawayCommand, purpose: storagePurpose,
       input: concept === undefined ? { id, binding } : { id, binding, concept },
@@ -186,7 +163,7 @@ export function openTakeaway(db: k.Db, activity: k.LoadedModule, hooks: k.Comman
       if (meta) return { claim: direct, meta, sourceAttemptFact: submitted, sourceAttempt: attempt };
     }
     const targetSrcQId = questionOf(attempt.paper, itemId)?.sourceQuestionRef?.id;
-    const openAttempt = attemptReader(read, { fact: submitted, attempt });
+    const openAttempt = takeawayAttemptReader(read, { fact: submitted, attempt });
     let crossMatch: MatchedTakeaway | undefined;
     for (const entry of rows.slice(0, 100)) {
       const meta = claimAnchorOf(entry.value);
@@ -393,7 +370,7 @@ export async function loadPaperHintsAndTakeaways(
   const sourceRefToItems = new Map<string, string[]>();
   for (const item of items) if (item.sourceQuestionRef?.id) pushToMap(sourceRefToItems, item.sourceQuestionRef.id, item.id);
   const exactPaperItems = new Set<string>();
-  const openAttempt = attemptReader(k.createCommandReadContext(tx, storagePurpose));
+  const openAttempt = takeawayAttemptReader(k.createCommandReadContext(tx, storagePurpose));
   for (const entry of await takeawayRows(tx, 100)) {
     const meta = claimAnchorOf(entry.value);
     if (!meta) continue;
