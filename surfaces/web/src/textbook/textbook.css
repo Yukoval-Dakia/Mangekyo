@@ -290,16 +290,6 @@
     .tb-compare { grid-template-columns: 1fr; }
   }
   @media (max-width: 599px) {
-    /* Keep capture beside navigation so it cannot cover lines, equations or block actions. */
-    .product-shell:not([data-focus]):has(.tb-workspace) {
-      --capture-fab-size: 44px;
-      --capture-fab-bottom: calc(10px + env(safe-area-inset-bottom));
-      --capture-clearance: calc(var(--shell-bottom-nav-h) + 16px);
-    }
-    .product-shell:has(.tb-workspace) .mobile-nav { padding-inline-end: calc(var(--capture-fab-size) + 16px); }
-    .product-shell:has(.tb-workspace) .mobile-capture-fab {
-      right: 8px; border-radius: var(--shape-lg); box-shadow: none;
-    }
     .tb-workspace :is(article, button, a, input, textarea, select) {
       scroll-margin-block-end: var(--capture-clearance, 0px);
     }

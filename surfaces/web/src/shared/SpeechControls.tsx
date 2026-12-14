@@ -114,12 +114,13 @@ export async function transcribeWavChunk(
 }
 
 export type SpeechDictationProps = {
+  leading?: ReactNode;
   disabled?: boolean | undefined; send?: ReactNode | undefined;
   compact?: boolean | undefined; variant?: 'composer' | 'inline' | undefined;
 } & ({ append(text: string): void; source?: never } | { source: VoiceSourceControls; append?: never });
 
 export function SpeechDictationButton({
-  append, disabled = false, send, compact = false, variant = 'composer', source,
+  append, disabled = false, leading, send, compact = false, variant = 'composer', source,
 }: SpeechDictationProps) {
   const canRecord = typeof AudioContext !== 'undefined' && typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia);
   const active = useRef<Recording | null>(null);
@@ -414,6 +415,7 @@ export function SpeechDictationButton({
       {draftPanel}
       {statusBlock}
       <div className="companion-composer-bar">
+        {leading}
         <button
           type="button" className="companion-icon-button companion-icon-button--mic" data-listening={listening || undefined}
           aria-pressed={listening} aria-label={label} disabled={busy} onClick={toggleRecording}
