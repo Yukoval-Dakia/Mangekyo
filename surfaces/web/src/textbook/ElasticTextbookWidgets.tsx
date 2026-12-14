@@ -7,7 +7,7 @@ import { openDeskLens } from '../shell/desk-lens-events';
 import './textbook-elastic.css';
 
 export type PersonalSediment = {
-  readonly kind: 'mistake' | 'correction' | 'ink_ask' | 'voice_ask';
+  readonly kind: 'mistake' | 'correction' | 'ink_ask' | 'voice_ask' | 'own_words';
   readonly sourceLabel: string; readonly date: string; readonly text: string;
   readonly anchor?: { readonly id: string; readonly rev: number; readonly sessionId?: string };
 };
@@ -115,7 +115,12 @@ export function PersonalSedimentStrip({ items }: { readonly items: readonly Pers
   if (!items.length) return null;
   return (
     <ul className="tb-sediments" aria-label="个人真迹">
-      {items.map((s, index) => (
+      {items.map((s, index) => s.kind === 'own_words' ? (
+        <li key={index} data-sediment-kind={s.kind}>
+          <span className="tb-sediment-label">{s.sourceLabel}</span>
+          <span className="tb-sediment-text">你上次给自己留的话：“{s.text}”</span>
+        </li>
+      ) : (
         <li key={index} data-sediment-kind={s.kind}>
           <span className="tb-sediment-label">{[s.date, s.sourceLabel].filter(Boolean).join(' · ')}</span>
           <span className="tb-sediment-text">{s.text}</span>

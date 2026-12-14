@@ -1,4 +1,4 @@
-import { expect } from 'vitest';
+import { expect, vi } from 'vitest';
 import { factId, isFactUnavailable, revisionsOnlyChangeGrants, type Db, type Revision } from '@mangekyo/kernel/host-api';
 import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
 import { createPythonDeriverHost } from '@mangekyo/python-deriver';
@@ -7,6 +7,8 @@ import { displayPaperItems, studioPgTest } from '../../companion/test/fixtures/s
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
+import { openTextbook } from '../../knowledge/textbook.ts';
+import { openTakeaway } from '../takeaway.ts';
 import { openTransparency } from '../../research/transparency.ts';
 import { openWorkbook } from '../workbook.ts';
 
@@ -37,8 +39,68 @@ async function fixture(db: Db) {
   });
   const evidence = (purpose = 'storage') => host.snapshot(tx =>
     readConceptAttemptEvidence(tx, host.read(tx, purpose), [], isFactUnavailable));
-  return { activity, plan, send, host, workbook, now, question, paper, submit, evidence };
+  return { activity, content, plan, send, host, workbook, now, question, paper, submit, evidence };
 }
+
+studioPgTest('MAN-350 亲笔口诀只回流至本人，概念暂缓或撤回后三处同步消失', async db => {
+  const { activity, content, plan, send, submit } = await fixture(db);
+  const [companion] = await loadStudioTestModules('companion');
+  const hold = (held: boolean) => studioTestCommands(db, [companion], 'man350', 'storage')
+    .send('companion.setMemoryHold', String(held), { target: conceptId, held });
+  const page = { learner: studioLearner, id: id('page') };
+  await send('content.createTextbookPage', 'page', {
+    id: page.id, clientEditSeq: 0, purpose: ['storage', 'teaching'],
+    page: { title: topic, blocks: [{ id: 'b', parentId: null, body: { kind: 'text', text: topic } }] },
+  }, 'teaching');
+  await submit('earlier');
+  await submit('first');
+  const takeaways = openTakeaway(db, activity);
+  const oldText = '旧口诀别回退';
+  const oldSaved = await takeaways.mutate(paperId, id('earlier'), 'save', {
+    requestId: id('save-old'), attemptRev: 1, itemId: 'q1', concept: { id: conceptId, rev: 1, accessEpoch: '0' }, text: oldText,
+  });
+  const text = '过桥先变号';
+  const saved = await takeaways.mutate(paperId, id('first'), 'save', {
+    requestId: id('save'), attemptRev: 1, itemId: 'q1', concept: { id: conceptId, rev: 1, accessEpoch: '0' }, text,
+  });
+  const oldId = (oldSaved as { id: string }).id;
+  await studioTestCommands(db, [activity, companion], 'man350-grant', 'storage', {
+    crossModuleWrites: { 'activity.setWorkspaceTeaching': { set_purpose: ['companion.claim'] } },
+  }).send('activity.setWorkspaceTeaching', 'grant-old', { id: oldId, expectedRev: 1, enabled: true });
+  expect(saved).toMatchObject({ purpose: 'storage' });
+  const python = createPythonDeriverHost();
+  const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected network'));
+  try {
+    const textbook = openTextbook(db, content, { async onFactsChanged() {} }, { python, backtrace: () => async () => null });
+    await textbook.linkConcept({ ...page, requestId: id('link'), conceptId, blockId: 'b' });
+    const organizer = openOrganizer(db, activity, plan);
+    const params = new URLSearchParams({ timeZone: 'UTC' });
+    const check = async (visible: boolean, shown = text) => {
+      const book = await textbook.get(page);
+      const strip = book.kind === 'textbook' && book.elastic?.blocks[0]?.personalSediments;
+      const sheet = await organizer.pocketCheatsheet(params);
+      const audio = await organizer.commuteAudio(params);
+      if (visible) expect(strip).toContainEqual(expect.objectContaining({ kind: 'own_words', text: shown }));
+      for (const data of [book, sheet, audio]) expect(JSON.stringify(data).includes(shown)).toBe(visible);
+    };
+    await check(true);
+    expect(JSON.stringify(await textbook.get(page))).not.toContain(oldText);
+    expect(JSON.stringify(await textbook.get({ ...page, purpose: 'teaching' }))).not.toContain(text);
+    await hold(true);
+    await check(false);
+    await hold(false);
+    await check(true);
+    await takeaways.mutate(paperId, undefined, 'undo', saved);
+    await check(false);
+    await check(true, oldText);
+    await takeaways.mutate(paperId, undefined, 'undo', oldSaved);
+    await check(false, oldText);
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    fetch.mockRestore();
+    await python.close();
+  }
+});
 
 studioPgTest('MAN-337 同伴授权开关和研究用途变更保留首次独立错答、概念脉络及考前留神盘', async db => {
   const { activity, plan, send, workbook, now, submit, evidence } = await fixture(db);

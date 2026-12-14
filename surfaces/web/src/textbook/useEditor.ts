@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, apiFetch, formatLearnerError } from '../api';
+import { subscribeTakeawayChanges } from '../shared/takeaway-changes';
 import { seenKey, type Address, type Block, type Edit, type Page, type QuickEdit } from './contract.ts';
 import { useDogEars } from './useDogEars.ts';
 import { pulseRows } from './pulse-projection.ts';
@@ -142,6 +143,27 @@ export function useEditor(address: Address) {
     })();
     return () => { current = false; };
   }, [id, rev, pinned, refresh]);
+
+  useEffect(() => {
+    if (pinned) return;
+    let version = 0;
+    const unsubscribe = subscribeTakeawayChanges(() => {
+      const request = ++version;
+      show(current => {
+        if (!current?.elastic?.blocks) return current;
+        const blocks = current.elastic.blocks.map(block => ({
+          ...block, personalSediments: block.personalSediments?.filter(s => s.kind !== 'own_words') ?? [],
+        }));
+        return { ...current, elastic: { ...current.elastic, blocks } };
+      });
+      void readPage({ id }).then(next => {
+        if (request !== version || !next.elastic) return;
+        const elastic = next.elastic;
+        show(current => current?.rev === next.rev && current.accessEpoch === next.accessEpoch ? { ...current, elastic } : current);
+      }).catch(() => {});
+    });
+    return () => { version++; unsubscribe(); };
+  }, [id, pinned]);
 
   const keep = (value: Draft | null) => {
     if (value) localStorage.setItem(draftKey(id), JSON.stringify(value));

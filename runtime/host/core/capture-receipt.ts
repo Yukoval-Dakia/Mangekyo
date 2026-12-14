@@ -12,7 +12,7 @@ import {
 import {
   createKnowledgeEdgeCommand, knowledgeEdgeType, parseKnowledgeEdge, readEdgeSources, withdrawKnowledgeEdgeCommand, type KnowledgeEdge,
 } from '@mangekyo/module-content/views/knowledge-edge';
-import { resolveBoardTopic } from '@mangekyo/module-content/views/entity-resolver';
+import { matchBoardTopic } from '@mangekyo/module-content/views/entity-resolver';
 import { sourceUseOf } from '@mangekyo/module-content/views/parse';
 import { classifyBlockLayer, extractBlockSummaryText, parseBlockInlineMetadata } from '@mangekyo/module-content/views/textbook-elastic';
 import { chapterConceptPair } from '@mangekyo/module-content/views/textbook-mastery-pulse';
@@ -201,6 +201,35 @@ export async function linkReceiptConcept(
 
 export const boardScope = '课堂板书原图';
 
+async function boardTarget(tx: ReadTransaction, primaryHints: readonly string[], anchorHints: readonly string[]) {
+  const concepts = await conceptCatalog(tx);
+  let candidates: { id: string; title: string }[] | undefined;
+  for (const hints of [primaryHints, anchorHints]) {
+    if (!hints.length) continue;
+    const conceptMatch = matchBoardTopic(hints, concepts);
+    const conceptId = conceptMatch === 'ambiguous' ? undefined : conceptMatch;
+    const concept = concepts.find(c => c.id === conceptId);
+    let book = concept && (await bookFor(tx, concept))?.book;
+    if (!book) {
+      candidates ??= (await listLiveFactRows(tx, { types: [textbookPageType], purpose })).flatMap(({ id, data }) => {
+        const page = trySync(() => parseTextbookPage(data));
+        return page && !page.archived ? [{ id, title: page.title }] : [];
+      });
+      const pageMatch = matchBoardTopic(hints, candidates);
+      if (pageMatch && pageMatch !== 'ambiguous') {
+        const match = candidates.find(c => c.id === pageMatch);
+        if (match) book = (await bookFor(tx, { id: null, title: match.title }))?.book;
+      }
+      if (!book && !conceptId) {
+        if (conceptMatch === 'ambiguous' || pageMatch === 'ambiguous') return;
+        continue;
+      }
+    }
+    return book || conceptId ? { book, conceptId } : undefined;
+  }
+  return undefined;
+}
+
 export async function proposeBoardLink(
   tx: ReadTransaction, id: FactId, handle: ReturnType<LearnerHost['boundHandler']>,
 ) {
@@ -211,26 +240,14 @@ export async function proposeBoardLink(
   const { extraction, purposePreset, materialId, title } = intakeDocument(source.value);
   if (materialId !== id || purposePreset !== 'learning' || extraction.artifactKind !== 'board_or_notes') return;
   const { drafts, pageExtractions, spatialAnchors } = extraction;
-  const hints = [
+  const primaryHints = [
     drafts?.chapterTitle, drafts?.chapterId, drafts?.paperTitle, title,
     ...pageExtractions?.flatMap(p => [p.chapterTitle, p.chapterId, p.paperTitle]) ?? [],
-    ...spatialAnchors?.map(a => a.summary) ?? [],
   ].filter((s): s is string => !!s?.trim());
-  const concepts = await conceptCatalog(tx);
-  const conceptId = resolveBoardTopic(hints, concepts);
-  const concept = concepts.find(c => c.id === conceptId);
-  let book = concept && (await bookFor(tx, concept))?.book;
-  if (!book) {
-    const pages = await listLiveFactRows(tx, { types: [textbookPageType], purpose });
-    const candidates = pages.flatMap(({ id, data }) => {
-      const page = trySync(() => parseTextbookPage(data));
-      return page && !page.archived ? [{ id, title: page.title }] : [];
-    });
-    const pageId = resolveBoardTopic(hints, candidates);
-    const match = candidates.find(c => c.id === pageId);
-    if (match) book = (await bookFor(tx, { id: null, title: match.title }))?.book;
-  }
-  if (!book && !conceptId) return;
+  const anchorHints = spatialAnchors?.map(a => a.summary).filter(s => s.trim()) ?? [];
+  const target = await boardTarget(tx, primaryHints, anchorHints);
+  if (!target) return;
+  const { book, conceptId } = target;
   const from = sourceUseOf(source);
   const to = sourceUseOf(await open(factId(book?.id ?? conceptId!)));
   const sourceUses = [from, sourceUseOf(material), to];

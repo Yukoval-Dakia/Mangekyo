@@ -28,9 +28,10 @@ export type ElasticBlockMetadataInput = {
   readonly physicalPageRef?: { readonly bookTitle: string; readonly pageLabel: string };
   readonly marginAnnotation?: string; readonly sticky?: boolean;
 };
-export type ElasticSedimentKind = 'mistake' | 'correction' | 'ink_ask' | 'voice_ask';
+export type ElasticSedimentKind = 'mistake' | 'correction' | 'ink_ask' | 'voice_ask' | 'own_words';
 export const SEDIMENT_SOURCE_LABELS: Readonly<Record<ElasticSedimentKind, string>> = {
   mistake: '错因', correction: '红笔订正', ink_ask: '墨迹圈问', voice_ask: '语音插话',
+  own_words: '来自你的自留口诀',
 };
 /** D06 allowlist: only learning/teaching/all-authorized traces may ever surface as personal sediments. */
 export const SEDIMENT_AUTHORIZED_PURPOSES: readonly string[] = ['learning', 'teaching', 'all'];
@@ -163,12 +164,17 @@ function buildCollapsedInvariantLine(block: TextbookBlock, meta: BlockInlineMeta
 }
 
 const SEDIMENT_KIND_RANK: Readonly<Record<ElasticSedimentKind, number>> = {
-  mistake: 0, correction: 1, voice_ask: 2, ink_ask: 3,
+  mistake: 0, correction: 1, voice_ask: 2, ink_ask: 3, own_words: 4,
 };
 
+const temporaryPurpose = (p: string) => /^(?:save[-_]only|turn[-_]only|ephemeral[-_]24h)(?:$|:)/u.test(p);
+
 export function allowsPersonalSediments(purposes: readonly string[]): boolean {
-  return purposes.some(p => SEDIMENT_AUTHORIZED_PURPOSES.includes(p)) &&
-    !purposes.some(p => /^(?:save[-_]only|turn[-_]only|ephemeral[-_]24h)(?:$|:)/u.test(p));
+  return purposes.some(p => SEDIMENT_AUTHORIZED_PURPOSES.includes(p)) && !purposes.some(temporaryPurpose);
+}
+
+export function allowsPersonalTakeaway(purposes: readonly string[]): boolean {
+  return (purposes.includes('storage') || purposes.includes('all')) && !purposes.some(temporaryPurpose);
 }
 
 export function recentSediment(occurredAt: string, asOfMs: number): boolean {
@@ -181,26 +187,34 @@ function projectPersonalSediments(
   asOfMs: number, concepts: readonly ElasticMasteryConceptInput[], sediments: readonly ElasticSedimentInput[] = [],
 ): readonly PersonalSediment[] {
   const admitted = sediments.flatMap(sediment => {
-    if (!allowsPersonalSediments(sediment.purposes) || !recentSediment(sediment.occurredAt, asOfMs)) return [];
     const occurredMs = Date.parse(sediment.occurredAt);
+    const text = truncateChars(sediment.text, PERSONAL_SEDIMENT_MAX_CHARS);
+    if (!text) return [];
+    if (sediment.kind === 'own_words') {
+      if (!allowsPersonalTakeaway(sediment.purposes) || !(occurredMs <= asOfMs) ||
+          !sediment.conceptId || !concepts.some(c => c.conceptId === sediment.conceptId)) return [];
+      return [{ sediment, occurredMs, text }];
+    }
+    if (!allowsPersonalSediments(sediment.purposes) || !recentSediment(sediment.occurredAt, asOfMs)) return [];
     const linked = sediment.conceptId ? concepts.filter(c => c.conceptId === sediment.conceptId) : concepts;
     if (!linked.length && (sediment.conceptId || sediment.kind === 'mistake' || sediment.kind === 'correction')) return [];
     const faded = linked.length && linked.every(c => c.state === 'steady' &&
       (c.consecutiveIndependentSteady ?? 0) >= SEDIMENT_STEADY_FADE_COUNT &&
       (!c.thirdLatestIndependentSteadyAt || Date.parse(c.thirdLatestIndependentSteadyAt) > occurredMs));
-    const text = truncateChars(sediment.text, PERSONAL_SEDIMENT_MAX_CHARS);
-    return !text || faded ? [] : [{ sediment, occurredMs, text }];
+    return faded ? [] : [{ sediment, occurredMs, text }];
   });
   admitted.sort((a, b) => (b.occurredMs - a.occurredMs) || (SEDIMENT_KIND_RANK[a.sediment.kind] - SEDIMENT_KIND_RANK[b.sediment.kind]));
-  const chosen = admitted[0];
-  if (chosen) {
+  // 每块各留一条最近的普通痕迹和亲笔口诀，互不挤占。
+  const trace = admitted.find(item => item.sediment.kind !== 'own_words');
+  const takeaway = admitted.find(item => item.sediment.kind === 'own_words');
+  return [trace, takeaway].flatMap(chosen => {
+    if (!chosen) return [];
     const { sediment, occurredMs, text } = chosen;
     return [compact({
       kind: sediment.kind, sourceLabel: SEDIMENT_SOURCE_LABELS[sediment.kind],
       date: new Date(occurredMs).toISOString().slice(0, 10), text, anchor: sediment.anchor,
     })];
-  }
-  return [];
+  });
 }
 
 /** Zero-switch thickness: full detail while concepts are mostly unknown, guided thinning once foundations

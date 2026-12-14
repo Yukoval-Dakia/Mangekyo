@@ -124,7 +124,9 @@ export function BlockPulseMarks({ blockId }: { blockId: string }) {
                   </>
                 )}
                 <button type="button" onClick={() => {
-                  const anchorText = document.getElementById('tb-' + blockId)?.textContent?.trim().slice(0, 180);
+                  const article = document.getElementById('tb-' + blockId);
+                  const anchorText = article?.querySelector('[data-sediment-kind="own_words"]')
+                    ? undefined : article?.textContent?.trim().slice(0, 180);
                   openDeskLens('backtrace', {
                     title: `${title} · ${stateLabel}`, conceptId: row.conceptId, conceptTitle: title,
                     summary: `活教材掌握脉冲：${stateLabel}`,

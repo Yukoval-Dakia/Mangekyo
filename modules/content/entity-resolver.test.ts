@@ -1,7 +1,7 @@
 import { factId } from '@mangekyo/kernel';
 import { expect, it } from 'vitest';
 import {
-  findDuplicateEntityCandidates, resolveBoardTopic, resolveKnowledgeEntity, type ResolvableEntityInput,
+  findDuplicateEntityCandidates, matchBoardTopic, resolveBoardTopic, resolveKnowledgeEntity, type ResolvableEntityInput,
 } from './views/entity-resolver.ts';
 
 const entity = (tail: string, canonicalName: string): ResolvableEntityInput => ({
@@ -53,6 +53,16 @@ const concept = (tail: string, title: string) => ({ id: entity(tail, title).id, 
 const rods = concept('01', '双杆模型的电路、安培力与运动分析');
 const mechanics = concept('02', '牛顿第二定律的运动分析');
 const immunity = concept('03', '体液免疫与二次免疫');
+
+it('MAN-348 · 标题零命中与短语平分、完整撞名可区分', () => {
+  const topic = concept('01', '双杆模型与安培力耦合');
+  const catalog = [topic, concept('02', '动量守恒与冲量')];
+  expect(matchBoardTopic(['电磁感应双杆模型'], catalog)).toBe(topic.id);
+  expect(matchBoardTopic(['IMG_001.jpg'], catalog)).toBeUndefined();
+  expect(matchBoardTopic(['磁场中的安培力'], [rods])).toBe('ambiguous');
+  expect(matchBoardTopic(['双杆模型与动量守恒'], catalog)).toBe('ambiguous');
+  expect(matchBoardTopic(catalog.map(c => c.title), catalog)).toBe('ambiguous');
+});
 
 it('MAN-346 · 复合板书标题命中唯一核心主题，规范名与别名使用同一规则', () => {
   expect(resolveBoardTopic(boardHints, [mechanics, rods, immunity])).toBe(rods.id);

@@ -102,7 +102,7 @@ function reviewCrystal(factId: string, value: OpenedMisconception['value'], titl
   const trap = generic && competingIntuition(value)?.trap.trim();
   const specific = trap && trap !== value.rule && trap !== value.patternKey && !/^常见.+误区$/u.test(trap);
   const rule = specific ? `留意「${trap}」这个易错点，${value.rule}` : value.rule;
-  return { factId, rule, ...(conceptTitle && { conceptTitle }) };
+  return { factId, rule, conceptId: value.conceptId, ...(conceptTitle && { conceptTitle }) };
 }
 
 const checkedMisconceptions = (tx: ReadTransaction, check: ExternalSourceCheck, conceptIds?: readonly string[]) =>
