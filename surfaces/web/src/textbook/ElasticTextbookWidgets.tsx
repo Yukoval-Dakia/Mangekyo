@@ -73,7 +73,9 @@ export function TextbookZoomRail({ zoomLevel, onZoomChange, compact = false }: {
     <div className={`tb-mode-pill${compact ? ' is-compact' : ''}`} role="group" aria-label="阅读模式">
       {TEXTBOOK_ZOOM_LEVELS.map(item => (
         <button key={item.level} type="button" className="tb-mode-btn" aria-pressed={zoomLevel === item.level}
-          title={item.title} onClick={() => onZoomChange(item.level)}>{item.label}</button>
+          aria-label={item.label} title={item.title} onClick={() => onZoomChange(item.level)}>
+          <span className="tb-long-label">{item.label.slice(0, 2)}</span>{item.label.slice(2)}
+        </button>
       ))}
     </div>
   );
