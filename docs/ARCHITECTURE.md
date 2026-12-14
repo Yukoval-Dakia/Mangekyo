@@ -287,8 +287,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 备课 | `executors/teaching/skills-md/classroom-prep/SKILL.md`、`runtime/host/knowledge/classroom-prep.ts`、`modules/activity/views/classroom-handout.ts` | 首课短提示、常规备课，今天和课堂共用讲义来源与就绪状态 | |
 | 课堂 | `runtime/host/classroom-workbook/{classroom-start,classroom,exam-pacing-strategy,stuck-reorientation}.ts` | 开课装配、考期配速与卡壳改道 | |
 | 讲义换稿 | `modules/activity/commands/write-classroom.ts` | 重备复核外发授权并按独立请求去重，校验课堂版本后原子换稿，保留作答与学习记录。课堂内联题与讲义冻结同事务记录 activity.interactiveCheck | assisted，不创建正式试卷作答 |
-| 微验 | `runtime/host/companion/{metacognitive-evidence,interactions}.ts` | 已授权自评与独立作答提供线索，ask_learner 负责暂停和恢复 | |
-| 同伴提示 | `executors/teaching/{teaching-skills,companion-tools,intro-diagnostic}.ts` | 追问共用 ask_learner，历史自测只读回放 | 保留防剧透 |
+| 微验 | `runtime/host/companion/{metacognitive-evidence,interactions}.ts` | 已授权自评与独立作答提供线索，ask_learner 负责暂停和恢复。未指定 bindPath 时，字段与核验的 path 均默认为空字符串，挂起前校验绑定与教学授权 | |
+| 同伴提示 | `executors/teaching/{teaching-skills,companion-tools,intro-diagnostic}.ts` | 追问共用 ask_learner，学科包按 MKX 绑定生成公开作答声明，历史自测只读回放 | 保留防剧透 |
 | 同伴自测 | `executors/teaching/skills-md/{companion,conceptual-surgery,discrimination,adversarial}/SKILL.md` | 材料与随读自测、10 秒自查、盲选与找茬 | 受助证据 |
 | 讲解追问 | `executors/teaching/skills-md/{boundary-probe,feynman-rebuttal,studio-critique-dialogue}/SKILL.md` | 拆边界、费曼与开题压力测试 | 可跳过 |
 | 选段压测 | `executors/teaching/skills/studio-critique-skill.ts`、`runtime/host/knowledge/studio-critique-routes.ts` | 限一个反例问题 | 禁止改写 |

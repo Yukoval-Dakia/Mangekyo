@@ -80,7 +80,9 @@ export function validCaptureAttribute(tag: string, key: string, attr: MkxAttribu
   return true;
 }
 
-function outputKinds({ tag, attrs }: MkxElement) {
+type OutputKind = 'numeric' | 'text' | 'structured';
+
+function outputKinds({ tag, attrs }: MkxElement): OutputKind[] {
   switch (tag) {
     case 'Slider': return ['numeric'];
     case 'InputSlot': return [attrs.inputKind === 'numeric' ? 'numeric' : 'text'];
@@ -88,6 +90,30 @@ function outputKinds({ tag, attrs }: MkxElement) {
     case 'Drag': return [attrs.axis === 'x' || attrs.axis === 'y' || attrs.mode === 'angle' ? 'numeric' : 'structured'];
     default: return ['structured'];
   }
+}
+
+/** Derive a public declaration for a validated prompt using the same kinds as binding validation. */
+export function mkxPromptSlots(doc: MkxDocument): MkxSlot[] {
+  const slots = new Map<string, Map<string, OutputKind[]>>();
+  function visit(nodes: readonly MkxNode[]) {
+    for (const node of nodes) {
+      if (node.kind !== 'element') continue;
+      const { bindSlot, bindPath = '' } = node.attrs;
+      if (typeof bindSlot === 'string' && typeof bindPath === 'string') {
+        const fields = slots.get(bindSlot) ?? new Map<string, OutputKind[]>();
+        const kinds = outputKinds(node);
+        const shared = fields.get(bindPath)?.filter(kind => kinds.includes(kind)) ?? kinds;
+        if (!shared.length) throw Error('Incompatible prompt controls');
+        fields.set(bindPath, shared);
+        slots.set(bindSlot, fields);
+      }
+      visit(node.children);
+    }
+  }
+  visit(doc.children);
+  return Array.from(slots, ([slotId, fields]) => ({
+    slotId, schemaVersion: '1', fields: Array.from(fields, ([path, kinds]) => ({ path, kind: kinds[0]! })),
+  }));
 }
 
 function captureError({ tag, attrs, children }: MkxElement, parent?: string) {
@@ -179,7 +205,7 @@ export function checkMkxCaptures(
         if (slots) {
           const field = fields.get(key);
           if (!field) return 'Undeclared binding';
-          if (!outputKinds(node).includes(field.kind)) return 'Incompatible binding kind';
+          if (!outputKinds(node).some(kind => kind === field.kind)) return 'Incompatible binding kind';
         }
         reachable.add(key);
       }

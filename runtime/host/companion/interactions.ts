@@ -1,3 +1,4 @@
+import { createToolError } from '@mangekyo/contracts/tool-error';
 import { type PendingTurn, type ToolSpec } from '@mangekyo/executor-agent-platform';
 import {
   commandId, createAgentCheckpointStore, factId, indexLearningCheck, queueAgentResponse, readAgentSuspension,
@@ -5,19 +6,78 @@ import {
 } from '@mangekyo/kernel/host-api';
 import type { InteractionPrompt } from '@mangekyo/presentation-runtime/mkx';
 import {
-  evaluateResponse, intents, parseLearnerPrompt, recordInteractiveCheck,
+  evaluateResponse, intents, LearnerPromptError, parseLearnerPrompt, recordInteractiveCheck,
 } from '@mangekyo/module-activity/views/interactive-check';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
-import { optionalRecord } from '@mangekyo/module-activity/views/validation';
+import { pointer } from '@mangekyo/module-content/views/assessment';
+import { isFactUnavailableOrDenied, isPlainObject, optionalRecord } from '@mangekyo/module-activity/views/validation';
 import { knowledgeEndpointKind } from '@mangekyo/module-content/views/knowledge-edge';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
-import { packPrompt } from '@mangekyo/teaching/packs';
+import { PackPromptError, packPrompt } from '@mangekyo/teaching/packs';
 import { onLearningChanges } from '../research/event-hooks.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { purpose, RequestError, stableId, studioHost, studioLearner, teachingRead } from '../core/identity.ts';
 import { readOwnStudyTurn } from '../core/reading.ts';
 
 const text = { type: 'string' };
+const pathSchema = {
+  ...text, default: '',
+  description: '控件未写 bindPath 时传 "" 或省略，默认 ""。写了 bindPath="/x" 时必须传完全相同的 JSON Pointer "/x"。',
+};
+const example = {
+  promptMkx: '<InputSlot bindSlot="s" inputKind="text" placeholder="二加二等于几？"/>',
+  fallback: '二加二等于几？', intent: 'micro_check',
+  slots: [{ slotId: 's', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] }],
+  check: { evaluator: 'discrete', criteria: [{ slotId: 's', path: '', value: { kind: 'text', value: '四' } }] },
+};
+
+function withPaths(items: unknown, issue: 'fieldPath' | 'criterionPath') {
+  if (!Array.isArray(items)) return items;
+  return items.map((item: unknown) => {
+    if (!isPlainObject(item)) return item;
+    try {
+      return { ...item, path: pointer(item.path === undefined ? '' : item.path) };
+    } catch {
+      throw new LearnerPromptError(issue);
+    }
+  });
+}
+
+function normalizePrompt(args: Record<string, unknown>) {
+  const { slots, check } = args;
+  return {
+    ...args,
+    slots: Array.isArray(slots) ? slots.map((slot: unknown) => isPlainObject(slot) ? {
+      ...slot, schemaVersion: slot.schemaVersion === undefined ? '1' : slot.schemaVersion,
+      fields: withPaths(slot.fields, 'fieldPath'),
+    } : slot) : slots,
+    ...(isPlainObject(check) && check.criteria !== undefined && {
+      check: { ...check, criteria: withPaths(check.criteria, 'criterionPath') },
+    }),
+  };
+}
+
+const pathHint = '未写 bindPath 时用 path: "" 或省略。否则 path 必须是以 / 开头且与 bindPath 完全一致的 RFC 6901 JSON Pointer。';
+const hints = {
+  fieldPath: ['slots[].fields[].path', pathHint],
+  criterionPath: ['check.criteria[].path', pathHint],
+  slots: ['slots', '请声明 1 至 4 个不同的 slotId，每个 fields 至少含一个不重复的 path 和对应的 text、numeric 或 structured 类型。'],
+  binding: ['slots', '控件 bindSlot、bindPath 和输出类型须与 slots 中的 slotId、path、kind 一一匹配。未写 bindPath 时用 path: ""。'],
+  markup: ['promptMkx', '请检查 MKX 标签闭合与属性，限 8 KiB。InputSlot 需 bindSlot 和 inputKind，例如 inputKind="text"。'],
+  unsafe: ['promptMkx', '请从题面移除答案、解析、判分信息、外链或不安全内容。核验只写在 check 中。'],
+  fallback: ['fallback', '请用 1 至 1000 字的纯文本写完整题意，不含标签、外链、答案或解析。'],
+  check: ['check', 'check.criteria 须逐项匹配 slots 的 slotId、path 和 value.kind，未写 bindPath 时用 path: ""。无标准答案请省略 check。'],
+  conceptIds: ['conceptIds', '知识点可能未打开、未获教学授权、已合并或已暂缓。仅传最多四个已打开且获准的不同知识点 ID，或省略 conceptIds。'],
+  unknown: ['promptMkx', '未找到该 @pack/ 追问模板。请使用当前学科列出的模板名或直接提供 MKX。'],
+  sealed: ['check', '预设追问模板不可自带 check，请删除 check 后重试。'],
+  args: ['arguments', '请按示例提供 promptMkx、fallback、intent 和 slots，skippable 只能是布尔值。'],
+} as const;
+
+function invalidArgs(issue: keyof typeof hints) {
+  const [field, message] = hints[issue];
+  return { content: JSON.stringify(createToolError('invalid_args', message, { field })), isError: true };
+}
+
 const interactiveAgents = new Set(['companion', 'intro-diagnostic']);
 const stale = () => new RequestError(409, '这次追问已结束，请继续对话。');
 const storedPrompt = (raw: unknown) => {
@@ -35,33 +95,44 @@ export function learnerInteraction(db: Db, session: string, turn: string, simple
   let readState: (() => unknown) | undefined;
   const tool: ToolSpec = {
     name: 'ask_learner', label: '等你回答', access: 'serial', journaled: false, maxCallsPerTurn: 2,
-    description: '在当前对话即时追问，最多两次。用 <InputSlot bindSlot="s" inputKind="text" placeholder="你的想法"/> 等 MKX 控件。' +
-      '自评、信心用 self_check。fallback 给出完整纯文本题意，不泄题。仅引用已打开的知识点。' +
-      'check.criteria 是私有标准作答数组 [{slotId,path,value:{kind,value}}]，顺序与 slots 一致。无标准答案时省略 check。',
+    description: '在当前对话即时追问，最多两次。自评、信心用 self_check。fallback 给出完整纯文本题意，不泄题。仅引用已打开的知识点。' +
+      'check.criteria 是私有标准作答数组，顺序与 slots 一致。无标准答案或使用 @pack/ 模板时省略 check。' +
+      'fields 和 criteria 的 path 均须与控件 bindPath 一致，未写 bindPath 时传 "" 或省略。示例\n' + JSON.stringify(example),
     parameters: {
       type: 'object', additionalProperties: false, required: ['promptMkx', 'fallback', 'intent', 'slots'],
       properties: {
         promptMkx: text, fallback: text, intent: { type: 'string', enum: intents }, skippable: { type: 'boolean' },
         conceptIds: { type: 'array', maxItems: 4, items: text },
         slots: { type: 'array', minItems: 1, maxItems: 4, items: {
-          type: 'object', required: ['slotId', 'schemaVersion', 'fields'],
+          type: 'object', required: ['slotId', 'fields'],
           properties: {
-            slotId: text, schemaVersion: { type: 'string', description: '1' },
+            slotId: text, schemaVersion: { ...text, default: '1', description: '省略时为 "1"' },
             fields: { type: 'array', items: {
-              type: 'object', required: ['path', 'kind'],
-              properties: { path: text, kind: { type: 'string', enum: ['text', 'numeric', 'structured'] } },
+              type: 'object', required: ['kind'],
+              properties: { path: pathSchema, kind: { type: 'string', enum: ['text', 'numeric', 'structured'] } },
             } },
           },
         } },
         check: { type: 'object', required: ['evaluator'], properties: {
-          evaluator: { type: 'string', enum: ['discrete', 'fast_pass', 'none'] }, criteria: { type: 'array', items: { type: 'object' } },
+          evaluator: { type: 'string', enum: ['discrete', 'fast_pass', 'none'] },
+          criteria: { type: 'array', items: {
+            type: 'object', required: ['slotId', 'value'],
+            properties: { slotId: text, path: pathSchema, value: { type: 'object' } },
+          } },
         } },
       },
     },
     async execute(args, ctx) {
+      let expanded;
+      let prompt;
       try {
-        const expanded = packPrompt(args);
-        const prompt = parseLearnerPrompt(expanded);
+        expanded = packPrompt(normalizePrompt(args));
+        prompt = parseLearnerPrompt(expanded);
+      } catch (error) {
+        if (error instanceof LearnerPromptError || error instanceof PackPromptError) return invalidArgs(error.issue);
+        return invalidArgs('args');
+      }
+      try {
         await host.snapshot(tx => verifyConcepts(tx, prompt.conceptIds));
         const id = stableId('interaction', turn, String(ctx.round), ctx.callId);
         const turnState = readState?.();
@@ -70,8 +141,10 @@ export function learnerInteraction(db: Db, session: string, turn: string, simple
           interaction: { id, simple },
           checkpoint: turnState !== undefined ? { prompt: expanded, turnState } : expanded,
         };
-      } catch {
-        return { content: JSON.stringify({ ok: false, code: 'invalid_args', message: '请核对题面、作答位置与知识点。' }), isError: true };
+      } catch (error) {
+        if (error instanceof RequestError || isFactUnavailableOrDenied(error)) return invalidArgs('conceptIds');
+        const failure = createToolError('execution_failed', '暂时无法保存追问，请稍后重试。');
+        return { content: JSON.stringify(failure), isError: true };
       }
     },
   };
@@ -144,7 +217,8 @@ export async function respondToInteraction(
     },
   });
   const source = await host.snapshot(async tx => studyTurn((await readOwnStudyTurn(tx, row.turnId)).value));
-  const cold = row.agentId === 'companion' && intent === 'diagnose' && !source.parentId && !source.currentObject && !source.attachment && !source.classroom &&
+  const cold = row.agentId === 'companion' && intent === 'diagnose' && !source.parentId && !source.currentObject &&
+    !source.attachment && !source.classroom &&
     conceptIds.length === 1 && prompt.check.evaluator === 'discrete' && !!prompt.check.criteria && outcome !== 'skipped' &&
     witnessedColdProbe(pending);
   await host.boundHandler([activity], hooks)({
