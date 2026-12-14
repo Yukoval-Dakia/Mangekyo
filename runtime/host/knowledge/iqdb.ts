@@ -20,7 +20,7 @@ import {
 } from '@mangekyo/module-activity/views/iqdb-selection';
 import { isPositiveRevision } from '@mangekyo/module-activity/views/validation';
 import { setWorkspaceTeachingCommand } from '@mangekyo/module-activity/views/workspace-entry-values';
-import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
+import { intakeFactType, IntakeLearningConflict } from '@mangekyo/module-capture/views/intake-document';
 import { parseExamSpecProfile, type ExamSpecProfile } from '@mangekyo/module-content/views/exam-spec';
 import {
   intakeGraphSteps, listIntakeQuestionEdgeIds, syncIntakeQuestionGraphCommand,
@@ -126,6 +126,7 @@ function parseSetQuestionTeachingInput(id: string, raw: Record<string, unknown> 
 }
 
 function classifySetQuestionTeachingError(error: unknown) {
+  if (error instanceof IntakeLearningConflict) return requestError(409, error.message);
   const { kind, reason } = classifyKernelError(error);
   const message = error instanceof Error ? error.message : '';
   if (kind === 'not_found' || (reason !== undefined && reason !== 'purpose')) return requestError(404, '找不到这道题。');

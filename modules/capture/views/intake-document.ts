@@ -559,7 +559,7 @@ export function retryVisionIntakeInput(input: unknown) {
   const pages = opt(value.pages, raw => photoPages(raw, '指定重试页码无效。')
     .map(page => captureInt(page, 1, maxIntakePhotoPages, '', '指定重试页码无效或重复。')).sort((a, b) => a - b));
   if (pages) assertUnique(pages, page => page, '指定重试页码无效或重复。');
-  return compact({ ...target, pages });
+  return compact({ ...target, pages, visionConsent: opt(value.visionConsent, raw => text(raw, '识别授权', 26)) });
 }
 
 export function appendIntakePagesInput(input: unknown) {

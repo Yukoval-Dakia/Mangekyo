@@ -308,11 +308,15 @@ function OriginalDetails({
     }),
     { reload: true, notifyChanged: true, useApiMessage: true, fallback: '学习用途未能更新，请重试。' },
   );
-  const retryVision = (page?: number) => mutate(
+  const retryVision = (page?: number, visionConsent?: string) => mutate(
     page ? `page:${page}` : 'vision', '/retry-vision', 'POST',
-    m => ({ requestId: requestId(), expectedRev: m.revision, ...(page ? { pages: [page] } : {}) }),
+    m => ({
+      requestId: requestId(), expectedRev: m.revision, ...(page && { pages: [page] }),
+      ...(visionConsent && { visionConsent, expectedMaterialRev: m.materialRev }),
+    }),
     {
-      reload: true, conflict: '这份材料已更新或当前状态不能重识别，正在为你刷新最新状态。',
+      reload: true, useApiMessage: true,
+      ...(!visionConsent && { conflict: '这份材料已更新或当前状态不能重识别，正在为你刷新最新状态。' }),
       fallback: page ? `第 ${page} 页重识别暂时没有排队，请稍后重试。` : '视觉重识别暂时没有排队，请稍后重试。',
     },
   );
@@ -346,6 +350,7 @@ function OriginalDetails({
       const form = new FormData();
       form.set('requestId', requestId());
       form.set('expectedRev', String(metadata.revision));
+      if (isSealedExam && metadata.materialRev !== undefined) form.set('expectedMaterialRev', String(metadata.materialRev));
       for (const f of usable) form.append('files', f);
       const res = await apiFetch(`/api/materials/${encodeURIComponent(metadata.id)}/pages`, { method: 'POST', body: form });
       if (res.status === 409) reload();
@@ -465,6 +470,10 @@ function OriginalDetails({
       <Err msg={actionErr[key]} />
     </div>
   );
+  const retryConsent = (page?: number) => (
+    <IntakeLearningConsent retry key={`${metadata.id}:${metadata.materialRev}:${metadata.revision}:${page}`}
+      material={metadata} busy={isBusy} {...(page && { page })} onConfirm={token => void retryVision(page, token)} />
+  );
   const { extraction: ex, original: orig } = metadata;
   const fileSizeText = formatFileSize(orig.size) ?? `${orig.size} B`;
   const fromLink = typeof location !== 'undefined' && new URLSearchParams(location.search).has('fulltext');
@@ -520,12 +529,13 @@ function OriginalDetails({
             ) : <p className="intake-page-fallback">第 {currentPage} 页原图暂时无法预览，可点右上角「下载原件」查看。</p>}
           </div>
           <div className="intake-page-meta">
-            {retryablePages.has(currentPage) && (
+            {retryablePages.has(currentPage) && (isSealedExam ? retryConsent(currentPage) :
               <button type="button" className="tonal-button" disabled={isBusy} onClick={() => void retryVision(currentPage)}>
                 {busyAction === `page:${currentPage}` ? `正在重试第 ${currentPage} 页…` : `重试第 ${currentPage} 页`}
               </button>
             )}
             {!canUnseal && pageCount < 6 && <>
+              {isSealedExam && <p className="field-help">新增页沿用本件用途，先在本机识别。发送给模型前会请你重新确认。</p>}
               <input ref={appendInput} type="file" accept=".png,.jpg,.jpeg,.webp,.heic,.heif,.avif,.tif,.tiff" multiple hidden
                 onChange={e => {
                   const files = Array.from(e.target.files ?? []);
@@ -574,7 +584,7 @@ function OriginalDetails({
         </div>
       )}
       {canUnseal && <>
-        <IntakeLearningConsent key={`${metadata.materialRev}:${metadata.revision}`} material={metadata} busy={isBusy}
+        <IntakeLearningConsent key={`${metadata.id}:${metadata.materialRev}:${metadata.revision}`} material={metadata} busy={isBusy}
           onConfirm={choice => void enableLearning(choice)}
           onView={() => {
             setDisclosure({ open: true, jump: readingJump });
@@ -588,7 +598,8 @@ function OriginalDetails({
         {pageAnchorStatus && <p role="status">{pageAnchorStatus}</p>}
         {passageNotice?.degraded && <p role="status">已定位到原件第 {currentPage} 页。</p>}
       </>}
-      {metadata.canRetryVision && actionPanel('vision', '正在重新排队…', '重新用视觉模型识别', () => void retryVision())}
+      {metadata.canRetryVision && (isSealedExam ? <>{retryConsent()}<Err msg={actionErr.vision} /></>
+        : actionPanel('vision', '正在重新排队…', '重新用视觉模型识别', () => void retryVision()))}
       <Err msg={error} />
       {(pollPaused || error) && <button className="text-button" onClick={reload}>刷新状态</button>}
       {questionCardsFirst ? null : questionCards}

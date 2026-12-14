@@ -25,7 +25,7 @@ import {
 import {
   appendIntakePagesCommand, captureIntakeCommand, completeCloudIntakeCommand, completeMineruExtraction,
   completeVisionIntakeCommand, correctIntakeCommand, enableIntakeLearningCommand, failedMineruExtraction,
-  IntakeAppendPagesConflict, intakeDocument, intakeDocumentPages, IntakeLearningConflict, intakeLearningInput,
+  IntakeAppendPagesConflict, intakeDocument, intakeDocumentPages, IntakeLearningConflict, intakeLearningInput, isSealedIntake,
   IntakeResearchConflict, IntakeVisionRetryConflict,
   intakePurpose, intakeTextLimit, pendingMineruExtraction, pendingVisionExtraction, retainedWithoutExtraction,
   retryVisionIntakeCommand, setIntakeResearchCommand, type IntakeExtraction, type IntakeOriginal,
@@ -306,6 +306,9 @@ export function openIntake(
   ) {
     const { requestId, materialId, title, learnerNote, original, purposePreset, expiresAt } = prepared;
     const deletionWatermark = submittedWatermark(input);
+    if (isSealedIntake(title) && purposePreset !== 'save_only') {
+      throw new RequestError(400, '考后封存件请先选择仅保存，再从原件详情核对用途。');
+    }
     const pages = 'pages' in prepared ? prepared.pages : [prepared];
     if (purposePreset === 'ephemeral_24h') return useEphemeral(materialId, deletionWatermark, expiresAt, input.signal, pages);
     const intakeId = intakeIdFor(materialId);
@@ -567,7 +570,12 @@ export function openIntake(
         commandId(stableId('intake-vision-retry', requestId)),
         data,
         translateIntakeVisionRetryError,
-        saveWith((tx, tick) => enqueueVisionIntake(tx, tick, data.intakeId)),
+        saveWith(async (tx, tick) => {
+          if (data.visionConsent && data.visionConsent !== visionConsentKey(await resolveVisionIntakeTarget())) {
+            throw new IntakeVisionRetryConflict('识别接收方或授权已变化，请重新核对。');
+          }
+          await enqueueVisionIntake(tx, tick, data.intakeId);
+        }),
       );
     },
     linkConcept: async (materialId: string, input: Record<string, unknown>) => {
@@ -811,9 +819,9 @@ export async function handleIntakeRequest(
       }, 200, { syntaxMessage: '用途请求格式无效。' });
     case 'retry-vision':
       return runJson('视觉重识别未能排队。', async () => {
-        const { requestId, expectedRev, expectedMaterialRev, pages } = await readJson(4096, '视觉重识别请求格式无效。');
+        const { requestId, expectedRev, expectedMaterialRev, pages, visionConsent } = await readJson(4096, '视觉重识别请求格式无效。');
         return intake.retryVision({
-          materialId: route.id, requestId, expectedRev,
+          materialId: route.id, requestId, expectedRev, visionConsent,
           ...(expectedMaterialRev === undefined ? {} : { expectedMaterialRev }),
           ...(pages === undefined ? {} : { pages }),
         });

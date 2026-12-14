@@ -11,11 +11,13 @@ import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { enqueueFacultyFactWakes, readFacultyWakeEvent } from '../../research/faculty-wake.ts';
 import { onLearningChanges } from '../../research/event-hooks.ts';
 import { openResearch } from '../../research/research.ts';
-import { studioLearner } from '../../core/identity.ts';
+import { stableId, studioLearner } from '../../core/identity.ts';
 import { boardNotes } from '../../knowledge/board-notes.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
 import { openTransparency } from '../../research/transparency.ts';
-import { loadStudioTestModules } from './modules.ts';
+import { openIqdb } from '../../knowledge/iqdb.ts';
+import { simpleQuestionAsset } from './fixtures/studio-pg.ts';
+import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import { closeServer, jsonBody, listenLoopback, startMockServer, testIntakeServer, uploadForm } from './fixtures/studio-http.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
 
@@ -267,7 +269,50 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     setModel('group/another-vision-model');
     await openVisionIntakeWork(db, intake, { fallbackExtractLocal: localOk }).execute(await workFor());
     expect(modelRequests).toHaveLength(requests);
-    expect(await intake.metadata(receipt.id)).toMatchObject({ intakeStatus: 'fallback', backgroundResearch: 'private' });
+    const fallback = await intake.metadata(receipt.id);
+    expect(fallback).toMatchObject({ intakeStatus: 'fallback', backgroundResearch: 'private' });
+    const retry = (visionConsent?: string, expectedMaterialRev: number = fallback.materialRev) =>
+      fetch(origin + '/api/materials/' + receipt.id + '/retry-vision', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestId: 'retry-sealed', expectedRev: fallback.revision, expectedMaterialRev, pages: [1], visionConsent }),
+      });
+    const current = (await intakeOptions()).visionConsent;
+    expect((await retry()).status).toBe(409);
+    expect((await retry(consent)).status).toBe(409);
+    expect((await retry(current, 1)).status).toBe(409);
+    expect(await work()).toEqual([{ generation: '1' }]);
+    expect((await retry(current)).status).toBe(202);
+    await openVisionIntakeWork(db, intake).execute(await workFor());
+    expect(modelRequests[requests]).toMatchObject({ model: 'group/another-vision-model' });
+    const ready = await intake.metadata(receipt.id);
+    expect(ready).toMatchObject({ intakeStatus: 'ready', backgroundResearch: 'private' });
+    const sent = modelRequests.length;
+    const appended = await postForm(`/api/materials/${receipt.id}/pages`, uploadForm({
+      requestId: 'sealed-append', expectedRev: String(ready.revision), expectedMaterialRev: String(ready.materialRev),
+    }, [{ field: 'files', filename: 'new.png', content: png, mediaType: 'image/png' }]));
+    expect(appended.response.status).toBe(202);
+    await openVisionIntakeWork(db, intake, { fallbackExtractLocal: localOk }).execute(await workFor());
+    expect(modelRequests).toHaveLength(sent);
+    expect((await intake.metadata(receipt.id)).retryableVisionPages).toEqual([2]);
+  });
+
+  it('题库连带授权不能解封来源，冲突不改原件或文档', async () => {
+    const [capture, content, activity] = await loadStudioTestModules('capture', 'content', 'activity');
+    const saved = await intake.capture({ requestId: 'sealed-source', deletionWatermark: await watermark(),
+      title: '【考后封存】复习卷', filename: 'source.txt', bytes: Buffer.from('试题'), purposePreset: 'save_only' });
+    if (!('id' in saved)) throw Error();
+    const id = stableId('sealed-question');
+    const basis = [{ id: saved.id, rev: 1, epoch: '0', type: 'activity.textMaterial' }];
+    await studioTestCommands(db, [content], 'sealed', 'storage').send('content.saveQuestion', id, {
+      id, purpose: 'storage', asset: { ...simpleQuestionAsset('练习'), basis },
+    });
+    const iqdb = openIqdb(db, false, async () => { throw Error(); }, content, createStudioCommandHooks(), activity, capture);
+    await expect(iqdb.setTeaching(id, { requestId: 'sealed-source', expectedRev: 1, allowed: true,
+      includeSourceMaterial: true })).rejects.toMatchObject({ status: 409 });
+    expect(await intake.metadata(saved.id)).toMatchObject({ revision: 1, materialRev: 1, teaching: false });
+    expect((await postForm('/api/intake', uploadForm({ requestId: 'sealed-direct', title: '【考后封存】复习卷',
+      deletionWatermark: await watermark(), purposePreset: 'learning' },
+    [{ filename: 'exam.txt', content: '试题', mediaType: 'text/plain' }]))).response.status).toBe(400);
   });
 
   it('全局教研开启仍按封存件用途排队，撤回后旧授权重放不能重新开放', async () => {
