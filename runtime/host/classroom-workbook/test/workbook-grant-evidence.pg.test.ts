@@ -156,6 +156,26 @@ studioPgTest('MAN-360 来源题仅沿本人可读的目标边绑定口诀，重�
   await mutateFactAccess(db, id('target'), { purpose: ['teaching'] });
   await save('不能沿此边回流');
   expect((await latest()).size).toBe(0);
+  const secondaryId = id('secondary-concept'), multiPaper = id('multi-paper');
+  await send('content.createKnowledgeEntity', 'secondary', {
+    id: secondaryId, purpose: 'teaching', entity: { kind: 'concept', canonicalName: '方程验根', aliases: [], merged_into: null },
+    resolution: { decision: 'no-match', reason: '次概念', candidates: [], sourceUses: [{ id: id('note'), rev: 1, accessEpoch: '0' }] },
+  }, 'teaching');
+  await send('activity.saveWorkbookPaper', 'multi', {
+    id: multiPaper, data: { ...paper, questions: [{ ...question, conceptIds: [conceptId, secondaryId] }] },
+  });
+  await submit('multi-attempt', multiPaper);
+  const [companion] = await loadStudioTestModules('companion');
+  await studioTestCommands(db, [companion], id, 'storage').send('activity.saveOwnWordsTakeaway', 'save-multi-old', {
+    id: id('multi-old'), binding: {
+      paperId: multiPaper, attempt: { id: id('multi-attempt'), rev: 1 }, itemId: 'q1',
+      requestId: id('save-multi-old'), text: '只归主概念', savedAt: new Date().toISOString(),
+    },
+  });
+  const onlySecondary = await host.snapshot(tx => personalTakeaways(tx, new Set([secondaryId]), new Set()));
+  expect(onlySecondary.size).toBe(0);
+  const both = await host.snapshot(tx => personalTakeaways(tx, new Set([conceptId, secondaryId]), new Set()));
+  expect([...both.keys()]).toEqual([conceptId]);
 });
 
 studioPgTest('MAN-337 同伴授权开关和研究用途变更保留首次独立错答、概念脉络及考前留神盘', async db => {

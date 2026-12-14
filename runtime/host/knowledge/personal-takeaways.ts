@@ -46,7 +46,7 @@ export function takeawayAttemptReader(read: FactReader, current?: { fact: FactSn
   });
 }
 
-export function takeawayConceptReader(tx: ReadTransaction, matches?: (id: FactId) => boolean) {
+export function takeawayConceptReader(tx: ReadTransaction) {
   const read = storageRead(tx);
   const openAttempt = takeawayAttemptReader(read);
   const openConcept = memoAsync((id: FactId) => catchUnavailable(
@@ -57,7 +57,7 @@ export function takeawayConceptReader(tx: ReadTransaction, matches?: (id: FactId
       const opened = await openConcept(factId(id));
       if (opened?.entity.kind !== 'concept') continue;
       const { ref, accessEpoch } = opened.snapshot;
-      if (!matches || matches(ref.id)) return { id: ref.id, rev: ref.rev, accessEpoch };
+      return { id: ref.id, rev: ref.rev, accessEpoch };
     }
     return undefined;
   };
@@ -95,8 +95,8 @@ export async function personalTakeaways(
 ) {
   const latest = new Map<string, RankedTakeaway>();
   if (!allowed.size) return latest;
-  // 离线入口已从 allowed 删除暂缓概念；仍应先选中它再过滤，避免口诀转挂到次要概念。
-  const resolve = takeawayConceptReader(tx, id => allowed.has(id) || held.has(id));
+  // 统一先确定旧口诀的主概念，再用 allowed 与 held 判断是否展示，确保跨页归属一致。
+  const resolve = takeawayConceptReader(tx);
   for (const row of await currentTakeaways(tx, 'storage')) {
     if (!allowsPersonalTakeaway(row.purpose) || held.has(row.id)) continue;
     const meta = claimAnchorOf(row.data);
