@@ -5,7 +5,7 @@ import {
 import { fitsAssessmentAnswerBudget } from '@mangekyo/module-content/views/assessment-budget';
 import { choice } from '@mangekyo/module-content/views/parse';
 import {
-  forbiddenMkxAssessmentText, mapDollarMath, parseInline, validateMkxAssessmentBindings, validateMkxSource,
+  forbiddenMkxAssessmentText, mapDollarMath, MKX_LAYOUT_TAGS, parseInline, validateMkxAssessmentBindings, validateMkxSource,
   type MkxAttributeRepair, type MkxNode,
 } from '@mangekyo/presentation-runtime/mkx';
 import { matchesFrozenValue } from '../slots/workbook/question-scoring.ts';
@@ -65,7 +65,7 @@ function staticFormula(expr: unknown) {
 function promptSummary(nodes: readonly MkxNode[]) {
   const parts: string[] = [];
   const placeholders: string[] = [];
-  let formulas = 0;
+  let dataParts = 0;
   function addAttribute(value: unknown) {
     if (value === undefined) return;
     // Match the interpolation boundary of the renderer's text attributes.
@@ -94,27 +94,47 @@ function promptSummary(nodes: readonly MkxNode[]) {
       }
       if (tag === 'Formula') {
         parts.push(staticFormula(attrs.expr));
-        formulas++;
+        dataParts++;
+        continue;
+      }
+      if (tag === 'Metric') {
+        // MkxLayout may round the value or render children instead. Only copy
+        // literal readouts, never the unrounded source or unused children.
+        if (typeof attrs.value !== 'string' || !attrs.value.trim() || attrs.compact || attrs.precision !== undefined) invalid();
+        const start = parts.length;
+        addAttribute(attrs.label ?? attrs.title);
+        addAttribute(attrs.value);
+        addAttribute(attrs.unit);
+        addAttribute(attrs.delta);
+        dataParts += parts.length - start;
         continue;
       }
       if (tag === 'InputSlot' && typeof attrs.placeholder === 'string') placeholders.push(attrs.placeholder);
-      if (!['Stack', 'Row', 'Split', 'Grid', 'Card', 'Callout', 'Timeline', 'Compare'].includes(tag)) continue;
+      // Controls and switchable panels are separate from the shared stem.
+      // A new layout element needs an explicit projection before it can supply text.
+      if (!MKX_LAYOUT_TAGS.includes(tag) || ['Clock', 'Slider', 'Toggle', 'Preset', 'Tabs', 'Stepper'].includes(tag)) continue;
+      if (tag === 'Fold') {
+        addAttribute(attrs.summary ?? attrs.title ?? attrs.label);
+        if (attrs.open !== undefined) invalid();
+        continue;
+      }
       if (tag === 'Card' || tag === 'Callout') {
+        if (attrs.title || attrs.label) addAttribute(attrs.icon);
         addAttribute(attrs.title ?? attrs.label);
         addAttribute(attrs.subtitle);
       } else if (tag === 'Compare') {
         addAttribute(attrs.before);
         addAttribute(attrs.after);
-      }
+      } else if (!['Stack', 'Row', 'Split', 'Grid', 'Timeline', 'Tab', 'Step'].includes(tag)) invalid();
       visit(node.children);
     }
   }
   visit(nodes, true);
-  if (parts.length === formulas) {
+  if (parts.length === dataParts) {
     if (!placeholders.some(text => text.trim())) invalid();
     parts.push(...placeholders);
   }
-  const stem = parts.join(' ');
+  const stem = parts.reduce((s, part) => s && !/^[，。！？；、：]/.test(part) ? s + ' ' + part : s + part, '');
   if (/\[\[artifact:/i.test(stem)) invalid();
   return summary(stem);
 }

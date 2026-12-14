@@ -85,6 +85,9 @@ it('MAN-368 题干插值不能静默丢失，改写为已知值后恢复挂起',
     '<Card title={PRIVATE_RADIUS}>求直径。</Card>',
     '<Card subtitle="半径 {PRIVATE_RADIUS} cm">求直径。</Card>',
     '<Card>已知半径为 <SymVal id="PRIVATE_RADIUS"/> cm，求直径。</Card>',
+    '<Card>半径 <Metric value={PRIVATE_RADIUS} unit="cm"/>，求直径。</Card>',
+    '<Card>半径 <Metric value="5" unit="{PRIVATE_RADIUS}"/>，求直径。</Card>',
+    '<Card>半径 <Metric value="5.432" precision={1}/>，求直径。</Card>',
   ]) {
     const result = await ask(card);
     if (typeof result === 'string' || !('content' in result)) throw Error('Expected invalid_args');
