@@ -71,8 +71,17 @@ describe('check-test-budget (ADR-0045 Step 2)', () => {
     expect(report.layers['surfaces/web']).toMatchObject({ prodNonEmptyLines: 4, testNonEmptyLines: 0, testRatio: 0 });
   });
 
-  it('enforces the <10% ceiling, explicit floors, and warnings in evaluateTestBudget', () => {
-    expect(evaluateTestBudget({ testRatio: 0.0999, warnings: [], layers: {} })).toEqual({ ok: true, violations: [] });
+  it('enforces the <10% ceiling using unrounded counts, plus explicit floors and warnings', () => {
+    expect(
+      evaluateTestBudget({
+        prodNonEmptyLines: 180001,
+        testNonEmptyLines: 19999,
+        helperNonEmptyLines: 0,
+        testRatio: 0.10,
+        warnings: [],
+        layers: {},
+      }),
+    ).toEqual({ ok: true, violations: [] });
     const atCeiling = evaluateTestBudget({
       prodNonEmptyLines: 90,
       testNonEmptyLines: 10,

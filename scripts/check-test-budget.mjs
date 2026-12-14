@@ -189,13 +189,22 @@ export async function analyzeTestHealth(rootDir) {
   };
 }
 
+function exactRepoTestRatio(report) {
+  if (typeof report.prodNonEmptyLines === 'number' && typeof report.testNonEmptyLines === 'number') {
+    const total = report.prodNonEmptyLines + report.testNonEmptyLines + (report.helperNonEmptyLines ?? 0);
+    return total === 0 ? 0 : report.testNonEmptyLines / total;
+  }
+  return report.testRatio;
+}
+
 // Warnings and ceiling breaches are real failures (MAN-196 / ADR-0045): a health report that only
 // prints is a suggestion, not a gate.
 export function evaluateTestBudget(report, { floors = TEST_RATIO_FLOORS, maxTestRatio = MAX_TEST_RATIO } = {}) {
   const violations = [...(report.warnings ?? [])];
-  if (typeof maxTestRatio === 'number' && typeof report.testRatio === 'number' && report.testRatio >= maxTestRatio) {
+  const actualRatio = exactRepoTestRatio(report);
+  if (typeof maxTestRatio === 'number' && typeof actualRatio === 'number' && actualRatio >= maxTestRatio) {
     violations.push(
-      `repo test ratio ${report.testRatio} meets or exceeds hard ceiling ${maxTestRatio}` +
+      `repo test ratio ${Number(actualRatio.toFixed(6))} meets or exceeds hard ceiling ${maxTestRatio}` +
         ` (test=${report.testNonEmptyLines ?? 0}, prod=${report.prodNonEmptyLines ?? 0}, helper=${report.helperNonEmptyLines ?? 0})`,
     );
   }
