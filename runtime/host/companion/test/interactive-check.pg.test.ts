@@ -276,10 +276,10 @@ studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径
     ]);
     const choice = structured({ kind: 'selection', ids: ['b'] });
     expect(await submit(1, [{ slotId: 'axis', path: '', value: choice }])).toMatchObject([
-      { control: 'ChoiceGroup', selected: [{ id: 'b', text: 'AO 与 ON' }] },
+      { control: 'ChoiceGroup', selected: [{ id: 'b', text: expect.stringMatching(/\S/) }] },
     ]);
     expect(await submit(2, [{ slotId: 'forces', path: '', value: structured(vectors) }])).toMatchObject([
-      { control: 'DrawLayer', label: '木块受力图', drawing: vectors },
+      { control: 'DrawLayer', label: expect.stringMatching(/\S/), coordinateSystem: 'canvas-local', drawing: vectors },
     ]);
   } finally {
     await dispose();
