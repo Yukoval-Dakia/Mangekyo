@@ -1,15 +1,20 @@
 import type { TodayC5MistakeCrystal } from './today-c5-signals.ts';
 
+export type OfflineReviewTopic = {
+  readonly id: string; readonly title: string; readonly summary?: string;
+  readonly tag: '薄弱概念' | '已稳要点' | '自留口诀';
+};
+
 export type PocketCheatSheetItem = {
   readonly id: string; readonly code: string; readonly title: string; readonly detail: string;
-  readonly tag: '错因结晶' | '薄弱概念' | '避坑雷区' | '学法备忘' | '考前防雷' | '已稳要点';
+  readonly tag: OfflineReviewTopic['tag'] | '错因结晶' | '避坑雷区' | '学法备忘' | '考前防雷';
 };
 export type PocketCheatSheetPanel = { readonly panelIndex: 1 | 2 | 3; readonly heading: string; readonly items: readonly PocketCheatSheetItem[] };
 export type PocketCheatSheetData = {
   readonly title: string; readonly generatedDate: string; readonly goalText: string | null; readonly totalItems: number;
   readonly panels: readonly [PocketCheatSheetPanel, PocketCheatSheetPanel, PocketCheatSheetPanel];
 };
-export type ExamTaperPocketTopics = { readonly pocketTopics?: readonly string[]; readonly stableTopics?: readonly string[] };
+export type ExamTaperPocketTopics = { readonly pocketTopics?: readonly string[] };
 export type PocketCardMark = { readonly code: string; readonly topic: string; readonly mark: 'checked' | 'flagged' };
 export type PocketCardReconcileResult = {
   readonly stabilizedTopics: readonly { readonly code: string; readonly topic: string }[];
@@ -19,7 +24,7 @@ export type PocketCardReconcileResult = {
 export type PocketCheatSheetInput = {
   readonly ownWordsByConcept?: Readonly<Record<string, string>>;
   readonly day: string; readonly goalText?: string | null; readonly mistakeCrystals?: readonly TodayC5MistakeCrystal[];
-  readonly weakConcepts?: readonly { readonly id: string; readonly title: string; readonly note?: string }[];
+  readonly reviewTopics?: readonly OfflineReviewTopic[];
   readonly minefields?: readonly { readonly id: string; readonly title: string; readonly detail: string }[];
   readonly playbookTips?: readonly string[]; readonly examTaperTopics?: ExamTaperPocketTopics | null;
 };
@@ -43,8 +48,8 @@ export type CommuteAudioInput = {
   readonly ownWordsByConcept?: Readonly<Record<string, string>>;
   readonly day: string; readonly now?: string; readonly timeZone?: string; readonly goalText?: string | null;
   readonly mistakeCrystals?: readonly TodayC5MistakeCrystal[];
-  readonly weakTopics?: readonly { readonly id: string; readonly title: string; readonly summary?: string }[];
-  readonly activeTopic?: string | null; readonly examTaperTopics?: ExamTaperPocketTopics | null;
+  readonly reviewTopics?: readonly OfflineReviewTopic[];
+  readonly examTaperTopics?: ExamTaperPocketTopics | null;
 };
 
 const LATEX_WORDS: Readonly<Record<string, string>> = {
@@ -144,17 +149,11 @@ export function buildPocketCheatSheetData(input: PocketCheatSheetInput): PocketC
   })), true).slice(0, 3).map((item, i) => ({
     ...item, id: item.id || `crystal-${i + 1}`, title: item.title || `错因 #${i + 1}`,
   }));
-  const stableRaw: RawItem[] = uniqueTrimmed(input.examTaperTopics?.stableTopics).map((topic, i) => ({
-    id: `taper-stable-${i + 1}`, title: topic.slice(0, 48),
-    detail: `用自己的话回想一个你已经掌握的要点：${topic}。`.slice(0, 140), tag: '已稳要点',
-  }));
-  const weakRaw: RawItem[] = (input.weakConcepts ?? [])
-    .filter(c => c.title.trim())
-    .map(c => ({
-      id: c.id, conceptId: c.id, title: c.title.trim().slice(0, 48),
-      detail: (c.note?.trim() || '先回忆核心定义、前提条件和一条最简反例。').slice(0, 140), tag: '薄弱概念',
-    }));
-  const p2Raw = dedupe([...weakRaw.slice(0, stableRaw.length ? 2 : 3), ...stableRaw]).slice(0, 3);
+  const p2Raw = dedupe((input.reviewTopics ?? []).filter(c => c.title.trim()).map(c => ({
+    id: c.id, conceptId: c.id, title: c.title.trim().slice(0, 48), tag: c.tag,
+    detail: (c.summary?.trim() || (c.tag === '已稳要点' ? '回想一个熟悉的例子，按自己的节奏看一眼就好。'
+      : c.tag === '自留口诀' ? '这是你给自己留的提醒。' : '留意定义的适用条件和容易混淆的边界。')).slice(0, 140),
+  }))).slice(0, 3);
   const pocketRaw: RawItem[] = uniqueTrimmed(input.examTaperTopics?.pocketTopics).map((topic, i) => ({
     id: `taper-pocket-${i + 1}`, title: topic.slice(0, 48),
     detail: `想一想「${topic}」里容易忽略的地方，回忆一个熟悉的检查方法就好。`.slice(0, 140), tag: '考前防雷',
@@ -187,7 +186,7 @@ export function buildPocketCheatSheetData(input: PocketCheatSheetInput): PocketC
     totalItems: p1.length + p2.length + p3.length,
     panels: [
       { panelIndex: 1, heading: '第一折 · 高频错因结晶', items: p1 },
-      { panelIndex: 2, heading: '第二折 · 薄弱概念速查', items: p2 },
+      { panelIndex: 2, heading: '第二折 · 概念回看', items: p2 },
       { panelIndex: 3, heading: '第三折 · 避坑雷区与学法', items: p3 },
     ],
   };
@@ -330,16 +329,19 @@ const makeSegment = (
 export function buildCommuteAudioBriefing(input: CommuteAudioInput): CommuteAudioBriefing {
   const echoFor = takeawayEchoes(input.ownWordsByConcept);
   const goalPhrase = input.goalText ? `围绕你当前的目标「${spokenPhrase(input.goalText)}」` : '顺着你最近的学习节奏';
-  const crystals = distinctMistakeCrystals(input.mistakeCrystals).slice(0, 3);
-  const taperTopics = uniqueTrimmed(input.examTaperTopics?.pocketTopics).map((title, i) => ({
+  const pocket = uniqueTrimmed(input.examTaperTopics?.pocketTopics).slice(0, 3);
+  const crystals = distinctMistakeCrystals(input.mistakeCrystals).slice(0, Math.min(3, 4 - pocket.length));
+  const taperTopics = pocket.map((title, i) => ({
     id: `taper-pocket-${i + 1}`, title, summary: '想一想容易忽略的地方，回忆一个熟悉的检查方法就好',
     checkpoint: '把题目里的条件逐条对上，少一条就先别套用结论',
   }));
-  const weakTopics = (input.weakTopics ?? []).map(topic => ({
+  const reviewTopics = (input.reviewTopics ?? []).map(topic => ({
     ...topic,
     checkpoint: spokenPoint(topic.summary ?? '') || '先对照定义，题目给的条件满足每一条前提，才能用这个结论',
   }));
-  const mergedTopics = [...taperTopics, ...weakTopics]
+  // Preserve the card's order and the original concept binding when a topic appears in both lists.
+  const priority = taperTopics.map(t => reviewTopics.find(c => c.title.trim() === t.title) ?? t);
+  const mergedTopics = [...priority, ...reviewTopics]
     .filter((t, i, arr) => arr.findIndex(x => x.title.trim() === t.title.trim()) === i);
   const seed = [
     input.day, input.goalText ?? '',
@@ -375,28 +377,14 @@ export function buildCommuteAudioBriefing(input: CommuteAudioInput): CommuteAudi
     const topic = spokenPoint(t.title) || '这个知识点';
     const summary = spokenPhrase(t.summary ?? '') || '先回想它最核心的前提条件，再想想一个最容易混淆的边界例子';
     walkthroughs.push(makeSegment(
-      `${episode}:seg-topic-${idx + 1}`, 'crystal_walkthrough', `思路串讲 · ${cleanTitle.slice(0, 18)}`,
+      `${episode}:seg-topic-${idx + 1}`, 'crystal_walkthrough', `${'tag' in t ? t.tag : '思路串讲'} · ${cleanTitle.slice(0, 18)}`,
       `下一段，轻温习「${cleanTitle}」。${summary}。不用强迫自己默背所有公式，只要在脑海里把它的因果顺序顺一遍：条件怎么进、结论怎么出、哪一步最容易漏条件，就算完成一次很漂亮的通勤预热。`,
       {
         conceptId: t.id,
-        retrievalCue: retrievalCue(`用到「${topic}」时，先要确认什么`, t.checkpoint, weakTopics.includes(t) ? echoFor(t.id) : ''),
+        retrievalCue: retrievalCue(`用到「${topic}」时，先要确认什么`, t.checkpoint, 'tag' in t ? echoFor(t.id) : ''),
       },
     ));
   }
-  if (!walkthroughs.length) {
-    const topic = spokenPoint(input.activeTopic ?? '') || '今天这节课';
-    walkthroughs.push(makeSegment(
-      `${episode}:seg-topic-1`, 'crystal_walkthrough', '今日课前轻预热',
-      `今天没有积压的急迫错题，我们轻松给${input.activeTopic ? `「${input.activeTopic}」` : '今天要上的那一节课'}做个预热。上课时只要盯住两件事：第一，老师在引入新概念时反复强调的适用条件；第二，第一道例题从已知条件跨向结论的关键转折。带着这两个问题进教室，听课效率就会高很多。`,
-      {
-        retrievalCue: retrievalCue(
-          `听「${topic}」的第一道例题时，最值得留心的是哪一步`,
-          '留心老师用了哪个已知条件，才从这一步推到下一步',
-        ),
-      },
-    ));
-  }
-
   const roughSec = walkthroughs.reduce((sum, seg) => sum + seg.estimatedSec, 0) + 120;
   let greeting = '';
   if (input.now && input.timeZone) {
@@ -408,7 +396,9 @@ export function buildCommuteAudioBriefing(input: CommuteAudioInput): CommuteAudi
       if (Number.isFinite(hour)) greeting = `${hour < 5 ? '夜深了' : hour < 12 ? '早上好' : hour < 18 ? '下午好' : '晚上好'}，`;
     } catch { /* ignore invalid timeZone */ }
   }
-  const compose = (mins: number): CommuteAudioSegment[] => [
+  const compose = (mins: number): CommuteAudioSegment[] => !walkthroughs.length
+    ? [makeSegment(`${episode}:seg-rest`, 'intro', '安静休息', '这次没有可串讲的内容，可以安心休息。')]
+    : [
     makeSegment(`${episode}:seg-intro`, 'intro', '开场定调 · 只听不考',
       `${greeting}今天只听不考，不用急着抢答，也不用打开屏幕。接下来大约 ${mins} 分钟，我们${goalPhrase}，轻松串一遍最值得留心的几个转折点。听到哪里觉得有启发，按一下耳机切歌键或者点一下记一下这里，回桌前再展开看就行。`),
     ...walkthroughs,
@@ -429,7 +419,7 @@ export function buildCommuteAudioBriefing(input: CommuteAudioInput): CommuteAudi
     totalChars: segments.reduce((s, seg) => s + seg.spokenText.length, 0),
     segments,
     mediaSession: {
-      title: `${minutes} 分钟通勤串讲 · ${input.day}`, artist: 'Mangekyō 私人教研团',
+      title: walkthroughs.length ? `${minutes} 分钟通勤串讲 · ${input.day}` : `安静休息 · ${input.day}`, artist: 'Mangekyō 私人教研团',
       album: '只听不考 · 通勤简报', bookmarkActionLabel: '记一下这里',
     },
   };

@@ -165,25 +165,25 @@ export function openOrganizer(
 
   async function dailyMistakeCrystals(
     tx: ReadTransaction, check: ExternalSourceCheck, signals: TodayC5Signals,
-    flow: Awaited<ReturnType<typeof planningFlow>>, graph: ReturnType<typeof collectGraphConceptSources>, paused?: boolean,
+    graph: ReturnType<typeof collectGraphConceptSources>, paused: boolean,
   ) {
-    if (!signals.mistakeCrystals.length || signals.carePaused || (paused ?? await carePause?.paused(tx))) return [];
+    if (!graph.length || !signals.mistakeCrystals.length || signals.carePaused || paused) return [];
     const { items } = await checkedMisconceptions(tx, check);
     // C5 以主事实 ID 定位错因，按它的窗口和顺序回填。
     const byFact = new Map<string, OpenedMisconception['value']>(items.map(({ fact, value }) => [fact.ref.id, value]));
     const concepts = new Map(graph.map(source => [source.id, source]));
     return signals.mistakeCrystals.flatMap(({ factId }) => {
       const value = byFact.get(factId);
-      if (!value || flow.held.has(value.conceptId)) return [];
+      if (!value) return [];
+      // 错因正文也受概念的教学授权、暂缓与拒绝约束。
       const concept = concepts.get(value.conceptId);
-      if (concept && matchesC5Refusal({ title: concept.title, topic: concept.subject ?? '' }, signals.refusedTopics)) return [];
-      const title = teachingConcept(flow.flowSnap, value.conceptId) ? concept?.title : undefined;
-      return [reviewCrystal(factId, value, title)];
+      if (!concept || matchesC5Refusal({ title: concept.title, topic: concept.subject ?? '' }, signals.refusedTopics)) return [];
+      return [reviewCrystal(factId, value, concept.title)];
     });
   }
 
   const { calendar, readPlanRules, deliverables, openBookmark } = openOrganizerReview(
-    host, now, dailyMistakeCrystals, gatherToday, (input, wm) => organizerApi.note(input, wm),
+    host, now, gatherToday, (input, wm) => organizerApi.note(input, wm),
   );
 
   async function gatherToday(
@@ -208,7 +208,7 @@ export function openOrganizer(
     let examDates: PostExamAutopsyInput['examDates'] = [];
     const examSubjects = new Map<string, string>();
     let reviewConcepts: readonly SteadyStateConcept[] | undefined;
-    let examSourceIds: readonly string[] = [];
+    const reviewSourceIds = new Set<string>();
     let graphSources!: ReturnType<typeof collectGraphConceptSources>;
     const day = dayOf(restSettings.now);
     const planning = openPlanningDay(host, tx, flow, settings, {
@@ -221,23 +221,35 @@ export function openOrganizer(
       if (current.state === 'set' && 'witness' in current)
         goal = { id: current.witness.id, rev: current.witness.rev, text: current.text, status: current.status };
       const { latestActivityAt, lastInterleavedAt } = await planning.indexFacts(read);
-      let gatheredRules = offline?.candidateRules ?? rules.map(r => r.data);
-      graphSources = offline?.graphSources ?? collectGraphConceptSources(flowSnap, goal?.id).filter(s => !held.has(s.id));
-      const disciplines = !offline && gatheredRules.some(rule => rule.kind === 'exam') ? examDisciplines(flowSnap) : undefined;
-      if (disciplines) {
-        gatheredRules = gatheredRules.map(disciplines.rule);
-        if (planning.returnReceipts.length && !paused) {
-          const allowed = (id: string) => !held.has(id) && teachingConcept(flowSnap, id);
-          const permitted = examDisciplines(flowSnap, allowed);
-          examDates = rules.flatMap(({ id, data }) => {
-            const rule = permitted.rule(data);
-            return rule.kind === 'exam' ? [{ date: rule.date, ref: id, scope: rule.scope }] : [];
-          });
-          for (const source of graphSources.filter(s => allowed(s.id)).map(permitted.concept))
-            if (source.subject) examSubjects.set(source.id, source.subject);
+      const allowed = (id: string) => !held.has(id) && teachingConcept(flowSnap, id);
+      const disciplines = examDisciplines(flowSnap, allowed);
+      const gatheredRules = (offline?.candidateRules ?? rules.map(r => r.data)).map(disciplines.rule);
+      assembled = await assembleTodayC5(tx, restSettings.now, restSettings.timeZone, flowSnap.suppressedConceptIds);
+      const signals = extractTodaySignalsFromC5(assembled);
+      c5Signals = { ...signals, refusedTopics: disciplines.refused(signals.refusedTopics) };
+      const sources = collectGraphConceptSources(flowSnap, goal?.id).filter(s => allowed(s.id));
+      // 本人可读的旧学科来源只用于排除拒绝项。今天与离屏展示共用获准教学的学科映射。
+      const refused = new Set<string>();
+      if (signals.refusedTopics.length) {
+        const local = examDisciplines(flowSnap);
+        const topics = local.refused(signals.refusedTopics);
+        for (const source of sources) {
+          const { title, subject } = local.concept(source);
+          if (matchesC5Refusal({ title, topic: subject ?? '' }, topics)) refused.add(source.id);
         }
-        graphSources = graphSources.map(disciplines.concept);
+        if (offline) for (const id of local.sourceIds) reviewSourceIds.add(id);
       }
+      graphSources = sources.map(disciplines.concept);
+      if (offline) for (const id of disciplines.sourceIds) reviewSourceIds.add(id);
+      if (!offline && planning.returnReceipts.length && !paused) {
+        examDates = rules.flatMap(({ id, data }) => {
+          const rule = disciplines.rule(data);
+          return rule.kind === 'exam' ? [{ date: rule.date, ref: id, scope: rule.scope }] : [];
+        });
+        for (const source of graphSources)
+          if (source.subject) examSubjects.set(source.id, source.subject);
+      }
+      graphSources = graphSources.filter(s => !refused.has(s.id));
       hostView = resolveTodayHostView(
         { ...restSettings, day, paused, duration: durationParam, ...(latestActivityAt !== undefined ? { latestActivityAt } : {}) },
         gatheredRules, goal ? [goal] : [], graphSources,
@@ -246,10 +258,6 @@ export function openOrganizer(
       const todayCandidates = await planning.projectCandidates(
         read, gatheredRules, snapshotTick, graphSources, hostView, goal, examSubjects,
       );
-      assembled = offline?.assembled ?? await assembleTodayC5(tx, restSettings.now, restSettings.timeZone, flowSnap.suppressedConceptIds);
-      const rawSignals = offline?.signals ?? extractTodaySignalsFromC5(assembled);
-      c5Signals = disciplines && rawSignals.refusedTopics.length
-        ? { ...rawSignals, refusedTopics: disciplines.refused(rawSignals.refusedTopics) } : rawSignals;
       const rollingLoad = c5Signals.carePaused ? undefined : planning.rollingLoadFor(gatheredRules, hostView, params);
       if (!offline && !paused) {
         const strategy = await projectInterleavedDiscriminationCandidate(tx, {
@@ -269,16 +277,20 @@ export function openOrganizer(
         (noModel ? await noModel().catch(() => false) : false)
       ) && todayCandidates.every(candidate => isFirstHourMaterial(candidate, Date.parse(restSettings.now)));
       const taper = deriveExamTaper(gatheredRules, day);
-      if (taper?.stage === 'quiet') stableExamTopics = stableExamAssetTopics(taper, graphSources, c5Signals.refusedTopics);
+      if (offline && taper) {
+        for (const rule of offline.examRules) if (rule.date === taper.date) reviewSourceIds.add(rule.id);
+      }
       const campaignPhase = alignment?.campaignArc.phase ?? hostView.campaignState.phase;
       const reentry = hostView.reentryPlan.triggered;
       const reviewWindow = taper?.stage === 'exam_day' ? null : taper;
       let examPocketTopics: readonly string[] | undefined;
       let examCrystals: TodayC5Signals['mistakeCrystals'] | undefined;
-      if (!paused && !c5Signals.carePaused && (reviewWindow || campaignPhase === 'shield' || reentry)) {
+      const canReview = !paused && !c5Signals.carePaused && !(offline && taper?.stage === 'exam_day');
+      if (canReview && (offline || reviewWindow || campaignPhase === 'shield' || reentry)) {
+        // 暂缓按受影响的概念过滤，保留同卷其他题位的独立证据。
         const snapshot = await readMasterySnapshot(tx, storagePurpose, check, restSettings.now, purpose, python);
-        const subjects = new Map(graphSources.map(source => [source.id, source.subject]));
-        const available = snapshot.graph.nodes.filter(node => node.entityKind === 'concept' && !held.has(node.id));
+        const subjects = new Map(graphSources.map(s => [s.id, s.subject]));
+        const available = snapshot.graph.nodes.filter(node => node.entityKind === 'concept' && subjects.has(node.id));
         const concepts = available.map(({ id, title, discipline }) => {
           const reading = snapshot.mastery.get(id);
           const subject = subjects.get(id) ?? discipline;
@@ -290,15 +302,30 @@ export function openOrganizer(
         );
         examPocketTopics = review?.pocketTopics;
         if (review) {
-          const titles = new Map(review.concepts.filter(c => teachingConcept(flowSnap, c.conceptId)).map(c => [c.conceptId, c.title]));
+          const titles = new Map(review.concepts.map(c => [c.conceptId, c.title]));
           const exam = await examMisconceptions(tx, review.concepts.map(c => c.conceptId), check, titles);
           examCrystals = exam.crystals;
-          examSourceIds = exam.sourceIds;
+          for (const id of exam.sourceIds) reviewSourceIds.add(id);
         }
         reviewConcepts = review?.concepts ?? concepts;
+        if (offline) {
+          // 掌握依据可能不在 C5 窗口内。沿用实际推导输入，不单独计算掌握度。
+          const selected = new Set(reviewConcepts.map(c => c.conceptId));
+          for (const ref of snapshot.cognition?.basis ?? []) reviewSourceIds.add(ref.id);
+          for (const [id, reading] of snapshot.mastery) {
+            if (selected.has(id)) for (const ref of reading.basisRefs) reviewSourceIds.add(ref.id);
+          }
+          for (const row of visibleAttempts) {
+            if (!selected.has(row.conceptId)) continue;
+            reviewSourceIds.add(row.submission.id);
+            reviewSourceIds.add(row.questionId);
+            for (const ref of row.basisRefs) reviewSourceIds.add(ref.id);
+          }
+        }
+        if (taper?.stage === 'quiet') stableExamTopics = stableExamAssetTopics(taper, reviewConcepts, c5Signals.refusedTopics);
       }
-      const mistakeCrystals = examCrystals ?? await dailyMistakeCrystals(tx, check, c5Signals, flow, graphSources, paused);
-      c5Signals = { ...c5Signals, mistakeCrystals };
+      const mistakeCrystals = examCrystals ?? await dailyMistakeCrystals(tx, check, c5Signals, graphSources, paused);
+      c5Signals = { ...c5Signals, mistakeCrystals: mistakeCrystals.filter(c => !c.conceptId || !refused.has(c.conceptId)) };
       const source = useBuiltinPacks ? [...todayCandidates, ...mergePackCandidatesWithCompletion(completed, day)] : todayCandidates;
       const { candidates, roamMode } = projectTodayCandidates(source, hostView, gatheredRules, day, rawMode, c5Signals, alignment);
       const retrieval = offline || paused ? undefined : await retrieveStudioContext(
@@ -340,7 +367,7 @@ export function openOrganizer(
     const input = gathered.plan.data as Parameters<typeof planTodayDeriver.derive>[0];
     return {
       input, stableExamTopics, goal: goal as Goal | null, paused, rawMode, hostView, c5Signals, rules, alignment,
-      reviewConcepts, examSourceIds,
+      reviewConcepts, reviewSourceIds,
       tomorrowTarget, examDates, ...planning.results(),
       assembled, recallMeta,
     };
@@ -402,7 +429,7 @@ export function openOrganizer(
           pocketNotes,
           ...taper,
           ...(reentryPlan.triggered && reentryPlan.inactiveDays >= 14 ? { longBreakReentry: true } : {}),
-          stableTopics: mergeStableTopics(stableExamTopics, taper.stableTopics, taper.pocketTopics, reviewConcepts),
+          stableTopics: mergeStableTopics(stableExamTopics, [], taper.pocketTopics, reviewConcepts),
           reviews: taper.stage === 'exam_day' ? [] : scheduled
             .flatMap(c => (c.open && c.state !== 'completed' ? [{ title: c.title, open: c.open }] : [])),
         };

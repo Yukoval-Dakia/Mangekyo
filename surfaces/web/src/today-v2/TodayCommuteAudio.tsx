@@ -430,14 +430,14 @@ export function TodayCommuteAudio({
               {sheet.data.panels.map(panel => (
                 <div key={panel.panelIndex} className="tv2-cheatsheet-col">
                   <strong>{panel.heading}</strong>
-                  <ul>
+                  {panel.items.length ? <ul>
                     {panel.items.slice(0, 4).map(item => (
                       <li key={item.id}>
-                        <span>{item.title}</span>
+                        <span>{item.tag} · {item.title}</span>
                         <small className="tv2-muted">{item.detail}</small>
                       </li>
                     ))}
-                  </ul>
+                  </ul> : <p className="tv2-muted">这一折暂无待提醒项。</p>}
                 </div>
               ))}
             </div>

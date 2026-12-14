@@ -13,7 +13,8 @@ import * as identity from '../../core/identity.ts';
 import { loadedDeriver, stableId, studioLearner } from '../../core/identity.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
-import { mutateFactAccess, seedRubricAssessment, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
+import { openWorkbook } from '../../classroom-workbook/workbook.ts';
+import { displayPaperItems, mutateFactAccess, seedRubricAssessment, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 
 const hooks = { onFactsChanged: async () => {} };
@@ -331,7 +332,7 @@ studioPgTest('MAN-390 串讲段在重试、刷新和并发下只建一份笔记�
     "SELECT id FROM facts WHERE learner_id=$1 AND type='activity.organizerNote'", [studioLearner],
   )).rows;
   try {
-    const episode = await audio(), segment = episode.segments[2]!, request = episode.bookmarks[segment.segmentId]!;
+    const episode = await audio(), segment = episode.segments[0]!, request = episode.bookmarks[segment.segmentId]!;
     const [first, concurrent] = await Promise.all([save(request), save(request)]);
     expect(first).toMatchObject({ status: 200, watermark: '0', body: { requestId: request.requestId, rev: 1 } });
     expect(concurrent).toEqual(first);
@@ -354,36 +355,54 @@ studioPgTest('MAN-390 串讲段在重试、刷新和并发下只建一份笔记�
       expect(saved.id).not.toBe(first.body.id);
       expect((await second.snapshot()).notes.map(n => n.id)).toEqual([saved.id]);
     } finally { learner.mockRestore(); host.mockRestore(); }
-    const intro = episode.segments[0]!.segmentId;
-    expect((await save(episode.bookmarks[intro])).status).toBe(200);
-    expect(await save((await audio()).bookmarks[intro])).toEqual(await save(episode.bookmarks[intro]));
-    expect((await save({ ...request, commute: episode.bookmarks[intro]!.commute })).status).toBe(410);
     at = '2027-01-05T09:00:00.000Z';
-    const next = await audio(), same = next.segments[2]!;
+    const next = await audio(), same = next.segments[0]!;
     expect(same.spokenText).toBe(segment.spokenText);
     expect((await save(next.bookmarks[same.segmentId])).status).toBe(200);
     expect(await save(request)).toEqual(first);
-    expect(await facts()).toHaveLength(3);
+    expect(await facts()).toHaveLength(2);
     const root = factId(first.body.id);
     const { generation } = await eraseOriginal(db, { learner: studioLearner }, {
       actor: 'learner', confirmed: true, requestId: commandId(stableId('erase-390')), root, expectedRev: 1,
     }, async () => ({ ids: [root], commandTypes: ['activity.organizerCreateNote'], hasObject: false }), async () => {});
     expect((await save(request)).status).toBe(409);
     expect((await save({ ...request, deletionWatermark: generation })).status).toBe(410);
-    expect((await organizer.snapshot()).notes).toHaveLength(2);
-    expect(await facts()).toHaveLength(2);
+    expect((await organizer.snapshot()).notes).toHaveLength(1);
+    expect(await facts()).toHaveLength(1);
     at = '2027-01-04T09:00:00.000Z';
     const fresh = (await audio()).bookmarks[segment.segmentId]!;
     expect(fresh.requestId).not.toBe(request.requestId);
     expect((await save(fresh)).status).toBe(200);
-    const concept = stableId('concept-390');
-    for (const title of ['另一主题', '主题']) {
-      const id = title === '主题' ? concept : stableId('other-390');
-      await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, id,
-        'activity.workspaceEntry', { kind: 'concept', title, body: title, basis: [], tags: [], links: [] }, ['storage', 'teaching'])));
-    }
+    // 安静期只提供休息段。有独立作答后再验证不同主题与开场的书签。
+    const [content] = await loadStudioTestModules('content');
+    const { send } = studioTestCommands(db, [activity, content], 'man390', 'storage');
+    const concept = stableId('concept-390'), paperId = factId(stableId('paper-390')), note = stableId('note-390');
+    await send('activity.saveWorkspaceEntry', 'note', {
+      id: note, entry: { kind: 'page', title: '课堂笔记', body: '主题与另一主题', tags: [], links: [] }, basis: [],
+    }, 'teaching');
+    const topics = [[concept, '主题'], [stableId('other-390'), '另一主题']] as const;
+    for (const [id, canonicalName] of topics) await send('content.createKnowledgeEntity', id, {
+      id, purpose: 'teaching', entity: { kind: 'concept', canonicalName, aliases: [], merged_into: null },
+      resolution: { decision: 'no-match', reason: '新概念', candidates: [], sourceUses: [{ id: note, rev: 1, accessEpoch: '0' }] },
+    }, 'teaching');
+    expect((await audio()).segments.some(s => s.conceptId)).toBe(false);
+    const questions = topics.map(([id], i) => ({ ...numericQ, id: 'q' + i, conceptIds: [id] }));
+    await send('activity.saveWorkbookPaper', 'paper', {
+      id: paperId, data: { title: '课堂练习', materialId: null, savedAt: at, questions },
+    });
+    await displayPaperItems(openWorkbook(db, activity), paperId, 1, ['q0', 'q1']);
+    await send('activity.submitWorkbookAttempt', 'attempt', {
+      id: stableId('quiz-390'), data: { paperId, requestId: 'attempt-390', submittedAt: at, answers: { q0: '1', q1: '2' } },
+    });
     const lesson = await audio(), topic = lesson.bookmarks[lesson.segments.find(s => s.conceptId === concept)!.segmentId]!;
     expect(lesson.segments.filter(s => s.conceptId)).toHaveLength(2);
+    const intro = lesson.segments[0]!.segmentId;
+    const savedIntro = await save(lesson.bookmarks[intro]);
+    expect(savedIntro.status).toBe(200);
+    at = '2027-01-04T17:00:00.000Z';
+    expect(await save((await audio()).bookmarks[intro])).toEqual(savedIntro);
+    expect((await save({ ...topic, commute: lesson.bookmarks[intro]!.commute })).status).toBe(410);
+    at = '2027-01-04T09:00:00.000Z';
     const savedTopic = await save(topic);
     expect(savedTopic.status).toBe(200);
     for (const purpose of [['storage'], ['storage', 'teaching']] as const) {

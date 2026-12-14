@@ -130,7 +130,7 @@ export type PocketCheatSheetData = {
   readonly panels: readonly {
     readonly panelIndex: 1 | 2 | 3;
     readonly heading: string;
-    readonly items: readonly { readonly id: string; readonly title: string; readonly detail: string }[];
+    readonly items: readonly { readonly id: string; readonly title: string; readonly tag: string; readonly detail: string }[];
   }[];
 };
 export type CommuteAudioBriefing = {

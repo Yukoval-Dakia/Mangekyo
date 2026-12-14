@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { projectPendingCorrectionCandidates } from './views/today.ts';
-import { mergeStableTopics, projectOfflineExamTopics } from './views/organizer-slice.ts';
+import { mergeStableTopics, projectOfflineTopics } from './views/organizer-slice.ts';
 import { resolveCampaignState } from './views/campaign-and-micro.ts';
 import { buildSteadyStateNote } from './views/transfer-bridge.ts';
 import { deriveExamTaper, projectExamReview, stableExamAssetTopics } from './views/exam-taper.ts';
@@ -123,15 +123,12 @@ it('MAN-378 同名主题按学科区分，薄弱项不覆盖另一学科的稳�
   const { pocketTopics } = projectExamReview(policy, [], [], concepts, []);
   const subjects = ['数学 · 函数', '编程 · 函数'];
   expect(pocketTopics).toEqual([subjects[1]]);
-  const assets = stableExamAssetTopics(policy, concepts.map(c => ({ ...c, masteryLevel: 'solid', retrievability: 1 })));
+  const assets = stableExamAssetTopics(policy, concepts);
   expect(mergeStableTopics(assets, [], pocketTopics, concepts)).toEqual([subjects[0]]);
   expect(mergeStableTopics([], subjects, [], [math, code])).toEqual(subjects);
 });
 
-it('MAN-378 打印版的备用防雷主题不重复列为稳固项', () => {
-  const policy = deriveExamTaper(rules, '2026-12-07')!;
-  const result = projectOfflineExamTopics({ policy, fallback: ['力学'] }, [], [], {
-    input: { candidates: [], examPocketTopics: [] }, stableExamTopics: ['力学'],
-  });
-  expect(result).toEqual({ pocketTopics: ['力学'], stableTopics: [] });
+it('MAN-378 打印版的防雷主题不重复列为稳固项', () => {
+  const concept = { conceptId: 'm', title: '力学', state: 'observed', condition: 'steady' } as const;
+  expect(projectOfflineTopics([concept], [], {}, ['力学'])).toEqual([]);
 });
