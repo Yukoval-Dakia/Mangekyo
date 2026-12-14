@@ -62,8 +62,8 @@ it('MAN-351 教研台仅在有学科包时显示默认收起的只读摘要', as
       expect(view.container.textContent).not.toContain('核对配平');
       await clickElement(toggle!);
       const body = view.container.querySelector('.sd-packs [role="region"]')!;
-      expect(body.textContent).toMatch(/物理、化学、生物.*核对配平.*自动整理钩子 2 个.*禁用计算器.*严格核对有效数字/);
-      expect(body.textContent).toMatch(/学术论文精读.*回查证据.*自动整理钩子 1 个.*允许计算器/);
+      expect(body.textContent).toMatch(/物理、化学、生物.*核对配平.*课后自动整理 2 项.*禁用计算器.*严格核对有效数字/);
+      expect(body.textContent).toMatch(/学术论文精读.*回查证据.*课后自动整理 1 项.*允许计算器/);
       expect(body.querySelector('input, button, [role="switch"], [role="checkbox"]')).toBeNull();
     }
     await view.unmount();

@@ -11,7 +11,7 @@ import {
   type McpDraft, type SettingsDraft, type VendorDraft, type VendorModelDraft,
 } from './settings-draft';
 import { useUpdates } from './shell/update-signal';
-import { Banner, Button, Chip, Disclosure, isImeComposing } from './ui';
+import { Banner, Button, Chip, ConnectedGroup, Disclosure, isImeComposing } from './ui';
 import { PdfReturnShortcutSettings } from './workbook-v2/PdfExportReturnControls-settings';
 import { loadWorkspaceProviders, updateWorkspaceProvider, type WorkspaceProvider } from './workspace-access';
 import './settings.css';
@@ -122,13 +122,22 @@ const VendorModelOptions = ({ draft }: { draft: SettingsDraft }) =>
     </optgroup>
   ));
 
-function ReasoningSelect({ item, disabled, onChange }: { item: VendorModelDraft; disabled: boolean; onChange: (v: string) => void }) {
-  const info = remoteReasoningLevelsFor(item);
+function ReasoningSelect({ item, label, taskEffort, disabled, onChange }: {
+  item: VendorModelDraft | undefined; label: string; taskEffort?: string; disabled: boolean; onChange: (v: string) => void;
+}) {
+  if (!remoteReasoningLevelsFor(item).supported) return <span className="field-help">该模型不支持调整思考等级</span>;
+  const options = effortChoicesFor(item, taskEffort).map(value => ({ value, label: formatEffortOption(value), disabled }));
+  if (taskEffort !== undefined) {
+    options.unshift({ value: '', label: `跟随模型（${formatEffortOption(item?.reasoningEffort || 'default')}）`, disabled });
+  }
+  const current = taskEffort ?? item?.reasoningEffort;
+  const value = options.find(option => option.value === current)?.value ?? 'default';
+  if (options.length >= 2 && options.length <= 4) {
+    return <ConnectedGroup size="sm" roving ariaLabel={label} options={options} value={value} onChange={onChange} />;
+  }
   return (
-    <select value={info.supported ? item.reasoningEffort : 'default'} disabled={disabled || !info.supported}
-      onChange={e => onChange(e.target.value)}>
-      {!info.supported ? <option value="default">该模型无可选思考档位</option>
-        : effortChoicesFor(item).map(e => <option key={e} value={e}>{formatEffortOption(e)}</option>)}
+    <select aria-label={label} value={value} disabled={disabled} onChange={e => onChange(e.target.value)}>
+      {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
     </select>
   );
 }
@@ -356,11 +365,12 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
             <ModelBadges model={activeModel} suffix={<span className="settings-cap-source">来自 {activeModel.vendorName}</span>} />
           )}
           {activeModel && (
-            <Field label={`默认模型思考等级${activeEffortInfo?.fromEndpoint && activeEffortInfo.supported ? '（来自远程目录）' : ''}`}>
-              <ReasoningSelect item={activeModel} disabled={saving} onChange={reasoningEffort => setDraft({
+            <div className="field">
+              <span>默认模型思考等级{activeEffortInfo?.fromEndpoint && activeEffortInfo.supported && '（来自远程目录）'}</span>
+              <ReasoningSelect label="默认模型思考等级" item={activeModel} disabled={saving} onChange={reasoningEffort => setDraft({
                 ...draft, vendors: draft.vendors.map(v => ({ ...v, models: patchById(v.models, activeModel.id, { reasoningEffort }) })),
               })} />
-            </Field>
+            </div>
           )}
           {activeModel && (
             <div className="settings-conn-test">
@@ -398,7 +408,6 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
               {(Object.keys(taskLabels) as ModelTask[]).map(task => {
                 const assignedId = draft.routes?.[task] ?? '';
                 const effectiveModel = (assignedId ? enabledModels.find(m => m.id === assignedId) : activeModel) ?? activeModel;
-                const effortInfo = remoteReasoningLevelsFor(effectiveModel);
                 const taskEffort = draft.routeEfforts?.[task] ?? '';
                 return (
                   <div className="settings-route-card" key={task}>
@@ -411,14 +420,8 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
                         <option value="">跟随默认 · {activeModel ? `${activeModel.vendorName} / ${activeModel.model}` : ''}</option>
                         <VendorModelOptions draft={draft} />
                       </select>
-                      <select className="settings-route-effort" aria-label={`${taskLabels[task]}思考等级`}
-                        value={effortInfo.supported ? taskEffort : ''} disabled={saving || !effortInfo.supported}
-                        onChange={e => setDraft({ ...draft, routeEfforts: patchRecord(draft.routeEfforts, task, e.target.value) })}>
-                        {!effortInfo.supported ? <option value="">无思考档位</option> : <>
-                          <option value="">跟随模型默认（{effectiveModel ? formatEffortOption(effectiveModel.reasoningEffort) : '默认'}）</option>
-                          {effortChoicesFor(effectiveModel, taskEffort).map(e => <option key={e} value={e}>{formatEffortOption(e)}</option>)}
-                        </>}
-                      </select>
+                      <ReasoningSelect label={`${taskLabels[task]}思考等级`} item={effectiveModel} disabled={saving} taskEffort={taskEffort}
+                        onChange={effort => setDraft({ ...draft, routeEfforts: patchRecord(draft.routeEfforts, task, effort) })} />
                     </div>
                   </div>
                 );
@@ -542,14 +545,14 @@ export function SettingsDialog({ onClose, onSave, onOpenResearch }: {
 const SearchSettings = ({ draft, onChange }: { draft: SettingsDraft; onChange: (draft: SettingsDraft) => void }) => (
   <section className="settings-section" aria-labelledby="search-title">
     <h3 id="search-title">联网搜索公开资料</h3>
-    <div className="settings-card settings-select-card"><label className="field">
-      <strong id="settings-visual-mode-label">视觉呈现偏好（GenUI 2.0）</strong>
-      <small id="settings-visual-mode-desc" className="field-help">自动按学科需要呈现交互图解与微画布；切至简洁纯文模式后不再弹出复杂微应用。</small>
-      <select aria-labelledby="settings-visual-mode-label" aria-describedby="settings-visual-mode-desc" value={draft.visualMode}
-        onChange={e => onChange({ ...draft, visualMode: e.target.value as SettingsDraft['visualMode'] })}>
-        <option value="auto">自动丰富视觉（推荐）</option><option value="rich">始终丰富视觉</option><option value="simple">简洁纯文模式</option>
-      </select>
-    </label></div>
+    <div className="settings-card settings-select-card"><div className="field">
+      <strong>视觉呈现偏好</strong>
+      <small id="settings-visual-mode-desc" className="field-help">自动模式会按需展示交互图解。想专心阅读时，可以选择纯文字。</small>
+      <ConnectedGroup size="sm" roving ariaLabel="视觉呈现偏好" ariaDescribedBy="settings-visual-mode-desc" value={draft.visualMode}
+        onChange={visualMode => onChange({ ...draft, visualMode })} options={[
+          { value: 'auto', label: '自动（推荐）' }, { value: 'rich', label: '始终显示图解' }, { value: 'simple', label: '纯文字' },
+        ]} />
+    </div></div>
     <label className="settings-toggle settings-card">
       <span>
         <strong id="settings-search-label">允许联网查证公开资料</strong>
@@ -668,9 +671,11 @@ function VendorCard({ vendor, open, canRemove, totalModelsCount, disabled, onTog
         </div>
         {paramsOpen && (
           <div className="settings-grid settings-selected-model-params">
-            <Field label="思考等级">
-              <ReasoningSelect item={item} disabled={disabled} onChange={reasoningEffort => updateModel(item.id, { reasoningEffort })} />
-            </Field>
+            <div className="field">
+              <span>思考等级</span>
+              <ReasoningSelect label={`${item.model} 思考等级`} item={item} disabled={disabled}
+                onChange={reasoningEffort => updateModel(item.id, { reasoningEffort })} />
+            </div>
             {numFields.map(([key, label, min, max, step, value, placeholder]) => (
               <TextField key={key} label={label} type="number" min={min} max={max} step={step} disabled={disabled} value={value}
                 placeholder={placeholder} onValue={v => updateNumericCap(item, key, v, min, max)} />
@@ -710,12 +715,14 @@ function VendorCard({ vendor, open, canRemove, totalModelsCount, disabled, onTog
       </div>
       <div className="settings-grid">
         <TextField label="供应商名称" maxLength={120} value={vendor.name} disabled={disabled} onValue={name => onChange({ name })} />
-        <Field label="接口格式">
-          <select value={vendor.protocol} disabled={disabled}
-            onChange={e => onChange({ protocol: e.target.value === 'anthropic' ? 'anthropic' : 'openai' })}>
-            <option value="openai">OpenAI 兼容（多数服务）</option><option value="anthropic">Anthropic（Claude）</option>
-          </select>
-        </Field>
+        <div className="field">
+          <span>接口格式</span>
+          <ConnectedGroup size="sm" roving ariaLabel="供应商接口格式" value={vendor.protocol} onChange={protocol => onChange({ protocol })}
+            options={[
+              { value: 'openai', label: 'OpenAI 兼容', disabled },
+              { value: 'anthropic', label: 'Anthropic（Claude）', disabled },
+            ]} />
+        </div>
       </div>
       <TextField label="接口地址" type="url" required maxLength={2000} value={vendor.baseUrl} placeholder="https://api.deepseek.com/v1"
         disabled={disabled} onValue={baseUrl => onChange({ baseUrl })} />
