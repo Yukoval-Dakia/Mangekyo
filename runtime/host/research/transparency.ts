@@ -43,6 +43,7 @@ import { RequestError } from '../core/endpoint-kit.ts';
 import { externalSourceReadScope, verifyExternalSourceFact } from '../core/external-source-host.ts';
 import { purpose as teachingPurpose, studioLearner } from '../core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
+import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { conceptTeachingReader } from '../knowledge/recent-fragments.ts';
 import { readConceptEvolution } from '../knowledge/concept-evolution.ts';
 import { graphEvidenceReader, readMasterySnapshot } from '../knowledge/graph-mastery-read.ts';
@@ -493,16 +494,24 @@ export function openTransparency(
         );
         const timeZone = safeTimeZone(query?.get('timeZone') ?? undefined, Intl.DateTimeFormat().resolvedOptions().timeZone);
         const alignment = await openStrategicAlignment(db, { learner }).getAlignmentInTx(tx, new URLSearchParams({ timeZone }), asOf);
+        const loadFlow = (excludedIds: ReadonlySet<string>) => loadAuthorizedRecordFlowSnapshot(tx, {
+          workbookEvidence: { attempts, incompleteConceptIds, ...(unassistedRetries && { unassistedRetries }) },
+          purpose: 'storage', include: async (_tx, fact) => externalCheck(tx, 'storage', check)(fact), excludedIds,
+        });
+        const { snap } = await loadFlow(new Set());
+        // 管理视图仍需展示暂缓项供恢复。成长线建议单独排除直接暂缓和旧错因、断言与作答关联的概念。
+        const held = await listMemoryHolds(tx);
+        const growth = held.size ? (await loadFlow(held)).snap : snap;
+        const metacognitivePatterns = projectMetacognitivePatterns({
+          snap: held.size ? { ...growth, suppressedConceptIds: new Set([...held, ...(growth.suppressedConceptIds ?? [])]) } : growth,
+          asOfAt: asOf,
+        });
         const overview = await readMemoryOverview(tx, asOf, {
           readStorage, readTeaching: graphEvidenceReader(tx, readers, teachingPurpose, check),
           calmShieldActive: alignment.campaignArc.policy.calmShield,
-          check, calibration, attemptEvidence: attempts, shadowEvidence,
+          check, calibration, attemptEvidence: attempts, shadowEvidence, metacognitivePatterns,
           ...(dismissedAnthologyIds.length ? { dismissedAnthologyIds } : {}),
           ...(cognition ? { cognition } : {}),
-        });
-        const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, {
-          workbookEvidence: { attempts, incompleteConceptIds, ...(unassistedRetries && { unassistedRetries }) },
-          purpose: 'storage', include: async (_tx, fact) => externalCheck(tx, 'storage', check)(fact),
         });
         const carePaused = (await extras?.carePaused?.(tx)) ?? false;
         const calmShieldActive = overview.examDecay.calmShieldActive || alignment.campaignArc.policy.calmShield;
@@ -516,7 +525,7 @@ export function openTransparency(
             Boolean(await readable(() => readers(teachingPurpose, () => true).fact(factId(id), { mode: 'following' }))),
         });
         return {
-          ...overview, weaknessSummary, ...projectMetacognitivePatterns({ snap, asOfAt: asOf }), memoryNetwork,
+          ...overview, weaknessSummary, ...metacognitivePatterns, memoryNetwork,
           carePaused, calmShieldActive,
           ...(extras?.gardening ? { gardening: await extras.gardening(tx, check) } : {}),
         };

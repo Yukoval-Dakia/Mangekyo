@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { mountComponent } from '../__tests__/dom-harness.ts';
 import { ConceptDetailPanel } from '../knowledge-graph/ConceptDetailPanel.tsx';
 import { normalizeKnowledgeGraphResponse } from '../knowledge-graph/normalize.ts';
+import { MemoryOverviewPanel } from './MemoryOverviewPanel.tsx';
 import { normalizeOverview } from './memory-overview-data.ts';
 import { ThreadCardsSection } from './ThreadCardsSection.tsx';
 
@@ -35,6 +36,39 @@ it.each([
       const tags = view.container.querySelector(panel)!.querySelectorAll('[data-interference-kind]');
       expect(Array.from(tags, tag => [tag.getAttribute('data-interference-kind'), tag.textContent]))
         .toEqual(label ? [[interferenceKind, label]] : []);
+    }
+  } finally { await view.unmount(); fetch.mockRestore(); }
+});
+
+it('MAN-385 成长线逐字段接受最新快照，撤权、暂缓和静音后移除检查动作', async () => {
+  const habit = {
+    id: 'h', errorStage: 'reading', label: 'legacy', conceptIds: ['c'], confidenceNote: 'note', preStartHint: 'test-hint',
+  };
+  const alert = { id: 'a', conceptId: 'c', counterexampleTarget: 'internal-only', promptExcerpt: 'test-question' };
+  const metacognitivePatterns = { metacognitiveHabits: [habit], masteryIllusionAlerts: [alert] };
+  const snapshot = (patch: object) => normalizeOverview({ memoryNetwork: {}, metacognitivePatterns, ...patch });
+  const empty = { metacognitiveHabits: [], masteryIllusionAlerts: [] };
+  for (const invalid of [null, {}, false, [null], undefined]) {
+    expect(snapshot({ metacognitiveHabits: invalid, masteryIllusionAlerts: invalid }).metacognitivePatterns).toMatchObject(empty);
+  }
+  const panel = (patch: object) => <MemoryOverviewPanel fetchJson={async () => snapshot(patch)} initialComparisons={null} />;
+  const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 404 }));
+  const view = await mountComponent(panel({}));
+  const checks = () => Array.from(view.container.querySelectorAll('.mn-growth-check'), el => el.textContent);
+  try {
+    expect(checks()).toEqual([expect.stringContaining(habit.preStartHint)]);
+    await view.rerender(panel({ metacognitiveHabits: [] }));
+    expect(checks()).toEqual([expect.stringContaining(alert.promptExcerpt)]);
+    expect(view.container.textContent).not.toContain(alert.counterexampleTarget);
+    for (const patch of [
+      empty, { memoryNetwork: { heldIds: ['c'] } }, { carePaused: true }, { calmShieldActive: true },
+      { examDecay: { nodes: [], calmShieldActive: true } },
+      { metacognitiveHabits: [], masteryIllusionAlerts: [{ ...alert, promptExcerpt: ' ' }] },
+    ]) {
+      await view.rerender(panel(patch));
+      expect(checks()).toEqual([]);
+      await view.rerender(panel({ masteryIllusionAlerts: [] }));
+      expect(checks()).toEqual([expect.stringContaining(habit.preStartHint)]);
     }
   } finally { await view.unmount(); fetch.mockRestore(); }
 });

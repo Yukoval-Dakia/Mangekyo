@@ -1,4 +1,6 @@
-import { canonicalErrorStage, formatErrorStageLabel, type ErrorStage } from '@mangekyo/module-learner/views/mastery';
+import {
+  canonicalErrorStage, ERROR_STAGE_ORDER, formatErrorStageLabel, type ErrorStage,
+} from '@mangekyo/module-learner/views/mastery';
 import {
   crisisScopeFromSnap, recordFlowAttemptQuestions, type FlowGraphSnapshot, type RawFlowFact,
 } from '@mangekyo/module-learner/views/record-flow';
@@ -35,6 +37,8 @@ export type MetacognitiveHabit = {
   readonly errorStage: string;
   readonly errorStageLabel: string;
   readonly subjects: readonly string[];
+  readonly crossSubject: boolean;
+  readonly conceptIds: readonly string[];
   readonly sessionCount: number;
   readonly evidenceCount: number;
   readonly preStartHint: string;
@@ -77,29 +81,14 @@ type Evidence = MetacognitiveObservation & {
   readonly occurredAt: string | null;
 };
 
-const STAGE_META: Readonly<Record<NormalizedStage, { readonly label: string; readonly hint: string }>> = {
-  reading: {
-    label: '跨科共性：审题时容易跳过限制条件',
-    hint: '开卷前轻提醒：动笔前先圈出题干中的隐含限制词与单位条件，避免跳读丢条件。',
-  },
-  modeling: {
-    label: '跨科共性：概念与建模容易错位',
-    hint: '开卷前轻提醒：先写出已知量、未知量与适用模型，再开始代入或推演。',
-  },
-  strategy: {
-    label: '跨科共性：解题策略容易卡在选择路径',
-    hint: '开卷前轻提醒：先列出可行路径并说明选择依据，避免在第一条思路上反复打转。',
-  },
-  execution: {
-    label: '跨科共性：计算与执行容易出现细节偏差',
-    hint: '开卷前轻提醒：算完每一步都回看符号、单位与数量级，再继续下一步。',
-  },
-  expression: {
-    label: '跨科共性：表达规范容易丢分',
-    hint: '开卷前轻提醒：最后用题目要求的对象、单位和结论句检查答案是否完整。',
-  },
+// 从开卷前提示中只保留一个学习者自己能完成的检查动作。
+const stageChecks: Readonly<Record<ErrorStage, string>> = {
+  reading: '动笔前，先圈出题干里的限制词和单位。',
+  modeling: '代入前，对照已知条件检查所选模型是否适用。',
+  strategy: '动笔前，写下选择这条解题路径的依据。',
+  execution: '算完后，回看关键一步的符号、单位和数量级。',
+  expression: '对照题目要求，检查结论中的对象和单位是否完整。',
 };
-const STAGES = Object.keys(STAGE_META) as NormalizedStage[];
 
 const asList = (value: unknown): readonly unknown[] => (Array.isArray(value) ? value : []);
 const clip = (value: string, max: number): string => {
@@ -138,10 +127,14 @@ function isCrisisEvidence(snap: FlowGraphSnapshot, ids: readonly string[]): bool
   return ids.some(id => Boolean(id) && (Boolean(snap.feedbackByTurnId.get(id)?.isCrisis) || scope.turnIds.has(id) || scope.sessionIds.has(id)));
 }
 
-const normalizeSubject = (value: string | undefined): string | undefined => value?.normalize('NFKC').trim().toLowerCase() || undefined;
+const unknownSubjects = new Set(['unknown', '未分类', '未知', '未知学科', '未指定']);
+function normalizeSubject(value: unknown) {
+  const subject = trimmedStr(value).normalize('NFKC').toLowerCase();
+  return subject && !unknownSubjects.has(subject) ? subject : undefined;
+}
 const factKind = (fact: RawFlowFact | undefined): string => trimmedStr(asRecord(fact?.data).kind).toLowerCase();
 const subjectOf = (data: Record<string, unknown>): string | undefined =>
-  trimmedStr(data.subject) || trimmedStr(data.discipline) || trimmedStr(data.topic) || trimmedStr(asRecord(data.scope).subject) || undefined;
+  normalizeSubject(data.subject) ?? normalizeSubject(data.discipline) ?? normalizeSubject(asRecord(data.scope).subject);
 
 function extractConceptContext(fact: RawFlowFact | undefined): { conceptId?: string; conceptTitle?: string; subject?: string } | null {
   const kind = factKind(fact);
@@ -178,7 +171,7 @@ function evidenceFromObservation(obs: MetacognitiveObservation, snap: FlowGraphS
   const itemId = trimmedStr(obs.itemId) || trimmedStr(obs.questionId) || id;
   const stage = canonicalErrorStage(obs.errorStage);
   const conf = parseConfidence(obs.confidence);
-  const subject = normalizeSubject(trimmedStr(obs.subject));
+  const subject = normalizeSubject(obs.subject);
   const questionId = trimmedStr(obs.questionId);
   const paperId = trimmedStr(obs.paperId);
   const conceptId = trimmedStr(obs.conceptId);
@@ -215,13 +208,18 @@ function evidenceFromAttempt(
     const question = questions.get(itemId) ?? {};
     const sourceQuestionId = trimmedStr(asRecord(question.sourceQuestionRef).id) || trimmedStr(question.questionId);
     const questionFact = snap.factsById.get(sourceQuestionId || itemId);
-    const questionData = asRecord(questionFact?.data);
+    const questionData = factKind(questionFact) === 'question' ? asRecord(questionFact?.data) : {};
     const directIds = [
       trimmedStr(question.conceptId), trimmedStr(question.knowledgeNodeId), trimmedStr(asRecord(question.concept).id),
       ...asList(question.conceptIds).map(trimmedStr),
     ].filter(Boolean);
     const context = conceptContext(snap, [sourceQuestionId, itemId].filter(Boolean), directIds);
-    const subject = normalizeSubject(paperSubject || subjectOf(questionData) || context.subject);
+    const key = `${attempt.id}:${itemId}`;
+    const witness = snap.workbookEvidence?.get(`${attempt.id}:${attempt.rev}:${itemId}`);
+    const concepts = [...directIds, ...(witness?.concepts ?? []), context.conceptId].filter((v): v is string => Boolean(v));
+    if (snap.suppressedErrorKeys?.has(key) || concepts.some(cid =>
+      snap.suppressedConceptIds?.has(cid) || snap.suppressedErrorKeys?.has(`${cid}:${key}`))) return null;
+    const subject = paperSubject ?? subjectOf(questionData) ?? context.subject;
     const questionId = sourceQuestionId || (factKind(questionFact) === 'question' ? itemId : undefined);
     const prompt = trimmedStr(question.prompt) || trimmedStr(question.text) ||
       trimmedStr(questionData.prompt) || trimmedStr(questionData.text);
@@ -244,7 +242,9 @@ function evidenceFromAttempt(
   for (const itemId of assessedItems) if (!rows.has(itemId)) rows.set(itemId, {});
   const confidences = asRecord(data.confidences);
   const helpLevels = asRecord(data.helpLevels);
-  return Array.from(rows, ([itemId, row]) => {
+  return [...rows].flatMap(([itemId, row]): Evidence[] => {
+    const details = questionDetails(itemId);
+    if (!details) return [];
     const id = `${attempt.id}:${itemId}`;
     const assessment = asRecord(snap.assessmentsByKey.get(id));
     const stage = canonicalErrorStage(assessment.errorStage) ??
@@ -252,14 +252,14 @@ function evidenceFromAttempt(
     const confidence = parseConfidence(row.confidence) ?? parseConfidence(confidences[itemId]) ??
       parseConfidence(data.confidence) ?? parseConfidence(assessment.confidence);
     const help = assessment.helpLevel ?? row.helpLevel ?? row.help_level ?? helpLevels[itemId] ?? data.helpLevel ?? data.help_level;
-    return {
+    return [{
       id, attemptId: attempt.id, itemId, sessionId, occurredAt,
       verdict: parseVerdict(assessment.verdict ?? (assessment.hasFormalOutcomes ? undefined : row.verdict ?? row.result)),
       helpLevel: parseHelpLevel(help),
       ...(stage ? { errorStage: stage } : {}),
       ...(confidence !== undefined ? { confidence } : {}),
-      ...questionDetails(itemId),
-    };
+      ...details,
+    }];
   });
 }
 
@@ -291,20 +291,23 @@ export function projectMetacognitivePatterns(input: MetacognitivePatternInput): 
 
   const metacognitiveHabits: MetacognitiveHabit[] = [];
   let suppressedSingletonsCount = 0;
-  for (const stage of STAGES) {
+  for (const stage of ERROR_STAGE_ORDER) {
     const group = groups.get(stage);
     if (!group) continue;
     const subjects = [...new Set(group.map(item => item.subject).filter((v): v is string => Boolean(v)))].sort();
     const sessions = new Set(group.map(item => item.sessionId)).size;
-    if ((subjects.length >= 2 && sessions >= 2) || sessions >= 3) {
+    const crossSubject = subjects.length >= 2 && sessions >= 2;
+    if (crossSubject || sessions >= 3) {
+      const errorStageLabel = formatErrorStageLabel(stage);
+      const scope = crossSubject ? `跨 ${subjects.length} 门学科，` : '';
       metacognitiveHabits.push({
         id: `metacognitive-habit:${stage}`, patternKey: `error-stage:${stage}`,
-        label: STAGE_META[stage].label, errorStage: stage, errorStageLabel: formatErrorStageLabel(stage),
-        subjects, sessionCount: sessions, evidenceCount: group.length, preStartHint: STAGE_META[stage].hint,
+        label: crossSubject ? `跨科共性 · ${errorStageLabel}` : errorStageLabel,
+        errorStage: stage, errorStageLabel, subjects, crossSubject,
+        conceptIds: [...new Set(group.flatMap(item => item.conceptId ? [item.conceptId] : []))],
+        sessionCount: sessions, evidenceCount: group.length, preStartHint: stageChecks[stage],
         evidenceIds: [...new Set(group.map(item => item.id))].sort(),
-        confidenceNote: subjects.length >= 2
-          ? `跨 ${subjects.length} 门学科、${sessions} 次独立作答证实`
-          : subjects.length === 1 ? `在 1 门学科、${sessions} 次独立作答中重复出现` : `${sessions} 次独立作答证实`,
+        confidenceNote: `${scope}${sessions} 个会话中有 ${group.length} 次独立作答在此失分`,
       });
     } else suppressedSingletonsCount += 1;
   }

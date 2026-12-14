@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { indexRecordFlowSnapshot } from '@mangekyo/module-learner/views/record-flow';
+import { projectMetacognitivePatterns } from './views/metacognitive-patterns.ts';
 import { flowFact } from '../learner/test/evidence.ts';
 import {
   buildMaintenanceContext,
@@ -123,4 +124,26 @@ describe('MAN-272 教研维护从研判到行动', () => {
     expect(planMaintenanceActions(noop, { ...input, concepts: [mkConcept('c-solid')] }).shouldAct).toBe(false);
     expect(buildMaintenanceContext(baseInput({ carePaused: true }), { force: true })).toBeNull();
   });
+});
+
+it('MAN-385 按独立会话与学科触发，题目数、主题与暂缓证据不能补足门槛', () => {
+  const miss = { verdict: 'incorrect', errorStage: 'reading', helpLevel: 'independent', confidence: 'high' };
+  const flow = (papers: object[], sessions = ['a', 'b', 'c']) => indexRecordFlowSnapshot(papers.map((paper, i) =>
+    flowFact(String(i), 'activity.workbookAttempt', '1', {
+      sessionId: sessions[i], paper: { ...paper, questions: [{ id: 'q', conceptIds: ['held'] }] },
+      feedback: [{ ...miss, questionId: 'q' }],
+    })), []);
+  const habits = (snap: ReturnType<typeof flow>) => projectMetacognitivePatterns({ snap }).metacognitiveHabits;
+  const a = { subject: 'Ａ' }, b = { discipline: 'B' };
+  const one = projectMetacognitivePatterns({ snap: flow([a]) });
+  expect(one.metacognitiveHabits).toEqual([]);
+  expect(one.masteryIllusionAlerts[0]).toMatchObject({ recommendedAction: 'discriminator_probe', evidenceIds: ['0:q'] });
+  expect(habits(flow([{ topic: 'x', scope: a }, { topic: 'y', scope: a }]))).toEqual([]);
+  expect(habits(flow([a, b], ['s', 's']))).toEqual([]);
+  expect(habits(flow([a, b]))[0]).toMatchObject({ crossSubject: true, subjects: ['a', 'b'], sessionCount: 2 });
+  expect(habits(flow([{}, { subject: 'unknown' }, {}]))[0]).toMatchObject({ crossSubject: false, subjects: [] });
+  const snap = flow([a, a, a, { subject: 'a' }], ['x', 'y', 'z', 'z']);
+  expect(habits(snap)[0]).toMatchObject({ crossSubject: false, subjects: ['a'], sessionCount: 3, evidenceCount: 4 });
+  expect(habits({ ...snap, suppressedConceptIds: new Set(['held']) })).toEqual([]);
+  expect(habits({ ...snap, suppressedErrorKeys: new Set(['held:0:q']) })).toEqual([]);
 });
