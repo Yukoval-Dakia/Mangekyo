@@ -8,7 +8,7 @@ import { ConceptReading, FixedRecord } from './concept-reading';
 import { RecordQuestionLink, teachingPage, type CurrentObject } from './current-record';
 import { attemptVerdictLabel, errorStageLabel, hypothesisStatusLabel, recordKindLabel, relationLabel } from './learning-labels.ts';
 import MathText from './math-text';
-import { ConceptVisualStage, type ConceptVisualMessage } from './presentation/ConceptVisualStage';
+import { ArtifactView } from './presentation/ArtifactView';
 import { Disclosure } from './research';
 import { navigateHref } from './shared/safe-navigation';
 import { citeToCompanionDrawer } from './shell/AppShell';
@@ -22,7 +22,8 @@ type Detail = Entry & {
   type?: string; category?: string; teaching?: boolean; text: string; nextOffset: number | null;
   related?: { id: string; title: string }[];
   question?: { prompt: string; answer?: string; rubric?: string };
-  conceptVisual?: ConceptVisualMessage; purposes?: string[];
+  interaction?: unknown;
+  purposes?: string[];
 };
 
 const NAMES: Record<string, string> = {
@@ -381,7 +382,10 @@ function CurrentRecord({ id }: { id: string }) {
             )}
             {item.question && <button type="button" className="tonal-button" onClick={preparePaper}>用这道题组卷</button>}
             <MathText text={item.text} />
-            {item.conceptVisual ? <ConceptVisualStage enhancement={item.conceptVisual} object={{ id: item.id, rev: item.rev }} /> : null}
+            {item.interaction != null && (
+              <ArtifactView view={item.interaction} mount={{ mountId: `record-${item.id}`, stateRev: item.rev }}
+                onAction={() => undefined} />
+            )}
             {!!item.related?.length && (
               <ul className="record-related-list" aria-label="关联记录">
                 {item.related.map(link => <li key={link.id}><a href={'/materials/records/' + link.id}>{link.title}</a></li>)}

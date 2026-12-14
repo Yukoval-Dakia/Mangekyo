@@ -6,7 +6,30 @@ import { resolveSource } from '../../knowledge/source-read.ts';
 import { openWorkspaceAccess } from '../workspace-access.ts';
 import { openWorkspaceTools, type WorkspaceWitness } from '../workspace-agent.ts';
 import { loadStudioTestModules } from './modules.ts';
-import { studioPgTest } from './fixtures/studio-pg.ts';
+import { seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
+
+studioPgTest('replays only a stored standalone interaction on the first record page', async db => {
+  const [activity, capture, content, plan] = await loadStudioTestModules('activity', 'capture', 'content', 'plan');
+  const access = openWorkspaceAccess(db, activity, content, capture, plan);
+  const title = '个人观察';
+  const range = { kind: 'range', id: 'scale', label: '比例', unit: '倍', values: [1, 2], initial: 0 };
+  const submit = { kind: 'action', id: 'send', label: '提交', intent: 'submit', inputs: [] };
+  const text = { kind: 'text', id: 'body', text: '观察读数' };
+  const cases = [[1, range, 'storage', true], [2, text, 'storage', true],
+    [1, submit, 'storage', false], [1, range, 'teaching', false]] as const;
+  for (const [version, node, purpose, visible] of cases) {
+    const id = stableId('stored-interaction', node.id, purpose);
+    const view = { version, id: 'demo', revision: 'r1', title, fallback: '读数',
+      sections: [{ id: 'main', layout: 'stack', title, nodes: [node] }] };
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, id, 'content.asset', {
+      kind: 'concept', title, blocks: [{ id: 'a', parentId: null, body: { kind: 'interaction', view } }],
+    }, [purpose])));
+    const first = await access.record(id, new URLSearchParams());
+    if (visible) expect(first).toMatchObject({ interaction: view });
+    else expect(first).not.toHaveProperty('interaction');
+    expect(await access.record(id, new URLSearchParams('offset=1'))).not.toHaveProperty('interaction');
+  }
+});
 
 studioPgTest('reopens authorized workspace versions and searches directed knowledge links in PostgreSQL', async db => {
   const body = '画出已知两段🧭：计时，再计时';

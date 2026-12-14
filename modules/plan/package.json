@@ -15,7 +15,6 @@
     "./views/campaign-and-micro": "./views/campaign-and-micro.ts",
     "./views/campaign-arc": "./views/campaign-arc.ts",
     "./views/capacity-ledger": "./views/capacity-ledger.ts",
-    "./views/concept-visual": "./views/concept-visual.ts",
     "./views/dual-backtrace": "./views/dual-backtrace.ts",
     "./views/exam-pacing-and-reentry": "./views/exam-pacing-and-reentry.ts",
     "./views/exam-score-forecast": "./views/exam-score-forecast.ts",

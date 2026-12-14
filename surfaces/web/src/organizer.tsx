@@ -3,7 +3,6 @@ import { api, ApiError, requestId } from './api';
 import { Icon } from './icons';
 import MathText from './math-text';
 import { RefreshIcon } from './materials-v2/ProvenanceWidgets';
-import { ConceptVisualStage, type BuiltinConceptVisual } from './presentation/ConceptVisualStage';
 import { Disclosure } from './research';
 import { citeToCompanionDrawer } from './shell/AppShell';
 import { Banner, EmptyState, StudyObjectChips, StudyObjectPickerTrigger, type StudyObjectItem } from './ui';
@@ -22,7 +21,6 @@ export type OrganizerNoteVersion = {
 export type OrganizerNote = OrganizerNoteVersion & {
   readonly id: string;
   readonly versions: readonly OrganizerNoteVersion[];
-  readonly conceptVisual?: BuiltinConceptVisual;
 };
 type OrganizerSnapshot = { readonly notes: readonly OrganizerNote[] };
 type SaveResult = { readonly id: string; readonly rev: number };
@@ -204,9 +202,6 @@ function NoteEditor({
         <div className="organizer-preview">
           <MathText text={note.markdown} />
         </div>
-        {note.conceptVisual?.source === 'builtin-reference' && (
-          <ConceptVisualStage enhancement={note.conceptVisual} object={{ id: note.id, rev: note.rev }} />
-        )}
         {history}
       </article>
     );
@@ -295,7 +290,7 @@ export function Organizer({
 }) {
   const query = useState(() => new URLSearchParams(location.search))[0];
   const [selectedId, setSelectedId] = useState(query.get('id'));
-  const resource = useResource<OrganizerSnapshot>(selectedId ? `/organizer?visualNoteId=${encodeURIComponent(selectedId)}` : '/organizer');
+  const resource = useResource<OrganizerSnapshot>('/organizer');
   const [newDraft, setNewDraft] = useState(0);
   const [materialParam, setMaterialParam] = useState(query.get('material'));
   const [waitingFor, setWaitingFor] = useState<string | null>(null);

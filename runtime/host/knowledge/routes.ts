@@ -378,7 +378,7 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     post('/api/today/pocket-cheatsheet/reconcile', (input, _p, _req, res) =>
       withWatermark(input, res, wm => organizer.reconcilePocketCheatsheet(input, wm)));
     get('/api/today/commute-audio', (_p, url) => organizer.commuteAudio(url.searchParams));
-    get('/api/organizer', (_p, url) => organizer.snapshot(true, url.searchParams.get('visualNoteId')));
+    get('/api/organizer', () => organizer.snapshot());
     post('/api/organizer/(tasks|notes)', (input, [k], _req, res) =>
       k === 'tasks' ? organizer.task(input) : withWatermark(input, res, wm => organizer.note(input, wm)));
     post('/api/materials/packet-triage', input => packetTriage.triagePacket(input as unknown as PacketTriageInput), 201);

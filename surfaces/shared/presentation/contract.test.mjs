@@ -1,5 +1,4 @@
 import { expect, it } from 'vitest';
-import { compileConceptArtifact } from './concept-visual.ts';
 import { normalizeArtifact, operationLocks, validateArtifact, verifyArtifactSecurityAndBindings } from './index.ts';
 
 const range = { kind: 'range', id: 'volume', label: '已加入', unit: 'mL', values: [0, 1, 2], initial: 0 };
@@ -27,22 +26,6 @@ it('only a prediction from the current mount revision unlocks the experiment', (
   expect(operationLocks(view, mount).has('volume')).toBe(true);
   expect(operationLocks(view, mount, { ...state, stateRev: 1 }).has('volume')).toBe(true);
   expect(operationLocks(view, mount, state).has('volume')).toBe(false);
-});
-
-const text = { kind: 'text', id: 'body', text: '观察图解' };
-const v2 = artifact(2, text);
-it.each([artifact(1, range, text), v2])('accepts standalone v$version visuals after transport', view => {
-  expect(compileConceptArtifact(JSON.parse(JSON.stringify(view)))).toMatchObject({ id: view.id, version: view.version });
-});
-
-it.each([
-  ['unhandled step target', artifact(1, range, scene)],
-  ['host interaction', { ...artifact(1, range), interaction }],
-  ['malformed bindings', { ...v2, calcBindings: {} }],
-  ['answer capture', { ...v2, capture: { slots: [{ id: 'answer', label: '答案', kind: 'text' }] } }],
-  ['submission', artifact(2, { id: 'send', kind: 'action', intent: 'submit', inputs: [], label: '提交' })],
-])('rejects %s on concept pages', (_, view) => {
-  expect(compileConceptArtifact(view)).toBeUndefined();
 });
 
 it('rejects event handlers and oversized drawings', () => {

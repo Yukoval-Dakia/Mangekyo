@@ -20,7 +20,6 @@ import { collectGraphConceptSources } from '@mangekyo/module-learner/views/recor
 import { completeVocabRehearsal, vocabRehearsalForDay, vocabRehearsalRef } from '@mangekyo/module-learner/views/vocab-rehearsal';
 import { projectPostExamAutopsy } from '@mangekyo/module-plan/views/campaign-and-micro';
 import type { GatherContext, Tick } from '@mangekyo/kernel';
-import { conceptVisualEnhancementFor } from '@mangekyo/module-plan/views/concept-visual';
 import todaySlot from '@mangekyo/module-plan/slots/today';
 import { deriveExamTaper, projectExamReview, stableExamAssetTopics } from '@mangekyo/module-plan/views/exam-taper';
 import { buildPocketCheatSheetData, distinctMistakeCrystals } from '@mangekyo/module-plan/views/offline-deliverables';
@@ -338,18 +337,14 @@ export function openOrganizer(
         return { policy: deriveExamTaper(all, day), anxious: hasAnxiousSession(all, day, at) };
       }),
 
-    snapshot: (includeHistory = true, visualNoteId?: string | null) =>
+    snapshot: (includeHistory = true) =>
       host.snapshot(async tx => {
         const read = host.read(tx, storagePurpose);
         const taskOverview = await readTasks(tx, access, null);
         const notes = [];
         for await (const current of readFactCollection(tx, read, [organizerNoteType], { newestFirst: true })) {
           const note = organizerNoteView(current, includeHistory ? await readValueRevisions(tx, read, current.ref.id) : []);
-          const visual =
-            note.id === visualNoteId && (!note.source || (await read.fact(note.source.id, { mode: 'following' }).catch(() => undefined)))
-              ? conceptVisualEnhancementFor({ id: note.id, rev: note.rev, title: note.title, text: note.markdown })
-              : undefined;
-          notes.push(visual ? { ...note, conceptVisual: visual } : note);
+          notes.push(note);
         }
         return { tasks: 'items' in taskOverview ? taskOverview.items : [], notes };
       }),

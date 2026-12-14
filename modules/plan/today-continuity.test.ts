@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { planToday } from './derivers/today/schedule.ts';
 import type { PlanCandidate } from './views/today.ts';
-import { buildTodayContinuity } from './views/today-extras.ts';
+import { buildTodayContinuity, resolveTodayHostView } from './views/today-extras.ts';
 
 const mk = (id: string, kind: PlanCandidate['kind'], minutes: number, extra?: Partial<PlanCandidate>): PlanCandidate => ({
   id,
@@ -19,6 +19,20 @@ const mk = (id: string, kind: PlanCandidate['kind'], minutes: number, extra?: Pa
 });
 
 describe('today builtin start and next-day continuity', () => {
+  it('keeps balanced budgets with or without a goal and gives personal settings priority', () => {
+    const settings = { now: '2026-12-14T01:00:00Z' };
+    const goals = [{ id: 'g', text: '我的学习目标', status: 'active' as const }];
+    const base = resolveTodayHostView(settings, [], [], []).asymmetricRecipe;
+    expect(base.totalBudgetMinutes).toBe(45);
+    expect(base.tracks.map(t => [t.track, t.maxMinutes])).toEqual([
+      ['memory', 10], ['fluency', 15], ['construction', 15], ['context_input', 10],
+    ]);
+    const active = resolveTodayHostView(settings, [], goals, []).asymmetricRecipe;
+    expect(active).toMatchObject({ tracks: base.tracks, totalBudgetMinutes: 45, subjectLabel: expect.stringContaining(goals[0]!.text) });
+    const recipe = { ...base, recipeId: 'mine', subjectLabel: '个人配置', totalBudgetMinutes: 30 };
+    expect(resolveTodayHostView(settings, [{ kind: 'recipe', recipe }], goals, []).asymmetricRecipe).toEqual(recipe);
+  });
+
   it('summarizes yesterday and the next task only inside the one-to-twenty-day window', () => {
     const completion = { submittedAt: '2026-11-30T12:00:00.000Z', title: '昨天的复习卷' };
     expect(buildTodayContinuity(1, [completion], '今天的摸底')).toEqual({ completedTitle: '昨天的复习卷', nextTitle: '今天的摸底' });
