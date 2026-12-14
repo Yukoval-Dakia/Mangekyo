@@ -229,7 +229,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | C5 窗口 | `modules/companion/views/learner-context-assembler.ts` | B0–B9 掩码、窗口、水位与回退策略 | `STATIC_BLOCKS` 仅映射 B1/B2/B3/B5/B8 |
 | 同伴复习 | `runtime/host/knowledge/companion-inventory.ts` | B3 复习索引上限 150 tokens，与分科检索、历史回顾共用逐题概念和题源授权复验。近 45 天仅保存的含错作答只报总份数，不入见证 | |
 | 上下文装配 | `runtime/host/knowledge/learner-context.ts` | `LearnerContextAssembler` 统一 C5、首轮 JIT 与记忆召回，复验用途、证据与暂停状态 | 禁止各表面私拼上下文 |
-| 暂停记忆 | `runtime/host/knowledge/memory-holds.ts` | 行内引文经同一 `/api/bus/resolve` 核对原文，ReferenceWorkslot 可原位写入 `memoryHold` | 暂停条目零泄漏 |
+| 暂停记忆 | `runtime/host/knowledge/memory-holds.ts` | 行内引文经 `/api/bus/resolve` 复核，ReferenceWorkslot 与概念卡共用 `memoryHold`，推荐与上下文尊重暂缓 | 暂停条目零泄漏 |
 | 记忆区域 | `runtime/host/knowledge/context-regions.ts` | 按意图投影授权区域，预算裁剪后仅标记完整装包的偏好 | 原始作答不占候选窗口 |
 | 记忆分页 | `modules/companion/views/{memory-claims,understanding,recall-packet}.ts` | 替代关系、理解版本与分页 | 按相同见证与原文排除已入请求的完整偏好和当轮提问 |
 | 管理凭据 | `runtime/host/research/memory-overview.ts` | 批量核对管理凭据 | |

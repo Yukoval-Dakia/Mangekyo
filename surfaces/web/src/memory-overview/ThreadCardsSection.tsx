@@ -3,10 +3,11 @@ import { issueGraphQuickPaper } from '../api';
 import { Icon } from '../icons';
 import { CRAMMING_RISK_LABEL, errorStageLabel } from '../learning-labels.ts';
 import { handleInternalLinkClick, navigateHref } from '../shared/safe-navigation';
+import { isUlid } from '../shared/safe-values';
 import { CarePauseContext } from '../shell/care-pause';
 import { Button, Chip, ConnectedGroup, runOptimisticUndoAction, SurfaceCard, type ChipTone } from '../ui';
 import { MemoryActionBar, useMemoryTask, type KeypointHandlers } from './KeypointsPreviewCard';
-import { submitCognitiveRebuttal, undoCognitiveRebuttal } from './memory-overview-data';
+import { postMemoryHold, submitCognitiveRebuttal, undoCognitiveRebuttal } from './memory-overview-data';
 import type {
   ConceptBeliefProfile, ConceptBeliefState, ExamDecayNodeView, ExamDecayView,
   FireFreshnessEdgeView, NetworkThread, RebuttalKind, WeaknessSummaryView,
@@ -14,6 +15,7 @@ import type {
 
 type ThreadHandlers = Omit<KeypointHandlers, 'heldIds' | 'sourceLinks'> & {
   onChanged?: (() => void) | undefined;
+  heldIds?: ReadonlySet<string>;
   onRebuttal?: typeof submitCognitiveRebuttal;
 };
 
@@ -65,8 +67,9 @@ function ThreadCard({
   const { busy, error, setError, run } = useMemoryTask();
   const primary = thread.misconceptions[0];
   const extras = thread.misconceptions.slice(1);
-  const actions = primary ? handlers.hypothesisActions.get(primary.id) : undefined;
-  const held = primary?.held ?? false;
+  const actions = isUlid(primary?.id) ? handlers.hypothesisActions.get(primary.id) : undefined;
+  const holdTargetId = thread.holdTargetId ?? (isUlid(primary?.id) ? primary.id : thread.conceptId);
+  const held = thread.held ?? primary?.held ?? handlers.heldIds?.has(holdTargetId) ?? false;
   const graphHref = memoryReturnHref(`/materials?tab=graph&focus=${encodeURIComponent(thread.conceptId)}`);
   const beliefState: ConceptBeliefState = profile?.beliefState ?? (thread.attempts.length > 0 ? 'observed' : 'unknown');
   const beliefMeta = BELIEF_META[beliefState];
@@ -107,12 +110,11 @@ function ThreadCard({
         pendingMessage: '正在保存纠偏…',
         successMessage: result => result.message,
         execute: () => submit({
-          kind, conceptId: thread.conceptId, title: thread.title, primaryId: primary?.id, primaryHeld: held,
+          kind, conceptId: thread.conceptId, title: thread.title, holdTargetId, held,
         }),
-        getUndoToken: result => result.undo?.undoToken,
         onUndo: async (_token, { undo }) => {
-          if (!undo) return;
-          await undoCognitiveRebuttal(undo);
+          if ('held' in undo) await postMemoryHold(undo.id, undo.held);
+          else await undoCognitiveRebuttal(undo);
           handlers.onChanged?.();
         },
       });
@@ -261,7 +263,10 @@ function ThreadCard({
             {item.label}
           </Button>
         ))}
-        <Button variant="text" size="sm" disabled={busy} aria-pressed={held} onClick={() => handleRebuttal('exclude_for_now')}>
+        <Button
+          variant="text" size="sm" disabled={busy || !isUlid(holdTargetId)} aria-pressed={held}
+          onClick={() => handleRebuttal('exclude_for_now')}
+        >
           {held ? '恢复计入' : '先别算这块'}
         </Button>
       </div>
@@ -285,7 +290,7 @@ function ThreadCard({
         <div className="mn-manage">
           <div className="mn-manage-row">
             <MemoryActionBar
-              id={primary.id} held={held} busy={busy} actions={actions} showMastered masteredVariant="tonal"
+              id={primary.id} held={primary.held} busy={busy} actions={actions} showMastered masteredVariant="tonal"
               onRun={task => void run(task)} onToggleHold={handlers.onToggleHold}
               onMasteredMute={handlers.onMasteredMute ? async id => {
                 await handlers.onMasteredMute!(id);
@@ -330,7 +335,7 @@ export function ThreadCardsSection({
   const decayById = new Map((examDecay?.nodes ?? []).map(n => [n.id, n]));
   const fireByPrereq = new Map((fireEdges ?? []).map(e => [e.prereqConceptId, e.badgeLabel]));
   const weakRefsById = new Map((weaknessSummary?.priorityConcepts ?? []).map(c => [c.conceptId, c.evidenceRefs]));
-  const observedThreads = threads.filter(t => t.status !== 'unknown' || t.recoveryRhythm);
+  const observedThreads = threads.filter(t => t.status !== 'unknown' || t.recoveryRhythm || t.held);
   const knownIds = new Set(observedThreads.map(t => t.conceptId));
   const additionalThreads: NetworkThread[] = (conceptProfiles ?? [])
     .filter(p => !knownIds.has(p.conceptId) && (p.beliefState === 'prior_belief' || p.fireBadge || fireByPrereq.has(p.conceptId)))

@@ -327,18 +327,24 @@ describe('memory-overview glass-box calibration, 4-key rebuttal, and quiet mirro
     const r1 = await submitCognitiveRebuttal({ kind: 'already_mastered', conceptId: cid, title: '链式求导' });
     const r2 = await submitCognitiveRebuttal({ kind: 'guessed_downgrade', conceptId: cid, targetSubmissionId: subId, title: '链式求导' });
     const r3 = await submitCognitiveRebuttal({ kind: 'careless_slip', conceptId: cid, targetSubmissionId: subId, title: '链式求导' });
-    const r4 = await submitCognitiveRebuttal({ kind: 'exclude_for_now', conceptId: cid, title: '链式求导', primaryHeld: false });
+    const r4 = await submitCognitiveRebuttal({ kind: 'exclude_for_now', conceptId: cid, title: '链式求导', held: false });
     const r5 = await submitCognitiveRebuttal({ kind: 'feel_shaky', conceptId: cid, title: '链式求导' });
     const r6 = await submitCognitiveRebuttal({ kind: 'feel_solid_verify', conceptId: cid, title: '链式求导' });
 
-    expect(r1.message).toContain('下次自然练习中验真');
+    await expect(submitCognitiveRebuttal({
+      kind: 'exclude_for_now', conceptId: cid, title: '链式求导', holdTargetId: `error:${subId}:q1`,
+    })).rejects.toThrow('暂时找不到');
+    expect(calls).toHaveLength(6);
+    expect(r1.message).toContain('不直接抬高');
+    expect(r1.undo).toEqual({ id: 'rebuttal-1', undoToken: 'cmd-1' });
+    expect(r4.undo).toEqual({ id: cid, held: false });
     expect(r2.message).toContain('证据权重');
     expect(r2.undo).toEqual({ id: 'rebuttal-1', undoToken: 'cmd-1' });
     expect(r3.message).toContain('惩罚权重');
     expect(r4.message).toContain('暂不计入');
     expect(r5.message).toContain('不确定度');
     expect(r6.message).toContain('不直接抬高');
-    expect(calls[0]).toMatchObject({ url: `/api/memory/claims/${cid}`, body: { action: 'mastered_mute' } });
+    expect(calls[0]).toMatchObject({ url: '/api/memory/rebuttals', body: { kind: 'feel_solid_verify', conceptId: cid } });
     expect(calls[1]).toMatchObject({ url: '/api/memory/rebuttals', body: { kind: 'lucky_guess', conceptId: cid, targetSubmissionId: subId } });
     expect(calls[2]).toMatchObject({ url: '/api/memory/rebuttals', body: { kind: 'execution_slip', conceptId: cid, targetSubmissionId: subId } });
     expect(calls[3]).toMatchObject({ url: `/api/memory/claims/${cid}`, body: { action: 'hold' } });

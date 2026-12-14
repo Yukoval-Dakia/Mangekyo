@@ -26,10 +26,11 @@ import { checkDogEarTarget, parseDogEarScope } from '../knowledge/textbook-dog-e
 import { readProcessTraces, resolveProcessTrace } from '../knowledge/process-trace.ts';
 import { hardKeypoint, type HardMemoryInput } from '../knowledge/context-regions.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
+import type { OverviewReader } from '../knowledge/misconception-read.ts';
 import type { RecoveryRhythms } from '../knowledge/recovery-rhythm.ts';
 import { enqueueFacultyFactWakes } from './faculty-wake.ts';
 import { readMemoryChangeCounts } from './research-reads.ts';
-import type { MemoryOverviewResponse } from './memory-overview.ts';
+import { resolveThreadHoldTarget, type MemoryOverviewResponse } from './memory-overview.ts';
 
 export type MemoryNetworkView = Awaited<ReturnType<typeof readMemoryNetwork>>;
 
@@ -96,14 +97,15 @@ async function readMemoryNetwork({
   weaknessConceptIds,
   overview,
   recoveryRhythms,
-  mayReadForTeaching,
+  readStorage, mayReadForTeaching,
 }: {
   tx: ReadTransaction;
   snap: FlowGraphSnapshot;
   mastery: ReadonlyMap<string, { status: string; independentCount: number }>;
   weaknessConceptIds: readonly string[];
-  overview: Pick<MemoryOverviewResponse, 'stickyDirectives' | 'hypotheses'>;
+  overview: Pick<MemoryOverviewResponse, 'stickyDirectives' | 'hypotheses' | 'conceptProfiles'>;
   recoveryRhythms: RecoveryRhythms;
+  readStorage: OverviewReader;
   mayReadForTeaching: (id: string) => Promise<boolean>;
 }) {
   const rawGoal = await readGoal(tx, { callerPurpose: 'storage', maySend: () => true });
@@ -112,11 +114,6 @@ async function readMemoryNetwork({
   const focusIds = [...new Set([...weaknessConceptIds, ...focus, ...recoveryRhythms.keys()])].slice(0, 8);
   const signals = projectLearnerModelFlowSignals(focusIds, snap, 6);
   const held = await listMemoryHolds(tx);
-  const recallSignals = [];
-  for (const signal of signals) {
-    if (signal.witnessFactIds.length && (await Promise.all(signal.witnessFactIds.map(mayReadForTeaching))).every(Boolean))
-      recallSignals.push(signal);
-  }
   const { rows: [changes] } = await readMemoryChangeCounts(tx, claimType, new Date(Date.now() - 7 * 86_400_000).toISOString());
   const goal = rawGoal.state === 'set'
     ? ((await mayReadForTeaching(rawGoal.witness.id)) ? rawGoal : { ...rawGoal, status: 'unavailable' as const })
@@ -132,10 +129,17 @@ async function readMemoryNetwork({
       }],
     ),
   ];
-  const heldIds: string[] = allManageable.filter(item => held.has(item.id)).map(item => item.id);
-  const heldSet = new Set<string>(heldIds);
+  const heldIds = new Set<string>(allManageable.filter(item => held.has(item.id)).map(item => item.id));
+  for (const { conceptId } of overview.conceptProfiles) if (held.has(conceptId)) heldIds.add(conceptId);
 
-  const threads = signals.map(signal => {
+  const recallSignals = [];
+  const threads = [];
+  for (const signal of signals) {
+    if (!isUlid(signal.id)) continue;
+    const holdTargetId = await resolveThreadHoldTarget(readStorage, snap, held, signal.id, signal.misconceptions[0]?.id);
+    if (held.has(holdTargetId)) heldIds.add(holdTargetId);
+    else if (signal.witnessFactIds.length && (await Promise.all(signal.witnessFactIds.map(mayReadForTeaching))).every(Boolean))
+      recallSignals.push(signal);
     const mStatus = mastery.get(signal.id)?.status;
     const level = mStatus === 'steady' ? 'solid' : mStatus === 'fading' || mStatus === 'fragile' ? 'fragile' : 'unknown';
     const status = (
@@ -156,15 +160,17 @@ async function readMemoryNetwork({
       ...(a.errorStage ? { errorStage: a.errorStage } : {}),
       ...(a.href ? { href: a.href } : {}),
     }));
-    const misconceptions = signal.misconceptions.map(item => ({
+    const misconceptions = signal.misconceptions.map((item, index) => ({
       id: item.id, summary: item.summary, status: item.status,
-      supportCount: item.supportCount, contradictCount: item.contradictCount, held: heldSet.has(item.id),
+      supportCount: item.supportCount, contradictCount: item.contradictCount,
+      held: held.has(item.id) || (index === 0 && item.id.startsWith('error:') && held.has(holdTargetId)),
       ...(item.evidenceHref ? { href: item.evidenceHref } : {}),
     }));
     const history = misconceptions.flatMap(item => histories.get(item.id) ?? []);
     const statusText = signal.remediated && status !== 'steady' ? remediatedCaption
       : status === 'unknown' && rhythm ? '已有独立作答记录，掌握状态待确认。' : STATUS_TEXT[status];
-    return {
+    threads.push({
+      holdTargetId, held: held.has(holdTargetId),
       conceptId: signal.id, title: signal.title, status, statusText, attempts,
       ...(rhythm ? { recoveryRhythm: { ...rhythm.pair, text: recoveryRhythmCaption(rhythm.pair) } } : {}),
       ...(recent?.attemptId && recent.attemptRev
@@ -177,8 +183,8 @@ async function readMemoryNetwork({
         ...(item.href ? { href: item.href } : {}),
       })),
       evidenceHrefs: attempts.flatMap(item => (item.href ? [item.href] : [])).slice(0, 4),
-    };
-  });
+    });
+  }
 
   const directives = [];
   const hardInputs: HardMemoryInput[] =
@@ -212,7 +218,7 @@ async function readMemoryNetwork({
     }] : [],
   );
   return {
-    heldIds, keypoints: brief.keypoints, keypointOmissions: brief.omissions, graph: brief.graph,
+    heldIds: [...heldIds], keypoints: brief.keypoints, keypointOmissions: brief.omissions, graph: brief.graph,
     threads, manageActions: allManageable,
     directives: {
       goal: goal.state === 'set' && goal.text != null && goal.witness ? { text: goal.text, witnessId: goal.witness.id } : null,

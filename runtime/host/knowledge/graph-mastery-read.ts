@@ -212,13 +212,13 @@ async function readQuestion(
 }
 
 export async function projectInterleavedDiscriminationCandidate(
-  tx: ReadTransaction, context: InterleavedContext, refusedTopics: readonly string[],
+  tx: ReadTransaction, context: InterleavedContext, refusedTopics: readonly string[], held: ReadonlySet<string>,
 ) {
   if (interleavedQuiet(context)) return null;
   const possible = await listLiveFactRows(tx, { types: [knowledgeEdgeType], purpose, jsonField: ['kind', 'confusable'], limit: 1 });
   if (!possible.length) return null;
   const { snapshots, snap } = await loadAuthorizedRecordFlowSnapshot(tx, {
-    purpose, include: async (_, fact) => eligibleFact(fact),
+    purpose, excludedIds: held, include: async (_, fact) => eligibleFact(fact),
   });
   const read = strategyReader(tx);
   const relations: KnowledgeEdge[] = [];

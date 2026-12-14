@@ -193,4 +193,7 @@ it('requires all learner-model witnesses and preserves their projection order', 
   const result = await recall('planning');
   expect(result?.bundle.data.learner_model).toEqual([{ name: 'complete' }]);
   expect(result?.receipt.sent.map(w => w.id)).toEqual(['second', 'first'].map(id));
+  held.add(id('first'));
+  signals.mockReturnValueOnce([{ name: 'blocked', witnessFactIds: ['second', 'first'].map(id) }]);
+  expect((await recall('planning'))?.bundle.data.learner_model).toBeUndefined();
 });

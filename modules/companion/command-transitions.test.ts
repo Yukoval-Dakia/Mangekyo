@@ -11,6 +11,7 @@ import proposeInquiry from './commands/propose-inquiry.ts';
 import recordOutcome from './commands/record-dreaming-outcome.ts';
 import resume from './commands/resume-care.ts';
 import saveBelief from './commands/save-belief.ts';
+import setMemoryHold from './commands/set-memory-hold.ts';
 import undoClaim from './commands/undo-claim.ts';
 import carePause from './facts/care-pause.ts';
 import claim from './facts/claim.ts';
@@ -42,6 +43,30 @@ function context(...facts: FactSnapshot[]): CommandContext {
     },
   };
 }
+
+it('MAN-335 仅可暂缓已授权的规范实体，标记不继承教学用途', async () => {
+  const input = setMemoryHold.schema.parse({ target: id(1), held: true });
+  const write = (ctx: CommandContext) => setMemoryHold.write(ctx, input, undefined);
+  for (const type of ['content.asset', 'content.knowledgeEntity']) {
+    const target = fact(1, type, { kind: 'concept' });
+    const [create] = await write(context(target));
+    expect(create).toMatchObject({ kind: 'create', factType: 'companion.memoryHold', purpose: ['storage'], data: input });
+    if (create?.kind !== 'create') throw new Error('缺少暂缓标记');
+    const hold = fact(2, create.factType, create.data, ['storage']);
+    const ctx = context(target, { ...hold, ref: { ...hold.ref, id: create.id } });
+    expect(await write(ctx)).toEqual([]);
+    const restore = { ...input, held: false };
+    expect(await setMemoryHold.write(ctx, restore, undefined)).toEqual([
+      { kind: 'correct', id: create.id, expectedRev: 2, data: restore },
+    ]);
+    await expect(write(context(fact(1, type, { kind: 'question' })))).rejects.toThrow('不支持');
+    await expect(write(context(fact(1, type, { kind: 'concept', merged_into: id(3) })))).rejects.toThrow('不支持');
+  }
+  await expect(write(context(fact(1, 'plan.goal', { kind: 'concept' })))).rejects.toThrow('不支持');
+  const denied = new FactReadDeniedError('recipient', '无权读取');
+  const ctx = context();
+  await expect(write({ ...ctx, read: { ...ctx.read, fact: async () => { throw denied; } } })).rejects.toBe(denied);
+});
 
 it('MAN-287 对话抽取与重放只发布跨会话观察，不保存题干、单个参数或一次性请求', async () => {
   const params = 'L1=1.0m, B=2T, m1=2kg, v0=4m/s';

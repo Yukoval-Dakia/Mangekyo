@@ -37,7 +37,8 @@ import type { RefusalBoundary } from '@mangekyo/module-learner/views/cognition';
 import { playbookType } from '@mangekyo/module-learner/views/playbook';
 import { learnerPreferenceType, preferenceUnderstanding, textbookDogEarActivity } from '@mangekyo/module-learner/views/understanding';
 import { classifyMasteryState, DAY_MS, masteryCrossing, num, toConceptMasteryStatus } from '@mangekyo/module-learner/views/mastery';
-import { indexRecordFlowSnapshot } from '@mangekyo/module-learner/views/record-flow';
+import { contribution, contributionId, misconceptionType } from '@mangekyo/module-learner/views/misconception';
+import { indexRecordFlowSnapshot, type FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import {
   forecastType, readParameterFitStatus, type CognitionPriorBeliefMeta, type ParameterFitStatus, type RetentionForecast,
 } from '@mangekyo/module-learner/views/retention';
@@ -54,7 +55,7 @@ import {
 import rule from '@mangekyo/module-plan/facts/rule';
 import { microDrillDayFor } from '@mangekyo/module-plan/views/micro-drill';
 import { verifyExternalSourceFact } from '../core/external-source-host.ts';
-import { claimUndoToken, purpose as teachingPurpose, stableId } from '../core/identity.ts';
+import { claimUndoToken, purpose as teachingPurpose, stableId, ulidExact } from '../core/identity.ts';
 import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { purposeAllows, trySync } from '../core/read-support.ts';
@@ -153,7 +154,7 @@ type OverviewOptions = {
 async function readGlassBoxInputs(tx: ReadTransaction, asOf: string, readStorage: OverviewReader) {
   const [rows, derivations] = await Promise.all([
     listLiveFactRows(tx, {
-      types: [assetType, knowledgeEdgeType, workbookAttemptType, posttestSubmissionType, rule.type],
+      types: [assetType, 'content.knowledgeEntity', knowledgeEdgeType, workbookAttemptType, posttestSubmissionType, rule.type],
       order: 'changed_desc',
     }),
     readCurrentValueDerivations<RetentionForecast>(tx, forecastType, 64).catch(() => []),
@@ -166,7 +167,7 @@ async function readGlassBoxInputs(tx: ReadTransaction, asOf: string, readStorage
   const todayDay = microDrillDayFor(asOf);
 
   for await (const { fact } of openOverviewFacts(readStorage, rows)) {
-    if (fact.type === assetType) {
+    if (fact.type === assetType || fact.type === 'content.knowledgeEntity') {
       const raw = asRecord(fact.value);
       const kind = raw?.kind;
       if (raw && (kind === 'concept' || kind === 'method' || kind === 'archetype') && raw.merged_into == null && raw.mergedInto == null) {
@@ -585,6 +586,29 @@ async function readPlaybooks(tx: ReadTransaction) {
       conclusionTier: 'deductive' as const, held: heldTargets.has(r.id),
     };
   });
+}
+
+// error:<作答>:<题位> 只是展示键。按当前作答版本与授权版本核对错因，不能持有推测出来的 ID。
+export async function resolveThreadHoldTarget(
+  read: OverviewReader, snap: FlowGraphSnapshot, held: ReadonlySet<string>, conceptId: string, primary?: string,
+) {
+  if (!primary || held.has(conceptId)) return conceptId;
+  if (ulidExact.test(primary)) {
+    const type = snap.factsById.get(primary)?.type;
+    return type === memoryAssertionType || type === misconceptionType ? primary : conceptId;
+  }
+  if (!primary.startsWith('error:')) return conceptId;
+  const [, attemptId, ...parts] = primary.split(':');
+  const itemId = parts.join(':');
+  if (!itemId || !attemptId || !ulidExact.test(attemptId)) return conceptId;
+  if (snap.factsById.get(attemptId)?.type !== workbookAttemptType) return conceptId;
+  const attempt = await openFactWith(read, factId(attemptId));
+  if (attempt?.type !== workbookAttemptType) return conceptId;
+  if (held.has(attemptId)) return attemptId;
+  const id = contributionId({ source: claimWitness(attempt), origin: attempt.type, itemId, conceptId: factId(conceptId) });
+  const fact = await openFactWith(read, id);
+  const row = fact?.type === misconceptionType && trySync(() => contribution(fact.value));
+  return row && contributionId(row) === id ? id : attemptId;
 }
 
 export async function readMemoryOverview(tx: ReadTransaction, asOf: string, options: OverviewOptions) {

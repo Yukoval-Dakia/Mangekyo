@@ -488,7 +488,8 @@ export function openTransparency(
         const concepts = new Set(graph.nodes.map(node => node.id).filter(id => !incompleteConceptIds.has(id)));
         const recoveryRhythms = await readRecoveryRhythms(tx, readStorage, asOf, guard, attempts, concepts, attemptsWindowTruncated);
         const memoryNetwork: MemoryNetworkView = await openMemoryNetwork(db).readNetwork({
-          tx, snap, mastery, weaknessConceptIds: weaknessSummary.priorityConcepts.map(i => i.conceptId), overview, recoveryRhythms,
+          tx, snap, readStorage, mastery, overview, recoveryRhythms,
+          weaknessConceptIds: weaknessSummary.priorityConcepts.map(i => i.conceptId),
           mayReadForTeaching: async (id: string) =>
             Boolean(await readable(() => readers(teachingPurpose, () => true).fact(factId(id), { mode: 'following' }))),
         });

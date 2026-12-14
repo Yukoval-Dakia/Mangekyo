@@ -336,9 +336,11 @@ export async function openAuthorizedWorkbookRecall(
   });
 }
 
-async function liveAnchors(input: AssembleLearnerContextInput, purposes: readonly string[], readers: FactReaders) {
+async function liveAnchors(
+  input: AssembleLearnerContextInput, purposes: readonly string[], readers: FactReaders, held: ReadonlySet<string>,
+) {
   const anchors: ContextCandidateItem[] = [];
-  if (input.currentObject) {
+  if (input.currentObject && !held.has(input.currentObject.id)) {
     const { id, rev, kind } = input.currentObject;
     anchors.push({
       blockId: 'B4', provenance: 'learner_declared', factId: id, rev,
@@ -348,7 +350,7 @@ async function liveAnchors(input: AssembleLearnerContextInput, purposes: readonl
   let matched = 0;
   for (const id of new Set(input.anchorIds)) {
     if (matched >= 8) break;
-    if (!ulidExact.test(id)) continue;
+    if (held.has(id) || !ulidExact.test(id)) continue;
     const fact = await firstForPurpose(purposes, p => openFactWith(readers(p, () => true), id as FactId));
     if (!fact || MEMORY_TYPES.has(fact.type)) continue;
     matched += 1;
@@ -526,7 +528,7 @@ export function createLearnerContextAssembler(
       const selected = pickPlaybookRecall(playbooks);
       if (selected.length < playbooks.length)
         preOmissions.push({ cause: 'budget', blockId: 'B5', count: playbooks.length - selected.length });
-      candidates.push(...selected, ...await liveAnchors(input, effectivePurposeMask, factReaders));
+      candidates.push(...selected, ...await liveAnchors(input, effectivePurposeMask, factReaders, heldFactIds));
       for (const row of freshRaw) {
         const snapshot = toSnapshot(tx, row);
         if (heldFactIds.has(row.id) || !(await input.recipientCheck(snapshot))) continue;
