@@ -36,13 +36,35 @@ export const pkEst = (p: number | null) => p === null ? { kind: 'unknown' as con
     effectiveEvidence: 1, bucket: { kcId: 'k', representation: 'r', context: 'c', method: 'm' }, basis: null };
 
 export const pkRow = (i: number, recordedP: number, shadowP: number | null, contaminated = false): RetentionReplayCases[number] => ({
-  forecastId: `f${i}`, exposure: contaminated ? 'exposed' : 'independent', observed: i % 2 ? 'incorrect' : 'correct',
-  recorded: { method: { id: 'recorded', version: '1' }, estimate: pkEst(recordedP), status: contaminated ? 'contaminated' : i % 2 ? 'missed' : 'matched' },
-  shadow: { estimate: pkEst(shadowP), status: contaminated ? 'contaminated' : 'observed' }, baseline: { probability: 0.5 },
+  forecastId: `f${i}`,
+  exposure: contaminated ? 'exposed' : 'independent',
+  observed: i % 2 ? 'incorrect' : 'correct',
+  recorded: {
+    method: { id: 'recorded', version: '1' },
+    estimate: pkEst(recordedP),
+    status: contaminated ? 'contaminated' : i % 2 ? 'missed' : 'matched',
+  },
+  shadow: { estimate: pkEst(shadowP), status: contaminated ? 'contaminated' : 'observed' },
+  baseline: { probability: 0.5 },
 });
 
 export const flowFact = (id: string, type: string, createdTick: string, data: unknown, author = 'test', r = 1): RawFlowFact =>
   ({ id, type, rev: r, author, createdTick, data });
 
-export const flowEdge = (id: string, createdTick: string, kind: string, fromKind: string, fromId: string, toKind: string, toId: string, author = 'test'): RawFlowFact =>
-  flowFact(id, 'content.knowledgeEdge', createdTick, { kind, from: { kind: fromKind, sourceUse: { id: fromId } }, to: { kind: toKind, sourceUse: { id: toId } } }, author);
+export const flowEdge = (
+  id: string,
+  createdTick: string,
+  kind: string,
+  fromKind: string,
+  fromId: string,
+  toKind: string,
+  toId: string,
+  author = 'test',
+): RawFlowFact =>
+  flowFact(
+    id,
+    'content.knowledgeEdge',
+    createdTick,
+    { kind, from: { kind: fromKind, sourceUse: { id: fromId } }, to: { kind: toKind, sourceUse: { id: toId } } },
+    author,
+  );

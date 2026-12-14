@@ -37,8 +37,12 @@ async function worker(buildId: string, activate: boolean) {
   if (activate) {
     await until(`${buildId} pollers`, async () => {
       assert.equal(child.exitCode, null);
-      try { await client.workflowService.setWorkerDeploymentCurrentVersion({ namespace, deploymentName, buildId }); return true; }
-      catch { return false; }
+      try {
+        await client.workflowService.setWorkerDeploymentCurrentVersion({ namespace, deploymentName, buildId });
+        return true;
+      } catch {
+        return false;
+      }
     });
   }
   return child;
@@ -106,16 +110,29 @@ try {
   assert(!serialized.includes(privateBody));
   assert(serialized.includes('WorkExecutionFailed'));
   const events = history.events ?? [];
-  const workflowInput = events.find((event) => event.workflowExecutionStartedEventAttributes)?.workflowExecutionStartedEventAttributes?.input?.payloads;
-  const activityInput = events.find((event) => event.activityTaskScheduledEventAttributes)?.activityTaskScheduledEventAttributes?.input?.payloads;
+  const workflowInput = events.find(event => event.workflowExecutionStartedEventAttributes)
+    ?.workflowExecutionStartedEventAttributes?.input?.payloads;
+  const activityInput = events.find(event => event.activityTaskScheduledEventAttributes)?.activityTaskScheduledEventAttributes
+    ?.input?.payloads;
   for (const input of [workflowInput, activityInput])
     assert.deepEqual(input?.map((payload) => defaultPayloadConverter.fromPayload(payload)), [failure]);
   const terminalId = await startWork(client, terminal, { taskQueue });
   await until('recorded terminal failure', async () => (await describeWork(client, terminal)).status === 'FAILED');
   const terminalHistory = await client.workflow.getHandle(terminalId).fetchHistory();
   const terminalText = JSON.stringify(terminalHistory);
-  assert(terminalText.includes('WorkExecutionFailed') && terminalText.includes('WorkFailureRecordingFailed') && !terminalText.includes(privateBody));
-  const failureRecord = terminalHistory.events?.find((event) => event.activityTaskScheduledEventAttributes?.activityType?.name === 'recordWorkFailure');
-  assert.deepEqual(failureRecord?.activityTaskScheduledEventAttributes?.input?.payloads?.map((payload) => defaultPayloadConverter.fromPayload(payload)), [terminal]);
+  assert(
+    terminalText.includes('WorkExecutionFailed') &&
+      terminalText.includes('WorkFailureRecordingFailed') &&
+      !terminalText.includes(privateBody),
+  );
+  const failureRecord = terminalHistory.events?.find(
+    event => event.activityTaskScheduledEventAttributes?.activityType?.name === 'recordWorkFailure',
+  );
+  assert.deepEqual(
+    failureRecord?.activityTaskScheduledEventAttributes?.input?.payloads?.map(payload =>
+      defaultPayloadConverter.fromPayload(payload),
+    ),
+    [terminal],
+  );
   console.log(JSON.stringify({ namespace, waiting, resumed, freshResult, closedResult, failureResult, terminalId }, null, 2));
 } finally { await clean(); }

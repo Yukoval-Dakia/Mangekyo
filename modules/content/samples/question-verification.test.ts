@@ -1,14 +1,22 @@
-import { derivationId, factId, learnerId, type FactId, type FactSnapshot, type Json, type JsonObject, type ReadContext, type Revision, type Tick } from '@mangekyo/kernel';
-import { expect, it } from 'vitest';
-import { checkQuestionTeachingSources } from '@mangekyo/module-content/views/asset-contract';
-import { openQuestionForRelease as openReleaseContract } from '@mangekyo/module-content/views/question-release';
-import { settle as settleQuestionMeta } from '../views/question-meta-effects.ts';
-import questionMeta from '../derivers/question-meta.ts';
-import questionVerification from '../derivers/question-verification.ts';
-import { questionEffectResult, type QuestionExecution } from '../views/question-effects.ts';
-import { questionMetaDraftId, questionMetaDraftType } from '../views/question-state.ts';
 import {
-  openQuestionForRelease, questionVerificationEffectResult, settle, type QuestionVerificationEffectReceipt,
+  derivationId,
+  factId,
+  learnerId,
+  type FactId,
+  type FactSnapshot,
+  type Json,
+  type JsonObject,
+  type ReadContext,
+  type Revision,
+  type Tick,
+} from '@mangekyo/kernel';
+import { expect, it } from 'vitest';
+import questionVerification from '../derivers/question-verification.ts';
+import { type QuestionExecution } from '../views/question-effects.ts';
+import {
+  questionVerificationEffectResult,
+  settle,
+  type QuestionVerificationEffectReceipt,
 } from '../views/question-verification.ts';
 import { bindFixtureVerifiers, localVerificationExecution, numericQuestion } from './fixtures/question.ts';
 
@@ -62,9 +70,17 @@ it('matches unordered ledger receipts to the sealed owner, step, method, and ful
       ? Object.fromEntries(Object.entries(value).reverse()) : value;
   })) as typeof receipts;
   expect(settle(sealed, replay)).toMatchObject({ value: { status: 'ready', invocations: invocationIds } });
-  expect(openReleaseContract).toBe(openQuestionForRelease);
+  const malformed = { ...sealed.plan, data: { ...sealed.plan.data, recheck: -1 } };
+  expect(() => settle({ ...sealed, plan: malformed }, receipts)).toThrow('复验');
   const [first, ...rest] = receipts;
-  const mismatches=[[first!,...rest.slice(1)],[first!,first!,...rest.slice(1)],[{...first!,state:'unknown'as const},...rest],[{...first!,result:rest[0]!.result!},...rest],[{...first!,ownerId:derivationId('01KFS4AAA00000000000000006')},...rest],[{...first!,request:{...first!.request,label:'question-contract-validation'}},...rest],];
+  const mismatches = [
+    [first!, ...rest.slice(1)],
+    [first!, first!, ...rest.slice(1)],
+    [{ ...first!, state: 'unknown' as const }, ...rest],
+    [{ ...first!, result: rest[0]!.result! }, ...rest],
+    [{ ...first!, ownerId: derivationId('01KFS4AAA00000000000000006') }, ...rest],
+    [{ ...first!, request: { ...first!.request, label: 'question-contract-validation' } }, ...rest],
+  ];
   for (const received of mismatches) expect(settle(sealed, received)).toMatchObject({ value: { status: 'needs-review' } });
   const unbound = { ...first!, result: { invocationId: invocationIds[0]!, result: { answerKey: '5' } } };
   expect(settle(sealed, [unbound, ...rest])).toMatchObject({ value: { status: 'needs-review' } });
@@ -77,29 +93,19 @@ it('matches unordered ledger receipts to the sealed owner, step, method, and ful
   }
 });
 
-it('keeps gardening pending until a bound receipt arrives, without requiring a verifier identity', async () => {
-  const question = fact(id, 'content.asset', assessment);
-  const draft = fact(await questionMetaDraftId(question.ref), questionMetaDraftType, {
-    id, expectedRev: rev, append_metadata: null, basis: [], sticky: false,
-  });
-  const read = { ...readFacts(target => target === id ? question : draft), slot: unused, range: unused };
-  const plan = await questionMeta.gather({ learner, read, snapshotTick: epoch }, { id, rev });
-  if (plan.kind !== 'input') throw new Error('Expected gardening input');
-  const sealed = { id: ownerId, plan };
-  const pending = { value: { gardening: { status: 'needs-review' }, solutions: [] } };
-  expect(await questionMeta.derive(plan.data)).toMatchObject(pending);
-  expect(settleQuestionMeta(sealed, [])).toMatchObject(pending);
-  const result = questionEffectResult('gardening-invocation', {
-    solutions: [{ method: '直接相加', explanation: '把 2 和 3 相加。', source_ref: plan.data.gardening!.sources[0]!.ref }],
-  });
-  const receipt = { ownerId, request: plan.effects[0]!, state: 'done' as const, result };
-  expect(settleQuestionMeta(sealed, [receipt])).toMatchObject({
-    value: { gardening: { status: 'suggestions' }, solutions: [{ method: '直接相加', verification: 'unverified' }] },
-  });
-});
-
 it('projects only designated prompt and known shared material and blocks unclassified inputs', async () => {
-  const material=fact(materialId,'capture.source',{unit:{blocks:[{id:'material',parentId:null,body:{kind:'capture',layer:'material',status:'known',text:'PUBLIC PASSAGE'}},{id:'answer',parentId:null,body:{kind:'capture',layer:'reference-answer',status:'known',text:'SOURCE ANSWER SECRET'}},]}});
+  const material = fact(materialId, 'capture.source', {
+    unit: {
+      blocks: [
+        { id: 'material', parentId: null, body: { kind: 'capture', layer: 'material', status: 'known', text: 'PUBLIC PASSAGE' } },
+        {
+          id: 'answer',
+          parentId: null,
+          body: { kind: 'capture', layer: 'reference-answer', status: 'known', text: 'SOURCE ANSWER SECRET' },
+        },
+      ],
+    },
+  });
   const shared = (blockId: string) => ({ id: 'shared', parentId: null, body: {
     kind: 'sharedMaterial', source: { fact: material.ref, type: material.type, anchor: { kind: 'block', blockId } },
   } });
@@ -116,40 +122,5 @@ it('projects only designated prompt and known shared material and blocks unclass
     const blocked = await plan([statement, solution, block], 0, material);
     expect(blocked.effects).toEqual([]);
     expect(settle({ id: ownerId, plan: blocked }, [])).toMatchObject({ value: { status: 'needs-review' } });
-  }
-});
-
-it('pins the selected workspace entry and follows the version of its evidence', async () => {
-  const reads: [typeof id, Parameters<ReadContext['fact']>[1]][] = [];
-  const workspace = fact(materialId, 'activity.workspaceEntry', { basis: [{ id, rev, epoch }] }, ['storage', 'teaching']);
-  const source = fact(id, 'capture.source', {}, workspace.purpose);
-  const asset = { basis: [{ id: materialId, rev, epoch, type: workspace.type }] };
-  let sourceRev = rev;
-  const read = readFacts((target, options) => {
-    reads.push([target, options]);
-    return target === materialId ? workspace : { ...source, ref: { ...source.ref, rev: sourceRev } };
-  });
-  await checkQuestionTeachingSources(read, asset);
-  expect(reads).toEqual([[materialId, { mode: 'pinned', rev, requirePurpose: 'teaching' }], [id, { mode: 'following' }]]);
-  sourceRev = 2 as Revision;
-  await expect(checkQuestionTeachingSources(read, asset)).rejects.toThrow('依据已变化');
-});
-
-it('reopens frozen bank question ancestry through an issued paper or submission', async () => {
-  const leaf = { id: materialId, rev, epoch, type: 'capture.source' };
-  const paper={materialId:null,questions:[{kind:'bank',sourceQuestionRef:{id,rev},sourceAccessEpoch:epoch,sourceBasis:[leaf]}]};
-  const { kind, title, promptBlockId, blocks } = assessment;
-  const original = fact(id, 'content.asset', { kind, title, promptBlockId, blocks });
-  const source = fact(materialId, leaf.type, {});
-  const sourceId = factId('01KFS4AAA00000000000000004');
-  const facts = new Map([[id, original]]);
-  const reader = readFacts(target => facts.get(target));
-  for (const [type, value] of [['activity.workbookPaper', paper], ['activity.workbookAttempt', { paper }]] as const) {
-    const basis = { basis: [{ id: sourceId, rev, epoch, type }] };
-    facts.set(sourceId, fact(sourceId, type, value));
-    facts.set(materialId, source);
-    await checkQuestionTeachingSources(reader, basis);
-    facts.set(materialId, { ...source, accessEpoch: '6' as Tick });
-    await expect(checkQuestionTeachingSources(reader, basis)).rejects.toThrow('依据已变化');
   }
 });

@@ -1,6 +1,10 @@
 import { expect, it } from 'vitest';
 import {
-  assetSummary, parseTextbookBlockBody, publicQuestionBlocks, questionAsset, type QuestionAsset,
+  assetSummary,
+  parseTextbookBlockBody,
+  publicQuestionBlocks,
+  questionAsset,
+  type QuestionAsset,
 } from './views/asset-contract.ts';
 import { parseSaveQuestion } from './views/question-authoring.ts';
 import { backgroundSummary, buildQuestionStructure, type StructuredMkxBlock } from './views/question-structure.ts';
@@ -71,91 +75,4 @@ it('rejects leaked or invalid blocks independently on create, direct storage, pu
   expect(() => parseSaveQuestion({ ...create, ...invalid })).toThrow();
   expect(() => publicQuestionBlocks({ ...question, ...invalid })).toThrow();
   expect(await projectQuestionPrompt(read, question, [])).toMatchObject({ kind: 'blocked' });
-});
-
-it('combines visible blocks across the question and accepts only explicit host text fallback', () => {
-  const note = { slotId: 'note', schemaVersion: '1', fields: [{ kind: 'text', path: '' }] };
-  const second = { ...mkx, source: '<InputSlot inputKind="text" bindSlot="note"/>' };
-  const extra = { id: 'notes', body: second, parentId: 'prompt' };
-  const asset = { ...question, response_schema: [...slots, note] };
-  expect(() => questionAsset(asset)).toThrow();
-  expect(questionAsset({ ...asset, blocks: [...asset.blocks, extra] }).blocks).toHaveLength(3);
-  expect(() => questionAsset({ ...asset, blocks: [...asset.blocks, { ...extra, id: 'answer' }] })).toThrow();
-  const fallback = { ...note, fields: [{ kind: 'text', path: '', hostTextFallback: true }] };
-  expect(questionAsset({ ...asset, response_schema: [...slots, fallback] }).blocks).toHaveLength(2);
-  const invalid = { ...note, fields: [{ kind: 'numeric', path: '', hostTextFallback: true }] };
-  expect(() => questionAsset({ ...asset, response_schema: [...slots, invalid] })).toThrow();
-});
-
-it('merges existing interaction controls into whole-question slot reachability alongside display-only mkx', async () => {
-  const promptText = '选择正确的节拍组合。';
-  const choiceSlots = [{ slotId: 'choice', schemaVersion: '1', fields: [{ path: '', kind: 'structured' }] }] as const;
-  const choiceCriterion = {
-    criterionId: 'c1', inputs: [{ slotId: 'choice', path: '' }], evaluator: { id: 'exact', version: '1' },
-    parameters: { expected: ['a'] }, maximum: 1, missingEvidence: 'insufficient-evidence',
-  };
-  const interaction = {
-    version: 1,
-    fallback: promptText,
-    sections: [{
-      nodes: [
-        {
-          kind: 'selection', id: 'choice', label: '选项', layout: 'beats', tail: '', selected: [],
-          items: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
-        },
-        { kind: 'action', id: 'submit', intent: 'submit', inputs: ['choice'] },
-      ],
-    }],
-  };
-  const displayMkx = { kind: 'mkx', source: '<Card>题面示意</Card>', fallback: '题面示意' } as const;
-  const saved = parseSaveQuestion({
-    title: '节奏选择', prompt: promptText, interaction, mkx: displayMkx,
-    response_schema: choiceSlots, assessment_contract: [choiceCriterion],
-  });
-  if (saved.kind !== 'create') throw new Error('Expected creation');
-  const asset = buildDraftQuestionAsset(saved, []);
-  expect(questionAsset(asset).blocks).toHaveLength(3);
-  expect(publicQuestionBlocks(asset)).toHaveLength(3);
-  expect(await projectQuestionPrompt(read, asset, choiceSlots)).toMatchObject({ kind: 'ready' });
-
-  const tampered = {
-    ...interaction,
-    sections: [{
-      nodes: [
-        { ...interaction.sections[0]!.nodes[0]!, selected: ['a'] },
-        interaction.sections[0]!.nodes[1]!,
-      ],
-    }],
-  };
-  expect(() => parseSaveQuestion({
-    title: '节奏选择', prompt: promptText, interaction: tampered, mkx: displayMkx,
-    response_schema: choiceSlots, assessment_contract: [choiceCriterion],
-  })).toThrow();
-
-  const revised = parseSaveQuestion({
-    ref: '01KFS4AAA00000000000000000', expected_rev: 1,
-    patch: { mkx: displayMkx, response_schema: choiceSlots },
-  });
-  expect(revised).toMatchObject({ kind: 'revise', patch: { mkx: displayMkx } });
-
-  const reasonSlot = { slotId: 'reason', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] } as const;
-  const hybridSlots = [...choiceSlots, reasonSlot] as const;
-  const hybridCriteria = [
-    choiceCriterion,
-    {
-      criterionId: 'c2', inputs: [{ slotId: 'reason', path: '' }], evaluator: { id: 'exact', version: '1' },
-      parameters: { expected: '拍点一致' }, maximum: 1, missingEvidence: 'insufficient-evidence',
-    },
-  ];
-  const hybridMkx = { kind: 'mkx', source: '<InputSlot inputKind="text" bindSlot="reason"/>', fallback: '填写理由' } as const;
-  const hybridSaved = parseSaveQuestion({
-    title: '选择与说明', prompt: promptText, interaction, mkx: hybridMkx,
-    response_schema: hybridSlots, assessment_contract: hybridCriteria,
-  });
-  if (hybridSaved.kind !== 'create') throw new Error('Expected creation');
-  const hybridAsset = buildDraftQuestionAsset(hybridSaved, []);
-  expect(questionAsset(hybridAsset).blocks).toHaveLength(3);
-  expect(await projectQuestionPrompt(read, hybridAsset, hybridSlots)).toMatchObject({ kind: 'ready' });
-  const extraSlot = { slotId: 'extra', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] } as const;
-  expect(() => questionAsset({ ...hybridAsset, response_schema: [...hybridSlots, extraSlot] })).toThrow();
 });

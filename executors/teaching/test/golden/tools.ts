@@ -55,10 +55,18 @@ function host({ bus }: Context) {
     if (tool !== 'save_page') throw new Error(`Unexpected recovery tool ${tool}`);
     const evidence = typeof args.evidence === 'string' ? findUnopenedTextbookLink([args.evidence], opened) : null;
     if (evidence) return createToolError('evidence_not_opened', '先打开依据。', open([evidence]));
-    return bus.mutateSafe!({
-      id: command(30 + step), type: typeof args.rev === 'number' ? 'note.correct' : 'note.record', input: args,
-      ...(typeof args.rev === 'number' && { targetId: target === args.id ? target : factId(String(args.id)), expectedRev: args.rev as Revision }),
-    }, typeof args.rev === 'number' && args.id === target ? open([target]) : search);
+    return bus.mutateSafe!(
+      {
+        id: command(30 + step),
+        type: typeof args.rev === 'number' ? 'note.correct' : 'note.record',
+        input: args,
+        ...(typeof args.rev === 'number' && {
+          targetId: target === args.id ? target : factId(String(args.id)),
+          expectedRev: args.rev as Revision,
+        }),
+      },
+      typeof args.rev === 'number' && args.id === target ? open([target]) : search,
+    );
   };
 }
 
@@ -98,10 +106,18 @@ function recoveryCase(code: ToolErrorCode, initial: Call, next: Call): GoldenSce
         const registry = new ToolRegistry({
           toolSurface: { kind: 'resident', archive: false },
           specs: (['search_learning', 'open_learning', 'save_page'] as const).map((name): ToolSpec => ({
-            name, description: name, parameters: { type: 'object' }, access: 'serial', label: name, journaled: false,
-            recoveryTarget: a => name === 'open_learning'
-              ? [...new Set((typeof a.refs === 'string' ? [a.refs] : Array.isArray(a.refs) ? a.refs : []).map(r => String(r).replace(/@\d+$/, '')))].sort().join(',')
-              : String(a.ref ?? a.id ?? a.query ?? '').replace(/@\d+$/, ''),
+            name,
+            description: name,
+            parameters: { type: 'object' },
+            access: 'serial',
+            label: name,
+            journaled: false,
+            recoveryTarget: a => {
+              const key = (ref: unknown) => String(ref).replace(/@\d+$/, '');
+              if (name !== 'open_learning') return key(a.ref ?? a.id ?? a.query ?? '');
+              const refs = typeof a.refs === 'string' ? [a.refs] : Array.isArray(a.refs) ? a.refs : [];
+              return [...new Set(refs.map(key))].sort().join(',');
+            },
             async execute(args, ctx) {
               const call = { tool: name, args: args as JsonObject };
               sequence.push(call);
@@ -115,15 +131,12 @@ function recoveryCase(code: ToolErrorCode, initial: Call, next: Call): GoldenSce
         let round = 0;
         const transport: CompletionTransport = async (_ep, body) => {
           const parsed = JSON.parse(body) as { messages: { role: string; content: string }[] };
-          if (round === 0) {
+          if (round < 2) {
+            const call = round === 0 ? initial : assertError(JSON.parse(parsed.messages.at(-1)!.content), code, next).next;
+            const request = { name: call.tool, arguments: JSON.stringify(call.args) };
+            const id = 'c' + round;
             round++;
-            return { model: 'golden-1', content: '', toolCalls: [{ id: 'c0', type: 'function', function: { name: initial.tool, arguments: JSON.stringify(initial.args) } }] };
-          }
-          if (round === 1) {
-            round++;
-            const errContent = parsed.messages.at(-1)!.content;
-            const replay = assertError(JSON.parse(errContent), code, next).next;
-            return { model: 'golden-1', content: '', toolCalls: [{ id: 'c1', type: 'function', function: { name: replay.tool, arguments: JSON.stringify(replay.args) } }] };
+            return { model: 'golden-1', content: '', toolCalls: [{ id, type: 'function', function: request }] };
           }
           const projection = { items: [{ text: 'authorized current' }] };
           assert.partialDeepStrictEqual(lastPayload, next.tool === 'search_learning'
@@ -219,7 +232,11 @@ export const toolScenarios = [
     const appended: string[] = [];
     const transport: CompletionTransport = async (_ep, body) => {
       if (round++ === 0) {
-        return { model: 'golden-1', content: '', toolCalls: calls.map((name, i) => ({ id: `c${i}`, type: 'function' as const, function: { name, arguments: '{}' } })) };
+        return {
+          model: 'golden-1',
+          content: '',
+          toolCalls: calls.map((name, i) => ({ id: `c${i}`, type: 'function' as const, function: { name, arguments: '{}' } })),
+        };
       }
       const msgs = (JSON.parse(body) as { messages: { role: string; content: string }[] }).messages;
       appended.push(...msgs.filter(m => m.role === 'tool').map(m => m.content));

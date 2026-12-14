@@ -35,7 +35,11 @@ test('分级切片只使用交卷之前实际绘制的提示档次', () => {
     submission: submission.ref, occurredAt, concepts: [], novelty: 'same', helpLevel: process.helpLevel, result: 'correct',
   }]).events[0]?.help_level).toBe('hint_l2');
   expect(project([shown]).helpLevel).toBe('hinted');
-  const answer = { ...shown, ref: prepared.ref, value: helpExposure({ ...example, kind: 'displayed', step: { kind: 'solution', order: 3 } }) };
+  const answer = {
+    ...shown,
+    ref: prepared.ref,
+    value: helpExposure({ ...example, kind: 'displayed', step: { kind: 'solution', order: 3 } }),
+  };
   expect(project([first, second, answer]).helpLevel).toBe('solution_seen');
   expect(() => helpExposure({ ...example, kind: 'displayed', step: { kind: 'hint_l1', order: 2 } })).toThrow('档次与阶次');
 });
@@ -44,7 +48,11 @@ test('防苏格拉底疲劳三档枚举与次日换参复测判定', () => {
   expect(HELP_SCAFFOLD_TIERS).toEqual(['socratic_nudge', 'faded_step_relay', 'full_reveal_deferred']);
   const nudge = { ...shown, value: helpExposure({ ...example, kind: 'displayed', step: { kind: 'hint_l1', order: 1 } }) };
   const relay = { ...shown, ref: late.ref, value: helpExposure({ ...example, kind: 'displayed', step: { kind: 'hint_l2', order: 2 } }) };
-  const reveal = { ...shown, ref: prepared.ref, value: helpExposure({ ...example, kind: 'displayed', step: { kind: 'solution', order: 3 } }) };
+  const reveal = {
+    ...shown,
+    ref: prepared.ref,
+    value: helpExposure({ ...example, kind: 'displayed', step: { kind: 'solution', order: 3 } }),
+  };
   const e1 = projectHelpExposure({ submission, coverage, events: [nudge, { ...reveal, admittedAt: late.admittedAt }] });
   const e2 = projectHelpExposure({ submission, coverage, events: [relay, nudge] });
   const e3 = projectHelpExposure({ submission, coverage, events: [reveal, nudge] });

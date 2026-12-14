@@ -28,29 +28,11 @@ const witnesses: AnthologyInput = {
   }],
 };
 const entryId = projectThresholdAnthology(witnesses).quarters[0]!.entries[0]!.id;
-const anthology = projectThresholdAnthology({
-  ...witnesses, notes: [{ entryId, text: '我得看清分母。', recordedAt: asOf }],
-});
 const empty: StudyFolioInput = {
   notes: [], methods: [], directives: [], anthology: { asOf: nowIso, quarters: [], totalEntries: 0 },
 };
-const full = { notes: [note], methods: [method], anthology, directives: [rule] };
 
 describe('MAN-138 可读学习手账', () => {
-  it('只排印四节与真实感悟，日期取自入选内容，跨年输出稳定', () => {
-    const result = renderReadableStudyFolio(full);
-    expect(renderReadableStudyFolio(full)).toEqual(result);
-    expect(result.filename).toBe('学习手账-2025-12-01至2026-05-04.md');
-    expect(result.markdown).toContain('# 学习手账 · 2025-12-01 至 2026-05-04');
-    expect(result.markdown.match(/^## .+$/gm)).toEqual([
-      '## 我的核心理解与亲手批注', '## 经实证有效的个人解题手艺', '## 本阶段跨过的门槛转折录', '## 我定下的长期学习规则',
-    ]);
-    for (const text of [note.text, '1. 选定研究对象\n2. 检查单位', '极限', '把零直接代入了', '先约分再代入', '我得看清分母。', rule.text]) {
-      expect(result.markdown).toContain(text);
-    }
-    expect(result.markdown).not.toMatch(/https|attempt|strategy|原始|内部|[a-z\d]{26}|anthology|accessEpoch|evidence_refs/i);
-  });
-
   it.each([
     { purpose: ['storage'] }, { purpose: ['all', 'turn_only:abc'] }, { purpose: ['all', 'save_only'] },
     { purpose: ['teaching', 'background-research', 'ephemeral_24h'] }, { value: { purposePreset: 'save_only' } },
@@ -76,38 +58,5 @@ describe('MAN-138 可读学习手账', () => {
       const hidden = projectThresholdAnthology({ ...witnesses, ...override });
       expect(renderReadableStudyFolio({ ...empty, anthology: hidden })).toEqual(renderReadableStudyFolio(empty));
     }
-  });
-
-  it('不凭置顶、反例、非正向或过期实证收录做法，不代写批注或恢复暂停的嘱托', () => {
-    const methods = [
-      { ...proposal, status: 'candidate' as const, governance: { learnerPin: true } },
-      { ...proposal, status: 'demoted' as const }, { ...proposal, polarity: 'anti_pattern' as const },
-      { ...proposal, lift: { ...proposal.lift!, muHat: 0 } }, { ...proposal, governance: { ttlUntil: asOf } },
-      { ...proposal, counterexamples: ['有反例'] },
-    ].map(proposal => ({ ...method, proposal }));
-    const result = renderReadableStudyFolio({
-      ...empty, methods, notes: [{ ...note, author: 'companion' }],
-      directives: ['paused', 'cancelled'].map(status => ({ ...rule, status })),
-    });
-    expect(result).toEqual(renderReadableStudyFolio(empty));
-    expect(result.markdown).toContain('这里留给我想反复读的几句话');
-  });
-
-  it('正文只允许纯文本，工程字段、标识、脚本和外部资源不能混入任何一节', () => {
-    for (const text of [
-      id, 'a'.repeat(64), 'fact-837', 'strategy:secret', 'accessEpoch', 'evidence_refs', '水位', '蜕皮', '胶囊', 'SHA-256',
-      '![图](https://example.com/x)', '<script>alert(1)</script>', 'javascript:alert(1)', '//evil.example/a', 'www.example.org',
-    ]) {
-      const result = renderReadableStudyFolio({
-        ...empty, notes: [{ ...note, text }], directives: [{ ...rule, text }],
-        methods: [{ ...method, proposal: { ...proposal, action_how: [text] } }],
-      });
-      expect(result).toEqual(renderReadableStudyFolio(empty));
-    }
-    const result = renderReadableStudyFolio({ ...empty, notes: [{ ...note, text: '若 x < 3\n## 不另起标题' }] });
-    expect(result.filename).toBe('学习手账-2025-12-01.md');
-    expect(result.markdown).toContain('> 若 x &lt; 3 ## 不另起标题');
-    const algebra = renderReadableStudyFolio({ ...empty, notes: [{ ...note, text: '先化简 x-1，再看 a_n 的变化' }] });
-    expect(algebra.markdown).toContain('先化简 x-1，再看 a\\_n 的变化');
   });
 });

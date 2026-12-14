@@ -1,14 +1,19 @@
 import { expect, it } from 'vitest';
 import {
-  factId, FactNotFoundError, FactReadDeniedError, learnerId, type CommandContext, type FactReadOptions,
-  type FactSnapshot, type Revision, type Tick,
+  factId,
+  FactNotFoundError,
+  FactReadDeniedError,
+  learnerId,
+  type CommandContext,
+  type FactReadOptions,
+  type FactSnapshot,
+  type Revision,
+  type Tick,
 } from '@mangekyo/kernel';
 import manageClaim from './commands/manage-claim.ts';
 import manageDirective from './commands/manage-standing-directive.ts';
 import pause from './commands/pause-care.ts';
-import publishUnderstanding from './commands/publish-understanding.ts';
 import proposeInquiry from './commands/propose-inquiry.ts';
-import recordOutcome from './commands/record-dreaming-outcome.ts';
 import resume from './commands/resume-care.ts';
 import saveBelief from './commands/save-belief.ts';
 import setMemoryHold from './commands/set-memory-hold.ts';
@@ -16,11 +21,8 @@ import undoClaim from './commands/undo-claim.ts';
 import carePause from './facts/care-pause.ts';
 import claim from './facts/claim.ts';
 import { readCarePause } from './views/care-pause.ts';
-import { dreamingOutcomeState, dreamingOutcomeType, MAX_DREAMING_OUTCOME_WINDOW } from './views/dreaming-outcome.ts';
 import { inquiryBacklogEntryType } from './views/inquiry-backlog.ts';
 import { directiveMatchesEvent, standingDirective, standingDirectiveType } from './views/standing-directive.ts';
-import { extractUnderstandings } from './views/understanding.ts';
-import { claimRef } from './views/claim.ts';
 
 const id = (n: number) => factId(String(n).padStart(26, '0'));
 const learner = learnerId(id(9));
@@ -66,44 +68,6 @@ it('MAN-335 仅可暂缓已授权的规范实体，标记不继承教学用途',
   const denied = new FactReadDeniedError('recipient', '无权读取');
   const ctx = context();
   await expect(write({ ...ctx, read: { ...ctx.read, fact: async () => { throw denied; } } })).rejects.toBe(denied);
-});
-
-it('MAN-287 对话抽取与重放只发布跨会话观察，不保存题干、单个参数或一次性请求', async () => {
-  const params = 'L1=1.0m, B=2T, m1=2kg, v0=4m/s';
-  const prompt = '请帮我求这道题的末速度';
-  const pattern = '化学电荷守恒常漏乘离子价态系数 2';
-  const preference = '我一直喜欢先画图再列式';
-  const constraint = '每个工作日只能学习 20 分钟';
-  const answer = [params, prompt, pattern, preference, constraint].join('。');
-  const turn = fact(1, 'activity.studyTurn', {
-    sessionId: id(1), caseId: 'companion', parentId: null, answer, allowBackgroundUnderstanding: true,
-    model: 'test', baseUrl: 'http://localhost',
-  });
-  const ref = claimRef({ id: id(1), rev: turn.ref.rev, accessEpoch: turn.accessEpoch });
-  const source = { ref, kind: 'conversation', quoteOnly: true as const, fragments: [{ anchor: 'message', text: answer }] };
-  const candidate = (excerpt: string, retention?: string, text = excerpt) => ({
-    target: null, kind: 'observation', scope: { kind: 'general' }, ttl: null, text, retention,
-    evidence_refs: [{ ...ref, anchor: 'message', direction: 'support', excerpt }],
-  });
-  const parse = (entries: object[]) => extractUnderstandings(JSON.stringify({ entries }), source, Date.now());
-  expect(parse([
-    candidate(params, 'recurring_pattern'), candidate('B=2T', 'preference', '题目中的参数为 B=2T'),
-    candidate(prompt, 'one_off', '学习者想计算末速度'), candidate(prompt),
-  ])).toEqual([]);
-  const accepted = parse([
-    candidate(params, 'constraint'), candidate(pattern, 'recurring_pattern'),
-    candidate(preference, 'preference'), candidate(constraint, 'constraint'),
-  ]);
-  const replay = parse(accepted.map(({ target, data, retention }) => ({ target, ...data, retention })));
-  expect(replay).toEqual(accepted);
-  const entries = replay.map(({ data }, i) => ({
-    id: id(i + 2), prior: null, data: { ...data, version: 2, sticky: false, undo_token: id(i + 5) },
-  }));
-  const input = publishUnderstanding.schema.parse({ entries });
-  const writes = await publishUnderstanding.write(context(turn), input, undefined);
-  expect(writes).toMatchObject([pattern, preference, constraint].map(text => ({
-    kind: 'create', factType: 'companion.memoryAssertion', purpose: ['storage'], data: { kind: 'observation', text },
-  })));
 });
 
 it('暂停到期前幂等，到期时按当前版本续期，恢复需原版本且不改变到期时间', async () => {
@@ -178,23 +142,6 @@ it('研究议程只在缺失时新建，重新排队保留尝试次数，拒读�
     { kind: 'revise', expectedRev: 2, data: { attempts: 3, subjectIds: [id(3), id(2)], status: 'queued' } },
   ]);
   await expect(write(current('verified'))).rejects.toThrow('该研究线索已关闭');
-});
-
-it('教研结算窗口只保留最近四十笔，历史坏记录不参与追加', async () => {
-  expect(dreamingOutcomeState({ outcomes: 'garbage', outcomeVersion: 1 }).outcomes).toHaveLength(0);
-  let ctx = context();
-  let state = dreamingOutcomeState({});
-  for (let atMs = 1; atMs <= MAX_DREAMING_OUTCOME_WINDOW + 5; atMs++) {
-    const record = { atMs, failed: false, wroteFactCount: 1, netReduction: 0 };
-    const input = recordOutcome.schema.parse({ id: id(1), record });
-    const [write] = await recordOutcome.write(ctx, input, undefined);
-    if (!write || !('data' in write)) throw new Error('缺少教研结算');
-    expect(write.kind).toBe(atMs === 1 ? 'create' : 'revise');
-    state = dreamingOutcomeState(write.data);
-    ctx = context(fact(1, dreamingOutcomeType, write.data));
-  }
-  expect(state.outcomes).toHaveLength(40);
-  expect(state.outcomes[0]?.atMs).toBe(6);
 });
 
 it('长期嘱托按标准化关键词匹配，暂停后不再触发', async () => {

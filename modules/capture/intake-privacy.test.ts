@@ -1,9 +1,16 @@
 import { expect, it } from 'vitest';
 import { factId, stableId } from '@mangekyo/kernel';
-import { parseIntakePrivacy } from './views/intake-operations.ts';
+import { parseIntakeErasureRequest, parseIntakePrivacy, planIntakeErasureTarget } from './views/intake-operations.ts';
 import captureIntake from './commands/intake.ts';
 import enableIntakeLearning from './commands/enable-intake-learning.ts';
-import { intakeLearningInput, intakePurposes, IntakeLearningConflict, materialType, intakeFactType, retainedWithoutExtraction } from './views/intake-document.ts';
+import {
+  intakeLearningInput,
+  intakePurposes,
+  IntakeLearningConflict,
+  materialType,
+  intakeFactType,
+  retainedWithoutExtraction,
+} from './views/intake-document.ts';
 
 it('defaults to storage and gives retained turn-only input no teaching or research purpose', () => {
   const base = {
@@ -67,4 +74,28 @@ it('blocks sealed exam enable-learning by default and unseals only with explicit
   const activateWrites = await enableIntakeLearning.write(makeCtx(['storage', 'teaching']), confirmedActivate, undefined);
   expect(activateWrites).toHaveLength(1);
   expect(activateWrites[0]).toMatchObject({ kind: 'correct', id: intakeId, data: { purposePreset: 'learning' } });
+});
+
+it('永久擦除须有明确确认，材料和原件须匹配当前修订', () => {
+  const root = factId('01ARZ3NDEKTSV4RRFFQ69G5FAV');
+  const request = { confirmation: 'permanently-delete-original', expectedRev: 4, requestId: 'request-1' };
+  expect(() => parseIntakeErasureRequest(root, { ...request, confirmation: 'delete' }))
+    .toThrow(expect.objectContaining({ reason: 'confirmation-required' }));
+  expect(() => parseIntakeErasureRequest(root, { ...request, expectedRev: 0 }))
+    .toThrow(expect.objectContaining({ reason: 'invalid' }));
+  const { rev } = parseIntakeErasureRequest(root, request);
+  const material = { type: materialType, rev, value: { title: '试卷', text: '原文' } };
+  const document = {
+    id: factId(stableId('intake-document', root)), type: intakeFactType, rev,
+    value: {
+      materialId: root, title: '试卷', extraction: retainedWithoutExtraction,
+      original: { name: 'p.png', mediaType: 'image/png', size: 3, sha256: 'a'.repeat(64) },
+    },
+  };
+  expect(planIntakeErasureTarget(root, 4, material, document)).toMatchObject({ kind: 'ok' });
+  expect(planIntakeErasureTarget(root, 3, material, document)).toMatchObject({ kind: 'conflict' });
+  const mismatched = { ...document, value: { ...document.value, materialId: document.id } };
+  for (const other of [undefined, mismatched]) {
+    expect(() => planIntakeErasureTarget(root, 4, material, other)).toThrow(expect.objectContaining({ reason: 'missing' }));
+  }
 });

@@ -44,7 +44,15 @@ export default async function ({
   const pdfRegion = clarificationRegions(await current(id), null)[0];
   assert.equal(pdfRegion.page,2);
   assert.equal((await send('capture.clarifyExtraction',{target:pdf.wrote[0],blockId:pageTwo.id})).wrote.length,1);
-  console.log(JSON.stringify({checked:'capture original crop page',jpegIngest:'rejected',jpegExtraction:'unknown',pdfPage:pdfRegion.page,pdfClarifyWrites:1}));
+  console.log(
+    JSON.stringify({
+      checked: 'capture original crop page',
+      jpegIngest: 'rejected',
+      jpegExtraction: 'unknown',
+      pdfPage: pdfRegion.page,
+      pdfClarifyWrites: 1,
+    }),
+  );
   const { sealed: extraction } = await extract(key, blocks, originals);
   const gap = (await read({ extraction:'layered' })).plan.data;
   assert.equal(gap.kind, 'question-gap');

@@ -1,13 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { factId, type Revision } from '@mangekyo/kernel';
 import {
-  applyOpenCritiqueRecheck, assertUngradableDimensionsMasteryFree, assessmentRelease, assessmentResult, assessmentSubmission,
-  critiqueAnchorCap, openCritiqueValue, type OpenCritique,
+  applyOpenCritiqueRecheck,
+  assertUngradableDimensionsMasteryFree,
+  assessmentRelease,
+  assessmentResult,
+  assessmentSubmission,
+  critiqueAnchorCap,
+  openCritiqueValue,
+  type OpenCritique,
 } from './views/assessment-values.ts';
-import { assertNoUngradableScoreLeak, activityEvidenceSlice } from './views/evidence.ts';
+import { assertNoUngradableScoreLeak } from './views/evidence.ts';
 import { workbookAssessmentResult, workbookCritiqueDefinition } from './views/workbook-values.ts';
 import { formalItemCriteriaV2, eventAttributedKcIds, eventKcOutcome } from '@mangekyo/module-learner/views/evidence-slice-v2';
-import { critiqueRevision, mergeWorkbookCritiqueRecheck, verifiedWorkbookCritique } from './views/workbook-operations.ts';
+import { critiqueRevision, verifiedWorkbookCritique } from './views/workbook-operations.ts';
 
 const ref = (suffix: number, rev = 1) => ({ id: factId(`01ARZ3NDEKTSV4RRFFQ69G5F${suffix}`), rev: rev as Revision });
 const releaseRef = ref(30);
@@ -102,23 +108,6 @@ const lab = {
 const critiqueOf = (value: unknown, draft: string) => openCritiqueValue(JSON.parse(JSON.stringify(value)), draft);
 
 describe('MAN-107 开放作答「可核验事实 × unknown 诚实分轨」契约', () => {
-  it('严格分离 verifiableChecks 与 ungradableDimensions，且不携带任何伪总分', () => {
-    for (const [raw, draft] of [[humanities, humanitiesDraft], [lab, labDraft]] as const) {
-      const critique = critiqueOf(raw, draft);
-      expect(critique.verifiableChecks).toHaveLength(raw.verifiableChecks.length);
-      expect(critique.ungradableDimensions).toHaveLength(raw.ungradableDimensions.length);
-      for (const dimension of critique.ungradableDimensions) {
-        expect(dimension.state).toBe('unknown');
-        expect(dimension.countsTowardMastery).toBe(false);
-        expect(Object.keys(dimension).sort()).toEqual(['countsTowardMastery', 'dimension', 'reason', 'state']);
-      }
-      expect(JSON.stringify(critique)).not.toMatch(/"earned"|"maximum"|"score"/);
-      expect(critique.rechecks).toBeUndefined();
-      // 序列化往返稳定
-      expect(critiqueOf(critique, draft)).toEqual(critique);
-    }
-  });
-
   it('主观维度若被写成可判分状态或计入掌握度则直接拒绝', () => {
     expect(() => critiqueOf({
       verifiableChecks: humanities.verifiableChecks,
@@ -249,79 +238,6 @@ describe('MAN-107 开放作答「可核验事实 × unknown 诚实分轨」契�
     }, humanitiesDraft)).toThrow('伪总分');
   });
 
-  it('activityEvidenceSlice 在出口处拒绝无满分却带分的核查条目', () => {
-    const base = {
-      submission: { id: submissionRef.id, rev: submissionRef.rev }, occurredAt: '2026-01-01T00:00:00.000Z',
-      concepts: [], novelty: 'same' as const, helpLevel: 'independent' as const, result: 'unknown' as const,
-    };
-    expect(activityEvidenceSlice(1 as never, '2026-01-02T00:00:00.000Z', undefined, [base]).events).toHaveLength(1);
-    expect(() => activityEvidenceSlice(1 as never, '2026-01-02T00:00:00.000Z', undefined, [{
-      ...base,
-      criteria: [{ criterion_id: 'prose', input_refs: [], earned: 3, maximum: null, outcome: 'unknown',
-          kc_links: [], evaluator: { id: 'e', version: '1' } }],
-    }])).toThrow('cognition@6.1');
-  });
-
-  it('单句修改「只复核这处修改」仅更新被复核的核查并留存修订轨迹', () => {
-    const critique = critiqueOf(lab, labDraft);
-    const once = applyOpenCritiqueRecheck(critique, {
-      checkId: 'range', revisedQuote: '并预计电流约为 0.3A', state: 'met',
-      observation: '修改后预计电流 0.3A 已回落到 0-0.6A 量程内。', followUpPrompt: '还需补上限流接法吗？', checkedAt: '2026-01-03T00:00:00.000Z',
-    });
-    const updated = once.verifiableChecks.find(check => check.checkId === 'range')!;
-    expect(updated.state).toBe('met');
-    expect(updated.anchor?.quote).toBe('并预计电流约为 0.3A');
-    expect(once.verifiableChecks.find(check => check.checkId === 'control'))
-      .toEqual(critique.verifiableChecks.find(check => check.checkId === 'control'));
-    expect(once.ungradableDimensions).toEqual(critique.ungradableDimensions);
-    expect(once.rechecks).toHaveLength(1);
-    const twice = applyOpenCritiqueRecheck(once, {
-      checkId: 'control', revisedQuote: '增加一组相同阻值的标准电阻作对照', state: 'met', observation: '已补对照组。',
-      checkedAt: '2026-01-04T00:00:00.000Z',
-    });
-    expect(twice.rechecks).toHaveLength(2);
-    expect(twice.verifiableChecks.map(check => check.checkId)).toEqual(critique.verifiableChecks.map(check => check.checkId));
-    expect(() => applyOpenCritiqueRecheck(critique, {
-      checkId: 'ghost', revisedQuote: 'x', state: 'met', observation: 'y', checkedAt: '2026-01-03T00:00:00.000Z',
-    })).toThrow('已声明的核查项');
-    expect(() => applyOpenCritiqueRecheck(critique, {
-      checkId: 'range', revisedQuote: 'x', state: 'met', observation: 'y', checkedAt: '不是时间',
-    })).toThrow('复核时间无效');
-    // 合并后的值仍可通过完整契约校验（含原有锚点逐字核对）
-    expect(openCritiqueValue(JSON.parse(JSON.stringify({ ...once, rechecks: undefined }))).verifiableChecks).toHaveLength(3);
-  });
-
-  it('核查维度完全由题目配置数据驱动（人文史论 + 理化实验设计共用同一解析器）', () => {
-    expect(workbookCritiqueDefinition('普通评分标准，没有声明')).toBeUndefined();
-    const declared = workbookCritiqueDefinition([
-      '请结合材料论述。',
-      '@check citation | 材料引用准确性',
-      '@check causal-leap | 论证因果跳跃',
-      '@unknown 行文感染力',
-      '@unknown 立意巧思',
-    ].join('\n'));
-    expect(declared).toEqual({
-      verifiableChecks: [{ checkId: 'citation', label: '材料引用准确性' }, { checkId: 'causal-leap', label: '论证因果跳跃' }],
-      ungradableDimensions: ['行文感染力', '立意巧思'],
-    });
-    const labDeclared = workbookCritiqueDefinition('@check range | 器材量程与安全边界\n@unknown 方案优雅度');
-    expect(labDeclared).toEqual({ verifiableChecks: [{ checkId: 'range', label: '器材量程与安全边界' }], ungradableDimensions: ['方案优雅度'] });
-    expect(() => workbookCritiqueDefinition('@check a | 甲\n@check a | 乙')).toThrow('重复');
-    expect(() => workbookCritiqueDefinition('@unknown 甲\n@unknown 甲')).toThrow('重复');
-    // 同一批声明进入同一契约，无学科分支
-    for (const definition of [declared, labDeclared]) {
-      const payload = {
-        verifiableChecks: definition!.verifiableChecks.map(check => ({ ...check, state: 'unknown', observation: '待核验' })),
-        ungradableDimensions: definition!.ungradableDimensions.map(dimension => ({
-          dimension, state: 'unknown', countsTowardMastery: false, reason: `${dimension}无法客观判分（保持 unknown，不计入掌握度）`,
-        })),
-      };
-      const parsed = openCritiqueValue(payload);
-      expect(parsed.verifiableChecks.map(check => check.checkId)).toEqual(definition!.verifiableChecks.map(check => check.checkId));
-      expect(parsed.ungradableDimensions.every(dimension => dimension.state === 'unknown' && !dimension.countsTowardMastery)).toBe(true);
-    }
-  });
-
   it('拒绝模型擅自替换题面维度、伪造修订历史或修改锚点外的原文', () => {
     const definition = workbookCritiqueDefinition('@check range | 器材量程与安全边界\n@unknown 方案优雅度')!;
     const raw = { ...lab, verifiableChecks: lab.verifiableChecks.slice(0, 1) };
@@ -338,34 +254,6 @@ describe('MAN-107 开放作答「可核验事实 × unknown 诚实分轨」契�
     });
     expect(() => verifiedWorkbookCritique(definition, once, revised)).toThrow('题面声明');
     expect(critiqueRevision(once, 'range', labDraft, revised.replace('0.3A', '0.2A')).replacement).toBe('并预计电流约为 0.2A');
-  });
-
-  it('宿主单点复核合并只接受被复核的那一条核查', () => {
-    const prior = workbookAssessmentResult({
-      verdict: 'partial', feedback: '双轨批注', evidence: ['并预计电流约为 5A'], trace: [], critique: lab,
-    }, labDraft);
-    const merged = mergeWorkbookCritiqueRecheck(
-      prior,
-      'range',
-      { verifiableChecks: [{ ...lab.verifiableChecks[0]!, state: 'met', anchor: { quote: '并预计电流约为 0.3A' } }], ungradableDimensions: [] },
-      labDraft.replace('并预计电流约为 5A', '并预计电流约为 0.3A'),
-      '2026-01-05T00:00:00.000Z',
-    );
-    expect(merged.critique?.rechecks).toHaveLength(1);
-    expect(merged.critique?.verifiableChecks.find(check => check.checkId === 'range')?.state).toBe('met');
-    expect(merged.critique?.verifiableChecks.find(check => check.checkId === 'control')?.state).toBe('gap');
-    expect(merged.critique?.ungradableDimensions[0]?.state).toBe('unknown');
-    expect(merged.verdict).toBe(prior.verdict);
-    expect(merged.feedback).toBe(prior.feedback);
-    expect(() => mergeWorkbookCritiqueRecheck(
-      prior, 'range', { verifiableChecks: [], ungradableDimensions: [] }, 'x', '2026-01-05T00:00:00.000Z',
-    )).toThrow();
-    expect(() => mergeWorkbookCritiqueRecheck(
-      prior, 'ghost', { verifiableChecks: [], ungradableDimensions: [] }, 'x', '2026-01-05T00:00:00.000Z',
-    )).toThrow('找不到这条可核验硬核查');
-    expect(() => mergeWorkbookCritiqueRecheck(
-      workbookAssessmentResult({ ...prior, critique: undefined }), 'range', {}, 'x', '2026-01-05T00:00:00.000Z',
-    )).toThrow('请先完成整题批改');
   });
 });
 

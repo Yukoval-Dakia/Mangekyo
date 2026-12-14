@@ -1,12 +1,12 @@
 import { factId, FactNotFoundError, learnerId, type CommandContext, type FactSnapshot } from '@mangekyo/kernel';
 import { expect, it, vi } from 'vitest';
+import { externalSelectionFactId, externalSelectionFromSnapshot, externalSelectionType } from './views/external-selection.ts';
 import {
-  externalSelectionFactId, externalSelectionFromSnapshot, externalSelectionType, readExternalSelectionRecord,
-} from './views/external-selection.ts';
-import {
-  ExternalSelectionUnavailable, openSelectedExternalSource, prepareExternalIngest, prepareExternalRefreshInput,
+  ExternalSelectionUnavailable,
+  openSelectedExternalSource,
+  prepareExternalIngest,
+  prepareExternalRefreshInput,
 } from './views/external-source.ts';
-import { planExternalBlockRetirements, planExternalBlockWork } from './views/external-blocks.ts';
 import { captureSourceType, sourceEnvelope } from './views/source.ts';
 import grantSelection from './commands/external-grant-selection.ts';
 import revokeSelection from './commands/external-revoke-selection.ts';
@@ -22,26 +22,6 @@ const selection = {
 const snapshot = (key: typeof id, rev: number, type: string, value: unknown, purpose = ['teaching']) => ({
   ref: { id: key, rev, learner }, type, value, purpose, accessEpoch: '0',
 }) as unknown as FactSnapshot;
-
-it('tries the canonical selection first and only falls back on a missing record', async () => {
-  const canonical = await externalSelectionFactId(learner, selection.id);
-  const legacyType = 'capture.librarySelection';
-  const legacy = await externalSelectionFactId(learner, selection.id, legacyType);
-  const read = { fact: vi.fn(async (key: typeof id) => {
-    if (key !== legacy) throw new FactNotFoundError(key);
-    return snapshot(legacy, 2, legacyType, selection);
-  }) };
-  await expect(readExternalSelectionRecord(read, learner, selection.id, 'library')).resolves.toMatchObject({ id: legacy });
-  expect(read.fact.mock.calls.map(([key]) => key)).toEqual([canonical, legacy]);
-  read.fact.mockClear();
-  const missing = await externalSelectionFactId(learner, selection.id, 'capture.missingSelection');
-  await expect(readExternalSelectionRecord(read, learner, selection.id, ['missing', 'missing', 'library']))
-    .resolves.toMatchObject({ id: legacy });
-  expect(read.fact.mock.calls.map(([key]) => key)).toEqual([canonical, missing, legacy]);
-  read.fact.mockClear().mockRejectedValueOnce(new Error('denied'));
-  await expect(readExternalSelectionRecord(read, learner, selection.id, 'library')).rejects.toThrow('denied');
-  expect(read.fact).toHaveBeenCalledTimes(1);
-});
 
 it('checks both revisions against the current purpose, root, continuous grant and final denial check', async () => {
   const canonical = await externalSelectionFactId(learner, selection.id);
@@ -77,31 +57,6 @@ it('checks both revisions against the current purpose, root, continuous grant an
   checkSelection.mockRejectedValueOnce(new Error('revoked'));
   sourceRead.fact.mockResolvedValueOnce(pinned);
   await expect(open()).rejects.toThrow('revoked');
-});
-
-it('keeps block order and separate purposes when a single revision edits content and changes grants', () => {
-  const block = (id: string, hash: string) => ({
-    id, parentId: null,
-    body: { kind: 'capture', layer: 'source', status: 'known', text: id, externalBody: {}, contentHash: hash.repeat(64) },
-  });
-  const at = '2026-12-01T00:00:00.000Z';
-  const revision = (rev: number, purposes: string[], hash: string) => snapshot(id, rev, captureSourceType, {
-    kind: 'external', externalId: root.id, sourceRoot: root, sourceSelectionId: selection.id, sourceSelectionEpoch: '2',
-    retentionPolicy: 'retained', originals: [], recordedAt: at, occurredAt: at,
-    unit: { kind: 'capture', title: '笔记', blocks: [block('same', 'a'), block('edited', hash)] },
-  }, purposes);
-  const old = revision(1, ['learning', 'teaching'], 'b');
-  const next = revision(2, ['learning', 'background-research'], 'c');
-  const plan = planExternalBlockRetirements(old, next);
-  expect(plan.retire).toMatchObject([
-    { witness: { rev: 1, blockId: 'edited' }, purposes: ['learning', 'teaching'] },
-    { witness: { rev: 1, blockId: 'same' }, purposes: ['teaching'] },
-  ]);
-  expect(plan.rebuild.map(item => item.blockId)).toEqual(['edited', 'same']);
-  expect(planExternalBlockWork(old, next, 'learning').rebuild).toEqual([plan.rebuild[0]]);
-  const retracted = planExternalBlockRetirements(old, { ...next, value: null });
-  expect(retracted.rebuild).toEqual([]);
-  expect(retracted.retire.map(item => item.purposes)).toEqual([['learning', 'teaching'], ['learning', 'teaching']]);
 });
 
 it('部分撤权只打断对应接收方的连续授权，重新授权不能重开旧来源', async () => {

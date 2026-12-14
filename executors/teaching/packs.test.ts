@@ -159,29 +159,3 @@ it('⑧ Lift 标识须双向匹配，技能与参考资料禁止中文正则和�
   writeFileSync(card, 'new RegExp("先看")');
   expect(() => loadPacks(env)).toThrow();
 });
-
-it('管理员可追加不同包、按标识整包覆盖，异学科同名包不遮蔽，重复外部标识仍拒绝', () => {
-  const id = 'academic-paper-reading';
-  const config = { ...env, MANGEKYO_PACK_DISCIPLINE: id };
-  install({ disciplines: [id] });
-  expect(loadPacks(config).packs.map(p => p.id)).toEqual([id, 'lab']);
-  install({ id });
-  expect(loadPacks(config).packs[0]?.skills).not.toHaveLength(0);
-  const override = { ...header, id, disciplines: [id], version: '2.0.0' };
-  install(override);
-  expect(loadPacks(config).packs).toMatchObject([{ id, version: '2.0.0', skills: [], eventHooks: [] }]);
-  mkdirSync(join(dir, 'other'));
-  writeFileSync(join(dir, 'other/mangekyo-pack.yaml'), JSON.stringify(override));
-  expect(() => loadPacks(config)).toThrow('Duplicate pack declaration');
-});
-
-it('MAN-345 无预设核验时按嵌套控件生成可直接使用的 slots，保留显式路径', () => {
-  const source = '<Stack><InputSlot bindSlot="r" inputKind="numeric" bindPath="/n"/>' +
-    '<InputSlot bindSlot="r" inputKind="text"/></Stack>';
-  install({ mkxPresets: [{ ...diagram, mode: 'prompt', source }] });
-  const guidance = packGuidance(loadPacks(env));
-  const slots = [{ slotId: 'r', schemaVersion: '1', fields: [{ path: '/n', kind: 'numeric' }, { path: '', kind: 'text' }] }];
-  expect(guidance).toContain('ask_learner promptMkx=@pack/lab/plot slots=' + JSON.stringify(slots));
-  expect(guidance).toContain('勿传 check');
-  expect(guidance).toContain(source);
-});

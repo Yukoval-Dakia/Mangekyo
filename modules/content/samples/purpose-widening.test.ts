@@ -43,6 +43,14 @@ it('accepts pure widening and rejects narrowing, epoch drift, or content edits',
   await expect(readKnowledgeUse(ctx(twoStep), use)).resolves.toMatchObject({ ref: { rev: 3 }, accessEpoch: '2' });
   const pinned = await read(widen(2, 1)).fact(id, { mode: 'pinned', rev: 1 });
   await expect(isPurposeWidenedContinuation(read(widen(2, 2)), pinned, '0')).resolves.toBeUndefined();
+  const chain = (hops: number) => read({
+    epoch: hops,
+    revs: Array.from({ length: hops + 1 }, (_, i) => ({
+      data: value, purpose: ['storage', ...Array.from({ length: i }, (_, j) => 'p' + j)],
+    })),
+  });
+  await expect(isPurposeWidenedContinuation(chain(16), pinned, '0')).resolves.toMatchObject({ ref: { rev: 17 } });
+  await expect(isPurposeWidenedContinuation(chain(17), pinned, '0')).resolves.toBeUndefined();
 });
 
 it('checks shared material against both the live type and the original pinned revision', async () => {

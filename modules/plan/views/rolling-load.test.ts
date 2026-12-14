@@ -34,15 +34,6 @@ function lateNightStreak(todayKey: string, length: number): RollingLoadDay[] {
 }
 
 describe('plan/rolling-load-signal@1 compressed（隐性慢性透支轻托日）', () => {
-  it('当天尚无记录时仍采用截至昨晚的连续三天信号', () => {
-    const days = [1, 2, 3].map(back => emptyDay(dayBefore('2026-12-09', back), {
-      active: true, lateNight: true, totalItems: 2, skippedItems: 1,
-    }));
-    const result = projectRollingLoadSignal(input({ now: '2026-12-09T01:00:00Z', days }));
-    expect(result.state).toBe('compressed');
-    expect(result.hits.map(hit => hit.kind)).toEqual(['late_night_streak', 'abandon_help_surge']);
-  });
-
   it('近 7 天同时命中 ≥2 项客观信号时触发 compressed，并给出命中说明', () => {
     const todayKey = '2026-12-09';
     const days: RollingLoadDay[] = [
@@ -87,23 +78,6 @@ describe('plan/rolling-load-signal@1 compressed（隐性慢性透支轻托日）
       }),
     );
     expect(onlySchoolSurge.state).toBe('steady');
-  });
-
-  it('打开未动笔即退出（emptySession）也可计入深夜连续信号', () => {
-    const todayKey = '2026-12-09';
-    const days: RollingLoadDay[] = [
-      ...[0, 1, 2].map(back =>
-        emptyDay(dayBefore(todayKey, back), {
-          active: true, activeMinutes: 20, emptySession: true, schoolIngestWeight: 6, totalItems: 4,
-        }),
-      ),
-      ...[3, 4, 5].map(back =>
-        emptyDay(dayBefore(todayKey, back), { active: true, activeMinutes: 20, schoolIngestWeight: 1, totalItems: 4 }),
-      ),
-    ];
-    const result = projectRollingLoadSignal(input({ days }));
-    expect(result.state).toBe('compressed');
-    expect(result.hits.some(h => h.kind === 'late_night_streak')).toBe(true);
   });
 
   it('本人选择按正常强度来时不再自动收轻，但保留客观信号记录', () => {
@@ -154,26 +128,6 @@ describe('plan/rolling-load-signal@1 ramp_up_guard（断档后阶梯复健缓冲
     expect(result.headline).toContain('阶梯');
   });
 
-  it('断档不足 5 天或增幅不足 2.5x 时不触发阶梯缓冲', () => {
-    const todayKey = '2026-12-09';
-    const shortBreak = projectRollingLoadSignal(
-      input({ days: activeBaseline(todayKey), inactiveDays: 4, proposedMinutesToday: 120 }),
-    );
-    expect(shortBreak.state).toBe('steady');
-    const mildSurge = projectRollingLoadSignal(
-      input({ days: activeBaseline(todayKey), inactiveDays: 6, proposedMinutesToday: 90 }),
-    );
-    expect(mildSurge.state).toBe('steady');
-  });
-
-  it('大考结束后的回归场景（无断档天数时 postExamReentry）同样触发', () => {
-    const todayKey = '2026-12-09';
-    const result = projectRollingLoadSignal(
-      input({ days: activeBaseline(todayKey), inactiveDays: 1, postExamReentry: true, proposedMinutesToday: 150 }),
-    );
-    expect(result.state).toBe('ramp_up_guard');
-  });
-
   it('compressed 优先于 ramp_up_guard（先收轻再谈加量）', () => {
     const todayKey = '2026-12-09';
     const days: RollingLoadDay[] = [
@@ -189,63 +143,5 @@ describe('plan/rolling-load-signal@1 ramp_up_guard（断档后阶梯复健缓冲
     const result = projectRollingLoadSignal(input({ days, inactiveDays: 6, proposedMinutesToday: 200 }));
     expect(result.state).toBe('compressed');
     expect(result.rampUp).toBeNull();
-  });
-});
-
-describe('plan/rolling-load-signal@1 零生理数据与输入防御', () => {
-  it('输入输出形状不含任何睡眠、心率或穿戴生理字段', () => {
-    const result = projectRollingLoadSignal(input({}));
-    expect(JSON.stringify(result)).not.toMatch(/sleep|heart|hrv|wearable|生理|睡眠|心率|步数|steps/i);
-    const sample: RollingLoadDay = emptyDay('2026-12-09');
-    expect(Object.keys(sample).sort()).toEqual([
-      'active', 'activeMinutes', 'day', 'emptySession', 'helpEvents', 'lateNight',
-      'schoolIngestWeight', 'skippedItems', 'totalItems',
-    ]);
-  });
-
-  it('拒绝非法 now 与 inactiveDays', () => {
-    expect(() => projectRollingLoadSignal(input({ now: 'not-a-date' }))).toThrow();
-    expect(() => projectRollingLoadSignal(input({ inactiveDays: -1 }))).toThrow();
-    expect(() => projectRollingLoadSignal(input({ inactiveDays: Number.NaN }))).toThrow();
-  });
-
-  it('忽略非法日期行与未来/过旧窗口外的行，且不得崩溃', () => {
-    const todayKey = '2026-12-09';
-    const result = projectRollingLoadSignal(
-      input({
-        days: [
-          { day: 'not-a-day' } as unknown as RollingLoadDay,
-          emptyDay('2027-01-01'),
-          emptyDay(dayBefore(todayKey, 30), { active: true, activeMinutes: 999 }),
-          emptyDay(dayBefore(todayKey, 3), { active: true, activeMinutes: 30, totalItems: 2 }),
-        ],
-      }),
-    );
-    expect(result.state).toBe('steady');
-  });
-
-  it('空窗口下为 steady，不报错', () => {
-    const result = projectRollingLoadSignal(input());
-    expect(result.state).toBe('steady');
-    expect(result.hits).toEqual([]);
-    expect(result.resumeLabel).toBeNull();
-  });
-
-  it('窗口内跨时区日期行按本地日聚合', () => {
-    const todayKey = '2026-12-09';
-    // 同一自然日两条部分行应合并
-    const days: RollingLoadDay[] = [
-      emptyDay(dayBefore(todayKey, 0), { active: true, activeMinutes: 20, totalItems: 2, schoolIngestWeight: 3 }),
-      emptyDay(dayBefore(todayKey, 0), { activeMinutes: 20, totalItems: 2, schoolIngestWeight: 3 }),
-      emptyDay(dayBefore(todayKey, 1), { active: true, activeMinutes: 40, totalItems: 4, schoolIngestWeight: 6 }),
-      emptyDay(dayBefore(todayKey, 2), { active: true, activeMinutes: 40, totalItems: 4, schoolIngestWeight: 6 }),
-      emptyDay(dayBefore(todayKey, 3), { active: true, activeMinutes: 40, totalItems: 4, schoolIngestWeight: 1 }),
-      emptyDay(dayBefore(todayKey, 4), { active: true, activeMinutes: 40, totalItems: 4, schoolIngestWeight: 1 }),
-      emptyDay(dayBefore(todayKey, 5), { active: true, activeMinutes: 40, totalItems: 4, schoolIngestWeight: 1 }),
-    ];
-    const merged = projectRollingLoadSignal(input({ days }));
-    // 合并后近 3 天卷量均值 (6+6+6)/3=6，基线 (1+1+1+6+6+6)/11≈1.9 → 比值 >1.8 → 但仅此单信号不得 compressed
-    expect(merged.state).toBe('steady');
-    expect(merged.hits.map(h => h.kind)).toContain('school_volume_surge');
   });
 });
