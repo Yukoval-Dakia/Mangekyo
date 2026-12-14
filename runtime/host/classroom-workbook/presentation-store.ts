@@ -29,7 +29,7 @@ import {
   artifactIntentCommandId, handleArtifactIntent, projectArtifactMountState, projectArtifactSubmission,
 } from './host-authority.ts';
 import {
-  compileArtifact, savedArtifactCheckpoints, sentenceBreakQuestion,
+  artifactSchema, compileArtifact, savedArtifactCheckpoints, sentenceBreakQuestion,
   type Artifact, type ArtifactAction, type ArtifactIntentV1, type InteractiveArtifact,
 } from '../../../surfaces/shared/presentation/index.ts';
 import * as hc from '../core/index.ts';
@@ -167,6 +167,18 @@ const freezeBindings = (
   tx: k.ReadTransaction, view: InteractiveArtifact, raw: unknown, requireSandbox: boolean, check?: k.ExternalSourceCheck,
 ) => freezeCalcBindingsForMount(calcExternalReader(tx, check), view as unknown as k.JsonObject, raw, requireSandbox);
 
+// A local input can solicit an answer even if there is no action button. Advertise the
+// same subset that we allow on write, including through legacy manage_activity calls.
+const displayNodes = new Set(['text', 'steps', 'scene', 'asset']);
+export function displayArtifactSchema() {
+  const view = structuredClone(artifactSchema);
+  const properties = view.properties!;
+  delete properties.interaction;
+  const nodes = properties.sections!.items!.properties!.nodes!.items!;
+  nodes.oneOf = nodes.oneOf!.filter(node => displayNodes.has(String(node.properties?.kind?.const)));
+  return view;
+}
+
 export async function mountArtifact(
   db: k.Db,
   turnId: string,
@@ -181,8 +193,9 @@ export async function mountArtifact(
   if (checked.view.version !== 1)
     return learningToolError('invalid_args', 'view.version', '旧版图解仅供回看，请直接写 mkx。');
   const prompt = args.predictionPrompt ?? null;
-  if (displayOnly && (prompt !== null || checked.view.sections.some(s => s.nodes.some(n => n.kind === 'action'))))
-    return learningToolError('invalid_args', 'view', '本轮停问，只能展示，不发起预测、练习或提交。');
+  if (displayOnly && (prompt !== null || checked.view.interaction ||
+      checked.view.sections.some(s => s.nodes.some(n => !displayNodes.has(n.kind)))))
+    return learningToolError('invalid_args', 'view', '本轮停问，只能展示静态内容。直接用正文解释即可，无需另做练习。');
   if (prompt !== null && (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 160))
     return learningToolError('invalid_args', 'predictionPrompt', '预测提示应为 1–160 字。');
   const id = k.stableId('artifact-mount', turnId, String(step));

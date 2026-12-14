@@ -6,7 +6,7 @@ import { toolFailure } from '@mangekyo/teaching/learning-tools';
 import type { PreparedPythonAttempts } from '@mangekyo/teaching/skills/companion-skill';
 import { learningToolError } from '@mangekyo/teaching/tool-error';
 import {
-  observationToolInput, openLearningSearchNext, parseOpenLearningArgs, presentationTool, validateWorkspaceToolArgs,
+  observationToolInput, openLearningSearchNext, parseOpenLearningArgs, presentationTool, toolDef, validateWorkspaceToolArgs,
   workspaceStoredReceipt, workspaceWriteResult, type ImageCrop, type OpenLearningArgs, type ReceiveStudyImage,
   type StudyImage, type WorkspaceWriteReceipt,
 } from '@mangekyo/teaching/workspace-tools';
@@ -46,7 +46,7 @@ import { projectAgentRecordFlow } from '@mangekyo/module-learner/views/record-fl
 import goal from '@mangekyo/module-plan/facts/goal';
 import task from '@mangekyo/module-plan/facts/organizer-task';
 import { presentationCatalog } from '../../../surfaces/shared/presentation/index.ts';
-import { mountArtifact, type ReadArtifactAssessmentWitness } from '../classroom-workbook/presentation-store.ts';
+import { displayArtifactSchema, mountArtifact, type ReadArtifactAssessmentWitness } from '../classroom-workbook/presentation-store.ts';
 import { readWorkbookDiagnosis } from '../classroom-workbook/workbook-diagnosis.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { confirmExternalSourceRead, createExternalSourceReader } from '../core/external-source-host.ts';
@@ -374,6 +374,8 @@ export { workspaceInput, workspaceProofKey, type WorkspaceWitness };
 export type SeenWorkspaceItem = { id: string; title: string; text: string; workspace: true };
 
 const artifactTool = presentationTool(presentationCatalog.schema, presentationCatalog.bindings);
+const displayTool = toolDef('mount_artifact',
+  '仅在辅助讲解需要静态图时调用。无法提供作答或提交，遇到互动请求直接用正文解释。', { view: displayArtifactSchema() }, ['view']);
 const learningOverviewTypes: readonly string[] = [goal.type, task.type];
 const MOUNT_WRAPPER_KEYS = new Set(['view', 'predictionPrompt', 'sentenceBreaks', 'calcBindings']);
 const MOUNT_VIEW_FOLD_KEYS = new Set([
@@ -919,7 +921,7 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
 
   return {
     ...(options.narrowSaves && { narrowSaves: options.narrowSaves }),
-    ...(options.presentationManifest && { presentationTool: artifactTool }),
+    ...(options.presentationManifest && { presentationTool: options.displayOnly ? displayTool : artifactTool }),
     execute: (name: string, args: Record<string, unknown>, step: number, receiveImage?: ReceiveStudyImage) =>
       execute(name, args, step, undefined, receiveImage),
     preparePythonAttempts: async (args: Record<string, unknown>, step: number): Promise<PreparedPythonAttempts> =>

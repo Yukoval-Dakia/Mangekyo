@@ -251,7 +251,9 @@ studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on
     expect(await reload()).toEqual([submitted]);
     expect((await respond(second, { skipped: true })).status).toBe(202);
     await runWorker();
-    expect(JSON.parse(results.get('ask-1')!)).toMatchObject({ skipped: true });
+    expect(JSON.parse(results.get('ask-1')!)).toMatchObject({
+      ok: true, skipped: true, outcome: 'skipped', skippedBy: 'learner', questionClosed: true,
+    });
     expect(JSON.parse(results.get('ask-2')!)).toMatchObject({ ok: false, code: 'tool_unavailable' });
     expect(await store.status(turn)).toBe('completed');
     expect((await getSession(db, turn)).status).toBe('ready');
@@ -308,6 +310,24 @@ const demo = {
   version: 1, id: 'demo', revision: 'r1', title: '朝代', fallback: '唐在宋之前。',
   sections: [{ id: 'main', layout: 'stack', title: '顺序', nodes: [{ kind: 'text', id: 'body', text: '唐 → 宋' }] }],
 };
+studioPgTest('MAN-381 停问时无提交动作的点选和文本框也不能冒充展示', async db => {
+  const controls = [
+    { kind: 'selection', id: 'pick', label: '顺序', layout: 'passage', items: [{ id: 'first', label: '唐' }], tail: '', selected: [] },
+    { kind: 'note', id: 'note', label: '说明理由' },
+  ];
+  const { start, results, dispose } = await openInteraction(db, round => {
+    const node = controls[round];
+    return node ? { view: { ...demo, sections: [{ ...demo.sections[0], nodes: [node] }] } } : undefined;
+  });
+  try {
+    vi.setSystemTime(new Date(2026, 5, 15, 23));
+    const turn = await start('read-only-381', '讲讲唐宋的先后顺序。');
+    expect(JSON.parse(results.get('ask-0')!)).toMatchObject({ ok: false, mountFailures: 1 });
+    expect(JSON.parse(results.get('ask-1')!)).toMatchObject({ ok: false, mountFailures: 2, retryable: false });
+    expect(await getSession(db, turn)).toMatchObject({ status: 'ready', turns: [{ artifacts: [] }] });
+  } finally { await dispose(); }
+});
+
 for (const mode of ['night', 'refusal', 'pause']) {
   studioPgTest(`MAN-381 ${mode} 撤下追问，展示作品不能夹带预测`, async db => {
     const { start, activity, canAsk, results, dispose } = await openInteraction(db, round =>

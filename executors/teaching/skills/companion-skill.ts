@@ -256,6 +256,7 @@ export async function runCompanionAgent(
           capabilities.stopQuestions ? companionText('stop-response')
             : capabilities.latestMount === 'actionable' ? companionText('mounted-response') : companionText('standalone-response'),
           JSON.stringify(capabilities),
+          capabilities.latestAsk === 'skipped' ? companionText('skipped-response') : undefined,
         ].filter(Boolean).join('\n');
         const first = messages.findIndex(m => m.role !== 'system');
         // Keep capability limits in the system role. Dynamic cache tails travel as user text.

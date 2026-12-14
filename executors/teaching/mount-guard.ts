@@ -38,7 +38,8 @@ export function createMountGuard(registry: ToolRegistry, turnId?: string, useMkx
       latestMount = 'none';
       actions = [];
       const response = receipt(result.content);
-      latestAsk = result.isError || response.ok !== true ? 'failed' : response.outcome === 'skipped' ? 'skipped' : 'answered';
+      const skipped = response.skipped === true || response.outcome === 'skipped';
+      latestAsk = result.isError || response.ok !== true ? 'failed' : skipped ? 'skipped' : 'answered';
       if (latestAsk === 'skipped') {
         registry.unregister(name);
         registry.unregister(mount);
