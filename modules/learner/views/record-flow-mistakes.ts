@@ -1,6 +1,44 @@
 import { arr, clip, formatErrorStageLabel, rec, str } from './mastery.ts';
 import type { FlowGraphSnapshot, RawFlowFact, RecordFlowAttempt, RecordFlowMisconception } from './record-flow.ts';
 
+export type AttemptItem = {
+  attempt: RecordFlowAttempt;
+  questionKey: string;
+  time: number;
+  unassisted: boolean;
+  fullyCorrect: boolean;
+};
+
+export function unassistedForReview(
+  snap: FlowGraphSnapshot, key: string, conceptId: string | undefined, rawHelp: unknown,
+) {
+  if (!snap.workbookEvidence) return rawHelp === 'independent';
+  const witness = snap.workbookEvidence.get(key);
+  if (!witness) return snap.unassistedRetries?.has(key) === true;
+  return witness.helpLevel === 'independent' && (!conceptId || witness.concepts.has(conceptId));
+}
+
+export function summarizeAttempts(items: AttemptItem[]) {
+  const recent = items.sort((a, b) => b.time - a.time || b.attempt.attemptId.localeCompare(a.attempt.attemptId)).slice(0, 20);
+  const passedAt = new Map<string, number>();
+  const unresolved: RecordFlowAttempt[] = [];
+  let corrected = false;
+  let stillIncorrect = false;
+  for (const { attempt, questionKey, time, unassisted, fullyCorrect } of recent) {
+    // Only strictly later submissions count. A later relapse stays open even after an earlier success.
+    if (unassisted && fullyCorrect && time > 0 && !passedAt.has(questionKey)) passedAt.set(questionKey, time);
+    if (attempt.verdict === 'correct') continue;
+    const wrong = attempt.verdict === 'incorrect' || attempt.verdict === 'partial';
+    if (time > 0 && (passedAt.get(questionKey) ?? 0) > time) {
+      if (wrong) corrected = true;
+      continue;
+    }
+    if (unassisted && wrong) stillIncorrect = true;
+    unresolved.push(attempt);
+  }
+  return { attempts: recent.map(row => row.attempt), unresolved, corrected: corrected && !stillIncorrect };
+}
+
 export const attemptHref = (paperId: string, attemptId: string, itemId: string) =>
   paperId ? `/papers/${paperId}?attempt=${attemptId}#${itemId}` : `/materials/records/${attemptId}`;
 

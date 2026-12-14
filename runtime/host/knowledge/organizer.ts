@@ -280,8 +280,14 @@ export function openOrganizer(
     p => todaySettings(p, now()),
     params.get('mode') === 'roam' ? new URLSearchParams([...params].filter(([k]) => k !== 'mode').concat([['mode', 'any']])) : params,
   );
-  const assembleTodayC5 = (tx: ReadTransaction, at: string, timeZone: string) =>
-    createLearnerContextAssembler(tx).assemble({
+  async function planningFlow(tx: ReadTransaction) {
+    const directHolds = await listMemoryHolds(tx);
+    const flowSnap = await loadRecordFlowSnapshot(tx, directHolds);
+    const held = flowSnap.suppressedConceptIds ? new Set([...directHolds, ...flowSnap.suppressedConceptIds]) : directHolds;
+    return { directHolds, held, flowSnap };
+  }
+  const assembleTodayC5 = (tx: ReadTransaction, at: string, timeZone: string, suppressedConceptIds?: ReadonlySet<string>) =>
+    createLearnerContextAssembler(tx, { ...(suppressedConceptIds && { suppressedConceptIds }) }).assemble({
       surface: 'today', privacyProfile: 'standard', purposeMask: ['teaching'], recipientCheck: async () => true, now: at, timeZone,
     });
   const readPlanRules = async (tx: ReadTransaction) => {
@@ -298,14 +304,13 @@ export function openOrganizer(
     tx: ReadTransaction, params: URLSearchParams, settings: ReturnType<typeof calendar>,
     check: ExternalSourceCheck | undefined,
     offline?: {
-      held: ReadonlySet<string>;
+      flow: Awaited<ReturnType<typeof planningFlow>>;
       candidateRules: PlanRule[];
-      flowSnap: Awaited<ReturnType<typeof loadRecordFlowSnapshot>>;
       graphSources: ReturnType<typeof collectGraphConceptSources>;
       assembled: Awaited<ReturnType<typeof assembleTodayC5>>; signals: TodayC5Signals;
     },
   ) {
-    const held = offline?.held ?? await listMemoryHolds(tx);
+    const { held, directHolds, flowSnap } = offline?.flow ?? await planningFlow(tx);
     const alignment = await strategic.getAlignmentInTx(tx, params, settings.now).catch(() => null);
     const paused = (await carePause?.paused(tx)) === true;
     const { dayOf, ...restSettings } = settings;
@@ -483,7 +488,6 @@ export function openOrganizer(
 
     async function projectCorrections(
       read: GatherContext['read'], pendingCorrections: readonly PlanCandidate[], gatheredRules: PlanRule[],
-      flowSnap: Awaited<ReturnType<typeof loadRecordFlowSnapshot>>,
     ) {
       const returnedMaterials = new Set(returnReceipts.filter(r => r.teachingAuthorized).map(r => r.materialId));
       const pendingByAttempt = new Map<string, Set<string>>();
@@ -521,8 +525,7 @@ export function openOrganizer(
     }
 
     async function projectCandidates(
-      read: GatherContext['read'], gatheredRules: PlanRule[], flowSnap: Awaited<ReturnType<typeof loadRecordFlowSnapshot>>,
-      snapshotTick: Tick,
+      read: GatherContext['read'], gatheredRules: PlanRule[], snapshotTick: Tick,
     ) {
       if (paused) return [];
       const storageRead = host.read(tx, storagePurpose);
@@ -661,10 +664,10 @@ export function openOrganizer(
       const contextHits = [texts, stems, titles.map(s => s.title).join('\n')].map(text => text.slice(0, 2000));
       const vocabRehearsal = projectVocabDeckPractice({ words, contextHits, day }) ?? (vocab && projectVocabRehearsal(vocab));
       const corrections = await collectPendingCorrectionSources(
-        pendingFacts, assessments, storageRead, held, flowSnap.suppressedErrorKeys,
+        pendingFacts, assessments, storageRead, directHolds, flowSnap.suppressedErrorKeys, flowSnap.suppressedConceptIds,
       );
       const pendingCorrections = [...projectPendingCorrectionCandidates(corrections), ...captures.pending];
-      if (!offline) await projectCorrections(read, pendingCorrections, gatheredRules, flowSnap);
+      if (!offline) await projectCorrections(read, pendingCorrections, gatheredRules);
       const { lastOpenedAt, now } = restSettings;
       const selection = !offline && !paused && lastOpenedAt && hostView.inactiveDays >= compressionGapDays
         ? selectCompressionMotif({ ...collectCompressionInputs(flowSnap, now, graphSources), lastOpenedAt, now, requirePractice: true })
@@ -716,7 +719,6 @@ export function openOrganizer(
       if (current.state === 'set' && 'witness' in current)
         goal = { id: current.witness.id, rev: current.witness.rev, text: current.text, status: current.status };
       await indexFacts(read);
-      const flowSnap = offline?.flowSnap ?? await loadRecordFlowSnapshot(tx, held);
       let gatheredRules = offline?.candidateRules ?? rules.map(r => r.data);
       graphSources = offline?.graphSources ?? collectGraphConceptSources(flowSnap, goal?.id).filter(s => !held.has(s.id));
       const disciplines = !offline && gatheredRules.some(rule => rule.kind === 'exam') ? examDisciplines(flowSnap) : undefined;
@@ -729,8 +731,8 @@ export function openOrganizer(
         gatheredRules, goal ? [goal] : [], graphSources,
       );
 
-      const todayCandidates = await projectCandidates(read, gatheredRules, flowSnap, snapshotTick);
-      assembled = offline?.assembled ?? await assembleTodayC5(tx, restSettings.now, restSettings.timeZone);
+      const todayCandidates = await projectCandidates(read, gatheredRules, snapshotTick);
+      assembled = offline?.assembled ?? await assembleTodayC5(tx, restSettings.now, restSettings.timeZone, flowSnap.suppressedConceptIds);
       const rawSignals = offline?.signals ?? extractTodaySignalsFromC5(assembled);
       c5Signals = disciplines && rawSignals.refusedTopics.length
         ? { ...rawSignals, refusedTopics: disciplines.refused(rawSignals.refusedTopics) } : rawSignals;
@@ -862,20 +864,21 @@ export function openOrganizer(
       const calendarSettings = calendar(params);
       const { dayOf, ...settings } = calendarSettings;
       const day = dayOf(settings.now);
-      const held = await listMemoryHolds(tx);
-      const [assembled, flowSnap, { all, candidateRules }] = await Promise.all([
-        assembleTodayC5(tx, settings.now, settings.timeZone), loadRecordFlowSnapshot(tx, held), readPlanRules(tx),
-      ]);
+      const [flow, { all, candidateRules }] = await Promise.all([planningFlow(tx), readPlanRules(tx)]);
+      const { held, flowSnap } = flow;
+      const assembled = await assembleTodayC5(tx, settings.now, settings.timeZone, flowSnap.suppressedConceptIds);
       const disciplines = examDisciplines(flowSnap);
       const graphSources = collectGraphConceptSources(flowSnap).filter(s => !held.has(s.id)).map(disciplines.concept);
       const rawSignals = extractTodaySignalsFromC5(assembled);
       const signals = { ...rawSignals, refusedTopics: disciplines.refused(rawSignals.refusedTopics) };
-      const { weakTopics, exam } = projectOfflineTopics(day, all.map(disciplines.rule), graphSources, signals.refusedTopics);
+      const { weakTopics, exam } = projectOfflineTopics(
+        day, all.map(disciplines.rule), graphSources, signals.refusedTopics, flowSnap.suppressedConceptTitles,
+      );
       const offline = { day, ...settings, ...signals, weakTopics };
       if (!exam) return offline;
       try {
         const gathered = await gatherToday(tx, params, calendarSettings, check, {
-          held, flowSnap, graphSources, assembled, signals, candidateRules: candidateRules.map(disciplines.rule),
+          flow, graphSources, assembled, signals, candidateRules: candidateRules.map(disciplines.rule),
         });
         return {
           ...offline, mistakeCrystals: gathered.paused || gathered.c5Signals.carePaused ? [] : gathered.c5Signals.mistakeCrystals,

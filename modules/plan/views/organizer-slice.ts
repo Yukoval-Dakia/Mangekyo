@@ -19,6 +19,7 @@ export const hasAnxiousSession = (rules: readonly PlanRule[], day: string, at: s
 
 export function projectOfflineTopics(
   day: string, rules: readonly PlanRule[], graph: readonly GraphConceptCandidateSource[], refusedTopics: readonly string[],
+  suppressedConceptTitles?: ReadonlySet<string>,
 ) {
   const refusals = [...refusedTopics, ...refusedTopics.map(examScopeTitle)];
   const allowed = (title: string) => !matchesC5Refusal({ title, topic: '' }, refusals);
@@ -26,7 +27,7 @@ export function projectOfflineTopics(
     .sort((a, b) => (a.retrievability ?? 0.5) - (b.retrievability ?? 0.5)).slice(0, 6).map(c => ({ id: c.id, title: c.title }));
   const policy = deriveExamTaper(rules, day);
   const exam = policy && policy.stage !== 'exam_day'
-    ? { policy, fallback: policy.scope.filter(allowed).slice(0, 3) }
+    ? { policy, fallback: policy.scope.filter(title => allowed(title) && !suppressedConceptTitles?.has(title)).slice(0, 3) }
     : null;
   return { weakTopics, exam };
 }

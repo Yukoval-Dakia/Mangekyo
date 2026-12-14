@@ -223,7 +223,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 复现节律 | `modules/learner/views/recovery-rhythm.ts` | 从授权证据投影复现节律 | |
 | FIRe | `modules/plan/views/{fire-credit,fire-compression,knowledge-graph-motif}.ts` | 断档母题与记忆回执共用先修边，仅投影隐式信用。考日只读，见 ADR-0038 | |
 | 相似度 | `kernel/src/bus.ts` | 统一用 `cosineSimilarity`，业务层保留模型匹配、缺测和分值范围语义 | |
-| 记录流 | `modules/learner/views/{record-flow,question-selection}.ts`、`runtime/host/core/record-flow.ts` | 一次投影后裁剪同伴视角，按题目与题族索引首次接触 | |
+| 记录流 | `modules/learner/views/{record-flow,question-selection}.ts`、`runtime/host/core/record-flow.ts` | 一次投影裁剪同伴视角、索引题目与题族首次接触、还原旧暂缓概念 | |
 | 保持预测 | `modules/activity/views/learner-radar-support.ts`、`runtime/host/knowledge/learner-radar.ts` | 装配预测与对账依据，外发前逐项复验 | |
 | 干预回放 | `modules/learner/views/{intervention-lift,retention-replay}.ts` | 干预窗口与独立回放样本选择 | |
 | 检索存储 | `kernel/src/{commands/fact-queries,retrieval-store,work/work-queries}.ts` | 类型化查询与检索存储，`countStorageOnlyFacts` 仅返回排除暂停带入的记录后的份数，不返回标识或正文 | 禁止内核外裸 SQL 或模块回调袋 |
@@ -268,7 +268,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 维护 | `modules/plan/views/{maintenance-policy,silent-action-receipts}.ts` | 维护信号、执行资格、预算和静默回执 | |
 | 考试节律 | `modules/plan/views/{campaign-and-micro,exam-taper,today,today-c5-signals}.ts` | 考试排序、冲刺和恢复窗口，今天 C5 零模型直读 | |
 | 考试范围 | `packages/contracts/index.ts`（`examScopeTitle`）、`runtime/host/knowledge/exam-disciplines.ts` | 建档与考前考后共用学科别名，按授权来源归科 | |
-| 计划装配 | `runtime/host/knowledge/organizer.ts` | 同一快照复用筛选，离线主题提前返回，回退考试范围时先滤拒绝再截取 | |
+| 计划装配 | `runtime/host/knowledge/organizer.ts` | 今天与离线复用快照，排除直接及旧错因、断言、作答暂缓的概念，回退考试范围时先滤拒绝与暂缓再截取 | |
 | 标词与卷面 | `modules/learner/views/study-mark-read.ts`、`modules/activity/views/workbook-study-source.ts` | 校验标词片段，冻结题面与作答依据，仅保留最近一卷 | |
 | 通勤 | `modules/plan/views/{vocab-deck-practice,offline-deliverables}.ts`、`surfaces/web/src/shared/{cloud-tts,commute-audio}.ts`、`surfaces/web/src/today-v2/TodayCommuteAudio.tsx` | 记忆卡交集命中、到期和新卡排序，口袋 A4 折叠卡拍回核销与书签落库，通勤串讲可选纯静听或提问后停 4 秒再揭晓，播放与离线预取共用分段键 | 禁止通勤盲测 |
 | 战略 | `modules/plan/views/{campaign-arc,triage-policy,capacity-ledger,school-pulse,strategic-alignment}.ts` | 5 期战略、40 页大包与零燃尽图总账 | |

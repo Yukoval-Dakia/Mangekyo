@@ -18,12 +18,14 @@ import type { AuthoringWitnessInput } from '@mangekyo/module-content/views/textb
 import {
   FLOW_DERIVATION_SLOT_TYPES,
   FLOW_FACT_TYPES,
+  heldAttemptConceptIds,
   indexRecordFlowSnapshot,
   projectRecordFlow,
   type FlowGraphSnapshot,
   type RawFlowDerivation,
   type RawFlowFact,
 } from '@mangekyo/module-learner/views/record-flow';
+import { rec, str } from '@mangekyo/module-learner/views/mastery';
 import { contribution, misconceptionType } from '@mangekyo/module-learner/views/misconception';
 import workbookAppealGrade from '@mangekyo/module-learner/facts/workbook-appeal-grade';
 import { readWorkbookAppealGrade } from '@mangekyo/module-learner/views/workbook-appeal-grade';
@@ -105,7 +107,11 @@ async function loadRecordFlow(
     listLiveFactRows(tx, { types: factTypes, purpose: use }),
     readSlotDerivations(tx, { slotTypes: [...FLOW_DERIVATION_SLOT_TYPES], lifecycles: ['effective'], onlyLive: true, currentOnly: true }),
   ]);
+  const heldAttempts: (typeof liveFacts)[number][] = [];
+  const heldAttemptIds = new Set<string>();
+  const heldAppealRows: (typeof liveFacts)[number][] = [];
   const suppressedErrorKeys = new Set<string>();
+  const suppressedConceptIds = new Set<string>();
   const candidates: (typeof liveFacts)[number][] = [];
   const materials = options.learningAsOfMs === undefined ? undefined
     : await permittedMaterialIds(tx, liveFacts, options.learningAsOfMs, excludedIds);
@@ -114,18 +120,25 @@ async function loadRecordFlow(
     if (row.type === misconceptionType) {
       if (!excludedIds?.has(row.id)) continue;
       const item = trySync(() => contribution(row.data));
-      if (item?.itemId) suppressedErrorKeys.add(`${item.conceptId}:${item.source.id}:${item.itemId}`);
+      if (item) {
+        suppressedConceptIds.add(item.conceptId);
+        suppressedErrorKeys.add(`${item.conceptId}:${item.source.id}:${item.itemId}`);
+      }
       continue;
     }
     if (excludedIds?.has(row.id)) {
-      if (row.type === 'companion.memoryAssertion') {
-        const data = row.data && typeof row.data === 'object' ? (row.data as Record<string, unknown>) : null;
-        const scope = data?.scope && typeof data.scope === 'object' ? (data.scope as Record<string, unknown>).object : undefined;
-        const prefix = typeof scope === 'string' && scope ? `${scope}:` : '';
-        if (Array.isArray(data?.evidence)) {
+      if (row.type === workbookAttemptType) {
+        heldAttempts.push(row);
+        heldAttemptIds.add(row.id);
+      } else if (row.type === 'companion.memoryAssertion') {
+        const data = rec(row.data);
+        const scope = str(rec(data.scope).object);
+        if (scope) suppressedConceptIds.add(scope);
+        const prefix = scope ? `${scope}:` : '';
+        if (Array.isArray(data.evidence)) {
           for (const raw of data.evidence) {
-            const ev = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
-            if (typeof ev?.id === 'string' && typeof ev?.itemId === 'string' && ev.id && ev.itemId) {
+            const ev = rec(raw);
+            if (typeof ev.id === 'string' && typeof ev.itemId === 'string' && ev.id && ev.itemId) {
               suppressedErrorKeys.add(`${prefix}${ev.id}:${ev.itemId}`);
             }
           }
@@ -172,7 +185,10 @@ async function loadRecordFlow(
     if (row.type === workbookAppealGrade.type) {
       const { attemptId, attemptRev, paperId, itemId } = workbookAppealGrade.schema.parse(row.data);
       const attempt = { id: attemptId, rev: attemptRev };
-      if (!await readWorkbookAppealGrade(basis, paperId, attempt, itemId)) continue;
+      if (!await readWorkbookAppealGrade(basis, paperId, attempt, itemId)) {
+        if (heldAttemptIds.has(attemptId)) heldAppealRows.push(row);
+        continue;
+      }
     }
     snapshots.set(row.id, snapshot);
     const { id, type, createdTick, data, accessEpoch } = row;
@@ -182,10 +198,70 @@ async function loadRecordFlow(
   }
   const derivations = await authorizedDerivations(tx, rawDerivs, snapshots, use, revalidate);
   const workbookEvidence = new Map<string, { helpLevel: string; concepts: Set<string> }>();
+  const index = indexRecordFlowSnapshot(allowed, derivations);
+  if (heldAttempts.length) {
+    const withHeld = new Map(snapshots);
+    const heldFacts: RawFlowFact[] = [];
+    for (const row of heldAttempts) {
+      const snapshot: FactSnapshot = {
+        ref: { learner: tx.learner, id: factId(row.id), rev: row.currentRev as Revision },
+        type: row.type, value: row.data as FactSnapshot['value'], purpose: [...row.purpose], accessEpoch: row.accessEpoch,
+      };
+      if (options.maySend && !options.maySend(snapshot)) continue;
+      try { await authorize(snapshot); } catch { continue; }
+      withHeld.set(row.id, snapshot);
+      heldFacts.push({
+        id: row.id, type: row.type, rev: row.currentRev, author: '', createdTick: row.createdTick,
+        purpose: snapshot.purpose, data: row.data,
+      });
+    }
+    if (heldFacts.length) {
+      const heldIds = new Set(heldFacts.map(f => f.id));
+      const heldAppeals: RawFlowFact[] = [];
+      if (heldAppealRows.length) {
+        const heldReader = createAuthorizedFactReader(
+          tx, use, fact => (!options.excludedIds?.has(fact.ref.id) || heldIds.has(fact.ref.id)) && (options.maySend?.(fact) ?? true),
+        );
+        const heldBasis = { fact: async (...args: Parameters<typeof heldReader.fact>) => authorize(await heldReader.fact(...args)) };
+        for (const row of heldAppealRows) {
+          const { attemptId, attemptRev, paperId, itemId } = workbookAppealGrade.schema.parse(row.data);
+          if (!heldIds.has(attemptId)) continue;
+          if (!await readWorkbookAppealGrade(heldBasis, paperId, { id: attemptId, rev: attemptRev }, itemId)) continue;
+          heldAppeals.push({
+            id: row.id, type: row.type, rev: row.currentRev, author: '', createdTick: row.createdTick,
+            purpose: [...row.purpose], data: row.data,
+          });
+        }
+      }
+      const authorizedIds = new Set(derivations.map(d => d.id));
+      const assessmentDerivs = rawDerivs.filter(
+        d => !authorizedIds.has(d.id) && (d.slotType === 'activity.workbookRubricAssessment'
+          || d.slotType === 'activity.workbookFormalAssessment'),
+      );
+      const heldDerivs = assessmentDerivs.length ? await authorizedDerivations(tx, assessmentDerivs, withHeld, use, revalidate) : [];
+      const heldSnap = indexRecordFlowSnapshot([...allowed, ...heldFacts, ...heldAppeals], [...derivations, ...heldDerivs]);
+      for (const attempt of heldFacts) {
+        for (const id of heldAttemptConceptIds(attempt, heldSnap)) suppressedConceptIds.add(id);
+      }
+    }
+  }
+  // 考试范围回退只有标题，没有概念 ID。仅在学习者自己的存储视角匹配，不能把标题带入教学快照。
+  const suppressedConceptTitles = new Set<string>();
+  if (use === 'storage' && !options.maySend && !options.include && excludedIds?.size) {
+    for (const row of liveFacts) {
+      if (!excludedIds.has(row.id) && !suppressedConceptIds.has(row.id)) continue;
+      const data = rec(row.data);
+      if (data.kind !== 'concept') continue;
+      const title = str(data.title) || str(data.canonicalName);
+      if (title) suppressedConceptTitles.add(title);
+    }
+  }
   const snap = {
-    ...indexRecordFlowSnapshot(allowed, derivations),
+    ...index,
     workbookEvidence,
     ...(suppressedErrorKeys.size ? { suppressedErrorKeys } : {}),
+    ...(suppressedConceptIds.size ? { suppressedConceptIds } : {}),
+    ...(suppressedConceptTitles.size ? { suppressedConceptTitles } : {}),
   };
   if (!options.workbookEvidence || !allowed.some(fact => fact.type === workbookAttemptType)) return { snap, snapshots };
   const { attempts, incompleteConceptIds, unassistedRetries } = options.workbookEvidence === true
