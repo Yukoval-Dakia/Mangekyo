@@ -2,10 +2,11 @@ import { expect, vi } from 'vitest';
 import { acknowledgeStartedWork, relayPending } from '../../../../kernel/src/work/index.ts';
 import { createToolResultArchive } from '@mangekyo/executor-agent-platform';
 import { currentPrompt, learnerInteraction } from '../interactions.ts';
-import { createAgentCheckpointStore, type Db } from '@mangekyo/kernel/host-api';
+import { blockWorkForSlot, createAgentCheckpointStore, requestWork, type Db } from '@mangekyo/kernel/host-api';
 import { responseFrame, sseResponse, toolCall } from '../../../../executors/teaching/test/chat.ts';
-import { learningToolsMethod, stableId, studioHost, studioLearner } from '../../core/identity.ts';
-import { openStudio, getSession } from '../sessions.ts';
+import { learningToolsMethod, slotType, stableId, studioHost, studioLearner } from '../../core/identity.ts';
+import { createStudioCommandHooks } from '../../core/command-hooks.ts';
+import { openStudio, getSession, unavailableReplyMessage } from '../sessions.ts';
 import pg from 'pg';
 import { testDatabaseUrl } from '../../../../kernel/test/learner-database.ts';
 import { listenForSessionEvents, prepareSessionEvents } from '../stream.ts';
@@ -86,7 +87,7 @@ studioPgTest('MAN-345 不存在、教学未授权、已合并或暂缓的知识�
 
 async function openInteraction(db: Db, ask: (
   round: number, receipts: ReadonlyMap<string, string>,
-) => Record<string, unknown> | string | undefined) {
+) => Record<string, unknown> | string | undefined, workspace = false) {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date(2026, 5, 15, 12, 0, 0));
   const config = openStudioTestConfig('man-299-');
@@ -96,6 +97,11 @@ async function openInteraction(db: Db, ask: (
     id: 'default', label: '追问', apiKey: 'test-key', credentialRevision: 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7',
     baseUrl, protocol: 'openai', model, reasoningEffort: 'high',
   }] });
+  const route = { providerId: 'default', baseUrl, protocol: 'openai', model, reasoningEffort: 'high',
+    accountRevision: 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7' };
+  if (workspace) config.writeAccess({ version: 1, routes: { default: {
+    enabled: true, baseUrl, protocol: route.protocol, revision: 'r1', credentialRevision: route.accountRevision,
+  } } });
   const [activity] = await loadStudioTestModules('activity');
   await prepareSessionEvents(db);
   const stop = await listenForSessionEvents(db, () => new pg.Client({ connectionString: testDatabaseUrl }));
@@ -119,13 +125,15 @@ async function openInteraction(db: Db, ask: (
     return sseResponse(responseFrame(delta, model, 'tool_calls' in delta ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n');
   });
   async function runWorker() {
+    const lane = workspace ? { deriver: learningToolsMethod } : 'pending';
     await relayPending(db, async (_, intent) => {
-      const ref = await acknowledgeStartedWork(db, intent, 'pending');
+      const ref = await acknowledgeStartedWork(db, intent, lane);
       if (ref) await teach(db, ref);
-    }, 'pending');
+    }, lane);
   }
   const start = async (requestId: string) => {
-    const started = await api('POST', '/api/sessions', { caseId: 'companion', requestId, question: '请考考我的加法' });
+    const started = await api('POST', '/api/sessions', { caseId: 'companion', requestId, question: '请考考我的加法',
+      ...(workspace && { route }) });
     expect(started.status, JSON.stringify(started.body)).toBe(202);
     await runWorker();
     return started.body.id;
@@ -138,8 +146,80 @@ async function openInteraction(db: Db, ask: (
     await close();
     config.close();
   }
-  return { activity, api, origin, results, canAsk, runWorker, start, respond, dispose };
+  return { activity, api, origin, results, canAsk, runWorker, start, respond, dispose, route };
 }
+
+studioPgTest('MAN-372 a withdrawn workbook basis ends the turn without replaying it on refresh', async db => {
+  const { activity, api, origin, runWorker, start, respond, dispose, canAsk, route } = await openInteraction(db, round =>
+    ['早先的回复', prompt, '仅限原卷的讲解'][round], true);
+  try {
+    const { send } = studioTestCommands(db, [activity], 'man372', 'storage', { hooks: createStudioCommandHooks() });
+    const id = await start('first-372'), path = '/api/sessions/' + id;
+    const reload = async () => (await studioJsonApi<Awaited<ReturnType<typeof getSession>>>(origin)('GET', path)).body;
+    const paperId = stableId('man372-paper'), attemptId = stableId('man372-attempt');
+    const question = { id: 'q1', kind: 'numeric', prompt: '试卷计算题', answer: 4, tolerance: 0, unit: null, explanation: null };
+    await send('activity.saveWorkbookPaper', 'paper', { id: paperId, data: {
+      title: '独立小测', materialId: null, savedAt: new Date().toISOString(), questions: [question],
+    } });
+    const grant = (id: string, key: string, enabled: boolean, expectedRev = 1) =>
+      send('activity.setWorkspaceTeaching', key, { id, expectedRev, enabled });
+    await grant(paperId, 'paper-use', true);
+    await send('activity.submitWorkbookAttempt', 'attempt', { id: attemptId, data: {
+      paperId, requestId: 'original-372', submittedAt: new Date().toISOString(), answers: { q1: '17' },
+    } });
+    await grant(attemptId, 'attempt-use', true);
+    const next = await api('POST', path + '/answers', { parentId: id, requestId: 'second-372', answer: '看看这份原答',
+      route, currentObject: { kind: 'attempt', id: attemptId, rev: 2 } });
+    expect(next.status, JSON.stringify(next.body)).toBe(202);
+    const turn = next.body.currentTurnId;
+    expect((await reload()).status).toBe('pending');
+    await runWorker();
+    const checkId = await readPrompt(origin, id);
+    expect((await respond(checkId, { answers })).status).toBe(202);
+    await runWorker();
+    expect(await createAgentCheckpointStore(db, studioLearner, id).status(turn)).toBe('completed');
+    const complete = await reload();
+    expect(complete.turns.at(-1)?.message, JSON.stringify(complete)).toBe('仅限原卷的讲解');
+    expect(complete.interactionReceipts?.[0]?.checkId).toBe(checkId);
+    await grant(paperId, 'revoke', false, 2);
+    const work = async () => (await db.query('SELECT id, generation, state FROM work WHERE slot_key=$1', [turn])).rows;
+    const finished = await work(), calls = canAsk.length;
+    expect(finished).toMatchObject([{ state: 'satisfied' }]);
+    for (const restore of [false, true]) {
+      if (restore) await grant(paperId, 'restore', true, 3);
+      const history = await reload();
+      expect(history.status, JSON.stringify(history)).toBe('ready');
+      expect(history.turns.map(t => t.message)).toEqual(['早先的回复', unavailableReplyMessage]);
+      expect(history.turns.at(-1)).toMatchObject({ action: 'reply_unavailable', artifacts: [], reads: [], evidenceIds: [] });
+      expect(history.interactionReceipts).toBeUndefined();
+      expect(history.pendingAnswer).toBeUndefined();
+      expect(history.currentObject).toBeUndefined();
+      const stream = await fetch(origin + path + '/events', { signal: AbortSignal.timeout(3000) });
+      const frame = await stream.text();
+      expect(frame).toContain('event: complete');
+      expect(JSON.parse(frame.match(/data: (.+)/)![1]!)).toEqual({
+        session: { id, caseId: 'companion', currentTurnId: turn, status: 'ready' }, message: unavailableReplyMessage,
+      });
+      expect(JSON.stringify(history) + frame).not.toMatch(/仅限原卷的讲解|试卷计算题|独立小测/);
+      expect(await work()).toEqual(finished);
+      expect(canAsk.length).toBe(calls);
+    }
+    const follow = await api('POST', path + '/answers', { parentId: turn, requestId: 'third-372', answer: '换个话题', route });
+    expect(follow.status).toBe(202);
+    const slotKey = follow.body.currentTurnId;
+    expect(slotKey).not.toBe(turn);
+    for (const status of ['failed', 'unknown']) {
+      await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+        blockWorkForSlot(tx, tick, slotType, slotKey, { status, message: '模型超时' })));
+      expect(await reload()).toMatchObject({ status, error: '模型超时' });
+      await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+        requestWork(tx, tick, { slotType, slotKey, deriver: learningToolsMethod }, 'routed_pending')));
+      expect(await reload()).toMatchObject({ status: 'pending', currentTurnId: slotKey });
+    }
+    await runWorker();
+    expect((await reload()).status).toBe('ready');
+  } finally { await dispose(); }
+}, { timeout: 20000 });
 
 studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on free text', async db => {
   const conceptId = stableId('interaction', 'addition');

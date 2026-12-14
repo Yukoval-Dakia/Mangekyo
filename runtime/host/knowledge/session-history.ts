@@ -116,6 +116,17 @@ export async function readStudyKitHistory(
   return { lesson, title, items };
 }
 
+export async function readTurnState(
+  tx: ReadTransaction, row: Awaited<ReturnType<typeof listCurrentSlotFacts>>[number], classroom: ReturnType<typeof studyTurn>['classroom'],
+) {
+  const value = row.value as DisplayTurn | null;
+  const message = typeof value?.message === 'string' ? value.message : null;
+  const isPreparedSeed = classroom?.mode === 'prepared' ||
+    (classroom?.mode === 'start' && !row.derivationId && !row.settled && !row.error && !(await readSlotStatus(tx, slotType, row.id)));
+  const status = row.error?.status ?? (row.settled || message !== null || isPreparedSeed ? 'ready' : 'pending');
+  return { value, message, isPreparedSeed, status } as const;
+}
+
 export async function readSessionHistory(tx: ReadTransaction, session: string, check?: ExternalSourceCheck): Promise<SessionTurnView[]> {
   const rows = await listCurrentSlotFacts(tx, {
     factType: 'activity.studyTurn',
@@ -135,14 +146,17 @@ export async function readSessionHistory(tx: ReadTransaction, session: string, c
     const allowed = stored.turnOnly ? await attachmentAllowed(stored) : materialAvailable;
     const { attachment: _attachment, ...withoutAttachment } = stored;
     const submission = stored.classroom ? { ...withoutAttachment, answer: null } : allowed ? stored : withoutAttachment;
-    const authority = row.value ? await resolveTurnAuthority(tx, row.id, stored, row.manifest, allowed, grantCurrent, check) : 'withdrawn';
-    let feedback = authority === 'authorized' ? (row.value as DisplayTurn | null) : null;
+    const { value, status, isPreparedSeed } = await readTurnState(tx, row, stored.classroom);
+    const authority = value ? await resolveTurnAuthority(tx, row.id, stored, row.manifest, allowed, grantCurrent, check) : 'withdrawn';
+    let feedback = authority === 'authorized' ? value : null;
     if (feedback?.studyKit !== undefined) {
       const recall = await readStudyKitHistory(tx, snapshot, row, feedback.studyKit);
       const { studyKit: _kit, ...safe } = feedback;
       feedback = recall ? { ...safe, message: recall.lesson, recall } : null;
     }
-    if (!feedback && row.settled && !row.error) feedback = unavailableReply(submission.model, authority === 'unconfirmed') as DisplayTurn;
+    if (!feedback && status === 'ready' && !isPreparedSeed) {
+      feedback = unavailableReply(submission.model, authority === 'unconfirmed') as DisplayTurn;
+    }
     const isCrisis = Boolean(((row.value ?? feedback) as { carePause?: unknown } | null)?.carePause);
     if (feedback?.motif?.checkId) {
       const { checkId, learnerQuote } = feedback.motif;
@@ -160,16 +174,12 @@ export async function readSessionHistory(tx: ReadTransaction, session: string, c
         feedback = rest;
       }
     }
-    const isPreparedSeed =
-      stored.classroom?.mode === 'prepared' ||
-      (!row.derivationId && !row.settled && !row.error && stored.classroom?.mode === 'start' &&
-        !(await readSlotStatus(tx, slotType, row.id)));
     result.push({
       id: row.id,
       submission,
       feedback,
       derivationId: row.derivationId,
-      status: row.error?.status ?? (feedback || isPreparedSeed ? 'ready' : 'pending'),
+      status,
       ...(submission.caseId === 'companion' && !isCrisis ? { backgroundUnderstanding: turnResearchAccess(snapshot) } : {}),
       ...(row.error ? { error: row.error.message } : {}),
     });

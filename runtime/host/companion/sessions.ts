@@ -239,7 +239,8 @@ async function recoverRevokedReceipts(tx: ReadTransaction, turnIds: string[]) {
 
 async function readableTurnMounts(tx: ReadTransaction, session: string, timeline: readonly SessionTurnView[], check: ExternalSourceCheck) {
   const last = timeline.at(-1);
-  const visible = timeline.filter(row => row.feedback || (row === last && row.status === 'pending'));
+  const visible = timeline.filter(row =>
+    (row.feedback && row.feedback.action !== 'reply_unavailable') || (row === last && row.status === 'pending'));
   return new Map(await Promise.all(visible.map(async row => [row.id, await turnArtifacts(tx, session, row.id, check)] as const)));
 }
 
@@ -294,7 +295,8 @@ async function readSessionView(
   if (!last) throw new RequestError(404, '这次学习会话不存在。');
   await enrichWorkspaceBasis(tx, timeline, check);
   const mounts = await readableTurnMounts(tx, session, timeline, check);
-  const currentObject = last.submission.classroom ? undefined : last.submission.currentObject;
+  const currentObject = last.submission.classroom || last.feedback?.action === 'reply_unavailable'
+    ? undefined : last.submission.currentObject;
   const recoveryIds = timeline.filter(row => !row.feedback || row.feedback.action === 'reply_unavailable').map(row => row.id);
   const recovered = await recoverRevokedReceipts(tx, recoveryIds);
   const memory = await recoverTurnMemoryReceipts(
