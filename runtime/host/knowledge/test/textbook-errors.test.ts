@@ -6,6 +6,7 @@ import { mockProviderSettings } from '../../companion/test/fixtures/studio-confi
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { studioLearner, studioModule } from '../../core/identity.ts';
+import { textbookGenerateHandler } from '../textbook-job.ts';
 import { openTextbook } from '../textbook.ts';
 
 it('MAN-325 sanitizes durable generation failures and replayed assist HTTP errors', async () => {
@@ -27,7 +28,7 @@ it('MAN-325 sanitizes durable generation failures and replayed assist HTTP error
     const jobs = openDurableJobs(db, {
       learner: studioLearner,
       handlers: {
-        textbook_generate: { run: ctx => textbook.generate({ ...ctx.input, requestId: ctx.requestId }, ctx.signal, ctx.setStage) },
+        textbook_generate: textbookGenerateHandler(db, textbook),
       },
     });
     const job = await jobs.start('textbook_generate', { requestId: 'man325-generate', conceptId: concept.id });
@@ -35,6 +36,16 @@ it('MAN-325 sanitizes durable generation failures and replayed assist HTTP error
     expect(await jobs.get(job.id)).toMatchObject({
       status: 'failed', error: { status: 502, code: 'model_failed', message: '这一章没能生成，请稍后重试。' },
     });
+    const input = { requestId: 'man325-direct', conceptId: concept.id };
+    await expect(textbook.generate(input)).rejects.toMatchObject({ status: 502 });
+    await expect(textbook.generate(input)).rejects.toMatchObject({ status: 502 });
+    expect(fail).toHaveBeenCalledTimes(2);
+    const orphanRetry = await jobs.start('textbook_generate', input);
+    expect(orphanRetry.requestId).not.toBe(input.requestId);
+    await jobs.cancel(orphanRetry.id);
+    const next = await jobs.start('textbook_generate', input);
+    expect(next.requestId).not.toBe(orphanRetry.requestId);
+    expect((await jobs.start('textbook_generate', input)).id).toBe(next.id);
     const { origin, close } = await startStudioHttp(db, { textbook });
     try {
       const api = studioJsonApi(origin, { strict: true });
@@ -45,7 +56,7 @@ it('MAN-325 sanitizes durable generation failures and replayed assist HTTP error
         expect(response).toMatchObject({ status: 502, body: { code: 'model_failed', error: '这次没能写好这一段，请稍后重试。' } });
         expect(JSON.stringify(response.body)).not.toMatch(/mkx|Invalid|stroke/);
       }
-      expect(fail).toHaveBeenCalledTimes(2);
+      expect(fail).toHaveBeenCalledTimes(3);
     } finally {
       await close();
     }

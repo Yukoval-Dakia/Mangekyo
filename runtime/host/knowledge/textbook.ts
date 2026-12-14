@@ -987,14 +987,15 @@ export function openTextbook(
       }
     },
     generate: protectTextbookOutput('generate', async (
-      input: Record<string, unknown>, signal?: AbortSignal, onStage?: (stage: string) => Promise<void> | void,
+      input: Record<string, unknown>, signal?: AbortSignal, onStage?: (stage: string) => Promise<void> | void, jobId?: string,
     ) => {
       const learner = defaultLearner(input.learner);
       const { requestId, mode, topic, primaryConceptId, allConceptIds } = parseTextbookGenerateRequest(input);
       await onStage?.('connect');
       let prepared!: { context: ConceptAuthoringContext; witnesses: ReturnType<typeof authoringWitnesses> };
       const authored = await runAuthoringEffect({
-        scope: 'textbook-generate', requestId, learner, ...(signal ? { signal } : {}), missing: '教材模型未给出确定回执。',
+        scope: 'textbook-generate', requestId: jobId ? stableId('textbook-job', requestId, jobId) : requestId,
+        learner, ...(signal ? { signal } : {}), missing: '教材模型未给出确定回执。',
         prepare: async resolution => {
           const { context, craftPlaybooks, witnesses, snapshots } = await hostFor(learner).snapshot(async tx => {
             const { context, craftPlaybooks, snapshots } = await loadAuthoringBasis(tx, {

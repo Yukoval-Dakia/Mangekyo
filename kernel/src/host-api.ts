@@ -4,6 +4,7 @@ export { createAgentCheckpointStore, ensureAgentCheckpoints, readAgentSuspension
 export {
   isBusSpoilerProtected, isSpoilerBlockId, isSpoilerText, projectBusSpoilers, stripSpoilerFields, withoutSpoilerBlocks,
 } from './spoiler-policy.ts';
+export { readDurableJobRequest } from './work/work-queries.ts';
 export { type CrossModuleWrites } from './commands/contracts.ts';
 export { readFactCollection, readFactType, readValueRevisions } from './commands/fact-collection.ts';
 export { countStorageOnlyFacts } from './commands/fact-queries.ts';
