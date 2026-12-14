@@ -15,6 +15,7 @@ export function MkxCurve({ node, scene, box, plane, ink }: NodeProps & {
   // samples counts intervals in existing diagrams. Include both endpoints within the 512-point budget.
   const intervals = Math.floor(clamp(numeric(a.samples, vars, 96), 2, 511));
   const sample = { ...vars };
+  const fillSample = { ...vars };
   const path: string[] = [];
   const areas: string[] = [];
   const upper: string[] = [];
@@ -39,17 +40,22 @@ export function MkxCurve({ node, scene, box, plane, ink }: NodeProps & {
     if (pt) path.push((move ? 'M' : 'L') + pt);
     move = !pt;
     if (a.fillTo === undefined) continue;
-    const base = project(x, a.fillTo === 'axis' ? axis : evaluateMathExpr(raw(a.fillTo), sample));
+    if (parametric) {
+      fillSample.t = u;
+      fillSample.x = x;
+    }
+    const base = project(x, a.fillTo === 'axis' ? axis : evaluateMathExpr(raw(a.fillTo), parametric ? fillSample : sample));
     if (pt && base) {
       upper.push(pt);
       lower.push(base);
     } else closeArea();
   }
   closeArea();
+  const areaFill = ink.fill && ink.fill !== 'none' ? ink.fill : ink.stroke ?? 'currentColor';
   return <>
     {areas.length > 0 && <path className="mkx-curve-area" d={areas.join(' ')} stroke="none"
-      fill={ink.fill ?? ink.stroke ?? 'currentColor'} fillOpacity={clamp(numeric(a.fillOpacity, vars, 0.18), 0, 1)}
+      fill={areaFill} fillOpacity={clamp(numeric(a.fillOpacity, vars, 0.18), 0, 1)}
       clipPath={ink.clipPath} opacity={ink.opacity} pointerEvents="none" />}
-    <path {...ink} d={path.join(' ')} fill="none" />
+    <path {...ink} d={path.join(' ')} fill={a.fillTo !== undefined ? 'none' : ink.fill} />
   </>;
 }

@@ -280,7 +280,7 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string, options
       if (attrs.name === undefined || node.children.length) return 'Clock requires a name and no children';
     }
     if (tag === 'Curve') {
-      const needsPair = attrs.expr === undefined || attrs.parametric !== undefined ||
+      const needsPair = attrs.expr === undefined || attrs.parametric === true || attrs.parametric === 'true' ||
         attrs.xExpr !== undefined || attrs.yExpr !== undefined;
       if (needsPair && (attrs.xExpr === undefined || attrs.yExpr === undefined)) {
         return 'Curve requires expr or both xExpr and yExpr';
