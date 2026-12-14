@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { projectPendingCorrectionCandidates } from './views/today.ts';
+import { mergeStableTopics } from './views/organizer-slice.ts';
 import { resolveCampaignState } from './views/campaign-and-micro.ts';
 import { buildSteadyStateNote } from './views/transfer-bridge.ts';
 import { deriveExamTaper, projectExamReview } from './views/exam-taper.ts';
@@ -96,12 +97,19 @@ it.each(['partial', 'incorrect'] as const)('MAN-280 考前三天只投影获准�
 
 it('MAN-378 复学时独立作答仍不足以判断的内容和未测内容均不进入稳固或薄弱项', () => {
   const concepts = [
-    { conceptId: 's', title: '相似', state: 'observed', condition: 'steady' },
+    { conceptId: 's', title: '相似', subject: '几何', state: 'observed', condition: 'steady' },
     { conceptId: 'w', title: '平行', state: 'observed', condition: 'shaky' },
     { conceptId: 'i', title: '旋转', state: 'observed' },
     { conceptId: 'u', title: '对称', state: 'unknown' },
   ] as const;
-  const { lines } = buildSteadyStateNote({ reentry: true, concepts })!;
+  expect(buildSteadyStateNote({ reentry: true, concepts: [] })).toBeNull();
+  const quietTopics = mergeStableTopics(['相似'], ['几何 · 相似', '平行', '旋转', '对称', '全等', ' '], [], concepts);
+  expect(quietTopics).toEqual(['相似', '全等']);
+  expect(mergeStableTopics(['相似'], [], ['几何 · 相似'], concepts)).toEqual([]);
+  const note = (titles: string[]) => buildSteadyStateNote({ concepts, pocketTopics: [], quietTopics: titles })!;
+  expect(note(quietTopics).lines[0]).toContain('全等');
+  expect(note([]).lines[0]).toBe('');
+  const { lines } = buildSteadyStateNote({ reentry: true, concepts, pocketTopics: [] })!;
   expect(lines.map(line => concepts.filter(c => line.includes(c.title)).map(c => c.conceptId)))
     .toEqual([['s'], ['w'], ['i', 'u']]);
 });

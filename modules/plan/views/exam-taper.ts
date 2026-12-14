@@ -48,7 +48,6 @@ export function permitsExamTaperSuggestion(policy: ExamTaperPolicy, candidate: P
     (candidate.pendingCorrection !== undefined || candidate.examPrep?.kind === 'first-aid');
 }
 
-type ExamConcept = SteadyStateConcept & { readonly subject?: string };
 type ExamAttempt = {
   readonly submission: { readonly id: string; readonly rev: number };
   readonly itemId?: string;
@@ -70,7 +69,7 @@ function inScope(policy: ExamTaperPolicy, title: string, subject?: string) {
 /** Only labels from the authorized graph and unresolved items, independent of today's time or input limits. */
 export function projectExamReview(
   policy: ExamTaperPolicy, candidates: readonly PlanCandidate[], refusedTopics: readonly string[],
-  graph: readonly ExamConcept[], attempts: readonly ExamAttempt[],
+  graph: readonly SteadyStateConcept[], attempts: readonly ExamAttempt[],
 ) {
   const refusals = [...refusedTopics, ...refusedTopics.map(examScopeTitle)];
   const concepts = graph.filter(({ title, subject }) =>

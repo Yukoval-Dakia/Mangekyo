@@ -173,12 +173,14 @@ export function selectTransitionPrimer(input: TransitionPrimerInput): Transition
 }
 
 export type SteadyStateConcept = {
+  readonly subject?: string;
   readonly conceptId: string;
   readonly title: string;
   readonly state: 'observed' | 'prior_belief' | 'unknown';
   readonly condition?: 'steady' | 'shaky';
 };
-export type SteadyStateNote = { readonly lines: readonly [string, string, string] };
+// Preserve the three slots for existing /today readers. Empty strings mean no evidence for that group.
+export type SteadyStateNote = { readonly lines: readonly [steady: string, watch: string, pending: string] };
 const names = (items: readonly SteadyStateConcept[]) => items.map(item => item.title.trim()).filter(Boolean).slice(0, 3).join('、');
 
 /** Calm three-state language: observed steady, observed shaky, and honestly unclassified/unobserved. */
@@ -187,11 +189,14 @@ export function buildSteadyStateNote(input: {
   readonly reentry?: boolean;
   readonly concepts: readonly SteadyStateConcept[];
   readonly pocketTopics?: readonly string[];
+  readonly quietTopics?: readonly string[];
 }): SteadyStateNote | null {
   if (!input.pocketTopics && input.campaignPhase !== 'shield' && input.reentry !== true) return null;
   const others = input.concepts.filter(concept => !input.pocketTopics?.includes(concept.title.trim()));
-  const steady = names(others.filter(concept => concept.state === 'observed' && concept.condition === 'steady'));
-  const watch = input.pocketTopics?.join('、') ??
+  // On the last day the exam list also drives the spoken recap. Never infer a different list from the general note.
+  const steady = input.quietTopics?.join('、') ??
+    names(others.filter(concept => concept.state === 'observed' && concept.condition === 'steady'));
+  const watch = input.pocketTopics?.join('、') ||
     names(others.filter(concept => concept.state === 'observed' && concept.condition === 'shaky'));
   const unclassified = others.filter(c => c.title.trim() && (c.state !== 'observed' || !c.condition)).slice(0, 3);
   const uncertain = names(unclassified.filter(c => c.state !== 'unknown'));

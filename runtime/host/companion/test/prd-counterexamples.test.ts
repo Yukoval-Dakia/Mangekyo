@@ -8,6 +8,7 @@ import { mergeLayeredSource } from '../../../../modules/capture/views/extraction
 import { sourceEnvelope, sourceBlocks } from '../../../../modules/capture/views/source.ts';
 import { workbookAttempt } from '../../../../modules/activity/views/workbook-values.ts';
 import { planTodayDeriver, type TodayInput, type TodayPlan } from '@mangekyo/module-plan/views/today';
+import { reviewEvidence } from '../../knowledge/organizer.ts';
 import { loadedDeriver } from '../../core/identity.ts';
 import { mergePackCandidatesWithCompletion } from '@mangekyo/module-plan/views/organizer-slice';
 import { follow, gradeSurvivesFailure, rejectedOldCandidate, unavailableMethod, withPrdKernel } from '../../../../kernel/test/prd-counterexamples.ts';
@@ -40,6 +41,12 @@ it('PRD §9.6 distinguishes command replay from two identical real answers', asy
     const attempts = saved.map(fact => workbookAttempt(fact.value));
     expect(attempts.map(attempt => attempt.answers)).toEqual([{ q1: 2 }, { q1: 2 }]);
   }, { modules: [activity] });
+});
+
+it('MAN-378 独立作答覆盖不完整时保留观测，不推断掌握或薄弱', () => {
+  expect(reviewEvidence({ independentCount: 0, status: 'unknown' })).toEqual({ state: 'unknown' });
+  expect(reviewEvidence({ independentCount: 1, status: 'unknown' })).toEqual({ state: 'observed' });
+  expect(reviewEvidence({ independentCount: 1, status: 'weak' })).toEqual({ state: 'observed', condition: 'shaky' });
 });
 
 it('PRD §9.10 retains Today and judgments when its model effects fail', () =>

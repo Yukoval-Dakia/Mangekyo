@@ -6,7 +6,7 @@ import ttsSource from '../CloudTtsSettings.tsx?raw';
 import { EmptyIcebreaker } from '../onboarding/EmptyIcebreaker.tsx';
 import icebreakerSource from '../onboarding/EmptyIcebreaker.tsx?raw';
 import { commuteClips, withoutPersonalReveal } from '../shared/commute-audio';
-import { ExamTaperCard } from './ExamTaperCard.tsx';
+import { ExamTaperSection } from './ExamTaperToday.tsx';
 import { resolveTodayAuthoringTarget, TodaySurface } from './TodaySurface.tsx';
 import type { ActiveRoom, TodayCandidate, TodayPlanV2 } from './today-types.ts';
 
@@ -16,10 +16,13 @@ const PAPER_ID = '01ARZ3NDEKTSV4RRFFQ69G5FA1';
 it.each([[false, false], [false, true], [true, false], [true, true]])('MAN-378 安静回看：稳固项 %s，口袋卡 %s', async (stable, card) => {
   const stableTopics = stable ? ['相似'] : [];
   const pocketTopics = card ? ['平行'] : [];
-  const view = await mountComponent(<ExamTaperCard data={{
-    stage: 'quiet', title: null, date: '2027-01-04', reviews: [], stableTopics, pocketTopics,
-    pocketNotes: pocketTopics.map(detail => ({ id: 'p', detail })),
-    steadyStateNote: { lines: ['summary-s', 'summary-w', 'summary-u'] },
+  const view = await mountComponent(<ExamTaperSection evening={false} offline={false} plan={{
+    examTaper: {
+      stage: 'quiet', title: null, date: '2027-01-04', reviews: [], longBreakReentry: stable && card,
+      stableTopics: [...stableTopics, ...pocketTopics, '  '], pocketTopics,
+      pocketNotes: pocketTopics.map(detail => ({ id: 'p', detail })),
+    },
+    steadyStateNote: { lines: [stable ? '' : 'summary-s', 'summary-w', 'summary-u'] },
   }} />);
   try {
     const root = view.container;
@@ -28,9 +31,23 @@ it.each([[false, false], [false, true], [true, false], [true, true]])('MAN-378 �
     expect(root.querySelector('ul:empty, ol:empty')).toBeNull();
     expect(root.textContent?.match(/summary-./g)).toEqual(['summary-u']);
     expect(root.querySelectorAll('section')).toHaveLength(card ? 2 : 1);
-    expect(root.querySelectorAll('section:first-child > p')).toHaveLength(stable ? 2 : 3);
+    expect(root.querySelectorAll('section:first-child > p')).toHaveLength(stable && !card ? 1 : 2);
     expect(root.querySelectorAll('details li')).toHaveLength(stableTopics.length + pocketTopics.length);
     expect(Array.from(root.querySelectorAll('section > ol li'), li => li.textContent)).toEqual(pocketTopics);
+  } finally { await view.unmount(); }
+});
+
+it('MAN-378 仅错因卡可回看，空说明不占行，串讲不补造主题', async () => {
+  const examTaper = { title: null, date: '2027-01-04', reviews: [], stableTopics: [], pocketTopics: [],
+    pocketNotes: [{ id: 'm', tag: '错因结晶' as const, detail: '样例错因' }] };
+  const page = (stage: 'quiet' | 'steady') => <ExamTaperSection evening={false} offline={false}
+    plan={{ examTaper: { ...examTaper, stage }, steadyStateNote: { lines: ['summary-s', '', ''] } }} />;
+  const view = await mountComponent(page('quiet'));
+  try {
+    expect(view.container.querySelector('h3, details, ul')).toBeNull();
+    expect(view.container.querySelector('section > ol li')?.textContent).toBe('样例错因');
+    await view.rerender(page('steady'));
+    expect(Array.from(view.container.querySelectorAll('ul li'), el => el.textContent)).toEqual(['summary-s']);
   } finally { await view.unmount(); }
 });
 
@@ -73,7 +90,6 @@ vi.mock('./today-plan', async importOriginal => {
     useMemorizeOverview: () => undefined,
   };
 });
-vi.mock('./ExamTaperToday', () => ({ ExamTaperSection: () => null }));
 vi.mock('./TodayCoPilotPanel', () => ({ TodayCoPilotPanel: () => null }));
 
 function candidate(overrides: Partial<TodayCandidate> = {}): TodayCandidate {
