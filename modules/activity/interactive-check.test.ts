@@ -66,6 +66,8 @@ it('MAN-368 仅从可见题干生成摘要，保留给定关系和参照，不�
   }
   const bare = '<InputSlot bindSlot="x" inputKind="text"/>';
   expect(() => parseLearnerPrompt({ ...prompt, promptMkx: bare })).toThrow();
+  const hidden = '<InputSlot bindSlot="x" inputKind="text" placeholder="求值 $\\phantom{42}$"/>';
+  expect(() => parseLearnerPrompt({ ...prompt, promptMkx: hidden })).toThrow(expect.objectContaining({ issue: 'stem' }));
   for (const prefix of [given, `<Repeat var="i" count={1}><Card>${given}</Card></Repeat>`]) {
     const promptMkx = prefix + `<Card>${task}</Card>` + bare;
     expect(() => parseLearnerPrompt({ ...prompt, promptMkx })).toThrow(expect.objectContaining({ issue: 'stem' }));
@@ -74,6 +76,7 @@ it('MAN-368 仅从可见题干生成摘要，保留给定关系和参照，不�
 
 it.each([
   ['计算 $2^{3}$。求满足 $x<5$ 的整数。', '计算 $2^{3}$。求满足 $x<5$ 的整数。'],
+  ['<Callout title="$\\sqrt{9}$">计算 $$\\frac{2}{4}$$，保留 5%。</Callout>', '$\\sqrt{9}$ 计算 $$\\frac{2}{4}$$，保留 5%。'],
   ['计算下式的值。<Formula expr="2^3"/>写出理由。', '计算下式的值。 $2^3$ 写出理由。'],
   ['已知半径为 <Metric value="5" unit="cm"/>，求直径。', '已知半径为 5 cm，求直径。'],
   ['<Metric label="长度" value="8" unit="m" delta="+2">隐藏</Metric><Metric visible={0} value="99"/>求原长。', '长度 8 m +2 求原长。'],

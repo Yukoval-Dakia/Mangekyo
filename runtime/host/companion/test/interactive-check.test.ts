@@ -75,6 +75,25 @@ it('MAN-368 挂起保留常显公式，条件分支和动态源码不能补进�
   }
 });
 
+it('MAN-368 行内数学不能通过精简题干或回执公开隐藏参数', async () => {
+  const { tool } = interaction();
+  for (const source of [
+    '<Card>求值 $\\phantom{42}$。</Card>',
+    '<Card title="计算 $$\\hphantom{42}$$">写出结果。</Card>',
+    '<Card>:mark[$\\color{white}{42}$]{kind=key}求值。</Card>',
+    '<Card>求值。<Metric value="$1%42$"/></Card>',
+    '<Card subtitle="$\\frac{1}{\\phantom{42}}$">求值。</Card>',
+  ]) {
+    const promptMkx = '<Stack>' + source + '<InputSlot bindSlot="s" inputKind="text"/></Stack>';
+    const input = { promptMkx, intent: args.intent, slots: [{ ...slots('')[0], schemaVersion: '1' }] };
+    expect(() => parseLearnerPrompt(input)).toThrow(expect.objectContaining({ issue: 'stem' }));
+    const result = await tool.execute(input, context);
+    if (typeof result === 'string' || !('content' in result)) throw Error('Expected invalid_args');
+    expect(JSON.parse(result.content)).toMatchObject({ code: 'invalid_args', field: 'promptMkx' });
+    expect(result.content).not.toContain('42');
+  }
+});
+
 it('MAN-368 非常显的题干条件不能静默丢失，改写为已知值后恢复挂起', async () => {
   const { tool } = interaction();
   const ask = (card: string) => tool.execute({

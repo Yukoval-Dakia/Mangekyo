@@ -52,12 +52,29 @@ export function classroomCheckSummary(prompt: string, title: string) {
   return '课堂随堂练习';
 }
 
-// Keep literal math in reading order. Never publish interpolation source,
-// symbol metadata, TeX comments or commands that can conceal their arguments.
+// Check each run at the same dollar boundaries as the renderer, before joining
+// labels and prose. Neither TeX comments nor invisible arguments are public.
+function checkVisibleTex(source: string) {
+  const command = /\\(?!(?:frac|sqrt|times|div|cdot|pm|leq?|geq?|neq|pi|sum|int|sin|cos|tan|ln|log|text|mathrm)\b|[%,])/;
+  if (/(?<!\\)%|[$#]/.test(source) || command.test(source)) invalid();
+}
+
+function visibleRun(value: string, attribute = false) {
+  mapDollarMath(value, plain => {
+    // Text attributes interpolate outside math. TeX braces belong to the span.
+    if (attribute && /\{[^{}]+\}/.test(plain)) invalid();
+  }, span => {
+    const width = span.startsWith('$$') ? 2 : 1;
+    checkVisibleTex(span.slice(width, -width));
+  });
+  return value;
+}
+
 function staticFormula(expr: unknown) {
   if (typeof expr !== 'string' || !expr.trim()) invalid();
   const source = expr.trim().replace(/\\\\(?=[A-Za-z])/g, '\\').replace(/[\r\n]+/g, ' ');
-  if (/[%$#]|\{\{|[=+*/-]\{|\\(?!(?:frac|sqrt|times|div|cdot|pm|leq?|geq?|neq|pi|sum|int)\b)/.test(source)) invalid();
+  if (/\{\{|[=+*/-]\{/.test(source)) invalid();
+  checkVisibleTex(source);
   return '$' + source + '$';
 }
 
@@ -68,10 +85,8 @@ function promptSummary(nodes: readonly MkxNode[]) {
   let dataParts = 0;
   function addAttribute(value: unknown) {
     if (value === undefined) return;
-    // Match the interpolation boundary of the renderer's text attributes.
-    // Braces in dollar math belong to TeX, not to the current scene.
-    if (typeof value !== 'string' || mapDollarMath(value, s => /\{[^{}]+\}/.test(s), () => false).some(Boolean)) invalid();
-    if (value.trim()) parts.push(value.trim());
+    if (typeof value !== 'string') invalid();
+    if (value.trim()) parts.push(visibleRun(value, true).trim());
   }
   function visit(children: readonly MkxNode[], root = false) {
     for (const node of children) {
@@ -80,7 +95,7 @@ function promptSummary(nodes: readonly MkxNode[]) {
         // Document-level runs are only mounted alongside inline markup.
         if (root && node.text.trim()) invalid();
         const visible = parseInline(node.text, { mkx: true })
-          .filter(part => part.kind !== 'note').map(part => part.text).join('').trim();
+          .filter(part => part.kind !== 'note').map(part => visibleRun(part.text)).join('').trim();
         if (visible) parts.push(visible);
         continue;
       }
@@ -144,11 +159,11 @@ function promptSummary(nodes: readonly MkxNode[]) {
   visit(nodes, true);
   if (parts.length === dataParts) {
     if (!placeholders.some(text => text.trim())) invalid();
-    parts.push(...placeholders);
+    parts.push(...placeholders.map(text => visibleRun(text)));
   }
   const stem = parts.reduce((s, part) => s && !/^[，。！？；、：]/.test(part) ? s + ' ' + part : s + part, '');
   if (/\[\[artifact:/i.test(stem)) invalid();
-  return summary(stem);
+  return summary(visibleRun(stem));
 }
 
 type PromptIssue = 'stem' | 'fieldPath' | 'criterionPath' | 'slots' | 'binding' | 'markup' | 'unsafe' | 'fallback' | 'check' | 'conceptIds';
