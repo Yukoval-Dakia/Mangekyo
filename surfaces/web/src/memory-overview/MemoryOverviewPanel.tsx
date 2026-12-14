@@ -175,7 +175,7 @@ function CalibrationScorecardCard({
       )}
       {summary.state === 'ready' && <>
         <p className="mn-sub">
-          这 {summary.sampleCount} 次作答中，AI 预测的平均答对概率为 {summary.meanPredictedPct}%，实际正确率为 {summary.observedRatePct}%。
+          本次核对了 {summary.sampleCount} 次独立作答。AI 当时预测的平均答对概率为 {summary.meanPredictedPct}%，实际正确率为 {summary.observedRatePct}%。
         </p>
         <details>
           <summary>预测分档与说明<span className="mn-chevron"><Icon name="chevron" /></span></summary>
@@ -194,7 +194,7 @@ function CalibrationScorecardCard({
               </li>
             ))}
           </ul>
-          <p className="mn-muted">只统计本次报告中有原始预测概率和独立作答结果的记录，每次作答权重相同。</p>
+          <p className="mn-muted">每次独立作答权重相同。历史汇总要求有当时的预测概率。成对比较还要求同一次作答有对照预测概率。</p>
           {summary.ecePct !== null && (
             <p className="mn-muted">校准偏差（ECE）为 {summary.ecePct} 个百分点。先算各档平均预测与实际正确率的绝对差，再按各档次数加权平均。</p>
           )}
