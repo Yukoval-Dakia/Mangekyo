@@ -39,9 +39,9 @@ async function exitCodeOf(files) {
   });
 }
 
-describe('check-test-budget honest floors', () => {
-  it('pins the agreed module and Web floors independently of the implementation', () => {
-    expect(TEST_RATIO_FLOORS).toMatchObject({ modules: 0.16, 'surfaces/web': 0.14 });
+describe('check-test-budget (ADR-0045 Step 1)', () => {
+  it('clears legacy per-layer floors under ADR-0045 Step 1', () => {
+    expect(TEST_RATIO_FLOORS).toEqual({});
   });
 
   it('MAN-205 excludes data, helpers, comments and quoted tests from the numerator', async () => {
@@ -70,7 +70,7 @@ describe('check-test-budget honest floors', () => {
     expect(report.layers['surfaces/web']).toMatchObject({ prodNonEmptyLines: 4, testNonEmptyLines: 0, testRatio: 0 });
   });
 
-  it('fails when a layer falls below its floor and when warnings exist', () => {
+  it('fails when explicit floors are breached or warnings exist', () => {
     const base = {
       layers: {
         modules: { prodNonEmptyLines: 100, testNonEmptyLines: 10, testRatio: 0.0909 },
@@ -79,40 +79,25 @@ describe('check-test-budget honest floors', () => {
       warnings: ['surfaces/web lacks interactive DOM/UI tests'],
       webInteractiveTestFiles: 0,
     };
-    const verdict = evaluateTestBudget(base);
+    const verdict = evaluateTestBudget(base, { floors: { modules: 0.16 } });
     expect(verdict.ok).toBe(false);
     expect(verdict.violations).toEqual([
       'surfaces/web lacks interactive DOM/UI tests',
-      `modules test ratio 0.0909 is below the honest floor ${TEST_RATIO_FLOORS.modules} (test=10, prod=100)`,
+      'modules test ratio 0.0909 is below the honest floor 0.16 (test=10, prod=100)',
     ]);
   });
 
-  it('passes only when every measured floor is met and no warning remains', () => {
-    const report = {
-      layers: {
-        modules: { prodNonEmptyLines: 100, testNonEmptyLines: 17, testRatio: 0.17 },
-        'surfaces/web': { prodNonEmptyLines: 100, testNonEmptyLines: 15, testRatio: 0.15 },
-      },
-      warnings: [],
-      webInteractiveTestFiles: 2,
-    };
-    expect(evaluateTestBudget(report)).toEqual({ ok: true, violations: [] });
-  });
-
-  it('exits zero for a healthy repo and non-zero for a low modules ratio', async () => {
-    const healthy = await exitCodeOf({
-      'modules/demo/prod.ts': lines('export const prod', 10),
-      'modules/demo/prod.test.ts': Array(10).fill("it('works', () => expect(true).toBe(true));").join('\n'),
-    });
-    expect(healthy.code).toBe(0);
-    expect(healthy.report.violations).toEqual([]);
-
-    const low = await exitCodeOf({
+  it('passes for lean module and interactive web ratios without legacy floor warnings', async () => {
+    const lean = await exitCodeOf({
       'modules/demo/prod.ts': lines('export const prod', 100),
-      'modules/demo/prod.test.ts': Array(1).fill("it('works', () => expect(true).toBe(true));").join('\n'),
+      'modules/demo/prod.test.ts': "it('keeps invariant', () => expect(true).toBe(true));\n",
+      'surfaces/web/src/app.ts': lines('export const web', 100),
+      'surfaces/web/src/app.test.tsx': "import 'happy-dom';\nit('renders', () => expect(true).toBe(true));\n",
     });
-    expect(low.code).toBe(1);
-    expect(low.report.violations.some(v => v.includes('below the honest floor'))).toBe(true);
+    expect(lean.code).toBe(0);
+    expect(lean.report.warnings).toEqual([]);
+    expect(lean.report.violations).toEqual([]);
+    expect(lean.report.layers['surfaces/web'].testRatio).toBeLessThan(0.05);
   });
 
   it('turns the interactive-web warning into a non-zero exit', async () => {

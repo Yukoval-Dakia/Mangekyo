@@ -1,0 +1,35 @@
+# ADR-0045：精简高信噪比测试原则与 10% 测试比例硬上限
+
+2026-12-14 ｜ 已采用（Owner 2026-12-14 拍板「测试比例降低到 10% 以下」；取代 [ADR-0029](0029-test-architecture-gates.md) §2 的分层测试比例下限，完整保留 ADR-0029 §1 `testLayerInversions=0`、§3 acceptance 可选车道与 §4 PG 迁移等价守卫；基线 `origin/main@9964334f`）
+
+---
+
+## 背景
+
+在 v0.19.0 封板基线（`origin/main@9964334f`）上，`pnpm check:test-budget` 实测：
+- `prodNonEmptyLines: 213,333`、`testNonEmptyLines: 98,491`、`helperNonEmptyLines: 7,139`；
+- 全仓非空测试占比 **`testRatio = 0.3088`（30.88%）**，共 729 个测试与测试辅助文件。
+
+长期按票堆砌的碎片回归文件与高 Mock 镜像单测，带来了高维护成本、漫长 CI 运行时间与重构摩擦；而 [ADR-0029](0029-test-architecture-gates.md) §2 在 `scripts/check-test-budget.mjs` 硬编码的 `TEST_RATIO_FLOORS = { modules: 0.16, 'surfaces/web': 0.14 }` 及 `webLayer.testRatio < 0.05` 告警，会直接阻断对冗余测试的精简。
+
+## 决定
+
+1. **确立「精简高信噪比测试」原则**：
+   - 全仓非空测试占比 `testRatio = testNonEmptyLines / (prodNonEmptyLines + testNonEmptyLines + helperNonEmptyLines)` 须 **严格低于 `10%`（`< 0.10`）**；
+   - 保留高价值不变量与真实行为契约：冻结跨包契约、权限/隐私/用途/擦除/防剧透防线、PG18 迁移等价与并发锁不变量、核心数学引擎 `cognition@6.1` 与两层判分协议、安全沙箱红线、以及少量高信号端到端交互测试；
+   - 坚决清退按单票堆砌的碎片回归文件、逐行镜像实现细节的高 Mock 单测与重复样板测试；
+   - **完整保留** [ADR-0029](0029-test-architecture-gates.md) 的三条结构铁律：§1 `testLayerInversions=0`（零容忍跨层依赖禁止）、§3 `acceptance` 可选夜间车道、§4 PostgreSQL 迁移等价与顺序守卫，以及 `webInteractiveTestFiles === 0` 防盲告警。
+
+2. **两步生效路线（确保瘦身过程门禁全程可绿、瘦身后永不回潮）**：
+   - **Step 1（本 PR 立即生效 — 解除旧下限）**：
+     - 将 `scripts/check-test-budget.mjs` 的 `TEST_RATIO_FLOORS` 清空为 `{}`（解除原 `modules: 0.16` 与 `surfaces/web: 0.14` 分层下限）；
+     - 移除 `webLayer.testRatio < 0.05` 低比例告警，仅保留 `webInteractiveTestFiles === 0`（至少保留有效交互 DOM/UI 测试防盲）以及 `test-health-report` 透明读数；
+     - 解锁全仓三大开发组并行开展测试瘦身（目标：`testNonEmptyLines <= 22,000L`、`testRatio < 0.095`）。
+   - **Step 2（全仓测试占比降至 `< 9.5%` 后立即锁定硬上限）**：
+     - 在 `scripts/check-test-budget.mjs` 启用硬上限 `MAX_TEST_RATIO = 0.10`，全仓 `testRatio >= 0.10` 直接非零退出阻断，防止碎片化测试再度膨胀。
+
+## 后果与回退
+
+- 本 ADR 仅更新测试比例门禁策略与相关文档，不触碰 `.swarm-contracts/FROZEN.sha256`、`scripts/ratchet-baselines.json` 或任何生产行为。
+- 仍须严守反作弊纪律：严禁靠删有效安全/契约/并发测试或把测试逻辑伪装进生产文件来凑比例；`helperNonEmptyLines` 继续留在分母与测试清单审计中。
+- 如未来确需调整 `MAX_TEST_RATIO`，须另立新 ADR 经 Owner 批准。

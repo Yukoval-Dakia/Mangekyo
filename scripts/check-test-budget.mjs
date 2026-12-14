@@ -36,12 +36,9 @@ const REPORT_LAYERS = [
   'scripts',
 ];
 
-// MAN-196: honest, measured floors. They are ratchets: raise only with evidence,
-// never lower because a change happened to reduce coverage.
-export const TEST_RATIO_FLOORS = {
-  modules: 0.16,
-  'surfaces/web': 0.14,
-};
+// ADR-0045 Step 1: legacy per-layer ratio floors (ADR-0029 §2) are lifted so the repo can
+// slim redundant tests below 10%; Step 2 will lock MAX_TEST_RATIO = 0.10 once under budget.
+export const TEST_RATIO_FLOORS = {};
 
 function countNonEmptyLines(text) {
   return text.split(/\r?\n/).filter(line => line.trim().length > 0).length;
@@ -173,16 +170,10 @@ export async function analyzeTestHealth(rootDir) {
 
   const warnings = [];
   const webLayer = layers['surfaces/web'];
-  if (webLayer && webLayer.prodNonEmptyLines > 0) {
-    if (webInteractiveTestFiles === 0) {
-      warnings.push(
-        `surfaces/web lacks interactive DOM/UI tests (0 interactive test files across ${webTestFiles} unit test files; testRatio=${webLayer.testRatio})`,
-      );
-    } else if (webLayer.testRatio < 0.05) {
-      warnings.push(
-        `surfaces/web test ratio is low (${webLayer.testRatio}; ${webInteractiveTestFiles} interactive test files)`,
-      );
-    }
+  if (webLayer && webLayer.prodNonEmptyLines > 0 && webInteractiveTestFiles === 0) {
+    warnings.push(
+      `surfaces/web lacks interactive DOM/UI tests (0 interactive test files across ${webTestFiles} unit test files; testRatio=${webLayer.testRatio})`,
+    );
   }
 
   return {
