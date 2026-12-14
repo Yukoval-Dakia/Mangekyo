@@ -1,10 +1,10 @@
 import { expect, vi } from 'vitest';
 import { acknowledgeStartedWork, relayPending } from '../../../../kernel/src/work/index.ts';
 import { createToolResultArchive } from '@mangekyo/executor-agent-platform';
-import { learnerInteraction } from '../interactions.ts';
-import { createAgentCheckpointStore } from '@mangekyo/kernel/host-api';
+import { currentPrompt, learnerInteraction } from '../interactions.ts';
+import { createAgentCheckpointStore, type Db } from '@mangekyo/kernel/host-api';
 import { responseFrame, sseResponse, toolCall } from '../../../../executors/teaching/test/chat.ts';
-import { learningToolsMethod, stableId, studioLearner } from '../../core/identity.ts';
+import { learningToolsMethod, stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { openStudio, getSession } from '../sessions.ts';
 import pg from 'pg';
 import { testDatabaseUrl } from '../../../../kernel/test/learner-database.ts';
@@ -14,6 +14,11 @@ import { openStudioTestConfig } from './fixtures/studio-config.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 import { seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
+
+vi.hoisted(() => {
+  vi.stubEnv('MANGEKYO_PACK_DIR', undefined);
+  vi.stubEnv('MANGEKYO_PACK_DISCIPLINE', '物理');
+});
 
 const answers = [{ slotId: 's', path: '', value: { kind: 'text', value: '四' } }];
 const prompt = {
@@ -79,7 +84,7 @@ studioPgTest('MAN-345 不存在、教学未授权、已合并或暂缓的知识�
   }
 });
 
-studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on free text', async db => {
+async function openInteraction(db: Db, ask: (round: number) => Record<string, unknown> | undefined) {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date(2026, 5, 15, 12, 0, 0));
   const config = openStudioTestConfig('man-299-');
@@ -98,22 +103,14 @@ studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on
   const actualFetch = globalThis.fetch;
   const results = new Map<string, string>();
   let round = 0;
-  const conceptId = stableId('interaction', 'addition');
   const mock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     if (!String(url).startsWith(baseUrl)) return actualFetch(url, init);
     const req = JSON.parse(String(init?.body));
     for (const msg of req.messages) if (msg.role === 'tool') results.set(msg.tool_call_id, msg.content);
-    const call = toolCall('ask-' + round, 'ask_learner', {
-      ...prompt,
-      ...(round === 0 && {
-        slots: [{ slotId: 's', fields: [{ kind: 'text' }] }],
-        check: { evaluator: 'discrete', criteria: [{ slotId: 's', value: answers[0]!.value }] },
-      }),
-      ...(round === 1 && { intent: 'probe' }), ...(round === 4 && { intent: 'diagnose', conceptIds: [conceptId] }),
-    });
-    const done = [3, 5].includes(round++);
-    const delta = done ? { content: '我们继续学习加法。' } : { tool_calls: [{ index: 0, ...call }] };
-    return sseResponse(responseFrame(delta, model, done ? 'stop' : 'tool_calls') + 'data: [DONE]\n\n');
+    const args = ask(round);
+    const id = 'ask-' + round++;
+    const delta = args ? { tool_calls: [{ index: 0, ...toolCall(id, 'ask_learner', args) }] } : { content: '我们继续学习。' };
+    return sseResponse(responseFrame(delta, model, args ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n');
   });
   async function runWorker() {
     await relayPending(db, async (_, intent) => {
@@ -127,17 +124,40 @@ studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on
     await runWorker();
     return started.body.id;
   };
+  const respond = (id: string, input: object) => api('POST', '/api/interactions/' + id + '/respond', input);
+  async function dispose() {
+    vi.useRealTimers();
+    mock.mockRestore();
+    await stop();
+    await close();
+    config.close();
+  }
+  return { activity, api, origin, results, runWorker, start, respond, dispose };
+}
+
+studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on free text', async db => {
+  const conceptId = stableId('interaction', 'addition');
+  const { activity, api, origin, results, runWorker, start, respond, dispose } = await openInteraction(db, round =>
+    [3, 5].includes(round) ? undefined : {
+      ...prompt,
+      ...(round === 0 && {
+        slots: [{ slotId: 's', fields: [{ kind: 'text' }] }],
+        check: { evaluator: 'discrete', criteria: [{ slotId: 's', value: answers[0]!.value }] },
+      }),
+      ...(round === 1 && { intent: 'probe' }), ...(round === 4 && { intent: 'diagnose', conceptIds: [conceptId] }),
+    });
   try {
     const turn = await start('first-probe');
     const store = createAgentCheckpointStore(db, studioLearner, turn);
     expect(await store.status(turn), JSON.stringify(await getSession(db, turn))).toBe('suspended');
     const first = await readPrompt(origin, turn);
-    const respond = (id: string, input: object) => api('POST', '/api/interactions/' + id + '/respond', input);
     expect((await respond(first, { skipped: true, answers })).status).toBe(400);
     expect((await respond(first, { answers })).status).toBe(202);
     expect((await respond(first, { answers })).status).toBe(409);
     await runWorker();
-    expect(JSON.parse(results.get('ask-0')!)).toMatchObject({ answers, outcome: 'correct' });
+    expect(JSON.parse(results.get('ask-0')!)).toMatchObject({
+      answers, outcome: 'correct', readableAnswers: [{ control: 'InputSlot', inputKind: 'text', value: '四' }],
+    });
     const second = await readPrompt(origin, turn);
     expect(second).not.toBe(first);
     expect((await respond(second, { skipped: true })).status).toBe(202);
@@ -172,10 +192,85 @@ studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on
     expect(await createAgentCheckpointStore(db, studioLearner, other).status(other)).toBe('abandoned');
     expect((await respond(pending, { answers })).status).toBe(409);
   } finally {
-    vi.useRealTimers();
-    mock.mockRestore();
-    await stop();
-    await close();
-    config.close();
+    await dispose();
   }
 }, { timeout: 20000 });
+
+const structured = (value: object) => ({ kind: 'structured', value });
+const numeric = (value: number | string, unit: string) => ({ kind: 'numeric', value, unit });
+const vectors = { kind: 'vectors', vectors: [{ from: [160, 100], to: [160, 40] }, { from: [160, 100], to: [160, 160] }] };
+const snapshot = { kind: 'sim-snapshot', inputs: { k: 4 }, state: { x: 2 }, elapsedSec: 1 };
+const controls = `<Stack>
+  <Clock name="t" controls/><State name="k" initial={4}/>
+  <ChoiceGroup bindSlot="s" bindPath="/choice">
+    <Choice value="a">甲</Choice><Choice value="b"><Formula expr="x^2"/></Choice>
+  </ChoiceGroup>
+  <OrderList bindSlot="s" bindPath="/order"><OrderItem value="a">写式</OrderItem><OrderItem value="b">读题</OrderItem></OrderList>
+  <MatchBoard bindSlot="s" bindPath="/pairs">
+    <MatchItem id="a" side="left">力</MatchItem><MatchItem id="b" side="right">牛</MatchItem>
+  </MatchBoard>
+  <MatchBoard bindSlot="s" bindPath="/groups" mode="group">
+    <MatchItem id="a" side="left">速度</MatchItem><MatchItem id="b" side="bucket">矢量</MatchItem>
+  </MatchBoard>
+  <Stage viewBox="0 0 320 200">
+    <Point x={t} y={40}/><DrawLayer bindSlot="s" bindPath="/draw" tools="vector"/>
+    <Drag bindSlot="s" bindPath="/drag" bind="u,v"/>
+  </Stage>
+  <Slider bindSlot="s" bindPath="/slider" bind="k" unit="s"/>
+  <Toggle bindSlot="s" bindPath="/toggle" bind="grid"/>
+  <Sim bindSlot="s" bindPath="/sim" bind={["k"]} captureKeys={["x"]}>function onDraw(){}</Sim>
+  <InputSlot bindSlot="s" bindPath="/n" inputKind="numeric" unit="m"/>
+  <InputSlot bindSlot="s" bindPath="/e" inputKind="expr"/>
+  <InputSlot bindSlot="s" bindPath="/c" inputKind="code"/>
+</Stack>`;
+
+studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径还原的语义，未设 check 时不代判', async db => {
+  const data = {
+    choice: structured({ kind: 'selection', ids: ['b', 'a'] }), order: structured({ kind: 'order', ids: ['b', 'a'] }),
+    pairs: structured({ kind: 'pairs', pairs: [['a', 'b']] }), groups: structured({ kind: 'groups', groups: { b: ['a'] } }),
+    draw: structured(vectors), drag: structured({ kind: 'point', x: 4, y: 8 }), slider: numeric(4, 's'),
+    toggle: structured({ kind: 'selection', ids: ['grid'] }), sim: structured(snapshot), n: numeric('2.00', 'm'),
+    e: { kind: 'text', value: 'x+1' }, c: { kind: 'text', value: 'print(3)' },
+  };
+  const rows = Object.entries(data).map(([key, value]) => ({ slotId: 's', path: '/' + key, value }));
+  const fields = rows.map(({ path, value }) => ({ path, kind: value.kind }));
+  const pack = (key: string, slotId: string) => ({
+    promptMkx: '@pack/zj-gaokao-physics-chem-bio/' + key, slots: [{ slotId, fields: [{ kind: 'structured' }] }],
+  });
+  const probes = [
+    { promptMkx: controls, slots: [{ slotId: 's', fields }] }, pack('ray-probe', 'axis'), pack('force-probe', 'forces'),
+  ];
+  const { start, respond, runWorker, results, dispose } = await openInteraction(db, round =>
+    round % 2 === 0 ? { ...probes[round / 2], intent: 'micro_check', fallback: '按图作答' } : undefined);
+  async function submit(index: number, answers: object[]) {
+    const turn = await start('genui-probe-' + index);
+    const mounted = await studioHost(db).snapshot(tx => currentPrompt(tx, turn));
+    expect(mounted, JSON.stringify([...results])).toBeDefined();
+    expect((await respond(mounted!.checkId, { answers })).status).toBe(202);
+    await runWorker();
+    const receipt = JSON.parse(results.get('ask-' + index * 2)!);
+    expect(receipt).toMatchObject({ ok: true, answers, outcome: 'unknown' });
+    expect(await createAgentCheckpointStore(db, studioLearner, turn).status(turn)).toBe('completed');
+    return receipt.readableAnswers;
+  }
+  try {
+    expect(await submit(0, rows)).toMatchObject([
+      { path: '/choice', selected: [{ id: 'b', text: 'x^2' }, { id: 'a', text: '甲' }] },
+      { ordered: [{ id: 'b', text: '读题' }, { id: 'a', text: '写式' }] },
+      { pairs: [{ from: { id: 'a', text: '力' }, to: { id: 'b', text: '牛' } }] },
+      { groups: [{ group: { id: 'b', text: '矢量' }, members: [{ id: 'a', text: '速度' }] }] },
+      { viewBox: '0 0 320 200', drawing: vectors }, { bind: 'u,v', value: { x: 4, y: 8 } },
+      { bind: 'k', value: 4, unit: 's' }, { bind: 'grid', checked: true }, { bind: ['k'], snapshot },
+      { inputKind: 'numeric', value: '2.00', unit: 'm' }, { inputKind: 'expr', value: 'x+1' }, { inputKind: 'code', value: 'print(3)' },
+    ]);
+    const choice = structured({ kind: 'selection', ids: ['b'] });
+    expect(await submit(1, [{ slotId: 'axis', path: '', value: choice }])).toMatchObject([
+      { control: 'ChoiceGroup', selected: [{ id: 'b', text: 'AO 与 ON' }] },
+    ]);
+    expect(await submit(2, [{ slotId: 'forces', path: '', value: structured(vectors) }])).toMatchObject([
+      { control: 'DrawLayer', label: '木块受力图', drawing: vectors },
+    ]);
+  } finally {
+    await dispose();
+  }
+});

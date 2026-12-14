@@ -42,8 +42,21 @@ mkxPresets:
   - id: force-probe
     mode: prompt
     source: |-
-      <InputSlot bindSlot="agent" inputKind="text" placeholder="木块静置在桌面上，向上的支持力由谁施加？填物体名称。"/>
-    fallback: 木块静置在桌面上，向上的支持力由谁施加？填物体名称。
+      <Stack>
+        <Card>木块静止在水平桌面上。以 O 为起点，分别画出木块受到的两个力，箭头长度表示力的大小。</Card>
+        <Stage viewBox="0 0 320 200">
+          <Line x1={20} y1={130} x2={300} y2={130}/>
+          <Repeat var="i" count={14}>
+            <Line x1={30+20*i} y1={130} x2={22+20*i} y2={138} stroke="muted"/>
+          </Repeat>
+          <Rect x={110} y={70} width={100} height={60} fill="none"/>
+          <Point x={160} y={100} r={4}/>
+          <Label x={174} y={104} text="O"/>
+          <Label x={265} y={158} text="桌面"/>
+          <DrawLayer bindSlot="forces" label="木块受力图" tools="vector" maxItems="2" snapGrid="10"/>
+        </Stage>
+      </Stack>
+    fallback: 木块静止在水平桌面上。以木块中心 O 为起点画出它受到的两个力，用箭头方向和长度表示力的方向和大小。
   - id: ray-diagram
     mode: presentation
     source: |-
@@ -58,8 +71,27 @@ mkxPresets:
   - id: ray-probe
     mode: prompt
     source: |-
-      <InputSlot bindSlot="axis" inputKind="text" placeholder="测量入射角时，从入射光线量到哪条辅助线？填名称。"/>
-    fallback: 测量入射角时，从入射光线量到哪条辅助线？填名称。
+      <Stack>
+        <Card>光从 A 经镜面上的 O 反射到 B。入射角是哪两条线的夹角？</Card>
+        <Stage viewBox="0 0 320 180">
+          <Line x1={16} y1={140} x2={304} y2={140}/>
+          <Line x1={160} y1={24} x2={160} y2={140} dash="5 4"/>
+          <Arrow x1={40} y1={60} x2={160} y2={140} stroke="primary"/>
+          <Arrow x1={160} y1={140} x2={280} y2={60} stroke="accent"/>
+          <Label x={34} y={50} text="A"/>
+          <Label x={286} y={50} text="B"/>
+          <Label x={160} y={18} text="N"/>
+          <Label x={160} y={162} text="O"/>
+          <Label x={268} y={162} text="平面镜"/>
+        </Stage>
+        <ChoiceGroup bindSlot="axis" maxSelect="1" label="入射角">
+          <Choice value="a">AO 与镜面</Choice>
+          <Choice value="b">AO 与 ON</Choice>
+          <Choice value="c">AO 与 OB</Choice>
+          <Choice value="d">OB 与 ON</Choice>
+        </ChoiceGroup>
+      </Stack>
+    fallback: 光从左上方 A 射到水平镜面的 O 点，反射到右上方 B，ON 垂直于镜面。入射角是 AO 与镜面、AO 与 ON、AO 与 OB 还是 OB 与 ON 的夹角？
   - id: dynamic-equilibrium
     mode: sim
     periodSeconds: 6
@@ -71,8 +103,6 @@ mkxPresets:
 fastPassPresets:
   - { id: force, evaluator: numeric-equivalence@1, tolerance: 0, significantFigures: 3, unit: N }
   - { id: amount, evaluator: numeric-equivalence@1, tolerance: 0, significantFigures: 3, unit: mol }
-  - { id: support, prompt: force-probe, slotId: agent, expected: { kind: text, value: 桌子 } }
-  - { id: incidence, prompt: ray-probe, slotId: axis, expected: { kind: text, value: 法线 } }
 eventHooks:
   - id: taper
     event: exam.taper_entered

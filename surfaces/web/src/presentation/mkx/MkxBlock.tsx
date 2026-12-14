@@ -145,7 +145,7 @@ function Body({ model, scopeId, streaming, fallback, capture, simple }: BodyProp
         }
       }
     }
-    return compute(model, controlled);
+    return compute(model, controlled, clocks);
   }, [model, values, capture, clocks, initialVars]);
   const published = useRef<Record<string, SymValue>>({});
   const publishing = useRef(false);

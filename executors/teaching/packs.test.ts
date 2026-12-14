@@ -3,9 +3,10 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { SkillRegistry } from '@mangekyo/executor-agent-platform';
+import { validateMkxAssessmentBindings, validateMkxSource } from '@mangekyo/presentation-runtime/mkx';
 import { allowedPackTool, publicPackArguments } from './companion-tools.ts';
 import { expandPreset, parsePack } from './pack-manifest.ts';
-import { gradingParameters, loadPacks, packGuidance, summarizeActivePacks } from './packs.ts';
+import { gradingParameters, loadPacks, packGuidance, packPrompt, summarizeActivePacks } from './packs.ts';
 
 const header = { apiVersion: 'mangekyo.pack/v1', id: 'lab', disciplines: ['science'], version: '1.0.0' };
 const parse = (data: object) => parsePack(JSON.stringify({ ...header, ...data }), {});
@@ -101,6 +102,23 @@ it('② 题面、追问和降级文本在加载及展开时拦截剧透和非法
   expect(() => expandPreset({ ...diagram, fallback: 'file:solution' })).toThrow();
   expect(() => expandPreset({ ...diagram, source: 'blob:asset' })).toThrow();
 });
+
+it.each([['force-probe', 'forces', 'DrawLayer'], ['ray-probe', 'axis', 'ChoiceGroup']])(
+  'MAN-362 %s 图解与结构化控件共享可提交的槽位', (id, slotId, tag) => {
+    const catalog = loadPacks({ MANGEKYO_PACK_DISCIPLINE: '物理' });
+    const { key, slots } = catalog.presets.find(entry => entry.preset.id === id)!;
+    expect(slots).toEqual([{ slotId, schemaVersion: '1', fields: [{ path: '', kind: 'structured' }] }]);
+    const expanded = packPrompt({ promptMkx: '@pack/' + key, slots }, catalog);
+    expect(expanded).not.toHaveProperty('check');
+    const result = validateMkxSource(String(expanded.promptMkx), { mode: 'prompt', declaredSlots: slots! });
+    if (!result.ok) throw Error(result.error);
+    expect(validateMkxAssessmentBindings(result.doc, slots!).ok).toBe(true);
+    const stack = result.doc.children.find(n => n.kind === 'element')!;
+    const children = stack.children.filter(n => n.kind === 'element');
+    const stage = children.find(n => n.tag === 'Stage')!;
+    expect([...children, ...stage.children]).toContainEqual(expect.objectContaining({ tag, attrs: expect.objectContaining({ bindSlot: slotId }) }));
+  },
+);
 
 it('③ 外源禁止追加用途或读取冻结、已擦除内容', () => {
   for (const change of [{ purpose: ['teaching'] }, { memoryHold: true }, { includeErased: true }, { turnOnly: false }])
