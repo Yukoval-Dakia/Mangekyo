@@ -19,7 +19,6 @@ import { usePresetTransition } from './transition.ts';
 import './mkx.css';
 
 export interface MkxBlockProps extends CaptureProps, MkxMetadata {
-  mode?: MkxOptions['mode'];
   textOnly?: boolean;
   source: string;
   streaming?: boolean | undefined;
@@ -205,7 +204,9 @@ export function MkxBlock(props: MkxBlockProps) {
   const model = useMemo(() => simple && mode === 'presentation' ? undefined :
     prepare(source, { streaming, mode, ...(declaredSlots && { declaredSlots }) }), [simple, source, streaming, mode, declaredSlots]);
   const heading = mkxSummary(title);
-  const description = mkxSummary(fallback) || heading || '（互动图解）';
+  // Prompt summaries are already projected from the visible stem. Metadata
+  // filtering would drop valid math, and re-parsing could expand folded notes.
+  const description = (mode === 'prompt' ? fallback?.trim() : mkxSummary(fallback)) || heading || '（互动图解）';
   if (!model) return <p className="mkx-fallback">{description}</p>;
 
   const body = <Body key={capture || model.hasClock ? JSON.stringify([key, source, !!capture?.readOnly]) : key}
@@ -215,7 +216,9 @@ export function MkxBlock(props: MkxBlockProps) {
     <article className="mkx" data-capture={capture && mode} data-measure={model.measure} data-mkx-id={id}
       data-sym-scope={key} aria-busy={streaming}>
       {heading && <h3>{renderMathRuns(heading, simple)}</h3>}
-      {capture && <p className={simple ? 'mkx-fallback' : 'visually-hidden'}>{stripMkxToFallback(description)}</p>}
+      {capture && <p className={simple ? 'mkx-fallback' : 'visually-hidden'}>
+        {mode === 'prompt' ? description : stripMkxToFallback(description)}
+      </p>}
       {model.hasClock && capture?.readOnly && mode === 'prompt' && <small>图示按初始时刻显示。</small>}
       {scope || scopeId ? body : <PageDocStateProvider scopeId={key}>{body}</PageDocStateProvider>}
     </article>

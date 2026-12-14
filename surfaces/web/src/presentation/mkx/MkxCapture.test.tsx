@@ -456,3 +456,36 @@ it('MAN-363 未选足或清空画布后禁止提交，已交的图解和选择�
   expect(find('[data-state="skipped"]').textContent).toContain(prompt.fallback);
   expect(find('button, .mkx')).toBeNull();
 });
+
+it.each(['auto', 'simple'] as const)('MAN-368 %s 朗读与精简题干保留数学表达式', async visualMode => {
+  const task = '求满足 $x<5$ 的整数，再计算下式。';
+  const fallback = task + ' $2^{3}$';
+  const source = `<Stack><Card>${task}</Card><Formula expr="2^{3}"/><InputSlot bindSlot="s" inputKind="text"/></Stack>`;
+  await show(source, { mode: 'prompt', visualMode, fallback });
+  expect(find('article > p').textContent).toBe(fallback);
+});
+
+it.each(['auto', 'simple'] as const)('MAN-368 %s 用公开题干和画布参照独立输入矢量', async visualMode => {
+  const fallback = '从 O (30, 50) 出发，按所选方向画一支箭头。';
+  const source = '<Stack><Card>' + fallback + '</Card>' + stage('<Point x={30} y={50}/><Point visible={0} x={11} y={22}/>' +
+    '<Point x={12} y={23} fill="none"/><Point x={13} y={24} stroke="none"/>' +
+    '<Point x={75} y={65}/><Rect x={60} y={55} width={30} height={20} fill="primary"/>' +
+    '<Point x={15} y={26} fill="accent"/>' +
+    '<DrawLayer bindSlot="s" tools="vector"/>') + '</Stack>';
+  const prompt = { ...question(source), fallback, ...(visualMode === 'simple' && { visualMode }) };
+  mounted = await mountComponent(<Interaction prompt={prompt} onDone={report} />);
+  expect(find('article > p').textContent).toBe(fallback);
+  expect(Boolean(find('svg'))).toBe(visualMode === 'auto');
+  const guide = find('fieldset').textContent;
+  expect(guide).toContain('(0, 0)');
+  for (const point of ['(75, 65)', '(15, 26)', '(11, 22)', '(12, 23)', '(13, 24)']) {
+    expect(mounted.container.textContent).not.toContain(point);
+  }
+  await input('input[aria-label="x 坐标"]', '30');
+  await input('input[aria-label="y 坐标"]', '50');
+  await clickElement(button('添加起点'));
+  await input('input[aria-label="x 坐标"]', '90');
+  await clickElement(button('添加终点'));
+  expect(find('details').textContent).toContain('30,50 → 90,50');
+  expect(button('提交回答').disabled).toBe(false);
+});

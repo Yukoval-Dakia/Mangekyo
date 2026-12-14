@@ -27,17 +27,17 @@ const pathSchema = {
 };
 const examples = [
   {
-    promptMkx: '<Stack><Card>点向哪边移动？</Card><Clock name="t" to={4} controls/>' +
+    promptMkx: '<Stack><Card>点沿水平线从刻度 20 移到 180，刻度从左往右递增。请选择移动方向。</Card><Clock name="t" to={4} controls/>' +
       '<Stage viewBox="0 0 200 60"><Point x={20+40*t} y={30}/></Stage>' +
       '<ChoiceGroup bindSlot="dir" maxSelect="1"><Choice value="a">左</Choice><Choice value="b">右</Choice></ChoiceGroup></Stack>',
-    fallback: '播放动画，判断点向左还是向右移动。', intent: 'micro_check',
+    intent: 'micro_check',
     slots: [{ slotId: 'dir', fields: [{ kind: 'structured' }] }],
   },
   {
-    promptMkx: '<Stack><Card>把半径调到直径为 10 cm。</Card><State name="r" initial={2}/>' +
+    promptMkx: '<Stack><Card>用滑块或输入数值调整圆的半径，使直径为 10 cm。</Card><State name="r" initial={2}/>' +
       '<Stage viewBox="0 0 120 120"><Circle cx={60} cy={60} r={5*r}/></Stage>' +
       '<Slider bind="r" min={1} max={10} unit="cm" bindSlot="s" label="半径"/></Stack>',
-    fallback: '用滑块调节圆的半径，使直径为 10 cm。', intent: 'micro_check',
+    intent: 'micro_check',
     slots: [{ slotId: 's', fields: [{ kind: 'numeric' }] }],
     check: { evaluator: 'discrete', criteria: [{ slotId: 's', value: { kind: 'numeric', value: 5, unit: 'cm' } }] },
   },
@@ -77,12 +77,16 @@ const hints = {
   binding: ['slots', '控件 bindSlot、bindPath 和输出类型须与 slots 中的 slotId、path、kind 一一匹配。未写 bindPath 时用 path: ""。'],
   markup: ['promptMkx', '请检查 MKX 标签闭合与属性，限 8 KiB。DrawLayer 放在 Stage 内，InputSlot 需 inputKind，作答控件均需 bindSlot。'],
   unsafe: ['promptMkx', '请从题面移除答案、解析、判分信息、外链或不安全内容。核验只写在 check 中。'],
-  fallback: ['fallback', '请用 1 至 1000 字的纯文本写完整题意，不含标签、外链、答案或解析。'],
+  fallback: ['fallback', '请省略 fallback，把纯文本题干写进可见的 Card。'],
+  stem: ['promptMkx', '请在 Stack 内用常显 Card 写 1 至 1000 字可独立作答的题干，含已知条件、参照物、操作和任务。' +
+    '把题干移出 Repeat、Tabs、Stepper 和条件显示区域。绘图循环可保留在 Stage 内。' +
+    '请将插值、SymVal 和动态或格式化的 Metric 换成含单位的明确已知值。展开的 Fold 和复杂公式请改用静态文字。' +
+    '行内和独立公式只写可见算式，去掉 TeX 注释和隐藏内容。'],
   check: ['check', 'check.criteria 须逐项匹配 slots 的 slotId、path 和 value.kind，未写 bindPath 时用 path: ""。无标准答案请省略 check。'],
   conceptIds: ['conceptIds', '知识点可能未打开、未获教学授权、已合并或已暂缓。仅传最多四个已打开且获准的不同知识点 ID，或省略 conceptIds。'],
   unknown: ['promptMkx', '未找到该 @pack/ 追问模板。请使用当前学科列出的模板名或直接提供 MKX。'],
   sealed: ['check', '预设追问模板不可自带 check，请删除 check 后重试。'],
-  args: ['arguments', '请按示例提供 promptMkx、fallback、intent 和 slots，skippable 只能是布尔值。'],
+  args: ['arguments', '请按示例提供 promptMkx、intent 和 slots，skippable 只能是布尔值。'],
 } as const;
 
 function invalidArgs(issue: keyof typeof hints, repair?: LearnerPromptError['repair']) {
@@ -97,7 +101,15 @@ const interactiveAgents = new Set(['companion', 'intro-diagnostic']);
 const stale = () => new RequestError(409, '这次追问已结束，请继续对话。');
 const storedPrompt = (raw: unknown) => {
   const rec = optionalRecord(raw);
-  return rec && 'prompt' in rec ? rec.prompt : raw;
+  const { promptSummary, ...input } = optionalRecord(rec && 'prompt' in rec ? rec.prompt : raw) ?? {};
+  try {
+    return parseLearnerPrompt(input, promptSummary);
+  } catch (error) {
+    // A pre-upgrade suspension may contain only a bare control and an untrusted
+    // fallback. Keep its response/skip path alive without replaying that draft.
+    if (!(error instanceof LearnerPromptError) || error.issue !== 'stem' || !input.fallback) throw error;
+    return parseLearnerPrompt(input, '这道旧追问没有可核对的文字题干。若条件不足，请让同伴重新出题。');
+  }
 };
 const storedTurnState = (raw: unknown) => {
   const rec = optionalRecord(raw);
@@ -110,7 +122,10 @@ export function learnerInteraction(db: Db, session: string, turn: string, simple
   let readState: (() => unknown) | undefined;
   const tool: ToolSpec = {
     name: 'ask_learner', label: '等你回答', access: 'serial', journaled: false, maxCallsPerTurn: 2,
-    description: '在当前对话即时追问，最多两次。自评、信心用 self_check。fallback 给出完整纯文本题意，不泄题。仅引用已打开的知识点。' +
+    description: '在当前对话即时追问，最多两次。自评、信心用 self_check。仅引用已打开的知识点。' +
+      '把完整题干写在 Stack 内常显的 Card 纯文本中（共 1 至 1000 字），精简、朗读和回看共用它，请省略 fallback。' +
+      '不看图也能独立作答：写清已知条件、参照物、单位、操作和任务。画图给出坐标系、已知点坐标和输入方法。' +
+      '保留题设明确给定的信息，待推断关系、结论、提示和判据不得写入公开文字、图形、标签或初值。' +
       '按题意用 GenUI 4.5 图题合一。<Stage> 内用 <Axes>、<Curve>、<Repeat>、<Label>、<Arrow>、<Drag>、<DrawLayer>，' +
       '搭配 <Formula> 或 <Clock>。作答控件都写 bindSlot。structured 用 <ChoiceGroup>（Choice value）、<OrderList>（OrderItem value）、' +
       '<MatchBoard>（MatchItem id 和 side）、<DrawLayer>、二维 <Drag bindSlot>、<Toggle bindSlot>、<Sim bindSlot>（须 captureKeys）。' +
@@ -119,9 +134,10 @@ export function learnerInteraction(db: Db, session: string, turn: string, simple
       '私有 check.criteria 按 slots 字段顺序提供。fields 和 criteria 的 path 与 bindPath 一致，未写时省略或传 ""。示例\n' +
       examples.map(example => JSON.stringify(example)).join('\n'),
     parameters: {
-      type: 'object', additionalProperties: false, required: ['promptMkx', 'fallback', 'intent', 'slots'],
+      type: 'object', additionalProperties: false, required: ['promptMkx', 'intent', 'slots'],
       properties: {
-        promptMkx: text, fallback: text, intent: { type: 'string', enum: intents }, skippable: { type: 'boolean' },
+        promptMkx: text, fallback: { ...text, description: '旧调用兼容字段，请省略。' },
+        intent: { type: 'string', enum: intents }, skippable: { type: 'boolean' },
         conceptIds: { type: 'array', maxItems: 4, items: text },
         slots: { type: 'array', minItems: 1, maxItems: 4, items: {
           type: 'object', required: ['slotId', 'fields'],
@@ -143,11 +159,15 @@ export function learnerInteraction(db: Db, session: string, turn: string, simple
       },
     },
     async execute(args, ctx) {
-      let expanded;
+      let checkpoint;
       let prompt;
       try {
-        expanded = packPrompt(normalizePrompt(args));
-        prompt = parseLearnerPrompt(expanded);
+        // Remove the model's draft before host expansion. Only the host can supply
+        // an authored summary. Otherwise the parser projects the visible MKX stem.
+        const { fallback, ...input } = args;
+        const { fallback: authored, ...expanded } = packPrompt(normalizePrompt(input));
+        prompt = parseLearnerPrompt({ ...expanded, fallback }, authored);
+        checkpoint = { ...expanded, promptSummary: prompt.fallback };
       } catch (error) {
         if (error instanceof LearnerPromptError) return invalidArgs(error.issue, error.repair);
         if (error instanceof PackPromptError) return invalidArgs(error.issue);
@@ -160,7 +180,7 @@ export function learnerInteraction(db: Db, session: string, turn: string, simple
         return {
           kind: 'suspended',
           interaction: { id, simple },
-          checkpoint: turnState !== undefined ? { prompt: expanded, turnState } : expanded,
+          checkpoint: turnState !== undefined ? { prompt: checkpoint, turnState } : checkpoint,
         };
       } catch (error) {
         if (error instanceof RequestError || isFactUnavailableOrDenied(error)) return invalidArgs('conceptIds');
@@ -195,7 +215,7 @@ export async function currentPrompt(tx: ReadTransaction, turnId: string): Promis
   if (!row || !interactiveAgents.has(row.agentId)) return;
   const { request } = row.payload as PendingTurn;
   if (typeof request?.interaction?.id !== 'string') return;
-  const { promptMkx, fallback, slots, skippable } = parseLearnerPrompt(storedPrompt(request.checkpoint));
+  const { promptMkx, fallback, slots, skippable } = storedPrompt(request.checkpoint);
   return {
     checkId: request.interaction.id, promptMkx, fallback, slots, skippable,
     ...(request.interaction.simple === true && { visualMode: 'simple' as const }),
@@ -218,7 +238,7 @@ export async function respondToInteraction(
   const row = await host.snapshot(tx => readAgentSuspension(tx, { interactionId: checkId }));
   if (!row || !interactiveAgents.has(row.agentId) || !await authorize(row.sessionId, row.turnId)) throw stale();
   const pending = row.payload as PendingTurn;
-  const prompt = parseLearnerPrompt(storedPrompt(pending.request.checkpoint));
+  const prompt = storedPrompt(pending.request.checkpoint);
   const { conceptIds, intent, fallback } = prompt;
   let result;
   try {

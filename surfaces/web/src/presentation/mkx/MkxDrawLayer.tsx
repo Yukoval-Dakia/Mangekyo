@@ -37,6 +37,14 @@ export function MkxDrawLayer(props: DrawProps) {
   </div>;
 }
 
+// Reference points belong in the public stem. SVG geometry may be occluded
+// or part of the task itself, so describe only the coordinate system here.
+function CoordinateGuide({ box }: { box: Box }) {
+  return <small>
+    画布左上角为 ({box.x}, {box.y})，x 向右增至 {box.x + box.width}，y 向下增至 {box.y + box.height}。
+  </small>;
+}
+
 function Editor({ node, scene, active, box, marker, render, visible }: DrawProps & { active: MkxElement; visible: boolean }) {
   const [selected, choose] = useState<Tool>();
   const [pending, setPending] = useState<Point[]>([]);
@@ -147,6 +155,7 @@ function Editor({ node, scene, active, box, marker, render, visible }: DrawProps
             setError('');
           }}>{labels[t]}</button>)}
       </div>
+      {!pin && scene.capture?.mode === 'prompt' && <CoordinateGuide box={box} />}
       <small>{grid ? '吸附间距 ' + grid + '。' : ''}逐点添加，切换作答类型前请先清空。</small>
       {pin ? <div className="mkx-choices" onKeyDown={navigate}>{ports.map(({ point, pin, label }, i) =>
         <button key={String(pin)} type="button" disabled={full} onClick={() => add(point)}>

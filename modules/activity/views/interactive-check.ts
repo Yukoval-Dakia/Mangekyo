@@ -5,7 +5,8 @@ import {
 import { fitsAssessmentAnswerBudget } from '@mangekyo/module-content/views/assessment-budget';
 import { choice } from '@mangekyo/module-content/views/parse';
 import {
-  forbiddenMkxAssessmentText, validateMkxAssessmentBindings, validateMkxSource, type MkxAttributeRepair,
+  forbiddenMkxAssessmentText, mapDollarMath, MKX_LAYOUT_TAGS, parseInline, validateMkxAssessmentBindings, validateMkxSource,
+  type MkxAttributeRepair, type MkxNode,
 } from '@mangekyo/presentation-runtime/mkx';
 import { matchesFrozenValue } from '../slots/workbook/question-scoring.ts';
 import { answerValue } from './assessment-values.ts';
@@ -40,7 +41,7 @@ function answersFor(slots: readonly AnswerSlot[], raw: unknown) {
 function summary(raw: unknown) {
   const text = nonEmptyText(raw, '纯文本追问');
   if (!isStorable(text) || text.length > 1000 || forbiddenMkxAssessmentText(text) ||
-      isSpoilerMarkup(text) || /<\/?\w/.test(text)) invalid();
+      isSpoilerMarkup(text) || mapDollarMath(text, part => /<\/?\w/.test(part), () => false).some(Boolean)) invalid();
   return text;
 }
 
@@ -51,7 +52,121 @@ export function classroomCheckSummary(prompt: string, title: string) {
   return '课堂随堂练习';
 }
 
-type PromptIssue = 'fieldPath' | 'criterionPath' | 'slots' | 'binding' | 'markup' | 'unsafe' | 'fallback' | 'check' | 'conceptIds';
+// Check each run at the same dollar boundaries as the renderer, before joining
+// labels and prose. Neither TeX comments nor invisible arguments are public.
+function checkVisibleTex(source: string) {
+  const command = /\\(?!(?:frac|sqrt|times|div|cdot|pm|leq?|geq?|neq|pi|sum|int|sin|cos|tan|ln|log|text|mathrm)\b|[%,])/;
+  if (/(?<!\\)%|[$#]/.test(source) || command.test(source)) invalid();
+}
+
+function visibleRun(value: string, attribute = false) {
+  mapDollarMath(value, plain => {
+    // Text attributes interpolate outside math. TeX braces belong to the span.
+    if (attribute && /\{[^{}]+\}/.test(plain)) invalid();
+  }, span => {
+    const width = span.startsWith('$$') ? 2 : 1;
+    checkVisibleTex(span.slice(width, -width));
+  });
+  return value;
+}
+
+function staticFormula(expr: unknown) {
+  if (typeof expr !== 'string' || !expr.trim()) invalid();
+  const source = expr.trim().replace(/\\\\(?=[A-Za-z])/g, '\\').replace(/[\r\n]+/g, ' ');
+  if (/\{\{|[=+*/-]\{/.test(source)) invalid();
+  checkVisibleTex(source);
+  return '$' + source + '$';
+}
+
+// Only unconditional, visible content can supply the shared question.
+function promptSummary(nodes: readonly MkxNode[]) {
+  const parts: string[] = [];
+  const placeholders: string[] = [];
+  let dataParts = 0;
+  function addAttribute(value: unknown) {
+    if (value === undefined) return;
+    if (typeof value !== 'string') invalid();
+    if (value.trim()) parts.push(visibleRun(value, true).trim());
+  }
+  function visit(children: readonly MkxNode[], root = false) {
+    for (const node of children) {
+      if (node.kind === 'expr') invalid();
+      if (node.kind === 'text') {
+        // Document-level runs are only mounted alongside inline markup.
+        if (root && node.text.trim()) invalid();
+        const visible = parseInline(node.text, { mkx: true })
+          .filter(part => part.kind !== 'note').map(part => visibleRun(part.text)).join('').trim();
+        if (visible) parts.push(visible);
+        continue;
+      }
+      if (node.kind !== 'element') continue;
+      const { tag, attrs } = node;
+      const visibility = typeof attrs.visible === 'object' ? attrs.visible.expr.trim() : attrs.visible;
+      if (visibility === '0' || visibility === 'false') continue;
+      const fixed = visibility === undefined || visibility === true || visibility === 'true' || visibility === '1';
+      if (tag === 'Repeat' || tag === 'Tabs' || tag === 'Stepper') {
+        // The scene decides which children mount and how many times. Reject
+        // any stem fragment here instead of guessing or publishing every branch.
+        const start = parts.length;
+        const inputs = placeholders.length;
+        visit(node.children);
+        if (parts.length !== start) invalid();
+        placeholders.length = inputs;
+        continue;
+      }
+      if (tag === 'InputSlot' && fixed && typeof attrs.placeholder === 'string') placeholders.push(attrs.placeholder);
+      if (!MKX_LAYOUT_TAGS.includes(tag) || ['Clock', 'Slider', 'Toggle', 'Preset'].includes(tag)) continue;
+      if (!fixed) invalid();
+      if (tag === 'SymVal') invalid();
+      if (tag === 'Sym') {
+        if (node.children.some(child => child.kind !== 'text')) invalid();
+        visit(node.children);
+        continue;
+      }
+      if (tag === 'Formula') {
+        parts.push(staticFormula(attrs.expr));
+        dataParts++;
+        continue;
+      }
+      if (tag === 'Metric') {
+        // MkxLayout may round the value or render children instead. Only copy
+        // literal readouts, never the unrounded source or unused children.
+        if (typeof attrs.value !== 'string' || !attrs.value.trim() || attrs.compact || attrs.precision !== undefined) invalid();
+        const start = parts.length;
+        addAttribute(attrs.label ?? attrs.title);
+        addAttribute(attrs.value);
+        addAttribute(attrs.unit);
+        addAttribute(attrs.delta);
+        dataParts += parts.length - start;
+        continue;
+      }
+      if (tag === 'Fold') {
+        addAttribute(attrs.summary ?? attrs.title ?? attrs.label);
+        if (attrs.open !== undefined) invalid();
+        continue;
+      }
+      if (tag === 'Card' || tag === 'Callout') {
+        if (attrs.title || attrs.label) addAttribute(attrs.icon);
+        addAttribute(attrs.title ?? attrs.label);
+        addAttribute(attrs.subtitle);
+      } else if (tag === 'Compare') {
+        addAttribute(attrs.before);
+        addAttribute(attrs.after);
+      } else if (!['Stack', 'Row', 'Split', 'Grid', 'Timeline', 'Tab', 'Step'].includes(tag)) invalid();
+      visit(node.children);
+    }
+  }
+  visit(nodes, true);
+  if (parts.length === dataParts) {
+    if (!placeholders.some(text => text.trim())) invalid();
+    parts.push(...placeholders.map(text => visibleRun(text)));
+  }
+  const stem = parts.reduce((s, part) => s && !/^[，。！？；、：]/.test(part) ? s + ' ' + part : s + part, '');
+  if (/\[\[artifact:/i.test(stem)) invalid();
+  return summary(visibleRun(stem));
+}
+
+type PromptIssue = 'stem' | 'fieldPath' | 'criterionPath' | 'slots' | 'binding' | 'markup' | 'unsafe' | 'fallback' | 'check' | 'conceptIds';
 
 export class LearnerPromptError extends Error {
   constructor(readonly issue: PromptIssue, readonly repair?: MkxAttributeRepair) {
@@ -74,7 +189,8 @@ function promptCheck(raw: unknown, slots: readonly AnswerSlot[]) {
   return { evaluator, ...(evaluator !== 'none' && criteria && { criteria }) };
 }
 
-export function parseLearnerPrompt(input: unknown) {
+// The second argument belongs to the host, outside the model's tool arguments.
+export function parseLearnerPrompt(input: unknown, publicSummary?: unknown) {
   const row = strictRecord(input, '即时追问', ['promptMkx', 'slots', 'intent', 'conceptIds', 'fallback', 'skippable', 'check']);
   const promptMkx = parsePart('markup', () => nonEmptyText(row.promptMkx, '追问'));
   const slots = parsePart('slots', () => assessmentSlots(row.slots));
@@ -94,9 +210,14 @@ export function parseLearnerPrompt(input: unknown) {
   }
   if (!validated.doc.complete) throw new LearnerPromptError('markup');
   if (!validateMkxAssessmentBindings(validated.doc, slots).ok) throw new LearnerPromptError('binding');
+  // Old tool calls still carry a draft. Validate its format but never publish it.
+  if (row.fallback !== undefined) parsePart('fallback', () => summary(row.fallback));
   if (row.skippable !== undefined && typeof row.skippable !== 'boolean') invalid();
   return {
-    promptMkx, slots, fallback: parsePart('fallback', () => summary(row.fallback)),
+    promptMkx, slots,
+    fallback: publicSummary === undefined
+      ? parsePart('stem', () => promptSummary(validated.doc.children))
+      : parsePart('fallback', () => summary(publicSummary)),
     skippable: row.skippable !== false && validated.skippable !== false,
     intent: choice(row.intent, intents, '意图'), conceptIds: parsePart('conceptIds', () => concepts(row.conceptIds ?? [])),
     check: parsePart('check', () => promptCheck(row.check, slots)),

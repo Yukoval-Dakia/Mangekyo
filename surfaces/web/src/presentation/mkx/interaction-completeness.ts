@@ -47,7 +47,7 @@ function hint(field: Field, value: unknown, control?: Control): string | undefin
     case 'DrawLayer': {
       const ports = data.kind === 'circuit' && control?.parent ? terminals({ node: control.parent, scene: { vars: {} } }) : [];
       const { points, edges } = readDrawing(data, ports);
-      return points.length || edges.length ? undefined : '请先在图中完成作图';
+      return points.length || edges.length ? undefined : '请先完成作图';
     }
     case 'Drag': {
       const valid = field.kind === 'numeric' ? numeric(value) :

@@ -27,32 +27,104 @@ const context = { round: 0, step: 1, callId: 'ask', priorRead: Promise.resolve()
 const slots = (path?: unknown, kind = 'text') => [{ slotId: 's', fields: [{ kind, ...(path !== undefined && { path }) }] }];
 const value = { kind: 'text', value: '私有样本' };
 const args = {
-  promptMkx: '<InputSlot bindSlot="s" inputKind="text"/>', fallback: '请给出一个例子。', intent: 'micro_check',
+  promptMkx: '<Stack>请给出一个例子。<InputSlot bindSlot="s" inputKind="text"/></Stack>', fallback: '请给出一个例子。', intent: 'micro_check',
   slots: slots(), check: { evaluator: 'discrete', criteria: [{ slotId: 's', value }] },
 };
 
 it('MAN-345 工具示例可直接调用，省略路径和版本时保存规范检查点，不改写原参数', async () => {
   const agent = interaction();
   const { tool } = agent;
-  const example = JSON.parse(tool.description.split('\n').at(-1)!);
   expect(tool.maxCallsPerTurn).toBe(2);
-  expect(validateToolSpecArgs(tool, example)).toBeNull();
-  expect(await tool.execute(example, context)).toMatchObject({ kind: 'suspended', checkpoint: example });
+  const examples = tool.description.split('\n').filter(line => line.startsWith('{'));
+  expect(examples.length).toBeGreaterThan(0);
+  for (const line of examples) {
+    const example = JSON.parse(line);
+    expect(validateToolSpecArgs(tool, example)).toBeNull();
+    expect(await tool.execute(example, context)).toMatchObject({ kind: 'suspended', checkpoint: example });
+  }
   const original = structuredClone(args);
+  const poisoned = await tool.execute({ ...args, fallback: '额外结论' }, context);
+  expect(JSON.stringify(poisoned)).not.toContain('额外结论');
+  expect(await tool.execute({ ...args, promptSummary: '私有样本' }, context)).toMatchObject({ isError: true });
+  expect(poisoned).toMatchObject({ kind: 'suspended', checkpoint: { promptSummary: args.fallback } });
   expect(validateToolSpecArgs(tool, args)).toBeNull();
   agent.bindState(() => ({ round: 1 }));
   const answers = [{ slotId: 's', path: '', value }];
-  const canonical = { ...args, slots: [{ ...slots('')[0], schemaVersion: '1' }], check: { ...args.check, criteria: answers } };
+  const { fallback, ...input } = args;
+  const canonical = { ...input, slots: [{ ...slots('')[0], schemaVersion: '1' }], check: { ...args.check, criteria: answers } };
   expect(await tool.execute(args, context)).toEqual(expect.objectContaining({
-    kind: 'suspended', checkpoint: { prompt: canonical, turnState: { round: 1 } },
+    kind: 'suspended', checkpoint: { prompt: { ...canonical, promptSummary: fallback }, turnState: { round: 1 } },
   }));
   expect(args).toEqual(original);
   expect(evaluateResponse(parseLearnerPrompt(canonical), { answers }).outcome).toBe('correct');
 });
 
+it('MAN-368 挂起保留常显公式，条件分支和动态源码不能补进公开摘要', async () => {
+  const { tool } = interaction();
+  const ask = (expr: string) => tool.execute({
+    intent: 'micro_check', slots: slots('', 'numeric'),
+    promptMkx: `<Stack><Card>计算下式的值。</Card><Formula expr="${expr}"/>` +
+      '<Formula visible={0} expr="8"/><InputSlot bindSlot="s" inputKind="numeric"/></Stack>',
+  }, context);
+  expect(await ask('2^3')).toMatchObject({ kind: 'suspended', checkpoint: { promptSummary: '计算下式的值。 $2^3$' } });
+  for (const expr of ['{{PRIVATE_EXPR}}', 'x={PRIVATE_EXPR}', '2%PRIVATE_EXPR', '\\phantom{PRIVATE_EXPR}']) {
+    const result = await ask(expr);
+    if (typeof result === 'string' || !('content' in result)) throw Error('Expected invalid_args');
+    expect(JSON.parse(result.content)).toMatchObject({ code: 'invalid_args', field: 'promptMkx' });
+    expect(result.content).not.toContain('PRIVATE_EXPR');
+  }
+});
+
+it('MAN-368 行内数学不能通过精简题干或回执公开隐藏参数', async () => {
+  const { tool } = interaction();
+  for (const source of [
+    '<Card>求值 $\\phantom{42}$。</Card>',
+    '<Card title="计算 $$\\hphantom{42}$$">写出结果。</Card>',
+    '<Card>:mark[$\\color{white}{42}$]{kind=key}求值。</Card>',
+    '<Card>求值。<Metric value="$1%42$"/></Card>',
+    '<Card subtitle="$\\frac{1}{\\phantom{42}}$">求值。</Card>',
+  ]) {
+    const promptMkx = '<Stack>' + source + '<InputSlot bindSlot="s" inputKind="text"/></Stack>';
+    const input = { promptMkx, intent: args.intent, slots: [{ ...slots('')[0], schemaVersion: '1' }] };
+    expect(() => parseLearnerPrompt(input)).toThrow(expect.objectContaining({ issue: 'stem' }));
+    const result = await tool.execute(input, context);
+    if (typeof result === 'string' || !('content' in result)) throw Error('Expected invalid_args');
+    expect(JSON.parse(result.content)).toMatchObject({ code: 'invalid_args', field: 'promptMkx' });
+    expect(result.content).not.toContain('42');
+  }
+});
+
+it('MAN-368 非常显的题干条件不能静默丢失，改写为已知值后恢复挂起', async () => {
+  const { tool } = interaction();
+  const ask = (card: string) => tool.execute({
+    ...args, promptMkx: `<Stack>${card}<InputSlot bindSlot="s" inputKind="text"/></Stack>`,
+  }, context);
+  for (const card of [
+    '<Repeat var="i" count={1}><Card>已知半径为 5 cm。</Card></Repeat><Card>求直径。</Card>',
+    '<Repeat var="i" count={2}><Row><Repeat var="j" count={1}>PRIVATE_RADIUS</Repeat></Row></Repeat><Card>求直径。</Card>',
+    '<Tabs><Tab label="条件"><Card>PRIVATE_RADIUS</Card></Tab></Tabs><Card>求直径。</Card>',
+    '<Card visible={1+1}>PRIVATE_RADIUS</Card><Card>求直径。</Card>',
+    '<Card>已知半径为 {2+3} cm，求直径。</Card>',
+    '<Card title={PRIVATE_RADIUS}>求直径。</Card>',
+    '<Card subtitle="半径 {PRIVATE_RADIUS} cm">求直径。</Card>',
+    '<Card>已知半径为 <SymVal id="PRIVATE_RADIUS"/> cm，求直径。</Card>',
+    '<Card>半径 <Metric value={PRIVATE_RADIUS} unit="cm"/>，求直径。</Card>',
+    '<Card>半径 <Metric value="5" unit="{PRIVATE_RADIUS}"/>，求直径。</Card>',
+    '<Card>半径 <Metric value="5.432" precision={1}/>，求直径。</Card>',
+  ]) {
+    const result = await ask(card);
+    if (typeof result === 'string' || !('content' in result)) throw Error('Expected invalid_args');
+    expect(JSON.parse(result.content)).toMatchObject({ code: 'invalid_args', field: 'promptMkx' });
+    expect(result.content).not.toMatch(/PRIVATE_RADIUS|2\+3|私有样本/);
+  }
+  const stem = '已知半径为 5 cm，求直径。';
+  const drawing = '<Stage><Repeat var="i" count={3}><Point x={i*10} y={5}/></Repeat></Stage>';
+  expect(await ask(`<Card>${stem}</Card>${drawing}`)).toMatchObject({ kind: 'suspended', checkpoint: { promptSummary: stem } });
+});
+
 it('显式 bindPath 与字段和核验严格匹配，保留 RFC 6901 转义', async () => {
   const path = '/a~1b/~0';
-  const promptMkx = '<InputSlot bindSlot="s" bindPath="/a~1b/~0" inputKind="text"/>';
+  const promptMkx = '<Stack>请给出一个例子。<InputSlot bindSlot="s" bindPath="/a~1b/~0" inputKind="text"/></Stack>';
   const check = { evaluator: 'discrete', criteria: [{ slotId: 's', path, value }] };
   const result = await interaction().tool.execute({ ...args, promptMkx, check, slots: slots(path) }, context);
   expect(result).toMatchObject({ kind: 'suspended', checkpoint: { slots: slots(path), check } });

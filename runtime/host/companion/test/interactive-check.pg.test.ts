@@ -225,7 +225,7 @@ studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on
   const conceptId = stableId('interaction', 'addition');
   const { activity, api, origin, results, runWorker, start, respond, dispose } = await openInteraction(db, round =>
     [3, 5].includes(round) ? undefined : {
-      ...prompt,
+      ...prompt, fallback: '请填四。',
       ...(round === 0 && {
         slots: [{ slotId: 's', fields: [{ kind: 'text' }] }],
         check: { evaluator: 'discrete', criteria: [{ slotId: 's', value: answers[0]!.value }] },
@@ -368,7 +368,7 @@ const structured = (value: object) => ({ kind: 'structured', value });
 const numeric = (value: number | string, unit: string) => ({ kind: 'numeric', value, unit });
 const vectors = { kind: 'vectors', vectors: [{ from: [160, 100], to: [160, 40] }, { from: [160, 100], to: [160, 160] }] };
 const snapshot = { kind: 'sim-snapshot', inputs: { k: 4 }, state: { x: 2 }, elapsedSec: 1 };
-const controls = `<Stack>
+const controls = `<Stack><Card>分别完成下列作图、调节和填写任务。</Card>
   <Clock name="t" controls/><State name="k" initial={4}/>
   <ChoiceGroup bindSlot="s" bindPath="/choice">
     <Choice value="a">甲</Choice><Choice value="b"><Formula expr="x^2"/></Choice>
