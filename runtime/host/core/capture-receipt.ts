@@ -206,8 +206,8 @@ async function boardTarget(tx: ReadTransaction, primaryHints: readonly string[],
   let candidates: { id: string; title: string }[] | undefined;
   for (const hints of [primaryHints, anchorHints]) {
     if (!hints.length) continue;
-    const conceptId = matchBoardTopic(hints, concepts);
-    if (conceptId === 'ambiguous') return;
+    const conceptMatch = matchBoardTopic(hints, concepts);
+    const conceptId = conceptMatch === 'ambiguous' ? undefined : conceptMatch;
     const concept = concepts.find(c => c.id === conceptId);
     let book = concept && (await bookFor(tx, concept))?.book;
     if (!book) {
@@ -215,11 +215,15 @@ async function boardTarget(tx: ReadTransaction, primaryHints: readonly string[],
         const page = trySync(() => parseTextbookPage(data));
         return page && !page.archived ? [{ id, title: page.title }] : [];
       });
-      const pageId = matchBoardTopic(hints, candidates);
-      if (!conceptId && !pageId) continue;
-      if (pageId === 'ambiguous' && !conceptId) return;
-      const match = candidates.find(c => c.id === pageId);
-      if (match) book = (await bookFor(tx, { id: null, title: match.title }))?.book;
+      const pageMatch = matchBoardTopic(hints, candidates);
+      if (pageMatch && pageMatch !== 'ambiguous') {
+        const match = candidates.find(c => c.id === pageMatch);
+        if (match) book = (await bookFor(tx, { id: null, title: match.title }))?.book;
+      }
+      if (!book && !conceptId) {
+        if (conceptMatch === 'ambiguous' || pageMatch === 'ambiguous') return;
+        continue;
+      }
     }
     return book || conceptId ? { book, conceptId } : undefined;
   }
