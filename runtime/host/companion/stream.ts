@@ -2,7 +2,7 @@ import { currentPrompt } from './interactions.ts';
 import type { ServerResponse } from 'node:http';
 import type { TeachingProgress } from '@mangekyo/teaching';
 import {
-  ensureAgentCheckpoints, listCurrentSlotFacts, readSlotStatus, readTurnStreamEvents,
+  ensureAgentCheckpoints, listCurrentSlotFacts, readTurnStreamEvents,
   type Db, type ExternalSourceReadScope, type Manifest, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
@@ -28,7 +28,7 @@ import {
   unavailableReplyMessage,
   unconfirmedReplyMessage,
 } from './sessions.ts';
-import { readStudyKitHistory, requireSessionTurn, resolveTurnAuthority } from '../knowledge/session-history.ts';
+import { readStudyKitHistory, readTurnState, requireSessionTurn, resolveTurnAuthority } from '../knowledge/session-history.ts';
 
 export { completeTurnStream, listenForSessionEvents };
 
@@ -53,17 +53,6 @@ export const publishTurnProgress = (
 
 type Phase = TeachingProgress['phase'];
 
-async function readTurnState(
-  tx: ReadTransaction, row: Awaited<ReturnType<typeof listCurrentSlotFacts>>[number], classroom: ReturnType<typeof studyTurn>['classroom'],
-) {
-  const value = row.value as { message?: unknown; studyKit?: unknown; feynman?: unknown } | null;
-  const message = typeof value?.message === 'string' ? value.message : null;
-  const isPreparedSeed = classroom?.mode === 'prepared' ||
-    (classroom?.mode === 'start' && !row.derivationId && !row.settled && !row.error && !(await readSlotStatus(tx, slotType, row.id)));
-  const status = row.error?.status ?? (row.settled || message !== null || isPreparedSeed ? 'ready' : 'pending');
-  return { value, message, isPreparedSeed, status } as const;
-}
-
 async function readSessionEvent(scope: ExternalSourceReadScope, sessionId: string) {
   return scope.read(async (tx, check) => {
     const grantCurrent = workspaceGrantChecker(tx);
@@ -82,7 +71,7 @@ async function readSessionEvent(scope: ExternalSourceReadScope, sessionId: strin
     const { value, message, isPreparedSeed, status } = await readTurnState(tx, row, submission.classroom);
     const allowed = await teachingTurnAllowed(tx, submission, grantCurrent);
     if (!allowed && status === 'pending') throw new RequestError(409, '本次教学引用的依据已经变更。请重新开始一轮。');
-    const authority = await resolveTurnAuthority(
+    const authority = status === 'ready' && !value && !isPreparedSeed ? 'withdrawn' : await resolveTurnAuthority(
       tx,
       row.id,
       submission,

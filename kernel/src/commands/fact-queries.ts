@@ -504,10 +504,13 @@ export async function markSlotFailed(tx: DbTransaction, slotType: string, slotKe
 }
 export const listEffectLabels = async (tx: ReadTransaction, ownerKind: string, ownerId: string): Promise<Set<string>> =>
   new Set((await listEffectRows(tx, { ownerKind: ownerKind as 'derivation' | 'session', ownerId })).map(r => r.label));
+// A retry can retain the previous generation’s last_id and last_error while it runs.
 export const listCurrentSlotFacts = (tx: ReadTransaction, q: CurrentSlotQuery): Promise<readonly CurrentSlotFactRow[]> =>
   queryRows<CurrentSlotFactRow>(tx, `SELECT f.id, d.value, d.id AS "derivationId", d.manifest,
-    (s.last_id IS NOT NULL OR s.last_error IS NOT NULL) AS settled, s.last_error AS error
-    ${FACT_REV_JOIN} LEFT JOIN slot_state s ON (s.learner_id,s.slot_type,s.slot_key)=(f.learner_id,$3,f.id)
+    (s.last_id IS NOT NULL OR s.last_error IS NOT NULL) AS settled,
+    CASE WHEN s.last_error->>'status' IN ('failed','unknown') THEN
+      jsonb_build_object('status',s.last_error->>'status','message',COALESCE(s.last_error->>'message','')) END AS error
+    ${FACT_REV_JOIN} LEFT JOIN slot_state s ON (s.learner_id,s.slot_type,s.slot_key)=(f.learner_id,$3,f.id) AND s.pending='none'
     LEFT JOIN derivations d ON (d.learner_id,d.id)=(s.learner_id,s.current_id)
     WHERE f.learner_id=$1 AND f.type=$2 AND ($4::text IS NULL OR r.data->>$4=$5)
     ORDER BY f.created_tick${q.newestFirst ? ' DESC' : ''} LIMIT $6`,
