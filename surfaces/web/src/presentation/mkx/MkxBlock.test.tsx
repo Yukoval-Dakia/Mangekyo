@@ -284,6 +284,7 @@ it('MAN-359 closes each finite area against its own reversed baseline and projec
     '<Axes domainX={[0,2]} domainY={[1,5]} pad={10}>' +
     '<Curve sym="F" xExpr={t} yExpr={1+t*t} from={0} to={2} samples={2} fillTo="axis"/></Axes>' +
     '<Curve xExpr={2*t} yExpr={t*t} from={0} to={2} samples={2} fillTo={0.5*x}/>' +
+    '<Group stroke="accent"><Curve expr={x} to={2} samples={2} fillTo="axis"/></Group>' +
     '<Curve parametric xExpr={t} yExpr={t} samples={9999}/>'));
   const areas = mounted.container.querySelectorAll('.mkx-curve-area');
   expect(areas[0]?.getAttribute('d')).toBe('M0 0 L1 1 L2 2 L2 0 L1 0 L0 0 Z');
@@ -293,6 +294,7 @@ it('MAN-359 closes each finite area against its own reversed baseline and projec
   expect(areas[2]?.getAttribute('d')).toBe('M10 90 L50 70 L90 10 L90 90 L50 90 L10 90 Z');
   expect([areas[2]?.getAttribute('data-sym-tone'), areas[2]?.getAttribute('fill')]).toEqual(['accent', 'currentColor']);
   expect(areas[3]?.getAttribute('d')).toBe('M0 0 L2 1 L4 4 L4 2 L2 1 L0 0 Z');
+  expect(areas[4]?.getAttribute('fill')).toBe('var(--on-info-container)');
   expect(find('svg > g > path:last-child').getAttribute('d')?.match(/[ML]/g)).toHaveLength(512);
 });
 
@@ -319,9 +321,12 @@ it('MAN-359 drags in math units, shows a transient readout and restores initial 
 
 it('MAN-359 follows a directly bound point with a ring and resets both axes', async () => {
   const store = await diagram(stage('<Axes domainX={[0,40]} domainY={[0,40]} pad={10}>' +
-    '<Drag bind={["x","y"]} handle="ring"><Circle cx={x} cy={y} r={3}/></Drag></Axes>'));
+    '<Drag bind={["x","y"]} handle="ring"><Circle cx={x} cy={y} r={3}/></Drag></Axes>' +
+    '<Drag bind="x" axis="x" bounds={[0,100]} handle="knob"><Line x1={x} y1={20} x2={x} y2={80}/></Drag>'));
   const drag = dragHandle();
   const hit = find('[data-handle="ring"] .mkx-drag-hit');
+  const lineKnob = find('[data-handle="knob"] .mkx-drag-core');
+  expect([lineKnob.getAttribute('cx'), lineKnob.getAttribute('cy')]).toEqual(['10', '50']);
   expect(hit.getAttribute('stroke-width')).toBe('46');
   await pointer(drag, 'pointerdown', 120, 120);
   await pointer(drag, 'pointermove', 160, 40);

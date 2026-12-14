@@ -4,8 +4,8 @@ import type { MathPlane } from './axes.tsx';
 import { numeric, raw, type NodeProps } from './bindings.ts';
 import { clamp, type Box } from './MkxDrag.tsx';
 
-export function MkxCurve({ node, scene, box, plane, ink }: NodeProps & {
-  box: Box; plane?: MathPlane | undefined;
+export function MkxCurve({ node, scene, box, plane, ink, inheritedStroke }: NodeProps & {
+  box: Box; plane?: MathPlane | undefined; inheritedStroke?: string | undefined;
   ink: SVGProps<SVGPathElement> & { 'data-sym-tone'?: string | undefined };
 }) {
   const { attrs: a } = node;
@@ -52,7 +52,9 @@ export function MkxCurve({ node, scene, box, plane, ink }: NodeProps & {
     } else closeArea();
   }
   closeArea();
-  const areaFill = ink.fill && ink.fill !== 'none' ? ink.fill : ink.stroke ?? 'currentColor';
+  const areaStroke = ink.stroke && ink.stroke !== 'none'
+    ? ink.stroke : inheritedStroke && inheritedStroke !== 'none' ? inheritedStroke : undefined;
+  const areaFill = ink.fill && ink.fill !== 'none' ? ink.fill : areaStroke ?? 'currentColor';
   return <>
     {areas.length > 0 && <path className="mkx-curve-area" d={areas.join(' ')} stroke="none"
       data-sym-tone={ink['data-sym-tone']}

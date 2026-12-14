@@ -184,6 +184,27 @@ export function dragBindings({ attrs, children }: NodeProps['node'], vars: Value
   return keys.filter(key => key in vars);
 }
 
+function anchorCoord(child: NodeProps['node'] | undefined, vertical: boolean, vars: Values, key?: string) {
+  if (!child) return undefined;
+  const [center, origin, start, end] = vertical ? ['cy', 'y', 'y1', 'y2'] : ['cx', 'x', 'x1', 'x2'];
+  const direct = child.attrs[center] ?? child.attrs[origin];
+  if (direct !== undefined) return numeric(direct, vars, 0);
+  const a1 = child.attrs[start];
+  const a2 = child.attrs[end];
+  if (a1 === undefined && a2 === undefined) return undefined;
+  if (a1 === undefined) return numeric(a2, vars, 0);
+  if (a2 === undefined) return numeric(a1, vars, 0);
+  const v1 = numeric(a1, vars, 0);
+  const v2 = numeric(a2, vars, 0);
+  if (key) {
+    const uses = (attr: typeof a1) => raw(attr).split(/[^A-Za-z0-9_]+/).includes(key);
+    const m1 = uses(a1);
+    const m2 = uses(a2);
+    if (m1 !== m2) return m1 ? v1 : v2;
+  }
+  return (v1 + v2) / 2;
+}
+
 function dragReadout(point: Point, view: Box, label: string) {
   const width = Math.min(view.width, 16 + Array.from(label).reduce((n, c) => n + (c.charCodeAt(0) > 255 ? 13 : 8), 0));
   const height = 24;
@@ -232,8 +253,9 @@ export function MkxDrag({ node, scene, box: view, render, plane }: NodeProps & {
   const firstChild = node.children.find(n => n.kind === 'element');
   const custom = Boolean(firstChild);
   const boundState = Boolean(first && first in vars) || Boolean(second && second in vars);
-  const baseX = numeric(a.x ?? firstChild?.attrs.cx ?? firstChild?.attrs.x, vars, 0);
-  const baseY = numeric(a.y ?? firstChild?.attrs.cy ?? firstChild?.attrs.y, vars, 0);
+  const baseX = a.x !== undefined ? numeric(a.x, vars, 0) : anchorCoord(firstChild, false, vars, vertical ? undefined : first) ?? 0;
+  const baseY = a.y !== undefined ? numeric(a.y, vars, 0)
+    : anchorCoord(firstChild, true, vars, xy ? second : vertical ? first : undefined) ?? 0;
   const hasScalar = Boolean(target?.value) && Number.isFinite(Number(target?.value));
   const value = hasScalar ? Number(target!.value) :
     typeof target?.data.x === 'number' ? target.data.x : vars[first] ?? (target ? (angle ? 0 : vertical ? baseY : baseX) : 0);
@@ -264,8 +286,9 @@ export function MkxDrag({ node, scene, box: view, render, plane }: NodeProps & {
   function rail() {
     if (handleStyle !== 'rail' || angle || path || xy) return null;
     const at = (v: number) => {
-      const coord = vertical ? firstChild?.attrs.cy ?? firstChild?.attrs.y : firstChild?.attrs.cx ?? firstChild?.attrs.x;
-      const pos = bounded && coord ? numeric(coord, { ...vars, [first]: v }, v) : scale(v);
+      const sample = { ...vars, [first]: v };
+      const anchored = bounded ? anchorCoord(firstChild, vertical, sample, first) : undefined;
+      const pos = anchored ?? scale(v);
       const mx = vertical ? x : pos;
       const my = vertical ? pos : y;
       return plane ? plane.map(mx, my) : { x: mx, y: my };
