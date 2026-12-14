@@ -66,8 +66,16 @@ function promptSummary(nodes: readonly MkxNode[]) {
   const parts: string[] = [];
   const placeholders: string[] = [];
   let formulas = 0;
+  function addAttribute(value: unknown) {
+    if (value === undefined) return;
+    // Match the interpolation boundary of the renderer's text attributes.
+    // Braces in dollar math belong to TeX, not to the current scene.
+    if (typeof value !== 'string' || mapDollarMath(value, s => /\{[^{}]+\}/.test(s), () => false).some(Boolean)) invalid();
+    if (value.trim()) parts.push(value.trim());
+  }
   function visit(children: readonly MkxNode[], root = false) {
     for (const node of children) {
+      if (node.kind === 'expr') invalid();
       if (node.kind === 'text' && !root) {
         const visible = parseInline(node.text, { mkx: true })
           .filter(part => part.kind !== 'note').map(part => part.text).join('').trim();
@@ -78,17 +86,25 @@ function promptSummary(nodes: readonly MkxNode[]) {
       const { tag, attrs } = node;
       const visibility = typeof attrs.visible === 'object' ? attrs.visible.expr.trim() : attrs.visible;
       if (visibility !== undefined && visibility !== true && visibility !== 'true' && visibility !== '1') continue;
+      if (tag === 'SymVal') invalid();
+      if (tag === 'Sym') {
+        if (node.children.some(child => child.kind !== 'text')) invalid();
+        visit(node.children);
+        continue;
+      }
       if (tag === 'Formula') {
         parts.push(staticFormula(attrs.expr));
         formulas++;
         continue;
       }
       if (tag === 'InputSlot' && typeof attrs.placeholder === 'string') placeholders.push(attrs.placeholder);
-      if (!['Stack', 'Row', 'Split', 'Grid', 'Card', 'Callout', 'Timeline'].includes(tag)) continue;
+      if (!['Stack', 'Row', 'Split', 'Grid', 'Card', 'Callout', 'Timeline', 'Compare'].includes(tag)) continue;
       if (tag === 'Card' || tag === 'Callout') {
-        for (const attr of [attrs.title ?? attrs.label, attrs.subtitle]) {
-          if (typeof attr === 'string' && attr.trim()) parts.push(attr.trim());
-        }
+        addAttribute(attrs.title ?? attrs.label);
+        addAttribute(attrs.subtitle);
+      } else if (tag === 'Compare') {
+        addAttribute(attrs.before);
+        addAttribute(attrs.after);
       }
       visit(node.children);
     }

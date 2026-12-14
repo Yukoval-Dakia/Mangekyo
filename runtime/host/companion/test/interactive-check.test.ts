@@ -75,6 +75,26 @@ it('MAN-368 挂起保留常显公式，条件分支和动态源码不能补进�
   }
 });
 
+it('MAN-368 题干插值不能静默丢失，改写为已知值后恢复挂起', async () => {
+  const { tool } = interaction();
+  const ask = (card: string) => tool.execute({
+    ...args, promptMkx: `<Stack>${card}<InputSlot bindSlot="s" inputKind="text"/></Stack>`,
+  }, context);
+  for (const card of [
+    '<Card>已知半径为 {2+3} cm，求直径。</Card>',
+    '<Card title={PRIVATE_RADIUS}>求直径。</Card>',
+    '<Card subtitle="半径 {PRIVATE_RADIUS} cm">求直径。</Card>',
+    '<Card>已知半径为 <SymVal id="PRIVATE_RADIUS"/> cm，求直径。</Card>',
+  ]) {
+    const result = await ask(card);
+    if (typeof result === 'string' || !('content' in result)) throw Error('Expected invalid_args');
+    expect(JSON.parse(result.content)).toMatchObject({ code: 'invalid_args', field: 'promptMkx' });
+    expect(result.content).not.toMatch(/PRIVATE_RADIUS|2\+3|私有样本/);
+  }
+  const stem = '已知半径为 5 cm，求直径。';
+  expect(await ask(`<Card>${stem}</Card>`)).toMatchObject({ kind: 'suspended', checkpoint: { promptSummary: stem } });
+});
+
 it('显式 bindPath 与字段和核验严格匹配，保留 RFC 6901 转义', async () => {
   const path = '/a~1b/~0';
   const promptMkx = '<Stack>请给出一个例子。<InputSlot bindSlot="s" bindPath="/a~1b/~0" inputKind="text"/></Stack>';
