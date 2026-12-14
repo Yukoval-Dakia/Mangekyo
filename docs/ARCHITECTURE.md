@@ -289,6 +289,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 题目园艺 | `modules/content/views/{packet-triage,question-meta-effects}.ts` | 封存计划与回执核验 | 禁止变式题工厂 |
 | 例题对照（MAN-97） | `packages/presentation-runtime/worked-example.ts`、`runtime/host/knowledge/{autonomy-evidence,example-contrast}.ts`、`modules/learner/views/{misconception,autonomy-fading}.ts`、`surfaces/web/src/textbook/WorkedExampleView.tsx` | 教材与讲义按块匹配已获准的竞争旧直觉，共用独立作答和安全回退判定 | 点看只改变本地阅读状态，禁止写入作答或掌握度 |
 | 弹性教材 | `modules/content/views/{textbook-elastic,archetype-folding}.ts` | 母题剥壳，归类与选题共用题族连通索引 | |
+| 自留口诀 | `runtime/host/knowledge/personal-takeaways.ts`、`surfaces/web/src/shared/takeaway-changes.ts` | 教材、A4 卡与通勤揭晓仅本人可见 | 禁入模型与通勤缓存 |
 | 原文核验 | `modules/content/views/{critique-project,exam-spec,source-reconciler}.ts` | 考纲与公版原文核验，精修按原稿锚点和禁止代写规则核验 | |
 | 缺口首切 | `modules/content/views/{reading-preflight,source-gap-cut}.ts` | 大块非题册原件由 `projectFirstCut` 零模型结构切分并匹配薄弱点与活跃错因 | 仅存储原件零抽取 |
 | 首切降级 | `modules/content/views/source-gap-cut.ts` | 最多两处 8–12 分钟切口，unknown 降级为 `reading_preflight@1` 主干段 | 尊重本人标注 sticky |

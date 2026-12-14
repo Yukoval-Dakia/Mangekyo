@@ -5,7 +5,7 @@ import { Icon } from '../icons';
 import { readGuardedValue, writeGuardedValue } from '../offline/client-store';
 import { enqueue } from '../offline/offline-outbox';
 import { cloudAudioPlayer, offlineCommuteExpiry, saveOfflineCommute } from '../shared/cloud-tts';
-import { commuteClips, type CommuteClip, type CommuteMode } from '../shared/commute-audio';
+import { commuteClips, withoutPersonalReveal, type CommuteClip, type CommuteMode } from '../shared/commute-audio';
 import { Banner, Button, Chip, Disclosure, SurfaceCard } from '../ui';
 import type { CommuteAudioBriefing, PocketCheatSheetData } from './today-types';
 
@@ -95,6 +95,8 @@ export function TodayCommuteAudio({
 
   const bookmarksKey = `commute-bookmarks:${timeZone}:${generation}`;
   const briefingKey = `commute-briefing:${timeZone}:${generation}`;
+  const cacheBriefing = (data: CommuteAudioBriefing) =>
+    writeGuardedValue(briefingKey, { ...data, segments: data.segments.map(withoutPersonalReveal) }, generation);
   const loadAbort = useRef<AbortController | null>(null);
   const saveAbort = useRef<AbortController | null>(null);
   const playSequence = useRef(0);
@@ -293,7 +295,7 @@ export function TodayCommuteAudio({
     try {
       const fresh = await fetchCommuteAudio(timeZone, controller.signal);
       if (fresh.version !== 'commute-audio@2') throw new Error('当前串讲版本无法离线保存。');
-      await writeGuardedValue(briefingKey, fresh, generation);
+      await cacheBriefing(fresh);
       if (JSON.stringify(fresh.segments) !== JSON.stringify(briefing.segments)) {
         stopSpeech();
         setBriefing(fresh);
@@ -313,11 +315,7 @@ export function TodayCommuteAudio({
 
   async function loadAndPlayCommuteAudio() {
     if (audio.loading) return;
-    if (briefing) {
-      if (playingIdx !== null) setPlaybackPaused(!paused);
-      else speakSegment(briefing, 0);
-      return;
-    }
+    if (briefing && playingIdx !== null) return setPlaybackPaused(!paused);
     cloudAudioPlayer.prepare();
     const controller = (loadAbort.current = new AbortController());
     patchAudio({ loading: true, error: '' });
@@ -331,7 +329,7 @@ export function TodayCommuteAudio({
         patchAudio({ error: '通勤串讲暂时无法读取，连网后点一次即可缓存。' });
         return;
       }
-      if (data) void writeGuardedValue(briefingKey, data, generation).catch(() => {});
+      if (data) void cacheBriefing(data).catch(() => {});
       setBriefing(cached);
       speakSegment(cached, 0);
     } finally {
@@ -481,7 +479,9 @@ export function TodayCommuteAudio({
                     <button type="button" className="tv2-inline-link" onClick={() => bookmarkCurrentSegment(idx)}>记一下</button>
                   </div>
                   <p className="tv2-muted">
-                    {playingIdx === idx && prompting ? seg.retrievalCue?.promptText : seg.spokenText}
+                    {playingIdx === idx && mode === 'recall' && seg.retrievalCue
+                      ? (prompting ? seg.retrievalCue.promptText : seg.retrievalCue.revealText)
+                      : seg.spokenText}
                   </p>
                 </li>
               ))}

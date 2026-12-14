@@ -18,6 +18,7 @@ import { todaySettings } from '../core/activity-requests.ts';
 import { endpointRequestId, type openStudioEndpointHost, RequestError } from '../core/endpoint-kit.ts';
 import { parseRequest } from '../core/identity.ts';
 import { examDisciplines } from './exam-disciplines.ts';
+import { personalTakeaways } from './personal-takeaways.ts';
 import { planningFlow, assembleTodayC5, teachingConcept } from './organizer-planning.ts';
 
 export const validate = <I, V>(parse: (input: I) => V, input: I): V => parseRequest(() => parse(input), '内容格式无效。');
@@ -81,7 +82,10 @@ export function openOrganizerReview(
         day, all.map(disciplines.rule), graphSources.filter(s => teachingConcept(flowSnap, s.id)),
         signals.refusedTopics, flowSnap.suppressedConceptTitles,
       );
-      const offline = { day, ...settings, ...signals, weakTopics };
+      // 只注入两份个人交付物，绝不回传到 C5 或 gatherToday。held 已含 suppressedConceptIds。
+      const latest = await personalTakeaways(tx, new Set(graphSources.map(s => s.id)), held);
+      const ownWordsByConcept = Object.fromEntries([...latest].map(([id, entry]) => [id, entry.text]));
+      const offline = { day, ...settings, ...signals, weakTopics, ownWordsByConcept };
       if (!exam) {
         const mistakeCrystals = await dailyMistakeCrystals(tx, check, signals, flow, graphSources);
         return { ...offline, mistakeCrystals };

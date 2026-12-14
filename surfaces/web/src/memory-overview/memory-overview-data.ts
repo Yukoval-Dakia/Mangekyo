@@ -1,5 +1,6 @@
 import { api, ApiError, requestId, submissionId } from '../api';
 import { safeInternalHref } from '../shared/safe-navigation';
+import { notifyTakeawayChange } from '../shared/takeaway-changes';
 import { isRecord, isUlid } from '../shared/safe-values';
 import type {
   CalibrationCurveBinView, CalibrationSummary, ConceptBeliefProfile, ConceptBeliefState, ExamDecayView,
@@ -343,6 +344,7 @@ export const postGardeningUndo = (actionId: string, undoToken: string) =>
 export async function postMemoryHold(id: string, held: boolean) {
   if (!isUlid(id)) throw new Error('暂时找不到这条记忆，请刷新后再试。');
   await postSpec(`/api/memory/claims/${id}`, { action: held ? 'hold' : 'unhold', requestId: requestId() });
+  notifyTakeawayChange();
 }
 export const postMasteredMute = (id: string) =>
   postSpec(`/api/memory/claims/${encodeURIComponent(id)}`, { action: 'mastered_mute', requestId: requestId() });

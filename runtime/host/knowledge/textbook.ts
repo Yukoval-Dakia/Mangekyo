@@ -594,7 +594,7 @@ export function openTextbook(
         ...reflections?.pending.map(item => item.sourceId) ?? [],
       ]);
       const { sedimentsByBlock, anchors, exampleContrasts } = latest
-        ? await readElasticSediments(tx, view, masteryByBlock, asOf, reflectionIds, preExamCalmShield)
+        ? await readElasticSediments(tx, view, masteryByBlock, asOf, reflectionIds, preExamCalmShield, purpose)
         : { sedimentsByBlock: {}, anchors: new Map<never, never>() };
       const pinned = new Set(reflections?.pinned.map(item => item.blockId));
       const shadowLinesByBlock = new Map<string, string>();
