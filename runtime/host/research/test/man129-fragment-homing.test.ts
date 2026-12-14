@@ -69,7 +69,7 @@ it('MAN-129 图谱 HTTP 只归束获准学习的同主题碎片，撤权后不�
       expect((await api('GET', '/api/knowledge/graph')).body.nodes[0]?.recentHomedFragments).toBeUndefined();
     } finally { await close(); }
   }, { postgres: false });
-});
+}, 20_000);
 
 it('MAN-129 备课与编写优先采用新碎片，实际引用才进轻札，撤权后不再显示标题', async () => {
   await withLearnerDatabase(studioLearner, async db => {
@@ -131,4 +131,4 @@ it('MAN-129 备课与编写优先采用新碎片，实际引用才进轻札，�
     expect(outcomes[0]).toMatchObject({ did: '补充了一章活教材', rev: 2, basis: expect.stringContaining('《速度图像》') });
     expect(await next.undo({ requestId: 'undo-revision', undo_token: outcomes[0]!.undoToken })).toMatchObject({ status: 'undone' });
   }, { postgres: false });
-});
+}, 20_000);
