@@ -127,9 +127,9 @@ async function openInteraction(db: Db, ask: (
       if (ref) await teach(db, ref);
     }, lane);
   }
-  const start = async (requestId: string, question = '请考考我的加法') => {
+  const start = async (requestId: string, question = '请考考我的加法', materialId?: string) => {
     const started = await api('POST', '/api/sessions', { caseId: 'companion', requestId, question,
-      ...(workspace && { route }) });
+      ...(materialId && { attachment: { id: materialId, mode: 'ask' } }), ...(workspace && { route }) });
     expect(started.status, JSON.stringify(started.body)).toBe(202);
     await runWorker();
     return started.body.id;
@@ -328,7 +328,7 @@ studioPgTest('MAN-381 停问时无提交动作的点选和文本框也不能冒�
   } finally { await dispose(); }
 });
 
-for (const mode of ['night', 'refusal', 'pause']) {
+for (const mode of ['night', 'refusal', 'pause', 'sealed']) {
   studioPgTest(`MAN-381 ${mode} 撤下追问，展示作品不能夹带预测`, async db => {
     const { start, activity, canAsk, results, dispose } = await openInteraction(db, round =>
       [{ view: demo, predictionPrompt: '哪个更早？' }, { view: demo }][round], true);
@@ -340,7 +340,17 @@ for (const mode of ['night', 'refusal', 'pause']) {
         const { sendAs } = studioTestCommands(db, [activity, companion], 'refusal-381', 'teaching');
         await saveTurnDirective(sendAs, stableId('refusal-381'), '不要考我', { kind: 'learner_request' });
       }
-      const turn = await start('display-381', '讲讲唐宋的先后顺序。');
+      const materialId = mode === 'sealed' ? stableId('material-381') : undefined;
+      if (materialId) {
+        const { send } = studioTestCommands(db, [activity], 'sealed-381', 'storage', { hooks: createStudioCommandHooks() });
+        await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+          seedStudioFact(tx, tick, materialId, 'activity.textMaterial', { title: '朝代', text: '唐和宋' }, ['storage', 'teaching'])));
+        await send('activity.saveWorkbookPaper', 'paper', { id: stableId('paper-381'), data: {
+          title: '历史', materialId, savedAt: new Date().toISOString(),
+          questions: [{ id: 'q1', kind: 'exact', prompt: '唐宋哪个在前？', answers: ['唐'], selfCheck: false }],
+        } });
+      }
+      const turn = await start('display-381', '讲讲唐宋的先后顺序。', materialId);
       expect(canAsk).toEqual([false, false, false]);
       expect(JSON.parse(results.get('ask-0')!)).toMatchObject({ ok: false, mountFailures: 1 });
       const { data } = JSON.parse(results.get('ask-1')!);

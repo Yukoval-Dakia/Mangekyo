@@ -24,12 +24,17 @@ export function createMountGuard(registry: ToolRegistry, turnId?: string, useMkx
   let latestMount: 'none' | 'display' | 'actionable' | 'failed' = 'none';
   let actions: readonly string[] = [];
   let latestAsk: 'none' | 'answered' | 'skipped' | 'failed' = 'none';
+  let unavailable = false;
   const exhausted = () => failures >= maxFailures;
+  const closed = '学习者已跳过并结束本题，直接续讲，不再出题。';
+  const uncertain = '无法确认本轮作品可用，不要重复挂载或引导操作，直接用正文讲解。';
   const stop = '本轮挂载失败已达上限，禁止重试或换工具挂载。请用纯文字讲清概念。' +
     (useMkx ? '纯概念图解也可直接写精简 mkx。' : '');
   const beforeToolCall: NonNullable<AgentHarnessHooks['beforeToolCall']> = ({ name, args }) => {
-    if (latestAsk === 'skipped' && isMount(name, args)) return { block: true, reason: '学习者已跳过，直接续讲。' };
-    if (exhausted() && isMount(name, args)) return { block: true, reason: stop };
+    if (!isMount(name, args)) return;
+    if (latestAsk === 'skipped') return { block: true, reason: closed };
+    if (unavailable) return { block: true, reason: uncertain };
+    if (exhausted()) return { block: true, reason: stop };
     return undefined;
   };
   const transformToolResult: NonNullable<AgentSpec<unknown, unknown>['transformToolResult']> = (name, args, result) => {
@@ -46,7 +51,21 @@ export function createMountGuard(registry: ToolRegistry, turnId?: string, useMkx
       }
     }
     if (!isMount(name, args)) return result;
+    if (latestAsk === 'skipped') return {
+      isError: true, summary: '已跳过本题',
+      content: JSON.stringify({ ok: false, code: 'access_revoked', retryable: false, skippedBy: 'learner', questionClosed: true, message: closed }),
+    };
     const value = receipt(result.content);
+    if (unavailable || value.code === 'access_revoked' || value.state === 'proposed' || value.state === 'undone' || value.state === 'rejected') {
+      unavailable = true;
+      latestMount = 'failed';
+      actions = [];
+      registry.unregister(mount);
+      return {
+        isError: true, summary: '无法确认作品可用',
+        content: JSON.stringify({ ok: false, code: 'access_revoked', retryable: false, message: uncertain }),
+      };
+    }
     if (!result.isError && value.ok !== false && !value.error && !exhausted() &&
         value.state === 'done' && turnId && value.turnId === turnId && typeof value.mountId === 'string' && value.mountId.trim() &&
         Array.isArray(value.actions) && value.actions.every(a => a === 'saveDraft' || a === 'submit' || a === 'explore')) {
@@ -77,7 +96,7 @@ export function createMountGuard(registry: ToolRegistry, turnId?: string, useMkx
     return {
       stopQuestions: stopped,
       canAsk: !stopped && tools.includes('ask_learner'),
-      canMount: latestAsk !== 'skipped' && !exhausted() && tools.includes(mount),
+      canMount: latestAsk !== 'skipped' && !unavailable && !exhausted() && tools.includes(mount),
       latestAsk, latestMount, actions,
     };
   }

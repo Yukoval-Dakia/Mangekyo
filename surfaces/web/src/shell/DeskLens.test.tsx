@@ -2,6 +2,8 @@
 import { act, useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { clickElement, mountComponent, setInputValue } from '../__tests__/dom-harness';
+import { TurnArtifact } from '../presentation/TurnArtifact';
+import type { ArtifactSnapshotV1 } from '../presentation/session-artifacts';
 import * as transport from '../api';
 import { CompanionCorePane, UnifiedDeskLens, type UnifiedDeskLensProps } from './DeskLens';
 import type { DeskLensSlot } from './desk-lens-events';
@@ -46,6 +48,36 @@ afterEach(() => {
 function button(panel: Element, text: string) {
   return [...panel.querySelectorAll('button')].find(item => item.textContent === text)!;
 }
+
+it('MAN-381 提交提示和按钮共同遵循宿主授权，本地探索没有提交入口', async () => {
+  const snapshot: ArtifactSnapshotV1 = {
+    version: 1, sessionId: 's', turnId: 't', mountId: 'm', viewSeq: 1, stateRev: 0,
+    saved: [], commandId: null, submitted: false, predicting: false, prediction: null, unavailable: {},
+    view: { version: 1, id: 'demo', revision: 'r1', title: '比例', fallback: '观察读数',
+      sections: [{ id: 'main', layout: 'stack', title: '读数', nodes: [
+        { kind: 'range', id: 'scale', label: '比例', unit: '倍', values: [1, 2], initial: 0 },
+        { kind: 'action', id: 'send', label: '提交', intent: 'submit', inputs: ['scale'] },
+      ] }] },
+  };
+  const render = (s: ArtifactSnapshotV1) => <TurnArtifact snapshot={s} apply={vi.fn()} />;
+  const view = await mountComponent(render(snapshot));
+  try {
+    const submit = () => view.container.querySelector<HTMLButtonElement>('.artifact-controls .primary-button');
+    const hint = () => view.container.querySelector('.artifact-role-hint');
+    expect(submit()?.disabled).toBe(false);
+    expect(hint()).toBeTruthy();
+    await view.rerender(render({ ...snapshot, unavailable: { send: 'locked' } }));
+    expect(submit()?.disabled).toBe(true);
+    expect(hint()).toBeNull();
+    if (snapshot.view.version !== 1) throw Error();
+    const section = snapshot.view.sections[0]!;
+    await view.rerender(render({ ...snapshot, viewSeq: 2, view: { ...snapshot.view,
+      sections: [{ ...section, nodes: section.nodes.slice(0, 1) }] } }));
+    expect(view.container.querySelector('input[type=range]')).toBeTruthy();
+    expect(submit()).toBeNull();
+    expect(hint()).toBeNull();
+  } finally { await view.unmount(); }
+});
 
 it.each(['page', 'lens'] as const)('MAN-354 %s 在 ask_learner 待答时保留活动徽章和用户原文', async mode => {
   const session: transport.Session = {

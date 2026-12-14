@@ -241,10 +241,15 @@ export async function mountArtifact(
     const result = { mountId: id, revision: view.revision, commandId: receipt.commandId, state: receipt.state };
     if (receipt.state !== 'done') return result;
     // Reopen the same authorized projection used by the session and SSE. A write receipt alone grants no actions.
-    const { mount, grant } = await externalScope(db, { readOnly: true }).read((tx, check) =>
-      projectMount(tx, data.sessionId, id, check));
-    if (mount.turnId !== turnId || mount.status !== 'open') throw new MountUnavailable();
-    return { ...result, turnId, actions: grant.actions.map(a => a.intent) };
+    // A second call gets a new step ID. Never offer a repair after a committed write.
+    const opened = await externalScope(db, { readOnly: true }).read((tx, check) =>
+      projectMount(tx, data.sessionId, id, check)).catch(error => {
+        if (unavailableMount(error) || isUnconfirmed(error) || error instanceof CalcBindingUnavailableError) return;
+        throw error;
+      });
+    if (!opened || opened.mount.turnId !== turnId || opened.mount.status !== 'open')
+      return learningToolError('access_revoked', 'view', '写入后无法确认作品可用，请勿重复挂载。');
+    return { ...result, turnId, actions: opened.grant.actions.map(a => a.intent) };
   } catch (error) {
     if (unavailableMount(error)) return learningToolError('access_revoked', 'view', '当前无法展示该作品。');
     if (error instanceof cb.CalcArtifactSpoilerError || error instanceof CalcBindingUnavailableError)

@@ -36,7 +36,7 @@ it('连续受挫停追问切换直观锚点，封卷期叠加静默止损分支'
 });
 
 it('MAN-381 只接受本轮可操作的挂载，拒绝旧回执和空结果，两个入口共用失败上限', () => {
-  const guard = createMountGuard(new ToolRegistry(), 'current');
+  let guard = createMountGuard(new ToolRegistry(), 'current');
   const offered = ['ask_learner', 'mount_artifact'];
   const state = () => guard.capabilities(offered, false);
   const result = (data: unknown, name = 'mount_artifact') =>
@@ -54,7 +54,21 @@ it('MAN-381 只接受本轮可操作的挂载，拒绝旧回执和空结果，�
   const empty = result({ ok: true, data: {} }, 'manage_activity');
   expect(JSON.parse(empty.content)).toMatchObject({ ok: false, retryable: false, mountFailures: 2 });
   expect(state()).toMatchObject({ canMount: false, canAsk: true, latestMount: 'failed' });
+  for (const response of [{ ok: false, code: 'access_revoked' }, { ok: true, data: { state: 'proposed' } }]) {
+    guard = createMountGuard(new ToolRegistry(), 'current');
+    result(mounted);
+    expect(JSON.parse(result(response).content)).toMatchObject({ ok: false, retryable: false });
+    expect(result(mounted, 'manage_activity').isError).toBe(true);
+    expect(state()).toMatchObject({ canMount: false, actions: [] });
+  }
+  guard = createMountGuard(new ToolRegistry(), 'current');
   result({ ok: true, outcome: 'skipped' }, 'ask_learner');
+  for (const name of ['mount_artifact', 'manage_activity']) {
+    const blocked = JSON.parse(result({ ok: false, code: 'access_revoked' }, name).content);
+    expect(blocked).toMatchObject({ ok: false, retryable: false, skippedBy: 'learner', questionClosed: true });
+    expect(blocked.selfHeal).toBeUndefined();
+    expect(state()).toMatchObject({ latestMount: 'none', actions: [], canMount: false });
+  }
   expect(state()).toMatchObject({ canAsk: false, stopQuestions: true, latestAsk: 'skipped' });
 });
 
