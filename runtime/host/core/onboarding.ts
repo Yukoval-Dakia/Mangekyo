@@ -213,7 +213,9 @@ export function openOnboarding(
             const saved = await completedSetup(tx, undoToken);
             if (saved) return saved;
             ctx.signal.throwIfAborted();
-            const { commands, prior, goalId, conceptCount } = await prepareWorkspace(host, tx, modules, requestId, plan, automatic);
+            const { commands, prior, goalId, conceptCount } = await prepareWorkspace(host, tx, modules, requestId, plan, {
+              automatic, currentDate: input.currentDate, explicitCampaign: input.quickPrefs?.campaign,
+            });
             const send = host.boundHandler(moduleList, hooks, tx);
             const manifest: ManifestEntry[] = [];
             const seen = new Set<FactId>();

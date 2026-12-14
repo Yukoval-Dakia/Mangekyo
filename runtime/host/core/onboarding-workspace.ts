@@ -75,7 +75,10 @@ async function lookupConcept(host: LearnerHost, tx: ReadTransaction, nameId: Fac
 
 /** Resolve persisted references and validate every command before sending the first one. */
 export async function prepareWorkspace(
-  host: LearnerHost, tx: ReadTransaction, modules: OnboardingModules, requestId: string, plan: OnboardingPlan, automatic: boolean,
+  host: LearnerHost, tx: ReadTransaction, modules: OnboardingModules, requestId: string, plan: OnboardingPlan,
+  { automatic, currentDate, explicitCampaign }: {
+    automatic: boolean; currentDate: string; explicitCampaign: OnboardingPlan['campaign'] | undefined;
+  },
 ) {
   if (!plan.disciplines.length || !plan.concepts.length) throw new Error('Empty onboarding curriculum');
   const commands: WorkspaceCommand[] = [];
@@ -104,7 +107,10 @@ export async function prepareWorkspace(
       id: mkId('rule', suffix), expectedRev: null, data: rule.schema.parse(data),
     }, rule.type, 'storage');
   };
-  if (plan.campaign !== 'steady') addRule('r0', { kind: 'campaign', campaign: plan.campaign }, '0');
+  // 有未过期的考期时，由日程驱动节奏。模型建议不能代替学习者手动切档。
+  const hasUpcomingExam = plan.exams?.some(exam => exam.date >= currentDate);
+  const campaign = explicitCampaign ?? (hasUpcomingExam ? undefined : plan.campaign);
+  if (campaign && campaign !== 'steady') addRule('r0', { kind: 'campaign', campaign }, '0');
   addRule('r1', { kind: 'daily_budget', minutes: plan.dailyMinutes }, '1');
   for (const [i, exam] of (plan.exams ?? []).entries()) addRule(`exam:${i}`, examRule(exam, plan.disciplines));
   for (const weekday of plan.restWeekdays ?? []) addRule(`rest:${weekday}`, { kind: 'rest_weekday', weekday });
