@@ -4,9 +4,15 @@ import type { MathPlane } from './axes.tsx';
 import { numeric, raw, type NodeProps } from './bindings.ts';
 import { clamp, type Box } from './MkxDrag.tsx';
 
+type CurveInk = SVGProps<SVGPathElement> & {
+  'data-sym-tone'?: string | undefined;
+  'data-sym-active'?: string | undefined;
+  'data-muted'?: string | undefined;
+  'data-highlight'?: string | undefined;
+};
+
 export function MkxCurve({ node, scene, box, plane, ink, inheritedStroke }: NodeProps & {
-  box: Box; plane?: MathPlane | undefined; inheritedStroke?: string | undefined;
-  ink: SVGProps<SVGPathElement> & { 'data-sym-tone'?: string | undefined };
+  box: Box; plane?: MathPlane | undefined; inheritedStroke?: string | undefined; ink: CurveInk;
 }) {
   const { attrs: a } = node;
   const { vars } = scene;
@@ -57,7 +63,8 @@ export function MkxCurve({ node, scene, box, plane, ink, inheritedStroke }: Node
   const areaFill = ink.fill && ink.fill !== 'none' ? ink.fill : areaStroke ?? 'currentColor';
   return <>
     {areas.length > 0 && <path className="mkx-curve-area" d={areas.join(' ')} stroke="none"
-      data-sym-tone={ink['data-sym-tone']}
+      data-sym-tone={ink['data-sym-tone']} data-sym-active={ink['data-sym-active']}
+      data-muted={ink['data-muted']} data-highlight={ink['data-highlight']}
       fill={areaFill} fillOpacity={clamp(numeric(a.fillOpacity, vars, 0.18), 0, 1)}
       clipPath={ink.clipPath} opacity={ink.opacity} pointerEvents="none" />}
     <path {...ink} d={path.join(' ')} fill={a.fillTo !== undefined ? 'none' : ink.fill} />

@@ -284,7 +284,7 @@ it('MAN-359 closes each finite area against its own reversed baseline and projec
     '<Axes domainX={[0,2]} domainY={[1,5]} pad={10}>' +
     '<Curve sym="F" xExpr={t} yExpr={1+t*t} from={0} to={2} samples={2} fillTo="axis"/></Axes>' +
     '<Curve xExpr={2*t} yExpr={t*t} from={0} to={2} samples={2} fillTo={0.5*x}/>' +
-    '<Group stroke="accent"><Curve expr={x} to={2} samples={2} fillTo="axis"/></Group>' +
+    '<Group stroke="accent"><Curve expr={x} to={2} samples={2} fillTo="axis" muted/></Group>' +
     '<Curve parametric xExpr={t} yExpr={t} samples={9999}/>'));
   const areas = mounted.container.querySelectorAll('.mkx-curve-area');
   expect(areas[0]?.getAttribute('d')).toBe('M0 0 L1 1 L2 2 L2 0 L1 0 L0 0 Z');
@@ -294,7 +294,7 @@ it('MAN-359 closes each finite area against its own reversed baseline and projec
   expect(areas[2]?.getAttribute('d')).toBe('M10 90 L50 70 L90 10 L90 90 L50 90 L10 90 Z');
   expect([areas[2]?.getAttribute('data-sym-tone'), areas[2]?.getAttribute('fill')]).toEqual(['accent', 'currentColor']);
   expect(areas[3]?.getAttribute('d')).toBe('M0 0 L2 1 L4 4 L4 2 L2 1 L0 0 Z');
-  expect(areas[4]?.getAttribute('fill')).toBe('var(--on-info-container)');
+  expect([areas[4]?.getAttribute('fill'), areas[4]?.getAttribute('data-muted')]).toEqual(['var(--on-info-container)', 'true']);
   expect(find('svg > g > path:last-child').getAttribute('d')?.match(/[ML]/g)).toHaveLength(512);
 });
 
