@@ -44,6 +44,7 @@ export const OPEN_DESK_LENS_EVENT = 'mangekyo:open-desk-lens';
 export const UPDATE_SPOILER_SHIELD_EVENT = 'mangekyo:spoiler-shield';
 export const OPEN_PEN_SCRATCH_EVENT = 'mangekyo:open-pen-scratch';
 export const PEN_SCRATCH_STATE_EVENT = 'mangekyo:pen-scratch-state';
+export const companionReferenceInvalidated = defineWindowEvent('mangekyo:companion-reference-invalidated');
 const openDeskLensEvent = defineWindowEvent<OpenDeskLensDetail>(OPEN_DESK_LENS_EVENT);
 const updateSpoilerShieldEvent = defineWindowEvent<SpoilerShieldState>(UPDATE_SPOILER_SHIELD_EVENT);
 const openPenScratchEvent = defineWindowEvent<{ open?: boolean | undefined }>(OPEN_PEN_SCRATCH_EVENT);

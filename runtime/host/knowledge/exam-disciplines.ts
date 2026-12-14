@@ -3,7 +3,7 @@ import type { FlowGraphSnapshot, GraphConceptFlowSource } from '@mangekyo/module
 import type { PlanRule } from '@mangekyo/module-plan/views/rules';
 
 export function examDisciplines(snap: FlowGraphSnapshot, allowed?: (id: string) => boolean) {
-  const { resolve, subject } = disciplineLookup(snap, allowed);
+  const { resolve, subject, refusalSubjects, sourceIds } = disciplineLookup(snap, allowed);
   const resolveTopic = (value: string) => {
     const trimmed = value.trim();
     const sep = trimmed.indexOf('·');
@@ -50,5 +50,5 @@ export function examDisciplines(snap: FlowGraphSnapshot, allowed?: (id: string) 
     const value = subject(source.id, allowed ? undefined : fallback);
     return value ? { ...rest, subject: value } : rest;
   }
-  return { rule, concept, refused: expandTopics };
+  return { rule, concept, refusalSubjects, refused: expandTopics, sourceIds };
 }

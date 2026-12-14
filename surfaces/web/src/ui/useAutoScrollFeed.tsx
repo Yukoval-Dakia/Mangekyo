@@ -44,6 +44,7 @@ function pagePosition({ composer, header, last, content }: PageFeed) {
 
 export function useAutoScrollFeed({ containerRef, pageFeed, active = true, threshold = 48, deps }: AutoScrollOptions) {
   const pinnedRef = useRef(true);
+  const pendingPageY = useRef<number | null>(null);
   const smoothingUntilRef = useRef(0);
   const [isAtBottom, setIsAtBottom] = useState(true);
 
@@ -55,14 +56,22 @@ export function useAutoScrollFeed({ containerRef, pageFeed, active = true, thres
       // A small upward scroll can leave the centred line visible. Resume only at the target.
       pinnedRef.current = visible && offset <= 1 && (offset >= -threshold || window.scrollY === 0);
     } else if (pinnedRef.current && !visible && Math.abs(offset) > 1) {
+      const previousY = window.scrollY;
       window.scrollBy(0, offset);
+      if (window.scrollY !== previousY) pendingPageY.current = window.scrollY;
       return setIsAtBottom(pagePosition(page).visible);
     }
     setIsAtBottom(visible);
   }, [pageFeed, threshold]);
 
   const checkBottom = useCallback(() => {
-    if (pageFeed) return syncPage(true);
+    if (pageFeed) {
+      // Hiding the jump button can resize the composer before our scroll event arrives.
+      // Only a different position indicates an intervening scroll.
+      const atRequestedPosition = pendingPageY.current === window.scrollY;
+      pendingPageY.current = null;
+      return syncPage(!atRequestedPosition);
+    }
     const el = containerRef?.current;
     if (!el) return;
     const near = isNearScrollBottom(el.scrollHeight, el.scrollTop, el.clientHeight, threshold);

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, formatLearnerError, requestId } from './api';
 import { RecordQuestionLink, teachingPage } from './current-record';
-import { latestKey } from './deletion-watermark';
+import { notifyAccessChange } from './deletion-watermark';
 import { Icon } from './icons';
 import { handleInternalLinkClick } from './shared/safe-navigation';
 import { WorkspaceFilters } from './workspace-filters';
@@ -186,7 +186,7 @@ export function WorkspaceAccessPanel({ textbookAccess = false, onNavigate }: {
         notice: nextEnabled ? `已开放「${item.title}」的${label}。` : `已撤回「${item.title}」的${label}。`,
       }));
       setDetail(prev => prev.cache[item.id] ? { ...prev, cache: { ...prev.cache, [item.id]: patch(prev.cache[item.id]!) } } : prev);
-      window.dispatchEvent(new Event(latestKey));
+      notifyAccessChange();
     } catch (failure) {
       setDetail(prev => ({ ...prev, revokeError: { id: item.id, message: formatLearnerError(failure, '暂时无法确认授权变更结果。') } }));
     } finally {

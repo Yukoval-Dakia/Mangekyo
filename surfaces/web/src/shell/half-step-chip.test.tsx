@@ -2,11 +2,13 @@
 import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { clickElement, mountComponent, setInputValue } from '../__tests__/dom-harness.ts';
+import { notifyAccessChange } from '../deletion-watermark';
 import * as transport from '../api.ts';
 import type { Session, Settings, Turn } from '../api.ts';
 import { providerDisplayName } from './companion-route';
 import type { Route } from '../model-route';
 import { ClassroomCopilotPane } from '../ClassroomCopilotPane';
+import { AppShell, openReferenceWorkslot } from './AppShell';
 import { CompanionCorePane } from './DeskLens.tsx';
 
 const provider = {
@@ -30,6 +32,139 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   localStorage.clear();
+});
+
+it('MAN-406 同一末轮复核历史，撤权覆盖迟到读取，失败不恢复旧载荷', async () => {
+  vi.stubGlobal('EventSource', { OPEN: 1, CLOSED: 2 });
+  const stream = Object.assign(new EventTarget(), { readyState: 1, close() {} }) as unknown as EventSource;
+  vi.spyOn(transport, 'sessionEvents').mockReturnValue(stream);
+  const next = { ...turn, turnId: 't2', message: '独立回复' };
+  const session: Session = { id: 's', caseId: 'companion', status: 'ready', currentTurnId: 't2', turns: [turn, next],
+    interactionReceipts: [{ turnId: 't1', checkId: 'probe', state: 'submitted', promptSummary: '测验', answers: ['答案'] }] };
+  const late = Promise.withResolvers<Session>();
+  const denied: Turn = { ...turn, action: 'reply_unavailable', message: '撤回占位' };
+  const read = vi.fn().mockResolvedValueOnce(session).mockRejectedValueOnce(new Error()).mockRejectedValueOnce(new Error())
+    .mockRejectedValueOnce(new Error()).mockReturnValueOnce(late.promise)
+    .mockRejectedValueOnce(new Error()).mockResolvedValue({ ...session, turns: [denied, next], interactionReceipts: [] });
+  const sent = Promise.withResolvers<Session>();
+  const api = vi.spyOn(transport, 'api').mockImplementation(url =>
+    url.endsWith('/answers') ? sent.promise : url === '/sessions/s' ? read() : Promise.resolve({}));
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+  const pane = (active: boolean) => <CompanionCorePane mode="page" settings={settings} initial={session} active={active} />;
+  const view = await mountComponent(pane(true));
+  const rows = () => view.container.querySelectorAll('.chat-thread > li');
+  const old = [...rows()[0]!.querySelectorAll('button')];
+  const input = view.container.querySelector('textarea')!;
+  try {
+    await setInputValue(input, '草稿');
+    const receipt = rows()[0]!.querySelector<HTMLButtonElement>('.mkx-interaction button')!;
+    await clickElement(receipt);
+    await act(async () => {
+      window.dispatchEvent(new Event('pageshow'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(receipt.isConnected && receipt.getAttribute('aria-expanded') === 'true').toBe(true);
+    await act(async () => { stream.dispatchEvent(new MessageEvent('mount-permissions', {
+      data: JSON.stringify({ sessionId: 's', authorizedMountIds: [], unavailableTurnIds: ['t1'] }),
+    })); });
+    expect(rows()[0]!.textContent).not.toContain(turn.message);
+    expect(rows()[1]!.textContent).toContain(next.message);
+    await clickElement(view.container.querySelector('.m3-banner-actions button')!);
+    expect(rows()[1]!.textContent).toContain(next.message);
+    expect(rows()[0]!.textContent).not.toContain(turn.message);
+    await view.rerender(pane(false));
+    await view.rerender(pane(true));
+    expect(rows()[1]!.textContent).toContain(next.message);
+    await clickElement(view.container.querySelector('.m3-banner-actions button')!);
+    expect(rows()[1]!.textContent).toContain(next.message);
+    await act(async () => notifyAccessChange());
+    expect(view.container.textContent).not.toContain(turn.message);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await act(async () => late.resolve(session));
+    expect(rows()[0]!.textContent).toContain(denied.message);
+    const visibility = vi.spyOn(document, 'visibilityState', 'get');
+    await act(async () => {
+      stream.onerror!(new Event('error'));
+      for (const state of ['hidden', 'visible'] as const) {
+        visibility.mockReturnValue(state);
+        document.dispatchEvent(new Event('visibilitychange'));
+      }
+    });
+    expect(rows()[0]!.textContent).toContain(denied.message);
+    expect(rows()[0]!.querySelector('.companion-turn-audio,.companion-half-step,.mkx-interaction')).toBeNull();
+    expect(old.every(b => !b.isConnected)).toBe(true);
+    await act(async () => old.forEach(b => b.click()));
+    expect(write).not.toHaveBeenCalled();
+    await clickElement([...rows()[1]!.querySelectorAll('button')].at(-1)!);
+    expect(write).toHaveBeenCalledWith(next.message);
+    expect(input.value).toBe('草稿');
+    expect(read).toHaveBeenCalledTimes(8);
+    expect(api.mock.calls.some(([, options]) => options?.method)).toBe(false);
+    const copy = [...rows()[1]!.querySelectorAll('button')].at(-1)!;
+    await act(async () => input.form!.requestSubmit());
+    expect(api.mock.calls.filter(([url]) => url.endsWith('/answers'))).toHaveLength(1);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    await act(async () => sent.resolve({ ...session, turns: [denied, next], status: 'pending', currentTurnId: 't3' }));
+    expect(read).toHaveBeenCalledTimes(9);
+    expect(copy.isConnected).toBe(true);
+    await view.rerender(pane(false));
+    await act(async () => notifyAccessChange());
+    expect(view.container.textContent).not.toContain(next.message);
+    expect(read).toHaveBeenCalledTimes(9);
+  } finally { await view.unmount(); }
+});
+
+it('MAN-406 仅收到当前轮失效帧时，复核返回前即关闭已打开的出处', async () => {
+  vi.stubGlobal('EventSource', { OPEN: 1 });
+  const stream = Object.assign(new EventTarget(), { readyState: 1, close() {} });
+  vi.spyOn(transport, 'sessionEvents').mockReturnValue(stream as unknown as EventSource);
+  const session: Session = { id: 's', currentTurnId: 't1', caseId: 'companion', status: 'ready', turns: [turn] };
+  const read = Promise.withResolvers<Session>();
+  vi.spyOn(transport, 'api').mockImplementation(async url => url === '/sessions/s' ? read.promise : {});
+  vi.stubGlobal('fetch', async () => new Response('{}'));
+  const view = await mountComponent(<AppShell route="/companion" active="/companion" breadcrumb={[]} settings={settings}
+    chats={{ data: [], error: false, reload: vi.fn() }} materials={[]} onNavigate={vi.fn()} onOpenSettings={vi.fn()}
+    onSavedMaterial={vi.fn()} running={false}>
+    <CompanionCorePane mode="page" settings={settings} initial={session} />
+  </AppShell>);
+  try {
+    await act(async () => { openReferenceWorkslot({ id: 'source', returnAnchor: { route: '/companion', scrollY: 0 } }); });
+    const drawer = document.querySelector('.reference-workslot');
+    expect(drawer).toBeTruthy();
+    expect(view.container.textContent).toContain(turn.message);
+    await act(async () => { stream.dispatchEvent(new MessageEvent('mount-permissions', {
+      data: JSON.stringify({ sessionId: session.id, authorizedMountIds: [], unavailableTurnIds: [session.currentTurnId] }),
+    })); });
+    expect(drawer!.isConnected).toBe(false);
+    expect(view.container.textContent).not.toContain(turn.message);
+  } finally { await view.unmount(); read.resolve(session); }
+});
+
+it.each([false, true])('MAN-406 停止生成期间聚焦，只在授权变化时拒绝旧响应，撤权 %s', async revoked => {
+  const session: Session = { id: 's', currentTurnId: 't2', caseId: 'companion', status: 'pending', turns: [turn] };
+  const stream = Object.assign(new EventTarget(), { close() {} });
+  vi.spyOn(transport, 'sessionEvents').mockReturnValue(stream as unknown as EventSource);
+  const stop = Promise.withResolvers<{ cancelled: boolean; session: Session }>();
+  const read = vi.fn().mockResolvedValue(session);
+  vi.spyOn(transport, 'api').mockImplementation(url =>
+    url.endsWith('/cancel') ? stop.promise : url === '/sessions/s' ? read() : Promise.resolve({}));
+  const view = await mountComponent(<CompanionCorePane mode="page" settings={settings} initial={session} />);
+  try {
+    const row = view.container.querySelector('.turn-message')!;
+    await clickElement(view.container.querySelector('.m3-btn--danger')!);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    if (revoked) {
+      read.mockResolvedValue({ ...session, status: 'failed', interruptedReply: null,
+        turns: [{ ...turn, action: 'reply_unavailable', message: '' }] });
+      await act(async () => notifyAccessChange());
+    }
+    const interruptedReply = '未完成的推导';
+    await act(async () => stop.resolve({ cancelled: true, session: { ...session, status: 'failed', interruptedReply } }));
+    expect(row.isConnected).toBe(!revoked);
+    expect(view.container.textContent?.includes(interruptedReply)).toBe(!revoked);
+    expect(read).toHaveBeenCalledTimes(revoked ? 3 : 1);
+  } finally { await view.unmount(); }
 });
 
 it.each(['failed', 'unconfirmed', 'transport', 'workspace', 'model'] as const)('MAN-377 %s 只根据确认分类恢复', async failureKind => {
@@ -75,13 +210,23 @@ it.each(['$Q', '$$Q', '\\(Q'] as const)('MAN-377 断流和截断保留正文及�
     expect(view.container.textContent?.match(/长度上限/g)).toHaveLength(2);
     await vi.waitFor(() => expect(view.container.querySelectorAll('.katex')).toHaveLength(1));
     expect(view.container.querySelector('.turn-message')?.lastElementChild?.textContent).toBe(tail);
-    await clickElement([...view.container.querySelectorAll('button')].find(b => b.textContent === '复制已生成')!);
+    const partialCopy = [...view.container.querySelectorAll('button')].find(b => b.textContent === '复制已生成')!;
+    await clickElement(partialCopy);
     expect(write).toHaveBeenCalledWith(text);
     const reopened = await mountComponent(<CompanionCorePane mode="page" settings={settings} initial={failed} active={false} />);
     try {
       expect(reopened.container.textContent).toContain(tail);
       expect(reopened.container.textContent).toContain('复制已生成');
     } finally { await reopened.unmount(); }
+    const partial = view.container.querySelector('.turn-message')!;
+    api.mockRejectedValueOnce(new Error());
+    await act(async () => notifyAccessChange());
+    expect(partial.isConnected || partialCopy.isConnected).toBe(false);
+    partialCopy.click();
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(view.container.textContent).not.toContain(tail);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(view.container.textContent).toContain(tail);
     const withdrawn = { ...failed, interruptedReply: null };
     api.mockResolvedValue(withdrawn);
     await act(async () => { stream.dispatchEvent(new MessageEvent('complete', { data: JSON.stringify({ session: withdrawn }) })); });

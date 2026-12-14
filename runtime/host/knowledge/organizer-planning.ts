@@ -167,6 +167,7 @@ export function openPlanningDay(
 
   const previousDay = new Date(Date.parse(`${day}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
   const pendingFacts: FactSnapshot[] = [];
+  const correctionSources = new Map<string, Set<string>>();
   const microcards: ReturnType<typeof vocabEncounter.schema.parse>[] = [];
   const weekTraces: FirstWeekTrace[] = [];
   const weekPainPoints: FirstWeekTrace[] = [];
@@ -529,6 +530,11 @@ export function openPlanningDay(
     const corrections = await collectPendingCorrectionSources(
       tx, pendingFacts, assessments, storageRead, directHolds, flowSnap.suppressedErrorKeys, flowSnap.suppressedConceptIds,
     );
+    if (offline) for (const row of corrections) {
+      const ids = correctionSources.get(row.paperId) ?? new Set<string>();
+      for (const id of row.sourceIds) ids.add(id);
+      correctionSources.set(row.paperId, ids);
+    }
     const pendingCorrections = [...projectPendingCorrectionCandidates(corrections), ...captures.pending];
     if (!offline) projectCorrections(pendingCorrections, gatheredRules);
     const { lastOpenedAt, now } = restSettings;
@@ -623,7 +629,7 @@ export function openPlanningDay(
   }
 
   return {
-    indexFacts, projectCandidates, rollingLoadFor, firstWeekArc, rules, completed, lastCompletedByTrack, returnReceipts,
+    indexFacts, projectCandidates, correctionSources, rollingLoadFor, firstWeekArc, rules, completed, lastCompletedByTrack, returnReceipts,
     activityDays: () => [...rollingDays.values()].filter(row => row.active).map(row => row.day),
     results: () => ({ tomorrowCandidates, faultMicrocardDrips, previousCompletions, returnReceipts, examLosses: [...examLosses.values()] }),
   };

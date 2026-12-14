@@ -84,7 +84,7 @@ export interface Turn {
   }[];
   recall?: { title: string; lesson: string; items: { prompt: string; learnerAnswer?: string }[] };
   answer?: string; rationale: string; message: string; evidenceIds: string[];
-  action: 'diagnostic_question' | 'transfer_question' | 'targeted_explanation' | 'clarifying_question' | 'companion_reply';
+  action: 'diagnostic_question' | 'transfer_question' | 'targeted_explanation' | 'clarifying_question' | 'companion_reply' | 'reply_unavailable';
   reads: { id: string; title: string; text: string; workspace?: boolean }[];
   model: string; reasoningEffort?: string; reportedModel?: string; carePause?: TurnCarePause;
 }

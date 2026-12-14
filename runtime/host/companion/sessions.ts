@@ -284,6 +284,10 @@ async function enrichWorkspaceBasis(tx: ReadTransaction, timeline: readonly Sess
   }
 }
 
+// A turn without feedback may still appear in history as a recovered memory receipt.
+// Only the absence of a readable reply matters here, not whether a receipt exists.
+const unavailableFeedback = (row: SessionTurnView) => !row.feedback || row.feedback.action === 'reply_unavailable';
+
 async function readSessionView(
   tx: ReadTransaction,
   session: string,
@@ -298,7 +302,7 @@ async function readSessionView(
   const mounts = await readableTurnMounts(tx, session, timeline, check);
   const currentObject = last.submission.classroom || last.feedback?.action === 'reply_unavailable'
     ? undefined : last.submission.currentObject;
-  const recoveryIds = timeline.filter(row => !row.feedback || row.feedback.action === 'reply_unavailable').map(row => row.id);
+  const recoveryIds = timeline.filter(unavailableFeedback).map(row => row.id);
   const recovered = await recoverRevokedReceipts(tx, recoveryIds);
   const memory = await recoverTurnMemoryReceipts(
     tx,
@@ -357,8 +361,13 @@ export async function recentConversations(db: Db) {
 }
 export const sessionMountPermissions = (db: Db, session: string) =>
   externalSourceReadScope(db, studioLearner).read(async (tx, check) => {
-    const turns = [...(await readableTurnMounts(tx, session, await readSessionHistory(tx, session, check), check)).values()];
-    return { authorizedMountIds: turns.flatMap(t => t.snapshots.map(a => a.mountId)), unconfirmed: turns.flatMap(t => t.unconfirmed) };
+    const timeline = await readSessionHistory(tx, session, check);
+    const turns = [...(await readableTurnMounts(tx, session, timeline, check)).values()];
+    return {
+      unavailableTurnIds: timeline.filter(unavailableFeedback).map(row => row.id),
+      authorizedMountIds: turns.flatMap(t => t.snapshots.map(a => a.mountId)),
+      unconfirmed: turns.flatMap(t => t.unconfirmed),
+    };
   });
 export const getSession = (
   db: Db,
