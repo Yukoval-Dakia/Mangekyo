@@ -119,6 +119,9 @@
   }
   .settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding-top: 8px; }
   .settings-route-controls { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 8px; }
+  .settings-route-controls:has(.m3-connected-group) { grid-template-columns: minmax(0, 1fr); }
+  .settings-dialog--structured .m3-connected-group { min-width: 0; flex-wrap: wrap; overflow: visible; }
+  .settings-dialog--structured .m3-connected-item { padding-inline: 10px; white-space: normal; overflow-wrap: anywhere; }
   .settings-dialog--structured .field { gap: 6px; min-width: 0; margin: 0; }
   .settings-dialog--structured .field :is(input, select), .settings-route-controls select {
     min-width: 0; width: 100%; min-height: 44px; border: 1px solid var(--outline-variant); border-radius: var(--shape-md);

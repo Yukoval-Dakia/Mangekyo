@@ -303,13 +303,17 @@ it('MAN-352 离线建档按本地日历提交考试和休息日，云端语音�
     expect(state.runDurableJob.mock.calls[0]?.[2]).toMatchObject({
       profileText: '学好物理', quickPrefs: { exams: [{ date: '2027-01-13' }], restWeekdays: [0] },
     });
-    const jargon = /OpenAI 兼容(?:模型)?接口/;
+    const jargon = /OpenAI 兼容(?:模型)?接口|TTS|\/audio\/speech|tts-1/;
     expect(ttsSource).not.toMatch(jargon);
     for (const available of [false, true]) {
       state.transport.mockResolvedValueOnce({ available, resolvedSource: available ? 'inherited' : 'unconfigured' });
       await view.rerender(<CloudTtsSettings key={String(available)} />);
       expect(container.textContent).toContain(available ? '已复用：当前模型服务' : '尚未配置可用云端语音服务');
-      expect(container.textContent).toContain('复用当前已配置的模型服务（推荐）');
+      expect(container.querySelector('h3')?.textContent).toBe('云端语音朗读');
+      expect([...container.querySelectorAll('[role="radiogroup"]')].map(group => group.getAttribute('aria-label')))
+        .toEqual(['语音来源', '语音服务类型', '音频格式']);
+      expect([...container.querySelectorAll('[role="radio"][aria-checked="true"]:not([tabindex="-1"])')].map(button => button.textContent))
+        .toEqual(['当前模型服务（推荐）', '自动识别', 'MP3']);
       expect(container.textContent).not.toMatch(jargon);
     }
   } finally {

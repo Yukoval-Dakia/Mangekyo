@@ -11,7 +11,7 @@ export interface ConnectedOption<T extends string = string> {
 }
 
 export function ConnectedGroup<T extends string>({
-  options, value, onChange, onNavigate, role = 'radiogroup', size = 'md', fill = false, ariaLabel, className, roving = false,
+  options, value, onChange, onNavigate, role = 'radiogroup', size = 'md', fill = false, ariaLabel, ariaDescribedBy, className, roving = false,
 }: {
   options: readonly ConnectedOption<T>[];
   value: T;
@@ -22,6 +22,7 @@ export function ConnectedGroup<T extends string>({
   roving?: boolean;
   fill?: boolean | undefined;
   ariaLabel: string;
+  ariaDescribedBy?: string;
   className?: string | undefined;
 }) {
   const group = useRef<HTMLDivElement>(null);
@@ -33,7 +34,7 @@ export function ConnectedGroup<T extends string>({
   const classes = ['m3-connected-group', size === 'sm' ? 'm3-connected-group--sm' : '', fill ? 'm3-connected-group--fill' : '', className ?? ''].filter(Boolean).join(' ');
   const itemRole = role === 'tablist' ? 'tab' : role === 'radiogroup' ? 'radio' : undefined;
   return (
-    <div ref={group} className={classes} role={role} aria-label={ariaLabel}
+    <div ref={group} className={classes} role={role} aria-label={ariaLabel} aria-describedby={ariaDescribedBy}
       onKeyDown={roving ? e => {
         const step = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
         if (!step || !(e.target instanceof HTMLButtonElement)) return;

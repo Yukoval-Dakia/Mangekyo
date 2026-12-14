@@ -256,7 +256,7 @@ export function FacultyDeskCard() {
               </p>
               {pack.rules.length > 0 && <p>{pack.rules.join('；')}</p>}
               <p>
-                自动整理钩子 {pack.eventHookCount} 个 · {pack.calculatorAllowed ? '允许计算器' : '禁用计算器'}
+                课后自动整理 {pack.eventHookCount} 项 · {pack.calculatorAllowed ? '允许计算器' : '禁用计算器'}
                 {pack.strictPrecision && !pack.rules.includes('严格核对有效数字') && ' · 严格核对有效数字'}
               </p>
             </div>

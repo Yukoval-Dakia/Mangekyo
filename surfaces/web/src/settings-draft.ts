@@ -68,8 +68,8 @@ const VENDOR_URL_HINTS: readonly [string, string][] = [
 ];
 
 const EFFORT_LABELS: Record<string, string> = {
-  default: '跟随服务默认值', low: 'low · 低', medium: 'medium · 中', high: 'high · 高',
-  xhigh: 'xhigh · 很高', max: 'max · 最高', ultra: 'ultra · 极限',
+  default: '服务默认', low: '低', medium: '中', high: '高',
+  xhigh: '很高', max: '最高', ultra: '极限',
 };
 
 const PRIVATE_HOST_RE = /(?:^|\.)(?:localhost|local|internal)\.?$|^(?:0|10|127|169\.254|172\.(?:1[6-9]|2\d|3[01])|192\.168)\.[\d.]+$/i;

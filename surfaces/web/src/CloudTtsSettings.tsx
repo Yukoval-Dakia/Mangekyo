@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, api } from './api';
 import { CloudAudioPlayer, fetchTtsSettings, invalidateTtsSettingsCache, type TtsSettingsPublic } from './shared/cloud-tts';
-import { Button, Chip } from './ui';
+import { Button, Chip, ConnectedGroup } from './ui';
 
 type Draft = Omit<
   TtsSettingsPublic,
@@ -18,6 +18,12 @@ const defaults: Draft = {
   format: 'mp3',
   instructions: '',
 };
+
+function voiceMessage(message: string, fallback: string) {
+  if (/鉴权|api key/i.test(message)) return '请检查语音服务密钥，再试一次。';
+  if (/https?|协议|tts|\/audio\/speech/i.test(message)) return fallback;
+  return message;
+}
 
 export function CloudTtsSettings() {
   const [saved, setSaved] = useState<TtsSettingsPublic | null>(null);
@@ -69,7 +75,7 @@ export function CloudTtsSettings() {
         if (!['http:', 'https:'].includes(url.protocol)) throw new Error();
       } catch {
         setFailed(true);
-        setStatus('请填写有效的独立 TTS 接口地址。');
+        setStatus('请检查独立语音服务的地址是否完整。');
         return;
       }
     }
@@ -88,7 +94,9 @@ export function CloudTtsSettings() {
       setStatus('语音设置已保存。');
     } catch (error) {
       setFailed(true);
-      setStatus(error instanceof ApiError ? error.message : '现在无法保存语音设置。');
+      setStatus(error instanceof ApiError
+        ? voiceMessage(error.message, '请核对语音服务的地址和类型，再试一次。')
+        : '现在无法保存语音设置。');
     } finally {
       setBusy(false);
     }
@@ -106,13 +114,15 @@ export function CloudTtsSettings() {
       instructions: draft.instructions || undefined,
     });
     setFailed(!result.ok);
-    setStatus(result.ok ? (result.fromCache ? '试听成功，正在播放已缓存的云端音频。' : '试听成功，正在播放云端人声。') : result.message);
+    setStatus(result.ok
+      ? (result.fromCache ? '正在播放上次保存的朗读。' : '正在播放云端朗读。')
+      : voiceMessage(result.message, '暂时无法试听，请检查语音设置后再试。'));
     setBusy(false);
   }
   const mimo = draft.protocol === 'mimo-tts' || draft.model.toLowerCase().includes('mimo');
   if (loading)
     return (
-      <section className="settings-section" aria-label="云端语音合成">
+      <section className="settings-section" aria-label="云端语音朗读">
         <p role="status">正在读取云端语音设置…</p>
       </section>
     );
@@ -120,52 +130,55 @@ export function CloudTtsSettings() {
     <section className="settings-section" aria-labelledby="cloud-tts-title">
       <div className="settings-section-heading">
         <div>
-          <h3 id="cloud-tts-title">云端语音合成（TTS）</h3>
-          <p className="field-help">自然云端人声；已听过的音频可离线缓存，无法使用时安静切为文字跟读。</p>
+          <h3 id="cloud-tts-title">云端语音朗读</h3>
+          <p className="field-help">听过的内容可以保存下来，离线时也能听。暂时无法朗读时，你可以继续看文字。</p>
         </div>
       </div>
       <label className="settings-toggle settings-card">
         <span>
-          <strong>启用云端语音合成</strong>
-          <small>{saved?.available ? saved.resolvedLabel || '云端接口已就绪' : '尚未配置可用云端语音服务'}</small>
+          <strong>开启云端朗读</strong>
+          <small>{saved?.available ? '语音服务已就绪' : '尚未配置可用云端语音服务'}</small>
         </span>
         <input type="checkbox" role="switch" checked={draft.enabled} onChange={e => patch({ enabled: e.target.checked })} />
       </label>
       <div className="settings-card active">
         <div className="settings-card-body">
-          <label className="field">
-            <span>接口来源</span>
-            <select value={draft.mode} onChange={e => patch({ mode: e.target.value as Draft['mode'] })}>
-              <option value="inherit">复用当前已配置的模型服务（推荐）</option>
-              <option value="custom">独立配置 TTS 接口</option>
-            </select>
-          </label>
-          <div className="settings-cap-badges">
-            <Chip tone={saved?.available ? 'sage' : 'amber'}>
-              {saved?.resolvedSource === 'inherited'
-                ? `已复用：${saved.resolvedLabel || '当前模型服务'}`
-                : saved?.resolvedSource === 'custom'
-                  ? '已配置独立接口'
-                  : '尚未配置可用云端语音服务'}
-            </Chip>
+          <div className="field">
+            <span>语音来源</span>
+            <ConnectedGroup size="sm" roving ariaLabel="语音来源" value={draft.mode} onChange={mode => patch({ mode })}
+              options={[
+                { value: 'inherit', label: '当前模型服务（推荐）' },
+                { value: 'custom', label: '独立语音服务' },
+              ]} />
           </div>
+          {saved?.available && <div className="settings-cap-badges">
+            <Chip tone="sage">
+              {saved.resolvedSource === 'inherited'
+                ? `已复用：${saved.resolvedLabel || '当前模型服务'}`
+                : saved.resolvedSource === 'custom'
+                  ? '已配置独立语音服务'
+                  : '使用系统提供的语音服务'}
+            </Chip>
+          </div>}
           <div className="settings-grid">
-            <label className="field">
-              <span>协议</span>
-              <select value={draft.protocol} onChange={e => patch({ protocol: e.target.value as Draft['protocol'] })}>
-                <option value="auto">自动识别</option>
-                <option value="openai-speech">OpenAI /audio/speech</option>
-                <option value="mimo-tts">小米 MiMo TTS</option>
-              </select>
-            </label>
-            <label className="field">
-              <span>输出格式</span>
-              <select value={draft.format} onChange={e => patch({ format: e.target.value as Draft['format'] })}>
-                <option value="mp3">MP3</option>
-                <option value="wav">WAV</option>
-                <option value="opus">Opus</option>
-              </select>
-            </label>
+            <div className="field">
+              <span>语音服务类型</span>
+              <ConnectedGroup size="sm" roving ariaLabel="语音服务类型" value={draft.protocol} onChange={protocol => patch({ protocol })}
+                options={[
+                  { value: 'auto', label: '自动识别' },
+                  { value: 'openai-speech', label: '通用语音' },
+                  { value: 'mimo-tts', label: '小米 MiMo' },
+                ]} />
+            </div>
+            <div className="field">
+              <span>音频格式</span>
+              <ConnectedGroup size="sm" roving ariaLabel="音频格式" value={draft.format} onChange={format => patch({ format })}
+                options={[
+                  { value: 'mp3', label: 'MP3' },
+                  { value: 'wav', label: 'WAV' },
+                  { value: 'opus', label: 'Opus' },
+                ]} />
+            </div>
           </div>
           <div className="settings-presets" role="group" aria-label="云端语音快捷预设">
             <span className="field-help">快捷预设：</span>
@@ -189,24 +202,24 @@ export function CloudTtsSettings() {
           {draft.mode === 'custom' && (
             <>
               <label className="field">
-                <span>独立 TTS 接口地址</span>
+                <span>独立语音服务地址</span>
                 <input
                   type="url"
                   required={draft.enabled}
                   value={draft.baseUrl}
-                  placeholder="https://api.openai.com/v1"
+                  placeholder="粘贴服务商提供的地址"
                   onChange={e => patch({ baseUrl: e.target.value })}
                 />
               </label>
               <label className="field">
-                <span>API 密钥</span>
+                <span>语音服务密钥</span>
                 <div className="settings-secret-row">
                   <input
                     type="password"
                     autoComplete="new-password"
                     value={apiKey}
                     disabled={clearApiKey}
-                    placeholder={saved?.hasApiKey ? '已安全保存 · 输入新密钥可替换' : '粘贴 API 密钥'}
+                    placeholder={saved?.hasApiKey ? '已安全保存 · 输入新密钥可替换' : '粘贴服务商提供的密钥'}
                     onChange={e => {
                       setApiKey(e.target.value);
                       setClearApiKey(false);
@@ -231,17 +244,17 @@ export function CloudTtsSettings() {
           <div className="settings-grid">
             <label className="field">
               <span>语音模型</span>
-              <input value={draft.model} placeholder="gpt-4o-mini-tts" onChange={e => patch({ model: e.target.value })} />
+              <input value={draft.model} placeholder="填写服务商提供的模型名称" onChange={e => patch({ model: e.target.value })} />
             </label>
             <label className="field">
               <span>音色</span>
-              <input value={draft.voice} placeholder="alloy" onChange={e => patch({ voice: e.target.value })} />
+              <input value={draft.voice} placeholder="填写音色名称" onChange={e => patch({ voice: e.target.value })} />
             </label>
           </div>
           <p className="field-help">
             {mimo
-              ? 'MiMo 模型可用 mimo-v2.5-tts；音色：mimo_default / 冰糖 / 茉莉 / 苏打 / 白桦 / Mia / Chloe。'
-              : '支持 tts-1 / CosyVoice 等 OpenAI /v1/audio/speech 兼容模型；音色：alloy / coral / nova / sage 或自定义。'}
+              ? '小米 MiMo 可以试试冰糖、茉莉、苏打或白桦。'
+              : '选用预设可以自动填好语音模型和音色。也可以填写语音服务支持的其他音色。'}
           </p>
           <label className="field">
             <span>语速（0.5–2.0）</span>
