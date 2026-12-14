@@ -21,8 +21,8 @@ import {
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import { historicalWorkbookMount, memoWorkbookFacts, withWorkbookWorkspaceBasis } from './workbook-context-read.ts';
 import {
-  gradeWorkbookCorrectionAnswer, openWorkbookCorrectionSource, openWorkbookCorrectionTarget, readWorkbookCorrections,
-  sameWorkbookCorrectionAttempt, workbookCorrectionItems,
+  correctionCompleted, gradeWorkbookCorrectionAnswer, openWorkbookCorrectionTarget, personalWorkbookCorrections,
+  readableCorrectionItems, readWorkbookCorrections, workbookCorrectionItems,
 } from './workbook-correction.ts';
 import { workbookCorrectionTarget, workbookCorrectionType, type SavedCorrection } from './workbook-correction-values.ts';
 import { workbookStepVerdicts } from './workbook-derivation.ts';
@@ -162,18 +162,12 @@ export async function loadWorkbookDetail<
     const view = workbookAttemptView(id, attempt, assessments.get(id) ?? [], formal?.result, appeals);
     const questionAttachments = await projectWorkbookAttemptAttachments(read, attempt, isFactUnavailable);
     const eligible = new Set(mount ? workbookCorrectionItems(attempt, view.assessments, formal?.result, appeals) : []);
-    const correctionItemIds: string[] = [];
-    for (const question of attempt.paper.questions) {
-      if (!eligible.has(question.id)) continue;
-      const open = () => openWorkbookCorrectionSource(sources, attempt.paper.materialId, question);
-      if (await catchUnavailable(() => open().then(() => true), isWorkbookUnavailable)) correctionItemIds.push(question.id);
-    }
-    const latest = new Map((corrections?.get(id) ?? [])
-      .filter(saved => sameWorkbookCorrectionAttempt(saved, fact) && correctionItemIds.includes(saved.itemId))
-      .map(saved => [saved.itemId, saved]));
+    const correctionItemIds = await readableCorrectionItems(sources, attempt, eligible);
+    const prior = await personalWorkbookCorrections(tx, fact, paperId, correctionItemIds, corrections?.get(id) ?? []);
+    const latest = new Map(prior.map(saved => [saved.itemId, saved]));
     const correctedItemIds = correctionItemIds.filter(item => {
       const saved = latest.get(item);
-      return saved && (saved.repairedStepIndex === undefined ? saved.verdict !== 'incorrect' : saved.verdict === 'correct');
+      return saved && correctionCompleted(saved);
     });
     const summary = Object.fromEntries([...latest].map(([item, saved]) =>
       [item, { ...correctionReceipt(saved), correctedAt: saved.correctedAt }]));
@@ -221,8 +215,8 @@ export async function readWorkbookCorrectionHistory(
     ? gradeWorkbookCorrectionAnswer(attempt, question, index, data.correctedAnswer)
     : undefined;
   const ids = await listWorkbookCorrectionIds(tx, data.paperId, fact.ref.id);
-  const prior = (await readWorkbookCorrections(ids, read, isFactUnavailable)).get(fact.ref.id)
-    ?.filter(r => r.itemId === data.itemId && sameWorkbookCorrectionAttempt(r, fact)) ?? [];
+  const rows = await readWorkbookCorrections(ids, read, isFactUnavailable);
+  const prior = await personalWorkbookCorrections(tx, fact, data.paperId, [data.itemId], rows.get(fact.ref.id) ?? []);
   const match = prior.find(r => (data.correctedAnswer === undefined && data.note === undefined) ||
     r.repairedStepIndex === data.repairedStepIndex &&
     (sameJsonValue(r.correctedAnswer ?? null, graded?.correctedAnswer ?? null) && (r.note ?? null) === (data.note ?? null)));

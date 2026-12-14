@@ -1,12 +1,14 @@
 import type { WorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
-import { factId, type FactId, type FactSnapshot, type ReadContext } from '@mangekyo/kernel';
+import {
+  factId, revisionsOnlyChangeGrants, type FactId, type FactSnapshot, type ReadContext, type ReadTransaction, type Revision,
+} from '@mangekyo/kernel';
 import type { AssessmentResult } from './assessment-values.ts';
 import { sameHelpRef } from './help-exposure-values.ts';
 import { materialType } from './library-values.ts';
-import { openFactOrNull, optionalRecord, pushToMap, scoreReleaseItem } from './validation.ts';
+import { catchUnavailable, memoAsync, openFactOrNull, optionalRecord, scoreReleaseItem } from './validation.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import { withWorkbookWorkspaceBasis } from './workbook-context-read.ts';
-import { releaseItemOf } from './workbook-read-helpers.ts';
+import { isWorkbookUnavailable, releaseItemOf } from './workbook-read-helpers.ts';
 import {
   gradeWorkbookQuestion, normalizeExactWorkbookAnswer, workbookAttempt, workbookAttemptType, WorkbookSourceMismatch,
   type WorkbookAnswer, type WorkbookAttempt, type WorkbookQuestion, type WorkbookRubricAssessmentView,
@@ -31,13 +33,17 @@ export function gradeWorkbookCorrectionAnswer(
 }
 
 export async function readWorkbookCorrections(ids: readonly FactId[], read: ReadContext, unavailable: (error: unknown) => boolean) {
-  const byAttempt = new Map<FactId, SavedCorrection[]>();
+  const saved: SavedCorrection[] = [];
   for (const id of ids) {
     const fact = await openFactOrNull(read, id, { mode: 'following' }, unavailable);
     if (!fact) continue;
-    const data = workbookCorrection(fact.value);
-    pushToMap(byAttempt, data.attempt.id, { ...data, id });
+    saved.push({ ...workbookCorrection(fact.value), id });
   }
+  return groupWorkbookCorrections(saved);
+}
+
+export function groupWorkbookCorrections(saved: readonly SavedCorrection[]) {
+  const byAttempt = Map.groupBy(saved, row => row.attempt.id);
   for (const rows of byAttempt.values()) {
     rows.sort((a, b) => Date.parse(a.correctedAt) - Date.parse(b.correctedAt) || a.id.localeCompare(b.id));
   }
@@ -46,6 +52,27 @@ export async function readWorkbookCorrections(ids: readonly FactId[], read: Read
 
 export const sameWorkbookCorrectionAttempt = (saved: SavedCorrection, original: FactSnapshot) =>
   sameHelpRef(saved.attempt, original.ref) && saved.accessEpoch === original.accessEpoch;
+
+export const correctionCompleted = (saved: SavedCorrection) =>
+  saved.repairedStepIndex === undefined ? saved.verdict !== 'incorrect' : saved.verdict === 'correct';
+
+// 仅供本人回看与去重。教学证据仍须精确匹配作答版本和授权代次。
+export async function personalWorkbookCorrections(
+  tx: ReadTransaction, original: FactSnapshot, paperId: string, itemIds: readonly string[], rows: readonly SavedCorrection[],
+) {
+  const { id, rev } = original.ref;
+  const matches: SavedCorrection[] = [];
+  if (!rows.length || !itemIds.length) return matches;
+  const grantsOnly = memoAsync((from: Revision) => revisionsOnlyChangeGrants(tx, id, from, rev));
+  for (const saved of rows) {
+    if (saved.paperId !== paperId || saved.attempt.id !== id || !itemIds.includes(saved.itemId)) continue;
+    const delta = rev - saved.attempt.rev;
+    if (sameWorkbookCorrectionAttempt(saved, original) ||
+        (delta > 0 && BigInt(original.accessEpoch) - BigInt(saved.accessEpoch) === BigInt(delta) &&
+          await grantsOnly(saved.attempt.rev))) matches.push(saved);
+  }
+  return matches;
+}
 
 export function workbookCorrectionItems(
   attempt: WorkbookAttempt, assessments: readonly WorkbookRubricAssessmentView[],
@@ -64,6 +91,18 @@ export function workbookCorrectionItems(
     const verdict = appeal?.verdict ?? latest.get(questionId) ?? result;
     return verdict === 'incorrect' || verdict === 'partial';
   }).map(({ questionId }) => questionId);
+}
+
+export async function readableCorrectionItems(
+  sources: Pick<ReadContext, 'fact'>, attempt: WorkbookAttempt, eligible: ReadonlySet<string>,
+) {
+  const ids: string[] = [];
+  for (const question of attempt.paper.questions) {
+    if (!eligible.has(question.id)) continue;
+    const open = () => openWorkbookCorrectionSource(sources, attempt.paper.materialId, question);
+    if (await catchUnavailable(() => open().then(() => true), isWorkbookUnavailable)) ids.push(question.id);
+  }
+  return ids;
 }
 
 export async function openWorkbookCorrectionSource(

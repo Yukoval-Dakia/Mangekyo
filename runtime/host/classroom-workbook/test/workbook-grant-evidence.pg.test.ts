@@ -1,5 +1,9 @@
 import { expect, vi } from 'vitest';
-import { factId, isFactUnavailable, revisionsOnlyChangeGrants, type Db, type Revision } from '@mangekyo/kernel/host-api';
+import {
+  commandId, deletionWatermark, eraseOriginal, factId, isFactUnavailable, revisionsOnlyChangeGrants,
+  type Db, type JsonObject, type Revision,
+} from '@mangekyo/kernel/host-api';
+import { listWorkbookCorrectionIds } from '@mangekyo/module-activity/views/workbook-operations';
 import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
 import * as reader from '@mangekyo/module-activity/views/workbook-evidence-reader';
 import { WorkbookEvidenceError } from '@mangekyo/module-activity/views/workbook-read-helpers';
@@ -283,6 +287,89 @@ studioPgTest('MAN-360 来源题仅沿本人可读的目标边绑定口诀，重�
   expect(onlySecondary.size).toBe(0);
   const both = await host.snapshot(tx => personalTakeaways(tx, new Set([conceptId, secondaryId]), new Set()));
   expect([...both.keys()]).toEqual([conceptId]);
+});
+
+studioPgTest('MAN-374 本人订正在试卷授权往返后仍可重开、去重并退出今天，反思不随卷授权', async db => {
+  const { activity, plan, host, workbook, submit, evidence } = await fixture(db);
+  const attempt = id('first');
+  await displayPaperItems(workbook, paperId, 1, ['q1']);
+  await submit('first');
+  const watermark = await host.snapshot(deletionWatermark);
+  const correct = (attemptRev: number, note: string, answer?: unknown) =>
+    workbook.correct(paperId, attempt, { attemptRev, itemId: 'q1', note, answer }, watermark);
+  const organizer = openOrganizer(db, activity, plan);
+  const server = await startStudioHttp(db, { organizer, workbook });
+  const api = studioJsonApi<Awaited<ReturnType<typeof organizer.today>>>(server.origin);
+  const pending = async () => {
+    const today = await api('GET', '/api/today?timeZone=UTC');
+    expect(today.status).toBe(200);
+    return today.body.items.some(({ candidate }) => candidate.pendingCorrection?.attemptId === attempt);
+  };
+  try {
+    const wrong = await correct(1, '再试', '3');
+    expect(wrong.verdict).toBe('incorrect');
+    const toggle = (rev: number, enabled: boolean) => workbook.setTeaching(paperId, attempt, { paperRev: rev, attemptRev: rev, enabled });
+    expect((await toggle(1, true)).attempts[0]?.correctedItemIds).toBeUndefined();
+    expect(await pending()).toBe(true);
+    await toggle(2, false);
+    let saved = await correct(3, '移项漏了变号');
+    const first = saved;
+    for (const rev of [3, 4, 5]) {
+      const enabled = rev !== 4;
+      const updated = await toggle(rev, enabled);
+      const view = { rev: rev + 1, correctedItemIds: ['q1'], corrections: { q1: saved } };
+      expect(updated.attempts).toMatchObject([view]);
+      expect(await pending()).toBe(false);
+      expect(await api('GET', `/api/papers/${paperId}`)).toMatchObject({ status: 200, body: { attempts: [view] } });
+      expect(await correct(rev + 1, saved.note!, saved.correctedAnswer)).toEqual(saved);
+      expect((await evidence('teaching')).attempts).toMatchObject(enabled ? [{ outcome: 'incorrect', exposure: 'independent' }] : []);
+      if (rev === 3) saved = await correct(4, '两边同时减四', '2');
+    }
+    expect(saved).toMatchObject({ verdict: 'correct' });
+    expect((await evidence()).attempts).toMatchObject([{ outcome: 'incorrect', exposure: 'independent' }]);
+    expect(await host.snapshot(tx => listWorkbookCorrectionIds(tx, paperId))).toEqual([wrong.id, first.id, saved.id]);
+    for (const { id } of [first, saved]) {
+      const reflection = await host.snapshot(tx => host.read(tx, 'storage').fact(id, { mode: 'following' }));
+      expect(reflection.purpose).toEqual(['storage']);
+    }
+    await expect(correct(1, '旧请求')).rejects.toMatchObject({ status: 403 });
+    await correct(6, '重新试算', '5');
+    expect((await toggle(6, false)).attempts[0]?.correctedItemIds).toBeUndefined();
+    expect(await pending()).toBe(true);
+  } finally { await server.close(); }
+});
+
+studioPgTest('MAN-374 不延续不可读、撤回或已擦除的订正，作答代次异常和实改后改回也不能继承', async db => {
+  const { host, workbook, submit } = await fixture(db);
+  const attempt = id('first');
+  await submit('first');
+  const watermark = await host.snapshot(deletionWatermark);
+  const correct = (note: string) => workbook.correct(paperId, attempt, { attemptRev: 1, itemId: 'q1', note }, watermark);
+  const hidden = await correct('已收回');
+  const withdrawn = await correct('已撤回');
+  const erased = await correct('已擦除');
+  const write = factWriter(db, { learner: studioLearner, purpose: 'storage' });
+  const detail = async () => (await workbook.get(paperId)).attempts[0];
+  await workbook.setTeaching(paperId, attempt, { paperRev: 1, attemptRev: 1, enabled: true });
+  await eraseOriginal(db, host.scope, {
+    actor: 'learner', confirmed: true, requestId: commandId(id('erase')), root: erased.id, expectedRev: 1,
+  }, async () => ({ ids: [erased.id], commandTypes: ['activity.recordWorkbookCorrection'], hasObject: false }), async () => {});
+  expect((await detail())?.corrections?.q1?.id).toBe(withdrawn.id);
+  await write([{ kind: 'retract', id: withdrawn.id, expectedRev: 1 as Revision }], 374);
+  expect((await detail())?.corrections?.q1?.id).toBe(hidden.id);
+  await mutateFactAccess(db, hidden.id, { purpose: ['teaching'] });
+  expect((await detail())?.corrections).toBeUndefined();
+  await mutateFactAccess(db, hidden.id, { purpose: ['storage'] });
+  await mutateFactAccess(db, attempt, { bumpEpoch: true });
+  expect((await detail())?.corrections).toBeUndefined();
+  const { value } = await host.snapshot(tx => host.read(tx, 'storage').fact(attempt, { mode: 'following' }));
+  const changed = { ...value as JsonObject, answers: { q1: '4' } };
+  await write([{ kind: 'correct', id: attempt, expectedRev: 2 as Revision, data: changed }], 375);
+  await write([{ kind: 'correct', id: attempt, expectedRev: 3 as Revision, data: value }], 376);
+  // 令代次差也与修订差相等，确保逐版核验能独立拒绝中途实改。
+  await mutateFactAccess(db, attempt, { bumpEpoch: true });
+  expect(await detail()).toMatchObject({ rev: 4, correctionItemIds: ['q1'] });
+  expect((await detail())?.corrections).toBeUndefined();
 });
 
 studioPgTest('MAN-337 同伴授权开关和研究用途变更保留首次独立错答、概念脉络及考前留神盘', async db => {
