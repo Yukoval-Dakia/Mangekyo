@@ -48,18 +48,28 @@ function unique(values: string[]) {
   if (new Set(values).size !== values.length) throw Error('Duplicate pack declaration');
 }
 
-export function loadPacks(env: NodeJS.ProcessEnv) {
-  const root = env.MANGEKYO_PACK_DIR;
-  const discipline = env.MANGEKYO_PACK_DISCIPLINE;
-  const dirs = root ? readdirSync(root, { withFileTypes: true }).filter(d => !d.name.startsWith('.')) : [];
-  if (root && lstatSync(root).isSymbolicLink()) throw Error('Pack symlink');
+function discover(root: string, env: NodeJS.ProcessEnv) {
+  if (lstatSync(root).isSymbolicLink()) throw Error('Pack symlink');
+  const dirs = readdirSync(root, { withFileTypes: true }).filter(d => !d.name.startsWith('.'));
   if (dirs.length > 32) throw Error('Too many packs');
-  let bytes = 0;
-  const packs = dirs.flatMap(dir => {
+  return dirs.flatMap(dir => {
     if (!dir.isDirectory()) throw Error('Expected pack directory');
-    const folder = join(root!, dir.name);
+    const folder = join(root, dir.name);
     const pack = parsePack(read(folder, 'mangekyo-pack.yaml'), env);
-    if (!discipline || !pack.disciplines.includes(discipline)) return [];
+    const discipline = env.MANGEKYO_PACK_DISCIPLINE;
+    return discipline && pack.disciplines.includes(discipline) ? [{ folder, pack }] : [];
+  });
+}
+
+export function loadPacks(env: NodeJS.ProcessEnv) {
+  const discipline = env.MANGEKYO_PACK_DISCIPLINE;
+  const external = env.MANGEKYO_PACK_DIR ? discover(env.MANGEKYO_PACK_DIR, env) : [];
+  const overrides = new Set(external.map(({ pack }) => pack.id));
+  const builtin = discipline ? discover(join(import.meta.dirname, 'packs'), env) : [];
+  const selected = [...builtin.filter(({ pack }) => !overrides.has(pack.id)), ...external];
+  if (selected.length > 32) throw Error('Too many packs');
+  let bytes = 0;
+  const packs = selected.map(({ folder, pack }) => {
     for (const group of [pack.skills, pack.rubrics, pack.mkxPresets, pack.fastPassPresets, pack.backgroundRecipes, pack.eventHooks])
       unique(group.map(item => item.id));
     unique(pack.fastPassPresets.flatMap(item => 'prompt' in item ? [item.prompt] : []));
@@ -68,7 +78,7 @@ export function loadPacks(env: NodeJS.ProcessEnv) {
     bytes += Buffer.byteLength(contents);
     if (bytes > 4194304) throw Error('Oversize pack collection');
     const digest = createHash('sha256').update(contents).digest('hex');
-    return [{ ...pack, skills, digest }];
+    return { ...pack, skills, digest };
   });
   const skills = packs.flatMap(pack => pack.skills);
   const connectors = packs.flatMap(pack => pack.ingestConnectors.map(c => ({ ...c, id: pack.id + '-' + c.id })));

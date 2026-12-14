@@ -1,0 +1,86 @@
+apiVersion: mangekyo.pack/v1
+id: zj-gaokao-physics-chem-bio
+version: 1.0.0
+disciplines: [zj-gaokao-physics-chem-bio, physics, chemistry, biology, 物理, 化学, 生物]
+skills:
+  - id: model-check
+    scope: companion
+    liftId: zj-model-check-v1
+    references: [self-check.md]
+  - { id: review-links, scope: background, liftId: zj-review-links-v1 }
+rubrics:
+  - id: mechanics
+    calculatorAllowed: false
+    significantFiguresStrict: true
+    checks:
+      - "@check 受力图只画作用在研究对象上的力，逐一指出施力物体，分量与原力不重复计入。"
+      - "@check 写出所用规律、正方向和代入前的方程，核对两端量纲、结果单位与题设有效数字。"
+      - "@unknown 只有结果时，受力依据与中间步骤留待核实。"
+  - id: reaction
+    checks:
+      - "@check 用最简整数比配平，逐元素清点原子，离子方程式另核对总电荷，氧化还原反应核对电子得失。"
+      - "@check 说明体系边界，用配平系数解释物质的量变化之比。"
+      - "@unknown 未交代反应条件或物质状态时，不补猜产物。"
+  - id: controlled-experiment
+    checks:
+      - "@check 说清自变量、可测的因变量和对照组，除待检因素外统一材料、处理时间与测量条件。"
+      - "@check 区分独立重复和同一样本的重复读数，说明何种观测会推翻假设。"
+      - "@unknown 缺少对照或同时改变多个因素时，单一因素的因果效果待定。"
+mkxPresets:
+  - id: force-diagram
+    mode: presentation
+    source: |-
+      <Stack>
+        <Card>光滑水平面上的木块受到水平拉力。依次找出每支箭头的施力物体。</Card>
+        <Stage viewBox="0 0 320 180">
+          <Path d="M25 116H295 M126 116V64H194V116Z"/>
+          <Path d="M160 90V15L153 26 M160 15L167 26 M160 90V165L153 154 M160 165L167 154"/>
+          <Path d="M160 90H270L258 83 M270 90L258 97"/>
+        </Stage>
+      </Stack>
+    fallback: 光滑水平面上的木块被水平向右拉。从木块中心画出向上、向下和向右的箭头，分别找出施力物体。
+  - id: force-probe
+    mode: prompt
+    source: |-
+      <InputSlot bindSlot="agent" inputKind="text" placeholder="木块静置在桌面上，向上的支持力由谁施加？填物体名称。"/>
+    fallback: 木块静置在桌面上，向上的支持力由谁施加？填物体名称。
+  - id: ray-diagram
+    mode: presentation
+    source: |-
+      <Stack>
+        <Card>水平直线表示平面镜，竖线经过入射点。沿箭头追踪光路，指出两个角各自的参照线。</Card>
+        <Stage viewBox="0 0 320 160">
+          <Path d="M20 135H300 M160 10V135"/>
+          <Path d="M50 25L160 135L270 25 M104 79L92 77 M104 79L102 67 M216 79L204 81 M216 79L214 91"/>
+        </Stage>
+      </Stack>
+    fallback: 一束光从左上方射到水平平面镜，再射向右上方。过入射点作竖线，标出入射角与反射角。
+  - id: ray-probe
+    mode: prompt
+    source: |-
+      <InputSlot bindSlot="axis" inputKind="text" placeholder="测量入射角时，从入射光线量到哪条辅助线？填名称。"/>
+    fallback: 测量入射角时，从入射光线量到哪条辅助线？填名称。
+  - id: dynamic-equilibrium
+    mode: sim
+    periodSeconds: 6
+    fallback: 用标记的左右往返类比平衡时双向转化。数一整轮向左、向右越过中点的次数。横坐标不表示浓度。
+  - id: lc-charge
+    mode: sim
+    periodSeconds: 4
+    fallback: 用标记相对中点的有向位移表示理想 LC 回路中一块极板的电荷量。观察过零和到达两端的时刻。
+fastPassPresets:
+  - { id: force, evaluator: numeric-equivalence@1, tolerance: 0, significantFigures: 3, unit: N }
+  - { id: amount, evaluator: numeric-equivalence@1, tolerance: 0, significantFigures: 3, unit: mol }
+  - { id: support, prompt: force-probe, slotId: agent, expected: { kind: text, value: 桌子 } }
+  - { id: incidence, prompt: ray-probe, slotId: axis, expected: { kind: text, value: 法线 } }
+eventHooks:
+  - id: taper
+    event: exam.taper_entered
+    cooldownHours: 24
+    action: { kind: read_projection, projection: exam }
+  - id: review
+    event: attempt.submitted
+    cooldownHours: 24
+    action: { kind: proposal, topic: review, level: 2, recipe: reconnect }
+backgroundRecipes:
+  - { id: reconnect, skill: review-links, maxTokens: 768 }
