@@ -29,17 +29,19 @@ it('MAN-335 概念脉络只持有可见事实，暂缓、恢复和验真撤回�
         resolution: { decision: 'no-match', reason: '新概念', candidates: [], sourceUses: [{ id: id('note'), rev: 1, accessEpoch: '0' }] },
       }, 'teaching');
     }
-    const from = { id: id('practice'), rev: 1, accessEpoch: '0' };
-    const to = { id: plain, rev: 1, accessEpoch: '0' };
-    await send('activity.saveWorkspaceEntry', 'practice', {
-      id: from.id, entry: { kind: 'question', title: '实验设计', body: '找出自变量', answer: '光照', tags: [], links: [] }, basis: [],
-    }, 'teaching');
-    await send('content.createKnowledgeEdge', 'link', {
-      id: id('link'), purpose: 'teaching', edge: {
-        kind: 'targets_concept', scope: '实验',
-        from: { kind: 'question', sourceUse: from }, to: { kind: 'concept', sourceUse: to }, sourceUses: [from, to],
-      },
-    }, 'teaching');
+    for (const [key, concept, body] of [[ 'practice', plain, '找出自变量' ], [ 'wrong-practice', wrong, '设计对照组' ]] as const) {
+      const from = { id: id(key), rev: 1, accessEpoch: '0' };
+      const to = { id: concept, rev: 1, accessEpoch: '0' };
+      await send('activity.saveWorkspaceEntry', key, {
+        id: from.id, entry: { kind: 'question', title: '实验设计', body, answer: '对照', tags: [], links: [] }, basis: [],
+      }, 'teaching');
+      await send('content.createKnowledgeEdge', `link-${key}`, {
+        id: id(`link-${key}`), purpose: 'teaching', edge: {
+          kind: 'targets_concept', scope: '实验',
+          from: { kind: 'question', sourceUse: from }, to: { kind: 'concept', sourceUse: to }, sourceUses: [from, to],
+        },
+      }, 'teaching');
+    }
     const submittedAt = '2026-11-21T09:00:00.000Z';
     await send('activity.saveWorkbookPaper', 'paper', {
       id: paperId, data: {
@@ -76,9 +78,13 @@ it('MAN-335 概念脉络只持有可见事实，暂缓、恢复和验真撤回�
       expect(result.status, JSON.stringify(result.body)).toBe(200);
       expect(result.body.status).toBe(action === 'hold' ? 'held' : 'unheld');
     };
-    const recommended = async () => {
+    const todayState = async () => {
       const today = await organizer.today(new URLSearchParams({ timeZone: 'UTC' }));
-      return [...today.shortlist, ...today.items.map(item => item.candidate.id), ...today.protectedItems.map(item => item.id)];
+      return {
+        ids: [...today.shortlist, ...today.items.map(item => item.candidate.id), ...today.protectedItems.map(item => item.id)],
+        wrongCandidate: today.items.find(item => item.candidate.id === `concept:${wrong}@1`)?.candidate,
+        hasAttemptCorrection: today.items.some(item => item.candidate.pendingCorrection?.attemptId === attemptId),
+      };
     };
     const anchors = () => db.snapshot({ learner: studioLearner }, async tx => {
       const context = await assembleTeachingContext(tx, 'copilot', () => true, { anchorIds: [plain, wrong] });
@@ -89,6 +95,9 @@ it('MAN-335 概念脉络只持有可见事实，暂缓、恢复和验真撤回�
         holdTargetId: attemptId, held: false, misconceptions: [{ id: `error:${attemptId}:q1`, held: false }],
       });
       expect(await thread(plain)).toMatchObject({ holdTargetId: plain, held: false, misconceptions: [] });
+      expect((await todayState()).wrongCandidate).toMatchObject({ title: '巩固薄弱概念：对照实验' });
+      expect((await todayState()).wrongCandidate?.reason).toContain('还有 1 处易错点待巩固');
+      expect((await todayState()).hasAttemptCorrection).toBe(true);
       for (const [conceptId, target] of [[wrong, attemptId], [plain, plain]] as const) {
         const recorded = await post('POST', '/api/memory/rebuttals', {
           conceptId, kind: 'feel_solid_verify', requestId: `man335-verify-${conceptId}`,
@@ -100,23 +109,35 @@ it('MAN-335 概念脉络只持有可见事实，暂缓、恢复和验真撤回�
         expect(undo.status).toBe(200);
         await change(target, 'hold');
         expect(await thread(conceptId)).toMatchObject({ holdTargetId: target, held: true });
-        if (conceptId === plain) {
-          expect(await recommended()).not.toContain(`concept:${plain}@1`);
+        if (conceptId === wrong) {
+          const heldToday = await todayState();
+          expect(heldToday.hasAttemptCorrection).toBe(false);
+          expect(heldToday.wrongCandidate?.title ?? '').not.toContain('巩固薄弱概念');
+          expect(heldToday.wrongCandidate?.reason ?? '').not.toContain('易错点');
+        } else {
+          expect((await todayState()).ids).not.toContain(`concept:${plain}@1`);
           expect(await anchors()).not.toContain(plain);
           expect(await anchors()).toContain(wrong);
         }
         await change(target, 'unhold');
         expect(await thread(conceptId)).toMatchObject({ holdTargetId: target, held: false });
         expect(await anchors()).toContain(plain);
-        if (conceptId === plain) expect(await recommended()).toContain(`concept:${plain}@1`);
+        if (conceptId === wrong) {
+          const restored = await todayState();
+          expect(restored.wrongCandidate?.title).toBe('巩固薄弱概念：对照实验');
+          expect(restored.wrongCandidate?.reason).toContain('还有 1 处易错点待巩固');
+        } else expect((await todayState()).ids).toContain(`concept:${plain}@1`);
       }
       const contribution = await send('learner.appendMisconception', 'contribution', { id: attemptId, rev: 1, accessEpoch: '0' });
       const target = contribution.wrote[0]!.id;
       expect(await thread(wrong)).toMatchObject({ holdTargetId: target, held: false });
       await change(target, 'hold');
       expect(await thread(wrong)).toMatchObject({ holdTargetId: target, held: true, misconceptions: [{ held: true }] });
+      expect((await todayState()).wrongCandidate?.title ?? '').not.toContain('巩固薄弱概念');
+      expect((await todayState()).wrongCandidate?.reason ?? '').not.toContain('易错点');
       await change(target, 'unhold');
       expect(await thread(wrong)).toMatchObject({ holdTargetId: target, held: false });
+      expect((await todayState()).wrongCandidate?.title).toBe('巩固薄弱概念：对照实验');
       await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
         await seedStudioFact(tx, tick, id('legacy'), 'content.knowledgeEntity', { kind: 'concept' }, ['storage']);
         await seedStudioFact(tx, tick, id('question'), 'content.asset', { kind: 'question' }, ['storage']);

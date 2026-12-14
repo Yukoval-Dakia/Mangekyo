@@ -650,7 +650,9 @@ export function openOrganizer(
       const titles = graphSources.filter(source => allowsPurpose(flowSnap.factsById.get(source.id)?.purpose ?? [], purpose));
       const contextHits = [texts, stems, titles.map(s => s.title).join('\n')].map(text => text.slice(0, 2000));
       const vocabRehearsal = projectVocabDeckPractice({ words, contextHits, day }) ?? (vocab && projectVocabRehearsal(vocab));
-      const corrections = await collectPendingCorrectionSources(pendingFacts, assessments, storageRead);
+      const corrections = await collectPendingCorrectionSources(
+        pendingFacts.filter(f => !held.has(f.ref.id)), assessments, storageRead,
+      );
       const pendingCorrections = [...projectPendingCorrectionCandidates(corrections), ...captures.pending];
       if (!offline) await projectCorrections(read, pendingCorrections, gatheredRules, flowSnap);
       const { lastOpenedAt, now } = restSettings;
@@ -704,7 +706,7 @@ export function openOrganizer(
       if (current.state === 'set' && 'witness' in current)
         goal = { id: current.witness.id, rev: current.witness.rev, text: current.text, status: current.status };
       await indexFacts(read);
-      const flowSnap = offline?.flowSnap ?? await loadRecordFlowSnapshot(tx);
+      const flowSnap = offline?.flowSnap ?? await loadRecordFlowSnapshot(tx, held);
       let gatheredRules = offline?.candidateRules ?? rules.map(r => r.data);
       graphSources = offline?.graphSources ?? collectGraphConceptSources(flowSnap, goal?.id).filter(s => !held.has(s.id));
       const disciplines = !offline && gatheredRules.some(rule => rule.kind === 'exam') ? examDisciplines(flowSnap) : undefined;
@@ -759,8 +761,9 @@ export function openOrganizer(
             ? { ...concept, state: 'observed' as const, condition }
             : { ...concept, state: 'unknown' as const };
         });
+        const visibleAttempts = snapshot.attempts.filter(a => !held.has(a.submission.id) && !held.has(a.conceptId));
         const review = reviewWindow && projectExamReview(
-          reviewWindow, todayCandidates, c5Signals.refusedTopics, concepts, snapshot.attempts,
+          reviewWindow, todayCandidates, c5Signals.refusedTopics, concepts, visibleAttempts,
         );
         examPocketTopics = review?.pocketTopics;
         if (review) {
@@ -848,8 +851,9 @@ export function openOrganizer(
       const calendarSettings = calendar(params);
       const { dayOf, ...settings } = calendarSettings;
       const day = dayOf(settings.now);
-      const [assembled, flowSnap, { all, candidateRules }, held] = await Promise.all([
-        assembleTodayC5(tx, settings.now, settings.timeZone), loadRecordFlowSnapshot(tx), readPlanRules(tx), listMemoryHolds(tx),
+      const held = await listMemoryHolds(tx);
+      const [assembled, flowSnap, { all, candidateRules }] = await Promise.all([
+        assembleTodayC5(tx, settings.now, settings.timeZone), loadRecordFlowSnapshot(tx, held), readPlanRules(tx),
       ]);
       const disciplines = examDisciplines(flowSnap);
       const graphSources = collectGraphConceptSources(flowSnap).filter(s => !held.has(s.id)).map(disciplines.concept);

@@ -51,7 +51,8 @@ export function collectMisconceptions(
   for (const attempt of attempts) {
     if (out.length >= 12) break;
     const key = `${attempt.attemptId}:${attempt.itemId}`;
-    if (!attempt.errorStage || attempt.verdict === 'correct' || coveredAttemptItems.has(key)) continue;
+    if (!attempt.errorStage || attempt.verdict === 'correct' || coveredAttemptItems.has(key)
+      || snap.suppressedErrorKeys?.has(key)) continue;
     const label = formatErrorStageLabel(attempt.errorStage);
     if (label === null) continue;
     coveredAttemptItems.add(key);

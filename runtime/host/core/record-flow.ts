@@ -24,10 +24,12 @@ import {
   type RawFlowDerivation,
   type RawFlowFact,
 } from '@mangekyo/module-learner/views/record-flow';
+import { contribution, misconceptionType } from '@mangekyo/module-learner/views/misconception';
 import workbookAppealGrade from '@mangekyo/module-learner/facts/workbook-appeal-grade';
 import { readWorkbookAppealGrade } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import type { ExternalSourceGuardPort, ExternalSourceRecipient } from './context.ts';
 import { checkStudioExternalFact } from './external-source-host.ts';
+import { trySync } from './read-support.ts';
 
 export const authoringWitnesses = (snapshots: ReadonlyMap<string, FactSnapshot>, ids: Iterable<string>): AuthoringWitnessInput[] =>
   [...new Set(ids)].flatMap(id => {
@@ -99,6 +101,26 @@ async function loadRecordFlow(
     readSlotDerivations(tx, { slotTypes: [...FLOW_DERIVATION_SLOT_TYPES], lifecycles: ['effective'], onlyLive: true, currentOnly: true }),
   ]);
   const { excludedIds } = options;
+  const suppressedErrorKeys = new Set<string>();
+  if (excludedIds?.size) {
+    const heldMisconceptions = await listLiveFactRows(tx, { types: [misconceptionType], purpose: use });
+    for (const row of heldMisconceptions) {
+      if (!excludedIds.has(row.id)) continue;
+      const item = trySync(() => contribution(row.data));
+      if (item?.itemId) suppressedErrorKeys.add(`${item.source.id}:${item.itemId}`);
+    }
+    for (const row of liveFacts) {
+      if (row.type !== 'companion.memoryAssertion' || !excludedIds.has(row.id)) continue;
+      const evidence = (row.data as { evidence?: unknown })?.evidence;
+      if (!Array.isArray(evidence)) continue;
+      for (const raw of evidence) {
+        const ev = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
+        if (typeof ev?.id === 'string' && typeof ev?.itemId === 'string' && ev.id && ev.itemId) {
+          suppressedErrorKeys.add(`${ev.id}:${ev.itemId}`);
+        }
+      }
+    }
+  }
   const candidates = excludedIds?.size ? liveFacts.filter(r => !excludedIds.has(r.id)) : liveFacts;
   const refs = candidates.map(r => ({ id: r.id, rev: r.currentRev as Revision }));
   const authors = new Map((await listRevisionProvenance(tx, refs)).map(p => [p.id, p.author]));
@@ -147,7 +169,11 @@ async function loadRecordFlow(
   }
   const derivations = await authorizedDerivations(tx, rawDerivs, snapshots, use, revalidate);
   const workbookEvidence = new Map<string, { helpLevel: string; concepts: Set<string> }>();
-  const snap = { ...indexRecordFlowSnapshot(allowed, derivations), workbookEvidence };
+  const snap = {
+    ...indexRecordFlowSnapshot(allowed, derivations),
+    workbookEvidence,
+    ...(suppressedErrorKeys.size ? { suppressedErrorKeys } : {}),
+  };
   if (!options.workbookEvidence || !allowed.some(fact => fact.type === workbookAttemptType)) return { snap, snapshots };
   const { attempts, incompleteConceptIds, unassistedRetries } = options.workbookEvidence === true
     ? await readConceptAttemptEvidence(tx, basis, conceptLinksFromSnap(snap), isFactUnavailable)

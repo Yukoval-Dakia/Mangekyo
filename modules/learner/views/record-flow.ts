@@ -129,6 +129,7 @@ type IndexedProvenanceLink = {
 
 export type FlowGraphSnapshot = {
   readonly unassistedRetries?: ReadonlySet<string>;
+  readonly suppressedErrorKeys?: ReadonlySet<string>;
   readonly workbookEvidence?: ReadonlyMap<string, { helpLevel: string; concepts: ReadonlySet<string> }>;
   readonly factsById: ReadonlyMap<string, RawFlowFact>;
   readonly neighborsById: ReadonlyMap<string, readonly IndexedNeighbor[]>;
@@ -1342,7 +1343,7 @@ export function collectSingleConceptFaultWitnesses(
     const data = rec(attemptFact.data);
     const occurredAt = str(data.submittedAt) || '1970-01-01T00:00:00.000Z';
     for (const { itemId, feedback, question } of attemptItems(data)) {
-      if (!pendingItems.has(itemId)) continue;
+      if (!pendingItems.has(itemId) || snap.suppressedErrorKeys?.has(`${attemptId}:${itemId}`)) continue;
       const assessment = snap.assessmentsByKey.get(`${attemptId}:${itemId}`);
       const rawStage = assessment?.errorStage ?? (assessment?.hasFormalOutcomes ? undefined : str(feedback.errorStage));
       const errorStage = DRIP_ERROR_STAGES.find(stage => stage === rawStage);
