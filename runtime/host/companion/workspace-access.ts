@@ -34,7 +34,6 @@ import { encodeCursor, WorkspaceCatalogInputError, workspaceCatalogPage, workspa
 import { summarizeRecordFlowForList } from '@mangekyo/module-learner/views/record-flow';
 import goal from '@mangekyo/module-plan/facts/goal';
 import organizerTask from '@mangekyo/module-plan/facts/organizer-task';
-import { enhanceRecordPage } from './concept-visual.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { isRequestError, requestError } from '../core/endpoint-kit.ts';
 import { confirmExternalSourceRead, createExternalSourceReader, externalSourceReadScope } from '../core/external-source-host.ts';
@@ -330,8 +329,7 @@ export function openWorkspaceAccess(
         const read = await readDisplay(tx, row, check);
         if (!read) throw requestError(403, '这条学习记录当前不可读取。');
         const page = workspaceRecordPage(row, read, offset, limit);
-        const visual = offset === 0 && page.kind === 'concept' && (await resolveLearnerSources(tx, read.fact.ref.id, check))
-          ? enhanceRecordPage(page, read.fact) : page;
+        if (offset === 0 && page.kind === 'concept') await resolveLearnerSources(tx, read.fact.ref.id, check);
         const related: { id: string; title: string }[] = [];
         const links = (read.display.links ?? []).map(id => factId(id));
         const rows = await readWorkspaceAccessRows(tx, links);
@@ -340,7 +338,7 @@ export function openWorkspaceAccess(
           const target = isVisibleRow(linked) ? await readDisplay(tx, linked, check) : null;
           if (target) related.push({ id: linkedId, title: target.display.title });
         }
-        return { ...visual, related };
+        return { ...page, related };
       });
     },
     async setTeaching(

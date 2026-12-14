@@ -1,5 +1,5 @@
 import { examScopeLabel, examScopeTitle } from '@mangekyo/contracts';
-import { candidateTrackFor, RECIPE_TEMPLATES, type CurriculumTrack, type SubjectTrackRecipe } from './asymmetric-recipe.ts';
+import { BALANCED_RECIPE, candidateTrackFor, type CurriculumTrack, type SubjectTrackRecipe } from './asymmetric-recipe.ts';
 import {
   filterMicroActivities, resolveCampaignState, type MicroActivityCandidate,
   type CampaignStateView, type MicroTimeBucket,
@@ -91,9 +91,9 @@ function resolveActiveRecipe(goals: readonly { text: string | null }[], rules: r
   const saved = savedRecipe(rules);
   if (saved) return saved;
   const activeGoal = goals.map(g => g.text?.trim() ?? '').find(Boolean);
-  if (!activeGoal) return RECIPE_TEMPLATES.balanced;
+  if (!activeGoal) return BALANCED_RECIPE;
   const label = activeGoal.length > 48 ? `${activeGoal.slice(0, 48)}…` : activeGoal;
-  return { ...RECIPE_TEMPLATES.balanced, recipeId: 'default-goal-balanced', subjectLabel: `${label}（四轨均衡起步，可按学科结构自定义）` };
+  return { ...BALANCED_RECIPE, recipeId: 'default-goal-balanced', subjectLabel: `${label}（四轨均衡起步，可按学科结构自定义）` };
 }
 
 function recordTrackDay(target: Partial<Record<CurriculumTrack, string>>, track: CurriculumTrack, day: string | undefined): void {
