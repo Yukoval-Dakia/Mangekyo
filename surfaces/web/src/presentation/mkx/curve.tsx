@@ -11,9 +11,7 @@ type CurveInk = SVGProps<SVGPathElement> & {
   'data-highlight'?: string | undefined;
 };
 
-export function MkxCurve({ node, scene, box, plane, ink, inheritedStroke }: NodeProps & {
-  box: Box; plane?: MathPlane | undefined; inheritedStroke?: string | undefined; ink: CurveInk;
-}) {
+export function sampleCurve({ node, scene, box, plane }: NodeProps & { box: Box; plane?: MathPlane | undefined }) {
   const { attrs: a } = node;
   const { vars } = scene;
   const parametric = a.xExpr !== undefined && a.yExpr !== undefined;
@@ -58,15 +56,25 @@ export function MkxCurve({ node, scene, box, plane, ink, inheritedStroke }: Node
     } else closeArea();
   }
   closeArea();
+  return { d: path.join(' '), areas: areas.join(' ') };
+}
+
+export function MkxCurve({ node, scene, box, plane, ink, inheritedStroke, geometry }: NodeProps & {
+  box: Box; plane?: MathPlane | undefined; inheritedStroke?: string | undefined; ink: CurveInk;
+  geometry?: { d: string; areas: string } | undefined;
+}) {
+  const { attrs: a } = node;
+  const { vars } = scene;
+  const { d, areas } = geometry ?? sampleCurve({ node, scene, box, plane });
   const areaStroke = ink.stroke && ink.stroke !== 'none'
     ? ink.stroke : inheritedStroke && inheritedStroke !== 'none' ? inheritedStroke : undefined;
   const areaFill = ink.fill && ink.fill !== 'none' ? ink.fill : areaStroke ?? 'currentColor';
   return <>
-    {areas.length > 0 && <path className="mkx-curve-area" d={areas.join(' ')} stroke="none"
+    {areas && <path className="mkx-curve-area" d={areas} stroke="none"
       data-sym-tone={ink['data-sym-tone']} data-sym-active={ink['data-sym-active']}
       data-muted={ink['data-muted']} data-highlight={ink['data-highlight']}
       fill={areaFill} fillOpacity={clamp(numeric(a.fillOpacity, vars, 0.18), 0, 1)}
       clipPath={ink.clipPath} opacity={ink.opacity} pointerEvents="none" />}
-    <path {...ink} d={path.join(' ')} fill={a.fillTo !== undefined ? 'none' : ink.fill} />
+    <path {...ink} d={d} fill={a.fillTo !== undefined ? 'none' : ink.fill} />
   </>;
 }

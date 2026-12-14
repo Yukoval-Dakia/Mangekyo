@@ -561,3 +561,118 @@ it('MAN-358 inherits stage easing, interrupts on input and honors reduced motion
   expect((find('.mkx-Clock input') as HTMLInputElement).max).toBe('0.4');
   expect((find('.mkx-Clock input') as HTMLInputElement).valueAsNumber).toBeCloseTo(0.4);
 });
+
+describe('MAN-357 Stage geometry', () => {
+  const num = (el: Element, key: string) => Number(el.getAttribute(key));
+  const all = (selector: string) => Array.from(mounted.container.querySelectorAll(selector));
+
+  it('separates overlapping labels, clamps their full boxes and preserves explicit ink', async () => {
+    await diagram(stage(
+      '<Point id="p1" x={50} y={50}/><Point id="edge" x={99} y={1}/>' +
+      '<Label at="p1" side="auto">甲乙</Label><Label at="p1" side="auto" halo="none">丙丁</Label>' +
+      '<Label at="edge" side="auto" textAnchor="end" halo={0}>边缘</Label>' +
+      '<Label x={1} y={2} halo={false} stroke="warn">固定</Label><Label at="p1" side="top" halo={4}>重叠</Label>',
+    ));
+    const labels = all('svg text');
+    expect(labels.map(el => el.getAttribute('data-halo'))).toEqual(['on', 'off', 'off', 'off', 'on']);
+    expect(find('text[x="1"][y="2"]').getAttribute('stroke')).toBe('var(--tertiary)');
+    expect(labels[4]!.getAttribute('stroke-width')).toBe('4');
+    const boxes: { x: number; y: number }[] = [];
+    for (const el of labels.filter((_, i) => i !== 3)) {
+      const x = num(el, 'x') - (el.getAttribute('text-anchor') === 'end' ? 27 : 0);
+      const y = num(el, 'y') - 13.5 * 0.95;
+      expect(x).toBeGreaterThanOrEqual(8);
+      expect(x + 27).toBeLessThanOrEqual(92);
+      expect(y).toBeGreaterThanOrEqual(8 - 1e-8);
+      expect(y + 16.2).toBeLessThanOrEqual(92 + 1e-8);
+      for (const b of boxes) expect(Math.abs(b.x - x) >= 27 || Math.abs(b.y - y) >= 16.2).toBe(true);
+      boxes.push({ x, y });
+    }
+  });
+
+  it('clips forward references, follows the quadratic midpoint and skips missing targets', async () => {
+    await diagram(stage(
+      '<Label on="#ab" textAnchor="middle">弯</Label><Arrow from="#a" to="b" shorten={4}/>' +
+      '<Arrow id="ab" from="a" to="b" bend={20}/><Circle id="a" cx={20} cy={40} r={10}/>' +
+      '<Rect id="b" x={70} y={30} width={20} height={20}/><Group visible={0}><Point id="hidden"/></Group>' +
+      '<Arrow from="hidden" to="b"/><Arrow from="a" to="bad" x1={1} y1={2} x2={11} y2={2} shorten={[2,3]}/>' +
+      '<Arrow from="a" to="b" shorten={100}/>',
+    ));
+    const lines = all('line[marker-end]');
+    expect(lines.map(l => [num(l, 'x1'), num(l, 'x2')])).toEqual([[34, 66], [3, 8], [50, 50]]);
+    const path = find('path[marker-end]').getAttribute('d')!;
+    expect(path).toContain('Q50 60');
+    const [x1, y1, cx, cy, x2, y2] = path.match(/[\d.]+/g)!.map(Number);
+    const midX = (x1! + 2 * cx! + x2!) / 4;
+    const midY = (y1! + 2 * cy! + y2!) / 4;
+    expect(num(find('svg text'), 'x')).toBeCloseTo(midX, 0);
+    expect(num(find('svg text'), 'y') - 13.5 * 0.35).toBeCloseTo(midY - 8, 1);
+  });
+
+  it('projects coordinate pairs, repeated local IDs and sampled curves through the same plane', async () => {
+    await diagram('<Stage viewBox="0 0 200 200"><Axes pad={0} domainX={[0,10]} domainY={[0,10]}>' +
+      '<Group translate={[1,1]}><Repeat var="i" over={[1,5]}><Point id="a" x={i} y={3} r={5}/>' +
+      '<Point id="b" x={i+2} y={3} r={5}/><Arrow from="a" to="b" id="edge"/>' +
+      '<Label on="edge" textAnchor="middle">线</Label></Repeat><Label at={[3,6]} textAnchor="middle">点</Label>' +
+      '<Curve id="c" expr={1} from={0} to={8}/><Label on="c" t={0.75} textAnchor="middle">曲</Label>' +
+      '</Group></Axes></Stage>');
+    expect(all('line[marker-end]').map(l => [num(l, 'x1'), num(l, 'x2')])).toEqual([[45, 75], [125, 155]]);
+    expect(all('text[data-halo]').map(t => num(t, 'x'))).toEqual([60, 140, 80, 140]);
+  });
+
+  it('clamps in viewBox coordinates after origin and group offsets, even for end-aligned ASCII', async () => {
+    await diagram('<Stage viewBox="10 -20 100 100" origin={[40,30]}><Group translate={[5,10]}>' +
+      '<Label at={[200,300]} side="right" textAnchor="end" halo="false">ABC</Label>' +
+      '<Label x={-1} y={0} side="auto" halo stroke="primary">D</Label></Group></Stage>');
+    const [edge, explicit] = all('svg text');
+    expect(num(edge!, 'x') + 45).toBeCloseTo(102);
+    expect(num(edge!, 'y') + 40 + 13.5 * 0.25).toBeCloseTo(72);
+    expect(edge!.getAttribute('data-halo')).toBe('off');
+    expect(explicit!.getAttribute('stroke')).toBe('var(--primary)');
+    expect(explicit!.getAttribute('data-halo')).toBe('on');
+  });
+
+  it('does not resolve a hidden sibling against a previous Repeat instance', async () => {
+    await diagram(stage('<Repeat var="i" count={2}><Point id="a" x={10} y={20+i*40} visible={i==0}/>' +
+      '<Point id="b" x={90} y={20+i*40}/><Arrow from="a" to="b"/></Repeat>'));
+    expect(all('line')).toHaveLength(1);
+    expect(num(find('line'), 'y1')).toBe(20);
+  });
+
+  it('uses the final label boundary and terminates cyclic or incomplete references', async () => {
+    await diagram(stage('<Arrow from="label" to="end"/><Label id="label" at={[20,50]} side="right">甲</Label>' +
+      '<Point id="end" x={80} y={50} r={5}/><Arrow id="loop" from="loop" to="end"/>' +
+      '<Arrow from="not-yet" to="end" x1={3}/><Arrow x1={10} y1={80} x2={90} y2={80} bend={-10} shorten={[2,4]}/>'));
+    expect(all('line')).toHaveLength(1);
+    expect(num(find('line'), 'x1')).toBeCloseTo(20 + 6 + 13.5);
+    expect(num(find('line'), 'x2')).toBeCloseTo(75);
+    expect(find('path[marker-end]').getAttribute('d')).toContain('Q50 70');
+  });
+
+  it('intersects ellipses, polygons, rounded rects and partial arcs along visible contours', async () => {
+    await diagram(stage('<Group transform="translate(20 50) scale(2 1)"><Ellipse id="a" rx={5} ry={3}/></Group>' +
+      '<Group transform="translate(80 50) rotate(45)"><Rect id="b" x={-5} y={-5} width={10} height={10}/></Group>' +
+      '<Arrow from="a" to="b"/>' +
+      '<Rect id="r" x={0} y={0} width={60} height={60} rx={30}/><Point id="p" x={100} y={100} r={0}/><Arrow from="p" to="r"/>' +
+      '<Arc id="arc" cx={50} cy={50} r={20} start={0} end={90}/><Point id="q" x={10} y={50} r={0}/><Arrow from="q" to="arc"/>' +
+      '<Label on="arc" offset={0}>弧</Label>'));
+    const [first, rounded, toArc] = all('line');
+    expect(num(first!, 'x1')).toBeCloseTo(30);
+    expect(num(first!, 'x2')).toBeCloseTo(80 - Math.sqrt(50));
+    expect(num(rounded!, 'x2')).toBeCloseTo(30 + Math.SQRT1_2 * 30, 2);
+    expect(num(rounded!, 'y2')).toBeCloseTo(30 + Math.SQRT1_2 * 30, 2);
+    expect([num(toArc!, 'x2'), num(toArc!, 'y2')]).toEqual([50, 70]);
+    expect(num(find('svg text'), 'x') + 13.5 / 2).toBeCloseTo(50 + Math.SQRT1_2 * 20, 1);
+  });
+
+  it('refreshes arrow-attached and label-attached anchors after collision separation', async () => {
+    await diagram(stage('<Label x={26} y={50}>固定</Label><Label id="a" at={[20,50]} side="right">端点</Label>' +
+      '<Point id="b" x={90} y={50} r={4}/><Arrow id="e" from="a" to="b"/>' +
+      '<Label on="e" offset={0}>线上</Label><Label at="a" side="bottom" offset={2}>跟随</Label>'));
+    const [, end, onEdge, follow] = all('svg text');
+    const line = find('line');
+    expect(Math.abs(num(line, 'y1') - 50)).toBeGreaterThan(5);
+    expect(num(onEdge!, 'y') - 13.5 * 0.35).toBeCloseTo((num(line, 'y1') + num(line, 'y2')) / 2, 1);
+    expect(num(follow!, 'y') - num(end!, 'y')).toBeCloseTo(13.5 * 1.2 + 2, 1);
+  });
+});

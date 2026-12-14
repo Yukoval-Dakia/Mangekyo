@@ -37,11 +37,11 @@ const endpoints = ['x1', 'y1', 'x2', 'y2'];
 const shapes = {
   Stage: ['viewBox', 'width', 'height', 'origin', 'transition'],
   Group: ['transform', 'translate', 'rotate', 'scale'],
-  Line: endpoints, Arrow: endpoints,
+  Line: endpoints, Arrow: [...endpoints, 'from', 'to', 'bend', 'shorten'],
   Rect: ['x', 'y', 'width', 'height', 'rx', 'ry'],
   Point: ['x', 'y', 'r'], Circle: ['cx', 'cy', 'r'], Ellipse: ['cx', 'cy', 'rx', 'ry'],
   Path: ['d'], Polygon: ['points'], Arc: ['cx', 'cy', 'r', 'start', 'end', 'startAngle', 'endAngle'],
-  Label: ['x', 'y', 'text', 'anchor', 'textAnchor'],
+  Label: ['x', 'y', 'text', 'anchor', 'textAnchor', 'at', 'on', 'side', 'offset', 'halo', 't'],
   Axes: [
     'domainX', 'domainY', 'pad', 'grid', 'xTicks', 'yTicks',
     'origin', 'xMin', 'xMax', 'yMin', 'yMax', 'xStep', 'yStep', 'xLabel', 'yLabel',
@@ -141,7 +141,7 @@ function safeList(value: string, field?: string): boolean {
       return Number.isFinite(item) || (typeof item === 'string' && validKey(item));
     }
     if (!Array.isArray(list) || (field && list.length > 256)) return false;
-    if ((field === 'domainX' || field === 'domainY') && list.length !== 2) return false;
+    if (field && ['domainX', 'domainY', 'at', 'shorten'].includes(field) && list.length !== 2) return false;
     if (field === 'pad' && ![1, 2, 4].includes(list.length)) return false;
     return valid(list, 0);
   } catch {
@@ -184,6 +184,10 @@ function attributeError(tag: string, key: string, attr: MkxAttribute): string | 
   if (tag === 'Metric' && key === 'emphasis') {
     return attr === 'primary' || attr === 'secondary' ? undefined : expected(['primary', 'secondary']);
   }
+  if (tag === 'Label' && key === 'side') {
+    const sides = ['auto', 'top', 'bottom', 'left', 'right'];
+    return literal && sides.includes(attr) ? undefined : expected(sides);
+  }
   if (tag === 'Axes' && key === 'grid') {
     const flag = typeof attr === 'object' ? attr.expr.trim() : String(attr);
     return flag === 'true' || flag === 'false' ? undefined : invalid;
@@ -220,6 +224,10 @@ function validValue(tag: string, key: string, attr: MkxAttribute): boolean {
   if (key === 'highlight' || key === 'muted') {
     return attr === true || (literal ? ['true', 'false'].includes(attr) : isMathExpr(attr.expr));
   }
+  if (tag === 'Label' && key === 'halo') {
+    if (literal) return ['none', 'true', 'false'].includes(attr);
+    return attr === true || ['true', 'false'].includes(attr.expr.trim()) || isMathExpr(attr.expr);
+  }
   if (attr === true) return ['skippable', 'controls', 'display', 'open', 'wrap', 'checked', 'visible'].includes(key);
   const value = literal ? attr : attr.expr;
   if (key === 'transition') {
@@ -229,6 +237,15 @@ function validValue(tag: string, key: string, attr: MkxAttribute): boolean {
   }
   if (unsafe.test(value)) return false;
   if (/url\s*\(/i.test(value)) return false;
+  if ((tag === 'Label' && key === 'at') || (tag === 'Arrow' && key === 'shorten')) {
+    if (value.trimStart().startsWith('[')) return safeList(value, key);
+  }
+  if ((tag === 'Label' && (key === 'at' || key === 'on')) || (tag === 'Arrow' && (key === 'from' || key === 'to'))) {
+    return literal && validKey(value.replace(/^#/, ''));
+  }
+  if ((tag === 'Label' && (key === 'offset' || key === 't')) || (tag === 'Arrow' && (key === 'bend' || key === 'shorten'))) {
+    return isMathExpr(value);
+  }
   if (tag === 'Preset' && (key === 'set' || key === 'values') && !literal) return !!parseMkxPreset(value);
   if (key === 'syms') return !!parseMkxSyms(value);
   if (key === 'd') return literal && !!sanitizeStreamingSvgPath(value);

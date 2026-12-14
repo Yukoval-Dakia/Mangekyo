@@ -164,8 +164,9 @@ function appendArc(
   let dt = angle((x1p - cxp) / rx, (y1p - cyp) / ry, (-x1p - cxp) / rx, (-y1p - cyp) / ry);
   if (!sweep && dt > 0) dt -= 2 * Math.PI;
   if (sweep && dt < 0) dt += 2 * Math.PI;
-  for (let i = 1; i <= 16; i++) {
-    const t = t1 + dt * i / 16;
+  const steps = Math.max(16, Math.ceil(Math.abs(dt) / (Math.PI / 24)));
+  for (let i = 1; i <= steps; i++) {
+    const t = t1 + dt * i / steps;
     push(cx + cos * rx * Math.cos(t) - sin * ry * Math.sin(t), cy + sin * rx * Math.cos(t) + cos * ry * Math.sin(t));
   }
 }
@@ -262,6 +263,7 @@ export function sampleSvgPath(input: string) {
   }
   if (!first) return;
   return {
+    segments,
     at(t: number) {
       const clamped = Math.max(0, Math.min(1, t));
       if (!total) return { x: first[0], y: first[1] };
