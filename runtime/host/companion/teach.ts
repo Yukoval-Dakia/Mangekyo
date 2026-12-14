@@ -54,6 +54,7 @@ import { grantsPurpose } from '../core/read-support.ts';
 import { failTeachingWorkHost, isTurnCancelled, registerActiveTurn, releaseActiveTurn } from '../core/session-effects.ts';
 import { checkProviderAccount, loadSettings } from '../core/settings.ts';
 import { readCurrentTeachingFeedback } from '@mangekyo/module-companion/views/teaching-feedback';
+import { readInterruptedReply } from '../knowledge/session-history.ts';
 import {
   createLearnerContextAssembler, jitWitnessesCurrent, prepareFirstTurnJit, recallLearnerMemory, studioJitCounter,
   type MemoryPacket, type StudioJitCounter,
@@ -241,7 +242,8 @@ const failTeaching = (
   ref: WorkRef,
   job: NonNullable<Awaited<ReturnType<typeof readWork>>>,
   failure: Parameters<typeof failTeachingWorkHost>[4],
-) => failTeachingWorkHost((r, fn) => failWork(db, r as WorkRef, fn), completeTurnStream, ref, job, failure);
+  draft?: Parameters<typeof failTeachingWorkHost>[5],
+) => failTeachingWorkHost((r, fn) => failWork(db, r as WorkRef, fn), completeTurnStream, ref, job, failure, draft);
 
 function scratchCandidates(scratch?: EphemeralScratchDraft) {
   if (!scratch) return [];
@@ -294,6 +296,7 @@ export async function teach(
   let contextInputs: readonly ReturnType<typeof workspaceInput>[] = [];
   let checkpointInputs: Manifest['inputs'] = [];
   let answered = false;
+  let visibleDraft = '';
   let contextIncludesShadow = false;
   let memoryScene: 'companion_turn' | 'classroom_prep' = 'companion_turn';
   let checkTurnAccount: (() => Promise<boolean>) | undefined;
@@ -329,7 +332,7 @@ export async function teach(
     tx: ReadTransaction, id: string, check: ExternalSourceCheck, prior?: Submission,
   ): Promise<HistoryReply<WorkspaceWitness> | undefined> {
     const { rows: [row] } = await readCurrentTeachingFeedback<TeachFeedback>(tx, slotType, id);
-    if (!row) return;
+    if (!row) return prior && readInterruptedReply(tx, id, prior, check);
     const manifest = parseManifest(row.manifest);
     const submission = prior ?? studyTurn((await readTeachingTurn(tx, id)).value);
     const authority = await teachingResultAuthority(tx, id, submission, manifest, workspaceGrantChecker(tx), check, undefined, 'history');
@@ -344,12 +347,10 @@ export async function teach(
     if (contextIncludesShadow && await readPaused(tx, stableId('care-pause', learner), carePause)) stale();
     const resources = await externalSourceSendBasis(tx, ledger.externalWitnesses.values(), maySend).catch(stale);
     if (ledger.hasExpiredMemory(new Date().toISOString())) stale();
-    if (jit) {
+    if (authorizeWorkspaceRecipient || jit || currentObject || ledger.assessments.size || ledger.retention.size)
       await checkWorkspaceRecipient();
-      if (!(await jitWitnessesCurrent(tx, jit.basis, maySend))) stale();
-    }
+    if (jit && !(await jitWitnessesCurrent(tx, jit.basis, maySend))) stale();
     if (currentObject || ledger.assessments.size || ledger.retention.size) {
-      await checkWorkspaceRecipient();
       for (const { slot } of ledger.assessments.values()) if (!(await workspaceAssessmentBasis(tx, slot, maySend))) stale();
       if (!(await verifyRetentionBases(tx, ledger.retention.values(), maySend))) stale();
     }
@@ -454,12 +455,13 @@ export async function teach(
     const { original, origin, learningV1, task, settings, checkWorkspaceRoute, authorizeWorkspace, grants, mcpServers } = prepared;
     attachmentOrigin = prepared.attachmentOrigin;
     checkTurnAccount = prepared.checkTurnAccount;
-    authorizeWorkspaceRecipient = authorizeWorkspace;
+    if (submission.workspaceRevision) authorizeWorkspaceRecipient = authorizeWorkspace;
     if (submission.workspaceRevision) maySend.recipientId = makeRecipientId(modelRecipientId(settings, submission.workspaceRevision));
 
     const onProgress = createTurnProgressHandler({
       learningV1,
       publishProgress: async progress => {
+        if (progress.phase !== 'replying') visibleDraft = '';
         if (!cancelled()) await publishTurnProgress(db, ref, slotKey, submission.sessionId, progress, validInputs);
       },
       recordReplyStarted: () =>
@@ -539,8 +541,10 @@ export async function teach(
           embedTexts: async (texts: readonly string[], inputType: 'query' | 'document') =>
             (await embedTextsLocal(texts, { inputType }))?.vectors ?? null,
           onTextDelta: async (delta: string) => {
-            if (delta && !cancelled())
-              deltaSeq = await publishSessionDelta(db, submission.sessionId, slotKey, deltaSeq, delta).catch(() => deltaSeq + 1);
+            if (!delta || cancelled()) return;
+            if (!submission.turnOnly && submission.caseId === 'companion' && !submission.classroom)
+              visibleDraft = (visibleDraft + delta).slice(0, 12_000);
+            deltaSeq = await publishSessionDelta(db, submission.sessionId, slotKey, deltaSeq, delta).catch(() => deltaSeq + 1);
           },
           onActivity: activity =>
             cancelled() ? undefined : publishSessionActivity(db, submission.sessionId, slotKey, activity).catch(() => {}),
@@ -791,7 +795,13 @@ export async function teach(
     }
     const failure = classifyTeachingFailure(error);
     if (!failure) throw error;
-    await failTeaching(db, ref, job, failure);
+    const text = visibleDraft.trim().toWellFormed();
+    const draft = text && (failure.code === 'length' || failure.code === 'transport') ? { text, validate: validInputs } : undefined;
+    try { await failTeaching(db, ref, job, failure, draft); }
+    catch (reason) {
+      if (!draft || !(reason instanceof ChangedEvidence)) throw reason;
+      await failTeaching(db, ref, job, classifyTeachingFailure(reason)!);
+    }
   } finally {
     releaseActiveTurn(slotKey, turnAbort);
   }

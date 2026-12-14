@@ -68,7 +68,7 @@ it.each(['$Q', '$$Q', '\\(Q'] as const)('MAN-377 断流和截断保留正文及�
     });
     expect(view.container.textContent).toContain('连接中断');
     await act(async () => { window.dispatchEvent(new Event('pageshow')); });
-    const failed = { ...session, status: 'failed', failureKind: 'length' };
+    const failed: Session = { ...session, status: 'failed', failureKind: 'length', interruptedReply: text };
     api.mockResolvedValue(failed);
     await act(async () => { stream.dispatchEvent(new MessageEvent('complete', { data: JSON.stringify({ session: failed }) })); });
     expect(view.container.textContent).not.toMatch(/连接中断|工作区权限/);
@@ -77,6 +77,16 @@ it.each(['$Q', '$$Q', '\\(Q'] as const)('MAN-377 断流和截断保留正文及�
     expect(view.container.querySelector('.turn-message')?.lastElementChild?.textContent).toBe(tail);
     await clickElement([...view.container.querySelectorAll('button')].find(b => b.textContent === '复制已生成')!);
     expect(write).toHaveBeenCalledWith(text);
+    const reopened = await mountComponent(<CompanionCorePane mode="page" settings={settings} initial={failed} active={false} />);
+    try {
+      expect(reopened.container.textContent).toContain(tail);
+      expect(reopened.container.textContent).toContain('复制已生成');
+    } finally { await reopened.unmount(); }
+    const withdrawn = { ...failed, interruptedReply: null };
+    api.mockResolvedValue(withdrawn);
+    await act(async () => { stream.dispatchEvent(new MessageEvent('complete', { data: JSON.stringify({ session: withdrawn }) })); });
+    expect(view.container.textContent).not.toContain('复制已生成');
+    expect(view.container.textContent).not.toContain(tail);
   } finally { await view.unmount(); }
 });
 

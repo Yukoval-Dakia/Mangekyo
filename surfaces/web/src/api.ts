@@ -93,6 +93,7 @@ export interface InteractionSummary {
   state: 'submitted' | 'skipped'; answers: readonly string[];
 }
 export interface Session extends PartialMountPermissions {
+  interruptedReply?: string | null;
   failureKind?: 'length' | 'transport' | 'workspace' | 'model' | 'evidence' | 'unconfirmed' | 'failed';
   interactionReceipts?: readonly InteractionSummary[];
   currentObject?: import('./current-record').BoundObject; artifacts?: unknown; attachment?: StudyAttachment;
@@ -103,7 +104,7 @@ export type SessionEvent = PartialMountPermissions & {
   prompt?: import('@mangekyo/contracts/presentation').InteractionPrompt;
   feynman?: FeynmanTurnMetaWire;
   authorizedMountIds?: string[];
-  session: Pick<Session, 'id' | 'caseId' | 'status' | 'currentTurnId' | 'pendingAnswer' | 'failureKind'>;
+  session: Pick<Session, 'id' | 'caseId' | 'status' | 'currentTurnId' | 'pendingAnswer' | 'failureKind' | 'interruptedReply'>;
   phase?: 'queued' | 'thinking' | 'reading' | 'checking' | 'replying'; message?: string;
 };
 export type SessionEventsOptions = Readonly<{ includeMounts?: boolean; watchMounts?: boolean }>;

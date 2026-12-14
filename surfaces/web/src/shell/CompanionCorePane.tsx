@@ -372,7 +372,7 @@ export function CompanionCorePane({
       {reviewingRoute ? '确认发送' : '发送'}
     </Button>
   );
-  const disconnected = session?.status === 'pending' && (reconnecting || chat.problem?.source === 'read');
+  const disconnected = session?.status === 'pending' && reconnecting;
   const partial = disconnected ? streamingReply || interruptedReply : !pending ? interruptedReply : undefined;
   const interruptedAction = <SmBtn type="button" onClick={() => void copySource(partial!, '已复制已生成内容')}>复制已生成</SmBtn>;
   const problemAction = chat.retryOperation || chat.problem?.source === 'read'

@@ -253,13 +253,9 @@ export async function prepareTeachingTurn<TTurn extends GuardableTurn, TTask>(
   if (submission.workspaceRevision) await checkWorkspaceRoute();
   const authorizeWorkspace = async () => {
     const current = await ports.loadSettings(task);
-    if (
-      !submission.workspaceRevision ||
-      !sameRoute(submission, current) ||
-      current.apiKey !== settings.apiKey ||
-      (await ports.workspaceRouteRevision(current)) !== submission.workspaceRevision
-    )
+    if (!submission.workspaceRevision || !sameRoute(submission, current) || current.apiKey !== settings.apiKey)
       throw new ChangedEvidence();
+    await checkWorkspaceRoute(current);
   };
   const grants = submission.mcpGrants ?? [];
   const mcpServers = requireMcpAccess(grants, submission.mcpRevision, settings);

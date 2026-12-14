@@ -8,9 +8,11 @@ export class UncertainEffect extends AgentError {
   }
 }
 
-export class ChangedEvidence extends Error {}
-export class WorkspaceAccessClosed extends TeachingError {
-  constructor() { super('provider_configuration', messages.workspace); }
+export class ChangedEvidence extends AgentError {
+  constructor(message = messages.evidence) { super('dispatch_denied', message); }
+}
+export class WorkspaceAccessClosed extends ChangedEvidence {
+  constructor() { super(messages.workspace); }
 }
 
 export const terminalRecoveryFailure = '执行器恢复后仍无法完成本轮教学。可开始新会话。';
@@ -42,9 +44,8 @@ export function classifyTeachingFailure(error: unknown) {
     const code = agent.transport ? 'transport' : 'unconfirmed';
     return { status: 'unknown' as const, code, message: messages[code] };
   }
-  const cause = agent instanceof AgentError ? agent.cause : agent;
-  if (cause instanceof ChangedEvidence || cause instanceof WorkspaceAccessClosed) {
-    const code = cause instanceof ChangedEvidence ? 'evidence' : 'workspace';
+  if (agent instanceof ChangedEvidence) {
+    const code = agent instanceof WorkspaceAccessClosed ? 'workspace' : 'evidence';
     return { status: 'failed' as const, code, message: messages[code] };
   }
   if (!(error instanceof TeachingError)) return null;

@@ -81,7 +81,7 @@ studioPgTest('MAN-345 不存在、教学未授权、已合并或暂缓的知识�
 });
 
 async function openInteraction(db: Db, ask: (
-  round: number, receipts: ReadonlyMap<string, string>,
+  round: number, receipts: ReadonlyMap<string, string>, messages: { role: string; content: unknown }[],
 ) => Record<string, unknown> | string | Response | undefined, workspace = false) {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date(2026, 5, 15, 12, 0, 0));
@@ -112,7 +112,7 @@ async function openInteraction(db: Db, ask: (
     const req = JSON.parse(String(init?.body));
     for (const msg of req.messages) if (msg.role === 'tool') results.set(msg.tool_call_id, msg.content);
     canAsk.push(req.tools?.some((tool: { function: { name: string } }) => tool.function.name === 'ask_learner') ?? false);
-    const reply = ask(round, results);
+    const reply = ask(round, results, req.messages);
     const id = 'ask-' + round++;
     if (reply instanceof Response) return reply;
     const delta = typeof reply === 'object'
@@ -146,8 +146,13 @@ async function openInteraction(db: Db, ask: (
 }
 
 studioPgTest('MAN-377 历史和事件流区分截断、未确认调用和关闭工作区', async db => {
-  let length = true;
-  const { api, origin, start, dispose, canAsk, route, config, runWorker } = await openInteraction(db, () => {
+  let length = true, continued = false;
+  const { api, origin, start, dispose, canAsk, route, config, runWorker } = await openInteraction(db, (round, _, messages) => {
+    if (round === 2) {
+      config.writeAccess({ version: 1, routes: {} });
+      return '失效后不可见';
+    }
+    continued = messages.some(m => m.role === 'assistant' && m.content === '先看 $Q');
     if (!length) return sseResponse(responseFrame({}, 'm-context', 'stop') + responseFrame({ content: 'private-key 上游错误' }, 'm-context', 'stop'));
     return sseResponse(responseFrame({ content: '先看 $Q' }, 'm-context', 'length') + 'data: [DONE]\n\n');
   }, true);
@@ -157,16 +162,24 @@ studioPgTest('MAN-377 历史和事件流区分截断、未确认调用和关闭�
       const { body } = await api('GET', path);
       expect(body).toMatchObject({ status, failureKind });
       const frame = await (await fetch(origin + path + '/events', { signal: AbortSignal.timeout(3000) })).text();
-      expect(JSON.parse(frame.match(/data: (.+)/)![1]!).session).toMatchObject({ status, failureKind });
-      expect(JSON.stringify(body) + frame).not.toMatch(/private-key|test-key|上游错误/);
+      const terminal = JSON.parse(frame.match(/data: (.+)/)![1]!).session;
+      expect(terminal).toMatchObject({ status, failureKind });
+      if (length) {
+        for (const view of [body, terminal, (await api('GET', path)).body]) expect(view).toMatchObject({ interruptedReply: '先看 $Q' });
+        config.writeAccess({ version: 1, routes: {} });
+        expect((await api('GET', path)).body).toMatchObject({ interruptedReply: null });
+        config.writeAccess({ version: 1, routes: { default: {
+          enabled: true, baseUrl: route.baseUrl, protocol: route.protocol, revision: 'r1', credentialRevision: route.accountRevision,
+        } } });
+      } else expect(continued).toBe(true);
+      expect(JSON.stringify(body) + frame).not.toMatch(/private-key|test-key|上游错误|失效后不可见/);
       if (failureKind === 'workspace') break;
       length = false;
       const post = await api('POST', path + '/answers', { parentId: body.currentTurnId, requestId: 'retry-' + failureKind, answer: '继续', route });
       expect(post.status).toBe(202);
-      if (status === 'unknown') config.writeAccess({ version: 1, routes: {} });
       await runWorker();
     }
-    expect(canAsk.length).toBe(2);
+    expect(canAsk.length).toBe(3);
   } finally { await dispose(); }
 }, { timeout: 20000 });
 

@@ -29,7 +29,7 @@ import {
   unavailableReplyMessage,
   unconfirmedReplyMessage,
 } from './sessions.ts';
-import { readStudyKitHistory, readTurnState, requireSessionTurn, resolveTurnAuthority } from '../knowledge/session-history.ts';
+import { readInterruptedReply, readStudyKitHistory, readTurnState, requireSessionTurn, resolveTurnAuthority } from '../knowledge/session-history.ts';
 
 export { completeTurnStream, listenForSessionEvents };
 
@@ -86,12 +86,14 @@ async function readSessionEvent(scope: ExternalSourceReadScope, sessionId: strin
       ? await readStudyKitHistory(tx, turn, row, value.studyKit) : undefined;
     const hideReply = status === 'ready' && !isPreparedSeed &&
       (authority !== 'authorized' || (value?.studyKit !== undefined ? !recall : message === null));
+    const partial = row.error ? await readInterruptedReply(tx, row.id, submission, check) : undefined;
     const session = {
       id: sessionId,
       caseId: submission.caseId,
       currentTurnId: row.id,
       status,
       ...(row.error ? turnFailureView(row.error) : {}),
+      ...(row.error && !submission.turnOnly && { interruptedReply: partial?.value.message ?? null }),
       ...(status !== 'ready' && !submission.classroom && submission.answer ? { pendingAnswer: submission.answer } : {}),
     };
     const mounts = status === 'pending' ? await turnArtifacts(tx, sessionId, row.id, check) : { snapshots: [], unconfirmed: [] };
@@ -177,7 +179,7 @@ export function serveSessionEvents(
       if (stale()) return { kind: 'noop' };
       const { currentTurnId, status } = session;
       if (status !== 'pending') {
-        const completeKey = `${currentTurnId}:${status}`;
+        const completeKey = `${currentTurnId}:${status}` + (session.interruptedReply ? ':partial' : '');
         if (includeMounts && completeKey === lastCompleteKey) return mountOnly();
         const { recall } = row;
         const message = status === 'ready' ? row.message : undefined;

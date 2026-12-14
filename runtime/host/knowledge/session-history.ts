@@ -1,4 +1,4 @@
-import { factId, readAvailable, stableId, type FactSnapshot, type Revision } from '@mangekyo/kernel/host-api';
+import { factId, listSlotStates, readAvailable, readTurnStreamEvents, stableId, type FactSnapshot, type Revision } from '@mangekyo/kernel/host-api';
 import issuanceFact from '@mangekyo/module-activity/facts/recall-issuance';
 import submissionFact from '@mangekyo/module-activity/facts/recall-submission';
 import { findLatestRecallSubmission } from '@mangekyo/module-activity/views/recall-submission';
@@ -43,6 +43,26 @@ export type SessionTurnView = {
   error?: string;
   failureKind?: ReturnType<typeof turnFailureView>['failureKind'];
 };
+
+export async function readInterruptedReply(
+  tx: ReadTransaction, id: string, submission: ReturnType<typeof studyTurn>, check: ExternalSourceCheck,
+) {
+  if (submission.turnOnly || submission.classroom || submission.caseId !== 'companion') return;
+  const [slot] = await listSlotStates(tx, { slotTypes: [slotType], slotKey: id, limit: 1 });
+  const error = slot?.lastError as { status?: string; code?: string } | null;
+  if (slot?.pending !== 'none' || slot.currentId || !error ||
+      (error.status !== 'failed' && error.status !== 'unknown') || (error.code !== 'length' && error.code !== 'transport')) return;
+  const [stream] = await readTurnStreamEvents(tx, { turnId: id, ifTableMissing: 'empty' });
+  if (stream?.phase !== 'replying' || !stream.message) return;
+  const authority = await teachingResultAuthority(tx, id, submission, stream.manifest, workspaceGrantChecker(tx), check, undefined, 'history');
+  if (authority.state !== 'authorized' || !authority.memoryBasis) return;
+  const manifest = parseManifest(stream.manifest);
+  if (!manifest.inputs.some(i => i.kind === 'fact' && i.id === id)) return;
+  return {
+    id, interrupted: true as const, manifest, memoryBasis: authority.memoryBasis,
+    value: { action: 'companion_reply', message: stream.message, reads: [] },
+  };
+}
 
 export async function resolveTurnAuthority(
   tx: ReadTransaction,

@@ -115,6 +115,8 @@ export function createTeachingModelEffect<TReadTx, TWriteTx extends TReadTx = TR
           };
           try { return await recorded.invoke(requestId, dispatch); }
           catch (error) {
+            // Progress hooks can reject after the dispatch transaction has already returned.
+            if (error instanceof ChangedEvidence || p.isLifecycleError(error)) dispatchDenied = error;
             failedModelCall = recorded.request.label === 'teaching-model' && !dispatchDenied;
             throw error;
           }

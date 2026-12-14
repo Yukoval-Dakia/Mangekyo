@@ -524,6 +524,8 @@ async function runLoop<TInput, TOutput>(
         usage: completion.usage,
       });
       if ('truncated' in completion && completion.truncated) {
+        // The final length frame (or a non-streamed completion) can contain additional visible text.
+        if (rawProviderText && options.sink?.onTextDelta) await hooks.content?.(rawProviderText);
         return JSON.stringify({ truncated: true, ...(content ? { content } : {}), ...sharedMeta });
       }
       const toolCalls = 'toolCalls' in completion && Array.isArray(completion.toolCalls) ? completion.toolCalls : [];

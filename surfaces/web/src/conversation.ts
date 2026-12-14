@@ -246,6 +246,10 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       const partial = ready ? undefined : fallback?.trim() || (deltaState?.text || stateRef.current.reply || '').trim() || undefined;
       return partial ? { interruptedReply: partial } : ready ? { interruptedReply: undefined } : {};
     };
+    const settleTurn = (turn: SessionEvent['session'], fallback?: string) => settlePartial(
+      turn.status === 'ready' || turn.interruptedReply !== undefined ||
+      turn.failureKind === 'evidence' || turn.failureKind === 'workspace', fallback,
+    );
     const clearReadProblem = () => setUi(prev => ({
       ...prev, refreshingConflict: false, invalidated: false,
       problem: prev.problem?.source === 'write' ? prev.problem : undefined,
@@ -255,7 +259,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       frames.cancel();
       if ([401, 403, 404].includes(status)) setSessionId(null);
       if (TERMINAL_READ.has(status)) setSession(undefined);
-      patchLive({ ...CLEAR_STREAM, ...partialPatch, reconnecting: false });
+      patchLive({ ...CLEAR_STREAM, ...partialPatch, ...(TERMINAL_READ.has(status) && { reconnecting: false }) });
       patchUi({
         invalidated: status === 409,
         problem: { source: 'read', message: status === 409 ? '这次对话的依据已更新，请开始新对话。' : '暂时无法读取这次对话。' },
@@ -297,10 +301,10 @@ export function useConversation(caseId: string, active: boolean, initialSession?
         setSession(readSession(current, latest, atRequest, new Set(hints)));
         clearReadProblem();
         if (current.status !== 'pending') {
-          const partialPatch = settlePartial(current.status === 'ready');
+          const partialPatch = settleTurn(current);
           deltaState = undefined;
           batch = undefined;
-          patchLive({ ...CLEAR_STREAM, ...partialPatch });
+          patchLive({ ...CLEAR_STREAM, ...partialPatch, reconnecting: false });
           if (current.currentTurnId) lifecycle.retire(current.currentTurnId);
         } else if (mode === 'complete') patchLive(CLEAR_STREAM);
       } catch (error) {
@@ -347,6 +351,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
           const next = applyDeltaChunk(deltaState, chunk, stateRef.current.session!.currentTurnId!);
           if (next === deltaState) return;
           deltaState = next;
+          setLive(prev => prev.reconnecting ? { ...prev, reconnecting: false } : prev);
           frames.pushReply();
           hydrateOnce();
         });
@@ -385,6 +390,9 @@ export function useConversation(caseId: string, active: boolean, initialSession?
             for (const id of batch.order.keys()) covered.add(id);
           }
           const next = { ...previous, ...update.session };
+          delete next.interruptedReply;
+          delete next.failureKind;
+          delete next.error;
           if (previous?.currentTurnId !== next.currentTurnId) delete next.currentObject;
           commitMounts({
             ...next, turns: previous?.turns ?? [],
@@ -404,19 +412,25 @@ export function useConversation(caseId: string, active: boolean, initialSession?
         });
         on('complete', e => {
           const update = receive(e);
-          if (!update || lifecycle.isRetired(update.session.currentTurnId!)) return;
+          if (!update) return;
+          const current = stateRef.current.session;
+          const withdrawing = current?.currentTurnId === update.session.currentTurnId &&
+            current?.interruptedReply && update.session.interruptedReply === null;
+          if (lifecycle.isRetired(update.session.currentTurnId!) && !withdrawing) return;
           lifecycle.retire(update.session.currentTurnId!);
           batch = undefined;
-          const partialPatch = settlePartial(update.session.status === 'ready', update.message);
+          const partialPatch = settleTurn(update.session, update.message);
           frames.cancel();
           deltaState = undefined;
-          const unchanged = !refresh && !stateRef.current.session?.mounts.length &&
-            baseline?.currentTurnId === update.session.currentTurnId && baseline?.status === update.session.status;
+          const unchanged = !withdrawing && !refresh && !current?.mounts.length &&
+            baseline?.currentTurnId === update.session.currentTurnId && baseline?.status === update.session.status &&
+            baseline?.interruptedReply === update.session.interruptedReply;
           if (unchanged) return patchLive({ ...CLEAR_STREAM, ...partialPatch });
-          const current = stateRef.current.session;
-          if (current?.status === 'pending' && current.currentTurnId === update.session.currentTurnId &&
+          if (current && current.status !== 'ready' && current.currentTurnId === update.session.currentTurnId &&
               (update.session.status === 'failed' || update.session.status === 'unknown')) {
-            setSession({ ...current, ...update.session });
+            setSession({ ...current, status: update.session.status,
+              ...(update.session.failureKind && { failureKind: update.session.failureKind }),
+              ...(update.session.interruptedReply !== undefined && { interruptedReply: update.session.interruptedReply }) });
           }
           patchLive({ ...CLEAR_STREAM, ...partialPatch, streamingReply: update.message, liveFeynman: update.feynman });
           void hydrate('complete', update.session);
@@ -635,7 +649,8 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     interactions, prompt: interactions.prompt,
     correction, confirmOriginalAnswer, dismissCorrection: () => setCorrection(undefined),
     draft: draft?.text ?? '', outdatedDraft: Boolean(draft?.text.trim() && draft.parentId !== session?.currentTurnId),
-    editDraft, clearInterruptedReply: () => patchLive({ interruptedReply: undefined }),
+    interruptedReply: live.interruptedReply ?? visibleSession?.interruptedReply ?? undefined,
+    editDraft, clearInterruptedReply: () => patchLive({ interruptedReply: '' }),
     retryOperation, reload: () => setRefresh(n => n + 1), start, send, cancel, retry,
   };
 }
