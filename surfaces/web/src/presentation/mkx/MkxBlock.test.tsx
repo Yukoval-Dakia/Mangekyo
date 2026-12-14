@@ -403,4 +403,8 @@ it('MAN-355 includes decimal endpoints, drops unsafe ranges and bounds dense sca
   expect(mounted.container.querySelectorAll('.mkx-Metric')).toHaveLength(2);
   expect([...mounted.container.querySelectorAll('[data-sym="x"]')].map(el => el.textContent)).toEqual(['1', '2']);
   expect(store.getSnapshot('lesson').values.x).toBe(10);
+  await diagram('<Stage viewBox="0 0 100 100"><Axes pad={10} domainX={[0,10]} domainY={[0,4]}>' +
+    '<Group rotate={90}><Point x={1} y={0}/></Group></Axes></Stage>');
+  expect(Number(find('circle').getAttribute('cx'))).toBeCloseTo(10);
+  expect(Number(find('circle').getAttribute('cy'))).toBeCloseTo(70);
 });

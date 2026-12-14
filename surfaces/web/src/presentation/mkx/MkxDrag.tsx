@@ -257,10 +257,12 @@ export function MkxDrag({ node, scene, box: view, children, plane }: NodeProps &
       if (cy ?? y) point.y = baseY;
     }
     // SVG path samples are already in viewBox units. Other handles live in the mathematical domain.
-    if (plane && !(path && !xy && position)) point = { x: plane.sx(point.x), y: plane.sy(point.y) };
-    const dx = point.x - (plane ? plane.sx(baseX) : baseX);
-    const dy = point.y - (plane ? plane.sy(baseY) : baseY);
-    const turn = plane ? `rotate(${-value} ${plane.sx(cx)} ${plane.sy(cy)})` : `rotate(${value} ${cx} ${cy})`;
+    if (plane && !(path && !xy && position)) point = plane.map(point.x, point.y);
+    const origin = plane ? plane.map(baseX, baseY) : { x: baseX, y: baseY };
+    const dx = point.x - origin.x;
+    const dy = point.y - origin.y;
+    const pivot = plane ? plane.map(cx, cy) : { x: cx, y: cy };
+    const turn = plane ? `rotate(${-value} ${pivot.x} ${pivot.y})` : `rotate(${value} ${cx} ${cy})`;
     const shift = followCustom
       ? angle ? (value ? turn : undefined) : (dx || dy ? `translate(${dx} ${dy})` : undefined)
       : undefined;
@@ -307,7 +309,7 @@ export function MkxDrag({ node, scene, box: view, children, plane }: NodeProps &
   function along(el: SVGGElement, point: Point, step = 0, magnet = !step) {
     const at = track(el, pathName);
     if (!at || (!xy && max <= min)) return;
-    const pixel = plane ? { x: plane.sx(point.x), y: plane.sy(point.y) } : point;
+    const pixel = plane ? plane.map(point.x, point.y) : point;
     const progress = step && !xy ? (value - min) / (max - min) : nearest(pixel, at);
     const t = clamp(progress + step / 100, 0, 1);
     if (xy) pair(plane ? plane.inverse(at(t)) : at(t), magnet);

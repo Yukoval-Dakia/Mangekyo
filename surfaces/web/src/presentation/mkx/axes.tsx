@@ -1,5 +1,6 @@
 import type { MkxAttribute, MkxElement } from '@mangekyo/contracts/presentation';
 import { format, listValues, raw, text, tickValues, type NodeProps, type Values } from './bindings.ts';
+import { applyMatrix, ID_MATRIX, invertMatrix, mulMatrix, parseSvgTransform, type Matrix } from './drawing.ts';
 import type { Box } from './MkxDrag.tsx';
 
 export function mathPlane({ attrs: a }: MkxElement, vars: Values, box: Box) {
@@ -25,19 +26,39 @@ export function mathPlane({ attrs: a }: MkxElement, vars: Values, box: Box) {
   const height = bottom - top;
   if (!(width > 0 && height > 0) || !Number.isFinite(width + height)) return;
   if (!Number.isFinite(width / x.span) || !Number.isFinite(height / y.span)) return;
+  const sx = (v: number) => left + (v - x.min) / x.span * width;
+  const sy = (v: number) => bottom - (v - y.min) / y.span * height;
+  const baseInverse = (p: Pick<Box, 'x' | 'y'>) => ({
+    x: x.min + (p.x - left) / width * x.span,
+    y: y.min + (bottom - p.y) / height * y.span,
+  });
   return {
     domain: { x: x.min, y: y.min, width: x.span, height: y.span },
-    x, y, left, right, top, bottom,
-    sx: (v: number) => left + (v - x.min) / x.span * width,
-    sy: (v: number) => bottom - (v - y.min) / y.span * height,
-    inverse: (p: Pick<Box, 'x' | 'y'>) => ({
-      x: x.min + (p.x - left) / width * x.span,
-      y: y.min + (bottom - p.y) / height * y.span,
-    }),
+    x, y, left, right, top, bottom, matrix: ID_MATRIX as Matrix, sx, sy, baseInverse,
+    map: (mx: number, my: number) => ({ x: sx(mx), y: sy(my) }),
+    inverse: baseInverse,
   };
 }
 
 export type MathPlane = NonNullable<ReturnType<typeof mathPlane>>;
+
+export function transformPlane(plane: MathPlane, spec: string | undefined): MathPlane {
+  if (!spec) return plane;
+  const matrix = mulMatrix(plane.matrix, parseSvgTransform(spec));
+  const inv = invertMatrix(matrix);
+  return {
+    ...plane,
+    matrix,
+    map: (mx, my) => {
+      const p = applyMatrix(matrix, { x: mx, y: my });
+      return { x: plane.sx(p.x), y: plane.sy(p.y) };
+    },
+    inverse: p => {
+      const m = plane.baseInverse(p);
+      return inv ? applyMatrix(inv, m) : m;
+    },
+  };
+}
 
 function tickText(value: number) {
   const short = format(value);

@@ -3,7 +3,7 @@ import { evaluateMathExpr } from '@mangekyo/presentation-runtime/math-expr';
 import type { MkxAttribute, MkxElement } from '@mangekyo/contracts/presentation';
 import { sanitizeStreamingSvgPath } from '@mangekyo/presentation-runtime/mkx';
 import { brush, content, format, numbers, numeric, raw, shown, text, type NodeProps, type Scene, type Values } from './bindings.ts';
-import { MathAxes, mathPlane, type MathPlane } from './axes.tsx';
+import { MathAxes, mathPlane, transformPlane, type MathPlane } from './axes.tsx';
 import { binding } from './capture.ts';
 import { applyMatrix, ID_MATRIX, invertMatrix, mulMatrix, parseSvgTransform, sampleSvgPath, type Matrix } from './drawing.ts';
 import { MkxDrawLayer } from './MkxDrawLayer.tsx';
@@ -39,8 +39,6 @@ function ink(node: MkxElement, vars: Values, tinted: boolean) {
   };
 }
 
-const identity = (value: number) => value;
-
 function curve({ node, scene }: NodeProps, box: Box, plane?: MathPlane) {
   const { attrs: a } = node;
   const from = numeric(a.from ?? a.xMin, scene.vars, box.x);
@@ -52,21 +50,19 @@ function curve({ node, scene }: NodeProps, box: Box, plane?: MathPlane) {
   for (let i = 0; i <= count; i++) {
     vars.x = from + (to - from) * i / count;
     const y = evaluateMathExpr(raw(a.expr), vars);
-    const px = plane ? plane.sx(vars.x) : vars.x;
-    const py = plane ? plane.sy(y) : y;
-    if (!Number.isFinite(px) || !Number.isFinite(py)) {
+    const pt = plane ? plane.map(vars.x, y) : { x: vars.x, y };
+    if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
       move = true;
       continue;
     }
-    path.push(`${move ? 'M' : 'L'}${px} ${py}`);
+    path.push(`${move ? 'M' : 'L'}${pt.x} ${pt.y}`);
     move = false;
   }
   return path.join(' ');
 }
 
 function arc({ attrs: a }: MkxElement, vars: Values, plane?: MathPlane) {
-  const x = (plane?.sx ?? identity)(numeric(a.cx, vars));
-  const y = (plane?.sy ?? identity)(numeric(a.cy, vars));
+  const { x, y } = plane ? plane.map(numeric(a.cx, vars), numeric(a.cy, vars)) : { x: numeric(a.cx, vars), y: numeric(a.cy, vars) };
   const direction = plane ? -1 : 1;
   const radius = Math.max(0, numeric(a.r, vars));
   const start = numeric(a.startAngle ?? a.start, vars);
@@ -82,18 +78,12 @@ function arc({ attrs: a }: MkxElement, vars: Values, plane?: MathPlane) {
   return `M${point(start)}${command} ${span > 180 ? 1 : 0} ${sweep} ${point(end)}`;
 }
 
-function transform(node: MkxElement, vars: Values, plane?: MathPlane) {
+function transform(node: MkxElement, vars: Values) {
   const a = node.attrs;
   const direct = text(a.transform, vars);
   if (/^(?:(?:translate|rotate|scale|matrix|skew[XY])\([\d.,+\-eE\s]+\)\s*)+$/.test(direct)) return direct;
   return (['translate', 'rotate', 'scale'] as const).map(key => {
     const values = numbers(a[key], vars);
-    if (plane && values.length && key === 'translate') {
-      return `translate(${plane.sx(values[0]!) - plane.sx(0)} ${plane.sy(values[1] ?? 0) - plane.sy(0)})`;
-    }
-    if (plane && values.length && key === 'rotate') {
-      return `rotate(${-values[0]!} ${plane.sx(values[1] ?? 0)} ${plane.sy(values[2] ?? 0)})`;
-    }
     return values.length ? `${key}(${values.join(' ')})` : '';
   }).join(' ').trim() || undefined;
 }
@@ -134,7 +124,7 @@ export function MkxStage({ node, scene }: NodeProps) {
   const events = brush(node, scene);
   function shapes(parent: MkxElement, scene: Scene, plane?: MathPlane): ReactNode {
     const { vars } = scene;
-    const { sx = identity, sy = identity } = plane ?? {};
+    const map = (mx: number, my: number) => plane ? plane.map(mx, my) : { x: mx, y: my };
     return parent.children.map((n, i) => {
       if (n.kind !== 'element' || !shown(n, vars)) return null;
       const events = brush(n, scene);
@@ -145,37 +135,62 @@ export function MkxStage({ node, scene }: NodeProps) {
       const b = n.attrs;
       const num = (key: string) => numeric(b[key], vars);
       const size = (key: string) => Math.max(0, num(key));
-      const center = { cx: sx(num('cx')), cy: sy(num('cy')) };
+      const c = map(num('cx'), num('cy'));
+      const center = { cx: c.x, cy: c.y };
       const anchor = raw(b.textAnchor ?? b.anchor);
       switch (n.tag) {
         case 'Repeat': return scene.repeats.get(n)?.map((local, j) =>
           <Fragment key={i + '-' + j}>{shapes(n, local, plane)}</Fragment>);
-        case 'Group': return <g key={i} {...p} transform={transform(n, vars, plane)}>{shapes(n, scene, plane)}</g>;
+        case 'Group': return plane
+          ? <g key={i} {...p}>{shapes(n, scene, transformPlane(plane, transform(n, vars)))}</g>
+          : <g key={i} {...p} transform={transform(n, vars)}>{shapes(n, scene)}</g>;
         case 'Line':
-        case 'Arrow': return <line key={i} {...p}
-          x1={sx(num('x1'))} y1={sy(num('y1'))} x2={sx(num('x2'))} y2={sy(num('y2'))}
-          markerEnd={p.markerEnd ?? (n.tag === 'Arrow' ? `url(#${marker})` : undefined)} />;
-        case 'Point': return <circle key={i} {...p} cx={sx(num('x'))} cy={sy(num('y'))}
-          fill={p.fill ?? p.stroke ?? 'currentColor'} r={b.r === undefined ? 3 : size('r')} />;
+        case 'Arrow': {
+          const a1 = map(num('x1'), num('y1'));
+          const a2 = map(num('x2'), num('y2'));
+          return <line key={i} {...p} x1={a1.x} y1={a1.y} x2={a2.x} y2={a2.y}
+            markerEnd={p.markerEnd ?? (n.tag === 'Arrow' ? `url(#${marker})` : undefined)} />;
+        }
+        case 'Point': {
+          const pt = map(num('x'), num('y'));
+          return <circle key={i} {...p} cx={pt.x} cy={pt.y}
+            fill={p.fill ?? p.stroke ?? 'currentColor'} r={b.r === undefined ? 3 : size('r')} />;
+        }
         case 'Circle': return <circle key={i} {...p} {...center} r={size('r')} />;
         case 'Ellipse': return <ellipse key={i} {...p} {...center} rx={size('rx')} ry={size('ry')} />;
         case 'Rect': {
           const x = num('x');
           const y = num('y');
-          const dx = plane ? sx(x + num('width')) - sx(x) : size('width');
-          const dy = plane ? sy(y + num('height')) - sy(y) : size('height');
-          return <rect key={i} {...p} x={sx(x) + Math.min(0, dx)} y={sy(y) + Math.min(0, dy)}
-            width={Math.abs(dx)} height={Math.abs(dy)} rx={b.rx && size('rx')} ry={b.ry && size('ry')} />;
+          const w = plane ? num('width') : size('width');
+          const h = plane ? num('height') : size('height');
+          if (plane && (plane.matrix[1] !== 0 || plane.matrix[2] !== 0)) {
+            const corners = [map(x, y), map(x + w, y), map(x + w, y + h), map(x, y + h)];
+            return <polygon key={i} {...p} points={corners.map(pt => `${pt.x} ${pt.y}`).join(' ')} />;
+          }
+          const a1 = map(x, y);
+          const a2 = map(x + w, y + h);
+          return <rect key={i} {...p} x={Math.min(a1.x, a2.x)} y={Math.min(a1.y, a2.y)}
+            width={Math.abs(a2.x - a1.x)} height={Math.abs(a2.y - a1.y)} rx={b.rx && size('rx')} ry={b.ry && size('ry')} />;
         }
         case 'Path': return <path key={i} {...p} data-path={raw(b.id)}
           d={sanitizeStreamingSvgPath(raw(b.d), { streaming: scene.streaming })} />;
-        case 'Polygon': return <polygon key={i} {...p} points={numbers(b.points, vars)
-          .map((v, idx) => idx % 2 ? sy(v) : sx(v)).join(' ')} />;
+        case 'Polygon': {
+          const coords = numbers(b.points, vars);
+          const mapped: number[] = [];
+          for (let k = 0; k + 1 < coords.length; k += 2) {
+            const pt = map(coords[k]!, coords[k + 1]!);
+            mapped.push(pt.x, pt.y);
+          }
+          return <polygon key={i} {...p} points={mapped.join(' ')} />;
+        }
         case 'Arc': return <path key={i} {...p} d={arc(n, vars, plane)} />;
-        case 'Label': return <text key={i} {...p} x={sx(num('x'))} y={sy(num('y'))}
-          textAnchor={anchor === 'end' || anchor === 'middle' ? anchor : 'start'}>
-          {b.text ? text(b.text, vars) : content(n.children, vars)}
-        </text>;
+        case 'Label': {
+          const pt = map(num('x'), num('y'));
+          return <text key={i} {...p} x={pt.x} y={pt.y}
+            textAnchor={anchor === 'end' || anchor === 'middle' ? anchor : 'start'}>
+            {b.text ? text(b.text, vars) : content(n.children, vars)}
+          </text>;
+        }
         case 'Axes': {
           const mapped = mathPlane(n, vars, local);
           if (!mapped) return <g key={i} {...p}>{axes({ node: n, scene }, box)}</g>;
@@ -255,9 +270,10 @@ function DragInputs({ stage, node, scene, box, ctm = ID_MATRIX, plane }: NodePro
   return <>{node.children.map((child, i) => {
     if (child.kind !== 'element') return null;
     if (child.tag === 'Group' || child.tag === 'Axes') {
-      const mapped = child.tag === 'Axes' ? mathPlane(child, scene.vars, box) : plane;
+      const mapped = child.tag === 'Axes' ? mathPlane(child, scene.vars, box)
+        : plane ? transformPlane(plane, transform(child, scene.vars)) : undefined;
       if (child.tag === 'Axes' && !mapped) return null;
-      const childCtm = mulMatrix(ctm, parseSvgTransform(transform(child, scene.vars, mapped)));
+      const childCtm = mapped ? ctm : mulMatrix(ctm, parseSvgTransform(transform(child, scene.vars)));
       return <DragInputs key={i} stage={stage} node={child} scene={scene} box={box} ctm={childCtm} plane={mapped} />;
     }
     const target = binding({ node: child, scene });
@@ -277,7 +293,7 @@ function DragInputs({ stage, node, scene, box, ctm = ID_MATRIX, plane }: NodePro
       const px = target.data.x;
       const py = target.data.y;
       const hasPoint = typeof px === 'number' && typeof py === 'number';
-      const saved = hasPoint ? { x: plane ? plane.sx(px) : px, y: plane ? plane.sy(py) : py } : undefined;
+      const saved = hasPoint ? (plane ? plane.map(px, py) : { x: px, y: py }) : undefined;
       const savedPathPt = saved && fromDrag ? applyMatrix(fromDrag, saved) : saved;
       const progress = savedPathPt ? String(Number(track.nearestT(savedPathPt).toFixed(4))) : '';
       return <div className="mkx-choices" key={i}>
