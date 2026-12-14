@@ -64,7 +64,7 @@
 <Derive name="s" expr={3*v}/>
 <Stack gap="sm">
   <Stage viewBox="0 0 200 60"><Arrow x1={10} y1={30} x2={10+5*s} y2={30} sym="s"/></Stage>
-  <Slider bind="v" label="速度" min={1} max={10} step={1}/>
+  <Slider bind="v" label="速度" min={1} max={10} step={1} ticks={4}/>
   <Formula expr="s=3v={{s}}" syms={{s:"s",v:"v"}}/>
 </Stack>
 ```
@@ -73,7 +73,13 @@
 M3E 原子：Stack Row Split Grid Card Callout Fold Tabs/Tab Stepper/Step Compare Timeline Metric Slider Toggle Preset。
 另有 PredictGate（必须 skippable）和 Formula。
 tone 选 primary/accent/warn/positive/negative/muted，surface 选 flat/low/card/stage，gap 和 pad 选 xs/sm/md/lg，ratio 选 1:1/3:2/2:1/1:2。
-Layer 3A：Stage 内可放 Group Line Arrow Rect Circle Ellipse Path Polygon Arc Label Axes Curve。
+Layer 3A：Stage 内可放 Group Line Arrow Rect Circle Point Ellipse Path Polygon Arc Label Axes Curve。
+GenUI 4.5 仅组合通用原语，禁编造 BalanceBar、Plot、FlowDiagram。Slider 的 ticks 或 marks 用数值列表或刻度数，Metric 的 emphasis 选 primary 或 secondary。
+<Stage viewBox="0 0 360 200"><Axes domainX={[0,6.28]} domainY={[-1.5,1.5]} grid>
+  <Curve expr={sin(x)}/><Repeat var="i" count={7}><Point x={i} y={sin(i)}/></Repeat>
+</Axes></Stage>
+Axes 中 Y 正向朝上，半径和字号保持画布单位。Repeat 也可包布局，变量局部只读，最多 2 层、每层 64 项、共 256 个展开节点。
+Repeat 内禁 State、Derive、SymbolRole、Slider、Sim 和作答绑定。
 <Stage> 内 SVG 图形的 stroke 和 fill 只用引号包住的 primary | accent | warn | positive | negative | muted | currentColor | none，
 或本地引用 #mk-...、url(#mk-...)。例如 <Line stroke="primary"/>。禁用十六进制色值（如 #3b82f6）、CSS 色名（blue、red、gray 等）和 var(--...)。
 用 <Drag bind="x" axis="x" bounds={[0,100]} snap={[50]}> 包住可拖图元，也支持 mode="angle" 或 "onPath"。

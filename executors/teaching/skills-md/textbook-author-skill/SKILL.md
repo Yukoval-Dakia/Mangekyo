@@ -68,7 +68,7 @@ check 节只引用 candidateQuestions 中与本节匹配的题，原样填写 qu
 
 ## mkx
 
-GenUI 4.0 图解优先用 mkx。source 为无围栏源码，按 JSON 转义引号和换行，单块 ≤16 KiB、最多 3 个 <Slider>。
+GenUI 4.5 图解优先用 mkx。source 为无围栏源码，按 JSON 转义引号和换行，单块 ≤16 KiB、最多 3 个 <Slider>。
 每个 <Slider> 必填中文 label，写明所调的量，有单位时用 unit 标明。禁止漏写 label 或只写单字母、变量名。
 fallback 必填，用一句纯文本讲清结论（≤1000 字），供朗读、搜索和精简模式使用。title 可选（≤180 字），两者均不得含标签或答案。
 按知识关系排布。只改变一项有意义的条件，写清其他固定条件，让变化量和不变量在同一视野中可比。读数标明方向、单位与符号，图后用一句话解释原因。
@@ -97,9 +97,49 @@ SVG 示例 <Stage viewBox="0 0 120 60"><Drag bind="v" axis="x" bounds={[1,100]}>
   <Drag bind="L2" axis="x" bounds={[0.5,1.5]}><Circle cx={200+(L2-0.5)*140} cy={120} r={10} sym="L2"/></Drag>
 </Stage>
 可配合 <Slider bind="L2" label="杆长" min={0.5} max={1.5} step={0.01} unit="m"/> 微调，同页 <Sym id="L2">杆长</Sym> 与图中 sym 同名且大小写一致。
-也可用 Group Line Arrow Rect Ellipse Path Polygon Arc Label Axes Curve。禁外链、CSS、DOM 和 Sim 之外的脚本。
-仅连续仿真需要 Layer 3B 时用 <Sim width={320} height={180} fps={60} controls>，内部仅写 Canvas2D 三个 JS 函数
-onReset(s,sim)、onStep(dt,s,sim)、onDraw(ctx,s,sim,theme)，以 </Sim> 闭合。禁网络、存储和动态执行。
+也可用 Group Line Arrow Rect Point Ellipse Path Polygon Arc Label Axes Curve。禁外链、CSS、DOM 和 Sim 之外的脚本。
+禁止编造 <BalanceBar>、<Plot>、<FlowDiagram> 等学科或场景标签。用通用图元、布局和表达式组合，按实际问题替换示例中的量和关系。
+Slider 的 ticks 或 marks 用有序数值列表或正整数（含端点的刻度数，最多 12）。Metric 用 emphasis="primary" 突出结论，"secondary" 放参照量。
+连续运动才用 Layer 3B。仅写下列 Canvas2D 三回调，通过 bind 白名单读取 s 中的最新输入，颜色取 theme。禁网络、存储和动态执行。
+例一，光滑水平面上质量 1 kg 的甲正碰静止的乙。改变初速或乙的质量，对照完全弹性碰撞后的速度。负号表示反弹。
+<Stack measure="wide">
+  <State name="v0" initial={4}/><State name="m2" initial={2}/>
+  <Slider bind="v0" label="甲的初速" min={1} max={7} step={1} ticks={4} unit="m/s"/>
+  <Slider bind="m2" label="乙的质量" min={1} max={4} step={0.5} ticks={[1,2,3,4]} unit="kg"/>
+  <Sim width={480} height={240} fps={60} controls bind={["v0","m2"]}>
+    function onReset(s,sim){ s.t = 0 }
+    function onStep(dt,s,sim){ s.t += dt }
+    function onDraw(ctx,s,sim,theme){
+      const distance = (s.t * s.v0 * 32) % 320
+      const after = Math.max(0, distance - 160)
+      const a = 40 + Math.min(distance,160) + after * (1-s.m2)/(1+s.m2)
+      const b = 232 + after * 2/(1+s.m2)
+      ctx.fillStyle = theme.surface
+      ctx.fillRect(0,0,480,240)
+      ctx.fillStyle = theme.primary
+      ctx.fillRect(a,100,32,32)
+      ctx.fillStyle = theme.warn
+      ctx.fillRect(b,100,32,32)
+    }
+  </Sim>
+  <Grid columns={2}>
+    <Metric label="甲碰后速度" value={v0*(1-m2)/(1+m2)} precision={2} unit="m/s" emphasis="primary"/>
+    <Metric label="乙碰后速度" value={2*v0/(1+m2)} precision={2} unit="m/s" emphasis="secondary"/>
+  </Grid>
+</Stack>
+例一的 fallback 可写「两物体等质量时甲停下，乙获得甲的初速。乙更重时甲反弹。」
+例二，连续函数和等间隔采样点共用坐标。Axes 的 domainX 和 domainY 给出递增区间，Y 正向朝上，Curve 默认覆盖横轴。
+坐标由图元自动投影。半径、字号、线宽和 pad 使用画布单位，pad 可写单值或 [水平,垂直]。GenUI 4.0 的像素坐标仍可用自闭合 Axes。
+<Stage viewBox="0 0 480 240">
+  <Axes domainX={[0, 6.28]} domainY={[-1.5, 1.5]} grid xLabel="x" yLabel="y" xTicks={5} yTicks={7}>
+    <Curve expr={sin(x)} stroke="primary" strokeWidth={2}/>
+    <Repeat var="i" count={9}>
+      <Point x={i*6.28/8} y={sin(i*6.28/8)} r={4} fill="accent"/>
+    </Repeat>
+  </Axes>
+</Stage>
+Repeat 可放入布局或图形。三选一：count={n} 从 0 开始，from={0} to={6} step={2} 含终点且步长为正，over={[1,3,5]} 也可列出数值变量的键。
+循环变量局部只读。最多两层、每层 64 项、每块共 256 个展开节点。内部禁 State、Derive、SymbolRole、Slider、Sim 和作答绑定。
 mkx 内禁选择题、填空、表单、提交、判分、assessment_contract 和 @calc_* 权威计算。练习只用题目引用。
 
 ## role

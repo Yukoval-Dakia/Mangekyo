@@ -1,3 +1,5 @@
+import { teachingSkillSections } from './skill-content.ts';
+import { sanitizeTextbookSections } from './skills/textbook-author-skill.ts';
 import { deriveDialoguePacingMode } from '../../modules/learner/views/dialogue-pacing.ts';
 import { detectSafetyFallback } from '../../modules/learner/views/autonomy-fading.ts';
 import { composeCompanionDynamicPrompt, selectTeachingSkills } from './teaching-skills.ts';
@@ -31,4 +33,13 @@ it('连续受挫停追问切换直观锚点', () => {
   const sealed = composeCompanionDynamicPrompt({ signals: { ...signals, sealedAssessment: true } });
   expect(sealed).toContain('封卷评估期');
   expect(sealed).toContain('绝不泄露答案');
+});
+
+it('MAN-355 accepts both live textbook examples verbatim, including English Sim callbacks', () => {
+  const guide = teachingSkillSections('textbook-author-skill')('mkx');
+  const examples = guide.match(/^<Stack measure="wide">[^]*?^<\/Stack>|^<Stage viewBox="0 0 480 240">[^]*?^<\/Stage>/gm)!;
+  expect(examples).toHaveLength(2);
+  const sections = examples.map(source => ({ heading: '条件变化', kind: 'interactive', mkx: { source, fallback: '比较前后变化。' } }));
+  const result = sanitizeTextbookSections(sections, new Set(), { minBody: 1, cellMax: 200, sourceMax: 2 });
+  expect(result?.map(section => section.mkx?.source)).toEqual(examples);
 });

@@ -7,6 +7,7 @@ import { sanitizeSymKey, type SymRoleTone, type SymValue } from '../page-doc-sta
 type Attr = MkxAttribute | undefined;
 export type Values = Record<string, number>;
 export interface Scene {
+  repeats: Map<MkxElement, Scene[]>;
   capture?: import('./capture.ts').CaptureProps | undefined;
   simple?: boolean;
   vars: Values;
@@ -87,4 +88,90 @@ export function brush(node: MkxElement, scene: Scene, key = sanitizeSymKey(node.
       }
     },
   };
+}
+
+// A list can reference existing numeric symbols by key. Only validated, flat JSON lists reach here.
+export function listValues(attr: Attr, vars: Values) {
+  const value = raw(attr).trim();
+  if (!value.startsWith('[')) return [numeric(attr, vars, NaN)];
+  const items: (number | string)[] = JSON.parse(value);
+  return items.map(item => typeof item === 'number' ? item : vars[item] ?? NaN);
+}
+
+export function tickValues(attr: Attr, vars: Values, min: number, max: number, limit: number) {
+  const span = max - min;
+  if (!Number.isFinite(span) || span <= 0) return [];
+  const values = listValues(attr, vars);
+  if (!raw(attr).trimStart().startsWith('[')) {
+    const n = values[0]!;
+    if (!Number.isInteger(n) || n <= 0) return [];
+    const count = Math.min(limit, n);
+    return Array.from({ length: count }, (_, i) => i === count - 1 ? max : min + span * (i / (count - 1)));
+  }
+  const sorted = [...new Set(values.filter(v => v >= min && v <= max))].sort((a, b) => a - b);
+  if (sorted.length <= limit) return sorted;
+  return Array.from({ length: limit }, (_, i) => sorted[Math.round(i * (sorted.length - 1) / (limit - 1))]!);
+}
+
+function iterations({ attrs: a }: MkxElement, vars: Values) {
+  const limit = 64;
+  if (a.over !== undefined) return listValues(a.over, vars).slice(0, limit).filter(Number.isFinite);
+  if (a.count !== undefined) return Array.from({ length: Math.min(limit, Math.floor(numeric(a.count, vars))) }, (_, i) => i);
+  const from = numeric(a.from, vars, NaN);
+  const to = numeric(a.to, vars, NaN);
+  const step = a.step === undefined ? 1 : numeric(a.step, vars, NaN);
+  const values: number[] = [];
+  if (!(step > 0) || !(from <= to)) return values;
+  for (let i = 0; i < limit; i++) {
+    const value = from + step * i;
+    if (!Number.isFinite(value) || (i > 0 && value <= values[i - 1]!)) break;
+    // Keep an inclusive decimal endpoint (e.g. 3 * 0.1) without advancing past it.
+    const tolerance = Number.EPSILON * Math.max(Math.abs(from), Math.abs(to), step * i);
+    if (value > to && value - to > tolerance) break;
+    values.push(Math.min(value, to));
+    if (value >= to) break;
+  }
+  return values;
+}
+
+// Plan once per block render. React retries and independent child renders never spend the budget twice.
+export function planRepeats(nodes: MkxNode[], root: Scene) {
+  let remaining = 256;
+  function collect(children: MkxNode[]) {
+    const repeats: MkxElement[] = [];
+    let cost = 0;
+    function visit(node: MkxNode) {
+      cost++;
+      if (node.kind !== 'element') return;
+      if (node.tag === 'Repeat') repeats.push(node);
+      else node.children.forEach(visit);
+    }
+    children.forEach(visit);
+    return { repeats, cost };
+  }
+  function plan(nodes: MkxElement[], scene: Scene) {
+    for (const node of nodes) {
+      if (!remaining) return;
+      if (!shown(node, scene.vars) || !node.children.length) continue;
+      const { repeats, cost } = collect(node.children);
+      const scopes: Scene[] = [];
+      scene.repeats.set(node, scopes);
+      const name = raw(node.attrs.var);
+      for (const value of iterations(node, scene.vars)) {
+        if (remaining < cost) break;
+        remaining -= cost;
+        const vars = Object.freeze(Object.assign(Object.create(null), scene.vars, { [name]: value }));
+        const local: Scene = {
+          ...scene, vars, repeats: new Map(),
+          update(patch) {
+            const { [name]: ignored, ...outer } = patch;
+            if (Object.keys(outer).length) scene.update(outer);
+          },
+        };
+        scopes.push(local);
+        plan(repeats, local);
+      }
+    }
+  }
+  plan(collect(nodes).repeats, root);
 }

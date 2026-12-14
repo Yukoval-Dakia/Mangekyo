@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
+import { connectSim } from '../../__tests__/sim-harness.ts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, mountComponent, pressKey, setInputValue, type MountedHarness } from '../../__tests__/dom-harness.ts';
 import MathText from '../../math-text.tsx';
@@ -309,4 +310,92 @@ it('MAN-310 maintains a static role on prose, math and shapes across focus, conf
   expect(store.getSnapshot('a').symRoles).toEqual({});
   await mounted.rerender(page());
   expect(colored()).toHaveLength(8);
+});
+
+it('MAN-355 projects samples and upright geometry and inverts vertical pointer and keyboard input', async () => {
+  const store = await diagram('<State name="v" initial={0}/>' + stage(
+    '<Axes domainX={[0,10]} domainY={[-2,2]} pad={10} grid>' +
+    '<Curve expr={x/5-1} samples={2}/><Circle cx={5} cy={2} r={4}/><Arrow x1={0} y1={-2} x2={10} y2={2}/>' +
+    '<Label x={5} y={-2}>低</Label><Repeat var="i" from={0} to={10} step={5}><Point x={i} y={1}/></Repeat>' +
+    '<Rect x={5} y={1} width={-5} height={-2}/><Polygon points={[[0,0],[5,1],[10,0]]}/>' +
+    '<Ellipse cx={5} cy={1} rx={4} ry={3}/><Arc cx={5} cy={0} r={8} start={0} end={90}/>' +
+    '<Drag bind="v" axis="y"><Point x={5} y={v}/></Drag></Axes><Axes origin={[7,8]} xMin={1} xMax={17}/>',
+  ));
+  expect(find('path[d="M10 70 L50 50 L90 30"]')).toBeTruthy();
+  expect(find('circle[cx="50"][cy="10"][r="4"]')).toBeTruthy();
+  expect(find('line[x1="10"][y1="90"][x2="90"][y2="10"][marker-end]')).toBeTruthy();
+  expect(find('text[x="50"][y="90"]').textContent).toBe('低');
+  expect(find('g[transform*="scale"]')).toBeNull();
+  expect(find('rect[x="10"][y="30"][width="40"][height="40"]')).toBeTruthy();
+  expect(find('polygon').getAttribute('points')).toBe('10 50 50 30 90 50');
+  expect(find('ellipse[cx="50"][cy="30"][rx="4"][ry="3"]')).toBeTruthy();
+  expect(find('path[d="M58 50A8 8 0 0 0 50 42"]')).toBeTruthy();
+  expect(find('line[x1="1"][x2="17"][y1="8"]')).toBeTruthy();
+  expect(mounted.container.querySelectorAll('circle[cy="30"]')).toHaveLength(3);
+  const drag = dragHandle();
+  await pointer(drag, 'pointerdown', 160, 120);
+  await pointer(drag, 'pointermove', 160, 80);
+  expect(store.getSnapshot('lesson').values.v).toBe(1);
+  await pressKey(drag, 'ArrowUp');
+  expect(store.getSnapshot('lesson').values.v).toBeCloseTo(1.04);
+});
+
+it('MAN-355 gives repeated layouts and stages isolated variables and one shared node budget', async () => {
+  const store = await diagram('<Row><Repeat var="x" over={[1,2,"y"]}><Metric value={x}/></Repeat></Row>' +
+    '<Repeat var="i" from={0} to={5} step={0}><Card>不可见</Card></Repeat>' +
+    stage('<Repeat var="i" count={999}><Point x={i}/></Repeat>') +
+    '<Grid><Repeat var="i" count={64}><Repeat var="j" count={64}><Metric value={i+j}/></Repeat></Repeat></Grid>');
+  expect(find('.mkx-Row').textContent?.replace(/\s/g, '')).toBe('1220');
+  expect(store.getSnapshot('lesson').values).toMatchObject({ x: 10, y: 20 });
+  expect(store.getSnapshot('lesson').values.i).toBeUndefined();
+  expect(find('.mkx-Card')).toBeNull();
+  expect(mounted.container.querySelectorAll('circle')).toHaveLength(64);
+  const count = mounted.container.querySelectorAll('.mkx-Metric, circle').length;
+  expect(count).toBeGreaterThan(240);
+  expect(count).toBeLessThanOrEqual(256);
+});
+
+it('MAN-355 synchronizes a wide 60 fps Sim with a marked slider and metric hierarchy', async () => {
+  await diagram('<Stack measure="wide"><Slider bind="x" min={0} max={10} ticks={[0,5,5,10]}/>' +
+    '<Metric emphasis="primary" value={x}/><Metric emphasis="secondary" value={missing}/>' +
+    '<Sim width={480} height={240} fps={60} controls bind={["x","y"]}>' +
+    'function onReset(s){s.t=0} function onStep(dt,s){s.t+=dt} function onDraw(c,s){c.fillRect(s.x,s.y,s.t,1)}</Sim></Stack>');
+  expect(find('.mkx-ticks').textContent).toBe('0510');
+  expect(find('[data-emphasis="secondary"]').textContent).toContain('—');
+  const frame = find('.mkx[data-measure="wide"] iframe') as HTMLIFrameElement;
+  expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
+  const { raw, frames, running, sent } = await connectSim(frame);
+  const root = document.documentElement;
+  const previous = root.dataset.theme;
+  try {
+    await act(async () => { root.dataset.theme = 'dark'; });
+    expect(sent).toHaveBeenCalledWith(expect.objectContaining({ action: 'theme', theme: expect.objectContaining({ mode: 'dark' }) }), '*');
+  } finally {
+    if (previous === undefined) delete root.dataset.theme;
+    else root.dataset.theme = previous;
+  }
+  await setInputValue(find('input') as HTMLInputElement, '5');
+  await frames(1, 1);
+  expect(raw.fillRect).toHaveBeenLastCalledWith(5, 20, 1 / 60, 1);
+  expect(find('[data-emphasis="primary"]').textContent).toContain('5');
+  await clickElement(find('.mkx-Sim button'));
+  expect(running()).toBe(false);
+  await clickElement(find('.mkx-Sim button:last-child'));
+  expect(raw.fillRect).toHaveBeenLastCalledWith(5, 20, 0, 1);
+  await clickElement(find('.mkx-Sim button'));
+  expect(running()).toBe(true);
+  await frames(10, 51);
+  expect(running()).toBe(false);
+  expect(contents()).toContain('已自动暂停');
+});
+
+it('MAN-355 includes decimal endpoints, drops unsafe ranges and bounds dense scales', async () => {
+  await diagram('<Row><Repeat var="i" from={0} to={0.3} step={0.1}><Metric value={i}/></Repeat></Row>' +
+    '<Repeat var="i" from={0} to={1} step={-1}><Card/></Repeat><Repeat var="i" from={0} to={1} step={1/0}><Card/></Repeat>' +
+    '<Slider marks={500}/>' + stage('<Axes domainX={[0,0]} domainY={[0,1]}><Point/></Axes>' +
+      '<Axes domainX={[0,1]} domainY={[-1,1]} xTicks={999} yTicks={999} grid={false}/>'));
+  expect(mounted.container.querySelectorAll('.mkx-Metric')).toHaveLength(4);
+  expect(find('.mkx-Card, circle')).toBeNull();
+  expect(mounted.container.querySelectorAll('.mkx-ticks > span')).toHaveLength(12);
+  expect(mounted.container.querySelectorAll('.mkx-axes line')).toHaveLength(66);
 });

@@ -116,3 +116,23 @@ describe('resource and Sim guardrails', () => {
     expect(valid('<Sim>fetch(')).toBe(false);
   });
 });
+
+it('MAN-355 validates finite lists, role tokens and the whole Repeat subtree before expansion', () => {
+  const repeat = (body: string) => '<Repeat var="i" count={3}><Group>' + body + '</Group></Repeat>';
+  expect(valid('<Stage><Axes domainX={[0,10]} domainY={[-2,2]} grid pad={[30,20]} xTicks={5} yTicks={[-2,0,2]}>' +
+    repeat('<Point x={i} y={2}/>') + '</Axes></Stage><Slider ticks={[0,5,10]} marks={5}/>' +
+    '<Metric emphasis="primary"/><Metric emphasis="secondary"/>')).toBe(true);
+  for (const name of ['"__proto__"', '"prototype"', '"constructor"', '"e"', '"E"', '"pi"', '"PI"', '{x}']) {
+    expect(valid('<Repeat var=' + name + ' count={1}/>')).toBe(false);
+  }
+  for (const bad of ['<State/>', '<Derive/>', '<Sim/>', '<Slider/>', '<SymbolRole sym="k" tone="warn"/>',
+    repeat(repeat('<Point/>')), '<Point fill="#fff"/>', '<Metric emphasis={primary}/>', '<Slider ticks={["__proto__"]}/>']) {
+    expect(valid(repeat(bad))).toBe(false);
+  }
+  for (const attr of ['bindSlot="s"', 'bindPath="/x"']) {
+    expect(validateMkxSource(repeat('<Drag ' + attr + '/>'), { mode: 'assessment' })).toMatchObject({
+      ok: false, error: 'Forbidden inside Repeat: <Drag>',
+    });
+  }
+  expect(validateMkxSource('<Metric emphasis="large"/>')).toMatchObject({ error: expect.stringContaining('primary | secondary') });
+});

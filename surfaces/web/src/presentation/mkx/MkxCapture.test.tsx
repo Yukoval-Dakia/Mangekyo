@@ -336,3 +336,12 @@ it('MAN-315 renders capture math without changing IDs or adding KaTeX in simple 
     expect(find('[role="radio"]').textContent).toBe('$CO_3^{2-}$');
   }
 });
+
+it('MAN-355 keeps the same math bounds in simple keyboard inputs', async () => {
+  await show(stage('<Axes domainX={[0,10]} domainY={[-2,2]}><Group><Drag axis="y" bindSlot="s"/></Group></Axes>'),
+    { visualMode: 'simple' });
+  const control = find<HTMLInputElement>('input[type=number]');
+  expect([control.min, control.max]).toEqual(['-2', '2']);
+  await input('input', '3');
+  expect(last()).toMatchObject({ kind: 'numeric', value: 2 });
+});
