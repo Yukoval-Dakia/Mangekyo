@@ -27,6 +27,7 @@ import {
   openControlledSubmission, openRetentionTarget, readWorkbookEvidence,
   type WorkbookFormalAssessmentReader, type WorkbookSourceResolver,
 } from './workbook-evidence-reader.ts';
+import { WorkbookEvidenceError } from './workbook-read-helpers.ts';
 import {
   workbookAttempt, workbookAttemptType, workbookPaperType, workbookRequestId, type WorkbookSourceQuestionRef,
 } from './workbook-values.ts';
@@ -111,7 +112,11 @@ async function gatherTextbookPulseEvidence(
       ? await openControlledSubmission(tx, read, attempt, birth.tick, resolveSource, pulseQuestionTypes)
       : undefined;
     const paperId = issued?.source.ref.id ?? attempt.paperId;
-    const opened = await openRetentionTarget(tx, read, paperId as FactId, item.id, resolveSource, pulseQuestionTypes);
+    const opened = await catchUnavailable(
+      () => openRetentionTarget(tx, read, paperId as FactId, item.id, resolveSource, pulseQuestionTypes),
+      error => error instanceof WorkbookEvidenceError && error.reason === 'ineligible',
+    );
+    if (!opened) return omit('ineligible');
     const observed = await readWorkbookEvidence(
       tx, read, scope.purpose, opened, fact.ref.id, resolveSource, pulseQuestionTypes, readFormalAssessment,
     );
