@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState, type MouseEvent } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useState, type MouseEvent } from 'react';
 import { formatLearnerError, requestId } from '../api';
 import { subscribeDeletionWatermark, synchronizeDeletion } from '../deletion-watermark';
 import { pendingErasures, readErasure } from '../erasure';
 import { Icon } from '../icons';
 import { errorStageLabel } from '../learning-labels.ts';
 import { CalmGardeningPanel } from '../materials-v2/CalmGardeningPanel';
+import { CarePauseContext } from '../shell/care-pause';
 import { handleInternalLinkClick } from '../shared/safe-navigation';
 import { Banner, Button, Chip, ConnectedGroup, LoadingIndicator, SideSheet, SurfaceCard, runOptimisticUndoAction } from '../ui';
 import { GoalsPrefsSection } from './GoalsPrefsSection';
@@ -287,6 +288,7 @@ export function MemoryOverviewPanel({
   fetchComparisons = memoryOverviewDefaults.fetchComparisons,
   initialOverview, initialComparisons, hideHeading = false, renderHeaderExtra, settings, onNavigate,
 }: MemoryOverviewPanelProps) {
+  const { active: liveCarePause } = useContext(CarePauseContext);
   const [state, setState] = useState<MemoryOverviewState>(
     initialOverview ? { status: 'ready', data: initialOverview } : { status: 'loading' },
   );
@@ -344,7 +346,7 @@ export function MemoryOverviewPanel({
         });
       });
     return () => { cancelled = true; };
-  }, [fetchJson, initialOverview, reloadKey]);
+  }, [fetchJson, initialOverview, reloadKey, liveCarePause]);
 
   useEffect(() => {
     if (initialComparisons !== undefined) return;
@@ -511,7 +513,7 @@ export function MemoryOverviewPanel({
           )}
           {showLane('growth') && (
             <>
-              <WeaknessMetacogDigest data={state.data} />
+              {!liveCarePause && <WeaknessMetacogDigest data={state.data} />}
               <ThreadCardsSection
                 heldIds={heldIds}
                 threads={network.threads} conceptProfiles={state.data.conceptProfiles} examDecay={state.data.examDecay}

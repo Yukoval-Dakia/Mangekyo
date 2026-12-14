@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { mountComponent } from '../__tests__/dom-harness.ts';
 import { ConceptDetailPanel } from '../knowledge-graph/ConceptDetailPanel.tsx';
 import { normalizeKnowledgeGraphResponse } from '../knowledge-graph/normalize.ts';
+import { CarePauseContext } from '../shell/care-pause.ts';
 import { MemoryOverviewPanel } from './MemoryOverviewPanel.tsx';
 import { normalizeOverview } from './memory-overview-data.ts';
 import { ThreadCardsSection } from './ThreadCardsSection.tsx';
@@ -57,6 +58,24 @@ it('MAN-385 成长线逐字段接受最新快照，撤权、暂缓和静音后�
   const checks = () => Array.from(view.container.querySelectorAll('.mn-growth-check'), el => el.textContent);
   try {
     expect(checks()).toEqual([expect.stringContaining(habit.preStartHint)]);
+    let paused = false;
+    const fetchJson = async () => snapshot({ carePaused: paused });
+    const live = (active: boolean) => (
+      <CarePauseContext.Provider value={{ active, apply: vi.fn(), refresh: vi.fn() }}>
+        <MemoryOverviewPanel fetchJson={fetchJson} initialComparisons={null} />
+      </CarePauseContext.Provider>
+    );
+    await view.rerender(live(false));
+    expect(checks()).toHaveLength(1);
+    await view.rerender(live(true));
+    expect(checks()).toHaveLength(0);
+    paused = true;
+    await view.rerender(<></>);
+    await view.rerender(live(true));
+    expect(checks()).toHaveLength(0);
+    paused = false;
+    await view.rerender(live(false));
+    expect(checks()).toHaveLength(1);
     await view.rerender(panel({ metacognitiveHabits: [] }));
     expect(checks()).toEqual([expect.stringContaining(alert.promptExcerpt)]);
     expect(view.container.textContent).not.toContain(alert.counterexampleTarget);
