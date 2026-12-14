@@ -145,7 +145,7 @@
     padding-inline-start: clamp(14px, 2vw, 26px); margin: 4px 0 10px 8px;
   }
   .tb-blocks article[data-block-id] {
-    position: relative; padding-block: 1em; border-radius: var(--shape-sm);
+    position: relative; padding-block: 0.9em; border-radius: var(--shape-sm);
     scroll-margin-top: var(--tb-clearance); transition: background-color 150ms;
   }
   .tb-blocks article[data-block-id]:is(:hover, :focus-within) {
@@ -164,6 +164,7 @@
   }
   .tb-blocks article[data-block-id]:is(:hover, :focus-within) > .tb-margin-tools,
   .tb-margin-tools[data-active="true"] { opacity: 1; pointer-events: auto; }
+  .tb-margin-tools[data-active="true"] { z-index: 8; }
   .tb-margin-tools .tb-popover { position: static; }
   .tb-tool-btn {
     display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 2px 9px; border: 0; cursor: pointer;
@@ -208,17 +209,17 @@
   .tb-workspace .tb-text:has(.mkx, .md-table-wrap, .calc-artifact-figure) { max-width: none; }
   .tb-workspace .tb-text > :first-child, .tb-callout-body > :first-child { margin-top: 0; }
   .tb-workspace .tb-text > :last-child, .tb-callout-body > :last-child { margin-bottom: 0; }
-  .tb-text > p { margin-block: 0.9em; }
+  .tb-text > p { margin-block: 1.1em; }
   .tb-text > :is(h2, h3, h4) {
     font-family: var(--font-display); line-height: 1.42; font-weight: 650; letter-spacing: -0.015em;
-    margin-block: 1.6em 0.55em; text-wrap: balance;
+    margin-block: 1.8em 0.7em; text-wrap: balance;
   }
   .tb-text > h2 { font-size: 1.5em; }
   .tb-text > h3 { font-size: 1.26em; }
   .tb-text > h4 { font-size: 1.1em; }
-  .tb-blocks li + li > article:has(.tb-text > :is(h2, h3, h4):first-child) { padding-block-start: 1.4em; }
-  .tb-blocks :is(.tb-grid, .tb-interaction-block, .mkx[data-measure="wide"]) { margin-block: 0.5em; }
-  .tb-blocks .tb-formula { padding-block: 0.35em; }
+  .tb-blocks li + li > article:has(.tb-text > :is(h2, h3, h4):first-child) { padding-block-start: 1.7em; }
+  .tb-blocks :is(.tb-grid, .tb-interaction-block, .mkx[data-measure="wide"]) { margin-block: 0.8em; }
+  .tb-blocks .tb-formula { padding-block: 0.55em; }
   .tb-formula { min-width: 0; max-width: 100%; overflow-x: auto; color: var(--on-surface); }
   .tb-interaction-block {
     border-radius: var(--shape-xl); border: 1px solid var(--surface-card-ring);
@@ -276,12 +277,12 @@
   .tb-new-form { display: grid; gap: 16px; }
   .tb-new-form > .primary-button { justify-self: start; }
   .tb-ai-create-error { color: var(--error); }
-  @media (pointer: coarse) {
+  @media (any-pointer: coarse), (hover: none), (max-width: 560px) {
     .tb-margin-tools {
       position: relative; inset: auto; width: fit-content; margin: 0 0 6px auto; flex-wrap: wrap;
       opacity: 1; pointer-events: auto; background: transparent;
     }
-    .tb-tool-btn, .tb-typeset button { min-width: 40px; min-height: 44px; }
+    .tb-tool-btn, .tb-typeset button, .tb-margin-tools .tb-menu :is(a, button) { min-width: 44px; min-height: 44px; }
     .tb-blocks article[data-block-id] { padding-block: 0.5em; }
   }
   @media (prefers-reduced-motion: reduce) { .tb-step-card { animation: none; } .tb-margin-tools { transition: none; } }
