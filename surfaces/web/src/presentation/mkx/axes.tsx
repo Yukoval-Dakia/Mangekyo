@@ -42,6 +42,15 @@ export function mathPlane({ attrs: a }: MkxElement, vars: Values, box: Box) {
 
 export type MathPlane = NonNullable<ReturnType<typeof mathPlane>>;
 
+export function planeCanvasMatrix(plane: MathPlane): Matrix | undefined {
+  if (plane.matrix === ID_MATRIX) return;
+  const projection: Matrix = [
+    plane.sx(1) - plane.sx(0), 0, 0, plane.sy(1) - plane.sy(0), plane.sx(0), plane.sy(0),
+  ];
+  const inv = invertMatrix(projection);
+  return inv ? mulMatrix(mulMatrix(projection, plane.matrix), inv) : undefined;
+}
+
 export function transformPlane(plane: MathPlane, spec: string | undefined): MathPlane {
   if (!spec) return plane;
   const matrix = mulMatrix(plane.matrix, parseSvgTransform(spec));

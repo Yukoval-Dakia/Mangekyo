@@ -407,4 +407,9 @@ it('MAN-355 includes decimal endpoints, drops unsafe ranges and bounds dense sca
     '<Group rotate={90}><Point x={1} y={0}/></Group></Axes></Stage>');
   expect(Number(find('circle').getAttribute('cx'))).toBeCloseTo(10);
   expect(Number(find('circle').getAttribute('cy'))).toBeCloseTo(70);
+  await diagram('<Stage viewBox="0 0 100 100"><Axes pad={10} domainX={[-5,5]} domainY={[-5,5]}>' +
+    '<Group rotate={90}><Arc cx={0} cy={0} r={10} start={0} end={90}/><Path d="M60 50L70 50"/></Group></Axes></Stage>');
+  const paths = mounted.container.querySelectorAll('svg > g path');
+  expect(paths[0]?.getAttribute('d')).toMatch(/^M50 40A10 10 0 0 0 40 50$/);
+  expect(paths[1]?.getAttribute('transform')).toMatch(/^matrix\(/);
 });

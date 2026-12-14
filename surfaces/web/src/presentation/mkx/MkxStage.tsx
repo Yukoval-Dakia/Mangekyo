@@ -3,7 +3,7 @@ import { evaluateMathExpr } from '@mangekyo/presentation-runtime/math-expr';
 import type { MkxAttribute, MkxElement } from '@mangekyo/contracts/presentation';
 import { sanitizeStreamingSvgPath } from '@mangekyo/presentation-runtime/mkx';
 import { brush, content, format, numbers, numeric, raw, shown, text, type NodeProps, type Scene, type Values } from './bindings.ts';
-import { MathAxes, mathPlane, transformPlane, type MathPlane } from './axes.tsx';
+import { MathAxes, mathPlane, planeCanvasMatrix, transformPlane, type MathPlane } from './axes.tsx';
 import { binding } from './capture.ts';
 import { applyMatrix, ID_MATRIX, invertMatrix, mulMatrix, parseSvgTransform, sampleSvgPath, type Matrix } from './drawing.ts';
 import { MkxDrawLayer } from './MkxDrawLayer.tsx';
@@ -63,14 +63,21 @@ function curve({ node, scene }: NodeProps, box: Box, plane?: MathPlane) {
 
 function arc({ attrs: a }: MkxElement, vars: Values, plane?: MathPlane) {
   const { x, y } = plane ? plane.map(numeric(a.cx, vars), numeric(a.cy, vars)) : { x: numeric(a.cx, vars), y: numeric(a.cy, vars) };
-  const direction = plane ? -1 : 1;
+  const det = plane ? plane.matrix[0] * plane.matrix[3] - plane.matrix[1] * plane.matrix[2] : 1;
+  const direction = plane ? (det < 0 ? 1 : -1) : 1;
   const radius = Math.max(0, numeric(a.r, vars));
   const start = numeric(a.startAngle ?? a.start, vars);
   const end = numeric(a.endAngle ?? a.end, vars);
   const sweep = direction * (end - start) >= 0 ? 1 : 0;
   function point(angle: number) {
     const rad = angle * Math.PI / 180;
-    return `${x + radius * Math.cos(rad)} ${y + direction * radius * Math.sin(rad)}`;
+    const [ca, sa] = [Math.cos(rad), Math.sin(rad)];
+    if (!plane) return `${x + radius * ca} ${y + radius * sa}`;
+    const [m0, m1, m2, m3] = plane.matrix;
+    const vx = plane.sx(m0 * ca + m2 * sa) - plane.sx(0);
+    const vy = plane.sy(m1 * ca + m3 * sa) - plane.sy(0);
+    const len = Math.hypot(vx, vy);
+    return len ? `${x + radius * vx / len} ${y + radius * vy / len}` : `${x} ${y}`;
   }
   const span = Math.abs(end - start);
   const command = `A${radius} ${radius} 0`;
@@ -172,8 +179,11 @@ export function MkxStage({ node, scene }: NodeProps) {
           return <rect key={i} {...p} x={Math.min(a1.x, a2.x)} y={Math.min(a1.y, a2.y)}
             width={Math.abs(a2.x - a1.x)} height={Math.abs(a2.y - a1.y)} rx={b.rx && size('rx')} ry={b.ry && size('ry')} />;
         }
-        case 'Path': return <path key={i} {...p} data-path={raw(b.id)}
-          d={sanitizeStreamingSvgPath(raw(b.d), { streaming: scene.streaming })} />;
+        case 'Path': {
+          const canvas = plane && planeCanvasMatrix(plane);
+          return <path key={i} {...p} data-path={raw(b.id)} transform={canvas && `matrix(${canvas.join(' ')})`}
+            d={sanitizeStreamingSvgPath(raw(b.d), { streaming: scene.streaming })} />;
+        }
         case 'Polygon': {
           const coords = numbers(b.points, vars);
           const mapped: number[] = [];
