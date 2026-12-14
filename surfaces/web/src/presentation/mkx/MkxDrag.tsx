@@ -148,18 +148,30 @@ export function clamp(n: number, min: number, max: number) {
   return Math.min(max, Math.max(min, n));
 }
 
-export function dragRange(node: NodeProps['node'], vars: Values, box: Box) {
+export function dragRange({ node, scene }: NodeProps, box: Box) {
+  const { vars, sliderRanges } = scene;
   const { attrs: a } = node;
   const bounds = numbers(a.bounds, vars);
+  const target = binding({ node, scene });
+  const isPoint = target && !['x', 'y'].includes(raw(a.axis)) && a.mode !== 'angle';
+  const [first = '', second = isPoint ? '' : undefined] = dragBindings(node, vars);
+  const axis = raw(a.axis) || (second || isPoint ? 'xy' : 'x');
   const angle = a.mode === 'angle';
   const path = a.mode === 'onPath';
-  const axis = raw(a.axis);
+  const xy = target ? !!isPoint : !angle && (axis === 'xy' || path) && !!second;
   const vertical = axis === 'y' && !angle && !path;
   const min = bounds[0] ?? (angle ? -180 : path ? 0 : vertical ? box.y : box.x);
   const max = bounds[1] ?? (angle ? 180 : path ? 1 : vertical ? box.y + box.height : box.x + box.width);
-  const x: [number, number] = [bounds[0] ?? box.x, bounds[2] ?? box.x + box.width];
-  const y: [number, number] = [bounds[1] ?? box.y, bounds[3] ?? box.y + box.height];
-  return { bounds, min, max, x, y };
+  function intersect(key: string | undefined, lo: number, hi: number): [number, number] {
+    const limits = key && sliderRanges.get(key);
+    return limits ? [Math.max(lo, limits[0]), Math.min(hi, limits[1])] : [lo, hi];
+  }
+  // Slider limits constrain writes, never the projection of a path or a scaled SVG handle.
+  const x = xy ? intersect(first, bounds[0] ?? box.x, bounds[2] ?? box.x + box.width) : intersect(first, min, max);
+  const y = intersect(second, bounds[1] ?? box.y, bounds[3] ?? box.y + box.height);
+  const empty = x[0] > x[1] || (xy && y[0] > y[1]);
+  const range = { bounds, domain: { min, max }, min: x[0], max: x[1], x, y, empty };
+  return { target, first, second, axis, angle, path, xy, vertical, range };
 }
 
 function detent(n: number, stops: number[], radius: number) {
@@ -224,16 +236,9 @@ export function dragCustomPlacement(
 ) {
   const { attrs: a } = node;
   const { vars } = scene;
-  const target = binding({ node, scene });
-  const isPoint = target && !['x', 'y'].includes(raw(a.axis)) && a.mode !== 'angle';
-  const [first = '', second = isPoint ? '' : undefined] = dragBindings(node, vars);
-  const axis = raw(a.axis) || (second || isPoint ? 'xy' : 'x');
-  const angle = a.mode === 'angle';
-  const path = a.mode === 'onPath';
-  const xy = target ? !!isPoint : !angle && (axis === 'xy' || path) && !!second;
-  const vertical = axis === 'y' && !angle && !path;
-  const range = dragRange(node, vars, box);
-  const { bounds, min, max } = range;
+  const drag = dragRange({ node, scene }, box);
+  const { target, first, second, angle, path, xy, vertical, range } = drag;
+  const { bounds, domain: { min, max } } = range;
   const cx = numeric(a.cx, vars, box.x + box.width / 2);
   const cy = numeric(a.cy, vars, box.y + box.height / 2);
   const firstChild = node.children.find(n => n.kind === 'element');
@@ -281,7 +286,7 @@ export function dragCustomPlacement(
     ? angle ? (value ? `rotate(${value} ${cx} ${cy})` : undefined) : (dx || dy ? `translate(${dx} ${dy})` : undefined)
     : undefined;
   return {
-    target, first, second, axis, angle, path, xy, vertical, range, cx, cy, firstChild, custom, value, span, inset,
+    ...drag, cx, cy, firstChild, custom, value, span, inset,
     bounded, scaled, scale, x, y, followCustom, point, childPlane, shift,
   };
 }
@@ -311,20 +316,21 @@ export function MkxDrag({ node, scene, box: view, render, plane, initialPosition
   const [position, setPosition] = useState<Point>();
   const placed = dragCustomPlacement({ node, scene }, box, plane, position ?? initialPosition);
   const {
-    target, first, second, angle, path, xy, vertical, range: { min, max, x: xRange, y: yRange },
+    target, first, second, angle, path, xy, vertical, range: { min, max, x: xRange, y: yRange, domain, empty },
     cx, cy, firstChild, custom, value, span, inset, bounded, scaled, scale, x, y, followCustom, point, childPlane, shift,
   } = placed;
-  const locked = target?.disabled ?? scene.capture?.readOnly;
+  const locked = empty || (target?.disabled ?? scene.capture?.readOnly);
   useLayoutEffect(() => {
+    const { min, max } = domain;
     if (!group.current || !path || (custom && !followCustom) || xy || max <= min) return;
     const at = track(group.current, pathName);
     const next = at?.(clamp((value - min) / (max - min), 0, 1));
     setPosition(old => old?.x === next?.x && old?.y === next?.y ? old : next);
     // Each new document prefix or state snapshot can move a referenced path without changing its id.
-  }, [path, pathName, value, min, max, custom, followCustom, xy, scene.vars]);
+  }, [path, pathName, value, domain.min, domain.max, custom, followCustom, xy, scene.vars]);
 
   function rail() {
-    if (handleStyle !== 'rail' || angle || path || xy) return null;
+    if (handleStyle !== 'rail' || angle || path || xy || empty) return null;
     const at = (v: number) => {
       const sample = { ...vars, [first]: v };
       const anchored = bounded ? anchorCoord(firstChild, vertical, sample, first) : undefined;
@@ -399,6 +405,7 @@ export function MkxDrag({ node, scene, box: view, render, plane, initialPosition
   }
 
   function along(el: SVGGElement, point: Point, step = 0, magnet = !step) {
+    const { min, max } = domain;
     const at = track(el, pathName);
     if (!at || (!xy && max <= min)) return;
     const pixel = plane ? plane.map(point.x, point.y) : point;
@@ -419,7 +426,7 @@ export function MkxDrag({ node, scene, box: view, render, plane, initialPosition
     if (!p) return;
     if (angle) {
       let degrees = Math.atan2(p.y - cy, p.x - cx) * 180 / Math.PI;
-      if (min >= 0 && degrees < 0) degrees += 360;
+      if (domain.min >= 0 && degrees < 0) degrees += 360;
       scalar(degrees, true);
     } else if (path) along(e.currentTarget, p);
     else if (xy) pair(p, true);
@@ -433,8 +440,11 @@ export function MkxDrag({ node, scene, box: view, render, plane, initialPosition
     if (target || locked) return;
     const initial = scene.initialVars[first];
     if (initial === undefined) return;
-    const patch = { [first]: initial };
-    if (xy && second && scene.initialVars[second] !== undefined) patch[second] = scene.initialVars[second];
+    const patch = { [first]: scene.sliderRanges.has(first) ? clamp(initial, min, max) : initial };
+    if (xy && second && scene.initialVars[second] !== undefined) {
+      const start = scene.initialVars[second];
+      patch[second] = scene.sliderRanges.has(second) ? clamp(start, ...yRange) : start;
+    }
     setSnapped(false);
     scene.update(patch);
   }
@@ -476,7 +486,7 @@ export function MkxDrag({ node, scene, box: view, render, plane, initialPosition
     const key = capture.getAttribute('data-sym');
     if (key) scene.setActiveSym(key);
     if (bounded && (custom || scaled)) {
-      const project = axisProjection(node, vars, first, vertical, min, max, value, scaled ? span - inset : span);
+      const project = axisProjection(node, vars, first, vertical, domain.min, domain.max, value, scaled ? span - inset : span);
       const p = pointerPoint(e);
       if (project && p) {
         const origin = vertical ? p.y : p.x;
@@ -500,7 +510,7 @@ export function MkxDrag({ node, scene, box: view, render, plane, initialPosition
     <g ref={group} {...events} role="slider" tabIndex={locked ? -1 : 0} aria-disabled={locked}
       className="mkx-Drag" data-snapped={snapped || undefined} data-dragging={dragging || undefined} data-handle={handleStyle || undefined}
       aria-label={target?.label || caption(node, vars) || '拖动调节'}
-      aria-valuenow={value} aria-valuemin={min} aria-valuemax={xy ? xRange[1] : max}
+      aria-valuenow={value} aria-valuemin={empty ? undefined : min} aria-valuemax={empty ? undefined : max}
       aria-valuetext={readout ? label() : xy ? `${format(value)}, ${format(y)}` : format(value)}
       aria-orientation={vertical ? 'vertical' : 'horizontal'}
       onDoubleClick={reset} onPointerDown={begin}

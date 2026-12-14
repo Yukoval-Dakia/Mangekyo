@@ -9,6 +9,8 @@ type Attr = MkxAttribute | undefined;
 export type Values = Record<string, number>;
 export interface Scene extends ReturnType<typeof useClocks> {
   repeats: Map<MkxElement, Scene[]>;
+  branches: Map<MkxElement, Branch>;
+  sliderRanges: Map<string, [number, number]>;
   capture?: import('./capture.ts').CaptureProps | undefined;
   simple?: boolean;
   vars: Values;
@@ -44,6 +46,21 @@ export function numeric(a: Attr, vars: Values, fallback = 0): number {
 
 export function format(n: number) {
   return Number.isFinite(n) ? String(Number(n.toPrecision(10))) : '—';
+}
+
+export function sliderSettings({ attrs }: MkxElement, vars: Values, limits?: [number, number]) {
+  const start = numeric(attrs.min, vars);
+  const end = Math.max(start, numeric(attrs.max, vars, 100));
+  const rawStep = numeric(attrs.step, vars, 1);
+  const step = rawStep > 0 ? rawStep : 1;
+  if (!limits) return { min: start, max: end, step, empty: false };
+  const [lo, hi] = limits;
+  // HTML range steps start at min. Keep the original lattice when a drag narrows the interval.
+  const index = Math.ceil(Number(((lo - start) / step).toPrecision(15)));
+  const first = index === 0 ? start : Number((start + index * step).toPrecision(15));
+  const min = Math.max(lo, first);
+  if (!Number.isFinite(min) || min > hi) return { min: start, max: end, step, empty: true };
+  return { min, max: hi, step, empty: false };
 }
 
 export function text(a: Attr, vars: Values): string {
@@ -146,27 +163,72 @@ function iterations({ attrs: a }: MkxElement, vars: Values) {
   return values;
 }
 
-// Plan once per block render. React retries and independent child renders never spend the budget twice.
-export function planRepeats(nodes: MkxNode[], root: Scene) {
+interface Branch {
+  children: MkxNode[];
+  pick: (value: string) => void;
+  navigation?: { options: MkxElement[]; values: string[]; index: number };
+  revealed?: boolean;
+}
+
+function branch(node: MkxElement, vars: Values, picked: string | undefined, pick: Branch['pick']): Branch {
+  if (node.tag === 'PredictGate') {
+    return { revealed: !!picked, children: picked ? node.children : [], pick };
+  }
+  const tag = node.tag === 'Stepper' ? 'Step' : 'Tab';
+  const options = node.children.filter((n): n is MkxElement => n.kind === 'element' && n.tag === tag && shown(n, vars));
+  const bind = raw(node.attrs.bind);
+  const values = options.map((n, i) => text(n.attrs.value, vars) || String(i));
+  const selected = bind in vars ? String(vars[bind]) : picked ?? text(node.attrs.active, vars);
+  const index = Math.max(0, values.indexOf(selected));
+  const active = options[index];
+  return { navigation: { options, values, index }, children: active ? [active] : [], pick };
+}
+
+// Plan once per block render. Navigation, repeat budgets and control bounds share the mounted subtree.
+export function planScene(
+  nodes: MkxNode[], root: Scene, choices: ReadonlyMap<string, string>, choose: (key: string, value: string) => void,
+) {
   let remaining = 256;
-  function collect(children: MkxNode[], vars: Values) {
-    const repeats: MkxElement[] = [];
+  const mountedChoices = new Map<string, string>();
+  function collect(children: MkxNode[], scene: Scene, prefix: string) {
+    const { vars } = scene;
+    const repeats: [MkxElement, string][] = [];
     let cost = 0;
-    function visit(node: MkxNode) {
+    function visit(node: MkxNode, path: string) {
       if (node.kind === 'element') {
         if (!shown(node, vars)) return;
+        if (node.tag === 'Slider' && node.attrs.bind) {
+          const key = raw(node.attrs.bind);
+          const { min, max } = sliderSettings(node, vars);
+          const prior = root.sliderRanges.get(key);
+          root.sliderRanges.set(key, prior ? [Math.max(prior[0], min), Math.min(prior[1], max)] : [min, max]);
+        }
         cost++;
-        if (node.tag === 'Repeat') repeats.push(node);
-        else node.children.forEach(visit);
+        if (node.tag === 'Repeat') {
+          repeats.push([node, path]);
+          return;
+        }
+        let mounted = node.children;
+        if (!scene.simple && ['Tabs', 'Stepper', 'PredictGate'].includes(node.tag)) {
+          const key = path + ':' + node.tag;
+          const picked = choices.get(key);
+          if (picked !== undefined) mountedChoices.set(key, picked);
+          const active = branch(node, vars, picked, value => choose(key, value));
+          scene.branches.set(node, active);
+          mounted = active.children;
+          // Visible option indices shift when a sibling hides. Keep nested choices with their original node.
+          path = active.navigation && mounted[0] ? key + ':' + node.children.indexOf(mounted[0]) : key;
+        }
+        mounted.forEach((child, i) => visit(child, path + '.' + i));
       } else {
         cost++;
       }
     }
-    children.forEach(visit);
+    children.forEach((child, i) => visit(child, prefix + '.' + i));
     return { repeats, cost };
   }
-  function plan(nodes: MkxElement[], scene: Scene) {
-    for (const node of nodes) {
+  function plan(nodes: [MkxElement, string][], scene: Scene) {
+    for (const [node, path] of nodes) {
       if (!remaining) return;
       if (!shown(node, scene.vars) || !node.children.length) continue;
       const scopes: Scene[] = [];
@@ -174,21 +236,22 @@ export function planRepeats(nodes: MkxNode[], root: Scene) {
       const name = raw(node.attrs.var);
       for (const value of iterations(node, scene.vars)) {
         const vars = Object.freeze(Object.assign(Object.create(null), scene.vars, { [name]: value }));
-        const { repeats, cost } = collect(node.children, vars);
-        if (cost && remaining < cost) break;
-        remaining -= cost;
         const values = Object.freeze(Object.assign(Object.create(null), scene.values, { [name]: value }));
         const local: Scene = {
-          ...scene, vars, values, repeats: new Map(),
+          ...scene, vars, values, repeats: new Map(), branches: new Map(),
           update(patch, transition) {
             const { [name]: ignored, ...outer } = patch;
             scene.update(outer, transition);
           },
         };
+        const { repeats, cost } = collect(node.children, local, path + 'r' + scopes.length);
+        if (remaining < cost) break;
+        remaining -= cost;
         scopes.push(local);
         plan(repeats, local);
       }
     }
   }
-  plan(collect(nodes, root.vars).repeats, root);
+  plan(collect(nodes, root, '').repeats, root);
+  return mountedChoices;
 }

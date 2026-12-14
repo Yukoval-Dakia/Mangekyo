@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useMemo, useRef } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   SymRoleTone, InlineNode, MkxOptions, MkxElement, MkxNode, MkxMetadata, ArtifactVisualMode,
 } from '@mangekyo/contracts/presentation';
@@ -8,10 +8,11 @@ import {
 } from '@mangekyo/presentation-runtime/mkx';
 import { isRecord } from '../../shared/safe-values.ts';
 import { PageDocStateProvider, sanitizeSymKey, usePageDocScope, usePageDocState, type SymValue } from '../page-doc-state.ts';
-import { numeric, planRepeats, raw, type Scene, type Values } from './bindings.ts';
+import { numeric, planScene, raw, type Scene, type Values } from './bindings.ts';
 import { renderMathRuns } from '../../math-text.tsx';
 import { renderMkxChildren } from './MkxLayout.tsx';
 import { binding, toggleState, type CaptureProps } from './capture.ts';
+import { constrainSliders } from './MkxStage.tsx';
 import { dragBindings } from './MkxDrag.tsx';
 import { useClocks, type Clocks } from './clock.tsx';
 import { usePresetTransition } from './transition.ts';
@@ -177,12 +178,20 @@ function Body({ model, scopeId, streaming, fallback, capture, simple }: BodyProp
     transition.apply(vars, next, ms);
   }
 
+  const [choices, setChoices] = useState(() => new Map<string, string>());
   const scene: Scene = {
-    repeats: new Map(), initialVars,
+    repeats: new Map(), branches: new Map(), sliderRanges: new Map(), initialVars,
     clocks, changeClock, stageTransition: numeric(model.stageTransition, vars), cancelTransition: transition.cancel,
     inline: model.inline, vars, values, symRoles, activeSym, setActiveSym, update, scopeId, streaming, fallback, capture, simple,
   };
-  planRepeats(model.doc.children, scene);
+  const mountedChoices = planScene(model.doc.children, scene, choices, (key, value) => {
+    setChoices(previous => new Map(previous).set(key, value));
+  });
+  // Preserve the local reset semantics of a prediction or nested tab when its parent unmounts.
+  useLayoutEffect(() => {
+    if (mountedChoices.size !== choices.size) setChoices(mountedChoices);
+  }, [choices, mountedChoices]);
+  constrainSliders(model.doc.children, scene);
   return renderMkxChildren(model.doc, scene);
 }
 

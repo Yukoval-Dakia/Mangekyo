@@ -340,6 +340,15 @@ it('MAN-315 renders capture math without changing IDs or adding KaTeX in simple 
 });
 
 it('MAN-355 keeps the same math bounds in simple keyboard inputs', async () => {
+  await show('<State name="t" initial={2}/>' + stage('<Axes domainX={[0,5]} domainY={[-2,2]}>' +
+    '<Drag axis="x" bind="t" bindSlot="s" bounds={[1,5]}/></Axes>') +
+    '<Stack><Slider bind="t" min={0} max={4} step={0.5} bindSlot="s"/></Stack>', { visualMode: 'simple' });
+  const linked = find<HTMLInputElement>('.mkx-choices input');
+  expect([linked.min, linked.max, linked.step]).toEqual(['1', '4', 'any']);
+  await input('.mkx-choices input', '3.000493407');
+  expect(last()).toMatchObject({ kind: 'numeric', value: 3.000493407 });
+  await input('.mkx-choices input', '4.9');
+  expect(last()).toMatchObject({ kind: 'numeric', value: 4 });
   await show(stage('<Axes domainX={[0,10]} domainY={[-2,2]}><Group><Drag axis="y" bindSlot="s"/></Group></Axes>'),
     { visualMode: 'simple' });
   const control = find<HTMLInputElement>('input[type=number]');

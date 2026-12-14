@@ -3,7 +3,7 @@ import type { MkxElement } from '@mangekyo/contracts/presentation';
 import { mapDollarMath } from '@mangekyo/presentation-runtime/mkx';
 import MathText, { renderMathRuns } from '../../math-text.tsx';
 import { isRecord, readStringList } from '../../shared/safe-values.ts';
-import { numeric, raw, text, type NodeProps, type Values } from './bindings.ts';
+import { raw, sliderSettings, text, type NodeProps, type Values } from './bindings.ts';
 import { caption, type Binding } from './capture.ts';
 
 type Props = NodeProps & {
@@ -145,21 +145,20 @@ function validSliderValue(value: number, min: number, max: number, step: number)
   return Math.abs(value - (min + steps * step)) <= 1e-9 * Math.max(1, Math.abs(min), Math.abs(max), step);
 }
 
-export function CaptureInput({ node, target, vars, simple }: { node: MkxElement; target: Binding; vars: Values; simple: boolean }) {
+export function CaptureInput({ node, target, vars, simple, limits }: {
+  node: MkxElement; target: Binding; vars: Values; simple: boolean; limits?: [number, number] | undefined;
+}) {
   const { inputKind, unit, placeholder } = node.attrs;
   const isSlider = node.tag === 'Slider';
   const number = inputKind === 'numeric' || isSlider;
   const unitText = text(unit, vars);
   const { label } = target;
-  const lo = isSlider ? numeric(node.attrs.min, vars) : undefined;
-  const hi = isSlider ? Math.max(lo!, numeric(node.attrs.max, vars, 100)) : undefined;
-  const rawStep = isSlider ? numeric(node.attrs.step, vars, 1) : undefined;
-  const step = isSlider ? (rawStep! > 0 ? rawStep! : 1) : undefined;
+  const { min: lo, max: hi, step, empty } = isSlider ? sliderSettings(node, vars, limits) : {};
   const [draft, setDraft] = useState<string | null>(null);
-  const invalid = isSlider && !target.disabled && draft !== null;
+  const invalid = isSlider && !target.disabled && !empty && draft !== null;
   const common = {
     value: invalid ? draft : target.value,
-    disabled: target.disabled,
+    disabled: target.disabled || empty,
     placeholder: raw(placeholder),
     'aria-label': label,
   };
@@ -172,6 +171,7 @@ export function CaptureInput({ node, target, vars, simple }: { node: MkxElement;
           ? <input {...common} inputMode="decimal" type="number" min={lo} max={hi} step={step ?? 'any'}
             aria-invalid={invalid || undefined} onChange={e => {
               const { valueAsNumber, value } = e.currentTarget;
+              if (empty) return;
               if (isSlider) {
                 if (value === '') {
                   setDraft(null);
