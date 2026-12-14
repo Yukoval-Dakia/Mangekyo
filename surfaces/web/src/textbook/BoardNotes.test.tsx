@@ -99,6 +99,7 @@ it('MAN-347 · 板书锚点渲染两种行内公式，展开图片保留原始�
   const view = await mountComponent(<BoardAnchors materialId="photo" anchors={anchors} />);
   onTestFinished(view.unmount);
   const button = view.container.querySelector('button')!;
+  expect(button.querySelector('p')).toBeNull();
   expect(button.querySelectorAll('.katex')).toHaveLength(2);
   expect(button.textContent).not.toMatch(/\\[()]|\$/);
   await clickElement(button);
