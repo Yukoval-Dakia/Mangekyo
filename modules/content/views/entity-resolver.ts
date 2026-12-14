@@ -386,6 +386,23 @@ export function resolveKnowledgeEntity(
   );
 }
 
+const genericBoardPhrases = new Set([
+  '运动分析', '概念总结', '课堂板书', '学习笔记', '课堂笔记', '基础概念', '综合应用', '知识梳理',
+  '基本概念', '知识点', '重点总结', '例题讲解', '公式推导', '解题思路', '典型例题', '复习总结',
+]);
+
+function boardPhraseScore(label: string, hints: readonly string[]) {
+  const phrases = new Set(normalizeKnowledgeName(label).split(/[、/与和及的:()·,;—\s-]+/u));
+  const hits = [...phrases].filter(phrase =>
+    /^\p{Script=Han}{3,}$/u.test(phrase) && !genericBoardPhrases.has(phrase) && hints.some(hint => hint.includes(phrase)),
+  );
+  // 一个四字以上主题或两个独立三字短语才够分。重复提示与嵌套短语不能累加。
+  const independent = hits.filter(hit => !hits.some(other => other !== hit && other.includes(hit)));
+  if (!independent.length) return 0;
+  const specificity = independent.some(phrase => phrase.length >= 4) ? 4 : 3;
+  return specificity + Math.min(2, independent.length - 1);
+}
+
 export function resolveBoardTopic(
   hints: readonly string[], entries: readonly { id: string; title: string; aliases?: readonly string[] }[],
 ) {
@@ -403,7 +420,16 @@ export function resolveBoardTopic(
     }
   }
   const [name, ...aliases] = labels;
-  return resolveKnowledgeEntity({ kind: 'concept', name: name!, aliases }, candidates).targetId ?? undefined;
+  const direct = resolveKnowledgeEntity({ kind: 'concept', name: name!, aliases }, candidates);
+  if (direct.targetId) return direct.targetId;
+  // 完整命中冲突或高分近似撞名时，弱证据不能推翻原有的消歧决定。
+  if (direct.score >= DEFAULTS.semanticLink) return;
+  const ranked = candidates.map(entry => ({
+    id: entry.id,
+    score: Math.max(...[entry.canonicalName, ...entry.aliases ?? []].map(label => boardPhraseScore(label, names))),
+  })).sort((a, b) => b.score - a.score);
+  const [first, second] = ranked;
+  return first && first.score >= 4 && first.score - (second?.score ?? 0) >= 2 ? first.id : undefined;
 }
 
 export function resolveProposalConceptIds(

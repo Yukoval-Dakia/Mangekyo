@@ -45,8 +45,11 @@ const alignmentInstructions = [
   '勾叉、扣分和邻题批注都不算订正。不得用红笔补全原答或判断学生已掌握。',
 ].join('');
 
-export const paperPageProcessInstructions =
-  `仅 exam_sheet 在同一个 JSON 对象里补充题目的答题区定位。items 字段与 questions 并列。\n${pageInstructions}`;
+export const paperPageProcessInstructions = [
+  'board_or_notes 跳过答题区定位。warnings、pageNote、freeformText 与 spatialAnchors[].summary 仅写面向学习者的自然中文。',
+  '不提 questions、items、spatialAnchors、artifactKind、freeformText、pageNote 等内部字段名，不解释数组为空。',
+  '仅 exam_sheet 在同一个 JSON 对象里补充题目的答题区定位。items 字段与 questions 并列。', pageInstructions,
+].join('\n');
 type CropOptions<Question> = VisionBase & { readonly question: Decoders<Item, Question>['question'] };
 async function refinePaperAnswer<Question>(
   image: PaperImage, target: Item, page: Size & { readonly page: number; readonly sha256: string }, options: CropOptions<Question>,

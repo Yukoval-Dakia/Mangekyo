@@ -4,7 +4,7 @@ import {
   type IntakePageExtraction, type IntakePageOriginal, type IntakeRequestedExtraction,
 } from './intake-document.ts';
 import { compact } from './parse.ts';
-import { visionOcrSupports, type StructuredPaperDrafts } from './vision-paper-ocr.ts';
+import { boardAnnotations, boardText, visionOcrSupports, type StructuredPaperDrafts } from './vision-paper-ocr.ts';
 
 export type IntakeMetadata = {
   readonly id: string; readonly purposePreset?: IntakeDocument['purposePreset']; readonly title: string;
@@ -19,10 +19,25 @@ export type IntakeMetadata = {
   readonly backgroundResearch?: 'allowed' | 'private' | 'all'; readonly revision: number;
 };
 
+// 旧版视觉识别已把备注写入 Markdown。只清理展示副本，保留原件、学习者更正和本地转写。
+function visibleBoardFields(source: IntakeExtraction | IntakePageExtraction) {
+  return { text: boardText(source.text) ?? '', ...boardAnnotations(source) };
+}
+
+function visibleExtraction(source: IntakeExtraction, preview: string) {
+  if (source.artifactKind !== 'board_or_notes' || source.method !== 'vision_llm') return { extraction: source, text: preview };
+  const fields = visibleBoardFields(source);
+  const pageExtractions = source.pageExtractions?.map(page => page.method === 'vision_llm' && page.artifactKind === 'board_or_notes'
+    ? { ...page, ...visibleBoardFields(page) } : page);
+  const extraction = compact({ ...source, ...fields, characterCount: fields.text.length, pageExtractions });
+  return { extraction, text: boardText(preview) ?? '' };
+}
+
 export function projectIntakeMetadata(
   document: IntakeDocument, material: { title: string; text: string }, revision: number, purpose: readonly string[],
 ): IntakeMetadata {
-  const { extraction, original } = document;
+  const { original } = document;
+  const { extraction, text } = visibleExtraction(document.extraction, material.text);
   const retryable = retryableVisionPages(document);
   const fullText = extraction.status === 'failed' || extraction.status === 'pending' ? null : extraction.text;
   const retained = document.purposePreset === 'save_only' && extraction.method === 'learner' && extraction.status === 'failed';
@@ -33,7 +48,7 @@ export function projectIntakeMetadata(
   const canShareResearch = document.purposePreset === 'learning' || (extraction.status === 'corrected' && extraction.method === 'learner');
   return compact({
     id: document.materialId, purposePreset: document.purposePreset, title: material.title,
-    learnerNote: document.learnerNote, text: material.text, characterCount: extraction.characterCount,
+    learnerNote: document.learnerNote, text, characterCount: extraction.characterCount,
     truncated: extraction.truncated || (fullText !== null && fullText.length > materialTextLimit),
     fullText, revision, extraction, intakeStatus, original, requestedExtraction: document.requestedExtraction,
     drafts: extraction.drafts, originals: document.originals,

@@ -86,8 +86,11 @@ const clampNumber = (v: number | undefined, fallback: number, min: number, max: 
 
 const abortReason = (signal?: AbortSignal) => signal?.reason ?? new DOMException('Aborted', 'AbortError');
 
-const defaultVisionSystemPrompt =
-  '你是严谨的试卷结构化OCR引擎。只做忠实文字、公式与手写痕迹转写，严禁解题、推导计算或判断学生选项对错；只输出单个合法JSON对象，禁止Markdown围栏与多余文字，不要冗长思考。';
+const defaultVisionSystemPrompt = [
+  '你是严谨的试卷结构化OCR引擎。只做忠实文字、公式与手写痕迹转写，严禁解题、推导计算或判断学生选项对错；只输出单个合法JSON对象，禁止Markdown围栏与多余文字，不要冗长思考。',
+  'board_or_notes 的 warnings、pageNote、freeformText 与 spatialAnchors[].summary 仅写面向学习者的自然中文。',
+  '不得提及 questions、items、spatialAnchors、artifactKind、freeformText、pageNote 等字段名或解释数组为空。',
+].join('\n');
 const defaultVisionUserPrompt =
   '请按双栏顺序完整识别这张试卷照片，直接输出严格 JSON（只做忠实转写，严禁解题或判断对错；公式用 LaTeX，严格分离黑笔 studentAnswer 与红笔 redInk，看不清标 unclear，纯讲义放 freeformText，提取 conceptTags，共用材料放 sharedMaterial，小题放 parts）。';
 
