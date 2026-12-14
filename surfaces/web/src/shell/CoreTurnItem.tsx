@@ -33,6 +33,7 @@ export async function copySource(raw: string, message: string) {
 
 export const CoreTurnItem = memo(function CoreTurnItem(p: {
   closure?: ReactNode;
+  interactions?: ReactNode;
   variant: 'page' | 'drawer';
   turn: Turn;
   sessionId?: string | undefined;
@@ -62,7 +63,7 @@ export const CoreTurnItem = memo(function CoreTurnItem(p: {
   return (
     <ReadAloudPurposeContext.Provider value={p.turnOnly || isTurnOnlySession({ turn: p.turn }) ? 'turn_only' : undefined}>
       <ReadReply.Provider value={p.variant === 'page'}>
-        <ThreadTurn variant={p.variant} turn={p.turn} sessionId={p.sessionId} mounts={p.mounts}
+        <ThreadTurn interactions={p.interactions} variant={p.variant} turn={p.turn} sessionId={p.sessionId} mounts={p.mounts}
           applySnapshot={p.applySnapshot} reload={p.reload} onNavigate={p.onNavigate}
           footer={<>
             {p.closure}{footer}

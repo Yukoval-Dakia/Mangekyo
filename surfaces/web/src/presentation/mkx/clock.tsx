@@ -42,12 +42,15 @@ function advance(state: ClockRuntime, config: ClockConfig | undefined, seconds: 
   return { playing: true, reverse, value: reverse ? config.end - offset : config.start + offset };
 }
 
-export function useClocks(declarations: Map<string, MkxElement>, vars: Values) {
+export function useClocks(declarations: Map<string, MkxElement>, vars: Values, readOnly = false) {
   const configs = useMemo(() => {
     const next = new Map<string, ClockConfig>();
-    for (const [name, node] of declarations) if (node.tag === 'Clock') next.set(name, clockConfig(node, vars));
+    for (const [name, node] of declarations) if (node.tag === 'Clock') {
+      const config = clockConfig(node, vars);
+      next.set(name, readOnly ? { ...config, enabled: false } : config);
+    }
     return next;
-  }, [declarations, vars]);
+  }, [declarations, vars, readOnly]);
   const latest = useRef(configs);
   useLayoutEffect(() => { latest.current = configs; }, [configs]);
 

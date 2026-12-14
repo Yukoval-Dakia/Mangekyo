@@ -142,17 +142,19 @@ export function UserTurnBubble({ variant, text }: { variant: ThreadVariant; text
 
 /** One completed turn in either Companion surface. */
 export const ThreadTurn = memo(function ThreadTurn({
-  variant, turn, sessionId, mounts, applySnapshot, reload, onNavigate, footer,
+  variant, turn, sessionId, mounts, applySnapshot, reload, onNavigate, footer, interactions,
 }: {
   variant: ThreadVariant; turn: Turn; sessionId?: string | undefined;
   mounts: readonly ArtifactSnapshotV1[]; applySnapshot: ApplySnapshot; reload: () => void;
   onNavigate?: ((href: string) => void) | undefined;
   footer?: ReactNode;
+  interactions?: ReactNode;
 }) {
   const carePause = isCarePauseTurn(turn);
   return (
     <li className={threadClass(variant, 'turn')}>
       <UserTurnBubble variant={variant} text={turn.answer} />
+      {interactions}
       <article className={threadClass(variant, 'reply')}>
         {variant === 'page' && carePause && <header className="turn-heading"><Mark /><span>安全支持</span></header>}
         {carePause ? (
@@ -190,8 +192,9 @@ export const ThreadTurn = memo(function ThreadTurn({
 
 /** Pending (streaming) turn shared by both surfaces. */
 export function PendingThreadTurn({
-  variant, chat, progress, pendingMounts, steers, onNavigate,
+  variant, chat, progress, pendingMounts, steers, onNavigate, interactions,
 }: {
+  interactions?: ReactNode;
   variant: ThreadVariant; chat: ReturnType<typeof useConversation>; progress: string;
   pendingMounts: readonly ArtifactSnapshotV1[]; steers?: readonly { readonly id: string; readonly text: string }[] | undefined;
   onNavigate?: ((href: string) => void) | undefined;
@@ -199,6 +202,7 @@ export function PendingThreadTurn({
   return (
     <li className={threadClass(variant, 'turn')} key={chat.session?.status === 'pending' ? chat.session.currentTurnId : 'sending'}>
       <UserTurnBubble variant={variant} text={chat.sendingAnswer || chat.session?.pendingAnswer} />
+      {interactions}
       <article className={threadClass(variant, 'reply')}>
         <AgentThinkingSteps chat={chat} progress={progress} />
         {!!steers?.length && (

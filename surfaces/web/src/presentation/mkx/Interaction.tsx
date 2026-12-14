@@ -1,41 +1,75 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { InteractionPrompt } from '@mangekyo/contracts/presentation';
 import { apiPost, formatLearnerError } from '../../api';
 import { readStringList, type StructuredBankAnswerRow } from '../../shared/safe-values';
 import { Button } from '../../ui';
 import { useVisualMode } from '../visual-mode';
+import { interactionCheck } from './interaction-completeness';
 import { MkxBlock } from './MkxBlock';
 
-export function Interaction({ prompt, onDone }: { prompt: InteractionPrompt; onDone: () => void }) {
+export type InteractionReceipt = { prompt: InteractionPrompt } & (
+  | { state: 'submitted'; answers: readonly StructuredBankAnswerRow[] }
+  | { state: 'skipped' }
+);
+
+function ReceiptCard({ receipt }: { receipt: InteractionReceipt }) {
+  const { prompt, state } = receipt;
+  const visualMode = useVisualMode(prompt.visualMode);
+  const [expanded, setExpanded] = useState(false);
+  return <section className="mkx-interaction" data-state={state} aria-label="互动小测">
+    <div className="mkx-interaction-heading">
+      <strong>{state === 'submitted' ? '已提交' : '已跳过'}</strong>
+      {state === 'submitted' && <Button type="button" variant="text" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        {expanded ? '收起作答' : '回看作答'}
+      </Button>}
+    </div>
+    {expanded && receipt.state === 'submitted' ?
+      <MkxBlock mode="prompt" id={prompt.checkId} source={prompt.promptMkx} declaredSlots={prompt.slots}
+        fallback={prompt.fallback} visualMode={visualMode} slotValues={receipt.answers} readOnly /> :
+      <p className="mkx-interaction-summary">{prompt.fallback}</p>}
+  </section>;
+}
+
+export function InteractionReceipts({ items }: { items: readonly InteractionReceipt[] | undefined }) {
+  return items?.map(item => <ReceiptCard key={item.prompt.checkId} receipt={item} />);
+}
+
+export function Interaction({ prompt, onDone }: { prompt: InteractionPrompt; onDone: (result: InteractionReceipt) => void }) {
   const visualMode = useVisualMode(prompt.visualMode);
   const [answers, setAnswers] = useState<StructuredBankAnswerRow[]>([]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
-  const complete = prompt.slots.every(slot => slot.fields.every(field =>
-    answers.some(a => a.slotId === slot.slotId && a.path === field.path && String(a.value.value ?? '').trim())));
+  const check = useMemo(() => interactionCheck(prompt), [prompt]);
+  const hint = check(answers);
   async function respond(skipped: boolean) {
-    if (sending) return;
+    if (sending || (!skipped && hint)) return;
     setSending(true);
     setError('');
     try {
       await apiPost(`/interactions/${encodeURIComponent(prompt.checkId)}/respond`, skipped ? { skipped: true } : { answers });
-      onDone();
+      onDone(skipped ? { prompt, state: 'skipped' } : { prompt, state: 'submitted', answers });
     } catch (err) {
       setError(formatLearnerError(err, '没能提交，请重试或直接发消息。'));
       setSending(false);
     }
   }
-  return <div className="mkx-interaction">
+  return <section className="mkx-interaction" data-state="pending" aria-label="互动小测">
+    <div className="mkx-interaction-heading"><strong>互动小测</strong></div>
     <MkxBlock mode="prompt" id={prompt.checkId} source={prompt.promptMkx} declaredSlots={prompt.slots}
       fallback={prompt.fallback} visualMode={visualMode} slotValues={answers} readOnly={sending}
       onSlotChange={(slotId, path, value) => setAnswers(rows => [
         ...rows.filter(row => row.slotId !== slotId || row.path !== path), { slotId, path, value },
       ])} />
-    <Button type="button" size="sm" disabled={!complete || sending} onClick={() => void respond(false)}>提交回答</Button>
-    {prompt.skippable && <Button type="button" size="sm" variant="text" disabled={sending}
-      onClick={() => void respond(true)}>跳过</Button>}
+    <div className="mkx-interaction-actions">
+      <span role="status">{sending ? '正在提交…' : hint}</span>
+      <div>
+        {prompt.skippable && <Button type="button" variant="text" disabled={sending}
+          onClick={() => void respond(true)}>跳过</Button>}
+        <Button type="button" variant="filled" disabled={!!hint || sending} onClick={() => void respond(false)}>提交回答</Button>
+      </div>
+    </div>
     {error && <p role="alert">{error}</p>}
-  </div>;
+  </section>;
 }
 
 const choiceSlots = [{ slotId: 'choice', fields: [{ path: '', kind: 'structured' }] }] as const;

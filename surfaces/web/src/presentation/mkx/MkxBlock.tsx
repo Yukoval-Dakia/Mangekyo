@@ -114,7 +114,7 @@ const EMPTY_VARS: Values = Object.freeze(Object.create(null));
 function Body({ model, scopeId, streaming, fallback, capture, simple }: BodyProps) {
   const { store, values, symRoles, activeSym, setActiveSym, setSymValues } = usePageDocState(scopeId);
   const baseVars = useMemo(() => (model.hasClock ? compute(model, values).vars : EMPTY_VARS), [model, values]);
-  const { clocks, changeClock } = useClocks(model.declarations, baseVars);
+  const { clocks, changeClock } = useClocks(model.declarations, baseVars, capture?.readOnly);
   useLayoutEffect(() => store.registerSymRoles(scopeId, model.roles), [store, scopeId, model.roles]);
   const initialVars = useMemo(() => compute(model, {}).vars, [model]);
   const { vars, display } = useMemo(() => {
@@ -145,7 +145,7 @@ function Body({ model, scopeId, streaming, fallback, capture, simple }: BodyProp
         }
       }
     }
-    return compute(model, controlled);
+    return compute(model, controlled, clocks);
   }, [model, values, capture, clocks, initialVars]);
   const published = useRef<Record<string, SymValue>>({});
   const publishing = useRef(false);
@@ -207,6 +207,7 @@ export function MkxBlock(props: MkxBlockProps) {
       data-sym-scope={key} aria-busy={streaming}>
       {heading && <h3>{renderMathRuns(heading, simple)}</h3>}
       {capture && <p className={simple ? 'mkx-fallback' : 'visually-hidden'}>{stripMkxToFallback(description)}</p>}
+      {model.hasClock && capture?.readOnly && mode === 'prompt' && <small>图示按初始时刻显示。</small>}
       {scope || scopeId ? body : <PageDocStateProvider scopeId={key}>{body}</PageDocStateProvider>}
     </article>
   );

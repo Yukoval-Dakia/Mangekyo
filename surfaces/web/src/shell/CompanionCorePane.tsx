@@ -11,7 +11,7 @@ import { FeynmanClosureActions, FeynmanRibbon, lensFeynman, useFeynmanInvites } 
 import { checkMotifQuote, MotifNoteConfirmation } from '../knowledge-graph/MotifBreakdown';
 import { Icon, Mark } from '../icons';
 import { Message } from '../message';
-import { Interaction } from '../presentation/mkx/Interaction';
+import { Interaction, InteractionReceipts } from '../presentation/mkx/Interaction';
 import { PurposeCapsule } from '../purpose-capsule';
 import { RecoveryGuide } from '../recovery';
 import { SpeechDictationButton } from '../shared/SpeechControls';
@@ -282,7 +282,8 @@ export function CompanionCorePane({
     history.replaceState(null, '', '/companion');
   };
   const turns = session?.turns ?? [];
-  const hasThread = Boolean(turns.length || pending || prompt || session?.pendingAnswer || interruptedReply);
+  const { byTurn, waiting, finish } = chat.interactions;
+  const hasThread = Boolean(turns.length || pending || prompt || waiting.length || session?.pendingAnswer || interruptedReply);
   const trackPaperHint = usePaperHintExposure(session, active, isTurnOnly);
   const latest = turns.at(-1);
   useCheckCarePause(isCarePauseTurn(latest) ? latest?.turnId ?? session?.id : undefined);
@@ -366,6 +367,7 @@ export function CompanionCorePane({
         <ol className={isPage ? 'turns chat-thread' : 'drawer-thread'} data-purpose-mode={isTurnOnly ? 'turn_only' : undefined}>
           {turns.map((turn, i) => (
             <CoreTurnItem closure={i === turns.length - 1 ? closure : undefined}
+              interactions={turn.turnId && byTurn.has(turn.turnId) && <InteractionReceipts items={byTurn.get(turn.turnId)} />}
               key={turn.turnId ?? i} variant={variant} turn={turn} sessionId={session?.id}
               turnOnly={isTurnOnly || Boolean(curiosity)}
               mounts={turn.turnId ? (mountsByTurnId.get(turn.turnId) ?? EMPTY_MOUNTS) : EMPTY_MOUNTS}
@@ -377,10 +379,12 @@ export function CompanionCorePane({
               <UserTurnBubble variant={variant} text={session.pendingAnswer} />
             </li>
           )}
-          {prompt && <li key={prompt.checkId}>
-            <Interaction prompt={prompt} onDone={() => chat.dismissPrompt(prompt.checkId)} />
+          {!pending && (waiting.length > 0 || prompt) && <li className={threadClass(variant, 'turn')}>
+            <InteractionReceipts items={waiting} />
+            {prompt && <Interaction key={prompt.checkId} prompt={prompt} onDone={finish} />}
           </li>}
           {pending && <PendingThreadTurn variant={variant} chat={chat}
+            interactions={<InteractionReceipts items={waiting} />}
             pendingMounts={pendingMounts} steers={steer.list} onNavigate={onNavigate}
             progress={reconnecting ? '正在重连…' : progressLabel || (isPage ? '正在连接同伴…' : '同伴正在处理…')} />}
           {!pending && interruptedReply && (

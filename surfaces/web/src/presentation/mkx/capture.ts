@@ -1,5 +1,5 @@
 import type { JsonObject } from '@mangekyo/contracts';
-import type { MkxElement, MkxSlot } from '@mangekyo/contracts/presentation';
+import type { MkxElement, MkxSlot, SimState } from '@mangekyo/contracts/presentation';
 import { isRecord, readStringList, type StructuredBankAnswerRow } from '../../shared/safe-values.ts';
 import { raw, text, type Scene, type Values } from './bindings.ts';
 
@@ -71,4 +71,19 @@ export function toggleState(node: MkxElement, target: Binding) {
     else target.structured({ kind: 'selection', ids: next ? [...new Set([...ids, id])] : ids.filter(item => item !== id) });
   }
   return { checked, toggle };
+}
+
+type Sample = number | boolean | (number | boolean)[];
+
+export function readSnapshot(patch: unknown, keys: string[], inputs: SimState) {
+  if (!isRecord(patch) || !isRecord(patch.state) || typeof patch.elapsedSec !== 'number' ||
+    !Number.isFinite(patch.elapsedSec) || patch.elapsedSec < 0) return;
+  const state: Record<string, Sample> = Object.create(null);
+  const scalar = (value: unknown): value is number | boolean => typeof value === 'boolean' || Number.isFinite(value);
+  for (const key of keys) {
+    const value = patch.state[key];
+    if (scalar(value) || (Array.isArray(value) && value.length > 0 && value.length <= 32 && value.every(scalar))) state[key] = value;
+    else return;
+  }
+  return { kind: 'sim-snapshot', inputs, state, elapsedSec: patch.elapsedSec };
 }
