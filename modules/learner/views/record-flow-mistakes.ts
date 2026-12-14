@@ -36,7 +36,7 @@ function assertionEvidence(evidence: unknown, snap: FlowGraphSnapshot, coveredAt
 }
 
 export function collectMisconceptions(
-  assertions: Iterable<RawFlowFact>, attempts: readonly RecordFlowAttempt[], snap: FlowGraphSnapshot,
+  assertions: Iterable<RawFlowFact>, attempts: readonly RecordFlowAttempt[], snap: FlowGraphSnapshot, targetId?: string,
 ): RecordFlowMisconception[] {
   const out: RecordFlowMisconception[] = [];
   const seenAssertions = new Set<string>();
@@ -51,8 +51,9 @@ export function collectMisconceptions(
   for (const attempt of attempts) {
     if (out.length >= 12) break;
     const key = `${attempt.attemptId}:${attempt.itemId}`;
+    const suppressed = snap.suppressedErrorKeys;
     if (!attempt.errorStage || attempt.verdict === 'correct' || coveredAttemptItems.has(key)
-      || snap.suppressedErrorKeys?.has(key)) continue;
+      || suppressed?.has(key) || (targetId && suppressed?.has(`${targetId}:${key}`))) continue;
     const label = formatErrorStageLabel(attempt.errorStage);
     if (label === null) continue;
     coveredAttemptItems.add(key);

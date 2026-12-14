@@ -1165,7 +1165,9 @@ function projectEvidence(targetId: string, snap: FlowGraphSnapshot) {
     ...(subject ? { subject } : {}), updatedAt: factUpdatedAt(target), author: target.author || 'unknown',
   };
   for (const a of attempts) relatedIds.add(a.attemptId);
-  const misconceptions = collectMisconceptions(relatedFacts(relatedIds, snap.assertionsByRef), context.unresolved, snap);
+  const misconceptions = collectMisconceptions(
+    relatedFacts(relatedIds, snap.assertionsByRef), context.unresolved, snap, targetId,
+  );
   const mastery = snap.masteryByConcept?.get(targetId) ?? UNKNOWN_MASTERY;
   return {
     target, identity, mastery, misconceptions, attempts, discussions: collectDiscussions(relatedIds, snap),
@@ -1343,7 +1345,7 @@ export function collectSingleConceptFaultWitnesses(
     const data = rec(attemptFact.data);
     const occurredAt = str(data.submittedAt) || '1970-01-01T00:00:00.000Z';
     for (const { itemId, feedback, question } of attemptItems(data)) {
-      if (!pendingItems.has(itemId) || snap.suppressedErrorKeys?.has(`${attemptId}:${itemId}`)) continue;
+      if (!pendingItems.has(itemId)) continue;
       const assessment = snap.assessmentsByKey.get(`${attemptId}:${itemId}`);
       const rawStage = assessment?.errorStage ?? (assessment?.hasFormalOutcomes ? undefined : str(feedback.errorStage));
       const errorStage = DRIP_ERROR_STAGES.find(stage => stage === rawStage);
@@ -1351,6 +1353,8 @@ export function collectSingleConceptFaultWitnesses(
       const target = singleFaultTarget(assessment, question, snap);
       if (!target) continue;
       const { sourceId, conceptId, witnessKind } = target;
+      if (snap.suppressedErrorKeys?.has(`${conceptId}:${attemptId}:${itemId}`)
+        || snap.suppressedErrorKeys?.has(`${attemptId}:${itemId}`)) continue;
       const concept = snap.factsById.get(conceptId);
       witnesses.push({
         attemptId, questionId: sourceId || itemId, conceptId, conceptTitle: concept ? factTitle(concept) : conceptId,

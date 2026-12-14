@@ -96,32 +96,39 @@ async function loadRecordFlow(
 ): Promise<{ snap: FlowGraphSnapshot; snapshots: ReadonlyMap<string, FactSnapshot> }> {
   const use = options.purpose ?? 'storage';
   const recipient: ExternalSourceRecipient | 'learner' = options.maySend ?? 'learner';
+  const { excludedIds } = options;
+  const factTypes = excludedIds?.size ? [...FLOW_FACT_TYPES, misconceptionType] : [...FLOW_FACT_TYPES];
   const [liveFacts, rawDerivs] = await Promise.all([
-    listLiveFactRows(tx, { types: [...FLOW_FACT_TYPES], purpose: use }),
+    listLiveFactRows(tx, { types: factTypes, purpose: use }),
     readSlotDerivations(tx, { slotTypes: [...FLOW_DERIVATION_SLOT_TYPES], lifecycles: ['effective'], onlyLive: true, currentOnly: true }),
   ]);
-  const { excludedIds } = options;
   const suppressedErrorKeys = new Set<string>();
-  if (excludedIds?.size) {
-    const heldMisconceptions = await listLiveFactRows(tx, { types: [misconceptionType], purpose: use });
-    for (const row of heldMisconceptions) {
-      if (!excludedIds.has(row.id)) continue;
+  const candidates: (typeof liveFacts)[number][] = [];
+  for (const row of liveFacts) {
+    if (row.type === misconceptionType) {
+      if (!excludedIds?.has(row.id)) continue;
       const item = trySync(() => contribution(row.data));
-      if (item?.itemId) suppressedErrorKeys.add(`${item.source.id}:${item.itemId}`);
+      if (item?.itemId) suppressedErrorKeys.add(`${item.conceptId}:${item.source.id}:${item.itemId}`);
+      continue;
     }
-    for (const row of liveFacts) {
-      if (row.type !== 'companion.memoryAssertion' || !excludedIds.has(row.id)) continue;
-      const evidence = (row.data as { evidence?: unknown })?.evidence;
-      if (!Array.isArray(evidence)) continue;
-      for (const raw of evidence) {
-        const ev = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
-        if (typeof ev?.id === 'string' && typeof ev?.itemId === 'string' && ev.id && ev.itemId) {
-          suppressedErrorKeys.add(`${ev.id}:${ev.itemId}`);
+    if (excludedIds?.has(row.id)) {
+      if (row.type === 'companion.memoryAssertion') {
+        const data = row.data && typeof row.data === 'object' ? (row.data as Record<string, unknown>) : null;
+        const scope = data?.scope && typeof data.scope === 'object' ? (data.scope as Record<string, unknown>).object : undefined;
+        const prefix = typeof scope === 'string' && scope ? `${scope}:` : '';
+        if (Array.isArray(data?.evidence)) {
+          for (const raw of data.evidence) {
+            const ev = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
+            if (typeof ev?.id === 'string' && typeof ev?.itemId === 'string' && ev.id && ev.itemId) {
+              suppressedErrorKeys.add(`${prefix}${ev.id}:${ev.itemId}`);
+            }
+          }
         }
       }
+      continue;
     }
+    candidates.push(row);
   }
-  const candidates = excludedIds?.size ? liveFacts.filter(r => !excludedIds.has(r.id)) : liveFacts;
   const refs = candidates.map(r => ({ id: r.id, rev: r.currentRev as Revision }));
   const authors = new Map((await listRevisionProvenance(tx, refs)).map(p => [p.id, p.author]));
   const snapshots = new Map<string, FactSnapshot>();
