@@ -414,7 +414,9 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
   const offline = () => persistCommuteBookmark(segments[2]!, request, true);
   try {
     await clickElement(view.container.querySelector('button[aria-expanded]')!);
-    await clickElement(view.container.querySelector('.tv2-copilot-actions button:last-child')!);
+    const load = () => clickElement(view.container.querySelector('.tv2-copilot-actions button:last-child')!);
+    const prefetch = () => clickElement(view.container.querySelector('.tv2-commute-player .tv2-copilot-actions > button:last-child')!);
+    await load();
     const mark = () => view.container.querySelector('li:nth-child(3) .tv2-commute-seg-head button:last-child');
     await vi.waitFor(() => expect(mark()).toBeTruthy());
     const button = mark()!;
@@ -488,30 +490,26 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
       }
     });
     // MAN-412 旧依据回执不打断同名新段；水位冲突也不构成节目失效。
-    const load = () => clickElement(view.container.querySelector('.tv2-copilot-actions button:last-child')!);
     const briefing = () => readGuardedValue('commute-briefing:UTC:2', '2');
-    expect(mark()).toBe(button);
-    expect(await briefing()).toEqual(audio);
     status = 409;
     await expect(persistCommuteBookmark(segments[2]!, request, false)).rejects.toMatchObject({ status: 409 });
     expect(await briefing()).toEqual(audio);
     expect(mark()).toBe(button);
+    const at = new Date(Date.parse(request.commute.at) + 1).toISOString();
     for (const queued of [false, true]) {
-      const at = new Date(Date.parse(request.commute.at) + 1).toISOString();
       const old = { ...request, commute: { ...request.commute, at, basis: 'expired-ui-' + queued } };
       const data = { ...audio, bookmarks: { third: old } };
       state.transport.mockResolvedValue(data);
       await act(async () => { play.mock.calls.at(-1)![1]?.onEnded?.(false); });
+      const calls = play.mock.calls.length + 1, count = saves.length;
       await load();
-      await vi.waitFor(async () => expect(await briefing()).toEqual(data));
-      await vi.waitFor(() => expect(mark()).toBeTruthy());
-      await clickElement(view.container.querySelector('li:first-child .tv2-commute-seg-head button')!);
-      const calls = play.mock.calls.length, count = saves.length;
+      await vi.waitFor(() => expect(play).toHaveBeenCalledTimes(calls));
+      expect(await briefing()).toEqual(data);
       let release!: () => void;
       state.transport.mockImplementationOnce(() => new Promise(resolve => {
         release = () => resolve({ ...data, segments: data.segments.slice(1) });
       }));
-      await clickElement(view.container.querySelector('.tv2-commute-player .tv2-copilot-actions > button:last-child')!);
+      await prefetch();
       stop.mockClear();
       if (queued) {
         await act(async () => {
@@ -551,14 +549,19 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
       expect(mark()).toBeTruthy();
       expect(await briefing()).toEqual(audio);
     }
-    // 模拟另一页登记失效但通知丢失，预取必须主动停播并撤下本页。
-    await clickElement(view.container.querySelector('li:first-child .tv2-commute-seg-head button')!);
-    stop.mockClear();
+    // 通知漏送时，预取保留新依据；新依据也失效后，直接点段不得复播。
+    const renewed = { ...request, commute: { ...request.commute, basis: 'renewed', at } };
+    state.transport.mockResolvedValueOnce({ ...audio, segments: segments.slice(1), bookmarks: { third: renewed } });
     await writeGuardedValue('commute-expired:UTC:2', [bookmarkQueueId(request)], '2');
-    await clickElement(view.container.querySelector('.tv2-commute-player .tv2-copilot-actions > button:last-child')!);
-    await vi.waitFor(() => expect(mark()).toBeNull());
-    expect(stop).toHaveBeenCalled();
-    await persistCommuteBookmark(segments[2]!, { ...request, commute: { ...request.commute, basis: 'renewed' } }, true);
+    await prefetch();
+    const player = () => view.container.querySelector('.tv2-commute-segments');
+    await vi.waitFor(() => expect(player()?.children).toHaveLength(2));
+    await writeGuardedValue('commute-expired:UTC:2', [request, renewed].map(bookmarkQueueId), '2');
+    play.mockClear();
+    await clickElement(player()!.querySelector('button')!);
+    await vi.waitFor(() => expect(player()).toBeNull());
+    expect(play).not.toHaveBeenCalled();
+    await next(true);
     watermark = '3';
     expect(await synchronizeQueue()).toMatchObject({ sent: 0, removed: 1 });
     await expect(offline()).rejects.toThrow();

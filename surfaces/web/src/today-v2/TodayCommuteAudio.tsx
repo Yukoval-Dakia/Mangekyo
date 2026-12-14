@@ -123,12 +123,6 @@ export function TodayCommuteAudio({
 
   const patchAudio = (patch: Partial<typeof audio>) => setAudio(prev => ({ ...prev, ...patch }));
   const notifyTts = (text: string, unconfigured = false) => setTtsNotice({ text, unconfigured });
-  const setPlaybackPaused = useCallback((nextPaused: boolean) => {
-    if (nextPaused) cloudAudioPlayer.pause();
-    else cloudAudioPlayer.resume();
-    setPaused(nextPaused);
-  }, []);
-
   const stopSpeech = useCallback(() => {
     playSequence.current += 1;
     cloudAudioPlayer.stop();
@@ -138,17 +132,20 @@ export function TodayCommuteAudio({
     setPaused(false);
   }, []);
 
-  const invalidate = useCallback((ids: readonly string[]) => {
+  const invalidate = useCallback((ids: readonly string[], accepted?: AbortSignal) => {
     for (const id of ids) denied.current.add(id);
     const current = liveRef.current.briefing;
     if (!current || !hasExpiredRequest(current, ids)) return;
     liveRef.current.briefing = null;
     if (liveRef.current.playingIdx !== null) stopSpeech();
     else notifyTts('');
-    loadAbort.current?.abort();
-    loadAbort.current = null;
-    saveAbort.current?.abort();
-    saveAbort.current = null;
+    // 撤下旧节目时保留已经通过复核、即将替换它的请求。
+    for (const ref of [loadAbort, saveAbort]) {
+      if (ref.current && ref.current.signal !== accepted) {
+        ref.current.abort();
+        ref.current = null;
+      }
+    }
     setBriefing(null);
     setExpired(true);
     setBookmarkToast('');
@@ -156,18 +153,49 @@ export function TodayCommuteAudio({
   }, [stopSpeech]);
 
   // 失效通知可能晚于读取。加载与离线预取都按事务读到的依据复核当前播放器。
-  async function acceptBriefing(data: CommuteAudioBriefing | null, signal: AbortSignal) {
-    const copy = data && { ...data, segments: data.segments.map(withoutPersonalReveal) };
+  async function acceptBriefing(data: CommuteAudioBriefing | null, signal: AbortSignal, fromCache = false) {
+    const copy = !fromCache && data && { ...data, segments: data.segments.map(withoutPersonalReveal) };
     const result = copy && !hasExpiredRequest(copy, [...denied.current])
       ? await cacheBriefing(timeZone, generation, copy, signal)
       : null;
     const ids = result?.denied ?? await readGuardedValue<string[]>(deniedKey, generation) ?? [];
     if (signal.aborted || observedDeletionWatermark() !== generation) return false;
-    invalidate(ids);
-    if (signal.aborted) return false;
+    const allowed = !!data && (fromCache || result?.status === 'accepted') &&
+      !hasExpiredRequest(data, [...denied.current, ...ids]);
+    invalidate(ids, allowed ? signal : undefined);
     if (result?.status === 'stale') throw new Error('串讲已有更新，请重新获取。');
-    return !data || (result?.status === 'accepted' && !hasExpiredRequest(data, [...denied.current]));
+    return allowed;
   }
+
+  // 媒体键、自动续段和离线复播都可能发生在跨页通知到达之前。
+  const checkPlayback = useCallback(async (data: CommuteAudioBriefing, sequence: number) => {
+    const current = () => liveRef.current.briefing === data && playSequence.current === sequence;
+    try {
+      const ids = await readGuardedValue<string[]>(deniedKey, generation);
+      if (!current()) return false;
+      if (observedDeletionWatermark() !== generation) {
+        stopSpeech();
+        return false;
+      }
+      if (ids) invalidate(ids);
+      return current();
+    } catch {
+      if (current()) {
+        stopSpeech();
+        notifyTts('暂时无法核对串讲，请重试。');
+      }
+      return false;
+    }
+  }, [deniedKey, generation, invalidate, stopSpeech]);
+
+  const setPlaybackPaused = useCallback(async (nextPaused: boolean) => {
+    const data = liveRef.current.briefing;
+    if (!data) return;
+    if (nextPaused) cloudAudioPlayer.pause();
+    if (!await checkPlayback(data, playSequence.current)) return;
+    if (!nextPaused) cloudAudioPlayer.resume();
+    setPaused(nextPaused);
+  }, [checkPlayback]);
 
   useEffect(() => {
     let revision = 0;
@@ -247,14 +275,15 @@ export function TodayCommuteAudio({
       const segment = data.segments[index];
       if (!segment) return stopSpeech();
       const [first, reveal] = commuteClips(segment, liveRef.current.mode);
-      onStartSpeaking?.();
-      liveRef.current.playingIdx = index;
-      setPlayingIdx(index);
-      setPaused(false);
-
-      const playClip = (clip: CommuteClip, answer?: CommuteClip) => {
+      const playClip = async (clip: CommuteClip, answer?: CommuteClip) => {
         const sequence = ++playSequence.current;
-        const current = () => sequence === playSequence.current && observedDeletionWatermark() === generation;
+        const current = () => sequence === playSequence.current && liveRef.current.briefing === data &&
+          observedDeletionWatermark() === generation;
+        if (!await checkPlayback(data, sequence) || !current()) return;
+        if (clip === first) onStartSpeaking?.();
+        liveRef.current.playingIdx = index;
+        setPlayingIdx(index);
+        setPaused(false);
         let ended = false;
         setPrompting(Boolean(answer));
         notifyTts('正在准备云端语音…');
@@ -300,8 +329,14 @@ export function TodayCommuteAudio({
       };
       playClip(first, reveal);
     },
-    [generation, onStartSpeaking, stopSpeech, timeZone],
+    [checkPlayback, generation, onStartSpeaking, stopSpeech, timeZone],
   );
+
+  useEffect(() => {
+    if (!briefing || playingIdx === null) return;
+    const timer = window.setInterval(() => void checkPlayback(briefing, playSequence.current), 2000);
+    return () => window.clearInterval(timer);
+  }, [briefing, playingIdx, checkPlayback]);
 
   useEffect(() => {
     if (!briefing || typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
@@ -376,6 +411,7 @@ export function TodayCommuteAudio({
         stopSpeech();
         liveRef.current.briefing = fresh;
         setBriefing(fresh);
+        setExpired(false);
         setBookmarkToast('');
         throw new Error('已更新通勤串讲，请重新选择离线保存。');
       }
@@ -406,7 +442,7 @@ export function TodayCommuteAudio({
       const cached = data ?? (expired ? null :
         await readGuardedValue<CommuteAudioBriefing>(briefingKey(timeZone, generation), generation).catch(() => null));
       if (!isCurrent()) return;
-      const allowed = await acceptBriefing(data, controller.signal);
+      const allowed = await acceptBriefing(cached, controller.signal, !data);
       if (!isCurrent()) return;
       if (!cached) {
         patchAudio({ error: '通勤串讲暂时无法读取，请联网后重新获取。' });
