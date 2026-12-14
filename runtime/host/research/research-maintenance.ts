@@ -119,8 +119,8 @@ const isStickyFact = (stickyIds: ReadonlySet<string>, id: string, fact?: FlowSna
 const publishErrorCode = (error: unknown) =>
   error instanceof RequestError && error.responseCode ? error.responseCode : error instanceof Error ? error.name : 'unknown';
 
-export const scanStickyFactIds = async (tx: ReadTransaction): Promise<Set<string>> =>
-  new Set((await listLiveFactRows(tx, { stickyOnly: true })).map(r => r.id));
+export const scanStickyFactIds = async (tx: ReadTransaction, purpose?: string): Promise<Set<string>> =>
+  new Set((await listLiveFactRows(tx, { stickyOnly: true, ...(purpose && { purpose }) })).map(r => r.id));
 
 export function gatherCompressionCandidates(
   snapshots: ReadonlyMap<string, FlowSnapshotFact>,
@@ -466,9 +466,11 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     const prepared = await host.snapshot(async tx => {
       const { blocked, settings } = await gateStatus(tx, force, nowMs, undefined, signal);
       if (blocked) return skipMaintenance(blocked);
-      const reader = createAuthorizedFactReader(tx, readPurpose, maySend);
+      const held = await listMemoryHolds(tx);
+      const stickyIds = await scanStickyFactIds(tx, readPurpose);
+      const reader = createAuthorizedFactReader(tx, readPurpose, fact => !held.has(fact.ref.id) && maySend(fact));
       const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, {
-        purpose: readPurpose, maySend,
+        purpose: readPurpose, maySend, learningAsOfMs: nowMs, excludedIds: held,
         include: async (_, fact) => {
           if (!force && fact.type === 'activity.studyTurn' && !turnAllowsBackgroundUnderstanding(fact)) return false;
           if (!force && fact.type === workbookAttemptType && !fact.purpose.includes(researchPurpose)) return false;
@@ -490,7 +492,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       });
       const goal = force ? undefined : await currentGoal(tx);
       const shelfEmpty = !force && !(await listFactIds(tx, { types: [textbookPageType], purpose: 'storage', limit: 1 })).length;
-      const textbookTarget = force ? undefined : chooseTextbookMaintenanceTarget(snap, flow, shelfEmpty, goal);
+      const textbookTarget = force ? undefined : chooseTextbookMaintenanceTarget(snap, flow, shelfEmpty, goal, stickyIds);
       if (retryBootstrap && textbookTarget?.reason !== 'goal') return skipMaintenance('no_maintenance_needed');
       const buildInput = { ...flow, ...history, ...(textbookTarget ? { textbookTarget } : {}), ...event };
       if (!force && !retryBootstrap && isMaintenanceCircuitOpen(buildInput)) {
@@ -502,7 +504,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       if (!context) return skipMaintenance('no_maintenance_needed');
       return {
         ran: true as const, context, goal, conceptUses, teachingIds, snapshots, snap,
-        stickyIds: context.textbookTarget ? new Set<string>() : await scanStickyFactIds(tx),
+        stickyIds,
         gardenCandidates: retryBootstrap ? [] : await collectGardenCandidates(tx, snapshots, reader, force ? teachingIds : undefined),
         lastBasisDigest: history.lastBasisDigest, lastZeroOutputStreak: history.zeroOutputStreak,
         settingsRevision: settings?.revision ?? 0,
@@ -516,6 +518,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     } = prepared;
     const failureCodes: string[] = [];
     const silentActions: SilentMaintenanceAction[] = [];
+    let revisedChapter: { commandId: string; sourceIds: string[] } | undefined;
     const recordAction: RecordMaintenanceAction = (kind, key, basis) => {
       if (!force && basis.length) silentActions.push({ kind, key: stableId('silent-action', key), basis });
     };
@@ -535,6 +538,8 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     const authorize = async (tx: ReadTransaction) => {
       await live(tx, force, clock().getTime(), settingsRevision, signal);
       await checkAgentSources(tx, sources);
+      const held = await listMemoryHolds(tx);
+      if (sources.some(s => held.has(s.id))) throw new RequestError(409, '学习依据已变更。', 'basis_stale');
       if (providerStamp !== stamp(await resolve(force)))
         throw new RequestError(409, '模型接收方已变更。', 'provider_not_authorized');
       await recheckFacts(tx, snapshots.values(), maySend);
@@ -642,7 +647,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
             id: goal.id, title: creation.title, text: goal.text,
           };
           const authoringCtx = buildAuthoringBasis({
-            ...topic, mode: creation.mode,
+            ...topic, mode: creation.mode, prioritySourceIds: creation.target.sourceIds,
             snap, heldFactIds, assembledContext, ...(goalBasis && { goalBasis, bootstrapSkeleton: true, conceptIds: creation.conceptIds }),
           });
           if (!authoringCtx.hasSufficientBasis) {
@@ -653,8 +658,10 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
             ...authoringCtx, relatedConcepts: authoringCtx.relatedConcepts.filter(c => creation.conceptIds.includes(c.id)),
           } : authoringCtx;
           const authored = await authorBook(scoped, { provider, requestId: effectId, ...options }, deps.authorTextbook);
+          const cited = new Set([...authored.draft.sourceIds, ...authored.draft.sections.flatMap(s => s.sourceIds ?? [])]);
           return {
             draft: authored.draft as unknown as Json, usage: authored.usage,
+            sourceIds: scoped.sourceSnippets.filter(s => cited.has(s.id)).map(s => s.id),
             witnesses: [
               ...new Set([
                 ...creation.conceptIds, ...creation.target.sourceIds,
@@ -672,7 +679,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         if (!failureCodes.some(c => c.startsWith('author_basis_'))) failureCodes.push('author_empty_result');
         return false;
       }
-      const authored = authorEffect.value as { draft: TextbookBuildArg['draft']; witnesses: readonly string[] };
+      const authored = authorEffect.value as { draft: TextbookBuildArg['draft']; witnesses: readonly string[]; sourceIds?: string[] };
       const witnesses = authoringWitnesses(snapshots, authored.witnesses);
       try {
         const { input } = await prepareBook({
@@ -704,7 +711,8 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
           if (receipt.state !== 'done') return `receipt_${receipt.state}` as const;
           await tx.withLearnerWrite(tick =>
             recordCompletedEffect(tx, tick, {
-              ownerKind: 'session', ownerId: id, stepKey: 'create', label, input: {}, result: { goal: goalKey, at },
+              ownerKind: 'session', ownerId: id, stepKey: 'create', label, input: {},
+              result: { goal: goalKey, at, sourceIds: authored.sourceIds ?? [] },
             }),
           );
           return 'published' as const;
@@ -766,6 +774,10 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
               tx,
             );
             if (receipt.state !== 'done' && receipt.state !== 'proposed') return false;
+            if (receipt.state === 'done' && !protectedPage && target) {
+              const sourceIds = context.recentSignals.filter(s => s.kind === 'material' && target.sourceIds.includes(s.id)).map(s => s.id);
+              if (sourceIds.length) revisedChapter = { commandId: receipt.commandId, sourceIds };
+            }
             recordAction('proposedTextbookUpdates', proposal.key, basisForIds([update.pageId, ...basisIds]));
             return true;
           })
@@ -864,7 +876,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     const usage = totalUsage.finish(receipts.reduce((sum, item) => sum + item.durationMs, 0));
     const outcome = { basisDigest: context.basisDigest, zeroOutputStreak, failureCodes, ...counts, ...progress };
     const failureReason = failureCodes[0] ? { failureReason: failureCodes[0] } : {};
-    await recordRun({ ...usage, ...outcome, ...failureReason });
+    await recordRun({ ...usage, ...outcome, ...failureReason, ...(revisedChapter && { revisedChapter }) });
     return { ran: true as const, reason: context.trigger, rationale: plan.rationale, ...outcome };
 
     function recordRun(receipt: JsonObject) {

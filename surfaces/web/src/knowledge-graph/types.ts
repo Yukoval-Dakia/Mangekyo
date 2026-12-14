@@ -22,7 +22,11 @@ export type ConceptEvolutionCompression = { mode: 'compact' } | {
   active: readonly EvolutionRef[]; settled: readonly EvolutionRef[];
 };
 
+export type HomedFragment = {
+  id: string; title: string; kind: string; capturedAt: string; excerpt: string; href: string; factType: string;
+};
 export type KnowledgeGraphNode = {
+  recentHomedFragments?: { items: readonly HomedFragment[] };
   id: string;
   rev: number;
   title: string;
@@ -80,6 +84,6 @@ export type KnowledgeGraphViewProps = {
   onNavigate?: (href: string) => void;
   onCaptureMaterial?: () => void;
   onSelectQuestion?: (questionId: string) => void;
-  onCiteToCompanion?: (node: KnowledgeGraphNode) => void;
+  onCiteToCompanion?: (node: KnowledgeGraphNode, context?: 'homed') => void;
   focusNodeId?: string | null | undefined;
 };

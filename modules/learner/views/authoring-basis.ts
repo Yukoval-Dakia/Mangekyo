@@ -2,6 +2,7 @@ import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import {
   assetBasisLimit, parseAsset, parseDisciplineContext, questionPrompt, questionSolutionFields, type DisciplineContext,
 } from '@mangekyo/module-content/views/asset-contract';
+import { fragmentPreview, matchRecentFragments, recentLearningFragments } from '@mangekyo/module-content/views/recent-fragment-homing';
 import { textbookConceptLimit } from '@mangekyo/module-content/views/textbook-authoring';
 import { extractDiscipline } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import {
@@ -40,6 +41,7 @@ export type AuthoringSourceQuestionContext = {
 };
 export type AuthoringForgettingTrend = 'stable' | 'fading' | 'urgent' | 'unknown';
 export type ConceptAuthoringOptions = {
+  readonly prioritySourceIds?: readonly string[];
   readonly heldFactIds?: ReadonlySet<string>; readonly assembledContext?: AssembledLearnerContext;
   readonly goalBasis?: { readonly id: string; readonly title: string; readonly text?: string };
   readonly bootstrapSkeleton?: boolean; readonly misconceptions?: readonly {
@@ -154,13 +156,37 @@ function authoringMaterial(fact: RawFlowFact, query?: TopicQuery) {
   if (!isSnippetKind(kind)) return;
   const data = rec(fact.data);
   const questions = fact.type === 'activity.workbookPaper' ? arr(data.questions).map(rec) : [];
-  const body = text(data.summary) || text(data.excerpt) || text(data.text);
+  const capture = fact.type === 'capture.source' ? fragmentPreview(data) : undefined;
+  const body = text(data.summary) || text(data.excerpt) || text(data.text) || text(capture?.text);
   const prompt = !body || kind === 'question' ? questionFields(fact).prompt : '';
   const blocks = blockText(fact);
   const excerpt = body || prompt || text(blocks) ||
     text(data.answer) || text(questions.map(q => text(q.prompt, 240)).filter(Boolean).join('；'));
   if (query && !topicMatchesText(`${title ?? ''} ${excerpt} ${text(data.subject)} ${blocks}`, query)) return;
-  return { kind, title: title ?? fact.id, excerpt, prompt, questions };
+  return { kind, title: capture?.title || title || fact.id, excerpt, prompt, questions };
+}
+
+export function recentFlowFragments(snap: FlowGraphSnapshot, asOfMs: number, held?: ReadonlySet<string>) {
+  const fragments = recentLearningFragments(snap.factsById, asOfMs, held);
+  const concepts = [...snap.factsById.values()].filter(fact =>
+    (fact.type === 'content.asset' || fact.type === 'activity.workspaceEntry') && !held?.has(fact.id) && isConcept(fact),
+  ).map(({ id, data }) => {
+    const value = rec(data);
+    const linkedIds = new Set<string>();
+    const absorbedIds = new Set<string>();
+    for (const link of snap.neighborsById.get(id) ?? []) {
+      const other = snap.factsById.get(link.targetId);
+      if (!other || held?.has(other.id)) continue;
+      linkedIds.add(other.id);
+      if (other.type !== 'content.textbookPage' || rec(other.data).archived) continue;
+      for (const ref of arr(rec(other.data).basis)) absorbedIds.add(str(rec(ref).id));
+    }
+    return {
+      id, title: str(value.canonicalName) || str(value.title), aliases: arr(value.aliases).map(a => str(a)),
+      linkedIds, absorbedIds, discipline: extractDiscipline(data),
+    };
+  });
+  return matchRecentFragments(concepts, fragments);
 }
 
 function authoringMaterials(request: AuthoringBasisRequest, related: ReadonlySet<string>, query: TopicQuery) {
@@ -168,9 +194,13 @@ function authoringMaterials(request: AuthoringBasisRequest, related: ReadonlySet
   const existingTextbookPages: ConceptAuthoringContext['existingTextbookPages'][number][] = [];
   const prompts = new Set<string>();
   const promptSources = new Set<string>();
-  for (const fact of request.snap.factsById.values()) {
-    const { id, rev } = fact;
-    const linked = related.has(id);
+  const priority = new Set(request.prioritySourceIds);
+  const facts = request.snap.factsById;
+  for (const id of new Set([...priority, ...facts.keys()])) {
+    const fact = facts.get(id);
+    if (!fact) continue;
+    const { rev } = fact;
+    const linked = priority.has(id) || related.has(id);
     if ((!linked && !query.normalized) || !canUse(fact, request.snap, request.heldFactIds)) continue;
     const material = authoringMaterial(fact, linked ? undefined : query);
     if (!material) continue;

@@ -43,6 +43,7 @@ import { RequestError } from '../core/endpoint-kit.ts';
 import { externalSourceReadScope, verifyExternalSourceFact } from '../core/external-source-host.ts';
 import { purpose as teachingPurpose, studioLearner } from '../core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
+import { conceptTeachingReader } from '../knowledge/recent-fragments.ts';
 import { readConceptEvolution } from '../knowledge/concept-evolution.ts';
 import { graphEvidenceReader, readMasterySnapshot } from '../knowledge/graph-mastery-read.ts';
 import { openStrategicAlignment } from '../knowledge/strategic-alignment.ts';
@@ -373,8 +374,12 @@ export function openTransparency(
       const usePurpose = requested ?? 'storage';
       return readScope(async (tx, check) => {
         const asOf = new Date().toISOString();
-        const { readers, read, graph, attempts, mastery } = await readMastery(tx, usePurpose, check, asOf);
-        const evolution = graph.nodes.length ? await readConceptEvolution(tx, readers, check, usePurpose) : undefined;
+        const asOfMs = Date.parse(asOf);
+        const reader = await conceptTeachingReader(tx, snapshotFactReaders(tx), check, usePurpose, asOfMs);
+        const { read, graph, attempts, mastery } = await readMasterySnapshot(
+          tx, usePurpose, check, asOf, teachingPurpose, pulseHost?.python, reader.permitsGraphFact,
+        );
+        const projection = graph.nodes.length ? await readConceptEvolution(tx, reader, check, asOfMs) : undefined;
         const base = composeKnowledgeGraphResponse(asOf, graph, mastery);
         const blankScopes = await openStrategicAlignment(db, { learner }).readStrategicBlankScopes(tx);
         const dimmedNodes = applyStrategicBlankDimming(
@@ -424,9 +429,10 @@ export function openTransparency(
         }));
         const snapshots = new Map<string, FactSnapshot>();
         const ids = await listFactIds(tx, {
-          types: ['content.asset', 'content.knowledgeEdge', 'activity.intakeDocument', 'activity.workbookPaper'],
+          types: ['content.asset', 'content.knowledgeEdge', 'activity.workbookPaper'],
           purpose: usePurpose, limit: 512,
         });
+        ids.push(...reader.intakeIds.slice(0, 512));
         await read.preloadFollowing(ids);
         for (const id of ids) {
           const snap = await readable(() => read.fact(id, { mode: 'following' }));
@@ -438,7 +444,13 @@ export function openTransparency(
         }
         return {
           ...base, crossDomainMotifs,
-          nodes: dimmedNodes.map(node => ({ ...node, evolution: evolution?.get(node.id) ?? { mode: 'compact' as const } })),
+          nodes: dimmedNodes.map(node => {
+            const recentHomedFragments = projection?.groups.get(node.id);
+            return {
+              ...node, evolution: projection?.evolution.get(node.id) ?? { mode: 'compact' as const },
+              ...(recentHomedFragments && { recentHomedFragments }),
+            };
+          }),
           pendingProposals: base.pendingProposals.map(proposal => {
             if (!proposal.edgeKind) return proposal;
             const action = (decision: 'accept' | 'reject') => ({

@@ -49,8 +49,10 @@ describe('MAN-278 首批活教材按学科选取概念', () => {
       flowEdge('e1', '2', 'derived_from', 'concept', 'a2', 'discipline', 'b'),
       flowEdge('e2', '2', 'related_to', 'concept', 'a5', 'discipline', 'p'),
       flowEdge('e3', '2', 'related_to', 'concept', 'a1', 'concept', 'a2'),
-      flowFact('m', 'activity.textMaterial', '3', { title: '动量守恒例题', text: '碰撞' }),
-      flowFact('x', 'activity.textMaterial', '3', { title: '动量守恒与化学反应', text: '反应', subject: '化学' }),
+      { ...flowFact('m', 'activity.textMaterial', '3', { title: '动量守恒例题', text: '碰撞' }), purpose: ['teaching'] },
+      { ...flowFact('x', 'activity.textMaterial', '3', {
+        title: '动量守恒与化学反应', text: '反应', subject: '化学',
+      }), purpose: ['teaching'] },
     ]);
     expect(context.trigger).toBe('empty_textbook_bootstrap');
     expect(context.textbookTarget).toMatchObject({ conceptIds: ['a1', 'a5'], sourceIds: ['m'] });
@@ -335,4 +337,24 @@ it('MAN-212 新水位须有新鲜信号或有效页，缺失时间与无效时�
   expect(buildMaintenanceContext({ ...input, recentSignals: [signal] })?.trigger).toBe('new_signal');
   expect(buildMaintenanceContext({ ...input, textbookPages: [page] })?.trigger).toBe('new_signal');
   expect(buildMaintenanceContext({ ...input, textbookPages: [{ ...page, conceptIds: ['ghost'] }] })).toBeNull();
+});
+
+it('MAN-129 新鲜碎片优先，已入教材不重复选，不触碰自留页，不读取私密标题', () => {
+  const grant = ['teaching'];
+  const material = (id: string, savedAt: number, title = '速度') => ({
+    ...flowFact(id, 'activity.textMaterial', '3', { title, savedAt: new Date(savedAt).toISOString(), text: '方向' }), purpose: grant,
+  });
+  const snap = indexRecordFlowSnapshot([
+    flowFact('c', 'content.asset', '1', { kind: 'concept', title: '速度' }),
+    material('old', NOW - 74 * 3600000), material('fresh', NOW - 1), material('absorbed', NOW - 2),
+    { ...flowFact('private', 'activity.textMaterial', '5', {
+      purposePreset: 'turn_only', get title(): string { throw new Error('读取私密标题'); },
+      get text(): string { throw new Error('读取私密正文'); },
+    }), purpose: grant },
+    flowFact('page', 'content.textbookPage', '2', { title: '讲义', basis: [{ id: 'c' }, { id: 'absorbed' }] }),
+  ], []);
+  const flow = extractMaintenanceInputFromFlow(snap, { currentDate: '2026-11-24', nowMs: NOW, lastRunTick: '5' });
+  expect(chooseTextbookMaintenanceTarget(snap, flow, false)).toMatchObject({ pageId: 'page', sourceIds: ['fresh', 'old'] });
+  expect(chooseTextbookMaintenanceTarget(snap, flow, false, undefined, new Set(['page']))).toBeUndefined();
+  expect(flow.recentSignals.map(s => s.id)).not.toContain('private');
 });

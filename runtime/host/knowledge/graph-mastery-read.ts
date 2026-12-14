@@ -44,7 +44,8 @@ import { asRecord, trimmedStr } from '@mangekyo/module-plan/views/validation';
 
 export const graphEvidenceReader = (
   tx: ReadTransaction, readers: ReturnType<typeof snapshotFactReaders>, use: string, check: ExternalSourceCheck,
-) => createExternalSourceReader(tx, { purpose: use, check, remoteOnly: true, base: readers(use, () => true) });
+  permits: (fact: FactSnapshot) => boolean = () => true,
+) => createExternalSourceReader(tx, { purpose: use, check, remoteOnly: true, base: readers(use, permits) });
 
 export async function readMotifPairs(tx: ReadTransaction, check: ExternalSourceCheck, pageId?: string) {
   const read = graphEvidenceReader(tx, snapshotFactReaders(tx), purpose, check);
@@ -83,10 +84,10 @@ export async function readMotifNotes(tx: ReadTransaction, { read, pairs }: PairC
 
 export async function readMasterySnapshot(
   tx: ReadTransaction, use: string, check: ExternalSourceCheck, asOf: string,
-  retentionUse = purpose, python?: Pick<PythonDeriverHost, 'derive'>,
+  retentionUse = purpose, python?: Pick<PythonDeriverHost, 'derive'>, permits?: (fact: FactSnapshot) => boolean,
 ) {
   const readers = snapshotFactReaders(tx);
-  const read = graphEvidenceReader(tx, readers, use, check);
+  const read = graphEvidenceReader(tx, readers, use, check, permits);
   const graphRaw = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, read, use, check, read.preloadFollowing));
   const paperQuestionsByConcept = await readPaperConceptQuestions(tx, read, isFactUnavailable);
   const graph = {

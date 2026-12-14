@@ -24,7 +24,7 @@ import {
   interventionLiftType, pickPlaybookRecall, playbookLiftMethod, playbookLiftSlotKey, statusFromLift,
 } from '@mangekyo/module-learner/views/playbook';
 import {
-  buildAuthoringBasis, textbookQuestionLimit, type AuthoringBasisInput, type AuthoringCandidateQuestion,
+  buildAuthoringBasis, recentFlowFragments, textbookQuestionLimit, type AuthoringBasisInput, type AuthoringCandidateQuestion,
 } from '@mangekyo/module-learner/views/authoring-basis';
 import { witness } from '@mangekyo/module-learner/views/memory-evidence';
 import { arr as asList, DAY_MS, rec as asRec, str } from '@mangekyo/module-learner/views/mastery';
@@ -671,16 +671,19 @@ export async function loadAuthoringBasis(
   tx: ReadTransaction, input: LoadAuthoringBasisInput, maySend: (fact: FactSnapshot) => boolean,
 ) {
   const anchorIds = [...new Set([...(input.conceptId ? [input.conceptId] : []), ...(input.conceptIds ?? [])])];
-  const [{ snap, snapshots }, heldFactIds, assembledContext, { items: crystals }, craft] = await Promise.all([
-    loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'teaching', maySend }),
-    listMemoryHolds(tx),
+  const heldFactIds = await listMemoryHolds(tx);
+  const learningAsOfMs = Date.now();
+  const [{ snap, snapshots }, assembledContext, { items: crystals }, craft] = await Promise.all([
+    loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'teaching', maySend, learningAsOfMs, excludedIds: heldFactIds }),
     assembleTeachingContext(tx, input.surface ?? 'copilot', maySend, { ...(input.topic ? { query: input.topic } : {}), anchorIds }),
     readMisconceptions(tx, maySend, anchorIds),
     input.includeCraftPlaybooks
       ? collectCraftPlaybookSignals(tx, 'teaching', maySend, anchorIds) : Promise.resolve({ playbooks: [], facts: [] }),
   ]);
+  const recent = input.mode === 'full' && anchorIds.length ? recentFlowFragments(snap, learningAsOfMs, heldFactIds) : undefined;
+  const prioritySourceIds = anchorIds.flatMap(id => recent?.get(id)?.map(item => item.id) ?? []);
   const context = buildAuthoringBasis({
-    ...input, snap, heldFactIds, misconceptions: crystals,
+    ...input, snap, heldFactIds, misconceptions: crystals, prioritySourceIds,
     assembledContext,
   });
   const witnessIds = new Set(context.witnessFactIds);

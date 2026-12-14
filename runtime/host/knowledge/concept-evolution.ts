@@ -1,6 +1,6 @@
 import {
   factId, isFactUnavailable, isRecord, readable, readFactRevHistory, readFactsWithRevs, type ExternalSourceCheck,
-  type FactId, type FactReadOptions, type ReadTransaction, type snapshotFactReaders,
+  type FactId, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { isSourceFactId } from '@mangekyo/module-activity/views/source-values';
 import { readConceptAttemptEvidence, readPaperConceptQuestions } from '@mangekyo/module-activity/views/concept-evidence';
@@ -13,7 +13,7 @@ import { readBlockAnnotations } from '@mangekyo/module-content/views/textbook-el
 import { textbookPageFrom, textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { shelfExcerpt } from '@mangekyo/module-content/views/textbook-view';
 import { materialType } from '@mangekyo/module-content/views/text-material';
-import { createExternalSourceReader } from '../core/external-source-host.ts';
+import { type conceptTeachingReader, readHomedGroups } from './recent-fragments.ts';
 import { extractPassageBlocks } from './bus-surface.ts';
 import { createKnowledgeGraphAccess } from './source-read.ts';
 
@@ -113,20 +113,16 @@ function sourceEvidence(title: string, link: EvolutionLink, meta?: Metadata, his
 
 /** Storage permits looking up a record, not deriving an understanding from it. Reopen the whole path for teaching. */
 export async function readConceptEvolution(
-  tx: ReadTransaction, readers: ReturnType<typeof snapshotFactReaders>, check: ExternalSourceCheck, requirePurpose: string,
+  tx: ReadTransaction, reader: Awaited<ReturnType<typeof conceptTeachingReader>>, check: ExternalSourceCheck, asOfMs: number,
 ) {
   const purpose = 'teaching';
-  const authorized = readers(purpose, fact => permitsConceptEvidence(fact, fact.value));
-  const base = {
-    ...authorized,
-    fact: (id: FactId, options: FactReadOptions) => authorized.fact(id, { ...options, requirePurpose }),
-  };
-  const read = createExternalSourceReader(tx, { purpose, base, check, remoteOnly: true });
+  const { read } = reader;
   const graph = await readAuthorizedKnowledgeGraph(tx, {
     ...createKnowledgeGraphAccess(tx, read, purpose, check), evolutionEvidence: true,
   });
   const result = new Map<FactId, ConceptEvolutionCompression>();
-  if (!graph.evolutionLinks || !graph.nodes.length) return result;
+  const projection = { evolution: result, groups: await readHomedGroups(graph, reader, asOfMs) };
+  if (!graph.evolutionLinks || !graph.nodes.length) return projection;
   const ids = new Set([...graph.evolutionLinks.values()].flatMap(links => links.map(link => link.fact.ref.id)));
   const metadata = new Map<FactId, Metadata>();
   for (const row of ids.size ? await readFactsWithRevs(tx, { ids: [...ids], purpose }) : []) {
@@ -187,5 +183,5 @@ export async function readConceptEvolution(
     }
     result.set(node.id, projectConceptEvolutionCompression(node.title, evidence));
   }
-  return result;
+  return projection;
 }
