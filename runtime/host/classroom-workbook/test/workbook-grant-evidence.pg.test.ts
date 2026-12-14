@@ -1,9 +1,14 @@
 import { expect, vi } from 'vitest';
 import { factId, isFactUnavailable, revisionsOnlyChangeGrants, type Db, type Revision } from '@mangekyo/kernel/host-api';
 import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
+import * as reader from '@mangekyo/module-activity/views/workbook-evidence-reader';
+import { WorkbookEvidenceError } from '@mangekyo/module-activity/views/workbook-read-helpers';
+import { workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
+import * as mastery from '@mangekyo/module-learner/views/textbook-mastery';
 import { createPythonDeriverHost } from '@mangekyo/python-deriver';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
-import { displayPaperItems, mutateFactAccess, simpleQuestionAsset, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
+import { displayPaperItems, mutateFactAccess, seedRubricAssessment, simpleQuestionAsset, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { personalTakeaways } from '../../knowledge/personal-takeaways.ts';
@@ -44,17 +49,119 @@ async function fixture(db: Db) {
   return { activity, content, plan, send, host, workbook, now, question, paper, submit, evidence };
 }
 
+async function createPage(send: Awaited<ReturnType<typeof fixture>>['send']) {
+  const page = { learner: studioLearner, id: id('page') };
+  await send('content.createTextbookPage', 'page', {
+    id: page.id, clientEditSeq: 0, purpose: ['storage', 'teaching'],
+    page: { title: topic, blocks: [{ id: 'b', parentId: null, body: { kind: 'text', text: topic } }] },
+  }, 'teaching');
+  return page;
+}
+
+studioPgTest('MAN-364 无正式判分的单题反复授权，原教材正文、雷区和历史版始终可读', async db => {
+  const { content, send, workbook, paper, submit } = await fixture(db);
+  const target = id('rubric-paper'), attemptId = id('partial');
+  const item = {
+    id: 'q1', kind: 'rubric', prompt: '说明移项步骤', rubric: '说明等式性质', rubricVersion: workbookRubricVersion, conceptIds: [conceptId],
+  };
+  const answer = '只写出第一步';
+  await send('activity.saveWorkbookPaper', 'rubric', { id: target, data: { ...paper, questions: [item] } });
+  await submit('partial', target, answer);
+  await seedRubricAssessment(db, { paperId: target, attemptId, questionId: item.id, rubric: item.rubric, verdict: 'partial' });
+  expect((await workbook.get(target)).attempts).toMatchObject([{ assessments: [{ verdict: 'partial' }] }]);
+  const page = await createPage(send);
+  const python = createPythonDeriverHost();
+  const textbook = openTextbook(db, content, { async onFactsChanged() {} }, { python, backtrace: () => async () => null });
+  const server = await startStudioHttp(db, { textbook });
+  const api = studioJsonApi(server.origin);
+  const get = (suffix = '') => api('GET', `/api/textbooks/${page.id}${suffix}`);
+  try {
+    await textbook.linkConcept({ ...page, requestId: id('link'), conceptId, blockId: 'b' });
+    const body = { id: page.id, rev: 1, blocks: [{ body: { text: topic } }] };
+    const masteryPulse = { blocks: [{ concepts: [{ conceptId, state: 'unknown', reason: 'unavailable' }] }] };
+    for (const [index, enabled] of [true, false, true, false].entries()) {
+      await workbook.setTeaching(target, attemptId, { paperRev: index + 1, attemptRev: index + 1, enabled });
+      const history = await get('?rev=1');
+      expect(history).toMatchObject({ status: 200, body });
+      for (let read = 0; read < 2; read++) {
+        const [latest, mines] = await Promise.all([get(), get('/minefield')]);
+        expect(latest).toMatchObject({ status: 200, body: { ...body, masteryPulse } });
+        expect(mines).toMatchObject({ status: 200, body: { minefield: { pitfalls: [], thoughtPins: [], mistakeCrystals: [] } } });
+        if (!enabled) {
+          const output = JSON.stringify([history.body, latest.body, mines.body]);
+          for (const secret of [target, attemptId, item.prompt, item.rubric, answer]) expect(output).not.toContain(secret);
+        }
+      }
+    }
+  } finally {
+    await server.close();
+    await python.close();
+  }
+});
+
+studioPgTest('MAN-364 无关概念自检题只记遗漏，保留正式判分证据并传递意外错误', async db => {
+  const { send, content, question, paper, submit, workbook } = await fixture(db);
+  const page = await createPage(send);
+  const source = { id: id('source'), rev: 1, accessEpoch: '0' };
+  await send('content.saveQuestion', 'source', {
+    id: source.id, purpose: 'teaching', asset: simpleQuestionAsset(topic, question.prompt),
+  }, 'teaching');
+  const concept = { id: conceptId, rev: 1, accessEpoch: '0' };
+  await send('content.createKnowledgeEdge', 'target', { id: id('target'), purpose: 'teaching', edge: {
+    kind: 'targets_concept', scope: topic, sourceUses: [source, concept],
+    from: { kind: 'question', sourceUse: source }, to: { kind: 'concept', sourceUse: concept },
+  } }, 'teaching');
+  const items = {
+    self: { ...question, prompt: '无关题', selfCheck: true, conceptIds: [id('other')] },
+    formal: { ...question, sourceQuestionRef: { id: source.id, rev: 1 } },
+  };
+  for (const [key, item] of Object.entries(items)) {
+    const target = id(key + '-paper');
+    await send('activity.saveWorkbookPaper', key + '-paper', { id: target, data: { ...paper, questions: [item] } });
+    await displayPaperItems(workbook, target, 1, ['q1']);
+    await submit(key, target, '2');
+    await workbook.setTeaching(target, id(key), { paperRev: 1, attemptRev: 1, enabled: true });
+  }
+  const python = createPythonDeriverHost();
+  const textbook = openTextbook(db, content, { async onFactsChanged() {} }, { python, backtrace: () => async () => null });
+  const projection = vi.spyOn(mastery, 'projectTextbookMastery');
+  const open = vi.spyOn(reader, 'openRetentionTarget');
+  const evidence = vi.spyOn(reader, 'readWorkbookEvidence');
+  try {
+    await textbook.linkConcept({ ...page, requestId: id('link'), conceptId, blockId: 'b' });
+    await textbook.get(page);
+    const batch = projection.mock.lastCall?.[1];
+    expect(batch?.slice.omissions).toContainEqual(expect.objectContaining({
+      ref: expect.objectContaining({ id: id('self') }), reason: 'ineligible',
+    }));
+    expect(batch?.slice.events.some(event => event.ref === id('self'))).toBe(false);
+    expect(batch?.completeConceptIds).toBeUndefined();
+    expect(batch?.anchors).toMatchObject([{ submission: { id: id('formal') }, question: { id: source.id } }]);
+    await expect(evidence.mock.results.at(-1)?.value).resolves.toMatchObject({
+      observation: { submission: { id: id('formal') }, result: 'correct' },
+    });
+    for (const error of [Object.assign(new Error(), { reason: 'ineligible' }), new WorkbookEvidenceError('missing', '')]) {
+      open.mockRejectedValueOnce(error);
+      await expect(textbook.get(page)).rejects.toBe(error);
+    }
+    const mismatch = new WorkbookEvidenceError('ineligible', '');
+    evidence.mockRejectedValueOnce(mismatch);
+    await expect(textbook.get(page)).rejects.toBe(mismatch);
+  } finally {
+    evidence.mockRestore();
+    open.mockRestore();
+    projection.mockRestore();
+    await python.close();
+  }
+});
+
 studioPgTest('MAN-350 / MAN-360 练习册无概念参数时新旧口诀只回流至本人，暂缓或撤回后三处同步消失', async db => {
   const { activity, content, plan, send, submit, host } = await fixture(db);
   const [companion] = await loadStudioTestModules('companion');
   const claims = studioTestCommands(db, [companion], id, 'storage');
   const hold = (target: string, held: boolean) =>
     claims.send('companion.setMemoryHold', `hold-${target}-${held}`, { target, held });
-  const page = { learner: studioLearner, id: id('page') };
-  await send('content.createTextbookPage', 'page', {
-    id: page.id, clientEditSeq: 0, purpose: ['storage', 'teaching'],
-    page: { title: topic, blocks: [{ id: 'b', parentId: null, body: { kind: 'text', text: topic } }] },
-  }, 'teaching');
+  const page = await createPage(send);
   await submit('earlier');
   await submit('first');
   const takeaways = openTakeaway(db, activity);
