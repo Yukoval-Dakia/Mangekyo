@@ -1,5 +1,5 @@
 import type { JsonObject } from '@mangekyo/contracts';
-import type { MkxElement, MkxSlot, SimState } from '@mangekyo/contracts/presentation';
+import type { MkxElement, MkxOptions, MkxSlot, SimState } from '@mangekyo/contracts/presentation';
 import { isRecord, readStringList, type StructuredBankAnswerRow } from '../../shared/safe-values.ts';
 import { raw, text, type Scene, type Values } from './bindings.ts';
 
@@ -10,6 +10,7 @@ export type MkxAnswer =
   | { kind: 'structured'; value: JsonObject };
 
 export interface CaptureProps {
+  mode?: MkxOptions['mode'];
   choiceLabels?: ReadonlyMap<string, string>;
   declaredSlots?: readonly MkxSlot[];
   slotValues?: readonly StructuredBankAnswerRow[] | Readonly<Record<string, MkxAnswer>>;

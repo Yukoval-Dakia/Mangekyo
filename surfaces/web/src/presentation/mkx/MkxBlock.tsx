@@ -19,7 +19,6 @@ import { usePresetTransition } from './transition.ts';
 import './mkx.css';
 
 export interface MkxBlockProps extends CaptureProps, MkxMetadata {
-  mode?: MkxOptions['mode'];
   textOnly?: boolean;
   source: string;
   streaming?: boolean | undefined;

@@ -54,3 +54,16 @@ it('作答必须完全匹配槽位，禁止越权跳过，快速核验未命中�
   expect(evaluateResponse(fast, { answers: answer('四') }).outcome).toBe('correct');
   expect(evaluateResponse(fast, { answers: answer('五') }).outcome).toBe('unknown');
 });
+
+it('MAN-368 仅从可见题干生成摘要，保留给定关系和参照，不取独立补述或隐藏内容', () => {
+  const given = '已知两条线段等长，左端点为 O (30,50)。';
+  const task = '过 O 作一条垂线，依次输入起点和终点。';
+  const promptMkx = `<Stack><Card title="${given}">${task}</Card><Card visible={0}>隐藏文本</Card>
+    <Stage><Point x={30} y={50}/><DrawLayer bindSlot="x" tools="segment"/></Stage></Stack>`;
+  const input = { promptMkx, slots: [{ ...slot, fields: [{ path: '', kind: 'structured' }] }], intent: 'probe' };
+  for (const fallback of [undefined, '终点取 (30,80)。']) {
+    expect(parseLearnerPrompt({ ...input, fallback }).fallback).toBe(given + ' ' + task);
+  }
+  const bare = '<InputSlot bindSlot="x" inputKind="text"/>';
+  expect(() => parseLearnerPrompt({ ...prompt, promptMkx: bare })).toThrow();
+});

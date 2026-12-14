@@ -27,24 +27,33 @@ const context = { round: 0, step: 1, callId: 'ask', priorRead: Promise.resolve()
 const slots = (path?: unknown, kind = 'text') => [{ slotId: 's', fields: [{ kind, ...(path !== undefined && { path }) }] }];
 const value = { kind: 'text', value: '私有样本' };
 const args = {
-  promptMkx: '<InputSlot bindSlot="s" inputKind="text"/>', fallback: '请给出一个例子。', intent: 'micro_check',
+  promptMkx: '<Stack>请给出一个例子。<InputSlot bindSlot="s" inputKind="text"/></Stack>', fallback: '请给出一个例子。', intent: 'micro_check',
   slots: slots(), check: { evaluator: 'discrete', criteria: [{ slotId: 's', value }] },
 };
 
 it('MAN-345 工具示例可直接调用，省略路径和版本时保存规范检查点，不改写原参数', async () => {
   const agent = interaction();
   const { tool } = agent;
-  const example = JSON.parse(tool.description.split('\n').at(-1)!);
   expect(tool.maxCallsPerTurn).toBe(2);
-  expect(validateToolSpecArgs(tool, example)).toBeNull();
-  expect(await tool.execute(example, context)).toMatchObject({ kind: 'suspended', checkpoint: example });
+  const examples = tool.description.split('\n').filter(line => line.startsWith('{'));
+  expect(examples.length).toBeGreaterThan(0);
+  for (const line of examples) {
+    const example = JSON.parse(line);
+    expect(validateToolSpecArgs(tool, example)).toBeNull();
+    expect(await tool.execute(example, context)).toMatchObject({ kind: 'suspended', checkpoint: example });
+  }
   const original = structuredClone(args);
+  const poisoned = await tool.execute({ ...args, fallback: '额外结论' }, context);
+  expect(JSON.stringify(poisoned)).not.toContain('额外结论');
+  expect(await tool.execute({ ...args, promptSummary: '私有样本' }, context)).toMatchObject({ isError: true });
+  expect(poisoned).toMatchObject({ kind: 'suspended', checkpoint: { promptSummary: args.fallback } });
   expect(validateToolSpecArgs(tool, args)).toBeNull();
   agent.bindState(() => ({ round: 1 }));
   const answers = [{ slotId: 's', path: '', value }];
-  const canonical = { ...args, slots: [{ ...slots('')[0], schemaVersion: '1' }], check: { ...args.check, criteria: answers } };
+  const { fallback, ...input } = args;
+  const canonical = { ...input, slots: [{ ...slots('')[0], schemaVersion: '1' }], check: { ...args.check, criteria: answers } };
   expect(await tool.execute(args, context)).toEqual(expect.objectContaining({
-    kind: 'suspended', checkpoint: { prompt: canonical, turnState: { round: 1 } },
+    kind: 'suspended', checkpoint: { prompt: { ...canonical, promptSummary: fallback }, turnState: { round: 1 } },
   }));
   expect(args).toEqual(original);
   expect(evaluateResponse(parseLearnerPrompt(canonical), { answers }).outcome).toBe('correct');
@@ -52,7 +61,7 @@ it('MAN-345 工具示例可直接调用，省略路径和版本时保存规范�
 
 it('显式 bindPath 与字段和核验严格匹配，保留 RFC 6901 转义', async () => {
   const path = '/a~1b/~0';
-  const promptMkx = '<InputSlot bindSlot="s" bindPath="/a~1b/~0" inputKind="text"/>';
+  const promptMkx = '<Stack>请给出一个例子。<InputSlot bindSlot="s" bindPath="/a~1b/~0" inputKind="text"/></Stack>';
   const check = { evaluator: 'discrete', criteria: [{ slotId: 's', path, value }] };
   const result = await interaction().tool.execute({ ...args, promptMkx, check, slots: slots(path) }, context);
   expect(result).toMatchObject({ kind: 'suspended', checkpoint: { slots: slots(path), check } });

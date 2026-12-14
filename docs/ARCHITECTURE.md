@@ -492,6 +492,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
   应用壳用 `data-calm-deescalate` 关闭动效，暂停期间 `surfaces/web/src/shared/cloud-tts.ts` 的共享播放器也停止朗读和预取。
 
 **MAN-299 即时追问**　同伴、教材追问和课堂聊天共用 `ask_learner`。每回合最多挂起两次。
+MAN-368 在 MKX 校验和绑定检查后从常显题干生成公开摘要，旧调用的独立 fallback 不参与生成。
+图形、精简、辅助说明和回执共用题设。出题时把已知条件、参照物、操作和任务写入题干，待判断关系和评分依据留在私有侧。
 MAN-367 复用第 6 项 MKX 校验器的枚举规则，仅将已核准的标签、属性和建议值带入 `invalid_args`。
 同伴按第 2 项的回合调用计数限制追问，失败耗尽次数后撤下工具，改用纯文字续讲。
 会话 SSE 的 `interaction_prompt` 只公开题面与作答位。由 MKX 捕获后，通过 `POST /api/interactions/:checkId/respond` 提交或跳过。

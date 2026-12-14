@@ -5,7 +5,8 @@ import {
 import { fitsAssessmentAnswerBudget } from '@mangekyo/module-content/views/assessment-budget';
 import { choice } from '@mangekyo/module-content/views/parse';
 import {
-  forbiddenMkxAssessmentText, validateMkxAssessmentBindings, validateMkxSource, type MkxAttributeRepair,
+  forbiddenMkxAssessmentText, mkxSummary, validateMkxAssessmentBindings, validateMkxSource,
+  type MkxAttributeRepair, type MkxNode,
 } from '@mangekyo/presentation-runtime/mkx';
 import { matchesFrozenValue } from '../slots/workbook/question-scoring.ts';
 import { answerValue } from './assessment-values.ts';
@@ -51,7 +52,34 @@ export function classroomCheckSummary(prompt: string, title: string) {
   return '课堂随堂练习';
 }
 
-type PromptIssue = 'fieldPath' | 'criterionPath' | 'slots' | 'binding' | 'markup' | 'unsafe' | 'fallback' | 'check' | 'conceptIds';
+// Only unconditional, visible prose can supply the shared question. In particular,
+// never flatten a hidden branch, a control's value, an expression or a simulation.
+function promptSummary(nodes: readonly MkxNode[]) {
+  const parts: string[] = [];
+  const placeholders: string[] = [];
+  function visit(children: readonly MkxNode[], root = false) {
+    for (const node of children) {
+      if (node.kind === 'text' && !root) {
+        if (node.text.trim()) parts.push(node.text.trim());
+        continue;
+      }
+      if (node.kind !== 'element' || node.attrs.visible !== undefined) continue;
+      const { tag, attrs } = node;
+      if (tag === 'InputSlot' && typeof attrs.placeholder === 'string') placeholders.push(attrs.placeholder);
+      if (!['Stack', 'Row', 'Split', 'Grid', 'Card', 'Callout', 'Timeline'].includes(tag)) continue;
+      if (tag === 'Card' || tag === 'Callout') {
+        for (const attr of [attrs.title ?? attrs.label, attrs.subtitle]) {
+          if (typeof attr === 'string') parts.push(attr);
+        }
+      }
+      visit(node.children);
+    }
+  }
+  visit(nodes, true);
+  return summary(mkxSummary((parts.length ? parts : placeholders).join(' ')));
+}
+
+type PromptIssue = 'stem' | 'fieldPath' | 'criterionPath' | 'slots' | 'binding' | 'markup' | 'unsafe' | 'fallback' | 'check' | 'conceptIds';
 
 export class LearnerPromptError extends Error {
   constructor(readonly issue: PromptIssue, readonly repair?: MkxAttributeRepair) {
@@ -74,7 +102,8 @@ function promptCheck(raw: unknown, slots: readonly AnswerSlot[]) {
   return { evaluator, ...(evaluator !== 'none' && criteria && { criteria }) };
 }
 
-export function parseLearnerPrompt(input: unknown) {
+// The second argument belongs to the host, outside the model's tool arguments.
+export function parseLearnerPrompt(input: unknown, publicSummary?: unknown) {
   const row = strictRecord(input, '即时追问', ['promptMkx', 'slots', 'intent', 'conceptIds', 'fallback', 'skippable', 'check']);
   const promptMkx = parsePart('markup', () => nonEmptyText(row.promptMkx, '追问'));
   const slots = parsePart('slots', () => assessmentSlots(row.slots));
@@ -94,9 +123,14 @@ export function parseLearnerPrompt(input: unknown) {
   }
   if (!validated.doc.complete) throw new LearnerPromptError('markup');
   if (!validateMkxAssessmentBindings(validated.doc, slots).ok) throw new LearnerPromptError('binding');
+  // Old tool calls still carry a draft. Validate its format but never publish it.
+  if (row.fallback !== undefined) parsePart('fallback', () => summary(row.fallback));
   if (row.skippable !== undefined && typeof row.skippable !== 'boolean') invalid();
   return {
-    promptMkx, slots, fallback: parsePart('fallback', () => summary(row.fallback)),
+    promptMkx, slots,
+    fallback: publicSummary === undefined
+      ? parsePart('stem', () => promptSummary(validated.doc.children))
+      : parsePart('fallback', () => summary(publicSummary)),
     skippable: row.skippable !== false && validated.skippable !== false,
     intent: choice(row.intent, intents, '意图'), conceptIds: parsePart('conceptIds', () => concepts(row.conceptIds ?? [])),
     check: parsePart('check', () => promptCheck(row.check, slots)),
