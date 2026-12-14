@@ -5,7 +5,7 @@ import {
   completeVisionIntakeCommand, correctIntakeCommand, correctIntakeInput, enableIntakeLearningCommand,
   intakeDocument, intakeFactType, intakeFileLimit, intakeFilename, intakeMultiPageBodyLimit, intakeOriginal,
   intakePreset, intakePurposes, intakeResearchPermission, intakeRetention, intakeTextLimit, intakeTitle,
-  learnerNoteText, materialType, maxIntakePhotoPages, retainedWithoutExtraction, retryVisionIntakeCommand,
+  isSealedIntake, learnerNoteText, materialType, maxIntakePhotoPages, retainedWithoutExtraction, retryVisionIntakeCommand,
   retryVisionIntakeInput, setIntakeResearchCommand, type IntakeExtraction, type IntakeOriginal, type IntakePageOriginal,
 } from './intake-document.ts';
 import { adaptPublicLinkSource } from './extraction-pipeline.ts';
@@ -165,6 +165,9 @@ export function prepareIntakeLink(input: IntakeCaptureInput, recordedAt: string)
     throw new IntakeInputError('invalid', '请粘贴一个有效的公开链接。');
   }
   const title = intakeTitle(input.title, parsed.hostname);
+  if (isSealedIntake(title) && purposePreset !== 'save_only') {
+    throw new IntakeInputError('invalid', '考后封存件请先选择仅保存，再从原件详情核对用途。');
+  }
   const envelope = adaptPublicLinkSource({ title, url, recordedAt });
   const purpose = purposePreset === 'learning' ? ['storage', 'teaching'] : [...intakePurposes(purposePreset)];
   return { requestId, purposePreset, url, title, command: { id, purpose, envelope } };

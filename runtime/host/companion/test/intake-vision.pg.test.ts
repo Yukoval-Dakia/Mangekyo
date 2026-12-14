@@ -364,6 +364,49 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     expect((await intake.metadata(receipt.id)).retryableVisionPages).toEqual([2]);
   });
 
+  it('封存链接在交入和重放前限制为仅保存，普通链接学习授权不代替网页读取确认', async () => {
+    const title = '　【考后封存】复盘　', url = 'https://example.org/review', mediaType = 'text/uri-list';
+    const deletionWatermark = await watermark();
+    const raw = (requestId: string, purposePreset: string) => fetch(origin + '/api/intake', {
+      method: 'POST', body: url, headers: {
+        'content-type': mediaType, 'x-request-id': requestId, 'x-deletion-watermark': deletionWatermark,
+        'x-title': Buffer.from(title).toString('latin1'), 'x-intake-purpose-preset': purposePreset,
+      },
+    });
+    const form = (requestId: string, purposePreset?: string, name = title) =>
+      postForm('/api/intake', uploadForm({ requestId, purposePreset, title: name, deletionWatermark },
+        [{ filename: 'link.uri', mediaType, content: url }]));
+    const state = async () => (await db.query<{ revisions: number; jobs: string; effects: string }>(`
+      SELECT (SELECT count(*)::int FROM fact_revs) AS revisions, (SELECT count(*) FROM work) AS jobs,
+        (SELECT count(*) FROM effects) AS effects`)).rows[0]!;
+    const checkSource = async (id: string, purpose: string[]) => {
+      const { rows } = await db.query(`SELECT f.purpose, r.purpose AS initial, r.data->'urlReadConfirmed' AS confirmed
+        FROM facts f JOIN fact_revs r ON f.id=r.fact_id AND f.learner_id=r.learner_id
+        WHERE f.id=$1 AND f.type='capture.source'`, [id]);
+      expect(rows).toEqual([{ purpose, initial: purpose, confirmed: null }]);
+    };
+    const before = await state();
+    expect((await raw('link-learning', 'learning')).status).toBe(400);
+    expect((await form('link-turn', 'turn_only')).response.status).toBe(400);
+    expect((await raw('link-ephemeral', 'ephemeral_24h')).status).toBe(400);
+    expect(await state()).toEqual(before);
+    const { response, receipt } = await form('link-saved');
+    expect(response.status).toBe(201);
+    expect(receipt).toMatchObject({ title: title.trim(), text: url, teaching: false, purposePreset: 'save_only',
+      captureReceipt: { canUpgradeToLearning: false } });
+    const replay = await raw('link-saved', 'save_only');
+    expect(replay.status).toBe(201);
+    expect(await replay.json()).toEqual(receipt);
+    expect((await raw('link-saved', 'learning')).status).toBe(400);
+    expect(await (await fetch(origin + '/api/materials/' + receipt.id)).json()).toEqual(receipt);
+    await checkSource(receipt.id, ['storage']);
+    const ordinary = await form('link-ordinary', 'learning', '复盘');
+    expect(ordinary.receipt).toMatchObject({ teaching: true, purposePreset: 'learning' });
+    expect((await form('link-ordinary', 'save_only', '复盘')).response.status).toBe(409);
+    await checkSource(ordinary.receipt.id, ['storage', 'teaching']);
+    expect(await state()).toEqual({ ...before, revisions: before.revisions + 2 });
+  });
+
   it('题库连带授权不能解封来源，冲突不改原件或文档', async () => {
     const [capture, content, activity] = await loadStudioTestModules('capture', 'content', 'activity');
     const saved = await intake.capture({ requestId: 'sealed-source', deletionWatermark: await watermark(),
