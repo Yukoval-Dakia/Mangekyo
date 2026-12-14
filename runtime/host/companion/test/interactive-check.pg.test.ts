@@ -2,7 +2,7 @@ import { expect, vi } from 'vitest';
 import { acknowledgeStartedWork, relayPending, type WorkDeliveryLane } from '../../../../kernel/src/work/index.ts';
 import { createToolResultArchive } from '@mangekyo/executor-agent-platform';
 import { currentPrompt, learnerInteraction } from '../interactions.ts';
-import { blockWorkForSlot, createAgentCheckpointStore, requestWork, type Db } from '@mangekyo/kernel/host-api';
+import { blockWorkForSlot, createAgentCheckpointStore, readLearnerClock, requestWork, type Db } from '@mangekyo/kernel/host-api';
 import { responseFrame, sseResponse, toolCall } from '../../../../executors/teaching/test/chat.ts';
 import { confirmedTeachingMethod, learningToolsMethod, slotType, stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
@@ -17,6 +17,7 @@ import { mutateFactAccess, seedStudioFact, studioPgTest } from './fixtures/studi
 import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from './modules.ts';
 import { validateJsonSchemaArgs } from '@mangekyo/contracts/agent-harness';
 import { displayArtifactSchema, mountArtifact } from '../../classroom-workbook/presentation-store.ts';
+import { createStudioCritiqueRoutePack } from '../../knowledge/studio-critique-routes.ts';
 import { openCarePause } from '../../core/care-pause.ts';
 
 const answers = [{ slotId: 's', path: '', value: { kind: 'text', value: '四' } }];
@@ -104,7 +105,7 @@ async function openInteraction(db: Db, ask: (
   await prepareSessionEvents(db);
   const stop = await listenForSessionEvents(db, () => new pg.Client({ connectionString: testDatabaseUrl }));
   const studio = await openStudio(db, activity);
-  const { origin, close } = await startStudioHttp(db, {}, { sessions: studio });
+  const { origin, close } = await startStudioHttp(db, { routePacks: [createStudioCritiqueRoutePack({ db })] }, { sessions: studio });
   const api = studioJsonApi<{ id: string; currentTurnId: string }>(origin);
   const actualFetch = globalThis.fetch;
   const results = new Map<string, string>();
@@ -146,6 +147,49 @@ async function openInteraction(db: Db, ask: (
   }
   return { activity, api, origin, results, canAsk, runWorker, start, respond, dispose, route, config };
 }
+
+studioPgTest('MAN-400 演练建议只读，夜间与照护暂停不启动会话，直接求助仍能收到回复', async db => {
+  const { api, start, dispose, canAsk } = await openInteraction(db, round => '分步答复' + round);
+  try {
+    const clock = () => studioHost(db).snapshot(tx => readLearnerClock(tx));
+    const check = async (zone: string, blockedReason: string | null, overriddenByLearner = false) => {
+      const before = await clock();
+      const path = '/api/learner/autonomy-readiness?timeZone=' + zone + '&hour=12&override=full_support';
+      expect(await api('GET', path)).toMatchObject({ status: 200, body: {
+        decision: { safetyFallbackReason: overriddenByLearner ? 'learner_override' : blockedReason, overriddenByLearner },
+        soloFlight: { state: blockedReason ? 'blocked' : 'candidate', blockedReason, active: false, assistantMuted: false, startedAt: null },
+      } });
+      expect(await clock()).toEqual(before);
+    };
+    vi.setSystemTime(new Date('2026-06-15T13:15:00Z'));
+    await check('UTC', null);
+    await check('UTC', null);
+    await check('Asia/Tokyo', 'tired_night');
+    expect(canAsk).toHaveLength(0);
+    const ask = async (index: number) => {
+      const id = await start('direct-help-' + index, '请帮我看看下一步怎么做');
+      expect(await getSession(db, id)).toMatchObject({ status: 'ready', turns: [{ message: '分步答复' + index }] });
+    };
+    const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    vi.setSystemTime(new Date(2026, 5, 15, 22, 15));
+    await check(local, 'tired_night');
+    await ask(0);
+    vi.setSystemTime(new Date(2026, 5, 16, 12));
+    const [companion] = await loadStudioTestModules('companion');
+    const gate = openCarePause(db, companion);
+    await gate.pause('pause-400');
+    await check('UTC', 'care_paused');
+    await check('Asia/Tokyo', 'care_paused');
+    await ask(1);
+    await gate.resume();
+    const support = await api('PUT', '/api/me/persona', { temporaryFullSupport: true });
+    expect(support.body).toMatchObject({ temporaryFullSupportActive: true });
+    await check(local, null, true);
+    expect((await api('GET', '/api/me/persona')).body).toMatchObject({ revision: 1, temporaryFullSupportActive: true });
+    await ask(2);
+    expect(canAsk).toHaveLength(3);
+  } finally { await dispose(); }
+});
 
 studioPgTest('MAN-377 历史和事件流区分截断、未确认调用和关闭工作区', async db => {
   let length = true, continued = false;

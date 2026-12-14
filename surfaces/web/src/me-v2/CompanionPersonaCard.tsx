@@ -30,13 +30,19 @@ export function CompanionPersonaCard() {
       setPersona(res.persona);
       setAddress(res.persona.addressAs);
     }).catch(() => { if (!controller.signal.aborted) setError('暂时无法读取称呼和陪伴设置。'); });
-    void api<AutonomyResponse>('/learner/autonomy-readiness', options).then(res => {
-      if (!controller.signal.aborted) setReadiness(res.decision?.readiness);
-    }).catch(() => {});
     return () => controller.abort();
   }, []);
 
   const until = persona?.temporaryFullSupportUntil;
+  useEffect(() => {
+    if (until) return;
+    const controller = new AbortController();
+    const zone = encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+    void api<AutonomyResponse>(`/learner/autonomy-readiness?timeZone=${zone}`, { signal: controller.signal, cache: 'no-store' }).then(res => {
+      if (!controller.signal.aborted) setReadiness(res.decision?.readiness);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [until]);
   useEffect(() => {
     if (!until) return;
     const timer = setTimeout(() => {

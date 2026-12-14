@@ -40,7 +40,6 @@ export type CraftFirstHelpSlice = {
   readonly enabled: boolean;
   readonly tactic: string | null;
   readonly prompt: string;
-  readonly escapeActionLabel: '试过了，讲下一步';
   readonly zeroPenalty: true;
 };
 export type SelfCheckFlawInput = {
@@ -55,17 +54,7 @@ export type SelfCheckLensCard = {
   readonly location: string;
   readonly veiledPrompt: string;
   readonly durationSeconds: 15;
-  readonly revealActionLabel: '直接看批改';
   readonly zeroPenalty: true;
-};
-export type SoloFlightSession = {
-  readonly active: boolean;
-  readonly domain: string;
-  readonly durationMinutes: number;
-  readonly startedAt: string | null;
-  readonly assistantMuted: boolean;
-  readonly exitActionLabel: '随时切回陪伴';
-  readonly blockedReason: SafetyFallbackReason | null;
 };
 export type MetacognitiveEvent = { readonly claimedMastered: boolean; readonly nextIndependentCorrect: boolean };
 export type MetacognitiveCalibration = {
@@ -135,7 +124,6 @@ export function buildCraftFirstHelpSlice(decision: AutonomyFadingDecision, craft
     enabled,
     tactic: enabled ? tactic : null,
     prompt: enabled ? `先试试你手艺单里这一招：「${tactic}」` : '这一步我陪你直接拆开来看。',
-    escapeActionLabel: '试过了，讲下一步',
     zeroPenalty: true,
   };
 }
@@ -150,32 +138,17 @@ export function selectSelfCheckLensItems(flaws: readonly SelfCheckFlawInput[]): 
       location: flaw.location,
       veiledPrompt: `15 秒自检镜头（${flaw.location}）：${flaw.promptHint}`,
       durationSeconds: 15,
-      revealActionLabel: '直接看批改',
       zeroPenalty: true,
     }));
 }
 
-export function createSoloFlightSession(input: {
-  readonly domain: string;
-  readonly durationMinutes: number;
-  readonly nowIso: string;
-  readonly guard: AutonomyGuardState;
-}): SoloFlightSession {
-  const blockedReason: SafetyFallbackReason | null = input.guard.carePaused
-    ? 'care_paused'
-    : isTiredNight(input.guard.localHour) ? 'tired_night' : null;
-  if (blockedReason) {
-    return { active: false, domain: input.domain, durationMinutes: input.durationMinutes, startedAt: null, assistantMuted: false, exitActionLabel: '随时切回陪伴', blockedReason };
-  }
-  return {
-    active: true,
-    domain: input.domain,
-    durationMinutes: Math.max(5, Math.min(180, Math.round(input.durationMinutes))),
-    startedAt: input.nowIso,
-    assistantMuted: true,
-    exitActionLabel: '随时切回陪伴',
-    blockedReason: null,
-  };
+/** Readiness is advisory. Only an executing companion session could claim a start or mute. */
+export function soloFlightAvailability(guard: AutonomyGuardState) {
+  const reason = detectSafetyFallback(guard);
+  const inactive = { active: false, assistantMuted: false, startedAt: null } as const;
+  return reason === 'care_paused' || reason === 'tired_night'
+    ? { ...inactive, state: 'blocked', blockedReason: reason } as const
+    : { ...inactive, state: 'candidate', blockedReason: null } as const;
 }
 
 export function calibrateMetacognitionSilently(events: readonly MetacognitiveEvent[]): MetacognitiveCalibration {

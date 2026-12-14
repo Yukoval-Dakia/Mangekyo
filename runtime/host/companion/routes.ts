@@ -1,11 +1,11 @@
-import { commandId, factId, type Db } from '@mangekyo/kernel/host-api';
+import { commandId, type Db } from '@mangekyo/kernel/host-api';
 import {
   companionPersonaType, effectiveCompanionPersona, formatPersonaPrompt, isTemporaryFullSupportActive,
   normalizeCompanionPersona, parseCompanionPersona, savePersonaCommand, withTemporaryFullSupport,
 } from '@mangekyo/module-companion/views/persona';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { endpointRequestId, RequestError, sendJson, type RoutePack } from '../core/endpoint-kit.ts';
-import { stableId, studioHost, studioLearner, studioModule, ulidExact } from '../core/identity.ts';
+import { companionPersonaId, stableId, studioHost, studioLearner, studioModule, ulidExact } from '../core/identity.ts';
 import { openClaimFact } from '../research/memory-overview.ts';
 import type { openMemoryManagement } from './memory-management.ts';
 import { openMemoryNetwork } from '../research/memory-network.ts';
@@ -50,9 +50,8 @@ export function createCompanionRoutePack({ db, studio, workspace, memoryManageme
     );
     post('/api/memory/rebuttals', input => memoryNetwork.declareCognitiveRebuttal(input));
     postOne('/api/memory/rebuttals/:ulid/undo', (id, input) => memoryNetwork.undoCognitiveRebuttal(id, input));
-    const personaId = factId(stableId('companion-persona', studioLearner));
     const readPersona = () => studioHost(db).snapshot(async tx => {
-      const fact = await openClaimFact(tx, personaId, 'storage');
+      const fact = await openClaimFact(tx, companionPersonaId, 'storage');
       const row = fact?.type === companionPersonaType ? fact : undefined;
       const raw = normalizeCompanionPersona(row?.value);
       const persona = effectiveCompanionPersona(raw, new Date().toISOString());
@@ -87,7 +86,7 @@ export function createCompanionRoutePack({ db, studio, workspace, memoryManageme
       await handle({
         purpose: 'storage', type: savePersonaCommand,
         id: commandId(stableId('save-persona', studioLearner, String(current.revision), JSON.stringify(data))),
-        input: { id: personaId, revision: current.revision, data },
+        input: { id: companionPersonaId, revision: current.revision, data },
       });
       return { ok: true, ...(await readPersona()) };
     });

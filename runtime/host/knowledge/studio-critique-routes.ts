@@ -8,6 +8,7 @@ import {
   type Db, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { critiqueRevisionPairs } from '@mangekyo/module-activity/views/process-trace-asset';
+import { companionPersonaType, isTemporaryFullSupportActive, normalizeCompanionPersona } from '@mangekyo/module-companion/views/persona';
 import { currentTakeaways } from '@mangekyo/module-companion/views/memory-claims';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {
@@ -16,7 +17,7 @@ import {
   type CritiqueLayer, type ReaderLens, type StudioAnchorAnnotation, type StudioProject,
 } from '@mangekyo/module-content/views/critique-project';
 import {
-  buildCraftFirstHelpSlice, createSoloFlightSession, deriveAutonomyReadiness, selectSelfCheckLensItems,
+  buildCraftFirstHelpSlice, deriveAutonomyReadiness, selectSelfCheckLensItems, soloFlightAvailability,
   STUCK_POINT_OPTIONS, type SelfCheckFlawInput,
 } from '@mangekyo/module-learner/views/autonomy-fading';
 import {
@@ -25,12 +26,14 @@ import {
 } from '@mangekyo/module-learner/views/curiosity-isolation';
 import { cooldownLabel, curiosityOwner, readCuriosity, readOpenQuestions, readQuietHours } from './curiosity.ts';
 import { playbookType } from '@mangekyo/module-learner/views/playbook';
+import { safeTimeZone } from '@mangekyo/module-plan/views/validation';
+import { localHourAt } from '../core/dialogue-pacing.ts';
 import { readAutonomyEvidence } from './autonomy-evidence.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';
 import { undoProjectRevision } from '../core/decisions.ts';
 import { RequestError, resolveAuthorizedProvider, submittedWatermark } from '../core/endpoint-kit.ts';
-import { stableId, studioHost, studioModule, ulidExact } from '../core/identity.ts';
+import { companionPersonaId, stableId, studioHost, studioModule, ulidExact } from '../core/identity.ts';
 import { readHabits, readProjects, saveStudioAction } from './studio-projects.ts';
 import { bindStudioSessionEffectWriter } from '../core/session-effects.ts';
 
@@ -208,13 +211,14 @@ const STAGE_TO_FLAW: Partial<Record<string, { kind: SelfCheckFlawInput['kind']; 
   strategy: { kind: 'conceptual', hint: '核对所选方法是否满足题设前提。' },
 };
 
-async function readRealAutonomyEvidence(tx: ReadTransaction, nowMs: number) {
+async function readRealAutonomyEvidence(tx: ReadTransaction, nowMs: number, timeZone: string) {
   const { validForecasts, streak, recentAccuracy, recentCount, consecutiveFailures } = await readAutonomyEvidence(tx);
   const readFactVals = (types: readonly string[], limit: number) =>
     listLiveFactRows(tx, { types, purpose: 'storage', order: 'id', limit });
-  const [{ carePaused, hoursToNearestExam: hoursToExam }, tacticRows, pins, attemptRows] = await Promise.all([
-    readQuietHours(tx, nowMs), readFactVals([playbookType], 20), currentTakeaways(tx, 'storage'),
+  const [{ carePaused, hoursToNearestExam: hoursToExam }, tacticRows, pins, attemptRows, personas] = await Promise.all([
+    readQuietHours(tx, nowMs, timeZone), readFactVals([playbookType], 20), currentTakeaways(tx, 'storage'),
     readFactVals([workbookAttemptType], 12),
+    listLiveFactRows(tx, { ids: [companionPersonaId], types: [companionPersonaType], purpose: 'storage' }),
   ]);
   const tactics = [...tacticRows, ...pins].sort((a, b) => a.id.localeCompare(b.id)).slice(0, 20).flatMap(r => {
     const d = r.data as { strategy_steps?: unknown; text?: unknown } | null;
@@ -241,6 +245,7 @@ async function readRealAutonomyEvidence(tx: ReadTransaction, nowMs: number) {
     }
   }
   return {
+    fullSupport: isTemporaryFullSupportActive(normalizeCompanionPersona(personas[0]?.data), new Date(nowMs).toISOString()),
     forecastCount: validForecasts.length, streak, recentAccuracy, recentCount, consecutiveFailures,
     carePaused, hoursToExam, tactics: [...new Set(tactics)].slice(0, 6), flaws,
   };
@@ -344,23 +349,24 @@ export function createStudioCritiqueRoutePack(deps: StudioCritiqueRouteDeps): Ro
     kit.get('/api/learner/autonomy-readiness', (_p, { searchParams: sp }) =>
       host.snapshot(async tx => {
         const domain = sp.get('domain') || 'general';
-        const now = new Date();
-        const real = await readRealAutonomyEvidence(tx, now.getTime());
+        const now = Date.now();
+        const timeZone = safeTimeZone(sp.get('timeZone') ?? undefined, Intl.DateTimeFormat().resolvedOptions().timeZone);
+        const real = await readRealAutonomyEvidence(tx, now, timeZone);
         const guard = {
-          localHour: optNum(sp, 'hour') ?? now.getHours() + now.getMinutes() / 60,
-          hoursToExam: optNum(sp, 'hoursToExam') ?? real.hoursToExam,
-          carePaused: real.carePaused || sp.get('carePaused') === '1',
+          localHour: localHourAt(now, timeZone),
+          hoursToExam: real.hoursToExam,
+          carePaused: real.carePaused,
           consecutiveFailures: real.consecutiveFailures,
         };
         const decision = deriveAutonomyReadiness({
           domain, independentSolveStreak: real.streak, recentIndependentAccuracy: real.recentAccuracy,
           recentAttemptCount: real.recentCount, craftCardTactics: real.tactics,
-        }, guard, sp.get('override') === 'full_support' ? 'full_support' : 'auto');
+        }, guard, real.fullSupport ? 'full_support' : 'auto');
         return {
           decision,
           craftFirst: buildCraftFirstHelpSlice(decision, real.tactics),
           selfCheckLens: selectSelfCheckLensItems(real.flaws),
-          soloFlight: createSoloFlightSession({ domain, durationMinutes: 25, nowIso: now.toISOString(), guard }),
+          soloFlight: soloFlightAvailability(guard),
           stuckPointOptions: STUCK_POINT_OPTIONS,
           cognition: {
             methodVersion: 'cognition@6.1' as const, forecastCount: real.forecastCount, independentAttemptCount: real.recentCount,

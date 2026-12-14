@@ -5,7 +5,8 @@ import { showUndoToast } from '../ui/UndoToast';
 import { ProcessTraceAnchorPill, type RevisionPair } from '../ui/ProcessTraceAnchorPill';
 import { CuriosityEcho, exploreCuriosity, type Echo } from '../CuriosityEcho';
 import MathText from '../math-text';
-import { Banner, Button, Chip, ConnectedGroup, isImeComposing, SurfaceCard } from '../ui';
+import { Banner, Button, Chip, ConnectedGroup, isImeComposing, SurfaceCard, useLiveResource } from '../ui';
+import { CARE_PAUSE_CHANGED_EVENT } from '../shell/care-pause';
 import { openDeskLens } from '../shell/desk-lens-events';
 import { PressureEditor } from './PressureEditor';
 import './studio-critique.css';
@@ -35,10 +36,45 @@ type CuriosityNoteView = { id: string; topic: string; excerpt: string };
 type Shelf = { pages?: { title: string }[]; legacyNotes?: { title: string }[] };
 type AutonomyView = {
   decision: { calmLabel: string };
-  craftFirst: { prompt: string; escapeActionLabel: string };
-  selfCheckLens: { id: string; veiledPrompt: string; revealActionLabel: string }[];
-  soloFlight: { durationMinutes: number; exitActionLabel: string };
+  craftFirst: { enabled: boolean; prompt: string };
+  selfCheckLens: { id: string; veiledPrompt: string }[];
+  soloFlight: { state: 'candidate'; blockedReason: null } | { state: 'blocked'; blockedReason: 'care_paused' | 'tired_night' };
 };
+
+function watchCarePause(reload: () => void) {
+  const refresh = () => reload();
+  window.addEventListener(CARE_PAUSE_CHANGED_EVENT, refresh);
+  return () => window.removeEventListener(CARE_PAUSE_CHANGED_EVENT, refresh);
+}
+
+function AutonomyPanel() {
+  const { data, error, refreshing } = useLiveResource<AutonomyView>({
+    fetcher: signal => {
+      const zone = encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+      return api(`/learner/autonomy-readiness?timeZone=${zone}`, { signal, cache: 'no-store' });
+    },
+    pollIntervalMs: 60_000, refreshOnFocus: true, watchDeletionWatermark: true, keepStaleOnError: false, subscribe: watchCarePause,
+  });
+  return (
+    <SurfaceCard tone="low" className="sc-panel">
+      <h2 className="sc-h2">独立演练建议</h2>
+      {error ? <p role="alert">暂时无法读取建议，仍可直接求助。</p>
+        : !data || refreshing ? <p className="sc-muted">正在读取建议…</p>
+        : data.soloFlight.state === 'blocked' ? (
+          <p role="status">{data.soloFlight.blockedReason === 'care_paused'
+            ? '照护已暂停，暂不安排独立演练。'
+            : '夜间暂不安排独立演练，先休息吧。'}</p>
+        ) : (
+          <>
+            <p role="status">建议采用「{data.decision.calmLabel}」。这里只提供建议，不会计时或静音同伴。</p>
+            {data.craftFirst.enabled && <p className="sc-note">{data.craftFirst.prompt}</p>}
+            {data.selfCheckLens.map(item => <p key={item.id} className="sc-note">{item.veiledPrompt}</p>)}
+          </>
+        )}
+      <Button variant="tonal" size="sm" onClick={() => openDeskLens('companion')}>向同伴求助</Button>
+    </SurfaceCard>
+  );
+}
 
 function lensLabel(lens: Lens, kind: StudioProjectView['kind']) {
   if (lens === 'future_maintainer') return kind === 'code' ? '半年后维护者' : '半年后的自己';
@@ -61,18 +97,12 @@ export function StudioCritiqueSurface() {
     projects: StudioProjectView[];
     notes: CuriosityNoteView[];
     echo: Echo | null;
-    autonomy: AutonomyView | null;
-  }>({ projects: [], notes: [], echo: null, autonomy: null });
+  }>({ projects: [], notes: [], echo: null });
   const [activeId, setActiveId] = useState('');
   const [title, setTitle] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [composing, setComposing] = useState(false);
   const [forms, setForms] = useState({ draftText: '', openQ: '' });
-  const [autonomyUi, setAutonomyUi] = useState<{ overrideFull: boolean; soloActive: boolean; revealed: Record<string, boolean> }>({
-    overrideFull: false,
-    soloActive: false,
-    revealed: {},
-  });
   const [status, setStatus] = useState('');
 
   const latestLoad = useRef(0);
@@ -98,16 +128,10 @@ export function StudioCritiqueSurface() {
     }));
   }, []);
 
-  const loadAll = useCallback(async (fullSupport: boolean) => {
+  const loadAll = useCallback(async () => {
     const load = ++latestLoad.current;
     const projectsEpoch = latestProjects.current;
-    const [pRes, aRes] = await Promise.all([
-      safeApi<{ projects?: StudioProjectView[] }>('/studio-critique/projects', {}),
-      safeApi<AutonomyView | null>(
-        `/learner/autonomy-readiness?override=${fullSupport ? 'full_support' : 'auto'}`,
-        null,
-      ),
-    ]);
+    const pRes = await safeApi<{ projects?: StudioProjectView[] }>('/studio-critique/projects', {});
     if (load !== latestLoad.current) return;
     const fetched = Array.isArray(pRes.projects) ? pRes.projects : [];
     const merged = fetched.map(item => {
@@ -122,7 +146,6 @@ export function StudioCritiqueSurface() {
     setData(prev => ({
       ...prev,
       projects: merged,
-      autonomy: aRes ?? prev.autonomy,
     }));
     if (projectsEpoch === latestProjects.current) {
       const project = merged.find(p => p.id === activeIdRef.current) ?? merged[0];
@@ -131,8 +154,8 @@ export function StudioCritiqueSurface() {
   }, [loadCuriosity]);
 
   useEffect(() => {
-    void loadAll(autonomyUi.overrideFull);
-  }, [loadAll, autonomyUi.overrideFull]);
+    void loadAll();
+  }, [loadAll]);
 
   const active = data.projects.find(p => p.id === activeId) ?? data.projects[0] ?? null;
   const latestDraft = active?.drafts.at(-1) ?? null;
@@ -161,7 +184,7 @@ export function StudioCritiqueSurface() {
                 writtenProjects.current.delete(project.id);
                 showUndoToast({ phase: 'success', message: '已撤回这次修改。', durationMs: 2800 });
                 setStatus('已撤回这次修改。');
-                await loadAll(autonomyUi.overrideFull);
+                await loadAll();
               } catch (error) {
                 showUndoToast({ phase: 'error', message: formatLearnerError(error, '作品已有新修改，请刷新后查看。') });
               }
@@ -182,12 +205,12 @@ export function StudioCritiqueSurface() {
         }
         if (body.op === 'lock_spine' || body.op === 'create') setForms(f => ({ ...f, draftText: '' }));
         setStatus(okMsg);
-        if (!project) await loadAll(autonomyUi.overrideFull);
+        if (!project) await loadAll();
         return true;
       } catch (err) {
         if (err instanceof ApiError && err.status === 409) {
           setStatus('作品已有新修改，请核对最新内容后再提交。');
-          await loadAll(autonomyUi.overrideFull);
+          await loadAll();
           return false;
         }
         setStatus(err instanceof ApiError ? '这次没能保存，请检查作品主干或批注顺序。' : '网络暂时不太稳定，请稍后重试。');
@@ -364,53 +387,7 @@ export function StudioCritiqueSurface() {
         </SurfaceCard>
       )}
 
-      {tab === 'autonomy' && (
-        <SurfaceCard tone="low" className="sc-panel">
-          {data.autonomy ? (
-            <>
-              <h2 className="sc-h2">独立演练 · 当前陪伴档位：{data.autonomy.decision.calmLabel}</h2>
-              <div className="sc-row">
-                <Button variant="filled" size="sm" onClick={() => setAutonomyUi(s => ({ ...s, overrideFull: !s.overrideFull }))}>
-                  {autonomyUi.overrideFull ? '已切回全托（点此恢复自动）' : '切回全托陪伴'}
-                </Button>
-                <Button variant="tonal" size="sm" onClick={() => setAutonomyUi(s => ({ ...s, soloActive: !s.soloActive }))}>
-                  {autonomyUi.soloActive
-                    ? data.autonomy.soloFlight.exitActionLabel
-                    : `开启独立实战演练（${data.autonomy.soloFlight.durationMinutes} 分钟）`}
-                </Button>
-              </div>
-              <div className="sc-note">
-                <p>{data.autonomy.craftFirst.prompt}</p>
-                <Button
-                  variant="tonal"
-                  size="sm"
-                  onClick={() => {
-                    if (autonomyUi.overrideFull) void loadAll(true);
-                    else setAutonomyUi(s => ({ ...s, overrideFull: true }));
-                    setStatus('已切回全托陪伴模式，当前可直接获取完整分步引导。');
-                  }}
-                >
-                  {data.autonomy.craftFirst.escapeActionLabel}
-                </Button>
-              </div>
-              {data.autonomy.selfCheckLens.map(item => (
-                <div key={item.id} className="sc-note">
-                  <p>{autonomyUi.revealed[item.id] ? '已展开完整批改建议（零惩罚）。' : item.veiledPrompt}</p>
-                  <Button
-                    variant="tonal"
-                    size="sm"
-                    onClick={() => setAutonomyUi(s => ({ ...s, revealed: { ...s.revealed, [item.id]: true } }))}
-                  >
-                    {item.revealActionLabel}
-                  </Button>
-                </div>
-              ))}
-            </>
-          ) : (
-            <p className="sc-muted">正在读取当前陪伴档位…</p>
-          )}
-        </SurfaceCard>
-      )}
+      {tab === 'autonomy' && <AutonomyPanel />}
     </section>
   );
 }
