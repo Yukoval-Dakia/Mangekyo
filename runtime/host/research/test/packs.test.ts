@@ -5,7 +5,7 @@ import { factId, type Revision } from '@mangekyo/kernel/host-api';
 import { bindQuestionAssessment } from '@mangekyo/module-content/views/assessment';
 import { evaluateResponse, parseLearnerPrompt } from '@mangekyo/module-activity/views/interactive-check';
 import { evaluateBankCriterion, workbookCriterionReview } from '@mangekyo/module-activity/views/question-assessment';
-import { activePacks as catalog, gradingParameters, packPrompt, packGuidance } from '@mangekyo/teaching/packs';
+import { activePacks as catalog, loadPacks, gradingParameters, packPrompt, packGuidance } from '@mangekyo/teaching/packs';
 import { stableId } from '../../core/identity.ts';
 
 vi.hoisted(() => {
@@ -38,20 +38,26 @@ it('MAN-304 真实追问预设只展示题面，未命中退回原回合，不�
   expect(() => packPrompt({ ...args, promptMkx: '@pack/other/unit' })).toThrow();
 });
 
-it('MAN-304 参数在冻结前展开，正式阅卷命中直过，未命中沿 ADR-0042 升格', () => {
+const science = loadPacks({ MANGEKYO_PACK_DISCIPLINE: '化学' });
+it.each([
+  { packPreset: 'lab/precision', unit: null, scope: catalog },
+  { packPreset: 'zj-gaokao-physics-chem-bio/force', unit: 'N', scope: science },
+  { packPreset: 'zj-gaokao-physics-chem-bio/amount', unit: 'mol', scope: science },
+])('MAN-304 $packPreset 冻结前展开，数值或单位未命中升格，精度单独审计', ({ packPreset, unit, scope }) => {
   const ref = { id: factId(stableId('pack-formal')), rev: 1 as Revision };
-  const parameters = gradingParameters('numeric-equivalence@1', { packPreset: 'lab/precision', expected: 2 });
+  const parameters = gradingParameters('numeric-equivalence@1', { packPreset, expected: 2 }, scope);
   const contract = bindQuestionAssessment(slots('numeric'), [{
     inputs: [address], criterionId: 'c', maximum: 1, missingEvidence: 'insufficient-evidence',
     evaluator: { id: 'numeric-equivalence', version: '1' }, parameters,
   }], ref);
   const item = { itemId: 'q', ...contract }, criterion = item.criteria[0]!;
-  const grade = (value: string) => evaluateBankCriterion(item, criterion, {
+  const grade = (value: string, actual = unit) => evaluateBankCriterion(item, criterion, {
     releaseRef: ref, submissionRef: ref, answers: [{
-      itemId: 'q', ...address, schemaVersion: '1', value: { kind: 'numeric', value, unit: null },
+      itemId: 'q', ...address, schemaVersion: '1', value: { kind: 'numeric', value, unit: actual },
     }],
   });
   expect(grade('2.00')).toMatchObject({ state: 'scored', earned: 1 });
+  if (unit) expect(workbookCriterionReview(criterion, grade('2.00', 'm'))).toMatchObject({ kind: 'fast-pass' });
   expect(grade('2')).toMatchObject({ grader_audit: { matched: false } });
   expect(workbookCriterionReview(criterion, grade('3'))).toMatchObject({ kind: 'fast-pass' });
 });

@@ -1,0 +1,57 @@
+apiVersion: mangekyo.pack/v1
+id: academic-paper-reading
+version: 1.0.0
+disciplines: [academic-paper-reading, research-reading, 学术论文精读]
+skills:
+  - id: three-passes
+    scope: companion
+    liftId: paper-three-passes-v1
+    references: [evidence-card.md]
+  - { id: trace-links, scope: background, liftId: paper-trace-links-v1 }
+rubrics:
+  - id: claim-evidence
+    checks:
+      - "@check 用自己的话复述核心主张，保留对象、比较基准和限定词，指出可回查的段落或图表。"
+      - "@check 区分直接观察与作者推断，写出证据通向结论所需的假设。"
+      - "@unknown 只有摘要且看不到结果时，证据强度待核实。"
+  - id: validity
+    checks:
+      - "@check 解释材料如何选取、概念如何界定、比较是否公平，指出一种替代解释及区分它所需的证据。"
+      - "@unknown 未报告的筛选过程、缺失数据或分析选择保持未知。"
+  - id: limits
+    checks:
+      - "@check 给出能挑战主张的反例，说明它影响哪一步推断，并把结论改写到证据支持的范围内。"
+      - "@unknown 缺少跨情境证据时，不推定结论可外推。"
+mkxPresets:
+  - id: argument-map
+    mode: presentation
+    source: |-
+      <Stack>
+        <Card>示例材料：自愿参加读书会的学生，期末平均多读了两本书。</Card>
+        <Split>
+          <Card>观察记录｜比较了哪两组？读书量如何记录？</Card>
+          <Card>作者推断｜读书会促使学生多读书。这个推断需要什么前提？</Card>
+        </Split>
+        <Card>试着补上一条入组前的记录，让两种解释可以区分。</Card>
+      </Stack>
+    fallback: 对照自愿参会者期末平均多读两本书的记录与读书会促进阅读的说法。还需要核对哪项入组前的记录？
+  - id: claim-probe
+    mode: prompt
+    source: |-
+      <InputSlot bindSlot="claim" inputKind="text" placeholder="甲：访谈了十人。乙：互评有助于修改初稿。哪句是作者要论证的主张？只填甲或乙。"/>
+    fallback: 甲说访谈了十人，乙说互评有助于修改初稿。哪句是作者要论证的主张？只填甲或乙。
+  - id: challenge
+    mode: prompt
+    source: |-
+      <InputSlot bindSlot="alternative" inputKind="text" placeholder="若参加读书会完全自愿，哪种替代解释也能解释参会者读得更多？如何核实？"/>
+    fallback: 若参加读书会完全自愿，哪种替代解释也能解释参会者读得更多？如何核实？
+fastPassPresets:
+  - { id: identify, prompt: claim-probe, slotId: claim, expected: { kind: text, value: 乙 } }
+  - { id: sample-count, evaluator: numeric-equivalence@1, tolerance: 0 }
+eventHooks:
+  - id: connect-source
+    event: source.ingested
+    cooldownHours: 12
+    action: { kind: proposal, topic: review, level: 2, recipe: bibliography }
+backgroundRecipes:
+  - { id: bibliography, skill: trace-links, maxTokens: 768 }
