@@ -458,8 +458,9 @@ it('MAN-363 未选足或清空画布后禁止提交，已交的图解和选择�
 });
 
 it.each(['auto', 'simple'] as const)('MAN-368 %s 朗读与精简题干保留数学表达式', async visualMode => {
-  const fallback = '计算 $2^{3}$。求满足 $x<5$ 的整数。';
-  const source = `<Stack><Card>${fallback}</Card><InputSlot bindSlot="s" inputKind="text"/></Stack>`;
+  const task = '求满足 $x<5$ 的整数，再计算下式。';
+  const fallback = task + ' $2^{3}$';
+  const source = `<Stack><Card>${task}</Card><Formula expr="2^{3}"/><InputSlot bindSlot="s" inputKind="text"/></Stack>`;
   await show(source, { mode: 'prompt', visualMode, fallback });
   expect(find('article > p').textContent).toBe(fallback);
 });

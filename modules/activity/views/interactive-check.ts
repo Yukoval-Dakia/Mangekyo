@@ -52,11 +52,20 @@ export function classroomCheckSummary(prompt: string, title: string) {
   return '课堂随堂练习';
 }
 
-// Only unconditional, visible prose can supply the shared question. In particular,
-// never flatten a hidden branch, a control's value, an expression or a simulation.
+// Keep literal math in reading order. Never publish interpolation source,
+// symbol metadata, TeX comments or commands that can conceal their arguments.
+function staticFormula(expr: unknown) {
+  if (typeof expr !== 'string' || !expr.trim()) invalid();
+  const source = expr.trim().replace(/\\\\(?=[A-Za-z])/g, '\\').replace(/[\r\n]+/g, ' ');
+  if (/[%$#]|\{\{|[=+*/-]\{|\\(?!(?:frac|sqrt|times|div|cdot|pm|leq?|geq?|neq|pi|sum|int)\b)/.test(source)) invalid();
+  return '$' + source + '$';
+}
+
+// Only unconditional, visible content can supply the shared question.
 function promptSummary(nodes: readonly MkxNode[]) {
   const parts: string[] = [];
   const placeholders: string[] = [];
+  let formulas = 0;
   function visit(children: readonly MkxNode[], root = false) {
     for (const node of children) {
       if (node.kind === 'text' && !root) {
@@ -65,20 +74,31 @@ function promptSummary(nodes: readonly MkxNode[]) {
         if (visible) parts.push(visible);
         continue;
       }
-      if (node.kind !== 'element' || node.attrs.visible !== undefined) continue;
+      if (node.kind !== 'element') continue;
       const { tag, attrs } = node;
+      const visibility = typeof attrs.visible === 'object' ? attrs.visible.expr.trim() : attrs.visible;
+      if (visibility !== undefined && visibility !== true && visibility !== 'true' && visibility !== '1') continue;
+      if (tag === 'Formula') {
+        parts.push(staticFormula(attrs.expr));
+        formulas++;
+        continue;
+      }
       if (tag === 'InputSlot' && typeof attrs.placeholder === 'string') placeholders.push(attrs.placeholder);
       if (!['Stack', 'Row', 'Split', 'Grid', 'Card', 'Callout', 'Timeline'].includes(tag)) continue;
       if (tag === 'Card' || tag === 'Callout') {
         for (const attr of [attrs.title ?? attrs.label, attrs.subtitle]) {
-          if (typeof attr === 'string') parts.push(attr);
+          if (typeof attr === 'string' && attr.trim()) parts.push(attr.trim());
         }
       }
       visit(node.children);
     }
   }
   visit(nodes, true);
-  const stem = (parts.length ? parts : placeholders).join(' ');
+  if (parts.length === formulas) {
+    if (!placeholders.some(text => text.trim())) invalid();
+    parts.push(...placeholders);
+  }
+  const stem = parts.join(' ');
   if (/\[\[artifact:/i.test(stem)) invalid();
   return summary(stem);
 }

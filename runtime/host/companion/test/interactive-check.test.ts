@@ -59,6 +59,22 @@ it('MAN-345 工具示例可直接调用，省略路径和版本时保存规范�
   expect(evaluateResponse(parseLearnerPrompt(canonical), { answers }).outcome).toBe('correct');
 });
 
+it('MAN-368 挂起保留常显公式，条件分支和动态源码不能补进公开摘要', async () => {
+  const { tool } = interaction();
+  const ask = (expr: string) => tool.execute({
+    intent: 'micro_check', slots: slots('', 'numeric'),
+    promptMkx: `<Stack><Card>计算下式的值。</Card><Formula expr="${expr}"/>` +
+      '<Formula visible={0} expr="8"/><InputSlot bindSlot="s" inputKind="numeric"/></Stack>',
+  }, context);
+  expect(await ask('2^3')).toMatchObject({ kind: 'suspended', checkpoint: { promptSummary: '计算下式的值。 $2^3$' } });
+  for (const expr of ['{{PRIVATE_EXPR}}', 'x={PRIVATE_EXPR}', '2%PRIVATE_EXPR', '\\phantom{PRIVATE_EXPR}']) {
+    const result = await ask(expr);
+    if (typeof result === 'string' || !('content' in result)) throw Error('Expected invalid_args');
+    expect(JSON.parse(result.content)).toMatchObject({ code: 'invalid_args', field: 'promptMkx' });
+    expect(result.content).not.toContain('PRIVATE_EXPR');
+  }
+});
+
 it('显式 bindPath 与字段和核验严格匹配，保留 RFC 6901 转义', async () => {
   const path = '/a~1b/~0';
   const promptMkx = '<Stack>请给出一个例子。<InputSlot bindSlot="s" bindPath="/a~1b/~0" inputKind="text"/></Stack>';

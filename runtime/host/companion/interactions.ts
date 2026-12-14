@@ -78,7 +78,8 @@ const hints = {
   markup: ['promptMkx', '请检查 MKX 标签闭合与属性，限 8 KiB。DrawLayer 放在 Stage 内，InputSlot 需 inputKind，作答控件均需 bindSlot。'],
   unsafe: ['promptMkx', '请从题面移除答案、解析、判分信息、外链或不安全内容。核验只写在 check 中。'],
   fallback: ['fallback', '请省略 fallback，把纯文本题干写进可见的 Card。'],
-  stem: ['promptMkx', '请在 Stack 内用常显 Card 写 1 至 1000 字可独立作答的纯文本题干，含已知条件、参照物、操作和任务。'],
+  stem: ['promptMkx', '请在 Stack 内用常显 Card 写 1 至 1000 字可独立作答的题干，含已知条件、参照物、操作和任务。' +
+    '若 Formula 含动态插值或复杂排版，请改用题干里的静态文字或行内算式，只给出已知条件。'],
   check: ['check', 'check.criteria 须逐项匹配 slots 的 slotId、path 和 value.kind，未写 bindPath 时用 path: ""。无标准答案请省略 check。'],
   conceptIds: ['conceptIds', '知识点可能未打开、未获教学授权、已合并或已暂缓。仅传最多四个已打开且获准的不同知识点 ID，或省略 conceptIds。'],
   unknown: ['promptMkx', '未找到该 @pack/ 追问模板。请使用当前学科列出的模板名或直接提供 MKX。'],

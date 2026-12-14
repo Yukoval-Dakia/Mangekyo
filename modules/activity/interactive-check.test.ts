@@ -70,6 +70,8 @@ it('MAN-368 仅从可见题干生成摘要，保留给定关系和参照，不�
 
 it.each([
   ['计算 $2^{3}$。求满足 $x<5$ 的整数。', '计算 $2^{3}$。求满足 $x<5$ 的整数。'],
+  ['计算下式的值。<Formula expr="2^3"/>写出理由。', '计算下式的值。 $2^3$ 写出理由。'],
+  ['化简 <Formula visible={1} expr="\\frac{2}{4}"/>', '化简 $\\frac{2}{4}$'],
   ['由 :mark[O]{kind=key} 画出两个力。:note[向上、向下各画一支等长箭头。]', '由 O 画出两个力。'],
 ])('MAN-368 常显内容可挂起、恢复并记入回执：%s', (stem, expected) => {
   const promptMkx = `<Stack><Card>${stem}</Card><InputSlot bindSlot="x" inputKind="text"/></Stack>`;
