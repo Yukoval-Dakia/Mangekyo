@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { expect } from 'vitest';
 import { acknowledgeStartedWork, relayPending, type WorkRef } from '../../../../kernel/src/work/index.ts';
-import { factId, readCommandProposals } from '@mangekyo/kernel/host-api';
+import { commandId, factId, readCommandProposals } from '@mangekyo/kernel/host-api';
 import { readCapturedPaperEvidence } from '@mangekyo/module-activity/views/captured-paper-grade';
 import { createKnowledgeEdgeCommand } from '@mangekyo/module-content/views/knowledge-edge';
 import { openWorkspaceTools } from '../../companion/workspace-agent.ts';
@@ -9,6 +9,7 @@ import { openStudioTestConfig } from '../../companion/test/fixtures/studio-confi
 import { startMockServer, startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import { mutateFactAccess, seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules } from '../../companion/test/modules.ts';
+import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { intakeIdFor, stableId, studioHost, teachingRead } from '../../core/identity.ts';
 import { openIntake } from '../../core/intake.ts';
 import { openVisionIntakeWork, visionIntakeRoute } from '../../core/intake-vision.ts';
@@ -140,6 +141,29 @@ studioPgTest('MAN-109 · 板书只提议一次，采纳与撤回只改变边，�
     expect(await host.snapshot(tx => teachingRead(tx).fact(page, { mode: 'following' }))).toMatchObject({
       ref: { rev: 1 }, value: original,
     });
+    const kept = await scan('kept');
+    const keptPending = (await list(page))[0]!;
+    expect((await proposal(keptPending.proposalId, 'accept')).body).toMatchObject({ status: 'saved' });
+    const handler = host.commandHandler([content], createStudioCommandHooks());
+    for (let i = 0; i < 55; i++) {
+      const dummyId = stableId('board-overflow-proposal', String(i));
+      const dummyFrom = { id: concept, rev: 1, accessEpoch: '0' };
+      const target = { id: page, rev: 1, accessEpoch: '0' };
+      await handler.propose({
+        ...host.scope, id: commandId(dummyId), actor: 'companion', purpose: 'teaching',
+        type: createKnowledgeEdgeCommand,
+        input: {
+          id: stableId('board-edge', dummyId), purpose: 'teaching',
+          edge: {
+            scope: '课堂板书原图', kind: 'maps_to_chapter', sourceUses: [dummyFrom, target],
+            from: { kind: 'source', sourceUse: dummyFrom }, to: { kind: 'chapter', sourceUse: target },
+          },
+        },
+      });
+      await proposal(dummyId, 'reject');
+    }
+    expect(await list(page)).toMatchObject([{ materialId: kept, edgeId: expect.any(String) }]);
+    expect(await evidence()).toHaveLength(1);
   } finally {
     await server.close();
     await model.close();
