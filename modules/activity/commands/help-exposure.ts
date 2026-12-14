@@ -1,4 +1,6 @@
-import { defineCommand, type CommandContext } from '@mangekyo/kernel';
+import { openSealedPractice } from '../views/sealed-practice.ts';
+import { openFactOrNull } from '../views/validation.ts';
+import { defineCommand, isFactNotFound, type CommandContext } from '@mangekyo/kernel';
 import {
   helpAppliesTo, helpExposure, helpExposureInput, helpExposureType, recordHelpExposureCommand, sameHelpRef, sameHelpTarget,
   type HelpExposureEvent, type HelpPresentation, type HelpRef,
@@ -16,8 +18,19 @@ async function readHelp(ctx: CommandContext, ref: HelpRef) {
 }
 
 async function verifyPresentation(ctx: CommandContext, presentation: HelpPresentation): Promise<void> {
-  const release = await readPinned(ctx, presentation.mount.issuance);
-  await readPinned(ctx, presentation.content);
+  const { mount, content, step } = presentation;
+  await readPinned(ctx, content);
+  const release = await openFactOrNull(ctx.read, mount.issuance.id, { mode: 'pinned', rev: mount.issuance.rev }, isFactNotFound);
+  if (!release) {
+    // 封闭练习交卷才生成卷面。此前只允许以已封存的题源和预留卷面核验本人请求的一级提示。
+    const sealed = await openSealedPractice(ctx.read, mount.activityId);
+    if (!sealed || !sameHelpRef(sealed.custody.value.paper, mount.issuance) || !sameHelpRef(sealed.custody.value.question, content) ||
+      !sealed.paper.questions.some(item => item.id === mount.item.itemId) || presentation.alsoAppliesTo.length ||
+      presentation.controlledBasis || !presentation.learnerRequested || step.kind !== 'hint_l1') {
+      throw new Error('提示与本次封闭练习不符。');
+    }
+    return;
+  }
   if (presentation.controlledBasis && (
     release.type !== posttestIssuanceType || !release.purpose.includes(retentionTeachingPurpose) ||
     presentation.mount.activityId !== release.ref.id || posttestIssuance(release.value).itemId !== presentation.mount.item.itemId ||

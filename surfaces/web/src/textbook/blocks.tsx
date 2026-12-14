@@ -1,4 +1,6 @@
 import { parseWorkedExample, type ExampleContrast } from '@mangekyo/presentation-runtime/worked-example';
+import { PressureEditor } from '../studio-critique/PressureEditor';
+import { PIN_MAX, sanitizeThoughtPin } from './thought-pin';
 import { WorkedExampleView } from './WorkedExampleView';
 import { useContext, useState, type ReactNode } from 'react';
 import { BankPractice } from '../bank-practice';
@@ -56,7 +58,6 @@ const KICKERS: Record<PedagogicalCalloutKind, string> = {
 const ASSIST_ITEMS: readonly [TextbookAssistAction, string][] = [
   ['analogy', '换个更直觉的例子'], ['interactive_lab', '插一个可拖动图解'],
 ];
-const PIN_MAX = 60;
 const recordHref = (id: string) => `/materials/records/${encodeURIComponent(id)}`;
 const KEY_DIRS: Readonly<Record<string, 'up' | 'down' | 'in' | 'out'>> = {
   ArrowUp: 'up', ArrowDown: 'down', ArrowRight: 'in', ArrowLeft: 'out',
@@ -67,7 +68,7 @@ export function extractBlockThoughtPin(body: Body): string | null {
 }
 
 export function buildThoughtPinEdit(block: Block, pinText: string | null, newId: () => string = () => crypto.randomUUID()): Edit {
-  const sanitized = pinText ? [...pinText.replace(/[\r\n\]]+/gu, ' ').trim()].slice(0, PIN_MAX).join('') : '';
+  const sanitized = sanitizeThoughtPin(pinText ?? '');
   if (block.body.kind === 'text') {
     const bare = block.body.text.replace(STRIP_PIN_RE, '').trim();
     const text = sanitized ? (bare ? `[pin:${sanitized}] ${bare}` : `[pin:${sanitized}]`) : bare || block.body.text;
@@ -252,12 +253,15 @@ export function BodyView({ body, pageId, pageRev, blockId, pinned, contrast }: {
 }
 
 export function Fields({ body, change }: { body: Body; change: (body: Body) => void }) {
-  if (body.kind === 'text' || body.kind === 'formula') {
+  if (body.kind === 'text') {
+    return <div className="field">{blockNames.text}
+      <PressureEditor aria-label={blockNames.text} value={body.text} onValue={text => change({ kind: 'text', text })} />
+    </div>;
+  }
+  if (body.kind === 'formula') {
     return (
-      <label className="field">{blockNames[body.kind]}
-        <textarea aria-label={blockNames[body.kind]} value={body.kind === 'text' ? body.text : body.latex} onChange={e => change(
-          body.kind === 'text' ? { kind: 'text', text: e.target.value } : { kind: 'formula', latex: e.target.value },
-        )} />
+      <label className="field">{blockNames.formula}
+        <textarea aria-label={blockNames.formula} value={body.latex} onChange={e => change({ kind: 'formula', latex: e.target.value })} />
       </label>
     );
   }

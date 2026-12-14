@@ -4,6 +4,7 @@ import {
   resolveSelectionOffsets, saveHighlightSpans, unwrapContainerMarks, wrapTextRangeInContainer,
   type HighlightColor, type HighlightSpan,
 } from '../ui/highlighter';
+import '../ui/selection-menu.css';
 import { showUndoToast } from '../ui/UndoToast';
 import { markStudyText, withdrawStudyMark, type StudyMarkSource } from './api';
 

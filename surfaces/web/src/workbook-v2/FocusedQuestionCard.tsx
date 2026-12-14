@@ -9,6 +9,7 @@ import { QuietFeynmanInvite } from '../feynman-ui';
 import { assessmentNote } from '../learning-labels.ts';
 import { normalizeMathDelimiters } from '../math-blocks.ts';
 import MathText from '../math-text.tsx';
+import { PaperPressure, PressureEditor } from '../studio-critique/PressureEditor';
 import { MarkLayer, type MarkedSpan } from '../memorize/MarkLayer';
 import { ArtifactView } from '../presentation/ArtifactView.tsx';
 import { QuestionContext } from '../reading-drawer.tsx';
@@ -339,9 +340,9 @@ function StructuredSlotEditors({ question, schemaSlots, answer, disabled, onAnsw
                 </div>
               ) : field.kind === 'text' || field.kind === 'structured' ? (
                 <>
-                  <textarea rows={field.kind === 'structured' ? 3 : 2} value={draftText} disabled={disabled}
+                  <PressureEditor aria-label={label} rows={field.kind === 'structured' ? 3 : 2} value={draftText} disabled={disabled}
                     placeholder={field.kind === 'structured' ? `用自然语言写下 ${label} 的作答` : `填写 ${label} 的解答`}
-                    onChange={e => commit(fieldKey, e.currentTarget.value, 'text', e.currentTarget.value)} />
+                    onValue={text => commit(fieldKey, text, 'text', text)} />
                   {field.kind === 'structured' && (
                     <p className="wbv2-board-note" role="status">
                       该互动题型暂不支持纯文本输入；可以先用文字写下思路，或点「带此题问同伴」。
@@ -424,7 +425,10 @@ export function FocusedQuestionCard(props: FocusedQuestionCardProps) {
       </article>
     );
   }
-  return <WorkbookQuestionCard {...props} />;
+  const { paperId, paperRev = 1, question, scratch = '', onScratchChange } = props;
+  return <PaperPressure.Provider value={{ paperId, paperRev, itemId: question.id, scratch, onScratchChange }}>
+    <WorkbookQuestionCard key={JSON.stringify([paperId, paperRev, question.id])} {...props} />
+  </PaperPressure.Provider>;
 }
 
 function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
@@ -682,10 +686,10 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
                     placeholder={objectiveChoices.length >= 2 ? '可直接点选上方选项，或手工输入答案' : '写下你的答案'}
                     onChange={e => onAnswer(question.id, e.currentTarget.value)} aria-label="答案" />
                 : question.kind === 'exact'
-                ? <textarea rows={2} value={answer} disabled={disabled} placeholder="写下你的答案，推导过程可分行填写"
-                    onChange={e => onAnswer(question.id, e.currentTarget.value)} aria-label="答案" />
-                : <textarea rows={4} value={answer} disabled={disabled} placeholder="写下你的解答过程与答案"
-                    onChange={e => onAnswer(question.id, e.currentTarget.value)} aria-label="解答" />}
+                ? <PressureEditor rows={2} value={answer} disabled={disabled} placeholder="写下你的答案，推导过程可分行填写"
+                    onValue={text => onAnswer(question.id, text)} aria-label="答案" />
+                : <PressureEditor rows={4} value={answer} disabled={disabled} placeholder="写下你的解答过程与答案"
+                    onValue={text => onAnswer(question.id, text)} aria-label="解答" />}
               {question.kind === 'numeric' && question.unit && <p className="wbv2-unit">单位：{question.unit}</p>}
             </div>
           ) : null}
@@ -717,9 +721,9 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
                   <Button variant="tonal" size="sm" aria-pressed="true" onClick={() => selectScratchMode('text')}>文本演草</Button>
                   <Button variant="outlined" size="sm" aria-pressed="false" onClick={() => selectScratchMode('pen')}>手写草稿</Button>
                 </div>
-                <textarea rows={3} maxLength={4000} value={scratch} disabled={disabled} aria-label="本题演草纸"
+                <PressureEditor scratch rows={3} maxLength={4000} value={scratch} disabled={disabled} aria-label="本题演草纸"
                   placeholder="随手推演、列式或记疑点，不计入正式作答（仅保存在这台电脑上）…"
-                  onChange={e => props.onScratchChange?.(e.currentTarget.value)} />
+                  onValue={text => props.onScratchChange?.(text)} />
                 <div className="wbv2-scratch-foot">
                   <span className="wbv2-scratch-hint">{scratchLen ? `${scratchLen} 字 · 本机自动保存` : '本机自动保存，不会随卷提交'}</span>
                   <Button variant="text" size="sm" disabled={disabled || !scratch} onClick={() => props.onScratchChange?.('')}>清空演草</Button>

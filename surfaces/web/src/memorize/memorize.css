@@ -45,11 +45,6 @@
 
   .mark-layer { position: relative; }
   .mark-layer [data-mark-text] { display: contents; }
-  .mark-selection-menu {
-    position: fixed; transform: translateX(-50%); z-index: 52; display: inline-flex; align-items: center; gap: 4px;
-    padding: 5px 8px; border-radius: var(--shape-full); border: 1px solid color-mix(in srgb, var(--primary) 28%, var(--outline-variant));
-    background: var(--surface-container-high); color: var(--on-surface); box-shadow: var(--elevation-3); white-space: nowrap;
-  }
   .mark-hl-dots { display: inline-flex; align-items: center; gap: 6px; padding: 0 4px; }
   .mark-hl-dot { width: 20px; height: 20px; padding: 0; border-radius: 50%; border: 1.5px solid color-mix(in srgb, var(--on-surface) 22%,
     transparent); cursor: pointer; }
@@ -60,11 +55,6 @@
   .mark-hl-dot[data-hl-dot="blue"] { background: #60a5fa; }
   .mark-hl-dot[data-hl-dot="pink"] { background: #f472b6; }
   .mark-menu-sep { width: 1px; height: 16px; background: var(--outline-variant); margin: 0 2px; }
-  .mark-menu-action { border: 0; background: transparent; color: var(--on-surface-variant);
-    font: 600 var(--type-meta) / 1.2 var(--font-sans); padding: 5px 9px; border-radius: var(--shape-full); cursor: pointer; }
-  .mark-menu-action:hover { background: var(--surface-container-highest); color: var(--on-surface); }
-  .mark-menu-action.is-primary { color: var(--primary); }
-  .mark-menu-action.is-primary:hover { background: var(--secondary-container); color: var(--on-secondary-container); }
   .mark-layer [data-mark-text] mark[data-hl] { color: inherit; border-radius: 3px; padding: 0 1px; cursor: pointer; }
   .mark-layer [data-mark-text] mark[data-hl="yellow"] { background: rgba(250, 204, 21, 0.34); }
   .mark-layer [data-mark-text] mark[data-hl="green"] { background: rgba(74, 222, 128, 0.28); }

@@ -4,7 +4,7 @@ import { DialogHost, EmbeddedDialogContext } from '../ui/DialogHost';
 import type { ReferenceRequest } from './AppShell';
 import { BacktraceSlotView } from './BacktraceSlotView';
 import { CompanionLensSlot, type CompanionLensSlotProps } from './CompanionLensSlot';
-import type { BacktraceLensPayload, DeskLensSlot, SpoilerShieldState } from './desk-lens-events';
+import type { BacktraceLensPayload, DeskLensSlot, OpenDeskLensDetail, SpoilerShieldState } from './desk-lens-events';
 import { EmptySlot } from './DeskLensParts';
 import { ReferenceWorkslot } from './ReferenceWorkslot';
 
@@ -28,6 +28,7 @@ export const SpoilerShieldBanner = ({ shield }: { shield?: SpoilerShieldState | 
 ));
 
 export type UnifiedDeskLensProps = Omit<CompanionLensSlotProps, 'onOpenCompanion'> & {
+  margin?: OpenDeskLensDetail['margin'];
   slot: DeskLensSlot;
   onSlotChange: (slot: DeskLensSlot) => void;
   onClose: () => void;
@@ -50,7 +51,10 @@ export function UnifiedDeskLens(p: UnifiedDeskLensProps) {
     </EmbeddedDialogContext.Provider>
   ) : <EmptySlot title="参考材料槽" description="点击正文引文、教材注脚或先修对读，材料会固定显示在这里，不打断当前学习。" />;
   const panels: Record<DeskLensSlot, ReactNode> = {
-    companion: <CompanionLensSlot {...p} onOpenCompanion={p.onNavigate} />,
+    companion: <>
+      {p.open && p.margin && <div className="desk-lens-margin" ref={p.margin} />}
+      <CompanionLensSlot {...p} onOpenCompanion={p.onNavigate} />
+    </>,
     reference: refPane,
     backtrace: <BacktraceSlotView payload={p.backtrace} onNavigate={p.onNavigate}
       onAskCompanion={p.onAskFromBacktrace} onOpenReference={p.onInspectBacktraceReference} />,
