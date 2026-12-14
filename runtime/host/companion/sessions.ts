@@ -293,7 +293,7 @@ async function readSessionView(
   const timeline = await readSessionHistory(tx, session, check);
   const last = timeline.at(-1);
   if (!last) throw new RequestError(404, '这次学习会话不存在。');
-  const partial = last.failureKind && await readInterruptedReply(tx, last.id, last.submission, check);
+  const partial = last.failureKind && await readInterruptedReply(tx, last.id, check);
   await enrichWorkspaceBasis(tx, timeline, check);
   const mounts = await readableTurnMounts(tx, session, timeline, check);
   const currentObject = last.submission.classroom || last.feedback?.action === 'reply_unavailable'
@@ -342,7 +342,7 @@ async function readSessionView(
     } : {}),
     ...(pendingAnswer && { pendingAnswer }),
     ...(last.failureKind ? { error: last.error, failureKind: last.failureKind } : {}),
-    ...(last.failureKind && !isTurnOnly && { interruptedReply: partial?.value.message ?? null }),
+    ...(partial !== undefined && { interruptedReply: partial?.value.message ?? null }),
     ...(last.status === 'pending' ? { artifacts: mounts.get(last.id)?.snapshots ?? [] } : {}),
     ...mountPermissionFields([...mounts.values()].flatMap(turn => turn.unconfirmed), knownMounts),
     turns,

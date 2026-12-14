@@ -44,20 +44,23 @@ export type SessionTurnView = {
   failureKind?: ReturnType<typeof turnFailureView>['failureKind'];
 };
 
-export async function readInterruptedReply(
-  tx: ReadTransaction, id: string, submission: ReturnType<typeof studyTurn>, check: ExternalSourceCheck,
-) {
-  if (submission.turnOnly || submission.classroom || submission.caseId !== 'companion') return;
+// undefined keeps private drafts local. null explicitly withdraws a previously displayed server draft.
+export async function readInterruptedReply(tx: ReadTransaction, id: string, check: ExternalSourceCheck) {
+  // Display projections can omit a revoked attachment, and routing strips the root's turnOnly flag.
+  const submission = studyTurn((await requireSessionTurn(tx, id)).value);
+  const origin = submission.parentId ? studyTurn((await requireSessionTurn(tx, submission.sessionId)).value) : submission;
+  if (submission.turnOnly || origin.turnOnly) return;
+  if (submission.classroom || submission.caseId !== 'companion') return null;
   const [slot] = await listSlotStates(tx, { slotTypes: [slotType], slotKey: id, limit: 1 });
   const error = slot?.lastError as { status?: string; code?: string } | null;
   if (slot?.pending !== 'none' || slot.currentId || !error ||
-      (error.status !== 'failed' && error.status !== 'unknown') || (error.code !== 'length' && error.code !== 'transport')) return;
+      (error.status !== 'failed' && error.status !== 'unknown') || (error.code !== 'length' && error.code !== 'transport')) return null;
   const [stream] = await readTurnStreamEvents(tx, { turnId: id, ifTableMissing: 'empty' });
-  if (stream?.phase !== 'replying' || !stream.message) return;
-  const authority = await teachingResultAuthority(tx, id, submission, stream.manifest, workspaceGrantChecker(tx), check, undefined, 'history');
-  if (authority.state !== 'authorized' || !authority.memoryBasis) return;
+  if (stream?.phase !== 'replying' || !stream.message) return null;
+  const authority = await teachingResultAuthority(tx, id, submission, stream.manifest, workspaceGrantChecker(tx), check, origin, 'history');
+  if (authority.state !== 'authorized' || !authority.memoryBasis) return null;
   const manifest = parseManifest(stream.manifest);
-  if (!manifest.inputs.some(i => i.kind === 'fact' && i.id === id)) return;
+  if (!manifest.inputs.some(i => i.kind === 'fact' && i.id === id)) return null;
   return {
     id, interrupted: true as const, manifest, memoryBasis: authority.memoryBasis,
     value: { action: 'companion_reply', message: stream.message, reads: [] },

@@ -320,19 +320,20 @@ export async function teach(
   const priorTurn = (id: string) =>
     host.snapshot(async tx => {
       const fact = await readOwnStudyTurn(tx, id);
-      const teaching = grantsPurpose(fact.purpose, purpose);
+      const stored = studyTurn(fact.value);
+      const teaching = !stored.turnOnly && grantsPurpose(fact.purpose, purpose);
       if (teaching) {
         ledger.trackFact(id, fact);
         sessionTurnIds.add(id);
       }
-      return { data: studyTurnForRouting(studyTurn(fact.value)), teaching };
+      return { data: studyTurnForRouting(stored), teaching };
     });
 
   async function readFeedback(
     tx: ReadTransaction, id: string, check: ExternalSourceCheck, prior?: Submission,
   ): Promise<HistoryReply<WorkspaceWitness> | undefined> {
     const { rows: [row] } = await readCurrentTeachingFeedback<TeachFeedback>(tx, slotType, id);
-    if (!row) return prior && readInterruptedReply(tx, id, prior, check);
+    if (!row) return prior && (await readInterruptedReply(tx, id, check) ?? undefined);
     const manifest = parseManifest(row.manifest);
     const submission = prior ?? studyTurn((await readTeachingTurn(tx, id)).value);
     const authority = await teachingResultAuthority(tx, id, submission, manifest, workspaceGrantChecker(tx), check, undefined, 'history');
@@ -542,7 +543,7 @@ export async function teach(
             (await embedTextsLocal(texts, { inputType }))?.vectors ?? null,
           onTextDelta: async (delta: string) => {
             if (!delta || cancelled()) return;
-            if (!submission.turnOnly && submission.caseId === 'companion' && !submission.classroom)
+            if (original.teaching && !submission.turnOnly && submission.caseId === 'companion' && !submission.classroom)
               visibleDraft = (visibleDraft + delta).slice(0, 12_000);
             deltaSeq = await publishSessionDelta(db, submission.sessionId, slotKey, deltaSeq, delta).catch(() => deltaSeq + 1);
           },

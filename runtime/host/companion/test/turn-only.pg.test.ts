@@ -9,6 +9,7 @@ import {
   type Tick,
 } from '../../../../kernel/src/index.ts';
 import { acknowledgeStartedWork, relayPending } from '../../../../kernel/src/work/index.ts';
+import { readTurnStreamEvents } from '@mangekyo/kernel/host-api';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { extractLocalDocument } from '@mangekyo/executor-document-extraction/local';
 import { responseFrame, sseResponse } from '../../../../executors/teaching/test/chat.ts';
@@ -18,12 +19,14 @@ import { openIntake } from '../../core/intake.ts';
 import { readResearchForeground } from '../../research/research-understanding.ts';
 import { getSession, openStudio, recentConversations } from '../sessions.ts';
 import { resolveSource } from '../../knowledge/source-read.ts';
-import { prepareSessionEvents } from '../stream.ts';
+import pg from 'pg';
+import { listenForSessionEvents, prepareSessionEvents } from '../stream.ts';
 import { teach } from '../teach.ts';
 import { parseWorkspaceSearch, searchWorkspaceRecords } from '../../knowledge/workspace-read.ts';
 import { loadStudioTestModules } from './modules.ts';
 import { seedStudioFact } from './fixtures/studio-pg.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
+import { startStudioHttp } from './fixtures/studio-http.ts';
 
 // Keep teaching in daytime without replacing network or database timers.
 beforeEach(() => {
@@ -59,8 +62,11 @@ it.skipIf(!testDatabaseUrl).each(['text', 'photos'] as const)(
         accountRevision: 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7',
       };
       const payloads: string[] = [];
+      const actualFetch = globalThis.fetch;
       const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
         payloads.push(String(init?.body));
+        if (fixture === 'text' && payloads.length === 2)
+          return sseResponse(responseFrame({ content: '仅本轮后续截断片段' }, model, 'length') + 'data: [DONE]\n\n');
         return sseResponse(
           responseFrame({ content: payloads.length === 1 ? privateReply : '独立的后续答复。' }, model, 'stop') + 'data: [DONE]\n\n',
         );
@@ -177,6 +183,24 @@ it.skipIf(!testDatabaseUrl).each(['text', 'photos'] as const)(
         expect(JSON.parse(payloads[0]!).tools).toBeUndefined();
         expect(payloads[1]).toContain('下一轮的问题');
         for (const text of [...pageTexts, privateReply, privateQuestion]) expect(payloads[1]).not.toContain(text);
+        if (fixture === 'text') {
+          const failed = await getSession(db, first.id);
+          expect(failed).toMatchObject({ failureKind: 'length', privacyProfile: 'turn_only' });
+          expect(failed).not.toHaveProperty('interruptedReply');
+          expect(await db.snapshot({ learner: studioLearner }, tx => readTurnStreamEvents(tx, { turnId: next.currentTurnId }))).toEqual([]);
+          const { origin, close } = await startStudioHttp(db, {}, { sessions: studio });
+          const stop = await listenForSessionEvents(db, () => new pg.Client({ connectionString: testDatabaseUrl }));
+          try {
+            const events = await actualFetch(origin + '/api/sessions/' + first.id + '/events', { signal: AbortSignal.timeout(3000) });
+            const frame = await events.text();
+            expect(frame).toContain('event: complete');
+            expect(JSON.parse(frame.match(/data: (.+)/)![1]!).session).not.toHaveProperty('interruptedReply');
+          } finally { await stop(); await close(); }
+          await studio.answer(first.id, next.currentTurnId, '继续', 'third-question', undefined, route);
+          await execute();
+          expect(payloads).toHaveLength(3);
+          expect(payloads[2]).not.toContain('仅本轮后续截断片段');
+        }
         expect(JSON.stringify(await getSession(db, first.id))).toContain(privateReply);
         expect(JSON.stringify(await recentConversations(db))).not.toContain(privateQuestion);
         expect(completed).not.toHaveBeenCalled();

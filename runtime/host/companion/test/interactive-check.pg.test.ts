@@ -1,10 +1,10 @@
 import { expect, vi } from 'vitest';
-import { acknowledgeStartedWork, relayPending } from '../../../../kernel/src/work/index.ts';
+import { acknowledgeStartedWork, relayPending, type WorkDeliveryLane } from '../../../../kernel/src/work/index.ts';
 import { createToolResultArchive } from '@mangekyo/executor-agent-platform';
 import { currentPrompt, learnerInteraction } from '../interactions.ts';
 import { blockWorkForSlot, createAgentCheckpointStore, requestWork, type Db } from '@mangekyo/kernel/host-api';
 import { responseFrame, sseResponse, toolCall } from '../../../../executors/teaching/test/chat.ts';
-import { learningToolsMethod, slotType, stableId, studioHost, studioLearner } from '../../core/identity.ts';
+import { confirmedTeachingMethod, learningToolsMethod, slotType, stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { openStudio, getSession, unavailableReplyMessage } from '../sessions.ts';
 import pg from 'pg';
@@ -120,8 +120,7 @@ async function openInteraction(db: Db, ask: (
       : { content: reply ?? '我们继续学习。' };
     return sseResponse(responseFrame(delta, model, 'tool_calls' in delta ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n');
   });
-  async function runWorker() {
-    const lane = workspace ? { deriver: learningToolsMethod } : 'pending';
+  async function runWorker(lane: WorkDeliveryLane = workspace ? { deriver: learningToolsMethod } : 'pending') {
     await relayPending(db, async (_, intent) => {
       const ref = await acknowledgeStartedWork(db, intent, lane);
       if (ref) await teach(db, ref);
@@ -182,6 +181,26 @@ studioPgTest('MAN-377 历史和事件流区分截断、未确认调用和关闭�
     expect(canAsk.length).toBe(3);
   } finally { await dispose(); }
 }, { timeout: 20000 });
+
+studioPgTest('MAN-377 附件失效后刷新和事件流同时撤回截断草稿', async db => {
+  const { api, origin, dispose, route, runWorker } = await openInteraction(db, () =>
+    sseResponse(responseFrame({ content: '附件中的片段' }, 'm-context', 'length') + 'data: [DONE]\n\n'));
+  try {
+    const id = stableId('material', 'attachment-377');
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+      seedStudioFact(tx, tick, id, 'activity.textMaterial', { title: '材料', text: '附件中的片段' }, ['storage', 'teaching'])));
+    const start = await api('POST', '/api/sessions', { caseId: 'companion', requestId: 'attachment-377',
+      question: '请讲解', attachment: { id, mode: 'ask' }, route });
+    expect(start.status, JSON.stringify(start.body)).toBe(202);
+    await runWorker({ deriver: confirmedTeachingMethod });
+    const path = '/api/sessions/' + start.body.id;
+    expect((await api('GET', path)).body).toMatchObject({ interruptedReply: '附件中的片段', attachment: { id } });
+    await mutateFactAccess(db, id, { purpose: ['storage'], bumpEpoch: true });
+    const frame = await (await fetch(origin + path + '/events', { signal: AbortSignal.timeout(3000) })).text();
+    for (const view of [JSON.parse(frame.match(/data: (.+)/)![1]!).session, (await api('GET', path)).body])
+      expect(view).toMatchObject({ interruptedReply: null });
+  } finally { await dispose(); }
+});
 
 studioPgTest('MAN-372 a withdrawn workbook basis ends the turn without replaying it on refresh', async db => {
   const { activity, api, origin, runWorker, start, respond, dispose, canAsk, route } = await openInteraction(db, round =>
