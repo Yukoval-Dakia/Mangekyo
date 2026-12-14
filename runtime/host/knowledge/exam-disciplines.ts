@@ -2,8 +2,8 @@ import { disciplineLookup } from '@mangekyo/module-plan/views/exam-taper';
 import type { FlowGraphSnapshot, GraphConceptFlowSource } from '@mangekyo/module-learner/views/record-flow';
 import type { PlanRule } from '@mangekyo/module-plan/views/rules';
 
-export function examDisciplines(snap: FlowGraphSnapshot) {
-  const { resolve, subject } = disciplineLookup(snap);
+export function examDisciplines(snap: FlowGraphSnapshot, allowed?: (id: string) => boolean) {
+  const { resolve, subject } = disciplineLookup(snap, allowed);
   const resolveTopic = (value: string) => {
     const trimmed = value.trim();
     const sep = trimmed.indexOf('·');

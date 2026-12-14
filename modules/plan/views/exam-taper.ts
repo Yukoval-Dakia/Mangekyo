@@ -8,10 +8,11 @@ import type { PlanCandidate } from './today.ts';
 import { reviewTopicLabels, type SteadyStateConcept } from './transfer-bridge.ts';
 
 /** 仅用本次获准的学科资产。旧建档的概念可能只有学科来源引用，没有 subject。 */
-export function disciplineLookup(snap: FlowGraphSnapshot) {
+export function disciplineLookup(snap: FlowGraphSnapshot, allowed?: (id: string) => boolean) {
   const titles = new Map<string, string>();
   const aliases = new Map<string, string | null>();
   for (const fact of snap.factsById.values()) {
+    if (allowed && !allowed(fact.id)) continue;
     const data = asRecord(fact.data);
     if (data.kind !== 'discipline' || (fact.type !== 'content.asset' && fact.type !== 'activity.workspaceEntry')) continue;
     const title = examScopeTitle(trimmedStr(data.title));
