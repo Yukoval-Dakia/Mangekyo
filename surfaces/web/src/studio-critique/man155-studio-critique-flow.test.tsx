@@ -73,7 +73,7 @@ it('MAN-155 新建作品后先锁主干，再在同一稿逐层请求红笔批�
     await setInputValue(view.container.querySelector('input')!, brief.title);
     await clickElement(button('确认创建')!);
     expect(view.container.querySelector('[aria-checked=true]')?.textContent).toContain(brief.title);
-    await press('和同伴做开题压力测试');
+    await press('和同伴聊聊开题思路');
     expect(consumePendingCompanionBacktrace()).toMatchObject({ title: brief.title, summary: '作品目标：分析误差' });
     expect(posts).toHaveLength(1);
     const field = view.container.querySelector('textarea')!;
@@ -167,6 +167,33 @@ it('MAN-155 写入新作品后，晚到的旧列表快照不会覆盖已确认�
     expect(projects[1]?.getAttribute('aria-checked')).toBe('true');
     await clickElement(button('独立演练')!);
     expect(view.container.textContent).toContain('自动');
+  } finally {
+    await view.unmount();
+  }
+});
+
+it.each(['essay', 'research', 'project', 'code', undefined])('MAN-339 按体裁 %s 显示读者视角，保留原有请求和选中状态', async kind => {
+  const project = { ...brief, kind };
+  const posts: unknown[] = [];
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input) !== '/api/studio-critique/projects') return Response.json({});
+    if (init?.method !== 'POST') return Response.json({ projects: [project] });
+    const action = JSON.parse(String(init.body));
+    posts.push(action);
+    return Response.json({ project: { ...project, activeLens: action.lens } }, { status: 201 });
+  });
+  const view = await mountComponent(createElement(StudioCritiqueSurface));
+  const label = kind === 'code' ? '半年后维护者' : '半年后的自己';
+  const button = () => [...view.container.querySelectorAll('button')].find(el => el.textContent === label);
+  try {
+    expect(view.container.textContent).toContain('审稿人');
+    expect(view.container.textContent).toContain('外行读者');
+    expect(view.container.textContent).not.toContain(kind === 'code' ? '半年后的自己' : '半年后维护者');
+    expect(button()?.getAttribute('aria-pressed')).toBe('false');
+    await clickElement(button()!);
+    expect(posts).toEqual([{ op: 'lens', id, lens: 'future_maintainer' }]);
+    expect(button()?.getAttribute('aria-pressed')).toBe('true');
+    expect(view.container.textContent).toContain('已切换读者视角');
   } finally {
     await view.unmount();
   }

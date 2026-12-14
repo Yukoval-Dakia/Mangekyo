@@ -9,6 +9,21 @@ const input = {
 const parse = (counterexampleQuestion: unknown, extra = {}) =>
   studioCritiqueSkillSpec.parse({ counterexampleQuestion, ...extra }, '', input);
 
+it.each(['essay', 'research', 'project', 'code'] as const)('MAN-339 %s 提示和模型读后感使用同一读者称呼', projectKind => {
+  const lensInput = {
+    action: 'reader_lens', projectKind, readerLens: 'future_maintainer', title: '实验设计', briefGoal: '解释设计思路',
+  } as const;
+  const prompt = buildStudioCritiquePrompt(lensInput).dataBlocksText;
+  const label = projectKind === 'code' ? '半年后维护者' : '半年后的自己';
+  expect(prompt).toContain('"readerLens":"future_maintainer"');
+  expect(prompt).toContain('"readerLensName":"' + label + '"');
+  expect(prompt).not.toContain(projectKind === 'code' ? '半年后的自己' : '半年后维护者');
+  const raw = { readerLensNote: '半年后维护者会想知道为什么这样分组。' };
+  expect(studioCritiqueSkillSpec.parse(raw, '', lensInput)).toMatchObject({
+    readerLensNote: label + '会想知道为什么这样分组。',
+  });
+});
+
 it('MAN-121 只给一句追问，选段必须来自上下文', () => {
   const counterexampleQuestion = '如果较早的写入超时后重试，谁会覆盖谁？';
   expect(parse(counterexampleQuestion)).toEqual({ action: 'pressure_test', counterexampleQuestion });

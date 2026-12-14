@@ -1,7 +1,7 @@
 import type { CompletionTransport } from '@mangekyo/executor-llm-transport';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import {
-  anchoredSpan, runStudioCritiqueSkill, type StudioCritiqueSkillInput, type StudioCritiqueSkillOutput,
+  anchoredSpan, readerLensName, runStudioCritiqueSkill, type StudioCritiqueSkillInput, type StudioCritiqueSkillOutput,
 } from '@mangekyo/teaching/skills/studio-critique-skill';
 import {
   commandId, factId, listLiveFactRows,
@@ -54,9 +54,9 @@ const enrichProject = (project: StudioProject) => ({
 });
 
 const CRITIQUE_FALLBACK: Record<CritiqueLayer, { obs: string; q: string }> = {
-  macro: { obs: '主干与开篇切入的张力还可再明确。', q: '这一段是否直接承接了你的已定主干？' },
-  meso: { obs: '段间过渡或模块接口的因果衔接偏紧。', q: '下一段或模块依赖的最小前提是什么？' },
-  micro: { obs: '局部措辞或命名还可更贴近读者预期。', q: '有没有更具体而不失个人语气的说法？' },
+  macro: { obs: '开头和主线的联系还可以更清楚。', q: '读到这里，你希望读者先明白什么？' },
+  meso: { obs: '前后两部分的衔接有点快。', q: '要读懂下一部分，读者还需要先知道什么？' },
+  micro: { obs: '这里的用词还可以更具体。', q: '怎样说既准确，又像你自己的话？' },
 };
 
 function buildSafeAnchor(
@@ -66,8 +66,6 @@ function buildSafeAnchor(
   const quote = preferredQuote?.trim().slice(0, 60) || draftBody.split(/\r?\n/).find(l => l.trim())?.trim().slice(0, 60) || title;
   return { id, layer, quote, observation: obs, promptQuestion: q };
 }
-
-const LENS_NAMES: Record<ReaderLens, string> = { reviewer: '审稿人', layperson: '外行读者', future_maintainer: '半年后维护者' };
 
 function buildFallbackSkillOutput(input: StudioCritiqueSkillInput): StudioCritiqueSkillOutput {
   if (input.action === 'pressure_test') {
@@ -85,9 +83,9 @@ function buildFallbackSkillOutput(input: StudioCritiqueSkillInput): StudioCritiq
       counterfactualPrompt: '若保留你自己的语气，只调整这一处起手顺序，节奏会怎么变？',
     };
   }
-  const lens = LENS_NAMES[input.readerLens ?? 'reviewer'];
+  const lens = readerLensName(input);
   const spine = input.spineSummary ?? input.briefGoal;
-  return { action: 'reader_lens', readerLensNote: `以${lens}视角回读：请重点核对主干目标「${spine}」是否在首尾都能被一眼看懂。` };
+  return { action: 'reader_lens', readerLensNote: `从「${lens}」的角度再读一遍，开头和结尾都能看出「${spine}」这条主线吗？` };
 }
 
 const wrapProjectOp = <T>(fn: () => Promise<T>): Promise<T> =>

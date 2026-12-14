@@ -108,6 +108,23 @@ it('removes hardcoded autonomy mocks and derives readiness strictly from real co
   }, { postgres: false });
 }, 25_000);
 
+it.each(['essay', 'research', 'project', 'code'])('MAN-339 %s 回退反馈按体裁称呼读者，读写沿用原视角枚举', async kind => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const path = '/api/studio-critique/projects';
+    const api = mountHandlers({ db, loadProvider: async () => null });
+    const id = 'lens-' + kind;
+    const lens = 'future_maintainer';
+    await api.post(path, { op: 'create', id, kind, title: '实验设计', goal: '解释设计思路' });
+    await api.post(path, { op: 'lock_spine', id, thesis: '对照实验', structureNodes: ['分组', '观察'] });
+    await api.post(path, { op: 'draft', id, body: '先将样本随机分为两组。' });
+    const result = await api.post(path, { op: 'lens', id, lens }) as { readerLensNote: string };
+    expect(result).toMatchObject({ skillSource: 'fallback', project: { kind, activeLens: lens } });
+    expect(result.readerLensNote).toContain(kind === 'code' ? '半年后维护者' : '半年后的自己');
+    expect(result.readerLensNote).not.toContain(kind === 'code' ? '半年后的自己' : '半年后维护者');
+    await expect(api.get(path)).resolves.toMatchObject({ projects: [{ kind, activeLens: lens }] });
+  }, { postgres: false });
+});
+
 it('keeps edits made during provider lookup and rejects legacy pressure requests', async () => {
   await withLearnerDatabase(studioLearner, async db => {
     const path = '/api/studio-critique/projects';

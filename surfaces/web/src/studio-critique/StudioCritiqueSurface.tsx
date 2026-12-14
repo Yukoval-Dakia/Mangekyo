@@ -40,7 +40,11 @@ type AutonomyView = {
   soloFlight: { durationMinutes: number; exitActionLabel: string };
 };
 
-const LENS_LABELS: Record<Lens, string> = { reviewer: '审稿人', layperson: '外行读者', future_maintainer: '半年后维护者' };
+function lensLabel(lens: Lens, kind: StudioProjectView['kind']) {
+  if (lens === 'future_maintainer') return kind === 'code' ? '半年后维护者' : '半年后的自己';
+  return lens === 'reviewer' ? '审稿人' : '外行读者';
+}
+
 const STAGE_LABELS: Record<StudioProjectView['stage'], string> = { brief: '开题简报', spine: '已定主干', draft: '正文打磨' };
 const LAYER_LABELS: Record<string, string> = { macro: '结构', meso: '段落', micro: '字句' };
 const TAB_OPTIONS: { value: Tab; label: string }[] = [
@@ -186,7 +190,7 @@ export function StudioCritiqueSurface() {
           await loadAll(autonomyUi.overrideFull);
           return false;
         }
-        setStatus(err instanceof ApiError ? '操作未通过护栏校验，请检查主干设定或层级顺序。' : '网络暂时不太稳定，请稍后重试。');
+        setStatus(err instanceof ApiError ? '这次没能保存，请检查作品主干或批注顺序。' : '网络暂时不太稳定，请稍后重试。');
         return false;
       }
     };
@@ -255,17 +259,17 @@ export function StudioCritiqueSurface() {
                 <div className="sc-row">
                   {active.stage === 'brief' && (
                     <Button size="sm" variant="tonal" onClick={() => openDeskLens('companion', {
-                      title: active.title, prompt: '请和我做一次开题压力测试，一次只问一个问题，允许跳过。',
+                      title: active.title, prompt: '请和我做一次开题压力测试，换个角度问问我的想法。一次只问一题，我可以跳过。',
                       summary: '作品目标：' + active.brief.goal,
-                    })}>和同伴做开题压力测试</Button>
+                    })}>和同伴聊聊开题思路</Button>
                   )}
                   {(['reviewer', 'layperson', 'future_maintainer'] as const).map(lens => (
                     <Chip
                       key={lens}
                       selected={active.activeLens === lens}
-                      onClick={() => void postAction('/studio-critique/projects', { op: 'lens', id: active.id, lens }, '已切换读者透镜。')}
+                      onClick={() => void postAction('/studio-critique/projects', { op: 'lens', id: active.id, lens }, '已切换读者视角。')}
                     >
-                      {LENS_LABELS[lens]}
+                      {lensLabel(lens, active.kind)}
                     </Chip>
                   ))}
                 </div>
@@ -281,7 +285,7 @@ export function StudioCritiqueSurface() {
                   rows={5}
                   value={forms.draftText}
                   onValue={draftText => setForms(f => ({ ...f, draftText }))}
-                  placeholder={active.stage === 'brief' ? '首行写核心论点，再分行列出至少两个结构节点。' : '在此打磨草稿…'}
+                  placeholder={active.stage === 'brief' ? '首行写核心论点，再分行列出至少两个结构要点。' : '在此打磨草稿…'}
                 />
                 <div className="sc-row">
                   {active.stage === 'brief' ? (

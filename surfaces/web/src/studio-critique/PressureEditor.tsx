@@ -155,7 +155,7 @@ export function PressureEditor({ value, onValue, scratch, scope, projectKind = '
         }} />
       {selection && !props.disabled && !props.readOnly && status !== 'waiting' && (
         <div className="mark-selection-menu" role="toolbar" aria-label="划选追问" onMouseDown={event => event.preventDefault()}>
-          <button type="button" className="mark-menu-action is-primary" onClick={() => void ask(selection)}>压测这一句</button>
+          <button type="button" className="mark-menu-action is-primary" onClick={() => void ask(selection)}>找个反例</button>
         </div>
       )}
       {status && <span role="status">{status === 'waiting' ? '正在想一个反例…' : '没能送来追问，请重新划选再试。'}</span>}

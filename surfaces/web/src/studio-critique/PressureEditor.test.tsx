@@ -12,7 +12,7 @@ import { StudioCritiqueSurface } from './StudioCritiqueSurface';
 
 const sentence = '所有请求都会按发送顺序写入缓存';
 const counterexampleQuestion = '如果第一条消息在途中重试，最后留下的会是哪一次写入？';
-const askLabel = '压测这一句';
+const askLabel = '找个反例';
 const button = (root: Element, label: string) => [...root.querySelectorAll('button')].find(el => el.textContent === label);
 
 async function select(field: HTMLTextAreaElement, start = 0, end = field.value.length) {
