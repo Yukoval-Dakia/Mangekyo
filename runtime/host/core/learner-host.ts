@@ -12,6 +12,8 @@ import type { Db, LoadedModule, SnapshotOptions } from '@mangekyo/kernel/host-ap
 export type HostCommandInput = Pick<CommandRequest, 'type' | 'input' | 'purpose' | 'deletionWatermark'> & Readonly<{
   requestId?: string; id?: CommandId; actor?: CommandRequest['actor'];
 }>;
+type Dispatch = (command: HostCommandInput | CommandRequest) => Promise<CommandReceipt>;
+type BoundHandler = Dispatch & { propose?: Dispatch };
 type CommandExtraOptions = Pick<CommandRuntimeOptions, 'bindCommandRead' | 'crossModuleWrites'>;
 export function createLearnerHost(db: Db, learner: LearnerId, options: {
   actor?: CommandRequest['actor']; learnerModule?: () => Promise<LoadedModule>;
@@ -52,12 +54,15 @@ export function createLearnerHost(db: Db, learner: LearnerId, options: {
     input: command.input as Json, id: command.id ?? commandId(stableId(command.type, command.requestId ?? '')),
     ...(command.deletionWatermark === undefined ? {} : { deletionWatermark: command.deletionWatermark }),
   });
-  const boundHandler = (modules: readonly LoadedModule[], hooks: CommandHooks, boundTx?: DbTransaction, extra?: CommandExtraOptions) => {
+  const boundHandler = (
+    modules: readonly LoadedModule[], hooks: CommandHooks, boundTx?: DbTransaction, extra?: CommandExtraOptions,
+  ): BoundHandler => {
     const handle = commandHandler(modules, hooks, boundTx, extra);
-    return (command: HostCommandInput | CommandRequest) => {
+    const bind = (dispatch: typeof handle.propose): Dispatch => command => {
       const { learner: _l, ...rest } = command as CommandRequest & HostCommandInput;
-      return runCommand(handle, rest);
+      return runCommand(dispatch, rest);
     };
+    return Object.assign(bind(handle), { propose: bind(handle.propose) });
   };
   const lockedCommand = <T>(
     modules: readonly LoadedModule[], hooks: CommandHooks,

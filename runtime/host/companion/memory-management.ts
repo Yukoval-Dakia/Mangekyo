@@ -1,3 +1,4 @@
+import { propose_revision } from '../core/propose-revision.ts';
 import { embedTextLocal } from '@mangekyo/executor-memory-engine/embedding-client';
 import { evaluateLinkBeforeCreate } from '@mangekyo/executor-memory-engine/link-before-create';
 import type { DeliveredToolRange } from '@mangekyo/teaching/learning-tools';
@@ -215,9 +216,9 @@ export function openMemoryManagement(db: Db, activity: LoadedModule, companion: 
         if (assertion) {
           const { status, commandInput } = buildManageExtractedInput(id, input);
           const key = stableId('learner-understanding-command', id, request);
-          const receipt = await translate(() =>
-            manageAssertion(endpointCommand('storage', manageMemoryAssertionCommand, key, commandInput)),
-          );
+          const { receipt } = await translate(() => propose_revision(manageAssertion, {
+            actor: 'learner', ...endpointCommand('storage', manageMemoryAssertionCommand, key, commandInput),
+          }));
           return status === 'withdrawn'
             ? memoryWriteReceipt({ id, data: { action: 'forget' } }, receipt.wrote[0]!.rev, receipt.commandId)
             : { status, ref: receipt.wrote[0] };
@@ -243,7 +244,9 @@ export function openMemoryManagement(db: Db, activity: LoadedModule, companion: 
         if (!(await checkMemoryClaimsCurrent(tx, [id], undefined, entry.id))) throw new ClaimInputError('已出现更新的记忆。');
       });
       const key = stableId('learner-memory-command', id, request);
-      const receipt = await translate(() => handle(endpointCommand('storage', manageClaimCommand, key, entry)));
+      const { receipt } = await translate(() => propose_revision(handle, {
+        actor: 'learner', ...endpointCommand('storage', manageClaimCommand, key, entry),
+      }));
       return memoryWriteReceipt(entry, receipt.wrote[0]!.rev, receipt.commandId);
     },
     async undo(id: string, input: Record<string, unknown>) {
@@ -531,16 +534,17 @@ export function openTurnMemory(options: {
         },
       }),
     );
-    const receipt = await handle({
-      purpose,
+    const result = await propose_revision(handle, {
+      actor: 'companion', purpose,
       id: commandId(turnMemoryKey(turn, true)),
       type: saveBeliefCommand,
       input: { turn, directives: pending, hypotheses: assertions },
     });
+    if (result.autonomy !== 'green') throw new ClaimInputError('这次记忆变更需要先确认。');
     const entries = [...pending, ...assertions.map(({ id, data }) => ({ id, data: { action: beliefReceiptAction(data) } }))];
     return entries.flatMap(entry => {
-      const written = receipt.wrote.find(ref => ref.id === entry.id);
-      return written ? [memoryWriteReceipt(entry, written.rev, receipt.commandId)] : [];
+      const written = result.receipt.wrote.find(ref => ref.id === entry.id);
+      return written ? [memoryWriteReceipt(entry, written.rev, result.undo_token)] : [];
     });
   }
   const snapshot = (): TurnMemorySnapshot => ({

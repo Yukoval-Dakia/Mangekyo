@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, ApiError } from '../api';
+import { api, ApiError, formatLearnerError } from '../api';
+import { observedDeletionWatermark } from '../deletion-watermark';
+import { showUndoToast } from '../ui/UndoToast';
 import { ProcessTraceAnchorPill, type RevisionPair } from '../ui/ProcessTraceAnchorPill';
 import { CuriosityEcho, exploreCuriosity, type Echo } from '../CuriosityEcho';
 import MathText from '../math-text';
@@ -11,6 +13,7 @@ import './studio-critique.css';
 type Tab = 'studio' | 'curiosity' | 'autonomy';
 type Lens = 'reviewer' | 'layperson' | 'future_maintainer';
 type StudioProjectView = {
+  rev?: number;
   id: string;
   title: string;
   kind?: 'essay' | 'code' | 'research' | 'project';
@@ -137,9 +140,29 @@ export function StudioCritiqueSurface() {
   async function postAction(path: string, body: Record<string, unknown>, okMsg: string) {
     const run = async () => {
       try {
-        const result = await api<{ project?: StudioProjectView }>(path, { method: 'POST', body });
+        const current = typeof body.id === 'string' ? writtenProjects.current.get(body.id)?.project : undefined;
+        const expectedRev = body.id === active?.id ? Math.max(current?.rev ?? 0, active?.rev ?? 0) : 0;
+        const result = await api<{ project?: StudioProjectView; undo_token?: string }>(path, {
+          method: 'POST', body: expectedRev ? { ...body, expectedRev } : body,
+        });
         const project = result?.project;
         if (project) {
+          const token = result.undo_token;
+          const deletionWatermark = observedDeletionWatermark();
+          if (token) showUndoToast({
+            phase: 'success', message: okMsg, undoToken: token, undoLabel: '撤回',
+            onUndo: async () => {
+              try {
+                await api(`/commands/${encodeURIComponent(token)}/undo`, { method: 'POST', body: { deletionWatermark } });
+                writtenProjects.current.delete(project.id);
+                showUndoToast({ phase: 'success', message: '已撤回这次修改。', durationMs: 2800 });
+                setStatus('已撤回这次修改。');
+                await loadAll(autonomyUi.overrideFull);
+              } catch (error) {
+                showUndoToast({ phase: 'error', message: formatLearnerError(error, '作品已有新修改，请刷新后查看。') });
+              }
+            },
+          });
           const epoch = ++latestProjects.current;
           writtenProjects.current.set(project.id, { epoch, project });
           if (body.op === 'create') {
@@ -158,6 +181,11 @@ export function StudioCritiqueSurface() {
         if (!project) await loadAll(autonomyUi.overrideFull);
         return true;
       } catch (err) {
+        if (err instanceof ApiError && err.status === 409) {
+          setStatus('作品已有新修改，请核对最新内容后再提交。');
+          await loadAll(autonomyUi.overrideFull);
+          return false;
+        }
         setStatus(err instanceof ApiError ? '操作未通过护栏校验，请检查主干设定或层级顺序。' : '网络暂时不太稳定，请稍后重试。');
         return false;
       }

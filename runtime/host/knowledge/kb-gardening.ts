@@ -1,3 +1,4 @@
+import { isRevisionCommand, propose_revision } from '../core/propose-revision.ts';
 import {
   decisionReplay, gardeningUndoRequest, gardeningUndoTarget, GARDENING_UNDO_WINDOW_MS, pendingGardeningProposal,
 } from '../core/decisions.ts';
@@ -705,9 +706,11 @@ function openGardeningCore(db: Db, deps: GardeningHostDeps) {
     const receipts = [];
     for (const spec of specs) {
       const cmdId = stableId('kb-gardening-command', requestKey, spec.commandKey) as CommandId;
-      const receipt = await bound({
+      const command = {
         actor: spec.actor, purpose: spec.purpose ?? 'storage', type: spec.type, id: cmdId, input: spec.input as Json,
-      });
+      };
+      const receipt = isRevisionCommand(spec.type)
+        ? (await propose_revision(bound, command)).receipt : await bound(command);
       if (receipt.state !== 'done') throw requestError(409, '园艺命令未落定，已整体回滚。', 'command_not_done');
       receipts.push({ ...receipt, commandId: cmdId });
     }

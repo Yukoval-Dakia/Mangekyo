@@ -1,3 +1,4 @@
+import { propose_revision } from '../core/propose-revision.ts';
 import { searchCompanionSubject } from '../knowledge/companion-inventory.ts';
 import { readDocumentImage } from '@mangekyo/executor-document-extraction/image';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
@@ -278,6 +279,7 @@ function openWorkspaceQuestion(
         const targetTitle = String(optionalRecord(targetFact.value)?.title ?? '题目草稿');
         return {
           pins: reopened, commandPurpose, targetTitle,
+          protectedQuestion: Object.keys(parsed.patch).length > 0 && !(await isUneditedCompanionDraft(tx, id)),
           target: { questionEpoch: targetFact.accessEpoch, ...(metaSnap ? { expectedMetaRev: metaSnap.ref.rev } : {}) },
         };
       });
@@ -313,10 +315,18 @@ function openWorkspaceQuestion(
       let metaProposalId: string | undefined;
       const primary = commands.find(c => c.type === 'content.saveQuestion') ?? commands[0];
       const primaryId = cmdKey(primary?.key ?? 'question');
+      if (opened.protectedQuestion && commands.length > 1)
+        return toolFailure('invalid_args', '请先确认题面修改，再为新版本补充题解。', schema);
       for (const command of commands) {
-        const receipt = await handle({
+        const result = await propose_revision(handle, {
           actor: 'companion', purpose: commandPurpose, id: cmdKey(command.key), type: command.type, input: command.input,
-        });
+        }, opened.protectedQuestion ? { impact: 'original' } : { review: command.type === 'content.proposeQuestionMeta' });
+        const { receipt } = result;
+        if (command.type === 'content.saveQuestion' && result.autonomy !== 'green') {
+          const proposalId = result.proposal_id;
+          receipts.set(proposalId, { id, rev, title: opened.targetTitle ?? '题目', question: { status: 'proposed', proposalId } });
+          return { ok: true as const, data: { status: 'proposed', ref: id, rev, proposalId, confirmationRequired: true } };
+        }
         rev = receipt.wrote.find(w => w.id === id)?.rev ?? rev;
         if (command.type === 'content.proposeQuestionMeta' && receipt.state === 'proposed') metaProposalId = receipt.commandId;
       }
@@ -330,6 +340,7 @@ function openWorkspaceQuestion(
         ok: true as const,
         data: {
           status: 'draft', ref: id, rev, commandId: primaryId,
+          ...(primary?.type === 'content.saveQuestion' ? { undo_token: primaryId } : {}),
           ...(metaProposalId ? { metaProposalId } : {}),
         },
       };

@@ -1,6 +1,9 @@
-import { choice, compact, isPlainObject, list, opt, record, requireIso, text } from './parse.ts';
+import { factId, stableId } from '@mangekyo/kernel';
+import { choice, compact, isPlainObject, list, opt, record, requireIso, text, ulidPattern } from './parse.ts';
 
 export const studioProjectType = 'content.studioProject' as const;
+export const studioProjectId = (id: string) => factId(ulidPattern.test(id) ? id : stableId(studioProjectType, id));
+export const voiceHabitId = (id: string) => factId(stableId('content.voiceHabit', id));
 export const STUDIO_PROJECT_EXCLUDED_FROM_COGNITION = true as const;
 export const MAX_PRESSURE_TEST_QUESTIONS = 2;
 export const MAX_ANCHOR_ANNOTATIONS_PER_ROUND = 3;

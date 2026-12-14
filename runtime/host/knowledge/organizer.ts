@@ -1,3 +1,4 @@
+import { propose_revision } from '../core/propose-revision.ts';
 import { readMisconceptions } from './misconceptions.ts';
 import { readWarmStartAnchor } from './textbook-reflections.ts';
 import { recallStudy } from '@mangekyo/executor-memory-engine/facade';
@@ -1164,18 +1165,21 @@ export function openWorkspaceRelation(options: {
         }),
         beforeProposal: authorize,
       });
-      const receipt = await handle({
+      const result = await propose_revision(handle, {
         actor: 'companion', purpose, id: key,
         type: proof ? createVerifiedKnowledgeEdgeCommand : createKnowledgeEdgeCommand,
         input: { id, purpose, edge, ...(proof ? { verification: proof } : {}) } as unknown as Json,
-      });
-      if (receipt.state === 'proposed') {
+      }, { review: !proof });
+      const { receipt } = result;
+      if (result.autonomy !== 'green') {
         options.saved(key, { id, rev: 1, title: '知识关系提议', relation: { status: 'proposed', proposalId: key } });
-        return { ok: true, status: 'proposed', proposalId: key };
+        return { ok: true, status: 'proposed', proposalId: result.proposal_id };
       }
       const written = receipt.wrote[0]!;
       options.saved(key, { id: written.id, rev: written.rev, title: '已核验的知识关系', relation: { status: 'saved', undo_token: key } });
-      return { ok: true, status: 'saved', ref: buildSavedEdgeRef(written.id, written.rev), rev: written.rev, undo_token: key };
+      return {
+        ok: true, status: 'saved', ref: buildSavedEdgeRef(written.id, written.rev), rev: written.rev, undo_token: result.undo_token,
+      };
     } catch (error) {
       if (error instanceof KnowledgeEdgeEvidenceError) {
         return learningToolError('invalid_args', 'verification', error.message, {

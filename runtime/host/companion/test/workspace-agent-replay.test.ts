@@ -14,12 +14,19 @@ const reopen = vi.fn(async (w: { id: string; rev: number; accessEpoch: string; t
 }));
 const write = vi.fn(async ({ input }: { input: { id: string } }) => ({ state: 'done', wrote: [{ id: input.id, rev: 1 }] }));
 
-vi.mock('@mangekyo/kernel/host-api', async load => ({ ...await load<object>(), recordLocalRead: () => replay() }));
+const unedited = vi.fn(async () => true);
+const propose = vi.fn(async ({ id }: { id: string }) => ({
+  state: 'proposed', commandId: id, proposals: [id], wrote: [],
+}));
+
+vi.mock('@mangekyo/kernel/host-api', async load => ({
+  ...await load<object>(), recordLocalRead: () => replay(), isUneditedCompanionDraft: () => unedited(),
+}));
 vi.mock('../../core/identity.ts', async load => ({
   ...await load<object>(), studioModule: async () => ({}),
   studioHost: () => ({
     snapshot: (read: (tx: object) => unknown) => read({}), trackingReader: () => ({}),
-    commandHandler: () => write, boundHandler: () => write,
+    commandHandler: () => write, boundHandler: () => Object.assign(write, { propose }),
   }),
 }));
 vi.mock('../../core/external-source-host.ts', async load => ({
@@ -93,4 +100,20 @@ it('selects the exact pinned question revision and retains the primary command a
   expect(workspace.writes()).toEqual([{
     id, rev: 1, title: '修订', question: { status: 'saved', undo_token: result.data.commandId },
   }]);
+});
+
+it('MAN-302 requests confirmation for learner-edited question blocks without writing the patch', async () => {
+  unedited.mockResolvedValueOnce(false);
+  const workspace = openWorkspaceTools({
+    db: {} as Db, turn, prior: [], track, authorize, maySend: () => true, narrowSaves: true,
+    draftBasis: () => [{ id, rev: 2, epoch: '3' as Tick }],
+  });
+  const patch = { title: '修订' };
+  const result = JSON.parse(await workspace.execute('save_question', { ref: id, expected_rev: 2, patch }, 4));
+  expect(result).toMatchObject({ ok: true, data: { ref: id, rev: 2, status: 'proposed', confirmationRequired: true } });
+  expect(write).not.toHaveBeenCalled();
+  expect(propose).toHaveBeenCalledWith(expect.objectContaining({
+    type: 'content.correctQuestion', input: expect.objectContaining({ id, expectedRev: 2, patch }),
+  }));
+  expect(workspace.writes()).toMatchObject([{ question: { status: 'proposed', proposalId: result.data.proposalId } }]);
 });

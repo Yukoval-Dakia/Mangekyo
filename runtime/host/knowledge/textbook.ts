@@ -1,3 +1,4 @@
+import { propose_revision } from '../core/propose-revision.ts';
 import type { ExampleContrasts } from '@mangekyo/presentation-runtime/worked-example';
 import type { CuriosityEchoCandidate } from '@mangekyo/module-learner/views/curiosity-isolation';
 import { readCuriosity } from './curiosity.ts';
@@ -469,7 +470,9 @@ export function openTextbook(
   const sendContent = (
     learner: LearnerId, tx: DbTransaction,
     spec: { actor: 'learner' | 'companion'; purpose: string; type: string; id: CommandId; input: unknown },
-  ) => contentHandler(learner, tx)({ learner, ...spec, input: spec.input as unknown as Json });
+  ) => propose_revision(hostFor(learner).boundHandler([contentModule], hooks, tx), {
+    ...spec, input: spec.input as Json,
+  }).then(result => result.receipt);
   const runAuthoringEffect = async <T extends { readonly usage: { readonly reportedModel?: string } }>(opts: {
     scope: string; requestId: string; learner: LearnerId; signal?: AbortSignal; missing: string;
     prepare: (res: ProviderResolution) => Promise<{
@@ -925,8 +928,8 @@ export function openTextbook(
       const id = input.id === undefined
         ? factId(stableId('textbook-page', learner, requestId, canonicalJsonString(page))) : pageId(input.id);
       const clientEditSeq = parseInput(() => editSequence(input.clientEditSeq));
-      const receipt = await hostFor(learner).boundHandler([contentModule], hooks)({
-        purpose: purposes.access, type: createTextbookCommand,
+      const { receipt } = await propose_revision(hostFor(learner).boundHandler([contentModule], hooks), {
+        actor: 'learner', purpose: purposes.access, type: createTextbookCommand,
         id: commandId(stableId('textbook-command', learner, createTextbookCommand, requestId)),
         input: { id, clientEditSeq, purpose: purposes.fact, page } as unknown as Json,
       }).catch(translateWrite);
@@ -1289,8 +1292,8 @@ export function openWorkspaceTextbook(options: {
         },
       });
       if (parsed.kind === 'create') {
-        const receipt = await handle({
-          purpose: teaching, id: cmdKey, type: createTextbookCommand,
+        const { receipt } = await propose_revision(handle, {
+          actor: 'companion', purpose: teaching, id: cmdKey, type: createTextbookCommand,
           input: { id, clientEditSeq: step, purpose: [STORAGE, teaching], page: { ...parsed.page, basis } },
         });
         return finishSaved(receipt.wrote[0]!.rev, parsed.page.title, '0');
@@ -1311,21 +1314,27 @@ export function openWorkspaceTextbook(options: {
           previewTextbookRevision({ learner: tx.learner, read }, input),
           read.fact(id, { mode: 'pinned', rev: input.expectedRev }),
         ]);
-        const { title, basis } = textbookPageFrom(baseFact);
-        await checkTextbookBasis(read, basis ?? []);
-        return { title, epoch: current.accessEpoch, draft, preview };
+        const page = textbookPageFrom(baseFact);
+        await checkTextbookBasis(read, page.basis ?? []);
+        const sticky = stickyTextbookBlocks(page);
+        const protectedBlock = input.edits.some(edit => sticky.has(edit.blockId));
+        return { title: page.title, epoch: current.accessEpoch, draft: draft && !protectedBlock, preview };
       });
       const previewFailure = findTextbookPreviewFailure(plan.draft, plan.preview.items);
       if (previewFailure) return err('invalid_args', 'patch', previewFailure, reopenTextbookAction(id));
-      const receipt = await handle({
-        purpose: teaching, id: cmdKey, type: plan.draft ? reviseTextbookDraftCommand : reviseTextbookCommand, input,
-      });
-      if (receipt.state === 'proposed') {
+      const result = await propose_revision(handle, {
+        actor: 'companion', purpose: teaching, id: cmdKey,
+        type: plan.draft ? reviseTextbookDraftCommand : reviseTextbookCommand, input,
+      }, { sticky: !plan.draft });
+      if (result.autonomy !== 'green') {
         options.saved({ id, rev: input.expectedRev, title: plan.title, page: { status: 'proposed', proposalId: cmdKey } });
         const { base, items } = plan.preview;
-        return { ok: true, status: 'proposed', ref: id, rev: input.expectedRev, proposalId: cmdKey, base, items };
+        return {
+          ok: true, status: 'proposed', ref: id, rev: input.expectedRev, proposalId: result.proposal_id, base, items,
+          ...(result.confirmationRequired && { confirmationRequired: true }),
+        };
       }
-      return finishSaved(receipt.wrote[0]!.rev, plan.title, plan.epoch);
+      return finishSaved(result.receipt.wrote[0]!.rev, plan.title, plan.epoch);
     } catch (cause) {
       if (isFactUnavailable(cause))
         return err('access_revoked', 'ref', '本轮打开的教材或来源已不可用。', reopenTextbookAction(reopen));

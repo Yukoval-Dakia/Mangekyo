@@ -5,6 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./module.ts",
+    "./facts/critique-project": "./facts/critique-project.ts",
+    "./facts/voice-habit": "./facts/voice-habit.ts",
     "./facts/material": "./facts/material.ts",
     "./views/archetype-folding": "./views/archetype-folding.ts",
     "./views/arithmetic-practice": "./views/arithmetic-practice.ts",

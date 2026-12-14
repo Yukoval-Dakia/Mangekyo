@@ -1,3 +1,4 @@
+import { propose_revision } from '../core/propose-revision.ts';
 import { commandId, stableId, type CommandId, type Json, type JsonObject } from '@mangekyo/kernel/host-api';
 import {
   authorTextbookWithModel, type ConceptAuthoringContext, type TextbookAuthorOptions,
@@ -30,9 +31,11 @@ export async function publishBook(
   handle: ReturnType<ReturnType<typeof studioHost>['boundHandler']>, purpose: string, id: CommandId, input: Json,
   manual?: { requestId: string; edges: Awaited<ReturnType<typeof prepareBook>>['edges'] },
 ) {
-  const receipt = await handle({ actor: 'companion', purpose, type: 'content.createTextbookPage', id, input });
+  const { receipt } = await propose_revision(handle, {
+    actor: 'companion', purpose, type: 'content.createTextbookPage', id, input,
+  });
   if (manual && receipt.state === 'done') {
-    for (const edge of manual.edges) await handle({
+    for (const edge of manual.edges) await propose_revision(handle, {
       actor: 'learner', purpose, type: edge.type, input: edge.input,
       id: commandId(stableId('textbook-generate', manual.requestId, edge.key)),
     });
