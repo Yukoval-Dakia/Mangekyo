@@ -3,6 +3,7 @@ import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, setInputValue, type MountedHarness } from './__tests__/dom-harness.ts';
 import { subscribeDeletionWatermark } from './deletion-watermark';
+import { ClassroomStart } from './classroom-start';
 import { MaterialOriginal } from './intake';
 import { IntakeLearningConsent } from './IntakeLearningConsent.tsx';
 import { EraseOriginal, ErasureProgress } from './erasure.tsx';
@@ -37,6 +38,49 @@ beforeEach(() => {
   });
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+it('MAN-423 换版、解除与返回只允许重试当前选择的未确认请求', async () => {
+  const writes: Record<string, unknown>[] = [];
+  let status = 404;
+  reply = (url, init) => {
+    if (url.endsWith('/api/classrooms') && init?.method === 'POST') {
+      writes.push(JSON.parse(String(init.body)));
+      return json({}, status);
+    }
+    return json(url.endsWith('/review') ? [] : { items: [], templates: [] });
+  };
+  const start = (rev?: number) => createElement(ClassroomStart, {
+    settings, search: rev ? `?record=page&id=${MATERIAL}&rev=${rev}` : '',
+  });
+  const view = await mountComponent(start(1));
+  const input = () => document.querySelector<HTMLTextAreaElement>('.classroom-modal-input')!;
+  const submit = async () => {
+    await act(async () => { input().form!.requestSubmit(); });
+    await flushMicrotasks();
+  };
+  try {
+    await setInputValue(input(), 'alpha');
+    await submit();
+    expect(writes[0]?.currentObject).toEqual({ kind: 'page', id: MATERIAL, rev: 1 });
+    await setInputValue(input(), 'beta');
+    await view.rerender(start(2));
+    status = 503;
+    await submit();
+    expect(writes[1]).toMatchObject({ topic: 'beta', currentObject: { id: MATERIAL, rev: 2 } });
+    await view.rerender(start(1));
+    await submit();
+    expect(writes).toHaveLength(2);
+    await view.rerender(start(2));
+    status = 404;
+    await submit();
+    expect(writes[2]).toEqual(writes[1]);
+    await view.rerender(start());
+    await submit();
+    expect(writes[3]?.topic).toBe('beta');
+    expect(writes[3]).not.toHaveProperty('currentObject');
+    expect(writes[3]?.requestId).not.toBe(writes[2]?.requestId);
+  } finally { await view.unmount(); }
+});
 
 it('MAN-408 封存件重试取消后重新核对接收方，不沿用上次勾选', async () => {
   const onConfirm = vi.fn();

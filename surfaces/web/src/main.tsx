@@ -420,7 +420,7 @@ function App() {
       <SavedMaterial library={library} id={path.slice('/materials/saved/'.length)} settings={settings.data} onNavigate={navigate} />
     );
   } else if (path === '/classroom') {
-    content = <ClassroomStart key="classroom" settings={settings.data} onNavigate={navigate} />;
+    content = <ClassroomStart key="classroom" search={routeState.search} settings={settings.data} onNavigate={navigate} />;
   } else if (path === '/classroom/session' || /^\/classroom\/[0-9A-HJKMNP-TV-Z]{26}(?:\/print)?$/.test(path)) {
     const id = path === '/classroom/session' ? (searchParams.get('id') ?? '') : path.split('/')[2]!;
     const preview = path.endsWith('/print');
