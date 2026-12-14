@@ -609,13 +609,15 @@ studioPgTest('MAN-388 暂缓同卷错题仍保留独立答对项，拒绝仅本�
   expect(await items()).toEqual([[conceptId, '薄弱概念'], [peer, '已稳要点']]);
   await studioTestCommands(db, [companion], id, 'storage').send('companion.setMemoryHold', 'hold', { target: attempt, held: true });
   expect(await items()).toEqual([[peer, '已稳要点']]);
-  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-    await seedStudioFact(tx, tick, discipline, 'content.asset', { kind: 'discipline', title: '数学', blocks: [] }, ['storage', 'teaching']);
-    const ref = (id: string) => ({ sourceUse: { id, rev: 1, accessEpoch: '0' } });
-    await seedStudioFact(tx, tick, id('edge'), 'content.knowledgeEdge', {
-      kind: 'derived_from', from: ref(peer), to: ref(discipline),
-    }, ['storage']);
-  }));
+  const linkSubject = (subjectId: string, edgeId: string, title: string, purposes: string[]) =>
+    db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, subjectId, 'content.asset', { kind: 'discipline', title, blocks: [] }, purposes);
+      const ref = (id: string) => ({ sourceUse: { id, rev: 1, accessEpoch: '0' } });
+      await seedStudioFact(tx, tick, edgeId, 'content.knowledgeEdge', {
+        kind: 'derived_from', from: ref(peer), to: ref(subjectId),
+      }, ['storage']);
+    }));
+  await linkSubject(discipline, id('edge'), '数学', ['storage', 'teaching']);
   await mutateFactAccess(db, discipline, { purpose: ['storage'] });
   expect(await items()).toEqual([[peer, '已稳要点']]);
   const date = new Date(Date.parse(now) + 86_400_000).toISOString().slice(0, 10);
@@ -637,10 +639,24 @@ studioPgTest('MAN-388 暂缓同卷错题仍保留独立答对项，拒绝仅本�
   await compare(false);
   await mutateFactAccess(db, peer, { purpose: ['storage', 'teaching'] });
   await compare(true);
+  // 复学日没有考前范围。本人可见两个上游学科，获准教学的只有数学。
+  const later = new Date(Date.parse(now) + 2 * 86_400_000).toISOString();
+  const resumed = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => later);
+  const lastOpenedAt = new Date(Date.parse(now) - 10 * 86_400_000).toISOString();
+  const checkReentry = async (visible: boolean) => {
+    const today = await resumed.today(new URLSearchParams({ timeZone: 'UTC', lastOpenedAt }));
+    expect(today.reentryPlan?.triggered).toBe(true);
+    expect(Boolean(today.steadyStateNote?.lines[0].includes('合并同类项'))).toBe(visible);
+    expect(JSON.stringify(today.reentryPlan).includes(peer)).toBe(visible);
+  };
+  await linkSubject(id('physics'), id('other-edge'), '物理', ['storage']);
+  await checkReentry(true);
   const { sendAs } = studioTestCommands(db, [activity, companion], 'refuse-388', 'teaching');
   await saveTurnDirective(sendAs, id('refusal'), '不要推数学', { kind: 'learner_request' });
+  await checkReentry(false);
   await compare(false);
   await mutateFactAccess(db, discipline, { purpose: ['storage'] });
+  await checkReentry(false);
   await send('plan.saveRule', 'scope', { id: id('exam'), expectedRev: 1, data: { kind: 'exam', date, scope: [], weights: [] } });
   await compare(false);
   expect(JSON.stringify([await organizer.pocketCheatsheet(params), await organizer.commuteAudio(params)])).not.toContain('合并同类项');

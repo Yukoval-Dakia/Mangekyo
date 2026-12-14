@@ -226,22 +226,28 @@ export function openOrganizer(
       const gatheredRules = (offline?.candidateRules ?? rules.map(r => r.data)).map(disciplines.rule);
       assembled = await assembleTodayC5(tx, restSettings.now, restSettings.timeZone, flowSnap.suppressedConceptIds);
       const signals = extractTodaySignalsFromC5(assembled);
-      c5Signals = { ...signals, refusedTopics: disciplines.refused(signals.refusedTopics) };
-      const sources = collectGraphConceptSources(flowSnap, goal?.id).filter(s => allowed(s.id));
-      // 本人可读的旧学科来源只用于排除拒绝项。今天与离屏展示共用获准教学的学科映射。
+      // 展示只用唯一且获准教学的学科。拒绝过滤还要逐一核对本人可读的上游学科。
+      const local = signals.refusedTopics.length ? examDisciplines(flowSnap) : undefined;
+      const topics = new Set(disciplines.refused(signals.refusedTopics));
+      for (const topic of local?.refused(signals.refusedTopics) ?? []) topics.add(topic);
+      c5Signals = { ...signals, refusedTopics: [...topics] };
       const refused = new Set<string>();
-      if (signals.refusedTopics.length) {
-        const local = examDisciplines(flowSnap);
-        const topics = [...new Set([...c5Signals.refusedTopics, ...local.refused(signals.refusedTopics)])];
-        c5Signals = { ...c5Signals, refusedTopics: topics };
-        for (const source of sources) {
-          const { title, subject } = local.concept(source);
-          if (matchesC5Refusal({ title, topic: subject ?? '' }, topics)) refused.add(source.id);
+      graphSources = collectGraphConceptSources(flowSnap, goal?.id).flatMap(source => {
+        if (!allowed(source.id)) return [];
+        const display = disciplines.concept(source);
+        if (local) {
+          const names = [display.subject ?? '', ...local.refusalSubjects(source)];
+          if (names.some(topic => matchesC5Refusal({ title: source.title, topic }, c5Signals.refusedTopics))) {
+            refused.add(source.id);
+            return [];
+          }
         }
-        if (offline) for (const id of local.sourceIds) reviewSourceIds.add(id);
+        return [display];
+      });
+      if (offline) {
+        for (const id of local?.sourceIds ?? []) reviewSourceIds.add(id);
+        for (const id of disciplines.sourceIds) reviewSourceIds.add(id);
       }
-      graphSources = sources.map(disciplines.concept);
-      if (offline) for (const id of disciplines.sourceIds) reviewSourceIds.add(id);
       if (!offline && planning.returnReceipts.length && !paused) {
         examDates = rules.flatMap(({ id, data }) => {
           const rule = disciplines.rule(data);
@@ -250,7 +256,6 @@ export function openOrganizer(
         for (const source of graphSources)
           if (source.subject) examSubjects.set(source.id, source.subject);
       }
-      graphSources = graphSources.filter(s => !refused.has(s.id));
       hostView = resolveTodayHostView(
         { ...restSettings, day, paused, duration: durationParam, ...(latestActivityAt !== undefined ? { latestActivityAt } : {}) },
         gatheredRules, goal ? [goal] : [], graphSources,

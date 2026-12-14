@@ -34,23 +34,27 @@ export function disciplineLookup(snap: FlowGraphSnapshot, allowed?: (id: string)
     if (alias) for (const id of alias.ids) sourceIds.add(id);
     return alias?.title ?? examScopeTitle(value);
   }
-  function subject(id: string, fallback?: string) {
-    if (allowed && !allowed(id)) return;
+  function subjects(id: string, fallback?: string) {
+    const names = new Set<string>();
+    if (allowed && !allowed(id)) return names;
     const data = asRecord(snap.factsById.get(id)?.data);
     const direct = extractDiscipline(data) ?? (trimmedStr(asRecord(data.scope).subject) || fallback);
-    if (direct) return resolve(direct);
+    if (direct) return names.add(resolve(direct));
     const links = snap.upstreamById.get(id) ?? [];
-    const subjects = new Set<string>();
     for (const link of links) {
       const title = titles.get(link.targetId);
       if (!title) continue;
       sourceIds.add(link.targetId);
       if (link.edgeFactId) sourceIds.add(link.edgeFactId);
-      subjects.add(title);
+      names.add(title);
     }
-    return subjects.size === 1 ? [...subjects][0] : undefined;
+    return names;
   }
-  return { resolve, subject, sourceIds };
+  function subject(id: string, fallback?: string) {
+    const names = subjects(id, fallback);
+    return names.size === 1 ? [...names][0] : undefined;
+  }
+  return { resolve, subject, subjects, sourceIds };
 }
 
 const stages = {
