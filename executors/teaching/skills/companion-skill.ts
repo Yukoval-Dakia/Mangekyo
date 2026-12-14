@@ -218,6 +218,13 @@ export async function runCompanionAgent(
           liveMessages = input.state.messages;
           return mountGuard.beforeToolCall?.(input);
         },
+        afterToolCall: ({ name, result, state }) => {
+          const ask = options.interaction?.tool;
+          if (result.isError && ask?.name === name && ask.maxCallsPerTurn !== undefined &&
+              (state.limitedToolCalls?.[name] ?? 0) >= ask.maxCallsPerTurn) {
+            registry.unregister(name);
+          }
+        },
         afterModelCall: ({ telemetry }) => options.onRound?.(telemetry),
       },
       transformToolResult: mountGuard.transformToolResult,

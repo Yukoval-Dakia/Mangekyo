@@ -4,7 +4,9 @@ import {
 } from '@mangekyo/module-content/views/assessment';
 import { fitsAssessmentAnswerBudget } from '@mangekyo/module-content/views/assessment-budget';
 import { choice } from '@mangekyo/module-content/views/parse';
-import { forbiddenMkxAssessmentText, validateMkxAssessmentBindings, validateMkxSource } from '@mangekyo/presentation-runtime/mkx';
+import {
+  forbiddenMkxAssessmentText, validateMkxAssessmentBindings, validateMkxSource, type MkxAttributeRepair,
+} from '@mangekyo/presentation-runtime/mkx';
 import { matchesFrozenValue } from '../slots/workbook/question-scoring.ts';
 import { answerValue } from './assessment-values.ts';
 import { isDurationMs, isStorable, isUlid } from './validation.ts';
@@ -52,7 +54,7 @@ export function classroomCheckSummary(prompt: string, title: string) {
 type PromptIssue = 'fieldPath' | 'criterionPath' | 'slots' | 'binding' | 'markup' | 'unsafe' | 'fallback' | 'check' | 'conceptIds';
 
 export class LearnerPromptError extends Error {
-  constructor(readonly issue: PromptIssue) {
+  constructor(readonly issue: PromptIssue, readonly repair?: MkxAttributeRepair) {
     super('请核对追问内容、知识点和作答位。');
   }
 }
@@ -87,7 +89,8 @@ export function parseLearnerPrompt(input: unknown) {
     if (['Undeclared binding', 'Incompatible binding kind', 'Missing bindSlot', 'Invalid binding address'].includes(validated.error)) {
       throw new LearnerPromptError('binding');
     }
-    throw new LearnerPromptError(validated.error.startsWith('Reserved ') ? 'unsafe' : 'markup');
+    if (validated.error.startsWith('Reserved ')) throw new LearnerPromptError('unsafe');
+    throw new LearnerPromptError('markup', validated.repair);
   }
   if (!validated.doc.complete) throw new LearnerPromptError('markup');
   if (!validateMkxAssessmentBindings(validated.doc, slots).ok) throw new LearnerPromptError('binding');

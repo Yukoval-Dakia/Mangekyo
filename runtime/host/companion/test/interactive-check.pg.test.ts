@@ -84,7 +84,9 @@ studioPgTest('MAN-345 不存在、教学未授权、已合并或暂缓的知识�
   }
 });
 
-async function openInteraction(db: Db, ask: (round: number) => Record<string, unknown> | undefined) {
+async function openInteraction(db: Db, ask: (
+  round: number, receipts: ReadonlyMap<string, string>,
+) => Record<string, unknown> | string | undefined) {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date(2026, 5, 15, 12, 0, 0));
   const config = openStudioTestConfig('man-299-');
@@ -102,15 +104,19 @@ async function openInteraction(db: Db, ask: (round: number) => Record<string, un
   const api = studioJsonApi<{ id: string; currentTurnId: string }>(origin);
   const actualFetch = globalThis.fetch;
   const results = new Map<string, string>();
+  const canAsk: boolean[] = [];
   let round = 0;
   const mock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     if (!String(url).startsWith(baseUrl)) return actualFetch(url, init);
     const req = JSON.parse(String(init?.body));
     for (const msg of req.messages) if (msg.role === 'tool') results.set(msg.tool_call_id, msg.content);
-    const args = ask(round);
+    canAsk.push(req.tools?.some((tool: { function: { name: string } }) => tool.function.name === 'ask_learner') ?? false);
+    const reply = ask(round, results);
     const id = 'ask-' + round++;
-    const delta = args ? { tool_calls: [{ index: 0, ...toolCall(id, 'ask_learner', args) }] } : { content: '我们继续学习。' };
-    return sseResponse(responseFrame(delta, model, args ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n');
+    const delta = typeof reply === 'object'
+      ? { tool_calls: [{ index: 0, ...toolCall(id, 'ask_learner', reply) }] }
+      : { content: reply ?? '我们继续学习。' };
+    return sseResponse(responseFrame(delta, model, 'tool_calls' in delta ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n');
   });
   async function runWorker() {
     await relayPending(db, async (_, intent) => {
@@ -132,7 +138,7 @@ async function openInteraction(db: Db, ask: (round: number) => Record<string, un
     await close();
     config.close();
   }
-  return { activity, api, origin, results, runWorker, start, respond, dispose };
+  return { activity, api, origin, results, canAsk, runWorker, start, respond, dispose };
 }
 
 studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on free text', async db => {
@@ -213,6 +219,70 @@ studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on
     await dispose();
   }
 }, { timeout: 20000 });
+
+const slider = (stroke: string) => ({
+  promptMkx: `<Stack>二加二等于几？<Stage><Line x1="0" y1="0" x2="90" y2="10" stroke="${stroke}"/></Stage>
+    <Slider label="和" bindSlot="s" bind="x" min="0" max="90"/></Stack>`,
+  intent: 'micro_check', fallback: '求二加二的和。', slots: [{ slotId: 's', fields: [{ kind: 'numeric' }] }],
+});
+const invalidMarkup = { ok: false, code: 'invalid_args', field: 'promptMkx' };
+const checks = (db: Db) => db.query("SELECT id FROM facts WHERE type='activity.interactiveCheck'");
+
+studioPgTest('MAN-367 自由追问按回执纠正一次只挂起一张可作答卡', async db => {
+  const { start, runWorker, respond, results, dispose } = await openInteraction(db, (round, receipts) => {
+    if (round === 0) return slider('ink');
+    if (round !== 1) return;
+    const { message } = JSON.parse(receipts.get('ask-0')!);
+    return slider(message.match(/\bstroke="(\w+)"/)?.[1] ?? 'ink');
+  });
+  try {
+    const turn = await start('fix-color');
+    const error = JSON.parse(results.get('ask-0')!);
+    expect(error).toMatchObject({ ...invalidMarkup, message: expect.stringMatching(/\bLine\b.*\bstroke\b/) });
+    expect(error.message).not.toMatch(/\bink\b/);
+    const store = createAgentCheckpointStore(db, studioLearner, turn);
+    expect(await store.status(turn)).toBe('suspended');
+    const card = await studioHost(db).snapshot(tx => currentPrompt(tx, turn));
+    expect(card?.checkId).toBe(stableId('interaction', turn, '1', 'ask-1'));
+    expect((await checks(db)).rows).toEqual([]);
+    const answers = [{ slotId: 's', path: '', value: { kind: 'numeric', value: 4, unit: null } }];
+    expect((await respond(stableId('interaction', turn, '0', 'ask-0'), { answers })).status).toBe(409);
+    expect((await respond(card!.checkId, { answers })).status).toBe(202);
+    await runWorker();
+    expect(JSON.parse(results.get('ask-1')!)).toMatchObject({ answers, readableAnswers: [{ control: 'Slider', value: 4 }] });
+    expect(await store.status(turn)).toBe('completed');
+    expect((await checks(db)).rows).toEqual([{ id: card!.checkId }]);
+  } finally {
+    await dispose();
+  }
+});
+
+for (const prior of [false, true]) {
+  studioPgTest(`MAN-367 最后一次失败撤下追问并纯文字续讲，已有作答回执=${prior}`, async db => {
+    const task = prior ? '你算对了，二加二等于四。' : '二加二等于几？直接回复一个数。';
+    const { start, runWorker, respond, results, canAsk, dispose } = await openInteraction(db, round => {
+      if (round === 0 && prior) return prompt;
+      return round < 2 ? slider('ink') : task;
+    });
+    try {
+      const turn = await start('bad-color');
+      const current = () => studioHost(db).snapshot(tx => currentPrompt(tx, turn));
+      const first = await current();
+      if (prior) {
+        expect((await respond(first!.checkId, { answers })).status).toBe(202);
+        await runWorker();
+      }
+      expect(JSON.parse(results.get('ask-0')!)).toMatchObject(prior ? { ok: true, answers } : invalidMarkup);
+      expect(JSON.parse(results.get('ask-1')!)).toMatchObject(invalidMarkup);
+      expect(canAsk).toEqual([true, true, false]);
+      expect(await current()).toBeUndefined();
+      expect(await getSession(db, turn)).toMatchObject({ status: 'ready', turns: [{ message: task, artifacts: [] }] });
+      expect((await checks(db)).rows).toEqual(prior ? [{ id: first!.checkId }] : []);
+    } finally {
+      await dispose();
+    }
+  });
+}
 
 const structured = (value: object) => ({ kind: 'structured', value });
 const numeric = (value: number | string, unit: string) => ({ kind: 'numeric', value, unit });

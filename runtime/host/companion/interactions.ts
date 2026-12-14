@@ -85,8 +85,11 @@ const hints = {
   args: ['arguments', '请按示例提供 promptMkx、fallback、intent 和 slots，skippable 只能是布尔值。'],
 } as const;
 
-function invalidArgs(issue: keyof typeof hints) {
-  const [field, message] = hints[issue];
+function invalidArgs(issue: keyof typeof hints, repair?: LearnerPromptError['repair']) {
+  const [field, hint] = hints[issue];
+  const message = issue === 'markup' && repair?.values.length
+    ? `<${repair.tag} ${repair.key}> 属性值无效，可改用 ${repair.key}="${repair.values[0]}"。可选值有 ${repair.values.join(' | ')}。`
+    : hint;
   return { content: JSON.stringify(createToolError('invalid_args', message, { field })), isError: true };
 }
 
@@ -146,7 +149,8 @@ export function learnerInteraction(db: Db, session: string, turn: string, simple
         expanded = packPrompt(normalizePrompt(args));
         prompt = parseLearnerPrompt(expanded);
       } catch (error) {
-        if (error instanceof LearnerPromptError || error instanceof PackPromptError) return invalidArgs(error.issue);
+        if (error instanceof LearnerPromptError) return invalidArgs(error.issue, error.repair);
+        if (error instanceof PackPromptError) return invalidArgs(error.issue);
         return invalidArgs('args');
       }
       try {

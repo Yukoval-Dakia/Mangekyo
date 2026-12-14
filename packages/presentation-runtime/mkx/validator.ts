@@ -149,12 +149,20 @@ function safeList(value: string, field?: string): boolean {
   }
 }
 
-function attributeError(tag: string, key: string, attr: MkxAttribute): string | undefined {
+export type MkxAttributeRepair = { readonly tag: string; readonly key: string; readonly values: readonly string[] };
+type AttributeFailure = { error: string; repair: MkxAttributeRepair };
+type ValidationResult = MkxValidation & { repair?: MkxAttributeRepair };
+
+function attributeError(tag: string, key: string, attr: MkxAttribute): string | AttributeFailure | undefined {
   const unsupported = `Unsupported mkx attribute: <${tag} ${key}>`;
   const invalid = `Invalid mkx attribute value: <${tag} ${key}>`;
   const literal = typeof attr === 'string';
   const received = () => JSON.stringify(typeof attr === 'object' ? `{${attr.expr}}` : attr).slice(0, 100);
-  const expected = (tokens: readonly string[]) => `${invalid} ${received()}，请用引号填写下列值之一：${tokens.join(' | ')}。`;
+  // check() has admitted the tag. Only enum rules with a known key can supply repair values.
+  const expected = (values: readonly string[], rule = `请用引号填写下列值之一：${values.join(' | ')}。`) => ({
+    error: `${invalid} ${received()}，${rule}`,
+    repair: { tag, key, values: [...values] },
+  });
   if (tag === 'Clock') {
     if (!layout.Clock.includes(key)) return unsupported;
     if (key === 'name') return validVariable(attr) ? undefined : invalid;
@@ -209,8 +217,8 @@ function attributeError(tag: string, key: string, attr: MkxAttribute): string | 
   if (!common.has(key) && !drawing && !attributes[tag]?.includes(key)) return unsupported;
   if (paint.has(key)) {
     if (literal && !unsafe.test(attr) && (paintTokens.includes(attr) || localRef.test(url.exec(attr)?.[2] ?? attr))) return;
-    return `${invalid} ${received()}，只允许 ${paintTokens.join(' | ')} 或本地引用 #mk-...、url(#mk-...)。`
-      + '禁止 hex 色值、CSS 色名和 var(--...)。';
+    return expected(paintTokens, `只允许 ${paintTokens.join(' | ')} 或本地引用 #mk-...、url(#mk-...)。`
+      + '禁止 hex 色值、CSS 色名和 var(--...)。');
   }
   return validValue(tag, key, attr) ? undefined : invalid;
 }
@@ -270,7 +278,7 @@ function validValue(tag: string, key: string, attr: MkxAttribute): boolean {
   return isMathExpr(value);
 }
 
-export function validateMkxDocument(doc: MkxDocument, rawSource: string, options: MkxOptions = {}): MkxValidation {
+export function validateMkxDocument(doc: MkxDocument, rawSource: string, options: MkxOptions = {}): ValidationResult {
   if (doc.protocol !== 'mkx' || doc.version !== MKX_VERSION) return { ok: false, error: 'Unsupported mkx version' };
   const { mode = 'presentation', declaredSlots } = options;
   const capture = mode === 'assessment' || mode === 'prompt';
@@ -289,7 +297,7 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string, options
   let sliders = 0;
   let skippable: boolean | undefined;
   const roots = new Set(doc.children);
-  function check(node: MkxElement): string | undefined {
+  function check(node: MkxElement): string | AttributeFailure | undefined {
     const { tag, attrs } = node;
     if (!Object.hasOwn(attributes, tag) && !(capture && isCaptureTag(tag))) return `Unsupported mkx element: <${tag}>`;
     if (tag === 'Clock') {
@@ -362,8 +370,9 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string, options
           node.attrs.bindSlot !== undefined || node.attrs.bindPath !== undefined)) {
         return { ok: false, error: `Forbidden inside Repeat: <${node.tag}>` };
       }
-      const error = check(node);
-      if (error) return { ok: false, error };
+      const failure = check(node);
+      if (typeof failure === 'string') return { ok: false, error: failure };
+      if (failure) return mode === 'prompt' ? { ok: false, ...failure } : { ok: false, error: failure.error };
       for (const child of node.children) pending.push({ node: child, depth: next });
     } else if (node.kind === 'expr' && !isMathExpr(node.expr)) {
       return { ok: false, error: 'Invalid interpolation' };
@@ -376,6 +385,6 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string, options
   return mode === 'prompt' ? { ok: true, doc, skippable: skippable ?? true } : { ok: true, doc };
 }
 
-export function validateMkxSource(source: string, options?: MkxOptions): MkxValidation {
+export function validateMkxSource(source: string, options?: MkxOptions): ValidationResult {
   return validateMkxDocument(parseMkx(source, options), source, options);
 }
