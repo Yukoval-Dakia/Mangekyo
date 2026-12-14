@@ -7,7 +7,7 @@ import {
   type TextbookMasteryEvaluator, type TextbookMasteryEvidenceBatch, type TextbookMasteryScope,
 } from './textbook-mastery.ts';
 import {
-  cognitionEdgeWeight, DECIMAL_TICK_RE, masteryCrossing, projectInterference, toGraphMasteryStatus, type GraphMasteryStatus,
+  cognitionEdgeWeight, DECIMAL_TICK_RE, masteryCrossing, num, projectInterference, toGraphMasteryStatus, type GraphMasteryStatus,
 } from './mastery.ts';
 
 export function graphMasteryConceptGraph(
@@ -17,12 +17,12 @@ export function graphMasteryConceptGraph(
   return {
     nodes: conceptIds.map(kc_id => ({ kc_id, kli_profile: 'procedural_fluency' })),
     // cognition@6.1 对混淆与对比关系使用同一双轨计算，v2 线协议统一为 confuses_with。
-    edges: edges.flatMap(({ id, rev, kind, fromId, toId, confidence, verified }) => {
+    edges: edges.flatMap(({ id, rev, kind, fromId, toId, weight, confidence, verified }) => {
       if (kind !== 'confusable' && kind !== 'contrasts_with') return [];
       if (fromId === toId || !kept.has(fromId) || !kept.has(toId)) return [];
       return [{
         from_kc_id: fromId, to_kc_id: toId, kind: 'confuses_with' as const,
-        weight: cognitionEdgeWeight(confidence), verified, ref: { id, rev },
+        weight: cognitionEdgeWeight(num(weight) ?? confidence), verified, ref: { id, rev },
       }];
     }),
   };

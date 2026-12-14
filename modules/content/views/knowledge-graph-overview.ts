@@ -58,6 +58,7 @@ export type KnowledgeGraphEdge = {
   readonly id: FactId; readonly rev: Revision; readonly kind: KnowledgeEdgeKind;
   readonly fromId: FactId; readonly toId: FactId; readonly scope: string;
   readonly verified: boolean; readonly verificationMethod: string | null; readonly confidence: number | null;
+  readonly weight?: number;
   readonly sourceRefs: readonly KnowledgeSourceUse[]; readonly motifBridge?: KnowledgeMotifBridge;
 };
 export type KnowledgeGraphProposal = {
@@ -293,7 +294,7 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
         id: fact.ref.id, rev: fact.ref.rev, kind,
         fromId: fromConcept?.id ?? from.sourceUse.id, toId: toConcept?.id ?? to.sourceUse.id, scope: projected.scope,
         verified: Boolean(original.verification), verificationMethod, confidence: projected.confidence ?? null,
-        sourceRefs: original.sourceUses, ...compact({ motifBridge: projected.motifBridge }),
+        sourceRefs: original.sourceUses, ...compact({ weight: projected.weight, motifBridge: projected.motifBridge }),
       });
       return;
     }
