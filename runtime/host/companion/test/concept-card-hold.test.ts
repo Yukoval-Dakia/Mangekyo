@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
-import { factId } from '@mangekyo/kernel/host-api';
+import { factId, type Revision } from '@mangekyo/kernel/host-api';
 import { contribution, contributionId } from '@mangekyo/module-learner/views/misconception';
+import { workbookAppealGradeId, workbookAppealGradeType } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
@@ -294,5 +295,75 @@ it('MAN-335 / MAN-342 概念卡与旧错因暂缓、恢复和验真撤回均走�
     } finally {
       await close();
     }
+  }, { postgres: false });
+});
+
+it('MAN-342 旧作答暂缓按生效判分过滤，已批对评分标准题与申诉改对题的概念保留在今天候选中', { timeout: 30_000 }, async () => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const modules = await loadStudioTestModules('activity', 'content', 'companion', 'learner', 'plan');
+    const [activity, , companion, , plan] = modules;
+    const { send } = studioTestCommands(db, modules, 'man-342-eff-cmd', 'storage');
+    const memory = openMemoryManagement(db, activity, companion);
+    const organizer = openOrganizer(db, activity, plan);
+    const workbook = openWorkbook(db, activity);
+    const failed = id('eff-failed'), rubricOk = id('eff-rubric-ok'), appealedOk = id('eff-appeal-ok');
+    await send('activity.saveWorkspaceEntry', 'eff-source', {
+      id: id('eff-note'), entry: { kind: 'page', title: '力学笔记', body: '牛顿与守恒定律', tags: [], links: [] }, basis: [],
+    }, 'teaching');
+    for (const [cid, title, qKey] of [
+      [failed, '受力分析', 'eff-q1'], [rubricOk, '能量守恒', 'eff-q2'], [appealedOk, '动量守恒', 'eff-q3'],
+    ] as const) {
+      await send('content.createKnowledgeEntity', cid, {
+        id: cid, purpose: 'teaching',
+        entity: { kind: 'concept', canonicalName: title, aliases: [], merged_into: null },
+        resolution: { decision: 'no-match', reason: '新概念', candidates: [], sourceUses: [{ id: id('eff-note'), rev: 1, accessEpoch: '0' }] },
+      }, 'teaching');
+      const from = { id: id(qKey), rev: 1, accessEpoch: '0' };
+      await send('activity.saveWorkspaceEntry', qKey, {
+        id: from.id, entry: { kind: 'question', title, body: `${title}练习`, answer: '参考', tags: [], links: [] }, basis: [],
+      }, 'teaching');
+      await send('content.createKnowledgeEdge', `link-${qKey}`, {
+        id: id(`link-${qKey}`), purpose: 'teaching', edge: {
+          kind: 'targets_concept', scope: '物理',
+          from: { kind: 'question', sourceUse: from }, to: { kind: 'concept', sourceUse: { id: cid, rev: 1, accessEpoch: '0' } },
+          sourceUses: [from, { id: cid, rev: 1, accessEpoch: '0' }],
+        },
+      }, 'teaching');
+    }
+    const paper = await workbook.save({
+      requestId: 'man342-eff-paper', title: '综合评估卷',
+      questions: [
+        { id: 'q1', kind: 'exact', prompt: '写出合力方向', answers: ['向右'], conceptIds: [failed] },
+        { id: 'q2', kind: 'rubric', prompt: '说明机械能守恒条件', rubric: '说明只有重力做功', conceptIds: [rubricOk] },
+        { id: 'q3', kind: 'exact', prompt: '写出动量表达式', answers: ['mv'], conceptIds: [appealedOk] },
+      ],
+    });
+    const submitted = await workbook.submit(paper.id, {
+      requestId: 'man342-eff-submit', answers: { q1: '向左', q2: '只有重力做功', q3: 'm*v' },
+    });
+    const attemptId = submitted.attempts[0]!.id;
+    const rev = submitted.attempts[0]!.rev as Revision;
+    await seedRubricAssessment(db, {
+      paperId: factId(paper.id), attemptId: factId(attemptId), attemptRev: rev, questionId: 'q2',
+      verdict: 'correct', assessedAt: '2026-11-20T09:00:00.000Z',
+    });
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      const appealId = workbookAppealGradeId({ paperId: factId(paper.id), attemptId: factId(attemptId), itemId: 'q3' }, rev);
+      await seedStudioFact(tx, tick, appealId, workbookAppealGradeType, {
+        paperId: paper.id, attemptId, attemptRev: rev, itemId: 'q3', verdict: 'correct',
+        score: { earned: 1, maximum: 1 }, resolvedAt: '2026-11-20T09:05:00.000Z',
+        basis: {
+          version: 1, learner: studioLearner, purpose: 'storage', gatherTick: String(tick),
+          inputs: [{ kind: 'fact', id: attemptId, rev, accessEpoch: '0', mode: 'following' }],
+        },
+      }, ['storage', 'teaching']);
+    }));
+    await memory.manage(attemptId, { action: 'hold', requestId: 'man342-hold-eff-attempt' });
+    const today = await organizer.today(new URLSearchParams({ timeZone: 'UTC', now: '2026-11-21T08:00:00.000Z' }));
+    const ids = [...today.shortlist, ...today.items.map(i => i.candidate.id), ...today.protectedItems.map(i => i.id),
+      ...today.alternatives.map(i => i.id)];
+    expect(ids).not.toContain(`concept:${failed}@1`);
+    expect(ids).toContain(`concept:${rubricOk}@1`);
+    expect(ids).toContain(`concept:${appealedOk}@1`);
   }, { postgres: false });
 });

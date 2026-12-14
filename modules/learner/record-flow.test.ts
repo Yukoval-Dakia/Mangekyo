@@ -70,18 +70,49 @@ const sampleFacts: RawFlowFact[] = [
   flowFact(ID_ISOLATED, 'activity.organizerNote', '18', { title: '零证据随手记', tags: ['计划'] }, 'learner'),
 ];
 
-it('MAN-342 旧作答按错题原题关联排除概念，保留答对题和未作答题的概念', () => {
-  const snap = indexRecordFlowSnapshot(sampleFacts.filter(f => f.id !== ID_ATTEMPT), []);
+it('MAN-342 旧作答按生效判分（含评分标准和申诉改判）排除概念，保留已判对和未作答概念', () => {
+  const appealId = '01J00000000000000000000999';
+  const rubricPass = '01J00000000000000000000888';
+  const appealPass = '01J00000000000000000000777';
+  const pendingStill = '01J00000000000000000000666';
   const held = {
-    paperId: ID_PAPER,
-    paper: { questions: [{ id: 'q2', conceptIds: [ID_PREREQ] }, { id: 'q3', conceptIds: [ID_ISOLATED] }] },
-    feedback: [
-      { questionId: 'q1', result: 'incorrect' },
-      { questionId: 'q2', result: 'correct' },
-      { questionId: 'q3', result: 'unanswered' },
-    ],
+    id: ID_ATTEMPT,
+    data: {
+      paperId: ID_PAPER,
+      paper: {
+        questions: [
+          { id: 'q2', conceptIds: [ID_PREREQ] },
+          { id: 'q3', conceptIds: [ID_ISOLATED] },
+          { id: 'q4', conceptIds: [rubricPass] },
+          { id: 'q5', conceptIds: [appealPass] },
+          { id: 'q6', conceptIds: [pendingStill] },
+        ],
+      },
+      feedback: [
+        { questionId: 'q1', result: 'incorrect' },
+        { questionId: 'q2', result: 'correct' },
+        { questionId: 'q3', result: 'unanswered' },
+        { questionId: 'q4', result: 'pending' },
+        { questionId: 'q5', result: 'incorrect' },
+        { questionId: 'q6', result: 'pending' },
+      ],
+    },
   };
-  expect([...heldAttemptConceptIds(held, snap)]).toEqual([ID_CONCEPT]);
+  const attemptFact = flowFact(ID_ATTEMPT, 'activity.workbookAttempt', '19', held.data, 'learner');
+  const appealFact = flowFact(appealId, 'learner.workbookAppealGrade', '20', {
+    paperId: ID_PAPER, attemptId: ID_ATTEMPT, attemptRev: 1, itemId: 'q5', verdict: 'correct',
+    resolvedAt: '2026-12-01T10:00:00.000Z',
+    basis: {
+      version: 1, learner: '01J00000000000000000000001', purpose: 'storage', gatherTick: '20',
+      inputs: [{ kind: 'fact', id: ID_ATTEMPT, rev: 1, mode: 'following', accessEpoch: '0' }],
+    },
+  }, 'learner');
+  const rubricDeriv: RawFlowDerivation = {
+    id: 'd-rubric-pass', slotType: 'activity.workbookRubricAssessment', slotKey: `${ID_ATTEMPT}:q4`,
+    value: { attemptId: ID_ATTEMPT, paperId: ID_PAPER, questionId: 'q4', verdict: 'correct' },
+  };
+  const snap = indexRecordFlowSnapshot([...sampleFacts.filter(f => f.id !== ID_ATTEMPT), attemptFact, appealFact], [rubricDeriv]);
+  expect([...heldAttemptConceptIds(held, snap)]).toEqual([ID_CONCEPT, pendingStill]);
 });
 
 const sampleDerivations: RawFlowDerivation[] = [

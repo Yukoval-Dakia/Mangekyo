@@ -1284,16 +1284,37 @@ function questionConceptTargets(snap: FlowGraphSnapshot, sourceId: string) {
     .filter(e => e.direction === 'out' && e.relation === 'targets_concept').map(e => e.targetId);
 }
 
-/** 旧暂缓只有作答 ID。题位优先用归档题面，旧卷缺少概念绑定时沿原题的图谱边定位。 */
-export function* heldAttemptConceptIds(value: unknown, snap: FlowGraphSnapshot) {
-  const data = rec(value);
+const HELD_ATTEMPT_VERDICTS = new Set(['incorrect', 'partial', 'pending']);
+
+/** 旧暂缓只有作答 ID。按生效判分（含评分标准和申诉改判）过滤题位，避免把同卷已判对的概念误加入暂缓。 */
+export function* heldAttemptConceptIds(attempt: Pick<RawFlowFact, 'id' | 'data'>, snap: FlowGraphSnapshot) {
+  const data = rec(attempt.data);
   const paper = snap.factsById.get(str(data.paperId));
-  for (const { feedback, question } of attemptItems(data, paper?.data)) {
-    if (!question || !['incorrect', 'partial', 'pending'].includes(str(feedback.result))) continue;
+  for (const { itemId, feedback, question } of attemptItems(data, paper?.data)) {
+    if (!question) continue;
+    const assessment = snap.assessmentsByKey.get(`${attempt.id}:${itemId}`);
+    const criteria = assessment?.projectedCriteria;
     const ids = arr(question.conceptIds).map(str).filter(Boolean);
     const sourceId = str(rec(question.sourceQuestionRef).id);
-    if (ids.length) yield* ids;
-    else if (sourceId) yield* questionConceptTargets(snap, sourceId);
+    const attributed = eventAttributedKcIds({ criteria });
+    const targets = new Set([
+      ...(ids.length ? ids : sourceId ? questionConceptTargets(snap, sourceId) : []),
+      ...(attributed ?? []),
+    ]);
+    if (!targets.size) continue;
+    const fallback = assessment?.hasFormalOutcomes ? undefined : feedback;
+    const itemVerdict = assessment?.verdict || str(fallback?.result) || 'pending';
+    for (const cid of targets) {
+      if (criteria?.length) {
+        const verdict = eventKcOutcome({ criteria }, cid);
+        if (verdict !== 'unknown') {
+          if (HELD_ATTEMPT_VERDICTS.has(verdict)) yield cid;
+          continue;
+        }
+        if (attributed) continue;
+      }
+      if (HELD_ATTEMPT_VERDICTS.has(itemVerdict)) yield cid;
+    }
   }
 }
 
