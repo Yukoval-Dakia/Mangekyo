@@ -154,13 +154,13 @@ export function TodayCommuteAudio({
 
   // 失效通知可能晚于读取。加载与离线预取都按事务读到的依据复核当前播放器。
   async function acceptBriefing(data: CommuteAudioBriefing | null, signal: AbortSignal, fromCache = false) {
-    const copy = !fromCache && data && { ...data, segments: data.segments.map(withoutPersonalReveal) };
+    const copy = fromCache || !data ? data : { ...data, segments: data.segments.map(withoutPersonalReveal) };
     const result = copy && !hasExpiredRequest(copy, [...denied.current])
-      ? await cacheBriefing(timeZone, generation, copy, signal)
+      ? await cacheBriefing(timeZone, generation, copy, signal, fromCache)
       : null;
     const ids = result?.denied ?? await readGuardedValue<string[]>(deniedKey, generation) ?? [];
     if (signal.aborted || observedDeletionWatermark() !== generation) return false;
-    const allowed = !!data && (fromCache || result?.status === 'accepted') &&
+    const allowed = !!data && result?.status === 'accepted' &&
       !hasExpiredRequest(data, [...denied.current, ...ids]);
     invalidate(ids);
     if (result?.status === 'stale') throw new Error('串讲已有更新，请重新获取。');

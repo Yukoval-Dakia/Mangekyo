@@ -2,7 +2,7 @@
 import { IDBFactory } from 'fake-indexeddb';
 import { act } from 'react';
 import { latestKey, subscribeDeletionWatermark, watermarkHeader } from '../deletion-watermark';
-import { beginBookmarkSave, removeBookmark, saveBookmark } from '../offline/commute-bookmarks';
+import { beginBookmarkSave, cacheBriefing, removeBookmark, saveBookmark } from '../offline/commute-bookmarks';
 import { readGuardedValue, writeGuardedValue } from '../offline/client-store';
 import { discardQueued, readOutboxSummary, synchronizeQueue } from '../offline-queue';
 import { cloudAudioPlayer } from '../shared/cloud-tts';
@@ -405,9 +405,12 @@ it('MAN-352 离线建档按本地日历提交考试和休息日，云端语音�
 
 it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请求，旧代次不发出', async () => {
   const segments = ['opening', 'second', 'third'].map(segmentId => ({ segmentId, title: segmentId, spokenText: '相同内容' }));
-  const request = { requestId: 'commute_' + 'A'.repeat(26), deletionWatermark: '2',
-    commute: { segmentId: 'third', timeZone: 'UTC', at: new Date().toISOString(), basis: CONCEPT_ID } };
-  const audio = { version: 'commute-audio@2', segments, bookmarks: { third: request }, mediaSession: {} };
+  let issued = Date.now();
+  const issue = (basis: string, at = new Date(++issued).toISOString()) => ({
+    requestId: 'commute_' + 'A'.repeat(26), deletionWatermark: '2', commute: { segmentId: 'third', timeZone: 'UTC', at, basis },
+  });
+  const request = issue(CONCEPT_ID);
+  let audio = { version: 'commute-audio@2', segments, bookmarks: { third: request }, mediaSession: {} };
   let watermark = '2', status = 200;
   const saves: unknown[] = [];
   const fetcher = async (path: string, init: RequestInit) => {
@@ -435,8 +438,7 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
     const prefetch = () => clickElement(view.container.querySelector('.tv2-commute-player .tv2-copilot-actions > button:last-child')!);
     await load();
     const mark = () => view.container.querySelector('li:nth-child(3) .tv2-commute-seg-head button:last-child');
-    await vi.waitFor(() => expect(mark()).toBeTruthy());
-    const button = mark()!;
+    const button = await vi.waitUntil(mark);
     await act(async () => {
       await clickElement(button);
       await clickElement(button);
@@ -453,8 +455,7 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
     expect(saves).toEqual(Array(5).fill(request));
     const chip = () => view.container.querySelector('.tv2-copilot-form .tv2-focus-chips button:last-child');
     const cached = () => readGuardedValue<CommuteBookmark[]>(commuteBookmarksKey('UTC', '2'), '2');
-    const stale = { ...request, commute: { ...request.commute, basis: 'expired' } };
-    await persistCommuteBookmark(segments[2]!, stale, true);
+    await persistCommuteBookmark(segments[2]!, issue('expired'), true);
     await offline();
     expect(await readOutboxSummary()).toMatchObject({ total: 2 });
     await act(async () => { expect(await synchronizeQueue()).toMatchObject({ sent: 1, removed: 1 }); });
@@ -496,8 +497,7 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
       for (const order of ['replay-first', 'save-first', 'online']) {
         if (order !== 'replay-first') await removeBookmark('UTC', '2', third);
         const freshSave = await beginBookmarkSave(request);
-        const old = { ...stale, commute: { ...stale.commute, basis: 'expired-' + order } };
-        const oldSave = persistCommuteBookmark(segments[2]!, old, order !== 'online');
+        const oldSave = persistCommuteBookmark(segments[2]!, issue('expired-' + order), order !== 'online');
         if (order === 'online') await expect(oldSave).rejects.toMatchObject({ status: 410 });
         else await oldSave;
         if (order === 'replay-first') expect(await synchronizeQueue()).toMatchObject({ removed: 1 });
@@ -512,9 +512,8 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
     await expect(persistCommuteBookmark(segments[2]!, request, false)).rejects.toMatchObject({ status: 409 });
     expect(await briefing()).toEqual(audio);
     expect(mark()).toBe(button);
-    const at = new Date(Date.parse(request.commute.at) + 1).toISOString();
     for (const queued of [false, true]) {
-      const old = { ...request, commute: { ...request.commute, at, basis: 'expired-ui-' + queued } };
+      const old = issue('expired-ui-' + queued);
       const data = { ...audio, bookmarks: { third: old } };
       state.transport.mockResolvedValue(data);
       await act(async () => { play.mock.calls.at(-1)![1]?.onEnded?.(false); });
@@ -540,6 +539,8 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
       for (const local of [true, false]) await expect(persistCommuteBookmark(segments[2]!, old, local)).rejects.toMatchObject({ status: 410 });
       expect(saves).toHaveLength(count + 1);
       expect(await readOutboxSummary()).toMatchObject({ total: 0 });
+      expect((await cacheBriefing('UTC', '2', audio, new AbortController().signal)).status).toBe('stale');
+      audio = { ...audio, bookmarks: { third: issue(CONCEPT_ID) } };
       pending.resolve(queued ? audio : data); // 旧 410 不得取消在途的新节目。
       if (!queued) {
         await view.rerender(renderAudio('reload'));
@@ -555,9 +556,8 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
       expect(await briefing()).toEqual(audio);
     }
     // 更旧、同刻不同依据和时间无效的响应都不能取代缓存或启动播放。
-    for (const at of ['2020-01-01T00:00:00Z', request.commute.at, 'invalid']) {
-      const third = { ...request, commute: { ...request.commute, basis: 'late', at } };
-      state.transport.mockResolvedValueOnce({ ...audio, segments: segments.slice(1), bookmarks: { third } });
+    for (const at of [request.commute.at, audio.bookmarks.third.commute.at, 'invalid']) {
+      state.transport.mockResolvedValueOnce({ ...audio, segments: segments.slice(1), bookmarks: { third: issue('late', at) } });
       const calls = play.mock.calls.length;
       await load();
       await vi.waitFor(() => expect(view.container.querySelector('.tv2-copilot-body > [role="alert"]')).toBeTruthy());
@@ -566,7 +566,7 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
       expect(await briefing()).toEqual(audio);
     }
     // 通知漏送时，预取保留新依据；新依据也失效后，直接点段不得复播。
-    const renewed = { ...request, commute: { ...request.commute, basis: 'renewed', at } };
+    const renewed = issue('renewed');
     state.transport.mockResolvedValueOnce({ ...audio, segments: segments.slice(1), bookmarks: { third: renewed } });
     await writeGuardedValue('commute-expired:UTC:2', [bookmarkQueueId(request)], '2');
     await prefetch();

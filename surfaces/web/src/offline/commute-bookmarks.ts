@@ -18,10 +18,10 @@ const issuedAt = (data?: Briefing) => Date.parse(Object.values(data?.bookmarks ?
 
 // 和 410 结算串行，防止更早开始的加载或离线预取在失效后把旧副本写回来。
 export async function cacheBriefing(
-  zone: string, generation: string, data: Briefing, signal: AbortSignal,
+  zone: string, generation: string, data: Briefing, signal: AbortSignal, fromCache = false,
 ) {
   const result: { status: 'stale' | 'expired' | 'accepted'; denied: string[] } = { status: 'stale', denied: [] };
-  await transactStore('kv', 'readwrite', store => {
+  await transactStore('kv', fromCache ? 'readonly' : 'readwrite', store => {
     const key = briefingKey(zone, generation);
     const current = store.get(key);
     const denied = store.get(expiredKey(zone, generation));
@@ -36,8 +36,13 @@ export async function cacheBriefing(
       const previous = current.result?.value;
       const incoming = issuedAt(data), latest = issuedAt(previous);
       if (!Number.isFinite(incoming) || latest > incoming) return;
-      if (latest === incoming && JSON.stringify(previous) !== JSON.stringify(data)) return;
-      store.put({ key, value: data, deletionWatermark: generation, updatedAt: Date.now() });
+      // 离线副本从读取到使用之间也可能被另一页替换或撤下。
+      if (fromCache || latest === incoming) {
+        if (JSON.stringify(previous) !== JSON.stringify(data)) return;
+      } else {
+        if (incoming <= (denied.result?.expiredThrough ?? 0)) return;
+        store.put({ key, value: data, deletionWatermark: generation, updatedAt: Date.now() });
+      }
       result.status = 'accepted';
     };
     return denied;
@@ -140,14 +145,18 @@ async function changeBookmarks(timeZone: string, deletionWatermark: string, chan
           return;
         }
         if (expired && queueId) {
-          if (!ids.includes(queueId)) {
-            store.put({ key: deniedKey, value: [...ids, queueId], deletionWatermark, updatedAt: Date.now() });
-          }
-          if (briefing?.result?.value && hasExpiredRequest(briefing.result.value, [queueId])) store.delete(dataKey);
+          const data = briefing?.result?.value;
+          const matches = data && hasExpiredRequest(data, [queueId]);
+          // 清除正文后仍保留签发时间。旧回执可能对应同一依据更早的请求，不能让排序倒退。
+          const expiredThrough = Math.max(
+            denied.result?.expiredThrough ?? 0, Date.parse(expired.commute.at) || 0, matches ? issuedAt(data) || 0 : 0,
+          );
+          if (!ids.includes(queueId)) ids.push(queueId);
+          store.put({ key: deniedKey, value: ids, expiredThrough, deletionWatermark, updatedAt: Date.now() });
+          if (matches) store.delete(dataKey);
           if (!replay && existing && matchesQueueEntry(existing, expired)) tx.objectStore('outbox').delete(existing.position);
         }
         // 即使同一请求已被别页丢弃，410 对原节目的复核仍成立；新队列项按自己的位置结算。
-        if (replay && !dequeued) return;
         if (enqueue) {
           if (bindDeletionWatermark(enqueue.requestId) !== deletionWatermark || (existing && !matchesQueueEntry(existing, enqueue))) {
             tx.abort();
