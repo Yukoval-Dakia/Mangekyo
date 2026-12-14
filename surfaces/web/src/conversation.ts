@@ -1,7 +1,7 @@
 import { subscribeDeletionWatermark } from './deletion-watermark';
 import { useInteractionHistory } from './use-interaction-history';
 import { useAbandonInteraction } from './use-abandon-interaction';
-import type { TextbookAsk } from './shell/desk-lens-events';
+import { companionReferenceInvalidated, type TextbookAsk } from './shell/desk-lens-events';
 import type { PacingWire } from './shell/dialogue-pacing';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -160,7 +160,14 @@ export function useConversation(caseId: string, active: boolean, initialSession?
   const patchLive = (p: Partial<LiveState>) => setLive(prev => ({ ...prev, ...p }));
 
   function setSession(value: MountedSession | undefined) {
-    const prior = stateRef.current.session?.mounts;
+    const previous = stateRef.current.session;
+    if (previous && value?.id === previous.id && previous.turns !== value.turns) {
+      const readable = new Set(value.turns.filter(t => t.action !== 'reply_unavailable').map(t => t.turnId));
+      if (previous.turns.some(t => t.action !== 'reply_unavailable' && !readable.has(t.turnId))) {
+        companionReferenceInvalidated.dispatch();
+      }
+    }
+    const prior = previous?.mounts;
     if (prior && prior !== value?.mounts) {
       const retained = new Set(value?.mounts);
       for (const mount of prior) if (!retained.has(mount)) editorDrafts.delete(mount);
@@ -184,12 +191,15 @@ export function useConversation(caseId: string, active: boolean, initialSession?
         const uncertain = new Set([...latest.uncertain, ...unknown].filter(id => !withdrawn.has(id)));
         setSession({ ...latest, withdrawn, uncertain, mounts: latest.mounts.filter(m => !withdrawn.has(m.mountId)) });
       }
-      if (unavailable) {
-        const denied = new Set(unavailable);
-        const changed = latest.turns.flatMap(t =>
-          t.turnId && denied.has(t.turnId) !== (t.action === 'reply_unavailable') ? [t.turnId] : []);
-        if (changed.length) reviewAccess.current?.(new Set(changed));
-      } else if (removed.length || unknown.length) reviewAccess.current?.();
+      // Only legacy/error frames lack a turn verdict. An empty list confirms that a removed figure alone didn't revoke text.
+      if (unavailable === undefined) {
+        if (removed.length || unknown.length) reviewAccess.current?.();
+        return;
+      }
+      const denied = new Set(unavailable);
+      const changed = latest.turns.flatMap(t =>
+        t.turnId && denied.has(t.turnId) !== (t.action === 'reply_unavailable') ? [t.turnId] : []);
+      if (changed.length) reviewAccess.current?.(new Set(changed));
     },
   );
   const connection = permissions?.connection;
@@ -260,7 +270,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     let didHydrate = Boolean(baseline);
     let readNumber = 0;
     let reading = false;
-    const startedHidden = document.hidden;
+    let missedUpdates = document.hidden || lastStream.current === sessionId;
 
     const frames = createFrameBatcher((hasReply, thinking) => {
       if (lifecycle.isClosed() || controller.signal.aborted) return;
@@ -287,6 +297,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       problem: prev.problem?.source === 'write' ? prev.problem : undefined,
     }));
     const invalidate = (status: number) => {
+      companionReferenceInvalidated.dispatch();
       const partialPatch = settlePartial(TERMINAL_READ.has(status));
       frames.cancel();
       if ([401, 403, 404].includes(status)) setSessionId(null);
@@ -310,7 +321,16 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       );
     };
 
-    async function hydrate(mode: 'stream' | 'complete' | 'assessment' | 'access', completed?: SessionEvent['session']) {
+    const protect = (affected?: ReadonlySet<string>) => {
+      const current = stateRef.current.session;
+      if (current?.id !== sessionId || !current.turns.length) return;
+      companionReferenceInvalidated.dispatch();
+      const ids = affected ?? current.turns.map(t => t.turnId);
+      setProtectedIds(previous => new Set([...(previous ?? []), ...ids]));
+      if (current.status === 'ready') patchLive(CLEAR_STREAM);
+    };
+
+    async function hydrate(mode: 'stream' | 'complete' | 'assessment' | 'access' | 'recheck', completed?: SessionEvent['session']) {
       if (mode === 'assessment' && reading) return;
       reading = true;
       const number = ++readNumber;
@@ -343,7 +363,8 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       } catch (error) {
         if (stale()) return;
         const status = error instanceof ApiError ? error.status : 0;
-        if (mode === 'access' && !TERMINAL_READ.has(status)) {
+        if ((mode === 'access' || mode === 'recheck') && !TERMINAL_READ.has(status)) {
+          if (mode === 'recheck') protect();
           patchUi({ problem: { source: 'read', message: '暂时无法核对对话依据，旧回复已隐藏。请重试。' } });
         } else if (mode === 'complete' || TERMINAL_READ.has(status)) {
           if (TERMINAL_READ.has(status)) lifecycle.terminate();
@@ -353,19 +374,17 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     }
     readAssessment.current = () => hydrate('assessment');
 
-    // Advance the same read sequence as completion and assessment, even for an unchanged ready turn.
-    const review = (affected?: ReadonlySet<string>) => {
+    // Explicit invalidations hide evidence immediately. Routine focus does not unmount a still-authorized reply.
+    const review = (affected?: ReadonlySet<string> | 'recheck') => {
       const current = stateRef.current.session;
       if (current?.id !== sessionId || !current.turns.length || controller.signal.aborted) return;
       ++accessRevision.current;
-      const ids = affected ?? current.turns.map(t => t.turnId);
-      setProtectedIds(previous => new Set([...(previous ?? []), ...ids]));
-      if (current.status === 'ready') patchLive(CLEAR_STREAM);
-      void hydrate('access');
+      if (affected !== 'recheck') protect(affected);
+      void hydrate(affected === 'recheck' ? 'recheck' : 'access');
     };
     reviewAccess.current = review;
     const unsubscribe = subscribeDeletionWatermark(() => review(), true);
-    const refocus = () => { if (!document.hidden) review(); };
+    const refocus = () => { if (!document.hidden && !reading) review('recheck'); };
     window.addEventListener('focus', refocus);
 
     function receive(event: MessageEvent<string>): SessionEvent | undefined {
@@ -384,7 +403,9 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     let seeded: ReturnType<typeof seedHints> | undefined;
     const lifecycle = createSessionStream({
       open: () => {
-        if (startedHidden || lastStream.current === sessionId) review();
+        if (missedUpdates) review();
+        else if (lastStream.current === sessionId) review('recheck');
+        missedUpdates = false;
         lastStream.current = sessionId;
         seeded = seedHints(sessionId!);
         return sessionEvents(sessionId!, seeded.hints, { includeMounts: true });
@@ -496,10 +517,12 @@ export function useConversation(caseId: string, active: boolean, initialSession?
         }, false);
         return () => {
           frames.cancel();
+          missedUpdates = document.hidden;
           unbindMounts();
         };
       },
       onTransportError(_stream, serverClosed) {
+        missedUpdates = true;
         batch = undefined;
         patchLive({ reconnecting: true, ...(deltaState?.text ? { streamingReply: deltaState.text } : {}) });
         if (serverClosed && stateRef.current.session?.status === 'pending') void hydrate('complete');
