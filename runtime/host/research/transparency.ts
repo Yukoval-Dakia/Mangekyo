@@ -381,7 +381,10 @@ export function openTransparency(
         );
         const projection = graph.nodes.length ? await readConceptEvolution(tx, reader, check, asOfMs) : undefined;
         const base = composeKnowledgeGraphResponse(asOf, graph, mastery);
-        const blankScopes = await openStrategicAlignment(db, { learner }).readStrategicBlankScopes(tx);
+        const strategic = openStrategicAlignment(db, { learner });
+        const blankScopes = await strategic.readStrategicBlankScopes(tx);
+        const timeZone = safeTimeZone(query?.get('timeZone') ?? undefined, Intl.DateTimeFormat().resolvedOptions().timeZone);
+        const alignment = await strategic.getAlignmentInTx(tx, new URLSearchParams({ timeZone }), asOf);
         const dimmedNodes = applyStrategicBlankDimming(
           base.nodes.map(n => ({ ...n, crossingAt: n.mastery.masteryCrossingAt ?? null })),
           [...blankScopes].map(scopeId => ({ scopeId, tier: 'parked' as const })),
@@ -396,7 +399,9 @@ export function openTransparency(
             retrievability: n.mastery.retrievability, crossingAt: n.crossingAt, strategicState: n.strategicState,
           })),
           examTargetDate, asOf,
+          { calmShieldActive: alignment.campaignArc.policy.calmShield },
         );
+        const shielded = new Set(examDecay.nodes.filter(n => n.suppressedByCalmShield).map(n => n.id));
         const active = examDecay.nodes.filter(n => !n.suppressedByStrategicBlank);
         const crossings = active.flatMap(n => n.crossingAt ? [Date.parse(n.crossingAt)] : []).sort((a, b) => a - b);
         const currentUnknown = active.filter(n => n.currentRetrievability === null).length;
@@ -446,8 +451,12 @@ export function openTransparency(
           ...base, crossDomainMotifs,
           nodes: dimmedNodes.map(node => {
             const recentHomedFragments = projection?.groups.get(node.id);
+            const { interferenceKind, ...rest } = node.mastery;
+            const observed = rest.beliefState === 'observed' && rest.status !== 'unknown';
+            const nextMastery: typeof node.mastery = observed && !shielded.has(node.id) && interferenceKind ? node.mastery : rest;
             return {
               ...node, evolution: projection?.evolution.get(node.id) ?? { mode: 'compact' as const },
+              mastery: nextMastery,
               ...(recentHomedFragments && { recentHomedFragments }),
             };
           }),
@@ -482,8 +491,11 @@ export function openTransparency(
         const calibration = projectCalibrationSummary(
           retention.reconciliations.flatMap(({ view }) => (view.kind === 'reconciliation' ? [view] : [])),
         );
+        const timeZone = safeTimeZone(query?.get('timeZone') ?? undefined, Intl.DateTimeFormat().resolvedOptions().timeZone);
+        const alignment = await openStrategicAlignment(db, { learner }).getAlignmentInTx(tx, new URLSearchParams({ timeZone }), asOf);
         const overview = await readMemoryOverview(tx, asOf, {
           readStorage, readTeaching: graphEvidenceReader(tx, readers, teachingPurpose, check),
+          calmShieldActive: alignment.campaignArc.policy.calmShield,
           check, calibration, attemptEvidence: attempts, shadowEvidence,
           ...(dismissedAnthologyIds.length ? { dismissedAnthologyIds } : {}),
           ...(cognition ? { cognition } : {}),
@@ -492,9 +504,7 @@ export function openTransparency(
           workbookEvidence: { attempts, incompleteConceptIds, ...(unassistedRetries && { unassistedRetries }) },
           purpose: 'storage', include: async (_tx, fact) => externalCheck(tx, 'storage', check)(fact),
         });
-        const timeZone = safeTimeZone(query?.get('timeZone') ?? undefined, Intl.DateTimeFormat().resolvedOptions().timeZone);
         const carePaused = (await extras?.carePaused?.(tx)) ?? false;
-        const alignment = await openStrategicAlignment(db, { learner }).getAlignmentInTx(tx, new URLSearchParams({ timeZone }), asOf);
         const calmShieldActive = overview.examDecay.calmShieldActive || alignment.campaignArc.policy.calmShield;
         const guard = await readRecoveryGuard(tx, asOf, timeZone, calmShieldActive, carePaused);
         const concepts = new Set(graph.nodes.map(node => node.id).filter(id => !incompleteConceptIds.has(id)));

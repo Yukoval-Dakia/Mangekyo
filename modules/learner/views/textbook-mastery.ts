@@ -69,6 +69,7 @@ export type TextbookMasteryView = {
   }[];
 };
 export type VerifiedConceptMasteryDetail = {
+  readonly beliefState?: CognitionBeliefSummary['state'];
   readonly retrievability: number; readonly crossingAt?: string; readonly attempts: readonly Attempt[];
   readonly envPolicy?: CognitionEnvPolicy; readonly controlState?: CognitionControlState;
   readonly priorBelief?: CognitionPriorBeliefMeta;
@@ -362,6 +363,7 @@ function projectConcept(history: NonNullable<ReturnType<typeof conceptHistory>>,
     },
     detail: {
       retrievability: row.r_now!, attempts, ...crossing, ...policy, ...uncertainty,
+      ...(belief ? { beliefState: belief.state } : {}),
       ...(probability !== undefined ? { masteryProbability: probability } : {}),
       ...(row.stability_days !== undefined ? { stabilityDays: row.stability_days } : {}),
       ...(fitStatus ? { fitStatus } : {}),

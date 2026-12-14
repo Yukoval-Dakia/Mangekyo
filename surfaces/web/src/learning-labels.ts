@@ -1,6 +1,10 @@
 // 后端枚举 → 学习者可读中文。
 
 export const CRAMMING_RISK_LABEL = '刚集中练完手感热 · 隔 1–2 天再看一次才算真稳';
+export const INTERFERENCE_LABEL = {
+  retrieval: '易与相邻概念串台 · 下次放在一起对照辨析更稳',
+  encoding: '刚混学相近概念易冲淡 · 隔天分开复习更稳',
+};
 
 // 只翻译系统生成的批改说明，作答、引用原文和代码保持原样。
 export const assessmentNote = (text: string) => text

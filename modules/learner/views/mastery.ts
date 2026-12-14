@@ -25,6 +25,16 @@ export const rec = (value: unknown): Record<string, unknown> =>
 export const arr = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 export const str = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
 export const num = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+export const cognitionEdgeWeight = (weight: unknown) => Math.min(1, Math.max(0, num(weight) ?? 0.8));
+
+// 只区分 cognition@6.1 已算出的两种干扰，提取竞争优先。
+export function projectInterference(control: unknown): { readonly interferenceKind?: 'retrieval' | 'encoding' } {
+  const state = rec(control);
+  if ((num(state.i_ret) ?? 0) >= 0.40) return { interferenceKind: 'retrieval' };
+  if ((num(state.i_enc) ?? 0) >= 0.25) return { interferenceKind: 'encoding' };
+  return {};
+}
+
 export const compareId = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0);
 export const uniqueSorted = (values: readonly string[]): readonly string[] => [...new Set(values.filter(Boolean))].sort();
 export const parseTickOptional = (value: unknown): bigint | null =>

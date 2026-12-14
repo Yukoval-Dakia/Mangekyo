@@ -1,5 +1,6 @@
 import type { Material } from '../workspace';
 import type { Settings } from '../api.ts';
+import type { InterferenceKind } from '../shared/interference.ts';
 
 export type MasteryStatus = 'steady' | 'fading' | 'fragile' | 'unknown';
 export type MasteryFilter = 'all' | 'steady' | 'needs-work' | 'unknown';
@@ -35,6 +36,7 @@ export type KnowledgeGraphNode = {
   mastery: {
     status: MasteryStatus;
     readonly crammingRisk?: boolean;
+    readonly interferenceKind?: InterferenceKind;
     retrievability: number | null;
     independentCount: number;
     basisRefs: readonly unknown[];

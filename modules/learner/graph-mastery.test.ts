@@ -14,7 +14,7 @@ import { snapshotFactReaders } from '../../kernel/src/commands/reads.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../kernel/test/learner-database.ts';
 import { createPythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import { id, learner, seed, use } from './test/facts.ts';
-import { projectGraphConceptMastery } from './views/graph-mastery.ts';
+import { graphMasteryConceptGraph, projectGraphConceptMastery } from './views/graph-mastery.ts';
 import type { TextbookMasteryEvidenceAnchor, TextbookMasteryScope } from './views/textbook-mastery.ts';
 import { defaultRetentionMethod, readPythonRetentionMethod, type CognitionOutput } from './views/retention.ts';
 
@@ -145,6 +145,35 @@ it('maps states, evidence, proof witnesses and deduped nodes with zero N+1', asy
     ['unknown', 'unknown', null, 0, null, 0],
   ]);
   expect(view.concepts[0]!.recentEvidenceRefs[0]).toMatchObject({ itemId: id(1), href: `/${id(1)}` });
+});
+
+it('MAN-349 已授权混淆边使实测相邻概念产生双轨干扰，孤立概念保持静默', async () => {
+  const ids = [id(10), id(11), id(12)];
+  const batch = host(ids.map((kc, i) => event(kc, i + 1, 'correct'))).evidenceFor(ids);
+  const baseEdge = {
+    id: id(80), rev: use(80, 'content.knowledgeEdge').rev, kind: 'confusable' as const, fromId: ids[0]!, toId: ids[1]!,
+    confidence: 1, verified: true, verificationMethod: 'manual', scope: 'study', sourceRefs: [],
+  };
+  expect(graphMasteryConceptGraph(ids, [
+    { ...baseEdge, weight: 0, confidence: null },
+    { ...baseEdge, id: id(81), kind: 'contrasts_with', fromId: ids[1]!, toId: ids[2]!, confidence: 0.35 },
+    { ...baseEdge, id: id(82), fromId: ids[0]!, toId: ids[2]!, confidence: null },
+  ]).edges.map(e => e.weight)).toEqual([0, 0.35, 0.8]);
+  const concept_graph = graphMasteryConceptGraph(ids, [baseEdge]);
+  const python = createPythonDeriverHost();
+  try {
+    const graph = await projectGraphConceptMastery(
+      { ...scope, concepts: ids.map(conceptId => ({ conceptId })) },
+      { ...batch, slice: { ...batch.slice, concept_graph } },
+      { methodVersion: defaultRetentionMethod, reopen: async refs => refs, evaluate: async slice => {
+        const out = await python.derive(method.deriver, slice);
+        return out.kind === 'ok' && out.outcome.kind === 'value' ? out.outcome.value as CognitionOutput : null;
+      } },
+    );
+    expect(graph.concepts.map(c => [c.beliefState, c.interferenceKind])).toEqual([
+      ['observed', 'retrieval'], ['observed', 'retrieval'], ['observed', undefined],
+    ]);
+  } finally { await python.close(); }
 });
 
 it('fails closed for non-independent, omitted, revoked, future-epoch or foreign-learner evidence', async () => {
