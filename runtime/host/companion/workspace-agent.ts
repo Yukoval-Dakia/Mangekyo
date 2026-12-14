@@ -55,6 +55,8 @@ import { openIntakeObjects } from '../core/intake-lifecycle.ts';
 import { intakeTextOf } from '../core/reading.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { openObjectiveActivity } from '@mangekyo/module-companion/views/objective-evidence';
+import { readBoardLinks } from '../knowledge/board-notes.ts';
+import { readIntakeDiagramPng } from '../knowledge/routes.ts';
 import { openWorkspaceRelation } from '../knowledge/organizer.ts';
 import { resolveSource, type SourceTrack, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { openWorkspaceTextbook } from '../knowledge/textbook.ts';
@@ -142,6 +144,7 @@ async function openLearningBatch(
   args: OpenLearningArgs,
   access: {
     known: (id: string) => boolean; maySend: WorkspaceSourceRecipient; track: SourceTrack;
+    board?: ((id: string) => Promise<BoardEvidence | undefined>) | undefined;
     currentObject?: { alias: string; sourceRef: SourceRefV1 } | undefined;
     trackAssessment?: ((basis: WorkspaceAssessmentBasis) => void) | undefined;
   },
@@ -187,7 +190,8 @@ async function openLearningBatch(
     const pinnedPage = root?.type === textbookPageType;
     for (const [fact, mode] of witnesses) access.track(fact, fact === root && pinnedPage ? 'pinned' : mode);
     const flow = authorizedFlow(await getFlowSnap(), id, pinnedPage);
-    return flow ? { ...result, flow } : result;
+    const board = pinnedPage || root?.type === assetType ? await access.board?.(id) : undefined;
+    return { ...result, ...(flow && { flow }), ...(board && { board }) };
   };
   const items = [];
   for (const input of args.refs) items.push(await openOne(input));
@@ -428,7 +432,9 @@ type ReadValue = {
   ok?: boolean; part?: { kind?: string }; lens?: string; items?: ReadValue[];
   results?: { id?: unknown }[]; observations?: { id?: unknown }[]; recentAttempts?: { id?: unknown }[];
 };
+type BoardEvidence = { sourceRef: SourceRefV1; anchorId: string; summary: string; page: number };
 type LocalReadPayload = {
+  board?: BoardEvidence;
   text: string; witnesses: WorkspaceWitness[]; assessmentBasis?: WorkspaceAssessmentBasis[];
   workbookProjection?: number; sourceProjection?: number; pythonAttemptsProjection?: number;
   retentionBasis?: RetentionBasis[]; intakeImage?: IntakeImage; todoBasis?: { source: { id: string } };
@@ -676,6 +682,19 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
         const access = { known: (id: string) => sources.has(id), track, maySend };
         let text: string;
         let intakeImage: IntakeImage | undefined;
+        let board: BoardEvidence | undefined;
+        const boardFor = async (id: string) => {
+          if (board || !receiveImage) return;
+          const links = await readBoardLinks(tx, id, maySend);
+          for (const link of links) {
+            const anchor = link.view.anchors.find(({ bbox: [x, y, right, bottom] }) => x || y || right < 1000 || bottom < 1000);
+            if (!anchor) continue;
+            for (const fact of link.witnesses) track(fact, 'pinned');
+            board = { sourceRef: link.sourceRef, anchorId: anchor.id, summary: anchor.summary, page: anchor.page };
+            return board;
+          }
+          return undefined;
+        };
         let todoBasis: { source: { id: string } } | undefined;
         if (name === 'open_learning') {
           const parsed = parseOpenLearningArgs(args);
@@ -687,7 +706,7 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
           } else {
             text = JSON.stringify(
               await openLearningBatch(
-                tx, parsed as OpenLearningArgs, { ...access, trackAssessment, currentObject: options.currentObject?.view },
+                tx, parsed as OpenLearningArgs, { ...access, board: boardFor, trackAssessment, currentObject: options.currentObject?.view },
                 async (ref, itemTrack) =>
                   (await readPosttestSlot(tx, ref, itemTrack)) ??
                   readWorkspaceReference(tx, ref, itemTrack, maySend, parsed.part.kind === 'assessment' ? trackAssessment : undefined),
@@ -703,7 +722,7 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
         else if (args.subject !== undefined) text = await searchCompanionSubject(tx, args, track, maySend, trackAssessment);
         else text = await workspaceSearch(tx, args, track, maySend);
         return JSON.stringify({
-          text, witnesses: [...witnesses.values()], assessmentBasis, intakeImage, todoBasis, sourceProjection: 1,
+          text, witnesses: [...witnesses.values()], assessmentBasis, intakeImage, board, todoBasis, sourceProjection: 1,
           ...(pythonAttempts ? { pythonAttemptsProjection: 1 } : {}),
           ...(name === 'read_workspace' ? { workbookProjection: 1 } : {}),
           ...(name === 'read_learner_radar' ? { retentionBasis } : {}),
@@ -745,6 +764,18 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
 
     if (!current) return staleRead(name, args, payload, legacyWorkbookRead);
 
+    if (payload.board && receiveImage) {
+      const { sourceRef, anchorId } = payload.board;
+      const image = await host.lockedTx(async tx => {
+        await authorize(tx);
+        await reopenWorkspaceBasis(host, tx, witnesses, maySend);
+        if (!sourceRef.textFact) return;
+        const source = await teachingRead(tx).fact(factId(sourceRef.textFact.id), { mode: 'following' });
+        if (source.ref.rev !== sourceRef.textFact.rev || !maySend(source)) return;
+        return readIntakeDiagramPng(host.boundDb(tx), source, anchorId);
+      });
+      if (image && image.length <= 1100 * 1024) receiveImage({ mediaType: 'image/png', data: image.toString('base64') });
+    }
     if (intakeImage) {
       if (intakeImage.crop && !receiveImage) return toolError('image_unavailable', 'part', '当前调用入口不接收原图裁剪。');
       const result = await cropIntakeImage(db, intakeImage);

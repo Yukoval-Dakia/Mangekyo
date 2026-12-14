@@ -5,6 +5,7 @@ import MathText from '../math-text';
 import { openReferenceWorkslot } from '../shell/AppShell';
 import { captureReadingReturn } from '../shell/ReferenceWorkslot';
 import { pulseLabels, type PulseConcept } from './pulse-projection';
+import { BoardNotes } from './BoardNotes';
 import './reading-orbit.css';
 
 export interface TocHeading {
@@ -111,7 +112,8 @@ export function openReadingAid(address: ReadingAidAddress, selection: ReadingAid
   if (anchor) openReferenceWorkslot({ readingAid: { ...selection, address, anchor } });
 }
 
-export function ReadingTocRail({ items, activeId, fontSize, narrow, onFontSize, onNarrowChange, reading }: {
+export function ReadingTocRail({ pageId, items, activeId, fontSize, narrow, onFontSize, onNarrowChange, reading }: {
+  pageId?: string;
   items: readonly TocHeading[]; activeId?: string; fontSize: 'sm' | 'md' | 'lg'; narrow: boolean;
   reading?: { address: ReadingAidAddress; links: ReadingAidLinks };
   onFontSize: (size: 'sm' | 'md' | 'lg') => void; onNarrowChange: (narrow: boolean) => void;
@@ -129,6 +131,7 @@ export function ReadingTocRail({ items, activeId, fontSize, narrow, onFontSize, 
             aria-pressed={narrow} aria-label="切换窄栏阅读" onClick={() => onNarrowChange(!narrow)}>窄栏</button>
         </div>
       </div>
+      {pageId && <BoardNotes key={pageId} id={pageId} mode="rail" />}
       <ol className="ro-toc-list">{items.map(item => (
         <li key={item.id} data-depth={Math.min(2, item.depth ?? 0)}>
           <a href={`#${encodeURIComponent(item.id)}`} aria-current={activeId === item.id ? 'location' : undefined}

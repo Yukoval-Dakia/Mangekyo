@@ -297,6 +297,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 创作 | `runtime/host/knowledge/{authoring,curiosity}.ts`、`modules/companion/views/maintenance-history.ts` | 题目与教材草稿装配成有序命令，维护历史投影 | |
 | **9. 学科判分、纸面闭环与考前节律** | `runtime/host/core/intake-vision.ts` | 交入、拍回、PDF 共用耐久视觉管道 | 禁止绕过锚定快照或授权基线解析回传 PDF |
 | 视觉提取 | `executors/document-extraction/paper-process-vision.ts` | 整页定位和单题细读 | 发送结果不明不得重发 |
+| 板书与课堂笔记 | `modules/capture/views/vision-paper-ocr.ts`、`runtime/host/knowledge/board-notes.ts` | 教学授权下黄灯提议，采纳后可引用局部裁图 | 禁止判分、自动改写教材 |
 | PDF 回传 | `runtime/host/classroom-workbook/{capture-papers,pdf-roundtrip}.ts` | 锚定 PDF 往返与诊断作业查询 | 禁止在请求内等待模型 |
 | 回传解析 | `executors/document-extraction/pdf-return-extractor*.ts` | 同页跨日黑红双层墨水四层回看（`clean/ink/red/overlay`） | |
 | 纸面闭环 | `modules/capture/views/{anchored-pdf-strokes,exam-postmortem,anchored-pdf,blind-drop,paper-pdf-content}.ts` | 笔迹热区、校外纸卷盲投 | |

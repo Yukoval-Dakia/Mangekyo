@@ -9,7 +9,7 @@ import {
   intakeLimits, pageExtractionStatuses, photoPages, text,
 } from '../facts/intake/extraction.ts';
 import {
-  renderStructuredPaperMarkdown, structuredPaperToDrafts, visionOcrSupports,
+  localBoardArtifact, renderStructuredPaperMarkdown, structuredPaperToDrafts, visionOcrSupports, type PaperArtifact,
   type StructuredPaperDraftQuestion, type StructuredPaperDrafts, type StructuredPaperOcr,
 } from './vision-paper-ocr.ts';
 
@@ -63,12 +63,13 @@ type IntakePageExtractionStatus = (typeof pageExtractionStatuses)[number];
 
 export type IntakeOriginal = { readonly name: string; readonly mediaType: IntakeMediaType; readonly size: number; readonly sha256: string };
 export type IntakePageOriginal = IntakeOriginal & { readonly page: number };
-export type IntakePageExtraction = {
+export type IntakePageExtraction = PaperArtifact & {
   readonly page: number; readonly status: IntakePageExtractionStatus; readonly method: 'vision_llm' | 'vision_fallback';
   readonly text: string; readonly error: string | null; readonly warnings: readonly string[];
   readonly questionCount: number; readonly paperTitle?: string | null; readonly subject?: string | null;
+  readonly chapterTitle?: string | null; readonly chapterId?: string | null;
 };
-export type IntakeExtraction = {
+export type IntakeExtraction = PaperArtifact & {
   readonly status: IntakeExtractionStatus; readonly method: IntakeExtractionMethod;
   readonly text: string; readonly error: string | null; readonly warnings: readonly string[];
   readonly pages: number | null; readonly truncated: boolean; readonly characterCount: number;
@@ -290,6 +291,9 @@ export function intakeDocument(input: unknown): IntakeDocument {
   const pdf = original.mediaType === 'application/pdf';
   const matches = (page: number, hash: string | undefined) => pdf
     ? hash === original.sha256 && page <= (extraction.pages ?? 0) : hash !== undefined && pages[page - 1]?.sha256 === hash;
+  if (extraction.spatialAnchors?.some(a => a.page > (pdf ? extraction.pages ?? 0 : pages.length))) {
+    throw new Error('课堂笔记锚点与原件页码不匹配。');
+  }
   if (extraction.drafts?.questions.some(({ diagramCropRef: ref, pageNumber }) => ref && (
     !document.blindDrop || ref.page !== (pageNumber ?? 1) || (!pdf && ref.rasterSha256 !== undefined) || !matches(ref.page, ref.sha256)))) {
     throw new Error('图式裁切与原件不匹配。');
@@ -330,8 +334,11 @@ export function failedVisionExtraction(error: string, method: 'vision_llm' | 'vi
 }
 
 export const completeVisionExtraction = (ocr: StructuredPaperOcr, pages: number | null = null): IntakeExtraction =>
-  buildTextExtraction('vision_llm', renderStructuredPaperMarkdown(ocr), pages, ocr.warnings,
-    () => failedVisionExtraction('视觉模型没有返回可用正文。'), { stage: 'ready', drafts: structuredPaperToDrafts(ocr) });
+  compact({
+    ...buildTextExtraction('vision_llm', renderStructuredPaperMarkdown(ocr), pages, ocr.warnings,
+      () => failedVisionExtraction('视觉模型没有返回可用正文。'), { stage: 'ready', drafts: structuredPaperToDrafts(ocr) }),
+    artifactKind: ocr.artifactKind, spatialAnchors: ocr.spatialAnchors,
+  });
 
 export function fallbackVisionExtraction(local: MultiPageVisionLocalInput, fallbackReason: string): IntakeExtraction {
   const notice = sanitizeText(fallbackReason, 500) || '视觉识别不可用，已改用本地识别。';
@@ -392,21 +399,26 @@ function uniqueDraftId(base: string, seen: Set<string>): string {
 
 function singleVisionResult(item: MultiPageVisionOutcomeInput, title: string | null): IntakeExtraction {
   if (item.kind === 'vision_llm') return completeVisionExtraction(item.ocr, 1);
-  if (item.kind === 'vision_fallback') return fallbackVisionExtraction(item.local, item.fallbackReason);
+  if (item.kind === 'vision_fallback') {
+    const result = fallbackVisionExtraction(item.local, item.fallbackReason);
+    return { ...result, ...localBoardArtifact(title ?? '', result.text) };
+  }
   const { extraction: page, questions } = item;
   if (page.status === 'pending') throw new Error('已完成合并不能包含待识别页面。');
   if (page.status === 'failed') return failedVisionExtraction(page.error ?? '视觉识别失败。', page.method);
   const text = page.text.replaceAll('\0', '').toWellFormed();
   if (!text.trim()) return failedVisionExtraction('保留页面缺少可用正文。', page.method);
-  const drafts = questions.length ? buildDrafts(page.paperTitle ?? title, page.subject ?? null,
-    questions.map((question, index) => ({ ...question, index: index + 1 }))) : undefined;
+  const chapter = compact({ chapterTitle: page.chapterTitle ?? undefined, chapterId: page.chapterId ?? undefined });
+  const drafts = questions.length || Object.keys(chapter).length ? buildDrafts(page.paperTitle ?? title, page.subject ?? null,
+    questions.map((question, index) => ({ ...question, index: index + 1 })), chapter) : undefined;
   return compact({
+    artifactKind: page.artifactKind, spatialAnchors: page.spatialAnchors,
     status: page.status === 'fallback' ? 'partial' as const : 'ok' as const, method: page.method,
     text, error: null, warnings: page.warnings, pages: 1, truncated: false, characterCount: text.length, stage: page.status, drafts,
   });
 }
 
-function visionPage(item: MultiPageVisionOutcomeInput) {
+function visionPage(item: MultiPageVisionOutcomeInput, title: string) {
   const { page, kind } = item;
   if (kind === 'preserved') return item;
   if (kind === 'vision_fallback') {
@@ -414,6 +426,11 @@ function visionPage(item: MultiPageVisionOutcomeInput) {
     const extraction: IntakePageExtraction = status === 'failed'
       ? failedPageExtraction(page, kind, error ?? '视觉与本地识别均失败。')
       : { page, status: 'fallback', method: kind, text, error: null, warnings, questionCount: 0 };
+    const board = localBoardArtifact(title, text);
+    if (board.spatialAnchors) return {
+      extraction: { ...extraction, ...board, spatialAnchors: board.spatialAnchors.map(a => ({ ...a, page, id: 'board-' + page + '-0' })) },
+      questions: [],
+    };
     return { extraction, questions: [] };
   }
   const { ocr } = item;
@@ -425,6 +442,9 @@ function visionPage(item: MultiPageVisionOutcomeInput) {
     page, status: 'ready' as const, method: kind, text: rendered.slice(0, intakeTextLimit).toWellFormed(),
     error: null, warnings: ocr.warnings.slice(0, 8), questionCount: ocr.questions.length,
     paperTitle: ocr.paperTitle ?? undefined, subject: ocr.subject ?? undefined,
+    chapterTitle: ocr.chapterTitle ?? undefined, chapterId: ocr.chapterId ?? undefined,
+    artifactKind: ocr.artifactKind,
+    spatialAnchors: ocr.spatialAnchors?.map((a, i) => ({ ...a, page, id: 'board-' + page + '-' + i })),
   });
   return { extraction, questions: structuredPaperToDrafts(ocr, { pageNumber: page }).questions };
 }
@@ -446,8 +466,10 @@ export function completeMultiPageVisionExtraction(
   let truncatedQuestions = false;
   let paperTitle: string | null = null;
   let subject: string | null = null;
-  const pageExtractions = sorted.map(item => {
-    const { extraction, questions } = visionPage(item);
+  let chapterTitle: string | undefined;
+  let chapterId: string | undefined;
+  const pageExtractions = sorted.map((item): IntakePageExtraction => {
+    const { extraction, questions } = visionPage(item, titleHint ?? '');
     const { page } = extraction;
     if (extraction.status === 'pending') throw new Error('已完成合并不能包含待识别页面。');
     if (extraction.status !== 'ready') {
@@ -457,6 +479,8 @@ export function completeMultiPageVisionExtraction(
     if (item.kind === 'vision_llm') collectedWarnings.push(...item.ocr.warnings.map(warning => `第 ${page} 页：${warning}`));
     paperTitle ??= extraction.paperTitle ?? null;
     subject ??= extraction.subject ?? null;
+    chapterTitle ??= extraction.chapterTitle ?? undefined;
+    chapterId ??= extraction.chapterId ?? undefined;
     const remaining = 120 - mergedQuestions.length;
     if ((questions?.length ?? 0) > remaining) truncatedQuestions = true;
     for (const question of questions?.slice(0, remaining) ?? []) {
@@ -471,9 +495,11 @@ export function completeMultiPageVisionExtraction(
     });
   }
 
+  const spatialAnchors = pageExtractions.flatMap(page => page.spatialAnchors ?? []);
   const title = paperTitle ?? titleHint;
   const header = `> 共 ${totalPages} 页${subject ? `　科目：${subject}` : ''}`;
-  const lines = [`# ${intakeTitle(title, '多页拍照试卷')}`, '', header, ''];
+  const board = !mergedQuestions.length && spatialAnchors.length > 0;
+  const lines = ['# ' + intakeTitle(title, board ? '课堂板书与笔记' : '多页拍照试卷'), '', header, ''];
   for (const page of pageExtractions) {
     lines.push(`## 第 ${page.page} 页`, '');
     if (page.status === 'ready') lines.push(page.text.replace(/^#\s+[^\n]*\n+(?:>\s+[^\n]*\n+)?/, '').trim() || page.text.trim(), '');
@@ -499,7 +525,9 @@ export function completeMultiPageVisionExtraction(
     method: readyPages > 0 ? 'vision_llm' as const : 'vision_fallback' as const,
     text: content, error: null, warnings, pages: totalPages, truncated,
     characterCount: content.length, stage: retryLabel ? 'fallback' as const : 'ready' as const,
-    drafts: readyPages > 0 ? buildDrafts(title, subject, mergedQuestions) : undefined,
+    artifactKind: board ? 'board_or_notes' as const : mergedQuestions.length ? 'exam_sheet' as const : undefined,
+    spatialAnchors: board ? spatialAnchors : undefined,
+    drafts: readyPages > 0 ? buildDrafts(title, subject, mergedQuestions, compact({ chapterTitle, chapterId })) : undefined,
     pageExtractions,
   });
 }

@@ -63,6 +63,7 @@ import {
 } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { verifyWorkspaceEntryBasis } from '@mangekyo/module-activity/views/workspace-values';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
+import { boardScope } from '../core/capture-receipt.ts';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { applyWidenedBasisEpochs, resolveWithWidenedBasis } from '@mangekyo/module-content/views/textbook-view';
 import { independentArithmeticV1, openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
@@ -407,6 +408,10 @@ async function openTypedFact(reader: SourceReader, input: string | SourceRefV1, 
 }
 
 export async function readKnowledgeSources(tx: ReadTransaction, edge: KnowledgeEdge, access: SourceAccess, reads = graphReads(tx, access)) {
+  if (edge.scope === boardScope && access.recipient === 'learner') {
+    access = { recipient: 'workspace', maySend: () => true };
+    reads = graphReads(tx, access);
+  }
   const sources = new Map<string, ResolvedWorkspaceSource>();
   const [opened, external]: [Parameters<SourceTrack>[], SourceRefV1[]] = [[], []];
   for (const use of edge.sourceUses) {
@@ -429,7 +434,10 @@ export async function readKnowledgeSources(tx: ReadTransaction, edge: KnowledgeE
   }
   const endpoint = ({ sourceUse, kind }: KnowledgeEdge['from']) => {
     const source = sources.get(knowledgeUseKey(sourceUse));
-    if (!source || !isEndpointType(source.sourceRef.fact.type) || source.kind !== kind)
+    const type = source?.sourceRef.fact.type;
+    const board = edge.scope === boardScope &&
+      ((type === intakeFactType && kind === 'source') || (type === textbookPageType && kind === 'chapter'));
+    if (!source || (!board && (!isEndpointType(source.sourceRef.fact.type) || source.kind !== kind)))
       throw new KnowledgeEdgeBasisError('概念或题目端点类型不符。');
     return source;
   };

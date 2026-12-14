@@ -2,7 +2,7 @@ import { normalizeKnowledgeName } from '@mangekyo/module-content/views/knowledge
 import type { IntakeDocument } from './intake-document.ts';
 
 const labels = {
-  error_trace: '报错排障', single_question: '单道题目', lecture_excerpt: '讲义节选',
+  board_or_notes: '课堂板书与笔记', error_trace: '报错排障', single_question: '单道题目', lecture_excerpt: '讲义节选',
   public_longform: '公开长文', spoken_confusion: '口述困惑',
 } as const;
 export type CaptureFragmentKind = keyof typeof labels;
@@ -53,7 +53,8 @@ export function matchCaptureConcept(text: string, title: string, concepts: reado
 
 export function captureActions(
   kind: CaptureFragmentKind, concept: CaptureReceiptConcept, book?: CaptureBook,
-): readonly [CaptureReceiptAction, CaptureReceiptAction] {
+): readonly [CaptureReceiptAction, ...CaptureReceiptAction[]] {
+  if (kind === 'board_or_notes') return [{ kind: 'companion_decompose', label: '带着笔记问同伴' }];
   if (kind === 'single_question' || kind === 'error_trace') return [
     { kind: 'practice_focus', label: kind === 'error_trace' ? '立刻排这一处' : '立刻练这一处' },
     { kind: 'link_concept_bundle', label: '收进概念包' },
@@ -82,7 +83,8 @@ export function buildCaptureLearnabilityReceipt(input: {
   const extractionPending = extraction.status === 'pending';
   // 首包只看开头，长文和扫描件不阻塞交入。
   const text = extraction.text.slice(0, 8192);
-  const fragmentKind = extraction.drafts?.questions.length === 1 ? 'single_question'
+  const fragmentKind = extraction.artifactKind === 'board_or_notes' ? 'board_or_notes'
+    : extraction.drafts?.questions.length === 1 ? 'single_question'
     : classifyCaptureFragment({ text, learnerNote, title, mediaType: original.mediaType });
   const matchedConcept = input.linked
     ? { id: input.linked.id, title: input.linked.title, isNewTopic: false }

@@ -386,6 +386,26 @@ export function resolveKnowledgeEntity(
   );
 }
 
+export function resolveBoardTopic(
+  hints: readonly string[], entries: readonly { id: string; title: string; aliases?: readonly string[] }[],
+) {
+  const candidates = entries.map(({ id, title, aliases }) => ({
+    id: factId(id), kind: 'concept' as const, canonicalName: title, ...(aliases && { aliases }),
+  }));
+  const names = [...new Set(hints.map(normalizeKnowledgeName).filter(Boolean))];
+  if (!names.length || !candidates.length) return;
+  // Resolve the whole set together so conflicting anchors cannot silently pick the first concept.
+  const labels = new Set(names);
+  for (const entry of candidates) {
+    for (const label of [entry.canonicalName, ...entry.aliases ?? []]) {
+      const key = normalizeKnowledgeName(label);
+      if (key.length >= 2 && names.some(name => name.includes(key))) labels.add(key);
+    }
+  }
+  const [name, ...aliases] = labels;
+  return resolveKnowledgeEntity({ kind: 'concept', name: name!, aliases }, candidates).targetId ?? undefined;
+}
+
 export function resolveProposalConceptIds(
   snap: ProposalConceptSnapshot,
   input: ProposalConceptResolutionInput,

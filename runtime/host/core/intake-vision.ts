@@ -46,6 +46,7 @@ import {
   validateStructuredPaperDrafts, visionIntakeDeriver, visionIntakeRoute, visionIntakeSlot, visionPaperDraftsVersion,
   type StructuredPaperOcr,
 } from '@mangekyo/module-capture/views/vision-paper-ocr';
+import { proposeBoardLink } from './capture-receipt.ts';
 import { RequestError } from './endpoint-kit.ts';
 import { stableId, storageRead, studioHost } from './identity.ts';
 import {
@@ -125,6 +126,9 @@ export const completeVisionIntake = (
     slotType: visionIntakeSlot, commandType: completeVisionIntakeCommand, stableTag: 'intake-vision-result',
     authorize: tx => authorizeVisionIntake(tx, ref, input),
     afterChanged: async (tx, tick) => {
+      if (extraction.artifactKind === 'board_or_notes') {
+        await proposeBoardLink(tx, input.material.ref.id, studioHost(db).boundHandler(runtime.modules, hooks, tx));
+      }
       for (const record of visionOcrEffectRecords(input.material.ref.id, input.document.ref.rev, ref, telemetry ?? [])) {
         await recordCompletedEffect(tx, tick, record);
       }
@@ -212,7 +216,7 @@ async function refineScannedPage(
     outcome.parsed, { page, sha256: originalSha256 ?? sha256, ...(originalSha256 ? { rasterSha256: sha256 } : {}) }, orientation,
   );
   const bound = { ...outcome, parsed };
-  if (!dimensions || !visionConfig) return { outcome: bound };
+  if (parsed.artifactKind === 'board_or_notes' || !dimensions || !visionConfig) return { outcome: bound };
   const items = paperProcessDecoders.pageItems(outcome.parsed.process, {
     ...dimensions,
     toPixels: box => pagePixelBox(diagramBoxInEncodedPage(box, orientation), [0, 0, dimensions.width, dimensions.height]),
@@ -277,7 +281,8 @@ export function openVisionIntakeWork(
           const { pdf, titleHint, process, preservedPages } = plan;
           const publish = async (extraction: IntakeExtraction, telemetry?: readonly VisionOcrCallTelemetry[]) => {
             signal.throwIfAborted();
-            const payload = process.length ? { ...extraction, paperProcess: process } : extraction;
+            const payload = process.length && extraction.artifactKind !== 'board_or_notes'
+              ? { ...extraction, paperProcess: process } : extraction;
             await intake.completeVision(ref, frozen, payload, telemetry);
             await finish();
           };

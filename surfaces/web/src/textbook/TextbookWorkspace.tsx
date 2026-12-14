@@ -659,8 +659,9 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
           <SelectionAskBar {...(page?.title ? { pageTitle: page.title } : {})} {...(page ? { defaultRev: page.rev } : {})}
             extraAction={text => <SaveCuriosity key={text} text={text} />} />
         </main>
-        {tocItems.length > 0 && (
-          <ReadingTocRail items={tocItems} {...(blockId || address.block ? { activeId: 'tb-' + (blockId || address.block) } : {})}
+        {(tocItems.length > 0 || canAnchor) && (
+          <ReadingTocRail {...(page && canAnchor && !calmShield && { pageId: page.id })}
+            items={tocItems} {...(blockId || address.block ? { activeId: 'tb-' + (blockId || address.block) } : {})}
             {...(aidAddress && links ? { reading: { address: aidAddress, links } } : {})}
             fontSize={fontSize} narrow={narrow} onFontSize={setFontSize} onNarrowChange={setNarrow} />
         )}

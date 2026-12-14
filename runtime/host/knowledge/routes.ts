@@ -37,7 +37,10 @@ import { endpointFactId, endpointRequestId, RequestError, requestError, sendJson
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { externalSourceReadScope } from '../core/external-source-host.ts';
 import { bindStudioSessionEffectWriter } from '../core/session-effects.ts';
-import { fieldError, loadedDeriver, purpose, stableId, studioHost, studioLearner, studioModule, ulidExact } from '../core/identity.ts';
+import {
+  fieldError, intakeIdFor, loadedDeriver, purpose, stableId, studioHost, studioLearner, studioModule, ulidExact,
+} from '../core/identity.ts';
+import { boardNotes } from './board-notes.ts';
 import { listErasureRequests, openIntakeObjects } from '../core/intake-lifecycle.ts';
 import { createBusSurfaceRoutePack } from './bus-surface.ts';
 import type { openIqdb } from './iqdb.ts';
@@ -278,6 +281,8 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
     const { get, post, offline, getOne, putOne, postOne } = kit;
     createTtsRoutePack()(kit);
     if (deps.db) {
+      const host = studioHost(deps.db);
+      getOne('/api/board-notes/:ulid', id => host.snapshot(tx => boardNotes(tx, id)));
       const motifs = openMotifBreakdown(deps.db);
       get('/api/knowledge/graph/motif-notes', (_params, url) => motifs.list(url.searchParams.get('pageId') ?? undefined));
       post('/api/knowledge/graph/motif-prompt', motifs.offer);
@@ -429,8 +434,13 @@ async function cropImage(
 }
 export async function readIntakeDiagramPng(db: Db, fact: FactSnapshot, draftId: string) {
   const doc = intakeDocument(fact.value);
-  const ref = doc.extraction.drafts?.questions.find(d => d.draftId === draftId)?.diagramCropRef;
-  if (!ref || ref.bbox.every((edge, i) => edge === (i < 2 ? 0 : 1000))) return;
+  if (doc.extraction.artifactKind === 'board_or_notes' && intakeIdFor(doc.materialId) !== fact.ref.id) return;
+  const anchor = doc.purposePreset === 'learning' && doc.extraction.artifactKind === 'board_or_notes'
+    ? doc.extraction.spatialAnchors?.find(a => a.id === draftId) : undefined;
+  const page = anchor && (doc.original.mediaType === 'application/pdf' ? doc.original : intakeDocumentPages(doc)[anchor.page - 1]);
+  const ref = anchor && page ? { ...anchor, sha256: page.sha256, rasterSha256: undefined }
+    : doc.extraction.drafts?.questions.find(d => d.draftId === draftId)?.diagramCropRef;
+  if (!ref || (!anchor && ref.bbox.every((edge, i) => edge === (i < 2 ? 0 : 1000)))) return;
   const pageNum = doc.original.mediaType === 'application/pdf' ? 1 : ref.page;
   const original = intakeDocumentPages(doc).find(i => i.page === pageNum);
   if (!original || original.sha256 !== ref.sha256) return;

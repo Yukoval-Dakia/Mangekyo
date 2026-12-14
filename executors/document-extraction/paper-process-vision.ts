@@ -46,7 +46,7 @@ const alignmentInstructions = [
 ].join('');
 
 export const paperPageProcessInstructions =
-  `在同一个 JSON 对象里补充题目的答题区定位。items 字段与 questions 并列。\n${pageInstructions}`;
+  `仅 exam_sheet 在同一个 JSON 对象里补充题目的答题区定位。items 字段与 questions 并列。\n${pageInstructions}`;
 type CropOptions<Question> = VisionBase & { readonly question: Decoders<Item, Question>['question'] };
 async function refinePaperAnswer<Question>(
   image: PaperImage, target: Item, page: Size & { readonly page: number; readonly sha256: string }, options: CropOptions<Question>,
