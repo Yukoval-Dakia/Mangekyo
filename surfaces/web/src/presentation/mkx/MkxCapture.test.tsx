@@ -349,4 +349,10 @@ it('MAN-355 keeps the same math bounds in simple keyboard inputs', async () => {
   { slotValues: [{ slotId: 's', path: '', value: { kind: 'numeric', value: 90, unit: null } }] });
   const arm = find('[role="slider"] line');
   expect([Number(arm.getAttribute('x2')), Number(arm.getAttribute('y2'))]).toEqual([10, 70]);
+  await show(stage('<Axes pad={10} domainX={[0,10]} domainY={[0,4]}>' +
+    '<Group rotate={90}><Path id="p" d="M10 90L18 90"/></Group><Drag mode="onPath" path="#p" bindSlot="s"/></Axes>'),
+  { visualMode: 'simple' });
+  await input('input', '1');
+  expect(last().value.x).toBeCloseTo(0);
+  expect(last().value.y).toBeCloseTo(1);
 });

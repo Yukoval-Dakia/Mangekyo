@@ -247,15 +247,20 @@ export function MkxStage({ node, scene }: NodeProps) {
 }
 
 function findStagePath(
-  parent: MkxElement, pathName: string, vars: Values, ctm: Matrix = ID_MATRIX,
+  parent: MkxElement, pathName: string, vars: Values, box: Box, ctm: Matrix = ID_MATRIX, plane?: MathPlane,
 ): { d: string; matrix: Matrix } | undefined {
   const targetId = pathName.replace(/^#/, '');
   for (const child of parent.children) {
     if (child.kind !== 'element') continue;
-    if (child.tag === 'Path' && raw(child.attrs.id) === targetId) return { d: raw(child.attrs.d), matrix: ctm };
+    if (child.tag === 'Path' && raw(child.attrs.id) === targetId) {
+      const canvas = plane && planeCanvasMatrix(plane);
+      return { d: raw(child.attrs.d), matrix: canvas ? mulMatrix(ctm, canvas) : ctm };
+    }
     if (child.tag === 'Group' || child.tag === 'Axes') {
-      const childCtm = mulMatrix(ctm, parseSvgTransform(transform(child, vars)));
-      const nested = findStagePath(child, pathName, vars, childCtm);
+      const mapped = child.tag === 'Axes' ? mathPlane(child, vars, box)
+        : plane ? transformPlane(plane, transform(child, vars)) : undefined;
+      const childCtm = mapped ? ctm : mulMatrix(ctm, parseSvgTransform(transform(child, vars)));
+      const nested = findStagePath(child, pathName, vars, box, childCtm, mapped);
       if (nested) return nested;
     }
   }
@@ -293,7 +298,7 @@ function DragInputs({ stage, node, scene, box, ctm = ID_MATRIX, plane }: NodePro
     const range = dragRange(child, scene.vars, localBox);
     if (point && onPath) {
       const pathName = raw(child.attrs.path);
-      const found = findStagePath(stage, pathName, scene.vars);
+      const found = findStagePath(stage, pathName, scene.vars, box);
       const track = sampleSvgPath(found ? found.d : pathName);
       if (!track) return <div className="mkx-choices" key={i}><small>{target.label} · 轨迹未就绪</small></div>;
       const invDrag = invertMatrix(ctm);
