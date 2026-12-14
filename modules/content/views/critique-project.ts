@@ -292,7 +292,7 @@ export function attachMentorSpecimen(project: StudioProject, specimen: MentorSpe
 
 export const setReaderLens = (project: StudioProject, lens: ReaderLens | null, nowIso: string): StudioProject => ({
   ...project,
-  activeLens: lens === null ? null : choice(lens, readerLenses, '读者透镜'),
+  activeLens: lens === null ? null : choice(lens, readerLenses, '读者视角'),
   updatedAt: requireIso(nowIso, '更新时间'),
 });
 
@@ -433,7 +433,7 @@ export function parseStudioProject(value: unknown): StudioProject {
       : null,
     drafts,
     specimens: Array.isArray(raw.specimens) ? (raw.specimens as readonly MentorSpecimenDissection[]) : [],
-    activeLens: raw.activeLens == null ? null : choice(raw.activeLens, readerLenses, '读者透镜'),
+    activeLens: raw.activeLens == null ? null : choice(raw.activeLens, readerLenses, '读者视角'),
     portfolioSaved: raw.portfolioSaved === true,
     createdAt: requireIso(raw.createdAt, '创建时间'),
     updatedAt: requireIso(raw.updatedAt, '更新时间'),

@@ -92,15 +92,21 @@ function pressureQuestion(raw: Record<string, unknown>, input: StudioCritiqueSki
   return question;
 }
 
+export function readerLensName({ readerLens = 'reviewer', projectKind }: StudioCritiqueSkillInput) {
+  if (readerLens === 'future_maintainer') return projectKind === 'code' ? '半年后维护者' : '半年后的自己';
+  return readerLens === 'reviewer' ? '审稿人' : '外行读者';
+}
+
 export function buildStudioCritiquePrompt({ now, ...payload }: StudioCritiqueSkillInput): ComposedPrompt {
   if (payload.action === 'pressure_test' && !anchoredSpan(payload.selectedSpan, payload.draftBody)) {
     throw new Error('请在原稿中选取 10–240 字。');
   }
+  const data = payload.action === 'reader_lens' ? { ...payload, readerLensName: readerLensName(payload) } : payload;
   return composePromptLayers({
     layer0: STUDIO_LAYER0, layer1: STUDIO_LAYER1,
     layer2Cards: [{ id: `studio-critique-${payload.action}`, title: `精修动作：${payload.action}`, prompt: ACTION_PROMPTS[payload.action] }],
     ...(now !== undefined ? { date: now } : { includeDate: false }),
-    dataBlocks: [{ label: 'studio_critique_input', content: JSON.stringify(payload), cache: 'dynamic' }],
+    dataBlocks: [{ label: 'studio_critique_input', content: JSON.stringify(data), cache: 'dynamic' }],
   });
 }
 
@@ -144,7 +150,11 @@ export const studioCritiqueSkillSpec: BackgroundSkill<StudioCritiqueSkillInput, 
         counterfactualPrompt: safeText(raw.counterfactualPrompt, 'counterfactualPrompt', 240),
       };
     }
-    return { action: 'reader_lens', readerLensNote: safeText(raw.readerLensNote, 'readerLensNote', 500) };
+    const note = safeText(raw.readerLensNote, 'readerLensNote', 500);
+    return {
+      action: 'reader_lens',
+      readerLensNote: input.projectKind === 'code' ? note : note.replaceAll('半年后维护者', '半年后的自己'),
+    };
   },
 };
 

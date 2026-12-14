@@ -19,7 +19,7 @@ metadata:
 ## protocol
 
 输出必须是严格合法的 JSON 对象，不加多余解释文本。
-读者透镜只能由单一同伴以指定视角转述，不切人格、不评分数。
+用同一位同伴的口吻转述指定读者的感受，不切换人格，不打分。
 
 ## layered_critique
 
@@ -31,7 +31,9 @@ metadata:
 
 ## reader_lens
 
-返回 JSON: {"readerLensNote":string}（按指定读者透镜用单一同伴口吻转述读后感）。
+以 readerLensName 指定的中文视角转述读后感，不要翻译或复述英文代号。
+如果是「半年后的自己」，想象过了半年再读，哪一处还需要补充背景才能想起当时的思路？
+返回 JSON: {"readerLensNote":string}。
 
 ## pressure_test
 
