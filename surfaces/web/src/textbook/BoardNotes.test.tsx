@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent } from '../__tests__/dom-harness';
 import { UnifiedCaptureSheet } from '../ui/UnifiedCaptureSheet';
 import { BacktraceSlotView } from '../shell/BacktraceSlotView';
-import { BoardNotes } from './BoardNotes';
+import { BoardAnchors, BoardNotes } from './BoardNotes';
 import { ReadingTocRail } from './ReadingOrbitRail';
 import { BodyView } from './blocks';
 
@@ -91,6 +91,19 @@ it('MAN-109 · 空列表持续轮询新提议，且概念中心保留章节目�
     await rail.unmount();
     vi.useRealTimers();
   }
+});
+
+it('MAN-347 · 板书锚点渲染两种行内公式，展开图片保留原始摘要', async ({ onTestFinished }) => {
+  const summary = '动量守恒 \\\\(m\\\\cdot v0=(m+m)\\\\cdot v_{\\\\text{共}}\\\\)，总热量 $Q_{\\text{总}}=\\frac12 m v_0^2$';
+  const anchors = [{ id: 'board-1', page: 1, emphasis: '公式', summary }];
+  const view = await mountComponent(<BoardAnchors materialId="photo" anchors={anchors} />);
+  onTestFinished(view.unmount);
+  const button = view.container.querySelector('button')!;
+  expect(button.querySelector('p')).toBeNull();
+  expect(button.querySelectorAll('.katex')).toHaveLength(2);
+  expect(button.textContent).not.toMatch(/\\[()]|\$/);
+  await clickElement(button);
+  expect(view.container.querySelector('img')?.alt).toBe(summary);
 });
 
 it('易错提醒先给出判断，再逐行呈现触发条件、误区和判据', async ({ onTestFinished }) => {
