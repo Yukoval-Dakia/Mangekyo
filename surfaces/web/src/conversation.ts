@@ -121,11 +121,13 @@ function createFrameBatcher(onFlush: (hasReply: boolean, thinking: string) => vo
 // A local invalidation cannot tell which replies share evidence. Only the session
 // projection can restore them. Preserve turn keys and mount identities for drafts.
 function protectHistory(session: MountedSession, affected: ReadonlySet<string | undefined>): MountedSession {
-  const { interactionReceipts, attachment, currentObject, ...rest } = session;
+  const { interactionReceipts, attachment, currentObject, interruptedReply, ...rest } = session;
+  const currentHidden = affected.has(session.currentTurnId ?? undefined);
   return {
     ...rest,
-    ...(!affected.has(session.turns[0]?.turnId) && attachment && { attachment }),
-    ...(session.currentTurnId && !affected.has(session.currentTurnId) && currentObject && { currentObject }),
+    ...(!affected.has(session.turns[0]?.turnId ?? session.currentTurnId ?? undefined) && attachment && { attachment }),
+    ...(session.currentTurnId && !currentHidden && currentObject && { currentObject }),
+    ...(!currentHidden && interruptedReply !== undefined && { interruptedReply }),
     interactionReceipts: interactionReceipts?.filter(r => !affected.has(r.turnId)) ?? [],
     mounts: session.mounts.filter(m => !affected.has(m.turnId)),
     turns: session.turns.map(t => !affected.has(t.turnId) || t.action === 'reply_unavailable' ? t : {
@@ -159,12 +161,18 @@ export function useConversation(caseId: string, active: boolean, initialSession?
   const patchUi = (p: Partial<UiState>) => setUi(prev => ({ ...prev, ...p }));
   const patchLive = (p: Partial<LiveState>) => setLive(prev => ({ ...prev, ...p }));
 
+  function invalidateReferences() {
+    ++accessRevision.current;
+    companionReferenceInvalidated.dispatch();
+  }
+
   function setSession(value: MountedSession | undefined) {
     const previous = stateRef.current.session;
-    if (previous && value?.id === previous.id && previous.turns !== value.turns) {
+    const lostPartial = previous?.interruptedReply && value?.interruptedReply === null;
+    if (previous && value?.id === previous.id && (lostPartial || previous.turns !== value.turns)) {
       const readable = new Set(value.turns.filter(t => t.action !== 'reply_unavailable').map(t => t.turnId));
-      if (previous.turns.some(t => t.action !== 'reply_unavailable' && !readable.has(t.turnId))) {
-        companionReferenceInvalidated.dispatch();
+      if (lostPartial || previous.turns.some(t => t.action !== 'reply_unavailable' && !readable.has(t.turnId))) {
+        invalidateReferences();
       }
     }
     const prior = previous?.mounts;
@@ -297,7 +305,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       problem: prev.problem?.source === 'write' ? prev.problem : undefined,
     }));
     const invalidate = (status: number) => {
-      companionReferenceInvalidated.dispatch();
+      invalidateReferences();
       const partialPatch = settlePartial(TERMINAL_READ.has(status));
       frames.cancel();
       if ([401, 403, 404].includes(status)) setSessionId(null);
@@ -323,9 +331,10 @@ export function useConversation(caseId: string, active: boolean, initialSession?
 
     const protect = (affected?: ReadonlySet<string>) => {
       const current = stateRef.current.session;
-      if (current?.id !== sessionId || !current.turns.length) return;
-      companionReferenceInvalidated.dispatch();
-      const ids = affected ?? current.turns.map(t => t.turnId);
+      if (current?.id !== sessionId) return;
+      invalidateReferences();
+      // A truncated reply can be the only turn and is not included in turns.
+      const ids = affected ?? [...current.turns.map(t => t.turnId), current.currentTurnId ?? undefined];
       setProtectedIds(previous => new Set([...(previous ?? []), ...ids]));
       if (current.status === 'ready') patchLive(CLEAR_STREAM);
     };
@@ -377,8 +386,8 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     // Explicit invalidations hide evidence immediately. Routine focus does not unmount a still-authorized reply.
     const review = (affected?: ReadonlySet<string> | 'recheck') => {
       const current = stateRef.current.session;
-      if (current?.id !== sessionId || !current.turns.length || controller.signal.aborted) return;
-      ++accessRevision.current;
+      if (current?.id !== sessionId || controller.signal.aborted) return;
+      if (!current.turns.length && current.status !== 'failed' && current.status !== 'unknown') return;
       if (affected !== 'recheck') protect(affected);
       void hydrate(affected === 'recheck' ? 'recheck' : 'access');
     };
@@ -674,10 +683,14 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     patchUi({ cancelling: true });
     try {
       const res = await api<{ cancelled: boolean; session: Session }>(`${sessionPath(activeId)}/cancel`, { method: 'POST' });
-      if (revision !== accessRevision.current) reviewAccess.current?.();
-      else if (res.session) setSession(readSession(res.session, stateRef.current.session));
+      if (revision !== accessRevision.current) {
+        reviewAccess.current?.();
+        return res.cancelled;
+      }
+      if (res.session) setSession(readSession(res.session, stateRef.current.session));
       const partial = stateRef.current.reply?.trim();
-      patchLive({ ...CLEAR_STREAM, ...(partial && res.session?.status !== 'ready' ? { interruptedReply: partial } : {}) });
+      const keepPartial = res.session?.status !== 'ready' && res.session?.interruptedReply === undefined;
+      patchLive({ ...CLEAR_STREAM, interruptedReply: keepPartial ? partial : undefined });
       return res.cancelled;
     } catch (error) {
       patchUi({ problem: { source: 'write', message: formatLearnerError(error, '暂时无法停止生成，请稍后再试。') } });
@@ -734,7 +747,8 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     interactions, prompt: interactions.prompt,
     correction, confirmOriginalAnswer, dismissCorrection: () => setCorrection(undefined),
     draft: draft?.text ?? '', outdatedDraft: Boolean(draft?.text.trim() && draft.parentId !== session?.currentTurnId),
-    interruptedReply: live.interruptedReply ?? visibleSession?.interruptedReply ?? undefined,
+    interruptedReply: protectedIds?.has(session?.currentTurnId ?? undefined)
+      ? undefined : live.interruptedReply ?? visibleSession?.interruptedReply ?? undefined,
     editDraft, clearInterruptedReply: () => patchLive({ interruptedReply: '' }),
     retryOperation, reload: () => setRefresh(n => n + 1), start, send, cancel, retry,
   };

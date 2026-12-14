@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'rea
 import { BoardAnchors, BoardNotes, type BoardAnchor } from './textbook/BoardNotes';
 import { saveOriginalAnswer } from './original-answer';
 import { ApiError, api, apiFetch, requestId, type Settings } from './api';
+import { notifyAccessChange } from './deletion-watermark';
 import { EraseOriginal } from './erasure';
 import { Icon } from './icons';
 import { IntakeQuestionCards } from './IntakeQuestionCards';
@@ -149,6 +150,10 @@ function OriginalDetails({
   const [passageState, setPassageState] = useState<PassageNotice | 'hidden' | null>(null);
   const [annotations, setAnnotations] = useState<readonly AnnotationItem[]>([]);
   const [annotationSeq, setAnnotationSeq] = useState(0);
+  const annotationAccessChanged = () => {
+    notifyAccessChange();
+    setAnnotationSeq(n => n + 1);
+  };
   const [pageImageFailed, setPageImageFailed] = useState<ReadonlySet<number>>(new Set());
   const [pageAnchorStatus, setPageAnchorStatus] = useState('');
   const readingResume = useReadingResume();
@@ -636,7 +641,7 @@ function OriginalDetails({
                     onClick={() => void api(`/workspace/access/records/${encodeURIComponent(item.annotationId)}`, {
                       method: 'PUT',
                       body: { expectedRev: item.factRev, enabled: !item.teaching },
-                    }).then(() => setAnnotationSeq(n => n + 1)).catch(() => undefined)}>
+                    }).then(annotationAccessChanged).catch(() => undefined)}>
                     {item.teaching ? '取消教学回响' : '允许教学回响'}
                   </button>
                 )}
@@ -644,7 +649,7 @@ function OriginalDetails({
                   onClick={() => void api('/bus/annotations', {
                     method: 'POST',
                     body: { ref: item.ref, sourceId: metadata.id, requestId: requestId(), annotationId: item.annotationId, delete: true },
-                  }).then(() => setAnnotationSeq(n => n + 1)).catch(() => undefined)}>删除</button>
+                  }).then(annotationAccessChanged).catch(() => undefined)}>删除</button>
               </li>
             ))}
           </ul>
