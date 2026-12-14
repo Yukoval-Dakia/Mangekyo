@@ -5,8 +5,9 @@ import {
 import { fitsAssessmentAnswerBudget } from '@mangekyo/module-content/views/assessment-budget';
 import { choice } from '@mangekyo/module-content/views/parse';
 import {
-  forbiddenMkxAssessmentText, mapDollarMath, MKX_LAYOUT_TAGS, parseInline, validateMkxAssessmentBindings, validateMkxSource,
-  type MkxAttributeRepair, type MkxNode,
+  forbiddenMkxAssessmentText, mapDollarMath, MKX_LAYOUT_TAGS, parseInline, projectMkxFormula,
+  validateMkxAssessmentBindings, validateMkxSource,
+  type MkxAttributeRepair, type MkxElement, type MkxNode,
 } from '@mangekyo/presentation-runtime/mkx';
 import { matchesFrozenValue } from '../slots/workbook/question-scoring.ts';
 import { answerValue } from './assessment-values.ts';
@@ -70,12 +71,50 @@ function visibleRun(value: string, attribute = false) {
   return value;
 }
 
-function staticFormula(expr: unknown) {
+function staticFormula(expr: unknown, receipt = false) {
   if (typeof expr !== 'string' || !expr.trim()) invalid();
-  const source = expr.trim().replace(/\\\\(?=[A-Za-z])/g, '\\').replace(/[\r\n]+/g, ' ');
-  if (/\{\{|[=+*/-]\{/.test(source)) invalid();
+  if (/\{\{|[=+*/-]\{/.test(expr)) invalid();
+  const source = receipt
+    ? projectMkxFormula(expr.trim(), {}, invalid).replace(/\\(?:left|right)\s*(?=[()[\]|])/g, '')
+    : expr.trim().replace(/\\\\(?=[A-Za-z])/g, '\\').replace(/[\r\n]+/g, ' ');
   checkVisibleTex(source);
-  return '$' + source + '$';
+  return source;
+}
+
+function visibleText(text: string) {
+  return parseInline(text, { mkx: true }).filter(part => part.kind !== 'note').map(part => visibleRun(part.text)).join('');
+}
+
+export function fixedVisibility({ attrs }: MkxElement) {
+  const value = typeof attrs.visible === 'object' ? attrs.visible.expr.trim() : attrs.visible;
+  if (value === '0' || value === 'false') return false;
+  if (value === undefined || value === true || value === 'true' || value === '1') return true;
+  return undefined;
+}
+
+// Store only the static display text of selected items, never the Agent's authored expressions.
+export function optionReceiptText(node: MkxElement) {
+  if (!fixedVisibility(node)) invalid();
+  if (node.tag !== 'Toggle') {
+    const text = node.children.map(child => {
+      if (child.kind === 'text') return visibleText(child.text);
+      if (child.kind !== 'element' || !fixedVisibility(child)) invalid();
+      if (child.tag === 'Formula') return staticFormula(child.attrs.expr, true);
+      if (child.tag === 'Sym' && child.children.every(n => n.kind === 'text')) {
+        return child.children.map(n => visibleText(n.text)).join('');
+      }
+      return invalid();
+    }).join('').trim();
+    if (text) return text;
+    // Notes can occupy the body even when their text is omitted from the receipt.
+    if (node.children.some(child => child.kind !== 'text' || child.text.trim())) invalid();
+  }
+  for (const caption of [node.attrs.label, node.attrs.title]) {
+    if (caption === undefined) continue;
+    if (typeof caption !== 'string') invalid();
+    if (caption.trim()) return visibleRun(caption, true);
+  }
+  return invalid();
 }
 
 // Only unconditional, visible content can supply the shared question.
@@ -94,16 +133,14 @@ function promptSummary(nodes: readonly MkxNode[]) {
       if (node.kind === 'text') {
         // Document-level runs are only mounted alongside inline markup.
         if (root && node.text.trim()) invalid();
-        const visible = parseInline(node.text, { mkx: true })
-          .filter(part => part.kind !== 'note').map(part => visibleRun(part.text)).join('').trim();
+        const visible = visibleText(node.text).trim();
         if (visible) parts.push(visible);
         continue;
       }
       if (node.kind !== 'element') continue;
       const { tag, attrs } = node;
-      const visibility = typeof attrs.visible === 'object' ? attrs.visible.expr.trim() : attrs.visible;
-      if (visibility === '0' || visibility === 'false') continue;
-      const fixed = visibility === undefined || visibility === true || visibility === 'true' || visibility === '1';
+      const fixed = fixedVisibility(node);
+      if (fixed === false) continue;
       if (tag === 'Repeat' || tag === 'Tabs' || tag === 'Stepper') {
         // The scene decides which children mount and how many times. Reject
         // any stem fragment here instead of guessing or publishing every branch.
@@ -124,7 +161,7 @@ function promptSummary(nodes: readonly MkxNode[]) {
         continue;
       }
       if (tag === 'Formula') {
-        parts.push(staticFormula(attrs.expr));
+        parts.push('$' + staticFormula(attrs.expr) + '$');
         dataParts++;
         continue;
       }
@@ -238,9 +275,25 @@ export function evaluateResponse(prompt: ReturnType<typeof parseLearnerPrompt>, 
   return { response: { answers }, outcome } as const;
 }
 
+// The host derives these from visible nodes in answersFor order. A displayed number
+// may equal its value. Never infer text from an ID or accept labels from the client.
+export function checkOptionLabels(answer: unknown, labels: unknown) {
+  const value = isRecord(answer) && isRecord(answer.value) ? answer.value : undefined;
+  const data = value?.kind === 'structured' && isRecord(value.value) ? value.value : undefined;
+  if (!data || (data.kind !== 'selection' && data.kind !== 'order') || !Array.isArray(data.ids) ||
+      !data.ids.every(id => typeof id === 'string') || new Set(data.ids).size !== data.ids.length ||
+      !Array.isArray(labels) || !labels.length || labels.length !== data.ids.length) invalid();
+  return labels.map(label => summary(label).trim());
+}
+
+function parseLabels(raw: unknown, answers: unknown) {
+  if (!Array.isArray(raw) || !Array.isArray(answers) || raw.length !== answers.length || !answers.every(isRecord)) invalid();
+  return raw.map((labels, index) => labels === null ? null : checkOptionLabels(answers[index], labels));
+}
+
 export function interactiveCheck(input: unknown) {
   const r = strictRecord(input, '即时检查', [
-    'checkId', 'turnId', 'sessionId', 'conceptIds', 'intent', 'promptSummary', 'response',
+    'checkId', 'turnId', 'sessionId', 'conceptIds', 'intent', 'promptSummary', 'response', 'answerLabels',
     'evidenceTier', 'outcome', 'errorStage', 'effectiveDurationMs', 'occurredAt',
   ]);
   const intent = choice(r.intent, intents, '意图');
@@ -250,12 +303,14 @@ export function interactiveCheck(input: unknown) {
       !isRecord(r.response) || (outcome === 'skipped' ? r.response.skipped !== true : !Array.isArray(r.response.answers)) ||
       (r.effectiveDurationMs !== undefined && !isDurationMs(r.effectiveDurationMs)) ||
       typeof r.occurredAt !== 'string' || !Number.isFinite(Date.parse(r.occurredAt))) invalid();
+  if (outcome === 'skipped' && r.answerLabels !== undefined) invalid();
   const conceptIds = concepts(r.conceptIds);
   if (evidenceTier === 'independent_witnessed' && (!r.turnId || conceptIds.length !== 1 || intent !== 'diagnose' ||
       !['correct', 'incorrect'].includes(outcome))) invalid();
   return {
     checkId: r.checkId, ...(r.turnId && { turnId: r.turnId }), ...(r.sessionId && { sessionId: r.sessionId }),
     conceptIds, intent, promptSummary: summary(r.promptSummary), response: parseAssessmentJson(r.response),
+    ...(r.answerLabels !== undefined && { answerLabels: parseLabels(r.answerLabels, r.response.answers) }),
     evidenceTier: intent === 'self_check' ? 'self_report' as const : evidenceTier, outcome, occurredAt: r.occurredAt,
     ...(r.errorStage !== undefined && {
       errorStage: choice(r.errorStage, ['reading', 'modeling', 'strategy', 'execution', 'expression'] as const, '错因'),

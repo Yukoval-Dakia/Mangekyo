@@ -1,6 +1,6 @@
 import { Fragment, type ReactNode } from 'react';
 import type { MkxDocument, MkxElement, MkxNode } from '@mangekyo/contracts/presentation';
-import { MKX_LAYOUT_TAGS, parseMkxPreset, parseMkxSyms, stripInline } from '@mangekyo/presentation-runtime/mkx';
+import { MKX_LAYOUT_TAGS, parseMkxPreset, parseMkxSyms, projectMkxFormula, stripInline } from '@mangekyo/presentation-runtime/mkx';
 import { Inline, InlineNotesOnly } from './Inline.tsx';
 import MathText, { renderMathRuns } from '../../math-text.tsx';
 import { sanitizeSymKey } from '../page-doc-state.ts';
@@ -18,50 +18,10 @@ function annotate(key: string, tex: string) {
 }
 
 function formula({ attrs }: MkxElement, vars: Values, plain = false) {
-  const symbols = Object.entries(parseMkxSyms(raw(attrs.syms)) ?? {})
-    .map(([key, tex]) => [key, tex.replace(/\\\\(?=[A-Za-z])/g, '\\')] as const)
-    .filter(([, tex]) => tex.length)
-    .sort((a, b) => b[1].length - a[1].length);
-  // Scan once so a short symbol never rewrites another symbol's generated markup or TeX command.
-  const source = raw(attrs.expr).replace(/\\\\(?=[A-Za-z])/g, '\\').replace(/[\r\n]+/g, ' ');
-  let result = '';
-  let i = 0;
-  while (i < source.length) {
-    const tail = source.slice(i);
-    const macro = /^\\sym\s*\{([^{}]*)\}\s*\{/.exec(tail);
-    if (macro) {
-      const start = i + macro[0].length;
-      let depth = 1;
-      i = start;
-      while (i < source.length && depth) {
-        if (source[i] === '\\') i++;
-        else if (source[i] === '{') depth++;
-        else if (source[i] === '}') depth--;
-        i++;
-      }
-      const body = source.slice(start, depth ? i : i - 1);
-      result += plain ? body : annotate(macro[1]!, body);
-      continue;
-    }
-    const dynamic = /^\{\{([^{}]+)\}\}/.exec(tail) ??
-      (/[=+\-*/]/.test(source[i - 1] ?? '') ? /^\{([^{}]+)\}/.exec(tail) : null);
-    const value = dynamic && numeric(dynamic[1], vars, NaN);
-    if (dynamic && value !== null && Number.isFinite(value)) {
-      result += format(value);
-      i += dynamic[0].length;
-      continue;
-    }
-    const symbol = symbols.find(([, body]) => tail.startsWith(body) &&
-      !(/^\\[A-Za-z]+$/.test(body) && /[A-Za-z]/.test(tail[body.length] ?? '')));
-    if (symbol) {
-      result += plain ? symbol[1] : annotate(symbol[0], symbol[1]);
-      i += symbol[1].length;
-      continue;
-    }
-    const token = /^\\(?:[A-Za-z]+|.)/.exec(tail)?.[0] ?? source[i]!;
-    result += token;
-    i += token.length;
-  }
+  const result = projectMkxFormula(raw(attrs.expr), parseMkxSyms(raw(attrs.syms)) ?? {}, expr => {
+    const value = numeric(expr, vars, NaN);
+    return Number.isFinite(value) ? format(value) : undefined;
+  }, plain ? undefined : annotate);
   // Keep the entire expression within a single math span, even with malicious delimiters.
   return result.replace(/\$/g, '\\textdollar{}').replace(/\\([()[\]])/g, '$1').replace(/[\r\n]/g, ' ');
 }

@@ -20,6 +20,15 @@ function events(changes: object) {
   return interactiveEvents({ value, ref: { id: checkId, rev: 1 } } as unknown as FactSnapshot);
 }
 
+it('MAN-376 回执只接受与结构化已选项逐项对应的纯文本，提交方不能自填标签', () => {
+  const value = { kind: 'structured', value: { kind: 'selection', ids: ['b'] } };
+  const response = { answers: [{ slotId: 's', path: '', value }] };
+  for (const answerLabels of [[], [[]], [['否', '是']], [['<Formula/>']], [['答案：否']], [{ id: 'b' }]]) {
+    expect(() => interactiveCheck({ ...check, response, answerLabels })).toThrow();
+  }
+  expect(() => evaluateResponse(parseLearnerPrompt(prompt), { ...check.response, answerLabels: [['否']] })).toThrow();
+});
+
 it('默认有辅助，信心自评、无判分和跳过不进入认知观测', () => {
   expect(events({})).toMatchObject([{
     method: 'interactive_check', concept_ids: [concept], help_level: 'hinted', attribution_status: 'single_kc_fallback',

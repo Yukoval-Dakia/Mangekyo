@@ -165,7 +165,9 @@ it.skipIf(!testDatabaseUrl).each(['text', 'photos'] as const)(
           expect(dispatched).toBe(1);
         };
         await execute();
-        expect(JSON.stringify((await getSession(db, first.id)).turns)).toContain(privateReply);
+        const privateSession = await getSession(db, first.id);
+        expect(JSON.stringify(privateSession.turns)).toContain(privateReply);
+        expect(privateSession.interactionReceipts).toBeUndefined();
         const next = await studio.answer(first.id, first.currentTurnId, '下一轮的问题', 'next-question', undefined, route);
         expect(next.currentTurnId).not.toBe(first.id);
         await execute();
