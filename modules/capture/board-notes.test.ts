@@ -3,7 +3,7 @@ import { bindBlindDropDiagramCrops, parseBlindDropOcr } from './views/blind-drop
 import { completeMultiPageVisionExtraction, completeVisionExtraction, intakeDocument } from './views/intake-document.ts';
 import { cardsFromDocument } from './views/intake-question-cards.ts';
 import { projectIntakeMetadata } from './views/intake-view.ts';
-import { localBoardArtifact, parseStructuredPaperOcr, renderStructuredPaperMarkdown } from './views/vision-paper-ocr.ts';
+import { boardText, localBoardArtifact, parseStructuredPaperOcr, renderStructuredPaperMarkdown } from './views/vision-paper-ocr.ts';
 
 const original = { name: '课堂.jpg', mediaType: 'image/jpeg', sha256: 'b'.repeat(64), size: 1024 };
 const doc = (extraction: unknown) => intakeDocument({
@@ -73,6 +73,12 @@ describe('MAN-346 · 板书不展示模型的字段解释', () => {
     expect(saved.extraction.text).toBe(text);
     const corrected = doc({ ...extraction, method: 'learner', status: 'corrected' });
     expect(projectIntakeMetadata(corrected, material, 2, ['storage']).fullText).toBe(text);
+  });
+
+  it('保留编程板书中的条件句与方法调用，不误删正常教学正文', () => {
+    expect(boardText('当数组为空时，循环不会执行')).toBe('当数组为空时，循环不会执行');
+    expect(boardText('字典 items() 返回所有键值对')).toBe('字典 items() 返回所有键值对');
+    expect(boardText('for item in items: 输出列表长度')).toBe('for item in items: 输出列表长度');
   });
 });
 

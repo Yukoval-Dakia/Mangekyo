@@ -255,13 +255,14 @@ function parseQuestionCore(row: Record<string, unknown>, stored: boolean, index:
 }
 const boardFields = /\b(?:spatialAnchors|artifactKind|freeformText|pageNote|redInk|studentAnswer|bbox|board_or_notes|exam_sheet)\b/i;
 const boardMetaFields = /\b(?:paperTitle|chapterTitle|chapterId|schoolScene|paperPageRoute|chapterSequence|conceptTags|questionType)\b/i;
-const commonFields = /\b(?:questions|items|drafts|warnings|summary|emphasis|parts|options)\b/gi;
-const fieldContext = /字段|数组|列表|留空|为空|置空|空值|未填|未生成|未提供|不适用|省略|返回|输出|填入|设为|没有内容|\[\]|\b(?:json|null|empty|omitted)\b/i;
+const commonFields = /\b(?:questions|items|drafts|warnings|summary|emphasis|parts|options)\b(?!\s*\()/gi;
+const fieldContext = /(?:字段|留空|置空|空值|未填|未生成|未提供|不适用|省略|填入|设为|\[\]|\b(?:json|null|empty|omitted)\b|(?:均|都|皆)?为空)/i;
+const bareEmptyMeta = /^(?:故|所以|因此|其中)?\s*(?:(?:json|schema|输出|返回|识别|题目|题卡|作答)\s*)?(?:数组|字段)\s*(?:均|都)?(?:为?空|留空|置空)[。；;，,\s]*$/iu;
 
 function isBoardAnnotation(clause: string) {
   if (boardFields.test(clause) || boardMetaFields.test(clause)) return true;
-  if (/(?:数组|字段)\s*(?:均|都)?(?:为?空|留空|置空)/u.test(clause)) return true;
-  // questions、items 等也会出现在英语板书中，只过滤字段说明或孤立的键名。
+  if (bareEmptyMeta.test(clause.trim())) return true;
+  // questions、items 等也会出现在英语或编程板书中，只过滤明确的字段空值/元信息说明或孤立键名。
   const rest = clause.replace(commonFields, '');
   if (rest === clause) return false;
   return fieldContext.test(clause) || !/[a-z\p{Script=Han}]/iu.test(rest.replace(/故|所以|因此|与|及|和|或|均|为|无|不含|没有/gu, ''));
