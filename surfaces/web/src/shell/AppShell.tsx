@@ -3,6 +3,7 @@ import {
   AUTH_REQUIRED_EVENT, AUTH_RESTORED_EVENT, isAuthRequired, remember, remembered, type Settings, type StudyAttachment,
 } from '../api';
 import type { CurrentObject } from '../current-record';
+import { subscribeDeletionWatermark } from '../deletion-watermark';
 import { Icon, Mark, type IconName } from '../icons';
 import { OfflineStatus } from '../offline-status';
 import { cloudAudioPlayer } from '../shared/cloud-tts';
@@ -96,6 +97,13 @@ export function AppShell({
   const [margin, setMargin] = useState<OpenDeskLensDetail['margin']>();
   const [lensMounted, setLensMounted] = useState(false);
   const [referenceRequest, setReferenceRequest] = useState<ReferenceRequest | undefined>(undefined);
+  useEffect(() => {
+    if (!referenceRequest?.returnAnchor && !referenceRequest?.recall) return;
+    return subscribeDeletionWatermark(() => {
+      setReferenceRequest(undefined);
+      setDrawer(slot => slot === 'reference' ? 'none' : slot);
+    }, true);
+  }, [referenceRequest]);
   const [backtracePayload, setBacktracePayload] = useState<BacktraceLensPayload | undefined>(undefined);
   const [explicitSpoilerShield, setExplicitSpoilerShield] = useState<SpoilerShieldState | undefined>(undefined);
   const [penScratchOpen, setPenScratchOpen] = useState(false);

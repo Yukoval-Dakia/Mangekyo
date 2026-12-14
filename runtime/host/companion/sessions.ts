@@ -357,8 +357,13 @@ export async function recentConversations(db: Db) {
 }
 export const sessionMountPermissions = (db: Db, session: string) =>
   externalSourceReadScope(db, studioLearner).read(async (tx, check) => {
-    const turns = [...(await readableTurnMounts(tx, session, await readSessionHistory(tx, session, check), check)).values()];
-    return { authorizedMountIds: turns.flatMap(t => t.snapshots.map(a => a.mountId)), unconfirmed: turns.flatMap(t => t.unconfirmed) };
+    const timeline = await readSessionHistory(tx, session, check);
+    const turns = [...(await readableTurnMounts(tx, session, timeline, check)).values()];
+    return {
+      unavailableTurnIds: timeline.filter(row => row.feedback?.action === 'reply_unavailable').map(row => row.id),
+      authorizedMountIds: turns.flatMap(t => t.snapshots.map(a => a.mountId)),
+      unconfirmed: turns.flatMap(t => t.unconfirmed),
+    };
   });
 export const getSession = (
   db: Db,

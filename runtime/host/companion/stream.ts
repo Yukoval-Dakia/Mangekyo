@@ -132,8 +132,11 @@ export function serveSessionEvents(
   let lastMountKey: string | undefined;
   let lastCompleteKey: string | undefined;
   const readMountFrame = async (seen: ReadonlySet<string>, prevKey: string | undefined) => {
-    const { authorizedMountIds, unconfirmed } = await sessionMountPermissions(db, sessionId);
-    const permission = { sessionId, authorizedMountIds, ...mountPermissionFields(unconfirmed, seen) };
+    const { authorizedMountIds, unconfirmed, unavailableTurnIds } = await sessionMountPermissions(db, sessionId);
+    const permission = {
+      sessionId, authorizedMountIds, ...mountPermissionFields(unconfirmed, seen),
+      ...(includeMounts && { unavailableTurnIds }),
+    };
     const key = JSON.stringify(permission);
     if (key === prevKey) return undefined;
     return { key, seenIds: authorizedMountIds, frame: formatSseEvent('mount-permissions', undefined, permission) };

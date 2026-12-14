@@ -1,8 +1,9 @@
+import { subscribeDeletionWatermark } from './deletion-watermark';
 import { useInteractionHistory } from './use-interaction-history';
 import { useAbandonInteraction } from './use-abandon-interaction';
 import type { TextbookAsk } from './shell/desk-lens-events';
 import type { PacingWire } from './shell/dialogue-pacing';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   api, ApiError, formatLearnerError, remember, remembered, requestId, sessionEvents, sessionPath,
   type Session, type SessionEvent, type StudyAttachment,
@@ -117,9 +118,27 @@ function createFrameBatcher(onFlush: (hasReply: boolean, thinking: string) => vo
   };
 }
 
+// A local invalidation cannot tell which replies share evidence. Only the session
+// projection can restore them. Preserve turn keys and mount identities for drafts.
+function protectHistory(session: MountedSession, affected: ReadonlySet<string | undefined>): MountedSession {
+  const { interactionReceipts, attachment, currentObject, ...rest } = session;
+  return {
+    ...rest,
+    ...(!affected.has(session.turns[0]?.turnId) && attachment && { attachment }),
+    ...(session.currentTurnId && !affected.has(session.currentTurnId) && currentObject && { currentObject }),
+    interactionReceipts: interactionReceipts?.filter(r => !affected.has(r.turnId)) ?? [],
+    mounts: session.mounts.filter(m => !affected.has(m.turnId)),
+    turns: session.turns.map(t => !affected.has(t.turnId) || t.action === 'reply_unavailable' ? t : {
+      ...(t.turnId && { turnId: t.turnId }), action: 'reply_unavailable', model: '', rationale: '',
+      message: '本轮依据待核对，旧回复已隐藏。', reads: [], evidenceIds: [],
+    }),
+  };
+}
+
 export function useConversation(caseId: string, active: boolean, initialSession?: Session, _restore = true) {
   const [sessionId, setSessionId] = useState<string | null>(() => initialSession?.id ?? null);
   const [session, renderSession] = useState(() => initialSession && readSession(initialSession));
+  const [protectedIds, setProtectedIds] = useState<ReadonlySet<string | undefined>>();
   const [checkedConnection, setCheckedConnection] = useState<symbol>();
   const [draft, setDraft] = useState<{ text: string; parentId: string }>();
   const [correction, setCorrection] = useState<AnswerPreview>();
@@ -132,6 +151,9 @@ export function useConversation(caseId: string, active: boolean, initialSession?
   stateRef.current.reply = live.streamingReply;
   const lastGrants = useRef<{ session: string; ids: ReadonlySet<string> }>(undefined);
   const inFlight = useRef(false);
+  const reviewAccess = useRef<((affected?: ReadonlySet<string>) => void) | undefined>(undefined);
+  const lastStream = useRef(active ? null : sessionId);
+  const accessRevision = useRef(0);
   const readAssessment = useRef<(() => Promise<void>) | undefined>(undefined);
 
   const patchUi = (p: Partial<UiState>) => setUi(prev => ({ ...prev, ...p }));
@@ -153,20 +175,29 @@ export function useConversation(caseId: string, active: boolean, initialSession?
   ])];
 
   const { permissions, seedHints, bind: bindMounts } = useMountPermissionsTracker(
-    sessionId, active, knownIds, (watchedSession, removed, unknown, ids) => {
+    sessionId, active, knownIds, (watchedSession, removed, unknown, ids, unavailable) => {
       lastGrants.current = { session: watchedSession, ids };
       const latest = stateRef.current.session;
-      if (!latest || latest.id !== watchedSession || (!removed.length && !unknown.length)) return;
-      const withdrawn = new Set([...latest.withdrawn, ...removed]);
-      const uncertain = new Set([...latest.uncertain, ...unknown].filter(id => !withdrawn.has(id)));
-      setSession({ ...latest, withdrawn, uncertain, mounts: latest.mounts.filter(m => !withdrawn.has(m.mountId)) });
+      if (!latest || latest.id !== watchedSession) return;
+      if (removed.length || unknown.length) {
+        const withdrawn = new Set([...latest.withdrawn, ...removed]);
+        const uncertain = new Set([...latest.uncertain, ...unknown].filter(id => !withdrawn.has(id)));
+        setSession({ ...latest, withdrawn, uncertain, mounts: latest.mounts.filter(m => !withdrawn.has(m.mountId)) });
+      }
+      if (unavailable) {
+        const denied = new Set(unavailable);
+        const changed = latest.turns.flatMap(t =>
+          t.turnId && denied.has(t.turnId) !== (t.action === 'reply_unavailable') ? [t.turnId] : []);
+        if (changed.length) reviewAccess.current?.(new Set(changed));
+      } else if (removed.length || unknown.length) reviewAccess.current?.();
     },
   );
   const connection = permissions?.connection;
-  const visibleSession = session && {
-    ...session,
-    mounts: session.mounts.filter(m =>
-      session.id === sessionId && permissions?.ids.has(m.mountId) && !session.uncertain.has(m.mountId) &&
+  const projected = useMemo(() => session && protectedIds ? protectHistory(session, protectedIds) : session, [session, protectedIds]);
+  const visibleSession = projected && {
+    ...projected,
+    mounts: projected.mounts.filter(m =>
+      projected.id === sessionId && permissions?.ids.has(m.mountId) && !projected.uncertain.has(m.mountId) &&
       (!editorDrafts.has(m) || checkedConnection === connection),
     ),
   };
@@ -229,6 +260,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     let didHydrate = Boolean(baseline);
     let readNumber = 0;
     let reading = false;
+    const startedHidden = document.hidden;
 
     const frames = createFrameBatcher((hasReply, thinking) => {
       if (lifecycle.isClosed() || controller.signal.aborted) return;
@@ -278,7 +310,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       );
     };
 
-    async function hydrate(mode: 'stream' | 'complete' | 'assessment', completed?: SessionEvent['session']) {
+    async function hydrate(mode: 'stream' | 'complete' | 'assessment' | 'access', completed?: SessionEvent['session']) {
       if (mode === 'assessment' && reading) return;
       reading = true;
       const number = ++readNumber;
@@ -287,18 +319,19 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       const stale = () => controller.signal.aborted || number !== readNumber || (mode === 'stream' && lifecycle.isClosed());
       try {
         const hints = mountBatches(knownIds(sessionId!))[0] ?? [];
-        const current = await api<Session>(mountQuery(sessionPath(sessionId!), hints), { signal: controller.signal });
+        const current = await api<Session>(mountQuery(sessionPath(sessionId!), hints), { signal: controller.signal, cache: 'no-store' });
         if (stale()) return;
         const latest = stateRef.current.session;
         if (completed && (completed.currentTurnId !== current.currentTurnId || completed.status !== current.status)) return invalidate(0);
+        if (!matchesSession(current, sessionId!, caseId)) throw new Error('Session identity mismatch');
         if (
-          !matchesSession(current, sessionId!, caseId) ||
           (latest?.currentTurnId !== current.currentTurnId && hasTurn(latest, current.currentTurnId!)) ||
           (latest !== atRequest && latest?.currentTurnId !== current.currentTurnId) ||
           (latest?.currentTurnId === current.currentTurnId && latest?.status === 'ready' && current.status === 'pending')
         ) return;
         if (batch?.order && requestedBatch !== batch && current.status === 'pending' && current.currentTurnId === batch.turn) delete current.artifacts;
         setSession(readSession(current, latest, atRequest, new Set(hints)));
+        setProtectedIds(undefined);
         clearReadProblem();
         if (current.status !== 'pending') {
           const partialPatch = settleTurn(current);
@@ -310,13 +343,30 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       } catch (error) {
         if (stale()) return;
         const status = error instanceof ApiError ? error.status : 0;
-        if (mode === 'complete' || TERMINAL_READ.has(status)) {
+        if (mode === 'access' && !TERMINAL_READ.has(status)) {
+          patchUi({ problem: { source: 'read', message: '暂时无法核对对话依据，旧回复已隐藏。请重试。' } });
+        } else if (mode === 'complete' || TERMINAL_READ.has(status)) {
           if (TERMINAL_READ.has(status)) lifecycle.terminate();
           invalidate(status);
         }
       } finally { if (number === readNumber) reading = false; }
     }
     readAssessment.current = () => hydrate('assessment');
+
+    // Advance the same read sequence as completion and assessment, even for an unchanged ready turn.
+    const review = (affected?: ReadonlySet<string>) => {
+      const current = stateRef.current.session;
+      if (current?.id !== sessionId || !current.turns.length || controller.signal.aborted) return;
+      ++accessRevision.current;
+      const ids = affected ?? current.turns.map(t => t.turnId);
+      setProtectedIds(previous => new Set([...(previous ?? []), ...ids]));
+      if (current.status === 'ready') patchLive(CLEAR_STREAM);
+      void hydrate('access');
+    };
+    reviewAccess.current = review;
+    const unsubscribe = subscribeDeletionWatermark(() => review(), true);
+    const refocus = () => { if (!document.hidden) review(); };
+    window.addEventListener('focus', refocus);
 
     function receive(event: MessageEvent<string>): SessionEvent | undefined {
       if (stateRef.current.paused) return;
@@ -334,6 +384,8 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     let seeded: ReturnType<typeof seedHints> | undefined;
     const lifecycle = createSessionStream({
       open: () => {
+        if (startedHidden || lastStream.current === sessionId) review();
+        lastStream.current = sessionId;
         seeded = seedHints(sessionId!);
         return sessionEvents(sessionId!, seeded.hints, { includeMounts: true });
       },
@@ -422,7 +474,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
           const partialPatch = settleTurn(update.session, update.message);
           frames.cancel();
           deltaState = undefined;
-          const unchanged = !withdrawing && !refresh && !current?.mounts.length &&
+          const unchanged = !withdrawing &&
             baseline?.currentTurnId === update.session.currentTurnId && baseline?.status === update.session.status &&
             baseline?.interruptedReply === update.session.interruptedReply;
           if (unchanged) return patchLive({ ...CLEAR_STREAM, ...partialPatch });
@@ -455,12 +507,15 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     });
 
     lifecycle.start();
-    if (refresh) void hydrate('stream');
+    if (refresh && !reading) void hydrate('stream');
     const poll = setInterval(() => {
       if (!lifecycle.isClosed() && !controller.signal.aborted && !reading && !stateRef.current.paused &&
         stateRef.current.session?.id === sessionId && stateRef.current.session.status === 'pending') void hydrate('stream');
     }, 12_000);
     return () => {
+      unsubscribe();
+      window.removeEventListener('focus', refocus);
+      reviewAccess.current = undefined;
       lifecycle.dispose();
       controller.abort();
       clearInterval(poll);
@@ -469,7 +524,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
   }, [active, bindMounts, caseId, refresh, seedHints, sessionId]);
 
   const promptTurn = session?.id === sessionId && session?.status === 'pending' ? session.currentTurnId : undefined;
-  const interactions = useInteractionHistory(sessionId, promptTurn, session, live.prompt);
+  const interactions = useInteractionHistory(sessionId, promptTurn, projected, live.prompt);
   useAbandonInteraction(active && caseId === 'companion' ? sessionId : null, interactions.prompt ? promptTurn : undefined);
 
   useEffect(() => setLive(EMPTY_LIVE), [sessionId]);
@@ -501,6 +556,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
   async function perform(op: Operation): Promise<boolean> {
     if (inFlight.current) return false;
     inFlight.current = true;
+    const revision = accessRevision.current;
     setLive(prev => ({ ...EMPTY_LIVE, interruptedReply: prev.interruptedReply }));
     patchUi({ busy: true, conflict: false, problem: undefined, sendingAnswer: op.label });
     try {
@@ -516,7 +572,11 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       remember(`draft:session:${result.id}`, null);
       patchLive({ interruptedReply: undefined });
       setSessionId(result.id);
-      setSession(readSession(result, stateRef.current.session));
+      if (op.sessionId && revision !== accessRevision.current) reviewAccess.current?.();
+      else {
+        setProtectedIds(undefined);
+        setSession(readSession(result, stateRef.current.session));
+      }
       patchUi({ refreshingConflict: false, invalidated: false });
       setDraft(undefined);
       setRetryOperation(undefined);
@@ -587,10 +647,12 @@ export function useConversation(caseId: string, active: boolean, initialSession?
   async function cancel(): Promise<boolean> {
     const activeId = stateRef.current.session?.id ?? sessionId;
     if (!activeId || ui.cancelling) return false;
+    const revision = accessRevision.current;
     patchUi({ cancelling: true });
     try {
       const res = await api<{ cancelled: boolean; session: Session }>(`${sessionPath(activeId)}/cancel`, { method: 'POST' });
-      if (res.session) setSession(readSession(res.session, stateRef.current.session));
+      if (revision !== accessRevision.current) reviewAccess.current?.();
+      else if (res.session) setSession(readSession(res.session, stateRef.current.session));
       const partial = stateRef.current.reply?.trim();
       patchLive({ ...CLEAR_STREAM, ...(partial && res.session?.status !== 'ready' ? { interruptedReply: partial } : {}) });
       return res.cancelled;
