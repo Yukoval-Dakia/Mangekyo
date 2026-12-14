@@ -16,7 +16,7 @@ export function observedDeletionWatermark() {
 // Permission changes invalidate reads but never advance the deletion generation.
 const accessKey = 'mangekyo:access-changed';
 export function notifyAccessChange() {
-  window.dispatchEvent(new Event(latestKey));
+  window.dispatchEvent(new Event(accessKey));
   try { localStorage.setItem(accessKey, requestId()); } catch { /* SSE and focus also recheck access. */ }
 }
 
@@ -26,9 +26,11 @@ export function subscribeDeletionWatermark(change: () => void, includeAccess = f
   };
   window.addEventListener('storage', onStorage);
   window.addEventListener(latestKey, change);
+  if (includeAccess) window.addEventListener(accessKey, change);
   return () => {
     window.removeEventListener('storage', onStorage);
     window.removeEventListener(latestKey, change);
+    if (includeAccess) window.removeEventListener(accessKey, change);
   };
 }
 

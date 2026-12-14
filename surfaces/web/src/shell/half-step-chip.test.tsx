@@ -8,6 +8,7 @@ import type { Session, Settings, Turn } from '../api.ts';
 import { providerDisplayName } from './companion-route';
 import type { Route } from '../model-route';
 import { ClassroomCopilotPane } from '../ClassroomCopilotPane';
+import { AppShell, openReferenceWorkslot } from './AppShell';
 import { CompanionCorePane } from './DeskLens.tsx';
 
 const provider = {
@@ -97,6 +98,58 @@ it('MAN-406 同一末轮复核历史，撤权覆盖迟到读取，失败不恢�
     await act(async () => sent.resolve({ ...session, turns: [denied, next], status: 'pending', currentTurnId: 't3' }));
     expect(read).toHaveBeenCalledTimes(6);
     expect(copy.isConnected).toBe(true);
+  } finally { await view.unmount(); }
+});
+
+it('MAN-406 仅收到当前轮失效帧时，复核返回前即关闭已打开的出处', async () => {
+  vi.stubGlobal('EventSource', { OPEN: 1 });
+  const stream = Object.assign(new EventTarget(), { readyState: 1, close() {} });
+  vi.spyOn(transport, 'sessionEvents').mockReturnValue(stream as unknown as EventSource);
+  const session: Session = { id: 's', currentTurnId: 't1', caseId: 'companion', status: 'ready', turns: [turn] };
+  const read = Promise.withResolvers<Session>();
+  vi.spyOn(transport, 'api').mockImplementation(async url => url === '/sessions/s' ? read.promise : {});
+  vi.stubGlobal('fetch', async () => new Response('{}'));
+  const view = await mountComponent(<AppShell route="/companion" active="/companion" breadcrumb={[]} settings={settings}
+    chats={{ data: [], error: false, reload: vi.fn() }} materials={[]} onNavigate={vi.fn()} onOpenSettings={vi.fn()}
+    onSavedMaterial={vi.fn()} running={false}>
+    <CompanionCorePane mode="page" settings={settings} initial={session} />
+  </AppShell>);
+  try {
+    await act(async () => { openReferenceWorkslot({ id: 'source', returnAnchor: { route: '/companion', scrollY: 0 } }); });
+    const drawer = document.querySelector('.reference-workslot');
+    expect(drawer).toBeTruthy();
+    expect(view.container.textContent).toContain(turn.message);
+    await act(async () => { stream.dispatchEvent(new MessageEvent('mount-permissions', {
+      data: JSON.stringify({ sessionId: session.id, authorizedMountIds: [], unavailableTurnIds: [session.currentTurnId] }),
+    })); });
+    expect(drawer!.isConnected).toBe(false);
+    expect(view.container.textContent).not.toContain(turn.message);
+  } finally { await view.unmount(); read.resolve(session); }
+});
+
+it.each([false, true])('MAN-406 停止生成期间聚焦，只在授权变化时拒绝旧响应，撤权 %s', async revoked => {
+  const session: Session = { id: 's', currentTurnId: 't2', caseId: 'companion', status: 'pending', turns: [turn] };
+  const stream = Object.assign(new EventTarget(), { close() {} });
+  vi.spyOn(transport, 'sessionEvents').mockReturnValue(stream as unknown as EventSource);
+  const stop = Promise.withResolvers<{ cancelled: boolean; session: Session }>();
+  const read = vi.fn().mockResolvedValue(session);
+  vi.spyOn(transport, 'api').mockImplementation(url =>
+    url.endsWith('/cancel') ? stop.promise : url === '/sessions/s' ? read() : Promise.resolve({}));
+  const view = await mountComponent(<CompanionCorePane mode="page" settings={settings} initial={session} />);
+  try {
+    const row = view.container.querySelector('.turn-message')!;
+    await clickElement(view.container.querySelector('.m3-btn--danger')!);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    if (revoked) {
+      read.mockResolvedValue({ ...session, status: 'failed', interruptedReply: null,
+        turns: [{ ...turn, action: 'reply_unavailable', message: '' }] });
+      await act(async () => notifyAccessChange());
+    }
+    const interruptedReply = '未完成的推导';
+    await act(async () => stop.resolve({ cancelled: true, session: { ...session, status: 'failed', interruptedReply } }));
+    expect(row.isConnected).toBe(!revoked);
+    expect(view.container.textContent?.includes(interruptedReply)).toBe(!revoked);
+    expect(read).toHaveBeenCalledTimes(revoked ? 3 : 1);
   } finally { await view.unmount(); }
 });
 
