@@ -1,4 +1,4 @@
-import { afterAll, expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import { createToolResultArchive, validateToolSpecArgs, type PendingTurn } from '@mangekyo/executor-agent-platform';
 import { type Db, stableId } from '@mangekyo/kernel/host-api';
 import { evaluateResponse, parseLearnerPrompt } from '@mangekyo/module-activity/views/interactive-check';
@@ -16,9 +16,6 @@ it('冷测只接受服务端检查点所见的首轮唯一调用，有讲解、�
     expect(cold(state)).toBe(false);
   }
 });
-
-vi.hoisted(() => vi.stubEnv('MANGEKYO_PACK_DISCIPLINE', 'academic-paper-reading'));
-afterAll(() => vi.unstubAllEnvs());
 
 const db = { snapshot: (_scope: unknown, run: (tx: object) => unknown) => run({}) } as Db;
 const turn = stableId('man-345');
@@ -145,8 +142,6 @@ it.each([
   [{ promptMkx: '答案：私有样本' + args.promptMkx }, 'promptMkx', /移除答案/],
   [{ fallback: '<Card>私有样本</Card>' }, 'fallback', /纯文本/],
   [{ conceptIds: ['私有样本'] }, 'conceptIds', /授权.*暂缓.*省略/],
-  [{ promptMkx: '@pack/私有样本' }, 'promptMkx', /未找到/],
-  [{ promptMkx: '@pack/academic-paper-reading/claim-probe' }, 'check', /不可自带 check/],
 ] as const)('MAN-345 只给出可修复的脱敏提示 %#', async (changes, field, hint) => {
   const result = await interaction().tool.execute({ ...args, ...changes }, context);
   if (typeof result === 'string' || !('content' in result)) throw Error('Expected invalid_args');

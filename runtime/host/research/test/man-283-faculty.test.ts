@@ -1,7 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { factId, newUlid, readWork, relayPending, workerStorage } from '@mangekyo/kernel/host-api';
 import { defaultStored, flatten } from '@mangekyo/executor-llm-transport/settings';
-import { loadPacks, summarizeActivePacks } from '@mangekyo/teaching/packs';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { createHostCoreHttp } from '../../companion/http.ts';
 import { loadStudioTestModules } from '../../companion/test/modules.ts';
@@ -49,10 +48,7 @@ it('MAN-283 HTTP 设置写入热启动与更新，首次关闭和启动失败都
   await database(async db => {
     const [activity, companion] = await loadStudioTestModules('activity', 'companion');
     const care = openCarePause(db, companion);
-    let catalog = loadPacks({});
-    const research = openResearch(db, activity, companion, undefined, undefined, care, {
-      loadProvider: async () => provider, readActivePacks: () => summarizeActivePacks(catalog),
-    });
+    const research = openResearch(db, activity, companion, undefined, undefined, care, { loadProvider: async () => provider });
     const pack = createResearchRoutePack({
       db, research, retention: {} as ResearchRouteDeps['retention'],
       retentionComparison: {} as ResearchRouteDeps['retentionComparison'], transparency: {} as ResearchRouteDeps['transparency'],
@@ -63,13 +59,6 @@ it('MAN-283 HTTP 设置写入热启动与更新，首次关闭和启动失败都
     try {
       const api = studioJsonApi(`http://127.0.0.1:${port}`);
       const path = '/api/research/settings';
-      expect((await api('GET', path)).body).not.toHaveProperty('activePacks');
-      catalog = loadPacks({ MANGEKYO_PACK_DISCIPLINE: 'physics' });
-      const settings = (await api('GET', path)).body;
-      expect(settings).toMatchObject({ activePacks: [{ title: '浙江物化生', disciplines: ['物理', '化学', '生物'], calculatorAllowed: false }] });
-      expect(JSON.stringify(settings)).not.toMatch(
-        /\/Users\/|mangekyo-pack\.yaml|digest|[a-f0-9]{64}|liftId|serverId|MANGEKYO_PACK|zj-gaokao-physics-chem-bio|zj-model-check-v1/i,
-      );
       const save = (requestId: string, revision: number, enabled: boolean, update: object = {}) =>
         api('PUT', path, { requestId: 'man283-' + requestId, revision, enabled, ...update });
       const faculty = openFacultyOrchestrator({ db, modules: [companion] });

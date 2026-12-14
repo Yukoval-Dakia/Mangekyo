@@ -41,13 +41,6 @@ export function resolveCodeSandboxImage(env: NodeJS.ProcessEnv = process.env, fa
   if (admission.image !== undefined) return admission.image;
   return admission.production || fallbackImage === undefined ? undefined : validImageRef(fallbackImage, '默认代码沙箱镜像');
 }
-export function approvedPackImage(image: string, env: NodeJS.ProcessEnv = process.env) {
-  const allowed = env.MANGEKYO_PACK_IMAGES?.split(',').map(value => value.trim());
-  must(/^[a-z0-9][a-z0-9._/:-]*@sha256:[a-f0-9]{64}$/.test(image) && allowed?.includes(image),
-    '请使用管理员批准的固定版本沙箱镜像。');
-  return validImageRef(image, '代码沙箱镜像');
-}
-
 const BLOCKED_ENTRYPOINTS = new Set([
   '__proto__', 'prototype', 'constructor', 'toString', 'valueOf', 'hasOwnProperty', 'eval', 'exec',
   '__import__', '__builtins__', 'globalThis', 'process', 'require', 'module', 'exports',

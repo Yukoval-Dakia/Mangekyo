@@ -105,13 +105,3 @@ function checkLearnerCopy(dir) {
 for (const dir of roots) {
   it(`MAN-275 / MAN-281 / MAN-292 / MAN-314 / MAN-324 / MAN-329 ${dir} 的提示、标签和报错用学习者能理解的说法`, () => checkLearnerCopy(dir));
 }
-
-it('MAN-304 内置学科包的图解、追问与纯文本降级使用学习者能理解的说法', () => {
-  const packs = join(root, 'executors/teaching/packs');
-  const forbidden = new RegExp([...jargon, ...secondPass, ...thirdPass, ...fourthPass, ...fifthPass, 'intakeDocument'].join('|'));
-  for (const id of readdirSync(packs)) {
-    const source = readFileSync(join(packs, id, 'mangekyo-pack.yaml'), 'utf8');
-    assert.doesNotMatch(source, forbidden, id);
-    assert.doesNotMatch(source, loopback, id);
-  }
-});

@@ -1,8 +1,7 @@
 import {
-  createConnectorRegistry, createCredentialVault, registerBuiltinConnectors, packSource,
+  createConnectorRegistry, createCredentialVault, registerBuiltinConnectors,
   type ConnectorRegistry, type ConnectorRoot, type CredentialVault, type SourceConnector,
 } from '@mangekyo/executor-connectors';
-import { activePacks } from '@mangekyo/teaching/packs';
 import type { ExternalSourceReadHostOutcome, ExternalSourceReadInput } from '@mangekyo/teaching/external-source-read-tool';
 import type { WorkFailureCause } from '@mangekyo/temporal/work-failure';
 import {
@@ -83,10 +82,6 @@ type ResolvedResource = {
 export function createDefaultConnectorRegistry(vault: CredentialVault = createCredentialVault()): ConnectorRegistry {
   const registry = createConnectorRegistry();
   registerBuiltinConnectors(registry, vault);
-  for (const source of activePacks.connectors) {
-    if (registry.get(source.id)) throw Error('Duplicate connector');
-    registry.register(packSource(source, vault));
-  }
   return registry;
 }
 

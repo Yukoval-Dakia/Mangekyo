@@ -21,7 +21,6 @@ import {
   saveBeliefDefinition, standingDirectiveSpec, toolCallSummary, toolDisplayLabel,
   type DeliveredToolRange, type FeynmanTurnMeta, type LearningTools,
 } from './learning-tools.ts';
-import { activePacks } from './packs.ts';
 import { callMcpTool, discoverMcpTools, type McpServer, type McpTurnConnections } from './mcp-client.ts';
 import {
   companionGenerativeUiGuidance, companionRecallGuidance, companionText, companionToolDiscipline, companionVisualModeGuidance,
@@ -226,19 +225,6 @@ export const companionSynonyms: readonly (readonly string[])[] = [
   ['日程', '考试', '计划', '日历', 'schedule', 'exam', 'plan', 'calendar'],
 ];
 
-// Pack tools can only narrow the explicit per-turn grants checked by requireMcpAccess and the dispatch ledger.
-export function allowedPackTool(server: McpServer, tool: { name: string; readOnly?: true }, catalog = activePacks) {
-  const declarations = catalog.tools.filter(t => t.serverId === server.id);
-  return server.allowedTools.includes(tool.name) && (!declarations.length ||
-    (tool.readOnly === true && declarations.some(t => t.name === tool.name)));
-}
-
-export function publicPackArguments(args: Record<string, unknown>, sources: readonly string[]) {
-  // Reject the whole request instead of sending a partially masked value. Only a public search query is accepted.
-  return Object.keys(args).length === 1 && typeof args.query === 'string' &&
-    isPublicStudyQuery(args.query) && !containsPrivateField(args.query, sources);
-}
-
 export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
   const { model } = profileFor(cfg.provider);
   const endpoint = providerEndpoint(cfg.provider);
@@ -275,7 +261,7 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
     if (!snap) continue;
     const stateful = Array.isArray(snap) || snap.stateful;
     const list = Array.isArray(snap) ? snap : snap.tools;
-    const allowed = list.filter(t => allowedPackTool(server, t));
+    const allowed = list.filter(t => server.allowedTools.includes(t.name));
     if (allowed.length === 0) continue;
     discoveredByServer.push({ server, tools: allowed, stateful });
   }
@@ -311,8 +297,6 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
       if (!serverEntry) throw new TeachingError('invalid_decision', `工具 ${s.name} 没有对应的本轮 MCP 路由。`);
       const server = serverEntry.server;
       const toolName = serverEntry.toolName;
-      if (activePacks.tools.some(t => t.serverId === server.id) && !publicPackArguments(args, cfg.privateSources?.() ?? []))
-        return { isError: true, content: JSON.stringify(learningToolError('invalid_args', 'query', '请只提供公开的检索词。')) };
       const digest = hash(JSON.stringify({ name: s.name, args, step: ctx.step }));
       const raw = await cfg.runEffect(
         { index: ctx.step, model, provider: `tool:mcp:${server.id}`, requestDigest: digest },
@@ -423,14 +407,13 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
     return {
       skills: cfg.skillRegistry ?? DEFAULT_TEACHING_SKILL_REGISTRY,
       specs: [
-        ...learningSpecs.filter(s => activePacks.calculatorAllowed || s.name !== 'run_sandbox'),
-        ...draftSpecs, ...handoutSpec, ...builtinSpecs.filter(s => s.name === 'exa_search'), ...mcpSpecs,
+        ...learningSpecs, ...draftSpecs, ...handoutSpec, ...builtinSpecs.filter(s => s.name === 'exa_search'), ...mcpSpecs,
       ],
       residentHints: residentTaskHints,
     };
   }
 
-  if (tools && activePacks.calculatorAllowed) {
+  if (tools) {
     const attempts = workspace?.presentationOnly ? undefined : workspace?.preparePythonAttempts;
     builtinSpecs.unshift(sandboxSpec(model, undefined, tools, attempts, (id, out) =>
       cfg.onResultMeta(id, 'run_sandbox', Boolean(out.isError), out.content, out.preview)));

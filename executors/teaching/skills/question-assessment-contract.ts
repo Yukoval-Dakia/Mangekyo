@@ -4,8 +4,6 @@ import {
 import { isSpoilerMarkup, isRecord } from '@mangekyo/kernel';
 import { normalizeScientificNotation } from '../python-ast-check.ts';
 
-import { gradingParameters } from '../packs.ts';
-
 const jsonToken = /^[A-Za-z0-9_][A-Za-z0-9_.:-]*$/;
 const jsonPointer = /^(?:\/(?:[^~/]|~0|~1)*)*$/;
 const answerKinds = ['numeric', 'text', 'attachment', 'trace', 'structured'] as const;
@@ -247,12 +245,10 @@ export function sanitizeAssessmentContract(
       return reject(at + 'requires_numeric_text_or_structured_fields');
     }
     if (!isRecord(entry.parameters)) return reject(at + 'missing_parameters');
-    const parameters = gradingParameters(key, entry.parameters);
-    if (!parameters) return reject(at + 'invalid_preset_or_precision');
-    const { diagnosticRules: _privateRules, ...params } = parameters;
-    if (!validator(mkx ? params : parameters, entry.inputs.length)) return reject(at + 'invalid_parameters_or_input_count:' + key);
+    const { diagnosticRules: _privateRules, ...params } = entry.parameters;
+    if (!validator(mkx ? params : entry.parameters, entry.inputs.length)) return reject(at + 'invalid_parameters_or_input_count:' + key);
     criteria.push({
-      criterionId, inputs: entry.inputs, evaluator, parameters,
+      criterionId, inputs: entry.inputs, evaluator, parameters: entry.parameters,
       maximum: entry.maximum, missingEvidence: entry.missingEvidence,
     });
   }

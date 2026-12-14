@@ -6,9 +6,6 @@ const ALL_PG_TESTS = ['kernel/src/**/*.pg.test.ts', 'executors/**/*.pg.test.ts',
 // Files using vi.mock, process.env / vi.stubEnv, or heavy native buffers (sharp/libvips) run in
 // isolated forks so module state never leaks and native C++ memory is returned to the OS immediately.
 const ISOLATED_PG_TESTS = [
-  'runtime/host/research/test/packs.pg.test.ts',
-  'runtime/host/research/test/builtin-science.pg.test.ts',
-  'runtime/host/research/test/builtin-reading.pg.test.ts',
   'runtime/host/companion/test/interactive-check.pg.test.ts',
   'runtime/host/companion/test/intake-vision.pg.test.ts',
   'runtime/host/companion/test/transparency.pg.test.ts',
