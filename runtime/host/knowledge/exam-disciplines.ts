@@ -1,26 +1,9 @@
-import { examScopeTitle } from '@mangekyo/contracts';
-import { extractDiscipline } from '@mangekyo/module-content/views/knowledge-graph-overview';
+import { disciplineLookup } from '@mangekyo/module-plan/views/exam-taper';
 import type { FlowGraphSnapshot, GraphConceptFlowSource } from '@mangekyo/module-learner/views/record-flow';
 import type { PlanRule } from '@mangekyo/module-plan/views/rules';
-import { asRecord, trimmedStr } from '@mangekyo/module-plan/views/validation';
 
-/** 仅用本次获准的学科资产。旧建档的概念可能只有学科来源引用，没有 subject。 */
 export function examDisciplines(snap: FlowGraphSnapshot, allowed?: (id: string) => boolean) {
-  const titles = new Map<string, string>();
-  const aliases = new Map<string, string | null>();
-  for (const fact of snap.factsById.values()) {
-    if (allowed && !allowed(fact.id)) continue;
-    const data = asRecord(fact.data);
-    if (data.kind !== 'discipline' || (fact.type !== 'content.asset' && fact.type !== 'activity.workspaceEntry')) continue;
-    const title = examScopeTitle(trimmedStr(data.title));
-    if (!title) continue;
-    titles.set(fact.id, title);
-    for (const value of [fact.id, data.key, data.slug, extractDiscipline(data)]) {
-      const key = trimmedStr(value).toLowerCase();
-      if (key) aliases.set(key, aliases.has(key) && aliases.get(key) !== title ? null : title);
-    }
-  }
-  const resolve = (value: string) => aliases.get(value.trim().toLowerCase()) ?? examScopeTitle(value);
+  const { resolve, subject } = disciplineLookup(snap, allowed);
   const resolveTopic = (value: string) => {
     const trimmed = value.trim();
     const sep = trimmed.indexOf('·');
@@ -62,12 +45,10 @@ export function examDisciplines(snap: FlowGraphSnapshot, allowed?: (id: string) 
     return input;
   }
   function concept(source: GraphConceptFlowSource): GraphConceptFlowSource {
-    const direct = extractDiscipline(snap.factsById.get(source.id)?.data) ?? source.subject;
-    if (direct) return { ...source, subject: resolve(direct) };
-    const links = snap.upstreamById.get(source.id) ?? [];
-    const subjects = new Set(links.flatMap(link => titles.get(link.targetId) ?? []));
-    const [subject] = subjects;
-    return subjects.size === 1 && subject ? { ...source, subject } : source;
+    // 返卷归因只接受明确学科或获准来源。记录流的展示字段也可能由主题填充。
+    const { subject: fallback, ...rest } = source;
+    const value = subject(source.id, allowed ? undefined : fallback);
+    return value ? { ...rest, subject: value } : rest;
   }
   return { rule, concept, refused: expandTopics };
 }

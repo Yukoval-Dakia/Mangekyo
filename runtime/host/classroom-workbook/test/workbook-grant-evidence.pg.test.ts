@@ -12,7 +12,7 @@ import * as mastery from '@mangekyo/module-learner/views/textbook-mastery';
 import { createPythonDeriverHost } from '@mangekyo/python-deriver';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
-import { displayPaperItems, mutateFactAccess, seedRubricAssessment, simpleQuestionAsset, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import { displayPaperItems, mutateFactAccess, seedRubricAssessment, seedStudioFact, simpleQuestionAsset, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { personalTakeaways } from '../../knowledge/personal-takeaways.ts';
@@ -62,6 +62,54 @@ async function createPage(send: Awaited<ReturnType<typeof fixture>>['send']) {
   return page;
 }
 
+async function linkedQuestion({ send, question }: Awaited<ReturnType<typeof fixture>>) {
+  const source = { id: id('source'), rev: 1, accessEpoch: '0' };
+  await send('content.saveQuestion', 'source', {
+    id: source.id, purpose: 'teaching', asset: simpleQuestionAsset(topic, question.prompt),
+  }, 'teaching');
+  const concept = { id: conceptId, rev: 1, accessEpoch: '0' };
+  await send('content.createKnowledgeEdge', 'target', { id: id('target'), purpose: 'teaching', edge: {
+    kind: 'targets_concept', scope: topic, sourceUses: [source, concept],
+    from: { kind: 'question', sourceUse: source }, to: { kind: 'concept', sourceUse: concept },
+  } }, 'teaching');
+  return { ...question, sourceQuestionRef: { id: source.id, rev: 1 } };
+}
+
+studioPgTest('MAN-385 成长镜和跨期回看共同遵守暂缓与恢复', async db => {
+  const base = await fixture(db);
+  const { send, paper, workbook, submit } = base;
+  const shared = id('shared-concept');
+  await send('content.createKnowledgeEntity', 'shared', {
+    id: shared, purpose: 'teaching', entity: { kind: 'concept', canonicalName: '等式变形', aliases: [], merged_into: null },
+    resolution: { decision: 'no-match', reason: '新概念', candidates: [], sourceUses: [{ id: id('note'), rev: 1, accessEpoch: '0' }] },
+  }, 'teaching');
+  const item = { ...await linkedQuestion(base), conceptIds: [conceptId, shared] };
+  const claims = studioTestCommands(db, await loadStudioTestModules('companion'), id, 'storage');
+  const overview = openTransparency(db).memoryOverview;
+  for (const [key, answer, days] of [['past', '1', 28], ['present', '2', 1]] as const) {
+    const target = id(key + '-paper');
+    const at = new Date(Date.now() - days * 86_400_000).toISOString();
+    await send('activity.saveWorkbookPaper', key + '-paper', { id: target, data: { ...paper, savedAt: at, questions: [item] } });
+    await displayPaperItems(workbook, target, 1, ['q1']);
+    await submit(key, target, answer, at);
+    await workbook.setTeaching(target, id(key), { paperRev: 1, attemptRev: 1, enabled: true });
+  }
+  const server = await startStudioHttp(db, {});
+  try {
+    for (const state of ['initial', 'hold', 'resume']) {
+      const held = state === 'hold';
+      if (state !== 'initial') await claims.send('companion.setMemoryHold', state, { target: shared, held });
+      const result = await overview();
+      expect(result.quietMasteryMirror.status).toBe(held ? 'no_eligible_pair' : 'ready');
+      expect(result.thresholdAnthology.totalEntries).toBe(held ? 0 : 2);
+      expect(result.conceptProfiles.find(c => c.conceptId === conceptId)?.evidenceRefs).toHaveLength(held ? 0 : 2);
+      const response = await fetch(server.origin + '/api/export?format=folio');
+      expect(response.status).toBe(200);
+      expect((await response.text()).includes(item.prompt)).toBe(!held);
+    }
+  } finally { await server.close(); }
+});
+
 studioPgTest('MAN-364 无正式判分的单题反复授权，原教材正文、雷区和历史版始终可读', async db => {
   const { content, send, workbook, paper, submit } = await fixture(db);
   const target = id('rubric-paper'), attemptId = id('partial');
@@ -104,20 +152,13 @@ studioPgTest('MAN-364 无正式判分的单题反复授权，原教材正文、�
 });
 
 studioPgTest('MAN-364 无关概念自检题只记遗漏，保留正式判分证据并传递意外错误', async db => {
-  const { send, content, question, paper, submit, workbook } = await fixture(db);
+  const base = await fixture(db);
+  const { send, content, question, paper, submit, workbook } = base;
   const page = await createPage(send);
-  const source = { id: id('source'), rev: 1, accessEpoch: '0' };
-  await send('content.saveQuestion', 'source', {
-    id: source.id, purpose: 'teaching', asset: simpleQuestionAsset(topic, question.prompt),
-  }, 'teaching');
-  const concept = { id: conceptId, rev: 1, accessEpoch: '0' };
-  await send('content.createKnowledgeEdge', 'target', { id: id('target'), purpose: 'teaching', edge: {
-    kind: 'targets_concept', scope: topic, sourceUses: [source, concept],
-    from: { kind: 'question', sourceUse: source }, to: { kind: 'concept', sourceUse: concept },
-  } }, 'teaching');
+  const formal = await linkedQuestion(base);
   const items = {
     self: { ...question, prompt: '无关题', selfCheck: true, conceptIds: [id('other')] },
-    formal: { ...question, sourceQuestionRef: { id: source.id, rev: 1 } },
+    formal,
   };
   for (const [key, item] of Object.entries(items)) {
     const target = id(key + '-paper');
@@ -140,7 +181,7 @@ studioPgTest('MAN-364 无关概念自检题只记遗漏，保留正式判分证�
     }));
     expect(batch?.slice.events.some(event => event.ref === id('self'))).toBe(false);
     expect(batch?.completeConceptIds).toBeUndefined();
-    expect(batch?.anchors).toMatchObject([{ submission: { id: id('formal') }, question: { id: source.id } }]);
+    expect(batch?.anchors).toMatchObject([{ submission: { id: id('formal') }, question: { id: formal.sourceQuestionRef.id } }]);
     await expect(evidence.mock.results.at(-1)?.value).resolves.toMatchObject({
       observation: { submission: { id: id('formal') }, result: 'correct' },
     });
@@ -468,7 +509,9 @@ studioPgTest('MAN-374 / MAN-387 不延续不可读、撤回或已擦除的订正
   const claims = studioTestCommands(db, await loadStudioTestModules('companion'), id, 'storage');
   for (const target of [attempt, conceptId]) {
     await claims.send('companion.setMemoryHold', 'hold-' + target, { target, held: true });
-    await pending(2);
+    // 此处只有一个概念。直接暂缓或通过旧作答暂缓时，成长线不再推荐该概念做新题。
+    const { weaknessSummary } = await openTransparency(db).memoryOverview();
+    expect(weaknessSummary).toMatchObject({ sampleCount: 0, priorityConcepts: [], topErrorStages: [] });
     await claims.send('companion.setMemoryHold', 'release-' + target, { target, held: false });
     await pending(2, 'q1');
   }
@@ -641,3 +684,108 @@ studioPgTest('MAN-349 手动战役冷静护盾与考后休整同步静默图谱�
     await python.close();
   }
 }, { timeout: 30_000 });
+
+for (const cross of [false, true]) studioPgTest(`MAN-385 ${cross ? '跨科' : '单科'}作答按会话关联，切换用途保留原答，暂缓和撤权过滤样本`, async db => {
+  const { send, workbook, paper, submit } = await fixture(db);
+  const [companion] = await loadStudioTestModules('companion');
+  const claims = studioTestCommands(db, [companion], id, 'storage');
+  const overview = openTransparency(db).memoryOverview;
+  const item = { id: 'q1', kind: 'rubric', prompt: '说明移项步骤', rubric: '说明等式性质',
+    rubricVersion: workbookRubricVersion, conceptIds: [conceptId] };
+  const keys = cross ? ['a', 'b'] : ['a', 'b', 'c'];
+  for (const key of keys) {
+    const target = id('paper-' + key);
+    if (cross || key === 'a') {
+      const title = key === 'a' ? '数学' : '物理';
+      const source = id('discipline-' + key);
+      await send('content.saveDisciplineContext', 'subject-' + key, {
+        id: source, purpose: ['storage', 'teaching'], title,
+        discipline_context: { learningScope: title, mastery: '独立作答', assessment: ['独立推导'], boundaries: ['不超纲'] },
+      });
+      const concept = id('concept-' + key);
+      await send('content.createKnowledgeEntity', 'entity-' + key, {
+        id: concept, purpose: 'teaching', entity: { kind: 'concept', canonicalName: title + '推导', aliases: [], merged_into: null },
+        resolution: { decision: 'no-match', reason: '新概念', candidates: [], sourceUses: [{ id: source, rev: 1, accessEpoch: '0' }] },
+      }, 'teaching');
+      item.conceptIds = [conceptId, concept];
+    } else item.conceptIds = [conceptId];
+    await send('activity.saveWorkbookPaper', 'paper-' + key, { id: target, data: { ...paper, questions: [item] } });
+    await displayPaperItems(workbook, target, 1, [item.id]);
+    await submit(key, target, '只写第一步');
+    await seedRubricAssessment(db, { paperId: target, attemptId: id(key), questionId: item.id,
+      rubric: item.rubric, mode: 'following', verdict: 'incorrect', errorStage: 'execution', evidence: ['只写第一步'] });
+  }
+  expect((await overview()).metacognitiveHabits).toEqual([]);
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    for (const key of keys) {
+      const sessionId = id('session-' + key);
+      await seedStudioFact(tx, tick, sessionId, 'activity.studyTurn', {
+        sessionId, caseId: 'companion', parentId: null, answer: '一起复盘', currentObject: { kind: 'attempt', id: id(key), rev: 1 },
+      }, ['storage']);
+    }
+  }));
+  const check = async (count: number) => {
+    const result = await overview();
+    expect(result.metacognitiveHabits).toMatchObject(count === keys.length
+      ? [{ sessionCount: count, evidenceCount: count, crossSubject: cross }] : []);
+    if (cross && count === keys.length) expect(result.metacognitiveHabits[0]?.subjects).toEqual(['数学', '物理']);
+    expect(result.metacognitivePatterns.metacognitiveHabits).toEqual(result.metacognitiveHabits);
+    expect(result.weaknessSummary.sampleCount).toBe(count);
+  };
+  await check(keys.length);
+  if (!cross) {
+    const target = id('concept-a');
+    await claims.send('companion.setMemoryHold', 'hide-shared', { target, held: true });
+    const { weaknessSummary, memoryNetwork } = await overview();
+    const visible = weaknessSummary.priorityConcepts.find(c => c.conceptId === conceptId);
+    const thread = memoryNetwork.threads.find(t => t.conceptId === conceptId);
+    expect(thread?.attempts).toHaveLength(2);
+    expect(JSON.stringify(thread)).not.toContain(id('paper-a'));
+    expect(memoryNetwork.threads.find(t => t.conceptId === target)?.held).toBe(true);
+    const python = createPythonDeriverHost();
+    try {
+      const result = await openTransparency(db, { python, backtrace: () => async () => null }).memoryOverview();
+      const active = result.weaknessSummary.priorityConcepts.find(c => c.conceptId === conceptId);
+      const profile = result.conceptProfiles.find(c => c.conceptId === conceptId);
+      expect(active?.retrievability).toEqual(expect.any(Number));
+      expect(active?.retrievability).toBe(profile?.retrievability);
+    } finally { await python.close(); }
+    expect(weaknessSummary.sampleCount).toBe(2);
+    expect(visible?.uncorrectedErrorCount).toBe(2);
+    expect(visible?.evidenceRefs.map(ref => ref.id)).toEqual(expect.arrayContaining([id('b'), id('c')]));
+    expect(JSON.stringify(weaknessSummary)).not.toContain(id('a'));
+    expect(JSON.stringify(weaknessSummary)).not.toContain(id('paper-a'));
+    await claims.send('companion.setMemoryHold', 'restore-shared', { target, held: false });
+    await check(3);
+    // 旧断言的范围现已不是该题关联概念。两代证据仍指向同一作答题位。
+    const ref = { id: id('b'), rev: 1, accessEpoch: '0', direction: 'support' };
+    for (const version of [1, 2]) {
+      const assertion = id('assertion-' + version);
+      const body = version === 1 ? { evidence: [{ ...ref, itemId: 'q1' }] } : {
+        version, kind: 'observation', ttl: null, sticky: false, undo_token: id('undo'),
+        evidence_refs: [{ ...ref, anchor: 'q1', excerpt: '只写第一步' }],
+      };
+      await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+        seedStudioFact(tx, tick, assertion, 'companion.memoryAssertion', {
+          ...body, text: '复核原题', scope: { kind: 'object', object: id('note') },
+        }, ['storage'])));
+      await claims.send('companion.setMemoryHold', 'hide-' + version, { target: assertion, held: true });
+      await check(2);
+      const { weaknessSummary: summary } = await overview();
+      expect(JSON.stringify(summary)).not.toContain(id('paper-b'));
+      await claims.send('companion.setMemoryHold', 'restore-' + version, { target: assertion, held: false });
+      await check(3);
+    }
+  }
+  // 关闭时当前生效的评分退出证据流，重新授权后仍能匹配原会话。
+  for (const [i, enabled] of [true, false, true].entries()) {
+    await workbook.setTeaching(id('paper-a'), id('a'), { paperRev: i + 1, attemptRev: i + 1, enabled });
+    await check(enabled ? keys.length : keys.length - 1);
+  }
+  for (const held of [true, false]) {
+    await claims.send('companion.setMemoryHold', 'hold-' + held, { target: conceptId, held });
+    await check(held ? 0 : keys.length);
+  }
+  await mutateFactAccess(db, id('a'), { purpose: ['teaching'], bumpEpoch: true });
+  await check(keys.length - 1);
+});

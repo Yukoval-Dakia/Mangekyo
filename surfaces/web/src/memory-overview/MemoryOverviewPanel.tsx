@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState, type MouseEvent } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useState, type MouseEvent } from 'react';
 import { formatLearnerError, requestId } from '../api';
 import { subscribeDeletionWatermark, synchronizeDeletion } from '../deletion-watermark';
 import { pendingErasures, readErasure } from '../erasure';
 import { Icon } from '../icons';
 import { errorStageLabel } from '../learning-labels.ts';
 import { CalmGardeningPanel } from '../materials-v2/CalmGardeningPanel';
+import { CarePauseContext } from '../shell/care-pause';
 import { handleInternalLinkClick } from '../shared/safe-navigation';
 import { Banner, Button, Chip, ConnectedGroup, LoadingIndicator, SideSheet, SurfaceCard, runOptimisticUndoAction } from '../ui';
 import { GoalsPrefsSection } from './GoalsPrefsSection';
@@ -16,9 +17,9 @@ import {
 import { memoryReturnHref, ThreadCardsSection } from './ThreadCardsSection';
 import { ThresholdAnthologySection } from './ThresholdAnthologySection';
 import type {
-  CalibrationSummary, ExamDecayView, GardeningHealth, GardeningRecentItem, MemoryActionSpec, MemoryNetworkView,
-  MemoryOverviewPanelProps, MemoryOverviewState, MetacognitivePatternsView, QuietMasteryMirrorView,
-  RetentionComparisonReport, WeaknessSummaryView,
+  CalibrationSummary, GardeningHealth, GardeningRecentItem, MemoryActionSpec, MemoryNetworkView,
+  MemoryOverviewPanelProps, MemoryOverviewResponse, MemoryOverviewState, QuietMasteryMirrorView,
+  RetentionComparisonReport,
 } from './types';
 
 const MEMORY_CHANGE_KEY = 'mangekyo:memory-change';
@@ -237,34 +238,47 @@ function QuietMasteryMirrorCard({
   );
 }
 
-function WeaknessMetacogDigest({
-  weakness, metacognitive, examDecay,
-}: {
-  weakness: WeaknessSummaryView | undefined; metacognitive: MetacognitivePatternsView | undefined;
-  examDecay: ExamDecayView | undefined;
-}) {
-  const habits = metacognitive?.metacognitiveHabits ?? [];
-  const alerts = metacognitive?.masteryIllusionAlerts ?? [];
-  const hasWeak = weakness?.status === 'ready';
-  if (!hasWeak && !habits.length && !alerts.length && !examDecay?.calmShieldNotice) return null;
+function WeaknessMetacogDigest({ data }: { data: MemoryOverviewResponse }) {
+  const { weaknessSummary: weakness, examDecay, memoryNetwork, metacognitivePatterns } = data;
+  const quiet = data.carePaused || data.calmShieldActive || examDecay?.calmShieldActive;
+  const patterns = quiet ? undefined : metacognitivePatterns;
+  const excluded = new Set(memoryNetwork?.heldIds);
+  for (const t of memoryNetwork?.threads ?? []) if (t.held || t.misconceptions.some(m => m.held)) excluded.add(t.conceptId);
+  for (const node of examDecay?.nodes ?? []) if (node?.suppressedByCalmShield) excluded.add(node.id);
+  const habit = patterns?.metacognitiveHabits.find(h => errorStageLabel(h.errorStage) &&
+    (!Array.isArray(h.conceptIds) || !h.conceptIds.some(id => excluded.has(id))));
+  const alert = habit ? undefined : patterns?.masteryIllusionAlerts.find(a =>
+    typeof a.promptExcerpt === 'string' && a.promptExcerpt.trim() && (!a.conceptId || !excluded.has(a.conceptId)));
+  const alertLabel = alert && errorStageLabel(alert.errorStage);
   const stageTags = (weakness?.topErrorStages ?? []).flatMap(({ stage, count }) => {
+    if (stage === (habit?.errorStage ?? alert?.errorStage)) return [];
     const label = errorStageLabel(stage);
     return label ? [<span key={stage} className="mn-tag">{label} · {count} 次</span>] : [];
   }).slice(0, 3);
-  const extraLists = [
-    habits.slice(0, 2).map(h => <li key={h.id}><strong>{h.label}</strong>：{h.preStartHint}（{h.confidenceNote}）</li>),
-    alerts.slice(0, 2).map(a => <li key={a.id}>高把握失误提醒：{a.counterexampleTarget}</li>),
-  ];
+  const hasWeak = !quiet && weakness?.status === 'ready';
+  if (!hasWeak && !habit && !alert && !examDecay?.calmShieldNotice) return null;
   return (
     <SurfaceCard as="section" className="mn-digest" aria-label="失分环节与元认知线索">
       {examDecay?.calmShieldNotice && <p className="mn-muted">{examDecay.calmShieldNotice}</p>}
-      {hasWeak && weakness && (
+      {hasWeak && (
         <div>
-          <p className="mn-sub">{weakness.summary}</p>
+          <p className="mn-sub">独立学习记录 · {weakness.sampleCount} 条</p>
           {stageTags.length > 0 && <div className="mn-meta-strip">{stageTags}</div>}
         </div>
       )}
-      {extraLists.map((items, idx) => items.length > 0 && <ul key={idx} className="mn-extra-misconceptions">{items}</ul>)}
+      {habit ? (
+        <div className="mn-growth-check">
+          <strong>{habit.crossSubject === true ? habit.label : errorStageLabel(habit.errorStage)}</strong>
+          {typeof habit.crossSubject === 'boolean' && <p className="mn-sub">{habit.confidenceNote}</p>}
+          <p>{habit.preStartHint}</p>
+        </div>
+      ) : alert && (
+        <div className="mn-growth-check">
+          <strong>当时有把握但答错了{alertLabel && ` · ${alertLabel}`}</strong>
+          <p className="mn-sub"><q>{alert.promptExcerpt}</q></p>
+          <p>对照题干，检查当时最有把握的那一步是否满足题目条件。</p>
+        </div>
+      )}
     </SurfaceCard>
   );
 }
@@ -274,6 +288,7 @@ export function MemoryOverviewPanel({
   fetchComparisons = memoryOverviewDefaults.fetchComparisons,
   initialOverview, initialComparisons, hideHeading = false, renderHeaderExtra, settings, onNavigate,
 }: MemoryOverviewPanelProps) {
+  const { active: liveCarePause } = useContext(CarePauseContext);
   const [state, setState] = useState<MemoryOverviewState>(
     initialOverview ? { status: 'ready', data: initialOverview } : { status: 'loading' },
   );
@@ -317,7 +332,9 @@ export function MemoryOverviewPanel({
   useEffect(() => {
     if (initialOverview) return;
     let cancelled = false;
-    setState(prev => (prev.status === 'ready' ? prev : { status: 'loading' }));
+    setState(prev => prev.status === 'ready'
+      ? { ...prev, data: { ...prev.data, metacognitivePatterns: undefined, weaknessSummary: undefined } }
+      : { status: 'loading' });
     fetchJson(memoryOverviewPath('/memory/overview'))
       .then(data => { if (!cancelled) setState({ status: 'ready', data }); })
       .catch(err => {
@@ -329,7 +346,7 @@ export function MemoryOverviewPanel({
         });
       });
     return () => { cancelled = true; };
-  }, [fetchJson, initialOverview, reloadKey]);
+  }, [fetchJson, initialOverview, reloadKey, liveCarePause]);
 
   useEffect(() => {
     if (initialComparisons !== undefined) return;
@@ -496,9 +513,7 @@ export function MemoryOverviewPanel({
           )}
           {showLane('growth') && (
             <>
-              <WeaknessMetacogDigest
-                weakness={state.data.weaknessSummary} metacognitive={state.data.metacognitivePatterns} examDecay={state.data.examDecay}
-              />
+              {!liveCarePause && <WeaknessMetacogDigest data={state.data} />}
               <ThreadCardsSection
                 heldIds={heldIds}
                 threads={network.threads} conceptProfiles={state.data.conceptProfiles} examDecay={state.data.examDecay}

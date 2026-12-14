@@ -119,6 +119,8 @@
   .mn-omission-ledger { color: var(--on-surface-variant); }
   .mn-lane-tabs { display: flex; justify-content: flex-start; }
   .mn-playbook-card { display: grid; gap: 8px; padding: 14px 16px; }
+  .mn-growth-check { display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+  .mn-growth-check p { margin: 0; }
   .mn-cal-card, .mn-mirror-card, .mn-digest { display: grid; gap: 12px; }
   .mn-cal-bars { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
   .mn-cal-row { display: grid; grid-template-columns: minmax(110px, 140px) minmax(0, 1fr); gap: 8px 12px; align-items: center; }

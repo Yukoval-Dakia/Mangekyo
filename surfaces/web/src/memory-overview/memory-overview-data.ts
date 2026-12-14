@@ -135,14 +135,12 @@ function sanitizeWeaknessSummary(raw: unknown): WeaknessSummaryView | undefined 
 function sanitizeMetacognitive(value: Record<string, unknown>): MetacognitivePatternsView | undefined {
   const nested = isRecord(value.metacognitivePatterns) ? value.metacognitivePatterns : null;
   if (!nested && !Array.isArray(value.metacognitiveHabits) && !Array.isArray(value.masteryIllusionAlerts)) return undefined;
-  const pick = <T>(key: string) => {
-    const top = asArray<T>(value[key]);
-    return top.length ? top : asArray<T>(nested?.[key]);
-  };
+  const pick = <K extends 'metacognitiveHabits' | 'masteryIllusionAlerts'>(key: K) =>
+    asArray<MetacognitivePatternsView[K][number]>(Object.hasOwn(value, key) ? value[key] : nested?.[key]);
   return {
-    metacognitiveHabits: pick<MetacognitivePatternsView['metacognitiveHabits'][number]>('metacognitiveHabits')
-      .filter(h => isRecord(h) && typeof h.label === 'string'),
-    masteryIllusionAlerts: pick<MetacognitivePatternsView['masteryIllusionAlerts'][number]>('masteryIllusionAlerts')
+    metacognitiveHabits: pick('metacognitiveHabits')
+      .filter(h => isRecord(h) && typeof h.label === 'string' && typeof h.confidenceNote === 'string' && str(h.preStartHint).trim()),
+    masteryIllusionAlerts: pick('masteryIllusionAlerts')
       .filter(a => isRecord(a) && typeof a.counterexampleTarget === 'string'),
     suppressedSingletonsCount: num(value.suppressedSingletonsCount ?? nested?.suppressedSingletonsCount),
   };

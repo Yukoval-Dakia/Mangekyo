@@ -89,8 +89,14 @@ export type WeaknessSummaryView = {
   }[];
 };
 export type MetacognitivePatternsView = {
-  metacognitiveHabits: readonly { id: string; label: string; errorStageLabel: string; preStartHint: string; confidenceNote: string }[];
-  masteryIllusionAlerts: readonly { id: string; conceptTitle?: string; errorStageLabel?: string; counterexampleTarget: string }[];
+  metacognitiveHabits: readonly {
+    id: string; label: string; errorStage: string; errorStageLabel: string; preStartHint: string; confidenceNote: string;
+    conceptIds?: readonly string[]; crossSubject?: boolean;
+  }[];
+  masteryIllusionAlerts: readonly {
+    id: string; conceptId?: string; conceptTitle?: string; errorStage?: string; errorStageLabel?: string;
+    promptExcerpt?: string; counterexampleTarget: string;
+  }[];
   suppressedSingletonsCount: number;
 };
 export type ExamDecayNodeView = {

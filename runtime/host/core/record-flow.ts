@@ -5,6 +5,7 @@ import {
 } from '@mangekyo/kernel/host-api';
 import { isFactUnavailable } from '@mangekyo/kernel';
 import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
+import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { conceptLinksFromSnap } from '@mangekyo/module-content/views/knowledge-edge';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
@@ -62,6 +63,7 @@ async function checkExternalFact(
 
 type RecordFlowOptions = {
   learningAsOfMs?: number;
+  includePosttestEvidence?: boolean;
   workbookEvidence?: boolean | Awaited<ReturnType<typeof readConceptAttemptEvidence>>;
   purpose?: string;
   maySend?: ExternalSourceRecipient;
@@ -135,13 +137,12 @@ async function loadRecordFlow(
         const scope = str(rec(data.scope).object);
         if (scope) suppressedConceptIds.add(scope);
         const prefix = scope ? `${scope}:` : '';
-        if (Array.isArray(data.evidence)) {
-          for (const raw of data.evidence) {
-            const ev = rec(raw);
-            if (typeof ev.id === 'string' && typeof ev.itemId === 'string' && ev.id && ev.itemId) {
-              suppressedErrorKeys.add(`${prefix}${ev.id}:${ev.itemId}`);
-            }
-          }
+        const refs = data.version === 2 ? data.evidence_refs : data.evidence;
+        if (Array.isArray(refs)) for (const raw of refs) {
+          const ev = rec(raw);
+          const itemId = str(data.version === 2 ? ev.anchor : ev.itemId);
+          const id = str(ev.id);
+          if (id && itemId) suppressedErrorKeys.add(`${prefix}${id}:${itemId}`);
         }
       }
       continue;
@@ -263,12 +264,13 @@ async function loadRecordFlow(
     ...(suppressedConceptIds.size ? { suppressedConceptIds } : {}),
     ...(suppressedConceptTitles.size ? { suppressedConceptTitles } : {}),
   };
-  if (!options.workbookEvidence || !allowed.some(fact => fact.type === workbookAttemptType)) return { snap, snapshots };
+  const eligible = (type: string) => type === workbookAttemptType || (options.includePosttestEvidence && type === posttestSubmissionType);
+  if (!options.workbookEvidence || !allowed.some(fact => eligible(fact.type))) return { snap, snapshots };
   const { attempts, incompleteConceptIds, unassistedRetries } = options.workbookEvidence === true
     ? await readConceptAttemptEvidence(tx, basis, conceptLinksFromSnap(snap), isFactUnavailable)
     : options.workbookEvidence;
   for (const { submission, itemId, conceptId, helpLevel } of attempts) {
-    if (submission.type !== workbookAttemptType || !itemId || incompleteConceptIds.has(conceptId)) continue;
+    if (!eligible(submission.type) || !itemId || incompleteConceptIds.has(conceptId)) continue;
     const key = `${submission.id}:${submission.rev}:${itemId}`;
     const group = workbookEvidence.get(key) ?? { helpLevel, concepts: new Set<string>() };
     group.concepts.add(conceptId);

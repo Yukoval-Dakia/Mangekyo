@@ -26,12 +26,10 @@ import { trySync, type FactReader } from '../core/read-support.ts';
 import { matchesRef, openFactWith } from '../knowledge/claim-evidence.ts';
 import { graphEvidenceReader } from '../knowledge/graph-mastery-read.ts';
 import { readPlaybookEvidence } from '../knowledge/learner-context.ts';
-import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { createKnowledgeGraphAccess } from '../knowledge/source-read.ts';
-import { readOwnWordsPin, readThresholdAnthology, teachingFacts } from './threshold-anthology.ts';
+import { readGrowthHolds, readOwnWordsPin, readThresholdAnthology, teachingFacts } from './threshold-anthology.ts';
 
-async function readSelections(tx: ReadTransaction, read: FactReader, research: FactReader) {
-  const held = await listMemoryHolds(tx);
+async function readSelections(tx: ReadTransaction, read: FactReader, research: FactReader, held: ReadonlySet<string>) {
   const open = teachingFacts(read, held);
   const notes: StudyFolioInput['notes'][number][] = [];
   const methods: StudyFolioInput['methods'][number][] = [];
@@ -117,8 +115,9 @@ async function readFolio(tx: ReadTransaction, check: ExternalSourceCheck, dismis
   const { attempts } = await readConceptAttemptEvidence(tx, read, graph.questionConceptLinks, isFactUnavailable, {
     purpose: 'teaching', limit: 256,
   });
-  const anthology = await readThresholdAnthology(tx, read, new Date().toISOString(), attempts, dismissed);
-  const selections = await readSelections(tx, read, graphEvidenceReader(tx, readers, researchPurpose, check));
+  const { held, excluded, selectAttempts } = await readGrowthHolds(tx, check);
+  const anthology = await readThresholdAnthology(tx, read, new Date().toISOString(), selectAttempts(attempts), dismissed, excluded);
+  const selections = await readSelections(tx, read, graphEvidenceReader(tx, readers, researchPurpose, check), held);
   return { ...await edition(tx), ...renderStudyFolio({ ...selections, anthology }) };
 }
 

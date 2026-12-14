@@ -1,13 +1,13 @@
 import {
   factId, isFactUnavailable, listLiveFactRows, parseManifest, readCurrentValueDerivations, revalidateManifest,
-  type FactId, type ReadTransaction,
+  readable, type ExternalSourceCheck, type FactId, type FactSnapshot, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import type { ConceptEvidenceRow } from '@mangekyo/module-activity/views/concept-evidence';
 import { currentTakeaways } from '@mangekyo/module-companion/views/memory-claims';
 import { isOwnWordsClaim } from '@mangekyo/module-activity/views/takeaway-values';
 import { catchUnavailable, memoAsync, optionalRecord } from '@mangekyo/module-activity/views/validation';
 import { readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
-import { workbookAttempt, WorkbookSourceMismatch } from '@mangekyo/module-activity/views/workbook-values';
+import { workbookAttempt, workbookAttemptType, WorkbookSourceMismatch } from '@mangekyo/module-activity/views/workbook-values';
 import { witnessList } from '@mangekyo/module-learner/views/memory-evidence';
 import { projectThresholdAnthology, type AnthologyInput } from '@mangekyo/module-learner/views/mastery-mirror';
 import {
@@ -16,9 +16,35 @@ import {
 import { playbook, playbookType, playbookValidUntil } from '@mangekyo/module-learner/views/playbook';
 import { learnerPreferenceType, preferenceUnderstanding } from '@mangekyo/module-learner/views/understanding';
 import { allowsFolioSource } from '@mangekyo/module-learner/views/readable-study-folio';
+import { suppressedAttemptItems } from '@mangekyo/module-plan/views/metacognitive-patterns';
+import { verifyExternalSourceFact } from '../core/external-source-host.ts';
+import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { trySync, type FactReader } from '../core/read-support.ts';
 import { matchesRef, openFactWith } from '../knowledge/claim-evidence.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
+
+// 总览和手账采用相同的暂缓范围。存储快照只提供排除条件，手账见证仍须另经教学用途授权。
+export async function readGrowthHolds(tx: ReadTransaction, check: ExternalSourceCheck) {
+  const held = await listMemoryHolds(tx);
+  const include = async (scope: ReadTransaction, fact: FactSnapshot) =>
+    Boolean(await readable(() => verifyExternalSourceFact(scope, fact, 'storage', check, true)));
+  const growth = held.size ? (await loadAuthorizedRecordFlowSnapshot(tx, {
+    purpose: 'storage', include, excludedIds: held,
+  })).snap : undefined;
+  const excluded = new Set([...held, ...(growth?.suppressedConceptIds ?? [])]);
+  const suppressedItems = growth ? suppressedAttemptItems(growth) : new Set<string>();
+  // 先排除整道共享题和所属订正，再走同一套掌握推导，保留可用的预测、误区与认知证据。
+  const selectAttempts = (rows: readonly ConceptEvidenceRow[]) => {
+    if (!held.size) return rows;
+    for (const { conceptId, submission, itemId } of rows) {
+      if (excluded.has(conceptId) || held.has(submission.id)) suppressedItems.add(`${submission.id}:${itemId}`);
+    }
+    return rows.filter(row => !suppressedItems.has(`${row.submission.id}:${row.itemId}`) &&
+      !(row.evidenceKind === 'correction' && row.basisRefs.some(ref =>
+        ref.type === workbookAttemptType && suppressedItems.has(`${ref.id}:${row.itemId}`))));
+  };
+  return { held, include, growth, excluded, suppressedItems, selectAttempts };
+}
 
 export function teachingFacts(read: FactReader, held: ReadonlySet<string>) {
   return memoAsync(async (id: FactId) => {
@@ -66,7 +92,9 @@ function openAttempts(read: FactReader, open: Open) {
   });
 }
 
-async function readWitness(row: ConceptEvidenceRow, open: Open, openAttempt: ReturnType<typeof openAttempts>) {
+async function readWitness(
+  row: ConceptEvidenceRow, open: Open, openAttempt: ReturnType<typeof openAttempts>, excluded: ReadonlySet<string>,
+) {
   if (!row.itemId || row.evidenceKind === 'correction' || row.outcome === 'unknown') return;
   const { submission, conceptId, questionId, questionRev, basisRefs } = row;
   const fact = await open(submission.id);
@@ -82,7 +110,7 @@ async function readWitness(row: ConceptEvidenceRow, open: Open, openAttempt: Ret
   if (!attempt) return;
   const question = attempt.paper.questions.find(q => q.id === row.itemId);
   const answer = attempt.answers[row.itemId];
-  if (!question || answer == null || !String(answer).trim()) return;
+  if (!question || question.conceptIds?.some(id => excluded.has(id)) || answer == null || !String(answer).trim()) return;
   const excerpt = `${question.prompt} · 我的作答：${answer}`;
   const feedbackCorrect = attempt.feedback.some(entry => entry.questionId === row.itemId && entry.result === 'correct');
   const query = new URLSearchParams({ attempt: submission.id, item: row.itemId });
@@ -145,12 +173,13 @@ async function readExtras(tx: ReadTransaction, open: Open, asOf: string) {
 
 export async function readThresholdAnthology(
   tx: ReadTransaction, readTeaching: FactReader, nowIso: string, attempts: readonly ConceptEvidenceRow[], dismissedIds: readonly string[],
+  excluded: ReadonlySet<string>,
 ) {
   const pastWitnesses: Array<AnthologyInput['pastWitnesses'][number]> = [];
   const presentWitnesses: Array<AnthologyInput['presentWitnesses'][number]> = [];
   const input = { pastWitnesses, presentWitnesses, nowIso, dismissedIds };
   if (!attempts.length) return projectThresholdAnthology(input);
-  const open = teachingFacts(readTeaching, await listMemoryHolds(tx));
+  const open = teachingFacts(readTeaching, excluded);
   const openAttempt = openAttempts(readTeaching, open);
   const inhibited = await inhibitedAttempts(tx, open);
   const failedAttempts = new Set<string>();
@@ -169,7 +198,7 @@ export async function readThresholdAnthology(
     row: ConceptEvidenceRow; witness: NonNullable<Awaited<ReturnType<typeof readWitness>>>;
   }> = [];
   for (const row of attempts) {
-    const witness = await readWitness(row, open, openAttempt);
+    const witness = await readWitness(row, open, openAttempt, excluded);
     if (!witness) continue;
     if (row.outcome === 'incorrect' || row.outcome === 'partial') {
       recordFailure(row.conceptId, row.submission.id, witness.work.occurredAt);

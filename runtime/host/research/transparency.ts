@@ -1,8 +1,8 @@
 import {
   createPropagationHooks, derivationId, factId, isFactUnavailable, listFactIds, parseManifest,
   readable, readEffectiveDerivation, readLearnerClock, revalidateManifest, snapshotFactReaders, stableId, storeSettledValue,
-  type Db, type DbTransaction, type ExternalSourceCheck, type FactId,
-  type FactSnapshot, type LearnerId, type ManifestInput, type ReadContext, type ReadTransaction,
+  revisionsOnlyChangeGrants, type Db, type DbTransaction, type ExternalSourceCheck, type FactId,
+  type FactSnapshot, type LearnerId, type ManifestInput, type ReadContext, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import {
   matchConceptLinks, type ConceptEvidenceRow,
@@ -30,6 +30,7 @@ import {
 import { reconciliationType } from '@mangekyo/module-learner/views/retention';
 import type { GraphConceptMasteryView } from '@mangekyo/module-learner/views/graph-mastery';
 import { catchUnavailable, pushToMap } from '@mangekyo/module-activity/views/validation';
+import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { projectWeaknessAndErrorSummary, type ErrorStage, type WeaknessEvidenceRef } from '@mangekyo/module-learner/views/weakness-error-summary';
 import { foldingInputsFromSnapshots, type QuestionPastWorkMetadata } from '@mangekyo/module-plan/views/archetype-folding-input';
 import { estimateCalibratedExamScoreInterval, type ExamScoreForecastInput } from '@mangekyo/module-plan/views/exam-score-forecast';
@@ -39,16 +40,16 @@ import { projectMetacognitivePatterns } from '@mangekyo/module-plan/views/metaco
 import rule from '@mangekyo/module-plan/facts/rule';
 import type { PlanRule } from '@mangekyo/module-plan/views/rules';
 import { isoDayAt } from '@mangekyo/module-plan/views/today-extras';
-import { safeTimeZone } from '@mangekyo/module-plan/views/validation';
+import { asRecord, safeTimeZone } from '@mangekyo/module-plan/views/validation';
 import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import { openMemoryNetwork, type MemoryNetworkView } from './memory-network.ts';
 import { readMemoryOverview } from './memory-overview.ts';
 import { readRecoveryGuard, readRecoveryRhythms } from '../knowledge/recovery-rhythm.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
-import { externalSourceReadScope, verifyExternalSourceFact } from '../core/external-source-host.ts';
+import { externalSourceReadScope } from '../core/external-source-host.ts';
 import { purpose as teachingPurpose, studioLearner } from '../core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
-import { listMemoryHolds } from '../knowledge/memory-holds.ts';
+import { readGrowthHolds } from './threshold-anthology.ts';
 import { conceptTeachingReader } from '../knowledge/recent-fragments.ts';
 import { readConceptEvolution } from '../knowledge/concept-evolution.ts';
 import { graphEvidenceReader, readMasterySnapshot } from '../knowledge/graph-mastery-read.ts';
@@ -61,27 +62,43 @@ import { openSilentActionReceipts } from './silent-action-receipts.ts';
 
 const paperTypes = new Set<string>([workbookPaperType, retentionPaperType, posttestIssuanceType]);
 
+// 只核验讨论实际引用的旧版作答。更正过内容的版本不能借用原会话。
+async function linkedGrantRevisions(tx: ReadTransaction, snap: FlowGraphSnapshot) {
+  const verified = new Set<string>();
+  for (const [id, turns] of snap.turnsByRef) {
+    const attempt = snap.factsById.get(id);
+    if (!attempt || attempt.rev <= 1) continue;
+    const refs = turns.map(turn => asRecord(asRecord(turn.data).currentObject));
+    for (const rev of new Set(refs.filter(ref => ref.kind === 'attempt' && ref.id === id).map(ref => ref.rev))) {
+      if (typeof rev !== 'number' || rev < 1 || rev >= attempt.rev || !Number.isInteger(rev)) continue;
+      if (await revisionsOnlyChangeGrants(tx, factId(id), rev as Revision, attempt.rev as Revision)) verified.add(`${id}:${rev}`);
+    }
+  }
+  return verified;
+}
+
 export async function gatherWeaknessOverview(
   tx: ReadTransaction,
   input: {
     readonly asOf: string;
     readonly read: ReadContext;
     readonly attemptEvidence: readonly ConceptEvidenceRow[];
+    readonly held: ReadonlySet<string>;
+    readonly suppressedItems: ReadonlySet<string>;
     readonly nodes: readonly KnowledgeGraphNodeDraft[];
     readonly links: readonly QuestionConceptLink[];
     readonly mastery: ReadonlyMap<FactId, ConceptMasteryView>;
   },
 ) {
-  const [attemptFacts, grades, held] = await Promise.all([
-    readWorkbookAttempts(tx, input.read, isFactUnavailable), allAssessments(tx), listMemoryHolds(tx),
-  ]);
+  const [attemptFacts, grades] = await Promise.all([readWorkbookAttempts(tx, input.read, isFactUnavailable), allAssessments(tx)]);
   const sources = withWorkbookWorkspaceBasis(input.read);
-  const stageByKey = new Map<string, { readonly errorStage: ErrorStage; readonly itemId: string }>();
+  const stageByKey = new Map<string, ErrorStage>();
   const uncorrectedRefsByConcept = new Map<FactId, WeaknessEvidenceRef[]>();
   const paperBySubmission = new Map<string, FactId>();
   const seen = new Set<string>();
   const match = matchConceptLinks(input.read, input.links, isFactUnavailable);
   for (const { id, rev, attempt, fact, appeals } of attemptFacts) {
+    if (input.held.has(id)) continue;
     const paperId = factId(attempt.paperId);
     paperBySubmission.set(id, paperId);
     const formal = attempt.paper.assessmentRelease
@@ -89,15 +106,15 @@ export async function gatherWeaknessOverview(
           .then(view => ('result' in view ? view.result : undefined))
           .catch(error => (isFactUnavailable(error) ? undefined : Promise.reject(error)))
       : undefined;
-    const byItem = new Map(attempt.paper.questions.map(q => [q.id, q] as const));
-    for (const entry of workbookMistakes(attempt, grades.get(id) ?? [], seen, formal, appeals)) {
-      const q = byItem.get(entry.questionId);
-      if (q && entry.errorStage) {
-        stageByKey.set(`${id}:${q.sourceQuestionRef?.id ?? attempt.paperId}`, { errorStage: entry.errorStage, itemId: entry.questionId });
-      }
+    const visible = (itemId: string) => !input.suppressedItems.has(`${id}:${itemId}`);
+    const byItem = new Map(attempt.paper.questions.filter(q => visible(q.id)).map(q => [q.id, q] as const));
+    if (!byItem.size) continue;
+    const filtered = byItem.size === attempt.paper.questions.length ? attempt
+      : { ...attempt, feedback: attempt.feedback.filter(f => visible(f.questionId)) };
+    for (const entry of workbookMistakes(filtered, grades.get(id) ?? [], seen, formal, appeals)) {
+      if (entry.errorStage) stageByKey.set(`${id}:${entry.questionId}`, entry.errorStage);
     }
     // 仅本人待订正题位沿用授权变更前的订正，独立错因和掌握依据仍取原证据。
-    if (held.has(id)) continue;
     const eligible = workbookCorrectionItems(attempt, grades.get(id) ?? [], formal, appeals).filter(itemId => {
       const q = byItem.get(itemId);
       return Boolean(q?.sourceQuestionRef || q?.conceptIds?.length);
@@ -117,7 +134,9 @@ export async function gatherWeaknessOverview(
       const q = byItem.get(itemId)!;
       const matched = await match(q.sourceQuestionRef);
       for (const conceptId of new Set([...matched.map(link => link.conceptId), ...(q.conceptIds ?? [])])) {
-        if (!held.has(conceptId)) pushToMap(uncorrectedRefsByConcept, conceptId, { id, rev, itemId, href: `/papers/${paperId}` });
+        if (!input.held.has(conceptId)) {
+          pushToMap(uncorrectedRefsByConcept, conceptId, { id, rev, itemId, href: `/papers/${paperId}` });
+        }
       }
     }
   }
@@ -128,9 +147,9 @@ export async function gatherWeaknessOverview(
   return projectWeaknessAndErrorSummary({
     asOf: input.asOf,
     errorSamples: input.attemptEvidence.map(row => {
-      const staged = stageByKey.get(`${row.submission.id}:${row.questionId}`);
+      const errorStage = stageByKey.get(`${row.submission.id}:${row.itemId}`);
       const paperId = row.basisRefs.find(ref => paperTypes.has(ref.type))?.id ?? paperBySubmission.get(row.submission.id);
-      const itemId = staged?.itemId ?? row.itemId;
+      const { itemId } = row;
       return {
         evidenceRef: {
           id: row.submission.id,
@@ -142,7 +161,7 @@ export async function gatherWeaknessOverview(
         outcome: row.outcome,
         conceptId: row.conceptId,
         helpLevel: row.exposure === 'independent' ? 'independent' : row.exposure === 'exposed' ? 'hinted' : 'unknown',
-        ...(staged?.errorStage === undefined ? {} : { errorStage: staged.errorStage }),
+        ...(errorStage === undefined ? {} : { errorStage }),
       };
     }),
     concepts: input.nodes.map(node => {
@@ -355,8 +374,6 @@ export function openTransparency(
   const overnight = openOvernightDigest({ db, learner, ...(extras?.carePaused ? { carePaused: extras.carePaused } : {}) });
   const readScope = <T>(run: (tx: ReadTransaction, check: ExternalSourceCheck) => Promise<T>) =>
     externalSourceReadScope(db, learner, { readOnly: true }).read(run);
-  const externalCheck = (tx: ReadTransaction, use: string, check: ExternalSourceCheck) => async (fact: FactSnapshot) =>
-    Boolean(await readable(() => verifyExternalSourceFact(tx, fact, use, check, true)));
   const readMastery = (tx: ReadTransaction, use: string, check: ExternalSourceCheck, asOf: string, retentionUse?: string) =>
     readMasterySnapshot(tx, use, check, asOf, retentionUse, pulseHost?.python);
 
@@ -491,28 +508,42 @@ export function openTransparency(
         : [];
       return readScope(async (tx, check) => {
         const asOf = new Date().toISOString();
+        const { held, include, growth, excluded, suppressedItems, selectAttempts } = await readGrowthHolds(tx, check);
         const {
           readers, read: readStorage, graph, attempts, incompleteConceptIds, attemptsWindowTruncated,
           retention, mastery, cognition, shadowEvidence, unassistedRetries,
-        } = await readMastery(tx, 'storage', check, asOf);
-        const weaknessSummary = await gatherWeaknessOverview(tx, {
-          asOf, read: readStorage, attemptEvidence: attempts, nodes: graph.nodes, links: graph.questionConceptLinks, mastery,
-        });
+        } = await readMasterySnapshot(
+          tx, 'storage', check, asOf, undefined, pulseHost?.python, undefined, selectAttempts,
+        );
         const calibration = projectCalibrationSummary(
           retention.reconciliations.flatMap(({ view }) => (view.kind === 'reconciliation' ? [view] : [])),
         );
         const timeZone = safeTimeZone(query?.get('timeZone') ?? undefined, Intl.DateTimeFormat().resolvedOptions().timeZone);
         const alignment = await openStrategicAlignment(db, { learner }).getAlignmentInTx(tx, new URLSearchParams({ timeZone }), asOf);
+        // 管理视图保留暂缓项的恢复入口。成长线只取过滤后的见证。
+        const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, {
+          purpose: 'storage', include, includePosttestEvidence: true,
+          workbookEvidence: { attempts, incompleteConceptIds, ...(unassistedRetries && { unassistedRetries }) },
+        });
+        const active = growth ? {
+          ...growth, ...(snap.workbookEvidence && { workbookEvidence: snap.workbookEvidence }),
+          suppressedConceptIds: excluded, suppressedErrorKeys: suppressedItems,
+        } : snap;
+        const metacognitivePatterns = projectMetacognitivePatterns({
+          grantOnlyRevisions: await linkedGrantRevisions(tx, active), snap: active, asOfAt: asOf,
+        });
+        const weaknessSummary = await gatherWeaknessOverview(tx, {
+          asOf, read: readStorage, links: graph.questionConceptLinks, mastery,
+          nodes: graph.nodes.filter(node => !excluded.has(node.id)),
+          attemptEvidence: attempts, held, suppressedItems,
+        });
         const overview = await readMemoryOverview(tx, asOf, {
           readStorage, readTeaching: graphEvidenceReader(tx, readers, teachingPurpose, check),
           calmShieldActive: alignment.campaignArc.policy.calmShield,
-          check, calibration, attemptEvidence: attempts, shadowEvidence,
+          check, calibration, attemptEvidence: attempts, shadowEvidence, metacognitivePatterns, weaknessSummary,
+          excluded, suppressedItems,
           ...(dismissedAnthologyIds.length ? { dismissedAnthologyIds } : {}),
           ...(cognition ? { cognition } : {}),
-        });
-        const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, {
-          workbookEvidence: { attempts, incompleteConceptIds, ...(unassistedRetries && { unassistedRetries }) },
-          purpose: 'storage', include: async (_tx, fact) => externalCheck(tx, 'storage', check)(fact),
         });
         const carePaused = (await extras?.carePaused?.(tx)) ?? false;
         const calmShieldActive = overview.examDecay.calmShieldActive || alignment.campaignArc.policy.calmShield;
@@ -520,13 +551,14 @@ export function openTransparency(
         const concepts = new Set(graph.nodes.map(node => node.id).filter(id => !incompleteConceptIds.has(id)));
         const recoveryRhythms = await readRecoveryRhythms(tx, readStorage, asOf, guard, attempts, concepts, attemptsWindowTruncated);
         const memoryNetwork: MemoryNetworkView = await openMemoryNetwork(db).readNetwork({
-          tx, snap, readStorage, mastery, overview, recoveryRhythms,
+          tx, snap: growth ? { ...snap, hiddenAttemptItems: suppressedItems, suppressedConceptIds: excluded } : snap,
+          readStorage, mastery, overview, recoveryRhythms,
           weaknessConceptIds: weaknessSummary.priorityConcepts.map(i => i.conceptId),
           mayReadForTeaching: async (id: string) =>
             Boolean(await readable(() => readers(teachingPurpose, () => true).fact(factId(id), { mode: 'following' }))),
         });
         return {
-          ...overview, weaknessSummary, ...projectMetacognitivePatterns({ snap, asOfAt: asOf }), memoryNetwork,
+          ...overview, weaknessSummary, ...metacognitivePatterns, memoryNetwork,
           carePaused, calmShieldActive,
           ...(extras?.gardening ? { gardening: await extras.gardening(tx, check) } : {}),
         };
