@@ -151,8 +151,8 @@ type OverviewOptions = {
   readonly metacognitivePatterns?: MetacognitivePatternView;
   readonly lastMirrorShownAt?: string;
   readonly attemptEvidence?: readonly ConceptEvidenceRow[];
-  readonly excluded?: ReadonlySet<string>;
-  readonly suppressedItems?: ReadonlySet<string>;
+  readonly excluded: ReadonlySet<string>;
+  readonly suppressedItems: ReadonlySet<string>;
   readonly dismissedAnthologyIds?: readonly string[];
   readonly shadowEvidence?: readonly import('../knowledge/shadow-observations.ts').AuthorizedShadowEvidence[];
 };
@@ -274,8 +274,8 @@ function* linkedQuestionEvidence({ attempts, qConcepts }: GlassBoxInputs, { excl
     const ref = { id: fact.ref.id, rev: fact.ref.rev, href: `/papers/${attempt.paperId}` };
     for (const [index, q] of attempt.paper.questions.entries()) {
       const linked = qConcepts.get(q.sourceQuestionRef?.id ?? q.id);
-      if (!linked || excluded?.has(ref.id) || suppressedItems?.has(`${ref.id}:${q.id}`)) continue;
-      if (excluded?.size && [...linked, ...(q.conceptIds ?? [])].some(id => excluded.has(id))) continue;
+      if (!linked || excluded.has(ref.id) || suppressedItems.has(`${ref.id}:${q.id}`)) continue;
+      if (excluded.size && [...linked, ...(q.conceptIds ?? [])].some(id => excluded.has(id))) continue;
       // workbookAttempt restores feedback to paper order.
       const feedback = questionFeedback(attempt.feedback[index], rawHelp);
       const excerpt = (q.prompt || attempt.paper.title || '').trim();
@@ -649,7 +649,7 @@ export async function readMemoryOverview(tx: ReadTransaction, asOf: string, opti
   );
   const glassBox = await readGlassBoxOverview(tx, asOf, nowMs, options);
   const thresholdAnthology = await readThresholdAnthology(
-    tx, options.readTeaching, asOf, options.attemptEvidence ?? [], options.dismissedAnthologyIds ?? [],
+    tx, options.readTeaching, asOf, options.attemptEvidence ?? [], options.dismissedAnthologyIds ?? [], options.excluded,
   );
   const shadowSources = (options.shadowEvidence ?? []).slice(0, 5).map(({ evidence, href }) => ({
     ref: evidence.ref, label: evidence.sourceLabel, sentence: evidence.sentence, rating: evidence.ratingLabel,

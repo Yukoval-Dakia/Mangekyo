@@ -78,7 +78,12 @@ async function linkedQuestion({ send, question }: Awaited<ReturnType<typeof fixt
 studioPgTest('MAN-385 成长镜和跨期回看共同遵守暂缓与恢复', async db => {
   const base = await fixture(db);
   const { send, paper, workbook, submit } = base;
-  const item = await linkedQuestion(base);
+  const shared = id('shared-concept');
+  await send('content.createKnowledgeEntity', 'shared', {
+    id: shared, purpose: 'teaching', entity: { kind: 'concept', canonicalName: '等式变形', aliases: [], merged_into: null },
+    resolution: { decision: 'no-match', reason: '新概念', candidates: [], sourceUses: [{ id: id('note'), rev: 1, accessEpoch: '0' }] },
+  }, 'teaching');
+  const item = { ...await linkedQuestion(base), conceptIds: [conceptId, shared] };
   const claims = studioTestCommands(db, await loadStudioTestModules('companion'), id, 'storage');
   const overview = openTransparency(db).memoryOverview;
   for (const [key, answer, days] of [['past', '1', 28], ['present', '2', 1]] as const) {
@@ -89,14 +94,20 @@ studioPgTest('MAN-385 成长镜和跨期回看共同遵守暂缓与恢复', asyn
     await submit(key, target, answer, at);
     await workbook.setTeaching(target, id(key), { paperRev: 1, attemptRev: 1, enabled: true });
   }
-  for (const state of ['initial', 'hold', 'resume']) {
-    const held = state === 'hold';
-    if (state !== 'initial') await claims.send('companion.setMemoryHold', state, { target: conceptId, held });
-    const result = await overview();
-    expect(result.quietMasteryMirror.status).toBe(held ? 'no_eligible_pair' : 'ready');
-    expect(result.thresholdAnthology.totalEntries).toBe(held ? 0 : 1);
-    expect(result.conceptProfiles.find(c => c.conceptId === conceptId)?.evidenceRefs).toHaveLength(held ? 0 : 2);
-  }
+  const server = await startStudioHttp(db, {});
+  try {
+    for (const state of ['initial', 'hold', 'resume']) {
+      const held = state === 'hold';
+      if (state !== 'initial') await claims.send('companion.setMemoryHold', state, { target: shared, held });
+      const result = await overview();
+      expect(result.quietMasteryMirror.status).toBe(held ? 'no_eligible_pair' : 'ready');
+      expect(result.thresholdAnthology.totalEntries).toBe(held ? 0 : 2);
+      expect(result.conceptProfiles.find(c => c.conceptId === conceptId)?.evidenceRefs).toHaveLength(held ? 0 : 2);
+      const response = await fetch(server.origin + '/api/export?format=folio');
+      expect(response.status).toBe(200);
+      expect((await response.text()).includes(item.prompt)).toBe(!held);
+    }
+  } finally { await server.close(); }
 });
 
 studioPgTest('MAN-364 无正式判分的单题反复授权，原教材正文、雷区和历史版始终可读', async db => {

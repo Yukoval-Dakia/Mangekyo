@@ -9,7 +9,7 @@ import {
 } from '@mangekyo/module-activity/views/concept-evidence';
 import { allAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { posttestIssuanceType, retentionPaperType } from '@mangekyo/module-activity/views/retention-posttest';
-import { workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
+import { workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { workbookMistakes } from '@mangekyo/module-activity/views/workbook-assessment-values';
 import { readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
 import { historicalWorkbookMount, withWorkbookWorkspaceBasis } from '@mangekyo/module-activity/views/workbook-context-read';
@@ -36,7 +36,7 @@ import { foldingInputsFromSnapshots, type QuestionPastWorkMetadata } from '@mang
 import { estimateCalibratedExamScoreInterval, type ExamScoreForecastInput } from '@mangekyo/module-plan/views/exam-score-forecast';
 import { computeFireCredit, projectFireFreshnessEdges, type SynthesisStepEvidence, type VerifiedPrereqEdge } from '@mangekyo/module-plan/views/fire-credit';
 import { applyStrategicBlankDimming, projectCrossDomainMotifs, projectExamDayDecay } from '@mangekyo/module-plan/views/knowledge-graph-motif';
-import { projectMetacognitivePatterns, suppressedAttemptItems } from '@mangekyo/module-plan/views/metacognitive-patterns';
+import { projectMetacognitivePatterns } from '@mangekyo/module-plan/views/metacognitive-patterns';
 import rule from '@mangekyo/module-plan/facts/rule';
 import type { PlanRule } from '@mangekyo/module-plan/views/rules';
 import { isoDayAt } from '@mangekyo/module-plan/views/today-extras';
@@ -46,10 +46,10 @@ import { openMemoryNetwork, type MemoryNetworkView } from './memory-network.ts';
 import { readMemoryOverview } from './memory-overview.ts';
 import { readRecoveryGuard, readRecoveryRhythms } from '../knowledge/recovery-rhythm.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
-import { externalSourceReadScope, verifyExternalSourceFact } from '../core/external-source-host.ts';
+import { externalSourceReadScope } from '../core/external-source-host.ts';
 import { purpose as teachingPurpose, studioLearner } from '../core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
-import { listMemoryHolds } from '../knowledge/memory-holds.ts';
+import { readGrowthHolds } from './threshold-anthology.ts';
 import { conceptTeachingReader } from '../knowledge/recent-fragments.ts';
 import { readConceptEvolution } from '../knowledge/concept-evolution.ts';
 import { graphEvidenceReader, readMasterySnapshot } from '../knowledge/graph-mastery-read.ts';
@@ -374,8 +374,6 @@ export function openTransparency(
   const overnight = openOvernightDigest({ db, learner, ...(extras?.carePaused ? { carePaused: extras.carePaused } : {}) });
   const readScope = <T>(run: (tx: ReadTransaction, check: ExternalSourceCheck) => Promise<T>) =>
     externalSourceReadScope(db, learner, { readOnly: true }).read(run);
-  const externalCheck = (tx: ReadTransaction, use: string, check: ExternalSourceCheck) => async (fact: FactSnapshot) =>
-    Boolean(await readable(() => verifyExternalSourceFact(tx, fact, use, check, true)));
   const readMastery = (tx: ReadTransaction, use: string, check: ExternalSourceCheck, asOf: string, retentionUse?: string) =>
     readMasterySnapshot(tx, use, check, asOf, retentionUse, pulseHost?.python);
 
@@ -510,28 +508,12 @@ export function openTransparency(
         : [];
       return readScope(async (tx, check) => {
         const asOf = new Date().toISOString();
-        const held = await listMemoryHolds(tx);
-        const permitted = externalCheck(tx, 'storage', check);
-        const include = (_tx: ReadTransaction, fact: FactSnapshot) => permitted(fact);
-        const growth = held.size ? (await loadAuthorizedRecordFlowSnapshot(tx, {
-          purpose: 'storage', include, excludedIds: held,
-        })).snap : undefined;
-        const excluded = new Set([...held, ...(growth?.suppressedConceptIds ?? [])]);
-        const suppressedItems = growth ? suppressedAttemptItems(growth) : new Set<string>();
-        // 先排除整道共享题和所属订正，再走同一套掌握推导，保留可用的预测、误区与认知证据。
-        const selectAttempts = (rows: readonly ConceptEvidenceRow[]) => {
-          for (const { conceptId, submission, itemId } of rows) {
-            if (excluded.has(conceptId) || held.has(submission.id)) suppressedItems.add(`${submission.id}:${itemId}`);
-          }
-          return rows.filter(row => !suppressedItems.has(`${row.submission.id}:${row.itemId}`) &&
-            !(row.evidenceKind === 'correction' && row.basisRefs.some(ref =>
-              ref.type === workbookAttemptType && suppressedItems.has(`${ref.id}:${row.itemId}`))));
-        };
+        const { held, include, growth, excluded, suppressedItems, selectAttempts } = await readGrowthHolds(tx, check);
         const {
           readers, read: readStorage, graph, attempts, incompleteConceptIds, attemptsWindowTruncated,
           retention, mastery, cognition, shadowEvidence, unassistedRetries,
         } = await readMasterySnapshot(
-          tx, 'storage', check, asOf, undefined, pulseHost?.python, undefined, growth ? selectAttempts : undefined,
+          tx, 'storage', check, asOf, undefined, pulseHost?.python, undefined, selectAttempts,
         );
         const calibration = projectCalibrationSummary(
           retention.reconciliations.flatMap(({ view }) => (view.kind === 'reconciliation' ? [view] : [])),
