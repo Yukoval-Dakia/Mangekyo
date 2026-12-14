@@ -190,7 +190,7 @@ export function MkxStage({ node, scene }: NodeProps) {
         case 'Curve': return <MkxCurve key={i} node={n} scene={scene} box={plane?.domain ?? box} plane={plane}
           ink={p} inheritedStroke={inheritedStroke} />;
         case 'Drag': return <MkxDrag key={i} node={n} scene={scene} box={box} plane={plane}
-          render={childPlane => shapes(n, scene, childPlane, p.stroke ?? inheritedStroke)} />;
+          render={childPlane => shapes(n, scene, childPlane, inheritedStroke)} />;
         default: return null;
       }
     });
