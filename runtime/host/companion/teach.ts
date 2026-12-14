@@ -685,9 +685,9 @@ export async function teach(
           readToolContract: (stepKey, tool, version) =>
             localRead(stepKey, 'local:tool-contract', { tool },
               async tx => ((await hasTeachingModelEffectHost(tx, slotKey)) ? 'legacy' : version), authorizeMemory),
-          openWorkspace: ({ prior, beliefTools, jitBasis, learningMemoryBasis }) =>
+          openWorkspace: ({ prior, beliefTools, jitBasis, learningMemoryBasis, displayOnly }) =>
             openWorkspaceTools({
-              db, turn: slotKey, presentationManifest: validInputs, readArtifactAssessmentWitness, prior, currentObject,
+              db, turn: slotKey, presentationManifest: validInputs, readArtifactAssessmentWitness, prior, currentObject, displayOnly,
               maySend, beliefTools, ...(submission.agentVersion === 2 ? { narrowSaves: true } : {}), draftBasis: ledger.draftBasis,
               ...(jitBasis ? { jitBasis } : {}),
               ...(learningV1 ? { learningBasis: () => [...ledger.learningReadBasis.values()] } : {}),

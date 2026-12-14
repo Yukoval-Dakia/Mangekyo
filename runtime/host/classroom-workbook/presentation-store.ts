@@ -174,12 +174,15 @@ export async function mountArtifact(
   args: Record<string, unknown>,
   authorize: (tx: k.ReadTransaction) => Promise<k.Manifest>,
   readWitness?: ReadArtifactAssessmentWitness,
+  displayOnly = false,
 ) {
   const checked = compileArtifact(args.view);
   if (!checked.ok) return { ...learningToolError('invalid_args', 'view', checked.error), selfHeal: checked.selfHeal };
   if (checked.view.version !== 1)
     return learningToolError('invalid_args', 'view.version', '旧版图解仅供回看，请直接写 mkx。');
   const prompt = args.predictionPrompt ?? null;
+  if (displayOnly && (prompt !== null || checked.view.sections.some(s => s.nodes.some(n => n.kind === 'action'))))
+    return learningToolError('invalid_args', 'view', '本轮停问，只能展示，不发起预测、练习或提交。');
   if (prompt !== null && (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 160))
     return learningToolError('invalid_args', 'predictionPrompt', '预测提示应为 1–160 字。');
   const id = k.stableId('artifact-mount', turnId, String(step));
@@ -222,8 +225,15 @@ export async function mountArtifact(
       actor: 'companion', purpose: hc.purpose, type: 'content.mountArtifact',
       id: k.commandId(k.stableId('mount-command', id)), input: { id, data } as unknown as k.Json,
     });
-    return { mountId: id, revision: view.revision, commandId: receipt.commandId, state: receipt.state };
+    const result = { mountId: id, revision: view.revision, commandId: receipt.commandId, state: receipt.state };
+    if (receipt.state !== 'done') return result;
+    // Reopen the same authorized projection used by the session and SSE. A write receipt alone grants no actions.
+    const { mount, grant } = await externalScope(db, { readOnly: true }).read((tx, check) =>
+      projectMount(tx, data.sessionId, id, check));
+    if (mount.turnId !== turnId || mount.status !== 'open') throw new MountUnavailable();
+    return { ...result, turnId, actions: grant.actions.map(a => a.intent) };
   } catch (error) {
+    if (unavailableMount(error)) return learningToolError('access_revoked', 'view', '当前无法展示该作品。');
     if (error instanceof cb.CalcArtifactSpoilerError || error instanceof CalcBindingUnavailableError)
       return learningToolError('invalid_args', 'calcBindings', error.message);
     if (isUnconfirmed(error)) return learningToolError('invalid_args', 'calcBindings', '暂时无法核对验算工件的外部来源，请稍后重试。');

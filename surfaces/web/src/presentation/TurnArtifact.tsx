@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { drawingStroke, isRecord } from '@mangekyo/presentation-runtime';
-import { artifactRequiresSubmission } from '../../../shared/presentation/index.ts';
+import { artifactNodes, artifactRequiresSubmission, operationLocks } from '../../../shared/presentation/index.ts';
 import { ApiError } from '../api';
 import { ErrorBoundary } from '../ui/ErrorBoundary';
 import { assessmentMessage } from './artifact-assessment';
@@ -72,6 +72,10 @@ export function TurnArtifact({ snapshot, apply }: {
   const sending = useRef(false);
   const retry = useRef<ArtifactIntentV1 | undefined>(undefined);
   const practice = snapshot.view.version === 1 && isPracticeMount(snapshot);
+  const readOnly = !apply || snapshot.submitted || pending;
+  const locks = operationLocks(snapshot.view, snapshot, snapshot.hostState);
+  const canSubmit = practice && !readOnly && artifactNodes(snapshot.view).some(node =>
+    node.kind === 'action' && node.intent === 'submit' && !locks.has(node.id) && !Object.hasOwn(snapshot.unavailable, node.id));
   const mergedBridgeState = useMemo(
     () => ({ ...(snapshot.bridgeState ?? {}), ...localBridgeState }),
     [snapshot.bridgeState, localBridgeState],
@@ -106,10 +110,10 @@ export function TurnArtifact({ snapshot, apply }: {
       {practice && (
         <div className="artifact-role-bar">
           <span className="m3e-tonal-chip m3e-tonal-chip--amber">独立作答 · 交互练习</span>
-          <span className="artifact-role-hint">完成当前独立作答后可提交检验</span>
+          {canSubmit && <span className="artifact-role-hint">完成当前独立作答后可提交检验</span>}
         </div>
       )}
-      <fieldset disabled={snapshot.view.version === 1 && (!apply || snapshot.submitted || pending)} className="artifact-controls">
+      <fieldset disabled={snapshot.view.version === 1 && readOnly} className="artifact-controls">
         <ErrorBoundary scope="card" resetKey={snapshot.viewSeq} title="这张互动图解暂时无法展示">
           <ArtifactView
             key={JSON.stringify([snapshot.viewSeq, snapshot.predicting])}
@@ -118,7 +122,7 @@ export function TurnArtifact({ snapshot, apply }: {
             unavailable={snapshot.unavailable} saved={snapshot.saved} bridgeState={mergedBridgeState}
             calcBindings={snapshot.calcBindings}
             calcVerification={snapshot.calcVerification} calcSnapshots={snapshot.calcSnapshots}
-            readOnly={!apply || snapshot.submitted || pending} onAction={dispatch}
+            readOnly={readOnly} onAction={dispatch}
           />
         </ErrorBoundary>
       </fieldset>

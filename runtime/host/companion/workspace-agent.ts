@@ -472,6 +472,7 @@ type WorkspaceToolsOptions = {
   trackAssessment?: (basis: WorkspaceAssessmentBasis) => void;
   trackRetention?: (basis: RetentionBasis) => void; trackDiagnosis?: () => void;
   beliefTools?: boolean; presentationManifest?: (tx: ReadTransaction) => Promise<Manifest>;
+  displayOnly?: boolean;
   readArtifactAssessmentWitness?: ReadArtifactAssessmentWitness | undefined;
   prior: WorkspaceWitness[]; learningBasis?(): readonly WorkspaceWitness[];
   pageBasis?: readonly WorkspaceWitness[]; jitBasis?: readonly WorkspaceWitness[];
@@ -900,6 +901,7 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
           return options.presentationManifest!(tx);
         },
         options.readArtifactAssessmentWitness,
+        options.displayOnly,
       )) as Record<string, unknown>;
       if (normalized.args.sentenceBreaks !== undefined && result.state === 'done') publishedFormalArtifact = true;
       return JSON.stringify(result);

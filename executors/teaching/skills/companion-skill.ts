@@ -25,7 +25,9 @@ import {
 } from '../learning-tools.ts';
 import { McpTurnConnections, type McpServer } from '../mcp-client.ts';
 import {
-  companionInlineCitationGuidance, companionText, DEFAULT_TEACHING_SKILL_REGISTRY, liveClassroomPrompt, type TeachingCraftSignals,
+  companionGenerativeUiGuidance, companionInlineCitationGuidance, companionText, companionVisualModeGuidance,
+  DEFAULT_TEACHING_SKILL_REGISTRY, liveClassroomPrompt, stopCompanionQuestions,
+  type TeachingCraftSignals,
 } from '../teaching-skills.ts';
 import {
   assembleCompanionFeedback, composeCompanionMaterial, createOpenMemoryRegionHandler, isMetadataOnlyLearningMemory,
@@ -121,7 +123,9 @@ function extractLearnerUtterances(messages: readonly AgentTurnMessage[], probes?
 
 export async function runCompanionAgent(
   initial: AgentTurnMessage[],
-  options: StudyAgentOptions & { discoverTools?: boolean; metadataOnlyMessage?: AgentTurnMessage; useMkx?: boolean },
+  options: StudyAgentOptions & {
+    discoverTools?: boolean; metadataOnlyMessage?: AgentTurnMessage; useMkx?: boolean; stopQuestions?: boolean; craft?: string;
+  },
   streamReply = false,
 ) {
   const connections = new McpTurnConnections();
@@ -171,7 +175,8 @@ export async function runCompanionAgent(
       },
     });
     const { residentHints } = built;
-    const specs = options.interaction ? [...built.specs, options.interaction.tool] : built.specs;
+    const ask = options.stopQuestions ? undefined : options.interaction?.tool;
+    const specs = ask ? [...built.specs, ask] : built.specs;
     if (options.recordMotif) specs.push(motifReportSpec(options.recordMotif, learnerQuote => {
       const probes = new Map<string, string>();
       extractLearnerUtterances(liveMessages, probes);
@@ -180,7 +185,7 @@ export async function runCompanionAgent(
       if (options.motifAnswer?.trim() === learnerQuote) return { learnerQuote };
       return undefined;
     }));
-    const skills = built.skills ?? options.skillRegistry ?? (options.interaction ? DEFAULT_TEACHING_SKILL_REGISTRY : undefined);
+    const skills = built.skills ?? options.skillRegistry ?? (ask ? DEFAULT_TEACHING_SKILL_REGISTRY : undefined);
     const registry = new ToolRegistry({
       synonyms: companionSynonyms, specs,
       toolSurface: {
@@ -190,7 +195,7 @@ export async function runCompanionAgent(
       ...(options.embedTexts ? { embedTexts: options.embedTexts } : {}),
       ...(residentHints ? { residentHints, maxEmptyFindTools: 2 } : {}),
     });
-    const mountGuard = createMountGuard(registry, options.useMkx);
+    const mountGuard = createMountGuard(registry, options.turnId, options.useMkx);
     options.bindAgentState?.(() => ({
       citations: [...allowedCitationIds],
       deliveries: [...deliveries],
@@ -218,9 +223,8 @@ export async function runCompanionAgent(
           liveMessages = input.state.messages;
           return mountGuard.beforeToolCall?.(input);
         },
-        afterToolCall: ({ name, result, state }) => {
-          const ask = options.interaction?.tool;
-          if (result.isError && ask?.name === name && ask.maxCallsPerTurn !== undefined &&
+        afterToolCall: ({ name, state }) => {
+          if (ask?.name === name && ask.maxCallsPerTurn !== undefined &&
               (state.limitedToolCalls?.[name] ?? 0) >= ask.maxCallsPerTurn) {
             registry.unregister(name);
           }
@@ -236,7 +240,28 @@ export async function runCompanionAgent(
       parallelToolCalls: Boolean(options.learningTools || (workspace?.executeRead && providerProtocol(options.provider) !== 'anthropic')),
       buildInitialMessages: m => m,
       ...(registry.definitions().length ? { tools: () => registry } : {}),
-      transformContext: ctx => projectWorkspaceContext(ctx, { get: m => previews.get(m.tool_call_id) }, 60_000),
+      transformContext(ctx, _state, tools) {
+        const messages = projectWorkspaceContext(ctx, { get: m => previews.get(m.tool_call_id) }, 60_000);
+        const capabilities = mountGuard.capabilities(tools, Boolean(options.stopQuestions));
+        const planning = !capabilities.stopQuestions && capabilities.latestMount === 'none' && capabilities.latestAsk === 'none';
+        const visual = planning && capabilities.canMount && options.provider.visualMode !== 'simple';
+        const content = [
+          // Recompute pacing after a checkpoint. Do not replay tool-dependent suggestions on fallback or after a response.
+          options.stopQuestions || (planning && tools.length) ? options.craft : undefined,
+          ...(visual ? [options.useMkx ? companionText('mkx') : companionGenerativeUiGuidance] : []),
+          ...(!options.useMkx && (visual || options.provider.visualMode === 'simple')
+            ? [companionVisualModeGuidance(options.provider.visualMode)] : []),
+          ...(capabilities.canAsk ? [companionText('interactions')] : []),
+          companionText('response-capabilities'),
+          capabilities.stopQuestions ? companionText('stop-response')
+            : capabilities.latestMount === 'actionable' ? companionText('mounted-response') : companionText('standalone-response'),
+          JSON.stringify(capabilities),
+        ].filter(Boolean).join('\n');
+        const first = messages.findIndex(m => m.role !== 'system');
+        // Keep capability limits in the system role. Dynamic cache tails travel as user text.
+        messages.splice(first === -1 ? messages.length : first, 0, { role: 'system', content });
+        return messages;
+      },
       transformStreamText: v => cleanReply(stripPendingCiteTail(v)),
       onModelAccepted(ctx) {
         if (!confirmDelivery) return;
@@ -336,11 +361,12 @@ export async function runCompanionTurn(
     throw new TeachingError('invalid_input', '请输入有效的学习问题。');
   const crisis = evaluateCrisisSupport(question);
   if (crisis) return { message: crisis.message, carePause: crisis.carePause };
-  const { messages: turnMsgs, useMkx } = planCompanionTurn(question, publicHistory, material, dependencies, prepare, preference);
+  const { messages: turnMsgs, useMkx, stopQuestions, craft } =
+    planCompanionTurn(question, publicHistory, material, dependencies, prepare, preference);
   // Never publish an unverified acknowledgement before the write receipt arrives.
   let pending = '', released = 0;
   const result = await runCompanionAgent(turnMsgs, {
-    ...dependencies, useMkx, discoverTools: true,
+    ...dependencies, useMkx, stopQuestions, craft, discoverTools: true,
     async onProgress(progress) {
       if (progress.phase !== 'replying' || !pendingCompanionReceipt(progress.message)) await dependencies.onProgress?.(progress);
     },
@@ -432,6 +458,7 @@ export async function executeCompanionTurn<
     openWorkspace: (a: {
       prior: TWitness[];
       beliefTools: boolean;
+      displayOnly: boolean;
       jitBasis?: readonly TWitness[];
       learningMemoryBasis?: readonly TWitness[];
     }) => TWorkspace;
@@ -537,8 +564,10 @@ export async function executeCompanionTurn<
     );
   const manageBeliefs = learningV1 && (await ports.readToolContract('management-context', 'read_context', 'management')) === 'management';
   const isPrepareTurn = attachment?.mode === 'prepare' && !submission.parentId;
+  const displayOnly = stopCompanionQuestions(teachingCraft);
   const workspace = (classroom ? classroom.mode !== 'adjust' : submission.workspaceRevision)
     ? ports.openWorkspace({
+        displayOnly,
         prior: [...inherited.values()],
         beliefTools,
         ...(jit ? { jitBasis: jit.basis } : {}),
@@ -547,7 +576,7 @@ export async function executeCompanionTurn<
     : undefined;
   const conceptualPresentation =
     !workspace && !classroom && !isPrepareTurn && submission.agentVersion
-      ? purePresentationWorkspace(ports.openWorkspace({ prior: [], beliefTools: false }))
+      ? purePresentationWorkspace(ports.openWorkspace({ prior: [], beliefTools: false, displayOnly }))
       : undefined;
   const agentWorkspace = workspace ?? conceptualPresentation;
   const turnMemory =
@@ -594,8 +623,8 @@ export async function executeCompanionTurn<
     readonly citations?: readonly string[];
     readonly deliveries?: readonly SavedDelivery[];
   };
-  const interaction = !teachingCraft?.sealedAssessment && !teachingCraft?.carePaused && !teachingCraft?.hasActiveRefusal &&
-    teachingCraft?.dialoguePacing !== 'stop_grilling_anchor' ? params.interaction : undefined;
+  // Keep the pending checkpoint when pacing changes between submission and continuation.
+  const interaction = !displayOnly || params.interaction?.answered ? params.interaction : undefined;
   const applyTurnState = (saved: unknown) => {
     if (!saved || typeof saved !== 'object') return;
     const {
@@ -645,7 +674,7 @@ export async function executeCompanionTurn<
   );
   const canFeynman = !submission.turnOnly && submission.caseId === 'companion' && !classroom &&
     attachment?.mode !== 'prepare' && submission.attachment?.mode !== 'prepare' &&
-    !teachingCraft?.carePaused && !teachingCraft?.sealedAssessment && !teachingCraft?.hasActiveRefusal;
+    !displayOnly;
   const motifAnchor = '【拆类比边界】\n';
   const canReportMotif = interaction && canFeynman && !attachment && !submission.attachment &&
     (answer.startsWith(motifAnchor) || history.messages.some(m => m.role === 'user' && m.content.startsWith(motifAnchor)));

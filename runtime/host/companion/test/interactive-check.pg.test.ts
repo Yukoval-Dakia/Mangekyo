@@ -14,7 +14,8 @@ import { teach } from '../teach.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 import { mutateFactAccess, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
-import { loadStudioTestModules, studioTestCommands } from './modules.ts';
+import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from './modules.ts';
+import { openCarePause } from '../../core/care-pause.ts';
 
 const answers = [{ slotId: 's', path: '', value: { kind: 'text', value: '四' } }];
 const prompt = {
@@ -115,7 +116,7 @@ async function openInteraction(db: Db, ask: (
     const reply = ask(round, results);
     const id = 'ask-' + round++;
     const delta = typeof reply === 'object'
-      ? { tool_calls: [{ index: 0, ...toolCall(id, 'ask_learner', reply) }] }
+      ? { tool_calls: [{ index: 0, ...toolCall(id, 'view' in reply ? 'mount_artifact' : 'ask_learner', reply) }] }
       : { content: reply ?? '我们继续学习。' };
     return sseResponse(responseFrame(delta, model, 'tool_calls' in delta ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n');
   });
@@ -126,8 +127,8 @@ async function openInteraction(db: Db, ask: (
       if (ref) await teach(db, ref);
     }, lane);
   }
-  const start = async (requestId: string) => {
-    const started = await api('POST', '/api/sessions', { caseId: 'companion', requestId, question: '请考考我的加法',
+  const start = async (requestId: string, question = '请考考我的加法') => {
+    const started = await api('POST', '/api/sessions', { caseId: 'companion', requestId, question,
       ...(workspace && { route }) });
     expect(started.status, JSON.stringify(started.body)).toBe(202);
     await runWorker();
@@ -251,7 +252,7 @@ studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on
     expect((await respond(second, { skipped: true })).status).toBe(202);
     await runWorker();
     expect(JSON.parse(results.get('ask-1')!)).toMatchObject({ skipped: true });
-    expect(results.get('ask-2')).toContain('limit_exceeded');
+    expect(JSON.parse(results.get('ask-2')!)).toMatchObject({ ok: false, code: 'tool_unavailable' });
     expect(await store.status(turn)).toBe('completed');
     expect((await getSession(db, turn)).status).toBe('ready');
     const skipped = { ...submitted, checkId: second, state: 'skipped', answers: [] };
@@ -302,6 +303,53 @@ const slider = (stroke: string) => ({
 });
 const invalidMarkup = { ok: false, code: 'invalid_args', field: 'promptMkx' };
 const checks = (db: Db) => db.query("SELECT id FROM facts WHERE type='activity.interactiveCheck'");
+
+const demo = {
+  version: 1, id: 'demo', revision: 'r1', title: '朝代', fallback: '唐在宋之前。',
+  sections: [{ id: 'main', layout: 'stack', title: '顺序', nodes: [{ kind: 'text', id: 'body', text: '唐 → 宋' }] }],
+};
+for (const mode of ['night', 'refusal', 'pause']) {
+  studioPgTest(`MAN-381 ${mode} 撤下追问，展示作品不能夹带预测`, async db => {
+    const { start, activity, canAsk, results, dispose } = await openInteraction(db, round =>
+      [{ view: demo, predictionPrompt: '哪个更早？' }, { view: demo }][round], true);
+    try {
+      const [companion] = await loadStudioTestModules('companion');
+      if (mode === 'night') vi.setSystemTime(new Date(2026, 5, 15, 23));
+      if (mode === 'pause') await openCarePause(db, companion).pause('pause-381');
+      if (mode === 'refusal') {
+        const { sendAs } = studioTestCommands(db, [activity, companion], 'refusal-381', 'teaching');
+        await saveTurnDirective(sendAs, stableId('refusal-381'), '不要考我', { kind: 'learner_request' });
+      }
+      const turn = await start('display-381', '讲讲唐宋的先后顺序。');
+      expect(canAsk).toEqual([false, false, false]);
+      expect(JSON.parse(results.get('ask-0')!)).toMatchObject({ ok: false, mountFailures: 1 });
+      const { data } = JSON.parse(results.get('ask-1')!);
+      expect(data).toMatchObject({ turnId: turn, state: 'done', actions: [] });
+      expect(await studioHost(db).snapshot(tx => currentPrompt(tx, turn))).toBeUndefined();
+      expect(await getSession(db, turn)).toMatchObject({
+        status: 'ready', turns: [{ artifacts: [{ mountId: data.mountId, predicting: false, submitted: false }] }],
+      });
+    } finally { await dispose(); }
+  });
+}
+
+studioPgTest('MAN-381 白天预测仅授权暂存，夜间续讲仍消费原题回执但不再追问', async db => {
+  const { start, runWorker, respond, results, canAsk, dispose } = await openInteraction(db, round =>
+    [{ view: demo, predictionPrompt: '哪个更早？' }, prompt][round], true);
+  try {
+    const turn = await start('resume-381');
+    const store = createAgentCheckpointStore(db, studioLearner, turn);
+    expect(await store.status(turn)).toBe('suspended');
+    expect(JSON.parse(results.get('ask-0')!).data).toMatchObject({ turnId: turn, actions: ['saveDraft'] });
+    const card = await studioHost(db).snapshot(tx => currentPrompt(tx, turn));
+    vi.setSystemTime(new Date(2026, 5, 15, 23));
+    expect((await respond(card!.checkId, { answers })).status).toBe(202);
+    await runWorker();
+    expect(canAsk).toEqual([true, true, false]);
+    expect(JSON.parse(results.get('ask-1')!)).toMatchObject({ ok: true, answers });
+    expect(await store.status(turn)).toBe('completed');
+  } finally { await dispose(); }
+});
 
 studioPgTest('MAN-367 自由追问按回执纠正一次只挂起一张可作答卡', async db => {
   const { start, runWorker, respond, results, dispose } = await openInteraction(db, (round, receipts) => {

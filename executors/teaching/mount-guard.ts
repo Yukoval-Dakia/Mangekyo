@@ -19,21 +19,42 @@ function receipt(content: string) {
 }
 
 /** One budget per agent run, shared by resident, legacy and discovered mount calls. */
-export function createMountGuard(registry: ToolRegistry, useMkx = false) {
+export function createMountGuard(registry: ToolRegistry, turnId?: string, useMkx = false) {
   let failures = 0;
+  let latestMount: 'none' | 'display' | 'actionable' | 'failed' = 'none';
+  let actions: readonly string[] = [];
+  let latestAsk: 'none' | 'answered' | 'skipped' | 'failed' = 'none';
   const exhausted = () => failures >= maxFailures;
   const stop = '本轮挂载失败已达上限，禁止重试或换工具挂载。请用纯文字讲清概念。' +
     (useMkx ? '纯概念图解也可直接写精简 mkx。' : '');
   const beforeToolCall: NonNullable<AgentHarnessHooks['beforeToolCall']> = ({ name, args }) => {
+    if (latestAsk === 'skipped' && isMount(name, args)) return { block: true, reason: '学习者已跳过，直接续讲。' };
     if (exhausted() && isMount(name, args)) return { block: true, reason: stop };
     return undefined;
   };
   const transformToolResult: NonNullable<AgentSpec<unknown, unknown>['transformToolResult']> = (name, args, result) => {
+    if (name === 'ask_learner' && latestAsk !== 'skipped') {
+      // Only a resumed call returns a response. While a new card is open the model is suspended.
+      latestMount = 'none';
+      actions = [];
+      const response = receipt(result.content);
+      latestAsk = result.isError || response.ok !== true ? 'failed' : response.outcome === 'skipped' ? 'skipped' : 'answered';
+      if (latestAsk === 'skipped') {
+        registry.unregister(name);
+        registry.unregister(mount);
+      }
+    }
     if (!isMount(name, args)) return result;
     const value = receipt(result.content);
-    if (!result.isError && value.ok !== false && !value.error && value.state !== 'rejected' && !exhausted()) {
+    if (!result.isError && value.ok !== false && !value.error && !exhausted() &&
+        value.state === 'done' && turnId && value.turnId === turnId && typeof value.mountId === 'string' && value.mountId.trim() &&
+        Array.isArray(value.actions) && value.actions.every(a => a === 'saveDraft' || a === 'submit' || a === 'explore')) {
+      actions = [...new Set<string>(value.actions)];
+      latestMount = actions.length ? 'actionable' : 'display';
       return result;
     }
+    latestMount = 'failed';
+    actions = [];
     if (!exhausted()) {
       failures++;
       if (exhausted()) registry.unregister(mount);
@@ -50,5 +71,14 @@ export function createMountGuard(registry: ToolRegistry, useMkx = false) {
     });
     return { content, isError: true, summary: exhausted() ? '图解挂载已停止重试' : '挂载交互作品 · 未挂载' };
   };
-  return { beforeToolCall, transformToolResult, exhausted };
+  function capabilities(tools: readonly string[], stopQuestions: boolean) {
+    const stopped = stopQuestions || latestAsk === 'skipped';
+    return {
+      stopQuestions: stopped,
+      canAsk: !stopped && tools.includes('ask_learner'),
+      canMount: latestAsk !== 'skipped' && !exhausted() && tools.includes(mount),
+      latestAsk, latestMount, actions,
+    };
+  }
+  return { beforeToolCall, transformToolResult, capabilities };
 }
