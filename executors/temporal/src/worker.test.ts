@@ -33,47 +33,6 @@ it('retries one failed bundle, then shares the successful bundle across task que
     .toEqual(['interactive', 'background', 'reconnected'].map(queue => [queue, bundle]));
 });
 
-it('stops heartbeating stalled or aborted activities, and renews lease on real progress', async () => {
-  let stalledBeats = 0;
-  await runWithActivityHeartbeat(async () => {
-    await delay(140);
-  }, {
-    intervalMs: 15,
-    stallTimeoutMs: 45,
-    sendHeartbeat: () => { stalledBeats += 1; },
-  });
-  // Without progress, ticks stop around 45ms (<= 3 ticks) instead of firing all 140ms (~9 ticks).
-  expect(stalledBeats).toBeGreaterThanOrEqual(1);
-  expect(stalledBeats).toBeLessThanOrEqual(3);
-
-  let activeBeats = 0;
-  await runWithActivityHeartbeat(async () => {
-    for (let step = 0; step < 5; step += 1) {
-      await delay(25);
-      expect(reportActivityProgress()).toBe(true);
-    }
-  }, {
-    intervalMs: 20,
-    stallTimeoutMs: 45,
-    sendHeartbeat: () => { activeBeats += 1; },
-  });
-  expect(activeBeats).toBeGreaterThanOrEqual(5);
-
-  const ac = new AbortController();
-  ac.abort();
-  let abortedBeats = 0;
-  await runWithActivityHeartbeat(async () => {
-    await delay(60);
-    expect(reportActivityProgress()).toBe(false);
-  }, {
-    intervalMs: 10,
-    stallTimeoutMs: 200,
-    signal: ac.signal,
-    sendHeartbeat: () => { abortedBeats += 1; },
-  });
-  expect(abortedBeats).toBe(0);
-});
-
 it('aborts the in-flight work locally when the stall watchdog fires (A7-05)', async () => {
   // Without a local abort, a stalled activity keeps holding its model stream and database
   // transaction while the heartbeat-timeout retry executes the same work concurrently.

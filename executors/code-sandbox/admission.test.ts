@@ -17,7 +17,10 @@ const report: CodeSandboxRunReportWire = {
 describe('resolveCodeSandboxRunner', () => {
   it('forces the configured image and fails closed in production without one', async () => {
     const calls: CodeSandboxRunRequest[] = [];
-    const base = async (input: CodeSandboxRunRequest) => { calls.push(input); return report; };
+    const base = async (input: CodeSandboxRunRequest) => {
+      calls.push(input);
+      return report;
+    };
     const resolved = resolveCodeSandboxRunner({ MANGEKYO_CODE_SANDBOX_IMAGE: 'mangekyo-calculation:1' }, base);
     expect(resolved).toMatchObject({ mode: 'container', image: 'mangekyo-calculation:1' });
     await resolved!.run(request);

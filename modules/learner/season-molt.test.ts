@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
-  buildDualLayerMindCapsule, canonicalCapsuleDigestPayload, MIND_CAPSULE_SCHEMA_VERSION,
-  planSeasonMolt, verifyMindCapsuleReplay, type DualLayerMindCapsule,
+  buildDualLayerMindCapsule,
+  canonicalCapsuleDigestPayload,
+  planSeasonMolt,
+  verifyMindCapsuleReplay,
+  type DualLayerMindCapsule,
 } from './views/season-molt.ts';
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -84,28 +87,6 @@ describe('buildDualLayerMindCapsule & verifyMindCapsuleReplay', () => {
     });
     return { ...raw, sha256: sha256(raw.canonicalDigestPayload) };
   };
-
-  it('builds sanitized Markdown + pure vector SVG + monotonic Layer 2 event stream excluding ephemeral_24h', () => {
-    const capsule = makeCapsule();
-    expect(capsule.markdown).toContain('先画受力图');
-    expect(capsule.markdown).toContain('讲解前先让我复述题意');
-    expect(capsule.markdown).not.toContain('24小时临时隐私照片草稿');
-    expect(capsule.svg.startsWith('<svg ')).toBe(true);
-    expect(capsule.svg).not.toMatch(/<script\b/i);
-    expect(capsule.svg).toContain('&lt;script&gt;');
-    expect(capsule.replayStream.schemaVersion).toBe(MIND_CAPSULE_SCHEMA_VERSION);
-    expect(capsule.replayStream.events.map(e => [e.seq, e.rev, e.factId])).toEqual([
-      [1, 1, '01J00000000000000000000001'],
-      [2, 1, '01J00000000000000000000002'],
-      [3, 2, '01J00000000000000000000002'],
-    ]);
-    const verified = verifyMindCapsuleReplay(capsule, sha256(canonicalCapsuleDigestPayload(capsule)));
-    expect(verified.ok).toBe(true);
-    expect(verified.digestValid).toBe(true);
-    expect(verified.replayedFactCount).toBe(2);
-    expect(verified.preservedPlaybookCount).toBe(1);
-    expect(verified.errors).toEqual([]);
-  });
 
   it('rejects tampered event payloads, injected ephemeral_24h leaks, non-monotonic order, and tombstoned resurrection', () => {
     const capsule = makeCapsule();

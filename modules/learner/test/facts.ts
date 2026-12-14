@@ -1,4 +1,6 @@
-import { commandId, factId, learnerId, type BusWitness, type FactSnapshot, type FactWrite, type Revision, type Tick } from '@mangekyo/kernel';
+import {
+  commandId, factId, learnerId, type BusWitness, type FactSnapshot, type FactWrite, type Revision, type Tick,
+} from '@mangekyo/kernel';
 
 export const id = (n: number) => factId(String(n).padStart(26, '0'));
 export const command = (n: number) => commandId(id(n));

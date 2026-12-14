@@ -12,7 +12,9 @@ describe('runBoundedProcess', () => {
     process.env.MANGEKYO_BOUNDED_LEAK = 'leaked';
     try {
       const outcome = await runBoundedProcess({
-        ...base, ...node('process.stdin.on("data", d => process.stdout.write((process.env.MANGEKYO_BOUNDED_LEAK ?? "clean") + ":" + d))'), input: 'in',
+        ...base,
+        ...node('process.stdin.on("data", d => process.stdout.write((process.env.MANGEKYO_BOUNDED_LEAK ?? "clean") + ":" + d))'),
+        input: 'in',
       });
       expect(outcome).toMatchObject({ kind: 'exit', exitCode: 0, stdout: 'clean:in', stderr: '', meta: '' });
     } finally {
@@ -35,7 +37,11 @@ describe('runBoundedProcess', () => {
     const marker = `mgkyo-bounded-${randomUUID()}`;
     const timedOut = await runBoundedProcess({
       ...base, timeoutMs: 200,
-      ...node(`const {spawn}=require("node:child_process");spawn(process.execPath,["-e","setTimeout(()=>{},30000)","${marker}"],{stdio:"ignore"});setTimeout(()=>{},30000)`),
+      ...node(`
+        const { spawn } = require("node:child_process");
+        spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", "${marker}"], { stdio: "ignore" });
+        setTimeout(() => {}, 30000);
+      `),
     });
     expect(timedOut.kind).toBe('timeout');
     await new Promise(resolve => setTimeout(resolve, 100));
@@ -50,7 +56,9 @@ describe('runBoundedProcess', () => {
   it('applies POSIX rlimits before exec', async () => {
     const outcome = await runBoundedProcess({
       ...base, command: 'python3',
-      args: ['-I', '-c', 'import json, resource; print(json.dumps([resource.getrlimit(resource.RLIMIT_CPU)[0], resource.getrlimit(resource.RLIMIT_NOFILE)[0], resource.getrlimit(resource.RLIMIT_FSIZE)[0]]))'],
+      args: ['-I', '-c', `import json, resource
+limits = [resource.RLIMIT_CPU, resource.RLIMIT_NOFILE, resource.RLIMIT_FSIZE]
+print(json.dumps([resource.getrlimit(limit)[0] for limit in limits]))`],
       rlimits: { cpuSec: 3, nofile: 64, fileBytes: 0 },
     });
     expect(outcome.kind).toBe('exit');

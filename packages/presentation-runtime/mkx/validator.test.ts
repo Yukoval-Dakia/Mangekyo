@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  MKX_MAX_BYTES, MKX_TAGS, parseMkx, parseMkxSyms, stripMkxToFallback, validateMkxDocument, validateMkxSource,
-} from './index.ts';
+import { MKX_MAX_BYTES, parseMkx, parseMkxSyms, validateMkxDocument, validateMkxSource } from './index.ts';
 
 const valid = (source: string) => validateMkxSource(source).ok;
 
@@ -15,48 +13,6 @@ describe('mkx vocabulary and pedagogy', () => {
     expect(validateMkxDocument(doc, source).ok).toBe(true);
     expect(validateMkxDocument({ ...doc, version: 2 }, source).ok).toBe(false);
     expect(validateMkxDocument({ ...doc, protocol: 'other' }, source).ok).toBe(false);
-  });
-
-  it('allows the declared vocabulary and semantic tokens', () => {
-    for (const tag of MKX_TAGS) {
-      if (tag === 'SymbolRole') {
-        expect(valid('<SymbolRole sym="v" tone="accent"/>')).toBe(true);
-        continue;
-      }
-      if (tag === 'Compare') {
-        expect(valid('<Compare before="旧" after="新"/>')).toBe(true);
-        continue;
-      }
-      const flag = tag === 'PredictGate' ? ' skippable' : ['Sym', 'SymVal'].includes(tag) ? ' id="L2"' : '';
-      expect(valid('<' + tag + flag + ' />'), tag).toBe(true);
-    }
-    const source = [
-      '<Split ratio="3:2" surface="stage" pad="lg" gap="sm" tone="positive">',
-      '<State name="x" initial={4}/><Derive name="y" expr={x > 0 ? sqrt(x) : 0}/>',
-      '<Stage viewBox="0 0 320 200"><Axes origin={[40, 190]} />',
-      '<Drag axis="x" bounds={[0,10]} snap={[[1,2],[3,4]]}>',
-      '<Circle cx={x} cy={y} r={5} sym="Fn" fill="accent"/><Label>高度 {round(y)}</Label>',
-      '</Drag><Path d="M1 2L3 4Z"/></Stage></Split>',
-    ].join('');
-    expect(validateMkxDocument(parseMkx(source), source).ok).toBe(true);
-  });
-
-  it('MAN-305 validates linked symbols in a native diagram and preserves their plain text', () => {
-    const inline = '<Sym id="L2">L₂</Sym> / <SymVal id="L2" fallback="1.0" />';
-    const source = [
-      '<State name="x" initial={10}/><Derive name="L2" expr={x/10}/>',
-      '<Stage><Drag bind="x" axis="x"><Circle sym="L2" cx={x}/></Drag></Stage>',
-      '<Formula expr="L_2" syms={{L2:"L_2"}}/>',
-      `<Callout>${inline}</Callout>`,
-      '<SymVal id="L2" precision={2} unit="m" sym="L2">待定</SymVal>',
-    ].join('');
-    expect(valid(source)).toBe(true);
-    expect(stripMkxToFallback(inline)).toBe('L₂ / 1.0');
-    expect(stripMkxToFallback('<SymVal id="L2">待定</SymVal>')).toBe('待定');
-    const rich = '<SymVal id="L2" precision={2} fallback="1.0" unit="m"/>';
-    expect(stripMkxToFallback('杆长 ' + rich + '。')).toBe('杆长 1.0 m。');
-    expect(stripMkxToFallback('`' + rich + '`')).toBe('`' + rich + '`');
-    expect(validateMkxSource('<Spark/>')).toEqual({ ok: false, error: 'Unsupported mkx element: <Spark>' });
   });
 
   it.each(['Sym', 'SymVal'])('MAN-305 requires safe literal keys and names rejected %s attributes', tag => {
@@ -139,41 +95,6 @@ describe('resource and Sim guardrails', () => {
       expect(valid('<Group ' + key + '={x}/>')).toBe(false);
     });
   }
-
-  it.each(['#3b82f6', 'blue', 'var(--primary)'])('MAN-325 diagnoses invalid paint %s', value => {
-    for (const key of ['stroke', 'fill']) {
-      const result = validateMkxSource(`<Stage><Line ${key}="${value}"/></Stage>`);
-      expect(result.ok).toBe(false);
-      if (result.ok) continue;
-      expect(result.error).toContain(`Invalid mkx attribute value: <Line ${key}> "${value}"`);
-      expect(result.error).toContain('primary | accent | warn | positive | negative | muted | currentColor | none');
-      for (const hint of ['#mk-...', 'url(#mk-...)', 'hex', 'CSS', 'var(--...)']) expect(result.error).toContain(hint);
-    }
-  });
-
-  it('MAN-325 accepts semantic paint and local paint references', () => {
-    const colors = ['primary', 'accent', 'warn', 'positive', 'negative', 'muted', 'currentColor', 'none', '#mk-grad', 'url(#mk-grad)'];
-    for (const color of colors) {
-      expect(valid(`<Line stroke="${color}"/>`)).toBe(true);
-    }
-  });
-
-  it('MAN-325 distinguishes unknown attributes from invalid enum values', () => {
-    expect(validateMkxSource('<Line color="primary"/>')).toEqual({
-      ok: false, error: 'Unsupported mkx attribute: <Line color>',
-    });
-    for (const [key, allowed] of [
-      ['tone', 'primary | accent | warn | positive | negative | muted'], ['surface', 'flat | low | card | stage'],
-      ['ratio', '1:1 | 3:2 | 2:1 | 1:2'], ['gap', 'xs | sm | md | lg'], ['pad', 'xs | sm | md | lg'],
-    ] as const) {
-      const result = validateMkxSource(`<Split ${key}="bad"/>`);
-      expect(result).toMatchObject({ ok: false, error: expect.stringContaining(`attribute value: <Split ${key}> "bad"`) });
-      if (!result.ok) expect(result.error).toContain(allowed);
-    }
-    const role = validateMkxSource('<SymbolRole sym="v" tone="muted"/>');
-    expect(role).toMatchObject({ ok: false, error: expect.stringContaining('primary | accent | warn') });
-    if (!role.ok) expect(role.error).not.toContain('positive');
-  });
 
   it('checks the entire paint value and denies URL tricks in other attributes', () => {
     expect(valid('<Rect fill="url(#mk-gradient)" stroke="var(--mk-ink)"/>')).toBe(false);

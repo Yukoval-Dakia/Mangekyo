@@ -11,7 +11,7 @@ type V6Out = CognitionOutput & CognitionHardGateResult;
 
 async function derive61(host: PythonDeriverHost, slice: WireSlice, priorBundle: 'shipped' | 'builtin' = 'builtin'): Promise<V6Out> {
   const res = await host.derive('learner/cognition@6.1', slice, { priorBundle });
-  expect(res.kind).toBe('ok');
+  expect(res).toMatchObject({ kind: 'ok' });
   if (res.kind !== 'ok' || res.outcome.kind !== 'value') throw new Error('expected ok value');
   const value = res.outcome.value as V6Out;
   expect(assertCognitionTristateInvariant(value).ok).toBe(true);
@@ -26,21 +26,32 @@ const obs = (res: V6Out, kc: string) => {
 
 describe('learner/cognition@6.1 bidirectional FIRe, FSRS-6 w20/CMRR, ln(RT) & freezeCognition', () => {
   let host: PythonDeriverHost;
-  beforeAll(() => { host = createPythonDeriverHost(); host.warmup(); });
+  beforeAll(() => {
+    host = createPythonDeriverHost();
+    host.warmup();
+  });
   afterAll(async () => { await host.close(); });
 
   it('bidirectional FIRe: upward failure penetration, speed/misconception blocking, and reference_peek attenuation', async () => {
     expect(defaultRetentionMethod).toBe('cognition@6.1');
-    const cg={nodes:[{kc_id:'H',kli_profile:'procedural_fluency'as const},{kc_id:'P',kli_profile:'procedural_fluency'as const}],edges:[{from_kc_id:'H',to_kc_id:'P',kind:'encompasses',weight:0.8,verified:true,ref:{id:'e1',rev:1}}],}as unknown as NonNullable<WireSlice['concept_graph']>;
+    const graph = {
+      nodes: ['H', 'P'].map(kc_id => ({ kc_id, kli_profile: 'procedural_fluency' as const })),
+      edges: [{ from_kc_id: 'H', to_kc_id: 'P', kind: 'encompasses', weight: 0.8, verified: true, ref: { id: 'e1', rev: 1 } }],
+    } as unknown as NonNullable<WireSlice['concept_graph']>;
+    const higher = [mkEv('h1', ['H']), mkEv('h2', ['H'], { occurred_at: atDay(2) })];
+    const missed = mkEv('pm', ['P'], { occurred_at: atDay(3), outcome: 'incorrect', error_stage: 'modeling' });
+    const transfer = (duration: number, prior = {}) => derive61(host, mkSlice({
+      as_of_at: atDay(5), concept_graph: graph,
+      events: [mkEv('p1', ['P'], prior), mkEv('h1', ['H'], { occurred_at: atDay(3), effective_duration_ms: duration })],
+    }));
+    const retest = (help = {}) => derive61(host, mkSlice({
+      as_of_at: atDay(5), events: [mkEv('a1', ['K']), mkEv('a2', ['K'], { occurred_at: atDay(3), ...help })],
+    }));
     const [baseH, penH, fastDown, slowBlocked, hcBlocked, cleanPass, peekPass, assisted] = await Promise.all([
-      derive61(host, mkSlice({ as_of_at: atDay(4), concept_graph: cg, events: [mkEv('h1', ['H'], { occurred_at: atDay(0) }), mkEv('h2', ['H'], { occurred_at: atDay(2) })] })),
-      derive61(host, mkSlice({ as_of_at: atDay(4), concept_graph: cg, events: [mkEv('h1', ['H'], { occurred_at: atDay(0) }), mkEv('h2', ['H'], { occurred_at: atDay(2) }), mkEv('pm', ['P'], { occurred_at: atDay(3), outcome: 'incorrect', error_stage: 'modeling' })] })),
-      derive61(host, mkSlice({ as_of_at: atDay(5), concept_graph: cg, events: [mkEv('p1', ['P'], { occurred_at: atDay(0) }), mkEv('h1', ['H'], { occurred_at: atDay(3), effective_duration_ms: 15_000 })] })),
-      derive61(host, mkSlice({ as_of_at: atDay(5), concept_graph: cg, events: [mkEv('p1', ['P'], { occurred_at: atDay(0) }), mkEv('h1', ['H'], { occurred_at: atDay(3), effective_duration_ms: 120_000 })] })),
-      derive61(host, mkSlice({ as_of_at: atDay(5), concept_graph: cg, events: [mkEv('p1', ['P'], { occurred_at: atDay(0), outcome: 'incorrect', confidence: 0.9 }), mkEv('h1', ['H'], { occurred_at: atDay(3), effective_duration_ms: 15_000 })] })),
-      derive61(host, mkSlice({ as_of_at: atDay(5), events: [mkEv('a1', ['K'], { occurred_at: atDay(0) }), mkEv('a2', ['K'], { occurred_at: atDay(3) })] })),
-      derive61(host, mkSlice({ as_of_at: atDay(5), events: [mkEv('a1', ['K'], { occurred_at: atDay(0) }), mkEv('a2', ['K'], { occurred_at: atDay(3), method: 'reference_peek' })] })),
-      derive61(host, mkSlice({ as_of_at: atDay(5), events: [mkEv('a1', ['K'], { occurred_at: atDay(0) }), mkEv('a2', ['K'], { occurred_at: atDay(3), help_level: 'hinted' })] })),
+      derive61(host, mkSlice({ as_of_at: atDay(4), concept_graph: graph, events: higher })),
+      derive61(host, mkSlice({ as_of_at: atDay(4), concept_graph: graph, events: [...higher, missed] })),
+      transfer(15_000), transfer(120_000), transfer(15_000, { outcome: 'incorrect', confidence: 0.9 }),
+      retest(), retest({ method: 'reference_peek' }), retest({ help_level: 'hinted' }),
     ]);
     // (1) Upward failure penetration raises higher KC var and attenuates s_long
     expect(obs(penH, 'H').control_state!.var).toBeGreaterThan(obs(baseH, 'H').control_state!.var);
@@ -55,21 +66,61 @@ describe('learner/cognition@6.1 bidirectional FIRe, FSRS-6 w20/CMRR, ln(RT) & fr
     expect(obs(assisted, 'K').probability).toBe(obs(singleOnly, 'K').probability);
   });
 
-  it('FSRS-6 discipline w20 decay, same-day stability guard, exam CMRR <= 0.95, continuous ln(RT), lucky-guess & fatigue stop', async () => {
-    const cg = { nodes: [{ kc_id: 'DECL', kli_profile: 'memory_discrimination' as const }, { kc_id: 'PROC', kli_profile: 'procedural_fluency' as const }, { kc_id: 'PRIN', kli_profile: 'principle_intuition' as const }], edges: [] };
+  it('FSRS-6 decay, same-day stability, exam CMRR, response time and fatigue bounds', async () => {
+    const cg = {
+      nodes: [
+        { kc_id: 'DECL', kli_profile: 'memory_discrimination' as const },
+        { kc_id: 'PROC', kli_profile: 'procedural_fluency' as const },
+        { kc_id: 'PRIN', kli_profile: 'principle_intuition' as const },
+      ],
+      edges: [],
+    };
+    const recalls = (kc: string, days: number[], duration?: number) =>
+      days.map((day, i) => mkEv(kc + i, [kc], {
+        occurred_at: atDay(day), ...(duration !== undefined && { effective_duration_ms: duration }),
+      }));
+    const timed = (ms: number) =>
+      derive61(
+        host,
+        mkSlice({
+          as_of_at: atDay(6),
+          concept_graph: cg,
+          events: recalls('DECL', [0, 3], ms),
+        }),
+      );
     const [kliOut, sameDay, spaced, examNear, fastRt, slowRt, fatigue] = await Promise.all([
-      derive61(host, mkSlice({ as_of_at: atDay(20), concept_graph: cg, events: [mkEv('d', ['DECL']), mkEv('p', ['PROC']), mkEv('r', ['PRIN'])] })),
-      derive61(host, mkSlice({ as_of_at: atDay(2), events: [mkEv('s0', ['SD'], { occurred_at: atDay(0) }), mkEv('s1', ['SD'], { occurred_at: atDay(0.05) }), mkEv('s2', ['SD'], { occurred_at: atDay(0.1) }), mkEv('s3', ['SD'], { occurred_at: atDay(0.15) })] })),
-      derive61(host, mkSlice({ as_of_at: atDay(10), events: [mkEv('sp0', ['SP'], { occurred_at: atDay(0) }), mkEv('sp1', ['SP'], { occurred_at: atDay(3) }), mkEv('sp2', ['SP'], { occurred_at: atDay(8) })] })),
-      derive61(host, mkSlice({ as_of_at: atDay(5), constraints: { budget_min: null, locks: [], deadlines: [], exam_horizon_days: 1 }, events: [mkEv('ex1', ['EX'], { occurred_at: atDay(0) })] })),
-      derive61(host, mkSlice({ as_of_at: atDay(6), concept_graph: cg, events: [mkEv('v1', ['DECL'], { occurred_at: atDay(0), effective_duration_ms: 900 }), mkEv('v2', ['DECL'], { occurred_at: atDay(3), effective_duration_ms: 900 })] })),
-      derive61(host, mkSlice({ as_of_at: atDay(6), concept_graph: cg, events: [mkEv('v1', ['DECL'], { occurred_at: atDay(0), effective_duration_ms: 9500 }), mkEv('v2', ['DECL'], { occurred_at: atDay(3), effective_duration_ms: 9500 })] })),
-      derive61(host, mkSlice({ as_of_at: atDay(1.01), events: [
-        mkEv('f1', ['FT'], { occurred_at: atDay(1.001), outcome: 'incorrect', effective_duration_ms: 600 }),
-        mkEv('f2', ['FT'], { occurred_at: atDay(1.003), outcome: 'incorrect', effective_duration_ms: 700 }),
-        mkEv('f3', ['FT'], { occurred_at: atDay(1.005), outcome: 'incorrect', effective_duration_ms: 500 }),
-        mkEv('lg', ['LG'], { occurred_at: atDay(0.5), outcome: 'correct', confidence: 0.2 }),
-      ] })),
+      derive61(
+        host,
+        mkSlice({
+          as_of_at: atDay(20),
+          concept_graph: cg,
+          events: cg.nodes.map(n => mkEv(n.kc_id, [n.kc_id])),
+        }),
+      ),
+      derive61(host, mkSlice({ as_of_at: atDay(2), events: recalls('SD', [0, 0.05, 0.1, 0.15]) })),
+      derive61(host, mkSlice({ as_of_at: atDay(10), events: recalls('SP', [0, 3, 8]) })),
+      derive61(
+        host,
+        mkSlice({
+          as_of_at: atDay(5),
+          constraints: { budget_min: null, locks: [], deadlines: [], exam_horizon_days: 1 },
+          events: [mkEv('ex1', ['EX'])],
+        }),
+      ),
+      timed(900),
+      timed(9500),
+      derive61(
+        host,
+        mkSlice({
+          as_of_at: atDay(1.01),
+          events: [
+            mkEv('f1', ['FT'], { occurred_at: atDay(1.001), outcome: 'incorrect', effective_duration_ms: 600 }),
+            mkEv('f2', ['FT'], { occurred_at: atDay(1.003), outcome: 'incorrect', effective_duration_ms: 700 }),
+            mkEv('f3', ['FT'], { occurred_at: atDay(1.005), outcome: 'incorrect', effective_duration_ms: 500 }),
+            mkEv('lg', ['LG'], { occurred_at: atDay(0.5), outcome: 'correct', confidence: 0.2 }),
+          ],
+        }),
+      ),
     ]);
     // Declarative decays faster than procedural which decays faster than principle
     expect(obs(kliOut, 'DECL').r_now!).toBeLessThan(obs(kliOut, 'PROC').r_now!);
@@ -88,15 +139,60 @@ describe('learner/cognition@6.1 bidirectional FIRe, FSRS-6 w20/CMRR, ln(RT) & fr
     expect(fatigue.anomalies?.some(a => a.type === 'lucky-guess-check')).toBe(true);
   });
 
-  it('freezeCognition preserves envPolicy/controlState/priorBelief/anomalies/stoppingSignal & V2 retention slice populates graph/itemModel', async () => {
-    const cg = { nodes: [{ kc_id: 'H', kli_profile: 'procedural_fluency' as const }, { kc_id: 'P', kli_profile: 'procedural_fluency' as const }], edges: [{ from_kc_id: 'H', to_kc_id: 'P', kind: 'encompasses', weight: 0.8, verified: true, ref: { id: 'e', rev: 1 } }] } as unknown as NonNullable<Parameters<typeof buildRetentionForecastPayload>[0]['conceptGraph']>;
-    const built=buildRetentionForecastPayload({snapshotTick:'10'as Tick,cutoff:'10'as Tick,method:'cognition@6.1',targetDimensions:['H'],target:{activity:'frozen-workbook-item',paper:{id:fid('p1'),rev:rev(1)},itemId:'q1',condition:'same-item',gradingVersion:'1'},window:{requestedAt:atDay(2),through:atDay(9)},conceptGraph:cg,rows:[{observation:{submission:{id:fid('s1'),rev:rev(1)},submittedAt:atDay(1),admittedAt:'5'as Tick,result:'correct',exposure:{kind:'independent'}},helpLevel:'independent',novelty:'same',concepts:['H'],recordedAt:'5'as Tick,itemModel:{discrimination:1.5,difficulty:0.2,guess:0.05,slip:0.05,source:'calibrated'}}],});
+  it('freezes observed control state while preserving an unobserved prerequisite as prior belief', async () => {
+    const cg = {
+      nodes: [
+        { kc_id: 'H', kli_profile: 'procedural_fluency' as const },
+        { kc_id: 'P', kli_profile: 'procedural_fluency' as const },
+      ],
+      edges: [{ from_kc_id: 'H', to_kc_id: 'P', kind: 'encompasses', weight: 0.8, verified: true, ref: { id: 'e', rev: 1 } }],
+    } as unknown as NonNullable<Parameters<typeof buildRetentionForecastPayload>[0]['conceptGraph']>;
+    const built = buildRetentionForecastPayload({
+      snapshotTick: '10' as Tick,
+      cutoff: '10' as Tick,
+      method: 'cognition@6.1',
+      targetDimensions: ['H'],
+      target: {
+        activity: 'frozen-workbook-item',
+        paper: { id: fid('p1'), rev: rev(1) },
+        itemId: 'q1',
+        condition: 'same-item',
+        gradingVersion: '1',
+      },
+      window: { requestedAt: atDay(2), through: atDay(9) },
+      conceptGraph: cg,
+      rows: [
+        {
+          observation: {
+            submission: { id: fid('s1'), rev: rev(1) },
+            submittedAt: atDay(1),
+            admittedAt: '5' as Tick,
+            result: 'correct',
+            exposure: { kind: 'independent' },
+          },
+          helpLevel: 'independent',
+          novelty: 'same',
+          concepts: ['H'],
+          recordedAt: '5' as Tick,
+          itemModel: { discrimination: 1.5, difficulty: 0.2, guess: 0.05, slip: 0.05, source: 'calibrated' },
+        },
+      ],
+    });
     expect(built.ok).toBe(true);
     if (!built.ok) throw new Error('expected ok');
-    expect(built.value.canonicalEvidence).toMatchObject({ schema_version: 'v2', concept_graph: { nodes: expect.any(Array), edges: expect.any(Array) } });
+    expect(built.value.canonicalEvidence).toMatchObject({
+      schema_version: 'v2',
+      concept_graph: { nodes: expect.any(Array), edges: expect.any(Array) },
+    });
     expect(built.value.canonicalEvidence.events[0]?.item_model?.discrimination).toBe(1.5);
     const out = await derive61(host, built.value.canonicalEvidence as unknown as WireSlice);
-    const retIn: RetentionInput = { target: built.value.target, window: built.value.window, observedThrough: '10' as Tick, observations: built.value.observations, canonicalEvidence: built.value.canonicalEvidence };
+    const retIn: RetentionInput = {
+      target: built.value.target,
+      window: built.value.window,
+      observedThrough: '10' as Tick,
+      observations: built.value.observations,
+      canonicalEvidence: built.value.canonicalEvidence,
+    };
     const frozenH = freezeCognition(retIn, out);
     expect(frozenH.estimate.kind).toBe('probabilistic');
     if (frozenH.estimate.kind === 'probabilistic') {
@@ -146,12 +242,35 @@ describe('learner/cognition@6.1 bidirectional FIRe, FSRS-6 w20/CMRR, ln(RT) & fr
   });
 
   it('R2: blocks too-fast/lucky-guess FIRe & ln(RT) bonus, and detects encompasses cycles without false positives', async () => {
-    const validCg={nodes:[{kc_id:'H',kli_profile:'memory_discrimination'as const},{kc_id:'P',kli_profile:'memory_discrimination'as const}],edges:[{from_kc_id:'P',to_kc_id:'H',kind:'prereq_of',weight:0.8,verified:true,ref:{id:'ep',rev:1}},{from_kc_id:'H',to_kc_id:'P',kind:'encompasses',weight:0.8,verified:true,ref:{id:'ee',rev:1}},],}as unknown as NonNullable<WireSlice['concept_graph']>;
-    const cycCg={nodes:[{kc_id:'A',kli_profile:'procedural_fluency'as const},{kc_id:'B',kli_profile:'procedural_fluency'as const}],edges:[{from_kc_id:'A',to_kc_id:'B',kind:'encompasses',weight:0.8,verified:true,ref:{id:'c1',rev:1}},{from_kc_id:'B',to_kc_id:'A',kind:'encompasses',weight:0.8,verified:true,ref:{id:'c2',rev:1}},],}as unknown as NonNullable<WireSlice['concept_graph']>;
+    const validCg = {
+      nodes: [
+        { kc_id: 'H', kli_profile: 'memory_discrimination' as const },
+        { kc_id: 'P', kli_profile: 'memory_discrimination' as const },
+      ],
+      edges: [
+        { from_kc_id: 'P', to_kc_id: 'H', kind: 'prereq_of', weight: 0.8, verified: true, ref: { id: 'ep', rev: 1 } },
+        { from_kc_id: 'H', to_kc_id: 'P', kind: 'encompasses', weight: 0.8, verified: true, ref: { id: 'ee', rev: 1 } },
+      ],
+    } as unknown as NonNullable<WireSlice['concept_graph']>;
+    const cycCg = {
+      nodes: [
+        { kc_id: 'A', kli_profile: 'procedural_fluency' as const },
+        { kc_id: 'B', kli_profile: 'procedural_fluency' as const },
+      ],
+      edges: [
+        { from_kc_id: 'A', to_kc_id: 'B', kind: 'encompasses', weight: 0.8, verified: true, ref: { id: 'c1', rev: 1 } },
+        { from_kc_id: 'B', to_kc_id: 'A', kind: 'encompasses', weight: 0.8, verified: true, ref: { id: 'c2', rev: 1 } },
+      ],
+    } as unknown as NonNullable<WireSlice['concept_graph']>;
+    const attempt = (effective_duration_ms: number, confidence?: number) => derive61(host, mkSlice({
+      as_of_at: atDay(5), concept_graph: validCg,
+      events: [
+        mkEv('p1', ['P']),
+        mkEv('h1', ['H'], { occurred_at: atDay(3), effective_duration_ms, ...(confidence !== undefined && { confidence }) }),
+      ],
+    }));
     const [fluent, tooFast, lucky, cyc] = await Promise.all([
-      derive61(host, mkSlice({ as_of_at: atDay(5), concept_graph: validCg, events: [mkEv('p1', ['P'], { occurred_at: atDay(0) }), mkEv('h1', ['H'], { occurred_at: atDay(3), effective_duration_ms: 900 })] })),
-      derive61(host, mkSlice({ as_of_at: atDay(5), concept_graph: validCg, events: [mkEv('p1', ['P'], { occurred_at: atDay(0) }), mkEv('h1', ['H'], { occurred_at: atDay(3), effective_duration_ms: 200 })] })),
-      derive61(host, mkSlice({ as_of_at: atDay(5), concept_graph: validCg, events: [mkEv('p1', ['P'], { occurred_at: atDay(0) }), mkEv('h1', ['H'], { occurred_at: atDay(3), effective_duration_ms: 900, confidence: 0.2 })] })),
+      attempt(900), attempt(200), attempt(900, 0.2),
       derive61(host, mkSlice({ as_of_at: atDay(2), concept_graph: cycCg, events: [mkEv('a1', ['A'], { occurred_at: atDay(1) })] })),
     ]);
     // Valid prereq_of + encompasses pair has NO false cycle; encompasses A->B->A emits concept-graph-cycle

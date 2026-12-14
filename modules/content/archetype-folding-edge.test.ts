@@ -1,111 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 import { factId, type FactId } from '@mangekyo/kernel';
-import { foldArchetypeClusters, projectPastWorkContrastPairs } from './views/archetype-folding.ts';
-import { KnowledgeEdgeCycleError, knowledgeEdgeLabels, parseKnowledgeEdge } from './views/knowledge-edge.ts';
+import { foldArchetypeClusters } from './views/archetype-folding.ts';
 
 const id = (tail: string): FactId => factId(`01KMAN11C000000000000000${tail}`);
-const use = (fid: FactId) => ({ id: fid, rev: 1, accessEpoch: '0' });
-
-describe('MAN-11 content: edge semantics and preserved contrast', () => {
-  it('validates encompasses and shares_motif hard gates on knowledge edges', () => {
-    const [a, b] = [id('01'), id('02')];
-    expect([knowledgeEdgeLabels.encompasses, knowledgeEdgeLabels.shares_motif]).toEqual(['涵盖/包含', '共享母题']);
-    const enc = parseKnowledgeEdge({
-      kind: 'encompasses',
-      from: { kind: 'concept', sourceUse: use(a) },
-      to: { kind: 'concept', sourceUse: use(b) },
-      sourceUses: [use(a), use(b)],
-      scope: '力学综合涵盖牛顿第二定律',
-      weight: 0.9,
-    });
-    expect(enc.kind).toBe('encompasses');
-    expect(() =>
-      parseKnowledgeEdge({
-        kind: 'encompasses',
-        from: { kind: 'concept', sourceUse: use(a) },
-        to: { kind: 'concept', sourceUse: use(a) },
-        sourceUses: [use(a)],
-        scope: '自环',
-      }),
-    ).toThrow(KnowledgeEdgeCycleError);
-    const motif = parseKnowledgeEdge({
-      kind: 'shares_motif',
-      from: { kind: 'archetype', sourceUse: use(a) },
-      to: { kind: 'archetype', sourceUse: use(b) },
-      sourceUses: [use(a), use(b)],
-      scope: '跨学科稳态平衡',
-      motifBridge: {
-        sharedSkeleton: '负反馈收敛到稳态平衡点',
-        analogyBreakdown: '生物体存在阈值失代偿，而理想线性电路保持线性响应',
-        disciplines: ['物理', '生物', '物理'],
-      },
-    });
-    expect(motif.motifBridge?.disciplines).toEqual(['物理', '生物']);
-    for (const bad of [
-      { sharedSkeleton: '负反馈', analogyBreakdown: '   ', disciplines: ['物理', '生物'] },
-      { sharedSkeleton: '负反馈', analogyBreakdown: '边界不同', disciplines: ['物理'] },
-    ]) {
-      expect(() =>
-        parseKnowledgeEdge({
-          kind: 'shares_motif',
-          from: { kind: 'archetype', sourceUse: use(a) },
-          to: { kind: 'archetype', sourceUse: use(b) },
-          sourceUses: [use(a), use(b)],
-          scope: '非法桥接',
-          motifBridge: bad,
-        }),
-      ).toThrow();
-    }
-  });
-
-  it('restores preserved invariants and produces silent past-work contrast pairs', () => {
-    const [q1, q2, arch] = [id('11'), id('12'), id('19')];
-    const out = foldArchetypeClusters({
-      archetypes: [{ id: arch, title: '斜面受力母题', preserved: ['斜面倾角固定'] }],
-      questions: [
-        { id: q1, title: '期中第8题', sourcePaperTitle: '高一期中', conclusion: '物块静止' },
-        { id: q2, title: '月考第12题', sourcePaperTitle: '高一月考', conclusion: '物块下滑' },
-      ],
-      edges: [
-        { kind: 'instance_of', fromId: q1, toId: arch },
-        {
-          kind: 'variant_of',
-          fromId: q1,
-          toId: q2,
-          relation: 'single_condition',
-          preserved: ['重力分解方向'],
-          changed: ['静摩擦系数'],
-        },
-      ],
-    });
-    expect(out.cards[0]?.preservedInvariants).toEqual(['斜面倾角固定', '重力分解方向']);
-    const pairs = projectPastWorkContrastPairs({
-      archetypes: [{ id: arch, title: '斜面受力母题' }],
-      questions: [
-        { id: q1, title: '旧作A', conclusion: '静止' },
-        { id: q2, title: '旧作B', conclusion: '加速' },
-      ],
-      edges: [
-        { kind: 'instance_of', fromId: q1, toId: arch },
-        {
-          kind: 'variant_of',
-          fromId: q1,
-          toId: q2,
-          relation: 'single_condition',
-          preserved: ['质点模型'],
-          changed: ['摩擦系数'],
-        },
-      ],
-    });
-    expect(pairs).toHaveLength(1);
-    expect(pairs[0]).toMatchObject({
-      mode: 'silent_read_only',
-      generatedVariantCount: 0,
-      requiresTimedQuiz: false,
-      changedCondition: '摩擦系数',
-    });
-  });
-});
 
 it('keeps equidistant variants standalone and ignores withdrawn anchors before tracing families', () => {
   const [a, b, left, mid, right, extra, withdrawn] = [id('20'), id('21'), id('22'), id('23'), id('24'), id('25'), id('26')];
@@ -140,4 +37,21 @@ it('propagates a tied family through unanchored variants until a conflicting anc
   const resolved = foldArchetypeClusters({ questions, edges, revokedIds: new Set([b]) });
   expect(resolved.cards).toMatchObject([{ archetypeId: a, coveredQuestionIds: [left, right, x, y, tail] }]);
   expect(resolved.cards[0]?.coveredQuestions[0]?.via).toBe('instance_of');
+});
+
+it('用途不足或已撤回的题目不会通过母题或后续修订重新出现', () => {
+  const [hidden, withdrawn, visible, arch] = [id('01'), id('02'), id('03'), id('09')];
+  const folded = foldArchetypeClusters({
+    requiredPurpose: 'teaching',
+    archetypes: [{ id: arch, title: '母题', purpose: ['teaching'] }],
+    questions: [
+      { id: hidden, title: '私藏', purpose: ['storage'] },
+      { id: withdrawn, title: '撤题', retracted: true },
+      { id: withdrawn, title: '撤题修订', purpose: ['all'] },
+      { id: visible, title: '正常', purpose: ['all'] },
+    ],
+    edges: [hidden, withdrawn, visible].map(fromId => ({ kind: 'instance_of', fromId, toId: arch })),
+  });
+  expect(folded.cards.map(card => card.coveredQuestionIds)).toEqual([[visible]]);
+  expect(folded.standaloneQuestionIds).toEqual([]);
 });

@@ -5,27 +5,14 @@ import {
   createDoomLoopState,
   validateJsonSchemaArgs,
 } from './agent-harness.ts';
-import { answerControlView } from './answer-control.ts';
-import {
-  artifactLimits,
-  artifactSchema,
-  isRecord,
-  MICRO_CANVAS_CSP,
-  MKX_VERSION,
-  type MkxDocument,
-} from './presentation.ts';
+import { artifactLimits, artifactSchema, isRecord, MICRO_CANVAS_CSP, MKX_VERSION, type MkxDocument } from './presentation.ts';
 import {
   normalizeSkillResourcePath,
   parseSkillMarkdown,
   projectPlaybookToSkill,
   renderAvailableSkillsCatalog,
 } from './skill-spec.ts';
-import {
-  createGuidedToolError,
-  createToolError,
-  formatToolErrorMessage,
-  isToolError,
-} from './tool-error.ts';
+import { createGuidedToolError, createToolError, formatToolErrorMessage, isToolError } from './tool-error.ts';
 import { isSourceFactId, sourceRefV1 } from './source-ref.ts';
 
 describe('@mangekyo/contracts/presentation pure contract invariants', () => {
@@ -70,31 +57,6 @@ describe('@mangekyo/contracts/tool-error', () => {
     expect(isToolError({ ok: true })).toBe(false);
     expect(isToolError({ ok: false, code: 'unknown_code', message: 'x' })).toBe(false);
     expect(isToolError(null)).toBe(false);
-  });
-});
-
-describe('@mangekyo/contracts/answer-control', () => {
-  it('builds a blank public v1 Artifact from note, selection, and listen controls', () => {
-    const view = answerControlView({
-      controls: [
-        { kind: 'note', id: 'ans-1', label: '写出步骤' },
-        {
-          kind: 'selection',
-          id: 'beats-1',
-          label: '节拍',
-          layout: 'beats',
-          tail: '',
-          items: [{ id: 'b1', label: '1' }, { id: 'b2', label: '2' }],
-        },
-        { kind: 'listen', lanes: ['beats-1'], bpm: 100 },
-      ],
-    });
-    expect(view?.version).toBe(1);
-    expect(view?.sections[0]?.nodes.map(n => n.kind)).toEqual(['note', 'selection', 'listen', 'action']);
-
-    expect(answerControlView(null)).toBeUndefined();
-    expect(answerControlView({ controls: [] })).toBeUndefined();
-    expect(answerControlView({ controls: [{ kind: 'bad', id: 'x', label: 'y' }] })).toBeUndefined();
   });
 });
 

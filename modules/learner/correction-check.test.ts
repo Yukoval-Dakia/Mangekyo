@@ -16,10 +16,25 @@ import { learner, seed, snapshot, use as ref } from './test/facts.ts';
 const day = 86_400_000;
 const now = Date.parse('2026-11-21T05:00:00.000Z');
 const at = (ms: number) => new Date(now + ms).toISOString();
-const correction={source:ref(2,'test.recordedCorrection'),originalQuestion:ref(3,'activity.workspaceEntry'),admittedAt:'10'as Tick,correctedAt:at(0),};
+const correction = {
+  source: ref(2, 'test.recordedCorrection'),
+  originalQuestion: ref(3, 'activity.workspaceEntry'),
+  admittedAt: '10' as Tick,
+  correctedAt: at(0),
+};
 const proof = ref(6, 'content.knowledgeEdgeEvidence');
 const question = ref(4, 'activity.workspaceEntry');
-const variant:CorrectionVariant={question,edge:ref(5,'content.knowledgeEdge'),kind:'variant_of',from:correction.originalQuestion,to:question,verification:proof,basis:[proof],variant:{relation:'numbers_only',spoilsNext:'none'},history:'unseen',};
+const variant: CorrectionVariant = {
+  question,
+  edge: ref(5, 'content.knowledgeEdge'),
+  kind: 'variant_of',
+  from: correction.originalQuestion,
+  to: question,
+  verification: proof,
+  basis: [proof],
+  variant: { relation: 'numbers_only', spoilsNext: 'none' },
+  history: 'unseen',
+};
 
 it('offers a fresh numbers_only variant when authorized', async () => {
   const reopen: CorrectionReopen = async (target, purpose) => snapshot(target, {}, [purpose]);

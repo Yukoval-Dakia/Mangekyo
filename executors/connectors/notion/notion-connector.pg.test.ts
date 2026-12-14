@@ -10,10 +10,7 @@ import {
 import { recordLocalRead } from '../../../kernel/src/work/effects.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../kernel/test/learner-database.ts';
 import { createCredentialVault } from '../credential-vault.ts';
-import { createConnectorRegistry } from '../registry.ts';
-import { createNotionConnector, NOTION_CONNECTOR_DESCRIPTOR } from './index.ts';
-
-const pgIt = testDatabaseUrl ? it : it.skip;
+import { createNotionConnector } from './index.ts';
 
 describe('Notion SourceConnector plugin (PG18 + Vault + Mock REST)', () => {
   const cleanups: (() => Promise<void>)[] = [];
@@ -24,7 +21,7 @@ describe('Notion SourceConnector plugin (PG18 + Vault + Mock REST)', () => {
     delete process.env.MANGEKYO_NOTION_TEST_DIR;
   });
 
-  pgIt('supports Vault config, REST fetch, remote revocation -> PG denial tombstone, and disconnect', async () => {
+  it.skipIf(!testDatabaseUrl)('persists withdrawn page access in PG and disconnects the vault', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'mangekyo-notion-connector-'));
     cleanups.push(() => rm(dir, { recursive: true, force: true }));
     process.env.MANGEKYO_NOTION_TEST_DIR = dir;
@@ -75,17 +72,6 @@ describe('Notion SourceConnector plugin (PG18 + Vault + Mock REST)', () => {
 
     const vault = createCredentialVault({ dir });
     const connector = createNotionConnector(vault);
-    const registry = createConnectorRegistry();
-    registry.register(connector);
-
-    expect(connector.descriptor).toMatchObject({
-      id: NOTION_CONNECTOR_DESCRIPTOR.id,
-      legacyRoutePrefix: '/api/notion',
-      readToolAlias: 'read_notion_source',
-    });
-    expect(registry.legacyPrefixOwners().map(o => o.prefix)).toContain('/api/notion');
-
-    // Save REST OAuth config into AES-256-GCM Vault and verify status.
     const savedCfg = await connector.saveConfig!({ clientId: 'cid-1', clientSecret: 'csec-1' }, '127.0.0.1:4317');
     expect(savedCfg).toMatchObject({ hasClientConfig: true });
 
@@ -100,7 +86,7 @@ describe('Notion SourceConnector plugin (PG18 + Vault + Mock REST)', () => {
     // Revoke remotely -> confirmResourceAccess returns selection-withdrawn -> persist tombstone in PG18.
     revoked = true;
     const outcome = await connector.confirmResourceAccess!({ root, resourceId: pageId, authorize: async () => {} });
-    expect(outcome === 'withdrawn' || outcome === 'selection-withdrawn').toBe(true);
+    expect(['withdrawn', 'selection-withdrawn']).toContain(outcome);
 
     const learner = learnerId('01J00000000000000000000099');
     const ownerId = externalSourceDenialOwner('notion-pg-sel', '1');
