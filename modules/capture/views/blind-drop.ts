@@ -33,6 +33,11 @@ export function bindBlindDropDiagramCrops(
 ): StructuredPaperOcr {
   return {
     ...recognized.ocr,
+    ...(recognized.ocr.spatialAnchors && {
+      spatialAnchors: recognized.ocr.spatialAnchors.map((anchor, i) => ({
+        ...anchor, page: source.page, id: 'board-' + source.page + '-' + i, bbox: diagramBoxInEncodedPage(anchor.bbox, orientation),
+      })),
+    }),
     questions: recognized.ocr.questions.map((question, index) => {
       const bbox = recognized.regions[index];
       return bbox ? { ...question, diagramCropRef: { ...source, bbox: diagramBoxInEncodedPage(bbox, orientation) } } : question;

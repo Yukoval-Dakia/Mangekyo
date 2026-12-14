@@ -1,4 +1,5 @@
 import { captureChoice, captureInt, captureObject as object, compact, opt } from '../../views/parse.ts';
+import { paperBox } from '../../views/diagram-crop.ts';
 import { paperProcessPages } from '../../views/paper-process.ts';
 import {
   validateStructuredPaperDrafts, visionPaperDraftsVersion, type StructuredPaperDraftQuestion, type StructuredPaperDrafts,
@@ -45,6 +46,26 @@ function parseExtractionBody(
   return { text: bodyText, error, warnings };
 }
 
+function artifact(value: Record<string, unknown>, pages: number, hasAnswers: boolean) {
+  const artifactKind = opt(value.artifactKind, raw => captureChoice(raw, ['exam_sheet', 'board_or_notes'] as const, '原件类型无效。'));
+  if (artifactKind !== 'board_or_notes') {
+    if (value.spatialAnchors !== undefined) throw new Error('空间锚点缺少板书原件。');
+    return compact({ artifactKind });
+  }
+  if (hasAnswers) throw new Error('课堂板书不能附带答卷。');
+  const ids = new Set<string>();
+  const spatialAnchors = photoPages(value.spatialAnchors, '板书锚点无效。', pages * 12).map(raw => {
+    const row = object(raw);
+    const id = text(row.id, '锚点标识', 64);
+    const page = captureInt(row.page, 1, pages, '板书页码');
+    const bbox = paperBox(row.bbox);
+    if (!bbox || ids.has(id)) throw new Error('板书锚点重复或越界。');
+    ids.add(id);
+    return compact({ id, page, bbox, summary: text(row.summary, '锚点摘要', 240), emphasis: opt(row.emphasis, v => text(v, '强调', 40)) });
+  });
+  return { artifactKind, spatialAnchors };
+}
+
 function intakePageExtraction(input: unknown): IntakePageExtraction {
   const value = object(input);
   const page = captureInt(value.page, 1, intakeLimits.photos, '分页识别页码');
@@ -54,6 +75,7 @@ function intakePageExtraction(input: unknown): IntakePageExtraction {
     hasBody: '未完成或失败页面不能保存正文。', needErr: '失败页面必须说明原因。', noErr: '非失败页面不能附带错误。',
   });
   return compact({
+    ...artifact(value, page, !!value.questionCount),
     page, status, method, ...body, questionCount: captureInt(value.questionCount, 0, 120, '分页题目数量'),
     paperTitle: opt(value.paperTitle, raw => (raw === null ? null : text(raw, '分页标题', 240, true))),
     subject: opt(value.subject, raw => (raw === null ? null : text(raw, '分页科目', 40, true))),
@@ -109,6 +131,7 @@ export function intakeExtraction(input: unknown): IntakeExtraction {
   }
   return compact({
     status, method, ...body, pages, truncated: value.truncated, characterCount: body.text.length,
+    ...artifact(value, pages ?? 1, !!(drafts?.questions.length || paperProcess?.length || pageExtractions?.some(p => p.questionCount))),
     stage, drafts, pageExtractions, paperProcess,
   });
 }

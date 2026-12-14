@@ -12,12 +12,14 @@ import {
 import {
   createKnowledgeEdgeCommand, knowledgeEdgeType, parseKnowledgeEdge, readEdgeSources, withdrawKnowledgeEdgeCommand, type KnowledgeEdge,
 } from '@mangekyo/module-content/views/knowledge-edge';
+import { resolveBoardTopic } from '@mangekyo/module-content/views/entity-resolver';
 import { sourceUseOf } from '@mangekyo/module-content/views/parse';
 import { classifyBlockLayer, extractBlockSummaryText, parseBlockInlineMetadata } from '@mangekyo/module-content/views/textbook-elastic';
 import { chapterConceptPair } from '@mangekyo/module-content/views/textbook-mastery-pulse';
 import { checkStudioExternalFact } from './external-source-host.ts';
 import { intakeIdFor, purpose, RequestError, stableId, teachingRead, ulidExact } from './identity.ts';
-import type { HostCommandInput } from './learner-host.ts';
+import type { HostCommandInput, LearnerHost } from './learner-host.ts';
+import { propose_revision } from './propose-revision.ts';
 import { trySync } from './read-support.ts';
 import { digest } from './intake-lifecycle.ts';
 import { projectVoiceSource, voiceSource } from './intake-voice-source.ts';
@@ -195,4 +197,49 @@ export async function linkReceiptConcept(
       },
     },
   });
+}
+
+export const boardScope = '课堂板书原图';
+
+export async function proposeBoardLink(
+  tx: ReadTransaction, id: FactId, handle: ReturnType<LearnerHost['boundHandler']>,
+) {
+  const read = teachingRead(tx);
+  const open = (key: FactId) => read.fact(key, { mode: 'following' });
+  const [material, source] = await Promise.all([open(id), open(intakeIdFor(id))]);
+  if (material.type !== materialType || source.type !== intakeFactType) return;
+  const { extraction, purposePreset, materialId, title } = intakeDocument(source.value);
+  if (materialId !== id || purposePreset !== 'learning' || extraction.artifactKind !== 'board_or_notes') return;
+  const hints = [extraction.drafts?.chapterTitle, extraction.drafts?.chapterId, extraction.drafts?.paperTitle,
+    title, ...extraction.spatialAnchors?.map(a => a.summary) ?? []].filter((s): s is string => !!s);
+  const concepts = await conceptCatalog(tx);
+  const conceptId = resolveBoardTopic(hints, concepts);
+  const concept = concepts.find(c => c.id === conceptId);
+  let book = concept && (await bookFor(tx, concept))?.book;
+  if (!book) {
+    const pages = await listLiveFactRows(tx, { types: [textbookPageType], purpose });
+    const candidates = pages.flatMap(({ id, data }) => {
+      const page = trySync(() => parseTextbookPage(data));
+      return page && !page.archived ? [{ id, title: page.title }] : [];
+    });
+    const pageId = resolveBoardTopic(hints, candidates);
+    const match = candidates.find(c => c.id === pageId);
+    if (match) book = (await bookFor(tx, { id: null, title: match.title }))?.book;
+  }
+  if (!book && !conceptId) return;
+  const from = sourceUseOf(source);
+  const to = sourceUseOf(await open(factId(book?.id ?? conceptId!)));
+  const sourceUses = [from, sourceUseOf(material), to];
+  if (book && conceptId) sourceUses.push(sourceUseOf(await open(conceptId)));
+  const key = stableId('board-link', from.id, String(from.rev), from.accessEpoch);
+  await propose_revision(handle, {
+    id: commandId(key), actor: 'companion', purpose, type: createKnowledgeEdgeCommand,
+    input: {
+      id: stableId('board-edge', key), purpose,
+      edge: {
+        scope: boardScope, kind: book ? 'maps_to_chapter' : 'related_to', sourceUses,
+        from: { kind: 'source', sourceUse: from }, to: { kind: book ? 'chapter' : 'concept', sourceUse: to },
+      },
+    },
+  }, { review: true });
 }

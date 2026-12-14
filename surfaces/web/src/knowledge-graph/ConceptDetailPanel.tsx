@@ -9,6 +9,7 @@ import { rememberRoom, rejected, roomPath, writeRoom, type ClassroomWrite } from
 import { attemptVerdictLabel, CRAMMING_RISK_LABEL, errorStageLabel, recordKindLabel, relationLabel } from '../learning-labels.ts';
 import { Icon } from '../icons.tsx';
 import { AnswerCorrection, submissionTarget } from '../memory-overview/InlineCorrection';
+import { BoardNotes } from '../textbook/BoardNotes';
 import { MasteryEvidence } from '../memory-overview/MasteryEvidence';
 import { chatRoute } from '../model-route.ts';
 import { QuestionFormatPicker, useQuestionFormat } from '../QuestionFormatPicker.tsx';
@@ -306,6 +307,7 @@ export function ConceptDetailPanel({
       {node.evolution?.mode === 'compressed' && (
         <ConceptEvolutionCard card={node.evolution} onNavigate={onNavigate} onSaved={onIdeaSaved} />
       )}
+      <BoardNotes key={node.id} id={node.id} mode="concept" />
       <div className="kg-hop-stage">
         {Object.entries(relations).map(([label, items]) => items.length > 0 && (
           <section key={label} aria-label={label} className="kg-hop-col">

@@ -14,15 +14,20 @@ function existingPageExtractions(archived: IntakeDocument): readonly IntakePageE
   if (archived.extraction.pageExtractions?.length === pages.length) return archived.extraction.pageExtractions;
   if (pages.length > 1) return pages.map(page => pendingPageExtraction(page.page));
   const { extraction } = archived;
+  const artifact = compact({ artifactKind: extraction.artifactKind, spatialAnchors: extraction.spatialAnchors });
   if (extraction.status === 'failed' && (extraction.method === 'vision_llm' || extraction.method === 'vision_fallback')) {
     return [failedPageExtraction(1, extraction.method, extraction.error ?? '视觉识别失败。')];
   }
   if (extraction.method === 'vision_fallback' || extraction.stage === 'fallback') {
-    return [{ page: 1, status: 'fallback', method: 'vision_fallback', text: extraction.text, error: null, warnings: extraction.warnings, questionCount: 0 }];
+    return [{
+      ...artifact, page: 1, status: 'fallback', method: 'vision_fallback', text: extraction.text,
+      error: null, warnings: extraction.warnings, questionCount: 0,
+    }];
   }
   if (extraction.method === 'vision_llm' && (extraction.status === 'ok' || extraction.status === 'partial')) {
     return [compact({
-      page: 1, status: 'ready' as const, method: 'vision_llm' as const, text: extraction.text, error: null, warnings: extraction.warnings,
+      ...artifact, page: 1, status: 'ready' as const, method: 'vision_llm' as const,
+      text: extraction.text, error: null, warnings: extraction.warnings,
       questionCount: extraction.drafts?.questions.length ?? 0, paperTitle: extraction.drafts?.paperTitle, subject: extraction.drafts?.subject,
     })];
   }

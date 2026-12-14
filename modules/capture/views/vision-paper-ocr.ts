@@ -1,5 +1,5 @@
 import { assertUnique, captureChoice, captureInt, captureObject as object, captureText as text, compact, opt } from './parse.ts';
-import { parseDiagramCropRef, type DiagramCropRef } from './diagram-crop.ts';
+import { paperBox, parseDiagramCropRef, type DiagramCropRef, type PaperBox } from './diagram-crop.ts';
 export const visionIntakeSlot = 'activity.intakeVisionExtraction';
 export const visionIntakeDeriver = 'activity.visionPaperExtraction';
 export const visionIntakeRoute = { deriver: visionIntakeDeriver } as const;
@@ -48,7 +48,14 @@ type StructuredPaperQuestionCore = StructuredPaperComplexity & {
   readonly conceptTags?: readonly string[]; readonly pageNumber?: number;
 };
 export type StructuredPaperQuestion = StructuredPaperQuestionCore & { readonly number: string };
-export type StructuredPaperOcr = PaperHeader & {
+export type SpatialAnchor = {
+  readonly id: string; readonly page: number; readonly bbox: PaperBox; readonly summary: string; readonly emphasis?: string;
+};
+export type PaperArtifact = {
+  readonly artifactKind?: 'exam_sheet' | 'board_or_notes';
+  readonly spatialAnchors?: readonly SpatialAnchor[];
+};
+export type StructuredPaperOcr = PaperHeader & PaperArtifact & {
   readonly version: typeof visionPaperOcrVersion; readonly pageNote: string | null;
   readonly questions: readonly StructuredPaperQuestion[]; readonly freeformText: string | null; readonly warnings: readonly string[];
 };
@@ -246,6 +253,34 @@ function parseQuestionCore(row: Record<string, unknown>, stored: boolean, index:
     unclearSegments: cleanList(row.unclearSegments, '模糊提示', noteLimit, 12), conceptTags: tags.length ? tags : undefined,
   });
 }
+// Bind page numbers and identifiers locally. A model cannot point a crop at another page.
+function boardAnchors(raw: unknown, fallback: string): SpatialAnchor[] {
+  const anchors = (Array.isArray(raw) ? raw.slice(0, 12) : []).flatMap((item, index) => {
+    const row = rec(item);
+    const bbox = paperBox(row?.bbox);
+    const summary = clean(row?.summary, 240);
+    const emphasis = clean(row?.emphasis, 40);
+    return bbox && summary ? [{ id: 'board-1-' + index, page: 1, bbox, summary, ...(emphasis && { emphasis }) }] : [];
+  });
+  return anchors.length ? anchors : [{ id: 'board-1-0', page: 1, bbox: [0, 0, 1000, 1000], summary: fallback }];
+}
+
+// Local OCR has no reliable geometry. Keep the whole page, never invent a formula location.
+export function localBoardArtifact(title: string, body: string): PaperArtifact {
+  const lines = body.split('\n').map(s => s.trim()).filter(Boolean);
+  const scene = inferSchoolPulseMetadataFromText(title, body);
+  if (!lines.length || (scene.schoolScene && scene.schoolScene !== 'blackboard')) return {};
+  const numbered = lines.some(line => {
+    const prefix = line.normalize('NFKC').split(/[.、)]/u, 2);
+    return prefix.length > 1 && Number.isInteger(Number(prefix[0])) && Number(prefix[0]) > 0;
+  });
+  const marked = lines.find(line => line.startsWith('★') || line.startsWith('☆') || line.startsWith('※'));
+  const derivation = lines.some(line => line.includes('⇒') || line.includes('∴') || line.includes('∵'));
+  if (numbered || !(scene.schoolScene === 'blackboard' || marked || derivation)) return {};
+  const summary = clean(marked ?? lines[0] ?? scene.chapterTitle, 240) ?? '课堂笔记';
+  return { artifactKind: 'board_or_notes', spatialAnchors: boardAnchors([], summary) };
+}
+
 export function parseStructuredPaperOcr(raw: unknown): StructuredPaperOcr {
   let value: unknown = raw;
   if (typeof raw === 'string') {
@@ -254,6 +289,20 @@ export function parseStructuredPaperOcr(raw: unknown): StructuredPaperOcr {
   }
   const row = object(value);
   if ((row.version ?? visionPaperOcrVersion) !== visionPaperOcrVersion) fail('识别结果版本不受支持。');
+  const scene = normalizeSchoolPulseMeta(row, inferSchoolPulseMetadataFromText(
+    clean(row.paperTitle, titleLimit) ?? '', clean(row.freeformText, 200_000) ?? '',
+  ));
+  const numbered = Array.isArray(row.questions) && row.questions.some(q => clean(rec(q)?.number, labelLimit));
+  if (row.artifactKind === 'board_or_notes' || (!numbered && scene.schoolScene === 'blackboard')) {
+    const paperTitle = clean(row.paperTitle, titleLimit);
+    const summary = scene.chapterTitle ?? clean(row.freeformText, 240) ?? paperTitle ?? '课堂笔记';
+    const spatialAnchors = boardAnchors(row.spatialAnchors, summary);
+    return {
+      version: visionPaperOcrVersion, artifactKind: 'board_or_notes', spatialAnchors, paperTitle,
+      subject: clean(row.subject, labelLimit), pageNote: null, questions: [], ...scene, schoolScene: 'blackboard',
+      freeformText: spatialAnchors.map(a => a.summary).join('\n'), warnings: cleanList(row.warnings, '识别提示', noteLimit),
+    };
+  }
   if (row.questions != null && (!Array.isArray(row.questions) || row.questions.length > maxQuestions)) fail('题目数量超过上限。');
   const questions: StructuredPaperQuestion[] = ((row.questions as readonly unknown[] | null | undefined) ?? []).map((question, idx) => {
     const [item, index] = [object(question), idx + 1];
@@ -268,7 +317,9 @@ export function parseStructuredPaperOcr(raw: unknown): StructuredPaperOcr {
     fail('识别结果既无题目也无正文内容。');
   }
   const warnings = cleanList(row.warnings, '识别提示', noteLimit);
-  return { version: visionPaperOcrVersion, paperTitle, subject, pageNote, questions, freeformText, warnings, ...pulse };
+  return {
+    version: visionPaperOcrVersion, artifactKind: 'exam_sheet', paperTitle, subject, pageNote, questions, freeformText, warnings, ...pulse,
+  };
 }
 function renderAnnotations(lines: string[], studentAnswer?: StructuredPaperStudentAnswer, redInk?: StructuredPaperRedInk): void {
   if (studentAnswer?.status === 'present' && studentAnswer.text !== null) lines.push(`**学生作答（黑笔）**：${studentAnswer.text}`, '');
@@ -282,7 +333,8 @@ function renderAnnotations(lines: string[], studentAnswer?: StructuredPaperStude
   lines.push(`**红笔批改**：${parts.join('；')}`, '');
 }
 export function renderStructuredPaperMarkdown(ocr: StructuredPaperOcr): string {
-  const lines: string[] = [`# ${ocr.paperTitle ?? '拍照试卷'}`, ''];
+  const fallback = ocr.artifactKind === 'board_or_notes' ? '课堂板书与笔记' : '拍照试卷';
+  const lines: string[] = ['# ' + (ocr.paperTitle ?? fallback), ''];
   const meta = [ocr.subject && `科目：${ocr.subject}`, ocr.chapterTitle && `章节：${ocr.chapterTitle}`, ocr.pageNote].filter(Boolean);
   if (meta.length) lines.push(`> ${meta.join('　')}`, '');
   if (ocr.freeformText) lines.push(ocr.freeformText, '');
@@ -354,7 +406,11 @@ export function buildVisionPaperOcrPrompt(options?: {
   readonly pageNumber?: number; readonly totalPages?: number;
 }) {
   const systemPrompt = [
+    '先判定顶层 artifactKind。无答卷题号结构的黑板板书、手写课堂笔记、老师板演推导为 board_or_notes，否则为 exam_sheet。',
+    '板书笔记只给 chapterTitle（对应概念或章名）、questions:[]、items:[] 和 spatialAnchors 数组，不按试卷拆题、不全文转写。',
+    '每个锚点含 bbox（左上右下，0–1000 整数）、summary（一句要点）、可选 emphasis（红笔、星号、公式或图示），最多 12 处。',
     '你是校内纸质材料与试卷结构化OCR引擎。只做忠实文字、公式与手写转写，严禁解题、推导计算或判断学生选项对错；只输出严格JSON，禁Markdown围栏。',
+    '仅 exam_sheet 按以下结构转写，同时返回顶层 artifactKind。',
     '规则：1.双栏从左到右逐题完整转写，公式用LaTeX($...$/$$...$$)，代码用三重反引号；严分黑笔作答(studentAnswer)与红笔批改(redInk)；保留题干开头的真题来源标注，简述几何/物理图意，忽略OMR答题卡填涂泡与条码噪点。2.看不清禁猜(作答标unclear写unclearSegments，批改verdict="unclear")；非题正文放freeformText且questions为空；每题提炼1-3个中文知识点入conceptTags；共用材料入sharedMaterial，大题小题入parts(含唯一partId)。',
     '3.分类schoolScene("blackboard"|"homework_sheet"|"syllabus_toc"|"exam_paper")与chapterId/chapterTitle；目录/进度填chapterSequence([{"id","title"}])；作业单/黑板布题填paperPageRoute([{"pageNumber":32,"items":["2","4","7"],"note"?:string}])。',
     'JSON:{"version":"vision-paper-ocr-v1","paperTitle":string|null,"subject":string|null,"pageNote":string|null,"schoolScene"?:"blackboard"|"homework_sheet"|"syllabus_toc"|"exam_paper","chapterId"?:string,"chapterTitle"?:string,"chapterSequence"?:[{"id":string,"title":string}],"paperPageRoute"?:[{"pageNumber":number,"items":string[],"note"?:string}],"questions":[{"number":string,"questionType":"single_choice"|"multiple_choice"|"fill_blank"|"short_answer"|"calculation"|"proof"|"code"|"other","stem":string,"options":[{"label":string,"text":string}],"studentAnswer":{"status":"present"|"unclear"|"absent","text":string|null,"note"?:string},"redInk":{"verdict":"correct"|"wrong"|"partial"|"none"|"unclear","marks":string[],"correction":string|null,"score":string|null},"sharedMaterial"?:{"id"?:string,"title"?:string,"text":string},"parts"?:[{"partId":string,"label":string,"prompt":string,"studentAnswer"?:同上,"redInk"?:同上}],"unclearSegments":string[],"conceptTags":string[]}],"freeformText":string|null,"warnings":string[]}',

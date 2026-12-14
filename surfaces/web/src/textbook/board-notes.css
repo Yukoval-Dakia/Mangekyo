@@ -1,0 +1,10 @@
+@layer surfaces {
+  .board-notes, .board-anchors { display: grid; gap: 8px; overflow-wrap: anywhere; }
+  .board-notes > div {
+    padding: 12px; border-radius: var(--shape-md); background: var(--surface-container);
+    color: var(--on-surface); line-height: 1.55;
+  }
+  .board-notes a { color: var(--primary); }
+  .board-anchors .text-button { text-align: start; white-space: normal; height: auto; line-height: 1.5; }
+  .board-anchors img { display: block; max-width: 100%; max-height: 50dvh; border-radius: var(--shape-sm); cursor: zoom-in; }
+}

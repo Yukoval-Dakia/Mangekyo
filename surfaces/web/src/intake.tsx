@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react';
+import { BoardAnchors, BoardNotes, type BoardAnchor } from './textbook/BoardNotes';
 import { saveOriginalAnswer } from './original-answer';
 import { ApiError, api, apiFetch, requestId, type Settings } from './api';
 import { EraseOriginal } from './erasure';
@@ -51,6 +52,7 @@ export type IntakeMetadata = {
   learnerNote?: string; purposePreset?: 'save_only' | 'learning' | 'turn_only'; revision: number; teaching?: boolean;
   id: string; title: string; text: string; characterCount: number; truncated: boolean; fullText: string | null;
   extraction: SchoolPulseMeta & {
+    artifactKind?: 'exam_sheet' | 'board_or_notes'; spatialAnchors?: readonly BoardAnchor[];
     status: 'pending' | 'ok' | 'partial' | 'failed' | 'corrected'; error: string | null; warnings: string[];
     method: 'mineru' | 'pdfkit' | 'vision' | 'vision_llm' | 'vision_fallback' | 'pdfkit+vision' | 'utf8' | 'learner';
     pages: number | null; truncated: boolean; characterCount: number; paperProcess?: readonly unknown[];
@@ -391,7 +393,8 @@ function OriginalDetails({
     isPhoto && pageCount && pageCount >= 1 && 'has-photo-pages',
   ].filter(Boolean).join(' ');
 
-  const questionCards = (
+  const board = metadata.extraction.artifactKind === 'board_or_notes';
+  const questionCards = !board && (
     <IntakeQuestionCards
       materialId={metadata.id} materialTitle={metadata.title} materialRev={metadata.revision}
       extractionStatus={metadata.extraction.status} initialCards={initialQuestionCards}
@@ -472,6 +475,13 @@ function OriginalDetails({
         </div>
         <a className="tonal-button" href={`/api/materials/${encodedId}/original`} download={orig.name}><Icon name="document" /> 下载原件</a>
       </header>
+      {metadata.teaching && metadata.purposePreset === 'learning' && board && (
+        <section aria-label="课堂原图锚点">
+          <h3>课堂板书与笔记</h3>
+          <BoardAnchors key={metadata.revision} materialId={metadata.id} anchors={ex.spatialAnchors ?? []} />
+          <BoardNotes key={metadata.id} id={metadata.id} mode="material" />
+        </section>
+      )}
       {metadata.learnerNote?.trim() && (
         <blockquote className="intake-learner-note"><span>交入原话</span><p>{metadata.learnerNote}</p></blockquote>
       )}
@@ -498,7 +508,7 @@ function OriginalDetails({
           </div>
           <div className="intake-page-preview">
             {!pageImageFailed.has(currentPage) ? (
-              <img key={currentPage} alt={`试卷第 ${currentPage} 页原图`}
+              <img key={currentPage} alt={`${board ? '笔记' : '试卷'}第 ${currentPage} 页原图`}
                 src={pageCount > 1 ? `/api/materials/${encodedId}/pages/${currentPage}/original` : `/api/materials/${encodedId}/original`}
                 onError={() => setPageImageFailed(cur => new Set(cur).add(currentPage))} />
             ) : <p className="intake-page-fallback">第 {currentPage} 页原图暂时无法预览，可点右上角「下载原件」查看。</p>}
@@ -517,7 +527,7 @@ function OriginalDetails({
                   void appendPages(files);
                 }} />
               <button type="button" className="text-button" disabled={isBusy} onClick={() => appendInput.current?.click()}>
-                {busyAction === 'append' ? '正在加页…' : `继续拍卷面或草稿（还可加 ${6 - pageCount} 页）`}
+                {busyAction === 'append' ? '正在加页…' : `继续拍${board ? '课堂笔记' : '卷面或草稿'}（还可加 ${6 - pageCount} 页）`}
               </button>
             </>}
           </div>
@@ -530,7 +540,7 @@ function OriginalDetails({
           <span>{pollPaused ? '自动更新已暂停。' : '识别结果会在这里更新。'}也可稍后从<a href="/materials">材料列表</a>回来查看。</span>
         )}
       </p>
-      {hasSchoolPulse && (
+      {!board && hasSchoolPulse && (
         <div className="m3-card intake-details" role="region" aria-label="校内进度感应与纸质页码划题路线">
           <div className="intake-original-head">
             <div>

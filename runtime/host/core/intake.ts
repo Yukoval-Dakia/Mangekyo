@@ -40,7 +40,8 @@ import {
 import { compact } from '@mangekyo/module-content/views/parse';
 import { questionMetaDraftType, questionStateType } from '@mangekyo/module-content/views/question-state';
 import { materialType } from '@mangekyo/module-content/views/text-material';
-import { linkReceiptConcept, projectReceipt } from './capture-receipt.ts';
+import { localBoardArtifact } from '@mangekyo/module-capture/views/vision-paper-ocr';
+import { linkReceiptConcept, projectReceipt, proposeBoardLink } from './capture-receipt.ts';
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { recordSilentCompletion, silentFactRef } from './silent-action-effects.ts';
 import type { IntakePaperIngestor } from './context.ts';
@@ -231,6 +232,7 @@ export function openIntake(
     load: Promise<T>, grade: (view: T) => Promise<CapturedPaperGrades | undefined>,
   ) {
     const view = await load;
+    if (!view.questionCards?.length) return view;
     try { return cardsWithCapturedGrades(view, await grade(view)); }
     catch {
       console.error('拍卷判分暂不可用，请重新打开题卡。');
@@ -328,10 +330,16 @@ export function openIntake(
     let installed = false;
     try {
       await objects.withOriginals(materialId, pages, async (staged, install) => {
-        const extraction = await extract(staged);
+        const result = await extract(staged);
+        const localPhoto = requested === 'local' && original.mediaType.startsWith('image/');
+        const extraction: IntakeExtraction = purposePreset === 'learning' && localPhoto
+          ? { ...result, ...localBoardArtifact(title, result.text) } : result;
         await saveWith(async (tx, tick) => {
           await install();
           installed = true;
+          if (extraction.artifactKind === 'board_or_notes') {
+            await proposeBoardLink(tx, materialId, host.boundHandler([content], hooks, tx));
+          }
           if (cloud) await enqueueCloudIntake(tx, tick, intakeId);
           else if (asyncVision) await enqueueVisionIntake(tx, tick, intakeId);
         })({
