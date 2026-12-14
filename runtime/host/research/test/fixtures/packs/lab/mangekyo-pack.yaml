@@ -1,0 +1,26 @@
+apiVersion: mangekyo.pack/v1
+id: lab
+version: 1.0.0
+disciplines: [science]
+skills:
+  - { id: audit, scope: background, liftId: lab-audit }
+  - { id: observe, scope: companion, liftId: lab-observe }
+rubrics:
+  - { id: units, checks: ["@check 单位与量纲一致", "@unknown 未呈现的步骤"] }
+backgroundRecipes:
+  - { id: review, skill: audit, maxTokens: 512 }
+eventHooks:
+  - id: signal
+    event: source.ingested
+    cooldownHours: 3
+    action: { kind: schedule_agent_job, recipe: review }
+mkxPresets:
+  - id: unit
+    mode: prompt
+    source: '<InputSlot bindSlot="s" inputKind="text" placeholder="写出长度的国际单位"/>'
+    fallback: 写出长度的国际单位
+fastPassPresets:
+  - { id: units, prompt: unit, slotId: s, expected: { kind: text, value: metre } }
+  - { id: precision, evaluator: numeric-equivalence@1, tolerance: 0.001, significantFigures: 3 }
+ingestConnectors:
+  - { id: notes, label: Notes, readOnly: true, url: 'https://docs.example.org/notes' }

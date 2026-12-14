@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     ".": "./index.ts",
+    "./packs": "./packs.ts",
     "./agent-tools": "./agent-tools.ts",
     "./artifact-trace": "./artifact-trace.ts",
     "./authoring-shared": "./authoring-shared.ts",
@@ -46,11 +47,13 @@
   },
   "dependencies": {
     "@mangekyo/contracts": "workspace:*",
-    "@mangekyo/kernel": "workspace:*",
-    "@mangekyo/presentation-runtime": "workspace:*",
+    "@mangekyo/executor-agent-platform": "workspace:*",
     "@mangekyo/executor-code-sandbox": "workspace:*",
     "@mangekyo/executor-connectors": "workspace:*",
     "@mangekyo/executor-llm-transport": "workspace:*",
-    "@mangekyo/executor-agent-platform": "workspace:*"
+    "@mangekyo/kernel": "workspace:*",
+    "@mangekyo/presentation-runtime": "workspace:*",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
   }
 }

@@ -1,6 +1,8 @@
 import { fileURLToPath } from 'node:url';
 import { SkillRegistry } from '@mangekyo/executor-agent-platform';
 
+import { activePacks } from './packs.ts';
+
 const builtins = new SkillRegistry();
 builtins.loadDirectorySync(fileURLToPath(new URL('./skills-md/', import.meta.url)), 'builtin');
 
@@ -10,6 +12,7 @@ export function registerCompanionSkills(registry: SkillRegistry): void {
     if (document.frontmatter.metadata?.runtime === 'structured' || document.frontmatter.metadata?.scope) continue;
     registry.registerDocument(document, dir ? { dir } : undefined);
   }
+  activePacks.register(registry, 'companion');
 }
 
 export function createBackgroundSkillRegistry(): SkillRegistry {
@@ -21,6 +24,7 @@ export function createBackgroundSkillRegistry(): SkillRegistry {
       registry.registerDocument(document, dir ? { dir } : undefined);
     }
   }
+  activePacks.register(registry, 'background');
   return registry;
 }
 

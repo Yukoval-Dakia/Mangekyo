@@ -2,6 +2,7 @@ import { GENUI_CAPABILITY_REFERENCE } from '@mangekyo/presentation-runtime/micro
 import type { PlaybookSkillInput } from '@mangekyo/contracts/skill-spec';
 import { estimateTokens, SkillRegistry } from '@mangekyo/executor-agent-platform';
 import type { ModelCompetitionOutputV1, StudyMethodTemplateWire } from '@mangekyo/kernel';
+import { packGuidance } from './packs.ts';
 import { registerCompanionSkills, teachingSkillBody, teachingSkillSections } from './skill-content.ts';
 import { clipText } from './authoring-shared.ts';
 import type { FirstTurnJitSlots } from './first-turn-jit.ts';
@@ -290,7 +291,7 @@ export function composeCompanionStaticSystemPrompt(
   const catalog = input.includeSkillCatalog
     ? (input.skillRegistry ?? DEFAULT_TEACHING_SKILL_REGISTRY).renderCatalog({ includeBackground: false })
     : '';
-  return [buildLayer0(input.hasWorkspace, input.toolsOpen), ...(catalog ? ['', catalog] : []), '', crisisGuidance].join('\n');
+  return [buildLayer0(input.hasWorkspace, input.toolsOpen) + packGuidance(), ...(catalog ? ['', catalog] : []), '', crisisGuidance].join('\n');
 }
 
 export function composeCompanionDynamicPrompt(input: CompanionPromptInput & { readonly progressiveSkillTools?: boolean | undefined }): string {
