@@ -1,7 +1,7 @@
 import { isRecord, pickString, readArray, readNumber } from '../shared/safe-values.ts';
 import type { ContrastPairView, MotifCardView, ShellStripView } from './MotifContrastWidgets.tsx';
 import type {
-  ConceptEvolutionCompression, EvolutionRef, EvolutionStep,
+  ConceptEvolutionCompression, EvolutionRef, EvolutionStep, HomedFragment,
   ConceptResource, KnowledgeGraphEdge, KnowledgeGraphNode, KnowledgeGraphPendingProposal, KnowledgeGraphResponse, MasteryStatus,
 } from './types.ts';
 
@@ -61,10 +61,31 @@ function evolution(raw: unknown): ConceptEvolutionCompression {
   };
 }
 
+function homedFragments(raw: unknown) {
+  if (!isRecord(raw)) return;
+  const rows = readArray<HomedFragment>(raw.items, value => {
+    if (!isRecord(value)) return null;
+    const id = pickString(value, 'id');
+    const title = pickString(value, 'title');
+    const capturedAt = pickString(value, 'capturedAt');
+    const factType = pickString(value, 'factType');
+    if (!id || !/^[A-Za-z0-9_-]{1,128}$/.test(id) || !title || !capturedAt || !Number.isFinite(Date.parse(capturedAt))) return null;
+    if (!factType || !['activity.textMaterial', 'activity.intakeDocument', 'capture.source'].includes(factType)) return null;
+    return {
+      id, title: title.slice(0, 120), capturedAt, factType, kind: pickString(value, 'kind')?.slice(0, 12) ?? '材料',
+      excerpt: pickString(value, 'excerpt')?.slice(0, 240) ?? '', href: '/materials/saved/' + encodeURIComponent(id),
+    };
+  });
+  const items = [...new Map(rows.map(row => [row.id, row])).values()];
+  items.sort((a, b) => Date.parse(a.capturedAt) - Date.parse(b.capturedAt));
+  return items.length >= 2 ? { items } : undefined;
+}
+
 function normalizeNode(raw: unknown): KnowledgeGraphNode | null {
   if (!isRecord(raw)) return null;
   const id = pickString(raw, 'id');
   if (!id) return null;
+  const recentHomedFragments = homedFragments(raw.recentHomedFragments);
   const mastery = isRecord(raw.mastery) ? raw.mastery : {};
   const status = MASTERY_MAP[pickString(mastery, 'status') ?? ''] ?? 'unknown';
   const observed = status !== 'unknown' && (mastery.beliefState === undefined || mastery.beliefState === 'observed');
@@ -74,6 +95,7 @@ function normalizeNode(raw: unknown): KnowledgeGraphNode | null {
     rev: readNumber(raw.rev) ?? 0,
     title: pickString(raw, 'title', 'name') ?? '未命名概念',
     kind: 'concept', evolution: evolution(raw.evolution),
+    ...(recentHomedFragments && { recentHomedFragments }),
     mastery: {
       status,
       ...(observed && mastery.crammingRisk === true ? { crammingRisk: true } : {}),

@@ -1,4 +1,6 @@
 import { examScopeTitle } from '@mangekyo/contracts';
+import { fragmentPreview, fragmentTypes, learningMaterialIds, recentCapture } from '@mangekyo/module-content/views/recent-fragment-homing';
+import { recentFlowFragments } from '@mangekyo/module-learner/views/authoring-basis';
 import { extractDiscipline } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import {
   projectRecordFlow, type FlowGraphSnapshot, type RawFlowFact, type RecordFlowMasteryLevel, type RecordFlowView,
@@ -107,7 +109,12 @@ export type PlanMaintenanceOptions = {
 export type TextbookLearningGoal = { id: string; rev: number; text: string };
 
 const VALID_EDGE_KINDS = new Set<MaintenanceEdgeKind>(['prereq_of', 'related_to']);
-const MATERIAL_TYPES = new Set(['capture.source', 'activity.textMaterial', 'activity.intakeDocument']);
+function learningSnapshot(snap: FlowGraphSnapshot, nowMs: number): FlowGraphSnapshot {
+  const allowed = learningMaterialIds(snap.factsById.values(), nowMs);
+  const factsById = new Map(snap.factsById);
+  for (const [id, fact] of factsById) if (fragmentTypes.includes(fact.type) && !allowed.has(id)) factsById.delete(id);
+  return { ...snap, factsById };
+}
 const SIGNAL_PRIORITY: Readonly<Record<MaintenanceSignalKind, number>> = {
   misconception: 4, attempt: 3, material: 3, discussion: 2, concept: 1,
 };
@@ -164,6 +171,7 @@ export function extractMaintenanceInputFromFlow(
     readonly accessEpochs?: ReadonlyMap<string, string>;
   },
 ): MaintenanceBuildInput {
+  snap = learningSnapshot(snap, meta.nowMs);
   const concepts: MaintenanceConceptInput[] = [];
   const edges: MaintenanceEdgeInput[] = [];
   const recentSignals: MaintenanceSignalInput[] = [];
@@ -224,9 +232,11 @@ export function extractMaintenanceInputFromFlow(
   for (const fact of snap.factsById.values()) {
     const { id, createdTick: tick } = fact;
     const data = asRecord(fact.data);
-    if (MATERIAL_TYPES.has(fact.type)) {
-      const excerpt = extractTextExcerpt(data) ?? cleanBounded(asRecord(data.extraction).text, 240);
-      addTextSignal(fact, 'material', cleanBounded(data.title, 120), excerpt);
+    if (fragmentTypes.includes(fact.type)) {
+      if (fact.type === 'activity.intakeDocument') continue;
+      const preview = fragmentPreview(data);
+      const excerpt = extractTextExcerpt(data) ?? cleanBounded(preview.text, 240);
+      addTextSignal(fact, 'material', cleanBounded(preview.title, 120), excerpt);
     } else if (fact.type === 'content.knowledgeEdge') {
       const edge = maintenanceEdge(data);
       if (edge) edges.push(edge);
@@ -306,7 +316,13 @@ export function chooseTextbookMaintenanceTarget(
   input: MaintenanceBuildInput,
   empty: boolean,
   goal?: TextbookLearningGoal,
+  stickyIds: ReadonlySet<string> = new Set(),
 ): TextbookMaintenanceTarget | undefined {
+  snap = learningSnapshot(snap, input.nowMs);
+  const recent = recentFlowFragments(snap, input.nowMs);
+  const olderMaterials = [...snap.factsById.values()].filter(f =>
+    fragmentTypes.includes(f.type) && f.type !== 'activity.intakeDocument' && !recentCapture(f.data, input.nowMs),
+  );
   const concepts = textbookMaintenanceTopics(input, goal);
   const cutoff = toBigIntTick(input.lastRunTick);
   const isNew = (id: string) => toBigIntTick(snap.factsById.get(id)?.createdTick) > cutoff;
@@ -323,33 +339,35 @@ export function chooseTextbookMaintenanceTarget(
     ];
     const associated = new Set([...(flow?.provenance ?? []), ...(flow?.graphNeighbors ?? [])].map(i => i.id));
     const lowerTitle = concept.title.toLocaleLowerCase();
-    const materials = [...snap.factsById.values()]
-      .filter(
-        f =>
-          MATERIAL_TYPES.has(f.type) &&
-          (associated.has(f.id) || trimmedStr(asRecord(f.data).title).toLocaleLowerCase().includes(lowerTitle)),
-      )
-      .map(f => f.id);
-    const pageId = input.textbookPages?.find(p => p.conceptIds.includes(concept.id))?.id;
+    const pages = input.textbookPages?.filter(p => p.conceptIds.includes(concept.id)) ?? [];
+    const draft = pages.find(p => !stickyIds.has(p.id) && asRecord(snap.factsById.get(p.id)?.data).sticky !== true);
+    const fresh = (recent.get(concept.id) ?? []).map(item => item.id);
+    // 自留页不接收归巢修订。没有新碎片时，保留原有的黄灯待审提议流程。
+    const pageId = draft?.id ?? (fresh.length ? undefined : pages[0]?.id);
+    const older = olderMaterials.filter(f =>
+      associated.has(f.id) || trimmedStr(asRecord(f.data).title).toLocaleLowerCase().includes(lowerTitle),
+    ).map(f => f.id);
+    const materials = [...fresh, ...older];
     const independentCount = new Set([...wrongAttempts.map(a => `paper:${a.paperId}`), ...materials]).size;
-    return { concept, mistakes, materials, independentCount, ...(pageId ? { pageId } : {}) };
+    return { concept, mistakes, materials, fresh, independentCount, pageId, protectedOnly: pages.length > 0 && !pageId };
   });
   if (empty && goal && concepts[0]) {
     const first = conceptSources[0]!;
     if (concepts[1] || first.independentCount >= 2) {
       return {
         title: first.concept.title,
-        ...bootstrapScope(snap, first.concept.id, concepts, [...first.mistakes, ...first.materials]),
+        ...bootstrapScope(snap, first.concept.id, concepts, [...first.fresh, ...first.mistakes, ...first.materials]),
         goalId: goal.id, goalRevision: goal.rev, reason: 'goal',
       };
     }
   }
   for (const reason of ['mistakes', 'material'] as const) {
-    for (const { concept, mistakes, materials, pageId } of conceptSources) {
+    for (const { concept, mistakes, materials, fresh, pageId, protectedOnly } of conceptSources) {
+      if (protectedOnly) continue;
       const evidence = reason === 'mistakes' ? mistakes : materials;
-      if (!evidence.some(isNew)) continue;
+      if (!evidence.some(isNew) && !(reason === 'material' && pageId && fresh.length)) continue;
       return {
-        title: concept.title, conceptIds: [concept.id], sourceIds: evidence.slice(0, 6), reason,
+        title: concept.title, conceptIds: [concept.id], sourceIds: [...new Set([...fresh, ...evidence])].slice(0, 6), reason,
         ...(goal ? { goalId: goal.id, goalRevision: goal.rev } : {}),
         ...(pageId ? { pageId } : {}),
       };
@@ -568,7 +586,9 @@ export function buildMaintenanceContext(input: MaintenanceBuildInput, options: M
     .filter(e => selectedIds.has(e.fromId) && selectedIds.has(e.toId))
     .sort((a, b) => a.fromId.localeCompare(b.fromId) || a.toId.localeCompare(b.toId) || a.kind.localeCompare(b.kind))
     .slice(0, 64);
-  const textbookPages = normalizedPages.slice(0, 12).map(({ id, title, excerpt, conceptIds }) => ({
+  const targetPage = input.textbookTarget?.pageId;
+  const ordered = normalizedPages.sort((a, b) => Number(b.id === targetPage) - Number(a.id === targetPage));
+  const textbookPages = ordered.slice(0, 12).map(({ id, title, excerpt, conceptIds }) => ({
     id, title, ...(excerpt ? { excerpt } : {}), conceptIds,
   }));
   return {

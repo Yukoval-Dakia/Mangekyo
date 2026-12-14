@@ -29,6 +29,8 @@ import workbookAppealGrade from '@mangekyo/module-learner/facts/workbook-appeal-
 import { readWorkbookAppealGrade } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import type { ExternalSourceGuardPort, ExternalSourceRecipient } from './context.ts';
 import { checkStudioExternalFact } from './external-source-host.ts';
+import { fragmentTypes } from '@mangekyo/module-content/views/recent-fragment-homing';
+import { permittedMaterialIds } from './learning-materials.ts';
 import { trySync } from './read-support.ts';
 
 export const authoringWitnesses = (snapshots: ReadonlyMap<string, FactSnapshot>, ids: Iterable<string>): AuthoringWitnessInput[] =>
@@ -57,6 +59,7 @@ async function checkExternalFact(
 }
 
 type RecordFlowOptions = {
+  learningAsOfMs?: number;
   workbookEvidence?: boolean | Awaited<ReturnType<typeof readConceptAttemptEvidence>>;
   purpose?: string;
   maySend?: ExternalSourceRecipient;
@@ -104,7 +107,10 @@ async function loadRecordFlow(
   ]);
   const suppressedErrorKeys = new Set<string>();
   const candidates: (typeof liveFacts)[number][] = [];
+  const materials = options.learningAsOfMs === undefined ? undefined
+    : await permittedMaterialIds(tx, liveFacts, options.learningAsOfMs, excludedIds);
   for (const row of liveFacts) {
+    if (materials && fragmentTypes.includes(row.type) && !materials.has(row.id)) continue;
     if (row.type === misconceptionType) {
       if (!excludedIds?.has(row.id)) continue;
       const item = trySync(() => contribution(row.data));

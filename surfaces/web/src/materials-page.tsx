@@ -22,7 +22,12 @@ const StudioTextbooks = lazy(() => import('./textbook/StudioTextbooks'));
 
 export type CiteToCompanion = (citation: CompanionCitation) => void;
 
-function formatGraphCitation(node: KnowledgeGraphNode): CompanionCitation {
+function formatGraphCitation(node: KnowledgeGraphNode, context?: 'homed'): CompanionCitation {
+  if (context === 'homed' && node.recentHomedFragments) {
+    const fragments = node.recentHomedFragments.items.map(item => `《${item.title}》${item.excerpt}`);
+    const text = [`请围绕「${node.title}」串讲近三天交入的学习碎片。`, ...fragments].join('\n');
+    return { title: node.title, text: text.slice(0, 3000), topic: '碎片串讲' };
+  }
   const { mastery, questions, textbooks, sources } = node;
   const lines = [
     `概念：${node.title}`,
@@ -146,7 +151,8 @@ export function MaterialsPage({
   onPracticeQuestion?: (payload: PracticeQuestionPayload) => void | Promise<void>;
   settings?: Settings | undefined;
 }) {
-  const handleGraphCite = useCallback((node: KnowledgeGraphNode) => onCiteToCompanion?.(formatGraphCitation(node)), [onCiteToCompanion]);
+  const handleGraphCite = useCallback((node: KnowledgeGraphNode, context?: 'homed') =>
+    onCiteToCompanion?.(formatGraphCitation(node, context)), [onCiteToCompanion]);
   const handleBankCite = useCallback(async (payload: CompanionCitationPayload) => {
     onCiteToCompanion?.(formatBankCitation(payload));
   }, [onCiteToCompanion]);
@@ -167,7 +173,7 @@ export function MaterialsPage({
       bankProps={{ onCiteToCompanion: handleBankCite, ...(onPracticeQuestion ? { onPracticeQuestion } : {}), onNavigate }}
       renderGraph={() => (
         <KnowledgeGraphView settings={settings} materials={materials} onNavigate={onNavigate} onCaptureMaterial={onCaptureMaterial}
-          onSelectQuestion={handleSelectQuestion} onCiteToCompanion={handleGraphCite}
+          onSelectQuestion={handleSelectQuestion} {...(onCiteToCompanion && { onCiteToCompanion: handleGraphCite })}
           initialMode={(tab ?? search.get('view')) === 'graph' ? 'graph' : 'list'}
           focusNodeId={search.get('focus') ?? search.get('concept')} />
       )}

@@ -139,7 +139,7 @@ export function ConceptDetailPanel({
   onIdeaSaved?: () => void;
   settings?: Settings | null | undefined; onNavigate?: ((href: string) => void) | undefined;
   onCaptureMaterial?: (() => void) | undefined; onSelectQuestion?: ((questionId: string) => void) | undefined;
-  onCiteToCompanion?: ((node: KnowledgeGraphNode) => void) | undefined;
+  onCiteToCompanion?: ((node: KnowledgeGraphNode, context?: 'homed') => void) | undefined;
   contrastPairs?: readonly ContrastPairView[]; shellStrip?: ShellStripView | null;
 }) {
   const relations = useMemo(() => relatedEdges(node.id, nodes, edges, pending), [node.id, nodes, edges, pending]);
@@ -254,6 +254,7 @@ export function ConceptDetailPanel({
     }
   };
 
+  const fragments = node.recentHomedFragments?.items;
   const paperReview = node.mastery.recentPaperReview;
   const provGroups: {
     key: string; href: string | undefined; title: string; tag: ReactNode; meta: ReactNode; correction?: ReactNode;
@@ -395,6 +396,35 @@ export function ConceptDetailPanel({
 
       {node.evolution?.mode !== 'compressed' && (
         <ResourceGroups node={node} onNavigate={onNavigate} onChange={onIdeaSaved} />
+      )}
+      {fragments && fragments.length >= 2 && (
+        <Disclosure variant="card" lazy summary={`近三天新交入的 ${fragments.length} 处碎片（已归巢）`}>
+          <ol className="kg-row-list">
+            {fragments.map(item => (
+              <li key={item.id}>
+                <a className="kg-row-link" href={item.href} onClick={e => handleInternalLinkClick(e, item.href, onNavigate)}>
+                  <span className="kg-resource-title">{item.title}</span>
+                  <span className="kg-row-meta">
+                    {item.kind} · <time dateTime={item.capturedAt}>{new Date(item.capturedAt).toLocaleString('zh-CN')}</time>
+                  </span>
+                  <Icon name="chevron" />
+                </a>
+                {item.excerpt && <p className="kg-muted">{item.excerpt}</p>}
+              </li>
+            ))}
+          </ol>
+          {node.textbooks.length > 0 && <p className="kg-muted">会用这些碎片新编一章，原有教材保留。</p>}
+          <div className="kg-actions">
+            <Button variant="text" size="sm" onClick={() => {
+              if (onCiteToCompanion) return onCiteToCompanion(node, 'homed');
+              const query = new URLSearchParams({ about: node.id, material: fragments[0]!.id });
+              for (const item of fragments.slice(1)) query.append('material', item.id);
+              navigateHref('/companion?' + query, onNavigate);
+            }}>让同伴串讲</Button>
+            <Button variant="tonal" size="sm" disabled={!!textbook.busy} loading={textbook.busy === 'full'}
+              onClick={() => void generateTextbook('full')}>{textbook.busy ? '正在编写…' : '并入活教材'}</Button>
+          </div>
+        </Disclosure>
       )}
       <ConceptTraces id={node.id} />
       <PastWorkContrastCard pairs={contrastPairs ?? []} {...(onSelectQuestion ? { onSelectQuestion } : {})} />

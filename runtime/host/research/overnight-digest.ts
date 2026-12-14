@@ -1,9 +1,12 @@
 import {
-  listEffectRows, readable, readCommandsLog, readFactRevHistory, snapshotFactReaders,
+  factId, listEffectRows, readable, readCommandsLog, readFactRevHistory, snapshotFactReaders,
   type CommandId, type Db, type ExternalSourceCheck, type FactId, type LearnerId, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
+import { isSourceFactId } from '@mangekyo/module-activity/views/source-values';
 import { OVERNIGHT_WINDOW_MS, undoOvernight } from '../core/decisions.ts';
 import { createExternalSourceReader, externalSourceReadScope } from '../core/external-source-host.ts';
+import { intakeIdFor } from '../core/identity.ts';
+import { conceptTeachingReader, openRecentFragments } from '../knowledge/recent-fragments.ts';
 import { currentResearchSettings } from '../knowledge/research-settings.ts';
 import { FACULTY_CRUISE_EFFECT_LABEL } from './faculty-orchestrator.ts';
 import { MAINTENANCE_CALL_LABEL, MAINTENANCE_LABEL } from './research-maintenance.ts';
@@ -54,7 +57,33 @@ const effectTimeMs = (result: unknown) => {
 };
 const valueTitle = (value: unknown) => (isRecord(value) && typeof value.title === 'string' ? value.title.trim().slice(0, 80) : '');
 
-/** 按效果对应的首版修订核对同伴署名和命令，再按当前授权读取标题。 */
+async function chapterBasis(
+  tx: ReadTransaction, check: ExternalSourceCheck, nowMs: number, at: number, page: unknown, cited: Set<string> | undefined,
+) {
+  const fallback = COPY.textbook.basis;
+  if (!cited?.size || !isRecord(page) || !Array.isArray(page.basis)) return fallback;
+  const sources = new Map<string, { rev: number; epoch: string }>();
+  for (const ref of page.basis) {
+    if (!isRecord(ref) || !isSourceFactId(ref.id) || !cited.has(ref.id)) continue;
+    if (typeof ref.rev === 'number' && typeof ref.epoch === 'string') sources.set(ref.id, { rev: ref.rev, epoch: ref.epoch });
+  }
+  if (!sources.size) return fallback;
+  const ids = [...sources.keys()].flatMap(id => [id, intakeIdFor(factId(id))]);
+  const reader = await conceptTeachingReader(tx, snapshotFactReaders(tx), check, 'storage', nowMs, ids);
+  const { facts, fragments } = await openRecentFragments(reader, nowMs);
+  const matches = fragments.filter(({ item }) => {
+    const ref = sources.get(item.id);
+    const fact = facts.get(item.id);
+    return ref && fact && fact.currentRev === ref.rev && fact.accessEpoch === ref.epoch && Date.parse(item.capturedAt) <= at;
+  });
+  const first = matches[0]?.item;
+  if (!first) return fallback;
+  const title = first.title.replace(/\s+/gu, ' ').slice(0, 60);
+  const more = matches.length > 1 ? `等 ${matches.length} 处学习碎片` : '';
+  return `结合你近三天交入的《${title}》${more}整理而成`;
+}
+
+/** 按效果对应的修订核对同伴署名和命令，再按当前授权读取标题。 */
 async function readOvernightOutcomes(
   tx: ReadTransaction, nowMs: number, check: ExternalSourceCheck, token?: CommandId,
 ) {
@@ -62,29 +91,45 @@ async function readOvernightOutcomes(
     labels: [TEXTBOOK_EFFECT, MAINTENANCE_LABEL], state: 'done', order: 'started_desc', limit: SCAN_LIMIT,
   });
   const chapters = new Map<string, number>();
+  const revisions = new Map<string, number>();
+  const citations = new Map<string, Set<string>>();
   const notes = new Map<string, number>();
   for (const effect of effects) {
     const at = effectTimeMs(effect.result);
     if (at === null || at < nowMs - OVERNIGHT_WINDOW_MS || at > nowMs) continue;
-    if (effect.label === TEXTBOOK_EFFECT) chapters.set(effect.ownerId, at);
-    else if (isRecord(effect.result) && typeof effect.result.prepNoteId === 'string') {
-      notes.set(effect.result.prepNoteId, at);
+    if (effect.label === TEXTBOOK_EFFECT) {
+      chapters.set(effect.ownerId, at);
+      if (isRecord(effect.result) && Array.isArray(effect.result.sourceIds)) {
+        citations.set(effect.ownerId, new Set(effect.result.sourceIds.filter((id): id is string => typeof id === 'string')));
+      }
+    } else if (isRecord(effect.result)) {
+      if (typeof effect.result.prepNoteId === 'string') notes.set(effect.result.prepNoteId, at);
+      const revision = effect.result.revisedChapter;
+      if (isRecord(revision) && typeof revision.commandId === 'string' && Array.isArray(revision.sourceIds)) {
+        revisions.set(revision.commandId, at);
+        citations.set(revision.commandId, new Set(revision.sourceIds.filter((id): id is string => typeof id === 'string')));
+      }
     }
   }
-  if (!chapters.size && !notes.size) return [];
+  if (!chapters.size && !notes.size && !revisions.size) return [];
   const first = { rev: 1, author: 'companion', kind: 'value' } as const;
-  const births = [
+  const changes = [
+    ...revisions.size ? await readFactRevHistory(tx, {
+      author: 'companion', kind: 'value', types: ['content.textbookPage'], commandIds: [...revisions.keys()],
+    }) : [],
     ...await readFactRevHistory(tx, { ...first, types: ['content.textbookPage'], commandIds: [...chapters.keys()] }),
     ...await readFactRevHistory(tx, { ...first, types: ['activity.workspaceEntry'], factIds: [...notes.keys()] }),
   ];
-  const ids = token ? [token] : births.map(row => row.commandId);
+  const ids = token ? [token] : changes.map(row => row.commandId);
   const commands = await readCommandsLog(tx, { ids, states: ['done'] });
   const types = new Map(commands.map(row => [row.id, row.type]));
-  const candidates = births.flatMap(row => {
+  const candidates = changes.flatMap(row => {
     const kind: OvernightOutcomeKind = row.factType === 'content.textbookPage' ? 'textbook' : 'prep_note';
-    const command = kind === 'textbook' ? 'content.createTextbookPage' : 'activity.saveWorkspaceEntry';
+    const revised = kind === 'textbook' && revisions.has(row.commandId) && row.rev > 1;
+    const command = revised ? 'content.reviseTextbookDraft'
+      : kind === 'textbook' ? 'content.createTextbookPage' : 'activity.saveWorkspaceEntry';
     if (types.get(row.commandId) !== command) return [];
-    const at = kind === 'textbook' ? chapters.get(row.commandId) : notes.get(row.factId);
+    const at = revised ? revisions.get(row.commandId) : kind === 'textbook' ? chapters.get(row.commandId) : notes.get(row.factId);
     return at === undefined ? [] : [{ row, kind, at }];
   });
   candidates.sort((a, b) => RANK[b.kind] - RANK[a.kind] || b.at - a.at);
@@ -94,13 +139,17 @@ async function readOvernightOutcomes(
   const outcomes: OvernightOutcome[] = [];
   for (const { row, kind, at } of candidates) {
     const id = row.factId;
+    if (outcomes.some(item => item.id === id)) continue;
     const fact = await readable(() => storage.fact(id, { mode: 'following' }));
     if (!fact) continue;
     const href = kind === 'textbook'
       ? `/textbooks/page#textbook=${encodeURIComponent(id)}`
       : `/materials/records/${encodeURIComponent(id)}`;
+    const basis = kind === 'textbook' && !token
+      ? await chapterBasis(tx, check, nowMs, at, fact.value, citations.get(row.commandId)) : COPY[kind].basis;
+    const did = revisions.has(row.commandId) ? '补充了一章活教材' : COPY[kind].did;
     outcomes.push({
-      id, kind, title: valueTitle(fact.value) || '一份学习记录', ...COPY[kind], href,
+      id, kind, title: valueTitle(fact.value) || '一份学习记录', did, basis, href,
       rev: row.rev, undoToken: row.commandId, changedAt: new Date(at).toISOString(),
     });
     if (outcomes.length === OVERNIGHT_DIGEST_LIMIT) break;
