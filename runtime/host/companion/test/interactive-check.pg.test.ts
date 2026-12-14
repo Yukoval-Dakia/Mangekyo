@@ -159,10 +159,11 @@ studioPgTest('MAN-377 历史和事件流区分截断、未确认调用和关闭�
     return sseResponse(responseFrame({ content: '先看 $Q' }, 'm-context', 'length') + 'data: [DONE]\n\n');
   }, true);
   try {
-    const path = '/api/sessions/' + await start('length-377');
+    const id = await start('length-377'), path = '/api/sessions/' + id;
     for (const [status, failureKind] of [['failed', 'length'], ['unknown', 'transport'], ['failed', 'workspace']]) {
       const { body } = await api('GET', path);
       expect(body).toMatchObject({ status, failureKind });
+      expect((await sessionMountPermissions(db, id)).unavailableTurnIds).toContain(body.currentTurnId);
       const frame = await (await fetch(origin + path + '/events', { signal: AbortSignal.timeout(3000) })).text();
       const terminal = JSON.parse(frame.match(/data: (.+)/)![1]!).session;
       expect(terminal).toMatchObject({ status, failureKind });

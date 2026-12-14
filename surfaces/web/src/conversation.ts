@@ -270,7 +270,19 @@ export function useConversation(caseId: string, active: boolean, initialSession?
   );
 
   useEffect(() => {
-    if (!active || !sessionId) return;
+    if (!sessionId) return;
+    const protect = (affected?: ReadonlySet<string>) => {
+      const current = stateRef.current.session;
+      if (current?.id !== sessionId) return;
+      invalidateReferences();
+      // A truncated reply can be the only turn and is not included in turns.
+      const ids = affected ?? [...current.turns.map(t => t.turnId), current.currentTurnId ?? undefined];
+      setProtectedIds(previous => new Set([...(previous ?? []), ...ids]));
+      if (current.status === 'ready') patchLive(CLEAR_STREAM);
+    };
+
+    // A closed lens still owns its DOM. Apply explicit invalidations but defer network reads until reopened.
+    if (!active) return subscribeDeletionWatermark(() => protect(), true);
     const controller = new AbortController();
     const baseline = stateRef.current.session?.id === sessionId ? stateRef.current.session : undefined;
     let batch: { id: string; turn: string; order?: Map<string, number>; frame: SessionEvent } | undefined;
@@ -278,7 +290,8 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     let didHydrate = Boolean(baseline);
     let readNumber = 0;
     let reading = false;
-    let missedUpdates = document.hidden || lastStream.current === sessionId;
+    // Restarting the effect to retry a read doesn't invalidate independent turns.
+    let missedUpdates = document.hidden;
 
     const frames = createFrameBatcher((hasReply, thinking) => {
       if (lifecycle.isClosed() || controller.signal.aborted) return;
@@ -329,16 +342,6 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       );
     };
 
-    const protect = (affected?: ReadonlySet<string>) => {
-      const current = stateRef.current.session;
-      if (current?.id !== sessionId) return;
-      invalidateReferences();
-      // A truncated reply can be the only turn and is not included in turns.
-      const ids = affected ?? [...current.turns.map(t => t.turnId), current.currentTurnId ?? undefined];
-      setProtectedIds(previous => new Set([...(previous ?? []), ...ids]));
-      if (current.status === 'ready') patchLive(CLEAR_STREAM);
-    };
-
     async function hydrate(mode: 'stream' | 'complete' | 'assessment' | 'access' | 'recheck', completed?: SessionEvent['session']) {
       if (mode === 'assessment' && reading) return;
       reading = true;
@@ -373,8 +376,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
         if (stale()) return;
         const status = error instanceof ApiError ? error.status : 0;
         if ((mode === 'access' || mode === 'recheck') && !TERMINAL_READ.has(status)) {
-          if (mode === 'recheck') protect();
-          patchUi({ problem: { source: 'read', message: '暂时无法核对对话依据，旧回复已隐藏。请重试。' } });
+          patchUi({ problem: { source: 'read', message: '暂时无法核对对话依据，请重试。' } });
         } else if (mode === 'complete' || TERMINAL_READ.has(status)) {
           if (TERMINAL_READ.has(status)) lifecycle.terminate();
           invalidate(status);

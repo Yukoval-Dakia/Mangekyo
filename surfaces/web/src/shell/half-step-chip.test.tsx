@@ -43,13 +43,15 @@ it('MAN-406 同一末轮复核历史，撤权覆盖迟到读取，失败不恢�
     interactionReceipts: [{ turnId: 't1', checkId: 'probe', state: 'submitted', promptSummary: '测验', answers: ['答案'] }] };
   const late = Promise.withResolvers<Session>();
   const denied: Turn = { ...turn, action: 'reply_unavailable', message: '撤回占位' };
-  const read = vi.fn().mockResolvedValueOnce(session).mockReturnValueOnce(late.promise)
+  const read = vi.fn().mockResolvedValueOnce(session).mockRejectedValueOnce(new Error()).mockRejectedValueOnce(new Error())
+    .mockRejectedValueOnce(new Error()).mockReturnValueOnce(late.promise)
     .mockRejectedValueOnce(new Error()).mockResolvedValue({ ...session, turns: [denied, next], interactionReceipts: [] });
   const sent = Promise.withResolvers<Session>();
   const api = vi.spyOn(transport, 'api').mockImplementation(url =>
     url.endsWith('/answers') ? sent.promise : url === '/sessions/s' ? read() : Promise.resolve({}));
   const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
-  const view = await mountComponent(<CompanionCorePane mode="page" settings={settings} initial={session} />);
+  const pane = (active: boolean) => <CompanionCorePane mode="page" settings={settings} initial={session} active={active} />;
+  const view = await mountComponent(pane(true));
   const rows = () => view.container.querySelectorAll('.chat-thread > li');
   const old = [...rows()[0]!.querySelectorAll('button')];
   const input = view.container.querySelector('textarea')!;
@@ -67,6 +69,14 @@ it('MAN-406 同一末轮复核历史，撤权覆盖迟到读取，失败不恢�
       data: JSON.stringify({ sessionId: 's', authorizedMountIds: [], unavailableTurnIds: ['t1'] }),
     })); });
     expect(rows()[0]!.textContent).not.toContain(turn.message);
+    expect(rows()[1]!.textContent).toContain(next.message);
+    await clickElement(view.container.querySelector('.m3-banner-actions button')!);
+    expect(rows()[1]!.textContent).toContain(next.message);
+    expect(rows()[0]!.textContent).not.toContain(turn.message);
+    await view.rerender(pane(false));
+    await view.rerender(pane(true));
+    expect(rows()[1]!.textContent).toContain(next.message);
+    await clickElement(view.container.querySelector('.m3-banner-actions button')!);
     expect(rows()[1]!.textContent).toContain(next.message);
     await act(async () => notifyAccessChange());
     expect(view.container.textContent).not.toContain(turn.message);
@@ -89,15 +99,19 @@ it('MAN-406 同一末轮复核历史，撤权覆盖迟到读取，失败不恢�
     await clickElement([...rows()[1]!.querySelectorAll('button')].at(-1)!);
     expect(write).toHaveBeenCalledWith(next.message);
     expect(input.value).toBe('草稿');
-    expect(read).toHaveBeenCalledTimes(5);
+    expect(read).toHaveBeenCalledTimes(8);
     expect(api.mock.calls.some(([, options]) => options?.method)).toBe(false);
     const copy = [...rows()[1]!.querySelectorAll('button')].at(-1)!;
     await act(async () => input.form!.requestSubmit());
     expect(api.mock.calls.filter(([url]) => url.endsWith('/answers'))).toHaveLength(1);
     await act(async () => { window.dispatchEvent(new Event('focus')); });
     await act(async () => sent.resolve({ ...session, turns: [denied, next], status: 'pending', currentTurnId: 't3' }));
-    expect(read).toHaveBeenCalledTimes(6);
+    expect(read).toHaveBeenCalledTimes(9);
     expect(copy.isConnected).toBe(true);
+    await view.rerender(pane(false));
+    await act(async () => notifyAccessChange());
+    expect(view.container.textContent).not.toContain(next.message);
+    expect(read).toHaveBeenCalledTimes(9);
   } finally { await view.unmount(); }
 });
 
