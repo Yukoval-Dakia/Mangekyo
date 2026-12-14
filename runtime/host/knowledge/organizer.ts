@@ -292,7 +292,7 @@ export function openOrganizer(
         undefined, new Date(restSettings.now),
       );
       const contentOrder = retrieval && retrievalContentOrder(candidates, retrieval);
-      const firstWeekArc = planning.firstWeekArc(graphSources);
+      const firstWeekArc = planning.firstWeekArc(graphSources, candidates);
       return {
         ...restSettings, observedThrough: snapshotTick, ...validate(todayDuration, durationParam),
         ...(goal ? { goal } : {}), rules: gatheredRules, candidates, firstWeekArc,

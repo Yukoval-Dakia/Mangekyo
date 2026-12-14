@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { planToday } from './derivers/today/schedule.ts';
-import type { PlanCandidate } from './views/today.ts';
+import { projectFirstWeekArc, type FirstWeekTrace } from './views/first-week-arc.ts';
+import { projectPendingCorrectionCandidates, type PlanCandidate } from './views/today.ts';
 import { buildTodayContinuity, resolveTodayHostView } from './views/today-extras.ts';
 
 const mk = (id: string, kind: PlanCandidate['kind'], minutes: number, extra?: Partial<PlanCandidate>): PlanCandidate => ({
@@ -19,6 +20,46 @@ const mk = (id: string, kind: PlanCandidate['kind'], minutes: number, extra?: Pa
 });
 
 describe('today builtin start and next-day continuity', () => {
+  it('MAN-375 boosts only the exact available day-two action and keeps unrelated reasons and order', () => {
+    const clock = { now: '2026-12-15T04:00:00Z', timeZone: 'Asia/Shanghai' };
+    const source = { kind: 'workbook', paperId: 'p', attemptId: 'a', itemId: 'q' } as const;
+    const trace: FirstWeekTrace = { id: 'a:q', at: '2026-12-14T04:00:00Z', title: '速度', outcome: 'partial',
+      conceptId: 'c', source, minutes: 7 };
+    const arc = (record: FirstWeekTrace) => projectFirstWeekArc({ ...clock, accountAgeDays: 1, traces: [record] });
+    const [review] = projectPendingCorrectionCandidates([{ paperId: 'p', paperRev: 1, attemptId: 'a', attemptRev: 1,
+      submittedAt: trace.at, title: '速度练习', items: [{ itemId: 'q', outcome: 'partial', corrected: false, source: 'attempt', evidenceRef: 'a@1' }] }]);
+    const concept = mk('concept:c@1', 'review', 6, { title: '速度', linkedQuestionCount: 2, open: { kind: 'activity', id: 'c', rev: 1 } });
+    const other = mk('concept:d@1', 'review', 5, { title: '平均速度', open: { kind: 'activity', id: 'd', rev: 1 }, information: 1 });
+    const base = { ...clock, candidates: [concept, other, review!], includeBuiltinPacks: false,
+      constraints: { budget_min: 15, locks: [], deadlines: [] } };
+    const firstWeekArc = arc(trace);
+    const items = planToday({ ...base, firstWeekArc }).items;
+    expect(items.map(i => i.candidate.id)).toEqual([review!.id, other.id, concept.id]);
+    expect(items[0]!.why[0]).toMatch(/7 分钟.*3 分钟回原卷订正/);
+    expect(items.slice(1).every(i => i.why[0] === i.candidate.reason)).toBe(true);
+    const noMatch = { ...base, candidates: [other, mk('p', 'review', 3), { ...concept, open: { kind: 'pack' as const, id: 'c', rev: 1 } }] };
+    for (const record of [trace, { id: 'missing', at: trace.at, title: trace.title, outcome: 'incorrect' as const }]) {
+      expect(planToday({ ...noMatch, firstWeekArc: arc(record) }).items).toEqual(planToday(noMatch).items);
+    }
+    const conceptOnly = arc({ id: 'x', at: trace.at, title: trace.title, conceptId: 'c', outcome: 'incorrect' });
+    const practice = planToday({ ...base, firstWeekArc: conceptOnly }).items[0]!;
+    expect(practice.candidate.id).toBe(concept.id);
+    expect(practice.why[0]).toMatch(/今天安排 6 分钟练习这个概念/);
+    expect(conceptOnly.active && conceptOnly.day2?.workMinutes).toBeUndefined();
+    expect(planToday({ ...base, firstWeekArc: arc({ ...trace, purpose: ['storage'] }) }).items).toEqual(planToday(base).items);
+    const constrained = planToday({ ...base, firstWeekArc, constraints: { ...base.constraints, budget_min: 5 },
+      rules: [{ kind: 'defer', until: '2026-12-16', activityId: review!.id }] });
+    expect(constrained.items.map(i => i.candidate.id)).toEqual([other.id]);
+    expect(constrained.items[0]?.why[0]).toBe(other.reason);
+    const locked = planToday({ ...base, firstWeekArc, constraints: { ...base.constraints, locks: [review!.id] } });
+    expect(locked.protectedItems).toEqual([review]);
+    const win = { ...trace, id: 'win', outcome: 'correct' as const, at: '2026-12-15T01:00:00Z' };
+    const later = (accountAgeDays: number, now: string) =>
+      projectFirstWeekArc({ ...clock, now, accountAgeDays, traces: [trace, win] });
+    expect(later(3, '2026-12-17T04:00:00Z')).toMatchObject({ day2: null, day4: { day: 4 } });
+    expect(later(6, '2026-12-20T04:00:00Z')).toMatchObject({ day2: null, day7: { day: 7 } });
+  });
+
   it('keeps balanced budgets with or without a goal and gives personal settings priority', () => {
     const settings = { now: '2026-12-14T01:00:00Z' };
     const goals = [{ id: 'g', text: '我的学习目标', status: 'active' as const }];

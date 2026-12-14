@@ -158,7 +158,7 @@ export type TodayFirstWeekArc = {
   readonly accountAgeDays?: number;
   readonly day2?: {
     readonly conceptTitle: string;
-    readonly workMinutes: number;
+    readonly workMinutes?: number;
     readonly memoryReason: string;
     readonly conceptId?: string;
     readonly href?: string;
