@@ -111,22 +111,22 @@ export function distinctMistakeCrystals(crystals: readonly TodayC5MistakeCrystal
 
 export function buildPocketCheatSheetData(input: PocketCheatSheetInput): PocketCheatSheetData {
   type RawItem = Omit<PocketCheatSheetItem, 'code'>;
-  const dedupe = (items: readonly RawItem[]) => {
+  const dedupe = (items: readonly RawItem[], byDetail = false) => {
     const titles = new Set<string>();
     const details = new Set<string>();
     return items.filter(item => {
       const title = textKey(item.title);
       const detail = textKey(item.detail);
-      if (titles.has(title) || details.has(detail)) return false;
+      if (titles.has(title) || (byDetail && details.has(detail))) return false;
       if (title) titles.add(title);
-      if (detail) details.add(detail);
+      if (byDetail && detail) details.add(detail);
       return true;
     });
   };
   const p1Raw = dedupe(distinctMistakeCrystals(input.mistakeCrystals).map(c => ({
     id: c.factId, title: c.conceptTitle?.trim().slice(0, 48) ?? '',
     detail: c.rule.trim().slice(0, 140), tag: '错因结晶',
-  }))).slice(0, 3).map((item, i) => ({
+  })), true).slice(0, 3).map((item, i) => ({
     ...item, id: item.id || `crystal-${i + 1}`, title: item.title || `错因 #${i + 1}`,
   }));
   const stableRaw: RawItem[] = uniqueTrimmed(input.examTaperTopics?.stableTopics).map((topic, i) => ({
@@ -149,9 +149,8 @@ export function buildPocketCheatSheetData(input: PocketCheatSheetInput): PocketC
     ...(input.minefields ?? []).map(m => ({
       id: m.id, title: m.title.trim().slice(0, 48), detail: m.detail.trim().slice(0, 140), tag: '避坑雷区' as const,
     })),
-    ...(input.playbookTips ?? [])
-      .filter(t => t.trim())
-      .map((t, i) => ({ id: `tip-${i + 1}`, title: `考前备忘 #${i + 1}`, detail: t.trim().slice(0, 140), tag: '学法备忘' as const })),
+    ...uniqueTrimmed(input.playbookTips)
+      .map((t, i) => ({ id: `tip-${i + 1}`, title: `考前备忘 #${i + 1}`, detail: t.slice(0, 140), tag: '学法备忘' as const })),
   ]).slice(0, 3);
   let seq = 0;
   const stamp = (items: readonly RawItem[]): PocketCheatSheetItem[] =>

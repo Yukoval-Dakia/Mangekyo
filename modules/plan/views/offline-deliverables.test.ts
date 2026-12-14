@@ -149,4 +149,16 @@ describe('MAN-338 考前错因按正文去重，口袋卡和通勤串讲保留�
     const sheet = buildPocketCheatSheetData({ day, mistakeCrystals });
     expect(sheet.panels[0].items.map(i => i.id)).toEqual(['a', 'e', 'f']);
   });
+
+  it('第二折保留多个无备注薄弱概念，不因默认提示相同被误去重', () => {
+    const sheet = buildPocketCheatSheetData({
+      day,
+      weakConcepts: [
+        { id: 'c1', title: '电磁感应' },
+        { id: 'c2', title: '动量守恒' },
+        { id: 'c3', title: '机械能守恒' },
+      ],
+    });
+    expect(sheet.panels[1].items.map(i => i.title)).toEqual(['电磁感应', '动量守恒', '机械能守恒']);
+  });
 });
