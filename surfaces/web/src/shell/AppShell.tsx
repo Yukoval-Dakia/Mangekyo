@@ -3,6 +3,7 @@ import {
   AUTH_REQUIRED_EVENT, AUTH_RESTORED_EVENT, isAuthRequired, remember, remembered, type Settings, type StudyAttachment,
 } from '../api';
 import type { CurrentObject } from '../current-record';
+import { subscribeDeletionWatermark } from '../deletion-watermark';
 import { Icon, Mark, type IconName } from '../icons';
 import { OfflineStatus } from '../offline-status';
 import { cloudAudioPlayer } from '../shared/cloud-tts';
@@ -18,7 +19,7 @@ import { CrisisSupportSheet } from './CrisisSupportSheet';
 import { HelpSheet } from './HelpSheet';
 import { AuthGate } from './AuthGate';
 import {
-  OPEN_DESK_LENS_EVENT, OPEN_PEN_SCRATCH_EVENT, UPDATE_SPOILER_SHIELD_EVENT,
+  companionReferenceInvalidated, OPEN_DESK_LENS_EVENT, OPEN_PEN_SCRATCH_EVENT, UPDATE_SPOILER_SHIELD_EVENT,
   type BacktraceLensPayload, type DeskLensSlot, type OpenDeskLensDetail, type SpoilerShieldState,
 } from './desk-lens-events';
 import { isPenScratchRoute, PenScratchLayer } from './PenScratchLayer';
@@ -96,6 +97,19 @@ export function AppShell({
   const [margin, setMargin] = useState<OpenDeskLensDetail['margin']>();
   const [lensMounted, setLensMounted] = useState(false);
   const [referenceRequest, setReferenceRequest] = useState<ReferenceRequest | undefined>(undefined);
+  useEffect(() => {
+    if (!referenceRequest?.returnAnchor && !referenceRequest?.recall) return;
+    const close = () => {
+      setReferenceRequest(undefined);
+      setDrawer(slot => slot === 'reference' ? 'none' : slot);
+    };
+    const unsubscribe = subscribeDeletionWatermark(close, true);
+    window.addEventListener(companionReferenceInvalidated.name, close);
+    return () => {
+      unsubscribe();
+      window.removeEventListener(companionReferenceInvalidated.name, close);
+    };
+  }, [referenceRequest]);
   const [backtracePayload, setBacktracePayload] = useState<BacktraceLensPayload | undefined>(undefined);
   const [explicitSpoilerShield, setExplicitSpoilerShield] = useState<SpoilerShieldState | undefined>(undefined);
   const [penScratchOpen, setPenScratchOpen] = useState(false);

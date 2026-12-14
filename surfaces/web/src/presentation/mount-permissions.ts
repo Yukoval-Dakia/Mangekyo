@@ -4,10 +4,14 @@ import { mountBatches, unresolved, type PartialMountPermissions } from './mount-
 export type MountPermissions = { sessionId: string; ids: ReadonlySet<string>; connection: symbol };
 const MOUNT_ID_RE = /^[A-Za-z0-9_-]{1,100}$/;
 
-function readIds(data: string, sessionId: string): (PartialMountPermissions & { authorizedMountIds: string[] }) | undefined {
+type PermissionFrame = PartialMountPermissions & { authorizedMountIds: string[]; unavailableTurnIds?: string[] };
+
+function readIds(data: string, sessionId: string): PermissionFrame | undefined {
   try {
     const msg = JSON.parse(data);
     if (msg?.sessionId === sessionId && Array.isArray(msg.authorizedMountIds) &&
+      (msg.unavailableTurnIds === undefined || (Array.isArray(msg.unavailableTurnIds) &&
+        msg.unavailableTurnIds.every((id: unknown) => typeof id === 'string'))) &&
       msg.authorizedMountIds.every((id: unknown) => typeof id === 'string' && MOUNT_ID_RE.test(id))) return msg;
   } catch { /* unreadable frame confirms no mounts */ }
   return undefined;
@@ -17,7 +21,7 @@ export function useMountPermissionsTracker(
   sessionId: string | null,
   active: boolean,
   known: (id: string) => string[],
-  onFrame: (sessionId: string, removed: string[], unknown: string[], ids: ReadonlySet<string>) => void,
+  onFrame: (sessionId: string, removed: string[], unknown: string[], ids: ReadonlySet<string>, unavailable?: string[]) => void,
 ) {
   const [confirmed, setConfirmed] = useState<MountPermissions>();
   const frame = useEffectEvent(onFrame);
@@ -60,7 +64,7 @@ export function useMountPermissionsTracker(
       const unknown = missing.filter((id) => unresolved(msg, id, covered));
       for (const id of removed) { grants.withdrawn.add(id); knownIds.delete(id); }
       for (const id of ids) { knownIds.add(id); covered.add(id); }
-      frame(watchedSession, removed, unknown, ids);
+      frame(watchedSession, removed, unknown, ids, msg.unavailableTurnIds);
       grants.previous = knownIds;
       setConfirmed({ sessionId: watchedSession, ids, connection });
     };

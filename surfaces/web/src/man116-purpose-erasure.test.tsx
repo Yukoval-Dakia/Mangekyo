@@ -2,6 +2,8 @@
 import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, setInputValue, type MountedHarness } from './__tests__/dom-harness.ts';
+import { subscribeDeletionWatermark } from './deletion-watermark';
+import { MaterialOriginal } from './intake';
 import { IntakeLearningConsent } from './IntakeLearningConsent.tsx';
 import { EraseOriginal, ErasureProgress } from './erasure.tsx';
 import { CompanionCorePane } from './shell/DeskLens.tsx';
@@ -75,6 +77,36 @@ const intakeReplies = (): void => {
     return json({ error: 'unhandled in test' }, 503);
   };
 };
+
+it('MAN-406 批注撤权和删除成功才通知授权订阅者，不触发删除水位', async () => {
+  const item = { annotationId: 'private-note', ref: 'source', kind: 'note', quote: 'fixture', factRev: 1, teaching: true };
+  let failed = true;
+  reply = (url, init) => {
+    if (url.endsWith('/materials/' + MATERIAL)) return json({ id: MATERIAL, title: 'sample', revision: 1, teaching: true, text: 'abc',
+      fullText: 'abc', original: { mediaType: 'text/plain' }, extraction: { status: 'ok', method: 'utf8', warnings: [] } });
+    if (url.includes('/bus/annotations?')) return json({ items: [item] });
+    return json({}, failed && init?.method === 'PUT' ? 409 : 200);
+  };
+  const view = await mountComponent(<MaterialOriginal id={MATERIAL} />);
+  const access = vi.fn(), deletion = vi.fn();
+  const off = subscribeDeletionWatermark(access, true), offDeletion = subscribeDeletionWatermark(deletion);
+  try {
+    const list = () => view.container.querySelector('.intake-annotation-list');
+    if (!list()) await clickElement([...view.container.querySelectorAll('.intake-details button')].at(-1)!);
+    await clickElement(list()!.querySelector('.text-button')!);
+    expect(access).not.toHaveBeenCalled();
+    failed = false;
+    await clickElement(list()!.querySelector('.text-button')!);
+    expect(access).toHaveBeenCalledTimes(1);
+    const token = localStorage.getItem('mangekyo:access-changed');
+    expect(token).toBeTruthy();
+    expect(token).not.toContain(item.annotationId);
+    await clickElement(list()!.querySelector('.intake-annotation-delete')!);
+    expect(access).toHaveBeenCalledTimes(2);
+    expect(localStorage.getItem('mangekyo:access-changed')).not.toBe(token);
+    expect(deletion).not.toHaveBeenCalled();
+  } finally { off(); offDeletion(); await view.unmount(); }
+});
 
 async function mountCapture(): Promise<{ view: MountedHarness; saved: UnifiedCaptureResult[] }> {
   intakeReplies();

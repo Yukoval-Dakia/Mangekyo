@@ -47,7 +47,8 @@ export const CoreTurnItem = memo(function CoreTurnItem(p: {
   const { hintRung, message, action } = p.turn;
   const paused = useContext(CarePauseContext).active;
   const label = hintRung === 1 ? '再多给半步' : '展开讲透';
-  const footer = !isCarePauseTurn(p.turn) && message?.trim() && (
+  const available = action !== 'reply_unavailable';
+  const footer = available && !isCarePauseTurn(p.turn) && message?.trim() && (
     <div className="companion-footnote-line">
       {p.onHint && action === 'companion_reply' && (hintRung === 1 || hintRung === 2) && (
         <button type="button" className="companion-half-step" onClick={() => p.onHint?.(label)}>{label}</button>
@@ -62,7 +63,7 @@ export const CoreTurnItem = memo(function CoreTurnItem(p: {
   );
   return (
     <ReadAloudPurposeContext.Provider value={p.turnOnly || isTurnOnlySession({ turn: p.turn }) ? 'turn_only' : undefined}>
-      <ReadReply.Provider value={p.variant === 'page'}>
+      <ReadReply.Provider value={available && p.variant === 'page'}>
         <ThreadTurn interactions={p.interactions} variant={p.variant} turn={p.turn} sessionId={p.sessionId} mounts={p.mounts}
           applySnapshot={p.applySnapshot} reload={p.reload} onNavigate={p.onNavigate}
           footer={<>

@@ -82,7 +82,7 @@ export function CompanionCorePane({
   const chat = useConversation(caseId, active, initial, false);
   const { session, sessionId, busy, streamingReply, interruptedReply, progressLabel, reconnecting } = chat;
   const preparing = initial ? initial.attachment?.mode === 'prepare' : prepare;
-  const shared = session?.attachment ?? initial?.attachment;
+  const shared = session?.attachment;
   const {
     route, reviewingRoute, loadingRoute, routeError, routeUnavailable, routeChanged, sendBlocked, reviewNewRoute, finishReview,
   } = useCompanionRoute(allSettings, {
