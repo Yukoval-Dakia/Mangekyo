@@ -5,7 +5,11 @@ const PRIVATE_PRESETS = new Set(['save_only', 'turn_only', 'turn-only', 'ephemer
 
 export type FirstWeekTraceFormat = 'visual' | 'lecture' | 'practice' | 'reading';
 export type FirstWeekOutcome = 'correct' | 'partial' | 'incorrect';
+type ReviewSource =
+  | { kind: 'workbook'; paperId: string; attemptId: string; itemId: string }
+  | { kind: 'material'; materialId: string };
 export type FirstWeekTrace = {
+  readonly source?: ReviewSource;
   readonly id: string;
   readonly at: string;
   readonly title: string;
@@ -23,7 +27,9 @@ export type FirstWeekTrace = {
 export type FirstWeekArcDay2 = {
   readonly day: 2;
   readonly conceptTitle: string;
-  readonly workMinutes: number;
+  readonly workMinutes?: number;
+  readonly source?: ReviewSource;
+  readonly nextPaper?: { id: string; rev: number };
   readonly memoryReason: string;
   readonly conceptId?: string;
   readonly href?: string;
@@ -119,15 +125,15 @@ function projectDay2(
     .sort((left, right) => Date.parse(right.at) - Date.parse(left.at) || left.id.localeCompare(right.id))[0];
   const title = pick ? cleanTitle(pick.conceptTitle ?? pick.title, 28) : '';
   if (!pick || !title) return null;
-  const workMinutes = pick.minutes !== undefined && pick.minutes > 0 ? Math.max(1, Math.round(pick.minutes)) : 3;
-  const memoryReason = sanitizeMirrorText(
-    `昨天你花 ${workMinutes} 分钟弄通了「${title}」，今天换一道同类题，1 分钟试手看它有没有留下来。`,
-  );
+  const workMinutes = pick.minutes !== undefined && Number.isFinite(pick.minutes) && pick.minutes > 0 ? pick.minutes : undefined;
+  const duration = workMinutes === undefined ? '' : workMinutes < 1 ? '（不到 1 分钟）' : `（约 ${Math.round(workMinutes)} 分钟）`;
+  const memoryReason = sanitizeMirrorText(`昨天的「${title}」${duration}值得再看一遍。`);
   const href = safeHref(pick.href);
   return {
     day: 2,
     conceptTitle: title,
-    workMinutes,
+    ...(workMinutes !== undefined ? { workMinutes } : {}),
+    ...(pick.source ? { source: pick.source } : {}),
     memoryReason,
     ...(pick.conceptId ? { conceptId: pick.conceptId } : {}),
     ...(href ? { href } : {}),

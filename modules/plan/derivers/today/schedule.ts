@@ -4,6 +4,7 @@ import { campaignWindow, examClock, isOneHandAllowed } from '../../views/campaig
 import {
   examTaperReviewTopics, orderedExams, permitsExamTaperSuggestion, taperForExam, type ExamTaperPolicy as ExamTaper,
 } from '../../views/exam-taper.ts';
+import type { FirstWeekArcDay2 } from '../../views/first-week-arc.ts';
 import { freshMaterialSummary, freshMaterialWindowDays, isFirstHourMaterial } from '../../views/fresh-materials.ts';
 import { hasActiveGoal } from '../../views/goal-values.ts';
 import { packCandidates } from '../../views/offline-pack.ts';
@@ -532,16 +533,6 @@ function rankCandidate(candidate: PlanCandidate, ctx: ScoringContext, tradeoffs:
   const info = candidate.information ?? (candidate.retention === undefined ? 0 : 4 * candidate.retention * (1 - candidate.retention));
   const why = [candidate.reason];
   let score = 20 + 30 * info + (1 - (candidate.retention ?? 1)) * 12;
-  const day2 = ctx.input.firstWeekArc?.active ? ctx.input.firstWeekArc.day2 : null;
-  if (day2) {
-    const hit = candidate.open?.id === day2.conceptId ||
-      candidate.topic.includes(day2.conceptTitle) ||
-      candidate.title.includes(day2.conceptTitle);
-    if (hit) {
-      score += 90;
-      why.unshift(day2.memoryReason);
-    }
-  }
   const add: AddScore = (delta, note) => {
     score += delta;
     if (note) why.push(note);
@@ -565,6 +556,32 @@ function rankCandidate(candidate: PlanCandidate, ctx: ScoringContext, tradeoffs:
     score,
     why,
   };
+}
+
+function prioritizeDay2(pool: Ranked[], day2: FirstWeekArcDay2, roam: boolean) {
+  const { source, conceptId, nextPaper } = day2;
+  const matches = pool.flatMap(item => {
+    const { candidate } = item;
+    const { open, pendingCorrection: correction, id } = candidate;
+    if (!id?.trim() || !open?.id?.trim() || candidate.focus || candidate.firstCut) return [];
+    if (source?.kind === 'material' && open.kind === 'material' && open.id === source.materialId && candidate.freshMaterial)
+      return [{ item, priority: 1, action: '回看原件' }];
+    if (open.kind !== 'activity') return [];
+    if (source?.kind === 'workbook' && source.paperId && source.attemptId && source.itemId) {
+      if (open.id === source.paperId && id === `correction:${open.id}@${open.rev}` && correction?.itemAttempts?.some(
+        row => row.attemptId === source.attemptId && row.itemId === source.itemId,
+      )) return [{ item, priority: 3, action: '回原卷订正' }];
+      if (conceptId && nextPaper && open.id !== source.paperId && open.id === nextPaper.id && open.rev === nextPaper.rev &&
+          id === `${open.id}@${open.rev}`) return [{ item, priority: 2, action: '换一道同类题练习' }];
+    }
+    if (!conceptId || open.id !== conceptId || id !== `concept:${conceptId}@${open.rev}`) return [];
+    const practice = !roam && (candidate.linkedQuestionCount ?? 0) > 0;
+    return [{ item, priority: 1, action: practice ? '练习这个概念' : '回顾这个概念' }];
+  }).sort((a, b) => b.priority - a.priority);
+  const first = matches[0];
+  if (!first || first.priority === matches[1]?.priority) return;
+  first.item.score += 90;
+  first.item.why.unshift(`${day2.memoryReason}今天安排 ${first.item.candidate.minutes} 分钟${first.action}。`);
 }
 
 function selectTodayItems(params: ScoringContext & {
@@ -599,6 +616,8 @@ function selectTodayItems(params: ScoringContext & {
   const practice = pool.filter(({ candidate }) => !candidate.freshMaterial && candidate.open?.kind !== 'material');
   const topMaterial = pool.filter(recent).sort((a, b) => b.score - a.score)[0];
   if (topMaterial) pool = pool.filter(item => !recent(item) || item === topMaterial);
+  const day2 = params.input.firstWeekArc?.active && params.input.firstWeekArc.day2;
+  if (day2) prioritizeDay2(pool, day2, params.roamActive);
   let selected = pick(pool);
   if (selected.length === 1 && recent(selected[0]!) && practice.length) {
     const alternative = pick(practice);
@@ -610,13 +629,7 @@ function selectTodayItems(params: ScoringContext & {
     }
   }
   const actions = ['defer', 'replace', 'rest', 'lock'] as const;
-  const day2Reason = params.input.firstWeekArc?.active ? params.input.firstWeekArc.day2?.memoryReason ?? null : null;
-  const day2Included = day2Reason !== null && selected.some(({ why }) => why.includes(day2Reason));
-  const suggested = selected.map(({ candidate, why }, index) => ({
-    candidate,
-    why: index === 0 && day2Reason && !day2Included ? [day2Reason, ...why] : why,
-    actions,
-  }));
+  const suggested = selected.map(({ candidate, why }) => ({ candidate, why, actions }));
   const items = params.input.reducedPressure ? [] : suggested;
   const reentryConstraint = reentryFirstDay ? {
     active: true as const,
@@ -734,9 +747,14 @@ export function planToday(input: TodayInput) {
     pendingProtectedCount: reservation.pendingProtected.length,
   });
   const weekArc = input.firstWeekArc?.active ? input.firstWeekArc : null;
+  let day2 = null;
+  if (weekArc?.day2) {
+    const { source: _source, nextPaper: _next, ...summary } = weekArc.day2;
+    day2 = summary;
+  }
   return {
     day,
-    firstWeekArc: weekArc ?? { active: false as const },
+    firstWeekArc: weekArc ? { ...weekArc, day2 } : { active: false as const },
     ...projectExamPlan(input, policy),
     returning,
     ...selection,

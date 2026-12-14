@@ -15,6 +15,45 @@ const numericQ = { id: 'q1', kind: 'numeric', prompt: '1 + 1 = ?', answer: 2, to
 const localTzParams = () => new URLSearchParams({ timeZone: new Date().getUTCHours() >= 12 ? 'America/Los_Angeles' : 'Asia/Tokyo' });
 const yesterday = () => new Date(Date.now() - 86_400_000).toISOString();
 
+studioPgTest('MAN-375 首周次日先开原卷订正，另有同概念不同题才换题', async db => {
+  const [activity, plan] = await loadStudioTestModules('activity', 'plan');
+  const organizer = openOrganizer(db, activity, plan, hooks);
+  const { send } = studioTestCommands(db, [activity], 'man375', 'storage');
+  const concept = stableId('man375-concept'), original = stableId('man375-paper'), next = stableId('man375-next');
+  const share = (id: string) => send('activity.setWorkspaceTeaching', id, { id, expectedRev: 1, enabled: true });
+  await send('activity.saveWorkspaceEntry', 'concept', {
+    id: concept, entry: { kind: 'concept', title: '加法', body: '合并数量', tags: [], links: [] }, basis: [],
+  });
+  await share(concept);
+  const save = async (id: string, prompt: string, savedAt: string) => {
+    await send('activity.saveWorkbookPaper', 'paper-' + id, { id, data: { title: prompt, materialId: null, savedAt,
+      questions: [{ ...numericQ, prompt, conceptIds: [concept] }] } });
+    await share(id);
+  };
+  await save(original, '1 + 1 = ?', yesterday());
+  const attempt = stableId('man375-attempt');
+  await send('activity.submitWorkbookAttempt', 'attempt', { id: attempt, data: {
+    paperId: original, requestId: 'man375-attempt', submittedAt: yesterday(), answers: { q1: '3' },
+  } });
+  await share(attempt);
+  await save(stableId('man375-copy'), '1 + 1 = ?', new Date().toISOString());
+  await save(next, '2 + 0 = ?', new Date().toISOString());
+  const checkTarget = async (id: string, action: string) => {
+    const { items } = await organizer.today(localTzParams());
+    const [target] = items;
+    expect(target?.candidate.open).toEqual({ kind: 'activity', id, rev: 2 });
+    expect(target?.why[0]).toContain(`3 分钟${action}`);
+    expect(items.slice(1).every(i => i.why[0] === i.candidate.reason)).toBe(true);
+    await expect(organizer.open(new URLSearchParams({ kind: 'activity', id, rev: '2' })))
+      .resolves.toMatchObject({ href: '/papers/' + id });
+  };
+  await checkTarget(original, '回原卷订正');
+  await send('activity.recordWorkbookCorrection', 'correct', {
+    id: stableId('man375-correction'), data: { paperId: original, attempt: { id: attempt, rev: 2 }, itemId: 'q1' },
+  });
+  await checkTarget(next, '换一道同类题');
+});
+
 studioPgTest('已提交试卷的未订正错题流向今天、订正后退场、照护暂停时诚实抑制', async db => {
   const [activity, plan, companion] = await loadStudioTestModules('activity', 'plan', 'companion');
   const gate = openCarePause(db, companion);

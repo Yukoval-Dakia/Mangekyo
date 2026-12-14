@@ -26,7 +26,7 @@ const matchesAny = (haystacks: readonly string[], term: string) => haystacks.som
 function conceptPractice({ title, masteryLevel, errorStageCount, linkedQuestionCount, remediated }: GraphConceptCandidateSource) {
   if (remediated && !errorStageCount) return {
     weak: false, kind: 'review' as const, title: `巩固练习：${title}`,
-    reason: '订正后已经做对了，再练一次会更稳',
+    reason: linkedQuestionCount > 0 ? '这里有过订正记录，可以再练一次' : '这里有过订正记录，可以回顾一下',
   };
   const weak = errorStageCount > 0 || masteryLevel === 'fragile';
   if (weak) return {

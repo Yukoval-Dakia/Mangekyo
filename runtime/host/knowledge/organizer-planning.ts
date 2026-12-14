@@ -174,6 +174,7 @@ export function openPlanningDay(
   const materials = new Map<string, FactSnapshot>();
   const paperById = new Map<string, FactSnapshot>();
   const attemptsById = new Map<string, FactSnapshot>();
+  const attemptedPapers = new Set<string>();
   const rollingDays = new Map<string, ReturnType<typeof emptyRollingLoadDay>>();
   const lastCompletedByTrack: Parameters<typeof collectTrackCompletionFromFact>[0] = {};
   let latestActivityAt: string | undefined;
@@ -201,7 +202,10 @@ export function openPlanningDay(
       const row = rollingDay(submittedDay);
       if (row) recordRollingAttempt(row, fact, submittedAt, restSettings.timeZone);
     }
-    if (fact.type === workbookAttemptType) attemptsById.set(fact.ref.id, fact);
+    if (fact.type === workbookAttemptType) {
+      attemptsById.set(fact.ref.id, fact);
+      attemptedPapers.add(workbookAttempt(fact.value).paperId);
+    }
     collectTrackCompletionFromFact(lastCompletedByTrack, fact.type, fact.value, dayOf);
     if (!submittedAt || submittedDay !== previousDay) return;
     const title = fact.type === workbookAttemptType
@@ -385,17 +389,18 @@ export function openPlanningDay(
       weekTraces.push(...retainedTraces);
       const readMountedItem = openMountedWorkbookItems(tx, createCommandReadContext(tx, storagePurpose));
       for (const fact of attemptsById.values()) {
-        if (!(await canTeachFact(fact))) continue;
+        if (held.has(fact.ref.id) || !(await canTeachFact(fact))) continue;
         const submittedAt = factSubmittedAt(fact.value);
         const attempt = submittedAt === undefined ? undefined : tryOr(() => workbookAttempt(fact.value));
         if (!attempt || submittedAt === undefined) continue;
+        const paper = paperById.get(attempt.paperId);
+        if (!paper || held.has(attempt.paperId) || !(await canTeachFact(paper))) continue;
         const questions = attempt.paper.questions;
         const attemptAssessments = assessments.get(fact.ref.id) ?? [];
         const appeals = await readWorkbookAppealGrades(storageRead, attempt.paperId, fact.ref, questions).catch(() => undefined);
-        const paper = paperById.get(attempt.paperId);
         const birth = await readActivitySubmissionBirth(tx, fact.ref, workbookAttemptType).catch(() => undefined);
         const cutoff = birth?.tick ?? snapshotTick;
-        const formal = paper && attempt.paperRev !== undefined && questions.some(q => q.kind === 'bank')
+        const formal = attempt.paperRev !== undefined && questions.some(q => q.kind === 'bank')
           ? await readSavedWorkbookAssessment(
             tx, { id: paper.ref.id, rev: attempt.paperRev }, fact, paper,
           ).catch(() => undefined)
@@ -417,7 +422,9 @@ export function openPlanningDay(
           });
         }
         for (const question of questions) {
-          if (held.has(fact.ref.id) || question.conceptIds?.some(id => held.has(id))) continue;
+          const errorKey = `${fact.ref.id}:${question.id}`;
+          if (question.conceptIds?.some(id => held.has(id)) || flowSnap.suppressedErrorKeys?.has(errorKey) ||
+              question.conceptIds?.some(id => flowSnap.suppressedErrorKeys?.has(`${id}:${errorKey}`))) continue;
           const fbResult = feedback.find(item => item.questionId === question.id)?.result;
           const rubricResult = fbResult === 'pending'
             ? attemptAssessments.find(item => item.questionId === question.id)?.verdict
@@ -437,7 +444,8 @@ export function openPlanningDay(
           const itemMs = pacingByItem.get(question.id);
           const itemMinutes = itemMs !== undefined && itemMs > 0 ? itemMs / 60_000 : (multi ? undefined : totalMinutes);
           const baseTrace: FirstWeekTrace = {
-            id: `${fact.ref.id}:${question.id}`,
+            source: { kind: 'workbook', paperId: attempt.paperId, attemptId: fact.ref.id, itemId: question.id },
+            id: errorKey,
             at: submittedAt,
             title: question.prompt.slice(0, 120),
             ...(question.conceptIds?.[0] ? { conceptId: question.conceptIds[0] } : {}),
@@ -457,6 +465,7 @@ export function openPlanningDay(
         const material = materials.get(source.id);
         if (!material || !source.redPenErrorCount || !(await canTeachFact(material))) continue;
         weekPainPoints.push({
+          source: { kind: 'material', materialId: source.id },
           id: `fresh:${source.id}`,
           at: source.savedAt,
           title: source.title,
@@ -546,32 +555,49 @@ export function openPlanningDay(
     return result.state === 'steady' ? undefined : result;
   }
 
-  function firstWeekArc(graphSources: ReturnType<typeof collectGraphConceptSources>) {
-    const conceptTitles = new Map(graphSources.map(source => [source.id, source.title]));
+  function firstWeekArc(graphSources: ReturnType<typeof collectGraphConceptSources>, candidates: readonly PlanCandidate[]) {
+    const conceptTitles = new Map(graphSources.filter(s => teachingConcept(flowSnap, s.id)).map(s => [s.id, s.title]));
     // Facts carry logical ticks, not wall-clock creation, so the first real trace anchors Day 1.
     const firstTraceAt = weekTraces.map(trace => trace.at).filter(at => Number.isFinite(Date.parse(at))).sort()[0];
     const firstTraceDay = firstTraceAt ? dayOf(firstTraceAt) : day;
     const accountAgeDays = Math.max(0, Math.round(
       (Date.parse(`${day}T00:00:00Z`) - Date.parse(`${firstTraceDay}T00:00:00Z`)) / 86_400_000,
     ));
-    const enrichTrace = (trace: FirstWeekTrace): FirstWeekTrace => ({
-      ...trace,
-      ...(trace.conceptId ? { conceptTitle: conceptTitles.get(trace.conceptId) ?? trace.title } : {}),
-    });
+    const enrichTrace = ({ conceptId, ...trace }: FirstWeekTrace): FirstWeekTrace => {
+      const conceptTitle = conceptId && conceptTitles.get(conceptId);
+      if (conceptTitle) return { ...trace, conceptId, conceptTitle };
+      // Keep distinct concept identities for the day-seven comparison, even without a readable title.
+      return accountAgeDays >= 6 && conceptId ? { ...trace, conceptId } : trace;
+    };
     const enrichedTraces = weekTraces.map(enrichTrace);
     const enrichedPain = weekPainPoints.map(enrichTrace);
     const painIds = new Set(enrichedPain.map(trace => trace.id));
-    return offline || paused
-      ? { active: false as const }
-      : projectFirstWeekArc({
-          accountAgeDays,
-          now: restSettings.now,
-          timeZone: restSettings.timeZone,
-          traces: enrichedTraces,
-          ...(enrichedPain.length
-            ? { painPoints: [...enrichedPain, ...enrichedTraces.filter(trace => !painIds.has(trace.id))] }
-            : {}),
-        });
+    if (offline || paused) return { active: false as const };
+    const arc = projectFirstWeekArc({
+      accountAgeDays, now: restSettings.now, timeZone: restSettings.timeZone, traces: enrichedTraces,
+      ...(enrichedPain.length ? { painPoints: [...enrichedPain, ...enrichedTraces.filter(trace => !painIds.has(trace.id))] } : {}),
+    });
+    if (!arc.active || !arc.day2 || arc.day2.source?.kind !== 'workbook' || !arc.day2.conceptId) return arc;
+    const { source, conceptId } = arc.day2;
+    const original = attemptsById.get(source.attemptId);
+    if (!original) return arc;
+    const attempt = workbookAttempt(original.value);
+    const priorPrompts = new Set(attempt.paper.questions.map(q => q.prompt.trim()));
+    // A linked question count cannot establish what the quick-paper picker will serve.
+    const alternatives = candidates.flatMap(({ id, open, state }) => {
+      if (state || open?.kind !== 'activity' || id !== `${open.id}@${open.rev}` || attemptedPapers.has(open.id)) return [];
+      const fact = paperById.get(open.id);
+      if (!fact || held.has(open.id) || !isTeaching(fact) || fact.ref.rev !== open.rev) return [];
+      const paper = workbookPaper(fact.value);
+      const [item] = paper.questions;
+      return paper.questions.length === 1 && item && !item.conceptIds?.some(id => held.has(id)) &&
+        item.conceptIds?.some(id => id === conceptId) &&
+        !priorPrompts.has(item.prompt.trim()) && Date.parse(paper.savedAt) > Date.parse(attempt.submittedAt) &&
+        Date.parse(paper.savedAt) <= Date.parse(restSettings.now) ? [fact.ref] : [];
+    });
+    if (alternatives.length !== 1) return arc;
+    const { id, rev } = alternatives[0]!;
+    return { ...arc, day2: { ...arc.day2, nextPaper: { id, rev } } };
   }
 
   return {
