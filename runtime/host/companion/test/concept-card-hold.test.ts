@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest';
 import { factId } from '@mangekyo/kernel/host-api';
+import { contribution, contributionId } from '@mangekyo/module-learner/views/misconception';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
+import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
 import { assembleTeachingContext, recallLearnerMemory } from '../../knowledge/learner-context.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
@@ -12,6 +14,60 @@ import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 
 type Overview = Awaited<ReturnType<ReturnType<typeof openTransparency>['memoryOverview']>>;
 const id = (key: string) => factId(stableId('man-335', key));
+
+it.each([1, 2])('MAN-340 暂缓概念只移除对应错题，恢复后重新计入（%i 道错题）', async count => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const modules = await loadStudioTestModules('activity', 'companion', 'learner', 'plan');
+    const [activity, companion, , plan] = modules;
+    const memory = openMemoryManagement(db, activity, companion);
+    const organizer = openOrganizer(db, activity, plan);
+    const workbook = openWorkbook(db, activity);
+    const a = id('a'), b = id('b');
+    const concepts = [a, b].slice(0, count);
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      for (const concept of concepts) {
+        await seedStudioFact(tx, tick, concept, 'content.knowledgeEntity', { kind: 'concept' }, ['storage']);
+      }
+    }));
+    const paper = await workbook.save({
+      requestId: 'man340-paper', title: '综合小测',
+      questions: concepts.map((concept, i) => ({
+        id: `q${i + 1}`, kind: 'exact', prompt: '写出结果', answers: ['正确'], conceptIds: [concept],
+      })),
+    });
+    const attempt = await workbook.submit(paper.id, {
+      requestId: 'man340-submit', answers: count === 1 ? { q1: '错' } : { q1: '错', q2: '错' },
+    });
+    const pending = async () => {
+      const today = await organizer.today(new URLSearchParams({ timeZone: 'UTC' }));
+      const all = [...today.items.map(item => item.candidate), ...today.protectedItems, ...today.alternatives];
+      return all.find(item => item.id === `correction:${paper.id}@1`)?.pendingCorrection?.itemIds;
+    };
+    const change = (target: string, action: 'hold' | 'unhold') =>
+      memory.manage(target, { action, requestId: `man340-${action}-${target}` });
+    const expected = count === 1 ? ['q1'] : ['q1', 'q2'];
+    expect(await pending()).toEqual(expected);
+    await change(a, 'hold');
+    if (count === 2) {
+      expect(await pending()).toEqual(['q2']);
+      await change(b, 'hold');
+    }
+    expect(await pending()).toBeUndefined();
+    await change(a, 'unhold');
+    if (count === 2) await change(b, 'unhold');
+    expect(await pending()).toEqual(expected);
+    if (count === 1) {
+      const target = contributionId(contribution({
+        origin: 'activity.workbookAttempt', itemId: 'q1', conceptId: a,
+        source: { id: attempt.attempts[0]!.id, rev: 1, accessEpoch: '0' },
+      }));
+      await change(target, 'hold');
+      expect(await pending()).toBeUndefined();
+      await change(target, 'unhold');
+      expect(await pending()).toEqual(['q1']);
+    }
+  }, { postgres: false });
+}, 30_000);
 
 it('MAN-335 概念脉络只持有可见事实，暂缓、恢复和验真撤回均走真实路由', { timeout: 30_000 }, async () => {
   await withLearnerDatabase(studioLearner, async db => {
@@ -159,6 +215,7 @@ it('MAN-335 概念脉络只持有可见事实，暂缓、恢复和验真撤回�
       expect(await thread(wrong)).toMatchObject({ holdTargetId: target, held: true, misconceptions: [{ held: true }] });
       expect(await thread(peer)).toMatchObject({ held: false });
       const heldContribToday = await todayState();
+      expect(heldContribToday.hasAttemptCorrection).toBe(true);
       expect(heldContribToday.wrongCandidate?.title ?? '').not.toContain('巩固薄弱概念');
       expect(heldContribToday.wrongCandidate?.reason ?? '').not.toContain('易错点');
       expect(heldContribToday.peerCandidate?.title).toBe('巩固薄弱概念：因变量');

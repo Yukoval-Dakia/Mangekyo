@@ -529,7 +529,7 @@ export function openOrganizer(
       const teaching = host.read(tx, purpose);
       const study = workbookStudyReaders(tx, storageRead, teaching);
       const [captures, vocab, words, assessments, visibleIntakePapers] = await Promise.all([
-        capturedPaperPlanning(pendingFacts, read),
+        capturedPaperPlanning(pendingFacts, read, held, flowSnap.neighborsById),
         nextVocabRehearsal(tx, teaching, day),
         readVocabSchedules(tx, restSettings.now).then(({ schedules }) =>
           readVocabPracticeWords(tx, study, storageRead, study.answer, day, schedules)),
@@ -661,7 +661,7 @@ export function openOrganizer(
       const contextHits = [texts, stems, titles.map(s => s.title).join('\n')].map(text => text.slice(0, 2000));
       const vocabRehearsal = projectVocabDeckPractice({ words, contextHits, day }) ?? (vocab && projectVocabRehearsal(vocab));
       const corrections = await collectPendingCorrectionSources(
-        pendingFacts.filter(f => !held.has(f.ref.id)), assessments, storageRead,
+        pendingFacts, assessments, storageRead, held, flowSnap.suppressedErrorKeys,
       );
       const pendingCorrections = [...projectPendingCorrectionCandidates(corrections), ...captures.pending];
       if (!offline) await projectCorrections(read, pendingCorrections, gatheredRules, flowSnap);
