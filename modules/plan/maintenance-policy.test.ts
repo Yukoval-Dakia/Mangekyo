@@ -93,7 +93,8 @@ describe('modules/plan/maintenance-policy (Track AO-2A)', () => {
     const context = buildMaintenanceContext(baseInput())!;
     const conceptUses = new Map([['c-err', 2, '5'], ['c-weak', 3, '6'], ['c-iso', 1, '1'], ['c-nosum', 1, '2'], ['c-solid', 4, '7']].map(([id, rev, accessEpoch]) => [id as string, { id: id as string, rev: rev as number, accessEpoch: accessEpoch as string }]));
     const noop = planMaintenanceActions({ shouldAct: false, rationale: '无需维护', suggestedEdges: [{ fromId: 'c-iso', toId: 'c-err', kind: 'prereq_of', rationale: 'ignored' }] }, context);
-    expect([noop.shouldAct, noop.edgeProposals]).toEqual([false, []]);
+    expect(noop.edgeProposals).toEqual([]);
+    expect(noop.questionGap?.id).toBe('c-err');
 
     const plan=planMaintenanceActions({shouldAct:true,rationale:'补齐孤立概念关系并生成薄弱复盘备课单',suggestedEdges:[{fromId:'ghost',toId:'c-err',kind:'prereq_of',rationale:'幻觉端点应丢弃'},{fromId:'c-err',toId:'c-err',kind:'related_to',rationale:'自环应丢弃'},{fromId:'c-solid',toId:'c-weak',kind:'prereq_of',rationale:'已有边应去重'},{fromId:'c-iso',toId:'c-err',kind:'prereq_of',rationale:'前置关系 1'},{fromId:'c-iso',toId:'c-weak',kind:'related_to',rationale:'相关关系 2'},{fromId:'c-weak',toId:'c-err',kind:'prereq_of',rationale:'前置关系 3'},{fromId:'c-nosum',toId:'c-iso',kind:'related_to',rationale:'超出 3 条上限应裁掉'},],suggestedPrepNote:{title:'力学错因专项备课',focusConceptIds:['c-weak','ghost','c-err','c-err'],summary:'聚焦建模阶段受力分析漏项',actionSteps:['先画隔离体受力图','复核正交分解方程']},},context,{conceptUses});
     expect([plan.shouldAct, plan.edgeProposals.length, plan.rejectedCount]).toEqual([true, 3, 5]);
@@ -357,4 +358,43 @@ it('MAN-129 新鲜碎片优先，已入教材不重复选，不触碰自留页�
   expect(chooseTextbookMaintenanceTarget(snap, flow, false)).toMatchObject({ pageId: 'page', sourceIds: ['fresh', 'old'] });
   expect(chooseTextbookMaintenanceTarget(snap, flow, false, undefined, new Set(['page']))).toBeUndefined();
   expect(flow.recentSignals.map(s => s.id)).not.toContain('private');
+});
+
+describe('MAN-272 教研维护从研判到行动', () => {
+  const page = { id: 'physics', title: '双杆', conceptIds: ['c-err'] };
+  const other = { id: 'biology', title: '免疫调节', conceptIds: ['c-solid'] };
+  const context = buildMaintenanceContext(baseInput({ textbookPages: [other, page] }))!;
+  const noop = { shouldAct: false, rationale: '无需维护', suggestedEdges: [] };
+
+  it('目标页优先于备课焦点，缺正文或整条增补时只提议', () => {
+    const textbookTarget = { ...other, pageId: other.id, reason: 'material' as const, sourceIds: [] };
+    const target = { ...context, textbookTarget };
+    const proposal = {
+      shouldAct: true, rationale: '双杆受力需复盘', suggestedEdges: [],
+      suggestedPrepNote: { title: '双杆', focusConceptIds: ['c-err'], summary: '检查速度差', actionSteps: ['画图'] },
+    };
+    expect(planMaintenanceActions(proposal, target).textbookUpdates).toMatchObject([{ pageId: other.id, forceProposal: true }]);
+    expect(planMaintenanceActions(noop, target).textbookUpdates).toMatchObject([{ pageId: other.id, forceProposal: true }]);
+    const inferred = planMaintenanceActions(proposal, context);
+    expect(inferred.textbookUpdates).toMatchObject([{
+      pageId: page.id, forceProposal: true, changeSummary: expect.stringContaining('建模'),
+      suggestedAddition: expect.stringContaining('检查速度差'),
+    }]);
+    const update = { pageId: page.id, changeSummary: '补充受力分析', rationale: '电流方向容易判错' };
+    const partial = planMaintenanceActions({ ...proposal, suggestedTextbookUpdates: [update] }, context);
+    expect(partial.textbookUpdates).toMatchObject([{
+      ...update, forceProposal: true, suggestedAddition: '补充受力分析 电流方向容易判错',
+    }]);
+    expect(planMaintenanceActions(proposal, target, { maxTextbookUpdates: 0 }).textbookUpdates).toEqual([]);
+    expect(planMaintenanceActions({ ...proposal, rationale: '补强 biology 页' }, context).textbookUpdates[0]?.pageId).toBe(other.id);
+  });
+
+  it('无对应页只对明确缺口补题，服从额度和停机', () => {
+    const weak = mkConcept('weak', { masteryLevel: 'fragile', linkedQuestionCount: 0 });
+    const input = { ...context, concepts: [weak], textbookPages: [other] };
+    expect(planMaintenanceActions(noop, input)).toMatchObject({ questionGap: weak, textbookUpdates: [] });
+    expect(planMaintenanceActions(noop, input, { maxQuestionDrafts: 0 }).shouldAct).toBe(false);
+    expect(planMaintenanceActions(noop, { ...input, concepts: [mkConcept('c-solid')] }).shouldAct).toBe(false);
+    expect(buildMaintenanceContext(baseInput({ carePaused: true }), { force: true })).toBeNull();
+  });
 });

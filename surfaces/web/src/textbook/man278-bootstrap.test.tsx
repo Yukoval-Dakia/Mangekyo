@@ -124,3 +124,34 @@ it('MAN-278 首批作业耗时超过轮询上限，仍在作业结束时刷新�
     expect(submissions).toBe(0);
   } finally { await view.unmount(); }
 });
+
+it('MAN-272 推荐主题生成失败后再次点击使用新请求标识', async () => {
+  const submitted: string[] = [];
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes('/api/textbooks?shelf=1')) return Response.json({
+      pages: [], enabled: true, hasLearningBasis: true, recommendedTopics: [{ id: 'physics', title: '双杆' }],
+    });
+    if (url.endsWith('/api/jobs') && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body));
+      if (body.kind !== 'textbook_generate') return Response.json({ job: { status: 'done', result: { ran: false } } });
+      submitted.push(body.requestId);
+      return Response.json({ job: {
+        status: 'failed', error: { code: 'effect_outcome_unknown', status: 409, message: '请重新试一次。' },
+      } });
+    }
+    return Response.json({ jobs: [] });
+  });
+  const view = await mountComponent(<StudioTextbooks editor={false} />);
+  try {
+    await flushMicrotasks(6);
+    for (let i = 0; i < 2; i++) {
+      await clickElement(Array.from(view.container.querySelectorAll('button')).find(b => b.textContent === '双杆')!);
+      await flushMicrotasks(6);
+    }
+    expect(submitted).toEqual([expect.any(String), expect.any(String)]);
+    expect(submitted[1]).not.toBe(submitted[0]);
+  } finally {
+    await view.unmount();
+  }
+});

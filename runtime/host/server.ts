@@ -51,7 +51,7 @@ import { systemHealthRoutePack } from './core/system-health.ts';
 import { systemReleaseRoutePack } from './core/system-release.ts';
 import {
   executeQuestionVerification, gardeningRoutePack, openIqdb, openLocalQuestionEffects, openOrganizer,
-  openRelationReview, openSilentGardening, openTextbook, parseAuthorRequest, parseTextbookGenerateRequest, type TextbookPulseHost,
+  openRelationReview, openSilentGardening, openTextbook, parseAuthorRequest, textbookGenerateHandler, type TextbookPulseHost,
 } from './knowledge/index.ts';
 import { currentResearchSettings, initialResearchSettings } from './knowledge/research-settings.ts';
 import { bindTtsCarePause } from './knowledge/tts-route.ts';
@@ -258,15 +258,7 @@ const durableJobs = openDurableJobs(db, {
   learner: studioLearner,
   handlers: {
     onboarding: { ...onboarding.durableHandler(), lane: 'user-async' },
-    textbook_generate: {
-      lane: 'user-async',
-      prepare: async input => ({ requestId: parseTextbookGenerateRequest(input).requestId, input }),
-      run: ctx => textbook.generate(
-        { ...ctx.input, requestId: ctx.requestId, learner: studioLearner },
-        ctx.signal,
-        stage => ctx.setStage(stage),
-      ),
-    },
+    textbook_generate: textbookGenerateHandler(db, textbook),
     iqdb_author: {
       lane: 'user-async',
       prepare: async input => ({ requestId: parseAuthorRequest(input).requestId, input }),

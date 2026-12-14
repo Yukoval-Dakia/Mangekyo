@@ -2,6 +2,7 @@ import { expect, vi } from 'vitest';
 import { factId, openDurableJobs } from '@mangekyo/kernel/host-api';
 import { assetType } from '@mangekyo/module-content/views/asset-contract';
 import { runWithActivityHeartbeat } from '../../../../executors/temporal/src/activity-heartbeat.ts';
+import { textbookGenerateHandler } from '../../knowledge/textbook-job.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
 import { mockProviderSettings } from '../../companion/test/fixtures/studio-config.ts';
 import { seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
@@ -45,17 +46,15 @@ for (const [route, provider] of Object.entries({ local, paid })) {
     });
     const jobs = openDurableJobs(db, {
       learner: studioLearner,
-      handlers: {
-        textbook_generate: {
-          lane: 'user-async',
-          run: ctx => textbook.generate({ ...ctx.input, requestId: ctx.requestId }, ctx.signal, ctx.setStage),
-        },
-      },
+      handlers: { textbook_generate: textbookGenerateHandler(db, textbook) },
     });
-    const job = await jobs.start('textbook_generate', { requestId: 'man290-textbook', conceptId, mode: 'full' });
+    const input = { requestId: 'man290-textbook', conceptId, mode: 'full' };
+    const start = () => jobs.start('textbook_generate', input);
+    const job = await start();
     const ref = job.executionRef!;
     await expect(attempt(1, () => jobs.executeByExecutionRef(ref, { signal: controller.signal }))).rejects.toThrow('worker interrupted');
     expect((await jobs.get(job.id))?.status).toBe('running');
+    expect((await start()).id).toBe(job.id);
     const retry = await attempt(2, () => jobs.executeByExecutionRef(ref, { signal: new AbortController().signal }));
     if (route === 'local') {
       expect(retry).toMatchObject({ status: 'done', result: { title: '楞次定律' } });
@@ -64,6 +63,14 @@ for (const [route, provider] of Object.entries({ local, paid })) {
       expect(retry).toMatchObject({ status: 'failed', error: { status: 409, code: 'effect_outcome_unknown' } });
       expect(retry?.error?.message).not.toMatch(/请求标识|扣费/);
       expect(calls).toHaveLength(1);
+      const [manual, duplicate] = await Promise.all([start(), start()]);
+      expect(manual.id).not.toBe(job.id);
+      expect(manual.requestId).not.toBe(job.requestId);
+      expect(duplicate.id).toBe(manual.id);
+      expect(await jobs.executeJob(manual.id)).toMatchObject({ status: 'done', result: { title: '楞次定律' } });
+      expect((await start()).id).toBe(manual.id);
+      expect(calls).toHaveLength(2);
+      expect(new Set(calls).size).toBe(2);
     }
   });
 }
