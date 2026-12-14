@@ -145,9 +145,20 @@ export function CompanionCorePane({
   const lastId = useRef<string | undefined>(initial?.id), appliedScratchRef = useRef('');
   const prompt = session?.status === 'pending' ? chat.prompt : undefined;
   const pending = busy || binding || scratchUi.sending || (session?.status === 'pending' && !prompt);
-  const { showJumpToLatest, scrollToBottom, pinToBottom } = useAutoScrollFeed(isPage
-    ? { threshold: 48, deps: [streamingReply, session?.turns.length] }
-    : { containerRef: scrollRef, active, threshold: 48, deps: [session?.turns.length, streamingReply, pending] });
+  const thread = useRef<HTMLOListElement>(null);
+  const pageFeed = useCallback(() => {
+    const composer = textarea.current?.form;
+    if (!composer) return;
+    const last = thread.current?.lastElementChild;
+    const message = last && [...last.querySelectorAll('.turn-message')].at(-1);
+    return {
+      feed: composer.parentElement, composer, header: composer.closest('.product-shell')?.querySelector('.app-top-bar'),
+      last, message: message?.lastElementChild ?? message,
+    };
+  }, []);
+  const { showJumpToLatest, scrollToBottom, pinToBottom } = useAutoScrollFeed({
+    ...(isPage ? { pageFeed } : { containerRef: scrollRef }), active, deps: [session?.turns.length, streamingReply, pending],
+  });
   useEffect(() => {
     if (!sessionId || sessionId === lastId.current) return;
     lastId.current = sessionId;
@@ -362,9 +373,8 @@ export function CompanionCorePane({
   const recipient = providerDisplayName(allSettings, route);
   const pickerLabel = pickedItems.length > 0 ? `已选 ${pickedItems.length} 项` : '选学习项';
   const sourceAsk = activeFocus?.sourceAsk;
-  // On narrow pages, laying out skipped turns mid-animation can move the bottom past the scroll target.
   const jump = <JumpToLatestButton visible={showJumpToLatest}
-    onClick={() => scrollToBottom(!isPage || window.matchMedia('(min-width: 600px)').matches)} />;
+    onClick={() => scrollToBottom(!isPage)} />;
   const threadContent = <>
     {sourceAsk && <SourceInquiry source={sourceAsk} busy={pending || fatalLock || Boolean(chat.retryOperation)}
       recipient={route?.accountRevision && !sendBlocked && !routeChanged ? recipient : null}
@@ -385,7 +395,7 @@ export function CompanionCorePane({
     {hasThread && (
       <>
         <FeynmanRibbon feynman={live} />
-        <ol className={isPage ? 'turns chat-thread' : 'drawer-thread'} data-purpose-mode={isTurnOnly ? 'turn_only' : undefined}>
+        <ol ref={thread} className={isPage ? 'turns chat-thread' : 'drawer-thread'} data-purpose-mode={isTurnOnly ? 'turn_only' : undefined}>
           {turns.map((turn, i) => (
             <CoreTurnItem closure={i === turns.length - 1 ? closure : undefined}
               interactions={turn.turnId && byTurn.has(turn.turnId) && <InteractionReceipts items={byTurn.get(turn.turnId)} />}

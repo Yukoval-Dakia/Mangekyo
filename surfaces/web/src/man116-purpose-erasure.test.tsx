@@ -151,6 +151,44 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     await view.unmount();
   });
 
+  it('MAN-380 回到当前末轮，未滚到可读位置时保留按钮，不提交草稿', async () => {
+    const pane = createElement(CompanionCorePane, { mode: 'page', settings, initial: {
+      id: MATERIAL, caseId: 'companion', currentTurnId: 't1', status: 'ready',
+      turns: [{ turnId: 't1', action: 'companion_reply', message: '末句', model: 'm', reads: [], evidenceIds: [], rationale: '' }],
+    } });
+    const view = await mountComponent(<div className="product-shell"><header className="app-top-bar" />{pane}</div>);
+    await setInputValue(view.container.querySelector('textarea')!, '草稿');
+    const form = view.container.querySelector('form')!;
+    const jump = () => form.querySelector('.m3-jump-latest');
+    const scroll = () => act(async () => { window.dispatchEvent(new Event('scroll')); });
+    const move = vi.spyOn(window, 'scrollBy').mockImplementation(() => {});
+    const bottom = window.innerHeight - 200;
+    let end = bottom + 350;
+    vi.spyOn(view.container.querySelector('header')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 320, 60));
+    const composer = vi.spyOn(form, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, bottom, 320, 200));
+    vi.spyOn(view.container.querySelector('.turn')!, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, end));
+    vi.spyOn(view.container.querySelector('.turn-message p')!, 'getBoundingClientRect')
+      .mockImplementation(() => new DOMRect(0, end - 80, 320, 24));
+    await scroll();
+    await clickElement(jump()!);
+    expect(move).toHaveBeenCalledWith(0, 350);
+    expect(jump()).toBeTruthy();
+    end = bottom;
+    await scroll();
+    expect(jump()).toBeNull();
+    end = 120;
+    await scroll();
+    await clickElement(jump()!);
+    expect(move).toHaveBeenLastCalledWith(0, 120 - bottom);
+    composer.mockReturnValue(new DOMRect(0, 130, 320, window.innerHeight - 130));
+    await clickElement(jump()!);
+    const lineTop = end - 80 - move.mock.lastCall![1]!;
+    expect(lineTop).toBeGreaterThanOrEqual(60);
+    expect(lineTop + 24).toBeLessThanOrEqual(130);
+    expect(fetchLog.some(call => call.url.endsWith('/answers'))).toBe(false);
+    await view.unmount();
+  });
+
   it('同伴：零 <select>，默认 save_only；只聊这一轮激活虚线态并以 mcpGrants=[] 真实发送', async () => {
     intakeReplies();
     const intake = reply;
@@ -173,7 +211,6 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     await setInputValue(view.container.querySelector('textarea')!, '这道题我卡在哪一步？');
     const height = vi.spyOn(document.documentElement, 'scrollHeight', 'get').mockReturnValue(3000);
     await act(async () => { window.dispatchEvent(new Event('scroll')); });
-    await clickElement(form().querySelector('.m3-jump-latest')!);
     expect(form().querySelector('.m3-jump-latest')).toBeNull();
     expect(posted).toHaveLength(0);
     height.mockRestore();
