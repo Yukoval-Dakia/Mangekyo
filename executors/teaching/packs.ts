@@ -2,6 +2,7 @@ import { lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { mkxPromptSlots, parseMkx } from '@mangekyo/presentation-runtime/mkx';
 import { parseSkillMarkdown } from '@mangekyo/contracts/skill-spec';
 import type { SkillRegistry } from '@mangekyo/executor-agent-platform';
 import { approvedPackImage, resolveCodeSandboxRunner, type CodeSandboxRunRequest } from '@mangekyo/executor-code-sandbox';
@@ -103,11 +104,20 @@ export function loadPacks(env: NodeJS.ProcessEnv) {
     key: p.id + '/' + preset.id, preset, fastPass: p.fastPassPresets.filter(f => 'prompt' in f).find(f => f.prompt === preset.id),
   })));
   const policy = rubrics.length ? '\n本学科的考纲约束与量规（不可放宽，未知项不得计分）：' + JSON.stringify(rubrics) : '';
+  const previews = presets.map(({ preset, key, fastPass }) => {
+    const source = expandPreset(preset);
+    const preview = preset.fallback + '\n' + source;
+    if (preset.mode !== 'prompt') return preview;
+    const slots = fastPass
+      ? [{ slotId: fastPass.slotId, schemaVersion: '1', fields: [{ path: '', kind: fastPass.expected.kind }] }]
+      : mkxPromptSlots(parseMkx(source, { mode: 'prompt' }));
+    return 'ask_learner promptMkx=@pack/' + key + ' slots=' + JSON.stringify(slots) + ' 预设勿传 check。\n' + preview;
+  });
   const guidance = [policy, ...skills.map(s => s.document.frontmatter.description),
-    ...presets.map(p => p.preset.fallback + expandPreset(p.preset)), JSON.stringify(numeric)];
+    ...previews, JSON.stringify(numeric)];
   if (Buffer.byteLength(guidance.join('\n')) > 32768) throw Error('Oversize pack guidance');
   return {
-    packs, connectors, tools, recipes, presets, policy, numeric,
+    packs, connectors, tools, recipes, presets, policy, numeric, previews,
     calculatorAllowed: !rubrics.some(r => r.calculatorAllowed === false),
     strictPrecision: rubrics.some(r => r.significantFiguresStrict),
     register(registry: SkillRegistry, scope: 'companion' | 'background', only?: string) {
@@ -148,13 +158,19 @@ export function gradingParameters(evaluator: string, raw: Record<string, unknown
   return parameters;
 }
 
+export class PackPromptError extends Error {
+  constructor(readonly issue: 'unknown' | 'sealed') {
+    super(issue === 'unknown' ? 'Unknown pack prompt' : 'Preset checks are sealed');
+  }
+}
+
 export function packPrompt(args: Record<string, unknown>, catalog = activePacks) {
   const entry = catalog.presets.find(p => p.preset.mode === 'prompt' && '@pack/' + p.key === args.promptMkx);
   if (!entry) {
-    if (typeof args.promptMkx === 'string' && args.promptMkx.startsWith('@pack/')) throw Error('Unknown pack prompt');
+    if (typeof args.promptMkx === 'string' && args.promptMkx.startsWith('@pack/')) throw new PackPromptError('unknown');
     return args;
   }
-  if (args.check !== undefined) throw Error('Preset checks are sealed');
+  if (args.check !== undefined) throw new PackPromptError('sealed');
   const fp = entry.fastPass;
   return {
     ...args, promptMkx: expandPreset(entry.preset), fallback: entry.preset.fallback,
@@ -165,8 +181,5 @@ export function packPrompt(args: Record<string, unknown>, catalog = activePacks)
 }
 
 export function packGuidance(catalog = activePacks) {
-  const presets = catalog.presets.map(({ preset, key }) => preset.mode === 'prompt'
-    ? 'ask_learner promptMkx=@pack/' + key + ' ' + preset.fallback + '\n' + expandPreset(preset)
-    : preset.fallback + '\n' + expandPreset(preset));
-  return catalog.policy + (presets.length ? '\n可选图解与追问模板：\n' + presets.join('\n') : '');
+  return catalog.policy + (catalog.previews.length ? '\n可选图解与追问模板：\n' + catalog.previews.join('\n') : '');
 }

@@ -14,4 +14,4 @@ export {
 } from './fallback.ts';
 export { SIM_CHANNEL, simBindings, simPatch } from './sim.ts';
 export { SIM_SHELL } from './sim-shell.ts';
-export { forbiddenMkxAssessmentText, validateMkxAssessmentBindings } from './assessment.ts';
+export { forbiddenMkxAssessmentText, mkxPromptSlots, validateMkxAssessmentBindings } from './assessment.ts';

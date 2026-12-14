@@ -1,6 +1,8 @@
-import { expect, it } from 'vitest';
-import type { PendingTurn } from '@mangekyo/executor-agent-platform';
-import { witnessedColdProbe } from '../interactions.ts';
+import { afterAll, expect, it, vi } from 'vitest';
+import { createToolResultArchive, validateToolSpecArgs, type PendingTurn } from '@mangekyo/executor-agent-platform';
+import { type Db, stableId } from '@mangekyo/kernel/host-api';
+import { evaluateResponse, parseLearnerPrompt } from '@mangekyo/module-activity/views/interactive-check';
+import { learnerInteraction, witnessedColdProbe } from '../interactions.ts';
 
 it('冷测只接受服务端检查点所见的首轮唯一调用，有讲解、前置工具或压缩历史即降级', () => {
   const cold = (state: object, position = 0) => witnessedColdProbe({ position, state: {
@@ -13,4 +15,79 @@ it('冷测只接受服务端检查点所见的首轮唯一调用，有讲解、�
     { messages: [{ role: 'tool', content: '答案' }, { role: 'assistant', content: '' }] }]) {
     expect(cold(state)).toBe(false);
   }
+});
+
+vi.hoisted(() => vi.stubEnv('MANGEKYO_PACK_DISCIPLINE', 'academic-paper-reading'));
+afterAll(() => vi.unstubAllEnvs());
+
+const db = { snapshot: (_scope: unknown, run: (tx: object) => unknown) => run({}) } as Db;
+const turn = stableId('man-345');
+const interaction = () => learnerInteraction(db, turn, turn, false, false);
+const context = { round: 0, step: 1, callId: 'ask', priorRead: Promise.resolve(), archive: createToolResultArchive() };
+const slots = (path?: unknown, kind = 'text') => [{ slotId: 's', fields: [{ kind, ...(path !== undefined && { path }) }] }];
+const value = { kind: 'text', value: '私有样本' };
+const args = {
+  promptMkx: '<InputSlot bindSlot="s" inputKind="text"/>', fallback: '请给出一个例子。', intent: 'micro_check',
+  slots: slots(), check: { evaluator: 'discrete', criteria: [{ slotId: 's', value }] },
+};
+
+it('MAN-345 工具示例可直接调用，省略路径和版本时保存规范检查点，不改写原参数', async () => {
+  const agent = interaction();
+  const { tool } = agent;
+  const example = JSON.parse(tool.description.split('\n').at(-1)!);
+  expect(tool.maxCallsPerTurn).toBe(2);
+  expect(validateToolSpecArgs(tool, example)).toBeNull();
+  expect(await tool.execute(example, context)).toMatchObject({ kind: 'suspended', checkpoint: example });
+  const original = structuredClone(args);
+  expect(validateToolSpecArgs(tool, args)).toBeNull();
+  agent.bindState(() => ({ round: 1 }));
+  const answers = [{ slotId: 's', path: '', value }];
+  const canonical = { ...args, slots: [{ ...slots('')[0], schemaVersion: '1' }], check: { ...args.check, criteria: answers } };
+  expect(await tool.execute(args, context)).toEqual(expect.objectContaining({
+    kind: 'suspended', checkpoint: { prompt: canonical, turnState: { round: 1 } },
+  }));
+  expect(args).toEqual(original);
+  expect(evaluateResponse(parseLearnerPrompt(canonical), { answers }).outcome).toBe('correct');
+});
+
+it('显式 bindPath 与字段和核验严格匹配，保留 RFC 6901 转义', async () => {
+  const path = '/a~1b/~0';
+  const promptMkx = '<InputSlot bindSlot="s" bindPath="/a~1b/~0" inputKind="text"/>';
+  const check = { evaluator: 'discrete', criteria: [{ slotId: 's', path, value }] };
+  const result = await interaction().tool.execute({ ...args, promptMkx, check, slots: slots(path) }, context);
+  expect(result).toMatchObject({ kind: 'suspended', checkpoint: { slots: slots(path), check } });
+});
+
+it.each([
+  [{ slots: slots('value') }, 'slots[].fields[].path', /path: "".*JSON Pointer/],
+  [{ slots: slots('/bad~2') }, 'slots[].fields[].path', /JSON Pointer/],
+  [{ slots: slots(null) }, 'slots[].fields[].path', /JSON Pointer/],
+  [{ slots: slots('/value') }, 'slots', /bindPath.*path: ""/],
+  [{ slots: slots('', 'numeric') }, 'slots', /bindSlot.*kind/],
+  [{ slots: [...slots(), { slotId: 'x', fields: [{ kind: 'text' }] }] }, 'slots', /bindPath/],
+  [{ check: { ...args.check, criteria: [{ slotId: 's', path: 'value', value }] } }, 'check.criteria[].path', /JSON Pointer/],
+  [{ check: { ...args.check, criteria: [{ slotId: 's', path: '/x', value }] } }, 'check', /criteria.*path/],
+  [{ check: { evaluator: 'none', criteria: [{ slotId: 's', path: '/x', value }] } }, 'check', /criteria.*path/],
+  [{ promptMkx: '<InputSlot bindSlot="s" inputKind="私有样本"/>' }, 'promptMkx', /属性/],
+  [{ promptMkx: '<InputSlot' }, 'promptMkx', /闭合/],
+  [{ promptMkx: '答案：私有样本' + args.promptMkx }, 'promptMkx', /移除答案/],
+  [{ fallback: '<Card>私有样本</Card>' }, 'fallback', /纯文本/],
+  [{ conceptIds: ['私有样本'] }, 'conceptIds', /授权.*暂缓.*省略/],
+  [{ promptMkx: '@pack/私有样本' }, 'promptMkx', /未找到/],
+  [{ promptMkx: '@pack/academic-paper-reading/claim-probe' }, 'check', /不可自带 check/],
+] as const)('MAN-345 只给出可修复的脱敏提示 %#', async (changes, field, hint) => {
+  const result = await interaction().tool.execute({ ...args, ...changes }, context);
+  if (typeof result === 'string' || !('content' in result)) throw Error('Expected invalid_args');
+  expect(result.isError).toBe(true);
+  expect(JSON.parse(result.content)).toMatchObject({ ok: false, code: 'invalid_args', field, message: expect.stringMatching(hint) });
+  expect(result.content).not.toContain('私有样本');
+});
+
+it('挂起期间的内部错误不回显原文，也不误导模型修改参数', async () => {
+  const agent = interaction();
+  agent.bindState(() => { throw Error('私有样本'); });
+  const result = await agent.tool.execute(args, context);
+  if (typeof result === 'string' || !('content' in result)) throw Error('Expected execution_failed');
+  expect(JSON.parse(result.content)).toMatchObject({ ok: false, code: 'execution_failed' });
+  expect(result.content).not.toContain('私有样本');
 });

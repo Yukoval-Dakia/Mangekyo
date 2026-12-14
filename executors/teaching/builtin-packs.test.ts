@@ -77,3 +77,12 @@ it.each([science, reading])('%s 全量模板展开后可呈现且无剧透，量
   const raw = { expected: 2, tolerance: 0 };
   expect(gradingParameters('numeric-equivalence@1', raw, catalog)).toEqual(id === science ? undefined : raw);
 });
+
+it.each([
+  [science, 'ray-probe', 'axis'], [reading, 'claim-probe', 'claim'], [reading, 'challenge', 'alternative'],
+])('MAN-345 %s/%s 提示完整公开作答声明，不带核验内容', (id, template, slotId) => {
+  const guidance = packGuidance(load(id));
+  const signature = JSON.stringify([{ slotId, schemaVersion: '1', fields: [{ path: '', kind: 'text' }] }]);
+  expect(guidance).toContain('ask_learner promptMkx=@pack/' + id + '/' + template + ' slots=' + signature + ' 预设勿传 check');
+  expect(guidance).not.toMatch(/"expected"|"criteria"/);
+});

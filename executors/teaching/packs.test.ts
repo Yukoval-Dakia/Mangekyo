@@ -174,3 +174,14 @@ it('管理员可追加不同包、按标识整包覆盖，异学科同名包不�
   writeFileSync(join(dir, 'other/mangekyo-pack.yaml'), JSON.stringify(override));
   expect(() => loadPacks(config)).toThrow('Duplicate pack declaration');
 });
+
+it('MAN-345 无预设核验时按嵌套控件生成可直接使用的 slots，保留显式路径', () => {
+  const source = '<Stack><InputSlot bindSlot="r" inputKind="numeric" bindPath="/n"/>' +
+    '<InputSlot bindSlot="r" inputKind="text"/></Stack>';
+  install({ mkxPresets: [{ ...diagram, mode: 'prompt', source }] });
+  const guidance = packGuidance(loadPacks(env));
+  const slots = [{ slotId: 'r', schemaVersion: '1', fields: [{ path: '/n', kind: 'numeric' }, { path: '', kind: 'text' }] }];
+  expect(guidance).toContain('ask_learner promptMkx=@pack/lab/plot slots=' + JSON.stringify(slots));
+  expect(guidance).toContain('勿传 check');
+  expect(guidance).toContain(source);
+});

@@ -1,5 +1,7 @@
 import { expect, vi } from 'vitest';
 import { acknowledgeStartedWork, relayPending } from '../../../../kernel/src/work/index.ts';
+import { createToolResultArchive } from '@mangekyo/executor-agent-platform';
+import { learnerInteraction } from '../interactions.ts';
 import { createAgentCheckpointStore } from '@mangekyo/kernel/host-api';
 import { responseFrame, sseResponse, toolCall } from '../../../../executors/teaching/test/chat.ts';
 import { learningToolsMethod, stableId, studioLearner } from '../../core/identity.ts';
@@ -11,7 +13,7 @@ import { listenForSessionEvents, prepareSessionEvents } from '../stream.ts';
 import { teach } from '../teach.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
-import { studioPgTest } from './fixtures/studio-pg.ts';
+import { seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 
 const answers = [{ slotId: 's', path: '', value: { kind: 'text', value: '四' } }];
@@ -37,7 +39,7 @@ async function readPrompt(origin: string, turn: string) {
       if (!data) continue;
       expect(body).not.toContain('criteria');
       const value = JSON.parse(data[1]!).prompt;
-      expect(value).toMatchObject({ skippable: true, fallback: prompt.fallback });
+      expect(value).toMatchObject({ skippable: true, fallback: prompt.fallback, slots: prompt.slots });
       return value.checkId as string;
     }
   } finally {
@@ -45,6 +47,38 @@ async function readPrompt(origin: string, turn: string) {
     abort.abort();
   }
 }
+
+studioPgTest('MAN-345 不存在、教学未授权、已合并或暂缓的知识点均不可挂起，诊断不泄露具体状态', async db => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(2026, 5, 15, 12, 0, 0));
+  try {
+    const id = (key: string) => stableId('man-345', key);
+    const concept = { kind: 'concept', title: '私有样本' };
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, id('denied'), 'activity.workspaceEntry', concept, ['storage']);
+      await seedStudioFact(tx, tick, id('merged'), 'activity.workspaceEntry', { ...concept, mergedInto: id('target') });
+      await seedStudioFact(tx, tick, id('held'), 'activity.workspaceEntry', concept);
+      await seedStudioFact(tx, tick, id('hold'), 'companion.memoryHold', { target: id('held'), held: true }, ['storage']);
+    }));
+    const { tool } = learnerInteraction(db, id('session'), id('turn'), false, false);
+    const messages = new Set<string>();
+    for (const key of ['missing', 'denied', 'merged', 'held']) {
+      const result = await tool.execute({ ...prompt, conceptIds: [id(key)] }, {
+        round: 0, step: 1, callId: key, priorRead: Promise.resolve(), archive: createToolResultArchive(),
+      });
+      if (typeof result === 'string' || !('content' in result)) throw Error('Expected invalid_args');
+      expect(JSON.parse(result.content)).toMatchObject({
+        code: 'invalid_args', field: 'conceptIds', message: expect.stringMatching(/授权.*合并.*暂缓.*省略/),
+      });
+      expect(result.content).not.toContain(id(key));
+      expect(result.content).not.toContain('私有样本');
+      messages.add(result.content);
+    }
+    expect(messages.size).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on free text', async db => {
   vi.useFakeTimers({ toFake: ['Date'] });
@@ -71,7 +105,12 @@ studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on
     const req = JSON.parse(String(init?.body));
     for (const msg of req.messages) if (msg.role === 'tool') results.set(msg.tool_call_id, msg.content);
     const call = toolCall('ask-' + round, 'ask_learner', {
-      ...prompt, ...(round === 1 && { intent: 'probe' }), ...(round === 4 && { intent: 'diagnose', conceptIds: [conceptId] }),
+      ...prompt,
+      ...(round === 0 && {
+        slots: [{ slotId: 's', fields: [{ kind: 'text' }] }],
+        check: { evaluator: 'discrete', criteria: [{ slotId: 's', value: answers[0]!.value }] },
+      }),
+      ...(round === 1 && { intent: 'probe' }), ...(round === 4 && { intent: 'diagnose', conceptIds: [conceptId] }),
     });
     const done = [3, 5].includes(round++);
     const delta = done ? { content: '我们继续学习加法。' } : { tool_calls: [{ index: 0, ...call }] };

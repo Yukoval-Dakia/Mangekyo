@@ -49,23 +49,54 @@ export function classroomCheckSummary(prompt: string, title: string) {
   return '课堂随堂练习';
 }
 
+type PromptIssue = 'fieldPath' | 'criterionPath' | 'slots' | 'binding' | 'markup' | 'unsafe' | 'fallback' | 'check' | 'conceptIds';
+
+export class LearnerPromptError extends Error {
+  constructor(readonly issue: PromptIssue) {
+    super('请核对追问内容、知识点和作答位。');
+  }
+}
+
+function parsePart<T>(issue: PromptIssue, parse: () => T): T {
+  try {
+    return parse();
+  } catch {
+    throw new LearnerPromptError(issue);
+  }
+}
+
+function promptCheck(raw: unknown, slots: readonly AnswerSlot[]) {
+  const check = raw === undefined ? { evaluator: 'none', criteria: undefined } : strictRecord(raw, '核验', ['evaluator', 'criteria']);
+  const evaluator = choice(check.evaluator, ['discrete', 'fast_pass', 'none'] as const, '核验方式');
+  const criteria = check.criteria === undefined ? undefined : answersFor(slots, check.criteria);
+  return { evaluator, ...(evaluator !== 'none' && criteria && { criteria }) };
+}
+
 export function parseLearnerPrompt(input: unknown) {
   const row = strictRecord(input, '即时追问', ['promptMkx', 'slots', 'intent', 'conceptIds', 'fallback', 'skippable', 'check']);
-  const promptMkx = nonEmptyText(row.promptMkx, '追问');
-  const slots = assessmentSlots(row.slots);
+  const promptMkx = parsePart('markup', () => nonEmptyText(row.promptMkx, '追问'));
+  const slots = parsePart('slots', () => assessmentSlots(row.slots));
   if (!slots.length || slots.length > 4 ||
-      slots.some(s => s.fields.some(f => f.hostTextFallback || ['attachment', 'trace'].includes(f.kind))) ||
-      new TextEncoder().encode(promptMkx).length > 8192 || !isStorable(promptMkx) || isSpoilerMarkup(promptMkx)) invalid();
+      slots.some(s => s.fields.some(f => f.hostTextFallback || ['attachment', 'trace'].includes(f.kind)))) {
+    throw new LearnerPromptError('slots');
+  }
+  if (new TextEncoder().encode(promptMkx).length > 8192 || !isStorable(promptMkx)) throw new LearnerPromptError('markup');
+  if (isSpoilerMarkup(promptMkx)) throw new LearnerPromptError('unsafe');
   const validated = validateMkxSource(promptMkx, { mode: 'prompt', declaredSlots: slots });
-  if (!validated.ok || !validateMkxAssessmentBindings(validated.doc, slots).ok) invalid();
+  if (!validated.ok) {
+    if (['Undeclared binding', 'Incompatible binding kind', 'Missing bindSlot', 'Invalid binding address'].includes(validated.error)) {
+      throw new LearnerPromptError('binding');
+    }
+    throw new LearnerPromptError(validated.error.startsWith('Reserved ') ? 'unsafe' : 'markup');
+  }
+  if (!validated.doc.complete) throw new LearnerPromptError('markup');
+  if (!validateMkxAssessmentBindings(validated.doc, slots).ok) throw new LearnerPromptError('binding');
   if (row.skippable !== undefined && typeof row.skippable !== 'boolean') invalid();
-  const check = row.check === undefined ? { evaluator: 'none', criteria: undefined }
-    : strictRecord(row.check, '核验', ['evaluator', 'criteria']);
-  const evaluator = choice(check.evaluator, ['discrete', 'fast_pass', 'none'] as const, '核验方式');
   return {
-    promptMkx, slots, fallback: summary(row.fallback), skippable: row.skippable !== false && validated.skippable !== false,
-    intent: choice(row.intent, intents, '意图'), conceptIds: concepts(row.conceptIds ?? []),
-    check: { evaluator, ...(evaluator !== 'none' && check.criteria !== undefined && { criteria: answersFor(slots, check.criteria) }) },
+    promptMkx, slots, fallback: parsePart('fallback', () => summary(row.fallback)),
+    skippable: row.skippable !== false && validated.skippable !== false,
+    intent: choice(row.intent, intents, '意图'), conceptIds: parsePart('conceptIds', () => concepts(row.conceptIds ?? [])),
+    check: parsePart('check', () => promptCheck(row.check, slots)),
   };
 }
 
