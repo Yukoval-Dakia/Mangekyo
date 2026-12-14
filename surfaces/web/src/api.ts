@@ -677,11 +677,14 @@ export interface ResearchMaintenanceRunResponse {
 }
 export const undoOnboarding = (undoToken: string) =>
   apiPost<{ ok: true; status: 'undone'; revertedCount: number }>('/onboarding/undo', { undoToken });
-export function runResearchMaintenance(signal?: AbortSignal, automatic = false): Promise<ResearchMaintenanceRunResponse> {
+export function runResearchMaintenance(
+  signal?: AbortSignal, mode: boolean | 'retryBootstrap' = false,
+): Promise<ResearchMaintenanceRunResponse> {
   const reqId = requestId();
+  const retry = mode === 'retryBootstrap' ? { retryBootstrap: true } : {};
   return runJobWithFallback(
-    'research_maintenance', automatic ? '/research/maintenance/run?automatic=1' : '/research/maintenance/run',
-    reqId, { force: !automatic }, optSignal(signal), { requestId: reqId },
+    'research_maintenance', mode === true ? '/research/maintenance/run?automatic=1' : '/research/maintenance/run',
+    reqId, { force: !mode, ...retry }, optSignal(signal), { requestId: reqId, ...retry },
   );
 }
 

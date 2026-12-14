@@ -68,6 +68,19 @@ import { currentResearchSettings, initialResearchSettings } from '../knowledge/r
 
 export const MAINTENANCE_LABEL = silentMaintenanceLabel;
 export const MAINTENANCE_CALL_LABEL = 'knowledge-maintenance-call-v1';
+const maintenanceHistory = (tx: ReadTransaction) =>
+  listEffectRows(tx, { label: MAINTENANCE_LABEL, state: 'done', order: 'ended_desc', limit: 24 });
+
+async function latestBootstrapFailure(tx: ReadTransaction) {
+  for (const { result } of await maintenanceHistory(tx)) {
+    if (!isRecord(result) || result.trigger !== 'empty_textbook_bootstrap') continue;
+    if (result.authoredTextbookPages !== 0 && !(Array.isArray(result.failureCodes) && result.failureCodes.length)) return null;
+    // 回执不携带历史标题、依据或失败原因。
+    return typeof result.ranAtMs === 'number' ? { at: new Date(result.ranAtMs).toISOString() } : {};
+  }
+  return null;
+}
+
 const UNAVAILABLE_CODES = new Set(['model_unavailable', 'provider_unavailable', 'provider_configuration']);
 const GATE_MESSAGES: Record<string, string> = {
   care_paused: '正在安心暂停。',
@@ -415,12 +428,13 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
 
   const run = async (
     options: {
-      force?: boolean; requestId?: string; now?: () => Date; signal?: AbortSignal;
+      force?: boolean; retryBootstrap?: boolean; requestId?: string; jobId?: string; now?: () => Date; signal?: AbortSignal;
       eventTrigger?: MaintenanceEventTrigger; sources?: readonly AgentSource[];
     } = {},
   ) => {
     const clock = options.now ?? now;
-    const force = options.force === true;
+    const retryBootstrap = options.retryBootstrap === true;
+    const force = !retryBootstrap && options.force === true;
     const { signal, eventTrigger } = options;
     const event = eventTrigger ? { eventTrigger } : {};
     const requestId = options.requestId?.trim() || undefined;
@@ -437,7 +451,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     await host.tx(async tx =>
       expireResearchAnalysis(tx, nowMs, (await currentResearchSettings(tx))?.retentionDays ?? initialResearchSettings().retentionDays),
     );
-    await deps.silentGardening?.(clock());
+    if (!retryBootstrap) await deps.silentGardening?.(clock());
 
     const resolution = await resolve(force);
     const providerStamp = stamp(resolution);
@@ -457,10 +471,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
           return true;
         },
       });
-      const { failureCodes, ...history } = summarizeMaintenanceHistory(
-        await listEffectRows(tx, { label: MAINTENANCE_LABEL, state: 'done', order: 'ended_desc', limit: 24 }),
-        nowMs, timeZone,
-      );
+      const { failureCodes, ...history } = summarizeMaintenanceHistory(await maintenanceHistory(tx), nowMs, timeZone);
       const teachingIds = new Set<string>();
       const conceptUses = new Map<string, MaintenanceConceptUse>();
       const accessEpochs = new Map<string, FactSnapshot['accessEpoch']>();
@@ -475,18 +486,19 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       const goal = force ? undefined : await currentGoal(tx);
       const shelfEmpty = !force && !(await listFactIds(tx, { types: [textbookPageType], purpose: 'storage', limit: 1 })).length;
       const textbookTarget = force ? undefined : chooseTextbookMaintenanceTarget(snap, flow, shelfEmpty, goal);
+      if (retryBootstrap && textbookTarget?.reason !== 'goal') return skipMaintenance('no_maintenance_needed');
       const buildInput = { ...flow, ...history, ...(textbookTarget ? { textbookTarget } : {}), ...event };
-      if (!force && isMaintenanceCircuitOpen(buildInput)) {
+      if (!force && !retryBootstrap && isMaintenanceCircuitOpen(buildInput)) {
         return skipMaintenance('circuit_breaker_open', {
           basisDigest: history.lastBasisDigest ?? '', failureCodes: failureCodes ?? [],
         });
       }
-      const context = buildMaintenanceContext(buildInput, maintenanceIntervals(force, settings?.pace));
+      const context = buildMaintenanceContext(buildInput, maintenanceIntervals(force || retryBootstrap, settings?.pace));
       if (!context) return skipMaintenance('no_maintenance_needed');
       return {
         ran: true as const, context, goal, conceptUses, teachingIds, snapshots, snap,
         stickyIds: context.textbookTarget ? new Set<string>() : await scanStickyFactIds(tx),
-        gardenCandidates: await collectGardenCandidates(tx, snapshots, reader, force ? teachingIds : undefined),
+        gardenCandidates: retryBootstrap ? [] : await collectGardenCandidates(tx, snapshots, reader, force ? teachingIds : undefined),
         lastBasisDigest: history.lastBasisDigest, lastZeroOutputStreak: history.zeroOutputStreak,
         settingsRevision: settings?.revision ?? 0,
       };
@@ -509,7 +521,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     const { currentDate } = context;
     const runKey = requestId ? stableId('knowledge-maintenance-run', requestId) : `${currentDate}:${nowMs}:${randomUUID()}`;
     const ownerId = `maintenance:${runKey}`;
-    const callOwner = force || requestId ? ownerId : undefined;
+    const callOwner = force || retryBootstrap || requestId ? ownerId : undefined;
 
     const sources = [...agentSources(snapshots.values()), ...options.sources ?? []];
     if (goal) sources.push({ id: goal.id, rev: goal.rev, epoch: goal.epoch });
@@ -532,6 +544,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
           expiresAtMs: Date.now() + 90_000,
           data: {
             ...preparing, title: '',
+            ...(options.jobId && preparing.reason === 'goal' && { jobId: options.jobId }),
             witnesses: authoringWitnesses(snapshots, [...preparing.conceptIds, ...preparing.sourceIds]).map(
               ({ id, rev, accessEpoch }) => ({ id, rev: rev!, accessEpoch: accessEpoch! }),
             ),
@@ -548,6 +561,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
             value = await confirmedEndpointCall(
               db, checkDispatch, snapshots.values(), maySend, () => schedule_agent_job.execute(db, {
                 skillId: step, basisDigest: context.basisDigest, sources, signal: signal ?? new AbortController().signal,
+                retryBootstrap: retryBootstrap && (step === 'agent' || step.startsWith('author-textbook:')),
               }, active => invokeModel(id, {
                 signal: active, transport: budget(provider.activeProviderId, () => host.snapshot(authorize)),
               })), failure, host.learner, readPurpose, authorize, signal,
@@ -584,6 +598,12 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     );
     if (!agentEffect) return skipMaintenance('effect_outcome_unknown');
     if (agentEffect.outcome !== 'ok') {
+      if (context.trigger === 'empty_textbook_bootstrap' && !isQuietCode(agentEffect.code)) {
+        await recordRun({
+          ...ZERO_COUNTS, basisDigest: context.basisDigest, failureCodes: [agentEffect.code], failureReason: agentEffect.code,
+          zeroOutputStreak: lastBasisDigest === context.basisDigest ? lastZeroOutputStreak + 1 : 1,
+        });
+      }
       if (!force || isQuietCode(agentEffect.code)) return skipMaintenance(agentEffect.code);
       if (agentEffect.outcome === 'unavailable') throw new RequestError(503, agentEffect.message, 'model_unavailable');
       throw new RequestError(502, agentEffect.message, agentEffect.code);
@@ -591,7 +611,10 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
 
     const result = agentEffect.value as Awaited<ReturnType<typeof runAgent>>;
     const purpose = force ? 'teaching' : 'storage';
-    const plan = planMaintenanceActions(result.proposal, context, { conceptUses, pageUses: conceptUses, purpose });
+    const plan = planMaintenanceActions(result.proposal, context, {
+      conceptUses, pageUses: conceptUses, purpose,
+      ...(retryBootstrap && { maxEdges: 0, maxQuestionDrafts: 0, maxTextbookUpdates: 0 }),
+    });
     const purposeFor = (ids: readonly string[], requireNonEmpty = false): 'teaching' | 'storage' =>
       force || ((!requireNonEmpty || ids.length > 0) && ids.every(id => teachingIds.has(id))) ? 'teaching' : 'storage';
 
@@ -615,13 +638,16 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
           };
           const authoringCtx = buildAuthoringBasis({
             ...topic, mode: creation.mode,
-            snap, heldFactIds, assembledContext, ...(goalBasis && { goalBasis, bootstrapSkeleton: true }),
+            snap, heldFactIds, assembledContext, ...(goalBasis && { goalBasis, bootstrapSkeleton: true, conceptIds: creation.conceptIds }),
           });
           if (!authoringCtx.hasSufficientBasis) {
             failureCodes.push(`author_basis_${authoringCtx.emptyReason ?? 'insufficient'}`);
             return null;
           }
-          const authored = await authorBook(authoringCtx, { provider, requestId: effectId, ...options }, deps.authorTextbook);
+          const scoped = goalBasis ? {
+            ...authoringCtx, relatedConcepts: authoringCtx.relatedConcepts.filter(c => creation.conceptIds.includes(c.id)),
+          } : authoringCtx;
+          const authored = await authorBook(scoped, { provider, requestId: effectId, ...options }, deps.authorTextbook);
           return {
             draft: authored.draft as unknown as Json, usage: authored.usage,
             witnesses: [
@@ -747,7 +773,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       preparing = undefined;
 
       const prep = plan.prepNote;
-      if (!prep || failureCodes.length || (!force && lastBasisDigest === context.basisDigest)) return counts;
+      if (retryBootstrap || !prep || failureCodes.length || (!force && lastBasisDigest === context.basisDigest)) return counts;
       const ids = prep.basis.map(u => u.id);
       const candidatePrepId = factId(stableId('knowledge-maintenance-prep', prep.dedupKey));
       const saved = await commitWithBasis(
@@ -833,8 +859,11 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     const usage = totalUsage.finish(receipts.reduce((sum, item) => sum + item.durationMs, 0));
     const outcome = { basisDigest: context.basisDigest, zeroOutputStreak, failureCodes, ...counts, ...progress };
     const failureReason = failureCodes[0] ? { failureReason: failureCodes[0] } : {};
-    await host.tx(tx =>
-      tx.withLearnerWrite(async tick => {
+    await recordRun({ ...usage, ...outcome, ...failureReason });
+    return { ran: true as const, reason: context.trigger, rationale: plan.rationale, ...outcome };
+
+    function recordRun(receipt: JsonObject) {
+      return host.tx(tx => tx.withLearnerWrite(async tick => {
         const silentCompletedAtMs = clock().getTime();
         const canRecord = silentActions.length > 0 && !signal?.aborted &&
           !(await deps.carePause.paused(tx, silentCompletedAtMs)) && (await currentResearchSettings(tx))?.enabled !== false;
@@ -845,14 +874,10 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         await recordCompletedEffect(tx, tick, {
           ownerKind: 'session', ownerId, stepKey: MAINTENANCE_LABEL, label: MAINTENANCE_LABEL, providerEffectId: ownerId,
           input: { trigger: context.trigger, force, currentDate, ...event, ...silent },
-          result: {
-            ...usage, route: 'knowledge-maintenance', ranAtMs: nowMs,
-            trigger: context.trigger, ...outcome, ...failureReason, ...event,
-          } as Json,
+          result: { ...receipt, route: 'knowledge-maintenance', ranAtMs: nowMs, trigger: context.trigger, ...event },
         });
-      }),
-    );
-    return { ran: true as const, reason: context.trigger, rationale: plan.rationale, ...outcome };
+      }));
+    }
   };
 
   const runGuarded = (options?: Parameters<typeof run>[0]) =>
@@ -895,7 +920,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         const goal = await currentGoal(tx);
         const concepts = textbookMaintenanceTopics(flow, goal);
         const status = (await readActiveEffectStatus(tx, MAINTENANCE_CALL_LABEL, Date.now())) as unknown as
-          | (TextbookMaintenanceTarget & { witnesses: ReturnType<typeof authoringWitnesses> })
+          | (TextbookMaintenanceTarget & { jobId?: string; witnesses: ReturnType<typeof authoringWitnesses> })
           | undefined;
         const target = status?.witnesses.every(
           w => snapshots.get(w.id)?.ref.rev === w.rev && snapshots.get(w.id)?.accessEpoch === w.accessEpoch,
@@ -903,9 +928,8 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
           ? status
           : undefined;
         const title = target && snap.factsById.get(target.conceptIds[0]!) && concepts.find(c => c.id === target.conceptIds[0])?.title;
-        const visible =
-          enabled && title && (!target?.goalId || (target.goalId === goal?.id && target.goalRevision === goal?.rev)) &&
-          !(await deps.carePause.paused(tx));
+        const allowed = enabled && !(await deps.carePause.paused(tx));
+        const visible = allowed && title && (!target?.goalId || (target.goalId === goal?.id && target.goalRevision === goal?.rev));
         return {
           enabled,
           hasLearningBasis: Boolean(
@@ -913,7 +937,8 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
               (await listFactIds(tx, { types: ['activity.textMaterial', 'capture.source'], purpose: 'storage', limit: 1 })).length,
           ),
           recommendedTopics: empty ? concepts.slice(0, 4).map(({ id, title: conceptTitle }) => ({ id, title: conceptTitle })) : [],
-          preparing: visible ? { title, reason: target!.reason } : null,
+          preparing: visible ? { title, reason: target!.reason, ...(target?.jobId && { jobId: target.jobId }) } : null,
+          bootstrapFailure: empty && allowed && !visible ? await latestBootstrapFailure(tx) : null,
         };
       }),
   };

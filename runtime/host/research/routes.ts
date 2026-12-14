@@ -1,7 +1,7 @@
 import { schedule_agent_job } from './schedule-agent-job.ts';
 import type { Db, DurableJobManager } from '@mangekyo/kernel/host-api';
 import type { RoutePack } from '../core/context.ts';
-import { readJsonBody, sendJson } from '../core/endpoint-kit.ts';
+import { readJsonBody, RequestError, sendJson } from '../core/endpoint-kit.ts';
 import { clientRequest, studioLearner } from '../core/identity.ts';
 import { openFacultyDraftShelf } from './faculty-artifacts.ts';
 import type { openPlaybookEffectiveness, openStandingMandates } from './faculty-orchestrator.ts';
@@ -18,6 +18,12 @@ export type ResearchRouteDeps = {
   readonly mandates?: ReturnType<typeof openStandingMandates>;
   readonly jobs?: DurableJobManager;
 };
+
+export function parseBootstrapRetry(value: unknown, conflicting: boolean) {
+  if ((value !== undefined && typeof value !== 'boolean') || (value === true && conflicting))
+    throw new RequestError(400, '请单独选择重新起草。', 'invalid_field');
+  return value === true;
+}
 
 export function createResearchRoutePack(deps: ResearchRouteDeps): RoutePack {
   const { db, research, retention, retentionComparison, transparency, maintenance, jobs } = deps;
@@ -45,11 +51,14 @@ export function createResearchRoutePack(deps: ResearchRouteDeps): RoutePack {
     }
     if (maintenance) {
       kit.raw('POST', '/api/research/maintenance/run', async (req, res, _params, url) => {
-        const force = !url.searchParams.has('automatic');
+        const automatic = url.searchParams.has('automatic');
         const hasBody = Number(req.headers['content-length']) > 0 || req.headers['transfer-encoding'] !== undefined;
         const input = hasBody ? await readJsonBody(req) : {};
         const requestId = input.requestId === undefined ? undefined : clientRequest(input.requestId);
-        const options = { force, ...(requestId ? { requestId } : {}) };
+        const retryBootstrap = parseBootstrapRetry(input.retryBootstrap, automatic || input.force === true);
+        const options = {
+          force: !automatic && !retryBootstrap, ...(retryBootstrap && { retryBootstrap }), ...(requestId ? { requestId } : {}),
+        };
         if (jobs) sendJson(res, 202, { job: await schedule_agent_job.enqueue(jobs, 'research_maintenance', options) });
         else sendJson(res, 200, await maintenance.run(options));
       });

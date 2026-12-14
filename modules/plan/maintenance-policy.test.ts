@@ -8,7 +8,7 @@ const buildConceptAuthoringContext = (
 ) => buildAuthoringBasis({ ...query, ...options, snap, heldFactIds: options.heldFactIds ?? new Set() });
 import {
   buildMaintenanceContext, budgetYellowProposals, computeMaintenanceBasisDigest, extractMaintenanceInputFromFlow,
-  isMaintenanceCircuitOpen, planMaintenanceActions,
+  chooseTextbookMaintenanceTarget, isMaintenanceCircuitOpen, planMaintenanceActions,
   type MaintenanceBuildInput, type MaintenanceConceptInput,
 } from './views/maintenance-policy.ts';
 
@@ -26,6 +26,50 @@ const baseInput = (o: Partial<MaintenanceBuildInput> = {}): MaintenanceBuildInpu
   edges: [{ fromId: 'c-solid', toId: 'c-weak', kind: 'prereq_of' }, { fromId: 'c-nosum', toId: 'c-err', kind: 'related_to' }],
   recentSignals: [{ id: 's-1', kind: 'attempt', title: '力学卷', excerpt: '有 1 道错题', tick: '10' }],
   ...o,
+});
+
+describe('MAN-278 首批活教材按学科选取概念', () => {
+  const concept = (id: string, title: string, data = {}) =>
+    flowFact(id, 'content.asset', '1', { kind: 'concept', title, ...data });
+  function bootstrap(facts: ReturnType<typeof flowFact>[]) {
+    const snap = indexRecordFlowSnapshot(facts, []);
+    const input = extractMaintenanceInputFromFlow(snap, { currentDate: '2026-11-24', nowMs: NOW });
+    const goal = { id: 'goal', rev: 1, text: '复习动量守恒' };
+    const textbookTarget = chooseTextbookMaintenanceTarget(snap, input, true, goal)!;
+    return buildMaintenanceContext({ ...input, textbookTarget })!;
+  }
+
+  it('优先匹配学科节点，跳过排名靠前的生物、化学与未标注概念', () => {
+    const context = bootstrap([
+      flowFact('p', 'content.asset', '1', { kind: 'discipline', title: '物理' }),
+      flowFact('b', 'content.asset', '1', { kind: 'discipline', title: '生物' }),
+      concept('a1', '动量守恒', { basis: [{ id: 'p' }] }),
+      concept('a2', '免疫调节', { subject: '物理' }), concept('a3', '氧化还原', { subject: '化学' }),
+      concept('a4', '未标注'), concept('a5', '冲量'),
+      flowEdge('e1', '2', 'derived_from', 'concept', 'a2', 'discipline', 'b'),
+      flowEdge('e2', '2', 'related_to', 'concept', 'a5', 'discipline', 'p'),
+      flowEdge('e3', '2', 'related_to', 'concept', 'a1', 'concept', 'a2'),
+      flowFact('m', 'activity.textMaterial', '3', { title: '动量守恒例题', text: '碰撞' }),
+      flowFact('x', 'activity.textMaterial', '3', { title: '动量守恒与化学反应', text: '反应', subject: '化学' }),
+    ]);
+    expect(context.trigger).toBe('empty_textbook_bootstrap');
+    expect(context.textbookTarget).toMatchObject({ conceptIds: ['a1', 'a5'], sourceIds: ['m'] });
+    expect(context.concepts.map(c => c.id).sort()).toEqual(['a1', 'a5']);
+    expect(context.edges).toEqual([]);
+    expect(context.recentSignals.map(s => s.id)).toEqual(['m']);
+  });
+
+  it('单个物理概念仍能启动，兼容中英文学科名、学科 ID 和没有标注的旧概念', () => {
+    const facts = [
+      concept('a', '动量守恒', { subject: ' PHYSICS ' }), concept('b', '免疫调节', { discipline: 'biology' }),
+      concept('c', '氧化还原', { subject: '化学' }), concept('d', '无学科'),
+    ];
+    expect(bootstrap(facts).textbookTarget?.conceptIds).toEqual(['a']);
+    expect(bootstrap([...facts, concept('e', '碰撞', { discipline: '物理' })]).textbookTarget?.conceptIds).toEqual(['a', 'e']);
+    const byId = ['p', 'b', 'p'].map((disciplineId, i) => concept(String(i), '概念' + i, { disciplineId }));
+    expect(bootstrap(byId).textbookTarget?.conceptIds).toEqual(['0', '2']);
+    expect(bootstrap([concept('a', '导数'), concept('b', '微分')]).textbookTarget?.conceptIds).toEqual(['a', 'b']);
+  });
 });
 
 describe('modules/plan/maintenance-policy (Track AO-2A)', () => {

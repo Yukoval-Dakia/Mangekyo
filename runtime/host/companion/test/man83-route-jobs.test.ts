@@ -47,6 +47,12 @@ it('queues the three long requests before work starts and publishes their receip
         expect(await api('POST', path, { requestId, ...input })).toMatchObject({ status: 202, body: { job: { id: job.id } } });
         started.push(job);
       }
+      const path = '/api/research/maintenance/run';
+      expect(await api('POST', path, { retryBootstrap: 'true' })).toMatchObject({ status: 400 });
+      expect(await api('POST', path + '?automatic=1', { retryBootstrap: true })).toMatchObject({ status: 400 });
+      const retry = await api('POST', path, { requestId: 'man278-retry', retryBootstrap: true });
+      expect(retry).toMatchObject({ status: 202, body: { job: { kind: 'research_maintenance', requestId: 'man278-retry' } } });
+      expect((await jobs.get(retry.body.job.id))?.input).toMatchObject({ force: false, retryBootstrap: true });
       expect(run).not.toHaveBeenCalled();
       expect(maintenance.run).not.toHaveBeenCalled();
 
