@@ -1,6 +1,6 @@
 import { defineCommand } from '@mangekyo/kernel';
 import {
-  intakeDocumentPages, IntakeVisionRetryConflict,
+  intakeDocumentPages, IntakeVisionRetryConflict, isSealedIntake,
   pendingPageExtraction, pendingVisionExtraction,
   retryableVisionPages, retryVisionIntakeCommand, retryVisionIntakeInput,
 } from '../views/intake-document.ts';
@@ -14,6 +14,10 @@ export default defineCommand({
     const { document, material, archived } = await readEditableIntake(
       ctx, input, msg => new IntakeVisionRetryConflict(msg), '原文版本已经变更，请刷新后再重试视觉识别。',
     );
+    if (isSealedIntake(archived.title) && (!input.visionConsent || input.expectedMaterialRev === undefined ||
+        ![material, document].every(source => source.purpose.includes('teaching')))) {
+      throw new IntakeVisionRetryConflict('请核对原件的教学用途和识别接收方，再确认重试。');
+    }
     if (archived.extraction.status === 'corrected' || archived.extraction.method === 'learner') {
       throw new IntakeVisionRetryConflict('这份文字已由你手动更正，无法自动重跑覆盖。');
     }
@@ -46,6 +50,9 @@ export default defineCommand({
     } else if (input.pages?.some(page => page !== 1)) {
       throw new IntakeVisionRetryConflict('单页试卷仅支持重试第 1 页。');
     }
-    return intakeUpdateWrites(material, input.intakeId, document.ref.rev, { ...archived, requestedExtraction: 'vision_llm', extraction: nextExtraction });
+    return intakeUpdateWrites(material, input.intakeId, document.ref.rev, {
+      ...archived, requestedExtraction: 'vision_llm', extraction: nextExtraction,
+      ...(input.visionConsent && { visionConsent: input.visionConsent }),
+    });
   },
 });

@@ -23,7 +23,7 @@ import {
 import { setWorkspaceTeachingCommand, validateWorkspaceTeachingRequest, workspaceEntryType, WorkspaceInputError, workspaceTeachingUse } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { claimType } from '@mangekyo/module-companion/views/claim';
 import { currentTakeaways } from '@mangekyo/module-companion/views/memory-claims';
-import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
+import { intakeFactType, IntakeLearningConflict } from '@mangekyo/module-capture/views/intake-document';
 import { isInt32Revision, isUlid } from '@mangekyo/module-activity/views/validation';
 import { AssetBasisError, assetType, checkQuestionTeachingSources, parseAsset, questionAsset } from '@mangekyo/module-content/views/asset-contract';
 import { questionStateId, readQuestionState } from '@mangekyo/module-content/views/question-state';
@@ -403,6 +403,7 @@ export function openWorkspaceAccess(
         if (!ref && !(link && receipt.wrote.some(w => w.id === link.id))) throw requestError(500, '这次设置没有返回记录。');
         return { id: current.id, rev: ref?.rev ?? current.rev, ...flags, changed: true };
       } catch (error) {
+        if (error instanceof IntakeLearningConflict) throw requestError(409, error.message);
         throw translate(error);
       }
     },

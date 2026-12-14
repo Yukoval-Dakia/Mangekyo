@@ -28,7 +28,7 @@ it('defaults to storage and gives retained turn-only input no teaching or resear
   expect(() => parseIntakePrivacy({purposePreset:'ephemeral_24h', expiresAt:'2026-12-01T00:00:01Z'}, now)).toThrow('24');
 });
 
-it('blocks sealed exam enable-learning by default and unseals only with explicit unsealConfirmed=true', async () => {
+it('封存件逐项授权，原件不能获得文档的教研用途', async () => {
   const matId = factId('01ARZ3NDEKTSV4RRFFQ69G5FAV');
   const intakeId = factId(stableId('intake-document', matId));
   const sealedDoc = {
@@ -48,32 +48,20 @@ it('blocks sealed exam enable-learning by default and unseals only with explicit
       },
     }) as unknown as Parameters<typeof enableIntakeLearning.write>[0];
 
-  const defaultInput = intakeLearningInput({ materialId: matId, intakeId, expectedRev: 1, phase: 'authorize' });
-  expect(defaultInput.unsealConfirmed).toBeUndefined();
-  await expect(enableIntakeLearning.write(makeCtx(['storage']), defaultInput, undefined)).rejects.toThrow(IntakeLearningConflict);
-
-  const confirmedAuthorize = intakeLearningInput({
-    materialId: matId,
-    intakeId,
-    expectedRev: 1,
-    phase: 'authorize',
-    unsealConfirmed: true,
-  });
-  expect(confirmedAuthorize.unsealConfirmed).toBe(true);
-  const authWrites = await enableIntakeLearning.write(makeCtx(['storage']), confirmedAuthorize, undefined);
-  expect(authWrites).toHaveLength(2);
-  expect(authWrites.every(w => w.kind === 'set_purpose' && w.purpose.includes('teaching'))).toBe(true);
-
-  const confirmedActivate = intakeLearningInput({
-    materialId: matId,
-    intakeId,
-    expectedRev: 1,
-    phase: 'activate',
-    unsealConfirmed: true,
-  });
-  const activateWrites = await enableIntakeLearning.write(makeCtx(['storage', 'teaching']), confirmedActivate, undefined);
-  expect(activateWrites).toHaveLength(1);
-  expect(activateWrites[0]).toMatchObject({ kind: 'correct', id: intakeId, data: { purposePreset: 'learning' } });
+  const base = { materialId: matId, intakeId, expectedRev: 1, expectedMaterialRev: 1, unsealConfirmed: true };
+  const grant = { ...base, teachingConfirmed: true, backgroundResearch: false };
+  const authorize = (data: unknown) => enableIntakeLearning.write(makeCtx(['storage']), intakeLearningInput(data), undefined);
+  for (const invalid of [base, { ...grant, teachingConfirmed: false }, { ...grant, backgroundResearch: 'false' },
+    { ...grant, expectedMaterialRev: 2 }, { ...grant, unsealConfirmed: false }]) {
+    await expect(authorize(invalid)).rejects.toThrow(IntakeLearningConflict);
+  }
+  const teaching = ['storage', 'teaching'];
+  for (const backgroundResearch of [false, true]) {
+    expect(await authorize({ ...grant, backgroundResearch })).toMatchObject([
+      { kind: 'set_purpose', id: matId, purpose: teaching },
+      { kind: 'set_purpose', id: intakeId, purpose: backgroundResearch ? [...teaching, 'background-research'] : teaching },
+    ]);
+  }
 });
 
 it('永久擦除须有明确确认，材料和原件须匹配当前修订', () => {

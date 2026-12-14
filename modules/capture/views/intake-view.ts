@@ -1,5 +1,5 @@
 import {
-  intakeResearchPurpose, materialTextLimit, retryableVisionPages,
+  intakeResearchPurpose, isSealedIntake, materialTextLimit, needsIntakeVision, retryableVisionPages,
   type IntakeDocument, type IntakeExtraction, type IntakeExtractionStage,
   type IntakePageExtraction, type IntakePageOriginal, type IntakeRequestedExtraction,
 } from './intake-document.ts';
@@ -7,6 +7,7 @@ import { compact } from './parse.ts';
 import { boardAnnotations, boardText, visionOcrSupports, type StructuredPaperDrafts } from './vision-paper-ocr.ts';
 
 export type IntakeMetadata = {
+  readonly materialRev?: number; readonly needsVision?: boolean;
   readonly id: string; readonly purposePreset?: IntakeDocument['purposePreset']; readonly title: string;
   readonly learnerNote?: string; readonly text: string; readonly characterCount: number;
   readonly truncated: boolean; readonly fullText: string | null; readonly extraction: IntakeExtraction;
@@ -45,10 +46,12 @@ export function projectIntakeMetadata(
     : extraction.status === 'pending' ? extraction.stage ?? 'queued'
     : extraction.status === 'failed' ? 'failed'
     : extraction.method === 'vision_fallback' || extraction.stage === 'fallback' ? 'fallback' : 'ready';
-  const canShareResearch = document.purposePreset === 'learning' || (extraction.status === 'corrected' && extraction.method === 'learner');
+  const canShareResearch = document.purposePreset === 'learning' ||
+    (extraction.status === 'corrected' && extraction.method === 'learner' &&
+      (!isSealedIntake(document.title) || purpose.includes(intakeResearchPurpose)));
   return compact({
     id: document.materialId, purposePreset: document.purposePreset, title: material.title,
-    learnerNote: document.learnerNote, text, characterCount: extraction.characterCount,
+    needsVision: needsIntakeVision(document), learnerNote: document.learnerNote, text, characterCount: extraction.characterCount,
     truncated: extraction.truncated || (fullText !== null && fullText.length > materialTextLimit),
     fullText, revision, extraction, intakeStatus, original, requestedExtraction: document.requestedExtraction,
     drafts: extraction.drafts, originals: document.originals,

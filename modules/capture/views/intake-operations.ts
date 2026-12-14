@@ -45,7 +45,9 @@ export type IntakeAppendPagesInput<B extends Uint8Array = Uint8Array> = Material
   readonly expectedMaterialRev?: unknown; readonly pages: readonly PageFileInput<B>[];
 };
 export type IntakeCorrectInput = MaterialRevReq & { readonly text: unknown; readonly draftId?: unknown; readonly partId?: unknown };
-export type IntakeRetryVisionInput = MaterialRevReq & { readonly expectedMaterialRev?: unknown; readonly pages?: unknown };
+export type IntakeRetryVisionInput = MaterialRevReq & {
+  readonly expectedMaterialRev?: unknown; readonly pages?: unknown; readonly visionConsent?: unknown;
+};
 export type DetectedDocument = { readonly kind: string; readonly mediaType: string };
 export const PDF_PAGE_BATCH_SIZE = maxIntakePhotoPages;
 export const MAX_LONG_PDF_PAGES = 120;
@@ -332,8 +334,8 @@ export function prepareIntakeVisionRetry(input: IntakeRetryVisionInput, intakeId
   const requestId = intakeRequestId(input.requestId);
   return validateIntakeValue(() => {
     const materialId = factId(input.materialId as string);
-    const { expectedRev, expectedMaterialRev, pages } = input;
-    const payload = compact({ materialId, intakeId: intakeIdFor(materialId), expectedRev, expectedMaterialRev, pages });
+    const { expectedRev, expectedMaterialRev, pages, visionConsent } = input;
+    const payload = compact({ materialId, intakeId: intakeIdFor(materialId), expectedRev, expectedMaterialRev, pages, visionConsent });
     return { materialId, requestId, data: retryVisionIntakeInput(payload) };
   }, '视觉重识别请求无效。');
 }

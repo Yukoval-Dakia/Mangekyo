@@ -2,6 +2,7 @@
 import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, setInputValue, type MountedHarness } from './__tests__/dom-harness.ts';
+import { IntakeLearningConsent } from './IntakeLearningConsent.tsx';
 import { EraseOriginal, ErasureProgress } from './erasure.tsx';
 import { CompanionCorePane } from './shell/DeskLens.tsx';
 import { UnifiedCaptureSheet, type UnifiedCaptureResult } from './ui/UnifiedCaptureSheet.tsx';
@@ -34,6 +35,30 @@ beforeEach(() => {
   });
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+it('MAN-408 封存件重试取消后重新核对接收方，不沿用上次勾选', async () => {
+  const onConfirm = vi.fn();
+  const material = { title: '【考后封存】卷', materialRev: 2,
+    original: { name: 'scan.png', mediaType: 'image/png', size: 45, sha256: 'a'.repeat(64) } };
+  let token = 'A'.repeat(26);
+  reply = () => json({ visionOcr: true, visionRecipient: 'test', visionConsent: token });
+  const view = await mountComponent(createElement(IntakeLearningConsent, { material, busy: false, retry: true, page: 1, onConfirm }));
+  const open = async () => {
+    await clickElement(view.container.querySelector('button')!);
+    await flushMicrotasks(8);
+    const form = document.querySelector('.intake-consent')!;
+    expect(form.querySelector<HTMLButtonElement>('.primary-button')!.disabled).toBe(true);
+    await clickElement(form.querySelector('input')!);
+    return form;
+  };
+  try {
+    await clickElement((await open()).querySelector('.text-button')!);
+    expect(onConfirm).not.toHaveBeenCalled();
+    token = 'B'.repeat(26);
+    await clickElement((await open()).querySelector('.primary-button')!);
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith(token);
+  } finally { await view.unmount(); }
+});
 
 const intakeReplies = (): void => {
   reply = (url, init) => {

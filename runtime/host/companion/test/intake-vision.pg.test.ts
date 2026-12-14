@@ -6,12 +6,18 @@ import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/le
 import { intakeIdFor } from '../../core/intake-lifecycle.ts';
 import { visionIntakeRoute } from '../../core/intake-vision.ts';
 import { openVisionIntakeWork } from '../../core/intake-vision.ts';
-import { openIntake, type IntakeMetadata } from '../../core/intake.ts';
-import { studioLearner } from '../../core/identity.ts';
+import { intakeOptions, openIntake, type IntakeMetadata } from '../../core/intake.ts';
+import { createStudioCommandHooks } from '../../core/command-hooks.ts';
+import { enqueueFacultyFactWakes, readFacultyWakeEvent } from '../../research/faculty-wake.ts';
+import { onLearningChanges } from '../../research/event-hooks.ts';
+import { openResearch } from '../../research/research.ts';
+import { stableId, studioLearner } from '../../core/identity.ts';
 import { boardNotes } from '../../knowledge/board-notes.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
 import { openTransparency } from '../../research/transparency.ts';
-import { loadStudioTestModules } from './modules.ts';
+import { openIqdb } from '../../knowledge/iqdb.ts';
+import { simpleQuestionAsset } from './fixtures/studio-pg.ts';
+import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import { closeServer, jsonBody, listenLoopback, startMockServer, testIntakeServer, uploadForm } from './fixtures/studio-http.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
 
@@ -222,5 +228,132 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     expect((await post('erasure', { requestId: 'mp-erase', expectedRev: retried.revision, confirmation: 'permanently-delete-original' })).status).toBe(200);
     expect((await fetch(`${origin}/api/materials/${receipt.id}`)).status).toBe(404);
     expect((await openTransparency(db).aiActivity()).usage.recentCalls.every(c => !(c.label === 'vision-ocr' && c.ownerId === receipt.id))).toBe(true);
+  });
+
+  it('封存扫描件必须确认当前接收方，重复提交只排一次，换路由后不向新模型发送', async () => {
+    setModel('group/powerful');
+    const { receipt } = await postForm('/api/intake', uploadForm({
+      requestId: 'sealed-vision', title: '【考后封存】扫描卷', deletionWatermark: await watermark(),
+    }, [{ filename: 'scan.png', content: png, mediaType: 'image/png' }]));
+    const id = intakeIdFor(factId(receipt.id));
+    const submit = (visionConsent?: string, target = intake) => target.enableLearning(receipt.id, {
+      expectedRev: receipt.revision, expectedMaterialRev: receipt.materialRev, unsealConfirmed: true,
+      teachingConfirmed: true, backgroundResearch: false, visionConsent,
+    });
+    const history = async () => (await db.query(
+      "SELECT purpose,data->>'purposePreset' AS preset FROM fact_revs WHERE fact_id=$1 ORDER BY rev", [id],
+    )).rows;
+    const initial = { purpose: ['storage'], preset: 'save_only' };
+    const granted = { purpose: ['storage', 'teaching'], preset: 'learning' };
+    const consent = (await intakeOptions()).visionConsent;
+    await expect(submit()).rejects.toMatchObject({ status: 409 });
+    setModel('group/another-vision-model');
+    await expect(submit(consent)).rejects.toMatchObject({ status: 409 });
+    expect(await history()).toEqual([initial]);
+    setModel('group/powerful');
+    const [capture, content] = await loadStudioTestModules('capture', 'content');
+    const broken = openIntake(db, capture, content, {
+      async onFactsChanged(_tx, _tick, changes) {
+        if (changes.some(change => change.kind === 'correct')) throw Error('rollback');
+      },
+    });
+    await expect(submit(consent, broken)).rejects.toThrow('rollback');
+    expect(await history()).toEqual([initial]);
+    expect(await intake.metadata(receipt.id)).toMatchObject({ materialRev: 1, teaching: false });
+    const work = async () => (await db.query('SELECT generation FROM work WHERE slot_key=$1', [id])).rows;
+    expect(await work()).toEqual([]);
+    await Promise.all([submit(consent), submit(consent)]);
+    expect(await history()).toEqual([initial, { ...granted, preset: 'save_only' }, granted]);
+    expect(await work()).toEqual([{ generation: '1' }]);
+    const requests = modelRequests.length;
+    setModel('group/another-vision-model');
+    await openVisionIntakeWork(db, intake, { fallbackExtractLocal: localOk }).execute(await workFor());
+    expect(modelRequests).toHaveLength(requests);
+    const fallback = await intake.metadata(receipt.id);
+    expect(fallback).toMatchObject({ intakeStatus: 'fallback', backgroundResearch: 'private' });
+    const retry = (visionConsent?: string, expectedMaterialRev: number = fallback.materialRev) =>
+      fetch(origin + '/api/materials/' + receipt.id + '/retry-vision', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ requestId: 'retry-sealed', expectedRev: fallback.revision, expectedMaterialRev, pages: [1], visionConsent }),
+      });
+    const current = (await intakeOptions()).visionConsent;
+    expect((await retry()).status).toBe(409);
+    expect((await retry(consent)).status).toBe(409);
+    expect((await retry(current, 1)).status).toBe(409);
+    expect(await work()).toEqual([{ generation: '1' }]);
+    expect((await retry(current)).status).toBe(202);
+    await openVisionIntakeWork(db, intake).execute(await workFor());
+    expect(modelRequests[requests]).toMatchObject({ model: 'group/another-vision-model' });
+    const ready = await intake.metadata(receipt.id);
+    expect(ready).toMatchObject({ intakeStatus: 'ready', backgroundResearch: 'private' });
+    const sent = modelRequests.length;
+    const appended = await postForm(`/api/materials/${receipt.id}/pages`, uploadForm({
+      requestId: 'sealed-append', expectedRev: String(ready.revision), expectedMaterialRev: String(ready.materialRev),
+    }, [{ field: 'files', filename: 'new.png', content: png, mediaType: 'image/png' }]));
+    expect(appended.response.status).toBe(202);
+    await openVisionIntakeWork(db, intake, { fallbackExtractLocal: localOk }).execute(await workFor());
+    expect(modelRequests).toHaveLength(sent);
+    expect((await intake.metadata(receipt.id)).retryableVisionPages).toEqual([2]);
+  });
+
+  it('题库连带授权不能解封来源，冲突不改原件或文档', async () => {
+    const [capture, content, activity] = await loadStudioTestModules('capture', 'content', 'activity');
+    const saved = await intake.capture({ requestId: 'sealed-source', deletionWatermark: await watermark(),
+      title: '【考后封存】复习卷', filename: 'source.txt', bytes: Buffer.from('试题'), purposePreset: 'save_only' });
+    if (!('id' in saved)) throw Error();
+    const id = stableId('sealed-question');
+    const basis = [{ id: saved.id, rev: 1, epoch: '0', type: 'activity.textMaterial' }];
+    await studioTestCommands(db, [content], 'sealed', 'storage').send('content.saveQuestion', id, {
+      id, purpose: 'storage', asset: { ...simpleQuestionAsset('练习'), basis },
+    });
+    const iqdb = openIqdb(db, false, async () => { throw Error(); }, content, createStudioCommandHooks(), activity, capture);
+    await expect(iqdb.setTeaching(id, { requestId: 'sealed-source', expectedRev: 1, allowed: true,
+      includeSourceMaterial: true })).rejects.toMatchObject({ status: 409 });
+    expect(await intake.metadata(saved.id)).toMatchObject({ revision: 1, materialRev: 1, teaching: false });
+    expect((await postForm('/api/intake', uploadForm({ requestId: 'sealed-direct', title: '【考后封存】复习卷',
+      deletionWatermark: await watermark(), purposePreset: 'learning' },
+    [{ filename: 'exam.txt', content: '试题', mediaType: 'text/plain' }]))).response.status).toBe(400);
+  });
+
+  it('全局教研开启仍按封存件用途排队，撤回后旧授权重放不能重新开放', async () => {
+    const [capture, content, activity, companion] = await loadStudioTestModules('capture', 'content', 'activity', 'companion');
+    const research = openResearch(db, activity, companion, { route: 'isolated', cost: 0, async sample() { throw Error(); } });
+    await research.configure({ requestId: 'enable-research', revision: 0, enabled: true });
+    const host = openIntake(db, capture, content, createStudioCommandHooks({
+      async afterFactsChanged(tx, tick, changes) {
+        await research.activityChanged(tx, tick, changes);
+        await enqueueFacultyFactWakes(tx, tick, changes);
+        await onLearningChanges(tx, tick, changes);
+      },
+    }));
+    const queue = async () => (await db.query<{ slot_type: string; generation: string }>(
+      'SELECT slot_type, generation FROM work ORDER BY id',
+    )).rows;
+    const generation = (rows: Awaited<ReturnType<typeof queue>>) =>
+      Number(rows.find(row => row.slot_type === 'companion.researchWake')?.generation);
+    const before = await queue();
+    for (const backgroundResearch of [false, true]) {
+      const saved = await host.capture({ requestId: 'sealed-' + backgroundResearch, deletionWatermark: await watermark(), title: '【考后封存】复盘',
+        filename: 'exam.txt', bytes: Buffer.from('原文'), purposePreset: 'save_only' });
+      if (!('id' in saved)) throw Error();
+      const id = intakeIdFor(factId(saved.id));
+      const choice = { expectedRev: 1, expectedMaterialRev: 1, teachingConfirmed: true, unsealConfirmed: true, backgroundResearch };
+      const enable = () => host.enableLearning(saved.id, choice);
+      await expect(host.enableLearning(saved.id, { ...choice, expectedMaterialRev: 2 })).rejects.toMatchObject({ status: 409 });
+      expect(await queue()).toEqual(before);
+      const learned = await enable();
+      const event = () => db.snapshot({ learner: studioLearner }, tx => readFacultyWakeEvent(tx, 'intake.authorized', id));
+      expect(Boolean(await event())).toBe(backgroundResearch);
+      if (!backgroundResearch) expect(await queue()).toEqual(before);
+      else {
+        const pending = await queue();
+        expect(pending).toHaveLength(before.length + 1);
+        expect(generation(pending)).toBe(generation(before) + 1);
+        await host.setResearch(saved.id, { expectedRev: learned.revision, enabled: false });
+        expect(await event()).toBeUndefined();
+        expect(await enable()).toMatchObject({ revision: 4, backgroundResearch: 'private' });
+        expect(await queue()).toEqual(pending);
+      }
+    }
   });
 });

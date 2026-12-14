@@ -25,7 +25,7 @@ import {
 import {
   appendIntakePagesCommand, captureIntakeCommand, completeCloudIntakeCommand, completeMineruExtraction,
   completeVisionIntakeCommand, correctIntakeCommand, enableIntakeLearningCommand, failedMineruExtraction,
-  IntakeAppendPagesConflict, intakeDocument, intakeDocumentPages, IntakeLearningConflict, intakeLearningInput,
+  IntakeAppendPagesConflict, intakeDocument, intakeDocumentPages, IntakeLearningConflict, intakeLearningInput, isSealedIntake,
   IntakeResearchConflict, IntakeVisionRetryConflict,
   intakePurpose, intakeTextLimit, pendingMineruExtraction, pendingVisionExtraction, retainedWithoutExtraction,
   retryVisionIntakeCommand, setIntakeResearchCommand, type IntakeExtraction, type IntakeOriginal,
@@ -60,7 +60,7 @@ import {
   openIntakeObjects, readPendingIntakeWork, runPendingIntakeWork, sameIntakeWorkSnapshot, StoppedIntakeWork,
 } from './intake-lifecycle.ts';
 import {
-  completeVisionIntake, enqueueVisionIntake, resolveVisionIntakeConfig,
+  completeVisionIntake, enqueueVisionIntake, resolveVisionIntakeTarget, visionConsentKey,
   type VisionIntakeInput, type VisionOcrCallTelemetry,
 } from './intake-vision.ts';
 import { openIntakeLink } from './intake-link.ts';
@@ -199,6 +199,8 @@ const translateIntakeVisionRetryError = translateWith({
   revConflict: '原文版本已经变更，请刷新后再重试视觉识别。', duplicateCommand: '同一个重试标识已经用于不同请求。',
 });
 const translateIntakeResearchError = translateWith({
+  duplicateCommand: '这份材料已提交了不同的用途选择，请刷新后核对。',
+  revConflict: '材料或文档已更新，请刷新后核对。',
   conflict: err => (err instanceof IntakeResearchConflict || err instanceof IntakeLearningConflict ? err.message : null),
 });
 
@@ -277,7 +279,7 @@ export function openIntake(
   );
   const metadataFor = async (materialId: string, watermark?: string) => {
     const f = await readFacts(materialId, watermark, true);
-    return { ...projectFacts(f), teaching: f.teaching, captureReceipt: f.captureReceipt! };
+    return { ...projectFacts(f), materialRev: f.material.ref.rev, teaching: f.teaching, captureReceipt: f.captureReceipt! };
   };
   const metadataOrNull = (materialId: string, watermark: string) =>
     metadataFor(materialId, watermark).catch(e => (e instanceof RequestError && e.status === 404 ? null : Promise.reject(e)));
@@ -304,6 +306,9 @@ export function openIntake(
   ) {
     const { requestId, materialId, title, learnerNote, original, purposePreset, expiresAt } = prepared;
     const deletionWatermark = submittedWatermark(input);
+    if (isSealedIntake(title) && purposePreset !== 'save_only') {
+      throw new RequestError(400, '考后封存件请先选择仅保存，再从原件详情核对用途。');
+    }
     const pages = 'pages' in prepared ? prepared.pages : [prepared];
     if (purposePreset === 'ephemeral_24h') return useEphemeral(materialId, deletionWatermark, expiresAt, input.signal, pages);
     const intakeId = intakeIdFor(materialId);
@@ -565,7 +570,12 @@ export function openIntake(
         commandId(stableId('intake-vision-retry', requestId)),
         data,
         translateIntakeVisionRetryError,
-        saveWith((tx, tick) => enqueueVisionIntake(tx, tick, data.intakeId)),
+        saveWith(async (tx, tick) => {
+          if (data.visionConsent && data.visionConsent !== visionConsentKey(await resolveVisionIntakeTarget())) {
+            throw new IntakeVisionRetryConflict('识别接收方或授权已变化，请重新核对。');
+          }
+          await enqueueVisionIntake(tx, tick, data.intakeId);
+        }),
       );
     },
     linkConcept: async (materialId: string, input: Record<string, unknown>) => {
@@ -591,6 +601,9 @@ export function openIntake(
           return saved;
         }
         await host.lockedTx(async tx => {
+          if (data.visionConsent && data.visionConsent !== visionConsentKey(await resolveVisionIntakeTarget())) {
+            throw new IntakeLearningConflict('识别接收方或授权已变化，请重新核对。');
+          }
           const cmd = (phase: 'authorize' | 'activate', expectedRev: number) => ({
             purpose: intakePurpose,
             type: enableIntakeLearningCommand,
@@ -649,8 +662,9 @@ export function openIntake(
 const cardRouteRegex = new RegExp(`^/api/materials/(${ulidPattern})/(question-cards|confirm-drafts)$`);
 
 export async function intakeOptions() {
-  const vision = await resolveVisionIntakeConfig();
-  const options = { mineru: Boolean(mineruToken()), visionOcr: Boolean(vision) };
+  const target = await resolveVisionIntakeTarget();
+  const vision = target?.config;
+  const options = { mineru: Boolean(mineruToken()), visionOcr: Boolean(vision), visionConsent: visionConsentKey(target) };
   if (!vision || !URL.canParse(vision.baseUrl)) return options;
   const { hostname } = new URL(vision.baseUrl);
   const host = normalizeHost(hostname);
@@ -805,9 +819,9 @@ export async function handleIntakeRequest(
       }, 200, { syntaxMessage: '用途请求格式无效。' });
     case 'retry-vision':
       return runJson('视觉重识别未能排队。', async () => {
-        const { requestId, expectedRev, expectedMaterialRev, pages } = await readJson(4096, '视觉重识别请求格式无效。');
+        const { requestId, expectedRev, expectedMaterialRev, pages, visionConsent } = await readJson(4096, '视觉重识别请求格式无效。');
         return intake.retryVision({
-          materialId: route.id, requestId, expectedRev,
+          materialId: route.id, requestId, expectedRev, visionConsent,
           ...(expectedMaterialRev === undefined ? {} : { expectedMaterialRev }),
           ...(pages === undefined ? {} : { pages }),
         });
