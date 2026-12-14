@@ -8,7 +8,7 @@ import { mergeLayeredSource } from '../../../../modules/capture/views/extraction
 import { sourceEnvelope, sourceBlocks } from '../../../../modules/capture/views/source.ts';
 import { workbookAttempt } from '../../../../modules/activity/views/workbook-values.ts';
 import { planTodayDeriver, type TodayInput, type TodayPlan } from '@mangekyo/module-plan/views/today';
-import { reviewEvidence } from '../../knowledge/organizer.ts';
+import { examPocketNotes, reviewEvidence } from '../../knowledge/organizer.ts';
 import { loadedDeriver } from '../../core/identity.ts';
 import { mergePackCandidatesWithCompletion } from '@mangekyo/module-plan/views/organizer-slice';
 import { follow, gradeSurvivesFailure, rejectedOldCandidate, unavailableMethod, withPrdKernel } from '../../../../kernel/test/prd-counterexamples.ts';
@@ -41,6 +41,13 @@ it('PRD §9.6 distinguishes command replay from two identical real answers', asy
     const attempts = saved.map(fact => workbookAttempt(fact.value));
     expect(attempts.map(attempt => attempt.answers)).toEqual([{ q1: 2 }, { q1: 2 }]);
   }, { modules: [activity] });
+});
+
+it('MAN-378 三条错因不挤掉考前防雷主题', () => {
+  const mistakeCrystals = ['a', 'b', 'c'].map(rule => ({ factId: rule, rule }));
+  const items = examPocketNotes({ day: '2026-12-07', mistakeCrystals, examTaperTopics: { pocketTopics: ['平行'] } });
+  expect(items).toHaveLength(3);
+  expect(items.map(item => item.title)).toContain('平行');
 });
 
 it('MAN-378 独立作答覆盖不完整时保留观测，不推断掌握或薄弱', () => {

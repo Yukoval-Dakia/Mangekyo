@@ -58,6 +58,11 @@ import {
 export { openRelationReview, openWorkspaceRelation, type OpenedRelationSource } from './organizer-relations.ts';
 export { readVocabSchedules, projectOrganizerCandidatesForDay } from './organizer-planning.ts';
 
+export function examPocketNotes(input: Parameters<typeof buildPocketCheatSheetData>[0]) {
+  const [crystals, , review] = buildPocketCheatSheetData(input).panels;
+  return [...review.items.filter(i => i.tag === '考前防雷'), ...crystals.items].slice(0, 3);
+}
+
 export function reviewEvidence(reading?: { independentCount: number; status: string }): Pick<SteadyStateConcept, 'state' | 'condition'> {
   if (!reading?.independentCount) return { state: 'unknown' };
   const { status } = reading;
@@ -364,8 +369,7 @@ export function openOrganizer(
         const scheduled = [...protectedItems, ...items.map(i => i.candidate)];
         const shortlist = new Set(today.shortlist);
         const pocketNotes = taper && taper.stage !== 'exam_day' && !paused && !c5Signals.carePaused
-          ? buildPocketCheatSheetData({ day, mistakeCrystals: c5Signals.mistakeCrystals, examTaperTopics: taper })
-              .panels.flatMap(p => p.items).filter(i => i.tag === '错因结晶' || i.tag === '考前防雷').slice(0, 3)
+          ? examPocketNotes({ day, mistakeCrystals: c5Signals.mistakeCrystals, examTaperTopics: taper })
           : [];
         const examTaper = taper && {
           pocketNotes,

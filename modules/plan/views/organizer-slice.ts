@@ -4,7 +4,7 @@ import type { GraphConceptCandidateSource } from './graph-candidates.ts';
 import { packCandidates } from './offline-pack.ts';
 import type { PlanRule } from './rules.ts';
 import { matchesC5Refusal } from './today-c5-signals.ts';
-import type { SteadyStateConcept } from './transfer-bridge.ts';
+import { reviewTopicLabels, type SteadyStateConcept } from './transfer-bridge.ts';
 import type { TodayInput } from './today.ts';
 
 export function mergePackCandidatesWithCompletion(completed: ReadonlySet<string | null>, day: string) {
@@ -14,16 +14,12 @@ export function mergePackCandidatesWithCompletion(completed: ReadonlySet<string 
 export function mergeStableTopics(
   assets: readonly string[], topics: readonly string[], pocketTopics: readonly string[], concepts: readonly SteadyStateConcept[] = [],
 ) {
-  // Resolve only actual graph labels. A custom topic may itself contain a middle dot.
-  const labels = new Map<string, string>();
-  const excluded = new Set<string>();
-  for (const { title, subject, state, condition } of concepts) {
-    if (subject) labels.set(`${subject} · ${title}`, title.trim());
-    if (state !== 'observed' || condition !== 'steady') excluded.add(title.trim());
+  const label = reviewTopicLabels(concepts);
+  const excluded = new Set(pocketTopics.map(label));
+  for (const concept of concepts) {
+    if (concept.state !== 'observed' || concept.condition !== 'steady') excluded.add(label(concept));
   }
-  const normalize = (t: string) => labels.get(t.trim()) ?? t.trim();
-  for (const topic of pocketTopics) excluded.add(normalize(topic));
-  const titles = [...assets, ...topics].map(normalize);
+  const titles = [...assets, ...topics].map(label);
   return [...new Set(titles)].filter(title => title && !excluded.has(title)).slice(0, 3);
 }
 
@@ -53,13 +49,11 @@ export function projectOfflineExamTopics(
     reviewConcepts?: readonly SteadyStateConcept[] | undefined;
   },
 ) {
-  if (!gathered) return {
-    pocketTopics: fallback,
-    stableTopics: policy.stage === 'quiet' ? stableExamAssetTopics(policy, graph, refusedTopics) : [],
-  };
-  const topics = examTaperReviewTopics(policy, gathered.input.candidates, gathered.input.examPocketTopics);
+  const topics = gathered && examTaperReviewTopics(policy, gathered.input.candidates, gathered.input.examPocketTopics);
+  const pocketTopics = topics?.pocketTopics.length ? topics.pocketTopics : fallback;
+  const assets = gathered?.stableExamTopics ?? (policy.stage === 'quiet' ? stableExamAssetTopics(policy, graph, refusedTopics) : []);
   return {
-    pocketTopics: topics.pocketTopics.length ? topics.pocketTopics : fallback,
-    stableTopics: mergeStableTopics(gathered.stableExamTopics, topics.stableTopics, topics.pocketTopics, gathered.reviewConcepts),
+    pocketTopics,
+    stableTopics: mergeStableTopics(assets, topics?.stableTopics ?? [], pocketTopics, gathered?.reviewConcepts),
   };
 }
