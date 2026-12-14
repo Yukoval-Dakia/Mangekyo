@@ -765,16 +765,12 @@ function findDangerousHtml(relToRoot, sourceFile) {
   return hits;
 }
 
-// MAN-260: only the audited Sim bootstrap remains on the string-level allowlist.
+// ADR-0037 zero-allowlist milestone: no production file is exempted from text-level HTML sink checks.
 const HTML_SINK_WRITE_PATTERN =
   /\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write|createContextualFragment)\b/g;
-const HTML_SINK_WRITE_ALLOWLIST = new Set([
-  'runtime/host/core/http-kit.ts',
-]);
 
 function findHtmlSinkWrites(relToRoot, source) {
   const normalized = normalizeRel(relToRoot);
-  if (HTML_SINK_WRITE_ALLOWLIST.has(normalized)) return [];
   const hits = [];
   const lines = source.split('\n');
   for (let i = 0; i < lines.length; i += 1) {
