@@ -43,12 +43,16 @@ type AgentStep = {
   check?: (tx: ReadTransaction) => Promise<void>;
 };
 
-function usefulOutput(value: unknown) {
+function usefulOutput(value: unknown): boolean {
   if (value == null || value === false || value === '') return false;
   if (Array.isArray(value)) return value.length > 0;
   if (typeof value !== 'object') return true;
-  if ('proposals' in value && Array.isArray(value.proposals)) return value.proposals.length > 0;
-  if ('verdict' in value) return value.verdict !== 'rework';
+  const record = value as Record<string, unknown>;
+  if ('output' in record) return usefulOutput(record.output);
+  if ('proposal' in record) return usefulOutput(record.proposal);
+  if (record.shouldAct === false) return false;
+  if ('proposals' in record && Array.isArray(record.proposals)) return record.proposals.length > 0;
+  if ('verdict' in record) return record.verdict !== 'rework';
   return true;
 }
 

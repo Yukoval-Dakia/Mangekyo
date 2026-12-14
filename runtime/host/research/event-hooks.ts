@@ -88,13 +88,18 @@ export async function observeExamTaper(db: Db, now: number) {
 
 export async function onMasterySignals(tx: DbTransaction, snapshot: {
   mastery: ReadonlyMap<string, { masteryCrossingAt?: string }>;
+  forecasts?: readonly { crossingAt?: string }[];
   attempts: readonly { occurredAt: string }[];
 }, now: number) {
   const times = [...new Set(snapshot.attempts.map(a => Date.parse(a.occurredAt)))].sort((a, b) => b - a);
   const day = 86_400_000;
   const reentry = times.length > 1 && times[0]! <= now && now - times[0]! < day && times[0]! - times[1]! >= 7 * day;
-  const crossing = [...snapshot.mastery.values()].some(item => {
-    const elapsed = now - Date.parse(item.masteryCrossingAt ?? '');
+  const crossings = [
+    ...[...snapshot.mastery.values()].map(item => item.masteryCrossingAt),
+    ...(snapshot.forecasts ?? []).map(item => item.crossingAt),
+  ];
+  const crossing = crossings.some(value => {
+    const elapsed = now - Date.parse(value ?? '');
     return elapsed >= 0 && elapsed < day;
   });
   if (!reentry && !crossing) return;

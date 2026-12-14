@@ -60,6 +60,14 @@ studioPgTest('MAN-300 同依据连续失败与无效合计三次熔断，有效�
   await expect(schedule_agent_job.execute(db, step, invoke)).rejects.toMatchObject({ responseCode: 'circuit_breaker_open' });
   expect(invoke).not.toHaveBeenCalled();
   expect(await schedule_agent_job.execute(db, { ...step, basisDigest: 'b' }, invoke)).toBe(true);
+  // 真实技能包装结构 { proposal: { shouldAct: false }, usage } 与 { output: { verdict: 'rework' }, usage } 同样计入三击熔断。
+  const wrapped = { ...step, basisDigest: 'wrapped-invalid' };
+  await schedule_agent_job.execute(db, wrapped, async () => ({ proposal: { shouldAct: false }, usage: {} }));
+  await schedule_agent_job.execute(db, wrapped, async () => ({ output: { verdict: 'rework' }, usage: {} }));
+  await schedule_agent_job.execute(db, wrapped, async () => ({ output: { proposals: [] }, usage: {} }));
+  const blocked = vi.fn(async () => ({ output: { verdict: 'pass' }, usage: {} }));
+  await expect(schedule_agent_job.execute(db, wrapped, blocked)).rejects.toMatchObject({ responseCode: 'circuit_breaker_open' });
+  expect(blocked).not.toHaveBeenCalled();
 });
 
 studioPgTest('MAN-300 同一天共享支出上限，关怀和考前禁止调用', async db => {
@@ -163,7 +171,8 @@ studioPgTest('MAN-300 遗忘阈值和间隔后复学使用独立冷却，重复�
   const now = Date.now();
   const occurredAt = new Date(now).toISOString();
   const snapshot = {
-    mastery: new Map([['concept', { masteryCrossingAt: occurredAt }]]),
+    mastery: new Map<string, { masteryCrossingAt?: string }>([['concept', {}]]),
+    forecasts: [{ crossingAt: new Date(now - 2 * 3_600_000).toISOString() }],
     attempts: [{ occurredAt }, { occurredAt: new Date(now - 8 * 86_400_000).toISOString() }],
   };
   const host = studioHost(db);

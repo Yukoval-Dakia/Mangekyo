@@ -498,10 +498,17 @@ async function worksheetView(tx: ReadTransaction, source: FactSnapshot | null, s
 const sameAttachmentBasis = (left: readonly FactRevisionBasis[], right: readonly FactRevisionBasis[]) =>
   left.length === right.length && left.every((e, i) => e.id === right[i]?.id && e.rev === right[i]?.rev && e.epoch === right[i]?.epoch);
 
+function isResearchBasisChanged(error: unknown): boolean {
+  for (let i = 0; i < 10 && error instanceof Error; i++, error = error.cause) {
+    if (error instanceof ResearchBasisChanged) return true;
+  }
+  return false;
+}
+
 function invokeWorksheetModelCall(
   db: Db, workScope: { learner: ReturnType<typeof learnerId> }, ref: WorkRef, todoId: FactId,
   attemptId: FactId, sourceIds: readonly FactId[], signal: AbortSignal, check: (tx: ReadTransaction) => Promise<void>,
-  reserve: ReturnType<typeof openFacultyBudget>['reserve'],
+  fallbackUsd: number, reserve: ReturnType<typeof openFacultyBudget>['reserve'],
 ) {
   return (stage: string, instructions: string, input: string) =>
     runAuthorizedModelRoute(
@@ -530,13 +537,17 @@ function invokeWorksheetModelCall(
               .tx(workScope, async tx => {
                 await checkDispatch(tx);
                 await authorize(tx);
+                const budgeted = fallbackUsd > 0 || (await settings(tx))?.dailyBudgetUsd !== undefined;
                 const response = invokeBackgroundCompletion(
                   resolution.provider,
                   [{ role: 'system', content: instructions }, { role: 'user', content: input }],
-                  { requestId: providerEffectId, requestPrefix: 'research-worksheet', timeoutMs: 60_000, signal,
-                    transport: schedule_agent_job.budget(db, 100, reserve)(
-                      resolution.provider.activeProviderId, () => studioHost(db).snapshot(authorize),
-                    ),
+                  {
+                    requestId: providerEffectId, requestPrefix: 'research-worksheet', timeoutMs: 60_000, signal,
+                    ...(budgeted && {
+                      transport: schedule_agent_job.budget(db, 100, reserve)(
+                        resolution.provider.activeProviderId, () => studioHost(db).snapshot(authorize),
+                      ),
+                    }),
                   },
                 );
                 void response.catch(() => {});
@@ -609,7 +620,7 @@ async function executeWorksheet(
         }, active => {
           const call = invokeWorksheetModelCall(
             db, workScope, ref, todoId, prepared.basis.source.attemptId, prepared.sourceIds, active, check,
-            openFacultyBudget(db, fallbackUsd).reserve,
+            fallbackUsd, openFacultyBudget(db, fallbackUsd).reserve,
           );
           return withActivityProgressPulse(async () =>
             worksheetDraft(await generateResearchDraft(effectiveProfile, JSON.stringify({ source: evidence }), call)), { signal: active });
@@ -623,7 +634,7 @@ async function executeWorksheet(
       await cancelWork(db, ref);
       return true;
     }
-    if (error instanceof ResearchBasisChanged) return unavailable();
+    if (isResearchBasisChanged(error)) return unavailable();
     throw error;
   }
   const propagation = createPropagationHooks([]);
