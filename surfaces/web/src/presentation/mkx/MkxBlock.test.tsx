@@ -655,14 +655,18 @@ describe('MAN-357 Stage geometry', () => {
       '<Arrow from="a" to="b"/>' +
       '<Rect id="r" x={0} y={0} width={60} height={60} rx={30}/><Point id="p" x={100} y={100} r={0}/><Arrow from="p" to="r"/>' +
       '<Arc id="arc" cx={50} cy={50} r={20} start={0} end={90}/><Point id="q" x={10} y={50} r={0}/><Arrow from="q" to="arc"/>' +
-      '<Label on="arc" offset={0}>弧</Label>'));
-    const [first, rounded, toArc] = all('line');
+      '<Label on="arc" offset={0}>弧</Label>' +
+      '<Line id="diag" x1={0} y1={0} x2={40} y2={40}/><Point id="s" x={40} y={0} r={0}/><Arrow from="s" to="diag"/>' +
+      '<Polygon id="l" points="0 0 10 0 10 2 2 2 2 10 0 10"/><Point id="u" x={20} y={20} r={0}/><Arrow from="u" to="l"/>'));
+    const [first, rounded, toArc, , toDiag, toConcave] = all('line');
     expect(num(first!, 'x1')).toBeCloseTo(30);
     expect(num(first!, 'x2')).toBeCloseTo(80 - Math.sqrt(50));
     expect(num(rounded!, 'x2')).toBeCloseTo(30 + Math.SQRT1_2 * 30, 2);
     expect(num(rounded!, 'y2')).toBeCloseTo(30 + Math.SQRT1_2 * 30, 2);
     expect([num(toArc!, 'x2'), num(toArc!, 'y2')]).toEqual([50, 70]);
     expect(num(find('svg text'), 'x') + 13.5 / 2).toBeCloseTo(50 + Math.SQRT1_2 * 20, 1);
+    expect([num(toDiag!, 'x2'), num(toDiag!, 'y2')]).toEqual([20, 20]);
+    expect(Math.min(num(toConcave!, 'x2'), num(toConcave!, 'y2'))).toBe(2);
   });
 
   it('refreshes arrow-attached and label-attached anchors after collision separation', async () => {

@@ -46,28 +46,39 @@ function boundary(shape: Shape, direction: Point) {
   return shift(center(b), direction, Number.isFinite(scale) ? scale / 2 : 0);
 }
 
+function hitSegments(origin: Point, segments: { a: Point; b: Point }[], points: Point[], direction: Point) {
+  const cross = (a: Point, b: Point) => a.x * b.y - a.y * b.x;
+  let farthest = -1;
+  for (const s of segments) {
+    const edge = delta(s.a, s.b);
+    const offset = delta(origin, s.a);
+    const det = cross(direction, edge);
+    if (det) {
+      const t = cross(offset, edge) / det;
+      const u = cross(offset, direction) / det;
+      if (t >= 0 && u >= 0 && u <= 1) farthest = Math.max(farthest, t);
+    }
+  }
+  if (farthest >= 0) return shift(origin, direction, farthest);
+  let best = points[0] ?? origin;
+  let score = -Infinity;
+  for (const pt of points) {
+    const dot = pt.x * direction.x + pt.y * direction.y;
+    if (dot > score) {
+      score = dot;
+      best = pt;
+    }
+  }
+  return best;
+}
+
 function polygon(points: Point[]): Shape {
   const box = bounds(points);
   const origin = center(box);
-  const cross = (a: Point, b: Point) => a.x * b.y - a.y * b.x;
+  const segments = points.map((b, i) => ({ a: points[i ? i - 1 : points.length - 1]!, b }));
   return {
     bounds: box,
-    hit(direction) {
-      let nearest = Infinity;
-      let previous = points.at(-1)!;
-      for (const point of points) {
-        const edge = delta(previous, point);
-        const offset = delta(origin, previous);
-        const det = cross(direction, edge);
-        if (det) {
-          const t = cross(offset, edge) / det;
-          const u = cross(offset, direction) / det;
-          if (t >= 0 && u >= 0 && u <= 1) nearest = Math.min(nearest, t);
-        }
-        previous = point;
-      }
-      return Number.isFinite(nearest) ? shift(origin, direction, nearest) : boundary({ bounds: box }, direction);
-    },
+    hit: direction => hitSegments(origin, segments, points, direction),
   };
 }
 
@@ -138,34 +149,10 @@ function polyline(segments: { a: Point; b: Point }[], fallback: Point): Shape {
     const run = runs.find(r => dist <= r.acc + r.len) ?? runs[runs.length - 1]!;
     return shift(run.a, delta(run.a, run.b), run.len ? clamp((dist - run.acc) / run.len, 0, 1) : 0);
   };
-  const cross = (a: Point, b: Point) => a.x * b.y - a.y * b.x;
   return {
     bounds: box,
     along,
-    hit(direction) {
-      let farthest = -1;
-      for (const s of segments) {
-        const edge = delta(s.a, s.b);
-        const offset = delta(origin, s.a);
-        const det = cross(direction, edge);
-        if (det) {
-          const t = cross(offset, edge) / det;
-          const u = cross(offset, direction) / det;
-          if (t >= 0 && u >= 0 && u <= 1) farthest = Math.max(farthest, t);
-        }
-      }
-      if (farthest >= 0) return shift(origin, direction, farthest);
-      let best = points[0]!;
-      let score = -Infinity;
-      for (const pt of points) {
-        const dot = pt.x * direction.x + pt.y * direction.y;
-        if (dot > score) {
-          score = dot;
-          best = pt;
-        }
-      }
-      return best;
-    },
+    hit: direction => hitSegments(origin, segments, points, direction),
   };
 }
 
@@ -183,7 +170,16 @@ function edgeShape({ start, end, control, movable }: Edge): Shape {
       if (t > 0 && t < 1) points.push(along(t));
     }
   }
-  return { bounds: bounds(points), along, movable: Boolean(movable) };
+  const box = bounds(points);
+  const origin = center(box);
+  const samples = control ? Array.from({ length: 17 }, (_, i) => along(i / 16)) : [start, end];
+  const segments = samples.slice(1).map((b, i) => ({ a: samples[i]!, b }));
+  return {
+    bounds: box,
+    along,
+    movable: Boolean(movable),
+    hit: direction => hitSegments(origin, segments, samples, direction),
+  };
 }
 
 function resolve(frame: Frame, attr: MkxAttribute | undefined) {
