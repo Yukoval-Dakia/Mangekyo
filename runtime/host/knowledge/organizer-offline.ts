@@ -41,7 +41,7 @@ export type OfflineSnapshot = {
 type GatherOfflinePlan = (
   tx: ReadTransaction, params: URLSearchParams, settings: ReturnType<typeof todaySettings>,
   check: ExternalSourceCheck, offline: OfflineSnapshot,
-) => Promise<NonNullable<Parameters<typeof projectOfflineExamTopics>[3]> & { c5Signals: TodayC5Signals }>;
+) => Promise<NonNullable<Parameters<typeof projectOfflineExamTopics>[3]> & { c5Signals: TodayC5Signals; examSourceIds: readonly string[] }>;
 
 export function openOrganizerReview(
   host: ReturnType<typeof openStudioEndpointHost>, now: () => string,
@@ -59,12 +59,14 @@ export function openOrganizerReview(
   const readPlanRules = async (tx: ReadTransaction) => {
     const all: PlanRule[] = [];
     const candidateRules: PlanRule[] = [];
+    const examRules: { id: string; date: string }[] = [];
     for await (const fact of readFactCollection(tx, host.read(tx, storagePurpose), [planRuleType])) {
       const rule = ruleFact.schema.parse(fact.value);
       all.push(rule);
+      if (rule.kind === 'exam') examRules.push({ id: fact.ref.id, date: rule.date });
       if (!isCuriosityIsolated(fact)) candidateRules.push(rule);
     }
-    return { all, candidateRules };
+    return { all, candidateRules, examRules };
   };
 
   const offlineContext = (params: URLSearchParams, at = now()) =>
@@ -72,7 +74,7 @@ export function openOrganizerReview(
       const calendarSettings = calendar(params, at);
       const { dayOf, ...settings } = calendarSettings;
       const day = dayOf(settings.now);
-      const [flow, { all, candidateRules }] = await Promise.all([planningFlow(tx), readPlanRules(tx)]);
+      const [flow, { all, candidateRules, examRules }] = await Promise.all([planningFlow(tx), readPlanRules(tx)]);
       const { held, flowSnap } = flow;
       const assembled = await assembleTodayC5(tx, settings.now, settings.timeZone, flowSnap.suppressedConceptIds);
       const disciplines = examDisciplines(flowSnap);
@@ -86,8 +88,9 @@ export function openOrganizerReview(
       // 只注入两份个人交付物，绝不回传到 C5 或 gatherToday。held 已含 suppressedConceptIds。
       const latest = await personalTakeaways(tx, new Set(graphSources.map(s => s.id)), held);
       const ownWordsByConcept = Object.fromEntries([...latest].map(([id, entry]) => [id, entry.text]));
-      const goal = assembled.witnesses.find(w => w.type === 'plan.goal' || w.type === 'activity.studyGoal');
-      const offline = { day, ...settings, ...signals, weakTopics, ownWordsByConcept, goal };
+      const sourceIds = assembled.witnesses.map(w => w.id);
+      if (exam) for (const rule of examRules) if (rule.date === exam.policy.date) sourceIds.push(rule.id);
+      const offline = { day, ...settings, ...signals, weakTopics, ownWordsByConcept, sourceIds };
       if (!exam) {
         const mistakeCrystals = await dailyMistakeCrystals(tx, check, signals, flow, graphSources);
         return { ...offline, mistakeCrystals };
@@ -98,7 +101,7 @@ export function openOrganizerReview(
         });
         return {
           ...offline, mistakeCrystals: gathered.c5Signals.mistakeCrystals,
-          examConceptIds: gathered.reviewConcepts?.map(c => c.conceptId) ?? [],
+          sourceIds: [...sourceIds, ...gathered.examSourceIds, ...(gathered.reviewConcepts ?? []).map(c => c.conceptId)],
           examTaperTopics: projectOfflineExamTopics(exam, graphSources, signals.refusedTopics, gathered),
         };
       } catch (error) {
@@ -114,15 +117,13 @@ export function openOrganizerReview(
     const watermark = await deletionWatermark(tx);
     // 期次由整期的选材决定。撤权再授权后，即使段落文字恢复，也不能接受旧缓存。
     const sources = new Set<string>([
+      ...context.sourceIds,
       ...context.weakTopics.map(t => t.id),
-      ...context.mistakeCrystals.flatMap(c => [c.factId, c.conceptId ?? '']),
-      ...('examConceptIds' in context ? context.examConceptIds : []),
+      ...context.mistakeCrystals.flatMap(c => c.conceptId ? [c.conceptId] : []),
     ]);
-    sources.delete('');
     const statuses = await listFactsStatus(tx, [...sources]);
     const epochs = new Map<string, string>(statuses.map(row => [row.id, row.accessEpoch]));
-    const authority = stableId('commute-sources', context.goal?.id ?? '', context.goal?.epoch ?? '',
-      ...[...sources].sort().flatMap(id => [id, epochs.get(id) ?? '']));
+    const authority = stableId('commute-sources', JSON.stringify([...sources].sort().map(id => [id, epochs.get(id)])));
     const bookmarks = Object.fromEntries(audio.segments.map(segment => {
       const { segmentId, title, spokenText } = segment;
       const requestId = 'commute_' + stableId('bookmark', tx.learner, watermark, audio.version, segmentId);

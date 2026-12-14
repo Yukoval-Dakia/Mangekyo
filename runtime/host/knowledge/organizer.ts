@@ -124,9 +124,13 @@ const checkedMisconceptions = (tx: ReadTransaction, check: ExternalSourceCheck, 
 export async function examMisconceptions(
   tx: ReadTransaction, conceptIds: readonly string[], check: ExternalSourceCheck, titles?: ReadonlyMap<string, string>,
 ) {
-  if (!conceptIds.length) return [];
+  if (!conceptIds.length) return { crystals: [], sourceIds: [] };
   const { items } = await checkedMisconceptions(tx, check, conceptIds);
-  return distinctMistakeCrystals(items.map(({ value }) => reviewCrystal(value.id, value, titles?.get(value.conceptId))));
+  // 分组 ID 保持节目期次稳定，授权复核使用背后的主事实和证据。
+  return {
+    crystals: distinctMistakeCrystals(items.map(({ value }) => reviewCrystal(value.id, value, titles?.get(value.conceptId)))),
+    sourceIds: items.flatMap(({ fact, sources }) => [fact.ref.id, ...sources.map(s => s.ref.id)]),
+  };
 }
 
 export function openOrganizer(
@@ -204,6 +208,7 @@ export function openOrganizer(
     let examDates: PostExamAutopsyInput['examDates'] = [];
     const examSubjects = new Map<string, string>();
     let reviewConcepts: readonly SteadyStateConcept[] | undefined;
+    let examSourceIds: readonly string[] = [];
     let graphSources!: ReturnType<typeof collectGraphConceptSources>;
     const day = dayOf(restSettings.now);
     const planning = openPlanningDay(host, tx, flow, settings, {
@@ -286,7 +291,9 @@ export function openOrganizer(
         examPocketTopics = review?.pocketTopics;
         if (review) {
           const titles = new Map(review.concepts.filter(c => teachingConcept(flowSnap, c.conceptId)).map(c => [c.conceptId, c.title]));
-          examCrystals = await examMisconceptions(tx, review.concepts.map(c => c.conceptId), check, titles);
+          const exam = await examMisconceptions(tx, review.concepts.map(c => c.conceptId), check, titles);
+          examCrystals = exam.crystals;
+          examSourceIds = exam.sourceIds;
         }
         reviewConcepts = review?.concepts ?? concepts;
       }
@@ -333,7 +340,7 @@ export function openOrganizer(
     const input = gathered.plan.data as Parameters<typeof planTodayDeriver.derive>[0];
     return {
       input, stableExamTopics, goal: goal as Goal | null, paused, rawMode, hostView, c5Signals, rules, alignment,
-      reviewConcepts,
+      reviewConcepts, examSourceIds,
       tomorrowTarget, examDates, ...planning.results(),
       assembled, recallMeta,
     };

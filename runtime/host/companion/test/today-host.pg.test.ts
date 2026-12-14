@@ -1,5 +1,6 @@
 import { expect, vi } from 'vitest';
 import { commandId, eraseOriginal, learnerId } from '@mangekyo/kernel/host-api';
+import { structuredClaim } from '@mangekyo/module-companion/views/claim';
 import { planTodayDeriver } from '@mangekyo/module-plan/views/today';
 import { factId } from '../../../../kernel/src/declarations/ids.ts';
 import { workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
@@ -392,6 +393,41 @@ studioPgTest('MAN-390 串讲段在重试、刷新和并发下只建一份笔记�
     const renewed = (await audio()).bookmarks[topic.commute.segmentId]!;
     expect(renewed.commute.basis).not.toBe(topic.commute.basis);
     expect(await save(renewed)).toEqual(savedTopic);
+    expect(await facts()).toHaveLength(4);
+    const claim = stableId('refusal-390'), turn = stableId('turn-390'), text = '不要推另一主题';
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, turn, 'activity.studyTurn', { sessionId: turn, caseId: 'companion', memoryVersion: 1, workspaceRevision: 'w1', answer: text });
+      await seedStudioFact(tx, tick, claim, 'companion.claim', structuredClaim({
+        action: 'remember', origin: 'turn', category: 'refusal', authority: 'directive', text,
+        scope: { kind: 'general' }, valid_until: null, supersedes: null,
+        refusal: { goal: text, intent_key: 'skip-topic', reopen_condition: { kind: 'learner_request' } },
+        evidence_refs: [{ id: turn, rev: 1, accessEpoch: '0', start: 0, excerpt: text }],
+      }));
+    }));
+    const refused = await audio();
+    expect(refused.segments.map(s => s.conceptId)).not.toContain(stableId('other-390'));
+    const cycleAccess = async (id: string) => {
+      await mutateFactAccess(db, id, { purpose: ['storage'], bumpEpoch: true });
+      await mutateFactAccess(db, id, { purpose: ['storage', 'teaching'], bumpEpoch: true });
+    };
+    await cycleAccess(claim);
+    expect((await audio()).segments).toEqual(refused.segments);
+    expect((await save(Object.values(refused.bookmarks)[0])).status).toBe(410);
+    const crystal = stableId('crystal-390');
+    await organizer.rule({ requestId: 'exam-390', expectedRev: null,
+      data: { kind: 'exam', date: '2027-01-06', title: '期末', scope: [], weights: [] } });
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      const sourceRefs = ['a', 'b', 'c'].map(key => ({ id: stableId('attempt-390', key), rev: 1, accessEpoch: '0', itemId: 'q' }));
+      for (const { id } of sourceRefs) await seedStudioFact(tx, tick, id, 'activity.workbookAttempt',
+        { feedback: [{ questionId: 'q', result: 'incorrect' }] });
+      await seedStudioFact(tx, tick, crystal, 'companion.mistakeCrystal',
+        { conceptId: concept, patternKey: 'unit', rule: '先检查单位', sourceRefs });
+    }));
+    const exam = await audio(), mistake = exam.segments.find(s => s.sourceFactId)!;
+    expect(mistake.sourceFactId).toBe(stableId('misconception', concept, 'unit'));
+    await cycleAccess(crystal);
+    expect((await audio()).segments).toEqual(exam.segments);
+    expect((await save(exam.bookmarks[mistake.segmentId])).status).toBe(410);
     expect(await facts()).toHaveLength(4);
   } finally { await close(); }
 });

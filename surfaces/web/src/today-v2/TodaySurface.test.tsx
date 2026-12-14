@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 import { IDBFactory } from 'fake-indexeddb';
 import { act } from 'react';
-import { latestKey, watermarkHeader } from '../deletion-watermark';
+import { latestKey, subscribeDeletionWatermark, watermarkHeader } from '../deletion-watermark';
 import { readGuardedValue } from '../offline/client-store';
-import { readOutboxSummary, synchronizeQueue } from '../offline-queue';
+import { discardQueued, readOutboxSummary, synchronizeQueue } from '../offline-queue';
 import { cloudAudioPlayer } from '../shared/cloud-tts';
 import { persistCommuteBookmark, TodayCommuteAudio } from './TodayCommuteAudio';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -401,7 +401,7 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
     saves.push(body);
     if (saves.length === 1 || status === 0) throw new TypeError('lost response');
     if (body.commute.basis === 'expired') return Response.json({}, { status: 410, headers });
-    return Response.json({ requestId: request.requestId, id: CONCEPT_ID, rev: 1 }, { status, headers });
+    return Response.json({ requestId: body.requestId, id: CONCEPT_ID, rev: 1 }, { status, headers });
   };
   vi.stubGlobal('indexedDB', new IDBFactory());
   vi.stubGlobal('fetch', fetcher);
@@ -438,13 +438,17 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
     expect(chip()).toBeTruthy();
     expect(await cached()).toMatchObject([{ persisted: 'saved' }]);
     await clickElement(chip()!);
-    for (const reason of [403, 400]) {
+    for (const reason of [403, 400, 503]) {
       status = 0;
       await clickElement(button);
       await vi.waitFor(() => expect(chip()).toBeTruthy());
       expect(await cached()).toMatchObject([{ persisted: 'queued' }]);
       status = reason;
-      await act(async () => { expect(await synchronizeQueue()).toMatchObject({ sent: 0, failed: 1 }); });
+      await act(async () => {
+        const result = await synchronizeQueue();
+        if (reason === 503) await discardQueued(result.blocked!);
+        else expect(result).toMatchObject({ sent: 0, failed: 1 });
+      });
       expect(chip()).toBeNull();
       expect(await cached()).toEqual([]);
     }
@@ -452,6 +456,19 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
     watermark = '3';
     expect(await synchronizeQueue()).toMatchObject({ sent: 0, removed: 1 });
     await expect(offline()).rejects.toThrow();
+    const fresh = { ...request, requestId: 'commute_' + 'B'.repeat(26), deletionWatermark: '4' };
+    watermark = '4';
+    status = 200;
+    await expect(persistCommuteBookmark(segments[2]!, fresh, true)).rejects.toThrow();
+    const changed = vi.fn(), unsubscribe = subscribeDeletionWatermark(changed);
+    try {
+      await expect(persistCommuteBookmark(segments[2]!, fresh, false)).resolves.toMatchObject({ status: 'saved' });
+      expect(changed).toHaveBeenCalledTimes(1);
+    } finally { unsubscribe(); }
+    expect(saves.at(-1)).toEqual(fresh);
+    expect(localStorage.getItem(latestKey)).toBe('4');
+    await expect(persistCommuteBookmark(segments[2]!, request, false)).rejects.toThrow();
+    expect(saves.at(-1)).toEqual(fresh);
   } finally {
     await view.unmount();
     play.mockRestore();

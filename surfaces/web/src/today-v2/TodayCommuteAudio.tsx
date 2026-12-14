@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, formatLearnerError, remember } from '../api';
-import { observedDeletionWatermark, recordNewSubmission } from '../deletion-watermark';
+import { observedDeletionWatermark, recordNewSubmission, synchronizeDeletion } from '../deletion-watermark';
 import { Icon } from '../icons';
 import { readGuardedValue, subscribeQueueChanged, writeGuardedValue } from '../offline/client-store';
 import { enqueue, type OutboxReplayEvent } from '../offline/offline-outbox';
@@ -26,11 +26,16 @@ export async function persistCommuteBookmark(
   request: CommuteBookmarkRequest | undefined,
   offline: boolean,
 ): Promise<CommuteBookmarkReceipt> {
-  if (!request || request.commute.segmentId !== segment.segmentId || request.deletionWatermark !== observedDeletionWatermark())
-    throw new Error('请联网重新打开这期串讲。');
+  if (!request || request.commute.segmentId !== segment.segmentId) throw new Error('请联网重新打开这期串讲。');
+  const online = !offline && navigator.onLine;
+  // 另一设备可能刚执行过删除。先向服务端确认新代次，绝不把旧引用改绑到新水位。
+  if (request.deletionWatermark !== observedDeletionWatermark()) {
+    if (online) await synchronizeDeletion();
+    if (request.deletionWatermark !== observedDeletionWatermark()) throw new Error('请联网重新打开这期串讲。');
+  }
   const title = `通勤书签 · ${segment.title}`.slice(0, 200);
   const id = recordNewSubmission(request.requestId);
-  if (!offline && navigator.onLine) {
+  if (online) {
     try {
       const saved = await api('/organizer/notes', { method: 'POST', body: request });
       if (!confirmsBookmark(saved, id)) throw new Error('书签保存结果待核对。');
@@ -134,8 +139,10 @@ export function TodayCommuteAudio({
     if (event?.commandKind !== 'commute-bookmark') return;
     if (!bookmarks.some(b => b.queueId === event.queueId && b.persisted === 'queued')) return;
     setBookmarks(prev => settleBookmarks(prev, event.queueId, event.result));
-    setBookmarkToast(event.result === 'saved' ? '通勤书签已同步到整理夹。'
-      : event.result === 'expired' ? '这段串讲已失效，请重新打开。' : '这段串讲未能存入整理夹，请重新打开后再试。');
+    setBookmarkToast({
+      saved: '通勤书签已同步到整理夹。', expired: '这段串讲已失效，请重新打开。',
+      rejected: '这段串讲未能存入整理夹，请重新打开后再试。', discarded: '已取消同步这段串讲。',
+    }[event.result]);
   }), [bookmarks]);
 
   const stopSpeech = useCallback(() => {

@@ -196,7 +196,15 @@ export async function readOutboxSummary(): Promise<OutboxSummary> {
   return { total: Array.isArray(rows) ? rows.length : 0, questions, notes, paperIds: [...paperIds], packKeys: [...packKeys] };
 }
 
-export async function discardQueued(position: number, detail?: PaperCaptureReceipt | OutboxReplayEvent): Promise<void> {
+export async function discardQueued(position: number): Promise<void> {
+  await withClientLock('mangekyo-offline-replay', async () => {
+    const row = await transactStore<OutboxRow | undefined>('outbox', 'readonly', store => store.get(position));
+    if (row?.kind === 'commute-bookmark') return finishBookmark(row, 'discarded');
+    await removeQueued(position);
+  });
+}
+
+async function removeQueued(position: number, detail?: PaperCaptureReceipt | OutboxReplayEvent): Promise<void> {
   await transactStore('outbox', 'readwrite', store => store.delete(position));
   notifyQueueChanged(detail);
 }
@@ -322,7 +330,7 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
         if (original > BigInt(lifecycle.watermark)) return { ...result, reason: '删除记录还没同步，请稍后重试。' };
       }
       if (shouldPruneForWatermark(row, original, BigInt(lifecycle.watermark), lifecycle.tombstones)) {
-        await discardQueued(row.position);
+        await removeQueued(row.position);
         result.removed++;
         continue;
       }
@@ -333,7 +341,7 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
           id: row.id, kind: row.kind, status: 410, reason: '这份旧练习已下线，无法提交。', failedAt: new Date().toISOString(),
         };
         await appendFailedOutboxItem(item, lifecycle.watermark);
-        await discardQueued(row.position);
+        await removeQueued(row.position);
         result.failed = failedItems.push(item);
         result.failedItems = failedItems;
         continue;
@@ -349,7 +357,7 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
           result.removed += swept;
           if (shouldPruneForWatermark(row, original, BigInt(lifecycle.watermark), lifecycle.tombstones)) {
             if (swept === 0) {
-              await discardQueued(row.position);
+              await removeQueued(row.position);
               result.removed++;
             }
             continue;
@@ -363,7 +371,7 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
         }
         if (response.status === 410) {
           if (row.kind === 'commute-bookmark') await finishBookmark(row, 'expired');
-          else await discardQueued(row.position);
+          else await removeQueued(row.position);
           result.removed++;
           continue;
         }
@@ -380,7 +388,7 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
           };
           await appendFailedOutboxItem(item, lifecycle.watermark);
           if (row.kind === 'commute-bookmark') await finishBookmark(row, 'rejected');
-          else await discardQueued(row.position);
+          else await removeQueued(row.position);
           failedItems.push(item);
           result.failed = failedItems.length;
           result.failedItems = failedItems;
@@ -394,7 +402,7 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
       if (row.kind === 'paper-capture') {
         const capture = paperCaptureReceipt(row, receipt, effectiveWatermark);
         if (!capture) return { ...result, reason: '还不能确认试卷是否已保存，照片仍保留在本机。' };
-        await discardQueued(row.position, capture);
+        await removeQueued(row.position, capture);
         result.paperCaptures = (result.paperCaptures ?? 0) + 1;
       } else if (row.kind === 'commute-bookmark') {
         if (!confirmsBookmark(receipt, row.payload.requestId)) return { ...result, reason: '书签保存结果待核对，待发命令已保留。' };
@@ -409,7 +417,7 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
                 result: receipt.result, explanation: typeof receipt.explanation === 'string' ? receipt.explanation : '',
               }
             : undefined;
-        await discardQueued(row.position, replayDetail);
+        await removeQueued(row.position, replayDetail);
       }
       result.sent++;
     }

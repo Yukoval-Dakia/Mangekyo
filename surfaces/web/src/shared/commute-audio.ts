@@ -10,7 +10,7 @@ export type CommuteBookmark = {
   readonly segmentId: string; readonly title: string; readonly savedAt: string;
   readonly queueId?: string; readonly spokenText: string; readonly persisted?: 'saved' | 'queued' | undefined;
 };
-export type BookmarkResult = 'saved' | 'expired' | 'rejected';
+export type BookmarkResult = 'saved' | 'expired' | 'rejected' | 'discarded';
 export const commuteBookmarksKey = (timeZone: string, generation: string) => `commute-bookmarks:${timeZone}:${generation}`;
 
 export function settleBookmarks(items: CommuteBookmark[], queueId: string, result: BookmarkResult): CommuteBookmark[] {
