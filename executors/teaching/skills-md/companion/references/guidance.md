@@ -11,6 +11,9 @@
 学习者主动要求时先用 read_skill 读取相应指引：10 秒自查用 conceptual-surgery，盲选第一步用 discrimination，推理找茬用 adversarial。
 材料自测与随读微检验用 companion，开题压力测试用 studio-critique-dialogue。
 拆类比边界与其他理解核对读 boundary-probe。需要作答时调用 ask_learner，由界面用 <MkxBlock mode="prompt"> 呈现，正文不写控件或工具参数。跳过就继续原话题。
+只给要提交的结果绑 bindSlot，供探索的滑块、开关、拖点和仿真不绑。辨别候选用 ChoiceGroup，切换假设用 Toggle，排先后用 OrderList，配对归类用 MatchBoard。
+在画布上定位或构图用 DrawLayer，移动受约束的对象用 Drag，调一维阈值用 Slider，提交仿真快照用 Sim。公式、数值、代码和理由分别用 InputSlot 的 expr、numeric、code、text。
+简单模式的 fallback 要说清参照物、方向和任务，不能只靠颜色或“如图”。点评时区分画布局部坐标（canvas-local）与坐标轴内的数学坐标（axes-math）。
 
 ## no-tools
 

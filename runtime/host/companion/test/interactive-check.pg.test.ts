@@ -214,10 +214,15 @@ const controls = `<Stack>
   </MatchBoard>
   <Stage viewBox="0 0 320 200">
     <Point x={t} y={40}/><DrawLayer bindSlot="s" bindPath="/draw" tools="vector"/>
-    <Drag bindSlot="s" bindPath="/drag" bind="u,v"/>
+    <Axes domainX={[-10,10]} domainY={[-10,10]}>
+      <Group><Drag bindSlot="s" bindPath="/drag" bind="u,v"/></Group>
+    </Axes>
+    <Drag bindSlot="s" bindPath="/canvas" bind="p,q"/>
   </Stage>
   <Slider bindSlot="s" bindPath="/slider" bind="k" unit="s"/>
   <Toggle bindSlot="s" bindPath="/toggle" bind="grid"/>
+  <Toggle bindSlot="s" bindPath="/off" bind="trace"/>
+  <Toggle bindSlot="s" bindPath="/textOff" bind="labels"/>
   <Sim bindSlot="s" bindPath="/sim" bind={["k"]} captureKeys={["x"]}>function onDraw(){}</Sim>
   <InputSlot bindSlot="s" bindPath="/n" inputKind="numeric" unit="m"/>
   <InputSlot bindSlot="s" bindPath="/e" inputKind="expr"/>
@@ -228,8 +233,10 @@ studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径
   const data = {
     choice: structured({ kind: 'selection', ids: ['b', 'a'] }), order: structured({ kind: 'order', ids: ['b', 'a'] }),
     pairs: structured({ kind: 'pairs', pairs: [['a', 'b']] }), groups: structured({ kind: 'groups', groups: { b: ['a'] } }),
-    draw: structured(vectors), drag: structured({ kind: 'point', x: 4, y: 8 }), slider: numeric(4, 's'),
-    toggle: structured({ kind: 'selection', ids: ['grid'] }), sim: structured(snapshot), n: numeric('2.00', 'm'),
+    draw: structured(vectors), drag: structured({ kind: 'point', x: -4, y: 8 }), canvas: structured({ kind: 'point', x: 40, y: 80 }),
+    slider: numeric(4, 's'), toggle: structured({ kind: 'selection', ids: ['grid'] }),
+    off: structured({ kind: 'selection', ids: [] }), textOff: { kind: 'text', value: 'false' },
+    sim: structured(snapshot), n: numeric('2.00', 'm'),
     e: { kind: 'text', value: 'x+1' }, c: { kind: 'text', value: 'print(3)' },
   };
   const rows = Object.entries(data).map(([key, value]) => ({ slotId: 's', path: '/' + key, value }));
@@ -259,8 +266,12 @@ studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径
       { ordered: [{ id: 'b', text: '读题' }, { id: 'a', text: '写式' }] },
       { pairs: [{ from: { id: 'a', text: '力' }, to: { id: 'b', text: '牛' } }] },
       { groups: [{ group: { id: 'b', text: '矢量' }, members: [{ id: 'a', text: '速度' }] }] },
-      { viewBox: '0 0 320 200', drawing: vectors }, { bind: 'u,v', value: { x: 4, y: 8 } },
-      { bind: 'k', value: 4, unit: 's' }, { bind: 'grid', checked: true }, { bind: ['k'], snapshot },
+      { control: 'DrawLayer', coordinateSystem: 'canvas-local', viewBox: '0 0 320 200', drawing: vectors },
+      { control: 'Drag', coordinateSystem: 'axes-math', bind: 'u,v', value: { x: -4, y: 8 } },
+      { control: 'Drag', coordinateSystem: 'canvas-local', bind: 'p,q', value: { x: 40, y: 80 } },
+      { bind: 'k', value: 4, unit: 's' }, { bind: 'grid', checked: true },
+      { control: 'Toggle', bind: 'trace', checked: false }, { control: 'Toggle', bind: 'labels', checked: false },
+      { bind: ['k'], snapshot },
       { inputKind: 'numeric', value: '2.00', unit: 'm' }, { inputKind: 'expr', value: 'x+1' }, { inputKind: 'code', value: 'print(3)' },
     ]);
     const choice = structured({ kind: 'selection', ids: ['b'] });

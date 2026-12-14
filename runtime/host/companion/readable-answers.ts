@@ -3,7 +3,7 @@ import { optionalRecord } from '@mangekyo/module-activity/views/validation';
 import { parseMkx, simBindings, type MkxAttribute, type MkxElement, type MkxNode } from '@mangekyo/presentation-runtime/mkx';
 
 type Answer = AssessmentInputAddress & { value: AssessmentAnswerValue };
-type Control = { node: MkxElement; stage?: MkxElement | undefined };
+type Control = { node: MkxElement; viewBox: string | undefined; inAxes: boolean };
 
 function raw(attr?: MkxAttribute) {
   return typeof attr === 'object' ? attr.expr.trim() : attr?.toString();
@@ -44,7 +44,7 @@ function listAnswer(node: MkxElement, data: Record<string, unknown>) {
   return;
 }
 
-function describe({ node, stage }: Control, value: AssessmentAnswerValue) {
+function describe({ node, viewBox, inAxes }: Control, value: AssessmentAnswerValue) {
   if (!('value' in value)) return;
   const { attrs, tag } = node;
   const data = optionalRecord(value.value);
@@ -60,7 +60,9 @@ function describe({ node, stage }: Control, value: AssessmentAnswerValue) {
       const x = raw(attrs.x ?? child?.attrs.cx ?? child?.attrs.x);
       const y = raw(attrs.y ?? child?.attrs.cy ?? child?.attrs.y);
       const axes = attrs.axis === 'x' ? x : attrs.axis === 'y' ? y : [x, y].filter(Boolean).join(',');
-      return { ...base, bind: bind || axes || undefined, axis: attrs.axis, mode: attrs.mode, value: value.value, unit };
+      // The client has already applied the inverse Axes transform to submitted points.
+      const coordinateSystem = data?.kind === 'point' ? (inAxes ? 'axes-math' : 'canvas-local') : undefined;
+      return { ...base, bind: bind || axes || undefined, axis: attrs.axis, mode: attrs.mode, coordinateSystem, value: value.value, unit };
     }
     case 'Toggle': {
       const id = raw(attrs.value ?? attrs.id ?? attrs.bind) || 'true';
@@ -71,7 +73,7 @@ function describe({ node, stage }: Control, value: AssessmentAnswerValue) {
     case 'Sim': return { ...base, bind: simBindings(attrs.bind), captureKeys: simBindings(attrs.captureKeys), snapshot: value.value };
     case 'DrawLayer':
       // Native drawings already carry typed points, vectors, segments or circuit endpoints.
-      return { ...base, viewBox: raw(stage?.attrs.viewBox), tools: raw(attrs.tools), drawing: value.value };
+      return { ...base, coordinateSystem: 'canvas-local', viewBox, tools: raw(attrs.tools), drawing: value.value };
     default: {
       const list = data && listAnswer(node, data);
       return list && { ...base, ...list };
@@ -81,17 +83,18 @@ function describe({ node, stage }: Control, value: AssessmentAnswerValue) {
 
 export function readableAnswers(source: string, answers: readonly Answer[]) {
   const controls = new Map<string, Control[]>();
-  function visit(nodes: readonly MkxNode[], parent?: MkxElement) {
+  function visit(nodes: readonly MkxNode[], viewBox?: string, inAxes = false) {
     for (const node of nodes) {
       if (node.kind !== 'element') continue;
       const { bindSlot, bindPath = '' } = node.attrs;
       if (typeof bindSlot === 'string' && typeof bindPath === 'string') {
         const key = bindSlot + bindPath; // Slot IDs cannot contain '/', non-empty paths always begin with it.
         const group = controls.get(key) ?? [];
-        group.push({ node, stage: parent });
+        group.push({ node, viewBox, inAxes });
         controls.set(key, group);
       }
-      visit(node.children, node);
+      if (node.tag === 'Stage') visit(node.children, raw(node.attrs.viewBox));
+      else visit(node.children, viewBox, inAxes || node.tag === 'Axes');
     }
   }
   visit(parseMkx(source, { mode: 'prompt' }).children);
