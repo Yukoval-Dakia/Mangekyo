@@ -168,8 +168,9 @@ export function needsIntakeVision({ extraction, original }: IntakeDocument) {
 export function retryableVisionPages(document: IntakeDocument): readonly number[] {
   const { extraction } = document;
   if (document.purposePreset && document.purposePreset !== 'learning') return [];
-  if (!visionOcrSupports(document.original.mediaType) &&
-      !(document.original.mediaType === 'application/pdf' && document.requestedExtraction === 'vision_llm')) return [];
+  const retryPdf = document.original.mediaType === 'application/pdf' && (document.requestedExtraction === 'vision_llm' ||
+    (document.requestedExtraction === 'mineru' && isSealedIntake(document.title)));
+  if (!visionOcrSupports(document.original.mediaType) && !retryPdf) return [];
   if (extraction.status === 'corrected' || extraction.method === 'learner' || extraction.status === 'pending') return [];
   if (extraction.pageExtractions?.length) {
     return extraction.pageExtractions.filter(item => item.status === 'fallback' || item.status === 'failed').map(item => item.page);
