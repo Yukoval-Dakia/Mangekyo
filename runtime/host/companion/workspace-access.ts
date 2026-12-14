@@ -25,7 +25,7 @@ import { claimType } from '@mangekyo/module-companion/views/claim';
 import { currentTakeaways } from '@mangekyo/module-companion/views/memory-claims';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { isInt32Revision, isUlid } from '@mangekyo/module-activity/views/validation';
-import { AssetBasisError, assetType, checkQuestionTeachingSources, questionAsset } from '@mangekyo/module-content/views/asset-contract';
+import { AssetBasisError, assetType, checkQuestionTeachingSources, parseAsset, questionAsset } from '@mangekyo/module-content/views/asset-contract';
 import { questionStateId, readQuestionState } from '@mangekyo/module-content/views/question-state';
 import { knowledgeEdgeEvidenceType, knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
@@ -46,6 +46,7 @@ import {
 } from '@mangekyo/module-activity/views/workspace-catalog';
 import { saveQuestionCommand } from '../knowledge/authoring.ts';
 import { openKnowledgeEdge, openKnowledgeEdgeEvidence, resolveSource } from '../knowledge/source-read.ts';
+import { artifactRequiresSubmission, compileArtifact } from '../../../surfaces/shared/presentation/index.ts';
 import { trySync } from '../core/read-support.ts';
 import { workspaceQuery } from '../knowledge/workspace-read.ts';
 
@@ -329,7 +330,6 @@ export function openWorkspaceAccess(
         const read = await readDisplay(tx, row, check);
         if (!read) throw requestError(403, '这条学习记录当前不可读取。');
         const page = workspaceRecordPage(row, read, offset, limit);
-        if (offset === 0 && page.kind === 'concept') await resolveLearnerSources(tx, read.fact.ref.id, check);
         const related: { id: string; title: string }[] = [];
         const links = (read.display.links ?? []).map(id => factId(id));
         const rows = await readWorkspaceAccessRows(tx, links);
@@ -338,7 +338,21 @@ export function openWorkspaceAccess(
           const target = isVisibleRow(linked) ? await readDisplay(tx, linked, check) : null;
           if (target) related.push({ id: linkedId, title: target.display.title });
         }
-        return { ...page, related };
+        const record = { ...page, related };
+        if (offset || page.kind !== 'concept' || !(await resolveLearnerSources(tx, read.fact.ref.id, check))) return record;
+        if (read.fact.type !== assetType) return record;
+        // Only replay the asset's own interaction when it can run without a host or submission handler.
+        const block = parseAsset(read.fact.value).blocks.find(b => b.body.kind === 'interaction')?.body;
+        if (block?.kind !== 'interaction') return record;
+        const compiled = trySync(() => compileArtifact(block.view));
+        if (!compiled?.ok) return record;
+        const { view } = compiled;
+        if (view.interaction || artifactRequiresSubmission(view)) return record;
+        if (view.version === 1 && view.sections.some(s => s.nodes.some(n => n.kind === 'scene'
+          ? n.objects.some(o => o.kind === 'stepTarget') : !['text', 'range', 'curve'].includes(n.kind)))) {
+          return record;
+        }
+        return { ...record, interaction: view };
       });
     },
     async setTeaching(
