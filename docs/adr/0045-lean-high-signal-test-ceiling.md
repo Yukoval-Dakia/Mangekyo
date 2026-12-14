@@ -18,6 +18,9 @@
    - 全仓非空测试占比 `testRatio = testNonEmptyLines / (prodNonEmptyLines + testNonEmptyLines + helperNonEmptyLines)` 须 **严格低于 `10%`（`< 0.10`）**；
    - 保留高价值不变量与真实行为契约：冻结跨包契约、权限/隐私/用途/擦除/防剧透防线、PG18 迁移等价与并发锁不变量、核心数学引擎 `cognition@6.1` 与两层判分协议、安全沙箱红线、以及少量高信号端到端交互测试；
    - 坚决清退按单票堆砌的碎片回归文件、逐行镜像实现细节的高 Mock 单测与重复样板测试；
+   - **严禁 Prompt 变更检测测试（Change-Detector Tests，Owner 2026-12-14 铁律）**：
+     - **禁止**：断言系统提示词、`SKILL.md`、工具 `description` 或内置学科包自然语言关键词/中文措辞不变的 `toContain` / `toMatch` / `assert.match`（此类测试本质是在锁死文案改动而非验证系统正确性）；
+     - **允许且鼓励**：验证真实行为与状态机路由决策（如 `deriveDialoguePacingMode`、`selectTeachingSkills`、模式切换与分支装配）、协议/解析器校验、隐私/安全/防泄密边界（如退场协议未残留、私有文本不回显）、动态数据注入（如用户主题或自定义学科包字段是否带入）与示例可执行性（如 `SKILL.md` 内 MKX 示例或工具示例 JSON 能否通过真实 validator/schema 校验）；
    - **完整保留** [ADR-0029](0029-test-architecture-gates.md) 的三条结构铁律：§1 `testLayerInversions=0`（零容忍跨层依赖禁止）、§3 `acceptance` 可选夜间车道、§4 PostgreSQL 迁移等价与顺序守卫，以及 `webInteractiveTestFiles === 0` 防盲告警。
 
 2. **两步生效路线（均已完成并锁定）**：
