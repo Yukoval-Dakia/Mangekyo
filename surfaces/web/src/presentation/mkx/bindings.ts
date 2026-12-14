@@ -9,6 +9,7 @@ type Attr = MkxAttribute | undefined;
 export type Values = Record<string, number>;
 export interface Scene extends ReturnType<typeof useClocks> {
   repeats: Map<MkxElement, Scene[]>;
+  sliderRanges: Map<string, [number, number]>;
   capture?: import('./capture.ts').CaptureProps | undefined;
   simple?: boolean;
   vars: Values;
@@ -44,6 +45,13 @@ export function numeric(a: Attr, vars: Values, fallback = 0): number {
 
 export function format(n: number) {
   return Number.isFinite(n) ? String(Number(n.toPrecision(10))) : '—';
+}
+
+export function sliderSettings({ attrs }: MkxElement, vars: Values) {
+  const min = numeric(attrs.min, vars);
+  const max = Math.max(min, numeric(attrs.max, vars, 100));
+  const step = numeric(attrs.step, vars, 1);
+  return { min, max, step: step > 0 ? step : 1 };
 }
 
 export function text(a: Attr, vars: Values): string {
@@ -147,7 +155,7 @@ function iterations({ attrs: a }: MkxElement, vars: Values) {
 }
 
 // Plan once per block render. React retries and independent child renders never spend the budget twice.
-export function planRepeats(nodes: MkxNode[], root: Scene) {
+export function planScene(nodes: MkxNode[], root: Scene) {
   let remaining = 256;
   function collect(children: MkxNode[], vars: Values) {
     const repeats: MkxElement[] = [];
@@ -155,6 +163,12 @@ export function planRepeats(nodes: MkxNode[], root: Scene) {
     function visit(node: MkxNode) {
       if (node.kind === 'element') {
         if (!shown(node, vars)) return;
+        if (node.tag === 'Slider' && node.attrs.bind) {
+          const key = raw(node.attrs.bind);
+          const { min, max } = sliderSettings(node, vars);
+          const prior = root.sliderRanges.get(key);
+          root.sliderRanges.set(key, prior ? [Math.max(prior[0], min), Math.min(prior[1], max)] : [min, max]);
+        }
         cost++;
         if (node.tag === 'Repeat') repeats.push(node);
         else node.children.forEach(visit);

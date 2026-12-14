@@ -3,7 +3,7 @@ import type { MkxElement } from '@mangekyo/contracts/presentation';
 import { mapDollarMath } from '@mangekyo/presentation-runtime/mkx';
 import MathText, { renderMathRuns } from '../../math-text.tsx';
 import { isRecord, readStringList } from '../../shared/safe-values.ts';
-import { numeric, raw, text, type NodeProps, type Values } from './bindings.ts';
+import { raw, sliderSettings, text, type NodeProps, type Values } from './bindings.ts';
 import { caption, type Binding } from './capture.ts';
 
 type Props = NodeProps & {
@@ -151,10 +151,7 @@ export function CaptureInput({ node, target, vars, simple }: { node: MkxElement;
   const number = inputKind === 'numeric' || isSlider;
   const unitText = text(unit, vars);
   const { label } = target;
-  const lo = isSlider ? numeric(node.attrs.min, vars) : undefined;
-  const hi = isSlider ? Math.max(lo!, numeric(node.attrs.max, vars, 100)) : undefined;
-  const rawStep = isSlider ? numeric(node.attrs.step, vars, 1) : undefined;
-  const step = isSlider ? (rawStep! > 0 ? rawStep! : 1) : undefined;
+  const { min: lo, max: hi, step } = isSlider ? sliderSettings(node, vars) : {};
   const [draft, setDraft] = useState<string | null>(null);
   const invalid = isSlider && !target.disabled && draft !== null;
   const common = {

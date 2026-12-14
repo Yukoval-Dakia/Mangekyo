@@ -4,7 +4,9 @@ import { MKX_LAYOUT_TAGS, parseMkxPreset, parseMkxSyms, stripInline } from '@man
 import { Inline, InlineNotesOnly } from './Inline.tsx';
 import MathText, { renderMathRuns } from '../../math-text.tsx';
 import { sanitizeSymKey } from '../page-doc-state.ts';
-import { brush, content, format, numeric, raw, shown, text, tickValues, type NodeProps, type Scene, type Values } from './bindings.ts';
+import {
+  brush, content, format, numeric, raw, shown, sliderSettings, text, tickValues, type NodeProps, type Scene, type Values,
+} from './bindings.ts';
 import { binding, caption, toggleState } from './capture.ts';
 import { CaptureInput, MkxCapture } from './MkxCapture.tsx';
 import { MkxSimFrame } from './MkxSimFrame.tsx';
@@ -198,6 +200,22 @@ function plainNodes(nodes: readonly MkxNode[], scene: Scene): string {
   }).join('');
 }
 
+function sliderReadout(value: number, min: number, step: number) {
+  if (!Number.isFinite(value)) return format(value);
+  function decimals(n: number) {
+    // Discard arithmetic noise (e.g. 0.1 + 0.2) before interpreting a decimal or exponent.
+    const [mantissa, exponent = '0'] = String(Number(n.toPrecision(15))).split('e');
+    return (mantissa!.split('.')[1]?.length ?? 0) - Number(exponent);
+  }
+  const digits = Math.max(0, decimals(min), decimals(step));
+  // Shift in decimal notation so halfway values such as 1.005 round consistently on either side of zero.
+  const [mantissa, exponent] = Math.abs(value).toExponential().split('e');
+  const power = Number(exponent) + digits;
+  if (power >= 15) return String(Number(value.toPrecision(15)));
+  const rounded = Math.round(Number(mantissa + 'e' + power));
+  return String(Math.sign(value) * Number(rounded + 'e-' + digits));
+}
+
 function Control({ node, scene }: NodeProps) {
   const { tag, attrs: a } = node;
   const { vars, update } = scene;
@@ -234,14 +252,13 @@ function Control({ node, scene }: NodeProps) {
     if (target) target.change({ kind: 'numeric', value: next, unit: text(a.unit, vars) || null });
     else update({ [bind]: next });
   }
-  const min = numeric(a.min, vars);
-  const max = numeric(a.max, vars, 100);
+  const { min, max, step } = sliderSettings(node, vars);
   const ticks = tickValues(a.ticks ?? a.marks, vars, min, max, 12);
   let last = -Infinity;
   return <label>
     <span>{renderMathRuns(label ?? '', scene.simple)}</span>
-    <output>{format(position)} {renderMathRuns(text(a.unit, vars), scene.simple)}</output>
-    <input type="range" min={min} max={max} step={numeric(a.step, vars, 1)}
+    <output>{sliderReadout(position, min, step)} {renderMathRuns(text(a.unit, vars), scene.simple)}</output>
+    <input type="range" min={min} max={max} step={step}
       value={position} disabled={disabled} onPointerDown={scene.cancelTransition}
       onChange={e => setPosition(Number(e.target.value))}
       onKeyDown={e => {

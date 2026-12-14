@@ -1,4 +1,5 @@
 import type { MkxAttribute, MkxElement } from '@mangekyo/contracts/presentation';
+import type { AxisLabel } from './axes.tsx';
 import { listValues, numeric, raw, type Values } from './bindings.ts';
 import { applyMatrix, invertMatrix, mulMatrix, sampleSvgPath, type Matrix } from './drawing.ts';
 import { clamp, type Box } from './MkxDrag.tsx';
@@ -382,6 +383,14 @@ export function stageLayout(view: Box) {
         if (!finite(start) || !finite(end) || (control && !finite(control))) return;
         return control ? { start, end, control } : { start, end };
       };
+    },
+    axisLabel(matrix: Matrix, { x, y, dyEm = 0, textAnchor, value }: AxisLabel) {
+      if (!value.trim()) return;
+      const box = textBox(value, textAnchor, matrix);
+      const baseline = applyMatrix(matrix, { x, y: y + dyEm * fontSize });
+      const placed = { ...box, ...shift(box, baseline) };
+      fixed.push(placed);
+      obstacles.push(placed);
     },
     label(frame: Frame, value: string, anchor: string): () => Point {
       const { attrs: a, map, vars, matrix } = frame;

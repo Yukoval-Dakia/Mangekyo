@@ -2,9 +2,8 @@ import { Fragment, useId, type ReactNode } from 'react';
 import type { MkxAttribute, MkxElement } from '@mangekyo/contracts/presentation';
 import { sanitizeStreamingSvgPath } from '@mangekyo/presentation-runtime/mkx';
 import { brush, content, format, numbers, numeric, raw, shown, text, type NodeProps, type Scene, type Values } from './bindings.ts';
-import { MathAxes, mathPlane, planeCanvasMatrix, transformPlane, type MathPlane } from './axes.tsx';
+import { MathAxes, mathAxisGeometry, mathPlane, planeCanvasMatrix, transformPlane, type MathPlane } from './axes.tsx';
 import { stageLayout, type Scope } from './stage-layout.ts';
-import { binding } from './capture.ts';
 import { MkxCurve, sampleCurve } from './curve.tsx';
 import { applyMatrix, ID_MATRIX, invertMatrix, mulMatrix, parseSvgTransform, sampleSvgPath, type Matrix } from './drawing.ts';
 import { MkxDrawLayer } from './MkxDrawLayer.tsx';
@@ -234,9 +233,11 @@ export function MkxStage({ node, scene }: NodeProps) {
         case 'Axes': {
           const mapped = mathPlane(n, vars, local);
           if (!mapped) return <g key={i} {...p}>{axes({ node: n, scene }, box)}</g>;
+          const geometry = mathAxisGeometry(n, vars, mapped);
+          if (p.opacity !== 0) for (const label of geometry.labels) plan.axisLabel(matrix, label);
           const draw = shapes(n, scene, mapped, p.stroke ?? inheritedStroke, matrix, scopes, plan);
           return () => <g key={i} {...p}>
-            <MathAxes node={n} scene={scene} plane={mapped} />
+            <MathAxes {...geometry} />
             {draw()}
           </g>;
         }
@@ -252,7 +253,7 @@ export function MkxStage({ node, scene }: NodeProps) {
           let pathPoint: { x: number; y: number } | undefined;
           if (b.mode === 'onPath') {
             const draft = dragCustomPlacement({ node: n, scene }, dragBox, plane);
-            const { min, max } = draft.range;
+            const { min, max } = draft.range.domain;
             if (!draft.xy && max > min) {
               const pathName = raw(b.path);
               const found = findStagePath(node, pathName, vars, local);
@@ -348,12 +349,11 @@ function DragInputs({ stage, node, scene, box, ctm = ID_MATRIX, plane }: NodePro
       const childCtm = mapped ? ctm : mulMatrix(ctm, parseSvgTransform(transform(child, scene.vars)));
       return <DragInputs key={i} stage={stage} node={child} scene={scene} box={box} ctm={childCtm} plane={mapped} />;
     }
-    const target = binding({ node: child, scene });
-    if (!target || child.tag !== 'Drag') return null;
-    const onPath = child.attrs.mode === 'onPath';
-    const point = child.attrs.mode !== 'angle' && !['x', 'y'].includes(raw(child.attrs.axis));
+    if (child.tag !== 'Drag') return null;
     const localBox = plane?.domain ?? projectBox(box, ctm);
-    const range = dragRange(child, scene.vars, localBox);
+    const { target, xy: point, path: onPath, range } = dragRange({ node: child, scene }, localBox);
+    if (!target) return null;
+    const disabled = target.disabled || range.empty;
     if (point && onPath) {
       const pathName = raw(child.attrs.path);
       const found = findStagePath(stage, pathName, scene.vars, box);
@@ -370,8 +370,9 @@ function DragInputs({ stage, node, scene, box, ctm = ID_MATRIX, plane }: NodePro
       const progress = savedPathPt ? String(Number(track.nearestT(savedPathPt).toFixed(4))) : '';
       return <div className="mkx-choices" key={i}>
         <label>{target.label} 轨迹进度
-          <input type="number" min={0} max={1} step="any" disabled={target.disabled} value={progress}
+          <input type="number" min={0} max={1} step="any" disabled={disabled} value={progress}
             onChange={e => {
+              if (disabled) return;
               const parsed = e.currentTarget.valueAsNumber;
               if (!Number.isFinite(parsed)) return;
               const pixel = applyMatrix(toDrag, track.at(clamp(parsed, 0, 1)));
@@ -388,9 +389,10 @@ function DragInputs({ stage, node, scene, box, ctm = ID_MATRIX, plane }: NodePro
       {(point ? (['x', 'y'] as const) : ([''] as const)).map(axis => {
         const [min, max] = axis === 'x' ? range.x : axis === 'y' ? range.y : [range.min, range.max];
         return <label key={axis}>{target.label} {axis}
-          <input type="number" min={min} max={max} step="any" disabled={target.disabled}
+          <input type="number" min={range.empty ? undefined : min} max={range.empty ? undefined : max} step="any" disabled={disabled}
             value={point ? String(target.data[axis] ?? '') : target.value}
             onChange={e => {
+              if (disabled) return;
               if (!point && e.currentTarget.value === '') {
                 target.change({ kind: 'numeric', value: '', unit: null });
                 return;

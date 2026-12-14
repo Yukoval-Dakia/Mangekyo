@@ -298,6 +298,62 @@ it('MAN-359 closes each finite area against its own reversed baseline and projec
   expect(find('svg > g > path:last-child').getAttribute('d')?.match(/[ML]/g)).toHaveLength(512);
 });
 
+it('MAN-365 limits a math drag by a sibling slider without quantizing the state or formula', async () => {
+  const store = await diagram('<State name="t" initial={3.000493407}/><State name="limit" initial={4}/>' +
+    stage('<Axes domainX={[0,5]} domainY={[0,12]} pad={10}>' +
+      '<Drag bind="t" handle="knob" y={12-3*t} precision={2} unit="s"/></Axes>') +
+    '<Stack><Slider bind="t" min={0} max={limit} step={0.1} unit="s"/><Metric value={t}/></Stack>');
+  const drag = dragHandle();
+  const time = () => store.getSnapshot('lesson').values.t;
+  expect(find('output').textContent).toBe('3 s');
+  expect(find('.mkx-Metric').textContent).toContain('3.000493407');
+  expect(time()).toBe(3.000493407);
+  expect(drag.getAttribute('aria-valuemax')).toBe('4');
+  await pointer(drag, 'pointerdown', 236, 120);
+  expect(time()).toBe(4);
+  expect(find('.mkx-drag-core').getAttribute('cx')).toBe('74');
+  await pointer(drag, 'pointermove', 181, 120);
+  expect(time()).toBe(3.15625);
+  expect(find('output').textContent).toBe('3.2 s');
+  await act(async () => store.setSymValue('lesson', 'limit', 2));
+  await pointer(drag, 'pointermove', 236, 120);
+  await pointer(drag, 'pointerup', 236, 120);
+  expect(time()).toBe(2);
+  await pressKey(drag, 'ArrowRight');
+  expect(time()).toBe(2);
+  await pressKey(drag, 'Enter');
+  expect(time()).toBe(2);
+  await setInputValue(find('input[type=range]') as HTMLInputElement, '0');
+  expect([time(), find('output').textContent]).toEqual([0, '0 s']);
+});
+
+it.each([
+  ['-2', '0.1+0.2', -1.234567, '-1.2'],
+  ['-0.05', '0.1', 0.1549, '0.15'],
+  ['0', '2.5e-7', 0.000001234, '0.00000123'],
+  ['-2', '0', -0.003, '0'],
+  ['-2', '0.01', -1.005, '-1.01'],
+] as const)('MAN-365 formats slider from %s with step %s', async (min, step, value, expected) => {
+  await diagram(`<Slider value={${value}} min={${min}} step={${step}} unit="m"/>`);
+  expect(find('output').textContent).toBe(expected + ' m');
+});
+
+it('MAN-365 intersects explicit drag bounds and locks only conflicting bindings', async () => {
+  const store = await diagram(stage('<Drag bind="x" bounds={[8,12]}/><Drag bind="x" bounds={[0,100]}/>' +
+    '<Drag bind="x" bounds={[20,30]}/><Drag bind="y"/><Drag bind={["y","x"]}/>') +
+    '<Slider bind="x" min={4} max={16} step={0.5}/><Slider bind="x" min={5} max={15}/>');
+  const handles = [...mounted.container.querySelectorAll<HTMLElement>('.mkx-Drag')];
+  expect(handles.map(h => [h.getAttribute('aria-valuemin'), h.getAttribute('aria-valuemax')])).toEqual([
+    ['8', '12'], ['5', '15'], [null, null], ['0', '100'], ['0', '100'],
+  ]);
+  expect(handles[2]!.getAttribute('aria-disabled')).toBe('true');
+  await pressKey(handles[2]!, 'ArrowRight');
+  expect(store.getSnapshot('lesson').values.x).toBe(10);
+  await act(async () => store.setSymValue('lesson', 'x', 15));
+  await pressKey(handles[4]!, 'ArrowDown');
+  expect(store.getSnapshot('lesson').values).toMatchObject({ x: 15, y: 20 });
+});
+
 it('MAN-359 drags in math units, shows a transient readout and restores initial state', async () => {
   const store = await diagram(stage('<Axes domainX={[0,10]} domainY={[0,10]} pad={10}>' +
     '<Drag bind="x" handle="knob" readout precision={1} unit="m"/>' +
@@ -565,6 +621,45 @@ it('MAN-358 inherits stage easing, interrupts on input and honors reduced motion
 describe('MAN-357 Stage geometry', () => {
   const num = (el: Element, key: string) => Number(el.getAttribute(key));
   const all = (selector: string) => Array.from(mounted.container.querySelectorAll(selector));
+
+  it('MAN-365 keeps both moving labels clear of axis units and ticks at opposite corners', async () => {
+    const store = await diagram('<State name="t" initial={0}/><Stage viewBox="0 0 480 260">' +
+      '<Axes domainX={[0,4]} domainY={[0,12]} pad={42} grid xLabel="s" yLabel="m/s" xTicks={5} yTicks={5}>' +
+      '<Repeat var="i" count={5}><Point x={i} y={12-3*i}/></Repeat><Point id="car" x={t} y={12-3*t} r={5}/>' +
+      '<Label at="car" side="auto">小车</Label><Label at="car" side="auto">瞬时速度</Label>' +
+      '<Label x={2} y={6}>固定</Label></Axes></Stage>');
+    for (const t of [0, 4]) {
+      await act(async () => store.setSymValue('lesson', 't', t));
+      expect(find(`circle[r="5"][cx="${t ? 438 : 42}"][cy="${t ? 218 : 42}"]`)).toBeTruthy();
+      expect(find('text[x="240"][y="130"]').textContent).toBe('固定');
+      const boxes = all('svg text').map(el => {
+        const anchor = el.getAttribute('text-anchor');
+        const width = el.textContent!.length * (el.hasAttribute('data-halo') ? 13.5 : 8);
+        const left = num(el, 'x') - width * (anchor === 'end' ? 1 : anchor === 'middle' ? 0.5 : 0);
+        const top = num(el, 'y') + parseFloat(el.getAttribute('dy') ?? '0') * 13.5 - 13;
+        return { left, right: left + width, top, bottom: top + 16.5 };
+      });
+      expect(boxes).toHaveLength(15);
+      for (const [i, a] of boxes.entries()) {
+        expect(a.left >= 0 && a.right <= 480 && a.top >= 0 && a.bottom <= 260).toBe(true);
+        for (const b of boxes.slice(0, i)) {
+          expect(a.left >= b.right || b.left >= a.right || a.top >= b.bottom || b.top >= a.bottom).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('MAN-365 reserves transformed tick text only at the displayed stride', async () => {
+    await diagram('<Stage viewBox="0 0 240 180"><Group translate={[30,20]} scale={0.75}>' +
+      '<Axes domainX={[0,4]} domainY={[0,4]} pad={40} xTicks={5} yTicks={0}/></Group>' +
+      '<Label at={[90,146]} textAnchor="middle">甲</Label><Label at={[120,146]} textAnchor="middle">乙</Label></Stage>');
+    expect(all('.mkx-axes text').map(t => t.textContent)).toEqual(['0', '2', '4']);
+    const [skipped, visible] = all('text[data-halo]');
+    expect(num(skipped!, 'x')).toBe(90);
+    expect(num(skipped!, 'y')).toBeCloseTo(136.625);
+    // Tick 2 is centered at (120, 137) after the group transform.
+    expect(Math.abs(num(visible!, 'x') - 120) >= 10 || Math.abs(num(visible!, 'y') - 137) >= 13).toBe(true);
+  });
 
   it('separates overlapping labels, clamps their full boxes and preserves explicit ink', async () => {
     await diagram(stage(
