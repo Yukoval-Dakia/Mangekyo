@@ -1,4 +1,5 @@
 import { expect, vi } from 'vitest';
+import { commandId, eraseOriginal, learnerId } from '@mangekyo/kernel/host-api';
 import { planTodayDeriver } from '@mangekyo/module-plan/views/today';
 import { factId } from '../../../../kernel/src/declarations/ids.ts';
 import { workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
@@ -7,6 +8,7 @@ import { materialType } from '@mangekyo/module-content/views/text-material';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { workbookAppealGradeType } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { openCarePause } from '../../core/care-pause.ts';
+import * as identity from '../../core/identity.ts';
 import { loadedDeriver, stableId, studioLearner } from '../../core/identity.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
@@ -314,4 +316,73 @@ studioPgTest('新材料按真实保存时间进入今天并在衍生后退场', 
     parentId: null, answer: '读这份材料', attachment: { id: materialId, title: 'fresh', text: 'fresh', mode: 'ask' },
     allowBackgroundUnderstanding: true, model: 'test', baseUrl: 'http://127.0.0.1:9/v1' } });
   expect((await organizer.today(localTzParams())).items.every(({ candidate }) => candidate.id !== `material:${materialId}@1`)).toBe(true);
+});
+
+studioPgTest('MAN-390 串讲段在重试、刷新和并发下只建一份笔记，重放前复核权限与代次', async db => {
+  const [activity, plan] = await loadStudioTestModules('activity', 'plan');
+  let at = '2027-01-04T09:00:00.000Z';
+  const organizer = openOrganizer(db, activity, plan, hooks, undefined, undefined, () => at);
+  const { origin, close } = await startStudioHttp(db, { organizer });
+  const audio = () => organizer.commuteAudio(new URLSearchParams({ timeZone: 'UTC' }));
+  const api = studioJsonApi<{ id: string }>(origin);
+  const save = (body: unknown) => api('POST', '/api/organizer/notes', body);
+  const facts = async () => (await db.query(
+    "SELECT id FROM facts WHERE learner_id=$1 AND type='activity.organizerNote'", [studioLearner],
+  )).rows;
+  try {
+    const episode = await audio(), segment = episode.segments[2]!, request = episode.bookmarks[segment.segmentId]!;
+    const [first, concurrent] = await Promise.all([save(request), save(request)]);
+    expect(first).toMatchObject({ status: 200, watermark: '0', body: { requestId: request.requestId, rev: 1 } });
+    expect(concurrent).toEqual(first);
+    await save(request);
+    at = '2027-01-04T17:00:00.000Z';
+    expect(await save((await audio()).bookmarks[segment.segmentId])).toEqual(first);
+    expect((await organizer.snapshot()).notes).toMatchObject([{ id: first.body.id, markdown: segment.spokenText }]);
+    expect(await facts()).toEqual([{ id: first.body.id }]);
+    // 单人宿主只在装配处切换测试身份，两个学习者共享同一 PG schema。
+    const other = learnerId(stableId('second-390'));
+    await db.query('INSERT INTO learners(id) VALUES ($1)', [other]);
+    const original = identity.studioHost;
+    const host = vi.spyOn(identity, 'studioHost').mockImplementation((db, opts) => original(db, { ...opts, learner: other }));
+    const learner = vi.spyOn(identity, 'studioLearner', 'get').mockReturnValue(other);
+    try {
+      const second = openOrganizer(db, activity, plan, hooks, undefined, undefined, () => at);
+      const otherAudio = await second.commuteAudio(new URLSearchParams({ timeZone: 'UTC' }));
+      await expect(second.note(request, '0')).rejects.toMatchObject({ status: 410 });
+      const saved = await second.note(otherAudio.bookmarks[segment.segmentId], '0');
+      expect(saved.id).not.toBe(first.body.id);
+      expect((await second.snapshot()).notes.map(n => n.id)).toEqual([saved.id]);
+    } finally { learner.mockRestore(); host.mockRestore(); }
+    const intro = episode.segments[0]!.segmentId;
+    expect((await save(episode.bookmarks[intro])).status).toBe(200);
+    expect(await save((await audio()).bookmarks[intro])).toEqual(await save(episode.bookmarks[intro]));
+    expect((await save({ ...request, commute: episode.bookmarks[intro]!.commute })).status).toBe(410);
+    at = '2027-01-05T09:00:00.000Z';
+    const next = await audio(), same = next.segments[2]!;
+    expect(same.spokenText).toBe(segment.spokenText);
+    expect((await save(next.bookmarks[same.segmentId])).status).toBe(200);
+    expect(await save(request)).toEqual(first);
+    expect(await facts()).toHaveLength(3);
+    const root = factId(first.body.id);
+    const { generation } = await eraseOriginal(db, { learner: studioLearner }, {
+      actor: 'learner', confirmed: true, requestId: commandId(stableId('erase-390')), root, expectedRev: 1,
+    }, async () => ({ ids: [root], commandTypes: ['activity.organizerCreateNote'], hasObject: false }), async () => {});
+    expect((await save(request)).status).toBe(409);
+    expect((await save({ ...request, deletionWatermark: generation })).status).toBe(410);
+    expect((await organizer.snapshot()).notes).toHaveLength(2);
+    expect(await facts()).toHaveLength(2);
+    at = '2027-01-04T09:00:00.000Z';
+    const fresh = (await audio()).bookmarks[segment.segmentId]!;
+    expect(fresh.requestId).not.toBe(request.requestId);
+    expect((await save(fresh)).status).toBe(200);
+    const concept = stableId('concept-390');
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, concept,
+      'activity.workspaceEntry', { kind: 'concept', title: '主题', body: '主题', basis: [], tags: [], links: [] }, ['storage', 'teaching'])));
+    const lesson = await audio(), topic = lesson.bookmarks[lesson.segments.find(s => s.conceptId === concept)!.segmentId]!;
+    await mutateFactAccess(db, concept, { purpose: ['storage'], bumpEpoch: true });
+    expect((await save(topic)).status).toBe(410);
+    await mutateFactAccess(db, concept, { purpose: ['storage', 'teaching'], bumpEpoch: true });
+    expect((await save(topic)).status).toBe(410);
+    expect(await facts()).toHaveLength(3);
+  } finally { await close(); }
 });

@@ -1,4 +1,10 @@
 // @vitest-environment happy-dom
+import { IDBFactory } from 'fake-indexeddb';
+import { act } from 'react';
+import { latestKey, watermarkHeader } from '../deletion-watermark';
+import { readOutboxSummary, synchronizeQueue } from '../offline-queue';
+import { cloudAudioPlayer } from '../shared/cloud-tts';
+import { persistCommuteBookmark, TodayCommuteAudio } from './TodayCommuteAudio';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, mountComponent, setInputValue } from '../__tests__/dom-harness.ts';
 import { CloudTtsSettings } from '../CloudTtsSettings.tsx';
@@ -76,7 +82,9 @@ vi.mock('../api', async importOriginal => {
     ...actual, authorIqdbQuestions: state.author, issueGraphQuickPaper: state.issue,
     runDurableJob: state.runDurableJob,
     api: (path: string, options: Parameters<typeof actual.api>[1]) =>
-      path.startsWith('/today/open?') || path === '/today/submit' || path === '/tts/settings'
+      path === '/organizer/notes' ? actual.api(path, options) :
+      path.startsWith('/today/commute-audio?') || path.startsWith('/today/open?') ||
+        path === '/today/submit' || path === '/tts/settings'
         ? state.transport(path, options) : Promise.resolve({}),
   };
 });
@@ -374,5 +382,57 @@ it('MAN-352 离线建档按本地日历提交考试和休息日，云端语音�
   } finally {
     vi.useRealTimers();
     await view.unmount();
+  }
+});
+
+it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请求，旧代次不发出', async () => {
+  const segments = ['opening', 'second', 'third'].map(segmentId => ({ segmentId, title: segmentId, spokenText: '相同内容' }));
+  const request = { requestId: 'commute_' + PAPER_ID, deletionWatermark: '2',
+    commute: { segmentId: 'third', timeZone: 'UTC', at: new Date().toISOString(), basis: CONCEPT_ID } };
+  const audio = { version: 'commute-audio@2', segments, bookmarks: { third: request }, mediaSession: {} };
+  let watermark = '2', status = 200;
+  const saves: unknown[] = [];
+  const fetcher = async (path: string, init: RequestInit) => {
+    const headers = { [watermarkHeader]: watermark };
+    if (path === '/api/lifecycle') return Response.json({ watermark, tombstones: [] }, { headers });
+    expect(path).toBe('/api/organizer/notes');
+    saves.push(JSON.parse(String(init.body)));
+    if (saves.length === 1) throw new TypeError('lost response');
+    return Response.json({ requestId: request.requestId, id: CONCEPT_ID, rev: 1 }, { status, headers });
+  };
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  vi.stubGlobal('fetch', fetcher);
+  localStorage.setItem(latestKey, watermark);
+  state.transport.mockResolvedValue(audio);
+  const play = vi.spyOn(cloudAudioPlayer, 'play').mockResolvedValue({ ok: true, fromCache: true });
+  const view = await mountComponent(<TodayCommuteAudio timeZone="UTC" generation="2" offline={false} onCompanionHandoff={vi.fn()} />);
+  const offline = () => persistCommuteBookmark(segments[2]!, request, true);
+  try {
+    await clickElement(view.container.querySelector('button[aria-expanded]')!);
+    await clickElement(view.container.querySelector('.tv2-copilot-actions button:last-child')!);
+    const button = view.container.querySelector('li:nth-child(3) .tv2-commute-seg-head button:last-child')!;
+    await act(async () => {
+      await clickElement(button);
+      await clickElement(button);
+      await vi.waitFor(() => expect(saves).toHaveLength(2));
+    });
+    await Promise.all([offline(), offline()]);
+    expect(await readOutboxSummary()).toMatchObject({ total: 1, notes: 1 });
+    status = 503;
+    expect(await synchronizeQueue()).toMatchObject({ sent: 0 });
+    status = 200;
+    await act(async () => { expect(await synchronizeQueue()).toMatchObject({ sent: 1 }); });
+    await offline();
+    await act(async () => { expect(await synchronizeQueue()).toMatchObject({ sent: 1 }); });
+    await offline();
+    watermark = '3';
+    expect(await synchronizeQueue()).toMatchObject({ sent: 0, removed: 1 });
+    await expect(offline()).rejects.toThrow();
+    expect(saves).toEqual(Array(5).fill(request));
+  } finally {
+    await view.unmount();
+    play.mockRestore();
+    localStorage.clear();
+    vi.unstubAllGlobals();
   }
 });

@@ -1,5 +1,6 @@
 import {
-  readFactCollection, type ExternalSourceCheck, type FactId, type ReadTransaction, type Revision,
+  deletionWatermark, isRecord, listFactsStatus, stableId, readFactCollection, type ExternalSourceCheck,
+  type FactId, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
@@ -50,8 +51,8 @@ export function openOrganizerReview(
   ) => Promise<TodayC5Signals['mistakeCrystals']>,
   gatherToday: GatherOfflinePlan, saveNote: (input: unknown, wm?: string) => Promise<{ id: FactId; rev: Revision }>,
 ) {
-  const calendar = (params: URLSearchParams) => validate(
-    p => todaySettings(p, now()),
+  const calendar = (params: URLSearchParams, at = now()) => validate(
+    p => todaySettings(p, at),
     params.get('mode') === 'roam' ? new URLSearchParams([...params].filter(([k]) => k !== 'mode').concat([['mode', 'any']])) : params,
   );
 
@@ -66,9 +67,9 @@ export function openOrganizerReview(
     return { all, candidateRules };
   };
 
-  const loadOfflineContext = (params: URLSearchParams) =>
-    host.readGuarded(async (tx, check) => {
-      const calendarSettings = calendar(params);
+  const offlineContext = (params: URLSearchParams, at = now()) =>
+    async (tx: ReadTransaction, check: ExternalSourceCheck) => {
+      const calendarSettings = calendar(params, at);
       const { dayOf, ...settings } = calendarSettings;
       const day = dayOf(settings.now);
       const [flow, { all, candidateRules }] = await Promise.all([planningFlow(tx), readPlanRules(tx)]);
@@ -85,7 +86,8 @@ export function openOrganizerReview(
       // 只注入两份个人交付物，绝不回传到 C5 或 gatherToday。held 已含 suppressedConceptIds。
       const latest = await personalTakeaways(tx, new Set(graphSources.map(s => s.id)), held);
       const ownWordsByConcept = Object.fromEntries([...latest].map(([id, entry]) => [id, entry.text]));
-      const offline = { day, ...settings, ...signals, weakTopics, ownWordsByConcept };
+      const goal = assembled.witnesses.find(w => w.type === 'plan.goal' || w.type === 'activity.studyGoal');
+      const offline = { day, ...settings, ...signals, weakTopics, ownWordsByConcept, goal };
       if (!exam) {
         const mistakeCrystals = await dailyMistakeCrystals(tx, check, signals, flow, graphSources);
         return { ...offline, mistakeCrystals };
@@ -102,11 +104,47 @@ export function openOrganizerReview(
         console.warn('离线复习主题无法筛选，采用考试范围。', error instanceof RequestError ? error.status : 'unavailable');
         return { ...offline, mistakeCrystals: [], examTaperTopics: projectOfflineExamTopics(exam, graphSources, signals.refusedTopics) };
       }
-    });
+    };
+
+  // 以原播出时间还原跨日缓存，依据和授权始终取当前事务。
+  const commute = async (tx: ReadTransaction, check: ExternalSourceCheck, params: URLSearchParams, at = now()) => {
+    const context = await offlineContext(params, at)(tx, check);
+    const audio = buildCommuteAudioBriefing(context);
+    const watermark = await deletionWatermark(tx);
+    const sources = audio.segments.flatMap(s => [s.sourceFactId, s.conceptId].filter((id): id is string => !!id));
+    const epochs = new Map<string, string>((await listFactsStatus(tx, sources)).map(row => [row.id, row.accessEpoch]));
+    const bookmarks = Object.fromEntries(audio.segments.map(segment => {
+      const { segmentId, title, spokenText, sourceFactId, conceptId } = segment;
+      const requestId = 'commute_' + stableId('bookmark', tx.learner, watermark, audio.version, segmentId);
+      const goal = segment.kind === 'intro' ? context.goal : undefined;
+      const source = sourceFactId ?? conceptId ?? goal?.id ?? '';
+      // 正文只用于复核缓存和当前投影是否一致，不参与命令身份。开场的时段问候可以变化。
+      const basis = stableId('commute-basis', requestId, source, epochs.get(source) ?? goal?.epoch ?? '',
+        title, segment.kind === 'intro' ? context.goalText ?? '' : spokenText);
+      const commute = { segmentId, timeZone: context.timeZone, at, basis };
+      return [segmentId, { requestId, deletionWatermark: watermark, commute }];
+    }));
+    return { ...audio, bookmarks };
+  };
+
+  const openBookmark = (raw: unknown, requestId: string) => {
+    if (!isRecord(raw) || typeof raw.timeZone !== 'string' || typeof raw.segmentId !== 'string' ||
+        typeof raw.at !== 'string' || !Number.isFinite(Date.parse(raw.at)) || typeof raw.basis !== 'string')
+      throw new RequestError(400, '请重新打开这期串讲。');
+    const { timeZone, segmentId, at, basis } = raw;
+    return async (tx: ReadTransaction, check: ExternalSourceCheck) => {
+      const audio = await commute(tx, check, new URLSearchParams({ timeZone }), at);
+      const segment = audio.segments.find(s => s.segmentId === segmentId);
+      const bookmark = audio.bookmarks[segmentId];
+      if (!segment || bookmark?.requestId !== requestId || bookmark.commute.basis !== basis)
+        throw new RequestError(410, '这段串讲已失效，请重新打开。');
+      return { title: ('通勤书签 · ' + segment.title).slice(0, 200), markdown: segment.spokenText.trim() || segment.title };
+    };
+  };
 
   const deliverables = {
     pocketCheatsheet: async (params: URLSearchParams) => {
-      const ctx = await loadOfflineContext(params);
+      const ctx = await host.readGuarded(offlineContext(params));
       const data = buildPocketCheatSheetData({ ...ctx, weakConcepts: ctx.weakTopics, playbookTips: ctx.ruleDirectives });
       return params.get('format') === 'html' ? { html: renderPocketCheatSheetHtml(data), data } : { data };
     },
@@ -131,7 +169,7 @@ export function openOrganizerReview(
         notesCreated, ...(acknowledgment ? { acknowledgment } : {}), summary: res.summary,
       };
     },
-    commuteAudio: async (params: URLSearchParams) => buildCommuteAudioBriefing(await loadOfflineContext(params)),
+    commuteAudio: (params: URLSearchParams) => host.readGuarded((tx, check) => commute(tx, check, params)),
   };
-  return { calendar, readPlanRules, deliverables };
+  return { calendar, readPlanRules, deliverables, openBookmark };
 }

@@ -3,6 +3,7 @@ import { apiFetch, notifyAuthRequired } from '../api';
 import {
   bindDeletionWatermark, readLifecycleState, validWatermark, verifyGenerationReceipt, watermarkHeader,
 } from '../deletion-watermark';
+import { confirmsBookmark, type CommuteBookmarkRequest } from '../shared/commute-audio';
 import { isRecord, isUlid } from '../shared/safe-values';
 import { confirmsPaperSubmission, type PaperReceipt, type PaperSubmission } from '../workbook-submission';
 import { notifyQueueChanged, openClientDb, queueChanged, transactStore, withClientLock } from './client-store';
@@ -31,6 +32,7 @@ const isCapture = (row: PendingCommand): row is QueuedCapture =>
 
 export type PendingCommand = EntityScope & (
   | QueuedCapture
+  | { kind: 'commute-bookmark'; id: string; payload: CommuteBookmarkRequest }
   | { kind: 'practice'; id: string; version: string; answers: Record<string, number | null> }
   | { kind: 'today-pack'; id: string; packId: string; rev: number; choice: number; consent: 'teaching' }
   | { kind: 'paper'; id: string; paperId: string; submission: PaperSubmission }
@@ -44,6 +46,7 @@ export type OutboxSummary = {
   readonly paperIds: readonly string[]; readonly packKeys: readonly string[];
 };
 export type OutboxReplayEvent =
+  | { readonly kind: 'replayed'; readonly commandKind: 'commute-bookmark'; readonly requestId: string; readonly saved: boolean }
   | { readonly kind: 'replayed'; readonly commandKind: 'paper'; readonly requestId: string; readonly paperId: string; readonly receipt: Record<string, unknown> }
   | {
       readonly kind: 'replayed'; readonly commandKind: 'today-pack'; readonly requestId: string;
@@ -124,6 +127,10 @@ const isNonRetryableClientError = (status: number): boolean =>
 
 function isDuplicateMatch(existing: OutboxRow | undefined, command: PendingCommand, deletionWatermark: string): boolean {
   if (!existing || existing.kind !== command.kind || existing.deletionWatermark !== deletionWatermark) return false;
+  if (command.kind === 'commute-bookmark' && existing.kind === 'commute-bookmark') {
+    const { segmentId, basis } = command.payload.commute;
+    return existing.payload.commute.segmentId === segmentId && existing.payload.commute.basis === basis;
+  }
   if (command.kind === 'paper') {
     if (!('submission' in command) || existing.kind !== 'paper' || !('submission' in existing)) return false;
     return existing.paperId === command.paperId && JSON.stringify(existing.submission) === JSON.stringify(command.submission);
@@ -151,6 +158,9 @@ export async function enqueue(command: Exclude<PendingCommand, { kind: 'practice
     command.purposePreset !== 'learning') throw new Error('当前用途不支持本机待发。');
   const frozen = command.kind === 'paper' && 'submission' in command ? command.submission : undefined;
   const deletionWatermark = bindDeletionWatermark(command.id);
+  if (command.kind === 'commute-bookmark' &&
+      (command.payload.requestId !== command.id || command.payload.deletionWatermark !== deletionWatermark))
+    throw new Error('这期串讲已更新，请重新打开。');
   if (frozen && (frozen.requestId !== command.id || frozen.deletionWatermark !== deletionWatermark)) {
     throw new Error('这次交卷与原来的记录不一致，请重新核对。');
   }
@@ -178,7 +188,7 @@ export async function readOutboxSummary(): Promise<OutboxSummary> {
     else if (row.kind === 'today-pack') { questions++; packKeys.add(`${row.packId}:${row.rev}`); }
     else if (row.kind === 'practice' || row.kind === 'memorize-encounter') questions++;
     else if (row.kind === 'paper-capture') notes += Math.max(1, row.files?.length ?? 1);
-    else if (row.kind === 'material' || row.kind === 'file') notes++;
+    else if (row.kind === 'material' || row.kind === 'file' || row.kind === 'commute-bookmark') notes++;
   }
   return { total: Array.isArray(rows) ? rows.length : 0, questions, notes, paperIds: [...paperIds], packKeys: [...packKeys] };
 }
@@ -190,6 +200,7 @@ export async function discardQueued(position: number, detail?: PaperCaptureRecei
 
 function bodyFor(row: Exclude<OutboxRow, { kind: 'practice' }>, effectiveWatermark: string): { path: string; init: RequestInit } {
   const requestId = row.id;
+  if (row.kind === 'commute-bookmark') return jsonPost('/api/organizer/notes', row.payload);
   if (row.kind === 'material' && row.purposePreset === undefined) {
     return jsonPost('/api/materials', { requestId, deletionWatermark: effectiveWatermark, title: row.title, text: row.text });
   }
@@ -241,7 +252,7 @@ function paperCaptureReceipt(
   return { id: receipt.id, pageCount: files.length, deletionWatermark };
 }
 
-function isReceiptValid(row: Exclude<OutboxRow, { kind: 'paper-capture' }>, receipt: Record<string, unknown> | null): boolean {
+function isReceiptValid(row: Exclude<OutboxRow, { kind: 'paper-capture' | 'commute-bookmark' }>, receipt: Record<string, unknown> | null): boolean {
   if (!receipt) return false;
   if (row.kind === 'material' && row.purposePreset === undefined) return typeof receipt.id === 'string';
   if (row.kind === 'material' && isLinkText(row.text) && (receipt.kind !== 'url' || receipt.text !== row.text)) return false;
@@ -325,7 +336,8 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
           return { ...result, reason: '还不能确认这项内容是否已过期。' };
         }
         if (response.status === 410) {
-          await discardQueued(row.position);
+          await discardQueued(row.position, row.kind === 'commute-bookmark'
+            ? { kind: 'replayed', commandKind: row.kind, requestId: row.id, saved: false } : undefined);
           result.removed++;
           continue;
         }
@@ -357,6 +369,9 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
         if (!capture) return { ...result, reason: '还不能确认试卷是否已保存，照片仍保留在本机。' };
         await discardQueued(row.position, capture);
         result.paperCaptures = (result.paperCaptures ?? 0) + 1;
+      } else if (row.kind === 'commute-bookmark') {
+        if (!confirmsBookmark(receipt, row.id)) return { ...result, reason: '书签保存结果待核对，待发命令已保留。' };
+        await discardQueued(row.position, { kind: 'replayed', commandKind: row.kind, requestId: row.id, saved: true });
       } else {
         if (!isReceiptValid(row, receipt)) return { ...result, reason: '提交结果待核对，待发命令已保留。' };
         const replayDetail: OutboxReplayEvent | undefined = row.kind === 'paper' && receipt
