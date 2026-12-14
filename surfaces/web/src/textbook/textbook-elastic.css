@@ -37,6 +37,12 @@
   .tb-elastic-block, .tb-elastic-main, .tb-elastic-collapsed, .tb-margin-notes {
     display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0;
   }
+  .tb-elastic-main { gap: 16px; }
+  .tb-elastic-block:not(:has(> .tb-margin-notes)) > .tb-elastic-main:has(.tb-text):not(
+    :has(.mkx, .md-table-wrap, .calc-artifact-figure, .reading-patch-margin, .tb-author-notes)
+  ) {
+    width: min(100%, 40em, 720px); margin-inline: auto;
+  }
   .tb-margin-notes {
     align-content: start; gap: 8px; overflow-wrap: anywhere; font-size: var(--type-meta);
     transition: padding-inline-start var(--dur-standard-spatial-fast) var(--motion-standard-spatial-fast);
@@ -64,9 +70,8 @@
     .tb-elastic-block:has(> .tb-margin-notes) .reading-patch-margin { grid-column: 1; grid-row: auto; width: auto; }
   }
   @media (prefers-reduced-motion: reduce) { .tb-margin-notes { transition: none; } }
-  .tb-elastic-meta, .tb-deep-provenance { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .tb-elastic-meta, .tb-deep-provenance,
-  .tb-minefield em { font-size: var(--type-meta); color: var(--on-surface-variant); font-style: normal; }
+  .tb-elastic-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .tb-elastic-meta, .tb-review-date, .tb-minefield em { font-size: var(--type-meta); color: var(--on-surface-variant); font-style: normal; }
   .tb-elastic-pin { color: var(--on-surface); font-weight: 540; }
   .tb-bundle { list-style: none; }
   .tb-bundle-bar {
@@ -79,6 +84,9 @@
   .tb-bundle-bar strong { margin-inline-start: auto; color: var(--primary); }
   @media (pointer: coarse) { .tb-bundle-bar { min-height: 40px; } }
   .tb-bundle-bar:hover { background: var(--surface-container); }
+  .tb-bundle > .m3e-disclosure > .m3e-collapse[data-open="true"] > .m3e-collapse-inner {
+    overflow: visible; transform: none;
+  }
   .tb-bundle-items { margin: 0; padding: 0; }
   ul.tb-bundle-items { list-style: none; }
   .tb-dogear { justify-self: end; }
@@ -111,7 +119,6 @@
   .tb-pin-btn[aria-pressed="true"] { background: var(--secondary-container); color: var(--on-secondary-container); }
   .tb-pin-bar { margin: 6px 0 10px; padding: 8px 10px; border-radius: var(--shape-md); }
   .tb-pin-bar input { flex: 1 1 200px; min-height: 34px; padding: 6px 10px; font-size: var(--type-body-sm); }
-  .tb-deep-provenance { margin-top: 6px; padding-top: 8px; border-top: 1px dashed var(--outline-variant); }
   .tb-mastered-bridge {
     box-sizing: border-box; flex: 1 1 100%; min-width: 0; max-width: 100%; overflow-wrap: anywhere;
     margin: 8px 0 12px; padding: 6px 12px; border-inline-start: 1px solid var(--outline-variant);

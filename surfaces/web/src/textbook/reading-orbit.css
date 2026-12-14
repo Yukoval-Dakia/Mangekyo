@@ -1,7 +1,7 @@
 @layer surfaces {
   .tb-reading-layout {
     display: flex; align-items: flex-start; justify-content: center; gap: clamp(32px, 3cqi, 44px);
-    max-width: 1340px; margin: 0 auto; padding: 24px 16px 92px; min-width: 0;
+    max-width: 1340px; margin: 0 auto; padding: 32px clamp(28px, 4cqi, 56px) 92px; min-width: 0;
   }
   .tb-reading-layout > main { flex: 1 1 0; min-width: 0; }
   .ro-rail {

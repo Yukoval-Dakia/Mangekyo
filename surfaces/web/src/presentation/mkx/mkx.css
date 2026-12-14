@@ -59,6 +59,8 @@
   .mkx [data-surface="low"], .mkx-Stage { background: var(--surface-container-low); border-radius: var(--shape-lg); }
   .mkx [data-surface="stage"] { background: var(--surface-container); border-radius: var(--shape-lg-inc); }
   .mkx :is(.mkx-Card, [data-surface="card"]) :is(.mkx-Card, .mkx-Metric),
+  .mkx-interaction > .mkx > .mkx-Card,
+  .mkx-interaction > .mkx > .mkx-Stack > .mkx-Card,
   .mkx [data-surface="flat"] { background: none; border: 0; padding: 0; }
   .mkx [data-gap="xs"] { gap: var(--space-xs); }
   .mkx [data-gap="sm"] { gap: var(--space-sm); }
@@ -80,6 +82,7 @@
   .mkx [data-align="end"] { align-items: end; }
   .mkx [data-align="stretch"] { align-items: stretch; }
   .mkx-Split, .mkx-Grid, .mkx-Compare { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mkx :is(.mkx-Split, .mkx-Grid) { column-gap: clamp(20px, 3cqi, 28px); }
   .mkx-Grid[data-columns="1"] { grid-template-columns: minmax(0, 1fr); }
   .mkx-Grid[data-columns="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .mkx-Grid[data-columns="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
@@ -105,14 +108,17 @@
   .mkx-Timeline > div::before { content: counter(event, decimal-leading-zero); }
   .mkx-Metric { gap: var(--space-xs); font-variant-numeric: tabular-nums; }
   .mkx-Metric > strong {
+    display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 0.3em;
     font-size: var(--type-headline);
     line-height: var(--type-headline-leading);
     letter-spacing: var(--type-headline-tracking);
   }
   .mkx-Metric[data-surface="flat"] { padding: 0; }
-  .mkx-Metric[data-compact] { grid-template-columns: minmax(0, 1fr) minmax(0, auto); align-items: baseline; }
+  .mkx-Metric[data-compact] {
+    display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; column-gap: 12px;
+  }
   .mkx-Metric[data-compact] strong { text-align: end; font-size: var(--type-title-lg); }
-  .mkx-Metric[data-compact] > small { grid-column: 1 / -1; text-align: end; }
+  .mkx-Metric[data-compact] > small { flex-basis: 100%; text-align: end; }
   .mkx-Metric[data-emphasis="primary"] > strong {
     color: var(--primary);
     font-size: var(--type-display);
@@ -189,6 +195,7 @@
   }
   .mkx-Stage {
     display: block;
+    padding: clamp(12px, 2cqi, 16px);
     width: auto;
     height: auto;
     max-height: clamp(240px, 46vh, 420px);
@@ -296,6 +303,7 @@
   .mkx[data-capture] button[aria-checked="true"] { background: var(--primary); color: var(--on-primary); }
   .mkx[data-capture] button .mkx-Formula { color: inherit; max-width: 100%; }
   .mkx-options, .mkx-order { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-xs); }
+  .mkx-interaction .mkx-options { gap: 10px; }
   .mkx-options[data-layout="grid"] { grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); }
   .mkx-options[data-layout="inline"] { display: flex; flex-wrap: wrap; }
   .mkx-options small { grid-column: 1 / -1; }

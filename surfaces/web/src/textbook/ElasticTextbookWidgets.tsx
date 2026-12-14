@@ -1,9 +1,8 @@
-import { createContext, useContext, useState, type ReactNode } from 'react';
+import { Children, createContext, useContext, useState, type ReactNode } from 'react';
 import type { ElasticBlockProjection, ElasticDepthState } from '@mangekyo/contracts/wire';
 import type { ReadingMicroPatch } from '../api';
 import MathText from '../math-text';
 import { textbookRecordPath } from '../math-blocks';
-import { openDeskLens } from '../shell/desk-lens-events';
 import './textbook-elastic.css';
 
 export type PersonalSediment = {
@@ -32,7 +31,7 @@ export type BlockZoomMode =
 export interface BlockZoomPresentation {
   readonly zoomLevel: TextbookZoomLevel; readonly mode: BlockZoomMode; readonly showBody: boolean;
   readonly showCollapsedInvariant: boolean; readonly showAnchorsAndPins: boolean;
-  readonly showProvenanceAndDiffs: boolean; readonly enableInlineDeepPractice: boolean;
+  readonly enableInlineDeepPractice: boolean;
 }
 export interface TextbookZoomContextValue {
   readonly conceptTitles?: ReadonlyMap<string, string>;
@@ -44,7 +43,7 @@ export interface TextbookZoomContextValue {
 const SKELETON_ANCHORS = new Set(['heading', 'formula', 'table', 'interaction', 'mkx']);
 const makePres = (zoomLevel: TextbookZoomLevel, mode: BlockZoomMode, showBody: boolean, deep = false): BlockZoomPresentation => ({
   zoomLevel, mode, showBody, showCollapsedInvariant: !showBody, showAnchorsAndPins: true,
-  showProvenanceAndDiffs: deep, enableInlineDeepPractice: deep,
+  enableInlineDeepPractice: deep,
 });
 
 export function resolveBlockZoomPresentation(
@@ -81,22 +80,30 @@ export function TextbookZoomRail({ zoomLevel, onZoomChange, compact = false }: {
   );
 }
 
-export function MarginNotes({ blocks, children }: {
+export function MarginNotes({ blocks, sourceLink }: {
   readonly blocks: readonly ElasticBlockView[];
-  readonly children?: ReactNode;
+  readonly sourceLink?: ReactNode;
 }) {
-  const notes = blocks.filter(({ inlineMeta: m }) => m.thoughtPin || m.physicalPageRef || m.faultInhibitionAnchor);
-  if (!notes.length && !children) return null;
+  const sources = Children.toArray(sourceLink);
+  const notes = blocks.map(({ blockId, inlineMeta: m }) => {
+    const pin = m.thoughtPin?.trim();
+    const page = m.physicalPageRef?.formatted.trim();
+    const anchor = m.faultInhibitionAnchor;
+    const hasAnchor = anchor && (anchor.trigger.trim() || anchor.trap.trim() || anchor.check.trim());
+    if (!pin && !page && !hasAnchor) return null;
+    return (
+      <div key={blockId} className="tb-elastic-meta">
+        {page && <span className="m3-chip">{page}</span>}
+        {pin && <span className="tb-elastic-pin">📌 {pin}</span>}
+        {hasAnchor && <FaultInhibitionAnchorStrip anchor={anchor} />}
+      </div>
+    );
+  });
+  if (!notes.some(Boolean) && !sources.length) return null;
   return (
     <aside className="tb-margin-notes" aria-label="页边批注">
-      {notes.map(({ blockId, inlineMeta: m }) => (
-        <div key={blockId} className="tb-elastic-meta">
-          {m.physicalPageRef && <span className="m3-chip">{m.physicalPageRef.formatted}</span>}
-          {m.thoughtPin && <span className="tb-elastic-pin">📌 {m.thoughtPin}</span>}
-          <FaultInhibitionAnchorStrip anchor={m.faultInhibitionAnchor} />
-        </div>
-      ))}
-      {children}
+      {notes}
+      {sources}
     </aside>
   );
 }
@@ -186,7 +193,6 @@ export function ElasticBlockChrome({ block, sourceLink, expandAll = false, bundl
   const modeCode = readingModeCode(effectiveZoom);
   const meta = ctx?.blockMeta?.get(block.blockId);
   const pres = resolveBlockZoomPresentation(effectiveZoom, block.depth, meta?.kind ?? 'text');
-  const { inlineMeta: m } = block;
   const sediments = block.personalSediments ?? [];
   const inBundle = effectiveZoom === 1 && bundleOpen;
   if (!pres.showBody && !expandAll && !opened && !inBundle) {
@@ -201,7 +207,7 @@ export function ElasticBlockChrome({ block, sourceLink, expandAll = false, bundl
             </span>
             <button type="button" className="m3-btn m3-btn--outlined m3-btn--sm" onClick={() => setOpened(true)}>展开细看</button>
           </div>
-          <MarginNotes blocks={[block]} />
+          <MarginNotes blocks={[block]} sourceLink={sourceLink} />
         </div>
       </ReadingPatchMargin>
     );
@@ -223,26 +229,11 @@ export function ElasticBlockChrome({ block, sourceLink, expandAll = false, bundl
           <button type="button" className="m3-btn m3-btn--outlined m3-btn--sm tb-elastic-fold"
             onClick={() => setOpened(false)}>收起细节</button>
         )}
+        {effectiveZoom === 0 && block.crossingAt && (
+          <span className="tb-review-date">建议复看 {block.crossingAt.slice(0, 10)}</span>
+        )}
       </div>
-      <MarginNotes blocks={[block]}>
-        {sourceLink || pres.showProvenanceAndDiffs ? (
-          <div className="tb-deep-provenance" aria-label="查看来源">
-            {sourceLink}
-            {pres.showProvenanceAndDiffs && <>
-              {block.derivationBadgeLabel && <span className="m3-chip">{block.derivationBadgeLabel}</span>}
-              {block.crossingAt && <span className="m3-chip">建议复看 {block.crossingAt.slice(0, 10)}</span>}
-              {ctx?.pageId && (
-                <a className="text-button"
-                  href={`/materials/records/${encodeURIComponent(ctx.pageId)}?block=${encodeURIComponent(block.blockId)}`}>查看来源</a>
-              )}
-              <button type="button" className="m3-btn m3-btn--text m3-btn--sm" onClick={() => openDeskLens('backtrace', {
-                title: ctx?.pageTitle ?? '教材来源对照', conceptId: ctx?.pageId, conceptTitle: ctx?.pageTitle,
-                summary: '教材来源对照', anchorText: m.thoughtPin ?? block.collapsedInvariantLine ?? meta?.summary,
-              })}>侧栏对读</button>
-            </>}
-          </div>
-        ) : null}
-      </MarginNotes>
+      <MarginNotes blocks={[block]} sourceLink={sourceLink} />
     </div>
   );
 }

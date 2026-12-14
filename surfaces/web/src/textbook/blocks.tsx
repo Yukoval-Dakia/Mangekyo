@@ -338,11 +338,18 @@ export function BlockTree({
   linkedConcepts?: readonly TextbookLinkedConcept[]; onLinkBlockConcept?: (block: Block) => void;
 }) {
   const tree = outline(page.blocks).children;
+  const zoom = useContext(TextbookZoomContext);
+  const sourceLink = (block: Block) => block.body.kind === 'reference' || block.body.kind === 'related'
+    ? <BlockResourceLink key={block.id} page={page} block={block} /> : null;
   const [panel, setPanel] = useState<{ id: string; kind: 'pin' | 'assist' | 'menu' } | null>(null);
   const [pinDraft, setPinDraft] = useState('');
   const commitPin = async (block: Block, nextText: string | null) => {
     if (!onQuickCommit || busy) return;
     if (await onQuickCommit(buildThoughtPinEdit(block, nextText), block.body.kind === 'text' ? block : null)) setPanel(null);
+  };
+  const dismissMenu = (target: Element) => {
+    target.closest('.tb-margin-tools')?.querySelector<HTMLButtonElement>('[aria-expanded="true"]')?.focus();
+    setPanel(null);
   };
   const copySource = async (text: string) => {
     const ok = await navigator.clipboard?.writeText(text).then(() => true, () => false);
@@ -366,7 +373,7 @@ export function BlockTree({
       const start = positions?.get(group[0]!.id);
       return group.length === 1 ? row(group[0]!, false, start) : (
         <SteadyBookmark key={'run:' + group[0]!.id} blocks={group} views={elasticBlocks} row={row}
-          numbered={numbered} {...(start !== undefined ? { start } : {})}
+          sourceLink={sourceLink} numbered={numbered} {...(start !== undefined ? { start } : {})}
           {...(activeBlockId ? { activeBlockId } : {})}
           open={bookmarks.opened.has(group[0]!.id)} onChange={open => bookmarks.toggle(group, open)} />
       );
@@ -402,7 +409,13 @@ export function BlockTree({
             const dir = e.target === e.currentTarget && e.altKey && editable ? KEY_DIRS[e.key] : undefined;
             if (dir) { e.preventDefault(); move(dir); }
           }}>
-          <div className="tb-margin-tools" data-active={openKind || assisting ? 'true' : undefined}>
+          <div className="tb-margin-tools" data-active={openKind || assisting ? 'true' : undefined}
+            onKeyDown={e => {
+              if (e.key === 'Escape' && (openKind === 'menu' || openKind === 'assist')) {
+                e.stopPropagation();
+                dismissMenu(e.currentTarget);
+              }
+            }}>
             <button type="button" className="tb-tool-btn" onClick={() => ask()}>问同伴</button>
             {editable && onAssist && (
               <Disclosure className="tb-popover" variant="inline" summary={assisting ? '补强中…' : 'AI 补强'}
@@ -432,6 +445,16 @@ export function BlockTree({
               triggerClassName="tb-tool-btn" open={openKind === 'menu'}
               onOpenChange={o => setPanel(o ? { id: block.id, kind: 'menu' } : null)}>
               <div className="tb-menu">
+                <a href={`${recordHref(page.id)}?block=${encodeURIComponent(block.id)}`}
+                  onClick={e => dismissMenu(e.currentTarget)}>查看来源</a>
+                <button type="button" onClick={e => {
+                  dismissMenu(e.currentTarget);
+                  openDeskLens('backtrace', {
+                    title: page.title, conceptId: page.id, conceptTitle: page.title, summary: '教材来源对照',
+                    anchorText: view?.inlineMeta.thoughtPin ?? view?.collapsedInvariantLine ??
+                      zoom?.blockMeta?.get(block.id)?.summary ?? blockExcerpt(block, tree),
+                  });
+                }}>侧栏对读</button>
                 <button type="button" onClick={closeAnd(() => void copySource(blockSource(block, children)))}>复制源码</button>
                 <a href={link({ id: page.id, block: block.id, ...(pinned ? { rev: page.rev } : {}) })}>定位此段</a>
                 <a href={link({ id: page.id, block: block.id, rev: page.rev })}>固定版本链接</a>
@@ -454,7 +477,6 @@ export function BlockTree({
                   ))}
                   <button type="button" onClick={closeAnd(() => stage({ kind: 'delete_block', blockId: block.id }, block))}>删除此段</button>
                 </>}
-                <a href={`${recordHref(page.id)}?block=${encodeURIComponent(block.id)}`}>查看出处与反链</a>
                 <a href={`/companion?record=${encodeURIComponent(`page:${page.id}:${page.rev}`)}&block=${encodeURIComponent(block.id)}`}>
                   反馈有误 / 问同伴
                 </a>
@@ -483,7 +505,7 @@ export function BlockTree({
             </form>
           )}
           <ElasticBlockChrome
-            sourceLink={['reference', 'related'].includes(block.body.kind) && <BlockResourceLink page={page} block={block} />}
+            sourceLink={sourceLink(block)}
             block={view} expandAll={expandAll} bundleOpen={bundleOpen} dogEars={dogEars}
             {...(guided && view?.depth === 'collapsed' ? {
               open: bookmarks.opened.has(block.id), onOpenChange: (open: boolean) => bookmarks.toggle([block], open),

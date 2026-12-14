@@ -46,10 +46,11 @@ export function useSteadyBookmarks(views?: ReadonlyMap<string, ElasticBlockView>
   return { opened, toggle, group };
 }
 
-export function SteadyBookmark({ blocks, views, row, numbered, start, activeBlockId, open, onChange }: {
+export function SteadyBookmark({ blocks, views, row, sourceLink, numbered, start, activeBlockId, open, onChange }: {
   blocks: readonly Block[];
   views: ReadonlyMap<string, ElasticBlockView>;
   row: (block: Block, open: boolean, orderNumber?: number) => ReactNode;
+  sourceLink: (block: Block) => ReactNode;
   numbered: boolean;
   start?: number;
   activeBlockId?: string;
@@ -101,7 +102,7 @@ export function SteadyBookmark({ blocks, views, row, numbered, start, activeBloc
           : <ul className="tb-bundle-items">{items}</ul>)}
       </Disclosure>
       {!open && <PersonalSedimentStrip items={collapsedSediments} />}
-      {!open && <MarginNotes blocks={collapsedViews} />}
+      {!open && <MarginNotes blocks={collapsedViews} sourceLink={blocks.map(sourceLink)} />}
     </li>
   );
 }
