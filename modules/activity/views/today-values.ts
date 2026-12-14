@@ -1,4 +1,6 @@
 import { readWorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
+import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
+import { intakeQuestionId } from '@mangekyo/module-content/views/intake-question-bank';
 import { readable, type FactSnapshot, type ReadContext } from '@mangekyo/kernel';
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { extractIntakeFreshMaterialHints, projectIntakeQuestionCards } from '@mangekyo/module-capture/views/intake-question-cards';
@@ -103,11 +105,14 @@ export async function collectPendingCorrectionSources(
   facts: readonly FactSnapshot[],
   settledRubrics: ReadonlyMap<string, readonly WorkbookRubricAssessmentView[]>,
   read: Parameters<typeof readWorkbookAppealGrades>[0],
+  held?: ReadonlySet<string>,
+  suppressedErrorKeys?: ReadonlySet<string>,
 ) {
   const papers = new Map<string, FactSnapshot>();
   const [attempts, rubrics] = [[] as FactSnapshot[], [] as FactSnapshot[]];
   const corrections: (ReturnType<typeof workbookCorrection> & { id: FactSnapshot['ref']['id'] })[] = [];
   for (const fact of facts) {
+    if (held?.has(fact.ref.id)) continue;
     if (fact.type === workbookPaperType) papers.set(fact.ref.id, fact);
     else if (fact.type === workbookAttemptType) attempts.push(fact);
     else if (fact.type === workbookRubricAssessmentType) rubrics.push(fact);
@@ -121,12 +126,28 @@ export async function collectPendingCorrectionSources(
     const attempt = workbookAttempt(attemptFact.value);
     const paper = papers.get(attempt.paperId);
     if (!paper) continue;
+    const current = workbookPaper(paper.value);
+    const concepts = new Map<string, string[]>();
+    if (held?.size || suppressedErrorKeys?.size) {
+      for (const question of [...attempt.paper.questions, ...current.questions]) {
+        if (!question.conceptIds?.length) continue;
+        const ids = concepts.get(question.id) ?? [];
+        concepts.set(question.id, [...new Set([...ids, ...question.conceptIds])]);
+      }
+    }
     const items: PendingCorrectionItem[] = [];
     const seen = new Set<string>();
     const recordItem = (itemId: string, outcome: string, source: 'attempt' | 'rubric', evidenceRef: string) => {
       const key = JSON.stringify([itemId, evidenceRef]);
       if ((outcome !== 'correct' && outcome !== 'incorrect' && outcome !== 'partial') || seen.has(key)) return;
       seen.add(key);
+      const ids = concepts.get(itemId);
+      if (held?.size && ids?.some(id => held.has(id))) return;
+      if (suppressedErrorKeys?.size) {
+        const error = `${attemptFact.ref.id}:${itemId}`;
+        // 暂缓某个概念的错因贡献时，同题其他概念仍可参与订正。
+        if (suppressedErrorKeys.has(error) || (ids?.length && ids.every(id => suppressedErrorKeys.has(`${id}:${error}`)))) return;
+      }
       items.push({
         itemId, outcome, source, evidenceRef,
         corrected: corrections.some(
@@ -150,9 +171,10 @@ export async function collectPendingCorrectionSources(
     for (const grade of settledRubrics?.get(attemptFact.ref.id) ?? []) {
       if (!appeals.has(grade.questionId) && grade.paperId === attempt.paperId) recordItem(grade.questionId, grade.verdict, 'rubric', `${grade.id}@1`);
     }
+    if (!items.length) continue;
     rows.push({
       paperId: paper.ref.id, paperRev: paper.ref.rev, attemptId: attemptFact.ref.id, attemptRev: attemptFact.ref.rev,
-      title: workbookPaper(paper.value).title, submittedAt: attempt.submittedAt, items,
+      title: current.title, submittedAt: attempt.submittedAt, items,
     });
   }
   return rows;
@@ -214,16 +236,40 @@ function capturedReviewCandidate(
   };
 }
 
-export async function capturedPaperPlanning(facts: readonly FactSnapshot[], read: ReadContext) {
+export async function capturedPaperPlanning(
+  facts: readonly FactSnapshot[], read: ReadContext, held?: ReadonlySet<string>, neighbors?: FlowGraphSnapshot['neighborsById'],
+) {
   const materials = new Map(facts.filter(f => f.type === materialType).map(f => [f.ref.id, f]));
   const confirmedCorrectDrafts = new Map<string, Set<string>>();
   const pending: ReturnType<typeof capturedReviewCandidate>[] = [];
-  const pendingMaterials = new Set<string>();
+  const excludedFromFresh = new Set<string>();
+  const isHeld = (id: string) => {
+    if (!held?.size) return false;
+    if (held.has(id)) return true;
+    const links = neighbors?.get(id)?.filter(e => e.direction === 'out' && e.relation === 'targets_concept');
+    return !!links?.length && links.every(e => held.has(e.targetId));
+  };
   for (const fact of facts) {
     if (fact.type !== intakeFactType || !allowsPurpose(fact.purpose, 'teaching')) continue;
     const source = intakeDocument(fact.value);
     const material = materials.get(source.materialId);
-    if (!material || !source.extraction.drafts?.questions.length) continue;
+    if (!material) continue;
+    if (isHeld(fact.ref.id) || isHeld(material.ref.id)) {
+      excludedFromFresh.add(material.ref.id);
+      continue;
+    }
+    const questions = source.extraction.drafts?.questions;
+    if (!questions?.length) continue;
+    const hidden = new Set<string>();
+    if (held?.size) {
+      for (const { draftId } of questions) {
+        if (isHeld(await intakeQuestionId(material.ref.id, draftId))) hidden.add(draftId);
+      }
+      if (hidden.size === questions.length) {
+        excludedFromFresh.add(material.ref.id);
+        continue;
+      }
+    }
     const grades = await readCapturedPaperGrades(read, fact.ref.id);
     if (!grades.items.length || grades.intake.rev !== fact.ref.rev || grades.intake.id !== fact.ref.id) continue;
     const checked = new Set(grades.items.map(i => i.draftId));
@@ -231,10 +277,15 @@ export async function capturedPaperPlanning(facts: readonly FactSnapshot[], read
     confirmedCorrectDrafts.set(`${fact.ref.id}@${fact.ref.rev}`, new Set(correct));
     const wrong = grades.items.filter(i => i.verdict === 'incorrect');
     const unchecked = projectIntakeQuestionCards(source).filter(card => card.isRedPenError && !checked.has(card.draftId));
-    if (wrong.length || unchecked.length) {
-      pending.push(capturedReviewCandidate(material, grades.intake, wrong, unchecked));
-      pendingMaterials.add(material.ref.id);
+    if (!wrong.length && !unchecked.length) continue;
+    excludedFromFresh.add(material.ref.id);
+    const visible = (item: { draftId: string }) => !hidden.has(item.draftId);
+    const errors = wrong.filter(visible), marks = unchecked.filter(visible);
+    if (errors.length || marks.length) {
+      pending.push(capturedReviewCandidate(material, grades.intake, errors, marks));
     }
   }
-  return { pending, freshSources: collectFreshMaterialSources(facts, confirmedCorrectDrafts).filter(s => !pendingMaterials.has(s.id)) };
+  const freshSources = collectFreshMaterialSources(facts, confirmedCorrectDrafts)
+    .filter(s => !excludedFromFresh.has(s.id) && !isHeld(s.id));
+  return { pending, freshSources };
 }

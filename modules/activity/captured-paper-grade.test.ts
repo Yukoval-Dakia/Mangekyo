@@ -1,5 +1,5 @@
 import { derivationId, FactNotFoundError, factId, learnerId, stableId, type FactId, type FactSnapshot, type Json, type ReadContext, type Revision, type Tick } from '@mangekyo/kernel';
-import { completeVisionExtraction, intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
+import { completeVisionExtraction, intakeDocument, intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
 import { intakeQuestionId } from '@mangekyo/module-content/views/intake-question-bank';
 import { questionVerificationKey, questionVerificationType } from '@mangekyo/module-content/views/question-release';
 import { questionStateId, questionStateType } from '@mangekyo/module-content/views/question-state';
@@ -80,6 +80,22 @@ it('keeps unverified red marks alongside the verified review and removes only th
   expect((await plan('14')).pending).toMatchObject([{ minutes: 9, reason: '第 1 题核验判错。第 2、3 题有原卷红笔标记，待核对。' }]);
   expect((await plan('12')).pending).toMatchObject([{ minutes: 6, reason: '第 2、3 题有原卷红笔标记，待核对。' }]);
   expect((await plan('12', null)).freshSources).toMatchObject([{ redPenErrorCount: 3 }]);
+});
+
+it('MAN-340 拍卷回练遵守材料、交入和题目关联概念的暂缓，不从新材料回流', async () => {
+  const { read, material, documentId, rev } = await capturedPaperFixture();
+  const ctx = read('14', rev);
+  const document = await ctx.fact(documentId, { mode: 'following' });
+  const drafts = intakeDocument(document.value).extraction.drafts!.questions;
+  const links = new Map(await Promise.all(drafts.map(async ({ draftId }, index) => {
+    const question = await intakeQuestionId(material.ref.id, draftId);
+    const concepts = index === 0 ? ['a'] : ['a', 'b'];
+    return [question, concepts.map(targetId => ({ direction: 'out' as const, relation: 'targets_concept', targetId }))] as const;
+  })));
+  const plan = (...held: string[]) => capturedPaperPlanning([material, document], ctx, new Set(held), links);
+  for (const target of [material.ref.id, documentId]) expect(await plan(target)).toEqual({ pending: [], freshSources: [] });
+  expect((await plan('a')).pending).toMatchObject([{ minutes: 6, reason: '第 2、3 题有原卷红笔标记，待核对。' }]);
+  expect(await plan('a', 'b')).toEqual({ pending: [], freshSources: [] });
 });
 
 it('拍卷判分的注册推导与即时投影在核验有效、代次变化和撤权时一致', async () => {
