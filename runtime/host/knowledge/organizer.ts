@@ -236,7 +236,7 @@ export function openOrganizer(
         if (!allowed(source.id)) return [];
         const display = disciplines.concept(source);
         if (local) {
-          const names = [display.subject ?? '', ...local.refusalSubjects(source)];
+          const names = [display.subject ?? '', ...local.refusalSubjects(source.id, source.subject)];
           if (names.some(topic => matchesC5Refusal({ title: source.title, topic }, c5Signals.refusedTopics))) {
             refused.add(source.id);
             return [];

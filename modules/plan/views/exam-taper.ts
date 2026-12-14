@@ -34,14 +34,13 @@ export function disciplineLookup(snap: FlowGraphSnapshot, allowed?: (id: string)
     if (alias) for (const id of alias.ids) sourceIds.add(id);
     return alias?.title ?? examScopeTitle(value);
   }
-  function subjects(id: string, fallback?: string) {
-    const names = new Set<string>();
-    if (allowed && !allowed(id)) return names;
+  function directSubject(id: string) {
     const data = asRecord(snap.factsById.get(id)?.data);
-    const direct = extractDiscipline(data) ?? (trimmedStr(asRecord(data.scope).subject) || fallback);
-    if (direct) return names.add(resolve(direct));
-    const links = snap.upstreamById.get(id) ?? [];
-    for (const link of links) {
+    return extractDiscipline(data) ?? trimmedStr(asRecord(data.scope).subject);
+  }
+  function upstreamSubjects(id: string) {
+    const names = new Set<string>();
+    for (const link of snap.upstreamById.get(id) ?? []) {
       const title = titles.get(link.targetId);
       if (!title) continue;
       sourceIds.add(link.targetId);
@@ -51,10 +50,22 @@ export function disciplineLookup(snap: FlowGraphSnapshot, allowed?: (id: string)
     return names;
   }
   function subject(id: string, fallback?: string) {
-    const names = subjects(id, fallback);
+    if (allowed && !allowed(id)) return;
+    const direct = directSubject(id) || fallback;
+    if (direct) return resolve(direct);
+    const names = upstreamSubjects(id);
     return names.size === 1 ? [...names][0] : undefined;
   }
-  return { resolve, subject, subjects, sourceIds };
+  // 展示优先使用直接学科。拒绝检查必须覆盖所有来源，即使已知直接学科。
+  function refusalSubjects(id: string, fallback?: string) {
+    if (allowed && !allowed(id)) return new Set<string>();
+    const names = upstreamSubjects(id);
+    const direct = directSubject(id);
+    if (direct) names.add(resolve(direct));
+    if (fallback) names.add(resolve(fallback));
+    return names;
+  }
+  return { resolve, subject, refusalSubjects, sourceIds };
 }
 
 const stages = {

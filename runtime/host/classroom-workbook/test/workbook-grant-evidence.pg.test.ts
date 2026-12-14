@@ -662,6 +662,43 @@ studioPgTest('MAN-388 暂缓同卷错题仍保留独立答对项，拒绝仅本�
   expect(JSON.stringify([await organizer.pocketCheatsheet(params), await organizer.commuteAudio(params)])).not.toContain('合并同类项');
 });
 
+studioPgTest('MAN-388 直接学科不遮蔽仅本人可读的上游学科拒绝', async db => {
+  const { activity, plan, send, workbook, paper, question, now, submit } = await fixture(db);
+  const concept = id('tagged'), target = id('tagged-paper'), title = '变化率';
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, concept, 'activity.workspaceEntry', {
+      kind: 'concept', title, body: title, basis: [], tags: ['学科：数学'], links: [],
+    }, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, id('physics'), 'content.asset', { kind: 'discipline', title: '物理', blocks: [] }, ['storage']);
+    const ref = (id: string) => ({ sourceUse: { id, rev: 1, accessEpoch: '0' } });
+    await seedStudioFact(tx, tick, id('origin'), 'content.knowledgeEdge', {
+      kind: 'derived_from', from: ref(concept), to: ref(id('physics')),
+    }, ['storage']);
+  }));
+  await send('activity.saveWorkbookPaper', 'tagged-paper', {
+    id: target, data: { ...paper, questions: [{ ...question, conceptIds: [concept] }] },
+  });
+  await displayPaperItems(workbook, target, 1, ['q1']);
+  await submit('tagged-answer', target, '2');
+  const organizer = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => now);
+  const lastOpenedAt = new Date(Date.parse(now) - 10 * 86_400_000).toISOString();
+  const params = new URLSearchParams({ timeZone: 'UTC', format: 'html', lastOpenedAt });
+  const check = async (visible: boolean) => {
+    const today = await organizer.today(params);
+    expect(Boolean(today.steadyStateNote?.lines[0].includes(title))).toBe(visible);
+    expect(JSON.stringify(today.reentryPlan).includes(concept)).toBe(visible);
+    const sheet = await organizer.pocketCheatsheet(params);
+    expect(sheet.data.panels[1].items.some(i => i.id === concept)).toBe(visible);
+    expect(sheet.html?.includes(title)).toBe(visible);
+    expect((await organizer.commuteAudio(params)).segments.some(s => s.conceptId === concept)).toBe(visible);
+  };
+  await check(true);
+  const [companion] = await loadStudioTestModules('companion');
+  const { sendAs } = studioTestCommands(db, [activity, companion], 'tagged-388', 'teaching');
+  await saveTurnDirective(sendAs, id('refusal'), '不要推物理', { kind: 'learner_request' });
+  await check(false);
+});
+
 studioPgTest('MAN-388 考试日只有错因时仍向本人揭晓自留口诀，撤权后停止使用', async db => {
   const { activity, plan, send, workbook, now, paper, submit, host } = await fixture(db);
   const organizer = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => now);
