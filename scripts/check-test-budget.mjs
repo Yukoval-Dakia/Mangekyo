@@ -36,9 +36,9 @@ const REPORT_LAYERS = [
   'scripts',
 ];
 
-// ADR-0045 Step 1: legacy per-layer ratio floors (ADR-0029 §2) are lifted so the repo can
-// slim redundant tests below 10%; Step 2 will lock MAX_TEST_RATIO = 0.10 once under budget.
+// ADR-0045 Step 2: enforce repo-wide strict < 10% test-ratio ceiling (replaces ADR-0029 §2 floors).
 export const TEST_RATIO_FLOORS = {};
+export const MAX_TEST_RATIO = 0.10;
 
 function countNonEmptyLines(text) {
   return text.split(/\r?\n/).filter(line => line.trim().length > 0).length;
@@ -189,11 +189,25 @@ export async function analyzeTestHealth(rootDir) {
   };
 }
 
-// Warnings are real failures (MAN-196): a health report that only prints is a
-// suggestion, not a gate. Floors are absolute per-layer ratios, so splitting
-// production lines across packages cannot dilute the requirement.
-export function evaluateTestBudget(report, { floors = TEST_RATIO_FLOORS } = {}) {
+function exactRepoTestRatio(report) {
+  if (typeof report.prodNonEmptyLines === 'number' && typeof report.testNonEmptyLines === 'number') {
+    const total = report.prodNonEmptyLines + report.testNonEmptyLines + (report.helperNonEmptyLines ?? 0);
+    return total === 0 ? 0 : report.testNonEmptyLines / total;
+  }
+  return report.testRatio;
+}
+
+// Warnings and ceiling breaches are real failures (MAN-196 / ADR-0045): a health report that only
+// prints is a suggestion, not a gate.
+export function evaluateTestBudget(report, { floors = TEST_RATIO_FLOORS, maxTestRatio = MAX_TEST_RATIO } = {}) {
   const violations = [...(report.warnings ?? [])];
+  const actualRatio = exactRepoTestRatio(report);
+  if (typeof maxTestRatio === 'number' && typeof actualRatio === 'number' && actualRatio >= maxTestRatio) {
+    violations.push(
+      `repo test ratio ${Number(actualRatio.toFixed(6))} meets or exceeds hard ceiling ${maxTestRatio}` +
+        ` (test=${report.testNonEmptyLines ?? 0}, prod=${report.prodNonEmptyLines ?? 0}, helper=${report.helperNonEmptyLines ?? 0})`,
+    );
+  }
   for (const [layer, floor] of Object.entries(floors)) {
     const bucket = report.layers?.[layer];
     if (!bucket || bucket.prodNonEmptyLines === 0) continue;
@@ -210,7 +224,7 @@ async function main() {
   const root = path.resolve(process.argv[2] ?? fileURLToPath(new URL('..', import.meta.url)));
   const report = await analyzeTestHealth(root);
   const verdict = evaluateTestBudget(report);
-  console.log(JSON.stringify({ ...report, violations: verdict.violations }, null, 2));
+  console.log(JSON.stringify({ ...report, maxTestRatio: MAX_TEST_RATIO, violations: verdict.violations }, null, 2));
   if (!verdict.ok) {
     for (const violation of verdict.violations) console.error(`test-budget: ${violation}`);
     process.exitCode = 1;
