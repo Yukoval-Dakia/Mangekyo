@@ -3,17 +3,19 @@ import { isRecord } from '@mangekyo/kernel';
 import { composePromptLayers, runStructuredSkill, type ComposedPrompt, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
 import type { CompletionTransport, TeachingProvider } from '@mangekyo/executor-llm-transport';
 
-export type StudioCritiqueAction = 'layered_critique' | 'specimen_dissection' | 'reader_lens';
+export type StudioCritiqueAction = 'layered_critique' | 'specimen_dissection' | 'reader_lens' | 'pressure_test';
 export type StudioCritiqueSkillInput = Readonly<{
   action: StudioCritiqueAction; projectKind: 'essay' | 'code' | 'research' | 'project';
   title: string; briefGoal: string; spineSummary?: string; draftBody?: string;
   critiqueLayer?: 'macro' | 'meso' | 'micro'; readerLens?: 'reviewer' | 'layperson' | 'future_maintainer';
   mentorExcerpt?: string; learnerStuckExcerpt?: string;
   codeSandboxReport?: Readonly<{ passed: number; total: number; failedCases: readonly string[] }>;
+  selectedSpan?: string;
   now?: Date | string;
 }>;
 export type StudioCritiqueSkillOutput = Readonly<{
   action: StudioCritiqueAction;
+  counterexampleQuestion?: string;
   layer?: 'macro' | 'meso' | 'micro';
   annotations?: readonly Readonly<{ id: string; quote: string; observation: string; promptQuestion: string }>[];
   codeSandboxSummary?: string; readabilityNotes?: readonly string[];
@@ -32,6 +34,7 @@ const ACTION_PROMPTS: Record<StudioCritiqueAction, string> = {
   layered_critique: critiqueText('layered_critique'),
   specimen_dissection: critiqueText('specimen_dissection'),
   reader_lens: critiqueText('reader_lens'),
+  pressure_test: critiqueText('pressure_test'),
 };
 
 function safeText(value: unknown, label: string, maxLen = 600): string {
@@ -39,15 +42,59 @@ function safeText(value: unknown, label: string, maxLen = 600): string {
   return value.trim();
 }
 
-function assertNotGhostwriting(text: string): void {
+const LOCAL_REWRITE_MARKERS = [
+  '改成', '改为', '改写', '写成', '换成', '替换', '建议', '不如写', '可以写', '重写', '表述为', '改用', '换作',
+  '改作', '不妨写', '评分', '得分', '答案是', '参考答案', 'rewrite', 'replace', 'rephrase', 'insteadof', 'howabout',
+];
+
+function assertNotGhostwriting(text: string, span?: string): void {
   const lower = text.toLowerCase();
   if (REWRITE_BANNED_PHRASES.some(phrase => lower.includes(phrase))) throw new Error('不能全文代写，请指出具体问题，再提一个引导修改的问题。');
+  if (span) {
+    const plain = lower.normalize('NFKC').replace(/[\s\p{Cf}]/gu, '');
+    const score = Array.from(plain).some((char, i, chars) => char === '分' && /\d/u.test(chars[i - 1] ?? ''));
+    if (score || LOCAL_REWRITE_MARKERS.some(marker => plain.includes(marker)) || copiesSelection(span, text)) {
+      throw new Error('请只问一个反例问题，不代写、复述或打分。');
+    }
+  }
   const trimmed = text.trim(), len = Array.from(trimmed).length;
   const paragraphs = trimmed.split(/\r?\n\s*\r?\n+/).filter(p => Array.from(p.trim()).length >= 20);
   if (paragraphs.length > 1 && len >= 80) throw new Error('单次局部建议不得超过 1 个自然段，禁止全文代写。');
 }
 
+export function anchoredSpan(span: unknown, context: unknown): string | null {
+  if (typeof span !== 'string' || typeof context !== 'string' || context.length > 1600) return null;
+  const selected = span.trim();
+  const length = Array.from(selected).length;
+  return length >= 10 && length <= 240 && context.includes(selected) ? selected : null;
+}
+
+// 只计算实际复用的字串，短选区仍可收到完整问题。合并相交的三字片段，避免改几个字就绕过上限。
+function copiesSelection(span: string, question: string) {
+  const normalize = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[\p{P}\p{Z}\s]/gu, '');
+  const source = Array.from(normalize(span));
+  const output = normalize(question);
+  const copied = new Set<number>();
+  for (let i = 0; i + 2 < source.length; i++) {
+    if (output.includes(source.slice(i, i + 3).join(''))) copied.add(i).add(i + 1).add(i + 2);
+  }
+  return copied.size > source.length / 4;
+}
+
+function pressureQuestion(raw: Record<string, unknown>, input: StudioCritiqueSkillInput) {
+  const span = anchoredSpan(input.selectedSpan, input.draftBody);
+  const question = safeText(raw.counterexampleQuestion, 'counterexampleQuestion', 100);
+  if (!span || Object.keys(raw).length !== 1 || !/^[^?？。！!；;\r\n「“"」”：:]+[?？]$/u.test(question)) {
+    throw new Error('只问一个边界问题。');
+  }
+  assertNotGhostwriting(question, span);
+  return question;
+}
+
 export function buildStudioCritiquePrompt({ now, ...payload }: StudioCritiqueSkillInput): ComposedPrompt {
+  if (payload.action === 'pressure_test' && !anchoredSpan(payload.selectedSpan, payload.draftBody)) {
+    throw new Error('请在原稿中选取 10–240 字。');
+  }
   return composePromptLayers({
     layer0: STUDIO_LAYER0, layer1: STUDIO_LAYER1,
     layer2Cards: [{ id: `studio-critique-${payload.action}`, title: `精修动作：${payload.action}`, prompt: ACTION_PROMPTS[payload.action] }],
@@ -63,6 +110,9 @@ export const studioCritiqueSkillSpec: StructuredSkillSpec<StudioCritiqueSkillInp
     { role: 'user', content: `请执行 ${input.action}，严格输出 JSON。` },
   ],
   parse(raw, _rawText, input) {
+    if (input.action === 'pressure_test') {
+      return { action: input.action, counterexampleQuestion: pressureQuestion(raw, input) };
+    }
     if (input.action === 'layered_critique') {
       const layer = raw.layer === 'macro' || raw.layer === 'meso' || raw.layer === 'micro' ? raw.layer : input.critiqueLayer ?? 'macro';
       if (!Array.isArray(raw.annotations) || raw.annotations.length < 1 || raw.annotations.length > MAX_ANCHORS) {

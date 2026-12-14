@@ -1,3 +1,4 @@
+import { PressureEditor } from '../studio-critique/PressureEditor';
 import { useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { formatLearnerError } from '../api.ts';
 import {
@@ -426,10 +427,11 @@ export function CodeSandboxCard({
       ) : !submitted ? (
         <div className="wbv2-code-editor-wrap">
           <label htmlFor={editorId} className="visually-hidden">{langLabel} 代码编辑器</label>
-          <textarea ref={textareaRef} id={editorId} className="wbv2-code-textarea" value={code} disabled={disabled}
+          <PressureEditor ref={textareaRef} id={editorId} className="wbv2-code-textarea" projectKind="code"
+            value={code} disabled={disabled}
             rows={Math.min(18, Math.max(8, lineCount + 1))} spellCheck={false} autoCapitalize="off" autoComplete="off" autoCorrect="off"
             placeholder={spec.starterCode || `在此编写 ${langLabel} 代码…`}
-            onChange={event => commitCode(event.currentTarget.value)} onKeyDown={handleKeyDown} />
+            onValue={commitCode} onKeyDown={handleKeyDown} />
           <p className="wbv2-code-muted">支持 <code>Tab</code> 缩进、<code>Shift+Tab</code> 反缩进与 <code>Esc</code> 退出焦点；触屏也可直接使用上方缩进按钮。</p>
         </div>
       ) : (

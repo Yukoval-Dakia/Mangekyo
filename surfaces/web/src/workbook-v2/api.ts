@@ -183,8 +183,14 @@ export const bypassStuck = (
 
 export const recordHintExposure = (
   paperId: string,
-  body: { paperRev: number; itemId: string; level: HintExposureLevel; channel?: LateralChannelWire; companionPrompt?: true },
-) => post<{ recorded: true; id: string; itemId: string; paperRev: number; level: HintExposureLevel; order?: number; text?: string }>(
+  body: {
+    paperRev: number; itemId: string; level: HintExposureLevel; channel?: LateralChannelWire; companionPrompt?: true;
+    pressureTest?: { selectedSpan: string; draftBody: string; projectKind?: string };
+  },
+) => post<{
+  recorded: true; id: string; itemId: string; paperRev: number; level: HintExposureLevel;
+  order?: number; text?: string; counterexampleQuestion?: string;
+}>(
   paperPath(paperId, '/help-exposure'), body,
 );
 export const loadFaultPatterns = (conceptId?: string, signal?: AbortSignal) =>

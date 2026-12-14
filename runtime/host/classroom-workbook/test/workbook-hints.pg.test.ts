@@ -1,5 +1,8 @@
 import { expect } from 'vitest';
 import { factId, type Revision } from '@mangekyo/kernel/host-api';
+import { workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
+import { openStudioTestConfig } from '../../companion/test/fixtures/studio-config.ts';
+import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import { questionMetaDraftId } from '@mangekyo/module-content/views/question-state';
 import { studioHost, stableId, studioLearner } from '../../core/identity.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
@@ -51,4 +54,42 @@ studioPgTest('MAN-222 题库卷按当前修订和题项逐阶交付提示，提�
   await mutateFactAccess(db, draft, { retract: true });
   expect(JSON.stringify(await wb.get(paper.id))).not.toContain('机密');
   await expect(request('solution')).rejects.toThrow();
+});
+
+studioPgTest('MAN-121 HTTP 主观题选段压测只影响所选题项的独立性', async db => {
+  const [activity] = await loadStudioTestModules('activity');
+  const workbook = openWorkbook(db, activity);
+  const takeaways = openTakeaway(db, activity);
+  const paper = await workbook.save({
+    requestId: 'man121-rubric', title: '压测卷',
+    questions: ['q1', 'q2'].map(id => ({
+      id, kind: 'rubric', prompt: '说明条件', rubric: '不应返回的评分细则', rubricVersion: workbookRubricVersion,
+    })),
+  });
+  const cfg = openStudioTestConfig('man121-', { MANGEKYO_LLM_API_KEY: '', MANGEKYO_LLM_BASE_URL: '' });
+  const server = await startStudioHttp(db, { workbook, takeaways });
+  const api = studioJsonApi<Record<string, unknown>>(server.origin, { strict: true });
+  try {
+    const selectedSpan = '碰撞前后系统的总动量一定守恒';
+    const pressureTest = { selectedSpan, draftBody: '我的看法是' + selectedSpan };
+    const response = await api('POST', '/api/studio-critique/pressure-test', pressureTest);
+    expect(response.status).toBe(200);
+    expect(Object.keys(response.body)).toEqual(['counterexampleQuestion']);
+    const receipt = await api('POST', '/api/papers/' + paper.id + '/help-exposure', {
+      paperRev: 1, itemId: 'q2', level: 'hint_l1', companionPrompt: true, pressureTest,
+    });
+    expect(receipt.status).toBe(200);
+    expect(receipt.body).toMatchObject({ recorded: true, itemId: 'q2', counterexampleQuestion: expect.stringMatching(/？$/u) });
+    expect(JSON.stringify(receipt.body)).not.toContain('评分细则');
+    const attempt = await workbook.submit(paper.id, {
+      requestId: 'man121-answers', answers: { q1: selectedSpan, q2: selectedSpan },
+    });
+    const read = (item: string) => takeaways.read(paper.id, attempt.attempts[0]!.id, item);
+    // 复盘没有完整观测覆盖，未请求帮助的题保持未知，不能推断成独立作答。
+    await expect(read('q1')).resolves.toMatchObject({ helpLevel: 'unknown' });
+    await expect(read('q2')).resolves.toMatchObject({ helpLevel: 'hinted' });
+  } finally {
+    await server.close();
+    cfg.close();
+  }
 });

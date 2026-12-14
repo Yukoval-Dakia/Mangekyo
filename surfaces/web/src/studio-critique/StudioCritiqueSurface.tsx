@@ -5,6 +5,7 @@ import { CuriosityEcho, exploreCuriosity, type Echo } from '../CuriosityEcho';
 import MathText from '../math-text';
 import { Banner, Button, Chip, ConnectedGroup, isImeComposing, SurfaceCard } from '../ui';
 import { openDeskLens } from '../shell/desk-lens-events';
+import { PressureEditor } from './PressureEditor';
 import './studio-critique.css';
 
 type Tab = 'studio' | 'curiosity' | 'autonomy';
@@ -12,6 +13,7 @@ type Lens = 'reviewer' | 'layperson' | 'future_maintainer';
 type StudioProjectView = {
   id: string;
   title: string;
+  kind?: 'essay' | 'code' | 'research' | 'project';
   stage: 'brief' | 'spine' | 'draft';
   brief: { goal: string };
   spine: { thesisOrGoal: string } | null;
@@ -244,13 +246,13 @@ export function StudioCritiqueSurface() {
                     先写一行核心论点，再分行写至少两个结构要点。锁定主干后就能提交新稿。
                   </p>
                 )}
-                <textarea
+                <PressureEditor key={active.id} scope={active.stage} projectKind={active.kind}
                   className="sc-field"
                   aria-label={active.stage === 'brief' ? '作品主干' : '作品草稿内容'}
                   aria-describedby={active.stage === 'brief' && outline.length < 3 ? 'studio-spine-hint' : undefined}
                   rows={5}
                   value={forms.draftText}
-                  onChange={e => setForms(f => ({ ...f, draftText: e.target.value }))}
+                  onValue={draftText => setForms(f => ({ ...f, draftText }))}
                   placeholder={active.stage === 'brief' ? '首行写核心论点，再分行列出至少两个结构节点。' : '在此打磨草稿…'}
                 />
                 <div className="sc-row">

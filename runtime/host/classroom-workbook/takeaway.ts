@@ -1,3 +1,4 @@
+import { pressureTest } from '../knowledge/studio-critique-routes.ts';
 import { randomBytes } from 'node:crypto';
 import { readWorkbookAppealGrade } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
@@ -250,6 +251,16 @@ export function openTakeaway(db: k.Db, activity: k.LoadedModule, hooks: k.Comman
       ...(source === undefined ? {} : { source }),
     };
   }
+  async function preparePressureTest(paperId: string, input: Record<string, unknown>) {
+    if (input.pressureTest === undefined) return;
+    if (input.level !== 'hint_l1' || input.companionPrompt !== true) throw reject(400, '请从当前作答中划选一句。');
+    const snapshot = await host.snapshot(tx => readWorkbookPaperSnapshot(tx, k.factId(paperId)));
+    if (snapshot.revision !== input.paperRev || !questionOf(snapshot.paper, tk.itemId(input.itemId))) {
+      throw reject(409, '本次试卷或题项不可用。');
+    }
+    return pressureTest({ db }, asRecord(input.pressureTest));
+  }
+
   return {
     mutate: (paperId: string, attemptId: string | undefined, op: 'save' | 'open' | 'display' | 'undo', input: unknown) =>
       asRequest(() => host.lockedTx<unknown>(async tx => {
@@ -283,30 +294,37 @@ export function openTakeaway(db: k.Db, activity: k.LoadedModule, hooks: k.Comman
         return { recorded: true, displayRef: expected };
       })),
     recordHintExposure: (paperId: string, input: unknown) =>
-      asRequest(() => host.lockedTx<unknown>(async tx => {
+      asRequest(async () => {
         const value = asRecord(input);
-        const [pid, itemId, level] = [k.factId(paperId), tk.itemId(value.itemId), value.level];
-        if (level !== 'hint_l1' && level !== 'hint_l2' && level !== 'solution' && level !== 'lateral_intuition')
-          throw reject(400, '提示阶次无效，应为 hint_l1、hint_l2、solution 或 lateral_intuition。');
-        const paperRev = value.paperRev === undefined ? (1 as k.Revision) : parseRev(value.paperRev);
-        const snapshot = await readWorkbookPaperSnapshot(tx, pid);
-        const item = questionOf(snapshot.paper, itemId);
-        if (!item || snapshot.revision !== paperRev || snapshot.pending || await isPracticeWorkbookTx(tx, pid))
-          throw reject(409, '本次试卷或题项不可用。');
-        const text = level === 'lateral_intuition' || value.companionPrompt === true ? undefined
-          : await readHintText(tx, item.sourceQuestionRef, level);
-        const order = level === 'lateral_intuition' ? intuitionOrder(value.channel) : hintOrders[level];
-        const exposureId = k.factId(
-          stableId('workbook-hint-exposure', pid, String(paperRev), itemId, level === 'lateral_intuition' ? `${level}:${order}` : level),
-        );
-        assertDone(await handleFor(tx)(helpExposureRequest(exposureId, {
-          kind: 'displayed', mount: { activityId: pid, issuance: { id: pid, rev: 1 as k.Revision }, item: { itemId } },
-          alsoAppliesTo: [], content: { id: pid, rev: paperRev }, step: { kind: level, order }, learnerRequested: true,
-        })), '分级提示记录未完成。');
-        await host.read(tx, storagePurpose).fact(exposureId, { mode: 'following' });
-        return { recorded: true, id: exposureId, itemId, level, paperRev, ...(text ? { text } : {}),
-          ...(level === 'lateral_intuition' ? { order } : {}) };
-      })),
+        const question = await preparePressureTest(paperId, value);
+        return host.lockedTx(async tx => {
+          const [pid, itemId, level] = [k.factId(paperId), tk.itemId(value.itemId), value.level];
+          if (level !== 'hint_l1' && level !== 'hint_l2' && level !== 'solution' && level !== 'lateral_intuition')
+            throw reject(400, '提示阶次无效，应为 hint_l1、hint_l2、solution 或 lateral_intuition。');
+          const paperRev = value.paperRev === undefined ? (1 as k.Revision) : parseRev(value.paperRev);
+          const snapshot = await readWorkbookPaperSnapshot(tx, pid);
+          const item = questionOf(snapshot.paper, itemId);
+          if (!item || snapshot.revision !== paperRev || (!question && (snapshot.pending || await isPracticeWorkbookTx(tx, pid)))) {
+            throw reject(409, '本次试卷或题项不可用。');
+          }
+          const content = snapshot.pending ? item.sourceQuestionRef : { id: pid, rev: paperRev };
+          if (!content) throw reject(409, '本次练习的题目已变更。');
+          const text = level === 'lateral_intuition' || value.companionPrompt === true ? undefined
+            : await readHintText(tx, item.sourceQuestionRef, level);
+          const order = level === 'lateral_intuition' ? intuitionOrder(value.channel) : hintOrders[level];
+          const exposureId = k.factId(
+            stableId('workbook-hint-exposure', pid, String(paperRev), itemId, level === 'lateral_intuition' ? `${level}:${order}` : level),
+          );
+          assertDone(await handleFor(tx)(helpExposureRequest(exposureId, {
+            kind: 'displayed', mount: { activityId: pid, issuance: { id: pid, rev: 1 as k.Revision }, item: { itemId } },
+            alsoAppliesTo: [], content: { id: k.factId(content.id), rev: parseRev(content.rev) },
+            step: { kind: level, order }, learnerRequested: true,
+          })), '分级提示记录未完成。');
+          await host.read(tx, storagePurpose).fact(exposureId, { mode: 'following' });
+          return { recorded: true, id: exposureId, itemId, level, paperRev, ...(text ? { text } : {}),
+            ...(level === 'lateral_intuition' ? { order } : {}), ...question };
+        });
+      }),
     read: (paperId: string, attemptId: string, itemId: string) =>
       asRequest(() => host.snapshot(tx =>
         takeawayFeedback(tx, host.read(tx, storagePurpose), k.factId(paperId), k.factId(attemptId), itemId, host.read(tx, purpose)),

@@ -1,7 +1,7 @@
 import type { CompletionTransport } from '@mangekyo/executor-llm-transport';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import {
-  runStudioCritiqueSkill, type StudioCritiqueSkillInput, type StudioCritiqueSkillOutput,
+  anchoredSpan, runStudioCritiqueSkill, type StudioCritiqueSkillInput, type StudioCritiqueSkillOutput,
 } from '@mangekyo/teaching/skills/studio-critique-skill';
 import {
   commandId, factId, listLiveFactRows, listEffectReceipts, recordCompletedEffect,
@@ -90,6 +90,9 @@ function buildSafeAnchor(
 const LENS_NAMES: Record<ReaderLens, string> = { reviewer: '审稿人', layperson: '外行读者', future_maintainer: '半年后维护者' };
 
 function buildFallbackSkillOutput(input: StudioCritiqueSkillInput): StudioCritiqueSkillOutput {
+  if (input.action === 'pressure_test') {
+    return { action: input.action, counterexampleQuestion: '如果删去一个你默认成立的条件，哪种情况会最先让这句话失效？' };
+  }
   if (input.action === 'layered_critique') {
     const layer = input.critiqueLayer ?? 'macro';
     const anchor = buildSafeAnchor(layer, input.draftBody ?? '', input.title, `fallback-${layer}-1`);
@@ -127,6 +130,20 @@ async function invokeStudioSkill(deps: StudioCritiqueRouteDeps, input: StudioCri
     const detail = error instanceof Error ? `（${error.message}）` : '';
     return fallback(`模型精评暂不可用${detail}，这次先在本地检查文章结构。`);
   }
+}
+
+export async function pressureTest(deps: StudioCritiqueRouteDeps, input: Record<string, unknown>) {
+  const { draftBody, projectKind } = input;
+  const selectedSpan = anchoredSpan(input.selectedSpan, draftBody);
+  if (!selectedSpan || typeof draftBody !== 'string') throw new RequestError(400, '请在原稿中选取 10–240 字。');
+  const { output } = await invokeStudioSkill(deps, {
+    action: 'pressure_test', selectedSpan, draftBody,
+    projectKind: projectKind === 'code' || projectKind === 'research' || projectKind === 'project' ? projectKind : 'essay',
+    title: '原稿选段', briefGoal: '检验这句话的隐含前提',
+  });
+  const question = output.counterexampleQuestion;
+  if (!question || !noFullRewriteGuard(draftBody, question).allowed) throw new RequestError(422, '请换一句再试。');
+  return { counterexampleQuestion: question };
 }
 
 function requiresStudioSkill(op: string, input: Record<string, unknown>, specimen: Record<string, unknown>) {
@@ -253,6 +270,7 @@ async function readRealAutonomyEvidence(tx: ReadTransaction, nowMs: number) {
 export function createStudioCritiqueRoutePack(deps: StudioCritiqueRouteDeps): RoutePack {
   const host = studioHost(deps.db);
   return kit => {
+    kit.post('/api/studio-critique/pressure-test', input => pressureTest(deps, input));
     kit.get('/api/studio-critique/projects', () => host.snapshot(async tx => {
       const [projects, habits] = await Promise.all([readProjects(tx), readEffects<VoiceHabitRecord>(tx, STUDIO_OWNER, 'voice-habit')]);
       return { projects: [...projects.values()].map(enrichProject), habits };

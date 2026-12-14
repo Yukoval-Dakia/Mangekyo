@@ -19,7 +19,7 @@ import { HelpSheet } from './HelpSheet';
 import { AuthGate } from './AuthGate';
 import {
   OPEN_DESK_LENS_EVENT, OPEN_PEN_SCRATCH_EVENT, UPDATE_SPOILER_SHIELD_EVENT,
-  type BacktraceLensPayload, type DeskLensSlot, type SpoilerShieldState,
+  type BacktraceLensPayload, type DeskLensSlot, type OpenDeskLensDetail, type SpoilerShieldState,
 } from './desk-lens-events';
 import { isPenScratchRoute, PenScratchLayer } from './PenScratchLayer';
 import { busy, useUpdates } from './update-signal';
@@ -93,6 +93,7 @@ export function AppShell({
 
   const [drawer, setDrawer] = useState<'none' | 'ai' | DeskLensSlot>('none');
   const [lensSlot, setLensSlot] = useState<DeskLensSlot>('companion');
+  const [margin, setMargin] = useState<OpenDeskLensDetail['margin']>();
   const [lensMounted, setLensMounted] = useState(false);
   const [referenceRequest, setReferenceRequest] = useState<ReferenceRequest | undefined>(undefined);
   const [backtracePayload, setBacktracePayload] = useState<BacktraceLensPayload | undefined>(undefined);
@@ -120,7 +121,8 @@ export function AppShell({
     return typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   });
 
-  const openLens = (slot: DeskLensSlot) => {
+  const openLens = (slot: DeskLensSlot, target?: OpenDeskLensDetail['margin']) => {
+    setMargin(() => target);
     setLensMounted(true);
     setLensSlot(slot);
     setDrawer(slot);
@@ -172,10 +174,10 @@ export function AppShell({
       openLens('reference');
     };
     const onOpenDeskLens = (event: Event) => {
-      const detail = (event as CustomEvent<{ slot: DeskLensSlot; backtrace?: BacktraceLensPayload }>).detail;
+      const detail = (event as CustomEvent<OpenDeskLensDetail>).detail;
       if (!detail || !['companion', 'reference', 'backtrace'].includes(detail.slot)) return;
       if (detail.backtrace) setBacktracePayload(detail.backtrace);
-      openLens(detail.slot);
+      openLens(detail.slot, detail.margin);
     };
     const onSpoilerShield = (event: Event) => {
       const detail = (event as CustomEvent<SpoilerShieldState>).detail;
@@ -294,6 +296,9 @@ export function AppShell({
       ? (route.startsWith('/memorize') ? '/materials?tab=memorize' : '/materials?tab=papers')
       : active;
   const lensOpen = drawer === 'companion' || drawer === 'reference' || drawer === 'backtrace';
+  useEffect(() => {
+    if (!lensOpen) setMargin(undefined);
+  }, [lensOpen]);
   const showPenScratchToggle = isPenScratchRoute(route) && !/^\/papers\//.test(route);
   const themeLabel = theme === 'dark' ? '切换到浅色主题' : '切换到深色主题';
 
@@ -415,7 +420,7 @@ export function AppShell({
         {drawer === 'ai' && <AiActivityDrawer open onClose={() => setDrawer('none')} onNavigate={navigate} />}
         {(lensMounted || lensOpen) && (
           <UnifiedDeskLens
-            open={lensOpen} slot={lensSlot} onSlotChange={slot => openLens(slot)} onClose={() => setDrawer('none')}
+            margin={margin} open={lensOpen} slot={lensSlot} onSlotChange={slot => openLens(slot)} onClose={() => setDrawer('none')}
             route={route} pageLabel={breadcrumb.join(' / ') || '今天'} settings={settings} chats={chats} onNavigate={navigate}
             onOpenSettings={() => {
               setDrawer('none');

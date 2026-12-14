@@ -33,7 +33,12 @@ export type ScratchAskPayload = {
   readonly cropMode: 'lasso' | 'ink'; readonly strokeCount: number; readonly bounds: ScratchAskBounds;
   readonly context: ScratchAskContext; readonly userBubble: string; readonly persisted: false;
 };
-export type OpenDeskLensDetail = { readonly slot: DeskLensSlot; readonly backtrace?: BacktraceLensPayload | undefined; readonly scratchAsk?: ScratchAskPayload | undefined };
+type LensExtras = {
+  readonly backtrace?: BacktraceLensPayload | undefined;
+  readonly scratchAsk?: ScratchAskPayload | undefined;
+  readonly margin?: ((element: HTMLDivElement | null) => void) | undefined;
+};
+export type OpenDeskLensDetail = LensExtras & { readonly slot: DeskLensSlot };
 export type SpoilerShieldState = { active: boolean; label?: string | undefined; reason?: string | undefined };
 export const OPEN_DESK_LENS_EVENT = 'mangekyo:open-desk-lens';
 export const UPDATE_SPOILER_SHIELD_EVENT = 'mangekyo:spoiler-shield';
@@ -61,16 +66,8 @@ export const consumePendingScratchAsk = pendingScratchSlot.consume;
 export const clearPendingScratchAsk = pendingScratchSlot.clear;
 export const consumePendingCompanionBacktrace = pendingBacktraceSlot.consume;
 export const clearPendingCompanionBacktrace = pendingBacktraceSlot.clear;
-export function openDeskLens(
-  slot: DeskLensSlot,
-  payload?: BacktraceLensPayload | { readonly backtrace?: BacktraceLensPayload | undefined; readonly scratchAsk?: ScratchAskPayload | undefined },
-) {
-  const wrapped = payload && ('scratchAsk' in payload || 'backtrace' in payload)
-    ? (payload as { backtrace?: BacktraceLensPayload; scratchAsk?: ScratchAskPayload })
-    : undefined;
-  const detail: OpenDeskLensDetail = wrapped
-    ? { slot, ...(wrapped.backtrace ? { backtrace: wrapped.backtrace } : {}), ...(wrapped.scratchAsk ? { scratchAsk: wrapped.scratchAsk } : {}) }
-    : { slot, ...(payload ? { backtrace: payload as BacktraceLensPayload } : {}) };
+export function openDeskLens(slot: DeskLensSlot, payload?: BacktraceLensPayload | LensExtras) {
+  const detail: OpenDeskLensDetail = payload && 'title' in payload ? { slot, backtrace: payload } : { slot, ...payload };
   if (detail.scratchAsk) pendingScratchSlot.set(detail.scratchAsk);
   if (slot === 'companion' && detail.backtrace) pendingBacktraceSlot.set(detail.backtrace);
   openDeskLensEvent.dispatch(detail);

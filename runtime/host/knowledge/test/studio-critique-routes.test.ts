@@ -280,3 +280,30 @@ it('wires real lock_spine and studio-critique-skill with clean unconfigured fall
     cfg.close();
   }
 }, 25_000);
+
+it('MAN-121 校验选段和语境，只返回一个问题，不保存作品或认知证据', async () => {
+  await withLearnerDatabase(studioLearner, async db => {
+    const path = '/api/studio-critique/pressure-test';
+    const counterexampleQuestion = '两次写入同时到达时，先后顺序由谁决定？';
+    const transport = vi.fn(async () => ({
+      model: 'critique-fixture', content: JSON.stringify({ counterexampleQuestion }),
+    }));
+    const api = mountHandlers({
+      db, transport,
+      loadProvider: async () => ({
+        baseUrl: 'https://studio.local/v1', apiKey: 'test-key', model: 'critique-fixture', protocol: 'openai',
+        activeProviderId: 'test', providers: [], allowSearch: false, exaApiKey: '',
+      }) as unknown as ProviderSettings,
+    });
+    const post = (span: string, draftBody = '假设' + span) => api.post(path, { draftBody, selectedSpan: '  ' + span + '  ' });
+    for (const size of [9, 241]) await expect(post('字'.repeat(size))).rejects.toMatchObject({ status: 400 });
+    await expect(post('句'.repeat(10), '另一份草稿')).rejects.toMatchObject({ status: 400 });
+    expect(transport).not.toHaveBeenCalled();
+    for (const size of [10, 240]) await expect(post('𠮷'.repeat(size))).resolves.toEqual({ counterexampleQuestion });
+    expect(transport).toHaveBeenCalledTimes(2);
+    await expect(api.get('/api/studio-critique/projects')).resolves.toEqual({ projects: [], habits: [] });
+    await expect(api.get('/api/learner/autonomy-readiness')).resolves.toMatchObject({
+      cognition: { forecastCount: 0, independentAttemptCount: 0 },
+    });
+  }, { postgres: false });
+}, 25_000);
