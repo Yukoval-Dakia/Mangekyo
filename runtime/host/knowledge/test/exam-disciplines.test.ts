@@ -80,8 +80,14 @@ it('MAN-334 物化生建档写中文范围，旧英文范围只召回本科的�
     expect(today.examTaper).toMatchObject({ stage: 'quiet', pocketTopics: ['盐类水解平衡'] });
     expect(today.c5Summary.mistakeCrystalCount).toBe(1);
     expect(today.steadyStateNote?.lines.join('')).toContain('盐类水解平衡');
+    expect(today.examTaper?.pocketNotes[0]).toMatchObject({ tag: '错因结晶', title: '盐类水解平衡' });
     expect(JSON.stringify(today.examTaper?.pocketNotes)).not.toContain('商鞅变法');
     const sheet = await organizer.pocketCheatsheet(new URLSearchParams({ timeZone: 'Asia/Shanghai' }));
+    expect(sheet.data.panels[0].items[0]?.title).toBe('盐类水解平衡');
+    const audio = await organizer.commuteAudio(new URLSearchParams({ timeZone: 'Asia/Shanghai' }));
+    const mistake = audio.segments.find(segment => segment.sourceFactId);
+    expect(mistake?.retrievalCue?.promptText).toContain('盐类水解平衡');
+    expect(JSON.stringify(mistake)).not.toContain('商鞅变法');
     const cards = sheet.data.panels.flatMap(panel => panel.items).filter(item => item.tag === '考前防雷');
     expect(cards.map(item => item.title)).toEqual(['盐类水解平衡']);
   }, { postgres: Boolean(testDatabaseUrl) }));

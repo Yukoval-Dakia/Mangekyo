@@ -45,7 +45,8 @@ import {
 import cognitiveRebuttalFact from '@mangekyo/module-learner/facts/cognitive-rebuttal';
 import { cognitiveRebuttalType } from '@mangekyo/module-learner/views/cognitive-rebuttal-values';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
-import { normalizeWeaknessStatus } from '@mangekyo/module-learner/views/mastery';
+import { ERROR_STAGE_META, normalizeWeaknessStatus } from '@mangekyo/module-learner/views/mastery';
+import { competingIntuition } from '@mangekyo/module-learner/views/misconception';
 import { projectVocabSchedule, readVocabPracticeWords, readVocabScheduleEvidence } from '@mangekyo/module-learner/views/memorize-read';
 import { collectGraphConceptSources, collectSingleConceptFaultWitnesses } from '@mangekyo/module-learner/views/record-flow';
 import type { CognitionOutput } from '@mangekyo/module-learner/views/retention';
@@ -65,7 +66,8 @@ import { collectCompressionInputs, compressionGapDays, selectCompressionMotif } 
 import { annotateCompressionMotif, projectGraphAndBankCandidates } from '@mangekyo/module-plan/views/graph-candidates';
 import { projectFirstWeekArc, type FirstWeekTrace } from '@mangekyo/module-plan/views/first-week-arc';
 import {
-  buildCommuteAudioBriefing, buildPocketCheatSheetData, parsePocketCardMarks, reconcilePocketCardMarks, renderPocketCheatSheetHtml,
+  buildCommuteAudioBriefing, buildPocketCheatSheetData, distinctMistakeCrystals,
+  parsePocketCardMarks, reconcilePocketCardMarks, renderPocketCheatSheetHtml,
 } from '@mangekyo/module-plan/views/offline-deliverables';
 import { checkPack, openPack } from '@mangekyo/module-plan/views/offline-pack';
 import {
@@ -224,12 +226,22 @@ export function projectOrganizerCandidatesForDay(
   ];
 }
 
-export async function examMisconceptions(tx: ReadTransaction, conceptIds: readonly string[], check: ExternalSourceCheck) {
+export async function examMisconceptions(
+  tx: ReadTransaction, conceptIds: readonly string[], check: ExternalSourceCheck, titles?: ReadonlyMap<string, string>,
+) {
   if (!conceptIds.length) return [];
   const { items } = await readMisconceptions(tx, () => true, conceptIds, {
     check: async fact => { await check(fact); return true; },
   });
-  return items.map(({ value }) => ({ factId: value.id, rule: value.rule }));
+  return distinctMistakeCrystals(items.map(({ value }) => {
+    const conceptTitle = titles?.get(value.conceptId)?.trim();
+    // Assessment reasons already take precedence in value.rule. Only supplement a generic stage hint.
+    const generic = value.errorStage && value.rule === ERROR_STAGE_META[value.errorStage].hint;
+    const trap = generic && competingIntuition(value)?.trap.trim();
+    const specific = trap && trap !== value.rule && trap !== value.patternKey && !/^常见.+误区$/u.test(trap);
+    const rule = specific ? `留意「${trap}」这个易错点，${value.rule}` : value.rule;
+    return { factId: value.id, rule, ...(conceptTitle && { conceptTitle }) };
+  }));
 }
 
 export function openOrganizer(
@@ -767,8 +779,9 @@ export function openOrganizer(
         );
         examPocketTopics = review?.pocketTopics;
         if (review) {
-          const ids = review.concepts.map(c => c.conceptId);
-          c5Signals = { ...c5Signals, mistakeCrystals: await examMisconceptions(tx, ids, check) };
+          const titles = new Map(review.concepts.map(c => [c.conceptId, c.title]));
+          const mistakeCrystals = await examMisconceptions(tx, [...titles.keys()], check, titles);
+          c5Signals = { ...c5Signals, mistakeCrystals };
         }
         if (!offline) steadyStateNote = buildSteadyStateNote({
           campaignPhase, reentry, concepts: review?.concepts ?? concepts,
