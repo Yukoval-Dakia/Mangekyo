@@ -4,7 +4,7 @@ import {
 import {
   crisisScopeFromSnap, recordFlowAttemptQuestions, type FlowGraphSnapshot, type RawFlowFact,
 } from '@mangekyo/module-learner/views/record-flow';
-import { extractDiscipline } from '@mangekyo/module-content/views/knowledge-graph-overview';
+import { disciplineLookup } from './exam-taper.ts';
 import { asRecord, trimmedStr } from './validation.ts';
 
 export type MetacognitiveObservation = {
@@ -27,6 +27,7 @@ export type MetacognitiveObservation = {
 
 export type MetacognitivePatternInput = {
   readonly snap: FlowGraphSnapshot;
+  readonly grantOnlyRevisions?: ReadonlySet<string>;
   readonly observations?: readonly MetacognitiveObservation[];
   readonly asOfAt?: string;
 };
@@ -124,32 +125,31 @@ function normalizeSubject(value: unknown) {
   return subject && !unknownSubjects.has(subject) ? subject : undefined;
 }
 const factKind = (fact: RawFlowFact | undefined): string => trimmedStr(asRecord(fact?.data).kind).toLowerCase();
-function extractConceptContext(fact: RawFlowFact | undefined): { conceptId?: string; conceptTitle?: string; subject?: string } | null {
-  const kind = factKind(fact);
-  if (!fact || (kind !== 'concept' && kind !== 'method' && kind !== 'archetype')) return null;
-  const data = asRecord(fact.data);
-  const rawTitle = trimmedStr(data.title) || trimmedStr(data.canonicalName) || trimmedStr(data.name) || trimmedStr(data.text) || trimmedStr(data.prompt);
-  const subject = normalizeSubject(extractDiscipline(data));
-  return {
-    conceptId: fact.id,
-    ...(rawTitle ? { conceptTitle: clip(rawTitle, 96) } : {}),
-    ...(subject ? { subject } : {}),
-  };
-}
-
-function conceptContext(snap: FlowGraphSnapshot, ids: readonly string[], directIds: readonly string[]): { conceptId?: string; conceptTitle?: string; subject?: string } {
-  for (const id of [...directIds, ...ids]) {
-    if (!id) continue;
-    const hit = extractConceptContext(snap.factsById.get(id));
-    if (hit) return hit;
-  }
-  for (const id of ids) {
-    for (const edge of snap.neighborsById.get(id) ?? []) {
-      const hit = extractConceptContext(snap.factsById.get(edge.targetId));
-      if (hit) return hit;
+function conceptContext(snap: FlowGraphSnapshot, ids: string[], directIds: string[], lookup: ReturnType<typeof disciplineLookup>) {
+  const candidates = new Set(directIds);
+  if (!candidates.size) {
+    for (const id of ids) {
+      candidates.add(id);
+      for (const edge of snap.neighborsById.get(id) ?? []) candidates.add(edge.targetId);
     }
   }
-  return {};
+  const conceptIds = new Set(directIds);
+  const subjects = new Set<string>();
+  let conceptId: string | undefined, conceptTitle: string | undefined;
+  for (const id of candidates) {
+    const fact = snap.factsById.get(id);
+    if (!fact || !['concept', 'method', 'archetype'].includes(factKind(fact))) continue;
+    conceptIds.add(id);
+    if (!conceptId) {
+      const data = asRecord(fact.data);
+      conceptId = id;
+      const title = trimmedStr(data.title) || trimmedStr(data.canonicalName) || trimmedStr(data.name);
+      conceptTitle = clip(title || trimmedStr(data.text) || trimmedStr(data.prompt), 96);
+    }
+    const subject = normalizeSubject(lookup.subject(id));
+    if (subject) subjects.add(subject);
+  }
+  return { conceptId, conceptIds: [...conceptIds], conceptTitle, subject: subjects.size === 1 ? [...subjects][0] : undefined };
 }
 
 function evidenceFromObservation(obs: MetacognitiveObservation, snap: FlowGraphSnapshot, asOfAt: string | undefined): Evidence | undefined {
@@ -179,22 +179,24 @@ function evidenceFromObservation(obs: MetacognitiveObservation, snap: FlowGraphS
   };
 }
 
-// 只认直接绑定到该版作答的讨论。同一份作答在多个会话里被翻看，不能据此推断发生了多次失误。
-function linkedSession(snap: FlowGraphSnapshot, attempt: RawFlowFact) {
+// 只认直接绑定的讨论，旧版本须核实中间仅变更用途。同一份作答在多个会话里被翻看，不能据此推断发生了多次失误。
+function linkedSession({ snap, grantOnlyRevisions }: MetacognitivePatternInput, attempt: RawFlowFact) {
   const sessions = new Set<string>();
   for (const turn of snap.turnsByRef.get(attempt.id) ?? []) {
     const data = asRecord(turn.data), target = asRecord(data.currentObject);
     const sessionId = trimmedStr(data.sessionId);
-    if (sessionId && target.kind === 'attempt' && target.id === attempt.id && target.rev === attempt.rev) sessions.add(sessionId);
+    if (!sessionId || target.kind !== 'attempt' || target.id !== attempt.id) continue;
+    if (target.rev === attempt.rev || grantOnlyRevisions?.has(`${attempt.id}:${target.rev}`)) sessions.add(sessionId);
   }
   return sessions.size === 1 ? [...sessions][0] : undefined;
 }
 
 function evidenceFromAttempt(
-  attempt: RawFlowFact, assessedItems: readonly string[], { snap, asOfAt }: MetacognitivePatternInput,
+  attempt: RawFlowFact, assessedItems: readonly string[], input: MetacognitivePatternInput, lookup: ReturnType<typeof disciplineLookup>,
 ): Evidence[] {
+  const { snap, asOfAt } = input;
   const data = asRecord(attempt.data);
-  const sessionId = trimmedStr(data.sessionId) || linkedSession(snap, attempt) || '';
+  const sessionId = trimmedStr(data.sessionId) || linkedSession(input, attempt) || '';
   const occurredAt = occurrenceAt(data);
   const turnId = trimmedStr(data.turnId) || trimmedStr(data.studyTurnId);
   if (isFuture(occurredAt, asOfAt) || isCrisisEvidence(snap, [attempt.id, sessionId, turnId])) return [];
@@ -211,9 +213,9 @@ function evidenceFromAttempt(
       trimmedStr(question.conceptId), trimmedStr(question.knowledgeNodeId), trimmedStr(asRecord(question.concept).id),
       ...asList(question.conceptIds).map(trimmedStr), ...witnessIds,
     ].filter(Boolean);
-    const context = conceptContext(snap, [sourceQuestionId, itemId].filter(Boolean), directIds);
+    const context = conceptContext(snap, [sourceQuestionId, itemId].filter(Boolean), directIds, lookup);
     const key = `${attempt.id}:${itemId}`;
-    const concepts = [...directIds, context.conceptId].filter((v): v is string => Boolean(v));
+    const concepts = context.conceptIds;
     if (snap.suppressedErrorKeys?.has(key) || concepts.some(cid =>
       snap.suppressedConceptIds?.has(cid) || snap.suppressedErrorKeys?.has(`${cid}:${key}`))) return null;
     const subject = context.subject;
@@ -274,8 +276,9 @@ function collectEvidence(input: MetacognitivePatternInput) {
     }
   }
   const byKey = new Map<string, Evidence>();
+  const lookup = disciplineLookup(input.snap);
   for (const fact of attempts) {
-    for (const ev of evidenceFromAttempt(fact, assessedItems.get(fact.id) ?? [], input)) byKey.set(ev.id, ev);
+    for (const ev of evidenceFromAttempt(fact, assessedItems.get(fact.id) ?? [], input, lookup)) byKey.set(ev.id, ev);
   }
   for (const obs of input.observations ?? []) {
     const ev = evidenceFromObservation(obs, input.snap, input.asOfAt);

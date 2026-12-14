@@ -1,8 +1,8 @@
 import {
   createPropagationHooks, derivationId, factId, isFactUnavailable, listFactIds, parseManifest,
   readable, readEffectiveDerivation, readLearnerClock, revalidateManifest, snapshotFactReaders, stableId, storeSettledValue,
-  type Db, type DbTransaction, type ExternalSourceCheck, type FactId,
-  type FactSnapshot, type LearnerId, type ManifestInput, type ReadContext, type ReadTransaction,
+  revisionsOnlyChangeGrants, type Db, type DbTransaction, type ExternalSourceCheck, type FactId,
+  type FactSnapshot, type LearnerId, type ManifestInput, type ReadContext, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import {
   matchConceptLinks, type ConceptEvidenceRow,
@@ -25,6 +25,7 @@ import {
 import { reconciliationType } from '@mangekyo/module-learner/views/retention';
 import type { GraphConceptMasteryView } from '@mangekyo/module-learner/views/graph-mastery';
 import { pushToMap } from '@mangekyo/module-activity/views/validation';
+import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { projectWeaknessAndErrorSummary, type ErrorStage, type WeaknessEvidenceRef } from '@mangekyo/module-learner/views/weakness-error-summary';
 import { foldingInputsFromSnapshots, type QuestionPastWorkMetadata } from '@mangekyo/module-plan/views/archetype-folding-input';
 import { estimateCalibratedExamScoreInterval, type ExamScoreForecastInput } from '@mangekyo/module-plan/views/exam-score-forecast';
@@ -34,7 +35,7 @@ import { projectMetacognitivePatterns } from '@mangekyo/module-plan/views/metaco
 import rule from '@mangekyo/module-plan/facts/rule';
 import type { PlanRule } from '@mangekyo/module-plan/views/rules';
 import { isoDayAt } from '@mangekyo/module-plan/views/today-extras';
-import { safeTimeZone } from '@mangekyo/module-plan/views/validation';
+import { asRecord, safeTimeZone } from '@mangekyo/module-plan/views/validation';
 import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import { openMemoryNetwork, type MemoryNetworkView } from './memory-network.ts';
 import { readMemoryOverview } from './memory-overview.ts';
@@ -55,6 +56,21 @@ import { openOvernightDigest } from './overnight-digest.ts';
 import { openSilentActionReceipts } from './silent-action-receipts.ts';
 
 const paperTypes = new Set<string>([workbookPaperType, retentionPaperType, posttestIssuanceType]);
+
+// 只核验讨论实际引用的旧版作答。更正过内容的版本不能借用原会话。
+async function linkedGrantRevisions(tx: ReadTransaction, snap: FlowGraphSnapshot) {
+  const verified = new Set<string>();
+  for (const [id, turns] of snap.turnsByRef) {
+    const attempt = snap.factsById.get(id);
+    if (!attempt || attempt.rev <= 1) continue;
+    const refs = turns.map(turn => asRecord(asRecord(turn.data).currentObject));
+    for (const rev of new Set(refs.filter(ref => ref.kind === 'attempt' && ref.id === id).map(ref => ref.rev))) {
+      if (typeof rev !== 'number' || rev < 1 || rev >= attempt.rev || !Number.isInteger(rev)) continue;
+      if (await revisionsOnlyChangeGrants(tx, factId(id), rev as Revision, attempt.rev as Revision)) verified.add(`${id}:${rev}`);
+    }
+  }
+  return verified;
+}
 
 export async function gatherWeaknessOverview(
   tx: ReadTransaction,
@@ -501,14 +517,25 @@ export function openTransparency(
         const held = await listMemoryHolds(tx);
         const growth = held.size ? (await loadFlow(held)).snap : snap;
         const excluded = new Set([...held, ...(growth.suppressedConceptIds ?? [])]);
+        // 一题可能关联多个概念。暂缓一个概念时，同一题不能借另一条关联重新进入样本或薄弱统计。
+        const suppressedItems = new Set(growth.suppressedErrorKeys);
+        for (const { conceptId, submission, itemId } of attempts) {
+          if (excluded.has(conceptId) || held.has(submission.id)) suppressedItems.add(`${submission.id}:${itemId}`);
+        }
+        const samples = attempts.filter(row => !suppressedItems.has(`${row.submission.id}:${row.itemId}`));
+        const hidden = new Set(excluded);
+        if (samples.length < attempts.length) {
+          const sampled = new Set(samples.map(row => row.conceptId));
+          for (const row of attempts) if (!sampled.has(row.conceptId)) hidden.add(row.conceptId);
+        }
         const metacognitivePatterns = projectMetacognitivePatterns({
-          snap: { ...growth, suppressedConceptIds: excluded }, asOfAt: asOf,
+          grantOnlyRevisions: await linkedGrantRevisions(tx, growth),
+          snap: { ...growth, suppressedConceptIds: excluded, suppressedErrorKeys: suppressedItems }, asOfAt: asOf,
         });
         const weaknessSummary = await gatherWeaknessOverview(tx, {
           asOf, read: readStorage, links: graph.questionConceptLinks, mastery,
-          nodes: graph.nodes.filter(node => !excluded.has(node.id)),
-          attemptEvidence: attempts.filter(({ conceptId, submission, itemId }) => !excluded.has(conceptId)
-            && !held.has(submission.id) && !growth.suppressedErrorKeys?.has(`${submission.id}:${itemId}`)),
+          nodes: graph.nodes.filter(node => !hidden.has(node.id)),
+          attemptEvidence: samples,
         });
         const overview = await readMemoryOverview(tx, asOf, {
           readStorage, readTeaching: graphEvidenceReader(tx, readers, teachingPurpose, check),

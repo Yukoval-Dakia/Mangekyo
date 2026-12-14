@@ -527,21 +527,35 @@ studioPgTest('MAN-349 手动战役冷静护盾与考后休整同步静默图谱�
   }
 }, { timeout: 30_000 });
 
-studioPgTest('MAN-385 成长线仅计直接关联的会话，暂缓时移除对应错因和样本，恢复后重新推导', async db => {
+for (const cross of [false, true]) studioPgTest(`MAN-385 ${cross ? '跨科' : '单科'}作答按会话关联，切换用途保留原答，暂缓和撤权过滤样本`, async db => {
   const { send, workbook, paper, submit } = await fixture(db);
   const [companion] = await loadStudioTestModules('companion');
   const claims = studioTestCommands(db, [companion], id, 'storage');
   const overview = openTransparency(db).memoryOverview;
   const item = { id: 'q1', kind: 'rubric', prompt: '说明移项步骤', rubric: '说明等式性质',
     rubricVersion: workbookRubricVersion, conceptIds: [conceptId] };
-  const keys = ['a', 'b', 'c'];
+  const keys = cross ? ['a', 'b'] : ['a', 'b', 'c'];
   for (const key of keys) {
     const target = id('paper-' + key);
+    if (cross) {
+      const title = key === 'a' ? '数学' : '物理';
+      const source = id('discipline-' + key);
+      await send('content.saveDisciplineContext', 'subject-' + key, {
+        id: source, purpose: ['storage', 'teaching'], title,
+        discipline_context: { learningScope: title, mastery: '独立作答', assessment: ['独立推导'], boundaries: ['不超纲'] },
+      });
+      const concept = id('concept-' + key);
+      await send('content.createKnowledgeEntity', 'entity-' + key, {
+        id: concept, purpose: 'teaching', entity: { kind: 'concept', canonicalName: title + '推导', aliases: [], merged_into: null },
+        resolution: { decision: 'no-match', reason: '新概念', candidates: [], sourceUses: [{ id: source, rev: 1, accessEpoch: '0' }] },
+      }, 'teaching');
+      item.conceptIds = [conceptId, concept];
+    }
     await send('activity.saveWorkbookPaper', 'paper-' + key, { id: target, data: { ...paper, questions: [item] } });
     await displayPaperItems(workbook, target, 1, [item.id]);
     await submit(key, target, '只写第一步');
     await seedRubricAssessment(db, { paperId: target, attemptId: id(key), questionId: item.id,
-      rubric: item.rubric, verdict: 'incorrect', errorStage: 'execution', evidence: ['只写第一步'] });
+      rubric: item.rubric, mode: 'following', verdict: 'incorrect', errorStage: 'execution', evidence: ['只写第一步'] });
   }
   expect((await overview()).metacognitiveHabits).toEqual([]);
   await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
@@ -554,15 +568,22 @@ studioPgTest('MAN-385 成长线仅计直接关联的会话，暂缓时移除对�
   }));
   const check = async (count: number) => {
     const result = await overview();
-    expect(result.metacognitiveHabits).toMatchObject(count === 3 ? [{ sessionCount: 3, evidenceCount: 3, crossSubject: false }] : []);
+    expect(result.metacognitiveHabits).toMatchObject(count === keys.length
+      ? [{ sessionCount: count, evidenceCount: count, crossSubject: cross }] : []);
+    if (cross && count === keys.length) expect(result.metacognitiveHabits[0]?.subjects).toEqual(['数学', '物理']);
     expect(result.metacognitivePatterns.metacognitiveHabits).toEqual(result.metacognitiveHabits);
     expect(result.weaknessSummary.sampleCount).toBe(count);
   };
-  await check(3);
+  await check(keys.length);
+  // 关闭时当前生效的评分退出证据流，重新授权后仍能匹配原会话。
+  for (const [i, enabled] of [true, false, true].entries()) {
+    await workbook.setTeaching(id('paper-a'), id('a'), { paperRev: i + 1, attemptRev: i + 1, enabled });
+    await check(enabled ? keys.length : keys.length - 1);
+  }
   for (const held of [true, false]) {
     await claims.send('companion.setMemoryHold', 'hold-' + held, { target: conceptId, held });
-    await check(held ? 0 : 3);
+    await check(held ? 0 : keys.length);
   }
   await mutateFactAccess(db, id('a'), { purpose: ['teaching'], bumpEpoch: true });
-  await check(2);
+  await check(keys.length - 1);
 });

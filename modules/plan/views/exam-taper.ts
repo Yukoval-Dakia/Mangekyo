@@ -1,8 +1,37 @@
 import { examScopeTitle } from '@mangekyo/contracts';
+import { extractDiscipline } from '@mangekyo/module-content/views/knowledge-graph-overview';
+import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
+import { asRecord, trimmedStr } from './validation.ts';
 import { matchesC5Refusal } from './today-c5-signals.ts';
 import type { PlanRule } from './rules.ts';
 import type { PlanCandidate } from './today.ts';
 import { reviewTopicLabels, type SteadyStateConcept } from './transfer-bridge.ts';
+
+/** 仅用本次获准的学科资产。旧建档的概念可能只有学科来源引用，没有 subject。 */
+export function disciplineLookup(snap: FlowGraphSnapshot) {
+  const titles = new Map<string, string>();
+  const aliases = new Map<string, string | null>();
+  for (const fact of snap.factsById.values()) {
+    const data = asRecord(fact.data);
+    if (data.kind !== 'discipline' || (fact.type !== 'content.asset' && fact.type !== 'activity.workspaceEntry')) continue;
+    const title = examScopeTitle(trimmedStr(data.title));
+    if (!title) continue;
+    titles.set(fact.id, title);
+    for (const value of [fact.id, data.key, data.slug, extractDiscipline(data)]) {
+      const key = trimmedStr(value).toLowerCase();
+      if (key) aliases.set(key, aliases.has(key) && aliases.get(key) !== title ? null : title);
+    }
+  }
+  const resolve = (value: string) => aliases.get(value.trim().toLowerCase()) ?? examScopeTitle(value);
+  function subject(id: string, fallback?: string) {
+    const direct = extractDiscipline(snap.factsById.get(id)?.data) ?? fallback;
+    if (direct) return resolve(direct);
+    const links = snap.upstreamById.get(id) ?? [];
+    const subjects = new Set(links.flatMap(link => titles.get(link.targetId) ?? []));
+    return subjects.size === 1 ? [...subjects][0] : undefined;
+  }
+  return { resolve, subject };
+}
 
 const stages = {
   steady: { stage: 'steady', newQuestions: 0, practice: 'old-gaps' },
