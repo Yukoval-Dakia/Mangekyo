@@ -5,7 +5,8 @@ import { numeric, raw, type NodeProps } from './bindings.ts';
 import { clamp, type Box } from './MkxDrag.tsx';
 
 export function MkxCurve({ node, scene, box, plane, ink }: NodeProps & {
-  box: Box; plane?: MathPlane | undefined; ink: SVGProps<SVGPathElement>;
+  box: Box; plane?: MathPlane | undefined;
+  ink: SVGProps<SVGPathElement> & { 'data-sym-tone'?: string | undefined };
 }) {
   const { attrs: a } = node;
   const { vars } = scene;
@@ -54,6 +55,7 @@ export function MkxCurve({ node, scene, box, plane, ink }: NodeProps & {
   const areaFill = ink.fill && ink.fill !== 'none' ? ink.fill : ink.stroke ?? 'currentColor';
   return <>
     {areas.length > 0 && <path className="mkx-curve-area" d={areas.join(' ')} stroke="none"
+      data-sym-tone={ink['data-sym-tone']}
       fill={areaFill} fillOpacity={clamp(numeric(a.fillOpacity, vars, 0.18), 0, 1)}
       clipPath={ink.clipPath} opacity={ink.opacity} pointerEvents="none" />}
     <path {...ink} d={path.join(' ')} fill={a.fillTo !== undefined ? 'none' : ink.fill} />

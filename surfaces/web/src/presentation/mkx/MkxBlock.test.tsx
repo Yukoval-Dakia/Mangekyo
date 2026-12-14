@@ -279,10 +279,10 @@ describe('MAN-317 wide Stage and physical drag axes', () => {
 });
 
 it('MAN-359 closes each finite area against its own reversed baseline and projects parametric samples', async () => {
-  await diagram(stage('<Curve expr={x} to={2} samples={2} fillTo={0} stroke="primary"/>' +
+  await diagram('<SymbolRole sym="F" tone="accent"/>' + stage('<Curve expr={x} to={2} samples={2} fillTo={0} stroke="primary"/>' +
     '<Curve expr={1/x} from={-2} to={2} samples={4} fillTo={0.5*x}/>' +
     '<Axes domainX={[0,2]} domainY={[1,5]} pad={10}>' +
-    '<Curve xExpr={t} yExpr={1+t*t} from={0} to={2} samples={2} fillTo="axis"/></Axes>' +
+    '<Curve sym="F" xExpr={t} yExpr={1+t*t} from={0} to={2} samples={2} fillTo="axis"/></Axes>' +
     '<Curve xExpr={2*t} yExpr={t*t} from={0} to={2} samples={2} fillTo={0.5*x}/>' +
     '<Curve parametric xExpr={t} yExpr={t} samples={9999}/>'));
   const areas = mounted.container.querySelectorAll('.mkx-curve-area');
@@ -291,6 +291,7 @@ it('MAN-359 closes each finite area against its own reversed baseline and projec
   expect(areas[0]?.nextElementSibling?.getAttribute('fill')).toBe('none');
   expect(areas[1]?.getAttribute('d')).toBe('M-2 -0.5 L-1 -1 L-1 -0.5 L-2 -1 Z M1 1 L2 0.5 L2 1 L1 0.5 Z');
   expect(areas[2]?.getAttribute('d')).toBe('M10 90 L50 70 L90 10 L90 90 L50 90 L10 90 Z');
+  expect([areas[2]?.getAttribute('data-sym-tone'), areas[2]?.getAttribute('fill')]).toEqual(['accent', 'currentColor']);
   expect(areas[3]?.getAttribute('d')).toBe('M0 0 L2 1 L4 4 L4 2 L2 1 L0 0 Z');
   expect(find('svg > g > path:last-child').getAttribute('d')?.match(/[ML]/g)).toHaveLength(512);
 });
