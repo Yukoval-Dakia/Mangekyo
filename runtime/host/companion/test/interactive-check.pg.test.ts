@@ -1,10 +1,10 @@
 import { expect, vi } from 'vitest';
-import { acknowledgeStartedWork, relayPending } from '../../../../kernel/src/work/index.ts';
+import { acknowledgeStartedWork, relayPending, type WorkDeliveryLane } from '../../../../kernel/src/work/index.ts';
 import { createToolResultArchive } from '@mangekyo/executor-agent-platform';
 import { currentPrompt, learnerInteraction } from '../interactions.ts';
 import { blockWorkForSlot, createAgentCheckpointStore, requestWork, type Db } from '@mangekyo/kernel/host-api';
 import { responseFrame, sseResponse, toolCall } from '../../../../executors/teaching/test/chat.ts';
-import { learningToolsMethod, slotType, stableId, studioHost, studioLearner } from '../../core/identity.ts';
+import { confirmedTeachingMethod, learningToolsMethod, slotType, stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { openStudio, getSession, unavailableReplyMessage } from '../sessions.ts';
 import pg from 'pg';
@@ -81,8 +81,8 @@ studioPgTest('MAN-345 不存在、教学未授权、已合并或暂缓的知识�
 });
 
 async function openInteraction(db: Db, ask: (
-  round: number, receipts: ReadonlyMap<string, string>,
-) => Record<string, unknown> | string | undefined, workspace = false) {
+  round: number, receipts: ReadonlyMap<string, string>, messages: { role: string; content: unknown }[],
+) => Record<string, unknown> | string | Response | undefined, workspace = false) {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date(2026, 5, 15, 12, 0, 0));
   const config = openStudioTestConfig('man-299-');
@@ -112,15 +112,15 @@ async function openInteraction(db: Db, ask: (
     const req = JSON.parse(String(init?.body));
     for (const msg of req.messages) if (msg.role === 'tool') results.set(msg.tool_call_id, msg.content);
     canAsk.push(req.tools?.some((tool: { function: { name: string } }) => tool.function.name === 'ask_learner') ?? false);
-    const reply = ask(round, results);
+    const reply = ask(round, results, req.messages);
     const id = 'ask-' + round++;
+    if (reply instanceof Response) return reply;
     const delta = typeof reply === 'object'
       ? { tool_calls: [{ index: 0, ...toolCall(id, 'ask_learner', reply) }] }
       : { content: reply ?? '我们继续学习。' };
     return sseResponse(responseFrame(delta, model, 'tool_calls' in delta ? 'tool_calls' : 'stop') + 'data: [DONE]\n\n');
   });
-  async function runWorker() {
-    const lane = workspace ? { deriver: learningToolsMethod } : 'pending';
+  async function runWorker(lane: WorkDeliveryLane = workspace ? { deriver: learningToolsMethod } : 'pending') {
     await relayPending(db, async (_, intent) => {
       const ref = await acknowledgeStartedWork(db, intent, lane);
       if (ref) await teach(db, ref);
@@ -141,8 +141,66 @@ async function openInteraction(db: Db, ask: (
     await close();
     config.close();
   }
-  return { activity, api, origin, results, canAsk, runWorker, start, respond, dispose, route };
+  return { activity, api, origin, results, canAsk, runWorker, start, respond, dispose, route, config };
 }
+
+studioPgTest('MAN-377 历史和事件流区分截断、未确认调用和关闭工作区', async db => {
+  let length = true, continued = false;
+  const { api, origin, start, dispose, canAsk, route, config, runWorker } = await openInteraction(db, (round, _, messages) => {
+    if (round === 2) {
+      config.writeAccess({ version: 1, routes: {} });
+      return '失效后不可见';
+    }
+    continued = messages.some(m => m.role === 'assistant' && m.content === '先看 $Q');
+    if (!length) return sseResponse(responseFrame({}, 'm-context', 'stop') + responseFrame({ content: 'private-key 上游错误' }, 'm-context', 'stop'));
+    return sseResponse(responseFrame({ content: '先看 $Q' }, 'm-context', 'length') + 'data: [DONE]\n\n');
+  }, true);
+  try {
+    const path = '/api/sessions/' + await start('length-377');
+    for (const [status, failureKind] of [['failed', 'length'], ['unknown', 'transport'], ['failed', 'workspace']]) {
+      const { body } = await api('GET', path);
+      expect(body).toMatchObject({ status, failureKind });
+      const frame = await (await fetch(origin + path + '/events', { signal: AbortSignal.timeout(3000) })).text();
+      const terminal = JSON.parse(frame.match(/data: (.+)/)![1]!).session;
+      expect(terminal).toMatchObject({ status, failureKind });
+      if (length) {
+        for (const view of [body, terminal, (await api('GET', path)).body]) expect(view).toMatchObject({ interruptedReply: '先看 $Q' });
+        config.writeAccess({ version: 1, routes: {} });
+        expect((await api('GET', path)).body).toMatchObject({ interruptedReply: null });
+        config.writeAccess({ version: 1, routes: { default: {
+          enabled: true, baseUrl: route.baseUrl, protocol: route.protocol, revision: 'r1', credentialRevision: route.accountRevision,
+        } } });
+      } else expect(continued).toBe(true);
+      expect(JSON.stringify(body) + frame).not.toMatch(/private-key|test-key|上游错误|失效后不可见/);
+      if (failureKind === 'workspace') break;
+      length = false;
+      const post = await api('POST', path + '/answers', { parentId: body.currentTurnId, requestId: 'retry-' + failureKind, answer: '继续', route });
+      expect(post.status).toBe(202);
+      await runWorker();
+    }
+    expect(canAsk.length).toBe(3);
+  } finally { await dispose(); }
+}, { timeout: 20000 });
+
+studioPgTest('MAN-377 附件失效后刷新和事件流同时撤回截断草稿', async db => {
+  const { api, origin, dispose, route, runWorker } = await openInteraction(db, () =>
+    sseResponse(responseFrame({ content: '附件中的片段' }, 'm-context', 'length') + 'data: [DONE]\n\n'));
+  try {
+    const id = stableId('material', 'attachment-377');
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+      seedStudioFact(tx, tick, id, 'activity.textMaterial', { title: '材料', text: '附件中的片段' }, ['storage', 'teaching'])));
+    const start = await api('POST', '/api/sessions', { caseId: 'companion', requestId: 'attachment-377',
+      question: '请讲解', attachment: { id, mode: 'ask' }, route });
+    expect(start.status, JSON.stringify(start.body)).toBe(202);
+    await runWorker({ deriver: confirmedTeachingMethod });
+    const path = '/api/sessions/' + start.body.id;
+    expect((await api('GET', path)).body).toMatchObject({ interruptedReply: '附件中的片段', attachment: { id } });
+    await mutateFactAccess(db, id, { purpose: ['storage'], bumpEpoch: true });
+    const frame = await (await fetch(origin + path + '/events', { signal: AbortSignal.timeout(3000) })).text();
+    for (const view of [JSON.parse(frame.match(/data: (.+)/)![1]!).session, (await api('GET', path)).body])
+      expect(view).toMatchObject({ interruptedReply: null });
+  } finally { await dispose(); }
+});
 
 studioPgTest('MAN-372 a withdrawn workbook basis ends the turn without replaying it on refresh', async db => {
   const { activity, api, origin, runWorker, start, respond, dispose, canAsk, route } = await openInteraction(db, round =>
@@ -203,13 +261,19 @@ studioPgTest('MAN-372 a withdrawn workbook basis ends the turn without replaying
     expect(follow.status).toBe(202);
     const slotKey = follow.body.currentTurnId;
     expect(slotKey).not.toBe(turn);
-    for (const status of ['failed', 'unknown']) {
+    for (const [status, code, failureKind] of [
+      ['failed', '', 'failed'], ['failed', 'transport_error', 'transport'], ['unknown', 'other', 'unconfirmed'],
+    ] as const) {
       await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
-        blockWorkForSlot(tx, tick, slotType, slotKey, { status, message: '模型超时' })));
-      expect(await reload()).toMatchObject({ status, error: '模型超时' });
+        blockWorkForSlot(tx, tick, slotType, slotKey, { status, code, message: code ? '权限 超时 private-key' : '' })));
+      const current = await reload();
+      expect(current).toMatchObject({ status, failureKind, pendingAnswer: '换个话题' });
+      expect(JSON.stringify(current)).not.toMatch(/权限|超时|private-key/);
       await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
         requestWork(tx, tick, { slotType, slotKey, deriver: learningToolsMethod }, 'routed_pending')));
-      expect(await reload()).toMatchObject({ status: 'pending', currentTurnId: slotKey });
+      const retry = await reload();
+      expect(retry).toMatchObject({ status: 'pending', currentTurnId: slotKey });
+      expect(retry).not.toHaveProperty('failureKind');
     }
     await runWorker();
     expect((await reload()).status).toBe('ready');

@@ -86,7 +86,7 @@ export type CurrentSlotQuery = Readonly<{
 }>;
 export type CurrentSlotFactRow = Readonly<{
   id: FactId; value: unknown; derivationId: string | null; manifest: unknown;
-  settled: boolean; error: Readonly<{ status: 'failed' | 'unknown'; message: string }> | null;
+  settled: boolean; error: Readonly<{ status: 'failed' | 'unknown'; message: string; code?: string }> | null;
 }>;
 
 function buildFactWhere(learner: string, q: FactsWithRevsQuery) {
@@ -509,7 +509,8 @@ export const listCurrentSlotFacts = (tx: ReadTransaction, q: CurrentSlotQuery): 
   queryRows<CurrentSlotFactRow>(tx, `SELECT f.id, d.value, d.id AS "derivationId", d.manifest,
     (s.last_id IS NOT NULL OR s.last_error IS NOT NULL) AS settled,
     CASE WHEN s.last_error->>'status' IN ('failed','unknown') THEN
-      jsonb_build_object('status',s.last_error->>'status','message',COALESCE(s.last_error->>'message','')) END AS error
+      jsonb_strip_nulls(jsonb_build_object('status',s.last_error->>'status','code',s.last_error->>'code',
+        'message',COALESCE(s.last_error->>'message',''))) END AS error
     ${FACT_REV_JOIN} LEFT JOIN slot_state s ON (s.learner_id,s.slot_type,s.slot_key)=(f.learner_id,$3,f.id) AND s.pending='none'
     LEFT JOIN derivations d ON (d.learner_id,d.id)=(s.learner_id,s.current_id)
     WHERE f.learner_id=$1 AND f.type=$2 AND ($4::text IS NULL OR r.data->>$4=$5)
