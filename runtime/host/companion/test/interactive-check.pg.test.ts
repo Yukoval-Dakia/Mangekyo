@@ -371,7 +371,8 @@ const snapshot = { kind: 'sim-snapshot', inputs: { k: 4 }, state: { x: 2 }, elap
 const controls = `<Stack><Card>分别完成下列作图、调节和填写任务。</Card>
   <Clock name="t" controls/><State name="k" initial={4}/>
   <ChoiceGroup bindSlot="s" bindPath="/choice" visible={1}>
-    <Choice value="1" visible={1}>1</Choice><Choice value="b"><Formula expr="x^2" syms={{ base: "x" }} visible={1}/></Choice>
+    <Choice value="1" visible={1}>1</Choice>
+    <Choice value="b"><Formula expr="\\left(\\sym{base}{x^2}\\right)" syms={{ base: "x" }} visible={1}/></Choice>
     <Choice value="c">未选择的干扰项</Choice>
   </ChoiceGroup>
   <OrderList bindSlot="s" bindPath="/order"><OrderItem value="写式">写式</OrderItem><OrderItem value="b">读题</OrderItem></OrderList>
@@ -389,7 +390,7 @@ const controls = `<Stack><Card>分别完成下列作图、调节和填写任务�
     <Drag bindSlot="s" bindPath="/canvas" bind="p,q"/>
   </Stage>
   <Slider bindSlot="s" bindPath="/slider" bind="k" unit="s"/>
-  <Toggle bindSlot="s" bindPath="/toggle" bind="grid" label="否"/>
+  <Toggle bindSlot="s" bindPath="/toggle" bind="grid" label=" " title="否"/>
   <Toggle bindSlot="s" bindPath="/toggle" bind="other" label="隐藏的开关" visible={0}/>
   <Toggle bindSlot="s" bindPath="/off" bind="trace"/>
   <Toggle bindSlot="s" bindPath="/textOff" bind="labels"/>
@@ -437,7 +438,7 @@ studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径
     expect(history).toHaveLength(1);
     if (index === 1) expect(history![0]!.answers).toEqual(['已选：' + receipt.readableAnswers[0].selected[0].text]);
     if (index === 0) {
-      expect(history![0]!.answers.slice(0, 2)).toEqual(['已选：x^2、1', '排序：读题 → 写式']);
+      expect(history![0]!.answers.slice(0, 2)).toEqual(['已选：(x^2)、1', '排序：读题 → 写式']);
       expect(history![0]!.answers.slice(8, 11)).toEqual(['已选：否', '未选中任何项', 'false']);
       expect(history![0]!.answers.slice(-2)).toEqual(['已选 1 项', '已选 1 项']);
       expect(JSON.stringify(history)).not.toMatch(/未选择的干扰项|criteria|readableAnswers|<Formula|grid|\/choice/);
@@ -460,7 +461,7 @@ studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径
   }
   try {
     expect(await submit(0, rows)).toMatchObject([
-      { path: '/choice', selected: [{ id: 'b', text: 'x^2' }, { id: '1', text: '1' }] },
+      { path: '/choice', selected: [{ id: 'b', text: '\\left(\\sym{base}{x^2}\\right)' }, { id: '1', text: '1' }] },
       { ordered: [{ id: 'b', text: '读题' }, { id: '写式', text: '写式' }] },
       { pairs: [{ from: { id: 'a', text: '力' }, to: { id: 'b', text: '牛' } }] },
       { groups: [{ group: { id: 'b', text: '矢量' }, members: [{ id: 'a', text: '速度' }] }] },

@@ -5,7 +5,8 @@ import {
 import { fitsAssessmentAnswerBudget } from '@mangekyo/module-content/views/assessment-budget';
 import { choice } from '@mangekyo/module-content/views/parse';
 import {
-  forbiddenMkxAssessmentText, mapDollarMath, MKX_LAYOUT_TAGS, parseInline, validateMkxAssessmentBindings, validateMkxSource,
+  forbiddenMkxAssessmentText, mapDollarMath, MKX_LAYOUT_TAGS, parseInline, projectMkxFormula,
+  validateMkxAssessmentBindings, validateMkxSource,
   type MkxAttributeRepair, type MkxElement, type MkxNode,
 } from '@mangekyo/presentation-runtime/mkx';
 import { matchesFrozenValue } from '../slots/workbook/question-scoring.ts';
@@ -70,10 +71,12 @@ function visibleRun(value: string, attribute = false) {
   return value;
 }
 
-function staticFormula(expr: unknown) {
+function staticFormula(expr: unknown, receipt = false) {
   if (typeof expr !== 'string' || !expr.trim()) invalid();
-  const source = expr.trim().replace(/\\\\(?=[A-Za-z])/g, '\\').replace(/[\r\n]+/g, ' ');
-  if (/\{\{|[=+*/-]\{/.test(source)) invalid();
+  if (/\{\{|[=+*/-]\{/.test(expr)) invalid();
+  const source = receipt
+    ? projectMkxFormula(expr.trim(), {}, invalid).replace(/\\(?:left|right)\s*(?=[()[\]|])/g, '')
+    : expr.trim().replace(/\\\\(?=[A-Za-z])/g, '\\').replace(/[\r\n]+/g, ' ');
   checkVisibleTex(source);
   return source;
 }
@@ -96,7 +99,7 @@ export function optionReceiptText(node: MkxElement) {
     const text = node.children.map(child => {
       if (child.kind === 'text') return visibleText(child.text);
       if (child.kind !== 'element' || !fixedVisibility(child)) invalid();
-      if (child.tag === 'Formula') return staticFormula(child.attrs.expr);
+      if (child.tag === 'Formula') return staticFormula(child.attrs.expr, true);
       if (child.tag === 'Sym' && child.children.every(n => n.kind === 'text')) {
         return child.children.map(n => visibleText(n.text)).join('');
       }
@@ -106,9 +109,12 @@ export function optionReceiptText(node: MkxElement) {
     // Notes can occupy the body even when their text is omitted from the receipt.
     if (node.children.some(child => child.kind !== 'text' || child.text.trim())) invalid();
   }
-  const caption = node.attrs.label ?? node.attrs.title;
-  if (typeof caption !== 'string') invalid();
-  return visibleRun(caption, true);
+  for (const caption of [node.attrs.label, node.attrs.title]) {
+    if (caption === undefined) continue;
+    if (typeof caption !== 'string') invalid();
+    if (caption.trim()) return visibleRun(caption, true);
+  }
+  return invalid();
 }
 
 // Only unconditional, visible content can supply the shared question.

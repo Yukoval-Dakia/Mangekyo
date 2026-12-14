@@ -29,6 +29,59 @@ export function outsideCode(source: string, transform: (part: string, last: bool
   return result + transform(source.slice(start), true);
 }
 
+// Both the renderer and the static receipt must consume the entire symbol
+// annotation. Only the renderer can resolve live values or attach symbol keys.
+export function projectMkxFormula(
+  expr: string, syms: Readonly<Record<string, string>>, interpolate: (expr: string) => string | undefined,
+  annotate?: (key: string, tex: string) => string,
+) {
+  const symbols = Object.entries(syms)
+    .map(([key, tex]) => [key, tex.replace(/\\\\(?=[A-Za-z])/g, '\\')] as const)
+    .filter(([, tex]) => tex.length)
+    .sort((a, b) => b[1].length - a[1].length);
+  // Scan once so a short symbol never rewrites another symbol's generated markup or TeX command.
+  const source = expr.replace(/\\\\(?=[A-Za-z])/g, '\\').replace(/[\r\n]+/g, ' ');
+  let result = '';
+  let i = 0;
+  while (i < source.length) {
+    const tail = source.slice(i);
+    const macro = /^\\sym\s*\{([^{}]*)\}\s*\{/.exec(tail);
+    if (macro) {
+      const start = i + macro[0].length;
+      let depth = 1;
+      i = start;
+      while (i < source.length && depth) {
+        if (source[i] === '\\') i++;
+        else if (source[i] === '{') depth++;
+        else if (source[i] === '}') depth--;
+        i++;
+      }
+      const body = source.slice(start, depth ? i : i - 1);
+      result += annotate ? annotate(macro[1]!, body) : body;
+      continue;
+    }
+    const dynamic = /^\{\{([^{}]+)\}\}/.exec(tail) ??
+      (/[=+\-*/]/.test(source[i - 1] ?? '') ? /^\{([^{}]+)\}/.exec(tail) : null);
+    const value = dynamic && interpolate(dynamic[1]!);
+    if (dynamic && value != null) {
+      result += value;
+      i += dynamic[0].length;
+      continue;
+    }
+    const symbol = symbols.find(([, body]) => tail.startsWith(body) &&
+      !(/^\\[A-Za-z]+$/.test(body) && /[A-Za-z]/.test(tail[body.length] ?? '')));
+    if (symbol) {
+      result += annotate ? annotate(symbol[0], symbol[1]) : symbol[1];
+      i += symbol[1].length;
+      continue;
+    }
+    const token = /^\\(?:[A-Za-z]+|.)/.exec(tail)?.[0] ?? source[i]!;
+    result += token;
+    i += token.length;
+  }
+  return result;
+}
+
 export function isSymRoleTone(value: unknown): value is SymRoleTone {
   return value === 'primary' || value === 'accent' || value === 'warn';
 }
