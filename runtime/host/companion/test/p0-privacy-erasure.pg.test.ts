@@ -4,14 +4,7 @@ import { join } from 'node:path';
 import { expect } from 'vitest';
 import { getReasoningChain, queryLearnerModel } from '../../../../executors/memory-engine/dialectic.ts';
 import { evaluateLinkBeforeCreate } from '../../../../executors/memory-engine/link-before-create.ts';
-import {
-  factId,
-  openDurableJobs,
-  type FactId,
-  type FactSnapshot,
-  type Revision,
-  type Tick,
-} from '@mangekyo/kernel/host-api';
+import { factId, openDurableJobs, type FactId, type FactSnapshot, type Revision, type Tick } from '@mangekyo/kernel/host-api';
 import { lockLearner } from '../../../../kernel/src/db/learner.ts';
 import { recordCompletedEffect } from '../../../../kernel/src/work/effects.ts';
 import { retrieveStudioContext } from '../../knowledge/studio-retrieval.ts';
@@ -74,31 +67,13 @@ studioPgTest(
       await tx.withLearnerWrite(async tick => {
         allowedRawTick = tick;
         for (const [idx, prefId] of allowedPrefIds.entries()) {
-          await seedStudioFact(
-            tx,
-            tick,
-            prefId,
-            'learner.preference',
-            { text: `合法教学偏好_${idx + 1}`, tags: [], scope: {} },
-            ['storage', 'teaching'],
-          );
+          await seedStudioFact(tx, tick, prefId, 'learner.preference', { text: `合法教学偏好_${idx + 1}`, tags: [], scope: {} }, [
+            'storage',
+            'teaching',
+          ]);
         }
-        await seedStudioFact(
-          tx,
-          tick,
-          allowedGoalId,
-          'plan.goal',
-          { title: '合法教学目标_高数期末' },
-          ['storage', 'teaching'],
-        );
-        await seedStudioFact(
-          tx,
-          tick,
-          tombstonedPrefId,
-          'learner.preference',
-          { text: 'SECRET_TOMBSTONED_PREF' },
-          ['storage', 'teaching'],
-        );
+        await seedStudioFact(tx, tick, allowedGoalId, 'plan.goal', { title: '合法教学目标_高数期末' }, ['storage', 'teaching']);
+        await seedStudioFact(tx, tick, tombstonedPrefId, 'learner.preference', { text: 'SECRET_TOMBSTONED_PREF' }, ['storage', 'teaching']);
         await tx.insert('tombstones', {
           learner_id: studioLearner,
           id: tombstonedPrefId,
@@ -124,7 +99,14 @@ studioPgTest(
           tick,
           saveOnlyTurnId,
           'activity.studyTurn',
-          { sessionId: saveOnlyTurnId, caseId: 'companion', parentId: null, answer: 'SECRET_SAVE_ONLY_TURN', model: 'm', baseUrl: 'http://x' },
+          {
+            sessionId: saveOnlyTurnId,
+            caseId: 'companion',
+            parentId: null,
+            answer: 'SECRET_SAVE_ONLY_TURN',
+            model: 'm',
+            baseUrl: 'http://x',
+          },
           ['storage'],
         );
       });
@@ -185,38 +167,31 @@ studioPgTest(
           tick,
           data: JSON.stringify(paperDoc(qWrongRevV2, 'item-pres')),
         });
-        await seedStudioFact(
-          tx,
-          tick,
-          id('pres-allowed'),
-          'activity.workbookPresentation',
-          { kind: 'question', phase: 'displayed', paper: { id: retPaperId, rev: 1 }, items: ['item-pres'] },
-          ['storage', 'teaching'],
-        );
+        const displayed = (key: string, paperId: FactId, item: string, purpose: string[]) =>
+          seedStudioFact(
+            tx,
+            tick,
+            id(key),
+            'activity.workbookPresentation',
+            {
+              kind: 'question',
+              phase: 'displayed',
+              paper: { id: paperId, rev: 1 },
+              items: [item],
+            },
+            purpose,
+          );
+        const teaching = ['storage', 'teaching'];
+        await displayed('pres-allowed', retPaperId, 'item-pres', teaching);
 
-        // Presentation (teaching) pointing at save_only paper -> must NOT leak
+        // Exposure needs teaching permission on both the paper and its presentation.
         const saveRetPaperId = id('retention-paper-save');
         await seedStudioFact(tx, tick, saveRetPaperId, 'activity.retentionPaper', paperDoc(qSavePresPaper, 'item-s'), ['storage']);
-        await seedStudioFact(
-          tx,
-          tick,
-          id('pres-to-save-paper'),
-          'activity.workbookPresentation',
-          { kind: 'question', phase: 'displayed', paper: { id: saveRetPaperId, rev: 1 }, items: ['item-s'] },
-          ['storage', 'teaching'],
-        );
+        await displayed('pres-to-save-paper', saveRetPaperId, 'item-s', teaching);
 
-        // Save_only presentation pointing at teaching retentionPaper -> must NOT leak
         const teachRetPaper2Id = id('retention-paper-teach2');
-        await seedStudioFact(tx, tick, teachRetPaper2Id, 'activity.retentionPaper', paperDoc(qSavePresFact, 'item-t2'), ['storage', 'teaching']);
-        await seedStudioFact(
-          tx,
-          tick,
-          id('pres-save-only'),
-          'activity.workbookPresentation',
-          { kind: 'question', phase: 'displayed', paper: { id: teachRetPaper2Id, rev: 1 }, items: ['item-t2'] },
-          ['storage'],
-        );
+        await seedStudioFact(tx, tick, teachRetPaper2Id, 'activity.retentionPaper', paperDoc(qSavePresFact, 'item-t2'), teaching);
+        await displayed('pres-save-only', teachRetPaper2Id, 'item-t2', ['storage']);
 
         // Tombstoned teaching paper -> must NOT leak
         const tombPaperId = id('paper-tombstoned');
@@ -231,22 +206,11 @@ studioPgTest(
 
       // Seed link-before-create + dialectic facts
       await tx.withLearnerWrite(async tick => {
-        await seedStudioFact(
-          tx,
-          tick,
-          allowedNoteId,
-          'activity.organizerNote',
-          { text: 'ALLOWED_UPSTREAM_NOTE_CHAIN_RULE' },
-          ['storage', 'teaching'],
-        );
-        await seedStudioFact(
-          tx,
-          tick,
-          saveOnlyNoteId,
-          'activity.organizerNote',
-          { text: 'SECRET_SAVE_ONLY_UPSTREAM_NOTE' },
-          ['storage'],
-        );
+        await seedStudioFact(tx, tick, allowedNoteId, 'activity.organizerNote', { text: 'ALLOWED_UPSTREAM_NOTE_CHAIN_RULE' }, [
+          'storage',
+          'teaching',
+        ]);
+        await seedStudioFact(tx, tick, saveOnlyNoteId, 'activity.organizerNote', { text: 'SECRET_SAVE_ONLY_UPSTREAM_NOTE' }, ['storage']);
         await seedStudioFact(
           tx,
           tick,
@@ -288,7 +252,8 @@ studioPgTest(
           `INSERT INTO retrieval_index (
              learner_id, fact_id, rev, fact_type, tier, alias_text, embed_text, search_tsv, tag_terms, concept_ids, basis_ids,
              occurred_at, recorded_tick, valid_at, cognitive_state, conclusion_tier, source_ids
-           ) VALUES ($1,$2,1,'learner.playbook','hot','SECRET_SAVE_ONLY_PLAYBOOK_STEP','SECRET_SAVE_ONLY_PLAYBOOK_STEP',to_tsvector('simple','SECRET_SAVE_ONLY_PLAYBOOK_STEP'),'{}','{}','{}',now(),$3::bigint,now(),'active','deductive','{}')
+           ) VALUES ($1,$2,1,'learner.playbook','hot','SECRET_SAVE_ONLY_PLAYBOOK_STEP','SECRET_SAVE_ONLY_PLAYBOOK_STEP',
+                to_tsvector('simple','SECRET_SAVE_ONLY_PLAYBOOK_STEP'),'{}','{}','{}',now(),$3::bigint,now(),'active','deductive','{}')
            ON CONFLICT DO NOTHING`,
           [studioLearner, saveOnlyPlaybookId, tick],
         );
@@ -298,8 +263,11 @@ studioPgTest(
            ON CONFLICT DO NOTHING`,
           [studioLearner, saveOnlyPlaybookId, vecSaveOnly512],
         );
-        const { rows: [hvCheck] } = await tx.query<{ cnt: number }>(
-          `SELECT count(*)::int AS cnt FROM retrieval_embeddings WHERE learner_id=$1 AND fact_id=$2 AND model='stem-512' AND vec_half IS NOT NULL`,
+        const {
+          rows: [hvCheck],
+        } = await tx.query<{ cnt: number }>(
+          `SELECT count(*)::int AS cnt FROM retrieval_embeddings
+             WHERE learner_id=$1 AND fact_id=$2 AND model='stem-512' AND vec_half IS NOT NULL`,
           [studioLearner, saveOnlyPlaybookId],
         );
         expect(hvCheck?.cnt).toBe(1);
@@ -319,9 +287,7 @@ studioPgTest(
             kind: 'misconception',
             text: '复合函数求导容易漏掉内层链式因子',
             source_ids: [allowedNoteId, saveOnlyNoteId, restrictedExternalId],
-            evidence_refs: [
-              { id: allowedNoteId, rev: 1, accessEpoch: '0', type: 'activity.organizerNote' },
-            ],
+            evidence_refs: [{ id: allowedNoteId, rev: 1, accessEpoch: '0', type: 'activity.organizerNote' }],
             embedding: { model: 'stem-512', vector: vecTeaching512 },
           },
           ['storage', 'teaching'],
@@ -349,9 +315,7 @@ studioPgTest(
       expect(rendered).not.toContain('复合函数求导容易漏掉内层链式因子');
       expect(rendered).not.toContain('SECRET_SAVE_ONLY_');
       expect(rendered).not.toContain('SECRET_TOMBSTONED_');
-      expect(assembled.omissions).toContainEqual(
-        expect.objectContaining({ cause: 'save_only', blockId: 'B2', count: 200 }),
-      );
+      expect(assembled.omissions).toContainEqual(expect.objectContaining({ cause: 'save_only', blockId: 'B2', count: 200 }));
       // Staleness watermark must NOT advance to the newer save_only studyTurn
       const saveOnlyTickRow = await tx.query<{ created_tick: string }>(
         'SELECT created_tick::text FROM facts WHERE learner_id=$1 AND id=$2',
@@ -464,7 +428,7 @@ studioPgTest(
 );
 
 studioPgTest(
-  'P0 erasure: eraseOriginal leaves zero residue in durable_jobs/events, studio-endpoint-effects, calcArtifacts, and TTS cache without resurrection',
+  'P0 erasure: jobs, events, endpoint effects, calc artifacts and TTS cache stay purged after replay',
   async db => {
     const id = (tag: string) => factId(stableId('p0-erasure', tag));
     const materialId = id('target-material');
@@ -526,7 +490,16 @@ studioPgTest(
               materialId,
               title: '待擦除原件',
               original: { name: 'secret.txt', mediaType: 'text/plain', size: 20, sha256: 'b'.repeat(64) },
-              extraction: { status: 'ok', method: 'utf8', text: 'SECRET_ORIGINAL_TEXT', error: null, warnings: [], pages: null, truncated: false, characterCount: 20 },
+              extraction: {
+                status: 'ok',
+                method: 'utf8',
+                text: 'SECRET_ORIGINAL_TEXT',
+                error: null,
+                warnings: [],
+                pages: null,
+                truncated: false,
+                characterCount: 20,
+              },
             },
             ['storage', 'teaching'],
           );
@@ -554,20 +527,23 @@ studioPgTest(
             { kind: 'calc_artifact', turnId, handle: '@calc_legacy', name: 'legacy.json', content: 'SECRET_CONTENT_CALC_PAYLOAD' },
             ['storage', 'teaching'],
           );
-          await seedStudioFact(
-            tx,
-            tick,
-            controlMaterialId,
-            'activity.textMaterial',
-            { title: '保留对照原件', text: 'CONTROL_KEEP_TEXT' },
-            ['storage', 'teaching'],
-          );
+          await seedStudioFact(tx, tick, controlMaterialId, 'activity.textMaterial', { title: '保留对照原件', text: 'CONTROL_KEEP_TEXT' }, [
+            'storage',
+            'teaching',
+          ]);
           await seedStudioFact(
             tx,
             tick,
             controlTurnId,
             'activity.studyTurn',
-            { sessionId: controlTurnId, caseId: 'companion', parentId: null, answer: '对照回合', model: 'test-model', baseUrl: 'http://127.0.0.1:1/v1' },
+            {
+              sessionId: controlTurnId,
+              caseId: 'companion',
+              parentId: null,
+              answer: '对照回合',
+              model: 'test-model',
+              baseUrl: 'http://127.0.0.1:1/v1',
+            },
             ['storage', 'teaching'],
           );
           // Legacy bus-passage-annotation effect under shared owner
@@ -624,22 +600,23 @@ studioPgTest(
         accessEpoch: '0' as Tick,
       });
       let targetEndpointCalls = 0;
-      const runTargetEndpoint = () => runConfirmedEndpointEffect(
-        db,
-        {
-          scope: 'iqdb-author',
-          requestId: 'p0-ep-erase-1',
-          input: { mode: 'concept_gap', provider: 'test-model' },
-          facts: new Map([[materialId, snapFor(materialId)]]),
-          maySend: externalSourceRecipient('p0-ep-recipient'),
-          purpose: 'teaching',
-          missing: () => new Error('missing'),
-        },
-        async () => {
-          targetEndpointCalls += 1;
-          return { generated: 'SECRET_ENDPOINT_PAYLOAD' };
-        },
-      );
+      const runTargetEndpoint = () =>
+        runConfirmedEndpointEffect(
+          db,
+          {
+            scope: 'iqdb-author',
+            requestId: 'p0-ep-erase-1',
+            input: { mode: 'concept_gap', provider: 'test-model' },
+            facts: new Map([[materialId, snapFor(materialId)]]),
+            maySend: externalSourceRecipient('p0-ep-recipient'),
+            purpose: 'teaching',
+            missing: () => new Error('missing'),
+          },
+          async () => {
+            targetEndpointCalls += 1;
+            return { generated: 'SECRET_ENDPOINT_PAYLOAD' };
+          },
+        );
       expect(await runTargetEndpoint()).toEqual({ generated: 'SECRET_ENDPOINT_PAYLOAD' });
       expect(await runTargetEndpoint()).toEqual({ generated: 'SECRET_ENDPOINT_PAYLOAD' });
       expect(targetEndpointCalls).toBe(1);
@@ -722,10 +699,10 @@ studioPgTest(
       await expect(readCalcArtifactById(db, targetCalc!.artifactId)).rejects.toMatchObject({ status: 404 });
       expect((await readCalcArtifactById(db, controlCalc!.artifactId)).json?.content).toContain('CONTROL_CALC_PAYLOAD');
 
-      const calcRevs = await db.query(
-        'SELECT 1 FROM fact_revs WHERE learner_id=$1 AND fact_id=ANY($2::text[])',
-        [studioLearner, [targetCalc!.artifactId, contentCalcId]],
-      );
+      const calcRevs = await db.query('SELECT 1 FROM fact_revs WHERE learner_id=$1 AND fact_id=ANY($2::text[])', [
+        studioLearner,
+        [targetCalc!.artifactId, contentCalcId],
+      ]);
       expect(calcRevs.rowCount).toBe(0);
 
       // Tombstone blocks resurrecting either erased calcArtifact

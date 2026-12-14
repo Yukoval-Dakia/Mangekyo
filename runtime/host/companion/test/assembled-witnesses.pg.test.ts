@@ -1,4 +1,4 @@
-import { expect, vi } from 'vitest';
+import { afterEach, beforeEach, expect, vi } from 'vitest';
 import { memoryHoldType } from '@mangekyo/module-companion/views/memory-keypoints';
 import { acknowledgeStartedWork, relayPending } from '../../../../kernel/src/work/index.ts';
 import { parseManifest } from '../../../../kernel/src/index.ts';
@@ -12,6 +12,15 @@ import { openStudioTestConfig } from './fixtures/studio-config.ts';
 import { seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 import { openMemoryManagement } from '../memory-management.ts';
 import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from './modules.ts';
+
+// Keep teaching in daytime without replacing network or database timers.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(2026, 5, 15, 12));
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const scenarios = [
   'late hold', 'C5 only', 'automatic recall', 'JIT', 'scoped preference', 'JIT late hold',

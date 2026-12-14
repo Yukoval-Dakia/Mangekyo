@@ -86,30 +86,6 @@ suite('kernel schema migrations', () => {
     await pool.end().catch(() => {});
   });
 
-  it('keeps installed retrieval extensions outside disposable test schemas', async () => {
-    const { schema, db } = await scratchSchema(pool, 'schema_extensions');
-    schemas.push(schema);
-    await applyKernelSchema(db);
-    const temporary = await db.query(
-      `SELECT e.extname, n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
-        WHERE e.extname IN ('pg_trgm', 'vector') AND (n.nspname = $1 OR n.nspname LIKE 'test_pool_%')`,
-      [schema],
-    );
-    expect(temporary.rows).toEqual([]);
-  });
-
-  it('records contiguous migration versions and the release counter matches them', async () => {
-    const { schema, db } = await scratchSchema(pool, 'schema_count');
-    schemas.push(schema);
-    await applyKernelSchema(db);
-    const versions = await db.query<{ version: number; ordinal: number }>(
-      'SELECT version, row_number() OVER (ORDER BY version)::int AS ordinal FROM kernel_schema_migrations ORDER BY version',
-    );
-    const expected = kernelMigrationCount(schemaSource);
-    expect(expected).toBeGreaterThan(0);
-    expect(versions.rows).toEqual(Array.from({ length: expected }, (_, index) => ({ version: index + 1, ordinal: index + 1 })));
-  }, 120_000);
-
   it('upgrades a pre-migration v1 database to the exact schema of a fresh database', async () => {
     const fresh = await scratchSchema(pool, 'schema_fresh');
     schemas.push(fresh.schema);
@@ -122,13 +98,20 @@ suite('kernel schema migrations', () => {
     const [freshCatalog, upgradedCatalog] = await Promise.all([catalog(fresh.db, fresh.schema), catalog(legacy.db, legacy.schema)]);
     expect(upgradedCatalog).toEqual(freshCatalog);
 
-    // Data-only migration bookkeeping should land on the same version in both paths.
-    const versions = async (db: Db) =>
-      (
-        await db.query<{ max: number; count: number }>(
-          'SELECT max(version)::int AS max, count(*)::int AS count FROM kernel_schema_migrations',
-        )
-      ).rows;
-    expect(await versions(legacy.db)).toEqual(await versions(fresh.db));
+    // Neither path may install extensions into a disposable schema.
+    const temporary = await fresh.db.query(
+      `SELECT e.extname, n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
+        WHERE e.extname IN ('pg_trgm', 'vector') AND (n.nspname IN ($1, $2) OR n.nspname LIKE 'test_pool_%')`,
+      [fresh.schema, legacy.schema],
+    );
+    expect(temporary.rows).toEqual([]);
+
+    const count = kernelMigrationCount(schemaSource);
+    expect(count).toBeGreaterThan(0);
+    const expected = Array.from({ length: count }, (_, index) => index + 1);
+    for (const { db } of [fresh, legacy]) {
+      const versions = await db.query<{ version: number }>('SELECT version FROM kernel_schema_migrations ORDER BY version');
+      expect(versions.rows.map(row => row.version)).toEqual(expected);
+    }
   }, 180_000);
 });
