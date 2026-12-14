@@ -210,6 +210,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | **2. 通用 Agent 平台** | `packages/contracts/{skill-spec,agent-harness,json-repair}.ts`, `executors/agent-platform/`（`agent-runner.ts`, `suspension.ts`, `skill-registry.ts`, `prompt-composer.ts`, `structured-runner.ts`, `tool-registry.ts`, `completion-request.ts`, `context-manager.ts`, `subagent.ts`）、`kernel/src/agent-checkpoints.ts`、`executors/teaching/tool-result.ts`、`runtime/host/companion/interactions.ts`、`modules/activity/views/interactive-check.ts`、`surfaces/web/src/presentation/mkx/Interaction.tsx` | 统一工具循环与 `tool_suspend` / `resumeAgent` 耐久交互、回合内 `steer`/`followUp` 双记账、标准 `SKILL.md` 三级渐进披露（L1 `<available_skills>` + `read_skill` / `read_skill_resource` + Playbook 投影）、原生 `json_schema`/`tool_choice` 结构化输出（技能可通过 `extractObject` 解包完整围栏后走同一解析器）、`defineToolSpec()` 单一 Schema 源与 `ToolRegistry.definitions()` 唯一 provider 工具目录、`ToolSurface` 统一控制内建工具、归档与按需发现（子集只收窄权限）、`AgentBudgets` 统一默认、单次、同伴简版与完整版预算、JSON Schema 入参校验与异常隔离、`AgentSpec.transformToolResult` 在遥测与模型回传前统一处理工具结果（含校验失败）、`ToolRegistry.unregister()` 按回合撤下工具、`assembleCompletionRequest()` / `runTextCompletion()` 统一 completion 装配（各车道保留重试策略）、签名级 Doom-Loop 熔断、提交式上下文压缩检查点、一等 `runSubagent`、`AgentHarnessHooks` 与逐轮 `AgentRoundTelemetry`、C5 静态/动态分层与混合 BM25/语义 `find_tools` | 禁止新建单体 Agent 循环或私有烟囱；禁止在 `ToolRegistry.definitions()` 之外另造 provider 工具 Schema；禁止把每轮变化的动态技能正文塞入 `cache: 'static'` 头部前缀；教学/教研技能统一写标准 `SKILL.md` |
 | 结构化输出修复 | `executors/agent-platform/structured-runner.ts` | 解析时区分初稿和修复稿，技能可在修复稿中保留安全正文 | 首轮仍提供精确诊断 |
 | **3. 耐久作业、实时流与自更新** | `kernel/src/durable-jobs.ts`, `kernel/src/work/{demand,effects,index}.ts`, `kernel/src/sse-parser.ts`, `executors/temporal/`, `ops/release-updater/`, `surfaces/web/src/offline/client-store.ts` | `durable_jobs` 为状态表 + `durable_job_events` 事件流；dispatch/status 由 owner 模块内 4 条 UPDATE 推进（`kernel/src/durable-jobs.ts:197,205,222,230`），跨模块只读、禁止第二写路径；PG `LISTEN/NOTIFY`、Temporal 三车道（共享预打包 `workflowBundle`，教材和出题通过实际读流刷新进度）、断流续传（`Disconnect ≠ Cancel`）、前端唯一 IndexedDB `mangekyo-client-v1` + 唯一 `EventSource(?includeMounts=1)`、零 `docker.sock` PID 1 监管器 + Ed25519 签名不可变发行包 | 禁止新建第二个 `indexedDB.open` 或全局 `EventSource`；禁止手写 SSE 解析器；禁止前端 `abort` 直接取消后台作业；禁止 `openStudio` 启动时动态注入全局 PG DDL trigger |
+| 后台调度 `schedule_agent_job` | `runtime/host/research/{schedule-agent-job,faculty-budget}.ts` | 统一工作单、耐久入队、模型执行、按依据熔断、交互抢占、每日支出预留与撤权取消 | 禁止另建内存队列或重试时钟 |
+| 声明式 Event Hooks | `kernel/src/event-hooks.ts`、`runtime/host/research/event-hooks.ts` | 六类学习事件、纯条件、静音与内核效果账本冷却 | 仅可读投影、调度白名单技能或返回 L2 待审意图，禁止直写事实和弹窗 |
 | **4. 外源连接器与摄入** | `runtime/host/core/external-source-host.ts`（按库构造来源校验器，显式传入的连接器注册表优先）, `executors/connectors/`, `kernel/src/external-source-guard.ts`, `modules/capture/views/{external-selection,external-source}.ts`（设置页共用选源，外发前核对授权连续性），`modules/capture/`，`runtime/host/core/{intake,intake-http,intake-link,capture-receipt,intake-voice,intake-voice-source}.ts`（摄入请求、语音口述、回执与错误映射），`modules/capture/views/{public-link,capture-receipt}.ts`（外发前后核对链接目标与交入回执） | AES-256-GCM 凭证库（`connector:<id>` vault 为唯一权威：Exa 密钥三态——缺失=未设置→env/`connector:exa` 回退，空串=显式清空，非空=已设置；MinerU 只读 `apiKey` 字段并以 `MANGEKYO_MINERU_TOKEN` 回退，服务地址只认 `MANGEKYO_MINERU_BASE_URL`，connector schema 不再重复配置）、IPv4/IPv6 SSRF 守卫 `BoundedHttp`（`boundedFetch` 覆盖响应头期限；非流式响应体经 `withBoundedFetch` + `readBoundedBytes`/`readBoundedText` 覆盖完整消费期限与字节上限）、唯一 `McpTransport`、自动挂载已启用 MCP、内核撤权零泄漏 `ExternalSourceGuard`、统一 `capture.source` 摄入管线、`enableIntakeLearningCommand` 同事务升级并幂等排识别、离线队列按记录用途重放 | 禁止在 `kernel/modules/runtime` 写死外部厂商名（如 `notion` 须为 0）；禁止各页造私有下载器或手工 MCP 勾选器；禁止前端假改用途或把 `ephemeral_24h` 落入持久离线队列 |
 | **5. 认知大脑与记忆引擎** | `executors/python-deriver/cognition_v6.py` | `cognition@6.1` 双向非对称 FIRe、FSRS-6、最优停时、ADR-0011 三态 | 禁止 TS 复算或硬编码间隔表 |
 | 掌握与镜像 | `modules/learner/views/{mastery,mastery-mirror}.ts` | 保持率界线 0.60，静默成长镜与按季原件对照共用文本净化 | 禁止未验证结论直写画像 |
@@ -272,7 +274,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 教学工具 | `executors/teaching/{tool-input,learning-tools}.ts` | 共用 Schema、参数字段和回合句柄检查 | 长期嘱托只起草 |
 | 嘱托与早报 | `modules/companion/views/standing-directive.ts`、`runtime/host/research/{standing-mandates,overnight-digest}.ts` | 触发、本人确认与摘要 | |
 | 静默维护 | `runtime/host/research/{silent-action-receipts,playbook-lift-runner,research-maintenance}.ts` | 静默回执、干预与教研触发 | |
-| 教研编排 | `runtime/host/research/{faculty-orchestrator,faculty-artifacts}.ts` | 教研团编排，basisDigest 三击熔断、<200ms 抢占 | |
+| 活教材编书 | `runtime/host/knowledge/textbook-publishing.ts` | 交互、巡航和自动维护共用生成、引用组装与发布命令，手动页保留独立撤销回执 | |
+| 教研编排 | `runtime/host/research/{faculty-orchestrator,faculty-artifacts}.ts` | 教研团编排、留稿与盲审，执行复用第 3 项 | |
 | 对话留白 | `packages/contracts/index.ts`（`DIALOGUE_PACING`） | Web 与学习者视图共用书写判定，宿主复用删改与卡题阈值 | 禁止各层重复定义阈值 |
 | 同伴节拍 | `runtime/host/core/{dialogue-pacing,silent-action-effects}.ts` | 同伴节拍、安全回退与静默维护回执 | |
 | 备课 | `runtime/host/knowledge/classroom-prep.ts`、`modules/activity/views/classroom-handout.ts` | 首课短提示、常规备课，今天和课堂共用讲义来源与就绪状态 | |
@@ -339,6 +342,9 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
   `kernel/src/retrieval-index.ts` 与 `kernel/src/retrieval-learning.ts` 按教学用途和上游来源投影材料、原件、教材页、工作区页和题干。
   宿主启动在 v24 初始化后调用 `ensureLearningRetrieval`，持迁移锁安装触发器并补投既有记录。
   `executors/memory-engine/embedding-backfill.ts` 回填同模型向量，工作区经 `runtime/host/knowledge/studio-retrieval.ts` 复验来源。
+- **后台教研（MAN-300）**　第 3 项沿用 Temporal 三车道。交互车道同步中止本机后台调用，跨进程每 80ms 复核前台占用与来源版本、授权纪元。
+  同技能同 `basisDigest` 连续失败或无效三次即停，有效结果清零。发布前持学习者锁复核，关怀、考前和日额度不足时静默让路。
+  交卷、交入、即时检查卡住、遗忘阈值、间隔后复学及考前降噪由声明式规则求值，冷却按学习者、事件和动作持久化。
 - **后台教研（MAN-283）**　第 3 项复用存储身份与耐久待办投递设置和学习事件。错题、授权交入与纠偏共用按库四小时冷却。
   第 8 项的 `runtime/host/research/faculty-budget.ts` 在模型发送前用内核效果记录登记费用上界，按学习者和宿主本地自然日累计。
 - **随处交入（MAN-81）**　第 4 项由 `runtime/host/core/intake-link.ts` 保存公开链接原件，读取沿用知识层显式授权入口。

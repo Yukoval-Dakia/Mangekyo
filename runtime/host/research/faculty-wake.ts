@@ -1,5 +1,6 @@
+import { schedule_agent_job } from './schedule-agent-job.ts';
 import {
-  createCommandReadContext, enqueueWork, type CommandHooks, type DbTransaction, type FactId, type ReadTransaction, type Tick,
+  createCommandReadContext, type CommandHooks, type DbTransaction, type FactId, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { workbookAttemptView } from '@mangekyo/module-activity/views/workbook-assessment-values';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
@@ -23,7 +24,7 @@ export type FacultyAttemptEventKind = typeof facultyEvents.attempt | typeof facu
 export async function enqueueFacultyWake(
   tx: DbTransaction, tick: Tick, event: typeof facultyEvents[keyof typeof facultyEvents], id: FactId,
 ) {
-  await enqueueWork(tx, tick, { slotType: facultyWakeSlot, slotKey: `${event}:${id}`, deriver: 'studio/faculty-wake-v1' });
+  await schedule_agent_job.wake(tx, tick, { slotType: facultyWakeSlot, slotKey: `${event}:${id}`, deriver: 'studio/faculty-wake-v1' });
 }
 
 export async function readFacultyAttempt(

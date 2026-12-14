@@ -1,3 +1,4 @@
+import { schedule_agent_job, backgroundBlock, quietReason } from './schedule-agent-job.ts';
 import { invokeBackgroundCompletion } from '@mangekyo/teaching/authoring-shared';
 import { generateResearchDraft } from '@mangekyo/teaching/skills/research-draft-skill';
 import { startOrWakeCoordinator, withActivityProgressPulse } from '@mangekyo/temporal';
@@ -6,7 +7,7 @@ import {
   commandId, createAuthorizedFactReader, createCommandHandler, createCommandReadContext, createPropagationHooks,
   factId, learnerId, listWorkByFamily, listWorkRows, lockLearner, readFactsWithRevs, readLearnerClock, withLearnerLock,
   expireResearchAnalysis, runEffect, acknowledgeStartedWork, bindWorkPayload, cancelWork, failWork, finishWork, readReadyWork, readWork,
-  cancelResearchTodos, checkTodoTriggers, completeTodo, deferDispatchedTodo, emitTodo, enqueueWork,
+  cancelResearchTodos, checkTodoTriggers, completeTodo, deferDispatchedTodo, emitTodo,
   readLatestTodoUnavailable, readTodo, recordTodoEvent, rememberTodoUnavailable, saveFactWatermark, todoSlot,
   type BusWitness, type CommandHooks, type Db, type DbTransaction, type FactId, type FactSnapshot, type Json, type LoadedModule,
   type ReadContext, type ReadTransaction, type Tick, type TodoDeferral, type TodoSpec, type WorkRef, type WorkRequest,
@@ -44,9 +45,8 @@ import { clientRequest, RequestError, resolveAuthorizedProvider, runAuthorizedMo
 import { stableId, studioHost, teachingRead } from '../core/identity.ts';
 import { readMissedPosttest } from '../knowledge/learner-radar.ts';
 import { eligibleExtraction } from '../knowledge/understanding-read.ts';
-import { readFacultyStatus } from './faculty-budget.ts';
+import { openFacultyBudget, readFacultyStatus } from './faculty-budget.ts';
 import { enqueueFacultyWake, facultyEvents, readFacultyAttempt } from './faculty-wake.ts';
-import { scanForegroundActive } from './research-maintenance.ts';
 import { findResearchReviewWork, listResearchDeltas, listResearchReviewAttempts, readGrantedCorrectionBirth } from './research-reads.ts';
 import { inspectQuestion, loadExposedQuestionIds } from '../knowledge/iqdb.ts';
 import { openKnowledgeEdge } from '../knowledge/source-read.ts';
@@ -111,7 +111,7 @@ export function openResearch(
   const extract = openUnderstandingExtraction(db, companion, understandingTransport);
   const settingsCurrent = async (tx: ReadTransaction, revision: number) => {
     const current = await settings(tx);
-    return current?.enabled === true && current.revision === revision;
+    return current?.enabled === true && current.revision === revision && !(await backgroundBlock(tx));
   };
   const hooks: CommandHooks = createStudioCommandHooks({
     async afterFactsChanged(tx, tick, changes) {
@@ -119,13 +119,13 @@ export function openResearch(
         if (change.factType === researchSettingsType) {
           await cancelResearchTodos(tx);
           await expireResearchAnalysis(tx, Date.now(), (await settings(tx))?.retentionDays ?? initialResearchSettings().retentionDays);
-          await enqueueWork(tx, tick, wake);
+          await schedule_agent_job.wake(tx, tick, wake);
           if ((await settings(tx))?.enabled) await enqueueFacultyWake(tx, tick, facultyEvents.settings, settingsId);
         } else if (
           (change.factType === workbookAttemptType || change.factType === retentionReviewPermissionType) &&
           (await settings(tx))?.enabled
         ) {
-          await enqueueWork(tx, tick, wake);
+          await schedule_agent_job.wake(tx, tick, wake);
           if (change.factType === workbookAttemptType && change.kind === 'set_purpose' && !(await held(tx)) &&
               await readFacultyAttempt(tx, change.ref.id)) {
             await enqueueFacultyWake(tx, tick, facultyEvents.attempt, change.ref.id);
@@ -189,13 +189,13 @@ export function openResearch(
     const current = await settings(tx);
     if (!current?.enabled) return;
     if (correction && (await registerCorrectionRetest(tx, tick, correction.ref.id, current.revision, settingsId)))
-      await enqueueWork(tx, tick, wake);
+      await schedule_agent_job.wake(tx, tick, wake);
     if (!created) return;
     const fact = await whenAvailable(() => researchReader(tx).fact(created.ref.id, { mode: 'pinned', rev: created.ref.rev }));
     if (!fact || !allowsResearch(fact)) return;
     if (!(await held(tx))) await enqueueFacultyWake(tx, tick, facultyEvents.attempt, created.ref.id);
     await recordTodoEvent(tx, tick, { type: 'on_attempt_submitted', subject: workbookAttempt(fact.value).paperId });
-    await enqueueWork(tx, tick, wake);
+    await schedule_agent_job.wake(tx, tick, wake);
   };
 
   const activityChanged: CommandHooks['onFactsChanged'] = async (tx, tick, changes) => {
@@ -206,7 +206,7 @@ export function openResearch(
         (activityEvidenceTypes.includes(c.factType) ||
           (c.kind === 'set_purpose' && [workbookPaperType, workspaceEntryType].includes(c.factType))),
     );
-    if (extract && relevant && (await settings(tx))?.enabled) await enqueueWork(tx, tick, wake);
+    if (extract && relevant && (await settings(tx))?.enabled) await schedule_agent_job.wake(tx, tick, wake);
   };
 
   const turnCompleted = async (tx: DbTransaction, tick: Tick, id: string) => {
@@ -215,7 +215,7 @@ export function openResearch(
       (await settings(tx))?.enabled &&
       (await whenAvailable(() => researchReader(tx).fact(factId(id), { mode: 'following' })))
     )
-      await enqueueWork(tx, tick, wake);
+      await schedule_agent_job.wake(tx, tick, wake);
   };
 
   const assessmentCompleted = async (tx: DbTransaction, tick: Tick, attemptId: FactId) => {
@@ -233,7 +233,7 @@ export function openResearch(
           if (!current?.enabled || current.coordinatorRef !== coordinatorRef) return { status: 'disabled' } as const;
           signal.throwIfAborted();
           const now = Date.now();
-          if ((await held(tx, now)) || (await scanForegroundActive(tx)))
+          if ((await held(tx, now)) || (await backgroundBlock(tx)))
             return { status: 'waiting', recheckAtMs: now + idleRecheckMs } as const;
           const recipient = understandingTransport?.maySend;
           const eligible = async (spec: TodoSpec) =>
@@ -356,7 +356,7 @@ export function openResearch(
         await lockLearner(tx, tx.learner);
         if (!(await settings(tx))?.enabled) return;
         const pending = await listWorkRows(tx, { slotTypes: [wakeSlot], states: ['ready'], outboxState: 'pending', limit: 1 });
-        if (!pending.length) await tx.withLearnerWrite(tick => enqueueWork(tx, tick, wake));
+        if (!pending.length) await tx.withLearnerWrite(tick => schedule_agent_job.wake(tx, tick, wake));
       });
     },
     async relayWake(client: Parameters<typeof startOrWakeCoordinator>[0], taskQueue: string, ref: WorkRef, id: string) {
@@ -382,12 +382,12 @@ export function openResearch(
         await failWork(db, ref);
         return true;
       }
-      if (await host.snapshot(tx => held(tx))) {
+      if (signal.aborted || await host.snapshot(tx => backgroundBlock(tx))) {
         await cancelWork(db, ref);
         return true;
       }
       if (work.deriver === extractorProfile) {
-        if (extract) await extract(ref, todoId, settingsCurrent);
+        if (extract) await extract(ref, todoId, settingsCurrent, signal);
         else await cancelWork(db, ref);
         return true;
       }
@@ -397,7 +397,7 @@ export function openResearch(
       }
       return executeWorksheet(
         db, companion, ref, todoId, settingsId, wake, signal,
-        async tx => !(await held(tx)) && !(await scanForegroundActive(tx)),
+        async tx => !(await held(tx)) && !(await backgroundBlock(tx)), facultySettings.fallbackBudgetUsd ?? 0,
       );
     },
   };
@@ -501,6 +501,7 @@ const sameAttachmentBasis = (left: readonly FactRevisionBasis[], right: readonly
 function invokeWorksheetModelCall(
   db: Db, workScope: { learner: ReturnType<typeof learnerId> }, ref: WorkRef, todoId: FactId,
   attemptId: FactId, sourceIds: readonly FactId[], signal: AbortSignal, check: (tx: ReadTransaction) => Promise<void>,
+  reserve: ReturnType<typeof openFacultyBudget>['reserve'],
 ) {
   return (stage: string, instructions: string, input: string) =>
     runAuthorizedModelRoute(
@@ -532,7 +533,11 @@ function invokeWorksheetModelCall(
                 const response = invokeBackgroundCompletion(
                   resolution.provider,
                   [{ role: 'system', content: instructions }, { role: 'user', content: input }],
-                  { requestId: providerEffectId, requestPrefix: 'research-worksheet', timeoutMs: 60_000, signal },
+                  { requestId: providerEffectId, requestPrefix: 'research-worksheet', timeoutMs: 60_000, signal,
+                    transport: schedule_agent_job.budget(db, 100, reserve)(
+                      resolution.provider.activeProviderId, () => studioHost(db).snapshot(authorize),
+                    ),
+                  },
                 );
                 void response.catch(() => {});
                 return { response };
@@ -555,7 +560,7 @@ function invokeWorksheetModelCall(
 
 async function executeWorksheet(
   db: Db, companion: LoadedModule, ref: WorkRef, todoId: FactId, settingsFactId: FactId,
-  wakeReq: WorkRequest, signal: AbortSignal, foregroundIdle: (tx: ReadTransaction) => Promise<boolean>,
+  wakeReq: WorkRequest, signal: AbortSignal, foregroundIdle: (tx: ReadTransaction) => Promise<boolean>, fallbackUsd: number,
 ) {
   const workScope = { learner: learnerId(ref.learner) };
   const prepared = await withLearnerLock(db, workScope, async tx => {
@@ -596,22 +601,28 @@ async function executeWorksheet(
     !retention && profile !== 'deterministic_compute'
       ? await resolveAuthorizedProvider({ background: true, task: 'preparation' })
       : undefined;
-  const call = invokeWorksheetModelCall(db, workScope, ref, todoId, prepared.basis.source.attemptId, prepared.sourceIds, signal, check);
-
   let draft;
   try {
     draft = hasModel
-      ? worksheetDraft(
-          await withActivityProgressPulse(
-            () => generateResearchDraft(effectiveProfile, JSON.stringify({ source: evidence }), call),
-            { signal },
-          ),
-        )
+      ? await schedule_agent_job.execute(db, {
+          skillId: effectiveProfile, basisDigest: JSON.stringify(prepared.basis), signal, check,
+        }, active => {
+          const call = invokeWorksheetModelCall(
+            db, workScope, ref, todoId, prepared.basis.source.attemptId, prepared.sourceIds, active, check,
+            openFacultyBudget(db, fallbackUsd).reserve,
+          );
+          return withActivityProgressPulse(async () =>
+            worksheetDraft(await generateResearchDraft(effectiveProfile, JSON.stringify({ source: evidence }), call)), { signal: active });
+        })
       : {
           title: retention ? '独立后测复习单' : `第 ${evidence?.questionNumber ?? 1} 题复习单`,
           steps: ['遮住参考解答，独立重做一遍。', '对照原作与参考思路，标出最早出现偏差的步骤。', '换一道同类题，再检查这个步骤。'],
         };
   } catch (error) {
+    if (signal.aborted || quietReason(error)) {
+      await cancelWork(db, ref);
+      return true;
+    }
     if (error instanceof ResearchBasisChanged) return unavailable();
     throw error;
   }
@@ -622,9 +633,10 @@ async function executeWorksheet(
       async onFactsChanged(tx, tick, changes) {
         await propagation.onFactsChanged(tx, tick, changes);
         const current = await liveStill(tx);
-        if (!current || !(await foregroundIdle(tx)) || !(await readReadyWork(tx, ref)) || !(await completeTodo(tx, tick, ref, current, id)))
+        if (signal.aborted || !current || !(await foregroundIdle(tx)) ||
+            !(await readReadyWork(tx, ref)) || !(await completeTodo(tx, tick, ref, current, id)))
           throw new ResearchBasisChanged('工作单已失效。');
-        await enqueueWork(tx, tick, wakeReq);
+        await schedule_agent_job.wake(tx, tick, wakeReq);
       },
     },
   });

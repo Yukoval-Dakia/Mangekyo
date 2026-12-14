@@ -158,6 +158,7 @@ export interface KnowledgeRouteDeps {
   readonly db?: Db; readonly iqdb: ReturnType<typeof openIqdb>; readonly textbook: ReturnType<typeof openTextbook>;
   readonly relationReview: ReturnType<typeof openRelationReview>; readonly organizer: ReturnType<typeof openOrganizer>;
   readonly packetTriage?: ReturnType<typeof openPacketTriageService>; readonly jobs?: DurableJobManager;
+  readonly scheduleTextbook?: (input: Record<string, unknown>) => ReturnType<DurableJobManager['start']>;
   readonly maintenanceShelf?: (empty: boolean) => Promise<Record<string, unknown>>;
   readonly publicLinkDeps?: Parameters<typeof handlePublicLinkRead>[2];
 }
@@ -301,8 +302,8 @@ export function createKnowledgeRoutePack(deps: KnowledgeRouteDeps): RoutePack {
       return detailed ? { ...shelf, ...(await maintenanceShelf?.(shelf.pages.length === 0)) } : shelf;
     });
     post('/api/textbooks/generate', async input =>
-      jobs ? { job: await jobs.start('textbook_generate', input) } : textbook.generate({ ...input, learner: studioLearner }),
-    jobs ? 202 : 201);
+      deps.scheduleTextbook ? { job: await deps.scheduleTextbook(input) } : textbook.generate({ ...input, learner: studioLearner }),
+    deps.scheduleTextbook ? 202 : 201);
     post('/api/textbooks', ({ requestId, clientEditSeq, page }) =>
       textbook.create({ learner: studioLearner, requestId, clientEditSeq, page }), 201);
     offline('/api/textbooks/:ulid/pulse/questions', (input, _wm, [id]) => textbook.claim(tb(id!), input));

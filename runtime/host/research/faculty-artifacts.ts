@@ -1,3 +1,4 @@
+import { agentSources, schedule_agent_job, backgroundBlock, checkAgentSources, quietReason } from './schedule-agent-job.ts';
 import type { FacultySpendReservation } from '../core/faculty-model-budget.ts';
 import { lintTextbookBlocksPedagogy } from '@mangekyo/presentation-runtime/pedagogy-linter';
 import { runBackgroundSkill } from '@mangekyo/teaching/authoring-shared';
@@ -7,8 +8,7 @@ import {
 import {
   researchRepresentationWithModel, type RepresentationResearchPlan,
 } from '@mangekyo/teaching/skills/faculty-representation-research-skill';
-import { compressChapterEmergencyCard, runRetroactiveReinterpretation } from '@mangekyo/teaching/skills/living-mine-skill';
-import { authorTextbookWithModel } from '@mangekyo/teaching/skills/textbook-author-skill';
+import { authorBook, prepareBook, publishBook } from '../knowledge/textbook-publishing.ts';
 import { withActivityProgressPulse } from '@mangekyo/temporal';
 import {
   commandId, factId, listFactIds, readAvailable, snapshotFactReaders,
@@ -17,7 +17,6 @@ import {
 import { blackboardEntry, blackboardEntryType, recordBlackboardCommand } from '@mangekyo/module-companion/views/research-blackboard';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { parseTextbookPage } from '@mangekyo/module-content/views/asset-contract';
-import { buildAuthoredTextbookCommands } from '../knowledge/authoring.ts';
 import type { ExternalSourceRecipient } from '../core/context.ts';
 import { createStudioExternalSourceGuard } from '../core/external-source-host.ts';
 import { clientRequest, endpointDigest, requestError, runAuthorizedModelRoute } from '../core/endpoint-kit.ts';
@@ -28,7 +27,7 @@ import {
   readActiveMandate, type FacultyChildExecutor, type FacultyChildStepInput, type FacultyPublishPort,
 } from './faculty-orchestrator.ts';
 import {
-  compressionCandidateAllowed, gatherCompressionCandidates, gatherReinterpretationEvidence, scanForegroundActive, scanStickyFactIds,
+  livingMineTasks, saveLiveOverlays, scanStickyFactIds,
 } from './research-maintenance.ts';
 import { facultyModelBudget, isRecord, listLiveFacts, openTrackedSource, runBudgetedFacultyEffect } from './research-shared.ts';
 
@@ -41,7 +40,9 @@ export type FacultyDraft = {
   readonly id: string; readonly input: Record<string, Json>;
   readonly representationPlan?: Readonly<{ cognitiveBottleneck: string; visualInteractiveDesign: string }>;
 };
-type RunContext = { readonly runId: string; readonly signal: AbortSignal };
+type RunContext = {
+  readonly runId: string; readonly signal: AbortSignal; readonly sources?: FacultyChildStepInput['sources'];
+};
 export type FacultyReviewPort = (step: FacultyChildStepInput, draft: FacultyDraft, ctx: RunContext) => Promise<BlindRehearsalVerdict>;
 
 async function openDraftBasis(tx: ReadTransaction, page: ReturnType<typeof parseTextbookPage>, maySend: ExternalSourceRecipient) {
@@ -125,7 +126,7 @@ export function openFacultyDraftShelf(db: Db, jobs?: DurableJobManager) {
     async retry(id: string, input: Record<string, unknown>) {
       if (!jobs) throw requestError(503, '后台复查暂不可用。');
       const found = await read(id);
-      return jobs.start('faculty_child', {
+      return schedule_agent_job.enqueue(jobs, 'faculty_child', {
         requestId: stableId('faculty-retry-draft', id, clientRequest(input.requestId)), retainedDraftId: id,
         goal: found.page.title, scopeKey: found.draft.id, cruiseKey: id, targetKind: 'textbook_page', budgetUsd: 0.5,
       });
@@ -143,7 +144,7 @@ export function openFacultyArtifacts(
   const checkActive = async (tx: ReadTransaction, signal: AbortSignal) => {
     signal.throwIfAborted();
     if (!(await enabled(tx))) throw requestError(409, '后台教研当前不可用。', 'research_disabled');
-    if (await scanForegroundActive(tx)) throw requestError(409, '正在为前台学习让路。', 'yielded_to_foreground');
+    if (await backgroundBlock(tx)) throw requestError(409, '正在为前台学习让路。', 'yielded_to_foreground');
   };
   const mandateForStep = async (tx: ReadTransaction, step: FacultyChildStepInput, recipient: ExternalSourceRecipient) => {
     if (!step.mandateId) return undefined;
@@ -157,7 +158,10 @@ export function openFacultyArtifacts(
     facts: ReadonlyMap<string, FactSnapshot>, input: Json, invoke: Parameters<typeof runBudgetedFacultyEffect<T>>[2],
   ) => runBudgetedFacultyEffect(db, {
     scope, key: ctx.runId, facts, signal: ctx.signal, purpose, budget, route, audit,
-    sourceGuard: guard, missing: unavailable, input, checkActive: tx => checkActive(tx, ctx.signal),
+    sourceGuard: guard, missing: unavailable, input, checkActive: async tx => {
+      await checkActive(tx, ctx.signal);
+      if (ctx.sources) await checkAgentSources(tx, ctx.sources);
+    },
   }, invoke);
   const runPulsed = <T>(
     task: Parameters<typeof runAuthorizedModelRoute>[0], signal: AbortSignal,
@@ -165,15 +169,13 @@ export function openFacultyArtifacts(
   ) => withActivityProgressPulse(() => runAuthorizedModelRoute(task, fn, { signal }), { signal });
 
   async function buildDraftResult(
-    runId: string, draft: Parameters<typeof buildAuthoredTextbookCommands>[0]['draft'],
-    context: Parameters<typeof buildAuthoredTextbookCommands>[0]['context'], reportedModel: string | undefined, emptyMsg: string,
+    runId: string, draft: Parameters<typeof prepareBook>[0]['draft'],
+    context: Parameters<typeof prepareBook>[0]['context'], reportedModel: string | undefined,
     representationPlan?: RepresentationResearchPlan,
   ) {
-    const { summary, commands: [page, ...edges] } = await buildAuthoredTextbookCommands({
+    const { summary, input: draftInput } = await prepareBook({
       requestId: stableId(runId), draft, purpose: 'storage', context: { ...context, learner: host.learner },
     });
-    if (!page) return { result: empty(emptyMsg) };
-    const draftInput = { ...page.input, authoredEdges: edges.map(e => e.input) } as unknown as Record<string, Json>;
     const planSummary = representationPlan
       ? { cognitiveBottleneck: representationPlan.cognitiveBottleneck, visualInteractiveDesign: representationPlan.visualInteractiveDesign }
       : undefined;
@@ -186,16 +188,20 @@ export function openFacultyArtifacts(
   const publishChildArtifact: FacultyPublishPort = (step, draft, ctx) =>
     host.lockedTx(async tx => {
       await checkActive(tx, ctx.signal);
+      if (step.sources) await checkAgentSources(tx, step.sources);
       await mandateForStep(tx, step, () => true);
-      const { page } = await checkLearnerDraftBasis(tx, guard, draft);
+      const { page, basis } = await checkLearnerDraftBasis(tx, guard, draft);
+      if (step.livingMineKind === 'emergency_card') {
+        const sticky = await scanStickyFactIds(tx);
+        if (basis.some(fact => sticky.has(fact.ref.id))) throw requestError(409, '已锁定的笔记无法自动改写。', 'basis_stale');
+      }
       const lint = lintTextbookBlocksPedagogy(page.blocks);
       if (!lint.ok) throw requestError(409, '教材交互图解未通过检查。');
       ctx.signal.throwIfAborted();
-      const receipt = await host.boundHandler([content], hooks, tx)({
-        actor: 'companion', purpose, type: 'content.createTextbookPage',
-        id: commandId(stableId('faculty-publish', draft.id)),
-        input: { ...draft.input, page: { ...page, blocks: lint.blocks } } as Json,
-      });
+      const receipt = await publishBook(
+        host.boundHandler([content], hooks, tx), purpose, commandId(stableId('faculty-publish', draft.id)),
+        { ...draft.input, page: { ...page, blocks: lint.blocks } } as Json,
+      );
       return {
         wroteFactRefs: receipt.wrote.filter(ref => ref.id === factId(draft.id)).map(ref => ({ ...ref, type: 'content.textbookPage' })),
       };
@@ -206,6 +212,7 @@ export function openFacultyArtifacts(
     const id = stableId('faculty-draft', draft.id);
     return host.lockedTx(async tx => {
       await checkActive(tx, ctx.signal);
+      if (step.sources) await checkAgentSources(tx, step.sources);
       const { basis } = await checkLearnerDraftBasis(tx, guard, draft);
       const receipt = await host.boundHandler([companion], hooks, tx)({
         actor: 'companion', purpose, type: recordBlackboardCommand, id: commandId(stableId('retain', draft.id)),
@@ -229,48 +236,45 @@ export function openFacultyArtifacts(
     }
     if (!step.targetArtifactId && step.targetKind === undefined) return empty('任务缺少可审阅的教材目标。');
     if (step.targetArtifactId && !ulidExact.test(step.targetArtifactId)) return empty('教材目标无效。');
-    const budget = facultyModelBudget(step.zeroCostOnly ? 0 : step.budgetUsd / 2, reserveSpend);
+    const budget = schedule_agent_job.budget(db, step.zeroCostOnly ? 0 : step.budgetUsd / 2, reserveSpend);
     if (step.targetKind === 'living_mine') {
       return runPulsed('authoring', ctx.signal, async (route, audit) => {
-        const { snapshots, candidate, evidence } = await host.snapshot(async tx => {
+        const { snapshots, card, overlay } = await host.snapshot(async tx => {
           await checkActive(tx, ctx.signal);
           const [{ snapshots }, stickyIds] = await Promise.all([
             loadAuthorizedRecordFlowSnapshot(tx, { purpose, maySend: route.maySend }), scanStickyFactIds(tx),
           ]);
-          return {
-            snapshots,
-            candidate: gatherCompressionCandidates(snapshots, purpose, stickyIds).find(compressionCandidateAllowed),
-            evidence: gatherReinterpretationEvidence(snapshots, purpose, stickyIds),
-          };
+          return { snapshots, ...livingMineTasks(snapshots, purpose, stickyIds) };
         });
-        if (step.livingMineKind === 'reinterpretation' || (!candidate && evidence)) {
-          if (!evidence) return { result: empty('缺少可回溯再解读的历史作答证据。') };
+        if (step.livingMineKind === 'reinterpretation' || (!card && !step.livingMineKind)) {
+          if (!overlay || step.scopeKey !== `living_mine:${overlay.input.pattern}`)
+            return { result: empty('缺少可回溯再解读的历史作答证据。') };
           const res = await runArtifactEffect(
-            'faculty-living-mine-reinterp-v1', ctx, budget, route, audit, snapshots, { pattern: evidence.pattern.id },
-            (requestId, transport) =>
-              runRetroactiveReinterpretation(evidence, { provider: route.provider, requestId, signal: ctx.signal, transport }),
+            'faculty-living-mine-reinterp-v1', ctx, budget, route, audit, snapshots, overlay.input,
+            (requestId, transport, signal) => overlay.run({ provider: route.provider, requestId, signal, transport }),
           );
-          const valid = res.proposals.filter(
-            p => p.targetLayer === 'live_overlay' && p.mutatesFrozenAttempt === false && p.preservesSticky === true,
-          );
-          const refs = valid.map(p => snapshots.get(p.attemptId)?.ref).filter((r): r is FactSnapshot['ref'] => Boolean(r))
-            .map(r => ({ id: r.id, rev: r.rev, type: 'activity.workbookAttempt' }));
+          const refs = await host.lockedTx(async tx => {
+            await checkActive(tx, ctx.signal);
+            await checkAgentSources(tx, [...agentSources(snapshots.values()), ...step.sources ?? []]);
+            const proposals = res.proposals.filter(p => snapshots.get(p.attemptId)?.purpose.includes('teaching'));
+            const saved = await saveLiveOverlays(tx, host.boundHandler([companion], hooks, tx), proposals, overlay.key, Date.now());
+            return saved.map(row => row.ref);
+          });
           return {
-            result: { summary: `回溯再解读：${evidence.pattern.label}（${valid.length} 条活外衣）`, wroteFactRefs: refs },
+            result: { summary: `回溯再解读：${overlay.evidence.pattern.label}（${refs.length} 条活外衣）`, wroteFactRefs: refs },
             ...(res.usage.reportedModel ? { servedModel: res.usage.reportedModel } : {}),
           };
         }
-        if (!candidate) return { result: empty('缺少可压缩急救卡的笔记证据。') };
-        const witnesses = authoringWitnesses(snapshots, [...candidate.noteIds, candidate.targetId]);
+        if (!card || step.scopeKey !== `living_mine:${card.input.candidate}`) return { result: empty('缺少可压缩急救卡的笔记证据。') };
+        const witnesses = authoringWitnesses(snapshots, card.ids);
         if (!witnesses.length) return { result: empty('缺少可核对的急救卡依据。') };
         const compressed = await runArtifactEffect(
-          'faculty-living-mine-card-v1', ctx, budget, route, audit, snapshots, { candidate: candidate.candidateKey },
-          (requestId, transport) =>
-            compressChapterEmergencyCard(candidate, { provider: route.provider, requestId, signal: ctx.signal, transport }),
+          'faculty-living-mine-card-v1', ctx, budget, route, audit, snapshots, card.input,
+          (requestId, transport, signal) => card.run({ provider: route.provider, requestId, signal, transport }),
         );
         return buildDraftResult(
-          ctx.runId, compressed.draft, { hasSufficientBasis: true, topic: candidate.targetTitle, witnesses },
-          compressed.usage.reportedModel, '急救卡压缩未生成可审阅稿件。',
+          card.key, compressed.draft, { ...card.context, witnesses },
+          compressed.usage.reportedModel,
         );
       });
     }
@@ -300,24 +304,24 @@ export function openFacultyArtifacts(
       try {
         const researched = await runArtifactEffect(
           'faculty-representation-research-v1', ctx, budget, route, audit, snapshots, { researchDigest },
-          (requestId, transport) => researchRepresentationWithModel({
+          (requestId, transport, signal) => researchRepresentationWithModel({
             topic, mode, sourceTitles: snippets.map(s => s.title), craftPlaybooks,
-          }, { provider: route.provider, requestId, signal: ctx.signal, transport }),
+          }, { provider: route.provider, requestId, signal, transport }),
         );
         representationPlan = researched.plan;
       } catch (err) {
-        if (ctx.signal.aborted) throw err;
+        if (ctx.signal.aborted || quietReason(err)) throw err;
       }
       const authored = await runArtifactEffect(
         'faculty-draft-v1', ctx, budget, route, audit, snapshots, { witnesses: endpointDigest(witnesses as unknown as Json) },
-        (requestId, transport) => authorTextbookWithModel({
+        (requestId, transport, signal) => authorBook({
           mode, topic, hasSufficientBasis: true, sourceSnippets: snippets, witnessFactIds: snippets.map(s => s.id),
           ...(craftPlaybooks.length ? { craftPlaybooks } : {}), ...(representationPlan ? { representationPlan } : {}),
-        }, { provider: route.provider, requestId, signal: ctx.signal, transport }),
+        }, { provider: route.provider, requestId, signal, transport }),
       );
       return buildDraftResult(
         ctx.runId, authored.draft, { topic, witnesses },
-        authored.usage.reportedModel, '模型没有生成可审阅稿件。', representationPlan,
+        authored.usage.reportedModel, representationPlan,
       );
     });
   };
@@ -354,7 +358,8 @@ export function openFacultyArtifacts(
     }
     const text = JSON.stringify(lint.blocks);
     if (text.length > 24_000) return { verdict: 'rework', findings: [], summary: '稿件超过盲审上限，请缩短。' };
-    const budget = facultyModelBudget(
+    const budget = schedule_agent_job.budget(
+      db,
       step.zeroCostOnly ? 0 : step.retainedDraftId ? step.budgetUsd : step.budgetUsd / 2, reserveSpend,
     );
     return runPulsed('assessment', ctx.signal, async (route, audit) => {
@@ -377,13 +382,13 @@ export function openFacultyArtifacts(
           draft: endpointDigest({ ...draft.input, page: { ...page, blocks: lint.blocks } } as Json),
           witnesses: endpointDigest(authoringWitnesses(facts, facts.keys()) as unknown as Json),
         },
-        (requestId, transport) => runBackgroundSkill(facultyBlindRehearsalSkill, {
+        (requestId, transport, signal) => runBackgroundSkill(facultyBlindRehearsalSkill, {
           targetArtifactId: draft.id,
           targetKind: step.targetKind === 'cheatsheet' || step.targetKind === 'living_mine' ? 'cheatsheet' : 'textbook_page',
           artifactTitle: page.title, artifactBody: text, sources,
           antiPatterns: context.antiPatterns, localRubricOverlays: context.localRubricOverlays,
           ...(draft.representationPlan ? { representationPlan: draft.representationPlan } : {}),
-        }, { provider: route.provider, requestId, signal: ctx.signal, transport }),
+        }, { provider: route.provider, requestId, signal, transport }),
       );
       return { result: reviewed.output, ...(reviewed.usage.reportedModel ? { servedModel: reviewed.usage.reportedModel } : {}) };
     });

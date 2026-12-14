@@ -10,6 +10,7 @@ import {
   type Json,
   type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
+import { agentSources, schedule_agent_job } from './schedule-agent-job.ts';
 import type { ExternalSourceGuardPort, ExternalSourceRecipient } from '../core/context.ts';
 import { RequestError, runConfirmedEndpointEffect } from '../core/endpoint-kit.ts';
 import { stableId, studioHost } from '../core/identity.ts';
@@ -119,7 +120,7 @@ export function runBudgetedFacultyEffect<T extends { readonly usage: { readonly 
     readonly sourceGuard?: ExternalSourceGuardPort;
     readonly missing: () => Error;
   },
-  invoke: (requestId: string, transport: ReturnType<ReturnType<typeof facultyModelBudget>>) => Promise<T>,
+  invoke: (requestId: string, transport: ReturnType<ReturnType<typeof facultyModelBudget>>, signal: AbortSignal) => Promise<T>,
 ) {
   // The endpoint already holds a transaction. Transport dispatches recheck in a fresh snapshot.
   const authorize = async (tx: ReadTransaction) => {
@@ -149,7 +150,11 @@ export function runBudgetedFacultyEffect<T extends { readonly usage: { readonly 
     },
     async requestId => {
       const transport = opts.budget(opts.route.provider.activeProviderId, () => studioHost(db).snapshot(authorize));
-      const output = await invoke(requestId, transport);
+      const sources = agentSources(opts.facts.values());
+      const output = await schedule_agent_job.execute(db, {
+        skillId: opts.scope, sources, signal: opts.signal, check: opts.checkActive,
+        basisDigest: stableId(JSON.stringify(sources), JSON.stringify(opts.input)),
+      }, signal => invoke(requestId, transport, signal));
       return { ...output, servedModelAudit: opts.audit(output.usage.reportedModel) };
     },
   );

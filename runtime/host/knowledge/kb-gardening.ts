@@ -776,7 +776,7 @@ export function gardeningRoutePack(db: Db, deps: GardeningHostDeps): RoutePack {
 }
 type SilentGardeningDeps = GardeningHostDeps & {
   readonly companion: LoadedModule;
-  readonly masterySnapshot: (tx: ReadTransaction, check: ExternalSourceCheck, asOf: string) => Promise<{
+  readonly masterySnapshot: (tx: DbTransaction, check: ExternalSourceCheck, asOf: string) => Promise<{
     readonly mastery: ReadonlyMap<string, { readonly status: string; readonly independentCount: number }>;
     readonly attempts: readonly { readonly conceptId: string; readonly occurredAt: string }[];
   }>;

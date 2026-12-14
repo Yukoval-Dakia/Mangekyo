@@ -1,12 +1,13 @@
+import { classifyMaintenanceEventFromChanges } from '@mangekyo/module-companion/views/maintenance-history';
 import { expect, it, vi } from 'vitest';
-import { defineModule, factId, stableId, type FactSnapshot, type Json, type Revision, type Tick } from '@mangekyo/kernel';
-import type { Db, DurableJobManager, LoadedModule, ReadTransaction } from '@mangekyo/kernel/host-api';
+import { factId, stableId, type FactSnapshot, type Json, type Revision, type Tick } from '@mangekyo/kernel';
+import type { Db, DurableJobManager, ReadTransaction } from '@mangekyo/kernel/host-api';
 import { indexRecordFlowSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { FACULTY_CHILD_JOB_KIND } from '@mangekyo/temporal';
 import { studioLearner } from '../../core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../../core/record-flow.ts';
 import { createModelCompetitionScheduler, dispatchFacultySignals } from '../faculty-signals.ts';
-import { gatherCompressionCandidates, openKnowledgeMaintenance } from '../research-maintenance.ts';
+import { gatherCompressionCandidates } from '../research-maintenance.ts';
 
 vi.mock('@mangekyo/kernel/host-api', async importOriginal => ({
   ...await importOriginal<typeof import('@mangekyo/kernel/host-api')>(),
@@ -19,27 +20,16 @@ vi.mock('../../core/record-flow.ts', async importOriginal => ({
 }));
 
 const db = { snapshot: (scope, read) => read(scope as ReadTransaction) } as Db;
-const emptyModule = (name: string): LoadedModule => ({
-  definition: defineModule({ name }), facts: new Map(), commands: new Map(), slots: new Map(), derivers: new Map(),
-});
-
 it('合并事件时保留已排队的目标，撤回不重置等待，停止后取消模型竞争', () => {
   vi.useFakeTimers();
-  const scheduleTrigger = vi.fn();
-  const maintenance = openKnowledgeMaintenance(db, {
-    activity: emptyModule('activity'), content: emptyModule('content'), carePause: { paused: async () => false }, scheduleTrigger,
-  });
   const scheduler = createModelCompetitionScheduler(db);
   const attempt = [{ kind: 'create', factType: 'activity.workbookAttempt' }];
   const revoked = [{ kind: 'retract', factType: 'activity.workbookAttempt' }];
   try {
-    expect(maintenance.notifyFactsChanged([{ kind: 'create', factType: 'activity.studyGoal' }])).toBe('goal_established');
-    expect(maintenance.notifyFactsChanged(attempt)).toBe('paper_submitted');
-    vi.advanceTimersByTime(1_999);
-    expect(maintenance.notifyFactsChanged(revoked)).toBeNull();
-    expect(scheduleTrigger).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(1);
-    expect(scheduleTrigger).toHaveBeenCalledExactlyOnceWith('goal_established');
+    expect(classifyMaintenanceEventFromChanges([...attempt, { kind: 'create', factType: 'activity.studyGoal' }]))
+      .toBe('goal_established');
+    expect(classifyMaintenanceEventFromChanges(attempt)).toBe('paper_submitted');
+    expect(classifyMaintenanceEventFromChanges(revoked)).toBeNull();
     expect(scheduler.notifyFactsChanged(revoked)).toBe(false);
     expect(scheduler.notifyFactsChanged(attempt)).toBe(true);
     scheduler.stop();
@@ -47,7 +37,6 @@ it('合并事件时保留已排队的目标，撤回不重置等待，停止后�
     expect(vi.getTimerCount()).toBe(0);
   } finally {
     scheduler.stop();
-    maintenance.dispose();
     vi.useRealTimers();
   }
 });

@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
+import { schedule_agent_job } from '../research/schedule-agent-job.ts';
 import type { Db, DeclarationSurface, DurableJobManager } from '@mangekyo/kernel/host-api';
 import {
   createClassroomWorkbookRoutePack,
@@ -192,6 +193,7 @@ export function serve(
       relationReview,
       organizer,
       ...opt('jobs', jobs),
+      ...(jobs ? { scheduleTextbook: input => schedule_agent_job.enqueue(jobs, 'textbook_generate', input) } : {}),
       ...(maintenance ? { maintenanceShelf: empty => maintenance.shelf(empty) } : {}),
     }),
     createResearchRoutePack({

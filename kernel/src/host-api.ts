@@ -77,3 +77,4 @@ export {
   type TodoSpec
 } from './work/todos.ts';
 export { indexLearningCheck } from './retrieval-store.ts';
+export { evaluateEventHook, type EventHook, type LearningEvent } from './event-hooks.ts';

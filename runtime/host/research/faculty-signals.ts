@@ -1,3 +1,5 @@
+import { agentSources, schedule_agent_job } from './schedule-agent-job.ts';
+import { acceptHook, hooks } from './event-hooks.ts';
 import { composeConceptualSurgeryPrompt, shouldActivateConceptualSurgery } from '@mangekyo/teaching/teaching-skills';
 import { FACULTY_CHILD_JOB_KIND, reportActivityProgress } from '@mangekyo/temporal';
 import {
@@ -39,7 +41,7 @@ import {
 import { openFactWith } from '../knowledge/claim-evidence.ts';
 import { openKnowledgeEdge } from '../knowledge/source-read.ts';
 import {
-  compressionCandidateAllowed, gatherCompressionCandidates, gatherReinterpretationEvidence, scanStickyFactIds,
+  livingMineTasks, scanStickyFactIds,
 } from './research-maintenance.ts';
 import { isRecord, listLiveFacts, parseLiveFacts, trySync } from './research-shared.ts';
 import { studioWorkbookEvidence } from '../knowledge/posttest-reads.ts';
@@ -62,7 +64,9 @@ export type SignalInquiryEntry = {
   readonly dedupKey: string; readonly kind: string; readonly rationale: string; readonly subjectIds?: readonly string[];
 };
 
-type WeakTopic = { readonly key: string; readonly topic: string; readonly conceptId?: string; readonly rationale: string };
+type WeakTopic = {
+  readonly wrongCount?: number; readonly key: string; readonly topic: string; readonly conceptId?: string; readonly rationale: string;
+};
 
 function surgeryPlan(parsed: OpenedMisconception['value'], title: string, competition: ModelCompetitionOutputV1) {
   const { activeModel } = projectModelCompetitionView(competition);
@@ -82,9 +86,9 @@ function practiceSignals(snap: FlowGraphSnapshot, topics: readonly WeakTopic[]) 
     if (!attempt) continue;
     const wrongCount = attempt.feedback.filter(f => f.result === 'incorrect').length;
     const title = attempt.paper.title.trim();
-    if (wrongCount >= 2 && title) {
+    if (title && wrongCount >= hooks.prep.when.minCount) {
       weakTopics.push({
-        key: `attempt-${id}`, topic: title.slice(0, 120),
+        wrongCount, key: `attempt-${id}`, topic: title.slice(0, 120),
         rationale: `最近练习中该主题出现 ${wrongCount} 道错题，建议针对性补课`,
       });
     }
@@ -155,15 +159,17 @@ export async function dispatchFacultySignals(input: {
     }
 
     const weakTopics = practiceSignals(flow.snap, topics);
-    const card = gatherCompressionCandidates(flow.snapshots, researchPurpose, stickyIds).find(compressionCandidateAllowed);
-    const pattern = gatherReinterpretationEvidence(flow.snapshots, researchPurpose, stickyIds)?.pattern;
+    const mine = livingMineTasks(flow.snapshots, researchPurpose, stickyIds);
+    const card = mine.card?.candidate;
+    const pattern = mine.overlay?.evidence.pattern;
     const livingMine = card && !dismissed.has(`lm-${card.candidateKey}`)
       ? { key: card.candidateKey, goal: `压缩考前急救卡：${card.targetTitle}`, kind: 'emergency_card' as const, targetArtifactId: card.targetId }
       : pattern && !dismissed.has(`lm-${pattern.id}`)
         ? { key: pattern.id, goal: `跨科错因回溯再解读：${pattern.label}`, kind: 'reinterpretation' as const }
         : undefined;
 
-    return { surgeries, weakTopics, activeTopics, preppedActiveCount, livingMine };
+    const sources = agentSources(flow.snapshots.values());
+    return { surgeries, weakTopics, activeTopics, preppedActiveCount, livingMine, sources };
   });
 
   for (const s of scan.surgeries.slice(0, 2)) {
@@ -184,12 +190,6 @@ export async function dispatchFacultySignals(input: {
   const { jobs } = input;
   if (!jobs || !input.allowLlmDispatch || input.signal.aborted) return out;
   const childBudget = input.zeroCostOnly ? 0 : Math.min(0.25, input.budgetUsd / 2);
-  const startUniqueJob = async (kind: string, reqId: string, payload: Record<string, unknown>) => {
-    const existing = await jobs.list({ kind }).catch(() => []);
-    if (existing.some(j => j.requestId === reqId)) return 0;
-    return jobs.start(kind, { requestId: reqId, ...payload }).then(() => 1, () => 0);
-  };
-
   if (scan.preppedActiveCount < 3) {
     const existingPreps = await jobs.list({ kind: 'classroom_prep' }).catch(() => []);
     const requestIds = new Set<string>();
@@ -199,18 +199,21 @@ export async function dispatchFacultySignals(input: {
     }
     const chosen = scan.weakTopics.find(c => !dismissed.has(`classroom-prep:${c.key}`) &&
       !scan.activeTopics.has(normTopic(c.topic)) && !requestIds.has(stableId('faculty-cls-prep', c.key)));
-    if (chosen) {
-      out.classroomPrepDispatched = await jobs.start('classroom_prep', {
+    const action = chosen?.wrongCount === undefined ? undefined : await host.lockedTx(tx =>
+      tx.withLearnerWrite(tick => acceptHook(tx, tick, hooks.prep, 'attempt.submitted', chosen.wrongCount!, Date.now())));
+    if (chosen && (chosen.wrongCount === undefined || (action?.kind === 'schedule_agent_job' && action.skillId === 'classroom-prep'))) {
+      out.classroomPrepDispatched = await schedule_agent_job.enqueue(jobs, 'classroom_prep', {
         requestId: stableId('faculty-cls-prep', chosen.key), topic: chosen.topic, minutes: 20,
         ...(chosen.conceptId ? { conceptId: chosen.conceptId } : {}),
-        rationale: chosen.rationale, backgroundCruise: true, budgetUsd: childBudget,
+        sources: scan.sources, rationale: chosen.rationale, backgroundCruise: true, budgetUsd: childBudget,
       }).then(() => 1, () => 0);
     }
   }
 
   if (scan.livingMine) {
     const { key, goal, kind } = scan.livingMine;
-    out.livingMineDispatched = await startUniqueJob(FACULTY_CHILD_JOB_KIND, stableId('faculty-lm', `lm-${key}`), {
+    out.livingMineDispatched = await schedule_agent_job.enqueueOnce(jobs, FACULTY_CHILD_JOB_KIND, {
+      sources: scan.sources, requestId: stableId('faculty-lm', `lm-${key}`),
       goal, scopeKey: `living_mine:${key}`, budgetUsd: childBudget, cruiseKey: input.cruiseKey,
       targetKind: 'living_mine', livingMineKind: kind, needsBlindReview: kind === 'emergency_card',
       ...(kind === 'emergency_card' ? { targetArtifactId: scan.livingMine.targetArtifactId } : {}),
