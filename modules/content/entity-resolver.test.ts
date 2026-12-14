@@ -45,3 +45,35 @@ it('MAN-109 · 板书提要可匹配别名，多个候选无法消歧时不挂�
   expect(resolveBoardTopic(['比较等差数列和等比数列的公差与公比'], catalog)).toBeUndefined();
   expect(resolveBoardTopic(['级数求和'], catalog)).toBeUndefined();
 });
+
+const boardHints = [
+  '电磁感应·双杆模型（动量守恒、能量守恒与电荷量推导）', '电磁感应双杆模型课堂板书', '安培力与动量守恒',
+];
+const concept = (tail: string, title: string) => ({ id: entity(tail, title).id, title });
+const rods = concept('01', '双杆模型的电路、安培力与运动分析');
+const mechanics = concept('02', '牛顿第二定律的运动分析');
+const immunity = concept('03', '体液免疫与二次免疫');
+
+it('MAN-346 · 复合板书标题命中唯一核心主题，规范名与别名使用同一规则', () => {
+  expect(resolveBoardTopic(boardHints, [mechanics, rods, immunity])).toBe(rods.id);
+  const alias = { ...rods, title: '导轨问题', aliases: [rods.title] };
+  expect(resolveBoardTopic(boardHints.slice(0, 1), [alias, immunity])).toBe(rods.id);
+});
+
+it('MAN-346 · 共享核心主题时单个次要短语不足以消歧，重复提示不加分', () => {
+  const other = concept('04', '双杆模型的能量与动量推导');
+  expect(resolveBoardTopic(boardHints, [rods, other])).toBeUndefined();
+  expect(resolveBoardTopic([...boardHints, '安培力', '安培力'], [other, rods])).toBeUndefined();
+  expect(resolveBoardTopic([...boardHints, rods.title, immunity.title], [rods, immunity])).toBeUndefined();
+});
+
+it('MAN-346 · 两条独立的额外证据足以区分同一主题下的概念', () => {
+  const distinct = concept('04', '双杆模型：动量守恒（能量守恒）');
+  expect(resolveBoardTopic(boardHints.slice(0, 1), [rods, distinct])).toBe(distinct.id);
+});
+
+it('MAN-346 · 仅共享泛词或单个三字片段不挂接', () => {
+  const catalog = [mechanics, { ...immunity, title: '体液免疫的综合应用' }];
+  expect(resolveBoardTopic(['运动分析与综合应用', '课堂板书'], catalog)).toBeUndefined();
+  expect(resolveBoardTopic(['磁场中的安培力'], [rods])).toBeUndefined();
+});

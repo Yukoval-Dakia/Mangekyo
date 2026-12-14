@@ -9,7 +9,7 @@ import {
   intakeLimits, pageExtractionStatuses, photoPages, text,
 } from '../facts/intake/extraction.ts';
 import {
-  localBoardArtifact, renderStructuredPaperMarkdown, structuredPaperToDrafts, visionOcrSupports, type PaperArtifact,
+  boardAnnotations, localBoardArtifact, renderStructuredPaperMarkdown, structuredPaperToDrafts, visionOcrSupports, type PaperArtifact,
   type StructuredPaperDraftQuestion, type StructuredPaperDrafts, type StructuredPaperOcr,
 } from './vision-paper-ocr.ts';
 
@@ -333,12 +333,18 @@ export function failedVisionExtraction(error: string, method: 'vision_llm' | 'vi
   }));
 }
 
-export const completeVisionExtraction = (ocr: StructuredPaperOcr, pages: number | null = null): IntakeExtraction =>
-  compact({
+function paperForStorage(input: StructuredPaperOcr) {
+  return input.artifactKind === 'board_or_notes' ? { ...input, ...boardAnnotations(input) } : input;
+}
+
+export function completeVisionExtraction(input: StructuredPaperOcr, pages: number | null = null): IntakeExtraction {
+  const ocr = paperForStorage(input);
+  return compact({
     ...buildTextExtraction('vision_llm', renderStructuredPaperMarkdown(ocr), pages, ocr.warnings,
       () => failedVisionExtraction('视觉模型没有返回可用正文。'), { stage: 'ready', drafts: structuredPaperToDrafts(ocr) }),
     artifactKind: ocr.artifactKind, spatialAnchors: ocr.spatialAnchors,
   });
+}
 
 export function fallbackVisionExtraction(local: MultiPageVisionLocalInput, fallbackReason: string): IntakeExtraction {
   const notice = sanitizeText(fallbackReason, 500) || '视觉识别不可用，已改用本地识别。';
@@ -433,7 +439,7 @@ function visionPage(item: MultiPageVisionOutcomeInput, title: string) {
     };
     return { extraction, questions: [] };
   }
-  const { ocr } = item;
+  const ocr = paperForStorage(item.ocr);
   const rendered = renderStructuredPaperMarkdown(ocr);
   if (!rendered.trim() || !rendered.isWellFormed() || rendered.includes('\0')) {
     return { extraction: failedPageExtraction(page, kind, '视觉模型没有返回可用正文。'), questions: [] };
@@ -476,7 +482,7 @@ export function completeMultiPageVisionExtraction(
       retry.push(`第 ${page} 页`);
       return extraction;
     }
-    if (item.kind === 'vision_llm') collectedWarnings.push(...item.ocr.warnings.map(warning => `第 ${page} 页：${warning}`));
+    if (item.kind === 'vision_llm') collectedWarnings.push(...extraction.warnings.map(warning => `第 ${page} 页：${warning}`));
     paperTitle ??= extraction.paperTitle ?? null;
     subject ??= extraction.subject ?? null;
     chapterTitle ??= extraction.chapterTitle ?? undefined;

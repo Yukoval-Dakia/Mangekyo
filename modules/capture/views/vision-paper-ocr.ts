@@ -253,13 +253,50 @@ function parseQuestionCore(row: Record<string, unknown>, stored: boolean, index:
     unclearSegments: cleanList(row.unclearSegments, '模糊提示', noteLimit, 12), conceptTags: tags.length ? tags : undefined,
   });
 }
+const boardFields = /\b(?:spatialAnchors|artifactKind|freeformText|pageNote|redInk|studentAnswer|bbox|board_or_notes|exam_sheet)\b/i;
+const boardMetaFields = /\b(?:paperTitle|chapterTitle|chapterId|schoolScene|paperPageRoute|chapterSequence|conceptTags|questionType)\b/i;
+const commonFields = /\b(?:questions|items|drafts|warnings|summary|emphasis|parts|options)\b(?!\s*\()/gi;
+const fieldContext = /(?:字段|留空|置空|空值|未填|未生成|未提供|不适用|省略|填入|设为|\[\]|\b(?:json|null|empty|omitted)\b|(?:均|都|皆)?为空)/i;
+const bareEmptyMeta = /^(?:故|所以|因此|其中)?\s*(?:(?:json|schema|输出|返回|识别|题目|题卡|作答)\s*)?(?:数组|字段)\s*(?:均|都)?(?:为?空|留空|置空)[。；;，,\s]*$/iu;
+
+function isBoardAnnotation(clause: string) {
+  if (boardFields.test(clause) || boardMetaFields.test(clause)) return true;
+  if (bareEmptyMeta.test(clause.trim())) return true;
+  // questions、items 等也会出现在英语或编程板书中，只过滤明确的字段空值/元信息说明或孤立键名。
+  const rest = clause.replace(commonFields, '');
+  if (rest === clause) return false;
+  return fieldContext.test(clause) || !/[a-z\p{Script=Han}]/iu.test(rest.replace(/故|所以|因此|与|及|和|或|均|为|无|不含|没有/gu, ''));
+}
+
+export function boardText(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const lines = value.split('\n').map(raw => {
+    const line = raw.replace(/[（(]([^（）()]+)[）)]/gu, (part, inner: string) => isBoardAnnotation(inner) ? '' : part);
+    const clauses = line.split(/(?<=[，,；;。！？])|(?<=\.)(?=\s)/u);
+    const kept = clauses.filter(clause => !isBoardAnnotation(clause));
+    if (kept.length === clauses.length) return line;
+    return kept.join('').trim().replace(/[，,；;]$/u, '');
+  });
+  const result = lines.join('\n');
+  if (result === value) return value;
+  return result.trim().replace(/\n---$/u, '').trimEnd() || null;
+}
+
+export function boardAnnotations(source: Pick<StructuredPaperOcr, 'warnings' | 'spatialAnchors'>) {
+  const warnings = source.warnings.map(boardText).filter(w => w !== null);
+  const spatialAnchors = source.spatialAnchors?.map(({ emphasis, ...anchor }) => compact({
+    ...anchor, summary: boardText(anchor.summary) ?? '课堂笔记', emphasis: boardText(emphasis) ?? undefined,
+  }));
+  return compact({ warnings, spatialAnchors });
+}
+
 // Bind page numbers and identifiers locally. A model cannot point a crop at another page.
 function boardAnchors(raw: unknown, fallback: string): SpatialAnchor[] {
   const anchors = (Array.isArray(raw) ? raw.slice(0, 12) : []).flatMap((item, index) => {
     const row = rec(item);
     const bbox = paperBox(row?.bbox);
-    const summary = clean(row?.summary, 240);
-    const emphasis = clean(row?.emphasis, 40);
+    const summary = boardText(clean(row?.summary, 240));
+    const emphasis = boardText(clean(row?.emphasis, 40));
     return bbox && summary ? [{ id: 'board-1-' + index, page: 1, bbox, summary, ...(emphasis && { emphasis }) }] : [];
   });
   return anchors.length ? anchors : [{ id: 'board-1-0', page: 1, bbox: [0, 0, 1000, 1000], summary: fallback }];
@@ -294,13 +331,16 @@ export function parseStructuredPaperOcr(raw: unknown): StructuredPaperOcr {
   ));
   const numbered = Array.isArray(row.questions) && row.questions.some(q => clean(rec(q)?.number, labelLimit));
   if (row.artifactKind === 'board_or_notes' || (!numbered && scene.schoolScene === 'blackboard')) {
-    const paperTitle = clean(row.paperTitle, titleLimit);
-    const summary = scene.chapterTitle ?? clean(row.freeformText, 240) ?? paperTitle ?? '课堂笔记';
+    const paperTitle = boardText(clean(row.paperTitle, titleLimit));
+    const chapterTitle = boardText(scene.chapterTitle) ?? undefined;
+    const chapterId = boardText(scene.chapterId) ?? undefined;
+    const summary = chapterTitle ?? boardText(clean(row.freeformText, 240)) ?? paperTitle ?? '课堂笔记';
     const spatialAnchors = boardAnchors(row.spatialAnchors, summary);
+    const warnings = cleanList(row.warnings, '识别提示', noteLimit).map(boardText).filter(w => w !== null);
     return {
       version: visionPaperOcrVersion, artifactKind: 'board_or_notes', spatialAnchors, paperTitle,
-      subject: clean(row.subject, labelLimit), pageNote: null, questions: [], ...scene, schoolScene: 'blackboard',
-      freeformText: spatialAnchors.map(a => a.summary).join('\n'), warnings: cleanList(row.warnings, '识别提示', noteLimit),
+      subject: boardText(clean(row.subject, labelLimit)), pageNote: null, questions: [], ...compact({ ...scene, chapterTitle, chapterId }),
+      schoolScene: 'blackboard', freeformText: spatialAnchors.map(a => a.summary).join('\n'), warnings,
     };
   }
   if (row.questions != null && (!Array.isArray(row.questions) || row.questions.length > maxQuestions)) fail('题目数量超过上限。');
@@ -332,7 +372,13 @@ function renderAnnotations(lines: string[], studentAnswer?: StructuredPaperStude
   ];
   lines.push(`**红笔批改**：${parts.join('；')}`, '');
 }
-export function renderStructuredPaperMarkdown(ocr: StructuredPaperOcr): string {
+export function renderStructuredPaperMarkdown(input: StructuredPaperOcr): string {
+  const ocr = input.artifactKind === 'board_or_notes' ? {
+    ...input, paperTitle: boardText(input.paperTitle), subject: boardText(input.subject), chapterTitle: boardText(input.chapterTitle),
+    pageNote: boardText(input.pageNote), freeformText: boardText(input.freeformText),
+    warnings: input.warnings.map(boardText).filter(w => w !== null),
+    questions: [], paperPageRoute: undefined, chapterSequence: undefined,
+  } : input;
   const fallback = ocr.artifactKind === 'board_or_notes' ? '课堂板书与笔记' : '拍照试卷';
   const lines: string[] = ['# ' + (ocr.paperTitle ?? fallback), ''];
   const meta = [ocr.subject && `科目：${ocr.subject}`, ocr.chapterTitle && `章节：${ocr.chapterTitle}`, ocr.pageNote].filter(Boolean);
@@ -408,6 +454,8 @@ export function buildVisionPaperOcrPrompt(options?: {
   const systemPrompt = [
     '先判定顶层 artifactKind。无答卷题号结构的黑板板书、手写课堂笔记、老师板演推导为 board_or_notes，否则为 exam_sheet。',
     '板书笔记只给 chapterTitle（对应概念或章名）、questions:[]、items:[] 和 spatialAnchors 数组，不按试卷拆题、不全文转写。',
+    'board_or_notes 的 warnings、pageNote、freeformText 与 spatialAnchors[].summary 只写面向学习者的自然中文，保留原有公式和术语。',
+    '严禁在正文和备注中提及 questions、items、spatialAnchors、artifactKind、freeformText、pageNote 等字段名或解释数组为空。',
     '每个锚点含 bbox（左上右下，0–1000 整数）、summary（一句要点）、可选 emphasis（红笔、星号、公式或图示），最多 12 处。',
     '你是校内纸质材料与试卷结构化OCR引擎。只做忠实文字、公式与手写转写，严禁解题、推导计算或判断学生选项对错；只输出严格JSON，禁Markdown围栏。',
     '仅 exam_sheet 按以下结构转写，同时返回顶层 artifactKind。',
@@ -420,6 +468,9 @@ export function buildVisionPaperOcrPrompt(options?: {
   const pageHint = pg && tot && Number.isSafeInteger(pg) && Number.isSafeInteger(tot) && tot > 1
     ? `页码位置：第 ${pg} / ${tot} 页（保留原卷题号，不编造其他页）` : '';
   const tail = [fn && `文件名：${fn}`, th && `标题提示：${th}`, pageHint, rm && `红笔说明：${rm}`].filter(Boolean);
-  const userPrompt = ['请完整识别这张照片（试卷/黑板/作业单/教材目录）并直接输出JSON；严禁解题或判对错。', ...tail].join('\n');
+  const userPrompt = [
+    '请完整识别这张照片（试卷/黑板/作业单/教材目录）并直接输出JSON；严禁解题或判对错。',
+    '板书摘要与提示只写给学习者看，不提 JSON 字段名，不解释空数组。', ...tail,
+  ].join('\n');
   return { systemPrompt, userPrompt };
 }
