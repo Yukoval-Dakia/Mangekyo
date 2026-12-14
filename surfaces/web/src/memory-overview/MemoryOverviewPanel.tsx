@@ -161,34 +161,48 @@ function CalibrationScorecardCard({
   report, calibration,
 }: { report: RetentionComparisonReport | null | undefined; calibration: CalibrationSummary }) {
   const summary = summarizeCalibrationScorecard(report, calibration);
-  const metrics = [
-    summary.ecePct !== null ? `校准偏差 ECE ${summary.ecePct}%` : '',
-    summary.brier !== null ? `Brier ${summary.brier}` : '',
-  ].filter(Boolean);
+  if (summary.state === 'empty') return null;
   return (
     <SurfaceCard as="section" className="mn-cal-card" aria-labelledby="mn-cal-title">
       <div className="mn-section-head">
-        <div><h2 id="mn-cal-title">AI 预测校准成绩单</h2><p className="mn-sub">{summary.headline}</p></div>
-        {summary.sampleCount > 0 && <Chip tone="sage">{summary.sampleCount} 次独立复测对账</Chip>}
+        <h2 id="mn-cal-title">AI 预测核对</h2>
       </div>
-      {summary.bars.length > 0 && (
-        <ul className="mn-cal-bars" aria-label="预测把握与实际正确率对照">
-          {summary.bars.map(bar => (
-            <li key={bar.label} className="mn-cal-row">
-              <span className="mn-cal-label">{bar.label}（{bar.count}次）</span>
-              <div className="mn-cal-tracks">
-                {([['pred', '系统预测', bar.predictedPct], ['obs', '实际做对', bar.observedPct]] as const).map(([cls, lbl, pct]) => (
-                  <div key={cls} className="mn-cal-track">
-                    <span className={`mn-cal-bar-${cls}`} style={{ width: `${pct}%` }} />
-                    <span className="mn-cal-val">{lbl} {pct}%</span>
-                  </div>
-                ))}
-              </div>
-            </li>
-          ))}
-        </ul>
+      {summary.state === 'reconciled_only' && (
+        <p className="mn-sub">预测命中 {summary.confirmed} 次，落空 {summary.missed} 次。</p>
       )}
-      {metrics.length > 0 && <p className="mn-muted">{metrics.join(' · ')}（越接近 0 代表系统自我评估越诚实）</p>}
+      {summary.state === 'counts' && (
+        <p className="mn-sub">共核对 {summary.sampleCount} 次预测，实际答对 {summary.correct} 次。</p>
+      )}
+      {summary.state === 'ready' && <>
+        <p className="mn-sub">
+          这 {summary.sampleCount} 次作答中，AI 预测的平均答对概率为 {summary.meanPredictedPct}%，实际正确率为 {summary.observedRatePct}%。
+        </p>
+        <details>
+          <summary>预测分档与说明<span className="mn-chevron"><Icon name="chevron" /></span></summary>
+          <ul className="mn-cal-bars" aria-label="按当时预测的答对概率分档">
+            {summary.bars.map(bar => (
+              <li key={bar.label} className="mn-cal-row">
+                <span className="mn-cal-label">{bar.label}（{bar.count} 次）</span>
+                <div className="mn-cal-tracks">
+                  {([['pred', '平均预测', bar.predicted], ['obs', '实际正确率', bar.observed]] as const).map(([cls, lbl, rate]) => (
+                    <div key={cls} className="mn-cal-track">
+                      <span className={`mn-cal-bar-${cls}`} style={{ width: `${rate * 100}%` }} />
+                      <span className="mn-cal-val">{lbl} {Math.round(rate * 100)}%</span>
+                    </div>
+                  ))}
+                </div>
+              </li>
+            ))}
+          </ul>
+          <p className="mn-muted">只统计本次报告中有原始预测概率和独立作答结果的记录，每次作答权重相同。</p>
+          {summary.ecePct !== null && (
+            <p className="mn-muted">校准偏差（ECE）为 {summary.ecePct} 个百分点。先算各档平均预测与实际正确率的绝对差，再按各档次数加权平均。</p>
+          )}
+          {summary.brier !== null && (
+            <p className="mn-muted">概率预测误差（Brier）为 {summary.brier}。将每次预测概率与实际结果（对为 1，错为 0）的差平方后取平均。</p>
+          )}
+        </details>
+      </>}
     </SurfaceCard>
   );
 }

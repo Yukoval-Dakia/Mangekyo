@@ -211,12 +211,22 @@ function sanitizeAnthology(raw: unknown): ThresholdAnthologyView | undefined {
   return { asOf: str(raw.asOf), totalEntries: quarters.reduce((n, q) => n + q.entries.length, 0), quarters };
 }
 
+const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+const isRate = (v: unknown): v is number => typeof v === 'number' && v >= 0 && v <= 1;
+
+// 核对总数还包含未判定的记录，不能用它倒推落空次数。
+function reconciliationCounts({ status, confirmed, missed, totalReconciliations }: Record<string, unknown>) {
+  if (status !== 'available' || !isCount(confirmed) || !isCount(missed)) return null;
+  const n = confirmed + missed;
+  const total = totalReconciliations ?? n;
+  return isCount(total) && n > 0 && n <= total ? { confirmed, missed, totalReconciliations: total } : null;
+}
+
 export function normalizeOverview(value: unknown): MemoryOverviewResponse {
   if (!isRecord(value)) throw new Error('记忆总览格式无效。');
   const cal = isRecord(value.calibration) ? value.calibration : {};
   const recentCal = asArray<CalibrationSummary['recent'][number]>(cal.recent);
-  const total = Number.isSafeInteger(cal.totalReconciliations) ? Number(cal.totalReconciliations) : recentCal.length;
-  const confirmed = Number.isSafeInteger(cal.confirmed) ? Number(cal.confirmed) : recentCal.filter(r => r.status === 'confirmed').length;
+  const counts = reconciliationCounts(cal);
   const rawG = isRecord(value.gardening) ? value.gardening : null;
   const gardening: GardeningHealth | undefined = rawG ? {
     hotCount: num(rawG.hotCount), weeklyCount: num(rawG.weeklyCount), pendingConflicts: num(rawG.pendingConflicts),
@@ -229,10 +239,9 @@ export function normalizeOverview(value: unknown): MemoryOverviewResponse {
     asOf: str(value.asOf) || new Date().toISOString(),
     carePaused: typeof value.carePaused === 'boolean' ? value.carePaused : undefined,
     calmShieldActive: typeof value.calmShieldActive === 'boolean' ? value.calmShieldActive : undefined,
-    calibration: {
-      status: cal.status === 'available' ? 'available' : 'unknown', totalReconciliations: total, confirmed,
-      missed: Number.isSafeInteger(cal.missed) ? Number(cal.missed) : Math.max(0, total - confirmed), recent: recentCal,
-    },
+    calibration: counts
+      ? { status: 'available', ...counts, recent: recentCal }
+      : { status: 'unknown', totalReconciliations: 0, confirmed: 0, missed: 0, recent: recentCal },
     lanes: isRecord(value.lanes) ? { rules: asArray(value.lanes.rules), playbooks: asArray<Playbook>(value.lanes.playbooks) } : undefined,
     memoryNetwork: sanitizeNetwork(value.memoryNetwork),
     gardening,
@@ -267,67 +276,49 @@ export const fetchMemoryOverview = async (path = '/memory/overview', signal?: Ab
 export async function fetchRetentionComparisons(path = '/retention/comparisons'): Promise<RetentionComparisonReport | null> {
   try {
     const raw = await api<unknown>(path, { cache: 'no-store' });
-    if (!isRecord(raw)) return null;
-    const card = (v: unknown) => {
-      const r = isRecord(v) ? v : {};
-      return {
-        eligible: num(r.eligible), scored: num(r.scored),
-        brier: finiteNum(r.brier), calibrationError: finiteNum(r.calibrationError),
-      };
-    };
+    if (!isRecord(raw) || !isRecord(raw.recorded)) return null;
+    const { eligible, scored, brier, calibrationError } = raw.recorded;
+    if (!isCount(eligible) || !isCount(scored)) return null;
     return {
-      verdict: str(raw.verdict, 'insufficient_sample'), verdictReason: str(raw.verdictReason),
+      recorded: { eligible, scored, brier: finiteNum(brier), calibrationError: finiteNum(calibrationError) },
       calibrationCurve: asArray<CalibrationCurveBinView>(raw.calibrationCurve).filter(b => isRecord(b) && typeof b.label === 'string'),
-      nextEvidenceNeeded: num(raw.nextEvidenceNeeded), recorded: card(raw.recorded), shadow: card(raw.shadow),
     };
   } catch {
     return null;
   }
 }
 
-export type CalibrationScorecardSummary = {
-  state: 'ready' | 'reconciled_only' | 'empty'; headline: string; sampleCount: number;
-  meanPredictedPct: number | null; observedRatePct: number | null; ecePct: number | null; brier: number | null;
-  bars: readonly { label: string; predictedPct: number; observedPct: number; count: number }[];
-};
+// 只描述本次报告覆盖的原预测。历史摘要和成对交集均以 recorded.scored 为分母，评选结论不代表样本量。
+const MIN_CALIBRATION_SAMPLES = 20;
 
 export function summarizeCalibrationScorecard(
   report: RetentionComparisonReport | null | undefined,
   fallback?: CalibrationSummary,
-): CalibrationScorecardSummary {
-  const bins = report?.calibrationCurve ?? [];
-  const useRec = bins.some(b => b.recordedCount > 0 && b.recordedMeanPredicted !== null && b.recordedObservedRate !== null);
-  const bars = bins.flatMap(b => {
-    const [count, pred, obs] = useRec
-      ? [b.recordedCount, b.recordedMeanPredicted, b.recordedObservedRate]
-      : [b.shadowCount, b.shadowMeanPredicted, b.shadowObservedRate];
-    return count && pred !== null && obs !== null
-      ? [{ label: b.label, predictedPct: Math.round(pred * 100), observedPct: Math.round(obs * 100), count }] : [];
+) {
+  const bars = (report?.calibrationCurve ?? []).flatMap(bin => {
+    const { recordedCount: count, recordedMeanPredicted: predicted, recordedObservedRate: observed } = bin;
+    return isCount(count) && count > 0 && isRate(predicted) && isRate(observed)
+      ? [{ label: bin.label, count, predicted, observed }] : [];
   });
-  const totalCount = bars.reduce((sum, b) => sum + b.count, 0);
-  if (totalCount > 0) {
-    const meanPredictedPct = Math.round(bars.reduce((s, b) => s + b.predictedPct * b.count, 0) / totalCount);
-    const observedRatePct = Math.round(bars.reduce((s, b) => s + b.observedPct * b.count, 0) / totalCount);
-    const card = useRec ? report?.recorded : report?.shadow;
+  const sampleCount = bars.reduce((sum, b) => sum + b.count, 0);
+  const card = report?.recorded;
+  if (sampleCount > 0 && sampleCount === card?.scored && sampleCount <= card.eligible) {
+    const correct = bars.reduce((sum, b) => sum + b.observed * b.count, 0);
+    if (sampleCount < MIN_CALIBRATION_SAMPLES) {
+      return { state: 'counts', sampleCount, correct: Math.round(correct) } as const;
+    }
+    const predicted = bars.reduce((sum, b) => sum + b.predicted * b.count, 0);
     return {
-      state: 'ready', sampleCount: totalCount, meanPredictedPct, observedRatePct, bars,
-      headline: `过去一段时间，系统说有 ${meanPredictedPct}% 把握的地方，你实际做对了 ${observedRatePct}%。`,
-      ecePct: card?.calibrationError != null ? Number((card.calibrationError * 100).toFixed(1)) : null,
-      brier: card?.brier != null ? Number(card.brier.toFixed(3)) : null,
-    };
+      state: 'ready', sampleCount, bars,
+      meanPredictedPct: Math.round(predicted * 100 / sampleCount),
+      observedRatePct: Math.round(correct * 100 / sampleCount),
+      ecePct: isRate(card.calibrationError) ? Number((card.calibrationError * 100).toFixed(1)) : null,
+      brier: isRate(card.brier) ? Number(card.brier.toFixed(3)) : null,
+    } as const;
   }
-  const n = fallback?.status === 'available' ? fallback.confirmed + fallback.missed : 0;
-  if (n > 0 && fallback) {
-    const hitPct = Math.round((fallback.confirmed / n) * 100);
-    return {
-      state: 'reconciled_only', sampleCount: n, meanPredictedPct: null, observedRatePct: hitPct, ecePct: null, brier: null, bars: [],
-      headline: `过去 ${n} 次独立复测对账中，系统判断命中 ${fallback.confirmed} 次（${hitPct}%），落空 ${fallback.missed} 次。`,
-    };
-  }
-  return {
-    state: 'empty', sampleCount: 0, meanPredictedPct: null, observedRatePct: null, ecePct: null, brier: null, bars: [],
-    headline: '做完几轮复测后，这里会公开我预测得准不准。',
-  };
+  const counts = fallback && reconciliationCounts(fallback);
+  if (counts) return { state: 'reconciled_only', confirmed: counts.confirmed, missed: counts.missed } as const;
+  return { state: 'empty' } as const;
 }
 
 export async function runActionSpec(spec: MemoryActionSpec): Promise<unknown> {
