@@ -2,12 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, formatLearnerError, remember } from '../api';
 import { observedDeletionWatermark, recordNewSubmission, synchronizeDeletion } from '../deletion-watermark';
 import { Icon } from '../icons';
-import { readGuardedValue, subscribeQueueChanged, writeGuardedValue } from '../offline/client-store';
-import { beginBookmarkSave, cancelBookmarkSave, removeBookmark, saveBookmark } from '../offline/commute-bookmarks';
+import { readGuardedValue, subscribeQueueChanged } from '../offline/client-store';
+import {
+  beginBookmarkSave, briefingKey, cacheBriefing, cancelBookmarkSave, expiredKey, hasExpiredRequest, removeBookmark, saveBookmark,
+} from '../offline/commute-bookmarks';
 import type { OutboxReplayEvent } from '../offline/offline-outbox';
 import { cloudAudioPlayer, offlineCommuteExpiry, saveOfflineCommute } from '../shared/cloud-tts';
 import {
-  commuteBookmarksKey, commuteClips, confirmsBookmark, withoutPersonalReveal,
+  bookmarkQueueId, commuteBookmarksKey, commuteClips, confirmsBookmark, withoutPersonalReveal,
   type CommuteBookmark, type CommuteBookmarkRequest, type CommuteClip, type CommuteMode,
 } from '../shared/commute-audio';
 import { Banner, Button, Chip, Disclosure, SurfaceCard } from '../ui';
@@ -49,7 +51,7 @@ export async function persistCommuteBookmark(
       return { status: 'saved', title, noteId: saved.id, localChanged };
     } catch (error) {
       if (error instanceof ApiError || observedDeletionWatermark() !== request.deletionWatermark) {
-        await cancelBookmarkSave(request, token).catch(() => {});
+        await cancelBookmarkSave(request, token, error instanceof ApiError && error.status === 410).catch(() => {});
         throw error;
       }
     }
@@ -58,7 +60,12 @@ export async function persistCommuteBookmark(
   return { status: 'queued', title, localChanged };
 }
 
-const commuteEpisode = (data: CommuteAudioBriefing, timeZone: string) => `${data.version}:${timeZone}:${data.segments[0]?.segmentId ?? ''}`;
+// 即使段名和声音相同，新依据也不能复用旧授权下载的音频。
+const commuteEpisode = (data: CommuteAudioBriefing, timeZone: string) =>
+  [data.version, timeZone, ...data.segments.map(({ segmentId }) => {
+    const request = data.bookmarks?.[segmentId];
+    return request ? bookmarkQueueId(request) : segmentId;
+  })].join(':');
 const fetchCommuteAudio = (timeZone: string, signal: AbortSignal) =>
   api<CommuteAudioBriefing>(`/today/commute-audio?timeZone=${encodeURIComponent(timeZone)}`, { signal, cache: 'no-store' });
 
@@ -105,9 +112,15 @@ export function TodayCommuteAudio({
   const [ttsNotice, setTtsNotice] = useState<TtsNotice>({ text: '', unconfigured: false });
 
   const bookmarksKey = commuteBookmarksKey(timeZone, generation);
-  const briefingKey = `commute-briefing:${timeZone}:${generation}`;
-  const cacheBriefing = (data: CommuteAudioBriefing) =>
-    writeGuardedValue(briefingKey, { ...data, segments: data.segments.map(withoutPersonalReveal) }, generation);
+  const [expired, setExpired] = useState(false);
+  const denied = useRef(new Set<string>());
+  const deniedKey = expiredKey(timeZone, generation);
+  const acceptBriefing = async (data: CommuteAudioBriefing, signal: AbortSignal) => {
+    if (hasExpiredRequest(data, [...denied.current])) return false;
+    const copy = { ...data, segments: data.segments.map(withoutPersonalReveal) };
+    const accepted = await cacheBriefing(timeZone, generation, copy, signal).catch(() => true);
+    return accepted && !hasExpiredRequest(data, [...denied.current]);
+  };
   const loadAbort = useRef<AbortController | null>(null);
   const saveAbort = useRef<AbortController | null>(null);
   const playSequence = useRef(0);
@@ -122,12 +135,41 @@ export function TodayCommuteAudio({
     setPaused(nextPaused);
   }, []);
 
+  const stopSpeech = useCallback(() => {
+    playSequence.current += 1;
+    cloudAudioPlayer.stop();
+    notifyTts('');
+    setPrompting(false);
+    setPlayingIdx(null);
+    setPaused(false);
+  }, []);
+
+  const invalidate = useCallback((ids: readonly string[]) => {
+    for (const id of ids) denied.current.add(id);
+    const current = liveRef.current.briefing;
+    if (!current || !hasExpiredRequest(current, ids)) return;
+    liveRef.current.briefing = null;
+    if (liveRef.current.playingIdx !== null) stopSpeech();
+    else notifyTts('');
+    loadAbort.current?.abort();
+    loadAbort.current = null;
+    saveAbort.current?.abort();
+    saveAbort.current = null;
+    setBriefing(null);
+    setExpired(true);
+    setBookmarkToast('');
+    patchAudio({ loading: false, savingOffline: false, saveError: '', savedUntil: 0, error: '' });
+  }, [stopSpeech]);
+
   useEffect(() => {
     let revision = 0;
     remember('commute-bookmarks', null);
     remember('commute-briefing-cache', null);
     const refresh = () => {
       const expected = ++revision;
+      void readGuardedValue<string[]>(deniedKey, generation).then(ids => {
+        if (ids && revision === expected && observedDeletionWatermark() === generation) invalidate(ids);
+      }).catch(() => {});
       void readGuardedValue<CommuteBookmark[]>(bookmarksKey, generation).then(items => {
         if (revision === expected && observedDeletionWatermark() === generation) setBookmarks(items ?? []);
       }).catch(() => {});
@@ -135,10 +177,11 @@ export function TodayCommuteAudio({
     const unsubscribe = subscribeQueueChanged(detail => {
       refresh();
       const event = detail as OutboxReplayEvent | null;
-      if (event?.commandKind !== 'commute-bookmark') return;
+      if (event?.commandKind !== 'commute-bookmark' || (event.timeZone && event.timeZone !== timeZone)) return;
+      if (event.result === 'expired') return invalidate([event.queueId]);
       if (!liveRef.current.bookmarks.some(b => b.queueId === event.queueId && b.persisted === 'queued')) return;
       setBookmarkToast({
-        saved: '通勤书签已同步到整理夹。', expired: '这段串讲已失效，请重新打开。',
+        saved: '通勤书签已同步到整理夹。',
         rejected: '这段串讲未能存入整理夹，请重新打开后再试。', discarded: '已取消同步这段串讲。',
       }[event.result]);
     });
@@ -153,16 +196,7 @@ export function TodayCommuteAudio({
       window.removeEventListener('focus', refresh);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [bookmarksKey, generation]);
-
-  const stopSpeech = useCallback(() => {
-    playSequence.current += 1;
-    cloudAudioPlayer.stop();
-    notifyTts('');
-    setPrompting(false);
-    setPlayingIdx(null);
-    setPaused(false);
-  }, []);
+  }, [bookmarksKey, deniedKey, generation, invalidate, timeZone]);
 
   const bookmarkCurrentSegment = useCallback(
     (explicitIndex?: number) => {
@@ -177,6 +211,7 @@ export function TodayCommuteAudio({
       void persistCommuteBookmark(segment, request, offline)
         .then(receipt => {
           if (observedDeletionWatermark() !== generation) return;
+          if (liveRef.current.briefing !== current) return;
           if (!receipt.localChanged) {
             setBookmarkToast(receipt.status === 'saved' ? `已存入整理夹：「${receipt.title}」。` : '');
             return;
@@ -189,19 +224,23 @@ export function TodayCommuteAudio({
         })
         .catch(error => {
           if (observedDeletionWatermark() !== generation) return;
+          if (request && error instanceof ApiError && error.status === 410) return invalidate([bookmarkQueueId(request)]);
+          if (liveRef.current.briefing !== current) return;
           setBookmarkToast(`未能保存「${title}」。${formatLearnerError(error, '请重试。')}`);
         });
     },
-    [generation, offline, timeZone],
+    [generation, invalidate, offline, timeZone],
   );
 
   const speakSegment = useCallback(
     (data: CommuteAudioBriefing, index: number) => {
+      if (liveRef.current.briefing !== data) return;
       if (observedDeletionWatermark() !== generation) return stopSpeech();
       const segment = data.segments[index];
       if (!segment) return stopSpeech();
       const [first, reveal] = commuteClips(segment, liveRef.current.mode);
       onStartSpeaking?.();
+      liveRef.current.playingIdx = index;
       setPlayingIdx(index);
       setPaused(false);
 
@@ -282,6 +321,7 @@ export function TodayCommuteAudio({
   }, [briefing, bookmarkCurrentSegment, paused, setPlaybackPaused, speakSegment]);
 
   useEffect(() => () => {
+    liveRef.current.briefing = null;
     loadAbort.current?.abort();
     saveAbort.current?.abort();
     stopSpeech();
@@ -291,7 +331,7 @@ export function TodayCommuteAudio({
     if (!briefing) return;
     let active = true;
     void offlineCommuteExpiry(commuteEpisode(briefing, timeZone), generation, mode).then(expiry => {
-      if (active) patchAudio({ savedUntil: expiry });
+      if (active && liveRef.current.briefing === briefing) patchAudio({ savedUntil: expiry });
     });
     return () => { active = false; };
   }, [briefing, timeZone, generation, offline, mode]);
@@ -314,16 +354,21 @@ export function TodayCommuteAudio({
   }
 
   async function saveCommute() {
-    if (!briefing || briefing.version !== 'commute-audio@2' || saveAbort.current || offline) return;
+    if (!briefing || briefing.version !== 'commute-audio@2' || loadAbort.current || saveAbort.current || offline) return;
     const controller = (saveAbort.current = new AbortController());
     patchAudio({ savingOffline: true, saveError: '' });
     try {
       const fresh = await fetchCommuteAudio(timeZone, controller.signal);
       if (fresh.version !== 'commute-audio@2') throw new Error('当前串讲版本无法离线保存。');
-      await cacheBriefing(fresh);
-      if (JSON.stringify(fresh.segments) !== JSON.stringify(briefing.segments)) {
+      if (controller.signal.aborted || observedDeletionWatermark() !== generation) return;
+      if (!await acceptBriefing(fresh, controller.signal)) throw new Error('这期串讲已失效，请重新获取。');
+      if (controller.signal.aborted || observedDeletionWatermark() !== generation) return;
+      if (commuteEpisode(fresh, timeZone) !== commuteEpisode(briefing, timeZone) ||
+          JSON.stringify(fresh.segments) !== JSON.stringify(briefing.segments)) {
         stopSpeech();
+        liveRef.current.briefing = fresh;
         setBriefing(fresh);
+        setBookmarkToast('');
         throw new Error('已更新通勤串讲，请重新选择离线保存。');
       }
       const episode = commuteEpisode(briefing, timeZone);
@@ -338,29 +383,53 @@ export function TodayCommuteAudio({
     }
   }
 
-  async function loadAndPlayCommuteAudio() {
-    if (audio.loading) return;
+  async function loadCommute(play: boolean) {
+    if (loadAbort.current) return;
     if (briefing && playingIdx !== null) return setPlaybackPaused(!paused);
-    cloudAudioPlayer.prepare();
+    if (play) cloudAudioPlayer.prepare();
+    saveAbort.current?.abort();
+    saveAbort.current = null;
     const controller = (loadAbort.current = new AbortController());
-    patchAudio({ loading: true, error: '' });
+    patchAudio({ loading: true, error: '', savingOffline: false, saveError: '' });
     const isCurrent = () => !controller.signal.aborted && observedDeletionWatermark() === generation;
     try {
       const data = offline ? null : await fetchCommuteAudio(timeZone, controller.signal).catch(() => null);
       if (!isCurrent()) return;
-      const cached = data ?? (await readGuardedValue<CommuteAudioBriefing>(briefingKey, generation).catch(() => null));
+      const cached = data ?? (expired ? null :
+        await readGuardedValue<CommuteAudioBriefing>(briefingKey(timeZone, generation), generation).catch(() => null));
       if (!isCurrent()) return;
       if (!cached) {
-        patchAudio({ error: '通勤串讲暂时无法读取，连网后点一次即可缓存。' });
+        patchAudio({ error: '通勤串讲暂时无法读取，请联网后重新获取。' });
         return;
       }
-      if (data) void cacheBriefing(data).catch(() => {});
+      const allowed = data ? await acceptBriefing(data, controller.signal) :
+        !hasExpiredRequest(cached, await readGuardedValue<string[]>(deniedKey, generation).catch(() => null) ?? []);
+      if (!isCurrent()) return;
+      if (!allowed || hasExpiredRequest(cached, [...denied.current])) {
+        if (!liveRef.current.briefing) setExpired(true);
+        return;
+      }
+      liveRef.current.briefing = cached;
       setBriefing(cached);
-      speakSegment(cached, 0);
+      setBookmarkToast('');
+      setExpired(false);
+      if (play) speakSegment(cached, 0);
     } finally {
+      if (loadAbort.current === controller) loadAbort.current = null;
       if (isCurrent()) patchAudio({ loading: false });
     }
   }
+
+  const wasOffline = useRef(offline);
+  useEffect(() => {
+    const reconnect = () => {
+      if (expired && !offline && !liveRef.current.briefing) void loadCommute(false);
+    };
+    if (wasOffline.current && !offline) reconnect();
+    wasOffline.current = offline;
+    window.addEventListener('online', reconnect);
+    return () => window.removeEventListener('online', reconnect);
+  }, [expired, offline, timeZone, generation]);
 
   const toggleMode = () => {
     const next = mode === 'recall' ? 'listen' : 'recall';
@@ -396,6 +465,7 @@ export function TodayCommuteAudio({
   };
 
   const playLabel = audio.loading ? '准备音频中…'
+    : expired ? '重新获取通勤串讲'
     : playingIdx !== null ? (paused ? '继续通勤串讲' : '暂停通勤串讲')
       : offline ? '听已缓存通勤串讲' : '听 5 分钟通勤串讲';
 
@@ -417,7 +487,7 @@ export function TodayCommuteAudio({
           <Button variant="outlined" size="sm" disabled={offline} icon={<Icon name="document" />} onClick={openPrintSheet}>
             打印 / 导出 1 页 A4 PDF
           </Button>
-          <Button variant="filled" size="sm" loading={audio.loading} onClick={() => void loadAndPlayCommuteAudio()}>{playLabel}</Button>
+          <Button variant="filled" size="sm" loading={audio.loading} onClick={() => void loadCommute(!expired)}>{playLabel}</Button>
         </div>
         {sheet.error && <Banner tone="danger">{sheet.error}</Banner>}
         {sheet.data && (
@@ -444,6 +514,7 @@ export function TodayCommuteAudio({
           </div>
         )}
         <TtsStatusLine notice={ttsNotice} />
+        {expired && <Banner tone="danger">这期串讲的依据已失效，联网后可重新获取。</Banner>}
         {audio.error && <Banner tone="danger">{audio.error}</Banner>}
         {briefing && (
           <SurfaceCard tone="low" className="tv2-commute-player" aria-label="通勤音频串讲播放器">
@@ -484,7 +555,7 @@ export function TodayCommuteAudio({
                 {briefing.mediaSession.bookmarkActionLabel}（耳机下一曲也可盲按）
               </Button>
               {briefing.version === 'commute-audio@2' && (
-                <Button variant="outlined" size="sm" onClick={() => void saveCommute()} disabled={offline || audio.savingOffline}>
+                <Button variant="outlined" size="sm" onClick={() => void saveCommute()} disabled={offline || audio.loading || audio.savingOffline}>
                   {audio.savingOffline ? '正在保存本集语音…' : '离线保存本集语音'}
                 </Button>
               )}

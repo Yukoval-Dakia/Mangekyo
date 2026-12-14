@@ -1,18 +1,48 @@
-import { requestId } from '../api';
+import { ApiError, requestId } from '../api';
 import { bindDeletionWatermark, observedDeletionWatermark, validWatermark } from '../deletion-watermark';
 import {
   bookmarkQueueId, commuteBookmarksKey, settleBookmarks, type BookmarkResult, type CommuteBookmark, type CommuteBookmarkRequest,
 } from '../shared/commute-audio';
 import { isRecord } from '../shared/safe-values';
-import { notifyQueueChanged, openClientDb } from './client-store';
+import { notifyQueueChanged, openClientDb, transactStore } from './client-store';
 import type { OutboxReplayEvent, OutboxRow } from './offline-outbox';
+
+// requestId 已绑定学习者、水位、版本和含期次的段 ID。授权变化还须区分 basis。
+type Briefing = { readonly bookmarks?: Readonly<Record<string, CommuteBookmarkRequest>> };
+export const briefingKey = (zone: string, generation: string) => `commute-briefing:${zone}:${generation}`;
+export const expiredKey = (zone: string, generation: string) => `commute-expired:${zone}:${generation}`;
+export const hasExpiredRequest = (data: Briefing, ids: readonly string[]) =>
+  Object.values(data.bookmarks ?? {}).some(request => ids.includes(bookmarkQueueId(request)));
+
+const issuedAt = (data?: Briefing) => Date.parse(Object.values(data?.bookmarks ?? {})[0]?.commute.at ?? '');
+
+// 和 410 结算串行，防止更早开始的加载或离线预取在失效后把旧副本写回来。
+export async function cacheBriefing(
+  zone: string, generation: string, data: Briefing, signal: AbortSignal,
+) {
+  let expired = false;
+  await transactStore('kv', 'readwrite', store => {
+    const key = briefingKey(zone, generation);
+    const current = store.get(key);
+    const denied = store.get(expiredKey(zone, generation));
+    denied.onsuccess = () => {
+      expired = hasExpiredRequest(data, denied.result?.value ?? []);
+      if (expired || signal.aborted || observedDeletionWatermark() !== generation) return;
+      // 较早发出的响应即使仍获准，也不能覆盖另一页已取得的更新一期。
+      if (issuedAt(current.result?.value) > issuedAt(data)) return;
+      store.put({ key, value: data, deletionWatermark: generation, updatedAt: Date.now() });
+    };
+    return denied;
+  });
+  return !expired;
+}
 
 type QueuedBookmark = Extract<OutboxRow, { kind: 'commute-bookmark' }>;
 type Attempt = { segmentId: string; queueId: string; token: string; startedAt: number };
 type BookmarkRow = { value: CommuteBookmark[]; attempts?: Attempt[]; deletionWatermark: string };
 type Change =
   | { kind: 'begin'; attempt: Attempt }
-  | { kind: 'cancel'; token: string }
+  | { kind: 'cancel'; token: string; expired?: CommuteBookmarkRequest }
   | { kind: 'remove'; item: CommuteBookmark }
   | { kind: 'save'; item: CommuteBookmark; token?: string; enqueue?: CommuteBookmarkRequest }
   | { kind: 'settle'; row: QueuedBookmark; result: BookmarkResult };
@@ -64,29 +94,52 @@ async function changeBookmarks(timeZone: string, deletionWatermark: string, chan
   const db = await openClientDb();
   const enqueue = change.kind === 'save' ? change.enqueue : undefined;
   const replay = change.kind === 'settle' ? change.row : undefined;
+  const expired = change.kind === 'cancel' ? change.expired
+    : change.kind === 'settle' && change.result === 'expired' ? change.row.payload : undefined;
+  const deniedKey = expiredKey(timeZone, deletionWatermark);
+  const dataKey = briefingKey(timeZone, deletionWatermark);
+  const saving = change.kind === 'begin' ? change.attempt.queueId : change.kind === 'save' ? change.item.queueId : undefined;
+  let blocked = false;
   let changed = false;
   let dequeued = false;
   try {
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(enqueue || replay ? ['outbox', 'kv'] : ['kv'], 'readwrite');
+      const tx = db.transaction(enqueue || replay || expired ? ['outbox', 'kv'] : ['kv'], 'readwrite');
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(tx.error ?? new Error('这期串讲已更新，请重新打开。'));
       const store = tx.objectStore('kv');
-      const queueId = enqueue ? bookmarkQueueId(enqueue) : replay?.id;
+      const queueId = expired ? bookmarkQueueId(expired) : enqueue ? bookmarkQueueId(enqueue) : replay?.id;
+      const denied = store.get(deniedKey);
+      const briefing = expired && store.get(dataKey);
       const queued = queueId ? tx.objectStore('outbox').index('id').get(queueId) : null;
       const cached = store.get(key);
       cached.onsuccess = () => {
         const existing: OutboxRow | undefined = queued?.result;
         if (replay) {
           // 无 Web Locks 时也不能用上一轮的回执结算同 ID 的新队列项。
-          if (existing?.position !== replay.position) return;
-          tx.objectStore('outbox').delete(replay.position);
-          dequeued = true;
+          if (existing?.position === replay.position) {
+            tx.objectStore('outbox').delete(replay.position);
+            dequeued = true;
+          } else if (!expired) return;
         }
         if (!validWatermark(deletionWatermark) || observedDeletionWatermark() !== deletionWatermark) {
           if (!replay) tx.abort();
           return;
         }
+        const ids: string[] = denied.result?.value ?? [];
+        if (saving && ids.includes(saving)) {
+          blocked = true;
+          return;
+        }
+        if (expired && queueId) {
+          if (!ids.includes(queueId)) {
+            store.put({ key: deniedKey, value: [...ids, queueId], deletionWatermark, updatedAt: Date.now() });
+          }
+          if (briefing?.result?.value && hasExpiredRequest(briefing.result.value, [queueId])) store.delete(dataKey);
+          if (!replay && existing && matchesQueueEntry(existing, expired)) tx.objectStore('outbox').delete(existing.position);
+        }
+        // 即使同一请求已被别页丢弃，410 对原节目的复核仍成立；新队列项按自己的位置结算。
+        if (replay && !dequeued) return;
         if (enqueue) {
           if (bindDeletionWatermark(enqueue.requestId) !== deletionWatermark || (existing && !matchesQueueEntry(existing, enqueue))) {
             tx.abort();
@@ -97,13 +150,21 @@ async function changeBookmarks(timeZone: string, deletionWatermark: string, chan
         const row: BookmarkRow = cached.result ?? { value: [], deletionWatermark };
         if (row.deletionWatermark !== deletionWatermark || !Array.isArray(row.value) || !row.value.every(isRecord)) return;
         const { value, attempts } = row;
-        applyChange(row, change);
+        if (expired) {
+          if (value.some(b => b.queueId === queueId)) row.value = value.filter(b => b.queueId !== queueId);
+          row.attempts = attempts?.filter(a => a.queueId !== queueId) ?? [];
+        } else applyChange(row, change);
         changed = value !== row.value;
         if (changed || attempts !== row.attempts) store.put({ ...row, key, updatedAt: Date.now() });
       };
     });
   } finally { db.close(); }
-  if (change.kind === 'settle' && dequeued) {
+  if (blocked) throw new ApiError(410, '这段串讲已失效，请重新获取。');
+  if (expired && observedDeletionWatermark() === deletionWatermark) {
+    notifyQueueChanged({
+      kind: 'replayed', commandKind: 'commute-bookmark', queueId: bookmarkQueueId(expired), timeZone, result: 'expired',
+    } satisfies OutboxReplayEvent);
+  } else if (change.kind === 'settle' && dequeued) {
     notifyQueueChanged(changed ? {
       kind: 'replayed', commandKind: change.row.kind, queueId: change.row.id, result: change.result,
     } satisfies OutboxReplayEvent : null);
@@ -114,12 +175,16 @@ async function changeBookmarks(timeZone: string, deletionWatermark: string, chan
 export async function beginBookmarkSave(request: CommuteBookmarkRequest) {
   const attempt = { segmentId: request.commute.segmentId, queueId: bookmarkQueueId(request), token: requestId(), startedAt: Date.now() };
   // 本机库不可用仍允许在线保存笔记。登记失败的标识在回包时无法匹配，不能重建标记。
-  await changeBookmarks(request.commute.timeZone, request.deletionWatermark, { kind: 'begin', attempt }).catch(() => {});
+  await changeBookmarks(request.commute.timeZone, request.deletionWatermark, { kind: 'begin', attempt }).catch(error => {
+    if (error instanceof ApiError) throw error;
+  });
   return attempt.token;
 }
 
-export function cancelBookmarkSave(request: CommuteBookmarkRequest, token: string) {
-  return changeBookmarks(request.commute.timeZone, request.deletionWatermark, { kind: 'cancel', token });
+export function cancelBookmarkSave(request: CommuteBookmarkRequest, token: string, expired: boolean) {
+  return changeBookmarks(request.commute.timeZone, request.deletionWatermark, {
+    kind: 'cancel', token, ...(expired && { expired: request }),
+  });
 }
 
 export function saveBookmark(

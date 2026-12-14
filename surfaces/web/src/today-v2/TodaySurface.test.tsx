@@ -401,7 +401,7 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
     const body = JSON.parse(String(init.body));
     saves.push(body);
     if (saves.length === 1 || status === 0) throw new TypeError('lost response');
-    if (body.commute.basis === 'expired') return Response.json({}, { status: 410, headers });
+    if (body.commute.basis.startsWith('expired')) return Response.json({}, { status: 410, headers });
     return Response.json({ requestId: body.requestId, id: CONCEPT_ID, rev: 1 }, { status, headers });
   };
   vi.stubGlobal('indexedDB', new IDBFactory());
@@ -409,12 +409,15 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
   localStorage.setItem(latestKey, watermark);
   state.transport.mockResolvedValue(audio);
   const play = vi.spyOn(cloudAudioPlayer, 'play').mockResolvedValue({ ok: true, fromCache: true });
+  const stop = vi.spyOn(cloudAudioPlayer, 'stop');
   const view = await mountComponent(<TodayCommuteAudio timeZone="UTC" generation="2" offline={false} onCompanionHandoff={vi.fn()} />);
   const offline = () => persistCommuteBookmark(segments[2]!, request, true);
   try {
     await clickElement(view.container.querySelector('button[aria-expanded]')!);
     await clickElement(view.container.querySelector('.tv2-copilot-actions button:last-child')!);
-    const button = view.container.querySelector('li:nth-child(3) .tv2-commute-seg-head button:last-child')!;
+    const mark = () => view.container.querySelector('li:nth-child(3) .tv2-commute-seg-head button:last-child');
+    await vi.waitFor(() => expect(mark()).toBeTruthy());
+    const button = mark()!;
     await act(async () => {
       await clickElement(button);
       await clickElement(button);
@@ -474,7 +477,8 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
       for (const order of ['replay-first', 'save-first', 'online']) {
         if (order !== 'replay-first') await removeBookmark('UTC', '2', third);
         const freshSave = await beginBookmarkSave(request);
-        const oldSave = persistCommuteBookmark(segments[2]!, stale, order !== 'online');
+        const old = { ...stale, commute: { ...stale.commute, basis: 'expired-' + order } };
+        const oldSave = persistCommuteBookmark(segments[2]!, old, order !== 'online');
         if (order === 'online') await expect(oldSave).rejects.toMatchObject({ status: 410 });
         else await oldSave;
         if (order === 'replay-first') expect(await synchronizeQueue()).toMatchObject({ removed: 1 });
@@ -482,8 +486,60 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
         if (order === 'save-first') expect(await synchronizeQueue()).toMatchObject({ removed: 1 });
         expect(await cached()).toMatchObject([{ segmentId: 'third', persisted: 'saved' }, { segmentId: 'next' }]);
       }
-      await offline();
     });
+    // MAN-412 旧依据回执不打断同名新段；水位冲突也不构成节目失效。
+    const load = () => clickElement(view.container.querySelector('.tv2-copilot-actions button:last-child')!);
+    const briefing = () => readGuardedValue('commute-briefing:UTC:2', '2');
+    expect(mark()).toBe(button);
+    expect(await briefing()).toEqual(audio);
+    status = 409;
+    await expect(persistCommuteBookmark(segments[2]!, request, false)).rejects.toMatchObject({ status: 409 });
+    expect(await briefing()).toEqual(audio);
+    expect(mark()).toBe(button);
+    for (const queued of [false, true]) {
+      const old = { ...request, commute: { ...request.commute, basis: 'expired-ui-' + queued } };
+      const data = { ...audio, bookmarks: { third: old } };
+      state.transport.mockResolvedValue(data);
+      await act(async () => { play.mock.calls.at(-1)![1]?.onEnded?.(false); });
+      await load();
+      await vi.waitFor(async () => expect(await briefing()).toEqual(data));
+      await vi.waitFor(() => expect(mark()).toBeTruthy());
+      await clickElement(view.container.querySelector('li:first-child .tv2-commute-seg-head button')!);
+      const calls = play.mock.calls.length, count = saves.length;
+      let release!: () => void;
+      state.transport.mockImplementationOnce(() => new Promise(resolve => {
+        release = () => resolve({ ...data, segments: data.segments.slice(1) });
+      }));
+      await clickElement(view.container.querySelector('.tv2-commute-player .tv2-copilot-actions > button:last-child')!);
+      stop.mockClear();
+      if (queued) {
+        await act(async () => {
+          await persistCommuteBookmark(segments[2]!, old, true);
+          expect(await synchronizeQueue()).toMatchObject({ removed: 1 });
+        });
+      } else await clickElement(mark()!);
+      await vi.waitFor(() => expect(mark()).toBeNull());
+      expect(stop).toHaveBeenCalled();
+      await act(async () => { play.mock.calls.at(-1)![1]?.onEnded?.(true); });
+      expect(play).toHaveBeenCalledTimes(calls);
+      expect(await briefing()).toBeNull();
+      expect(await cached()).toMatchObject([{ segmentId: 'third', persisted: 'saved' }, { segmentId: 'next' }]);
+      for (const local of [true, false]) await expect(persistCommuteBookmark(segments[2]!, old, local)).rejects.toMatchObject({ status: 410 });
+      expect(saves).toHaveLength(count + 1);
+      expect(await readOutboxSummary()).toMatchObject({ total: 0 });
+      state.transport.mockRejectedValueOnce(new TypeError('offline'));
+      await load();
+      expect(mark()).toBeNull();
+      await load();
+      expect(await briefing()).toBeNull();
+      state.transport.mockResolvedValue(audio);
+      await act(async () => { window.dispatchEvent(new Event('online')); });
+      await vi.waitFor(() => expect(mark()).toBeTruthy());
+      await act(async () => release());
+      expect(mark()).toBeTruthy();
+      expect(await briefing()).toEqual(audio);
+    }
+    await offline();
     watermark = '3';
     expect(await synchronizeQueue()).toMatchObject({ sent: 0, removed: 1 });
     await expect(offline()).rejects.toThrow();
@@ -503,6 +559,7 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
   } finally {
     await view.unmount();
     play.mockRestore();
+    stop.mockRestore();
     localStorage.clear();
     vi.unstubAllGlobals();
   }
