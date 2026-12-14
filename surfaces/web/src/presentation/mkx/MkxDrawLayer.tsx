@@ -1,6 +1,6 @@
 import { useRef, useState, type ReactNode, type PointerEvent } from 'react';
 import type { MkxElement } from '@mangekyo/contracts/presentation';
-import { numeric, raw, shown, type NodeProps } from './bindings.ts';
+import { raw, type NodeProps } from './bindings.ts';
 import { binding } from './capture.ts';
 import { circuit, family, labels, readDrawing, terminals, type Point, type Tool } from './drawing.ts';
 import { navigate } from './MkxCapture.tsx';
@@ -8,6 +8,7 @@ import { localPoint, type Box } from './MkxDrag.tsx';
 
 type DrawProps = NodeProps & {
   layers: MkxElement[];
+  references: readonly Point[];
   box: Box;
   marker: string;
   render: (hit: ReactNode, ink: ReactNode) => ReactNode;
@@ -37,29 +38,14 @@ export function MkxDrawLayer(props: DrawProps) {
   </div>;
 }
 
-// DrawLayer accepts local canvas coordinates. Only direct, visible points share
-// that frame. Never infer an association from the position of a nearby label.
-function CoordinateGuide({ node, scene, box }: NodeProps & { box: Box }) {
-  const { vars } = scene;
-  const visible = shown(node, vars) && numeric(node.attrs.opacity, vars, 1) > 0;
-  const points = visible ? node.children.flatMap(child => {
-    if (child.kind !== 'element' || child.tag !== 'Point' || !shown(child, vars)) return [];
-    const { x, y, r, opacity } = child.attrs;
-    if (numeric(r, vars, 3) <= 0 || numeric(opacity, vars, 1) <= 0) return [];
-    if (child.attrs.fill === 'none' && child.attrs.stroke === 'none') return [];
-    const px = Number(raw(x));
-    const py = Number(raw(y));
-    if (!Number.isFinite(px) || !Number.isFinite(py)) return [];
-    if (px < box.x || px > box.x + box.width || py < box.y || py > box.y + box.height) return [];
-    return [`(${px}, ${py})`];
-  }) : [];
+function CoordinateGuide({ references, box }: Pick<DrawProps, 'references' | 'box'>) {
   return <small>
     画布左上角为 ({box.x}, {box.y})，x 向右增至 {box.x + box.width}，y 向下增至 {box.y + box.height}。
-    {points.length > 0 && '画布标记点：' + points.join('、') + '。'}
+    {references.length > 0 && '画布标记点：' + references.map(([x, y]) => `(${x}, ${y})`).join('、') + '。'}
   </small>;
 }
 
-function Editor({ node, scene, active, box, marker, render, visible }: DrawProps & { active: MkxElement; visible: boolean }) {
+function Editor({ node, scene, active, box, marker, render, visible, references }: DrawProps & { active: MkxElement; visible: boolean }) {
   const [selected, choose] = useState<Tool>();
   const [pending, setPending] = useState<Point[]>([]);
   const [cursor, setCursor] = useState<Point>([box.x, box.y]);
@@ -169,7 +155,7 @@ function Editor({ node, scene, active, box, marker, render, visible }: DrawProps
             setError('');
           }}>{labels[t]}</button>)}
       </div>
-      {!pin && scene.capture?.mode === 'prompt' && <CoordinateGuide node={node} scene={scene} box={box} />}
+      {!pin && scene.capture?.mode === 'prompt' && <CoordinateGuide references={references} box={box} />}
       <small>{grid ? '吸附间距 ' + grid + '。' : ''}逐点添加，切换作答类型前请先清空。</small>
       {pin ? <div className="mkx-choices" onKeyDown={navigate}>{ports.map(({ point, pin, label }, i) =>
         <button key={String(pin)} type="button" disabled={full} onClick={() => add(point)}>
