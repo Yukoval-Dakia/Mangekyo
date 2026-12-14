@@ -1,6 +1,6 @@
 import { schedule_agent_job, backgroundBlock, quietReason } from './schedule-agent-job.ts';
-import { invokeBackgroundCompletion } from '@mangekyo/teaching/authoring-shared';
-import { generateResearchDraft } from '@mangekyo/teaching/skills/research-draft-skill';
+import { extractJsonObject } from '@mangekyo/executor-agent-platform';
+import { generateResearchDraft, runResearchStage } from '@mangekyo/teaching/skills/research-draft-skill';
 import { startOrWakeCoordinator, withActivityProgressPulse } from '@mangekyo/temporal';
 import type { FactRevisionBasis } from '@mangekyo/kernel';
 import {
@@ -538,32 +538,29 @@ function invokeWorksheetModelCall(
                 await checkDispatch(tx);
                 await authorize(tx);
                 const budgeted = fallbackUsd > 0 || (await settings(tx))?.dailyBudgetUsd !== undefined;
-                const response = invokeBackgroundCompletion(
-                  resolution.provider,
-                  [{ role: 'system', content: instructions }, { role: 'user', content: input }],
-                  {
-                    requestId: providerEffectId, requestPrefix: 'research-worksheet', timeoutMs: 60_000, signal,
-                    ...(budgeted && {
-                      transport: schedule_agent_job.budget(db, 100, reserve)(
-                        resolution.provider.activeProviderId, () => studioHost(db).snapshot(authorize),
-                      ),
-                    }),
-                  },
-                );
+                const response = runResearchStage(stage, instructions, input, {
+                  provider: resolution.provider, requestId: providerEffectId, timeoutMs: 60_000, signal,
+                  ...(budgeted && {
+                    transport: schedule_agent_job.budget(db, 100, reserve)(
+                      resolution.provider.activeProviderId, () => studioHost(db).snapshot(authorize),
+                    ),
+                  }),
+                });
                 void response.catch(() => {});
                 return { response };
               })
               .then(async ({ response }) => {
-                const { content, ...usage } = await response;
-                return { content, usage, servedModelAudit: audit(usage.reportedModel) };
+                const { output, usage } = await response;
+                return { content: JSON.stringify(output), usage, servedModelAudit: audit(usage.reportedModel) };
               }),
           authorize,
         );
         if (effect.kind !== 'done' || !effect.result) throw new ResearchBasisChanged('教研模型未给出确定回执。');
-        if (typeof effect.result === 'string') return { result: effect.result };
         const saved = effect.result as { content?: unknown; usage?: { reportedModel?: string } };
-        if (typeof saved.content !== 'string') throw new ResearchBasisChanged('教研模型未给出确定回执。');
-        return { result: saved.content, ...(saved.usage?.reportedModel ? { servedModel: saved.usage.reportedModel } : {}) };
+        const content = typeof effect.result === 'string' ? effect.result : saved.content;
+        const result = typeof content === 'string' && extractJsonObject(content);
+        if (!result) throw new ResearchBasisChanged('教研模型未给出确定回执。');
+        return { result, ...(saved.usage?.reportedModel ? { servedModel: saved.usage.reportedModel } : {}) };
       },
       { signal },
     );

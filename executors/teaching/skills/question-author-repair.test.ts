@@ -31,9 +31,9 @@ const batch = (...questions: object[]) => JSON.stringify({ questions });
 
 function author(initial: string, repaired: string, options: Partial<QuestionAuthorOptions> = {}) {
   const calls: string[] = [];
-  const transport: CompletionTransport = async (_url, raw, _key, id) => {
+  const transport: CompletionTransport = async (_url, raw) => {
     calls.push(JSON.parse(raw).messages.at(-1).content);
-    return { content: id.endsWith('-repair') ? repaired : initial };
+    return { content: calls.length === 2 ? repaired : initial };
   };
   const result = authorQuestionsWithModel({ topic: 'PRIVATE_CONTEXT' }, {
     provider: deps.provider, mode: 'concept_gap', count: 1, format: 'interactive', verify: false, transport, ...options,

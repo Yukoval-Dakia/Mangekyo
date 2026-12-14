@@ -120,7 +120,7 @@ export class SkillRegistry {
 
   createTools(options?: { readonly onSkillActivated?: (name: string) => void }): ToolSpec[] {
     const miss = (message: string, field: string) => ({ content: JSON.stringify(createToolError('not_found', message, { field })), isError: true });
-    return [
+    const tools: ToolSpec[] = [
       {
         name: 'read_skill',
         description: 'Load the SKILL.md instructions and resource list by name from <available_skills>.',
@@ -155,5 +155,6 @@ export class SkillRegistry {
         },
       },
     ];
+    return [...this.skills.values()].some(skill => skill.resources.length) ? tools : tools.slice(0, 1);
   }
 }

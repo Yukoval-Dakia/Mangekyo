@@ -2,8 +2,10 @@
 name: textbook-author-skill
 title: 活教材创作
 description: 基于已验证资料生成活教材、速查页或局部共创作品。
+role: background
 metadata:
-  runtime: structured
+  runtime: agent
+  scope: background
 ---
 
 ## full

@@ -3,6 +3,7 @@ import { facultyModelBudget, type FacultySpendReservation } from '../core/facult
 import {
   agentSources, backgroundBlock, checkAgentSources, schedule_agent_job, quietReason, isQuietCode, type AgentSource,
 } from './schedule-agent-job.ts';
+import { UsageAggregator, type AgentUsage } from '@mangekyo/executor-agent-platform';
 import { randomUUID } from 'node:crypto';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import {
@@ -114,7 +115,6 @@ type ModelCallFn = (
   step: string, input: Json, invoke: (id: string, options: CallOptions) => Promise<Json>,
 ) => Promise<MaintenanceModelOutcome | undefined>;
 const isStickyFact = (stickyIds: ReadonlySet<string>, id: string, fact?: FlowSnapshotFact) => stickyIds.has(id) || fact?.sticky === true;
-const sumTokens = (base: number | undefined, extra: number) => (extra ? (base ?? 0) + extra : base);
 const publishErrorCode = (error: unknown) =>
   error instanceof RequestError && error.responseCode ? error.responseCode : error instanceof Error ? error.name : 'unknown';
 
@@ -364,8 +364,9 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         };
         return verifyQuestion(q, { provider, requestId: id, ...options }) as unknown as Promise<Json>;
       });
-      const verification = verEff?.outcome === 'ok' ? (verEff.value as Awaited<ReturnType<typeof verifyQuestion>>) : undefined;
-      if (!verification || !canSaveAuthoredQuestion(verification)) continue;
+      if (verEff?.outcome !== 'ok' || !verEff.value) continue;
+      const { usage: _usage, ...verification } = verEff.value as Awaited<ReturnType<typeof verifyQuestion>>;
+      if (!canSaveAuthoredQuestion(verification)) continue;
       try {
         const { commands } = await buildAuthoredQuestionCommands({
           requestId: draft.dedupKey, mode: 'concept_gap', purpose,
@@ -391,7 +392,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     candidates: readonly GardenCandidateWithSol[], requireTeaching: boolean, provider: ProviderSettings, modelCall: ModelCallFn,
     recordAction: RecordMaintenanceAction, commit: typeof runCmd,
   ) {
-    const gardenUsage = { inputTokens: 0, outputTokens: 0, durationMs: 0, proposed: 0 };
+    let proposed = 0;
     const gardenMeta = deps.gardenMeta ?? gardenQuestionMetadataWithModel;
     for (const selected of selectQuestionsForMetaGardening(candidates, { requireTeaching, limit: 2 })) {
       const candidate = selected.candidate as GardenCandidateWithSol;
@@ -417,15 +418,12 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       const prop = buildQuestionMetaGardeningProposal(candidate, suggestion.draft);
       const res =
         prop && (await commit('content.proposeQuestionMeta', commandId(stableId(key, prop.key)), prop.input).catch(() => undefined));
-      gardenUsage.inputTokens += suggestion.usage.inputTokens ?? 0;
-      gardenUsage.outputTokens += suggestion.usage.outputTokens ?? 0;
-      gardenUsage.durationMs += suggestion.usage.durationMs;
       if (res?.state === 'proposed') {
-        gardenUsage.proposed += 1;
+        proposed += 1;
         recordAction('gardenedQuestionMeta', key, candidate.receiptBasis);
       }
     }
-    return gardenUsage;
+    return proposed;
   }
 
   const run = async (
@@ -536,6 +534,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         throw new RequestError(409, '模型接收方已变更。', 'provider_not_authorized');
       await recheckFacts(tx, snapshots.values(), maySend);
     };
+    const receipts: AgentUsage[] = [];
     const modelCall: ModelCallFn = async (step, input, invokeModel) => {
       let value: Json | undefined;
       const failure: { current?: EndpointFailure } = {};
@@ -577,7 +576,10 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
           },
           authorize,
         );
-        if (effect.kind === 'done' && value !== undefined) return { outcome: 'ok', value };
+        if (effect.kind === 'done' && value !== undefined) {
+          if (isRecord(value) && isRecord(value.usage)) receipts.push(value.usage as AgentUsage);
+          return { outcome: 'ok', value };
+        }
       } catch (error) {
         if (error instanceof EffectIdentityMismatch) return undefined;
         failure.current ??= {
@@ -647,7 +649,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
           } : authoringCtx;
           const authored = await authorBook(scoped, { provider, requestId: effectId, ...options }, deps.authorTextbook);
           return {
-            draft: authored.draft as unknown as Json,
+            draft: authored.draft as unknown as Json, usage: authored.usage,
             witnesses: [
               ...new Set([
                 ...creation.conceptIds, ...creation.target.sourceIds,
@@ -845,25 +847,19 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     }
     const progress = { compressedEmergencyCards, reinterpretedAttempts: completedAttempts.size };
 
-    const gardenUsage = await gardenQuestions(gardenCandidates, force, provider, modelCall, recordAction, commit);
-    counts.gardenedQuestionMeta = gardenUsage.proposed;
+    counts.gardenedQuestionMeta = await gardenQuestions(gardenCandidates, force, provider, modelCall, recordAction, commit);
     const durableOutputs =
       counts.proposedEdges + counts.proposedTextbookUpdates +
       counts.authoredTextbookPages + counts.authoredQuestions + counts.gardenedQuestionMeta +
       progress.compressedEmergencyCards + progress.reinterpretedAttempts;
     const hadSubstantiveProgress = durableOutputs > 0 && failureCodes.length === 0;
     const zeroOutputStreak = hadSubstantiveProgress ? 0 : lastBasisDigest === context.basisDigest ? lastZeroOutputStreak + 1 : 1;
-    const { model, reportedModel, inputTokens, outputTokens, durationMs } = result.usage;
-    const totalInputTokens = sumTokens(inputTokens, gardenUsage.inputTokens);
-    const totalOutputTokens = sumTokens(outputTokens, gardenUsage.outputTokens);
+    const totalUsage = new UsageAggregator(result.usage.model, 0);
+    for (const receipt of receipts) totalUsage.addRaw(receipt);
+    const usage = totalUsage.finish(receipts.reduce((sum, item) => sum + item.durationMs, 0));
     const outcome = { basisDigest: context.basisDigest, zeroOutputStreak, failureCodes, ...counts, ...progress };
     const failureReason = failureCodes[0] ? { failureReason: failureCodes[0] } : {};
-    await recordRun({
-      model, ...(reportedModel ? { reportedModel } : {}),
-      ...(totalInputTokens !== undefined ? { inputTokens: totalInputTokens } : {}),
-      ...(totalOutputTokens !== undefined ? { outputTokens: totalOutputTokens } : {}),
-      durationMs: durationMs + gardenUsage.durationMs, ...outcome, ...failureReason,
-    });
+    await recordRun({ ...usage, ...outcome, ...failureReason });
     return { ran: true as const, reason: context.trigger, rationale: plan.rationale, ...outcome };
 
     function recordRun(receipt: JsonObject) {

@@ -2,8 +2,10 @@
 name: maintenance-skill
 title: 知识库维护
 description: 识别可核实的高信号知识缺口并提出维护建议。
+role: background
 metadata:
-  runtime: structured
+  runtime: agent
+  scope: background
 ---
 
 你是学习者的后台知识库园丁（Knowledge Gardener），负责在后台低打扰地检查概念图谱与近期学习信号。

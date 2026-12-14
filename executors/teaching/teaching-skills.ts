@@ -34,7 +34,7 @@ export type TeachingSkillCategory = 'bridge_extend' | 'proactive_intro';
 export type TeachingSkillId =
   | 'companion' | 'knowledge-bridge' | 'boundary-probe' | 'spiral-revisit' | 'concept-crystallizer' | 'curiosity-seeder'
   | 'gap-scout' | 'micro-sprint-guide' | 'conceptual-surgery' | 'master-teacher-craft'
-  | 'studio-critique-skill' | 'feynman-rebuttal' | 'discrimination' | 'adversarial';
+  | 'studio-critique-dialogue' | 'feynman-rebuttal' | 'discrimination' | 'adversarial';
 export type MaintenanceAssetTemplateId = 'prereq_bridge_note' | 'confusion_contrast_card' | 'next_horizon_hook';
 export type TensionForkKind = 'general_vs_clever' | 'principle_vs_stoploss';
 /** Host-authoritative safety flags (carePaused/hasActiveRefusal/sealedAssessment) cannot be cleared by learner text. */
@@ -121,7 +121,7 @@ export function resolveProactivityMode(signals: TeachingCraftSignals): Proactivi
 const TEACHING_SKILL_ORDER: readonly TeachingSkillId[] = [
   'companion', 'knowledge-bridge', 'boundary-probe', 'spiral-revisit', 'concept-crystallizer', 'curiosity-seeder',
   'gap-scout', 'micro-sprint-guide', 'conceptual-surgery', 'master-teacher-craft',
-  'studio-critique-skill', 'feynman-rebuttal', 'discrimination', 'adversarial',
+  'studio-critique-dialogue', 'feynman-rebuttal', 'discrimination', 'adversarial',
 ];
 
 export function createTeachingSkillRegistry(playbooks?: readonly PlaybookSkillInput[]): SkillRegistry {

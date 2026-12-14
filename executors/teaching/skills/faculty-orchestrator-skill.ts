@@ -1,5 +1,6 @@
+import type { BackgroundSkill } from '../authoring-shared.ts';
 import { teachingSkillBody } from '../skill-content.ts';
-import { cleanText, isRecord, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
+import { cleanText, isRecord } from '@mangekyo/executor-agent-platform';
 import type { CadenceBeat } from '@mangekyo/kernel';
 
 export type FacultyDecisionOutput =
@@ -198,10 +199,11 @@ function parseInquiryProposal(raw: unknown): FacultyInquiryProposalOutput | null
   return { dedupKey, kind: raw.kind as FacultyInquiryProposalOutput['kind'], subjectIds, rationale, suggestedSmallBudget };
 }
 
-export const facultyCruiseSkill: StructuredSkillSpec<FacultyCruiseInput, FacultyCruiseOutput> = {
+export const facultyCruiseSkill: BackgroundSkill<FacultyCruiseInput, FacultyCruiseOutput> = {
   id: 'faculty-cruise-v1',
   mode: 'background_deep',
   cacheTtl: '5m',
+  recipe: 'faculty-orchestrator-skill',
   autoRepairRounds: 0,
   buildPrompt: input => [
     { role: 'system', content: sysPrompt },
@@ -220,8 +222,6 @@ export const facultyCruiseSkill: StructuredSkillSpec<FacultyCruiseInput, Faculty
     },
   ],
   parse: (extracted, _rawText, input) => parseFacultyCruiseOutput(extracted, input),
-  repairPrompt: (rawText, reason) =>
-    `上一次输出未能通过校验（原因：${reason}）。仅返回一个完整合法的 JSON 对象，不要 Markdown 围栏。\n\n上次输出供修复参考：\n${rawText.slice(0, 8_000)}`,
 };
 
 export function parseFacultyCruiseOutput(extracted: Record<string, unknown>, input: FacultyCruiseInput): FacultyCruiseOutput {

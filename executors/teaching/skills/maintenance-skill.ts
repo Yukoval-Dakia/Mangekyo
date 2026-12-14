@@ -1,11 +1,12 @@
 import { teachingSkillBody } from '../skill-content.ts';
 import { passesRigorCheck, questionPromptWithMaterials, rigorSelfCheck } from './question-rigor.ts';
-import { cleanText, isRecord, stringList, whitelistedIds, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
+import { cleanText, isRecord, stringList, whitelistedIds } from '@mangekyo/executor-agent-platform';
 import {
   mapAgentErrorToTeachingError,
   resolveBackgroundProvider,
   runBackgroundSkill,
   type AuthoringUsage,
+  type BackgroundSkill,
   type BackgroundSkillOptions,
 } from '../authoring-shared.ts';
 
@@ -176,7 +177,8 @@ function sanitizeProposal(raw: Record<string, unknown>, context: KnowledgeMainte
   };
 }
 
-export const MaintenanceSkill: StructuredSkillSpec<KnowledgeMaintenanceContext, KnowledgeMaintenanceProposal> = {
+export const MaintenanceSkill: BackgroundSkill<KnowledgeMaintenanceContext, KnowledgeMaintenanceProposal> = {
+  recipe: 'maintenance-skill',
   id: 'knowledge-maint', mode: 'background', autoRepairRounds: 0,
   buildPrompt: ctx => [{ role: 'system', content: sysPrompt }, { role: 'user', content: buildUserPrompt(ctx) }],
   parse: (extracted, _raw, ctx) => sanitizeProposal(extracted, ctx),

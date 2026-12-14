@@ -1,6 +1,7 @@
+import { runBackgroundSkill, type BackgroundSkill } from '../authoring-shared.ts';
 import { teachingSkillSections } from '../skill-content.ts';
 import { isRecord } from '@mangekyo/kernel';
-import { composePromptLayers, runStructuredSkill, type ComposedPrompt, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
+import { composePromptLayers, type ComposedPrompt } from '@mangekyo/executor-agent-platform';
 import type { CompletionTransport, TeachingProvider } from '@mangekyo/executor-llm-transport';
 
 export type StudioCritiqueAction = 'layered_critique' | 'specimen_dissection' | 'reader_lens' | 'pressure_test';
@@ -27,7 +28,7 @@ const REWRITE_BANNED_PHRASES = ['以下是为您重写', '修改后的完整版�
 // 与 modules/activity/views/assessment-values.ts 的开放作答双轨批注共用同一组硬守卫上限（测试锁定，防漂移）。
 export const studioCritiqueAnchorCap = MAX_ANCHORS;
 export const studioCritiqueBannedPhrases = REWRITE_BANNED_PHRASES;
-const critiqueText = teachingSkillSections('studio-critique-protocol');
+const critiqueText = teachingSkillSections('studio-critique-skill');
 const STUDIO_LAYER0 = critiqueText('role');
 const STUDIO_LAYER1 = critiqueText('protocol');
 const ACTION_PROMPTS: Record<StudioCritiqueAction, string> = {
@@ -103,10 +104,11 @@ export function buildStudioCritiquePrompt({ now, ...payload }: StudioCritiqueSki
   });
 }
 
-export const studioCritiqueSkillSpec: StructuredSkillSpec<StudioCritiqueSkillInput, StudioCritiqueSkillOutput> = {
+export const studioCritiqueSkillSpec: BackgroundSkill<StudioCritiqueSkillInput, StudioCritiqueSkillOutput> = {
+  recipe: 'studio-critique-skill',
   id: 'studio-critique', mode: 'foreground', autoRepairRounds: 1,
   buildPrompt: input => [
-    ...buildStudioCritiquePrompt(input).systemMessages.map(msg => ({ role: 'system' as const, content: msg.content })),
+    ...buildStudioCritiquePrompt(input).systemMessages,
     { role: 'user', content: `请执行 ${input.action}，严格输出 JSON。` },
   ],
   parse(raw, _rawText, input) {
@@ -153,5 +155,5 @@ export async function runStudioCritiqueSkill(
     readonly requestId?: string; readonly signal?: AbortSignal;
   },
 ): Promise<StudioCritiqueSkillOutput> {
-  return (await runStructuredSkill(studioCritiqueSkillSpec, input, { ...runtime, stream: false })).output;
+  return (await runBackgroundSkill(studioCritiqueSkillSpec, input, runtime)).output;
 }

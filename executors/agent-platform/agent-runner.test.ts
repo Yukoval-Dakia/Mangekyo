@@ -272,20 +272,11 @@ describe('@mangekyo/executor-agent-platform AgentRunner', () => {
     });
     expect(res.output.items).toEqual([{ n: 7 }]);
 
-    const blindSolver = (id: string): StructuredSkillSpec<string, string> => ({
-      id,
-      buildPrompt: q => [{ role: 'user', content: q }],
-      parse: obj => String(obj.answer ?? ''),
-    });
-    const blind = await runDualBlindSolve(
-      { draft: '2+2=?', solvers: [blindSolver('s1'), blindSolver('s2')], equivalent: (a, b) => a === b },
-      {
-        provider: { baseUrl: 'https://api.example.com/v1', model: 'auto/deepseek-v4.1-flash' },
-        transport: async () => ({ model: 'auto/deepseek-v4.1-flash', content: '{"answer":"4"}' }),
-      },
-    );
-    expect(blind.agreed).toBe(true);
-    expect(blind.solverAnswers).toEqual(['4', '4']);
+    expect(await runDualBlindSolve(async slot => slot + 1)).toEqual([1, 2]);
+    expect(await runDualBlindSolve(async slot => {
+      if (!slot) throw new Error('unavailable');
+      return 'surviving answer';
+    })).toEqual(['surviving answer']);
   });
 
   it('prunes/truncates current-turn oversized tool outputs and avoids EffectLedger index collision at 15 tool calls', async () => {

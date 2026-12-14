@@ -1,14 +1,16 @@
 import { teachingSkillSections } from '../skill-content.ts';
 import { normalizeArtifact, verifyArtifactSecurityAndBindings } from '@mangekyo/presentation-runtime';
 import {
-  AgentError, cleanText, isRecord, PromptComposer, whitelistedIds, type StructuredSkillSpec,
+  AgentError, cleanText, isRecord, PromptComposer, whitelistedIds,
 } from '@mangekyo/executor-agent-platform';
 import {
   isMkxRoot, mkxSummary, parseMkx, stripInline, splitMkxSegments, stripMkxToFallback, validateMkxDocument,
   type MkxNode, type MkxSegment,
 } from '@mangekyo/presentation-runtime/mkx';
 import { isSpoilerMarkup, type AssembledLearnerContext } from '@mangekyo/kernel';
-import { AuthoringError, runAuthoringSkill, type AuthoringUsage, type BackgroundSkillOptions } from '../authoring-shared.ts';
+import {
+  AuthoringError, runAuthoringSkill, type AuthoringUsage, type BackgroundSkill, type BackgroundSkillOptions,
+} from '../authoring-shared.ts';
 import type { CraftPlaybookSignal, RepresentationResearchPlan } from './faculty-representation-research-skill.ts';
 
 type IdRef = { readonly id: string; readonly rev?: number; readonly title: string };
@@ -316,15 +318,16 @@ function sanitizeDraft(
   return { mode, title, summary, tags, sections, sourceIds: whitelistedIds(raw.sourceIds, allowed, 16) };
 }
 const buildLayeredMessages = (sys: string, assembled: AssembledLearnerContext | undefined, user: string) => [
-  ...(assembled ? PromptComposer.fromAssembledContext(assembled, { layer0: sys, includeDate: false }).systemMessages
-    : [{ role: 'system' as const, content: sys }]),
+  { role: 'system' as const, content: sys },
+  ...(assembled ? PromptComposer.fromAssembledContext(assembled, { layer0: '', includeDate: false }).systemMessages : []),
   { role: 'user' as const, content: user },
 ];
 
-export const TextbookAuthorSkill: StructuredSkillSpec<
+export const TextbookAuthorSkill: BackgroundSkill<
   { readonly context: ConceptAuthoringContext; readonly mode: TextbookAuthorMode }, AuthoredTextbookDraft
 > = {
-  id: 'textbook-author', mode: 'background_deep', retryOnEmpty: 1, retryOnTruncated: true, autoRepairRounds: 1,
+  recipe: 'textbook-author-skill',
+  id: 'textbook-author', mode: 'background_deep', autoRepairRounds: 1,
   buildPrompt: ({ context, mode }) => {
     const { assembledContext, ...serializable } = context;
     const user = `请围绕「${context.topic.trim()}」生成${mode === 'full' ? '完整教材' : '考前速查页'}。上下文：\n${JSON.stringify(serializable)}`;
@@ -367,8 +370,9 @@ const ASSIST_PROMPTS: Record<TextbookAssistAction, string> = {
   analogy: textbookText('analogy'),
   interactive_lab: withDiagramGuide('interactive_lab'),
 };
-export const TextbookAssistSkill: StructuredSkillSpec<TextbookAssistInput, TextbookAssistBlockBody> = {
-  id: 'textbook-assist', mode: 'background_deep', retryOnEmpty: 1, retryOnTruncated: true, autoRepairRounds: 1,
+export const TextbookAssistSkill: BackgroundSkill<TextbookAssistInput, TextbookAssistBlockBody> = {
+  recipe: 'textbook-author-skill',
+  id: 'textbook-assist', mode: 'background_deep', autoRepairRounds: 1,
   buildPrompt: ({ assembledContext, ...payload }) =>
     buildLayeredMessages(
       [textbookText('level'), ASSIST_PROMPTS[payload.action]].join('\n'), assembledContext,

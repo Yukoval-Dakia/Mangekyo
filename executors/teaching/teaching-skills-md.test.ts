@@ -46,7 +46,7 @@ it('loads every bundled SKILL.md by its directory name and keeps the companion c
   }
 
   const dirs = files.filter(({ document }) => document.frontmatter.metadata?.runtime !== 'structured' &&
-    document.frontmatter.metadata?.scope !== 'intro').map(({ dir }) => dir);
+    !document.frontmatter.metadata?.scope).map(({ dir }) => dir);
 
   const ordered = TEACHING_SKILLS.map(skill => skill.id);
   expect(ordered).toHaveLength(dirs.length);
@@ -59,7 +59,7 @@ it('loads every bundled SKILL.md by its directory name and keeps the companion c
 });
 
 it.each([
-  ['boundary-probe', 'probe'], ['studio-critique-skill', 'probe'], ['conceptual-surgery', 'probe'], ['companion', 'micro_check'],
+  ['boundary-probe', 'probe'], ['studio-critique-dialogue', 'probe'], ['conceptual-surgery', 'probe'], ['companion', 'micro_check'],
   ['discrimination', 'discriminate'], ['adversarial', 'probe'],
 ])('MAN-301 %s is discoverable and asks a skippable question with assisted evidence', (id, intent) => {
   const skill = DEFAULT_TEACHING_SKILL_REGISTRY.get(id)!.document;
@@ -75,7 +75,7 @@ it('bounds skill role, category, body size, and description to the declared teac
   expect(new Set(TEACHING_SKILLS.map(skill => skill.category))).toEqual(SKILL_CATEGORIES);
   for (const { dir, document } of files) {
     expect(document.frontmatter.description.length, dir).toBeLessThanOrEqual(DESCRIPTION_CHAR_CAP);
-    if (document.frontmatter.metadata?.runtime === 'structured' || document.frontmatter.metadata?.scope === 'intro') continue;
+    if (document.frontmatter.metadata?.runtime === 'structured' || document.frontmatter.metadata?.scope) continue;
     const { role, category, description } = document.frontmatter;
     expect(SKILL_ROLES.has(role ?? ''), dir).toBe(true);
     expect(SKILL_CATEGORIES.has(category ?? ''), dir).toBe(true);

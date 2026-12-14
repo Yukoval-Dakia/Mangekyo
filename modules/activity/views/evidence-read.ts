@@ -9,7 +9,7 @@ import { helpAppliesTo, helpExposure, helpExposureType, recordHelpExposureComman
 import { issuePosttestCommand, posttestIssuanceType, posttestSubmissionType, retentionPaperType } from './retention-posttest.ts';
 import { releasePracticeFeedbackCommand } from './practice-custody-values.ts';
 import {
-  allowsPurpose, asReadTx, asRecords, asText, catchUnavailable, denialReasonOf, memoAsync,
+  allowsPurpose, asReadTx, asRecords, asText, catchUnavailable, denialReasonOf, isPositiveRevision, memoAsync,
   openFactOrNull, optionalRecord, recordAt, sameJsonValue, tryFactId,
 } from './validation.ts';
 import { recordWorkbookPresentationCommand, workbookPresentationType } from './workbook-presentation-values.ts';
@@ -396,6 +396,7 @@ export function openMountedWorkbookItems(
 ) {
   const readTx = asReadTx(tx);
   const presentation = memoAsync((id: FactId) => birthOf(readTx, id, workbookPresentationType, [recordWorkbookPresentationCommand]));
+  const grantsOnly = memoAsync((id: FactId, from: Revision, to: Revision) => revisionsOnlyChangeGrants(readTx, id, from, to));
   const papers = openPaperHistory(tx);
   const snapshot = memoAsync(async () => {
     const [live, history] = await Promise.all([
@@ -408,6 +409,7 @@ export function openMountedWorkbookItems(
     const { livePresById, rev1Rows } = await snapshot();
     const storageRead = createCommandReadContext(readTx, 'storage');
     const coverage = { displayed: false, revealed: false, priorFeedback: false };
+    const revs = new Set([paper.rev, rev1]);
     const observePresentation = async (row: Rev1FactRow, data: Record<string, unknown>) => {
       const ref = optionalRecord(data.paper);
       if (ref?.id !== paper.id) return;
@@ -418,9 +420,12 @@ export function openMountedWorkbookItems(
         return;
       }
       const live = livePresById.get(row.id);
-      if (coverage.displayed || !live || row.author !== 'learner' || data.kind !== 'question' || data.phase !== 'displayed' ||
-          ref.rev !== paper.rev || 'attemptRef' in data || !containsItem || typeof data.permit !== 'string' ||
-          !sameJsonValue(row.data, live.data) || (await presentation(row.id))?.author !== 'learner') return;
+      if (!live || row.author !== 'learner' || data.kind !== 'question' || data.phase !== 'displayed' ||
+          'attemptRef' in data || !containsItem || typeof data.permit !== 'string' || !isPositiveRevision(ref.rev)) return;
+      // An earlier display can witness the same questions only across an uninterrupted chain of grant changes.
+      if (ref.rev !== paper.rev && (ref.rev > paper.rev || !await grantsOnly(paper.id, ref.rev, paper.rev))) return;
+      revs.add(ref.rev);
+      if (coverage.displayed || !sameJsonValue(row.data, live.data) || (await presentation(row.id))?.author !== 'learner') return;
       const permitId = tryFactId(data.permit);
       const permit = permitId && await openFactOrNull(storageRead, permitId);
       coverage.displayed = !!permit && allowsPurpose(permit.purpose, 'storage');
@@ -437,7 +442,7 @@ export function openMountedWorkbookItems(
     const { events, omitted } = await collectHelpEvents(
       tx, rev1Rows, read, { activities: [paper.id], cutoff, mode: 'pinned', includeOpens: true }, undefined, unavailable,
     );
-    const revs = new Set([paper.rev, rev1]);
+    // Help on any recorded mount remains disqualifying, even without an eligible question display.
     events.forEach(({ value: { mount } }) => {
       if (mount.issuance.id === paper.id) revs.add(mount.issuance.rev);
     });

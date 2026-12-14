@@ -25,6 +25,17 @@ it('retains the validated diagram through faculty drafting, blind review and pub
     onTestFinished(() => config.close());
     let reviewPacket = '';
     const model = await startMockServer((_req, res, raw) => {
+      res.setHeader('content-type', 'application/json');
+      if (JSON.parse(raw).tools?.length) {
+        const name = ['faculty-representation-research-skill', 'textbook-author-skill', 'faculty-blind-rehearsal-skill']
+          .find(skill => raw.includes(skill));
+        const call = { id: 'load', type: 'function', function: { name: 'read_skill', arguments: JSON.stringify({ name }) } };
+        res.end(JSON.stringify({
+          model: 'test-model', choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', content: null, tool_calls: [call] } }],
+          usage: { prompt_tokens: 30, completion_tokens: 10 },
+        }));
+        return;
+      }
       const review = raw.includes('checkedSources');
       if (review) reviewPacket = raw;
       const response = review ? { verdict: 'pass', findings: [], checkedSources: [{ id, quote }] }
@@ -34,7 +45,6 @@ it('retains the validated diagram through faculty drafting, blind review and pub
             { heading: '速度', kind: 'interactive', body: '', mkx },
           ],
         } : { cognitiveBottleneck: '系统边界', visualInteractiveDesign: '对照速度', informationHierarchy: ['速度', '动量'] };
-      res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({
         model: 'test-model', choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(response) } }],
         usage: { prompt_tokens: 100, completion_tokens: 30 },

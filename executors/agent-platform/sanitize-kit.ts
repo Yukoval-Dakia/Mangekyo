@@ -87,15 +87,15 @@ export function stringList(values: unknown, limit = 64, maxItemLength = 500): st
 
 export type AgentUsage = {
   readonly model: string; readonly reportedModel?: string;
-  readonly inputTokens?: number; readonly outputTokens?: number;
+  readonly inputTokens?: number; readonly outputTokens?: number; readonly totalTokens?: number;
   readonly cacheReadTokens?: number; readonly cacheCreationTokens?: number;
   readonly normalizedTotalInputTokens?: number; readonly cacheHitRate?: number;
   readonly durationMs: number;
 };
 
-type UsageCounterKey = 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheCreationTokens' | 'normalizedTotalInputTokens';
+type UsageCounterKey = 'inputTokens' | 'outputTokens' | 'totalTokens' | 'cacheReadTokens' | 'cacheCreationTokens' | 'normalizedTotalInputTokens';
 const COUNTER_KEYS: readonly UsageCounterKey[] = [
-  'inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheCreationTokens', 'normalizedTotalInputTokens',
+  'inputTokens', 'outputTokens', 'totalTokens', 'cacheReadTokens', 'cacheCreationTokens', 'normalizedTotalInputTokens',
 ];
 
 export class UsageAggregator {
@@ -114,6 +114,8 @@ export class UsageAggregator {
     this.addRaw(definedProps({
       reportedModel: typeof completion.model === 'string' && completion.model ? completion.model : undefined,
       inputTokens: u?.prompt_tokens, outputTokens: u?.completion_tokens,
+      totalTokens: u?.total_tokens ?? (u?.prompt_tokens !== undefined && u.completion_tokens !== undefined
+        ? u.prompt_tokens + u.completion_tokens : undefined),
       cacheReadTokens: u?.cache_read_input_tokens, cacheCreationTokens: u?.cache_creation_input_tokens,
       normalizedTotalInputTokens: u?.cache_total_input_tokens,
     }));
