@@ -186,8 +186,14 @@ export async function collectRecallRegions(
       scope.attempt?.id, ...scope.links.map(l => l.id),
       isSourceFactId(scope.preference.context) ? scope.preference.context : undefined,
     ].filter((id): id is string => Boolean(id));
-    const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose, maySend, workbookEvidence: true });
+    const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, {
+      purpose, maySend, excludedIds: held, workbookEvidence: true,
+    });
     for (const { witnessFactIds, ...signal } of projectLearnerModelFlowSignals(focusIds, snap)) {
+      if (witnessFactIds.some(id => held.has(id))) {
+        drop('held');
+        continue;
+      }
       const facts = witnessFactIds.map(id => snapshots.get(id));
       if (facts.length && facts.every(f => f != null)) add('learner_model', { value: signal, sent: facts.map(witness) });
     }

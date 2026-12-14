@@ -1,6 +1,6 @@
 import { api, ApiError, requestId, submissionId } from '../api';
 import { safeInternalHref } from '../shared/safe-navigation';
-import { isRecord } from '../shared/safe-values';
+import { isRecord, isUlid } from '../shared/safe-values';
 import type {
   CalibrationCurveBinView, CalibrationSummary, ConceptBeliefProfile, ConceptBeliefState, ExamDecayView,
   FireFreshnessEdgeView, GardeningHealth, MemoryActionSpec, MemoryItemActions, MemoryNetworkView,
@@ -39,6 +39,8 @@ function sanitizeThread(raw: NetworkThread): NetworkThread {
     attempts.slice(fallIndex + 1).some(a => a.ordinal === rhythm.recoveredOrdinal && a.verdict === 'correct') ? rhythm : undefined;
   return {
     ...raw,
+    holdTargetId: isUlid(raw.holdTargetId) ? raw.holdTargetId : undefined,
+    held: typeof raw.held === 'boolean' ? raw.held : undefined,
     status: raw.status === 'fragile' || raw.status === 'shaky' || raw.status === 'steady' ? raw.status : 'unknown',
     companionHref: sanitizeHref(raw.companionHref),
     studyMarks: asArray<{ text: string; href: string }>(raw.studyMarks).flatMap(m => {
@@ -338,8 +340,10 @@ export async function runActionSpec(spec: MemoryActionSpec): Promise<unknown> {
 const postSpec = (path: string, body: Record<string, unknown>) => runActionSpec({ method: 'POST', path, body }).then(() => {});
 export const postGardeningUndo = (actionId: string, undoToken: string) =>
   postSpec('/api/kb/gardening/undo', { actionId, undo_token: undoToken, requestId: submissionId() });
-export const postMemoryHold = (id: string, held: boolean) =>
-  postSpec(`/api/memory/claims/${encodeURIComponent(id)}`, { action: held ? 'hold' : 'unhold', requestId: requestId() });
+export async function postMemoryHold(id: string, held: boolean) {
+  if (!isUlid(id)) throw new Error('暂时找不到这条记忆，请刷新后再试。');
+  await postSpec(`/api/memory/claims/${id}`, { action: held ? 'hold' : 'unhold', requestId: requestId() });
+}
 export const postMasteredMute = (id: string) =>
   postSpec(`/api/memory/claims/${encodeURIComponent(id)}`, { action: 'mastered_mute', requestId: requestId() });
 export const postMemoryPreference = (body: Record<string, unknown>, id?: string) =>
@@ -361,23 +365,19 @@ export const undoCognitiveRebuttal = ({ id, undoToken }: RebuttalUndo) =>
 
 export async function submitCognitiveRebuttal(input: {
   kind: RebuttalKind; conceptId: string; title: string; targetSubmissionId?: string | undefined; note?: string | undefined;
-  primaryId?: string | undefined; primaryHeld?: boolean | undefined;
-}): Promise<{ readonly message: string; readonly undo?: RebuttalUndo }> {
-  const targetId = input.primaryId ?? input.conceptId;
-  if (input.kind === 'already_mastered') {
-    await postMasteredMute(targetId);
-    return { message: `已记录「我其实会了」：暂不再反复提醒「${input.title}」，将在下次自然练习中验真。` };
-  }
+  holdTargetId?: string | undefined; held?: boolean | undefined;
+}): Promise<{ readonly message: string; readonly undo: RebuttalUndo | { id: string; held: boolean } }> {
   if (input.kind === 'exclude_for_now') {
-    const nextHeld = !input.primaryHeld;
-    await postMemoryHold(targetId, nextHeld);
+    const id = input.holdTargetId ?? input.conceptId;
+    const nextHeld = !input.held;
+    await postMemoryHold(id, nextHeld);
     const message = nextHeld
       ? `已暂不计入「${input.title}」：已移出当前提醒与复习安排，随时可恢复。`
       : `已恢复计入「${input.title}」：已恢复计入当前安排。`;
-    return { message };
+    return { message, undo: { id, held: !nextHeld } };
   }
-  const apiKind: ApiRebuttalKind =
-    input.kind === 'guessed_downgrade' ? 'lucky_guess' : input.kind === 'careless_slip' ? 'execution_slip' : input.kind;
+  const apiKind: ApiRebuttalKind = input.kind === 'already_mastered' ? 'feel_solid_verify'
+    : input.kind === 'guessed_downgrade' ? 'lucky_guess' : input.kind === 'careless_slip' ? 'execution_slip' : input.kind;
   const { ref, undo_token } = await postCognitiveRebuttal({
     kind: apiKind, conceptId: input.conceptId,
     ...(input.targetSubmissionId ? { targetSubmissionId: input.targetSubmissionId } : {}),

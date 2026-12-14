@@ -129,6 +129,7 @@ type IndexedProvenanceLink = {
 
 export type FlowGraphSnapshot = {
   readonly unassistedRetries?: ReadonlySet<string>;
+  readonly suppressedErrorKeys?: ReadonlySet<string>;
   readonly workbookEvidence?: ReadonlyMap<string, { helpLevel: string; concepts: ReadonlySet<string> }>;
   readonly factsById: ReadonlyMap<string, RawFlowFact>;
   readonly neighborsById: ReadonlyMap<string, readonly IndexedNeighbor[]>;
@@ -1164,7 +1165,9 @@ function projectEvidence(targetId: string, snap: FlowGraphSnapshot) {
     ...(subject ? { subject } : {}), updatedAt: factUpdatedAt(target), author: target.author || 'unknown',
   };
   for (const a of attempts) relatedIds.add(a.attemptId);
-  const misconceptions = collectMisconceptions(relatedFacts(relatedIds, snap.assertionsByRef), context.unresolved, snap);
+  const misconceptions = collectMisconceptions(
+    relatedFacts(relatedIds, snap.assertionsByRef), context.unresolved, snap, targetId,
+  );
   const mastery = snap.masteryByConcept?.get(targetId) ?? UNKNOWN_MASTERY;
   return {
     target, identity, mastery, misconceptions, attempts, discussions: collectDiscussions(relatedIds, snap),
@@ -1350,6 +1353,8 @@ export function collectSingleConceptFaultWitnesses(
       const target = singleFaultTarget(assessment, question, snap);
       if (!target) continue;
       const { sourceId, conceptId, witnessKind } = target;
+      if (snap.suppressedErrorKeys?.has(`${conceptId}:${attemptId}:${itemId}`)
+        || snap.suppressedErrorKeys?.has(`${attemptId}:${itemId}`)) continue;
       const concept = snap.factsById.get(conceptId);
       witnesses.push({
         attemptId, questionId: sourceId || itemId, conceptId, conceptTitle: concept ? factTitle(concept) : conceptId,

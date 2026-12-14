@@ -500,6 +500,7 @@ export function MemoryOverviewPanel({
                 weakness={state.data.weaknessSummary} metacognitive={state.data.metacognitivePatterns} examDecay={state.data.examDecay}
               />
               <ThreadCardsSection
+                heldIds={heldIds}
                 threads={network.threads} conceptProfiles={state.data.conceptProfiles} examDecay={state.data.examDecay}
                 carePaused={state.data.carePaused} calmShieldActive={state.data.calmShieldActive}
                 fireEdges={state.data.fireEdges} weaknessSummary={state.data.weaknessSummary} settings={settings}

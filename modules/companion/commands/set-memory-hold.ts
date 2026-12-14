@@ -1,11 +1,13 @@
-import { defineCommand, factId, isFactNotFound, stableId, type FactWrite } from '@mangekyo/kernel';
+import { defineCommand, factId, isFactNotFound, isRecord, stableId, type FactWrite } from '@mangekyo/kernel';
+import { assetType } from '@mangekyo/module-content/views/asset-contract';
+import { knowledgeEntityKinds } from '@mangekyo/module-content/views/knowledge-entity';
 import { ClaimInputError } from '../views/claim.ts';
 import memoryHold from '../facts/memory-hold.ts';
 import { setMemoryHoldCommand } from '../views/memory-keypoints.ts';
 
 const holdableTypes = new Set([
   'companion.claim', 'companion.memoryAssertion', 'companion.mistakeCrystal', 'learner.misconception', 'learner.preference', 'learner.playbook',
-  'activity.studyTurn', 'activity.workbookAttempt',
+  'activity.studyTurn', 'activity.workbookAttempt', 'content.knowledgeEntity',
 ]);
 
 export default defineCommand({
@@ -15,7 +17,12 @@ export default defineCommand({
   async write(ctx, hold): Promise<readonly FactWrite[]> {
     const id = factId(stableId('memory-hold', hold.target));
     const target = await ctx.read.fact(hold.target, { mode: 'following' });
-    if (!holdableTypes.has(target.type))
+    // 规范实体当前以 content.asset 保存，题目、材料等其他资产不能暂缓。
+    const type = target.type === assetType ? 'content.knowledgeEntity' : target.type;
+    const value = target.value;
+    const validEntity = isRecord(value) && knowledgeEntityKinds.some(kind => kind === value.kind)
+      && value.merged_into == null && value.mergedInto == null;
+    if (!holdableTypes.has(type) || (type === 'content.knowledgeEntity' && !validEntity))
       throw new ClaimInputError('这条记录不支持暂不带入。');
     const current = await ctx.read.fact(id, { mode: 'following' }).catch(error => {
       if (!isFactNotFound(error)) throw error;

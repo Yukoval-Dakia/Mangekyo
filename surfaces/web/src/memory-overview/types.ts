@@ -27,6 +27,7 @@ export type NetworkKeypoint = {
 };
 
 export type NetworkThread = {
+  holdTargetId?: string | undefined; held?: boolean | undefined;
   conceptId: string; title: string; status: 'fragile' | 'shaky' | 'steady' | 'unknown'; statusText: string;
   companionHref?: string | undefined; history?: readonly string[]; studyMarks?: readonly { text: string; href: string }[];
   attempts: readonly {
