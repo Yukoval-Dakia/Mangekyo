@@ -4,11 +4,13 @@ import { factId } from '../../../../kernel/src/declarations/ids.ts';
 import { workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
 import { captureMaterial, intakeFactType, retainedWithoutExtraction } from '@mangekyo/module-capture/views/intake-document';
 import { materialType } from '@mangekyo/module-content/views/text-material';
+import { captureSourceType } from '@mangekyo/module-capture/views/source';
+import { workbookAppealGradeType } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { openCarePause } from '../../core/care-pause.ts';
 import { loadedDeriver, stableId, studioLearner } from '../../core/identity.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
-import { seedRubricAssessment, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
+import { mutateFactAccess, seedRubricAssessment, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 
 const hooks = { onFactsChanged: async () => {} };
@@ -18,7 +20,8 @@ const yesterday = () => new Date(Date.now() - 86_400_000).toISOString();
 
 studioPgTest('MAN-379 今天只归因本次返卷中当前获准、已判定且能定位科目的失分', async db => {
   const [activity, plan] = await loadStudioTestModules('activity', 'plan');
-  const now = () => '2027-01-05T12:00:00.000Z';
+  let date = '2027-01-05';
+  const now = () => date + 'T12:00:00.000Z';
   const organizer = openOrganizer(db, activity, plan, hooks, undefined, undefined, now);
   const { send } = studioTestCommands(db, [activity], 'man379', 'storage');
   const { origin, close } = await startStudioHttp(db, { organizer });
@@ -48,7 +51,7 @@ studioPgTest('MAN-379 今天只归因本次返卷中当前获准、已判定且�
     await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
       for (const [key, subject] of [['a', 'physics'], ['b', '化学']] as const)
         await seedStudioFact(tx, tick, stableId('concept', key), 'activity.workspaceEntry',
-          { kind: 'concept', title: key, tags: ['学科：' + subject], links: [] }, ['storage', 'teaching']);
+          { kind: 'concept', title: key, body: key, basis: [], tags: ['学科：' + subject], links: [] }, ['storage', 'teaching']);
       await seedStudioFact(tx, tick, stableId('policy'), 'plan.triagePolicy', { entries: [{ scopeId: '化学', tier: 'parked' }] }, ['storage']);
     }));
     await submit('before-exam', { a: '3' }, false);
@@ -71,6 +74,11 @@ studioPgTest('MAN-379 今天只归因本次返卷中当前获准、已判定且�
     const one = await today();
     expect(one.examLossAttribution).toMatchObject({ plannedConcessions: [], unexpectedGaps: [{ scopeLabel: '物理' }] });
     expect(one.postExamAutopsy?.correction?.href).toContain(first);
+    date = '2027-01-06';
+    await organizer.rule({ requestId: 'exam-379-next', expectedRev: null, data: { kind: 'exam', date, title: '下场', scope, weights: [] } });
+    const next = await today();
+    expect(next.postExamAutopsy).toMatchObject({ examDate: '2027-01-04', originalHref, correction: one.postExamAutopsy?.correction });
+    expect(next.examLossAttribution).toEqual(one.examLossAttribution);
     const second = await submit('planned-loss', { b: '3' });
     const both = await today();
     expect(both.examLossAttribution).toMatchObject({ plannedConcessions: [{ scopeLabel: '化学' }], unexpectedGaps: [{ scopeLabel: '物理' }] });
@@ -81,6 +89,26 @@ studioPgTest('MAN-379 今天只归因本次返卷中当前获准、已判定且�
     const revoked = await today();
     expect(revoked.examLossAttribution).toBeUndefined();
     expect(revoked.postExamAutopsy).toMatchObject({ originalHref, correction: null });
+    const paperId = stableId('paper', 'full-score'), attemptId = stableId('photo-attempt'), originalId = stableId('photo');
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, originalId, captureSourceType, {
+      kind: 'photo', retentionPolicy: 'retained', occurredAt: null, recordedAt: now(), unit: { kind: 'capture', title: '答题照片', blocks: [] },
+      originals: [{ blobRef: originalId, name: 'a.png', mediaType: 'image/png', size: 12, sha256: 'c'.repeat(64) }],
+      workbookAttachment: { paperId, itemId: 'a', scope: 'inherit' },
+    }, ['storage', 'teaching'])));
+    await send('activity.submitWorkbookAttempt', 'photo-only', { id: attemptId, data: {
+      paperId, requestId: 'photo-only', submittedAt: now(), answers: {}, questionAttachments: { a: [{ originalId, rev: 1 }] },
+    } });
+    await share(attemptId);
+    expect((await today()).examLossAttribution).toBeUndefined();
+    const gradeId = stableId(workbookAppealGradeType, paperId, attemptId, 'a', '2');
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, gradeId, workbookAppealGradeType, {
+      paperId, attemptId, itemId: 'a', attemptRev: 2, verdict: 'partial', resolvedAt: now(),
+      basis: { version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: tick,
+        inputs: [{ kind: 'fact', mode: 'following', id: originalId, rev: 1, accessEpoch: '0' }] },
+    }, ['storage', 'teaching'])));
+    expect((await today()).examLossAttribution?.unexpectedGaps).toMatchObject([{ scopeLabel: '物理' }]);
+    await mutateFactAccess(db, originalId, { purpose: ['storage'], bumpEpoch: true });
+    expect((await today()).examLossAttribution).toBeUndefined();
     await submit('retry-exam', { a: '3' });
     const retry = stableId('retry');
     await send('activity.submitWorkbookAttempt', 'second', { id: retry,

@@ -209,9 +209,10 @@ export function projectPostExamAutopsy(input: PostExamAutopsyInput): PostExamAut
     .sort((a, b) => a.ms - b.ms);
   if (!rows.length) return none;
   const exams = input.examDates.filter(e => isValidIsoDay(e.date) && e.date <= today).sort((a, b) => b.date.localeCompare(a.date));
+  const canMatchReturn = (examDate: string, day: string) => examDate <= day && dayDistance(examDate, day) <= 8;
   const grouped = rows.flatMap(row => {
     const day = localDay(row.returnedAt, timeZone);
-    const exam = day && exams.find(e => e.date <= day && dayDistance(e.date, day) <= 8);
+    const exam = day && exams.find(e => canMatchReturn(e.date, day));
     return exam ? [{ row, exam }] : [];
   });
   const exam = grouped.at(-1)?.exam;
@@ -224,10 +225,10 @@ export function projectPostExamAutopsy(input: PostExamAutopsyInput): PostExamAut
   // The original can still be opened when overlapping return windows make attribution ambiguous.
   const scope = new Set(exam.scope.map(examScopeTitle));
   const materials = new Map(inGroup.filter(r => r.teachingAuthorized).map(r => [r.materialId, localDay(r.returnedAt, timeZone)]));
-  const losses = exam === exams[0] && inWindow && latest.teachingAuthorized ? input.losses.filter(r => {
+  const losses = inWindow && latest.teachingAuthorized ? input.losses.filter(r => {
     const day = materials.get(r.materialId), subject = examScopeTitle(r.scopeId);
     if (!day || !scope.has(subject)) return false;
-    return !exams.some(other => other !== exam && dayDistance(other.date, day) <= 8 &&
+    return !exams.some(other => other !== exam && canMatchReturn(other.date, day) &&
       (!other.scope.length || other.scope.some(value => examScopeTitle(value) === subject)));
   }) : [];
   const planned = input.policy && new Set([...getStrategicBlankScopeIds(input.policy)].map(examScopeTitle));

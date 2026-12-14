@@ -436,14 +436,14 @@ export function openPlanningDay(
           const errorKey = `${fact.ref.id}:${question.id}`;
           if (question.conceptIds?.some(id => held.has(id)) || flowSnap.suppressedErrorKeys?.has(errorKey) ||
               question.conceptIds?.some(id => flowSnap.suppressedErrorKeys?.has(`${id}:${errorKey}`))) continue;
-          const item = feedback.find(item => item.questionId === question.id);
-          const fbResult = item?.result;
+          const fbResult = feedback.find(item => item.questionId === question.id)?.result;
           const rubricResult = fbResult === 'pending'
             ? attemptAssessments.find(item => item.questionId === question.id)?.verdict
             : undefined;
           const outcome = rubricResult ?? fbResult;
           if (outcome !== 'correct' && outcome !== 'partial' && outcome !== 'incorrect') continue;
-          if (returnedPaper && materialId && outcome !== 'correct' && item?.answer != null && question.conceptIds?.length &&
+          // A graded attachment can have a null text answer. Unanswered and ungraded items were excluded above.
+          if (returnedPaper && materialId && outcome !== 'correct' && question.conceptIds?.length &&
               !(question.kind === 'exact' && question.selfCheck)) {
             const linked = new Set(question.conceptIds.map(id => examSubjects.get(id)));
             const [scopeId] = linked;
