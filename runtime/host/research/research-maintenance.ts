@@ -1,3 +1,4 @@
+import { activePacks } from '@mangekyo/teaching/packs';
 import { propose_revision } from '../core/propose-revision.ts';
 import { authorBook, prepareBook, publishBook } from '../knowledge/textbook-publishing.ts';
 import { facultyModelBudget, type FacultySpendReservation } from '../core/faculty-model-budget.ts';
@@ -464,13 +465,16 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
   const run = async (
     options: {
       force?: boolean; retryBootstrap?: boolean; requestId?: string; jobId?: string; now?: () => Date; signal?: AbortSignal;
-      eventTrigger?: MaintenanceEventTrigger; sources?: readonly AgentSource[];
+      eventTrigger?: MaintenanceEventTrigger; sources?: readonly AgentSource[]; packRecipe?: string;
     } = {},
   ) => {
     const clock = options.now ?? now;
     const retryBootstrap = options.retryBootstrap === true;
     const force = !retryBootstrap && options.force === true;
-    const { signal, eventTrigger } = options;
+    const { signal, eventTrigger, packRecipe } = options;
+    const recipe = activePacks.recipes.find(r => r.key === packRecipe);
+    if (packRecipe !== undefined && (force || retryBootstrap || !recipe))
+      return skipMaintenance('basis_stale');
     const event = eventTrigger ? { eventTrigger } : {};
     const requestId = options.requestId?.trim() || undefined;
     const nowMs = clock().getTime();
@@ -483,10 +487,12 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       return gateStatus(tx, force, nowMs);
     });
     if (gate.blocked) return skipMaintenance(gate.blocked);
-    await host.tx(async tx =>
-      expireResearchAnalysis(tx, nowMs, (await currentResearchSettings(tx))?.retentionDays ?? initialResearchSettings().retentionDays),
-    );
-    if (!retryBootstrap) await deps.silentGardening?.(clock());
+    if (!packRecipe) {
+      await host.tx(async tx =>
+        expireResearchAnalysis(tx, nowMs, (await currentResearchSettings(tx))?.retentionDays ?? initialResearchSettings().retentionDays),
+      );
+      if (!retryBootstrap) await deps.silentGardening?.(clock());
+    }
 
     const resolution = await resolve(force);
     const providerStamp = stamp(resolution);
@@ -498,10 +504,14 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       if (blocked) return skipMaintenance(blocked);
       const held = await listMemoryHolds(tx);
       const stickyIds = await scanStickyFactIds(tx, readPurpose);
-      const reader = createAuthorizedFactReader(tx, readPurpose, fact => !held.has(fact.ref.id) && maySend(fact));
+      // Concept cards have a teaching grant only. Pack agents receive their identifiers and titles, never their bodies.
+      const allowsRecipe = (fact: FactSnapshot) => !packRecipe || fact.purpose.includes(researchPurpose) ||
+        (['activity.workspaceEntry', 'content.asset'].includes(fact.type) && isRecord(fact.value) && fact.value.kind === 'concept');
+      const reader = createAuthorizedFactReader(tx, readPurpose, fact => !held.has(fact.ref.id) && allowsRecipe(fact) && maySend(fact));
       const { snap, snapshots: authorized } = await loadAuthorizedRecordFlowSnapshot(tx, {
         purpose: readPurpose, maySend, learningAsOfMs: nowMs, excludedIds: held,
         include: async (_, fact) => {
+          if (!allowsRecipe(fact)) return false;
           if (!force && fact.type === 'activity.studyTurn' && !turnAllowsBackgroundUnderstanding(fact)) return false;
           if (!force && fact.type === workbookAttemptType && !fact.purpose.includes(researchPurpose)) return false;
           await verifyTeachingFact(reader, tx.learner, fact);
@@ -509,7 +519,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         },
       });
       const snapshots = new Map(authorized);
-      const { items } = await readMisconceptions(tx, maySend, undefined, {
+      const { items } = packRecipe ? { items: [] } : await readMisconceptions(tx, maySend, undefined, {
         check: async fact => authorized.has(fact.ref.id) ||
           fact.type === misconceptionType || fact.type === interactiveCheckType,
       });
@@ -538,9 +548,10 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         currentDate: history.currentDate, nowMs, lastRunAtMs: history.lastRunAtMs, lastRunTick: history.lastRunTick, accessEpochs,
         misconceptionStages, ...(latestCause && { misconceptionTick: latestCause.changedTick }),
       });
-      const goal = force ? undefined : await currentGoal(tx);
-      const shelfEmpty = !force && !(await listFactIds(tx, { types: [textbookPageType], purpose: 'storage', limit: 1 })).length;
-      const textbookTarget = force ? undefined : chooseTextbookMaintenanceTarget(snap, flow, shelfEmpty, goal, stickyIds);
+      const goal = force || packRecipe ? undefined : await currentGoal(tx);
+      const shelfEmpty = !force && !packRecipe &&
+        !(await listFactIds(tx, { types: [textbookPageType], purpose: 'storage', limit: 1 })).length;
+      const textbookTarget = force || packRecipe ? undefined : chooseTextbookMaintenanceTarget(snap, flow, shelfEmpty, goal, stickyIds);
       if (retryBootstrap && textbookTarget?.reason !== 'goal') return skipMaintenance('no_maintenance_needed');
       const buildInput = { ...flow, ...history, ...(textbookTarget ? { textbookTarget } : {}), ...event };
       if (!force && !retryBootstrap && isMaintenanceCircuitOpen(buildInput)) {
@@ -553,7 +564,8 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       return {
         ran: true as const, context, goal, conceptUses, teachingIds, snapshots, snap,
         stickyIds,
-        gardenCandidates: retryBootstrap ? [] : await collectGardenCandidates(tx, snapshots, reader, force ? teachingIds : undefined),
+        gardenCandidates: retryBootstrap || packRecipe ? [] :
+          await collectGardenCandidates(tx, snapshots, reader, force ? teachingIds : undefined),
         lastBasisDigest: history.lastBasisDigest, lastZeroOutputStreak: history.zeroOutputStreak,
         settingsRevision: settings?.revision ?? 0,
       };
@@ -651,12 +663,18 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     };
 
     const runAgent = deps.agent ?? proposeKnowledgeMaintenanceWithAgent;
-    const agentEffect = await modelCall('agent', { trigger: context.trigger, force, currentDate }, (id, options) =>
-      runAgent(context, { provider, requestId: id, ...options }) as Promise<Json>,
+    // Changed manifests invalidate queued jobs without resetting the strike counter for the same recipe and basis.
+    const step = recipe?.skillId ?? 'agent';
+    const agentContext = packRecipe ? {
+      currentDate, concepts: context.concepts.map(({ id, title }) => ({ id, title })), edges: context.edges,
+      recentSignals: context.recentSignals.filter(s => s.kind !== 'concept'),
+    } : context;
+    const agentEffect = await modelCall(step, { trigger: context.trigger, force, currentDate }, (id, options) =>
+      runAgent(agentContext, { provider, requestId: id, ...options, ...(packRecipe && { packRecipe }) }) as Promise<Json>,
     );
     if (!agentEffect) return skipMaintenance('effect_outcome_unknown');
     if (agentEffect.outcome !== 'ok') {
-      if (context.trigger === 'empty_textbook_bootstrap' && !isQuietCode(agentEffect.code)) {
+      if (!packRecipe && context.trigger === 'empty_textbook_bootstrap' && !isQuietCode(agentEffect.code)) {
         await recordRun({
           ...ZERO_COUNTS, basisDigest: context.basisDigest, failureCodes: [agentEffect.code], failureReason: agentEffect.code,
           zeroOutputStreak: lastBasisDigest === context.basisDigest ? lastZeroOutputStreak + 1 : 1,
@@ -785,6 +803,11 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         host.lockedTx(async tx => {
           await authorize(tx);
           await recheckFacts(tx, basisFacts, maySend);
+          if (packRecipe) {
+            if (type !== 'content.createKnowledgeEdge') throw Error('Unsupported pack revision');
+            const command = { actor: 'companion' as const, type, id, input, purpose: readPurpose };
+            return (await propose_revision(host.boundHandler(modules, hooks, tx), command, { review: true })).receipt;
+          }
           return runCmd(type, id, input, tx, readPurpose);
         });
       for (const edge of plan.edgeProposals) {
@@ -799,6 +822,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         }
       }
 
+      if (packRecipe) return counts;
       for (const update of plan.textbookUpdates) {
         const saved = await host
           .lockedTx(async tx => {
@@ -864,10 +888,11 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       return runCmd(type, id, input, tx);
     });
     const counts = await publishKnowledgePlan();
-    counts.authoredQuestions = await saveMaintenanceQuestions(
+    // Recipes skip all other publishing steps but share the same daily limits, usage and zero-output history.
+    if (!packRecipe) counts.authoredQuestions = await saveMaintenanceQuestions(
       plan, snapshots, purpose, provider, modelCall, recordAction, commit, snap, currentDate,
     );
-    const mine = counts.authoredTextbookPages || counts.proposedTextbookUpdates || context.textbookTarget
+    const mine = packRecipe || counts.authoredTextbookPages || counts.proposedTextbookUpdates || context.textbookTarget
       ? undefined : livingMineTasks(snapshots, readPurpose, stickyIds);
     const card = mine?.card;
     let compressedEmergencyCards = 0;
@@ -912,7 +937,9 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     }
     const progress = { compressedEmergencyCards, reinterpretedAttempts: completedAttempts.size };
 
-    counts.gardenedQuestionMeta = await gardenQuestions(gardenCandidates, force, provider, modelCall, recordAction, commit);
+    if (!packRecipe) {
+      counts.gardenedQuestionMeta = await gardenQuestions(gardenCandidates, force, provider, modelCall, recordAction, commit);
+    }
     const durableOutputs =
       counts.proposedEdges + counts.proposedTextbookUpdates +
       counts.authoredTextbookPages + counts.authoredQuestions + counts.gardenedQuestionMeta +

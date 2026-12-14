@@ -1,7 +1,8 @@
 import {
-  createConnectorRegistry, createCredentialVault, registerBuiltinConnectors,
+  createConnectorRegistry, createCredentialVault, registerBuiltinConnectors, packSource,
   type ConnectorRegistry, type ConnectorRoot, type CredentialVault, type SourceConnector,
 } from '@mangekyo/executor-connectors';
+import { activePacks } from '@mangekyo/teaching/packs';
 import type { ExternalSourceReadHostOutcome, ExternalSourceReadInput } from '@mangekyo/teaching/external-source-read-tool';
 import type { WorkFailureCause } from '@mangekyo/temporal/work-failure';
 import {
@@ -82,6 +83,10 @@ type ResolvedResource = {
 export function createDefaultConnectorRegistry(vault: CredentialVault = createCredentialVault()): ConnectorRegistry {
   const registry = createConnectorRegistry();
   registerBuiltinConnectors(registry, vault);
+  for (const source of activePacks.connectors) {
+    if (registry.get(source.id)) throw Error('Duplicate connector');
+    registry.register(packSource(source, vault));
+  }
   return registry;
 }
 
@@ -785,6 +790,8 @@ export function openStudioExternalSourceHost(
     const connector = registry.require(connectorId);
     const { selection, existing, cursor } = await host.snapshot(async tx => {
       const sel = await live(tx, selectionId, epoch, watermark);
+      if (sel.connectorId && sel.connectorId !== connectorId) throw stale();
+      if (connector.storageOnly && (sel.preset !== 'storage' || sel.recipients.length)) throw stale();
       if (sel.remote === 'mcp') throw new RequestError(400, 'MCP 模式仅支持按页核实。');
       const rows = (await indexExternalSources(tx))(sel);
       return {
@@ -865,12 +872,16 @@ export function openStudioExternalSourceHost(
       ]);
       const connected = connector.hasActiveRemote();
       return {
-        descriptor: connector.descriptor, connected, configured: connected, presets, ...snapshot,
+        descriptor: connector.descriptor, connected, configured: connected,
+        presets: connector.storageOnly ? presets.filter(p => p.id === 'storage') : presets, ...snapshot,
         ...(typeof authStatus === 'object' && authStatus ? authStatus : { status: authStatus }),
       };
     },
     async mutate(connectorId, action, raw, sourceId) {
       const connector = registry.require(connectorId);
+      if (connector.storageOnly && action === 'grant' &&
+          (raw.preset !== 'storage' || raw.remote !== undefined || !Array.isArray(raw.recipients) || raw.recipients.length))
+        throw new RequestError(400, '该来源仅可保存到本机。');
       const requestId = clientRequest(raw.requestId);
       if (raw.deletionWatermark === undefined) throw new RequestError(400, '请先同步这台设备的删除记录。');
       const watermark = submittedWatermark(raw);

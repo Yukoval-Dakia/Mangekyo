@@ -2,6 +2,7 @@ import {
   acknowledgeStartedWork, evaluateEventHook, finishWork, listEffectRows, patchEffectResult, readAvailable, recordCompletedEffect,
   type CommandHooks, type Db, type DbTransaction, type DurableJobManager, type EventHook, type LearningEvent, type Tick, type WorkRef,
 } from '@mangekyo/kernel/host-api';
+import { activePacks } from '@mangekyo/teaching/packs';
 import { interactiveCheck, interactiveCheckType } from '@mangekyo/module-activity/views/interactive-check';
 import { classifyMaintenanceEventFromChanges } from '@mangekyo/module-companion/views/maintenance-history';
 import type { MaintenanceEventTrigger } from '@mangekyo/module-plan/views/maintenance-policy';
@@ -31,15 +32,18 @@ export const hooks = {
 } as const satisfies Record<string, EventHook>;
 
 export const hookSlot = 'companion.agentHook';
-type Trigger = { event?: LearningEvent; eventTrigger?: MaintenanceEventTrigger; sources: readonly AgentSource[] };
+type Trigger = { packRecipe?: string; event?: LearningEvent; eventTrigger?: MaintenanceEventTrigger; sources: readonly AgentSource[] };
 
 // Called under the learner lock. The cooldown and the outbox entry commit or roll back with the originating change.
-export async function acceptHook(tx: DbTransaction, tick: Tick, rule: EventHook, event: LearningEvent, count: number, now: number) {
+export async function acceptHook(
+  tx: DbTransaction, tick: Tick, rule: EventHook, event: LearningEvent, count: number, now: number, subscription?: string,
+) {
   const action = evaluateEventHook(rule, {
     event, count, now, carePause: (await readCarePauseStatus(tx, now)).active, examTaper: !!await examTaper(tx, now),
   });
   if (!action || (await currentResearchSettings(tx))?.enabled === false) return;
-  const key = { ownerId: stableId('event-hook', event), label: 'event-hook-v1', stepKey: stableId(JSON.stringify(action)) };
+  const ownerId = stableId('event-hook', event);
+  const key = { ownerId, label: 'event-hook-v1', stepKey: stableId(subscription ?? JSON.stringify(action)) };
   const [prior] = await listEffectRows(tx, key);
   const lastAt = (prior?.result as { at: number } | undefined)?.at;
   if (lastAt !== undefined && now - lastAt < rule.cooldownHours * 3_600_000) return;
@@ -53,6 +57,33 @@ async function queueMaintenance(tx: DbTransaction, tick: Tick, trigger: Trigger)
   await schedule_agent_job.wake(tx, tick, {
     slotType: hookSlot, slotKey: JSON.stringify(trigger), deriver: 'studio/agent-hook-v1',
   });
+}
+
+export async function dispatchPackHooks(
+  tx: DbTransaction, tick: Tick, trigger: Trigger & { event: LearningEvent }, count: number, now: number, catalog = activePacks,
+) {
+  let projection;
+  for (const pack of catalog.packs) {
+    for (const hook of pack.eventHooks) {
+      if (hook.event !== trigger.event || count === 0) continue;
+      const { action, event, minCount, cooldownHours } = hook;
+      const rule: EventHook = {
+        event, when: { minCount }, cooldownHours, quietDuringCarePause: true,
+        // A silent exam projection cannot dispatch work, even during taper.
+        quietDuringExamTaper: action.kind !== 'read_projection',
+        action: action.kind === 'schedule_agent_job' ? { kind: action.kind, skillId: 'maintenance' }
+          : action.kind === 'proposal' ? { kind: action.kind, level: 2, topic: 'review' } : action,
+      };
+      const subscription = 'pack/' + pack.id + '/' + hook.id;
+      const accepted = await acceptHook(tx, tick, rule, event, count, now, subscription);
+      if (!accepted) continue;
+      if (accepted.kind === 'read_projection') projection = await examTaper(tx, now);
+      else if ('recipe' in action) {
+        await queueMaintenance(tx, tick, { ...trigger, packRecipe: pack.digest + '/' + action.recipe });
+      }
+    }
+  }
+  return projection;
 }
 
 export const onLearningChanges: CommandHooks['onFactsChanged'] = async (tx, tick, changes) => {
@@ -74,6 +105,10 @@ export const onLearningChanges: CommandHooks['onFactsChanged'] = async (tx, tick
   const fact = await readAvailable(() => teachingRead(tx).fact(changed.ref.id, { mode: 'following' }));
   if (!fact || (rule === hooks.attempt && !fact.purpose.includes('background-research'))) return;
   const count = check && interactiveCheck(fact.value).outcome !== 'incorrect' ? 0 : 1;
+  // The job carries revision witnesses, never the material or the learner's response.
+  await dispatchPackHooks(tx, tick, {
+    event: rule.event, eventTrigger: eventTrigger ?? 'paper_submitted', sources: agentSources([fact]),
+  }, count, now);
   const action = await acceptHook(tx, tick, rule, rule.event, count, now);
   if (action?.kind === 'schedule_agent_job' && action.skillId === 'maintenance')
     await queueMaintenance(tx, tick, { event: rule.event, eventTrigger: eventTrigger ?? 'paper_submitted', sources: agentSources([fact]) });
@@ -82,7 +117,8 @@ export const onLearningChanges: CommandHooks['onFactsChanged'] = async (tx, tick
 export async function observeExamTaper(db: Db, now: number) {
   return studioHost(db).lockedTx(tx => tx.withLearnerWrite(async tick => {
     const action = await acceptHook(tx, tick, hooks.taper, 'exam.taper_entered', 1, now);
-    return action?.kind === 'read_projection' && action.projection === 'exam' ? examTaper(tx, now) : undefined;
+    const projection = await dispatchPackHooks(tx, tick, { event: 'exam.taper_entered', sources: [] }, 1, now);
+    return action?.kind === 'read_projection' && action.projection === 'exam' ? examTaper(tx, now) : projection;
   }));
 }
 
@@ -105,6 +141,7 @@ export async function onMasterySignals(tx: DbTransaction, snapshot: {
   if (!reentry && !crossing) return;
   await tx.withLearnerWrite(async tick => {
     for (const rule of [...(reentry ? [hooks.reentry] : []), ...(crossing ? [hooks.forgetting] : [])]) {
+      await dispatchPackHooks(tx, tick, { event: rule.event, sources: [], eventTrigger: 'campaign_shifted' }, 1, now);
       const action = await acceptHook(tx, tick, rule, rule.event, 1, now);
       if (action?.kind === 'schedule_agent_job' && action.skillId === 'maintenance')
         await queueMaintenance(tx, tick, { event: rule.event, sources: [], eventTrigger: 'campaign_shifted' });

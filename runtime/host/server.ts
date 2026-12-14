@@ -6,7 +6,7 @@ import type { MaintenanceEventTrigger } from '@mangekyo/module-plan/views/mainte
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import { Client, Connection } from '@temporalio/client';
-import { resolveCodeSandboxRunner } from '@mangekyo/executor-code-sandbox';
+import { activePacks } from '@mangekyo/teaching/packs';
 import { readMineru, submitMineru } from '@mangekyo/executor-document-extraction/mineru';
 import { createEmbeddingSyncScheduler } from '@mangekyo/executor-memory-engine/embedding-backfill';
 import { createPythonDeriverHost } from '@mangekyo/python-deriver';
@@ -195,7 +195,7 @@ const assessmentHost = await loadHostModule<WorkbookAssessmentHost>(
   'MANGEKYO_WORKBOOK_ASSESSMENT_MODULE', 'workbookAssessmentHost', '自动评估宿主模块须导出 workbookAssessmentHost',
 );
 const codeSandbox: WorkbookAssessmentHost['runCodeSandbox'] =
-  resolveCodeSandboxRunner()?.run as WorkbookAssessmentHost['runCodeSandbox'];
+  activePacks.sandbox();
 const workbookAssessment = openWorkbookAssessment(db, {
   ...createDefaultWorkbookAssessmentHost(), ...(codeSandbox ? { runCodeSandbox: codeSandbox } : {}), ...(assessmentHost ?? {}),
   onCompleted: research.assessmentCompleted,
@@ -311,6 +311,7 @@ const durableJobs = openDurableJobs(db, {
           force: ctx.input.force !== false, retryBootstrap: ctx.input.retryBootstrap === true,
           requestId: ctx.requestId, jobId: ctx.id, signal: ctx.signal,
           ...(Array.isArray(ctx.input.sources) ? { sources: ctx.input.sources as AgentSource[] } : {}),
+          ...(typeof ctx.input.packRecipe === 'string' && { packRecipe: ctx.input.packRecipe }),
           ...(typeof ctx.input.eventTrigger === 'string'
             ? { eventTrigger: ctx.input.eventTrigger as MaintenanceEventTrigger }
             : {}),

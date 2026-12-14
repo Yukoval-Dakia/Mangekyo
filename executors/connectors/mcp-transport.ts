@@ -44,7 +44,7 @@ export type McpServer = {
   id: string; url: string; token?: string; allowedTools: string[];
   allowLoopbackHttp?: boolean; lookup?: DnsLookup; timeoutMs?: number;
 };
-export type McpTool = { name: string; description: string; inputSchema: Record<string, unknown> };
+export type McpTool = { readOnly?: true; name: string; description: string; inputSchema: Record<string, unknown> };
 
 const errOf = (code: McpTransportErrorCode, msg: string, status?: number) => new McpTransportError(code, msg, status);
 const validName = (v: unknown): v is string => typeof v === 'string' && v.length <= 200 && visibleAscii.test(v);
@@ -455,7 +455,9 @@ async function listServerTools(
         if ((authorizedOnly && !config.allowedTools.has(value.name)) || seenNames.has(value.name)) continue;
         if (tools.length >= maxTools) throw new Error('MCP discovery returned too many tools');
         seenNames.add(value.name);
-        tools.push({ name: value.name, description, inputSchema: value.inputSchema });
+        const hints = value.annotations;
+        const readOnly = isRecord(hints) && hints.readOnlyHint === true && hints.destructiveHint !== true;
+        tools.push({ name: value.name, description, inputSchema: value.inputSchema, ...(readOnly && { readOnly: true as const }) });
       }
       const next = result.nextCursor;
       if (next == null) return tools;

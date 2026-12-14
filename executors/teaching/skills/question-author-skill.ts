@@ -18,6 +18,8 @@ import type { ConceptAuthoringContext } from './textbook-author-skill.ts';
 export type { AuthoredQuestionVerification, PythonCheckVerifier } from './question-verifier-skill.ts';
 export { isSelfContainedPrompt } from './question-rigor.ts';
 export type { InteractiveArtifactV1 } from '@mangekyo/kernel';
+import { activePacks } from '../packs.ts';
+
 export type QuestionAuthorMode = 'concept_gap' | 'mistake_variant';
 export type QuestionAuthorFormat = 'text' | 'interactive' | 'auto';
 export type QuestionDifficulty = 'foundation' | 'standard' | 'challenge';
@@ -312,7 +314,7 @@ function sanitizeQuestions(
     if (missing.length) return reject('missing_fields:' + missing.join(','));
     if (typeof hints === 'string') return reject(hints);
     if (existing.has(promptKey)) return reject('duplicate_prompt');
-    const calculatorAllowed = context.discipline_context?.calculatorAllowed;
+    const calculatorAllowed = activePacks.calculatorAllowed && context.discipline_context?.calculatorAllowed;
     const wantsMkx = mkxCanary && format !== 'text' && item.mkx !== undefined;
     if (item.parts !== undefined && (format === 'interactive' || wantsMkx || item.interaction !== undefined ||
         item.response_schema !== undefined || item.assessment_contract !== undefined)) return reject('parts_conflict');
@@ -388,7 +390,8 @@ export const QuestionAuthorSkill: BackgroundSkill<AuthorTaskInput, SanitizedQues
   recipe: 'question-author-skill',
   autoRepairRounds: 1,
   buildPrompt: ({ context, mode, count, format, mkxCanary }) => [
-    { role: 'system', content: systemPrompt(mode, count, format, mkxCanary) },
+    { role: 'system', content: systemPrompt(mode, count, format, mkxCanary) + activePacks.policy +
+      (activePacks.numeric.length ? '\n数值判定可用 parameters={expected,packPreset:key}：' + JSON.stringify(activePacks.numeric) : '') },
     { role: 'user', content: `请围绕「${context.topic.trim() || '当前错题'}」出题。上下文：\n${JSON.stringify(context)}` },
   ],
   parse(extracted, _raw, input) {

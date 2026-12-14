@@ -11,6 +11,7 @@ import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { optionalRecord } from '@mangekyo/module-activity/views/validation';
 import { knowledgeEndpointKind } from '@mangekyo/module-content/views/knowledge-edge';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
+import { packPrompt } from '@mangekyo/teaching/packs';
 import { onLearningChanges } from '../research/event-hooks.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { purpose, RequestError, stableId, studioHost, studioLearner, teachingRead } from '../core/identity.ts';
@@ -59,14 +60,15 @@ export function learnerInteraction(db: Db, session: string, turn: string, simple
     },
     async execute(args, ctx) {
       try {
-        const prompt = parseLearnerPrompt(args);
+        const expanded = packPrompt(args);
+        const prompt = parseLearnerPrompt(expanded);
         await host.snapshot(tx => verifyConcepts(tx, prompt.conceptIds));
         const id = stableId('interaction', turn, String(ctx.round), ctx.callId);
         const turnState = readState?.();
         return {
           kind: 'suspended',
           interaction: { id, simple },
-          checkpoint: turnState !== undefined ? { prompt: args, turnState } : args,
+          checkpoint: turnState !== undefined ? { prompt: expanded, turnState } : expanded,
         };
       } catch {
         return { content: JSON.stringify({ ok: false, code: 'invalid_args', message: '请核对题面、作答位置与知识点。' }), isError: true };

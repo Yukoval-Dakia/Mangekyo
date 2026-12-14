@@ -55,6 +55,7 @@ export interface ConnectorFetchParams extends ConnectorAccessBase {
 }
 
 export interface SourceConnector {
+  readonly storageOnly?: true;
   readonly descriptor: ConnectorDescriptor;
   readonly vault: CredentialVault;
   getAuthStatus(hostHeader?: string): Promise<Record<string, unknown>>;
