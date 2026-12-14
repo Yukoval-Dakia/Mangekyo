@@ -37,6 +37,7 @@
     "@biomejs/biome": "2.5.7",
     "@types/node": "^25.0.0",
     "@types/pg": "^8.16.0",
+    "fake-indexeddb": "^6.2.9",
     "happy-dom": "^21.0.4",
     "tsrs": "7.1.0-beta.tsrs4",
     "typescript": "^6.0.0",

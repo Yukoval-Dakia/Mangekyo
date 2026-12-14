@@ -4,7 +4,8 @@ import { recallStudy } from '@mangekyo/executor-memory-engine/facade';
 import type { RecallPacket } from '@mangekyo/contracts/recall';
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import {
-  gatherSnapshot, readFactCollection, readValueRevisions, commandId, createBusScope, factId, isFactNotFound, isFactReadDenied,
+  isRecord, readRecordedCommand, gatherSnapshot, readFactCollection, readValueRevisions, commandId, createBusScope, factId,
+  isFactNotFound, isFactReadDenied,
   mapKernelError, readable, stableId, type ExternalSourceCheck, type CommandHooks, type Db, type FactSnapshot, type Json,
   type LoadedModule, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
@@ -123,9 +124,13 @@ const checkedMisconceptions = (tx: ReadTransaction, check: ExternalSourceCheck, 
 export async function examMisconceptions(
   tx: ReadTransaction, conceptIds: readonly string[], check: ExternalSourceCheck, titles?: ReadonlyMap<string, string>,
 ) {
-  if (!conceptIds.length) return [];
+  if (!conceptIds.length) return { crystals: [], sourceIds: [] };
   const { items } = await checkedMisconceptions(tx, check, conceptIds);
-  return distinctMistakeCrystals(items.map(({ value }) => reviewCrystal(value.id, value, titles?.get(value.conceptId))));
+  // 分组 ID 保持节目期次稳定，授权复核使用背后的主事实和证据。
+  return {
+    crystals: distinctMistakeCrystals(items.map(({ value }) => reviewCrystal(value.id, value, titles?.get(value.conceptId)))),
+    sourceIds: items.flatMap(({ fact, sources }) => [fact.ref.id, ...sources.map(s => s.ref.id)]),
+  };
 }
 
 export function openOrganizer(
@@ -177,7 +182,7 @@ export function openOrganizer(
     });
   }
 
-  const { calendar, readPlanRules, deliverables } = openOrganizerReview(
+  const { calendar, readPlanRules, deliverables, openBookmark } = openOrganizerReview(
     host, now, dailyMistakeCrystals, gatherToday, (input, wm) => organizerApi.note(input, wm),
   );
 
@@ -203,6 +208,7 @@ export function openOrganizer(
     let examDates: PostExamAutopsyInput['examDates'] = [];
     const examSubjects = new Map<string, string>();
     let reviewConcepts: readonly SteadyStateConcept[] | undefined;
+    let examSourceIds: readonly string[] = [];
     let graphSources!: ReturnType<typeof collectGraphConceptSources>;
     const day = dayOf(restSettings.now);
     const planning = openPlanningDay(host, tx, flow, settings, {
@@ -285,7 +291,9 @@ export function openOrganizer(
         examPocketTopics = review?.pocketTopics;
         if (review) {
           const titles = new Map(review.concepts.filter(c => teachingConcept(flowSnap, c.conceptId)).map(c => [c.conceptId, c.title]));
-          examCrystals = await examMisconceptions(tx, review.concepts.map(c => c.conceptId), check, titles);
+          const exam = await examMisconceptions(tx, review.concepts.map(c => c.conceptId), check, titles);
+          examCrystals = exam.crystals;
+          examSourceIds = exam.sourceIds;
         }
         reviewConcepts = review?.concepts ?? concepts;
       }
@@ -332,7 +340,7 @@ export function openOrganizer(
     const input = gathered.plan.data as Parameters<typeof planTodayDeriver.derive>[0];
     return {
       input, stableExamTopics, goal: goal as Goal | null, paused, rawMode, hostView, c5Signals, rules, alignment,
-      reviewConcepts,
+      reviewConcepts, examSourceIds,
       tomorrowTarget, examDates, ...planning.results(),
       assembled, recallMeta,
     };
@@ -520,7 +528,36 @@ export function openOrganizer(
     },
     note: async (input: unknown, wm?: string) => {
       const requestId = endpointRequestId(input);
-      const rec = input && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : null;
+      const rec = isRecord(input) ? input : null;
+      if (rec && (rec.commute !== undefined || /^commute_[A-F0-9]{26}$/.test(requestId))) {
+        if (wm === undefined || rec.deletionWatermark !== wm) throw new RequestError(400, '请核对删除进度。');
+        const reopen = openBookmark(rec.commute, requestId);
+        return host.offlineGuarded(
+          () => requestId,
+          async (tx, check) => { await reopen(tx, check); },
+          async (tx, check) => {
+            const draft = await reopen(tx, check);
+            const id = factId(stableId('organizer-note', requestId));
+            const command = prepareOrganizerNote(activity, draft, id);
+            const key = commandId(stableId('organizer-command', command.type, requestId));
+            // 同一期的问候语会随时段变化。核权后按首次命令重试，保留用户后续编辑。
+            const prior = await readRecordedCommand(tx, key);
+            if (prior) {
+              if (prior.state !== 'done' || !await host.readOrNull(tx, storagePurpose, id, { mode: 'following' }))
+                throw new RequestError(410, '这条笔记已撤回。');
+            }
+            const original = isRecord(prior?.input) ? prior.input.input : command.input;
+            const { wrote: [ref] } = await host.boundHandler([activity], hooks, tx)(
+              endpointCommand(storagePurpose, command.type, key, original as Json, wm),
+            );
+            if (!ref || ref.id !== id) throw new RequestError(500, '无法确认书签保存结果。');
+            return { id, rev: ref.rev, requestId };
+          },
+        )(rec, wm).catch(error => {
+          if (isFactReadDenied(error) || isFactNotFound(error)) throw new RequestError(410, '这段串讲已失效，请重新打开。');
+          throw translateOrganizerError(error);
+        });
+      }
       const body = rec && rec.markdown === undefined && typeof rec.body === 'string' ? { ...rec, markdown: rec.body } : input;
       const command = validate(data => prepareOrganizerNote(activity, data, factId(stableId('organizer-note', requestId))), body);
       return write(command.type, requestId, command.input, wm);

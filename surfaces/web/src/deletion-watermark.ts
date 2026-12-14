@@ -43,9 +43,8 @@ export async function readLifecycleState(signal?: AbortSignal): Promise<{ waterm
   }
   const tombstones = state.tombstones as readonly LifecycleTombstone[];
   if (last !== state.watermark) {
-    const hadPrior = last !== null;
     localStorage.setItem(latestKey, state.watermark);
-    if (hadPrior && tombstones.length && typeof window !== 'undefined') window.dispatchEvent(new Event(latestKey));
+    if ((last ?? '0') !== state.watermark && typeof window !== 'undefined') window.dispatchEvent(new Event(latestKey));
   }
   return { watermark: state.watermark, tombstones };
 }

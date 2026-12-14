@@ -305,11 +305,13 @@ async function readApiError(response: Response, fallbackMessage?: string, emitAu
 export async function apiJson<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
   const { body, method, cache, signal } = options;
   let watermark: string | undefined;
-  if (method === 'POST' && guardedPath(path)) {
+  const bookmark = path === '/organizer/notes' && body && 'commute' in body;
+  if (method === 'POST' && (guardedPath(path) || bookmark)) {
     if (!body || !('requestId' in body) || typeof body.requestId !== 'string') throw new Error('没能提交，请刷新后重试。');
     watermark = bindDeletionWatermark(body.requestId);
     if ('deletionWatermark' in body && body.deletionWatermark !== watermark) throw new Error('删除记录有更新，请核对后再提交。');
-    await synchronizeDeletion();
+    const current = await synchronizeDeletion();
+    if (bookmark && current !== watermark) throw new Error('这期串讲已失效，请重新打开。');
   }
   const response = await apiFetch(`/api${path}`, {
     emitAuth: false,
