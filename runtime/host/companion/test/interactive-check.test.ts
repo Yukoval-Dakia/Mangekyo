@@ -83,6 +83,31 @@ it.each([
   expect(result.content).not.toContain('私有样本');
 });
 
+it('MAN-367 仅暴露枚举修复，伪造标签、属性和超限输入沿用通用诊断', async () => {
+  const { tool } = interaction();
+  async function reject(source: string) {
+    const promptMkx = '<Stack>PRIVATE_STEM' + source + args.promptMkx + '</Stack>';
+    const result = await tool.execute({ ...args, promptMkx, fallback: 'PRIVATE_TASK' }, context);
+    if (typeof result === 'string' || !('content' in result)) throw Error('Expected invalid_args');
+    expect(result.isError).toBe(true);
+    expect(result.content).not.toMatch(/PRIVATE_|私有样本|criteria|discrete|stack|\.ts:\d+/i);
+    const error = JSON.parse(result.content);
+    expect(error).toEqual({ ok: false, code: 'invalid_args', field: 'promptMkx', message: expect.any(String) });
+    return error.message as string;
+  }
+  const generic = await reject('<Unknown/>');
+  for (const source of [
+    '<PRIVATE_Tag stroke="ink"/>', '<Line PRIVATE_Attr="ink"/>', '<Stack stroke="ink"/>',
+    '追'.repeat(2731) + '<Line stroke="ink"/>',
+  ]) expect(await reject(source)).toBe(generic);
+  const color = await reject('<Line stroke="PRIVATE_RED"/>');
+  expect(color).not.toBe(generic);
+  expect(await reject('<Line stroke={PRIVATE_EXPR}/>')).toBe(color);
+  expect(await reject('<Line stroke="ink"/>')).toBe(color);
+  expect(await reject('<Circle fill="PRIVATE_RED"/>')).toMatch(/\bCircle\b.*\bfill\b/);
+  expect(await reject('<Line stroke="https://PRIVATE_URL"/>')).toBe(await reject('答案：私有样本'));
+});
+
 it('挂起期间的内部错误不回显原文，也不误导模型修改参数', async () => {
   const agent = interaction();
   agent.bindState(() => { throw Error('私有样本'); });
