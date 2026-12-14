@@ -9,6 +9,7 @@ import { stableId, studioHost, studioLearner, studioModule } from '../../core/id
 import { openTextbook } from '../../knowledge/textbook.ts';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { getSession } from '../../companion/sessions.ts';
+import { studioTestCommands } from '../../companion/test/modules.ts';
 import { classroomPrepSkill, isLearnerDay1FirstLesson, prepareClassroomHandout } from '../../knowledge/classroom-prep.ts';
 import { executeEditHandoutBlocksTool, openClassrooms } from '../classroom.ts';
 import { hasUnansweredClassroomQuestion, sealedAssessment } from '../sealed-practice.ts';
@@ -216,6 +217,15 @@ it('unblocks explanation presentation progression, preserves helpExposed, guards
 
       // 5. Submitting helped question never counts as independent correct & writes prior activity.helpExposure fact
       const sub = await rooms.submitBlock(factId(prepped.id), 'q1', { requestId: 'sub-q1-helped', answer: '0.5' });
+      expect((await getSession(db, prepped.sessionId)).interactionReceipts).toBeUndefined();
+      const checkId = stableId('man-366', 'classroom');
+      await studioTestCommands(db, [activity], 'man-366', 'teaching').send('activity.recordInteractiveCheck', 'chat', {
+        checkId, turnId: chatRes.turnId, sessionId: prepped.sessionId, conceptIds: [], intent: 'micro_check',
+        promptSummary: '先画法线', response: { skipped: true }, outcome: 'skipped', occurredAt: new Date().toISOString(),
+      });
+      const chat = await getSession(db, prepped.sessionId);
+      expect(chat.pendingAnswer).toBe('这道临界角题我有点卡壳，直接告诉我答案吧');
+      expect(chat.interactionReceipts?.map(row => row.checkId)).toEqual([checkId]);
       const attemptRow = await studioHost(db).snapshot(tx =>
         tx.query<{ data: unknown; tick: string }>(
           'SELECT r.data, r.tick FROM fact_revs r JOIN facts f ON f.learner_id=r.learner_id AND f.id=r.fact_id AND f.current_rev=r.rev WHERE f.learner_id=$1 AND f.id=$2',

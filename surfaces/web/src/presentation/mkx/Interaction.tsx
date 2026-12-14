@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { InteractionPrompt } from '@mangekyo/contracts/presentation';
-import { apiPost, formatLearnerError } from '../../api';
+import { apiPost, formatLearnerError, type InteractionSummary } from '../../api';
 import { readStringList, type StructuredBankAnswerRow } from '../../shared/safe-values';
 import { Button } from '../../ui';
 import { useVisualMode } from '../visual-mode';
@@ -12,26 +12,34 @@ export type InteractionReceipt = { prompt: InteractionPrompt } & (
   | { state: 'skipped' }
 );
 
-function ReceiptCard({ receipt }: { receipt: InteractionReceipt }) {
-  const { prompt, state } = receipt;
-  const visualMode = useVisualMode(prompt.visualMode);
+type Receipt = InteractionReceipt | InteractionSummary;
+
+function ReceiptCard({ receipt, index }: { receipt: Receipt; index: number | null }) {
+  const { state } = receipt;
+  const prompt = 'prompt' in receipt ? receipt.prompt : undefined;
+  const visualMode = useVisualMode(prompt?.visualMode);
   const [expanded, setExpanded] = useState(false);
   return <section className="mkx-interaction" data-state={state} aria-label="互动小测">
     <div className="mkx-interaction-heading">
-      <strong>{state === 'submitted' ? '已提交' : '已跳过'}</strong>
+      <strong>{index !== null && `追问 ${index + 1} · `}{state === 'submitted' ? '已提交' : '已跳过'}</strong>
       {state === 'submitted' && <Button type="button" variant="text" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         {expanded ? '收起作答' : '回看作答'}
       </Button>}
     </div>
-    {expanded && receipt.state === 'submitted' ?
-      <MkxBlock mode="prompt" id={prompt.checkId} source={prompt.promptMkx} declaredSlots={prompt.slots}
-        fallback={prompt.fallback} visualMode={visualMode} slotValues={receipt.answers} readOnly /> :
-      <p className="mkx-interaction-summary">{prompt.fallback}</p>}
+    {expanded && 'prompt' in receipt && receipt.state === 'submitted' ?
+      <MkxBlock mode="prompt" id={receipt.prompt.checkId} source={receipt.prompt.promptMkx} declaredSlots={receipt.prompt.slots}
+        fallback={receipt.prompt.fallback} visualMode={visualMode} slotValues={receipt.answers} readOnly /> :
+      <p className={expanded ? undefined : 'mkx-interaction-summary'}>
+        {'prompt' in receipt ? receipt.prompt.fallback : receipt.promptSummary}
+      </p>}
+    {expanded && 'promptSummary' in receipt && state === 'submitted' &&
+      <div style={{ whiteSpace: 'pre-wrap' }}>{receipt.answers.join('\n') || '仅保留追问摘要'}</div>}
   </section>;
 }
 
-export function InteractionReceipts({ items }: { items: readonly InteractionReceipt[] | undefined }) {
-  return items?.map(item => <ReceiptCard key={item.prompt.checkId} receipt={item} />);
+export function InteractionReceipts({ items }: { items: readonly Receipt[] | undefined }) {
+  return items?.map((item, index) => <ReceiptCard key={'prompt' in item ? item.prompt.checkId : item.checkId}
+    receipt={item} index={items.length > 1 ? index : null} />);
 }
 
 export function Interaction({ prompt, onDone }: { prompt: InteractionPrompt; onDone: (result: InteractionReceipt) => void }) {

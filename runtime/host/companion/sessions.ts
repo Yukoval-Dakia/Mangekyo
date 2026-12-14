@@ -1,3 +1,4 @@
+import { interactionUserMessage, sessionInteractionReceipts } from './interaction-history.ts';
 import { sessionTitlePrompt } from '@mangekyo/teaching/teaching-skills';
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import { withTurnHints, parseEphemeralScratchDraft } from '../core/dialogue-pacing.ts';
@@ -300,6 +301,8 @@ async function readSessionView(
     tx,
     recoveryIds.filter(id => !recovered.get(id)?.some(w => w.memory)),
   );
+  const interactionReceipts = await sessionInteractionReceipts(tx, session, timeline, check);
+  const receiptTurns = new Set(interactionReceipts.map(entry => entry.turnId));
   const turns = await Promise.all(
     timeline
       .filter(row => row.feedback || memory.has(row.id))
@@ -307,6 +310,7 @@ async function readSessionView(
         const value = row.feedback ?? (unavailableReply(row.submission.model) as DisplayTurn);
         const rawWrites = row.feedback?.writes ?? [...(recovered.get(row.id) ?? []), ...(memory.get(row.id) ?? [])];
         const writes = rawWrites.length ? await projectWrites(tx, rawWrites, check) : undefined;
+        const answer = await interactionUserMessage(tx, row, receiptTurns);
         return {
           ...projectTeachingFeedback(value),
           ...(value.standingDirectiveDraft && row.derivationId && value.repliedAtMs && {
@@ -318,20 +322,22 @@ async function readSessionView(
           turnId: row.id,
           artifacts: mounts.get(row.id)?.snapshots ?? [],
           ...(row.backgroundUnderstanding && { backgroundUnderstanding: row.backgroundUnderstanding }),
-          ...(row.submission.answer && { answer: row.submission.answer }),
+          ...(answer && { answer }),
         };
       }),
   );
   const isTurnOnly = Boolean(timeline[0]?.submission.turnOnly || last.submission.turnOnly);
+  const pendingAnswer = last.status !== 'ready' && await interactionUserMessage(tx, last, receiptTurns);
   return {
     id: last.submission.sessionId, caseId: last.submission.caseId, currentTurnId: last.id, status: last.status,
+    ...(interactionReceipts.length ? { interactionReceipts } : {}),
     ...(isTurnOnly ? { privacyProfile: 'turn_only' as const } : {}),
     ...(last.backgroundUnderstanding ? { backgroundUnderstanding: last.backgroundUnderstanding } : {}),
     ...(timeline[0]?.submission.attachment ? { attachment: timeline[0].submission.attachment } : {}),
     ...(currentObject ? {
       currentObject: { alias: currentObjectAlias(currentObject.kind), id: currentObject.id, rev: currentObject.rev },
     } : {}),
-    ...(last.status !== 'ready' && last.submission.answer ? { pendingAnswer: last.submission.answer } : {}),
+    ...(pendingAnswer && { pendingAnswer }),
     ...(last.error ? { error: last.error } : {}),
     ...(last.status === 'pending' ? { artifacts: mounts.get(last.id)?.snapshots ?? [] } : {}),
     ...mountPermissionFields([...mounts.values()].flatMap(turn => turn.unconfirmed), knownMounts),

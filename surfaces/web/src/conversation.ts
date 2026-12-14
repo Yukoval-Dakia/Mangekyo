@@ -450,7 +450,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
   }, [active, bindMounts, caseId, refresh, seedHints, sessionId]);
 
   const promptTurn = session?.id === sessionId && session?.status === 'pending' ? session.currentTurnId : undefined;
-  const interactions = useInteractionHistory(sessionId, promptTurn, session?.turns, live.prompt);
+  const interactions = useInteractionHistory(sessionId, promptTurn, session, live.prompt);
   useAbandonInteraction(active && caseId === 'companion' ? sessionId : null, interactions.prompt ? promptTurn : undefined);
 
   useEffect(() => setLive(EMPTY_LIVE), [sessionId]);

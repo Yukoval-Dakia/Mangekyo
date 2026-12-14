@@ -110,12 +110,15 @@ it.each(['page', 'lens'] as const)('MAN-299 %s 追问用 MKX 作答，跳过不�
     const label = mode === 'page' ? '已跳过' : '已提交';
     expect(view.container.textContent).toContain('续跑结论');
     expect(view.container.textContent!.indexOf(label)).toBeLessThan(view.container.textContent!.indexOf('续跑结论'));
-    const ready = { ...session, status: 'ready', turns: [turn, { ...turn, turnId: 't2', answer: '再讲讲', message: '最后结论' }] };
+    const ready: Session = { ...session, status: 'ready', turns: [turn, { ...turn, turnId: 't2', answer: '再讲讲', message: '最后结论' }],
+      interactionReceipts: [{ turnId: 't2', checkId: prompt.checkId, state, promptSummary: prompt.fallback,
+        answers: state === 'submitted' ? ['时间翻倍'] : [] }] };
     api.mockResolvedValue(ready);
     await act(async () => {
       stream.dispatchEvent(new MessageEvent('complete', { data: JSON.stringify({ session: ready }) }));
     });
     const text = receipt()?.closest('li')?.textContent;
+    expect(view.container.querySelectorAll('.mkx-interaction')).toHaveLength(1);
     expect(text).toContain('最后结论');
     expect(text!.indexOf('再讲讲')).toBeLessThan(text!.indexOf(label));
     expect(text!.indexOf(label)).toBeLessThan(text!.indexOf('最后结论'));
@@ -134,6 +137,24 @@ it.each(['page', 'lens'] as const)('MAN-299 %s 追问用 MKX 作答，跳过不�
       expect(draft.value).toBe('新想法');
       expect(scroll).not.toHaveBeenCalled();
     }
+    const focus = { label: '教材选段', textbookAsk: {
+      kind: 'text_ask' as const, pageId: 'page', blockId: 'block', rev: 1, accessEpoch: '0',
+    } };
+    const reopened = <CompanionCorePane mode={mode} settings={settings} initial={ready} active={false}
+      activeFocus={mode === 'lens' ? focus : undefined} />;
+    for (const away of [<div />, <CompanionCorePane key="other" mode={mode} settings={settings} active={false} />]) {
+      await view.rerender(away);
+      expect(receipt()).toBeNull();
+      await view.rerender(reopened);
+      expect(view.container.querySelectorAll('.mkx-interaction')).toHaveLength(1);
+      expect(receipt()?.closest('li')?.textContent).toBe(text);
+      expect(receipt()?.querySelector('.mkx, input, .mkx-interaction-actions, [aria-expanded=true]')).toBeNull();
+      if (state === 'submitted') {
+        await clickElement(receipt()!.querySelector('button')!);
+        expect(receipt()?.textContent).toContain('时间翻倍');
+      }
+    }
+    expect(post).toHaveBeenCalledTimes(1);
   } finally { await view.unmount(); }
 });
 
@@ -174,7 +195,8 @@ it('MAN-341 公网模型保留名称和服务商命名空间，只有模型标�
 it('MAN-363 随堂讲师在回执晚于续讲时仍按轮次留存，切换会话后清空', async () => {
   const stream = Object.assign(new EventTarget(), { close() {} });
   vi.spyOn(transport, 'sessionEvents').mockReturnValue(stream as unknown as EventSource);
-  const session = { id: 'first', currentTurnId: 't1', status: 'pending', turns: [] };
+  const first = { turnId: 't1', checkId: 'first', promptSummary: '猜一猜', state: 'submitted', answers: ['向右'] };
+  const session = { id: 'first', currentTurnId: 't1', status: 'pending', turns: [], interactionReceipts: [first] };
   const api = vi.spyOn(transport, 'api').mockResolvedValue(session);
   let resolve!: () => void;
   vi.spyOn(transport, 'apiPost').mockReturnValue(new Promise<void>(done => { resolve = done; }));
@@ -184,18 +206,31 @@ it('MAN-363 随堂讲师在回执晚于续讲时仍按轮次留存，切换会�
   try {
     const prompt = { checkId: 'p', skippable: true, fallback: '猜一猜', promptMkx: '<InputSlot inputKind="text" bindSlot="s"/>',
       slots: [{ slotId: 's', fields: [{ path: '', kind: 'text' }] }] };
-    await act(async () => {
+    const show = (checkId: string) => act(async () => {
       for (const type of ['progress', 'interaction_prompt']) {
-        stream.dispatchEvent(new MessageEvent(type, { data: JSON.stringify({ session, prompt, phase: 'checking' }) }));
+        stream.dispatchEvent(new MessageEvent(type, { data: JSON.stringify({ session, prompt: { ...prompt, checkId }, phase: 'checking' }) }));
       }
     });
+    await show(first.checkId);
+    expect(view.container.querySelector('.mkx-interaction-actions')).toBeNull();
+    await show(prompt.checkId);
+    expect(view.container.querySelectorAll('.mkx-interaction')).toHaveLength(2);
     await clickElement(view.container.querySelector('.mkx-interaction-actions button')!);
-    const ready = { ...session, status: 'ready', turns: [turn] };
+    const ready = { ...session, status: 'ready', turns: [turn], interactionReceipts: [
+      first,
+      { turnId: 't1', checkId: 'p', promptSummary: prompt.fallback, state: 'skipped', answers: [] },
+    ] };
     api.mockResolvedValue(ready);
     await act(async () => { stream.dispatchEvent(new MessageEvent('complete', { data: JSON.stringify({ session: ready }) })); });
     await act(async () => resolve());
     expect(view.container.querySelector('[data-state="skipped"]')?.closest('li')?.textContent).toContain(turn.message);
     await view.rerender(pane('second'));
     expect(view.container.querySelector('.mkx-interaction')).toBeNull();
+    await view.rerender(pane('first'));
+    const cards = [...view.container.querySelectorAll<HTMLElement>('.mkx-interaction')];
+    expect(cards.map(card => card.dataset.state)).toEqual(['submitted', 'skipped']);
+    const text = cards[0]!.closest('li')!.textContent!;
+    expect(text.indexOf(turn.answer!)).toBeLessThan(text.indexOf(prompt.fallback));
+    expect(text.lastIndexOf(prompt.fallback)).toBeLessThan(text.indexOf(turn.message));
   } finally { await view.unmount(); }
 });
