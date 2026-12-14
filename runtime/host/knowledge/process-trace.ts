@@ -26,7 +26,7 @@ import { isAssessmentReadFailure, readSavedWorkbookAssessment } from '../core/wo
 import { openFactWith } from './claim-evidence.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import { openKnowledgeEdge, openWorkbookQuestionSources, verifyPaperSources, type WorkspaceSourceRecipient } from './source-read.ts';
-import { readProjects } from './studio-critique-routes.ts';
+import { parseStudioProject, studioProjectId, studioProjectType } from '@mangekyo/module-content/views/critique-project';
 
 const teaching = 'teaching';
 const audience = (maySend: WorkspaceSourceRecipient) => ({ recipient: 'workspace' as const, purpose: teaching, maySend });
@@ -141,8 +141,10 @@ async function strokeTrace(tx: ReadTransaction, source: FactSnapshot, ref: Strok
 
 async function reopen(tx: ReadTransaction, ref: ProcessTraceRef, maySend: WorkspaceSourceRecipient) {
   if (ref.kind === 'critique_revision_pair') {
-    const project = (await readProjects(tx)).get(ref.id);
-    if (!project) return;
+    const source = await openFactWith(createAuthorizedFactReader(tx, teaching, maySend), studioProjectId(ref.id));
+    if (source?.type !== studioProjectType) return;
+    const project = parseStudioProject(source.value);
+    if (project.id !== ref.id) return;
     const pair = critiqueRevisionPairs(project, ref.rev).find(p => p.ref.noteId === ref.noteId);
     if (!pair) return;
     const linked = await openKnowledgeName(teachingRead(tx), 'concept', project.title);

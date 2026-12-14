@@ -3,6 +3,7 @@ import { act, createElement } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, pressKey, setInputValue } from '../__tests__/dom-harness.ts';
 import { consumePendingCompanionBacktrace } from '../shell/desk-lens-events';
+import { dismissUndoToast, UndoToastHost } from '../ui/UndoToast';
 import { StudioCritiqueSurface } from './StudioCritiqueSurface.tsx';
 
 const id = 'man155';
@@ -231,5 +232,35 @@ it('MAN-161 可以取消起笔，空标题与输入法选字都不会建作品�
     expect(view.container.querySelector('input')).toBeNull();
   } finally {
     await view.unmount();
+  }
+});
+
+it('MAN-302 提交前核对作品版本，撤回后重新展示主干', async () => {
+  const calls: string[] = [];
+  let undone = false;
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (init?.method === 'POST') calls.push(url);
+    if (url === '/api/commands/saved/undo') {
+      undone = true;
+      return Response.json({ status: 'undone' });
+    }
+    if (url !== '/api/studio-critique/projects') return Response.json({});
+    if (init?.method !== 'POST') return Response.json({ projects: [{ ...locked, rev: undone ? 4 : 2 }] });
+    expect(JSON.parse(String(init.body))).toMatchObject({ op: 'draft', expectedRev: 2 });
+    return Response.json({ project: { ...submitted, rev: 3 }, undo_token: 'saved' }, { status: 201 });
+  });
+  const view = await mountComponent(createElement('div', null, createElement(StudioCritiqueSurface), createElement(UndoToastHost)));
+  const button = (label: string) => [...view.container.querySelectorAll('button')].find(el => el.textContent === label);
+  try {
+    await setInputValue(view.container.querySelector('textarea')!, body);
+    await clickElement(button('提交新稿')!);
+    expect(button('请求结构批注')).toBeDefined();
+    await clickElement(button('撤回')!);
+    expect(calls).toEqual(['/api/studio-critique/projects', '/api/commands/saved/undo']);
+    expect(button('请求结构批注')).toBeUndefined();
+  } finally {
+    await view.unmount();
+    dismissUndoToast();
   }
 });

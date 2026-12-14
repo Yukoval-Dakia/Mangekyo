@@ -252,6 +252,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 划选追问 | `surfaces/web/src/studio-critique/PressureEditor.tsx`、`surfaces/web/src/textbook/thought-pin.ts` | 原稿边注与同伴槽共用选区 | 作答图钉只写演草纸 |
 | ↳ 阅读呈现 | `surfaces/web/src/textbook/textbook-elastic.css`、`surfaces/web/src/presentation/MicroCanvasFrame.tsx` | 宽屏边注、画布动效 | 复用主题令牌 |
 | **8. 教学、校园共驾与常驻维护** | `runtime/host/core/decisions.ts`、`kernel/src/commands/undo.ts` | 撤销令牌、时限、重放与提议决策。整命令撤回走 `undoCommand` | 保留审计历史 |
+| 块级修订 `propose_revision` | `runtime/host/core/propose-revision.ts`、`runtime/host/knowledge/studio-projects.ts`、`modules/content/facts/{critique-project,voice-habit}.ts`、`modules/content/commands/{edit-critique-project,save-voice-habit}.ts` | 教材、题目与题解、图谱、记忆声明及工坊共用命令与提议。L1 返回命令撤销令牌，L2 保存领域补丁、基版本和依据，L3 等待本人确认，采纳时由原命令重验。工坊作品沿用存储与教学用途，表达习气仅存储，展示时重验关联作品 | 禁止用效果账本保存或回填作品及习气，禁止绕过用途门控与原创保护 |
 | 知识库园艺 | `modules/companion/views/kb-gardening.ts`、`runtime/host/knowledge/kb-gardening.ts` | 执行前重开授权和核对轨迹，绿灯可撤回七天 | |
 | 沉淀 | `modules/companion/commands/propose-live-overlay.ts`、`modules/content/views/textbook-classroom-patch.ts` | L1/L2 蒸馏补丁 | 尊重 sticky |
 | 教材组撤回 | `modules/content/views/textbook-undo-journal.ts` | 只读核对历史依据，绑定本次命令的修订记录 | |

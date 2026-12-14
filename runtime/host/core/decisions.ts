@@ -49,6 +49,26 @@ export function undoLearnerCommand(
   });
 }
 
+// Composite textbook, gardening and memory receipts still use their scoped
+// compensations. Only expose whole-command undo for independent workshop edits.
+export async function undoProjectRevision(db: Db, raw: string, deletionWatermark: string) {
+  const token = commandUndoToken(raw);
+  const host = studioHost(db);
+  return host.lockedTx(async tx => {
+    const row = await readRecordedCommand(tx, token);
+    if (!row || !['content.editStudioProject', 'content.saveVoiceHabit'].includes(row.type) ||
+        !isRecord(row.input) || row.input.actor !== 'learner' || !isRecord(row.input.input) || !row.input.input.digest)
+      throw requestError(404, '找不到可撤回的作品修改。');
+    const target = row.input.input.id;
+    if (row.state !== 'undone') {
+      if (typeof target !== 'string' || typeof row.input.purpose !== 'string') throw requestError(400, '作品修改记录无效。');
+      const current = await host.readOrNull(tx, row.input.purpose, endpointFactId(target, '作品标识', 'id'), { mode: 'following' });
+      if (!current) throw requestError(409, '作品已经移除或不再允许使用。');
+    }
+    return undoLearnerCommand(host.boundDb(tx), token, ['undo-project'], { deletionWatermark }).catch(translateProposalError);
+  });
+}
+
 export async function undoDirective(db: Db, raw: unknown, deletionWatermark: string, hooks: CommandHooks) {
   const token = commandUndoToken(raw);
   const recorded = await studioHost(db).snapshot(tx => readRecordedCommand(tx, token));

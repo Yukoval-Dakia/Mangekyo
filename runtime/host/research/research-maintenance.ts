@@ -1,3 +1,4 @@
+import { propose_revision } from '../core/propose-revision.ts';
 import { authorBook, prepareBook, publishBook } from '../knowledge/textbook-publishing.ts';
 import { facultyModelBudget, type FacultySpendReservation } from '../core/faculty-model-budget.ts';
 import {
@@ -298,8 +299,12 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
   const modules = [deps.content, deps.activity, ...(deps.learner ? [deps.learner] : [])];
   const hooks = createStudioCommandHooks(deps.afterFactsChanged ? { afterFactsChanged: deps.afterFactsChanged } : {});
   const handle = host.boundHandler(modules, hooks);
-  const runCmd = (type: string, id: ReturnType<typeof commandId>, input: Json, tx?: DbTransaction, purpose = 'teaching') =>
-    (tx ? host.boundHandler(modules, hooks, tx) : handle)({ actor: 'companion', purpose, type, id, input });
+  const runCmd = async (type: string, id: ReturnType<typeof commandId>, input: Json, tx?: DbTransaction, purpose = 'teaching') => {
+    const bound = tx ? host.boundHandler(modules, hooks, tx) : handle;
+    const command = { actor: 'companion' as const, purpose, type, id, input };
+    if (type === 'activity.saveWorkspaceEntry') return bound(command);
+    return (await propose_revision(bound, command, { review: type === 'content.proposeQuestionMeta' })).receipt;
+  };
 
   let inFlight = false;
   const resolve = (force: boolean) =>

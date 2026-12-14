@@ -4,16 +4,16 @@ import {
   anchoredSpan, runStudioCritiqueSkill, type StudioCritiqueSkillInput, type StudioCritiqueSkillOutput,
 } from '@mangekyo/teaching/skills/studio-critique-skill';
 import {
-  commandId, factId, listLiveFactRows, listEffectReceipts, recordCompletedEffect,
-  type Db, type DbTransaction, type Json, type ReadTransaction,
+  commandId, factId, listLiveFactRows,
+  type Db, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import { critiqueRevisionPairs, isProcessTracePurposeAllowed } from '@mangekyo/module-activity/views/process-trace-asset';
+import { critiqueRevisionPairs } from '@mangekyo/module-activity/views/process-trace-asset';
 import { ownWordsClaimType } from '@mangekyo/module-activity/views/takeaway-values';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {
-  allowedNextCritiqueLayers, applyStudioProjectAction, buildStudioSummaryMarkdown, computeDraftRevisionDiff,
-  critiqueOrderMessage, noFullRewriteGuard, parseStudioProject, recordVoiceHabit,
-  type CritiqueLayer, type ReaderLens, type StudioAnchorAnnotation, type StudioProject, type VoiceHabitRecord,
+  allowedNextCritiqueLayers, buildStudioSummaryMarkdown, computeDraftRevisionDiff,
+  critiqueOrderMessage, noFullRewriteGuard,
+  type CritiqueLayer, type ReaderLens, type StudioAnchorAnnotation, type StudioProject,
 } from '@mangekyo/module-content/views/critique-project';
 import {
   buildCraftFirstHelpSlice, createSoloFlightSession, deriveAutonomyReadiness, selectSelfCheckLensItems,
@@ -28,8 +28,11 @@ import { playbookType } from '@mangekyo/module-learner/views/playbook';
 import { readAutonomyEvidence } from './autonomy-evidence.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { RoutePack } from '../core/context.ts';
-import { RequestError, resolveAuthorizedProvider } from '../core/endpoint-kit.ts';
-import { stableId, studioHost, studioLearner, studioModule, ulidExact } from '../core/identity.ts';
+import { undoProjectRevision } from '../core/decisions.ts';
+import { RequestError, resolveAuthorizedProvider, submittedWatermark } from '../core/endpoint-kit.ts';
+import { stableId, studioHost, studioModule, ulidExact } from '../core/identity.ts';
+import { readHabits, readProjects, saveStudioAction } from './studio-projects.ts';
+import { bindStudioSessionEffectWriter } from '../core/session-effects.ts';
 
 export interface StudioCritiqueRouteDeps {
   readonly db: Db;
@@ -37,18 +40,6 @@ export interface StudioCritiqueRouteDeps {
   readonly transport?: CompletionTransport;
 }
 
-const STUDIO_OWNER = stableId('studio-critique-v1', studioLearner);
-
-const appendEffect = (tx: DbTransaction, ownerId: string, stepKey: string, label: string, payload: unknown) =>
-  tx.withLearnerWrite(tick =>
-    recordCompletedEffect(tx, tick, {
-      ownerKind: 'session', ownerId, label, input: payload as Json, result: payload as Json,
-      // Project revisions can share a wall-clock millisecond. Each committed edit owns a learner tick.
-      stepKey: label === 'studio-project' ? `${stepKey}:${tick}` : stepKey,
-    }),
-  );
-const readEffects = async <T>(tx: ReadTransaction, ownerId: string, label: string): Promise<readonly T[]> =>
-  [...(await listEffectReceipts(tx, { ownerKind: 'session', ownerId, labels: [label] }))].reverse().map(row => row.result as T);
 const optNum = (params: URLSearchParams, key: string) => (params.has(key) ? Number(params.get(key)) : null);
 const splitList = (raw: string | null, sep: string | RegExp) => (raw ?? '').split(sep).map(s => s.trim()).filter(Boolean);
 const toStringList = (value: unknown): string[] =>
@@ -61,17 +52,6 @@ const enrichProject = (project: StudioProject) => ({
   latestDiff: project.drafts.length >= 2 ? computeDraftRevisionDiff(project.drafts.at(-2)!, project.drafts.at(-1)!) : null,
   allowedNextLayers: allowedNextCritiqueLayers(project),
 });
-
-export async function readProjects(tx: ReadTransaction) {
-  const history = await readEffects<unknown>(tx, STUDIO_OWNER, 'studio-project');
-  const projects = new Map<string, StudioProject>();
-  for (const raw of history) {
-    const project = parseStudioProject(raw);
-    if (isProcessTracePurposeAllowed((raw as StudioProject).purpose)) projects.set(project.id, project);
-    else projects.delete(project.id);
-  }
-  return projects;
-}
 
 const CRITIQUE_FALLBACK: Record<CritiqueLayer, { obs: string; q: string }> = {
   macro: { obs: '主干与开篇切入的张力还可再明确。', q: '这一段是否直接承接了你的已定主干？' },
@@ -270,33 +250,28 @@ async function readRealAutonomyEvidence(tx: ReadTransaction, nowMs: number) {
 export function createStudioCritiqueRoutePack(deps: StudioCritiqueRouteDeps): RoutePack {
   const host = studioHost(deps.db);
   return kit => {
+    kit.post('/api/commands/:ulid/undo', (input, [id]) => undoProjectRevision(deps.db, id!, submittedWatermark(input)));
     kit.post('/api/studio-critique/pressure-test', input => pressureTest(deps, input));
     kit.get('/api/studio-critique/projects', () => host.snapshot(async tx => {
-      const [projects, habits] = await Promise.all([readProjects(tx), readEffects<VoiceHabitRecord>(tx, STUDIO_OWNER, 'voice-habit')]);
+      const projects = await readProjects(tx);
+      const habits = await readHabits(tx, projects);
       return { projects: [...projects.values()].map(enrichProject), habits };
     }));
     kit.post('/api/studio-critique/projects', async input => {
       const nowIso = new Date().toISOString();
       const op = String(input.op ?? 'create');
-      if (op === 'voice_habit') {
-        return host.lockedTx(tx => wrapProjectOp(async () => {
-          const habits = await readEffects<VoiceHabitRecord>(tx, STUDIO_OWNER, 'voice-habit');
-          const latest = recordVoiceHabit(habits, {
-            id: typeof input.id === 'string' && input.id.trim() ? input.id.trim() : stableId('habit', nowIso),
-            trait: String(input.trait ?? ''), guardrailNote: String(input.guardrailNote ?? ''),
-            evidenceProjectIds: toStringList(input.evidenceProjectIds), observedAt: nowIso,
-          }).at(-1)!;
-          await appendEffect(tx, STUDIO_OWNER, `habit:${latest.id}:${nowIso}`, 'voice-habit', latest);
-          return { habit: latest };
-        }));
-      }
-
+      if (input.purpose !== undefined && (!Array.isArray(input.purpose) || !input.purpose.includes('storage') ||
+          (op !== 'voice_habit' && !input.purpose.includes('teaching')) ||
+          input.purpose.some(p => p !== 'storage' && p !== 'teaching'))) throw new RequestError(400, '请核对作品用途。');
+      let reviewedRev: number | undefined;
       const currentProject = async (tx: ReadTransaction) => {
         if (typeof input.id !== 'string') return;
-        const project = (await readProjects(tx)).get(input.id);
+        const project = (await readProjects(tx, input.id)).get(input.id);
+        if (op !== 'lens') reviewedRev = project?.rev;
         return project && enrichProject(project);
       };
-      const normalizedInput = { ...input };
+      const normalizedInput: Record<string, unknown> = { ...input, op };
+      if (op === 'voice_habit') normalizedInput.evidenceProjectIds = toStringList(input.evidenceProjectIds);
       if (op === 'lock_spine') {
         normalizedInput.thesisOrGoal = String(input.thesisOrGoal ?? input.thesis ?? '');
         normalizedInput.structureNodes = toStringList(input.structureNodes);
@@ -306,12 +281,11 @@ export function createStudioCritiqueRoutePack(deps: StudioCritiqueRouteDeps): Ro
 
       // 模型调用期间作品可能已更新，写入时必须在锁内重读。
       return host.lockedTx(tx => wrapProjectOp(async () => {
-        const current = await currentProject(tx);
-        const updated = applyStudioProjectAction(
-          current, normalizedInput, nowIso, stableId('studio-proj', nowIso, String(input.title ?? '')),
-        );
-        await appendEffect(tx, STUDIO_OWNER, `proj:${updated.id}`, 'studio-project', updated);
-        return { project: enrichProject(updated), ...(op === 'lock_spine' ? { spine: updated.spine } : {}), ...skillMeta };
+        const saved = await saveStudioAction(host, tx, input, normalizedInput, nowIso, reviewedRev);
+        if (!saved.project) return saved;
+        return {
+          ...saved, project: enrichProject(saved.project), ...(op === 'lock_spine' ? { spine: saved.project.spine } : {}), ...skillMeta,
+        };
       }));
     }, 201);
 
@@ -360,7 +334,7 @@ export function createStudioCritiqueRoutePack(deps: StudioCritiqueRouteDeps): Ro
     }, 201);
     kit.post('/api/curiosity/echo/dismiss', () => host.lockedTx(async tx => {
       const at = new Date().toISOString();
-      await appendEffect(tx, curiosityOwner(tx.learner), at, cooldownLabel, { at });
+      await bindStudioSessionEffectWriter(tx, curiosityOwner(tx.learner))(at, cooldownLabel, { at }, { at });
       return { at };
     }));
     kit.get('/api/me/open-questions', () => host.snapshot(async tx => ({

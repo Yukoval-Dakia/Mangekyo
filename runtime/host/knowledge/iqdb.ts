@@ -1,3 +1,4 @@
+import { propose_revision } from '../core/propose-revision.ts';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import { openLocalQuestionVerifiers } from '@mangekyo/teaching/iqdb-local-effect';
@@ -789,7 +790,7 @@ export function openIqdb(
       );
       const savedAssets: SavedQuestion[] = [];
       for (const cmd of built.commands) {
-        const receipt = await exec({
+        const { receipt } = await propose_revision(exec, {
           actor: 'companion', purpose, type: cmd.type,
           id: commandId(stableId('iqdb-author', requestId, cmd.key)), input: cmd.input,
         });

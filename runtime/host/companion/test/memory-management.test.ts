@@ -8,7 +8,9 @@ import { openMemoryManagement, openTurnMemory } from '../memory-management.ts';
 
 const id = stableId('memory-target');
 const db = { snapshot: (_scope: unknown, run: (tx: object) => unknown) => run({}) } as Db;
-const write = vi.fn(async (command: { id: string }) => ({ commandId: command.id, wrote: [{ id, rev: 3 }] }));
+const write = vi.fn(async (command: { id: string }) => ({
+  commandId: command.id, state: 'done', wrote: [{ id, rev: 3 }], proposals: [],
+}));
 const openClaim = vi.fn();
 vi.mock('@mangekyo/kernel', async original => ({ ...await original<object>(), createCommandHandler: () => write }));
 vi.mock('@mangekyo/kernel/host-api', async original => ({ ...await original<object>(), listFactsStatus: async () => [{}] }));
