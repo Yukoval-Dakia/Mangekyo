@@ -381,7 +381,10 @@ export function openTransparency(
         );
         const projection = graph.nodes.length ? await readConceptEvolution(tx, reader, check, asOfMs) : undefined;
         const base = composeKnowledgeGraphResponse(asOf, graph, mastery);
-        const blankScopes = await openStrategicAlignment(db, { learner }).readStrategicBlankScopes(tx);
+        const strategic = openStrategicAlignment(db, { learner });
+        const blankScopes = await strategic.readStrategicBlankScopes(tx);
+        const timeZone = safeTimeZone(query?.get('timeZone') ?? undefined, Intl.DateTimeFormat().resolvedOptions().timeZone);
+        const alignment = await strategic.getAlignmentInTx(tx, new URLSearchParams({ timeZone }), asOf);
         const dimmedNodes = applyStrategicBlankDimming(
           base.nodes.map(n => ({ ...n, crossingAt: n.mastery.masteryCrossingAt ?? null })),
           [...blankScopes].map(scopeId => ({ scopeId, tier: 'parked' as const })),
@@ -396,6 +399,7 @@ export function openTransparency(
             retrievability: n.mastery.retrievability, crossingAt: n.crossingAt, strategicState: n.strategicState,
           })),
           examTargetDate, asOf,
+          { calmShieldActive: alignment.campaignArc.policy.calmShield },
         );
         const shielded = new Set(examDecay.nodes.filter(n => n.suppressedByCalmShield).map(n => n.id));
         const active = examDecay.nodes.filter(n => !n.suppressedByStrategicBlank);
@@ -447,11 +451,12 @@ export function openTransparency(
           ...base, crossDomainMotifs,
           nodes: dimmedNodes.map(node => {
             const recentHomedFragments = projection?.groups.get(node.id);
-            const { interferenceKind, ...mastery } = node.mastery;
-            const observed = mastery.beliefState === 'observed' && mastery.status !== 'unknown';
+            const { interferenceKind, ...rest } = node.mastery;
+            const observed = rest.beliefState === 'observed' && rest.status !== 'unknown';
+            const nextMastery: typeof node.mastery = observed && !shielded.has(node.id) && interferenceKind ? node.mastery : rest;
             return {
               ...node, evolution: projection?.evolution.get(node.id) ?? { mode: 'compact' as const },
-              mastery: observed && !shielded.has(node.id) && interferenceKind ? node.mastery : mastery,
+              mastery: nextMastery,
               ...(recentHomedFragments && { recentHomedFragments }),
             };
           }),

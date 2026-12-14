@@ -7,6 +7,7 @@ import { displayPaperItems, studioPgTest } from '../../companion/test/fixtures/s
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
+import { openStrategicAlignment } from '../../knowledge/strategic-alignment.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
 import { openTakeaway } from '../takeaway.ts';
 import { openTransparency } from '../../research/transparency.ts';
@@ -215,3 +216,44 @@ studioPgTest('MAN-337 展示后改题再交卷，不能用旧版见证证明新�
   });
   expect((await evidence()).attempts).toEqual([]);
 });
+
+studioPgTest('MAN-349 手动战役冷静护盾与考后休整同步静默图谱和我的干扰解释', async db => {
+  const { send, workbook, paper, submit } = await fixture(db);
+  const peerId = id('peer-concept'), peerPaperId = id('peer-paper');
+  await send('content.createKnowledgeEntity', 'peer-concept', {
+    id: peerId, purpose: 'teaching', entity: { kind: 'concept', canonicalName: '方程合并同类项', aliases: [], merged_into: null },
+    resolution: { decision: 'no-match', reason: '新概念', candidates: [], sourceUses: [{ id: id('note'), rev: 1, accessEpoch: '0' }] },
+  }, 'teaching');
+  const fromUse = { id: conceptId, rev: 1, accessEpoch: '0' }, toUse = { id: peerId, rev: 1, accessEpoch: '0' };
+  await send('content.createKnowledgeEdge', 'confusable', {
+    id: id('confusable-edge'), purpose: 'teaching',
+    edge: {
+      kind: 'confusable', scope: '代数方程', sourceUses: [fromUse, toUse],
+      from: { kind: 'concept', sourceUse: fromUse }, to: { kind: 'concept', sourceUse: toUse },
+    },
+  }, 'teaching');
+  await send('activity.saveWorkbookPaper', 'peer-paper', {
+    id: peerPaperId, data: { ...paper, questions: [{ id: 'q1', kind: 'exact', prompt: '解 2x+x=6', answers: ['2'], selfCheck: false, conceptIds: [peerId] }] },
+  });
+  await displayPaperItems(workbook, paperId, 1, ['q1']);
+  await submit('first', paperId, '2');
+  await displayPaperItems(workbook, peerPaperId, 1, ['q1']);
+  await submit('peer', peerPaperId, '2');
+  const python = createPythonDeriverHost();
+  try {
+    const transparency = openTransparency(db, { python, backtrace: () => async () => null });
+    const before = await transparency.knowledgeGraph();
+    expect(before.calmShieldActive).toBe(false);
+    expect(before.nodes.find(n => n.id === conceptId)?.mastery.interferenceKind).toBe('retrieval');
+    await openStrategicAlignment(db).saveCampaign({ phase: 'shield' });
+    const shieldedGraph = await transparency.knowledgeGraph();
+    expect(shieldedGraph.calmShieldActive).toBe(true);
+    expect(shieldedGraph.examDecay.calmShieldActive).toBe(true);
+    expect(shieldedGraph.nodes.find(n => n.id === conceptId)?.mastery).not.toHaveProperty('interferenceKind');
+    const shieldedOverview = await transparency.memoryOverview();
+    expect(shieldedOverview.calmShieldActive).toBe(true);
+    expect(shieldedOverview.conceptProfiles.find(c => c.conceptId === conceptId)).not.toHaveProperty('interferenceKind');
+  } finally {
+    await python.close();
+  }
+}, { timeout: 30_000 });
