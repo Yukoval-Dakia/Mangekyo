@@ -1,7 +1,9 @@
 import { teachingSkillBody } from '../skill-content.ts';
 import type { QuestionMetaStickyFieldKeyWire } from '@mangekyo/kernel';
-import { cleanText, isRecord, stringList, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
-import { AuthoringError, runAuthoringSkill, type AuthoringUsage, type BackgroundSkillOptions } from '../authoring-shared.ts';
+import { cleanText, isRecord, stringList } from '@mangekyo/executor-agent-platform';
+import {
+  AuthoringError, runAuthoringSkill, type AuthoringUsage, type BackgroundSkill, type BackgroundSkillOptions,
+} from '../authoring-shared.ts';
 import { sanitizeContrast } from './question-author-skill.ts';
 
 export type QuestionMetaStickyFieldKey = QuestionMetaStickyFieldKeyWire;
@@ -174,9 +176,10 @@ function sanitizeGardenDraft(raw: Record<string, unknown>, input: QuestionMetaGa
   };
 }
 
-export const QuestionMetaGardenSkill: StructuredSkillSpec<QuestionMetaGardenInput, QuestionMetaGardenDraft> = {
+export const QuestionMetaGardenSkill: BackgroundSkill<QuestionMetaGardenInput, QuestionMetaGardenDraft> = {
   id: 'question-meta-garden',
   mode: 'background',
+  recipe: 'question-meta-garden-skill',
   autoRepairRounds: 0,
   buildPrompt: input => [
     { role: 'system', content: sysPrompt },

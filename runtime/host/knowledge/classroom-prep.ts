@@ -1,6 +1,6 @@
 import { classroomPrepPrompt } from '@mangekyo/teaching/teaching-skills';
-import { cleanText, isRecord, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
-import { isLocalZeroCostProvider, runBackgroundSkill, type BackgroundLlmTransport } from '@mangekyo/teaching/authoring-shared';
+import { cleanText, isRecord, runStructuredSkill, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
+import { isLocalZeroCostProvider, type BackgroundLlmTransport } from '@mangekyo/teaching/authoring-shared';
 import { withActivityProgressPulse } from '@mangekyo/temporal';
 import type { Db } from '@mangekyo/kernel/host-api';
 import {
@@ -148,7 +148,7 @@ export async function prepareClassroomHandout(
     const deadline = AbortSignal.timeout(timeoutMs);
     const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
     const { output: blocks, usage } = await withActivityProgressPulse(
-      () => runBackgroundSkill(classroomPrepSkill, skillInput, {
+      () => runStructuredSkill(classroomPrepSkill, skillInput, {
         provider: route.provider, timeoutMs, signal,
         ...(options.requestId ? { requestId: options.requestId } : {}),
         ...(transport ? { transport } : {}),

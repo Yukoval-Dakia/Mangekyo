@@ -122,12 +122,12 @@ export type AgentHarnessHooks = {
 
 export type AgentTurnState = {
   readonly turnId: string; round: number; effectBase?: number; messages: AgentTurnMessage[]; trace: string[];
-  toolCallCount: number; nudges: number; midFlowRetries: number; continuations?: number; toolsEnabled: boolean;
+  modelCalls?: number; toolCallCount: number; nudges: number; midFlowRetries: number; continuations?: number; toolsEnabled: boolean;
   limitedToolCalls?: Record<string, number>;
   activeDiscoveredTools: string[]; activatedSkills?: string[]; archivedResults?: Record<string, ArchivedHandleSnapshot>;
   doomLoop?: DoomLoopState; compaction?: CompactionCheckpoint; roundTelemetry?: AgentRoundTelemetry[];
   wrapUpReason?: WrapUpReason; protocolLeakRetries?: number;
-  inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheCreationTokens?: number;
+  inputTokens?: number; outputTokens?: number; totalTokens?: number; cacheReadTokens?: number; cacheCreationTokens?: number;
   reportedModel?: string; lastText: string; lastTruncated: boolean; usedTools: boolean; readonly startedAtMs: number;
 };
 
@@ -142,6 +142,7 @@ export type AgentSpec<TInput, TOutput> = {
   readonly id: string; readonly cacheTtl?: '5m' | '1h'; readonly maxRounds?: number;
   readonly toolCallBudget?: number; readonly strictToolBudget?: boolean; readonly stride?: number;
   readonly maxTokens?: number; readonly resolveMaxTokens?: (state: AgentTurnState, input: TInput) => number;
+  readonly maxModelCalls?: number; readonly wrapUpInstruction?: string;
   readonly maxNudges?: number; readonly maxMidFlowRetries?: number; readonly maxContinuations?: number;
   readonly fallbackToJsonOnTool400?: boolean; readonly toollessSystemAppend?: string;
   readonly verifyModelFamily?: boolean; readonly parallelToolCalls?: boolean;
@@ -155,7 +156,9 @@ export type AgentSpec<TInput, TOutput> = {
     name: string, args: Record<string, unknown>, result: ToolExecutionOutput & { summary: string },
   ) => ToolExecutionOutput & { summary: string };
   readonly transformStreamText?: (visible: string) => string;
-  readonly onModelAccepted?: (context: readonly AgentTurnMessage[], state: AgentTurnState) => void | Promise<void>;
+  readonly onModelAccepted?: (
+    context: readonly AgentTurnMessage[], state: AgentTurnState, completion: Pick<Completion, 'model' | 'usage'>,
+  ) => void | Promise<void>;
   readonly needsMoreWork?: (state: AgentTurnState, input: TInput) => string | null | Promise<string | null>;
   readonly isComplete?: (state: AgentTurnState, input: TInput) => boolean;
   readonly finalize: (state: AgentTurnState, input: TInput) => TOutput | Promise<TOutput>;
@@ -169,6 +172,7 @@ export type AgentRunOptions = {
   readonly legacyReadOrder?: boolean; readonly turnTimeoutMs?: number; readonly transport?: CompletionTransport;
   readonly signal?: AbortSignal; readonly ttftMs?: number; readonly idleMs?: number;
   readonly maxTokens?: number; readonly maxReplyChars?: number; readonly maxContinuations?: number;
+  readonly maxRetries?: number;
   readonly useRecoveryGuard?: boolean; readonly validateToolArgs?: boolean;
   readonly doomLoop?: DoomLoopConfig | false; readonly compactor?: ContextCompactor; readonly hooks?: AgentHarnessHooks;
   readonly thinkingConfig?: { readonly maxTotalChars?: number; readonly flushChars?: number; readonly flushIntervalMs?: number };
@@ -214,10 +218,10 @@ export class ThinkingFlusher {
 }
 
 function wireMessagesFor(
-  messages: readonly AgentTurnMessage[], protocol: 'openai' | 'anthropic', wrapUpReason?: WrapUpReason,
+  messages: readonly AgentTurnMessage[], protocol: 'openai' | 'anthropic', wrapUpReason?: WrapUpReason, instruction?: string,
 ): unknown[] {
   const wrapUp = wrapUpReason
-    ? { role: 'system' as const, content: buildWrapUpInstruction(wrapUpReason), cache: 'dynamic' as const }
+    ? { role: 'system' as const, content: instruction ?? buildWrapUpInstruction(wrapUpReason), cache: 'dynamic' as const }
     : undefined;
   if (protocol === 'anthropic') return wrapUp ? [...messages, wrapUp] : [...messages];
   const out: unknown[] = [];
@@ -343,8 +347,8 @@ async function runLoop<TInput, TOutput>(
   const usage = new UsageAggregator(profile.model, state.startedAtMs);
   if (stateInput) usage.addRaw(state);
   const syncUsageToState = () => {
-    const { reportedModel, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } = usage.finish(now());
-    Object.assign(state, definedProps({ reportedModel, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens }));
+    const { reportedModel, inputTokens, outputTokens, totalTokens, cacheReadTokens, cacheCreationTokens } = usage.finish(now());
+    Object.assign(state, definedProps({ reportedModel, inputTokens, outputTokens, totalTokens, cacheReadTokens, cacheCreationTokens }));
   };
 
   const thinkingFlusher = new ThinkingFlusher({
@@ -403,6 +407,10 @@ async function runLoop<TInput, TOutput>(
   const invokeModelRound = async (
     roundBase: number, allowTools: boolean, definitions: ReturnType<ToolRegistry['definitions']>, requestTag: string,
   ) => {
+    if (spec.maxModelCalls !== undefined) {
+      if ((state.modelCalls ?? 0) >= spec.maxModelCalls) throw new AgentError('budget_exceeded', 'Model call budget exceeded.');
+      state.modelCalls = (state.modelCalls ?? 0) + 1;
+    }
     const roundStartedAt = now();
     let firstActivityAt: number | undefined;
     const markActivity = () => { if (firstActivityAt === undefined) firstActivityAt = now(); };
@@ -420,7 +428,7 @@ async function runLoop<TInput, TOutput>(
     for (const h of hookList) await h.beforeModelCall?.({ round: state.round, messages: managed, state });
 
     const wrapUpReason = !allowTools && state.usedTools ? (state.wrapUpReason ?? 'final_round') : undefined;
-    const wireMessages = wireMessagesFor(managed, protocol, wrapUpReason);
+    const wireMessages = wireMessagesFor(managed, protocol, wrapUpReason, spec.wrapUpInstruction);
     const explicitCap = spec.resolveMaxTokens?.(state, input) ?? options.maxTokens ?? spec.maxTokens;
     const body = assembleCompletionRequest({
       provider: options.provider, messages: wireMessages,
@@ -440,7 +448,7 @@ async function runLoop<TInput, TOutput>(
         allowTools,
         ...definedProps({
           dispatchRequest: dispatchEachRequest && dispatch ? dispatch : undefined,
-          ttftMs: options.ttftMs, idleMs: options.idleMs, onRetry: options.sink?.onRetry,
+          maxRetries: options.maxRetries, ttftMs: options.ttftMs, idleMs: options.idleMs, onRetry: options.sink?.onRetry,
         }),
         onActivity: markActivity,
         model: reported => {
@@ -506,6 +514,7 @@ async function runLoop<TInput, TOutput>(
       await thinkingFlusher.flush();
       if ('rejectedHttpStatus' in rawResult) return JSON.stringify(rawResult);
       const completion = rawResult as Completion;
+      roundReportedModel ??= providerIdentifier(completion.model, options.provider.apiKey);
       const rawProviderText = 'content' in completion && typeof completion.content === 'string' ? completion.content : '';
       const rawContent = sanitizeProtocolMarkup(rawProviderText).trim();
       const content = spec.transformStreamText ? spec.transformStreamText(rawContent) : rawContent;
@@ -549,9 +558,10 @@ async function runLoop<TInput, TOutput>(
       }
     }
     if (spec.verifyModelFamily && parsed.reportedModel) verifyTeachingModel(parsed.reportedModel, options.provider.apiKey, profile.model);
-    usage.add({ model: parsed.reportedModel, ...(parsed.usage ? { usage: parsed.usage } : {}) });
+    const receipt = { model: parsed.reportedModel, ...(parsed.usage ? { usage: parsed.usage } : {}) };
+    usage.add(receipt);
     syncUsageToState();
-    await spec.onModelAccepted?.(managed, state);
+    await spec.onModelAccepted?.(managed, state, receipt);
     const totalIn = parsed.usage?.cache_total_input_tokens ?? parsed.usage?.prompt_tokens, cacheRead = parsed.usage?.cache_read_input_tokens;
     return {
       truncated: parsed.truncated === true, content: parsed.content ?? parsed.message ?? '',

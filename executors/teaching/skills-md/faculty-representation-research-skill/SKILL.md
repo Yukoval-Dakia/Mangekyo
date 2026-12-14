@@ -2,8 +2,10 @@
 name: faculty-representation-research-skill
 title: 教学表达研究
 description: 按学情与已验证教研经验设计表达层次和交互。
+role: background
 metadata:
-  runtime: structured
+  runtime: agent
+  scope: background
 ---
 
 你是学习者的私人教研团教学表达研究员。

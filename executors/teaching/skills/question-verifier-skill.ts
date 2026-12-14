@@ -1,9 +1,9 @@
 import { teachingSkillSections } from '../skill-content.ts';
 import {
-  runDualBlindSolve, runStructuredSkill, type StructuredRunOptions, type StructuredSkillSpec,
+  runDualBlindSolve, UsageAggregator, type AgentUsage,
 } from '@mangekyo/executor-agent-platform';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
-import { resolveBackgroundProvider, type BackgroundSkillOptions } from '../authoring-shared.ts';
+import { resolveBackgroundProvider, runBackgroundSkill, type BackgroundSkill, type BackgroundSkillOptions } from '../authoring-shared.ts';
 import { hasPythonCalculation, runIsolatedPythonCheck, type PythonCheckVerifier } from '../python-ast-check.ts';
 import { assessmentQualityIssues, type QuestionQualityIssue } from './assessment-quality.ts';
 import { rigorRules, type QuestionDiscipline } from './question-rigor.ts';
@@ -13,6 +13,7 @@ import { answerParts, compareAnswers, numberedAnswers } from './question-answer-
 export { answersEquivalent, numericAnswerValue, runIsolatedPythonCheck, type PythonCheckVerifier } from '../python-ast-check.ts';
 
 export type AuthoredQuestionVerification = {
+  readonly usage?: AgentUsage;
   readonly status: 'verified' | 'conflict' | 'unverified';
   readonly method: 'dual_solve_and_python' | 'dual_solve' | 'python_only' | 'none';
   readonly solverAnswers: readonly string[]; readonly pythonChecked: boolean;
@@ -43,25 +44,31 @@ const SEMANTIC_TIMEOUT_MS = 12_000;
 const verifierText = teachingSkillSections('question-verifier-skill');
 const forms = verifierText('answer-forms');
 
-function makeBlindSolver(slot: 1 | 2): StructuredSkillSpec<QuestionVerificationDraft, string> {
+type BlindProblem = Pick<QuestionVerificationDraft, 'title' | 'prompt' | 'mkx'> & {
+  readonly calculatorAllowed?: boolean | undefined;
+  readonly partCount?: number | undefined;
+};
+
+function makeBlindSolver(slot: 1 | 2): BackgroundSkill<BlindProblem, string> {
   const base = slot === 1
     ? verifierText('forward')
     : verifierText('independent');
   return {
+    recipe: 'question-verifier-skill', maxTokens: 4096,
     id: `question-solve-${slot}`, mode: 'background_light', autoRepairRounds: 0,
-    buildPrompt: ({ title, prompt, partAnswers, discipline_context, mkx }) => {
-      const instruction = partAnswers
+    buildPrompt: ({ title, prompt, partCount, calculatorAllowed, mkx }) => {
+      const instruction = partCount
         ? base.replace('{"answer": string}', '{"answer": string[]}') +
           '组合题在 answer 中依题面顺序逐项输出最终答案，每项保留必要单位与条件。'
         : base;
-      const problem = { title, prompt, ...(mkx && { mkx }), calculatorAllowed: discipline_context?.calculatorAllowed };
+      const problem = { title, prompt, ...(mkx && { mkx }), calculatorAllowed };
       return [
         { role: 'system', content: instruction + '\n' + forms },
         { role: 'user', content: `请独立求解以下题目。\n${JSON.stringify(problem)}` },
       ];
     },
-    parse(parsed, _raw, { partAnswers }) {
-      if (partAnswers && Array.isArray(parsed.answer) && parsed.answer.length === partAnswers.length &&
+    parse(parsed, _raw, { partCount }) {
+      if (partCount && Array.isArray(parsed.answer) && parsed.answer.length === partCount &&
           parsed.answer.every(a => typeof a === 'string' && a.trim())) return JSON.stringify(parsed.answer);
       const answer = typeof parsed.answer === 'string' ? parsed.answer.trim() : '';
       if (!answer) throw new Error('blind solver missing answer');
@@ -70,11 +77,7 @@ function makeBlindSolver(slot: 1 | 2): StructuredSkillSpec<QuestionVerificationD
   };
 }
 
-export const QuestionVerifierSolvers: readonly [
-  StructuredSkillSpec<QuestionVerificationDraft, string>, StructuredSkillSpec<QuestionVerificationDraft, string>,
-] = [
-  makeBlindSolver(1), makeBlindSolver(2),
-];
+const solvers = [makeBlindSolver(1), makeBlindSolver(2)] as const;
 
 async function verifyPythonChecks(expressions: readonly string[], options: QuestionVerificationOptions) {
   const checks = expressions.filter(hasPythonCalculation);
@@ -103,7 +106,8 @@ type ReviewResult = {
   readonly issues: readonly QuestionQualityIssue[] | undefined;
 };
 
-const semanticJudge: StructuredSkillSpec<SemanticReview, ReviewResult> = {
+const semanticJudge: BackgroundSkill<SemanticReview, ReviewResult> = {
+  recipe: 'question-verifier-skill',
   id: 'question-answer-equivalence',
   mode: 'background_light',
   maxTokens: 1_000,
@@ -133,13 +137,13 @@ const semanticJudge: StructuredSkillSpec<SemanticReview, ReviewResult> = {
   },
 };
 
-function verificationRun(options: QuestionVerificationOptions): StructuredRunOptions | undefined {
+function verificationRun(options: QuestionVerificationOptions) {
   try {
-    const { provider } = resolveBackgroundProvider(options.provider);
+    const { provider, profile } = resolveBackgroundProvider(options.provider);
     return {
+      meter: new UsageAggregator(profile.model),
       provider: { ...provider, reasoningEffort: 'low' },
       timeoutMs: Math.min(SOLVER_TIMEOUT_MS, options.timeoutMs ?? SOLVER_TIMEOUT_MS),
-      maxRetries: 0,
       ...(options.requestId !== undefined ? { requestId: options.requestId } : {}),
       ...(options.transport ? { transport: options.transport } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
@@ -186,13 +190,13 @@ function compareSolves(expected: readonly string[], solverAnswers: readonly stri
   return { unknown, conflicts, incomplete };
 }
 
-async function reviewQuestion(draft: QuestionVerificationDraft, pairs: readonly AnswerPair[], run?: StructuredRunOptions) {
+async function reviewQuestion(draft: QuestionVerificationDraft, pairs: readonly AnswerPair[], run?: ReturnType<typeof verificationRun>) {
   if (!run) return;
   try {
-    const { output, truncated } = await runStructuredSkill(semanticJudge, { draft, pairs }, {
+    const { output } = await runBackgroundSkill(semanticJudge, { draft, pairs }, {
       ...run, timeoutMs: Math.min(SEMANTIC_TIMEOUT_MS, run.timeoutMs ?? SEMANTIC_TIMEOUT_MS),
-    });
-    return truncated ? undefined : output;
+    }, run.meter);
+    return output;
   } catch {
     return;
   }
@@ -209,29 +213,33 @@ export async function verifyAuthoredQuestionDraft(
   }
   if (options.signal?.aborted) throw new TeachingError('provider_timeout', '后台模型请求已取消。');
   const parts = draft.partAnswers ?? answerParts(draft.answer);
-  const solverDraft = parts ? { ...draft, partAnswers: parts } : draft;
+  const problem: BlindProblem = {
+    title: draft.title, prompt: draft.prompt, ...(draft.mkx && { mkx: draft.mkx }),
+    calculatorAllowed: draft.discipline_context?.calculatorAllowed, partCount: parts?.length,
+  };
   const expressions = [draft.pythonCheck ?? '', ...(draft.partPythonChecks ?? [])].map(e => e.trim()).filter(Boolean);
   const run = verificationRun(options);
   const [dual, python] = await Promise.all([
-    run && runDualBlindSolve({
-      draft: solverDraft, solvers: QuestionVerifierSolvers, allowUnavailableSolver: true,
-      equivalent: (left, right) => compareAnswers(left, right) === 'equivalent',
-    }, run),
+    run && runDualBlindSolve(slot => runBackgroundSkill(solvers[slot], problem, {
+      ...run, requestId: `${run.requestId ?? 'question'}-solve-${slot + 1}`,
+    }, run.meter)),
     verifyPythonChecks(expressions, options),
   ]);
   if (options.signal?.aborted) throw new TeachingError('provider_timeout', '后台模型请求已取消。');
-  const solverAnswers = dual?.solverAnswers ?? [];
+  const solverAnswers = dual?.map(solve => solve.output) ?? [];
   const hasDual = solverAnswers.length === 2;
   const pythonPassed = python?.ran ? python.passed : undefined;
   const pythonChecked = typeof pythonPassed === 'boolean';
   const method = hasDual ? (pythonChecked ? 'dual_solve_and_python' : 'dual_solve') : pythonChecked ? 'python_only' : 'none';
-  const evidence = { method, solverAnswers, pythonChecked, ...(pythonChecked ? { pythonPassed } : {}) } as const;
   const { unknown, conflicts, incomplete } = compareSolves(parts ?? [draft.answer], solverAnswers);
   // Answer-only comparisons keep the two-solve fast path. Authored drafts also need an independent premise audit.
   const audit = draft.rubric !== undefined || draft.explanation !== undefined ||
     !!draft.mkx || !!draft.parts || !!draft.discipline_context || !!draft.topic;
   const review = !conflicts.size && pythonPassed !== false && (audit || unknown.length)
     ? await reviewQuestion(draft, unknown, run) : undefined;
+  const evidence = {
+    method, solverAnswers, pythonChecked, ...(pythonChecked ? { pythonPassed } : {}), ...(run && { usage: run.meter.finish() }),
+  } as const;
   const reviewed = review?.verdicts ?? [];
   if (options.signal?.aborted) throw new TeachingError('provider_timeout', '后台模型请求已取消。');
   for (const [index, verdict] of reviewed.entries()) {

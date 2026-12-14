@@ -40,13 +40,23 @@ export type StructuredRunResult<TOutput> = {
   readonly output: TOutput; readonly rawText: string; readonly truncated: boolean; readonly salvaged: boolean; readonly usage: AgentUsage;
 };
 
-function defaultRepairPrompt(rawText: string, reason: string): string {
+export function defaultRepairPrompt(rawText: string, reason: string): string {
   const snippet = safeSlice(rawText, 12_000);
   return [
     `Previous JSON failed validation (${reason}).`,
     'Return one valid, complete JSON object without Markdown fences or commentary.',
     snippet.trim() ? `Previous output:\n${snippet}` : 'The previous output was empty. Generate a complete JSON object.',
   ].join('\n\n');
+}
+
+export type StructuredOutput<I, O> = Pick<StructuredSkillSpec<I, O>, 'id' | 'extractObject' | 'parse' | 'repairPrompt'>;
+
+export function parseStructuredOutput<I, O>(
+  skill: StructuredOutput<I, O>, text: string, input: I, phase: 'initial' | 'repair',
+): O {
+  const obj = skill.extractObject?.(text, input) ?? extractJsonObject(text);
+  if (!obj) throw new AgentError('model_failed', `Invalid JSON object for ${skill.id}.`);
+  return skill.parse(obj, text, input, phase);
 }
 
 export async function runStructuredSkill<TInput, TOutput>(
@@ -152,17 +162,12 @@ export async function runStructuredSkill<TInput, TOutput>(
     throw new AgentError('model_failed', `Empty model response for ${skill.id}.`);
   }
 
-  const tryExtractAndParse = (text: string, phase: 'initial' | 'repair'): TOutput => {
-    const obj = skill.extractObject?.(text, input) ?? extractJsonObject(text);
-    if (!obj) throw new AgentError('model_failed', `Invalid JSON object for ${skill.id}.`);
-    return skill.parse(obj, text, input, phase);
-  };
   const trySalvage = (primaryText: string, fallbackText?: string): StructuredRunResult<TOutput> | null => {
     const salvagedObj = skill.salvageTruncated?.(primaryText, input) ?? (fallbackText ? skill.salvageTruncated?.(fallbackText, input) : null);
     return salvagedObj ? { output: skill.parse(salvagedObj, primaryText, input), rawText: primaryText, truncated: true, salvaged: true, usage: usage.finish(now()) } : null;
   };
   const finishOk = (text: string, truncated: boolean, phase: 'initial' | 'repair' = 'initial'): StructuredRunResult<TOutput> => ({
-    output: tryExtractAndParse(text, phase), rawText: text, truncated, salvaged: false, usage: usage.finish(now()),
+    output: parseStructuredOutput(skill, text, input, phase), rawText: text, truncated, salvaged: false, usage: usage.finish(now()),
   });
 
   const orSalvage = (err: unknown, primaryText: string, fallbackText?: string): StructuredRunResult<TOutput> => {
@@ -200,33 +205,8 @@ export async function runStructuredSkill<TInput, TOutput>(
   }
 }
 
-export type DualBlindSolveInput<TDraft, TAnswer> = {
-  readonly draft: TDraft;
-  readonly solvers: readonly [StructuredSkillSpec<TDraft, TAnswer>, StructuredSkillSpec<TDraft, TAnswer>];
-  readonly equivalent: (left: TAnswer, right: TAnswer) => boolean;
-  readonly allowUnavailableSolver?: boolean;
-};
-export type DualBlindSolveResult<TAnswer> = { readonly solverAnswers: readonly TAnswer[]; readonly agreed: boolean; readonly usage: AgentUsage };
-
-export async function runDualBlindSolve<TDraft, TAnswer>(
-  input: DualBlindSolveInput<TDraft, TAnswer>, options: StructuredRunOptions,
-): Promise<DualBlindSolveResult<TAnswer>> {
-  const now = options.now ?? (() => Date.now()), usage = new UsageAggregator(profileFor(options.provider).model, now());
-  const settled = await Promise.allSettled(
-    input.solvers.map((solver, idx) =>
-      runStructuredSkill(solver, input.draft, { ...options, requestId: options.requestId ? `${options.requestId}-solve-${idx + 1}` : `${solver.id}-${idx + 1}` }),
-    ),
-  );
-  const solverAnswers: TAnswer[] = [];
-  for (const item of settled) {
-    if (item.status === 'rejected') {
-      if (!input.allowUnavailableSolver && item.reason instanceof AgentError && item.reason.code === 'model_unavailable') {
-        throw item.reason;
-      }
-      continue;
-    }
-    solverAnswers.push(item.value.output);
-    usage.addRaw(item.value.usage);
-  }
-  return { solverAnswers, agreed: solverAnswers.length === 2 && input.equivalent(solverAnswers[0]!, solverAnswers[1]!), usage: usage.finish(now()) };
+/** Run two isolated stages without passing answers or history between them. Keep partial evidence on failure. */
+export async function runDualBlindSolve<T>(solve: (slot: 0 | 1) => Promise<T>): Promise<T[]> {
+  const results = await Promise.allSettled([solve(0), solve(1)]);
+  return results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
 }

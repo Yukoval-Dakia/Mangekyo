@@ -7,10 +7,24 @@ builtins.loadDirectorySync(fileURLToPath(new URL('./skills-md/', import.meta.url
 export function registerCompanionSkills(registry: SkillRegistry): void {
   for (const { name } of builtins.list()) {
     const { document, dir } = builtins.get(name)!;
-    if (document.frontmatter.metadata?.runtime === 'structured' || document.frontmatter.metadata?.scope === 'intro') continue;
+    if (document.frontmatter.metadata?.runtime === 'structured' || document.frontmatter.metadata?.scope) continue;
     registry.registerDocument(document, dir ? { dir } : undefined);
   }
 }
+
+export function createBackgroundSkillRegistry(): SkillRegistry {
+  const registry = new SkillRegistry();
+  for (const { name } of builtins.list()) {
+    const { document, dir } = builtins.get(name)!;
+    const metadata = document.frontmatter.metadata;
+    if (metadata?.runtime === 'agent' && metadata.scope === 'background') {
+      registry.registerDocument(document, dir ? { dir } : undefined);
+    }
+  }
+  return registry;
+}
+
+export const DEFAULT_BACKGROUND_SKILL_REGISTRY = createBackgroundSkillRegistry();
 
 export function teachingSkillBody(name: string): string {
   const body = builtins.get(name)?.document.body;

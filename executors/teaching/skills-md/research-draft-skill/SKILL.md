@@ -2,8 +2,10 @@
 name: research-draft-skill
 title: 教研草稿
 description: 组织可核实的教研草稿并独立验算新变式。
+role: background
 metadata:
-  runtime: structured
+  runtime: agent
+  scope: background
 ---
 
 ## compose-output

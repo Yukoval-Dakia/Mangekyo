@@ -2,8 +2,10 @@
 name: question-author-skill
 title: 原创命题
 description: 根据概念缺口或母题设计可作答且可核验的原创题目。
+role: background
 metadata:
-  runtime: structured
+  runtime: agent
+  scope: background
 ---
 
 ## interaction

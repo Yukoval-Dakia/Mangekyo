@@ -198,7 +198,7 @@ studioPgTest('MAN-301 从材料自测与错题复盘经 read_skill、ask_learner
     for (const [name, kind, question] of [
       ['companion', 'micro_check', '请根据材料带我自测。'], ['discrimination', 'discriminate', '让我盲选第一步。'],
       ['boundary-probe', 'probe', '【拆类比边界】\n请和我举反例。'],
-      ['studio-critique-skill', 'probe', '和我做一次开题压力测试。'],
+      ['studio-critique-dialogue', 'probe', '和我做一次开题压力测试。'],
       ['adversarial', 'probe', '给推理找茬。'], ['conceptual-surgery', 'probe', '做一次 10 秒自查。'],
     ] as const) {
       round = 0;

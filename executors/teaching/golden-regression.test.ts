@@ -1,6 +1,6 @@
 import { assessWithAgent } from './skills/assessment-skill.ts';
 import { authorQuestionsWithModel } from './skills/question-author-skill.ts';
-import { deps, mockChat } from './test/chat.ts';
+import { deps, mockChat, toolCall } from './test/chat.ts';
 import { deriveDialoguePacingMode } from '../../modules/learner/views/dialogue-pacing.ts';
 import { detectSafetyFallback } from '../../modules/learner/views/autonomy-fading.ts';
 import { composeCompanionDynamicPrompt, selectTeachingSkills } from './teaching-skills.ts';
@@ -58,13 +58,17 @@ it.each([
     rigor: { experiment: null, decimal: null, premises: [] },
   };
   const discipline_context = { calculatorAllowed: false };
-  const systems: string[] = [];
+  const recipes: string[] = [];
   let review: unknown;
-  mockChat(({ messages }, round) => {
-    systems.push(messages[0]!.content);
-    if (round === 0) return JSON.stringify({ questions: [question] });
-    if (round < 3) return JSON.stringify({ answer });
-    review = JSON.parse(messages[1]!.content);
+  mockChat(({ messages, tools }) => {
+    if (tools?.length) {
+      const name = messages[0]!.content.includes('question-author-skill') ? 'question-author-skill' : 'question-verifier-skill';
+      if (messages[1]!.content.startsWith('{')) review = JSON.parse(messages[1]!.content);
+      return [toolCall('recipe', 'read_skill', { name })];
+    }
+    recipes.push(JSON.parse(messages.find(m => m.role === 'tool')!.content).instructions);
+    if (recipes.length === 1) return JSON.stringify({ questions: [question] });
+    if (recipes.length < 4) return JSON.stringify({ answer });
     return JSON.stringify({ comparisons: [], qualitySignals: [{ kind, detail }] });
   });
   const result = authorQuestionsWithModel({ topic: '浙江选考', discipline_context }, {
@@ -72,7 +76,7 @@ it.each([
   });
   await expect(result).rejects.toThrow('实质答案冲突');
   expect(review).toMatchObject({ prompt, answer, rubric, topic: '浙江选考', discipline_context, comparisons: [] });
-  for (const system of [systems[0], systems[3]]) {
+  for (const system of [recipes[0], recipes[3]]) {
     expect(system).toContain('单一自变量');
     expect(system).toContain('唯一预期结论');
     expect(system).toContain('探究性实验');

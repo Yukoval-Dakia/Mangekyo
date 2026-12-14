@@ -1,6 +1,6 @@
 import { teachingSkillBody, teachingSkillSections } from '../skill-content.ts';
-import { cleanText, isRecord, whitelistedIds, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
-import { runAuthoringSkill, type AuthoringUsage, type BackgroundSkillOptions } from '../authoring-shared.ts';
+import { cleanText, isRecord, whitelistedIds } from '@mangekyo/executor-agent-platform';
+import { runAuthoringSkill, type AuthoringUsage, type BackgroundSkill, type BackgroundSkillOptions } from '../authoring-shared.ts';
 
 export type CraftPlaybookSignal = Readonly<{
   id: string; polarity: 'effective' | 'anti_pattern'; verified: boolean; title: string;
@@ -21,12 +21,11 @@ const cleanList = (raw: unknown, maxLen: number, maxItems: number) =>
 const sysPrompt = teachingSkillBody('faculty-representation-research-skill')
   .replace('{{genui}}', () => teachingSkillSections('textbook-author-skill')('mkx'));
 
-export const facultyRepresentationResearchSkill: StructuredSkillSpec<RepresentationResearchInput, RepresentationResearchPlan> = {
+export const facultyRepresentationResearchSkill: BackgroundSkill<RepresentationResearchInput, RepresentationResearchPlan> = {
   id: 'faculty-representation-research-v1',
   mode: 'background_light',
   cacheTtl: '5m',
-  retryOnEmpty: 1,
-  retryOnTruncated: true,
+  recipe: 'faculty-representation-research-skill',
   autoRepairRounds: 1,
   buildPrompt: input => [
     { role: 'system', content: sysPrompt },

@@ -1,7 +1,8 @@
 import { teachingSkillSections } from '../skill-content.ts';
-import { cleanBody, cleanText, isRecord, stringList, whitelistedIds, type StructuredSkillSpec } from '@mangekyo/executor-agent-platform';
+import { cleanBody, cleanText, isRecord, stringList, UsageAggregator, whitelistedIds } from '@mangekyo/executor-agent-platform';
 import {
-  AuthoringError, mapTeachingErrorToAuthoringError, runBackgroundSkill, type AuthoringUsage, type BackgroundSkillOptions,
+  AuthoringError, mapTeachingErrorToAuthoringError, runBackgroundSkill,
+  type AuthoringUsage, type BackgroundSkill, type BackgroundSkillOptions,
 } from '../authoring-shared.ts';
 import { submittedInputIds, validateInteractiveArtifactV1, type InteractiveArtifactV1 } from '@mangekyo/presentation-runtime';
 import {
@@ -381,9 +382,10 @@ function sanitizeQuestions(
   return drafts;
 }
 
-export const QuestionAuthorSkill: StructuredSkillSpec<AuthorTaskInput, SanitizedQuestionCandidate[]> = {
+export const QuestionAuthorSkill: BackgroundSkill<AuthorTaskInput, SanitizedQuestionCandidate[]> = {
   id: 'question-author',
   mode: 'background_deep',
+  recipe: 'question-author-skill',
   autoRepairRounds: 1,
   buildPrompt: ({ context, mode, count, format, mkxCanary }) => [
     { role: 'system', content: systemPrompt(mode, count, format, mkxCanary) },
@@ -412,6 +414,7 @@ export async function authorQuestionsWithModel(
   const format = options.format ?? (mkxCanary ? 'auto' : 'text');
   let result: QuestionAuthorResult;
   try {
+    const started = options.now?.().getTime() ?? Date.now();
     const { output: candidates, usage } = await runBackgroundSkill(
       QuestionAuthorSkill,
       { context, mode: options.mode, count, format, mkxCanary, validateInteraction: options.validateInteraction },
@@ -434,7 +437,13 @@ export async function authorQuestionsWithModel(
         ),
       })),
     );
-    result = { questions: verified.filter(q => canSaveAuthoredQuestion(q.verification)), usage };
+    const total = new UsageAggregator(usage.model, started);
+    total.addRaw(usage);
+    const questions = verified.flatMap(({ verification: { usage: receipt, ...verification }, ...question }) => {
+      if (receipt) total.addRaw(receipt);
+      return canSaveAuthoredQuestion(verification) ? [{ ...question, verification }] : [];
+    });
+    result = { questions, usage: total.finish(options.now?.().getTime()) };
   } catch (error) {
     const mapped = mapTeachingErrorToAuthoringError(error);
     if (mapped.code !== 'model_failed') throw mapped;

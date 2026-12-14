@@ -85,8 +85,8 @@ it('journals real model usage on study-agent effects and enforces protocol bound
     [Response.json({ model: 'm', choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'a'.repeat(64_001) } }] }), 'Completion content too large'],
     [sseResponse(`data: ${JSON.stringify({ model: 'm', choices: [{ delta: { reasoning_content: 'r'.repeat(400_000) } }] })}\n\n`.repeat(44)), 'Completion stream too large'],
   ] as const) await expect(readProviderCompletion(resp, {})).rejects.toThrow(msg);
-  await expect(generateResearchDraft('heavy_tutor_prep', '{}', async () => 'null')).rejects.toThrow();
-  const call = vi.fn(async () => JSON.stringify({ title: '', question: '1+1=?', answer: 2 }));
+  await expect(generateResearchDraft('heavy_tutor_prep', '{}', async () => ({}))).rejects.toThrow();
+  const call = vi.fn(async () => ({ title: '', question: '1+1=?', answer: 2 }));
   await expect(generateResearchDraft('question_author', '{}', call)).rejects.toThrow();
   expect(call).toHaveBeenCalledTimes(1);
 

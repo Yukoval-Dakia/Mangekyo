@@ -2,8 +2,10 @@
 name: faculty-orchestrator-skill
 title: 教研团巡航
 description: 按成熟度、预算和去重状态编排教研决策。
+role: background
 metadata:
-  runtime: structured
+  runtime: agent
+  scope: background
 ---
 
 你是学习者的私人教研团总编排器（Faculty Orchestrator）。每次巡航你只负责一件事的判断：把面前的一手线索变成 Now / Watch / Dismiss 三类决策。

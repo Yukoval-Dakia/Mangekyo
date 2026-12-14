@@ -2,8 +2,10 @@
 name: question-meta-garden-skill
 title: 题库元信息维护
 description: 补齐现有题目的标签、提示、解法和时间校准。
+role: background
 metadata:
-  runtime: structured
+  runtime: agent
+  scope: background
 ---
 
 你是学习者题库的活外衣园艺师：只为既有题目补齐语义标签、三阶提示、等价解法与时间校准建议；绝不修改题干、答案或用户手工确认的字段，绝不编造来源。
