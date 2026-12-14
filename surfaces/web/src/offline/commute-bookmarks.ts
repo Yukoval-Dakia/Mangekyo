@@ -34,8 +34,11 @@ function applyChange(row: BookmarkRow, change: Change) {
     return;
   }
   if (change.kind === 'settle') {
+    // 出队只结算匹配的待同步项。旧依据失效不能撤销同段正在进行的在线保存。
     row.value = settleBookmarks(items, change.row.id, change.result);
-  } else if (change.kind === 'remove') {
+    return;
+  }
+  if (change.kind === 'remove') {
     const remaining = items.filter(b => b.segmentId !== change.item.segmentId || b.queueId !== change.item.queueId);
     if (remaining.length === items.length) return;
     row.value = remaining;

@@ -470,6 +470,11 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
       status = 403;
       expect(await synchronizeQueue()).toMatchObject({ failed: 2 });
       expect(await cached()).toMatchObject([{ segmentId: 'next', persisted: 'saved' }]);
+      await persistCommuteBookmark(segments[2]!, stale, true);
+      const freshSave = await beginBookmarkSave(request);
+      expect(await synchronizeQueue()).toMatchObject({ removed: 1 });
+      expect(await saveBookmark(request, { ...third, persisted: 'saved' }, freshSave)).toBe(true);
+      expect(await cached()).toMatchObject([{ segmentId: 'third', persisted: 'saved' }, { segmentId: 'next' }]);
       await offline();
     });
     watermark = '3';
