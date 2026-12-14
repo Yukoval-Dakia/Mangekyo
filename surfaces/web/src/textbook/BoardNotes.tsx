@@ -30,7 +30,7 @@ export function BoardAnchors({ materialId, anchors }: { materialId: string; anch
 export function BoardNotes({ id, mode }: { id: string; mode: 'rail' | 'material' | 'backtrace' | 'concept' }) {
   const resource = useLiveResource<BoardLink[]>({
     path: '/board-notes/' + encodeURIComponent(id), keepStaleOnError: false, refreshOnFocus: true,
-    watchDeletionWatermark: true, pollIntervalMs: data => data?.length ? 5000 : 0,
+    watchDeletionWatermark: true, pollIntervalMs: 5000,
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -49,7 +49,7 @@ export function BoardNotes({ id, mode }: { id: string; mode: 'rail' | 'material'
     }
   }
   if (resource.error || !Array.isArray(resource.data)) return null;
-  const links = resource.data.filter(link => link.edgeId || mode === 'rail' || (mode === 'concept' && link.targetKind === 'concept'));
+  const links = resource.data.filter(link => link.edgeId || mode === 'rail' || mode === 'concept');
   if (!links.length && !error) return null;
   return <section className="board-notes" aria-label="课堂板书与笔记">
     {links.map(link => <div key={link.proposalId}>

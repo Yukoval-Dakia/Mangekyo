@@ -65,3 +65,29 @@ it.each(['accept', 'reject'])('MAN-109 · 边注轨安静呈现提议，处理 %
     expect(view.container.querySelector('img')).toBeNull();
   } finally { await view.unmount(); }
 });
+
+it('MAN-109 · 空列表持续轮询新提议，且概念中心保留章节目标的待确认提议', async () => {
+  vi.useFakeTimers();
+  const proposal = {
+    title: '课堂板书', materialId: 'photo', targetId: 'page', targetKind: 'chapter', targetTitle: '数列', proposalId: 'p2',
+    anchors: [{ id: 'board-1-0', page: 1, summary: '边界条件' }],
+  };
+  let items: object[] = [];
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json(items)));
+  const rail = await mountComponent(<BoardNotes id="page" mode="rail" />);
+  try {
+    expect(rail.container.textContent).toBe('');
+    items = [proposal];
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    await flushMicrotasks();
+    expect(rail.container.textContent).toContain('待确认');
+    const concept = await mountComponent(<BoardNotes id="concept-1" mode="concept" />);
+    try {
+      expect(concept.container.textContent).toContain('待确认');
+      expect(concept.container.textContent).toContain('数列');
+    } finally { await concept.unmount(); }
+  } finally {
+    await rail.unmount();
+    vi.useRealTimers();
+  }
+});
