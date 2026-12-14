@@ -486,15 +486,13 @@ export function openTransparency(
           readers, read: readStorage, graph, attempts, incompleteConceptIds, attemptsWindowTruncated,
           retention, mastery, cognition, shadowEvidence, unassistedRetries,
         } = await readMastery(tx, 'storage', check, asOf);
-        const weaknessSummary = await gatherWeaknessOverview(tx, {
-          asOf, read: readStorage, attemptEvidence: attempts, nodes: graph.nodes, links: graph.questionConceptLinks, mastery,
-        });
         const calibration = projectCalibrationSummary(
           retention.reconciliations.flatMap(({ view }) => (view.kind === 'reconciliation' ? [view] : [])),
         );
         const timeZone = safeTimeZone(query?.get('timeZone') ?? undefined, Intl.DateTimeFormat().resolvedOptions().timeZone);
         const alignment = await openStrategicAlignment(db, { learner }).getAlignmentInTx(tx, new URLSearchParams({ timeZone }), asOf);
         const loadFlow = (excludedIds: ReadonlySet<string>) => loadAuthorizedRecordFlowSnapshot(tx, {
+          includePosttestEvidence: true,
           workbookEvidence: { attempts, incompleteConceptIds, ...(unassistedRetries && { unassistedRetries }) },
           purpose: 'storage', include: async (_tx, fact) => externalCheck(tx, 'storage', check)(fact), excludedIds,
         });
@@ -502,14 +500,20 @@ export function openTransparency(
         // 管理视图仍需展示暂缓项供恢复。成长线建议单独排除直接暂缓和旧错因、断言与作答关联的概念。
         const held = await listMemoryHolds(tx);
         const growth = held.size ? (await loadFlow(held)).snap : snap;
+        const excluded = new Set([...held, ...(growth.suppressedConceptIds ?? [])]);
         const metacognitivePatterns = projectMetacognitivePatterns({
-          snap: held.size ? { ...growth, suppressedConceptIds: new Set([...held, ...(growth.suppressedConceptIds ?? [])]) } : growth,
-          asOfAt: asOf,
+          snap: { ...growth, suppressedConceptIds: excluded }, asOfAt: asOf,
+        });
+        const weaknessSummary = await gatherWeaknessOverview(tx, {
+          asOf, read: readStorage, links: graph.questionConceptLinks, mastery,
+          nodes: graph.nodes.filter(node => !excluded.has(node.id)),
+          attemptEvidence: attempts.filter(({ conceptId, submission, itemId }) => !excluded.has(conceptId)
+            && !held.has(submission.id) && !growth.suppressedErrorKeys?.has(`${submission.id}:${itemId}`)),
         });
         const overview = await readMemoryOverview(tx, asOf, {
           readStorage, readTeaching: graphEvidenceReader(tx, readers, teachingPurpose, check),
           calmShieldActive: alignment.campaignArc.policy.calmShield,
-          check, calibration, attemptEvidence: attempts, shadowEvidence, metacognitivePatterns,
+          check, calibration, attemptEvidence: attempts, shadowEvidence, metacognitivePatterns, weaknessSummary,
           ...(dismissedAnthologyIds.length ? { dismissedAnthologyIds } : {}),
           ...(cognition ? { cognition } : {}),
         });

@@ -126,24 +126,44 @@ describe('MAN-272 教研维护从研判到行动', () => {
   });
 });
 
-it('MAN-385 按独立会话与学科触发，题目数、主题与暂缓证据不能补足门槛', () => {
-  const miss = { verdict: 'incorrect', errorStage: 'reading', helpLevel: 'independent', confidence: 'high' };
-  const flow = (papers: object[], sessions = ['a', 'b', 'c']) => indexRecordFlowSnapshot(papers.map((paper, i) =>
-    flowFact(String(i), 'activity.workbookAttempt', '1', {
-      sessionId: sessions[i], paper: { ...paper, questions: [{ id: 'q', conceptIds: ['held'] }] },
-      feedback: [{ ...miss, questionId: 'q' }],
-    })), []);
+it('MAN-385 只计关联到当前作答的会话，概念标签区分学科，主题和重复提交不补门槛', () => {
+  const flow = (tags: string[], sessions: string[] = ['a', 'b', 'c'], posttest = false) => {
+    const attempts = tags.map((tag, i) => {
+      const cid = 'c' + i;
+      const type = posttest ? 'activity.retentionPosttestSubmission' : 'activity.workbookAttempt';
+      return [
+        flowFact(cid, 'content.asset', '1', { kind: 'concept', title: cid, tags: [tag] }),
+        flowFact(String(i), type, '2', {
+          paper: { questions: [{ id: 'q', conceptIds: [cid] }] }, feedback: [{ questionId: 'q', result: 'incorrect' }],
+        }),
+        flowFact('turn' + i, 'activity.studyTurn', '3', {
+          sessionId: sessions[i], currentObject: { kind: 'attempt', id: String(i), rev: 1 },
+        }),
+      ];
+    });
+    const snap = indexRecordFlowSnapshot(attempts.flat(), tags.map((_, i) => ({
+      id: 'g' + i, slotKey: String(i), slotType: 'activity.workbookRubricAssessment',
+      value: { attemptId: String(i), questionId: 'q', verdict: 'incorrect', errorStage: 'reading' },
+    })));
+    const workbookEvidence = new Map(tags.map((_, i) => [i + ':1:q', { helpLevel: 'independent', concepts: new Set(['c' + i]) }]));
+    return { ...snap, workbookEvidence };
+  };
   const habits = (snap: ReturnType<typeof flow>) => projectMetacognitivePatterns({ snap }).metacognitiveHabits;
-  const a = { subject: 'Ａ' }, b = { discipline: 'B' };
-  const one = projectMetacognitivePatterns({ snap: flow([a]) });
-  expect(one.metacognitiveHabits).toEqual([]);
-  expect(one.masteryIllusionAlerts[0]).toMatchObject({ recommendedAction: 'discriminator_probe', evidenceIds: ['0:q'] });
-  expect(habits(flow([{ topic: 'x', scope: a }, { topic: 'y', scope: a }]))).toEqual([]);
+  const a = '学科：Ａ', b = 'discipline:B';
+  expect(habits(flow([a]))).toEqual([]);
+  const single = projectMetacognitivePatterns({
+    snap: flow([]), observations: [{ id: 'one', itemId: 'q', confidence: 'high', helpLevel: 'independent', verdict: 'incorrect' }],
+  });
+  expect(single.metacognitiveHabits).toEqual([]);
+  expect(single.masteryIllusionAlerts[0]).toMatchObject({ recommendedAction: 'discriminator_probe', evidenceIds: ['one'] });
+  expect(habits(flow([a, a, a], []))).toEqual([]);
   expect(habits(flow([a, b], ['s', 's']))).toEqual([]);
+  expect(habits(flow([a, 'subject:a']))).toEqual([]);
+  expect(habits(flow(['主题：x', '主题：y']))).toEqual([]);
   expect(habits(flow([a, b]))[0]).toMatchObject({ crossSubject: true, subjects: ['a', 'b'], sessionCount: 2 });
-  expect(habits(flow([{}, { subject: 'unknown' }, {}]))[0]).toMatchObject({ crossSubject: false, subjects: [] });
-  const snap = flow([a, a, a, { subject: 'a' }], ['x', 'y', 'z', 'z']);
+  expect(habits(flow(['', '学科：未知', ''], ['a', 'b', 'c'], true))[0]).toMatchObject({ crossSubject: false, subjects: [] });
+  const snap = flow([a, a, a, a], ['x', 'y', 'z', 'z']);
   expect(habits(snap)[0]).toMatchObject({ crossSubject: false, subjects: ['a'], sessionCount: 3, evidenceCount: 4 });
-  expect(habits({ ...snap, suppressedConceptIds: new Set(['held']) })).toEqual([]);
-  expect(habits({ ...snap, suppressedErrorKeys: new Set(['held:0:q']) })).toEqual([]);
+  expect(habits({ ...snap, suppressedConceptIds: new Set(['c0']) })).toEqual([]);
+  expect(habits({ ...snap, suppressedErrorKeys: new Set(['c0:0:q']) })).toEqual([]);
 });

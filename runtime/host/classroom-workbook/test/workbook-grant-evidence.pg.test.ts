@@ -12,7 +12,7 @@ import * as mastery from '@mangekyo/module-learner/views/textbook-mastery';
 import { createPythonDeriverHost } from '@mangekyo/python-deriver';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
-import { displayPaperItems, mutateFactAccess, seedRubricAssessment, simpleQuestionAsset, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import { displayPaperItems, mutateFactAccess, seedRubricAssessment, seedStudioFact, simpleQuestionAsset, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { personalTakeaways } from '../../knowledge/personal-takeaways.ts';
@@ -526,3 +526,43 @@ studioPgTest('MAN-349 手动战役冷静护盾与考后休整同步静默图谱�
     await python.close();
   }
 }, { timeout: 30_000 });
+
+studioPgTest('MAN-385 成长线仅计直接关联的会话，暂缓时移除对应错因和样本，恢复后重新推导', async db => {
+  const { send, workbook, paper, submit } = await fixture(db);
+  const [companion] = await loadStudioTestModules('companion');
+  const claims = studioTestCommands(db, [companion], id, 'storage');
+  const overview = openTransparency(db).memoryOverview;
+  const item = { id: 'q1', kind: 'rubric', prompt: '说明移项步骤', rubric: '说明等式性质',
+    rubricVersion: workbookRubricVersion, conceptIds: [conceptId] };
+  const keys = ['a', 'b', 'c'];
+  for (const key of keys) {
+    const target = id('paper-' + key);
+    await send('activity.saveWorkbookPaper', 'paper-' + key, { id: target, data: { ...paper, questions: [item] } });
+    await displayPaperItems(workbook, target, 1, [item.id]);
+    await submit(key, target, '只写第一步');
+    await seedRubricAssessment(db, { paperId: target, attemptId: id(key), questionId: item.id,
+      rubric: item.rubric, verdict: 'incorrect', errorStage: 'execution', evidence: ['只写第一步'] });
+  }
+  expect((await overview()).metacognitiveHabits).toEqual([]);
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    for (const key of keys) {
+      const sessionId = id('session-' + key);
+      await seedStudioFact(tx, tick, sessionId, 'activity.studyTurn', {
+        sessionId, caseId: 'companion', parentId: null, answer: '一起复盘', currentObject: { kind: 'attempt', id: id(key), rev: 1 },
+      }, ['storage']);
+    }
+  }));
+  const check = async (count: number) => {
+    const result = await overview();
+    expect(result.metacognitiveHabits).toMatchObject(count === 3 ? [{ sessionCount: 3, evidenceCount: 3, crossSubject: false }] : []);
+    expect(result.metacognitivePatterns.metacognitiveHabits).toEqual(result.metacognitiveHabits);
+    expect(result.weaknessSummary.sampleCount).toBe(count);
+  };
+  await check(3);
+  for (const held of [true, false]) {
+    await claims.send('companion.setMemoryHold', 'hold-' + held, { target: conceptId, held });
+    await check(held ? 0 : 3);
+  }
+  await mutateFactAccess(db, id('a'), { purpose: ['teaching'], bumpEpoch: true });
+  await check(2);
+});

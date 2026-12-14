@@ -245,15 +245,16 @@ function WeaknessMetacogDigest({ data }: { data: MemoryOverviewResponse }) {
   for (const t of memoryNetwork?.threads ?? []) if (t.held || t.misconceptions.some(m => m.held)) excluded.add(t.conceptId);
   for (const node of examDecay?.nodes ?? []) if (node?.suppressedByCalmShield) excluded.add(node.id);
   const habit = patterns?.metacognitiveHabits.find(h => errorStageLabel(h.errorStage) &&
-    (!excluded.size || (Array.isArray(h.conceptIds) && h.conceptIds.length && !h.conceptIds.some(id => excluded.has(id)))));
-  const alert = !habit && patterns?.masteryIllusionAlerts.find(a =>
-    typeof a.promptExcerpt === 'string' && a.promptExcerpt.trim() && (!excluded.size || (a.conceptId && !excluded.has(a.conceptId))));
+    (!Array.isArray(h.conceptIds) || !h.conceptIds.some(id => excluded.has(id))));
+  const alert = habit ? undefined : patterns?.masteryIllusionAlerts.find(a =>
+    typeof a.promptExcerpt === 'string' && a.promptExcerpt.trim() && (!a.conceptId || !excluded.has(a.conceptId)));
   const alertLabel = alert && errorStageLabel(alert.errorStage);
   const stageTags = (weakness?.topErrorStages ?? []).flatMap(({ stage, count }) => {
+    if (stage === (habit?.errorStage ?? alert?.errorStage)) return [];
     const label = errorStageLabel(stage);
     return label ? [<span key={stage} className="mn-tag">{label} · {count} 次</span>] : [];
   }).slice(0, 3);
-  const hasWeak = weakness?.status === 'ready';
+  const hasWeak = !quiet && weakness?.status === 'ready';
   if (!hasWeak && !habit && !alert && !examDecay?.calmShieldNotice) return null;
   return (
     <SurfaceCard as="section" className="mn-digest" aria-label="失分环节与元认知线索">
@@ -330,7 +331,7 @@ export function MemoryOverviewPanel({
     if (initialOverview) return;
     let cancelled = false;
     setState(prev => prev.status === 'ready'
-      ? { ...prev, data: { ...prev.data, metacognitivePatterns: undefined } }
+      ? { ...prev, data: { ...prev.data, metacognitivePatterns: undefined, weaknessSummary: undefined } }
       : { status: 'loading' });
     fetchJson(memoryOverviewPath('/memory/overview'))
       .then(data => { if (!cancelled) setState({ status: 'ready', data }); })

@@ -48,7 +48,7 @@ it('MAN-385 成长线逐字段接受最新快照，撤权、暂缓和静音后�
   const metacognitivePatterns = { metacognitiveHabits: [habit], masteryIllusionAlerts: [alert] };
   const snapshot = (patch: object) => normalizeOverview({ memoryNetwork: {}, metacognitivePatterns, ...patch });
   const empty = { metacognitiveHabits: [], masteryIllusionAlerts: [] };
-  for (const invalid of [null, {}, false, [null], undefined]) {
+  for (const invalid of [null, {}, false, [null]]) {
     expect(snapshot({ metacognitiveHabits: invalid, masteryIllusionAlerts: invalid }).metacognitivePatterns).toMatchObject(empty);
   }
   const panel = (patch: object) => <MemoryOverviewPanel fetchJson={async () => snapshot(patch)} initialComparisons={null} />;
@@ -60,13 +60,18 @@ it('MAN-385 成长线逐字段接受最新快照，撤权、暂缓和静音后�
     await view.rerender(panel({ metacognitiveHabits: [] }));
     expect(checks()).toEqual([expect.stringContaining(alert.promptExcerpt)]);
     expect(view.container.textContent).not.toContain(alert.counterexampleTarget);
+    const weaknessSummary = { status: 'ready', sampleCount: 3, topErrorStages: [{ stage: 'modeling', label: 'x', count: 3 }] };
+    await view.rerender(panel({ weaknessSummary, memoryNetwork: { heldIds: ['other'] },
+      metacognitiveHabits: [{ ...habit, conceptIds: [] }] }));
+    expect(checks()).toEqual([expect.stringContaining(habit.preStartHint)]);
+    expect(view.container.querySelector('.mn-digest .mn-tag')).toBeTruthy();
     for (const patch of [
-      empty, { memoryNetwork: { heldIds: ['c'] } }, { carePaused: true }, { calmShieldActive: true },
-      { examDecay: { nodes: [], calmShieldActive: true } },
+      empty, { memoryNetwork: { heldIds: ['c'] } }, { weaknessSummary, carePaused: true }, { weaknessSummary, calmShieldActive: true },
+      { weaknessSummary, examDecay: { nodes: [], calmShieldActive: true } },
       { metacognitiveHabits: [], masteryIllusionAlerts: [{ ...alert, promptExcerpt: ' ' }] },
     ]) {
       await view.rerender(panel(patch));
-      expect(checks()).toEqual([]);
+      expect(view.container.querySelector('.mn-digest')).toBeNull();
       await view.rerender(panel({ masteryIllusionAlerts: [] }));
       expect(checks()).toEqual([expect.stringContaining(habit.preStartHint)]);
     }

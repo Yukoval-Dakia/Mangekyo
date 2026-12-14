@@ -5,6 +5,7 @@ import {
 } from '@mangekyo/kernel/host-api';
 import { isFactUnavailable } from '@mangekyo/kernel';
 import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
+import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { conceptLinksFromSnap } from '@mangekyo/module-content/views/knowledge-edge';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
@@ -62,6 +63,7 @@ async function checkExternalFact(
 
 type RecordFlowOptions = {
   learningAsOfMs?: number;
+  includePosttestEvidence?: boolean;
   workbookEvidence?: boolean | Awaited<ReturnType<typeof readConceptAttemptEvidence>>;
   purpose?: string;
   maySend?: ExternalSourceRecipient;
@@ -263,12 +265,13 @@ async function loadRecordFlow(
     ...(suppressedConceptIds.size ? { suppressedConceptIds } : {}),
     ...(suppressedConceptTitles.size ? { suppressedConceptTitles } : {}),
   };
-  if (!options.workbookEvidence || !allowed.some(fact => fact.type === workbookAttemptType)) return { snap, snapshots };
+  const eligible = (type: string) => type === workbookAttemptType || (options.includePosttestEvidence && type === posttestSubmissionType);
+  if (!options.workbookEvidence || !allowed.some(fact => eligible(fact.type))) return { snap, snapshots };
   const { attempts, incompleteConceptIds, unassistedRetries } = options.workbookEvidence === true
     ? await readConceptAttemptEvidence(tx, basis, conceptLinksFromSnap(snap), isFactUnavailable)
     : options.workbookEvidence;
   for (const { submission, itemId, conceptId, helpLevel } of attempts) {
-    if (submission.type !== workbookAttemptType || !itemId || incompleteConceptIds.has(conceptId)) continue;
+    if (!eligible(submission.type) || !itemId || incompleteConceptIds.has(conceptId)) continue;
     const key = `${submission.id}:${submission.rev}:${itemId}`;
     const group = workbookEvidence.get(key) ?? { helpLevel, concepts: new Set<string>() };
     group.concepts.add(conceptId);
