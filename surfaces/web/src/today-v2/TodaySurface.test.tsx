@@ -206,19 +206,36 @@ describe('MAN-103 Today authoring target', () => {
     expect(resolveTodayAuthoringTarget(plan(), null)).toEqual({ topic: '期末电磁学目标' });
   });
 
-  it('MAN-254 考后第 1 天无待办时保留安静恢复和失分归因，收起空态与组卷入口', async () => {
-    state.plan = {
+  it('MAN-254/379 考后安静恢复只显示本次已确认的归因，撤权后保留原卷入口', async () => {
+    const recovery = {
       ...plan(),
       campaign: 'recovery',
-      examSchedule: { recent: { date: '2026-12-08', daysSinceExam: 1, title: '物理期末', scope: ['电磁感应'] } },
+      examSchedule: { recent: { date: '2026-12-08', daysSinceExam: 1, title: '期末', scope: ['物理', '化学', '生物'] } },
     };
+    state.plan = recovery;
     const view = await mountComponent(<TodaySurface hasModel />);
     try {
-      const card = view.container.querySelector('[aria-label="考后恢复"]');
-      expect(card?.textContent).toContain('考后安静恢复');
-      expect(card?.textContent).toContain('值得回看的失分点：电磁感应');
+      const card = () => view.container.querySelector('[aria-label="考后恢复"]')!;
+      expect(card().textContent).toContain('考后安静恢复');
+      expect(card().textContent).not.toMatch(/失分|取舍|满分|订正|物理|化学|生物/);
+      expect(card().querySelector('a')).toBeNull();
       expect(view.container.textContent).not.toContain('今天暂时没有待办任务');
       expect(view.container.textContent).not.toContain('生成一份练习');
+      const originalHref = '/materials/saved/' + PAPER_ID;
+      const postExamAutopsy = { state: 'window', exposure: 'consented', originalHref, correction: { title: '卷', href: '/papers/' + PAPER_ID } };
+      state.plan = { ...recovery, postExamAutopsy, examLossAttribution: { unexpectedGaps: [{ scopeLabel: '物理' }] } };
+      await view.rerender(<TodaySurface hasModel />);
+      expect(card().textContent).toContain('值得回看的失分点：物理');
+      expect(card().textContent).toContain('订正一题');
+      expect(card().textContent).not.toMatch(/化学|生物/);
+      state.plan = { ...recovery, postExamAutopsy, examLossAttribution: { plannedConcessions: [{ scopeLabel: '化学' }] } };
+      await view.rerender(<TodaySurface hasModel />);
+      expect(card().textContent).toContain('计划内取舍 1 项');
+      expect(card().textContent).not.toMatch(/失分|物理|订正/);
+      state.plan = { ...recovery, postExamAutopsy };
+      await view.rerender(<TodaySurface hasModel />);
+      expect(card().querySelector('a')?.getAttribute('href')).toBe(originalHref);
+      expect(card().textContent).not.toMatch(/失分|取舍|满分|订正|物理/);
     } finally {
       await view.unmount();
     }

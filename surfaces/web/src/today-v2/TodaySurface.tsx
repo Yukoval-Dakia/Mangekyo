@@ -28,10 +28,10 @@ import {
 import { TodayCoPilotPanel } from './TodayCoPilotPanel';
 import { OvernightDigestNote } from './OvernightDigestNote';
 import {
-  classifyExamLossScopes, FocusRoomCard, FocusTaskCard, OfflinePackCard, PostExamRecoveryCard,
+  FocusRoomCard, FocusTaskCard, OfflinePackCard, PostExamRecoveryCard,
   ReadyMemorizeItem, ReadyTaskItem, ResumeCard, TodayArrangementPanel, TodayEmptyStart,
   TodayReentryCard, TomorrowWarmupCard, type ExtendedRulePayload, type OpenedOfflinePack,
-  type PostExamAttributionItemView, type TomorrowWarmupView, type TriagePolicyEntryView,
+  type PostExamAttributionItemView, type TomorrowWarmupView,
 } from './TodayTasks';
 import './today-v2.css';
 
@@ -127,7 +127,6 @@ export function TodaySurface({
   const [authoring, setAuthoring] = useState<{ busy: boolean; error: AuthoringUiError | null }>({ busy: false, error: null });
   const [friction, setFriction] = useState<{ focusTopic: string | null } | null>(null);
   const [dismissed, setDismissed] = useState({ signOff: false, warmup: false });
-  const [triageEntries, setTriageEntries] = useState<readonly TriagePolicyEntryView[]>([]);
   const [pack, setPack] = useState<{
     active: OpenedOfflinePack | null; submitting: boolean; queued: boolean; result: PackResult | null;
   }>({ active: null, submitting: false, queued: false, result: null });
@@ -153,18 +152,6 @@ export function TodaySurface({
     plan && !paused && !offline &&
     (plan.postExamAutopsy?.state === 'window' || plan.campaign === 'recovery' || plan.campaignArc?.phase === 'reset'),
   );
-
-  useEffect(() => {
-    if (!inPostExam) return;
-    const ac = new AbortController();
-    void api<{ triagePolicy?: { entries?: readonly TriagePolicyEntryView[] } }>(
-      `/strategic/alignment?timeZone=${encodeURIComponent(timeZone)}`,
-      { signal: ac.signal, cache: 'no-store' },
-    )
-      .then(res => { if (!ac.signal.aborted && Array.isArray(res?.triagePolicy?.entries)) setTriageEntries(res.triagePolicy.entries); })
-      .catch(() => {});
-    return () => ac.abort();
-  }, [inPostExam, timeZone]);
 
   useEffect(() => {
     if (paused || offline || !plan || typeof navigator !== 'undefined' && !navigator.onLine) return;
@@ -503,13 +490,10 @@ export function TodaySurface({
   const warmup = plan.tomorrowWarmup ?? null;
   const existingWarmupRule = warmup ? findRule('lock', d => d.warmup?.timeZone === warmup.timeZone) : undefined;
   const showWarmup = Boolean(warmup && (warmup.state === 'locked' || (warmup.state === 'suggested' && !dismissed.warmup)));
-  const derivedLoss = classifyExamLossScopes(
-    (plan.examSchedule?.recent?.scope ?? []).map(scopeId => ({ scopeId })),
-    triageEntries,
-  );
-  const plannedConcessions = plan.examLossAttribution?.plannedConcessions ?? derivedLoss.plannedConcessions;
-  const unexpectedGaps = plan.examLossAttribution?.unexpectedGaps ?? derivedLoss.unexpectedGaps;
-  const showPostExamCard = Boolean(autopsy || (inPostExam && (plannedConcessions.length > 0 || unexpectedGaps.length > 0)));
+  const losses = inPostExam && autopsy?.exposure === 'consented' ? plan.examLossAttribution : undefined;
+  const plannedConcessions = losses?.plannedConcessions ?? [];
+  const unexpectedGaps = losses?.unexpectedGaps ?? [];
+  const showPostExamCard = inPostExam || Boolean(autopsy);
   const alternateChoices = plan.alternatives.filter(c => c.open && !tasksById.has(c.id));
   const unknownItems = plan.overview?.unknown?.filter(Boolean) ?? [];
   const signOff = !dismissed.signOff && plan.signOffCard?.visible ? plan.signOffCard : null;
@@ -679,7 +663,7 @@ export function TodaySurface({
           <>
             {showPostExamCard && (
               <PostExamRecoveryCard
-                originalHref={autopsy?.originalHref} correction={autopsy?.correction} offline={offline}
+                originalHref={autopsy?.originalHref} correction={unexpectedGaps.length ? autopsy?.correction : null} offline={offline}
                 plannedConcessions={plannedConcessions} unexpectedGaps={unexpectedGaps} onOpenCorrection={navigateTo}
               />
             )}

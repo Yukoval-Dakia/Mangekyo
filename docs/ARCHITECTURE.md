@@ -297,6 +297,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 维护 | `modules/plan/views/{maintenance-policy,silent-action-receipts}.ts` | 维护信号、执行资格、预算和静默回执 | |
 | 考试节律 | `modules/plan/views/{campaign-and-micro,exam-taper,today,today-c5-signals}.ts` | 考试排序、冲刺和恢复窗口，今天 C5 零模型直读 | |
 | 考试范围 | `packages/contracts/index.ts`（`examScopeTitle`）、`runtime/host/knowledge/exam-disciplines.ts` | 建档与考前考后共用学科别名，按授权来源归科 | |
+| 考后恢复 | `runtime/host/knowledge/{organizer-planning,organizer}.ts`、`modules/plan/views/{campaign-and-micro,today-extras}.ts` | 返卷提供原卷入口。仅将当前获准、已评定且科目明确的失分交给取舍策略分类，今天页直接显示投影 | 日程和策略均不能证明失分 |
 | 计划装配 | `runtime/host/knowledge/organizer.ts`、`runtime/host/knowledge/organizer-{planning,offline,relations}.ts` | 入口装配候选、离线复习与关系审阅。今天与离线复用快照，排除直接及旧错因、断言、作答暂缓的概念，回退考试范围时先滤拒绝与暂缓再截取 | |
 | 标词与卷面 | `modules/learner/views/study-mark-read.ts`、`modules/activity/views/workbook-study-source.ts` | 校验标词片段，冻结题面与作答依据，仅保留最近一卷 | |
 | 通勤 | `modules/plan/views/{vocab-deck-practice,offline-deliverables}.ts`、`surfaces/web/src/shared/{cloud-tts,commute-audio}.ts`、`surfaces/web/src/today-v2/TodayCommuteAudio.tsx` | 记忆卡交集命中、到期和新卡排序，口袋 A4 折叠卡拍回核销与书签落库，通勤串讲可选纯静听或提问后停 4 秒再揭晓，播放与离线预取共用分段键 | 禁止通勤盲测 |

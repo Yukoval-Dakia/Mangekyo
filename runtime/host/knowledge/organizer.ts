@@ -18,7 +18,7 @@ import { ERROR_STAGE_META, normalizeWeaknessStatus } from '@mangekyo/module-lear
 import { competingIntuition, type OpenedMisconception } from '@mangekyo/module-learner/views/misconception';
 import { collectGraphConceptSources } from '@mangekyo/module-learner/views/record-flow';
 import { completeVocabRehearsal, vocabRehearsalForDay, vocabRehearsalRef } from '@mangekyo/module-learner/views/vocab-rehearsal';
-import { projectPostExamAutopsy } from '@mangekyo/module-plan/views/campaign-and-micro';
+import { projectPostExamAutopsy, type PostExamAutopsyInput } from '@mangekyo/module-plan/views/campaign-and-micro';
 import type { GatherContext, Tick } from '@mangekyo/kernel';
 import todaySlot from '@mangekyo/module-plan/slots/today';
 import { deriveExamTaper, projectExamReview, stableExamAssetTopics } from '@mangekyo/module-plan/views/exam-taper';
@@ -200,6 +200,8 @@ export function openOrganizer(
     let c5Signals!: TodayC5Signals;
     let recallMeta: Pick<RecallPacket, 'receipt' | 'degraded' | 'omissions'> | undefined;
     let stableExamTopics: readonly string[] = [];
+    let examDates: PostExamAutopsyInput['examDates'] = [];
+    const examSubjects = new Map<string, string>();
     let reviewConcepts: readonly SteadyStateConcept[] | undefined;
     let graphSources!: ReturnType<typeof collectGraphConceptSources>;
     const day = dayOf(restSettings.now);
@@ -218,6 +220,16 @@ export function openOrganizer(
       const disciplines = !offline && gatheredRules.some(rule => rule.kind === 'exam') ? examDisciplines(flowSnap) : undefined;
       if (disciplines) {
         gatheredRules = gatheredRules.map(disciplines.rule);
+        if (planning.returnReceipts.length && !paused) {
+          const allowed = (id: string) => !held.has(id) && teachingConcept(flowSnap, id);
+          const permitted = examDisciplines(flowSnap, allowed);
+          examDates = rules.flatMap(({ id, data }) => {
+            const rule = permitted.rule(data);
+            return rule.kind === 'exam' ? [{ date: rule.date, ref: id, scope: rule.scope }] : [];
+          });
+          for (const source of graphSources.filter(s => allowed(s.id)).map(permitted.concept))
+            if (source.subject) examSubjects.set(source.id, source.subject);
+        }
         graphSources = graphSources.map(disciplines.concept);
       }
       hostView = resolveTodayHostView(
@@ -225,7 +237,9 @@ export function openOrganizer(
         gatheredRules, goal ? [goal] : [], graphSources,
       );
 
-      const todayCandidates = await planning.projectCandidates(read, gatheredRules, snapshotTick, graphSources, hostView, goal);
+      const todayCandidates = await planning.projectCandidates(
+        read, gatheredRules, snapshotTick, graphSources, hostView, goal, examSubjects,
+      );
       assembled = offline?.assembled ?? await assembleTodayC5(tx, restSettings.now, restSettings.timeZone, flowSnap.suppressedConceptIds);
       const rawSignals = offline?.signals ?? extractTodaySignalsFromC5(assembled);
       c5Signals = disciplines && rawSignals.refusedTopics.length
@@ -319,7 +333,7 @@ export function openOrganizer(
     return {
       input, stableExamTopics, goal: goal as Goal | null, paused, rawMode, hostView, c5Signals, rules, alignment,
       reviewConcepts,
-      tomorrowTarget, ...planning.results(),
+      tomorrowTarget, examDates, ...planning.results(),
       assembled, recallMeta,
     };
   }
@@ -359,13 +373,18 @@ export function openOrganizer(
         const {
           input, stableExamTopics, reviewConcepts, goal, paused, rawMode, hostView, c5Signals, rules, alignment,
           tomorrowTarget, tomorrowCandidates, faultMicrocardDrips,
-          previousCompletions, returnReceipts, examCorrections, assembled, recallMeta,
+          previousCompletions, returnReceipts, examLosses, examDates, assembled, recallMeta,
         } = await gatherToday(tx, params, restSettings, check);
         const outcome = await planTodayDeriver.derive(input);
         if (outcome.kind !== 'value') throw new Error(outcome.reason);
         const { campaignState, reentryPlan, asymmetricRecipe } = hostView;
         const { examTaper: taper, ...today } = outcome.value;
         const { day, protectedItems, items } = today;
+        const { lossScopes, ...postExamAutopsy } = projectPostExamAutopsy({
+          now: restSettings.now, timeZone: restSettings.timeZone,
+          examDates, policy: alignment?.triagePolicy ?? null,
+          receipts: returnReceipts, losses: examLosses,
+        });
         const scheduled = [...protectedItems, ...items.map(i => i.candidate)];
         const shortlist = new Set(today.shortlist);
         const pocketNotes = taper && taper.stage !== 'exam_day' && !paused && !c5Signals.carePaused
@@ -413,12 +432,9 @@ export function openOrganizer(
           faultMicrocardDrips: taper ? [] : faultMicrocardDrips,
           continuity: buildTodayContinuity(hostView.inactiveDays, previousCompletions, items[0]?.candidate.title),
           reentry: null,
-          postExamAutopsy: paused ? null : projectPostExamAutopsy({
-            now: restSettings.now, timeZone: restSettings.timeZone,
-            examDates: rules.flatMap(({ id, data }) => (data.kind === 'exam' ? [{ date: data.date, ref: id }] : [])),
-            receipts: returnReceipts, corrections: examCorrections,
-          }),
+          postExamAutopsy: paused ? null : postExamAutopsy,
           ...projectTodayCopilotExtras({
+            ...(!paused && alignment && lossScopes && { triagePolicy: alignment.triagePolicy, examLossScopes: lossScopes }),
             now: restSettings.now, timeZone: restSettings.timeZone, day, rules,
             queryMode: rawMode, c5Signals, protectedItems, items, carePaused: paused,
             ...(alignment ? { calmShieldActive: alignment.campaignArc.policy.calmShield } : {}),

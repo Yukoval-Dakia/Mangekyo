@@ -1,3 +1,5 @@
+import { examScopeTitle } from '@mangekyo/contracts';
+import { getStrategicBlankScopeIds, type TriagePolicy } from './triage-policy.ts';
 import { hasActiveGoal, type PlanGoal } from './goal-values.ts';
 import type { Campaign, PlanRule } from './rules.ts';
 import { dayDistance, isValidIsoDay, localDay, safeTimeZone, trimmedStr } from './validation.ts';
@@ -49,9 +51,12 @@ export type PostExamReturnReceipt = {
 export type PostExamAutopsyInput = {
   readonly now: string;
   readonly timeZone?: string;
-  readonly examDates: readonly { readonly date: string; readonly ref: string }[];
+  readonly examDates: readonly { readonly date: string; readonly ref: string; readonly scope: readonly string[] }[];
   readonly receipts: readonly PostExamReturnReceipt[];
-  readonly corrections?: readonly { readonly materialId: string; readonly title: string; readonly href: string }[];
+  readonly policy: TriagePolicy | null;
+  readonly losses: readonly {
+    readonly materialId: string; readonly scopeId: string; readonly correction?: { title: string; href: string };
+  }[];
 };
 export type PostExamAutopsy = {
   readonly state: 'none' | 'window' | 'archived';
@@ -64,6 +69,7 @@ export type PostExamAutopsy = {
   readonly exposure: 'none' | 'consented';
   readonly originalHref: string | null;
   readonly correction: { readonly title: string; readonly href: string } | null;
+  readonly lossScopes?: readonly { scopeId: string }[];
 };
 
 type ExamDate = { readonly date: string; readonly ref: string; readonly priority: number };
@@ -215,8 +221,18 @@ export function projectPostExamAutopsy(input: PostExamAutopsyInput): PostExamAut
   const latest = inGroup.at(-1)!;
   const windowEndsMs = latest.ms + 48 * 3_600_000;
   const inWindow = nowMs <= windowEndsMs;
-  const correction =
-    latest.teachingAuthorized && inWindow ? (input.corrections?.find(r => r.materialId === latest.materialId) ?? null) : null;
+  // The original can still be opened when overlapping return windows make attribution ambiguous.
+  const scope = new Set(exam.scope.map(examScopeTitle));
+  const materials = new Map(inGroup.filter(r => r.teachingAuthorized).map(r => [r.materialId, localDay(r.returnedAt, timeZone)]));
+  const losses = exam === exams[0] && inWindow && latest.teachingAuthorized ? input.losses.filter(r => {
+    const day = materials.get(r.materialId), subject = examScopeTitle(r.scopeId);
+    if (!day || !scope.has(subject)) return false;
+    return !exams.some(other => other !== exam && dayDistance(other.date, day) <= 8 &&
+      (!other.scope.length || other.scope.some(value => examScopeTitle(value) === subject)));
+  }) : [];
+  const planned = input.policy && new Set([...getStrategicBlankScopeIds(input.policy)].map(examScopeTitle));
+  const correction = planned && losses.find(r =>
+    r.materialId === latest.materialId && r.correction && !planned.has(examScopeTitle(r.scopeId)))?.correction;
   return {
     state: inWindow ? 'window' : 'archived',
     examRef: exam.ref,
@@ -227,7 +243,8 @@ export function projectPostExamAutopsy(input: PostExamAutopsyInput): PostExamAut
     returnedCount: inGroup.length,
     exposure: latest.teachingAuthorized ? 'consented' : 'none',
     originalHref: latest.originalHref,
-    correction: correction && { title: correction.title, href: correction.href },
+    correction: correction ?? null,
+    ...(losses.length && { lossScopes: losses.map(({ scopeId }) => ({ scopeId })) }),
   };
 }
 

@@ -1,4 +1,3 @@
-import { examScopeLabel, examScopeTitle } from '@mangekyo/contracts';
 import { useState, type ReactNode } from 'react';
 import type { AuthoringUiError } from '../api';
 import { AuthoringFeedback } from '../AuthoringFeedback';
@@ -31,10 +30,6 @@ export type TomorrowWarmupView = {
   readonly activityId?: string; readonly title?: string; readonly minutes?: number;
   readonly open?: { readonly kind: 'activity' | 'pack'; readonly id: string; readonly rev: number };
 };
-export type TriagePolicyEntryView = {
-  readonly scopeId: string; readonly label?: string; readonly tier: 'core' | 'focus' | 'capped' | 'parked';
-  readonly capBoundary?: string; readonly revisitCondition?: string;
-};
 export type PostExamAttributionItemView = {
   readonly scopeId: string; readonly scopeLabel: string; readonly attribution: 'planned_concession' | 'unexpected_gap';
   readonly guiltFree: boolean; readonly label: string; readonly note?: string;
@@ -43,40 +38,6 @@ export type OpenedOfflinePack = {
   readonly id: string; readonly rev: number; readonly source: string;
   readonly title: string; readonly prompt: string; readonly choices: readonly string[];
 };
-
-export function classifyExamLossScopes(
-  scopes: readonly { readonly scopeId: string; readonly label?: string }[],
-  entries: readonly TriagePolicyEntryView[],
-): {
-  readonly plannedConcessions: readonly PostExamAttributionItemView[];
-  readonly unexpectedGaps: readonly PostExamAttributionItemView[];
-} {
-  const byId = new Map(entries.map(e => [examScopeTitle(e.scopeId), e]));
-  const plannedConcessions: PostExamAttributionItemView[] = [];
-  const unexpectedGaps: PostExamAttributionItemView[] = [];
-  const seen = new Set<string>();
-  const rawScopes = scopes.length ? scopes : entries.map(e => ({ scopeId: e.scopeId, ...(e.label ? { label: e.label } : {}) }));
-  for (const s of rawScopes) {
-    const scopeId = s.scopeId.trim();
-    if (!scopeId || scopeId.startsWith('question:')) continue;
-    const key = examScopeTitle(scopeId);
-    const entry = byId.get(key);
-    const tier = entry?.tier ?? 'core';
-    const scopeLabel = examScopeLabel(s, entry?.label);
-    if (seen.has(key) || seen.has(scopeLabel)) continue;
-    seen.add(key);
-    seen.add(scopeLabel);
-    if (tier === 'capped' || tier === 'parked') {
-      const note = tier === 'capped'
-        ? entry?.capBoundary ? `按计划做到这里：${entry.capBoundary}` : '按原计划只做一部分'
-        : entry?.revisitCondition ? `暂时放下，之后再看：${entry.revisitCondition}` : '先放一放，不用补做';
-      plannedConcessions.push({ scopeId, scopeLabel, attribution: 'planned_concession', guiltFree: true, label: '计划内取舍', note });
-    } else {
-      unexpectedGaps.push({ scopeId, scopeLabel, attribution: 'unexpected_gap', guiltFree: false, label: '值得回看的失分点' });
-    }
-  }
-  return { plannedConcessions, unexpectedGaps };
-}
 
 const vocabSessionHref = (ref: ActivityRef, mode: string, duration: Duration | undefined) =>
   ref.kind === 'vocab' && ref.id === 'session' ? '/memorize/session?plan=today&from=/today' : openLink(ref, mode, duration);

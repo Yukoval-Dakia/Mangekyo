@@ -5,10 +5,11 @@ import type { PlanRule } from '@mangekyo/module-plan/views/rules';
 import { asRecord, trimmedStr } from '@mangekyo/module-plan/views/validation';
 
 /** 仅用本次获准的学科资产。旧建档的概念可能只有学科来源引用，没有 subject。 */
-export function examDisciplines(snap: FlowGraphSnapshot) {
+export function examDisciplines(snap: FlowGraphSnapshot, allowed?: (id: string) => boolean) {
   const titles = new Map<string, string>();
   const aliases = new Map<string, string | null>();
   for (const fact of snap.factsById.values()) {
+    if (allowed && !allowed(fact.id)) continue;
     const data = asRecord(fact.data);
     if (data.kind !== 'discipline' || (fact.type !== 'content.asset' && fact.type !== 'activity.workspaceEntry')) continue;
     const title = examScopeTitle(trimmedStr(data.title));

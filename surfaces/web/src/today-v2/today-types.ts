@@ -205,7 +205,7 @@ export type TodayPlanV2 = {
   manualItems?: TodayPlanItem[];
   assumedMinutes?: number | null;
   postExamAutopsy?: {
-    state: 'none' | 'window' | 'archived'; originalHref: string | null;
+    state: 'none' | 'window' | 'archived'; exposure: 'none' | 'consented'; originalHref: string | null;
     windowEndsAt: string | null; correction: { title: string; href: string } | null;
   } | null;
   reentryConstraint?: { active: boolean; maxExtraItems: number; maxMinutes: number; restOffered: boolean } | null;

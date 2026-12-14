@@ -3,7 +3,7 @@ import {
   readFactCollection, createCommandReadContext, factId, readable, type FactId, type FactSnapshot, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { openMountedWorkbookItems, readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
-import { allAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
+import { allAssessments, readTeachingAttemptAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { materialType, storagePurpose, textMaterial } from '@mangekyo/module-activity/views/library-values';
 import { allowsPurpose, tryOr } from '@mangekyo/module-activity/views/validation';
 import {
@@ -29,7 +29,7 @@ import {
 } from '@mangekyo/module-learner/views/memorize-read';
 import { type collectGraphConceptSources, collectSingleConceptFaultWitnesses } from '@mangekyo/module-learner/views/record-flow';
 import type { CognitionOutput } from '@mangekyo/module-learner/views/retention';
-import { readWorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
+import { readWorkbookAppealGrade, readWorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { nextVocabRehearsal } from '@mangekyo/module-learner/views/vocab-rehearsal';
 import { projectFaultMicrocardDrips, type FaultMicrocardDripProposal } from '@mangekyo/module-plan/views/asymmetric-recipe';
 import type { PostExamAutopsyInput, PostExamReturnReceipt } from '@mangekyo/module-plan/views/campaign-and-micro';
@@ -159,10 +159,11 @@ export function openPlanningDay(
   let lastInterleavedAt: string | undefined;
   let tomorrowCandidates: PlanCandidate[] = [];
   let faultMicrocardDrips: readonly FaultMicrocardDripProposal[] = [];
-  const [rules, returnReceipts, examCorrections, previousCompletions]: [
+  const examLosses = new Map<string, PostExamAutopsyInput['losses'][number]>();
+  const [rules, returnReceipts, previousCompletions]: [
     { id: string; rev: Revision; data: PlanRule }[], PostExamReturnReceipt[],
-    NonNullable<PostExamAutopsyInput['corrections']>[number][], { submittedAt: string; title: string }[],
-  ] = [[], [], [], []];
+    { submittedAt: string; title: string }[],
+  ] = [[], [], []];
 
   const previousDay = new Date(Date.parse(`${day}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
   const pendingFacts: FactSnapshot[] = [];
@@ -174,7 +175,7 @@ export function openPlanningDay(
   const materials = new Map<string, FactSnapshot>();
   const paperById = new Map<string, FactSnapshot>();
   const attemptsById = new Map<string, FactSnapshot>();
-  const attemptedPapers = new Set<string>();
+  const attemptedPapers = new Map<string, { at: number; latest: string | null }>();
   const rollingDays = new Map<string, ReturnType<typeof emptyRollingLoadDay>>();
   const lastCompletedByTrack: Parameters<typeof collectTrackCompletionFromFact>[0] = {};
   let latestActivityAt: string | undefined;
@@ -204,7 +205,12 @@ export function openPlanningDay(
     }
     if (fact.type === workbookAttemptType) {
       attemptsById.set(fact.ref.id, fact);
-      attemptedPapers.add(workbookAttempt(fact.value).paperId);
+      // Include private retries in recency checks so losing access never revives an older grade.
+      const { paperId, submittedAt } = workbookAttempt(fact.value);
+      const at = Date.parse(submittedAt);
+      const previous = attemptedPapers.get(paperId);
+      if (!previous || at > previous.at) attemptedPapers.set(paperId, { at, latest: fact.ref.id });
+      else if (at === previous.at) previous.latest = null;
     }
     collectTrackCompletionFromFact(lastCompletedByTrack, fact.type, fact.value, dayOf);
     if (!submittedAt || submittedDay !== previousDay) return;
@@ -276,11 +282,13 @@ export function openPlanningDay(
           // 首份交入没有教学授权时，不得改取同材料的后续交入。
           const authorized = isTeaching(fact);
           if (!firstIntake.has(doc.materialId)) firstIntake.set(doc.materialId, authorized ? doc : null);
-          if (!offline && doc.title.startsWith('【考后封存】')) sealed.push({ materialId: doc.materialId, authorized });
+          if (!offline && doc.title.startsWith('【考后封存】')) sealed.push({
+            materialId: doc.materialId, authorized: authorized && !held.has(id) && !held.has(doc.materialId),
+          });
           break;
         }
         case captureSourceType: {
-          collectExamReturn(returnReceipts, fact);
+          collectExamReturn(returnReceipts, fact, !held.has(id));
           const source = tryOr(() => sourceEnvelope(fact.value));
           const capturedAt = source?.recordedAt ?? source?.occurredAt;
           if (source?.kind === 'paper-return' && capturedAt) {
@@ -321,10 +329,7 @@ export function openPlanningDay(
     return { latestActivityAt, lastInterleavedAt };
   }
 
-  async function projectCorrections(
-    read: GatherContext['read'], pendingCorrections: readonly PlanCandidate[], gatheredRules: PlanRule[],
-  ) {
-    const returnedMaterials = new Set(returnReceipts.filter(r => r.teachingAuthorized).map(r => r.materialId));
+  function projectCorrections(pendingCorrections: readonly PlanCandidate[], gatheredRules: PlanRule[]) {
     const pendingByAttempt = new Map<string, Set<string>>();
     for (const c of pendingCorrections) {
       const corr = c.pendingCorrection;
@@ -332,20 +337,14 @@ export function openPlanningDay(
       const set = pendingByAttempt.get(corr.attemptId) ?? new Set<string>();
       for (const itemId of corr.itemIds) set.add(itemId);
       if (set.size) pendingByAttempt.set(corr.attemptId, set);
-      const paper = c.open?.kind === 'activity' ? paperById.get(c.open.id) : undefined;
-      const item = corr.itemIds[0];
-      if (!paper || !item || !isTeaching(paper)) continue;
-      const materialId = workbookPaper(paper.value).materialId;
-      if (!materialId || !returnedMaterials.has(materialId)) continue;
-      const attempt = attemptsById.get(corr.attemptId);
-      if (!attempt || workbookAttempt(attempt.value).paper.materialId !== materialId) continue;
-      const available = await readable(() => readFrozenWorkbookRecord(read, attempt).then(() => true)).catch(e =>
-        e instanceof WorkbookSourceMismatch ? false : Promise.reject(e),
-      );
-      if (available) examCorrections.push({
-        materialId, title: c.title,
-        href: `/papers/${paper.ref.id}?${new URLSearchParams({ from: '/today', attempt: corr.attemptId, item })}`,
-      });
+      if (c.open?.kind !== 'activity') continue;
+      for (const { attemptId, itemId } of corr.itemAttempts ?? []) {
+        const key = `${attemptId}:${itemId}`;
+        const loss = examLosses.get(key);
+        if (!loss) continue;
+        const href = `/papers/${c.open.id}?${new URLSearchParams({ from: '/today', attempt: attemptId, item: itemId })}`;
+        examLosses.set(key, { ...loss, correction: { title: c.title, href } });
+      }
     }
     if (pendingByAttempt.size) {
       const stabilized = countStabilizedDripEncounters(microcards);
@@ -362,6 +361,7 @@ export function openPlanningDay(
   async function projectCandidates(
     read: GatherContext['read'], gatheredRules: PlanRule[], snapshotTick: Tick,
     graphSources: ReturnType<typeof collectGraphConceptSources>, hostView: TodayHostView, goal: TodayInput['goal'] | null,
+    examSubjects: ReadonlyMap<string, string>,
   ) {
     if (paused) return [];
     const storageRead = host.read(tx, storagePurpose);
@@ -388,6 +388,7 @@ export function openPlanningDay(
       weekTraces.length = 0;
       weekTraces.push(...retainedTraces);
       const readMountedItem = openMountedWorkbookItems(tx, createCommandReadContext(tx, storagePurpose));
+      const returned = new Map(returnReceipts.filter(r => r.teachingAuthorized).map(r => [r.materialId, Date.parse(r.returnedAt)]));
       for (const fact of attemptsById.values()) {
         if (held.has(fact.ref.id) || !(await canTeachFact(fact))) continue;
         const submittedAt = factSubmittedAt(fact.value);
@@ -406,6 +407,16 @@ export function openPlanningDay(
           ).catch(() => undefined)
           : undefined;
         const feedback = workbookAttemptView(fact.ref.id, attempt, attemptAssessments, formal?.result, appeals).feedback;
+        const materialId = attempt.paper.materialId;
+        const received = materialId ? returned.get(materialId) : undefined;
+        const returnedPaper = examSubjects.size > 0 && received !== undefined
+          && attemptedPapers.get(attempt.paperId)?.latest === fact.ref.id
+          && received <= Date.parse(submittedAt) && Date.parse(submittedAt) <= Date.parse(restSettings.now)
+          && workbookPaper(paper.value).materialId === materialId && appeals
+          && await readable(() => readFrozenWorkbookRecord(teaching, fact).then(() => true)).catch(e =>
+            e instanceof WorkbookSourceMismatch ? false : Promise.reject(e));
+        const grades = returnedPaper && attemptAssessments.length
+          ? await readTeachingAttemptAssessments(tx, fact, { purpose: 'teaching', recipientEligible: true }) : [];
         const pacingByItem = new Map(attempt.pacing?.items.map(item => [item.questionId, item.effectiveDurationMs]) ?? []);
         const multi = questions.length > 1;
         const totalMinutes = attempt.effectiveDurationMs !== undefined && attempt.effectiveDurationMs > 0
@@ -425,12 +436,23 @@ export function openPlanningDay(
           const errorKey = `${fact.ref.id}:${question.id}`;
           if (question.conceptIds?.some(id => held.has(id)) || flowSnap.suppressedErrorKeys?.has(errorKey) ||
               question.conceptIds?.some(id => flowSnap.suppressedErrorKeys?.has(`${id}:${errorKey}`))) continue;
-          const fbResult = feedback.find(item => item.questionId === question.id)?.result;
+          const item = feedback.find(item => item.questionId === question.id);
+          const fbResult = item?.result;
           const rubricResult = fbResult === 'pending'
             ? attemptAssessments.find(item => item.questionId === question.id)?.verdict
             : undefined;
           const outcome = rubricResult ?? fbResult;
           if (outcome !== 'correct' && outcome !== 'partial' && outcome !== 'incorrect') continue;
+          if (returnedPaper && materialId && outcome !== 'correct' && item?.answer != null && question.conceptIds?.length &&
+              !(question.kind === 'exact' && question.selfCheck)) {
+            const linked = new Set(question.conceptIds.map(id => examSubjects.get(id)));
+            const [scopeId] = linked;
+            const appeal = appeals.get(question.id);
+            const verified = appeal
+              ? await readWorkbookAppealGrade(teaching, attempt.paperId, fact.ref, question.id)
+              : fbResult !== 'pending' || grades.some(g => g.questionId === question.id && g.verdict === outcome);
+            if (linked.size === 1 && scopeId && verified) examLosses.set(errorKey, { materialId, scopeId });
+          }
           const helpItem = outcome === 'correct'
             ? await readMountedItem(
               { learner: tx.learner, id: fact.ref.id, rev: fact.ref.rev },
@@ -508,7 +530,7 @@ export function openPlanningDay(
       tx, pendingFacts, assessments, storageRead, directHolds, flowSnap.suppressedErrorKeys, flowSnap.suppressedConceptIds,
     );
     const pendingCorrections = [...projectPendingCorrectionCandidates(corrections), ...captures.pending];
-    if (!offline) await projectCorrections(read, pendingCorrections, gatheredRules);
+    if (!offline) projectCorrections(pendingCorrections, gatheredRules);
     const { lastOpenedAt, now } = restSettings;
     const selection = !offline && !paused && lastOpenedAt && hostView.inactiveDays >= compressionGapDays
       ? selectCompressionMotif({ ...collectCompressionInputs(flowSnap, now, graphSources), lastOpenedAt, now, requirePractice: true })
@@ -601,8 +623,8 @@ export function openPlanningDay(
   }
 
   return {
-    indexFacts, projectCandidates, rollingLoadFor, firstWeekArc, rules, completed, lastCompletedByTrack,
+    indexFacts, projectCandidates, rollingLoadFor, firstWeekArc, rules, completed, lastCompletedByTrack, returnReceipts,
     activityDays: () => [...rollingDays.values()].filter(row => row.active).map(row => row.day),
-    results: () => ({ tomorrowCandidates, faultMicrocardDrips, previousCompletions, returnReceipts, examCorrections }),
+    results: () => ({ tomorrowCandidates, faultMicrocardDrips, previousCompletions, returnReceipts, examLosses: [...examLosses.values()] }),
   };
 }
