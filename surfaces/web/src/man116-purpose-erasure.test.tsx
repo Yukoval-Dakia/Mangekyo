@@ -243,21 +243,30 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     } });
     const view = await mountComponent(pane);
     const root = view.container;
-    const bottom = window.innerHeight - 200;
+    let bottom = window.innerHeight - 200;
     let end = bottom + 350;
-    vi.spyOn(root.querySelector('form')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, bottom, 320, 200));
+    vi.spyOn(root.querySelector('form')!, 'getBoundingClientRect')
+      .mockImplementation(() => new DOMRect(0, bottom, 320, window.innerHeight - bottom));
     vi.spyOn(root.querySelector('.turn')!, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, end));
     vi.spyOn(root.querySelector('.turn-message p')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 320, 24));
     vi.spyOn(root.querySelector('.mkx')!, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 130, 320, end - 180));
-    const move = vi.spyOn(window, 'scrollBy').mockImplementation((_, y) => { end -= y!; });
+    let scrollY = 0;
+    vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => scrollY);
+    const move = vi.spyOn(window, 'scrollBy').mockImplementation((_, y) => {
+      scrollY += y!;
+      end -= y!;
+    });
     const fire = (type: string) => act(async () => { window.dispatchEvent(new Event(type)); });
     await fire('scroll');
     await clickElement(root.querySelector('.m3-jump-latest')!);
     expect(end).toBe(bottom);
     expect(root.querySelector('.m3-jump-latest')).toBeNull();
+    bottom += 52; // Jump button unmounts before the queued scroll event.
+    await fire('scroll');
     end += 230;
     await fire('resize');
     expect(end).toBe(bottom);
+    scrollY -= 350;
     end += 350;
     await fire('scroll');
     await fire('resize');
