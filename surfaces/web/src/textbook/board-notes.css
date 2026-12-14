@@ -5,6 +5,7 @@
     color: var(--on-surface); line-height: 1.55;
   }
   .board-notes a { color: var(--primary); }
-  .board-anchors .text-button { text-align: start; white-space: normal; height: auto; line-height: 1.5; }
+  .board-anchors .text-button { display: inline-block; text-align: start; white-space: normal; height: auto; line-height: 1.5; }
+  .board-anchors .text-button > p { display: inline; }
   .board-anchors img { display: block; max-width: 100%; max-height: 50dvh; border-radius: var(--shape-sm); cursor: zoom-in; }
 }

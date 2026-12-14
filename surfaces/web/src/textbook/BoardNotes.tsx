@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { apiPost } from '../api';
+import { foldTexEscapes } from '../math-blocks';
+import MathText from '../math-text';
 import { useLiveResource } from '../ui/useLiveResource';
 import './board-notes.css';
 
@@ -17,7 +19,8 @@ export function BoardAnchors({ materialId, anchors }: { materialId: string; anch
       const src = '/api/papers/blind-drop/' + encodeURIComponent(materialId) + '/diagram/' + encodeURIComponent(anchor.id);
       return <div key={anchor.id}>
         <button type="button" className="text-button" aria-expanded={open} onClick={() => select(open ? '' : anchor.id)}>
-          第 {anchor.page} 页 · {anchor.emphasis && anchor.emphasis + ' · '}{anchor.summary}
+          第 {anchor.page} 页 · {anchor.emphasis && anchor.emphasis + ' · '}
+          <MathText text={foldTexEscapes(anchor.summary)} />
         </button>
         {open && <a href={src} target="_blank" rel="noreferrer" aria-label="放大查看板书">
           <img alt={anchor.summary} src={src} />
