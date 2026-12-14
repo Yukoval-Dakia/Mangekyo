@@ -77,6 +77,7 @@ export type IntakeExtraction = PaperArtifact & {
   readonly pageExtractions?: readonly IntakePageExtraction[]; readonly paperProcess?: readonly PaperProcessPage[];
 };
 export type IntakeDocument = {
+  readonly visionConsent?: string;
   readonly blindDrop?: true; readonly paperReview?: ReturnType<typeof paperRunReview>;
   readonly purposePreset?: Exclude<IntakePurposePreset, 'ephemeral_24h'>;
   readonly materialId: FactId; readonly title: string; readonly learnerNote?: string;
@@ -137,7 +138,13 @@ function parseIntakeTarget(row: Record<string, unknown>, includeMaterialRev = fa
 export function intakeLearningInput(input: unknown) {
   const row = object(input);
   const phase = row.phase === 'activate' ? ('activate' as const) : ('authorize' as const);
-  return compact({ ...parseIntakeTarget(row), phase, unsealConfirmed: row.unsealConfirmed === true ? (true as const) : undefined });
+  return compact({
+    ...parseIntakeTarget(row, true), phase,
+    unsealConfirmed: row.unsealConfirmed === true ? true as const : undefined,
+    teachingConfirmed: row.teachingConfirmed === true ? true as const : undefined,
+    backgroundResearch: typeof row.backgroundResearch === 'boolean' ? row.backgroundResearch : undefined,
+    visionConsent: opt(row.visionConsent, value => text(value, '识别授权', 26)),
+  });
 }
 export function intakeResearchPermission(input: unknown) {
   const { materialId, intakeId, expectedRev, enabled } = object(input);
@@ -151,11 +158,19 @@ export function intakeResearchPermission(input: unknown) {
 export const intakeDocumentPages = (document: IntakeDocument): readonly IntakePageOriginal[] =>
   (document.originals?.length ? document.originals : [{ ...document.original, page: 1 }]);
 
+export const isSealedIntake = (title: string) => title.startsWith('【考后封存】');
+
+export function needsIntakeVision({ extraction, original }: IntakeDocument) {
+  return !extraction.text.trim() && !extraction.drafts && !extraction.paperProcess?.length &&
+    (original.mediaType === 'application/pdf' || visionOcrSupports(original.mediaType));
+}
+
 export function retryableVisionPages(document: IntakeDocument): readonly number[] {
   const { extraction } = document;
   if (document.purposePreset && document.purposePreset !== 'learning') return [];
-  if (!visionOcrSupports(document.original.mediaType) &&
-      !(document.original.mediaType === 'application/pdf' && document.requestedExtraction === 'vision_llm')) return [];
+  const retryPdf = document.original.mediaType === 'application/pdf' && (document.requestedExtraction === 'vision_llm' ||
+    (document.requestedExtraction === 'mineru' && isSealedIntake(document.title)));
+  if (!visionOcrSupports(document.original.mediaType) && !retryPdf) return [];
   if (extraction.status === 'corrected' || extraction.method === 'learner' || extraction.status === 'pending') return [];
   if (extraction.pageExtractions?.length) {
     return extraction.pageExtractions.filter(item => item.status === 'fallback' || item.status === 'failed').map(item => item.page);
@@ -278,6 +293,7 @@ export function intakeDocument(input: unknown): IntakeDocument {
   const preset = opt(value.purposePreset, intakePreset);
   if (preset === 'ephemeral_24h' || value.expiresAt !== undefined) throw new Error('临时原件不能写入留存记录。');
   const document: IntakeDocument = compact({
+    visionConsent: opt(value.visionConsent, raw => text(raw, '识别授权', 26)),
     blindDrop: value.blindDrop === true ? true as const : undefined,
     purposePreset: preset,
     materialId: factId(text(value.materialId, '材料标识', 26, false)),
@@ -544,7 +560,7 @@ export function retryVisionIntakeInput(input: unknown) {
   const pages = opt(value.pages, raw => photoPages(raw, '指定重试页码无效。')
     .map(page => captureInt(page, 1, maxIntakePhotoPages, '', '指定重试页码无效或重复。')).sort((a, b) => a - b));
   if (pages) assertUnique(pages, page => page, '指定重试页码无效或重复。');
-  return compact({ ...target, pages });
+  return compact({ ...target, pages, visionConsent: opt(value.visionConsent, raw => text(raw, '识别授权', 26)) });
 }
 
 export function appendIntakePagesInput(input: unknown) {

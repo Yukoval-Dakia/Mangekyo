@@ -39,7 +39,7 @@ import { paperProcessDecoders } from '@mangekyo/module-capture/views/paper-proce
 import type { WorkRef } from '@mangekyo/kernel/host-api';
 import {
   completeMultiPageVisionExtraction, completeVisionIntakeCommand, failedVisionExtraction, fallbackVisionExtraction,
-  intakeTextLimit, maxIntakePhotoPages, planMultiPageVisionWork, type IntakeExtraction,
+  intakeTextLimit, isSealedIntake, maxIntakePhotoPages, planMultiPageVisionWork, type IntakeExtraction,
 } from '@mangekyo/module-capture/views/intake-document';
 import {
   buildVisionPaperOcrPrompt, inferSchoolPulseMetadataFromText, normalizeSchoolPulseMeta, parseStructuredPaperOcr,
@@ -137,6 +137,9 @@ export const completeVisionIntake = (
 
 const routeKey = ({ config, route, grant }: VisionTarget) =>
   k.canonicalJsonString([route, grant, config.baseUrl, config.model, config.protocol ?? null]);
+
+export const visionConsentKey = (target: VisionTarget | null) =>
+  stableId('intake-vision-consent', target ? routeKey(target) : 'local-only');
 
 type VisionConfigReader = () => VisionLlmConfig | null | Promise<VisionLlmConfig | null>;
 
@@ -291,6 +294,9 @@ export function openVisionIntakeWork(
           const pageInputs = await readPages(frozen.material.ref.id, plan, signal);
           if (!Array.isArray(pageInputs)) return publish(pageInputs);
           resolved = await resolveVision();
+          // 排队后更改接收方或重新授权，不能沿用原先确认替换模型。仍可尝试本地识别。
+          const { visionConsent, title } = frozen.value;
+          if ((isSealedIntake(title) || visionConsent) && visionConsent !== visionConsentKey(resolved)) resolved = null;
           const visionConfig = resolved?.config ?? null;
           const totalPages = pdf ? pageInputs.length : plan.totalPages;
           const prompt = frozen.value.blindDrop ? blindDropOcrPrompt : buildVisionPaperOcrPrompt;

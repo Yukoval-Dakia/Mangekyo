@@ -9,7 +9,12 @@ export default defineCommand({
     parse: input => parseIntakeCompletionInput(
       input,
       '云识别任务',
-      extraction => extraction.method === 'mineru' && extraction.status !== 'pending' && extraction.status !== 'corrected',
+      ({ method, status, stage }) => {
+        if (status === 'pending' || status === 'corrected') return false;
+        if (method === 'mineru') return true;
+        if (!['pdfkit', 'pdfkit+vision', 'vision'].includes(method)) return false;
+        return stage === (status === 'failed' ? 'failed' : 'fallback');
+      },
     ),
   },
   write: (ctx, input) => writeIntakeCompletion(ctx, input, 'mineru'),

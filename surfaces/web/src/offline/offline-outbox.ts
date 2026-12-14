@@ -4,11 +4,12 @@ import {
   bindDeletionWatermark, readLifecycleState, validWatermark, verifyGenerationReceipt, watermarkHeader,
 } from '../deletion-watermark';
 import {
-  bookmarkQueueId, commuteBookmarksKey, confirmsBookmark, settleBookmarks, type BookmarkResult, type CommuteBookmarkRequest,
+  confirmsBookmark, type BookmarkResult, type CommuteBookmarkRequest,
 } from '../shared/commute-audio';
 import { isRecord, isUlid } from '../shared/safe-values';
 import { confirmsPaperSubmission, type PaperReceipt, type PaperSubmission } from '../workbook-submission';
 import { notifyQueueChanged, openClientDb, queueChanged, transactStore, withClientLock } from './client-store';
+import { finishBookmark } from './commute-bookmarks';
 import { extractEntityIds, shouldPruneForWatermark, type LifecycleTombstone } from './outbox-tombstones';
 
 export { queueChanged };
@@ -129,10 +130,6 @@ const isNonRetryableClientError = (status: number): boolean =>
 
 function isDuplicateMatch(existing: OutboxRow | undefined, command: PendingCommand, deletionWatermark: string): boolean {
   if (!existing || existing.kind !== command.kind || existing.deletionWatermark !== deletionWatermark) return false;
-  if (command.kind === 'commute-bookmark' && existing.kind === 'commute-bookmark') {
-    const { segmentId, basis } = command.payload.commute;
-    return existing.payload.commute.segmentId === segmentId && existing.payload.commute.basis === basis;
-  }
   if (command.kind === 'paper') {
     if (!('submission' in command) || existing.kind !== 'paper' || !('submission' in existing)) return false;
     return existing.paperId === command.paperId && JSON.stringify(existing.submission) === JSON.stringify(command.submission);
@@ -154,19 +151,16 @@ function isDuplicateMatch(existing: OutboxRow | undefined, command: PendingComma
   return JSON.stringify(rest) === JSON.stringify(command);
 }
 
-export async function enqueue(command: Exclude<PendingCommand, { kind: 'practice' }>): Promise<void> {
+export async function enqueue(command: Exclude<PendingCommand, { kind: 'practice' | 'commute-bookmark' }>): Promise<void> {
   if (hasForbiddenEphemeralPurpose(command)) throw new Error('阅后即焚的内容不会保存在本机，请联网后使用。');
   if (isCapture(command) && command.purposePreset !== undefined && command.purposePreset !== 'save_only' &&
     command.purposePreset !== 'learning') throw new Error('当前用途不支持本机待发。');
   const frozen = command.kind === 'paper' && 'submission' in command ? command.submission : undefined;
   const deletionWatermark = bindDeletionWatermark(command.id);
-  if (command.kind === 'commute-bookmark' &&
-      (command.payload.requestId !== command.id || command.payload.deletionWatermark !== deletionWatermark))
-    throw new Error('这期串讲已更新，请重新打开。');
   if (frozen && (frozen.requestId !== command.id || frozen.deletionWatermark !== deletionWatermark)) {
     throw new Error('这次交卷与原来的记录不一致，请重新核对。');
   }
-  const id = command.kind === 'commute-bookmark' ? bookmarkQueueId(command.payload) : command.id;
+  const { id } = command;
   try {
     await transactStore('outbox', 'readwrite', store => store.add({ ...command, id, deletionWatermark }));
   } catch (error) {
@@ -199,37 +193,14 @@ export async function readOutboxSummary(): Promise<OutboxSummary> {
 export async function discardQueued(position: number): Promise<void> {
   await withClientLock('mangekyo-offline-replay', async () => {
     const row = await transactStore<OutboxRow | undefined>('outbox', 'readonly', store => store.get(position));
-    if (row?.kind === 'commute-bookmark') return finishBookmark(row, 'discarded');
-    await removeQueued(position);
+    if (row?.kind === 'commute-bookmark') await finishBookmark(row, 'discarded');
+    else await removeQueued(position);
   });
 }
 
 async function removeQueued(position: number, detail?: PaperCaptureReceipt | OutboxReplayEvent): Promise<void> {
   await transactStore('outbox', 'readwrite', store => store.delete(position));
   notifyQueueChanged(detail);
-}
-
-// 回放可能发生在其他页面。队列出队和本机书签状态在同一事务内更新，通知只供已挂载的页面刷新。
-async function finishBookmark(row: Extract<OutboxRow, { kind: 'commute-bookmark' }>, result: BookmarkResult) {
-  const db = await openClientDb();
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(['outbox', 'kv'], 'readwrite');
-      const store = tx.objectStore('kv');
-      const { commute, deletionWatermark } = row.payload;
-      const cached = store.get(commuteBookmarksKey(commute.timeZone, deletionWatermark));
-      cached.onsuccess = () => {
-        const entry = cached.result;
-        if (entry?.deletionWatermark === deletionWatermark && Array.isArray(entry.value) && entry.value.every(isRecord)) {
-          store.put({ ...entry, value: settleBookmarks(entry.value, row.id, result), updatedAt: Date.now() });
-        }
-      };
-      tx.objectStore('outbox').delete(row.position);
-      tx.oncomplete = () => resolve();
-      tx.onabort = () => reject(tx.error);
-    });
-  } finally { db.close(); }
-  notifyQueueChanged({ kind: 'replayed', commandKind: row.kind, queueId: row.id, result } satisfies OutboxReplayEvent);
 }
 
 function bodyFor(row: Exclude<OutboxRow, { kind: 'practice' }>, effectiveWatermark: string): { path: string; init: RequestInit } {

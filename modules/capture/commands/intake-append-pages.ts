@@ -3,7 +3,7 @@ import { compact } from '../views/parse.ts';
 import { failedPageExtraction } from '../facts/intake/extraction.ts';
 import {
   appendIntakePagesCommand, appendIntakePagesInput, IntakeAppendPagesConflict,
-  intakeDocumentPages, maxIntakePhotoPages, pendingPageExtraction,
+  intakeDocumentPages, isSealedIntake, maxIntakePhotoPages, pendingPageExtraction,
   type IntakeDocument, type IntakePageExtraction, type IntakePageOriginal,
 } from '../views/intake-document.ts';
 import { intakeUpdateWrites, queueVisionPages, readEditableIntake } from './intake/updates.ts';
@@ -43,6 +43,11 @@ export default defineCommand({
     const { document, material, archived } = await readEditableIntake(
       ctx, input, msg => new IntakeAppendPagesConflict(msg), '原文版本已经变更，请刷新后再续拍加页。',
     );
+    const sealed = isSealedIntake(archived.title);
+    if (sealed && (input.expectedMaterialRev === undefined ||
+        ![material, document].every(source => source.purpose.includes('teaching')))) {
+      throw new IntakeAppendPagesConflict('请核对原件的教学用途和版本，再续拍加页。');
+    }
     if (archived.purposePreset && archived.purposePreset !== 'learning') throw new IntakeAppendPagesConflict('所选用途不允许续拍后进入后台识别。');
     if (!visionOcrSupports(archived.original.mediaType)) throw new IntakeAppendPagesConflict('只有照片试卷支持续拍加页合并。');
     if (archived.extraction.status === 'corrected' || archived.extraction.method === 'learner') {
@@ -68,8 +73,11 @@ export default defineCommand({
     const autoTitleSuffix = `（共 ${priorPages.length} 页）`;
     const nextTitle = archived.title.endsWith(autoTitleSuffix)
       ? `${archived.title.slice(0, -autoTitleSuffix.length)}（共 ${nextOriginals.length} 页）` : archived.title;
+    // 旧确认仅针对当时已有的页面。新页先在本机尝试，外发需重新确认。
+    const { visionConsent: _previous, ...prior } = archived;
     return intakeUpdateWrites(material, input.intakeId, document.ref.rev, {
-      ...archived, title: nextTitle, originals: nextOriginals, requestedExtraction: 'vision_llm', extraction: nextExtraction,
+      ...(sealed ? prior : archived), title: nextTitle, originals: nextOriginals,
+      requestedExtraction: 'vision_llm', extraction: nextExtraction,
     });
   },
 });

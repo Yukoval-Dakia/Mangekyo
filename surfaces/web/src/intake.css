@@ -15,6 +15,10 @@
     font-size: var(--type-body-sm);
   }
   .intake-retry-vision, .intake-correction { display: grid; gap: 8px; margin-top: 10px; }
+  .intake-consent { display: grid; gap: 16px; line-height: 1.65; overflow-wrap: anywhere; }
+  .intake-consent label { display: block; font-weight: 600; cursor: pointer; }
+  .intake-consent input { margin-inline-end: 8px; }
+  .intake-consent .dialog-actions { flex-wrap: wrap; }
   .intake-details { margin-top: 14px; }
   .intake-fulltext {
     margin-top: 10px; padding: 14px; border-radius: var(--shape-lg); background: var(--surface-container-low);

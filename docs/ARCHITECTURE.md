@@ -301,7 +301,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 考后恢复 | `runtime/host/knowledge/{organizer-planning,organizer}.ts`、`modules/plan/views/{campaign-and-micro,today-extras}.ts` | 返卷提供原卷入口。仅将当前获准、已评定且科目明确的失分交给取舍策略分类，今天页直接显示投影 | 日程和策略均不能证明失分 |
 | 计划装配 | `runtime/host/knowledge/organizer.ts`、`runtime/host/knowledge/organizer-{planning,offline,relations}.ts` | 入口装配候选、离线复习与关系审阅。今天与离线复用快照，排除直接及旧错因、断言、作答暂缓的概念，回退考试范围时先滤拒绝与暂缓再截取 | |
 | 标词与卷面 | `modules/learner/views/study-mark-read.ts`、`modules/activity/views/workbook-study-source.ts` | 校验标词片段，冻结题面与作答依据，仅保留最近一卷 | |
-| 通勤 | `modules/plan/views/{vocab-deck-practice,offline-deliverables}.ts`、`surfaces/web/src/shared/{cloud-tts,commute-audio}.ts`、`runtime/host/knowledge/{organizer,organizer-offline}.ts`、`surfaces/web/src/today-v2/TodayCommuteAudio.tsx`、`surfaces/web/src/deletion-watermark.ts`、`surfaces/web/src/offline/offline-outbox.ts` | 记忆卡交集命中、到期和新卡排序，口袋 A4 折叠卡拍回核销与书签落库，通勤串讲可选纯静听或提问后停 4 秒再揭晓，播放与离线预取共用分段键。书签按学习者、删除水位、节目版本与含期次的段 ID 复用笔记命令，离线队列按请求 ID 和依据摘要区分段落引用，在线绑定前同步落后的删除水位，重放时在写事务内复核整期选材依据（含 C5 见证和考前错因原始事实）的授权代次和段落内容 | 禁止通勤盲测 |
+| 通勤 | `modules/plan/views/{vocab-deck-practice,offline-deliverables}.ts`、`surfaces/web/src/shared/{cloud-tts,commute-audio}.ts`、`runtime/host/knowledge/{organizer,organizer-offline}.ts`、`surfaces/web/src/today-v2/TodayCommuteAudio.tsx`、`surfaces/web/src/deletion-watermark.ts`、`surfaces/web/src/offline/{commute-bookmarks,offline-outbox}.ts` | 记忆卡交集命中、到期和新卡排序，口袋 A4 折叠卡拍回核销与书签落库，通勤串讲可选纯静听或提问后停 4 秒再揭晓，播放与离线预取共用分段键。书签按学习者、删除水位、节目版本与含期次的段 ID 复用笔记命令，离线队列按请求 ID 和依据摘要区分段落引用。本机标记按段在 IndexedDB 事务内增删，入队和出队与标记变更原子提交，跨页通知后重读。在线绑定前同步落后的删除水位，重放时在写事务内复核整期选材依据（含 C5 见证和考前错因原始事实）的授权代次和段落内容 | 禁止通勤盲测 |
 | 战略 | `modules/plan/views/{campaign-arc,triage-policy,capacity-ledger,school-pulse,strategic-alignment}.ts` | 5 期战略、40 页大包与零燃尽图总账 | |
 | 恢复 | `modules/plan/views/{first-week-arc,rolling-load,stuck-reorientation}.ts`、`modules/companion/{facts/strategic-bypass,commands/record-bypass}.ts` | 回归稳盘与卡壳改道（策略性绕过以正式事实落盘） | 禁止久别强制摸底 |
 | 跨场对照 | `modules/plan/views/transfer-bridge.ts` | 提交后、跨场同构间隔 ≥10 天、遗忘拐点 [0.45,0.65] 且 ≥7 天未触碰才引一句 | 60 秒引子、临考与回归三态只读，不写掌握度 |
@@ -388,6 +388,15 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
   第 8 项的 `runtime/host/research/faculty-budget.ts` 在模型发送前用内核效果记录登记费用上界，按学习者和宿主本地自然日累计。
 - **随处交入（MAN-81）**　第 4 项由 `runtime/host/core/intake-link.ts` 保存公开链接原件，读取沿用知识层显式授权入口。
   第 7 项由 `surfaces/web/src/ui/UnifiedCaptureSheet.tsx` 统一全局、材料与交入页。
+- **封存件解封（MAN-408）**　第 4 项由 `surfaces/web/src/{intake,IntakeLearningConsent}.tsx` 展示原件与用途。
+  `runtime/host/core/{intake,intake-vision}.ts` 校验识别接收方与授权代次，排队后不改投其他模型。
+  `modules/capture/commands/{enable-intake-learning,set-intake-research}.ts` 核对版本，教学覆盖原件和文档，可选后台教研只授权文档。
+  `modules/capture/commands/{intake-vision-retry,intake-append-pages}.ts` 核对封存件版本，整份或逐页重试须重新确认接收方，新增页和缺少确认的旧任务仅在本地尝试识别。
+  MAN-415 由 `runtime/host/server.ts` 在启动时准备 OCR 队列。缺少 MinerU 凭据时，普通待办保留原代次与回执，仅将旧封存待办以新代次转交现有默认队列。
+  `runtime/host/core/{intake,intake-lifecycle}.ts` 在处理上传回执前分流旧封存请求，教学用途和视觉确认均不授权 MinerU。
+  `modules/capture/commands/intake-cloud-completion.ts` 通过原完成命令保存本地结果，失败后保留原件，允许重新确认视觉识别接收方。
+  `modules/activity/commands/workspace-teaching.ts` 阻止从工作区绕过解封，`runtime/host/knowledge/iqdb.ts` 对题库连带授权返回用途冲突。
+  第 3 项 `runtime/host/research/{research,event-hooks,faculty-wake}.ts` 按文档教研权限唤醒。
 - **交入标题与教材排版（MAN-274）**　第 4 项交入入口与 Web 共用 `surfaces/shared/presentation/intake-title.ts` 读取笔记首行标题。
   第 6 项 `math-text.tsx` 经 `surfaces/web/src/math-blocks.ts` 识别数学定界符，仅在活教材正文启用裸公式修复。
 - **主观题批改（MAN-274）**　第 1 项 `provider-settings.ts` 统一判定本机无密钥模型，并为每个模型投影 `localZeroCost`。

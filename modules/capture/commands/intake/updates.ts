@@ -4,7 +4,8 @@ import materialFact from '@mangekyo/module-content/facts/material';
 import { buildDrafts, intakeExtraction, text } from '../../facts/intake/extraction.ts';
 import { captureObject as object, captureRecord, captureRev, compact } from '../../views/parse.ts';
 import {
-  intakeDocument, intakeFactType, intakeTextLimit, materialTextLimit, materialType, pendingVisionExtraction, retainedWithoutExtraction,
+  intakeDocument, intakeFactType, intakeTextLimit, isSealedIntake, materialTextLimit, materialType,
+  pendingVisionExtraction, retainedWithoutExtraction,
   type IntakeDocument, type IntakeExtraction, type IntakePageExtraction, type IntakeRequestedExtraction,
 } from '../../views/intake-document.ts';
 
@@ -118,6 +119,12 @@ export async function writeIntakeCompletion(
   if (document.type !== intakeFactType || document.ref.rev !== input.expectedRev) return [];
   const archived = intakeDocument(document.value);
   if (archived.requestedExtraction !== requested || archived.extraction.status !== 'pending') return [];
+  if (requested === 'mineru') {
+    const sealed = isSealedIntake(archived.title);
+    const remote = input.extraction.method === 'mineru';
+    if (!sealed && !remote) return [];
+    if (sealed && remote && input.extraction.status !== 'failed') return [];
+  }
   const material = await ctx.read.fact(archived.materialId, { mode: 'following' });
   if (material.type !== materialType || material.ref.rev !== input.expectedMaterialRev) return [];
   return intakeUpdateWrites(material, input.intakeId, document.ref.rev, { ...archived, extraction: input.extraction });

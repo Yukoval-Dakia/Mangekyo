@@ -23,6 +23,7 @@ import { memoWorkbookFacts } from '@mangekyo/module-activity/views/workbook-cont
 import { openWorkbookCorrectionTarget } from '@mangekyo/module-activity/views/workbook-correction';
 import { recordWorkbookCorrection, workbookCorrection, workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
 import { workspaceEntryType } from '@mangekyo/module-activity/views/workspace-entry-values';
+import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { activityEvidenceTypes, turnEvidenceType } from '@mangekyo/module-companion/views/activity-evidence';
 import {
   projectReviewTodo, researchDecision, reviewAction, reviewGoal, type TriageSnapshot,
@@ -199,14 +200,18 @@ export function openResearch(
   };
 
   const activityChanged: CommandHooks['onFactsChanged'] = async (tx, tick, changes) => {
-    const relevant = changes.some(
-      c =>
-        c.factType !== turnEvidenceType &&
-        c.kind !== 'retract' &&
-        (activityEvidenceTypes.includes(c.factType) ||
-          (c.kind === 'set_purpose' && [workbookPaperType, workspaceEntryType].includes(c.factType))),
-    );
-    if (extract && relevant && (await settings(tx))?.enabled) await schedule_agent_job.wake(tx, tick, wake);
+    if (!extract) return;
+    for (const { factType, kind, ref } of changes) {
+      if (factType === turnEvidenceType || kind === 'retract') continue;
+      if (!activityEvidenceTypes.includes(factType) &&
+          !(kind === 'set_purpose' && [workbookPaperType, workspaceEntryType].includes(factType))) continue;
+      if (factType === intakeFactType) {
+        const doc = await whenAvailable(() => researchReader(tx).fact(ref.id, { mode: 'following' }));
+        if (!doc || (doc.purpose.includes('teaching') && intakeDocument(doc.value).purposePreset === 'save_only')) continue;
+      }
+      if ((await settings(tx))?.enabled) await schedule_agent_job.wake(tx, tick, wake);
+      return;
+    }
   };
 
   const turnCompleted = async (tx: DbTransaction, tick: Tick, id: string) => {

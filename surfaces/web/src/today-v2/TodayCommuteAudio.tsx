@@ -3,10 +3,11 @@ import { api, ApiError, formatLearnerError, remember } from '../api';
 import { observedDeletionWatermark, recordNewSubmission, synchronizeDeletion } from '../deletion-watermark';
 import { Icon } from '../icons';
 import { readGuardedValue, subscribeQueueChanged, writeGuardedValue } from '../offline/client-store';
-import { enqueue, type OutboxReplayEvent } from '../offline/offline-outbox';
+import { beginBookmarkSave, cancelBookmarkSave, removeBookmark, saveBookmark } from '../offline/commute-bookmarks';
+import type { OutboxReplayEvent } from '../offline/offline-outbox';
 import { cloudAudioPlayer, offlineCommuteExpiry, saveOfflineCommute } from '../shared/cloud-tts';
 import {
-  bookmarkQueueId, commuteBookmarksKey, commuteClips, confirmsBookmark, settleBookmarks, withoutPersonalReveal,
+  commuteBookmarksKey, commuteClips, confirmsBookmark, withoutPersonalReveal,
   type CommuteBookmark, type CommuteBookmarkRequest, type CommuteClip, type CommuteMode,
 } from '../shared/commute-audio';
 import { Banner, Button, Chip, Disclosure, SurfaceCard } from '../ui';
@@ -17,7 +18,9 @@ const SPEED_KEY = 'mangekyo:commute-speed';
 const COMMUTE_SPEEDS = [1, 1.25, 1.5] as const;
 type CommuteSpeed = (typeof COMMUTE_SPEEDS)[number];
 export type TtsNotice = { text: string; unconfigured: boolean };
-export type CommuteBookmarkReceipt = { readonly status: 'saved' | 'queued'; readonly title: string; readonly noteId?: string | undefined };
+export type CommuteBookmarkReceipt = {
+  readonly status: 'saved' | 'queued'; readonly title: string; readonly localChanged: boolean; readonly noteId?: string;
+};
 
 const silently = (fn: () => void) => { try { fn(); } catch { /* ignore */ } };
 
@@ -35,17 +38,24 @@ export async function persistCommuteBookmark(
   }
   const title = `通勤书签 · ${segment.title}`.slice(0, 200);
   const id = recordNewSubmission(request.requestId);
-  if (online) {
+  const savedAt = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+  const item = { title: segment.title, spokenText: segment.spokenText, savedAt };
+  const token = online ? await beginBookmarkSave(request) : undefined;
+  if (token) {
     try {
       const saved = await api('/organizer/notes', { method: 'POST', body: request });
       if (!confirmsBookmark(saved, id)) throw new Error('书签保存结果待核对。');
-      return { status: 'saved', title, noteId: saved.id };
+      const localChanged = await saveBookmark(request, { ...item, persisted: 'saved' }, token).catch(() => false);
+      return { status: 'saved', title, noteId: saved.id, localChanged };
     } catch (error) {
-      if (error instanceof ApiError || observedDeletionWatermark() !== request.deletionWatermark) throw error;
+      if (error instanceof ApiError || observedDeletionWatermark() !== request.deletionWatermark) {
+        await cancelBookmarkSave(request, token).catch(() => {});
+        throw error;
+      }
     }
   }
-  await enqueue({ kind: 'commute-bookmark', id, payload: request });
-  return { status: 'queued', title };
+  const localChanged = await saveBookmark(request, { ...item, persisted: 'queued' }, token);
+  return { status: 'queued', title, localChanged };
 }
 
 const commuteEpisode = (data: CommuteAudioBriefing, timeZone: string) => `${data.version}:${timeZone}:${data.segments[0]?.segmentId ?? ''}`;
@@ -101,8 +111,8 @@ export function TodayCommuteAudio({
   const loadAbort = useRef<AbortController | null>(null);
   const saveAbort = useRef<AbortController | null>(null);
   const playSequence = useRef(0);
-  const liveRef = useRef({ briefing, playingIdx, speechRate, mode });
-  liveRef.current = { briefing, playingIdx, speechRate, mode };
+  const liveRef = useRef({ briefing, playingIdx, speechRate, mode, bookmarks });
+  liveRef.current = { briefing, playingIdx, speechRate, mode, bookmarks };
 
   const patchAudio = (patch: Partial<typeof audio>) => setAudio(prev => ({ ...prev, ...patch }));
   const notifyTts = (text: string, unconfigured = false) => setTtsNotice({ text, unconfigured });
@@ -113,37 +123,37 @@ export function TodayCommuteAudio({
   }, []);
 
   useEffect(() => {
-    let active = true;
+    let revision = 0;
     remember('commute-bookmarks', null);
     remember('commute-briefing-cache', null);
-    void readGuardedValue<CommuteBookmark[]>(bookmarksKey, generation)
-      .then(items => { if (active && observedDeletionWatermark() === generation && items) setBookmarks(items); })
-      .catch(() => {});
-    return () => { active = false; };
+    const refresh = () => {
+      const expected = ++revision;
+      void readGuardedValue<CommuteBookmark[]>(bookmarksKey, generation).then(items => {
+        if (revision === expected && observedDeletionWatermark() === generation) setBookmarks(items ?? []);
+      }).catch(() => {});
+    };
+    const unsubscribe = subscribeQueueChanged(detail => {
+      refresh();
+      const event = detail as OutboxReplayEvent | null;
+      if (event?.commandKind !== 'commute-bookmark') return;
+      if (!liveRef.current.bookmarks.some(b => b.queueId === event.queueId && b.persisted === 'queued')) return;
+      setBookmarkToast({
+        saved: '通勤书签已同步到整理夹。', expired: '这段串讲已失效，请重新打开。',
+        rejected: '这段串讲未能存入整理夹，请重新打开后再试。', discarded: '已取消同步这段串讲。',
+      }[event.result]);
+    });
+    window.addEventListener('pageshow', refresh);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    refresh();
+    return () => {
+      revision++;
+      unsubscribe();
+      window.removeEventListener('pageshow', refresh);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
   }, [bookmarksKey, generation]);
-
-  const updateBookmarks = useCallback(
-    (updater: CommuteBookmark[] | ((prev: CommuteBookmark[]) => CommuteBookmark[])) => {
-      if (observedDeletionWatermark() !== generation) return;
-      setBookmarks(prev => {
-        const items = typeof updater === 'function' ? updater(prev) : updater;
-        void writeGuardedValue(bookmarksKey, items, generation).catch(() => {});
-        return items;
-      });
-    },
-    [bookmarksKey, generation],
-  );
-
-  useEffect(() => subscribeQueueChanged(detail => {
-    const event = detail as OutboxReplayEvent | null;
-    if (event?.commandKind !== 'commute-bookmark') return;
-    if (!bookmarks.some(b => b.queueId === event.queueId && b.persisted === 'queued')) return;
-    setBookmarks(prev => settleBookmarks(prev, event.queueId, event.result));
-    setBookmarkToast({
-      saved: '通勤书签已同步到整理夹。', expired: '这段串讲已失效，请重新打开。',
-      rejected: '这段串讲未能存入整理夹，请重新打开后再试。', discarded: '已取消同步这段串讲。',
-    }[event.result]);
-  }), [bookmarks]);
 
   const stopSpeech = useCallback(() => {
     playSequence.current += 1;
@@ -160,19 +170,17 @@ export function TodayCommuteAudio({
       const { briefing: current, playingIdx: activeIdx } = liveRef.current;
       const segment = current?.segments[explicitIndex ?? activeIdx ?? 0] ?? current?.segments[0];
       if (!segment) return;
-      const savedAt = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
-      const { segmentId, title, spokenText } = segment;
+      const { segmentId, title } = segment;
       const request = current?.bookmarks?.[segmentId];
+      if (request && request.commute.timeZone !== timeZone) return;
       setBookmarkToast(`正在存入整理夹：「${title}」…`);
       void persistCommuteBookmark(segment, request, offline)
         .then(receipt => {
-          if (!request || observedDeletionWatermark() !== generation) return;
-          const queueId = bookmarkQueueId(request);
-          updateBookmarks(prev => {
-            if (receipt.status === 'queued' && prev.some(b => b.queueId === queueId && b.persisted === 'saved')) return prev;
-            const item = { queueId, segmentId, title, savedAt, spokenText, persisted: receipt.status };
-            return [item, ...prev.filter(b => b.segmentId !== segmentId)].slice(0, 12);
-          });
+          if (observedDeletionWatermark() !== generation) return;
+          if (!receipt.localChanged) {
+            setBookmarkToast(receipt.status === 'saved' ? `已存入整理夹：「${receipt.title}」。` : '');
+            return;
+          }
           setBookmarkToast(
             receipt.status === 'saved'
               ? `已存入整理夹：「${receipt.title}」，回桌前可继续展开。`
@@ -184,7 +192,7 @@ export function TodayCommuteAudio({
           setBookmarkToast(`未能保存「${title}」。${formatLearnerError(error, '请重试。')}`);
         });
     },
-    [generation, offline, updateBookmarks],
+    [generation, offline, timeZone],
   );
 
   const speakSegment = useCallback(
@@ -517,7 +525,7 @@ export function TodayCommuteAudio({
                   </Button>
                   <Button
                     variant="text" size="sm" aria-label={`移除标记 ${b.title}`}
-                    onClick={() => updateBookmarks(bookmarks.filter(i => i.segmentId !== b.segmentId))}
+                    onClick={() => void removeBookmark(timeZone, generation, b).catch(() => setBookmarkToast('未能移除标记，请重试。'))}
                   >×</Button>
                 </span>
               ))}
