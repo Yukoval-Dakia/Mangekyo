@@ -26,10 +26,13 @@ export const failedPageExtraction = (page: number, method: 'vision_llm' | 'visio
 
 export const buildDrafts = (
   paperTitle: string | null, subject: string | null, questions: readonly StructuredPaperDraftQuestion[],
+  meta?: { readonly chapterTitle?: string; readonly chapterId?: string },
 ): StructuredPaperDrafts =>
   validateStructuredPaperDrafts({
     version: visionPaperDraftsVersion, confirmationRequired: true, paperTitle, subject, questions,
     pendingConfirmationCount: questions.length > 0 ? questions.length : 1,
+    ...(meta?.chapterTitle && { chapterTitle: meta.chapterTitle }),
+    ...(meta?.chapterId && { chapterId: meta.chapterId }),
   });
 
 function parseExtractionBody(
@@ -79,6 +82,8 @@ function intakePageExtraction(input: unknown): IntakePageExtraction {
     page, status, method, ...body, questionCount: captureInt(value.questionCount, 0, 120, '分页题目数量'),
     paperTitle: opt(value.paperTitle, raw => (raw === null ? null : text(raw, '分页标题', 240, true))),
     subject: opt(value.subject, raw => (raw === null ? null : text(raw, '分页科目', 40, true))),
+    chapterTitle: opt(value.chapterTitle, raw => (raw === null ? null : text(raw, '分页章名', 240, true))),
+    chapterId: opt(value.chapterId, raw => (raw === null ? null : text(raw, '分页章标识', 80, true))),
   });
 }
 

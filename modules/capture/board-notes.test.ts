@@ -46,6 +46,24 @@ describe('MAN-109 · 板书与答卷分流', () => {
     });
   });
 
+  it('多页合并与续拍保留每页 chapterTitle 与 chapterId 供章节匹配', () => {
+    const p1 = parseStructuredPaperOcr({
+      artifactKind: 'board_or_notes', chapterTitle: '等差数列',
+      spatialAnchors: [{ summary: 'a_n = a_1 + (n-1)d', bbox: [100, 100, 400, 300] }],
+    });
+    const p2 = parseStructuredPaperOcr({
+      artifactKind: 'board_or_notes',
+      spatialAnchors: [{ summary: 'S_n 推导', bbox: [100, 400, 400, 600] }],
+    });
+    const merged = completeMultiPageVisionExtraction([
+      { page: 1, kind: 'vision_llm', ocr: p1 },
+      { page: 2, kind: 'vision_llm', ocr: p2 },
+    ]);
+    expect(merged.drafts?.chapterTitle).toBe('等差数列');
+    expect(merged.drafts?.chapterId).toBe(p1.chapterId);
+    expect(merged.pageExtractions?.[0]).toMatchObject({ chapterTitle: '等差数列', chapterId: p1.chapterId });
+  });
+
   it('保留带题号答卷并拒绝向板书写入题卡', () => {
     expect(localBoardArtifact('课堂笔记', '1. 求 x\n∴ x=3')).toEqual({});
     const exam = completeVisionExtraction(parseStructuredPaperOcr({

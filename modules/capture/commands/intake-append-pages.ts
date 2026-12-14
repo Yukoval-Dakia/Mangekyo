@@ -29,6 +29,7 @@ function existingPageExtractions(archived: IntakeDocument): readonly IntakePageE
       ...artifact, page: 1, status: 'ready' as const, method: 'vision_llm' as const,
       text: extraction.text, error: null, warnings: extraction.warnings,
       questionCount: extraction.drafts?.questions.length ?? 0, paperTitle: extraction.drafts?.paperTitle, subject: extraction.drafts?.subject,
+      chapterTitle: extraction.drafts?.chapterTitle, chapterId: extraction.drafts?.chapterId,
     })];
   }
   return [pendingPageExtraction(1)];

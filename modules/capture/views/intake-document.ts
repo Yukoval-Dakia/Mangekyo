@@ -67,6 +67,7 @@ export type IntakePageExtraction = PaperArtifact & {
   readonly page: number; readonly status: IntakePageExtractionStatus; readonly method: 'vision_llm' | 'vision_fallback';
   readonly text: string; readonly error: string | null; readonly warnings: readonly string[];
   readonly questionCount: number; readonly paperTitle?: string | null; readonly subject?: string | null;
+  readonly chapterTitle?: string | null; readonly chapterId?: string | null;
 };
 export type IntakeExtraction = PaperArtifact & {
   readonly status: IntakeExtractionStatus; readonly method: IntakeExtractionMethod;
@@ -407,8 +408,9 @@ function singleVisionResult(item: MultiPageVisionOutcomeInput, title: string | n
   if (page.status === 'failed') return failedVisionExtraction(page.error ?? '视觉识别失败。', page.method);
   const text = page.text.replaceAll('\0', '').toWellFormed();
   if (!text.trim()) return failedVisionExtraction('保留页面缺少可用正文。', page.method);
-  const drafts = questions.length ? buildDrafts(page.paperTitle ?? title, page.subject ?? null,
-    questions.map((question, index) => ({ ...question, index: index + 1 }))) : undefined;
+  const chapter = compact({ chapterTitle: page.chapterTitle ?? undefined, chapterId: page.chapterId ?? undefined });
+  const drafts = questions.length || Object.keys(chapter).length ? buildDrafts(page.paperTitle ?? title, page.subject ?? null,
+    questions.map((question, index) => ({ ...question, index: index + 1 })), chapter) : undefined;
   return compact({
     artifactKind: page.artifactKind, spatialAnchors: page.spatialAnchors,
     status: page.status === 'fallback' ? 'partial' as const : 'ok' as const, method: page.method,
@@ -440,6 +442,7 @@ function visionPage(item: MultiPageVisionOutcomeInput, title: string) {
     page, status: 'ready' as const, method: kind, text: rendered.slice(0, intakeTextLimit).toWellFormed(),
     error: null, warnings: ocr.warnings.slice(0, 8), questionCount: ocr.questions.length,
     paperTitle: ocr.paperTitle ?? undefined, subject: ocr.subject ?? undefined,
+    chapterTitle: ocr.chapterTitle ?? undefined, chapterId: ocr.chapterId ?? undefined,
     artifactKind: ocr.artifactKind,
     spatialAnchors: ocr.spatialAnchors?.map((a, i) => ({ ...a, page, id: 'board-' + page + '-' + i })),
   });
@@ -463,6 +466,8 @@ export function completeMultiPageVisionExtraction(
   let truncatedQuestions = false;
   let paperTitle: string | null = null;
   let subject: string | null = null;
+  let chapterTitle: string | undefined;
+  let chapterId: string | undefined;
   const pageExtractions = sorted.map((item): IntakePageExtraction => {
     const { extraction, questions } = visionPage(item, titleHint ?? '');
     const { page } = extraction;
@@ -474,6 +479,8 @@ export function completeMultiPageVisionExtraction(
     if (item.kind === 'vision_llm') collectedWarnings.push(...item.ocr.warnings.map(warning => `第 ${page} 页：${warning}`));
     paperTitle ??= extraction.paperTitle ?? null;
     subject ??= extraction.subject ?? null;
+    chapterTitle ??= extraction.chapterTitle ?? undefined;
+    chapterId ??= extraction.chapterId ?? undefined;
     const remaining = 120 - mergedQuestions.length;
     if ((questions?.length ?? 0) > remaining) truncatedQuestions = true;
     for (const question of questions?.slice(0, remaining) ?? []) {
@@ -520,7 +527,7 @@ export function completeMultiPageVisionExtraction(
     characterCount: content.length, stage: retryLabel ? 'fallback' as const : 'ready' as const,
     artifactKind: board ? 'board_or_notes' as const : mergedQuestions.length ? 'exam_sheet' as const : undefined,
     spatialAnchors: board ? spatialAnchors : undefined,
-    drafts: readyPages > 0 ? buildDrafts(title, subject, mergedQuestions) : undefined,
+    drafts: readyPages > 0 ? buildDrafts(title, subject, mergedQuestions, compact({ chapterTitle, chapterId })) : undefined,
     pageExtractions,
   });
 }

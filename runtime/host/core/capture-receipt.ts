@@ -210,7 +210,8 @@ export async function proposeBoardLink(
   if (material.type !== materialType || source.type !== intakeFactType) return;
   const { extraction, purposePreset, materialId, title } = intakeDocument(source.value);
   if (materialId !== id || purposePreset !== 'learning' || extraction.artifactKind !== 'board_or_notes') return;
-  const hints = [extraction.drafts?.chapterTitle, extraction.drafts?.chapterId, extraction.drafts?.paperTitle,
+  const pageHints = extraction.pageExtractions?.flatMap(p => [p.chapterTitle, p.chapterId]) ?? [];
+  const hints = [extraction.drafts?.chapterTitle, extraction.drafts?.chapterId, extraction.drafts?.paperTitle, ...pageHints,
     title, ...extraction.spatialAnchors?.map(a => a.summary) ?? []].filter((s): s is string => !!s);
   const concepts = await conceptCatalog(tx);
   const conceptId = resolveBoardTopic(hints, concepts);
