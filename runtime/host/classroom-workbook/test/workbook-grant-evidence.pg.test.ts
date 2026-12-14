@@ -52,12 +52,21 @@ studioPgTest('MAN-350 亲笔口诀只回流至本人，概念暂缓或撤回后�
     id: page.id, clientEditSeq: 0, purpose: ['storage', 'teaching'],
     page: { title: topic, blocks: [{ id: 'b', parentId: null, body: { kind: 'text', text: topic } }] },
   }, 'teaching');
+  await submit('earlier');
   await submit('first');
   const takeaways = openTakeaway(db, activity);
+  const oldText = '旧口诀别回退';
+  const oldSaved = await takeaways.mutate(paperId, id('earlier'), 'save', {
+    requestId: id('save-old'), attemptRev: 1, itemId: 'q1', concept: { id: conceptId, rev: 1, accessEpoch: '0' }, text: oldText,
+  });
   const text = '过桥先变号';
   const saved = await takeaways.mutate(paperId, id('first'), 'save', {
     requestId: id('save'), attemptRev: 1, itemId: 'q1', concept: { id: conceptId, rev: 1, accessEpoch: '0' }, text,
   });
+  const oldId = (oldSaved as { id: string }).id;
+  await studioTestCommands(db, [activity, companion], 'man350-grant', 'storage', {
+    crossModuleWrites: { 'activity.setWorkspaceTeaching': { set_purpose: ['companion.claim'] } },
+  }).send('activity.setWorkspaceTeaching', 'grant-old', { id: oldId, expectedRev: 1, enabled: true });
   expect(saved).toMatchObject({ purpose: 'storage' });
   const python = createPythonDeriverHost();
   const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected network'));
@@ -66,15 +75,16 @@ studioPgTest('MAN-350 亲笔口诀只回流至本人，概念暂缓或撤回后�
     await textbook.linkConcept({ ...page, requestId: id('link'), conceptId, blockId: 'b' });
     const organizer = openOrganizer(db, activity, plan);
     const params = new URLSearchParams({ timeZone: 'UTC' });
-    const check = async (visible: boolean) => {
+    const check = async (visible: boolean, shown = text) => {
       const book = await textbook.get(page);
       const strip = book.kind === 'textbook' && book.elastic?.blocks[0]?.personalSediments;
       const sheet = await organizer.pocketCheatsheet(params);
       const audio = await organizer.commuteAudio(params);
-      if (visible) expect(strip).toContainEqual(expect.objectContaining({ kind: 'own_words', text }));
-      for (const data of [book, sheet, audio]) expect(JSON.stringify(data).includes(text)).toBe(visible);
+      if (visible) expect(strip).toContainEqual(expect.objectContaining({ kind: 'own_words', text: shown }));
+      for (const data of [book, sheet, audio]) expect(JSON.stringify(data).includes(shown)).toBe(visible);
     };
     await check(true);
+    expect(JSON.stringify(await textbook.get(page))).not.toContain(oldText);
     expect(JSON.stringify(await textbook.get({ ...page, purpose: 'teaching' }))).not.toContain(text);
     await hold(true);
     await check(false);
@@ -82,6 +92,9 @@ studioPgTest('MAN-350 亲笔口诀只回流至本人，概念暂缓或撤回后�
     await check(true);
     await takeaways.mutate(paperId, undefined, 'undo', saved);
     await check(false);
+    await check(true, oldText);
+    await takeaways.mutate(paperId, undefined, 'undo', oldSaved);
+    await check(false, oldText);
     expect(fetch).not.toHaveBeenCalled();
   } finally {
     fetch.mockRestore();
