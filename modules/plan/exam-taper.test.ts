@@ -84,7 +84,7 @@ it.each(['partial', 'incorrect'] as const)('MAN-280 考前三天只投影获准�
   const review = projectExamReview(policy, pending, ['电场'], graph, [attempt]);
   expect(review.pocketTopics).toEqual([topic]);
   const note = buildSteadyStateNote(review)!;
-  expect(note.lines[1]).toContain('留神盘：' + topic);
+  expect(note.lines[1]).toContain(topic);
   expect(note.lines[2]).not.toContain(topic);
   expect(note.lines.join('')).not.toMatch(/电场|电解|模拟卷/);
   const corrected = projectPendingCorrectionCandidates([{ ...source, items: [{ ...source.items[0]!, corrected: true }] }]);
@@ -92,4 +92,16 @@ it.each(['partial', 'incorrect'] as const)('MAN-280 考前三天只投影获准�
   for (const mismatch of [{ itemId: 'other' }, { exposure: 'exposed' }, { submission: { id: 'a', rev: 2 } }]) {
     expect(projectExamReview(policy, pending, ['电场'], graph, [{ ...attempt, ...mismatch }]).pocketTopics).toEqual([]);
   }
+});
+
+it('MAN-378 复学时独立作答仍不足以判断的内容和未测内容均不进入稳固或薄弱项', () => {
+  const concepts = [
+    { conceptId: 's', title: '相似', state: 'observed', condition: 'steady' },
+    { conceptId: 'w', title: '平行', state: 'observed', condition: 'shaky' },
+    { conceptId: 'i', title: '旋转', state: 'observed' },
+    { conceptId: 'u', title: '对称', state: 'unknown' },
+  ] as const;
+  const { lines } = buildSteadyStateNote({ reentry: true, concepts })!;
+  expect(lines.map(line => concepts.filter(c => line.includes(c.title)).map(c => c.conceptId)))
+    .toEqual([['s'], ['w'], ['i', 'u']]);
 });

@@ -250,12 +250,11 @@ export function openOrganizer(
         const available = snapshot.graph.nodes.filter(node => node.entityKind === 'concept' && !held.has(node.id));
         const concepts = available.map(({ id, title, discipline }) => {
           const reading = snapshot.mastery.get(id);
-          const condition = reading?.independentCount ? steadyStateCondition(reading.status) : undefined;
           const subject = subjects.get(id) ?? discipline;
           const concept = { conceptId: id, title, ...(subject ? { subject } : {}) };
-          return condition
-            ? { ...concept, state: 'observed' as const, condition }
-            : { ...concept, state: 'unknown' as const };
+          if (!reading?.independentCount) return { ...concept, state: 'unknown' as const };
+          const condition = steadyStateCondition(reading.status);
+          return { ...concept, state: 'observed' as const, ...(condition && { condition }) };
         });
         const visibleAttempts = snapshot.attempts.filter(a => !held.has(a.submission.id) && !held.has(a.conceptId));
         const review = reviewWindow && projectExamReview(

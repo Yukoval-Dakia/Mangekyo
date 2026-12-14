@@ -190,15 +190,22 @@ export function buildSteadyStateNote(input: {
 }): SteadyStateNote | null {
   if (!input.pocketTopics && input.campaignPhase !== 'shield' && input.reentry !== true) return null;
   const others = input.concepts.filter(concept => !input.pocketTopics?.includes(concept.title.trim()));
-  const steady = others.filter(concept => concept.state === 'observed' && concept.condition === 'steady');
+  const steady = names(others.filter(concept => concept.state === 'observed' && concept.condition === 'steady'));
   const watch = input.pocketTopics?.join('、') ??
     names(others.filter(concept => concept.state === 'observed' && concept.condition === 'shaky'));
-  const unclassified = others.filter(concept => concept.condition === undefined);
+  const unclassified = others.filter(c => c.title.trim() && (c.state !== 'observed' || !c.condition)).slice(0, 3);
+  const uncertain = names(unclassified.filter(c => c.state !== 'unknown'));
+  const untested = names(unclassified.filter(c => c.state === 'unknown'));
+  const pending = [
+    uncertain && `${uncertain}的测评依据还不够`,
+    untested && `${untested}还没有独立测评结果`,
+  ].filter(Boolean).join('，');
+  if (!steady && !watch && !pending) return null;
   return {
     lines: [
-      names(steady) ? `稳拿盘：${names(steady)}；只安静回看已经稳定的内容。` : '稳拿盘：暂无已观测的稳固项，不硬凑。',
-      watch ? `留神盘：${watch}；轻轻留神，不临时加题。` : '留神盘：今天没有特别需要留神的地方，安心休息就好。',
-      names(unclassified) ? `未摸底暂不瞎猜：${names(unclassified)}；不估分，也不假装有把握。` : '未摸底暂不瞎猜：其余没有独立观测的内容，保持未知。',
+      steady && `掌握得比较稳的有：${steady}。`,
+      watch && `留神盘：${watch}。`,
+      pending && `${pending}，暂不估分。`,
     ],
   };
 }

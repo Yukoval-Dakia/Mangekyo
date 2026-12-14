@@ -6,11 +6,33 @@ import ttsSource from '../CloudTtsSettings.tsx?raw';
 import { EmptyIcebreaker } from '../onboarding/EmptyIcebreaker.tsx';
 import icebreakerSource from '../onboarding/EmptyIcebreaker.tsx?raw';
 import { commuteClips, withoutPersonalReveal } from '../shared/commute-audio';
+import { ExamTaperCard } from './ExamTaperCard.tsx';
 import { resolveTodayAuthoringTarget, TodaySurface } from './TodaySurface.tsx';
 import type { ActiveRoom, TodayCandidate, TodayPlanV2 } from './today-types.ts';
 
 const CONCEPT_ID = '01ARZ3NDEKTSV4RRFFQ69G5FA0';
 const PAPER_ID = '01ARZ3NDEKTSV4RRFFQ69G5FA1';
+
+it.each([[false, false], [false, true], [true, false], [true, true]])('MAN-378 安静回看：稳固项 %s，口袋卡 %s', async (stable, card) => {
+  const stableTopics = stable ? ['相似'] : [];
+  const pocketTopics = card ? ['平行'] : [];
+  const view = await mountComponent(<ExamTaperCard data={{
+    stage: 'quiet', title: null, date: '2027-01-04', reviews: [], stableTopics, pocketTopics,
+    pocketNotes: pocketTopics.map(detail => ({ id: 'p', detail })),
+    steadyStateNote: { lines: ['summary-s', 'summary-w', 'summary-u'] },
+  }} />);
+  try {
+    const root = view.container;
+    expect(root.querySelectorAll('h3')).toHaveLength(Number(stable));
+    expect(Array.from(root.querySelectorAll('h3 + ul li'), li => li.textContent)).toEqual(stableTopics);
+    expect(root.querySelector('ul:empty, ol:empty')).toBeNull();
+    expect(root.textContent?.match(/summary-./g)).toEqual(['summary-u']);
+    expect(root.querySelectorAll('section')).toHaveLength(card ? 2 : 1);
+    expect(root.querySelectorAll('section:first-child > p')).toHaveLength(stable ? 2 : 3);
+    expect(root.querySelectorAll('details li')).toHaveLength(stableTopics.length + pocketTopics.length);
+    expect(Array.from(root.querySelectorAll('section > ol li'), li => li.textContent)).toEqual(pocketTopics);
+  } finally { await view.unmount(); }
+});
 
 it('MAN-350 通勤口诀只留在本页揭晓，云端朗读和离线副本只取判据', () => {
   const segment = {
