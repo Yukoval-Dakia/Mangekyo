@@ -3,10 +3,11 @@ import { evaluateMathExpr } from '@mangekyo/presentation-runtime/math-expr';
 import type { InlineNode, MkxAttribute, MkxElement, MkxNode } from '@mangekyo/contracts/presentation';
 import { mapDollarMath, stripInline } from '@mangekyo/presentation-runtime/mkx';
 import { sanitizeSymKey, type SymRoleTone, type SymValue } from '../page-doc-state.ts';
+import type { useClocks } from './clock.tsx';
 
 type Attr = MkxAttribute | undefined;
 export type Values = Record<string, number>;
-export interface Scene {
+export interface Scene extends ReturnType<typeof useClocks> {
   repeats: Map<MkxElement, Scene[]>;
   capture?: import('./capture.ts').CaptureProps | undefined;
   simple?: boolean;
@@ -19,7 +20,9 @@ export interface Scene {
   scopeId: string;
   activeSym: string | null;
   setActiveSym: (key: string | null) => void;
-  update: (patch: Values) => void;
+  update: (patch: Values, transition?: number) => void;
+  stageTransition: number;
+  cancelTransition: () => void;
 }
 export interface NodeProps {
   node: MkxElement;
@@ -31,7 +34,7 @@ export function raw(a: Attr): string {
 }
 
 export function numeric(a: Attr, vars: Values, fallback = 0): number {
-  const expr = raw(a);
+  const expr = raw(a).trim();
   if (!expr) return fallback;
   if (expr === 'true' || expr === 'false') return Number(expr === 'true');
   const n = evaluateMathExpr(expr, vars);
@@ -63,6 +66,14 @@ export function shown(node: MkxElement, vars: Values) {
 }
 
 export function brush(node: MkxElement, scene: Scene, key = sanitizeSymKey(node.attrs.sym)) {
+  return {
+    'data-highlight': numeric(node.attrs.highlight, scene.vars) ? 'true' : undefined,
+    'data-muted': numeric(node.attrs.muted, scene.vars) ? 'true' : undefined,
+    ...symbolEvents(node, scene, key),
+  };
+}
+
+function symbolEvents(node: MkxElement, scene: Scene, key: string | null) {
   if (!key) return {};
   const active = scene.activeSym === key;
   const activate = (e: SyntheticEvent) => {
@@ -168,9 +179,9 @@ export function planRepeats(nodes: MkxNode[], root: Scene) {
         const values = Object.freeze(Object.assign(Object.create(null), scene.values, { [name]: value }));
         const local: Scene = {
           ...scene, vars, values, repeats: new Map(),
-          update(patch) {
+          update(patch, transition) {
             const { [name]: ignored, ...outer } = patch;
-            if (Object.keys(outer).length) scene.update(outer);
+            scene.update(outer, transition);
           },
         };
         scopes.push(local);

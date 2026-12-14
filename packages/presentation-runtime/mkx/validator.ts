@@ -27,14 +27,15 @@ const layout = {
   Tabs: ['active', 'bind'], Tab: ['value'], Stepper: ['active', 'bind'], Step: ['value'],
   Compare: ['before', 'after'], Timeline: [], Metric: ['value', 'unit', 'delta', 'precision', 'emphasis'],
   Slider: ['bind', 'min', 'max', 'step', 'value', 'unit', 'ticks', 'marks'],
-  Toggle: ['bind', 'value', 'checked'], Preset: ['set', 'values'],
+  Toggle: ['bind', 'value', 'checked'], Preset: ['set', 'values', 'transition'],
+  Clock: ['name', 'from', 'to', 'min', 'max', 'duration', 'speed', 'loop', 'autoplay', 'controls'],
   PredictGate: ['skippable', 'prompt', 'reveal'], Formula: ['expr', 'syms', 'display'],
   Sym: [], SymVal: ['fallback', 'unit', 'precision'],
 };
 
 const endpoints = ['x1', 'y1', 'x2', 'y2'];
 const shapes = {
-  Stage: ['viewBox', 'width', 'height', 'origin'],
+  Stage: ['viewBox', 'width', 'height', 'origin', 'transition'],
   Group: ['transform', 'translate', 'rotate', 'scale'],
   Line: endpoints, Arrow: endpoints,
   Rect: ['x', 'y', 'width', 'height', 'rx', 'ry'],
@@ -66,7 +67,7 @@ export function isMkxRoot(node: MkxNode): node is MkxElement {
   );
 }
 
-const common = new Set(['id', 'label', 'title', 'sym', 'visible']);
+const common = new Set(['id', 'label', 'title', 'sym', 'visible', 'muted', 'highlight']);
 const links = new Set(['href', 'xlink:href', 'src']);
 const svg = new Set(['stroke', 'fill', 'strokeWidth', 'opacity', 'dash', 'markerEnd', 'markerStart', 'clipPath']);
 const paint = new Set(['stroke', 'fill', 'markerEnd', 'markerStart', 'clipPath']);
@@ -78,6 +79,10 @@ const unsafe = /(?:https?|javascript|vbscript|data|file|ftp|blob)\s*:|^\s*\/\/|@
 
 function validKey(key: string) {
   return MKX_SYM_KEY_RE.test(key) && !['__proto__', 'prototype', 'constructor'].includes(key);
+}
+
+function validVariable(name: MkxAttribute | undefined) {
+  return typeof name === 'string' && /^[A-Za-z_]\w*$/.test(name) && validKey(name) && !['e', 'E', 'pi', 'PI'].includes(name);
 }
 
 function validFormula(value: string) {
@@ -147,6 +152,15 @@ function attributeError(tag: string, key: string, attr: MkxAttribute): string | 
   const literal = typeof attr === 'string';
   const received = () => JSON.stringify(typeof attr === 'object' ? `{${attr.expr}}` : attr).slice(0, 100);
   const expected = (tokens: readonly string[]) => `${invalid} ${received()}，请用引号填写下列值之一：${tokens.join(' | ')}。`;
+  if (tag === 'Clock') {
+    if (!layout.Clock.includes(key)) return unsupported;
+    if (key === 'name') return validVariable(attr) ? undefined : invalid;
+    const value = typeof attr === 'object' ? attr.expr.trim() : String(attr);
+    if (key === 'loop' && literal && ['pingpong', 'wrap', 'once'].includes(attr)) return;
+    if (['loop', 'autoplay', 'controls'].includes(key)) return ['true', 'false'].includes(value) ? undefined : invalid;
+    if (literal && !Number.isFinite(Number(value))) return invalid;
+    return !['true', 'false'].includes(value) && isMathExpr(value) ? undefined : invalid;
+  }
   if (tag === 'SymbolRole') {
     if (key === 'tone') return isSymRoleTone(attr) ? undefined : expected(MKX_TOKENS.tone.filter(isSymRoleTone));
     if (key !== 'sym') return unsupported;
@@ -193,8 +207,16 @@ function validValue(tag: string, key: string, attr: MkxAttribute): boolean {
     return literal && !unsafe.test(attr) && attr.split(/[,\s]+/).every(validKey);
   }
   if (key === 'sym') return literal && validKey(attr);
+  if (key === 'highlight' || key === 'muted') {
+    return attr === true || (literal ? ['true', 'false'].includes(attr) : isMathExpr(attr.expr));
+  }
   if (attr === true) return ['skippable', 'controls', 'display', 'open', 'wrap', 'checked', 'visible'].includes(key);
   const value = literal ? attr : attr.expr;
+  if (key === 'transition') {
+    const ms = Number(value.trim().replace(/^-\s+/, '-'));
+    if (literal && !Number.isFinite(ms)) return false;
+    return !['true', 'false'].includes(value.trim()) && !(ms < 0) && isMathExpr(value);
+  }
   if (unsafe.test(value)) return false;
   if (/url\s*\(/i.test(value)) return false;
   if (tag === 'Preset' && (key === 'set' || key === 'values') && !literal) return !!parseMkxPreset(value);
@@ -240,11 +262,12 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string, options
   function check(node: MkxElement): string | undefined {
     const { tag, attrs } = node;
     if (!Object.hasOwn(attributes, tag) && !(capture && isCaptureTag(tag))) return `Unsupported mkx element: <${tag}>`;
+    if (tag === 'Clock') {
+      if (capture) return 'Clock is presentation-only';
+      if (attrs.name === undefined || node.children.length) return 'Clock requires a name and no children';
+    }
     if (tag === 'Repeat') {
-      const name = attrs.var;
-      if (typeof name !== 'string' || !/^[A-Za-z_]\w*$/.test(name) || !validKey(name) || ['e', 'E', 'pi', 'PI'].includes(name)) {
-        return 'Invalid Repeat variable';
-      }
+      if (!validVariable(attrs.var)) return 'Invalid Repeat variable';
       const range = attrs.from !== undefined || attrs.to !== undefined || attrs.step !== undefined;
       if (Number(attrs.over !== undefined) + Number(attrs.count !== undefined) + Number(range) !== 1 ||
           (range && (attrs.from === undefined || attrs.to === undefined))) return 'Invalid Repeat range';
@@ -298,7 +321,7 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string, options
     if (node.kind === 'element') {
       const next = depth + Number(node.tag === 'Repeat');
       if (next > 2) return { ok: false, error: 'Repeat nesting exceeds two levels' };
-      if (depth && (['State', 'Derive', 'Sim', 'Slider', 'SymbolRole'].includes(node.tag) ||
+      if (depth && (['State', 'Derive', 'Clock', 'Sim', 'Slider', 'SymbolRole'].includes(node.tag) ||
           node.attrs.bindSlot !== undefined || node.attrs.bindPath !== undefined)) {
         return { ok: false, error: `Forbidden inside Repeat: <${node.tag}>` };
       }

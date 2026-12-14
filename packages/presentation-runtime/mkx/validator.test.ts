@@ -138,3 +138,17 @@ it('MAN-355 validates finite lists, role tokens and the whole Repeat subtree bef
   expect(isMkxRoot(parseMkx('<Repeat var="i" count={3}><Metric value={i}/></Repeat>').children[0]!)).toBe(true);
   expect(isMkxRoot(parseMkx('<Repeat var="i" count={3}><Point x={i} y={0}/></Repeat>').children[0]!)).toBe(false);
 });
+
+it('MAN-358 restricts clocks to presentation and validates timing and focus expressions', () => {
+  const clock = '<Clock name="t" min={0} max={10} speed={1} loop controls/>';
+  expect(valid(clock + '<Clock name="_u" from={0} to={1} duration={4} loop="pingpong" autoplay controls={false}/>')).toBe(true);
+  expect(valid('<Stage transition={ms+50} muted><Point highlight={step == 2 && v < 0}/></Stage>')).toBe(true);
+  expect(valid('<Preset transition={360} highlight={false} muted="true"/>')).toBe(true);
+  for (const mode of ['assessment', 'prompt'] as const) expect(validateMkxSource(clock, { mode }).ok).toBe(false);
+  for (const name of ['pi', 'E', '__proto__', 'prototype', 'constructor', 'a.b', '2t']) {
+    expect(valid(`<Clock name="${name}"/>`)).toBe(false);
+  }
+  for (const source of ['<Clock/>', `<Repeat var="i" count={1}>${clock}</Repeat>`, '<Clock name="t" loop="bounce"/>',
+    '<Clock name="t" tone="primary"/>', '<Clock name="t" autoplay={x}/>', '<Preset transition={-1}/>',
+    '<Stage transition="fast!"/>', '<Metric muted={fetch()}/>', '<Point highlight="yes"/>']) expect(valid(source)).toBe(false);
+});

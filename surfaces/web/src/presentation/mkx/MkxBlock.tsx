@@ -13,6 +13,8 @@ import { renderMathRuns } from '../../math-text.tsx';
 import { renderMkxChildren } from './MkxLayout.tsx';
 import { binding, toggleState, type CaptureProps } from './capture.ts';
 import { dragBindings } from './MkxDrag.tsx';
+import { useClocks, type Clocks } from './clock.tsx';
+import { usePresetTransition } from './transition.ts';
 import './mkx.css';
 
 export interface MkxBlockProps extends CaptureProps, MkxMetadata {
@@ -32,6 +34,8 @@ function prepare(source: string, options: MkxOptions) {
   const count = { marks: 0, notes: 0 };
   const roles: [string, SymRoleTone][] = [];
   const declarations = new Map<string, MkxElement>();
+  let stageTransition: MkxElement['attrs'][string] | undefined;
+  let hasClock = false;
   function visit(nodes: MkxNode[]) {
     for (const n of nodes) {
       if (n.kind === 'text' && hasInline(n.text, streaming)) {
@@ -42,7 +46,9 @@ function prepare(source: string, options: MkxOptions) {
       if (n.tag === 'SymbolRole' && typeof n.attrs.sym === 'string' && isSymRoleTone(n.attrs.tone)) {
         roles.push([n.attrs.sym, n.attrs.tone]);
       }
-      if (n.tag === 'State' || n.tag === 'Derive') {
+      if (n.tag === 'Stage') stageTransition ??= n.attrs.transition;
+      if (n.tag === 'State' || n.tag === 'Derive' || n.tag === 'Clock') {
+        if (n.tag === 'Clock') hasClock = true;
         const name = raw(n.attrs.name ?? n.attrs.id);
         if (!sanitizeSymKey(name) || declarations.has(name)) doc.errors.push('Invalid state declaration');
         declarations.set(name, n);
@@ -61,20 +67,21 @@ function prepare(source: string, options: MkxOptions) {
   const roots = doc.children.filter(isMkxRoot);
   const measure = roots.some(n => n.attrs.measure === 'wide') ? 'wide' :
     roots.some(n => n.attrs.measure === 'text') ? 'text' : undefined;
-  return roots.length || roles.length || captures.length ? { doc, declarations, roles, measure, inline, captures } : undefined;
+  if (!roots.length && !roles.length && !captures.length) return;
+  return { doc, declarations, roles, measure, inline, captures, stageTransition, hasClock };
 }
 
 type Model = NonNullable<ReturnType<typeof prepare>>;
 
-function compute(model: Model, values: Readonly<Record<string, SymValue>>) {
+function compute(model: Model, values: Readonly<Record<string, SymValue>>, clocks?: Clocks) {
   const vars: Values = Object.create(null);
   const pending = new Map(model.declarations);
   // Resolve forward references too. A cycle or undefined expression cannot keep the loop alive.
   while (pending.size) {
     const previous = pending.size;
     for (const [name, { tag, attrs }] of pending) {
-      const current = tag === 'State' ? values[name] : undefined;
-      const expr = tag === 'State' ? attrs.initial ?? attrs.value ?? '0' : attrs.expr ?? attrs.value;
+      const current = tag === 'State' ? values[name] : clocks?.get(name)?.value;
+      const expr = tag === 'State' ? attrs.initial ?? attrs.value ?? '0' : tag === 'Derive' ? attrs.expr ?? attrs.value : undefined;
       const value = typeof current === 'number' || typeof current === 'boolean' ? Number(current) : numeric(expr, vars, NaN);
       if (!Number.isFinite(value)) continue;
       vars[name] = value;
@@ -102,11 +109,15 @@ interface BodyProps {
   fallback: string;
 }
 
+const EMPTY_VARS: Values = Object.freeze(Object.create(null));
+
 function Body({ model, scopeId, streaming, fallback, capture, simple }: BodyProps) {
   const { store, values, symRoles, activeSym, setActiveSym, setSymValues } = usePageDocState(scopeId);
+  const baseVars = useMemo(() => (model.hasClock ? compute(model, values).vars : EMPTY_VARS), [model, values]);
+  const { clocks, changeClock } = useClocks(model.declarations, baseVars);
   useLayoutEffect(() => store.registerSymRoles(scopeId, model.roles), [store, scopeId, model.roles]);
   const { vars, display } = useMemo(() => {
-    if (!capture) return compute(model, values);
+    if (!capture) return compute(model, values, clocks);
     const controlled = { ...values };
     const initial = compute(model, {}).vars;
     for (const node of model.captures) {
@@ -135,7 +146,7 @@ function Body({ model, scopeId, streaming, fallback, capture, simple }: BodyProp
       }
     }
     return compute(model, controlled);
-  }, [model, values, capture]);
+  }, [model, values, capture, clocks]);
   const published = useRef<Record<string, SymValue>>({});
   const publishing = useRef(false);
   useLayoutEffect(() => {
@@ -152,17 +163,23 @@ function Body({ model, scopeId, streaming, fallback, capture, simple }: BodyProp
     setSymValues(patch);
   }, [display, values, setSymValues]);
 
-  function update(patch: Values) {
+  const transition = usePresetTransition(patch => {
+    const next = { ...store.getSnapshot(scopeId).values, ...patch };
+    setSymValues(compute(model, next, clocks).display);
+  }, model);
+
+  function update(patch: Values, ms?: number) {
     if (capture?.readOnly) return;
-    const next = { ...values };
+    const next: Values = Object.create(null);
     for (const [name, value] of Object.entries(patch)) {
       if (model.declarations.get(name)?.tag === 'State' && Number.isFinite(value)) next[name] = value;
     }
-    setSymValues(compute(model, next).display);
+    transition.apply(vars, next, ms);
   }
 
   const scene: Scene = {
     repeats: new Map(),
+    clocks, changeClock, stageTransition: numeric(model.stageTransition, vars), cancelTransition: transition.cancel,
     inline: model.inline, vars, values, symRoles, activeSym, setActiveSym, update, scopeId, streaming, fallback, capture, simple,
   };
   planRepeats(model.doc.children, scene);
@@ -182,7 +199,7 @@ export function MkxBlock(props: MkxBlockProps) {
   const description = mkxSummary(fallback) || heading || '（互动图解）';
   if (!model) return <p className="mkx-fallback">{description}</p>;
 
-  const body = <Body key={capture ? JSON.stringify([key, source, !!capture.readOnly]) : key}
+  const body = <Body key={capture || model.hasClock ? JSON.stringify([key, source, !!capture?.readOnly]) : key}
     scopeId={key} model={model} fallback={description}
     streaming={streaming} capture={capture} simple={simple} />;
   return (
