@@ -29,7 +29,7 @@ import {
 import { providerDisplayName, useCompanionRoute } from './companion-route';
 import { useCompanionSteer } from './companion-steer';
 import { CompanionMaterialFocus, materialSections } from './CompanionMaterialFocus';
-import { EMPTY_MOUNTS, mountsByTurn, PendingThreadTurn } from './CompanionThreadParts';
+import { EMPTY_MOUNTS, mountsByTurn, PendingThreadTurn, threadClass, UserTurnBubble } from './CompanionThreadParts';
 import { copySource, CoreTurnItem } from './CoreTurnItem';
 import type { BacktraceLensPayload, ScratchAskPayload, TextbookAsk } from './desk-lens-events';
 import { SmBtn } from './DeskLensParts';
@@ -282,6 +282,7 @@ export function CompanionCorePane({
     history.replaceState(null, '', '/companion');
   };
   const turns = session?.turns ?? [];
+  const hasThread = Boolean(turns.length || pending || prompt || session?.pendingAnswer || interruptedReply);
   const trackPaperHint = usePaperHintExposure(session, active, isTurnOnly);
   const latest = turns.at(-1);
   useCheckCarePause(isCarePauseTurn(latest) ? latest?.turnId ?? session?.id : undefined);
@@ -355,11 +356,11 @@ export function CompanionCorePane({
     {!isPage && !route && <CalmEmptyCard compact title="尚未配置可用模型" description="不连模型也能先翻看已有教材、错题与历史对话，配置好模型后即可实时提问。"
       action={onOpenSettings ? <SmBtn v="tonal" onClick={onOpenSettings}>前往学习设置</SmBtn> : undefined}
         offlineAction={onNavigate ? <SmBtn onClick={() => onNavigate('/materials')}>先看材料库</SmBtn> : undefined} />}
-    {!sourceAsk && !source && !turns.length && !prompt && !pending && !unavailable && !interruptedReply && (isPage ? (
+    {!sourceAsk && !source && !hasThread && !unavailable && (isPage ? (
       <div className="chat-welcome"><Mark /><h2>你卡在哪一步？</h2>
         <p>写下你的问题，也可以贴出自己的解法。</p></div>
     ) : route ? <CalmEmptyCard compact title="随时问同伴" description="直接写下卡住的一步，或点上方「引用」带上当前页面内容。" /> : null)}
-    {Boolean(turns.length || pending || prompt || interruptedReply) && (
+    {hasThread && (
       <>
         <FeynmanRibbon feynman={live} />
         <ol className={isPage ? 'turns chat-thread' : 'drawer-thread'} data-purpose-mode={isTurnOnly ? 'turn_only' : undefined}>
@@ -371,7 +372,11 @@ export function CompanionCorePane({
               applySnapshot={chat.applySnapshot} reload={chat.reload} onNavigate={onNavigate}
               onHint={canRequestHint && i === turns.length - 1 ? requestHint : undefined} />
           ))}
-          {!pending && session?.pendingAnswer && <li className="learner-message"><span>你</span><p>{session.pendingAnswer}</p></li>}
+          {!pending && session?.pendingAnswer && (
+            <li className={threadClass(variant, 'turn')}>
+              <UserTurnBubble variant={variant} text={session.pendingAnswer} />
+            </li>
+          )}
           {prompt && <li key={prompt.checkId}>
             <Interaction prompt={prompt} onDone={() => chat.dismissPrompt(prompt.checkId)} />
           </li>}

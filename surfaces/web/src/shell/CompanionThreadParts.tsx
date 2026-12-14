@@ -121,7 +121,7 @@ export function formatUserBubbleText(raw: string): { readonly badge?: string; re
   return { text: trimmed };
 }
 
-function UserTurnBubble({ variant, text }: { variant: ThreadVariant; text?: string | undefined }) {
+export function UserTurnBubble({ variant, text }: { variant: ThreadVariant; text?: string | undefined }) {
   if (!text) return null;
   const formatted = formatUserBubbleText(text);
   if (variant === 'drawer') {
