@@ -17,7 +17,7 @@ const MAP_DOC = `# Architecture
 
 | 平台层 | 唯一权威入口 | 核心能力（直接复用） | 严禁重复造 |
 | :--- | :--- | :--- | :--- |
-| **1. 示例** | \`modules/demo/views/{a,b}.ts\`, \`modules/demo/views/c.ts\`, \`./settings\`, \`/sandbox/demo\` | 说明 \`clean/ink/red/overlay\` | 无 |
+| 1 | \`modules/demo/views/{a,b}.ts\`, \`modules/demo/views/c.ts\`, \`./settings\`, \`/sandbox/demo\` | \`a/b\` | 无 |
 | **2. 示例** | \`modules/demo/config/*.json\` | 通配符 | 无 |
 
 ## 6. 下一节

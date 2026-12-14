@@ -21,7 +21,9 @@ it('MAN-205 applies the Biome ceiling to edits and new files while preserving pr
     git('-c', 'user.name=Local', '-c', 'user.email=local@localhost', 'commit', '-qm', 'initial');
     const baseRef = git('rev-parse', 'HEAD');
     const check = () => checkStructure(root, { baseRef });
-    await write('kernel/旧例.ts', [declaration(140, 'y'), old, '//'.padEnd(300, 'x'), "const prompt = '" + 'x'.repeat(300) + "';"].join('\n'));
+    await write('kernel/旧例.ts', [
+      declaration(140, 'y'), old, '//'.padEnd(300, 'x'), "const prompt = '" + 'x'.repeat(300) + "';",
+    ].join('\n'));
     expect((await check()).violations).toEqual([]);
     await write('kernel/旧例.ts', old + '\n' + old);
     expect((await check()).stats.semanticRatchets.overlongCodeLines).toBe(1);

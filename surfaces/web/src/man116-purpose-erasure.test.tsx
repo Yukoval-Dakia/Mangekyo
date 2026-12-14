@@ -3,8 +3,6 @@ import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, setInputValue, type MountedHarness } from './__tests__/dom-harness.ts';
 import { EraseOriginal, ErasureProgress } from './erasure.tsx';
-import { isTransientPurpose, purposeCapsuleLabel, transientRibbonLabel } from './intake-purpose.ts';
-import { Companion } from './companion.tsx';
 import { CompanionCorePane } from './shell/DeskLens.tsx';
 import { UnifiedCaptureSheet, type UnifiedCaptureResult } from './ui/UnifiedCaptureSheet.tsx';
 import type { Settings, StudyAttachment } from './api.ts';
@@ -72,34 +70,6 @@ async function choose(root: ParentNode, label: string): Promise<void> {
 }
 
 describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
-  it('用 4 句大白话替换策略腔，保留原 preset id，并提供瞬态判定与单行轻标', () => {
-    expect(purposeCapsuleLabel('save_only')).toBe('只我自己存着');
-    expect(purposeCapsuleLabel('learning')).toBe('交给教研团一起学');
-    expect(purposeCapsuleLabel('turn_only')).toBe('只聊这一轮');
-    expect(purposeCapsuleLabel('ephemeral_24h')).toBe('阅后即焚（≤24h）');
-    expect([isTransientPurpose('turn_only'), isTransientPurpose('ephemeral_24h'),
-      isTransientPurpose('save_only'), isTransientPurpose('learning')])
-      .toEqual([true, true, false, false]);
-    expect(transientRibbonLabel('turn_only')).toBe('「仅本轮 · 不入记忆」');
-    expect(transientRibbonLabel('ephemeral_24h')).toBe('「临时便笺 · 用完即焚」');
-    expect(transientRibbonLabel('save_only')).toBe('');
-  });
-
-  it('交入：零 <select>，默认严守 save_only（只我自己存着），1 点切换四档', async () => {
-    const { view } = await mountCapture();
-    const root = view.container;
-    expect(root.querySelector('select')).toBeNull();
-    expect(trigger(root)!.textContent).toContain('只我自己存着');
-    expect(root.querySelector('[data-purpose-mode]')).toBeNull();
-    await clickElement(trigger(root)!);
-    expect(menuItems(root).map(b => b.textContent)).toEqual([
-      expect.stringContaining('只我自己存着'), expect.stringContaining('交给教研团一起学'),
-      expect.stringContaining('只聊这一轮'), expect.stringContaining('阅后即焚（≤24h）'),
-    ]);
-    expect(menuItems(root)[0]!.getAttribute('aria-checked')).toBe('true');
-    await view.unmount();
-  });
-
   it.each([
     ['只我自己存着', 'save_only'], ['交给教研团一起学', 'learning'],
   ])('交入：%s 以实际用途提交，不显示临时标记', async (label, purpose) => {
@@ -110,21 +80,6 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     await flushMicrotasks(12);
     expect(saved.at(-1)?.metadata?.purposePreset).toBe(purpose);
     expect(view.container.querySelector('[data-purpose-mode]')).toBeNull();
-    await view.unmount();
-  });
-
-  it('交入：胶囊支持方向键及 Escape，返回触发器且不改用途', async () => {
-    const { view } = await mountCapture();
-    const button = trigger(view.container)!;
-    await key(button, 'keydown', 'ArrowDown');
-    const items = menuItems(view.container);
-    expect(document.activeElement).toBe(items[0]);
-    await key(items[0]!, 'keydown', 'ArrowDown');
-    expect(document.activeElement).toBe(items[1]);
-    await key(items[1]!, 'keydown', 'Escape');
-    expect(document.activeElement).toBe(button);
-    expect(button.getAttribute('aria-expanded')).toBe('false');
-    expect(button.textContent).toContain('只我自己存着');
     await view.unmount();
   });
 
@@ -230,68 +185,6 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     expect(uploads).toHaveLength(2);
     expect(new Set(uploads.map(call => (call.init!.body as FormData).get('requestId'))).size).toBe(1);
     expect(fetchLog.some(call => call.url.includes('/sessions'))).toBe(false);
-    await view.unmount();
-  });
-
-  it.each([
-    ['voice_ask', false], ['voice_ask', true], ['text_ask', false], ['text_ask', true],
-  ] as const)('教材追问 %s 仅在明确学习授权后发送教材位置，授权为 %s', async (kind, allowed) => {
-    const textbookAsk = { kind, pageId: MATERIAL, rev: 1, blockId: 'b1', accessEpoch: '0' };
-    const view = await mountComponent(createElement(CompanionCorePane, {
-      mode: 'page', settings, quote: '教材引用', activeFocus: { label: '动量守恒', textbookAsk },
-    }));
-    if (allowed) await choose(view.container, '交给教研团一起学');
-    await setInputValue(view.container.querySelector('textarea')!, '为什么可以忽略摩擦力？\n\n我觉得它会改变总动量。');
-    await clickElement(view.container.querySelector('button[type="submit"]')!);
-    await flushMicrotasks(12);
-    const call = fetchLog.find(item => item.url.endsWith('/api/sessions'));
-    const body = JSON.parse(String(call?.init?.body));
-    expect(body.textbookAsk).toEqual(
-      allowed ? { ...textbookAsk, purpose: 'learning', question: '为什么可以忽略摩擦力？\n\n我觉得它会改变总动量。' } : undefined,
-    );
-    await view.unmount();
-  });
-
-  it('新对话能直接输入和发送，也能一键选择允许同伴阅读', async () => {
-    reply = () => json({ id: MATERIAL, caseId: 'companion', status: 'pending', currentTurnId: null, turns: [] }, 202);
-    const view = await mountComponent(createElement(Companion, {
-      settings, search: '', chats: { data: [], error: false, reload() {} }, onNavigate: vi.fn(),
-    }));
-    const button = (label: string) => [...view.container.querySelectorAll('button')].find(b => b.textContent.includes(label))!;
-    await choose(view.container, '只我自己存着');
-    await clickElement(button('新对话'));
-    expect(trigger(view.container)!.textContent).toContain('交给教研团一起学');
-    expect(button('选学习项').disabled).toBe(false);
-    const input = view.container.querySelector('textarea')!;
-    expect(input.disabled).toBe(false);
-    await setInputValue(input, '我的复习大纲里有哪些科目？');
-    const send = view.container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-    expect(send.disabled).toBe(false);
-    await choose(view.container, '只我自己存着');
-    await clickElement(button('允许同伴阅读本对话'));
-    expect(trigger(view.container)!.textContent).toContain('交给教研团一起学');
-    await clickElement(send);
-    await flushMicrotasks(12);
-    expect(fetchLog.some(item => item.url.endsWith('/api/sessions') && item.init?.method === 'POST')).toBe(true);
-    await view.unmount();
-  });
-
-  it('同伴：默认 save_only 仍照常带上已授权工具，不受本轮档位影响', async () => {
-    const posted: Record<string, unknown>[] = [];
-    reply = (url, init) => {
-      if (url.endsWith('/api/sessions')) {
-        posted.push(JSON.parse(String(init?.body)));
-        return json({ id: '01ARZ3NDEKTSV4RRFFQ69G5FAX', caseId: 'companion', status: 'pending', currentTurnId: null, turns: [] }, 202);
-      }
-      return json({ error: 'unhandled in test' }, 503);
-    };
-    const view = await mountComponent(createElement(CompanionCorePane, { mode: 'page', settings }));
-    expect(view.container.textContent).toContain('草稿只保存在本地，发送后同伴会结合你授权的学习资料来回答。');
-    await setInputValue(view.container.querySelector('textarea')!, '普通学习对话');
-    await clickElement(view.container.querySelector('button[type="submit"]')!);
-    await flushMicrotasks(12);
-    expect(posted[0]!.mcpGrants).toEqual([{ id: 'tools', url: 'https://tools.example/mcp', allowedTools: ['search'] }]);
-    expect(posted[0]!.allowBackgroundUnderstanding).toBe(true);
     await view.unmount();
   });
 

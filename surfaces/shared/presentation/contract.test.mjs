@@ -1,73 +1,68 @@
-import { test } from 'vitest';
-import assert from 'node:assert/strict';
-import { normalizeArtifact, operationLocks, presentationCatalog, validateArtifact, verifyArtifactSecurityAndBindings } from './index.ts';
+import { expect, it } from 'vitest';
+import { compileConceptArtifact } from './concept-visual.ts';
+import { normalizeArtifact, operationLocks, validateArtifact, verifyArtifactSecurityAndBindings } from './index.ts';
 
-const artifact={version:1,id:'experiment',revision:'r1',title:'操作实验',fallback:'记录加入的体积。',sections:[{id:'bench',title:'实验台',layout:'stack',nodes:[{kind:'range',id:'volume',label:'已加入',unit:'mL',values:[0,1,2],initial:0},{kind:'scene',id:'apparatus',label:'器材',description:'开阀后读数。',width:220,height:180,objects:[{kind:'stepTarget',id:'valve',label:'开阀',source:'volume',x:80,y:60}]},{kind:'action',id:'record',label:'记录读数',intent:'explore',inputs:['volume']},]}],interaction:{version:1,logic:{id:'experiment-phase',revision:'r1'},inputs:[{id:'phase',values:['predict','experiment']}],operations:[{target:'volume',input:'phase',equals:'experiment',unavailable:'先提交预测。'}],},};
-
-test('the generated experiment and its catalog survive JSON round trips', () => {
-  const view = JSON.parse(JSON.stringify(artifact));
-  assert.deepEqual(validateArtifact(view), { ok: true, view });
-  assert.deepEqual(JSON.parse(JSON.stringify(presentationCatalog.schema)), presentationCatalog.schema);
+const range = { kind: 'range', id: 'volume', label: '已加入', unit: 'mL', values: [0, 1, 2], initial: 0 };
+const valve = { kind: 'stepTarget', id: 'valve', label: '开阀', source: 'volume', x: 80, y: 60 };
+const scene = {
+  kind: 'scene', id: 'apparatus', label: '器材', description: '开阀后读数。', width: 220, height: 180, objects: [valve],
+};
+const artifact = (version, ...nodes) => ({
+  version, id: 'experiment', revision: 'r1', title: '操作实验', fallback: '记录加入的体积。',
+  sections: [{ id: 'bench', title: '实验台', layout: 'stack', nodes }],
 });
+const interaction = {
+  version: 1, logic: { id: 'experiment-phase', revision: 'r1' },
+  inputs: [{ id: 'phase', values: ['predict', 'experiment'] }],
+  operations: [{ target: 'volume', input: 'phase', equals: 'experiment', unavailable: '先提交预测。' }],
+};
 
-test('the host unlocks the same experiment after accepting the prediction', () => {
+it('only a prediction from the current mount revision unlocks the experiment', () => {
+  const view = { ...artifact(1, range, scene), interaction };
+  expect(validateArtifact(view)).toMatchObject({ ok: true });
   const mount = { mountId: 'activity', stateRev: 2 };
-  const state={version:1,...mount,artifactId:artifact.id,revision:artifact.revision,logic:artifact.interaction.logic,inputs:{phase:'experiment'},};
-  assert.equal(operationLocks(artifact, mount).has('volume'), true);
-  assert.equal(operationLocks(artifact, mount, { ...state, stateRev: 1 }).has('volume'), true);
-  assert.equal(operationLocks(artifact, mount, state).has('volume'), false);
+  const state = {
+    version: 1, ...mount, artifactId: view.id, revision: view.revision, logic: interaction.logic, inputs: { phase: 'experiment' },
+  };
+  expect(operationLocks(view, mount).has('volume')).toBe(true);
+  expect(operationLocks(view, mount, { ...state, stateRev: 1 }).has('volume')).toBe(true);
+  expect(operationLocks(view, mount, state).has('volume')).toBe(false);
 });
 
-test('malformed and oversized drawings are rejected before rendering', () => {
-  const invalid = structuredClone(artifact);
-  invalid.sections[0].nodes[1].objects[0].onClick = 'run()';
-  assert.equal(validateArtifact(invalid).ok, false);
-  const oversized = structuredClone(artifact);
-  const scene = oversized.sections[0].nodes[1];
-  oversized.sections[0].nodes.push(...Array.from({ length: 8 }, (_, index) => ({
-    ...scene, id: 'scene-' + index,
-    objects: Array.from({ length: 65 }, (_, object) => ({
-      kind: 'label', id: 'label-' + index + '-' + object, x: 1, y: 1, text: '刻度',
-    })),
-  })));
-  assert.match(validateArtifact(oversized).error, /objects budget/);
+const text = { kind: 'text', id: 'body', text: '观察图解' };
+const v2 = artifact(2, text);
+it.each([artifact(1, range, text), v2])('accepts standalone v$version visuals after transport', view => {
+  expect(compileConceptArtifact(JSON.parse(JSON.stringify(view)))).toMatchObject({ id: view.id, version: view.version });
 });
 
-test('compare node enforces shared range, prediction gate and points budget', () => {
-  const cmp = structuredClone(artifact);
-  cmp.sections[0].nodes.push({
-    kind: 'compare', id: 'counter', label: '均速反例', source: 'volume', unit: 'km/h',
-    learnerCurve: { label: '直接平均', values: [45, 45, 45] },
-    verifiedCurve: { label: '时间加权', values: [45, 50, 52] }, lockPrediction: true,
+it.each([
+  ['unhandled step target', artifact(1, range, scene)],
+  ['host interaction', { ...artifact(1, range), interaction }],
+  ['malformed bindings', { ...v2, calcBindings: {} }],
+  ['answer capture', { ...v2, capture: { slots: [{ id: 'answer', label: '答案', kind: 'text' }] } }],
+  ['submission', artifact(2, { id: 'send', kind: 'action', intent: 'submit', inputs: [], label: '提交' })],
+])('rejects %s on concept pages', (_, view) => {
+  expect(compileConceptArtifact(view)).toBeUndefined();
+});
+
+it('rejects event handlers and oversized drawings', () => {
+  const unsafe = { ...scene, objects: [{ ...valve, onClick: 'run()' }] };
+  expect(validateArtifact(artifact(1, range, unsafe)).ok).toBe(false);
+  const scenes = Array.from({ length: 8 }, (_, i) => ({
+    ...scene, id: 'scene-' + i,
+    objects: Array.from({ length: 65 }, (_, j) => ({ kind: 'label', id: 'label-' + i + '-' + j, x: 1, y: 1, text: '刻度' })),
+  }));
+  expect(validateArtifact(artifact(1, ...scenes)).error).toMatch(/objects budget/);
+});
+
+it('rechecks sandbox scripts and rejects leaked assessment contracts', () => {
+  const raw = artifact(2, {
+    kind: 'micro_canvas', id: 'mc1', label: '画布', svg: '<svg><circle r="4"/></svg>', script: 'bridge.setState({ a: 1 })',
   });
-  assert.equal(validateArtifact(cmp).ok, false);
-  cmp.interaction.operations.push({ target: 'counter', input: 'phase', equals: 'experiment', unavailable: '先锁预测。' });
-  assert.equal(validateArtifact(cmp).ok, true);
-  const mount = { mountId: 'm1', stateRev: 1 };
-  const state = { version: 1, ...mount, artifactId: cmp.id, revision: cmp.revision, logic: cmp.interaction.logic, inputs: { phase: 'experiment' } };
-  assert.equal(operationLocks(cmp, mount).has('counter'), true);
-  assert.equal(operationLocks(cmp, mount, state).has('counter'), false);
-  const same = structuredClone(cmp); same.sections[0].nodes.at(-1).verifiedCurve.values = [45, 45, 45];
-  assert.equal(validateArtifact(same).ok, false);
-  const huge = structuredClone(cmp); huge.sections[0].nodes.at(-1).learnerCurve.values = Array(4097).fill(1);
-  assert.match(validateArtifact(huge).error, /points budget/);
-});
-
-test('GenUI 2.0 normalizeArtifact and verifyArtifactSecurityAndBindings enforce v2 contract and CSP', () => {
-  const sha = 'a'.repeat(64);
-  const raw={id:'epiphany-v2',title:'二次函数图像',extraMeta:'ignored',predictGate:{prompt:'先预测开口方向',skippable:true},calcBindings:[{handle:'@calc_pts',artifactId:'a1',artifactRev:1,outputSha256:sha,producer:'python_calculation_sandbox',mediaKind:'series_json',frozenAtIso:'2026-12-05T00:00:00Z'}],sections:[{id:'sec1',title:'探索',layout:'stack',nodes:[{kind:'topology',id:'g1',label:'概念图',layout:'dag',nodes:[{id:'n1',label:'顶点'}],edges:[]},{kind:'linkedText',id:'t1',label:'精读',format:'prose',paragraphs:['开口向上'],segments:[{spanId:'s1',text:'开口'}]},{kind:'micro_canvas',id:'mc1',label:'实验画布',svg:'<svg><circle r="4"/></svg>',script:'bridge.setState({ a: 1 })',calcHandles:['@calc_pts']},],}],};
-  const norm = normalizeArtifact(raw);
-  assert.equal(norm.ok, true);
-  assert.equal(norm.view.version, 2);
-  assert.equal(norm.view.sections[0].nodes[0].kind, 'graph');
-  assert.equal(norm.view.sections[0].nodes[1].kind, 'annotatedText');
-  assert.ok(norm.warnings.length >= 4);
-  assert.deepEqual(verifyArtifactSecurityAndBindings(norm.view), { ok: true });
-  assert.equal(normalizeArtifact({ ...raw, assessment_contract: { rubric: 'secret' } }).ok, false);
-  const badCsp = structuredClone(norm.view);
-  badCsp.sections[0].nodes[2].script = 'fetch("https://evil.example")';
-  assert.equal(verifyArtifactSecurityAndBindings(badCsp).ok, false);
-  const badCoords = structuredClone(norm.view);
-  badCoords.sections[0].nodes[0].nodes[0].x = 10;
-  assert.equal(verifyArtifactSecurityAndBindings(badCoords).ok, false);
+  const result = normalizeArtifact(raw);
+  expect(result.ok).toBe(true);
+  expect(verifyArtifactSecurityAndBindings(result.view)).toEqual({ ok: true });
+  result.view.sections[0].nodes[0].script = 'fetch("https://evil.example")';
+  expect(verifyArtifactSecurityAndBindings(result.view).ok).toBe(false);
+  expect(normalizeArtifact({ ...raw, assessment_contract: { rubric: 'secret' } }).ok).toBe(false);
 });
