@@ -81,7 +81,7 @@ function compute(model: Model, values: Readonly<Record<string, SymValue>>, clock
     const previous = pending.size;
     for (const [name, { tag, attrs }] of pending) {
       const current = tag === 'State' ? values[name] : clocks?.get(name)?.value;
-      const expr = tag === 'State' ? attrs.initial ?? attrs.value ?? '0' : attrs.expr ?? attrs.value;
+      const expr = tag === 'State' ? attrs.initial ?? attrs.value ?? '0' : tag === 'Derive' ? attrs.expr ?? attrs.value : undefined;
       const value = typeof current === 'number' || typeof current === 'boolean' ? Number(current) : numeric(expr, vars, NaN);
       if (!Number.isFinite(value)) continue;
       vars[name] = value;
@@ -109,9 +109,12 @@ interface BodyProps {
   fallback: string;
 }
 
+const EMPTY_VARS: Values = Object.freeze(Object.create(null));
+
 function Body({ model, scopeId, streaming, fallback, capture, simple }: BodyProps) {
   const { store, values, symRoles, activeSym, setActiveSym, setSymValues } = usePageDocState(scopeId);
-  const { clocks, changeClock } = useClocks(model.declarations);
+  const baseVars = useMemo(() => (model.hasClock ? compute(model, values).vars : EMPTY_VARS), [model, values]);
+  const { clocks, changeClock } = useClocks(model.declarations, baseVars);
   useLayoutEffect(() => store.registerSymRoles(scopeId, model.roles), [store, scopeId, model.roles]);
   const { vars, display } = useMemo(() => {
     if (!capture) return compute(model, values, clocks);

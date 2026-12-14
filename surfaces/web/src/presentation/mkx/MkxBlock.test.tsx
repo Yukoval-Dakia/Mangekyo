@@ -492,4 +492,13 @@ it('MAN-358 inherits stage easing, interrupts on input and honors reduced motion
   await clickElement(find('.mkx-Clock button'));
   await step(100);
   expect((find('input') as HTMLInputElement).valueAsNumber).toBeCloseTo(0.75);
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  await mounted.rerender(<MkxBlock source={'<State name="limit" initial={2}/><Derive name="cap" expr={limit*2}/>' +
+    '<State name="spd" initial={5}/><Clock name="t" max={cap} speed={spd} autoplay controls/><Slider bind="limit" max={4}/>'} />);
+  expect((find('.mkx-Clock button') as HTMLButtonElement).disabled).toBe(false);
+  await step(100);
+  expect((find('.mkx-Clock input') as HTMLInputElement).valueAsNumber).toBeCloseTo(0.5);
+  await setInputValue(find('.mkx-Slider input') as HTMLInputElement, '0.2');
+  expect((find('.mkx-Clock input') as HTMLInputElement).max).toBe('0.4');
+  expect((find('.mkx-Clock input') as HTMLInputElement).valueAsNumber).toBeCloseTo(0.4);
 });

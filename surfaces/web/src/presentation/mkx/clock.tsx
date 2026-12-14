@@ -1,46 +1,75 @@
-import { useLayoutEffect, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { MkxElement } from '@mangekyo/contracts/presentation';
-import { numeric, raw, type NodeProps } from './bindings.ts';
+import { numeric, raw, type NodeProps, type Values } from './bindings.ts';
 import { reducedMotion } from './transition.ts';
 
-function clock({ attrs: a }: MkxElement) {
+function clockConfig({ attrs: a }: MkxElement, vars: Values) {
   const from = a.from ?? a.min;
   const to = a.to ?? a.max;
-  const start = from === undefined ? 0 : numeric(from, {}, NaN);
-  const end = to === undefined ? (a.from === undefined ? 10 : 1) : numeric(to, {}, NaN);
+  const start = from === undefined ? 0 : numeric(from, vars, NaN);
+  const end = to === undefined ? (a.from === undefined ? 10 : 1) : numeric(to, vars, NaN);
   const span = end - start;
-  const duration = numeric(a.duration, {});
-  const speed = numeric(a.speed, {});
+  const duration = numeric(a.duration, vars);
+  const speed = numeric(a.speed, vars);
   const rate = duration > 0 ? span / duration : speed > 0 ? speed : 1;
   const enabled = span > 0 && Number.isFinite(span) && rate > 0 && Number.isFinite(rate);
   const loop = raw(a.loop).trim();
   const mode = loop === 'true' || loop === 'wrap' ? 'wrap' : loop === 'pingpong' ? 'pingpong' : 'once';
   const value = Number.isFinite(start) ? start : 0;
   return {
-    value, start: value, end: enabled ? end : value, rate, mode, enabled, reverse: false,
-    playing: enabled && raw(a.autoplay).trim() === 'true' && !reducedMotion(),
+    start: value, end: enabled ? end : value, rate, mode, enabled,
+    autoplay: raw(a.autoplay).trim() === 'true',
   };
 }
 
-type Clock = ReturnType<typeof clock>;
+type ClockConfig = ReturnType<typeof clockConfig>;
+type ClockRuntime = { readonly value: number; readonly playing: boolean; readonly reverse: boolean };
+type Clock = ClockConfig & ClockRuntime;
 export type Clocks = ReadonlyMap<string, Clock>;
 
-function advance(c: Clock, seconds: number): Clock {
-  if (!c.playing) return c;
-  const span = c.end - c.start;
-  const elapsed = (c.reverse ? c.end - c.value : c.value - c.start) + seconds * c.rate;
-  if (c.mode === 'once' && elapsed >= span) return { ...c, value: c.end, playing: false };
-  const reverse = c.mode === 'pingpong' && (Math.floor(elapsed / span) % 2 === 1) !== c.reverse;
-  const offset = elapsed % span;
-  return { ...c, reverse, value: reverse ? c.end - offset : c.start + offset };
+function clampValue(value: number, config: ClockConfig) {
+  return config.enabled ? Math.min(config.end, Math.max(config.start, value)) : config.start;
 }
 
-export function useClocks(declarations: Map<string, MkxElement>) {
-  const [clocks, setClocks] = useState(() => {
-    const initial = new Map<string, Clock>();
-    for (const [name, node] of declarations) if (node.tag === 'Clock') initial.set(name, clock(node));
+function advance(state: ClockRuntime, config: ClockConfig | undefined, seconds: number): ClockRuntime {
+  if (!state.playing || !config?.enabled) return state;
+  const current = clampValue(state.value, config);
+  const span = config.end - config.start;
+  const elapsed = (state.reverse ? config.end - current : current - config.start) + seconds * config.rate;
+  if (config.mode === 'once' && elapsed >= span) return { value: config.end, playing: false, reverse: false };
+  const reverse = config.mode === 'pingpong' && (Math.floor(elapsed / span) % 2 === 1) !== state.reverse;
+  const offset = elapsed % span;
+  return { playing: true, reverse, value: reverse ? config.end - offset : config.start + offset };
+}
+
+export function useClocks(declarations: Map<string, MkxElement>, vars: Values) {
+  const configs = useMemo(() => {
+    const next = new Map<string, ClockConfig>();
+    for (const [name, node] of declarations) if (node.tag === 'Clock') next.set(name, clockConfig(node, vars));
+    return next;
+  }, [declarations, vars]);
+  const latest = useRef(configs);
+  useLayoutEffect(() => { latest.current = configs; }, [configs]);
+
+  const [runtime, setRuntime] = useState(() => {
+    const initial = new Map<string, ClockRuntime>();
+    for (const [name, config] of configs) {
+      initial.set(name, { value: config.start, reverse: false, playing: config.enabled && config.autoplay && !reducedMotion() });
+    }
     return initial;
   });
+
+  const clocks = useMemo(() => {
+    const merged = new Map<string, Clock>();
+    for (const [name, config] of configs) {
+      const state = runtime.get(name) ?? { value: config.start, reverse: false, playing: false };
+      merged.set(name, {
+        ...config, value: clampValue(state.value, config), playing: config.enabled && state.playing, reverse: state.reverse,
+      });
+    }
+    return merged;
+  }, [configs, runtime]);
+
   const running = [...clocks.values()].some(c => c.playing);
   useLayoutEffect(() => {
     if (!running) return;
@@ -51,7 +80,7 @@ export function useClocks(declarations: Map<string, MkxElement>) {
       const seconds = Math.max(0, Math.min(100, now - previous)) / 1000;
       previous = now;
       frame = requestAnimationFrame(tick);
-      setClocks(current => new Map([...current].map(([key, c]) => [key, advance(c, seconds)])));
+      setRuntime(current => new Map([...current].map(([key, state]) => [key, advance(state, latest.current.get(key), seconds)])));
     }
     function stop() {
       if (frame !== undefined) cancelAnimationFrame(frame);
@@ -72,13 +101,15 @@ export function useClocks(declarations: Map<string, MkxElement>) {
   }, [running]);
 
   function changeClock(name: string, action: 'toggle' | 'reset' | number) {
-    setClocks(current => {
-      const c = current.get(name);
-      if (!c?.enabled) return current;
+    setRuntime(current => {
+      const config = latest.current.get(name);
+      const state = current.get(name);
+      if (!config?.enabled || !state) return current;
+      const clamped = clampValue(state.value, config);
       const toggle = action === 'toggle';
-      const restart = action === 'reset' || (toggle && c.mode === 'once' && c.value === c.end);
-      const value = restart ? c.start : typeof action === 'number' ? action : c.value;
-      return new Map(current).set(name, { ...c, value, playing: toggle && !c.playing, reverse: toggle && c.reverse });
+      const restart = action === 'reset' || (toggle && !state.playing && config.mode === 'once' && clamped >= config.end);
+      const value = restart ? config.start : typeof action === 'number' && Number.isFinite(action) ? clampValue(action, config) : clamped;
+      return new Map(current).set(name, { value, playing: toggle && !state.playing, reverse: toggle && state.reverse });
     });
   }
   return { clocks, changeClock };
