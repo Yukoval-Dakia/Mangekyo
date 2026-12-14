@@ -5,6 +5,7 @@ import { clickElement, mountComponent, setInputValue } from '../__tests__/dom-ha
 import { TurnArtifact } from '../presentation/TurnArtifact';
 import type { ArtifactSnapshotV1 } from '../presentation/session-artifacts';
 import * as transport from '../api';
+import { exploreCuriosity } from '../CuriosityEcho';
 import { CompanionCorePane, UnifiedDeskLens, type UnifiedDeskLensProps } from './DeskLens';
 import StudioCritiqueSurface from '../studio-critique/StudioCritiqueSurface';
 import { CARE_PAUSE_CHANGED_EVENT } from './care-pause';
@@ -166,6 +167,31 @@ it('双轨溯源从空槽更新为两条证据，跳转编码标识，提问和�
   } finally {
     await view.unmount();
   }
+});
+
+it('MAN-399 窄屏首次探索绑定单轮引用，换题和普通引用隔离草稿', async () => {
+  const api = vi.spyOn(transport, 'api').mockResolvedValue({});
+  vi.spyOn(window, 'matchMedia').mockReturnValue(Object.assign(new EventTarget(), { matches: false }) as MediaQueryList);
+  transport.remember('draft:drawer:new', 'draft');
+  exploreCuriosity('alpha', 'source');
+  const props = lensProps();
+  const view = await mountComponent(<UnifiedDeskLens {...props} slot="companion" />);
+  try {
+    const form = () => document.querySelector<HTMLFormElement>('.companion-drawer-composer')!;
+    const quote = () => form().querySelector('.companion-quote-chip')?.textContent;
+    expect(quote()).toContain('alpha');
+    expect(form().dataset.purposeMode).toBe('turn_only');
+    expect(form().querySelector('textarea')!.value).toBe('');
+    await setInputValue(form().querySelector('textarea')!, 'private');
+    await act(() => exploreCuriosity('beta', 'source'));
+    expect(quote()).toContain('beta');
+    expect(quote()).not.toContain('alpha');
+    await view.rerender(<UnifiedDeskLens {...props} slot="companion" pendingCitation={{ seq: 1, title: 'ref', text: 'gamma' }} />);
+    expect(quote()).toContain('gamma');
+    expect(form().dataset.purposeMode).toBeUndefined();
+    expect(form().querySelector('textarea')!.value).toBe('draft');
+    expect(api.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);
+  } finally { await view.unmount(); }
 });
 
 it('切槽保留同伴输入，溯源引用可解除聚焦、移除，重复序号不重新插入', async () => {

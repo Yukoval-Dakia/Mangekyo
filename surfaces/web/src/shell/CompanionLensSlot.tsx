@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, sessionPath, type Session, type Settings, type StudyAttachment } from '../api';
 import { teachingPage, type CurrentObject } from '../current-record';
 import { Icon } from '../icons';
@@ -40,7 +40,7 @@ export interface CompanionLensSlotProps {
 }
 
 function formatBacktraceCompanionQuote(incoming: BacktraceLensPayload): string {
-  if (incoming.curiosity) return `【好奇心旷野 · ${incoming.title}】\n${incoming.prompt}`;
+  if (incoming.curiosity) return incoming.prompt?.trim() ? `【好奇心抽屉 · ${incoming.title}】\n${incoming.prompt}` : '';
   if (incoming.motif) return `【${incoming.title}】\n${incoming.prompt}`;
   const parts = [
     incoming.mistakeSummary?.trim(),
@@ -104,7 +104,7 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
         body: { itemId: incoming.context.questionId, level: 'hint_l1' } }).catch(() => {});
     }
   }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (scratchAsk) acceptScratchAsk(scratchAsk);
     const pendingBacktrace = consumePendingCompanionBacktrace();
     if (pendingBacktrace) acceptBacktrace(pendingBacktrace);
@@ -127,7 +127,7 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
   }, [acceptScratchAsk, acceptBacktrace]);
   useEffect(() => { if (open) setContextTitle(document.querySelector<HTMLHeadingElement>(
     '#main-content h1, #main-content h2')?.textContent?.trim() || pageLabel); }, [open, route, pageLabel]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!pendingCitation || pendingCitation.seq === lastCitationSeq.current) return;
     lastCitationSeq.current = pendingCitation.seq;
     setDismissedFocusKey('');
@@ -135,19 +135,25 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
     if (pendingCitation.attachment) {
       setActiveSession(undefined);
       setCitationFocus({ label: pendingCitation.title });
-      return setCite({ quote: '', attachment: pendingCitation.attachment, seq: pendingCitation.seq, hintItem: undefined });
+      return setCite(prev => ({ quote: '', attachment: pendingCitation.attachment, seq: prev.seq + 1 }));
     }
     const topic = pendingCitation.topic?.trim(), excerpt = pendingCitation.text.trim() || pendingCitation.title.trim();
     const obj = isValidCurrentObject(pendingCitation.currentObject) ? pendingCitation.currentObject : null;
     const label = pendingCitation.focusLabel?.trim() || pendingCitation.title.trim();
     setCitationFocus(obj || label ? { label: label || '这条学习记录', ...(obj ? { currentObject: obj } : {}) } : null);
-    patchCite({
-      attachment: undefined, motif: undefined, curiosity: undefined,
+    setCite(prev => ({
+      seq: prev.curiosity ? prev.seq + 1 : prev.seq,
       quote: `【引用学习项：${pendingCitation.title.trim()}】${topic ? `\n主题：${topic}` : ''}\n${excerpt.slice(0, 800)}`,
       hintItem: pendingCitation.itemId ? { paperId: pendingCitation.paperId, itemId: pendingCitation.itemId } : undefined,
-    });
+    }));
   }, [pendingCitation]);
   const routePath = route.split(/[?#]/)[0] ?? route, prevRoutePath = useRef(routePath);
+  useLayoutEffect(() => {
+    if (cite.curiosity && (!open || historyUi.show || prevRoutePath.current !== routePath)) {
+      setCite(prev => ({ seq: prev.seq + 1, quote: '' }));
+      setCitationFocus(null);
+    }
+  }, [open, routePath, cite.curiosity, historyUi.show]);
   useEffect(() => {
     setDismissedFocusKey('');
     if (prevRoutePath.current === routePath) return;
@@ -156,7 +162,6 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
     setScratchAsk(null);
     clearPendingScratchAsk();
     clearPendingCompanionBacktrace();
-    setCite(prev => prev.curiosity ? { seq: prev.seq + 1, quote: '' } : prev);
   }, [route, routePath]);
   const routeRecordId = RECORD_ROUTE.exec(route)?.[1];
   const recordRes = useLiveResource<FocusableRecord>({ path: routeRecordId
@@ -239,8 +244,10 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
           curiosity={cite.curiosity} motif={cite.motif} quote={cite.quote} quoteHintItem={cite.hintItem} attachment={cite.attachment}
           onClearQuote={sent => {
             if (!sent && citationFocus?.textbookAsk) setCitationFocus(null);
-            if (cite.curiosity) setCite({ quote: '', seq: cite.seq + 1 });
-            else patchCite({ quote: '', attachment: undefined, hintItem: undefined, motif: sent ? cite.motif : undefined });
+            if (cite.curiosity) {
+              setCitationFocus(null);
+              setCite({ quote: '', seq: cite.seq + 1 });
+            } else patchCite({ quote: '', attachment: undefined, hintItem: undefined, motif: sent ? cite.motif : undefined });
           }}
           scratchAsk={scratchAsk} onClearScratch={() => {
             setScratchAsk(null);

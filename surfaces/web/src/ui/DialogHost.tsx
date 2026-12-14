@@ -174,7 +174,8 @@ export function DialogHost({
         </aside>
       </>
     );
-    return !docked && portalReady && typeof document !== 'undefined' && document.body
+    // Keep the shell's dockable workslot mounted when the viewport crosses the docking breakpoint.
+    return !dockable && portalReady && typeof document !== 'undefined' && document.body
       ? createPortal(sheetNode, document.body)
       : sheetNode;
   }

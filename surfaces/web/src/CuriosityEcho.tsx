@@ -16,7 +16,7 @@ export type Echo = {
 
 const questions = '/me/open-questions';
 
-export function SaveCuriosity({ text }: { text: string }) {
+export function SaveCuriosity({ text, subject = '选段' }: { text: string; subject?: '选段' | '我的提问' }) {
   const [state, setState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const content = text.trim();
   if (!content) return null;
@@ -35,7 +35,7 @@ export function SaveCuriosity({ text }: { text: string }) {
   }
   return (
     <Button type="button" variant="text" size="sm" disabled={state === 'saved' || state === 'saving'} onClick={() => void save()}>
-      {state === 'saved' ? '已放进好奇心抽屉' : state === 'error' ? '没能收好，再试一次' : '先放进好奇心抽屉'}
+      {state === 'saved' ? `${subject}已放进好奇心抽屉` : state === 'error' ? '没能收好，再试一次' : `把${subject}放进好奇心抽屉`}
     </Button>
   );
 }
