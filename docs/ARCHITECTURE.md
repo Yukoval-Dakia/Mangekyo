@@ -305,7 +305,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 战略 | `modules/plan/views/{campaign-arc,triage-policy,capacity-ledger,school-pulse,strategic-alignment}.ts` | 5 期战略、40 页大包与零燃尽图总账 | |
 | 恢复 | `modules/plan/views/{first-week-arc,rolling-load,stuck-reorientation}.ts`、`modules/companion/{facts/strategic-bypass,commands/record-bypass}.ts` | 回归稳盘与卡壳改道（策略性绕过以正式事实落盘） | 禁止久别强制摸底 |
 | 跨场对照 | `modules/plan/views/transfer-bridge.ts` | 提交后、跨场同构间隔 ≥10 天、遗忘拐点 [0.45,0.65] 且 ≥7 天未触碰才引一句 | 60 秒引子、临考与回归三态只读，不写掌握度 |
-| 好奇心与脱拐 | `modules/learner/views/{mastery-mirror,curiosity-isolation,autonomy-fading,metacognitive-calibration}.ts` | 只读合并问题与摘录，复用静音 | |
+| 好奇心与脱拐 | `modules/learner/views/{mastery-mirror,curiosity-isolation,autonomy-fading,metacognitive-calibration}.ts`、`runtime/host/knowledge/studio-critique-routes.ts`、`surfaces/web/src/studio-critique/StudioCritiqueSurface.tsx` | 只读合并问题与摘录，按本地时段和照护暂停给出演练建议，求助打开同伴槽 | 查询不启动演练、计时或静音，不改陪伴设置 |
 | 干预提升 | `modules/learner/views/{playbook,intervention-lift}.ts` | 触发窗口与新旧候选验收，覆盖教材和交互动作的 Playbook/Lift 实证闭环 | 禁止在 TS 复算 Python 统计 |
 | 教学技能 | `executors/teaching/skill-content.ts`、`executors/teaching/skills-md/` | 内置技能提示词与参考资料 | 禁止多头像群聊或制造分数焦虑 |
 | 教学工具 | `executors/teaching/{tool-input,learning-tools}.ts` | 共用 Schema、参数字段和回合句柄检查 | 长期嘱托只起草 |

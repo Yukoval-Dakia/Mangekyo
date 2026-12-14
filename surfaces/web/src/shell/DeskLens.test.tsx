@@ -6,7 +6,9 @@ import { TurnArtifact } from '../presentation/TurnArtifact';
 import type { ArtifactSnapshotV1 } from '../presentation/session-artifacts';
 import * as transport from '../api';
 import { CompanionCorePane, UnifiedDeskLens, type UnifiedDeskLensProps } from './DeskLens';
-import type { DeskLensSlot } from './desk-lens-events';
+import StudioCritiqueSurface from '../studio-critique/StudioCritiqueSurface';
+import { CARE_PAUSE_CHANGED_EVENT } from './care-pause';
+import { OPEN_DESK_LENS_EVENT, type DeskLensSlot } from './desk-lens-events';
 
 const evidence = {
   title: '碰撞错题',
@@ -48,6 +50,39 @@ afterEach(() => {
 function button(panel: Element, text: string) {
   return [...panel.querySelectorAll('button')].find(item => item.textContent === text)!;
 }
+
+it('MAN-400 演练切页和照护变更只刷新建议，求助只打开同伴槽', async () => {
+  let blockedReason: string | null = null;
+  const api = vi.spyOn(transport, 'api').mockImplementation(async path => path.startsWith('/learner/autonomy-readiness?timeZone=') ? {
+    decision: { calmLabel: '带练' }, craftFirst: { enabled: false }, selfCheckLens: [],
+    soloFlight: { state: blockedReason ? 'blocked' : 'candidate', blockedReason },
+  } : {});
+  const view = await mountComponent(<StudioCritiqueSurface />);
+  const open = vi.fn();
+  window.addEventListener(OPEN_DESK_LENS_EVENT, open);
+  try {
+    const tabs = view.container.querySelectorAll('[role=tab]');
+    const status = () => view.container.querySelector('[role=status]')?.textContent;
+    await clickElement(tabs[2]!);
+    expect(status()).toContain('带练');
+    await clickElement(tabs[0]!);
+    blockedReason = 'tired_night';
+    await clickElement(tabs[2]!);
+    expect(status()).toContain('夜间');
+    blockedReason = 'care_paused';
+    await act(async () => { window.dispatchEvent(new CustomEvent(CARE_PAUSE_CHANGED_EVENT, { detail: true })); });
+    expect(status()).toContain('照护');
+    expect(open).not.toHaveBeenCalled();
+    const actions = view.container.querySelectorAll('.sc-panel button');
+    expect(actions).toHaveLength(1);
+    await clickElement(actions[0]!);
+    expect(open).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ detail: { slot: 'companion' } }));
+    expect(api.mock.calls.every(([, init]) => (init?.method ?? 'GET') === 'GET')).toBe(true);
+  } finally {
+    window.removeEventListener(OPEN_DESK_LENS_EVENT, open);
+    await view.unmount();
+  }
+});
 
 it('MAN-381 提交提示和按钮共同遵循宿主授权，本地探索没有提交入口', async () => {
   const snapshot: ArtifactSnapshotV1 = {

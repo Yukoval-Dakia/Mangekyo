@@ -22,6 +22,7 @@ import { createLearnerHost, type LearnerHost } from './learner-host.ts';
 
 export { stableId };
 export const studioLearner = learnerId(stableId('studio', 'synthetic-histories-v1'));
+export const companionPersonaId = factId(stableId('companion-persona', studioLearner));
 export const researchSettingsId = factId(stableId('research-settings', studioLearner));
 export const claimUndoToken = (command: string, id: string) => stableId('memory-undo-token', command, id);
 export const requestCommand = (request: string) => commandId(stableId('submission', request));
