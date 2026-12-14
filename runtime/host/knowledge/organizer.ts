@@ -546,7 +546,10 @@ export function openOrganizer(
             if (!ref || ref.id !== id) throw new RequestError(500, '无法确认书签保存结果。');
             return { id, rev: ref.rev, requestId };
           },
-        )(rec, wm).catch(error => { throw translateOrganizerError(error); });
+        )(rec, wm).catch(error => {
+          if (isFactReadDenied(error) || isFactNotFound(error)) throw new RequestError(410, '这段串讲已失效，请重新打开。');
+          throw translateOrganizerError(error);
+        });
       }
       const body = rec && rec.markdown === undefined && typeof rec.body === 'string' ? { ...rec, markdown: rec.body } : input;
       const command = validate(data => prepareOrganizerNote(activity, data, factId(stableId('organizer-note', requestId))), body);

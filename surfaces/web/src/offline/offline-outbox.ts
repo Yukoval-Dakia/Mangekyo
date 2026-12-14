@@ -3,7 +3,9 @@ import { apiFetch, notifyAuthRequired } from '../api';
 import {
   bindDeletionWatermark, readLifecycleState, validWatermark, verifyGenerationReceipt, watermarkHeader,
 } from '../deletion-watermark';
-import { confirmsBookmark, type CommuteBookmarkRequest } from '../shared/commute-audio';
+import {
+  bookmarkQueueId, commuteBookmarksKey, confirmsBookmark, settleBookmarks, type BookmarkResult, type CommuteBookmarkRequest,
+} from '../shared/commute-audio';
 import { isRecord, isUlid } from '../shared/safe-values';
 import { confirmsPaperSubmission, type PaperReceipt, type PaperSubmission } from '../workbook-submission';
 import { notifyQueueChanged, openClientDb, queueChanged, transactStore, withClientLock } from './client-store';
@@ -46,7 +48,7 @@ export type OutboxSummary = {
   readonly paperIds: readonly string[]; readonly packKeys: readonly string[];
 };
 export type OutboxReplayEvent =
-  | { readonly kind: 'replayed'; readonly commandKind: 'commute-bookmark'; readonly requestId: string; readonly saved: boolean }
+  | { readonly kind: 'replayed'; readonly commandKind: 'commute-bookmark'; readonly queueId: string; readonly result: BookmarkResult }
   | { readonly kind: 'replayed'; readonly commandKind: 'paper'; readonly requestId: string; readonly paperId: string; readonly receipt: Record<string, unknown> }
   | {
       readonly kind: 'replayed'; readonly commandKind: 'today-pack'; readonly requestId: string;
@@ -164,11 +166,12 @@ export async function enqueue(command: Exclude<PendingCommand, { kind: 'practice
   if (frozen && (frozen.requestId !== command.id || frozen.deletionWatermark !== deletionWatermark)) {
     throw new Error('这次交卷与原来的记录不一致，请重新核对。');
   }
+  const id = command.kind === 'commute-bookmark' ? bookmarkQueueId(command.payload) : command.id;
   try {
-    await transactStore('outbox', 'readwrite', store => store.add({ ...command, deletionWatermark }));
+    await transactStore('outbox', 'readwrite', store => store.add({ ...command, id, deletionWatermark }));
   } catch (error) {
     if (!((error instanceof DOMException || error instanceof Error) && error.name === 'ConstraintError')) throw error;
-    const existing = await transactStore<OutboxRow | undefined>('outbox', 'readonly', store => store.index('id').get(command.id));
+    const existing = await transactStore<OutboxRow | undefined>('outbox', 'readonly', store => store.index('id').get(id));
     if (!isDuplicateMatch(existing, command, deletionWatermark)) throw error;
   }
   notifyQueueChanged();
@@ -196,6 +199,29 @@ export async function readOutboxSummary(): Promise<OutboxSummary> {
 export async function discardQueued(position: number, detail?: PaperCaptureReceipt | OutboxReplayEvent): Promise<void> {
   await transactStore('outbox', 'readwrite', store => store.delete(position));
   notifyQueueChanged(detail);
+}
+
+// 回放可能发生在其他页面。队列出队和本机书签状态在同一事务内更新，通知只供已挂载的页面刷新。
+async function finishBookmark(row: Extract<OutboxRow, { kind: 'commute-bookmark' }>, result: BookmarkResult) {
+  const db = await openClientDb();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(['outbox', 'kv'], 'readwrite');
+      const store = tx.objectStore('kv');
+      const { commute, deletionWatermark } = row.payload;
+      const cached = store.get(commuteBookmarksKey(commute.timeZone, deletionWatermark));
+      cached.onsuccess = () => {
+        const entry = cached.result;
+        if (entry?.deletionWatermark === deletionWatermark && Array.isArray(entry.value) && entry.value.every(isRecord)) {
+          store.put({ ...entry, value: settleBookmarks(entry.value, row.id, result), updatedAt: Date.now() });
+        }
+      };
+      tx.objectStore('outbox').delete(row.position);
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+    });
+  } finally { db.close(); }
+  notifyQueueChanged({ kind: 'replayed', commandKind: row.kind, queueId: row.id, result } satisfies OutboxReplayEvent);
 }
 
 function bodyFor(row: Exclude<OutboxRow, { kind: 'practice' }>, effectiveWatermark: string): { path: string; init: RequestInit } {
@@ -336,8 +362,8 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
           return { ...result, reason: '还不能确认这项内容是否已过期。' };
         }
         if (response.status === 410) {
-          await discardQueued(row.position, row.kind === 'commute-bookmark'
-            ? { kind: 'replayed', commandKind: row.kind, requestId: row.id, saved: false } : undefined);
+          if (row.kind === 'commute-bookmark') await finishBookmark(row, 'expired');
+          else await discardQueued(row.position);
           result.removed++;
           continue;
         }
@@ -353,7 +379,8 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
             ...(entityIds.length ? { entityIds } : {}),
           };
           await appendFailedOutboxItem(item, lifecycle.watermark);
-          await discardQueued(row.position);
+          if (row.kind === 'commute-bookmark') await finishBookmark(row, 'rejected');
+          else await discardQueued(row.position);
           failedItems.push(item);
           result.failed = failedItems.length;
           result.failedItems = failedItems;
@@ -370,8 +397,8 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
         await discardQueued(row.position, capture);
         result.paperCaptures = (result.paperCaptures ?? 0) + 1;
       } else if (row.kind === 'commute-bookmark') {
-        if (!confirmsBookmark(receipt, row.id)) return { ...result, reason: '书签保存结果待核对，待发命令已保留。' };
-        await discardQueued(row.position, { kind: 'replayed', commandKind: row.kind, requestId: row.id, saved: true });
+        if (!confirmsBookmark(receipt, row.payload.requestId)) return { ...result, reason: '书签保存结果待核对，待发命令已保留。' };
+        await finishBookmark(row, 'saved');
       } else {
         if (!isReceiptValid(row, receipt)) return { ...result, reason: '提交结果待核对，待发命令已保留。' };
         const replayDetail: OutboxReplayEvent | undefined = row.kind === 'paper' && receipt

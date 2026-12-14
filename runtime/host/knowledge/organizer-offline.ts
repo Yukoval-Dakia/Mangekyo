@@ -98,6 +98,7 @@ export function openOrganizerReview(
         });
         return {
           ...offline, mistakeCrystals: gathered.c5Signals.mistakeCrystals,
+          examConceptIds: gathered.reviewConcepts?.map(c => c.conceptId) ?? [],
           examTaperTopics: projectOfflineExamTopics(exam, graphSources, signals.refusedTopics, gathered),
         };
       } catch (error) {
@@ -111,16 +112,23 @@ export function openOrganizerReview(
     const context = await offlineContext(params, at)(tx, check);
     const audio = buildCommuteAudioBriefing(context);
     const watermark = await deletionWatermark(tx);
-    const sources = audio.segments.flatMap(s => [s.sourceFactId, s.conceptId].filter((id): id is string => !!id));
-    const epochs = new Map<string, string>((await listFactsStatus(tx, sources)).map(row => [row.id, row.accessEpoch]));
+    // 期次由整期的选材决定。撤权再授权后，即使段落文字恢复，也不能接受旧缓存。
+    const sources = new Set<string>([
+      ...context.weakTopics.map(t => t.id),
+      ...context.mistakeCrystals.flatMap(c => [c.factId, c.conceptId ?? '']),
+      ...('examConceptIds' in context ? context.examConceptIds : []),
+    ]);
+    sources.delete('');
+    const statuses = await listFactsStatus(tx, [...sources]);
+    const epochs = new Map<string, string>(statuses.map(row => [row.id, row.accessEpoch]));
+    const authority = stableId('commute-sources', context.goal?.id ?? '', context.goal?.epoch ?? '',
+      ...[...sources].sort().flatMap(id => [id, epochs.get(id) ?? '']));
     const bookmarks = Object.fromEntries(audio.segments.map(segment => {
-      const { segmentId, title, spokenText, sourceFactId, conceptId } = segment;
+      const { segmentId, title, spokenText } = segment;
       const requestId = 'commute_' + stableId('bookmark', tx.learner, watermark, audio.version, segmentId);
-      const goal = segment.kind === 'intro' ? context.goal : undefined;
-      const source = sourceFactId ?? conceptId ?? goal?.id ?? '';
-      // 正文只用于复核缓存和当前投影是否一致，不参与命令身份。开场的时段问候可以变化。
-      const basis = stableId('commute-basis', requestId, source, epochs.get(source) ?? goal?.epoch ?? '',
-        title, segment.kind === 'intro' ? context.goalText ?? '' : spokenText);
+      // 正文和授权只用于复核缓存，不改变同段笔记的身份。开场的时段问候可以变化。
+      const basis = stableId('commute-basis', requestId, authority, title,
+        segment.kind === 'intro' ? context.goalText ?? '' : spokenText);
       const commute = { segmentId, timeZone: context.timeZone, at, basis };
       return [segmentId, { requestId, deletionWatermark: watermark, commute }];
     }));

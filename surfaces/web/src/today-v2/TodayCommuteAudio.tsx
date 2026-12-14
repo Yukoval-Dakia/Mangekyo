@@ -6,7 +6,8 @@ import { readGuardedValue, subscribeQueueChanged, writeGuardedValue } from '../o
 import { enqueue, type OutboxReplayEvent } from '../offline/offline-outbox';
 import { cloudAudioPlayer, offlineCommuteExpiry, saveOfflineCommute } from '../shared/cloud-tts';
 import {
-  commuteClips, confirmsBookmark, withoutPersonalReveal, type CommuteBookmarkRequest, type CommuteClip, type CommuteMode,
+  bookmarkQueueId, commuteBookmarksKey, commuteClips, confirmsBookmark, settleBookmarks, withoutPersonalReveal,
+  type CommuteBookmark, type CommuteBookmarkRequest, type CommuteClip, type CommuteMode,
 } from '../shared/commute-audio';
 import { Banner, Button, Chip, Disclosure, SurfaceCard } from '../ui';
 import type { CommuteAudioBriefing, PocketCheatSheetData } from './today-types';
@@ -15,10 +16,6 @@ const MODE_KEY = 'mangekyo:commute-mode';
 const SPEED_KEY = 'mangekyo:commute-speed';
 const COMMUTE_SPEEDS = [1, 1.25, 1.5] as const;
 type CommuteSpeed = (typeof COMMUTE_SPEEDS)[number];
-type CommuteBookmark = {
-  readonly segmentId: string; readonly title: string; readonly savedAt: string;
-  readonly requestId?: string; readonly spokenText: string; readonly persisted?: 'saved' | 'queued' | undefined;
-};
 export type TtsNotice = { text: string; unconfigured: boolean };
 export type CommuteBookmarkReceipt = { readonly status: 'saved' | 'queued'; readonly title: string; readonly noteId?: string | undefined };
 
@@ -92,7 +89,7 @@ export function TodayCommuteAudio({
   const [bookmarkToast, setBookmarkToast] = useState('');
   const [ttsNotice, setTtsNotice] = useState<TtsNotice>({ text: '', unconfigured: false });
 
-  const bookmarksKey = `commute-bookmarks:${timeZone}:${generation}`;
+  const bookmarksKey = commuteBookmarksKey(timeZone, generation);
   const briefingKey = `commute-briefing:${timeZone}:${generation}`;
   const cacheBriefing = (data: CommuteAudioBriefing) =>
     writeGuardedValue(briefingKey, { ...data, segments: data.segments.map(withoutPersonalReveal) }, generation);
@@ -134,12 +131,12 @@ export function TodayCommuteAudio({
 
   useEffect(() => subscribeQueueChanged(detail => {
     const event = detail as OutboxReplayEvent | null;
-    if (event?.commandKind !== 'commute-bookmark' || !bookmarks.some(b => b.requestId === event.requestId)) return;
-    updateBookmarks(prev => event.saved
-      ? prev.map(b => b.requestId === event.requestId ? { ...b, persisted: 'saved' } : b)
-      : prev.filter(b => b.requestId !== event.requestId));
-    setBookmarkToast(event.saved ? '通勤书签已同步到整理夹。' : '这段串讲已失效，请重新打开。');
-  }), [bookmarks, updateBookmarks]);
+    if (event?.commandKind !== 'commute-bookmark') return;
+    if (!bookmarks.some(b => b.queueId === event.queueId && b.persisted === 'queued')) return;
+    setBookmarks(prev => settleBookmarks(prev, event.queueId, event.result));
+    setBookmarkToast(event.result === 'saved' ? '通勤书签已同步到整理夹。'
+      : event.result === 'expired' ? '这段串讲已失效，请重新打开。' : '这段串讲未能存入整理夹，请重新打开后再试。');
+  }), [bookmarks]);
 
   const stopSpeech = useCallback(() => {
     playSequence.current += 1;
@@ -163,10 +160,10 @@ export function TodayCommuteAudio({
       void persistCommuteBookmark(segment, request, offline)
         .then(receipt => {
           if (!request || observedDeletionWatermark() !== generation) return;
-          const { requestId } = request;
+          const queueId = bookmarkQueueId(request);
           updateBookmarks(prev => {
-            if (receipt.status === 'queued' && prev.some(b => b.requestId === requestId && b.persisted === 'saved')) return prev;
-            const item = { requestId, segmentId, title, savedAt, spokenText, persisted: receipt.status };
+            if (receipt.status === 'queued' && prev.some(b => b.queueId === queueId && b.persisted === 'saved')) return prev;
+            const item = { queueId, segmentId, title, savedAt, spokenText, persisted: receipt.status };
             return [item, ...prev.filter(b => b.segmentId !== segmentId)].slice(0, 12);
           });
           setBookmarkToast(

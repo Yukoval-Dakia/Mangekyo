@@ -2,6 +2,7 @@
 import { IDBFactory } from 'fake-indexeddb';
 import { act } from 'react';
 import { latestKey, watermarkHeader } from '../deletion-watermark';
+import { readGuardedValue } from '../offline/client-store';
 import { readOutboxSummary, synchronizeQueue } from '../offline-queue';
 import { cloudAudioPlayer } from '../shared/cloud-tts';
 import { persistCommuteBookmark, TodayCommuteAudio } from './TodayCommuteAudio';
@@ -11,7 +12,7 @@ import { CloudTtsSettings } from '../CloudTtsSettings.tsx';
 import ttsSource from '../CloudTtsSettings.tsx?raw';
 import { EmptyIcebreaker } from '../onboarding/EmptyIcebreaker.tsx';
 import icebreakerSource from '../onboarding/EmptyIcebreaker.tsx?raw';
-import { commuteClips, withoutPersonalReveal } from '../shared/commute-audio';
+import { commuteBookmarksKey, commuteClips, withoutPersonalReveal } from '../shared/commute-audio';
 import { ExamTaperSection } from './ExamTaperToday.tsx';
 import { resolveTodayAuthoringTarget, TodaySurface } from './TodaySurface.tsx';
 import type { ActiveRoom, TodayCandidate, TodayPlanV2 } from './today-types.ts';
@@ -387,7 +388,7 @@ it('MAN-352 离线建档按本地日历提交考试和休息日，云端语音�
 
 it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请求，旧代次不发出', async () => {
   const segments = ['opening', 'second', 'third'].map(segmentId => ({ segmentId, title: segmentId, spokenText: '相同内容' }));
-  const request = { requestId: 'commute_' + PAPER_ID, deletionWatermark: '2',
+  const request = { requestId: 'commute_' + 'A'.repeat(26), deletionWatermark: '2',
     commute: { segmentId: 'third', timeZone: 'UTC', at: new Date().toISOString(), basis: CONCEPT_ID } };
   const audio = { version: 'commute-audio@2', segments, bookmarks: { third: request }, mediaSession: {} };
   let watermark = '2', status = 200;
@@ -396,8 +397,10 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
     const headers = { [watermarkHeader]: watermark };
     if (path === '/api/lifecycle') return Response.json({ watermark, tombstones: [] }, { headers });
     expect(path).toBe('/api/organizer/notes');
-    saves.push(JSON.parse(String(init.body)));
-    if (saves.length === 1) throw new TypeError('lost response');
+    const body = JSON.parse(String(init.body));
+    saves.push(body);
+    if (saves.length === 1 || status === 0) throw new TypeError('lost response');
+    if (body.commute.basis === 'expired') return Response.json({}, { status: 410, headers });
     return Response.json({ requestId: request.requestId, id: CONCEPT_ID, rev: 1 }, { status, headers });
   };
   vi.stubGlobal('indexedDB', new IDBFactory());
@@ -424,11 +427,31 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
     await act(async () => { expect(await synchronizeQueue()).toMatchObject({ sent: 1 }); });
     await offline();
     await act(async () => { expect(await synchronizeQueue()).toMatchObject({ sent: 1 }); });
+    expect(saves).toEqual(Array(5).fill(request));
+    const chip = () => view.container.querySelector('.tv2-copilot-form .tv2-focus-chips button:last-child');
+    const cached = () => readGuardedValue(commuteBookmarksKey('UTC', '2'), '2');
+    const stale = { ...request, commute: { ...request.commute, basis: 'expired' } };
+    await persistCommuteBookmark(segments[2]!, stale, true);
+    await offline();
+    expect(await readOutboxSummary()).toMatchObject({ total: 2 });
+    await act(async () => { expect(await synchronizeQueue()).toMatchObject({ sent: 1, removed: 1 }); });
+    expect(chip()).toBeTruthy();
+    expect(await cached()).toMatchObject([{ persisted: 'saved' }]);
+    await clickElement(chip()!);
+    for (const reason of [403, 400]) {
+      status = 0;
+      await clickElement(button);
+      await vi.waitFor(() => expect(chip()).toBeTruthy());
+      expect(await cached()).toMatchObject([{ persisted: 'queued' }]);
+      status = reason;
+      await act(async () => { expect(await synchronizeQueue()).toMatchObject({ sent: 0, failed: 1 }); });
+      expect(chip()).toBeNull();
+      expect(await cached()).toEqual([]);
+    }
     await offline();
     watermark = '3';
     expect(await synchronizeQueue()).toMatchObject({ sent: 0, removed: 1 });
     await expect(offline()).rejects.toThrow();
-    expect(saves).toEqual(Array(5).fill(request));
   } finally {
     await view.unmount();
     play.mockRestore();

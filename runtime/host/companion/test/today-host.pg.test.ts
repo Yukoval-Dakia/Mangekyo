@@ -376,13 +376,22 @@ studioPgTest('MAN-390 串讲段在重试、刷新和并发下只建一份笔记�
     expect(fresh.requestId).not.toBe(request.requestId);
     expect((await save(fresh)).status).toBe(200);
     const concept = stableId('concept-390');
-    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, concept,
-      'activity.workspaceEntry', { kind: 'concept', title: '主题', body: '主题', basis: [], tags: [], links: [] }, ['storage', 'teaching'])));
+    for (const title of ['另一主题', '主题']) {
+      const id = title === '主题' ? concept : stableId('other-390');
+      await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, id,
+        'activity.workspaceEntry', { kind: 'concept', title, body: title, basis: [], tags: [], links: [] }, ['storage', 'teaching'])));
+    }
     const lesson = await audio(), topic = lesson.bookmarks[lesson.segments.find(s => s.conceptId === concept)!.segmentId]!;
-    await mutateFactAccess(db, concept, { purpose: ['storage'], bumpEpoch: true });
-    expect((await save(topic)).status).toBe(410);
-    await mutateFactAccess(db, concept, { purpose: ['storage', 'teaching'], bumpEpoch: true });
-    expect((await save(topic)).status).toBe(410);
-    expect(await facts()).toHaveLength(3);
+    expect(lesson.segments.filter(s => s.conceptId)).toHaveLength(2);
+    const savedTopic = await save(topic);
+    expect(savedTopic.status).toBe(200);
+    for (const purpose of [['storage'], ['storage', 'teaching']] as const) {
+      await mutateFactAccess(db, concept, { purpose: [...purpose], bumpEpoch: true });
+      for (const old of Object.values(lesson.bookmarks)) expect((await save(old)).status).toBe(410);
+    }
+    const renewed = (await audio()).bookmarks[topic.commute.segmentId]!;
+    expect(renewed.commute.basis).not.toBe(topic.commute.basis);
+    expect(await save(renewed)).toEqual(savedTopic);
+    expect(await facts()).toHaveLength(4);
   } finally { await close(); }
 });
