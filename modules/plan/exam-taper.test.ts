@@ -1,8 +1,9 @@
 import { expect, it } from 'vitest';
 import { projectPendingCorrectionCandidates } from './views/today.ts';
+import { mergeStableTopics, projectOfflineExamTopics } from './views/organizer-slice.ts';
 import { resolveCampaignState } from './views/campaign-and-micro.ts';
 import { buildSteadyStateNote } from './views/transfer-bridge.ts';
-import { deriveExamTaper, projectExamReview } from './views/exam-taper.ts';
+import { deriveExamTaper, projectExamReview, stableExamAssetTopics } from './views/exam-taper.ts';
 import type { PlanRule } from './views/rules.ts';
 import { planToday } from './derivers/today/schedule.ts';
 import type { PlanCandidate } from './views/today.ts';
@@ -84,7 +85,7 @@ it.each(['partial', 'incorrect'] as const)('MAN-280 考前三天只投影获准�
   const review = projectExamReview(policy, pending, ['电场'], graph, [attempt]);
   expect(review.pocketTopics).toEqual([topic]);
   const note = buildSteadyStateNote(review)!;
-  expect(note.lines[1]).toContain('留神盘：' + topic);
+  expect(note.lines[1]).toContain(topic);
   expect(note.lines[2]).not.toContain(topic);
   expect(note.lines.join('')).not.toMatch(/电场|电解|模拟卷/);
   const corrected = projectPendingCorrectionCandidates([{ ...source, items: [{ ...source.items[0]!, corrected: true }] }]);
@@ -92,4 +93,45 @@ it.each(['partial', 'incorrect'] as const)('MAN-280 考前三天只投影获准�
   for (const mismatch of [{ itemId: 'other' }, { exposure: 'exposed' }, { submission: { id: 'a', rev: 2 } }]) {
     expect(projectExamReview(policy, pending, ['电场'], graph, [{ ...attempt, ...mismatch }]).pocketTopics).toEqual([]);
   }
+});
+
+it('MAN-378 复学时独立作答仍不足以判断的内容和未测内容均不进入稳固或薄弱项', () => {
+  const concepts = [
+    { conceptId: 's', title: '相似', subject: '几何', state: 'observed', condition: 'steady' },
+    { conceptId: 'w', title: '平行', state: 'observed', condition: 'shaky' },
+    { conceptId: 'i', title: '旋转', state: 'observed' },
+    { conceptId: 'u', title: '对称', state: 'unknown' },
+  ] as const;
+  expect(buildSteadyStateNote({ reentry: true, concepts: [] })).toBeNull();
+  const quietTopics = mergeStableTopics(['相似'], ['几何 · 相似', '平行', '旋转', '对称', '全等', ' '], [], concepts);
+  expect(quietTopics).toEqual(['相似', '全等']);
+  expect(mergeStableTopics(['相似'], [], ['几何 · 相似'], concepts)).toEqual([]);
+  expect(buildSteadyStateNote({ concepts, pocketTopics: ['几何 · 相似'] })!.lines[0]).toBe('');
+  const note = (titles: string[]) => buildSteadyStateNote({ concepts, pocketTopics: [], quietTopics: titles })!;
+  expect(note(quietTopics).lines[0]).toContain('全等');
+  expect(note([]).lines[0]).toBe('');
+  const { lines } = buildSteadyStateNote({ reentry: true, concepts, pocketTopics: [] })!;
+  expect(lines.map(line => concepts.filter(c => line.includes(c.title)).map(c => c.conceptId)))
+    .toEqual([['s'], ['w'], ['i', 'u']]);
+});
+
+it('MAN-378 同名主题按学科区分，薄弱项不覆盖另一学科的稳固项', () => {
+  const policy = { ...deriveExamTaper(rules, '2026-12-07')!, scope: [] };
+  const math = { conceptId: 'm', title: '函数', subject: '数学', state: 'observed', condition: 'steady' } as const;
+  const code = { ...math, conceptId: 'c', subject: '编程' };
+  const concepts = [math, { ...code, condition: 'shaky' }] as const;
+  const { pocketTopics } = projectExamReview(policy, [], [], concepts, []);
+  const subjects = ['数学 · 函数', '编程 · 函数'];
+  expect(pocketTopics).toEqual([subjects[1]]);
+  const assets = stableExamAssetTopics(policy, concepts.map(c => ({ ...c, masteryLevel: 'solid', retrievability: 1 })));
+  expect(mergeStableTopics(assets, [], pocketTopics, concepts)).toEqual([subjects[0]]);
+  expect(mergeStableTopics([], subjects, [], [math, code])).toEqual(subjects);
+});
+
+it('MAN-378 打印版的备用防雷主题不重复列为稳固项', () => {
+  const policy = deriveExamTaper(rules, '2026-12-07')!;
+  const result = projectOfflineExamTopics({ policy, fallback: ['力学'] }, [], [], {
+    input: { candidates: [], examPocketTopics: [] }, stableExamTopics: ['力学'],
+  });
+  expect(result).toEqual({ pocketTopics: ['力学'], stableTopics: [] });
 });

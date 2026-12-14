@@ -21,7 +21,7 @@
   }
 
   /* 共享网格与行布局 */
-  .tv2-focus { display: grid; gap: 14px; min-width: 0; }
+  .tv2-focus { display: grid; gap: 14px; min-width: 0; overflow-wrap: anywhere; }
   .tv2-copilot, .tv2-copilot-body { display: grid; gap: 12px; min-width: 0; }
   .tv2-section, .tv2-signoff, .tv2-friction, .tv2-reentry-quiet, .tv2-commute-player { display: grid; gap: 10px; min-width: 0; }
   .tv2-copilot-form, .tv2-copilot-receipt, .tv2-arrangement, .tv2-hook-list, .tv2-commute-segments { display: grid; gap: 8px; }

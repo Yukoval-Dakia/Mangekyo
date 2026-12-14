@@ -4,11 +4,11 @@ import { bindDeletionWatermark, observedDeletionWatermark } from '../deletion-wa
 import { cloudAudioPlayer } from '../shared/cloud-tts';
 import { Button, SurfaceCard } from '../ui';
 import { handleSpaNavigation } from './shared';
-import { formatDayLabel, type TodayExamTaper } from './today-types';
+import { formatDayLabel, type TodayExamTaper, type TodayPlanV2 } from './today-types';
 
 export type ExamTaperCardData = Omit<TodayExamTaper, 'reviews'> & {
   readonly reviews: readonly { readonly title: string; readonly href: string }[];
-  readonly steadyStateNote?: { readonly lines: readonly [string, string, string] } | undefined;
+  readonly steadyStateNote?: TodayPlanV2['steadyStateNote'];
 };
 export type PocketCardMarkPayload = { readonly code: string; readonly topic: string; readonly mark: 'checked' | 'flagged' };
 export type PocketReconcileReceipt = {
@@ -30,8 +30,11 @@ const REMINDERS = [
 ];
 const STAGES = { steady: '考前轻松复习', quiet: '考前安静回看', exam_day: '考试日 · 放松一下' };
 
-export function SteadyStateNoteLines({ note }: { readonly note: { readonly lines: readonly [string, string, string] } | null | undefined }) {
-  return !note ? null : <ul className="tv2-steady-note" aria-label="稳盘参考">{note.lines.map(line => <li key={line}>{line}</li>)}</ul>;
+export function SteadyStateNoteLines({ note, quiet = false }: { note: TodayPlanV2['steadyStateNote']; quiet?: boolean }) {
+  if (!note) return null;
+  const [, , pending] = note.lines;
+  const lines = (quiet ? [pending] : note.lines).filter(line => line.trim());
+  return lines.length ? <ul className="tv2-steady-note" aria-label="稳盘参考">{lines.map(line => <li key={line}>{line}</li>)}</ul> : null;
 }
 
 export function verbalizeRecapForTts(raw: string): string {
@@ -64,7 +67,8 @@ export function ExamTaperCard({ data, onNavigate }: { readonly data: ExamTaperCa
   const stopTimer = useRef<number | undefined>(undefined);
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const notes = data.pocketNotes ?? [];
-  const recap = [...data.stableTopics.map(topic => `用自己的话回想一个你已经掌握的要点：${topic}。`), ...data.pocketTopics];
+  const stable = data.stableTopics.filter(topic => topic.trim() && !data.pocketTopics.includes(topic.trim()));
+  const recap = [...stable.map(topic => `用自己的话回想一个你已经掌握的要点：${topic}。`), ...data.pocketTopics];
 
   useEffect(() => () => { window.clearTimeout(stopTimer.current); cloudAudioPlayer.stop(); }, []);
 
@@ -130,7 +134,7 @@ export function ExamTaperCard({ data, onNavigate }: { readonly data: ExamTaperCa
         <h2>{STAGES[data.stage]}</h2>
         <p className="tv2-focus-why">{formatDayLabel(data.date)}{data.title && ` · ${data.title}`}</p>
         {data.longBreakReentry && <p className="tv2-focus-why">欢迎回来，从上次停下的地方慢慢接上就好，不用赶进度。</p>}
-        <SteadyStateNoteLines note={data.steadyStateNote} />
+        <SteadyStateNoteLines note={data.steadyStateNote} quiet={data.stage === 'quiet'} />
         {data.stage === 'exam_day' && <ol>{REMINDERS.map(text => <li key={text}>{text}</li>)}</ol>}
         {data.stage === 'steady' && (
           data.reviews.length
@@ -141,10 +145,12 @@ export function ExamTaperCard({ data, onNavigate }: { readonly data: ExamTaperCa
         )}
         {data.stage === 'quiet' && (
           <>
-            <h3>已经掌握的内容</h3>
-            {data.stableTopics.length
-              ? <ul>{data.stableTopics.map(t => <li key={t}>{t}</li>)}</ul>
-              : <p className="tv2-focus-why">{notes.length ? '可以只回看下面这张卡。' : '今天可以安心休息了。'}</p>}
+            {stable.length ? (
+              <>
+                <h3>已经掌握的内容</h3>
+                <ul>{stable.map(t => <li key={t}>{t}</li>)}</ul>
+              </>
+            ) : <p className="tv2-focus-why">{notes.length ? '可以只回看下面这张卡。' : '今天可以安心休息了。'}</p>}
             {recap.length > 0 && (
               <details>
                 <summary>5 分钟口语串讲</summary>
@@ -157,7 +163,7 @@ export function ExamTaperCard({ data, onNavigate }: { readonly data: ExamTaperCa
           </>
         )}
       </SurfaceCard>
-      {data.stage !== 'exam_day' && (
+      {(data.stage === 'steady' || (data.stage === 'quiet' && notes.length > 0)) && (
         <SurfaceCard as="section" tone="lowest" className="tv2-focus">
           <h2>考前口袋防雷卡</h2>
           {notes.length > 0

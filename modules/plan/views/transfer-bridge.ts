@@ -173,13 +173,30 @@ export function selectTransitionPrimer(input: TransitionPrimerInput): Transition
 }
 
 export type SteadyStateConcept = {
+  readonly subject?: string;
   readonly conceptId: string;
   readonly title: string;
   readonly state: 'observed' | 'prior_belief' | 'unknown';
   readonly condition?: 'steady' | 'shaky';
 };
-export type SteadyStateNote = { readonly lines: readonly [string, string, string] };
-const names = (items: readonly SteadyStateConcept[]) => items.map(item => item.title.trim()).filter(Boolean).slice(0, 3).join('、');
+// Preserve the three slots for existing /today readers. Empty strings mean no evidence for that group.
+export type SteadyStateNote = { readonly lines: readonly [steady: string, watch: string, pending: string] };
+type Topic = Pick<SteadyStateConcept, 'title' | 'subject'>;
+const qualified = (t: Topic) => t.subject ? `${t.subject.trim()} · ${t.title.trim()}` : t.title.trim();
+
+/** Only shorten a graph label if its bare title identifies one subject in this review. */
+export function reviewTopicLabels(concepts: readonly Topic[]) {
+  const titles = Map.groupBy(concepts, c => c.title.trim());
+  const aliases = new Map<string, string>();
+  for (const [title, group] of titles) {
+    const label = qualified(group[0]!);
+    if (!titles.has(label) && group.every(c => qualified(c) === label)) aliases.set(label, title);
+  }
+  return (topic: Topic | string) => {
+    const label = typeof topic === 'string' ? topic.trim() : qualified(topic);
+    return aliases.get(label) ?? label;
+  };
+}
 
 /** Calm three-state language: observed steady, observed shaky, and honestly unclassified/unobserved. */
 export function buildSteadyStateNote(input: {
@@ -187,18 +204,31 @@ export function buildSteadyStateNote(input: {
   readonly reentry?: boolean;
   readonly concepts: readonly SteadyStateConcept[];
   readonly pocketTopics?: readonly string[];
+  readonly quietTopics?: readonly string[];
 }): SteadyStateNote | null {
   if (!input.pocketTopics && input.campaignPhase !== 'shield' && input.reentry !== true) return null;
-  const others = input.concepts.filter(concept => !input.pocketTopics?.includes(concept.title.trim()));
-  const steady = others.filter(concept => concept.state === 'observed' && concept.condition === 'steady');
-  const watch = input.pocketTopics?.join('、') ??
+  const label = reviewTopicLabels(input.concepts);
+  const names = (items: readonly SteadyStateConcept[]) => items.map(label).filter(Boolean).slice(0, 3).join('、');
+  const pocket = new Set(input.pocketTopics?.map(label));
+  const others = input.concepts.filter(concept => !pocket.has(label(concept)));
+  // On the last day the exam list also drives the spoken recap. Never infer a different list from the general note.
+  const steady = input.quietTopics?.join('、') ??
+    names(others.filter(concept => concept.state === 'observed' && concept.condition === 'steady'));
+  const watch = input.pocketTopics?.join('、') ||
     names(others.filter(concept => concept.state === 'observed' && concept.condition === 'shaky'));
-  const unclassified = others.filter(concept => concept.condition === undefined);
+  const unclassified = others.filter(c => c.title.trim() && (c.state !== 'observed' || !c.condition)).slice(0, 3);
+  const uncertain = names(unclassified.filter(c => c.state !== 'unknown'));
+  const untested = names(unclassified.filter(c => c.state === 'unknown'));
+  const pending = [
+    uncertain && `${uncertain}的测评依据还不够`,
+    untested && `${untested}还没有独立测评结果`,
+  ].filter(Boolean).join('，');
+  if (!steady && !watch && !pending) return null;
   return {
     lines: [
-      names(steady) ? `稳拿盘：${names(steady)}；只安静回看已经稳定的内容。` : '稳拿盘：暂无已观测的稳固项，不硬凑。',
-      watch ? `留神盘：${watch}；轻轻留神，不临时加题。` : '留神盘：今天没有特别需要留神的地方，安心休息就好。',
-      names(unclassified) ? `未摸底暂不瞎猜：${names(unclassified)}；不估分，也不假装有把握。` : '未摸底暂不瞎猜：其余没有独立观测的内容，保持未知。',
+      steady && `掌握得比较稳的有：${steady}。`,
+      watch && `留神盘：${watch}。`,
+      pending && `${pending}，暂不估分。`,
     ],
   };
 }

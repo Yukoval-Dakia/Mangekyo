@@ -192,7 +192,7 @@ export type TodayPlanV2 = {
   resting: boolean;
   paused?: boolean;
   reentryPlan?: TodayReentryPlan | null;
-  steadyStateNote?: { readonly lines: readonly [string, string, string] } | null;
+  steadyStateNote?: { readonly lines: readonly [steady: string, watch: string, pending: string] } | null;
   shadowWarmup?: { readonly href: string };
   roamMode?: TodayRoamMode;
   rollingLoad?: TodayRollingLoad | null;

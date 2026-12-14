@@ -58,8 +58,19 @@ import {
 export { openRelationReview, openWorkspaceRelation, type OpenedRelationSource } from './organizer-relations.ts';
 export { readVocabSchedules, projectOrganizerCandidatesForDay } from './organizer-planning.ts';
 
-const steadyStateCondition = (status: string): SteadyStateConcept['condition'] =>
-  status === 'steady' || status === 'solid' ? 'steady' : normalizeWeaknessStatus(status) ? 'shaky' : undefined;
+export function examPocketNotes(input: Parameters<typeof buildPocketCheatSheetData>[0]) {
+  const [crystals, , review] = buildPocketCheatSheetData(input).panels;
+  return [...review.items.filter(i => i.tag === '考前防雷'), ...crystals.items].slice(0, 3);
+}
+
+export function reviewEvidence(reading?: { independentCount: number; status: string }): Pick<SteadyStateConcept, 'state' | 'condition'> {
+  if (!reading?.independentCount) return { state: 'unknown' };
+  const { status } = reading;
+  if (status === 'steady' || status === 'solid') return { state: 'observed', condition: 'steady' };
+  if (normalizeWeaknessStatus(status)) return { state: 'observed', condition: 'shaky' };
+  return { state: 'observed' };
+}
+
 const recallTopic: Readonly<Record<PlanCandidate['kind'], string>> = {
   review: '复习巩固', probe: '诊断练习', counterexample: '反例辨析',
   exam: '试卷复盘', recovery: '薄弱点补救', lesson: '新课预习',
@@ -189,7 +200,7 @@ export function openOrganizer(
     let c5Signals!: TodayC5Signals;
     let recallMeta: Pick<RecallPacket, 'receipt' | 'degraded' | 'omissions'> | undefined;
     let stableExamTopics: readonly string[] = [];
-    let steadyStateNote: ReturnType<typeof buildSteadyStateNote> = null;
+    let reviewConcepts: readonly SteadyStateConcept[] | undefined;
     let graphSources!: ReturnType<typeof collectGraphConceptSources>;
     const day = dayOf(restSettings.now);
     const planning = openPlanningDay(host, tx, flow, settings, {
@@ -250,12 +261,8 @@ export function openOrganizer(
         const available = snapshot.graph.nodes.filter(node => node.entityKind === 'concept' && !held.has(node.id));
         const concepts = available.map(({ id, title, discipline }) => {
           const reading = snapshot.mastery.get(id);
-          const condition = reading?.independentCount ? steadyStateCondition(reading.status) : undefined;
           const subject = subjects.get(id) ?? discipline;
-          const concept = { conceptId: id, title, ...(subject ? { subject } : {}) };
-          return condition
-            ? { ...concept, state: 'observed' as const, condition }
-            : { ...concept, state: 'unknown' as const };
+          return { conceptId: id, title, ...(subject ? { subject } : {}), ...reviewEvidence(reading) };
         });
         const visibleAttempts = snapshot.attempts.filter(a => !held.has(a.submission.id) && !held.has(a.conceptId));
         const review = reviewWindow && projectExamReview(
@@ -266,10 +273,7 @@ export function openOrganizer(
           const titles = new Map(review.concepts.filter(c => teachingConcept(flowSnap, c.conceptId)).map(c => [c.conceptId, c.title]));
           examCrystals = await examMisconceptions(tx, review.concepts.map(c => c.conceptId), check, titles);
         }
-        if (!offline) steadyStateNote = buildSteadyStateNote({
-          campaignPhase, reentry, concepts: review?.concepts ?? concepts,
-          ...(review ? { pocketTopics: review.pocketTopics } : {}),
-        });
+        reviewConcepts = review?.concepts ?? concepts;
       }
       const mistakeCrystals = examCrystals ?? await dailyMistakeCrystals(tx, check, c5Signals, flow, graphSources, paused);
       c5Signals = { ...c5Signals, mistakeCrystals };
@@ -314,7 +318,7 @@ export function openOrganizer(
     const input = gathered.plan.data as Parameters<typeof planTodayDeriver.derive>[0];
     return {
       input, stableExamTopics, goal: goal as Goal | null, paused, rawMode, hostView, c5Signals, rules, alignment,
-      steadyStateNote: steadyStateNote as ReturnType<typeof buildSteadyStateNote>,
+      reviewConcepts,
       tomorrowTarget, ...planning.results(),
       assembled, recallMeta,
     };
@@ -353,7 +357,7 @@ export function openOrganizer(
       host.readGuarded(async (tx, check) => {
         const restSettings = calendar(params);
         const {
-          input, stableExamTopics, steadyStateNote, goal, paused, rawMode, hostView, c5Signals, rules, alignment,
+          input, stableExamTopics, reviewConcepts, goal, paused, rawMode, hostView, c5Signals, rules, alignment,
           tomorrowTarget, tomorrowCandidates, faultMicrocardDrips,
           previousCompletions, returnReceipts, examCorrections, assembled, recallMeta,
         } = await gatherToday(tx, params, restSettings, check);
@@ -365,14 +369,13 @@ export function openOrganizer(
         const scheduled = [...protectedItems, ...items.map(i => i.candidate)];
         const shortlist = new Set(today.shortlist);
         const pocketNotes = taper && taper.stage !== 'exam_day' && !paused && !c5Signals.carePaused
-          ? buildPocketCheatSheetData({ day, mistakeCrystals: c5Signals.mistakeCrystals, examTaperTopics: taper })
-              .panels.flatMap(p => p.items).filter(i => i.tag === '错因结晶' || i.tag === '考前防雷').slice(0, 3)
+          ? examPocketNotes({ day, mistakeCrystals: c5Signals.mistakeCrystals, examTaperTopics: taper })
           : [];
         const examTaper = taper && {
           pocketNotes,
           ...taper,
           ...(reentryPlan.triggered && reentryPlan.inactiveDays >= 14 ? { longBreakReentry: true } : {}),
-          stableTopics: mergeStableTopics(stableExamTopics, taper.stableTopics, taper.pocketTopics),
+          stableTopics: mergeStableTopics(stableExamTopics, taper.stableTopics, taper.pocketTopics, reviewConcepts),
           reviews: taper.stage === 'exam_day' ? [] : scheduled
             .flatMap(c => (c.open && c.state !== 'completed' ? [{ title: c.title, open: c.open }] : [])),
         };
@@ -395,7 +398,11 @@ export function openOrganizer(
           ...(input.rollingLoad ? { rollingLoad: input.rollingLoad } : {}),
           campaignState, asymmetricRecipe,
           reentryPlan: taper ? null : { ...reentryPlan, warmStartAnchor },
-          steadyStateNote,
+          steadyStateNote: reviewConcepts ? buildSteadyStateNote({
+            campaignPhase, reentry, concepts: reviewConcepts,
+            ...(input.examPocketTopics && { pocketTopics: input.examPocketTopics }),
+            ...(examTaper?.stage === 'quiet' && { quietTopics: examTaper.stableTopics }),
+          }) : null,
           ...(shadowWarmup ? { shadowWarmup } : {}),
           asymmetricAllocation: projectTodayTrackAllocation(asymmetricRecipe, scheduled, today.budgetMinutes),
           firstLessonReview: paused || taper || today.resting || input.reducedPressure || input.roamMode

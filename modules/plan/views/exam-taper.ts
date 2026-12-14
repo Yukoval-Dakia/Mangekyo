@@ -2,7 +2,7 @@ import { examScopeTitle } from '@mangekyo/contracts';
 import { matchesC5Refusal } from './today-c5-signals.ts';
 import type { PlanRule } from './rules.ts';
 import type { PlanCandidate } from './today.ts';
-import type { SteadyStateConcept } from './transfer-bridge.ts';
+import { reviewTopicLabels, type SteadyStateConcept } from './transfer-bridge.ts';
 
 const stages = {
   steady: { stage: 'steady', newQuestions: 0, practice: 'old-gaps' },
@@ -48,7 +48,6 @@ export function permitsExamTaperSuggestion(policy: ExamTaperPolicy, candidate: P
     (candidate.pendingCorrection !== undefined || candidate.examPrep?.kind === 'first-aid');
 }
 
-type ExamConcept = SteadyStateConcept & { readonly subject?: string };
 type ExamAttempt = {
   readonly submission: { readonly id: string; readonly rev: number };
   readonly itemId?: string;
@@ -70,12 +69,13 @@ function inScope(policy: ExamTaperPolicy, title: string, subject?: string) {
 /** Only labels from the authorized graph and unresolved items, independent of today's time or input limits. */
 export function projectExamReview(
   policy: ExamTaperPolicy, candidates: readonly PlanCandidate[], refusedTopics: readonly string[],
-  graph: readonly ExamConcept[], attempts: readonly ExamAttempt[],
+  graph: readonly SteadyStateConcept[], attempts: readonly ExamAttempt[],
 ) {
   const refusals = [...refusedTopics, ...refusedTopics.map(examScopeTitle)];
   const concepts = graph.filter(({ title, subject }) =>
     inScope(policy, title, subject) && !matchesC5Refusal({ title, topic: examScopeTitle(subject ?? '') }, refusals));
-  const titles = new Map(concepts.map(c => [c.conceptId, c.title]));
+  const label = reviewTopicLabels(concepts);
+  const titles = new Map(concepts.map(c => [c.conceptId, label(c)]));
   const byAttempt = Map.groupBy(attempts, row => row.submission.id);
   const pending = candidates.flatMap(candidate => {
     const correction = candidate.pendingCorrection;
@@ -89,7 +89,7 @@ export function projectExamReview(
     if (linked.length) return linked.flatMap(row => titles.get(row.conceptId) ?? []);
     return inScope(policy, candidate.topic) ? [examScopeTitle(candidate.topic)] : [];
   });
-  const shaky = concepts.filter(c => c.state === 'observed' && c.condition === 'shaky').map(c => c.title);
+  const shaky = concepts.filter(c => c.state === 'observed' && c.condition === 'shaky').map(label);
   const topics = [...pending, ...shaky].map(t => t.trim()).filter(Boolean);
   const pocketTopics = policy.stage === 'exam_day' ? [] : [...new Set(topics)].slice(0, 3);
   return { concepts, pocketTopics };
@@ -117,9 +117,9 @@ export function stableExamAssetTopics(policy: ExamTaperPolicy, assets: readonly 
   readonly retrievability: number | null;
 }[], refusedTopics: readonly string[] = []) {
   const refusals = [...refusedTopics, ...refusedTopics.map(examScopeTitle)];
-  return [...new Set(assets.filter(asset => asset.masteryLevel === 'solid' &&
-    !matchesC5Refusal({ title: asset.title, topic: examScopeTitle(asset.subject ?? '') }, refusals) &&
-    (asset.retrievability === null || asset.retrievability >= 0.7) &&
-    inScope(policy, asset.title, asset.subject))
-    .map(asset => asset.title))].slice(0, 3);
+  const visible = assets.filter(asset => inScope(policy, asset.title, asset.subject) &&
+    !matchesC5Refusal({ title: asset.title, topic: examScopeTitle(asset.subject ?? '') }, refusals));
+  return [...new Set(visible.filter(asset => asset.masteryLevel === 'solid' &&
+    (asset.retrievability === null || asset.retrievability >= 0.7))
+    .map(reviewTopicLabels(visible)))].slice(0, 3);
 }
