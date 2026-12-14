@@ -360,6 +360,7 @@ export function MkxDrag({ node, scene, box: view, render, plane }: NodeProps & {
 
   function begin(e: PointerEvent<SVGGElement>) {
     if (locked || pointer.current !== null || e.button !== 0) return;
+    scene.cancelTransition();
     // Capturing on the parent would synthesize pointerleave on a symbol-bearing child and retarget its click.
     const symbol = (e.target as Element).closest('[data-sym]');
     const capture = symbol && e.currentTarget.contains(symbol) ? symbol : e.currentTarget;

@@ -413,3 +413,83 @@ it('MAN-355 includes decimal endpoints, drops unsafe ranges and bounds dense sca
   expect(paths[0]?.getAttribute('d')).toMatch(/^M50 40A10 10 0 0 0 40 50$/);
   expect(paths[1]?.getAttribute('transform')).toMatch(/^matrix\(/);
 });
+
+function frames() {
+  let now = 0;
+  let id = 0;
+  const queue = new Map<number, FrameRequestCallback>();
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => { queue.set(++id, fn); return id; });
+  vi.stubGlobal('cancelAnimationFrame', (key: number) => queue.delete(key));
+  const step = (ms: number) => act(async () => {
+    now += ms;
+    for (const [key, fn] of [...queue]) if (queue.delete(key)) fn(now);
+  });
+  return { queue, step };
+}
+
+it('MAN-358 shares read-only clock values, suspends hidden frames and follows focus across SVG and layout', async () => {
+  const { queue, step } = frames();
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  const store = await diagram('<Clock name="t" min={0} max={2} speed={10} controls autoplay/>' +
+    '<Derive name="z" expr={t*2}/><SymVal id="z"/><Preset set={{t:99}}/><Metric muted={z < 2}/>' +
+    stage('<Point x={z} sym="z" highlight={z == 2}/>'));
+  expect(find('.mkx-Metric[data-muted="true"]')).toBeTruthy();
+  hidden.mockReturnValue(true);
+  document.dispatchEvent(new Event('visibilitychange'));
+  expect(queue.size).toBe(0);
+  await step(5000);
+  hidden.mockReturnValue(false);
+  document.dispatchEvent(new Event('visibilitychange'));
+  await step(100);
+  await clickElement(find('.mkx-Preset button'));
+  expect(store.getSnapshot('lesson').values).toMatchObject({ t: 1, z: 2 });
+  expect(find('[data-sym-value="z"]').textContent).toBe('2');
+  expect(find('circle[data-highlight="true"][cx="2"]')).toBeTruthy();
+  expect(find('[data-muted]')).toBeNull();
+  const play = find('.mkx-Clock button');
+  await clickElement(play);
+  expect(queue.size).toBe(0);
+  await clickElement(play);
+  await step(100);
+  expect(queue.size).toBe(0);
+  expect(store.getSnapshot('lesson').values.t).toBe(2);
+  await clickElement(find('.mkx-Clock button + button'));
+  expect(store.getSnapshot('lesson').values.t).toBe(0);
+  await clickElement(play);
+  await mounted.unmount();
+  expect(queue.size).toBe(0);
+});
+
+it('MAN-358 inherits stage easing, interrupts on input and honors reduced motion without disabling play', async () => {
+  const { queue, step } = frames();
+  const store = await diagram('<Clock name="t" max={0.075} loop controls autoplay/><Derive name="sum" expr={x+t}/>' +
+    '<Stage transition={400}/><Preset set={{x:30}}/><Slider bind="x"/>' +
+    '<Preset transition={0} set={{x:5}}/>');
+  const preset = find('.mkx-Preset button');
+  await clickElement(preset);
+  await step(200);
+  const { x, F, t, sum } = store.getSnapshot('lesson').values;
+  expect(t).toBeCloseTo(0.025);
+  expect(sum).toBeCloseTo(Number(x) + 0.025);
+  expect(x).toBeGreaterThan(20);
+  expect(x).toBeLessThan(30);
+  expect(F).toBe((Number(x) + 1) * 2);
+  await setInputValue(find('.mkx-Clock input') as HTMLInputElement, '0.05');
+  expect(store.getSnapshot('lesson').values.t).toBeCloseTo(0.05);
+  await setInputValue(find('.mkx-Slider input') as HTMLInputElement, '12');
+  expect(queue.size).toBe(0);
+  await clickElement(preset);
+  await step(400);
+  expect(store.getSnapshot('lesson').values.x).toBe(30);
+  await clickElement(find('.mkx-Preset:last-child button'));
+  expect(store.getSnapshot('lesson').values.x).toBe(5);
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  await clickElement(preset);
+  expect(store.getSnapshot('lesson').values.x).toBe(30);
+  await mounted.rerender(<MkxBlock source='<Clock name="t" from={0} duration={0.08} loop="pingpong" autoplay controls/>' />);
+  expect(queue.size).toBe(0);
+  await clickElement(find('.mkx-Clock button'));
+  await step(100);
+  expect((find('input') as HTMLInputElement).valueAsNumber).toBeCloseTo(0.75);
+});

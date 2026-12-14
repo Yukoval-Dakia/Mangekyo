@@ -151,6 +151,9 @@
   .mkx button:hover { background: var(--secondary-container-hover); }
   .mkx button[aria-pressed="true"], .mkx-PredictGate button:first-child { background: var(--primary); color: var(--on-primary); }
   .mkx button:disabled { opacity: 0.55; cursor: default; }
+  .mkx-Clock { display: flex; align-items: center; gap: var(--space-xs); }
+  .mkx-Clock button { flex: none; padding: var(--space-xs) var(--space-sm); }
+  .mkx-Clock input { flex: 1; min-height: calc(2 * var(--space-md)); }
   .mkx-Slider label {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
@@ -197,6 +200,16 @@
   .mkx-Drag { touch-action: none; user-select: none; cursor: grab; }
   .mkx-Drag:active { cursor: grabbing; }
   .mkx-node[data-sym], .mkx-Stage [data-sym]:not(.mkx-Drag) { cursor: pointer; }
+  /* Compose with the shape's own opacity, including a fully transparent mark. */
+  .mkx [data-muted]:not([data-highlight], [data-sym-active], :focus-within) { filter: opacity(45%); }
+  .mkx :is(.mkx-node, .mk-sym, button, .mkx-Stage)[data-highlight] {
+    outline: 2px solid var(--primary-container);
+    outline-offset: 2px;
+    border-radius: var(--shape-sm);
+  }
+  .mkx-Stage [data-highlight] {
+    filter: drop-shadow(0 1px 2px color-mix(in srgb, currentColor 32%, transparent));
+  }
   .mkx-node[data-sym-active], .mkx-Stage[data-sym-active], .mkx button[data-sym-active] {
     outline: var(--shape-xs) solid var(--primary-container);
     border-radius: var(--shape-md);

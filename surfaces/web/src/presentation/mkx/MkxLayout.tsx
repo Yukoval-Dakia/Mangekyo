@@ -9,6 +9,7 @@ import { binding, caption, toggleState } from './capture.ts';
 import { CaptureInput, MkxCapture } from './MkxCapture.tsx';
 import { MkxSimFrame } from './MkxSimFrame.tsx';
 import { MkxStage } from './MkxStage.tsx';
+import { ClockControls } from './clock.tsx';
 
 function annotate(key: string, tex: string) {
   return sanitizeSymKey(key) === key ? `\\htmlData{sym=${key}}{${tex}}` : tex;
@@ -210,13 +211,15 @@ function Control({ node, scene }: NodeProps) {
   const value = vars[bind] ?? numeric(a.value ?? a.checked, vars);
   if (tag === 'Preset') {
     const patch = preset(raw(a.set ?? a.values), vars);
-    return <button type="button" disabled={disabled} onClick={() => update(patch)}>
+    const ms = a.transition === undefined ? scene.stageTransition : numeric(a.transition, vars);
+    return <button type="button" disabled={disabled} onClick={() => update(patch, ms)}>
       {renderMathRuns(label || plainNodes(node.children, scene), scene.simple)}
     </button>;
   }
   if (tag === 'Toggle') {
     const toggle = target && toggleState(node, target);
     return <label><input type="checkbox" checked={toggle?.checked ?? !!value} disabled={disabled}
+      onPointerDown={scene.cancelTransition}
       onKeyDown={e => {
         if (target && e.key === 'Enter') { e.preventDefault(); e.currentTarget.click(); }
       }}
@@ -239,7 +242,8 @@ function Control({ node, scene }: NodeProps) {
     <span>{renderMathRuns(label ?? '', scene.simple)}</span>
     <output>{format(position)} {renderMathRuns(text(a.unit, vars), scene.simple)}</output>
     <input type="range" min={min} max={max} step={numeric(a.step, vars, 1)}
-      value={position} disabled={disabled} onChange={e => setPosition(Number(e.target.value))}
+      value={position} disabled={disabled} onPointerDown={scene.cancelTransition}
+      onChange={e => setPosition(Number(e.target.value))}
       onKeyDown={e => {
         if (target && (e.key === ' ' || e.key === 'Enter')) {
           e.preventDefault();
@@ -324,6 +328,7 @@ export function MkxLayout({ node, scene }: NodeProps) {
     return <>{node.children.map((child, i) => child.kind === 'element' && <MkxLayout key={i} node={child} scene={scene} />)}</>;
   }
   if (tag === 'Sym' || tag === 'SymVal') return inlineSymbol(node, scene);
+  if (tag === 'Clock') return <ClockControls node={node} scene={scene} />;
   if (tag === 'Sim') return <MkxSimFrame node={node} scene={scene} />;
   if (tag === 'Stage') return <MkxStage node={node} scene={scene} />;
   if (!MKX_LAYOUT_TAGS.includes(tag)) return null;
