@@ -33,12 +33,6 @@ export function studioTestCommands(
   };
 }
 
-export const studioFactEpoch = (db: Db) => (id: string) => db.snapshot({ learner: studioLearner }, async tx => {
-  const { rows: [row] } = await tx.query<{ epoch: string }>(
-    'SELECT access_epoch::text AS epoch FROM facts WHERE learner_id=$1 AND id=$2', [tx.learner, id]);
-  return row!.epoch;
-});
-
 export async function saveTurnDirective(
   send: ReturnType<typeof studioTestCommands>['sendAs'], target: string, text: string,
   reopen?: { kind: 'learner_request' } | { kind: 'at'; at: string },
