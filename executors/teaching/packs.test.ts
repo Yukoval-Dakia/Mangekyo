@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { SkillRegistry } from '@mangekyo/executor-agent-platform';
 import { allowedPackTool, publicPackArguments } from './companion-tools.ts';
 import { expandPreset, parsePack } from './pack-manifest.ts';
-import { gradingParameters, loadPacks, packGuidance } from './packs.ts';
+import { gradingParameters, loadPacks, packGuidance, summarizeActivePacks } from './packs.ts';
 
 const header = { apiVersion: 'mangekyo.pack/v1', id: 'lab', disciplines: ['science'], version: '1.0.0' };
 const parse = (data: object) => parsePack(JSON.stringify({ ...header, ...data }), {});
@@ -14,11 +14,12 @@ const env = { MANGEKYO_PACK_DIR: dir, MANGEKYO_PACK_DISCIPLINE: 'science' };
 const root = join(dir, 'lab');
 const skill = { id: 'guide', scope: 'companion', liftId: 'practice', references: ['card.md'] };
 const card = join(root, 'skills/guide/references/card.md');
-function install(data: object, text = 'Compare observations.') {
+function install(data: object, text = 'Compare observations.', title?: string) {
   mkdirSync(join(root, 'skills/guide/references'), { recursive: true });
   writeFileSync(join(root, 'mangekyo-pack.yaml'), JSON.stringify({ ...header, ...data }));
   writeFileSync(join(root, 'skills/guide/SKILL.md'), [
-    '---', 'name: guide', 'description: Practice', 'metadata:', '  runtime: agent', '  scope: companion',
+    '---', 'name: guide', ...(title ? ['title: ' + title] : []), 'description: Practice', 'metadata:',
+    '  runtime: agent', '  scope: companion',
     '  liftId: practice', '---', text,
   ].join('\n'));
   writeFileSync(card, 'Review the units.');
@@ -61,6 +62,27 @@ const recipe = {
 const ingest = { id: 'notes', readOnly: true, url: 'https://docs.example.org/intro', label: 'Notes' };
 const mcp = { serverId: 'public', name: 'lookup', readOnly: true };
 const diagram = { id: 'plot', fallback: 'Plot', mode: 'presentation' as const, source: '<Card>Plot</Card>' };
+
+it('MAN-351 只公开学科标签和判题摘要，外置文本夹带的路径、摘要和标识整条舍弃', () => {
+  const builtins = ['zj-gaokao-physics-chem-bio', 'academic-paper-reading'];
+  const summaries = builtins.flatMap(id => summarizeActivePacks(loadPacks({ MANGEKYO_PACK_DISCIPLINE: id })));
+  expect(summaries).toMatchObject([
+    { title: '浙江物化生', disciplines: ['物理', '化学', '生物'], eventHookCount: 2, calculatorAllowed: false, strictPrecision: true },
+    { title: '论文精读', disciplines: ['学术论文精读'], eventHookCount: 1, calculatorAllowed: true, strictPrecision: false },
+  ]);
+  expect(summaries[0]?.rules.join('')).toMatch(/受力图.*配平.*有效数字/);
+  expect(summaries[1]?.rules.join('')).toContain('核心主张');
+  const secrets = ['mangekyo-pack.yaml', 'digest', 'liftId', 'serverId', 'MANGEKYO_PACK_DIR', 'a'.repeat(64), 'lab', 'practice', 'public'];
+  const checks = [...secrets.map(value => '@check 核对' + value), '@check 对照实验', '@unknown 样本数量待核实'];
+  install({ skills: [skill], mcpTools: [mcp], disciplines: ['science', '科学', '学科lab', '内部MANGEKYO_PACK_DIR', 'other-slug'],
+    rubrics: [{ id: 'trial', checks }] }, undefined, '观察 /Users/private');
+  const custom = summarizeActivePacks(loadPacks(env));
+  expect(custom).toMatchObject([{ title: '科学', disciplines: ['科学'], rules: ['对照实验', '样本数量待核实'] }]);
+  const json = JSON.stringify([...summaries, ...custom]);
+  for (const token of [...builtins, ...secrets, '/Users/', 'MANGEKYO_PACK', '@check', '@unknown']) expect(json).not.toContain(token);
+  install({ skills: [skill] }, undefined, '观察与实验');
+  expect(summarizeActivePacks(loadPacks(env))[0]?.title).toBe('观察与实验');
+});
 
 it('① 禁止 DB、SQL、写事实和命令回调', () => {
   for (const kind of ['sql', 'db', 'applyFactWrites', 'command', 'popup'])
