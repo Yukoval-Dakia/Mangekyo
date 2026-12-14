@@ -10,7 +10,9 @@ import {
   arr, clip, DAY_MS, extractReleaseCriteriaByItem, num, parseCriterionMeta, parseProbInterval,
   parseScoreText, parseTickOrZero, rec, str, summarizeCriteriaScore, ULID_RE, wideMasteryInterval,
 } from './mastery.ts';
-import { attemptHref, collectMisconceptions } from './record-flow-mistakes.ts';
+import {
+  attemptHref, collectMisconceptions, summarizeAttempts, unassistedForReview, type AttemptItem,
+} from './record-flow-mistakes.ts';
 
 export { formatErrorStageLabel } from './mastery.ts';
 
@@ -130,6 +132,8 @@ type IndexedProvenanceLink = {
 export type FlowGraphSnapshot = {
   readonly unassistedRetries?: ReadonlySet<string>;
   readonly suppressedErrorKeys?: ReadonlySet<string>;
+  readonly suppressedConceptIds?: ReadonlySet<string>;
+  readonly suppressedConceptTitles?: ReadonlySet<string>;
   readonly workbookEvidence?: ReadonlyMap<string, { helpLevel: string; concepts: ReadonlySet<string> }>;
   readonly factsById: ReadonlyMap<string, RawFlowFact>;
   readonly neighborsById: ReadonlyMap<string, readonly IndexedNeighbor[]>;
@@ -909,44 +913,6 @@ function* attemptItems(data: Record<string, unknown>, paper?: unknown) {
   }
 }
 
-type AttemptItem = {
-  attempt: RecordFlowAttempt;
-  questionKey: string;
-  time: number;
-  unassisted: boolean;
-  fullyCorrect: boolean;
-};
-
-function unassistedForReview(
-  snap: FlowGraphSnapshot, key: string, conceptId: string | undefined, rawHelp: unknown,
-) {
-  if (!snap.workbookEvidence) return rawHelp === 'independent';
-  const witness = snap.workbookEvidence.get(key);
-  if (!witness) return snap.unassistedRetries?.has(key) === true;
-  return witness.helpLevel === 'independent' && (!conceptId || witness.concepts.has(conceptId));
-}
-
-function summarizeAttempts(items: AttemptItem[]) {
-  const recent = items.sort((a, b) => b.time - a.time || b.attempt.attemptId.localeCompare(a.attempt.attemptId)).slice(0, 20);
-  const passedAt = new Map<string, number>();
-  const unresolved: RecordFlowAttempt[] = [];
-  let corrected = false;
-  let stillIncorrect = false;
-  for (const { attempt, questionKey, time, unassisted, fullyCorrect } of recent) {
-    // Only strictly later submissions count. A later relapse stays open even after an earlier success.
-    if (unassisted && fullyCorrect && time > 0 && !passedAt.has(questionKey)) passedAt.set(questionKey, time);
-    if (attempt.verdict === 'correct') continue;
-    const wrong = attempt.verdict === 'incorrect' || attempt.verdict === 'partial';
-    if (time > 0 && (passedAt.get(questionKey) ?? 0) > time) {
-      if (wrong) corrected = true;
-      continue;
-    }
-    if (unassisted && wrong) stillIncorrect = true;
-    unresolved.push(attempt);
-  }
-  return { attempts: recent.map(row => row.attempt), unresolved, corrected: corrected && !stillIncorrect };
-}
-
 function collectAttempts(target: RawFlowFact, relatedIds: ReadonlySet<string>, snap: FlowGraphSnapshot) {
   const conceptId = factKind(target) === 'concept' ? target.id : undefined;
   function itemResult(key: string, fb: Record<string, unknown>, question: Record<string, unknown> | undefined, direct: boolean) {
@@ -1165,9 +1131,14 @@ function projectEvidence(targetId: string, snap: FlowGraphSnapshot) {
     ...(subject ? { subject } : {}), updatedAt: factUpdatedAt(target), author: target.author || 'unknown',
   };
   for (const a of attempts) relatedIds.add(a.attemptId);
-  const misconceptions = collectMisconceptions(
-    relatedFacts(relatedIds, snap.assertionsByRef), context.unresolved, snap, targetId,
-  );
+  const assertions = relatedFacts(relatedIds, snap.assertionsByRef);
+  const scoped = identity.kind === 'concept' ? [...assertions].filter(assertion => {
+    // 同一作答能关联多个概念，已指明概念的断言只属于其自身脉络。
+    const object = str(rec(rec(assertion.data).scope).object);
+    const scope = snap.factsById.get(object);
+    return !object || object === targetId || (scope && factKind(scope) !== 'concept');
+  }) : assertions;
+  const misconceptions = collectMisconceptions(scoped, context.unresolved, snap, targetId);
   const mastery = snap.masteryByConcept?.get(targetId) ?? UNKNOWN_MASTERY;
   return {
     target, identity, mastery, misconceptions, attempts, discussions: collectDiscussions(relatedIds, snap),
@@ -1308,6 +1279,24 @@ export function collectGraphConceptSources(snap: FlowGraphSnapshot, goalId?: str
   return sources;
 }
 
+function questionConceptTargets(snap: FlowGraphSnapshot, sourceId: string) {
+  return (snap.neighborsById.get(sourceId) ?? [])
+    .filter(e => e.direction === 'out' && e.relation === 'targets_concept').map(e => e.targetId);
+}
+
+/** 旧暂缓只有作答 ID。题位优先用归档题面，旧卷缺少概念绑定时沿原题的图谱边定位。 */
+export function* heldAttemptConceptIds(value: unknown, snap: FlowGraphSnapshot) {
+  const data = rec(value);
+  const paper = snap.factsById.get(str(data.paperId));
+  for (const { feedback, question } of attemptItems(data, paper?.data)) {
+    if (!question || !['incorrect', 'partial', 'pending'].includes(str(feedback.result))) continue;
+    const ids = arr(question.conceptIds).map(str).filter(Boolean);
+    const sourceId = str(rec(question.sourceQuestionRef).id);
+    if (ids.length) yield* ids;
+    else if (sourceId) yield* questionConceptTargets(snap, sourceId);
+  }
+}
+
 function singleFaultTarget(
   assessment: IndexedAssessment | undefined, question: Record<string, unknown> | undefined, snap: FlowGraphSnapshot,
 ) {
@@ -1323,8 +1312,7 @@ function singleFaultTarget(
   if (direct.size === 1) return { sourceId, conceptId: [...direct][0]!, witnessKind: 'direct_criterion' } as const;
 
   const candidates = sourceId
-    ? new Set((snap.neighborsById.get(sourceId) ?? [])
-        .filter(e => e.direction === 'out' && e.relation === 'targets_concept').map(e => e.targetId))
+    ? new Set(questionConceptTargets(snap, sourceId))
     : arr(question?.conceptIds).map(str).filter(Boolean);
   const concepts = [...candidates].filter(id => {
     const fact = snap.factsById.get(id);

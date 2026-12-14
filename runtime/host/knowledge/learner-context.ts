@@ -394,6 +394,7 @@ function playbookCandidate(row: LiveFactRow, recall: PlaybookRecall) {
 
 export function createLearnerContextAssembler(
   tx: ReadTransaction, options: {
+    readonly suppressedConceptIds?: ReadonlySet<string>;
     readonly candidates?: readonly ContextCandidateItem[];
     readonly companionRecall?: {
       readonly carePaused: boolean; readonly maySend?: WorkspaceSourceRecipient;
@@ -414,7 +415,8 @@ export function createLearnerContextAssembler(
       return assembleRecall(await snapshot(), request);
     },
     async assemble(input: AssembleLearnerContextInput) {
-      const { held: heldFactIds, readers: factReaders } = await snapshot();
+      const { held, readers: factReaders } = await snapshot();
+      const heldFactIds = options.suppressedConceptIds ? new Set([...held, ...options.suppressedConceptIds]) : held;
       const parsedNow = Date.parse(input.now);
       const nowMs = Number.isFinite(parsedNow) ? parsedNow : Date.now();
       const purposes = input.purposeMask.length ? input.purposeMask : SURFACE_BLOCK_MASKS[input.surface].defaultPurposeMask;
@@ -578,7 +580,7 @@ export function createLearnerContextAssembler(
           const { items } = await readMisconceptions(tx,
             f => !companion || (permitsRecallFact(f) && (!companion.maySend || companion.maySend(f))),
             undefined, { check: async f => input.recipientCheck(f) });
-          for (const { fact, value, sources } of items) candidates.push({
+          for (const { fact, value, sources } of items) if (!heldFactIds.has(value.conceptId)) candidates.push({
             blockId: 'B6', provenance: 'system_inferred', conclusionTier: 'inductive', priority: 32,
             factId: fact.ref.id, rev: fact.ref.rev, epoch: fact.accessEpoch, factType: fact.type, mode: 'following',
             text: value.rule, sourceLabel: '错因结晶', basis: sources.map(s => toWitness(s, 'pinned')),

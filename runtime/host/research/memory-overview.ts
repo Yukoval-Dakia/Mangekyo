@@ -588,14 +588,14 @@ async function readPlaybooks(tx: ReadTransaction) {
   });
 }
 
-// error:<作答>:<题位> 只是展示键。按当前作答版本与授权版本核对错因，不能持有推测出来的 ID。
+// 新暂缓始终针对概念。恢复旧暂缓时，按当前作答版本与授权版本核对 error:<作答>:<题位> 对应的事实。
 export async function resolveThreadHoldTarget(
   read: OverviewReader, snap: FlowGraphSnapshot, held: ReadonlySet<string>, conceptId: string, primary?: string,
 ) {
-  if (!primary || held.has(conceptId)) return conceptId;
+  if (!primary || !held.size || held.has(conceptId)) return conceptId;
   if (ulidExact.test(primary)) {
     const type = snap.factsById.get(primary)?.type;
-    return type === memoryAssertionType || type === misconceptionType ? primary : conceptId;
+    return held.has(primary) && (type === memoryAssertionType || type === misconceptionType) ? primary : conceptId;
   }
   if (!primary.startsWith('error:')) return conceptId;
   const [, attemptId, ...parts] = primary.split(':');
@@ -606,9 +606,10 @@ export async function resolveThreadHoldTarget(
   if (attempt?.type !== workbookAttemptType) return conceptId;
   if (held.has(attemptId)) return attemptId;
   const id = contributionId({ source: claimWitness(attempt), origin: attempt.type, itemId, conceptId: factId(conceptId) });
+  if (!held.has(id)) return conceptId;
   const fact = await openFactWith(read, id);
   const row = fact?.type === misconceptionType && trySync(() => contribution(fact.value));
-  return row && contributionId(row) === id ? id : attemptId;
+  return row && contributionId(row) === id ? id : conceptId;
 }
 
 export async function readMemoryOverview(tx: ReadTransaction, asOf: string, options: OverviewOptions) {

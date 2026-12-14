@@ -107,6 +107,7 @@ export async function collectPendingCorrectionSources(
   read: Parameters<typeof readWorkbookAppealGrades>[0],
   held?: ReadonlySet<string>,
   suppressedErrorKeys?: ReadonlySet<string>,
+  suppressedConceptIds?: ReadonlySet<string>,
 ) {
   const papers = new Map<string, FactSnapshot>();
   const [attempts, rubrics] = [[] as FactSnapshot[], [] as FactSnapshot[]];
@@ -128,7 +129,7 @@ export async function collectPendingCorrectionSources(
     if (!paper) continue;
     const current = workbookPaper(paper.value);
     const concepts = new Map<string, string[]>();
-    if (held?.size || suppressedErrorKeys?.size) {
+    if (held?.size || suppressedErrorKeys?.size || suppressedConceptIds?.size) {
       for (const question of [...attempt.paper.questions, ...current.questions]) {
         if (!question.conceptIds?.length) continue;
         const ids = concepts.get(question.id) ?? [];
@@ -143,10 +144,11 @@ export async function collectPendingCorrectionSources(
       seen.add(key);
       const ids = concepts.get(itemId);
       if (held?.size && ids?.some(id => held.has(id))) return;
-      if (suppressedErrorKeys?.size) {
+      if (suppressedErrorKeys?.size || suppressedConceptIds?.size) {
         const error = `${attemptFact.ref.id}:${itemId}`;
         // 暂缓某个概念的错因贡献时，同题其他概念仍可参与订正。
-        if (suppressedErrorKeys.has(error) || (ids?.length && ids.every(id => suppressedErrorKeys.has(`${id}:${error}`)))) return;
+        if (suppressedErrorKeys?.has(error)) return;
+        if (ids?.length && ids.every(id => suppressedConceptIds?.has(id) || suppressedErrorKeys?.has(`${id}:${error}`))) return;
       }
       items.push({
         itemId, outcome, source, evidenceRef,

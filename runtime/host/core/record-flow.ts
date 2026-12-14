@@ -18,12 +18,14 @@ import type { AuthoringWitnessInput } from '@mangekyo/module-content/views/textb
 import {
   FLOW_DERIVATION_SLOT_TYPES,
   FLOW_FACT_TYPES,
+  heldAttemptConceptIds,
   indexRecordFlowSnapshot,
   projectRecordFlow,
   type FlowGraphSnapshot,
   type RawFlowDerivation,
   type RawFlowFact,
 } from '@mangekyo/module-learner/views/record-flow';
+import { rec, str } from '@mangekyo/module-learner/views/mastery';
 import { contribution, misconceptionType } from '@mangekyo/module-learner/views/misconception';
 import workbookAppealGrade from '@mangekyo/module-learner/facts/workbook-appeal-grade';
 import { readWorkbookAppealGrade } from '@mangekyo/module-learner/views/workbook-appeal-grade';
@@ -105,7 +107,9 @@ async function loadRecordFlow(
     listLiveFactRows(tx, { types: factTypes, purpose: use }),
     readSlotDerivations(tx, { slotTypes: [...FLOW_DERIVATION_SLOT_TYPES], lifecycles: ['effective'], onlyLive: true, currentOnly: true }),
   ]);
+  const heldAttempts: unknown[] = [];
   const suppressedErrorKeys = new Set<string>();
+  const suppressedConceptIds = new Set<string>();
   const candidates: (typeof liveFacts)[number][] = [];
   const materials = options.learningAsOfMs === undefined ? undefined
     : await permittedMaterialIds(tx, liveFacts, options.learningAsOfMs, excludedIds);
@@ -114,18 +118,24 @@ async function loadRecordFlow(
     if (row.type === misconceptionType) {
       if (!excludedIds?.has(row.id)) continue;
       const item = trySync(() => contribution(row.data));
-      if (item?.itemId) suppressedErrorKeys.add(`${item.conceptId}:${item.source.id}:${item.itemId}`);
+      if (item) {
+        suppressedConceptIds.add(item.conceptId);
+        suppressedErrorKeys.add(`${item.conceptId}:${item.source.id}:${item.itemId}`);
+      }
       continue;
     }
     if (excludedIds?.has(row.id)) {
-      if (row.type === 'companion.memoryAssertion') {
-        const data = row.data && typeof row.data === 'object' ? (row.data as Record<string, unknown>) : null;
-        const scope = data?.scope && typeof data.scope === 'object' ? (data.scope as Record<string, unknown>).object : undefined;
-        const prefix = typeof scope === 'string' && scope ? `${scope}:` : '';
-        if (Array.isArray(data?.evidence)) {
+      if (row.type === workbookAttemptType) {
+        heldAttempts.push(row.data);
+      } else if (row.type === 'companion.memoryAssertion') {
+        const data = rec(row.data);
+        const scope = str(rec(data.scope).object);
+        if (scope) suppressedConceptIds.add(scope);
+        const prefix = scope ? `${scope}:` : '';
+        if (Array.isArray(data.evidence)) {
           for (const raw of data.evidence) {
-            const ev = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
-            if (typeof ev?.id === 'string' && typeof ev?.itemId === 'string' && ev.id && ev.itemId) {
+            const ev = rec(raw);
+            if (typeof ev.id === 'string' && typeof ev.itemId === 'string' && ev.id && ev.itemId) {
               suppressedErrorKeys.add(`${prefix}${ev.id}:${ev.itemId}`);
             }
           }
@@ -182,10 +192,27 @@ async function loadRecordFlow(
   }
   const derivations = await authorizedDerivations(tx, rawDerivs, snapshots, use, revalidate);
   const workbookEvidence = new Map<string, { helpLevel: string; concepts: Set<string> }>();
+  const index = indexRecordFlowSnapshot(allowed, derivations);
+  for (const attempt of heldAttempts) {
+    for (const id of heldAttemptConceptIds(attempt, index)) suppressedConceptIds.add(id);
+  }
+  // 考试范围回退只有标题，没有概念 ID。仅在学习者自己的存储视角匹配，不能把标题带入教学快照。
+  const suppressedConceptTitles = new Set<string>();
+  if (use === 'storage' && !options.maySend && !options.include && excludedIds?.size) {
+    for (const row of liveFacts) {
+      if (!excludedIds.has(row.id) && !suppressedConceptIds.has(row.id)) continue;
+      const data = rec(row.data);
+      if (data.kind !== 'concept') continue;
+      const title = str(data.title) || str(data.canonicalName);
+      if (title) suppressedConceptTitles.add(title);
+    }
+  }
   const snap = {
-    ...indexRecordFlowSnapshot(allowed, derivations),
+    ...index,
     workbookEvidence,
     ...(suppressedErrorKeys.size ? { suppressedErrorKeys } : {}),
+    ...(suppressedConceptIds.size ? { suppressedConceptIds } : {}),
+    ...(suppressedConceptTitles.size ? { suppressedConceptTitles } : {}),
   };
   if (!options.workbookEvidence || !allowed.some(fact => fact.type === workbookAttemptType)) return { snap, snapshots };
   const { attempts, incompleteConceptIds, unassistedRetries } = options.workbookEvidence === true

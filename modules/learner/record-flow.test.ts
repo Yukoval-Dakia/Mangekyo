@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildCognitionInputsFromSnap, collectSingleConceptFaultWitnesses, describeBasisFact, indexRecordFlowSnapshot,
-  inferConceptKliProfile, projectAgentRecordFlow, projectRecordFlow, projectTextbookShelf, recordFlowAttempts, summarizeRecordFlowForList,
+  heldAttemptConceptIds, inferConceptKliProfile, projectAgentRecordFlow, projectRecordFlow, projectTextbookShelf,
+  recordFlowAttempts, summarizeRecordFlowForList,
   type RawFlowDerivation, type RawFlowFact,
 } from './views/record-flow.ts';
 import { buildAuthoringBasis, type ConceptAuthoringOptions, type ConceptAuthoringQuery } from './views/authoring-basis.ts';
@@ -68,6 +69,21 @@ const sampleFacts: RawFlowFact[] = [
   ),
   flowFact(ID_ISOLATED, 'activity.organizerNote', '18', { title: '零证据随手记', tags: ['计划'] }, 'learner'),
 ];
+
+it('MAN-342 旧作答按错题原题关联排除概念，保留答对题和未作答题的概念', () => {
+  const snap = indexRecordFlowSnapshot(sampleFacts.filter(f => f.id !== ID_ATTEMPT), []);
+  const held = {
+    paperId: ID_PAPER,
+    paper: { questions: [{ id: 'q2', conceptIds: [ID_PREREQ] }, { id: 'q3', conceptIds: [ID_ISOLATED] }] },
+    feedback: [
+      { questionId: 'q1', result: 'incorrect' },
+      { questionId: 'q2', result: 'correct' },
+      { questionId: 'q3', result: 'unanswered' },
+    ],
+  };
+  expect([...heldAttemptConceptIds(held, snap)]).toEqual([ID_CONCEPT]);
+});
+
 const sampleDerivations: RawFlowDerivation[] = [
   {
     id: 'd1',

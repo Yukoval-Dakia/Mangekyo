@@ -69,7 +69,7 @@ it.each([1, 2])('MAN-340 暂缓概念只移除对应错题，恢复后重新计�
   }, { postgres: false });
 }, 30_000);
 
-it('MAN-335 概念脉络只持有可见事实，暂缓、恢复和验真撤回均走真实路由', { timeout: 30_000 }, async () => {
+it('MAN-335 / MAN-342 概念卡与旧错因暂缓、恢复和验真撤回均走真实路由', { timeout: 60_000 }, async () => {
   await withLearnerDatabase(studioLearner, async db => {
     const modules = await loadStudioTestModules('activity', 'content', 'companion', 'learner', 'plan');
     const [activity, , companion, , plan] = modules;
@@ -129,7 +129,7 @@ it('MAN-335 概念脉络只持有可见事实，暂缓、恢复和验真撤回�
     });
     const organizer = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => '2026-11-22T10:00:00.000Z');
     const { origin, close } = await startStudioHttp(db, {
-      transparency: openTransparency(db), memoryManagement: openMemoryManagement(db, activity, companion),
+      organizer, transparency: openTransparency(db), memoryManagement: openMemoryManagement(db, activity, companion),
     });
     const overview = studioJsonApi<Overview>(origin, { strict: true });
     const post = studioJsonApi<{ ref: { id: string }; undo_token: string; status: string }>(origin);
@@ -143,8 +143,10 @@ it('MAN-335 概念脉络只持有可见事实，暂缓、恢复和验真撤回�
       expect(result.status, JSON.stringify(result.body)).toBe(200);
       expect(result.body.status).toBe(action === 'hold' ? 'held' : 'unheld');
     };
+    const getToday = studioJsonApi<Awaited<ReturnType<typeof organizer.today>>>(origin, { strict: true });
     const todayState = async () => {
-      const today = await organizer.today(new URLSearchParams({ timeZone: 'UTC' }));
+      const { status, body: today } = await getToday('GET', '/api/today?timeZone=UTC');
+      expect(status).toBe(200);
       const all = [...today.items.map(item => item.candidate), ...today.protectedItems, ...today.alternatives];
       return {
         ids: [...today.shortlist, ...all.map(item => item.id)],
@@ -152,6 +154,24 @@ it('MAN-335 概念脉络只持有可见事实，暂缓、恢复和验真撤回�
         peerCandidate: all.find(item => item.id === `concept:${peer}@1`),
         hasAttemptCorrection: all.some(item => item.pendingCorrection?.attemptId === attemptId),
       };
+    };
+    const getOffline = studioJsonApi<unknown>(origin, { strict: true });
+    const offline = async (includeWrong: boolean) => {
+      for (const path of ['pocket-cheatsheet', 'commute-audio']) {
+        const response = await getOffline('GET', `/api/today/${path}?timeZone=UTC`);
+        expect(response.status).toBe(200);
+        const text = JSON.stringify(response.body);
+        expect(text).toContain('自变量');
+        expect(text.includes('对照实验')).toBe(includeWrong);
+        if (!includeWrong) expect(text).not.toContain(wrong);
+      }
+    };
+    const expectSuppressed = async (sharedCorrection: boolean) => {
+      const today = await todayState();
+      expect(today.ids.some(key => key.startsWith(`concept:${wrong}@`))).toBe(false);
+      expect(today.hasAttemptCorrection).toBe(sharedCorrection);
+      await offline(false);
+      return today;
     };
     const recalledMistakes = async (conceptId: string, step: string) => {
       const packet = await recallLearnerMemory({
@@ -167,14 +187,17 @@ it('MAN-335 概念脉络只持有可见事实，暂缓、恢复和验真撤回�
       return context.witnesses.map(w => w.id);
     });
     try {
-      expect(await thread(wrong)).toMatchObject({
-        holdTargetId: attemptId, held: false, misconceptions: [{ id: `error:${attemptId}:q1`, held: false }],
+      const card = await thread(wrong);
+      expect(card).toMatchObject({
+        holdTargetId: wrong, held: false, misconceptions: [{ id: `error:${attemptId}:q1`, held: false }],
       });
       expect(await thread(plain)).toMatchObject({ holdTargetId: plain, held: false, misconceptions: [] });
-      expect((await todayState()).wrongCandidate).toMatchObject({ title: '巩固薄弱概念：对照实验' });
-      expect((await todayState()).wrongCandidate?.reason).toContain('还有 1 处易错点待巩固');
-      expect((await todayState()).hasAttemptCorrection).toBe(true);
-      for (const [conceptId, target] of [[wrong, attemptId], [plain, plain]] as const) {
+      const initial = await todayState();
+      expect(initial.wrongCandidate).toMatchObject({ title: '巩固薄弱概念：对照实验' });
+      expect(initial.wrongCandidate?.reason).toContain('还有 1 处易错点待巩固');
+      expect(initial.hasAttemptCorrection).toBe(true);
+      await offline(true);
+      for (const [conceptId, target] of [[wrong, card!.holdTargetId], [plain, plain]] as const) {
         const recorded = await post('POST', '/api/memory/rebuttals', {
           conceptId, kind: 'feel_solid_verify', requestId: `man335-verify-${conceptId}`,
         });
@@ -186,10 +209,12 @@ it('MAN-335 概念脉络只持有可见事实，暂缓、恢复和验真撤回�
         await change(target, 'hold');
         expect(await thread(conceptId)).toMatchObject({ holdTargetId: target, held: true });
         if (conceptId === wrong) {
-          const heldToday = await todayState();
-          expect(heldToday.hasAttemptCorrection).toBe(false);
-          expect(heldToday.wrongCandidate?.title ?? '').not.toContain('巩固薄弱概念');
-          expect(heldToday.wrongCandidate?.reason ?? '').not.toContain('易错点');
+          const heldToday = await expectSuppressed(false);
+          expect(heldToday.peerCandidate?.title).toBe('巩固薄弱概念：因变量');
+          expect(await thread(peer)).toMatchObject({ held: false });
+          expect(await anchors()).not.toContain(wrong);
+          expect(await recalledMistakes(wrong, 'concept-held')).toEqual([]);
+          expect(await recalledMistakes(peer, 'peer-active')).toContain(`error:${attemptId}:q1`);
         } else {
           expect((await todayState()).ids).not.toContain(`concept:${plain}@1`);
           expect(await anchors()).not.toContain(plain);
@@ -200,36 +225,63 @@ it('MAN-335 概念脉络只持有可见事实，暂缓、恢复和验真撤回�
         expect(await anchors()).toContain(plain);
         if (conceptId === wrong) {
           const restored = await todayState();
+          expect(restored.hasAttemptCorrection).toBe(true);
+          expect(await anchors()).toContain(wrong);
+          await offline(true);
           expect(restored.wrongCandidate?.title).toBe('巩固薄弱概念：对照实验');
           expect(restored.wrongCandidate?.reason).toContain('还有 1 处易错点待巩固');
         } else expect((await todayState()).ids).toContain(`concept:${plain}@1`);
       }
-      const contribution = await send(
+      await change(attemptId, 'hold');
+      const legacyCard = await thread(wrong);
+      expect(legacyCard).toMatchObject({ holdTargetId: attemptId, held: true });
+      const heldAttempt = await expectSuppressed(false);
+      expect(heldAttempt.ids).toContain(`concept:${plain}@1`);
+      await change(legacyCard!.holdTargetId, 'unhold');
+      expect(await thread(wrong)).toMatchObject({ holdTargetId: wrong, held: false });
+      expect((await todayState()).hasAttemptCorrection).toBe(true);
+      const appended = await send(
         'learner.appendMisconception', 'contribution', { id: attemptId, rev: 2, accessEpoch: '1' },
       );
       const wrongThread = await thread(wrong);
-      const target = wrongThread?.holdTargetId ?? '';
-      expect(contribution.wrote.map(w => w.id)).toContain(target);
-      expect(wrongThread).toMatchObject({ holdTargetId: target, held: false });
+      const target = contributionId(contribution({
+        origin: 'activity.workbookAttempt', itemId: 'q1', conceptId: wrong,
+        source: { id: attemptId, rev: 2, accessEpoch: '1' },
+      }));
+      expect(appended.wrote.map(w => w.id)).toContain(target);
+      expect(wrongThread).toMatchObject({ holdTargetId: wrong, held: false });
       await change(target, 'hold');
       expect(await thread(wrong)).toMatchObject({ holdTargetId: target, held: true, misconceptions: [{ held: true }] });
       expect(await thread(peer)).toMatchObject({ held: false });
-      const heldContribToday = await todayState();
-      expect(heldContribToday.hasAttemptCorrection).toBe(true);
-      expect(heldContribToday.wrongCandidate?.title ?? '').not.toContain('巩固薄弱概念');
-      expect(heldContribToday.wrongCandidate?.reason ?? '').not.toContain('易错点');
+      const heldContribToday = await expectSuppressed(true);
       expect(heldContribToday.peerCandidate?.title).toBe('巩固薄弱概念：因变量');
       expect(heldContribToday.peerCandidate?.reason).toContain('还有 1 处易错点待巩固');
       expect(await recalledMistakes(wrong, 'held-wrong')).toEqual([]);
       expect(await recalledMistakes(peer, 'held-peer')).toContain(`error:${attemptId}:q1`);
       await change(target, 'unhold');
-      expect(await thread(wrong)).toMatchObject({ holdTargetId: target, held: false });
+      expect(await thread(wrong)).toMatchObject({ holdTargetId: wrong, held: false });
       expect((await todayState()).wrongCandidate?.title).toBe('巩固薄弱概念：对照实验');
       expect(await recalledMistakes(wrong, 'restored-wrong')).toContain(`error:${attemptId}:q1`);
       await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+        await seedStudioFact(tx, tick, id('assertion'), 'companion.memoryAssertion', {
+          version: 2, kind: 'misconception', text: '没有设置对照组', scope: { kind: 'object', object: wrong },
+          ttl: null, sticky: false, undo_token: id('assertion-undo'),
+          evidence_refs: [{ id: attemptId, rev: 2, accessEpoch: '1', anchor: 'q1', direction: 'support', excerpt: '观察' }],
+        }, ['storage', 'teaching'], { author: 'companion' });
         await seedStudioFact(tx, tick, id('legacy'), 'content.knowledgeEntity', { kind: 'concept' }, ['storage']);
         await seedStudioFact(tx, tick, id('question'), 'content.asset', { kind: 'question' }, ['storage']);
       }));
+      await change(id('assertion'), 'hold');
+      expect(await thread(wrong)).toMatchObject({ holdTargetId: id('assertion'), held: true });
+      expect(await thread(peer)).toMatchObject({ holdTargetId: peer, held: false });
+      expect((await expectSuppressed(true)).peerCandidate).toBeDefined();
+      await organizer.rule({
+        requestId: 'man342-exam', expectedRev: null,
+        data: { kind: 'exam', date: '2026-11-23', title: '生物期中', scope: ['对照实验', '自变量'], weights: [] },
+      });
+      await offline(false);
+      await change(id('assertion'), 'unhold');
+      await offline(true);
       const heldIds = async () => (await overview('GET', '/api/memory/overview')).body.memoryNetwork.heldIds;
       await change(id('legacy'), 'hold');
       expect(await heldIds()).toContain(id('legacy'));
