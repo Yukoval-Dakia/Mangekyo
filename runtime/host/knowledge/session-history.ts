@@ -7,6 +7,7 @@ import {
   type ExternalSourceCheck, type ReadTransaction,
 } from '@mangekyo/kernel';
 import { unavailableReply, type TeachingFeedback } from '@mangekyo/teaching/session-feedback';
+import { turnFailureView } from '@mangekyo/teaching/turn-errors';
 import type { WorkspaceWriteReceipt } from '@mangekyo/teaching/workspace-tools';
 import type { ForegroundDigest } from '@mangekyo/module-activity/views/foreground-digest';
 import { motifCheckText } from '@mangekyo/module-content/views/knowledge-edge';
@@ -40,6 +41,7 @@ export type SessionTurnView = {
   derivationId: string | null;
   status: SessionTurnStatus;
   error?: string;
+  failureKind?: ReturnType<typeof turnFailureView>['failureKind'];
 };
 
 export async function resolveTurnAuthority(
@@ -181,7 +183,7 @@ export async function readSessionHistory(tx: ReadTransaction, session: string, c
       derivationId: row.derivationId,
       status,
       ...(submission.caseId === 'companion' && !isCrisis ? { backgroundUnderstanding: turnResearchAccess(snapshot) } : {}),
-      ...(row.error ? { error: row.error.message } : {}),
+      ...(row.error ? turnFailureView(row.error) : {}),
     });
   }
   return result;

@@ -7,7 +7,7 @@ import { evaluateCrisisSupport } from './crisis-support.ts';
 import type { CompanionMessage, TeachingDependencies, TeachingModelStep, TeachingProgress } from './index.ts';
 import type { TeachingFeedback } from './session-feedback.ts';
 import { learningToolError } from './tool-error.ts';
-import { ChangedEvidence } from './turn-errors.ts';
+import { ChangedEvidence, WorkspaceAccessClosed } from './turn-errors.ts';
 import type { TurnFactWitness, TurnSlotInput, TurnTrackedReply, TurnWorkspaceWitness } from './turn-witness.ts';
 
 type McpGrant = { readonly id: string; readonly url: string; readonly allowedTools: string[] };
@@ -245,9 +245,10 @@ export async function prepareTeachingTurn<TTurn extends GuardableTurn, TTask>(
     throw new TeachingError('provider_configuration', '本轮绑定的模型配置已变更，请切回原配置或新建对话。');
   const checkTurnAccount = submission.accountRevision ? async () => sameRoute(submission, await ports.loadSettings(task)) : undefined;
   const checkWorkspaceRoute = async (current = settings) => {
-    if ((await ports.workspaceRouteRevision(current)) !== submission.workspaceRevision) {
-      throw new TeachingError('provider_configuration', '这个模型的学习工作区访问已关闭。请开始新会话。');
-    }
+    const revision = await ports.workspaceRouteRevision(current);
+    if (revision === submission.workspaceRevision) return;
+    if (!revision) throw new WorkspaceAccessClosed();
+    throw new ChangedEvidence();
   };
   if (submission.workspaceRevision) await checkWorkspaceRoute();
   const authorizeWorkspace = async () => {

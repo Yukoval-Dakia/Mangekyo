@@ -27,8 +27,57 @@ function mount(mode: 'page' | 'lens', turns: Turn[], status: Session['status'] =
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   localStorage.clear();
+});
+
+it.each(['failed', 'unconfirmed', 'transport', 'workspace', 'model'] as const)('MAN-377 %s 只根据确认分类恢复', async failureKind => {
+  const initial: Session = { id: 'session', currentTurnId: 't2', caseId: 'companion', turns: [turn], pendingAnswer: '保留的问题',
+    status: failureKind === 'unconfirmed' ? 'unknown' : 'failed', failureKind, error: failureKind === 'failed' ? '' : '权限 超时 private-key' };
+  const api = vi.spyOn(transport, 'api').mockResolvedValue({ ...initial, status: 'ready', currentTurnId: 't3', turns: [turn] });
+  const view = await mountComponent(<CompanionCorePane mode="page" settings={settings} initial={initial} active={false} />);
+  try {
+    const guide = view.container.querySelector('.recovery-guide')!;
+    expect(view.container.textContent).toContain('保留的问题');
+    expect(guide.textContent).not.toMatch(/超时|private-key/);
+    expect(guide.querySelector('a')?.getAttribute('href')).toBe(failureKind === 'workspace' ? '/me?section=privacy'
+      : failureKind === 'model' ? '/me?section=models' : undefined);
+    expect(api).not.toHaveBeenCalled();
+    if (failureKind === 'transport') {
+      await clickElement(guide.querySelector('button')!);
+      expect(api).toHaveBeenCalledWith('/sessions/session/answers', expect.objectContaining({ body: expect.objectContaining({ answer: '保留的问题' }) }));
+      expect(view.container.querySelector('.recovery-guide')).toBeNull();
+    }
+  } finally { await view.unmount(); }
+});
+
+it.each(['$Q', '$$Q', '\\(Q'] as const)('MAN-377 断流和截断保留正文及未闭合尾部 %s', async tail => {
+  vi.stubGlobal('EventSource', { CLOSED: 2 });
+  const session: Session = { id: 'session', currentTurnId: 't2', caseId: 'companion', status: 'pending', turns: [], pendingAnswer: '原题' };
+  const stream = Object.assign(new EventTarget(), { close() {} }) as unknown as EventSource;
+  vi.spyOn(transport, 'sessionEvents').mockReturnValue(stream);
+  const api = vi.spyOn(transport, 'api').mockResolvedValue(session);
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+  const view = await mountComponent(<CompanionCorePane mode="lens" settings={settings} initial={session} active />);
+  const text = '先看 $x^2$，然后 ' + tail;
+  try {
+    await act(async () => {
+      stream.dispatchEvent(new MessageEvent('delta', { data: JSON.stringify({ turnId: 't2', seq: 0, delta: text }) }));
+      stream.onerror!(new Event('error'));
+    });
+    expect(view.container.textContent).toContain('连接中断');
+    await act(async () => { window.dispatchEvent(new Event('pageshow')); });
+    const failed = { ...session, status: 'failed', failureKind: 'length' };
+    api.mockResolvedValue(failed);
+    await act(async () => { stream.dispatchEvent(new MessageEvent('complete', { data: JSON.stringify({ session: failed }) })); });
+    expect(view.container.textContent).not.toMatch(/连接中断|工作区权限/);
+    expect(view.container.textContent?.match(/长度上限/g)).toHaveLength(2);
+    await vi.waitFor(() => expect(view.container.querySelectorAll('.katex')).toHaveLength(1));
+    expect(view.container.querySelector('.turn-message')?.lastElementChild?.textContent).toBe(tail);
+    await clickElement([...view.container.querySelectorAll('button')].find(b => b.textContent === '复制已生成')!);
+    expect(write).toHaveBeenCalledWith(text);
+  } finally { await view.unmount(); }
 });
 
 it.each(['page', 'lens'] as const)('%s 只有最新受限回复可推进，点击只填草稿，不自动发送', async mode => {

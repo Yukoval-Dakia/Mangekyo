@@ -1,6 +1,7 @@
 import { currentPrompt } from './interactions.ts';
 import type { ServerResponse } from 'node:http';
 import type { TeachingProgress } from '@mangekyo/teaching';
+import { turnFailureView } from '@mangekyo/teaching/turn-errors';
 import {
   ensureAgentCheckpoints, listCurrentSlotFacts, readTurnStreamEvents,
   type Db, type ExternalSourceReadScope, type Manifest, type ReadTransaction,
@@ -90,6 +91,7 @@ async function readSessionEvent(scope: ExternalSourceReadScope, sessionId: strin
       caseId: submission.caseId,
       currentTurnId: row.id,
       status,
+      ...(row.error ? turnFailureView(row.error) : {}),
       ...(status !== 'ready' && !submission.classroom && submission.answer ? { pendingAnswer: submission.answer } : {}),
     };
     const mounts = status === 'pending' ? await turnArtifacts(tx, sessionId, row.id, check) : { snapshots: [], unconfirmed: [] };

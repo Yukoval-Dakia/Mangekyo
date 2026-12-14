@@ -126,7 +126,7 @@ export async function failTeachingWorkHost<RefT>(
   completeTurnStream: (tx: ReadTransaction, turnId: string) => Promise<void>,
   ref: RefT,
   job: { slotType: string; slotKey: string },
-  error: { status: 'failed' | 'unknown'; message: string },
+  error: { status: 'failed' | 'unknown'; message: string; code?: string },
 ) {
   await failWork(ref, async (tx, tick) => {
     await markSlotFailed(tx, job.slotType, job.slotKey, error, tick);

@@ -270,7 +270,6 @@ input[type="checkbox"][role="switch"]:disabled { opacity: 0.48; cursor: default;
 .problem .text-button:hover { background: color-mix(in srgb, var(--error) 12%, transparent); }
 .recovery-guide { display: grid; gap: 8px; }
 .recovery-guide p { margin: 0; }
-.recovery-detail { display: block; margin-top: 4px; font-size: 13px; opacity: 0.92; overflow-wrap: anywhere; }
 .recovery-actions { display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap; }
 .recovery-actions .tonal-button { color: inherit; }
 

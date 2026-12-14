@@ -251,7 +251,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       problem: prev.problem?.source === 'write' ? prev.problem : undefined,
     }));
     const invalidate = (status: number) => {
-      const partialPatch = settlePartial(false);
+      const partialPatch = settlePartial(TERMINAL_READ.has(status));
       frames.cancel();
       if ([401, 403, 404].includes(status)) setSessionId(null);
       if (TERMINAL_READ.has(status)) setSession(undefined);
@@ -413,6 +413,11 @@ export function useConversation(caseId: string, active: boolean, initialSession?
           const unchanged = !refresh && !stateRef.current.session?.mounts.length &&
             baseline?.currentTurnId === update.session.currentTurnId && baseline?.status === update.session.status;
           if (unchanged) return patchLive({ ...CLEAR_STREAM, ...partialPatch });
+          const current = stateRef.current.session;
+          if (current?.status === 'pending' && current.currentTurnId === update.session.currentTurnId &&
+              (update.session.status === 'failed' || update.session.status === 'unknown')) {
+            setSession({ ...current, ...update.session });
+          }
           patchLive({ ...CLEAR_STREAM, ...partialPatch, streamingReply: update.message, liveFeynman: update.feynman });
           void hydrate('complete', update.session);
         }, false);
@@ -482,7 +487,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
   async function perform(op: Operation): Promise<boolean> {
     if (inFlight.current) return false;
     inFlight.current = true;
-    setLive(EMPTY_LIVE);
+    setLive(prev => ({ ...EMPTY_LIVE, interruptedReply: prev.interruptedReply }));
     patchUi({ busy: true, conflict: false, problem: undefined, sendingAnswer: op.label });
     try {
       setCorrection(undefined);
@@ -495,6 +500,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
       if (!('caseId' in result)) throw new Error('Session response missing');
       if (result.caseId !== caseId || (op.sessionId && result.id !== op.sessionId)) throw new Error('Session identity mismatch');
       remember(`draft:session:${result.id}`, null);
+      patchLive({ interruptedReply: undefined });
       setSessionId(result.id);
       setSession(readSession(result, stateRef.current.session));
       patchUi({ refreshingConflict: false, invalidated: false });

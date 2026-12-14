@@ -372,8 +372,9 @@ export function CompanionCorePane({
       {reviewingRoute ? '确认发送' : '发送'}
     </Button>
   );
-  const interruptedAction = <><SmBtn type="button" onClick={() => void copySource(interruptedReply!, '已复制已生成内容')}>复制已生成</SmBtn>
-    <SmBtn type="button" onClick={chat.retry}>重试</SmBtn></>;
+  const disconnected = session?.status === 'pending' && (reconnecting || chat.problem?.source === 'read');
+  const partial = disconnected ? streamingReply || interruptedReply : !pending ? interruptedReply : undefined;
+  const interruptedAction = <SmBtn type="button" onClick={() => void copySource(partial!, '已复制已生成内容')}>复制已生成</SmBtn>;
   const problemAction = chat.retryOperation || chat.problem?.source === 'read'
     ? <SmBtn onClick={chat.retry}>{chat.retryOperation ? '重试原请求' : '重试'}</SmBtn> : undefined;
   const recipient = providerDisplayName(allSettings, route);
@@ -422,15 +423,18 @@ export function CompanionCorePane({
             <InteractionReceipts items={waiting} />
             {prompt && <Interaction key={prompt.checkId} prompt={prompt} onDone={finish} />}
           </li>}
-          {pending && <PendingThreadTurn variant={variant} chat={chat}
+          {pending && !partial && <PendingThreadTurn variant={variant} chat={chat}
             interactions={<InteractionReceipts items={waiting} />}
             pendingMounts={pendingMounts} steers={steer.list} onNavigate={onNavigate}
             progress={reconnecting ? '正在重连…' : progressLabel || (isPage ? '正在连接同伴…' : '同伴正在处理…')} />}
-          {!pending && interruptedReply && (
+          {partial && (
             <li key="interrupted" className={isPage ? 'turn' : 'drawer-turn'}>
               <article className={isPage ? 'companion-turn' : 'companion-drawer-reply'}>
-              <Banner tone="amber" onDismiss={chat.clearInterruptedReply} action={interruptedAction}>连接中断，已保留已生成内容</Banner>
-              <Message text={companionMarkdown(interruptedReply)} onNavigate={onNavigate} />
+              <Banner tone="amber" {...(!disconnected && { onDismiss: chat.clearInterruptedReply })} action={interruptedAction}>
+                {disconnected ? '连接中断' : session?.failureKind === 'length' ? '回复达到长度上限' : '回复未完成'}，已保留已生成内容
+                {disconnected && reconnecting && '，正在重连…'}
+              </Banner>
+              <Message text={companionMarkdown(partial)} interrupted onNavigate={onNavigate} />
             </article></li>
           )}
         </ol>
@@ -439,14 +443,13 @@ export function CompanionCorePane({
     {!isPage && <>{confirmation}{jump}</>}
     <div ref={notices} className={isPage ? 'chat-notices' : 'desk-lens-notices'}>
       {isPage && confirmation}
-      {unavailable && <RecoveryGuide status={session?.status === 'unknown' ? 'unknown' : 'failed'}
-        detail={session?.error} resendLabel="重新发送" resendDisabled={pending}
-        onOpenLink={onNavigate ? href => onNavigate(href) : undefined} onResend={() => {
-          if (sessionFailed && session?.pendingAnswer && !sendBlocked && !pending && !chat.retryOperation) {
-            pinToBottom();
-            if (turnScoped) void startPrivateTurn(session.pendingAnswer, canBindQuestion, route);
-            else void chat.send(permitted, route, activeFocus?.currentObject ?? selectedRecord, allowBg, session.pendingAnswer);
-          } else chat.retry();
+      {sessionFailed && <RecoveryGuide session={session}
+        resendDisabled={pending || sendBlocked || Boolean(chat.retryOperation || value.trim() || chat.accountConflict)}
+        onOpenLink={onNavigate} onResend={() => {
+          if (!session.pendingAnswer) return;
+          pinToBottom();
+          if (turnScoped) void startPrivateTurn(session.pendingAnswer, canBindQuestion, route);
+          else void chat.send(permitted, route, activeFocus?.currentObject ?? selectedRecord, allowBg, session.pendingAnswer);
         }} />}
       {proposal && (
         <section className="m3-card" aria-label="核对原答">

@@ -3,7 +3,7 @@ import { createContext, lazy, memo, Suspense, useContext, useMemo } from 'react'
 import { SpeechReadAloudButton } from './shared/SpeechControls';
 import { stripCitationsText, stripPendingCiteTail, type IndexedCitation } from './shell/inline-citations';
 import { ErrorBoundary } from './ui/ErrorBoundary';
-import { remendStreamingMarkdown } from './math-blocks';
+import { interruptedMathTail, remendStreamingMarkdown } from './math-blocks';
 
 const MathText = lazy(() => import('./math-text'));
 
@@ -12,17 +12,20 @@ export const ReadReply = createContext(false);
 export const Message = memo(function Message({
   text,
   streaming = false,
+  interrupted = false,
   hideReadAloud = false,
   onNavigate,
 }: {
   text: string;
   streaming?: boolean;
+  interrupted?: boolean;
   hideReadAloud?: boolean;
   citations?: ReadonlyMap<string, IndexedCitation> | undefined;
   onNavigate?: ((href: string) => void) | undefined;
 }) {
   const readReply = useContext(ReadReply) && !hideReadAloud;
-  const displayed = streaming ? stripPendingCiteTail(remendStreamingMarkdown(text)) : text;
+  const literal = interrupted ? interruptedMathTail(text) : '';
+  const displayed = streaming ? stripPendingCiteTail(remendStreamingMarkdown(text)) : text.slice(0, text.length - literal.length);
   const spokenText = useMemo(
     () => (!streaming && readReply ? stripCitationsText(stripMkxToFallback(text)) : ''),
     [streaming, readReply, text],
@@ -35,6 +38,7 @@ export const Message = memo(function Message({
           <MathText text={displayed} streaming={streaming} onNavigate={onNavigate} />
         </Suspense>
       </ErrorBoundary>
+      {literal && <span style={{ whiteSpace: 'pre-wrap' }}>{literal}</span>}
       {!streaming && readReply && spokenText && <SpeechReadAloudButton text={spokenText} />}
     </div>
   );

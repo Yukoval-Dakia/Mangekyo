@@ -340,7 +340,7 @@ async function readSessionView(
       currentObject: { alias: currentObjectAlias(currentObject.kind), id: currentObject.id, rev: currentObject.rev },
     } : {}),
     ...(pendingAnswer && { pendingAnswer }),
-    ...(last.error ? { error: last.error } : {}),
+    ...(last.failureKind ? { error: last.error, failureKind: last.failureKind } : {}),
     ...(last.status === 'pending' ? { artifacts: mounts.get(last.id)?.snapshots ?? [] } : {}),
     ...mountPermissionFields([...mounts.values()].flatMap(turn => turn.unconfirmed), knownMounts),
     turns,

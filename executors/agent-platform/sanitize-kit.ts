@@ -15,7 +15,8 @@ export const definedProps = <T extends Record<string, unknown>>(obj: T): { [K in
 
 export { cosineSimilarity } from '@mangekyo/kernel';
 
-export type AgentErrorCode = 'model_unavailable' | 'timeout' | 'model_failed' | 'invalid_input' | 'budget_exceeded' | 'aborted';
+export type AgentErrorCode =
+  | 'model_unavailable' | 'timeout' | 'model_failed' | 'invalid_input' | 'budget_exceeded' | 'aborted' | 'effect_unconfirmed';
 
 export class AgentError extends Error {
   readonly code: AgentErrorCode;
