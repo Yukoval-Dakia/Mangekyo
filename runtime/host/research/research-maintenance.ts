@@ -888,11 +888,11 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       return runCmd(type, id, input, tx);
     });
     const counts = await publishKnowledgePlan();
-    if (packRecipe) return { ran: true as const, reason: context.trigger, ...counts, basisDigest: context.basisDigest, failureCodes };
-    counts.authoredQuestions = await saveMaintenanceQuestions(
+    // Recipes skip all other publishing steps but share the same daily limits, usage and zero-output history.
+    if (!packRecipe) counts.authoredQuestions = await saveMaintenanceQuestions(
       plan, snapshots, purpose, provider, modelCall, recordAction, commit, snap, currentDate,
     );
-    const mine = counts.authoredTextbookPages || counts.proposedTextbookUpdates || context.textbookTarget
+    const mine = packRecipe || counts.authoredTextbookPages || counts.proposedTextbookUpdates || context.textbookTarget
       ? undefined : livingMineTasks(snapshots, readPurpose, stickyIds);
     const card = mine?.card;
     let compressedEmergencyCards = 0;
@@ -937,7 +937,9 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     }
     const progress = { compressedEmergencyCards, reinterpretedAttempts: completedAttempts.size };
 
-    counts.gardenedQuestionMeta = await gardenQuestions(gardenCandidates, force, provider, modelCall, recordAction, commit);
+    if (!packRecipe) {
+      counts.gardenedQuestionMeta = await gardenQuestions(gardenCandidates, force, provider, modelCall, recordAction, commit);
+    }
     const durableOutputs =
       counts.proposedEdges + counts.proposedTextbookUpdates +
       counts.authoredTextbookPages + counts.authoredQuestions + counts.gardenedQuestionMeta +

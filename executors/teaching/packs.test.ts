@@ -128,7 +128,7 @@ it('⑤ 只接受固定平台 Sim、无外链图解和管理员批准的容器�
 
 it('⑥ 冷却、预算、静音、抢占和依据熔断均不可覆写', () => {
   expect(parse({ ...recipe, eventHooks: [hook] }).eventHooks).toHaveLength(1);
-  for (const change of [{ cooldownHours: 0 }, { quietDuringCarePause: false }, { quietDuringExamTaper: false },
+  for (const change of [{ cooldownHours: 0 }, { minCount: 2 }, { quietDuringCarePause: false }, { quietDuringExamTaper: false },
     { dailyBudgetUsd: 99 }, { basisDigest: 'rotate' }, { strikes: 9 }, { event: 'custom' }, { preemptible: false }])
     expect(() => parse({ ...recipe, eventHooks: [{ ...hook, ...change }] })).toThrow();
   expect(() => parse({ ...recipe, backgroundRecipes: [{ ...recipe.backgroundRecipes[0], maxTokens: 4097 }] })).toThrow();

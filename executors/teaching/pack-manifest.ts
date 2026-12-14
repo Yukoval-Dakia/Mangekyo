@@ -36,7 +36,7 @@ const list = <T extends z.ZodType>(item: T) => z.array(item).max(16).default([])
 const hook = z.strictObject({
   id, event: z.enum(['attempt.submitted', 'interactive_check.stuck', 'source.ingested', 'exam.taper_entered',
     'cognition.forgetting_threshold', 'learner.reentry_after_gap']),
-  cooldownHours: z.int().min(1).max(8760), minCount: z.int().positive().default(1),
+  cooldownHours: z.int().min(1).max(8760), minCount: z.literal(1).default(1),
   quietDuringCarePause: z.literal(true).default(true), quietDuringExamTaper: z.literal(true).default(true),
   action: z.union([
     z.strictObject({ kind: z.literal('schedule_agent_job'), recipe: id }),

@@ -1,10 +1,12 @@
 import { afterAll, expect, vi } from 'vitest';
-import { factId, listFactIds, listWorkRows, openDurableJobs, readWork, relayPending, type Revision } from '@mangekyo/kernel/host-api';
+import {
+  factId, listEffectRows, listFactIds, listWorkRows, openDurableJobs, readWork, relayPending, type Revision,
+} from '@mangekyo/kernel/host-api';
 import { createConnectorRegistry, createCredentialVault, packSource } from '@mangekyo/executor-connectors';
 import { openStudioExternalSourceHost } from '../../core/external-source-host.ts';
 import { activePacks as catalog } from '@mangekyo/teaching/packs';
 import { studioPgTest, seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
-import { openKnowledgeMaintenance } from '../research-maintenance.ts';
+import { MAINTENANCE_LABEL, openKnowledgeMaintenance } from '../research-maintenance.ts';
 import { mockProviderSettings } from '../../companion/test/fixtures/studio-config.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { openCarePause } from '../../core/care-pause.ts';
@@ -149,7 +151,7 @@ studioPgTest('MAN-304 后台配方只见教学授权的概念标题，只能待�
           suggestedEdges: [{ fromId: ids[0]!, toId: ids[1]!, kind: 'related_to', rationale: '量纲关联' }],
           suggestedPrepNote: { title: '额外写入', focusConceptIds: [ids[0]!], summary: '越权', actionSteps: ['写入'] },
         },
-        usage: { model: 'mock-model', durationMs: 1 },
+        usage: { model: 'mock-model', durationMs: 1, inputTokens: 80, outputTokens: 24 },
       };
     },
   });
@@ -160,6 +162,11 @@ studioPgTest('MAN-304 后台配方只见教学授权的概念标题，只能待�
   expect(result).toMatchObject({ ran: true, proposedEdges: 1 });
   expect(seen.sort()).toEqual(ids.slice(0, 2).sort());
   expect(gardening).not.toHaveBeenCalled();
+  const history = await studioHost(db).snapshot(tx => listEffectRows(tx, { label: MAINTENANCE_LABEL, state: 'done' }));
+  expect(history).toMatchObject([{ result: {
+    proposedEdges: 1, zeroOutputStreak: 0, inputTokens: 80, outputTokens: 24, ranAtMs: expect.any(Number),
+  } }]);
+  expect(await maintenance.run({ ...run, requestId: 'recipe-2' })).toMatchObject({ ran: false, reason: 'no_maintenance_needed' });
   const facts = await studioHost(db).snapshot(tx => listFactIds(tx, { types: ['activity.workspaceEntry', 'content.knowledgeEdge'] }));
   expect([...facts].sort()).toEqual([...ids].sort());
 });
