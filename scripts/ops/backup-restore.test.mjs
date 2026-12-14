@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -69,7 +69,7 @@ PY
     return { binDir, pgDump, pgRestore };
   }
 
-  it('archives config + encrypted vault, records D06 tombstones, and blocks D06 rollback unless explicitly overridden', { timeout: 20_000 }, () => {
+  it('restores vault permissions and requires an explicit D06 rollback override', { timeout: 20_000 }, () => {
     const root = mkdtempSync(join(tmpdir(), 'mangekyo-ops-backup-'));
     dirs.push(root);
 
@@ -86,16 +86,11 @@ PY
     writeFileSync(join(vaultDir, 'master.key'), Buffer.alloc(32, 7), { mode: 0o600 });
     writeFileSync(join(vaultDir, 'llm-providers.enc'), Buffer.from('ciphertext-payload'), { mode: 0o600 });
 
-    writeFileSync(
-      stateFile,
-      JSON.stringify({
-        schemaVersion: 25,
-        hasD06: true,
-        tableCount: 0,
-        watermark: 5,
-        tombstones: [{ learner: 'L1', kind: 'fact', id: 'FACT_ERASED_1', generation: 5 }],
-      }),
-    );
+    const erased = { learner: 'L1', kind: 'fact', id: 'FACT_ERASED_1', generation: 5 };
+    const setState = (tableCount, watermark, tombstones) => {
+      writeFileSync(stateFile, JSON.stringify({ schemaVersion: 25, hasD06: true, tableCount, watermark, tombstones }));
+    };
+    setState(0, 5, [erased]);
 
     const { binDir, pgDump, pgRestore } = setupStubPgBin(root, stateFile);
     const env = {
@@ -120,21 +115,15 @@ PY
       { env, stdio: 'pipe' },
     );
 
-    const fenceFile = join(backupRoot, '.d06-fence.json');
-    expect(existsSync(fenceFile)).toBe(true);
-    const fence = JSON.parse(readFileSync(fenceFile, 'utf8'));
+    const fence = JSON.parse(readFileSync(join(backupRoot, '.d06-fence.json'), 'utf8'));
     expect(fence.schemas.mangekyo_studio).toMatchObject({
       deletionWatermark: '5',
       tombstoneCount: 1,
       tombstoneIds: ['L1:fact:FACT_ERASED_1'],
     });
 
-    const archiveName = execFileSync('ls', ['-1', backupRoot], { encoding: 'utf8' })
-      .trim()
-      .split('\n')
-      .find(name => /^\d{8}T\d{6}Z$/.test(name));
+    const archiveName = readdirSync(backupRoot).find(name => /^\d{8}T\d{6}Z$/.test(name));
     const archiveDir = join(backupRoot, archiveName);
-    expect(existsSync(join(archiveDir, 'config.tar.gz'))).toBe(true);
     expect(statSync(join(archiveDir, 'config.tar.gz')).mode & 0o777).toBe(0o600);
 
     const manifest = JSON.parse(readFileSync(join(archiveDir, 'manifest.json'), 'utf8'));
@@ -149,71 +138,22 @@ PY
 
     const restoreBlob = join(root, 'restored-intake');
     const restoreConfig = join(root, 'restored-config');
-    execFileSync(
-      'bash',
-      [
-        RESTORE_SH,
-        '--archive', archiveDir,
-        '--blob-dir', restoreBlob,
-        '--config-dir', restoreConfig,
-        '--pg-restore', pgRestore,
-        '--yes',
-      ],
-      { env, stdio: 'pipe' },
-    );
+    const restore = (...options) => execFileSync('bash', [
+      RESTORE_SH,
+      '--archive', archiveDir,
+      '--blob-dir', restoreBlob,
+      '--config-dir', restoreConfig,
+      '--pg-restore', pgRestore,
+      '--yes', ...options,
+    ], { env, stdio: 'pipe', encoding: 'utf8' });
+    restore();
     expect(readFileSync(join(restoreConfig, 'provider.json'), 'utf8')).toContain('"version":2');
     expect(readFileSync(join(restoreConfig, 'vault', 'llm-providers.enc'), 'utf8')).toBe('ciphertext-payload');
     expect(statSync(join(restoreConfig, 'vault')).mode & 0o777).toBe(0o700);
     expect(statSync(join(restoreConfig, 'vault', 'master.key')).mode & 0o777).toBe(0o600);
 
-    writeFileSync(
-      stateFile,
-      JSON.stringify({
-        schemaVersion: 25,
-        hasD06: true,
-        tableCount: 10,
-        watermark: 9,
-        tombstones: [
-          { learner: 'L1', kind: 'fact', id: 'FACT_ERASED_1', generation: 5 },
-          { learner: 'L1', kind: 'fact', id: 'FACT_ERASED_2', generation: 9 },
-        ],
-      }),
-    );
-
-    let blockedErr = '';
-    try {
-      execFileSync(
-        'bash',
-        [
-          RESTORE_SH,
-          '--archive', archiveDir,
-          '--blob-dir', restoreBlob,
-          '--config-dir', restoreConfig,
-          '--pg-restore', pgRestore,
-          '--force',
-          '--yes',
-        ],
-        { env, stdio: 'pipe', encoding: 'utf8' },
-      );
-    } catch (err) {
-      blockedErr = String(err.stderr ?? '');
-    }
-    expect(blockedErr).toContain('D06 防复活校验失败');
-
-    const overrideOut = execFileSync(
-      'bash',
-      [
-        RESTORE_SH,
-        '--archive', archiveDir,
-        '--blob-dir', restoreBlob,
-        '--config-dir', restoreConfig,
-        '--pg-restore', pgRestore,
-        '--force',
-        '--yes',
-        '--allow-d06-rollback',
-      ],
-      { env, stdio: 'pipe', encoding: 'utf8' },
-    );
-    expect(overrideOut).toContain('--allow-d06-rollback');
+    setState(10, 9, [erased, { ...erased, id: 'FACT_ERASED_2', generation: 9 }]);
+    expect(() => restore('--force')).toThrow(/D06 防复活校验失败/);
+    expect(restore('--force', '--allow-d06-rollback')).toContain('--allow-d06-rollback');
   });
 });

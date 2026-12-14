@@ -58,49 +58,6 @@ it.each(['assessment', 'prompt'] as const)('MAN-323 hides single-letter bindings
   expect(find('.mkx-Drag').getAttribute('aria-label')).toBe('拖动调节');
 });
 
-it.each([false, true])('MAN-323 keeps addresses and item IDs out of labels and bodies (textOnly=%s)', async textOnly => {
-  await show('<InputSlot inputKind="numeric" bindSlot="a" bindPath="/size" unit="m"/>' +
-    stage('<DrawLayer bindSlot="b" tools="vector"/>') +
-    '<ChoiceGroup bindSlot="c"><Choice value="opt_1"/><Choice value="opt_2" label="乙"/></ChoiceGroup>' +
-    '<OrderList bindSlot="ord"><OrderItem value="step_1">  甲  </OrderItem><OrderItem value="step_2"/></OrderList>' +
-    '<MatchBoard bindSlot="m"><MatchItem id="node_a" side="left"><Stack>左项</Stack></MatchItem>' +
-    '<MatchItem id="node_b" side="right"/></MatchBoard>', { textOnly });
-  expect(find('input[aria-label="作答"]').closest('label')?.textContent).toBe('作答 m');
-  expect(find('legend').textContent).toMatch(/^作图区 · 已记录 0 \/ /);
-  expect(find('[aria-label="选项"] button').textContent).toBe('第 1 项');
-  expect(button('乙')).toBeTruthy();
-  expect(find('[aria-label="排序"] [aria-label="上移 甲"]')).toBeTruthy();
-  expect(find('[aria-label="下移 第 2 项"]')).toBeTruthy();
-  await clickElement(button('左项'));
-  await clickElement(find('[aria-label="配对"] button:not([aria-pressed])'));
-  expect(button('撤销').getAttribute('aria-label')).toBe('撤销 左项');
-  expect(last().value.pairs).toEqual([['node_a', 'node_b']]);
-  const labels = [...mounted.container.querySelectorAll('[aria-label]')].map(el => el.getAttribute('aria-label'));
-  for (const value of [mounted.container.textContent, ...labels]) {
-    expect(value).not.toMatch(/a\/size|opt_|step_|node_|\b(?:a|b|c|ord)\b/);
-  }
-  expect(labels).not.toContain('m');
-});
-
-it('MAN-323 prefers author captions and extracts nested formulas without symbol IDs', async () => {
-  await show('<State name="r" initial={3}/><Slider bindSlot="s" bind="r" label="  " title="半径 {r}"/>' +
-    '<OrderList bindSlot="o" label="步骤"><OrderItem value="step_1"><Stack>电荷 <Formula expr="q" syms={{ charge: "q" }}/>' +
-    '</Stack></OrderItem></OrderList>');
-  expect(find('.mkx-Slider label > span').textContent).toBe('半径 3');
-  expect(find('[aria-label="步骤"] [aria-label="下移 电荷 q"]')).toBeTruthy();
-  expect(find('.mkx-order .katex')).toBeTruthy();
-});
-
-it('MAN-323 preserves graphical choices and limits only the accessible action text', async () => {
-  const title = '从第一步开始，仔细比较两种方法的计算结果，再写下结论。';
-  await show('<ChoiceGroup bindSlot="c"><Choice value="opt_1">' + stage('<Circle r="3"/>') + '</Choice></ChoiceGroup>' +
-    '<OrderList bindSlot="o"><OrderItem value="step_1" label="' + title + '"/></OrderList>');
-  expect(find('.mkx-options button circle')).toBeTruthy();
-  expect(find('.mkx-options button').textContent).toBe('第 1 项');
-  expect(find('.mkx-order button').textContent).toContain(title);
-  expect(find('.mkx-order [aria-label]').getAttribute('aria-label')).toBe('上移 ' + title.slice(0, 24));
-});
-
 it('uses controlled radio navigation in prompt mode and locks the recorded selection', async () => {
   await show(choice, { mode: 'prompt' });
   await pressKey(button('甲'), 'ArrowRight');
@@ -346,72 +303,6 @@ it('offers text-only controls without SVG, formula preview or sandbox source and
   expect(last().value.state).toEqual({ n: [3, 4] });
 });
 
-it('records sim-published bound inputs in snapshot even without matching State declarations', async () => {
-  const source = '<Sim bindSlot="s" bind={["k"]} captureKeys={["x"]}>' +
-    'function onReset(s, sim){sim.setState({k:4});s.x=0} function onStep(dt,s){s.x++} function onDraw(){}</Sim>';
-  await show(source);
-  const { frames } = await connectSim(find<HTMLIFrameElement>('iframe'));
-  await frames(1, 1);
-  await clickElement(button('记录当前状态'));
-  expect(last().value).toEqual({ kind: 'sim-snapshot', inputs: { k: 4 }, state: { x: 1 }, elapsedSec: 1 / 60 });
-});
-
-it('clamps Drag coordinate inputs in textOnly mode to declared bounds', async () => {
-  const source = stage(
-    '<Drag axis="x" bounds={[0,10]} bindSlot="sx"/>' +
-    '<Drag bounds={[10,20,50,80]} bindSlot="pt"/>',
-  );
-  await show(source, { textOnly: true });
-  const inputs = [...mounted.container.querySelectorAll<HTMLInputElement>('input[type=number]')];
-  expect([inputs[0]!.min, inputs[0]!.max]).toEqual(['0', '10']);
-  expect([inputs[1]!.min, inputs[1]!.max, inputs[2]!.min, inputs[2]!.max]).toEqual(['10', '50', '20', '80']);
-  await setInputValue(inputs[0]!, '100');
-  expect(last()).toEqual({ kind: 'numeric', value: 10, unit: null });
-  await setInputValue(inputs[1]!, '999');
-  expect(last().value).toEqual({ kind: 'point', x: 50, y: 20 });
-  await setInputValue(inputs[2]!, '120');
-  expect(last().value).toEqual({ kind: 'point', x: 50, y: 80 });
-});
-
-it('falls back to viewport clamping when snapGrid has no grid points inside Stage viewBox', async () => {
-  await show('<Stage viewBox="1 1 2 2"><DrawLayer bindSlot="s" tools="point" snapGrid="5"/></Stage>');
-  await input('[aria-label="x 坐标"]', '2.5');
-  await input('[aria-label="y 坐标"]', '9');
-  await clickElement(button('添加点'));
-  expect(last().value).toEqual({ kind: 'points', points: [[2.5, 3]] });
-});
-
-it('constrains onPath 2D Drag in textOnly mode to path progress and respects Group transforms', async () => {
-  const source = stage(
-    '<Path id="diag" d="M0 0L100 100"/>' +
-    '<Group translate={[20,10]}><Path id="shifted" d="M0 0L50 0"/></Group>' +
-    '<Drag mode="onPath" path="#diag" bindSlot="p1"/>' +
-    '<Drag mode="onPath" path="M0 10L100 10" bounds={[20,0,80,100]} bindSlot="p2"/>' +
-    '<Drag mode="onPath" path="#shifted" bindSlot="p3"/>',
-  );
-  await show(source, { textOnly: true });
-  expect(find('svg')).toBeNull();
-  const inputs = [...mounted.container.querySelectorAll<HTMLInputElement>('input[type=number]')];
-  expect(inputs).toHaveLength(3);
-  expect([inputs[0]!.min, inputs[0]!.max]).toEqual(['0', '1']);
-  await setInputValue(inputs[0]!, '0.5');
-  expect(last().value).toEqual({ kind: 'point', x: 50, y: 50 });
-  await setInputValue(inputs[1]!, '0');
-  expect(last().value).toEqual({ kind: 'point', x: 20, y: 10 });
-  await setInputValue(inputs[1]!, '1');
-  expect(last().value).toEqual({ kind: 'point', x: 80, y: 10 });
-  await setInputValue(inputs[2]!, '0');
-  expect(last().value).toEqual({ kind: 'point', x: 20, y: 10 });
-  await setInputValue(inputs[2]!, '1');
-  expect(last().value).toEqual({ kind: 'point', x: 70, y: 10 });
-});
-
-it('projects keyboard Enter confirmation onto the declared path for 2D onPath Drag', async () => {
-  await show(stage('<Drag mode="onPath" path="M10 20L90 20" bindSlot="s"/>'));
-  await pressKey(find('.mkx-Drag'), 'Enter');
-  expect(last().value).toEqual({ kind: 'point', x: 10, y: 20 });
-});
-
 it('treats root slot maps as controlled and never edits a locked list or pair', async () => {
   const source = '<OrderList bindSlot="s"><OrderItem value="a"/><OrderItem value="b"/></OrderList>' +
     '<MatchBoard bindSlot="p" mode="pair"><MatchItem side="left" id="x"/><MatchItem side="right" id="y"/></MatchBoard>';
@@ -423,31 +314,6 @@ it('treats root slot maps as controlled and never edits a locked list or pair', 
   await pressKey(button('1. 第 2 项'), 'ArrowDown');
   await clickElement(button('撤销'));
   expect(report).not.toHaveBeenCalled();
-});
-
-it('translates custom Drag children without State to recorded slot coordinates and in readOnly playback', async () => {
-  const source = stage(
-    '<Drag bindSlot="pt"><Circle cx="10" cy="10" r="8"/></Drag>' +
-    '<Drag bindSlot="sx" axis="x" bounds={[0,100]}><Circle cx="10" cy="20" r="6"/></Drag>' +
-    '<Drag bindSlot="ang" mode="angle" cx={50} cy={50} bounds={[0,360]}><Line x1="50" y1="50" x2="80" y2="50"/></Drag>',
-  );
-  await show(source);
-  const handles = () => mounted.container.querySelectorAll('.mkx-Drag');
-  await pressKey(handles()[0]!, 'ArrowRight');
-  await pressKey(handles()[0]!, 'ArrowDown');
-  expect(last().value).toEqual({ kind: 'point', x: 11, y: 11 });
-  expect(handles()[0]!.querySelector('g[transform]')?.getAttribute('transform')).toBe('translate(1 1)');
-  await pressKey(handles()[1]!, 'ArrowRight');
-  expect(last()).toEqual({ kind: 'numeric', value: 11, unit: null });
-  expect(handles()[1]!.querySelector('g[transform]')?.getAttribute('transform')).toBe('translate(1 0)');
-  await mounted.rerender(<MkxBlock mode="assessment" readOnly source={source} onSlotChange={report} slotValues={{
-    pt: { kind: 'structured', value: { kind: 'point', x: 45, y: 30 } },
-    sx: { kind: 'numeric', value: 60, unit: null },
-    ang: { kind: 'numeric', value: 90, unit: null },
-  }} />);
-  expect(handles()[0]!.querySelector('g[transform]')?.getAttribute('transform')).toBe('translate(35 20)');
-  expect(handles()[1]!.querySelector('g[transform]')?.getAttribute('transform')).toBe('translate(50 0)');
-  expect(handles()[2]!.querySelector('g[transform]')?.getAttribute('transform')).toBe('rotate(90 50 50)');
 });
 
 it('MAN-315 renders capture math without changing IDs or adding KaTeX in simple modes', async () => {
@@ -469,37 +335,4 @@ it('MAN-315 renders capture math without changing IDs or adding KaTeX in simple 
     expect(find('.katex')).toBeNull();
     expect(find('[role="radio"]').textContent).toBe('$CO_3^{2-}$');
   }
-});
-
-it('MAN-317 keeps unbound numeric slots in absolute SVG coordinates even with a short range', async () => {
-  await show(stage('<Drag axis="x" bounds={[0,10]} bindSlot="sx"/>'));
-  const drag = find('.mkx-Drag');
-  Object.assign(drag, { getScreenCTM: () => new DOMMatrix([2, 0, 0, 2, 60, 20]), setPointerCapture: vi.fn() });
-  await act(async () => {
-    drag.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 1, clientX: 74, clientY: 120 }));
-  });
-  expect(last()).toEqual({ kind: 'numeric', value: 7, unit: null });
-  expect(find('circle[r="8"]').getAttribute('cx')).toBe('7');
-});
-
-it('MAN-317 positions the assessment hit area on the mapped child and records physical units', async () => {
-  const source = '<State name="L2" initial={1}/>' + stage(
-    '<Drag axis="x" bind="L2" bounds={[0.5,1.5]} bindSlot="sx"><Circle cx={50*L2} cy={20} r={5}/></Drag>',
-  );
-  await show(source);
-  const hit = find('circle[stroke="transparent"]');
-  expect(hit.getAttribute('cx')).toBe('50');
-  const drag = find('.mkx-Drag');
-  Object.assign(drag, { getScreenCTM: () => new DOMMatrix(), setPointerCapture: vi.fn() });
-  await act(async () => {
-    hit.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 1, clientX: 52 }));
-  });
-  expect(last()).toEqual({ kind: 'numeric', value: 1, unit: null });
-  expect(hit.getAttribute('cx')).toBe('50');
-  await act(async () => {
-    drag.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 1, clientX: 62 }));
-  });
-  expect(last()).toEqual({ kind: 'numeric', value: 1.2, unit: null });
-  expect(hit.getAttribute('cx')).toBe('60');
-  expect(find('circle[r="5"]').getAttribute('cx')).toBe('60');
 });

@@ -6,6 +6,7 @@ import { UnifiedCaptureSheet } from '../ui/UnifiedCaptureSheet';
 import { BacktraceSlotView } from '../shell/BacktraceSlotView';
 import { BoardNotes } from './BoardNotes';
 import { ReadingTocRail } from './ReadingOrbitRail';
+import { BodyView } from './blocks';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -90,4 +91,29 @@ it('MAN-109 · 空列表持续轮询新提议，且概念中心保留章节目�
     await rail.unmount();
     vi.useRealTimers();
   }
+});
+
+it('易错提醒先给出判断，再逐行呈现触发条件、误区和判据', async ({ onTestFinished }) => {
+  const rows = [
+    ['触发', '反转磁场和电流', 'trigger'],
+    ['误区', '电流反向，力也反向', 'misconception'],
+    ['原因', '磁场同时反向', 'reason'],
+    ['判据', '比较两个因子的符号', 'criterion'],
+    ['核对', '磁场为零时力为零', 'criterion'],
+  ];
+  const text = [
+    '> [!pitfall] 安培力的方向',
+    '> 安培力仍向左。',
+    ...rows.map(([label, value]) => `> ${label}：${value}`),
+  ].join('\n');
+  const view = await mountComponent(<BodyView body={{ kind: 'text', text }} />);
+  onTestFinished(view.unmount);
+  const alert = view.container.querySelector('.tb-callout--pitfall')!;
+  const list = alert.querySelector('dl')!;
+  expect(alert.textContent.split(list.textContent)[0]).toContain('安培力仍向左。');
+  expect([...list.children].map(row => [
+    row.getAttribute('data-role'),
+    row.querySelector('dt')?.textContent,
+    row.querySelector('dd')?.textContent,
+  ])).toEqual(rows.map(([label, value, role]) => [role, label, value]));
 });

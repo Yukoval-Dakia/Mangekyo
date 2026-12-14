@@ -23,57 +23,24 @@ async function withTempRepo(files, fn) {
   }
 }
 
-describe('check-frozen-contracts', () => {
-  it('fails when a frozen file is a pure re-export shim whose target is not frozen', async () => {
-    const shim = "export type * from '../../packages/contracts/wire.ts';\n";
-    const real = 'export type Wire = { id: string };\n';
-    const res = await withTempRepo(
-      {
-        'kernel/src/wire.ts': shim,
-        'packages/contracts/wire.ts': real,
-        '.swarm-contracts/FROZEN.sha256': `${sha256(shim)}  kernel/src/wire.ts\n`,
-      },
-      root => checkFrozenContracts(root),
-    );
-    expect(res.ok).toBe(false);
-    expect(res.failures.some(f => f.includes('hollow frozen re-export') && f.includes('packages/contracts/wire.ts'))).toBe(true);
-  });
-
-  it('passes when both the re-export shim and its underlying contract file are frozen', async () => {
-    const shim = "export * from '../../packages/contracts/wire.ts';\n";
-    const real = 'export type Wire = { id: string };\n';
-    const res = await withTempRepo(
-      {
-        'kernel/src/wire.ts': shim,
-        'packages/contracts/wire.ts': real,
-        '.swarm-contracts/FROZEN.sha256': [
-          `${sha256(shim)}  kernel/src/wire.ts`,
-          `${sha256(real)}  packages/contracts/wire.ts`,
-        ].join('\n') + '\n',
-      },
-      root => checkFrozenContracts(root),
-    );
-    expect(res.ok).toBe(true);
-    expect(res.verified).toBe(2);
-  });
-
-  it('fails on hash mismatch of the underlying contract file', async () => {
-    const shim = "export * from '../../packages/contracts/wire.ts';\n";
-    const real = 'export type Wire = { id: string };\n';
-    const mutated = 'export type Wire = { id: number };\n';
-    const res = await withTempRepo(
-      {
-        'kernel/src/wire.ts': shim,
-        'packages/contracts/wire.ts': mutated,
-        '.swarm-contracts/FROZEN.sha256': [
-          `${sha256(shim)}  kernel/src/wire.ts`,
-          `${sha256(real)}  packages/contracts/wire.ts`,
-        ].join('\n') + '\n',
-      },
-      root => checkFrozenContracts(root),
-    );
-    expect(res.ok).toBe(false);
-    expect(res.failures.some(f => f.includes('hash mismatch for packages/contracts/wire.ts'))).toBe(true);
+describe('frozen re-exports', () => {
+  const shim = "export type * from '../../packages/contracts/wire.ts';\n";
+  const real = 'export type Wire = { id: string };\n';
+  it.each([
+    ['hollow frozen re-export', false, real],
+    ['hash mismatch for packages/contracts/wire.ts', true, 'export type Wire = { id: number };'],
+    [null, true, real],
+  ])('checks the underlying source (expected failure %s)', async (error, frozen, contents) => {
+    const hashes = [`${sha256(shim)}  kernel/src/wire.ts`];
+    if (frozen) hashes.push(`${sha256(real)}  packages/contracts/wire.ts`);
+    const report = await withTempRepo({
+      'kernel/src/wire.ts': shim,
+      'packages/contracts/wire.ts': contents,
+      '.swarm-contracts/FROZEN.sha256': hashes.join('\n') + '\n',
+    }, checkFrozenContracts);
+    expect(report.ok).toBe(!error);
+    if (error) expect(report.failures.join(' ')).toContain(error);
+    else expect(report.verified).toBe(2);
   });
 });
 
@@ -103,7 +70,11 @@ describe('MAN-239 contract coverage', () => {
     const result = await withTempRepo({
       ...base,
       'packages/contracts/answer-control.ts': contents,
-      'packages/contracts/index.ts': "export * from './wire.ts'; export * from '../../kernel/src/new.ts'; export * from './json-repair.ts';",
+      'packages/contracts/index.ts': [
+        "export * from './wire.ts';",
+        "export * from '../../kernel/src/new.ts';",
+        "export * from './json-repair.ts';",
+      ].join('\n'),
       'packages/contracts/json-repair.ts': contents,
       'kernel/src/new.ts': "export { value } from '@mangekyo/contracts/answer-control';",
       'kernel/src/answer-control-view.ts': "export { value } from '../../packages/contracts/answer-control.ts';",
