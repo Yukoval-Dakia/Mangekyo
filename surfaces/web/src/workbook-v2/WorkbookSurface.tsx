@@ -52,6 +52,12 @@ const own = <T,>(rec: Record<string, T> | undefined, id?: string) => (id && rec 
 const filterFocused = <T extends { id: string }>(list: readonly T[], ids?: readonly string[]) =>
   ids?.length ? list.filter(q => ids.includes(q.id)) : list;
 
+function formatGradingErrorMessage(order: number, message: string): string {
+  const trimmed = message.trim();
+  const prefix = trimmed.startsWith('批改未完成') || trimmed.startsWith('批注未完成') ? '' : '批改未完成。';
+  return `第 ${order + 1} 题${prefix}${trimmed}`;
+}
+
 function runAbortable<T>(run: (signal: AbortSignal) => Promise<T>, onOk: (value: T) => void, onErr?: (err: unknown) => void) {
   const ac = new AbortController();
   void run(ac.signal).then(
@@ -951,7 +957,7 @@ function WorkbookSession({
         if (!message || !pendingIds.includes(question.id)) return null;
         return (
           <div className="wbv2-error" key={question.id} role="alert">
-            第 {order + 1} 题批改未完成。{message}
+            {formatGradingErrorMessage(order, message)}{' '}
             <Button variant="text" size="sm" disabled={Boolean(busyAction)}
               onClick={() => handleAssess([question.id])}>重试第 {order + 1} 题</Button>
           </div>

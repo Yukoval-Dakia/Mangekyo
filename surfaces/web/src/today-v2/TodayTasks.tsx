@@ -117,13 +117,13 @@ function RecommendationReason({ entry, onSwap }: { entry: ScheduledEntry; onSwap
     setBusy(false);
     if (result.ok) onSwap(candidate.id, true);
   }
+  const reason = plainWhySentence(entry);
+  if (!conceptId || !onSwap || entry.isProtected || candidate.state) return reason;
   return (
-    <>
-      {plainWhySentence(entry)}
-      {conceptId && onSwap && !entry.isProtected && !candidate.state && (
-        <Button variant="text" size="sm" loading={busy} onClick={() => void swap()}>这块我稳了，先换掉</Button>
-      )}
-    </>
+    <span className="tv2-why-row">
+      <span>{reason}</span>{' '}
+      <Button variant="text" size="sm" loading={busy} onClick={() => void swap()}>这块我稳了，先换掉</Button>
+    </span>
   );
 }
 
