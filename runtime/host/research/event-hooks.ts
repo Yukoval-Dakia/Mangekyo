@@ -33,8 +33,8 @@ export const hooks = {
 export const hookSlot = 'companion.agentHook';
 type Trigger = { event?: LearningEvent; eventTrigger?: MaintenanceEventTrigger; sources: readonly AgentSource[] };
 
-// An older job may carry instructions that this worker cannot honor. Never drop them
-// and run the job as unrestricted maintenance, even on durable replay.
+// Reject the entire instruction at relay and on durable replay. Stripping unknown
+// fields could turn a restricted job into unrestricted maintenance.
 const maintenanceFields = {
   event: true, eventTrigger: true, sources: true, requestId: true, force: true, retryBootstrap: true,
 } satisfies Record<keyof Trigger | 'requestId' | 'force' | 'retryBootstrap', true>;
@@ -122,7 +122,15 @@ export async function onMasterySignals(tx: DbTransaction, snapshot: {
 
 export async function relayHook(db: Db, jobs: DurableJobManager, slotKey: string, ref: WorkRef, id: string) {
   const trigger = JSON.parse(slotKey) as Trigger;
-  const live = hasKnownMaintenanceFields(trigger) && await studioHost(db)
+  if (!hasKnownMaintenanceFields(trigger)) {
+    // Close and record the skip atomically before relayPending marks delivery.
+    await finishWork(db, ref, (tx, tick) => recordCompletedEffect(tx, tick, {
+      ownerKind: 'session', ownerId: id, stepKey: 'relay', label: 'event-hook-skip-v1',
+      input: {}, result: { ran: false, reason: 'unsupported_instruction' },
+    }));
+    return true;
+  }
+  const live = await studioHost(db)
     .snapshot(tx => checkAgentSources(tx, trigger.sources)).then(() => true, error => {
       if (quietReason(error) !== 'basis_stale') throw error;
       return false;

@@ -1,18 +1,21 @@
 import { expect, vi } from 'vitest';
 import {
-  commandId, eraseOriginal, factId, listWorkRows, openDurableJobs, readWork, relayPending, type Db, type FactChange, type Revision,
+  commandId, eraseOriginal, factId, listEffectRows, listWorkRows, openDurableJobs, readWork, relayPending,
+  type Db, type FactChange, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { AgentError } from '@mangekyo/executor-agent-platform';
 import { mapAgentErrorToTeachingError } from '@mangekyo/teaching/authoring-shared';
+import type { KnowledgeMaintenanceContext } from '@mangekyo/teaching/skills/maintenance-skill';
 import { createLanePreemptionController } from '@mangekyo/temporal';
 import { mutateFactAccess, seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
-import { loadStudioTestModules } from '../../companion/test/modules.ts';
+import { mockProviderSettings } from '../../companion/test/fixtures/studio-config.ts';
+import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { openCarePause } from '../../core/care-pause.ts';
 import { stableId, studioHost, studioLearner, teachingRead } from '../../core/identity.ts';
 import { acceptHook, hooks, hookSlot, observeExamTaper, onLearningChanges, onMasterySignals, relayHook } from '../event-hooks.ts';
 import { openFacultyBudget } from '../faculty-budget.ts';
-import { openKnowledgeMaintenance, saveLiveOverlays } from '../research-maintenance.ts';
+import { MAINTENANCE_LABEL, openKnowledgeMaintenance, saveLiveOverlays } from '../research-maintenance.ts';
 import { openResearch } from '../research.ts';
 import { agentSources, schedule_agent_job } from '../schedule-agent-job.ts';
 
@@ -138,7 +141,7 @@ studioPgTest('MAN-300 冷却和事件工作单同事务提交，重开宿主后�
     event: 'source.ingested', eventTrigger: 'material_ingested', sources: [{ id: sourceId, rev: 1, epoch: expect.any(String) }],
   });
   expect(JSON.stringify(rows)).not.toContain('仅教学的原件');
-  // An obsolete instruction must not be silently dropped and converted into another maintenance job.
+  // An unsupported work item gets a receipt without forwarding its payload.
   await studioHost(db).lockedTx(tx => tx.withLearnerWrite(tick => schedule_agent_job.wake(tx, tick, {
     slotType: hookSlot, deriver: 'studio/agent-hook-v1',
     slotKey: JSON.stringify({ eventTrigger: 'material_ingested', sources: [], obsoleteInstruction: 'review' }),
@@ -158,6 +161,11 @@ studioPgTest('MAN-300 冷却和事件工作单同事务提交，重开宿主后�
     });
     const queued = await jobs.list();
     expect(queued).toMatchObject([{ lane: 'bg-staff-speculative', input: { eventTrigger: 'material_ingested' } }]);
+    expect(JSON.stringify(queued)).not.toContain('仅教学的原件');
+    const skipped = await studioHost(db).snapshot(tx => listEffectRows(tx, { label: 'event-hook-skip-v1', state: 'done' }));
+    expect(skipped.map(({ input, result }) => ({ input, result }))).toEqual([
+      { input: {}, result: { ran: false, reason: 'unsupported_instruction' } },
+    ]);
     const old = await jobs.start('research_maintenance', { force: false, obsoleteInstruction: 'review' });
     expect(await jobs.executeJob(old.id)).toMatchObject({ status: 'done', result: { ran: false, reason: 'unsupported_instruction' } });
     expect(paused).not.toHaveBeenCalled();
@@ -168,6 +176,45 @@ studioPgTest('MAN-300 冷却和事件工作单同事务提交，重开宿主后�
     const next = await studioHost(db).lockedTx(tx => tx.withLearnerWrite(tick =>
       acceptHook(tx, tick, hooks.source, 'source.ingested', 1, later)));
     expect(next).toEqual(hooks.source.action);
+  } finally {
+    jobs.stop();
+  }
+});
+
+studioPgTest('MAN-370 通用维护任务只使用获准概念，重放不重复提议或记账', async db => {
+  const modules = await loadStudioTestModules('activity', 'companion', 'content', 'plan');
+  const [activity, companion, content] = modules;
+  const { send } = studioTestCommands(db, modules, 'maintenance', 'teaching');
+  const ids = ['测量', '单位', '仅保存'].map(key => factId(stableId('maintenance', key)));
+  for (const [i, id] of ids.entries()) {
+    await send('activity.saveWorkspaceEntry', 'entry-' + i, {
+      id, purpose: i < 2 ? 'teaching' : 'storage', basis: [],
+      entry: { kind: 'concept', title: '概念' + i, body: '记录测量结果', tags: [], links: [] },
+    });
+  }
+  const agent = vi.fn(async (_ctx: KnowledgeMaintenanceContext) => ({
+    proposal: {
+      shouldAct: true, rationale: '量纲关联', suggestedSummaryUpdates: [],
+      suggestedEdges: [{ fromId: ids[0]!, toId: ids[1]!, kind: 'related_to' as const, rationale: '量纲关联' }],
+    },
+    usage: { model: 'mock-model', durationMs: 1, inputTokens: 80, outputTokens: 24 },
+  }));
+  const { runJob } = openKnowledgeMaintenance(db, {
+    activity, content, carePause: openCarePause(db, companion), agent,
+    loadProvider: async () => mockProviderSettings({ baseUrl: 'https://api.example.com/v1' }),
+  });
+  const jobs = openDurableJobs(db, {
+    learner: studioLearner, handlers: { research_maintenance: { lane: 'bg-staff-speculative', run: runJob } },
+  });
+  try {
+    const job = await jobs.start('research_maintenance', { force: false, eventTrigger: 'material_ingested' });
+    const done = { status: 'done', result: { ran: true, proposedEdges: 1 } };
+    expect(await jobs.executeJob(job.id)).toMatchObject(done);
+    expect(await jobs.executeJob(job.id)).toMatchObject(done);
+    expect(agent).toHaveBeenCalledOnce();
+    expect(agent.mock.calls[0]![0].concepts.map(c => c.id).sort()).toEqual(ids.slice(0, 2).sort());
+    const history = await studioHost(db).snapshot(tx => listEffectRows(tx, { label: MAINTENANCE_LABEL, state: 'done' }));
+    expect(history).toMatchObject([{ result: { proposedEdges: 1, inputTokens: 80, outputTokens: 24 } }]);
   } finally {
     jobs.stop();
   }
