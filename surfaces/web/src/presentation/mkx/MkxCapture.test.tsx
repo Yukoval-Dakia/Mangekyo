@@ -465,21 +465,20 @@ it.each(['auto', 'simple'] as const)('MAN-368 %s 朗读与精简题干保留数�
 });
 
 it.each(['auto', 'simple'] as const)('MAN-368 %s 用公开题干和画布参照独立输入矢量', async visualMode => {
-  const fallback = '从图中标记点出发，按所选方向画一支箭头。';
+  const fallback = '从 O (30, 50) 出发，按所选方向画一支箭头。';
   const source = '<Stack><Card>' + fallback + '</Card>' + stage('<Point x={30} y={50}/><Point visible={0} x={11} y={22}/>' +
     '<Point x={12} y={23} fill="none"/><Point x={13} y={24} stroke="none"/>' +
-    '<Point x={14} y={25} fill="none" stroke="primary" strokeWidth={0}/>' +
-    '<Point x={15} y={26} fill="none" stroke="primary"/><Point x={16} y={27} fill="accent" stroke="none"/>' +
-    '<Point x={17} y={28} opacity={0}/><Point x={18} y={29} fill="URL(#mk-missing)" stroke="none"/>' +
+    '<Point x={75} y={65}/><Rect x={60} y={55} width={30} height={20} fill="primary"/>' +
+    '<Point x={15} y={26} fill="accent"/>' +
     '<DrawLayer bindSlot="s" tools="vector"/>') + '</Stack>';
   const prompt = { ...question(source), fallback, ...(visualMode === 'simple' && { visualMode }) };
   mounted = await mountComponent(<Interaction prompt={prompt} onDone={report} />);
   expect(find('article > p').textContent).toBe(fallback);
   expect(Boolean(find('svg'))).toBe(visualMode === 'auto');
   const guide = find('fieldset').textContent;
-  for (const point of ['(30, 50)', '(15, 26)', '(16, 27)']) expect(guide).toContain(point);
-  for (const point of ['(11, 22)', '(12, 23)', '(13, 24)', '(14, 25)', '(17, 28)', '(18, 29)']) {
-    expect(guide).not.toContain(point);
+  expect(guide).toContain('(0, 0)');
+  for (const point of ['(75, 65)', '(15, 26)', '(11, 22)', '(12, 23)', '(13, 24)']) {
+    expect(mounted.container.textContent).not.toContain(point);
   }
   await input('input[aria-label="x 坐标"]', '30');
   await input('input[aria-label="y 坐标"]', '50');

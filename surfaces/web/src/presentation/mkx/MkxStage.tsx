@@ -5,7 +5,7 @@ import { brush, content, format, numbers, numeric, raw, shown, text, type NodePr
 import { MathAxes, mathAxisGeometry, mathPlane, planeCanvasMatrix, transformPlane, type MathPlane } from './axes.tsx';
 import { stageLayout, type Scope } from './stage-layout.ts';
 import { MkxCurve, sampleCurve } from './curve.tsx';
-import { applyMatrix, ID_MATRIX, invertMatrix, mulMatrix, parseSvgTransform, sampleSvgPath, type Matrix, type Point } from './drawing.ts';
+import { applyMatrix, ID_MATRIX, invertMatrix, mulMatrix, parseSvgTransform, sampleSvgPath, type Matrix } from './drawing.ts';
 import { MkxDrawLayer } from './MkxDrawLayer.tsx';
 import { clamp, dragCustomPlacement, dragRange, MkxDrag, type Box } from './MkxDrag.tsx';
 
@@ -19,11 +19,6 @@ function paint(attr: MkxAttribute | undefined) {
   if (Object.hasOwn(tones, role)) return tones[role];
   if (role.startsWith('#mk-')) return `url(${role})`;
   return role || undefined;
-}
-
-// A paint server or inherited outline alone does not guarantee a visible reference.
-function solid(color: string | undefined) {
-  return color === 'currentColor' || color?.startsWith('var(');
 }
 
 function ink(node: MkxElement, vars: Values, tinted: boolean) {
@@ -159,10 +154,6 @@ export function MkxStage({ node, scene }: NodeProps) {
   const { x, y, width, height } = box;
   if (width <= 0 || height <= 0) return <p>{scene.fallback}</p>;
   const events = brush(node, scene);
-  const stageInk = ink(node, vars, !!events['data-sym-tone']);
-  const references: Point[] = [];
-  const showReferences = scene.capture?.mode === 'prompt' && shown(node, vars) &&
-    (stageInk.opacity ?? 1) > 0 && !stageInk.clipPath;
   const layout = stageLayout(local);
   // Collect geometry in the same walk as SVG projection. Only dependent nodes wait for layout.
   function shapes(
@@ -219,16 +210,6 @@ export function MkxStage({ node, scene }: NodeProps) {
           const r = point && b.r === undefined ? 3 : size('r');
           plan.ellipse(frame, pt, r, r);
           const fill = point ? p.fill ?? p.stroke ?? 'currentColor' : p.fill;
-          // Use the actual circle paint and geometry. Only literal direct children
-          // share DrawLayer's frame and can serve as stable reference points.
-          if (showReferences && point && parent === node && r > 0 && (p.opacity ?? 1) > 0 && !p.clipPath) {
-            const outlined = solid(p.stroke) && (p.strokeWidth ?? stageInk.strokeWidth ?? 1) > 0;
-            if ((solid(fill) || outlined) && b.x !== undefined && b.y !== undefined &&
-                Number(raw(b.x)) === pt.x && Number(raw(b.y)) === pt.y &&
-                pt.x >= local.x && pt.x <= local.x + width && pt.y >= local.y && pt.y <= local.y + height) {
-              references.push([pt.x, pt.y]);
-            }
-          }
           return <circle key={i} {...p} cx={pt.x} cy={pt.y} fill={fill} r={r} />;
         }
         case 'Ellipse':
@@ -338,6 +319,7 @@ export function MkxStage({ node, scene }: NodeProps) {
     });
     return () => children.map(child => typeof child === 'function' ? child() : child);
   }
+  const stageInk = ink(node, vars, !!events['data-sym-tone']);
   const draw = shapes(node, scene, undefined, stageInk.stroke);
   layout.settle();
   const layers = node.children.filter((child): child is MkxElement =>
@@ -362,8 +344,7 @@ export function MkxStage({ node, scene }: NodeProps) {
   );
   if (!scene.capture) return render();
   return <>
-    {layers.length ? <MkxDrawLayer node={node} scene={scene} layers={layers} box={local} marker={marker}
-      references={references} render={render} />
+    {layers.length ? <MkxDrawLayer node={node} scene={scene} layers={layers} box={local} marker={marker} render={render} />
       : !scene.simple && render()}
     {scene.simple && <DragInputs stage={node} node={node} scene={scene} box={local} />}
   </>;
