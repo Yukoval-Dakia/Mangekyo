@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
-import { useState } from 'react';
+import { act, useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { clickElement, mountComponent, setInputValue } from '../__tests__/dom-harness';
 import * as transport from '../api';
-import { UnifiedDeskLens, type UnifiedDeskLensProps } from './DeskLens';
+import { CompanionCorePane, UnifiedDeskLens, type UnifiedDeskLensProps } from './DeskLens';
 import type { DeskLensSlot } from './desk-lens-events';
 
 const evidence = {
@@ -46,6 +46,35 @@ afterEach(() => {
 function button(panel: Element, text: string) {
   return [...panel.querySelectorAll('button')].find(item => item.textContent === text)!;
 }
+
+it.each(['page', 'lens'] as const)('MAN-354 %s 在 ask_learner 待答时保留活动徽章和用户原文', async mode => {
+  const session: transport.Session = {
+    id: 'session', currentTurnId: 't1', caseId: 'companion', status: 'pending', turns: [],
+    pendingAnswer: '[活动：我来教同伴]\n我来讲讲化学平衡移动',
+  };
+  const prompt = {
+    checkId: 'probe', promptMkx: '<InputSlot inputKind="text" label="你的判断" bindSlot="s"/>', fallback: '升温会怎样？',
+    slots: [{ slotId: 's', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] }], skippable: false,
+  };
+  const stream = Object.assign(new EventTarget(), { close() {} });
+  vi.spyOn(transport, 'sessionEvents').mockReturnValue(stream as unknown as EventSource);
+  vi.spyOn(transport, 'api').mockResolvedValue(session);
+  vi.spyOn(transport, 'apiFetch').mockResolvedValue(new Response('{}'));
+  const view = await mountComponent(<CompanionCorePane mode={mode} settings={lensProps().settings} initial={session} />);
+  try {
+    await act(async () => {
+      const progress = { session, phase: 'checking' };
+      stream.dispatchEvent(new MessageEvent('progress', { lastEventId: 't1:1', data: JSON.stringify(progress) }));
+      stream.dispatchEvent(new MessageEvent('interaction_prompt', { lastEventId: 't1:1', data: JSON.stringify({ ...progress, prompt }) }));
+    });
+    expect(view.container.querySelector('.mkx-interaction')).toBeTruthy();
+    const turn = view.container.querySelector('.chat-thread > li, .drawer-thread > li');
+    expect(turn?.className).toBe(mode === 'page' ? 'turn' : 'drawer-turn');
+    expect(turn?.querySelector('span')?.textContent).toBe(mode === 'page' ? '你 · 我来教同伴' : '我来教同伴');
+    expect(turn?.querySelector('p')?.textContent).toBe('我来讲讲化学平衡移动');
+    expect(view.container.textContent).not.toContain('[活动：我来教同伴]');
+  } finally { await view.unmount(); }
+});
 
 it('双轨溯源从空槽更新为两条证据，跳转编码标识，提问和预览保留完整上下文', async () => {
   vi.spyOn(transport, 'api').mockResolvedValue({});
