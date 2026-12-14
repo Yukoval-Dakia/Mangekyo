@@ -190,7 +190,7 @@ export function AppShell({
     const onOpenDeskLens = (event: Event) => {
       const detail = (event as CustomEvent<OpenDeskLensDetail>).detail;
       if (!detail || !['companion', 'reference', 'backtrace'].includes(detail.slot)) return;
-      if (detail.backtrace) setBacktracePayload(detail.backtrace);
+      if (detail.backtrace && !detail.backtrace.curiosity) setBacktracePayload(detail.backtrace);
       openLens(detail.slot, detail.margin);
     };
     const onSpoilerShield = (event: Event) => {

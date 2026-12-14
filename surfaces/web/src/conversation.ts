@@ -137,7 +137,7 @@ function protectHistory(session: MountedSession, affected: ReadonlySet<string | 
   };
 }
 
-export function useConversation(caseId: string, active: boolean, initialSession?: Session, _restore = true) {
+export function useConversation(caseId: string, active: boolean, initialSession?: Session, persistDraft = true) {
   const [sessionId, setSessionId] = useState<string | null>(() => initialSession?.id ?? null);
   const [session, renderSession] = useState(() => initialSession && readSession(initialSession));
   const [protectedIds, setProtectedIds] = useState<ReadonlySet<string | undefined>>();
@@ -580,7 +580,7 @@ export function useConversation(caseId: string, active: boolean, initialSession?
     };
   }, [active, ui.busy, retryOperation, sessionId, queuedSubmissions]);
 
-  const draftStorageKey = sessionId ? `draft:session:${sessionId}` : null;
+  const draftStorageKey = sessionId && persistDraft ? `draft:session:${sessionId}` : null;
   useEffect(() => {
     if (!draftStorageKey || !session?.currentTurnId) return;
     const saved = remembered(draftStorageKey);

@@ -79,7 +79,7 @@ export function CompanionCorePane({
   onNavigate, onSessionCreated, onReloadChats,
 }: CompanionCorePaneProps) {
   const isPage = mode === 'page', variant = isPage ? 'page' : 'drawer';
-  const chat = useConversation(caseId, active, initial, false);
+  const chat = useConversation(caseId, active, initial, !curiosity);
   const { session, sessionId, busy, streamingReply, interruptedReply, progressLabel, reconnecting } = chat;
   const preparing = initial ? initial.attachment?.mode === 'prepare' : prepare;
   const shared = session?.attachment;
@@ -205,10 +205,11 @@ export function CompanionCorePane({
 
   const bodyWithItems = pickedItems.length > 0 ? formatStudyObjectCompanionContext(pickedItems, value) : value;
   const composedPayload = (teaching ? teachCompanionMarker : '') + [quote, bodyWithItems].filter(Boolean).join('\n\n');
-  const privateText = curiosity ? [quote, value].filter(Boolean).join('\n\n') : value;
+  const exploring = curiosity && !sessionId;
+  const privateText = exploring ? [quote, value].filter(Boolean).join('\n\n') : value;
   const messageTooLong = (turnScoped ? privateText : composedPayload).length > 4000;
-  const canSendContent = attachment || turnScoped
-    ? Boolean((sessionId ? value : privateText).trim()) : Boolean(value.trim() || pickedItems.length > 0 || quote || scratchAsk);
+  const canSendContent = exploring ? Boolean(quote.trim() && canBindQuestion && route?.accountRevision)
+    : attachment || turnScoped ? Boolean(value.trim()) : Boolean(value.trim() || pickedItems.length > 0 || quote || scratchAsk);
   const mountsByTurnId = useMemo(() => mountsByTurn(session?.mounts), [session?.mounts]);
   const postTurn = (path: string, body: Record<string, unknown>, reqId = requestId()) =>
     api<Session>(path, {
@@ -483,7 +484,7 @@ export function CompanionCorePane({
         <ScratchPreview scratchAsk={scratchAsk} scratchUi={scratchUi} keepScratchAsDraft={keepScratchAsDraft}
           onClearScratch={onClearScratch} />
       )}
-      {(attachment || (quote && (!turnScoped || curiosity))) && (
+      {(attachment || (quote && (!turnScoped || exploring))) && (
         <div className="companion-quote-chip">
           <span>{attachment?.selection?.once ? '仅本轮 · ' : ''}{attachment?.text ?? quote}{attachment && recipient &&
             <small> · 接收方 {recipient}</small>}</span>
@@ -512,8 +513,8 @@ export function CompanionCorePane({
           )}
         </div>
       )}
-      {curiosity && <p className="field-help">这段灵感只随本轮发给所选模型，不进入复习计划。继续聊会另开一轮。</p>}
-      {!curiosity && turnScoped && (sessionId || !isTurnOnly) && (
+      {exploring && <p className="field-help">这段灵感只随本轮发给所选模型，不进入复习计划。继续聊会另开一轮。</p>}
+      {!exploring && turnScoped && (sessionId || !isTurnOnly) && (
         <p className="field-help">发送会将问题存为仅本人可回看的单轮材料，并另开对话，不带入引用或学习项。</p>
       )}
       {isTurnOnly && <div className="companion-privacy-bar" role="status"><Chip

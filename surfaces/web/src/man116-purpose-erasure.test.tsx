@@ -325,6 +325,24 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     await view.unmount();
   });
 
+  it('MAN-399 探索首轮发出引用，后续独立提问不再带入', async () => {
+    intakeReplies();
+    const intake = reply;
+    reply = (url, init) => url.endsWith('/api/sessions')
+      ? json({ id: MATERIAL, caseId: 'companion', status: 'ready', currentTurnId: 't', turns: [], privacyProfile: 'turn_only' }, 202)
+      : intake(url, init);
+    const view = await mountComponent(<CompanionCorePane mode="lens" settings={settings} curiosity quote="alpha" />);
+    try {
+      const submit = () => clickElement(view.container.querySelector('button[type=submit]')!);
+      await submit();
+      await setInputValue(view.container.querySelector('textarea')!, 'beta');
+      expect(localStorage.getItem(`mangekyo:draft:session:${MATERIAL}`)).toBeNull();
+      await submit();
+      const posts = fetchLog.filter(c => c.url.endsWith('/api/sessions'));
+      expect(posts.map(c => JSON.parse(String(c.init!.body)).question)).toEqual(['alpha', 'beta']);
+    } finally { await view.unmount(); }
+  });
+
   it('同伴：仅本轮材料回执用途不符时不启动会话，重试沿用原交入标识', async () => {
     intakeReplies();
     const intake = reply;
