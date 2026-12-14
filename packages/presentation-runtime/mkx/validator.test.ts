@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MKX_MAX_BYTES, parseMkx, parseMkxSyms, validateMkxDocument, validateMkxSource } from './index.ts';
+import { isMkxRoot, MKX_MAX_BYTES, parseMkx, parseMkxSyms, validateMkxDocument, validateMkxSource } from './index.ts';
 
 const valid = (source: string) => validateMkxSource(source).ok;
 
@@ -135,4 +135,6 @@ it('MAN-355 validates finite lists, role tokens and the whole Repeat subtree bef
     });
   }
   expect(validateMkxSource('<Metric emphasis="large"/>')).toMatchObject({ error: expect.stringContaining('primary | secondary') });
+  expect(isMkxRoot(parseMkx('<Repeat var="i" count={3}><Metric value={i}/></Repeat>').children[0]!)).toBe(true);
+  expect(isMkxRoot(parseMkx('<Repeat var="i" count={3}><Point x={i} y={0}/></Repeat>').children[0]!)).toBe(false);
 });

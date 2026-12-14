@@ -60,7 +60,10 @@ export const MKX_TAGS = Object.keys(attributes);
 export const MKX_MAX_SLIDERS = 3;
 
 export function isMkxRoot(node: MkxNode): node is MkxElement {
-  return node.kind === 'element' && (MKX_LAYOUT_TAGS.includes(node.tag) || node.tag === 'Stage' || node.tag === 'Sim');
+  return node.kind === 'element' && (
+    MKX_LAYOUT_TAGS.includes(node.tag) || node.tag === 'Stage' || node.tag === 'Sim' ||
+    (node.tag === 'Repeat' && node.children.some(isMkxRoot))
+  );
 }
 
 const common = new Set(['id', 'label', 'title', 'sym', 'visible']);

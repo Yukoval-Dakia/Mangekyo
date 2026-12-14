@@ -161,8 +161,9 @@ export function planRepeats(nodes: MkxNode[], root: Scene) {
         if (remaining < cost) break;
         remaining -= cost;
         const vars = Object.freeze(Object.assign(Object.create(null), scene.vars, { [name]: value }));
+        const values = Object.freeze(Object.assign(Object.create(null), scene.values, { [name]: value }));
         const local: Scene = {
-          ...scene, vars, repeats: new Map(),
+          ...scene, vars, values, repeats: new Map(),
           update(patch) {
             const { [name]: ignored, ...outer } = patch;
             if (Object.keys(outer).length) scene.update(outer);
