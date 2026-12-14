@@ -35,7 +35,7 @@ it.skipIf(!testDatabaseUrl)('PRD §9.10 serves Today and grading without a model
   studio.stderr.on('data', data => { log += data; });
   const exited = new Promise<number | null>(resolve => studio.once('close', code => resolve(code)));
   const reqHeaders = { connection: 'close' };
-  const get = () => fetch(`http://127.0.0.1:${httpPort}/api/practice/riding`, { headers: reqHeaders, signal: AbortSignal.timeout(3000) });
+  const get = () => fetch(`http://127.0.0.1:${httpPort}/api/kernel/surface`, { headers: reqHeaders, signal: AbortSignal.timeout(3000) });
   try {
     let ready = false;
     for (let i = 0; i < 300 && !ready; i++) {

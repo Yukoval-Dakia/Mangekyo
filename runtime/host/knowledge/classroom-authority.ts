@@ -1,7 +1,7 @@
 import * as k from '@mangekyo/kernel/host-api';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { evaluateCrisisSupport } from '@mangekyo/teaching/crisis-support';
-import { day1Classrooms } from '@mangekyo/module-activity/views/classroom';
+import { day1Classrooms, isIntroLesson } from '@mangekyo/module-activity/views/classroom';
 import { readClassroomCarePause } from '@mangekyo/module-activity/views/classroom-care-pause';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
 import { firstLessonReview } from '@mangekyo/module-plan/views/today-extras';
@@ -88,7 +88,7 @@ export async function readFirstLessonReview(
       const fact = await hc.teachingRead(tx).fact(id, { mode: 'following' });
       if (isCuriosityIsolated(fact)) continue;
       const state = cls.classroomFact(fact.value);
-      if (state.status === 'active' || !state.finishedAt || !state.handout) continue;
+      if (!isIntroLesson(state) || state.status === 'active' || !state.finishedAt || !state.handout) continue;
       const review = firstLessonReview(day, timeZone, { id, topic: state.topic, finishedAt: state.finishedAt });
       if (!review || evaluateCrisisSupport(state.topic)) continue;
       await authorizedOrigin(tx, state, check);

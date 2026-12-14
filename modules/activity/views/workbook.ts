@@ -9,7 +9,6 @@ import {
   type AssessmentRevisionRef, type FormalAssessmentValue,
 } from './assessment-values.ts';
 import type { HelpTarget } from './help-exposure-values.ts';
-import type { PracticeView } from './practice.ts';
 import type { SourceRefV1 } from './source-values.ts';
 import { sameRevisionRef } from './validation.ts';
 import { itemFormalScore, questionOf, releaseItemOf } from './workbook-read-helpers.ts';
@@ -182,7 +181,7 @@ export function workbookAttemptView(
     ...(attempt.effectiveDurationMs === undefined ? {} : { effectiveDurationMs: attempt.effectiveDurationMs }),
     ...(attempt.paperRev === undefined ? {} : { paperRev: attempt.paperRev }),
     ...(attempt.pacing === undefined ? {} : { pacing: attempt.pacing }),
-    ...(attempt.preSubmitRevised ? { preSubmitRevised: true as const } : {}),
+    ...(attempt.process ? { process: attempt.process } : {}),
     answers: attempt.answers, feedback,
     assessments: assessments.filter(grade => !appeals?.has(grade.questionId)),
     correctCount: workbookCorrectCount(feedback),
@@ -243,22 +242,6 @@ export function workbookMistakes(
     });
   }
   return result;
-}
-
-export function ridingReview(practice: PracticeView): ReviewEntry[] {
-  const entries = new Map<string, ReviewEntry>();
-  for (const attempt of practice.history) {
-    for (const feedback of attempt.feedback) {
-      const question = attempt.paper.questions.find(q => q.id === feedback.questionId);
-      if (!question || feedback.result === 'unanswered') continue;
-      if (feedback.result === 'correct') entries.delete(question.id);
-      else entries.set(question.id, {
-        paperId: 'riding', title: attempt.paper.title, questionId: question.id, prompt: question.prompt,
-        answer: String(feedback.answer), expected: `${feedback.expected} ${question.unit}`, explanation: feedback.explanation,
-      });
-    }
-  }
-  return [...entries.values()];
 }
 
 export function formalDiagnosisSummary(

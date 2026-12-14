@@ -21,13 +21,16 @@ function refusalBoundary(input: unknown) {
 }
 
 function claimScope(input: unknown) {
-  const { kind, object, basis } = claimRecord(input);
+  const { kind, object, basis, anchor } = claimRecord(input);
   if (kind === 'general' || kind === 'unknown') return { kind } as const;
   if (kind !== 'object' || !Array.isArray(basis) || !basis.length || basis.length > 48) throw new ClaimInputError('学习对象范围缺少依据。');
   const objectId = claimId(object);
   const witnesses = basis.map(claimRef);
   if (!witnesses.some(ref => ref.id === objectId)) throw new ClaimInputError('缺少当前学习对象版本。');
-  return { kind, object: objectId, basis: witnesses } as const;
+  const scope = { kind, object: objectId, basis: witnesses } as const;
+  if (anchor === undefined) return scope;
+  const row = claimRecord(anchor);
+  return { ...scope, anchor: { paperId: claimId(row.paperId), itemId: claimText(row.itemId, 120) } };
 }
 
 function claimSourceIds(ids: unknown) {
@@ -71,11 +74,13 @@ export function parseStructuredClaim(v: Record<string, unknown>) {
     }
   }
   const inputText = claimText(v.text, 600);
+  const anchored = common.scope.kind === 'object' && 'anchor' in common.scope && origin === 'learner' && action === 'remember';
+  const savedAt = anchored ? claimExpiry(v.savedAt ?? null) : null;
   const excerpt = common.evidence_refs[0]?.excerpt;
-  const text = authority && inputText === excerpt ? inputText : inputText.trim();
+  const text = anchored || (authority && inputText === excerpt) ? inputText : inputText.trim();
   if (authority && origin === 'turn' && text.trim() !== excerpt?.trim()) throw new ClaimInputError('主权规则须保留学习者本轮逐字原话。');
   if (authority && category !== 'state' && valid_until !== null) throw new ClaimInputError('只有短期状态可设置有效期。限时拒绝请填写重新开放条件。');
-  return { ...common, action, text, valid_until } as const;
+  return { ...common, action, text, valid_until, ...(savedAt ? { savedAt } : {}) } as const;
 }
 
 const legacyRef = (input: unknown) => {

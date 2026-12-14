@@ -19,7 +19,6 @@ import type { PlanCandidate, TodayInput } from './today.ts';
 import { planTomorrowWarmup, tomorrowWarmupDay, type TomorrowWarmup } from './tomorrow-warmup.ts';
 import { attributeExamLoss, type ExamLossAttribution, type TriagePolicy } from './triage-policy.ts';
 import { asRecord, dayDistance, localDay } from './validation.ts';
-import { parseMicroDrillStudyRecord, type MicroDrillProgressRecord } from './micro-drill.ts';
 
 export { tomorrowWarmupDay, type TomorrowWarmup } from './tomorrow-warmup.ts';
 export { attributeExamLoss, type ExamLossAttribution, type TriagePolicy } from './triage-policy.ts';
@@ -106,19 +105,13 @@ export function collectTrackCompletionFromFact(
   factType: string,
   value: unknown,
   dayOf: (at: string) => string,
-): MicroDrillProgressRecord | undefined {
+): void {
   const raw = asRecord(value);
   let track: CurriculumTrack;
   if (factType === 'activity.workbookAttempt') {
     const questions = asRecord(raw.paper).questions;
     track = Array.isArray(questions) && questions.length <= 3 ? 'memory' : 'construction';
   } else if (factType === 'activity.studyRecord') {
-    const micro = typeof raw.text === 'string' && parseMicroDrillStudyRecord(raw.text);
-    if (micro) {
-      const memory = micro.kind === 'sensory_anchor' || micro.kind === 'fault_microcard';
-      recordTrackDay(target, memory ? 'memory' : micro.kind === 'dual_source' ? 'context_input' : 'fluency', micro.day);
-      return micro;
-    }
     if (!raw.offlinePack || typeof raw.submittedAt !== 'string') return;
     const packId = asRecord(raw.offlinePack).id;
     const matched = packCandidates().find(p => p.id === packId);

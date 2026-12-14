@@ -40,15 +40,16 @@ studioPgTest('W5 host: study-method library, cross-template undo isolation, re-s
       const initial = await api('GET', '/api/study-method-templates');
       expect(initial.status).toBe(200);
       expect(initial.body.templates.map((t: any) => t.templateId).sort()).toEqual(Object.keys(builtInStudyMethodTemplateById).sort());
-      const violation = await api('POST', '/api/study-method-templates', templatePayload({ steps: [step(1, 'teach_companion'), step(2, 'reflection_summary')] }));
-      expect([violation.status, violation.body?.code]).toEqual([400, 'study_method_invariant']);
 
       await db.tx({ learner: studioLearner }, (tx: any) => tx.withLearnerWrite((tick: any) =>
         tx.insert('erasure_requests', { learner_id: studioLearner, request_id: 'er-1', root_id: stableId('er', 'r1'), expected_rev: 1, generation: tick })));
       const staleWm = await api('POST', '/api/study-method-templates', { ...templatePayload(), deletionWatermark: '0' });
       expect([staleWm.status, staleWm.body?.code]).toEqual([409, 'deletion_watermark_stale']);
 
-      const barePayload = templatePayload({ undoToken: 'undo:method-template:w5_custom_method:v1' }), saved = await api('POST', '/api/study-method-templates', barePayload);
+      const barePayload = templatePayload({
+        undoToken: 'undo:method-template:w5_custom_method:v1', steps: [step(1, 'teach_companion'), step(2, 'reflection_summary')],
+      });
+      const saved = await api('POST', '/api/study-method-templates', barePayload);
       expect([saved.status, saved.body.undoToken]).toEqual([200, 'undo:method-template:w5_custom_method:v1']);
       expect((await api('POST', '/api/study-method-templates', templatePayload({ templateId: 'w5_peer_method', name: '同伴独立模板' }))).status).toBe(200);
       expect((await api('POST', '/api/study-method-templates', barePayload)).status).toBe(200);

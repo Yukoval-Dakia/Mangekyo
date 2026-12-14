@@ -184,7 +184,7 @@ describe('real LLM classroom_prep (prepareClassroomHandout)', () => {
     );
     expect(sentSystemPrompt).toContain('isDay1FirstLesson=true');
     expect(sentSystemPrompt).toContain('≤3 块');
-    expect(sentSystemPrompt).toContain('零 15 题摸底考');
+    expect(sentSystemPrompt).toContain('不安排摸底考');
     expect(sentUserPayload).toContain('"isDay1FirstLesson":true');
     expect(sentUserPayload).toContain('"maxBlocks":3');
     expect(sentUserPayload).toContain('"targetMinutes":3');

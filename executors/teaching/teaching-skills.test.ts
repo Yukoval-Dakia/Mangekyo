@@ -267,7 +267,6 @@ it('report_feynman_progress 结构化同步费曼完成信号，拦截改写原�
       sessionId: 'session', caseId: 'companion', agentVersion: 1, baseUrl: settings.baseUrl, model,
       answer: `${teachCompanionMarker}${quote}`,
     },
-    ridingLesson: { title: '课', distanceKm: 1, movingMinutes: 1, stoppedMinutes: 1 }, averageSpeed: () => 1,
     onProgress: async () => {}, runEffect: (step, invoke) => invoke(String(step.index)),
     ledger: createTurnWitnessLedger({
       slotType: 'reply', toInput: w => ({ kind: 'fact', id: w.id, rev: w.rev, accessEpoch: w.epoch, mode: 'following' }),
@@ -287,7 +286,6 @@ it('report_feynman_progress 结构化同步费曼完成信号，拦截改写原�
     slotKey: 'slot', slotType: 'reply', learningV1: false, settings, grants: [], mcpServers: [],
     submission: { sessionId: 'session', caseId: 'companion', agentVersion: 1, baseUrl: settings.baseUrl, model, answer: quote },
     teachingCraft: { carePaused: true },
-    ridingLesson: { title: '课', distanceKm: 1, movingMinutes: 1, stoppedMinutes: 1 }, averageSpeed: () => 1,
     onProgress: async () => {}, runEffect: (step, invoke) => invoke(String(step.index)),
     ledger: createTurnWitnessLedger({
       slotType: 'reply', toInput: w => ({ kind: 'fact', id: w.id, rev: w.rev, accessEpoch: w.epoch, mode: 'following' }),

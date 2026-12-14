@@ -40,13 +40,7 @@ export function selectMotifBreakdownPrompt(
 export function buildMotifBreakdownPrompt(card: CrossDomainMotifCard) {
   const pair = card.members.map(m => `[${m.discipline.slice(0, 80)}] ${m.title.slice(0, 80)}`).join(' ↔ ');
   const title = '拆类比边界';
-  const prompt = [
-    `请用 boundary-probe 方式和我对照「${pair}」。不打分，不出选择题。`,
-    `共享骨架：${card.sharedSkeleton}`,
-    `失效参考：${card.analogyBreakdown}`,
-    '如果我还没举出反例，只追问一个条件，不剧透。若反例不成立，指出断点，追问缺的一角。',
-    '只有我亲自提出了有效反例，才解释失效条件，并让我决定是否保存原话。',
-  ].map(line => line.replace(/\s+/g, ' ')).join('\n');
+  const prompt = `和我一起拆类比边界：${pair}。共享骨架：${card.sharedSkeleton}`.replace(/\s+/g, ' ');
   return {
     edgeId: card.edgeIds[0]!, title, prompt,
     skeletonLine: `${pair} 共享骨架：${card.sharedSkeleton}`,

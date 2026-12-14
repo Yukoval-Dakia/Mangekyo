@@ -8,7 +8,7 @@ import {
 } from './commands/classroom/handout.ts';
 import { transitionClassroom } from './commands/classroom/transition.ts';
 import { classroomPrompt, seedClassroom } from './views/classroom.ts';
-import { classroomReply, classroomStart, classroomTurn } from './views/classroom-values.ts';
+import { classroomFact, classroomReply, classroomStart, classroomTurn } from './views/classroom-values.ts';
 import {
   assertSafeArtifactView,
   buildHandoutFromDrafts,
@@ -21,12 +21,13 @@ import {
 const sampleArtifact={version:2,id:'optics_demo',revision:'r1',title:'全反射临界角',fallback:'入射角超过临界角时发生全反射。',sections:[{id:'s1',title:'光路',layout:'stack',nodes:[{kind:'text',id:'n1',text:'拖动角度观察折射。'}]}],};
 
 describe('Classroom 2.0 Handout domain & freeze rules', () => {
-  it('replaces 1.0 castrated prompt with full Handout 2.0 orchestration and forbids forced 变式题', () => {
+  it('投影课堂主题与时长，旧首课标记不写回事实', () => {
     const state = seedClassroom(classroomStart({ topic: '全反射', minutes: 20 }), factId('01K00000000000000000000000'));
     const prompt = classroomPrompt('start', state);
     expect(prompt).not.toContain('不内置随堂测、预测检查或答案揭示');
-    expect(prompt).toContain('活讲义');
-    expect(prompt).toContain('不要强制塞入变式题');
+    expect(prompt).toContain('全反射');
+    expect(prompt).toContain('20 分钟');
+    expect(classroomFact({ ...state, isDay1FirstLesson: true })).toEqual(state);
     expect(classroomTurn({ mode: 'chat', evidence: [], blockId: 'blk-1' })).toMatchObject({ mode: 'chat', blockId: 'blk-1' });
     expect(classroomReply(JSON.stringify({ message: '开讲', steps: ['直觉', '真题'] })).steps).toHaveLength(2);
   });

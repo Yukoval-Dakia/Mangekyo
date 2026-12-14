@@ -4,7 +4,7 @@ import { latestKey, synchronizeDeletion, synchronizeDeletionAndPrune, watermarkH
 import { freezeSubmission, readFrozenSubmission } from '../workbook-submission';
 import {
   CLIENT_DB_NAME, listGuardedKeys, offlinePackCacheKey, offlinePaperCacheKey,
-  readGuardedValue, TODAY_PLAN_CACHE_KEY, writeGuardedValue,
+  readGuardedValue, TODAY_PLAN_CACHE_KEY, transactStore, writeGuardedValue,
 } from './client-store';
 import {
   clearFailedOutboxItems, enqueue, listFailedOutboxItems, pendingCount, queueChanged,
@@ -97,6 +97,20 @@ describe('MAN-4 client-store, offline-outbox, and unified SSE', () => {
 
   beforeEach(() => { idb = createMockIdb(); vi.stubGlobal('indexedDB', idb.factory); vi.stubGlobal('localStorage', installStorage()); vi.stubGlobal('navigator', { onLine: true }); });
   afterEach(() => { vi.unstubAllGlobals(); if (orig.idb) globalThis.indexedDB = orig.idb; if (orig.ls) globalThis.localStorage = orig.ls; globalThis.fetch = orig.fetch; if (orig.es) globalThis.EventSource = orig.es; });
+
+  it('旧起步卷进入失败列表，不再外发或阻塞后续提交', async () => {
+    const id = submissionId();
+    await transactStore('outbox', 'readwrite', store => store.add({ kind: 'practice', id, deletionWatermark: '0' }));
+    await enqueue({ kind: 'today-rule', id: submissionId(), path: '/today/goal', payload: { status: 'active' } });
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url === '/api/lifecycle') return lifecycleResp('0');
+      urls.push(url);
+      return okJson({ id: 'goal', rev: 1 }, '0');
+    });
+    expect(await synchronizeQueue()).toMatchObject({ sent: 1, failed: 1, failedItems: [{ id, status: 410 }] });
+    expect(urls).toEqual(['/api/today/goal']);
+  });
 
   it('persists memorize, today-rule, frozen paper, and kv in single DB mangekyo-client-v1 and replays', async () => {
     const encId = submissionId(), ruleId = submissionId(), paperReq = submissionId();

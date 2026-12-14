@@ -1,31 +1,20 @@
 import { factId, FactNotFoundError, FactReadDeniedError, learnerId, stableId, type ReadContext } from '@mangekyo/kernel';
 import { expect, it, vi } from 'vitest';
-import submitPractice from '../commands/practice.ts';
 import issuePosttest from '../commands/retention-posttest-issue.ts';
-import practice from '../facts/practice.ts';
 import { practiceCustodyType } from '../views/practice-custody-values.ts';
 import { readPracticeCustody } from '../views/sealed-practice.ts';
-import { practiceInput, practiceSubmission, ridingPaper } from '../views/practice-values.ts';
 import { closedPosttest, posttestIssuanceType, retentionPaper, retentionPaperType } from '../views/retention-posttest.ts';
+import { activityWorkspaceDisplay, displayOf } from '../views/workspace.ts';
 import { workbookGradingVersion } from '../views/workbook-values.ts';
 
 const id = factId(stableId('practice-test'));
 const learner = learnerId(stableId('practice-learner'));
 const context = (fact = vi.fn()) => ({ learner, read: { fact, slot: vi.fn(), range: vi.fn() } satisfies ReadContext });
 
-it('练习命令按卷面题序判分，归档重读拒绝反馈与答案不符，旧卷回放按原题验收', async () => {
-  const data = { version: ridingPaper.version, answers: { target: null, elapsed: 0, moving: 18 } };
-  const input = submitPractice.schema.parse({ id, data });
-  const [write] = await submitPractice.write(context(), input, undefined);
-  expect(write).toMatchObject({ kind: 'create', id, factType: practice.type, purpose: ['practice'] });
-  const saved = practiceSubmission(write!.data);
-  expect(saved.feedback.map(f => f.result)).toEqual(['correct', 'incorrect', 'unanswered']);
-  expect(saved.paper.questions[0]).not.toHaveProperty('expected');
-  expect(() => practice.schema.parse({ ...saved, feedback: saved.feedback.toReversed() })).toThrow('不匹配');
-  const prior = { ...saved.paper, version: 'prior', questions: saved.paper.questions.slice(0, 1) };
-  const replay = { version: prior.version, answers: { moving: 18 } };
-  expect(practiceInput(replay, prior)).toEqual(replay);
-  expect(() => submitPractice.schema.parse({ id, data: replay })).toThrow('请重新打开');
+it('历史起步卷只显示通用占位，不再解析或复述题目', () => {
+  const value = { caseId: 'riding', answers: { old: '旧作答' } };
+  expect(activityWorkspaceDisplay('activity.practiceSubmission', value)).toBeUndefined();
+  expect(displayOf('activity.practiceSubmission', value).text).not.toContain('旧作答');
 });
 
 it('受控后测命令核对原卷题位、版本和授权代次，拒绝自检题和无效窗口', async () => {

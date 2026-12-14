@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { isStudyCaseId } from './views/study-values.ts';
 import { studyTurn } from './views/turn-values.ts';
 
 const sessionId = '01ARZ3NDEKTSV4RRFFQ69G5F40';
@@ -10,6 +11,12 @@ const once = {
     selection: { materialRev: 1, intakeRev: 2, once: true },
   },
 };
+
+it('历史场景仍可解析，但不再接受为新会话', () => {
+  const legacy = { ...turn, caseId: 'riding' };
+  expect(studyTurn(legacy)).toStrictEqual(legacy);
+  expect(isStudyCaseId(legacy.caseId)).toBe(false);
+});
 
 it('keeps one-turn consent separate from background understanding, workspace and tool access', () => {
   expect(studyTurn(once)).toStrictEqual(once);

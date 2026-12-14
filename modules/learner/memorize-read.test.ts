@@ -191,6 +191,7 @@ describe('projectMemorizeEvidenceForCognition & mistake microcard merge', () => 
     expect(countStabilizedDripEncounters([parsed, hinted]).get('drip:att1:kc-domain')).toBe(1);
     expect(countStabilizedDripEncounters([parsed, hinted]).get('drip:att2:kc-hint')).toBeUndefined();
     expect(countStabilizedDripEncounters([parsed, lapsed]).get('drip:att1:kc-domain')).toBeUndefined();
+    expect(countStabilizedDripEncounters([lapsed, parsed]).get('drip:att1:kc-domain')).toBeUndefined();
   });
 
   it('MAN-122: 练习词投影原样透传 cognition@6.1 的 R(t) 与最近复习时间，供积压态判定', async () => {

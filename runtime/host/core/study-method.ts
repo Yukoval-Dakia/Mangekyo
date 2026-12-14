@@ -17,7 +17,6 @@ import {
   instantiateStudyMethodPlan,
   parseStudyMethodTemplate,
   studyMethodTemplateFields,
-  StudyMethodInvariantError,
   type StudyMethodTemplate,
 } from '@mangekyo/module-content/views/study-method-template';
 import type { ExternalSourceGuardPort, RoutePack } from './context.ts';
@@ -36,9 +35,7 @@ const badTemplate = (msg: string) => requestError(400, msg, 'invalid_template');
 const conflict = (msg: string) => requestError(409, msg, 'template_chain_conflict');
 const notFound = (msg: string) => requestError(404, msg, 'template_not_found');
 const classifyError = (error: unknown): { status: number; message: string; code?: string } | undefined =>
-  error instanceof StudyMethodInvariantError
-    ? { status: 400, message: error.message, code: 'study_method_invariant' }
-    : error instanceof RequestError
+  error instanceof RequestError
       ? { status: error.status, message: error.message, code: error.responseCode ?? 'invalid_request' }
       : undefined;
 
@@ -117,7 +114,7 @@ async function saveTemplate(tx: DbTransaction, raw: unknown) {
   try {
     template = parseStudyMethodTemplate(isObj ? clean : rawTemplate);
   } catch (error) {
-    throw error instanceof StudyMethodInvariantError ? error : badTemplate(error instanceof Error ? error.message : '学法模板格式无效。');
+    throw badTemplate(error instanceof Error ? error.message : '学法模板格式无效。');
   }
   if (outerId !== undefined && innerId !== undefined && outerId !== innerId) throw badTemplate('这次提交的信息不一致，请刷新后重试。');
   const requestId = optionalRequestId(outerId ?? innerId);

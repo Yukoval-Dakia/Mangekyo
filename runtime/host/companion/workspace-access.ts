@@ -21,6 +21,8 @@ import {
   activityQuestions, allowedTypes, categories, displayOf, itemOf, purposesOf, workspaceRecordPage,
 } from '@mangekyo/module-activity/views/workspace';
 import { setWorkspaceTeachingCommand, validateWorkspaceTeachingRequest, workspaceEntryType, WorkspaceInputError, workspaceTeachingUse } from '@mangekyo/module-activity/views/workspace-entry-values';
+import { claimType } from '@mangekyo/module-companion/views/claim';
+import { currentTakeaways } from '@mangekyo/module-companion/views/memory-claims';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { isInt32Revision, isUlid } from '@mangekyo/module-activity/views/validation';
 import { AssetBasisError, assetType, checkQuestionTeachingSources, questionAsset } from '@mangekyo/module-content/views/asset-contract';
@@ -36,7 +38,7 @@ import { enhanceRecordPage } from './concept-visual.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { isRequestError, requestError } from '../core/endpoint-kit.ts';
 import { confirmExternalSourceRead, createExternalSourceReader, externalSourceReadScope } from '../core/external-source-host.ts';
-import { storageRead, studioHost, studioLearner, syntheticStudyRecords, teachingRead, ulidExact } from '../core/identity.ts';
+import { storageRead, studioHost, studioLearner, studioModule, syntheticStudyRecords, teachingRead, ulidExact } from '../core/identity.ts';
 import { materialIntakeLink } from '../core/reading.ts';
 import { loadRecordFlowSnapshot, readWorkspaceRecordFlow } from '../core/record-flow.ts';
 import { loadSettings, readWorkspaceAccess, saveSettings, writeWorkspaceAccess } from '../core/settings.ts';
@@ -348,17 +350,19 @@ export function openWorkspaceAccess(
       const requested = workspaceTeachingUse(input);
       if (!requested.ok) throw teachingFailure(requested.reason);
       const { use, expectedRev, enabled } = requested;
-      const { row, link } = await host.snapshot(async tx => {
+      const { row, link, pin } = await host.snapshot(async tx => {
         const current = await readWorkspaceAccessRow(tx, itemId);
         return {
           row: current,
+          pin: use === 'teaching' && current?.type === claimType &&
+            (await currentTakeaways(tx, 'storage')).some(item => item.id === itemId),
           link: use === 'teaching' && current?.type === materialType ? await materialIntakeLink(tx, itemId) : undefined,
         };
       });
       if (!row) throw requestError(404, '找不到这条学习记录。');
       const checked = validateWorkspaceTeachingRequest({
         row,
-        allowedType: (allowedTypes.has(row.type) && row.type !== assetType)
+        allowedType: pin || (allowedTypes.has(row.type) && row.type !== assetType)
           || row.type === workbookPresentationType || row.type === workbookCorrectionType
           || (use === 'teaching' && row.type === passageAnnotation.type),
         synthetic: row.type === studyRecordType && syntheticStudyRecords.has(row.id),
@@ -374,7 +378,12 @@ export function openWorkspaceAccess(
       const data = { id: itemId, expectedRev, enabled,
         ...(!textbook && use === 'background-research' ? { use } : {}), ...(link?.id ? { intakeId: link.id } : {}) };
       try {
-        const receipt = await handle({
+        const changePurpose = pin
+          ? host.boundHandler([activity, await studioModule('companion')], hooks, undefined, {
+              crossModuleWrites: { [setWorkspaceTeachingCommand]: { set_purpose: [claimType] } },
+            })
+          : handle;
+        const receipt = await changePurpose({
           purpose, type,
           id: commandId(stableId('workspace-' + use, itemId, String(expectedRev), String(enabled))), input: data,
         });

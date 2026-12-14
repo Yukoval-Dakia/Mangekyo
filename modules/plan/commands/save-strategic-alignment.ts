@@ -1,6 +1,7 @@
 import { defineCommand, factId, FactNotFoundError, type FactWrite, type JsonObject, type Revision } from '@mangekyo/kernel';
-import { date, instant, object, oneOf, text } from '../facts/common/fields.ts';
-import { campaignArcType, normalizeCampaignArcPhase } from '../views/campaign-arc.ts';
+import campaignArc from '../facts/campaign-arc.ts';
+import { instant, object, oneOf, text } from '../facts/common/fields.ts';
+import { campaignArcType } from '../views/campaign-arc.ts';
 import { normalizeSubjectPosture, subjectPostureType } from '../views/capacity-ledger.ts';
 import { alignmentDecisionType, extractStrategicStateFromFacts, StrategicInputError } from '../views/strategic-alignment.ts';
 import { normalizeTriageTier, triagePolicyType, upsertTriageEntry } from '../views/triage-policy.ts';
@@ -63,27 +64,14 @@ export default defineCommand({
         case alignmentDecisionType:
           return { briefId: text(patch.briefId), decision: text(patch.decision ?? 'approved'), decidedAt: now };
         case campaignArcType: {
-          const phase = normalizeCampaignArcPhase(patch.phase);
-          if (patch.phase != null && !phase) throw new Error('无效的备考阶段。');
-          return {
+          return campaignArc.schema.parse({
             ...prior,
-            ...(patch.phase === undefined ? {} : { manualOverride: phase }),
-            ...(Array.isArray(patch.exams) ? { exams: patch.exams.map(value => {
-              const exam = object(value);
-              return { ref: text(exam.ref), date: date(exam.date),
-                ...(typeof exam.title === 'string' ? { title: exam.title } : {}),
-                ...(typeof exam.major === 'boolean' ? { major: exam.major } : {}) };
-            }) } : {}),
-            ...(Array.isArray(patch.dormantScopes) ? { dormantScopes: patch.dormantScopes.map(value => {
-              const scope = object(value);
-              return { scopeId: text(scope.scopeId),
-                ...(typeof scope.label === 'string' ? { label: scope.label } : {}),
-                ...(typeof scope.semesterTag === 'string' ? { semesterTag: scope.semesterTag } : {}),
-                ...(typeof scope.wakeupDaysBeforeExam === 'number' ? { wakeupDaysBeforeExam: scope.wakeupDaysBeforeExam } : {}) };
-            }) } : {}),
-            ...(typeof patch.weeklyAvailableHours === 'number' ? { weeklyAvailableHours: patch.weeklyAvailableHours } : {}),
-            ...(typeof patch.weeksRemaining === 'number' ? { weeksRemaining: patch.weeksRemaining } : {}),
-          };
+            ...(patch.phase === undefined ? {} : { manualOverride: patch.phase }),
+            ...(patch.exams === undefined ? {} : { exams: patch.exams }),
+            ...(patch.dormantScopes === undefined ? {} : { dormantScopes: patch.dormantScopes }),
+            ...(patch.weeklyAvailableHours === undefined ? {} : { weeklyAvailableHours: patch.weeklyAvailableHours }),
+            ...(patch.weeksRemaining === undefined ? {} : { weeksRemaining: patch.weeksRemaining }),
+          });
         }
       }
     });

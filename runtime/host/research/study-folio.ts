@@ -5,7 +5,8 @@ import {
 } from '@mangekyo/kernel/host-api';
 import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
 import { organizerNote, organizerNoteType } from '@mangekyo/module-activity/views/organizer-note';
-import { ownWordsClaimType } from '@mangekyo/module-activity/views/takeaway-values';
+import { ownWordsClaimTypes } from '@mangekyo/module-activity/views/takeaway-values';
+import { currentTakeaways } from '@mangekyo/module-companion/views/memory-claims';
 import { researchPurpose } from '@mangekyo/module-companion/views/research';
 import { standingDirective, standingDirectiveType } from '@mangekyo/module-companion/views/standing-directive';
 import {
@@ -35,8 +36,9 @@ async function readSelections(tx: ReadTransaction, read: FactReader, research: F
   const notes: StudyFolioInput['notes'][number][] = [];
   const methods: StudyFolioInput['methods'][number][] = [];
   const directives: StudyFolioInput['directives'][number][] = [];
+  const pins = new Set((await currentTakeaways(tx, 'teaching')).map(row => row.id));
   const rows = await readFactsWithRevs(tx, {
-    types: [textbookPageType, organizerNoteType, ownWordsClaimType, playbookType], purpose: 'teaching', order: 'created_desc',
+    types: [textbookPageType, organizerNoteType, ...ownWordsClaimTypes, playbookType], purpose: 'teaching', order: 'created_desc',
   });
   for (const { id, author, type, sticky } of rows) {
     if (type !== playbookType && author !== 'learner') continue;
@@ -54,7 +56,8 @@ async function readSelections(tx: ReadTransaction, read: FactReader, research: F
         return source && matchesRef(source, ref) && allowsFolioSource(source, researchPurpose);
       }));
       if (current.every(Boolean)) methods.push({ ...fact, id, proposal });
-    } else if (type === ownWordsClaimType) {
+    } else if (ownWordsClaimTypes.includes(type)) {
+      if (!pins.has(id)) continue;
       const pin = await readOwnWordsPin(fact.value, open);
       if (pin) notes.push({ ...fact, author, ...pin });
     } else if (type === organizerNoteType) {

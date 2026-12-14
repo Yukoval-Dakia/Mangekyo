@@ -98,11 +98,6 @@ export function sendPrivateBinary(
   res.writeHead(200, { 'Content-Type': mediaType, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', ...extra });
   res.end(bytes);
 }
-export async function listCurrentFactsByRevDesc(tx: k.ReadTransaction, type: string, limit?: number) {
-  const rows = await k.listLiveFactRows(tx, { types: [type], order: 'id' });
-  return rows.toSorted((a, b) => b.currentRev - a.currentRev).slice(0, limit)
-    .map(({ id, currentRev, data }) => ({ id, rev: currentRev, value: data }));
-}
 export function createWitnessTracker(
   tx: k.ReadTransaction,
   host: ReturnType<typeof openStudioEndpointHost>,

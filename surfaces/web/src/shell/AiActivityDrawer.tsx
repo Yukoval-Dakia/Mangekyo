@@ -342,7 +342,7 @@ export function AiActivityDrawer({
 
   const toolRows: DrawerRowItem[] = (activity?.recentTools ?? []).map((item, i) => {
     const src =
-      item.caseId === 'companion' || item.caseId === 'riding'
+      item.caseId === 'companion'
         ? '同伴对话'
         : item.caseId === 'diagnostic'
           ? '诊断课堂'

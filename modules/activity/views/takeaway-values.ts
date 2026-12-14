@@ -9,6 +9,7 @@ import { object } from './study-values.ts';
 export const saveOwnWordsTakeawayCommand = 'activity.saveOwnWordsTakeaway';
 export const withdrawOwnWordsTakeawayCommand = 'activity.withdrawOwnWordsTakeaway';
 export const ownWordsClaimType = 'activity.ownWordsTakeaway';
+export const ownWordsClaimTypes: readonly string[] = [ownWordsClaimType, 'companion.claim'];
 const takeawayTextLimit = 60;
 
 type OwnWordsTakeawayBinding = {
@@ -60,7 +61,7 @@ export function ownWordsClaim(
     version: 1 as const, authority: 'directive' as const, category: 'claim' as const,
     origin: 'learner' as const, action: 'remember' as const,
     scope: {
-      kind: 'object' as const, ...(concept ? { object: concept.id } : {}),
+      kind: 'object' as const, object: concept?.id ?? binding.attempt.id,
       anchor: { paperId: binding.paperId, itemId: binding.itemId },
       basis: concept ? [{ id: concept.id, rev: concept.rev, accessEpoch: concept.accessEpoch }, attemptBasis] : [attemptBasis],
     },
@@ -80,6 +81,7 @@ export function isOwnWordsClaim(
     const objectId = scope.object;
     if (objectId !== undefined && typeof objectId !== 'string') return false;
     if (row.savedAt !== undefined) utcTimestamp(row.savedAt, () => new Error('口诀保存时间无效。'), true);
+    if (typeof anchor?.paperId !== 'string' || typeof anchor.itemId !== 'string' || !basis.length) return false;
     return row.version === 1 && row.authority === 'directive' && row.category === 'claim' &&
       row.origin === 'learner' && row.action === 'remember' && row.sticky === true &&
       row.valid_until === null && isNonEmptyString(row.text) && row.text.length <= takeawayTextLimit && Array.isArray(row.evidence_refs) &&
@@ -89,9 +91,4 @@ export function isOwnWordsClaim(
       (objectId === undefined || basis.some(item => optionalRecord(item)?.id === objectId)) &&
       (!attemptId || basis.some(item => object(item).id === attemptId));
   }) === true;
-}
-
-export function ownWordsTakeawayValue(input: unknown) {
-  if (!isOwnWordsClaim(input)) throw new Error('自留口诀记录无效。');
-  return input;
 }

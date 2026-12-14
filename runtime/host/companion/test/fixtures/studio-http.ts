@@ -2,8 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { serve } from '../../http.ts';
 import { handleIntakeRequest } from '../../../core/intake.ts';
 import { openLibrary } from '../../../classroom-workbook/library.ts';
-import { openPractice } from '../../../classroom-workbook/routes.ts';
-import { loadStudioTestModule, loadStudioTestModules } from '../modules.ts';
+import { loadStudioTestModules } from '../modules.ts';
 
 export async function startMockServer(handler: (req: IncomingMessage, res: ServerResponse, body: string) => void | Promise<void>) {
   const server = createServer(async (req, res) => {
@@ -45,13 +44,12 @@ export function testIntakeServer(
 }
 
 type StudioArgs = Parameters<typeof serve>;
-export async function startStudioHttp(db: StudioArgs[0], student: Partial<StudioArgs[4]>, {
-  sessions, library, practice,
-}: { sessions?: Partial<StudioArgs[1]>; library?: StudioArgs[2]; practice?: StudioArgs[3] } = {}) {
+export async function startStudioHttp(db: StudioArgs[0], student: Partial<StudioArgs[3]>, {
+  sessions, library,
+}: { sessions?: Partial<StudioArgs[1]>; library?: StudioArgs[2] } = {}) {
   const port = await freePort();
   const libraryHost = library ?? openLibrary(db, ...await loadStudioTestModules('capture', 'content', 'plan', 'learner'));
-  const practiceHost = practice ?? openPractice(db, await loadStudioTestModule('activity'));
-  const server = serve(db, (sessions ?? {}) as StudioArgs[1], libraryHost, practiceHost, student as StudioArgs[4], port);
+  const server = serve(db, (sessions ?? {}) as StudioArgs[1], libraryHost, student as StudioArgs[3], port);
   await listenLoopback(server, port);
   const origin = `http://127.0.0.1:${port}`;
   return { origin, close: () => closeServer(server) };

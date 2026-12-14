@@ -117,7 +117,7 @@ export async function assertClassroomAction(tx: k.ReadTransaction, session: stri
   if (state.status !== 'active' || state.pending?.kind === 'adjust' || active !== turn) throw conflict('此课堂步骤已停止接收新操作。');
 }
 
-async function resolvePendingPlan(tx: k.ReadTransaction, state: cls.Classroom, check: k.ExternalSourceCheck) {
+async function resolvePendingPlan(tx: k.ReadTransaction, state: cls.Classroom, check: k.ExternalSourceCheck, intro: boolean) {
   const request = state.pending;
   if (!request) return { state };
   const reply = await authorizedReply(tx, request.turnId, check);
@@ -127,7 +127,7 @@ async function resolvePendingPlan(tx: k.ReadTransaction, state: cls.Classroom, c
     if (rejected.sessionId !== state.sessionId || rejected.classroom?.mode !== 'adjust' || !rejected.parentId) throw unavailable();
     return { state: clsView.recoverClassroomAdjustment(state, rejected.parentId), adjustmentFailed: reply.status === 'failed', carePause };
   }
-  const firstLesson = request.kind === 'start' && state.isDay1FirstLesson;
+  const firstLesson = request.kind === 'start' && intro;
   if (reply.status !== 'ready') {
     if (firstLesson && (reply.status === 'failed' || !reply.hasSlot)) return { state: clsView.seedFirstLesson(state) };
     return { state, generation: reply.status };
@@ -148,7 +148,8 @@ async function resolvePendingPlan(tx: k.ReadTransaction, state: cls.Classroom, c
 async function readClassroom(tx: k.ReadTransaction, id: k.FactId, check: k.ExternalSourceCheck) {
   const fact = await resolveClassroom(tx, id);
   const origin = await authorizedOrigin(tx, fact.value, check);
-  const plan = await resolvePendingPlan(tx, fact.value, check);
+  const intro = clsView.isIntroLesson(fact.value) && (await clsView.day1Classrooms(tx)).includes(fact.ref.id);
+  const plan = await resolvePendingPlan(tx, fact.value, check, intro);
   let state: cls.Classroom = plan.state;
   const { rows: [pauseRow] } = await readClassroomCarePause(tx, hc.slotType, state.sessionId);
   const topicCrisis = evaluateCrisisSupport(state.topic) !== undefined;
@@ -157,7 +158,7 @@ async function readClassroom(tx: k.ReadTransaction, id: k.FactId, check: k.Exter
   const step = active?.turnId && !state.handout ? await authorizedReply(tx, active.turnId, check) : undefined;
   const carePause = Boolean(plan.carePause || (step?.status === 'ready' && step.carePause) || pauseRow?.any || topicCrisis);
   const generation = plan.startCrisis || (state.handout && !state.pending) ? ('ready' as const) : (plan.generation ?? step?.status);
-  return { fact, state, origin, generation, adjustmentFailed: plan.adjustmentFailed ?? false, carePause };
+  return { fact, state, origin, generation, intro, adjustmentFailed: plan.adjustmentFailed ?? false, carePause };
 }
 type LoadedClassroom = Awaited<ReturnType<typeof readClassroom>>;
 
@@ -194,7 +195,7 @@ export function openClassrooms(
     })({ purpose: hc.purpose, id: classroomCommandId(requestId), type: cls.classroomCommand, input: body }));
 
   const view = async (tx: k.ReadTransaction, id: k.FactId, check: k.ExternalSourceCheck, printing = false) => {
-    const { fact, state, generation, adjustmentFailed, carePause } = await readClassroom(tx, id, check);
+    const { fact, state, generation, adjustmentFailed, carePause, intro } = await readClassroom(tx, id, check);
     const handout = state.handout;
     const exampleContrasts = !printing && !carePause && state.status !== 'archived' && handout
       ? await readExampleContrasts(tx, handout.blocks.flatMap(block =>
@@ -208,7 +209,7 @@ export function openClassrooms(
       ...(printing ? {} : { curiosityEcho }),
       ...(exampleContrasts && { exampleContrasts }),
       id: fact.ref.id, rev: fact.ref.rev, ...(state.version === 2 ? { version: 2 as const } : {}),
-      ...(state.isDay1FirstLesson ? { isDay1FirstLesson: true as const } : {}),
+      ...(intro ? { isDay1FirstLesson: true as const } : {}),
       topic: state.topic, minutes: state.minutes, sessionId: state.sessionId, status: state.status,
       steps: state.steps, activeStepId: clsView.activeClassroomStep(state)?.id ?? null,
       ...ho.projectHandoutStatus(handout),
@@ -441,7 +442,8 @@ export function openClassrooms(
         ...(origin.currentObject ? { currentObject: origin.currentObject } : {}),
       };
       const lesson = await prepareDirectLesson(db, requestId, start, route, signal, {
-        id: fact.ref.id, expectedRev, state, ...(origin.currentObject ? { basisDigest: origin.currentObject.basisDigest } : {}),
+        id: fact.ref.id, expectedRev, state, intro: current.intro,
+        ...(origin.currentObject ? { basisDigest: origin.currentObject.basisDigest } : {}),
       });
       if (lesson?.source !== 'model') return readView(id);
       return updateClassroom(fact.ref.id, requestId, {

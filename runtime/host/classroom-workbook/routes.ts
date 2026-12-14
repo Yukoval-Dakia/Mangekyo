@@ -1,8 +1,7 @@
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
-import { readFactCollection } from '@mangekyo/kernel/host-api';
 import {
-  createCommandReadContext, factId, isFactUnavailable, LifecycleError,
-  listActiveFactsByTypes, mapKernelError, snapshotFactReaders,
+  createCommandReadContext, factId, isFactUnavailable,
+  listActiveFactsByTypes, snapshotFactReaders,
   type CanonicalEvidenceSliceV1, type CommandHooks, type Db, type DurableJobManager, type ExternalSourceCheck,
   type FactId, type FactSnapshot, type ModelCompetitionOutputV1, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
@@ -13,19 +12,13 @@ import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/conc
 import { gatherExamPacingSlice, verifyExamPacingSlice } from '@mangekyo/module-activity/views/exam-pacing-slice';
 import { requiresBankPractice } from '@mangekyo/module-activity/views/iqdb-selection';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
-import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import {
   buildNodePracticeInput, collectRedPenQuestionIds, mapQuickPaperDraft, type NodePracticeQuestion,
 } from '@mangekyo/module-activity/views/node-practice-candidates';
-import {
-  practiceInput, practiceSubmission, ridingPaper, ridingPracticeCommand, ridingPracticePurpose, ridingPracticeType,
-} from '@mangekyo/module-activity/views/practice-values';
-import type { PracticeAttempt, PracticeView } from '@mangekyo/module-activity/views/practice';
 import { tryOr } from '@mangekyo/module-activity/views/validation';
 import { workbookAttachmentFileLimit } from '@mangekyo/module-activity/views/workbook-attachments';
 import { hasUnverifiedBankQuestions } from '@mangekyo/module-activity/views/workbook-bank';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
-import { ridingReview } from '@mangekyo/module-activity/views/workbook-views';
 import { workspaceEntry } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
 import {
@@ -49,10 +42,10 @@ import {
   finalizeNodePracticeSelection, quickPaperReceipt, readNodeQuickPaperReplay, selectQuestionsForConceptNode,
 } from '@mangekyo/module-plan/views/node-practice';
 import {
-  captureBlindDrop, createExternalSourceReader, createStudioCommandHooks, endpointCommand, endpointFactId, endpointRequestId,
-  intakeIdFor, parseRequest,
+  captureBlindDrop, createExternalSourceReader, createStudioCommandHooks, endpointFactId,
+  intakeIdFor,
   loadAuthorizedRecordFlowSnapshot, openStudioEndpointHost, readBody, readJsonBody, RequestError, runAbortable,
-  sendJson, stableId, storageRead, studioHost, submittedWatermark,
+  sendJson, storageRead, studioHost, submittedWatermark,
   type openIntake, type RoutePack, type StudioRouteKit,
 } from '../core/index.ts';
 import { readIntakeUpload } from '../core/intake-http.ts';
@@ -463,7 +456,6 @@ export type ClassroomWorkbookRouteDeps = {
   readonly db: Db;
   readonly classrooms: ReturnType<typeof openClassrooms>;
   readonly library: ReturnType<typeof openLibrary>;
-  readonly practice: ReturnType<typeof openPractice>;
   readonly workbook: ReturnType<typeof openWorkbook>;
   readonly takeaways: ReturnType<typeof openTakeaway>;
   readonly capturePapers: ReturnType<typeof openCapturePapers>;
@@ -474,7 +466,7 @@ export type ClassroomWorkbookRouteDeps = {
 };
 
 export function createClassroomWorkbookRoutePack(deps: ClassroomWorkbookRouteDeps): RoutePack {
-  const { db, classrooms, library, practice, workbook, takeaways, capturePapers, pythonHost } = deps;
+  const { db, classrooms, library, workbook, takeaways, capturePapers, pythonHost } = deps;
   const requireAdmission = () => {
     if (!deps.practiceAdmission) throw new RequestError(404, '这个入口不存在。');
     return deps.practiceAdmission;
@@ -530,7 +522,7 @@ export function createClassroomWorkbookRoutePack(deps: ClassroomWorkbookRouteDep
     abortablePost('/api/papers/:ulid/reading-context', (input, signal, [id]) => workbook.readingContext(id!, input, signal));
     postOne('/api/papers/:ulid/bypass', (id, input) => workbook.bypass(id, input));
     postOne('/api/papers/:ulid/presentation', (id, input) => workbook.recordPresentation(id, input));
-    get('/api/review', async () => [...(await workbook.review()), ...ridingReview(await practice.read())]);
+    get('/api/review', () => workbook.review());
     get('/api/workspace', () => library.snapshot());
     get('/api/materials/:ulid/reading', ([id], url) => library.reading(id!, url.searchParams.get('purpose') === 'teaching'));
     get('/api/materials/vocab-cues', (_p, url) => library.vocabCue.list((url.searchParams.get('ids') ?? '').split(',').filter(Boolean)));
@@ -542,8 +534,6 @@ export function createClassroomWorkbookRoutePack(deps: ClassroomWorkbookRouteDep
     );
     offline('/api/materials', ({ requestId, title, text }, wm) => library.capture({ requestId, title, text }, wm), 201);
     post('/api/goal', ({ requestId, text }) => library.setGoal({ requestId, text }));
-    get('/api/practice/riding', () => practice.read());
-    offline('/api/practice/riding', input => practice.submit(input));
     get('/api/classrooms', (_p, url) => {
       const status = url.searchParams.get('status');
       if (status === 'active') return classrooms.listActive();
@@ -576,66 +566,6 @@ export function createClassroomWorkbookRoutePack(deps: ClassroomWorkbookRouteDep
       res.setHeader('X-Calc-Output-Sha256', artifact.outputSha256);
       sendJson(res, 200, artifact.json ?? {});
     });
-  };
-}
-
-export function openPractice(db: Db, activity: LoadedModule, hooks: CommandHooks = createStudioCommandHooks()) {
-  const host = studioHost(db);
-  const handle = host.boundHandler([activity], hooks);
-  const denied = () => new RequestError(403, '这份练习记录当前不可读取。');
-  const read = (selected?: FactId): Promise<PracticeView> =>
-    host.snapshot(async tx => {
-      const history: PracticeAttempt[] = [];
-      for await (const fact of readFactCollection(tx, createCommandReadContext(tx, ridingPracticePurpose), [ridingPracticeType])) {
-        history.push({ id: fact.ref.id, ...practiceSubmission(fact.value) });
-      }
-      const submission = selected ? history.find(({ id }) => id === selected) : history.at(-1);
-      if (selected && !submission) throw denied();
-      return { paper: ridingPaper, submission: submission ?? null, history };
-    });
-
-  async function replay(attemptId: FactId, input: unknown): Promise<PracticeView | null> {
-    const archived = await host.snapshot(async tx => {
-      await assertUnburned(tx, 'fact', [attemptId]);
-      await assertDeletionWatermark(tx, submittedWatermark(input));
-      const fact = await host.read(tx, ridingPracticePurpose).fact(attemptId, { mode: 'following' });
-      return practiceSubmission(fact.value);
-    }).catch(error => mapKernelError(error, {
-      not_found: () => null,
-      denied: () => { throw denied(); },
-    }));
-    if (!archived) return null;
-    const conflict = () => new RequestError(409, '同一个提交标识已经用于不同的作答。');
-    let data;
-    try {
-      data = practiceInput(input, archived.paper);
-    } catch {
-      throw conflict();
-    }
-    if (archived.feedback.some(({ questionId, answer }) => data.answers[questionId] !== answer)) throw conflict();
-    return read(attemptId);
-  }
-
-  return {
-    read: () => read(),
-    submit: async (input: unknown): Promise<PracticeView> => {
-      const attemptId = factId(stableId('starter-practice', 'riding', endpointRequestId(input)));
-      const prior = await replay(attemptId, input);
-      if (prior) return prior;
-      try {
-        const data = parseRequest(() => practiceInput(input), '练习提交格式无效。');
-        await handle(endpointCommand(
-          ridingPracticePurpose, ridingPracticeCommand, stableId('submit-starter-practice', attemptId),
-          { id: attemptId, data }, submittedWatermark(input),
-        ));
-      } catch (error) {
-        if (error instanceof LifecycleError) throw error;
-        const accepted = await replay(attemptId, input);
-        if (accepted) return accepted;
-        throw error;
-      }
-      return read(attemptId);
-    },
   };
 }
 

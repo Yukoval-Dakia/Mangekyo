@@ -7,7 +7,7 @@ export async function listRecentStudyConversations(tx: ReadTransaction, slotType
   const latest = new Map<string, bigint>();
   for (const t of turns) {
     const d = rec(t.data);
-    if (!d || (d.caseId !== 'companion' && d.caseId !== 'riding') || 'classroom' in d || typeof d.sessionId !== 'string') continue;
+    if (!d || d.caseId !== 'companion' || 'classroom' in d || typeof d.sessionId !== 'string') continue;
     const tick = BigInt(t.createdTick);
     if ((latest.get(d.sessionId) ?? -1n) < tick) latest.set(d.sessionId, tick);
   }

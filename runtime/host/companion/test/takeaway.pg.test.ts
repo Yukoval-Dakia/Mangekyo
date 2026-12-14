@@ -9,11 +9,12 @@ import { helpExposure, helpExposureType, type HelpTarget } from '@mangekyo/modul
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import { setWorkspaceTeachingCommand } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { stableId, studioLearner as learner } from '../../core/identity.ts';
-import { loadStudioTestModule } from './modules.ts';
+import { loadStudioTestModule, loadStudioTestModules } from './modules.ts';
+import { openWorkspaceAccess } from '../workspace-access.ts';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import { openTakeaway } from '../../classroom-workbook/takeaway.ts';
 import { studioWorkbookEvidence } from '../../research/retention-posttest.ts';
-import { seedDerivationSlot, studioPgTest } from './fixtures/studio-pg.ts';
+import { seedDerivationSlot, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 
 const baseQuestions = [
   { id: 'q1', kind: 'exact' as const, prompt: '两点确定一条什么？', answers: ['直线'] },
@@ -34,6 +35,8 @@ studioPgTest('records own-words takeaways with delay-safe L0 exposure in Postgre
   await expect(takeaways.mutate(paper.id, attempt.id, 'save', { requestId: 'bad-item', attemptRev, itemId: 'q2', text: '先想定义' })).rejects.toMatchObject({ status: 400 });
   const saveArgs = { requestId: 'takeaway-1', attemptRev, itemId: 'q1', text: '先定两点' };
   const saved = await takeaways.mutate(paper.id, attempt.id, 'save', saveArgs) as { id: string; undo_token: string };
+  const pin = await db.snapshot({ learner }, tx => read(tx).fact(factId(saved.id), { mode: 'following' }));
+  expect(pin).toMatchObject({ type: 'companion.claim', purpose: [storagePurpose], value: { sticky: true, text: '先定两点' } });
   expect(saved.id).toMatch(/^[0-9A-Z]{26}$/);
   expect(saved.undo_token).toMatch(/^[0-9A-Z]{26}$/);
   expect(await takeaways.read(paper.id, attempt.id, 'q1')).toMatchObject({ source: { attempt: { id: attempt.id, rev: 1 }, itemId: 'q1', href: `/papers/${paper.id}?attempt=${attempt.id}&item=q1` } });
@@ -111,10 +114,16 @@ studioPgTest('anchors own-words L0 exposure to the frozen issuance and stays fai
     `SELECT f.id FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id)=(f.learner_id,f.id)
      WHERE f.type=$1 AND r.rev=1 AND r.data->'mount'->>'activityId'=$2 AND r.data->>'kind'='displayed'`, [helpExposureType, paper.id]))).rows.map(r => r.id);
   expect(displayIds).toHaveLength(1);
-  for (const id of [saved.id, displayIds[0]!, reviewAttempt.id]) await grant(id, 1, true);
+  const workspace = openWorkspaceAccess(db, activity, ...await loadStudioTestModules('content', 'capture', 'plan'));
+  const unrelated = stableId('ordinary-claim');
+  await db.tx({ learner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, unrelated, 'companion.claim', { version: 0, quote: '普通记忆' }, ['storage'])));
+  await expect(workspace.setTeaching(unrelated, { expectedRev: 1, enabled: true })).rejects.toMatchObject({ status: 404 });
+  expect(await workspace.setTeaching(saved.id, { expectedRev: 1, enabled: true })).toMatchObject({ teaching: true, rev: 2 });
+  for (const id of [displayIds[0]!, reviewAttempt.id]) await grant(id, 1, true);
   expect((await readEvidence(paper.id, reviewAttempt.id)).process.helpLevel).toBe('hinted');
 
-  await grant(saved.id, 2, false);
+  expect(await workspace.setTeaching(saved.id, { expectedRev: 2, enabled: false })).toMatchObject({ teaching: false, rev: 3 });
   expect((await readEvidence(paper.id, reviewAttempt.id)).process.helpLevel).toBe('unknown');
   expect((await takeaways.read(paper.id, reviewAttempt.id, 'q1') as { helpLevel: string }).helpLevel).toBe('hinted');
 

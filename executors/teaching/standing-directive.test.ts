@@ -41,7 +41,6 @@ it.each(['turnOnly', 'prepare', 'sealedAssessment', 'carePaused', 'hasActiveRefu
       } }),
       teachingCraft: { carePaused: mode === 'carePaused', sealedAssessment: mode === 'sealedAssessment',
         hasActiveRefusal: mode === 'hasActiveRefusal' },
-      ridingLesson: { title: '课', distanceKm: 1, movingMinutes: 1, stoppedMinutes: 1 }, averageSpeed: () => 1,
       onProgress: async () => {}, runEffect: (step, invoke) => invoke(String(step.index)),
       ledger: createTurnWitnessLedger({
         slotType: 'reply', toInput: w => ({ kind: 'fact', id: w.id, rev: w.rev, accessEpoch: w.epoch, mode: 'following' }),

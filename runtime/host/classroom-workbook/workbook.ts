@@ -344,11 +344,12 @@ export async function readWorkbookPreSubmitPitfalls(
 
 export async function verifyWorkbookPreSubmitRevision(
   tx: k.ReadTransaction, check: PreSubmitRevisionCheck, authority: WorkbookPreSubmitAuthority = {},
-): Promise<boolean> {
+): Promise<readonly string[]> {
   const eligible = selectAuthorizedPreSubmitItems(
     await readWorkbookPreSubmitPitfalls(tx, check.paperId, { ...authority, asOfAt: check.submittedAt }), check.candidateItemIds,
   );
-  if (!eligible.length) return false;
+  if (!eligible.length) return [];
+  const revised: string[] = [];
   const cutoff = (BigInt(await k.readLearnerClock(tx)) + 1n).toString() as k.Tick;
   const evidence = studioWorkbookEvidence(storagePurpose, () => true);
   for (const itemId of eligible) {
@@ -356,9 +357,9 @@ export async function verifyWorkbookPreSubmitRevision(
       tx, { id: check.paperId, rev: check.paperRev }, itemId,
       { learner: tx.learner, id: check.attemptId, rev: 1 as k.Revision }, cutoff,
     );
-    if (res.independent) return true;
+    if (res.independent) revised.push(itemId);
   }
-  return false;
+  return revised;
 }
 
 function fail(status: number, message: string): never {

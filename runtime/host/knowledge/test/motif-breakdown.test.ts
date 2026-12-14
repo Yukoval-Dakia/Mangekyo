@@ -52,7 +52,8 @@ it.each(['首轮', '追问后', '即时追问'])('MAN-151 %s举反例，领取�
     const offers = await Promise.all([motifs.offer({ edgeId, pageId: pages[0] }), motifs.offer({ edgeId })]);
     expect(offers.filter(Boolean)).toHaveLength(1);
     const view = offers.find(Boolean)!;
-    expect(view.prompt).toContain('酶会饱和');
+    expect(view.prompt).toContain('输入与响应成比例');
+    expect(view.prompt).not.toContain('酶会饱和');
     expect(await motifs.offer({ edgeId, pageId: pages[1] })).toBeNull();
     const scope = { edgeId, day: view.day, pageId: view.pageId };
     await expect(motifs.probe(scope)).resolves.toEqual(view);

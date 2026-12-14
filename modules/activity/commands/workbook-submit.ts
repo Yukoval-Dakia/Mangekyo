@@ -1,5 +1,5 @@
 import { defineCommand, factId, type Revision } from '@mangekyo/kernel';
-import { resolveWorkbookPreSubmitRevised } from '../views/pre-submit-revision.ts';
+import { verifiedRevisions } from '../views/pre-submit-revision.ts';
 import { frozenWorkbookSubmission } from '../views/question-assessment.ts';
 import {
   closedPosttest, issuedPosttestPaper, posttestIssuance, posttestIssuanceType, posttestSubmissionType,
@@ -43,7 +43,7 @@ export default defineCommand({
     if (paper.assessmentRelease) {
       frozenWorkbookSubmission(paper.assessmentRelease, { id, rev: 1 as Revision }, graded.answers, data.questionAttachments);
     }
-    const preSubmitRevised = await resolveWorkbookPreSubmitRevised(ctx.read, {
+    const revised = await verifiedRevisions(ctx.read, {
       paperId: fact.ref.id, paperRev: fact.ref.rev, paper, attemptId: id, data, gradedAnswers: graded.answers, sealed,
     });
     return [{
@@ -59,7 +59,7 @@ export default defineCommand({
         ...(data.pacing === undefined ? {} : { pacing: data.pacing }),
         ...(data.assessmentDestination && { assessmentDestination: data.assessmentDestination }),
         ...(data.assessmentConsent === undefined ? {} : { assessmentConsent: data.assessmentConsent }),
-        ...(preSubmitRevised ? { preSubmitRevised: true as const } : {}),
+        ...(revised.length ? { process: revised.map(itemId => ({ kind: 'revision' as const, itemId })) } : {}),
       },
       purpose: purposes.fact,
     }];

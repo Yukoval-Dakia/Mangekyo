@@ -1,6 +1,5 @@
 import { defineFact } from '@mangekyo/kernel';
 import { helpRef } from '../views/help-exposure-values.ts';
-import { practiceCustodyType } from '../views/practice.ts';
 import { object } from '../views/study-values.ts';
 
 function practiceCustody(value: unknown) {
@@ -10,4 +9,4 @@ function practiceCustody(value: unknown) {
   return { kind, question: helpRef(question), paper: helpRef(paper), savedAt };
 }
 
-export default defineFact({ type: practiceCustodyType, schema: { parse: practiceCustody } });
+export default defineFact({ type: 'activity.practiceCustody', schema: { parse: practiceCustody } });

@@ -8,7 +8,7 @@ import {
   type Db, type Json, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { critiqueRevisionPairs } from '@mangekyo/module-activity/views/process-trace-asset';
-import { ownWordsClaimType } from '@mangekyo/module-activity/views/takeaway-values';
+import { currentTakeaways } from '@mangekyo/module-companion/views/memory-claims';
 import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {
   allowedNextCritiqueLayers, buildStudioSummaryMarkdown, computeDraftRevisionDiff,
@@ -212,10 +212,11 @@ async function readRealAutonomyEvidence(tx: ReadTransaction, nowMs: number) {
   const { validForecasts, streak, recentAccuracy, recentCount, consecutiveFailures } = await readAutonomyEvidence(tx);
   const readFactVals = (types: readonly string[], limit: number) =>
     listLiveFactRows(tx, { types, purpose: 'storage', order: 'id', limit });
-  const [{ carePaused, hoursToNearestExam: hoursToExam }, tacticRows, attemptRows] = await Promise.all([
-    readQuietHours(tx, nowMs), readFactVals([playbookType, ownWordsClaimType], 20), readFactVals([workbookAttemptType], 12),
+  const [{ carePaused, hoursToNearestExam: hoursToExam }, tacticRows, pins, attemptRows] = await Promise.all([
+    readQuietHours(tx, nowMs), readFactVals([playbookType], 20), currentTakeaways(tx, 'storage'),
+    readFactVals([workbookAttemptType], 12),
   ]);
-  const tactics = tacticRows.flatMap(r => {
+  const tactics = [...tacticRows, ...pins].sort((a, b) => a.id.localeCompare(b.id)).slice(0, 20).flatMap(r => {
     const d = r.data as { strategy_steps?: unknown; text?: unknown } | null;
     const step = Array.isArray(d?.strategy_steps) && typeof d.strategy_steps[0] === 'string' ? d.strategy_steps[0].trim() : '';
     const txt = step || (typeof d?.text === 'string' ? d.text.trim() : '');

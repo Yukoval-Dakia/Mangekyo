@@ -5,7 +5,6 @@ import organizerTask from '@mangekyo/module-plan/facts/organizer-task';
 import { helpExposureType } from './help-exposure-values.ts';
 import { materialType } from './library-values.ts';
 import { organizerNoteType } from './organizer-note.ts';
-import { ridingPracticeType } from './practice-values.ts';
 import { ownWordsClaimType } from './takeaway-values.ts';
 import { isPositiveRevision, optionalRecord } from './validation.ts';
 import entry from '../facts/workspace-entry.ts';
@@ -28,7 +27,7 @@ export type WorkspaceFactInput = {
   readonly kind: 'fact'; readonly id: FactId; readonly rev: Revision; readonly accessEpoch: Tick;
   readonly mode: 'pinned' | 'following';
 };
-export const workspaceAttemptTypes = ['activity.studyRecord', ridingPracticeType, workbookAttemptType];
+export const workspaceAttemptTypes = ['activity.studyRecord', workbookAttemptType];
 export const workspaceShareableTypes = [
   ...workspaceAttemptTypes, workbookPaperType, workbookCorrectionType, materialType, organizerNoteType, goal.type,
   organizerTask.type, workspaceEntryType, ownWordsClaimType, helpExposureType,

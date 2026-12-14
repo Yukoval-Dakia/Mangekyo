@@ -27,7 +27,7 @@ import {
 } from '../learning-tools.ts';
 import { McpTurnConnections, type McpServer } from '../mcp-client.ts';
 import {
-  companionInlineCitationGuidance, companionText, DEFAULT_TEACHING_SKILL_REGISTRY, type TeachingCraftSignals,
+  companionInlineCitationGuidance, companionText, DEFAULT_TEACHING_SKILL_REGISTRY, liveClassroomPrompt, type TeachingCraftSignals,
 } from '../teaching-skills.ts';
 import {
   assembleCompanionFeedback, composeCompanionMaterial, createOpenMemoryRegionHandler, isMetadataOnlyLearningMemory,
@@ -421,8 +421,6 @@ export async function executeCompanionTurn<
     grants: readonly { readonly id: string; readonly url: string; readonly allowedTools: string[] }[];
     mcpServers: McpServer[];
     memoryId?: string;
-    ridingLesson: { title: string; distanceKm: number; movingMinutes: number; stoppedMinutes: number };
-    averageSpeed: (d: number, m: number) => number;
     onProgress: NonNullable<TeachingDependencies['onProgress']>;
     signal?: AbortSignal;
     onTextDelta?: TeachingDependencies['onTextDelta'];
@@ -486,7 +484,7 @@ export async function executeCompanionTurn<
 ) {
   const {
     slotKey, slotType, submission, learningV1, memoryTurn, attachment, settings, grants, mcpServers,
-    memoryId, ridingLesson, averageSpeed, onProgress, onTextDelta, onActivity, runEffect, ledger,
+    memoryId, onProgress, onTextDelta, onActivity, runEffect, ledger,
   } = params;
   const emptyFeedback = (result: Parameters<typeof assembleCompanionFeedback>[0]['result'], extra?: { attachment?: typeof attachment }) =>
     assembleCompanionFeedback({
@@ -502,7 +500,7 @@ export async function executeCompanionTurn<
     const assembledContext = await ports.assembleContext?.();
     await onProgress({ phase: 'thinking' });
     const result = await runCompanionTurn(
-      answer, [], composeCompanionMaterial({ caseId: submission.caseId, ridingLesson, averageSpeed, attachment }),
+      answer, [], composeCompanionMaterial({ attachment }),
       {
         turnId: slotKey, provider: settings, runEffect, onProgress,
         ...(assembledContext ? { assembledContext } : {}),
@@ -513,6 +511,7 @@ export async function executeCompanionTurn<
     return emptyFeedback(result, { attachment });
   }
   const classroom = submission.classroom;
+  if (classroom?.mode === 'start' || classroom?.mode === 'adjust') answer = `${liveClassroomPrompt}\n${answer}`;
   let evidenceMessage: string | undefined;
   if (classroom?.mode === 'adjust')
     ({ question: answer, evidenceMessage } = classroomModelPrompt(answer, ledger.trackClassroomAdjust(await ports.loadClassroomAdjust())));
@@ -551,7 +550,7 @@ export async function executeCompanionTurn<
   history.priorBasis.forEach((w, k) => inherited.set(k, w));
   if (inherited.size) ledger.markWorkspaceDispatch();
   await onProgress({ phase: 'thinking' });
-  const material = composeCompanionMaterial({ caseId: submission.caseId, ridingLesson, averageSpeed, attachment });
+  const material = composeCompanionMaterial({ attachment });
   const hostCraft = await ports.loadTeachingCraft?.({
     historyLength: history.messages.length,
     focusId: history.focusId,

@@ -78,7 +78,7 @@ export function recordNewSubmission(id:string) {
 }
 
 export function guardedPath(path:string) {
-  return path === '/iqdb/proposals' || path === '/iqdb/papers' || path === '/materials' || path === '/practice/riding' || path === '/papers/sealed-practice' ||
+  return path === '/iqdb/proposals' || path === '/iqdb/papers' || path === '/materials' || path === '/papers/sealed-practice' ||
     path === '/activities/shadow-observations' || path === '/today/submit' || path === '/kb/gardening/actions' ||
     path === '/kb/gardening/undo' || path === '/research/playbooks/govern' || path === '/research/standing-directives' ||
     path === '/memorize/marks' || path === '/memorize/marks/withdraw' || path === '/memorize/complete' ||

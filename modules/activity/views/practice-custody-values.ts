@@ -2,11 +2,10 @@ import { isFactNotFound, type FactId } from '@mangekyo/kernel';
 import { arithmeticPracticeV1 } from '@mangekyo/module-content/views/arithmetic-practice';
 import custody from '../facts/practice-custody.ts';
 import type { ActivityFactReader } from './evidence-read.ts';
-import { practiceCustodyType } from './practice.ts';
 import { openFactOrNull } from './validation.ts';
 
 export const sealedPracticePurpose = arithmeticPracticeV1;
-export { practiceCustodyType };
+export const practiceCustodyType = custody.type;
 export const practiceCustody = custody.schema.parse;
 export const releasePracticeFeedbackCommand = 'activity.releasePracticeFeedback';
 

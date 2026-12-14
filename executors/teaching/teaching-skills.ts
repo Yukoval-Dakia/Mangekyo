@@ -73,8 +73,9 @@ export type MaintenanceAssetTemplate = {
 export const sessionTitlePrompt = teachingSkillBody('session-title');
 export const playbookDistillerPrompt = teachingSkillBody('playbook-distiller');
 const prepText = teachingSkillSections('classroom-prep');
-export function classroomPrepPrompt(firstLesson: boolean | undefined, rules: string) {
-  return firstLesson ? prepText('day-one').replace('{{rules}}', () => rules)
+export const liveClassroomPrompt = prepText('live');
+export function classroomPrepPrompt(firstLesson: boolean | undefined) {
+  return firstLesson ? prepText('day-one')
     : prepText('standard').replace('{{genui}}', () => GENUI_CAPABILITY_REFERENCE);
 }
 

@@ -32,7 +32,6 @@ import { classroomReply } from '@mangekyo/module-activity/views/classroom-values
 import { memoryScopeForObject } from '@mangekyo/module-activity/views/current-object';
 import { buildForegroundDigest } from '@mangekyo/module-activity/views/foreground-digest';
 import { shadowObservationType } from '@mangekyo/module-activity/views/shadow-observation-values';
-import { averageSpeed, ridingLesson } from '@mangekyo/module-activity/views/starter';
 import { studyRecord, studyTurn, studyTurnType } from '@mangekyo/module-activity/views/turn-values';
 import { studyTurnForRouting } from '@mangekyo/module-activity/views/study-values';
 import { catchUnavailable, optionalRecord, recordAt } from '@mangekyo/module-activity/views/validation';
@@ -428,7 +427,7 @@ export async function teach(
         const material = submission.attachment!.id;
         for (const id of [material, intakeIdFor(material)]) ledger.trackFact(id, await scoped.fact(id, { mode: 'following' }));
       } else if (!grantsPurpose(turn.purpose, purpose)) stale();
-      else if (submission.caseId !== 'riding') {
+      else {
         // A resumed model sees earlier tool results too. Reauthorize their persisted inputs at dispatch and publish.
         const [stream] = await readTurnStreamEvents(tx, { turnId: slotKey, ifTableMissing: 'empty' });
         if (stream?.manifest) {
@@ -535,7 +534,7 @@ export async function teach(
             }),
           allowDirectiveDraft: !origin.turnOnly && origin.attachment?.mode !== 'prepare',
           ...(original.teaching && origin.attachment ? { attachment: origin.attachment } : {}),
-          settings, grants, mcpServers, ridingLesson, averageSpeed, onProgress, signal: turnAbort.signal,
+          settings, grants, mcpServers, onProgress, signal: turnAbort.signal,
           runEffect: runModelEffect,
           embedTexts: async (texts: readonly string[], inputType: 'query' | 'document') =>
             (await embedTextsLocal(texts, { inputType }))?.vectors ?? null,

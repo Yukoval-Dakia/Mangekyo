@@ -45,7 +45,7 @@ export async function classroomStudyPlan(tx: k.ReadTransaction, sessionId: k.Fac
 export async function prepareDirectLesson(
   db: k.Db, requestId: string, start: ReturnType<typeof cls.classroomStart>,
   route: ReturnType<typeof cls.classroomRoute>, signal?: AbortSignal,
-  retry?: { id: k.FactId; expectedRev: k.Revision; state: cls.Classroom; basisDigest?: string },
+  retry?: { id: k.FactId; expectedRev: k.Revision; state: cls.Classroom; intro: boolean; basisDigest?: string },
 ) {
   const checkRevision = async (tx: k.ReadTransaction) => {
     if (!retry) return;
@@ -76,7 +76,7 @@ export async function prepareDirectLesson(
   const currentLearningObject = source ? { title: source.view.title, content: source.view.content } : undefined;
   const conceptId = retry?.state.handout?.blocks.find(block => block.kind === 'explanation')?.conceptId;
   const input = {
-    topic: start.topic, minutes: start.minutes, isDay1FirstLesson: !retry || retry.state.isDay1FirstLesson === true,
+    topic: start.topic, minutes: start.minutes, isDay1FirstLesson: !retry || retry.intro,
     ...(conceptId ? { conceptId } : {}),
     ...(start.rationale ? { rationale: start.rationale } : {}),
     ...(currentLearningObject ? { currentLearningObject } : {}),

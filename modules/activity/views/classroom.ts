@@ -7,7 +7,7 @@ import {
 
 export { ClassroomConflict };
 
-export const firstLessonSettings = { minutes: 3, isDay1FirstLesson: true } as const;
+export const firstLessonSettings = { minutes: 3 } as const;
 
 export async function isFirstClassroom(tx: ReadTransaction) {
   const prior = await Promise.all(['finished', 'archived'].map(status =>
@@ -16,8 +16,14 @@ export async function isFirstClassroom(tx: ReadTransaction) {
   return prior.every(ids => !ids.length);
 }
 
-export const day1Classrooms = (tx: ReadTransaction) =>
-  listFactIds(tx, { types: [classroomType], purpose: 'teaching', jsonField: ['isDay1FirstLesson', 'true'] });
+// 只读推断首课。自带讲义及后续的三分钟课堂均不触发次日回访。
+export async function day1Classrooms(tx: ReadTransaction) {
+  const ids = await listFactIds(tx, { types: [classroomType], purpose: 'teaching', order: 'created_desc' });
+  return ids.slice(-1);
+}
+
+export const isIntroLesson = (state: Classroom) =>
+  state.minutes === firstLessonSettings.minutes && state.handout?.source !== 'caller';
 
 export const seedClassroom = (
   start: ReturnType<typeof classroomStart>, sessionId: FactId, plan?: StudyMethodPlanInstance, handout?: HandoutDocument,
@@ -44,10 +50,7 @@ export function seedFirstLesson(
   const handout = buildHandoutFromDrafts(drafts, {
     presentFirst: true, source: trimmed.length ? source : 'fallback', ...(preparedByJobId ? { preparedByJobId } : {}),
   });
-  return {
-    ...seedClassroom({ topic: state.topic, minutes: firstLessonSettings.minutes }, state.sessionId, state.studyMethodPlan, handout),
-    ...firstLessonSettings,
-  };
+  return seedClassroom({ topic: state.topic, ...firstLessonSettings }, state.sessionId, state.studyMethodPlan, handout);
 }
 
 export function classroomPlan(state: Classroom, titles: readonly string[], derivationId: DerivationId, handout?: HandoutDocument): Classroom {
@@ -80,41 +83,14 @@ export function classroomPrompt(mode: 'start' | 'adjust' | 'advance', state: Cla
   if (mode === 'advance') {
     return `继续课堂 ${topic}，只呈现当前步骤 ${JSON.stringify(activeClassroomStep(state)?.title)}。按教学需要挂载统一 GenUI 2.0 交互作品。不要提前呈现后续步骤。`;
   }
-  const format =
-    '最终仅返回 JSON {"message":"给学生的开场简述","steps":["块标题"],"handout":{"blocks":[{"id":"blk-1","kind":"explanation","title":"标题","markdown":"讲解正文"},{"id":"blk-2","kind":"question","title":"嵌入式真题","snapshot":{"prompt":"题干","kind":"short-answer"},"gradingKey":{"expected":"参考答案","explanation":"解析要点"}},{"id":"blk-3","kind":"artifact","title":"直观交互","view":{"version":2,"id":"art-1","revision":"r1","title":"标题","fallback":"纯文本回退","sections":[...]}}]}}，steps 与 blocks 最多八个，禁止向未作答题目泄露答案，交互块严禁包含 assessment_contract。';
   if (mode === 'start') {
     const plan = state.studyMethodPlan;
-    const constraint = plan === undefined
-      ? '一次编排完整活讲义骨架（有序组合 explanation 讲解块、question 嵌入式题目块与按需 GenUI 2.0 artifact 交互块）'
-      : `严格按照冻结学法「${plan.templateName}」v${plan.templateVersion} 一次编排完整活讲义骨架，依次落实：${JSON.stringify(plan.steps.map(s => s.title))}。凡 blocksSpoiler 步骤（含独立检查与迁移检验）在学生提交作答前绝不呈现答案、解析或提示`;
-    const rules = state.isDay1FirstLesson ? DAY1_PREP_RULES : '';
-    return [
-      `正式开课：主题 ${topic}，约 ${state.minutes} 分钟。${constraint}。`,
-      '讲解块用大白话讲透直觉与反例；按需嵌入真题块（供学生原位作答）或统一 GenUI 2.0 交互图解块（遵循顿悟契约，≤2 滑块、关键临界点配 detents）。',
-      '可选独立图解块 {kind:"mkx",title,source,fallback}，source 为不带围栏的 mkx（≤16 KiB），fallback 为纯文本摘要。',
-      '图解仅作演示，不得包含答案、评分表单或 @calc_ 工具调用。',
-      '不要强制塞入变式题或多余微探针，学生理解到位可随时收课归档。', format, rules,
-    ].join('');
+    const steps = plan ? `，学法 ${plan.templateName} v${plan.templateVersion}，步骤 ${JSON.stringify(plan.steps.map(s => s.title))}` : '';
+    return `正式开课：主题 ${topic}，约 ${state.minutes} 分钟${steps}。`;
   }
-  const pendingTitles = JSON.stringify(state.steps.filter(s => s.status === 'pending').map(s => s.title));
-  const learnerNote = note ? ` 学习者说明：${JSON.stringify(note)}` : '';
-  return [
-    `调整课堂 ${topic}。当前已呈现与已作答块严格冻结保持原样。现有未呈现内容：${pendingTitles}。`,
-    '参考学习者说明及宿主提供的实际交互或评估，仅调整尚未呈现的后续块。',
-    '作品证据为空时只按学习者说明安排，勿推断掌握情况，勿把有提示作答当独立掌握。',
-    `${learnerNote}${format}`,
-  ].join('');
+  const pending = state.steps.filter(s => s.status === 'pending').map(s => s.title);
+  return `调整课堂 ${topic}。未呈现内容：${JSON.stringify(pending)}。学习者说明：${JSON.stringify(note ?? '')}`;
 }
-
-const DAY1_TOMORROW_HOOK = '今天这块已经打通了，明天我会挑一道换了场景的小题，花 1 分钟帮你验一下稳不稳。';
-export const DAY1_PREP_RULES = [
-  '【首日首课 · 3 分钟单点顿悟微课约束（isDay1FirstLesson=true）】',
-  '硬裁剪为 ≤3 块、目标时长 3 分钟，只需 explanation + 唯一 1 道同骨架 question，零 15 题摸底考、零寒暄。',
-  '第 1 步（30s）：直奔学习者眼前 1 个真卡点，用 1 个横向直觉画面或极限特例点破最糊涂的一层纸（复用 master-teacher-craft）。',
-  '第 2 步（60s）：在讲解末尾抛 1 句极轻反问（≤2 句节制），请学习者用自己的话把刚亮起来的逻辑顺一遍，完成无感自述核对。',
-  '第 3 步（90s）：仅出唯一 1 道同骨架轻量小题验真（严禁多题卷），并在 gradingKey.explanation 末尾平静收尾并埋下明日钩子：' +
-    `「${DAY1_TOMORROW_HOOK}」。`,
-].join('\n');
 
 export function trimDay1Blocks<T extends { readonly kind?: unknown }>(blocks: readonly T[], maxBlocks = 3): T[] {
   const explanation = blocks.find(b => b.kind === 'explanation');

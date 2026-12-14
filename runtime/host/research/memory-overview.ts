@@ -53,7 +53,7 @@ import {
   projectMetacognitivePatterns, type MetacognitiveObservation, type MetacognitivePatternView,
 } from '@mangekyo/module-plan/views/metacognitive-patterns';
 import rule from '@mangekyo/module-plan/facts/rule';
-import { microDrillDayFor } from '@mangekyo/module-plan/views/micro-drill';
+import { isoDayAt } from '@mangekyo/module-plan/views/today-extras';
 import { verifyExternalSourceFact } from '../core/external-source-host.ts';
 import { claimUndoToken, purpose as teachingPurpose, stableId, ulidExact } from '../core/identity.ts';
 import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
@@ -164,7 +164,7 @@ async function readGlassBoxInputs(tx: ReadTransaction, asOf: string, readStorage
   const prereqEdges: VerifiedPrereqEdge[] = [];
   const attempts: { fact: FactSnapshot; attempt: WorkbookAttempt }[] = [];
   let examDate: string | undefined;
-  const todayDay = microDrillDayFor(asOf);
+  const todayDay = isoDayAt(asOf, 'Asia/Shanghai') ?? asOf.slice(0, 10);
 
   for await (const { fact } of openOverviewFacts(readStorage, rows)) {
     if (fact.type === assetType || fact.type === 'content.knowledgeEntity') {
