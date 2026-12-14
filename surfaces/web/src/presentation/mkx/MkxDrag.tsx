@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { sanitizeStreamingSvgPath } from '@mangekyo/presentation-runtime/mkx';
 import { binding, caption } from './capture.ts';
-import type { MathPlane } from './axes.tsx';
+import { transformPlane, type MathPlane } from './axes.tsx';
 import { sampleSvgPath } from './drawing.ts';
 import { brush, format, numbers, numeric, raw, shown, type NodeProps, type Values } from './bindings.ts';
 
@@ -184,8 +184,8 @@ export function dragBindings({ attrs, children }: NodeProps['node'], vars: Value
   return keys.filter(key => key in vars);
 }
 
-export function MkxDrag({ node, scene, box: view, children, plane }: NodeProps & {
-  box: Box; children: ReactNode; plane?: MathPlane | undefined;
+export function MkxDrag({ node, scene, box: view, render, plane }: NodeProps & {
+  box: Box; render: (plane?: MathPlane) => ReactNode; plane?: MathPlane | undefined;
 }) {
   const { attrs: a } = node;
   const { vars } = scene;
@@ -244,7 +244,7 @@ export function MkxDrag({ node, scene, box: view, children, plane }: NodeProps &
   }, [path, pathName, value, min, max, custom, followCustom, xy, scene.vars]);
 
   function handle() {
-    if (custom && !target) return children;
+    if (custom && !target) return render(plane);
     let point = { x, y };
     if (angle) {
       const radius = Math.min(box.width, box.height) / 3;
@@ -261,15 +261,15 @@ export function MkxDrag({ node, scene, box: view, children, plane }: NodeProps &
     const origin = plane ? plane.map(baseX, baseY) : { x: baseX, y: baseY };
     const dx = point.x - origin.x;
     const dy = point.y - origin.y;
-    const pivot = plane ? plane.map(cx, cy) : { x: cx, y: cy };
-    const turn = plane ? `rotate(${-value} ${pivot.x} ${pivot.y})` : `rotate(${value} ${cx} ${cy})`;
-    const shift = followCustom
-      ? angle ? (value ? turn : undefined) : (dx || dy ? `translate(${dx} ${dy})` : undefined)
+    const rotated = Boolean(followCustom && angle && plane && value);
+    const body = custom ? render(rotated ? transformPlane(plane!, `rotate(${value} ${cx} ${cy})`) : plane) : null;
+    const shift = followCustom && !rotated
+      ? angle ? (value ? `rotate(${value} ${cx} ${cy})` : undefined) : (dx || dy ? `translate(${dx} ${dy})` : undefined)
       : undefined;
     return <>
       {target && !locked && <circle cx={point.x} cy={point.y} r={1} fill="transparent" stroke="transparent"
         vectorEffect="non-scaling-stroke" strokeWidth={46} pointerEvents="all" />}
-      {custom ? (shift ? <g transform={shift}>{children}</g> : children) : <circle cx={point.x} cy={point.y} r={HANDLE_RADIUS}
+      {custom ? (shift ? <g transform={shift}>{body}</g> : body) : <circle cx={point.x} cy={point.y} r={HANDLE_RADIUS}
         fill={events['data-sym-tone'] ? 'currentColor' : 'var(--primary)'} stroke="var(--surface-container-lowest)" />}
     </>;
   }

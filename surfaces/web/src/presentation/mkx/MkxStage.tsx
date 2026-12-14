@@ -210,9 +210,8 @@ export function MkxStage({ node, scene }: NodeProps) {
           </g>;
         }
         case 'Curve': return <path key={i} {...p} d={curve({ node: n, scene }, plane?.domain ?? box, plane)} />;
-        case 'Drag': return <MkxDrag key={i} node={n} scene={scene} box={box} plane={plane}>
-          {shapes(n, scene, plane)}
-        </MkxDrag>;
+        case 'Drag': return <MkxDrag key={i} node={n} scene={scene} box={box} plane={plane}
+          render={childPlane => shapes(n, scene, childPlane)} />;
         default: return null;
       }
     });
