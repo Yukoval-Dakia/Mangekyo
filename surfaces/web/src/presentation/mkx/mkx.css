@@ -113,6 +113,17 @@
   .mkx-Metric[data-compact] { grid-template-columns: minmax(0, 1fr) minmax(0, auto); align-items: baseline; }
   .mkx-Metric[data-compact] strong { text-align: end; font-size: var(--type-title-lg); }
   .mkx-Metric[data-compact] > small { grid-column: 1 / -1; text-align: end; }
+  .mkx-Metric[data-emphasis="primary"] > strong {
+    color: var(--primary);
+    font-size: var(--type-display);
+    line-height: var(--type-display-leading);
+  }
+  .mkx-Metric[data-emphasis="secondary"] > strong {
+    color: var(--on-surface-variant);
+    font-size: var(--type-title-lg);
+    line-height: var(--type-title-lg-leading);
+    font-weight: 500;
+  }
   .mkx .mk-note-toggle { background: none; vertical-align: super; padding: 2px 4px; color: var(--ink-accent); }
   @media print { .mkx .mk-note-toggle { display: none; } }
   .mkx-Formula { overflow-x: auto; }
@@ -148,6 +159,31 @@
   }
   .mkx-Slider output { color: var(--primary); font-variant-numeric: tabular-nums; }
   .mkx-Slider input { grid-column: 1 / -1; width: 100%; margin: 0; min-height: calc(2 * var(--space-lg)); }
+  .mkx-ticks {
+    grid-column: 1 / -1;
+    position: relative;
+    margin-inline: var(--space-sm);
+    min-height: 1.9em;
+    overflow: clip;
+    font-variant-numeric: tabular-nums;
+    color: var(--on-surface-variant);
+    font-size: var(--type-body-sm);
+    container-type: inline-size;
+  }
+  .mkx-ticks > span {
+    position: absolute;
+    margin-left: -0.5px;
+    border-inline-start: 1px solid var(--outline);
+    height: var(--space-xs);
+  }
+  .mkx-ticks > span > span {
+    display: block;
+    margin-top: var(--space-xs);
+    max-width: 19cqi;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .mkx-Stage {
     display: block;
     width: auto;

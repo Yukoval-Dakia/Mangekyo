@@ -8,7 +8,7 @@ import {
 } from '@mangekyo/presentation-runtime/mkx';
 import { isRecord } from '../../shared/safe-values.ts';
 import { PageDocStateProvider, sanitizeSymKey, usePageDocScope, usePageDocState, type SymValue } from '../page-doc-state.ts';
-import { numeric, raw, type Scene, type Values } from './bindings.ts';
+import { numeric, planRepeats, raw, type Scene, type Values } from './bindings.ts';
 import { renderMathRuns } from '../../math-text.tsx';
 import { renderMkxChildren } from './MkxLayout.tsx';
 import { binding, toggleState, type CaptureProps } from './capture.ts';
@@ -162,8 +162,10 @@ function Body({ model, scopeId, streaming, fallback, capture, simple }: BodyProp
   }
 
   const scene: Scene = {
+    repeats: new Map(),
     inline: model.inline, vars, values, symRoles, activeSym, setActiveSym, update, scopeId, streaming, fallback, capture, simple,
   };
+  planRepeats(model.doc.children, scene);
   return renderMkxChildren(model.doc, scene);
 }
 

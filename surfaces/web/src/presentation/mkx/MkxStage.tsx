@@ -1,8 +1,9 @@
-import { useId, type ReactNode } from 'react';
+import { Fragment, useId, type ReactNode } from 'react';
 import { evaluateMathExpr } from '@mangekyo/presentation-runtime/math-expr';
 import type { MkxAttribute, MkxElement } from '@mangekyo/contracts/presentation';
 import { sanitizeStreamingSvgPath } from '@mangekyo/presentation-runtime/mkx';
-import { brush, content, format, numbers, numeric, raw, shown, text, type NodeProps, type Values } from './bindings.ts';
+import { brush, content, format, numbers, numeric, raw, shown, text, type NodeProps, type Scene, type Values } from './bindings.ts';
+import { MathAxes, mathPlane, planeCanvasMatrix, transformPlane, type MathPlane } from './axes.tsx';
 import { binding } from './capture.ts';
 import { applyMatrix, ID_MATRIX, invertMatrix, mulMatrix, parseSvgTransform, sampleSvgPath, type Matrix } from './drawing.ts';
 import { MkxDrawLayer } from './MkxDrawLayer.tsx';
@@ -38,7 +39,7 @@ function ink(node: MkxElement, vars: Values, tinted: boolean) {
   };
 }
 
-function curve({ node, scene }: NodeProps, box: Box) {
+function curve({ node, scene }: NodeProps, box: Box, plane?: MathPlane) {
   const { attrs: a } = node;
   const from = numeric(a.from ?? a.xMin, scene.vars, box.x);
   const to = numeric(a.to ?? a.xMax, scene.vars, box.x + box.width);
@@ -49,24 +50,34 @@ function curve({ node, scene }: NodeProps, box: Box) {
   for (let i = 0; i <= count; i++) {
     vars.x = from + (to - from) * i / count;
     const y = evaluateMathExpr(raw(a.expr), vars);
-    if (!Number.isFinite(y)) {
+    const pt = plane ? plane.map(vars.x, y) : { x: vars.x, y };
+    if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
       move = true;
       continue;
     }
-    path.push(`${move ? 'M' : 'L'}${vars.x} ${y}`);
+    path.push(`${move ? 'M' : 'L'}${pt.x} ${pt.y}`);
     move = false;
   }
   return path.join(' ');
 }
 
-function arc({ attrs: a }: MkxElement, vars: Values) {
+function arc({ attrs: a }: MkxElement, vars: Values, plane?: MathPlane) {
+  const { x, y } = plane ? plane.map(numeric(a.cx, vars), numeric(a.cy, vars)) : { x: numeric(a.cx, vars), y: numeric(a.cy, vars) };
+  const det = plane ? plane.matrix[0] * plane.matrix[3] - plane.matrix[1] * plane.matrix[2] : 1;
+  const direction = plane ? (det < 0 ? 1 : -1) : 1;
   const radius = Math.max(0, numeric(a.r, vars));
   const start = numeric(a.startAngle ?? a.start, vars);
   const end = numeric(a.endAngle ?? a.end, vars);
-  const sweep = end >= start ? 1 : 0;
+  const sweep = direction * (end - start) >= 0 ? 1 : 0;
   function point(angle: number) {
     const rad = angle * Math.PI / 180;
-    return `${numeric(a.cx, vars) + radius * Math.cos(rad)} ${numeric(a.cy, vars) + radius * Math.sin(rad)}`;
+    const [ca, sa] = [Math.cos(rad), Math.sin(rad)];
+    if (!plane) return `${x + radius * ca} ${y + radius * sa}`;
+    const [m0, m1, m2, m3] = plane.matrix;
+    const vx = plane.sx(m0 * ca + m2 * sa) - plane.sx(0);
+    const vy = plane.sy(m1 * ca + m3 * sa) - plane.sy(0);
+    const len = Math.hypot(vx, vy);
+    return len ? `${x + radius * vx / len} ${y + radius * vy / len}` : `${x} ${y}`;
   }
   const span = Math.abs(end - start);
   const command = `A${radius} ${radius} 0`;
@@ -118,7 +129,9 @@ export function MkxStage({ node, scene }: NodeProps) {
   const box = { x, y, width, height };
   const origin = numbers(a.origin, vars);
   const events = brush(node, scene);
-  function shapes(parent: MkxElement): ReactNode {
+  function shapes(parent: MkxElement, scene: Scene, plane?: MathPlane): ReactNode {
+    const { vars } = scene;
+    const map = (mx: number, my: number) => plane ? plane.map(mx, my) : { x: mx, y: my };
     return parent.children.map((n, i) => {
       if (n.kind !== 'element' || !shown(n, vars)) return null;
       const events = brush(n, scene);
@@ -129,28 +142,76 @@ export function MkxStage({ node, scene }: NodeProps) {
       const b = n.attrs;
       const num = (key: string) => numeric(b[key], vars);
       const size = (key: string) => Math.max(0, num(key));
-      const center = { cx: num('cx'), cy: num('cy') };
+      const c = map(num('cx'), num('cy'));
+      const center = { cx: c.x, cy: c.y };
       const anchor = raw(b.textAnchor ?? b.anchor);
       switch (n.tag) {
-        case 'Group': return <g key={i} {...p} transform={transform(n, vars)}>{shapes(n)}</g>;
+        case 'Repeat': return scene.repeats.get(n)?.map((local, j) =>
+          <Fragment key={i + '-' + j}>{shapes(n, local, plane)}</Fragment>);
+        case 'Group': return plane
+          ? <g key={i} {...p}>{shapes(n, scene, transformPlane(plane, transform(n, vars)))}</g>
+          : <g key={i} {...p} transform={transform(n, vars)}>{shapes(n, scene)}</g>;
         case 'Line':
-        case 'Arrow': return <line key={i} {...p} x1={num('x1')} y1={num('y1')} x2={num('x2')} y2={num('y2')}
-          markerEnd={p.markerEnd ?? (n.tag === 'Arrow' ? `url(#${marker})` : undefined)} />;
+        case 'Arrow': {
+          const a1 = map(num('x1'), num('y1'));
+          const a2 = map(num('x2'), num('y2'));
+          return <line key={i} {...p} x1={a1.x} y1={a1.y} x2={a2.x} y2={a2.y}
+            markerEnd={p.markerEnd ?? (n.tag === 'Arrow' ? `url(#${marker})` : undefined)} />;
+        }
+        case 'Point': {
+          const pt = map(num('x'), num('y'));
+          return <circle key={i} {...p} cx={pt.x} cy={pt.y}
+            fill={p.fill ?? p.stroke ?? 'currentColor'} r={b.r === undefined ? 3 : size('r')} />;
+        }
         case 'Circle': return <circle key={i} {...p} {...center} r={size('r')} />;
         case 'Ellipse': return <ellipse key={i} {...p} {...center} rx={size('rx')} ry={size('ry')} />;
-        case 'Rect': return <rect key={i} {...p} x={num('x')} y={num('y')} width={size('width')} height={size('height')}
-          rx={b.rx && size('rx')} ry={b.ry && size('ry')} />;
-        case 'Path': return <path key={i} {...p} data-path={raw(b.id)}
-          d={sanitizeStreamingSvgPath(raw(b.d), { streaming: scene.streaming })} />;
-        case 'Polygon': return <polygon key={i} {...p} points={numbers(b.points, vars).join(' ')} />;
-        case 'Arc': return <path key={i} {...p} d={arc(n, vars)} />;
-        case 'Label': return <text key={i} {...p} x={num('x')} y={num('y')}
-          textAnchor={anchor === 'end' || anchor === 'middle' ? anchor : 'start'}>
-          {b.text ? text(b.text, vars) : content(n.children, vars)}
-        </text>;
-        case 'Axes': return <g key={i} {...p}>{axes({ node: n, scene }, box)}</g>;
-        case 'Curve': return <path key={i} {...p} d={curve({ node: n, scene }, box)} />;
-        case 'Drag': return <MkxDrag key={i} node={n} scene={scene} box={box}>{shapes(n)}</MkxDrag>;
+        case 'Rect': {
+          const x = num('x');
+          const y = num('y');
+          const w = plane ? num('width') : size('width');
+          const h = plane ? num('height') : size('height');
+          if (plane && (plane.matrix[1] !== 0 || plane.matrix[2] !== 0)) {
+            const corners = [map(x, y), map(x + w, y), map(x + w, y + h), map(x, y + h)];
+            return <polygon key={i} {...p} points={corners.map(pt => `${pt.x} ${pt.y}`).join(' ')} />;
+          }
+          const a1 = map(x, y);
+          const a2 = map(x + w, y + h);
+          return <rect key={i} {...p} x={Math.min(a1.x, a2.x)} y={Math.min(a1.y, a2.y)}
+            width={Math.abs(a2.x - a1.x)} height={Math.abs(a2.y - a1.y)} rx={b.rx && size('rx')} ry={b.ry && size('ry')} />;
+        }
+        case 'Path': {
+          const canvas = plane && planeCanvasMatrix(plane);
+          return <path key={i} {...p} data-path={raw(b.id)} transform={canvas && `matrix(${canvas.join(' ')})`}
+            d={sanitizeStreamingSvgPath(raw(b.d), { streaming: scene.streaming })} />;
+        }
+        case 'Polygon': {
+          const coords = numbers(b.points, vars);
+          const mapped: number[] = [];
+          for (let k = 0; k + 1 < coords.length; k += 2) {
+            const pt = map(coords[k]!, coords[k + 1]!);
+            mapped.push(pt.x, pt.y);
+          }
+          return <polygon key={i} {...p} points={mapped.join(' ')} />;
+        }
+        case 'Arc': return <path key={i} {...p} d={arc(n, vars, plane)} />;
+        case 'Label': {
+          const pt = map(num('x'), num('y'));
+          return <text key={i} {...p} x={pt.x} y={pt.y}
+            textAnchor={anchor === 'end' || anchor === 'middle' ? anchor : 'start'}>
+            {b.text ? text(b.text, vars) : content(n.children, vars)}
+          </text>;
+        }
+        case 'Axes': {
+          const mapped = mathPlane(n, vars, local);
+          if (!mapped) return <g key={i} {...p}>{axes({ node: n, scene }, box)}</g>;
+          return <g key={i} {...p}>
+            <MathAxes node={n} scene={scene} plane={mapped} />
+            {shapes(n, scene, mapped)}
+          </g>;
+        }
+        case 'Curve': return <path key={i} {...p} d={curve({ node: n, scene }, plane?.domain ?? box, plane)} />;
+        case 'Drag': return <MkxDrag key={i} node={n} scene={scene} box={box} plane={plane}
+          render={childPlane => shapes(n, scene, childPlane)} />;
         default: return null;
       }
     });
@@ -170,14 +231,14 @@ export function MkxStage({ node, scene }: NodeProps) {
       </defs>
       <g transform={origin.length === 2 ? `translate(${origin.join(' ')})` : undefined}>
         {hit}
-        {inkLayer ? <g className="mkx-static">{shapes(node)}</g> : shapes(node)}
+        {inkLayer ? <g className="mkx-static">{shapes(node, scene)}</g> : shapes(node, scene)}
         {inkLayer}
       </g>
     </svg>
   );
-  if (!scene.capture) return render();
   const [dx = 0, dy = 0] = origin;
   const local = { x: x - dx, y: y - dy, width, height };
+  if (!scene.capture) return render();
   return <>
     {layers.length ? <MkxDrawLayer node={node} scene={scene} layers={layers} box={local} marker={marker} render={render} />
       : !scene.simple && render()}
@@ -186,15 +247,20 @@ export function MkxStage({ node, scene }: NodeProps) {
 }
 
 function findStagePath(
-  parent: MkxElement, pathName: string, vars: Values, ctm: Matrix = ID_MATRIX,
+  parent: MkxElement, pathName: string, vars: Values, box: Box, ctm: Matrix = ID_MATRIX, plane?: MathPlane,
 ): { d: string; matrix: Matrix } | undefined {
   const targetId = pathName.replace(/^#/, '');
   for (const child of parent.children) {
     if (child.kind !== 'element') continue;
-    if (child.tag === 'Path' && raw(child.attrs.id) === targetId) return { d: raw(child.attrs.d), matrix: ctm };
-    if (child.tag === 'Group') {
-      const childCtm = mulMatrix(ctm, parseSvgTransform(transform(child, vars)));
-      const nested = findStagePath(child, pathName, vars, childCtm);
+    if (child.tag === 'Path' && raw(child.attrs.id) === targetId) {
+      const canvas = plane && planeCanvasMatrix(plane);
+      return { d: raw(child.attrs.d), matrix: canvas ? mulMatrix(ctm, canvas) : ctm };
+    }
+    if (child.tag === 'Group' || child.tag === 'Axes') {
+      const mapped = child.tag === 'Axes' ? mathPlane(child, vars, box)
+        : plane ? transformPlane(plane, transform(child, vars)) : undefined;
+      const childCtm = mapped ? ctm : mulMatrix(ctm, parseSvgTransform(transform(child, vars)));
+      const nested = findStagePath(child, pathName, vars, box, childCtm, mapped);
       if (nested) return nested;
     }
   }
@@ -212,22 +278,27 @@ function projectBox(view: Box, ctm: Matrix): Box {
   return { x: a * x + c * y + e - width / 2, y: b * x + d * y + f - height / 2, width, height };
 }
 
-function DragInputs({ stage, node, scene, box, ctm = ID_MATRIX }: NodeProps & { stage: MkxElement; box: Box; ctm?: Matrix }) {
+function DragInputs({ stage, node, scene, box, ctm = ID_MATRIX, plane }: NodeProps & {
+  stage: MkxElement; box: Box; ctm?: Matrix; plane?: MathPlane | undefined;
+}) {
   return <>{node.children.map((child, i) => {
     if (child.kind !== 'element') return null;
-    if (child.tag === 'Group') {
-      const childCtm = mulMatrix(ctm, parseSvgTransform(transform(child, scene.vars)));
-      return <DragInputs key={i} stage={stage} node={child} scene={scene} box={box} ctm={childCtm} />;
+    if (child.tag === 'Group' || child.tag === 'Axes') {
+      const mapped = child.tag === 'Axes' ? mathPlane(child, scene.vars, box)
+        : plane ? transformPlane(plane, transform(child, scene.vars)) : undefined;
+      if (child.tag === 'Axes' && !mapped) return null;
+      const childCtm = mapped ? ctm : mulMatrix(ctm, parseSvgTransform(transform(child, scene.vars)));
+      return <DragInputs key={i} stage={stage} node={child} scene={scene} box={box} ctm={childCtm} plane={mapped} />;
     }
     const target = binding({ node: child, scene });
     if (!target || child.tag !== 'Drag') return null;
     const onPath = child.attrs.mode === 'onPath';
     const point = child.attrs.mode !== 'angle' && !['x', 'y'].includes(raw(child.attrs.axis));
-    const localBox = projectBox(box, ctm);
+    const localBox = plane?.domain ?? projectBox(box, ctm);
     const range = dragRange(child, scene.vars, localBox);
     if (point && onPath) {
       const pathName = raw(child.attrs.path);
-      const found = findStagePath(stage, pathName, scene.vars);
+      const found = findStagePath(stage, pathName, scene.vars, box);
       const track = sampleSvgPath(found ? found.d : pathName);
       if (!track) return <div className="mkx-choices" key={i}><small>{target.label} · 轨迹未就绪</small></div>;
       const invDrag = invertMatrix(ctm);
@@ -236,7 +307,8 @@ function DragInputs({ stage, node, scene, box, ctm = ID_MATRIX }: NodeProps & { 
       const px = target.data.x;
       const py = target.data.y;
       const hasPoint = typeof px === 'number' && typeof py === 'number';
-      const savedPathPt = hasPoint && fromDrag ? applyMatrix(fromDrag, { x: px, y: py }) : hasPoint ? { x: px, y: py } : undefined;
+      const saved = hasPoint ? (plane ? plane.map(px, py) : { x: px, y: py }) : undefined;
+      const savedPathPt = saved && fromDrag ? applyMatrix(fromDrag, saved) : saved;
       const progress = savedPathPt ? String(Number(track.nearestT(savedPathPt).toFixed(4))) : '';
       return <div className="mkx-choices" key={i}>
         <label>{target.label} 轨迹进度
@@ -244,7 +316,8 @@ function DragInputs({ stage, node, scene, box, ctm = ID_MATRIX }: NodeProps & { 
             onChange={e => {
               const parsed = e.currentTarget.valueAsNumber;
               if (!Number.isFinite(parsed)) return;
-              const pt = applyMatrix(toDrag, track.at(clamp(parsed, 0, 1)));
+              const pixel = applyMatrix(toDrag, track.at(clamp(parsed, 0, 1)));
+              const pt = plane ? plane.inverse(pixel) : pixel;
               const x = clamp(pt.x, range.x[0], range.x[1]);
               const y = clamp(pt.y, range.y[0], range.y[1]);
               target.structured({ kind: 'point', x, y });

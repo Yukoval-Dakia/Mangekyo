@@ -1,10 +1,10 @@
-import { useState, type ReactNode } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
 import type { MkxDocument, MkxElement, MkxNode } from '@mangekyo/contracts/presentation';
 import { MKX_LAYOUT_TAGS, parseMkxPreset, parseMkxSyms, stripInline } from '@mangekyo/presentation-runtime/mkx';
 import { Inline, InlineNotesOnly } from './Inline.tsx';
 import MathText, { renderMathRuns } from '../../math-text.tsx';
 import { sanitizeSymKey } from '../page-doc-state.ts';
-import { brush, content, format, numeric, raw, shown, text, type NodeProps, type Scene, type Values } from './bindings.ts';
+import { brush, content, format, numeric, raw, shown, text, tickValues, type NodeProps, type Scene, type Values } from './bindings.ts';
 import { binding, caption, toggleState } from './capture.ts';
 import { CaptureInput, MkxCapture } from './MkxCapture.tsx';
 import { MkxSimFrame } from './MkxSimFrame.tsx';
@@ -231,10 +231,14 @@ function Control({ node, scene }: NodeProps) {
     if (target) target.change({ kind: 'numeric', value: next, unit: text(a.unit, vars) || null });
     else update({ [bind]: next });
   }
+  const min = numeric(a.min, vars);
+  const max = numeric(a.max, vars, 100);
+  const ticks = tickValues(a.ticks ?? a.marks, vars, min, max, 12);
+  let last = -Infinity;
   return <label>
     <span>{renderMathRuns(label ?? '', scene.simple)}</span>
     <output>{format(position)} {renderMathRuns(text(a.unit, vars), scene.simple)}</output>
-    <input type="range" min={numeric(a.min, vars)} max={numeric(a.max, vars, 100)} step={numeric(a.step, vars, 1)}
+    <input type="range" min={min} max={max} step={numeric(a.step, vars, 1)}
       value={position} disabled={disabled} onChange={e => setPosition(Number(e.target.value))}
       onKeyDown={e => {
         if (target && (e.key === ' ' || e.key === 'Enter')) {
@@ -242,6 +246,17 @@ function Control({ node, scene }: NodeProps) {
           setPosition(Number(e.currentTarget.value));
         }
       }} />
+    {!!ticks.length && <span className="mkx-ticks" aria-hidden="true">
+      {ticks.map((v, i) => {
+        const percent = 100 * ((v - min) / (max - min));
+        const end = 100 * ((ticks.at(-1)! - min) / (max - min));
+        const label = percent - last >= 25 && (i === 0 || i === ticks.length - 1 || end - percent >= 25);
+        if (label) last = percent;
+        return <span key={v} style={{ left: percent + '%' }}>
+          {label && <span style={{ transform: 'translateX(-' + percent + '%)' }}>{format(v)}</span>}
+        </span>;
+      })}
+    </span>}
   </label>;
 }
 
@@ -268,7 +283,10 @@ function body({ node, scene }: NodeProps): ReactNode {
       const display = (a.compact || a.precision) && !value.includes('$') ? fixed : value;
       return <>
         <span>{renderMathRuns(text(a.label ?? a.title, vars))}</span>
-        <strong>{renderMathRuns(display) || renderMkxChildren(node, scene)} <small>{renderMathRuns(text(a.unit, vars))}</small></strong>
+        <strong>
+          {display ? renderMathRuns(display) : node.children.length ? renderMkxChildren(node, scene) : '—'}
+          {' '}<small>{renderMathRuns(text(a.unit, vars))}</small>
+        </strong>
         {a.delta && <small>{renderMathRuns(text(a.delta, vars))}</small>}
       </>;
     }
@@ -300,6 +318,8 @@ export function MkxLayout({ node, scene }: NodeProps) {
     return <MkxCapture node={node} scene={scene} target={target}
       plain={item => plainNodes(item.children, scene)} render={item => renderMkxChildren(item, scene)} />;
   }
+  if (tag === 'Repeat') return scene.repeats.get(node)?.map((local, i) =>
+    <Fragment key={i}>{renderMkxChildren(node, local)}</Fragment>);
   if (scene.simple && !target && tag !== 'Stage') {
     return <>{node.children.map((child, i) => child.kind === 'element' && <MkxLayout key={i} node={child} scene={scene} />)}</>;
   }
@@ -309,7 +329,7 @@ export function MkxLayout({ node, scene }: NodeProps) {
   if (!MKX_LAYOUT_TAGS.includes(tag)) return null;
   return (
     <div {...brush(node, scene)} className={`mkx-node mkx-${tag}`}
-      data-measure={a.measure} data-mode={a.mode} data-compact={a.compact}
+      data-measure={a.measure} data-mode={a.mode} data-compact={a.compact} data-emphasis={a.emphasis}
       data-tone={raw(a.tone)} data-surface={raw(a.surface)} data-ratio={raw(a.ratio)}
       data-gap={raw(a.gap)} data-pad={raw(a.pad)} data-align={raw(a.align)}
       data-columns={tag === 'Grid' ? numeric(a.columns ?? a.cols, scene.vars, 2) : undefined}>

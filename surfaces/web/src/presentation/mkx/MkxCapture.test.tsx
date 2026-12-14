@@ -336,3 +336,23 @@ it('MAN-315 renders capture math without changing IDs or adding KaTeX in simple 
     expect(find('[role="radio"]').textContent).toBe('$CO_3^{2-}$');
   }
 });
+
+it('MAN-355 keeps the same math bounds in simple keyboard inputs', async () => {
+  await show(stage('<Axes domainX={[0,10]} domainY={[-2,2]}><Group><Drag axis="y" bindSlot="s"/></Group></Axes>'),
+    { visualMode: 'simple' });
+  const control = find<HTMLInputElement>('input[type=number]');
+  expect([control.min, control.max]).toEqual(['-2', '2']);
+  await input('input', '3');
+  expect(last()).toMatchObject({ kind: 'numeric', value: 2 });
+  await show(stage('<Axes pad={10} domainX={[0,10]} domainY={[0,4]}><Drag mode="angle" bindSlot="s" cx={0} cy={0}>' +
+    '<Line x1={0} y1={0} x2={1} y2={0}/></Drag></Axes>'),
+  { slotValues: [{ slotId: 's', path: '', value: { kind: 'numeric', value: 90, unit: null } }] });
+  const arm = find('[role="slider"] line');
+  expect([Number(arm.getAttribute('x2')), Number(arm.getAttribute('y2'))]).toEqual([10, 70]);
+  await show(stage('<Axes pad={10} domainX={[0,10]} domainY={[0,4]}>' +
+    '<Group rotate={90}><Path id="p" d="M10 90L18 90"/></Group><Drag mode="onPath" path="#p" bindSlot="s"/></Axes>'),
+  { visualMode: 'simple' });
+  await input('input', '1');
+  expect(last().value.x).toBeCloseTo(0);
+  expect(last().value.y).toBeCloseTo(1);
+});

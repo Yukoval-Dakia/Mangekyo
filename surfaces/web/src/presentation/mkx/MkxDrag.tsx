@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { sanitizeStreamingSvgPath } from '@mangekyo/presentation-runtime/mkx';
 import { binding, caption } from './capture.ts';
+import { transformPlane, type MathPlane } from './axes.tsx';
 import { sampleSvgPath } from './drawing.ts';
 import { brush, format, numbers, numeric, raw, shown, type NodeProps, type Values } from './bindings.ts';
 
@@ -183,16 +184,19 @@ export function dragBindings({ attrs, children }: NodeProps['node'], vars: Value
   return keys.filter(key => key in vars);
 }
 
-export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box: Box; children: ReactNode }) {
+export function MkxDrag({ node, scene, box: view, render, plane }: NodeProps & {
+  box: Box; render: (plane?: MathPlane) => ReactNode; plane?: MathPlane | undefined;
+}) {
   const { attrs: a } = node;
   const { vars } = scene;
   const group = useRef<SVGGElement>(null);
-  const [box, setBox] = useState(view);
+  const [pixelBox, setBox] = useState(view);
+  const box = plane?.domain ?? pixelBox;
   useLayoutEffect(() => {
-    if (!group.current) return;
+    if (plane || !group.current) return;
     const next = localBox(group.current, view);
     setBox(old => old.x === next.x && old.y === next.y && old.width === next.width && old.height === next.height ? old : next);
-  }, [view.x, view.y, view.width, view.height, vars]);
+  }, [view.x, view.y, view.width, view.height, vars, plane]);
   const pointer = useRef<{ id: number; capture: Element; project?: Projection } | null>(null);
   const [snapped, setSnapped] = useState(false);
   const target = binding({ node, scene });
@@ -218,10 +222,10 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
     typeof target?.data.x === 'number' ? target.data.x : vars[first] ?? (target ? (angle ? 0 : vertical ? baseY : baseX) : 0);
   const span = vertical ? box.height : box.width;
   const start = vertical ? box.y : box.x;
-  const bounded = !angle && !path && !xy && bounds.length === 2 && max > min && first in vars;
+  const bounded = !angle && !path && !xy && (bounds.length === 2 || !!plane) && max > min && first in vars;
   // A default knob cannot travel even one diameter in a tiny domain. Give it a visible, inset track.
   const inset = HANDLE_RADIUS * 2;
-  const scaled = bounded && !custom && !target && span > inset && (max - min < inset || max < start || min > start + span);
+  const scaled = !plane && bounded && !custom && !target && span > inset && (max - min < inset || max < start || min > start + span);
   const coordinate = scaled ? start + HANDLE_RADIUS + clamp((value - min) / (max - min), 0, 1) * (span - inset) : value;
   const x = vertical ? numeric(a.x, vars, custom ? baseX : cx) : coordinate;
   const savedY = typeof target?.data.y === 'number' ? target.data.y : vars[second!] ?? (target ? baseY : 0);
@@ -240,7 +244,7 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
   }, [path, pathName, value, min, max, custom, followCustom, xy, scene.vars]);
 
   function handle() {
-    if (custom && !target) return children;
+    if (custom && !target) return render(plane);
     let point = { x, y };
     if (angle) {
       const radius = Math.min(box.width, box.height) / 3;
@@ -252,15 +256,20 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
       if (cx ?? x) point.x = baseX;
       if (cy ?? y) point.y = baseY;
     }
-    const dx = point.x - baseX;
-    const dy = point.y - baseY;
-    const shift = followCustom
+    // SVG path samples are already in viewBox units. Other handles live in the mathematical domain.
+    if (plane && !(path && !xy && position)) point = plane.map(point.x, point.y);
+    const origin = plane ? plane.map(baseX, baseY) : { x: baseX, y: baseY };
+    const dx = point.x - origin.x;
+    const dy = point.y - origin.y;
+    const rotated = Boolean(followCustom && angle && plane && value);
+    const body = custom ? render(rotated ? transformPlane(plane!, `rotate(${value} ${cx} ${cy})`) : plane) : null;
+    const shift = followCustom && !rotated
       ? angle ? (value ? `rotate(${value} ${cx} ${cy})` : undefined) : (dx || dy ? `translate(${dx} ${dy})` : undefined)
       : undefined;
     return <>
       {target && !locked && <circle cx={point.x} cy={point.y} r={1} fill="transparent" stroke="transparent"
         vectorEffect="non-scaling-stroke" strokeWidth={46} pointerEvents="all" />}
-      {custom ? (shift ? <g transform={shift}>{children}</g> : children) : <circle cx={point.x} cy={point.y} r={HANDLE_RADIUS}
+      {custom ? (shift ? <g transform={shift}>{body}</g> : body) : <circle cx={point.x} cy={point.y} r={HANDLE_RADIUS}
         fill={events['data-sym-tone'] ? 'currentColor' : 'var(--primary)'} stroke="var(--surface-container-lowest)" />}
     </>;
   }
@@ -300,15 +309,21 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
   function along(el: SVGGElement, point: Point, step = 0, magnet = !step) {
     const at = track(el, pathName);
     if (!at || (!xy && max <= min)) return;
-    const progress = step && !xy ? (value - min) / (max - min) : nearest(point, at);
+    const pixel = plane ? plane.map(point.x, point.y) : point;
+    const progress = step && !xy ? (value - min) / (max - min) : nearest(pixel, at);
     const t = clamp(progress + step / 100, 0, 1);
-    if (xy) pair(at(t), magnet);
+    if (xy) pair(plane ? plane.inverse(at(t)) : at(t), magnet);
     else scalar(min + t * (max - min), magnet);
+  }
+
+  function pointerPoint(e: PointerEvent<SVGGElement>) {
+    const pixel = localPoint(e, view);
+    return pixel && plane ? plane.inverse(pixel) : pixel;
   }
 
   function move(e: PointerEvent<SVGGElement>) {
     if (locked || pointer.current?.id !== e.pointerId) return;
-    const p = localPoint(e, view);
+    const p = pointerPoint(e);
     if (!p) return;
     if (angle) {
       let degrees = Math.atan2(p.y - cy, p.x - cx) * 180 / Math.PI;
@@ -334,9 +349,13 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
     if (!dx && !dy) return events.onKeyDown?.(e);
     e.preventDefault();
     const delta = dx - dy;
+    const yDelta = plane ? -dy : dy;
     if (path) along(e.currentTarget, { x: value, y }, delta);
-    else if (xy) pair({ x: x + dx, y: y + dy }, false);
-    else scalar(value + (vertical ? dy || dx : delta) * Math.min(1, (max - min) / 100), false);
+    else if (xy) pair({
+      x: x + dx * (plane ? Math.min(1, box.width / 100) : 1),
+      y: y + yDelta * (plane ? Math.min(1, box.height / 100) : 1),
+    }, false);
+    else scalar(value + (vertical ? yDelta || dx : delta) * Math.min(1, (max - min) / 100), false);
   }
 
   function begin(e: PointerEvent<SVGGElement>) {
@@ -350,7 +369,7 @@ export function MkxDrag({ node, scene, box: view, children }: NodeProps & { box:
     if (key) scene.setActiveSym(key);
     if (bounded && (custom || scaled)) {
       const project = axisProjection(node, vars, first, vertical, min, max, value, scaled ? span - inset : span);
-      const p = localPoint(e, view);
+      const p = pointerPoint(e);
       if (project && p) {
         const origin = vertical ? p.y : p.x;
         pointer.current.project = position => project(position - origin);

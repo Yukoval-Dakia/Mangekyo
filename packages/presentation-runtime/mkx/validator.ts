@@ -25,8 +25,8 @@ const layout = {
   Stack: ['align'], Row: ['align', 'wrap'], Split: [], Grid: ['columns', 'cols'],
   Card: ['subtitle'], Callout: ['icon'], Fold: ['open', 'summary'],
   Tabs: ['active', 'bind'], Tab: ['value'], Stepper: ['active', 'bind'], Step: ['value'],
-  Compare: ['before', 'after'], Timeline: [], Metric: ['value', 'unit', 'delta', 'precision'],
-  Slider: ['bind', 'min', 'max', 'step', 'value', 'unit'],
+  Compare: ['before', 'after'], Timeline: [], Metric: ['value', 'unit', 'delta', 'precision', 'emphasis'],
+  Slider: ['bind', 'min', 'max', 'step', 'value', 'unit', 'ticks', 'marks'],
   Toggle: ['bind', 'value', 'checked'], Preset: ['set', 'values'],
   PredictGate: ['skippable', 'prompt', 'reveal'], Formula: ['expr', 'syms', 'display'],
   Sym: [], SymVal: ['fallback', 'unit', 'precision'],
@@ -38,14 +38,18 @@ const shapes = {
   Group: ['transform', 'translate', 'rotate', 'scale'],
   Line: endpoints, Arrow: endpoints,
   Rect: ['x', 'y', 'width', 'height', 'rx', 'ry'],
-  Circle: ['cx', 'cy', 'r'], Ellipse: ['cx', 'cy', 'rx', 'ry'],
+  Point: ['x', 'y', 'r'], Circle: ['cx', 'cy', 'r'], Ellipse: ['cx', 'cy', 'rx', 'ry'],
   Path: ['d'], Polygon: ['points'], Arc: ['cx', 'cy', 'r', 'start', 'end', 'startAngle', 'endAngle'],
   Label: ['x', 'y', 'text', 'anchor', 'textAnchor'],
-  Axes: ['origin', 'xMin', 'xMax', 'yMin', 'yMax', 'xStep', 'yStep', 'xLabel', 'yLabel'],
+  Axes: [
+    'domainX', 'domainY', 'pad', 'grid', 'xTicks', 'yTicks',
+    'origin', 'xMin', 'xMax', 'yMin', 'yMax', 'xStep', 'yStep', 'xLabel', 'yLabel',
+  ],
   Curve: ['expr', 'from', 'to', 'xMin', 'xMax', 'samples'],
 };
 const attributes: Record<string, readonly string[]> = {
   ...layout, ...shapes, SymbolRole: [],
+  Repeat: ['var', 'from', 'to', 'step', 'count', 'over'],
   Drag: ['bind', 'state', 'target', 'axis', 'mode', 'bounds', 'snap', 'path', 'x', 'y', 'cx', 'cy'],
   State: ['name', 'initial', 'value'], Derive: ['name', 'expr', 'value'],
   Sim: ['width', 'height', 'fps', 'controls', 'bind'],
@@ -56,7 +60,10 @@ export const MKX_TAGS = Object.keys(attributes);
 export const MKX_MAX_SLIDERS = 3;
 
 export function isMkxRoot(node: MkxNode): node is MkxElement {
-  return node.kind === 'element' && (MKX_LAYOUT_TAGS.includes(node.tag) || node.tag === 'Stage' || node.tag === 'Sim');
+  return node.kind === 'element' && (
+    MKX_LAYOUT_TAGS.includes(node.tag) || node.tag === 'Stage' || node.tag === 'Sim' ||
+    (node.tag === 'Repeat' && node.children.some(isMkxRoot))
+  );
 }
 
 const common = new Set(['id', 'label', 'title', 'sym', 'visible']);
@@ -118,14 +125,17 @@ export function parseMkxPreset(value: string): Record<string, string> | undefine
   return patch;
 }
 
-function safeList(value: string): boolean {
+function safeList(value: string, field?: string): boolean {
   try {
     const list: unknown = JSON.parse(value);
     function valid(item: unknown, depth: number): boolean {
-      if (Array.isArray(item)) return depth < 3 && item.every(child => valid(child, depth + 1));
+      if (Array.isArray(item)) return depth < (field ? 1 : 3) && item.every(child => valid(child, depth + 1));
       return Number.isFinite(item) || (typeof item === 'string' && validKey(item));
     }
-    return Array.isArray(list) && valid(list, 0);
+    if (!Array.isArray(list) || (field && list.length > 256)) return false;
+    if ((field === 'domainX' || field === 'domainY') && list.length !== 2) return false;
+    if (field === 'pad' && ![1, 2, 4].includes(list.length)) return false;
+    return valid(list, 0);
   } catch {
     return false;
   }
@@ -146,6 +156,16 @@ function attributeError(tag: string, key: string, attr: MkxAttribute): string | 
   if (key === 'mode' && (tag === 'Drag' || tag === 'Compare')) {
     const modes = tag === 'Drag' ? ['angle', 'onPath'] : ['columns', 'rows'];
     return literal && modes.includes(attr) ? undefined : expected(modes);
+  }
+  if (tag === 'Metric' && key === 'emphasis') {
+    return attr === 'primary' || attr === 'secondary' ? undefined : expected(['primary', 'secondary']);
+  }
+  if (tag === 'Axes' && key === 'grid') {
+    const flag = typeof attr === 'object' ? attr.expr.trim() : String(attr);
+    return flag === 'true' || flag === 'false' ? undefined : invalid;
+  }
+  if (tag === 'Axes' && key === 'pad' && (!literal || attr.trimStart().startsWith('[') || Number.isFinite(Number(attr)))) {
+    return validValue(tag, key, attr) ? undefined : invalid;
   }
   if (key === 'compact' && tag === 'Metric') return attr === true ? undefined : invalid;
   if (tag === 'Sym' || tag === 'SymVal') {
@@ -186,7 +206,11 @@ function validValue(tag: string, key: string, attr: MkxAttribute): boolean {
   if (tag === 'Sim' && ['width', 'height', 'fps'].includes(key)) {
     return /^\d+$/.test(value) && Number(value) > 0 && Number(value) <= (key === 'fps' ? 60 : 4096);
   }
-  if (key === 'expr') return isMathExpr(value);
+  if (['domainX', 'domainY', 'pad', 'xTicks', 'yTicks', 'over', 'ticks', 'marks'].includes(key)) {
+    if (value.trimStart().startsWith('[')) return safeList(value, key);
+    return key !== 'over' && isMathExpr(value);
+  }
+  if (key === 'expr' || (tag === 'Repeat' && ['count', 'from', 'to', 'step'].includes(key))) return isMathExpr(value);
   if (literal) return !/^(?:#[\da-f]{3,8}|[+-]?[\d.]+px)$/i.test(value.trim());
   if (['origin', 'snap', 'bounds', 'points', 'bind', 'viewBox', 'translate'].includes(key) && value.trimStart().startsWith('[')) {
     return safeList(value);
@@ -216,6 +240,15 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string, options
   function check(node: MkxElement): string | undefined {
     const { tag, attrs } = node;
     if (!Object.hasOwn(attributes, tag) && !(capture && isCaptureTag(tag))) return `Unsupported mkx element: <${tag}>`;
+    if (tag === 'Repeat') {
+      const name = attrs.var;
+      if (typeof name !== 'string' || !/^[A-Za-z_]\w*$/.test(name) || !validKey(name) || ['e', 'E', 'pi', 'PI'].includes(name)) {
+        return 'Invalid Repeat variable';
+      }
+      const range = attrs.from !== undefined || attrs.to !== undefined || attrs.step !== undefined;
+      if (Number(attrs.over !== undefined) + Number(attrs.count !== undefined) + Number(range) !== 1 ||
+          (range && (attrs.from === undefined || attrs.to === undefined))) return 'Invalid Repeat range';
+    }
     if (capture && tag === 'PredictGate') return 'PredictGate is presentation-only';
     if (attrs.measure !== undefined && !roots.has(node)) return 'measure requires a root Stack';
     if (tag === 'SymbolRole' && (
@@ -256,16 +289,22 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string, options
     return;
   }
 
-  const pending: MkxNode[] = [...doc.children];
+  const pending = doc.children.map(node => ({ node, depth: 0 }));
   while (pending.length) {
-    const node = pending.pop()!;
+    const { node, depth } = pending.pop()!;
     if (capture && hasForbiddenMkxAssessmentNode(node)) {
       return { ok: false, error: 'Reserved or unsafe assessment content' };
     }
     if (node.kind === 'element') {
+      const next = depth + Number(node.tag === 'Repeat');
+      if (next > 2) return { ok: false, error: 'Repeat nesting exceeds two levels' };
+      if (depth && (['State', 'Derive', 'Sim', 'Slider', 'SymbolRole'].includes(node.tag) ||
+          node.attrs.bindSlot !== undefined || node.attrs.bindPath !== undefined)) {
+        return { ok: false, error: `Forbidden inside Repeat: <${node.tag}>` };
+      }
       const error = check(node);
       if (error) return { ok: false, error };
-      pending.push(...node.children);
+      for (const child of node.children) pending.push({ node: child, depth: next });
     } else if (node.kind === 'expr' && !isMathExpr(node.expr)) {
       return { ok: false, error: 'Invalid interpolation' };
     }
