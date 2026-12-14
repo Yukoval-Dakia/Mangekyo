@@ -3,11 +3,12 @@ import type { MkxAttribute, MkxElement } from '@mangekyo/contracts/presentation'
 import { sanitizeStreamingSvgPath } from '@mangekyo/presentation-runtime/mkx';
 import { brush, content, format, numbers, numeric, raw, shown, text, type NodeProps, type Scene, type Values } from './bindings.ts';
 import { MathAxes, mathPlane, planeCanvasMatrix, transformPlane, type MathPlane } from './axes.tsx';
+import { stageLayout, type Scope } from './stage-layout.ts';
 import { binding } from './capture.ts';
-import { MkxCurve } from './curve.tsx';
+import { MkxCurve, sampleCurve } from './curve.tsx';
 import { applyMatrix, ID_MATRIX, invertMatrix, mulMatrix, parseSvgTransform, sampleSvgPath, type Matrix } from './drawing.ts';
 import { MkxDrawLayer } from './MkxDrawLayer.tsx';
-import { clamp, dragRange, MkxDrag, type Box } from './MkxDrag.tsx';
+import { clamp, dragCustomPlacement, dragRange, MkxDrag, type Box } from './MkxDrag.tsx';
 
 const tones: Record<string, string> = {
   primary: 'var(--primary)', accent: 'var(--on-info-container)', warn: 'var(--tertiary)',
@@ -25,7 +26,7 @@ function ink(node: MkxElement, vars: Values, tinted: boolean) {
   const a = node.attrs;
   const label = node.tag === 'Label';
   const role = tinted ? 'currentColor' : paint(a.tone);
-  const stroke = paint(a.stroke) ?? (label ? 'none' : role);
+  const stroke = paint(a.stroke) ?? (label ? undefined : role);
   const fill = paint(a.fill) ?? (label ? role ?? 'var(--on-surface, currentColor)' : undefined);
   return {
     ...(stroke && { stroke }),
@@ -107,10 +108,17 @@ export function MkxStage({ node, scene }: NodeProps) {
   const box = { x, y, width, height };
   const origin = numbers(a.origin, vars);
   const events = brush(node, scene);
-  function shapes(parent: MkxElement, scene: Scene, plane?: MathPlane, inheritedStroke?: string): ReactNode {
+  const [dx = 0, dy = 0] = origin;
+  const local = { x: x - dx, y: y - dy, width, height };
+  const layout = stageLayout(local);
+  // Collect geometry in the same walk as SVG projection. Only dependent nodes wait for layout.
+  function shapes(
+    parent: MkxElement, scene: Scene, plane?: MathPlane, inheritedStroke?: string,
+    matrix: Matrix = ID_MATRIX, scopes: Scope[] = [new Map()], plan = layout,
+  ): () => ReactNode {
     const { vars } = scene;
     const map = (mx: number, my: number) => plane ? plane.map(mx, my) : { x: mx, y: my };
-    return parent.children.map((n, i) => {
+    const children = parent.children.map((n, i) => {
       if (n.kind !== 'element' || !shown(n, vars)) return null;
       const events = brush(n, scene);
       const p = {
@@ -118,86 +126,158 @@ export function MkxStage({ node, scene }: NodeProps) {
         'aria-label': text(n.attrs.label ?? n.attrs.title, vars) || undefined,
       };
       const b = n.attrs;
+      const frame = { attrs: b, vars, map, matrix, scopes };
       const num = (key: string) => numeric(b[key], vars);
       const size = (key: string) => Math.max(0, num(key));
       const c = map(num('cx'), num('cy'));
       const center = { cx: c.x, cy: c.y };
       const anchor = raw(b.textAnchor ?? b.anchor);
       switch (n.tag) {
-        case 'Repeat': return scene.repeats.get(n)?.map((local, j) =>
-          <Fragment key={i + '-' + j}>{shapes(n, local, plane, inheritedStroke)}</Fragment>);
-        case 'Group': return plane
-          ? <g key={i} {...p}>{shapes(n, scene, transformPlane(plane, transform(n, vars)), p.stroke ?? inheritedStroke)}</g>
-          : <g key={i} {...p} transform={transform(n, vars)}>{shapes(n, scene, undefined, p.stroke ?? inheritedStroke)}</g>;
+        case 'Repeat': {
+          const copies = scene.repeats.get(n)?.map(local => shapes(n, local, plane, inheritedStroke, matrix, [new Map(), ...scopes], plan));
+          return () => copies?.map((draw, j) => <Fragment key={i + '-' + j}>{draw()}</Fragment>);
+        }
+        case 'Group': {
+          const spec = transform(n, vars);
+          const mapped = plane && transformPlane(plane, spec);
+          const ctm = plane ? matrix : mulMatrix(matrix, parseSvgTransform(spec));
+          const draw = shapes(n, scene, mapped, p.stroke ?? inheritedStroke, ctm, scopes, plan);
+          return () => <g key={i} {...p} transform={plane ? undefined : spec}>{draw()}</g>;
+        }
         case 'Line':
         case 'Arrow': {
-          const a1 = map(num('x1'), num('y1'));
-          const a2 = map(num('x2'), num('y2'));
-          return <line key={i} {...p} x1={a1.x} y1={a1.y} x2={a2.x} y2={a2.y}
-            markerEnd={p.markerEnd ?? (n.tag === 'Arrow' ? `url(#${marker})` : undefined)} />;
+          const edge = plan.edge(frame);
+          const markerEnd = p.markerEnd ?? (n.tag === 'Arrow' ? `url(#${marker})` : undefined);
+          return () => {
+            const result = edge();
+            if (!result) return null;
+            const { start, control, end } = result;
+            if (control) {
+              const d = `M${start.x} ${start.y} Q${control.x} ${control.y} ${end.x} ${end.y}`;
+              return <path key={i} {...p} d={d} markerEnd={markerEnd} />;
+            }
+            return <line key={i} {...p} x1={start.x} y1={start.y} x2={end.x} y2={end.y} markerEnd={markerEnd} />;
+          };
         }
-        case 'Point': {
-          const pt = map(num('x'), num('y'));
-          return <circle key={i} {...p} cx={pt.x} cy={pt.y}
-            fill={p.fill ?? p.stroke ?? 'currentColor'} r={b.r === undefined ? 3 : size('r')} />;
+        case 'Point':
+        case 'Circle': {
+          const point = n.tag === 'Point';
+          const pt = point ? map(num('x'), num('y')) : c;
+          const r = point && b.r === undefined ? 3 : size('r');
+          plan.ellipse(frame, pt, r, r);
+          const fill = point ? p.fill ?? p.stroke ?? 'currentColor' : p.fill;
+          return <circle key={i} {...p} cx={pt.x} cy={pt.y} fill={fill} r={r} />;
         }
-        case 'Circle': return <circle key={i} {...p} {...center} r={size('r')} />;
-        case 'Ellipse': return <ellipse key={i} {...p} {...center} rx={size('rx')} ry={size('ry')} />;
+        case 'Ellipse':
+          plan.ellipse(frame, c, size('rx'), size('ry'));
+          return <ellipse key={i} {...p} {...center} rx={size('rx')} ry={size('ry')} />;
         case 'Rect': {
           const x = num('x');
           const y = num('y');
           const w = plane ? num('width') : size('width');
           const h = plane ? num('height') : size('height');
+          const corners = [map(x, y), map(x + w, y), map(x + w, y + h), map(x, y + h)];
           if (plane && (plane.matrix[1] !== 0 || plane.matrix[2] !== 0)) {
-            const corners = [map(x, y), map(x + w, y), map(x + w, y + h), map(x, y + h)];
+            plan.polygon(frame, corners);
             return <polygon key={i} {...p} points={corners.map(pt => `${pt.x} ${pt.y}`).join(' ')} />;
           }
-          const a1 = map(x, y);
-          const a2 = map(x + w, y + h);
-          return <rect key={i} {...p} x={Math.min(a1.x, a2.x)} y={Math.min(a1.y, a2.y)}
-            width={Math.abs(a2.x - a1.x)} height={Math.abs(a2.y - a1.y)} rx={b.rx && size('rx')} ry={b.ry && size('ry')} />;
+          const a1 = corners[0]!;
+          const a2 = corners[2]!;
+          const left = Math.min(a1.x, a2.x);
+          const top = Math.min(a1.y, a2.y);
+          const width = Math.abs(a2.x - a1.x);
+          const height = Math.abs(a2.y - a1.y);
+          const rxAttr = b.rx !== undefined ? size('rx') : undefined;
+          const ryAttr = b.ry !== undefined ? size('ry') : undefined;
+          const rx = Math.min(width / 2, rxAttr ?? ryAttr ?? 0);
+          const ry = Math.min(height / 2, ryAttr ?? rxAttr ?? 0);
+          if (rx > 0 && ry > 0) plan.roundedRect(frame, { x: left, y: top, width, height }, rx, ry);
+          else plan.polygon(frame, corners);
+          return <rect key={i} {...p} x={left} y={top} width={width} height={height} rx={rxAttr} ry={ryAttr} />;
         }
         case 'Path': {
           const canvas = plane && planeCanvasMatrix(plane);
-          return <path key={i} {...p} data-path={raw(b.id)} transform={canvas && `matrix(${canvas.join(' ')})`}
-            d={sanitizeStreamingSvgPath(raw(b.d), { streaming: scene.streaming })} />;
+          const d = sanitizeStreamingSvgPath(raw(b.d), { streaming: scene.streaming });
+          plan.path(frame, d, canvas);
+          return <path key={i} {...p} data-path={raw(b.id)} transform={canvas && `matrix(${canvas.join(' ')})`} d={d} />;
         }
         case 'Polygon': {
           const coords = numbers(b.points, vars);
-          const mapped: number[] = [];
+          const mapped = [];
           for (let k = 0; k + 1 < coords.length; k += 2) {
-            const pt = map(coords[k]!, coords[k + 1]!);
-            mapped.push(pt.x, pt.y);
+            mapped.push(map(coords[k]!, coords[k + 1]!));
           }
-          return <polygon key={i} {...p} points={mapped.join(' ')} />;
+          plan.polygon(frame, mapped);
+          return <polygon key={i} {...p} points={mapped.map(pt => `${pt.x} ${pt.y}`).join(' ')} />;
         }
-        case 'Arc': return <path key={i} {...p} d={arc(n, vars, plane)} />;
+        case 'Arc': {
+          const d = arc(n, vars, plane);
+          plan.path(frame, d);
+          return <path key={i} {...p} d={d} />;
+        }
         case 'Label': {
-          const pt = map(num('x'), num('y'));
-          return <text key={i} {...p} x={pt.x} y={pt.y}
-            textAnchor={anchor === 'end' || anchor === 'middle' ? anchor : 'start'}>
-            {b.text ? text(b.text, vars) : content(n.children, vars)}
-          </text>;
+          const value = b.text ? text(b.text, vars) : content(n.children, vars);
+          const textAnchor = anchor === 'end' || anchor === 'middle' ? anchor : 'start';
+          const position = plan.label(frame, value, textAnchor);
+          const halo = raw(b.halo).trim();
+          const size = halo === 'true' ? 3.5 : numeric(b.halo, vars, 3.5);
+          const width = halo === 'none' || halo === 'false' ? 0 : size < 0 ? 3.5 : size;
+          return () => {
+            const pt = position();
+            return <text key={i} {...p} x={pt.x} y={pt.y} textAnchor={textAnchor}
+              data-halo={width > 0 ? 'on' : 'off'} stroke={p.stroke ?? (width > 0 ? undefined : 'none')}
+              strokeWidth={p.strokeWidth ?? (!p.stroke && width > 0 && width !== 3.5 ? width : undefined)}>
+              {value}
+            </text>;
+          };
         }
         case 'Axes': {
           const mapped = mathPlane(n, vars, local);
           if (!mapped) return <g key={i} {...p}>{axes({ node: n, scene }, box)}</g>;
-          return <g key={i} {...p}>
+          const draw = shapes(n, scene, mapped, p.stroke ?? inheritedStroke, matrix, scopes, plan);
+          return () => <g key={i} {...p}>
             <MathAxes node={n} scene={scene} plane={mapped} />
-            {shapes(n, scene, mapped, p.stroke ?? inheritedStroke)}
+            {draw()}
           </g>;
         }
-        case 'Curve': return <MkxCurve key={i} node={n} scene={scene} box={plane?.domain ?? box} plane={plane}
-          ink={p} inheritedStroke={inheritedStroke} />;
-        case 'Drag': return <MkxDrag key={i} node={n} scene={scene} box={box} plane={plane}
-          render={childPlane => shapes(n, scene, childPlane, inheritedStroke)} />;
+        case 'Curve': {
+          const domain = plane?.domain ?? box;
+          const geometry = sampleCurve({ node: n, scene, box: domain, plane });
+          plan.path(frame, geometry.d);
+          return <MkxCurve key={i} node={n} scene={scene} box={domain} plane={plane}
+            ink={p} inheritedStroke={inheritedStroke} geometry={geometry} />;
+        }
+        case 'Drag': {
+          const dragBox = plane?.domain ?? projectBox(local, matrix);
+          let pathPoint: { x: number; y: number } | undefined;
+          if (b.mode === 'onPath') {
+            const draft = dragCustomPlacement({ node: n, scene }, dragBox, plane);
+            const { min, max } = draft.range;
+            if (!draft.xy && max > min) {
+              const pathName = raw(b.path);
+              const found = findStagePath(node, pathName, vars, local);
+              const track = sampleSvgPath(found ? found.d : pathName);
+              const invDrag = invertMatrix(matrix);
+              const toDrag = found ? (invDrag ? mulMatrix(invDrag, found.matrix) : found.matrix) : ID_MATRIX;
+              if (track) pathPoint = applyMatrix(toDrag, track.at(clamp((draft.value - min) / (max - min), 0, 1)));
+            }
+          }
+          const placed = dragCustomPlacement({ node: n, scene }, dragBox, plane, pathPoint);
+          const ctm = placed.shift ? mulMatrix(matrix, parseSvgTransform(placed.shift)) : matrix;
+          const draw = shapes(n, scene, placed.childPlane, inheritedStroke, ctm, scopes, plan);
+          return () => <MkxDrag key={i} node={n} scene={scene} box={box} plane={plane}
+            initialPosition={pathPoint} render={() => draw()} />;
+        }
         default: return null;
       }
     });
+    return () => children.map(child => typeof child === 'function' ? child() : child);
   }
+  const stageInk = ink(node, vars, !!events['data-sym-tone']);
+  const draw = shapes(node, scene, undefined, stageInk.stroke);
+  layout.settle();
   const layers = node.children.filter((child): child is MkxElement =>
     child.kind === 'element' && child.tag === 'DrawLayer' && (scene.simple || shown(child, vars)));
-  const stageInk = ink(node, vars, !!events['data-sym-tone']);
   const render = (hit?: ReactNode, inkLayer?: ReactNode) => (
     <svg className="mkx-Stage" viewBox={[x, y, width, height].join(' ')} style={{ aspectRatio: `${width} / ${height}` }}
       preserveAspectRatio="xMidYMid meet"
@@ -205,20 +285,17 @@ export function MkxStage({ node, scene }: NodeProps) {
       stroke="currentColor" fill="none" strokeLinecap="round" strokeLinejoin="round"
       {...stageInk} {...events}>
       <defs>
-        <marker id={marker} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-          <path d="M0 0L10 5L0 10L2 5Z" fill="context-stroke" stroke="none" />
+        <marker id={marker} viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="5.5" orient="auto-start-reverse">
+          <path d="M1 1.5L9 5L1 8.5L3 5Z" fill="context-stroke" stroke="none" />
         </marker>
       </defs>
       <g transform={origin.length === 2 ? `translate(${origin.join(' ')})` : undefined}>
         {hit}
-        {inkLayer ? <g className="mkx-static">{shapes(node, scene, undefined, stageInk.stroke)}</g>
-          : shapes(node, scene, undefined, stageInk.stroke)}
+        {inkLayer ? <g className="mkx-static">{draw()}</g> : draw()}
         {inkLayer}
       </g>
     </svg>
   );
-  const [dx = 0, dy = 0] = origin;
-  const local = { x: x - dx, y: y - dy, width, height };
   if (!scene.capture) return render();
   return <>
     {layers.length ? <MkxDrawLayer node={node} scene={scene} layers={layers} box={local} marker={marker} render={render} />

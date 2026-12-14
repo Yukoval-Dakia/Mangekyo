@@ -355,4 +355,19 @@ it('MAN-355 keeps the same math bounds in simple keyboard inputs', async () => {
   await input('input', '1');
   expect(last().value.x).toBeCloseTo(0);
   expect(last().value.y).toBeCloseTo(1);
+  await show(stage('<Circle id="a" cx={10} cy={20} r={5}/>' +
+    '<Drag bindSlot="s"><Circle id="knob" cx={10} cy={10} r={5}/></Drag>' +
+    '<Arrow from="a" to="knob"/><Label at="knob" side="right" offset={4}>滑块</Label>'),
+  { slotValues: [{ slotId: 's', path: '', value: { kind: 'structured', value: { kind: 'point', x: 50, y: 20 } } }] });
+  const link = find('svg > g > line');
+  expect([Number(link.getAttribute('x2')), Number(link.getAttribute('y2'))]).toEqual([45, 20]);
+  expect(Number(find('svg > g > text').getAttribute('x'))).toBeGreaterThan(50);
+  await show(stage('<Axes pad={10} domainX={[0,10]} domainY={[0,4]}><Point id="ext" x={5} y={2} r={0}/>' +
+    '<Drag mode="angle" bindSlot="s" cx={0} cy={0}><Line id="arm" x1={0} y1={0} x2={1} y2={0}/>' +
+    '<Arrow from="ext" to="arm"/></Drag><Label on="arm" offset={0}>臂</Label></Axes>'),
+  { slotValues: [{ slotId: 's', path: '', value: { kind: 'numeric', value: 90, unit: null } }] });
+  const outerLink = find('[role="slider"] line:last-of-type');
+  expect([Number(outerLink.getAttribute('x1')), Number(outerLink.getAttribute('y1'))]).toEqual([50, 50]);
+  expect([Number(outerLink.getAttribute('x2')), Number(outerLink.getAttribute('y2'))]).toEqual([10, 80]);
+  expect(Number(find('.mkx-Stage text[data-halo="on"]').getAttribute('y'))).toBeCloseTo(84.725, 1);
 });

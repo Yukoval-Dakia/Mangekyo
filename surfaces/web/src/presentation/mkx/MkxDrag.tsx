@@ -219,35 +219,21 @@ function dragReadout(point: Point, view: Box, label: string) {
   </g>;
 }
 
-export function MkxDrag({ node, scene, box: view, render, plane }: NodeProps & {
-  box: Box; render: (plane?: MathPlane) => ReactNode; plane?: MathPlane | undefined;
-}) {
+export function dragCustomPlacement(
+  { node, scene }: NodeProps, box: Box, plane?: MathPlane, pathPoint?: Point,
+) {
   const { attrs: a } = node;
   const { vars } = scene;
-  const group = useRef<SVGGElement>(null);
-  const [dragging, setDragging] = useState(false);
-  const [pixelBox, setBox] = useState(view);
-  const box = plane?.domain ?? pixelBox;
-  useLayoutEffect(() => {
-    if ((plane && !dragging) || !group.current) return;
-    const next = localBox(group.current, view);
-    setBox(old => old.x === next.x && old.y === next.y && old.width === next.width && old.height === next.height ? old : next);
-  }, [view.x, view.y, view.width, view.height, vars, plane, dragging]);
-  const pointer = useRef<{ id: number; capture: Element; project?: Projection } | null>(null);
-  const [snapped, setSnapped] = useState(false);
   const target = binding({ node, scene });
-  const locked = target?.disabled ?? scene.capture?.readOnly;
-  const handleStyle = raw(a.handle);
-  const readout = a.readout === undefined ? !!handleStyle : raw(a.readout) === 'true';
-  const point = target && !['x', 'y'].includes(raw(a.axis)) && a.mode !== 'angle';
-  const [first = '', second = point ? '' : undefined] = dragBindings(node, vars);
-  const axis = raw(a.axis) || (second || point ? 'xy' : 'x');
+  const isPoint = target && !['x', 'y'].includes(raw(a.axis)) && a.mode !== 'angle';
+  const [first = '', second = isPoint ? '' : undefined] = dragBindings(node, vars);
+  const axis = raw(a.axis) || (second || isPoint ? 'xy' : 'x');
   const angle = a.mode === 'angle';
   const path = a.mode === 'onPath';
-  const xy = target ? !!point : !angle && (axis === 'xy' || path) && !!second;
-  const stops = numbers(a.snap, vars);
+  const xy = target ? !!isPoint : !angle && (axis === 'xy' || path) && !!second;
   const vertical = axis === 'y' && !angle && !path;
-  const { bounds, min, max, x: xRange, y: yRange } = dragRange(node, vars, box);
+  const range = dragRange(node, vars, box);
+  const { bounds, min, max } = range;
   const cx = numeric(a.cx, vars, box.x + box.width / 2);
   const cy = numeric(a.cy, vars, box.y + box.height / 2);
   const firstChild = node.children.find(n => n.kind === 'element');
@@ -270,11 +256,65 @@ export function MkxDrag({ node, scene, box: view, render, plane }: NodeProps & {
   const x = vertical ? numeric(a.x, vars, custom ? baseX : cx) : coordinate;
   const savedY = typeof target?.data.y === 'number' ? target.data.y : vars[second!] ?? (target ? baseY : 0);
   const y = xy ? savedY : vertical ? coordinate : numeric(a.y, vars, custom ? baseY : cy);
+  const followCustom = Boolean(target && custom && !boundState);
+  let point = { x, y };
+  if (custom && !target) point = { x: baseX, y: baseY };
+  else if (angle) {
+    const radius = Math.min(box.width, box.height) / 3;
+    const radians = value * Math.PI / 180;
+    point = { x: cx + radius * Math.cos(radians), y: cy + radius * Math.sin(radians) };
+  } else if (path && !xy) point = pathPoint ?? { x: cx, y: cy };
+  else if (bounded && firstChild && target) {
+    const { cx: fx, cy: fy, x: ex, y: ey } = firstChild.attrs;
+    if (fx ?? ex) point.x = baseX;
+    if (fy ?? ey) point.y = baseY;
+  }
+  // SVG path samples are already in viewBox units. Other handles live in the mathematical domain.
+  const onTrack = path && !xy && pathPoint && (!custom || followCustom);
+  if (plane && !onTrack) point = plane.map(point.x, point.y);
+  const origin = plane ? plane.map(baseX, baseY) : { x: baseX, y: baseY };
+  const dx = point.x - origin.x;
+  const dy = point.y - origin.y;
+  const rotated = Boolean(followCustom && angle && plane && value);
+  const childPlane = rotated ? transformPlane(plane!, `rotate(${value} ${cx} ${cy})`) : plane;
+  const shift = followCustom && !rotated
+    ? angle ? (value ? `rotate(${value} ${cx} ${cy})` : undefined) : (dx || dy ? `translate(${dx} ${dy})` : undefined)
+    : undefined;
+  return {
+    target, first, second, axis, angle, path, xy, vertical, range, cx, cy, firstChild, custom, value, span, inset,
+    bounded, scaled, scale, x, y, followCustom, point, childPlane, shift,
+  };
+}
+
+export function MkxDrag({ node, scene, box: view, render, plane, initialPosition }: NodeProps & {
+  box: Box; render: (plane?: MathPlane) => ReactNode; plane?: MathPlane | undefined; initialPosition?: Point | undefined;
+}) {
+  const { attrs: a } = node;
+  const { vars } = scene;
+  const group = useRef<SVGGElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const [pixelBox, setBox] = useState(view);
+  const box = plane?.domain ?? pixelBox;
+  useLayoutEffect(() => {
+    if ((plane && !dragging) || !group.current) return;
+    const next = localBox(group.current, view);
+    setBox(old => old.x === next.x && old.y === next.y && old.width === next.width && old.height === next.height ? old : next);
+  }, [view.x, view.y, view.width, view.height, vars, plane, dragging]);
+  const pointer = useRef<{ id: number; capture: Element; project?: Projection } | null>(null);
+  const [snapped, setSnapped] = useState(false);
+  const handleStyle = raw(a.handle);
+  const readout = a.readout === undefined ? !!handleStyle : raw(a.readout) === 'true';
+  const stops = numbers(a.snap, vars);
   const pathName = raw(a.path);
-  const inline = path ? sanitizeStreamingSvgPath(pathName) : '';
+  const inline = a.mode === 'onPath' ? sanitizeStreamingSvgPath(pathName) : '';
   const events = brush(node, scene);
   const [position, setPosition] = useState<Point>();
-  const followCustom = Boolean(target && custom && !boundState);
+  const placed = dragCustomPlacement({ node, scene }, box, plane, position ?? initialPosition);
+  const {
+    target, first, second, angle, path, xy, vertical, range: { min, max, x: xRange, y: yRange },
+    cx, cy, firstChild, custom, value, span, inset, bounded, scaled, scale, x, y, followCustom, point, childPlane, shift,
+  } = placed;
+  const locked = target?.disabled ?? scene.capture?.readOnly;
   useLayoutEffect(() => {
     if (!group.current || !path || (custom && !followCustom) || xy || max <= min) return;
     const at = track(group.current, pathName);
@@ -308,29 +348,7 @@ export function MkxDrag({ node, scene, box: view, render, plane }: NodeProps & {
 
   function handle() {
     if (custom && !target && !handleStyle && !readout) return render(plane);
-    let point = { x, y };
-    if (custom && !target) point = { x: baseX, y: baseY };
-    else if (angle) {
-      const radius = Math.min(box.width, box.height) / 3;
-      const radians = value * Math.PI / 180;
-      point = { x: cx + radius * Math.cos(radians), y: cy + radius * Math.sin(radians) };
-    } else if (path && !xy) point = position ?? { x: cx, y: cy };
-    else if (bounded && firstChild && target) {
-      const { cx, cy, x, y } = firstChild.attrs;
-      if (cx ?? x) point.x = baseX;
-      if (cy ?? y) point.y = baseY;
-    }
-    // SVG path samples are already in viewBox units. Other handles live in the mathematical domain.
-    const onTrack = path && !xy && position && (!custom || followCustom);
-    if (plane && !onTrack) point = plane.map(point.x, point.y);
-    const origin = plane ? plane.map(baseX, baseY) : { x: baseX, y: baseY };
-    const dx = point.x - origin.x;
-    const dy = point.y - origin.y;
-    const rotated = Boolean(followCustom && angle && plane && value);
-    const body = custom ? render(rotated ? transformPlane(plane!, `rotate(${value} ${cx} ${cy})`) : plane) : null;
-    const shift = followCustom && !rotated
-      ? angle ? (value ? `rotate(${value} ${cx} ${cy})` : undefined) : (dx || dy ? `translate(${dx} ${dy})` : undefined)
-      : undefined;
+    const body = custom ? render(childPlane) : null;
     const color = events['data-sym-tone'] ? 'currentColor' : 'var(--primary)';
     const center = { cx: point.x, cy: point.y };
     return <>

@@ -194,6 +194,13 @@
     max-height: clamp(240px, 46vh, 420px);
     margin-inline: auto;
   }
+  .mkx-Stage { --mkx-stage-surface: var(--surface-container-low); }
+  .mkx-Stage[data-surface="stage"] { --mkx-stage-surface: var(--surface-container); }
+  .mkx-Stage[data-surface="card"] { --mkx-stage-surface: var(--surface-container-lowest); }
+  .mkx-Stage[data-surface="flat"] { --mkx-stage-surface: var(--surface); }
+  .mkx-Stage text[data-halo="on"] { paint-order: stroke fill; stroke-linejoin: round; }
+  .mkx-Stage text[data-halo="on"]:not([stroke]) { stroke: var(--mkx-stage-surface, var(--surface-container-lowest)); }
+  .mkx-Stage text[data-halo="on"]:not([stroke], [stroke-width]) { stroke-width: 3.5px; }
   .mkx-Stage text { font-size: var(--type-body-sm); font-variant-numeric: tabular-nums; }
   /* Unfilled handles should also respond inside the outline. Keep DrawLayer's static overlay inert. */
   .mkx-Drag, .mkx:not([data-capture]) .mkx-Stage :is(circle, ellipse, rect)[data-sym] { pointer-events: visible; }

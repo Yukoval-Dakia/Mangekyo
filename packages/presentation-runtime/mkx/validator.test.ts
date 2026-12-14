@@ -169,3 +169,21 @@ it('MAN-358 restricts clocks to presentation and validates timing and focus expr
     '<Clock name="t" tone="primary"/>', '<Clock name="t" autoplay={x}/>', '<Preset transition={-1}/>',
     '<Stage transition="fast!"/>', '<Metric muted={fetch()}/>', '<Point highlight="yes"/>']) expect(valid(source)).toBe(false);
 });
+
+it('MAN-357 validates local anchors, bounded pairs, literal sides and halo widths', () => {
+  expect(valid('<Label at="a" side="auto" offset={6} halo="none"/><Label at={[1,2]} on="e1" halo={0}/>' +
+    '<Arrow from="a" to="b" bend={18} shorten={4}/><Label at="#node" halo/><Arrow shorten={[1,2]}/>')).toBe(true);
+  expect(validateMkxSource('<Label side="near"/>')).toMatchObject({
+    ok: false, error: expect.stringContaining('auto | top | bottom | left | right'),
+  });
+  for (const key of ['at', 'on', 'from', 'to']) {
+    const tag = ['at', 'on'].includes(key) ? 'Label' : 'Arrow';
+    for (const value of ['"https://bad"', '"#__proto__"', '"__proto__"', '"#javascript:bad"', '{id}']) {
+      expect(valid(`<${tag} ${key}=${value}/>`)).toBe(false);
+    }
+  }
+  for (const attrs of ['Label halo="#fff"', 'Label halo="red"', 'Label at={[1]}', 'Label side={top}',
+    'Arrow shorten={[1,2,3]}', 'Arrow bend={bad()}', 'Label t={bad()}', 'Label offset={bad()}']) {
+    expect(valid(`<${attrs}/>`)).toBe(false);
+  }
+});
