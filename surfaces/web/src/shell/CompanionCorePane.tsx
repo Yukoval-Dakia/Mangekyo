@@ -150,10 +150,15 @@ export function CompanionCorePane({
     const composer = textarea.current?.form;
     if (!composer) return;
     const last = thread.current?.lastElementChild;
-    const message = last && [...last.querySelectorAll('.turn-message')].at(-1);
+    const reply = last?.querySelector('.companion-turn');
+    // Diagrams, artifacts and expanded evidence can follow the last paragraph.
+    const block = reply && [...reply.children].findLast(el =>
+      !el.matches('.companion-turn-audio, .companion-footnote-line, .visually-hidden') &&
+      (!el.matches('.companion-footnote') || el.querySelector('.companion-footnote-panel')));
+    const content = block?.matches('.turn-message') ? block.lastElementChild ?? block : block;
     return {
       feed: composer.parentElement, composer, header: composer.closest('.product-shell')?.querySelector('.app-top-bar'),
-      last, message: message?.lastElementChild ?? message,
+      last, content,
     };
   }, []);
   const { showJumpToLatest, scrollToBottom, pinToBottom } = useAutoScrollFeed({

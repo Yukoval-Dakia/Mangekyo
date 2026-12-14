@@ -5,7 +5,7 @@ interface PageFeed {
   composer: HTMLElement;
   header: Element | null | undefined;
   last: Element | null | undefined;
-  message: Element | null | undefined;
+  content: Element | null | undefined;
 }
 
 export interface AutoScrollOptions {
@@ -19,7 +19,7 @@ export interface AutoScrollOptions {
 export const isNearScrollBottom = (scrollHeight: number, scrollTop: number, clientHeight: number, threshold = 48): boolean =>
   scrollHeight - scrollTop - clientHeight <= threshold;
 
-function pagePosition({ composer, header, last, message }: PageFeed) {
+function pagePosition({ composer, header, last, content }: PageFeed) {
   if (!last) return { visible: true, offset: 0 };
   const viewport = window.visualViewport;
   const top = Math.max(header?.getBoundingClientRect().bottom ?? 0, viewport?.offsetTop ?? 0);
@@ -28,13 +28,17 @@ function pagePosition({ composer, header, last, message }: PageFeed) {
   const stickyTop = window.innerHeight - (parseFloat(getComputedStyle(composer).bottom) || 0) - box.height;
   const bottom = Math.min(stickyTop, viewport ? viewport.offsetTop + viewport.height : window.innerHeight);
   const end = last.getBoundingClientRect().bottom;
-  const text = message?.getBoundingClientRect();
-  const lineBottom = text?.bottom ?? end;
-  const lineHeight = message && text ? Math.min(text.height, parseFloat(getComputedStyle(message).lineHeight) || text.height) : 0;
+  const block = content?.getBoundingClientRect();
+  const lineBottom = block?.bottom ?? end;
+  const style = content && getComputedStyle(content);
+  const lineHeight = style && block
+    ? Math.min(block.height, parseFloat(style.lineHeight) || parseFloat(style.fontSize) || block.height)
+    : 0;
   const lineTop = lineBottom - lineHeight;
-  // When the keyboard leaves little room, centre the final line instead of scrolling past it to show controls.
-  const offset = Math.min(end - bottom, (lineTop + lineBottom - top - bottom) / 2);
-  const visible = lineTop >= top - 1 && lineBottom <= Math.min(box.top, bottom) + 1 && offset <= 1;
+  // Include the footer unless it would push the final line above the header on a short viewport.
+  const fits = end - lineTop <= bottom - top;
+  const offset = fits ? end - bottom : (lineTop + lineBottom - top - bottom) / 2;
+  const visible = lineTop >= top - 1 && (fits ? end : lineBottom) <= Math.min(box.top, bottom) + 1;
   return { offset, visible };
 }
 

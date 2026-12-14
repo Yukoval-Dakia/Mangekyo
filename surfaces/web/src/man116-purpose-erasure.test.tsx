@@ -189,6 +189,36 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     await view.unmount();
   });
 
+  it('MAN-380 末段图解增长时跟随到图底，上翻后暂停', async () => {
+    const message = '引导句\n\n```mkx id="plot" title="箭头" fallback="图解"\n<Stage viewBox="0 0 200 160"><Arrow x1={10} y1={30} x2={100} y2={30}/></Stage>\n```';
+    const pane = createElement(CompanionCorePane, { mode: 'page', settings, initial: {
+      id: MATERIAL, caseId: 'companion', currentTurnId: 't1', status: 'ready',
+      turns: [{ turnId: 't1', action: 'companion_reply', message, model: 'm', reads: [], evidenceIds: [], rationale: '' }],
+    } });
+    const view = await mountComponent(pane);
+    const root = view.container;
+    const bottom = window.innerHeight - 200;
+    let end = bottom + 350;
+    vi.spyOn(root.querySelector('form')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, bottom, 320, 200));
+    vi.spyOn(root.querySelector('.turn')!, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, end));
+    vi.spyOn(root.querySelector('.turn-message p')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 320, 24));
+    vi.spyOn(root.querySelector('.mkx')!, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 130, 320, end - 180));
+    const move = vi.spyOn(window, 'scrollBy').mockImplementation((_, y) => { end -= y!; });
+    const fire = (type: string) => act(async () => { window.dispatchEvent(new Event(type)); });
+    await fire('scroll');
+    await clickElement(root.querySelector('.m3-jump-latest')!);
+    expect(end).toBe(bottom);
+    expect(root.querySelector('.m3-jump-latest')).toBeNull();
+    end += 230;
+    await fire('resize');
+    expect(end).toBe(bottom);
+    end += 350;
+    await fire('scroll');
+    await fire('resize');
+    expect(move).toHaveBeenCalledTimes(2);
+    await view.unmount();
+  });
+
   it('同伴：零 <select>，默认 save_only；只聊这一轮激活虚线态并以 mcpGrants=[] 真实发送', async () => {
     intakeReplies();
     const intake = reply;
@@ -209,11 +239,9 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     expect(form().getAttribute('data-purpose-mode')).toBeNull();
 
     await setInputValue(view.container.querySelector('textarea')!, '这道题我卡在哪一步？');
-    const height = vi.spyOn(document.documentElement, 'scrollHeight', 'get').mockReturnValue(3000);
     await act(async () => { window.dispatchEvent(new Event('scroll')); });
     expect(form().querySelector('.m3-jump-latest')).toBeNull();
     expect(posted).toHaveLength(0);
-    height.mockRestore();
     await clickElement(trigger(view.container)!);
     const ephemeral = menuItems(view.container).find(b => b.textContent?.includes('阅后即焚'))!;
     expect(ephemeral.getAttribute('aria-disabled')).toBe('true');
