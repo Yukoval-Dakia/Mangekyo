@@ -339,19 +339,33 @@ it.each([
 });
 
 it('MAN-365 intersects explicit drag bounds and locks only conflicting bindings', async () => {
-  const store = await diagram(stage('<Drag bind="x" bounds={[8,12]}/><Drag bind="x" bounds={[0,100]}/>' +
-    '<Drag bind="x" bounds={[20,30]}/><Drag bind="y"/><Drag bind={["y","x"]}/>') +
-    '<Slider bind="x" min={4} max={16} step={0.5}/><Slider bind="x" min={5} max={15}/>');
+  const store = await diagram('<State name="z" initial={7}/><Slider bind="x" min={4} max={16} step={0.5}/>' +
+    stage('<Drag bind="x" bounds={[8,12]}/><Drag bind="x" bounds={[0,100]}/>' +
+      '<Drag bind="z" bounds={[20,30]}/><Drag bind="y"/><Drag bind={["y","x"]}/>') +
+    '<Slider bind="z" min={5} max={15}/><Slider bind="x" min={5} max={15}/>');
+  const inputs = [...mounted.container.querySelectorAll('input')];
+  expect(inputs.map(s => s.disabled ? null : [s.min, s.max])).toEqual([['8', '12'], null, ['8', '12']]);
   const handles = [...mounted.container.querySelectorAll<HTMLElement>('.mkx-Drag')];
   expect(handles.map(h => [h.getAttribute('aria-valuemin'), h.getAttribute('aria-valuemax')])).toEqual([
-    ['8', '12'], ['5', '15'], [null, null], ['0', '100'], ['0', '100'],
+    ['8', '12'], ['8', '12'], [null, null], ['0', '100'], ['0', '100'],
   ]);
   expect(handles[2]!.getAttribute('aria-disabled')).toBe('true');
   await pressKey(handles[2]!, 'ArrowRight');
   expect(store.getSnapshot('lesson').values.x).toBe(10);
-  await act(async () => store.setSymValue('lesson', 'x', 15));
+  await setInputValue(inputs[0]!, '16');
+  expect(store.getSnapshot('lesson').values.x).toBe(12);
   await pressKey(handles[4]!, 'ArrowDown');
-  expect(store.getSnapshot('lesson').values).toMatchObject({ x: 15, y: 20 });
+  expect(store.getSnapshot('lesson').values).toMatchObject({ x: 12, y: 20, z: 7 });
+});
+
+it('MAN-365 preserves the slider step origin inside a narrower interval', async () => {
+  const store = await diagram('<Slider bind="x" min={0.05} max={20} step={0.1}/>' +
+    stage('<Drag bind="x" bounds={[8,12]}/><Drag bind="x" bounds={[1,2]} visible={0}/>'));
+  const input = find('input') as HTMLInputElement;
+  expect([input.min, input.max, input.step]).toEqual(['8.05', '12', '0.1']);
+  await setInputValue(input, '8.15');
+  expect(store.getSnapshot('lesson').values.x).toBe(8.15);
+  expect(find('output').textContent?.trim()).toBe('8.15');
 });
 
 it('MAN-359 drags in math units, shows a transient readout and restores initial state', async () => {

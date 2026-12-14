@@ -47,11 +47,19 @@ export function format(n: number) {
   return Number.isFinite(n) ? String(Number(n.toPrecision(10))) : '—';
 }
 
-export function sliderSettings({ attrs }: MkxElement, vars: Values) {
-  const min = numeric(attrs.min, vars);
-  const max = Math.max(min, numeric(attrs.max, vars, 100));
-  const step = numeric(attrs.step, vars, 1);
-  return { min, max, step: step > 0 ? step : 1 };
+export function sliderSettings({ attrs }: MkxElement, vars: Values, limits?: [number, number]) {
+  const start = numeric(attrs.min, vars);
+  const end = Math.max(start, numeric(attrs.max, vars, 100));
+  const rawStep = numeric(attrs.step, vars, 1);
+  const step = rawStep > 0 ? rawStep : 1;
+  if (!limits) return { min: start, max: end, step, empty: false };
+  const [lo, hi] = limits;
+  // HTML range steps start at min. Keep the original lattice when a drag narrows the interval.
+  const index = Math.ceil(Number(((lo - start) / step).toPrecision(15)));
+  const first = index === 0 ? start : Number((start + index * step).toPrecision(15));
+  const min = Math.max(lo, first);
+  if (!Number.isFinite(min) || min > hi) return { min: start, max: end, step, empty: true };
+  return { min, max: hi, step, empty: false };
 }
 
 export function text(a: Attr, vars: Values): string {

@@ -12,6 +12,7 @@ import { numeric, planScene, raw, type Scene, type Values } from './bindings.ts'
 import { renderMathRuns } from '../../math-text.tsx';
 import { renderMkxChildren } from './MkxLayout.tsx';
 import { binding, toggleState, type CaptureProps } from './capture.ts';
+import { constrainSliders } from './MkxStage.tsx';
 import { dragBindings } from './MkxDrag.tsx';
 import { useClocks, type Clocks } from './clock.tsx';
 import { usePresetTransition } from './transition.ts';
@@ -183,6 +184,7 @@ function Body({ model, scopeId, streaming, fallback, capture, simple }: BodyProp
     inline: model.inline, vars, values, symRoles, activeSym, setActiveSym, update, scopeId, streaming, fallback, capture, simple,
   };
   planScene(model.doc.children, scene);
+  constrainSliders(model.doc.children, scene);
   return renderMkxChildren(model.doc, scene);
 }
 

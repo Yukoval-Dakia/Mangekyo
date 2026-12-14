@@ -1,5 +1,5 @@
 import { Fragment, useId, type ReactNode } from 'react';
-import type { MkxAttribute, MkxElement } from '@mangekyo/contracts/presentation';
+import type { MkxAttribute, MkxElement, MkxNode } from '@mangekyo/contracts/presentation';
 import { sanitizeStreamingSvgPath } from '@mangekyo/presentation-runtime/mkx';
 import { brush, content, format, numbers, numeric, raw, shown, text, type NodeProps, type Scene, type Values } from './bindings.ts';
 import { MathAxes, mathAxisGeometry, mathPlane, planeCanvasMatrix, transformPlane, type MathPlane } from './axes.tsx';
@@ -98,17 +98,62 @@ function axes({ node, scene }: NodeProps, box: Box) {
   </>;
 }
 
+function stageSpace({ attrs: a }: MkxElement, vars: Values) {
+  const [x = 0, y = 0, width = numeric(a.width, vars, 320), height = numeric(a.height, vars, 200)] = numbers(a.viewBox, vars);
+  const origin = numbers(a.origin, vars);
+  const [dx = 0, dy = 0] = origin;
+  return { box: { x, y, width, height }, origin, local: { x: x - dx, y: y - dy, width, height } };
+}
+
+// Finalize shared limits before React renders either control, even when the slider comes first.
+export function constrainSliders(nodes: MkxNode[], root: Scene) {
+  const ranges = root.sliderRanges;
+  if (!ranges.size) return;
+  const shared = new Set<string>();
+  const locals: string[] = [];
+  function constrain(key: string | undefined, range: [number, number]) {
+    if (!key || !ranges.has(key) || locals.includes(key)) return;
+    shared.add(key);
+    ranges.set(key, range);
+  }
+  function visit(children: MkxNode[], scene: Scene, box?: Box, matrix = ID_MATRIX, plane?: MathPlane) {
+    const { vars } = scene;
+    for (const node of children) {
+      if (node.kind !== 'element' || !shown(node, vars)) continue;
+      if (node.tag === 'Repeat') {
+        locals.push(raw(node.attrs.var));
+        for (const copy of scene.repeats.get(node) ?? []) visit(node.children, copy, box, matrix, plane);
+        locals.pop();
+      } else if (node.tag === 'Stage') {
+        const { local } = stageSpace(node, vars);
+        if (local.width > 0 && local.height > 0) visit(node.children, scene, local);
+      } else if (!box) {
+        visit(node.children, scene);
+      } else if (node.tag === 'Axes') {
+        const mapped = mathPlane(node, vars, box);
+        if (mapped) visit(node.children, scene, box, matrix, mapped);
+      } else if (node.tag === 'Group') {
+        const ctm = plane ? matrix : mulMatrix(matrix, parseSvgTransform(transform(node, vars)));
+        visit(node.children, scene, box, ctm, plane);
+      } else if (node.tag === 'Drag') {
+        const drag = dragRange({ node, scene }, plane?.domain ?? projectBox(box, matrix));
+        constrain(drag.first, drag.range.x);
+        if (drag.xy) constrain(drag.second, drag.range.y);
+      }
+    }
+  }
+  visit(nodes, root);
+  for (const key of ranges.keys()) if (!shared.has(key)) ranges.delete(key);
+}
+
 export function MkxStage({ node, scene }: NodeProps) {
   const marker = 'mk-arrow-' + useId().replace(/[^\w-]/g, '');
   const { vars } = scene;
   const a = node.attrs;
-  const [x = 0, y = 0, width = numeric(a.width, vars, 320), height = numeric(a.height, vars, 200)] = numbers(a.viewBox, vars);
+  const { box, origin, local } = stageSpace(node, vars);
+  const { x, y, width, height } = box;
   if (width <= 0 || height <= 0) return <p>{scene.fallback}</p>;
-  const box = { x, y, width, height };
-  const origin = numbers(a.origin, vars);
   const events = brush(node, scene);
-  const [dx = 0, dy = 0] = origin;
-  const local = { x: x - dx, y: y - dy, width, height };
   const layout = stageLayout(local);
   // Collect geometry in the same walk as SVG projection. Only dependent nodes wait for layout.
   function shapes(

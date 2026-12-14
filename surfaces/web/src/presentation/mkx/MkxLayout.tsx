@@ -225,7 +225,10 @@ function Control({ node, scene }: NodeProps) {
     : tag === 'Slider' && /^[a-z]$/i.test(bind) ? `参数 ${bind}` : bind;
   const label = target?.label || caption(node, vars) || fallback;
   const disabled = target?.disabled ?? scene.capture?.readOnly;
-  if (scene.simple && target && tag === 'Slider') return <CaptureInput target={target} node={node} vars={vars} simple />;
+  const limits = scene.sliderRanges.get(bind);
+  if (scene.simple && target && tag === 'Slider') {
+    return <CaptureInput target={target} node={node} vars={vars} limits={limits} simple />;
+  }
   const value = vars[bind] ?? numeric(a.value ?? a.checked, vars);
   if (tag === 'Preset') {
     const patch = preset(raw(a.set ?? a.values), vars);
@@ -248,18 +251,20 @@ function Control({ node, scene }: NodeProps) {
       {renderMathRuns(label ?? '', scene.simple)}</label>;
   }
   const position = target?.value ? Number(target.value) : value;
+  const { min, max, step, empty } = sliderSettings(node, vars, limits);
   function setPosition(next: number) {
+    if (empty || disabled) return;
+    next = Math.max(min, Math.min(max, next));
     if (target) target.change({ kind: 'numeric', value: next, unit: text(a.unit, vars) || null });
     else update({ [bind]: next });
   }
-  const { min, max, step } = sliderSettings(node, vars);
   const ticks = tickValues(a.ticks ?? a.marks, vars, min, max, 12);
   let last = -Infinity;
   return <label>
     <span>{renderMathRuns(label ?? '', scene.simple)}</span>
     <output>{sliderReadout(position, min, step)} {renderMathRuns(text(a.unit, vars), scene.simple)}</output>
     <input type="range" min={min} max={max} step={step}
-      value={position} disabled={disabled} onPointerDown={scene.cancelTransition}
+      value={position} disabled={disabled || empty} onPointerDown={scene.cancelTransition}
       onChange={e => setPosition(Number(e.target.value))}
       onKeyDown={e => {
         if (target && (e.key === ' ' || e.key === 'Enter')) {
