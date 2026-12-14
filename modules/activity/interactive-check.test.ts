@@ -66,6 +66,10 @@ it('MAN-368 仅从可见题干生成摘要，保留给定关系和参照，不�
   }
   const bare = '<InputSlot bindSlot="x" inputKind="text"/>';
   expect(() => parseLearnerPrompt({ ...prompt, promptMkx: bare })).toThrow();
+  for (const prefix of [given, `<Repeat var="i" count={1}><Card>${given}</Card></Repeat>`]) {
+    const promptMkx = prefix + `<Card>${task}</Card>` + bare;
+    expect(() => parseLearnerPrompt({ ...prompt, promptMkx })).toThrow(expect.objectContaining({ issue: 'stem' }));
+  }
 });
 
 it.each([
@@ -74,6 +78,7 @@ it.each([
   ['已知半径为 <Metric value="5" unit="cm"/>，求直径。', '已知半径为 5 cm，求直径。'],
   ['<Metric label="长度" value="8" unit="m" delta="+2">隐藏</Metric><Metric visible={0} value="99"/>求原长。', '长度 8 m +2 求原长。'],
   ['<Fold summary="半径 5 cm"><Metric value="10"/></Fold>求直径。', '半径 5 cm 求直径。'],
+  ['<Repeat var="i" count={2}><Stage><Point x={i} y={5}/></Stage></Repeat>说明理由。', '说明理由。'],
   ['化简 <Formula visible={1} expr="\\frac{2}{4}"/>', '化简 $\\frac{2}{4}$'],
   ['已知 <Sym id="r">半径</Sym> 为 5 cm。<Card visible={0}>{n}</Card>求直径。', '已知 半径 为 5 cm。 求直径。'],
   ['由 :mark[O]{kind=key} 画出两个力。:note[向上、向下各画一支等长箭头。]', '由 O 画出两个力。'],

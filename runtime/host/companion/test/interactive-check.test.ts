@@ -75,12 +75,16 @@ it('MAN-368 挂起保留常显公式，条件分支和动态源码不能补进�
   }
 });
 
-it('MAN-368 题干插值不能静默丢失，改写为已知值后恢复挂起', async () => {
+it('MAN-368 非常显的题干条件不能静默丢失，改写为已知值后恢复挂起', async () => {
   const { tool } = interaction();
   const ask = (card: string) => tool.execute({
     ...args, promptMkx: `<Stack>${card}<InputSlot bindSlot="s" inputKind="text"/></Stack>`,
   }, context);
   for (const card of [
+    '<Repeat var="i" count={1}><Card>已知半径为 5 cm。</Card></Repeat><Card>求直径。</Card>',
+    '<Repeat var="i" count={2}><Row><Repeat var="j" count={1}>PRIVATE_RADIUS</Repeat></Row></Repeat><Card>求直径。</Card>',
+    '<Tabs><Tab label="条件"><Card>PRIVATE_RADIUS</Card></Tab></Tabs><Card>求直径。</Card>',
+    '<Card visible={1+1}>PRIVATE_RADIUS</Card><Card>求直径。</Card>',
     '<Card>已知半径为 {2+3} cm，求直径。</Card>',
     '<Card title={PRIVATE_RADIUS}>求直径。</Card>',
     '<Card subtitle="半径 {PRIVATE_RADIUS} cm">求直径。</Card>',
@@ -95,7 +99,8 @@ it('MAN-368 题干插值不能静默丢失，改写为已知值后恢复挂起',
     expect(result.content).not.toMatch(/PRIVATE_RADIUS|2\+3|私有样本/);
   }
   const stem = '已知半径为 5 cm，求直径。';
-  expect(await ask(`<Card>${stem}</Card>`)).toMatchObject({ kind: 'suspended', checkpoint: { promptSummary: stem } });
+  const drawing = '<Stage><Repeat var="i" count={3}><Point x={i*10} y={5}/></Repeat></Stage>';
+  expect(await ask(`<Card>${stem}</Card>${drawing}`)).toMatchObject({ kind: 'suspended', checkpoint: { promptSummary: stem } });
 });
 
 it('显式 bindPath 与字段和核验严格匹配，保留 RFC 6901 转义', async () => {

@@ -79,6 +79,7 @@ const hints = {
   unsafe: ['promptMkx', '请从题面移除答案、解析、判分信息、外链或不安全内容。核验只写在 check 中。'],
   fallback: ['fallback', '请省略 fallback，把纯文本题干写进可见的 Card。'],
   stem: ['promptMkx', '请在 Stack 内用常显 Card 写 1 至 1000 字可独立作答的题干，含已知条件、参照物、操作和任务。' +
+    '把题干移出 Repeat、Tabs、Stepper 和条件显示区域。绘图循环可保留在 Stage 内。' +
     '请将插值、SymVal 和动态或格式化的 Metric 换成含单位的明确已知值。展开的 Fold 和复杂公式请改用静态文字或行内算式。'],
   check: ['check', 'check.criteria 须逐项匹配 slots 的 slotId、path 和 value.kind，未写 bindPath 时用 path: ""。无标准答案请省略 check。'],
   conceptIds: ['conceptIds', '知识点可能未打开、未获教学授权、已合并或已暂缓。仅传最多四个已打开且获准的不同知识点 ID，或省略 conceptIds。'],

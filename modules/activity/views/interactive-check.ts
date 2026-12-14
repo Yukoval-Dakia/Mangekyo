@@ -76,7 +76,9 @@ function promptSummary(nodes: readonly MkxNode[]) {
   function visit(children: readonly MkxNode[], root = false) {
     for (const node of children) {
       if (node.kind === 'expr') invalid();
-      if (node.kind === 'text' && !root) {
+      if (node.kind === 'text') {
+        // Document-level runs are only mounted alongside inline markup.
+        if (root && node.text.trim()) invalid();
         const visible = parseInline(node.text, { mkx: true })
           .filter(part => part.kind !== 'note').map(part => part.text).join('').trim();
         if (visible) parts.push(visible);
@@ -85,7 +87,21 @@ function promptSummary(nodes: readonly MkxNode[]) {
       if (node.kind !== 'element') continue;
       const { tag, attrs } = node;
       const visibility = typeof attrs.visible === 'object' ? attrs.visible.expr.trim() : attrs.visible;
-      if (visibility !== undefined && visibility !== true && visibility !== 'true' && visibility !== '1') continue;
+      if (visibility === '0' || visibility === 'false') continue;
+      const fixed = visibility === undefined || visibility === true || visibility === 'true' || visibility === '1';
+      if (tag === 'Repeat' || tag === 'Tabs' || tag === 'Stepper') {
+        // The scene decides which children mount and how many times. Reject
+        // any stem fragment here instead of guessing or publishing every branch.
+        const start = parts.length;
+        const inputs = placeholders.length;
+        visit(node.children);
+        if (parts.length !== start) invalid();
+        placeholders.length = inputs;
+        continue;
+      }
+      if (tag === 'InputSlot' && fixed && typeof attrs.placeholder === 'string') placeholders.push(attrs.placeholder);
+      if (!MKX_LAYOUT_TAGS.includes(tag) || ['Clock', 'Slider', 'Toggle', 'Preset'].includes(tag)) continue;
+      if (!fixed) invalid();
       if (tag === 'SymVal') invalid();
       if (tag === 'Sym') {
         if (node.children.some(child => child.kind !== 'text')) invalid();
@@ -109,10 +125,6 @@ function promptSummary(nodes: readonly MkxNode[]) {
         dataParts += parts.length - start;
         continue;
       }
-      if (tag === 'InputSlot' && typeof attrs.placeholder === 'string') placeholders.push(attrs.placeholder);
-      // Controls and switchable panels are separate from the shared stem.
-      // A new layout element needs an explicit projection before it can supply text.
-      if (!MKX_LAYOUT_TAGS.includes(tag) || ['Clock', 'Slider', 'Toggle', 'Preset', 'Tabs', 'Stepper'].includes(tag)) continue;
       if (tag === 'Fold') {
         addAttribute(attrs.summary ?? attrs.title ?? attrs.label);
         if (attrs.open !== undefined) invalid();
