@@ -18,7 +18,7 @@ function system(overrides: Partial<CompanionTurnOptions>, prepare = false) {
     .filter(m => m.role === 'system').map(m => m.content).join('\n');
 }
 
-it('MAN-257 replaces both V2 directives only on opted-in conceptual companion turns', () => {
+it('MAN-257 replaces both V2 directives on conceptual companion turns by default', () => {
   const guide = companionText('mkx');
   expect(estimateTokens(guide)).toBeLessThanOrEqual(1200);
   const example = splitMkxSegments(guide).find(seg => seg.kind === 'mkx');
@@ -28,8 +28,8 @@ it('MAN-257 replaces both V2 directives only on opted-in conceptual companion tu
     expect(prompt).toContain(guide);
     expect(prompt).not.toMatch(/InteractiveArtifactV2|主动调用 mount_artifact/);
   }
-  expect(system({})).toContain('InteractiveArtifactV2');
-  expect(system({ mkxCanary: false })).toContain('InteractiveArtifactV2');
+  expect(system({})).toContain(guide);
+  expect(system({ mkxCanary: false })).not.toMatch(/InteractiveArtifactV2|micro_canvas|```mkx/);
   for (const override of [
     { classroomChat: true }, { structuredLesson: true }, { teachCompanion: true as const },
     { teachingCraft: { sealedAssessment: true } }, { tools: {} },
@@ -47,8 +47,8 @@ const learningTools: LearningTools = {
 it.each([{ learningTools }, { tools: { workspace } }])('MAN-277 gates concept diagrams with records or workspace', setup => {
   const guide = companionText('mkx');
   expect(system({ ...setup, mkxCanary: true })).toContain(guide);
-  expect(system({ ...setup, mkxCanary: false })).toBe(system(setup));
-  expect(system(setup)).toContain('InteractiveArtifactV2');
+  expect(system({ ...setup, mkxCanary: false })).not.toMatch(/InteractiveArtifactV2|micro_canvas|```mkx/);
+  expect(system(setup)).toContain(guide);
   for (const override of [
     { classroomChat: true }, { structuredLesson: true }, { teachCompanion: true as const },
     { teachingCraft: { sealedAssessment: true } }, { provider: { ...deps.provider, visualMode: 'simple' as const } },
@@ -72,7 +72,7 @@ it('MAN-277 caps recorded diagrams and preserves the fallback for simple mode, s
     return [block, block, block].join('\n');
   });
   const result = await runCompanionTurn(question, [], undefined, { ...deps, learningTools, mkxCanary: true });
-  expect(splitCompanionTurn(result.message, []).filter(seg => seg.kind === 'mkx')).toHaveLength(2);
+  expect(splitCompanionTurn(result.message).filter(seg => seg.kind === 'mkx')).toHaveLength(2);
   expect(result.message.endsWith('平衡位置速度最大')).toBe(true);
   expect(companionMarkdown(result.message)).not.toMatch(/mkx|Stage/);
   expect(companionMarkdown(result.message)).toContain('平衡位置速度最大');

@@ -2,7 +2,7 @@ import { parseWorkedExample } from '@mangekyo/presentation-runtime/worked-exampl
 import { WorkedExampleView } from './textbook/WorkedExampleView';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  distillHandoutBlock, handoutReady, patchClassroomHandout, reprepareHandout, saveHandoutBlockState, submitHandoutBlock,
+  distillHandoutBlock, handoutReady, patchClassroomHandout, reprepareHandout, submitHandoutBlock,
   type Classroom, type HandoutBlock, type HandoutBlockStatus,
 } from './classroom-contract';
 import { Icon } from './icons';
@@ -126,9 +126,6 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
   const [distilledLinks, setDistilledLinks] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<{ tone: 'sage' | 'danger'; text: string } | null>(null);
   const [faultPatterns, setFaultPatterns] = useState<readonly FaultPatternWire[]>([]);
-  const [localBridgeStates, setLocalBridgeStates] = useState<Record<string, Record<string, unknown>>>({});
-  const pendingBridgeRef = useRef<Map<string, Record<string, unknown>>>(new Map());
-  const bridgeTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   const outlineChipsRef = useRef<HTMLDivElement | null>(null);
   const [outlineFadeRight, setOutlineFadeRight] = useState(false);
@@ -148,19 +145,6 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
     return () => observer.disconnect();
   }, [handout.blocks.length, updateOutlineFade]);
 
-  const flushBridgeState = useCallback(async (blockId?: string) => {
-    for (const id of blockId ? [blockId] : [...pendingBridgeRef.current.keys()]) {
-      const timer = bridgeTimersRef.current.get(id);
-      if (timer) { clearTimeout(timer); bridgeTimersRef.current.delete(id); }
-      const patch = pendingBridgeRef.current.get(id);
-      if (!patch) continue;
-      pendingBridgeRef.current.delete(id);
-      if (archived) continue;
-      try { onRoomUpdated(await saveHandoutBlockState(room.id, id, patch)); } catch { /* non-blocking background sync */ }
-    }
-  }, [archived, onRoomUpdated, room.id]);
-
-  useEffect(() => () => void flushBridgeState(), [flushBridgeState]);
   useEffect(() => {
     let active = true;
     void loadFaultPatterns().then(res => { if (active) setFaultPatterns(res.patterns); }).catch(() => {});
@@ -186,20 +170,10 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
     const answer = (draftAnswers[block.id] ?? '').trim();
     if (!answer) return setNotice({ tone: 'danger', text: '请先写下或选择你的作答后再提交。' });
     await runBlockAction(block.id, async () => {
-      await flushBridgeState();
       onRoomUpdated((await submitHandoutBlock(room.id, block.id, answer)).classroom);
       return `「${block.title}」已提交并记入学习记录。`;
     }, '提交作答失败，请重试。');
-  }, [draftAnswers, flushBridgeState, onRoomUpdated, room.id, runBlockAction]);
-
-  const handleBridgeState = useCallback((blockId: string, patch: Readonly<Record<string, unknown>>) => {
-    if (archived) return;
-    pendingBridgeRef.current.set(blockId, { ...(pendingBridgeRef.current.get(blockId) ?? {}), ...patch });
-    setLocalBridgeStates(prev => ({ ...prev, [blockId]: { ...(prev[blockId] ?? {}), ...patch } }));
-    const existing = bridgeTimersRef.current.get(blockId);
-    if (existing) clearTimeout(existing);
-    bridgeTimersRef.current.set(blockId, setTimeout(() => void flushBridgeState(blockId), 300));
-  }, [archived, flushBridgeState]);
+  }, [draftAnswers, onRoomUpdated, room.id, runBlockAction]);
 
   const handleDistill = useCallback((block: HandoutBlock) => runBlockAction(block.id, async () => {
     const receipt = await distillHandoutBlock(room.id, block.id);
@@ -358,9 +332,7 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
                   <div className="classroom-block-body classroom-artifact-block">
                     <ArtifactView
                       view={block.view} mount={{ mountId: block.mountId ?? block.id, stateRev: block.updatedByAiRev ?? 1 }} sessionId={room.sessionId}
-                      bridgeState={localBridgeStates[block.id] ? { ...(block.bridgeState ?? {}), ...localBridgeStates[block.id] } : block.bridgeState}
-                      readOnly={archived} onAction={() => {}} onBridgeStateChange={patch => handleBridgeState(block.id, patch)}
-                      onPivotAction={act => onFocusBlock(block, typeof act.payload.prompt === 'string' ? act.payload.prompt : act.label)}
+                      bridgeState={block.bridgeState} readOnly onAction={() => {}}
                     />
                   </div>
                 )}
@@ -386,7 +358,7 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
       {!archived && (
         <div className="classroom-archive-bar">
           <span className="classroom-inline-hint">达到理解目标即可随时收课，不强制塞入变式题或额外检查。</span>
-          <Button variant="tonal" size="sm" loading={archiving} disabled={archiving} onClick={() => void flushBridgeState().then(() => onArchive())}>收课归档</Button>
+          <Button variant="tonal" size="sm" loading={archiving} disabled={archiving} onClick={() => void onArchive()}>收课归档</Button>
         </div>
       )}
     </section>

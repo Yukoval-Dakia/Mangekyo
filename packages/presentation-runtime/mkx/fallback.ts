@@ -72,3 +72,28 @@ export function stripMkxToFallback(markdown: string, options?: { preserveSymbols
     return mkxSummary(segment.fallback) ?? mkxSummary(segment.title) ?? '（互动图解）';
   }).join('');
 }
+
+/** Retired V2 placement markers have no visual or spoken content. Keep code examples opaque. */
+export function stripArtifactAnchors(markdown: string) {
+  if (!markdown.includes('[[')) return markdown;
+  return outsideCode(markdown, (part, last) => {
+    const text = part.replace(/\[\[artifact(?::[^\]\s]+)?\]\]/gi, '');
+    if (!last) return text;
+    const start = text.lastIndexOf('[[');
+    if (start < 0 || text.includes(']]', start)) return text;
+    const tail = text.slice(start + 2).toLowerCase();
+    return 'artifact'.startsWith(tail) || tail.startsWith('artifact:') ? text.slice(0, start) : text;
+  });
+}
+
+export function companionMarkdown(markdown: string) {
+  return stripArtifactAnchors(stripMkxToFallback(markdown)).trim();
+}
+
+export function splitCompanionTurn(markdown: string, streaming = false) {
+  let count = 0;
+  return splitMkxSegments(stripArtifactAnchors(markdown), { streaming }).map(part => {
+    if (part.kind !== 'mkx' || ++count <= MKX_MAX_BLOCKS) return part;
+    return { kind: 'text' as const, text: mkxSummary(part.fallback) ?? mkxSummary(part.title) ?? '（互动图解）' };
+  });
+}

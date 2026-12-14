@@ -1,3 +1,4 @@
+import type { InlineNode, SymRoleTone } from '@mangekyo/contracts/presentation';
 import { mapDollarMath, scanDollar } from './dollar-math.ts';
 
 // Keep multi-backtick spans, tilde fences and unfinished streaming examples opaque.
@@ -28,18 +29,9 @@ export function outsideCode(source: string, transform: (part: string, last: bool
   return result + transform(source.slice(start), true);
 }
 
-export type SymRoleTone = 'primary' | 'accent' | 'warn';
-
 export function isSymRoleTone(value: unknown): value is SymRoleTone {
   return value === 'primary' || value === 'accent' || value === 'warn';
 }
-
-export type InlineNode =
-  | { kind: 'text' | 'strong'; text: string }
-  | { kind: 'literal'; text: string; fallback: string }
-  | { kind: 'mark'; highlight: 'key' | 'condition' | 'trap'; text: string }
-  | { kind: 'ink'; tone: SymRoleTone; text: string }
-  | { kind: 'note'; number: number; text: string };
 
 export function hasInline(source: string, streaming = false) {
   return /:(?:mark|ink|note)\[/.test(source) || (streaming && /:(?:m(?:a(?:rk?)?)?|i(?:nk?)?|n(?:o(?:te?)?)?)?$/.test(source));

@@ -5,10 +5,23 @@ import {
   calcArtifactFactType,
   calcOutputDigest,
   defaultReadArtifactAssessmentWitness,
-  hydrateCalcSnapshots, qualifyArtifactAssessment, sentenceBreakGoldKey,
+  hydrateCalcSnapshots, mountArtifact, qualifyArtifactAssessment, sentenceBreakGoldKey,
 } from '../presentation-store.ts';
 
 afterEach(() => vi.unstubAllEnvs());
+
+it('MAN-260 refuses new V2 mounts before authorization, including implicit V2', async () => {
+  const authorize = vi.fn();
+  const view = {
+    id: 'legacy', title: '历史图解', fallback: '摘要', revision: 'r1',
+    sections: [{ id: 's1', title: '概念', layout: 'stack', nodes: [{ id: 't1', kind: 'text', text: '说明' }] }],
+  };
+  for (const candidate of [view, { ...view, version: 2 }]) {
+    const result = await mountArtifact({} as never, 'turn', 1, { view: candidate }, authorize);
+    expect(result).toMatchObject({ code: 'invalid_args', field: 'view.version' });
+  }
+  expect(authorize).not.toHaveBeenCalled();
+});
 
 it('publishes single and multiple solutions only against separate gold rules and scores', () => {
   const prompt = '哪里停顿？';

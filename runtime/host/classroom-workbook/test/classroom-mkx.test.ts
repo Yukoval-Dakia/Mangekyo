@@ -55,7 +55,9 @@ it('电磁感应与动量 · 讲义冻结、跨版沉淀、概念掌握度、图
       operations: [{ op: 'replace', targetBlockId: 'lab', block: { ...lab, source: '<Card/>' } }],
     })).rejects.toMatchObject({ status: 409 });
     await expect(rooms.updateBlockState(roomId, 'lab', { requestId: 'rods-state-bad', patch: { v: 5 } })).rejects.toThrow();
-    await rooms.updateBlockState(roomId, 'legacy', { requestId: 'rods-state-001', patch: { v: 5 } });
+    await expect(rooms.updateBlockState(roomId, 'legacy', {
+      requestId: 'rods-state-001', patch: { v: 5 },
+    })).rejects.toMatchObject({ status: 409 });
     const { pageId } = await rooms.distillBlock(roomId, 'legacy', { requestId: 'rods-v2-001' }, book);
     await rooms.distillBlock(roomId, 'lab', { requestId: 'rods-v4-001', targetPageId: pageId }, book);
     const current = await rooms.get(roomId);
@@ -68,7 +70,7 @@ it('电磁感应与动量 · 讲义冻结、跨版沉淀、概念掌握度、图
       return page;
     };
     const page = await read();
-    expect(page.blocks.map(block => block.body)).toMatchObject([{ kind: 'interaction', bridgeState: { v: 5 } }, lab]);
+    expect(page.blocks.map(block => block.body)).toMatchObject([{ kind: 'interaction', view: { id: 'rods_old' } }, lab]);
     const blockId = 'cls_lab';
     const concept = await book.linkConcept({ ...scope, requestId: 'rods-concept-001', title: '系统动量守恒' });
     await book.linkConcept({ ...scope, requestId: 'rods-concept-002', conceptId: concept.id, blockId });

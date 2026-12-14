@@ -1,5 +1,6 @@
 import { useState, type KeyboardEvent, type ReactNode } from 'react';
-import { mapDollarMath, type MkxElement } from '@mangekyo/presentation-runtime/mkx';
+import type { MkxElement } from '@mangekyo/contracts/presentation';
+import { mapDollarMath } from '@mangekyo/presentation-runtime/mkx';
 import MathText, { renderMathRuns } from '../../math-text.tsx';
 import { isRecord, readStringList } from '../../shared/safe-values.ts';
 import { numeric, raw, text, type NodeProps, type Values } from './bindings.ts';

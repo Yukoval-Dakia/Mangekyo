@@ -1,7 +1,7 @@
-import { MKX_SYM_KEY_RE, type MkxAttribute } from './parser.ts';
+import type { MkxAttribute, SimState } from '@mangekyo/contracts/presentation';
+import { MKX_SYM_KEY_RE } from './parser.ts';
 
 export const SIM_CHANNEL = 'mangekyo:sim';
-export type SimState = Record<string, string | number | boolean>;
 
 export function simBindings(attr: MkxAttribute | undefined): string[] | undefined {
   if (attr === undefined || attr === true) return;

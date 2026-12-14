@@ -75,7 +75,7 @@ const unsafeLabCanvasCsp = {
 
 const diagram = { source: '<Card>观察双杆速度</Card>', fallback: '两杆速度逐渐接近。', title: '双杆实验' };
 
-it('prefers mkx, falls back to V2 and keeps independent formulas, checks, pinned questions and concept edges', async () => {
+it('requires mkx for new diagrams and keeps independent formulas, checks, pinned questions and concept edges', async () => {
   const conceptIds = [stableId('man282-momentum'), stableId('man282-induction')];
   const questionId = stableId('man282-question');
   const witnesses = [
@@ -87,8 +87,7 @@ it('prefers mkx, falls back to V2 and keeps independent formulas, checks, pinned
   const assist = { pageTitle: '动量', targetText: '双杆', action: 'interactive_lab' } as const;
   expect(TextbookAssistSkill.parse({ ...lab, mkx: diagram }, '', assist)).toEqual({ kind: 'mkx', ...diagram });
   for (const legacy of [{ interaction: validLabV2 }, { view: validLabV2 }, validLabV2]) {
-    expect(TextbookAssistSkill.parse({ ...legacy, mkx: broken }, '', assist))
-      .toMatchObject({ kind: 'interaction', view: { id: validLabV2.id } });
+    expect(() => TextbookAssistSkill.parse({ ...legacy, mkx: broken }, '', assist)).toThrow(/互动实验/);
   }
   const check = {
     heading: '微检验', kind: 'check', body: '末速度相等是否表示总动量为零？',
@@ -100,13 +99,13 @@ it('prefers mkx, falls back to V2 and keeps independent formulas, checks, pinned
     title: '双杆', summary: '动量变化', sections: [
       { ...lab, mkx: diagram },
       { heading: '动量公式', kind: 'formula', body: '速度和质量决定动量。', latex: 'p=mv' },
-      check, { ...lab, mkx: broken }, { ...check, questionId: conceptIds[0] },
+      check, { ...lab, mkx: diagram }, { ...check, questionId: conceptIds[0] },
     ],
   }, '', { mode: 'full', context });
   expect(draft.sections[2]?.questionId).toBe(questionId);
   expect(draft.sections[4]?.questionId).toBeUndefined();
   expect(draft.sections[0]?.interaction).toBeUndefined();
-  expect(draft.sections[3]?.interaction).toMatchObject({ id: validLabV2.id });
+  expect(draft.sections[3]?.mkx).toMatchObject(diagram);
   const result = await buildAuthoredTextbookCommands({
     requestId: 'man282-build', context: { learner: studioLearner, witnesses, conceptIds, candidateQuestions }, draft,
   });
@@ -122,7 +121,7 @@ it('prefers mkx, falls back to V2 and keeps independent formulas, checks, pinned
     kind: 'reference', role: 'question', presentation: 'embed',
     target: { type: 'content.asset', fact: { learner: studioLearner, id: questionId, rev: 3 }, anchor: { kind: 'whole' } },
   });
-  expect(page.blocks[7]?.body).toMatchObject({ kind: 'interaction', view: { id: validLabV2.id } });
+  expect(page.blocks[7]?.body).toMatchObject({ kind: 'mkx', ...diagram });
   expect(textbookShelfPage({ ...page, blocks: page.blocks.slice(1) })).toMatchObject({ interactiveCount: 2, excerpt: diagram.fallback });
   for (const id of conceptIds) {
     expect(result.commands.map(c => c.input)).toContainEqual(expect.objectContaining({
@@ -154,7 +153,7 @@ it('MAN-308 preserves bodyless contrast rows from model JSON through the page co
 });
 
 describe('MAN-61 Living Textbook 2.0 authoring & sanitization', () => {
-  it('sanitizes Living Textbook 2.0 sections, validates GenUI 3.0 interaction, and builds callout + native interaction blocks', async () => {
+  it('sanitizes Living Textbook 2.0 sections, validates mkx, and builds callout + native interaction blocks', async () => {
     const allowed = new Set(['01KFS4AAA00000000000000001', '01KFS4AAA00000000000000002']);
     const rawSections = [
       {
@@ -167,7 +166,7 @@ describe('MAN-61 Living Textbook 2.0 authoring & sanitization', () => {
         heading: '质量比互动实验室',
         kind: 'interactive',
         body: '',
-        interaction: validLabV2,
+        mkx: diagram,
       },
       {
         heading: '非法交互（含评分契约）应被剔除',
@@ -210,7 +209,7 @@ describe('MAN-61 Living Textbook 2.0 authoring & sanitization', () => {
     // Unsafe interactive-only section with empty body is dropped; explanation with unsafe interaction keeps text without interaction
     expect(sanitized!.map(s => s.kind)).toEqual(['intuition', 'interactive', 'explanation', 'example', 'pitfall', 'check']);
     expect(sanitized![0]?.sourceIds).toEqual(['01KFS4AAA00000000000000001']);
-    expect(sanitized![1]?.interaction).toMatchObject({ version: 2, id: 'lab-momentum' });
+    expect(sanitized![1]?.mkx).toEqual(diagram);
     expect(sanitized![2]?.interaction).toBeUndefined();
     expect(sanitized![3]?.steps).toHaveLength(2);
     expect(sanitized![5]).not.toHaveProperty('options');
@@ -230,7 +229,7 @@ describe('MAN-61 Living Textbook 2.0 authoring & sanitization', () => {
     });
 
     const lab = page.blocks.find(b => b.id === 'section-2-lab');
-    expect(lab?.body).toMatchObject({ kind: 'interaction', view: { version: 2, id: 'lab-momentum' } });
+    expect(lab?.body).toMatchObject({ kind: 'mkx', ...diagram });
 
     const example = page.blocks.find(b => b.id === 'section-4-callout');
     expect(example?.body).toEqual({
@@ -284,10 +283,9 @@ describe('MAN-61 Living Textbook 2.0 authoring & sanitization', () => {
       mode: 'full',
     });
     expect(promptMsgs[0]?.content).toContain('intuition');
-    expect(promptMsgs[0]?.content).toContain('InteractiveArtifactV2');
+    expect(promptMsgs[0]?.content).not.toMatch(/InteractiveArtifactV2|sectionLayout|data-tex/);
     expect(promptMsgs[0]?.content).toContain('steps');
-    expect(promptMsgs[0]?.content).toContain('sectionLayout');
-    expect(promptMsgs[0]?.content).toContain('data-tex');
+    expect(promptMsgs[0]?.content).toContain('mkx');
     expect(promptMsgs[0]?.content).toContain('representationPlan');
     expect(promptMsgs[1]?.content).toContain('分不清合外力为零与内力做功为零');
     expect(promptMsgs[1]?.content).toContain('先分方向对比再推导');
@@ -305,11 +303,11 @@ describe('MAN-61 Living Textbook 2.0 authoring & sanitization', () => {
     });
 
     const lab = TextbookAssistSkill.parse(
-      { title: '动量实验室', view: validLabV2 },
+      { mkx: diagram },
       '',
       { pageTitle: '动量守恒', targetText: '系统动量守恒', action: 'interactive_lab' },
     );
-    expect(lab).toMatchObject({ kind: 'interaction', view: { version: 2, id: 'lab-momentum' } });
+    expect(lab).toMatchObject({ kind: 'mkx', ...diagram });
 
     expect(() =>
       TextbookAssistSkill.parse(

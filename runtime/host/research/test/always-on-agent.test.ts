@@ -48,7 +48,7 @@ describe('real LLM classroom_prep (prepareClassroomHandout)', () => {
     model: 'gpt-5',
   };
 
-  it('calls the teaching model and validates explanation + question + GenUI 3.0 micro_canvas blocks', async () => {
+  it('preserves explanations and questions but refuses even valid historical V2 in generated drafts', async () => {
     const transport = vi.fn(async () => ({
       model: 'qwen-local',
       content: JSON.stringify({
@@ -84,8 +84,7 @@ describe('real LLM classroom_prep (prepareClassroomHandout)', () => {
     );
     expect(transport).toHaveBeenCalledTimes(1);
     expect(prepared.source).toBe('model');
-    expect(prepared.blocks).toHaveLength(3);
-    expect(prepared.blocks.map(b => b.kind)).toEqual(['explanation', 'question', 'artifact']);
+    expect(prepared.blocks.map(b => b.kind)).toEqual(['explanation', 'question']);
   });
 
   it('drops unsafe GenUI micro_canvas blocks while preserving valid explanation and question blocks', async () => {
@@ -153,7 +152,7 @@ describe('real LLM classroom_prep (prepareClassroomHandout)', () => {
     expect(failing.blocks.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('MAN-140: constrains Day-1 first lesson to <=3 blocks (single aha + 1 question + optional artifact) and trims verbose multi-question quizzes', async () => {
+  it('MAN-140 limits Day 1 to an explanation, a single question and an optional mkx diagram', async () => {
     let sentSystemPrompt = '';
     let sentUserPayload = '';
     const transport = vi.fn(async (_ep: unknown, body: string) => {
@@ -170,8 +169,8 @@ describe('real LLM classroom_prep (prepareClassroomHandout)', () => {
             { id: 'q-3', kind: 'question', title: '多余摸底题3', snapshot: { prompt: '第三题', kind: 'short-answer' }, gradingKey: { expected: 'c', explanation: 'c' } },
             { id: 'q-4', kind: 'question', title: '多余摸底题4', snapshot: { prompt: '第四题', kind: 'short-answer' }, gradingKey: { expected: 'd', explanation: 'd' } },
             {
-              id: 'art-1', kind: 'artifact', title: '极简滑块对比',
-              view: { version: 2, id: 'day1_slide', revision: 'r1', title: '滑块极限特例', fallback: '阻力趋零趋向匀速。', sections: [{ id: 's1', title: '特例', layout: 'stack', nodes: [{ kind: 'text', id: 't1', text: '把摩擦逐步降到 0' }] }] },
+              id: 'art-1', kind: 'mkx', title: '极简滑块对比',
+              source: '<Card>把摩擦逐步降到 0</Card>', fallback: '阻力趋零趋向匀速。',
             },
           ],
         }),
@@ -193,7 +192,7 @@ describe('real LLM classroom_prep (prepareClassroomHandout)', () => {
     expect(day1.isDay1FirstLesson).toBe(true);
     expect(day1.targetMinutes).toBe(3);
     expect(day1.blocks.length).toBeLessThanOrEqual(3);
-    expect(day1.blocks.map(b => b.kind)).toEqual(['explanation', 'question', 'artifact']);
+    expect(day1.blocks.map(b => b.kind)).toEqual(['explanation', 'question', 'mkx']);
     expect(day1.blocks.filter(b => b.kind === 'question')).toHaveLength(1);
 
     const day1Fallback = await prepareClassroomHandout(

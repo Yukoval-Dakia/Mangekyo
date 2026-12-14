@@ -35,8 +35,8 @@ import {
 import { TextbookPulse } from './TextbookPulse';
 import { TransitionPrimerStrip } from './TransitionPrimerStrip.tsx';
 import {
-  TextbookSpeechSession, createCloudSpeechTransport, normalizeTextbookBlockForSpeech, syncCanvasSpeechStep,
-  textbookSpeechGate, trackCanvasSpeechSteps, type SpeechQueueItem, type SpeechStatus,
+  TextbookSpeechSession, createCloudSpeechTransport, normalizeTextbookBlockForSpeech,
+  textbookSpeechGate, type SpeechQueueItem, type SpeechStatus,
 } from './textbook-speech.ts';
 import { useEditor } from './useEditor.ts';
 import './textbook.css';
@@ -270,7 +270,6 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
     onError: hint => setSpeech(prev => ({ ...prev, status: 'idle', hint })),
   }), []);
 
-  useEffect(() => trackCanvasSpeechSteps(), []);
   useEffect(() => () => voice.stop(), [voice]);
   useEffect(() => {
     voice.stop();
@@ -289,7 +288,6 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
       if (!article) return false;
       article.classList.add('is-speaking');
       article.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-      syncCanvasSpeechStep(article, anchor.stepIndex);
       speaking.current = article;
       return true;
     };

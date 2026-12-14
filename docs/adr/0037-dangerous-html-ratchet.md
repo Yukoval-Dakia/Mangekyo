@@ -19,7 +19,7 @@
 5. shorthand `{ dangerouslySetInnerHTML }`（`ShorthandPropertyAssignment`，MAN-237）；
 6. 元素访问 `el['dangerouslySetInnerHTML']`（`ElementAccessExpression`，MAN-237）。
 
-另新增文本级语义棘轮 `htmlSinkWrites`，上限 `0`（MAN-237）。它按生产源文本匹配 `innerHTML`、`outerHTML`、`insertAdjacentHTML`、`document.write` 与 `createContextualFragment`，覆盖 AST 看不到的字符串脚本。白名单精确到两个文件：`packages/presentation-runtime/micro-canvas-kit.ts` 与 `runtime/host/core/http-kit.ts`；不做目录级放行。
+另新增文本级语义棘轮 `htmlSinkWrites`，上限 `0`（MAN-237）。它按生产源文本匹配 `innerHTML`、`outerHTML`、`insertAdjacentHTML`、`document.write` 与 `createContextualFragment`，覆盖 AST 看不到的字符串脚本。MAN-237 最初将白名单精确到两个文件：`packages/presentation-runtime/micro-canvas-kit.ts` 与 `runtime/host/core/http-kit.ts`；不做目录级放行。
 
 测试、fixture 与生成物沿用 `isSourceFile` / `isWebSourceFile` 的生产口径排除。动态拼装的属性名、`spread` props 与运行期计算超出 AST 检查范围，由 `htmlSinkWrites` 的文本匹配兜底能看见的静态字符串写法。
 
@@ -34,7 +34,8 @@
 
 - 新增 `dangerouslySetInnerHTML`（含 computed、shorthand、element access）会直接使 `pnpm check:structure` 失败，并报告文件、行号与棘轮名。
 - 任何白名单外的 `innerHTML` 等文本汇点同样会失败。新增白名单必须先审阅并在本 ADR 记录，不能按目录或前缀放行。
-- 本 ADR 不声称原始 HTML 已收敛为单一真源：`surfaces/web/src/presentation/MicroCanvasFrame.tsx` 仍把 `katex.renderToString` 结果经 `mangekyo:mathResult` 消息交给 `micro-canvas-kit` 的 `innerHTML` 写入，`runtime/host/core/http-kit.ts` 的 iframe 引导脚本也仍直接写 `innerHTML`。两处是当前文本级白名单内的已知旁路，不是新增写入口。
+- MAN-260 删除 `MicroCanvasFrame.tsx` 和 `packages/presentation-runtime/micro-canvas-kit.ts`，同步将后者移出 `htmlSinkWrites` 白名单。历史画布只通过 React 展示纯文本摘要。
+  `runtime/host/core/http-kit.ts` 是唯一保留的白名单文件，沙箱只引导 `Sim`，不再写入原始 HTML。结构测试断言旧路径重新出现写入时必须失败。
 - 公式与富文本的既定方向仍是 `MathText`（KaTeX）或 `ArtifactView`；需要原始 HTML 时先扩展这些路径，而不是在页面内另开注入点。
 - 本棘轮为 Shrink-Only 注册表的一员，后续只能维持 `0`，不得上调；删除该键会在 `check:baseline-direction` 中作为 `removed` 变更再次要求 ADR 覆盖。
 - 已知范围外问题：`surfaces/web/src/textbook/ExamMinefieldPanel.tsx` 使用单行 `$$...$$` 包裹纯 LaTeX，`remark-math` 不按 display math 解析，会残留 `$` 字符。本 ADR 不修改该处，另行处理。

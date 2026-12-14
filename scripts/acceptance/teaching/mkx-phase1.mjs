@@ -13,8 +13,6 @@ import { freePort, listenLoopback, closeServer, startMockServer } from '../../..
 import { runCompanionTurn } from '../../../executors/teaching/skills/companion-skill.ts';
 import { companionText } from '../../../executors/teaching/teaching-skills.ts';
 import { presentationTool } from '../../../executors/teaching/workspace-tools.ts';
-import { normalizeArtifact, verifyArtifactSecurityAndBindings } from '../../../packages/presentation-runtime/normalize.ts';
-
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 const codec = require('js-tiktoken').getEncoding('o200k_base');
@@ -53,7 +51,7 @@ const measure = s => ({ tokens: codec.encode(s).length, bytes: Buffer.byteLength
 const size = { v2: measure(v2), mkx: measure(mkx), anchor: measure(anchor), guide: measure(companionText('mkx')) };
 assert(size.mkx.tokens < size.v2.tokens && size.mkx.bytes < size.v2.bytes && size.guide.tokens <= 1200);
 
-// Feed both transports the same four-token cadence. Give V2 every real throttled preview, including partial HTML.
+// Keep the historical wire-size comparison. Only mkx is generated and executed.
 function chunks(text, stride) {
   const tokens = codec.encode(text);
   const out = [];
@@ -68,16 +66,13 @@ function chunks(text, stride) {
 }
 const provider = await startMockServer(async (req, res, raw) => {
   const { messages } = JSON.parse(raw);
-  const direct = messages.some(m => m.role === 'system' && m.content.includes('```mkx'));
-  const tool = !direct && !messages.some(m => m.role === 'tool');
-  const output = chunks(direct ? mkx : tool ? v2 : anchor, 4);
+  assert(messages.some(m => m.role === 'system' && m.content.includes('```mkx')));
+  const output = chunks(mkx, 4);
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   for (const [i, content] of output.entries()) {
     await delay(16);
-    const call = { index: 0, ...(!i && { id: 'diagram', type: 'function' }),
-      function: { ...(!i && { name: 'mount_artifact' }), arguments: content } };
-    const delta = tool ? { tool_calls: [call] } : { content };
-    const end = i === output.length - 1 ? (tool ? 'tool_calls' : 'stop') : null;
+    const delta = { content };
+    const end = i === output.length - 1 ? 'stop' : null;
     const frame = { model: 'replay', choices: [{ index: 0, delta, finish_reason: end }] };
     res.write('data: ' + JSON.stringify(frame) + '\n\n');
   }
@@ -90,32 +85,21 @@ const server = createLocalSpaHttpServer({
   port, webDistRoot: dir, accessToken: '', spaPages: new Set(['/']), spaPageRegex: /^$/, routes: [],
   makeError: (_, message) => new Error(message), isExpectedRequestError: () => undefined,
   async beforeRoutes(_req, res, path) {
-    if (!path.startsWith('/trial/')) return false;
-    const direct = path === '/trial/mkx';
+    if (path !== '/trial/mkx') return false;
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
     const send = data => { res.write('data: ' + JSON.stringify(data) + '\n\n'); };
     try {
-      let mounted;
       const result = await runCompanionTurn('画出双杆电磁感应，调节右杆速度。', [], undefined, {
-        mkxCanary: direct, provider: { baseUrl: provider.origin + '/v1', model: 'replay' },
+        provider: { baseUrl: provider.origin + '/v1', model: 'replay' },
         runEffect: (step, invoke) => invoke(String(step.index)),
         tools: { workspace: {
           presentationOnly: true, presentationTool: presentationTool({}, ''), writes: () => [],
-          execute: async (_, args) => {
-            const normalized = normalizeArtifact(args.view);
-            assert(normalized.ok && verifyArtifactSecurityAndBindings(normalized.view).ok);
-            mounted = normalized.view;
-            return JSON.stringify({ mountId: 'rod', state: 'done' });
-          },
+          execute: async () => assert.fail('unexpected mount_artifact'),
         } },
         onTextDelta: delta => send({ delta }),
-        onActivity: activity => {
-          if (activity.kind === 'artifact_preview') send({ ...activity, turnId: 'trial' });
-        },
       });
-      assert.equal(result.message, direct ? mkx : anchor);
-      assert.equal(Boolean(mounted), !direct);
-      send({ done: true, view: mounted });
+      assert.equal(result.message, mkx);
+      send({ done: true });
     } catch (error) {
       send({ error: String(error) });
     }
@@ -141,31 +125,20 @@ try {
   page.setDefaultTimeout(5000);
   const errors = [];
   page.on('pageerror', err => errors.push(err.message));
-  await page.addInitScript(() => {
-    if (window === parent) return;
-    function observe() {
-      if (document.querySelector('#mc-root svg line')?.getBoundingClientRect().width) {
-        requestAnimationFrame(() => parent.postMessage('rod-painted', '*'));
-      } else requestAnimationFrame(observe);
-    }
-    requestAnimationFrame(observe);
-  });
   await page.goto('http://127.0.0.1:' + port);
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   const trial = mode => page.evaluate(m => window.runTrial(m), mode);
-  const timings = { v2: [], mkx: [] };
+  const timings = { mkx: [] };
   for (let i = 0; i < 6; i++) {
-    for (const mode of i % 2 ? ['mkx', 'v2'] : ['v2', 'mkx']) {
-      const ms = await trial(mode);
-      if (i) timings[mode].push(ms);
-      const surface = mode === 'mkx' ? page : page.frameLocator('iframe');
-      const output = surface.locator(mode === 'mkx' ? '.mkx-Metric strong' : '#emf');
-      assert.match(await output.innerText({ timeout: 3000 }), /^3\b/);
-      const slider = surface.locator('input[type=range]');
-      await slider.press('ArrowRight', { timeout: 3000 });
-      assert.match(await output.innerText(), /^4\b/);
-      await slider.press('ArrowLeft');
-    }
+    const ms = await trial('mkx');
+    if (i) timings.mkx.push(ms);
+    assert.equal(await page.locator('iframe').count(), 0);
+    const output = page.locator('.mkx-Metric strong');
+    assert.match(await output.innerText({ timeout: 3000 }), /^3\b/);
+    const slider = page.locator('input[type=range]');
+    await slider.press('ArrowRight', { timeout: 3000 });
+    assert.match(await output.innerText(), /^4\b/);
+    await slider.press('ArrowLeft');
   }
   const cuts = [];
   for (const parts of [[...mkx], chunks(mkx, 1)]) {
@@ -175,8 +148,7 @@ try {
   const simple = await page.evaluate(m => window.checkSimple(m), mkx);
   console.log(JSON.stringify({ browser: browser.version(), size, timings, cuts, simple, errors }, null, 2));
   assert.equal(simple, fallback);
-  const median = times => times.toSorted((a, b) => a - b)[2];
-  assert(median(timings.mkx) < median(timings.v2));
+  assert(timings.mkx.every(ms => Number.isFinite(ms) && ms > 0));
   assert.equal(errors.length, 0);
   assert(cuts.every(c => !c.leaks && c.maxWidth <= 390 && c.columns === 1 && c.lines === 4));
 } finally {

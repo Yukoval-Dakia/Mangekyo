@@ -71,7 +71,7 @@ it('MAN-277 counts schema failures before dispatch and suppresses mkx advice whe
   expect(execute).toHaveBeenCalledTimes(1);
 });
 
-it('只保留本轮成功挂载的图解，未挂载标记不进入正文、流和效果回执', async () => {
+it('不再生成图解锚点，挂载结果与正文独立展示', async () => {
   const ghost = '[[artifact:double-rail]]';
   const real = '[[artifact:oscillator]]';
   const workspace = {
@@ -87,8 +87,8 @@ it('只保留本轮成功挂载的图解，未挂载标记不进入正文、流�
       return value;
     },
   });
-  expect(result.message).toBe(answer + real);
-  expect(chunks.join('')).toBe(answer + real);
+  expect(result.message).toBe(answer);
+  expect(chunks.join('')).toBe(answer);
   expect(effects.join('')).not.toContain(ghost);
   mockChat(() => answer + ghost + real);
   expect((await runCompanionTurn(question, [], undefined, deps)).message).toBe(answer);

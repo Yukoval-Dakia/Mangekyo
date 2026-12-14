@@ -24,7 +24,7 @@ metadata:
 {"message":"开场简述","steps":["块标题"],"handout":{"blocks":[{"id":"blk-1","kind":"explanation","title":"标题","markdown":"正文"},
 {"id":"blk-2","kind":"question","title":"题目","snapshot":{"prompt":"题干","kind":"short-answer"},
 "gradingKey":{"expected":"参考答案","explanation":"解析要点"}}]}}
-可选 artifact 交互块（GenUI 2.0 view，不含 assessment_contract）或 {kind:"mkx",title,source,fallback} 演示块。
+可选 {kind:"mkx",title,source,fallback} 演示块。
 mkx 使用不带围栏的源码（≤16 KiB）并给出纯文本摘要，禁止判分、透露答案或调用 @calc_。
 
 ## standard
@@ -37,9 +37,7 @@ mkx 使用不带围栏的源码（≤16 KiB）并给出纯文本摘要，禁止�
 "kind":"choice"|"short-answer"|"rubric","choices?":[string],"conceptId?":string},
 "gradingKey":{"expected?":string,"explanation":string}}，检验真正理解（不捏造题库真题来源）。
 3. 可选 0–1 个通用 GenUI 交互块（仅当可视化/动态实验能显著降低理解门槛时加入）：
-{"id":"blk-3","kind":"artifact","title":string,"view":{"version":2,"id":string,"revision":"r1",
-"title":string,"fallback":string,"sections":[{"id":string,"title":string,"layout":"stack"|"columns","nodes":[...]}]}}；
-或使用 {"id":"blk-3","kind":"mkx","title":string,"source":string,"fallback":string}。
+{"id":"blk-3","kind":"mkx","title":string,"source":string,"fallback":string}。
 source 为不带围栏的 mkx 演示（≤16 KiB），fallback 为纯文本摘要，禁止判分、透露答案或调用 @calc_。
 {{genui}}
 4. 若提供 studySteps，在首课时长与块数上限内遵循选定的学习步骤，独立作答前不可展示答案。

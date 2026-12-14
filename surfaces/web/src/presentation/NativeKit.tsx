@@ -632,10 +632,9 @@ export function ChecklistNodeV2Renderer({ node, bridge, docState }: {
   );
 }
 
-export function PivotActionsNodeV2Renderer({ node, docState, hiddenLayers, onPivotAction }: {
+export function PivotActionsNodeV2Renderer({ node, docState, hiddenLayers }: {
   readonly node: PivotActionsNodeV2; readonly docState?: StateRec | undefined;
   readonly hiddenLayers?: ReadonlySet<string> | undefined;
-  readonly onPivotAction?: ((action: PivotActionsNodeV2['actions'][number]) => void) | undefined;
 }) {
   return (
     <div className="av-pivot-actions" role="group" aria-label={node.label ?? '切换视角'}>
@@ -653,7 +652,7 @@ export function PivotActionsNodeV2Renderer({ node, docState, hiddenLayers, onPiv
           }
           return (
             <button key={act.id} type="button" className="av-pivot-chip" aria-pressed={pressed}
-              style={{ borderColor: toneColor(act.tone) }} onClick={() => onPivotAction?.(act)}>{act.label}</button>
+              style={{ borderColor: toneColor(act.tone) }} disabled>{act.label}</button>
           );
         })}
       </div>

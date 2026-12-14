@@ -47,11 +47,9 @@ export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
   } | undefined;
   initialReceipts?: { draft?: boolean; memory?: boolean };
   initialCitations?: readonly string[];
-  initialMounted?: readonly string[];
   initialDeliveries?: readonly (readonly [string, DeliveredToolRange])[];
   bindAgentState?: (capture: () => {
     readonly citations: readonly string[];
-    readonly mounted: readonly string[];
     readonly deliveries: readonly (readonly [string, DeliveredToolRange])[];
   }) => void;
   captureTurnState?: () => unknown;
@@ -603,7 +601,7 @@ export function planCompanionTurn(
     signals: inferred, hasWorkspace: Boolean(workspace), toolsOpen, progressiveSkillTools,
   });
   const hasPresentation = Boolean(deps.learningTools?.definitions.mount_artifact || workspace?.presentationTool);
-  const useMkx = deps.mkxCanary && (unified || workspace) && chat && !deps.classroomChat &&
+  const useMkx = deps.mkxCanary !== false && (unified || workspace) && chat && !deps.classroomChat &&
     !inferred.sealedAssessment && deps.provider.visualMode !== 'simple';
   const visualNote = useMkx ? undefined : companionVisualModeGuidance(deps.provider.visualMode);
   const guidance = useMkx ? companionText('mkx') : companionGenerativeUiGuidance;

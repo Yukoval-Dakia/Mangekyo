@@ -1,4 +1,4 @@
-import type { MkxSlot } from '@mangekyo/presentation-runtime/mkx';
+import type { MkxSlot } from '@mangekyo/contracts/presentation';
 import { remember, remembered } from '../api';
 import { bindDeletionWatermark, observedDeletionWatermark } from '../deletion-watermark';
 import { enqueue } from '../offline-queue';

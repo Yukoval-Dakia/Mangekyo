@@ -272,7 +272,7 @@ it.each([
 
 it('MAN-305 never emits a lab with only instructions, even after a failed repair', async () => {
   for (const section of [{ body: instruction }, { body: instruction, interaction: {} }]) {
-    expect(() => parse(section)).toThrow('缺少 mkx 或有效的 interaction');
+    expect(() => parse(section)).toThrow('缺少 mkx');
     expect(sanitize(section)).toEqual([overview]);
   }
   const body = instruction + '\n```mkx fallback="图示"\n<Card/>';

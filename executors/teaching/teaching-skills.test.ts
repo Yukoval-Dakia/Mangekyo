@@ -98,9 +98,8 @@ it('enforces JIT bridge budget, living-asset playbooks, low-entropy craft, and G
 
   expect(companionGenerativeUiGuidance).not.toContain('互动小测');
   expect(companionGenerativeUiGuidance).not.toContain('仅在需要定制 2D 动画');
-  expect(companionGenerativeUiGuidance).toContain('sectionLayout');
-  expect(companionGenerativeUiGuidance).toContain('Playbooks');
-  expect(companionGenerativeUiGuidance).toMatch(/直观演示[\s\S]*严禁[\s\S]*独立/);
+  expect(companionGenerativeUiGuidance).not.toMatch(/sectionLayout|micro_canvas/);
+  expect(companionGenerativeUiGuidance).toContain('version: 1');
   const balanced = compose({}), quiet = compose({ prefersBrief: true });
   for (const token of ['生活或直觉锚点', '大白话', '高熵压缩', '微例题', '常见误区对照']) { expect(classroomExplanationCraftGuidance).toContain(token); expect(balanced).toContain(token); }
   expect(quiet).toContain('静默收敛');
@@ -240,7 +239,7 @@ it('只按宿主信号选择节律，保留引用净化', () => {
     expect(inferTeachingCraftSignals({ question }).prefersBrief).toBeUndefined();
   }
   expect(resolveProactivityMode(inferTeachingCraftSignals({ question: '帮我规划路线', publicHistory: [], hasCurrentObject: false }))).toBe('navigator');
-  expect(companionGenerativeUiGuidance).toContain('切勿在画布上方写成「上面这张图」');
+  expect(companionGenerativeUiGuidance).toContain('正文不写挂载标记');
 
   const validId = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
   expect(sanitizeInlineCitations(`结论[^]见[[cite:${validId}]]与[[cite:bad-id]]。`, new Set([validId]))).toBe(`结论见[[cite:${validId}]]与。`);

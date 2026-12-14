@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { parseInline, type InlineNode } from '@mangekyo/presentation-runtime/mkx';
+import type { InlineNode } from '@mangekyo/contracts/presentation';
+import { parseInline } from '@mangekyo/presentation-runtime/mkx';
 
 type RenderText = (text: string) => ReactNode;
 

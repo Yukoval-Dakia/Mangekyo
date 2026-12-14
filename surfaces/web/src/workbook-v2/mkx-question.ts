@@ -1,4 +1,5 @@
-import { validateMkxSource, type MkxNode, type MkxSlot } from '@mangekyo/presentation-runtime/mkx';
+import type { MkxNode, MkxSlot } from '@mangekyo/contracts/presentation';
+import { validateMkxSource } from '@mangekyo/presentation-runtime/mkx';
 import type { StructuredBlockWire } from '../iqdb.tsx';
 import type { CaptureProps } from '../presentation/mkx/capture.ts';
 import { parseStructuredBankAnswerRows } from '../shared/safe-values.ts';

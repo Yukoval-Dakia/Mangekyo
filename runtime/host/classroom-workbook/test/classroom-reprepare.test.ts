@@ -1,5 +1,4 @@
 import { expect, it } from 'vitest';
-import { GENUI_CAPABILITY_REFERENCE } from '@mangekyo/presentation-runtime/micro-canvas-kit';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { openStudio } from '../../companion/sessions.ts';
 import { mockProviderSettings, openStudioTestConfig } from '../../companion/test/fixtures/studio-config.ts';
@@ -17,10 +16,11 @@ it('MAN-289 keeps the full GenUI reference out of the three-minute first lesson'
   const first = classroomPrepSkill.buildPrompt({ topic, minutes: 3, isDay1FirstLesson: true })[0]!.content;
   const regular = classroomPrepSkill.buildPrompt({ topic, minutes: 20 })[0]!.content;
   expect(first).toContain('首日首课');
-  expect(first).not.toContain(GENUI_CAPABILITY_REFERENCE);
+  expect(first).not.toContain('<PredictGate');
   expect(first).not.toContain('micro_canvas');
   expect(first?.length).toBeLessThan(1000);
-  expect(regular).toContain(GENUI_CAPABILITY_REFERENCE);
+  expect(regular).toContain('<PredictGate');
+  expect(regular).not.toMatch(/micro_canvas|InteractiveArtifactV2/);
   expect(regular).toContain('"mkx"');
 });
 

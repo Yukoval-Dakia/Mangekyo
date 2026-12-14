@@ -224,7 +224,7 @@ function EditorialBody({ body, id, contrast }: {
   return !simple && source.includes(':note[') ? <AuthorNotes>{content}</AuthorNotes> : content;
 }
 
-export function BodyView({ body, pageId, pageRev, blockId, pinned, contrast }: {
+export function BodyView({ body, pageId, pageRev, blockId, contrast }: {
   contrast?: ExampleContrast | undefined;
   body: Body; pageId?: string; pageRev?: number; blockId?: string; pinned?: boolean;
 }) {
@@ -239,13 +239,10 @@ export function BodyView({ body, pageId, pageRev, blockId, pinned, contrast }: {
     const stateKey = `mangekyo:tb-bridge:${pageId ?? 'page'}:${blockId ?? 'blk'}`;
     return (
       <div className="tb-interaction-block">
-        <div className="tb-interaction-head">互动实验</div>
-        <ArtifactView view={body.view} mount={{ mountId, stateRev: pageRev ?? 1 }} bridgeState={readBridgeState(stateKey)}
-          readOnly={Boolean(pinned)} onAction={() => undefined} onBridgeStateChange={patch => {
-            if (pinned) return;
-            try { sessionStorage.setItem(stateKey, JSON.stringify({ ...(readBridgeState(stateKey) ?? {}), ...patch })); }
-            catch { /* ignore */ }
-          }} />
+        <div className="tb-interaction-head">图解回顾</div>
+        <ArtifactView view={body.view} mount={{ mountId, stateRev: pageRev ?? 1 }}
+          bridgeState={body.bridgeState ?? readBridgeState(stateKey)}
+          readOnly onAction={() => undefined} />
       </div>
     );
   }

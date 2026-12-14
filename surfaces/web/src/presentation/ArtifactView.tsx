@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   interpolateReactiveText, isRecord, type Answer, type ArtifactAction, type ArtifactVisualMode,
   type Interaction, type InteractiveArtifact, type InteractiveNodeV2, type MangekyoBridge,
-  type PivotActionsNodeV2, type ViewNode,
+  type ViewNode,
 } from '@mangekyo/presentation-runtime';
 import {
   artifactNodes, compileArtifact, operationLocks,
@@ -14,7 +14,6 @@ import { CalcBindingStrip, type CalcArtifactBinding, type CalcBindingsFreezeVeri
 import type { editorDrafts } from './editor-draft.ts';
 import { CurveFigure, SceneFigure, type Reading } from './graphics.tsx';
 import { Asset, Audition, type ResolveAsset } from './media.tsx';
-import { MicroCanvasFrame } from './MicroCanvasFrame.tsx';
 import { pageDocState, PageDocStateProvider, usePageDocScope } from './page-doc-state.ts';
 import { isPresetActive } from './native-kit-layout.ts';
 import {
@@ -33,9 +32,6 @@ export interface ArtifactViewProps {
   resolveAsset?: ResolveAsset; sessionId?: string | undefined;
   calcBindings?: readonly CalcArtifactBinding[] | undefined; calcVerification?: CalcBindingsFreezeVerification | undefined;
   visualMode?: ArtifactVisualMode | undefined; bridgeState?: Readonly<Record<string, unknown>> | undefined;
-  onBridgeStateChange?: ((patch: Readonly<Record<string, unknown>>) => void) | undefined;
-  onBridgeSubmit?: ((capturePayload: Readonly<Record<string, unknown>>) => void) | undefined;
-  onPivotAction?: ((action: PivotActionsNodeV2['actions'][number]) => void) | undefined;
   calcSnapshots?: Readonly<Record<string, unknown>> | undefined; readOnly?: boolean | undefined;
   docScopeId?: string | undefined;
 }
@@ -56,17 +52,7 @@ function formatSavedAnswer(n: ViewNode | InteractiveNodeV2, a: Answer): string {
   return n.kind === 'selection' ? n.items.filter(it => a.ids.includes(it.id)).map(it => `${it.label} (${it.id})`).join('、') : '';
 }
 
-function sameStateValue(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
-  if (typeof a === 'object' && a !== null && typeof b === 'object' && b !== null) {
-    try { return JSON.stringify(a) === JSON.stringify(b); } catch { return false; }
-  }
-  return false;
-}
-
-const hasStateChanges = (current: Readonly<Record<string, unknown>>, patch: Readonly<Record<string, unknown>>) =>
-  Object.entries(patch).some(([k, v]) => !Object.hasOwn(current, k) || !sameStateValue(current[k], v));
-
+const ignoreHistoryEdit = () => {};
 const readStringArray = (raw: unknown): string[] =>
   Array.isArray(raw) ? raw.filter((item): item is string => typeof item === 'string' && item.length > 0) : [];
 
@@ -142,10 +128,9 @@ function Revision(props: MountedProps) {
       </section>
     );
   }
-  const isPreviewMount = mount.mountId.startsWith('preview_');
   return (
     <Editor
-      key={isPreviewMount ? mount.mountId : JSON.stringify([definition.id, definition.revision, mount.stateRev])} {...props}
+      key={JSON.stringify([definition.id, definition.revision, mount.stateRev])} {...props}
       view={definition} alternative={result.ok ? undefined : definition.fallback}
     />
   );
@@ -155,7 +140,7 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
   const {
     mount, hostState, view, onAction, onRangeChange, hideTitle, resolveAsset: resolve, alternative,
     saved, unavailable, drafts, calcBindings, calcVerification, sessionId, bridgeState,
-    onBridgeStateChange, onBridgeSubmit, onPivotAction, calcSnapshots, readOnly, docScopeId,
+    calcSnapshots, readOnly, docScopeId,
   } = props;
   const inheritedScope = usePageDocScope();
   const symScopeId = docScopeId ?? inheritedScope?.scopeId ?? mount.mountId;
@@ -171,73 +156,18 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
     nodes.flatMap(n => (n.kind === 'scene' ? n.objects.filter(o => o.kind === 'stepTarget').map(o => [o.id, o] as const) : [])),
   );
 
-  const [docState, setDocState] = useState<Record<string, unknown>>(() => buildInitialDocState(view, bridgeState));
-  const bridgeStateRef = useRef<Record<string, unknown>>(docState);
-  const onBridgeStateChangeRef = useRef(onBridgeStateChange);
-  onBridgeStateChangeRef.current = onBridgeStateChange;
-  const onBridgeSubmitRef = useRef(onBridgeSubmit);
-  onBridgeSubmitRef.current = onBridgeSubmit;
-
-  useEffect(() => {
-    if (!bridgeState || !hasStateChanges(bridgeStateRef.current, bridgeState)) return;
-    const next = { ...bridgeStateRef.current, ...bridgeState };
-    bridgeStateRef.current = next;
-    setDocState(next);
-  }, [bridgeState]);
-
-  useEffect(() => {
-    const missing: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(buildInitialDocState(view))) {
-      if (!Object.hasOwn(bridgeStateRef.current, k)) missing[k] = v;
-    }
-    if (Object.keys(missing).length > 0) {
-      const next = { ...missing, ...bridgeStateRef.current };
-      bridgeStateRef.current = next;
-      setDocState(next);
-    }
-  }, [view]);
-
-  const hasPrediction = (st: Readonly<Record<string, unknown>>) =>
-    Boolean(st.prediction || Object.keys(st).some(k => k.endsWith(':prediction')));
-  const [gateUnlocked, setGateUnlocked] = useState(() => hasPrediction(docState));
-  useEffect(() => { if (!gateUnlocked && hasPrediction(docState)) setGateUnlocked(true); }, [docState, gateUnlocked]);
-
+  const docState = useMemo(() => buildInitialDocState(view, bridgeState), [view, bridgeState]);
+  const [selectedTab, selectTab] = useState<string>();
+  const gateUnlocked = Boolean(docState.prediction || Object.keys(docState).some(k => k.endsWith(':prediction')));
+  // SVG handlers can still fire inside a disabled fieldset. Historical state is never a write target.
   const bridge = useMemo<MangekyoBridge>(() => ({
-    getState: () => ({ ...bridgeStateRef.current }),
-    setState: patch => {
-      bridgeStateRef.current = { ...bridgeStateRef.current, ...patch };
-      setDocState(prev => (hasStateChanges(prev, patch) ? { ...prev, ...patch } : prev));
-      onBridgeStateChangeRef.current?.(patch);
-    },
-    submit: payload => { if (!readOnly) onBridgeSubmitRef.current?.(payload); },
-  }), [readOnly]);
+    getState: () => ({ ...docState }),
+    setState: ignoreHistoryEdit,
+    submit: ignoreHistoryEdit,
+  }), [docState]);
 
   const hiddenLayers = useMemo(() => new Set(readStringArray(docState.__hiddenLayers)), [docState.__hiddenLayers]);
   const highlightedIds = useMemo(() => new Set(readStringArray(docState.__highlightIds)), [docState.__highlightIds]);
-
-  const toggleLayer = useCallback((layerId: string) => {
-    const curr = readStringArray(bridgeStateRef.current.__hiddenLayers);
-    bridge.setState({ __hiddenLayers: curr.includes(layerId) ? curr.filter(id => id !== layerId) : [...curr, layerId] });
-  }, [bridge]);
-  const handleHighlight = useCallback((ids: readonly string[]) => {
-    bridge.setState({ __highlightIds: [...new Set(ids.filter(Boolean))] });
-  }, [bridge]);
-  const handlePivot = useCallback((action: PivotActionsNodeV2['actions'][number]) => {
-    if (action.actionKind === 'toggle_layer') {
-      const layerId = typeof action.payload.layerId === 'string' ? action.payload.layerId
-        : typeof action.payload.id === 'string' ? action.payload.id : '';
-      if (layerId) toggleLayer(layerId);
-      return;
-    }
-    if (action.actionKind === 'switch_dimension') {
-      const patch: Record<string, unknown> = { activePivot: action.id };
-      for (const [k, v] of Object.entries(action.payload)) if (k !== 'prompt') patch[k] = v;
-      bridge.setState(patch);
-      if (typeof action.payload.prompt === 'string' && action.payload.prompt.trim()) onPivotAction?.(action);
-      return;
-    }
-    onPivotAction?.(action);
-  }, [bridge, onPivotAction, toggleLayer]);
 
   const effectiveCalcSnapshots = useMemo(
     () => ({ ...(view.version === 2 ? (view.calcSnapshots ?? {}) : {}), ...(calcSnapshots ?? {}) }),
@@ -273,6 +203,7 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
     trace.current.steps.push(step);
   }
   function update(id: string, value: Answer) {
+    if (view.version === 2 || readOnly) return;
     const next = { ...latestAnswers.current, [id]: value };
     latestAnswers.current = next;
     drafts?.set(mount, { answers: next, trace: trace.current, pending: pending.current });
@@ -285,7 +216,7 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
     pending.current.delete(id);
   }
   function move(id: string, index: number, objectId?: string) {
-    if (locks.has(id)) return;
+    if (view.version === 2 || readOnly || locks.has(id)) return;
     const { range, index: currentIdx } = read(id);
     const value = range.values[Math.min(index, range.values.length - 1)]!;
     if (value === range.values[currentIdx]) return;
@@ -296,7 +227,7 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
     onRangeChange?.(id, index);
   }
   function dispatch(action: Extract<ViewNode, { kind: 'action' }>) {
-    if (locks.has(action.id)) return;
+    if (view.version === 2 || readOnly || locks.has(action.id)) return;
     for (const id of pending.current.keys()) settle(id);
     const allowed = new Set(action.inputs);
     onAction({
@@ -309,34 +240,28 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
     });
   }
 
-  const unlockWithGuess = (key: string, guess: string) => {
-    setGateUnlocked(true);
-    bridge.setState({ [key]: guess });
-  };
-
   function renderNode(n: ViewNode | InteractiveNodeV2, hideSingleLabel = false) {
     switch (n.kind) {
       case 'plot':
         return (
           <PlotNodeV2Renderer
             node={n} bridge={bridge} docState={docState} calcSnapshots={effectiveCalcSnapshots}
-            hiddenLayers={hiddenLayers} onToggleLayer={toggleLayer}
+            hiddenLayers={hiddenLayers}
             globalDetents={view.version === 2 ? view.detents : undefined}
             globalLockedLayerIds={view.version === 2 ? view.predictGate?.lockedLayerIds : undefined}
-            gateUnlocked={gateUnlocked} onSkipGate={() => setGateUnlocked(true)}
-            onUnlockGate={g => unlockWithGuess(`${n.id}:prediction`, g)}
+            gateUnlocked={gateUnlocked} onSkipGate={ignoreHistoryEdit} onUnlockGate={ignoreHistoryEdit}
           />
         );
       case 'graph':
         return (
           <GraphNodeV2Renderer
-            node={n} docState={docState} bridge={bridge} highlightedIds={highlightedIds} onHighlight={handleHighlight}
+            node={n} docState={docState} bridge={bridge} highlightedIds={highlightedIds}
           />
         );
       case 'annotatedText':
         return (
           <AnnotatedTextNodeV2Renderer
-            node={n} bridge={bridge} docState={docState} highlightedIds={highlightedIds} onHighlight={handleHighlight}
+            node={n} bridge={bridge} docState={docState} highlightedIds={highlightedIds}
           />
         );
       case 'timeline':
@@ -344,14 +269,13 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
       case 'checklist':
         return <ChecklistNodeV2Renderer node={n} bridge={bridge} docState={docState} />;
       case 'pivot_actions':
-        return <PivotActionsNodeV2Renderer node={n} docState={docState} hiddenLayers={hiddenLayers} onPivotAction={handlePivot} />;
+        return <PivotActionsNodeV2Renderer node={n} docState={docState} hiddenLayers={hiddenLayers} />;
       case 'micro_canvas':
         return (
-          <MicroCanvasFrame
-            node={n} bridge={bridge} bridgeState={docState} calcSnapshots={effectiveCalcSnapshots}
-            locked={Boolean(readOnly || locks.has(n.id))} hideLabel={hideSingleLabel}
-            streaming={view.version === 2 && view.streamingState === 'streaming'}
-          />
+          <figure className="av-canvas-fallback">
+            {!hideSingleLabel && <figcaption>{n.label}</figcaption>}
+            <p>{n.fallback || view.fallback}</p>
+          </figure>
         );
       case 'text':
         return <div className="av-text-node formatted-reply"><MathText text={interpolateReactiveText(n.text, docState)} /></div>;
@@ -462,12 +386,13 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
           />
         );
       case 'asset':
-        return n.media === 'audio' && sessionId ? (
+        return view.version === 1 && n.media === 'audio' && sessionId ? (
           <div className="av-audio">
             <ShadowLoop sessionId={sessionId} mountId={mount.mountId} nodeId={n.id} assetId={n.assetId} label={n.label} resolve={resolve} />
           </div>
         ) : <Asset id={n.assetId} label={n.label} media={n.media} resolve={resolve} />;
       case 'shadow':
+        if (view.version === 2) return <p>{n.label}</p>;
         return (
           <div className="av-audio">
             <ShadowLoop sessionId={sessionId} mountId={mount.mountId} nodeId={n.id} label={n.label} lang={n.lang} />
@@ -493,40 +418,33 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
   }
 
   const sectionLayout = view.version === 2 ? (view.sectionLayout ?? 'stack') : 'stack';
-  const isStreamingV2 = view.version === 2 && view.streamingState === 'streaming';
-  const isCanvasOnly =
-    view.version === 2 && view.sections.length === 1 && view.sections[0]!.nodes.length === 1 &&
-    view.sections[0]!.nodes[0]!.kind === 'micro_canvas' &&
-    !view.presets?.length && !view.predictGate && !view.capture?.slots.length && !calcBindings?.length && !calcVerification;
-  const hasStreamingCanvas = isStreamingV2 && view.sections.some(s => s.nodes.some(n => n.kind === 'micro_canvas'));
   const isTabbed = sectionLayout === 'tabs' && view.sections.length > 1;
-  const activeTabId = isTabbed
-    ? (typeof docState.__activeTab === 'string' && view.sections.some(s => s.id === docState.__activeTab)
-        ? docState.__activeTab
-        : view.sections[0]!.id)
-    : null;
-  const selectTab = (id: string) => bridge.setState({ __activeTab: id });
+  const tab = selectedTab ?? docState.__activeTab;
+  const activeTabId = isTabbed && view.sections.some(s => s.id === tab) ? tab : view.sections[0]?.id;
   const visibleSections = isTabbed ? view.sections.filter(s => s.id === activeTabId) : view.sections;
 
   const sheet = (
     <article
-      className={isCanvasOnly ? 'av-sheet av-sheet--canvas-only' : 'av-sheet'}
+      className="av-sheet"
       data-version={view.version}
       data-section-layout={sectionLayout}
       data-sym-scope={symScopeId}
     >
-      {!hideTitle && <h2 className={isCanvasOnly ? 'av-canvas-only-title' : undefined}><MathText text={view.title} /></h2>}
+      {!hideTitle && <h2><MathText text={view.title} /></h2>}
+      {view.version === 2 && <small>历史图解 · 只读</small>}
       {view.version === 2 && view.presets && view.presets.length > 0 && (
         <div className="av-doc-presets" role="group" aria-label="场景预设">
           {view.presets.map(preset => (
-            <button key={preset.id} type="button" className="av-preset-chip" data-tone={preset.tone}
-              aria-pressed={isPresetActive(preset, docState)} onClick={() => bridge.setState(preset.values)}>{preset.label}</button>
+            <button disabled key={preset.id} type="button" className="av-preset-chip" data-tone={preset.tone}
+              aria-pressed={isPresetActive(preset, docState)}>{preset.label}</button>
           ))}
         </div>
       )}
       {view.version === 2 && view.predictGate && (
-        <PredictGateBar gate={view.predictGate} unlocked={gateUnlocked}
-          onUnlock={g => unlockWithGuess('prediction', g)} onSkip={() => setGateUnlocked(true)} />
+        <fieldset disabled>
+          <PredictGateBar gate={view.predictGate} unlocked={gateUnlocked}
+            onUnlock={ignoreHistoryEdit} onSkip={ignoreHistoryEdit} />
+        </fieldset>
       )}
       {isTabbed && (
         <div className="av-section-tabs" role="tablist" aria-label="视角切换">
@@ -549,7 +467,7 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
       <div className={sectionLayout === 'split' && view.sections.length > 1 ? 'av-sections-split' : undefined}>
         {visibleSections.map(s => {
           const omitHeading =
-            isTabbed || isCanvasOnly || (view.sections.length === 1 && !hideTitle && s.title.trim() === view.title.trim());
+            isTabbed || (view.sections.length === 1 && !hideTitle && s.title.trim() === view.title.trim());
           const summary = 'summary' in s ? s.summary : undefined;
           const badge = 'badge' in s ? s.badge : undefined;
           return (
@@ -561,10 +479,9 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
                 </div>
               )}
               {summary && <p className="av-section-summary"><MathText text={summary} /></p>}
-              <div className={`av-nodes av-${s.layout}`}>
+              <fieldset disabled={view.version === 2 || readOnly} className={`av-nodes av-${s.layout}`}>
                 {s.nodes.map(n => {
                   const hideLabel =
-                    isCanvasOnly ||
                     (s.nodes.length === 1 && 'label' in n && typeof n.label === 'string' &&
                       (n.label.trim() === s.title.trim() || (!hideTitle && n.label.trim() === view.title.trim())));
                   return (
@@ -574,22 +491,11 @@ function Editor(props: Omit<MountedProps, 'view' | 'visualMode'> & { view: Inter
                     </div>
                   );
                 })}
-              </div>
+              </fieldset>
             </section>
           );
         })}
       </div>
-      {isStreamingV2 && !hasStreamingCanvas && (
-        <div className="av-streaming-foot" role="status">
-          <span className="av-stream-dot" aria-hidden="true" />
-          <span>正在渐进生成交互图解…</span>
-        </div>
-      )}
-      {view.version === 2 && view.capture && view.capture.slots.length > 0 && !readOnly && onBridgeSubmit && (
-        <div className="av-capture-bar">
-          <button type="button" className="primary-button" onClick={() => bridge.submit(bridge.getState())}>提交当前交互作答</button>
-        </div>
-      )}
       {(calcBindings?.length || calcVerification) && <CalcBindingStrip bindings={calcBindings} verification={calcVerification} />}
     </article>
   );

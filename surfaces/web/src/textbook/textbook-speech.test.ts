@@ -105,12 +105,11 @@ describe('MAN-98 块级确定性口语清洗', () => {
     expect(items[1]?.text).toBe('第二步再列方程。');
   });
 
-  it('anchors interactive blocks to the first canvas step', () => {
+  it('reads the historical diagram summary', () => {
     const items = normalizeTextbookBlockForSpeech({
-      id: 'b7', body: { kind: 'interaction', view: { kind: 'micro_canvas', id: 'sim' } },
+      id: 'b7', body: { kind: 'interaction', view: { kind: 'micro_canvas', id: 'sim', fallback: '合力为零。' } },
     });
-    expect(items[0]?.text).toContain('互动实验');
-    expect(items[0]?.stepIndex).toBe(0);
+    expect(items[0]?.text).toBe('合力为零。');
   });
 });
 

@@ -1,4 +1,3 @@
-import { GENUI_CAPABILITY_REFERENCE } from '@mangekyo/presentation-runtime/micro-canvas-kit';
 import type { PlaybookSkillInput } from '@mangekyo/contracts/skill-spec';
 import { estimateTokens, SkillRegistry } from '@mangekyo/executor-agent-platform';
 import type { ModelCompetitionOutputV1, StudyMethodTemplateWire } from '@mangekyo/kernel';
@@ -77,7 +76,7 @@ const prepText = teachingSkillSections('classroom-prep');
 export const liveClassroomPrompt = prepText('live');
 export function classroomPrepPrompt(firstLesson: boolean | undefined) {
   return firstLesson ? prepText('day-one')
-    : prepText('standard').replace('{{genui}}', () => GENUI_CAPABILITY_REFERENCE);
+    : prepText('standard').replace('{{genui}}', () => teachingSkillSections('textbook-author-skill')('mkx'));
 }
 
 export const companionText = teachingSkillSections('companion', 'guidance');
@@ -339,7 +338,7 @@ export function composeCompanionSystemPrompt(input: CompanionPromptInput, crisis
 
 export const companionToolDiscipline = companionText('tool-discipline');
 export const classroomExplanationCraftGuidance = companionText('explanation-craft');
-export const companionGenerativeUiGuidance = companionText('generative-ui').replace('{{genui}}', () => GENUI_CAPABILITY_REFERENCE);
+export const companionGenerativeUiGuidance = companionText('generative-ui');
 export function companionVisualModeGuidance(mode?: 'auto' | 'rich' | 'simple'): string | undefined {
   if (mode === 'simple') {
     return companionText('visual-simple');

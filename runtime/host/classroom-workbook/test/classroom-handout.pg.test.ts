@@ -22,7 +22,7 @@ const sampleArtifactView = {
   sections: [{ id: 's1', title: '光路', layout: 'stack', nodes: [{ kind: 'text', id: 'n1', text: '拖动入射角观察。' }] }],
 };
 
-it('runs Classroom 2.0 end-to-end: background prep, AI handout patch, freeze guard, in-place submit, bridge state, textbook distill & archive', async () => {
+it('preserves a read-only V2 block through classroom edits, question submission, textbook distillation and archive', async () => {
   await withLearnerDatabase(
     studioLearner,
     async db => {
@@ -31,7 +31,7 @@ it('runs Classroom 2.0 end-to-end: background prep, AI handout patch, freeze gua
       const rooms = openClassrooms(db, activity, hooks);
       const textbook = openTextbook(db, content, hooks);
 
-      // 1. Background classroom_prep builds ready Classroom 2.0 with explanation + question + GenUI 2.0 artifact
+      // 1. Seed a historical handout with a V2 artifact alongside the lesson and question.
       const prepped = await rooms.prepInBackground({
         requestId: 'prep-cls-e2e-001',
         topic: '光的全反射与临界角',
@@ -87,11 +87,10 @@ it('runs Classroom 2.0 end-to-end: background prep, AI handout patch, freeze gua
       expect(storedAttempt.rows[0]?.type).toBe(interactiveCheckType);
       expect((await db.query("SELECT 1 FROM facts WHERE type IN ('activity.workbookAttempt','activity.workbookPaper')")).rows).toEqual([]);
 
-      // 4. Persist MangekyoBridge state on GenUI 2.0 artifact block
-      const withState = await rooms.updateBlockState(factId(prepped.id), 'b3', { requestId: 'state-b3-0001', patch: { theta: 30, revealed: true },
-      });
-      const artBlock = withState.handout?.blocks.find(b => b.id === 'b3');
-      expect(artBlock?.kind === 'artifact' ? artBlock.bridgeState : null).toEqual({ theta: 30, revealed: true });
+      // 4. A replayed V2 block cannot receive new state.
+      await expect(rooms.updateBlockState(factId(prepped.id), 'b3', {
+        requestId: 'state-b3-0001', patch: { theta: 30, revealed: true },
+      })).rejects.toMatchObject({ status: 409 });
 
       // 5. 1-click distill GenUI 2.0 artifact block into Personal Textbook (kind: 'interaction')
       const distilled = await rooms.distillBlock(factId(prepped.id), 'b3', { requestId: 'distill-b3-0001' }, textbook);
@@ -99,7 +98,8 @@ it('runs Classroom 2.0 end-to-end: background prep, AI handout patch, freeze gua
       const tbPage = await textbook.get({ learner: studioLearner, id: distilled.pageId, purpose: 'storage' });
       expect(tbPage.kind === 'textbook' && tbPage.blocks[0]?.body.kind).toBe('interaction');
       const tbBody = tbPage.kind === 'textbook' ? tbPage.blocks[0]?.body : undefined;
-      expect(tbBody?.kind === 'interaction' ? tbBody.bridgeState : undefined).toEqual({ theta: 30, revealed: true });
+      expect(tbBody).toMatchObject({ kind: 'interaction', view: sampleArtifactView });
+      expect(tbBody).not.toHaveProperty('bridgeState');
 
       // 6. Archive directly from active (no forced extra probes) -> strictly freezes replay
       const latest = await rooms.get(factId(prepped.id));
@@ -249,17 +249,17 @@ it('unblocks explanation presentation progression, preserves helpExposed, guards
   );
 }, 30_000);
 
-it('MAN-72 classroom-prep prompt injects GENUI capability reference, preserves valid artifacts & drops fake non-ULID conceptIds', () => {
+it('MAN-72 classroom-prep prompt injects GENUI capability reference, preserves valid mkx & drops fake non-ULID conceptIds', () => {
   const prompt = classroomPrepSkill.buildPrompt({ topic: 'v-t 图像面积', minutes: 15 });
-  expect(prompt[0]?.content).toContain('micro_canvas');
-  expect(prompt[0]?.content).toContain('MangekyoBridge');
+  expect(prompt[0]?.content).toContain('GenUI 4.0');
+  expect(prompt[0]?.content).not.toMatch(/micro_canvas|MangekyoBridge/);
   const parsed = classroomPrepSkill.parse(
     {
       blocks: [
         { id: 'blk-1', kind: 'explanation', title: '直觉引入', markdown: '面积表示位移。', conceptId: 'mechanics.vt-graph' },
         {
-          id: 'blk-2', kind: 'artifact', title: 'v-t 交互图',
-          view: { sections: [{ id: 's1', title: '演示', layout: 'stack', nodes: [{ kind: 'text', id: 'n1', text: '拖动速度滑块' }] }] },
+          id: 'blk-2', kind: 'mkx', title: 'v-t 交互图',
+          source: '<Card>面积表示位移</Card>', fallback: '面积表示位移。',
         },
         { id: 'blk-3', kind: 'question', title: '随堂检验', snapshot: { prompt: '匀加速直线运动面积代表什么？', kind: 'short-answer', conceptId: 'fake.slug' }, gradingKey: { expected: '位移', explanation: '面积等于位移。' } },
       ],
@@ -269,7 +269,7 @@ it('MAN-72 classroom-prep prompt injects GENUI capability reference, preserves v
   );
   expect(parsed).toHaveLength(3);
   expect(parsed[0]).not.toHaveProperty('conceptId');
-  expect(parsed[1]?.kind).toBe('artifact');
+  expect(parsed[1]?.kind).toBe('mkx');
   expect((parsed[2]?.snapshot as Record<string, unknown>)?.conceptId).toBeUndefined();
 });
 

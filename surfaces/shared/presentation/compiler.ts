@@ -1,5 +1,4 @@
-// Forgiving GenUI 2.0 compiler, Epiphany Contract normalizer, 1-round self-heal diagnostics,
-// and unified MangekyoBridge postMessage protocol validation.
+// Validate controlled V1 mounts and decode stored V2 snapshots, including their historical aliases.
 import {
   isRecord, MICRO_CANVAS_CSP, type ArtifactVisualMode, type InteractiveArtifact, type InteractiveArtifactV2,
   type InteractiveNodeV2, type InteractiveSectionV2, type PlotNodeV2, type SemanticTone,
@@ -232,52 +231,25 @@ export function buildSelfHealHint(error: string): SelfHealHint {
     return {
       code: 'FORBIDDEN_ASSESSMENT_CONTRACT',
       path: 'view.assessment_contract',
-      rule: 'assessment_contract is strictly server-only and must never appear in client artifacts.',
-      suggestion: 'Remove assessment_contract from view; use capture.slots for public input declarations.',
-      example: '{ "version": 2, "capture": { "slots": [{ "id": "ans", "label": "结论", "kind": "quantity" }] } }',
+      rule: 'assessment_contract is strictly server-only.',
+      suggestion: 'Remove assessment_contract from the public view.',
     };
   }
-  if (/CSP or sandbox security/i.test(error)) {
-    return {
-      code: 'MICRO_CANVAS_SECURITY_VIOLATION',
-      path: 'sections[].nodes[].micro_canvas',
-      rule: 'micro_canvas forbids external URLs, fetch/XHR/WebSocket, cookies, localStorage/sessionStorage, eval, and new Function.',
-      suggestion: 'Use inline SVG/Canvas + window.MangekyoBridge.setState() and window.MangekyoCalc snapshots instead of network or storage calls.',
-      example: '{ "kind": "micro_canvas", "id": "sim", "label": "模拟", "markup": "<svg id=\\"s\\"></svg>", "fallback": "文字说明" }',
-    };
-  }
-  if (/requires non-empty html, svg, or markup/i.test(error)) {
-    return {
-      code: 'MICRO_CANVAS_EMPTY',
-      path: 'sections[].nodes[].micro_canvas',
-      rule: 'micro_canvas must supply inline html, svg, or markup.',
-      suggestion: 'Put your inline SVG or HTML structure inside the "html" or "svg" field (using M3E CSS vars like var(--on-surface) and var(--primary)).',
-      example: '{ "kind": "micro_canvas", "id": "mc1", "label": "结构图解", "html": "<svg viewBox=\\"0 0 400 180\\">...</svg>", "fallback": "核心结论" }',
-    };
-  }
-  if (/hardcode x\/y/i.test(error)) {
-    return {
-      code: 'GRAPH_HARDCODED_COORDS',
-      path: 'sections[].nodes[].nodes[]',
-      rule: 'graph nodes must not hardcode x/y coordinates; the host auto-layouts topology.',
-      suggestion: 'Remove x and y properties from every graph node and rely on layout: "dag" | "tree" | "force".',
-      example: '{ "kind": "graph", "id": "g1", "label": "论证结构", "layout": "dag", "nodes": [{ "id": "n1", "label": "前提" }], "edges": [] }',
-    };
-  }
-  if (/predictGate must declare skippable: true/i.test(error)) {
-    return {
-      code: 'PREDICT_GATE_NOT_SKIPPABLE',
-      path: 'predictGate.skippable',
-      rule: 'Epiphany Contract requires predictGate.skippable === true so learners are never blocked.',
-      suggestion: 'Set "skippable": true on predictGate.',
-      example: '{ "prompt": "先猜一下临界角会如何变化？", "skippable": true }',
-    };
-  }
+  const historyError = (code: string, path: string): SelfHealHint => ({
+    code, path, rule: error, suggestion: '旧版图解仅供回看，请使用摘要。',
+  });
+  if (/CSP or sandbox security/i.test(error))
+    return historyError('MICRO_CANVAS_SECURITY_VIOLATION', 'sections[].nodes[].micro_canvas');
+  if (/requires non-empty html, svg, or markup/i.test(error))
+    return historyError('MICRO_CANVAS_EMPTY', 'sections[].nodes[].micro_canvas');
+  if (/hardcode x\/y/i.test(error)) return historyError('GRAPH_HARDCODED_COORDS', 'sections[].nodes[].nodes[]');
+  if (/predictGate must declare skippable: true/i.test(error))
+    return historyError('PREDICT_GATE_NOT_SKIPPABLE', 'predictGate.skippable');
   if (/unbound @calc handle|invalid @calc handle/i.test(error)) {
     return {
       code: 'CALC_BINDING_MISMATCH',
       path: 'calcBindings',
-      rule: 'Every @calc_* handle referenced in micro_canvas must match ^@calc_[a-zA-Z0-9_-]{1,64}$ and exist in calcBindings.',
+      rule: 'Every @calc_* handle referenced in a view must match ^@calc_[a-zA-Z0-9_-]{1,64}$ and exist in calcBindings.',
       suggestion: 'Declare the matching frozen binding in calcBindings or remove unused calcHandles.',
     };
   }
@@ -293,8 +265,7 @@ export function buildSelfHealHint(error: string): SelfHealHint {
     code: 'ARTIFACT_SCHEMA_ERROR',
     path: 'view',
     rule: error,
-    suggestion: 'Provide a valid GenUI 2.0 object with { version: 2, id, title, fallback, sections: [{ id, title, layout: "stack", nodes: [...] }] }.',
-    example: '{ "version": 2, "id": "demo-1", "revision": "r1", "title": "交互图解", "fallback": "核心结论", "sections": [{ "id": "s1", "title": "图解", "layout": "stack", "nodes": [] }] }',
+    suggestion: 'Use a version: 1 view matching the mount_artifact schema. Write concept diagrams as mkx.',
   };
 }
 
@@ -548,11 +519,6 @@ function checkMicroCanvasDefenseInDepth(view: InteractiveArtifactV2): string | u
   return undefined;
 }
 
-/**
- * Forgiving GenUI 2.0 compiler: wraps frozen kernel `normalizeArtifact` +
- * `verifyArtifactSecurityAndBindings`, applies Epiphany Contract normalization,
- * and emits actionable 1-round self-heal hints on failure.
- */
 export function compileArtifact(raw: unknown): CompileArtifactResult {
   const preWarnings: string[] = [];
   const sanitized = sanitizeRawArtifact(raw, preWarnings);
@@ -626,15 +592,6 @@ export function normalizeVisualMode(raw: unknown): ArtifactVisualMode {
   return 'auto';
 }
 
-// --- Unified MangekyoBridge postMessage Protocol Validation ---
-export type BridgeInboundMessage =
-  | { readonly type: 'mangekyo:ready'; readonly nonce: string }
-  | { readonly type: 'mangekyo:setState'; readonly nonce: string; readonly patch: Readonly<Record<string, unknown>> }
-  | { readonly type: 'mangekyo:submit'; readonly nonce: string; readonly capturePayload: Readonly<Record<string, unknown>> }
-  | { readonly type: 'mangekyo:height'; readonly nonce: string; readonly height: number }
-  | { readonly type: 'mangekyo:math'; readonly nonce: string; readonly id: string; readonly tex: string; readonly display?: boolean }
-  | { readonly type: 'mangekyo:error'; readonly nonce: string; readonly message: string };
-
 const MAX_BRIDGE_PAYLOAD_BYTES = 16_384;
 const FORBIDDEN_BRIDGE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -668,33 +625,5 @@ export function isSafeBridgePayload(value: unknown, maxBytes = MAX_BRIDGE_PAYLOA
     return new TextEncoder().encode(JSON.stringify(value)).byteLength <= maxBytes;
   } catch {
     return false;
-  }
-}
-
-export function validateBridgeMessage(raw: unknown, expectedNonce: string): BridgeInboundMessage | undefined {
-  if (typeof expectedNonce !== 'string' || !expectedNonce) return undefined;
-  if (!isRecord(raw) || raw.nonce !== expectedNonce || typeof raw.type !== 'string') return undefined;
-  switch (raw.type) {
-    case 'mangekyo:ready':
-      return { type: 'mangekyo:ready', nonce: expectedNonce };
-    case 'mangekyo:setState':
-      if (!isSafeBridgePayload(raw.patch)) return undefined;
-      return { type: 'mangekyo:setState', nonce: expectedNonce, patch: raw.patch as Record<string, unknown> };
-    case 'mangekyo:submit':
-      if (!isSafeBridgePayload(raw.capturePayload)) return undefined;
-      return { type: 'mangekyo:submit', nonce: expectedNonce, capturePayload: raw.capturePayload as Record<string, unknown> };
-    case 'mangekyo:height':
-      if (typeof raw.height !== 'number' || !Number.isFinite(raw.height)) return undefined;
-      return { type: 'mangekyo:height', nonce: expectedNonce, height: Math.min(6000, Math.max(120, Math.round(raw.height))) };
-    case 'mangekyo:math':
-      if (typeof raw.id !== 'string' || !raw.id || raw.id.length > 64 || typeof raw.tex !== 'string' || !raw.tex.trim()) return undefined;
-      return { type: 'mangekyo:math', nonce: expectedNonce, id: raw.id, tex: raw.tex.slice(0, 2048), display: Boolean(raw.display) };
-    case 'mangekyo:error':
-      return {
-        type: 'mangekyo:error', nonce: expectedNonce,
-        message: typeof raw.message === 'string' ? raw.message.slice(0, 320) : 'Micro-Canvas runtime error',
-      };
-    default:
-      return undefined;
   }
 }

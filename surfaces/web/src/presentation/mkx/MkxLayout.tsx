@@ -1,7 +1,6 @@
 import { useState, type ReactNode } from 'react';
-import {
-  MKX_LAYOUT_TAGS, parseMkxPreset, parseMkxSyms, stripInline, type MkxDocument, type MkxElement, type MkxNode,
-} from '@mangekyo/presentation-runtime/mkx';
+import type { MkxDocument, MkxElement, MkxNode } from '@mangekyo/contracts/presentation';
+import { MKX_LAYOUT_TAGS, parseMkxPreset, parseMkxSyms, stripInline } from '@mangekyo/presentation-runtime/mkx';
 import { Inline, InlineNotesOnly } from './Inline.tsx';
 import MathText, { renderMathRuns } from '../../math-text.tsx';
 import { sanitizeSymKey } from '../page-doc-state.ts';

@@ -1,6 +1,3 @@
-import type { InteractiveArtifactV2 } from '@mangekyo/contracts/presentation';
-import { compileArtifact } from '../../shared/presentation/index.ts';
-
 export type LiveToolStep = {
   id: string;
   name: string;
@@ -10,15 +7,9 @@ export type LiveToolStep = {
   durationMs?: number;
 };
 
-export type LiveArtifactPreview = {
-  readonly id: string;
-  readonly view: InteractiveArtifactV2;
-};
-
 export type ActivityEvent =
   | { turnId: string; kind: "thinking"; delta: string }
-  | { turnId: string; kind: "tool"; step: LiveToolStep }
-  | { turnId: string; kind: 'artifact_preview'; id: string; view: InteractiveArtifactV2 };
+  | { turnId: string; kind: "tool"; step: LiveToolStep };
 
 export type DeltaEventChunk = {
   turnId: string;
@@ -53,20 +44,7 @@ export function parseActivityEvent(data: string): ActivityEvent | undefined {
     };
     return { turnId: record.turnId, kind: "tool", step };
   }
-  if (record.kind === 'artifact_preview' && typeof record.id === 'string' && record.id.trim()) {
-    const compiled = compileArtifact(record.view);
-    if (compiled.ok && compiled.view.version === 2) {
-      return { turnId: record.turnId, kind: 'artifact_preview', id: record.id.trim(), view: compiled.view };
-  }
   return undefined;
-  }
-  return undefined;
-}
-
-export function upsertArtifactPreview(previews: readonly LiveArtifactPreview[], next: LiveArtifactPreview): readonly LiveArtifactPreview[] {
-  const index = previews.findIndex(item => item.id === next.id);
-  if (index === -1) return [...previews, next];
-  return [...previews.slice(0, index), next, ...previews.slice(index + 1)];
 }
 
 export function upsertToolStep(steps: readonly LiveToolStep[], next: LiveToolStep): readonly LiveToolStep[] {

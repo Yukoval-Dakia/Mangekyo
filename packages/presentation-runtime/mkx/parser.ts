@@ -1,40 +1,9 @@
-import type { MkxSlot } from './assessment.ts';
+import {
+  MKX_VERSION, type MkxAttribute, type MkxDocument, type MkxElement, type MkxMetadata, type MkxOptions, type MkxSegment,
+} from '@mangekyo/contracts/presentation';
 import { inlineEnd } from './inline.ts';
 import { scanDollar } from './dollar-math.ts';
 import { sanitizeStreamingSvgPath } from './svg-path.ts';
-
-export interface MkxOptions {
-  streaming?: boolean;
-  mode?: 'presentation' | 'prompt' | 'assessment';
-  declaredSlots?: readonly MkxSlot[];
-}
-
-export type MkxSegment =
-  | { kind: 'text'; text: string }
-  | { kind: 'mkx'; id?: string; title?: string; fallback?: string; source: string; closed: boolean };
-
-export interface MkxExpression {
-  kind: 'expr';
-  expr: string;
-}
-
-export type MkxAttribute = string | true | MkxExpression;
-export interface MkxElement {
-  kind: 'element';
-  tag: string;
-  attrs: Record<string, MkxAttribute>;
-  children: MkxNode[];
-  closed: boolean;
-  selfClosing?: boolean;
-  /** Only present on a closed Sim. Never inserted into the text tree. */
-  raw?: string;
-}
-export type MkxNode = MkxElement | MkxExpression | { kind: 'text'; text: string };
-export interface MkxDocument {
-  children: MkxNode[];
-  complete: boolean;
-  errors: string[];
-}
 
 export const MKX_MAX_BYTES = 16 * 1024;
 export const MKX_SYM_KEY_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
@@ -44,7 +13,7 @@ export function exceedsMkxBudget(source: string, mode?: MkxOptions['mode']): boo
 }
 
 function readHeader(header: string) {
-  const fields: { id?: string; title?: string; fallback?: string } = {};
+  const fields: MkxMetadata = {};
   const pair = /\s+([\w-]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')/y;
   let match;
   while ((match = pair.exec(header))) {
@@ -152,7 +121,7 @@ function delimitedEnd(source: string, start: number): number {
 }
 
 export function parseMkx(source: string, { streaming = false, mode }: MkxOptions = {}): MkxDocument {
-  const doc: MkxDocument = { children: [], complete: false, errors: [] };
+  const doc: MkxDocument = { protocol: 'mkx', version: MKX_VERSION, children: [], complete: false, errors: [] };
   const stack: MkxElement[] = [];
   let pos = 0;
   function stop(message: string, incomplete = false) {

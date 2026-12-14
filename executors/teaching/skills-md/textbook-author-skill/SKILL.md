@@ -42,9 +42,9 @@ interactive 节优先用 mkx，嵌在相应论述下。mkx.title 给出唯一图
 "heading":string,"kind":"overview"|"intuition"|"explanation"|"formula"|"interactive"|"pitfall"|"example"|"check"|"checklist"|"summary",
 "body":string,"latex":string,"bullets":[string],"table":[[string]],"steps":[string],
 "trigger"?:string,"misconception"?:string,"whyWrong"?:string,"criterion"?:string|[string]|[string,string],
-"mkx"?:{"source":string,"fallback":string,"title"?:string},"interaction"?:object,"questionId"?:string,
+"mkx"?:{"source":string,"fallback":string,"title"?:string},"questionId"?:string,
 "sourceIds":[string]}],"sourceIds":[string]}
-至少两个实质 sections。按需选填，图解优先用 mkx，兼容旧 interaction。全章与各节 sourceIds 只用上下文中核验过的来源 ID。
+至少两个实质 sections。按需选填，图解使用 mkx。全章与各节 sourceIds 只用上下文中核验过的来源 ID。
 
 pitfall 必须给出结构化对照。body 至多一句具体判断，已有对照可留空或省略。禁止长段文字墙，长推导放回正文。以下两种写法选一种，不重复列出。
 - 优先用 misconception 写直觉误区、whyWrong 写本质原因，各限一句。criterion 写正确判据，用单句或 1–2 条短句数组。可用 trigger 说明触发情境。
@@ -63,7 +63,7 @@ check 节只引用 candidateQuestions 中与本节匹配的题，原样填写 qu
 ## interactive_lab
 
 你是活教材共创助手。依据目标段落的认知难点与已召回教研经验，选择一个值得比较的变化。图题点明对象与问题，与上下文自然衔接。
-只输出 JSON，优先使用 {"kind":"mkx","source":string,"fallback":string,"title"?:string}。旧版可用 {"title":string,"view":InteractiveArtifactV2}。
+只输出 JSON，优先使用 {"kind":"mkx","source":string,"fallback":string,"title"?:string}。
 {{genui}}
 
 ## mkx
@@ -101,7 +101,6 @@ SVG 示例 <Stage viewBox="0 0 120 60"><Drag bind="v" axis="x" bounds={[1,100]}>
 仅连续仿真需要 Layer 3B 时用 <Sim width={320} height={180} fps={60} controls>，内部仅写 Canvas2D 三个 JS 函数
 onReset(s,sim)、onStep(dt,s,sim)、onDraw(ctx,s,sim,theme)，以 </Sim> 闭合。禁网络、存储和动态执行。
 mkx 内禁选择题、填空、表单、提交、判分、assessment_contract 和 @calc_* 权威计算。练习只用题目引用。
-仅兼容旧稿时用 InteractiveArtifactV2 的 interaction 或 view。旧版 sectionLayout 与 data-tex 不用于 mkx。
 
 ## role
 

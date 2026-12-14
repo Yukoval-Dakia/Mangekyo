@@ -1,6 +1,7 @@
 import { useId, type ReactNode } from 'react';
 import { evaluateMathExpr } from '@mangekyo/presentation-runtime/math-expr';
-import { sanitizeStreamingSvgPath, type MkxAttribute, type MkxElement } from '@mangekyo/presentation-runtime/mkx';
+import type { MkxAttribute, MkxElement } from '@mangekyo/contracts/presentation';
+import { sanitizeStreamingSvgPath } from '@mangekyo/presentation-runtime/mkx';
 import { brush, content, format, numbers, numeric, raw, shown, text, type NodeProps, type Values } from './bindings.ts';
 import { binding } from './capture.ts';
 import { applyMatrix, ID_MATRIX, invertMatrix, mulMatrix, parseSvgTransform, sampleSvgPath, type Matrix } from './drawing.ts';

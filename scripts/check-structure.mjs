@@ -765,13 +765,10 @@ function findDangerousHtml(relToRoot, sourceFile) {
   return hits;
 }
 
-// MAN-237: production raw-HTML sinks also hide inside strings (the micro-canvas kit
-// script and the http-kit bootstrap script). AST rules cannot see those, so a text-level
-// ratchet keeps innerHTML & co. at zero everywhere except the two hand-audited kit files.
+// MAN-260: only the audited Sim bootstrap remains on the string-level allowlist.
 const HTML_SINK_WRITE_PATTERN =
   /\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write|createContextualFragment)\b/g;
 const HTML_SINK_WRITE_ALLOWLIST = new Set([
-  'packages/presentation-runtime/micro-canvas-kit.ts',
   'runtime/host/core/http-kit.ts',
 ]);
 

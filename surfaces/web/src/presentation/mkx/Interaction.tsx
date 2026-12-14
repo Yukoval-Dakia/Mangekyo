@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { InteractionPrompt } from '@mangekyo/presentation-runtime/mkx';
+import type { InteractionPrompt } from '@mangekyo/contracts/presentation';
 import { apiPost, formatLearnerError } from '../../api';
 import { readStringList, type StructuredBankAnswerRow } from '../../shared/safe-values';
 import { Button } from '../../ui';

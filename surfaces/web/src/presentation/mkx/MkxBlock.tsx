@@ -1,8 +1,10 @@
 import { useId, useLayoutEffect, useMemo, useRef } from 'react';
-import type { ArtifactVisualMode } from '@mangekyo/presentation-runtime';
+import type {
+  SymRoleTone, InlineNode, MkxOptions, MkxElement, MkxNode, MkxMetadata, ArtifactVisualMode,
+} from '@mangekyo/contracts/presentation';
 import {
-  hasInline, isMkxRoot, isSymRoleTone, type SymRoleTone, type InlineNode,
-  mkxSummary, stripMkxToFallback, type MkxOptions, parseInline, parseMkx, validateMkxDocument, type MkxElement, type MkxNode,
+  hasInline, isMkxRoot, isSymRoleTone, mkxSummary,
+  stripMkxToFallback, parseInline, parseMkx, validateMkxDocument,
 } from '@mangekyo/presentation-runtime/mkx';
 import { isRecord } from '../../shared/safe-values.ts';
 import { PageDocStateProvider, sanitizeSymKey, usePageDocScope, usePageDocState, type SymValue } from '../page-doc-state.ts';
@@ -13,13 +15,10 @@ import { binding, toggleState, type CaptureProps } from './capture.ts';
 import { dragBindings } from './MkxDrag.tsx';
 import './mkx.css';
 
-export interface MkxBlockProps extends CaptureProps {
+export interface MkxBlockProps extends CaptureProps, MkxMetadata {
   mode?: MkxOptions['mode'];
   textOnly?: boolean;
   source: string;
-  id?: string | undefined;
-  title?: string | undefined;
-  fallback?: string | undefined;
   streaming?: boolean | undefined;
   scopeId?: string | undefined;
   visualMode?: ArtifactVisualMode | undefined;

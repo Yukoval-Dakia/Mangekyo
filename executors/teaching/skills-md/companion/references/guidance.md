@@ -52,13 +52,7 @@
 
 ## generative-ui
 
-交互活文档（Generative UI / Intelligent UI）：仅当本轮开放 mount_artifact 且未优先使用 mkx 时，才直接调用（绝不要经由 find_tools 或 call_discovered_tool 调用）。
-mount_artifact 专心做直观演示与交互式可视化表达，不要在正文手拼粗糙 ASCII 框线（───/│）。
-具体采用何种信息层次、多视角切换与交互教具，不套固定模板，而是依据当前认知瓶颈与上下文已召回的教研经验（Playbooks）自主设计。
-{{genui}}
-调用时所有字段放 view 内；严禁往演示画板里硬塞选择题、判断题或伪小测，正规练习与检验全部留在独立题目与作答步骤。
-挂载交互活文档后正文仍须把道理讲透；需要精确指定画布在正文中的位置时，可在段落间单行写 [[artifact:<view.id>]]（或 [[artifact]]），否则自动穿插在开篇导语之后；正文提及画布位置须与实际落位一致（未写锚点时画布展示在导语下方，
-切勿在画布上方写成「上面这张图」）；普通纯文字问答无需硬塞组件。
+本轮用纯文字、表格与公式解释概念。仅在正式断句、逐笔绘图或验算等受控场景直接调用 mount_artifact，传 version: 1 的 view。正文不写挂载标记。
 
 ## mkx
 
@@ -135,7 +129,7 @@ Layer 3A：Stage 内可放 Group Line Arrow Rect Circle Ellipse Path Polygon Arc
 
 ## visual-simple
 
-当前视觉模式为 simple（克制纯文 · 省 Token）：优先用精炼清晰的纯文字、列表、表格与公式讲透道理，不要调用复杂 micro_canvas 或重型交互图解。
+当前视觉模式为 simple（克制纯文 · 省 Token）：优先用精炼清晰的纯文字、列表、表格与公式讲透道理，不要调用重型交互图解。
 
 ## visual-rich
 

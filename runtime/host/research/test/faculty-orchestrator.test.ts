@@ -315,8 +315,8 @@ describe('MAN-64 faculty representation research & presentation_clarity blind re
       ],
     };
     const msgs = facultyRepresentationResearchSkill.buildPrompt(input);
-    expect(msgs[0]?.content).toContain('sectionLayout');
-    expect(msgs[0]?.content).toContain('data-tex');
+    expect(msgs[0]?.content).toContain('GenUI 4.0');
+    expect(msgs[0]?.content).not.toMatch(/sectionLayout|data-tex|micro_canvas/);
     expect(msgs[1]?.content).toContain('先树状分流再步进消项');
 
     const plan = facultyRepresentationResearchSkill.parse(

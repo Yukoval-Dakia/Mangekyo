@@ -141,9 +141,9 @@ it.each([
     expect(names).not.toContain('save_workspace');
     if (round === 0) {
       return [
-        toolCall('c1', 'mount_artifact', { view: { version: 2, id: 'demo', title: '概念图', sections: [] } }),
-        toolCall('c2', 'mount_artifact', { view: { version: 2, id: 'calc', title: '验算图', sections: [{ text: '@calc_tbl1' }] } }),
-        toolCall('c3', 'mount_artifact', { view: { version: 2, id: 'sb', title: '断句', sections: [] }, sentenceBreaks: [['a'], ['b']] }),
+        toolCall('c1', 'mount_artifact', { view: { version: 1, id: 'demo', title: '概念图', sections: [] } }),
+        toolCall('c2', 'mount_artifact', { view: { version: 1, id: 'calc', title: '验算图', sections: [{ text: '@calc_tbl1' }] } }),
+        toolCall('c3', 'mount_artifact', { view: { version: 1, id: 'sb', title: '断句', sections: [] }, sentenceBreaks: [['a'], ['b']] }),
       ];
     }
     for (const m of body.messages.filter(msg => msg.role === 'tool')) {
@@ -201,7 +201,7 @@ it.each([
   expect([feedback.workspaceBasis, feedback.reads, feedback.writes]).toEqual([undefined, [], undefined]);
 });
 
-it('streams mount_artifact toolCallDelta into artifact_preview for OpenAI & Anthropic and injects visualMode guidance', async () => {
+it('never publishes partial tool JSON as artifact_preview for OpenAI & Anthropic and injects visualMode guidance', async () => {
   const presentationTool = {
     type: 'function' as const,
     function: {
@@ -217,7 +217,7 @@ it('streams mount_artifact toolCallDelta into artifact_preview for OpenAI & Anth
     execute: async () => JSON.stringify({ state: 'done', mountId: 'm-stream' }),
   };
 
-  // 1. OpenAI SSE streamed tool_calls chunks -> emits artifact_preview activity
+  // 1. OpenAI SSE streamed tool_calls chunks
   const openAiActivities: TeachingActivity[] = [];
   const oaChunk1 =
     '{"view":{"version":2,"title":"流式导数活文档","sections":[{"id":"s1","title":"图","nodes":[{"kind":"text","id":"n1","text":"斜率=';
@@ -245,13 +245,9 @@ it('streams mount_artifact toolCallDelta into artifact_preview for OpenAI & Anth
     true,
   );
   expect(oaRes.message).toBe('已生成导数活文档。');
-  const oaPreview = openAiActivities.find(
-    (a): a is Extract<TeachingActivity, { kind: 'artifact_preview' }> => a.kind === 'artifact_preview',
-  );
-  expect(oaPreview?.id).toBe('0:c-oa');
-  expect(oaPreview?.view).toMatchObject({ version: 2, title: '流式导数活文档', streamingState: 'streaming' });
+  expect(openAiActivities.map(a => a.kind)).not.toContain('artifact_preview');
 
-  // 2. Anthropic SSE input_json_delta chunks -> emits artifact_preview activity
+  // 2. Anthropic SSE input_json_delta chunks
   const sseEvent = (event: string, data: object) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   const anthPart2 = '","sections":[{"id":"s1","title":"s","nodes":[{"kind":"text","id":"t1","text":"ok"}]}]}}';
   const anthStream =
@@ -297,11 +293,7 @@ it('streams mount_artifact toolCallDelta into artifact_preview for OpenAI & Anth
     true,
   );
   expect(anthRes.message).toBe('Anthropic 完成。');
-  const anthPreview = anthActivities.find(
-    (a): a is Extract<TeachingActivity, { kind: 'artifact_preview' }> => a.kind === 'artifact_preview',
-  );
-  expect(anthPreview?.id).toBe('0:toolu_a1');
-  expect(anthPreview?.view).toMatchObject({ title: 'Anthropic 流式预览', streamingState: 'streaming' });
+  expect(anthActivities.map(a => a.kind)).not.toContain('artifact_preview');
 
   // 3. visualMode guidance injection
   const simpleMsgs = buildCompanionTurnMessages(
@@ -320,7 +312,7 @@ it('streams mount_artifact toolCallDelta into artifact_preview for OpenAI & Anth
     .map(m => m.content)
     .join('\n');
   expect(simpleSys).toContain('simple');
-  expect(simpleSys).toContain('不要调用复杂 micro_canvas');
+  expect(simpleSys).toContain('不要调用重型交互图解');
 
   const richMsgs = buildCompanionTurnMessages(
     '讲讲极限',
@@ -337,6 +329,6 @@ it('streams mount_artifact toolCallDelta into artifact_preview for OpenAI & Anth
     .filter(m => m.role === 'system')
     .map(m => m.content)
     .join('\n');
-  expect(richSys).toContain('rich');
-  expect(richSys).toContain('遵循本轮可用的图解协议');
+  expect(richSys).toContain('```mkx');
+  expect(richSys).not.toContain('micro_canvas');
 });

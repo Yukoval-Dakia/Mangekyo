@@ -59,13 +59,14 @@ it('shares prose, formula and SVG state and downgrades the whole reply for speec
   }
 });
 
-it('keeps fenced anchors opaque, places V2 once and falls back after two diagrams per turn', async () => {
+it('keeps fenced anchors opaque, strips retired anchors and falls back after two diagrams per turn', async () => {
   const first = [head, '<Card>[[artifact:v2]]</Card>', '```'].join('\n');
   const message = [first, '正文', '[[artifact:v2]]', block, block, '收尾'].join('\n');
-  const parts = splitCompanionTurn(message, [{ key: 'demo', matchIds: ['v2'] }]);
-  expect(parts.map(p => p.kind)).toEqual(['mkx', 'text', 'artifact', 'mkx', 'text', 'text']);
+  const parts = splitCompanionTurn(message).filter(p => p.kind !== 'text' || p.text.trim());
+  expect(parts[1]).toMatchObject({ text: expect.stringMatching(/^\s*正文\s*$/) });
+  expect(parts.map(p => p.kind)).toEqual(['mkx', 'text', 'mkx', 'text', 'text']);
   expect(parts[0]).toMatchObject({ source: '<Card>[[artifact:v2]]</Card>\n' });
-  expect(parts[4]).toMatchObject({ text: '相对速度决定电动势' });
+  expect(parts[3]).toMatchObject({ text: '相对速度决定电动势' });
   mounted = await mountComponent(turn([block, block, block].join('\n')));
   expect(mounted.container.querySelectorAll('.mkx')).toHaveLength(2);
   expect(mounted.container.textContent).toContain('相对速度决定电动势');

@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode, type PointerEvent } from 'react';
-import type { MkxElement } from '@mangekyo/presentation-runtime/mkx';
+import type { MkxElement } from '@mangekyo/contracts/presentation';
 import { raw, type NodeProps } from './bindings.ts';
 import { binding } from './capture.ts';
 import { circuit, family, labels, readDrawing, terminals, type Point, type Tool } from './drawing.ts';

@@ -112,9 +112,6 @@ const postBlock = <T>(id: string, blockId: string, suffix: string, body: Record<
 export const submitHandoutBlock = (id: string, blockId: string, answer: string, helpExposed = false) =>
   postBlock<{ classroom: Classroom; checkId: string }>(id, blockId, 'submit', { answer, helpExposed });
 
-export const saveHandoutBlockState = (id: string, blockId: string, patch: Readonly<Record<string, unknown>>) =>
-  postBlock<Classroom>(id, blockId, 'state', { patch });
-
 export const distillHandoutBlock = (id: string, blockId: string, targetPageId?: string) =>
   postBlock<{ pageId: string; rev: number; blockId: string; href: string; classroom?: Classroom }>(
     id, blockId, 'distill', targetPageId ? { targetPageId } : {},

@@ -11,6 +11,8 @@ import {
   artifactSchema,
   isRecord,
   MICRO_CANVAS_CSP,
+  MKX_VERSION,
+  type MkxDocument,
 } from './presentation.ts';
 import {
   normalizeSkillResourcePath,
@@ -27,6 +29,11 @@ import {
 import { isSourceFactId, sourceRefV1 } from './source-ref.ts';
 
 describe('@mangekyo/contracts/presentation pure contract invariants', () => {
+  it('pins the mkx document wire version independently of legacy artifacts', () => {
+    const doc: MkxDocument = { protocol: 'mkx', version: MKX_VERSION, complete: true, errors: [], children: [] };
+    expect(JSON.parse(JSON.stringify(doc))).toMatchObject({ protocol: 'mkx', version: 1 });
+  });
+
   it('provides pure type guard and JSON-serializable schema/limits/CSP constants', () => {
     expect(isRecord({ a: 1 })).toBe(true);
     expect(isRecord(null)).toBe(false);

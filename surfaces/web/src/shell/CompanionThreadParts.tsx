@@ -1,5 +1,5 @@
 import {
-  companionMarkdown, splitCompanionTurn, stripMkxToFallback, stripPendingSymTail, type InterleavedArtifactRef,
+  companionMarkdown, splitCompanionTurn, stripMkxToFallback, stripPendingSymTail,
 } from '@mangekyo/presentation-runtime';
 import { memo, useContext, useMemo, type ReactNode } from 'react';
 import { isCarePauseTurn, type Turn } from '../api';
@@ -11,73 +11,24 @@ import { SpeechReadAloudButton } from '../shared/SpeechControls';
 import { PageWriteReceipt } from '../textbook/PageWriteReceipt';
 import { MkxBlock } from '../presentation/mkx/MkxBlock';
 import { useVisualMode } from '../presentation/visual-mode';
-import { ArtifactView } from '../presentation/ArtifactView';
 import { PageDocStateProvider } from '../presentation/page-doc-state.ts';
-import { isPracticeMount, TurnArtifacts, type ApplySnapshot } from '../presentation/TurnArtifact';
+import { TurnArtifacts, type ApplySnapshot } from '../presentation/TurnArtifact';
 import type { ArtifactSnapshotV1 } from '../presentation/session-artifacts';
-import type { LiveArtifactPreview } from '../stream-delta';
 import { AgentThinkingSteps, TurnFootnote } from './AgentThinkingSteps';
 import { stripCitationsText } from './inline-citations';
 import { CompanionWriteReceipt, TurnConsentControl } from './turn-receipts';
 
-type RenderableArtifactSlot = InterleavedArtifactRef & (
-  | { readonly kind: 'mounts'; readonly mounts: ArtifactSnapshotV1[] }
-  | { readonly kind: 'preview'; readonly preview: LiveArtifactPreview }
-);
-
-function buildMountSlots(mounts: readonly ArtifactSnapshotV1[]): RenderableArtifactSlot[] {
-  const slots: RenderableArtifactSlot[] = [];
-  const drawings = new Map<string, ArtifactSnapshotV1[]>();
-  const used = new Set<string>();
-  const uniqueKey = (preferred: string, fallback: string) => {
-    const base = preferred || fallback;
-    const chosen = used.has(base) ? `${base}:${fallback}` : base;
-    used.add(chosen);
-    return chosen;
-  };
-  for (const m of mounts) {
-    const drawingId = m.view.version === 1 && 'drawingId' in m.view ? m.view.drawingId : undefined;
-    if (drawingId && !isPracticeMount(m)) {
-      const group = drawings.get(drawingId);
-      if (group) { group.push(m); continue; }
-      const list = [m];
-      drawings.set(drawingId, list);
-      slots.push({
-        kind: 'mounts', key: uniqueKey(`draw:${drawingId}`, m.mountId),
-        matchIds: [drawingId, m.view.id, m.mountId], isPractice: false, mounts: list,
-      });
-    } else {
-      slots.push({
-        kind: 'mounts', key: uniqueKey(m.view.id, m.mountId),
-        matchIds: [m.mountId, m.view.id], isPractice: isPracticeMount(m), mounts: [m],
-      });
-    }
-  }
-  return slots;
-}
-
 export function InterleavedTurnBody({
-  message, mounts, previews, streaming, applySnapshot, live, sessionId, onNavigate,
+  message, mounts, streaming, applySnapshot, live, sessionId, onNavigate,
 }: {
-  message: string; mounts: readonly ArtifactSnapshotV1[]; previews?: readonly LiveArtifactPreview[] | undefined;
+  message: string; mounts: readonly ArtifactSnapshotV1[];
   streaming?: boolean | undefined; applySnapshot?: ApplySnapshot | undefined; live: boolean;
   sessionId?: string | undefined; onNavigate?: ((href: string) => void) | undefined;
 }) {
-  const slots = buildMountSlots(mounts);
-  const usedKeys = new Set(slots.map(s => s.key));
-  const coveredViewIds = new Set(mounts.map(m => m.view.id));
-  for (const preview of previews ?? []) {
-    if (preview.view.id !== 'streaming-preview' && coveredViewIds.has(preview.view.id)) continue;
-    const base = preview.view.id !== 'streaming-preview' ? preview.view.id : preview.id;
-    const key = usedKeys.has(base) ? `${base}:${preview.id}` : base;
-    usedKeys.add(key);
-    slots.push({ kind: 'preview', key, matchIds: [preview.id, preview.view.id], isPractice: false, preview });
-  }
   const readReply = useContext(ReadReply);
-  const byKey = new Map(slots.map(s => [s.key, s]));
   const simple = useVisualMode() === 'simple';
   const visible = streaming ? stripPendingSymTail(message) : message;
-  const segments = splitCompanionTurn(simple ? stripMkxToFallback(visible) : visible, slots, streaming);
+  const segments = splitCompanionTurn(simple ? stripMkxToFallback(visible) : visible, streaming);
   let lastTextIdx = -1;
   for (const [i, segment] of segments.entries()) {
     if (segment.kind === 'text') lastTextIdx = i;
@@ -98,22 +49,9 @@ export function InterleavedTurnBody({
             />
           );
         }
-        if (seg.kind === 'mkx') {
-          return <MkxBlock key={`mkx:${idx}`} {...seg} streaming={Boolean(streaming && !seg.closed)} />;
-        }
-        const slot = byKey.get(seg.key);
-        if (!slot) return null;
-        if (slot.kind === 'mounts') return <TurnArtifacts key={slot.key} mounts={slot.mounts} apply={applySnapshot} live={live} />;
-        const safeMountId = `preview_${slot.preview.id.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80)}`;
-        return (
-          <div key={slot.key} className="turn-artifact turn-artifact--demo turn-artifact--streaming" aria-live="polite">
-            <ArtifactView
-              view={{ ...slot.preview.view, streamingState: slot.preview.view.streamingState ?? 'streaming' }}
-              mount={{ mountId: safeMountId, stateRev: 0 }} sessionId={sessionId} readOnly={false} onAction={() => {}}
-            />
-          </div>
-        );
+        return <MkxBlock key={`mkx:${idx}`} {...seg} streaming={Boolean(streaming && !seg.closed)} />;
       })}
+      {mounts.length > 0 && <TurnArtifacts mounts={[...mounts]} apply={applySnapshot} live={live} />}
       {fullSpokenText && <div className="companion-turn-audio"><SpeechReadAloudButton text={fullSpokenText} /></div>}
     </PageDocStateProvider>
   );
@@ -269,7 +207,7 @@ export function PendingThreadTurn({
           </div>
         )}
         <InterleavedTurnBody
-          message={chat.streamingReply ?? ''} mounts={pendingMounts} previews={chat.liveArtifactPreviews}
+          message={chat.streamingReply ?? ''} mounts={pendingMounts}
           streaming applySnapshot={chat.applySnapshot} live sessionId={chat.sessionId ?? undefined} onNavigate={onNavigate}
         />
       </article>

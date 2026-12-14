@@ -153,7 +153,10 @@ function bodyUnits(body: Body): SpeechUnit[] {
   }
   if (body.kind === 'image') return [{ text: body.alt.trim() ? `插图：${stripMkxToFallback(body.alt).trim()}。` : '这里有一张插图，请看一眼。' }];
   if (body.kind === 'list') return [{ text: '这里是一个列表，请按屏幕上的顺序阅读。' }];
-  if (body.kind === 'interaction') return [{ text: '互动实验：请跟着屏幕上的步骤动手试一遍。', stepIndex: 0 }];
+  if (body.kind === 'interaction') {
+    const fallback = body.view.fallback;
+    return [{ text: typeof fallback === 'string' ? stripMkxToFallback(fallback) : '这里有一张历史图解。' }];
+  }
   if (body.kind === 'reference') return [{ text: '这一段附有出处，可以在屏幕上展开核对。' }];
   return [{ text: '这里还有关联的题目或旧作，可以在屏幕上展开。' }];
 }
@@ -367,26 +370,4 @@ export class TextbookSpeechSession {
     this.stop();
     this.hooks.onError(speechFailureMessage(message));
   }
-}
-
-const canvasNonces = new WeakMap<Window, string>();
-
-export function trackCanvasSpeechSteps(): () => void {
-  const onMessage = (event: MessageEvent) => {
-    if (event.origin !== 'null' || !event.source) return;
-    const data = event.data as { type?: unknown; nonce?: unknown } | null;
-    if (!data || data.type !== 'mangekyo:ready' || typeof data.nonce !== 'string') return;
-    if (typeof (event.source as Window).postMessage === 'function') canvasNonces.set(event.source as Window, data.nonce);
-  };
-  window.addEventListener('message', onMessage);
-  return () => window.removeEventListener('message', onMessage);
-}
-
-export function syncCanvasSpeechStep(article: HTMLElement | null, stepIndex?: number): void {
-  if (!article || stepIndex === undefined) return;
-  const frame = article.querySelector<HTMLIFrameElement>('iframe.av-mc-frame');
-  const target = frame?.contentWindow;
-  const nonce = target ? canvasNonces.get(target) : undefined;
-  if (!target || !nonce) return;
-  target.postMessage({ type: 'mangekyo:state', nonce, state: { stepIndex, step: stepIndex } }, '*');
 }
