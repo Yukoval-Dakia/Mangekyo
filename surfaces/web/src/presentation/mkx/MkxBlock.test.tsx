@@ -358,6 +358,36 @@ it('MAN-365 intersects explicit drag bounds and locks only conflicting bindings'
   expect(store.getSnapshot('lesson').values).toMatchObject({ x: 12, y: 20, z: 7 });
 });
 
+it.each([['Tabs', 'Tab'], ['Stepper', 'Step']])('MAN-365 follows only the mounted %s controls', async (nav, option) => {
+  const branch = (value: string, lo: number, hi: number) => `<${option} value="${value}">` +
+    stage(`<Drag bind="x" bounds={[${lo},${hi}]}/>`) + `<Slider bind="y" min={${lo}} max={${hi}}/></${option}>`;
+  await diagram('<Slider bind="x" max={10}/>' + stage('<Drag bind="y"/>') +
+    `<${nav} active="right">${branch('left', 0, 4)}${branch('right', 5, 10)}</${nav}>`);
+  const ranges = () => [...mounted.container.querySelectorAll('input, .mkx-Drag')].map(e =>
+    [e.getAttribute('min') ?? e.getAttribute('aria-valuemin'), e.getAttribute('max') ?? e.getAttribute('aria-valuemax')]);
+  expect(ranges()).toEqual(Array(4).fill(['5', '10']));
+  await clickElement(find('button[aria-pressed="false"]'));
+  expect(ranges()).toEqual(Array(4).fill(['0', '4']));
+  await clickElement(find('button[aria-pressed="false"]'));
+  expect(ranges()).toEqual(Array(4).fill(['5', '10']));
+});
+
+it('MAN-365 recomputes bound navigation and excludes controls behind a prediction', async () => {
+  const store = await diagram('<State name="n" initial={0}/><Slider bind="x" max={20}/>' +
+    '<Tabs bind="n"><Tab>' + stage('<Drag bind="x" bounds={[1,8]}/>') + '</Tab>' +
+    '<Tab><PredictGate skippable>' + stage('<Drag bind="x" bounds={[9,14]}/>') + '</PredictGate></Tab></Tabs>');
+  const slider = find('input') as HTMLInputElement;
+  expect(slider.max).toBe('8');
+  await act(async () => store.setSymValue('lesson', 'n', 1));
+  expect(slider.max).toBe('20');
+  await clickElement(find('.mkx-PredictGate button'));
+  expect([slider.min, slider.max]).toEqual(['9', '14']);
+  await clickElement(find('button[aria-pressed="false"]'));
+  expect(slider.max).toBe('8');
+  await clickElement(find('button[aria-pressed="false"]'));
+  expect(slider.max).toBe('20');
+});
+
 it('MAN-365 preserves the slider step origin inside a narrower interval', async () => {
   const store = await diagram('<Slider bind="x" min={0.05} max={20} step={0.1}/>' +
     stage('<Drag bind="x" bounds={[8,12]}/><Drag bind="x" bounds={[1,2]} visible={0}/>'));

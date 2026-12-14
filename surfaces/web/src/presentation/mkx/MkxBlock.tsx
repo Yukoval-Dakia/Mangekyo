@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useMemo, useRef } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   SymRoleTone, InlineNode, MkxOptions, MkxElement, MkxNode, MkxMetadata, ArtifactVisualMode,
 } from '@mangekyo/contracts/presentation';
@@ -178,12 +178,19 @@ function Body({ model, scopeId, streaming, fallback, capture, simple }: BodyProp
     transition.apply(vars, next, ms);
   }
 
+  const [choices, setChoices] = useState(() => new Map<string, string>());
   const scene: Scene = {
-    repeats: new Map(), sliderRanges: new Map(), initialVars,
+    repeats: new Map(), branches: new Map(), sliderRanges: new Map(), initialVars,
     clocks, changeClock, stageTransition: numeric(model.stageTransition, vars), cancelTransition: transition.cancel,
     inline: model.inline, vars, values, symRoles, activeSym, setActiveSym, update, scopeId, streaming, fallback, capture, simple,
   };
-  planScene(model.doc.children, scene);
+  const mountedChoices = planScene(model.doc.children, scene, choices, (key, value) => {
+    setChoices(previous => new Map(previous).set(key, value));
+  });
+  // Preserve the local reset semantics of a prediction or nested tab when its parent unmounts.
+  useLayoutEffect(() => {
+    if (mountedChoices.size !== choices.size) setChoices(mountedChoices);
+  }, [choices, mountedChoices]);
   constrainSliders(model.doc.children, scene);
   return renderMkxChildren(model.doc, scene);
 }

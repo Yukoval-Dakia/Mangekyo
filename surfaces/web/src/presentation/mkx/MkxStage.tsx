@@ -128,7 +128,7 @@ export function constrainSliders(nodes: MkxNode[], root: Scene) {
         const { local } = stageSpace(node, vars);
         if (local.width > 0 && local.height > 0) visit(node.children, scene, local);
       } else if (!box) {
-        visit(node.children, scene);
+        visit(scene.branches.get(node)?.children ?? node.children, scene);
       } else if (node.tag === 'Axes') {
         const mapped = mathPlane(node, vars, box);
         if (mapped) visit(node.children, scene, box, matrix, mapped);

@@ -1,4 +1,4 @@
-import { Fragment, useState, type ReactNode } from 'react';
+import { Fragment, type ReactNode } from 'react';
 import type { MkxDocument, MkxElement, MkxNode } from '@mangekyo/contracts/presentation';
 import { MKX_LAYOUT_TAGS, parseMkxPreset, parseMkxSyms, stripInline } from '@mangekyo/presentation-runtime/mkx';
 import { Inline, InlineNotesOnly } from './Inline.tsx';
@@ -120,16 +120,14 @@ export function renderMkxChildren(node: MkxElement | MkxDocument, scene: Scene) 
 function Navigation({ node, scene }: NodeProps) {
   const { vars } = scene;
   const step = node.tag === 'Stepper';
-  const options = node.children.filter((n): n is MkxElement =>
-    n.kind === 'element' && n.tag === (step ? 'Step' : 'Tab') && shown(n, vars));
   const bind = raw(node.attrs.bind);
-  const [picked, pick] = useState<string>();
-  const values = options.map((n, i) => text(n.attrs.value, vars) || String(i));
-  const selected = bind in vars ? String(vars[bind]) : picked ?? text(node.attrs.active, vars);
-  const index = Math.max(0, values.indexOf(selected));
+  const branch = scene.branches.get(node);
+  if (!branch?.navigation) return null;
+  const { options, values, index } = branch.navigation;
+  const { pick } = branch;
   function select(i: number) {
-    pick(values[i]);
-    if (bind) scene.update({ [bind]: Number(values[i]) });
+    if (bind in vars) scene.update({ [bind]: Number(values[i]) });
+    else pick(values[i]!);
   }
   return <>
     <div className="mkx-choices" role="group" aria-label={step ? '步骤' : '切换视图'}>
@@ -156,13 +154,15 @@ function Navigation({ node, scene }: NodeProps) {
 }
 
 function Prediction({ node, scene }: NodeProps) {
-  const [open, setOpen] = useState(false);
+  const branch = scene.branches.get(node);
+  if (!branch) return null;
+  const reveal = () => branch.pick('open');
   return <>
     <strong>{renderMathRuns(text(node.attrs.prompt, scene.vars) || '先想一想，会发生什么？')}</strong>
-    {open ? <div>{renderMathRuns(text(node.attrs.reveal, scene.vars))}{renderMkxChildren(node, scene)}</div> :
+    {branch.revealed ? <div>{renderMathRuns(text(node.attrs.reveal, scene.vars))}{renderMkxChildren(node, scene)}</div> :
       <div className="mkx-choices">
-        <button type="button" onClick={() => setOpen(true)}>揭示</button>
-        <button type="button" onClick={() => setOpen(true)}>跳过</button>
+        <button type="button" onClick={reveal}>揭示</button>
+        <button type="button" onClick={reveal}>跳过</button>
       </div>}
   </>;
 }
