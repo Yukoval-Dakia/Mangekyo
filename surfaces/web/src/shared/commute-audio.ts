@@ -15,6 +15,7 @@ export const commuteBookmarksKey = (timeZone: string, generation: string) => `co
 
 export function settleBookmarks(items: CommuteBookmark[], queueId: string, result: BookmarkResult): CommuteBookmark[] {
   const pending = (b: CommuteBookmark) => b.queueId === queueId && b.persisted === 'queued';
+  if (!items.some(pending)) return items;
   return result === 'saved'
     ? items.map(b => pending(b) ? { ...b, persisted: 'saved' } : b)
     : items.filter(b => !pending(b));

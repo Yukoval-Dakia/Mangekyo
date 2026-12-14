@@ -2,6 +2,7 @@
 import { IDBFactory } from 'fake-indexeddb';
 import { act } from 'react';
 import { latestKey, subscribeDeletionWatermark, watermarkHeader } from '../deletion-watermark';
+import { beginBookmarkSave, removeBookmark, saveBookmark } from '../offline/commute-bookmarks';
 import { readGuardedValue } from '../offline/client-store';
 import { discardQueued, readOutboxSummary, synchronizeQueue } from '../offline-queue';
 import { cloudAudioPlayer } from '../shared/cloud-tts';
@@ -12,7 +13,7 @@ import { CloudTtsSettings } from '../CloudTtsSettings.tsx';
 import ttsSource from '../CloudTtsSettings.tsx?raw';
 import { EmptyIcebreaker } from '../onboarding/EmptyIcebreaker.tsx';
 import icebreakerSource from '../onboarding/EmptyIcebreaker.tsx?raw';
-import { commuteBookmarksKey, commuteClips, withoutPersonalReveal } from '../shared/commute-audio';
+import { commuteBookmarksKey, commuteClips, withoutPersonalReveal, type CommuteBookmark } from '../shared/commute-audio';
 import { ExamTaperSection } from './ExamTaperToday.tsx';
 import { resolveTodayAuthoringTarget, TodaySurface } from './TodaySurface.tsx';
 import type { ActiveRoom, TodayCandidate, TodayPlanV2 } from './today-types.ts';
@@ -429,7 +430,7 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
     await act(async () => { expect(await synchronizeQueue()).toMatchObject({ sent: 1 }); });
     expect(saves).toEqual(Array(5).fill(request));
     const chip = () => view.container.querySelector('.tv2-copilot-form .tv2-focus-chips button:last-child');
-    const cached = () => readGuardedValue(commuteBookmarksKey('UTC', '2'), '2');
+    const cached = () => readGuardedValue<CommuteBookmark[]>(commuteBookmarksKey('UTC', '2'), '2');
     const stale = { ...request, commute: { ...request.commute, basis: 'expired' } };
     await persistCommuteBookmark(segments[2]!, stale, true);
     await offline();
@@ -438,6 +439,7 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
     expect(chip()).toBeTruthy();
     expect(await cached()).toMatchObject([{ persisted: 'saved' }]);
     await clickElement(chip()!);
+    await vi.waitFor(() => expect(chip()).toBeNull());
     for (const reason of [403, 400, 503]) {
       status = 0;
       await clickElement(button);
@@ -449,10 +451,27 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
         if (reason === 503) await discardQueued(result.blocked!);
         else expect(result).toMatchObject({ sent: 0, failed: 1 });
       });
-      expect(chip()).toBeNull();
+      await vi.waitFor(() => expect(chip()).toBeNull());
       expect(await cached()).toEqual([]);
     }
-    await offline();
+    // MAN-411 并发存同名异期段，移除其中一段时不撤销笔记，另一段在线成功后不受旧队列拒绝影响。
+    const other = { ...request, requestId: 'commute_' + 'C'.repeat(26), commute: { ...request.commute, segmentId: 'next' } };
+    const next = (local: boolean) => persistCommuteBookmark({ ...segments[2]!, segmentId: 'next' }, other, local);
+    await act(async () => {
+      await Promise.all([offline(), next(true)]);
+      const items = (await cached())!;
+      expect(items.map(b => b.segmentId).sort()).toEqual(['next', 'third']);
+      const pending = await beginBookmarkSave(request), third = items.find(b => b.segmentId === 'third')!;
+      await removeBookmark('UTC', '2', third);
+      expect(await saveBookmark(request, { ...third, persisted: 'saved' }, pending)).toBe(false);
+      status = 200;
+      await next(false);
+      expect(await readOutboxSummary()).toMatchObject({ total: 2 });
+      status = 403;
+      expect(await synchronizeQueue()).toMatchObject({ failed: 2 });
+      expect(await cached()).toMatchObject([{ segmentId: 'next', persisted: 'saved' }]);
+      await offline();
+    });
     watermark = '3';
     expect(await synchronizeQueue()).toMatchObject({ sent: 0, removed: 1 });
     await expect(offline()).rejects.toThrow();
