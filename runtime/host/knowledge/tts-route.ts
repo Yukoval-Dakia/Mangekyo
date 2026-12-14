@@ -129,7 +129,7 @@ type SpeakOptions = Omit<SynthesisTransportOptions, 'signal'> & {
   readonly carePaused?: () => Promise<boolean>;
 };
 const audioTypes = { mp3: 'audio/mpeg', opus: 'audio/ogg', wav: 'audio/wav' } as const;
-const unconfiguredMessage = '尚未配置云端语音合成服务，请前往「我 → 设置」配置 OpenAI 兼容语音接口。';
+const unconfiguredMessage = '尚未开启语音朗读服务，请前往「我 → 偏好与隐私 → 模型配置」开启语音服务，现在可继续查看文字版。';
 const pcmMediaType = 'application/vnd.mangekyo.pcm-stream';
 const pcmAudioFormat = 'pcm16le;rate=24000;channels=1';
 let hostCarePaused: SpeakOptions['carePaused'];

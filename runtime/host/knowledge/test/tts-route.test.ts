@@ -176,7 +176,13 @@ describe('cloud TTS synthesis route', () => {
     await withServer(fetchImpl, async origin => {
       const missing = await speak(origin, { text: '你好' });
       expect(missing.status).toBe(503);
-      expect(await missing.json()).toMatchObject({ code: 'tts_unconfigured', error: '尚未配置云端语音合成服务，请前往「我 → 设置」配置 OpenAI 兼容语音接口。' });
+      const missingJson = await missing.json() as { error: string };
+      expect(missingJson).toMatchObject({
+        code: 'tts_unconfigured',
+        error: '尚未开启语音朗读服务，请前往「我 → 偏好与隐私 → 模型配置」开启语音服务，现在可继续查看文字版。',
+      });
+      expect(missingJson.error).not.toContain('我 → 设置');
+      expect(missingJson.error).not.toContain('OpenAI 兼容语音接口');
       expect(calls).toBe(0);
 
       process.env.MANGEKYO_TTS_BASE_URL = 'https://env-tts.example/v1';
