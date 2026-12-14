@@ -3,6 +3,7 @@ import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, setInputValue, type MountedHarness } from './__tests__/dom-harness.ts';
 import { EraseOriginal, ErasureProgress } from './erasure.tsx';
+import { FacultyDeskCard } from './me-v2/FacultyDeskCard.tsx';
 import { CompanionCorePane } from './shell/DeskLens.tsx';
 import { UnifiedCaptureSheet, type UnifiedCaptureResult } from './ui/UnifiedCaptureSheet.tsx';
 import type { Settings, StudyAttachment } from './api.ts';
@@ -34,6 +35,40 @@ beforeEach(() => {
   });
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+it('MAN-351 教研台仅在有学科包时显示默认收起的只读摘要', async () => {
+  const packs = [
+    { title: '浙江物化生', disciplines: ['物理', '化学', '生物'], rules: ['核对配平'], eventHookCount: 2,
+      calculatorAllowed: false, strictPrecision: true },
+    { title: '论文精读', disciplines: ['学术论文精读'], rules: ['回查证据'], eventHookCount: 1,
+      calculatorAllowed: true, strictPrecision: false },
+  ];
+  for (const activePacks of [undefined, [], packs]) {
+    reply = url => {
+      if (url.endsWith('/research/settings')) return json({ enabled: true, activePacks });
+      if (url.endsWith('/playbooks/effectiveness')) return json({ entries: [] });
+      if (url.endsWith('/faculty-drafts')) return json({ drafts: [] });
+      return json([]);
+    };
+    const view = await mountComponent(createElement(FacultyDeskCard));
+    const toggle = view.container.querySelector('.sd-packs button');
+    expect(view.container.textContent).toContain('自动整理 · 常规');
+    if (!activePacks?.length) {
+      expect(view.container.querySelector('.sd-packs')).toBeNull();
+      expect(view.container.textContent).not.toContain('当前启用的学科教研包');
+    } else {
+      expect(toggle?.textContent).toBe('当前启用的学科教研包：浙江物化生 · 论文精读');
+      expect(toggle?.getAttribute('aria-expanded')).toBe('false');
+      expect(view.container.textContent).not.toContain('核对配平');
+      await clickElement(toggle!);
+      const body = view.container.querySelector('.sd-packs [role="region"]')!;
+      expect(body.textContent).toMatch(/物理、化学、生物.*核对配平.*自动整理钩子 2 个.*禁用计算器.*严格核对有效数字/);
+      expect(body.textContent).toMatch(/学术论文精读.*回查证据.*自动整理钩子 1 个.*允许计算器/);
+      expect(body.querySelector('input, button, [role="switch"], [role="checkbox"]')).toBeNull();
+    }
+    await view.unmount();
+  }
+});
 
 const intakeReplies = (): void => {
   reply = (url, init) => {

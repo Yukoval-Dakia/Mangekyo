@@ -1,5 +1,6 @@
 import { schedule_agent_job, backgroundBlock, quietReason } from './schedule-agent-job.ts';
 import { extractJsonObject } from '@mangekyo/executor-agent-platform';
+import { summarizeActivePacks, type ActivePackSummary } from '@mangekyo/teaching/packs';
 import { generateResearchDraft, runResearchStage } from '@mangekyo/teaching/skills/research-draft-skill';
 import { startOrWakeCoordinator, withActivityProgressPulse } from '@mangekyo/temporal';
 import type { FactRevisionBasis } from '@mangekyo/kernel';
@@ -103,6 +104,7 @@ export function openResearch(
   carePause?: { paused: (tx: ReadTransaction, now?: number) => Promise<boolean> },
   facultySettings: {
     fallbackBudgetUsd?: number;
+    readActivePacks?: () => readonly ActivePackSummary[];
     loadProvider?: NonNullable<Parameters<typeof resolveAuthorizedProvider>[0]>['loadProvider'];
   } = {},
 ) {
@@ -145,6 +147,7 @@ export function openResearch(
     });
 
   const read = async () => {
+    const packs = facultySettings.readActivePacks?.() ?? summarizeActivePacks();
     const provider = await resolveAuthorizedProvider({ task: 'background', background: true, loadProvider: facultySettings.loadProvider });
     return host.snapshot(async tx => {
       const current = await settings(tx);
@@ -155,6 +158,7 @@ export function openResearch(
         pace: current?.pace ?? defaultResearchPace,
         retentionDays: current?.retentionDays ?? defaults.retentionDays,
         jitPrep: current?.jitPrep ?? defaults.jitPrep,
+        ...(packs.length > 0 && { activePacks: packs }),
         ...await readFacultyStatus(tx, current, facultySettings.fallbackBudgetUsd ?? 0, provider, Date.now()),
       };
     });

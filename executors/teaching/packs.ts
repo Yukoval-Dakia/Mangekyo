@@ -49,6 +49,13 @@ function unique(values: string[]) {
   if (new Set(values).size !== values.length) throw Error('Duplicate pack declaration');
 }
 
+function gradingPolicy(rubrics: Pack['rubrics']) {
+  return {
+    calculatorAllowed: !rubrics.some(r => r.calculatorAllowed === false),
+    strictPrecision: rubrics.some(r => Boolean(r.significantFiguresStrict)),
+  };
+}
+
 function discover(root: string, env: NodeJS.ProcessEnv) {
   if (lstatSync(root).isSymbolicLink()) throw Error('Pack symlink');
   const dirs = readdirSync(root, { withFileTypes: true }).filter(d => !d.name.startsWith('.'));
@@ -118,8 +125,7 @@ export function loadPacks(env: NodeJS.ProcessEnv) {
   if (Buffer.byteLength(guidance.join('\n')) > 32768) throw Error('Oversize pack guidance');
   return {
     packs, connectors, tools, recipes, presets, policy, numeric, previews,
-    calculatorAllowed: !rubrics.some(r => r.calculatorAllowed === false),
-    strictPrecision: rubrics.some(r => r.significantFiguresStrict),
+    ...gradingPolicy(rubrics),
     register(registry: SkillRegistry, scope: 'companion' | 'background', only?: string) {
       for (const skill of skills) {
         if (skill.scope !== scope || (only && skill.name !== only)) continue;
@@ -145,6 +151,67 @@ export function loadPacks(env: NodeJS.ProcessEnv) {
 
 // A single-learner host and its workers use the same administrator-selected discipline for their lifetime.
 export const activePacks = loadPacks(process.env);
+
+export type ActivePackSummary = Readonly<{
+  title: string;
+  disciplines: readonly string[];
+  rules: readonly string[];
+  eventHookCount: number;
+  calculatorAllowed: boolean;
+  strictPrecision: boolean;
+}>;
+
+const packTitles = new Map([
+  ['zj-gaokao-physics-chem-bio', '浙江物化生'], ['academic-paper-reading', '论文精读'],
+]);
+const disciplineLabels = new Map([
+  ['physics', '物理'], ['chemistry', '化学'], ['biology', '生物'], ['math', '数学'],
+  ['science', '科学'], ['research-reading', '学术论文精读'],
+]);
+
+export function summarizeActivePacks(catalog = activePacks): readonly ActivePackSummary[] {
+  const internalIds = catalog.packs.flatMap(pack => [
+    pack.id, ...pack.skills.map(s => s.liftId), ...pack.mcpTools.map(t => t.serverId),
+  ]).map(id => id.toLowerCase());
+
+  // Reject the whole field before shortening it, including identifiers from other active packs.
+  function displayText(raw = '') {
+    const text = raw.trim().replace(/\s+/g, ' ');
+    const key = text.normalize('NFKC').toLowerCase();
+    if (/[\\/\p{Cf}]|mangekyo-pack\.yaml|mangekyo_pack|[a-f0-9]{64}|digest|serverid|liftid|pack\.id/u.test(key)) return '';
+    if (internalIds.some(id => key.includes(id))) return '';
+    return text;
+  }
+
+  return catalog.packs.map(pack => {
+    const labels = pack.disciplines.filter(label => label !== pack.id).map(label =>
+      disciplineLabels.get(label) ?? (/^\p{Script=Han}+$/u.test(label) ? displayText(label) : ''),
+    );
+    const disciplines = [...new Set(labels.filter(Boolean))];
+    const skillTitle = displayText(pack.skills[0]?.document.frontmatter.title);
+    const shortTitle = skillTitle.length <= 40 && !/^[a-z0-9]+(?:[-_][a-z0-9]+)+$/i.test(skillTitle) ? skillTitle : '';
+    const title = packTitles.get(pack.id) ?? (shortTitle || disciplines.slice(0, 3).join('、') || '学科教研包');
+    const policy = gradingPolicy(pack.rubrics);
+
+    // Give each rubric a turn before taking a second check from the same one.
+    const candidates = [
+      ...pack.rubrics.map(r => r.checks[0]), ...pack.rubrics.flatMap(r => r.checks.slice(1)),
+      ...pack.skills.filter(s => s.scope === 'companion').map(s => s.document.frontmatter.description),
+    ];
+    const rules = new Set<string>();
+    for (const candidate of candidates) {
+      const text = displayText(candidate?.replace(/^@(?:check|unknown) /, ''));
+      const clause = text.split(/[，。；]/, 1)[0]?.trim();
+      if (clause && clause.length <= 40) rules.add(clause);
+      if (rules.size === 3) break;
+    }
+    const summary = [...rules];
+    if (policy.strictPrecision && !summary.some(rule => rule.includes('有效数字'))) {
+      summary.splice(2, 1, '严格核对有效数字');
+    }
+    return { title, disciplines, rules: summary, eventHookCount: pack.eventHooks.length, ...policy };
+  });
+}
 
 export function gradingParameters(evaluator: string, raw: Record<string, unknown>, catalog = activePacks) {
   let parameters = raw;
