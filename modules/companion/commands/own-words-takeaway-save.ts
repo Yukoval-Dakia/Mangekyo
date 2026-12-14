@@ -1,8 +1,11 @@
+import { claimType } from '../views/claim.ts';
 import { defineCommand } from '@mangekyo/kernel';
 import { assetType, parseAsset } from '@mangekyo/module-content/views/asset-contract';
-import { storagePurpose } from '../views/library-values.ts';
-import { ownWordsClaim, ownWordsClaimType, saveOwnWordsTakeawayCommand, saveOwnWordsTakeawayInput } from '../views/takeaway-values.ts';
-import { sameWorkbookJson, workbookAttempt, workbookPaper, workbookPaperType } from '../views/workbook-values.ts';
+import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
+import { ownWordsClaim, saveOwnWordsTakeawayCommand, saveOwnWordsTakeawayInput } from '@mangekyo/module-activity/views/takeaway-values';
+import {
+  sameWorkbookJson, workbookAttempt, workbookPaper, workbookPaperType,
+} from '@mangekyo/module-activity/views/workbook-values';
 
 export default defineCommand({
   type: saveOwnWordsTakeawayCommand, destructive: false, schema: { parse: saveOwnWordsTakeawayInput },
@@ -25,7 +28,7 @@ export default defineCommand({
       }
     }
     return [{
-      kind: 'create', id, factType: ownWordsClaimType,
+      kind: 'create', id, factType: claimType, sticky: true,
       data: ownWordsClaim(binding, concept, attemptFact.accessEpoch), purpose: [storagePurpose],
     }];
   },

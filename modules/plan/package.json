@@ -30,7 +30,6 @@
     "./views/knowledge-traversal": "./views/knowledge-traversal.ts",
     "./views/maintenance-policy": "./views/maintenance-policy.ts",
     "./views/metacognitive-patterns": "./views/metacognitive-patterns.ts",
-    "./views/micro-drill": "./views/micro-drill.ts",
     "./views/near-miss-pool": "./views/near-miss-pool.ts",
     "./views/node-practice": "./views/node-practice.ts",
     "./views/offline-deliverables": "./views/offline-deliverables.ts",

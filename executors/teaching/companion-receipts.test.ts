@@ -52,7 +52,6 @@ it.each([
       caseId: 'companion', agentVersion: 2, workspaceRevision: 'w', answer,
       sessionId: slotKey, model: settings.model, baseUrl: settings.baseUrl,
     },
-    ridingLesson: { title: '', distanceKm: 0, movingMinutes: 0, stoppedMinutes: 0 }, averageSpeed: () => 0,
     onProgress: async () => {}, runEffect: deps.runEffect,
   }, {
     ...ports,
@@ -198,7 +197,6 @@ it('MAN-299 挂起前暂存的 save_belief 与嘱托草案在续跑后完整提�
         caseId: 'companion', agentVersion: 2, workspaceRevision: 'w', answer,
         sessionId: slotKey, model: settings.model, baseUrl: settings.baseUrl,
       },
-      ridingLesson: { title: '', distanceKm: 0, movingMinutes: 0, stoppedMinutes: 0 }, averageSpeed: () => 0,
       onProgress: async () => {}, runEffect: deps.runEffect,
     }, {
       ...ports,

@@ -3,7 +3,8 @@ import {
   type FactId, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import type { ConceptEvidenceRow } from '@mangekyo/module-activity/views/concept-evidence';
-import { isOwnWordsClaim, ownWordsClaimType } from '@mangekyo/module-activity/views/takeaway-values';
+import { currentTakeaways } from '@mangekyo/module-companion/views/memory-claims';
+import { isOwnWordsClaim } from '@mangekyo/module-activity/views/takeaway-values';
 import { catchUnavailable, memoAsync, optionalRecord } from '@mangekyo/module-activity/views/validation';
 import { readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
 import { workbookAttempt, WorkbookSourceMismatch } from '@mangekyo/module-activity/views/workbook-values';
@@ -103,7 +104,8 @@ export async function readOwnWordsPin(value: unknown, open: Open) {
   const current = await Promise.all(basis.map(async ref => matchesRef(await open(ref.id), ref)));
   if (!current.every(Boolean)) return;
   return {
-    conceptId: scope.object, text: claim.text, ...(typeof claim.savedAt === 'string' ? { recordedAt: claim.savedAt } : {}),
+    conceptId: scope.object !== basis.at(-1)?.id ? scope.object : undefined, text: claim.text,
+    ...(typeof claim.savedAt === 'string' ? { recordedAt: claim.savedAt } : {}),
   };
 }
 
@@ -112,12 +114,12 @@ async function readExtras(tx: ReadTransaction, open: Open, asOf: string) {
   const playbooks: Array<NonNullable<AnthologyInput['playbooks']>[number]> = [];
   const notes: Array<NonNullable<AnthologyInput['notes']>[number]> = [];
   const rows = await listLiveFactRows(tx, {
-    types: [ownWordsClaimType, playbookType, learnerPreferenceType], order: 'changed_desc', purpose: 'teaching',
+    types: [playbookType, learnerPreferenceType], order: 'changed_desc', purpose: 'teaching',
   });
-  for (const row of rows) {
+  for (const row of [...rows, ...await currentTakeaways(tx, 'teaching')]) {
     const fact = await open(row.id);
     if (!fact) continue;
-    if (fact.type === ownWordsClaimType) {
+    if (isOwnWordsClaim(fact.value)) {
       const pin = await readOwnWordsPin(fact.value, open);
       if (typeof pin?.conceptId === 'string') pins.push({ conceptId: pin.conceptId, text: pin.text });
     } else if (fact.type === playbookType) {

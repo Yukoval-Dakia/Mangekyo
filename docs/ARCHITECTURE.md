@@ -282,7 +282,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 教研编排 | `runtime/host/research/{faculty-orchestrator,faculty-artifacts}.ts` | 教研团编排、留稿与盲审，执行复用第 3 项 | |
 | 对话留白 | `packages/contracts/index.ts`（`DIALOGUE_PACING`） | Web 与学习者视图共用书写判定，宿主复用删改与卡题阈值 | 禁止各层重复定义阈值 |
 | 同伴节拍 | `runtime/host/core/{dialogue-pacing,silent-action-effects}.ts` | 同伴节拍、安全回退与静默维护回执 | |
-| 备课 | `runtime/host/knowledge/classroom-prep.ts`、`modules/activity/views/classroom-handout.ts` | 首课短提示、常规备课，今天和课堂共用讲义来源与就绪状态 | |
+| 备课 | `executors/teaching/skills-md/classroom-prep/SKILL.md`、`runtime/host/knowledge/classroom-prep.ts`、`modules/activity/views/classroom-handout.ts` | 首课短提示、常规备课，今天和课堂共用讲义来源与就绪状态 | |
 | 课堂 | `runtime/host/classroom-workbook/{classroom-start,classroom,exam-pacing-strategy,stuck-reorientation}.ts` | 开课装配、考期配速与卡壳改道 | |
 | 讲义换稿 | `modules/activity/commands/write-classroom.ts` | 重备复核外发授权并按独立请求去重，校验课堂版本后原子换稿，保留作答与学习记录。课堂内联题与讲义冻结同事务记录 activity.interactiveCheck | assisted，不创建正式试卷作答 |
 | 微验 | `runtime/host/companion/{metacognitive-evidence,interactions}.ts` | 已授权自评与独立作答提供线索，ask_learner 负责暂停和恢复 | |
@@ -316,7 +316,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 评阅契约 | `modules/content/views/assessment.ts` | 发布与结果共用的严格字段、修订引用及 JSON 校验 | |
 | 结果封套 | `modules/activity/views/assessment-values.ts` | 消费评阅结果 | 禁止重复判分 |
 | 代码判分 | `modules/activity/views/{code-sandbox-assessment,workbook-assessment-values}.ts` | `code-test-suite` 与 `traceFrames[]` | |
-| 断句 | `modules/companion/views/sentence-break-assessment.ts` | 断句判定 | |
+| 断句 | `modules/content/views/sentence-break-assessment.ts`、`modules/activity/views/sentence-break-publication.ts` | 断句判定与发布核验 | |
 | 考前减负 | `surfaces/web/src/today-v2/{ExamTaperCard,ExamTaperToday,WorryDumpPad}.tsx` | 考前 72h 与 D06 瞬时杂念卸载笺 | 禁止倒计时、排名或分数焦虑 |
 | 今天排程 | `modules/plan/derivers/today/schedule.ts` | 今天排程及明早预演 | 禁止在 ExamTaperCard 重造独立口袋卡或私有播放器 |
 | 评估回执 | `runtime/host/core/workbook-assessment-read.ts` | 评估回执与沿用 | |
@@ -370,7 +370,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 - **活教材边注与复学（MAN-152）**　`runtime/host/knowledge/textbook-reflections.ts` 在教学授权内重开原始订正、同伴追问及概念关联。
   `modules/content/views/textbook-classroom-patch.ts` 每页最多展示两条静默 L2 原话，教材修订仅记录来源版本、授权代次与本人决定。
   `modules/plan/views/exam-pacing-and-reentry.ts` 复用稳固概念与回温排序，今天仅携带两分钟教材定位，不缓存原话。
-- **首日微课（MAN-252、MAN-270）**　直开与备课共用 `modules/activity/views/classroom.ts` 的首课判定、提示词与讲义裁剪。两条路径经 `runtime/host/knowledge/classroom-prep.ts` 编排，后台巡航沿用 `runtime/host/core/faculty-model-budget.ts` 的预算限制。直开经 `runtime/host/core/endpoint-kit.ts` 的已确认调用在发送前复核所选材料。课堂事实保存讲义、步骤、首课标记和首次结课时间。
+- **首日微课（MAN-252、MAN-270）**　直开与备课共用 `modules/activity/views/classroom.ts` 的首课判定与讲义裁剪，备课提示词由 `executors/teaching/skills-md/classroom-prep/SKILL.md` 提供。两条路径经 `runtime/host/knowledge/classroom-prep.ts` 编排，后台巡航沿用 `runtime/host/core/faculty-model-budget.ts` 的预算限制。直开经 `runtime/host/core/endpoint-kit.ts` 的已确认调用在发送前复核所选材料。课堂事实保存讲义、步骤和首次结课时间。首课提示从可读课堂顺序、时长与讲义来源推断，不写入课堂事实。
   `runtime/host/knowledge/classroom-authority.ts` 复核课堂、原始回合与教学依据。`modules/plan/views/today-extras.ts` 仅在本地次日投影「明天验一验」，不写计划规则或离线缓存。
 - **推导复盘与单步修补**　`modules/activity/views/{workbook-operations,workbook-derivation,derivation-ecf}.ts` 仅对可订正的冻结作答投影首个分岔点。缺少逐步依据时提示从结论核对，未核验步骤保持未知。`runtime/host/classroom-workbook/workbook.ts` 复用订正命令，修补仅属 `assisted_weak`，不改写原作答。
 - **原件断点续读（MAN-169）**　`surfaces/web/src/workbook-v2/reading-passage.ts` 提供段锚点，原件阅读态离开时经 `/api/materials/:id/reading-position` 保存一次位置。

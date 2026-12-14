@@ -182,7 +182,8 @@ it.each(['model', 'unconfigured', 'unavailable', 'failed'])('MAN-270 direct firs
       const path = [root, body.id].join('/');
       expect((await api('GET', path)).body.steps).toEqual(body.steps);
       const stored = await studioHost(db).snapshot(tx => teachingRead(tx).fact(body.id, { mode: 'following' }));
-      expect(stored.value).toMatchObject({ steps: body.steps, isDay1FirstLesson: true });
+      expect(stored.value).toMatchObject({ steps: body.steps });
+      expect(stored.value).not.toHaveProperty('isDay1FirstLesson');
       expect(stored.value).not.toHaveProperty('pending');
       const submitted = await api('POST', [path, 'blocks', ids[1], 'submit'].join('/'), {
         requestId: 'man270-answer', answer: '2 m/s',

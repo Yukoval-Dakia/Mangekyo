@@ -10,7 +10,7 @@ import {
   type WorkbookRubricAssessmentView, type WorkbookSourceView, type WorkbookSummary,
 } from './workbook-values.ts';
 
-export { formalDiagnosisSummary, ridingReview, workbookDiagnosisView, type DiagnosisValue, type ReviewEntry, type WorkbookDiagnosisContext } from './workbook.ts';
+export { formalDiagnosisSummary, workbookDiagnosisView, type DiagnosisValue, type ReviewEntry, type WorkbookDiagnosisContext } from './workbook.ts';
 
 export async function readWorkbookAttempts(
   tx: ActivityEvidenceReadScope, read: ReadContext, unavailable: (error: unknown) => boolean, paperId?: FactId, limit?: number,

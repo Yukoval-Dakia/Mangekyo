@@ -44,11 +44,14 @@ import {
   buildSavedEdgeRef, projectConfirmedRelationState, resolveOpenedRelationInputs
 } from '@mangekyo/module-content/views/workspace-slice';
 import cognitiveRebuttalFact from '@mangekyo/module-learner/facts/cognitive-rebuttal';
+import vocabEncounter from '@mangekyo/module-learner/facts/vocab-encounter';
 import { cognitiveRebuttalType } from '@mangekyo/module-learner/views/cognitive-rebuttal-values';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
 import { ERROR_STAGE_META, normalizeWeaknessStatus } from '@mangekyo/module-learner/views/mastery';
 import { competingIntuition } from '@mangekyo/module-learner/views/misconception';
-import { projectVocabSchedule, readVocabPracticeWords, readVocabScheduleEvidence } from '@mangekyo/module-learner/views/memorize-read';
+import {
+  countStabilizedDripEncounters, projectVocabSchedule, readVocabPracticeWords, readVocabScheduleEvidence,
+} from '@mangekyo/module-learner/views/memorize-read';
 import { collectGraphConceptSources, collectSingleConceptFaultWitnesses } from '@mangekyo/module-learner/views/record-flow';
 import type { CognitionOutput } from '@mangekyo/module-learner/views/retention';
 import { readWorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
@@ -87,9 +90,6 @@ import {
   projectTodayCandidates, todayDuration, type PlanCandidate, type TodayInput, type TodayPlan,
 } from '@mangekyo/module-plan/views/today';
 import { integer } from '@mangekyo/module-plan/views/validation';
-import {
-  countStabilizedMicrocardsByDrip, parseMicroDrillStudyRecord, type MicroDrillProgressRecord,
-} from '@mangekyo/module-plan/views/micro-drill';
 import { projectVocabDeckPractice } from '@mangekyo/module-plan/views/vocab-deck-practice';
 import { projectVocabRehearsal } from '@mangekyo/module-plan/views/vocab-rehearsal';
 import { buildSteadyStateNote, type SteadyStateConcept } from '@mangekyo/module-plan/views/transfer-bridge';
@@ -145,6 +145,7 @@ function recordRollingAttempt(
 ) {
   row.active = true;
   row.lateNight ||= isLateNightInstant(submittedAt, timeZone);
+  if (fact.type === vocabEncounter.type) return;
   if (fact.type !== workbookAttemptType) {
     const text = (fact.value as { text?: unknown }).text;
     row.emptySession ||= typeof text !== 'string' || !text.trim();
@@ -330,7 +331,7 @@ export function openOrganizer(
     const day = dayOf(restSettings.now);
     const previousDay = new Date(Date.parse(`${day}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
     const pendingFacts: FactSnapshot[] = [];
-    const microRecords: MicroDrillProgressRecord[] = [];
+    const microcards: ReturnType<typeof vocabEncounter.schema.parse>[] = [];
     const weekTraces: FirstWeekTrace[] = [];
     const weekPainPoints: FirstWeekTrace[] = [];
     const weekTraceFactIds = new Map<string, FactId>();
@@ -354,14 +355,7 @@ export function openOrganizer(
     }
 
     function recordCompletion(fact: FactSnapshot) {
-      const micro = fact.type === studyRecordType && typeof (fact.value as { text?: unknown }).text === 'string'
-        ? parseMicroDrillStudyRecord((fact.value as { text: string }).text)
-        : null;
-      const microRecordedAt = micro?.recordedAt ? tryOr(() => new Date(micro.recordedAt!).toISOString()) : undefined;
-      if (micro?.kind === 'strategy_selection' && microRecordedAt && isTeaching(fact) &&
-        fact.ref.id === stableId('strategy-answer', micro.taskId.slice('strategy:'.length), '0') &&
-        microRecordedAt > (lastInterleavedAt ?? '')) lastInterleavedAt = microRecordedAt;
-      const submittedAt = factSubmittedAt(fact.value) ?? microRecordedAt;
+      const submittedAt = factSubmittedAt(fact.value);
       const submittedDay = submittedAt && dayOf(submittedAt);
       if (tomorrowTarget && submittedDay === tomorrowTarget.day)
         tomorrowCompleted.add(todayCompletion(fact, tomorrowTarget.day, dayOf));
@@ -373,23 +367,7 @@ export function openOrganizer(
         if (row) recordRollingAttempt(row, fact, submittedAt, restSettings.timeZone);
       }
       if (fact.type === workbookAttemptType) attemptsById.set(fact.ref.id, fact);
-      const parsed = collectTrackCompletionFromFact(lastCompletedByTrack, fact.type, fact.value, dayOf);
-      if (parsed) {
-        microRecords.push(parsed);
-        if (isTeaching(fact) && (!parsed.conceptId || !held.has(parsed.conceptId))) {
-          const traceId = `${fact.ref.id}:${parsed.taskId}`;
-          weekTraceFactIds.set(traceId, fact.ref.id);
-          weekTraces.push({
-            id: traceId,
-            at: parsed.recordedAt ?? `${parsed.day}T12:00:00.000Z`,
-            title: parsed.taskId,
-            ...(parsed.conceptId ? { conceptId: parsed.conceptId } : {}),
-            ...(parsed.outcome === 'unknown' ? {} : { outcome: parsed.outcome }),
-            format: parsed.kind === 'sensory_anchor' ? 'visual' : parsed.kind === 'dual_source' ? 'reading' : 'practice',
-            purpose: fact.purpose,
-          });
-        }
-      }
+      collectTrackCompletionFromFact(lastCompletedByTrack, fact.type, fact.value, dayOf);
       if (!submittedAt || submittedDay !== previousDay) return;
       const title = fact.type === workbookAttemptType
         ? (fact.value as { paper?: { title?: unknown } }).paper?.title : (fact.value as { title?: unknown }).title;
@@ -481,6 +459,25 @@ export function openOrganizer(
       for await (const fact of readFactCollection(tx, host.read(tx, purpose), [studyRecordType])) {
         if (!seenStudyRecords.has(fact.ref.id) && !isCuriosityIsolated(fact)) recordCompletion(fact);
       }
+      if (!offline) for await (const fact of readFactCollection(tx, host.read(tx, purpose), [vocabEncounter.type])) {
+        if (isCuriosityIsolated(fact) || held.has(fact.ref.id)) continue;
+        const card = tryOr(() => vocabEncounter.schema.parse(fact.value));
+        if (!card?.dripId || (card.conceptId && held.has(card.conceptId))) continue;
+        const { conceptId, signal } = card;
+        const at = tryOr(() => new Date(card.createdAt).toISOString());
+        if (!at) continue;
+        const outcome = signal.outcome !== 'correct' ? 'incorrect' : signal.hintUsed ? 'partial' : 'correct';
+        microcards.push({ ...card, createdAt: at });
+        if (at > (latestActivityAt ?? '')) latestActivityAt = at;
+        if (card.day > (lastCompletedByTrack.memory ?? '')) lastCompletedByTrack.memory = card.day;
+        const row = rollingDay(dayOf(at));
+        if (row) recordRollingAttempt(row, fact, at, restSettings.timeZone);
+        const id = fact.ref.id;
+        weekTraceFactIds.set(id, id);
+        weekTraces.push({
+          id, at, title: card.key, ...(conceptId ? { conceptId } : {}), outcome, format: 'practice', purpose: fact.purpose,
+        });
+      }
       for (const { materialId, authorized } of sealed) collectExamReturn(returnReceipts, materials.get(materialId), authorized);
     }
 
@@ -512,7 +509,7 @@ export function openOrganizer(
         });
       }
       if (pendingByAttempt.size) {
-        const stabilized = countStabilizedMicrocardsByDrip(microRecords);
+        const stabilized = countStabilizedDripEncounters(microcards);
         faultMicrocardDrips = projectFaultMicrocardDrips(
           collectSingleConceptFaultWitnesses(flowSnap, pendingByAttempt)
             .filter(w => !held.has(w.attemptId) && !held.has(w.conceptId)).map(w => ({

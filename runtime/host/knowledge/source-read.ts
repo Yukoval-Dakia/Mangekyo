@@ -43,6 +43,9 @@ import {
   type SourceRefV1,
 } from '@mangekyo/module-activity/views/source-values';
 import { studyTurn, studyTurnType } from '@mangekyo/module-activity/views/turn-values';
+import { isOwnWordsClaim } from '@mangekyo/module-activity/views/takeaway-values';
+import { claimType } from '@mangekyo/module-companion/views/claim';
+import { checkMemoryClaimsCurrent } from '@mangekyo/module-companion/views/memory-claims';
 import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import {
   sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType,
@@ -152,13 +155,14 @@ const sourceReader = (readers: ReturnType<typeof snapshotFactReaders>, access: S
 const readPinned = (reader: SourceReader, ref: SourceFactRef) =>
   reader.fact(factId(ref.id), { mode: 'pinned', rev: ref.rev as Revision });
 const questionAnchor = (anchor: SourceAnchorV1) => anchor.kind === 'question' && anchor.itemId === 'question';
-const acceptsRoot = (type: string, access: SourceAccess, ref?: SourceRefV1) =>
+const acceptsRoot = ({ type, value }: FactSnapshot, access: SourceAccess, ref?: SourceRefV1) =>
   (!access.rootType || type === access.rootType) && (!ref || type === ref.fact.type) &&
-  (type === assetType || type === intakeFactType || type === textbookPageType || workspaceShareableTypes.includes(type));
+  (type === assetType || type === intakeFactType || type === textbookPageType || workspaceShareableTypes.includes(type) ||
+    (type === claimType && isOwnWordsClaim(value)));
 
 async function validOriginal(reader: SourceReader, ref: SourceRefV1, access: SourceAccess): Promise<boolean> {
   const original = await readPinned(reader, ref.fact);
-  if (!acceptsRoot(original.type, access, ref)) return false;
+  if (!acceptsRoot(original, access, ref)) return false;
   const { anchor, textFact } = ref;
   if (textFact) {
     const text = await readPinned(reader, textFact);
@@ -280,7 +284,8 @@ async function resolveSourceInner(
       return visited.fact;
     }
     const root = !path.size && sourceId === id;
-    if (root && !acceptsRoot(fact.type, access, reference)) return;
+    if (root && !acceptsRoot(fact, access, reference)) return;
+    if (fact.type === claimType && !(await checkMemoryClaimsCurrent(tx, [fact.ref.id]))) return;
     path.add(key);
     if (!(await visitBasis(fact, root))) return;
     path.delete(key);

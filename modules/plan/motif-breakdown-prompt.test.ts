@@ -33,9 +33,9 @@ describe('MAN-151 active analogy-breakdown co-creation projection', () => {
     expect(first?.edgeId).toBe('e-ok');
     expect(first?.skeletonLine).toContain('指数趋近稳态');
     expect(first?.inviteLine).toContain('反例');
-    expect(first?.prompt).toContain('boundary-probe');
-    expect(first?.prompt).toContain('不打分');
-    expect(first?.prompt).toContain('生理存在激素饱和阈值');
+    expect(first?.prompt).toContain('拆类比边界');
+    expect(first?.prompt).not.toContain('失效参考');
+    expect(first?.prompt).not.toContain('生理存在激素饱和阈值');
     expect(selectMotifBreakdownPrompt(projection.motifs, 'empty', 0)).toBeNull();
     expect(selectMotifBreakdownPrompt(projection.motifs, 'bio', 1)).toBeNull();
     expect(selectMotifBreakdownPrompt(projection.motifs, 'phy', 2)).toBeNull();
@@ -70,7 +70,7 @@ describe('MAN-151 active analogy-breakdown co-creation projection', () => {
     const first = node('a', '数列');
     expect(groundedMotifPairs([first, node('b', '数列')], [edge])).toEqual([]);
     const pairs = groundedMotifPairs([first, node('b', '函数')], [edge]);
-    expect(selectMotifBreakdownPrompt(pairs, 'b', 0)?.prompt).toContain('离散不连续');
+    expect(selectMotifBreakdownPrompt(pairs, 'b', 0)?.prompt).toContain('递增');
   });
 
   it('never propagates FIRe mastery credit across shares_motif edges', () => {

@@ -138,8 +138,7 @@ function runTurn(jit: boolean, revoke?: 'before' | 'after') {
   const ports = stubCompanionPorts();
   const feedback = executeCompanionTurn({
     ...shared, slotKey, slotType, runEffect, mcpServers: [], memoryTurn: slotKey,
-    ridingLesson: { title: '', distanceKm: 0, movingMinutes: 0, stoppedMinutes: 0 },
-    averageSpeed: unused, onProgress: async () => {},
+    onProgress: async () => {},
   }, {
     ...ports,
     getJitCounter: () => counter,

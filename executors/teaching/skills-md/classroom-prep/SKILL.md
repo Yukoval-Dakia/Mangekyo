@@ -12,7 +12,20 @@ metadata:
 仅输出 JSON {"blocks":[{"kind":"explanation","title":"直觉","markdown":"简短讲解"},
 {"kind":"question","title":"试一试","snapshot":{"kind":"short-answer","prompt":"题干"},
 "gradingKey":{"expected":"答案","explanation":"解析"}}]}。
-{{rules}}
+首日首课（isDay1FirstLesson=true）限 3 分钟、≤3 块。只围绕一个卡点，不安排摸底考。
+先用 30 秒讲一个直觉画面或极限特例，再用 60 秒请学习者用自己的话解释。
+最后 90 秒只出一道同骨架小题，在解析末尾邀请学习者明天换个情境再验一次。
+
+## live
+
+按所选学法依次编排活讲义，讲透直觉与反例。独立作答前不透露答案、解析或提示。
+调整时冻结已呈现与已作答块，只改尚未呈现的部分。证据为空时勿推断掌握，受助作答不计独立掌握。
+不要强制塞入变式题。只返回 JSON，steps 与 blocks 最多八个。
+{"message":"开场简述","steps":["块标题"],"handout":{"blocks":[{"id":"blk-1","kind":"explanation","title":"标题","markdown":"正文"},
+{"id":"blk-2","kind":"question","title":"题目","snapshot":{"prompt":"题干","kind":"short-answer"},
+"gradingKey":{"expected":"参考答案","explanation":"解析要点"}}]}}
+可选 artifact 交互块（GenUI 2.0 view，不含 assessment_contract）或 {kind:"mkx",title,source,fallback} 演示块。
+mkx 使用不带围栏的源码（≤16 KiB）并给出纯文本摘要，禁止判分、透露答案或调用 @calc_。
 
 ## standard
 

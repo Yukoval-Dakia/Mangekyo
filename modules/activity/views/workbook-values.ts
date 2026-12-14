@@ -98,7 +98,8 @@ type WorkbookAttemptShared = WorkbookAttemptMeta & {
 };
 export type WorkbookAttempt = WorkbookAttemptShared & {
   gradingVersion: string; paper: WorkbookPaper; answers: Record<string, WorkbookAnswer>;
-  basis?: readonly FactRevisionBasis[]; feedback: WorkbookAttemptFeedback[]; preSubmitRevised?: true;
+  basis?: readonly FactRevisionBasis[]; feedback: WorkbookAttemptFeedback[];
+  process?: readonly { kind: 'revision'; itemId: string }[];
 };
 export type WorkbookAttemptRequest = WorkbookAttemptShared & {
   answers: Record<string, string | readonly Json[] | null>;
@@ -139,7 +140,7 @@ export type WorkbookAttemptView = WorkbookAttemptMeta & {
   id: string; rev?: Revision; correctionItemIds?: string[]; correctedItemIds?: string[];
   corrections?: Record<string, WorkbookCorrectionSummary>; gradingVersion: string;
   answers: Record<string, WorkbookAnswer>; questionAttachments?: WorkbookQuestionAttachmentViews; feedback: WorkbookAttemptFeedback[];
-  assessments: WorkbookRubricAssessmentView[]; correctCount: number; total: number; preSubmitRevised?: true;
+  assessments: WorkbookRubricAssessmentView[]; correctCount: number; total: number; process?: WorkbookAttempt['process'];
 };
 export type WorkbookAssessmentVerdict = (typeof assessmentVerdicts)[number];
 export type WorkbookErrorStage = AssessmentErrorStage;

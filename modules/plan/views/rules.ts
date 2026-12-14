@@ -12,7 +12,7 @@ export type PlanRule =
   | { kind: 'progress'; topic: string; stage: 'current' | 'preview' }
   | { kind: 'window'; weekday: number | null; start: number; end: number }
   | { kind: 'daily_budget'; minutes: number }
-  | { kind: 'exception' | 'rest'; date: string }
+  | { kind: 'rest' | 'roam' | 'standard_rhythm'; date: string }
   | { kind: 'rest_weekday'; weekday: number }
   | { kind: 'session'; date: string; expiresAt: string; minutes: number; condition: 'time' | 'tired' | 'anxious' }
   | { kind: 'lock'; date: string; activityId: string; warmup?: WarmupLock }
@@ -21,8 +21,6 @@ export type PlanRule =
   | { kind: 'campaign'; campaign: Campaign }
   | { kind: 'recipe'; recipe: SubjectTrackRecipe }
   | { kind: 'drip_revoke'; dripId: string; conceptId: string }
-  | { kind: 'roam'; date: string }
-  | { kind: 'standard_rhythm'; date: string }
   | { kind: 'storm'; date: string; until: string; note: string; severity: 'overload' | 'missed_class' };
 
 export function savedRecipe(rules: readonly PlanRule[]) {

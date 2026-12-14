@@ -33,7 +33,7 @@ import { defaultRetentionMethod } from '@mangekyo/module-learner/views/retention
 import {
   artifactAssessmentSlot, createDefaultWorkbookAssessmentHost,
   defaultReadArtifactAssessmentWitness, executeArtifactAssessment, openCapturePapers, openClassrooms,
-  openLibrary, openMemorize, openPractice, openPracticeAdmission, openShadowAudio, openTakeaway,
+  openLibrary, openMemorize, openPracticeAdmission, openShadowAudio, openTakeaway,
   openWorkbook, openWorkbookAssessment, w3RoutePack, w5RoutePack, workbookAssessmentSlot, workbookBacktrace,
   workbookRubricAssessmentSlot,
   type ReadArtifactAssessmentWitness, type WorkbookAssessmentHost,
@@ -386,7 +386,7 @@ async function openWeb() {
     playbooks: openPlaybookEffectiveness(db, learner),
     mandates: openStandingMandates(db, companion),
   };
-  return serve(db, studio, openLibrary(db, capture, content, plan, learner), openPractice(db, activity), student, port).listen(
+  return serve(db, studio, openLibrary(db, capture, content, plan, learner), student, port).listen(
     port, listenHost, () => console.log('Mangekyō http://' + listenHost + ':' + port),
   );
 }

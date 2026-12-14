@@ -69,6 +69,6 @@ export function readModelFallbackRoutes(value: unknown, providers: readonly { id
 }
 
 export function turnTask(caseId: string, preparation: boolean): ModelTask {
-  if (caseId !== 'companion' && caseId !== 'riding') return 'diagnostic';
+  if (caseId !== 'companion') return 'diagnostic';
   return preparation ? 'preparation' : 'companion';
 }

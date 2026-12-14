@@ -5,7 +5,6 @@ import {
   readAssessmentScore,
 } from './views/assessment-values.ts';
 import { evaluateBankCriterion, validateBankItem } from './views/question-assessment.ts';
-import { evaluateSentenceBreaks, sentenceBreakRelease } from '../companion/views/sentence-break-assessment.ts';
 import { numericEquivalenceEvaluator, rangeConstraintEvaluator } from '../content/views/question-evaluators.ts';
 import { boundedWorkbookReply, workbookEvaluation } from './views/workbook-assessment-values.ts';
 import { workbookAssessmentResult } from './views/workbook-values.ts';
@@ -135,20 +134,5 @@ describe('frozen assessment values', () => {
     const actual = assessmentResult({ releaseRef, submissionRef, outcomes: [outcome] }, release, submission);
     expect(actual.outcomes[0]).toMatchObject({state:'scored',earned:3,grader_audit:{earned:0,matched:false,precisionMismatches:[{field:'significantFigures',expected:4,actual:2},{field:'decimalPlaces',expected:3,actual:1}]}});
     expect(readAssessmentScore(actual, release, submission)).toEqual({ earned: 3, maximum: 3 });
-  });
-
-  it('scores a single complete sentence break and zeros any submission over the cap', () => {
-    const release=sentenceBreakRelease(assessmentRelease(draft).releaseRef,'prose','breaks',['a','b','c','d'],'definition',[['a','b','c']],{maxBreaks:3});
-    const score = (ids: string[]) => evaluateSentenceBreaks(release,
-      submitOne(release, { kind: 'structured', value: { kind: 'selection', ids } })).outcomes[0];
-    expect(score(['c', 'a', 'b'])).toMatchObject({ state: 'scored', earned: 100 });
-    expect(score(['a', 'b', 'c', 'd'])).toMatchObject({ state: 'scored', earned: 0 });
-    expect(score([])).toMatchObject({ state: 'scored', earned: 0 });
-  });
-
-  it('chooses a complete answer from a sentence-break rule with three alternatives', () => {
-    const release=sentenceBreakRelease(assessmentRelease(draft).releaseRef,'prose','breaks',['a','b','c','d'],'definition',[['a','b'],['a','b','c'],['c','d']]);
-    const submission = submitOne(release, { kind: 'structured', value: { kind: 'selection', ids: ['d', 'c'] } });
-    expect(evaluateSentenceBreaks(release, submission).outcomes[0]).toMatchObject({ state: 'scored', earned: 100 });
   });
 });

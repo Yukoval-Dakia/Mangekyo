@@ -174,7 +174,7 @@ it('MAN-158 排除依赖图式块的题目，并允许含参考答案的纯文�
   }, { postgres: false });
 }, 30_000);
 
-it('MAN-158 盲选作答的 recordedAt 计入活跃日与最近活动，用于回归首周静默', async () => {
+it('MAN-302 历史盲选正文不再伪造活动，正常提交仍计入回归首周静默', async () => {
   await withLearnerDatabase(studioLearner, async db => {
     await seed(db);
     const [activity, plan] = await loadStudioTestModules('activity', 'plan');
@@ -191,6 +191,12 @@ it('MAN-158 盲选作答的 recordedAt 计入活跃日与最近活动，用于�
       };
       await seedStudioFact(tx, tick, stableId('strategy-answer', ref.id, '0'), studyRecordType, {
         title: '盲选起手式', text: '第 1 题 · 选对了\n[micro-drill:v1] ' + JSON.stringify(legacy),
+      }, grants);
+    }));
+    expect((await today()).items.map(item => item.candidate.focus)).toEqual(['strategy_selection']);
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, id('initial-day'), studyRecordType, {
+        title: '复盘', text: '继续学习', submittedAt: now,
       }, grants);
     }));
     // 断档 15 天后回到 12-16（无 lastOpenedAt），latestActivityAt 识别长断档回归并自动静默。

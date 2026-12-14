@@ -4,7 +4,7 @@ import { isLocalZeroCostProvider, type BackgroundLlmTransport } from '@mangekyo/
 import { withActivityProgressPulse } from '@mangekyo/temporal';
 import type { Db } from '@mangekyo/kernel/host-api';
 import {
-  buildDegradedHandoutBlocks, DAY1_PREP_RULES, firstLessonSettings, isFirstClassroom, trimDay1Blocks,
+  buildDegradedHandoutBlocks, firstLessonSettings, isFirstClassroom, trimDay1Blocks,
 } from '@mangekyo/module-activity/views/classroom';
 import { normalizeHandoutBlockDraft } from '@mangekyo/module-activity/views/classroom-handout';
 import { resolveAuthorizedProvider, type Settings } from '../core/endpoint-kit.ts';
@@ -71,7 +71,7 @@ function toDraftBlock(raw: unknown, fallbackId: string, conceptId?: string): Rec
 export const classroomPrepSkill: StructuredSkillSpec<ClassroomPrepSkillInput, readonly Record<string, unknown>[]> = {
   id: 'classroom-prep-v1', mode: 'background', retryOnEmpty: 1, retryOnTruncated: true, autoRepairRounds: 1,
   buildPrompt: input => [
-    { role: 'system', content: classroomPrepPrompt(input.isDay1FirstLesson, DAY1_PREP_RULES) },
+    { role: 'system', content: classroomPrepPrompt(input.isDay1FirstLesson) },
     { role: 'user', content: '请为以下课堂任务生成结构化讲义 JSON：\n' + JSON.stringify(input) },
   ],
   parse(extracted, _rawText, input) {

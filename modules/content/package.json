@@ -11,6 +11,7 @@
     "./views/archetype-folding": "./views/archetype-folding.ts",
     "./views/arithmetic-practice": "./views/arithmetic-practice.ts",
     "./views/artifact": "./views/artifact.ts",
+    "./views/sentence-break-assessment": "./views/sentence-break-assessment.ts",
     "./views/assessment": "./views/assessment.ts",
     "./views/assessment-budget": "./views/assessment-budget.ts",
     "./views/asset-contract": "./views/asset-contract.ts",

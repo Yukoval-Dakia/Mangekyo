@@ -5,7 +5,7 @@ import { vocabDeckChunkId, vocabDeckChunkType, vocabDeckType } from '@mangekyo/m
 import recordVocabEncounterCmd from '../../../../modules/learner/commands/record-vocab-encounter.ts';
 import vocabEncounterFact from '../../../../modules/learner/facts/vocab-encounter.ts';
 import { projectFaultMicrocardDrips } from '@mangekyo/module-plan/views/asymmetric-recipe';
-import { countStabilizedMicrocardsByDrip, parseMicroDrillStudyRecord } from '@mangekyo/module-plan/views/micro-drill';
+import { vocabEncounterId } from '@mangekyo/module-learner/views/vocab-encounter';
 import { seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
 import { studioHost, studioLearner } from '../../core/identity.ts';
 
@@ -222,24 +222,21 @@ describe('memorize host: plan=today contextHits & fault_microcard stabilization 
       expect(await memorize.encounter(encounter, '0')).toMatchObject({ conceptId, dripId, stabilizedCardCount: 1 });
       const microId = factId(stableId('fault-microcard-encounter', reqId));
       const host = studioHost(db);
-      const record = await host.snapshot(async tx => {
-        const fact = await host.read(tx, 'teaching').fact(microId, { mode: 'following' });
-        return parseMicroDrillStudyRecord((fact.value as { text: string }).text);
+      const read = (id: typeof microId) => host.snapshot(tx => host.read(tx, 'teaching').fact(id, { mode: 'following' }));
+      await expect(read(microId)).rejects.toThrow();
+      expect(await read(vocabEncounterId(reqId))).toMatchObject({
+        type: vocabEncounterFact.type, value: { dripId, conceptId, signal: encounter.signal },
       });
-      expect(record).toMatchObject({ kind: 'fault_microcard', taskId: dripId, outcome: 'correct', conceptId });
-      const stabilized = countStabilizedMicrocardsByDrip(record ? [record] : []);
       const drips = projectFaultMicrocardDrips([{
         attemptId: 'att-man49-1', questionId: 'q1', conceptId, conceptTitle: '换元定义域约束',
         errorStage: 'modeling', witnessKind: 'direct_criterion', occurredAt: '2026-12-08T00:00:00.000Z',
-        stabilizedCardCount: stabilized.get(dripId) ?? 0,
+        stabilizedCardCount: receipt.stabilizedCardCount ?? 0,
       }]);
       expect(drips[0]?.reentrySuggestion).toMatchObject({ kind: 'reentry_isomorphic_variant', conceptId });
       // Hinted pass or subsequent lapse must NOT falsely keep stabilizedCardCount=1.
       const assisted = { ...encounter, requestId: 'man49-enc-drip-hint', signal: { ...encounter.signal, hintUsed: true } };
       expect(await memorize.encounter(assisted, '0')).toMatchObject({ stabilizedCardCount: 0 });
-      const hintedId = factId(stableId('fault-microcard-encounter', assisted.requestId));
-      const hinted = await host.snapshot(tx => host.read(tx, 'teaching').fact(hintedId, { mode: 'following' }));
-      expect(parseMicroDrillStudyRecord((hinted.value as { text: string }).text)).toMatchObject({ outcome: 'partial' });
+      expect((await read(vocabEncounterId(assisted.requestId))).value).toMatchObject({ signal: { hintUsed: true } });
       const lapsed = await memorize.encounter({
         requestId: 'man49-enc-drip-2',
         key: 'domain',

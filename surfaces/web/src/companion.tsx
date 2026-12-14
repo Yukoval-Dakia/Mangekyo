@@ -1,6 +1,5 @@
 import { useCallback, useState } from 'react';
 import { sessionPath, type Session, type Settings } from './api';
-import { findBuiltinPack } from './builtin-packs';
 import './companion.css';
 import { recordFromQuery, type CurrentObject } from './current-record';
 import { Icon } from './icons';
@@ -26,7 +25,7 @@ function LinkedChat({ id, onNewChat, ...rest }: RoomProps & { id: string }) {
     return <><PageTitle title="同伴" /><ReadState resource={record} /><Button variant="text" onClick={onNewChat}>开始新对话</Button></>;
   }
   if (record.data.id !== id) return <p role="alert">无法读取这次对话。</p>;
-  if (!['companion', 'riding'].includes(record.data.caseId)) {
+  if (record.data.caseId !== 'companion') {
     return <><PageTitle title="学习课堂" /><a href={`/classroom?session=${encodeURIComponent(id)}`}>打开这次课堂记录</a></>;
   }
   return <ChatRoom key={record.data.id} mode={record.data.caseId} initial={record.data} onNewChat={onNewChat} {...rest} />;
@@ -56,8 +55,6 @@ export function Companion({ search, navSeq = 0, onNavigate, ...props }: Companio
   if (materialId) {
     return <MaterialChat key={`${materialId}:${query.get('mode') ?? ''}`} id={materialId} prepare={query.get('mode') === 'prepare'} {...roomProps} />;
   }
-  const context = query.get('context');
-  if (context && findBuiltinPack(context)) return <ChatRoom key={`riding:${context}:${freshSeq}`} mode="riding" {...roomProps} />;
   const entry = recordFromQuery(query);
   if (query.has('record') && !entry) {
     return <><PageTitle title="同伴" /><p role="alert">记录链接已失效，请从原记录重新进入。</p><Button variant="text" onClick={startNewChat}>开始普通对话</Button></>;

@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { factId, type Revision, type Tick } from '@mangekyo/kernel';
 import saveTakeawayCmd from './commands/own-words-takeaway-save.ts';
-import { isOwnWordsClaim, ownWordsClaim, ownWordsClaimType } from './views/takeaway-values.ts';
-import { workbookAttemptType, workbookPaperType } from './views/workbook-values.ts';
+import { claimType, claimValue } from './views/claim.ts';
+import { isOwnWordsClaim, ownWordsClaim } from '@mangekyo/module-activity/views/takeaway-values';
+import { workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 
 const PAPER_ID = factId('01J00000000000000000000010');
 const ATTEMPT_ID = factId('01J00000000000000000000011');
@@ -70,12 +71,14 @@ describe('own-words takeaway command & schema (MAN-54)', () => {
 
     await expect(runSave('q1')).rejects.toThrow('口诀题位与实际作答不匹配');
     const rubricWrites = await runSave('q2');
-    expect(rubricWrites[0]).toMatchObject({ kind: 'create', factType: ownWordsClaimType, data: { text: '先画受力图', savedAt: T0 } });
+    expect(rubricWrites[0]).toMatchObject({ kind: 'create', factType: claimType, sticky: true, data: { text: '先画受力图', savedAt: T0 } });
     const rubricClaim = rubricWrites[0]!.kind === 'create' ? rubricWrites[0]!.data : null;
+    expect(claimValue(rubricClaim)).toEqual(rubricClaim);
+    expect(rubricClaim).toMatchObject({ sticky: true, scope: { object: ATTEMPT_ID } });
     expect(isOwnWordsClaim(rubricClaim, undefined, ATTEMPT_ID, PAPER_ID, 'q2')).toBe(true);
 
     const selfCheckWrites = await runSave('q3');
-    expect(selfCheckWrites[0]).toMatchObject({ kind: 'create', factType: ownWordsClaimType });
+    expect(selfCheckWrites[0]).toMatchObject({ kind: 'create', factType: claimType });
   });
 
   it('validates optional savedAt on ownWordsClaim while remaining backward compatible with legacy claims', () => {
@@ -84,6 +87,8 @@ describe('own-words takeaway command & schema (MAN-54)', () => {
       undefined,
       '0' as Tick,
     );
+    const { object: _object, ...scope } = legacy.scope;
+    expect(isOwnWordsClaim({ ...legacy, scope }, undefined, ATTEMPT_ID, PAPER_ID, 'q2')).toBe(true);
     expect(isOwnWordsClaim(legacy, undefined, ATTEMPT_ID, PAPER_ID, 'q2')).toBe(true);
     expect(isOwnWordsClaim({ ...legacy, savedAt: T0 }, undefined, ATTEMPT_ID, PAPER_ID, 'q2')).toBe(true);
     expect(isOwnWordsClaim({ ...legacy, savedAt: 'not-a-timestamp' }, undefined, ATTEMPT_ID, PAPER_ID, 'q2')).toBe(false);

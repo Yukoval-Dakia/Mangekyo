@@ -18,7 +18,7 @@ import {
 const RECORD_ROUTE = /^\/materials\/records\/([0-9A-HJKMNP-TV-Z]{26})/;
 const SAVED_ROUTE = /^\/materials\/saved\/([0-9A-HJKMNP-TV-Z]{26})/;
 type FocusableRecord = { id: string; rev: number; title: string; kind?: string; category?: string; teaching?: boolean };
-const isCompanionCase = (id: string) => id === 'companion' || id === 'riding';
+const isCompanionCase = (id: string) => id === 'companion';
 
 const isValidCurrentObject = (v: unknown): v is CurrentObject => isRecord(v) && Object.keys(v).length === 3
   && (v.kind === 'attempt' || v.kind === 'page') && isUlid(v.id) && typeof v.rev === 'number' && Number.isSafeInteger(v.rev) && v.rev > 0;

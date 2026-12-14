@@ -113,20 +113,8 @@ export function companionForegroundSummary(
 }
 
 export function composeCompanionMaterial(p: {
-  caseId: string;
-  ridingLesson: { title: string; distanceKm: number; movingMinutes: number; stoppedMinutes: number };
-  averageSpeed: (distanceKm: number, minutes: number) => number;
   attachment?: { title: string; text: string } | undefined;
 }): string | undefined {
-  if (p.caseId === 'riding') {
-    const { title, distanceKm, movingMinutes, stoppedMinutes } = p.ridingLesson;
-    const movingAvg = p.averageSpeed(distanceKm, movingMinutes);
-    const totalAvg = p.averageSpeed(distanceKm, movingMinutes + stoppedMinutes);
-    return (
-      `《${title}》：全程 ${distanceKm} 公里，移动 ${movingMinutes} 分钟，停车 ${stoppedMinutes} 分钟。` +
-      `移动均速 ${movingAvg} 公里/小时，全程均速 ${totalAvg} 公里/小时。`
-    );
-  }
   return p.attachment ? `《${p.attachment.title}》\n${p.attachment.text}` : undefined;
 }
 

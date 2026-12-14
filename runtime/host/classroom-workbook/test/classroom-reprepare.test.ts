@@ -1,6 +1,5 @@
 import { expect, it } from 'vitest';
 import { GENUI_CAPABILITY_REFERENCE } from '@mangekyo/presentation-runtime/micro-canvas-kit';
-import { DAY1_PREP_RULES } from '@mangekyo/module-activity/views/classroom';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { openStudio } from '../../companion/sessions.ts';
 import { mockProviderSettings, openStudioTestConfig } from '../../companion/test/fixtures/studio-config.ts';
@@ -17,7 +16,7 @@ const ready = { handoutDegraded: false, handoutReady: true, handoutSource: 'mode
 it('MAN-289 keeps the full GenUI reference out of the three-minute first lesson', () => {
   const first = classroomPrepSkill.buildPrompt({ topic, minutes: 3, isDay1FirstLesson: true })[0]!.content;
   const regular = classroomPrepSkill.buildPrompt({ topic, minutes: 20 })[0]!.content;
-  expect(first).toContain(DAY1_PREP_RULES);
+  expect(first).toContain('首日首课');
   expect(first).not.toContain(GENUI_CAPABILITY_REFERENCE);
   expect(first).not.toContain('micro_canvas');
   expect(first?.length).toBeLessThan(1000);

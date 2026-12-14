@@ -1,6 +1,5 @@
 import { parseSseText } from '@mangekyo/kernel';
 import { openDurableJobs } from '@mangekyo/kernel/host-api';
-import type { PracticeView } from '@mangekyo/module-activity/views/practice';
 import { expect, it, vi } from 'vitest';
 import { withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { studioLearner } from '../../core/identity.ts';
@@ -70,23 +69,14 @@ it('queues the three long requests before work starts and publishes their receip
   }, { postgres: false });
 });
 
-it('keeps the riding practice receipt replayable through the offline API', { timeout: 20_000 }, async () => {
+it('rejects reads and offline writes to the retired starter route', { timeout: 20_000 }, async () => {
   await withLearnerDatabase(studioLearner, async db => {
     const { origin, close } = await startStudioHttp(db, {});
-    const api = studioJsonApi<PracticeView>(origin, { strict: true });
+    const api = studioJsonApi(origin, { strict: true });
     try {
       const path = '/api/practice/riding';
-      const practice = await api('GET', path);
-      expect(practice.status).toBe(200);
-      const { version, questions } = practice.body.paper;
-      const payload = {
-        requestId: 'man83-riding-001', deletionWatermark: '0', version,
-        answers: Object.fromEntries(questions.map(({ id }) => [id, 1])),
-      };
-      const saved = await api('POST', path, payload);
-      expect(saved).toMatchObject({ status: 200, watermark: '0', body: { submission: { id: expect.any(String) } } });
-      expect(await api('POST', path, payload)).toEqual(saved);
-      expect((await api('GET', path)).body.history).toHaveLength(1);
+      expect((await api('GET', path)).status).toBe(404);
+      expect((await api('POST', path, { requestId: 'retired-001' })).status).toBe(404);
       expect((await api('GET', '/api/cases')).status).toBe(404);
     } finally {
       await close();

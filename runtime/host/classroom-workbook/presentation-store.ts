@@ -16,13 +16,13 @@ import artifactAssessmentSlotDef from '@mangekyo/module-activity/slots/artifact-
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import type { AssessmentPublicationTarget } from '@mangekyo/module-activity/views/assessment-publication';
 import {
-  assessmentRelease, assessmentSubmission, formalAssessmentValue,
+  assessmentRelease, assessmentResult, assessmentSubmission, formalAssessmentValue,
   type AssessmentRelease, type AssessmentRevisionRef, type AssessmentSubmission,
 } from '@mangekyo/module-activity/views/assessment-values';
+import { evaluateSentenceBreaks, sentenceBreakRelease } from '@mangekyo/module-content/views/sentence-break-assessment';
 import {
-  evaluateSentenceBreaks, qualifySentenceBreakAssessment, sentenceBreakRelease, sentenceBreakWitness,
-  type SentenceBreakPublicationEvidence,
-} from '@mangekyo/module-companion/views/sentence-break-assessment';
+  qualifySentenceBreakAssessment, sentenceBreakWitness, type SentenceBreakPublicationEvidence,
+} from '@mangekyo/module-activity/views/sentence-break-publication';
 import { artifactMount } from '@mangekyo/module-content/views/artifact';
 import * as cb from '@mangekyo/module-content/views/calc-artifact-binding';
 import {
@@ -484,7 +484,11 @@ export async function executeArtifactAssessment(db: k.Db, ref: WorkRef, terminal
     const { release, submission } = sealed.plan.data as FrozenArtifactInputs;
     const outcome = terminalFailure
       ? { kind: 'failed' as const, reason: assessmentExecutionFailed }
-      : { kind: 'value' as const, value: formalAssessmentValue(release, submission, evaluateSentenceBreaks(release, submission), []) };
+      : {
+          kind: 'value' as const,
+          value: formalAssessmentValue(release, submission,
+            assessmentResult(evaluateSentenceBreaks(release, submission), release, submission), []),
+        };
     await submitCandidate(db, ref, artifactAssessmentPolicy, sealed.id, outcome, artifactPropagation);
   } catch (error) {
     if (!(k.isFactUnavailable(error) || error instanceof ArtifactAssessmentInputUnavailable)) throw error;

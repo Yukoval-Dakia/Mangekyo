@@ -103,8 +103,9 @@ export function planRule(input: unknown): PlanRule {
       return { kind: r.kind, weekday: integer(r.weekday, 0, 6) };
     case 'session':
       return parseSessionRule(r);
+    case 'exception': // 旧版单日例外与休息日的排程语义相同。
+      return { kind: 'rest', date: date(r.date) };
     case 'rest':
-    case 'exception':
     case 'roam':
     case 'standard_rhythm':
       return { kind: r.kind, date: date(r.date) };

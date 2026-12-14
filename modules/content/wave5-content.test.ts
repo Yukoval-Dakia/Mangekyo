@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { factId, type Revision } from '@mangekyo/kernel'; import type { AnswerSlot, AssessmentCriterion } from './views/assessment.ts';
 import { CodeSandboxExecutorError, codeTestSuiteEvaluator, isolatedCodeSandboxExecutorKind, projectCodeSandboxOutcome, validateCodeTestSuiteCriterion,
-} from './views/code-sandbox-contract.ts'; import { StudyMethodInvariantError, builtInStudyMethodTemplateById, builtInStudyMethodTemplates, instantiateStudyMethodPlan, parseStudyMethodTemplate, reviseStudyMethodTemplate,
+} from './views/code-sandbox-contract.ts'; import { builtInStudyMethodTemplateById, builtInStudyMethodTemplates, instantiateStudyMethodPlan, parseStudyMethodTemplate, reviseStudyMethodTemplate,
 } from './views/study-method-template.ts'; import { CalcArtifactSpoilerError, attachCalcBindingsToInteractionView, extractCalcHandlesFromView, parseCalcArtifactBinding,
   requiresSandboxCalculation,
   verifyCalcBindingsFrozen,
@@ -49,11 +49,12 @@ describe('Wave Feature-5 W5-Content: sandbox contract, study method template, ca
         } as typeof crit.parameters,
       });
     expect(() => validateCodeTestSuiteCriterion(badCases(0, '{bad'), slot('text'))).toThrow(); expect(() => validateCodeTestSuiteCriterion(badCases(1, 'not-a-number'), slot('text'))).toThrow(); });
-  it('enforces study method teach_companion invariant, immutable revisions, and frozen plans', () => {
+  it('accepts declarative teaching steps, immutable revisions, and frozen plans', () => {
     expect(builtInStudyMethodTemplates.map(t => parseStudyMethodTemplate(t).templateId)).toEqual(['predict_counterexample_check', 'worked_faded_independent', 'teach_companion_transfer',
     ]); const base = builtInStudyMethodTemplateById.teach_companion_transfer;
-    expect(() => parseStudyMethodTemplate({ ...base, steps: [base.steps[1]!, { ...base.steps[2]!, blocksSpoiler: false }] })).toThrow(StudyMethodInvariantError,
-    ); const v2 = reviseStudyMethodTemplate(base, { goal: '强化迁移验证', author: 'learner' }), plan = instantiateStudyMethodPlan(v2, { instanceId: 'plan-1', instantiatedAtIso: '2026-11-26T01:00:00Z', targetConceptIds: [fid('11')],
+    const steps = [base.steps[1]!, { ...base.steps[2]!, blocksSpoiler: false }];
+    expect(parseStudyMethodTemplate({ ...base, steps }).steps).toEqual(steps);
+    const v2 = reviseStudyMethodTemplate(base, { goal: '强化迁移验证', author: 'learner' }), plan = instantiateStudyMethodPlan(v2, { instanceId: 'plan-1', instantiatedAtIso: '2026-11-26T01:00:00Z', targetConceptIds: [fid('11')],
       });
     expect([base.version, v2.version, v2.replacesVersion, v2.undoToken?.startsWith('undo:method-template:'), plan.frozen, plan.templateVersion, plan.steps.every(s => s.status === 'pending'),
     ]).toEqual([1, 2, 1, true, true, 2, true]); expect(() => reviseStudyMethodTemplate(base, {})).toThrow(); expect(() => parseStudyMethodTemplate({ ...v2, undoToken: `undo:method-template:${v2.templateId}:v999:from-v${v2.replacesVersion}` }),

@@ -33,7 +33,7 @@ import { applyStrategicBlankDimming, projectCrossDomainMotifs, projectExamDayDec
 import { projectMetacognitivePatterns } from '@mangekyo/module-plan/views/metacognitive-patterns';
 import rule from '@mangekyo/module-plan/facts/rule';
 import type { PlanRule } from '@mangekyo/module-plan/views/rules';
-import { microDrillDayFor } from '@mangekyo/module-plan/views/micro-drill';
+import { isoDayAt } from '@mangekyo/module-plan/views/today-extras';
 import { safeTimeZone } from '@mangekyo/module-plan/views/validation';
 import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import { openMemoryNetwork, type MemoryNetworkView } from './memory-network.ts';
@@ -359,7 +359,7 @@ export function openTransparency(
         gatherExamScoreForecast(
           tx,
           asOf,
-          await readExamForecastTarget(tx, microDrillDayFor(asOf)),
+          await readExamForecastTarget(tx, isoDayAt(asOf, 'Asia/Shanghai') ?? asOf.slice(0, 10)),
           () => readMastery(tx, 'storage', check, asOf, 'storage'),
         );
       return externalSourceReadScope(db, learner).read(gather, async (tx, check) =>
@@ -381,7 +381,7 @@ export function openTransparency(
           base.nodes.map(n => ({ ...n, crossingAt: n.mastery.masteryCrossingAt ?? null })),
           [...blankScopes].map(scopeId => ({ scopeId, tier: 'parked' as const })),
         );
-        const targetExam = await readExamForecastTarget(tx, microDrillDayFor(asOf));
+        const targetExam = await readExamForecastTarget(tx, isoDayAt(asOf, 'Asia/Shanghai') ?? asOf.slice(0, 10));
         const examTargetDate =
           query?.get('targetDate') ??
           (targetExam ? `${targetExam.exam.date}T09:00:00.000Z` : new Date(Date.parse(asOf) + 14 * MS_PER_DAY).toISOString());

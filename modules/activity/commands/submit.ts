@@ -2,12 +2,13 @@ import { defineCommand, factId, stableId, turnOnlyPurpose, type FactWrite } from
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { textbookPageFrom, textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { materialType, storagePurpose } from '../views/library-values.ts';
-import { creation } from '../views/study-values.ts';
+import { creation, isStudyCaseId } from '../views/study-values.ts';
 import { studyTurn, turnResearchPurpose } from '../views/turn-values.ts';
 
 export default defineCommand({
   type: 'activity.submitTurn', destructive: true, schema: creation(studyTurn),
   async write(ctx, { id, data }): Promise<readonly FactWrite[]> {
+    if (!isStudyCaseId(data.caseId)) throw new Error('对话类型无效。');
     if (data.textbookAsk) {
       const { pageId, rev, accessEpoch, blockId } = data.textbookAsk;
       const fact = await ctx.read.fact(pageId, { mode: 'following' });

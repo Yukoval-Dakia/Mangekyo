@@ -295,23 +295,6 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
         ...(stoppingSignal ? { stoppingSignal } : {}),
       };
     });
-  async function recordMicrocard(tx: DbTransaction, encounter: VocabEncounter & { requestKey: string }, watermark?: string) {
-    const { dripId, signal, requestKey, conceptId } = encounter;
-    if (!dripId) return;
-    const outcome = signal.outcome !== 'correct' ? 'incorrect' : signal.hintUsed ? 'partial' : 'correct';
-    const id = factId(hc.stableId('fault-microcard-encounter', requestKey));
-    if (!(await optionalFact(teaching(tx), id))) {
-      const payload = {
-        kind: 'fault_microcard', taskId: dripId, day: encounter.day, recordedAt: encounter.createdAt,
-        outcome, ...(conceptId ? { conceptId } : {}),
-      };
-      const label = { correct: '通过', partial: '受助通过', incorrect: '未通过' }[outcome];
-      const text = `结果：${label} · 题目：${dripId}\n[micro-drill:v1] ${JSON.stringify(payload)}`;
-      const data = { title: `错因微卡复练 · ${encounter.key.slice(0, 60)}`, text };
-      await run(tx, { type: 'activity.recordEvidence', id, input: { id, data } }, `${requestKey}:micro`, watermark);
-    }
-    return Number(outcome === 'correct');
-  }
   const encounter = (input: Record<string, unknown>, watermark?: string) =>
     host.lockedTx(async tx => {
       const requestKey = reqId(input.requestId);
@@ -330,7 +313,8 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
         submission = receipt.wrote.find(ref => ref.id === id);
       }
       const feedback = compression && submission ? compressionFeedback(compression, encounterData, submission) : {};
-      const stabilizedCardCount = await recordMicrocard(tx, encounterData, watermark);
+      const stabilizedCardCount = recorded.dripId
+        ? memRead.countStabilizedDripEncounters([recorded]).get(recorded.dripId) ?? 0 : undefined;
       const { schedules } = await schedule(tx, encounterData.createdAt);
       const value = schedules.get(encounterData.key);
       return {

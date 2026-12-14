@@ -37,7 +37,7 @@ export function interleavedQuiet(context: InterleavedContext) {
   const weekday = new Date(day).getUTCDay();
   if (rules.some(rule =>
     (rule.kind === 'rest_weekday' && rule.weekday === weekday) ||
-    ((rule.kind === 'rest' || rule.kind === 'exception') && rule.date === day) ||
+    (rule.kind === 'rest' && rule.date === day) ||
     (rule.kind === 'session' && rule.date === day && rule.condition !== 'time' && Date.parse(rule.expiresAt) > Date.parse(now))
   )) return true;
   // 回归后第二天起，仍从历史活动间隔辨认首周，不能只看上次打开时间。

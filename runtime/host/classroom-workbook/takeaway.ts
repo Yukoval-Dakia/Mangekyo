@@ -12,6 +12,7 @@ import { projectHelpExposure } from '@mangekyo/module-activity/views/help-exposu
 import { helpExposureRequest, type HelpPresentation, type HelpTarget } from '@mangekyo/module-activity/views/help-exposure-values';
 import { allAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
+import { currentTakeaways } from '@mangekyo/module-companion/views/memory-claims';
 import * as tk from '@mangekyo/module-activity/views/takeaway-values';
 import { formalItemErrorStage } from '@mangekyo/module-activity/views/assessment-values';
 import { scoredFormalOutcome } from '@mangekyo/module-activity/views/workbook';
@@ -21,9 +22,9 @@ import { readWorkbookPaperSnapshot } from './workbook.ts';
 import { isPracticeWorkbookTx } from '@mangekyo/module-activity/views/workbook-operations';
 import { AssetBasisError } from '@mangekyo/module-content/views/asset-contract';
 import { openQuestionMetaDraft, questionMetaDraftId, questionMetaDraftType } from '@mangekyo/module-content/views/question-state';
-import { createStudioCommandHooks, purpose, RequestError, requestError as reject, stableId, studioHost } from '../core/index.ts';
+import { createStudioCommandHooks, purpose, RequestError, requestError as reject, stableId, studioHost, studioModule } from '../core/index.ts';
 import {
-  asRecord, assertDone, listCurrentFactsByRevDesc, openFact, parseRev, verdictFromScore, type FactReader,
+  asRecord, assertDone, openFact, parseRev, verdictFromScore, type FactReader,
 } from './shared.ts';
 import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 
@@ -51,7 +52,7 @@ function claimAnchorOf(value: unknown): ClaimAnchor | undefined {
   return {
     paperId, itemId, attemptId: basis.id, attemptRev: basis.rev,
     ...(typeof row.text === 'string' ? { text: row.text } : {}),
-    ...(typeof scope.object === 'string' ? { conceptId: scope.object } : {}),
+    ...(typeof scope.object === 'string' && scope.object !== basis.id ? { conceptId: scope.object } : {}),
     ...(typeof row.savedAt === 'string' ? { savedAt: row.savedAt } : {}),
   };
 }
@@ -100,23 +101,33 @@ const presentation = (
   alsoAppliesTo: [], content: { id: found.ref.id, rev: 1 as k.Revision }, step: { kind: 'hint_l0', order: 0 }, learnerRequested: true,
 });
 
+async function takeawayRows(tx: k.ReadTransaction, limit?: number) {
+  const rows = await currentTakeaways(tx, storagePurpose);
+  return rows.slice(0, limit).map(row => ({
+    id: row.id, rev: row.currentRev, value: row.data,
+  }));
+}
+
 export function openTakeaway(db: k.Db, activity: k.LoadedModule, hooks: k.CommandHooks = createStudioCommandHooks()) {
   const key = randomBytes(32);
   const sign = (scope: unknown) => k.createHmac('sha256', key).update(k.canonicalJsonString(scope)).digest('base64url');
   const host = studioHost(db);
   const handleFor = (tx: Parameters<typeof host.boundHandler>[2]): Handle => {
-    const bound = host.boundHandler([activity], hooks, tx);
-    return request => bound({ ...request, input: request.input as k.Json });
+    return async request => {
+      const owner = request.type === tk.saveOwnWordsTakeawayCommand || request.type === tk.withdrawOwnWordsTakeawayCommand
+        ? await studioModule('companion') : activity;
+      return host.boundHandler([owner], hooks, tx)({ ...request, input: request.input as k.Json });
+    };
   };
   const findTakeaway = async (
-    read: FactReader, rows: Awaited<ReturnType<typeof listCurrentFactsByRevDesc>>, source: Mount['source'],
+    read: FactReader, rows: Awaited<ReturnType<typeof takeawayRows>>, source: Mount['source'],
   ) => {
     const matches = (value: unknown) => tk.isOwnWordsClaim(value, undefined, source.attempt.id, source.paperId, source.itemId);
     // 直连按 ID 取首条，不受跨卷回溯的 100 条窗口限制。候选仍须按用途重开。
     const candidates = rows.filter(row => matches(row.value)).sort((a, b) => compareAscii(a.id, b.id));
     for (const row of candidates) {
       const fact = await openFact(read, row.id);
-      if (fact?.type === tk.ownWordsClaimType && matches(fact.value)) return fact;
+      if (fact && tk.ownWordsClaimTypes.includes(fact.type) && matches(fact.value)) return fact;
     }
     return undefined;
   };
@@ -156,7 +167,7 @@ export function openTakeaway(db: k.Db, activity: k.LoadedModule, hooks: k.Comman
     if (!id || !(await k.readFactCommandBirth(tx, id, { rev: 1, commandId: cmdId, commandTypes: [tk.saveOwnWordsTakeawayCommand] })))
       throw reject(404, '找不到可撤回的口诀。');
     const current = await read.fact(id, { mode: 'following' });
-    if (current.type !== tk.ownWordsClaimType || !tk.isOwnWordsClaim(current.value)) throw reject(404, '找不到可撤回的口诀。');
+    if (current.type !== 'companion.claim' || !tk.isOwnWordsClaim(current.value)) throw reject(404, '找不到可撤回的口诀。');
     assertDone(await handle({
       id: k.commandId(stableId('withdraw-own-words-takeaway', token)), type: tk.withdrawOwnWordsTakeawayCommand,
       input: { id, token }, purpose: storagePurpose,
@@ -168,7 +179,7 @@ export function openTakeaway(db: k.Db, activity: k.LoadedModule, hooks: k.Comman
     tx: k.ReadTransaction, read: FactReader, paperId: k.FactId,
     submitted: k.FactSnapshot, attempt: ReturnType<typeof workbookAttempt>, itemId: string,
   ): Promise<MatchedTakeaway | undefined> {
-    const rows = await listCurrentFactsByRevDesc(tx, tk.ownWordsClaimType);
+    const rows = await takeawayRows(tx);
     const direct = await findTakeaway(read, rows, { paperId, attempt: submitted.ref, itemId });
     if (direct) {
       const meta = claimAnchorOf(direct.value);
@@ -271,7 +282,7 @@ export function openTakeaway(db: k.Db, activity: k.LoadedModule, hooks: k.Comman
         }
         if (op === 'undo') return takeawayUndo(tx, read, handle, input);
         const mount = mountOf(input, k.factId(paperId));
-        const found = await findTakeaway(read, await listCurrentFactsByRevDesc(tx, tk.ownWordsClaimType), mount.source);
+        const found = await findTakeaway(read, await takeawayRows(tx), mount.source);
         if (!found) throw reject(404, '本题位没有本人自留口诀。');
         const openId = k.factId(stableId('own-words-open', found.ref.id, '1', mount.issuance.id, String(mount.issuance.rev), mount.itemId));
         if (op === 'open') {
@@ -383,7 +394,7 @@ export async function loadPaperHintsAndTakeaways(
   for (const item of items) if (item.sourceQuestionRef?.id) pushToMap(sourceRefToItems, item.sourceQuestionRef.id, item.id);
   const exactPaperItems = new Set<string>();
   const openAttempt = attemptReader(k.createCommandReadContext(tx, storagePurpose));
-  for (const entry of await listCurrentFactsByRevDesc(tx, tk.ownWordsClaimType, 100)) {
+  for (const entry of await takeawayRows(tx, 100)) {
     const meta = claimAnchorOf(entry.value);
     if (!meta) continue;
     const source = { sourcePaperId: meta.paperId, sourceAttempt: { id: meta.attemptId, rev: meta.attemptRev }, sourceItemId: meta.itemId };

@@ -173,7 +173,7 @@ const readOriginTurn = async (tx: ReadTransaction, session: string) =>
   studyTurnForRouting(studyTurn((await readOwnStudyTurn(tx, session)).value));
 
 export type CaseId = StudyCaseId;
-export const isAgentCase = (selected: string) => selected === 'companion' || selected === 'riding';
+export const isAgentCase = (selected: string) => selected === 'companion';
 export function caseId(value: unknown): CaseId {
   if (!isStudyCaseId(value)) throw fieldError('caseId', '对话类型无效。', value);
   return value;

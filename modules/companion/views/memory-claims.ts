@@ -1,6 +1,7 @@
 import {
   listFactsStatus, listLiveFactRows, type LiveFactRow, type ReadTransaction,
 } from '@mangekyo/kernel';
+import { isOwnWordsClaim, ownWordsClaimTypes } from '@mangekyo/module-activity/views/takeaway-values';
 import { claimType } from './claim.ts';
 import { memoryAssertionType } from './memory-assertion.ts';
 
@@ -36,6 +37,14 @@ export function collectSupersededClaimIds(
     set.add(target);
   }
   return supersededByType;
+}
+
+// 更正或遗忘可能仅限存储。先排除已被替代的声明，再按当前用途投影。
+export async function currentTakeaways(tx: ReadTransaction, purpose: string) {
+  const live = await listLiveFactRows(tx, { types: ownWordsClaimTypes, order: 'changed_desc' });
+  const replaced = collectSupersededClaimIds(live).get(claimType);
+  return live.filter(row => (row.purpose.includes(purpose) || row.purpose.includes('all')) &&
+    !replaced?.has(row.id) && isOwnWordsClaim(row.data));
 }
 
 export async function checkMemoryClaimsCurrentBatch(

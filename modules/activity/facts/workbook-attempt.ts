@@ -83,13 +83,19 @@ function workbookAttempt(input: unknown): WorkbookAttempt {
   });
   const pacing = workbookPacingFields(row);
   checkWorkbookPacingItems(pap, pacing.pacing);
-  if (row.preSubmitRevised !== undefined && row.preSubmitRevised !== true) throw new Error('交卷自检改写标记无效。');
+  const process = row.process;
+  const seen = new Set<string>();
+  if (process !== undefined && (!Array.isArray(process) || !process.length || !process.every(event => {
+    if (event?.kind !== 'revision' || !questionsById.has(event.itemId) || seen.has(event.itemId)) return false;
+    seen.add(event.itemId);
+    return true;
+  }))) throw new Error('作答过程与题位不匹配。');
   return {
     paperId, requestId, submittedAt, gradingVersion: row.gradingVersion, paper: pap, answers,
     ...(questionAttachments ? { questionAttachments } : {}), ...(basis ? { basis } : {}),
     feedback: pap.questions.map(q => feedbackById.get(q.id)!), ...pacing, ...assessmentConsent(row.assessmentConsent),
     ...assessmentDestination(row.assessmentDestination),
-    ...(row.preSubmitRevised === true ? { preSubmitRevised: true as const } : {}),
+    ...(process ? { process: Array.from(seen, itemId => ({ kind: 'revision' as const, itemId })) } : {}),
   };
 }
 

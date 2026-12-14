@@ -5,7 +5,7 @@ import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { createPgliteDb } from '../../../../kernel/src/db/pglite.ts';
 import { applyKernelSchema } from '../../../../kernel/src/schema.ts';
 import { firstTurn, studioLearner } from '../../core/identity.ts';
-import { openStudio, readOwnStudyTurn } from '../sessions.ts';
+import { caseId, openStudio, readOwnStudyTurn } from '../sessions.ts';
 import { mockProviderSettings, openStudioTestConfig } from './fixtures/studio-config.ts';
 import { loadStudioTestModule } from './modules.ts';
 
@@ -50,16 +50,18 @@ it('keeps account confirmation, workspace downgrade and replay distinct across s
     access(false);
     await expect(start('authorized', stale)).rejects.toMatchObject(conflict);
     await expect(start('authorized', route)).resolves.toMatchObject({ id: first.id });
-    const riding = await studio.start('riding', 'granted-tools', '问题', undefined, [grant], route);
-    const toolTurn = await saved(riding.id);
+    expect(() => caseId('riding')).toThrow('对话类型无效');
+    const granted = await studio.start('companion', 'granted-tools', '问题', undefined, [grant], route);
+    const toolTurn = await saved(granted.id);
     expect(toolTurn.mcpGrants).toEqual([grant]);
     expect(toolTurn.mcpRevision).toMatch(/^[a-f0-9]{64}$/);
-    await expect(studio.answer(riding.id, riding.currentTurnId, '补充', 'blocked')).rejects.toMatchObject({
+    const exercise = await studio.start('independent', 'pending-exercise');
+    await expect(studio.answer(exercise.id, exercise.currentTurnId, '补充', 'blocked')).rejects.toMatchObject({
       status: 409, message: '请先等同伴完成这一轮。',
     });
     await expect(studio.start('independent', 'no-tools', undefined, undefined, [grant])).rejects.toMatchObject({ status: 400 });
     const staleGrant = { ...grant, allowedTools: ['edit_note'] };
-    await expect(studio.start('riding', 'stale-tools', '问题', undefined, [staleGrant])).rejects.toMatchObject({ status: 409 });
+    await expect(studio.start('companion', 'stale-tools', '问题', undefined, [staleGrant])).rejects.toMatchObject({ status: 409 });
     const plain = await saved((await start('downgraded', route)).id);
     expect(plain.agentVersion).toBe(1);
     expect(plain.jitContextVersion).toBeUndefined();

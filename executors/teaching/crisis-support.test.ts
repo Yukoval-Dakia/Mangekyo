@@ -63,8 +63,8 @@ it('short-circuits an explicit offline help request and omits care-paused turns 
   const feedback = await executeCompanionTurn({
     slotKey: 't', slotType: 's', learningV1: false, grants: [], mcpServers: [], memoryId: 'mem',
     submission: { caseId: 'companion', sessionId: 's1', baseUrl: 'u', model: 'm', answer: '需要帮助', classroom: { mode: 'start' } },
-    settings: mockSettings({ baseUrl: 'u', model: 'm', reasoningEffort: 'default' }), ridingLesson: { title: '', distanceKm: 0, movingMinutes: 0, stoppedMinutes: 0 },
-    averageSpeed: () => 0, onProgress: boom, runEffect: boom, ledger: createTurnWitnessLedger({ slotType: 's', toInput: boom, proofKey: boom, canonicalKey: boom }),
+    settings: mockSettings({ baseUrl: 'u', model: 'm', reasoningEffort: 'default' }),
+    onProgress: boom, runEffect: boom, ledger: createTurnWitnessLedger({ slotType: 's', toInput: boom, proofKey: boom, canonicalKey: boom }),
   }, new Proxy(stubCompanionPorts(), { get: boom }));
   expect(feedback).toMatchObject({ message: expect.stringContaining('你现在不用一个人扛'), carePause: carePauseSignal, reads: [] });
   expect([feedback.workspaceBasis, (feedback as { classroomPlan?: unknown }).classroomPlan, companionForegroundSummary(feedback, 2)]).toEqual([undefined, undefined, undefined]);

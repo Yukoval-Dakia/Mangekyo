@@ -145,7 +145,7 @@ function isDuplicateMatch(existing: OutboxRow | undefined, command: PendingComma
   return JSON.stringify(rest) === JSON.stringify(command);
 }
 
-export async function enqueue(command: PendingCommand): Promise<void> {
+export async function enqueue(command: Exclude<PendingCommand, { kind: 'practice' }>): Promise<void> {
   if (hasForbiddenEphemeralPurpose(command)) throw new Error('阅后即焚的内容不会保存在本机，请联网后使用。');
   if (isCapture(command) && command.purposePreset !== undefined && command.purposePreset !== 'save_only' &&
     command.purposePreset !== 'learning') throw new Error('当前用途不支持本机待发。');
@@ -188,7 +188,7 @@ export async function discardQueued(position: number, detail?: PaperCaptureRecei
   notifyQueueChanged(detail);
 }
 
-function bodyFor(row: OutboxRow, effectiveWatermark: string): { path: string; init: RequestInit } {
+function bodyFor(row: Exclude<OutboxRow, { kind: 'practice' }>, effectiveWatermark: string): { path: string; init: RequestInit } {
   const requestId = row.id;
   if (row.kind === 'material' && row.purposePreset === undefined) {
     return jsonPost('/api/materials', { requestId, deletionWatermark: effectiveWatermark, title: row.title, text: row.text });
@@ -220,10 +220,8 @@ function bodyFor(row: OutboxRow, effectiveWatermark: string): { path: string; in
       id: row.packId, rev: row.rev, choice: row.choice, consent: row.consent, requestId, deletionWatermark: effectiveWatermark,
     });
   }
-  const payload = row.kind === 'practice'
-    ? { version: row.version, answers: row.answers }
-    : 'submission' in row ? row.submission : { answers: row.answers, effectiveDurationMs: row.effectiveDurationMs };
-  const path = row.kind === 'practice' ? '/api/practice/riding' : `/api/papers/${encodeURIComponent(row.paperId)}/attempts`;
+  const payload = 'submission' in row ? row.submission : { answers: row.answers, effectiveDurationMs: row.effectiveDurationMs };
+  const path = `/api/papers/${encodeURIComponent(row.paperId)}/attempts`;
   return jsonPost(path, { ...payload, requestId, deletionWatermark: effectiveWatermark });
 }
 
@@ -251,7 +249,7 @@ function isReceiptValid(row: Exclude<OutboxRow, { kind: 'paper-capture' }>, rece
   if (row.kind === 'today-rule') return typeof receipt.id === 'string';
   if (row.kind === 'today-pack') return receipt.result === 'correct' || receipt.result === 'incorrect';
   if (row.kind === 'memorize-encounter') return typeof receipt.key === 'string';
-  if (row.kind === 'practice') return isRecord(receipt.submission) && typeof receipt.submission.id === 'string';
+  if (row.kind === 'practice') return false;
   const attempts = Array.isArray(receipt.attempts) ? (receipt.attempts as PaperReceipt[]) : undefined;
   if ('submission' in row) {
     return receipt.id === row.paperId && Boolean(attempts) &&
@@ -293,6 +291,16 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
       }
 
       const effectiveWatermark = original < BigInt(lifecycle.watermark) ? lifecycle.watermark : row.deletionWatermark;
+      if (row.kind === 'practice') {
+        const item = {
+          id: row.id, kind: row.kind, status: 410, reason: '这份旧练习已下线，无法提交。', failedAt: new Date().toISOString(),
+        };
+        await appendFailedOutboxItem(item, lifecycle.watermark);
+        await discardQueued(row.position);
+        result.failed = failedItems.push(item);
+        result.failedItems = failedItems;
+        continue;
+      }
       const { path, init } = bodyFor(row, effectiveWatermark);
       const response = await apiFetch(path, { ...init, emitAuth: false });
       if (!response.ok) {

@@ -7,10 +7,6 @@ export const studyMethodStepKinds = [
 ] as const;
 export const studyMethodAuthors = ['learner', 'companion', 'co_created'] as const;
 
-export class StudyMethodInvariantError extends Error {
-  override name = 'StudyMethodInvariantError';
-}
-
 export type StudyMethodStepKind = StudyMethodStepKindWire;
 export type StudyMethodAuthor = StudyMethodTemplateWire['author'];
 export type StudyMethodStep = StudyMethodStepWire;
@@ -58,13 +54,7 @@ function parseValidatedSteps<T extends StudyMethodStep>(raw: unknown, label: str
   const rawSteps = list(raw);
   if (rawSteps.length < 2 || rawSteps.length > 8) throw new Error(`${label}步骤数量须在 2..8 之间。`);
   const seen = new Set<string>();
-  const steps = Object.freeze(rawSteps.map((entry, idx) => build(entry, idx, seen)));
-  const violation = steps.find((step, i) => step.kind === 'teach_companion' &&
-    !steps.slice(i + 1).some(s => (s.kind === 'independent_transfer' || s.kind === 'independent_check') && s.blocksSpoiler));
-  if (violation) {
-    throw new StudyMethodInvariantError(`学法步骤 ${violation.stepId}（teach_companion）之后必须安排至少一个 blocksSpoiler=true 的 independent_transfer 或 independent_check 步骤。`);
-  }
-  return steps;
+  return Object.freeze(rawSteps.map((entry, idx) => build(entry, idx, seen)));
 }
 
 export function methodUndoToken(id: string, version: number, from?: number) {

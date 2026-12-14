@@ -10,10 +10,9 @@ import goalFact from '@mangekyo/module-plan/facts/goal';
 import taskFact from '@mangekyo/module-plan/facts/organizer-task';
 import { materialType, textMaterial } from './library-values.ts';
 import { organizerNote, organizerNoteType } from './organizer-note.ts';
-import { practiceSubmission, ridingPracticeType } from './practice-values.ts';
 import { posttestSubmissionType } from './retention-posttest.ts';
 import { sourceReference, type SourceAnchorV1, type SourceRefV1 } from './source-values.ts';
-import { isOwnWordsClaim, ownWordsClaimType } from './takeaway-values.ts';
+import { isOwnWordsClaim, ownWordsClaimTypes } from './takeaway-values.ts';
 import { allowsPurpose, factRefMeta, optionalRecord, tryOr } from './validation.ts';
 import { studyRecord, studyRecordType } from './turn-values.ts';
 import { workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, type WorkbookAttempt } from './workbook-values.ts';
@@ -90,7 +89,6 @@ const textbookBlocksText = (blocks: readonly { readonly body: TextbookBlockBody 
 function questionSet(fact: FactSnapshot) {
   if (fact.type === workbookPaperType) return workbookPaper(fact.value);
   if (fact.type === workbookAttemptType) return workbookAttempt(fact.value).paper;
-  if (fact.type === ridingPracticeType) return practiceSubmission(fact.value).paper;
   if (fact.type === workspaceEntryType) {
     const { kind, title, body } = workspaceEntry(fact.value);
     if (kind === 'question') return { title, questions: [{ id: 'question', prompt: body }] };
@@ -116,10 +114,6 @@ export const workbookAnswerText = (attempt: WorkbookAttempt, numberSingle = fals
   formatQuestions(attempt.paper.questions, numberSingle, ({ id }) => attempt.answers[id]);
 export function openedQuestionText(fact: FactSnapshot) {
   if (fact.type === workbookAttemptType) return workbookAnswerText(workbookAttempt(fact.value));
-  if (fact.type === ridingPracticeType) {
-    const { paper, feedback } = practiceSubmission(fact.value);
-    return formatQuestions(paper.questions, false, (_q, i) => feedback[i]?.answer);
-  }
   return formatQuestions(questionSet(fact)?.questions ?? [], false);
 }
 
@@ -140,17 +134,6 @@ function formatAttemptQuestions(attempt: WorkbookAttempt, detailed: boolean): st
 }
 
 export function activityWorkspaceDisplay(type: string, value: unknown): WorkspaceDisplay | undefined {
-  if (type === ridingPracticeType) {
-    const p = practiceSubmission(value);
-    const questions = p.paper.questions.map((q, i) => `${i + 1}. ${q.prompt}${q.unit ? `（${q.unit}）` : ''}`).join('\n');
-    const feedback = p.feedback
-      .map(
-        (item, i) =>
-          `${i + 1}. ${item.result}\n   我的作答：${item.answer === null ? '未作答' : String(item.answer)}\n   参考答案：${String(item.expected)}\n   说明：${item.explanation}`,
-      )
-      .join('\n');
-    return { title: p.paper.title, excerpt: summary(questions), text: cleanText(`${p.paper.title}\n\n${questions}\n\n本次反馈\n${feedback}`) };
-  }
   if (type === workbookPaperType) {
     const paper = workbookPaper(value);
     const questions = paper.questions
@@ -206,7 +189,7 @@ export function activityWorkspaceDisplay(type: string, value: unknown): Workspac
     const rec = type === materialType ? textMaterial(value) : studyRecord(value);
     return { title: rec.title, excerpt: summary(rec.text), text: cleanText(`${rec.title}\n\n${rec.text}`) };
   }
-  if (type === ownWordsClaimType && isOwnWordsClaim(value)) {
+  if (ownWordsClaimTypes.includes(type) && isOwnWordsClaim(value)) {
     const claimText = (value as { text: string }).text;
     return { title: '自留口诀', excerpt: summary(claimText), text: cleanText(`自留口诀\n\n${claimText}`) };
   }
@@ -364,7 +347,7 @@ export function projectOpenedLearning(
   }
   if (sourceRef.anchor.kind === 'whole') {
     if (question && fact.type === workspaceEntryType) return { ...body, sourceRef, content: question.prompt };
-    if (question || fact.type === workbookPaperType || fact.type === workbookAttemptType || fact.type === ridingPracticeType)
+    if (question || fact.type === workbookPaperType || fact.type === workbookAttemptType)
       return { ...body, sourceRef, content: openedQuestionText(fact) };
   }
   return { ...body, sourceRef, ...(nextOffset !== undefined ? { nextOffset } : {}) };
@@ -424,7 +407,6 @@ export const radarInventory = (papers: readonly { id: string; rev: number; title
 
 export const categories = (
   [
-    ['practice', '练习', [ridingPracticeType]],
     ['paper', '试卷', [workbookPaperType]],
     ['attempt', '作答', [workbookAttemptType]],
     ['textbook', '个人教材', [textbookPageType]],

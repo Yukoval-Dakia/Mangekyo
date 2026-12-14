@@ -11,7 +11,7 @@ export { busWitnessOf } from './validation.ts';
 
 type PreSubmitPaperTarget = { readonly paperId: FactId; readonly paperRev: Revision; readonly paper: WorkbookPaper };
 export type PreSubmitRevisionCheck = PreSubmitPaperTarget & { readonly attemptId: FactId; readonly submittedAt: string; readonly candidateItemIds: readonly string[] };
-export type PreSubmitRevisionWitness = { verify(request: PreSubmitRevisionCheck): Promise<boolean> };
+export type PreSubmitRevisionWitness = { verify(request: PreSubmitRevisionCheck): Promise<readonly string[]> };
 const preSubmitRevisionWitnessKey = Symbol('workbookPreSubmitRevisionWitness');
 
 export const bindPreSubmitRevisionWitness = (base: ReadContext, witness: PreSubmitRevisionWitness): ReadContext => Object.assign(base, { [preSubmitRevisionWitnessKey]: witness });
@@ -35,13 +35,16 @@ export function candidatePreSubmitRevisedItems({ paper, paperRev, data, gradedAn
   return candidates;
 }
 
-export async function resolveWorkbookPreSubmitRevised(read: ReadContext, params: PreSubmitPaperTarget & {
+export async function verifiedRevisions(read: ReadContext, params: PreSubmitPaperTarget & {
   readonly attemptId: FactId; readonly data: WorkbookAttemptRequest; readonly gradedAnswers: Readonly<Record<string, WorkbookAnswer>>; readonly sealed: boolean;
-}): Promise<boolean> {
-  if (params.sealed) return false;
+}): Promise<readonly string[]> {
+  if (params.sealed) return [];
   const candidateItemIds = candidatePreSubmitRevisedItems(params);
   const witness = candidateItemIds.length ? (read as ReadContext & { [preSubmitRevisionWitnessKey]?: PreSubmitRevisionWitness })[preSubmitRevisionWitnessKey] : undefined;
-  return witness ? Boolean(await witness.verify({ paperId: params.paperId, paperRev: params.paperRev, paper: params.paper, attemptId: params.attemptId, submittedAt: params.data.submittedAt, candidateItemIds })) : false;
+  return witness ? witness.verify({
+    paperId: params.paperId, paperRev: params.paperRev, paper: params.paper,
+    attemptId: params.attemptId, submittedAt: params.data.submittedAt, candidateItemIds,
+  }) : [];
 }
 
 const isUnavailable = (error: unknown, isDenied: (error: unknown) => boolean) => error instanceof FactNotFoundError || error instanceof WorkbookSourceMismatch || isDenied(error);

@@ -2,7 +2,6 @@ import './styles/index.css';
 import { createRoot } from 'react-dom/client';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import { api, type OnboardingStatus, type Session, type Settings } from './api';
-import { builtinPackFromRoute } from './builtin-packs';
 import type { CurrentObject } from './current-record';
 import { ErasureRequestsList } from './erasure';
 import { syncVisualModeFromServer } from './presentation/visual-mode';
@@ -124,7 +123,6 @@ const EXACT_BREADCRUMBS: Record<string, string[]> = {
   '/me': ['我'],
   '/me/memory': ['我', '记忆网络'],
   '/materials/workspace': ['材料', '学习记录'],
-  '/materials/riding': ['材料', '示例讲义'],
   '/textbooks': ['材料', '教材'],
   '/textbooks/page': ['材料', '活教材'],
   '/intake': ['材料', '交入'],
@@ -213,7 +211,6 @@ function App() {
   }, [routeState.pathname, path, routeState.search, legacy, navigate]);
 
   const printPaperMatch = /^\/papers\/([0-9A-HJKMNP-TV-Z]{26})\/print$/.exec(path);
-  const builtinPack = builtinPackFromRoute(path, routeState.search);
   const routeKey = path + routeState.search;
   const paperDetail = /^\/papers\/[0-9A-HJKMNP-TV-Z]{26}$/.test(path);
   const searchParams = new URLSearchParams(routeState.search);
@@ -268,7 +265,7 @@ function App() {
     api<Session>(`/sessions/${encodeURIComponent(legacy)}`, { signal: c.signal })
       .then(s => {
         if (c.signal.aborted) return;
-        const target = ['riding', 'companion'].includes(s.caseId)
+        const target = s.caseId === 'companion'
           ? `/companion?session=${encodeURIComponent(s.id)}`
           : `/classroom/session?id=${encodeURIComponent(s.id)}`;
         navigate(target, true);
@@ -366,16 +363,6 @@ function App() {
         hasModel={onboarding.data?.hasModel}
         onApplied={refreshOverview}
       />
-    );
-  } else if (builtinPack) {
-    content = (
-      <p role="status">
-        起步示例已整合至正式学习空间。
-        <a href={builtinPack.kind === 'practice' ? '/papers' : '/materials'} onClick={e => {
-          e.preventDefault();
-          navigate(builtinPack.kind === 'practice' ? '/papers' : '/materials');
-        }}>前往{builtinPack.kind === 'practice' ? '练习卷' : '材料'}</a>
-      </p>
     );
   } else if (path === '/materials') {
     content = (

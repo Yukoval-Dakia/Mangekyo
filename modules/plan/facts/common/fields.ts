@@ -27,3 +27,22 @@ export function instant(value: unknown) {
   date(at.slice(0, 10));
   return new Date(at).toISOString();
 }
+
+// 撤销首版保留原事实 ID，空对象是旧版与现行撤销命令共用的未设置状态。
+export function strategicValue<T>(parse: (row: Record<string, unknown>) => T) {
+  return (input: unknown) => {
+    const row = object(input);
+    return Object.keys(row).length ? parse(row) : {};
+  };
+}
+
+export function optionalNumbers(row: Record<string, unknown>, keys: readonly string[]) {
+  const values: Record<string, number> = {};
+  for (const key of keys) {
+    const value = row[key];
+    if (value === undefined) continue;
+    if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error('规划数值无效。');
+    values[key] = value;
+  }
+  return values;
+}

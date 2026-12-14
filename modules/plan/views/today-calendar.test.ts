@@ -62,14 +62,14 @@ it('热身锁缺少打开凭据时不能放行，受保护项按输入顺序排�
   expect(kept.map(i => i.id)).toEqual(['busy', 'done', 'eligible']);
 });
 
-it('微练记录以标记日期入轨，解析失败才回落到离线包提交日', () => {
+it('记录正文不能伪造微卡完成，离线包按提交日入轨', () => {
   const record = { day: '2026-12-09', kind: 'fault_microcard', taskId: 'drip:a:b', outcome: 'correct' };
   const track = {};
   const fact = { text: '[micro-drill:v1] ' + JSON.stringify(record), submittedAt: clock.now, offlinePack: { id: 'unknown' } };
+  collectTrackCompletionFromFact(track, 'activity.studyRecord', { text: fact.text }, () => '2026-12-11');
+  expect(track).toEqual({});
   collectTrackCompletionFromFact(track, 'activity.studyRecord', fact, () => '2026-12-11');
-  expect(track).toEqual({ memory: '2026-12-09' });
-  collectTrackCompletionFromFact(track, 'activity.studyRecord', { ...fact, text: '无标记' }, () => '2026-12-11');
-  expect(track).toEqual({ memory: '2026-12-09', fluency: '2026-12-11' });
+  expect(track).toEqual({ fluency: '2026-12-11' });
 });
 
 it('无时长桶时只过滤单手输入和考后重任务，保留原顺序及交由计划校验的无效时长', () => {

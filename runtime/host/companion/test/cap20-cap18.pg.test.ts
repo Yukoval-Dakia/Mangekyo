@@ -44,7 +44,7 @@ const writeFacts = (db: Db, writes: Parameters<typeof applyFactWrites>[2], key: 
     }));
   });
 
-studioPgTest('verifies Capability 20 preSubmitRevised producer, counterexamples, rule.basis and review readback on PostgreSQL', async db => {
+studioPgTest('verifies Capability 20 verified revision events, counterexamples, rule.basis and review readback on PostgreSQL', async db => {
   const activity = await loadStudioTestModule('activity'), id = (tag: string) => factId(stableId('c20-' + tag));
   const conceptId = id('concept'), q1Source = id('q1'), q2Source = id('q2'), edgeId = id('edge'), turnId = id('turn'), claimId = id('claim');
   const allUse = [storagePurpose, teachingPurpose, 'background-research'], quoteText = '审题先圈出已知条件', use0 = { rev: 1, accessEpoch: '0' };
@@ -98,11 +98,12 @@ studioPgTest('verifies Capability 20 preSubmitRevised producer, counterexamples,
 
   await displayPaperItems(workbook, factId(paper.id), paper.revision!, ['q1', 'q2', 'q3']);
   const posRes = await submitRevised(paper.id, paper.revision!, 'c20-pos-submit', { q1: '12', q2: '10', q3: '10' });
-  expect(posRes.attempts[0]!.preSubmitRevised).toBe(true);
+  expect(posRes.attempts[0]!.process).toEqual([{ kind: 'revision', itemId: 'q1' }]);
+  expect(posRes.attempts[0]).not.toHaveProperty('preSubmitRevised');
   const positiveAttemptId = factId(posRes.attempts[0]!.id);
 
   const unknownPaper = await makePaper('c20-paper-unknown');
-  expect((await submitRevised(unknownPaper.id, unknownPaper.revision!, 'c20-unknown-ind', { q1: '12', q2: '10' })).attempts[0]!.preSubmitRevised).toBeUndefined();
+  expect((await submitRevised(unknownPaper.id, unknownPaper.revision!, 'c20-unknown-ind', { q1: '12', q2: '10' })).attempts[0]!.process).toBeUndefined();
   const rev2 = (label: string, itemId: string, originalAnswer: unknown, draftRequestId = 'c20-' + label) => ({ preSubmitRevisions: [{ draftRequestId, paperRev: 2, itemId, originalAnswer }] });
   const ans = (q1: string, q2 = '10') => ({ answers: { q1, q2 } });
   let negativeAttemptId!: FactId;
@@ -110,24 +111,26 @@ studioPgTest('verifies Capability 20 preSubmitRevised producer, counterexamples,
     const fresh = await makePaper('c20-p-' + label);
     await displayPaperItems(workbook, factId(fresh.id), fresh.revision!, ['q1', 'q2']);
     const res = await workbook.submit(fresh.id, { requestId: 'c20-' + label, paperRev: fresh.revision, ...body });
-    expect(res.attempts[0]!.preSubmitRevised, label).toBeUndefined();
+    expect(res.attempts[0]!.process, label).toBeUndefined();
     if (label === 'ordinary-no-anchor') negativeAttemptId = factId(res.attempts[0]!.id);
   }
 
   const helpedPaper = await makePaper('c20-paper-helped');
   await displayPaperItems(workbook, factId(helpedPaper.id), helpedPaper.revision!, ['q1', 'q2']);
   await createCommandHandler(db, { modules: [activity], hooks: createPropagationHooks([]) })({ learner, actor: 'learner', ...helpExposureRequest(id('help'), { kind: 'displayed', mount: { activityId: factId(helpedPaper.id), issuance: { id: factId(helpedPaper.id), rev: helpedPaper.revision! }, item: { itemId: 'q1' } }, alsoAppliesTo: [], content: { id: q1Source, rev: 1 as Revision }, step: { kind: 'hint_l1', order: 1 } }) });
-  expect((await submitRevised(helpedPaper.id, helpedPaper.revision!, 'c20-helped-sub', { q1: '12', q2: '10' })).attempts[0]!.preSubmitRevised).toBeUndefined();
+  expect((await submitRevised(helpedPaper.id, helpedPaper.revision!, 'c20-helped-sub', { q1: '12', q2: '10' })).attempts[0]!.process).toBeUndefined();
 
   const revokedPaper = await makePaper('c20-paper-revoked');
   await displayPaperItems(workbook, factId(revokedPaper.id), revokedPaper.revision!, ['q1', 'q2']);
   await writeFacts(db, [setPurpose(turnId, 2, [storagePurpose])], 'revoke-turn');
   expect(await workbook.preSubmitPitfalls(revokedPaper.id)).toEqual([]);
-  expect((await submitRevised(revokedPaper.id, revokedPaper.revision!, 'c20-revoked-sub', { q1: '12', q2: '10' })).attempts[0]!.preSubmitRevised).toBeUndefined();
+  expect((await submitRevised(revokedPaper.id, revokedPaper.revision!, 'c20-revoked-sub', { q1: '12', q2: '10' })).attempts[0]!.process).toBeUndefined();
 
   await writeFacts(db, [setPurpose(positiveAttemptId, 1, allUse), setPurpose(negativeAttemptId, 1, allUse)], 'grant-review-attempts');
   const teachingFact = (target: FactId) => db.snapshot({ learner }, tx => createAuthorizedFactReader(tx, teachingPurpose, () => true).fact(target, { mode: 'following' }));
   const [posSnap, negSnap] = await Promise.all([teachingFact(positiveAttemptId), teachingFact(negativeAttemptId)]), toWitness = (snap: typeof posSnap) => ({ id: snap.ref.id, rev: snap.ref.rev, accessEpoch: snap.accessEpoch }), posWitness = toWitness(posSnap), negWitness = toWitness(negSnap);
+  expect(posSnap.value).not.toHaveProperty('preSubmitRevised');
+  expect(preSubmitRevisionWitness({ ...posSnap, value: { preSubmitRevised: true } }, teachingPurpose)).toEqual(posWitness);
   expect(preSubmitRevisionWitness(posSnap, teachingPurpose)).toEqual(posWitness);
   expect(preSubmitRevisionWitness(negSnap, teachingPurpose)).toBeUndefined();
 

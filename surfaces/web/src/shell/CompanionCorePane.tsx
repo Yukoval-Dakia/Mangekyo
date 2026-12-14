@@ -377,8 +377,8 @@ export function CompanionCorePane({
       action={onOpenSettings ? <SmBtn v="tonal" onClick={onOpenSettings}>前往学习设置</SmBtn> : undefined}
         offlineAction={onNavigate ? <SmBtn onClick={() => onNavigate('/materials')}>先看材料库</SmBtn> : undefined} />}
     {!sourceAsk && !source && !turns.length && !prompt && !pending && !unavailable && !interruptedReply && (isPage ? (
-      <div className="chat-welcome"><Mark /><h2>{caseId === 'riding' ? '讲义里哪一步想再聊聊？' : '你卡在哪一步？'}</h2>
-        <p>{caseId === 'riding' ? '同伴会结合这趟骑行的路程和计时条件回答。' : '写下你的问题，也可以贴出自己的解法。'}</p></div>
+      <div className="chat-welcome"><Mark /><h2>你卡在哪一步？</h2>
+        <p>写下你的问题，也可以贴出自己的解法。</p></div>
     ) : route ? <CalmEmptyCard compact title="随时问同伴" description="直接写下卡住的一步，或点上方「引用」带上当前页面内容。" /> : null)}
     {Boolean(turns.length || pending || prompt || interruptedReply) && (
       <TurnArtifactInteractionContext.Provider value={turnArtifactCallbacks}>

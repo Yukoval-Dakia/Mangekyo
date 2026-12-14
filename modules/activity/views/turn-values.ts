@@ -9,7 +9,7 @@ export const turnResearchPurpose = 'background-research';
 export const studyTurnType = 'activity.studyTurn';
 export const submitOfflinePack = 'activity.submitOfflinePack';
 export const studyRecordType = 'activity.studyRecord';
-export const studyCaseIds = ['independent', 'workedExample', 'companion', 'riding'] as const;
+export const studyCaseIds = ['independent', 'workedExample', 'companion'] as const;
 export type StudyCaseId = (typeof studyCaseIds)[number];
 
 export const field = (input: Record<string, unknown>, key: string, limit = 4000): string =>
