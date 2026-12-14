@@ -15,6 +15,8 @@ import { openStudioTestConfig } from './fixtures/studio-config.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 import { mutateFactAccess, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from './modules.ts';
+import { validateJsonSchemaArgs } from '@mangekyo/contracts/agent-harness';
+import { displayArtifactSchema, mountArtifact } from '../../classroom-workbook/presentation-store.ts';
 import { openCarePause } from '../../core/care-pause.ts';
 
 const answers = [{ slotId: 's', path: '', value: { kind: 'text', value: '四' } }];
@@ -328,6 +330,28 @@ studioPgTest('MAN-381 停问时无提交动作的点选和文本框也不能冒�
   } finally { await dispose(); }
 });
 
+studioPgTest('MAN-381 停问作品保留图片，禁止音频转为跟读录音入口', async db => {
+  const asset = (media: string) => ({ ...demo, sections: [{ ...demo.sections[0],
+    nodes: [{ kind: 'asset', id: 'a', label: '唐宋', assetId: 'demo', media }] }] });
+  const schema = { ...displayArtifactSchema() };
+  expect(validateJsonSchemaArgs(schema, asset('image')).ok).toBe(true);
+  expect(validateJsonSchemaArgs(schema, asset('audio')).ok).toBe(false);
+  const { start, results, dispose } = await openInteraction(db, round =>
+    round < 2 ? { view: asset(round ? 'image' : 'audio') } : undefined, true);
+  try {
+    vi.setSystemTime(new Date(2026, 5, 15, 23));
+    const turn = await start('audio-381');
+    expect(JSON.parse(results.get('ask-0')!)).toMatchObject({ ok: false });
+    expect(JSON.parse(results.get('ask-1')!).data).toMatchObject({ state: 'done', actions: [] });
+    expect(await getSession(db, turn)).toMatchObject({ turns: [{ artifacts: [{
+      view: { sections: [{ nodes: [{ kind: 'text' }] }] },
+    }] }] });
+    const denied = await mountArtifact(db, turn, 3, { view: asset('audio') },
+      async () => { throw Error('unexpected write'); }, undefined, true);
+    expect(denied).toMatchObject({ ok: false, code: 'invalid_args', field: 'view' });
+  } finally { await dispose(); }
+});
+
 for (const mode of ['night', 'refusal', 'pause', 'sealed']) {
   studioPgTest(`MAN-381 ${mode} 撤下追问，展示作品不能夹带预测`, async db => {
     const { start, activity, canAsk, results, dispose } = await openInteraction(db, round =>
@@ -377,6 +401,7 @@ studioPgTest('MAN-381 白天预测仅授权暂存，夜间续讲仍消费原题�
     await runWorker();
     expect(canAsk).toEqual([true, true, false]);
     expect(JSON.parse(results.get('ask-1')!)).toMatchObject({ ok: true, answers });
+    expect(await getSession(db, turn)).toMatchObject({ turns: [{ artifacts: [{ predicting: true, submitted: false }] }] });
     expect(await store.status(turn)).toBe('completed');
   } finally { await dispose(); }
 });

@@ -170,12 +170,19 @@ const freezeBindings = (
 // A local input can solicit an answer even if there is no action button. Advertise the
 // same subset that we allow on write, including through legacy manage_activity calls.
 const displayNodes = new Set(['text', 'steps', 'scene', 'asset']);
+// Audio assets become recording controls with or without a playback receipt.
+const staticDisplay = (view: InteractiveArtifact) => view.version === 1 && !view.interaction &&
+  view.sections.every(s => s.nodes.every(n => displayNodes.has(n.kind) && (n.kind !== 'asset' || n.media === 'image')));
+
 export function displayArtifactSchema() {
   const view = structuredClone(artifactSchema);
   const properties = view.properties!;
   delete properties.interaction;
   const nodes = properties.sections!.items!.properties!.nodes!.items!;
   nodes.oneOf = nodes.oneOf!.filter(node => displayNodes.has(String(node.properties?.kind?.const)));
+  for (const node of nodes.oneOf) {
+    if (node.properties?.kind?.const === 'asset') node.properties.media = { enum: ['image'] };
+  }
   return view;
 }
 
@@ -193,8 +200,7 @@ export async function mountArtifact(
   if (checked.view.version !== 1)
     return learningToolError('invalid_args', 'view.version', '旧版图解仅供回看，请直接写 mkx。');
   const prompt = args.predictionPrompt ?? null;
-  if (displayOnly && (prompt !== null || checked.view.interaction ||
-      checked.view.sections.some(s => s.nodes.some(n => !displayNodes.has(n.kind)))))
+  if (displayOnly && (prompt !== null || !staticDisplay(checked.view)))
     return learningToolError('invalid_args', 'view', '本轮停问，只能展示静态内容。直接用正文解释即可，无需另做练习。');
   if (prompt !== null && (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 160))
     return learningToolError('invalid_args', 'predictionPrompt', '预测提示应为 1–160 字。');
@@ -247,7 +253,8 @@ export async function mountArtifact(
         if (unavailableMount(error) || isUnconfirmed(error) || error instanceof CalcBindingUnavailableError) return;
         throw error;
       });
-    if (!opened || opened.mount.turnId !== turnId || opened.mount.status !== 'open')
+    if (!opened || opened.mount.turnId !== turnId || opened.mount.status !== 'open' ||
+        (displayOnly && !staticDisplay(opened.snapshot.view)))
       return learningToolError('access_revoked', 'view', '写入后无法确认作品可用，请勿重复挂载。');
     return { ...result, turnId, actions: opened.grant.actions.map(a => a.intent) };
   } catch (error) {

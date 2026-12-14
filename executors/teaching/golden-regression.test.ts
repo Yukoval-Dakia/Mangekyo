@@ -45,15 +45,23 @@ it('MAN-381 只接受本轮可操作的挂载，拒绝旧回执和空结果，�
   const mounted = { turnId: 'current', state: 'done', mountId: 'm', actions: ['submit'] };
   result({ ok: true, data: mounted });
   expect(state()).toMatchObject({ latestMount: 'actionable', actions: ['submit'] });
+  result({ ok: false, code: 'invalid_args' }, 'ask_learner');
+  expect(state()).toMatchObject({ latestAsk: 'failed', latestMount: 'actionable', actions: ['submit'] });
+  result({ ok: true, outcome: 'correct' }, 'ask_learner');
+  expect(state()).toMatchObject({ latestAsk: 'answered', latestMount: 'unknown', actions: [] });
   result({ ...mounted, actions: [] });
   expect(state()).toMatchObject({ latestMount: 'display', actions: [] });
+  guard = createMountGuard(new ToolRegistry(), 'current');
   result({ ok: true, outcome: 'correct' }, 'ask_learner');
-  expect(state()).toMatchObject({ latestAsk: 'answered', latestMount: 'none', actions: [] });
+  expect(state()).toMatchObject({ latestAsk: 'answered', latestMount: 'unknown', actions: [] });
   expect(result({ ...mounted, turnId: 'old' }).isError).toBe(true);
   expect(state()).toMatchObject({ canMount: true, latestMount: 'failed' });
   const empty = result({ ok: true, data: {} }, 'manage_activity');
   expect(JSON.parse(empty.content)).toMatchObject({ ok: false, retryable: false, mountFailures: 2 });
   expect(state()).toMatchObject({ canMount: false, canAsk: true, latestMount: 'failed' });
+  const blockedRetry = JSON.parse(result({ ok: false, code: 'access_revoked' }, 'manage_activity').content);
+  expect(blockedRetry).toMatchObject({ code: 'limit_exceeded', retryable: false, mountFailures: 2 });
+  expect(blockedRetry.selfHeal).toBeUndefined();
   for (const response of [{ ok: false, code: 'access_revoked' }, { ok: true, data: { state: 'proposed' } }]) {
     guard = createMountGuard(new ToolRegistry(), 'current');
     result(mounted);
@@ -67,7 +75,7 @@ it('MAN-381 只接受本轮可操作的挂载，拒绝旧回执和空结果，�
     const blocked = JSON.parse(result({ ok: false, code: 'access_revoked' }, name).content);
     expect(blocked).toMatchObject({ ok: false, retryable: false, skippedBy: 'learner', questionClosed: true });
     expect(blocked.selfHeal).toBeUndefined();
-    expect(state()).toMatchObject({ latestMount: 'none', actions: [], canMount: false });
+    expect(state()).toMatchObject({ latestMount: 'unknown', actions: [], canMount: false });
   }
   expect(state()).toMatchObject({ canAsk: false, stopQuestions: true, latestAsk: 'skipped' });
 });

@@ -21,7 +21,7 @@ function receipt(content: string) {
 /** One budget per agent run, shared by resident, legacy and discovered mount calls. */
 export function createMountGuard(registry: ToolRegistry, turnId?: string, useMkx = false) {
   let failures = 0;
-  let latestMount: 'none' | 'display' | 'actionable' | 'failed' = 'none';
+  let latestMount: 'none' | 'unknown' | 'display' | 'actionable' | 'failed' = 'none';
   let actions: readonly string[] = [];
   let latestAsk: 'none' | 'answered' | 'skipped' | 'failed' = 'none';
   let unavailable = false;
@@ -39,12 +39,15 @@ export function createMountGuard(registry: ToolRegistry, turnId?: string, useMkx
   };
   const transformToolResult: NonNullable<AgentSpec<unknown, unknown>['transformToolResult']> = (name, args, result) => {
     if (name === 'ask_learner' && latestAsk !== 'skipped') {
-      // Only a resumed call returns a response. While a new card is open the model is suspended.
-      latestMount = 'none';
-      actions = [];
       const response = receipt(result.content);
       const skipped = response.skipped === true || response.outcome === 'skipped';
       latestAsk = result.isError || response.ok !== true ? 'failed' : skipped ? 'skipped' : 'answered';
+      // A failed call never suspended. After a real pause the page may have changed
+      // and a resumed run need not hold the preceding mount receipt.
+      if (latestAsk !== 'failed') {
+        latestMount = 'unknown';
+        actions = [];
+      }
       if (latestAsk === 'skipped') {
         registry.unregister(name);
         registry.unregister(mount);
@@ -54,6 +57,11 @@ export function createMountGuard(registry: ToolRegistry, turnId?: string, useMkx
     if (latestAsk === 'skipped') return {
       isError: true, summary: '已跳过本题',
       content: JSON.stringify({ ok: false, code: 'access_revoked', retryable: false, skippedBy: 'learner', questionClosed: true, message: closed }),
+    };
+    // The harness maps all blocked calls to access_revoked, including budget stops.
+    if (exhausted()) return {
+      isError: true, summary: '图解挂载已停止重试',
+      content: JSON.stringify({ ok: false, code: 'limit_exceeded', mountFailures: failures, retryable: false, message: stop }),
     };
     const value = receipt(result.content);
     if (unavailable || value.code === 'access_revoked' || value.state === 'proposed' || value.state === 'undone' || value.state === 'rejected') {
@@ -66,7 +74,7 @@ export function createMountGuard(registry: ToolRegistry, turnId?: string, useMkx
         content: JSON.stringify({ ok: false, code: 'access_revoked', retryable: false, message: uncertain }),
       };
     }
-    if (!result.isError && value.ok !== false && !value.error && !exhausted() &&
+    if (!result.isError && value.ok !== false && !value.error &&
         value.state === 'done' && turnId && value.turnId === turnId && typeof value.mountId === 'string' && value.mountId.trim() &&
         Array.isArray(value.actions) && value.actions.every(a => a === 'saveDraft' || a === 'submit' || a === 'explore')) {
       actions = [...new Set<string>(value.actions)];
@@ -75,10 +83,8 @@ export function createMountGuard(registry: ToolRegistry, turnId?: string, useMkx
     }
     latestMount = 'failed';
     actions = [];
-    if (!exhausted()) {
-      failures++;
-      if (exhausted()) registry.unregister(mount);
-    }
+    failures++;
+    if (exhausted()) registry.unregister(mount);
     const hint = isRecord(value.selfHeal) ? value.selfHeal : {};
     const field = clip(value.field, 'view', 96);
     const code = clip(value.code, 'mount_failed', 64);
