@@ -43,7 +43,7 @@ import { createStudioCommandHooks } from './core/command-hooks.ts';
 import { executeExternalBlockWork, openStudioExternalSourceHost } from './core/external-source-host.ts';
 import { confirmedTeachingMethod, learningToolsMethod, RequestError, studioHost, studioLearner, studioModule } from './core/identity.ts';
 import { openVisionIntakeWork, paperVisionDeriver, paperVisionSlot, visionIntakeRoute, visionIntakeSlot } from './core/intake-vision.ts';
-import { cloudIntakeRoute, cloudIntakeSlot, mineruToken, openCloudIntakeWork, openIntake } from './core/intake.ts';
+import { cloudIntakeRoute, cloudIntakeSlot, openCloudIntakeWork, openIntake } from './core/intake.ts';
 import { openOnboarding } from './core/onboarding.ts';
 import { citationSigner, initCitationSigner, loadSettings, syncEnvModelWorkspaceAuthorization } from './core/settings.ts';
 import { systemHealthRoutePack } from './core/system-health.ts';
@@ -504,7 +504,7 @@ async function runWorkerLoop(signal: AbortSignal) {
       (ref, terminal, cause) => pulse(() => executeExternalBlockWork(db, ref, terminal, cause)),
       { isRemoteUnavailable: e => e instanceof ExternalSourceTemporaryError },
     ),
-    ...(mineruToken()
+    ...(await cloudIntake.prepareMineruLane()
       ? [capLane('ocr-v1', cloudIntakeRoute.deriver, 'user-async', (ref, terminal) => pulse(() => cloudIntake.execute(ref, terminal)))]
       : []),
     capLane('paper-return-vision-v1', paperVisionDeriver, 'user-async',

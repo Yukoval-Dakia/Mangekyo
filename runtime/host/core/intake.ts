@@ -10,7 +10,7 @@ import {
 import type { CrossModuleWrites } from '@mangekyo/kernel/host-api';
 import {
   classifyKernelError, commandId, createSettledDerivation, factId, isFactUnavailable, isKernelErrorKind, isRecord, LifecycleError,
-  parseManifest, readLearnerClock,
+  listWorkRows, parseManifest, readLearnerClock, requestWork,
   type CommandHooks, type CommandId, type Db, type DbTransaction, type FactId, type Json, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { cardsWithCapturedGrades } from '@mangekyo/module-activity/views/captured-paper-grade-view';
@@ -24,7 +24,7 @@ import {
 } from '@mangekyo/module-capture/views/intake-question-cards';
 import {
   appendIntakePagesCommand, captureIntakeCommand, completeCloudIntakeCommand, completeMineruExtraction,
-  completeVisionIntakeCommand, correctIntakeCommand, enableIntakeLearningCommand, failedMineruExtraction,
+  completeVisionIntakeCommand, correctIntakeCommand, enableIntakeLearningCommand, failedMineruExtraction, fallbackVisionExtraction,
   IntakeAppendPagesConflict, intakeDocument, intakeDocumentPages, IntakeLearningConflict, intakeLearningInput, isSealedIntake,
   IntakeResearchConflict, IntakeVisionRetryConflict,
   intakePurpose, intakeTextLimit, pendingMineruExtraction, pendingVisionExtraction, retainedWithoutExtraction,
@@ -645,6 +645,7 @@ export function openIntake(
         slotType: cloudIntakeSlot,
         commandType: completeCloudIntakeCommand,
         stableTag: 'intake-mineru-result',
+        authorize: tx => authorizeCloudIntake(tx, ref, input),
         async afterChanged(tx, tick) {
           if ((extraction.status !== 'ok' && extraction.status !== 'partial') || !extraction.text.trim()) return;
           const owner = stableId('intake-mineru-result', ref.workId, ref.generation);
@@ -833,7 +834,7 @@ export const cloudIntakeSlot = 'activity.intakeCloudExtraction';
 export const cloudIntakeRoute = { deriver: 'activity.mineruExtraction' };
 export type MineruClient = { submit: typeof submitMineru; read: typeof readMineru };
 
-export const mineruToken = () =>
+const mineruToken = () =>
   // connector:mineru 只有 apiKey 有写入方；env 作为同一字段的回退，不再读取无人写入的 token 字段。
   createCredentialVault().resolveSecretSync('connector:mineru', 'apiKey', ['MANGEKYO_MINERU_TOKEN']);
 
@@ -846,6 +847,7 @@ async function cloudInput(tx: ReadTransaction, ref: WorkRef) {
     pending && {
       document: pending.document,
       material: pending.material,
+      sealed: isSealedIntake(pending.value.title),
       mediaType: pending.value.original.mediaType as MineruMediaType,
       sha256: pending.value.original.sha256,
     }
@@ -853,6 +855,11 @@ async function cloudInput(tx: ReadTransaction, ref: WorkRef) {
 }
 
 export type CloudIntakeInput = NonNullable<Awaited<ReturnType<typeof cloudInput>>>;
+async function authorizeCloudIntake(tx: ReadTransaction, ref: WorkRef, original: CloudIntakeInput) {
+  const current = await cloudInput(tx, ref);
+  if (current?.sealed !== original.sealed || !sameIntakeWorkSnapshot(current, original, true)) throw new StoppedIntakeWork();
+}
+
 const cloudIntakeStopped = (error: unknown) =>
   (error instanceof LifecycleError && error.status === 410) || error instanceof StoppedIntakeWork || isFactUnavailable(error);
 
@@ -866,6 +873,28 @@ export function openCloudIntakeWork(
   pollIntervalMs = 2500,
 ) {
   return {
+    async prepareMineruLane() {
+      if (mineruToken()) return true;
+      // 无凭据时保留普通任务和上传回执的原代次。仅将封存件交给已有的默认队列，
+      // 以新代次隔离此前已投递的执行引用。重复启动不会再选中默认队列中的任务。
+      await studioHost(db).lockedTx(async tx => {
+        for (const outboxState of ['routed_pending', 'routed_delivered']) {
+          const rows = await listWorkRows(tx, {
+            slotTypes: [cloudIntakeSlot], deriver: cloudIntakeRoute.deriver, states: ['ready'], outboxState,
+          });
+          for (const { id, generation, slotKey } of rows) {
+            const ref = { learner: tx.learner, workId: id, generation };
+            const input = await cloudInput(tx, ref).catch(error => {
+              if (!cloudIntakeStopped(error)) throw error;
+              return null;
+            });
+            if (input?.sealed) await tx.withLearnerWrite(tick =>
+              requestWork(tx, tick, { slotType: cloudIntakeSlot, slotKey, deriver: cloudIntakeRoute.deriver }));
+          }
+        }
+      });
+      return false;
+    },
     execute: (ref: WorkRef, terminalFailure = false) =>
       runPendingIntakeWork(
         db,
@@ -893,15 +922,23 @@ export function openCloudIntakeWork(
         },
         cloudIntakeStopped,
         async ({ frozen: { original, manifest }, host, finish }) => {
-          const token = mineruToken();
-          const dataId = original.document.ref.id;
-          const authorize = async (tx: ReadTransaction) => {
-            if (!sameIntakeWorkSnapshot(await cloudInput(tx, ref), original, true)) throw new StoppedIntakeWork();
-          };
           const publish = async (extraction: IntakeExtraction) => {
             await intake.completeCloud(ref, original, extraction);
             await finish();
           };
+          const readBytes = () => intake.cloudOriginal(original.material.ref.id, original.sha256).catch(() => null);
+          // 旧封存请求没有 MinerU 接收方确认。即使有上传回执或视觉模型授权，也不再访问远端。
+          if (original.sealed) {
+            const bytes = terminalFailure ? null : await readBytes();
+            if (!bytes) return publish(failedMineruExtraction('缺少云识别确认，本地未能完成识别。可手动更正或重新选择识别方式。'));
+            const kind = original.mediaType === 'application/pdf' ? 'pdf' : 'image';
+            const local = await extractLocalDocument(kind, '-', bytes, intakeTextLimit);
+            const result = fallbackVisionExtraction(local, '缺少云识别确认，本次仅尝试本地识别');
+            return publish({ ...result, method: local.method });
+          }
+          const token = mineruToken();
+          const dataId = original.document.ref.id;
+          const authorize = (tx: ReadTransaction) => authorizeCloudIntake(tx, ref, original);
           if (terminalFailure || !token)
             return publish(
               failedMineruExtraction(
@@ -926,7 +963,7 @@ export function openCloudIntakeWork(
                 dataId,
                 mediaType: original.mediaType,
                 isStopped: cloudIntakeStopped,
-                readBytes: () => intake.cloudOriginal(original.material.ref.id, original.sha256).catch(() => null),
+                readBytes,
                 checkCurrent: async () => {
                   await host.snapshot(authorize);
                   if (configChanged()) throw new StoppedIntakeWork();

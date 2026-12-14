@@ -6,7 +6,7 @@ import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/le
 import { intakeIdFor } from '../../core/intake-lifecycle.ts';
 import { visionIntakeRoute } from '../../core/intake-vision.ts';
 import { openVisionIntakeWork } from '../../core/intake-vision.ts';
-import { intakeOptions, openIntake, type IntakeMetadata } from '../../core/intake.ts';
+import { cloudIntakeRoute, openCloudIntakeWork, intakeOptions, openIntake, type IntakeMetadata } from '../../core/intake.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { enqueueFacultyFactWakes, readFacultyWakeEvent } from '../../research/faculty-wake.ts';
 import { onLearningChanges } from '../../research/event-hooks.ts';
@@ -34,7 +34,7 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
   const modelRequests: unknown[] = [];
   const ocr = { version: 'vision-paper-ocr-v1', paperTitle: '视觉试卷', subject: '数学', pageNote: null, questions: [{ index: 1, number: '1', questionType: 'calculation', stem: '计算 $\\frac{1}{2}$', options: [], studentAnswer: { status: 'present', text: '$\\frac{1}{2}$' }, redInk: { verdict: 'correct', marks: [], correction: null, score: '1' }, unclearSegments: [] }], freeformText: null, warnings: [] };
   aroundAll(run => withLearnerDatabase(studioLearner, async database => {
-    db = database; config = openStudioTestConfig('mangekyo-intake-vision-', {}, { intake: true });
+    db = database; config = openStudioTestConfig('mangekyo-intake-vision-', { MANGEKYO_MINERU_TOKEN: 'fixture' }, { intake: true });
     const [capture, content] = await loadStudioTestModules('capture', 'content');
     intake = openIntake(db, capture, content);
     textbooks = openTextbook(db, content, { async onFactsChanged() {} });
@@ -63,13 +63,13 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     requestId, deletionWatermark: await watermark(), purposePreset: 'learning', extraction,
   }, pages.map((content, i) => ({ field: 'files', filename: `p${i + 1}.png`, mediaType: 'image/png', content }))));
   const localOk = async () => ({ status: 'ok' as const, method: 'vision' as const, text: '本地识别', error: null, warnings: [], pages: 1, truncated: false, characterCount: 4 });
-  async function workFor() {
+  async function workFor(route: { deriver: string } = visionIntakeRoute) {
     let selected: WorkRef | undefined;
     await relayPending(db, async (_, intent) => {
-      const ref = await acknowledgeStartedWork(db, intent, visionIntakeRoute);
+      const ref = await acknowledgeStartedWork(db, intent, route);
       if (ref && (await db.query('SELECT 1 FROM work WHERE id=$1 AND execution_ref=$2', [ref.workId, intent])).rowCount) selected = ref;
-    }, visionIntakeRoute);
-    if (!selected) throw new Error('missing vision work');
+    }, route);
+    if (!selected) throw new Error('missing work for ' + route.deriver);
     return selected;
   }
 
@@ -228,6 +228,74 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     expect((await post('erasure', { requestId: 'mp-erase', expectedRev: retried.revision, confirmation: 'permanently-delete-original' })).status).toBe(200);
     expect((await fetch(`${origin}/api/materials/${receipt.id}`)).status).toBe(404);
     expect((await openTransparency(db).aiActivity()).usage.recentCalls.every(c => !(c.label === 'vision-ocr' && c.ownerId === receipt.id))).toBe(true);
+  });
+
+  it.each([
+    { sealed: false, uploaded: false, cold: true }, { sealed: false, uploaded: true, cold: true },
+    { sealed: true, uploaded: false, cold: false }, { sealed: true, uploaded: true, cold: false },
+    { sealed: true, uploaded: false, cold: true }, { sealed: true, uploaded: true, cold: true },
+  ])('MAN-415 · 封存 $sealed，已有回执 $uploaded，缺凭据启动 $cold', async ({ sealed, uploaded, cold }) => {
+    const bytes = Buffer.from('%PDF-1.7 fixture'), requests = modelRequests.length;
+    const { receipt: { id } } = await postForm('/api/intake', uploadForm({
+      requestId: `mineru-${sealed}-${uploaded}-${cold}`, deletionWatermark: await watermark(), purposePreset: 'learning', extraction: 'mineru',
+    }, [{ filename: 'scan.pdf', content: bytes, mediaType: 'application/pdf' }]));
+    const calls: string[] = [];
+    const worker = (interrupt = false) => openCloudIntakeWork(db, intake, {
+      async submit({ beforeUpload }) {
+        calls.push('apply');
+        await beforeUpload?.();
+        calls.push('upload');
+        return 'batch';
+      },
+      async read() {
+        if (interrupt) throw Error('restart');
+        calls.push('poll');
+        return { state: 'done', text: 'fixture', pages: 1 };
+      },
+    });
+    const prior = uploaded ? await workFor(cloudIntakeRoute) : null;
+    if (prior) {
+      await expect(worker(true).execute(prior)).rejects.toThrow('restart');
+      expect(calls.splice(0)).toEqual(['apply', 'upload']);
+    }
+    // 还原旧版本允许的两份 teaching 事实，已有回执的样本还持有当前视觉模型确认。
+    if (sealed) {
+      setModel('group/powerful');
+      await db.query("UPDATE fact_revs SET data=data || $2::jsonb WHERE fact_id=ANY($1)",
+        [[id, intakeIdFor(factId(id))], JSON.stringify({ title: '【考后封存】扫描件' })]);
+      if (uploaded) await db.query("UPDATE fact_revs SET data=data || $2::jsonb WHERE fact_id=$1",
+        [intakeIdFor(factId(id)), JSON.stringify({ visionConsent: (await intakeOptions()).visionConsent })]);
+    }
+    expect(await intake.metadata(id)).toMatchObject({ teaching: true, extraction: { status: 'pending' } });
+    const pending = async () => (await db.query<{ state: string; generation: string; intent: string }>(
+      'SELECT o.state,w.generation::text,o.intent_id AS intent FROM work w JOIN work_outbox o ON w.execution_ref=o.intent_id WHERE w.slot_key=$1',
+      [intakeIdFor(factId(id))])).rows[0]!;
+    let ref = prior;
+    if (cold) {
+      const before = await pending();
+      delete process.env.MANGEKYO_MINERU_TOKEN;
+      try {
+        expect(await worker().prepareMineruLane()).toBe(false);
+        expect(await worker().prepareMineruLane()).toBe(false);
+        if (sealed) {
+          const local = await pending();
+          expect(local).toMatchObject({ state: 'pending', generation: '2' });
+          if (prior) await worker().execute(prior);
+          ref = await acknowledgeStartedWork(db, local.intent);
+          await worker().execute(ref!);
+        } else expect(await pending()).toEqual(before);
+      } finally { process.env.MANGEKYO_MINERU_TOKEN = 'fixture'; }
+    }
+    expect(await worker().prepareMineruLane()).toBe(true);
+    ref ??= await workFor(cloudIntakeRoute);
+    await worker().execute(ref);
+    await worker().execute(ref);
+    expect(calls).toEqual(sealed ? [] : uploaded ? ['poll'] : ['apply', 'upload', 'poll']);
+    expect(modelRequests).toHaveLength(requests);
+    expect((await db.query('SELECT state FROM work WHERE id=$1', [ref.workId])).rows).toEqual([{ state: 'satisfied' }]);
+    expect(await intake.metadata(id)).toMatchObject({ revision: 2, materialRev: 2, canRetryVision: sealed,
+      extraction: sealed ? { status: 'failed', method: 'pdfkit' } : { status: 'ok', method: 'mineru' } });
+    expect((await intake.original(id)).bytes).toEqual(bytes);
   });
 
   it('封存扫描件必须确认当前接收方，重复提交只排一次，换路由后不向新模型发送', async () => {

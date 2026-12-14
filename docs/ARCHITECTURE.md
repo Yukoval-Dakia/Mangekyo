@@ -391,6 +391,9 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
   `runtime/host/core/{intake,intake-vision}.ts` 校验识别接收方与授权代次，排队后不改投其他模型。
   `modules/capture/commands/{enable-intake-learning,set-intake-research}.ts` 核对版本，教学覆盖原件和文档，可选后台教研只授权文档。
   `modules/capture/commands/{intake-vision-retry,intake-append-pages}.ts` 核对封存件版本，整份或逐页重试须重新确认接收方，新增页和缺少确认的旧任务仅在本地尝试识别。
+  MAN-415 由 `runtime/host/server.ts` 在启动时准备 OCR 队列。缺少 MinerU 凭据时，普通待办保留原代次与回执，仅将旧封存待办以新代次转交现有默认队列。
+  `runtime/host/core/{intake,intake-lifecycle}.ts` 在处理上传回执前分流旧封存请求，教学用途和视觉确认均不授权 MinerU。
+  `modules/capture/commands/intake-cloud-completion.ts` 通过原完成命令保存本地结果，失败后保留原件，允许重新确认视觉识别接收方。
   `modules/activity/commands/workspace-teaching.ts` 阻止从工作区绕过解封，`runtime/host/knowledge/iqdb.ts` 对题库连带授权返回用途冲突。
   第 3 项 `runtime/host/research/{research,event-hooks,faculty-wake}.ts` 按文档教研权限唤醒。
 - **交入标题与教材排版（MAN-274）**　第 4 项交入入口与 Web 共用 `surfaces/shared/presentation/intake-title.ts` 读取笔记首行标题。
