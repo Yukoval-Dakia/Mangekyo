@@ -39,7 +39,7 @@ it('限制字节、槽位、知识点、泄题与外链，不能声明无法填�
   for (const changes of [
     { conceptIds: [...extra.map(s => stableId('concept', s.slotId)), concept] },
     { slots: [slot, ...extra] }, { slots: [slot, extra[0]] }, { evidenceTier: 'independent_witnessed' },
-    { fallback: '<Submit/>' }, { fallback: 'https://example.com' },
+    { fallback: '<Submit/>' }, { fallback: '$<Submit/>$' }, { fallback: 'https://example.com' },
   ]) expect(() => parseLearnerPrompt({ ...prompt, ...changes })).toThrow();
 });
 
@@ -66,4 +66,16 @@ it('MAN-368 仅从可见题干生成摘要，保留给定关系和参照，不�
   }
   const bare = '<InputSlot bindSlot="x" inputKind="text"/>';
   expect(() => parseLearnerPrompt({ ...prompt, promptMkx: bare })).toThrow();
+});
+
+it.each([
+  ['计算 $2^{3}$。求满足 $x<5$ 的整数。', '计算 $2^{3}$。求满足 $x<5$ 的整数。'],
+  ['由 :mark[O]{kind=key} 画出两个力。:note[向上、向下各画一支等长箭头。]', '由 O 画出两个力。'],
+])('MAN-368 常显内容可挂起、恢复并记入回执：%s', (stem, expected) => {
+  const promptMkx = `<Stack><Card>${stem}</Card><InputSlot bindSlot="x" inputKind="text"/></Stack>`;
+  const input = { ...prompt, promptMkx };
+  const { fallback } = parseLearnerPrompt(input);
+  expect(fallback).toBe(expected);
+  expect(parseLearnerPrompt(input, fallback).fallback).toBe(expected);
+  expect(interactiveCheck({ ...check, promptSummary: fallback }).promptSummary).toBe(expected);
 });

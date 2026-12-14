@@ -457,6 +457,13 @@ it('MAN-363 未选足或清空画布后禁止提交，已交的图解和选择�
   expect(find('button, .mkx')).toBeNull();
 });
 
+it.each(['auto', 'simple'] as const)('MAN-368 %s 朗读与精简题干保留数学表达式', async visualMode => {
+  const fallback = '计算 $2^{3}$。求满足 $x<5$ 的整数。';
+  const source = `<Stack><Card>${fallback}</Card><InputSlot bindSlot="s" inputKind="text"/></Stack>`;
+  await show(source, { mode: 'prompt', visualMode, fallback });
+  expect(find('article > p').textContent).toBe(fallback);
+});
+
 it.each(['auto', 'simple'] as const)('MAN-368 %s 用公开题干和画布参照独立输入矢量', async visualMode => {
   const fallback = '从图中标记点出发，按所选方向画一支箭头。';
   const source = '<Stack><Card>' + fallback + '</Card>' + stage('<Point x={30} y={50}/><Point visible={0} x={11} y={22}/>' +

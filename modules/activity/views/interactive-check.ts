@@ -5,7 +5,7 @@ import {
 import { fitsAssessmentAnswerBudget } from '@mangekyo/module-content/views/assessment-budget';
 import { choice } from '@mangekyo/module-content/views/parse';
 import {
-  forbiddenMkxAssessmentText, mkxSummary, validateMkxAssessmentBindings, validateMkxSource,
+  forbiddenMkxAssessmentText, mapDollarMath, parseInline, validateMkxAssessmentBindings, validateMkxSource,
   type MkxAttributeRepair, type MkxNode,
 } from '@mangekyo/presentation-runtime/mkx';
 import { matchesFrozenValue } from '../slots/workbook/question-scoring.ts';
@@ -41,7 +41,7 @@ function answersFor(slots: readonly AnswerSlot[], raw: unknown) {
 function summary(raw: unknown) {
   const text = nonEmptyText(raw, '纯文本追问');
   if (!isStorable(text) || text.length > 1000 || forbiddenMkxAssessmentText(text) ||
-      isSpoilerMarkup(text) || /<\/?\w/.test(text)) invalid();
+      isSpoilerMarkup(text) || mapDollarMath(text, part => /<\/?\w/.test(part), () => false).some(Boolean)) invalid();
   return text;
 }
 
@@ -60,7 +60,9 @@ function promptSummary(nodes: readonly MkxNode[]) {
   function visit(children: readonly MkxNode[], root = false) {
     for (const node of children) {
       if (node.kind === 'text' && !root) {
-        if (node.text.trim()) parts.push(node.text.trim());
+        const visible = parseInline(node.text, { mkx: true })
+          .filter(part => part.kind !== 'note').map(part => part.text).join('').trim();
+        if (visible) parts.push(visible);
         continue;
       }
       if (node.kind !== 'element' || node.attrs.visible !== undefined) continue;
@@ -76,7 +78,9 @@ function promptSummary(nodes: readonly MkxNode[]) {
     }
   }
   visit(nodes, true);
-  return summary(mkxSummary((parts.length ? parts : placeholders).join(' ')));
+  const stem = (parts.length ? parts : placeholders).join(' ');
+  if (/\[\[artifact:/i.test(stem)) invalid();
+  return summary(stem);
 }
 
 type PromptIssue = 'stem' | 'fieldPath' | 'criterionPath' | 'slots' | 'binding' | 'markup' | 'unsafe' | 'fallback' | 'check' | 'conceptIds';
