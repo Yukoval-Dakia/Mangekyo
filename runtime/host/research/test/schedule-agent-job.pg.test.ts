@@ -12,7 +12,7 @@ import { openCarePause } from '../../core/care-pause.ts';
 import { stableId, studioHost, studioLearner, teachingRead } from '../../core/identity.ts';
 import { acceptHook, hooks, hookSlot, observeExamTaper, onLearningChanges, onMasterySignals, relayHook } from '../event-hooks.ts';
 import { openFacultyBudget } from '../faculty-budget.ts';
-import { saveLiveOverlays } from '../research-maintenance.ts';
+import { openKnowledgeMaintenance, saveLiveOverlays } from '../research-maintenance.ts';
 import { openResearch } from '../research.ts';
 import { agentSources, schedule_agent_job } from '../schedule-agent-job.ts';
 
@@ -23,7 +23,7 @@ const create: FactChange = {
 };
 async function seed(db: Db) {
   const host = studioHost(db);
-  await host.lockedTx(tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, sourceId, create.factType, {})));
+  await host.lockedTx(tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, sourceId, create.factType, { text: '仅教学的原件' })));
   return host.snapshot(async tx => agentSources([await teachingRead(tx).fact(sourceId, { mode: 'following' })]));
 }
 
@@ -132,22 +132,38 @@ studioPgTest('MAN-300 冷却和事件工作单同事务提交，重开宿主后�
   expect(await work()).toHaveLength(0);
   await emit();
   await emit();
-  expect(await work()).toHaveLength(1);
+  const rows = await work();
+  expect(rows).toHaveLength(1);
+  expect(JSON.parse(rows[0]!.slotKey)).toEqual({
+    event: 'source.ingested', eventTrigger: 'material_ingested', sources: [{ id: sourceId, rev: 1, epoch: expect.any(String) }],
+  });
+  expect(JSON.stringify(rows)).not.toContain('仅教学的原件');
   // An obsolete instruction must not be silently dropped and converted into another maintenance job.
   await studioHost(db).lockedTx(tx => tx.withLearnerWrite(tick => schedule_agent_job.wake(tx, tick, {
     slotType: hookSlot, deriver: 'studio/agent-hook-v1',
     slotKey: JSON.stringify({ eventTrigger: 'material_ingested', sources: [], obsoleteInstruction: 'review' }),
   })));
   expect(await work()).toHaveLength(2);
+  const [content, activity] = await loadStudioTestModules('content', 'activity');
+  const paused = vi.fn(async () => true);
+  const agent = vi.fn();
+  const { runJob } = openKnowledgeMaintenance(db, { content, activity, carePause: { paused }, agent });
   const jobs = openDurableJobs(db, {
-    learner: studioLearner, handlers: { research_maintenance: { lane: 'bg-staff-speculative', run: async () => ({}) } },
+    learner: studioLearner, handlers: { research_maintenance: { lane: 'bg-staff-speculative', run: runJob } },
   });
   try {
     await relayPending(db, async (ref, id) => {
       const row = await readWork(db, ref);
       if (row?.slotType === hookSlot) await relayHook(db, jobs, row.slotKey, ref, id);
     });
-    expect(await jobs.list()).toMatchObject([{ lane: 'bg-staff-speculative', input: { eventTrigger: 'material_ingested' } }]);
+    const queued = await jobs.list();
+    expect(queued).toMatchObject([{ lane: 'bg-staff-speculative', input: { eventTrigger: 'material_ingested' } }]);
+    const old = await jobs.start('research_maintenance', { force: false, obsoleteInstruction: 'review' });
+    expect(await jobs.executeJob(old.id)).toMatchObject({ status: 'done', result: { ran: false, reason: 'unsupported_instruction' } });
+    expect(paused).not.toHaveBeenCalled();
+    expect(await jobs.executeJob(queued[0]!.id)).toMatchObject({ result: { ran: false, reason: 'care_paused' } });
+    expect(paused).toHaveBeenCalledOnce();
+    expect(agent).not.toHaveBeenCalled();
     const later = Date.now() + 3_600_001;
     const next = await studioHost(db).lockedTx(tx => tx.withLearnerWrite(tick =>
       acceptHook(tx, tick, hooks.source, 'source.ingested', 1, later)));

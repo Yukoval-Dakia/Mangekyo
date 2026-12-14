@@ -1,4 +1,5 @@
 import { propose_revision } from '../core/propose-revision.ts';
+import { hasKnownMaintenanceFields } from './event-hooks.ts';
 import { authorBook, prepareBook, publishBook } from '../knowledge/textbook-publishing.ts';
 import { facultyModelBudget, type FacultySpendReservation } from '../core/faculty-model-budget.ts';
 import {
@@ -21,7 +22,7 @@ import {
   commandId, createAuthorizedFactReader, EffectIdentityMismatch, expireResearchAnalysis, factId, isFactNotFound,
   isUneditedCompanionDraft, listEffectRows, listFactIds, listLiveFactRows, readActiveEffectStatus,
   readRecordedCommand, recordCompletedEffect, runEffect, stableId, type CommandHooks, type Db, type DbTransaction,
-  type FactSnapshot, type Json, type JsonObject, type LearnerId, type LoadedModule, type ReadTransaction,
+  type DurableJobHandler, type FactSnapshot, type Json, type JsonObject, type LearnerId, type LoadedModule, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { turnAllowsBackgroundUnderstanding } from '@mangekyo/module-activity/views/study-values';
 import { pushToMap, recordAt } from '@mangekyo/module-activity/views/validation';
@@ -96,7 +97,7 @@ const ZERO_COUNTS = {
   proposedEdges: 0, prepNoteId: null as string | null, proposedTextbookUpdates: 0,
   authoredTextbookPages: 0, authoredQuestions: 0, gardenedQuestionMeta: 0,
 };
-export const skipMaintenance = (reason: string, extra?: { readonly basisDigest?: string; readonly failureCodes?: readonly string[] }) => ({
+const skipMaintenance = (reason: string, extra?: { readonly basisDigest?: string; readonly failureCodes?: readonly string[] }) => ({
   ran: false as const, reason, ...ZERO_COUNTS, compressedEmergencyCards: 0, reinterpretedAttempts: 0,
   ...(extra?.basisDigest ? { basisDigest: extra.basisDigest } : {}),
   ...(extra?.failureCodes?.length ? { failureCodes: extra.failureCodes } : {}),
@@ -957,8 +958,16 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
           inFlight = false;
         }));
 
+  const runJob: DurableJobHandler['run'] = async ({ input, id, requestId, signal }) => {
+    if (!hasKnownMaintenanceFields(input)) return skipMaintenance('unsupported_instruction');
+    return runGuarded({
+      force: input.force !== false, retryBootstrap: input.retryBootstrap === true, requestId, jobId: id, signal,
+      ...(Array.isArray(input.sources) ? { sources: input.sources as AgentSource[] } : {}),
+      ...(typeof input.eventTrigger === 'string' ? { eventTrigger: input.eventTrigger as MaintenanceEventTrigger } : {}),
+    });
+  };
   return {
-    run: runGuarded,
+    run: runGuarded, runJob,
     async reviewLift(signal: AbortSignal) {
       signal.throwIfAborted();
       const at = now();

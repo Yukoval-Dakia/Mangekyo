@@ -1,8 +1,7 @@
-import { hasKnownMaintenanceFields, hookSlot, onLearningChanges, onMasterySignals, relayHook } from './research/event-hooks.ts';
+import { hookSlot, onLearningChanges, onMasterySignals, relayHook } from './research/event-hooks.ts';
 import {
   schedule_agent_job, quietReason, checkAgentSources, backgroundBlock, type AgentSource,
 } from './research/schedule-agent-job.ts';
-import type { MaintenanceEventTrigger } from '@mangekyo/module-plan/views/maintenance-policy';
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import { Client, Connection } from '@temporalio/client';
@@ -64,7 +63,7 @@ import {
   createModelCompetitionScheduler, createStudioPreSubmitAuthority,
   isRetentionSlot, openKnowledgeMaintenance, openPlaybookEffectiveness, openResearch, openRetention,
   openRetentionComparison, openStandingMandates, openTransparency, parseBootstrapRetry, prepareClassroomHandout,
-  reopenRetentionPairs, retentionComparisonWork, runWeeklyLiftV2, skipMaintenance, type UnderstandingTransport,
+  reopenRetentionPairs, retentionComparisonWork, runWeeklyLiftV2, type UnderstandingTransport,
 } from './research/index.ts';
 import { openPlaybookDistiller, type LiftRecomputeResult } from './research/playbook-lift-runner.ts';
 import type { StudioJitCounter } from './knowledge/learner-context.ts';
@@ -306,17 +305,7 @@ const durableJobs = openDurableJobs(db, {
         const requestId = typeof input.requestId === 'string' && input.requestId.trim() || crypto.randomUUID();
         return { requestId, input };
       },
-      run: async ctx => {
-        if (!hasKnownMaintenanceFields(ctx.input)) return skipMaintenance('basis_stale');
-        return maintenance.run({
-          force: ctx.input.force !== false, retryBootstrap: ctx.input.retryBootstrap === true,
-          requestId: ctx.requestId, jobId: ctx.id, signal: ctx.signal,
-          ...(Array.isArray(ctx.input.sources) ? { sources: ctx.input.sources as AgentSource[] } : {}),
-          ...(typeof ctx.input.eventTrigger === 'string'
-            ? { eventTrigger: ctx.input.eventTrigger as MaintenanceEventTrigger }
-            : {}),
-        });
-      },
+      run: maintenance.runJob,
     },
     [FACULTY_CHILD_JOB_KIND]: { lane: 'bg-staff-speculative', run: ctx => faculty.durableHandlers[FACULTY_CHILD_JOB_KIND]!.run(ctx) },
   },

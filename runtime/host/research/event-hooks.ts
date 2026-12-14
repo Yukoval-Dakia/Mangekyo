@@ -35,9 +35,11 @@ type Trigger = { event?: LearningEvent; eventTrigger?: MaintenanceEventTrigger; 
 
 // An older job may carry instructions that this worker cannot honor. Never drop them
 // and run the job as unrestricted maintenance, even on durable replay.
-const maintenanceFields = new Set(['event', 'eventTrigger', 'sources', 'requestId', 'force', 'retryBootstrap']);
+const maintenanceFields = {
+  event: true, eventTrigger: true, sources: true, requestId: true, force: true, retryBootstrap: true,
+} satisfies Record<keyof Trigger | 'requestId' | 'force' | 'retryBootstrap', true>;
 export const hasKnownMaintenanceFields = (input: Record<string, unknown>) =>
-  Object.keys(input).every(key => maintenanceFields.has(key));
+  Object.keys(input).every(key => Object.hasOwn(maintenanceFields, key));
 
 // Called under the learner lock. The cooldown and the outbox entry commit or roll back with the originating change.
 export async function acceptHook(tx: DbTransaction, tick: Tick, rule: EventHook, event: LearningEvent, count: number, now: number) {
