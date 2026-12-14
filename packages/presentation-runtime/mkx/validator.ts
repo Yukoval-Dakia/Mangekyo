@@ -46,12 +46,15 @@ const shapes = {
     'domainX', 'domainY', 'pad', 'grid', 'xTicks', 'yTicks',
     'origin', 'xMin', 'xMax', 'yMin', 'yMax', 'xStep', 'yStep', 'xLabel', 'yLabel',
   ],
-  Curve: ['expr', 'from', 'to', 'xMin', 'xMax', 'samples'],
+  Curve: ['expr', 'xExpr', 'yExpr', 'parametric', 'fillTo', 'fillOpacity', 'from', 'to', 'xMin', 'xMax', 'samples'],
 };
 const attributes: Record<string, readonly string[]> = {
   ...layout, ...shapes, SymbolRole: [],
   Repeat: ['var', 'from', 'to', 'step', 'count', 'over'],
-  Drag: ['bind', 'state', 'target', 'axis', 'mode', 'bounds', 'snap', 'path', 'x', 'y', 'cx', 'cy'],
+  Drag: [
+    'bind', 'state', 'target', 'axis', 'mode', 'bounds', 'snap', 'path', 'x', 'y', 'cx', 'cy',
+    'handle', 'readout', 'unit', 'precision',
+  ],
   State: ['name', 'initial', 'value'], Derive: ['name', 'expr', 'value'],
   Sim: ['width', 'height', 'fps', 'controls', 'bind'],
 };
@@ -171,6 +174,13 @@ function attributeError(tag: string, key: string, attr: MkxAttribute): string | 
     const modes = tag === 'Drag' ? ['angle', 'onPath'] : ['columns', 'rows'];
     return literal && modes.includes(attr) ? undefined : expected(modes);
   }
+  if (tag === 'Drag' && key === 'handle') {
+    const handles = ['ring', 'knob', 'rail'];
+    return literal && handles.includes(attr) ? undefined : expected(handles);
+  }
+  if ((tag === 'Drag' && key === 'readout') || (tag === 'Curve' && key === 'parametric')) {
+    return attr === true || attr === 'true' || attr === 'false' ? undefined : invalid;
+  }
   if (tag === 'Metric' && key === 'emphasis') {
     return attr === 'primary' || attr === 'secondary' ? undefined : expected(['primary', 'secondary']);
   }
@@ -232,6 +242,9 @@ function validValue(tag: string, key: string, attr: MkxAttribute): boolean {
     if (value.trimStart().startsWith('[')) return safeList(value, key);
     return key !== 'over' && isMathExpr(value);
   }
+  if (tag === 'Curve' && key === 'fillTo') return attr === 'axis' || isMathExpr(value);
+  if (tag === 'Curve' && ['xExpr', 'yExpr', 'fillOpacity'].includes(key)) return isMathExpr(value);
+  if (tag === 'Drag' && key === 'precision') return isMathExpr(value);
   if (key === 'expr' || (tag === 'Repeat' && ['count', 'from', 'to', 'step'].includes(key))) return isMathExpr(value);
   if (literal) return !/^(?:#[\da-f]{3,8}|[+-]?[\d.]+px)$/i.test(value.trim());
   if (['origin', 'snap', 'bounds', 'points', 'bind', 'viewBox', 'translate'].includes(key) && value.trimStart().startsWith('[')) {
@@ -265,6 +278,13 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string, options
     if (tag === 'Clock') {
       if (capture) return 'Clock is presentation-only';
       if (attrs.name === undefined || node.children.length) return 'Clock requires a name and no children';
+    }
+    if (tag === 'Curve') {
+      const needsPair = attrs.expr === undefined || attrs.parametric === true || attrs.parametric === 'true' ||
+        attrs.xExpr !== undefined || attrs.yExpr !== undefined;
+      if (needsPair && (attrs.xExpr === undefined || attrs.yExpr === undefined)) {
+        return 'Curve requires expr or both xExpr and yExpr';
+      }
     }
     if (tag === 'Repeat') {
       if (!validVariable(attrs.var)) return 'Invalid Repeat variable';

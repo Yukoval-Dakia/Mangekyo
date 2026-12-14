@@ -1,10 +1,10 @@
 import { Fragment, useId, type ReactNode } from 'react';
-import { evaluateMathExpr } from '@mangekyo/presentation-runtime/math-expr';
 import type { MkxAttribute, MkxElement } from '@mangekyo/contracts/presentation';
 import { sanitizeStreamingSvgPath } from '@mangekyo/presentation-runtime/mkx';
 import { brush, content, format, numbers, numeric, raw, shown, text, type NodeProps, type Scene, type Values } from './bindings.ts';
 import { MathAxes, mathPlane, planeCanvasMatrix, transformPlane, type MathPlane } from './axes.tsx';
 import { binding } from './capture.ts';
+import { MkxCurve } from './curve.tsx';
 import { applyMatrix, ID_MATRIX, invertMatrix, mulMatrix, parseSvgTransform, sampleSvgPath, type Matrix } from './drawing.ts';
 import { MkxDrawLayer } from './MkxDrawLayer.tsx';
 import { clamp, dragRange, MkxDrag, type Box } from './MkxDrag.tsx';
@@ -37,28 +37,6 @@ function ink(node: MkxElement, vars: Values, tinted: boolean) {
     markerEnd: paint(a.markerEnd),
     clipPath: paint(a.clipPath),
   };
-}
-
-function curve({ node, scene }: NodeProps, box: Box, plane?: MathPlane) {
-  const { attrs: a } = node;
-  const from = numeric(a.from ?? a.xMin, scene.vars, box.x);
-  const to = numeric(a.to ?? a.xMax, scene.vars, box.x + box.width);
-  const count = Math.floor(Math.min(512, Math.max(2, numeric(a.samples, scene.vars, 96))));
-  const vars = { ...scene.vars, x: from };
-  const path = [];
-  let move = true;
-  for (let i = 0; i <= count; i++) {
-    vars.x = from + (to - from) * i / count;
-    const y = evaluateMathExpr(raw(a.expr), vars);
-    const pt = plane ? plane.map(vars.x, y) : { x: vars.x, y };
-    if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
-      move = true;
-      continue;
-    }
-    path.push(`${move ? 'M' : 'L'}${pt.x} ${pt.y}`);
-    move = false;
-  }
-  return path.join(' ');
 }
 
 function arc({ attrs: a }: MkxElement, vars: Values, plane?: MathPlane) {
@@ -129,7 +107,7 @@ export function MkxStage({ node, scene }: NodeProps) {
   const box = { x, y, width, height };
   const origin = numbers(a.origin, vars);
   const events = brush(node, scene);
-  function shapes(parent: MkxElement, scene: Scene, plane?: MathPlane): ReactNode {
+  function shapes(parent: MkxElement, scene: Scene, plane?: MathPlane, inheritedStroke?: string): ReactNode {
     const { vars } = scene;
     const map = (mx: number, my: number) => plane ? plane.map(mx, my) : { x: mx, y: my };
     return parent.children.map((n, i) => {
@@ -147,10 +125,10 @@ export function MkxStage({ node, scene }: NodeProps) {
       const anchor = raw(b.textAnchor ?? b.anchor);
       switch (n.tag) {
         case 'Repeat': return scene.repeats.get(n)?.map((local, j) =>
-          <Fragment key={i + '-' + j}>{shapes(n, local, plane)}</Fragment>);
+          <Fragment key={i + '-' + j}>{shapes(n, local, plane, inheritedStroke)}</Fragment>);
         case 'Group': return plane
-          ? <g key={i} {...p}>{shapes(n, scene, transformPlane(plane, transform(n, vars)))}</g>
-          : <g key={i} {...p} transform={transform(n, vars)}>{shapes(n, scene)}</g>;
+          ? <g key={i} {...p}>{shapes(n, scene, transformPlane(plane, transform(n, vars)), p.stroke ?? inheritedStroke)}</g>
+          : <g key={i} {...p} transform={transform(n, vars)}>{shapes(n, scene, undefined, p.stroke ?? inheritedStroke)}</g>;
         case 'Line':
         case 'Arrow': {
           const a1 = map(num('x1'), num('y1'));
@@ -206,24 +184,26 @@ export function MkxStage({ node, scene }: NodeProps) {
           if (!mapped) return <g key={i} {...p}>{axes({ node: n, scene }, box)}</g>;
           return <g key={i} {...p}>
             <MathAxes node={n} scene={scene} plane={mapped} />
-            {shapes(n, scene, mapped)}
+            {shapes(n, scene, mapped, p.stroke ?? inheritedStroke)}
           </g>;
         }
-        case 'Curve': return <path key={i} {...p} d={curve({ node: n, scene }, plane?.domain ?? box, plane)} />;
+        case 'Curve': return <MkxCurve key={i} node={n} scene={scene} box={plane?.domain ?? box} plane={plane}
+          ink={p} inheritedStroke={inheritedStroke} />;
         case 'Drag': return <MkxDrag key={i} node={n} scene={scene} box={box} plane={plane}
-          render={childPlane => shapes(n, scene, childPlane)} />;
+          render={childPlane => shapes(n, scene, childPlane, inheritedStroke)} />;
         default: return null;
       }
     });
   }
   const layers = node.children.filter((child): child is MkxElement =>
     child.kind === 'element' && child.tag === 'DrawLayer' && (scene.simple || shown(child, vars)));
+  const stageInk = ink(node, vars, !!events['data-sym-tone']);
   const render = (hit?: ReactNode, inkLayer?: ReactNode) => (
     <svg className="mkx-Stage" viewBox={[x, y, width, height].join(' ')} style={{ aspectRatio: `${width} / ${height}` }}
       preserveAspectRatio="xMidYMid meet"
       data-surface={raw(a.surface)} aria-label={text(a.label ?? a.title, vars) || '互动图解'}
       stroke="currentColor" fill="none" strokeLinecap="round" strokeLinejoin="round"
-      {...ink(node, vars, !!events['data-sym-tone'])} {...events}>
+      {...stageInk} {...events}>
       <defs>
         <marker id={marker} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
           <path d="M0 0L10 5L0 10L2 5Z" fill="context-stroke" stroke="none" />
@@ -231,7 +211,8 @@ export function MkxStage({ node, scene }: NodeProps) {
       </defs>
       <g transform={origin.length === 2 ? `translate(${origin.join(' ')})` : undefined}>
         {hit}
-        {inkLayer ? <g className="mkx-static">{shapes(node, scene)}</g> : shapes(node, scene)}
+        {inkLayer ? <g className="mkx-static">{shapes(node, scene, undefined, stageInk.stroke)}</g>
+          : shapes(node, scene, undefined, stageInk.stroke)}
         {inkLayer}
       </g>
     </svg>

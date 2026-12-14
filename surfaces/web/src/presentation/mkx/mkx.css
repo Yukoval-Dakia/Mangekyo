@@ -198,7 +198,17 @@
   /* Unfilled handles should also respond inside the outline. Keep DrawLayer's static overlay inert. */
   .mkx-Drag, .mkx:not([data-capture]) .mkx-Stage :is(circle, ellipse, rect)[data-sym] { pointer-events: visible; }
   .mkx-Drag { touch-action: none; user-select: none; cursor: grab; }
-  .mkx-Drag:active { cursor: grabbing; }
+  .mkx-Drag:active, .mkx-Drag[data-dragging] { cursor: grabbing; }
+  .mkx-Drag[aria-disabled="true"] { cursor: default; }
+  .mkx-drag-rail { stroke: var(--on-surface-variant); stroke-width: 1.5; opacity: 0.5; }
+  .mkx-drag-halo { opacity: 0.12; }
+  .mkx-Drag:not([aria-disabled="true"]):is(:hover, :focus-visible) .mkx-drag-halo { opacity: 0.2; }
+  .mkx-Drag[data-handle][data-dragging] .mkx-drag-halo { opacity: 0.28; }
+  .mkx-Drag[data-handle]:not([data-handle="ring"]) .mkx-drag-core { stroke-width: 2; }
+  .mkx-Stage .mkx-drag-readout text { font-size: 13px; font-weight: 550; }
+  @media (prefers-reduced-motion: no-preference) {
+    .mkx-drag-halo { transition: opacity 120ms ease-out; }
+  }
   .mkx-node[data-sym], .mkx-Stage [data-sym]:not(.mkx-Drag) { cursor: pointer; }
   /* Compose with the shape's own opacity, including a fully transparent mark. */
   .mkx [data-muted]:not([data-highlight], [data-sym-active], :focus-within) { filter: opacity(45%); }

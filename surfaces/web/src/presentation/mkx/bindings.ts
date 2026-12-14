@@ -12,6 +12,7 @@ export interface Scene extends ReturnType<typeof useClocks> {
   capture?: import('./capture.ts').CaptureProps | undefined;
   simple?: boolean;
   vars: Values;
+  readonly initialVars: Values;
   values: Readonly<Record<string, SymValue>>;
   inline: ReadonlyMap<MkxNode, InlineNode[]>;
   symRoles: Readonly<Record<string, SymRoleTone>>;

@@ -116,12 +116,12 @@ function Body({ model, scopeId, streaming, fallback, capture, simple }: BodyProp
   const baseVars = useMemo(() => (model.hasClock ? compute(model, values).vars : EMPTY_VARS), [model, values]);
   const { clocks, changeClock } = useClocks(model.declarations, baseVars);
   useLayoutEffect(() => store.registerSymRoles(scopeId, model.roles), [store, scopeId, model.roles]);
+  const initialVars = useMemo(() => compute(model, {}).vars, [model]);
   const { vars, display } = useMemo(() => {
     if (!capture) return compute(model, values, clocks);
     const controlled = { ...values };
-    const initial = compute(model, {}).vars;
     for (const node of model.captures) {
-      const target = binding({ node, scene: { capture, vars: initial } });
+      const target = binding({ node, scene: { capture, vars: initialVars } });
       if (!target) continue;
       if (node.tag === 'Sim') {
         if (capture.readOnly && target.data.kind === 'sim-snapshot' && isRecord(target.data.inputs)) {
@@ -132,7 +132,7 @@ function Body({ model, scopeId, streaming, fallback, capture, simple }: BodyProp
         continue;
       }
       if (!['Drag', 'Slider', 'Toggle'].includes(node.tag)) continue;
-      const [first, second] = node.tag === 'Drag' ? dragBindings(node, initial) : [raw(node.attrs.bind)];
+      const [first, second] = node.tag === 'Drag' ? dragBindings(node, initialVars) : [raw(node.attrs.bind)];
       if (!first) continue;
       if (node.tag === 'Toggle') controlled[first] = Number(toggleState(node, target).checked);
       if (node.tag === 'Slider' || node.tag === 'Drag') {
@@ -146,7 +146,7 @@ function Body({ model, scopeId, streaming, fallback, capture, simple }: BodyProp
       }
     }
     return compute(model, controlled);
-  }, [model, values, capture, clocks]);
+  }, [model, values, capture, clocks, initialVars]);
   const published = useRef<Record<string, SymValue>>({});
   const publishing = useRef(false);
   useLayoutEffect(() => {
@@ -178,7 +178,7 @@ function Body({ model, scopeId, streaming, fallback, capture, simple }: BodyProp
   }
 
   const scene: Scene = {
-    repeats: new Map(),
+    repeats: new Map(), initialVars,
     clocks, changeClock, stageTransition: numeric(model.stageTransition, vars), cancelTransition: transition.cancel,
     inline: model.inline, vars, values, symRoles, activeSym, setActiveSym, update, scopeId, streaming, fallback, capture, simple,
   };
