@@ -34,26 +34,34 @@ function readStorageWatermark(key: string): string {
 
 export function notifyQueueChanged(detail: unknown = null) {
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(queueChanged, { detail }));
-  if (typeof BroadcastChannel === 'undefined') return;
   try {
     const channel = new BroadcastChannel(queueChanged);
     channel.postMessage(detail);
     channel.close();
-  } catch {
-    // Same-tab event already dispatched.
-  }
+    return;
+  } catch { /* 无跨页通道时仅发送失效信号，不把回执或正文放入 localStorage。 */ }
+  try {
+    localStorage.setItem(queueChanged, '1');
+    localStorage.removeItem(queueChanged);
+  } catch { /* 隐私模式下仍有同页事件。 */ }
 }
 
 /** 全站唯一的出站队列变更订阅：同标签 CustomEvent 与跨标签 BroadcastChannel 一次收口。 */
 export function subscribeQueueChanged(change: (detail: unknown) => void): () => void {
   if (typeof window === 'undefined') return () => {};
   const onEvent = (event: Event) => change(event instanceof CustomEvent ? event.detail : null);
-  const channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel(queueChanged);
+  let channel: BroadcastChannel | undefined;
+  try { channel = new BroadcastChannel(queueChanged); } catch { /* 使用 storage 事件。 */ }
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === queueChanged && event.newValue !== null) change(null);
+  };
   const onMessage = (event: MessageEvent) => change(event.data);
   window.addEventListener(queueChanged, onEvent);
+  window.addEventListener('storage', onStorage);
   channel?.addEventListener('message', onMessage);
   return () => {
     window.removeEventListener(queueChanged, onEvent);
+    window.removeEventListener('storage', onStorage);
     channel?.removeEventListener('message', onMessage);
     channel?.close();
   };
