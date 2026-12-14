@@ -1,16 +1,20 @@
 import { readWorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { intakeQuestionId } from '@mangekyo/module-content/views/intake-question-bank';
-import { readable, type FactSnapshot, type ReadContext } from '@mangekyo/kernel';
+import { readable, type FactSnapshot, type ReadContext, type ReadTransaction } from '@mangekyo/kernel';
 import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { extractIntakeFreshMaterialHints, projectIntakeQuestionCards } from '@mangekyo/module-capture/views/intake-question-cards';
 import { readCapturedPaperGrades, type CapturedPaperGrades } from './captured-paper-grade.ts';
 import { materialType, textMaterial } from './library-values.ts';
-import { allowsPurpose, optionalRecord, parseEnum, tryOr } from './validation.ts';
+import { allowsPurpose, catchUnavailable, optionalRecord, parseEnum, tryOr } from './validation.ts';
 import { studyRecordFact, studyTurn, studyTurnType } from './turn-values.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
-import { workbookCorrection, workbookCorrectionType } from './workbook-correction-values.ts';
-import { sameWorkbookCorrectionAttempt } from './workbook-correction.ts';
+import { historicalWorkbookMount, withWorkbookWorkspaceBasis } from './workbook-context-read.ts';
+import { workbookCorrection, workbookCorrectionType, type SavedCorrection } from './workbook-correction-values.ts';
+import {
+  correctionCompleted, groupWorkbookCorrections, personalWorkbookCorrections, readableCorrectionItems,
+} from './workbook-correction.ts';
+import { isWorkbookUnavailable } from './workbook-read-helpers.ts';
 import {
   workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, workbookRubricAssessment,
   workbookRubricAssessmentType, WorkbookSourceMismatch, type WorkbookPaper, type WorkbookRubricAssessmentView,
@@ -102,16 +106,17 @@ export type FreshMaterialSource = {
 };
 
 export async function collectPendingCorrectionSources(
+  tx: ReadTransaction,
   facts: readonly FactSnapshot[],
   settledRubrics: ReadonlyMap<string, readonly WorkbookRubricAssessmentView[]>,
-  read: Parameters<typeof readWorkbookAppealGrades>[0],
+  read: ReadContext,
   held?: ReadonlySet<string>,
   suppressedErrorKeys?: ReadonlySet<string>,
   suppressedConceptIds?: ReadonlySet<string>,
 ) {
   const papers = new Map<string, FactSnapshot>();
   const [attempts, rubrics] = [[] as FactSnapshot[], [] as FactSnapshot[]];
-  const corrections: (ReturnType<typeof workbookCorrection> & { id: FactSnapshot['ref']['id'] })[] = [];
+  const corrections: SavedCorrection[] = [];
   for (const fact of facts) {
     if (held?.has(fact.ref.id)) continue;
     if (fact.type === workbookPaperType) papers.set(fact.ref.id, fact);
@@ -119,6 +124,8 @@ export async function collectPendingCorrectionSources(
     else if (fact.type === workbookRubricAssessmentType) rubrics.push(fact);
     else if (fact.type === workbookCorrectionType) corrections.push({ ...workbookCorrection(fact.value), id: fact.ref.id });
   }
+  const byAttempt = groupWorkbookCorrections(corrections);
+  const sources = withWorkbookWorkspaceBasis(read);
   const rows: {
     paperId: string; paperRev: number; attemptId: string; attemptRev: number;
     title: string; submittedAt: string; items: readonly PendingCorrectionItem[];
@@ -136,6 +143,18 @@ export async function collectPendingCorrectionSources(
         concepts.set(question.id, [...new Set([...ids, ...question.conceptIds])]);
       }
     }
+    const corrected = new Set<string>();
+    const saved = byAttempt.get(attemptFact.ref.id);
+    if (saved && await historicalWorkbookMount(tx, paper.ref.id, attemptFact, read, isWorkbookUnavailable)) {
+      const answered = attempt.feedback.filter(f => f.answer !== null).map(f => f.questionId);
+      const prior = await personalWorkbookCorrections(tx, attemptFact, paper.ref.id, answered, saved);
+      const latest = new Map(prior.map(row => [row.itemId, row]));
+      const completed = new Set([...latest.values()].filter(correctionCompleted).map(row => row.itemId));
+      const openBank = () => readFrozenWorkbookBank(read, attempt.paper).then(() => true);
+      if (completed.size && await catchUnavailable(openBank, isWorkbookUnavailable)) {
+        for (const id of await readableCorrectionItems(sources, attempt, completed)) corrected.add(id);
+      }
+    }
     const items: PendingCorrectionItem[] = [];
     const seen = new Set<string>();
     const recordItem = (itemId: string, outcome: string, source: 'attempt' | 'rubric', evidenceRef: string) => {
@@ -150,12 +169,7 @@ export async function collectPendingCorrectionSources(
         if (suppressedErrorKeys?.has(error)) return;
         if (ids?.length && ids.every(id => suppressedConceptIds?.has(id) || suppressedErrorKeys?.has(`${id}:${error}`))) return;
       }
-      items.push({
-        itemId, outcome, source, evidenceRef,
-        corrected: corrections.some(
-          r => r.paperId === attempt.paperId && r.itemId === itemId && sameWorkbookCorrectionAttempt(r, attemptFact) && r.verdict !== 'incorrect',
-        ),
-      });
+      items.push({ itemId, outcome, source, evidenceRef, corrected: corrected.has(itemId) });
     };
     const appeals = await readWorkbookAppealGrades(read, attempt.paperId, attemptFact.ref, attempt.paper.questions);
     for (const [itemId, grade] of appeals) recordItem(itemId, grade.verdict, 'rubric', `${grade.ref.id}@${grade.ref.rev}`);

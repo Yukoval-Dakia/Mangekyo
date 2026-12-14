@@ -505,7 +505,7 @@ export function openPlanningDay(
     const contextHits = [texts, stems, titles.map(s => s.title).join('\n')].map(text => text.slice(0, 2000));
     const vocabRehearsal = projectVocabDeckPractice({ words, contextHits, day }) ?? (vocab && projectVocabRehearsal(vocab));
     const corrections = await collectPendingCorrectionSources(
-      pendingFacts, assessments, storageRead, directHolds, flowSnap.suppressedErrorKeys, flowSnap.suppressedConceptIds,
+      tx, pendingFacts, assessments, storageRead, directHolds, flowSnap.suppressedErrorKeys, flowSnap.suppressedConceptIds,
     );
     const pendingCorrections = [...projectPendingCorrectionCandidates(corrections), ...captures.pending];
     if (!offline) await projectCorrections(read, pendingCorrections, gatheredRules);
