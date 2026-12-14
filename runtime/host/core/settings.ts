@@ -42,6 +42,7 @@ export { workspaceGrantRevision, type WorkspaceProviderView };
 
 export function createCitationSigner(configured: string | undefined) {
   const secret = configured?.trim();
+  if (secret && secret.length < 16) throw new Error('MANGEKYO_CITATION_SECRET 去除首尾空白后至少需要 16 个字符。');
   const key = secret || randomBytes(32);
   return {
     temporary: !secret,
@@ -49,9 +50,14 @@ export function createCitationSigner(configured: string | undefined) {
   };
 }
 
-// A single key for the host lifetime. Never serialize it into workspace or provider settings.
-export const citationSigner = createCitationSigner(process.env.MANGEKYO_CITATION_SECRET);
+// Importing host helpers must never create files in the user's vault.
+let activeSigner = createCitationSigner(process.env.MANGEKYO_CITATION_SECRET);
+export const citationSigner = {
+  get temporary() { return activeSigner.temporary; },
+  sign: (payload: string) => activeSigner.sign(payload),
+};
 
+const CITATION_VAULT_NS = 'citation-signer';
 const SETTINGS_VAULT_NS = 'llm-providers';
 const WORKSPACE_ACCESS_VAULT_NS = 'workspace-access';
 type StoredProviderSecrets = {
@@ -71,6 +77,32 @@ const vaultFor = (fileEnv: string | undefined) => {
 };
 const settingsVault = () => vaultFor(process.env.MANGEKYO_SETTINGS_FILE);
 const accessVault = () => vaultFor(process.env.MANGEKYO_WORKSPACE_ACCESS_FILE);
+
+export async function initCitationSigner() {
+  const configured = process.env.MANGEKYO_CITATION_SECRET?.trim();
+  if (configured) {
+    activeSigner = createCitationSigner(configured);
+    return;
+  }
+  const vault = settingsVault();
+  try {
+    activeSigner = await vault.withLock(CITATION_VAULT_NS, async () => {
+      const stored = vault.getSync<{ secret: string }>(CITATION_VAULT_NS);
+      if (stored && (typeof stored.secret !== 'string' || !/^[a-f0-9]{64}$/.test(stored.secret))) {
+        throw new Error('引文签名密钥格式无效。');
+      }
+      const secret = stored?.secret ?? randomBytes(32).toString('hex');
+      if (!stored) vault.setSync(CITATION_VAULT_NS, { secret });
+      return createCitationSigner(secret);
+    });
+  } catch (error) {
+    // Never mask vault authentication, format or lock errors as first use.
+    const code = (error as NodeJS.ErrnoException).code;
+    if (!code || !['EACCES', 'EPERM', 'EROFS', 'ENOSPC', 'EDQUOT'].includes(code)) throw error;
+    activeSigner = createCitationSigner(undefined);
+  }
+}
+
 const environmentExaApiKey = () =>
   settingsVault().resolveSecretSync('connector:exa', 'apiKey', ['MANGEKYO_EXA_API_KEY', 'EXA_API_KEY']) || '';
 

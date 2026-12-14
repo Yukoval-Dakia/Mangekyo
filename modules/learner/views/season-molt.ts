@@ -19,6 +19,7 @@ export const isEph = (p: readonly string[], v: unknown) =>
 export const isTomb = (v: unknown) => isRecord(v) && Boolean(v.tombstoned || v.erased || v.permanentlyErased);
 const esc = (s: string) => s.replace(/[\u0000-\u001f]/g, '')
   .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+// 此摘要仅用于校验导出内容的完整性，不构成安全认证边界。
 const hmac = (p: string) => createHmac('sha256', MIND_CAPSULE_SCHEMA_VERSION).update(p).digest('hex');
 export const keepPb = (p: SeasonMoltPlaybook) => p.status !== 'demoted' && p.verifiedStatus !== 'demoted' && (
   p.verifiedStatus === 'verified' || p.status === 'verified' || Boolean(p.sticky || p.learnerPin)
