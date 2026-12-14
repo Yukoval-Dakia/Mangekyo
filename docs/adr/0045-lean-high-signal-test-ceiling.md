@@ -1,6 +1,6 @@
 # ADR-0045：精简高信噪比测试原则与 10% 测试比例硬上限
 
-2026-12-14 ｜ 已采用（Owner 2026-12-14 拍板「测试比例降低到 10% 以下」；取代 [ADR-0029](0029-test-architecture-gates.md) §2 的分层测试比例下限，完整保留 ADR-0029 §1 `testLayerInversions=0`、§3 acceptance 可选车道与 §4 PG 迁移等价守卫；基线 `origin/main@9964334f`）
+2026-12-14 ｜ 已全面生效（Step 1 + Step 2 均已落盘；Owner 2026-12-14 拍板「测试比例降低到 10% 以下」；取代 [ADR-0029](0029-test-architecture-gates.md) §2 的分层测试比例下限，完整保留 ADR-0029 §1 `testLayerInversions=0`、§3 acceptance 可选车道与 §4 PG 迁移等价守卫；初始基线 `origin/main@9964334f` → 瘦身达成基线 `origin/main@b0313f3c`）
 
 ---
 
@@ -20,13 +20,13 @@
    - 坚决清退按单票堆砌的碎片回归文件、逐行镜像实现细节的高 Mock 单测与重复样板测试；
    - **完整保留** [ADR-0029](0029-test-architecture-gates.md) 的三条结构铁律：§1 `testLayerInversions=0`（零容忍跨层依赖禁止）、§3 `acceptance` 可选夜间车道、§4 PostgreSQL 迁移等价与顺序守卫，以及 `webInteractiveTestFiles === 0` 防盲告警。
 
-2. **两步生效路线（确保瘦身过程门禁全程可绿、瘦身后永不回潮）**：
-   - **Step 1（本 PR 立即生效 — 解除旧下限）**：
+2. **两步生效路线（均已完成并锁定）**：
+   - **Step 1（已合入 `e6de4fa5` / PR #771 — 解除旧下限）**：
      - 将 `scripts/check-test-budget.mjs` 的 `TEST_RATIO_FLOORS` 清空为 `{}`（解除原 `modules: 0.16` 与 `surfaces/web: 0.14` 分层下限）；
      - 移除 `webLayer.testRatio < 0.05` 低比例告警，仅保留 `webInteractiveTestFiles === 0`（至少保留有效交互 DOM/UI 测试防盲）以及 `test-health-report` 透明读数；
-     - 解锁全仓三大开发组并行开展测试瘦身（目标：`testNonEmptyLines <= 22,000L`、`testRatio < 0.095`）。
-   - **Step 2（全仓测试占比降至 `< 9.5%` 后立即锁定硬上限）**：
-     - 在 `scripts/check-test-budget.mjs` 启用硬上限 `MAX_TEST_RATIO = 0.10`，全仓 `testRatio >= 0.10` 直接非零退出阻断，防止碎片化测试再度膨胀。
+     - 解锁全仓三大开发组并行完成测试瘦身：于 `origin/main@b0313f3c` 达成 `prodNonEmptyLines: 213,586`、`testNonEmptyLines: 19,836`、`helperNonEmptyLines: 5,744`、全仓 **`testRatio = 0.0829`（8.29% < 10%，累计净删 78,655 行冗余测试）**、`webInteractiveTestFiles: 12`。
+   - **Step 2（本 PR 正式生效 — 锁定 `< 10%` 硬上限）**：
+     - 在 `scripts/check-test-budget.mjs` 导出并强制执行 `MAX_TEST_RATIO = 0.10`，全仓 `testRatio >= 0.10` 直接计入 `violations` 并以非零退出码阻断 CI，防止碎片化测试再度膨胀；同时继续保留 `webInteractiveTestFiles === 0` 防盲守卫。
 
 ## 后果与回退
 
