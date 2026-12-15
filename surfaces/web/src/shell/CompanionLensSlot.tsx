@@ -40,7 +40,7 @@ export interface CompanionLensSlotProps {
 }
 
 function formatBacktraceCompanionQuote(incoming: BacktraceLensPayload): string {
-  if (incoming.curiosity) return incoming.prompt?.trim() ? `【好奇心抽屉 · ${incoming.title}】\n${incoming.prompt}` : '';
+  if (incoming.curiosity) return incoming.prompt?.trim() ?? '';
   if (incoming.motif) return `【${incoming.title}】\n${incoming.prompt}`;
   const parts = [
     incoming.mistakeSummary?.trim(),

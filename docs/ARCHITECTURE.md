@@ -280,7 +280,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | ↳ 材料概念中心 | `surfaces/web/src/knowledge-graph/{KnowledgeGraphView,ConceptEvolutionCard}.tsx` | 列表与图谱共用授权资源明细，按来源身份合并概念直接依据与知识边上的原件和笔记 | |
 | ↳ 概念演进 | `runtime/host/knowledge/concept-evolution.ts` | 三份来源或跨月后按学习授权投影一句理解、至多三条演进与口径对照、可展开的历史证据 | |
 | ↳ 概念依据 | `modules/content/views/{concept-evolution-compression,source-reconciler}.ts` | 概念演进压缩与来源核对 | |
-| ↳ 动效与回声 | `surfaces/web/src/styles/motion.css`、`surfaces/web/src/CuriosityEcho.tsx` | 好奇心回声复用仅本轮隔离 | |
+| ↳ 动效与回声 | `surfaces/web/src/styles/motion.css`、`surfaces/web/src/CuriosityEcho.tsx` | 好奇心回声复用仅本轮隔离，独立探索只带所选灵感与本人补充，作品题名须在回声中逐次勾选 | 禁止将回声检索条件或侧栏标签自动拼入问题 |
 | 划选追问 | `surfaces/web/src/studio-critique/PressureEditor.tsx`、`surfaces/web/src/textbook/thought-pin.ts` | 原稿边注与同伴槽共用选区 | 作答图钉只写演草纸 |
 | ↳ 阅读呈现 | `surfaces/web/src/textbook/textbook-elastic.css`、`surfaces/web/src/presentation/mkx/MkxSimFrame.tsx` | 宽屏边注、隔离仿真 | 复用主题令牌 |
 | **8. 教学、校园共驾与常驻维护** | `runtime/host/core/decisions.ts`、`kernel/src/commands/undo.ts` | 撤销令牌、时限、重放与提议决策。整命令撤回走 `undoCommand` | 保留审计历史 |
