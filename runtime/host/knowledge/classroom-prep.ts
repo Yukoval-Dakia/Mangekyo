@@ -29,7 +29,7 @@ export type PrepareClassroomHandoutOptions = {
 };
 
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
-const validConceptId = (raw: unknown): string | undefined =>
+export const validConceptId = (raw: unknown): string | undefined =>
   typeof raw === 'string' && ULID_RE.test(raw.trim()) ? raw.trim() : undefined;
 const clampInt = (raw: unknown, lo: number, hi: number, fallback: number): number =>
   typeof raw === 'number' && Number.isInteger(raw) ? Math.max(lo, Math.min(hi, raw)) : fallback;
@@ -147,7 +147,7 @@ export async function prepareClassroomHandout(
     );
     return { blocks, source: 'model', ...(usage.reportedModel ? { model: usage.reportedModel } : {}), ...day1Meta };
   } catch (error) {
-    if (options.signal?.aborted) throw error;
+    options.signal?.throwIfAborted();
     if (backgroundCruise && error instanceof Error && error.cause instanceof RequestError) throw error.cause;
     return fallback(error instanceof Error ? error.name : 'model_failed');
   }

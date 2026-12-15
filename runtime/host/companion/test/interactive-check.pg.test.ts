@@ -694,7 +694,7 @@ studioPgTest('MAN-424 同一原件与学法在直开、后台交付和撤权后�
     id, entry: { kind: 'page', title: '记录', body, tags: [], links: [] }, basis: [],
   });
   const rooms = openClassrooms(db, interaction.activity, createStudioCommandHooks());
-  const prep = { requestId: 'queued-424', topic: '第二段', minutes: 10, currentObject: { id, kind: 'page', rev: 1 }, route: interaction.route,
+  const prep = { conceptId: stableId('man424-concept'), requestId: 'queued-424', topic: '第二段', minutes: 10, currentObject: { id, kind: 'page', rev: 1 }, route: interaction.route,
     studyMethodTemplateId: 'worked_faded_independent', studyMethodTemplateVersion: 1 };
   const direct = await rooms.start({ ...prep, requestId: 'direct-424' });
   const jobs = openDurableJobs(db, { learner: studioLearner, handlers: { classroom_prep: { run: rooms.runPreparation } } });
@@ -710,9 +710,9 @@ studioPgTest('MAN-424 同一原件与学法在直开、后台交付和撤权后�
   expect(JSON.stringify([queued.job.input, done?.result])).not.toContain('12 m/s');
   const room = await rooms.prepInBackground(next.job.input);
   expect(room.material).toMatchObject({ rev: 1, content: expect.stringContaining(body) });
-  expect(room.handout?.blocks[0]).toMatchObject({ markdown: room.material!.content });
+  expect(room.handout?.blocks[0]).toMatchObject({ markdown: room.material!.content, conceptId: prep.conceptId });
   expect(room.studyMethodPlan?.steps).toEqual(direct.studyMethodPlan!.steps);
-  expect(seen).toHaveLength(2);
+  expect(seen.map(request => request.conceptId)).toEqual([undefined, prep.conceptId]);
   for (const request of seen) expect(request).toMatchObject({
     currentLearningObject: { content: room.material!.content }, studySteps: direct.studyMethodPlan!.steps.map(s => s.title),
   });

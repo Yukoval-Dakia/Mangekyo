@@ -180,6 +180,7 @@ export function ClassroomStart({
   const [selectedItems, setSelectedItems] = useState<StudyObjectItem[]>(() => attempt?.selectedItems ?? []);
   const [chosenDuration, setChosenDuration] = useState<ClassroomDurationValue | null>(direct ? null : attempt?.minutes ?? null);
   const [launchError, setLaunchError] = useState<{ key?: string | undefined; message: string }>();
+  const [topicOnlyCourse, setTopicOnlyCourse] = useState<string>();
   const [skipMethod, setSkipMethod] = useState(false);
   const [customOpen, setCustomOpen] = useState(() => Boolean(currentObject || initialTopic || (attempt && !direct)));
   const [filter, setFilter] = useState<'all' | 'pending' | 'ready'>('all');
@@ -270,6 +271,8 @@ export function ClassroomStart({
   });
   const incomplete = linked && (!effectiveObject || selectedItems.length + Number(!!currentObject) > 1);
   const methodUnavailable = !selectedTemplate && Boolean(methods.error || methods.data);
+  const courseMethodReady = (courseKey: string | undefined) =>
+    !!selectedTemplate || (methodUnavailable && !!courseKey && topicOnlyCourse === courseKey);
   const cannotBind = incomplete || Boolean(effectiveObject && !route?.accountRevision)
     || (!selectedTemplate && !(skipMethod && methodUnavailable && !linked));
   const active = activeClassrooms.data?.items ?? [];
@@ -334,6 +337,7 @@ export function ClassroomStart({
 
   async function launchTopic(nextTopic: string, nextMinutes?: string, targetKey?: string, includeContext = false) {
     if (sending.current || busy || blocked) return;
+    if (!pending && (includeContext ? cannotBind : !courseMethodReady(targetKey))) return;
     const clean = nextTopic.trim();
     if (locked && !(includeContext ? retryCustom : matchesCourse(targetKey, clean))) return;
     if (!clean) return;
@@ -359,6 +363,7 @@ export function ClassroomStart({
         ? selectedItems.map(({ id, kind, title, rev, recordKind }) => ({ id, kind, title, rev, recordKind }))
         : [],
     };
+    setTopicOnlyCourse(undefined);
     setSubmission({ ...request, controller });
     setLaunchError(undefined);
     try {
@@ -389,10 +394,12 @@ export function ClassroomStart({
 
   async function prepCourse(course: CuratedCourse) {
     const cur = cardPreps[course.key];
-    if (cur?.status === 'prepping' || cur?.status === 'queued') return;
+    if (cur?.status === 'prepping' || cur?.status === 'queued' || !courseMethodReady(course.key)) return;
+    setTopicOnlyCourse(undefined);
     setCardPreps(prev => ({ ...prev, [course.key]: { status: 'prepping' } }));
     try {
       const res = await prepClassroom({
+        ...selection(false),
         topic: course.title, minutes: Number(course.minutes), ...(course.rationale ? { rationale: course.rationale } : {}),
       });
       if (res.mode === 'ready' && res.classroom) {
@@ -624,6 +631,16 @@ export function ClassroomStart({
                     body={<>
                       <p className="classroom-course-reason"><MathLabel text={course.reason} /></p>
                       {course.rationale && <p className="classroom-card-sub"><MathLabel text={course.rationale} /></p>}
+                      {!roomId && !matching && !selectedTemplate && (
+                        <Banner tone="amber" action={methodUnavailable && !courseMethodReady(course.key) && (
+                          <Button type="button" size="sm" variant="text" onClick={() => setTopicOnlyCourse(course.key)}>
+                            仅按主题
+                          </Button>
+                        )}>
+                          {!methodUnavailable ? '正在核对学法…' : courseMethodReady(course.key)
+                            ? '本次只按主题开课或备课。' : '学法不可用，请刷新重试，或选择仅按主题。'}
+                        </Banner>
+                      )}
                       {!roomId && localPrep?.message && (
                         <p className={`classroom-course-status ${localPrep.status === 'error' ? 'is-error' : ''}`}>{localPrep.message}</p>
                       )}
@@ -632,12 +649,12 @@ export function ClassroomStart({
                       <RoomOpenActions id={roomId} topic={course.title} draft={state === 'draft'} onNavigate={onNavigate} />
                     ) : <>
                       <Button type="button" variant="filled" size="sm" loading={launchingThis}
-                        disabled={busy || (locked && !matching) || blocked}
+                        disabled={busy || blocked || (!matching && (locked || !courseMethodReady(course.key)))}
                         onClick={() => void launchTopic(course.title, course.minutes, course.key, false)}>
                         {launchingThis ? '正在开课…' : matching ? '重试开课' : '直接上课'}
                       </Button>
                       <Button type="button" variant="tonal" size="sm" loading={localPrep?.status === 'prepping'}
-                        disabled={preppingThis || locked} onClick={() => void prepCourse(course)}>
+                        disabled={preppingThis || locked || !courseMethodReady(course.key)} onClick={() => void prepCourse(course)}>
                         {localPrep?.status === 'queued' ? '后台备课中…' : '先后台备讲义'}
                       </Button>
                     </>}

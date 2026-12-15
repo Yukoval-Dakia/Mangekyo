@@ -13,7 +13,7 @@ import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { isInt32Revision, tryOr } from '@mangekyo/module-activity/views/validation';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { resolveLesson, prepareLesson, classroomCommandId } from './classroom-start.ts';
-import { prepareClassroomHandout, type PreparedClassroomHandout } from '../knowledge/classroom-prep.ts';
+import { prepareClassroomHandout, validConceptId, type PreparedClassroomHandout } from '../knowledge/classroom-prep.ts';
 import * as hc from '../core/index.ts';
 import { readClassroomCarePause } from '@mangekyo/module-activity/views/classroom-care-pause';
 import { readSessionHistory } from '../knowledge/session-history.ts';
@@ -35,6 +35,12 @@ function rejectUntrustedLesson(raw: Record<string, unknown>) {
     || (raw.blocks !== undefined && (raw.currentObject || raw.studyMethodTemplateId))) {
     throw new hc.RequestError(400, '请仅提交随课材料和学法的引用。');
   }
+}
+
+function preparationStart(raw: Record<string, unknown>) {
+  const start = hc.parseRequest(() => cls.classroomStart(raw), '备课参数无效。');
+  const conceptId = validConceptId(raw.conceptId);
+  return { ...start, ...(conceptId && { conceptId }) };
 }
 
 function samePrep(previous: Record<string, unknown>, next: Record<string, unknown>) {
@@ -341,7 +347,7 @@ export function openClassrooms(
     }));
 
   const prepareJob = async (raw: Record<string, unknown>, jobs?: k.DurableJobManager) => {
-    const start = hc.parseRequest(() => cls.classroomStart(raw), '备课参数无效。');
+    const start = preparationStart(raw);
     const route = hc.parseRequest(() => cls.classroomRoute(raw.route), '模型配置无效。');
     const retryOf = raw.retryOf === undefined ? undefined : hc.clientRequest(raw.retryOf);
     const root = hc.clientRequest(raw.prepRequestId ?? raw.requestId);
@@ -356,7 +362,6 @@ export function openClassrooms(
     if (raw.binding !== undefined && raw.binding !== binding) throw conflict('备课依据已变更。');
     const input = {
       ...start, requestId, prepRequestId: root, ...(retryOf && { retryOf }), ...(route && { route }), ...(binding && { binding }),
-      ...(typeof raw.conceptId === 'string' && { conceptId: raw.conceptId }),
       ...(Array.isArray(raw.blocks) && { blocks: raw.blocks }),
       ...(raw.backgroundCruise === true && { backgroundCruise: true, budgetUsd: raw.budgetUsd, sources: raw.sources }),
     };
@@ -379,7 +384,7 @@ export function openClassrooms(
     // A cancelled worker can still commit. All attempts share one creation command and classroom.
     const requestId = raw.retryOf ? hc.clientRequest(raw.prepRequestId) : attempt;
     if (raw.retryOf && attempt !== prepAttempt(requestId, hc.clientRequest(raw.retryOf))) throw conflict('备课请求不一致。');
-    const start = hc.parseRequest(() => cls.classroomStart(raw), '备课参数无效。');
+    const start = preparationStart(raw);
     const route = hc.parseRequest(() => cls.classroomRoute(raw.route), '模型配置无效。');
     const binding = typeof raw.binding === 'string' ? raw.binding : undefined;
     if ((raw.backgroundCruise && !prepared) || Boolean(binding) !== Boolean(start.currentObject || start.studyMethodTemplateId || route)
@@ -394,7 +399,7 @@ export function openClassrooms(
       return committed;
     }
     const lesson = resolved ?? prepared ?? await prepareClassroomHandout({
-      ...start, conceptId: raw.conceptId, blocks: raw.blocks,
+      ...start, blocks: raw.blocks,
     }, { db, requestId, ...(signal && { signal }) });
     const jobTag = typeof raw.jobId === 'string' && raw.jobId.trim() ? raw.jobId.trim() : `prep-${requestId.slice(0, 16)}`;
     return createClassroom(

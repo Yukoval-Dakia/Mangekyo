@@ -486,7 +486,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 - **生成任务恢复（MAN-290）**　教材、出题和入门规划复用传输层 `onActivity`，收到数据才推进流式进度，保留首字、空闲和 240 秒停滞检测。
   端点取消时，只有确定尚未调用模型或本机零费用的未结算尝试可释放。进程中断时，只有同一 Temporal 活动的更高尝试序号可接管带本机零费记录的 `started`。
   接管须复核输入、授权与删除水位。付费或来源不明的在途请求继续阻断重发，已完成结果复用。
-- **视觉识别**　交入、拍回及 PDF 诊断在 `runtime/host/core/intake-vision.ts` 与备课共用 `runtime/host/core/endpoint-kit.ts` 的 `authorizedFetchChannel`，每次发送在锁内复核权限。
+- **视觉识别**　交入、拍回及 PDF 诊断在 `runtime/host/core/intake-vision.ts` 与备课共用 `runtime/host/core/endpoint-kit.ts` 的 `authorizedFetchChannel`，每次发送在锁内复核权限。备课涉及外部来源时，每次发送（含修复）及成课交付前先在锁外确认远程访问，再在锁内复核同一资源、版本与授权摘要。
   PDF 诊断沿用拍回作业。HTTP 返回 202 和代次，按代次查询不派新任务。仅显式新代次可跳过既有空回执。
 - **教学工具与提示词**　`executors/teaching/learning-tools.ts` 注册唯一 Python 工具 `run_sandbox`。
   标题、备课及蒸馏的指令由 `executors/teaching/teaching-skills.ts` 从 `skills-md/` 加载。

@@ -9,7 +9,7 @@ import { readCurrentLearningObject } from '../knowledge/current-learning-object.
 export const classroomCommandId = (requestId: string) => k.commandId(k.stableId('classroom-command', requestId));
 const conflict = (message: string) => new hc.RequestError(409, message);
 
-type Start = ReturnType<typeof cls.classroomStart>;
+type Start = ReturnType<typeof cls.classroomStart> & { conceptId?: string };
 type Route = ReturnType<typeof cls.classroomRoute>;
 
 async function classroomStartRoute(tx: k.ReadTransaction, route: Route, currentObject: Start['currentObject'], settings: hc.Settings) {
@@ -32,8 +32,8 @@ async function classroomStartRoute(tx: k.ReadTransaction, route: Route, currentO
   const source = await readCurrentLearningObject(tx, currentObject, maySend);
   if (!source?.view.content.trim()) throw unavailable();
   extra.currentObject = { ...currentObject, basisDigest: source.basisDigest };
-  await hc.externalSourceSendBasis(tx, source.basis, maySend);
-  return { revision, extra, source };
+  const resources = await hc.externalSourceSendBasis(tx, source.basis, maySend);
+  return { revision, extra, source, resources };
 }
 
 async function classroomStudyPlan(tx: k.ReadTransaction, sessionId: k.FactId, start: Start) {
@@ -58,13 +58,14 @@ async function readLesson(
   frozenPlan?: cls.Classroom['studyMethodPlan'],
 ) {
   const plan = frozenPlan ?? await classroomStudyPlan(tx, sessionId, start);
-  const { revision, extra, source } = await classroomStartRoute(tx, route, start.currentObject, settings);
+  const { revision, extra, source, resources = [] } = await classroomStartRoute(tx, route, start.currentObject, settings);
   const binding = hc.endpointDigest({
     start, route: route ?? null, extra, revision: revision ?? null, steps: plan?.steps ?? [],
+    ...(resources.length && { resources: resources.map(resource => ({ ...resource })) }),
     provider: settings.activeProviderId, model: settings.model, baseUrl: settings.baseUrl,
     protocol: settings.protocol, reasoningEffort: settings.reasoningEffort,
   } as k.Json);
-  return { plan, settings, extra, source, revision, binding };
+  return { plan, settings, extra, source, revision, binding, resources };
 }
 
 function checkBinding(expected: unknown, current: string) {
@@ -108,7 +109,7 @@ export async function prepareLesson(
     return resolved;
   };
   const currentLearningObject = source ? { title: source.view.title, content: source.view.content } : undefined;
-  const conceptId = retry?.state.handout?.blocks.find(block => block.kind === 'explanation')?.conceptId;
+  const conceptId = start.conceptId ?? retry?.state.handout?.blocks.find(block => block.kind === 'explanation')?.conceptId;
   const input = {
     topic: start.topic, minutes: start.minutes, isDay1FirstLesson: snapshot.intro,
     ...(conceptId ? { conceptId } : {}),
@@ -119,15 +120,20 @@ export async function prepareLesson(
   const maySend = hc.externalSourceRecipient(revision ? hc.modelRecipientId(settings, revision) : undefined);
   const authorize = async (tx: k.ReadTransaction) => { await check(tx); };
   // Structured repair and protocol retries each start a new HTTP request.
-  const channel = hc.authorizedFetchChannel(hc.studioHost(db), authorize, signal);
+  const confirm = async () => {
+    signal?.throwIfAborted();
+    if (snapshot.resources.length) await hc.confirmExternalSourceDispatch(db, snapshot.resources).catch(hc.rethrowEndpointError);
+  };
+  const channel = hc.authorizedFetchChannel(hc.studioHost(db), authorize, signal, fetch, confirm);
   const prepare = (id: string) => prepareClassroomHandout(input, {
     requestId: id, ...channel, loadProvider: async () => revision ? settings : null,
   });
   const lesson = revision ? await hc.runConfirmedEndpointEffect(db, {
     scope: retry ? 'classroom-reprepare' : backgroundBinding ? 'classroom-prep' : 'classroom-start',
     requestId, signal, facts, purpose: hc.purpose, missing: unavailable, maySend, provider: settings,
-    input: { start, route: route ?? null, revision, extra: snapshot.extra, ...(backgroundBinding && { binding }) } as k.Json,
+    input: { start, route: route ?? null, revision, extra: snapshot.extra, binding } as k.Json,
     authorize,
   }, prepare) : await prepare(requestId);
+  await confirm();
   return { ...lesson, check };
 }
