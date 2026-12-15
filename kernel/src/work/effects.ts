@@ -102,6 +102,14 @@ function effectInputMetadata(input: Json): JsonObject | null {
   for (const key of ['provider', 'model'] as const) if (typeof source[key] === 'string' && source[key]) metadata[key] = source[key];
   return Object.keys(metadata).length ? metadata : null;
 }
+// Check the entire operation before changing step identities, including any erased payloads.
+export async function hasUnsettledSessionEffect(tx: ReadTransaction, ownerId: string, label: string) {
+  const match = "learner_id=$1 AND owner_kind='session' AND owner_id=$2 AND label=$3";
+  return !!await queryOne(tx, `SELECT 1 FROM effects WHERE ${match} AND state<>'done'
+    UNION ALL SELECT 1 FROM erased_effect_receipts WHERE ${match} AND settlement='unknown' LIMIT 1`,
+  [tx.learner, ownerId, label]);
+}
+
 export async function effectBudgetUsage(tx: ReadTransaction) {
   const row = await queryOne<{ settled: string; held: string }>(tx, `SELECT COALESCE(sum(actual_usd_micros),0)::text AS settled,
     COALESCE(sum(reserved_usd_micros) FILTER (WHERE actual_usd_micros IS NULL),0)::text AS held

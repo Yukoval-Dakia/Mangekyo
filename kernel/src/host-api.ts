@@ -59,7 +59,7 @@ export { createSseWriter } from './realtime-stream.ts';
 export { ensureLearningRetrieval } from './retrieval-learning.ts';
 export { applyKernelSchema, workerStorage } from './schema.ts';
 export {
-  effectBudgetUsage, EffectIdentityMismatch, expireResearchAnalysis, readActiveEffectStatus, recordLocalRead
+  effectBudgetUsage, EffectIdentityMismatch, expireResearchAnalysis, hasUnsettledSessionEffect, readActiveEffectStatus, recordLocalRead
 } from './work/effects.ts';
 export { newUlid } from './work/identity.ts';
 export {

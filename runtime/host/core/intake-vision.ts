@@ -329,6 +329,9 @@ export type PaperProcessExtractor = (
 ) => Promise<PaperProcessPage | undefined>;
 export const paperVisionSlot = 'capture.paperReturnProcess';
 export const paperVisionDeriver = 'capture.paperReturnVision';
+const pdfVisionLabel = 'pdf-process-vision-v2';
+const pdfStagePrefix = (scope: unknown) =>
+  k.isRecord(scope) && typeof scope.stagePrefix === 'string' ? scope.stagePrefix : '';
 export type CapturePaperOptions = {
   readonly readPage?: ReturnType<typeof openIntakeObjects>['readPage'];
   readonly resolveVisionConfig?: typeof resolveVisionIntakeConfig;
@@ -442,7 +445,8 @@ export function openPaperReturnVision(
     if (job?.state !== 'blocked') return false;
     const [slot] = await k.listSlotStates(tx, { slotTypes: [paperVisionSlot], slotKey: job.slotKey });
     if (!k.isRecord(slot?.lastError) || slot.lastError.code !== pendingVerification) return false;
-    if (!job.executionRef || !k.isRecord(job.slotScopeKeys) || job.slotScopeKeys.fingerprint !== fingerprint) throw stale();
+    if (!job.executionRef || !k.isRecord(job.slotScopeKeys) || typeof job.slotScopeKeys.fingerprint !== 'string') throw stale();
+    if (job.slotScopeKeys.fingerprint !== fingerprint) return false;
     const ref = { learner: tx.learner, workId: job.id, generation: job.generation, executionRef: job.executionRef };
     if (!await k.resumeBlockedWork(tx, ref, pendingVerification)) throw stale();
     return true;
@@ -470,7 +474,14 @@ export function openPaperReturnVision(
     if (generation !== undefined) throw stale();
     const target = await resolveVision();
     const fingerprint = await pdfFingerprint(tx, basis, target);
-    if (!await resumeVerification(tx, existing, fingerprint)) await enqueue(tx, id, { pdf: request, fingerprint });
+    if (!await resumeVerification(tx, existing, fingerprint)) {
+      if (existing && await k.hasUnsettledSessionEffect(tx, id, pdfVisionLabel))
+        throw new RequestError(409, '这次视觉请求的结果尚未确认。', 'pdf_diagnostic_outcome_unknown');
+      // Keep completed stages across retries only while their authorization and source still match.
+      const stagePrefix = existing && k.isRecord(existing.slotScopeKeys) && existing.slotScopeKeys.fingerprint !== fingerprint
+        ? existing.generation + ':' : pdfStagePrefix(existing?.slotScopeKeys);
+      await enqueue(tx, id, { pdf: request, fingerprint, stagePrefix });
+    }
     return { state: 'pending' as const, generation: (await visionWork(tx, id))!.generation };
   }
 
@@ -490,7 +501,7 @@ export function openPaperReturnVision(
       }, signal);
       await page.confirm();
       const result = await diagnosePdfReturnPage(
-        db, page.read, page.confirm, target, tick, signal ?? new AbortController().signal, replayOnly,
+        db, page.read, page.confirm, target, tick, signal ?? new AbortController().signal, replayOnly, pdfStagePrefix(scope),
       );
       await publishPdf(ref, request, result);
     } catch (error) {
@@ -513,7 +524,8 @@ export function openPaperReturnVision(
     if (existing?.state === 'ready' && (!k.isRecord(existing.slotScopeKeys) || existing.slotScopeKeys.fingerprint !== basis.fingerprint))
       throw stale();
     if (basis.printed.allowed.length && !basis.env.paperProcess?.length && existing?.state !== 'ready') {
-      if (existing && (await k.readSlotStatus(tx, paperVisionSlot, id))?.lastError?.status === 'unknown')
+      if (existing && ((await k.readSlotStatus(tx, paperVisionSlot, id))?.lastError?.status === 'unknown'
+        || await k.hasUnsettledSessionEffect(tx, id, paperVisionDeriver)))
         throw new RequestError(409, '上次卷面识别发送结果尚未确定，请先核对服务回执。');
       if (!await resumeVerification(tx, existing, basis.fingerprint)) await enqueue(tx, id, { fingerprint: basis.fingerprint });
     }
@@ -538,9 +550,11 @@ export function openPaperReturnVision(
     if (k.isRecord(job.slotScopeKeys) && job.slotScopeKeys.pdf) {
       if (terminal) {
         const receipts = await host.snapshot(tx => k.listEffectRows(tx, {
-          ownerKind: 'session', ownerId: id, label: 'pdf-process-vision-v2', state: 'done',
+          ownerKind: 'session', ownerId: id, label: pdfVisionLabel, state: 'done',
         }));
-        if (!receipts.some(r => k.isRecord(r.result) && r.result.kind === 'read')) return void await k.failWork(db, ref);
+        const prefix = pdfStagePrefix(job.slotScopeKeys);
+        if (!receipts.some(r => r.stepKey.startsWith(prefix) && k.isRecord(r.result) && r.result.kind === 'read'))
+          return void await k.failWork(db, ref);
       }
       try {
         await executePdf(ref, id, job.slotScopeKeys, job.requestedTick, terminal, signal);
@@ -810,7 +824,7 @@ const boundedVisionFetch: typeof fetch = (input, init) => {
 
 async function diagnosePdfReturnPage(
   db: Db, open: (tx: ReadTransaction) => Promise<DiagnosticPage>, confirm: () => Promise<void>,
-  target: VisionTarget | null, requested: Tick, signal: AbortSignal, replayOnly: boolean,
+  target: VisionTarget | null, requested: Tick, signal: AbortSignal, replayOnly: boolean, stagePrefix: string,
 ) {
   const host = studioHost(db);
   const { basis, watermark } = await host.snapshot(async tx => {
@@ -859,7 +873,7 @@ async function diagnosePdfReturnPage(
     if (!target) throw new RequestError(409, '请先在设置中配置视觉模型。');
     // Only explicit new generations may advance past a previously recorded empty reply.
     const receipts = await host.snapshot(tx => k.listEffectRows(tx, {
-      ownerKind: 'session', ownerId: fact.ref.id, label: 'pdf-process-vision-v2', state: 'done',
+      ownerKind: 'session', ownerId: fact.ref.id, label: pdfVisionLabel, state: 'done',
     }));
     const empty = new Set(receipts.filter(row => row.endedTick && BigInt(row.endedTick) < BigInt(requested)
       && k.isRecord(row.result) && row.result.kind === 'empty').map(row => row.stepKey));
@@ -881,9 +895,9 @@ async function diagnosePdfReturnPage(
         redSha256: red ? digest(red) : null, ...(stageHotspots.length ? { strokeHotspots: stageHotspots } : {}),
       } as unknown as k.Json;
       signal.throwIfAborted();
-      let stepKey = baseStep;
+      let stepKey = stagePrefix + baseStep;
       for (let i = 1; i <= empty.size && empty.has(stepKey); i++) {
-        stepKey = stableId('pdf-process-empty-retry', baseStep, String(i));
+        stepKey = stagePrefix + stableId('pdf-process-empty-retry', baseStep, String(i));
       }
       // Terminal failure handling may publish a saved result, never start another vision stage.
       if (replayOnly && !receipts.some(r => r.stepKey === stepKey)) {
@@ -893,7 +907,7 @@ async function diagnosePdfReturnPage(
       const effect = await k.runEffect(
         db,
         {
-          learner: host.learner, ownerKind: 'session', ownerId: fact.ref.id, label: 'pdf-process-vision-v2', input,
+          learner: host.learner, ownerKind: 'session', ownerId: fact.ref.id, label: pdfVisionLabel, input,
           stepKey, cancellation: attempt.cancellation,
         },
         async (_id, checkDispatch) => {
