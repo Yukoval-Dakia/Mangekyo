@@ -351,7 +351,6 @@ export function Organizer({
   const [status, setStatus] = useState('');
   const notes = resource.data?.notes ?? [];
   const selectedNote = notes.find(n => n.id === selectedId) ?? null;
-  const unknownMaterial = materials.length > 0 && Boolean(materialParam) && !materials.some(m => m.id === materialParam);
   const initialMaterial = materials.some(m => m.id === materialParam) ? materialParam : null;
 
   useEffect(() => {
@@ -391,7 +390,6 @@ export function Organizer({
       )}
       <ReadState resource={resource} />
       {status && <Banner tone="sage">{status}</Banner>}
-      {unknownMaterial && <Banner tone="danger">找不到要链接的材料。</Banner>}
       <div className="organizer-notes-layout">
         {!selectedNote ? (
           <section className="m3-card organizer-card organizer-note-list">
@@ -464,9 +462,19 @@ export function Organizer({
               正在打开新笔记…
             </p>
           </section>
+        ) : !selectedId && materialParam && !initialMaterial ? (
+          <section className="m3-card organizer-card">
+            <p role="status">尚未找到要关联的材料。可以等待材料加载，或先写一份独立笔记。</p>
+            <button type="button" className="tonal-button" onClick={() => {
+              const url = new URL(location.href);
+              url.searchParams.delete('material');
+              history.replaceState(history.state, '', url);
+              setMaterialParam(null);
+            }}>写独立笔记</button>
+          </section>
         ) : (
           <NoteEditor
-            key={selectedId ?? `new-${newDraft}-${initialMaterial ?? ''}`}
+            key={selectedId ?? `new-${newDraft}`}
             note={selectedNote}
             materials={materials}
             initialMaterialId={initialMaterial}
