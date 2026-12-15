@@ -135,7 +135,7 @@ export function resolveTask(card: SessionCard): SessionTask {
     if (shadow) return { mode: 'shadow' };
     const definitionOnly = card.lang === 'en' && resolvedCardKind(card) === 'vocab';
     const example = definitionOnly ? [] : sentenceSegments(card.example ?? '', card.head.trim(), recognitionTarget);
-    const gloss = maskRecognitionGloss(definitionOnly ? { ...card, gloss: recognitionDefinition(card) } : card);
+    const gloss = definitionOnly ? recognitionDefinition(card) : maskRecognitionGloss(card);
     if (!/[\p{L}\p{N}]/u.test(gloss) && !example.some(s => !s.blank && /[\p{L}\p{N}]/u.test(s.text))) return recall;
     return { mode: 'recognize', gloss, example };
   }
@@ -251,11 +251,25 @@ function recognitionDefinition(card: SessionCard) {
     const boundary = /(?<=\p{Script=Han})[\s\p{P}\p{S}]*(?=\p{Script=Latin})|(?<=\p{Script=Latin})[\s\p{P}\p{S}]*(?=\p{Script=Han})/u;
     return part.split(boundary).filter(hasHan);
   });
-  if (translations.length) return translations.join('\n');
-  const definition = parts.find(part => normalizeAnswer(part) !== head) ?? '';
-  if (!example) return definition;
-  return sentenceSegments(definition, example).filter(s => !s.blank).map(s => s.text).join('').trim();
+  if (translations.length) return maskRecognitionGloss({ ...card, gloss: translations.join('\n') });
+  // 词性标签可能单独占一行。去掉例句和答案后，继续找第一段能独立出题的释义。
+  for (const part of parts) {
+    if (normalizeAnswer(part) === head) continue;
+    const gloss = example
+      ? sentenceSegments(part, example).filter(s => !s.blank).map(s => s.text).join('').trim()
+      : part;
+    const masked = maskRecognitionGloss({ ...card, gloss });
+    const words = masked.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+    if (words.some(word => !partOfSpeechLabels.has(word))) return masked;
+  }
+  return '';
 }
+
+const partOfSpeechLabels = new Set([
+  'n', 'noun', 'v', 'vi', 'vt', 'verb', 'transitive', 'intransitive', 'aux', 'auxiliary', 'modal',
+  'adj', 'adjective', 'adv', 'adverb', 'prep', 'preposition', 'pron', 'pronoun', 'det', 'determiner',
+  'conj', 'conjunction', 'interj', 'interjection', 'num', 'numeral', 'pl', 'plural', 'singular',
+]);
 
 // 识别题的释义遮住常见词形。填空只接受题目明确指定的完整目标。
 function recognitionTarget(head: string) {
