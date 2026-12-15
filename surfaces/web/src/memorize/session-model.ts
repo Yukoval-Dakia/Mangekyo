@@ -141,7 +141,10 @@ export function resolveTask(card: SessionCard): SessionTask {
     return cloze ? { mode: 'cloze', cloze } : recall;
   }
   const shadow = card.mode === 'shadow' && card.audioKey;
-  if ((card.mode === 'recognize' || shadow) && (card.distractors?.length ?? 0) >= 3) {
+  const distractors = card.distractors?.length ?? 0;
+  // 没有例句的小词书仍可在两个或三个选项间辨认，不能只给出正确选项。
+  const choices = card.mode === 'recognize' && (distractors >= 3 || (!card.example && distractors > 0));
+  if (choices || (shadow && distractors >= 3)) {
     if (shadow) return { mode: 'shadow' };
     const definitionOnly = card.lang === 'en' && resolvedCardKind(card) === 'vocab';
     const example = definitionOnly ? [] : sentenceSegments(card.example ?? '', card.head.trim(), recognitionTarget);
@@ -245,7 +248,7 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const literalTarget = (target: string) => target.split(/\s+/).map(escapeRe).join('\\s+');
 
-// 英语四选一只用释义出题，例句留到首答之后。同一句可能同时含原形和不规则变化。
+// 英语识别题只用释义出题，例句留到首答之后。同一句可能同时含原形和不规则变化。
 // 导入器允许把例句拼在释义中，甚至用例句替代缺失的释义。
 function recognitionDefinition(card: SessionCard) {
   const example = card.example?.replace(/^[\p{P}\s]+|[\p{P}\s]+$/gu, '') ?? '';
@@ -264,55 +267,68 @@ function recognitionDefinition(card: SessionCard) {
   const translations = parts.filter(part => /\p{Script=Han}/u.test(part)).map(translationClue);
   if (translations.length) return maskRecognitionGloss({ ...card, gloss: translations.join('\n') });
   // 词性标签可能单独占一行。去掉例句和答案后，继续找第一段能独立出题的释义。
+  let fallback = '';
   for (const part of parts) {
     if (normalizeAnswer(part) === head) continue;
     const masked = maskRecognitionGloss({ ...card, gloss: part });
     if (hasDefinition(masked)) return masked;
+    // 单独写出的完整词也可能就是释义（如 informal）。有明确解释时优先用解释。
+    if (!fallback && ambiguousDefinitions.has(masked.toLowerCase())) fallback = masked;
   }
-  return '';
+  return fallback;
 }
 
 // 未单列的英语例句需要句末标记。译义中嵌入的英文术语（如 vitamin C）按原样保留。
 function translationClue(part: string) {
   return part.replace(/[^\p{Script=Han}]+/gu, run => {
-    const boundary = Math.max(run.lastIndexOf(':'), run.lastIndexOf('；'), run.lastIndexOf(';'));
-    const sentence = run.slice(boundary + 1);
-    if (!/[.!?][\s\p{P}]*$/u.test(sentence) || !/\b[a-z]+\s+[a-z]{2,}/iu.test(sentence)) return run;
-    return boundary < 0 ? ' ' : run.slice(0, boundary).trimEnd() + ' ';
+    // 从两侧识别句子。分隔符也可能在英文句末，译义中的术语和标点原样保留。
+    const segments = run.split(/[:；;|]+/u);
+    const sentence = (s: string) => /[.!?。！？][\s\p{P}\p{S}]*$/u.test(s) && /\b[a-z]+\s+[a-z]{2,}/iu.test(s);
+    if (!segments.some(sentence)) return run;
+    const kept = segments.filter(s => !sentence(s) && /[\p{L}\p{N}]/u.test(s));
+    return kept.length ? kept.join(' ').trimEnd() + ' ' : ' ';
   }).trim();
 }
+
+// 无缩写点、括号或词性前缀时，用法词和时态本身可作完整释义。
+const ambiguousDefinitions = new Set([
+  'informal', 'formal', 'slang', 'colloquial', 'literary', 'archaic', 'obsolete', 'offensive', 'dialect',
+  'past', 'present', 'form', 'tense', 'past tense', 'present tense', 'relative', 'possessive', 'article',
+]);
 
 function hasDefinition(masked: string) {
   // 词典行会混排括注、词缀、缩写和连接词，标点不影响标签含义。
   const main = masked.toLowerCase()
     .replace(/\([^()]*\)|\[[^\[\]]*\]|（[^（）]*）/gu, ' ')
-    .replace(/(?:^|[\s,;])[-–]\p{L}+/gu, ' ')
-    .replace(/\b(?:combining form|(?:past|present) (?:tense|participle))\b/gu, ' ');
+    .replace(/(?:^|[\s,;])[-–]\p{L}+/gu, ' ');
   const words = main.match(/\p{L}+\.?/gu) ?? [];
-  const labelled = words.some(token => partOfSpeechLabels.has(token.replace(/\.$/u, '')));
+  const labelled = words.some(token => shortLabels.has(token.replace(/\.$/u, '')));
   return words.some(token => {
     const word = token.replace(/\.$/u, '');
-    if (partOfSpeechLabels.has(word)) return false;
-    if (labelled && ['and', 'or', 'also'].includes(word)) return false;
-    if (!labelled && !token.endsWith('.')) return true;
-    return !abbreviations.has(word) && !/^[bcdfghjklmnpqrstvwxyz]{1,5}$/u.test(word);
+    if (shortLabels.has(word) || fullLabels.has(word)) return false;
+    return !(labelled || token.endsWith('.')) || !abbreviations.has(word);
   });
 }
 
-// 只有带缩写点或与标签连用时才过滤，避免误删 art、sing 等独立释义。
+// art、sing 等本身有词义，只有存在缩写标记时才作为标签处理。
 const abbreviations = new Set([
-  'art', 'pref', 'suff', 'comb', 'sing', 'i', 'rel', 'poss', 'infml', 'esp', 'usu',
-  'lit', 'fig', 'aux', 'abbrev', 'pres', 'part', 'comp', 'superl',
+  'art', 'pref', 'suff', 'comb', 'sing', 'i', 't', 'p', 'rel', 'poss', 'infml', 'esp', 'usu',
+  'lit', 'fig', 'abbrev', 'pres', 'part', 'comp', 'superl', 'def', 'indef', 'fem', 'masc', 'neut', 'int',
+  'and', 'or', 'also',
 ]);
 
-const partOfSpeechLabels = new Set([
-  'n', 'noun', 'v', 'vi', 'vt', 'verb', 'transitive', 'intransitive', 'aux', 'auxiliary', 'modal',
-  'adj', 'adjective', 'adv', 'adverb', 'prep', 'preposition', 'pron', 'pronoun', 'det', 'determiner',
-  'conj', 'conjunction', 'interj', 'interjection', 'num', 'numeral', 'pl', 'plural', 'singular',
-  'tr', 'intr', 'pp', 'participle', 'comparative', 'superlative', 'infinitive', 'gerund',
-  'phr', 'phrase', 'phrasal', 'idiom', 'abbr', 'abbreviation', 'prefix', 'suffix',
-  'article', 'definite', 'indefinite', 'exclamation', 'countable', 'uncountable', 'relative', 'possessive',
-  'informal', 'formal', 'slang', 'colloquial', 'literary', 'archaic', 'obsolete', 'offensive', 'dialect',
+const shortLabels = new Set([
+  'n', 'v', 'vi', 'vt', 'aux', 'adj', 'adv', 'prep', 'pron', 'det', 'conj', 'interj', 'num',
+  'pl', 'tr', 'intr', 'pp', 'phr', 'abbr',
+]);
+
+const fullLabels = new Set([
+  'noun', 'verb', 'transitive', 'intransitive', 'auxiliary', 'modal', 'adjective', 'adverb',
+  'preposition', 'pronoun', 'determiner', 'conjunction', 'interjection', 'numeral', 'plural', 'singular',
+  'participle', 'comparative', 'superlative', 'infinitive', 'gerund',
+  'phrase', 'phrasal', 'idiom', 'abbreviation', 'prefix', 'suffix', 'combining',
+  'definite', 'indefinite', 'exclamation', 'countable', 'uncountable',
+  ...ambiguousDefinitions,
 ]);
 
 // 识别题的释义遮住常见词形。填空只接受题目明确指定的完整目标。
