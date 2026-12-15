@@ -188,6 +188,7 @@ export type PersistedCalcArtifact = Readonly<{
   previewSummary?: string;
 }>;
 export type LearningTools = {
+  readonly discoverable?: readonly ToolSpec[];
   definitions: Definitions<HostedRead | Exclude<HostedWrite, 'save_belief'>> & Partial<Definitions<OnDemandTool | 'mount_artifact'>>;
   execute(
     name: HostedTool,
@@ -934,12 +935,13 @@ export function buildLearningToolSpecs(
   };
   return [
     ...hostedReads.map(n => wrapHosted(defs[n], false)),
-    ...(discoverables.length ? [findToolsSpec] : []),
+    ...(discoverables.length || host.discoverable?.length ? [findToolsSpec] : []),
     ...residentWrites.map(n => wrapHosted(defs[n], false)),
     ...(defs.mount_artifact ? [wrapHosted(defs.mount_artifact, false)] : []),
     sandboxSpec(model, host, undefined, undefined, emitMeta),
     openResultSpec,
     ...discoverables.map(d => wrapHosted(d, true)),
+    ...host.discoverable?.filter(tool => tool.discoverable) ?? [],
   ];
 }
 

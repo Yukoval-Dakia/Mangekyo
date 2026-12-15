@@ -1,3 +1,4 @@
+import { offeringTools } from './offering-tools.ts';
 import { observeExamTaper } from './event-hooks.ts';
 import {
   schedule_agent_job, backgroundBlock, agentSources, quietReason, checkAgentSources, type AgentSource,
@@ -587,6 +588,13 @@ export function openFacultyOrchestrator(deps: FacultyOrchestratorDeps) {
                   skillId: facultyCruiseSkill.id, basisDigest: stableId(beat, JSON.stringify(sources), ...batch), sources, signal,
                 }, signal => runBackgroundSkill(facultyCruiseSkill, input, {
                   provider: route.provider, requestId, signal,
+                  ...(input.overview.revisitCandidates.length && { discoverable: offeringTools(db, {
+                    run: requestId, background: true, maySend: route.maySend, authorize,
+                    known: id => input.overview.revisitCandidates.some(c => c.id === id),
+                    track: fact => {
+                      if (!facts.has(fact.ref.id)) throw requestError(409, '教研依据变更。', 'basis_stale');
+                    },
+                  }) }),
                   transport: cruiseBudget(route.provider.activeProviderId, async () => {
                     await route.authorize?.();
                     signal.throwIfAborted();

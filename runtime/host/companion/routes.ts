@@ -12,6 +12,8 @@ import { openMemoryNetwork } from '../research/memory-network.ts';
 import { caseId, getSession, recentConversations, type openStudio } from './sessions.ts';
 import { correctionUnavailable, previewOriginalAnswer, requestedOriginalAnswer } from './original-answer.ts';
 import { respondToInteraction } from './interactions.ts';
+import { invalidSurface } from './surface-request.ts';
+import { postSurface } from './surface-actions.ts';
 import { getSurfacePlan, surfacePlanPath } from './surface-plan.ts';
 import { authorizeInteraction, serveSessionEvents } from './stream.ts';
 import type { openWorkspaceAccess } from './workspace-access.ts';
@@ -31,6 +33,12 @@ export type CompanionRouteDeps = {
 export function createCompanionRoutePack({ db, studio, workspace, memoryManagement, paperRead }: CompanionRouteDeps): RoutePack {
   return ({ raw, get, post, put, getOne, putOne, postOne, offline }) => {
     get(surfacePlanPath, (_p, url) => getSurfacePlan(db, url.searchParams));
+    for (const op of ['claim', 'visible', 'release', 'feedback', 'events']) {
+      post(surfacePlanPath + '/' + op, (input, _params, req) => {
+        if (req.url?.includes('?')) throw invalidSurface();
+        return postSurface(db, op, input);
+      });
+    }
     get('/api/workspace/access', (_p, url) => workspace.list(url.searchParams));
     getOne('/api/workspace/records/:ulid/flow', id => workspace.flow(id));
     get('/api/workspace/access/providers', () => workspace.providers());

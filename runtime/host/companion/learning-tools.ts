@@ -1,3 +1,4 @@
+import { offeringTools } from '../research/offering-tools.ts';
 import { queryLearnerModel } from '@mangekyo/executor-memory-engine/dialectic';
 import {
   executeExternalSourceRead, externalSourceReadDefinition, externalSourceReadToolName, externalSourceReadWriteKeys,
@@ -312,6 +313,10 @@ export function openLearningTools(options: {
 
   return {
     onDelivered: options.onDelivered,
+    discoverable: offeringTools(db, {
+      run: turn, background: false, known: workspace.knows, maySend, authorize,
+      track: fact => options.track(toWitness(fact, 'following')),
+    }),
     async persistCalcArtifacts(artifacts, step) {
       const saved = await persistTurnCalcArtifacts(db, turn, step, artifacts);
       for (const item of saved) calcArtifacts.set(item.handle, item);

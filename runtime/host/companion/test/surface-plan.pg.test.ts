@@ -1,3 +1,5 @@
+import { mockProviderSettings, openStudioTestConfig } from './fixtures/studio-config.ts';
+import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 import { expect } from 'vitest';
 import { factId, stableId } from '@mangekyo/kernel/host-api';
 import { manageOffering, prepareOffering, readOffering } from '@mangekyo/module-companion/views/offering';
@@ -6,14 +8,16 @@ import { studioHost, teachingRead, toWitness } from '../../core/identity.ts';
 import { mutateFactAccess, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 
-studioPgTest('MAN-517 空态、受保护、接管与撤权原位退场', async db => {
+studioPgTest('MAN-517/518 保护与撤权原位退场，双端争租、幂等可见与并发撤销', async db => {
   const host = studioHost(db);
   const target = factId(stableId('source'));
   await host.tx(tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, target, 'activity.submission', {})));
+  const goal = factId(stableId('goal'));
+  await host.tx(tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, goal, 'activity.studyGoal', { text: '复习' }, ['storage'])));
   const input = await host.snapshot(async tx => {
     const source = await teachingRead(tx).fact(target, { mode: 'following' });
     return prepareOffering(tx, {
-      goal: factId(stableId('goal')), target, intent: 'review', validFrom: 0, expiresAt: 10,
+      goal, target, intent: 'review', validFrom: 0, expiresAt: Date.now() + 60_000,
       artifact: { primary: { kind: 'evidence', refs: [target], actions: [] }, fallback: null, preparedAt: 0 },
       placement: { anchor: 'focus', group: 0, order: 0, prominence: 'high', density: 'compact' },
     }, { facts: [toWitness(source)], slots: [] }, 0);
@@ -33,6 +37,36 @@ studioPgTest('MAN-517 空态、受保护、接管与撤权原位退场', async d
   const previous = surfacePlan(ready);
   expect(previous.slots).toMatchObject([{ anchor: 'focus', item: { id } }]);
   expect(surfacePlan(ready).planRevision).toBe(previous.planRevision);
+  const config = openStudioTestConfig('surface-');
+  const settings = mockProviderSettings();
+  config.writeSettings(settings);
+  config.writeAccess({ version: 1, routes: { default: {
+    enabled: true, baseUrl: settings.baseUrl, protocol: settings.protocol, revision: 'surface', credentialRevision: 'rev-1',
+  } } });
+  const server = await startStudioHttp(db, {});
+  try {
+    const api = studioJsonApi<Record<string, unknown>>(server.origin);
+    const path = '/api/surface-plan';
+    const context = { surface: 'today', anchor: 'focus', event: 'arrival', protected: '', online: 'true', supports: 'evidence' };
+    const { body } = await api('GET', path + '?' + new URLSearchParams(context));
+    expect(body).toMatchObject({ slots: [], claimable: { id, revision } });
+    const request = { id, revision, context, planRevision: body.planRevision };
+    const claim = (requestId: string) => api('POST', path + '/claim', { ...request, requestId });
+    const both = await Promise.all([claim('device-a'), claim('device-b')]);
+    expect(both.map(r => r.status).sort()).toEqual([200, 409]);
+    const winner = both.find(r => r.status === 200)!.body;
+    const visible = { ...request, leaseId: winner.leaseId, requestId: 'visible-1' };
+    expect((await api('POST', path + '/visible', visible)).status).toBe(200);
+    expect((await api('POST', path + '/visible', visible)).body.duplicate).toBe(true);
+    const reject = await api('POST', path + '/feedback', { action: 'reject', previous: winner.previous, requestId: 'reject-1' });
+    expect(reject.status).toBe(200);
+    const undo = (requestId: string) => api('POST', path + '/feedback', { action: 'undo', directiveId: reject.body.directiveId, requestId });
+    expect((await Promise.all([undo('reopen-a'), undo('reopen-b')])).map(r => r.status).sort()).toEqual([200, 409]);
+    expect((await api('GET', path)).body.claimable).toBeUndefined();
+  } finally {
+    await server.close();
+    config.close();
+  }
   await mutateFactAccess(db, target, { bumpEpoch: true });
   expect(await read()).toBeUndefined();
   expect(surfacePlan({ ...options, previous, protected: ['reading'] }).slots).toEqual([{ anchor: 'focus', exit: 'unavailable' }]);
