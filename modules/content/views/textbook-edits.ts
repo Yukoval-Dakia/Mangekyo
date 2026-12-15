@@ -206,6 +206,15 @@ async function reviewRevision(ctx: TextbookReadContext, revInput: TextbookRevisi
   return { basePage, preview };
 }
 
+export function defaultTextbookBlockIds(items: readonly (EditReview & { readonly sticky?: boolean })[]) {
+  // Only additive edits can be accepted without reviewing existing content block by block.
+  if (!items.length || items.some(({ state, sticky, edit }) =>
+    state !== 'ready' || sticky || (edit.kind !== 'insert' && edit.kind !== 'insert_after'))) {
+    throw new Error('教材差异需要逐块核对，请明确选择要采纳的块。');
+  }
+  return items.map(({ edit }) => edit.blockId);
+}
+
 export function selectTextbookEdits(
   preview: Awaited<ReturnType<typeof previewTextbookRevision>>,
   blockIds: readonly string[],
