@@ -138,6 +138,7 @@ export function ExamTaperCard({ data, onNavigate }: { readonly data: ExamTaperCa
 function PocketCardActions({ disabled }: { disabled: boolean }) {
   const [state, setState] = useState<'closed' | 'loading' | 'ready' | 'error'>('closed');
   const [card, setCard] = useState<{ sheet: PocketCheatSheetData; version: string; stale: boolean }>();
+  const [recovery, setRecovery] = useState<'retained' | 'cleared'>();
   const timeZone = encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
   const open = state !== 'closed';
   const loading = state === 'loading' || (state === 'ready' && card?.stale);
@@ -148,11 +149,19 @@ function PocketCardActions({ disabled }: { disabled: boolean }) {
     const { signal } = request;
     async function load() {
       if (card?.stale) await synchronizeDeletion(signal);
-      return api<PocketCheatSheetData>(`/today/pocket-cheatsheet?timeZone=${timeZone}`, { cache: 'no-store', signal });
+      const sheet = await api<PocketCheatSheetData>(`/today/pocket-cheatsheet?timeZone=${timeZone}`, { cache: 'no-store', signal });
+      if (!Array.isArray(sheet?.panels) || !sheet.panels.every(panel => Array.isArray(panel?.items))) {
+        throw new Error('纸卡数据不完整。');
+      }
+      return sheet;
     }
     void load().then(sheet => {
       if (signal.aborted) return;
-      setCard({ sheet, version: JSON.stringify(sheet), stale: false });
+      const version = JSON.stringify(sheet);
+      // 编辑器按整卡版本重建，换卡原因须在重建后仍能读到。
+      if (card?.stale) setRecovery(card.version === version ? 'retained' : 'cleared');
+      else if (card?.version !== version) setRecovery(previous => previous && 'cleared');
+      setCard({ sheet, version, stale: false });
       setState('ready');
     }, () => {
       if (!signal.aborted) setState('error');
@@ -174,15 +183,26 @@ function PocketCardActions({ disabled }: { disabled: boolean }) {
         </Button>
       </div>
       {loading && <p role="status">正在读取完整纸卡…</p>}
-      {state === 'error' && <p role="alert">口袋卡暂时打不开，请收起后再试。</p>}
+      {state === 'error' && <p role="alert">{card?.stale
+        ? '删除记录有变化，暂时无法核对最新纸卡。请收起后再试。'
+        : '口袋卡暂时打不开，请收起后再试。'}</p>}
+      {state === 'ready' && !loading && recovery && (
+        <p role="alert">
+          {recovery === 'cleared' ? '删除后纸卡已更新，旧勾选已清空。' : '删除记录已更新，纸卡未变，勾选已保留。'}
+          请先核对已有笔记，避免重复保存。
+        </p>
+      )}
       {/* 同一页重新取卡时，只在整张纸卡完全一致时恢复草稿。 */}
       {card && <PocketEditor key={card.version} sheet={card.sheet} visible={state === 'ready' && !card.stale}
+        onReview={() => setRecovery(undefined)}
         onStale={() => setCard(current => current?.version === card.version ? { ...current, stale: true } : current)} />}
     </>
   );
 }
 
-function PocketEditor({ sheet, visible, onStale }: { sheet: PocketCheatSheetData; visible: boolean; onStale: () => void }) {
+function PocketEditor({ sheet, visible, onReview, onStale }: {
+  sheet: PocketCheatSheetData; visible: boolean; onReview: () => void; onStale: () => void;
+}) {
   const [marks, setMarks] = useState<readonly PocketCardMarkPayload[]>([]);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState('');
@@ -193,6 +213,7 @@ function PocketEditor({ sheet, visible, onStale }: { sheet: PocketCheatSheetData
   const checked = marks.filter(item => item.mark === 'checked').length;
 
   function edit(next: SetStateAction<readonly PocketCardMarkPayload[]>) {
+    onReview();
     requestId.current = undefined;
     setStatus('');
     setMarks(next);
@@ -208,18 +229,19 @@ function PocketEditor({ sheet, visible, onStale }: { sheet: PocketCheatSheetData
 
   async function save() {
     if (!marks.length || saving) return;
+    onReview();
     setSaving(true);
     setStatus('');
     try {
       requestId.current ??= submissionId();
       const receipt = await reconcilePocketCard(marks, requestId.current);
-      edit([]);
+      requestId.current = undefined;
+      setMarks([]);
       setStatus(receipt.summary || `已保存，稳了 ${receipt.stabilizedCount} 项，待复盘 ${receipt.flaggedCount} 项。`);
     } catch (error) {
       if (error instanceof ApiError && error.status === 409 && error.code === 'deletion_watermark_stale') {
         // 旧请求不能换绑删除水位。同步并重取整卡，待本人核对后再发起新提交。
         requestId.current = undefined;
-        setStatus('删除记录已更新，请先核对纸卡和已有笔记，确认无重复后再保存。');
         onStale();
         return;
       }
