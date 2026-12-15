@@ -1,5 +1,5 @@
 import {
-  requestCompletion, TeachingError, type CompletionTransport,
+  requestCompletion, TeachingError, type CompletionTransport, type ProviderHooks,
 } from '@mangekyo/executor-llm-transport';
 import { isLocalZeroCostProvider } from '@mangekyo/teaching/authoring-shared';
 
@@ -23,7 +23,7 @@ export function facultyModelRate(
 
 export function facultyModelBudget(usd: number, reserve?: FacultySpendReservation) {
   let remaining = Math.floor(usd * 1_000_000);
-  return (routeId: string, authorize: () => Promise<void>): CompletionTransport => {
+  return (routeId: string, authorize: () => Promise<void>, dispatch?: ProviderHooks['dispatchRequest']): CompletionTransport => {
     const transport: CompletionTransport = async (endpoint, body, key, requestId, hooks, provider, signal) => {
       const local = isLocalZeroCostProvider(provider);
       const rate = facultyModelRate(routeId, provider);
@@ -50,7 +50,8 @@ export function facultyModelBudget(usd: number, reserve?: FacultySpendReservatio
               throw error;
             });
             reserved += maximum;
-            return hooks.dispatchRequest ? hooks.dispatchRequest(send) : send();
+            const invoke = () => hooks.dispatchRequest ? hooks.dispatchRequest(send) : send();
+            return dispatch ? dispatch(invoke) : invoke();
           },
         },
         provider,
