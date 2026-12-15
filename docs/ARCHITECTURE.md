@@ -289,6 +289,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 知识库园艺 | `modules/companion/views/kb-gardening.ts`、`runtime/host/knowledge/kb-gardening.ts` | 建议与静默候选先收集见证、远端确认后重算。执行前重开授权和核对轨迹，分层与命令只在提交阶段执行，绿灯可撤回七天 | |
 | 沉淀 | `modules/companion/commands/propose-live-overlay.ts`、`modules/content/views/textbook-classroom-patch.ts` | L1/L2 蒸馏补丁 | 尊重 sticky |
 | 教材组撤回 | `modules/content/views/textbook-undo-journal.ts` | 只读核对历史依据，绑定本次命令的修订记录 | |
+| 教材提议审批 | `runtime/host/core/decisions.ts`、`runtime/host/knowledge/textbook.ts`、`modules/content/views/{textbook-view,textbook-edits}.ts` | 统一采纳省略选区时，在写事务中复核全部候选，仅自动选择均可采纳且无保护的新增块。逐块选择沿用依赖、依据与版本校验 | 禁止用历史回执推断选区或把采纳转成拒绝 |
 | 题目园艺 | `modules/content/views/{packet-triage,question-meta-effects}.ts` | 封存计划与回执核验 | 禁止变式题工厂 |
 | 例题对照（MAN-97） | `packages/presentation-runtime/worked-example.ts`、`runtime/host/knowledge/{autonomy-evidence,example-contrast}.ts`、`modules/learner/views/{misconception,autonomy-fading}.ts`、`surfaces/web/src/textbook/WorkedExampleView.tsx` | 教材与讲义按块匹配已获准的竞争旧直觉，共用独立作答和安全回退判定 | 点看只改变本地阅读状态，禁止写入作答或掌握度 |
 | 弹性教材 | `modules/content/views/{textbook-elastic,archetype-folding}.ts` | 母题剥壳，归类与选题共用题族连通索引 | |

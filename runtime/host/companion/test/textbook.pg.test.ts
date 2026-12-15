@@ -3,10 +3,12 @@ import { createCommandHandler } from '../../../../kernel/src/commands/handle.ts'
 import { commandId, factId, learnerId } from '../../../../kernel/src/declarations/ids.ts';
 import type { TextbookBlock } from '@mangekyo/module-content/views/textbook-page';
 import { organizerNoteType } from '@mangekyo/module-activity/views/organizer-note';
-import { stableId } from '../../core/identity.ts';
+import { stableId, studioLearner } from '../../core/identity.ts';
 import { openTextbook, TextbookConflictError } from '../../knowledge/textbook.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
-import { loadStudioTestModules } from './modules.ts';
+import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
+import { studioPgTest } from './fixtures/studio-pg.ts';
+import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import { mockProviderSettings } from './fixtures/studio-config.ts';
 
 const learner = learnerId(stableId('textbook', 'learner'));
@@ -96,3 +98,37 @@ it.skipIf(!testDatabaseUrl)('serves nested pages, retains conflicting edits, and
     await expect(tbGen.get({ learner, id: generated.id })).rejects.toMatchObject({ status: 403 });
     await expect(tbGen.proposal({ learner, id: pId }, stableId('missing-prop'), { blockIds: [] })).rejects.toMatchObject({ status: 404 });
   }));
+
+studioPgTest('统一采纳从待审教材候选推断选区，错误选择不终结提议，重放只写一版', async db => {
+  const [content] = await loadStudioTestModules('content');
+  const { send, sendAs } = studioTestCommands(db, [content], 'book-review', 'teaching');
+  const id = stableId('book-review', 'page');
+  const body = { kind: 'text', text: '例题' };
+  const intro = { id: 'intro', parentId: null, body };
+  await send('content.createTextbookPage', 'create', {
+    id, clientEditSeq: 0, purpose: ['storage', 'teaching'], page: { title: '教材', blocks: [intro] },
+  });
+  const edit = { kind: 'insert_after', blockId: 'example', afterId: intro.id, body };
+  const { commandId } = await sendAs('content.reviseTextbookPage', 'suggest', {
+    id, expectedRev: 1, clientEditSeq: 1, edits: [edit],
+  }, 'companion');
+  const textbook = openTextbook(db, content, { async onFactsChanged() {} });
+  const http = await startStudioHttp(db, { textbook });
+  const api = studioJsonApi(http.origin);
+  const accept = (input: unknown) => api('POST', '/api/proposals/' + commandId + '/accept', input);
+  try {
+    for (const blockIds of [[], null, 'example', ['unknown'], ['example', 'example']]) {
+      expect((await accept({ blockIds })).status).toBe(400);
+    }
+    const preview = await textbook.proposal({ learner: studioLearner, id }, commandId);
+    expect(preview).toMatchObject({ status: 'proposed', blockIds: [], items: [{ state: 'ready', edit }] });
+    const result = await accept({});
+    expect(result).toMatchObject({ status: 200, body: { status: 'applied', blockIds: ['example'], result: { id, rev: 2 } } });
+    expect(await accept({})).toEqual(result);
+    expect(await textbook.get({ learner: studioLearner, id })).toMatchObject({
+      rev: 2, blocks: [intro, { id: 'example', body }],
+    });
+  } finally {
+    await http.close();
+  }
+});
