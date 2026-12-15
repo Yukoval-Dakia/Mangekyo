@@ -155,7 +155,7 @@ function OriginalDetails({
   const [pollPaused, setPollPaused] = useState(false);
   const [plain, setPlain] = useState(false);
   const [error, setError] = useState('');
-  const [correctionDraft, setCorrectionDraft] = useState<string | null>(null);
+  const [correctionDraft, setCorrectionDraft] = useState<{ text: string; revision: number } | null>(null);
   const [visionRecipient, setVisionRecipient] = useState<string>();
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [actionErr, setActionErr] = useState<Partial<Record<string, string>>>({});
@@ -433,12 +433,12 @@ function OriginalDetails({
 
   function saveCorrection(event: FormEvent) {
     event.preventDefault();
-    if (!metadata || correctionDraft === null) return;
-    const text = correctionDraft;
+    if (!metadata || !correctionDraft || correctionDraft.revision !== metadata.revision) return;
+    const { text, revision } = correctionDraft;
     const prev = correctionIntent.current;
     const req = prev?.text === text && prev.revision === metadata.revision ? prev.requestId : requestId();
     correctionIntent.current = { text, revision: metadata.revision, requestId: req };
-    void mutate('correction', '/correction', 'POST', m => ({ requestId: req, text, expectedRev: m.revision }), {
+    void mutate('correction', '/correction', 'POST', () => ({ requestId: req, text, expectedRev: revision }), {
       notifyChanged: true, conflict: '原文已有新版本。请与上方最新文字核对后再保存，你的编辑还在。',
       fallback: '更正没有保存，文字还在，请再试一次。',
       onSuccess: () => { correctionIntent.current = null; setCorrectionDraft(null); },
@@ -766,21 +766,30 @@ function OriginalDetails({
         </div>
       )}
       <button className="text-button intake-correction-toggle" type="button" onClick={() => {
-        setCorrectionDraft(prev => (prev === null ? (metadata.fullText ?? '') : null));
+        setCorrectionDraft(prev => prev ? null : { text: metadata.fullText ?? '', revision: metadata.revision });
         setErr('correction', '');
       }}>{ex.status === 'corrected' ? '再更正文字' : '手动补充或更正文字'}</button>
       {correctionDraft !== null && (
         <form className="intake-correction" onSubmit={saveCorrection}>
           <label className="field">
-            <textarea value={correctionDraft} disabled={busyAction === 'correction'} rows={8}
-              onChange={e => setCorrectionDraft(e.target.value)}
+            <textarea value={correctionDraft.text} disabled={busyAction === 'correction'} rows={8}
+              onChange={e => setCorrectionDraft({ ...correctionDraft, text: e.target.value })}
               placeholder={ex.status === 'failed' ? '在这里写下或粘贴可用文字。' : '改成你认为准确的文字。'} />
           </label>
-          <Err msg={actionErr.correction} />
+          {correctionDraft.revision !== metadata.revision ? (
+            <div role="alert" className="field-help">
+              原件已更新，草稿已保留。请对照最新原文和用途，修改草稿后再保存。
+              <button type="button" className="text-button" disabled={isBusy} onClick={() => {
+                setCorrectionDraft({ ...correctionDraft, revision: metadata.revision });
+                setErr('correction', '');
+              }}>已核对，继续编辑</button>
+            </div>
+          ) : <Err msg={actionErr.correction} />}
           <div className="dialog-actions">
             <button type="button" className="text-button" disabled={busyAction === 'correction'}
               onClick={() => setCorrectionDraft(null)}>取消</button>
-            <button className="primary-button" disabled={isBusy || !correctionDraft.trim()}>
+            <button className="primary-button"
+              disabled={isBusy || correctionDraft.revision !== metadata.revision || !correctionDraft.text.trim()}>
               {busyAction === 'correction' ? '保存中…' : '保存更正'}
             </button>
           </div>

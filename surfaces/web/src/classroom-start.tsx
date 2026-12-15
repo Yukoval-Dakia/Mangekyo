@@ -5,6 +5,7 @@ import {
   CLASSROOM_STATUS_LABEL, prepClassroom, recentRooms, rejected, rememberRoom, ROOM_ID_RE, roomApi, roomPath,
   DRAFT_LABEL, handoutReady, type Classroom, type ClassroomWrite, type HandoutStatus,
 } from './classroom-contract';
+import { preparationKey, type Preparation, type useClassroomPreparations } from './classroom-preparations';
 import { Dictation } from './classroom-voice';
 import { recordFromQuery, recordLabel, type CurrentObject } from './current-record';
 import { foldTexEscapes, normalizeMathDelimiters } from './math-blocks';
@@ -46,8 +47,11 @@ export type ClassroomSubmission = { roomId: string; custom: boolean } | {
   operation: StartWrite; targetKey: string | undefined; controller?: AbortController;
   minutes: ClassroomDurationValue; rhythm: RhythmIntentId; selectedItems: StudyObjectItem[];
 };
-type LaunchState = {
-  preppingBg: boolean; prepNotice: string; error: string;
+const prepLabels: Record<Preparation['status'], string> = {
+  checking: '正在核对备课进度…', paused: '已暂停跟踪，后台仍可能完成。',
+  sending: '正在提交备课请求…', running: '正在后台准备讲义，可以先离开。', disconnected: '暂时无法确认备课进度。',
+  failed: '备课没有完成。', cancelled: '备课已取消。', unknown: '提交结果待确认，重试将沿用原请求。',
+  draft: DRAFT_LABEL, ready: '活讲义已就绪', created: '课堂已创建',
 };
 
 const TOPIC_DRAFT = 'draft:classroom-start:topic';
@@ -157,9 +161,10 @@ function RoomOpenActions({ id, topic, draft, onNavigate }: {
 }
 
 export function ClassroomStart({
-  search, settings, onNavigate, submission: [submission, setSubmission],
+  search, settings, onNavigate, preparations, submission: [submission, setSubmission],
 }: {
   search: string; settings?: Settings | undefined; onNavigate?: ((href: string) => void) | undefined;
+  preparations: ReturnType<typeof useClassroomPreparations>;
   submission: ReturnType<typeof useState<ClassroomSubmission>>;
 }) {
   const attempt = submission && 'operation' in submission ? submission : undefined;
@@ -174,7 +179,7 @@ export function ClassroomStart({
   const [topic, setTopic, clearTopicDraft] = usePersistentDraft(TOPIC_DRAFT);
   const [selectedItems, setSelectedItems] = useState<StudyObjectItem[]>(() => attempt?.selectedItems ?? []);
   const [chosenDuration, setChosenDuration] = useState<ClassroomDurationValue | null>(direct ? null : attempt?.minutes ?? null);
-  const [launch, setLaunch] = useState<LaunchState>({ preppingBg: false, prepNotice: '', error: '' });
+  const [launchError, setLaunchError] = useState<{ key?: string | undefined; message: string }>();
   const [customOpen, setCustomOpen] = useState(() => Boolean(currentObject || initialTopic || (attempt && !direct)));
   const [filter, setFilter] = useState<'all' | 'pending' | 'ready'>('all');
   const [cardPreps, setCardPreps] = useState<Record<string, CardPrep>>({});
@@ -195,8 +200,21 @@ export function ClassroomStart({
   const todayPlan = useResource<TodayPlan>(`/today?timeZone=${encodeURIComponent(tz)}`);
   const reviewQueue = useResource<ReviewQueue>('/review');
   const sending = useRef(false);
-  const patchLaunch = (p: Partial<LaunchState>) => setLaunch(prev => ({ ...prev, ...p }));
-  const rhythmIntent = pickedIntent ?? inferDefaultRhythmIntent(
+  const seenRevision = useRef(preparations.revision);
+  useEffect(() => {
+    if (seenRevision.current === preparations.revision) return;
+    seenRevision.current = preparations.revision;
+    activeClassrooms.reload();
+  }, [preparations.revision, activeClassrooms.reload]);
+  const composedTopic = useMemo(() => formatStudyObjectClassroomTopic(selectedItems, topic), [selectedItems, topic]);
+  const draftContent = JSON.stringify([topic.trim(), composedTopic.trim(), currentObject,
+    selectedItems.map(item => [studyObjectKey(item), item.recordKind, item.rev])]);
+  const key = useMemo(() => preparationKey(draftContent), [draftContent]);
+  const topicKey = useMemo(() => preparationKey(JSON.stringify(topic.trim())), [topic]);
+  const linked = Boolean(currentObject || selectedItems.length);
+  const related = !linked && preparations.items.some(item => item.linkedTopic === topicKey && !item.collapsed && !item.roomId);
+  const prior = preparations.items.find(item => item.key === key);
+  const rhythmIntent = pickedIntent ?? prior?.rhythm ?? inferDefaultRhythmIntent(
     methods.data?.templates,
     remembered('study-method-selected:v1'),
     methods.data?.recommendedTemplateId,
@@ -206,13 +224,14 @@ export function ClassroomStart({
     const preset = RHYTHM_INTENT_PRESETS.find(item => item.value === next);
     if (preset) remember('study-method-selected:v1', preset.templateId);
   };
-  const effectiveMinutes = chosenDuration ?? snapDurationBudget(todayPlan.data?.assumedMinutes ?? todayPlan.data?.totalMinutes);
+  const effectiveMinutes = chosenDuration ?? prior?.minutes
+    ?? snapDurationBudget(todayPlan.data?.assumedMinutes ?? todayPlan.data?.totalMinutes);
 
   const activeSearch = useRef<string | null>(search);
   useLayoutEffect(() => {
     activeSearch.current = search;
     if (currentObject || initialTopic) setCustomOpen(true);
-    setLaunch(prev => prev.error ? { ...prev, error: '' } : prev);
+    setLaunchError(undefined);
     return () => { activeSearch.current = null; };
   }, [search, currentObject, initialTopic]);
   useEffect(() => {
@@ -245,15 +264,19 @@ export function ClassroomStart({
     || Boolean(serverHistory.error && recentRooms().length > 0);
   const firstLessonFallback = !effectiveObject && priorRoomsLoaded && !hasPriorClassroom;
   const blocked = Boolean((effectiveObject && !route?.accountRevision) || (!route && !firstLessonFallback));
-  const composedTopic = useMemo(() => formatStudyObjectClassroomTopic(selectedItems, topic), [selectedItems, topic]);
   const hasTopicInput = Boolean(composedTopic.trim());
+  const draftKey = JSON.stringify([draftContent, effectiveMinutes, rhythmIntent]);
+  const currentPrep = preparations.items.find(item => item.key === key
+    && item.minutes === effectiveMinutes && item.rhythm === rhythmIntent);
+  const canPrepare = !currentPrep || ['unknown', 'failed', 'cancelled', 'paused'].includes(currentPrep.status);
+  const error = launchError && (!launchError.key || launchError.key === draftKey) ? launchError.message : '';
   const pendingObject = pending?.body.currentObject;
   const selectionChanged = Boolean(pending && (pendingObject?.kind !== effectiveObject?.kind
     || pendingObject?.id !== effectiveObject?.id || pendingObject?.rev !== effectiveObject?.rev));
   const retryCustom = !!pending && !direct && !selectionChanged && pending.body.topic === composedTopic.trim();
   const matchesCourse = (key: string | undefined, title: string) =>
     direct && attempt?.targetKey === key && pending?.body.topic === title.trim();
-  const canSubmit = !busy && !blocked && hasTopicInput && (!locked || retryCustom);
+  const canSubmit = !busy && !blocked && hasTopicInput && (locked ? retryCustom : canPrepare && currentPrep?.status !== 'unknown');
   const courseEntries = useMemo(() => {
     const activeByNorm = new Map<string, ClassroomRow>();
     for (const room of active) {
@@ -310,6 +333,10 @@ export function ClassroomStart({
           ? { studyMethodTemplateId: selectedTemplate.templateId, studyMethodTemplateVersion: selectedTemplate.version } : {}),
       },
     };
+    if (includeContext) {
+      setChosenDuration(effectiveMinutes);
+      setPickedIntent(rhythmIntent);
+    }
     const controller = new AbortController();
     const request = attempt ?? {
       operation, targetKey, minutes: effectiveMinutes, rhythm: rhythmIntent,
@@ -318,7 +345,7 @@ export function ClassroomStart({
         : [],
     };
     setSubmission({ ...request, controller });
-    patchLaunch({ error: '', prepNotice: '' });
+    setLaunchError(undefined);
     try {
       const room = await api<Classroom>(operation.path, { method: 'POST', body: operation.body, signal: controller.signal });
       if (activeSearch.current !== search) {
@@ -337,7 +364,9 @@ export function ClassroomStart({
         return;
       }
       setSubmission(undefined);
-      if (activeSearch.current === search) patchLaunch({ error: formatLearnerError(failure) });
+      if (activeSearch.current === search) {
+        setLaunchError({ key: includeContext ? draftKey : undefined, message: formatLearnerError(failure) });
+      }
     } finally {
       sending.current = false;
     }
@@ -364,21 +393,43 @@ export function ClassroomStart({
     }
   }
 
-  async function prepModal() {
-    if (launch.preppingBg || !hasTopicInput) return;
-    patchLaunch({ preppingBg: true, error: '', prepNotice: '' });
-    try {
-      const res = await prepClassroom({ topic: composedTopic, minutes: Number(effectiveMinutes) });
-      if (res.mode === 'ready' && res.classroom) openRoom(res.classroom);
-      else {
-        patchLaunch({ prepNotice: '已开始在后台预备讲义，完成后会出现在「进行中的课堂」。' });
-        activeClassrooms.reload();
-      }
-    } catch (failure) {
-      patchLaunch({ error: formatLearnerError(failure, '后台备课请求失败，请稍后重试。') });
-    } finally {
-      patchLaunch({ preppingBg: false });
-    }
+  function prepModal() {
+    if (!canPrepare || !hasTopicInput || locked || sending.current) return;
+    setLaunchError(undefined);
+    setChosenDuration(effectiveMinutes);
+    setPickedIntent(rhythmIntent);
+    void preparations.submit({
+      key, topic: composedTopic.trim(), minutes: effectiveMinutes, rhythm: rhythmIntent, ...(linked && { linkedTopic: topicKey }),
+    }, currentPrep);
+  }
+
+  function prepReceipt(item: Preparation) {
+    const failed = item.status === 'failed' || item.status === 'cancelled';
+    const roomId = item.roomId;
+    const uncertain = item.status === 'unknown' || item.status === 'disconnected';
+    const waiting = item.status === 'sending' || item.status === 'checking' || item.status === 'running';
+    const action = roomId ? (
+      <Button type="button" variant="tonal" size="sm" href={roomPath(roomId)} onNavigate={onNavigate}
+        onClick={() => rememberRoom(roomId, item.topic)}>{item.status === 'draft' ? '进入自查' : '进入课堂'}</Button>
+    ) : item.status === 'paused' && !customOpen ? (
+      <Button variant="text" size="sm" onClick={() => void preparations.reconnect(item)}>恢复跟踪</Button>
+    ) : failed && !customOpen && item.topic ? (
+      <Button variant="text" size="sm" onClick={() => void preparations.submit(item, item)}>重试备课</Button>
+    ) : uncertain || waiting ? (
+      <>
+        {uncertain && <Button variant="text" size="sm" onClick={() => void preparations.reconnect(item)}>重新核对</Button>}
+        <Button variant="text" size="sm" onClick={() => preparations.pause(item)}>暂停跟踪</Button>
+      </>
+    ) : undefined;
+    return (
+      <Banner key={item.requestId} className="classroom-prep-receipt" action={action}
+        tone={failed ? 'danger' : uncertain ? 'amber' : roomId ? 'sage' : 'info'}
+        onDismiss={roomId || failed ? () => preparations.dismiss(item) : undefined}>
+        <strong>{item.topic || (item === currentPrep ? composedTopic : '上次备课')} · {item.minutes} 分钟　</strong>
+        {!customOpen && <span>{new Date(item.submitted).toLocaleString()} · {item.linkedTopic && '有关联 · '}</span>}
+        {prepLabels[item.status]}
+      </Banner>
+    );
   }
 
   const completed = submission && 'roomId' in submission ? submission : undefined;
@@ -458,8 +509,9 @@ export function ClassroomStart({
               : '请先在设置中配置可用模型，才能开启新的课堂。'}
         </Banner>
       )}
-      {!customOpen && launch.error && <Banner tone="danger">{launch.error}</Banner>}
+      {!customOpen && error && <Banner tone="danger">{error}</Banner>}
       {!customOpen && receipt}
+      {!customOpen && preparations.items.filter(item => !item.collapsed).map(prepReceipt)}
       {!customOpen && busy && <SurfaceCard tone="low" pad="compact">{launchProgressBar}</SurfaceCard>}
 
       <section className="classroom-shelf" aria-label="进行中的课堂">
@@ -659,17 +711,24 @@ export function ClassroomStart({
             />
           </div>
           <p className="classroom-inline-hint">个性学法微调直接对同伴说一句即可生效，并支持随时撤回。</p>
-          {launch.error && <Banner tone="danger">{launch.error}</Banner>}
+          {error && <Banner tone="danger">{error}</Banner>}
           {receipt}
           {busy && launchProgressBar}
-          {launch.prepNotice && <Banner tone="sage">{launch.prepNotice}</Banner>}
+          {currentPrep && !currentPrep.collapsed && prepReceipt(currentPrep)}
+          {related && !currentPrep && (
+            <Banner tone="info" action={<Button type="button" variant="text" size="sm" onClick={() => setCustomOpen(false)}>
+              查看原任务
+            </Button>}>课程架上有带关联的备课。当前草稿未关联材料，将另开一课。</Banner>
+          )}
           <div className="classroom-modal-foot">
-            {hasTopicInput && !busy && !locked && (
-              <Button type="button" variant="tonal" size="sm" loading={launch.preppingBg} disabled={launch.preppingBg}
-                onClick={() => void prepModal()}>先后台备讲义</Button>
+            {hasTopicInput && !locked && canPrepare && (
+              <Button type="button" variant="tonal" size="sm" onClick={prepModal}>
+                {currentPrep?.status === 'paused' ? '恢复跟踪' : currentPrep ? '重试备课' : related ? '另备一课' : '先后台备讲义'}
+              </Button>
             )}
             <Button type="submit" variant="filled" size="sm" loading={busy} disabled={!canSubmit}>
-              {busy ? '正在开课…' : pending && !direct ? '重试开课' : '开始上课'}
+              {busy ? '正在开课…' : pending && !direct ? '重试开课'
+                : currentPrep?.status === 'paused' ? '另开新课' : '开始上课'}
             </Button>
           </div>
         </form>
