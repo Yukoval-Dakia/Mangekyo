@@ -4,7 +4,12 @@ import type {
 } from './api';
 
 export type EffectiveMode = 'recognize' | 'cloze' | 'shadow' | 'transfer' | 'recall';
-export type CardProgress = { readonly outcome?: MemorizeOutcome; readonly hintUsed: boolean; readonly requeued: boolean };
+export type CardProgress = {
+  readonly outcome?: MemorizeOutcome;
+  readonly hintUsed: boolean;
+  readonly requeued: boolean;
+  readonly pending?: { readonly outcome: MemorizeOutcome; readonly latencyMs: number };
+};
 export type SessionAttemptTelemetry = { readonly correct: boolean; readonly latencyMs: number };
 type SessionBase = {
   readonly cards: readonly SessionCard[]; readonly index: number; readonly done: boolean; readonly day: string;
@@ -124,13 +129,21 @@ export function effectiveMode(card: SessionCard): EffectiveMode {
   return card.mode;
 }
 
+export function canRequeue(cards: readonly SessionCard[], progress: ReadonlyMap<string, CardProgress>, index: number) {
+  const card = cards[index];
+  return !!card && index < cards.length - 1 && !progress.get(card.key)?.requeued;
+}
+
 export function advanceQueue(cards: readonly SessionCard[], progress: ReadonlyMap<string, CardProgress>, index: number, outcome: MemorizeOutcome) {
   const card = cards[index];
   if (!card) return { cards, progress, next: null };
   const prior = progress.get(card.key);
-  const entry: CardProgress = { outcome, hintUsed: prior?.hintUsed ?? false, requeued: prior?.requeued ?? false };
-  const requeue = (outcome === 'incorrect' || outcome === 'revealed') && !entry.requeued && index < cards.length - 1;
-  const nextProgress = new Map(progress).set(card.key, requeue ? { ...entry, requeued: true } : entry);
+  const requeue = outcome !== 'correct' && canRequeue(cards, progress, index);
+  const nextProgress = new Map(progress).set(card.key, prior?.requeued ? {
+    ...(prior.outcome ? { outcome: prior.outcome } : {}), hintUsed: prior.hintUsed, requeued: true,
+  } : {
+    outcome, hintUsed: prior?.hintUsed ?? false, requeued: requeue,
+  });
   const nextCards = requeue ? [...cards.slice(0, index), ...cards.slice(index + 1), card] : cards;
   const nextIndex = requeue ? index : index + 1;
   return { cards: nextCards, progress: nextProgress, next: nextIndex < nextCards.length ? nextIndex : null };
@@ -256,7 +269,14 @@ export function deserializeSessionSnapshot(raw: unknown): DeserializedSession | 
   const progress = new Map<string, CardProgress>();
   if (Array.isArray(obj.progress)) {
     for (const pair of obj.progress) {
-      if (Array.isArray(pair) && typeof pair[0] === 'string' && pair[1] && typeof pair[1] === 'object') progress.set(pair[0], pair[1] as CardProgress);
+      if (!Array.isArray(pair) || typeof pair[0] !== 'string' || !pair[1] || typeof pair[1] !== 'object') continue;
+      const entry = pair[1] as CardProgress;
+      if (typeof entry.hintUsed !== 'boolean' || typeof entry.requeued !== 'boolean') return null;
+      if (entry.outcome !== undefined && !['correct', 'incorrect', 'revealed'].includes(entry.outcome)) return null;
+      const pending = entry.pending;
+      if (pending !== undefined && (!pending || !['correct', 'incorrect'].includes(pending.outcome)
+        || !Number.isInteger(pending.latencyMs) || pending.latencyMs < 0 || pending.latencyMs > 30000)) return null;
+      progress.set(pair[0], entry);
     }
   }
   const safeIndex = obj.cards.length ? Math.max(0, Math.min(obj.cards.length - 1, Math.floor(obj.index))) : 0;
@@ -266,6 +286,42 @@ export function deserializeSessionSnapshot(raw: unknown): DeserializedSession | 
     ...(obj.stoppingSignal ? { stoppingSignal: obj.stoppingSignal } : {}),
     recentAttempts: Array.isArray(obj.recentAttempts) ? obj.recentAttempts : [],
   };
+}
+
+// 排程统计会随作答更新，不参与题面比较。保留选项及顺序，跟读后的小检查也依赖这些选项。
+function questionSignature(card: SessionCard) {
+  return JSON.stringify([
+    card.mode, card.kind, card.example, card.phonetic, card.cloze?.hint, card.audioKey,
+    card.distractors, card.backtrace, card.sourceContext?.label, card.sourceContext?.href,
+  ]);
+}
+
+// 只沿用当天同一批卡的作答状态。题面、出处和可用卡片始终以服务端重读为准。
+export function resumeSession(fresh: DeserializedSession, saved: DeserializedSession | null): DeserializedSession {
+  if (!saved || saved.done || saved.day !== fresh.day || !saved.progress.size || fresh.done) return fresh;
+  const available = new Map(fresh.cards.map(card => [card.key, card]));
+  const progress = new Map<string, CardProgress>();
+  const cards: SessionCard[] = [];
+  let index = 0;
+  for (const [at, old] of saved.cards.entries()) {
+    const card = available.get(old?.key);
+    if (!card || card.lang !== old.lang || card.origin !== old.origin || card.deckId !== old.deckId
+      || card.dripId !== old.dripId || card.conceptId !== old.conceptId || card.head !== old.head
+      || card.gloss !== old.gloss || card.cloze?.target !== old.cloze?.target) continue;
+    const entry = saved.progress.get(card.key);
+    if (entry && questionSignature(card) === questionSignature(old)) {
+      progress.set(card.key, entry);
+    } else if (entry?.requeued) {
+      // 同卡已计分。换题后仍只做巩固，不沿用旧题的判定、耗时或提示。
+      progress.set(card.key, { requeued: true, hintUsed: false });
+    }
+    if (at < saved.index) index++;
+    cards.push(card);
+    available.delete(card.key);
+  }
+  cards.push(...available.values());
+  if (!progress.size) return fresh;
+  return { ...fresh, cards, index, done: index === cards.length, progress, recentAttempts: saved.recentAttempts };
 }
 
 export type MemorizeStoppingLineView = { readonly stopRecommended: boolean; readonly fatigueEarlyStop: boolean; readonly reason: string; readonly headline: string };
