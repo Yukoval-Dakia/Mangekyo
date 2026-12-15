@@ -42,7 +42,7 @@ import {
   applyClassroomDistillPatch, distillClassroomBlocks, type ClassroomDistillCandidate,
 } from '@mangekyo/module-content/views/textbook-classroom-patch';
 import {
-  filterRebasedPreviewItems, previewTextbookProposal, rebaseTextbookProposal,
+  defaultTextbookBlockIds, filterRebasedPreviewItems, previewTextbookProposal, rebaseTextbookProposal, textbookPositionAnchors,
   parseSavePage, parseTextbookRevision, previewTextbookRevision, selectTextbookEdits, type TextbookEdit, type TextbookRevision,
 } from '@mangekyo/module-content/views/textbook-edits';
 import {
@@ -543,11 +543,15 @@ export function openTextbook(
     const edit = parseTextbookRevision(proposal.input);
     const { basePage, preview: { base, items: rawItems } } = await previewProposal(tx, check, edit);
     const current = await readFact(tx, check, STORAGE, base.id);
-    const { items, rebaseable } = proposal.state === 'pending' && current.ref.rev !== edit.expectedRev
-      ? filterRebasedPreviewItems(basePage, textbookPageFrom(current), rawItems)
+    const changed = proposal.state === 'pending' && current.ref.rev !== edit.expectedRev;
+    const currentPage = changed ? textbookPageFrom(current) : basePage;
+    const { items, rebaseable } = changed
+      ? filterRebasedPreviewItems(basePage, currentPage, rawItems)
       : { items: rawItems, rebaseable: false };
     const sticky = stickyTextbookBlocks(basePage);
-    const reviewed = items.map(item => sticky.has(item.edit.blockId) ? { ...item, sticky: true } : item);
+    if (changed) for (const id of stickyTextbookBlocks(currentPage)) sticky.add(id);
+    const reviewed = items.map(item => sticky.has(item.edit.blockId) || textbookPositionAnchors(item.edit).some(id => sticky.has(id))
+      ? { ...item, sticky: true } : item);
     const key = decisionId(proposal.id);
     const decision = await readRecordedCommand(tx, key);
     return projectTextbookProposalView(
@@ -717,7 +721,7 @@ export function openTextbook(
         return { proposals: visible, suppressedByShield: true as const, hiddenCount: proposals.length - visible.length };
       }, translateWrite);
     },
-    proposal: async (input: { learner: unknown; id: unknown }, proposalId: string, selection?: { blockIds: unknown }) => {
+    proposal: async (input: { learner: unknown; id: unknown }, proposalId: string, selection?: 'accept' | { blockIds: unknown }) => {
       const [learner, id, proposalKey] = [scopedLearner(input.learner), parsedPageId(input.id), commandId(proposalId)];
       const read = async (tx: ReadTransaction, check: ExternalSourceCheck) => {
         const [proposal] = await readCommandProposals(tx, reviseTextbookCommand, { id }, proposalKey);
@@ -725,13 +729,13 @@ export function openTextbook(
         return proposalView(tx, check, proposal);
       };
       if (!selection) return runRead(learner, read, translateWrite);
-      const selected = parseInput(() => parseProposalBlockSelection(selection.blockIds));
-      const decide = (tx: DbTransaction, resolver: Parameters<ReturnType<typeof contentHandler>['decideProposal']>[1]) =>
+      const explicit = selection === 'accept' ? undefined : parseInput(() => parseProposalBlockSelection(selection.blockIds));
+      const decide = (tx: DbTransaction, selected: string[], resolver: Parameters<ReturnType<typeof contentHandler>['decideProposal']>[1]) =>
         contentHandler(learner, tx).decideProposal({
           learner, purpose: STORAGE, type: reviseTextbookCommand, id: decisionId(proposalKey), proposalId: proposalKey, selection: selected,
         }, resolver);
-      if (!selected.length) {
-        await writeTx(learner, tx => decide(tx, async (_inner, proposedInput) => {
+      if (explicit?.length === 0) {
+        await writeTx(learner, tx => decide(tx, explicit, async (_inner, proposedInput) => {
           if (parseTextbookRevision(proposedInput).id !== id) throw requestError(404, '找不到教材提议。');
           return null;
         }));
@@ -739,8 +743,12 @@ export function openTextbook(
           .catch(() => ({ proposalId, status: 'rejected' as const, base: null, items: [], blockIds: [], result: null }));
       }
       return runRead(learner, read, translateWrite, async (tx, check) => {
-        await read(tx, check);
-        await decide(tx, async (inner, proposedInput) => {
+        const view = await read(tx, check);
+        if (!explicit && (view.status === 'conflict' || view.status === 'rejected')) {
+          throw requestError(409, '教材或提议已变更，请刷新后逐块核对。');
+        }
+        const selected = explicit ?? parseInput(() => parseProposalBlockSelection(defaultTextbookBlockIds(view.items)));
+        await decide(tx, selected, async (inner, proposedInput) => {
           const edit = parseTextbookRevision(proposedInput);
           if (edit.id !== id) throw requestError(404, '找不到教材提议。');
           const { preview, basePage } = await previewProposal(inner, check, edit);

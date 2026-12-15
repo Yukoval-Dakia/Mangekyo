@@ -234,9 +234,7 @@ async function retirePlaybook(db: Db, proposalId: string, id: CommandId, body: R
 export async function handleUnifiedProposalDecision(
   db: Db, handlers: {
     relationReview: Record<'accept' | 'reject', (id: string) => Promise<unknown>>;
-    textbook: { proposal(scope: { learner: LearnerId; id: string }, id: string, selection?: { blockIds: unknown }): Promise<{
-      blockIds: readonly string[];
-    }> };
+    textbook: { proposal(scope: { learner: LearnerId; id: string }, id: string, selection: 'accept' | { blockIds: unknown }): Promise<unknown> };
   },
   proposalId: string, action: 'accept' | 'reject', body: Record<string, unknown> = {},
 ) {
@@ -259,8 +257,12 @@ export async function handleUnifiedProposalDecision(
     const pageId = input.id;
     if (typeof pageId !== 'string' || !ulidExact.test(pageId)) throw requestError(400, '教材提议缺少有效页标识。');
     const tbScope = { learner: studioLearner, id: pageId };
-    const blockIds = action === 'reject'
-      ? [] : Array.isArray(body.blockIds) ? body.blockIds : (await handlers.textbook.proposal(tbScope, proposalId)).blockIds;
+    if (action === 'reject') return handlers.textbook.proposal(tbScope, proposalId, { blockIds: [] });
+    if (!Object.keys(body).length) return handlers.textbook.proposal(tbScope, proposalId, 'accept');
+    const { blockIds } = body;
+    if (!Array.isArray(blockIds) || !blockIds.length) {
+      throw requestError(400, '请明确选择要采纳的教材块。', 'invalid_field', 'blockIds');
+    }
     return handlers.textbook.proposal(tbScope, proposalId, { blockIds });
   }
   const modName = proposal.type.split('.')[0] ?? '';

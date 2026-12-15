@@ -1,0 +1,143 @@
+import {
+  createAuthorizedFactReader, manifestFactInputs, readAvailable, factId, listErasureRequestsRows, listFactIds,
+  listLiveFactRows, parseManifest, readCurrentSlotOutcome, readSlotDerivations,
+  revalidateManifest, type ExternalSourceRecipient, type FactId, type ReadTransaction,
+} from '@mangekyo/kernel/host-api';
+import { offeringSources, readOffering, type Offering } from '@mangekyo/module-companion/views/offering';
+import { surfaceAttention, surfaceHistory, surfaceRefusals } from '@mangekyo/module-companion/views/surface-activity';
+import { previewBaseChange, type SurfaceInput } from '@mangekyo/module-companion/views/surface-plan';
+import { captureSourceType, isExternalSourceData } from '@mangekyo/module-capture/views/source';
+import { indexRecordFlowSnapshot } from '@mangekyo/module-learner/views/record-flow';
+import goal from '@mangekyo/module-plan/facts/goal';
+import { extractTodaySignalsFromC5, matchesC5Refusal } from '@mangekyo/module-plan/views/today-c5-signals';
+import { asRecord, localDay, trimmedStr } from '@mangekyo/module-plan/views/validation';
+import { readCarePauseStatus } from '../core/care-pause.ts';
+import { examDisciplines } from '../knowledge/exam-disciplines.ts';
+import { listMemoryHolds } from '../knowledge/memory-holds.ts';
+import { assembleTodayC5, planningFlow } from '../knowledge/organizer-planning.ts';
+import { examTaper } from './faculty-budget.ts';
+
+const defaults: SurfaceInput['base'] = [
+  { key: 'today', anchor: 'focus', locked: false }, { key: 'library', anchor: 'shelf', locked: false },
+];
+
+export async function surfaceBase(tx: ReadTransaction) {
+  const [saved] = await surfaceHistory(tx, 'action', 'save');
+  if (saved?.action !== 'save') return defaults;
+  const applied = previewBaseChange(defaults, saved.order, saved.pin);
+  return applied.state === 'preview' ? applied.proposed : defaults;
+}
+
+export async function surfaceRhythm(tx: ReadTransaction, now: number) {
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const day = localDay(new Date(now).toISOString(), timeZone)!;
+  const [care, taper, base, erasures] = await Promise.all([
+    readCarePauseStatus(tx, now), examTaper(tx, now), surfaceBase(tx), listErasureRequestsRows(tx, { limit: 1 }),
+  ]);
+  return {
+    now, day, timeZone, carePaused: care.active, careRevision: care.revision, taper, base,
+    watermark: erasures[0]?.generation ?? '0',
+  };
+}
+
+// The active goal is a local selector, never a model-supplied key or a grant to read its text.
+export async function currentSurfaceGoal(tx: ReadTransaction) {
+  const [id] = await listFactIds(tx, { types: [goal.type], order: 'created_desc', limit: 1, includeRetracted: true });
+  if (!id) return;
+  const [row] = await listLiveFactRows(tx, { ids: [id], types: [goal.type], purpose: 'storage' });
+  if (row && goal.schema.parse(row.data).status === 'active') return row;
+  return undefined;
+}
+
+export async function surfaceBoundary(tx: ReadTransaction, now: number, timeZone: string) {
+  const [current, refusals, held] = await Promise.all([currentSurfaceGoal(tx), surfaceRefusals(tx, now), listMemoryHolds(tx)]);
+  if (!current) return;
+  const signals = extractTodaySignalsFromC5(await assembleTodayC5(tx, new Date(now).toISOString(), timeZone));
+  const graph = held.size || signals.refusedTopics.length ? await planningFlow(tx) : undefined;
+  const local = graph && examDisciplines(graph.flowSnap);
+  const topics = local?.refused(signals.refusedTopics) ?? [];
+  function excluded(id: string, value: unknown) {
+    const linked = new Set<string>();
+    const concepts = asRecord(value).conceptIds;
+    if (Array.isArray(concepts)) for (const key of concepts) if (typeof key === 'string') linked.add(key);
+    for (const edge of graph?.flowSnap.neighborsById.get(id) ?? []) {
+      if (edge.direction === 'out' && edge.relation === 'targets_concept') linked.add(edge.targetId);
+    }
+    return denied(id, value) || [...linked].some(key => denied(key, graph?.flowSnap.factsById.get(key)?.data));
+  }
+  function denied(id: string, value: unknown) {
+    if (held.has(id) || graph?.held.has(id)) return true;
+    const data = asRecord(value);
+    const title = trimmedStr(data.title) || trimmedStr(data.name);
+    const subject = trimmedStr(data.subject) || trimmedStr(data.topic);
+    const names = [subject, ...local?.refusalSubjects(id, subject) ?? []];
+    return names.some(topic => matchesC5Refusal({ title, topic }, topics));
+  }
+  return {
+    goal: current.id, tick: current.changedTick, excluded,
+    refused: (key: string) => refusals.some(row => row.goal === current.id && row.intentKey === key),
+  };
+}
+
+// A concept review requires an actual observation. Never promote a graph prior or an absent slot.
+export async function observedSlot(
+  tx: ReadTransaction, target: FactId, purpose: string, maySend?: ExternalSourceRecipient, witnessed?: ReadonlySet<string>,
+) {
+  const rows = await readSlotDerivations(tx, {
+    slotTypes: ['learner.cognition', 'predict.forecast'], onlyLive: true, currentOnly: true, order: 'effective_desc',
+  });
+  candidate: for (const row of rows) {
+    const { slotType, slotKey, id, value } = row;
+    if (witnessed && !witnessed.has(id)) continue;
+    const mastery = indexRecordFlowSnapshot([], [{ slotType, slotKey, id, value }]).masteryByConcept?.get(target);
+    if (mastery?.beliefState !== 'observed' || row.error) continue;
+    const ref = { learner: tx.learner, type: slotType, key: slotKey };
+    const current = await readCurrentSlotOutcome(tx, ref, row.deriver, purpose);
+    if (!current || current.id !== id || current.outcome.kind !== 'value') continue;
+    const manifest = parseManifest(row.manifest);
+    const verdict = await revalidateManifest(tx, manifest, purpose);
+    if (verdict.kind !== 'valid' || verdict.freshness !== 'current') continue;
+    if (maySend) {
+      const reader = createAuthorizedFactReader(tx, purpose, maySend);
+      for (const ref of await manifestFactInputs(tx, manifest.inputs)) {
+        const input = await readAvailable(() => reader.fact(ref.id, { mode: 'following' }));
+        if (!input || input.ref.rev !== ref.rev || input.accessEpoch !== ref.accessEpoch ||
+            (input.type === captureSourceType && isExternalSourceData(input.value))) continue candidate;
+      }
+    }
+    return { slotType, slotKey, derivationId: id };
+  }
+  return undefined;
+}
+
+export async function permitsOffering(
+  tx: ReadTransaction, value: Offering, boundary: Awaited<ReturnType<typeof surfaceBoundary>>,
+) {
+  if (!boundary || value.goal !== boundary.goal || BigInt(boundary.tick) > BigInt(value.manifest.gatherTick) ||
+      boundary.refused(value.intentKey)) return false;
+  const { facts, slots } = offeringSources(value.manifest);
+  const rows = await listLiveFactRows(tx, { ids: facts.map(f => f.id), purpose: 'teaching' });
+  if (rows.length !== facts.length || rows.some(row => boundary.excluded(row.id, row.data))) return false;
+  const target = rows.find(row => row.id === value.target);
+  if (!target) return false;
+  if (asRecord(target.data).kind === 'concept' && (value.intent === 'review' || value.intent === 'practice')) {
+    const witnessed = new Set(slots.map(slot => String(slot.derivationId)));
+    if (!await observedSlot(tx, factId(target.id), 'teaching', undefined, witnessed)) return false;
+  }
+  return true;
+}
+
+// Keep settled exposures in the budget even when their offering has since been withdrawn.
+export async function currentAttention(
+  tx: ReadTransaction, rhythm: Awaited<ReturnType<typeof surfaceRhythm>>,
+  boundary?: Awaited<ReturnType<typeof surfaceBoundary>>,
+) {
+  const { now, timeZone, watermark } = rhythm;
+  const attention = await surfaceAttention(tx, now, timeZone);
+  const { lease, remaining, nextAt } = attention;
+  if (!lease) return attention;
+  const item = lease.watermark === watermark ? await readOffering(tx, lease.id, now) : undefined;
+  if (item && item.revision === lease.revision &&
+      await permitsOffering(tx, item, boundary ?? await surfaceBoundary(tx, now, timeZone))) return attention;
+  return { ...attention, lease: undefined, available: remaining > 0 && now >= nextAt };
+}

@@ -23,6 +23,7 @@ import {
   hiddenMemoryPurpose, manageMemoryAssertionCommand, memoryAssertion, memoryAssertionType,
 } from '@mangekyo/module-companion/views/memory-assertion';
 import { buildTurnMemoryLookupKeys, groupRecoveredTurnReceipts } from '@mangekyo/module-companion/views/memory-slice';
+import { recordSurfaceActivity } from '@mangekyo/module-companion/views/surface-activity';
 import {
   claimUnderstanding, extractedUnderstanding, inferConclusionTier, isExtractedUnderstanding, workbookUnderstanding,
   type ExtractedUnderstanding,
@@ -428,6 +429,8 @@ async function openRuleEvidence(
   return { basis, revokeSources };
 }
 
+export const undoableClaimCommands = [manageClaimCommand, saveBeliefCommand, recordSurfaceActivity];
+
 async function readRuleItems(
   tx: ReadTransaction, page: Awaited<ReturnType<typeof queryCurrentMemoryClaims>>, preferenceRows: readonly LiveFactRow[],
   asOf: string, now: number, options: OverviewOptions,
@@ -435,7 +438,7 @@ async function readRuleItems(
   const { readStorage } = options;
   const births = await readFactRevHistory(tx, { factIds: page.map(row => row.id), rev: 1 });
   const completed = await readCommandsLog(tx, {
-    ids: [...new Set(births.map(row => row.commandId))], types: [manageClaimCommand, saveBeliefCommand], states: ['done'],
+    ids: [...new Set(births.map(row => row.commandId))], types: undoableClaimCommands, states: ['done'],
   });
   const accepted = new Set(completed.map(cmd => {
     // Preserve readFactCommandBirth's rejection of malformed serialized command input.
