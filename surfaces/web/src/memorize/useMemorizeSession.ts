@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, AUTH_RESTORED_EVENT, requestId } from '../api';
 import { observedDeletionWatermark, recordNewSubmission, subscribeDeletionWatermark } from '../deletion-watermark';
 import { deleteGuardedValue, readGuardedValue, subscribeQueueChanged, withClientLock, writeGuardedValue } from '../offline/client-store';
-import { isEncounterStatus, updateReport, type EncounterEvent, type EncounterReport } from '../offline/encounter-receipts';
+import { isEncounterStatus, needsQueueCheck, updateReport, type EncounterEvent, type EncounterReport } from '../offline/encounter-receipts';
 import { reconcileReports, sendEncounter, type EncounterPayload } from './encounters';
 import { synchronizeQueue } from '../offline/offline-outbox';
 import { fetchMemorizeSession, type CompressionReceiptView, type MemorizeOutcome } from './api';
@@ -11,7 +11,7 @@ import {
   resolveMemorizeStoppingLine, resumeSession, serializeSessionSnapshot, type DeserializedSession,
 } from './session-model';
 
-export type SessionLoad = { readonly state: 'loading' } | { readonly state: 'error' } | { readonly state: 'ready' };
+export type SessionLoad = { readonly state: 'loading' | 'error' | 'expired' | 'ready' };
 const EMPTY: DeserializedSession = { cards: [], progress: new Map(), index: 0, done: false, day: '', recentAttempts: [] };
 const withIdb = async <T>(fn: () => Promise<T>, fallback: T): Promise<T> => {
   if (typeof indexedDB === 'undefined') return fallback;
@@ -92,7 +92,7 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
 
   const reconcile = useCallback(async () => {
     const reports = stateRef.current.reports;
-    if (!reports?.some(r => ['queued', 'login', 'missing'].includes(r.status))) return;
+    if (!reports?.some(r => needsQueueCheck(r.status))) return;
     const watermark = generation.current;
     const checked = await reconcileReports(reports, watermark);
     // 不支持跨页广播时只收到失效信号。缺行不能证明成功，须查同一请求在本代快照中的回执。
@@ -108,6 +108,17 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
     if (watermark !== observedDeletionWatermark() || reports !== stateRef.current.reports) return;
     if (checked.some((r, i) => r !== reports[i])) setState({ ...stateRef.current, reports: checked });
   }, [setState, snapshotKey]);
+
+  const expireSession = useCallback(() => {
+    setCompressionReceipt(undefined);
+    setCompressionFallback(undefined);
+    const cur = stateRef.current;
+    // 已收到的回执仍代表当次结果，过期后只保留摘要，不再展示旧题或重发。
+    const reports = cur.reports?.map(report =>
+      report.status === 'sending' || needsQueueCheck(report.status) ? { ...report, status: 'expired' as const } : report);
+    setState({ ...EMPTY, done: cur.done, reports: reports ?? [] });
+    if (!cur.done) setLoad({ state: 'expired' });
+  }, [setState]);
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -129,18 +140,7 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
       setState({ ...cur, reports: updateReport(cur.reports, event.requestId, event.status) });
     });
     const stopWatermark = subscribeDeletionWatermark(() => {
-      if (generation.current === observedDeletionWatermark()) return;
-      setCompressionReceipt(undefined);
-      setCompressionFallback(undefined);
-      const cur = stateRef.current;
-      if (!cur.done) {
-        if (cur.day) setLoad({ state: 'error' });
-        return;
-      }
-      // 已收到的回执仍代表当次提交结果，只有尚待发送或确认的旧代请求失效。
-      const reports = cur.reports?.map(report =>
-        ['sending', 'queued', 'login'].includes(report.status) ? { ...report, status: 'expired' as const } : report);
-      setState({ ...cur, reports: reports ?? [] });
+      if (stateRef.current.day && generation.current !== observedDeletionWatermark()) expireSession();
     });
     const sync = () => {
       setOnline(navigator.onLine);
@@ -197,7 +197,7 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
           next = saved.done ? saved : { ...next, reports: saved.reports };
         }
         if (ctrl.signal.aborted) return;
-        if (generation.current !== observedDeletionWatermark()) return setLoad({ state: 'error' });
+        if (generation.current !== observedDeletionWatermark()) return expireSession();
         apply(next);
         saveSnapshot(next);
       } catch (error) {
@@ -216,16 +216,16 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
       window.removeEventListener('offline', sync);
       window.removeEventListener(AUTH_RESTORED_EVENT, sync);
     };
-  }, [plan, deck, reloadTick, snapshotKey, saveSnapshot, setState, reconcile]);
+  }, [plan, deck, reloadTick, snapshotKey, saveSnapshot, setState, reconcile, expireSession]);
 
   // 回队后下标可能不变，旧卡的延时回调必须同时核对队列身份。
   const currentTurn = useCallback(() => {
     const cur = stateRef.current;
     if (cur.done || cur.cards !== state.cards || cur.index !== state.index) return;
     if (generation.current === observedDeletionWatermark()) return cur;
-    setLoad({ state: 'error' });
+    expireSession();
     return undefined;
-  }, [state.cards, state.index]);
+  }, [state.cards, state.index, expireSession]);
 
   const judge = useCallback((outcome: MemorizeOutcome) => {
     const cur = currentTurn();
@@ -327,7 +327,7 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
       day: state.day,
       source: state.source,
       reports: state.reports,
-      online, retrying,
+      online, retrying, recheck: reconcile,
       stoppingLine,
       compressionReceipt,
       compressionFallback,
@@ -338,7 +338,7 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
       reload,
     }),
     [
-      load, card, state, online, retrying, stoppingLine, compressionReceipt, compressionFallback,
+      load, card, state, online, retrying, reconcile, stoppingLine, compressionReceipt, compressionFallback,
       judge, settle, useHint, retryReports, reload,
     ],
   );

@@ -1,7 +1,7 @@
 import { ApiError, deletedSubmission, isAuthRequired } from '../api';
 import { bindDeletionWatermark, observedDeletionWatermark } from '../deletion-watermark';
 import { enqueue, isNonRetryableClientError, type VocabEncounterPayload } from '../offline/offline-outbox';
-import { confirmsEncounter, pendingEncounter, reportEncounter, type EncounterReport, type EncounterStatus } from '../offline/encounter-receipts';
+import { confirmsEncounter, needsQueueCheck, pendingEncounter, reportEncounter, type EncounterReport, type EncounterStatus } from '../offline/encounter-receipts';
 import { postVocabEncounter } from './api';
 
 export type EncounterPayload = VocabEncounterPayload & { readonly conceptId?: string; readonly dripId?: string };
@@ -42,10 +42,10 @@ export async function sendEncounter(request: Encounter) {
 export async function reconcileReports(reports: readonly EncounterReport[], watermark: string, restoring = false) {
   return Promise.all(reports.map(async report => {
     const { id, status } = report;
-    if (status !== 'login' && status !== 'queued' && !(restoring && status === 'sending')) return report;
-    const pending = await pendingEncounter(id, watermark).catch(() => false);
-    if (!pending) return { id, status: 'missing' as const };
-    if (status === 'sending' || (status === 'login' && !isAuthRequired())) return { id, status: 'queued' as const };
-    return report;
+    if (!needsQueueCheck(status) && !(restoring && status === 'sending')) return report;
+    const pending = await pendingEncounter(id, watermark).catch(() => undefined);
+    const next: EncounterStatus = pending === undefined ? 'unverified' : !pending ? 'missing'
+      : isAuthRequired() ? 'login' : 'queued';
+    return next === status ? report : { id, status: next };
   }));
 }

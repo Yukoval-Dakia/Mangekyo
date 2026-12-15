@@ -2,9 +2,11 @@ import { observedDeletionWatermark } from '../deletion-watermark';
 import { notifyQueueChanged, readGuardedValue, transactStore, withClientLock, writeGuardedValue } from './client-store';
 import type { OutboxRow, VocabEncounterPayload } from './offline-outbox';
 
-const statuses = ['sending', 'queued', 'confirmed', 'login', 'expired', 'rejected', 'unsaved', 'missing', 'discarded'] as const;
+const statuses = ['sending', 'queued', 'confirmed', 'login', 'expired', 'rejected', 'unsaved', 'missing', 'unverified', 'discarded'] as const;
 export type EncounterStatus = typeof statuses[number];
 export const isEncounterStatus = (value: unknown): value is EncounterStatus => statuses.some(status => status === value);
+export const needsQueueCheck = (status: EncounterStatus) =>
+  status === 'queued' || status === 'login' || status === 'missing' || status === 'unverified';
 export type EncounterReport = { readonly id: string; readonly status: EncounterStatus };
 export type EncounterEvent = {
   readonly kind: 'replayed' | 'reported';
@@ -24,7 +26,7 @@ export function updateReport(reports: readonly EncounterReport[], id: string, st
   return reports.map(report => {
     if (report.id !== id || report.status === status) return report;
     // 出队回执可能早于 enqueue 的返回。终态不能被迟到的暂存通知或旧回执覆盖。
-    if (!['sending', 'queued', 'login', 'missing'].includes(report.status)) return report;
+    if (report.status !== 'sending' && !needsQueueCheck(report.status)) return report;
     if (status === 'queued' && report.status === 'login') return report;
     return { id, status };
   });

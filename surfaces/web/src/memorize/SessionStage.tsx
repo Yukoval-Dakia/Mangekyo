@@ -347,7 +347,8 @@ function EncounterSummary({ session }: { session: ReturnType<typeof useMemorizeS
   const queued = count('queued');
   const login = count('login');
   const confirmed = count('confirmed');
-  const failed = reports.length - sending - queued - login - confirmed;
+  const unverified = count('unverified');
+  const failed = reports.length - sending - queued - login - confirmed - unverified;
   const expired = count('expired');
   return (
     <div role="status">
@@ -355,8 +356,12 @@ function EncounterSummary({ session }: { session: ReturnType<typeof useMemorizeS
         {sending > 0 && <span data-status="sending">发送中 {sending}</span>}
         {queued + login > 0 && <span data-status="queued">本机待发 {queued + login}</span>}
         {confirmed > 0 && <span data-status="confirmed">已确认 {confirmed}</span>}
+        {unverified > 0 && <span data-status="unverified">待核实 {unverified}</span>}
         {failed > 0 && <span data-status="failed" className="recite-error">未记入 {failed}</span>}
       </p>
+      {unverified > 0 && (
+        <button type="button" className="text-button" onClick={session.recheck}>暂时读不到本机记录，重新核实</button>
+      )}
       {count('unsaved') > 0 && <p>本机未能保存，请检查浏览器存储权限。</p>}
       {count('discarded') > 0 && <p>已丢弃待发记录。</p>}
       {count('missing') > 0 && <p>没有找到待发记录，暂时无法确认结果。</p>}
@@ -417,19 +422,24 @@ export function SessionStage({
   });
   const backLabel = fromHref.includes('today') ? '返回今天' : '返回记忆库';
   if (load.state === 'loading') return <p role="status" className="recite-status">正在准备今天的记忆卡…</p>;
-  if (load.state === 'error' || !cards.length || done) {
+  if (load.state !== 'ready' || !cards.length || done) {
     const isErr = load.state === 'error';
+    const expired = load.state === 'expired';
+    const title = expired ? '删除记录已更新，请重新取卡' : isErr ? '暂时读不到记忆队列'
+      : done && (cards.length || session.reports?.length) ? '这一组完成了' : '暂时没有可复习的内容';
     return (
-      <section className="recite-done" role={isErr ? 'alert' : 'status'}>
-        <h2>{isErr ? '暂时读不到记忆队列' : done && (cards.length || session.reports?.length) ? '这一组完成了' : '暂时没有可复习的内容'}</h2>
+      <section className="recite-done" role={isErr || expired ? 'alert' : 'status'}>
+        <h2>{title}</h2>
         {isErr ? (
           <p className="recite-error">本机服务或网络暂时没有响应，可以重试加载或先返回。</p>
         ) : <EncounterSummary session={session} />}
         {done && session.compressionReceipt && <CompressionReceiptCard receipt={session.compressionReceipt} />}
         {done && session.compressionFallback && <p>{session.compressionFallback}</p>}
         <div className="recite-error-actions" style={{ justifyContent: 'center' }}>
-          {isErr && <button type="button" className="primary-button" onClick={session.reload}>重试</button>}
-          <a className={isErr ? 'tonal-button' : 'primary-button'} href={fromHref} onClick={e => { e.preventDefault(); onExit(); }}>
+          {(isErr || expired) && (
+            <button type="button" className="primary-button" onClick={session.reload}>{expired ? '重新取卡' : '重试'}</button>
+          )}
+          <a className={isErr || expired ? 'tonal-button' : 'primary-button'} href={fromHref} onClick={e => { e.preventDefault(); onExit(); }}>
             {backLabel}
           </a>
         </div>
