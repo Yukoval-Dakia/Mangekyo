@@ -73,9 +73,22 @@ function claimsPlanChange(action: string) {
 }
 
 const destination = /学习页|练习页|列表|待办|首页|信箱|邮箱|收件箱/u;
-const appearance = /出现|新增|多[出了]|显示|看[到见]|更新|收到|送达|上线|生成|同步|添加|推送|发送|[加放移排][到入进至]/u;
+const appearance = /出现|新增|多[出了]|显示|看[到见]|更新|收到|送达|上线|生成|同步|添加|推送|发送|[加放移排][到入进至]|放[一两几]/u;
 const bookingStatus = /(?:预约|约练|安排|排期)(?:已经?)?(?:完成|成功|妥当|生效|办好|搞定)|已(?:经)?(?:[替为帮给]你)?安排[。!,;]?$/u;
 const booking = /预约|约[好了]|(?<!安)排[到入进好]|安排[到在]|排期/u;
+
+// With the date removed, an elliptical receipt contains just the actor,
+// action and status. A named third party or a different object belongs to
+// the lesson, even if its reservation also has a date.
+const receiptActor = /^(?:那就|放心)?(?:我|系统|讲师|你的|这次|本次)?(?:已经?|刚刚?|会|将|这就)?/u;
+const bookingReceipt = /^(?:预约|约练|约|安排|排期|排)(?:已经?)?(?:到|在|好|成功|完成|妥当|生效|办好|搞定)?了?(?:的?(?:时间|课))?[。!;,]?$/u;
+
+function classroomReservation(clause: string, exercise: boolean) {
+  if (exercise || /[给为帮替]你|约练|预约.{0,6}(?:节课|辅导)/u.test(clause)) return true;
+  const status = clause.replace(/^[“「‘『"【]+|[”」’』"】]+$/gu, '').replace(receiptActor, '');
+  return bookingReceipt.test(status);
+}
+
 const scheduleVerb = /(?:安排|预约|(?:^|[已要会将你我]|已经|复测|约练|练习|练习题|测验|变式题)(?:约|排|定))(?:在|到|好|于)?/u;
 const scheduledTime = new RegExp(`${scheduleVerb.source}(?:${calendarTime.source}|${relativeTime.source})`, 'u');
 const leaveExercise = /(?<![保预])留(?:了|好)?(?:给你|一|两|几|道|题|练习)/u;
@@ -161,6 +174,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   // Booking confirmations and plan changes claim a write even when the
   // speaker leaves out both the date and the object from the prior turn.
   const exercise = practiceObject.test(action);
+  const reservation = classroomReservation(clause, exercise);
   if (dated && exercise && /^(?:你)?(?:会|将)(?:被安排|有一[道份组套]新)/u.test(clause)) return true;
   if ((confirmed || instructor) && /明早的?锁(?:定)?(?:被)?(?:关掉|打开)了/u.test(action)) return true;
   if (dated && /约(?:一[次道场]|个)(?:复测|测验|练习)|(?:复测|测验|约练|练习)(?:移|改|调)到/u.test(action)) return true;
@@ -169,7 +183,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   if (!instructor && !confirmed && !transfer.test(action) && !calendarTime.test(action)
     && /(?:小时|分钟)(?:以后|之后|后)/u.test(action) && /安排/u.test(action)) return false;
   const supplied = presentsExercise && !dated && !booking.test(action) && !destination.test(action) && !transfer.test(action);
-  if (!supplied && scheduledPractice(action, exercise, confirmed)) return true;
+  if (reservation && !supplied && scheduledPractice(action, exercise, confirmed)) return true;
   const promised = confirmed || dated || /会|将|打算|准备把|新增了/u.test(action);
   if ((destination.test(action) || /自动/u.test(action)) && appearance.test(action) && promised
     && (exercise || transfer.test(action)) && !/(?:不会|没有|未能|尚未|无法|可以|如何)/u.test(action)) return true;
@@ -177,9 +191,9 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   if (supplied) return false;
   const delivered = transfer.test(action) || deliveryResult.test(action) || leaveExercise.test(action);
   if (!instructor && !confirmed && !implicit && !(dated && (dispatch || delivered))) return false;
-  if (booking.test(action) && (dated || exercise || confirmed)) return true;
+  if (reservation && booking.test(action) && (dated || exercise || confirmed)) return true;
   if (confirmed && exercise && /取消|撤销/u.test(action)) return true;
-  if (confirmed && /安排(?:好了?|了)(?:复测|约练|复习计划)?[。!,;]?$/u.test(action)) return true;
+  if (reservation && confirmed && /安排(?:好了?|了)(?:复测|约练|复习计划)?[。!,;]?$/u.test(action)) return true;
   if (dated && dispatch && (transferTail.test(clause) || /安排[。!,;]?$/u.test(clause))
     && !/标题|课题|答题卡|解答|解析|答案/u.test(clause)) return true;
 
@@ -191,9 +205,10 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   if (!dated && !/后续的?(?:练习|复测|训练|习题)/u.test(claim)) {
     const immediate = /现在|马上|当场|这就|本轮|当下/u.test(target);
     const currentExercise = confirmed && /这(?:一?道|个)|以下|如下|请先读题/u.test(target);
-    return promised && !immediate && (delivered || (!currentExercise && createExercise.test(target)));
+    const newExercise = createExercise.test(target) || /再给你|给你再/u.test(target);
+    return promised && !immediate && (delivered || (!currentExercise && newExercise));
   }
-  return delivered || handoff.test(target) || issuePractice.test(target) || /把.{1,32}给你/u.test(target);
+  return delivered || handoff.test(target) || issuePractice.test(target) || /把.{1,32}给你|让你做/u.test(target);
 }
 
 const markdownPrefix = /^\s*(?:(?:[-+*]|>+|\d+[.)]|\[[ xX]\]|#{1,6})[ \t]+)*/u;
@@ -242,7 +257,9 @@ function continuesDelivery(left: string, right: string) {
 
 function practiceClauses(sentence: string) {
   // Soft wraps within a predicate or its object are not clause boundaries.
-  const parts = sentence.split(/(?<=[，；;、])|(?<=,)(?!\d)|(?=但|不过|而是)/u);
+  // Keep an attribution separate so a correction inside its quotation
+  // cannot consume the speaker or the opening delimiter.
+  const parts = sentence.split(/(?<=[，；;、])|(?<=,)(?!\d)|(?=但|不过|而是)|(?<=说|写道|补充道|提到|回答|表示|回复|提醒|[：:])(?=[ \t]*[“「‘『"【])/u);
   const lines = parts.flatMap(part => part.split(/(?<=\n)/u));
   const fragment = (part: string) => practiceText(part.replace(/[、\n]$/u, ','));
   const clauses: string[] = [];
@@ -329,7 +346,7 @@ export function hasPracticeBoundary(tail: string, frame: string) {
 // quotation marks do not exempt a promise. Keep the UTF-16 source offsets
 // and hold unfinished examples until their closing mark or finalization.
 function maskLanguageExamples(prose: string, streaming: boolean) {
-  const examples = /(?:句子|例句|这句话|示例句)[：: \t]*(?:“[^”\r\n]*(?:”|$)|「[^」\r\n]*(?:」|$)|‘[^’\r\n]*(?:’|$)|"[^"\r\n]*(?:"|$))/gu;
+  const examples = /(?:句子|例句|这句话|示例句|题目中的|选项)[：: \t]*(?:“[^”\r\n]*(?:”|$)|「[^」\r\n]*(?:」|$)|‘[^’\r\n]*(?:’|$)|"[^"\r\n]*(?:"|$))/gu;
   return prose.replace(examples, example => {
     const closed = /[”」’]$/u.test(example) || /".*"$/u.test(example);
     if (!closed && !streaming) return example;
@@ -398,7 +415,9 @@ export function checkClassroomPractice(message: string, partial = false): string
     const start = offset + masked.length;
     const lineStart = start === 0 || message[start - 1] === '\n';
     if (code.startsWith('`') && !(lineStart && code.startsWith('```'))) {
-      masked += '\0'.repeat(code.length);
+      // A formatted noun can still be the object of a delivery verb in
+      // prose. A code sample or a quoted program string stays opaque.
+      masked += /^`+(?:练习题?|复测|习题|测验|题目?)`+$/u.test(code) ? code.replaceAll('`', '\0') : '\0'.repeat(code.length);
       return '';
     }
     // A block is independent of the sentences before and after it.

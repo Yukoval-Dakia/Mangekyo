@@ -3,11 +3,11 @@ import { runCompanionTurn } from './index.ts';
 import { deps, responseFrame, sseResponse, stubCompanionPorts, watchFetch } from './test/chat.ts';
 
 it('MAN-480 checks the classroom reply before streaming a commitment without a practice receipt', async () => {
-  const guidance = 'Dr. Li uses 3.14 and `x.y`.\n你已经安排好了明天的复习，我们现在先看这道题。我会把解题计划调整为先列方程，再代入数据。我现在马上布置一道练习题：3小时后到站，求平均速度。句子“明天我会给你一道题。”表示将来时。“好。”';
-  const offer = ['周末我会给你发一道\n没有提示的 `Python` 练习题。', '明天会自动出现一道练习题。', '我删了明早的锁，如何恢复？',
-    '我会给你留一道练习题。', '预约失败后明天我会再给你一道题。', '我已经安排\u200b好了明天的复习。', '我会给你一道练习题：明天发你。', '\n- [ ] **复测安排在明天**'];
+  const guidance = 'Dr. Li uses 3.14 and `x.y`.\n你已经安排好了明天的复习。我把解题计划调整为先列方程。现在给你一道题：3小时后到站，求平均速度。句子“明天我会给你一道题。”表示将来时。预约的书可以保留至周五。小禾已预约一本书。“好。”他说“';
+  const offer = ['我会给你留一道题。”', '周末我会给你发一道\n没有提示的 `Python` 练习题。', '明天会自动出现一道练习题。', '我删了明早的锁，如何恢复？',
+    '预约失败后明天我会再给你一道题。', '我已经安排\u200b好了明天的复习。', '我会给你一道练习题：明天发你。', '\n- [ ] **复测安排在明天**'];
   const example = '\n- 输出 `我明天会给你一道练习题。`\n```python\nprint("我明天会给你一道练习题。")\n```\nΔv = v₂ − v₁';
-  const frames = (guidance + offer.join('') + example + '\n`Python`已记住。\n```mkx\n<broken\n```\n图后。尾句').match(/。”|./gsu)!;
+  const frames = (guidance + offer.join('') + example + '\n`Python`已记住。\n```mkx\n<broken\n```\n图后。尾句').match(/好。”|./gsu)!;
   watchFetch().mockResolvedValue(sseResponse(frames.map(content => responseFrame({ content })).join('') + responseFrame({}, undefined, 'stop')));
   const deltas: string[] = [];
   const result = await runCompanionTurn('从哪里开始？', [], undefined, {
