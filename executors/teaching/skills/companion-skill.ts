@@ -399,12 +399,16 @@ export async function runCompanionTurn(
     ...(dependencies.onTextDelta && { async onTextDelta(delta: string) {
       pending += delta;
       if (dependencies.classroomChat) {
+        // A delimiter can close a long inline/fenced span or end indentation
+        // in a frame of its own. Resume scanning at the next punctuation.
+        const codeBoundary = /[`~\r\n]/u.test(delta);
+        if (nextScan !== Infinity && codeBoundary) nextScan = 0;
         if (pending.length < nextScan || !/[。！？!?]/u.test(delta)) return;
         const batch = takePracticeSentences(pending, released > 0);
         if (!batch) {
           // Punctuation in a long open code span cannot release any prose.
           // Bound repeated scans of that span until more input arrives.
-          nextScan = pending.length >= 512 ? pending.length * 2 : 0;
+          nextScan = !codeBoundary && pending.length >= 512 ? pending.length * 2 : 0;
           return;
         }
         if (pendingCompanionReceipt(batch.text)) {
@@ -635,8 +639,11 @@ export async function executeCompanionTurn<
     submission.caseId === 'companion' &&
     !classroom &&
     (await ports.readToolContract('method-templates', 'save_method_template', 'method-template-v1')) === 'method-template-v1';
-  const toolsV1 =
-    learningV1 && workspace && turnMemory ? ports.openLearningTools({ workspace, turnMemory, manageBeliefs, methodTemplates }) : undefined;
+  // Classroom follow-ups use their own handout editor, never the general
+  // activity tools that can change plan rules, even on a versioned turn.
+  const toolsV1 = classroom?.mode !== 'chat' && learningV1 && workspace && turnMemory
+    ? ports.openLearningTools({ workspace, turnMemory, manageBeliefs, methodTemplates })
+    : undefined;
   let expandedMemory: CompanionMemoryPacket<TWitness, TExpand> | undefined;
   const openMemoryRegion = learningMemory
     ? createOpenMemoryRegionHandler({
