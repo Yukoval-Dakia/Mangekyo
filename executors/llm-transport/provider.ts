@@ -285,7 +285,7 @@ export async function postWatchedCompletion<T>(
         finalOutcome = { kind: 'throw', error: err };
       } else if (!response.ok) {
         const snippet = await readBoundedText(response, 4096).catch(() => '');
-        if (response.status === 400 && !strippedReasoning && reasoningParamErrorRe.test(snippet)) {
+        if (response.status === 400 && !hooks.strictCompletion && !strippedReasoning && reasoningParamErrorRe.test(snippet)) {
           const stripped = stripReasoningFields(activeBody);
           if (stripped) {
             activeBody = stripped;
@@ -323,17 +323,18 @@ export async function postWatchedCompletion<T>(
             throw error;
           }
           const rawMsg = error instanceof Error ? error.message : String(error);
+          const diagnostic = hooks.strictCompletion ? 'Invalid completion' : rawMsg;
           const fatal = classifyFatalProviderError(undefined, rawMsg);
           if (fatal) throw new ProviderTransportFailure('provider_unavailable', fatal);
           if (nonRetryableProtocolError.test(rawMsg)) {
-            console.error(`[llm-transport] ${logTag}:`, rawMsg);
+            console.error(`[llm-transport] ${logTag}:`, diagnostic);
             throw new LlmTransportError('provider_response', '教学模型的响应未完整收到或格式无效。');
           }
           const err = error instanceof LlmTransportError
             ? error
             : watchdog.signal.aborted
               ? new ProviderTransportFailure('provider_timeout', watchdog.message('教学模型'))
-              : (console.error(`[llm-transport] ${logTag}:`, rawMsg), new LlmTransportError('provider_response', '教学模型的响应未完整收到或格式无效。'));
+              : (console.error(`[llm-transport] ${logTag}:`, diagnostic), new LlmTransportError('provider_response', '教学模型的响应未完整收到或格式无效。'));
           retryReason = err.message;
           finalOutcome = { kind: 'throw', error: err };
         }

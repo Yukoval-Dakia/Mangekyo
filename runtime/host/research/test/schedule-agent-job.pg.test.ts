@@ -1,11 +1,10 @@
 import { expect, vi } from 'vitest';
 import {
-  commandId, eraseOriginal, factId, listEffectRows, listWorkRows, openDurableJobs, readWork, relayPending,
+  commandId, eraseOriginal, factId, listEffectRows, listPendingProposals, listWorkRows, openDurableJobs, readWork, relayPending,
   type Db, type FactChange, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { AgentError } from '@mangekyo/executor-agent-platform';
 import { mapAgentErrorToTeachingError } from '@mangekyo/teaching/authoring-shared';
-import type { KnowledgeMaintenanceContext } from '@mangekyo/teaching/skills/maintenance-skill';
 import { createLanePreemptionController } from '@mangekyo/temporal';
 import { mutateFactAccess, seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
 import { mockProviderSettings } from '../../companion/test/fixtures/studio-config.ts';
@@ -15,7 +14,7 @@ import { openCarePause } from '../../core/care-pause.ts';
 import { stableId, studioHost, studioLearner, teachingRead } from '../../core/identity.ts';
 import { acceptHook, hooks, hookSlot, observeExamTaper, onLearningChanges, onMasterySignals, relayHook } from '../event-hooks.ts';
 import { openFacultyBudget } from '../faculty-budget.ts';
-import { MAINTENANCE_LABEL, openKnowledgeMaintenance, saveLiveOverlays } from '../research-maintenance.ts';
+import { MAINTENANCE_CALL_LABEL, MAINTENANCE_LABEL, openKnowledgeMaintenance, saveLiveOverlays } from '../research-maintenance.ts';
 import { openResearch } from '../research.ts';
 import { agentSources, schedule_agent_job } from '../schedule-agent-job.ts';
 
@@ -181,7 +180,7 @@ studioPgTest('MAN-300 冷却和事件工作单同事务提交，重开宿主后�
   }
 });
 
-studioPgTest('MAN-370 通用维护任务只使用获准概念，重放不重复提议或记账', async db => {
+studioPgTest('MAN-370 / MAN-524 只带入获准概念，截断后减量一次，重放不重复提议或记账', async db => {
   const modules = await loadStudioTestModules('activity', 'companion', 'content', 'plan');
   const [activity, companion, content] = modules;
   const { send } = studioTestCommands(db, modules, 'maintenance', 'teaching');
@@ -192,30 +191,63 @@ studioPgTest('MAN-370 通用维护任务只使用获准概念，重放不重复�
       entry: { kind: 'concept', title: '概念' + i, body: '记录测量结果', tags: [], links: [] },
     });
   }
-  const agent = vi.fn(async (_ctx: KnowledgeMaintenanceContext) => ({
-    proposal: {
-      shouldAct: true, rationale: '量纲关联', suggestedSummaryUpdates: [],
-      suggestedEdges: [{ fromId: ids[0]!, toId: ids[1]!, kind: 'related_to' as const, rationale: '量纲关联' }],
-    },
-    usage: { model: 'mock-model', durationMs: 1, inputTokens: 80, outputTokens: 24 },
-  }));
-  const { runJob } = openKnowledgeMaintenance(db, {
-    activity, content, carePause: openCarePause(db, companion), agent,
-    loadProvider: async () => mockProviderSettings({ baseUrl: 'https://api.example.com/v1' }),
+  await openResearch(db, activity, companion).configure({
+    revision: 0, enabled: true, requestId: 'maintenance-config', dailyBudgetUsd: 1, confirmPaidResearch: true,
   });
+  const { runJob } = openKnowledgeMaintenance(db, {
+    activity, content, carePause: openCarePause(db, companion), loadProvider: async () => mockProviderSettings(),
+  });
+  const proposal = {
+    shouldAct: true, rationale: '量纲关联',
+    suggestedEdges: [{ fromId: ids[0], toId: ids[1], kind: 'related_to', rationale: '量纲关联' }],
+  };
+  const rates = { default: { model: 'fixture-model', inputPerMillion: 1, outputPerMillion: 2 } };
+  vi.stubEnv('MANGEKYO_FACULTY_MODEL_RATES', JSON.stringify(rates));
+  const requests: string[] = [];
+  const replies = [
+    { finish_reason: 'stop', content: '{}' },
+    { finish_reason: 'stop', content: '{"nested":{"shouldAct":false}' },
+    { finish_reason: 'length', content: '{"shouldAct":false}' },
+    { finish_reason: 'stop', content: JSON.stringify(proposal) },
+  ];
+  const sendModel = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) => {
+    requests.push(String(init?.body));
+    const { finish_reason, content } = replies.shift()!;
+    return Response.json({
+      choices: [{ finish_reason, message: { role: 'assistant', content } }],
+      usage: { prompt_tokens: 40, completion_tokens: 12 },
+    });
+  });
+  const read = (label: string) => studioHost(db).snapshot(tx => listEffectRows(tx, { label, state: 'done' }));
   const jobs = openDurableJobs(db, {
     learner: studioLearner, handlers: { research_maintenance: { lane: 'bg-staff-speculative', run: runJob } },
   });
   try {
+    const failed = await jobs.start('research_maintenance', { force: true, requestId: 'invalid-maintenance' });
+    expect(await jobs.executeJob(failed.id)).toMatchObject({ status: 'failed', error: { code: 'provider_response' } });
+    expect(requests).toHaveLength(2);
+    expect(await read(MAINTENANCE_CALL_LABEL)).toMatchObject([
+      { result: { completed: false, outputs: ['invalid', 'invalid'] } },
+    ]);
+    expect(await read(MAINTENANCE_LABEL)).toHaveLength(0);
     const job = await jobs.start('research_maintenance', { force: false, eventTrigger: 'material_ingested' });
     const done = { status: 'done', result: { ran: true, proposedEdges: 1 } };
     expect(await jobs.executeJob(job.id)).toMatchObject(done);
+    const reserved = await read('faculty-daily-budget-v1');
+    expect(reserved).toHaveLength(1);
     expect(await jobs.executeJob(job.id)).toMatchObject(done);
-    expect(agent).toHaveBeenCalledOnce();
-    expect(agent.mock.calls[0]![0].concepts.map(c => c.id).sort()).toEqual(ids.slice(0, 2).sort());
-    const history = await studioHost(db).snapshot(tx => listEffectRows(tx, { label: MAINTENANCE_LABEL, state: 'done' }));
-    expect(history).toMatchObject([{ result: { proposedEdges: 1, inputTokens: 80, outputTokens: 24 } }]);
+    expect(await read('faculty-daily-budget-v1')).toEqual(reserved);
+    expect(requests).toHaveLength(4);
+    for (const body of requests) expect(ids.filter(id => body.includes(id))).toEqual(ids.slice(0, 2));
+    expect(JSON.parse(requests[1]!).max_tokens).toBeLessThan(JSON.parse(requests[0]!).max_tokens);
+    expect(await read(MAINTENANCE_CALL_LABEL)).toContainEqual(expect.objectContaining({
+      result: expect.objectContaining({ completed: true, outputs: ['truncated', 'accepted'] }),
+    }));
+    expect(await read(MAINTENANCE_LABEL)).toMatchObject([{ result: { proposedEdges: 1, inputTokens: 80, outputTokens: 24 } }]);
+    expect(await studioHost(db).snapshot(async tx => (await listPendingProposals(tx)).rows)).toHaveLength(1);
   } finally {
+    sendModel.mockRestore();
+    vi.unstubAllEnvs();
     jobs.stop();
   }
 });

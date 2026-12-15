@@ -98,6 +98,7 @@ export function resolveBackgroundProvider(raw: BackgroundLlmProvider | null | un
 }
 
 export type BackgroundSkillOptions = {
+  readonly onOutput?: (outcome: 'truncated' | 'empty' | 'invalid' | 'accepted') => void;
   readonly discoverable?: readonly ToolSpec[];
   readonly provider?: BackgroundLlmProvider | null; readonly requestId?: string; readonly maxTokens?: number;
   readonly timeoutMs?: number; readonly now?: () => Date; readonly transport?: BackgroundLlmTransport; readonly signal?: AbortSignal;
@@ -112,6 +113,7 @@ export type BackgroundSkill<I, O> = StructuredOutput<I, O> & {
   readonly cacheTtl?: '5m' | '1h';
   readonly maxTokens?: number;
   readonly autoRepairRounds: 0 | 1;
+  readonly reducedRepair?: { readonly narrow: (input: I) => I; readonly maxTokens: number };
   // The first message is the selected Markdown recipe. Learner data stays in the remaining messages.
   readonly buildPrompt: (input: I) => readonly AgentTurnMessage[];
 };
@@ -137,10 +139,25 @@ export async function runBackgroundSkill<I, O>(
   const maxSteps = toolCallBudget + 1 + skill.autoRepairRounds;
   const ceiling = skill.mode === 'background_deep' ? 'high' : 'low';
   const timeoutMs = positiveFinite(options.timeoutMs);
+  const maxTokens = Math.min(positiveInt(options.maxTokens) ?? Infinity, skill.maxTokens ?? 16_384);
+  const reduced = skill.reducedRepair;
+  let current = input;
+  let replacement: AgentTurnMessage[] | undefined;
   let accepted: { output: O } | undefined;
   const parse = (text: string, truncated: boolean, repaired: boolean) => {
-    if (truncated || !text.trim()) throw new AgentError('model_failed', '模型输出不完整。');
-    return parseStructuredOutput(skill, text, input, repaired ? 'repair' : 'initial');
+    const incomplete = truncated ? 'truncated' : !text.trim() ? 'empty' : undefined;
+    try {
+      if (incomplete) throw new AgentError('model_failed', '模型输出不完整。');
+      const output = parseStructuredOutput(skill, text, current, repaired ? 'repair' : 'initial');
+      options.onOutput?.('accepted');
+      return output;
+    } catch (error) {
+      if (!reduced || !(error instanceof AgentError && error.code === 'model_failed')) throw error;
+      options.onOutput?.(incomplete ?? 'invalid');
+      const reason = truncated ? '模型输出达到长度上限' : incomplete ? '模型没有返回内容' : '模型返回的结构不符合要求';
+      const next = repaired ? '。已停止本次整理，请稍后重试或在设置中切换后台模型。' : '。';
+      throw new AgentError('model_failed', (repaired ? '缩小范围后，' : '') + reason + next);
+    }
   };
   const result = await runAgent({
     ...(registry && {
@@ -155,7 +172,12 @@ export async function runBackgroundSkill<I, O>(
     id: skill.id, skills, maxRounds: maxSteps, maxModelCalls: maxSteps,
     toolCallBudget, strictToolBudget: true, parallelToolCalls: false,
     maxNudges: skill.autoRepairRounds, maxContinuations: 0, maxMidFlowRetries: 0,
-    maxTokens: Math.min(positiveInt(options.maxTokens) ?? Infinity, skill.maxTokens ?? 16_384),
+    maxTokens,
+    ...(reduced && {
+      strictCompletion: true,
+      transformContext: (history: AgentTurnMessage[]) => replacement ?? history,
+      resolveMaxTokens: () => replacement ? Math.min(maxTokens, reduced.maxTokens) : maxTokens,
+    }),
     ...(skill.cacheTtl ? { cacheTtl: skill.cacheTtl } : {}),
     buildInitialMessages: () => [{ role: 'system', content: system }, ...messages],
     onModelAccepted: (_context, _state, receipt) => meter?.add(receipt),
@@ -166,9 +188,17 @@ export async function runBackgroundSkill<I, O>(
         accepted = { output: parse(state.lastText, state.lastTruncated, false) };
         return null;
       } catch (error) {
-        if (state.round + 1 >= maxSteps) throw error;
+        if (state.round + 1 >= maxSteps || (reduced && state.modelCalls === maxSteps)) throw error;
         const needsRecipe = state.toolsEnabled && !state.usedTools;
         state.toolsEnabled = false;
+        if (reduced) {
+          if (!(error instanceof AgentError && error.code === 'model_failed')) throw error;
+          current = reduced.narrow(input);
+          // Discard the larger request, tool transcript and invalid answer together.
+          const hint = skill.repairPrompt?.('', error.message, current) ?? error.message;
+          replacement = [...skill.buildPrompt(current), { role: 'user', content: hint }];
+          return hint;
+        }
         const reason = error instanceof Error ? error.message : '输出格式无效';
         const repair = (skill.repairPrompt ?? defaultRepairPrompt)(state.lastText, reason, input);
         return needsRecipe ? recipe.content + '\n' + repair : repair;

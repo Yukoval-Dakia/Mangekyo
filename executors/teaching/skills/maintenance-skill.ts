@@ -1,6 +1,7 @@
+import { TeachingError } from '@mangekyo/executor-llm-transport';
 import { teachingSkillBody } from '../skill-content.ts';
 import { passesRigorCheck, questionPromptWithMaterials, rigorSelfCheck } from './question-rigor.ts';
-import { cleanText, isRecord, stringList, whitelistedIds } from '@mangekyo/executor-agent-platform';
+import { AgentError, cleanText, isRecord, stringList, whitelistedIds } from '@mangekyo/executor-agent-platform';
 import {
   mapAgentErrorToTeachingError,
   resolveBackgroundProvider,
@@ -48,54 +49,62 @@ const noopProposal = (rationale: string): KnowledgeMaintenanceProposal => ({
 
 const sysPrompt = [teachingSkillBody('maintenance-skill'), rigorSelfCheck].join('\n');
 
-function buildUserPrompt(context: KnowledgeMaintenanceContext): string {
-  const target = context.textbookTarget,
-    update = target?.pageId ? target : undefined;
-  return `请根据以下学习者知识库快照（日期 ${context.currentDate}）判断是否需要执行高信号维护，并输出 JSON：\n${JSON.stringify({
+// The planner already orders by target, error evidence, fragility and freshness.
+// Project only fields visible to the model. Validation uses this same, possibly narrowed, scope.
+function focusSnapshot(context: KnowledgeMaintenanceContext, reduced = false): KnowledgeMaintenanceContext {
+  const target = context.textbookTarget;
+  const update = target?.pageId ? target : undefined;
+  const concepts = context.concepts
+    .filter(c => !update || update.conceptIds.includes(c.id))
+    .slice(0, reduced ? 3 : 8)
+    .map(c => ({
+      id: c.id, title: c.title, summary: cleanText(c.summary, reduced ? 96 : 240) || null,
+      ...(c.masteryLevel ? { masteryLevel: c.masteryLevel } : {}),
+      ...(c.attemptCount !== undefined ? { attemptCount: c.attemptCount } : {}),
+      ...(c.errorStages?.length ? { errorStages: c.errorStages.slice(0, reduced ? 2 : 4) } : {}),
+      ...(c.linkedQuestionCount !== undefined ? { linkedQuestionCount: c.linkedQuestionCount } : {}),
+    }));
+  const selected = new Set(concepts.map(c => c.id));
+  const sourceIds = target?.sourceIds.slice(0, reduced ? 2 : 6) ?? [];
+  return {
     currentDate: context.currentDate,
-    ...(target
-      ? {
-          textbookTarget: {
-            title: target.title,
-            conceptIds: target.conceptIds,
-            sourceIds: target.sourceIds,
-            reason: target.reason,
-            pageId: target.pageId,
-          },
-        }
-      : {}),
-    concepts: context.concepts
-      .filter(c => !update || update.conceptIds.includes(c.id))
-      .slice(0, 80)
-      .map(c => ({
-        id: c.id,
-        title: c.title,
-        summary: c.summary ?? null,
-        ...(c.masteryLevel ? { masteryLevel: c.masteryLevel } : {}),
-        ...(c.attemptCount !== undefined ? { attemptCount: c.attemptCount } : {}),
-        ...(c.errorStages?.length ? { errorStages: c.errorStages.slice(0, 6) } : {}),
-        ...(c.linkedQuestionCount !== undefined ? { linkedQuestionCount: c.linkedQuestionCount } : {}),
-      })),
-    edges: update ? [] : context.edges.slice(0, 120).map(e => ({ fromId: e.fromId, toId: e.toId, kind: e.kind })),
+    ...(target && { textbookTarget: {
+      title: target.title, reason: target.reason, sourceIds, conceptIds: target.conceptIds.filter(id => selected.has(id)),
+      ...(target.pageId && { pageId: target.pageId }),
+    } }),
+    concepts,
+    edges: update ? [] : context.edges.filter(e => selected.has(e.fromId) && selected.has(e.toId))
+      .slice(0, reduced ? 6 : 24).map(({ fromId, toId, kind }) => ({ fromId, toId, kind })),
     recentSignals: context.recentSignals
-      .filter(s => !update || update.sourceIds.includes(s.id))
-      .slice(0, 30)
-      .map(s => ({ id: s.id, kind: s.kind, title: s.title, excerpt: s.excerpt.slice(0, 300) })),
-    textbookPages:
-      context.textbookPages
-        ?.filter(p => !update || p.id === update.pageId)
-        .slice(0, 20)
-        .map(p => ({
-          id: p.id,
-          title: p.title,
-          ...(p.excerpt !== undefined ? { excerpt: p.excerpt.slice(0, 400) } : {}),
-          ...(p.conceptIds?.length ? { conceptIds: p.conceptIds } : {}),
-          ...(p.updatedTick !== undefined ? { updatedTick: p.updatedTick } : {}),
-        })) ?? [],
-  })}`;
+      .filter(s => sourceIds.includes(s.id) || (!update && s.kind !== 'concept' && !target?.sourceIds.includes(s.id)))
+      .slice(0, reduced ? 2 : 6)
+      .map(({ id, kind, title, excerpt }) => ({ id, kind, title, excerpt: cleanText(excerpt, reduced ? 96 : 200) })),
+    textbookPages: (context.textbookPages ?? [])
+      .filter(p => update ? p.id === update.pageId : p.conceptIds?.some(id => selected.has(id)))
+      .slice(0, reduced ? 1 : 4)
+      .map(p => ({
+        id: p.id, title: p.title, excerpt: cleanText(p.excerpt, reduced ? 120 : 300),
+        conceptIds: p.conceptIds?.filter(id => selected.has(id)) ?? [],
+      })),
+  };
 }
 
-function sanitizeProposal(raw: Record<string, unknown>, context: KnowledgeMaintenanceContext): KnowledgeMaintenanceProposal {
+function invalidProposal(): never {
+  throw new AgentError('model_failed', '维护建议结构无效。');
+}
+
+function sanitizeProposal(
+  raw: Record<string, unknown>, context: KnowledgeMaintenanceContext, reduced: boolean,
+): KnowledgeMaintenanceProposal {
+  if (typeof raw.shouldAct !== 'boolean') invalidProposal();
+  const groups = [raw.suggestedEdges, raw.suggestedTextbookUpdates, raw.suggestedTextbookPages, raw.suggestedQuestions];
+  let count = raw.suggestedPrepNote == null ? 0 : 1;
+  for (const group of groups) {
+    if (group == null) continue;
+    if (!Array.isArray(group)) invalidProposal();
+    count += group.length;
+  }
+  if (count > (reduced ? 1 : 3)) invalidProposal();
   const conceptIds = new Set(context.concepts.map(c => c.id));
   const existing = new Set<string>();
   for (const e of context.edges) {
@@ -106,7 +115,7 @@ function sanitizeProposal(raw: Record<string, unknown>, context: KnowledgeMainte
   if (raw.shouldAct !== true) return noopProposal(rawRationale || '当前无高信号维护项，保持知识库现状。');
   const seenEdges = new Set<string>(), suggestedEdges: KnowledgeMaintenanceEdgeSuggestion[] = [];
   for (const item of Array.isArray(raw.suggestedEdges) ? raw.suggestedEdges : []) {
-    if (suggestedEdges.length >= 6 || !isRecord(item)) continue;
+    if (!isRecord(item)) continue;
     const fromId = typeof item.fromId === 'string' ? item.fromId.trim() : '', toId = typeof item.toId === 'string' ? item.toId.trim() : '';
     const kind = item.kind === 'prereq_of' || item.kind === 'related_to' ? item.kind : null, rationale = cleanText(item.rationale, 240);
     if (!fromId || !toId || fromId === toId || !kind || !rationale || !conceptIds.has(fromId) || !conceptIds.has(toId)) continue;
@@ -164,6 +173,8 @@ function sanitizeProposal(raw: Record<string, unknown>, context: KnowledgeMainte
       ...(difficulty ? { difficulty } : {}), ...(errorStage ? { errorStage } : {}),
     });
   }
+  if (!suggestedEdges.length && !suggestedPrepNote && !suggestedTextbookPages.length &&
+      !suggestedTextbookUpdates.length && !suggestedQuestions.length) invalidProposal();
   return {
     shouldAct: true, rationale: rawRationale || '发现需要维护的高信号知识点或关联。',
     suggestedEdges, suggestedSummaryUpdates: [],
@@ -176,9 +187,23 @@ function sanitizeProposal(raw: Record<string, unknown>, context: KnowledgeMainte
 
 export const MaintenanceSkill: BackgroundSkill<KnowledgeMaintenanceContext, KnowledgeMaintenanceProposal> = {
   recipe: 'maintenance-skill',
-  id: 'knowledge-maint', mode: 'background', autoRepairRounds: 0,
-  buildPrompt: ctx => [{ role: 'system', content: sysPrompt }, { role: 'user', content: buildUserPrompt(ctx) }],
-  parse: (extracted, _raw, ctx) => sanitizeProposal(extracted, ctx),
+  id: 'knowledge-maint', mode: 'background', autoRepairRounds: 1, maxTokens: 8192,
+  // Narrow the original projection so filtering cannot promote an unseen page or signal.
+  reducedRepair: { narrow: ctx => focusSnapshot(focusSnapshot(ctx), true), maxTokens: 4096 },
+  repairPrompt: (_text, reason) => reason + '请只处理最有依据的一项，最多给一个建议。无需行动时返回 shouldAct 为 false。',
+  buildPrompt: ctx => [
+    { role: 'system', content: sysPrompt },
+    { role: 'user', content: '请根据以下知识库快照判断是否需要维护，并输出完整 JSON。\n' + JSON.stringify(focusSnapshot(ctx)) },
+  ],
+  extractObject(text) {
+    // No balanced-subobject fallback: a complete child in an unfinished answer is not a verdict.
+    const body = /^`{3}(?:json)?\s*([\s\S]*?)\s*`{3}$/i.exec(text.trim())?.[1] ?? text;
+    let value: unknown;
+    try { value = JSON.parse(body); } catch { invalidProposal(); }
+    if (!isRecord(value)) invalidProposal();
+    return value;
+  },
+  parse: (extracted, _raw, ctx, phase) => sanitizeProposal(extracted, focusSnapshot(ctx), phase === 'repair'),
 };
 
 export async function proposeKnowledgeMaintenanceWithAgent(
@@ -191,6 +216,8 @@ export async function proposeKnowledgeMaintenanceWithAgent(
     const { output: proposal, usage } = await runBackgroundSkill(MaintenanceSkill, context, options);
     return { proposal, usage };
   } catch (error) {
+    if (error instanceof AgentError && error.cause instanceof TeachingError && error.cause.code === 'provider_configuration')
+      throw error.cause;
     throw mapAgentErrorToTeachingError(error);
   }
 }
