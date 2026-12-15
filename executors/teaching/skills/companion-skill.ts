@@ -684,7 +684,7 @@ export async function executeCompanionTurn<
   }
   const publishedFormalArtifact = workspace?.publishedFormalArtifact();
   const jitSlots = jit?.context.slots;
-  const noteDelivery = selectedNoteDelivery(jitSlots?.anchor);
+  const noteDelivery = selectedNoteDelivery(jitSlots?.anchor, jitSlots?.bridge?.note);
   // Hold selected-note replies until evidence and authorization have been checked at publication.
   const suppressDelta = Boolean(
     jitSlots?.anchor?.noteRead ||

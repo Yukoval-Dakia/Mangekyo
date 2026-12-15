@@ -124,7 +124,7 @@ export function fitSelectedNote(
 
 // A large workspace result is archived. Only its delivered head, tail and
 // explicitly opened ranges count. Track them by note offset for this turn only.
-export function selectedNoteDelivery(anchor: FirstTurnJitSlots['anchor']) {
+export function selectedNoteDelivery(anchor: FirstTurnJitSlots['anchor'], note?: JitEvidence) {
   const version = anchor?.version;
   if (!anchor?.noteRead || !version) return;
   const { ref, rev } = version;
@@ -132,6 +132,16 @@ export function selectedNoteDelivery(anchor: FirstTurnJitSlots['anchor']) {
   const archives = new Map<string, Archive>();
   const seen = new Map<number, string>();
   let total: number | undefined;
+
+  // fitSelectedNote sends a prefix. Workspace offsets count UTF-16 code units.
+  if (anchor.noteRead !== 'unopened' && note?.ref === ref && note.rev === rev) {
+    let offset = 0;
+    for (const char of note.text) {
+      seen.set(offset, char);
+      offset += char.length;
+    }
+    if (anchor.noteRead === 'complete') total = offset;
+  }
 
   function record(output: string, start: number, end: number) {
     const parsed = JSON.parse(output);
@@ -235,7 +245,7 @@ export function selectedNoteReply(
   reads: readonly { id: string; rev?: number; text: string; bodyComplete?: boolean }[],
   reply: string,
 ) {
-  const { anchor, bridge } = slots;
+  const { anchor } = slots;
   const version = anchor?.version;
   if (!version || !anchor.noteRead || anchor.noteRead === 'complete') return reply;
   const opened = reads.filter(read => read.id === version.ref && read.rev === version.rev);
@@ -245,7 +255,7 @@ export function selectedNoteReply(
   // With partial access, require a verbatim excerpt from this revision as well as its citation.
   const cited = extractCitedIds(reply);
   const quote = stripCitationsText(reply).trim().replace(/^>\s*/, '').replace(/^(?:“(.+)”|「(.+)」)$/, '$1$2');
-  const matched = bridge?.note?.text.includes(quote) || opened.some(read => read.text.includes(quote));
+  const matched = opened.some(read => read.text.includes(quote));
   return quote && matched && cited.length && cited.every(id => id === version.ref)
     ? '我只核对了所选笔记的部分正文。\n\n' + reply
     : '我只读到所选笔记的部分正文，无法核实答案。请将要核对的段落另存为短笔记，确认教学授权后从短笔记提问。';

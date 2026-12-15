@@ -170,7 +170,7 @@ export function assembleCompanionFeedback<TResult extends Record<string, unknown
   memoryId?: string | undefined;
   settings: Pick<ProviderSettings, 'model' | 'reasoningEffort'>;
 }) {
-  const anchor = p.jitAnchor?.version, note = p.jitBridge?.note, mistake = p.jitBridge?.oldMistake;
+  const anchor = p.jitAnchor?.version, mistake = p.jitBridge?.oldMistake;
   return {
     ...p.result,
     ...(p.generated
@@ -196,9 +196,7 @@ export function assembleCompanionFeedback<TResult extends Record<string, unknown
     evidenceIds: [] as string[],
     reads: [
       ...p.workspaceReads,
-      ...(note ? [{
-        id: note.ref, rev: note.rev, title: '所选笔记正文', text: note.text, truncated: p.jitAnchor?.noteRead === 'partial',
-      }] : anchor && !p.jitAnchor?.noteRead ? [{ id: anchor.ref, title: '首轮版本锚点', text: anchor.text }] : []),
+      ...(anchor && !p.jitAnchor?.noteRead ? [{ id: anchor.ref, title: '首轮版本锚点', text: anchor.text }] : []),
       ...(mistake ? [{ id: mistake.ref, title: '首轮同版旧错答', text: mistake.text }] : []),
       ...(p.attachment ? [{ id: p.attachment.id, title: p.attachment.title, text: p.attachment.text }] : []),
       ...(p.preference && p.memoryId ? [{ id: p.memoryId, title: '本人保存的同伴备忘', text: p.preference }] : []),
