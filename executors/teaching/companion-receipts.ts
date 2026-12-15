@@ -34,21 +34,22 @@ const normalize = (text: string) => text.replace(INLINE_CITE_ID_PATTERN, '').rep
 
 // Classroom chat cannot write a plan. Check the claimed action and its object
 // independently of word order (including 把… and a colon before the object).
-const calendarTime = /明[天日早晚]|后天|次日|隔天|课后|下(?:个?周|个?星期|个?月|次|节课)|(?:周|星期)[一二三四五六日天末]|[0-9一二三四五六七八九十]+[月日号]/u;
-const duration = /[0-9一二两三四五六七八九十几半]+(?:个?小时|天|周|个?星期|个?月|分钟)/u;
+const calendarTime = /明[天日早晚]|今晚|后天|次日|隔天|课后|下(?:个?周|个?星期|个?月|次|节课)|(?:周|星期)[一二三四五六日天末]|[0-9一二三四五六七八九十]{1,3}[月日号]/u;
+const duration = /[0-9一二两三四五六七八九十几半]{1,6}(?:个?小时|天|周|个?星期|个?月|分钟)/u;
 const relativeTime = new RegExp(`(?:再?过${duration.source}|${duration.source}(?:之|以)?后)`, 'u');
-const hasDate = (text: string) => calendarTime.test(text) || relativeTime.test(text);
-const practiceObject = /(?<![问主话])题|练习|复测|测验|训练|复习|变式|再练|换参/u;
+const later = /稍后|之后|改天|晚点|回头|等会儿?/u;
+const hasDate = (text: string) => calendarTime.test(text) || relativeTime.test(text) || later.test(text);
+const practiceObject = /(?<![问主话标课议专命])题(?!卡)|练习|复测|测验|训练|复习|变式|再练|换参/u;
 const planWrite = /(?:修改|调整|更改|更新|改写|锁定|加[入进]|排[入进]|放[入进]|列入|写入|纳入).{0,16}(?:计划|日程|课表)|(?:计划|日程|课表).{0,8}(?:已改|已更新|已调整)/u;
-const booking = /预约|(?<!大)约[在到好]|(?<!安)排[到入进好]|安排到|排期/u;
-const handoff = /[发送]给?你|给你(?:再|另|来|换|一|两|几|新|同类|变式|练习|题)|留给你|(?<![保预])留(?:一|两|几|道|题|练习)/u;
-const issuePractice = /安排|布置|推送|准备|提供|发送|发放|派发|送达|收到|(?:[发送换]|(?<![求算画得写推导列看指])出)[一两几新道个组份套题]|换参/u;
+const booking = /预约|约[到好]|(?<!安)排[到入进好]|安排[到在]|排期/u;
+const handoff = /[发送出]给?你|给你(?:再|另|来|换|发|送|一|两|几|新|同类|变式|练习|题)|留给你|(?<![保预])留(?:一|两|几|道|题|练习)/u;
+const issuePractice = /安排|布置|推送|准备|提供|发送|发放|派发|送达|收到|(?:[发送换]|(?<![求算画得写推导列看指])出)(?:[一两几新道个组份套题]|练习|习题|测验|复测|变式)|换参/u;
 
 const independentClause = /^(?:但是|不过|而是|如果|假如|请你|你可以|你能否|我?建议你)/u;
 
 // Remove time adjuncts for subject and predicate recognition only. Keep the
 // date on the original claim when deciding whether delivery is in the future.
-const timeAdjunct = new RegExp(`(?:在|到)?(?:${relativeTime.source}|${calendarTime.source})(?:早上|上午|下午|晚上|早晨|上课时)?`, 'gu');
+const timeAdjunct = new RegExp(`(?:在|到)?(?:${relativeTime.source}|${calendarTime.source}|${later.source})(?:早上|上午|下午|晚上|早晨|上课时)?`, 'gu');
 
 // Negation must govern a scheduling or delivery verb. An attribute of the
 // exercise (没有提示、不会太难) says nothing about whether it will be sent.
@@ -64,14 +65,17 @@ function claimsPracticeDelivery(text: string) {
   if (/^(?:你可以|你能否|请你|我?建议你|如果|假如)|[?？]$/u.test(clause) || refusedAction.test(clause)) return false;
 
   const confirmed = /已|成功|好了|加入了|安排了|约了|^(?:那就|就这样|说定了)/u.test(claim);
-  const instructor = /我(?!们)|系统|讲师|自动|[给为帮]你|会收到|将收到/u.test(claim);
-  if (!instructor && !confirmed) return false;
+  const instructor = /我(?!们)|^系统|讲师|自动|[给为帮发送出]你|会收到|将收到/u.test(clause);
+  const implicit = /^(?:安排[到在]|排到|预约|加[入进]|排[入进]|放[入进]|纳入)/u.test(claim);
+  if (!instructor && !confirmed && !implicit) return false;
   const dated = hasDate(claim);
   // A topic of instruction (how to edit a plan, discussing an exercise)
   // is not itself the object being scheduled or sent.
   const action = claim.replace(/(?:讲评?|讲解|点评|分析|解答|解释|演示|说明)(?:如何|怎样|怎么).*?(?=并|然后|同时|再给你|$)/gu, '');
-  if (planWrite.test(action)) return true;
-  if (booking.test(action) && (dated || practiceObject.test(action))) return true;
+  const exercise = practiceObject.test(action);
+  const learnerPlan = instructor || implicit || exercise || /学习计划|^(?:已|计划|日程|课表|那就)/u.test(action);
+  if (learnerPlan && planWrite.test(action)) return true;
+  if ((booking.test(action) || (exercise && /(?<!大)约在/u.test(action))) && (dated || exercise)) return true;
   if (!dated && !/后续的?(?:练习|复测|训练|习题)/u.test(claim)) return false;
 
   // “准备这道题的讲解” delivers an explanation, not an exercise.
@@ -95,7 +99,8 @@ function checkPracticeClause(masked: string, text: string) {
     if (handoff.test(heading) || issuePractice.test(heading)) {
       const lead = practiceText(masked.slice(0, boundary.index));
       const stem = practiceText(masked.slice(start));
-      return claimsPracticeDelivery(lead) || claimsPracticeDelivery(stem);
+      const newClaim = /我(?!们)|给你|自动|^已|^系统将/u.test(stem);
+      return claimsPracticeDelivery(lead) || (newClaim && claimsPracticeDelivery(stem));
     }
   }
   return claimsPracticeDelivery(text);
@@ -103,7 +108,7 @@ function checkPracticeClause(masked: string, text: string) {
 
 function dateIntro(text: string) {
   if (!hasDate(text)) return false;
-  const intro = text.replace(calendarTime, '').replace(relativeTime, '');
+  const intro = text.replace(timeAdjunct, '');
   return /^(?:我|系统|讲师)?(?:会|将|打算)?(?:在|到|等到)?(?:早上|上午|下午|晚上|早晨|上课时)?,$/u.test(intro);
 }
 
@@ -120,18 +125,21 @@ function continuesDelivery(left: string, right: string) {
 }
 
 function practiceClauses(sentence: string) {
-  const parts = sentence.split(/(?<=[，；;、\n])|(?<=,)(?!\d)|(?=但是|不过|而是)/u);
+  // Soft wraps within a predicate or its object are not clause boundaries.
+  const parts = sentence.split(/(?<=[，；;、])|(?<=,)(?!\d)|(?=但是|不过|而是)/u);
+  const lines = parts.flatMap(part => part.split(/(?<=\n)/u));
   const fragment = (part: string) => practiceText(part.replace(/[、\n]$/u, ','));
   const clauses: string[] = [];
-  for (let i = 0; i < parts.length; i++) {
-    let part = parts[i]!;
-    const next = parts[i + 1];
+  for (let i = 0; i < lines.length; i++) {
+    let part = lines[i]!;
+    const next = lines[i + 1];
     if (next && dateIntro(fragment(part)) && !independentClause.test(fragment(next))) {
       part += next;
       i++;
     }
     const previous = clauses.at(-1);
-    if (previous && continuesDelivery(fragment(previous), fragment(part))) {
+    const wrapped = previous?.endsWith('\n') && /(?:给你|[发送出]|准备|安排|[一两几][道份组套])\s*$/u.test(previous);
+    if (previous && (wrapped || continuesDelivery(fragment(previous), fragment(part)))) {
       clauses[clauses.length - 1] = previous + part;
     } else clauses.push(part);
   }
@@ -166,14 +174,39 @@ function checkPracticeSentence(sentence: string, original: string) {
   return output;
 }
 
+// A source offset, not the length of the corrected text. Punctuation inside
+// code cannot finish the surrounding sentence, even across provider frames.
+function completeEnd(message: string) {
+  let end = 0, offset = 0;
+  outsideCode(message, prose => {
+    for (const match of prose.matchAll(/[。！？!?]/gu)) end = offset + match.index + 1;
+    offset += prose.length;
+    return '';
+  }, code => {
+    offset += code.length;
+    return '';
+  });
+  return end;
+}
+
+// Keep the previous terminator as line context: four spaces after a sentence
+// on the same line must not turn its continuation into an indented code block.
+export function takePracticeSentences(tail: string, continued: boolean) {
+  const prefix = continued ? '。' : '';
+  const source = prefix + tail;
+  const end = completeEnd(source);
+  if (end <= prefix.length) return;
+  return { text: checkClassroomPractice(source.slice(0, end)).slice(prefix.length), consumed: end - prefix.length };
+}
+
 // Mask inline code at its UTF-16 offsets so punctuation inside an example
 // cannot end a sentence, but prose on both sides still describes one action.
-export function checkClassroomPractice(message: string, partial = false) {
+export function checkClassroomPractice(message: string, partial = false): string {
+  if (partial) message = message.slice(0, completeEnd(message));
   let offset = 0, masked = '';
-  function flush(incomplete: boolean) {
+  function flush() {
     const sentences = masked.split(/(?<=[。！？!?])/u);
     masked = '';
-    if (incomplete) sentences.pop();
     return sentences.map(sentence => {
       const body = sentence.trimEnd();
       const original = message.slice(offset, offset + body.length);
@@ -181,9 +214,9 @@ export function checkClassroomPractice(message: string, partial = false) {
       return checkPracticeSentence(body, original) + sentence.slice(body.length);
     }).join('');
   }
-  const checked = outsideCode(message, (prose, last) => {
+  return outsideCode(message, (prose, last) => {
     masked += prose;
-    return last ? flush(partial) : '';
+    return last ? flush() : '';
   }, code => {
     const start = offset + masked.length;
     const lineStart = start === 0 || message[start - 1] === '\n';
@@ -192,13 +225,10 @@ export function checkClassroomPractice(message: string, partial = false) {
       return '';
     }
     // A block is independent of the sentences before and after it.
-    const before = flush(false);
+    const before = flush();
     offset += code.length;
     return before + code;
   });
-  // The provider's final reply is trimmed. Keep trailing whitespace pending
-  // until the next chunk confirms it is internal to the example.
-  return partial ? checked.trimEnd() : checked;
 }
 
 const prefixes = new Set([...labels.keys()].flatMap(label => Array.from(label, (_, i) => label.slice(0, i + 1))));

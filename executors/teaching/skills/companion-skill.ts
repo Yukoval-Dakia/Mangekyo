@@ -13,7 +13,7 @@ import {
   type CompanionMemoryHandle, type CompanionMemoryPacket, type CompanionMessage, type CompanionTurnHandle,
   type CompanionTurnOptions, type PreparedPythonAttempts, type StudyAgentOptions,
 } from '../companion-tools.ts';
-import { checkClassroomPractice, checkCompanionReceipts, pendingCompanionReceipt } from '../companion-receipts.ts';
+import { checkClassroomPractice, checkCompanionReceipts, pendingCompanionReceipt, takePracticeSentences } from '../companion-receipts.ts';
 import { evaluateCrisisSupport, type CarePauseSignal } from '../crisis-support.ts';
 import { selectedNoteDelivery, selectedNoteReply, type FirstTurnJitContext } from '../first-turn-jit.ts';
 import type { TeachingActivity, TeachingDependencies } from '../index.ts';
@@ -388,7 +388,7 @@ export async function runCompanionTurn(
   const { messages: turnMsgs, useMkx, stopQuestions, craft } =
     planCompanionTurn(question, publicHistory, material, dependencies, prepare, preference);
   // Never publish an unverified acknowledgement before the write receipt arrives.
-  let pending = '', released = 0;
+  let pending = '', released = 0, nextScan = 0;
   const result = await runCompanionAgent(turnMsgs, {
     ...dependencies, useMkx, stopQuestions, craft, discoverTools: true,
     learnerMessages: [...publicHistory.filter(m => m.role === 'user').map(m => m.content), question],
@@ -399,12 +399,22 @@ export async function runCompanionTurn(
     ...(dependencies.onTextDelta && { async onTextDelta(delta: string) {
       pending += delta;
       if (dependencies.classroomChat) {
-        if (!/[。！？!?]/u.test(delta)) return;
-        const checked = checkClassroomPractice(pending, true);
-        if (checked.length > released && !pendingCompanionReceipt(checked)) {
-          await dependencies.onTextDelta?.(checked.slice(released));
-          released = checked.length;
+        if (pending.length < nextScan || !/[。！？!?]/u.test(delta)) return;
+        const batch = takePracticeSentences(pending, released > 0);
+        if (!batch) {
+          // Punctuation in a long open code span cannot release any prose.
+          // Bound repeated scans of that span until more input arrives.
+          nextScan = pending.length >= 512 ? pending.length * 2 : 0;
+          return;
         }
+        if (pendingCompanionReceipt(batch.text)) {
+          nextScan = Infinity;
+          return;
+        }
+        pending = pending.slice(batch.consumed);
+        nextScan = 0;
+        released += batch.text.length;
+        await dependencies.onTextDelta?.(batch.text);
         return;
       }
       if (pendingCompanionReceipt(pending)) return;
