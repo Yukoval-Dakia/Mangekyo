@@ -74,7 +74,7 @@ import { applyWidenedBasisEpochs, resolveWithWidenedBasis } from '@mangekyo/modu
 import { independentArithmeticV1, openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import {
-  assetBlockText, assetBodyReference, assetType, parseAsset, questionPrompt, type Asset,
+  assetBlockText, assetBodyReference, assetType, isPurposeWidenedContinuation, parseAsset, questionPrompt, type Asset,
 } from '@mangekyo/module-content/views/asset-contract';
 import {
   KnowledgeEdgeBasisError,
@@ -220,8 +220,15 @@ function sourceTraversal(
 
   // 选词重读获准的原文。只有每一版都只改用途，才能沿用旧材料依据。
   async function matchesBasis(source: FactSnapshot, { rev, epoch }: { rev: Revision; epoch: string }) {
-    if (!vocabulary || !vocabularyMaterial(source.type)) return source.ref.rev === rev && source.accessEpoch === epoch;
+    const exact = source.ref.rev === rev && source.accessEpoch === epoch;
+    if (!vocabulary) return exact;
     const id = source.ref.id;
+    if (!vocabularyMaterial(source.type)) {
+      if (exact) return true;
+      // 非材料依据沿用教材的逐版扩权规则。曾收窄用途的旧见证不能复用。
+      const pinned = source.ref.rev === rev ? source : await reader.fact(id, { mode: 'pinned', rev });
+      return Boolean(await isPurposeWidenedContinuation(reader, pinned, epoch));
+    }
     const current = await reader.fact(id, { mode: 'following' });
     if (current.ref.rev === rev && current.accessEpoch === epoch) return true;
     const steps = current.ref.rev - rev;
