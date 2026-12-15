@@ -34,10 +34,9 @@ import { assertionSupport } from './assertion-evidence.ts';
 import { activeClaimSupport, matchesRef, openFactWith } from './claim-evidence.ts';
 import { purpose as teachingPurpose, studioLearner, toWitness, ulidExact, purposeReader } from '../core/identity.ts';
 import { purposeAllows, trySync } from '../core/read-support.ts';
-import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { companionOriginalTypes, companionProfile, readCompanionInventory, type TrackGrade } from './companion-inventory.ts';
 import { AssetBasisError, assetType, checkQuestionTeachingSources, questionAsset } from '@mangekyo/module-content/views/asset-contract';
-import { inspectQuestion, questionConceptIndex } from './iqdb-read.ts';
+import { inspectQuestion, questionBankSnapshot } from './iqdb-read.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import { readShadowEvidence, shadowCarePaused, shadowContextBasis } from './shadow-observations.ts';
 import { openWorkbookQuestionSources, type WorkspaceSourceRecipient } from './source-read.ts';
@@ -676,8 +675,8 @@ export async function loadAuthoringBasis(
   const anchorIds = [...new Set([...(input.conceptId ? [input.conceptId] : []), ...(input.conceptIds ?? [])])];
   const heldFactIds = await listMemoryHolds(tx);
   const learningAsOfMs = Date.now();
-  const [{ snap, snapshots }, assembledContext, { items: crystals }, craft] = await Promise.all([
-    loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'teaching', maySend, learningAsOfMs, excludedIds: heldFactIds }),
+  const [{ snap, snapshots, conceptsFor }, assembledContext, { items: crystals }, craft] = await Promise.all([
+    questionBankSnapshot(tx, { purpose: 'teaching', maySend, learningAsOfMs }, heldFactIds),
     assembleTeachingContext(tx, input.surface ?? 'copilot', maySend, { ...(input.topic ? { query: input.topic } : {}), anchorIds }),
     readMisconceptions(tx, maySend, anchorIds),
     input.includeCraftPlaybooks
@@ -692,14 +691,13 @@ export async function loadAuthoringBasis(
   const witnessIds = new Set(context.witnessFactIds);
   const candidateQuestions: AuthoringCandidateQuestion[] = [];
   if ((input.mode === 'full' || input.mode === 'cheatsheet') && context.conceptIds.length) {
-    const conceptsFor = questionConceptIndex(snap, heldFactIds);
     const read = purposeReader(tx, fact => !heldFactIds.has(fact.ref.id) && maySend(fact));
     for (const [questionId, fact] of snapshots) {
       if (fact.type !== assetType || heldFactIds.has(questionId) || asRec(fact.value).kind !== 'question') continue;
       const asset = trySync(() => questionAsset(fact.value));
       if (!asset) continue;
       // 题目已入库时，考查关系可能仍在待审。只补充题版直接引用的当前概念。
-      const linked = new Set(conceptsFor(questionId, asset));
+      const linked = new Set(conceptsFor(questionId));
       for (const source of asset.basis ?? []) {
         if (snapshots.get(source.id)?.ref.rev === source.rev) linked.add(source.id);
       }
