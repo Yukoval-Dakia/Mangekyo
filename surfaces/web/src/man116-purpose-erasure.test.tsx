@@ -194,6 +194,56 @@ const intakeReplies = (): void => {
   };
 };
 
+it('MAN-417 解封冲突重读父子、保留提示，过期或错件的回读不能恢复追加操作', async () => {
+  const changed = vi.fn();
+  const original = { id: MATERIAL, title: '【考后封存】fixture', revision: 1, materialRev: 1, teaching: false,
+    needsVision: false, purposePreset: 'save_only', original: { mediaType: 'image/png', size: 23, name: 'test.png' },
+    text: 'abc', extraction: { status: 'ok', method: 'utf8', warnings: [] } };
+  const enabled = { ...original, revision: 3, materialRev: 2, teaching: true, purposePreset: 'learning', backgroundResearch: 'allowed' };
+  let current = original;
+  reply = url => json(url.endsWith(MATERIAL) ? current : {}, url.endsWith('/enable-learning') ? 409 : 200);
+  const view = await mountComponent(<MaterialOriginal id={MATERIAL} changed={changed} previewText="abc" />);
+  const append = () => view.container.querySelector<HTMLButtonElement>('.intake-page-meta button');
+  try {
+    await clickElement(view.container.querySelector('.intake-retry-vision button')!);
+    current = enabled;
+    await clickElement(document.querySelector('.intake-consent .primary-button')!);
+    expect(changed).toHaveBeenCalledTimes(2);
+    expect(document.querySelector('.intake-consent')).toBeNull();
+    expect(view.container.querySelector('[role="alert"]')).toBeTruthy();
+    expect(view.container.querySelector<HTMLInputElement>('.intake-research input')?.checked).toBe(true);
+    for (current of [{ ...enabled, id: 'other' }, { ...enabled, materialRev: 1 }, original, enabled]) {
+      await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key: 'mangekyo:access-changed' })); });
+      expect(append()?.disabled).toBe(current !== enabled);
+    }
+    expect(fetchLog.filter(r => r.url.endsWith('/enable-learning'))).toHaveLength(1);
+    await clickElement(view.container.querySelector('.intake-correction-toggle')!);
+    const draft = view.container.querySelector('textarea')!;
+    await setInputValue(draft, 'local-draft');
+    current = { ...enabled, revision: 4, text: 'other-edit' };
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    const save = view.container.querySelector<HTMLButtonElement>('.intake-correction .primary-button')!;
+    expect(save.disabled).toBe(true);
+    await clickElement(view.container.querySelector('.intake-correction [role="alert"] button')!);
+    expect(fetchLog.some(r => r.url.endsWith('/correction'))).toBe(false);
+    await clickElement(save);
+    const posts = fetchLog.filter(r => r.url.endsWith('/correction'));
+    expect(posts.map(r => JSON.parse(String(r.init?.body)))).toMatchObject([{ expectedRev: 4, text: 'local-draft' }]);
+    const picker = view.container.querySelector<HTMLInputElement>('.intake-page-meta input')!;
+    Object.defineProperty(picker, 'files', { value: [new File(['a'], 'x.png')] });
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      picker.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(fetchLog.some(r => r.url.endsWith('/pages'))).toBe(false);
+    expect(view.container.querySelector('.intake-page-meta [role="status"]')).toBeTruthy();
+    reply = () => json({}, 404);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(view.container.querySelector('a[download]')).toBeNull();
+    expect(view.container.querySelector('[role="status"] button')).toBeTruthy();
+  } finally { await view.unmount(); }
+});
+
 it('MAN-406 批注撤权和删除成功才通知授权订阅者，不触发删除水位', async () => {
   const item = { annotationId: 'private-note', ref: 'source', kind: 'note', quote: 'fixture', factRev: 1, teaching: true };
   let failed = true;

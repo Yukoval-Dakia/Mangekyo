@@ -11,7 +11,9 @@ type ConsentAction =
   | { retry?: false; onConfirm: (choice: UnsealChoice) => void; onView: () => void };
 
 type ConsentMaterial = Pick<IntakeMetadata, 'materialRev' | 'title' | 'original' | 'originals' | 'needsVision'>;
-export function IntakeLearningConsent(props: ConsentAction & { material: ConsentMaterial; busy: boolean }) {
+export function IntakeLearningConsent(props: ConsentAction & {
+  material: ConsentMaterial; busy: boolean; onRecheck?: () => void; notice?: string;
+}) {
   const { material, busy } = props;
   const retry = props.retry;
   const page = retry ? props.page : undefined;
@@ -29,11 +31,15 @@ export function IntakeLearningConsent(props: ConsentAction & { material: Consent
     }, () => { if (!controller.signal.aborted) setVision(null); });
     return () => controller.abort();
   }, [open, scan]);
-  const close = () => {
+  const reset = () => {
     setOpen(false);
     setSend(false);
     setResearch(false);
     setVision(undefined);
+  };
+  const close = () => {
+    reset();
+    props.onRecheck?.();
   };
   const submit = () => {
     if (props.retry) {
@@ -42,17 +48,22 @@ export function IntakeLearningConsent(props: ConsentAction & { material: Consent
     } else {
       props.onConfirm({ backgroundResearch: research, ...(vision && { visionConsent: vision.visionConsent }) });
     }
-    close();
+    reset();
   };
   const ready = material.materialRev !== undefined && scan !== undefined && (!scan || (vision && (!vision.visionOcr || send)));
   return (
     <div className="intake-retry-vision">
-      {!retry && <p className="field-help">仍在封存。你可以随时自己回看或下载原件，复盘前再选择用途。</p>}
-      <button type="button" className="tonal-button" disabled={busy} onClick={() => setOpen(true)}>
-        {busy ? '正在更新…' : page ? `重试第 ${page} 页` : retry ? '重新识别' : '查看解封选项'}
+      {!retry && !props.notice && <p className="field-help">尚未开放教学。回看或下载原件不会改变用途。</p>}
+      <button type="button" className="tonal-button" disabled={busy} onClick={() => { props.onRecheck?.(); setOpen(true); }}>
+        {busy && !props.notice ? '正在更新…' : page ? `重试第 ${page} 页` : retry ? '重新识别' : '查看解封选项'}
       </button>
       <ModalDialog open={open} onClose={close} title={retry ? '重新识别前，核对接收方' : '解封后，谁可以使用？'}>
         <div className="intake-consent">
+          {props.notice && <div role="status">
+            {props.notice}
+            <button type="button" className="text-button" onClick={props.onRecheck}>重新核实</button>
+            <a href="/me?section=privacy">管理授权</a>
+          </div>}
           <div><strong>{material.title}</strong><p>{files.join('、')}</p></div>
           {retry ? <p>{page ? `重试第 ${page} 页` : '重新识别未成功的页面'}，不改变教学或后台教研权限。</p>
             : <p>允许教学后，同伴和课堂可用这份原件、交入文档及其中的原文、识别或更正文字，帮你讲解和复盘。你仍可自己回看。</p>}
@@ -75,7 +86,7 @@ export function IntakeLearningConsent(props: ConsentAction & { material: Consent
             {!props.retry && <button type="button" className="tonal-button" onClick={() => {
               close();
               props.onView();
-            }}>仅本人查看</button>}
+            }}>查看原文（不更改用途）</button>}
             <button type="button" className="primary-button" disabled={!ready || busy} onClick={submit}>
               {retry ? '确认重新识别' : research ? '允许教学和教研并解封' : '仅允许教学并解封'}
             </button>

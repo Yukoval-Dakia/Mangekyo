@@ -392,6 +392,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 - **随处交入（MAN-81）**　第 4 项由 `runtime/host/core/intake-link.ts` 保存公开链接原件，读取沿用知识层显式授权入口。
   第 7 项由 `surfaces/web/src/ui/UnifiedCaptureSheet.tsx` 统一全局、材料与交入页。
 - **封存件解封（MAN-408）**　第 4 项由 `surfaces/web/src/{intake,IntakeLearningConsent}.tsx` 展示原件与用途。
+  MAN-417 的原件详情与材料列表复用第 3 项 `surfaces/web/src/deletion-watermark.ts` 的同源失效通知。
+  用途变更、恢复前台和进出选择框时重读，按原件身份、原件与文档修订核验。通知不携带正文或用途，冲突后不得自动重放。
   `runtime/host/core/{intake,intake-vision}.ts` 校验识别接收方与授权代次，排队后不改投其他模型。
   `modules/capture/commands/{enable-intake-learning,set-intake-research}.ts` 核对版本，教学覆盖原件和文档，可选后台教研只授权文档。
   `modules/capture/commands/{intake-vision-retry,intake-append-pages}.ts` 核对封存件版本，整份或逐页重试须重新确认接收方，新增页和缺少确认的旧任务仅在本地尝试识别。

@@ -142,14 +142,15 @@ it('仅保存链接详情页支持改为学习使用并刷新状态后读取链�
     return json({});
   });
   const linkMat = { id, title: '课堂链接', text: address, kind: 'url' as const, revision: 1, learningUse: false };
-  view = await mountComponent(<SavedMaterial id={id} library={{ data: { materials: [linkMat], goal: null }, error: false, reload }} />);
-  await flushMicrotasks();
+  const renderLink = (material = linkMat) =>
+    <SavedMaterial id={id} library={{ data: { materials: [material], goal: null }, error: false, reload }} />;
+  view = await mountComponent(renderLink());
   expect(view.container.textContent).toContain('仅保存地址，未读取网页。');
   await clickElement(button('改为学习使用'));
-  await flushMicrotasks();
+  await view.rerender(renderLink({ ...linkMat, revision: 2, learningUse: true }));
   expect(calls.find(c => c.url === `/api/materials/${id}/enable-learning`)?.body).toBe(JSON.stringify({ expectedRev: 1 }));
   expect(reload).toHaveBeenCalled();
-  expect(view.container.textContent).toContain('已改为学习使用，现在可以按需读取链接。');
+  expect(view.container.querySelector('section > [role="status"].reading-plain-text')).toBeTruthy();
   await clickElement(button('读取链接'));
   await flushMicrotasks();
   expect(calls.some(c => c.url === `/api/materials/${id}/public-link`)).toBe(true);
@@ -161,8 +162,7 @@ it('仅保存链接详情页支持改为学习使用并刷新状态后读取链�
     if (url === `/api/materials/${id}`) return json({ ...saved, kind: 'url', text: address, purposePreset: 'turn_only' });
     return json({});
   });
-  view = await mountComponent(<SavedMaterial id={id} library={{ data: { materials: [linkMat], goal: null }, error: false, reload }} />);
-  await flushMicrotasks();
+  view = await mountComponent(renderLink());
   expect(view.container.textContent).toContain('仅本轮对话可用，未读取网页。');
   expect(button('改为学习使用')).toBeUndefined();
 });
