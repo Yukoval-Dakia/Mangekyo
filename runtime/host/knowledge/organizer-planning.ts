@@ -51,6 +51,7 @@ import type { todaySettings } from '../core/activity-requests.ts';
 import { readSavedWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import type { openStudioEndpointHost } from '../core/endpoint-kit.ts';
 import { intakeIdFor, purpose } from '../core/identity.ts';
+import { permittedMaterialIds } from '../core/learning-materials.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import { loadRecordFlowSnapshot } from '../core/record-flow.ts';
 import { interactiveCheck, interactiveCheckType } from '@mangekyo/module-activity/views/interactive-check';
@@ -181,7 +182,6 @@ export function openPlanningDay(
   const rollingDays = new Map<string, ReturnType<typeof emptyRollingLoadDay>>();
   const lastCompletedByTrack: Parameters<typeof collectTrackCompletionFromFact>[0] = {};
   let latestActivityAt: string | undefined;
-  let texts = '';
   const firstIntake = new Map<string, IntakeDocument | null>();
 
   function rollingDay(key: string) {
@@ -277,9 +277,6 @@ export function openPlanningDay(
         }
         case materialType:
           materials.set(id, fact);
-          if (!paused && canAnalyze(id) && texts.length < 2000) {
-            texts += tryOr(() => `\n${textMaterial(fact.value).text.slice(0, 2000)}`) ?? '';
-          }
           break;
         case intakeFactType: {
           const { materialId, examReturn } = fact.value as Pick<IntakeDocument, 'materialId' | 'examReturn'>;
@@ -393,13 +390,14 @@ export function openPlanningDay(
     const storageRead = host.read(tx, storagePurpose);
     const teaching = host.read(tx, purpose);
     const study = workbookStudyReaders(tx, storageRead, teaching);
-    const [captures, vocab, words, assessments, visibleIntakePapers] = await Promise.all([
+    const [captures, vocab, words, assessments, visibleIntakePapers, permitted] = await Promise.all([
       capturedPaperPlanning(pendingFacts, read, held, flowSnap.neighborsById),
       nextVocabRehearsal(tx, teaching, day),
       readVocabSchedules(tx, restSettings.now).then(({ schedules }) =>
         readVocabPracticeWords(tx, study, storageRead, study.answer, day, schedules)),
       allAssessments(tx),
       visibleIntakeRepractice(pendingFacts, read),
+      permittedMaterialIds(tx, flowSnap.factsById.values(), Date.parse(restSettings.now), held),
     ]);
     if (!offline) {
       const canTeachFact = async (fact: FactSnapshot) =>
@@ -532,8 +530,9 @@ export function openPlanningDay(
     });
     const freshSources = captures.freshSources.map(source => {
       const material = materials.get(source.id);
-      if (!material || !teachingConcept(flowSnap, source.id)) return source;
+      if (!material || !permitted.has(source.id)) return source;
       const doc = firstIntake.get(source.id);
+      if (doc === null) return source;
       const text = doc?.extraction.text?.trim() || textMaterial(material.value).text;
       const pages = doc?.extraction.pageExtractions?.filter(page => page.text.trim())
         .map(page => ({ page: page.page, text: page.text })) ?? [];
@@ -545,7 +544,11 @@ export function openPlanningDay(
       }, cutSignals));
       return cut.status === 'not_applicable' ? source : { ...source, firstCut: cut };
     });
-    let stems = '';
+    let texts = '', stems = '';
+    for (const [id, material] of materials) {
+      if (texts.length >= 2000) break;
+      if (permitted.has(id)) texts += tryOr(() => `\n${textMaterial(material.value).text.slice(0, 2000)}`) ?? '';
+    }
     if (words.length >= 3) for (const fact of paperById.values()) {
       if (stems.length >= 2000) break;
       if (isTeaching(fact)) stems += await vocabularyPaperStems(tx, fact.value, maySend);

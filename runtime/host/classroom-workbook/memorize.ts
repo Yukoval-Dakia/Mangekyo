@@ -37,6 +37,8 @@ import { computeFireCredit } from '@mangekyo/module-plan/views/fire-credit';
 import { assessScheduleBacklog, composeMemorizeSession } from '@mangekyo/module-plan/views/vocab-deck-practice';
 import { todaySettings } from '../core/activity-requests.ts';
 import * as hc from '../core/index.ts';
+import { permittedMaterialIds } from '../core/learning-materials.ts';
+import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { readVocabSchedules } from '../knowledge/organizer.ts';
 import { vocabularyPaperStems } from '../knowledge/source-read.ts';
 import { purgeTtsCache } from '../core/tts-cache.ts';
@@ -69,6 +71,7 @@ const limitOf = (value: string | null, fallback: number) => {
 };
 
 async function extractMemorizeFlowContext(tx: ReadTransaction, snap: FlowGraphSnapshot, today: boolean) {
+  const permitted = today && await permittedMaterialIds(tx, snap.factsById.values(), Date.now(), await listMemoryHolds(tx));
   const conceptTitles = new Map<string, string>();
   const attemptPaperIds = new Map<string, string>();
   const latestByPaperItem = new Map<string, { attemptId: string; itemId: string; submittedAt: string; pending: boolean }>();
@@ -94,8 +97,8 @@ async function extractMemorizeFlowContext(tx: ReadTransaction, snap: FlowGraphSn
       indexAttempt(id, data);
       continue;
     }
-    if (!today) continue;
-    if (fact.type === 'activity.textMaterial' && texts.length < 2000) {
+    if (!permitted) continue;
+    if (fact.type === 'activity.textMaterial' && permitted.has(id) && texts.length < 2000) {
       const body = str(data.text);
       if (body) texts += `\n${body.slice(0, 2000)}`;
     } else if (fact.type === 'activity.workbookPaper' && stems.length < 2000) {

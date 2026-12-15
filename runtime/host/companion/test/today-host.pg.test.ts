@@ -6,6 +6,7 @@ import { factId } from '../../../../kernel/src/declarations/ids.ts';
 import { workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
 import { captureMaterial } from '@mangekyo/module-capture/views/intake-document';
 import { materialType } from '@mangekyo/module-content/views/text-material';
+import { vocabDeckChunkId, vocabDeckChunkType, vocabDeckType } from '@mangekyo/module-content/views/vocab-deck';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { workbookAppealGradeType } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { openIntake } from '../../core/intake.ts';
@@ -14,6 +15,7 @@ import * as identity from '../../core/identity.ts';
 import { loadedDeriver, stableId, studioLearner } from '../../core/identity.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
+import { openMemorize } from '../../classroom-workbook/memorize.ts';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import { displayPaperItems, mutateFactAccess, seedRubricAssessment, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 import { startStudioHttp, studioJsonApi, uploadForm } from './fixtures/studio-http.ts';
@@ -200,6 +202,54 @@ studioPgTest('MAN-379/407 今天只归因本次返卷中当前获准、已判定
     await submit('ambiguous', { a: '3' });
     await organizer.rule({ requestId: 'exam-379-2', expectedRev: null, data: { kind: 'exam', date: '2027-01-03', title: '加试', scope, weights: [] } });
     expect((await today()).examLossAttribution).toBeUndefined();
+  } finally { await close(); config.close(); }
+});
+
+studioPgTest('MAN-446 配对交入双端获准才影响今天选词、实际背诵与首切', async db => {
+  const [activity, plan, capture, content] = await loadStudioTestModules('activity', 'plan', 'capture', 'content');
+  const organizer = openOrganizer(db, activity, plan, hooks);
+  const config = openStudioTestConfig('man446-', {}, { intake: true });
+  const intake = openIntake(db, capture, content);
+  const { origin, close } = await startStudioHttp(db, { organizer, intake, routePacks: [openMemorize(db, hooks).routes] });
+  const deckId = stableId('deck'), hold = stableId('hold'), grant = ['storage', 'teaching'];
+  const words = ['red', 'blue', 'green', 'black', 'white', 'pink', 'yellow', 'purple', 'silver', 'bronze'];
+  const read = async () => {
+    const { items } = await organizer.today(localTzParams());
+    const vocab = items.find(i => i.candidate.id.startsWith('vocab-deck:'))!.candidate;
+    const { body } = await studioJsonApi<{ cards: { key: string }[] }>(origin)('GET', '/api/memorize/session?plan=today');
+    expect(body.cards, JSON.stringify(body)).toBeDefined();
+    expect(body.cards.map(c => c.key)).toEqual(vocab.evidence);
+    return { keys: vocab.evidence, hits: parseInt(vocab.reason, 10), cut: items.some(i => i.candidate.firstCut) };
+  };
+  try {
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      const entries = words.map(head => ({ head, lang: 'en', gloss: head, mediaKeys: [], tags: [] }));
+      await seedStudioFact(tx, tick, deckId, vocabDeckType, { title: '词书', lang: 'en', enabled: true,
+        entryCount: entries.length, mediaCount: 0, mediaManifest: [], importedAt: yesterday() }, ['storage']);
+      await seedStudioFact(tx, tick, vocabDeckChunkId(deckId, 0), vocabDeckChunkType, { deckId, entries, index: 0 }, ['storage']);
+      await seedStudioFact(tx, tick, stableId('independent'), materialType, { title: '笔记', text: 'silver' }, grant);
+    }));
+    const control = await read();
+    expect(control).toEqual({ keys: ['silver', ...words.slice(0, 7)], hits: 1, cut: false });
+    const text = 'bronze ' + '一段独立阅读材料。'.repeat(180);
+    const saved = await intake.capture({ requestId: 'man446-intake', deletionWatermark: '0', purposePreset: 'learning',
+      title: '文档', filename: 'read.txt', bytes: Buffer.from(text) });
+    if (!('id' in saved)) throw Error();
+    const doc = identity.intakeIdFor(factId(saved.id));
+    const both = await read();
+    expect(both).toEqual({ keys: ['silver', 'bronze', ...words.slice(0, 6)], hits: 2, cut: true });
+    for (const id of [doc, saved.id]) {
+      await mutateFactAccess(db, id, { purpose: ['storage'], bumpEpoch: true });
+      expect(await read()).toEqual(control);
+      expect(await (await fetch(origin + '/api/materials/' + saved.id + '/original')).text()).toBe(text);
+      await mutateFactAccess(db, id, { purpose: grant, bumpEpoch: true });
+      expect(await read()).toEqual(both);
+    }
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+      seedStudioFact(tx, tick, hold, 'companion.memoryHold', { target: doc, held: true }, ['storage'])));
+    expect(await read()).toEqual(control);
+    await mutateFactAccess(db, [hold, doc], { retract: true });
+    expect(await read()).toEqual(control);
   } finally { await close(); config.close(); }
 });
 
