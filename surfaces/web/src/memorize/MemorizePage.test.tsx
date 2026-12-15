@@ -7,7 +7,7 @@ import { ApiError } from '../api';
 import { latestKey } from '../deletion-watermark';
 import { notifyQueueChanged, readGuardedValue, subscribeQueueChanged, transactStore, withClientLock, writeGuardedValue } from '../offline/client-store';
 import { reportEncounter } from '../offline/encounter-receipts';
-import { clozeChunks, clozeMatches, memorizeSessionSnapshotKey, reconcilePendingTask, resolveTask } from './session-model';
+import { clozeChunks, clozeMatches, maskedRecognitionExample, memorizeSessionSnapshotKey, reconcilePendingTask, resolveTask } from './session-model';
 import * as api from './api';
 import { MemorizePage } from './MemorizePage';
 
@@ -25,6 +25,10 @@ it('MAN-484 按完整目标遮住每处答案，保留其余原文和实际词�
     const { cloze } = resolveTask({ ...card, head, example });
     expect(cloze?.segments.map(s => s.blank ? '_' : s.text).join('')).toBe(masked);
     expect(cloze?.segments.map(s => s.text).join('')).toBe(example);
+  }
+  for (const [head, form] of [['use', 'used'], ['create', 'CREATES'], ['run', 'running'], ['see', 'seeing']] as const) {
+    const segments = maskedRecognitionExample({ ...card, head, example: `Diffusion: ${form}, ${head}.` });
+    expect(segments.map(s => s.blank ? '_' : s.text).join('')).toBe('Diffusion: _, _.');
   }
   const example = 'It took up glucose.';
   const explicit = { ...card, example, cloze: { target: 'took' } };

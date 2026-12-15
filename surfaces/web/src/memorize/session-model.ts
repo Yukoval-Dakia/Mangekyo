@@ -168,7 +168,7 @@ export type Cloze = { readonly target: string; readonly segments: readonly { rea
 
 export function resolveCloze(card: Pick<SessionCard, 'head' | 'cloze' | 'example'>): Cloze | undefined {
   const target = (card.cloze?.target ?? card.head).trim();
-  const segments = clozeSegments(card.example ?? '', target);
+  const segments = sentenceSegments(card.example ?? '', target);
   if (!segments.some(s => s.blank) || !segments.some(s => !s.blank && /[\p{L}\p{N}]/u.test(s.text))) return;
   return { target, segments };
 }
@@ -187,13 +187,12 @@ export function clozeChunks(card: SessionCard, { target, segments }: Cloze): rea
 }
 
 // 汉字之间无需空格。其余词边界排除相邻字母、组合标记、数字和下划线。
-function clozeSegments(example: string, target: string) {
+function sentenceSegments(example: string, target: string, targetPattern = literalTarget) {
   if (!/[\p{L}\p{N}]/u.test(target)) return [{ blank: false, text: example }];
   const word = String.raw`(?!\p{Script=Han})[\p{L}\p{M}\p{N}_]`;
   const left = /^\p{Script=Han}/u.test(target) ? '' : `(?<!${word})`;
   const right = /\p{Script=Han}$/u.test(target) ? '' : `(?!${word})`;
-  const literal = target.split(/\s+/).map(escapeRe).join('\\s+');
-  const pattern = new RegExp(`${left}${literal}${right}`, 'giu');
+  const pattern = new RegExp(`${left}${targetPattern(target)}${right}`, 'giu');
   const segments = [];
   let start = 0;
   for (const match of example.matchAll(pattern)) {
@@ -228,27 +227,31 @@ export function summarizeSessionProgress(
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+const literalTarget = (target: string) => target.split(/\s+/).map(escapeRe).join('\\s+');
+
+// 识别题的释义和例句同时遮住常见词形。填空只接受题目明确指定的完整目标。
+function recognitionTarget(head: string) {
+  if (!/^[a-z][a-z'-]+$/i.test(head)) return literalTarget(head);
+  const word = escapeRe(head);
+  const base = escapeRe(head.slice(0, -1));
+  if (head.length >= 3 && /e$/i.test(head)) return `${base}(?:e|es|ed|e?ing|e?ly|ers?|est)`;
+  if (head.length >= 3 && /[^aeiou]y$/i.test(head)) return `${base}(?:y|ies|ied|ying|ily|ier|iest)`;
+  const doubled = /[aeiou][b-df-hj-np-tv-z]$/i.test(head) ? `${head.slice(-1)}?` : '';
+  return `${word}(?:s|es|ly|${doubled}(?:ed|ing|er|est))?`;
+}
+
 export function maskRecognitionGloss(card: Pick<SessionCard, 'head' | 'gloss' | 'lang'>): string {
   const head = card.head.trim();
   if (!card.gloss || !head) return card.gloss;
   if (card.lang === 'zh' || /\p{Script=Han}/u.test(head)) {
     return head.length >= 2 ? card.gloss.replaceAll(head, '____') : card.gloss;
   }
-  const tokens = head.split(/\s+/).filter(Boolean);
-  if (tokens.length === 1 && /^[A-Za-z][A-Za-z'-]{1,}$/.test(head)) {
-    const stem = head.length >= 4 && head.endsWith('e')
-      ? `${escapeRe(head.slice(0, -1))}(?:e|es|ed|ing|ly|r|rs)?`
-      : head.length >= 4 && head.endsWith('y')
-        ? `${escapeRe(head.slice(0, -1))}(?:y|ies|ied|ying|ily)?`
-        : `${escapeRe(head)}(?:s|es|ed|d|ing|ly|er|est)?`;
-    return card.gloss.replace(new RegExp(`(?<![A-Za-z])${stem}(?![A-Za-z])`, 'gi'), '____');
-  }
-  return card.gloss.replace(new RegExp(`(?<![A-Za-z])${tokens.map(escapeRe).join('\\s+')}(?![A-Za-z])`, 'gi'), '____');
+  return card.gloss.replace(new RegExp(`(?<![A-Za-z])${recognitionTarget(head)}(?![A-Za-z])`, 'gi'), '____');
 }
 
 export const normalizeAnswer = (value: string) => value.trim().toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
 export const clozeMatches = (target: string, input: string) => normalizeAnswer(input) === normalizeAnswer(target);
-export const maskedRecognitionExample = (card: SessionCard) => clozeSegments(card.example ?? '', card.head.trim());
+export const maskedRecognitionExample = (card: SessionCard) => sentenceSegments(card.example ?? '', card.head.trim(), recognitionTarget);
 
 const CARD_KIND_LABEL: Record<MemorizeCardKind, { readonly text: string; readonly tone: 'neutral' | 'amber' | 'accent' }> = {
   vocab: { text: '词汇', tone: 'neutral' }, formula: { text: '公式', tone: 'accent' }, concept_pair: { text: '易混对', tone: 'amber' }, fact: { text: '要点', tone: 'neutral' },
