@@ -17,6 +17,8 @@ import { openWorkbookDiagnosisSource } from './workbook-diagnosis-source.ts';
 import { verifyExternalSourceFact } from '../core/external-source-host.ts';
 import { purpose, purposeReader, teachingRead } from '../core/identity.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
+import { listMemoryHolds } from './memory-holds.ts';
+import { readWorkspaceReference } from './workspace-read.ts';
 
 export async function openHypothesisObject(
   tx: ReadTransaction, data: ExtractedUnderstanding, maySend: WorkspaceSourceRecipient, checkSelf?: ExternalSourceCheck,
@@ -48,7 +50,8 @@ export function readCurrentLearningObject(
 ) {
   return readable(async () => {
     const { kind, id, rev } = selection;
-    const fact = await createAuthorizedFactReader(tx, purpose, maySend).fact(factId(id), { mode: 'pinned', rev: rev as Revision });
+    const reader = createAuthorizedFactReader(tx, purpose, maySend);
+    const fact = await reader.fact(factId(id), { mode: 'pinned', rev: rev as Revision });
     const sourceRef = sourceReference(fact, { kind: 'whole' }), witnesses = new Map<string, StudyObjectWitness>();
     const track = (source: FactSnapshot, mode: 'following' | 'pinned' = 'following') => {
       const key = `${source.ref.id}:${source.ref.rev}`;
@@ -66,8 +69,16 @@ export function readCurrentLearningObject(
       original = workbookAnswerText(opened.attempt, true);
       if (opened.attempt.paper.questions.length === 1) answerSlot = opened.attempt.paper.questions[0]?.id;
       hasAnswer = hasAttemptAnswerContent(opened.attempt.answers);
+    } else if (fact.type === organizerNoteType) {
+      if ((await listMemoryHolds(tx)).has(id)) return;
+      if ((await reader.fact(fact.ref.id, { mode: 'following' })).ref.rev !== rev) return;
+      // Share open_learning's pinned read without requesting its related activity or write capabilities.
+      const note = await readWorkspaceReference(tx, sourceRef, track, maySend);
+      if (typeof note?.content !== 'string' || typeof note.title !== 'string') return;
+      title = note.title;
+      original = note.content;
     } else {
-      if (fact.type !== textbookPageType && fact.type !== organizerNoteType && (fact.type !== workspaceEntryType || workspaceEntry(fact.value).kind !== 'page')) return;
+      if (fact.type !== textbookPageType && (fact.type !== workspaceEntryType || workspaceEntry(fact.value).kind !== 'page')) return;
       const page = await resolveSource(tx, sourceRef, { recipient: 'workspace', ...access });
       if (!page || typeof page.content !== 'string') return;
       title = page.title;

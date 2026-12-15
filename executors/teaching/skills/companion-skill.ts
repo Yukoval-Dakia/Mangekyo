@@ -15,7 +15,7 @@ import {
 } from '../companion-tools.ts';
 import { checkCompanionReceipts, pendingCompanionReceipt } from '../companion-receipts.ts';
 import { evaluateCrisisSupport, type CarePauseSignal } from '../crisis-support.ts';
-import type { FirstTurnJitContext } from '../first-turn-jit.ts';
+import { selectedNoteReply, type FirstTurnJitContext } from '../first-turn-jit.ts';
 import type { TeachingActivity, TeachingDependencies } from '../index.ts';
 import {
   collectAllowedCitationIds, extractCitedIds, sanitizeInlineCitations, stripPendingCiteTail,
@@ -125,6 +125,7 @@ export async function runCompanionAgent(
   initial: AgentTurnMessage[],
   options: StudyAgentOptions & {
     discoverTools?: boolean; metadataOnlyMessage?: AgentTurnMessage; useMkx?: boolean; stopQuestions?: boolean; craft?: string;
+    learnerMessages?: readonly string[];
   },
   streamReply = false,
 ) {
@@ -141,8 +142,16 @@ export async function runCompanionAgent(
       for (const { witness } of companionRecallCitations(options.assembledContext, options.turnId)) allowedCitationIds.add(witness.id);
     }
     const hasCitationTools = Boolean((workspace && !workspace.presentationOnly) || options.learningTools || options.memoryTools);
+    const jit = options.jitContext?.slots;
+    if (jit) {
+      const { anchor, bridge, misconception, pedagogy, rules } = jit;
+      for (const item of [
+        anchor?.noteRead ? undefined : anchor?.version, anchor?.draftDiff, anchor?.uiState, anchor?.shownHints,
+        bridge?.note, bridge?.oldMistake, bridge?.masteredProblem, misconception,
+        ...(pedagogy?.playbooks ?? []), pedagogy?.refusal, rules?.rule, rules?.unpresentedSteps,
+      ]) if (item) allowedCitationIds.add(item.ref);
+    }
     for (const src of [
-      options.jitContext ? JSON.stringify(options.jitContext) : undefined,
       options.learningMemory,
       options.currentLearningObject,
       options.classroomEvidence,
@@ -167,7 +176,10 @@ export async function runCompanionAgent(
       ...options,
       connections,
       privateSources: () => messages.flatMap(m => typeof m.content === 'string' && m.role !== 'system' ? [m.content] : []),
-      learnerTexts: () => extractLearnerUtterances(liveMessages),
+      // Context frames also use the user role. Only real answers can witness a learner quote.
+      learnerTexts: () => options.learnerMessages
+        ? [...options.learnerMessages, ...extractLearnerUtterances(liveMessages.filter(m => m.role !== 'user'))]
+        : extractLearnerUtterances(liveMessages),
       onResultMeta(callId, name, isError, content, preview, delivery) {
         if (!nonCitationTools.has(name) && !name.startsWith('mcp_') && !isError) collectToolCitations(allowedCitationIds, content, preview);
         if (preview) previews.set(callId, preview);
@@ -368,6 +380,7 @@ export async function runCompanionTurn(
   let pending = '', released = 0;
   const result = await runCompanionAgent(turnMsgs, {
     ...dependencies, useMkx, stopQuestions, craft, discoverTools: true,
+    learnerMessages: [...publicHistory.filter(m => m.role === 'user').map(m => m.content), question],
     async onProgress(progress) {
       if (progress.phase !== 'replying' || !pendingCompanionReceipt(progress.message)) await dependencies.onProgress?.(progress);
     },
@@ -668,7 +681,10 @@ export async function executeCompanionTurn<
     interaction.bindState?.(captureTurnState);
   }
   const publishedFormalArtifact = workspace?.publishedFormalArtifact();
+  const jitAnchor = jit?.context.slots.anchor;
+  // Hold selected-note replies until evidence and authorization have been checked at publication.
   const suppressDelta = Boolean(
+    jitAnchor?.noteRead ||
     (classroom && classroom.mode !== 'advance' && classroom.mode !== 'chat') ||
       publishedFormalArtifact ||
       turnMemory?.hasPending(),
@@ -711,8 +727,8 @@ export async function executeCompanionTurn<
       ...(learningMemory && isMetadataOnlyLearningMemory(learningMemory.bundle) ? { metadataOnlyLearningMemory: true } : {}),
       ...(toolsV1 ? { learningTools: toolsV1 } : {}),
       async onProgress(p) {
-        if (shouldForwardCompanionProgress(p, Boolean(classroom || workspace?.publishedFormalArtifact() || turnMemory?.hasPending())))
-          await onProgress(p);
+        const holdReply = suppressDelta || classroom || workspace?.publishedFormalArtifact() || turnMemory?.hasPending();
+        if (shouldForwardCompanionProgress(p, Boolean(holdReply))) await onProgress(p);
       },
       ...(onTextDelta && !suppressDelta ? {
         onTextDelta: (delta: string) => turnMemory?.hasPending() ? undefined : onTextDelta(delta),
@@ -753,9 +769,12 @@ export async function executeCompanionTurn<
       throw err;
     })) ?? [];
   // save_belief only stages a write. Recheck the command's actual receipts before publishing feedback.
-  const message = classroom || isPrepareTurn ? result.message : checkCompanionReceipts(result.message, {
+  const reply = classroom || isPrepareTurn ? result.message : checkCompanionReceipts(result.message, {
     draft: Boolean(standingDirectiveDraft), memory: memoryWrites.length > 0,
   });
+  const workspaceReads = workspace?.reads() ?? [];
+  const message = !jitAnchor?.noteRead || result.carePause || result.completion ? reply
+    : selectedNoteReply(jitAnchor, workspaceReads, reply, extractCitedIds(reply));
   const citedIds = new Set(extractCitedIds(message));
   const citedRecall = companionRecallCitations(assembledContext, slotKey)
     .filter(({ witness }) => citedIds.has(witness.id))
@@ -777,8 +796,7 @@ export async function executeCompanionTurn<
     workspaceBasis: citedRecall.length
       ? [...workspaceBasis?.filter(w => !citedRecall.some(ref => ref.id === w.id && ref.rev === w.rev)) ?? [], ...citedRecall]
       : workspaceBasis,
-    workspaceReads: workspace?.reads() ?? [],
-    jitAnchor: jit?.context.slots.anchor?.version, jitBridge: jit?.context.slots.bridge?.oldMistake,
+    workspaceReads, jitAnchor, jitBridge: jit?.context.slots.bridge,
     preference: pref?.text, memoryId, settings,
   });
 }

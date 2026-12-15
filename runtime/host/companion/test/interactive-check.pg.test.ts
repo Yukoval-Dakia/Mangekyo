@@ -95,7 +95,7 @@ studioPgTest('MAN-345 不存在、教学未授权、已合并或暂缓的知识�
 
 async function openInteraction(db: Db, ask: (
   round: number, receipts: ReadonlyMap<string, string>, messages: { role: string; content: unknown }[],
-) => Record<string, unknown> | string | Response | undefined, workspace = false) {
+) => Record<string, unknown> | string | Response | undefined, workspace = false, enableJit = false) {
   startClock();
   const config = openStudioTestConfig('man-299-');
   const baseUrl = 'http://127.0.0.1:9/v1';
@@ -112,7 +112,7 @@ async function openInteraction(db: Db, ask: (
   const [activity] = await loadStudioTestModules('activity');
   await prepareSessionEvents(db);
   const stop = await listenForSessionEvents(db, () => new pg.Client({ connectionString: testDatabaseUrl }));
-  const studio = await openStudio(db, activity);
+  const studio = await openStudio(db, activity, { enableJit });
   const { origin, close } = await startStudioHttp(db, { routePacks: [createStudioCritiqueRoutePack({ db })] }, { sessions: studio });
   const api = studioJsonApi<{ id: string; currentTurnId: string }>(origin);
   const actualFetch = globalThis.fetch;
@@ -154,6 +154,50 @@ async function openInteraction(db: Db, ask: (
     config.close();
   }
   return { activity, api, origin, results, canAsk, runWorker, start, respond, route, config, [Symbol.asyncDispose]: dispose };
+}
+
+for (const scope of ['complete', 'partial', 'unsupported']) {
+  studioPgTest(`MAN-457 笔记同版首轮取证、引用与撤权（${scope}）`, async db => {
+    const partial = scope !== 'complete';
+    const id = stableId('man-457-note'), title = '观测日志', quote = '复测编号为琥珀七九。';
+    const tail = '尾部校验码', markdown = quote + (partial ? '复核风向🍀。'.repeat(80) + tail : '');
+    const reply = quote + '[[cite:' + id + ']]';
+    const requests: string[] = [];
+    await using interaction = await openInteraction(db, (_, __, messages) => {
+      const input = JSON.stringify(messages);
+      requests.push(input);
+      if (scope === 'unsupported') return tail;
+      return input.includes(quote) ? reply : undefined;
+    }, true, true);
+    const { activity, api, route, runWorker, origin } = interaction;
+    const { send } = studioTestCommands(db, [activity], 'man457', 'storage', { hooks: createStudioCommandHooks() });
+    await send('activity.organizerCreateNote', 'create', { id, title, markdown, materialId: null });
+    const ask = (rev: number) => api('POST', '/api/sessions', {
+      requestId: 'ask-457-' + rev, caseId: 'companion', route, question: '请引用正文中的复测编号。',
+      currentObject: { kind: 'page', id, rev },
+    });
+    expect((await ask(1)).status).toBe(403);
+    await send('activity.setWorkspaceTeaching', 'grant', { id, expectedRev: 1, enabled: true });
+    const start = await ask(2);
+    expect(start.status).toBe(202);
+    await runWorker();
+    const reload = async () => (await studioJsonApi<Awaited<ReturnType<typeof getSession>>>(origin)(
+      'GET', '/api/sessions/' + start.body.id,
+    )).body;
+    const turn = (await reload()).turns[0]!;
+    expect(turn).toMatchObject({
+      reads: [{ id, rev: 2, truncated: partial }],
+      workspaceBasis: [{ id, rev: 2, mode: 'pinned', type: 'activity.organizerNote' }],
+    });
+    expect(requests).toHaveLength(1);
+    expect(turn.reads[0]!.text).toContain(quote);
+    expect(requests[0]).toContain(turn.reads[0]!.text);
+    expect(requests[0]).not.toContain(tail);
+    if (scope === 'unsupported') expect(turn.message).not.toContain(tail);
+    else expect(turn.message).toContain(reply);
+    await send('activity.setWorkspaceTeaching', 'revoke', { id, expectedRev: 2, enabled: false });
+    expect(JSON.stringify(await reload())).not.toContain(quote);
+  });
 }
 
 studioPgTest('MAN-400 演练建议只读，夜间与照护暂停不启动会话，直接求助仍能收到回复', async db => {

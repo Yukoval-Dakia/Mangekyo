@@ -98,7 +98,7 @@ export type CompanionTurnHandle<TWitness extends TurnWorkspaceWitness, TWrite> =
   publishedFormalArtifact: () => boolean;
   writes: () => readonly TWrite[];
   basis: () => readonly TWitness[];
-  reads: () => readonly { id: string; title: string; text: string }[];
+  reads: () => readonly { id: string; title: string; text: string; rev?: number; truncated?: boolean }[];
   snapshot?: () => unknown;
   restore?: (state: unknown) => void;
 };

@@ -162,12 +162,17 @@ async function openLearningBatch(
     return flow;
   }
   const openOne = async (input: string) => {
-    const current = access.currentObject?.alias === input ? access.currentObject.sourceRef : undefined;
+    const selected = access.currentObject?.sourceRef;
+    const current = access.currentObject?.alias === input ||
+      (selected?.fact.type === organizerNoteType && input === selected.fact.id) ? selected : undefined;
     if ((input === 'current_attempt' || input === 'current_page') && !current)
       return learningToolError('not_found', 'refs', '本轮没有绑定这个当前学习对象。', openLearningSearchNext);
     const ref = current ?? parseLearningReference(input);
     if (!ref) return learningToolError('invalid_args', 'refs', '请使用 id 或 sourceRef。', openLearningSearchNext);
     const id = refId(ref);
+    if (selected?.fact.type === organizerNoteType && id === selected.fact.id &&
+        typeof ref !== 'string' && ref.fact.rev !== selected.fact.rev)
+      return learningToolError('basis_stale', 'refs', '请使用 current_page 核对本轮选定的版本。', openLearningSearchNext);
     const witnesses: Parameters<SourceTrack>[] = [];
     const track: SourceTrack = (...w) => { witnesses.push(w); };
     if (args.lens === 'diagnose') {
@@ -371,7 +376,7 @@ export async function reopenWorkspaceBasis(
 }
 
 export { workspaceInput, workspaceProofKey, type WorkspaceWitness };
-export type SeenWorkspaceItem = { id: string; title: string; text: string; workspace: true };
+export type SeenWorkspaceItem = { id: string; title: string; text: string; workspace: true; rev?: number; truncated?: boolean };
 
 const artifactTool = presentationTool(presentationCatalog.schema, presentationCatalog.bindings);
 const displayTool = toolDef('mount_artifact',
@@ -431,7 +436,7 @@ function entryBasis(target: string, previous: readonly EntryBasis[], witnesses: 
 
 type ReadValue = {
   id?: unknown; related?: unknown; title?: unknown; kind?: unknown; content?: unknown; sourceRef?: unknown;
-  ok?: boolean; part?: { kind?: string }; lens?: string; items?: ReadValue[];
+  ok?: boolean; part?: { kind?: string }; lens?: string; items?: ReadValue[]; nextOffset?: number;
   results?: { id?: unknown }[]; observations?: { id?: unknown }[]; recentAttempts?: { id?: unknown }[];
 };
 type BoardEvidence = { sourceRef: SourceRefV1; anchorId: string; summary: string; page: number };
@@ -564,11 +569,13 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
     };
   }
 
-  function rememberOpenedItem(item: ReadValue, ref: SourceRefV1 | undefined, byId: ReadonlyMap<string, WorkspaceWitness[]>) {
+  function rememberOpenedItem(name: string, item: ReadValue, ref: SourceRefV1 | undefined, byId: ReadonlyMap<string, WorkspaceWitness[]>) {
     if (typeof item.id !== 'string' || !byId.has(item.id)) return;
+    const note = name === 'open_learning' && ref && isWholeNoteItem(item) && typeof item.content === 'string';
     opened.set(item.id, {
       id: item.id, workspace: true, title: String(item.title ?? item.kind ?? '学习记录'),
-      text: String(item.content ?? JSON.stringify(item)).slice(0, 3000),
+      text: String(item.content ?? JSON.stringify(item)).slice(0, 3000).toWellFormed(),
+      ...(note && { rev: ref.fact.rev, truncated: item.nextOffset !== undefined || String(item.content).length > 3000 }),
     });
     if (!ref) return;
     const w = byId.get(ref.fact.id)?.find(c => c.rev === ref.fact.rev && c.type === ref.fact.type);
@@ -605,7 +612,7 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
     if (name === 'search_workspace' || radar) return;
     const byId = Map.groupBy(witnesses, w => w.id);
     const entries = items.map(item => ({ item, ref: sourceRefV1(item.sourceRef) }));
-    for (const { item, ref } of entries) rememberOpenedItem(item, ref, byId);
+    for (const { item, ref } of entries) rememberOpenedItem(name, item, ref, byId);
     return { entries, byId };
   }
 
