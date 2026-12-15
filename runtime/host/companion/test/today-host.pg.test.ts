@@ -24,6 +24,17 @@ const numericQ = { id: 'q1', kind: 'numeric', prompt: '1 + 1 = ?', answer: 2, to
 const localTzParams = () => new URLSearchParams({ timeZone: new Date().getUTCHours() >= 12 ? 'America/Los_Angeles' : 'Asia/Tokyo' });
 const yesterday = () => new Date(Date.now() - 86_400_000).toISOString();
 
+type Send = ReturnType<typeof studioTestCommands>['send'];
+
+function savePaper(send: Send, id: string, title: string, questions: object[], savedAt = new Date().toISOString(), key = 'paper') {
+  return send('activity.saveWorkbookPaper', key, { id, data: { title, materialId: null, savedAt, questions } });
+}
+
+function submitAttempt(send: Send, paperId: string, id: string, requestId: string,
+  answers: Record<string, string>, submittedAt = new Date().toISOString()) {
+  return send('activity.submitWorkbookAttempt', 'attempt', { id, data: { paperId, requestId, submittedAt, answers } });
+}
+
 studioPgTest('MAN-379/407 今天只归因本次返卷中当前获准、已判定且能定位科目的失分', async db => {
   const [activity, plan] = await loadStudioTestModules('activity', 'plan');
   let date = '2027-01-05';
@@ -203,15 +214,12 @@ studioPgTest('MAN-375 首周次日先开原卷订正，另有同概念不同题�
   });
   await share(concept);
   const save = async (id: string, prompt: string, savedAt: string) => {
-    await send('activity.saveWorkbookPaper', 'paper-' + id, { id, data: { title: prompt, materialId: null, savedAt,
-      questions: [{ ...numericQ, prompt, conceptIds: [concept] }] } });
+    await savePaper(send, id, prompt, [{ ...numericQ, prompt, conceptIds: [concept] }], savedAt, 'paper-' + id);
     await share(id);
   };
   await save(original, '1 + 1 = ?', yesterday());
   const attempt = stableId('man375-attempt');
-  await send('activity.submitWorkbookAttempt', 'attempt', { id: attempt, data: {
-    paperId: original, requestId: 'man375-attempt', submittedAt: yesterday(), answers: { q1: '3' },
-  } });
+  await submitAttempt(send, original, attempt, 'man375-attempt', { q1: '3' }, yesterday());
   await share(attempt);
   await save(stableId('man375-copy'), '1 + 1 = ?', new Date().toISOString());
   await save(next, '2 + 0 = ?', new Date().toISOString());
@@ -239,10 +247,11 @@ studioPgTest('已提交试卷的未订正错题流向今天、订正后退场、
   const today = () => organizer.today(localTzParams());
 
   const paperId = factId(stableId('wb-paper', 'pending-corrections'));
-  await send('activity.saveWorkbookPaper', 'paper', { id: paperId, data: { title: '订正卷', materialId: null, savedAt: new Date().toISOString(),
-    questions: [numericQ, { id: 'q2', kind: 'rubric', prompt: '解释等式', rubric: '说明算理', rubricVersion: workbookRubricVersion, explanation: null }] } });
-  const attempt = (await send('activity.submitWorkbookAttempt', 'attempt', { id: stableId('wb-attempt', 'pending-corrections'),
-    data: { paperId, requestId: 'pc-attempt-1', submittedAt: new Date().toISOString(), answers: { q1: '9', q2: '接近' } } })).wrote[0]!;
+  await savePaper(send, paperId, '订正卷', [
+    numericQ, { id: 'q2', kind: 'rubric', prompt: '解释等式', rubric: '说明算理', rubricVersion: workbookRubricVersion, explanation: null },
+  ]);
+  const attemptId = stableId('wb-attempt', 'pending-corrections');
+  const attempt = (await submitAttempt(send, paperId, attemptId, 'pc-attempt-1', { q1: '9', q2: '接近' })).wrote[0]!;
   await seedRubricAssessment(db, {
     id: stableId('wb-rubric', 'pending-corrections'), paperId, attemptId: attempt.id, questionId: 'q2',
     requestId: 'pc-rubric', rubric: '说明算理', verdict: 'partial', feedback: '不完整', evidence: ['接近'],
@@ -342,9 +351,9 @@ studioPgTest('empty today enables builtin pack when noModel probe is true or deb
 
   const { send } = studioTestCommands(db, [activity, plan], 'today-continuity', 'storage', { hooks });
   const paperId = factId(stableId('today-continuity', 'paper'));
-  await send('activity.saveWorkbookPaper', 'paper', { id: paperId, data: { title: '昨天的复习卷', materialId: null, savedAt: new Date().toISOString(), questions: [numericQ] } });
-  await send('activity.submitWorkbookAttempt', 'attempt', { id: factId(stableId('today-continuity', 'attempt')),
-    data: { paperId, requestId: 'continuity-attempt', submittedAt: yesterday(), answers: { q1: '2' } } });
+  await savePaper(send, paperId, '昨天的复习卷', [numericQ]);
+  const attemptId = factId(stableId('today-continuity', 'attempt'));
+  await submitAttempt(send, paperId, attemptId, 'continuity-attempt', { q1: '2' }, yesterday());
 
   const resumed = await today({ lastOpenedAt: yesterday() });
   expect(resumed.continuity).toMatchObject({ completedTitle: '昨天的复习卷', nextTitle: resumed.items[0]?.candidate.title });
@@ -365,9 +374,8 @@ studioPgTest('新材料按真实保存时间进入今天并在衍生后退场', 
   const legacyId = await saveMaterial('legacy');
   const materialId = await saveMaterial('fresh', new Date().toISOString());
   const paperId = factId(stableId('wb-paper', 'fresh-material'));
-  await send('activity.saveWorkbookPaper', 'paper', { id: paperId, data: { title: '错题卷', materialId: null, savedAt: new Date().toISOString(), questions: [numericQ] } });
-  await send('activity.submitWorkbookAttempt', 'attempt', { id: stableId('wb-attempt', 'fresh-material'),
-    data: { paperId, requestId: 'fresh-attempt', submittedAt: new Date().toISOString(), answers: { q1: '9' } } });
+  await savePaper(send, paperId, '错题卷', [numericQ]);
+  await submitAttempt(send, paperId, stableId('wb-attempt', 'fresh-material'), 'fresh-attempt', { q1: '9' });
 
   const today = await organizer.today(localTzParams());
   expect(today.items[0]?.candidate.id).toBe(`correction:${paperId}@1`);
@@ -454,13 +462,9 @@ studioPgTest('MAN-390 串讲段在重试、刷新和并发下只建一份笔记�
     }, 'teaching');
     expect((await audio()).segments.some(s => s.conceptId)).toBe(false);
     const questions = topics.map(([id], i) => ({ ...numericQ, id: 'q' + i, conceptIds: [id] }));
-    await send('activity.saveWorkbookPaper', 'paper', {
-      id: paperId, data: { title: '课堂练习', materialId: null, savedAt: at, questions },
-    });
+    await savePaper(send, paperId, '课堂练习', questions, at);
     await displayPaperItems(openWorkbook(db, activity), paperId, 1, ['q0', 'q1']);
-    await send('activity.submitWorkbookAttempt', 'attempt', {
-      id: stableId('quiz-390'), data: { paperId, requestId: 'attempt-390', submittedAt: at, answers: { q0: '1', q1: '2' } },
-    });
+    await submitAttempt(send, paperId, stableId('quiz-390'), 'attempt-390', { q0: '1', q1: '2' }, at);
     const lesson = await audio(), topic = lesson.bookmarks[lesson.segments.find(s => s.conceptId === concept)!.segmentId]!;
     expect(lesson.segments.filter(s => s.conceptId)).toHaveLength(2);
     const intro = lesson.segments[0]!.segmentId;
