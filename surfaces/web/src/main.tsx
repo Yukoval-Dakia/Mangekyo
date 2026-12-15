@@ -2,6 +2,7 @@ import './styles/index.css';
 import { createRoot } from 'react-dom/client';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import { api, type OnboardingStatus, type Session, type Settings } from './api';
+import { watchNoteDrafts } from './organizer-drafts';
 import { useClassroomPreparations } from './classroom-preparations';
 import type { ClassroomSubmission } from './classroom-start';
 import type { CurrentObject } from './current-record';
@@ -193,6 +194,7 @@ type CompanionCiteState = {
 };
 
 function App() {
+  useEffect(watchNoteDrafts, []);
   const [routeState, setRouteState] = useState(() => ({ ...readRoute(), seq: 0 }));
   const preparations = useClassroomPreparations();
   const classroomSubmission = useState<ClassroomSubmission>();

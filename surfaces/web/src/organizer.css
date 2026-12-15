@@ -73,3 +73,24 @@
     max-width: 100%; white-space: normal; text-align: left; overflow-wrap: anywhere;
   }
 }
+@layer overrides {
+  .organizer-history-preview, .organizer-kept, .organizer-kept > div {
+    display: grid;
+    gap: 12px;
+    overflow-wrap: anywhere;
+  }
+  .organizer-kept {
+    margin-block: 12px;
+    padding: 14px;
+    border-radius: var(--shape-md);
+    background: var(--surface-container-low);
+  }
+  .organizer-kept summary { cursor: pointer; color: var(--primary); font-weight: 650; }
+  .organizer-kept button { justify-self: start; }
+  .organizer-plain {
+    padding: 12px;
+    border-radius: var(--shape-sm);
+    background: var(--surface-container);
+    white-space: pre-wrap;
+  }
+}
