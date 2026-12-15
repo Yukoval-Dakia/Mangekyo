@@ -258,7 +258,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | ↳ 总线 | `runtime/host/knowledge/{bus-assets,bus-surface,bus-passage-ref}.ts` | 六模块资产注册、用途复核、签名引文 | 禁止阅读、补读、对读写入掌握度 |
 | ↳ 阅读辅助 | `runtime/host/knowledge/{bus-reading-aids,bus-annotations,textbook-dog-ears}.ts` | 批注、书页折角、四色荧光笔 | 禁止做题页放常驻「标句」按钮 |
 | ↳ 原文追问 | `runtime/host/knowledge/source-interrogation.ts`、`modules/content/views/source-interrogation-view.ts` | 原文追问与只读投影 | |
-| ↳ 来源核对 | `runtime/host/knowledge/source-read.ts` | 按固定修订或当前修订核对来源及见证，诊断、今天选词与复习会话共用原卷来源核对。两个词汇入口仅从已授权的试卷和题源提取题干 | |
+| ↳ 来源核对 | `runtime/host/knowledge/source-read.ts`、`runtime/host/core/learning-materials.ts`、`runtime/host/knowledge/organizer-planning.ts` | 按固定修订或当前修订核对来源及见证。今天与背诵共用可推荐概念标题，首切只匹配核验后的概念。选词、标词与卡词回看沿试卷、题源、工作区条目和资产逐层核对材料。配对交入须完成转为学习使用且原件与文档均获准教学。非材料依据沿用教材逐版扩权校验，冻结题库和共享材料仍须通过原有见证检查 | 禁止从仍为仅保存、凭据失效、暂缓或仅剩擦除墓碑的材料回退到原件摘要、关联题干或标题 |
 | ↳ 原文阅读 | `surfaces/web/src/workbook-v2/reading-passage.ts` | `/api/bus/{query,resolve,reading-aids}` | |
 | ↳ 阅读位置 | `runtime/host/knowledge/reading-position.ts`、`modules/content/views/reading-position.ts` | 阅读位置 | |
 | ↳ 防剧透 | `kernel/src/spoiler-policy.ts`、`modules/activity/views/bus-preview.ts` | 受保护资产、递归字段与私有块裁剪。题面与引文仅取公开块，递归过滤答案 | |
@@ -301,7 +301,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 考试范围 | `packages/contracts/index.ts`（`examScopeTitle`）、`runtime/host/knowledge/exam-disciplines.ts` | 建档与考前考后共用学科别名，按授权来源归科 | |
 | 考后恢复 | `runtime/host/knowledge/{organizer-planning,organizer}.ts`、`modules/plan/views/{campaign-and-micro,today-extras}.ts`、`modules/capture/views/intake-document.ts` | 纸卷拍回或本人交入时明确标为返卷的原件才计入 48 小时复盘窗。逐卷保留本人入口，原件和交入文档均获准教学才可分析。仅将已评定且科目明确的失分交给取舍策略分类 | 不按封存标题、时间或私密正文猜测返卷。日程和策略均不能证明失分 |
 | 计划装配 | `runtime/host/knowledge/organizer.ts`、`runtime/host/knowledge/organizer-{planning,offline,relations}.ts` | 入口装配候选、离线复习与关系审阅。今天与离线复用快照，排除直接及旧错因、断言、作答暂缓的概念，回退考试范围时先滤拒绝与暂缓再截取 | |
-| 标词与卷面 | `modules/learner/views/study-mark-read.ts`、`modules/activity/views/workbook-study-source.ts` | 校验标词片段，冻结题面与作答依据，仅保留最近一卷 | |
+| 标词与卷面 | `modules/learner/views/study-mark-read.ts`、`modules/activity/views/workbook-study-source.ts`、`runtime/host/knowledge/source-read.ts` | 校验标词片段，冻结题面与作答依据，仅保留最近一卷。词汇回看沿工作区题源核对材料，恢复授权须逐版证明只改用途 | 禁止用更正前的材料依据继续选词 |
 | 通勤 | `modules/plan/views/{vocab-deck-practice,offline-deliverables,organizer-slice}.ts`、`surfaces/web/src/shared/{cloud-tts,commute-audio}.ts`、`runtime/host/knowledge/{organizer,organizer-offline}.ts`、`surfaces/web/src/today-v2/TodayCommuteAudio.tsx`、`surfaces/web/src/deletion-watermark.ts`、`surfaces/web/src/offline/{commute-bookmarks,offline-outbox}.ts` | 纸卡与串讲复用今天的独立测评快照，逐项区分薄弱、已稳与自留口诀，未判定不推测。记忆卡交集命中、到期和新卡排序，口袋 A4 折叠卡拍回核销与书签落库，通勤串讲可选纯静听或提问后停 4 秒再揭晓，播放与离线预取共用分段键。书签按学习者、删除水位、节目版本与含期次的段 ID 复用笔记命令，离线队列按请求 ID 和依据摘要区分段落引用。本机标记按段在 IndexedDB 事务内增删，入队和出队与标记变更原子提交，跨页通知后重读。在线与重放的 410 按请求 ID 和依据摘要登记失效，事务内撤下匹配缓存并保留失效签发时间上界，防止迟到副本回填，跨页停播，离线语音按整期依据隔离。在线绑定前同步落后的删除水位，重放时在写事务内复核整期选材依据（含 C5 见证、学科别名与来源边、掌握推导的关系边与作答依据、待订正试卷与评分、考前错因原始事实、自留口诀与原作答）的授权代次和段落内容 | 禁止通勤盲测 |
 | 战略 | `modules/plan/views/{campaign-arc,triage-policy,capacity-ledger,school-pulse,strategic-alignment}.ts` | 5 期战略、40 页大包与零燃尽图总账 | |
 | 恢复 | `modules/plan/views/{first-week-arc,rolling-load,stuck-reorientation}.ts`、`modules/companion/{facts/strategic-bypass,commands/record-bypass}.ts` | 回归稳盘与卡壳改道（策略性绕过以正式事实落盘） | 禁止久别强制摸底 |

@@ -1,11 +1,12 @@
 import { expect, vi } from 'vitest';
-import { commandId, eraseOriginal, learnerId } from '@mangekyo/kernel/host-api';
+import { commandId, eraseOriginal, learnerId, listFactsStatus } from '@mangekyo/kernel/host-api';
 import { structuredClaim } from '@mangekyo/module-companion/views/claim';
 import { planTodayDeriver } from '@mangekyo/module-plan/views/today';
 import { factId } from '../../../../kernel/src/declarations/ids.ts';
-import { workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
+import { workbookPaperType, workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
 import { captureMaterial } from '@mangekyo/module-capture/views/intake-document';
 import { materialType } from '@mangekyo/module-content/views/text-material';
+import { vocabDeckChunkId, vocabDeckChunkType, vocabDeckType } from '@mangekyo/module-content/views/vocab-deck';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { workbookAppealGradeType } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { openIntake } from '../../core/intake.ts';
@@ -14,8 +15,9 @@ import * as identity from '../../core/identity.ts';
 import { loadedDeriver, stableId, studioLearner } from '../../core/identity.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
+import { openMemorize } from '../../classroom-workbook/memorize.ts';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
-import { displayPaperItems, mutateFactAccess, seedRubricAssessment, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
+import { displayPaperItems, mutateFactAccess, seedRubricAssessment, seedStudioFact, simpleQuestionAsset, studioPgTest } from './fixtures/studio-pg.ts';
 import { startStudioHttp, studioJsonApi, uploadForm } from './fixtures/studio-http.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
 
@@ -200,6 +202,98 @@ studioPgTest('MAN-379/407 今天只归因本次返卷中当前获准、已判定
     await submit('ambiguous', { a: '3' });
     await organizer.rule({ requestId: 'exam-379-2', expectedRev: null, data: { kind: 'exam', date: '2027-01-03', title: '加试', scope, weights: [] } });
     expect((await today()).examLossAttribution).toBeUndefined();
+  } finally { await close(); config.close(); }
+});
+
+studioPgTest('MAN-446 配对交入双端获准才影响今天选词、实际背诵与首切', async db => {
+  const [activity, plan, capture, content] = await loadStudioTestModules('activity', 'plan', 'capture', 'content');
+  const organizer = openOrganizer(db, activity, plan, hooks);
+  const config = openStudioTestConfig('man446-', {}, { intake: true });
+  const intake = openIntake(db, capture, content);
+  const { origin, close } = await startStudioHttp(db, { organizer, intake, routePacks: [openMemorize(db, hooks).routes] });
+  const deckId = stableId('deck'), hold = stableId('hold'), grant = ['storage', 'teaching'];
+  const words = ['red', 'blue', 'green', 'black', 'white', 'pink', 'yellow', 'purple', 'silver', 'bronze'];
+  const mark = stableId('mark'), cue = stableId('cue'), questionMark = stableId('question-mark');
+  const read = async (status = 404) => {
+    const { items } = await organizer.today(localTzParams());
+    const vocab = items.find(i => i.candidate.id.startsWith('vocab-deck:'))!.candidate;
+    const { body } = await studioJsonApi<{ cards: { key: string }[] }>(origin)('GET', '/api/memorize/session?plan=today');
+    expect(body.cards, JSON.stringify(body)).toBeDefined();
+    expect(body.cards.map(c => c.key)).toEqual(vocab.evidence);
+    for (const path of ['/api/memorize/card?id=' + mark, '/api/today/open?kind=vocab&rev=1&id=' + cue])
+      expect((await fetch(origin + path)).status).toBe(status);
+    return { keys: vocab.evidence, hits: parseInt(vocab.reason, 10), cut: items.some(i => i.candidate.firstCut) };
+  };
+  try {
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      const entries = words.map(head => ({ head, lang: 'en', gloss: head, mediaKeys: [], tags: [] }));
+      await seedStudioFact(tx, tick, deckId, vocabDeckType, { title: '词书', lang: 'en', enabled: true,
+        entryCount: entries.length, mediaCount: 0, mediaManifest: [], importedAt: yesterday() }, ['storage']);
+      await seedStudioFact(tx, tick, vocabDeckChunkId(deckId, 0), vocabDeckChunkType, { deckId, entries, index: 0 }, ['storage']);
+      await seedStudioFact(tx, tick, stableId('independent'), materialType, { title: '笔记', text: 'silver' }, grant);
+    }));
+    const control = await read();
+    expect(control).toEqual({ keys: ['silver', ...words.slice(0, 7)], hits: 1, cut: false });
+    const text = 'bronze ' + '一段独立阅读材料。'.repeat(180);
+    const saved = await intake.capture({ requestId: 'man446-intake', deletionWatermark: '0', purposePreset: 'learning',
+      title: '文档', filename: 'read.txt', bytes: Buffer.from(text) });
+    if (!('id' in saved)) throw Error();
+    const doc = identity.intakeIdFor(factId(saved.id));
+    expect(await read()).toEqual({ keys: ['silver', 'bronze', ...words.slice(0, 6)], hits: 2, cut: true });
+    const source = { materialId: saved.id, materialRev: 1 };
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, cue, 'learner.vocabCue', { ...source, state: 'stuck', word: 'bronze', offset: 0 }, ['teaching']);
+      await seedStudioFact(tx, tick, mark, 'learner.studyMark', {
+        ...source, kind: 'material', head: 'bronze', language: 'en', region: 'passage', start: 0, end: 6,
+      }, grant);
+    }));
+    const both = await read(200);
+    expect(both).toEqual({ keys: ['bronze', 'silver', ...words.slice(0, 6)], hits: 2, cut: true });
+    await mutateFactAccess(db, [doc, saved.id], { purpose: ['teaching'], bumpEpoch: true });
+    expect((await read(200)).keys).toEqual(both.keys);
+    await mutateFactAccess(db, [doc, saved.id], { purpose: grant, bumpEpoch: true });
+    for (const id of [doc, saved.id]) {
+      await mutateFactAccess(db, id, { purpose: ['storage'], bumpEpoch: true });
+      expect(await read()).toEqual(control);
+      expect(await (await fetch(origin + '/api/materials/' + saved.id + '/original')).text()).toBe(text);
+      await mutateFactAccess(db, id, { purpose: grant, bumpEpoch: true });
+      expect(await read(200)).toEqual(both);
+    }
+    const paperId = stableId('copy'), id = stableId('question');
+    const { send } = studioTestCommands(db, [content], 'man446', 'teaching');
+    const [original] = await db.tx({ learner: studioLearner }, tx => listFactsStatus(tx, [saved.id]));
+    await send('content.saveQuestion', 'source', { id, purpose: 'teaching', asset: {
+      ...simpleQuestionAsset('purple', 'bronze'), basis: [{ id: saved.id, rev: 1, type: materialType, epoch: original!.accessEpoch }],
+    } });
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      const paper = { title: '练习', savedAt: yesterday() }, item = { ...numericQ, prompt: 'bronze' };
+      await seedStudioFact(tx, tick, stableId('linked'), workbookPaperType, { ...paper, materialId: saved.id, questions: [item] }, grant);
+      await seedStudioFact(tx, tick, paperId, workbookPaperType, {
+        ...paper, materialId: null, questions: [{ ...item, sourceQuestionRef: { id, rev: 1 } }],
+      }, grant);
+      await seedStudioFact(tx, tick, questionMark, 'learner.studyMark', { kind: 'question', paperId, paperRev: 1,
+        questionId: item.id, head: item.prompt, language: 'en', region: 'stem', start: 0, end: 6 }, grant);
+    }));
+    const questionStatus = async () => (await fetch(origin + '/api/memorize/card?id=' + questionMark)).status;
+    expect(await questionStatus()).toBe(200);
+    expect(await read(200)).toMatchObject({ keys: both.keys, hits: both.hits });
+    const [question] = await db.tx({ learner: studioLearner }, tx => listFactsStatus(tx, [id]));
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+      seedStudioFact(tx, tick, stableId('concept'), 'activity.workspaceEntry', { kind: 'concept', title: 'yellow', body: '词义',
+        tags: [], links: [], basis: [{ id, rev: 1, epoch: question!.accessEpoch }] }, grant)));
+    expect((await read(200)).hits).toBe(3);
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+      seedStudioFact(tx, tick, hold, 'companion.memoryHold', { target: doc, held: true }, ['storage'])));
+    expect(await questionStatus()).toBe(404);
+    expect(await read()).toEqual(control);
+    await mutateFactAccess(db, [hold, doc], { retract: true });
+    expect(await read()).toEqual(control);
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      await tx.insert('tombstones', { learner_id: studioLearner, id: doc, kind: 'fact', generation: tick });
+      await tx.query('DELETE FROM fact_revs WHERE learner_id=$1 AND fact_id=$2', [studioLearner, doc]);
+      await tx.query('DELETE FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, doc]);
+    }));
+    expect(await read()).toEqual(control);
   } finally { await close(); config.close(); }
 });
 

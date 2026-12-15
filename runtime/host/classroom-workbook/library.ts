@@ -8,6 +8,7 @@ import * as vc from '@mangekyo/module-learner/views/vocab-cue';
 import * as vcv from '@mangekyo/module-learner/views/vocab-cue-values';
 import goal from '@mangekyo/module-plan/facts/goal';
 import { sourceReading, sourceShelf } from '../knowledge/source-interrogation.ts';
+import { vocabularyMaterialIds } from '../knowledge/source-read.ts';
 import * as hc from '../core/index.ts';
 import { manifestValid, openFact, optionalFact, type FactReader } from './shared.ts';
 
@@ -16,8 +17,7 @@ type OpenedMaterial = { readonly kind: 'open'; readonly material: Material } | {
 type Refreshed = {
   readonly value: vc.VocabCueReading;
   readonly view: vc.VocabCueReadingView;
-  readonly manifest?: k.Manifest;
-  readonly material?: Material;
+  readonly publication?: { manifest: k.Manifest; material: Material; sources: string[] };
 };
 const allowedMarkFields = new Set(['requestId', 'deletionWatermark', 'word', 'state', 'materialId', 'materialRev', 'offset']);
 const sameIds = (left: readonly string[], right: readonly string[]) =>
@@ -36,7 +36,10 @@ export function openVocabCueHost(
   const invalid = (status: number, message: string): never => {
     throw hc.requestError(status, message);
   };
-  const readFor = (tx: k.ReadTransaction) => k.snapshotFactReaders(tx)(hc.purpose, () => true);
+  const readFor = async (tx: k.ReadTransaction) => {
+    const allowed = await vocabularyMaterialIds(tx);
+    return k.snapshotFactReaders(tx)(hc.purpose, fact => fact.type !== materialType || allowed.has(fact.ref.id));
+  };
   async function openMaterial(read: FactReader, materialId: k.FactId): Promise<OpenedMaterial> {
     const fact = await optionalFact(read, materialId).catch(error => {
       if (!k.isFactReadDenied(error)) throw error;
@@ -67,9 +70,14 @@ export function openVocabCueHost(
       ),
     };
   }
-  async function refresh(tx: k.ReadTransaction, material: Material): Promise<Refreshed> {
-    const read = readFor(tx);
-    const cueIds = (await readableCues(tx, read))
+  async function refresh(tx: k.ReadTransaction, materialId: k.FactId): Promise<Refreshed | { readonly denied: true }> {
+    const read = await readFor(tx);
+    const opened = await openMaterial(read, materialId);
+    if (opened.kind === 'missing') return invalid(404, '找不到这份材料。');
+    if (opened.kind === 'denied') return { denied: true };
+    const { material } = opened;
+    const cues = await readableCues(tx, read);
+    const cueIds = cues
       .map(({ ref, value }) => `${ref.id}@${ref.rev}:${value.materialId}@${value.materialRev}`).sort();
     const key = vcv.vocabCueSlotKey(material.id, material.rev);
     const last = (await k.readSlotStatus(tx, vcv.vocabCueSlotType, key))?.lastId;
@@ -92,19 +100,22 @@ export function openVocabCueHost(
     if (plan.kind !== 'input') return invalid(503, '词汇证据暂时无法读取，请稍后重试。');
     const outcome = await vocabCueDeriver.derive(plan.data as vcv.VocabCueGatherData);
     if (outcome.kind !== 'value') return invalid(503, '选读统计暂时无法计算。');
-    return { value: outcome.value, view: await present(read, outcome.value), manifest, material };
+    const publication = { manifest, material, sources: cues.map(cue => cue.value.materialId) };
+    return { value: outcome.value, view: await present(read, outcome.value), publication };
   }
   async function settle(open: () => Promise<Refreshed | { readonly denied: true }>): Promise<vc.VocabCueReadingView> {
     for (let attempt = 0; attempt < 2; attempt++) {
       const result = await open();
       if ('denied' in result) return { kind: 'insufficient', reason: '这份材料仅保存，获准学习后才会统计词汇。', consideredCueIds: [] };
-      if (!result.manifest || !result.material) return result.view;
-      const { material, value, manifest } = result;
+      if (!result.publication) return result.view;
+      const { material, manifest, sources } = result.publication;
       const published = await host
         .lockedTx(async tx => {
           await options?.beforePublish?.();
           return tx.withLearnerWrite(async tick => {
             if (!(await manifestValid(tx, manifest, hc.purpose))) return false;
+            const allowed = await vocabularyMaterialIds(tx);
+            if (!allowed.has(material.id) || sources.some(id => !allowed.has(id))) return false;
             const key = vcv.vocabCueSlotKey(material.id, material.rev);
             const last = (await k.readSlotStatus(tx, vcv.vocabCueSlotType, key))?.lastId;
             await k.storeSettledValue(
@@ -116,7 +127,7 @@ export function openVocabCueHost(
                 id: k.derivationId(hc.stableId('vocab-cue', material.id, String(material.rev), tick)),
                 deriver: vcv.vocabCueDeriver,
                 scope: { materialId: material.id, materialRev: material.rev },
-                value,
+                value: result.value,
                 manifest,
                 kind: 'publish' as const,
                 previous: last ? k.derivationId(last) : null,
@@ -134,13 +145,7 @@ export function openVocabCueHost(
   return {
     read: (materialId: string): Promise<vc.VocabCueReadingView> => {
       if (!hc.ulidExact.test(materialId)) return invalid(400, '材料标识无效。');
-      return settle(() =>
-        host.snapshot(async tx => {
-          const opened = await openMaterial(readFor(tx), k.factId(materialId));
-          if (opened.kind === 'missing') return invalid(404, '找不到这份材料。');
-          return opened.kind === 'denied' ? { denied: true as const } : refresh(tx, opened.material);
-        }),
-      );
+      return settle(() => host.snapshot(tx => refresh(tx, k.factId(materialId))));
     },
     mark: async (
       input: Record<string, unknown>,
@@ -163,7 +168,7 @@ export function openVocabCueHost(
         });
       const written = receipt.wrote[0];
       const { cue, material } = await host.snapshot(async tx => {
-        const read = readFor(tx);
+        const read = await readFor(tx);
         const current = written ? await openFact(read, written.id) : undefined;
         const value = current?.type === vocabCue.type ? vocabCue.schema.parse(current.value) : undefined;
         const opened = value ? await openMaterial(read, k.factId(value.materialId)) : { kind: 'missing' as const };
@@ -172,11 +177,11 @@ export function openVocabCueHost(
           material: opened.kind === 'open' ? opened.material : undefined,
         };
       });
-      return { cue, reading: material ? await settle(() => host.snapshot(tx => refresh(tx, material))) : null };
+      return { cue, reading: material ? await settle(() => host.snapshot(tx => refresh(tx, k.factId(material.id)))) : null };
     },
     list: (materialIds: readonly string[]) =>
       host.snapshot(async tx => {
-        const read = readFor(tx);
+        const read = await readFor(tx);
         const cues = await readableCues(tx, read);
         const cuesByMaterial: Record<string, vc.VocabCueReading> = {};
         const ids = materialIds.slice(0, 100).filter(id => hc.ulidExact.test(id)).map(k.factId);

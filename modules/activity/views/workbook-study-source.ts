@@ -9,6 +9,7 @@ import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import { historicalWorkbookMount, withWorkbookWorkspaceBasis } from './workbook-context-read.ts';
 import { openWorkbookCorrectionSource } from './workbook-correction.ts';
 import { feedbackOf, isWorkbookUnavailable, questionOf } from './workbook-read-helpers.ts';
+import { WorkspaceInputError } from './workspace-entry-values.ts';
 import {
   workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType, WorkbookSourceMismatch,
   type WorkbookAttempt, type WorkbookPaper,
@@ -33,12 +34,15 @@ export async function openWorkbookStudySource(
   }, isWorkbookUnavailable);
 }
 
-export function workbookStudyReaders(tx: ReadTransaction, storage: ReadContext, teaching: ReadContext) {
+export function workbookStudyReaders(
+  tx: ReadTransaction, storage: ReadContext, teaching: ReadContext & { readonly checksWorkspaceBasis: true },
+) {
   // 只保留本快照最近一卷，不按标词数量累积作答、题面和来源事实。
   let last: { paperId: string; rev: number; attemptId: string | undefined; pending: ReturnType<typeof openFrozenPaper> } | undefined;
   async function questionSource(paperId: string, rev: number, questionId: string, attemptId: string | undefined) {
     if (!last || last.paperId !== paperId || last.rev !== rev || last.attemptId !== attemptId) {
-      last = { paperId, rev, attemptId, pending: openFrozenPaper(tx, storage, teaching, paperId, rev, attemptId) };
+      // 词汇读取器已沿工作区依据核对授权恢复，不再按旧代次重复拒绝题源。
+      last = { paperId, rev, attemptId, pending: openFrozenPaper(tx, storage, teaching, paperId, rev, attemptId, teaching) };
     }
     return (await last.pending)?.question(questionId);
   }
@@ -66,6 +70,7 @@ async function readAttempt(read: Read, id: FactId) {
 async function openFrozenPaper(
   scope: ReadTransaction, read: Read, teaching: Pick<ReadContext, 'fact'>,
   paperId: string, paperRev: number, attemptId: string | undefined,
+  questionSources: Read = withWorkbookWorkspaceBasis(teaching),
 ) {
   const submitted = attemptId ? factId(attemptId) : (await listFactIds(scope, {
     types: [workbookAttemptType], purpose: 'storage', jsonField: ['paperId', paperId], order: 'created_desc', limit: 1,
@@ -94,7 +99,7 @@ async function openFrozenPaper(
     if (!item) return;
     await (verified ??= verifyPaper());
     if (!authorized.has(id) && item.kind !== 'bank' && item.sourceQuestionRef) {
-      const source = await withWorkbookWorkspaceBasis(teaching).fact(factId(item.sourceQuestionRef.id), {
+      const source = await questionSources.fact(factId(item.sourceQuestionRef.id), {
         mode: 'pinned', rev: item.sourceQuestionRef.rev, requirePurpose: 'teaching',
       });
       if (source.type !== 'content.asset' && source.type !== 'activity.workspaceEntry') {
@@ -103,7 +108,7 @@ async function openFrozenPaper(
     }
     authorized.add(id);
     return { title: paper.title, text: item.prompt };
-  }, isWorkbookUnavailable);
+  }, error => isWorkbookUnavailable(error) || error instanceof WorkspaceInputError);
   return { submitted, attempt, question, authorized };
 }
 

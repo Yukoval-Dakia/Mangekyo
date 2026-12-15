@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { learningPythonReadLabel, questionNegativeRefs } from '@mangekyo/teaching/question-read-receipts';
 import {
   createAuthorizedFactReader,
+  FactReadDeniedError,
   factId,
   isExternalSourceUnconfirmed,
   isFactNotFound,
@@ -11,6 +12,7 @@ import {
   listCompletedEffects,
   listEffectRows,
   listErasureRequestsRows,
+  listLiveFactRows,
   listSlotStates,
   parseManifest,
   readable,
@@ -31,7 +33,8 @@ import {
 } from '@mangekyo/kernel/host-api';
 import { preservesUnexposedPractice } from '@mangekyo/module-activity/views/arithmetic-practice-history';
 import { helpExposureType } from '@mangekyo/module-activity/views/help-exposure-values';
-import { materialType, storagePurpose } from '@mangekyo/module-activity/views/library-values';
+import { materialType, storagePurpose, textMaterial } from '@mangekyo/module-activity/views/library-values';
+import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
 import { readIndependentSealedPractice } from '@mangekyo/module-activity/views/sealed-practice';
 import teachingFeedbackSlot from '@mangekyo/module-activity/slots/feedback';
 import {
@@ -51,7 +54,7 @@ import {
   sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType,
   type WorkbookAttempt,
 } from '@mangekyo/module-activity/views/workbook-values';
-import { readFrozenWorkbookRecord, readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
+import { readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
 import { frozenWorkbookRevision, licensedQuestionCopy } from '@mangekyo/module-activity/views/evidence-read';
 import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/learning-attempt-read';
 import type { StudioDiagnosisAccess } from '@mangekyo/module-activity/views/diagnosis-contracts';
@@ -65,11 +68,13 @@ import { verifyWorkspaceEntryBasis } from '@mangekyo/module-activity/views/works
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import { boardScope } from '../core/capture-receipt.ts';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
+import { permittedMaterialIds } from '../core/learning-materials.ts';
+import { listMemoryHolds } from './memory-holds.ts';
 import { applyWidenedBasisEpochs, resolveWithWidenedBasis } from '@mangekyo/module-content/views/textbook-view';
 import { independentArithmeticV1, openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import {
-  assetBlockText, assetBodyReference, assetType, parseAsset, questionPrompt, type Asset,
+  assetBlockText, assetBodyReference, assetType, isPurposeWidenedContinuation, parseAsset, questionPrompt, type Asset,
 } from '@mangekyo/module-content/views/asset-contract';
 import {
   KnowledgeEdgeBasisError,
@@ -111,12 +116,15 @@ import { listKnowledgeEdgeCandidateIds } from '@mangekyo/module-content/views/kn
 export type SourceReadMode = 'pinned' | 'following';
 export type SourceTrack = (fact: FactSnapshot, mode?: SourceReadMode) => void;
 export type WorkspaceSourceRecipient = ExternalSourceRecipient;
+const vocabularyAccess = Symbol('vocabulary');
 export type SourceAccess = {
   track?: SourceTrack;
   exactReadModes?: true;
   rootType?: string;
   readExternalWitness?: (fact: FactSnapshot) => Promise<FactSnapshot>;
-} & ({ recipient: 'learner' } | { recipient: 'workspace'; maySend: WorkspaceSourceRecipient; purpose?: string; ownerExternalRead?: true });
+} & ({ recipient: 'learner' } | {
+  recipient: 'workspace'; maySend: WorkspaceSourceRecipient; purpose?: string; ownerExternalRead?: true; [vocabularyAccess]?: true;
+});
 export type ResolvedWorkspaceSource = {
   readonly id: FactId;
   readonly rev: Revision;
@@ -199,32 +207,43 @@ async function projectAsset(
   return { projection: { kind: 'question', title: question.title, content: stripMkxToFallback(question.prompt) }, state: practice?.state };
 }
 
-async function resolveSourceInner(
-  tx: ReadTransaction, id: string, reference: SourceRefV1 | undefined,
-  access: SourceAccess, mode: SourceReadMode, read: SourceReader,
-): Promise<ResolvedWorkspaceSource | undefined> {
-  const text = reference?.textFact;
-  if (text && (
-    reference.fact.type !== materialType || text.type !== intakeFactType || text.id !== relatedIntakeId(factId(id))
-  )) return;
-  const anchor = reference?.anchor ?? whole;
-  const pinned = mode === 'pinned' ? reference : undefined;
-  const pinnedQuestion = pinned?.fact.type === assetType && access.recipient === 'learner' && !access.rootType;
-  if (pinnedQuestion && !questionAnchor(anchor)) return;
-  // 固定题面要求教学授权，不能沿用学习者的存储读取器。
-  const reader = pinnedQuestion ? snapshotFactReaders(tx)(teachingPurpose, fact => sourceMaySend(access, fact)) : read;
+function sourceTraversal(
+  tx: ReadTransaction, access: SourceAccess, reader: Pick<SourceReader, 'fact'>,
+  target?: { id: string; reference: SourceRefV1 | undefined },
+) {
+  const vocabulary = access.recipient === 'workspace' && access[vocabularyAccess];
   const seen = new Map<string, { fact: FactSnapshot; pinned: boolean }>();
   const linked = new Set<FactId>();
   const [path, checkedAttempts] = [new Set<string>(), new Set<string>()];
   const questionSources: Parameters<SourceTrack>[] = [];
   let rootAsset: Asset | undefined;
 
+  // 选词重读获准的原文。只有每一版都只改用途，才能沿用旧材料依据。
+  async function matchesBasis(source: FactSnapshot, { rev, epoch }: { rev: Revision; epoch: string }) {
+    const exact = source.ref.rev === rev && source.accessEpoch === epoch;
+    if (!vocabulary) return exact;
+    const id = source.ref.id;
+    if (!vocabularyMaterial(source.type)) {
+      if (exact) return true;
+      // 非材料依据沿用教材的逐版扩权规则。曾收窄用途的旧见证不能复用。
+      const pinned = source.ref.rev === rev ? source : await reader.fact(id, { mode: 'pinned', rev });
+      return Boolean(await isPurposeWidenedContinuation(reader, pinned, epoch));
+    }
+    const current = await reader.fact(id, { mode: 'following' });
+    if (current.ref.rev === rev && current.accessEpoch === epoch) return true;
+    const steps = current.ref.rev - rev;
+    if (steps <= 0 || BigInt(current.accessEpoch) - BigInt(epoch) !== BigInt(steps)) return false;
+    if (source.ref.rev !== rev) await reader.fact(id, { mode: 'pinned', rev, requirePurpose: teachingPurpose });
+    return revisionsOnlyChangeGrants(tx, id, rev, current.ref.rev);
+  }
+
   async function visitEntry(fact: FactSnapshot) {
     const entry = workspaceEntry(fact.value);
-    const checkQuestions = access.recipient === 'workspace' && (entry.kind === 'observation' || entry.kind === 'annotation');
+    const checkQuestions = target && access.recipient === 'workspace' &&
+      (entry.kind === 'observation' || entry.kind === 'annotation');
     for (const witness of entry.basis) {
       const src = await visit(witness.id);
-      if (!src || src.ref.rev !== witness.rev || src.accessEpoch !== witness.epoch) return false;
+      if (!src || !await matchesBasis(src, witness)) return false;
       if (!checkQuestions || src.type !== workbookAttemptType || checkedAttempts.has(witness.id)) continue;
       const opened = await openWorkbookQuestionSources(tx, src, {
         ...access,
@@ -244,7 +263,7 @@ async function resolveSourceInner(
     const ownerPage = access.recipient === 'learner' && fact.type === textbookPageType;
     for (const src of page.basis ?? []) {
       const opened = await visit(src.id, src.rev, ownerPage && src.type === 'activity.studyTurn');
-      if (!opened || opened.type !== src.type || opened.accessEpoch !== src.epoch) return false;
+      if (!opened || opened.type !== src.type || !await matchesBasis(opened, src)) return false;
     }
     for (const block of page.blocks) {
       const ref = assetBodyReference(block.body);
@@ -255,14 +274,30 @@ async function resolveSourceInner(
     return true;
   }
 
-  async function visitBasis(fact: FactSnapshot, root: boolean) {
-    if (fact.type === workspaceEntryType) return visitEntry(fact);
-    if (fact.type === textbookPageType || fact.type === assetType) return visitPage(fact, root);
+  async function visitPaper(paper: WorkbookAttempt['paper']) {
+    // 冻结题库见证不含普通题源和整卷原件。选词还需核查二者，包括条目间接引用的卷。
+    if (vocabulary) {
+      if (paper.materialId && (await visit(paper.materialId))?.type !== materialType) return false;
+      for (const { kind, sourceQuestionRef } of paper.questions) {
+        if (kind === 'bank' || !sourceQuestionRef) continue;
+        const ref = await licensedQuestionCopy(tx, sourceQuestionRef, teachingPurpose);
+        const question = await visit(ref.id, ref.rev as Revision);
+        if (!question || !isEndpointType(question.type)) return false;
+      }
+    }
     const bankSources: [FactSnapshot, SourceReadMode][] = [];
-    await readFrozenWorkbookRecord(reader, fact, (...proof) => bankSources.push(proof));
+    await readFrozenWorkbookBank(reader, paper, (...proof) => bankSources.push(proof));
     for (const [src, mode] of bankSources) {
       if (!(await visit(src.ref.id, mode === 'pinned' ? src.ref.rev : undefined))) return false;
     }
+    return true;
+  }
+
+  async function visitBasis(fact: FactSnapshot, root: boolean) {
+    if (fact.type === workspaceEntryType) return visitEntry(fact);
+    if (fact.type === textbookPageType || fact.type === assetType) return visitPage(fact, root);
+    if (fact.type === workbookPaperType) return visitPaper(workbookPaper(fact.value));
+    if (fact.type === workbookAttemptType) return visitPaper(workbookAttempt(fact.value).paper);
     return true;
   }
 
@@ -284,8 +319,8 @@ async function resolveSourceInner(
       if (revision === undefined) visited.pinned = false;
       return visited.fact;
     }
-    const root = !path.size && sourceId === id;
-    if (root && !acceptsRoot(fact, access, reference)) return;
+    const root = !path.size && sourceId === target?.id;
+    if (root && !acceptsRoot(fact, access, target.reference)) return;
     if (fact.type === claimType && !(await checkMemoryClaimsCurrent(tx, [fact.ref.id]))) return;
     path.add(key);
     if (!(await visitBasis(fact, root))) return;
@@ -294,6 +329,26 @@ async function resolveSourceInner(
     seen.set(key, { fact, pinned: revision !== undefined });
     return fact;
   }
+
+  return { visit, visitPaper, seen, questionSources, get rootAsset() { return rootAsset; } };
+}
+
+async function resolveSourceInner(
+  tx: ReadTransaction, id: string, reference: SourceRefV1 | undefined,
+  access: SourceAccess, mode: SourceReadMode, read: SourceReader,
+): Promise<ResolvedWorkspaceSource | undefined> {
+  const text = reference?.textFact;
+  if (text && (
+    reference.fact.type !== materialType || text.type !== intakeFactType || text.id !== relatedIntakeId(factId(id))
+  )) return;
+  const anchor = reference?.anchor ?? whole;
+  const pinned = mode === 'pinned' ? reference : undefined;
+  const pinnedQuestion = pinned?.fact.type === assetType && access.recipient === 'learner' && !access.rootType;
+  if (pinnedQuestion && !questionAnchor(anchor)) return;
+  // 固定题面要求教学授权，不能沿用学习者的存储读取器。
+  const reader = pinnedQuestion ? snapshotFactReaders(tx)(teachingPurpose, fact => sourceMaySend(access, fact)) : read;
+  const traversal = sourceTraversal(tx, access, reader, { id, reference });
+  const { visit, seen, questionSources } = traversal;
 
   async function sourceBody(fact: FactSnapshot) {
     if (fact.type === intakeFactType) {
@@ -325,6 +380,7 @@ async function resolveSourceInner(
     const target = mode === 'following' && anchor.kind === 'text' && body.type === intakeFactType
       ? { ...anchor, end: Math.min(anchor.end, intakeTextOf(body).text.length) }
       : anchor;
+    const { rootAsset } = traversal;
     const asset = rootAsset ? await projectAsset(reader, fact, rootAsset, target, pinnedQuestion) : undefined;
     const projection = rootAsset ? asset?.projection : project(body, target, access.recipient);
     if (!projection) return;
@@ -737,9 +793,80 @@ export async function openWorkbookQuestionSources(
   }, isWorkbookUnavailable);
 }
 
-export async function vocabularyPaperStems(tx: ReadTransaction, value: unknown, maySend: WorkspaceSourceRecipient) {
+export async function vocabularyMaterials(tx: ReadTransaction, holds?: ReadonlySet<string>, asOfMs = Date.now()) {
+  const [rows, held] = await Promise.all([
+    listLiveFactRows(tx, { types: [materialType, intakeFactType], purpose: teachingPurpose }),
+    holds ?? listMemoryHolds(tx),
+  ]);
+  const permitted = await permittedMaterialIds(tx, rows, asOfMs, held);
+  return { rows, permitted };
+}
+
+export async function vocabularyMaterialIds(tx: ReadTransaction) {
+  return (await vocabularyMaterials(tx)).permitted;
+}
+
+export function vocabularyTexts(
+  rows: Iterable<{ id: string; type: string; data: unknown; purpose?: readonly string[] }>, permitted: ReadonlySet<string>,
+) {
+  let texts = '';
+  for (const row of rows) {
+    if (texts.length >= 2000) break;
+    if (row.type !== materialType || !permitted.has(row.id) || isCuriosityIsolated({ ...row, value: row.data })) continue;
+    texts += tryOr(() => `\n${textMaterial(row.data).text.slice(0, 2000)}`) ?? '';
+  }
+  return texts.slice(0, 2000);
+}
+
+const vocabularyMaterial = (type: string) => type === materialType || type === intakeFactType;
+
+export async function vocabularyTitleAllowed(
+  read: ReadContext, row: { id: string; type: string; data: unknown }, permitted: ReadonlySet<string>,
+) {
+  if (vocabularyMaterial(row.type)) return permitted.has(row.id);
+  const basis = objRec(row.data).basis;
+  if (basis === undefined || (Array.isArray(basis) && !basis.length)) return true;
+  return Boolean(await readable(() => read.fact(factId(row.id), { mode: 'following' })));
+}
+
+/** 固定版本的标词与卡词也受当前整份材料的授权约束。与题干共用工作区来源遍历和容量限制。 */
+export function vocabularyReader(tx: ReadTransaction, base: ReadContext, permitted?: ReadonlySet<string>) {
+  let pending: ReturnType<typeof vocabularyMaterialIds> | undefined;
+  const fact: ReadContext['fact'] = async <Value>(id: FactId, options: Parameters<ReadContext['fact']>[1]) => {
+    const source = await base.fact<Value>(id, options);
+    if (vocabularyMaterial(source.type)) {
+      const allowed = permitted ?? await (pending ??= vocabularyMaterialIds(tx));
+      if (!allowed.has(id)) throw new FactReadDeniedError('purpose', '材料当前未获准学习。');
+    }
+    return source;
+  };
+  return {
+    ...base,
+    checksWorkspaceBasis: true as const,
+    async fact<Value>(id: FactId, options: Parameters<ReadContext['fact']>[1]) {
+      const source = await fact<Value>(id, options);
+      if (!isEndpointType(source.type) && source.type !== textbookPageType &&
+        source.type !== workbookPaperType && source.type !== workbookAttemptType) return source;
+      const traversal = sourceTraversal(tx, { recipient: 'workspace', maySend: () => true, [vocabularyAccess]: true }, { fact });
+      const valid = await catchUnavailable(() => traversal.visit(id, source.ref.rev),
+        error => isWorkbookUnavailable(error) || error instanceof WorkspaceInputError);
+      if (!valid) throw new FactReadDeniedError('purpose', '题目来源当前不可用。');
+      return source;
+    },
+  };
+}
+
+export async function vocabularyPaperStems(
+  tx: ReadTransaction, value: unknown, maySend: WorkspaceSourceRecipient, permitted: ReadonlySet<string>,
+) {
   const paper = tryOr(() => workbookPaper(value));
-  if (!paper || !await verifyPaperSources(tx, paper, { recipient: 'workspace', purpose: teachingPurpose, maySend })) return '';
+  if (!paper || (paper.materialId !== null && !permitted.has(paper.materialId))) return '';
+  // 普通资产只回报根节点，须在读取每份上游依据时核对材料用途。
+  const recipient = externalSourceRecipient(maySend.recipientId, fact =>
+    maySend(fact) && (!vocabularyMaterial(fact.type) || permitted.has(fact.ref.id)));
+  if (!await verifyPaperSources(tx, paper, {
+    recipient: 'workspace', purpose: teachingPurpose, maySend: recipient, [vocabularyAccess]: true,
+  })) return '';
   let stems = '';
   for (const question of paper.questions) {
     if (stems.length >= 2000) break;
@@ -760,7 +887,9 @@ export function verifyPaperSources(
       return;
     const questions = itemId === undefined ? paper.questions : paper.questions.filter(q => q.id === itemId);
     const read = createAuthorizedFactReader(tx, sourceAccess.purpose, sourceAccess.maySend);
-    await readFrozenWorkbookBank(read, { ...paper, questions }, sourceAccess.track);
+    if (sourceAccess[vocabularyAccess]) {
+      if (!await sourceTraversal(tx, sourceAccess, read).visitPaper({ ...paper, questions })) return;
+    } else await readFrozenWorkbookBank(read, { ...paper, questions }, sourceAccess.track);
     for (const { kind, sourceQuestionRef, prompt } of questions) {
       if (kind === 'bank' || !sourceQuestionRef) continue;
       const readable = await licensedQuestionCopy(tx, sourceQuestionRef, sourceAccess.purpose);
@@ -773,5 +902,5 @@ export function verifyPaperSources(
         return;
     }
     return true;
-  }, isWorkbookUnavailable);
+  }, error => isWorkbookUnavailable(error) || error instanceof WorkspaceInputError);
 }

@@ -55,7 +55,7 @@ import { listMemoryHolds } from './memory-holds.ts';
 import { loadRecordFlowSnapshot } from '../core/record-flow.ts';
 import { interactiveCheck, interactiveCheckType } from '@mangekyo/module-activity/views/interactive-check';
 import { createLearnerContextAssembler } from './learner-context.ts';
-import { vocabularyPaperStems } from './source-read.ts';
+import { vocabularyMaterials, vocabularyPaperStems, vocabularyReader, vocabularyTexts, vocabularyTitleAllowed } from './source-read.ts';
 
 const candidateFactTypes = [
   materialType, intakeFactType, studyTurnType, workbookPaperType,
@@ -139,6 +139,29 @@ export async function planningFlow(tx: ReadTransaction) {
 export const teachingConcept = (snap: Awaited<ReturnType<typeof loadRecordFlowSnapshot>>, id: string) =>
   allowsPurpose(snap.factsById.get(id)?.purpose ?? [], purpose);
 
+/** 选词只使用今天可推荐的概念标题。首切引用标题时也要核对同一份上游材料。 */
+export async function vocabularyConcepts(
+  flowSnap: Awaited<ReturnType<typeof loadRecordFlowSnapshot>>, sources: ReturnType<typeof collectGraphConceptSources>,
+  read: ReturnType<typeof vocabularyReader>, permitted: ReadonlySet<string>, needCut = false,
+) {
+  const signals = [];
+  let titles = '';
+  for (const source of sources) {
+    const { id, title, masteryLevel, errorStageCount } = source;
+    const cut = needCut && (masteryLevel === 'fragile' || masteryLevel === 'developing');
+    if (!cut && titles.length >= 2000) continue;
+    const fact = flowSnap.factsById.get(id);
+    if (!fact || !await vocabularyTitleAllowed(read, fact, permitted)) continue;
+    if (titles.length < 2000) titles += (titles ? '\n' : '') + title;
+    if (cut) {
+      const status = masteryLevel === 'fragile' ? 'weak' as const : 'shaky' as const;
+      signals.push({ conceptId: id, label: title, state: 'observed' as const, status,
+        ...(errorStageCount > 0 && { mistakeLabel: `${title}错因` }) });
+    }
+  }
+  return { titles: titles.slice(0, 2000), signals };
+}
+
 export const assembleTodayC5 = (tx: ReadTransaction, at: string, timeZone: string, suppressedConceptIds?: ReadonlySet<string>) =>
   createLearnerContextAssembler(tx, { ...(suppressedConceptIds && { suppressedConceptIds }) }).assemble({
     surface: 'today', privacyProfile: 'standard', purposeMask: ['teaching'], recipientCheck: async () => true, now: at, timeZone,
@@ -181,7 +204,6 @@ export function openPlanningDay(
   const rollingDays = new Map<string, ReturnType<typeof emptyRollingLoadDay>>();
   const lastCompletedByTrack: Parameters<typeof collectTrackCompletionFromFact>[0] = {};
   let latestActivityAt: string | undefined;
-  let texts = '';
   const firstIntake = new Map<string, IntakeDocument | null>();
 
   function rollingDay(key: string) {
@@ -277,9 +299,6 @@ export function openPlanningDay(
         }
         case materialType:
           materials.set(id, fact);
-          if (!paused && canAnalyze(id) && texts.length < 2000) {
-            texts += tryOr(() => `\n${textMaterial(fact.value).text.slice(0, 2000)}`) ?? '';
-          }
           break;
         case intakeFactType: {
           const { materialId, examReturn } = fact.value as Pick<IntakeDocument, 'materialId' | 'examReturn'>;
@@ -392,10 +411,12 @@ export function openPlanningDay(
     const refusedItems = refusedWorkbookItems(refused);
     const storageRead = host.read(tx, storagePurpose);
     const teaching = host.read(tx, purpose);
-    const study = workbookStudyReaders(tx, storageRead, teaching);
+    const { rows, permitted } = await vocabularyMaterials(tx, held, Date.parse(restSettings.now));
+    const vocabulary = vocabularyReader(tx, teaching, permitted);
+    const study = workbookStudyReaders(tx, storageRead, vocabulary);
     const [captures, vocab, words, assessments, visibleIntakePapers] = await Promise.all([
       capturedPaperPlanning(pendingFacts, read, held, flowSnap.neighborsById),
-      nextVocabRehearsal(tx, teaching, day),
+      nextVocabRehearsal(tx, vocabulary, day),
       readVocabSchedules(tx, restSettings.now).then(({ schedules }) =>
         readVocabPracticeWords(tx, study, storageRead, study.answer, day, schedules)),
       allAssessments(tx),
@@ -524,16 +545,14 @@ export function openPlanningDay(
         });
       }
     }
-    const cutSignals = !captures.freshSources.length ? [] : graphSources.flatMap(({ id, title, masteryLevel, errorStageCount }) => {
-      if (masteryLevel !== 'fragile' && masteryLevel !== 'developing') return [];
-      const status = masteryLevel === 'fragile' ? 'weak' as const : 'shaky' as const;
-      return [{ conceptId: id, label: title, state: 'observed' as const, status,
-        ...(errorStageCount > 0 && { mistakeLabel: `${title}错因` }) }];
-    });
+    const { titles, signals: cutSignals } = await vocabularyConcepts(
+      flowSnap, graphSources, vocabulary, permitted, captures.freshSources.length > 0,
+    );
     const freshSources = captures.freshSources.map(source => {
       const material = materials.get(source.id);
-      if (!material || !teachingConcept(flowSnap, source.id)) return source;
+      if (!material || !permitted.has(source.id)) return source;
       const doc = firstIntake.get(source.id);
+      if (doc === null) return source;
       const text = doc?.extraction.text?.trim() || textMaterial(material.value).text;
       const pages = doc?.extraction.pageExtractions?.filter(page => page.text.trim())
         .map(page => ({ page: page.page, text: page.text })) ?? [];
@@ -545,13 +564,13 @@ export function openPlanningDay(
       }, cutSignals));
       return cut.status === 'not_applicable' ? source : { ...source, firstCut: cut };
     });
+    const texts = vocabularyTexts(rows, permitted);
     let stems = '';
     if (words.length >= 3) for (const fact of paperById.values()) {
       if (stems.length >= 2000) break;
-      if (isTeaching(fact)) stems += await vocabularyPaperStems(tx, fact.value, maySend);
+      if (isTeaching(fact)) stems += await vocabularyPaperStems(tx, fact.value, maySend, permitted);
     }
-    const titles = graphSources.filter(source => teachingConcept(flowSnap, source.id));
-    const contextHits = [texts, stems, titles.map(s => s.title).join('\n')].map(text => text.slice(0, 2000));
+    const contextHits = [texts, stems, titles].map(text => text.slice(0, 2000));
     const vocabRehearsal = projectVocabDeckPractice({ words, contextHits, day }) ?? (vocab && projectVocabRehearsal(vocab));
     const corrections = await collectPendingCorrectionSources(
       tx, pendingFacts, assessments, storageRead, directHolds, flowSnap.suppressedErrorKeys, flowSnap.suppressedConceptIds,
