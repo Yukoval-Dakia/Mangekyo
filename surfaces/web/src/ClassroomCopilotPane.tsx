@@ -17,7 +17,7 @@ import {
   type DeltaState, type LiveToolStep,
 } from './stream-delta';
 import { Banner, Button, Chip, isImeComposing, SurfaceCard } from './ui';
-import { createSessionStream } from './ui/session-stream';
+import { createSessionStream, type SessionStream } from './ui/session-stream';
 
 const QUICK_ASKS = ['换一个更直观的例子再讲一遍', '这部分我懂了，跳过后面的讲解', '在这里补一小段反例或易错点'] as const;
 const PHASE_LABELS: Record<NonNullable<SessionEvent['phase']>, string> = {
@@ -45,13 +45,15 @@ export function parseCopilotSessionEvent(raw: string, expectedSessionId: string)
 }
 
 export function processCopilotActivityEvent(
-  raw: string, activeTurnId: string | undefined, prevSteps: readonly LiveToolStep[],
+  raw: string, activeTurnId: string | undefined, prevSteps: readonly LiveToolStep[], stream?: SessionStream,
 ): {
   readonly handled: boolean; readonly steps: readonly LiveToolStep[];
   readonly notice?: string | undefined; readonly handoutMutated: boolean;
 } {
   const item = parseActivityEvent(raw);
-  if (!item || (activeTurnId && item.turnId !== activeTurnId)) return { handled: false, steps: prevSteps, handoutMutated: false };
+  if (!item || stream?.isRetired(item.turnId) || (activeTurnId && item.turnId !== activeTurnId)) {
+    return { handled: false, steps: prevSteps, handoutMutated: false };
+  }
   if (item.kind === 'thinking') return { handled: true, steps: prevSteps, notice: PHASE_LABELS.thinking, handoutMutated: false };
   if (item.kind !== 'tool') return { handled: true, steps: prevSteps, handoutMutated: false };
   const steps = upsertToolStep(prevSteps, item.step);
@@ -78,7 +80,11 @@ function CopilotSession({
 }: ClassroomCopilotPaneProps) {
   const archived = room.status === 'archived' || Boolean(room.handout?.archivedSnapshot);
   const [loaded, setLoaded] = useState<Session>();
-  const session = loaded?.id === room.sessionId ? loaded : undefined;
+  const activeTurnRef = useRef<string | undefined>(undefined);
+  const current = loaded?.id === room.sessionId ? loaded : undefined;
+  // 旧快照仍可提供历史，但其待答回执不能挂到新一轮。
+  const session = current?.status === 'pending' && current.currentTurnId !== activeTurnRef.current
+    ? { ...current, currentTurnId: null } : current;
   const turns = session?.turns;
   const [live, setLive] = useState<CopilotLive>(EMPTY_LIVE);
   const scope = focusedBlock ? handoutDraftKey(focusedBlock, room.handout) : '';
@@ -90,17 +96,27 @@ function CopilotSession({
   const { input, quote, error } = draft;
   const message = [quote && `引用提示：${quote}`, input.trim()].filter(Boolean).join('\n\n');
   const access = useRef(0);
-  const completed = useRef<string | undefined>(undefined);
+  const stream = useRef<SessionStream | undefined>(undefined);
+  const [streamVersion, setStreamVersion] = useState(0);
   const pacing = useLeaveSpaceGate(`${room.id}/${focusedBlock?.id ?? ''}`, Boolean(input.trim()));
   const [incoming, setPrompt] = useState<SessionEvent['prompt']>();
   const [sending, setSending] = useState(false);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const activeTurnRef = useRef<string | undefined>(undefined);
   const latestLoadedTurnRef = useRef<string | undefined>(undefined);
   const readNumber = useRef(0);
   const liveStepsRef = useRef<readonly LiveToolStep[]>([]);
-  liveStepsRef.current = live.steps;
+
+  // HTTP 回执和流式进度均可能先到。同轮保留已显示的回复，换轮时一起清空正文、工具和交互。
+  const activateTurn = useCallback((turnId: string | undefined) => {
+    const prior = activeTurnRef.current;
+    if (turnId && prior === turnId) return;
+    if (prior) stream.current?.retire(prior);
+    activeTurnRef.current = turnId;
+    liveStepsRef.current = [];
+    setPrompt(undefined);
+    setLive(EMPTY_LIVE);
+  }, []);
 
   const edit = useCallback((patch: Partial<Draft>) => {
     const id = ++sequence.current;
@@ -117,6 +133,8 @@ function CopilotSession({
     ++readNumber.current;
     setLoaded(undefined);
     setPrompt(undefined);
+    liveStepsRef.current = [];
+    latestLoadedTurnRef.current = undefined;
     activeTurnRef.current = undefined;
     setLive(EMPTY_LIVE);
     setDrafts(prev => new Map([...prev].map(([key, value]) => [key, {
@@ -156,21 +174,29 @@ function CopilotSession({
     try {
       const data = await api<Session>(sessionPath(room.sessionId), { ...(signal ? { signal } : {}), cache: 'no-store' });
       if (stale() || data.id !== room.sessionId) return;
+      const turn = data.currentTurnId ?? (data.status === 'pending' ? undefined : data.turns.at(-1)?.turnId);
+      if (data.status === 'pending' && turn && !activeTurnRef.current && !stream.current?.isRetired(turn)) {
+        activateTurn(turn);
+      }
       setLoaded(data);
-      latestLoadedTurnRef.current = data.status === 'pending' ? undefined : data.currentTurnId ?? data.turns.at(-1)?.turnId;
-      if (data.status !== 'pending') setLive(prev => (prev.user ? { ...prev, user: '' } : prev));
+      latestLoadedTurnRef.current = data.status === 'pending' ? undefined : turn;
+      if (data.status !== 'pending' && turn) {
+        stream.current?.retire(turn);
+        if (turn === activeTurnRef.current) activateTurn(undefined);
+      }
     } catch (error) {
       if (!stale() && error instanceof ApiError && [401, 403, 404, 409, 410].includes(error.status)) {
         revokeQuotes();
       }
     }
-  }, [room.sessionId, revokeQuotes]);
+  }, [room.sessionId, revokeQuotes, activateTurn]);
 
   useEffect(() => subscribeDeletionWatermark(() => {
+    stream.current?.terminate();
     revokeQuotes();
     onHandoutUpdated();
-    void loadTurns();
-  }, true), [loadTurns, onHandoutUpdated, revokeQuotes]);
+    setStreamVersion(v => v + 1);
+  }, true), [onHandoutUpdated, revokeQuotes]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -199,44 +225,43 @@ function CopilotSession({
           if (!hit || hit.update.session.status !== 'pending') return;
           setPrompt(undefined);
           const { update, turnId } = hit;
-          const reset = activeTurnRef.current !== turnId;
-          if (reset) {
-            activeTurnRef.current = turnId;
+          activateTurn(turnId);
+          if (deltaState?.turnId !== turnId) {
             deltaState = progressDeltaState(turnId, update.message);
           } else if (update.message !== undefined) {
             const reconciled = reconcileProgressText(deltaState, update.message);
             deltaState = reconciled === undefined ? deltaState : { turnId, lastSeq: deltaState?.lastSeq ?? -1, text: reconciled };
           }
+          const text = deltaState?.text ?? '';
           setLive(prev => ({
-            ...prev, ...(reset ? { steps: [] } : {}), ...(deltaState?.text ? { text: deltaState.text } : {}),
+            ...prev, text,
             ...(update.phase ? { notice: PHASE_LABELS[update.phase] } : {}),
           }));
         });
         listen('delta', ev => {
           const chunk = parseDeltaEvent(ev.data);
           if (!chunk || lifecycle.isRetired(chunk.turnId)) return;
-          if (!activeTurnRef.current) activeTurnRef.current = chunk.turnId;
+          if (!activeTurnRef.current) activateTurn(chunk.turnId);
           const next = applyDeltaChunk(deltaState, chunk, activeTurnRef.current);
           if (!next || next === deltaState) return;
           deltaState = next;
           setLive(prev => ({ ...prev, text: next.text }));
         });
         listen('activity', ev => {
-          const result = processCopilotActivityEvent(ev.data, activeTurnRef.current, liveStepsRef.current);
+          const result = processCopilotActivityEvent(ev.data, activeTurnRef.current, liveStepsRef.current, lifecycle);
           if (!result.handled) return;
+          liveStepsRef.current = result.steps;
           setLive(prev => ({ ...prev, steps: result.steps, ...(result.notice ? { notice: result.notice } : {}) }));
           if (result.handoutMutated) onHandoutUpdated();
         });
         listen('complete', ev => {
           const hit = readTurnUpdate(ev.data);
           if (!hit) return;
-          setPrompt(undefined);
           const wasActive = activeTurnRef.current === hit.turnId;
-          completed.current = hit.turnId;
           lifecycle.retire(hit.turnId);
-          if (wasActive) activeTurnRef.current = undefined;
+          if (!wasActive && activeTurnRef.current) return;
+          activateTurn(undefined);
           deltaState = undefined;
-          setLive(EMPTY_LIVE);
           if (wasActive || hit.turnId !== latestLoadedTurnRef.current) {
             void loadTurns(controller.signal);
             onHandoutUpdated();
@@ -249,12 +274,13 @@ function CopilotSession({
         });
       },
     });
+    stream.current = lifecycle;
     lifecycle.start();
     return () => {
       lifecycle.dispose();
       controller.abort();
     };
-  }, [archived, loadTurns, onHandoutUpdated, revokeQuotes, room.sessionId]);
+  }, [archived, loadTurns, onHandoutUpdated, revokeQuotes, room.sessionId, activateTurn, streamVersion]);
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' });
@@ -288,9 +314,8 @@ function CopilotSession({
         throw new Error('暂时无法确认这条追问是否已发送。');
       }
       settle();
-      if (completed.current === res.turnId) return;
-      setPrompt(undefined);
-      activeTurnRef.current = res.turnId;
+      if (stream.current?.isRetired(res.turnId)) return;
+      activateTurn(res.turnId);
       setLive(prev => ({ ...prev, notice: prev.notice || PHASE_LABELS.queued, user: message }));
     } catch (err) {
       if (generation !== access.current) return;
@@ -320,8 +345,9 @@ function CopilotSession({
   const runningTool = live.steps.find(step => step.status === 'running') ?? live.steps.at(-1);
   const liveLabel = runningTool?.name === 'edit_handout_blocks' && runningTool.status === 'running'
     ? '随堂讲师正在原地调整后续未呈现讲义块…' : live.notice;
-  const pendingAnswer = session?.status === 'pending' ? session.pendingAnswer : undefined;
-  const hasReceipt = session?.currentTurnId && byTurn.has(session.currentTurnId);
+  const pendingAnswer = session?.status === 'pending' && session.currentTurnId === activeTurnRef.current
+    ? session.pendingAnswer : undefined;
+  const hasReceipt = session?.interactionReceipts?.some(receipt => receipt.turnId === session.currentTurnId);
   const pendingUser = live.user ||
     (pendingAnswer && !hasReceipt ? stripClassroomPromptPrefixes(pendingAnswer) : pendingAnswer) || undefined;
   const hasPending = Boolean(pendingUser || liveLabel || live.text);

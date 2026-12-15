@@ -41,7 +41,7 @@ export type HandoutBlock =
 
 // 跳过也会写 updatedByAiRev，作答还会揭示额外解析。只绑定块本身和可提问的内容。
 export function handoutDraftKey(block: HandoutBlock, handout: HandoutDocument | undefined): string {
-  const identity = [handout?.preparedByJobId, block.id, block.kind, block.title];
+  const identity = [handout?.source, handout?.preparedByJobId, block.id, block.kind, block.title];
   switch (block.kind) {
     case 'question': {
       const { id, rev, source } = block.questionRef;
@@ -55,6 +55,7 @@ export function handoutDraftKey(block: HandoutBlock, handout: HandoutDocument | 
 }
 
 export interface HandoutDocument {
+  source?: HandoutStatus['handoutSource'];
   version: 2; rev: number; preparedByJobId?: string; blocks: HandoutBlock[];
   archivedSnapshot?: { frozenAt: string; rev: number };
 }
