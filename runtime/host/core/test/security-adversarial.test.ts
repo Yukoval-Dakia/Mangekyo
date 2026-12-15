@@ -139,52 +139,44 @@ describe('HTTP authentication and browser request guards', () => {
 
   it('rejects a mismatched host, untrusted origins and preflights, and cross-site fetch metadata before dispatch', async () => {
     const called = vi.fn(() => ({ private: true }));
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      await withHttp(async send => {
-        const denied = [
-          await send('GET', protectedPath, { ...auth, host: host + '.invalid' }),
-          await send('GET', protectedPath, { ...auth, origin: origin + '.invalid' }),
-          await send('GET', protectedPath, { ...auth, origin: 'null' }),
-          await send('GET', protectedPath, { ...auth, origin, 'sec-fetch-site': 'same-site' }),
-          await send('OPTIONS', protectedPath, { origin: 'https://elsewhere.invalid', 'access-control-request-method': 'GET' }),
-          await send('DELETE', session, { origin: 'https://elsewhere.invalid' }),
-          await send('POST', session, { ...jsonType, origin: 'https://elsewhere.invalid' }, [JSON.stringify({ token })]),
-        ];
-        for (const response of denied) {
-          expectHttp(response, 403, localOnly);
-          expect(response.headers['access-control-allow-origin']).toBeUndefined();
-          expect(response.headers['access-control-allow-credentials']).toBeUndefined();
-          expect(response.headers['set-cookie']).toBeUndefined();
-        }
-        expect(called).not.toHaveBeenCalled();
-        const accepted = await send('GET', protectedPath, { ...auth, origin, 'sec-fetch-site': 'same-origin' });
-        expectHttp(accepted, 200, { private: true });
-        expect(accepted.headers['access-control-allow-origin']).toBeUndefined();
-        expect(accepted.headers['x-content-type-options']).toBe('nosniff');
-        expect(accepted.headers['referrer-policy']).toBe('no-referrer');
-        expect(called).toHaveBeenCalledTimes(1);
-      }, kit => kit.get(protectedPath, called));
-    } finally {
-      warn.mockRestore();
-    }
+    using warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await withHttp(async send => {
+      const denied = [
+        await send('GET', protectedPath, { ...auth, host: host + '.invalid' }),
+        await send('GET', protectedPath, { ...auth, origin: origin + '.invalid' }),
+        await send('GET', protectedPath, { ...auth, origin: 'null' }),
+        await send('GET', protectedPath, { ...auth, origin, 'sec-fetch-site': 'same-site' }),
+        await send('OPTIONS', protectedPath, { origin: 'https://elsewhere.invalid', 'access-control-request-method': 'GET' }),
+        await send('DELETE', session, { origin: 'https://elsewhere.invalid' }),
+        await send('POST', session, { ...jsonType, origin: 'https://elsewhere.invalid' }, [JSON.stringify({ token })]),
+      ];
+      for (const response of denied) {
+        expectHttp(response, 403, localOnly);
+        expect(response.headers['access-control-allow-origin']).toBeUndefined();
+        expect(response.headers['access-control-allow-credentials']).toBeUndefined();
+        expect(response.headers['set-cookie']).toBeUndefined();
+      }
+      expect(called).not.toHaveBeenCalled();
+      const accepted = await send('GET', protectedPath, { ...auth, origin, 'sec-fetch-site': 'same-origin' });
+      expectHttp(accepted, 200, { private: true });
+      expect(accepted.headers['access-control-allow-origin']).toBeUndefined();
+      expect(accepted.headers['x-content-type-options']).toBe('nosniff');
+      expect(accepted.headers['referrer-policy']).toBe('no-referrer');
+      expect(called).toHaveBeenCalledTimes(1);
+    }, kit => kit.get(protectedPath, called));
   });
 
   it('limits unauthenticated cross-site navigation to the registered OAuth callback', async () => {
     const callback = vi.fn(() => ({ arrived: true }));
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      await withHttp(async send => {
-        const navigate = { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' };
-        expectHttp(await send('GET', '/api/oauth/callback?state=fixture', navigate), 200, { arrived: true });
-        expectHttp(await send('GET', '/api/oauth/callback/other'), 401, authRequired);
-        expectHttp(await send('GET', '/api/oauth/callback', { ...navigate, 'sec-fetch-mode': 'cors' }), 403, localOnly);
-        expectHttp(await send('GET', protectedPath, navigate), 403, localOnly);
-        expect(callback).toHaveBeenCalledTimes(1);
-      }, kit => kit.get('/api/oauth/callback', callback));
-    } finally {
-      warn.mockRestore();
-    }
+    using warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await withHttp(async send => {
+      const navigate = { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' };
+      expectHttp(await send('GET', '/api/oauth/callback?state=fixture', navigate), 200, { arrived: true });
+      expectHttp(await send('GET', '/api/oauth/callback/other'), 401, authRequired);
+      expectHttp(await send('GET', '/api/oauth/callback', { ...navigate, 'sec-fetch-mode': 'cors' }), 403, localOnly);
+      expectHttp(await send('GET', protectedPath, navigate), 403, localOnly);
+      expect(callback).toHaveBeenCalledTimes(1);
+    }, kit => kit.get('/api/oauth/callback', callback));
   });
 });
 
@@ -251,37 +243,33 @@ describe('body limits and client-safe errors', () => {
   });
 
   it('sanitizes unexpected failures in both the wire response and the log while preserving known recovery fields', async () => {
-    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-    try {
-      await withHttp(async send => {
-        expectHttp(await send('GET', '/api/unexpected', auth), 500, { error: '这次操作没能完成，请稍后重试。' });
-        expectHttp(await send('GET', '/api/expected', auth), 503, {
-          error: '配置不可用', code: 'model_unavailable', next: 'settings',
-        });
-        expectHttp(await send('GET', '/api/stale', auth), 409, {
-          error: '删除水位变化', code: 'deletion_watermark_stale',
-        });
-        expectHttp(await send('GET', '/api/durable', auth), 409, {
-          error: '请重新打开来源', code: 'basis_stale', next: 'open', stage: 'read',
-        });
-        expect(log.mock.calls).toStrictEqual([['studio request failed', 'Error']]);
-      }, kit => {
-        kit.get('/api/unexpected', () => {
-          throw Object.assign(new Error('/private/fixture.json with private model input'), { status: 418, responseCode: 'private' });
-        });
-        kit.get('/api/expected', () => {
-          throw requestError(503, '配置不可用', 'model_unavailable');
-        });
-        kit.get('/api/stale', () => {
-          throw new LifecycleError(409, '删除水位变化', 'deletion_watermark_stale');
-        });
-        kit.get('/api/durable', () => {
-          throw new DurableJobFailure({ status: 409, message: '请重新打开来源', code: 'basis_stale', next: 'open', stage: 'read' });
-        });
+    using log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await withHttp(async send => {
+      expectHttp(await send('GET', '/api/unexpected', auth), 500, { error: '这次操作没能完成，请稍后重试。' });
+      expectHttp(await send('GET', '/api/expected', auth), 503, {
+        error: '配置不可用', code: 'model_unavailable', next: 'settings',
       });
-    } finally {
-      log.mockRestore();
-    }
+      expectHttp(await send('GET', '/api/stale', auth), 409, {
+        error: '删除水位变化', code: 'deletion_watermark_stale',
+      });
+      expectHttp(await send('GET', '/api/durable', auth), 409, {
+        error: '请重新打开来源', code: 'basis_stale', next: 'open', stage: 'read',
+      });
+      expect(log.mock.calls).toStrictEqual([['studio request failed', 'Error']]);
+    }, kit => {
+      kit.get('/api/unexpected', () => {
+        throw Object.assign(new Error('/private/fixture.json with private model input'), { status: 418, responseCode: 'private' });
+      });
+      kit.get('/api/expected', () => {
+        throw requestError(503, '配置不可用', 'model_unavailable');
+      });
+      kit.get('/api/stale', () => {
+        throw new LifecycleError(409, '删除水位变化', 'deletion_watermark_stale');
+      });
+      kit.get('/api/durable', () => {
+        throw new DurableJobFailure({ status: 409, message: '请重新打开来源', code: 'basis_stale', next: 'open', stage: 'read' });
+      });
+    });
   });
 });
 

@@ -113,22 +113,18 @@ studioPgTest('统一采纳从待审教材候选推断选区，错误选择不终
     id, expectedRev: 1, clientEditSeq: 1, edits: [edit],
   }, 'companion');
   const textbook = openTextbook(db, content, { async onFactsChanged() {} });
-  const http = await startStudioHttp(db, { textbook });
+  await using http = await startStudioHttp(db, { textbook });
   const api = studioJsonApi(http.origin);
   const accept = (input: unknown) => api('POST', '/api/proposals/' + commandId + '/accept', input);
-  try {
-    for (const blockIds of [[], null, 'example', ['unknown'], ['example', 'example']]) {
-      expect((await accept({ blockIds })).status).toBe(400);
-    }
-    const preview = await textbook.proposal({ learner: studioLearner, id }, commandId);
-    expect(preview).toMatchObject({ status: 'proposed', blockIds: [], items: [{ state: 'ready', edit }] });
-    const result = await accept({});
-    expect(result).toMatchObject({ status: 200, body: { status: 'applied', blockIds: ['example'], result: { id, rev: 2 } } });
-    expect(await accept({})).toEqual(result);
-    expect(await textbook.get({ learner: studioLearner, id })).toMatchObject({
-      rev: 2, blocks: [intro, { id: 'example', body }],
-    });
-  } finally {
-    await http.close();
+  for (const blockIds of [[], null, 'example', ['unknown'], ['example', 'example']]) {
+    expect((await accept({ blockIds })).status).toBe(400);
   }
+  const preview = await textbook.proposal({ learner: studioLearner, id }, commandId);
+  expect(preview).toMatchObject({ status: 'proposed', blockIds: [], items: [{ state: 'ready', edit }] });
+  const result = await accept({});
+  expect(result).toMatchObject({ status: 200, body: { status: 'applied', blockIds: ['example'], result: { id, rev: 2 } } });
+  expect(await accept({})).toEqual(result);
+  expect(await textbook.get({ learner: studioLearner, id })).toMatchObject({
+    rev: 2, blocks: [intro, { id: 'example', body }],
+  });
 });

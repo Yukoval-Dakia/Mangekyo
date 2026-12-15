@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { clickElement, mountComponent, setInputValue, type MountedHarness } from '../__tests__/dom-harness.ts';
+import { clickElement, mountComponent, scoped, setInputValue } from '../__tests__/dom-harness.ts';
 import { notifyAccessChange } from '../deletion-watermark';
 import * as transport from '../api.ts';
 import type { Session, Settings, Turn } from '../api.ts';
@@ -27,8 +27,6 @@ function mount(mode: 'page' | 'lens', turns: Turn[], status: Session['status'] =
   const initial: Session = { id: 'session', currentTurnId: turns.at(-1)!.turnId!, caseId: 'companion', status, turns };
   return mountComponent(<CompanionCorePane mode={mode} settings={settings} initial={initial} active={false} />);
 }
-
-const scoped = (view: MountedHarness) => ({ ...view, [Symbol.asyncDispose]: view.unmount });
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -196,45 +194,45 @@ it.each(['$Q', '$$Q', '\\(Q'] as const)('MAN-377 断流和截断保留正文及�
   const { stream, emit, complete } = mockSessionStream();
   const api = vi.spyOn(transport, 'api').mockResolvedValue(session);
   const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
-  const view = await mountComponent(<CompanionCorePane mode="lens" settings={settings} initial={session} active />);
+  await using view = scoped(await mountComponent(<CompanionCorePane mode="lens" settings={settings} initial={session} active />));
   const text = '先看 $x^2$，然后 ' + tail;
-  try {
-    await act(async () => {
-      emit('delta', { turnId: 't2', seq: 0, delta: text });
-      stream.onerror!(new Event('error'));
-    });
-    expect(view.container.textContent).toContain('连接中断');
-    await act(async () => { window.dispatchEvent(new Event('pageshow')); });
-    const failed: Session = { ...session, status: 'failed', failureKind: 'length', interruptedReply: text };
-    api.mockResolvedValue(failed);
-    await complete(failed);
-    expect(view.container.textContent).not.toMatch(/连接中断|工作区权限/);
-    expect(view.container.textContent?.match(/长度上限/g)).toHaveLength(2);
-    await vi.waitFor(() => expect(view.container.querySelectorAll('.katex')).toHaveLength(1));
-    expect(view.container.querySelector('.turn-message')?.lastElementChild?.textContent).toBe(tail);
-    const partialCopy = [...view.container.querySelectorAll('button')].find(b => b.textContent === '复制已生成')!;
-    await clickElement(partialCopy);
-    expect(write).toHaveBeenCalledWith(text);
-    const reopened = await mountComponent(<CompanionCorePane mode="page" settings={settings} initial={failed} active={false} />);
-    try {
-      expect(reopened.container.textContent).toContain(tail);
-      expect(reopened.container.textContent).toContain('复制已生成');
-    } finally { await reopened.unmount(); }
-    const partial = view.container.querySelector('.turn-message')!;
-    api.mockRejectedValueOnce(new Error());
-    await act(async () => notifyAccessChange());
-    expect(partial.isConnected || partialCopy.isConnected).toBe(false);
-    partialCopy.click();
-    expect(write).toHaveBeenCalledTimes(1);
-    expect(view.container.textContent).not.toContain(tail);
-    await act(async () => { window.dispatchEvent(new Event('focus')); });
-    expect(view.container.textContent).toContain(tail);
-    const withdrawn = { ...failed, interruptedReply: null };
-    api.mockResolvedValue(withdrawn);
-    await complete(withdrawn);
-    expect(view.container.textContent).not.toContain('复制已生成');
-    expect(view.container.textContent).not.toContain(tail);
-  } finally { await view.unmount(); }
+  await act(async () => {
+    emit('delta', { turnId: 't2', seq: 0, delta: text });
+    stream.onerror!(new Event('error'));
+  });
+  expect(view.container.textContent).toContain('连接中断');
+  await act(async () => { window.dispatchEvent(new Event('pageshow')); });
+  const failed: Session = { ...session, status: 'failed', failureKind: 'length', interruptedReply: text };
+  api.mockResolvedValue(failed);
+  await complete(failed);
+  expect(view.container.textContent).not.toMatch(/连接中断|工作区权限/);
+  expect(view.container.textContent?.match(/长度上限/g)).toHaveLength(2);
+  await vi.waitFor(() => expect(view.container.querySelectorAll('.katex')).toHaveLength(1));
+  expect(view.container.querySelector('.turn-message')?.lastElementChild?.textContent).toBe(tail);
+  const partialCopy = [...view.container.querySelectorAll('button')].find(b => b.textContent === '复制已生成')!;
+  await clickElement(partialCopy);
+  expect(write).toHaveBeenCalledWith(text);
+  {
+    await using reopened = scoped(await mountComponent(
+      <CompanionCorePane mode="page" settings={settings} initial={failed} active={false} />,
+    ));
+    expect(reopened.container.textContent).toContain(tail);
+    expect(reopened.container.textContent).toContain('复制已生成');
+  }
+  const partial = view.container.querySelector('.turn-message')!;
+  api.mockRejectedValueOnce(new Error());
+  await act(async () => notifyAccessChange());
+  expect(partial.isConnected || partialCopy.isConnected).toBe(false);
+  partialCopy.click();
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(view.container.textContent).not.toContain(tail);
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(view.container.textContent).toContain(tail);
+  const withdrawn = { ...failed, interruptedReply: null };
+  api.mockResolvedValue(withdrawn);
+  await complete(withdrawn);
+  expect(view.container.textContent).not.toContain('复制已生成');
+  expect(view.container.textContent).not.toContain(tail);
 });
 
 it.each(['page', 'lens'] as const)('%s 只有最新受限回复可推进，点击只填草稿，不自动发送', async mode => {

@@ -29,6 +29,11 @@ const paperId = id('paper');
 const conceptId = id('concept');
 const topic = '方程移项';
 
+function scopedPython() {
+  const python = createPythonDeriverHost();
+  return Object.assign(python, { [Symbol.asyncDispose]: python.close });
+}
+
 async function fixture(db: Db) {
   const [activity, content, plan] = await loadStudioTestModules('activity', 'content', 'plan');
   const { send } = studioTestCommands(db, [activity, content, plan], 'man337-command', 'storage');
@@ -124,20 +129,18 @@ studioPgTest('MAN-385 成长镜和跨期回看共同遵守暂缓与恢复', asyn
     await submit(key, target, answer, at);
     await workbook.setTeaching(target, id(key), { paperRev: 1, attemptRev: 1, enabled: true });
   }
-  const server = await startStudioHttp(db, {});
-  try {
-    for (const state of ['initial', 'hold', 'resume']) {
-      const held = state === 'hold';
-      if (state !== 'initial') await claims.send('companion.setMemoryHold', state, { target: shared, held });
-      const result = await overview();
-      expect(result.quietMasteryMirror.status).toBe(held ? 'no_eligible_pair' : 'ready');
-      expect(result.thresholdAnthology.totalEntries).toBe(held ? 0 : 2);
-      expect(result.conceptProfiles.find(c => c.conceptId === conceptId)?.evidenceRefs).toHaveLength(held ? 0 : 2);
-      const response = await fetch(server.origin + '/api/export?format=folio');
-      expect(response.status).toBe(200);
-      expect((await response.text()).includes(item.prompt)).toBe(!held);
-    }
-  } finally { await server.close(); }
+  await using server = await startStudioHttp(db, {});
+  for (const state of ['initial', 'hold', 'resume']) {
+    const held = state === 'hold';
+    if (state !== 'initial') await claims.send('companion.setMemoryHold', state, { target: shared, held });
+    const result = await overview();
+    expect(result.quietMasteryMirror.status).toBe(held ? 'no_eligible_pair' : 'ready');
+    expect(result.thresholdAnthology.totalEntries).toBe(held ? 0 : 2);
+    expect(result.conceptProfiles.find(c => c.conceptId === conceptId)?.evidenceRefs).toHaveLength(held ? 0 : 2);
+    const response = await fetch(server.origin + '/api/export?format=folio');
+    expect(response.status).toBe(200);
+    expect((await response.text()).includes(item.prompt)).toBe(!held);
+  }
 });
 
 studioPgTest('MAN-364 无正式判分的单题反复授权，原教材正文、雷区和历史版始终可读', async db => {
@@ -152,32 +155,27 @@ studioPgTest('MAN-364 无正式判分的单题反复授权，原教材正文、�
   await seedRubricAssessment(db, { paperId: target, attemptId, questionId: item.id, rubric: item.rubric, verdict: 'partial' });
   expect((await workbook.get(target)).attempts).toMatchObject([{ assessments: [{ verdict: 'partial' }] }]);
   const page = await createPage(send);
-  const python = createPythonDeriverHost();
+  await using python = scopedPython();
   const textbook = openTextbook(db, content, { async onFactsChanged() {} }, { python, backtrace: () => async () => null });
-  const server = await startStudioHttp(db, { textbook });
+  await using server = await startStudioHttp(db, { textbook });
   const api = studioJsonApi(server.origin);
   const get = (suffix = '') => api('GET', `/api/textbooks/${page.id}${suffix}`);
-  try {
-    await textbook.linkConcept({ ...page, requestId: id('link'), conceptId, blockId: 'b' });
-    const body = { id: page.id, rev: 1, blocks: [{ body: { text: topic } }] };
-    const masteryPulse = { blocks: [{ concepts: [{ conceptId, state: 'unknown', reason: 'unavailable' }] }] };
-    for (const [index, enabled] of [true, false, true, false].entries()) {
-      await workbook.setTeaching(target, attemptId, { paperRev: index + 1, attemptRev: index + 1, enabled });
-      const history = await get('?rev=1');
-      expect(history).toMatchObject({ status: 200, body });
-      for (let read = 0; read < 2; read++) {
-        const [latest, mines] = await Promise.all([get(), get('/minefield')]);
-        expect(latest).toMatchObject({ status: 200, body: { ...body, masteryPulse } });
-        expect(mines).toMatchObject({ status: 200, body: { minefield: { pitfalls: [], thoughtPins: [], mistakeCrystals: [] } } });
-        if (!enabled) {
-          const output = JSON.stringify([history.body, latest.body, mines.body]);
-          for (const secret of [target, attemptId, item.prompt, item.rubric, answer]) expect(output).not.toContain(secret);
-        }
+  await textbook.linkConcept({ ...page, requestId: id('link'), conceptId, blockId: 'b' });
+  const body = { id: page.id, rev: 1, blocks: [{ body: { text: topic } }] };
+  const masteryPulse = { blocks: [{ concepts: [{ conceptId, state: 'unknown', reason: 'unavailable' }] }] };
+  for (const [index, enabled] of [true, false, true, false].entries()) {
+    await workbook.setTeaching(target, attemptId, { paperRev: index + 1, attemptRev: index + 1, enabled });
+    const history = await get('?rev=1');
+    expect(history).toMatchObject({ status: 200, body });
+    for (let read = 0; read < 2; read++) {
+      const [latest, mines] = await Promise.all([get(), get('/minefield')]);
+      expect(latest).toMatchObject({ status: 200, body: { ...body, masteryPulse } });
+      expect(mines).toMatchObject({ status: 200, body: { minefield: { pitfalls: [], thoughtPins: [], mistakeCrystals: [] } } });
+      if (!enabled) {
+        const output = JSON.stringify([history.body, latest.body, mines.body]);
+        for (const secret of [target, attemptId, item.prompt, item.rubric, answer]) expect(output).not.toContain(secret);
       }
     }
-  } finally {
-    await server.close();
-    await python.close();
   }
 });
 
@@ -197,37 +195,30 @@ studioPgTest('MAN-364 无关概念自检题只记遗漏，保留正式判分证�
     await submit(key, target, '2');
     await workbook.setTeaching(target, id(key), { paperRev: 1, attemptRev: 1, enabled: true });
   }
-  const python = createPythonDeriverHost();
+  await using python = scopedPython();
   const textbook = openTextbook(db, content, { async onFactsChanged() {} }, { python, backtrace: () => async () => null });
-  const projection = vi.spyOn(mastery, 'projectTextbookMastery');
-  const open = vi.spyOn(reader, 'openRetentionTarget');
-  const evidence = vi.spyOn(reader, 'readWorkbookEvidence');
-  try {
-    await textbook.linkConcept({ ...page, requestId: id('link'), conceptId, blockId: 'b' });
-    await textbook.get(page);
-    const batch = projection.mock.lastCall?.[1];
-    expect(batch?.slice.omissions).toContainEqual(expect.objectContaining({
-      ref: expect.objectContaining({ id: id('self') }), reason: 'ineligible',
-    }));
-    expect(batch?.slice.events.some(event => event.ref === id('self'))).toBe(false);
-    expect(batch?.completeConceptIds).toBeUndefined();
-    expect(batch?.anchors).toMatchObject([{ submission: { id: id('formal') }, question: { id: formal.sourceQuestionRef.id } }]);
-    await expect(evidence.mock.results.at(-1)?.value).resolves.toMatchObject({
-      observation: { submission: { id: id('formal') }, result: 'correct' },
-    });
-    for (const error of [Object.assign(new Error(), { reason: 'ineligible' }), new WorkbookEvidenceError('missing', '')]) {
-      open.mockRejectedValueOnce(error);
-      await expect(textbook.get(page)).rejects.toBe(error);
-    }
-    const mismatch = new WorkbookEvidenceError('ineligible', '');
-    evidence.mockRejectedValueOnce(mismatch);
-    await expect(textbook.get(page)).rejects.toBe(mismatch);
-  } finally {
-    evidence.mockRestore();
-    open.mockRestore();
-    projection.mockRestore();
-    await python.close();
+  using projection = vi.spyOn(mastery, 'projectTextbookMastery');
+  using open = vi.spyOn(reader, 'openRetentionTarget');
+  using evidence = vi.spyOn(reader, 'readWorkbookEvidence');
+  await textbook.linkConcept({ ...page, requestId: id('link'), conceptId, blockId: 'b' });
+  await textbook.get(page);
+  const batch = projection.mock.lastCall?.[1];
+  expect(batch?.slice.omissions).toContainEqual(expect.objectContaining({
+    ref: expect.objectContaining({ id: id('self') }), reason: 'ineligible',
+  }));
+  expect(batch?.slice.events.some(event => event.ref === id('self'))).toBe(false);
+  expect(batch?.completeConceptIds).toBeUndefined();
+  expect(batch?.anchors).toMatchObject([{ submission: { id: id('formal') }, question: { id: formal.sourceQuestionRef.id } }]);
+  await expect(evidence.mock.results.at(-1)?.value).resolves.toMatchObject({
+    observation: { submission: { id: id('formal') }, result: 'correct' },
+  });
+  for (const error of [Object.assign(new Error(), { reason: 'ineligible' }), new WorkbookEvidenceError('missing', '')]) {
+    open.mockRejectedValueOnce(error);
+    await expect(textbook.get(page)).rejects.toBe(error);
   }
+  const mismatch = new WorkbookEvidenceError('ineligible', '');
+  evidence.mockRejectedValueOnce(mismatch);
+  await expect(textbook.get(page)).rejects.toBe(mismatch);
 });
 
 studioPgTest('MAN-350 / MAN-360 练习册无概念参数时新旧口诀只回流至本人，暂缓或撤回后三处同步消失', async db => {
@@ -263,49 +254,44 @@ studioPgTest('MAN-350 / MAN-360 练习册无概念参数时新旧口诀只回流
     crossModuleWrites: { 'activity.setWorkspaceTeaching': { set_purpose: ['companion.claim'] } },
   }).send('activity.setWorkspaceTeaching', 'grant-old', { id: oldId, expectedRev: 1, enabled: true });
   expect(saved).toMatchObject({ purpose: 'storage' });
-  const python = createPythonDeriverHost();
-  const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected network'));
-  try {
-    const textbook = openTextbook(db, content, { async onFactsChanged() {} }, { python, backtrace: () => async () => null });
-    await textbook.linkConcept({ ...page, requestId: id('link'), conceptId, blockId: 'b' });
-    const organizer = openOrganizer(db, activity, plan);
-    const params = new URLSearchParams({ timeZone: 'UTC' });
-    const check = async (visible: boolean, shown = text) => {
-      const book = await textbook.get(page);
-      const strip = book.kind === 'textbook' && book.elastic?.blocks[0]?.personalSediments;
-      const sheet = await organizer.pocketCheatsheet(params);
-      const audio = await organizer.commuteAudio(params);
-      if (visible) expect(strip).toContainEqual(expect.objectContaining({ kind: 'own_words', text: shown }));
-      for (const data of [book, sheet, audio]) expect(JSON.stringify(data).includes(shown)).toBe(visible);
-    };
-    await check(true);
-    expect(JSON.stringify(await textbook.get(page))).not.toContain(oldText);
-    expect(JSON.stringify(await textbook.get({ ...page, purpose: 'teaching' }))).not.toContain(text);
-    await hold(conceptId, true);
+  await using python = scopedPython();
+  using fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected network'));
+  const textbook = openTextbook(db, content, { async onFactsChanged() {} }, { python, backtrace: () => async () => null });
+  await textbook.linkConcept({ ...page, requestId: id('link'), conceptId, blockId: 'b' });
+  const organizer = openOrganizer(db, activity, plan);
+  const params = new URLSearchParams({ timeZone: 'UTC' });
+  const check = async (visible: boolean, shown = text) => {
+    const book = await textbook.get(page);
+    const strip = book.kind === 'textbook' && book.elastic?.blocks[0]?.personalSediments;
+    const sheet = await organizer.pocketCheatsheet(params);
+    const audio = await organizer.commuteAudio(params);
+    if (visible) expect(strip).toContainEqual(expect.objectContaining({ kind: 'own_words', text: shown }));
+    for (const data of [book, sheet, audio]) expect(JSON.stringify(data).includes(shown)).toBe(visible);
+  };
+  await check(true);
+  expect(JSON.stringify(await textbook.get(page))).not.toContain(oldText);
+  expect(JSON.stringify(await textbook.get({ ...page, purpose: 'teaching' }))).not.toContain(text);
+  await hold(conceptId, true);
+  await check(false);
+  await check(false, oldText);
+  await hold(conceptId, false);
+  for (const target of [saved.id, id('first')]) {
+    await hold(target, true);
     await check(false);
-    await check(false, oldText);
-    await hold(conceptId, false);
-    for (const target of [saved.id, id('first')]) {
-      await hold(target, true);
-      await check(false);
-      await hold(target, false);
-    }
-    await check(true);
-    await takeaways.mutate(paperId, undefined, 'undo', saved);
-    await check(false);
-    await check(true, oldText);
-    expect(JSON.stringify(await textbook.get({ ...page, purpose: 'teaching' }))).not.toContain(oldText);
-    await hold(id('earlier'), true);
-    await check(false, oldText);
-    await hold(id('earlier'), false);
-    await check(true, oldText);
-    await takeaways.mutate(paperId, undefined, 'undo', { undo_token: id('save-old') });
-    await check(false, oldText);
-    expect(fetch).not.toHaveBeenCalled();
-  } finally {
-    fetch.mockRestore();
-    await python.close();
+    await hold(target, false);
   }
+  await check(true);
+  await takeaways.mutate(paperId, undefined, 'undo', saved);
+  await check(false);
+  await check(true, oldText);
+  expect(JSON.stringify(await textbook.get({ ...page, purpose: 'teaching' }))).not.toContain(oldText);
+  await hold(id('earlier'), true);
+  await check(false, oldText);
+  await hold(id('earlier'), false);
+  await check(true, oldText);
+  await takeaways.mutate(paperId, undefined, 'undo', { undo_token: id('save-old') });
+  await check(false, oldText);
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 studioPgTest('MAN-360 来源题仅沿本人可读的目标边绑定口诀，重试保留首次见证', async db => {
@@ -358,45 +344,43 @@ studioPgTest('MAN-374 本人订正在试卷授权往返后仍可重开、去重�
   const correct = (attemptRev: number, note: string, answer?: unknown) =>
     workbook.correct(paperId, attempt, { attemptRev, itemId: 'q1', note, answer }, watermark);
   const organizer = openOrganizer(db, activity, plan);
-  const server = await startStudioHttp(db, { organizer, workbook });
+  await using server = await startStudioHttp(db, { organizer, workbook });
   const api = studioJsonApi<Awaited<ReturnType<typeof organizer.today>>>(server.origin);
   const pending = async () => {
     const today = await api('GET', '/api/today?timeZone=UTC');
     expect(today.status).toBe(200);
     return today.body.items.some(({ candidate }) => candidate.pendingCorrection?.attemptId === attempt);
   };
-  try {
-    const wrong = await correct(1, '再试', '3');
-    expect(wrong.verdict).toBe('incorrect');
-    const toggle = (rev: number, enabled: boolean) => workbook.setTeaching(paperId, attempt, { paperRev: rev, attemptRev: rev, enabled });
-    expect((await toggle(1, true)).attempts[0]?.correctedItemIds).toBeUndefined();
-    expect(await pending()).toBe(true);
-    await toggle(2, false);
-    let saved = await correct(3, '移项漏了变号');
-    const first = saved;
-    for (const rev of [3, 4, 5]) {
-      const enabled = rev !== 4;
-      const updated = await toggle(rev, enabled);
-      const view = { rev: rev + 1, correctedItemIds: ['q1'], corrections: { q1: saved } };
-      expect(updated.attempts).toMatchObject([view]);
-      expect(await pending()).toBe(false);
-      expect(await api('GET', `/api/papers/${paperId}`)).toMatchObject({ status: 200, body: { attempts: [view] } });
-      expect(await correct(rev + 1, saved.note!, saved.correctedAnswer)).toEqual(saved);
-      expect((await evidence('teaching')).attempts).toMatchObject(enabled ? [{ outcome: 'incorrect', exposure: 'independent' }] : []);
-      if (rev === 3) saved = await correct(4, '两边同时减四', '2');
-    }
-    expect(saved).toMatchObject({ verdict: 'correct' });
-    expect((await evidence()).attempts).toMatchObject([{ outcome: 'incorrect', exposure: 'independent' }]);
-    expect(await host.snapshot(tx => listWorkbookCorrectionIds(tx, paperId))).toEqual([wrong.id, first.id, saved.id]);
-    for (const { id } of [first, saved]) {
-      const reflection = await host.snapshot(tx => host.read(tx, 'storage').fact(id, { mode: 'following' }));
-      expect(reflection.purpose).toEqual(['storage']);
-    }
-    await expect(correct(1, '旧请求')).rejects.toMatchObject({ status: 403 });
-    await correct(6, '重新试算', '5');
-    expect((await toggle(6, false)).attempts[0]?.correctedItemIds).toBeUndefined();
-    expect(await pending()).toBe(true);
-  } finally { await server.close(); }
+  const wrong = await correct(1, '再试', '3');
+  expect(wrong.verdict).toBe('incorrect');
+  const toggle = (rev: number, enabled: boolean) => workbook.setTeaching(paperId, attempt, { paperRev: rev, attemptRev: rev, enabled });
+  expect((await toggle(1, true)).attempts[0]?.correctedItemIds).toBeUndefined();
+  expect(await pending()).toBe(true);
+  await toggle(2, false);
+  let saved = await correct(3, '移项漏了变号');
+  const first = saved;
+  for (const rev of [3, 4, 5]) {
+    const enabled = rev !== 4;
+    const updated = await toggle(rev, enabled);
+    const view = { rev: rev + 1, correctedItemIds: ['q1'], corrections: { q1: saved } };
+    expect(updated.attempts).toMatchObject([view]);
+    expect(await pending()).toBe(false);
+    expect(await api('GET', `/api/papers/${paperId}`)).toMatchObject({ status: 200, body: { attempts: [view] } });
+    expect(await correct(rev + 1, saved.note!, saved.correctedAnswer)).toEqual(saved);
+    expect((await evidence('teaching')).attempts).toMatchObject(enabled ? [{ outcome: 'incorrect', exposure: 'independent' }] : []);
+    if (rev === 3) saved = await correct(4, '两边同时减四', '2');
+  }
+  expect(saved).toMatchObject({ verdict: 'correct' });
+  expect((await evidence()).attempts).toMatchObject([{ outcome: 'incorrect', exposure: 'independent' }]);
+  expect(await host.snapshot(tx => listWorkbookCorrectionIds(tx, paperId))).toEqual([wrong.id, first.id, saved.id]);
+  for (const { id } of [first, saved]) {
+    const reflection = await host.snapshot(tx => host.read(tx, 'storage').fact(id, { mode: 'following' }));
+    expect(reflection.purpose).toEqual(['storage']);
+  }
+  await expect(correct(1, '旧请求')).rejects.toMatchObject({ status: 403 });
+  await correct(6, '重新试算', '5');
+  expect((await toggle(6, false)).attempts[0]?.correctedItemIds).toBeUndefined();
+  expect(await pending()).toBe(true);
 });
 
 // 两条独立错答达到总览的最低样本数，即使待检作答或其题源后来不可读。
@@ -431,37 +415,32 @@ function checkPending(db: Db, paper: string, attempt: string) {
 studioPgTest('MAN-387 本人订正随授权往返保留，原卷、今天与总览区分待订正题位和独立错答', async db => {
   const { workbook, activity, plan, target, attempt, note, saved } = await weaknessFixture(db);
   const organizer = openOrganizer(db, activity, plan);
-  const python = createPythonDeriverHost();
+  await using python = scopedPython();
   const transparency = openTransparency(db, { python, backtrace: () => async () => null });
-  const server = await startStudioHttp(db, { organizer, workbook, transparency });
+  await using server = await startStudioHttp(db, { organizer, workbook, transparency });
   const overview = studioJsonApi<Awaited<ReturnType<typeof transparency.memoryOverview>>>(server.origin);
   const today = studioJsonApi<Awaited<ReturnType<typeof organizer.today>>>(server.origin);
-  try {
-    for (const rev of [1, 2, 3]) {
-      if (rev > 1) await workbook.setTeaching(target, attempt, { paperRev: rev - 1, attemptRev: rev - 1, enabled: rev === 2 });
-      const sheet = await studioJsonApi(server.origin)('GET', `/api/papers/${target}`);
-      expect(sheet).toMatchObject({ status: 200, body: { attempts: [{
-        rev, correctedItemIds: ['b1', 'b2'], corrections: { b1: { note }, b2: saved },
-      }] } });
-      const day = await today('GET', '/api/today?timeZone=UTC');
-      expect(day.status).toBe(200);
-      expect(day.body.items.some(({ candidate }) => candidate.pendingCorrection)).toBe(false);
-      const result = await overview('GET', '/api/memory/overview');
-      expect(result.status).toBe(200);
-      expect(JSON.stringify([result.body, day.body])).not.toContain(note);
-      const { sampleCount, priorityConcepts } = result.body.weaknessSummary;
-      expect(sampleCount).toBe(2);
-      expect(priorityConcepts).toMatchObject([{
-        conceptId, status: rev === 1 ? 'fading' : 'weak', uncorrectedErrorCount: 0, nextAction: 'quick_paper',
-      }]);
-      const refs = priorityConcepts[0]!.evidenceRefs;
-      expect(refs.some(ref => ref.itemId)).toBe(false);
-      expect(refs).toContainEqual({ id: attempt, rev, href: `/papers/${target}` });
-      expect(refs.some(ref => ref.id === saved.id)).toBe(rev === 1);
-    }
-  } finally {
-    await server.close();
-    await python.close();
+  for (const rev of [1, 2, 3]) {
+    if (rev > 1) await workbook.setTeaching(target, attempt, { paperRev: rev - 1, attemptRev: rev - 1, enabled: rev === 2 });
+    const sheet = await studioJsonApi(server.origin)('GET', `/api/papers/${target}`);
+    expect(sheet).toMatchObject({ status: 200, body: { attempts: [{
+      rev, correctedItemIds: ['b1', 'b2'], corrections: { b1: { note }, b2: saved },
+    }] } });
+    const day = await today('GET', '/api/today?timeZone=UTC');
+    expect(day.status).toBe(200);
+    expect(day.body.items.some(({ candidate }) => candidate.pendingCorrection)).toBe(false);
+    const result = await overview('GET', '/api/memory/overview');
+    expect(result.status).toBe(200);
+    expect(JSON.stringify([result.body, day.body])).not.toContain(note);
+    const { sampleCount, priorityConcepts } = result.body.weaknessSummary;
+    expect(sampleCount).toBe(2);
+    expect(priorityConcepts).toMatchObject([{
+      conceptId, status: rev === 1 ? 'fading' : 'weak', uncorrectedErrorCount: 0, nextAction: 'quick_paper',
+    }]);
+    const refs = priorityConcepts[0]!.evidenceRefs;
+    expect(refs.some(ref => ref.itemId)).toBe(false);
+    expect(refs).toContainEqual({ id: attempt, rev, href: `/papers/${target}` });
+    expect(refs.some(ref => ref.id === saved.id)).toBe(rev === 1);
   }
 });
 
@@ -678,25 +657,23 @@ studioPgTest('MAN-433 中性卷名逐题核对本人拒绝的上游别名和直�
   const [companion] = await loadStudioTestModules('companion');
   const { sendAs } = studioTestCommands(db, [activity, companion], 'refuse-433', 'teaching');
   const organizer = openOrganizer(db, activity, plan);
-  const server = await startStudioHttp(db, { organizer, workbook });
+  await using server = await startStudioHttp(db, { organizer, workbook });
   const api = studioJsonApi<Awaited<ReturnType<typeof organizer.today>>>(server.origin);
   const pending = async () => (await api('GET', '/api/today?timeZone=UTC')).body.items
     .find(i => i.candidate.id === `correction:${target}@1`)?.candidate;
-  try {
-    expect(await pending()).toMatchObject({ minutes: 6, pendingCorrection: { itemIds: ['q1', 'q2'], incorrectCount: 1, partialCount: 1 } });
-    await saveTurnDirective(sendAs, id('omit'), '不要推物A', { kind: 'learner_request' });
-    expect(await pending()).toMatchObject({
-      minutes: 3, reason: expect.stringContaining('1 道部分正确'), evidence: [attempt + '@1', grade + '@1'],
-      pendingCorrection: { itemIds: ['q2'], incorrectCount: 0, partialCount: 1, itemAttempts: [{ itemId: 'q2', attemptId: attempt, attemptRev: 1 }] },
-    });
-    await saveTurnDirective(sendAs, id('omit2'), '不要推化学', { kind: 'learner_request' });
-    expect(await pending()).toBeUndefined();
-    await send('activity.recordWorkbookCorrection', 'correct', {
-      id: id('fix'), data: { paperId: target, attempt: { id: attempt, rev: 1 }, itemId: 'q1' },
-    });
-    await mutateFactAccess(db, [id('omit'), id('omit2')], { retract: true });
-    expect((await pending())?.pendingCorrection?.itemIds).toEqual(['q2']);
-  } finally { await server.close(); }
+  expect(await pending()).toMatchObject({ minutes: 6, pendingCorrection: { itemIds: ['q1', 'q2'], incorrectCount: 1, partialCount: 1 } });
+  await saveTurnDirective(sendAs, id('omit'), '不要推物A', { kind: 'learner_request' });
+  expect(await pending()).toMatchObject({
+    minutes: 3, reason: expect.stringContaining('1 道部分正确'), evidence: [attempt + '@1', grade + '@1'],
+    pendingCorrection: { itemIds: ['q2'], incorrectCount: 0, partialCount: 1, itemAttempts: [{ itemId: 'q2', attemptId: attempt, attemptRev: 1 }] },
+  });
+  await saveTurnDirective(sendAs, id('omit2'), '不要推化学', { kind: 'learner_request' });
+  expect(await pending()).toBeUndefined();
+  await send('activity.recordWorkbookCorrection', 'correct', {
+    id: id('fix'), data: { paperId: target, attempt: { id: attempt, rev: 1 }, itemId: 'q1' },
+  });
+  await mutateFactAccess(db, [id('omit'), id('omit2')], { retract: true });
+  expect((await pending())?.pendingCorrection?.itemIds).toEqual(['q2']);
 });
 
 studioPgTest('MAN-388 直接学科不遮蔽仅本人可读的上游学科拒绝', async db => {
@@ -821,39 +798,37 @@ studioPgTest('MAN-392 整卡按日、版次与授权核对，选项重试不重�
 
 studioPgTest('MAN-388 同一概念从未测到独立错答，日常与考前的材料、今天、纸卡和串讲一致', async db => {
   const { activity, plan, saveExam, workbook, now, submit } = await fixture(db);
-  const python = createPythonDeriverHost();
-  try {
-    const organizer = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => now, python);
-    const transparency = openTransparency(db, { python, backtrace: () => async () => null });
-    const params = new URLSearchParams({ timeZone: 'UTC', format: 'html' });
-    const compare = async (tested: boolean, exam: boolean) => {
-      const graph = await transparency.knowledgeGraph();
-      expect(graph.nodes.find(n => n.id === conceptId)?.mastery.independentCount).toBe(tested ? 1 : 0);
-      const today = await organizer.today(params);
-      if (exam) {
-        expect(today.examTaper?.pocketTopics).toEqual(tested ? [topic] : []);
-        expect(today.examTaper?.stableTopics).not.toContain(topic);
-      }
-      const { data, html } = await organizer.pocketCheatsheet(params);
-      expect(data.panels[1].items.map(i => [i.id, i.tag])).toEqual(tested ? [[conceptId, '薄弱概念']] : []);
-      expect(html?.includes(topic)).toBe(tested);
-      const audio = await organizer.commuteAudio(params);
-      expect(audio.segments.some(s => s.conceptId === conceptId && s.spokenText.includes(topic))).toBe(tested);
-    };
-    await compare(false, false);
-    const proposed = async () => (await organizer.today(params)).items.some(i => i.candidate.open?.id === conceptId);
-    expect(await proposed()).toBe(true);
-    await mutateFactAccess(db, conceptId, { purpose: ['storage'] });
-    expect(await proposed()).toBe(false);
-    await mutateFactAccess(db, conceptId, { purpose: ['storage', 'teaching'] });
-    await saveExam(1);
-    await compare(false, true);
-    await displayPaperItems(workbook, paperId, 1, ['q1']);
-    await submit('first');
-    await compare(true, true);
-    await saveExam(7, [topic], 'later', 1);
-    await compare(true, false);
-  } finally { await python.close(); }
+  await using python = scopedPython();
+  const organizer = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => now, python);
+  const transparency = openTransparency(db, { python, backtrace: () => async () => null });
+  const params = new URLSearchParams({ timeZone: 'UTC', format: 'html' });
+  const compare = async (tested: boolean, exam: boolean) => {
+    const graph = await transparency.knowledgeGraph();
+    expect(graph.nodes.find(n => n.id === conceptId)?.mastery.independentCount).toBe(tested ? 1 : 0);
+    const today = await organizer.today(params);
+    if (exam) {
+      expect(today.examTaper?.pocketTopics).toEqual(tested ? [topic] : []);
+      expect(today.examTaper?.stableTopics).not.toContain(topic);
+    }
+    const { data, html } = await organizer.pocketCheatsheet(params);
+    expect(data.panels[1].items.map(i => [i.id, i.tag])).toEqual(tested ? [[conceptId, '薄弱概念']] : []);
+    expect(html?.includes(topic)).toBe(tested);
+    const audio = await organizer.commuteAudio(params);
+    expect(audio.segments.some(s => s.conceptId === conceptId && s.spokenText.includes(topic))).toBe(tested);
+  };
+  await compare(false, false);
+  const proposed = async () => (await organizer.today(params)).items.some(i => i.candidate.open?.id === conceptId);
+  expect(await proposed()).toBe(true);
+  await mutateFactAccess(db, conceptId, { purpose: ['storage'] });
+  expect(await proposed()).toBe(false);
+  await mutateFactAccess(db, conceptId, { purpose: ['storage', 'teaching'] });
+  await saveExam(1);
+  await compare(false, true);
+  await displayPaperItems(workbook, paperId, 1, ['q1']);
+  await submit('first');
+  await compare(true, true);
+  await saveExam(7, [topic], 'later', 1);
+  await compare(true, false);
 });
 
 studioPgTest('MAN-337 同伴授权开关和研究用途变更保留首次独立错答、概念脉络及考前留神盘', async db => {
@@ -862,46 +837,42 @@ studioPgTest('MAN-337 同伴授权开关和研究用途变更保留首次独立�
   await displayPaperItems(workbook, paperId, 1, ['q1']);
   await submit('first');
   const attemptId = id('first');
-  const python = createPythonDeriverHost();
-  try {
-    const organizer = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => now, python);
-    const transparency = openTransparency(db, { python, backtrace: () => async () => null });
-    const assertPreserved = async (paperRev: number, attemptRev: number) => {
-      expect((await evidence()).attempts).toMatchObject([{
-        submission: { id: attemptId, rev: attemptRev }, conceptId, itemId: 'q1', exposure: 'independent', outcome: 'incorrect',
-        basisRefs: expect.arrayContaining([expect.objectContaining({ id: paperId, rev: paperRev })]),
-      }]);
-      const graph = await transparency.knowledgeGraph();
-      expect(graph.nodes.find(node => node.id === conceptId)?.mastery).toMatchObject({ independentCount: 1 });
-      const { memoryNetwork, weaknessSummary } = await transparency.memoryOverview();
-      expect(memoryNetwork.threads.find(thread => thread.conceptId === conceptId)).toMatchObject({
-        status: 'fragile', attempts: [{ verdict: 'incorrect', occurredAt: now }],
-        companionHref: `/companion?record=attempt&id=${attemptId}&rev=${attemptRev}`,
-      });
-      expect(weaknessSummary.sampleCount).toBe(1);
-      const today = await organizer.today(new URLSearchParams({ timeZone: 'UTC' }));
-      expect(today.steadyStateNote?.lines[1]).toContain(`留神盘：${topic}`);
-      expect(today.examTaper?.pocketTopics).toContain(topic);
-    };
-    await assertPreserved(1, 1);
-    await workbook.setTeaching(paperId, attemptId, { paperRev: 1, attemptRev: 1, enabled: true });
-    await assertPreserved(2, 2);
-    expect((await evidence('teaching')).attempts).toMatchObject([{ exposure: 'independent' }]);
-    await workbook.setTeaching(paperId, attemptId, { paperRev: 2, attemptRev: 2, enabled: false });
-    await assertPreserved(3, 3);
-    expect((await evidence('teaching')).attempts).toEqual([]);
-    for (const [revision, allowed] of [[3, true], [4, false]] as const) {
-      await send('activity.setWorkbookResearchUse', `research-${revision}`, { paperId, attemptId, revision, allowed });
-      await assertPreserved(3, revision + 1);
-    }
-    await displayPaperItems(workbook, paperId, 3, ['q1']);
-    await submit('retry');
-    const afterRetry = await evidence();
-    expect(afterRetry.attempts).toMatchObject([{ submission: { id: attemptId }, exposure: 'independent' }]);
-    expect(afterRetry.unassistedRetries?.has(`${id('retry')}:1:q1`)).toBe(true);
-  } finally {
-    await python.close();
+  await using python = scopedPython();
+  const organizer = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => now, python);
+  const transparency = openTransparency(db, { python, backtrace: () => async () => null });
+  const assertPreserved = async (paperRev: number, attemptRev: number) => {
+    expect((await evidence()).attempts).toMatchObject([{
+      submission: { id: attemptId, rev: attemptRev }, conceptId, itemId: 'q1', exposure: 'independent', outcome: 'incorrect',
+      basisRefs: expect.arrayContaining([expect.objectContaining({ id: paperId, rev: paperRev })]),
+    }]);
+    const graph = await transparency.knowledgeGraph();
+    expect(graph.nodes.find(node => node.id === conceptId)?.mastery).toMatchObject({ independentCount: 1 });
+    const { memoryNetwork, weaknessSummary } = await transparency.memoryOverview();
+    expect(memoryNetwork.threads.find(thread => thread.conceptId === conceptId)).toMatchObject({
+      status: 'fragile', attempts: [{ verdict: 'incorrect', occurredAt: now }],
+      companionHref: `/companion?record=attempt&id=${attemptId}&rev=${attemptRev}`,
+    });
+    expect(weaknessSummary.sampleCount).toBe(1);
+    const today = await organizer.today(new URLSearchParams({ timeZone: 'UTC' }));
+    expect(today.steadyStateNote?.lines[1]).toContain(`留神盘：${topic}`);
+    expect(today.examTaper?.pocketTopics).toContain(topic);
+  };
+  await assertPreserved(1, 1);
+  await workbook.setTeaching(paperId, attemptId, { paperRev: 1, attemptRev: 1, enabled: true });
+  await assertPreserved(2, 2);
+  expect((await evidence('teaching')).attempts).toMatchObject([{ exposure: 'independent' }]);
+  await workbook.setTeaching(paperId, attemptId, { paperRev: 2, attemptRev: 2, enabled: false });
+  await assertPreserved(3, 3);
+  expect((await evidence('teaching')).attempts).toEqual([]);
+  for (const [revision, allowed] of [[3, true], [4, false]] as const) {
+    await send('activity.setWorkbookResearchUse', `research-${revision}`, { paperId, attemptId, revision, allowed });
+    await assertPreserved(3, revision + 1);
   }
+  await displayPaperItems(workbook, paperId, 3, ['q1']);
+  await submit('retry');
+  const afterRetry = await evidence();
+  expect(afterRetry.attempts).toMatchObject([{ submission: { id: attemptId }, exposure: 'independent' }]);
+  expect(afterRetry.unassistedRetries?.has(`${id('retry')}:1:q1`)).toBe(true);
 }, { timeout: 30_000 });
 
 studioPgTest('MAN-337 同日错答后连续答对三卷，授权后仍提示集中突击风险', async db => {
@@ -915,19 +886,15 @@ studioPgTest('MAN-337 同日错答后连续答对三卷，授权后仍提示集�
     await displayPaperItems(workbook, target, 1, ['q1']);
     await submit(`correct-${i}`, target, '2', at(i));
   }
-  const python = createPythonDeriverHost();
-  try {
-    const transparency = openTransparency(db, { python, backtrace: () => async () => null });
-    const assertRisk = async () => {
-      const graph = await transparency.knowledgeGraph();
-      expect(graph.nodes.find(node => node.id === conceptId)?.mastery).toMatchObject({ independentCount: 4, crammingRisk: true });
-    };
-    await assertRisk();
-    await workbook.setTeaching(paperId, id('first'), { paperRev: 1, attemptRev: 1, enabled: true });
-    await assertRisk();
-  } finally {
-    await python.close();
-  }
+  await using python = scopedPython();
+  const transparency = openTransparency(db, { python, backtrace: () => async () => null });
+  const assertRisk = async () => {
+    const graph = await transparency.knowledgeGraph();
+    expect(graph.nodes.find(node => node.id === conceptId)?.mastery).toMatchObject({ independentCount: 4, crammingRisk: true });
+  };
+  await assertRisk();
+  await workbook.setTeaching(paperId, id('first'), { paperRev: 1, attemptRev: 1, enabled: true });
+  await assertRisk();
 });
 
 studioPgTest('MAN-337 第二版的提示在第三版收权后仍阻断独立掌握度', async db => {
@@ -975,23 +942,19 @@ studioPgTest('MAN-349 手动战役冷静护盾与考后休整同步静默图谱�
   await submit('first', paperId, '2');
   await displayPaperItems(workbook, peerPaperId, 1, ['q1']);
   await submit('peer', peerPaperId, '2');
-  const python = createPythonDeriverHost();
-  try {
-    const transparency = openTransparency(db, { python, backtrace: () => async () => null });
-    const before = await transparency.knowledgeGraph();
-    expect(before.calmShieldActive).toBe(false);
-    expect(before.nodes.find(n => n.id === conceptId)?.mastery.interferenceKind).toBe('retrieval');
-    await openStrategicAlignment(db).saveCampaign({ phase: 'shield' });
-    const shieldedGraph = await transparency.knowledgeGraph();
-    expect(shieldedGraph.calmShieldActive).toBe(true);
-    expect(shieldedGraph.examDecay.calmShieldActive).toBe(true);
-    expect(shieldedGraph.nodes.find(n => n.id === conceptId)?.mastery).not.toHaveProperty('interferenceKind');
-    const shieldedOverview = await transparency.memoryOverview();
-    expect(shieldedOverview.calmShieldActive).toBe(true);
-    expect(shieldedOverview.conceptProfiles.find(c => c.conceptId === conceptId)).not.toHaveProperty('interferenceKind');
-  } finally {
-    await python.close();
-  }
+  await using python = scopedPython();
+  const transparency = openTransparency(db, { python, backtrace: () => async () => null });
+  const before = await transparency.knowledgeGraph();
+  expect(before.calmShieldActive).toBe(false);
+  expect(before.nodes.find(n => n.id === conceptId)?.mastery.interferenceKind).toBe('retrieval');
+  await openStrategicAlignment(db).saveCampaign({ phase: 'shield' });
+  const shieldedGraph = await transparency.knowledgeGraph();
+  expect(shieldedGraph.calmShieldActive).toBe(true);
+  expect(shieldedGraph.examDecay.calmShieldActive).toBe(true);
+  expect(shieldedGraph.nodes.find(n => n.id === conceptId)?.mastery).not.toHaveProperty('interferenceKind');
+  const shieldedOverview = await transparency.memoryOverview();
+  expect(shieldedOverview.calmShieldActive).toBe(true);
+  expect(shieldedOverview.conceptProfiles.find(c => c.conceptId === conceptId)).not.toHaveProperty('interferenceKind');
 }, { timeout: 30_000 });
 
 for (const cross of [false, true]) studioPgTest(`MAN-385 ${cross ? '跨科' : '单科'}作答按会话关联，切换用途保留原答，暂缓和撤权过滤样本`, async db => {
@@ -1048,14 +1011,14 @@ for (const cross of [false, true]) studioPgTest(`MAN-385 ${cross ? '跨科' : '�
     expect(thread?.attempts).toHaveLength(2);
     expect(JSON.stringify(thread)).not.toContain(id('paper-a'));
     expect(memoryNetwork.threads.find(t => t.conceptId === target)?.held).toBe(true);
-    const python = createPythonDeriverHost();
-    try {
+    {
+      await using python = scopedPython();
       const result = await openTransparency(db, { python, backtrace: () => async () => null }).memoryOverview();
       const active = result.weaknessSummary.priorityConcepts.find(c => c.conceptId === conceptId);
       const profile = result.conceptProfiles.find(c => c.conceptId === conceptId);
       expect(active?.retrievability).toEqual(expect.any(Number));
       expect(active?.retrievability).toBe(profile?.retrievability);
-    } finally { await python.close(); }
+    }
     expect(weaknessSummary.sampleCount).toBe(2);
     expect(visible?.uncorrectedErrorCount).toBe(2);
     expect(visible?.evidenceRefs.map(ref => ref.id)).toEqual(expect.arrayContaining([id('b'), id('c')]));

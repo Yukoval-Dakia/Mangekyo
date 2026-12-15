@@ -1,9 +1,7 @@
 import { spawnSync } from 'node:child_process';
-import { promises as fs } from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { tempRepoFixture } from './fixtures/temp-repo.mjs';
 import { checkArchitectureMap, expandBraceAlternatives, extractAuthorityPaths } from './check-architecture-map.mjs';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
@@ -27,19 +25,7 @@ const MAP_DOC = `# Architecture
 | 不该扫到 | \`modules/demo/missing-outside-section.ts\` |
 `;
 
-async function withTempRepo(files, fn) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mangekyo-architecture-map-'));
-  try {
-    for (const [relativePath, text] of Object.entries(files)) {
-      const fullPath = path.join(root, relativePath);
-      await fs.mkdir(path.dirname(fullPath), { recursive: true });
-      await fs.writeFile(fullPath, text, 'utf8');
-    }
-    return await fn(root);
-  } finally {
-    await fs.rm(root, { recursive: true, force: true });
-  }
-}
+const withTempRepo = tempRepoFixture('mangekyo-architecture-map-');
 
 const completeFixture = {
   'docs/ARCHITECTURE.md': MAP_DOC,

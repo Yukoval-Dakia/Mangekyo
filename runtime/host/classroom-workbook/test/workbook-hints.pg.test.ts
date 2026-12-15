@@ -67,9 +67,9 @@ studioPgTest('MAN-121 HTTP 主观题选段压测只影响所选题项的独立�
     })),
   });
   const cfg = openStudioTestConfig('man121-', { MANGEKYO_LLM_API_KEY: '', MANGEKYO_LLM_BASE_URL: '' });
-  const server = await startStudioHttp(db, { workbook, takeaways });
-  const api = studioJsonApi<Record<string, unknown>>(server.origin, { strict: true });
   try {
+    await using server = await startStudioHttp(db, { workbook, takeaways });
+    const api = studioJsonApi<Record<string, unknown>>(server.origin, { strict: true });
     const selectedSpan = '碰撞前后系统的总动量一定守恒';
     const pressureTest = { selectedSpan, draftBody: '我的看法是' + selectedSpan };
     const response = await api('POST', '/api/studio-critique/pressure-test', pressureTest);
@@ -89,7 +89,6 @@ studioPgTest('MAN-121 HTTP 主观题选段压测只影响所选题项的独立�
     await expect(read('q1')).resolves.toMatchObject({ helpLevel: 'unknown' });
     await expect(read('q2')).resolves.toMatchObject({ helpLevel: 'hinted' });
   } finally {
-    await server.close();
     cfg.close();
   }
 });

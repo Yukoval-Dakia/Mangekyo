@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { expect, it, vi } from 'vitest';
-import { clickElement, mountComponent } from '../__tests__/dom-harness.ts';
+import { clickElement, mountComponent, scoped } from '../__tests__/dom-harness.ts';
 import { ConceptDetailPanel } from '../knowledge-graph/ConceptDetailPanel.tsx';
 import { normalizeKnowledgeGraphResponse } from '../knowledge-graph/normalize.ts';
 import { CarePauseContext } from '../shell/care-pause.ts';
@@ -27,24 +27,22 @@ it.each([
     expect(overview.conceptProfiles?.[0]).not.toHaveProperty('interferenceKind');
     expect(nodes[0]?.mastery).not.toHaveProperty('interferenceKind');
   }
-  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 404 }));
-  const view = await mountComponent(<>
+  using fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 404 }));
+  await using view = scoped(await mountComponent(<>
     <ThreadCardsSection threads={[thread]} conceptProfiles={overview.conceptProfiles} examDecay={overview.examDecay}
       hypothesisActions={new Map()} onToggleHold={vi.fn()} onCorrect={vi.fn()} onForget={vi.fn()} />
     <ConceptDetailPanel node={nodes[0]!} nodes={nodes} edges={[]} pending={[]} showTitle onSelectNode={vi.fn()} />
-  </>);
-  try {
-    for (const panel of ['.mn-thread', '.kg-detail-body']) {
-      const tags = view.container.querySelector(panel)!.querySelectorAll('[data-interference-kind]');
-      expect(Array.from(tags, tag => [tag.getAttribute('data-interference-kind'), tag.textContent]))
-        .toEqual(label ? [[interferenceKind, label]] : []);
-    }
-  } finally { await view.unmount(); fetch.mockRestore(); }
+  </>));
+  for (const panel of ['.mn-thread', '.kg-detail-body']) {
+    const tags = view.container.querySelector(panel)!.querySelectorAll('[data-interference-kind]');
+    expect(Array.from(tags, tag => [tag.getAttribute('data-interference-kind'), tag.textContent]))
+      .toEqual(label ? [[interferenceKind, label]] : []);
+  }
 });
 
 it('MAN-418 场景预览逐条核对版本，切换、暂缓和读取失败时隔离全局偏好', async () => {
   const late = Promise.withResolvers<Response>();
-  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async path => {
+  using fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async path => {
     const surface = new URL(String(path), location.href).searchParams.get('surface');
     if (!surface) return new Response(null, { status: 404 });
     if (surface === 'textbook') return late.promise;
@@ -60,41 +58,39 @@ it('MAN-418 场景预览逐条核对版本，切换、暂缓和读取失败时�
     const fetchJson = async () => normalizeOverview({ memoryNetwork: { heldIds, keypoints, directives } });
     return <MemoryOverviewPanel fetchJson={fetchJson} initialComparisons={null} />;
   };
-  const view = await mountComponent(panel(2));
+  await using view = scoped(await mountComponent(panel(2)));
   const card = view.container.querySelector('.mn-preview')!;
   const select = (i: number) => clickElement(card.querySelectorAll('[role=radio]')[i]!);
   const rows = () => Array.from(card.querySelectorAll('.mn-keypoint-text'), el => el.textContent);
-  try {
-    expect(rows()).toEqual([]);
-    await select(4);
-    await clickElement(card.querySelector('.mn-collapse-toggle')!);
-    expect(card.querySelectorAll('.mn-omission-ledger li')).toHaveLength(2);
-    expect(card.textContent).not.toMatch(/全局正文|未选正文/);
-    await select(2);
-    await select(3);
-    await act(async () => late.resolve(Response.json({ surface: 'textbook', blocks: [], omissions: [], totalEstimatedTokens: 0 })));
-    expect(rows()).toEqual(['选中正文']);
-    await view.rerender(panel(2, ['a']));
-    expect(rows()).toEqual([]);
-    await view.rerender(panel(2, ['b']));
-    expect(rows()).toEqual(['选中正文']);
-    await view.rerender(panel(3, ['b']));
-    expect(card.textContent).toContain('我的偏好');
-    expect(rows()).toEqual([]);
-    fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
-    await select(1);
-    expect(card.querySelector('[role=alert]')).toBeTruthy();
-    expect(view.container.querySelector('.mn-directive')?.textContent).toContain('全局正文');
-    const retry = () => clickElement(card.querySelector('.mn-surface-meta button')!);
-    for (const invalid of [{ totalEstimatedTokens: null }, { blocks: [{ id: 'B2', items: [] }] },
-      { omissions: [{ blockId: 'B2', cause: 'budget', count: -1 }] }]) {
-      fetch.mockResolvedValueOnce(Response.json({ surface: 'classroom', blocks: [], omissions: [], totalEstimatedTokens: 0, ...invalid }));
-      await retry();
-      expect(card.querySelector('[role=alert]')).toBeTruthy();
-    }
+  expect(rows()).toEqual([]);
+  await select(4);
+  await clickElement(card.querySelector('.mn-collapse-toggle')!);
+  expect(card.querySelectorAll('.mn-omission-ledger li')).toHaveLength(2);
+  expect(card.textContent).not.toMatch(/全局正文|未选正文/);
+  await select(2);
+  await select(3);
+  await act(async () => late.resolve(Response.json({ surface: 'textbook', blocks: [], omissions: [], totalEstimatedTokens: 0 })));
+  expect(rows()).toEqual(['选中正文']);
+  await view.rerender(panel(2, ['a']));
+  expect(rows()).toEqual([]);
+  await view.rerender(panel(2, ['b']));
+  expect(rows()).toEqual(['选中正文']);
+  await view.rerender(panel(3, ['b']));
+  expect(card.textContent).toContain('我的偏好');
+  expect(rows()).toEqual([]);
+  fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+  await select(1);
+  expect(card.querySelector('[role=alert]')).toBeTruthy();
+  expect(view.container.querySelector('.mn-directive')?.textContent).toContain('全局正文');
+  const retry = () => clickElement(card.querySelector('.mn-surface-meta button')!);
+  for (const invalid of [{ totalEstimatedTokens: null }, { blocks: [{ id: 'B2', items: [] }] },
+    { omissions: [{ blockId: 'B2', cause: 'budget', count: -1 }] }]) {
+    fetch.mockResolvedValueOnce(Response.json({ surface: 'classroom', blocks: [], omissions: [], totalEstimatedTokens: 0, ...invalid }));
     await retry();
-    expect(card.querySelector('.mn-surface-matrix')).toBeTruthy();
-  } finally { await view.unmount(); fetch.mockRestore(); }
+    expect(card.querySelector('[role=alert]')).toBeTruthy();
+  }
+  await retry();
+  expect(card.querySelector('.mn-surface-matrix')).toBeTruthy();
 });
 
 it('MAN-385 成长线逐字段接受最新快照，撤权、暂缓和静音后移除检查动作', async () => {
@@ -109,48 +105,46 @@ it('MAN-385 成长线逐字段接受最新快照，撤权、暂缓和静音后�
     expect(snapshot({ metacognitiveHabits: invalid, masteryIllusionAlerts: invalid }).metacognitivePatterns).toMatchObject(empty);
   }
   const panel = (patch: object) => <MemoryOverviewPanel fetchJson={async () => snapshot(patch)} initialComparisons={null} />;
-  const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 404 }));
-  const view = await mountComponent(panel({}));
+  using fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 404 }));
+  await using view = scoped(await mountComponent(panel({})));
   const checks = () => Array.from(view.container.querySelectorAll('.mn-growth-check'), el => el.textContent);
-  try {
+  expect(checks()).toEqual([expect.stringContaining(habit.preStartHint)]);
+  let paused = false;
+  const fetchJson = async () => snapshot({ carePaused: paused });
+  const live = (active: boolean) => (
+    <CarePauseContext.Provider value={{ active, apply: vi.fn(), refresh: vi.fn() }}>
+      <MemoryOverviewPanel fetchJson={fetchJson} initialComparisons={null} />
+    </CarePauseContext.Provider>
+  );
+  await view.rerender(live(false));
+  expect(checks()).toHaveLength(1);
+  await view.rerender(live(true));
+  expect(checks()).toHaveLength(0);
+  paused = true;
+  await view.rerender(<></>);
+  await view.rerender(live(true));
+  expect(checks()).toHaveLength(0);
+  paused = false;
+  await view.rerender(live(false));
+  expect(checks()).toHaveLength(1);
+  await view.rerender(panel({ metacognitiveHabits: [] }));
+  expect(checks()).toEqual([expect.stringContaining(alert.promptExcerpt)]);
+  expect(view.container.textContent).not.toContain(alert.counterexampleTarget);
+  const weaknessSummary = { status: 'ready', sampleCount: 3, topErrorStages: [{ stage: 'modeling', label: 'x', count: 3 }] };
+  await view.rerender(panel({ weaknessSummary, memoryNetwork: { heldIds: ['other'] },
+    metacognitiveHabits: [{ ...habit, conceptIds: [] }] }));
+  expect(checks()).toEqual([expect.stringContaining(habit.preStartHint)]);
+  expect(view.container.querySelector('.mn-digest .mn-tag')).toBeTruthy();
+  for (const patch of [
+    empty, { memoryNetwork: { heldIds: ['c'] } }, { weaknessSummary, carePaused: true }, { weaknessSummary, calmShieldActive: true },
+    { weaknessSummary, examDecay: { nodes: [], calmShieldActive: true } },
+    { metacognitiveHabits: [], masteryIllusionAlerts: [{ ...alert, promptExcerpt: ' ' }] },
+  ]) {
+    await view.rerender(panel(patch));
+    expect(view.container.querySelector('.mn-digest')).toBeNull();
+    await view.rerender(panel({ masteryIllusionAlerts: [] }));
     expect(checks()).toEqual([expect.stringContaining(habit.preStartHint)]);
-    let paused = false;
-    const fetchJson = async () => snapshot({ carePaused: paused });
-    const live = (active: boolean) => (
-      <CarePauseContext.Provider value={{ active, apply: vi.fn(), refresh: vi.fn() }}>
-        <MemoryOverviewPanel fetchJson={fetchJson} initialComparisons={null} />
-      </CarePauseContext.Provider>
-    );
-    await view.rerender(live(false));
-    expect(checks()).toHaveLength(1);
-    await view.rerender(live(true));
-    expect(checks()).toHaveLength(0);
-    paused = true;
-    await view.rerender(<></>);
-    await view.rerender(live(true));
-    expect(checks()).toHaveLength(0);
-    paused = false;
-    await view.rerender(live(false));
-    expect(checks()).toHaveLength(1);
-    await view.rerender(panel({ metacognitiveHabits: [] }));
-    expect(checks()).toEqual([expect.stringContaining(alert.promptExcerpt)]);
-    expect(view.container.textContent).not.toContain(alert.counterexampleTarget);
-    const weaknessSummary = { status: 'ready', sampleCount: 3, topErrorStages: [{ stage: 'modeling', label: 'x', count: 3 }] };
-    await view.rerender(panel({ weaknessSummary, memoryNetwork: { heldIds: ['other'] },
-      metacognitiveHabits: [{ ...habit, conceptIds: [] }] }));
-    expect(checks()).toEqual([expect.stringContaining(habit.preStartHint)]);
-    expect(view.container.querySelector('.mn-digest .mn-tag')).toBeTruthy();
-    for (const patch of [
-      empty, { memoryNetwork: { heldIds: ['c'] } }, { weaknessSummary, carePaused: true }, { weaknessSummary, calmShieldActive: true },
-      { weaknessSummary, examDecay: { nodes: [], calmShieldActive: true } },
-      { metacognitiveHabits: [], masteryIllusionAlerts: [{ ...alert, promptExcerpt: ' ' }] },
-    ]) {
-      await view.rerender(panel(patch));
-      expect(view.container.querySelector('.mn-digest')).toBeNull();
-      await view.rerender(panel({ masteryIllusionAlerts: [] }));
-      expect(checks()).toEqual([expect.stringContaining(habit.preStartHint)]);
-    }
-  } finally { await view.unmount(); fetch.mockRestore(); }
+  }
 });
 
 function comparison(low: number, high: number, hits: [number, number], eligible = low + high) {
@@ -195,35 +189,33 @@ it('MAN-386 仅充分样本展示可展开分档，影子或失败只回退到�
   const panel = (key: string, calibration?: object) =>
     <MemoryOverviewPanel key={key} initialOverview={normalizeOverview({ calibration })} />;
   let report: ReturnType<typeof comparison> | null = small;
-  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async url =>
+  using fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async url =>
     String(url).includes('/retention/comparisons') && report ? Response.json(report) : new Response(null, { status: 503 }));
-  const view = await mountComponent(panel('small'));
+  await using view = scoped(await mountComponent(panel('small')));
   const card = () => view.container.querySelector('.mn-cal-card');
   const numbers = () => card()?.querySelector('.mn-sub')?.textContent?.match(/\d+%?/g);
-  try {
-    expect(numbers()).toEqual(['2', '1']);
-    expect(card()?.querySelector('details')).toBeNull();
-    report = comparison(10, 10, [3, 8]);
-    await view.rerender(panel('paired'));
-    expect(numbers()).toEqual(['20', '50%', '55%']);
-    const details = card()!.querySelector('details')!;
-    expect(details.open).toBe(false);
-    expect(details.querySelectorAll('li')).toHaveLength(2);
-    await clickElement(details.querySelector('summary')!);
-    expect(details.open).toBe(true);
-    report = shadow;
-    await view.rerender(panel('shadow', counts));
-    expect(numbers()).toEqual(['3', '1']);
-    expect(card()?.querySelector('details')).toBeNull();
-    await view.rerender(panel('missing', { ...counts, missed: undefined }));
-    expect(card()).toBeNull();
-    report = { ...shadow, calibrationCurve: [] };
-    await view.rerender(panel('empty'));
-    expect(card()).toBeNull();
-    report = null;
-    await view.rerender(panel('failed', counts));
-    expect(numbers()).toEqual(['3', '1']);
-    await view.rerender(panel('unavailable'));
-    expect(card()).toBeNull();
-  } finally { await view.unmount(); fetch.mockRestore(); }
+  expect(numbers()).toEqual(['2', '1']);
+  expect(card()?.querySelector('details')).toBeNull();
+  report = comparison(10, 10, [3, 8]);
+  await view.rerender(panel('paired'));
+  expect(numbers()).toEqual(['20', '50%', '55%']);
+  const details = card()!.querySelector('details')!;
+  expect(details.open).toBe(false);
+  expect(details.querySelectorAll('li')).toHaveLength(2);
+  await clickElement(details.querySelector('summary')!);
+  expect(details.open).toBe(true);
+  report = shadow;
+  await view.rerender(panel('shadow', counts));
+  expect(numbers()).toEqual(['3', '1']);
+  expect(card()?.querySelector('details')).toBeNull();
+  await view.rerender(panel('missing', { ...counts, missed: undefined }));
+  expect(card()).toBeNull();
+  report = { ...shadow, calibrationCurve: [] };
+  await view.rerender(panel('empty'));
+  expect(card()).toBeNull();
+  report = null;
+  await view.rerender(panel('failed', counts));
+  expect(numbers()).toEqual(['3', '1']);
+  await view.rerender(panel('unavailable'));
+  expect(card()).toBeNull();
 });

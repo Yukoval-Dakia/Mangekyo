@@ -64,39 +64,35 @@ studioPgTest(
 
     await db.tx({ learner: studioLearner }, async tx => {
       await lockLearner(tx, studioLearner);
+      const tombstone = (id: FactId, generation: Tick) => tx.insert('tombstones', {
+        learner_id: studioLearner, id, kind: 'fact', generation,
+      });
       await tx.withLearnerWrite(async tick => {
+        const seed = seedStudioFact.bind(null, tx, tick);
         allowedRawTick = tick;
         for (const [idx, prefId] of allowedPrefIds.entries()) {
-          await seedStudioFact(tx, tick, prefId, 'learner.preference', { text: `合法教学偏好_${idx + 1}`, tags: [], scope: {} }, [
+          await seed(prefId, 'learner.preference', { text: `合法教学偏好_${idx + 1}`, tags: [], scope: {} }, [
             'storage',
             'teaching',
           ]);
         }
-        await seedStudioFact(tx, tick, allowedGoalId, 'plan.goal', { title: '合法教学目标_高数期末' }, ['storage', 'teaching']);
-        await seedStudioFact(tx, tick, tombstonedPrefId, 'learner.preference', { text: 'SECRET_TOMBSTONED_PREF' }, ['storage', 'teaching']);
-        await tx.insert('tombstones', {
-          learner_id: studioLearner,
-          id: tombstonedPrefId,
-          kind: 'fact',
-          generation: tick,
-        });
+        await seed(allowedGoalId, 'plan.goal', { title: '合法教学目标_高数期末' }, ['storage', 'teaching']);
+        await seed(tombstonedPrefId, 'learner.preference', { text: 'SECRET_TOMBSTONED_PREF' }, ['storage', 'teaching']);
+        await tombstone(tombstonedPrefId, tick);
       });
 
       // Seed 200 newer save_only preferences so their ticks are strictly newer than the 5 teaching facts
       await tx.withLearnerWrite(async tick => {
+        const seed = seedStudioFact.bind(null, tx, tick);
         for (let i = 0; i < 200; i += 1) {
-          await seedStudioFact(
-            tx,
-            tick,
+          await seed(
             id(`save-only-pref-${i}`),
             'learner.preference',
             { text: `SECRET_SAVE_ONLY_PREF_${i}`, tags: [], scope: {} },
             ['storage'],
           );
         }
-        await seedStudioFact(
-          tx,
-          tick,
+        await seed(
           saveOnlyTurnId,
           'activity.studyTurn',
           {
@@ -113,17 +109,16 @@ studioPgTest(
 
       // Seed IQDB papers, attempts, and presentations (both authorized and save_only/tombstoned/wrong-rev)
       await tx.withLearnerWrite(async tick => {
+        const seed = seedStudioFact.bind(null, tx, tick);
         const paperDoc = (qId: FactId, itemId = 'item-1') => ({
           title: '测验卷',
           materialId: null,
           savedAt: '2026-12-01T00:00:00.000Z',
           questions: [{ id: itemId, kind: 'bank', prompt: '题干', sourceQuestionRef: { id: qId, rev: 1 } }],
         });
-        await seedStudioFact(tx, tick, id('paper-allowed'), 'activity.workbookPaper', paperDoc(qAllowedPaper), ['storage', 'teaching']);
-        await seedStudioFact(tx, tick, id('paper-save'), 'activity.workbookPaper', paperDoc(qSavePaper), ['storage']);
-        await seedStudioFact(
-          tx,
-          tick,
+        await seed(id('paper-allowed'), 'activity.workbookPaper', paperDoc(qAllowedPaper), ['storage', 'teaching']);
+        await seed(id('paper-save'), 'activity.workbookPaper', paperDoc(qSavePaper), ['storage']);
+        await seed(
           id('attempt-save'),
           'activity.workbookAttempt',
           { paperId: id('paper-save'), paper: paperDoc(qSaveAttempt), answers: {}, feedback: [] },
@@ -158,9 +153,7 @@ studioPgTest(
           });
         }
         const displayed = (key: string, paperId: FactId, item: string, purpose: string[]) =>
-          seedStudioFact(
-            tx,
-            tick,
+          seed(
             id(key),
             'activity.workbookPresentation',
             {
@@ -176,42 +169,34 @@ studioPgTest(
 
         // Exposure needs teaching permission on both the paper and its presentation.
         const saveRetPaperId = id('retention-paper-save');
-        await seedStudioFact(tx, tick, saveRetPaperId, 'activity.retentionPaper', paperDoc(qSavePresPaper, 'item-s'), ['storage']);
+        await seed(saveRetPaperId, 'activity.retentionPaper', paperDoc(qSavePresPaper, 'item-s'), ['storage']);
         await displayed('pres-to-save-paper', saveRetPaperId, 'item-s', teaching);
 
         const teachRetPaper2Id = id('retention-paper-teach2');
-        await seedStudioFact(tx, tick, teachRetPaper2Id, 'activity.retentionPaper', paperDoc(qSavePresFact, 'item-t2'), teaching);
+        await seed(teachRetPaper2Id, 'activity.retentionPaper', paperDoc(qSavePresFact, 'item-t2'), teaching);
         await displayed('pres-save-only', teachRetPaper2Id, 'item-t2', ['storage']);
 
         // Tombstoned teaching paper -> must NOT leak
         const tombPaperId = id('paper-tombstoned');
-        await seedStudioFact(tx, tick, tombPaperId, 'activity.workbookPaper', paperDoc(qTombstonedPaper), ['storage', 'teaching']);
-        await tx.insert('tombstones', {
-          learner_id: studioLearner,
-          id: tombPaperId,
-          kind: 'fact',
-          generation: tick,
-        });
+        await seed(tombPaperId, 'activity.workbookPaper', paperDoc(qTombstonedPaper), ['storage', 'teaching']);
+        await tombstone(tombPaperId, tick);
       });
 
       // Seed link-before-create + dialectic facts
       await tx.withLearnerWrite(async tick => {
-        await seedStudioFact(tx, tick, allowedNoteId, 'activity.organizerNote', { text: 'ALLOWED_UPSTREAM_NOTE_CHAIN_RULE' }, [
+        const seed = seedStudioFact.bind(null, tx, tick);
+        await seed(allowedNoteId, 'activity.organizerNote', { text: 'ALLOWED_UPSTREAM_NOTE_CHAIN_RULE' }, [
           'storage',
           'teaching',
         ]);
-        await seedStudioFact(tx, tick, saveOnlyNoteId, 'activity.organizerNote', { text: 'SECRET_SAVE_ONLY_UPSTREAM_NOTE' }, ['storage']);
-        await seedStudioFact(
-          tx,
-          tick,
+        await seed(saveOnlyNoteId, 'activity.organizerNote', { text: 'SECRET_SAVE_ONLY_UPSTREAM_NOTE' }, ['storage']);
+        await seed(
           restrictedExternalId,
           'capture.source',
           { kind: 'external', title: 'SECRET_EXTERNAL_SOURCE_TITLE', text: 'SECRET_EXTERNAL_SOURCE_BODY' },
           ['storage', 'teaching'],
         );
-        await seedStudioFact(
-          tx,
-          tick,
+        await seed(
           teachingPlaybookId,
           'learner.playbook',
           {
@@ -223,9 +208,7 @@ studioPgTest(
           },
           ['storage', 'teaching'],
         );
-        await seedStudioFact(
-          tx,
-          tick,
+        await seed(
           saveOnlyPlaybookId,
           'learner.playbook',
           {
@@ -268,9 +251,7 @@ studioPgTest(
           [studioLearner, saveOnlyPlaybookId, vecSaveOnly32, teachingPlaybookId, vecTeaching32],
         );
 
-        await seedStudioFact(
-          tx,
-          tick,
+        await seed(
           assertionId,
           'companion.memoryAssertion',
           {

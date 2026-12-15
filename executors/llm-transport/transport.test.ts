@@ -55,10 +55,10 @@ describe('@mangekyo/executor-llm-transport', () => {
     expect(classifyFatalProviderError(500, 'insufficient_quota on account')).toContain('余额或额度不足');
     expect(classifyFatalProviderError(500, 'invalid_api_key provided')).toContain('鉴权或权限不足');
 
-    const fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(new Response(JSON.stringify({ error: { message: 'insufficient_quota' } }), { status: 402 }));
-    try {
+    {
+      using fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(JSON.stringify({ error: { message: 'insufficient_quota' } }), { status: 402 }));
       const outcome = await postWatchedCompletion(
         'https://example.com/v1/chat/completions',
         new Headers({ 'content-type': 'application/json' }),
@@ -69,8 +69,6 @@ describe('@mangekyo/executor-llm-transport', () => {
       );
       expect(fetchSpy).toHaveBeenCalledTimes(1);
       expect(outcome).toMatchObject({ rejectedHttpStatus: 402 });
-    } finally {
-      fetchSpy.mockRestore();
     }
     expect(TeachingError).toBe(LlmTransportError);
   });
@@ -141,7 +139,7 @@ describe('@mangekyo/executor-llm-transport', () => {
   it('retries once without reasoning_effort on HTTP 400 reasoning rejection and records fallback_after_400 (MAN-88)', async () => {
     const sentBodies: Record<string, unknown>[] = [];
     const fallbacks: string[] = [];
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+    using fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
       const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
       sentBodies.push(parsed);
       if (sentBodies.length === 1) {
@@ -162,22 +160,18 @@ describe('@mangekyo/executor-llm-transport', () => {
         },
       );
     });
-    try {
-      const res = await requestCompletion(
-        'https://example.com/v1/chat/completions',
-        JSON.stringify({ model: 'group/flash', reasoning_effort: 'low', messages: [{ role: 'user', content: '你好' }] }),
-        'sk-test',
-        'req-man88-400',
-        { onReasoningFallback: r => fallbacks.push(r) },
-      );
-      expect(fetchSpy).toHaveBeenCalledTimes(2);
-      expect(sentBodies[0]).toHaveProperty('reasoning_effort', 'low');
-      expect(sentBodies[1]).not.toHaveProperty('reasoning_effort');
-      expect(fallbacks).toEqual(['fallback_after_400']);
-      expect(res).toMatchObject({ content: 'ok', reasoningDroppedReason: 'fallback_after_400' });
-    } finally {
-      fetchSpy.mockRestore();
-    }
+    const res = await requestCompletion(
+      'https://example.com/v1/chat/completions',
+      JSON.stringify({ model: 'group/flash', reasoning_effort: 'low', messages: [{ role: 'user', content: '你好' }] }),
+      'sk-test',
+      'req-man88-400',
+      { onReasoningFallback: r => fallbacks.push(r) },
+    );
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(sentBodies[0]).toHaveProperty('reasoning_effort', 'low');
+    expect(sentBodies[1]).not.toHaveProperty('reasoning_effort');
+    expect(fallbacks).toEqual(['fallback_after_400']);
+    expect(res).toMatchObject({ content: 'ok', reasoningDroppedReason: 'fallback_after_400' });
   });
 
   it('bounds a response body that stalls after headers arrive (MAN-234)', async () => {
