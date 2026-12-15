@@ -7,7 +7,7 @@ import { ApiError } from '../api';
 import { latestKey } from '../deletion-watermark';
 import { notifyQueueChanged, readGuardedValue, subscribeQueueChanged, transactStore, withClientLock, writeGuardedValue } from '../offline/client-store';
 import { reportEncounter } from '../offline/encounter-receipts';
-import { clozeChunks, clozeMatches, maskedRecognitionExample, memorizeSessionSnapshotKey, reconcilePendingTask, resolveTask } from './session-model';
+import { clozeChunks, clozeMatches, memorizeSessionSnapshotKey, reconcilePendingTask, resolveTask } from './session-model';
 import * as api from './api';
 import { MemorizePage } from './MemorizePage';
 
@@ -26,12 +26,12 @@ it('MAN-484 按完整目标遮住每处答案，保留其余原文和实际词�
     expect(cloze?.segments.map(s => s.blank ? '_' : s.text).join('')).toBe(masked);
     expect(cloze?.segments.map(s => s.text).join('')).toBe(example);
   }
-  for (const [head, form] of [['use', 'used'], ['create', 'CREATES'], ['run', 'running'], ['see', 'seeing'], ['one', 'ONE']] as const) {
-    const segments = maskedRecognitionExample({ ...card, head, example: `Only runes, Diffusion: ${form}, ${head}.` });
-    expect(segments.map(s => s.blank ? '_' : s.text).join('')).toBe('Only runes, Diffusion: _, _.');
+  for (const [head, form] of Object.entries({ use: 'used', create: 'CREATES', run: 'running', see: 'seeing', one: 'ONE', on: 'on' })) {
+    const gloss = `Only runes, Diffusion: ${form}, ${head}. — I ran.`;
+    const choice = resolveTask({ ...card, head, gloss, example: 'I run but ran.', distractors: ['a', 'b', 'c'] });
+    expect(choice).toMatchObject({ mode: 'recognize', gloss: 'Only runes, Diffusion: ____, ____.', example: [] });
   }
-  const example = 'It took up glucose.';
-  const explicit = { ...card, example, cloze: { target: 'took' } };
+  const explicit = { ...card, example: 'It took up glucose.', cloze: { target: 'took' } };
   const task = resolveTask(explicit);
   expect(task.mode).toBe('cloze');
   expect(clozeChunks(explicit, task.cloze!)).toContain('took');
@@ -39,7 +39,7 @@ it('MAN-484 按完整目标遮住每处答案，保留其余原文和实际词�
   const pending = { outcome: 'correct' as const, latencyMs: 125 };
   const progress = new Map([[card.key, { pending, hintUsed: false, requeued: true }]]);
   const session = { progress, index: 0, day: '2026-01-01', done: false, recentAttempts: [] };
-  for (const invalid of [{ ...card, example }, { ...card, example: 'take, TAKE!' }, { ...card, cloze: explicit.cloze }]) {
+  for (const invalid of [{ ...card, example: explicit.example }, { ...card, example: 'take, TAKE!' }, { ...card, cloze: explicit.cloze }]) {
     expect(resolveTask(invalid).mode).toBe('recall');
     expect(reconcilePendingTask({ ...session, cards: [invalid] }).progress.get(card.key)).toEqual({ hintUsed: false, requeued: true });
   }

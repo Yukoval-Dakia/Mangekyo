@@ -499,7 +499,9 @@ export function SessionStage({
               {card.phonetic && <small className="recite-phonetic"> {card.phonetic}</small>}
             </h1>
           )}
-          {task.mode === 'recognize' && <div className="recite-definition"><FormulaText text={task.gloss} /></div>}
+          {task.mode === 'recognize' && (
+            <div className="recite-definition"><FormulaText text={entry?.pending ? card.gloss : task.gloss} /></div>
+          )}
           <h2 className="recite-task">{headline}</h2>
         </div>
         {recovered ? (
@@ -534,6 +536,9 @@ export function SessionStage({
               </>
             )}
           </>
+        )}
+        {task.mode === 'recognize' && entry?.pending && !task.example.length && card.example && (
+          <blockquote className="recite-sentence" lang={card.lang}><FormulaText text={card.example} /></blockquote>
         )}
         {showCompanion && (
           <div className="recite-companion-row">

@@ -133,14 +133,11 @@ export function resolveTask(card: SessionCard): SessionTask {
   const shadow = card.mode === 'shadow' && card.audioKey;
   if ((card.mode === 'recognize' || shadow) && (card.distractors?.length ?? 0) >= 3) {
     if (shadow) return { mode: 'shadow' };
-    const example = maskedRecognitionExample(card);
-    // 导入时释义可能还拼有同一句。无法安全展示的例句也不要通过释义露出。
-    const gloss = !example.length && card.example?.trim()
-      ? sentenceSegments(card.gloss, card.example.trim()).filter(s => !s.blank).map(s => s.text).join('')
-      : card.gloss;
-    const masked = maskRecognitionGloss({ ...card, gloss });
-    if (!/[\p{L}\p{N}]/u.test(masked) && !example.some(s => !s.blank && /[\p{L}\p{N}]/u.test(s.text))) return recall;
-    return { mode: 'recognize', gloss: masked, example };
+    const definitionOnly = card.lang === 'en' && resolvedCardKind(card) === 'vocab';
+    const example = definitionOnly ? [] : sentenceSegments(card.example ?? '', card.head.trim(), recognitionTarget);
+    const gloss = maskRecognitionGloss(definitionOnly ? { ...card, gloss: recognitionDefinition(card) } : card);
+    if (!/[\p{L}\p{N}]/u.test(gloss) && !example.some(s => !s.blank && /[\p{L}\p{N}]/u.test(s.text))) return recall;
+    return { mode: 'recognize', gloss, example };
   }
   const cloze = resolveCloze(card);
   if (!cloze) return recall;
@@ -238,11 +235,24 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const literalTarget = (target: string) => target.split(/\s+/).map(escapeRe).join('\\s+');
 
-// 识别题的释义和例句同时遮住常见词形。填空只接受题目明确指定的完整目标。
+// 英语四选一只用释义出题，例句留到首答之后。同一句可能同时含原形和不规则变化。
+// 导入器允许把例句拼在释义中，甚至用例句替代缺失的释义。
+function recognitionDefinition(card: SessionCard) {
+  const example = normalizeAnswer(card.example ?? '');
+  const parts = card.gloss.split(/(?:[\r\n—]+|\s+[-–]\s+|：)/u)
+    .map(part => part.trim())
+    .filter(part => part && (!example || normalizeAnswer(part) !== example));
+  const translations = parts.filter(part => /\p{Script=Han}/u.test(part));
+  if (translations.length) return translations.join('\n');
+  return parts[0] ?? '';
+}
+
+// 识别题的释义遮住常见词形。填空只接受题目明确指定的完整目标。
 function recognitionTarget(head: string) {
   if (!/^[a-z][a-z'-]+$/i.test(head)) return literalTarget(head);
   const word = escapeRe(head);
-  const forms = [word, word + '(?:ly|ful|less|ness)'];
+  const forms = [word];
+  if (head.length >= 3) forms.push(word + '(?:ly|ful|less|ness)');
   if (head.length >= 3 && !/e$/i.test(head)) forms.push(word + '(?:ers?|est)');
   if (/[^aeiou]y$/i.test(head)) {
     forms.push(word.slice(0, -1) + 'i(?:es|ed|ly|er|est)');
@@ -269,12 +279,6 @@ export function maskRecognitionGloss(card: Pick<SessionCard, 'head' | 'gloss' | 
 
 export const normalizeAnswer = (value: string) => value.trim().toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
 export const clozeMatches = (target: string, input: string) => normalizeAnswer(input) === normalizeAnswer(target);
-export function maskedRecognitionExample(card: SessionCard) {
-  const segments = sentenceSegments(card.example ?? '', card.head.trim(), recognitionTarget);
-  // 英语词汇四选一以释义为题干。没有可靠命中时，答前省略可选例句，不猜不规则词形。
-  if (card.lang === 'en' && resolvedCardKind(card) === 'vocab' && !segments.some(s => s.blank)) return [];
-  return segments;
-}
 
 const CARD_KIND_LABEL: Record<MemorizeCardKind, { readonly text: string; readonly tone: 'neutral' | 'amber' | 'accent' }> = {
   vocab: { text: '词汇', tone: 'neutral' }, formula: { text: '公式', tone: 'accent' }, concept_pair: { text: '易混对', tone: 'amber' }, fact: { text: '要点', tone: 'neutral' },
