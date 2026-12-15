@@ -2,7 +2,8 @@
 import { act, createElement, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, setInputValue, type MountedHarness } from './__tests__/dom-harness.ts';
-import { subscribeDeletionWatermark } from './deletion-watermark';
+import { notifyAccessChange, subscribeDeletionWatermark } from './deletion-watermark';
+import { ClassroomPrint } from './classroom-print';
 import { Organizer } from './organizer';
 import { useClassroomPreparations } from './classroom-preparations';
 import { ClassroomStart, type ClassroomSubmission } from './classroom-start';
@@ -41,6 +42,39 @@ beforeEach(() => {
   });
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+it.each(['active', 'archived'])('MAN-479 %s 复核撤下打印树，迟到的读取和 PDF 均失效', async status => {
+  const session = { id: 's', turns: [] };
+  const classroom = { id: MATERIAL, topic: 'private479', status, sessionId: session.id, steps: [{ id: 'a', status: 'presented', title: 'alpha' }] };
+  const pdf = Promise.withResolvers<Response>();
+  const late = Promise.withResolvers<Response>();
+  const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  const ok = () => json({ classroom, session });
+  reply = url => url.endsWith('/export-pdf') ? pdf.promise : ok();
+  const view = await mountComponent(<ClassroomPrint id={MATERIAL} />);
+  const paper = () => view.container.querySelector('.print-paper');
+  const actions = () => view.container.querySelectorAll('.classroom-print-actions button:not(:disabled)');
+  try {
+    expect(paper()?.textContent).toContain(classroom.topic);
+    await clickElement(actions()[0]!);
+    reply = () => late.promise;
+    await act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(paper()).toBeNull();
+    expect(actions()).toHaveLength(0);
+    for (const code of [404, 403, 503]) {
+      reply = () => json({}, code);
+      await act(notifyAccessChange);
+      expect(view.container.textContent).not.toContain(classroom.topic);
+      expect(actions()).toHaveLength(0);
+    }
+    await act(async () => { late.resolve(ok()); pdf.resolve(new Response('pdf')); });
+    expect(download).not.toHaveBeenCalled();
+    expect(paper()).toBeNull();
+    reply = ok;
+    await clickElement(view.container.querySelector('.m3-banner-actions button')!);
+    expect(actions()).toHaveLength(2);
+  } finally { await view.unmount(); }
+});
 
 function Route({ rev }: { rev: number }) {
   const preparations = useClassroomPreparations();

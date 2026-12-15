@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { apiFetch, ApiError, formatLearnerError, sanitizeLearnerText } from '../api';
 import { synchronizeDeletion, verifyGenerationReceipt, watermarkHeader } from '../deletion-watermark';
 import { Button } from '../ui';
@@ -12,30 +12,40 @@ async function checkPdfResponse(response: Response) {
 
 type PdfSource = { readonly paperId: string } | { readonly issuanceId: string } | { readonly classroomId: string };
 
-export function PdfExportButton({ onExported, ...source }: PdfSource & { onExported?: () => void }) {
+export function PdfExportButton({ onExported, accessSignal, onDenied, ...source }: PdfSource & {
+  onExported?: () => void;
+  accessSignal?: AbortSignal;
+  onDenied?: () => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const pending = useRef(false);
+  const pending = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => { pending.current?.abort(); }, [accessSignal]);
 
   async function download() {
-    if (pending.current) return;
-    pending.current = true;
+    if (pending.current || accessSignal?.aborted) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000), ...(accessSignal ? [accessSignal] : [])]);
     setBusy(true);
     setError('');
     try {
       const response = await apiFetch('/api/papers/export-pdf', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(source), signal: AbortSignal.timeout(30_000),
+        body: JSON.stringify(source), signal,
       });
+      if (!signal.aborted && (response.status === 403 || response.status === 404)) onDenied?.();
       await checkPdfResponse(response);
-      const url = URL.createObjectURL(await response.blob());
+      const blob = await response.blob();
+      signal.throwIfAborted();
+      const url = URL.createObjectURL(blob);
       Object.assign(document.createElement('a'), { download: 'Mangekyo-paper.pdf', href: url }).click();
       window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
       onExported?.();
     } catch (failure) {
       setError(formatLearnerError(failure, '未能导出 PDF，请重试。'));
     } finally {
-      pending.current = false;
+      pending.current = null;
       setBusy(false);
     }
   }
