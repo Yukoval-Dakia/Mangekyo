@@ -27,7 +27,7 @@ export default defineCommand({
         text: data.action === 'later' ? '暂缓这项呈递' : '以后别再推荐这项内容',
         scope: { kind: 'general' }, supersedes: null, valid_until: null, evidence_refs: [], source_ids: [id],
       });
-      writes.push({ kind: 'create', id: data.directiveId, factType: claimType, data: toJson(directive), purpose: ['storage'] });
+      writes.push({ kind: 'create', id: data.directiveId, factType: claimType, data: toJson(directive), purpose: ['storage', 'teaching'] });
     }
     return writes;
   },

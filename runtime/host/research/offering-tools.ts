@@ -7,7 +7,7 @@ import {
 import { captureSourceType, isExternalSourceData } from '@mangekyo/module-capture/views/source';
 import { manageOffering, prepareOffering, type Offering } from '@mangekyo/module-companion/views/offering';
 import { researchPurpose } from '@mangekyo/module-companion/views/research';
-import { offeringHead, surfaceAttention } from '@mangekyo/module-companion/views/surface-activity';
+import { offeringHead } from '@mangekyo/module-companion/views/surface-activity';
 import { assetType, textbookPageType } from '@mangekyo/module-content/views/asset-contract';
 import { asRecord } from '@mangekyo/module-plan/views/validation';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
@@ -16,7 +16,7 @@ import { citationSigner } from '../core/settings.ts';
 import { currentResearchSettings } from '../knowledge/research-settings.ts';
 import { backgroundBlock } from './faculty-budget.ts';
 import { openTrackedSource, recheckFactBasis } from './research-shared.ts';
-import { observedSlot, surfaceBoundary, surfaceRhythm } from './surface-policy.ts';
+import { currentAttention, observedSlot, surfaceBoundary, surfaceRhythm } from './surface-policy.ts';
 
 type Scope = {
   run: string; background: boolean; known(id: string): boolean; maySend: ExternalSourceRecipient;
@@ -54,7 +54,7 @@ async function inspect(tx: ReadTransaction, scope: Scope, target: FactId) {
   const { goal } = boundary;
   const { id, intentKey, expectedRev, canWithdraw } = await offeringHead(tx, goal, target, intent);
   const blocked = boundary.refused(intentKey) || rhythm.carePaused || !!rhythm.taper;
-  const attention = await surfaceAttention(tx, now, rhythm.timeZone);
+  const attention = await currentAttention(tx, rhythm, boundary);
   const open = anchors.filter(anchor => !rhythm.base.some(b => b.anchor === anchor && b.locked));
   const sources = { facts: [...facts.values()].map(f => toWitness(f)), slots: slot ? [slot] : [] };
   const basis = citationSigner.sign(canonicalJsonString({

@@ -55,17 +55,19 @@ async function leaseChange(tx: ReadTransaction, rhythm: Rhythm, op: string, body
   if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) throw invalidSurface();
   const leaseId = op === 'claim' ? (replay && 'leaseId' in replay ? replay.leaseId : factId(newUlid())) : identity(body.leaseId);
   const { now, timeZone } = rhythm;
-  const { lease } = await surfaceAttention(tx, now, timeZone);
-  if (op === 'claim' && !replay) {
-    if (lease) throw unavailable();
-  } else if (!lease || lease.leaseId !== leaseId || lease.id !== id || lease.revision !== revision ||
-      lease.planRevision !== planRevision || lease.watermark !== rhythm.watermark) throw changedSurface();
-  if (op === 'release' && lease) return { event: { ...lease, action: 'release' as const } };
-  if ((op === 'visible' || replay) && lease?.action !== 'claim') throw changedSurface();
+  const fresh = op === 'claim' && !replay;
+  const lease = fresh ? undefined : (await surfaceAttention(tx, now, timeZone)).lease;
+  if (!fresh) {
+    if (!lease || lease.leaseId !== leaseId || lease.id !== id || lease.revision !== revision ||
+        lease.planRevision !== planRevision) throw changedSurface();
+    if (op === 'release') return { event: { ...lease, action: 'release' as const } };
+    if (lease.action !== 'claim' || lease.watermark !== rhythm.watermark) throw changedSurface();
+  }
   const context = surfaceContext(body.context);
   if (context.protected.length || !context.device.online || !['arrival', 'refresh', 'task-end'].includes(context.event))
     throw unavailable();
-  const { plan, item } = await projectSurface(tx, context, rhythm, undefined, leaseId);
+  const { plan, item, owned } = await projectSurface(tx, context, rhythm, undefined, leaseId);
+  if (!fresh && !owned) throw changedSurface();
   if (!item || item.mode !== 'active') throw unavailable();
   if (plan.planRevision !== planRevision || item.id !== id || item.revision !== revision) throw changedSurface();
   const until = lease?.until ?? Math.min(item.expiresAt, now + 45_000);

@@ -241,7 +241,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 暂停记忆 | `runtime/host/knowledge/memory-holds.ts` | 行内引文经 `/api/bus/resolve` 复核，ReferenceWorkslot 与概念卡共用 `memoryHold`，推荐与上下文尊重暂缓 | 暂停条目零泄漏 |
 | 记忆区域 | `runtime/host/knowledge/context-regions.ts` | 按意图投影授权区域，预算裁剪后仅标记完整装包的偏好 | 原始作答不占候选窗口 |
 | 记忆分页 | `modules/companion/views/{memory-claims,understanding,recall-packet}.ts` | 替代关系、理解版本与分页 | 按相同见证与原文排除已入请求的完整偏好和当轮提问 |
-| 管理凭据 | `runtime/host/research/memory-overview.ts` | 批量核对管理凭据 | |
+| 管理凭据 | `runtime/host/research/memory-overview.ts`、`runtime/host/companion/memory-management.ts` | 概览与撤回共用记忆出生命令清单，含本人呈递拒绝 | 仅撤回仍有效的目标记忆，不改变布局和业务事实 |
 | M1 一等错因（MAN-303） | `modules/learner/{facts/misconception,commands/append-misconception,views/misconception}.ts`、`runtime/host/knowledge/misconceptions.ts` | 在来源事务内按修订、授权代次、概念和题位追加见证。读取时重开有效批改与竞争模型槽位，按概念和错误模式归并。出题、教材锚点、口袋卡和同伴共用投影 | 禁止新增旧结晶或错因断言，禁止各端自行推算概率、合并错因或重建检查语 |
 | 来源复核 | `runtime/host/knowledge/{claim-evidence,assertion-evidence}.ts` | 核对更正前驱、原话、作答及其授权。首轮和 C5 通过 M1 逐条复验来源 | |
 | 伴学 | `runtime/host/companion/teach.ts`、`runtime/host/knowledge/teaching-memory-basis.ts` | 发送与发布前复验见证、期限和暂停状态 | B6/B7 软化时间，隔离私人情绪和短期状态 |

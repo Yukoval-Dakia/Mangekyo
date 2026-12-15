@@ -83,6 +83,7 @@ import {
   openUnderstandingEvidence,
   readHiddenAssertionUndo,
   turnMemoryKey,
+  undoableClaimCommands,
 } from '../research/memory-overview.ts';
 
 function buildManageExtractedInput(id: string, input: Record<string, unknown>) {
@@ -285,7 +286,7 @@ export function openMemoryManagement(db: Db, activity: LoadedModule, companion: 
       if (
         !info?.isClaim ||
         !info.born ||
-        ![manageClaimCommand, saveBeliefCommand].includes(info.born.commandType) ||
+        !undoableClaimCommands.includes(info.born.commandType) ||
         claimUndoToken(info.born.commandId, id) !== token
       ) {
         throw new RequestError(404, '这条记录已无法撤回。');

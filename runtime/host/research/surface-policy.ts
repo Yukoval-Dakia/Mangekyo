@@ -1,10 +1,10 @@
 import {
   createAuthorizedFactReader, manifestFactInputs, readAvailable, factId, listErasureRequestsRows, listFactIds,
-  listLiveFactRows, parseManifest, readSlotDerivations,
+  listLiveFactRows, parseManifest, readCurrentSlotOutcome, readSlotDerivations,
   revalidateManifest, type ExternalSourceRecipient, type FactId, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import { offeringSources, type Offering } from '@mangekyo/module-companion/views/offering';
-import { surfaceHistory, surfaceRefusals } from '@mangekyo/module-companion/views/surface-activity';
+import { offeringSources, readOffering, type Offering } from '@mangekyo/module-companion/views/offering';
+import { surfaceAttention, surfaceHistory, surfaceRefusals } from '@mangekyo/module-companion/views/surface-activity';
 import { previewBaseChange, type SurfaceInput } from '@mangekyo/module-companion/views/surface-plan';
 import { captureSourceType, isExternalSourceData } from '@mangekyo/module-capture/views/source';
 import { indexRecordFlowSnapshot } from '@mangekyo/module-learner/views/record-flow';
@@ -53,7 +53,7 @@ export async function surfaceBoundary(tx: ReadTransaction, now: number, timeZone
   const [current, refusals, held] = await Promise.all([currentSurfaceGoal(tx), surfaceRefusals(tx, now), listMemoryHolds(tx)]);
   if (!current) return;
   const signals = extractTodaySignalsFromC5(await assembleTodayC5(tx, new Date(now).toISOString(), timeZone));
-  const graph = signals.refusedTopics.length ? await planningFlow(tx) : undefined;
+  const graph = held.size || signals.refusedTopics.length ? await planningFlow(tx) : undefined;
   const local = graph && examDisciplines(graph.flowSnap);
   const topics = local?.refused(signals.refusedTopics) ?? [];
   function excluded(id: string, value: unknown) {
@@ -80,24 +80,29 @@ export async function surfaceBoundary(tx: ReadTransaction, now: number, timeZone
 }
 
 // A concept review requires an actual observation. Never promote a graph prior or an absent slot.
-export async function observedSlot(tx: ReadTransaction, target: FactId, purpose: string, maySend?: ExternalSourceRecipient) {
+export async function observedSlot(
+  tx: ReadTransaction, target: FactId, purpose: string, maySend?: ExternalSourceRecipient, witnessed?: ReadonlySet<string>,
+) {
   const rows = await readSlotDerivations(tx, {
     slotTypes: ['learner.cognition', 'predict.forecast'], onlyLive: true, currentOnly: true, order: 'effective_desc',
   });
-  for (const row of rows) {
+  candidate: for (const row of rows) {
     const { slotType, slotKey, id, value } = row;
+    if (witnessed && !witnessed.has(id)) continue;
     const mastery = indexRecordFlowSnapshot([], [{ slotType, slotKey, id, value }]).masteryByConcept?.get(target);
-    if (!mastery) continue;
-    if (mastery.beliefState !== 'observed' || row.lifecycle !== 'effective' || row.error || row.freshness !== 'current') return;
+    if (mastery?.beliefState !== 'observed' || row.error) continue;
+    const ref = { learner: tx.learner, type: slotType, key: slotKey };
+    const current = await readCurrentSlotOutcome(tx, ref, row.deriver, purpose);
+    if (!current || current.id !== id || current.outcome.kind !== 'value') continue;
     const manifest = parseManifest(row.manifest);
     const verdict = await revalidateManifest(tx, manifest, purpose);
-    if (verdict.kind !== 'valid' || verdict.freshness !== 'current') return;
+    if (verdict.kind !== 'valid' || verdict.freshness !== 'current') continue;
     if (maySend) {
       const reader = createAuthorizedFactReader(tx, purpose, maySend);
       for (const ref of await manifestFactInputs(tx, manifest.inputs)) {
         const input = await readAvailable(() => reader.fact(ref.id, { mode: 'following' }));
         if (!input || input.ref.rev !== ref.rev || input.accessEpoch !== ref.accessEpoch ||
-            (input.type === captureSourceType && isExternalSourceData(input.value))) return;
+            (input.type === captureSourceType && isExternalSourceData(input.value))) continue candidate;
       }
     }
     return { slotType, slotKey, derivationId: id };
@@ -116,8 +121,23 @@ export async function permitsOffering(
   const target = rows.find(row => row.id === value.target);
   if (!target) return false;
   if (asRecord(target.data).kind === 'concept' && (value.intent === 'review' || value.intent === 'practice')) {
-    const observed = await observedSlot(tx, factId(target.id), 'teaching');
-    if (!observed || !slots.some(slot => slot.derivationId === observed.derivationId)) return false;
+    const witnessed = new Set(slots.map(slot => String(slot.derivationId)));
+    if (!await observedSlot(tx, factId(target.id), 'teaching', undefined, witnessed)) return false;
   }
   return true;
+}
+
+// Keep settled exposures in the budget even when their offering has since been withdrawn.
+export async function currentAttention(
+  tx: ReadTransaction, rhythm: Awaited<ReturnType<typeof surfaceRhythm>>,
+  boundary?: Awaited<ReturnType<typeof surfaceBoundary>>,
+) {
+  const { now, timeZone, watermark } = rhythm;
+  const attention = await surfaceAttention(tx, now, timeZone);
+  const { lease, remaining, nextAt } = attention;
+  if (!lease) return attention;
+  const item = lease.watermark === watermark ? await readOffering(tx, lease.id, now) : undefined;
+  if (item && item.revision === lease.revision &&
+      await permitsOffering(tx, item, boundary ?? await surfaceBoundary(tx, now, timeZone))) return attention;
+  return { ...attention, lease: undefined, available: remaining > 0 && now >= nextAt };
 }

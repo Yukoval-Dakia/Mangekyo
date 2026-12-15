@@ -1,11 +1,11 @@
 import { canonicalJsonString, listLiveFactRows, type Db, type FactId, type ReadTransaction } from '@mangekyo/kernel/host-api';
 import { offeringType, readOffering, type VerifiedOffering } from '@mangekyo/module-companion/views/offering';
-import { surfaceAttention, surfaceHistory } from '@mangekyo/module-companion/views/surface-activity';
+import { surfaceHistory } from '@mangekyo/module-companion/views/surface-activity';
 import { surfacePlan, type SurfaceInput } from '@mangekyo/module-companion/views/surface-plan';
 import { isLocalZeroCostProvider } from '@mangekyo/teaching/authoring-shared';
 import { stableId, studioHost } from '../core/identity.ts';
 import { resolveAuthorizedProvider } from '../core/endpoint-kit.ts';
-import { permitsOffering, surfaceBoundary, surfaceRhythm } from '../research/surface-policy.ts';
+import { currentAttention, permitsOffering, surfaceBoundary, surfaceRhythm } from '../research/surface-policy.ts';
 import { positionToken, previousSlot, surfaceQuery, type SurfaceContext } from './surface-request.ts';
 
 export const surfacePlanPath = '/api/surface-plan';
@@ -24,7 +24,7 @@ export async function projectSurface(
 ) {
   const { now, timeZone, day, watermark, taper, carePaused, base } = rhythm;
   const { event, device, previous, anchor, surface } = context;
-  const attention = await surfaceAttention(tx, now, timeZone);
+  const attention = await currentAttention(tx, rhythm);
   const holder = heldLease ?? previous?.leaseId;
   const lease = attention.lease;
   const owned = lease && lease.leaseId === holder && lease.surface === surface && lease.watermark === watermark ? lease : undefined;
@@ -63,7 +63,7 @@ export async function projectSurface(
       leases: manual ? [] : candidates.map(({ id, revision, expiresAt }) => ({ id, revision, until: owned?.until ?? expiresAt })),
     },
   };
-  if (previous) input.previous = {
+  if (previous && (!requested || context.protected.length || !candidates.length)) input.previous = {
     ...surfacePlan({ ...input, event: 'restore' }), planRevision: previous.planRevision, slots: [previousSlot(previous)],
   };
   const projected = surfacePlan(input);
