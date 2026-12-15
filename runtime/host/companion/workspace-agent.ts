@@ -162,12 +162,17 @@ async function openLearningBatch(
     return flow;
   }
   const openOne = async (input: string) => {
-    const current = access.currentObject?.alias === input ? access.currentObject.sourceRef : undefined;
+    const selected = access.currentObject?.sourceRef;
+    const current = access.currentObject?.alias === input ||
+      (selected?.fact.type === organizerNoteType && input === selected.fact.id) ? selected : undefined;
     if ((input === 'current_attempt' || input === 'current_page') && !current)
       return learningToolError('not_found', 'refs', '本轮没有绑定这个当前学习对象。', openLearningSearchNext);
     const ref = current ?? parseLearningReference(input);
     if (!ref) return learningToolError('invalid_args', 'refs', '请使用 id 或 sourceRef。', openLearningSearchNext);
     const id = refId(ref);
+    if (selected?.fact.type === organizerNoteType && id === selected.fact.id &&
+        typeof ref !== 'string' && ref.fact.rev !== selected.fact.rev)
+      return learningToolError('basis_stale', 'refs', '请使用 current_page 核对本轮选定的版本。', openLearningSearchNext);
     const witnesses: Parameters<SourceTrack>[] = [];
     const track: SourceTrack = (...w) => { witnesses.push(w); };
     if (args.lens === 'diagnose') {
@@ -670,6 +675,12 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
   ) {
     const pythonAttempts = name === 'python_attempts';
     if (!isJson(args)) return toolError('invalid_args', 'args', '请将查询字段放在一个 JSON 对象里。');
+    const selected = options.currentObject?.view.sourceRef.fact;
+    if (name === 'read_workspace' && selected?.type === organizerNoteType) {
+      const ref = typeof args.id === 'string' ? parseLearningReference(args.id) : sourceRefV1(args.id);
+      if (ref && typeof ref !== 'string' && ref.fact.id === selected.id && ref.fact.rev !== selected.rev)
+        return toolError('basis_stale', 'id', '请使用本轮选定的笔记版本。');
+    }
     const raw = await recordLocalRead(
       db,
       { learner: studioLearner, ownerKind: 'session', ownerId: turn, stepKey: String(step), label: 'local:' + name, input: args as Json },

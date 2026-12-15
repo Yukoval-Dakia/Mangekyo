@@ -38,7 +38,21 @@ export async function pendingEncounter(id: string, watermark: string) {
   return row?.kind === 'memorize-encounter' && row.deletionWatermark === watermark;
 }
 
-// 只更新本代原快照中的同号回执。重放时出队与回执共用事务，中断后仍能按原号重试。
+// 进度快照可被同一词书的另一页替换。按请求号独立核对最近一天的结果，不存卡片或作答。
+const resultKey = (snapshotKey: string) => 'memorize-results:' + snapshotKey;
+type Result = EncounterReport & { readonly at: number };
+function recentResults(row: { deletionWatermark: string; value: Result[] } | undefined, watermark: string): Result[] {
+  if (row?.deletionWatermark !== watermark || !Array.isArray(row.value)) return [];
+  const cutoff = Date.now() - 86_400_000;
+  return row.value.filter(r => typeof r?.id === 'string' && isEncounterStatus(r.status) && r.at >= cutoff);
+}
+
+export async function readResults(snapshotKey: string, watermark: string) {
+  const row = await transactStore('kv', 'readonly', store => store.get(resultKey(snapshotKey)));
+  return new Map(recentResults(row, watermark).map(({ id, status }) => [id, status]));
+}
+
+// 出队、记录结果和更新仍属于本次提交的进度快照共用事务。
 async function persistReceipt(
   snapshotKey: string, id: string, watermark: string, status: EncounterStatus, position?: number,
 ): Promise<EncounterStatus> {
@@ -51,19 +65,29 @@ async function persistReceipt(
       tx.onabort = () => reject(tx.error ?? new Error('暂时无法更新本机回执。'));
       const kv = tx.objectStore('kv');
       const read = kv.get(snapshotKey);
-      read.onsuccess = () => {
+      const key = resultKey(snapshotKey);
+      const results = kv.get(key);
+      results.onsuccess = () => {
+        if (observedDeletionWatermark() === watermark) {
+          const recent = recentResults(results.result, watermark);
+          const prior = recent.find(r => r.id === id);
+          const row = read.result;
+          const reports: EncounterReport[] | undefined = row?.deletionWatermark === watermark ? row.value?.reports : undefined;
+          const saved = Array.isArray(reports) ? reports.find(r => r?.id === id && isEncounterStatus(r.status)) : undefined;
+          // 另一页先结算时，迟到的入队通知也要返回已经核实的结果。
+          const known = saved && isSettled(saved.status) ? saved : prior ?? saved;
+          if (known && (isSettled(known.status) || (known.status === 'login' && status === 'queued'))) effective = known.status;
+          if (prior?.status !== effective) {
+            const updatedAt = Date.now();
+            const value = [...recent.filter(r => r.id !== id), { id, status: effective, at: updatedAt }];
+            kv.put({ key, value, updatedAt, deletionWatermark: watermark });
+          }
+          if (reports && saved && saved.status !== effective) {
+            const next = reports.map(r => r === saved ? { id, status: effective } : r);
+            kv.put({ ...row, value: { ...row.value, reports: next }, updatedAt: Date.now() });
+          }
+        }
         if (position !== undefined) tx.objectStore('outbox').delete(position);
-        const row = read.result;
-        if (row?.deletionWatermark !== watermark || observedDeletionWatermark() !== watermark) return;
-        const prior: EncounterReport[] = row.value?.reports;
-        if (!Array.isArray(prior) || !prior.every(r => isEncounterStatus(r?.status))) return;
-        const index = prior.findIndex(report => report?.id === id);
-        if (index < 0) return;
-        const reports = updateReport(prior, id, status);
-        // 其他标签页可能已先结算。没有跨页广播时，本页也要收到快照中已核实的结果。
-        const current = reports[index];
-        if (current && isEncounterStatus(current.status)) effective = current.status;
-        if (current !== prior[index]) kv.put({ ...row, value: { ...row.value, reports }, updatedAt: Date.now() });
       };
     });
   } finally {
@@ -78,9 +102,14 @@ export async function reportEncounter(
   const { id, snapshotKey, deletionWatermark } = request;
   let effectiveStatus = status;
   if (snapshotKey?.startsWith('memorize-session:') && validWatermark(deletionWatermark)) {
-    const saved = withClientLock(snapshotKey, () => persistReceipt(snapshotKey, id, deletionWatermark, status, dequeuePosition));
-    // 在线发送没有待发行，存储不可用时仍将真实结果交给当前页面。出队失败则保留原行并中止同步。
-    effectiveStatus = dequeuePosition === undefined ? await saved.catch(() => status) : await saved;
+    const save = () => withClientLock(snapshotKey, () => persistReceipt(snapshotKey, id, deletionWatermark, status, dequeuePosition));
+    try {
+      effectiveStatus = await save();
+    } catch (error) {
+      if (dequeuePosition !== undefined) throw error;
+      // 在线末卡可能没有下一次进度写入。仅补写本机回执一次，不重发作答。
+      if (isSettled(status)) effectiveStatus = await save().catch(() => status);
+    }
   } else if (dequeuePosition !== undefined) {
     await transactStore('outbox', 'readwrite', store => store.delete(dequeuePosition));
   }

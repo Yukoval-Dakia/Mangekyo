@@ -370,6 +370,7 @@ function EncounterSummary({ session }: { session: ReturnType<typeof useMemorizeS
       {expired > 0 && <p>原卡片或记录已过期，请获取最新卡片。</p>}
       {login > 0 && <button type="button" className="text-button" onClick={() => notifyAuthRequired()}>登录后同步</button>}
       {queued > 0 && login === 0 && !session.online && <p>联网后会自动同步。</p>}
+      {queued > 0 && !login && session.online && session.retryNotice && <p role="alert">{session.retryNotice}</p>}
       {queued > 0 && login === 0 && session.online && (
         <button type="button" className="text-button" disabled={retrying} onClick={retryReports}>
           {retrying ? '正在同步…' : '重试发送'}

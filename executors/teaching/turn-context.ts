@@ -1,3 +1,4 @@
+import type { FirstTurnJitSlots } from './first-turn-jit.ts';
 import { createHash } from 'node:crypto';
 import { computeContextBudget, estimateTokens } from '@mangekyo/executor-agent-platform';
 import { providerEndpoint, TeachingError } from '@mangekyo/executor-llm-transport';
@@ -163,12 +164,13 @@ export function assembleCompanionFeedback<TResult extends Record<string, unknown
   memoryManagement: boolean;
   workspaceBasis?: TWitness[] | undefined;
   workspaceReads: readonly { id: string; title: string; text: string }[];
-  jitAnchor?: { ref: string; text: string } | undefined;
-  jitBridge?: { ref: string; text: string } | undefined;
+  jitAnchor?: FirstTurnJitSlots['anchor'];
+  jitBridge?: FirstTurnJitSlots['bridge'];
   preference?: string | undefined;
   memoryId?: string | undefined;
   settings: Pick<ProviderSettings, 'model' | 'reasoningEffort'>;
 }) {
+  const anchor = p.jitAnchor?.version, mistake = p.jitBridge?.oldMistake;
   return {
     ...p.result,
     ...(p.generated
@@ -194,8 +196,8 @@ export function assembleCompanionFeedback<TResult extends Record<string, unknown
     evidenceIds: [] as string[],
     reads: [
       ...p.workspaceReads,
-      ...(p.jitAnchor ? [{ id: p.jitAnchor.ref, title: '首轮版本锚点', text: p.jitAnchor.text }] : []),
-      ...(p.jitBridge ? [{ id: p.jitBridge.ref, title: '首轮同版旧错答', text: p.jitBridge.text }] : []),
+      ...(anchor && !p.jitAnchor?.noteRead ? [{ id: anchor.ref, title: '首轮版本锚点', text: anchor.text }] : []),
+      ...(mistake ? [{ id: mistake.ref, title: '首轮同版旧错答', text: mistake.text }] : []),
       ...(p.attachment ? [{ id: p.attachment.id, title: p.attachment.title, text: p.attachment.text }] : []),
       ...(p.preference && p.memoryId ? [{ id: p.memoryId, title: '本人保存的同伴备忘', text: p.preference }] : []),
     ],

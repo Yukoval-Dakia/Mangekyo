@@ -12,6 +12,7 @@ import {
   compareAscii, compareTicksDesc, sameRevisionRef, isNonEmptyString, memoAsync, recordAt,
 } from '@mangekyo/module-activity/views/validation';
 import { workspaceInput } from '@mangekyo/module-activity/views/workspace-entry-values';
+import { organizerNoteType } from '@mangekyo/module-activity/views/organizer-note';
 import {
   applySurfaceMask, ASSEMBLY_TYPES, CONTEXT_FACT_TYPES, createOmissionLedger, MEMORY_TYPES,
   STATIC_BLOCKS, WATERMARK_CONSOLIDATED_TYPES, WATERMARK_RAW_TYPES, claimBlock, type ContextCandidateItem,
@@ -47,7 +48,7 @@ import {
 
 import { providerEndpoint, type TeachingProvider } from '@mangekyo/executor-llm-transport';
 import {
-  firstTurnJitMessages, type FirstTurnJitRoute, type FirstTurnJitSlots, type FirstTurnJitTokenizer, type JitEvidence,
+  firstTurnJitMessages, fitSelectedNote, type FirstTurnJitRoute, type FirstTurnJitSlots, type FirstTurnJitTokenizer, type JitEvidence,
 } from '@mangekyo/teaching/first-turn-jit';
 import { canonicalJsonString } from '@mangekyo/kernel';
 import type { studyTurn } from '@mangekyo/module-activity/views/turn-values';
@@ -1186,7 +1187,8 @@ async function firstTurnSlots(
   };
   const witnesses = [...(current?.basis ?? []), ...(older?.basis ?? []), ...extraBasis];
   const basis = [...new Map(witnesses.map(item => [canonicalJsonString(workspaceInput(item)), item])).values()];
-  const context = { version: 1 as const, slots, tokenizer: counter.tokenizer };
+  const initial = { version: 1 as const, slots, tokenizer: counter.tokenizer };
+  const context = current?.root.type === organizerNoteType ? fitSelectedNote(initial, settings, current.view) : initial;
   const messages = firstTurnJitMessages(context, settings);
   const digest = sha256(canonicalJsonString(messages));
   return {

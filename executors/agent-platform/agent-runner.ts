@@ -122,6 +122,8 @@ export type AgentHarnessHooks = {
 
 export type AgentTurnState = {
   readonly turnId: string; round: number; effectBase?: number; messages: AgentTurnMessage[]; trace: string[];
+  /** Journal positions of steering input, excluding context frames and automatic continuations. */
+  steeringMessageIndices?: number[];
   modelCalls?: number; toolCallCount: number; nudges: number; midFlowRetries: number; continuations?: number; toolsEnabled: boolean;
   limitedToolCalls?: Record<string, number>;
   activeDiscoveredTools: string[]; activatedSkills?: string[]; archivedResults?: Record<string, ArchivedHandleSnapshot>;
@@ -281,6 +283,7 @@ const cloneState = (state: AgentTurnState): AgentTurnState => ({
   ...state,
   messages: [...state.messages], trace: [...state.trace], activeDiscoveredTools: [...state.activeDiscoveredTools],
   ...definedProps({
+    steeringMessageIndices: state.steeringMessageIndices?.slice(),
     limitedToolCalls: state.limitedToolCalls ? { ...state.limitedToolCalls } : undefined,
     activatedSkills: state.activatedSkills ? [...state.activatedSkills] : undefined,
     archivedResults: state.archivedResults ? { ...state.archivedResults } : undefined,
@@ -370,6 +373,10 @@ async function runLoop<TInput, TOutput>(
   const registry = options.steeringRegistry ?? globalTurnSteeringRegistry;
   const ownsRegistration = !options.steering && !registry.hasTurn(turnId);
   const steering = options.steering ?? registry.registerTurn(turnId);
+  const appendSteering = (content: string) => {
+    (state.steeringMessageIndices ??= []).push(state.messages.length);
+    state.messages.push({ role: 'user', content });
+  };
 
   const pollSteerWithLedger = async (roundBase: number, round: number, toolCount: number, includeFollowUp = false) => {
     const parsed = await runLedgerJson(
@@ -853,7 +860,7 @@ async function runLoop<TInput, TOutput>(
         }
         await recordRoundTelemetry(round, turn.roundMeta, roundToolTelemetry, roundActivatedSkills);
         const polled = await pollSteerWithLedger(roundBase, round, turn.toolCalls.length, false);
-        for (const steer of polled.steers) state.messages.push({ role: 'user', content: steer.text });
+        for (const steer of polled.steers) appendSteering(steer.text);
         await options.onCheckpoint?.(cloneState(state));
         if (spec.isComplete?.(state, input)) return await finishTurn();
         advance(turn.toolCalls.length);
@@ -861,7 +868,7 @@ async function runLoop<TInput, TOutput>(
       }
 
       await recordRoundTelemetry(round, turn.roundMeta, [], []);
-      let nextTurn: { texts: readonly string[]; assistant?: string } | null = null;
+      let nextTurn: { texts: readonly string[]; assistant?: string; steering?: boolean } | null = null;
       if (turn.protocolSwallowed) {
         if ((state.protocolLeakRetries ?? 0) >= 1) {
           throw new AgentError('model_failed', 'Model returned only protocol markup.');
@@ -879,7 +886,7 @@ async function runLoop<TInput, TOutput>(
       } else {
         const polled = await pollSteerWithLedger(roundBase, round, 0, !spec.needsMoreWork);
         if (polled.steers.length > 0) {
-          nextTurn = { texts: polled.steers.map(s => s.text), ...(turn.content.trim() ? { assistant: turn.content } : {}) };
+          nextTurn = { steering: true, texts: polled.steers.map(s => s.text), ...(turn.content.trim() ? { assistant: turn.content } : {}) };
         } else {
           const nudge = state.nudges < maxNudges ? ((await spec.needsMoreWork?.(state, input)) ?? null) : null;
           if (nudge) {
@@ -888,14 +895,17 @@ async function runLoop<TInput, TOutput>(
           } else {
             const followUps = spec.needsMoreWork ? await pollFollowUpWithLedger(roundBase, round) : polled.followUps;
             if (followUps.length > 0) {
-              nextTurn = { texts: followUps.map(e => e.text), ...(turn.content.trim() ? { assistant: turn.content } : {}) };
+              nextTurn = { steering: true, texts: followUps.map(e => e.text), ...(turn.content.trim() ? { assistant: turn.content } : {}) };
             }
           }
         }
       }
       if (nextTurn) {
         if (nextTurn.assistant) state.messages.push({ role: 'assistant', content: nextTurn.assistant });
-        for (const content of nextTurn.texts) state.messages.push({ role: 'user', content });
+        for (const content of nextTurn.texts) {
+          if (nextTurn.steering) appendSteering(content);
+          else state.messages.push({ role: 'user', content });
+        }
         advance(0);
         continue;
       }
