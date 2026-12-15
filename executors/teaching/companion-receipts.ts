@@ -37,7 +37,7 @@ const normalize = (text: string) => text.replace(INLINE_CITE_ID_PATTERN, '').rep
 const calendarTime = /明[天日早晚]|今[晚夜]|后天|次日|隔天|课后|[本这下]个?(?:(?:周|星期)[一二三四五六日天末]?|月)|下(?:次课?|一?节课)|(?:周|星期)[一二三四五六日天末]|[0-9一二三四五六七八九十]{1,3}[月日号]/u;
 const duration = /[0-9一二两三四五六七八九十几半]{1,6}(?:个?小时|天|周|个?星期|个?月|分钟)/u;
 const relativeTime = new RegExp(`(?:再?过${duration.source}|${duration.source}(?:之|以)?后)`, 'u');
-const later = /稍[后等]|之后|改天|晚点|回头|等会儿?|等下|待会儿?|马上|等等(?=给你|发题)/u;
+const later = /稍[后等]|之后|改天|晚点|回头|等会儿?|等下|待会儿?|等等(?=给你|发题)/u;
 const hasDate = (text: string) => calendarTime.test(text) || relativeTime.test(text) || later.test(text);
 const practiceObject = /(?<![问主话标课议专命])题(?!卡)|练习|复测|测验|训练|复习|变式|再练|换参/u;
 const planEdit = /修改|调整|更改|更新|改写|改[到为成]|覆盖|取消|撤销|解锁|锁定|移除|删[除掉去]?|清[空除掉]|解除|[去撤]掉|写好|[加排放移转调写][入进到至]|列入|纳入|新增|添加/u;
@@ -125,13 +125,15 @@ function afterFailedRequest(text: string) {
   return (dates?.join('') ?? '') + suffix;
 }
 
-function claimsPracticeDelivery(text: string) {
+function claimsPracticeDelivery(text: string, presentsExercise = false) {
   // A refusal is different from promising not to forget.
   const claim = afterFailedRequest(text).replace(/^(?:但是?|不过|而是|然而|可是)/u, '').replace(/(?:不会|不能|没有|没)忘(?:记|了)?/gu, '');
   const clause = claim.replace(timeAdjunct, '');
   if (/^(?:你可以|[你我]?能否|请你|我?建议你|如果|假如|[你我]?要是)|[?？]$/u.test(clause) || refusedAction.test(clause)) return false;
 
-  const dated = hasDate(claim);
+  // 马上 can introduce an exercise in this very reply. A separate transfer
+  // still requires a receipt, as does any explicitly later date.
+  const dated = hasDate(claim) || (claim.includes('马上') && transfer.test(claim));
   // A topic of instruction (how to edit a plan, discussing an exercise)
   // is not itself the object being scheduled or sent.
   const action = claim.replace(/(?:讲评?|讲解|点评|分析|解答|解释|演示|说明)(?:如何|怎样|怎么).*?(?=并|然后|同时|再给你|$)/gu, '');
@@ -143,15 +145,18 @@ function claimsPracticeDelivery(text: string) {
   // Booking confirmations and plan changes claim a write even when the
   // speaker leaves out both the date and the object from the prior turn.
   const exercise = practiceObject.test(action);
+  if (dated && /约(?:一[次道场]|个)(?:复测|测验|练习)|(?:复测|测验|约练|练习)(?:移|改|调)到/u.test(action)) return true;
   // A duration within an exercise or a classroom instruction has no
   // delivery actor. A dated assignment or automatic dispatch still does.
   if (!instructor && !confirmed && !transfer.test(action) && !calendarTime.test(action)
     && /(?:小时|分钟)(?:以后|之后|后)/u.test(action) && /安排/u.test(action)) return false;
-  if (scheduledPractice(action, exercise, confirmed)) return true;
+  const supplied = presentsExercise && !dated && !booking.test(action) && !destination.test(action) && !transfer.test(action);
+  if (!supplied && scheduledPractice(action, exercise, confirmed)) return true;
   const promised = confirmed || dated || /会|将|打算|准备把|新增了/u.test(action);
   if (destination.test(action) && appearance.test(action) && promised
     && (exercise || transfer.test(action)) && !/(?:不会|没有|未能|尚未|无法|可以|如何)/u.test(action)) return true;
   if (planWrite.test(action)) return claimsPlanChange(action);
+  if (supplied) return false;
   const delivered = transfer.test(action) || deliveryResult.test(action);
   if (!instructor && !confirmed && !implicit && !(dated && (dispatch || delivered))) return false;
   if (booking.test(action) && (dated || exercise || confirmed)) return true;
@@ -166,13 +171,13 @@ function claimsPracticeDelivery(text: string) {
     .replace(/(?:讲评?|讲解|点评|分析|解答|解释|演示|说明)(?:这|那|刚才的|上次的)?(?:一?道|个)?(?:练习题?|题目?)/gu, '');
   if (!practiceObject.test(target)) return false;
   if (!dated && !/后续的?(?:练习|复测|训练|习题)/u.test(claim)) {
-    const immediate = /现在|当场|这就|本轮|当下/u.test(target);
+    const immediate = /现在|马上|当场|这就|本轮|当下/u.test(target);
     return promised && !immediate && (delivered || (!confirmed && createExercise.test(target)));
   }
   return delivered || handoff.test(target) || issuePractice.test(target) || /把.{1,32}给你/u.test(target);
 }
 
-const markdownPrefix = /^\s*(?:(?:[-+*>]|\d+[.)]|\[[ xX]\]|#{1,6})[ \t]+)*/u;
+const markdownPrefix = /^\s*(?:(?:[-+*]|>+|\d+[.)]|\[[ xX]\]|#{1,6})[ \t]+)*/u;
 const practiceText = (part: string) => normalize(part.replace(markdownPrefix, '')).normalize('NFKC').replace(/[\s\0\p{Default_Ignorable_Code_Point}]+/gu, '');
 
 // An exercise stem has its own timeline. Only separate it once the speaker
@@ -186,8 +191,12 @@ function checkPracticeClause(masked: string, text: string) {
     if (handoff.test(heading) || issuePractice.test(heading) || /(?:做|分析|看|解|这道|这类|这|那)题$/u.test(heading)) {
       const lead = practiceText(masked.slice(0, boundary.index));
       const stem = practiceText(masked.slice(start));
-      const newClaim = /我(?!们)|给你|自动|^已|^系统将/u.test(stem);
-      return claimsPracticeDelivery(lead) || (newClaim && claimsPracticeDelivery(stem));
+      // The text after the colon can be the actual exercise, or it can
+      // specify a later handoff with the subject and object omitted.
+      if (claimsPracticeDelivery(stem)) return true;
+      // A colon can introduce a formula, inline code or a separate line.
+      const presentsExercise = /[：:]/u.test(boundary[0]) || /[\p{L}\p{N}]/u.test(stem);
+      return claimsPracticeDelivery(lead, presentsExercise);
     }
   }
   return claimsPracticeDelivery(text);
@@ -243,8 +252,8 @@ function practiceCorrection(part: string) {
   const trailing = part.slice(prefix.length + body.length);
   // Keep outer delimiters even when a terminator or newline puts their
   // matching half into the next frame.
-  const opening = body.match(/^[“「‘『"（(*_~]{1,12}/u)?.[0] ?? '';
-  const closing = body.match(/([”」’』"）)*_~]{1,12})[。！？!?，,；;.]?$/u)?.[1] ?? '';
+  const opening = body.match(/^[“「‘『【"（(*_~]{1,12}/u)?.[0] ?? '';
+  const closing = body.match(/([”」’』】"）)*_~]{1,12})[。！？!?，,；;.]?$/u)?.[1] ?? '';
   return prefix + opening + '这次课堂对话没有安排后续练习。' + closing + trailing;
 }
 
