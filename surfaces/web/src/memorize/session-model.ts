@@ -267,11 +267,11 @@ function recognitionDefinition(card: SessionCard) {
   const bilingual = parts.some(part => /\p{Script=Han}/u.test(part));
   const clues = parts.map(part => {
     if (/\p{Script=Han}/u.test(part)) {
-      return part.replace(/[^\p{Script=Han}]+/gu, run => withoutExamples(run, true) || ' ').trim();
+      return part.replace(/[^\p{Script=Han}]+/gu, run => withoutExamples(run) || ' ').trim();
     }
     // 单段英文释义仍可用遮过目标词的整句出题。
     if (parts.length === 1 && !clauseBreak.test(part)) return part;
-    return withoutExamples(part, bilingual).trim();
+    return withoutExamples(part).trim();
   }).filter(Boolean);
   // 译义后的英文术语可以独占一行。保留原顺序，只排除例句、标签和孤立的答案。
   if (bilingual) {
@@ -290,40 +290,45 @@ function recognitionDefinition(card: SessionCard) {
   return fallback;
 }
 
-const clauseBreak = /([:：;；|]+| \/ )/u;
+// 遇到句末后的新句也保留边界，避免把上一句释义和下一句的主语并成一个分句。
+const clauseBreak = /([:：;；|]+| \/ |(?<=[.!?。！？])\s*(?=[A-Z]))/u;
 const sentenceSubject = /^(?:i|we|you|he|she|it|they|this|that|these|those|there|who|what|when|where|why|how)\b/iu;
 
-function looksLikeExample(clause: string, bilingual: boolean) {
-  if (!/^[A-Z0-9]/u.test(clause) || !/\b[a-z]+\s+[a-z]{2,}/iu.test(clause)) return false;
-  if (isUsageDefinition(clause) || /^(?:To |(?:The|An?) [\w-]+ (?:of|for) )/u.test(clause)) return false;
-  // 译义中另起一行的缩写、专名和技术术语也会带句点。
-  const phrase = clause.replace(/^(?:A|An|The) /u, '');
-  if (bilingual && /\b[A-Z\d]*[A-Z][A-Z\d]*\b|^[A-Z][a-z]+ [A-Z][\w-]*[.。]/u.test(phrase)) return false;
-  return true;
+// 这些语法线索只用来识别释义中的例句，不推断填空目标，也不接受词形替代作答。
+const finiteVerb = /\s(?:am|is|are|was|were|has|have|had|does|did|can|could|will|would|must|should|may|might)\b/iu;
+const pastVerb = /\s(?:[a-z]{3,}ed|began|brought|came|did|found|gave|got|kept|knew|left|made|ran|said|saw|sent|took|went|wrote)\b/iu;
+
+function startsExample(clause: string) {
+  if (!/\s+\w/u.test(clause)) return false;
+  if (/^(?:A|An|The)\s+\S+\s+(?!of\b|for\b)\w+\s+\w/u.test(clause)) return true;
+  if (sentenceSubject.test(clause) && !/^[A-Z]{2}/u.test(clause)) return true;
+  if (/^(?:do|does|did|can|could|will|would|is|are|was|were)\s/iu.test(clause)) return true;
+  // 译义中的首字母大写术语和缩写也会带句点，不能只靠大小写判断。
+  return finiteVerb.test(clause) || pastVerb.test(clause);
 }
 
 // 同一分隔符既可能引出例句，也可能连接句内分句。保留分隔符，遇到句尾才移除整条例句。
-function withoutExamples(text: string, bilingual: boolean) {
+function withoutExamples(text: string) {
   const pieces = text.split(clauseBreak);
   const kept: string[] = [];
   let start = -1;
   let retained = 0;
   for (let i = 0; i < pieces.length; i += 2) {
     const clause = pieces[i]!.replace(/^[\s\p{P}]+/u, '');
-    if (start < 0 && sentenceSubject.test(clause) && !/^[A-Z]{2}/u.test(clause) && /\s+\w/u.test(clause)) {
-      start = i;
-    }
+    if (start < 0 && startsExample(clause)) start = i;
     if (!/[.!?。！？][\s\p{P}\p{S}]*$/u.test(clause)) continue;
-    if (start >= 0 || looksLikeExample(clause, bilingual)) {
-      const first = start < 0 ? i : start;
-      if (first > retained) kept.push(pieces.slice(retained, first - 1).join('').trimEnd());
+    if (start >= 0) {
+      if (start > retained) {
+        const before = pieces.slice(retained, start - 1).join('').trimEnd();
+        if (/[\p{L}\p{N}]/u.test(before)) kept.push(before);
+      }
       retained = i + 2;
     }
     start = -1;
   }
   if (!retained) return text;
   if (retained < pieces.length) kept.push(pieces.slice(retained).join('').trimStart());
-  return kept.filter(Boolean).join(' ');
+  return kept.join(' ');
 }
 
 // 单独的用法词和时态也可以是释义。只为判断去掉词性前缀，展示时仍保留原文。
@@ -334,7 +339,7 @@ function isUsageDefinition(text: string) {
   const meaning = words.join(' ');
   // 独立的时态缩写有句点，完整的 past tense 等释义允许末尾标点。
   if (/^(?:past|present)\.$/u.test(meaning)) return false;
-  return ambiguousDefinitions.has(meaning.replace(/\.$/u, ''));
+  return ambiguousDefinitions.has(meaning.replace(/[.!?。！？]$/u, ''));
 }
 
 const ambiguousDefinitions = new Set([
