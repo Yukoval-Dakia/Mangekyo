@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { IDBFactory } from 'fake-indexeddb';
 import { act } from 'react';
+import { ApiError } from '../api';
 import { latestKey, subscribeDeletionWatermark, watermarkHeader } from '../deletion-watermark';
 import { beginBookmarkSave, cacheBriefing, removeBookmark, saveBookmark } from '../offline/commute-bookmarks';
 import { readGuardedValue, writeGuardedValue } from '../offline/client-store';
@@ -45,16 +46,16 @@ it.each([[false, false], [false, true], [true, false], [true, true]])('MAN-378 �
   } finally { await view.unmount(); }
 });
 
+const pocketExam = { title: null, date: '2027-01-04', reviews: [], stableTopics: [], pocketTopics: [],
+  pocketNotes: [{ id: 'm', tag: '错因结晶' as const, detail: '样例错因' }] };
+const pocketPage = (stage: 'quiet' | 'steady') => <ExamTaperSection evening={false} offline={false}
+  plan={{ examTaper: { ...pocketExam, stage }, steadyStateNote: { lines: ['summary-s', '', ''] } }} />;
 it('MAN-378 仅错因卡可回看，空说明不占行，串讲不补造主题', async () => {
-  const examTaper = { title: null, date: '2027-01-04', reviews: [], stableTopics: [], pocketTopics: [],
-    pocketNotes: [{ id: 'm', tag: '错因结晶' as const, detail: '样例错因' }] };
-  const page = (stage: 'quiet' | 'steady') => <ExamTaperSection evening={false} offline={false}
-    plan={{ examTaper: { ...examTaper, stage }, steadyStateNote: { lines: ['summary-s', '', ''] } }} />;
-  const view = await mountComponent(page('quiet'));
+  const view = await mountComponent(pocketPage('quiet'));
   try {
     expect(view.container.querySelector('h3, details, ul')).toBeNull();
     expect(view.container.querySelector('section > ol li')?.textContent).toBe('样例错因');
-    await view.rerender(page('steady'));
+    await view.rerender(pocketPage('steady'));
     expect(Array.from(view.container.querySelectorAll('ul li'), el => el.textContent)).toEqual(['summary-s']);
   } finally { await view.unmount(); }
 });
@@ -86,7 +87,7 @@ vi.mock('../api', async importOriginal => {
     api: (path: string, options: Parameters<typeof actual.api>[1]) =>
       path === '/organizer/notes' ? actual.api(path, options) :
       path.startsWith('/today/commute-audio?') || path.startsWith('/today/open?') ||
-        path.startsWith('/today/pocket-cheatsheet?') ||
+        path.startsWith('/today/pocket-cheatsheet?') || path === '/today/pocket-cheatsheet/reconcile' ||
         path === '/today/submit' || path === '/tts/settings'
         ? state.transport(path, options) : Promise.resolve({}),
   };
@@ -139,6 +140,55 @@ describe('MAN-103 Today authoring target', () => {
     state.plan = null;
     state.activeRoom = null;
     window.history.replaceState(null, '', '/today');
+  });
+
+  it('MAN-391 同名纸卡按编号切换和撤销，换卡隔离草稿，保存失败可重试', async () => {
+    const sheet = (detail: string) => ({ generatedDate: '2027-01-03', panels: [{ items: [
+      { code: 'PK-01', title: 'A', detail }, { code: 'PK-02', title: 'A', detail: 'two' },
+    ] }] });
+    const { container: root, unmount } = await mountComponent(pocketPage('steady'));
+    const expand = () => clickElement(root.querySelector('[aria-expanded]')!);
+    const mark = (index: number) => clickElement(root.querySelectorAll('[aria-pressed]')[index]!);
+    const pressed = () => [...root.querySelectorAll('[aria-pressed]')].map(el => el.getAttribute('aria-pressed') === 'true');
+    const actions = () => root.querySelectorAll<HTMLButtonElement>('.tv2-cheatsheet-preview .tv2-focus-actions button');
+    try {
+      state.transport.mockResolvedValue(sheet('one'));
+      await expand();
+      expect([...root.querySelectorAll('ul li p')].map(el => el.textContent)).toEqual(['one', 'two']);
+      for (const choice of [0, 1]) await mark(choice);
+      expect(pressed()).toEqual([false, true, false, false]);
+      await clickElement(actions()[1]!);
+      expect(actions()[0]!.disabled).toBe(true);
+      await mark(0);
+      const late = Promise.withResolvers<unknown>();
+      const stale = new ApiError(409, '', 'deletion_watermark_stale');
+      let watermark = '1';
+      vi.stubGlobal('fetch', async () => Response.json({ watermark, tombstones: [] }, { headers: { [watermarkHeader]: watermark } }));
+      state.transport.mockRejectedValueOnce(stale).mockReturnValueOnce(late.promise).mockResolvedValue(sheet('new'));
+      await clickElement(actions()[0]!);
+      expect(actions()).toHaveLength(0);
+      await expand();
+      await expand();
+      expect(actions()[0]!.disabled).toBe(true);
+      expect(root.querySelector('[role=alert]')).not.toBeNull();
+      await mark(3);
+      await act(async () => late.resolve(sheet('old')));
+      expect(pressed()).toEqual([false, false, false, true]);
+      for (const choice of [3, 0]) await mark(choice);
+      state.transport.mockRejectedValueOnce(new Error()).mockRejectedValueOnce(stale);
+      await clickElement(actions()[0]!);
+      expect(pressed()).toEqual([true, false, false, false]);
+      const body = state.transport.mock.lastCall![1].body;
+      expect(body.marks).toEqual([{ code: 'PK-01', topic: 'A', mark: 'checked' }]);
+      watermark = '2';
+      await clickElement(actions()[0]!);
+      expect(state.transport.mock.calls.at(-2)![1].body).toEqual(body);
+      state.transport.mockResolvedValueOnce({ stabilizedCount: 1, flaggedCount: 0 });
+      await clickElement(actions()[0]!);
+      expect(state.transport.mock.lastCall![1].body).toMatchObject({ marks: body.marks, deletionWatermark: watermark });
+      expect(state.transport.mock.lastCall![1].body.requestId).not.toBe(body.requestId);
+      expect(actions()[0]!.disabled).toBe(true);
+    } finally { vi.unstubAllGlobals(); localStorage.removeItem(latestKey); await unmount(); }
   });
 
   it('MAN-388 纸卡预览在每项保留自己的状态，清空后不残留旧判定', async () => {
