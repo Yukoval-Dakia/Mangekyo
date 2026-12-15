@@ -220,10 +220,10 @@ function sourceTraversal(
 
   // 选词重读获准的原文。只有每一版都只改用途，才能沿用旧材料依据。
   async function matchesBasis(source: FactSnapshot, { rev, epoch }: { rev: Revision; epoch: string }) {
-    if (source.ref.rev === rev && source.accessEpoch === epoch) return true;
-    if (!vocabulary || !vocabularyMaterial(source.type)) return false;
+    if (!vocabulary || !vocabularyMaterial(source.type)) return source.ref.rev === rev && source.accessEpoch === epoch;
     const id = source.ref.id;
     const current = await reader.fact(id, { mode: 'following' });
+    if (current.ref.rev === rev && current.accessEpoch === epoch) return true;
     const steps = current.ref.rev - rev;
     if (steps <= 0 || BigInt(current.accessEpoch) - BigInt(epoch) !== BigInt(steps)) return false;
     if (source.ref.rev !== rev) await reader.fact(id, { mode: 'pinned', rev, requirePurpose: teachingPurpose });
@@ -823,7 +823,7 @@ export async function vocabularyTitleAllowed(
 }
 
 /** 固定版本的标词与卡词也受当前整份材料的授权约束。与题干共用工作区来源遍历和容量限制。 */
-export function vocabularyReader(tx: ReadTransaction, base: ReadContext, permitted?: ReadonlySet<string>): ReadContext {
+export function vocabularyReader(tx: ReadTransaction, base: ReadContext, permitted?: ReadonlySet<string>) {
   let pending: ReturnType<typeof vocabularyMaterialIds> | undefined;
   const fact: ReadContext['fact'] = async <Value>(id: FactId, options: Parameters<ReadContext['fact']>[1]) => {
     const source = await base.fact<Value>(id, options);
@@ -835,6 +835,7 @@ export function vocabularyReader(tx: ReadTransaction, base: ReadContext, permitt
   };
   return {
     ...base,
+    checksWorkspaceBasis: true as const,
     async fact<Value>(id: FactId, options: Parameters<ReadContext['fact']>[1]) {
       const source = await fact<Value>(id, options);
       if (!isEndpointType(source.type) && source.type !== textbookPageType &&
