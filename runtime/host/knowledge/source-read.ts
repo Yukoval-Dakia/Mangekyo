@@ -116,12 +116,15 @@ import { listKnowledgeEdgeCandidateIds } from '@mangekyo/module-content/views/kn
 export type SourceReadMode = 'pinned' | 'following';
 export type SourceTrack = (fact: FactSnapshot, mode?: SourceReadMode) => void;
 export type WorkspaceSourceRecipient = ExternalSourceRecipient;
+const vocabularyAccess = Symbol('vocabulary');
 export type SourceAccess = {
   track?: SourceTrack;
   exactReadModes?: true;
   rootType?: string;
   readExternalWitness?: (fact: FactSnapshot) => Promise<FactSnapshot>;
-} & ({ recipient: 'learner' } | { recipient: 'workspace'; maySend: WorkspaceSourceRecipient; purpose?: string; ownerExternalRead?: true });
+} & ({ recipient: 'learner' } | {
+  recipient: 'workspace'; maySend: WorkspaceSourceRecipient; purpose?: string; ownerExternalRead?: true; [vocabularyAccess]?: true;
+});
 export type ResolvedWorkspaceSource = {
   readonly id: FactId;
   readonly rev: Revision;
@@ -206,21 +209,34 @@ async function projectAsset(
 
 function sourceTraversal(
   tx: ReadTransaction, access: SourceAccess, reader: Pick<SourceReader, 'fact'>,
-  target: { id: string; reference: SourceRefV1 | undefined } | 'vocabulary',
+  target?: { id: string; reference: SourceRefV1 | undefined },
 ) {
+  const vocabulary = access.recipient === 'workspace' && access[vocabularyAccess];
   const seen = new Map<string, { fact: FactSnapshot; pinned: boolean }>();
   const linked = new Set<FactId>();
   const [path, checkedAttempts] = [new Set<string>(), new Set<string>()];
   const questionSources: Parameters<SourceTrack>[] = [];
   let rootAsset: Asset | undefined;
 
+  // 选词重读获准的原文。只有每一版都只改用途，才能沿用旧材料依据。
+  async function matchesBasis(source: FactSnapshot, { rev, epoch }: { rev: Revision; epoch: string }) {
+    if (source.ref.rev === rev && source.accessEpoch === epoch) return true;
+    if (!vocabulary || !vocabularyMaterial(source.type)) return false;
+    const id = source.ref.id;
+    const current = await reader.fact(id, { mode: 'following' });
+    const steps = current.ref.rev - rev;
+    if (steps <= 0 || BigInt(current.accessEpoch) - BigInt(epoch) !== BigInt(steps)) return false;
+    if (source.ref.rev !== rev) await reader.fact(id, { mode: 'pinned', rev, requirePurpose: teachingPurpose });
+    return revisionsOnlyChangeGrants(tx, id, rev, current.ref.rev);
+  }
+
   async function visitEntry(fact: FactSnapshot) {
     const entry = workspaceEntry(fact.value);
-    const checkQuestions = target !== 'vocabulary' && access.recipient === 'workspace' &&
+    const checkQuestions = target && access.recipient === 'workspace' &&
       (entry.kind === 'observation' || entry.kind === 'annotation');
     for (const witness of entry.basis) {
       const src = await visit(witness.id);
-      if (!src || src.ref.rev !== witness.rev || src.accessEpoch !== witness.epoch) return false;
+      if (!src || !await matchesBasis(src, witness)) return false;
       if (!checkQuestions || src.type !== workbookAttemptType || checkedAttempts.has(witness.id)) continue;
       const opened = await openWorkbookQuestionSources(tx, src, {
         ...access,
@@ -240,7 +256,7 @@ function sourceTraversal(
     const ownerPage = access.recipient === 'learner' && fact.type === textbookPageType;
     for (const src of page.basis ?? []) {
       const opened = await visit(src.id, src.rev, ownerPage && src.type === 'activity.studyTurn');
-      if (!opened || opened.type !== src.type || opened.accessEpoch !== src.epoch) return false;
+      if (!opened || opened.type !== src.type || !await matchesBasis(opened, src)) return false;
     }
     for (const block of page.blocks) {
       const ref = assetBodyReference(block.body);
@@ -253,7 +269,7 @@ function sourceTraversal(
 
   async function visitPaper(paper: WorkbookAttempt['paper']) {
     // 冻结题库见证不含普通题源和整卷原件。选词还需核查二者，包括条目间接引用的卷。
-    if (target === 'vocabulary') {
+    if (vocabulary) {
       if (paper.materialId && (await visit(paper.materialId))?.type !== materialType) return false;
       for (const { kind, sourceQuestionRef } of paper.questions) {
         if (kind === 'bank' || !sourceQuestionRef) continue;
@@ -296,7 +312,7 @@ function sourceTraversal(
       if (revision === undefined) visited.pinned = false;
       return visited.fact;
     }
-    const root = !path.size && target !== 'vocabulary' && sourceId === target.id;
+    const root = !path.size && sourceId === target?.id;
     if (root && !acceptsRoot(fact, access, target.reference)) return;
     if (fact.type === claimType && !(await checkMemoryClaimsCurrent(tx, [fact.ref.id]))) return;
     path.add(key);
@@ -823,7 +839,7 @@ export function vocabularyReader(tx: ReadTransaction, base: ReadContext, permitt
       const source = await fact<Value>(id, options);
       if (!isEndpointType(source.type) && source.type !== textbookPageType &&
         source.type !== workbookPaperType && source.type !== workbookAttemptType) return source;
-      const traversal = sourceTraversal(tx, { recipient: 'workspace', maySend: () => true }, { fact }, 'vocabulary');
+      const traversal = sourceTraversal(tx, { recipient: 'workspace', maySend: () => true, [vocabularyAccess]: true }, { fact });
       const valid = await catchUnavailable(() => traversal.visit(id, source.ref.rev),
         error => isWorkbookUnavailable(error) || error instanceof WorkspaceInputError);
       if (!valid) throw new FactReadDeniedError('purpose', '题目来源当前不可用。');
@@ -841,7 +857,7 @@ export async function vocabularyPaperStems(
   const recipient = externalSourceRecipient(maySend.recipientId, fact =>
     maySend(fact) && (!vocabularyMaterial(fact.type) || permitted.has(fact.ref.id)));
   if (!await verifyPaperSources(tx, paper, {
-    recipient: 'workspace', purpose: teachingPurpose, maySend: recipient, vocabulary: true,
+    recipient: 'workspace', purpose: teachingPurpose, maySend: recipient, [vocabularyAccess]: true,
   })) return '';
   let stems = '';
   for (const question of paper.questions) {
@@ -853,7 +869,7 @@ export async function vocabularyPaperStems(
 
 export function verifyPaperSources(
   tx: ReadTransaction, paper: WorkbookAttempt['paper'],
-  sourceAccess: Extract<SourceAccess, { recipient: 'workspace' }> & { purpose: string; vocabulary?: true }, itemId?: string,
+  sourceAccess: Extract<SourceAccess, { recipient: 'workspace' }> & { purpose: string }, itemId?: string,
 ) {
   return catchUnavailable(async () => {
     if (
@@ -863,8 +879,8 @@ export function verifyPaperSources(
       return;
     const questions = itemId === undefined ? paper.questions : paper.questions.filter(q => q.id === itemId);
     const read = createAuthorizedFactReader(tx, sourceAccess.purpose, sourceAccess.maySend);
-    if (sourceAccess.vocabulary) {
-      if (!await sourceTraversal(tx, sourceAccess, read, 'vocabulary').visitPaper({ ...paper, questions })) return;
+    if (sourceAccess[vocabularyAccess]) {
+      if (!await sourceTraversal(tx, sourceAccess, read).visitPaper({ ...paper, questions })) return;
     } else await readFrozenWorkbookBank(read, { ...paper, questions }, sourceAccess.track);
     for (const { kind, sourceQuestionRef, prompt } of questions) {
       if (kind === 'bank' || !sourceQuestionRef) continue;
