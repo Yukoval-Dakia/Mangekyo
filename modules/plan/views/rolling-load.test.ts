@@ -3,6 +3,7 @@ import { projectRollingLoadSignal, type RollingLoadDay, type RollingLoadInput } 
 
 const NOW = '2026-12-09T14:00:00.000Z';
 const ZONE = 'Asia/Shanghai';
+const todayKey = '2026-12-09';
 
 function emptyDay(day: string, patch: Partial<RollingLoadDay> = {}): RollingLoadDay {
   return {
@@ -27,27 +28,28 @@ function input(patch: Partial<RollingLoadInput> = {}): RollingLoadInput {
   return { now: NOW, timeZone: ZONE, days: [], inactiveDays: 0, ...patch };
 }
 
-function lateNightStreak(todayKey: string, length: number): RollingLoadDay[] {
+function lateNightStreak(length: number): RollingLoadDay[] {
   return Array.from({ length }, (_, i) =>
     emptyDay(dayBefore(todayKey, i), { active: true, activeMinutes: 40, lateNight: true, totalItems: 4, skippedItems: 0 }),
   );
 }
 
+function schoolSurge(length: number, lateNight: boolean): RollingLoadDay[] {
+  // 近 3 天校内卷入量远高于此前基线
+  return Array.from({ length }, (_, back) =>
+    emptyDay(dayBefore(todayKey, back), {
+      active: true,
+      activeMinutes: 40,
+      lateNight: back < 3 && lateNight,
+      schoolIngestWeight: back < 3 ? 6 : 1,
+      totalItems: 4,
+    }),
+  );
+}
+
 describe('plan/rolling-load-signal@1 compressed（隐性慢性透支轻托日）', () => {
   it('近 7 天同时命中 ≥2 项客观信号时触发 compressed，并给出命中说明', () => {
-    const todayKey = '2026-12-09';
-    const days: RollingLoadDay[] = [
-      ...lateNightStreak(todayKey, 3),
-      // 近 3 天校内卷入量远高于此前基线
-      ...[0, 1, 2].map(back =>
-        emptyDay(dayBefore(todayKey, back), {
-          active: true, activeMinutes: 40, lateNight: true, schoolIngestWeight: 6, totalItems: 4,
-        }),
-      ),
-      ...[3, 4, 5, 6, 7, 8].map(back =>
-        emptyDay(dayBefore(todayKey, back), { active: true, activeMinutes: 40, schoolIngestWeight: 1, totalItems: 4 }),
-      ),
-    ];
+    const days = [...lateNightStreak(3), ...schoolSurge(9, true)];
     const result = projectRollingLoadSignal(input({ days }));
     expect(result.state).toBe('compressed');
     expect(result.compressed).toBe(true);
@@ -60,38 +62,16 @@ describe('plan/rolling-load-signal@1 compressed（隐性慢性透支轻托日）
   });
 
   it('单一信号绝不误触发 compressed', () => {
-    const todayKey = '2026-12-09';
-    const onlyLateNight = projectRollingLoadSignal(input({ days: lateNightStreak(todayKey, 5) }));
+    const onlyLateNight = projectRollingLoadSignal(input({ days: lateNightStreak(5) }));
     expect(onlyLateNight.state).toBe('steady');
     expect(onlyLateNight.compressed).toBe(false);
 
-    const onlySchoolSurge = projectRollingLoadSignal(
-      input({
-        days: [
-          ...[0, 1, 2].map(back =>
-            emptyDay(dayBefore(todayKey, back), { active: true, activeMinutes: 40, schoolIngestWeight: 6, totalItems: 4 }),
-          ),
-          ...[3, 4, 5, 6, 7].map(back =>
-            emptyDay(dayBefore(todayKey, back), { active: true, activeMinutes: 40, schoolIngestWeight: 1, totalItems: 4 }),
-          ),
-        ],
-      }),
-    );
+    const onlySchoolSurge = projectRollingLoadSignal(input({ days: schoolSurge(8, false) }));
     expect(onlySchoolSurge.state).toBe('steady');
   });
 
   it('本人选择按正常强度来时不再自动收轻，但保留客观信号记录', () => {
-    const todayKey = '2026-12-09';
-    const days: RollingLoadDay[] = [
-      ...[0, 1, 2].map(back =>
-        emptyDay(dayBefore(todayKey, back), {
-          active: true, activeMinutes: 40, lateNight: true, schoolIngestWeight: 6, totalItems: 4,
-        }),
-      ),
-      ...[3, 4, 5].map(back =>
-        emptyDay(dayBefore(todayKey, back), { active: true, activeMinutes: 40, schoolIngestWeight: 1, totalItems: 4 }),
-      ),
-    ];
+    const days = schoolSurge(6, true);
     const result = projectRollingLoadSignal(input({ days, intensity: 'normal' }));
     expect(result.state).toBe('steady');
     expect(result.compressed).toBe(false);
@@ -101,7 +81,7 @@ describe('plan/rolling-load-signal@1 compressed（隐性慢性透支轻托日）
 });
 
 describe('plan/rolling-load-signal@1 ramp_up_guard（断档后阶梯复健缓冲）', () => {
-  function activeBaseline(todayKey: string): RollingLoadDay[] {
+  function activeBaseline(): RollingLoadDay[] {
     // 14 天窗口内 4 个活跃日、日均 40 分钟，之后断档
     return [5, 6, 7, 8].map(back =>
       emptyDay(dayBefore(todayKey, back), { active: true, activeMinutes: 40, totalItems: 4 }),
@@ -109,10 +89,9 @@ describe('plan/rolling-load-signal@1 ramp_up_guard（断档后阶梯复健缓冲
   }
 
   it('断档 ≥5 天后提出 ≥2.5x 日均负荷时输出 ramp_up_guard 与 3 天阶梯', () => {
-    const todayKey = '2026-12-09';
     const result = projectRollingLoadSignal(
       input({
-        days: [...activeBaseline(todayKey), emptyDay(todayKey, { active: true, activeMinutes: 120 })],
+        days: [...activeBaseline(), emptyDay(todayKey, { active: true, activeMinutes: 120 })],
         inactiveDays: 5, proposedMinutesToday: 120,
       }),
     );
@@ -129,17 +108,7 @@ describe('plan/rolling-load-signal@1 ramp_up_guard（断档后阶梯复健缓冲
   });
 
   it('compressed 优先于 ramp_up_guard（先收轻再谈加量）', () => {
-    const todayKey = '2026-12-09';
-    const days: RollingLoadDay[] = [
-      ...[0, 1, 2].map(back =>
-        emptyDay(dayBefore(todayKey, back), {
-          active: true, activeMinutes: 40, lateNight: true, schoolIngestWeight: 6, totalItems: 4,
-        }),
-      ),
-      ...[3, 4, 5].map(back =>
-        emptyDay(dayBefore(todayKey, back), { active: true, activeMinutes: 40, schoolIngestWeight: 1, totalItems: 4 }),
-      ),
-    ];
+    const days = schoolSurge(6, true);
     const result = projectRollingLoadSignal(input({ days, inactiveDays: 6, proposedMinutesToday: 200 }));
     expect(result.state).toBe('compressed');
     expect(result.rampUp).toBeNull();

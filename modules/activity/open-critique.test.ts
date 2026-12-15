@@ -109,18 +109,13 @@ const critiqueOf = (value: unknown, draft: string) => openCritiqueValue(JSON.par
 
 describe('MAN-107 开放作答「可核验事实 × unknown 诚实分轨」契约', () => {
   it('主观维度若被写成可判分状态或计入掌握度则直接拒绝', () => {
-    expect(() => critiqueOf({
+    const withDimension = (patch: object) => critiqueOf({
       verifiableChecks: humanities.verifiableChecks,
-      ungradableDimensions: [{ ...humanities.ungradableDimensions[0]!, state: 'met' }],
-    }, humanitiesDraft)).toThrow('保持 unknown');
-    expect(() => critiqueOf({
-      verifiableChecks: humanities.verifiableChecks,
-      ungradableDimensions: [{ ...humanities.ungradableDimensions[0]!, countsTowardMastery: true }],
-    }, humanitiesDraft)).toThrow('永不计入掌握度');
-    expect(() => critiqueOf({
-      verifiableChecks: humanities.verifiableChecks,
-      ungradableDimensions: [{ ...humanities.ungradableDimensions[0]!, earned: 3 }],
-    }, humanitiesDraft)).toThrow('字段无效');
+      ungradableDimensions: [{ ...humanities.ungradableDimensions[0]!, ...patch }],
+    }, humanitiesDraft);
+    expect(() => withDimension({ state: 'met' })).toThrow('保持 unknown');
+    expect(() => withDimension({ countsTowardMastery: true })).toThrow('永不计入掌握度');
+    expect(() => withDimension({ earned: 3 })).toThrow('字段无效');
     expect(() => assertUngradableDimensionsMasteryFree([
       { dimension: '行文感染力', state: 'unknown', countsTowardMastery: false, reason: '审美无法客观判分' },
     ])).not.toThrow();
@@ -135,19 +130,17 @@ describe('MAN-107 开放作答「可核验事实 × unknown 诚实分轨」契�
       checkId: `c${index}`, label: `核查 ${index}`, state: 'gap', observation: `观察 ${index}`,
       anchor: { quote: '并预计电流约为 5A' }, followUpPrompt: '你打算怎么改？',
     }));
-    expect(() => critiqueOf({ verifiableChecks: many, ungradableDimensions: [] }, labDraft)).toThrow('最多 3 处原稿锚点');
-    expect(critiqueOf({ verifiableChecks: many.slice(0, 3), ungradableDimensions: [] }, labDraft).verifiableChecks).toHaveLength(3);
-    expect(() => critiqueOf({
-      verifiableChecks: [{ ...lab.verifiableChecks[0]!, anchor: { quote: '材料中不存在的句子' } }], ungradableDimensions: [],
-    }, labDraft)).toThrow('逐字句段');
-    expect(() => critiqueOf({
-      verifiableChecks: [{ ...lab.verifiableChecks[0]!, followUpPrompt: undefined }], ungradableDimensions: [],
-    }, labDraft)).toThrow('1 个指向具体改法的追问');
+    const checkDraft = (verifiableChecks: unknown[]) => critiqueOf({ verifiableChecks, ungradableDimensions: [] }, labDraft);
+    expect(() => checkDraft(many)).toThrow('最多 3 处原稿锚点');
+    expect(checkDraft(many.slice(0, 3)).verifiableChecks).toHaveLength(3);
+    const withAnchor = (patch: object) => checkDraft([{ ...lab.verifiableChecks[0]!, ...patch }]);
+    expect(() => withAnchor({ anchor: { quote: '材料中不存在的句子' } })).toThrow('逐字句段');
+    expect(() => withAnchor({ followUpPrompt: undefined })).toThrow('1 个指向具体改法的追问');
     // 无锚点的客观核查不受 3 处上限约束
     const noAnchor = Array.from({ length: 5 }, (_, index) => ({
       checkId: `n${index}`, label: `无锚点核查 ${index}`, state: 'unknown', observation: `观察 ${index}`,
     }));
-    expect(critiqueOf({ verifiableChecks: noAnchor, ungradableDimensions: [] }, labDraft).verifiableChecks).toHaveLength(5);
+    expect(checkDraft(noAnchor).verifiableChecks).toHaveLength(5);
   });
 
   it('防代写硬守卫：允许短稿批注，拒绝全文改写范文', () => {
@@ -187,22 +180,16 @@ describe('MAN-107 开放作答「可核验事实 × unknown 诚实分轨」契�
     expect(() => formalItemCriteriaV2([{ criterionId: 'prose', state: 'qualitative', earned: 1, ungradable: true }]))
       .toThrow('cognition@6.1');
     expect(formalItemCriteriaV2([{ criterionId: 'prose', state: 'qualitative', ungradable: true }]).criteria).toEqual([]);
-    expect(() => assertNoUngradableScoreLeak([
+    const checkScore = (score: { score_norm?: number }) => assertNoUngradableScoreLeak([
       {
         ref: 'r1', rev: 1, occurred_at: '2026-01-01T00:00:00.000Z', concept_ids: [], item_novelty: 'same', help_level: 'independent',
         outcome: 'unknown', claim_ids: [], attribution_status: 'criterion',
-        criteria: [{ criterion_id: 'prose', input_refs: [], earned: 0, maximum: null, outcome: 'unknown',
+        criteria: [{ criterion_id: 'prose', input_refs: [], earned: 0, maximum: null, outcome: 'unknown', ...score,
           kc_links: [], evaluator: { id: 'e', version: '1' } }],
       },
-    ] as never)).not.toThrow();
-    expect(() => assertNoUngradableScoreLeak([
-      {
-        ref: 'r1', rev: 1, occurred_at: '2026-01-01T00:00:00.000Z', concept_ids: [], item_novelty: 'same', help_level: 'independent',
-        outcome: 'unknown', claim_ids: [], attribution_status: 'criterion',
-        criteria: [{ criterion_id: 'prose', input_refs: [], earned: 0, maximum: null, outcome: 'unknown', score_norm: 0.8,
-          kc_links: [], evaluator: { id: 'e', version: '1' } }],
-      },
-    ] as never)).toThrow('cognition@6.1');
+    ] as never);
+    expect(() => checkScore({})).not.toThrow();
+    expect(() => checkScore({ score_norm: 0.8 })).toThrow('cognition@6.1');
   });
 
   it('无冻结满分的条目禁止 scored，双轨批注也不得携带 score', () => {

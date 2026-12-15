@@ -15,6 +15,8 @@ import StudioCritiqueSurface from './studio-critique/StudioCritiqueSurface';
 import { UnifiedCaptureSheet, type UnifiedCaptureResult } from './ui/UnifiedCaptureSheet.tsx';
 import type { Settings, StudyAttachment } from './api.ts';
 
+const scoped = (view: MountedHarness) => ({ ...view, [Symbol.asyncDispose]: view.unmount });
+
 const MATERIAL = '01ARZ3NDEKTSV4RRFFQ69G5FAW';
 const json = (body: unknown, status = 200, headers: Record<string, string> = { 'Content-Type': 'application/json' }) =>
   new Response(JSON.stringify(body), { status, headers });
@@ -105,41 +107,39 @@ it('MAN-425 没有推荐排队时跟踪同名两课，断流回读、逆序完�
     if (url.endsWith('/classrooms?status=active')) return json({ items: active });
     return json(url.endsWith('/review') ? [] : { items: [], templates: [{ templateId: 'predict_counterexample_check', version: 2 }] });
   };
-  const view = await mountComponent(start(1));
+  await using view = scoped(await mountComponent(start(1)));
   const prepare = () => click('.classroom-modal-foot button[type=button]');
   const link = () => document.querySelector('.classroom-modal-form .classroom-prep-receipt a')?.getAttribute('href');
-  try {
-    await setInputValue(input(), 'alpha');
-    await prepare();
-    expect(document.querySelector('.classroom-prep-receipt button:not(:disabled)')).not.toBeNull();
-    await click('.classroom-prep-receipt button');
-    await click('.classroom-modal-presets [role=radiogroup]:last-child button:last-child');
-    expect(document.querySelector('.classroom-modal-form .classroom-prep-receipt')).toBeNull();
-    await prepare();
-    active.push(rooms[1]!);
-    await act(async () => events[1]!.resolve(new Response('event: done\ndata: ' + JSON.stringify(rooms[1]) + '\n\n')));
-    expect(link()).toBe('/classroom/' + rooms[1]!.id);
-    expect(fetchLog.filter(r => r.url.endsWith('/classrooms?status=active'))).toHaveLength(2);
-    await view.rerender(<></>);
-    await view.rerender(start());
-    await click('.classroom-prep-receipt button:not(:disabled)');
-    await view.rerender(start(1));
-    expect(document.querySelector('.classroom-modal-foot button:not(:disabled)')).toBeNull();
-    await view.rerender(start(2));
-    expect(link()).toBeUndefined();
-    active.push(rooms[0]!);
-    await act(async () => events[0]!.resolve(json({}, 503)));
-    expect(view.container.querySelectorAll('.classroom-ready-card')).toHaveLength(2);
-    expect(link()).toBeUndefined();
-    await view.rerender(start(1));
-    expect(link()).toBe('/classroom/' + MATERIAL);
-    expect(fetchLog.filter(r => r.url.includes('/events?after='))).toHaveLength(2);
-    expect(jobs).toHaveLength(2);
-    expect(jobs[0]?.input).toMatchObject({
-      currentObject: { kind: 'page', id: MATERIAL, rev: 1 }, route: { accountRevision: settings.accountRevision },
-      studyMethodTemplateId: 'predict_counterexample_check', studyMethodTemplateVersion: 2,
-    });
-  } finally { await view.unmount(); }
+  await setInputValue(input(), 'alpha');
+  await prepare();
+  expect(document.querySelector('.classroom-prep-receipt button:not(:disabled)')).not.toBeNull();
+  await click('.classroom-prep-receipt button');
+  await click('.classroom-modal-presets [role=radiogroup]:last-child button:last-child');
+  expect(document.querySelector('.classroom-modal-form .classroom-prep-receipt')).toBeNull();
+  await prepare();
+  active.push(rooms[1]!);
+  await act(async () => events[1]!.resolve(new Response('event: done\ndata: ' + JSON.stringify(rooms[1]) + '\n\n')));
+  expect(link()).toBe('/classroom/' + rooms[1]!.id);
+  expect(fetchLog.filter(r => r.url.endsWith('/classrooms?status=active'))).toHaveLength(2);
+  await view.rerender(<></>);
+  await view.rerender(start());
+  await click('.classroom-prep-receipt button:not(:disabled)');
+  await view.rerender(start(1));
+  expect(document.querySelector('.classroom-modal-foot button:not(:disabled)')).toBeNull();
+  await view.rerender(start(2));
+  expect(link()).toBeUndefined();
+  active.push(rooms[0]!);
+  await act(async () => events[0]!.resolve(json({}, 503)));
+  expect(view.container.querySelectorAll('.classroom-ready-card')).toHaveLength(2);
+  expect(link()).toBeUndefined();
+  await view.rerender(start(1));
+  expect(link()).toBe('/classroom/' + MATERIAL);
+  expect(fetchLog.filter(r => r.url.includes('/events?after='))).toHaveLength(2);
+  expect(jobs).toHaveLength(2);
+  expect(jobs[0]?.input).toMatchObject({
+    currentObject: { kind: 'page', id: MATERIAL, rev: 1 }, route: { accountRevision: settings.accountRevision },
+    studyMethodTemplateId: 'predict_counterexample_check', studyMethodTemplateVersion: 2,
+  });
 });
 
 it('MAN-423 换版、解除与返回只允许重试当前选择的未确认请求', async () => {
@@ -153,44 +153,42 @@ it('MAN-423 换版、解除与返回只允许重试当前选择的未确认请�
     if (url.includes('/bus/query?')) return json({ items: [{ kind: 'note', id: MATERIAL, recordKind: 'page', rev: 3, title: 'gamma' }] });
     return json(url.endsWith('/review') ? [] : { items: [], templates: [{ templateId: 'predict_counterexample_check', version: 2 }] });
   };
-  const view = await mountComponent(start(1));
+  await using view = scoped(await mountComponent(start(1)));
   const submit = () => act(async () => { input().form!.requestSubmit(); });
-  try {
-    await setInputValue(input(), 'alpha');
-    await submit();
-    expect(writes[0]?.currentObject).toEqual({ kind: 'page', id: MATERIAL, rev: 1 });
-    await setInputValue(input(), 'beta');
-    await view.rerender(start(2));
-    await submit();
-    expect(writes[1]).toMatchObject({ topic: 'beta', currentObject: { id: MATERIAL, rev: 2 } });
-    await view.rerender(start());
-    await submit();
-    expect(writes[2]?.topic).toBe('beta');
-    expect(writes[2]).not.toHaveProperty('currentObject');
-    expect(writes[2]?.requestId).not.toBe(writes[1]?.requestId);
-    await click('.sop-trigger');
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
-    await click('.sop-row');
-    await click('.sop-footer-actions button:last-child');
-    await submit();
-    expect(writes[3]?.currentObject).toEqual({ kind: 'page', id: MATERIAL, rev: 3 });
-    await view.rerender(start(-1));
-    await view.rerender(start(1));
-    await submit();
-    expect(writes).toHaveLength(4);
-    await view.rerender(start());
-    expect(document.querySelector('.sop-chip-title')?.textContent).toBe('gamma');
-    await submit();
-    expect(writes[4]).toEqual(writes[3]);
-    await view.rerender(start(2));
-    await act(async () => late.resolve(json({ id: MATERIAL }, 202)));
-    await click('.classroom-modal-form .m3-banner-actions button');
-    await submit();
-    expect(writes).toHaveLength(5);
-    await setInputValue(input(), 'delta');
-    await submit();
-    expect(writes[5]).toMatchObject({ topic: 'delta', currentObject: { rev: 2 } });
-  } finally { await view.unmount(); }
+  await setInputValue(input(), 'alpha');
+  await submit();
+  expect(writes[0]?.currentObject).toEqual({ kind: 'page', id: MATERIAL, rev: 1 });
+  await setInputValue(input(), 'beta');
+  await view.rerender(start(2));
+  await submit();
+  expect(writes[1]).toMatchObject({ topic: 'beta', currentObject: { id: MATERIAL, rev: 2 } });
+  await view.rerender(start());
+  await submit();
+  expect(writes[2]?.topic).toBe('beta');
+  expect(writes[2]).not.toHaveProperty('currentObject');
+  expect(writes[2]?.requestId).not.toBe(writes[1]?.requestId);
+  await click('.sop-trigger');
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  await click('.sop-row');
+  await click('.sop-footer-actions button:last-child');
+  await submit();
+  expect(writes[3]?.currentObject).toEqual({ kind: 'page', id: MATERIAL, rev: 3 });
+  await view.rerender(start(-1));
+  await view.rerender(start(1));
+  await submit();
+  expect(writes).toHaveLength(4);
+  await view.rerender(start());
+  expect(document.querySelector('.sop-chip-title')?.textContent).toBe('gamma');
+  await submit();
+  expect(writes[4]).toEqual(writes[3]);
+  await view.rerender(start(2));
+  await act(async () => late.resolve(json({ id: MATERIAL }, 202)));
+  await click('.classroom-modal-form .m3-banner-actions button');
+  await submit();
+  expect(writes).toHaveLength(5);
+  await setInputValue(input(), 'delta');
+  await submit();
+  expect(writes[5]).toMatchObject({ topic: 'delta', currentObject: { rev: 2 } });
 });
 
 it('MAN-408 封存件重试取消后重新核对接收方，不沿用上次勾选', async () => {
@@ -199,7 +197,7 @@ it('MAN-408 封存件重试取消后重新核对接收方，不沿用上次勾�
     original: { name: 'scan.png', mediaType: 'image/png', size: 45, sha256: 'a'.repeat(64) } };
   let token = 'A'.repeat(26);
   reply = () => json({ visionOcr: true, visionRecipient: 'test', visionConsent: token });
-  const view = await mountComponent(createElement(IntakeLearningConsent, { material, busy: false, retry: true, page: 1, onConfirm }));
+  await using view = scoped(await mountComponent(createElement(IntakeLearningConsent, { material, busy: false, retry: true, page: 1, onConfirm })));
   const open = async () => {
     await clickElement(view.container.querySelector('button')!);
     await flushMicrotasks(8);
@@ -208,13 +206,11 @@ it('MAN-408 封存件重试取消后重新核对接收方，不沿用上次勾�
     await clickElement(form.querySelector('input')!);
     return form;
   };
-  try {
-    await clickElement((await open()).querySelector('.text-button')!);
-    expect(onConfirm).not.toHaveBeenCalled();
-    token = 'B'.repeat(26);
-    await clickElement((await open()).querySelector('.primary-button')!);
-    expect(onConfirm).toHaveBeenCalledExactlyOnceWith(token);
-  } finally { await view.unmount(); }
+  await clickElement((await open()).querySelector('.text-button')!);
+  expect(onConfirm).not.toHaveBeenCalled();
+  token = 'B'.repeat(26);
+  await clickElement((await open()).querySelector('.primary-button')!);
+  expect(onConfirm).toHaveBeenCalledExactlyOnceWith(token);
 });
 
 const intakeReplies = (): void => {
@@ -242,46 +238,44 @@ it('MAN-417 解封冲突重读父子、保留提示，过期或错件的回读�
   const enabled = { ...original, revision: 3, materialRev: 2, teaching: true, purposePreset: 'learning', backgroundResearch: 'allowed' };
   let current = original;
   reply = url => json(url.endsWith(MATERIAL) ? current : {}, url.endsWith('/enable-learning') ? 409 : 200);
-  const view = await mountComponent(<MaterialOriginal id={MATERIAL} changed={changed} previewText="abc" />);
+  await using view = scoped(await mountComponent(<MaterialOriginal id={MATERIAL} changed={changed} previewText="abc" />));
   const append = () => view.container.querySelector<HTMLButtonElement>('.intake-page-meta button');
-  try {
-    await clickElement(view.container.querySelector('.intake-retry-vision button')!);
-    current = enabled;
-    await clickElement(document.querySelector('.intake-consent .primary-button')!);
-    expect(changed).toHaveBeenCalledTimes(2);
-    expect(document.querySelector('.intake-consent')).toBeNull();
-    expect(view.container.querySelector('[role="alert"]')).toBeTruthy();
-    expect(view.container.querySelector<HTMLInputElement>('.intake-research input')?.checked).toBe(true);
-    for (current of [{ ...enabled, id: 'other' }, { ...enabled, materialRev: 1 }, original, enabled]) {
-      await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key: 'mangekyo:access-changed' })); });
-      expect(append()?.disabled).toBe(current !== enabled);
-    }
-    expect(fetchLog.filter(r => r.url.endsWith('/enable-learning'))).toHaveLength(1);
-    await clickElement(view.container.querySelector('.intake-correction-toggle')!);
-    const draft = view.container.querySelector('textarea')!;
-    await setInputValue(draft, 'local-draft');
-    current = { ...enabled, revision: 4, text: 'other-edit' };
-    await act(async () => { window.dispatchEvent(new Event('focus')); });
-    const save = view.container.querySelector<HTMLButtonElement>('.intake-correction .primary-button')!;
-    expect(save.disabled).toBe(true);
-    await clickElement(view.container.querySelector('.intake-correction [role="alert"] button')!);
-    expect(fetchLog.some(r => r.url.endsWith('/correction'))).toBe(false);
-    await clickElement(save);
-    const posts = fetchLog.filter(r => r.url.endsWith('/correction'));
-    expect(posts.map(r => JSON.parse(String(r.init?.body)))).toMatchObject([{ expectedRev: 4, text: 'local-draft' }]);
-    const picker = view.container.querySelector<HTMLInputElement>('.intake-page-meta input')!;
-    Object.defineProperty(picker, 'files', { value: [new File(['a'], 'x.png')] });
-    await act(async () => {
-      window.dispatchEvent(new Event('focus'));
-      picker.dispatchEvent(new Event('change', { bubbles: true }));
-    });
-    expect(fetchLog.some(r => r.url.endsWith('/pages'))).toBe(false);
-    expect(view.container.querySelector('.intake-page-meta [role="status"]')).toBeTruthy();
-    reply = () => json({}, 404);
-    await act(async () => { window.dispatchEvent(new Event('focus')); });
-    expect(view.container.querySelector('a[download]')).toBeNull();
-    expect(view.container.querySelector('[role="status"] button')).toBeTruthy();
-  } finally { await view.unmount(); }
+  await clickElement(view.container.querySelector('.intake-retry-vision button')!);
+  current = enabled;
+  await clickElement(document.querySelector('.intake-consent .primary-button')!);
+  expect(changed).toHaveBeenCalledTimes(2);
+  expect(document.querySelector('.intake-consent')).toBeNull();
+  expect(view.container.querySelector('[role="alert"]')).toBeTruthy();
+  expect(view.container.querySelector<HTMLInputElement>('.intake-research input')?.checked).toBe(true);
+  for (current of [{ ...enabled, id: 'other' }, { ...enabled, materialRev: 1 }, original, enabled]) {
+    await act(async () => { window.dispatchEvent(new StorageEvent('storage', { key: 'mangekyo:access-changed' })); });
+    expect(append()?.disabled).toBe(current !== enabled);
+  }
+  expect(fetchLog.filter(r => r.url.endsWith('/enable-learning'))).toHaveLength(1);
+  await clickElement(view.container.querySelector('.intake-correction-toggle')!);
+  const draft = view.container.querySelector('textarea')!;
+  await setInputValue(draft, 'local-draft');
+  current = { ...enabled, revision: 4, text: 'other-edit' };
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  const save = view.container.querySelector<HTMLButtonElement>('.intake-correction .primary-button')!;
+  expect(save.disabled).toBe(true);
+  await clickElement(view.container.querySelector('.intake-correction [role="alert"] button')!);
+  expect(fetchLog.some(r => r.url.endsWith('/correction'))).toBe(false);
+  await clickElement(save);
+  const posts = fetchLog.filter(r => r.url.endsWith('/correction'));
+  expect(posts.map(r => JSON.parse(String(r.init?.body)))).toMatchObject([{ expectedRev: 4, text: 'local-draft' }]);
+  const picker = view.container.querySelector<HTMLInputElement>('.intake-page-meta input')!;
+  Object.defineProperty(picker, 'files', { value: [new File(['a'], 'x.png')] });
+  await act(async () => {
+    window.dispatchEvent(new Event('focus'));
+    picker.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(fetchLog.some(r => r.url.endsWith('/pages'))).toBe(false);
+  expect(view.container.querySelector('.intake-page-meta [role="status"]')).toBeTruthy();
+  reply = () => json({}, 404);
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(view.container.querySelector('a[download]')).toBeNull();
+  expect(view.container.querySelector('[role="status"] button')).toBeTruthy();
 });
 
 it('MAN-406 批注撤权和删除成功才通知授权订阅者，不触发删除水位', async () => {
@@ -314,29 +308,27 @@ it('MAN-406 批注撤权和删除成功才通知授权订阅者，不触发删�
   } finally { off(); offDeletion(); await view.unmount(); }
 });
 
-async function mountCapture(): Promise<{ view: MountedHarness; saved: UnifiedCaptureResult[] }> {
+async function mountCapture() {
   intakeReplies();
   const saved: UnifiedCaptureResult[] = [];
   const view = await mountComponent(createElement(UnifiedCaptureSheet,
     { embedded: true, draftKey: 'test:man116', onSaved: r => saved.push(r) }));
-  return { view, saved };
+  return { ...scoped(view), saved };
 }
 
 it('MAN-407 封存只为明确选中的这一份登记返卷', async () => {
-  const { view, saved } = await mountCapture();
+  await using view = await mountCapture();
   const root = view.container;
-  try {
-    await clickElement(root.querySelector('.m3-capture-slot1 button.m3-chip[aria-pressed]')!);
-    for (const paper of [false, true, false]) {
-      await setInputValue(root.querySelector('textarea')!, '同一个标题');
-      if (paper) await clickElement(root.querySelector('input[name="examReturn"]')!);
-      await clickElement(root.querySelector('button[type="submit"]')!);
-      await flushMicrotasks(12);
-    }
-    expect(saved.map(s => [s.metadata?.purposePreset, s.metadata?.examReturn])).toEqual([
-      ['save_only', undefined], ['save_only', true], ['save_only', undefined],
-    ]);
-  } finally { await view.unmount(); }
+  await clickElement(root.querySelector('.m3-capture-slot1 button.m3-chip[aria-pressed]')!);
+  for (const paper of [false, true, false]) {
+    await setInputValue(root.querySelector('textarea')!, '同一个标题');
+    if (paper) await clickElement(root.querySelector('input[name="examReturn"]')!);
+    await clickElement(root.querySelector('button[type="submit"]')!);
+    await flushMicrotasks(12);
+  }
+  expect(view.saved.map(s => [s.metadata?.purposePreset, s.metadata?.examReturn])).toEqual([
+    ['save_only', undefined], ['save_only', true], ['save_only', undefined],
+  ]);
 });
 
 const capsule = (root: ParentNode) => root.querySelector<HTMLElement>('.purpose-capsule');
@@ -353,18 +345,17 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
   it.each([
     ['只我自己存着', 'save_only'], ['交给教研团一起学', 'learning'],
   ])('交入：%s 以实际用途提交，不显示临时标记', async (label, purpose) => {
-    const { view, saved } = await mountCapture();
+    await using view = await mountCapture();
     if (purpose !== 'save_only') await choose(view.container, label);
     await setInputValue(view.container.querySelector('textarea')!, '速记');
     await clickElement(view.container.querySelector('button[type="submit"]')!);
     await flushMicrotasks(12);
-    expect(saved.at(-1)?.metadata?.purposePreset).toBe(purpose);
+    expect(view.saved.at(-1)?.metadata?.purposePreset).toBe(purpose);
     expect(view.container.querySelector('[data-purpose-mode]')).toBeNull();
-    await view.unmount();
   });
 
   it('交入：切至阅后即焚清除本机草稿，后续编辑只存在内存中', async () => {
-    const { view } = await mountCapture();
+    await using view = await mountCapture();
     const textarea = view.container.querySelector('textarea')!;
     await setInputValue(textarea, '普通草稿');
     expect(localStorage.getItem('mangekyo:test:man116')).toBe('普通草稿');
@@ -373,14 +364,13 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     expect(localStorage.getItem('mangekyo:test:man116')).toBeNull();
     await setInputValue(textarea, '临时文字');
     expect(localStorage.getItem('mangekyo:test:man116')).toBeNull();
-    await view.unmount();
   });
 
   it.each([
     ['只聊这一轮', 'turn_only', '「仅本轮 · 不入记忆」'],
     ['阅后即焚（≤24h）', 'ephemeral_24h', '「临时便笺 · 用完即焚」'],
   ])('交入：切到 %s 激活虚线纸笺态与轻标，并按 %s 真实提交', async (label, purpose, ribbon) => {
-    const { view, saved } = await mountCapture();
+    await using view = await mountCapture();
     await setInputValue(view.container.querySelector('textarea')!, '这是课后速记');
     await choose(view.container, label);
     expect(view.container.querySelector('form')!.getAttribute('data-purpose-mode')).toBe(purpose);
@@ -391,11 +381,11 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     const posted = fetchLog.find(call => call.url.endsWith('/api/intake'));
     expect(posted).toBeTruthy();
     expect(String((posted!.init!.body as FormData).get('purposePreset'))).toBe(purpose);
-    expect(saved.at(-1)).toMatchObject(purpose === 'ephemeral_24h'
+    expect(view.saved.at(-1)).toMatchObject(purpose === 'ephemeral_24h'
       ? { temporary: { purposePreset: 'ephemeral_24h', shredded: true } } : { metadata: { purposePreset: 'turn_only' } });
-    await view.unmount();
   });
 
+  const fire = (type: 'scroll' | 'resize') => act(async () => { window.dispatchEvent(new Event(type)); });
   const readyPane = (message: string) => createElement(CompanionCorePane, { mode: 'page', settings, initial: {
     id: MATERIAL, caseId: 'companion', currentTurnId: 't1', status: 'ready',
     turns: [{ turnId: 't1', action: 'companion_reply', message, model: 'm', reads: [], evidenceIds: [], rationale: '' }],
@@ -403,11 +393,10 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
 
   it('MAN-380 回到当前末轮，未滚到可读位置时保留按钮，不提交草稿', async () => {
     const pane = readyPane('末句');
-    const view = await mountComponent(<div className="product-shell"><header className="app-top-bar" />{pane}</div>);
+    await using view = scoped(await mountComponent(<div className="product-shell"><header className="app-top-bar" />{pane}</div>));
     await setInputValue(view.container.querySelector('textarea')!, '草稿');
     const form = view.container.querySelector('form')!;
     const jump = () => form.querySelector('.m3-jump-latest');
-    const scroll = () => act(async () => { window.dispatchEvent(new Event('scroll')); });
     const move = vi.spyOn(window, 'scrollBy').mockImplementation(() => {});
     const bottom = window.innerHeight - 200;
     let end = bottom + 350;
@@ -416,15 +405,15 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     vi.spyOn(view.container.querySelector('.turn')!, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, end));
     vi.spyOn(view.container.querySelector('.turn-message p')!, 'getBoundingClientRect')
       .mockImplementation(() => new DOMRect(0, end - 80, 320, 24));
-    await scroll();
+    await fire('scroll');
     await clickElement(jump()!);
     expect(move).toHaveBeenCalledWith(0, 350);
     expect(jump()).toBeTruthy();
     end = bottom;
-    await scroll();
+    await fire('scroll');
     expect(jump()).toBeNull();
     end = 120;
-    await scroll();
+    await fire('scroll');
     await clickElement(jump()!);
     expect(move).toHaveBeenLastCalledWith(0, 120 - bottom);
     composer.mockReturnValue(new DOMRect(0, 130, 320, window.innerHeight - 130));
@@ -433,36 +422,34 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     expect(lineTop).toBeGreaterThanOrEqual(60);
     expect(lineTop + 24).toBeLessThanOrEqual(130);
     end = lineTop + 80;
-    await scroll();
+    await fire('scroll');
     end += 20;
-    await scroll();
+    await fire('scroll');
     move.mockClear();
     end += 30;
-    await act(async () => { window.dispatchEvent(new Event('resize')); });
+    await fire('resize');
     expect(move).not.toHaveBeenCalled();
     expect(jump()).toBeTruthy();
     expect(fetchLog.some(call => call.url.endsWith('/answers'))).toBe(false);
-    await view.unmount();
   });
 
   it('MAN-380 失败时跟随到重试操作，跳转本身不重发', async () => {
-    const view = await mountComponent(createElement(CompanionCorePane, { mode: 'page', settings, initial: {
+    await using view = scoped(await mountComponent(createElement(CompanionCorePane, { mode: 'page', settings, initial: {
       id: MATERIAL, caseId: 'companion', currentTurnId: 't1', status: 'failed', pendingAnswer: '待重试', turns: [],
-    } }));
+    } })));
     const root = view.container, bottom = window.innerHeight - 200;
     vi.spyOn(root.querySelector('form')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, bottom, 320, 200));
     vi.spyOn(root.querySelector('.recovery-guide')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, bottom, 320, 112));
     const move = vi.spyOn(window, 'scrollBy').mockImplementation(() => {});
-    await act(async () => { window.dispatchEvent(new Event('scroll')); });
+    await fire('scroll');
     await clickElement(root.querySelector('.m3-jump-latest')!);
     expect(move).toHaveBeenCalledWith(0, 112);
     expect(fetchLog.some(call => call.url.endsWith('/answers'))).toBe(false);
-    await view.unmount();
   });
 
   it('MAN-380 末段图解增长时跟随到图底，上翻后暂停', async () => {
     const message = '引导句\n\n```mkx id="plot" title="箭头" fallback="图解"\n<Stage viewBox="0 0 200 160"><Arrow x1={10} y1={30} x2={100} y2={30}/></Stage>\n```';
-    const view = await mountComponent(readyPane(message));
+    await using view = scoped(await mountComponent(readyPane(message)));
     const root = view.container;
     let bottom = window.innerHeight - 200;
     let end = bottom + 350;
@@ -477,7 +464,6 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
       scrollY += y!;
       end -= y!;
     });
-    const fire = (type: string) => act(async () => { window.dispatchEvent(new Event(type)); });
     await fire('scroll');
     await clickElement(root.querySelector('.m3-jump-latest')!);
     expect(end).toBe(bottom);
@@ -492,7 +478,6 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     await fire('scroll');
     await fire('resize');
     expect(move).toHaveBeenCalledTimes(2);
-    await view.unmount();
   });
 
   it('同伴：零 <select>，默认 save_only；只聊这一轮激活虚线态并以 mcpGrants=[] 真实发送', async () => {
@@ -508,14 +493,14 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
       }
       return intake(url, init);
     };
-    const view = await mountComponent(createElement(CompanionCorePane, { mode: 'page', settings }));
+    await using view = scoped(await mountComponent(createElement(CompanionCorePane, { mode: 'page', settings })));
     const form = () => view.container.querySelector('form')!;
     expect(view.container.querySelector('select')).toBeNull();
     expect(trigger(view.container)!.textContent).toContain('只我自己存着');
     expect(form().getAttribute('data-purpose-mode')).toBeNull();
 
     await setInputValue(view.container.querySelector('textarea')!, '这道题我卡在哪一步？');
-    await act(async () => { window.dispatchEvent(new Event('scroll')); });
+    await fire('scroll');
     expect(form().querySelector('.m3-jump-latest')).toBeNull();
     expect(posted).toHaveLength(0);
     await clickElement(trigger(view.container)!);
@@ -543,7 +528,6 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     });
     expect(posted[0]!.allowBackgroundUnderstanding).toBeUndefined();
     expect(form().getAttribute('data-purpose-mode')).toBe('turn_only');
-    await view.unmount();
   });
 
   it('MAN-439 跨作品探索只发所选灵感和补充，回声题名可选且不沿用', async () => {
@@ -561,36 +545,34 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
         currentTurnId: 't', turns: [], privacyProfile: 'turn_only' }, 202);
       return intake(url, init);
     };
-    const view = await mountComponent(<StudioCritiqueSurface />);
+    await using view = scoped(await mountComponent(<StudioCritiqueSurface />));
     const tab = (i: number) => clickElement(view.container.querySelectorAll('.sc-tabs [role=tab]')[i]!);
     const explore = () => clickElement(view.container.querySelector('.sc-note button')!);
     const preview = () => document.querySelector('.companion-quote-chip > span')?.textContent;
-    try {
-      await tab(1);
-      await explore();
-      await view.rerender(<><StudioCritiqueSurface /><CompanionLensSlot open route="/studio-critique" pageLabel="工坊"
-        settings={settings} chats={{ data: [], error: false, reload: vi.fn() }} onOpenCompanion={vi.fn()} onOpenSettings={vi.fn()} /></>);
-      expect(preview()).toBe('环线\n首班车');
-      await tab(0);
-      await clickElement(view.container.querySelectorAll('[aria-label="选择开放作品"] button')[1]!);
-      await tab(1);
-      await explore();
-      expect(preview()).toBe('环线\n首班车');
-      await setInputValue(view.container.querySelector('.companion-drawer-composer textarea')!, '刻度');
-      await clickElement(view.container.querySelector('.companion-drawer-composer button[type=submit]')!);
-      const upload = fetchLog.find(c => c.url.endsWith('/api/intake'))!.init!.body as FormData;
-      expect(upload.get('purposePreset')).toBe('turn_only');
-      expect(await (upload.get('file') as File).text()).toBe('环线\n首班车\n\n刻度');
-      const post = fetchLog.find(c => c.url.endsWith('/api/sessions'))!.init!.body as string;
-      expect(JSON.parse(post).question).toBe('环线\n首班车\n\n刻度');
-      expect(post).not.toMatch(/Zine-A|Script-B|private-|currentObject/);
-      const echo = () => clickElement(view.container.querySelector('.curiosity-echo button')!);
-      await clickElement(view.container.querySelector('.curiosity-echo input')!);
-      await echo();
-      expect(preview()).toContain('Script-B');
-      await echo();
-      expect(preview()).toBe('环线\n首班车');
-    } finally { await view.unmount(); }
+    await tab(1);
+    await explore();
+    await view.rerender(<><StudioCritiqueSurface /><CompanionLensSlot open route="/studio-critique" pageLabel="工坊"
+      settings={settings} chats={{ data: [], error: false, reload: vi.fn() }} onOpenCompanion={vi.fn()} onOpenSettings={vi.fn()} /></>);
+    expect(preview()).toBe('环线\n首班车');
+    await tab(0);
+    await clickElement(view.container.querySelectorAll('[aria-label="选择开放作品"] button')[1]!);
+    await tab(1);
+    await explore();
+    expect(preview()).toBe('环线\n首班车');
+    await setInputValue(view.container.querySelector('.companion-drawer-composer textarea')!, '刻度');
+    await clickElement(view.container.querySelector('.companion-drawer-composer button[type=submit]')!);
+    const upload = fetchLog.find(c => c.url.endsWith('/api/intake'))!.init!.body as FormData;
+    expect(upload.get('purposePreset')).toBe('turn_only');
+    expect(await (upload.get('file') as File).text()).toBe('环线\n首班车\n\n刻度');
+    const post = fetchLog.find(c => c.url.endsWith('/api/sessions'))!.init!.body as string;
+    expect(JSON.parse(post).question).toBe('环线\n首班车\n\n刻度');
+    expect(post).not.toMatch(/Zine-A|Script-B|private-|currentObject/);
+    const echo = () => clickElement(view.container.querySelector('.curiosity-echo button')!);
+    await clickElement(view.container.querySelector('.curiosity-echo input')!);
+    await echo();
+    expect(preview()).toContain('Script-B');
+    await echo();
+    expect(preview()).toBe('环线\n首班车');
   });
 
   it('MAN-399 探索首轮发出引用，后续独立提问不再带入', async () => {
@@ -599,16 +581,14 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     reply = (url, init) => url.endsWith('/api/sessions')
       ? json({ id: MATERIAL, caseId: 'companion', status: 'ready', currentTurnId: 't', turns: [], privacyProfile: 'turn_only' }, 202)
       : intake(url, init);
-    const view = await mountComponent(<CompanionCorePane mode="lens" settings={settings} curiosity quote="alpha" />);
-    try {
-      const submit = () => clickElement(view.container.querySelector('button[type=submit]')!);
-      await submit();
-      await setInputValue(view.container.querySelector('textarea')!, 'beta');
-      expect(localStorage.getItem(`mangekyo:draft:session:${MATERIAL}`)).toBeNull();
-      await submit();
-      const posts = fetchLog.filter(c => c.url.endsWith('/api/sessions'));
-      expect(posts.map(c => JSON.parse(String(c.init!.body)).question)).toEqual(['alpha', 'beta']);
-    } finally { await view.unmount(); }
+    await using view = scoped(await mountComponent(<CompanionCorePane mode="lens" settings={settings} curiosity quote="alpha" />));
+    const submit = () => clickElement(view.container.querySelector('button[type=submit]')!);
+    await submit();
+    await setInputValue(view.container.querySelector('textarea')!, 'beta');
+    expect(localStorage.getItem(`mangekyo:draft:session:${MATERIAL}`)).toBeNull();
+    await submit();
+    const posts = fetchLog.filter(c => c.url.endsWith('/api/sessions'));
+    expect(posts.map(c => JSON.parse(String(c.init!.body)).question)).toEqual(['alpha', 'beta']);
   });
 
   it('同伴：仅本轮材料回执用途不符时不启动会话，重试沿用原交入标识', async () => {
@@ -617,7 +597,7 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     reply = (url, init) => url.endsWith('/api/intake')
       ? json({ id: MATERIAL, purposePreset: 'learning' }, 201, { 'X-Deletion-Watermark': '0' })
       : intake(url, init);
-    const view = await mountComponent(createElement(CompanionCorePane, { mode: 'lens', settings }));
+    await using view = scoped(await mountComponent(createElement(CompanionCorePane, { mode: 'lens', settings })));
     await choose(view.container, '只聊这一轮');
     const field = view.container.querySelector('textarea')!;
     await setInputValue(field, '只讨论这一步');
@@ -632,18 +612,16 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     expect(uploads).toHaveLength(2);
     expect(new Set(uploads.map(call => (call.init!.body as FormData).get('requestId'))).size).toBe(1);
     expect(fetchLog.some(call => call.url.includes('/sessions'))).toBe(false);
-    await view.unmount();
   });
 
   it('同伴：带「仅本轮」材料附件时锁定为 turn_only，胶囊只读呈现', async () => {
     const attachment: StudyAttachment = { id: MATERIAL, title: '私密卷', text: '某段原文',
       mode: 'ask', selection: { materialRev: 1, intakeRev: 1, once: true } };
-    const view = await mountComponent(createElement(CompanionCorePane, { mode: 'page', settings, attachment, onClearQuote() {} }));
+    await using view = scoped(await mountComponent(createElement(CompanionCorePane, { mode: 'page', settings, attachment, onClearQuote() {} })));
     expect(view.container.querySelector('form')!.getAttribute('data-purpose-mode')).toBe('turn_only');
     expect(trigger(view.container)!.textContent).toContain('只聊这一轮');
     expect(view.container.textContent).toContain('仅本轮隐私模式');
     expect(trigger(view.container)!.disabled).toBe(true);
-    await view.unmount();
   });
 });
 
@@ -752,28 +730,26 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
 
   it('回执：确认后先如实显示等待，绝不伪造完成', async () => {
     reply = () => new Promise<Response>(() => {});
-    const view = await mountReceipt();
+    await using view = scoped(await mountReceipt());
     expect(steps(view.container)).toEqual([
       ['waiting', '等待确认：停止访问原件'], ['waiting', '等待确认：清理原件和相关记录'], ['waiting', '等待确认：防止原件从备份恢复'],
     ]);
     expect(view.container.textContent).not.toContain('✓');
-    await view.unmount();
   });
 
   it('回执：服务端回执 original=pending 时 ② 保持待核对并给出「继续核对删除进度」', async () => {
     reply = () => json(receiptPending);
-    const view = await mountReceipt();
+    await using view = scoped(await mountReceipt());
     await flushMicrotasks(12);
     expect(steps(view.container)).toEqual([
       ['done', '已停止访问原件'], ['pending', '待重试：清理原件和相关记录'], ['done', '已设置为不从备份恢复'],
     ]);
     expect(view.container.textContent).toContain('继续核对删除进度');
-    await view.unmount();
   });
 
   it('回执：阶段与原件状态冲突时不标完成，可以沿用同一请求重试', async () => {
     reply = () => json({ ...receiptDone, stages: receiptPending.stages });
-    const view = await mountReceipt();
+    await using view = scoped(await mountReceipt());
     await flushMicrotasks(12);
     expect(view.container.querySelector('[data-state="done"]')).toBeNull();
     expect(view.container.querySelector('[role="alert"]')).toBeTruthy();
@@ -783,7 +759,6 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
     const posts = fetchLog.filter(call => call.url.endsWith('/erasure'));
     expect(posts.map(post => JSON.parse(String(post.init?.body)).requestId)).toEqual(['erase-1', 'erase-1']);
     expect(view.container.querySelectorAll('[data-state="done"]')).toHaveLength(3);
-    await view.unmount();
   });
 
   it('回执：服务端确认 onlinePurged 后三步全部实态完成，并如实保留离线副本未核实声明', async () => {
@@ -795,7 +770,7 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
       }
       return json({ watermark: '7', tombstones: [] }, 200, { 'Content-Type': 'application/json', 'X-Deletion-Watermark': '7' });
     };
-    const view = await mountReceipt();
+    await using view = scoped(await mountReceipt());
     await flushMicrotasks(12);
     expect(steps(view.container)).toEqual([
       ['done', '已停止访问原件'], ['done', '已清理原件和相关记录'], ['done', '已设置为不从备份恢复'],
@@ -804,7 +779,6 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
     expect(view.container.textContent).toContain('离线备份、其他设备与外部副本无法远端核实');
     const saved = JSON.parse(localStorage.getItem('mangekyo:erase-original:' + MATERIAL)!) as { receipt: typeof receiptDone };
     expect(saved.receipt).toMatchObject({ generation: '7', original: 'removed' });
-    await view.unmount();
   });
 });
 
