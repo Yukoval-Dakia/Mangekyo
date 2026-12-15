@@ -83,11 +83,8 @@ const PREVIEW_SURFACES: { value: SurfaceId; label: string }[] = [
 
 type LiveContextPreview = Pick<AssembledLearnerContext, 'surface' | 'blocks' | 'omissions' | 'totalEstimatedTokens'>;
 
-function approximateLength({ blocks, totalEstimatedTokens }: LiveContextPreview) {
-  // 优先数实际带入的中英文字符。只有用量估计时，按中英混排约一字一个词元粗估。
-  const length = blocks.every(block => typeof block.renderedText === 'string')
-    ? blocks.reduce((n, block) => n + Array.from(block.renderedText.replace(/\s/g, '')).length, 0)
-    : totalEstimatedTokens;
+function approximateLength({ blocks }: LiveContextPreview) {
+  const length = blocks.reduce((n, block) => n + Array.from(block.renderedText.replace(/\s/g, '')).length, 0);
   return length < 100 ? length : Math.round(length / 50) * 50;
 }
 
@@ -103,13 +100,15 @@ const OMISSION_CAUSE_LABELS: Record<Exclude<OmissionCause, 'stale_fallback'>, st
 
 function validPreview(data: LiveContextPreview, surface: SurfaceId) {
   if (data.surface !== surface || !Array.isArray(data.blocks) || !Array.isArray(data.omissions)) return false;
+  if (!Number.isSafeInteger(data.totalEstimatedTokens) || data.totalEstimatedTokens < 0) return false;
   for (const block of data.blocks) {
-    if (!Object.hasOwn(BACKGROUND_LABELS, block.id) || !Array.isArray(block.items)) return false;
+    if (!Object.hasOwn(BACKGROUND_LABELS, block.id) || !Array.isArray(block.items) || typeof block.renderedText !== 'string') return false;
     for (const item of block.items) {
       if (typeof item.text !== 'string' || typeof item.sourceLabel !== 'string' || !Array.isArray(item.surfacesVisible)) return false;
     }
   }
-  return data.omissions.every(entry => Object.hasOwn(BACKGROUND_LABELS, entry.blockId) && Number.isSafeInteger(entry.count) &&
+  return data.omissions.every(entry => Object.hasOwn(BACKGROUND_LABELS, entry.blockId) &&
+    Number.isSafeInteger(entry.count) && entry.count >= 0 &&
     (entry.cause === 'stale_fallback' || Object.hasOwn(OMISSION_CAUSE_LABELS, entry.cause)));
 }
 

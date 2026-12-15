@@ -44,15 +44,14 @@ it.each([
 
 it('MAN-418 场景预览逐条核对版本，切换、暂缓和读取失败时隔离全局偏好', async () => {
   const late = Promise.withResolvers<Response>();
-  const pending: Record<string, Promise<Response>> = { textbook: late.promise };
   const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async path => {
     const surface = new URL(String(path), location.href).searchParams.get('surface');
     if (!surface) return new Response(null, { status: 404 });
-    if (pending[surface]) return pending[surface];
+    if (surface === 'textbook') return late.promise;
     const item = (factId: string, rev: number, text: string) => ({ factId, rev, text, sourceLabel: '偏好', surfacesVisible: [surface] });
     const items = surface === 'today' ? [item('a', 2, '选中正文'), item('b', 1, '失效正文')] : [];
     const causes = surface === 'faculty_orchestrator' ? ['purpose_denied', 'save_only'] : ['budget'];
-    return Response.json({ surface, blocks: items.length ? [{ id: 'B2', items, renderedText: '预览' }] : [],
+    return Response.json({ surface, totalEstimatedTokens: items.length, blocks: items.length ? [{ id: 'B2', items, renderedText: '预览' }] : [],
       omissions: causes.map(cause => ({ blockId: 'B2', cause, count: 1, reason: '未选正文' })) });
   });
   const panel = (rev: number, heldIds: string[] = []) => {
@@ -73,7 +72,7 @@ it('MAN-418 场景预览逐条核对版本，切换、暂缓和读取失败时�
     expect(card.textContent).not.toMatch(/全局正文|未选正文/);
     await select(2);
     await select(3);
-    await act(async () => late.resolve(Response.json({ surface: 'textbook', blocks: [], omissions: [] })));
+    await act(async () => late.resolve(Response.json({ surface: 'textbook', blocks: [], omissions: [], totalEstimatedTokens: 0 })));
     expect(rows()).toEqual(['选中正文']);
     await view.rerender(panel(2, ['a']));
     expect(rows()).toEqual([]);
@@ -82,12 +81,18 @@ it('MAN-418 场景预览逐条核对版本，切换、暂缓和读取失败时�
     await view.rerender(panel(3, ['b']));
     expect(card.textContent).toContain('我的偏好');
     expect(rows()).toEqual([]);
-    pending.classroom = Promise.resolve(new Response(null, { status: 503 }));
+    fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
     await select(1);
     expect(card.querySelector('[role=alert]')).toBeTruthy();
     expect(view.container.querySelector('.mn-directive')?.textContent).toContain('全局正文');
-    delete pending.classroom;
-    await clickElement(card.querySelector('.mn-surface-meta button')!);
+    const retry = () => clickElement(card.querySelector('.mn-surface-meta button')!);
+    for (const invalid of [{ totalEstimatedTokens: null }, { blocks: [{ id: 'B2', items: [] }] },
+      { omissions: [{ blockId: 'B2', cause: 'budget', count: -1 }] }]) {
+      fetch.mockResolvedValueOnce(Response.json({ surface: 'classroom', blocks: [], omissions: [], totalEstimatedTokens: 0, ...invalid }));
+      await retry();
+      expect(card.querySelector('[role=alert]')).toBeTruthy();
+    }
+    await retry();
     expect(card.querySelector('.mn-surface-matrix')).toBeTruthy();
   } finally { await view.unmount(); fetch.mockRestore(); }
 });
