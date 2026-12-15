@@ -475,8 +475,9 @@ it('MAN-410 同名标记可展开、按期追问和移除，焦点交给仍可�
   vi.stubGlobal('indexedDB', new IDBFactory());
   localStorage.setItem(latestKey, '1');
   const key = commuteBookmarksKey('UTC', '1');
+  const segments = ['legacy-a', 'legacy-b', '2026-12-07:w6te46:seg-topic-1', '2026-12-07:w6te46:seg-topic-2'];
   const items = Array.from({ length: 9 }, (_, i) => ({
-    segmentId: i < 2 ? `legacy-${i}` : `2026-12-0${i}:abc:seg-intro`,
+    segmentId: segments[i] ?? `2026-12-0${i}:abc:seg-intro`,
     title: 'A', spokenText: `excerpt-${i}`, savedAt: '09:20',
   }));
   const ask = vi.fn();
@@ -501,7 +502,12 @@ it('MAN-410 同名标记可展开、按期追问和移除，焦点交给仍可�
     expect(document.activeElement).toBe(buttons('remove')[7]);
     expect(await readGuardedValue(key, '1')).toEqual(items.filter((_, i) => i !== 7));
     expect(ask).toHaveBeenCalledTimes(1);
-    await clickElement(toggle);
+    const previous = buttons('ask').slice(1, 4).map(button => button.textContent);
+    await clickElement(buttons('remove')[0]!);
+    await vi.waitFor(() => expect(buttons('remove')).toHaveLength(7));
+    expect(buttons('ask').slice(0, 3).map(button => button.textContent)).toEqual(previous);
+    await clickElement(view.container.querySelector('.tv2-commute-bookmarks > button:last-child')!);
+    expect(document.activeElement).toBe(toggle);
     expect(buttons('remove')).toHaveLength(6);
   } finally {
     await view.unmount();

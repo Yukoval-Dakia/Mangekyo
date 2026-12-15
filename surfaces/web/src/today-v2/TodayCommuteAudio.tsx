@@ -557,7 +557,9 @@ export function TodayCommuteAudio({
           <Button variant="outlined" size="sm" disabled={offline} icon={<Icon name="document" />} onClick={openPrintSheet}>
             打印 / 导出 1 页 A4 PDF
           </Button>
-          <Button variant="filled" size="sm" loading={audio.loading} onClick={() => void loadCommute('button')}>{playLabel}</Button>
+          <Button data-commute-play variant="filled" size="sm" loading={audio.loading} onClick={() => void loadCommute('button')}>
+            {playLabel}
+          </Button>
         </div>
         {sheet.error && <Banner tone="danger">{sheet.error}</Banner>}
         {sheet.data && (
@@ -658,9 +660,10 @@ export function TodayCommuteAudio({
           items={bookmarks} onAsk={handoffBookmark}
           onRemove={item => void removeBookmark(timeZone, generation, item).catch(() => setBookmarkToast('未能移除标记，请重试。'))}
           focusPlayer={() => {
-            const play = controls.current?.querySelector<HTMLButtonElement>('button:last-child:enabled');
-            const trigger = controls.current?.closest('.m3e-disclosure')?.querySelector<HTMLButtonElement>('button[aria-expanded]');
-            (play ?? trigger)?.focus();
+            const play = controls.current?.querySelector<HTMLButtonElement>('[data-commute-play]');
+            if (play && !play.disabled) return play.focus();
+            const triggerId = controls.current?.closest('[role="region"]')?.getAttribute('aria-labelledby');
+            if (triggerId) document.getElementById(triggerId)?.focus();
           }}
         />
       </div>

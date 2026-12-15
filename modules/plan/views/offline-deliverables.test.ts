@@ -49,6 +49,10 @@ describe('MAN-338 考前错因按正文去重，口袋卡和通勤串讲保留�
     };
     const [first, second] = buildPocketCheatSheetData(input).panels;
     const { segments } = buildCommuteAudioBriefing(input);
+    // MAN-410 离线标记从段 ID 还原播出日和同类段次。
+    expect(segments.map(s => s.segmentId.split(':'))).toEqual(
+      ['intro', 'crystal-1', 'topic-1', 'topic-2', 'closing'].map(part => [day, expect.stringMatching(/^[a-z0-9]+$/), 'seg-' + part]),
+    );
     for (const texts of [
       [...first.items, ...second.items].map(i => i.detail),
       segments.flatMap(s => s.retrievalCue?.revealText ?? []),
