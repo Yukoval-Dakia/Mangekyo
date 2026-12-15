@@ -62,6 +62,7 @@ import {
 import { silentFactRef } from '../core/silent-action-effects.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { confirmedEndpointCall, RequestError, resolveAuthorizedProvider, type EndpointFailure } from '../core/endpoint-kit.ts';
+import { createStudioExternalSourceGuard } from '../core/external-source-host.ts';
 import { dispatchLockedEffect } from '../core/http-kit.ts';
 import { storageRead, studioHost, studioModule } from '../core/identity.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
@@ -598,6 +599,21 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     };
     const receipts: AgentUsage[] = [];
     const outputs: string[] = [];
+    const guard = createStudioExternalSourceGuard(db);
+    const external = [...snapshots.values()].filter(guard.isExternalSource);
+    const confirmSources = async (active: AbortSignal) => {
+      if (!external.length) return;
+      // A previous model round's confirmation cannot attest to a later request.
+      const scope = guard.readScope(host.learner, { signal: active });
+      const verify = async (tx: ReadTransaction, check = scope.check(tx)) => {
+        for (const fact of external) await guard.verifyFact(tx, fact, readPurpose, check, false, maySend);
+      };
+      await scope.read(verify).catch(() => {
+        active.throwIfAborted();
+        throw new RequestError(409, '外部来源尚未确认，请重新核对。', 'basis_stale');
+      });
+      return verify;
+    };
     const modelCall: ModelCallFn = async (step, input, invokeModel) => {
       let value: Json | undefined;
       const failure: { current?: EndpointFailure } = {};
@@ -625,14 +641,20 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
               db, checkDispatch, snapshots.values(), maySend, () => schedule_agent_job.execute(db, {
                 skillId: step, basisDigest: context.basisDigest, sources, signal: signal ?? new AbortController().signal,
                 retryBootstrap: retryBootstrap && (step === 'agent' || step.startsWith('author-textbook:')),
-              }, active => invokeModel(id, {
-                signal: active,
-                transport: budget(provider.activeProviderId, () => host.snapshot(authorize), send => {
-                  if (step !== 'agent' || !outputs.length) return send();
-                  // Reservation can wait on a concurrent revocation. Recheck the same effect at the actual resend.
-                  return dispatchLockedEffect(db, host.learner, checkDispatch, authorize, send, started => started);
-                }),
-              })), failure, host.learner, readPurpose, authorize, signal,
+              }, async active => {
+                const transport = budget(provider.activeProviderId, () => host.snapshot(authorize), async send => {
+                  if (step !== 'agent' || (!external.length && !outputs.length)) return send();
+                  const verify = await confirmSources(active);
+                  return dispatchLockedEffect(db, host.learner, checkDispatch, async tx => {
+                    await authorize(tx);
+                    await verify?.(tx);
+                    active.throwIfAborted();
+                  }, send, started => started);
+                });
+                const result = await invokeModel(id, { signal: active, transport });
+                if (step === 'agent') await confirmSources(active);
+                return result;
+              }), failure, host.learner, readPurpose, authorize, signal,
             ).catch((error: { responseCode?: string; code?: string }) => {
               failure.current = {
                 status: 502, message: '后台模型调用未完成。',
