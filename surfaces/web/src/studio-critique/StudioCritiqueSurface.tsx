@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, ApiError, formatLearnerError } from '../api';
-import { observedDeletionWatermark } from '../deletion-watermark';
-import { showUndoToast } from '../ui/UndoToast';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { api, ApiError, AUTH_REQUIRED_EVENT, AUTH_RESTORED_EVENT, formatLearnerError, isAuthRequired } from '../api';
+import { latestKey, observedDeletionWatermark, subscribeDeletionWatermark, subscribeMaterialAccess } from '../deletion-watermark';
+import { dismissUndoToast, showUndoToast } from '../ui/UndoToast';
 import { ProcessTraceAnchorPill, type RevisionPair } from '../ui/ProcessTraceAnchorPill';
 import { CuriosityEcho, exploreCuriosity, type Echo } from '../CuriosityEcho';
 import MathText from '../math-text';
@@ -94,10 +94,41 @@ const safeApi = <T,>(path: string, fallback: T) => api<T>(path, { cache: 'no-sto
 type ProjectEdit = {
   text: string;
   baseRev: number;
+  sourceVersion?: number | undefined;
   brief: boolean;
   saving?: boolean;
   conflict?: { after: number; submitted: string };
 };
+
+function DraftHistory({ project, blocked, resume }: {
+  project: StudioProjectView;
+  blocked: boolean;
+  resume: (draft: StudioProjectView['drafts'][number]) => void;
+}) {
+  const [index, setIndex] = useState(project.drafts.length - 1);
+  const draft = project.drafts[index];
+  if (!draft) return null;
+  return (
+    <details className="sc-history">
+      <summary>查看已保存的正文 · 共 {project.drafts.length} 版</summary>
+      <div className="sc-note">
+        <select className="sc-field" aria-label="已保存版本" value={index}
+          onChange={event => setIndex(Number(event.currentTarget.value))}>
+          {project.drafts.map((item, i) => (
+            <option key={item.version} value={i}>正文 v{item.version}{i === project.drafts.length - 1 ? '（当前版）' : ''}</option>
+          ))}
+        </select>
+        <pre className="sc-body">{draft.body}</pre>
+        <span className="sc-muted">
+          {blocked ? '请先处理编辑区的未交稿，再从这里接写。' : '接写只载入编辑区。提交后会新增一版，保留原文。'}
+        </span>
+        <Button size="sm" variant="tonal" disabled={blocked} onClick={() => resume(draft)}>
+          从 v{draft.version} 接写
+        </Button>
+      </div>
+    </details>
+  );
+}
 
 function ConflictReview({ project, edit, valid, submit, discard }: {
   project: StudioProjectView;
@@ -137,6 +168,29 @@ function ConflictReview({ project, edit, valid, submit, discard }: {
 }
 
 export function StudioCritiqueSurface() {
+  // The host serves one learner per session. Never carry even matching project IDs through a new session.
+  const [session, setSession] = useState(0);
+  const [locked, setLocked] = useState(isAuthRequired);
+  useLayoutEffect(() => {
+    const reset = () => setSession(previous => previous + 1);
+    const lock = () => { setLocked(true); reset(); };
+    const unlock = () => { setLocked(false); reset(); };
+    const clear = (event: StorageEvent) => {
+      if (event.key === null || (event.key === latestKey && event.newValue === null)) reset();
+    };
+    window.addEventListener(AUTH_REQUIRED_EVENT, lock);
+    window.addEventListener(AUTH_RESTORED_EVENT, unlock);
+    window.addEventListener('storage', clear);
+    return () => {
+      window.removeEventListener(AUTH_REQUIRED_EVENT, lock);
+      window.removeEventListener(AUTH_RESTORED_EVENT, unlock);
+      window.removeEventListener('storage', clear);
+    };
+  }, []);
+  return locked ? null : <StudioSession key={session} />;
+}
+
+function StudioSession() {
   const [tab, setTab] = useState<Tab>('studio');
   const [data, setData] = useState<{
     projects: StudioProjectView[];
@@ -149,21 +203,43 @@ export function StudioCritiqueSurface() {
   const [composing, setComposing] = useState(false);
   const [openQ, setOpenQ] = useState('');
   const [edits, setEdits] = useState(new Map<string, ProjectEdit>());
+  const [verifying, setVerifying] = useState(false);
+  const access = useRef(0);
+  const toast = useRef<string | undefined>(undefined);
   const [projectRead, setProjectRead] = useState<'loading' | 'failed' | 'ready'>('loading');
   const conflictNotice = useRef<HTMLElement>(null);
   const [status, setStatus] = useState('');
 
   const latestLoad = useRef(0);
   const latestProjects = useRef(0);
-  const writtenProjects = useRef(new Map<string, { epoch: number; project: StudioProjectView }>());
+  const revisions = useRef(new Map<string, number>());
   const projectWriteTail = useRef<Promise<unknown>>(Promise.resolve());
   const latestCuriosity = useRef(0);
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
 
+  const invalidate = useCallback(() => {
+    access.current++;
+    latestLoad.current++;
+    latestCuriosity.current++;
+    if (toast.current) dismissUndoToast(toast.current);
+  }, []);
+
+  const denyAccess = useCallback(() => {
+    invalidate();
+    revisions.current.clear();
+    setData({ projects: [], notes: [], echo: null });
+    setEdits(new Map());
+    setTitle(null);
+    setOpenQ('');
+    setVerifying(true);
+    setProjectRead('failed');
+  }, [invalidate]);
+
   const loadCuriosity = useCallback(async (project?: StudioProjectView) => {
     const load = ++latestCuriosity.current;
     const shelf = project ? undefined : await safeApi<Shelf>('/textbooks', {});
+    if (load !== latestCuriosity.current) return;
     const recent = shelf?.pages?.[0] ?? shelf?.legacyNotes?.[0];
     const keywords = project ? [project.title, project.brief.goal].join(',') : recent?.title;
     const query = new URLSearchParams(keywords ? { keywords } : { context: 'recent' });
@@ -176,49 +252,64 @@ export function StudioCritiqueSurface() {
     }));
   }, []);
 
-  const loadAll = useCallback(async () => {
+  const loadAll = useCallback(async function refresh(): Promise<void> {
     const load = ++latestLoad.current;
     setProjectRead('loading');
     const projectsEpoch = latestProjects.current;
     const response = await api<{ projects: StudioProjectView[] }>('/studio-critique/projects', { cache: 'no-store' })
-      .catch(error => {
-        if (error instanceof ApiError && [401, 403].includes(error.status)) return { projects: [] };
-        return null;
-      });
+      .catch(error => error instanceof ApiError && [401, 403].includes(error.status) ? 'denied' as const : null);
     if (load !== latestLoad.current) return;
+    if (response === 'denied') {
+      denyAccess();
+      return;
+    }
     if (!Array.isArray(response?.projects)) {
       setProjectRead('failed');
       void loadCuriosity();
       return;
     }
+    // Re-read across a racing write. A receipt must never fill a missing head.
+    if (projectsEpoch !== latestProjects.current) return refresh();
+    const projects = response.projects;
+    const visible = new Map(projects.map(item => [item.id, item.rev]));
+    if ([...revisions.current.keys()].some(id => !visible.has(id))) invalidate();
+    revisions.current = visible;
     setProjectRead('ready');
-    const merged = response.projects.map(item => {
-      const newer = writtenProjects.current.get(item.id);
-      return newer && newer.epoch > projectsEpoch && newer.project.rev > item.rev ? newer.project : item;
-    });
-    for (const [pid, entry] of writtenProjects.current) {
-      if (entry.epoch > projectsEpoch && !merged.some(item => item.id === pid)) {
-        merged.push(entry.project);
-      }
-    }
-    const visible = new Set(merged.map(item => item.id));
+    setVerifying(false);
     setEdits(prev => new Map([...prev].filter(([id]) => visible.has(id))));
-    setActiveId(id => visible.has(id) ? id : merged[0]?.id ?? '');
-    setData(prev => ({ ...prev, projects: merged }));
-    if (projectsEpoch === latestProjects.current) {
-      const project = merged.find(p => p.id === activeIdRef.current) ?? merged[0];
-      void loadCuriosity(project);
-    }
-  }, [loadCuriosity]);
+    setActiveId(id => visible.has(id) ? id : projects[0]?.id ?? '');
+    setData(prev => ({ ...prev, projects }));
+    void loadCuriosity(projects.find(p => p.id === activeIdRef.current) ?? projects[0]);
+  }, [denyAccess, invalidate, loadCuriosity]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     void loadAll();
-  }, [loadAll]);
+    const revoke = subscribeDeletionWatermark(() => {
+      invalidate();
+      setVerifying(true);
+      setData({ projects: [], notes: [], echo: null });
+      setStatus('');
+    }, true);
+    const unsubscribe = subscribeMaterialAccess(() => void loadAll());
+    return () => {
+      revoke();
+      unsubscribe();
+      invalidate();
+    };
+  }, [invalidate, loadAll]);
+
+  const dirty = edits.size > 0;
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
 
   const active = data.projects.find(p => p.id === activeId) ?? data.projects[0] ?? null;
   const latestDraft = active?.drafts.at(-1) ?? null;
   const edit = active && edits.get(active.id);
-  const draftText = edit?.text ?? '';
+  const draftText = edit?.text ?? latestDraft?.body ?? '';
   const brief = edit?.brief ?? (active?.stage === 'brief');
   const conflict = edit?.conflict;
   const outline = draftText.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
@@ -260,41 +351,51 @@ export function StudioCritiqueSurface() {
   async function postAction(path: string, body: Record<string, unknown>, okMsg: string) {
     // Editor requests carry their original or explicitly reviewed revision through the queue.
     const editId = typeof body.expectedRev === 'number' && typeof body.id === 'string' ? body.id : undefined;
+    const generation = access.current;
+    const obsolete = () => generation !== access.current;
     const run = async () => {
       try {
-        const current = typeof body.id === 'string' ? writtenProjects.current.get(body.id)?.project : undefined;
+        if (obsolete()) return false;
+        const current = typeof body.id === 'string' ? revisions.current.get(body.id) : undefined;
         const expectedRev = body.expectedRev ?? (body.id === active?.id
-          ? Math.max(current?.rev ?? 0, active?.rev ?? 0) : 0);
+          ? Math.max(current ?? 0, active?.rev ?? 0) : 0);
+        const readAtStart = latestLoad.current;
         const result = await api<{ project?: StudioProjectView; undo_token?: string }>(path, {
           method: 'POST', body: expectedRev ? { ...body, expectedRev } : body,
         });
+        if (obsolete()) return false;
         const project = result?.project;
         if (project) {
+          // A new ID can disappear before its first receipt, without shrinking the previous list.
+          if (body.op === 'create' && readAtStart !== latestLoad.current && !revisions.current.has(project.id)) {
+            await loadAll();
+            if (obsolete() || !revisions.current.has(project.id)) return true;
+          }
           const token = result.undo_token;
           const deletionWatermark = observedDeletionWatermark();
-          if (token) showUndoToast({
+          if (token) toast.current = showUndoToast({
             phase: 'success', message: okMsg, undoToken: token, undoLabel: '撤回',
             onUndo: async () => {
+              if (obsolete()) return;
               try {
                 await api(`/commands/${encodeURIComponent(token)}/undo`, { method: 'POST', body: { deletionWatermark } });
-                writtenProjects.current.delete(project.id);
-                if (body.op === 'draft') {
-                  updateEdit(project.id, prev =>
-                    prev?.baseRev === project.rev && prev.text === body.body && !prev.saving && !prev.conflict ? undefined : prev);
-                }
+                if (obsolete()) return;
+                setVerifying(true);
                 showUndoToast({ phase: 'success', message: '已撤回这次修改。', durationMs: 2800 });
                 setStatus('已撤回这次修改。');
                 await loadAll();
               } catch (error) {
+                if (obsolete()) return;
+                if (error instanceof ApiError && [401, 403].includes(error.status)) denyAccess();
                 showUndoToast({ phase: 'error', message: formatLearnerError(error, '作品已有新修改，请刷新后查看。') });
               }
             },
           });
-          const epoch = ++latestProjects.current;
-          writtenProjects.current.set(project.id, { epoch, project });
+          latestProjects.current++;
+          revisions.current.set(project.id, Math.max(revisions.current.get(project.id) ?? 0, project.rev));
           if (editId === project.id) {
-            updateEdit(editId, prev => prev && !prev.brief
-              ? { text: prev.text, brief: false, baseRev: project.rev }
+            updateEdit(editId, prev => prev && !prev.brief && prev.text !== body.body
+              ? { text: prev.text, brief: false, baseRev: project.rev, sourceVersion: project.drafts.at(-1)?.version }
               : undefined);
           }
           if (body.op === 'create') {
@@ -308,10 +409,15 @@ export function StudioCritiqueSurface() {
               : [...prev.projects, project],
           }));
         }
-        setStatus(okMsg);
+        setStatus(project ? '' : okMsg);
         if (!project) await loadAll();
         return true;
       } catch (err) {
+        if (obsolete()) return false;
+        if (err instanceof ApiError && [401, 403].includes(err.status)) {
+          denyAccess();
+          return false;
+        }
         if (err instanceof ApiError && err.status === 409) {
           if (editId && typeof body.expectedRev === 'number') {
             const conflict = { after: body.expectedRev, submitted: draftText };
@@ -345,6 +451,10 @@ export function StudioCritiqueSurface() {
     if (created) setTitle(null);
   }
 
+  if (verifying) return projectRead === 'failed'
+    ? <Button onClick={() => void loadAll()}>重新核实作品访问权限</Button>
+    : <p role="status">正在核实作品访问权限…</p>;
+
   return (
     <section className="sc-root" aria-label="长文打磨与随手灵感">
       <header className="sc-header">
@@ -357,12 +467,15 @@ export function StudioCritiqueSurface() {
           value={tab} onChange={setTab} options={TAB_OPTIONS} />
       </header>
       {status && <Banner tone="info">{status}</Banner>}
+      {dirty && <p className="sc-muted">有 {edits.size} 件作品未提交。切换作品会保留输入，离开工作室、刷新或清除访问权限后会丢失。</p>}
 
       {tab === 'studio' && (
         <div className="sc-grid">
           <SurfaceCard tone="low" className="sc-panel">
             {active && <ConnectedGroup ariaLabel="选择开放作品" size="sm" roving value={active.id}
-              options={data.projects.map(p => ({ value: p.id, label: `${p.title}（${STAGE_LABELS[p.stage]}）`, disabled: creating }))}
+              options={data.projects.map(p => ({
+                value: p.id, label: `${p.title}（${edits.has(p.id) ? '未提交' : STAGE_LABELS[p.stage]}）`, disabled: creating,
+              }))}
               onChange={id => {
                 setActiveId(id);
                 void loadCuriosity(data.projects.find(p => p.id === id));
@@ -412,20 +525,41 @@ export function StudioCritiqueSurface() {
                     先写一行核心论点，再分行写至少两个结构要点。锁定主干后就能提交新稿。
                   </p>
                 )}
+                {latestDraft && (
+                  <DraftHistory key={JSON.stringify(['history', active.id, active.rev])} project={active} blocked={!!edit}
+                    resume={draft => {
+                      if (draft !== latestDraft) {
+                        updateEdit(active.id, prev => prev ?? {
+                          baseRev: active.rev, brief: false, text: draft.body, sourceVersion: draft.version,
+                        });
+                      }
+                      document.getElementById('studio-editor')?.focus();
+                    }} />
+                )}
+                <p className="sc-muted" id="studio-state">
+                  {edit
+                    ? <>{edit.saving ? '提交中' : '未提交'} · 起稿修订 {edit.baseRev}
+                        {edit.sourceVersion !== undefined && ` · 从正文 v${edit.sourceVersion} 接写`}</>
+                    : latestDraft ? `已保存 · 正文 v${latestDraft.version}` : brief ? '填写主干' : '撰写初稿'}
+                  {' · 当前修订 '}{active.rev}
+                </p>
                 {conflict && (
                   <strong role="alert" id="studio-conflict" ref={conflictNotice}>
                     作品已变更，未提交。下方是你的本地稿（起稿修订 {edit.baseRev}），请与远端核对。
                   </strong>
                 )}
                 <PressureEditor key={active.id} scope={active.stage} projectKind={active.kind}
+                  id="studio-editor"
                   className="sc-field"
                   aria-label={brief ? '作品主干' : '作品草稿内容'}
-                  aria-describedby={conflict ? 'studio-conflict' : brief && outline.length < 3 ? 'studio-spine-hint' : undefined}
+                  aria-describedby={conflict ? 'studio-conflict' : brief && outline.length < 3 ? 'studio-spine-hint' : 'studio-state'}
                   rows={5}
                   disabled={brief && edit?.saving}
                   autoComplete="off"
                   value={draftText}
-                  onValue={text => updateEdit(active.id, prev => ({ ...(prev ?? { baseRev: active.rev, brief }), text }))}
+                  onValue={text => updateEdit(active.id, prev => ({
+                    ...(prev ?? { baseRev: active.rev, brief, sourceVersion: latestDraft?.version }), text,
+                  }))}
                   placeholder={brief ? '首行写核心论点，再分行列出至少两个结构要点。' : '在此打磨草稿…'}
                 />
                 {conflict ? (
@@ -441,8 +575,13 @@ export function StudioCritiqueSurface() {
                     )
                 ) : (
                   <div className="sc-row">
-                    <Button variant="filled" size="sm" disabled={edit?.saving || !valid}
+                    <Button variant="filled" size="sm" disabled={!edit || edit.saving || !valid}
                       onClick={() => submitEdit()}>{brief ? '确认并锁定主干' : '提交新稿'}</Button>
+                    {edit && !edit.saving && (
+                      <Button size="sm" variant="text" onClick={() => {
+                        if (window.confirm('放弃这件作品的未提交修改？此操作无法撤销。')) updateEdit(active.id, () => undefined);
+                      }}>放弃本地修改</Button>
+                    )}
                     {active.latestDiff && <span className="sc-muted">{active.latestDiff.summary}</span>}
                   </div>
                 )}
