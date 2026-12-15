@@ -48,6 +48,7 @@ import {
 } from '@mangekyo/module-capture/views/vision-paper-ocr';
 import { proposeBoardLink } from './capture-receipt.ts';
 import { authorizedFetchChannel, RequestError } from './endpoint-kit.ts';
+import { externalSourceReadScope } from './external-source-host.ts';
 import { stableId, storageRead, studioHost } from './identity.ts';
 import {
   completeIntakeWorkCommand, enqueueIntakeWork, openIntakeObjects, readPendingIntakeWork, runPendingIntakeWork,
@@ -328,6 +329,9 @@ export type PaperProcessExtractor = (
 ) => Promise<PaperProcessPage | undefined>;
 export const paperVisionSlot = 'capture.paperReturnProcess';
 export const paperVisionDeriver = 'capture.paperReturnVision';
+const pdfVisionLabel = 'pdf-process-vision-v2';
+const pdfStagePrefix = (scope: unknown) =>
+  k.isRecord(scope) && typeof scope.stagePrefix === 'string' ? scope.stagePrefix : '';
 export type CapturePaperOptions = {
   readonly readPage?: ReturnType<typeof openIntakeObjects>['readPage'];
   readonly resolveVisionConfig?: typeof resolveVisionIntakeConfig;
@@ -340,11 +344,47 @@ type PrintedBasis = {
   readonly facts: readonly k.FactSnapshot[];
 };
 
+// 每次远端核验用独立的收集范围，后续锁内重读只认该次确认过的见证。
+function paperVisionRead<T>(
+  db: Db, learner: k.LearnerId, project: (tx: ReadTransaction, check: k.ExternalSourceCheck) => Promise<T>, signal?: AbortSignal,
+) {
+  let confirmed: ReturnType<typeof externalSourceReadScope> | undefined;
+  return {
+    async confirm() {
+      const scope = externalSourceReadScope(db, learner, { readOnly: true, ...(signal && { signal }) });
+      await scope.read(project);
+      confirmed = scope;
+    },
+    read: (tx: ReadTransaction) => {
+      if (!confirmed) throw new k.ExternalSourceUncheckedError();
+      return project(tx, confirmed.check(tx));
+    },
+  };
+}
+
+// 整页和细读共用凭据时，首次进入传输后即不得因后续失败而释放。
+function paperVisionAttempt(transport: typeof fetch) {
+  let sent = false;
+  const stopped = new AbortController();
+  const send: typeof fetch = (input, init) => {
+    stopped.signal.throwIfAborted();
+    sent = true;
+    return transport(input, init);
+  };
+  return {
+    send, wasSent: () => sent,
+    cancelUnsent() {
+      stopped.abort();
+      return !sent;
+    },
+  };
+}
+
 export function openPaperReturnVision(
   db: k.Db, capture: k.LoadedModule, hooks: k.CommandHooks, options: CapturePaperOptions,
-  openPdf: (tx: ReadTransaction, request: DiagnosticRequest) => Promise<DiagnosticPage>,
+  openPdf: (tx: ReadTransaction, request: DiagnosticRequest, check: k.ExternalSourceCheck) => Promise<DiagnosticPage>,
   publishPdf: (ref: WorkRef, request: DiagnosticRequest, result: DiagnosticResult) => Promise<void>,
-  printedBasis: (tx: k.ReadTransaction, issuanceId: k.FactId, page: number) => Promise<PrintedBasis>,
+  printedBasis: (tx: k.ReadTransaction, issuanceId: k.FactId, page: number, check: k.ExternalSourceCheck) => Promise<PrintedBasis>,
 ) {
   const host = studioHost(db);
   const stale = () => new RequestError(409, '原件、发放依据或识别授权已变化。');
@@ -362,19 +402,19 @@ export function openPaperReturnVision(
 
   async function extract(
     original: Parameters<PaperProcessExtractor>[0], target: VisionTarget, page: number, allowedIndices: readonly number[],
-    authorize: (tx: k.DbTransaction) => Promise<void>, signal?: AbortSignal, send?: typeof fetch,
+    authorize: (tx: k.DbTransaction) => Promise<void>, confirm: () => Promise<void>, signal?: AbortSignal, send?: typeof fetch,
   ) {
     if (digest(original.bytes) !== original.sha256) throw stale();
     const channel = authorizedFetchChannel(host, async tx => {
       await authorize(tx);
       await checkTarget(target, resolveVision);
-    }, signal, send);
+    }, signal, send, confirm);
     return extractProcess(original, {
       page, allowedIndices, visionConfig: target.config, ...channel, decode: paperProcessDecoders,
     });
   }
 
-  async function pageBasis(tx: k.ReadTransaction, id: k.FactId, target: VisionTarget) {
+  async function pageBasis(tx: k.ReadTransaction, id: k.FactId, target: VisionTarget, check: k.ExternalSourceCheck) {
     const read = storageRead(tx);
     const live = await read.fact(id, { mode: 'following' });
     if (live.type !== captureSourceType) throw new RequestError(404, '找不到拍回原件。');
@@ -386,7 +426,7 @@ export function openPaperReturnVision(
     const [authorized] = await k.readFactsWithRevs(tx, { ids: [id], purpose: use });
     if (!authorized) throw new RequestError(403, '原件未授权视觉识别用途。');
     if (authorized.sticky || !live.purpose.every(p => authorized.purpose.includes(p))) throw stale();
-    const printed = await printedBasis(tx, assignment.issuanceId, assignment.page);
+    const printed = await printedBasis(tx, assignment.issuanceId, assignment.page, check);
     const fingerprint = digest(Buffer.from(k.canonicalJsonString([
       live.ref, live.accessEpoch, original.sha256, printed.witness, printed.allowed, routeKey(target),
     ])));
@@ -398,8 +438,22 @@ export function openPaperReturnVision(
       slotType: paperVisionSlot, slotKey, deriver: paperVisionDeriver,
     }, JSON.stringify(scope), { reuseSlot: 'renewScope', pendingState: 'routed_pending' }));
 
-  async function queuePdf(tx: DbTransaction, request: DiagnosticRequest, generation: unknown) {
-    const basis = await openPdf(tx, request);
+  const pendingVerification = 'paper_verification_pending';
+  async function resumeVerification(
+    tx: DbTransaction, job: Awaited<ReturnType<typeof visionWork>>, fingerprint: string,
+  ) {
+    if (job?.state !== 'blocked') return false;
+    const [slot] = await k.listSlotStates(tx, { slotTypes: [paperVisionSlot], slotKey: job.slotKey });
+    if (!k.isRecord(slot?.lastError) || slot.lastError.code !== pendingVerification) return false;
+    if (!job.executionRef || !k.isRecord(job.slotScopeKeys) || typeof job.slotScopeKeys.fingerprint !== 'string') throw stale();
+    if (job.slotScopeKeys.fingerprint !== fingerprint) return false;
+    const ref = { learner: tx.learner, workId: job.id, generation: job.generation, executionRef: job.executionRef };
+    if (!await k.resumeBlockedWork(tx, ref, pendingVerification)) throw stale();
+    return true;
+  }
+
+  async function queuePdf(tx: DbTransaction, request: DiagnosticRequest, generation: unknown, check: k.ExternalSourceCheck) {
+    const basis = await openPdf(tx, request, check);
     if (basis.pdfReturn.diagnostic) return;
     const id = request.sourceId;
     const existing = await visionWork(tx, id);
@@ -420,23 +474,35 @@ export function openPaperReturnVision(
     if (generation !== undefined) throw stale();
     const target = await resolveVision();
     const fingerprint = await pdfFingerprint(tx, basis, target);
-    await enqueue(tx, id, { pdf: request, fingerprint });
+    if (!await resumeVerification(tx, existing, fingerprint)) {
+      if (existing && await k.hasUnsettledSessionEffect(tx, id, pdfVisionLabel))
+        throw new RequestError(409, '这次视觉请求的结果尚未确认。', 'pdf_diagnostic_outcome_unknown');
+      // Keep completed stages across retries only while their authorization and source still match.
+      const stagePrefix = existing && k.isRecord(existing.slotScopeKeys) && existing.slotScopeKeys.fingerprint !== fingerprint
+        ? existing.generation + ':' : pdfStagePrefix(existing?.slotScopeKeys);
+      await enqueue(tx, id, { pdf: request, fingerprint, stagePrefix });
+    }
     return { state: 'pending' as const, generation: (await visionWork(tx, id))!.generation };
   }
 
-  async function executePdf(ref: WorkRef, id: k.FactId, scope: Record<string, unknown>, tick: Tick, signal?: AbortSignal) {
+  async function executePdf(
+    ref: WorkRef, id: k.FactId, scope: Record<string, unknown>, tick: Tick, replayOnly: boolean, signal?: AbortSignal,
+  ) {
     try {
       const request = pdfDiagnosticRequest(scope.pdf);
       if (request.sourceId !== id) throw stale();
       const target = await resolveVision();
-      const open = async (tx: ReadTransaction) => {
+      const page = paperVisionRead(db, host.learner, async (tx, check) => {
         if ((await k.readReadyWork(tx, ref))?.slotKey !== id) throw stale();
-        const basis = await openPdf(tx, request);
+        const basis = await openPdf(tx, request, check);
         if (basis.pdfReturn.diagnostic || await pdfFingerprint(tx, basis, target) !== scope.fingerprint) throw stale();
         if (target) await checkTarget(target, resolveVision);
         return basis;
-      };
-      const result = await diagnosePdfReturnPage(db, open, target, tick, signal ?? new AbortController().signal);
+      }, signal);
+      await page.confirm();
+      const result = await diagnosePdfReturnPage(
+        db, page.read, page.confirm, target, tick, signal ?? new AbortController().signal, replayOnly, pdfStagePrefix(scope),
+      );
       await publishPdf(ref, request, result);
     } catch (error) {
       signal?.throwIfAborted();
@@ -452,36 +518,59 @@ export function openPaperReturnVision(
     }
   }
 
-  async function queuePage(tx: k.DbTransaction, id: k.FactId, config: VisionTarget) {
-    const basis = await pageBasis(tx, id, config);
+  async function queuePage(tx: k.DbTransaction, id: k.FactId, config: VisionTarget, check: k.ExternalSourceCheck) {
+    const basis = await pageBasis(tx, id, config, check);
     const existing = await visionWork(tx, id);
     if (existing?.state === 'ready' && (!k.isRecord(existing.slotScopeKeys) || existing.slotScopeKeys.fingerprint !== basis.fingerprint))
       throw stale();
     if (basis.printed.allowed.length && !basis.env.paperProcess?.length && existing?.state !== 'ready') {
-      if (existing && (await k.readSlotStatus(tx, paperVisionSlot, id))?.lastError?.status === 'unknown')
+      if (existing && ((await k.readSlotStatus(tx, paperVisionSlot, id))?.lastError?.status === 'unknown'
+        || await k.hasUnsettledSessionEffect(tx, id, paperVisionDeriver)))
         throw new RequestError(409, '上次卷面识别发送结果尚未确定，请先核对服务回执。');
-      await enqueue(tx, id, { fingerprint: basis.fingerprint });
+      if (!await resumeVerification(tx, existing, basis.fingerprint)) await enqueue(tx, id, { fingerprint: basis.fingerprint });
     }
     return basis.assignment;
   }
 
-  async function executePageVision(ref: k.WorkRef, terminal: boolean, signal?: AbortSignal) {
+  async function executePageVision(
+    workRef: k.WorkRef, terminal: boolean, signal?: AbortSignal, delivery?: { executionRef: string; attempt: number },
+  ) {
+    const ref = delivery ? { ...workRef, executionRef: delivery.executionRef } : workRef;
     if (ref.learner !== host.learner) return;
     const work = await k.readWork(db, ref);
     if (!work || work.slotType !== paperVisionSlot || work.deriver !== paperVisionDeriver) return;
     const id = k.factId(work.slotKey);
     const job = await host.snapshot(tx => visionWork(tx, id));
     if (!job || job.id !== ref.workId || job.generation !== ref.generation) return;
+    const deferVerification = async (error: RequestError) => {
+      // Only the existing Temporal failure activity retries. Never start a workflow on each outage.
+      if ((delivery?.attempt ?? 3) < 3) throw error;
+      await k.blockRoutedWork(db, ref, pendingVerification, '已保存识别结果，暂时无法核对卷面依据，请稍后重试。');
+    };
     if (k.isRecord(job.slotScopeKeys) && job.slotScopeKeys.pdf) {
-      if (terminal) return void await k.failWork(db, ref);
-      return executePdf(ref, id, job.slotScopeKeys, job.requestedTick, signal);
+      if (terminal) {
+        const receipts = await host.snapshot(tx => k.listEffectRows(tx, {
+          ownerKind: 'session', ownerId: id, label: pdfVisionLabel, state: 'done',
+        }));
+        const prefix = pdfStagePrefix(job.slotScopeKeys);
+        if (!receipts.some(r => r.stepKey.startsWith(prefix) && k.isRecord(r.result) && r.result.kind === 'read'))
+          return void await k.failWork(db, ref);
+      }
+      try {
+        await executePdf(ref, id, job.slotScopeKeys, job.requestedTick, terminal, signal);
+      } catch (error) {
+        if (!terminal || signal?.aborted) throw error;
+        if (error instanceof RequestError && error.status === 503) return deferVerification(error);
+        await k.failWork(db, ref);
+      }
+      return;
     }
     const identity = { ownerKind: 'session' as const, ownerId: id, stepKey: ref.generation, label: paperVisionDeriver };
-    let dispatch: 'unclaimed' | 'local' | 'sent' = 'unclaimed';
-    const wasSent = () => dispatch === 'sent';
+    const attempt = paperVisionAttempt(fetch);
+    let claimed = false;
     const close = (cancel = false) => (cancel ? k.cancelWork : k.failWork)(db, ref, async (tx, tick) => {
       const receipt = await k.readEffectReceipt(tx, identity);
-      if (dispatch !== 'local' && receipt && receipt.state !== 'done') {
+      if ((!claimed || attempt.wasSent()) && receipt && receipt.state !== 'done') {
         await k.markSlotFailed(tx, paperVisionSlot, id, {
           status: 'unknown', code: 'effect_outcome_unknown', reason: '卷面识别发送结果尚未确定。',
         }, tick);
@@ -489,22 +578,28 @@ export function openPaperReturnVision(
     });
     const config = await resolveVision();
     if (!config) return void await close();
-    const current = async (tx: k.ReadTransaction) => {
+    const verified = paperVisionRead(db, host.learner, async (tx, check) => {
       const row = await visionWork(tx, id);
-      if (row?.id !== ref.workId || row.generation !== ref.generation || row.state !== 'ready') throw stale();
-      const page = await pageBasis(tx, id, config);
+      if (row?.id !== ref.workId || row.generation !== ref.generation || row.state !== 'ready'
+        || (delivery && row.executionRef !== delivery.executionRef)) throw stale();
+      const page = await pageBasis(tx, id, config, check);
       if (!k.isRecord(row.slotScopeKeys) || page.fingerprint !== row.slotScopeKeys.fingerprint || page.env.paperProcess?.length) {
         throw stale();
       }
       return page;
-    };
+    }, signal);
+    const current = verified.read;
     const authorize = async (tx: k.ReadTransaction) => {
       await current(tx);
       await checkTarget(config, resolveVision);
     };
     const prior = () => host.snapshot(tx => k.readEffectReceipt(tx, identity));
     try {
-      if (terminal && (await prior())?.state !== 'done') return void await close();
+      if (terminal) {
+        const receipt = await prior();
+        if (receipt?.state !== 'done' || !receipt.result) return void await close();
+      }
+      await verified.confirm();
       const basis = await host.snapshot(async tx => ({ ...await current(tx), gatherTick: await k.readLearnerClock(tx) }));
       const { original, live, assignment, printed, fingerprint } = basis;
       const manifest = k.parseManifest({
@@ -514,26 +609,25 @@ export function openPaperReturnVision(
         })),
       });
       const effect = await k.runEffect(db, {
-        ...identity, learner: ref.learner, input: { fingerprint },
+        ...identity, learner: ref.learner, input: { fingerprint }, cancelUnsent: attempt.cancelUnsent,
       }, async (_, checkDispatch) => {
-        dispatch = 'local';
+        claimed = true;
         const bytes = await (options.readPage ?? openIntakeObjects(db).readPage)(id, 1, original);
         const result = await extract({ ...original, bytes }, config, assignment.page, printed.allowed, async tx => {
           await current(tx);
           await checkDispatch(tx);
-        }, signal, (url, init) => {
-          dispatch = 'sent';
-          return fetch(url, init);
-        });
+        }, verified.confirm, signal, attempt.send);
         // The extractor can return no page even when the network reply was lost.
-        if (!result && wasSent()) throw new Error('卷面识别未收到可验证的结果。');
+        if (!result && attempt.wasSent()) throw new Error('卷面识别未收到可验证的结果。');
         return (result ?? null) as k.Json;
-      }, authorize, { manifest, work: { ...ref, ownerSlot: work } });
+      }, authorize, { manifest, work: { ...workRef, ownerSlot: work } });
       if (effect.kind === 'unknown') {
         const attempt = await prior();
         if (attempt?.state === 'done' || attempt?.state === 'started') throw new Error('卷面识别发送结果尚未确定。');
       }
       if (effect.kind !== 'done' || !effect.result) return void await close();
+      // 先保存可复用的视觉回执。远端暂不可用时仅重试核验和发布。
+      await verified.confirm();
       await host.lockedCommand([capture], hooks, async (tx, handle) => {
         await checkTarget(config, resolveVision);
         const page = await current(tx);
@@ -546,6 +640,10 @@ export function openPaperReturnVision(
         if (receipt.state !== 'done' || !receipt.wrote.some(r => r.id === id) || !await k.finishWork(host.boundDb(tx), ref)) throw stale();
       });
     } catch (error) {
+      if (error instanceof RequestError && error.status === 503) {
+        if (!terminal) throw error;
+        return deferVerification(error);
+      }
       if (error instanceof RequestError || k.isFactUnavailable(error) || error instanceof k.LifecycleError)
         return void await close(true);
       if (terminal) return void await close();
@@ -559,7 +657,10 @@ export function openPaperReturnVision(
       const id = k.factId(sourceId);
       const config = await resolveVision();
       if (!config) throw new RequestError(503, '尚未配置已获授权的视觉识别服务。');
-      const assignment = await host.lockedTx(tx => queuePage(tx, id, config));
+      const assignment = await externalSourceReadScope(db, host.learner).read(
+        (tx, check) => pageBasis(tx, id, config, check),
+        (tx, check) => queuePage(tx, id, config, check),
+      );
       const retryId = assignment.retryId ?? k.factId(stableId('paper-return-retry', assignment.issuanceId, String(assignment.page), id));
       return { sourceId: id, page: assignment.page, retryId, visionStatus: await host.snapshot(tx => visionStatus(tx, id)) };
     },
@@ -718,7 +819,8 @@ const boundedVisionFetch: typeof fetch = (input, init) => {
 };
 
 async function diagnosePdfReturnPage(
-  db: Db, open: (tx: ReadTransaction) => Promise<DiagnosticPage>, target: VisionTarget | null, requested: Tick, signal: AbortSignal,
+  db: Db, open: (tx: ReadTransaction) => Promise<DiagnosticPage>, confirm: () => Promise<void>,
+  target: VisionTarget | null, requested: Tick, signal: AbortSignal, replayOnly: boolean, stagePrefix: string,
 ) {
   const host = studioHost(db);
   const { basis, watermark } = await host.snapshot(async tx => {
@@ -767,7 +869,7 @@ async function diagnosePdfReturnPage(
     if (!target) throw new RequestError(409, '请先在设置中配置视觉模型。');
     // Only explicit new generations may advance past a previously recorded empty reply.
     const receipts = await host.snapshot(tx => k.listEffectRows(tx, {
-      ownerKind: 'session', ownerId: fact.ref.id, label: 'pdf-process-vision-v2', state: 'done',
+      ownerKind: 'session', ownerId: fact.ref.id, label: pdfVisionLabel, state: 'done',
     }));
     const empty = new Set(receipts.filter(row => row.endedTick && BigInt(row.endedTick) < BigInt(requested)
       && k.isRecord(row.result) && row.result.kind === 'empty').map(row => row.stepKey));
@@ -789,15 +891,20 @@ async function diagnosePdfReturnPage(
         redSha256: red ? digest(red) : null, ...(stageHotspots.length ? { strokeHotspots: stageHotspots } : {}),
       } as unknown as k.Json;
       signal.throwIfAborted();
-      let stepKey = baseStep;
+      let stepKey = stagePrefix + baseStep;
       for (let i = 1; i <= empty.size && empty.has(stepKey); i++) {
-        stepKey = stableId('pdf-process-empty-retry', baseStep, String(i));
+        stepKey = stagePrefix + stableId('pdf-process-empty-retry', baseStep, String(i));
       }
+      // Terminal failure handling may publish a saved result, never start another vision stage.
+      if (replayOnly && !receipts.some(r => r.stepKey === stepKey)) {
+        throw new RequestError(409, '本页还有未完成的识别步骤，请重试。');
+      }
+      const attempt = paperVisionAttempt(boundedVisionFetch);
       const effect = await k.runEffect(
         db,
         {
-          learner: host.learner, ownerKind: 'session', ownerId: fact.ref.id, label: 'pdf-process-vision-v2', input,
-          stepKey,
+          learner: host.learner, ownerKind: 'session', ownerId: fact.ref.id, label: pdfVisionLabel, input,
+          stepKey, cancelUnsent: attempt.cancelUnsent,
         },
         async (_id, checkDispatch) => {
           const output = await readPdfProcessVision(image, {
@@ -808,7 +915,7 @@ async function diagnosePdfReturnPage(
             ...authorizedFetchChannel(host, async tx => {
               await checkDispatch(tx);
               await authorize(tx);
-            }, signal, boundedVisionFetch),
+            }, signal, attempt.send, confirm),
           });
           if (output.kind === 'empty') return { kind: 'empty' };
           const { output: rows, usage } = output.result;
@@ -823,7 +930,10 @@ async function diagnosePdfReturnPage(
         authorize,
       );
       if (effect.kind === 'done' && k.isRecord(effect.result)) {
-        if (effect.result.kind === 'read' && 'rows' in effect.result) return readPdfStageReceipt(effect.result.rows, process);
+        if (effect.result.kind === 'read' && 'rows' in effect.result) {
+          await confirm();
+          return readPdfStageReceipt(effect.result.rows, process);
+        }
         if (effect.result.kind === 'empty')
           throw new RequestError(409, '视觉模型返回了空响应。请再次点击「分析本页笔迹」重试。', 'pdf_diagnostic_empty');
       }

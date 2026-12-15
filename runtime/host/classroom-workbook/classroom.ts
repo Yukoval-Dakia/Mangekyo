@@ -12,7 +12,7 @@ import { helpExposureRequest } from '@mangekyo/module-activity/views/help-exposu
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { isInt32Revision, tryOr } from '@mangekyo/module-activity/views/validation';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
-import { resolveLesson, prepareLesson, classroomCommandId } from './classroom-start.ts';
+import { assertCurrentLessonSource, resolveLesson, prepareLesson, classroomCommandId } from './classroom-start.ts';
 import { prepareClassroomHandout, validConceptId, type PreparedClassroomHandout } from '../knowledge/classroom-prep.ts';
 import * as hc from '../core/index.ts';
 import { readClassroomCarePause } from '@mangekyo/module-activity/views/classroom-care-pause';
@@ -218,7 +218,8 @@ export function openClassrooms(
     })({ purpose: hc.purpose, id: classroomCommandId(requestId), type: cls.classroomCommand, input: body }));
 
   const view = async (tx: k.ReadTransaction, id: k.FactId, check: k.ExternalSourceCheck, printing = false) => {
-    const { fact, state, material, generation, adjustmentFailed, carePause, intro } = await readClassroom(tx, id, check);
+    const { fact, state, origin, material, generation, adjustmentFailed, carePause, intro } = await readClassroom(tx, id, check);
+    if (printing) await assertCurrentLessonSource(tx, origin.currentObject);
     const handout = state.handout;
     const exampleContrasts = !printing && !carePause && state.status !== 'archived' && handout
       ? await readExampleContrasts(tx, handout.blocks.flatMap(block =>

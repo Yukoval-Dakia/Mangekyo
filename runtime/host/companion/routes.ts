@@ -22,11 +22,12 @@ function knownMountIds(query: URLSearchParams) {
 }
 
 export type CompanionRouteDeps = {
+  readonly paperRead: Parameters<typeof openMemoryNetwork>[1];
   readonly db: Db; readonly studio: Awaited<ReturnType<typeof openStudio>>;
   readonly workspace: ReturnType<typeof openWorkspaceAccess>; readonly memoryManagement: ReturnType<typeof openMemoryManagement>;
 };
 
-export function createCompanionRoutePack({ db, studio, workspace, memoryManagement }: CompanionRouteDeps): RoutePack {
+export function createCompanionRoutePack({ db, studio, workspace, memoryManagement, paperRead }: CompanionRouteDeps): RoutePack {
   return ({ raw, get, post, put, getOne, putOne, postOne, offline }) => {
     get('/api/workspace/access', (_p, url) => workspace.list(url.searchParams));
     getOne('/api/workspace/records/:ulid/flow', id => workspace.flow(id));
@@ -41,7 +42,7 @@ export function createCompanionRoutePack({ db, studio, workspace, memoryManageme
     postOne('/api/memory/claims/:ulid', (id, input) => memoryManagement.manage(id, input));
     postOne('/api/memory/claims/:ulid/undo', (id, input) => memoryManagement.undo(id, input));
 
-    const memoryNetwork = openMemoryNetwork(db);
+    const memoryNetwork = openMemoryNetwork(db, paperRead);
     get('/api/memory/process-traces', () => memoryNetwork.conceptTraces());
     getOne('/api/memory/process-traces/:ulid', id => memoryNetwork.conceptTraces(id));
     post('/api/memory/preferences', input => memoryNetwork.mutatePreference('declare', input));

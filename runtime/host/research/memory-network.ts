@@ -1,7 +1,7 @@
 import { commandUndoToken, undoLearnerCommand } from '../core/decisions.ts';
 import {
   commandId, factId, mapKernelError, readRecordedCommand,
-  type CommandReceipt, type Db, type DbTransaction, type Json, type ReadTransaction,
+  type CommandReceipt, type Db, type DbTransaction, type ExternalSourceCheck, type Json, type ReadContext, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { readGoal } from '@mangekyo/module-activity/views/learning-overview';
 import { isInt32Revision, isNonEmptyString, isStorable, isUlid } from '@mangekyo/module-activity/views/validation';
@@ -21,6 +21,7 @@ import {
 import { recoveryRhythmCaption } from '@mangekyo/module-learner/views/recovery-rhythm';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { endpointCommand, endpointRequestId, openStudioEndpointHost, requestError } from '../core/endpoint-kit.ts';
+import { externalSourceReadScope } from '../core/external-source-host.ts';
 import { parseRequest, stableId, studioModule } from '../core/identity.ts';
 import { checkDogEarTarget, parseDogEarScope } from '../knowledge/textbook-dog-ears.ts';
 import { readProcessTraces, resolveProcessTrace } from '../knowledge/process-trace.ts';
@@ -229,7 +230,7 @@ async function readMemoryNetwork({
   };
 }
 
-export function openMemoryNetwork(db: Db) {
+export function openMemoryNetwork(db: Db, paperRead?: (tx: ReadTransaction, check: ExternalSourceCheck) => ReadContext) {
   const host = openStudioEndpointHost(db);
   async function preferenceWrite(action: PreferenceAction, input: Record<string, unknown>) {
     const request = endpointRequestId(input);
@@ -258,8 +259,10 @@ export function openMemoryNetwork(db: Db) {
     }
     const modules = [await studioModule('learner')];
     const hooks = createStudioCommandHooks();
-    const send = async (tx?: DbTransaction) => {
-      const anchor = trace && tx ? await resolveProcessTrace(tx, input.processTrace) : undefined;
+    const resolveTrace = (tx: ReadTransaction, check: ExternalSourceCheck) =>
+      resolveProcessTrace(tx, input.processTrace, undefined, undefined, paperRead?.(tx, check));
+    const send = async (tx?: DbTransaction, check?: ExternalSourceCheck) => {
+      const anchor = trace && tx && check ? await resolveTrace(tx, check) : undefined;
       if (trace && !anchor) throw requestError(409, '过程记录已变更或未授权教学，请检查来源后重试。');
       const recorded = tx ? await readRecordedCommand(tx, key) : undefined;
       if (dogEar && tx && !recorded) await checkDogEarTarget(tx, dogEar.data.scope);
@@ -275,7 +278,9 @@ export function openMemoryNetwork(db: Db) {
       return host.boundHandler(modules, hooks, tx)({ id: key, type: preferenceCommands[action], purpose: 'storage', input: body as Json });
     };
     const locked = action === 'declare' && (dogEar || typeof input.research !== 'boolean');
-    const receipt = locked ? await host.lockedTx(send) : await send();
+    const receipt = trace
+      ? await externalSourceReadScope(db, host.learner).read(resolveTrace, send)
+      : locked ? await host.lockedTx(send) : await send();
     const ref = receipt.wrote[0] ?? { id, rev: 0 };
     return entryId || trace || dogEar
       ? { ref, undo_token: receipt.commandId }
@@ -283,8 +288,8 @@ export function openMemoryNetwork(db: Db) {
   }
   return {
     readNetwork: readMemoryNetwork,
-    conceptTraces: (id?: string) => host.snapshot(async tx =>
-      (await readProcessTraces(tx))
+    conceptTraces: (id?: string) => host.readGuarded(async (tx, check) =>
+      (await readProcessTraces(tx, undefined, false, paperRead?.(tx, check)))
         .filter(a => id ? a.conceptIds.includes(factId(id)) : !a.conceptIds.length).map(a => a.summary)),
 
     mutatePreference: async (action: PreferenceAction, input: Record<string, unknown>) => {

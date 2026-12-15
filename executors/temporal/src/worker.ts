@@ -61,6 +61,12 @@ export async function activateLocalDeployment(
 // The lease signal is the work abort source: heartbeat-timeout cancellation only reaches an activity
 // through heartbeats, so the stall watchdog's local abort frees a stuck turn before the server retry.
 export const workCancellationSignal = () => activeActivitySignal() ?? Context.current().cancellationSignal;
+// Both work workflows validate the execution reference against the workflow ID.
+export function currentWorkDelivery() {
+  const { workflowExecution, attempt } = Context.current().info;
+  if (!workflowExecution) throw new Error('Work activity requires a workflow execution');
+  return { executionRef: workflowExecution.workflowId, attempt };
+}
 export type ExecuteWork = (executionRef: string) => Promise<unknown>;
 
 async function runOpaqueActivity(

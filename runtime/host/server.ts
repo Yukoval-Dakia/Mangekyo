@@ -15,7 +15,7 @@ import {
   startOrWakeFacultyOrchestrator, withActivityProgressPulse,
 } from '@mangekyo/temporal';
 import { runManagedTemporalWorkerLoop, type ManagedWorkerLane } from '@mangekyo/temporal/worker-loop';
-import { workCancellationSignal, type WorkFailureCause } from '@mangekyo/temporal/worker';
+import { currentWorkDelivery, workCancellationSignal, type WorkFailureCause } from '@mangekyo/temporal/worker';
 import { createPgDb } from '@mangekyo/kernel/host-api';
 import {
   attachPgNotificationListener, ensureDatabaseSchema, ExternalSourceTemporaryError,
@@ -454,7 +454,7 @@ async function runWorkerLoop(signal: AbortSignal) {
     if (!work || [confirmedTeachingMethod, learningToolsMethod].includes(work.deriver)) return;
     const slotHandlers: Record<string, () => Promise<unknown>> = {
       [cloudIntakeSlot]: () => pulse(() => cloudIntake.execute(ref, terminal)),
-      [paperVisionSlot]: () => pulse(sig => capturePapers.executePageVision(ref, terminal, sig)),
+      [paperVisionSlot]: () => pulse(sig => capturePapers.executePageVision(ref, terminal, sig, currentWorkDelivery())),
       [visionIntakeSlot]: () => pulse(sig => visionIntake.execute(ref, terminal, sig)),
       [workbookAssessmentSlot]: () => pulse(() => workbookAssessment.execute(ref, terminal)),
       [workbookRubricAssessmentSlot]: () => pulse(() => workbook.executeLegacyRubricWork(ref, terminal)),
@@ -510,7 +510,7 @@ async function runWorkerLoop(signal: AbortSignal) {
       ? [capLane('ocr-v1', cloudIntakeRoute.deriver, 'user-async', (ref, terminal) => pulse(() => cloudIntake.execute(ref, terminal)))]
       : []),
     capLane('paper-return-vision-v1', paperVisionDeriver, 'user-async',
-      (ref, terminal) => pulse(sig => capturePapers.executePageVision(ref, terminal, sig))),
+      (ref, terminal) => pulse(sig => capturePapers.executePageVision(ref, terminal, sig, currentWorkDelivery()))),
     capLane('vision-ocr-v1', visionIntakeRoute.deriver, 'user-async',
       (ref, terminal) => pulse(sig => visionIntake.execute(ref, terminal, sig))),
   ];

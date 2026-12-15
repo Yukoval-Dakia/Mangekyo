@@ -17,8 +17,10 @@ type LocalAttempt = Readonly<{ scope: string; number: number }>;
 
 export type EffectRequest = Readonly<{
   learner: string; ownerKind: 'derivation' | 'session'; ownerId: string; stepKey: string; label: string;
-  // Session endpoints only. Never infer replay safety from a missing response.
+  // Reclaim by attempt number is only for session endpoints.
   localAttempt?: LocalAttempt;
+  // Atomically stop future sends and certify that this invocation never entered the transport.
+  cancelUnsent?: () => boolean;
   cancellation?: Readonly<{ signal: AbortSignal; safeToRelease: () => boolean }>;
   input: Json; payloadWork?: WorkRef; status?: Readonly<{ expiresAtMs: number; data: JsonObject }>;
 }>;
@@ -101,6 +103,14 @@ function effectInputMetadata(input: Json): JsonObject | null {
   for (const key of ['provider', 'model'] as const) if (typeof source[key] === 'string' && source[key]) metadata[key] = source[key];
   return Object.keys(metadata).length ? metadata : null;
 }
+// Check the entire operation before changing step identities, including any erased payloads.
+export async function hasUnsettledSessionEffect(tx: ReadTransaction, ownerId: string, label: string) {
+  const match = "learner_id=$1 AND owner_kind='session' AND owner_id=$2 AND label=$3";
+  return !!await queryOne(tx, `SELECT 1 FROM effects WHERE ${match} AND state<>'done'
+    UNION ALL SELECT 1 FROM erased_effect_receipts WHERE ${match} AND settlement='unknown' LIMIT 1`,
+  [tx.learner, ownerId, label]);
+}
+
 export async function effectBudgetUsage(tx: ReadTransaction) {
   const row = await queryOne<{ settled: string; held: string }>(tx, `SELECT COALESCE(sum(actual_usd_micros),0)::text AS settled,
     COALESCE(sum(reserved_usd_micros) FILTER (WHERE actual_usd_micros IS NULL),0)::text AS held
@@ -304,10 +314,12 @@ export async function runEffect(
     invoked = { value: canonicalizeJson(await invoke(reservation.providerEffectId, checkDispatch)) };
   } catch (error) {
     // Cancellation may also invalidate authorize(). Release only this attempt, without publishing any result.
-    if (endpoint && request.cancellation?.signal.aborted && request.cancellation.safeToRelease()) {
+    const unsent = (endpoint || (ownerKind === 'session' && !budget && !work && !!basis?.work))
+      && request.cancelUnsent?.() === true;
+    if (unsent || (endpoint && request.cancellation?.signal.aborted && request.cancellation.safeToRelease())) {
       await db.tx({ learner }, tx => tx.withLearnerWrite(() => tx.query(
         `DELETE FROM effects WHERE ${BY_IDENTITY} AND state='started' AND started_tick=$6 AND provider_effect_id=$7
-          AND result IS NULL AND ${MAY_SETTLE}`, [...identity, reservation.tick, reservation.providerEffectId],
+          AND result IS NULL AND ($8 OR ${MAY_SETTLE})`, [...identity, reservation.tick, reservation.providerEffectId, unsent],
       )));
       throw error;
     }

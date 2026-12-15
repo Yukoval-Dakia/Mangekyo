@@ -59,7 +59,7 @@ export { createSseWriter } from './realtime-stream.ts';
 export { ensureLearningRetrieval } from './retrieval-learning.ts';
 export { applyKernelSchema, workerStorage } from './schema.ts';
 export {
-  effectBudgetUsage, EffectIdentityMismatch, expireResearchAnalysis, readActiveEffectStatus, recordLocalRead
+  effectBudgetUsage, EffectIdentityMismatch, expireResearchAnalysis, hasUnsettledSessionEffect, readActiveEffectStatus, recordLocalRead
 } from './work/effects.ts';
 export { newUlid } from './work/identity.ts';
 export {
@@ -69,6 +69,7 @@ export {
 } from './work/index.ts';
 export { readLocalReceiptBases } from './work/local-read-basis.ts';
 export { bindSessionPayloadSources, bindWorkPayload, resolveWorkPublication } from './work/payload.ts';
+export { resumeBlockedWork } from './work/demand.ts';
 export { reconcileRoutedWork } from './work/route-recovery.ts';
 export { type SessionErasure } from './work/session-erasure.ts';
 export { readActiveTodos } from './work/todo-reads.ts';

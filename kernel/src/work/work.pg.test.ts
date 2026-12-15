@@ -1,13 +1,14 @@
 import { testDatabaseUrl, withLearnerDatabase } from '../../test/learner-database.ts';
 import { aroundEach, describe, expect, it, vi } from 'vitest';
-import { effectBudgetUsage, EffectBudgetExceeded, EffectIdentityMismatch } from './effects.ts';
+import { effectBudgetUsage, EffectBudgetExceeded, EffectIdentityMismatch, hasUnsettledSessionEffect } from './effects.ts';
 import type { Db, DbTransaction } from '../db/types.ts';
 import { factId, learnerId, type Tick } from '../declarations/ids.ts';
 import type { Json } from '../declarations/types.ts';
 import { gatherSnapshot } from '../derivations/gather.ts';
 import { applyKernelSchema, kernelSchemaStatements, workerStorage } from '../schema.ts';
+import { resumeBlockedWork } from './demand.ts';
 import { newUlid } from './identity.ts';
-import { acknowledgeStartedWork, cancelWork, finishWork, relayPending, requestWork, runEffect } from './index.ts';
+import { acknowledgeStartedWork, blockRoutedWork, cancelWork, finishWork, relayPending, requestWork, runEffect } from './index.ts';
 
 const learner = learnerId('01KFS4AAA00000000000000000');
 const legacyWorkSchema = async (db: Db) => {
@@ -126,6 +127,18 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
     ).rejects.toMatchObject({ errors: [{ message: 'response lost after Activity' }] });
     expect([await relayPending(db, start), accept.mock.calls.length]).toEqual([0, 1]);
 
+    const routed = await write((tx, tick) => requestWork(tx, tick, req, 'routed_pending'));
+    const lane = { deriver: req.deriver };
+    await relayPending(db, async (_, intent) => {
+      expect(await acknowledgeStartedWork(db, intent, lane)).toEqual(routed);
+      const original = { ...routed, executionRef: intent };
+      await blockRoutedWork(db, original, 'pending_check', 'retry');
+      expect(await db.tx({ learner }, tx => resumeBlockedWork(tx, original, 'pending_check'))).toBe(true);
+      expect(await blockRoutedWork(db, original, 'pending_check', 'late failure')).toBe(false);
+      expect(await acknowledgeStartedWork(db, intent, lane)).toBeNull();
+    }, lane);
+    expect(await relayPending(db, async ref => { expect(ref).toEqual(routed); }, lane)).toBe(1);
+
     const id = factId(newUlid());
     await write(async (tx, tick) => {
       await tx.insert('facts', { learner_id: learner, id, type: 'test.answer', current_rev: 1, created_tick: tick, changed_tick: tick });
@@ -147,6 +160,15 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
       return { kind: 'input', data: null, effects: [] };
     });
     const eReq = { learner, ownerKind: 'session' as const, ownerId: id, stepKey: 'grade', label: 'model', input: {} };
+    const pending = () => db.snapshot({ learner }, tx => hasUnsettledSessionEffect(tx, id, eReq.label));
+    const interrupt = (unsent: boolean) => runEffect(db, { ...eReq, stepKey: 'probe', cancelUnsent: () => unsent }, async (_, check) => {
+      await db.tx({ learner }, check);
+      throw Error('interrupted');
+    });
+    await expect(interrupt(true)).rejects.toThrow('interrupted');
+    expect(await pending()).toBe(false);
+    expect((await interrupt(false)).kind).toBe('unknown');
+    expect(await pending()).toBe(true);
     const send = vi.fn(async () => {
       await write((tx, tick) =>
         tx.insert('erasure_requests', {
