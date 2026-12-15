@@ -278,7 +278,7 @@ export async function runCompanionAgent(
       },
       transformStreamText: v => cleanReply(stripPendingCiteTail(v)),
       onModelAccepted(ctx, state) {
-        options.noteDelivery?.accept(ctx, state.archivedResults);
+        options.noteDelivery?.remember(ctx, state);
         if (!confirmDelivery) return;
         for (const m of ctx) {
           if (m.role !== 'tool') continue;
@@ -343,11 +343,16 @@ export async function runCompanionAgent(
         },
       },
     };
-    if (!options.interaction) return (await runAgent(spec, messages, runOptions)).output;
+    if (!options.interaction) {
+      const result = await runAgent(spec, messages, runOptions);
+      options.noteDelivery?.finish(result.state);
+      return result.output;
+    }
     const outcome = await runAgent(spec, messages, {
       ...runOptions, checkpointStore: options.interaction.store, maxSuspensions: 2,
     });
     if (outcome.kind === 'suspended') throw new InteractionSuspended();
+    options.noteDelivery?.finish(outcome.result.state);
     return outcome.result.output;
   } catch (error) {
     if (error instanceof InteractionSuspended) throw error;
@@ -630,7 +635,10 @@ export async function executeCompanionTurn<
     readonly citations: readonly string[];
     readonly deliveries: readonly SavedDelivery[];
   }) | undefined;
+  const jitSlots = jit?.context.slots;
+  const noteDelivery = selectedNoteDelivery(jitSlots?.anchor, jitSlots?.bridge?.note);
   type SuspendedTurnState = {
+    readonly noteMessages?: readonly number[];
     readonly memory?: unknown;
     readonly directive?: StandingDirectiveDraft;
     readonly feynman?: FeynmanTurnMeta;
@@ -644,8 +652,10 @@ export async function executeCompanionTurn<
   const applyTurnState = (saved: unknown) => {
     if (!saved || typeof saved !== 'object') return;
     const {
-      memory, directive, feynman: savedFeynman, workspace: savedWorkspace, learningTools: savedTools, citations, deliveries,
+      memory, directive, feynman: savedFeynman, workspace: savedWorkspace, learningTools: savedTools,
+      citations, deliveries, noteMessages,
     } = saved as SuspendedTurnState;
+    noteDelivery?.restore(noteMessages);
     if (memory !== undefined) turnMemory?.restore?.(memory);
     if (directive) standingDirectiveDraft = directive;
     if (savedFeynman) feynman = savedFeynman;
@@ -658,6 +668,7 @@ export async function executeCompanionTurn<
     }
   };
   const captureTurnState = (): SuspendedTurnState | undefined => {
+    const noteMessages = noteDelivery?.snapshot();
     const memory = turnMemory?.used() ? turnMemory.snapshot?.() : undefined;
     const savedWorkspace = workspace?.snapshot?.();
     const savedTools = toolsV1?.snapshot?.();
@@ -666,9 +677,10 @@ export async function executeCompanionTurn<
     const deliveries = agent?.deliveries.length ? agent.deliveries : restoredDeliveries.length ? restoredDeliveries : undefined;
     if (
       memory === undefined && !standingDirectiveDraft && !feynman && savedWorkspace === undefined &&
-      savedTools === undefined && !citations && !deliveries
+      savedTools === undefined && !citations && !deliveries && !noteMessages
     ) return undefined;
     return {
+      ...(noteMessages && { noteMessages }),
       ...(memory !== undefined && { memory }),
       ...(standingDirectiveDraft && { directive: standingDirectiveDraft }),
       ...(feynman && { feynman }),
@@ -683,8 +695,6 @@ export async function executeCompanionTurn<
     interaction.bindState?.(captureTurnState);
   }
   const publishedFormalArtifact = workspace?.publishedFormalArtifact();
-  const jitSlots = jit?.context.slots;
-  const noteDelivery = selectedNoteDelivery(jitSlots?.anchor, jitSlots?.bridge?.note);
   // Hold selected-note replies until evidence and authorization have been checked at publication.
   const suppressDelta = Boolean(
     jitSlots?.anchor?.noteRead ||

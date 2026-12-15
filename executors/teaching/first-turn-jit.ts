@@ -187,25 +187,48 @@ export function selectedNoteDelivery(anchor: FirstTurnJitSlots['anchor'], note?:
     record(archive.output, start, end);
   }
 
-  function accept(messages: readonly AgentTurnMessage[], results: AgentTurnState['archivedResults']) {
-    for (const m of messages) {
-      if (m.role !== 'tool' || m.is_error || !['open_learning', 'read_workspace', 'open_tool_result'].includes(m.name ?? '')) continue;
+  // The checkpoint already owns the append-only journal and its archives.
+  // Persist only positions actually sent, never a second copy of the note.
+  const positions = new Set<number>();
+  const tools = new Set(['open_learning', 'read_workspace', 'open_tool_result']);
+  let journal: AgentTurnState | undefined;
+  function remember(context: readonly AgentTurnMessage[], state: AgentTurnState) {
+    for (const m of context) {
+      if (m.role !== 'tool' || m.is_error || !tools.has(m.name ?? '')) continue;
+      const index = state.messages.findIndex(entry => entry.role === 'tool' && !entry.is_error &&
+        entry.tool_call_id === m.tool_call_id && entry.name === m.name && entry.content === m.content);
+      if (index >= 0) positions.add(index);
+    }
+  }
+  function restore(saved: unknown) {
+    if (!Array.isArray(saved)) return;
+    for (const index of saved) {
+      if (Number.isSafeInteger(index) && index >= 0) positions.add(index);
+    }
+  }
+  function replay(state: AgentTurnState) {
+    for (const [index, m] of state.messages.entries()) {
+      if (m.role !== 'tool' || m.is_error || !tools.has(m.name ?? '')) continue;
       try {
         const value = JSON.parse(m.content);
         if (m.name === 'open_tool_result') {
+          if (!positions.has(index)) continue;
           const archive = archives.get(value.handle);
           if (archive && archive.output.slice(value.start, value.end) === value.text)
             recordRange(archive, value.start, value.end);
         } else if (value.archived && value.tool === m.name) {
-          const output = results?.[value.handle]?.value;
+          const output = state.archivedResults?.[value.handle]?.value;
           if (!output) continue;
           const archive = archives.get(value.handle) ?? { output, ranges: [] };
           if (archive.output !== output) continue;
           archives.set(value.handle, archive);
+          // A compacted header can still identify a later page. It does
+          // not establish that the preview itself reached the model.
+          if (!positions.has(index)) continue;
           const { head, tail } = value.preview ?? {};
           if (head && output.startsWith(head)) recordRange(archive, 0, head.length);
           if (tail && output.endsWith(tail)) recordRange(archive, output.length - tail.length, output.length);
-        } else record(m.content, 0, m.content.length);
+        } else if (positions.has(index)) record(m.content, 0, m.content.length);
       } catch {
         // A compacted tool message is not proof of delivery.
       }
@@ -213,6 +236,7 @@ export function selectedNoteDelivery(anchor: FirstTurnJitSlots['anchor'], note?:
   }
 
   function reads() {
+    if (journal) replay(journal);
     const fragments: string[] = [];
     let end = -1;
     for (const [offset, char] of [...seen].sort(([a], [b]) => a - b)) {
@@ -237,7 +261,11 @@ export function selectedNoteDelivery(anchor: FirstTurnJitSlots['anchor'], note?:
     }
     return previews;
   }
-  return { accept, reads, receipts, id: ref };
+  return {
+    id: ref, remember, restore, reads, receipts,
+    snapshot: () => positions.size ? [...positions] : undefined,
+    finish(state: AgentTurnState) { journal = state; },
+  };
 }
 
 export function selectedNoteReply(
