@@ -40,11 +40,17 @@ const relativeTime = new RegExp(`(?:再?过${duration.source}|${duration.source}
 const later = /稍[后等]|之后|改天|晚点|回头|等会儿?|等下|待会儿?|马上|等等(?=给你|发题)/u;
 const hasDate = (text: string) => calendarTime.test(text) || relativeTime.test(text) || later.test(text);
 const practiceObject = /(?<![问主话标课议专命])题(?!卡)|练习|复测|测验|训练|复习|变式|再练|换参/u;
-const planTarget = /(?<!实验|项目|旅行|生产|研究)计划|日程|课表|待办|(?:明早|明天|明日)的?锁定?/u;
 const planEdit = /修改|调整|更改|更新|改写|改[到为成]|覆盖|取消|撤销|解锁|锁定|移除|删[除掉去]?|清[空除掉]|解除|[去撤]掉|写好|[加排放移转调写][入进到至]|列入|纳入|新增|添加/u;
 const planOperation = new RegExp(`(?:${planEdit.source}|改(?!善|变|进)|(?<![参增])加(?!强|速|减))`, 'u');
+// A qualified plan must refer to the learner's schedule. A bare 计划 can
+// also be the direct object of an edit, unlike 解题计划 or 证明计划.
+const planQualifier = /学习|练习|复习|复测|训练|备考|预习|课程|每日|今日|今天|原有|当前|锁定/u;
+const planTarget = new RegExp(
+  `日程|课表|待办|(?:明早|明天|明日)的?锁定?|(?:^|[把将往在向原]|你的|(?:${planQualifier.source}|${calendarTime.source})的?)计划`, 'u',
+);
 const planWrite = new RegExp(
-  `${planOperation.source}.{0,16}(?:${planTarget.source})|(?:${planTarget.source}).{0,12}${planOperation.source}`, 'u',
+  `${planOperation.source}(?:[好过到]?了?计划|.{0,16}(?:${planTarget.source}))` +
+  `|(?:${planTarget.source}).{0,12}${planOperation.source}`, 'u',
 );
 const planCompleted = new RegExp(
   `(?:已|刚刚|成功|被).{0,16}${planOperation.source}|${planOperation.source}(?:了|好|过|完成|成功|.{1,16}了[。!,;]?$)`, 'u',
