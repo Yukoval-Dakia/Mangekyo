@@ -295,10 +295,12 @@
     transition: background-color var(--dur-effects-fast) var(--motion-effects-fast),
       border-color var(--dur-effects-fast) var(--motion-effects-fast);
   }
-  .wbv2-choice:hover:not(:disabled) { background: var(--surface-container-low); border-color: var(--primary); }
+  .wbv2-choice > input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--primary); align-self: center; }
+  .wbv2-choice:focus-within { outline: 2px solid var(--primary); outline-offset: 2px; }
+  .wbv2-choice:hover:not(:has(:disabled)) { background: var(--surface-container-low); border-color: var(--primary); }
   .wbv2-choice[data-selected] { background: var(--secondary-container); border-color: var(--primary); color: var(--on-secondary-container);
     }
-  .wbv2-choice:disabled { opacity: 0.55; cursor: default; }
+  .wbv2-choice:has(:disabled) { cursor: default; }
   .wbv2-choice-key {
     flex: none; min-width: 24px; height: 24px; border-radius: var(--shape-full); display: inline-flex; align-items: center;
     justify-content: center; font-size: 13px; font-weight: 700; background: var(--surface-container); color: var(--on-surface-variant);

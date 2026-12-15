@@ -227,6 +227,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 相似度 | `kernel/src/bus.ts` | 统一用 `cosineSimilarity`，业务层保留模型匹配、缺测和分值范围语义 | |
 | 记录流 | `modules/learner/views/{record-flow,record-flow-mistakes,question-selection}.ts`、`runtime/host/core/record-flow.ts` | 一次投影裁剪同伴视角、索引题目与题族首次接触、还原旧暂缓概念 | |
 | 题库概念关联 | `modules/content/views/knowledge-edge.ts`、`kernel/src/commands/fact-collection.ts`、`runtime/host/core/record-flow.ts`、`runtime/host/companion/workspace-access.ts`、`runtime/host/knowledge/{iqdb-read,iqdb,learner-context}.ts` | 题库列表、工作区摘要和详情、命题与出卷候选按请求用途核验考查边、两端、来源及暂缓状态。仅题目端可凭连续的纯授权修订证明沿用原关联 | 评分合同提示不能替代考查边。保留原始见证和独立出卷资格校验 |
+| 拍卷所选微卷 | `modules/capture/views/intake-question-cards.ts`、`modules/content/views/intake-question-bank.ts`、`runtime/host/core/intake.ts`、`runtime/host/classroom-workbook/{intake-questions,routes}.ts`、`modules/activity/views/{captured-paper-grade,workbook-bank,concept-evidence}.ts`、`surfaces/web/src/workbook-v2/FocusedQuestionCard.tsx` | 发卷事务按原件、题卡、小题和入库版本核验题源，复用题库考查边并冻结依据。错答和订正按当前用途复核。单选、多选按明确题型和可区分的选项展示 | 未核验题保留练习，不从 OCR 标签认领概念。选项不提供判分依据，原答与批注不能代替确认答案，旧卷不追补 |
 | 保持预测 | `modules/activity/views/learner-radar-support.ts`、`runtime/host/knowledge/learner-radar.ts` | 装配预测与对账依据，外发前逐项复验 | |
 | 干预回放 | `modules/learner/views/{intervention-lift,retention-replay}.ts` | 干预窗口与独立回放样本选择 | |
 | 检索存储 | `kernel/src/{commands/fact-queries,retrieval-store,work/work-queries}.ts` | 类型化查询与检索存储，`countStorageOnlyFacts` 仅返回排除暂停带入的记录后的份数，不返回标识或正文 | 禁止内核外裸 SQL 或模块回调袋 |

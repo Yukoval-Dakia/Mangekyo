@@ -1,3 +1,4 @@
+import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import { createRequire } from 'node:module';
 import { aroundAll, describe, expect, it } from 'vitest';
 import { factId } from '../../../../kernel/src/declarations/ids.ts';
@@ -406,6 +407,40 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     expect((await form('link-ordinary', 'save_only', '复盘')).response.status).toBe(409);
     await checkSource(ordinary.receipt.id, ['storage', 'teaching']);
     expect(await state()).toEqual({ ...before, revisions: before.revisions + 2 });
+  });
+
+  it('拍卷选择与判分分离，只有同源且仍可核验的题卡携带概念', async () => {
+    const [activity, content, companion] = await loadStudioTestModules('activity', 'content', 'companion');
+    const workbook = openWorkbook(db, activity);
+    const { receipt } = await capture('intake-choice');
+    const options = [{ label: 'A', text: '甲' }, { label: 'B', text: '乙' }];
+    const row = { ...ocr.questions[0], questionType: 'single_choice', options, conceptTags: ['甲'],
+      studentAnswer: { status: 'present', text: 'A' }, redInk: { verdict: 'wrong', correction: 'A', marks: [], score: null } };
+    await openVisionIntakeWork(db, intake, {
+      resolveVisionConfig: () => ({ baseUrl: modelOrigin, model: 'vision-strong' }),
+      fetch: async () => Response.json({ choices: [{ message: { content: JSON.stringify({ ...ocr, questions: [row] }) } }] }),
+    }).execute(await workFor());
+    const sheet = await intake.metadata(receipt.id);
+    const { draftId, stem } = sheet.drafts!.questions[0]!;
+    const issue = async (requestId: string) => {
+      const r = await intake.confirmDrafts(sheet.id, { mode: 'workbook', requestId, items: [draftId] }, workbook);
+      if (r.kind !== 'workbook') throw Error();
+      return (await workbook.get(r.paperId)).questions[0]!;
+    };
+    const direct = await issue('direct-choice');
+    expect(direct).toMatchObject({ kind: 'rubric', choice: { multiple: false, options } });
+    expect(direct.conceptIds).toBeUndefined();
+    const saved = await intake.confirmDrafts(sheet.id, {
+      mode: 'bank', requestId: 'add-choice', confirmedByLearner: true, expectedMaterialRev: sheet.materialRev,
+      expectedIntakeRev: sheet.revision, linkConcepts: true, purpose: 'teaching',
+      items: [{ title: '选择', draftId, stem, options, confirmedAnswer: 'B', conceptTags: ['微卷已核'] }],
+    });
+    if (saved.kind !== 'bank') throw Error();
+    expect(await issue('saved-choice')).toMatchObject({ kind: 'exact', conceptIds: saved.conceptIds,
+      sourceQuestionRef: { id: saved.questionIds[0], rev: 1 } });
+    await studioTestCommands(db, [content, companion], 'choice', 'storage').send('companion.setMemoryHold', 'hold',
+      { target: saved.conceptIds[0], held: true });
+    expect((await issue('held-choice')).conceptIds).toBeUndefined();
   });
 
   it('确认入库的考查边只跨纯授权修订，暂缓或改题后不复用', async () => {

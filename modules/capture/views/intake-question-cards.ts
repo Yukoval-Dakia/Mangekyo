@@ -24,12 +24,12 @@ type IntakeWorkbookQuestionOverride = {
 };
 export type IntakeWorkbookSelection = { readonly title?: string; readonly items: readonly (string | IntakeWorkbookQuestionOverride)[] };
 export type IntakeWorkbookDiagram = { readonly draftId: string; readonly source: FactRevisionBasis; readonly diagramCropRef: DiagramCropRef };
+export type IntakeChoice = { readonly multiple: boolean; readonly options: readonly StructuredPaperOption[] };
 type IntakeWorkbookDraftQuestion = { readonly sharedMaterials?: readonly JsonObject[]; readonly intakeDiagram?: IntakeWorkbookDiagram } & (
   | { readonly kind: 'numeric'; readonly prompt: string; readonly answer: number; readonly tolerance: number; readonly unit: string | null; readonly explanation: string | null }
   | { readonly kind: 'exact'; readonly prompt: string; readonly answers: string[]; readonly selfCheck: boolean; readonly explanation: string | null }
   | { readonly kind: 'rubric'; readonly prompt: string; readonly rubric: string; readonly rubricVersion: 'rubric-v1'; readonly explanation: string | null });
 
-const objectiveKinds = new Set<StructuredPaperQuestionType>(['single_choice', 'multiple_choice', 'fill_blank']);
 const overrideKeys = ['draftId', 'stem', 'options', 'confirmedAnswer', 'numericTolerance', 'numericUnit', 'rubric', 'explanation'] as const;
 
 export function intakeWorkbookDiagram(value: unknown): IntakeWorkbookDiagram {
@@ -133,7 +133,7 @@ function parseOverride(value: unknown): IntakeWorkbookQuestionOverride {
   });
 }
 
-const optionLines = (options: readonly StructuredPaperOption[]) => options.map(o => `${o.label || '•'}. ${o.text}`).join('\n');
+const optionLines = (options: readonly StructuredPaperOption[]) => options.map(o => o.label ? `${o.label}. ${o.text}` : `- ${o.text}`).join('\n');
 
 function prompt(stem: string, options: readonly StructuredPaperOption[]): string {
   const value = options.length > 0 ? `${stem}\n${optionLines(options)}` : stem;
@@ -143,18 +143,39 @@ function prompt(stem: string, options: readonly StructuredPaperOption[]): string
   return value;
 }
 
-function answerText(value: string, options: readonly StructuredPaperOption[]): string {
-  const compactText = value.replaceAll(/\s+/g, '').toUpperCase();
-  const labels = options.map(option => option.label.replaceAll(/\s+/g, '').toUpperCase()).filter(Boolean);
-  const matchingText = options.find(option => option.text === value)?.label;
-  if (matchingText) return matchingText.toUpperCase();
-  if (labels.length > 0 && [...compactText].every(ch => labels.includes(ch))) return compactText;
-  const grouped = value.split(/[,，、\s]+/).filter(Boolean).map(part => part.toUpperCase());
-  if (grouped.length > 1 && grouped.every(part => labels.includes(part))) return grouped.join('');
-  return value.trim();
+function distinctChoices(multiple: boolean, options: readonly StructuredPaperOption[]): IntakeChoice | null {
+  if (options.length < 2 || options.length > 60) return null;
+  const labels = options.map(o => o.label.normalize('NFKC').trim().toUpperCase());
+  const texts = options.map(o => o.text.normalize('NFKC').trim());
+  if (labels.some(l => !l || l.length > 40 || /[,，、\s]/u.test(l)) || texts.some(t => !t) ||
+      texts.some((text, index) => labels.some((label, i) => i !== index && label === text.toUpperCase())) ||
+      new Set(labels).size !== options.length || new Set(texts).size !== options.length) return null;
+  return { multiple, options: options.map((option, index) => ({ label: labels[index]!, text: option.text })) };
 }
 
-function sourceExplanation(question: IntakeQuestionCard, override: IntakeWorkbookQuestionOverride, selfCheckCorrection: string | null): string | null {
+export function intakeChoice(value: unknown): IntakeChoice | null {
+  if (value === null) return null;
+  const row = captureRecord(value, '选择题选项无效。');
+  if (typeof row.multiple === 'boolean' && Array.isArray(row.options)) {
+    const choice = distinctChoices(row.multiple, row.options.map(parseOption));
+    if (choice) return choice;
+  }
+  throw new Error('选择题选项无效。');
+}
+
+export function choiceAnswer(choice: IntakeChoice, raw: string) {
+  const value = raw.normalize('NFKC').trim();
+  const items = choice.options.filter(o => o.label === value.toUpperCase() || o.text.normalize('NFKC').trim() === value);
+  if (items.length) return items.length === 1 ? items[0]!.label : undefined;
+  if (!choice.multiple) return;
+  const tokens = value.toUpperCase().split(/[,，、\s]+/u);
+  const labels = tokens.length === 1 && choice.options.every(o => o.label.length === 1) ? [...tokens[0]!] : tokens;
+  const matched = choice.options.filter(o => labels.includes(o.label));
+  if (matched.length && matched.length === labels.length) return matched.map(o => o.label).join(', ');
+  return;
+}
+
+function sourceExplanation(question: IntakeQuestionCard, override: IntakeWorkbookQuestionOverride): string | null {
   if (override.explanation !== undefined) return override.explanation;
   const red = question.redPenMark;
   const answer = question.studentAnswer.status === 'present'
@@ -165,47 +186,42 @@ function sourceExplanation(question: IntakeQuestionCard, override: IntakeWorkboo
     red.verdict !== 'none' ? `红笔批改：${red.verdict}${red.score ? `（${red.score}）` : ''}${red.marks.length ? `；标记：${red.marks.join('、')}` : ''}。` : null,
     red.correction !== null ? `红笔订正：${red.correction}。` : null,
     question.unclearNotice !== null ? `模糊提醒：${question.unclearNotice}。` : null,
-    selfCheckCorrection !== null ? '参考原卷红笔订正暂填自检答案，请核对标准答案。' : null,
   ].filter(Boolean);
   return parts.join('').slice(0, 4_000).toWellFormed() || null;
 }
 
-function defaultRubric(question: IntakeQuestionCard, override: IntakeWorkbookQuestionOverride): string {
-  if (override.rubric !== undefined) return override.rubric;
-  const parts = [
-    '本题来自拍卷原件，尚未提供标准答案。请独立重做后对照原卷、红笔批注或课堂讲解自查关键步骤与结论。',
-    question.redPenMark.marks.length > 0 ? `红笔批注：${question.redPenMark.marks.join('；')}。` : null,
-    question.redPenMark.correction !== null ? `红笔订正：${question.redPenMark.correction}。` : null,
-    question.unclearNotice !== null ? `模糊提醒：${question.unclearNotice}。` : null,
-  ].filter(Boolean);
-  return parts.join('').slice(0, 8_000).toWellFormed();
-}
-
-function questionDraft(question: IntakeQuestionCard, override: IntakeWorkbookQuestionOverride): IntakeWorkbookDraftQuestion {
+function questionDraft(
+  question: IntakeQuestionCard, override: IntakeWorkbookQuestionOverride, choice: IntakeChoice | null,
+): IntakeWorkbookDraftQuestion {
   const fullPrompt = prompt(override.stem ?? question.stem, override.options ?? question.options);
+  const explanation = sourceExplanation(question, override);
   const confirmed = override.confirmedAnswer;
-  if (typeof confirmed === 'number') {
+  if (typeof confirmed === 'number' && !choice) {
     if (!Number.isFinite(confirmed)) throw new Error('标准数值答案无效。');
     const tolerance = override.numericTolerance ?? 0;
     if (!Number.isFinite(tolerance) || tolerance < 0) throw new Error('数值容差不能小于零。');
-    return { kind: 'numeric', prompt: fullPrompt, answer: confirmed === 0 ? 0 : confirmed, tolerance, unit: override.numericUnit ?? null, explanation: sourceExplanation(question, override, null) };
+    return {
+      kind: 'numeric', prompt: fullPrompt, answer: confirmed === 0 ? 0 : confirmed,
+      tolerance, unit: override.numericUnit ?? null, explanation,
+    };
   }
-  if (typeof confirmed === 'string') {
-    const answer = answerText(storedText(confirmed, '标准答案', 500), override.options ?? question.options);
-    if (answer.length === 0 || answer.length > 500) throw new Error('标准答案长度无效。');
-    return { kind: 'exact', prompt: fullPrompt, answers: [answer], selfCheck: false, explanation: sourceExplanation(question, override, null) };
+  if (typeof confirmed === 'string' || (choice && typeof confirmed === 'number')) {
+    const text = storedText(String(confirmed), '标准答案', 500);
+    const answer = choice ? choiceAnswer(choice, text) : text;
+    if (!answer || answer.length > 500) throw new Error('请核对标准答案与选项。');
+    return { kind: 'exact', prompt: fullPrompt, answers: [answer], selfCheck: false, explanation };
   }
   if (confirmed !== undefined && confirmed !== null) throw new Error('标准答案格式无效。');
-  const correction = override.rubric === undefined && objectiveKinds.has(question.kind) ? question.redPenMark.correction : null;
-  if (correction && correction.length <= 500) {
-    return { kind: 'exact', prompt: fullPrompt, answers: [correction], selfCheck: true, explanation: sourceExplanation(question, override, correction) };
-  }
-  return { kind: 'rubric', prompt: fullPrompt, rubric: defaultRubric(question, override), rubricVersion: 'rubric-v1', explanation: sourceExplanation(question, override, null) };
+  const rubric = override.rubric ?? '本题尚无确认的标准答案，请独立重做并自查关键步骤与结论。';
+  return { kind: 'rubric', prompt: fullPrompt, rubric, rubricVersion: 'rubric-v1', explanation };
 }
 
 function selectedQuestionDrafts(
   card: IntakeQuestionCard, override: IntakeWorkbookQuestionOverride, source?: JsonObject, intakeDiagram?: IntakeWorkbookDiagram,
-): IntakeWorkbookDraftQuestion[] {
+) {
+  const options = override.options ?? card.options;
+  const original = (override.stem ?? card.stem) === card.stem && options.length === card.options.length &&
+    options.every((o, i) => o.label === card.options[i]!.label && o.text === card.options[i]!.text);
   const shared = card.sharedMaterial;
   const parentStem = card.parts?.length
     ? [override.stem ?? card.stem, optionLines(override.options ?? card.options)].filter(Boolean).join('\n') : undefined;
@@ -214,10 +230,16 @@ function selectedQuestionDrafts(
     blockId: 'shared-stem', title: shared?.title ?? '共用材料', source,
     pieces: [{ blockId: card.parts?.length ? card.draftId : shared?.id ?? card.draftId, text: sharedText }],
   }] : undefined;
-  const withContext = (part: IntakeQuestionCard, edits: IntakeWorkbookQuestionOverride): IntakeWorkbookDraftQuestion => {
+  const withContext = (part: IntakeQuestionCard, edits: IntakeWorkbookQuestionOverride, partId?: string) => {
     const stem = edits.stem ?? part.stem;
-    const draft = questionDraft(part, { ...edits, stem: sharedText && !materials ? `${sharedText}\n\n${stem}` : stem });
-    return { ...draft, ...compact({ sharedMaterials: materials, intakeDiagram }) };
+    const choice = part.kind === 'single_choice' || part.kind === 'multiple_choice'
+      ? distinctChoices(part.kind === 'multiple_choice', edits.options ?? part.options) : null;
+    const draft = questionDraft(part, { ...edits, stem: sharedText && !materials ? `${sharedText}\n\n${stem}` : stem }, choice);
+    const allowReference = override.confirmedAnswer === undefined && override.rubric === undefined;
+    return {
+      ...draft, choice, original, draftId: card.draftId, allowReference,
+      ...compact({ partId, sharedMaterials: materials, intakeDiagram }),
+    };
   };
   if (!card.parts?.length) return [withContext(card, override)];
   if (override.confirmedAnswer != null) throw new Error('组合题的每个小题需要各自的答案。');
@@ -225,7 +247,7 @@ function selectedQuestionDrafts(
     ...card, number: `${card.number} ${part.label}`, stem: `${part.label} ${part.prompt}`, options: [], kind: 'short_answer',
     studentAnswer: part.studentAnswer ?? { status: 'absent', text: null },
     redPenMark: part.redInk ?? { verdict: 'none', marks: [], correction: null, score: null },
-  }, compact({ draftId: card.draftId, rubric: override.rubric })));
+  }, compact({ draftId: card.draftId, rubric: override.rubric }), part.partId));
 }
 
 export function buildWorkbookDraftFromIntakeSelection(

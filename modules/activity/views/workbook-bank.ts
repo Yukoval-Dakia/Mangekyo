@@ -120,6 +120,10 @@ export async function readFrozenWorkbookBank(
   };
   for (const question of paper.questions) {
     if (question.kind !== 'bank') {
+      for (const w of question.intakeBasis ?? []) {
+        const source = await tracked.fact(w.id, { mode: 'pinned', rev: w.rev });
+        if (source.type !== w.type) throw new WorkbookSourceMismatch('拍卷题项的依据不可用。');
+      }
       if (question.intakeDiagram && (!paper.materialId || !(await readIntakeWorkbookDiagram(tracked, factId(paper.materialId), question.intakeDiagram)))) {
         throw new WorkbookSourceMismatch('原卷题图来源当前不可读取。');
       }

@@ -1,7 +1,7 @@
 import {
   factId, isJson, type FactId, type FactRevisionBasis, type FactSnapshot, type Json, type JsonObject, type ReadContext, type Revision,
 } from '@mangekyo/kernel';
-import type { IntakeWorkbookDiagram } from '@mangekyo/module-capture/views/intake-question-cards';
+import type { IntakeChoice, IntakeWorkbookDiagram } from '@mangekyo/module-capture/views/intake-question-cards';
 import type { TextbookBasis } from '@mangekyo/module-content/views/asset-contract';
 import { numericAnswerRational } from '@mangekyo/module-content/views/parse';
 import type { QuestionTopologyInput } from '@mangekyo/module-content/views/question-release';
@@ -54,6 +54,7 @@ type WorkbookQuestionCore = {
   sharedMaterials?: readonly JsonObject[]; conceptIds?: readonly FactId[];
 };
 export type InlineWorkbookQuestionCore = WorkbookQuestionCore & {
+  choice?: IntakeChoice | null; intakeBasis?: readonly TextbookBasis[];
   diagramOverlay?: WorkbookDiagramOverlay; intakeDiagram?: IntakeWorkbookDiagram;
 };
 export type WorkbookRubricQuestion = InlineWorkbookQuestionCore & { kind: 'rubric'; rubric: string; rubricVersion: string };
@@ -109,7 +110,7 @@ export type WorkbookAttemptRequest = WorkbookAttemptShared & {
   }[];
 };
 type InlineQuestionView = Pick<
-  InlineWorkbookQuestionCore, 'id' | 'prompt' | 'sourceQuestionRef' | 'sharedMaterials' | 'diagramOverlay' | 'conceptIds'
+  InlineWorkbookQuestionCore, 'id' | 'prompt' | 'sourceQuestionRef' | 'sharedMaterials' | 'diagramOverlay' | 'conceptIds' | 'choice'
 > & { readonly blocks?: readonly JsonObject[] };
 export type WorkbookQuestionView =
   | (InlineQuestionView & { kind: 'numeric'; unit: string | null })

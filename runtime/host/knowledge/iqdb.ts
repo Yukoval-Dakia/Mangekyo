@@ -79,7 +79,7 @@ import { listStoredQuestionIds } from '@mangekyo/module-content/views/question-b
 import { inspectQuestion, questionBankSnapshot } from './iqdb-read.ts';
 import { loadAuthoringBasis } from './learner-context.ts';
 
-export { inspectQuestion, readCurrentQuestionVerification } from './iqdb-read.ts';
+export { inspectQuestion, questionBankSnapshot, readCurrentQuestionVerification } from './iqdb-read.ts';
 
 const PROPOSAL_LABEL = 'iqdb-proposal';
 const NON_BASIS_SOURCES = new Set([

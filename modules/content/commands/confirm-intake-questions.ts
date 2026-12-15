@@ -5,10 +5,10 @@ import { intakeAnswerReference, intakeAnswerReferenceId, intakeAnswerReferenceTy
 import {
   assetType, confirmIntakeQuestionsCommand, intakeConceptScope, IntakeQuestionConfirmConflict,
   intakeQuestionConceptEdgeId, intakeQuestionFullPrompt, intakeQuestionId, materialType, parseConfirmIntakeQuestions,
-  resolveIntakeConceptEntity,
+  intakePartEdgeId, intakeSharedId, resolveIntakeConceptEntity,
 } from '../views/intake-question-bank.ts';
 import { knowledgeEdgeType, parseKnowledgeEdge, sourceUse, type KnowledgeSourceUse } from '../views/knowledge-edge.ts';
-import { contentStableId, knowledgeName, knowledgeNameId, knowledgeNameType, normalizeKnowledgeName } from '../views/knowledge-entity.ts';
+import { knowledgeName, knowledgeNameId, knowledgeNameType, normalizeKnowledgeName } from '../views/knowledge-entity.ts';
 import { findFact, hasPurpose, isPlainObject, jsonDeepEqual, sourceUseOf } from '../views/parse.ts';
 import { intakeDiagramAnchors, intakeDiagramSourceType } from '../views/question-public-capture.ts';
 import { createQuestionWrites, writeQuestion } from './question/writes.ts';
@@ -116,7 +116,7 @@ export default defineCommand({
     });
 
     const edge = async (kind: 'targets_concept' | 'part_of', from: KnowledgeSourceUse, to: KnowledgeSourceUse, order?: number) => {
-      const id = kind === 'targets_concept' ? await intakeQuestionConceptEdgeId(from.id, to.id) : await contentStableId(knowledgeEdgeType, kind, from.id, to.id);
+      const id = kind === 'targets_concept' ? await intakeQuestionConceptEdgeId(from.id, to.id) : await intakePartEdgeId(from.id, to.id);
       if (seenEdges.has(id)) return;
       const existing = await find(id);
       if (existing) {
@@ -145,7 +145,7 @@ export default defineCommand({
         continue;
       }
       const shared = item.sharedMaterial;
-      const parentId = item.parts?.length ? id : await contentStableId('content.intakeSharedMaterial', input.materialId, String(material.ref.rev), shared!.text);
+      const parentId = item.parts?.length ? id : await intakeSharedId(input.materialId, material.ref.rev, shared!.text);
       const stem = stemAsset(shared?.title ?? item.title, item.parts?.length ? [shared?.text, fullPrompt].filter(Boolean).join('\n\n') : shared!.text);
       const parent = await save(parentId, item.parts?.length ? withDiagram(stem, item.draftId) : stem, false, undefined, true);
       for (const [index, part] of (item.parts ?? [undefined]).entries()) {

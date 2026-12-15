@@ -6,7 +6,6 @@ import { inspectTeachingBankQuestion, type QuestionRef } from '@mangekyo/module-
 import { addSetValue } from '@mangekyo/module-content/views/content-guard';
 import { conceptLinksFromSnap } from '@mangekyo/module-content/views/knowledge-edge';
 import { questionVerificationDeriver, questionVerificationType } from '@mangekyo/module-content/views/question-verification';
-import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { purpose, storageRead, teachingRead } from '../core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot, type RecordFlowOptions } from '../core/record-flow.ts';
 import { listMemoryHolds } from './memory-holds.ts';
@@ -39,12 +38,13 @@ export async function questionBankSnapshot(
 ) {
   const held = holds ?? await listMemoryHolds(tx);
   const flow = await loadAuthorizedRecordFlowSnapshot(tx, { ...options, excludedIds: held, questionLinkHolds: held });
-  return { ...flow, conceptsFor: questionConceptIndex(flow.snap) };
+  const links = conceptLinksFromSnap(flow.snap);
+  return { ...flow, held, links, conceptsFor: questionConceptIndex(links) };
 }
 
 // 评分合同的 kcLinks 没有版次和授权见证，不能恢复已失效的考查边。
-function questionConceptIndex(snap: FlowGraphSnapshot) {
+function questionConceptIndex(links: ReturnType<typeof conceptLinksFromSnap>) {
   const linked = new Map<string, Set<string>>();
-  for (const { questionId, conceptId } of conceptLinksFromSnap(snap)) addSetValue(linked, questionId, conceptId);
+  for (const { questionId, conceptId } of links) addSetValue(linked, questionId, conceptId);
   return (id: string) => [...(linked.get(id) ?? [])];
 }

@@ -1,4 +1,4 @@
-import { isFactUnavailable, readable, type FactId, type ReadContext } from '@mangekyo/kernel';
+import { isFactUnavailable, readable, type FactId, type Revision, type ReadContext } from '@mangekyo/kernel';
 import { intakeDocument, intakeFactType, materialType } from '@mangekyo/module-capture/views/intake-document';
 import { assessPaperProcess, wisePaperFeedback, type PaperProcessAssessment } from '@mangekyo/module-capture/views/paper-process-assessment';
 import { AssetBasisError, assetType, checkQuestionTeachingSources, questionAsset, questionPrompt, type QuestionAsset } from '@mangekyo/module-content/views/asset-contract';
@@ -47,13 +47,17 @@ function paperSubmission(release: AssessmentRelease, submissionRef: Ref, raw: st
   return assessmentSubmission({ releaseRef, submissionRef, answers: [answer] }, release);
 }
 
-async function confirmedAnswer(read: ReadContext, materialId: FactId, { id, rev }: Ref, asset: QuestionAsset, row: Question) {
+export async function confirmedAnswer(
+  read: ReadContext, materialId: FactId, { id, rev }: Ref, asset: QuestionAsset, row: Question,
+  sameQuestion?: (from: Revision) => Promise<boolean>,
+) {
   if (!['single_choice', 'fill_blank', 'short_answer', 'calculation'].includes(row.questionType)) return;
   const reference = await readable(() => read.fact(intakeAnswerReferenceId(id), { mode: 'following' }));
   if (reference?.type !== intakeAnswerReferenceType) return;
   const pinned = intakeAnswerReference(reference.value);
   const expected = choice(row, pinned.answer);
-  if (pinned.materialId !== materialId || pinned.questionId !== id || pinned.questionRev !== rev || expected === null) return;
+  if (pinned.materialId !== materialId || pinned.questionId !== id || expected === null ||
+      (pinned.questionRev !== rev && !await sameQuestion?.(pinned.questionRev))) return;
   return catchUnavailable(async () => {
     const { state } = await readQuestionState(read, id);
     if (state.arithmeticPractice || state.restrictions.some(i => i.scope === 'all' || i.scope === 'assessment')) return;
