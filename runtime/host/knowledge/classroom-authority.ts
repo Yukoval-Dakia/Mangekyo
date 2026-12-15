@@ -66,13 +66,15 @@ export async function authorizedOrigin(tx: k.ReadTransaction, state: cls.Classro
   if (!origin.classroom || (!archived && !(await hc.workspaceGrantChecker(tx)(origin)))) throw unavailable();
   for (const plan of state.plans)
     if ((await authorizedReply(tx, plan.turnId, check, plan.derivationId, archived)).status !== 'ready') throw unavailable();
-  if (state.plans.length || !origin.currentObject || !origin.workspaceRevision || !origin.providerId || !origin.protocol) return origin;
+  if (!origin.currentObject) return { origin };
+  if (!origin.workspaceRevision || !origin.providerId || !origin.protocol) throw unavailable();
   try {
     const recipient = hc.externalSourceRecipient(hc.modelRecipientId(origin, origin.workspaceRevision));
     const opened = await readCurrentLearningObject(tx, origin.currentObject, recipient);
     if (!opened || opened.basisDigest !== origin.currentObject.basisDigest) throw unavailable();
     await hc.externalSourceSendBasis(tx, opened.basis, recipient, check);
-    return origin;
+    const { title, content, truncated } = opened.view;
+    return { origin, material: { title, content, truncated, rev: origin.currentObject.rev } };
   } catch (error) {
     if (k.isExternalSourceUnconfirmed(error)) throw new hc.RequestError(503, '暂时无法核对课堂依据。');
     if (k.isFactUnavailable(error)) throw unavailable();

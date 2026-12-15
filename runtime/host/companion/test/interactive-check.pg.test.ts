@@ -1,8 +1,9 @@
+import { openClassrooms } from '../../classroom-workbook/classroom.ts';
 import { expect, vi } from 'vitest';
 import { acknowledgeStartedWork, relayPending, type WorkDeliveryLane } from '../../../../kernel/src/work/index.ts';
 import { createToolResultArchive } from '@mangekyo/executor-agent-platform';
 import { currentPrompt, learnerInteraction } from '../interactions.ts';
-import { blockWorkForSlot, createAgentCheckpointStore, readLearnerClock, requestWork, type Db } from '@mangekyo/kernel/host-api';
+import { openDurableJobs, blockWorkForSlot, createAgentCheckpointStore, readLearnerClock, requestWork, type Db } from '@mangekyo/kernel/host-api';
 import { responseFrame, sseResponse, toolCall } from '../../../../executors/teaching/test/chat.ts';
 import { confirmedTeachingMethod, learningToolsMethod, slotType, stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
@@ -673,4 +674,49 @@ studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径
     { selected: [{ id: 'd', text: 'v={{k}}' }] },
     { selected: [{ id: 'n', text: ':note[提示]' }] },
   ]);
+});
+
+studioPgTest('MAN-424 同一原件与学法在直开、后台交付和撤权后保持一致', async db => {
+  const body = '试车记录。\n第二段：12 m/s，4 秒刹停。';
+  const seen: Record<string, unknown>[] = [];
+  await using interaction = await openInteraction(db, (_, __, messages) => {
+    const text = String(messages.find(m => m.role === 'user')!.content);
+    const input = JSON.parse(text.slice(text.indexOf('{')));
+    seen.push(input);
+    return JSON.stringify({ blocks: [
+      { kind: 'explanation', title: '条件', markdown: input.currentLearningObject?.content ?? '20 m/s' },
+      { kind: 'question', title: '自拟例', snapshot: { kind: 'short-answer', prompt: '改成 8 秒呢？' } },
+    ] });
+  }, true);
+  const { send } = studioTestCommands(db, [interaction.activity], 'man424', 'teaching');
+  const id = stableId('man424-page');
+  await send('activity.saveWorkspaceEntry', 'page', {
+    id, entry: { kind: 'page', title: '记录', body, tags: [], links: [] }, basis: [],
+  });
+  const rooms = openClassrooms(db, interaction.activity, createStudioCommandHooks());
+  const prep = { requestId: 'queued-424', topic: '第二段', minutes: 10, currentObject: { id, kind: 'page', rev: 1 }, route: interaction.route,
+    studyMethodTemplateId: 'worked_faded_independent', studyMethodTemplateVersion: 1 };
+  const direct = await rooms.start({ ...prep, requestId: 'direct-424' });
+  const jobs = openDurableJobs(db, { learner: studioLearner, handlers: { classroom_prep: { run: rooms.runPreparation } } });
+  const queued = await rooms.prep(prep, jobs);
+  if (queued.mode !== 'queued') throw new Error();
+  await jobs.cancel(queued.job.id);
+  const retry = { ...prep, retryOf: queued.job.id };
+  await expect(rooms.prep({ ...retry, studyMethodTemplateId: 'teach_companion_transfer' }, jobs)).rejects.toMatchObject({ status: 409 });
+  const next = await rooms.prep(retry, jobs);
+  if (next.mode !== 'queued') throw new Error();
+  const done = await jobs.executeJob(next.job.id);
+  expect(done).toMatchObject({ status: 'done', result: { handoutReady: true } });
+  expect(JSON.stringify([queued.job.input, done?.result])).not.toContain('12 m/s');
+  const room = await rooms.prepInBackground(next.job.input);
+  expect(room.material).toMatchObject({ rev: 1, content: expect.stringContaining(body) });
+  expect(room.handout?.blocks[0]).toMatchObject({ markdown: room.material!.content });
+  expect(room.studyMethodPlan?.steps).toEqual(direct.studyMethodPlan!.steps);
+  expect(seen).toHaveLength(2);
+  for (const request of seen) expect(request).toMatchObject({
+    currentLearningObject: { content: room.material!.content }, studySteps: direct.studyMethodPlan!.steps.map(s => s.title),
+  });
+  await mutateFactAccess(db, id, { purpose: ['storage'], bumpEpoch: true });
+  await expect(rooms.get(room.id)).rejects.toMatchObject({ status: 404 });
+  jobs.stop();
 });

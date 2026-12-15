@@ -234,6 +234,13 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
         </div>
       </nav>
 
+      {room.material && (
+        <details key={room.id} className="classroom-material">
+          <summary>核对随课原文 · {room.material.title} · 第 {room.material.rev} 版</summary>
+          <p>下方是本版材料{room.material.truncated ? '的开头节选' : ''}。讲义中的改编题和自拟例仅供练习。</p>
+          <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{room.material.content}</div>
+        </details>
+      )}
       {room.handoutDegraded && (
         <Banner tone="info" action={canRetry && (
           <Button variant="tonal" size="sm" loading={retrying} disabled={retrying || hasDraft || !!busyBlockId || archiving}

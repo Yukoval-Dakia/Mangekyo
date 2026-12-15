@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { readExampleContrasts } from '../knowledge/example-contrast.ts';
 import { readCuriosity } from '../knowledge/curiosity.ts';
 import { withTurnHints } from '../core/dialogue-pacing.ts';
@@ -11,7 +12,7 @@ import { helpExposureRequest } from '@mangekyo/module-activity/views/help-exposu
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { isInt32Revision, tryOr } from '@mangekyo/module-activity/views/validation';
 import type { LoadedModule } from '@mangekyo/kernel/host-api';
-import { classroomStartRoute, classroomStudyPlan, prepareDirectLesson, classroomCommandId } from './classroom-start.ts';
+import { resolveLesson, prepareLesson, classroomCommandId } from './classroom-start.ts';
 import { prepareClassroomHandout, type PreparedClassroomHandout } from '../knowledge/classroom-prep.ts';
 import * as hc from '../core/index.ts';
 import { readClassroomCarePause } from '@mangekyo/module-activity/views/classroom-care-pause';
@@ -28,6 +29,19 @@ const classroomId = (session: string) => k.factId(k.stableId('classroom', sessio
 const classroomSession = (request: string) => k.factId(k.stableId('classroom-session', request));
 const prepAttempt = (request: string, retryOf?: string) =>
   retryOf ? k.stableId('classroom-prep-retry', request, retryOf) : request;
+
+function rejectUntrustedLesson(raw: Record<string, unknown>) {
+  if (raw.currentLearningObject !== undefined || raw.studySteps !== undefined || raw.studyMethodPlan !== undefined
+    || (raw.blocks !== undefined && (raw.currentObject || raw.studyMethodTemplateId))) {
+    throw new hc.RequestError(400, '请仅提交随课材料和学法的引用。');
+  }
+}
+
+function samePrep(previous: Record<string, unknown>, next: Record<string, unknown>) {
+  return ['topic', 'minutes', 'rationale', 'conceptId', 'blocks', 'currentObject', 'studyMethodTemplateId',
+    'studyMethodTemplateVersion', 'route', 'binding', 'backgroundCruise', 'budgetUsd', 'sources']
+    .every(key => isDeepStrictEqual(previous[key], next[key]));
+}
 
 const ensureHandout = (state: cls.Classroom) =>
   state.handout ?? ho.buildFallbackHandout(state.topic, state.steps.map(step => step.title), state.studyMethodPlan);
@@ -150,7 +164,7 @@ async function resolvePendingPlan(tx: k.ReadTransaction, state: cls.Classroom, c
 
 async function readClassroom(tx: k.ReadTransaction, id: k.FactId, check: k.ExternalSourceCheck) {
   const fact = await resolveClassroom(tx, id);
-  const origin = await authorizedOrigin(tx, fact.value, check);
+  const { origin, material } = await authorizedOrigin(tx, fact.value, check);
   const intro = clsView.isIntroLesson(fact.value) && (await clsView.day1Classrooms(tx)).includes(fact.ref.id);
   const plan = await resolvePendingPlan(tx, fact.value, check, intro);
   let state: cls.Classroom = plan.state;
@@ -161,7 +175,7 @@ async function readClassroom(tx: k.ReadTransaction, id: k.FactId, check: k.Exter
   const step = active?.turnId && !state.handout ? await authorizedReply(tx, active.turnId, check) : undefined;
   const carePause = Boolean(plan.carePause || (step?.status === 'ready' && step.carePause) || pauseRow?.any || topicCrisis);
   const generation = plan.startCrisis || (state.handout && !state.pending) ? ('ready' as const) : (plan.generation ?? step?.status);
-  return { fact, state, origin, generation, intro, adjustmentFailed: plan.adjustmentFailed ?? false, carePause };
+  return { fact, state, origin, material, generation, intro, adjustmentFailed: plan.adjustmentFailed ?? false, carePause };
 }
 type LoadedClassroom = Awaited<ReturnType<typeof readClassroom>>;
 
@@ -198,7 +212,7 @@ export function openClassrooms(
     })({ purpose: hc.purpose, id: classroomCommandId(requestId), type: cls.classroomCommand, input: body }));
 
   const view = async (tx: k.ReadTransaction, id: k.FactId, check: k.ExternalSourceCheck, printing = false) => {
-    const { fact, state, generation, adjustmentFailed, carePause, intro } = await readClassroom(tx, id, check);
+    const { fact, state, material, generation, adjustmentFailed, carePause, intro } = await readClassroom(tx, id, check);
     const handout = state.handout;
     const exampleContrasts = !printing && !carePause && state.status !== 'archived' && handout
       ? await readExampleContrasts(tx, handout.blocks.flatMap(block =>
@@ -210,6 +224,7 @@ export function openClassrooms(
     ])).echo;
     return {
       ...(printing ? {} : { curiosityEcho }),
+      ...(!printing && !carePause && material && { material }),
       ...(exampleContrasts && { exampleContrasts }),
       id: fact.ref.id, rev: fact.ref.rev, ...(state.version === 2 ? { version: 2 as const } : {}),
       ...(intro ? { isDay1FirstLesson: true as const } : {}),
@@ -315,38 +330,99 @@ export function openClassrooms(
     return readView(id);
   }
 
-  const committedPrep = (request: string) => handleErrors(() => readScope(true, async (tx, check) => {
-    const command = await k.readRecordedCommand(tx, classroomCommandId(request));
-    if (!command) return;
-    const input = asRecord(asRecord(command.input).input);
-    if (command.state !== 'done' || input.op !== 'prep') throw unavailable();
-    return view(tx, classroomId(classroomSession(request)), check);
-  }));
+  const committedPrep = (request: string, expected?: { binding?: string; topic: string }) =>
+    handleErrors(() => readScope(true, async (tx, check) => {
+      const command = await k.readRecordedCommand(tx, classroomCommandId(request));
+      if (!command) return;
+      const input = asRecord(asRecord(command.input).input);
+      if (command.state !== 'done' || input.op !== 'prep') throw unavailable();
+      if (expected && (input.binding !== expected.binding || input.topic !== expected.topic)) throw conflict('备课请求不一致。');
+      return view(tx, classroomId(classroomSession(request)), check);
+    }));
+
+  const prepareJob = async (raw: Record<string, unknown>, jobs?: k.DurableJobManager) => {
+    const start = hc.parseRequest(() => cls.classroomStart(raw), '备课参数无效。');
+    const route = hc.parseRequest(() => cls.classroomRoute(raw.route), '模型配置无效。');
+    const retryOf = raw.retryOf === undefined ? undefined : hc.clientRequest(raw.retryOf);
+    const root = hc.clientRequest(raw.prepRequestId ?? raw.requestId);
+    const requestId = prepAttempt(root, retryOf);
+    const bound = !!(start.currentObject || start.studyMethodTemplateId || route);
+    rejectUntrustedLesson(raw);
+    if (requestId !== raw.requestId
+      || (raw.blocks !== undefined && (bound || raw.backgroundCruise))
+      || (bound && raw.backgroundCruise)) throw conflict('请仅提交随课材料和学法的引用。');
+    const binding = bound ? await host.lockedTx(async tx =>
+      (await resolveLesson(tx, classroomSession(root), start, route)).binding) : undefined;
+    if (raw.binding !== undefined && raw.binding !== binding) throw conflict('备课依据已变更。');
+    const input = {
+      ...start, requestId, prepRequestId: root, ...(retryOf && { retryOf }), ...(route && { route }), ...(binding && { binding }),
+      ...(typeof raw.conceptId === 'string' && { conceptId: raw.conceptId }),
+      ...(Array.isArray(raw.blocks) && { blocks: raw.blocks }),
+      ...(raw.backgroundCruise === true && { backgroundCruise: true, budgetUsd: raw.budgetUsd, sources: raw.sources }),
+    };
+    if (retryOf) {
+      const previous = await jobs?.get(retryOf);
+      if (!previous || previous.kind !== 'classroom_prep' || !['failed', 'cancelled'].includes(previous.status)
+        || (previous.input.prepRequestId ?? previous.requestId) !== root || !samePrep(previous.input, input)) {
+        throw conflict('请先核对上次备课结果。');
+      }
+    }
+    return { requestId, input };
+  };
 
   const prepInBackground = async (
     raw: Record<string, unknown>, prepared?: PreparedClassroomHandout, check?: (tx: k.ReadTransaction) => Promise<void>,
+    signal?: AbortSignal,
   ) => {
+    rejectUntrustedLesson(raw);
     const attempt = hc.clientRequest(raw.requestId ?? k.stableId('cls-prep', String(raw.topic ?? 'topic'), String(Date.now())));
     // A cancelled worker can still commit. All attempts share one creation command and classroom.
     const requestId = raw.retryOf ? hc.clientRequest(raw.prepRequestId) : attempt;
     if (raw.retryOf && attempt !== prepAttempt(requestId, hc.clientRequest(raw.retryOf))) throw conflict('备课请求不一致。');
     const start = hc.parseRequest(() => cls.classroomStart(raw), '备课参数无效。');
-    const lesson = prepared ?? await prepareClassroomHandout(raw, { db, requestId });
+    const route = hc.parseRequest(() => cls.classroomRoute(raw.route), '模型配置无效。');
+    const binding = typeof raw.binding === 'string' ? raw.binding : undefined;
+    if ((raw.backgroundCruise && !prepared) || Boolean(binding) !== Boolean(start.currentObject || start.studyMethodTemplateId || route)
+      || (binding && (prepared || raw.backgroundCruise))) throw conflict('缺少有效的备课依据，请重新提交。');
+    const identity = { topic: start.topic, ...(binding && { binding }) };
+    const existing = await committedPrep(requestId, identity);
+    if (existing) return existing;
+    const resolved = binding ? await prepareLesson(db, requestId, start, route, signal, undefined, binding) : undefined;
+    if (binding && !resolved) {
+      const committed = await committedPrep(requestId, identity);
+      if (!committed) throw unavailable();
+      return committed;
+    }
+    const lesson = resolved ?? prepared ?? await prepareClassroomHandout({
+      ...start, conceptId: raw.conceptId, blocks: raw.blocks,
+    }, { db, requestId, ...(signal && { signal }) });
     const jobTag = typeof raw.jobId === 'string' && raw.jobId.trim() ? raw.jobId.trim() : `prep-${requestId.slice(0, 16)}`;
     return createClassroom(
-      requestId, start, (id, start) => ({ id, op: 'prep', topic: start.topic }) as k.Json,
+      requestId, start, id => ({ id, op: 'prep', ...identity }),
       async (tx, sessionId, start) => {
         await check?.(tx);
-        const settings = await hc.loadSettings('companion').catch(() => ({
+        const context = await resolved?.check(tx);
+        const settings = context?.settings ?? await hc.loadSettings('companion').catch(() => ({
           activeProviderId: 'local', protocol: 'openai', model: 'prepared', baseUrl: 'http://127.0.0.1', reasoningEffort: 'low',
         }));
+        signal?.throwIfAborted();
+        const plan = context?.plan;
         const state = lesson.isDay1FirstLesson
-          ? clsView.seedFirstLesson({ topic: start.topic, sessionId }, lesson.blocks, jobTag, lesson.source)
-          : clsView.seedClassroom(start, sessionId, undefined,
+          ? clsView.seedFirstLesson(
+              { topic: start.topic, sessionId, ...(plan && { studyMethodPlan: plan }) }, lesson.blocks, jobTag, lesson.source,
+            )
+          : clsView.seedClassroom(start, sessionId, plan,
             ho.buildHandoutFromDrafts(lesson.blocks, { presentFirst: true, preparedByJobId: jobTag, source: lesson.source }));
-        return { kind: 'create', state, turn: { id: sessionId, data: startTurnData(sessionId, state, settings, {}, 'prepared') } };
+        const data = startTurnData(sessionId, state, settings, context?.extra, 'prepared');
+        return { kind: 'create', state, turn: { id: sessionId, data } };
       },
     );
+  };
+  const runPreparation = async (ctx: Parameters<k.DurableJobHandler['run']>[0]) => {
+    const input = { ...ctx.input, requestId: ctx.requestId, jobId: `job-${ctx.requestId}` };
+    const room = await prepInBackground(input, undefined, undefined, ctx.signal);
+    const { id, topic, handoutReady, handoutDegraded, carePause } = room;
+    return { id, topic, handoutReady, handoutDegraded, carePause };
   };
   return {
     get: (id: k.FactId) => readView(id, true),
@@ -374,6 +450,7 @@ export function openClassrooms(
     printInSnapshot,
     print: (id: k.FactId) => handleErrors(() => readScope(true, (tx, check) => printInSnapshot(tx, id, check))),
     start: async (raw: Record<string, unknown>, signal?: AbortSignal) => {
+      rejectUntrustedLesson(raw);
       const requestId = hc.clientRequest(raw.requestId);
       const route = hc.parseRequest(() => cls.classroomRoute(raw.route), '课堂输入无效。');
       const start = hc.parseRequest(() => cls.classroomStart(raw), '课堂输入无效。');
@@ -383,14 +460,12 @@ export function openClassrooms(
           }), '活讲义块格式无效。')
         : undefined;
       const lesson = customHandout || evaluateCrisisSupport(start.topic) ? undefined
-        : await handleErrors(() => prepareDirectLesson(db, requestId, start, route, signal));
+        : await handleErrors(() => prepareLesson(db, requestId, start, route, signal));
       return createClassroom(
         requestId, start, (id, start) => ({ id, op: 'start', start, route: route ?? null }) as k.Json,
         async (tx, sessionId, start) => {
-          const plan = await classroomStudyPlan(tx, sessionId, start);
-          const { settings, extra } = await classroomStartRoute(tx, route, start.currentObject);
+          const { settings, extra, plan } = lesson ? await lesson.check(tx) : await resolveLesson(tx, sessionId, start, route);
           const first = lesson && await clsView.isFirstClassroom(tx);
-          if (first) await lesson.check(settings, extra);
           const state = first
             ? clsView.seedFirstLesson(
                 { topic: start.topic, sessionId, ...(plan ? { studyMethodPlan: plan } : {}) }, lesson.blocks, undefined, lesson.source,
@@ -455,7 +530,7 @@ export function openClassrooms(
         ...(state.prepRationale ? { rationale: state.prepRationale } : {}),
         ...(origin.currentObject ? { currentObject: origin.currentObject } : {}),
       };
-      const lesson = await prepareDirectLesson(db, requestId, start, route, signal, {
+      const lesson = await prepareLesson(db, requestId, start, route, signal, {
         id: fact.ref.id, expectedRev, state, intro: current.intro,
         ...(origin.currentObject ? { basisDigest: origin.currentObject.basisDigest } : {}),
       });
@@ -464,8 +539,7 @@ export function openClassrooms(
         id: fact.ref.id, op: 'reprepare_handout', expectedRev,
       }, async (loaded, tx) => {
         if (loaded.carePause) throw conflict('当前课堂已暂停。');
-        const { settings, extra } = await classroomStartRoute(tx, route, start.currentObject);
-        await lesson.check(settings, extra);
+        await lesson.check(tx);
         return {
           kind: 'existing', rev: loaded.fact.ref.rev, state: loaded.state, origin: loaded.origin, repreparedBlocks: lesson.blocks,
         };
@@ -589,7 +663,7 @@ export function openClassrooms(
       );
       return { classroom, turnId };
     },
-    prepInBackground,
+    prepInBackground, prepareJob, runPreparation,
     prepStatus: async (request: string, previous: string | null) => {
       const id = hc.clientRequest(request);
       const attempt = prepAttempt(id, previous === null ? undefined : hc.clientRequest(previous));
@@ -600,23 +674,20 @@ export function openClassrooms(
       return { jobId: job?.id ?? null, classroom: { id: room.id, topic, handoutReady, handoutDegraded, carePause } };
     },
     prep: async (raw: Record<string, unknown>, jobs?: k.DurableJobManager) => {
+      if (raw.backgroundCruise) throw conflict('请从后台巡航发起此任务。');
       const requestId = hc.clientRequest(raw.requestId);
-      const start = hc.parseRequest(() => cls.classroomStart(raw), '备课参数无效。');
       const retryOf = raw.retryOf === undefined ? undefined : hc.clientRequest(raw.retryOf);
+      const { input } = await handleErrors(() => prepareJob({
+        ...raw, prepRequestId: requestId, requestId: prepAttempt(requestId, retryOf),
+      }, jobs));
       if (retryOf) {
-        const previous = await jobs?.get(retryOf);
-        if (!previous || previous.kind !== 'classroom_prep' || !['failed', 'cancelled'].includes(previous.status)
-          || (previous.input.prepRequestId ?? previous.requestId) !== requestId
-          || previous.input.topic !== start.topic || previous.input.minutes !== start.minutes) {
-          throw conflict('请先核对上次备课结果。');
-        }
-        const classroom = await committedPrep(requestId);
+        const classroom = await committedPrep(requestId, input);
         if (classroom) return { mode: 'ready' as const, classroom };
       }
-      const input = { ...raw, ...start, prepRequestId: requestId, requestId: prepAttempt(requestId, retryOf) };
-      return jobs
-        ? { mode: 'queued' as const, job: await jobs.start('classroom_prep', input) }
-        : { mode: 'ready' as const, classroom: await prepInBackground(input) };
+      if (!jobs) return { mode: 'ready' as const, classroom: await prepInBackground(input) };
+      const job = await jobs.start('classroom_prep', input);
+      if (!samePrep(job.input, input) || job.input.retryOf !== retryOf) throw conflict('备课请求不一致。');
+      return { mode: 'queued' as const, job };
     },
   };
 }

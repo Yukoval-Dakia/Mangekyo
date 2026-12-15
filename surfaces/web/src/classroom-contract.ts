@@ -1,3 +1,5 @@
+import type { CurrentObject } from './current-record';
+import type { Route } from './model-route';
 import type { ExampleContrasts } from '@mangekyo/presentation-runtime/worked-example';
 import type { Body } from './textbook/contract';
 import type { PacingWire } from './shell/dialogue-pacing';
@@ -57,6 +59,7 @@ export const handoutReady = (room: HandoutStatus) => room.handoutReady === true 
 export const DRAFT_LABEL = '自查草稿 · 可重新备讲义';
 
 export interface Classroom extends HandoutStatus {
+  material?: { title: string; rev: number; content: string; truncated: boolean };
   readonly exampleContrasts?: ExampleContrasts;
   isDay1FirstLesson?: true;
   curiosityEcho?: import('./CuriosityEcho').Echo | null;
@@ -127,9 +130,15 @@ export const chatClassroom = (id: string, message: string, blockId?: string, pac
     method: 'POST', body: { requestId: requestId(), message, ...(pacing && { pacing }), ...(blockId ? { blockId } : {}) },
   });
 
+export type ClassroomSelection = {
+  currentObject?: CurrentObject; route?: Route; studyMethodTemplateId?: string; studyMethodTemplateVersion?: number;
+};
+export type PreparedRoom = Pick<Classroom, 'id' | 'topic' | 'carePause' | 'handoutReady' | 'handoutDegraded'>;
+
 export const prepClassroom = (
-  input: { topic: string; minutes?: number; rationale?: string; retryOf?: string }, id = requestId(), signal?: AbortSignal,
+  input: ClassroomSelection & { topic: string; minutes?: number; rationale?: string; retryOf?: string },
+  id = requestId(), signal?: AbortSignal,
 ) =>
-  api<{ mode: 'queued' | 'ready'; classroom?: Classroom; job?: DurableJobRecord<Classroom> }>('/classrooms/prep', {
+  api<{ mode: 'queued' | 'ready'; classroom?: Classroom; job?: DurableJobRecord<PreparedRoom> }>('/classrooms/prep', {
     method: 'POST', body: { requestId: id, ...input }, ...(signal && { signal }),
   });
