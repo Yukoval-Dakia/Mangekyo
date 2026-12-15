@@ -42,7 +42,9 @@ const booking = /预约|约[在到好]|(?<!安)排[到入进好]|安排到|排�
 const handoff = /[发送]给?你|给你(?:再|另|来|换|一|两|几|新|同类|变式|练习|题)|留给你|(?<![保预])留(?:一|两|几|道|题|练习)/u;
 const issuePractice = /安排|布置|推送|准备|提供|发送|发放|派发|送达|收到|[发送]题|(?<![求算画得写推导列看指])出(?:[一两几新道个组份]|题)|换(?:一|个|题|参)/u;
 
-function claimsPracticeDelivery(text: string, dated: boolean) {
+const independentClause = /^(?:但是|不过|而是|如果|假如|请你|你可以|你能否|我?建议你)/u;
+
+function claimsPracticeDelivery(text: string) {
   // A refusal is different from promising not to forget.
   const claim = text.replace(/(?:不会|不能|没有|没)忘(?:记|了)?/gu, '');
   if (/没有|并未|尚未|无法|不能|不会|不曾|还没|不支持|不自动|不安排|不打算|未安排|未预约/u.test(claim)) return false;
@@ -51,6 +53,7 @@ function claimsPracticeDelivery(text: string, dated: boolean) {
   const confirmed = /已|成功|完成|好了|加入了|安排了|约了/u.test(claim);
   const instructor = /我(?!们)|系统|讲师|自动|[给为帮]你|会收到|将收到/u.test(claim);
   if (!instructor && !confirmed) return false;
+  const dated = hasDate(claim);
   if (planWrite.test(claim)) return true;
   if (booking.test(claim) && (dated || practiceObject.test(claim))) return true;
   if (!dated && !/后续的?(?:练习|复测|训练|习题)/u.test(claim)) return false;
@@ -66,7 +69,7 @@ const hasDate = (text: string) => calendarTime.test(text) || relativeTime.test(t
 
 // An exercise stem has its own timeline. Only separate it once the speaker
 // has introduced the exercise, not in “明天我会安排：一道练习题”.
-function checkPracticeClause(masked: string, text: string, introducedDate: boolean) {
+function checkPracticeClause(masked: string, text: string) {
   const headings = /(?<=题|练习|测验|训练|复测|变式)[*\t ]*(?:[：:\r\n“「]|——)/gu;
   let start = 0;
   for (const boundary of masked.matchAll(headings)) {
@@ -75,37 +78,64 @@ function checkPracticeClause(masked: string, text: string, introducedDate: boole
     if (handoff.test(heading) || issuePractice.test(heading)) {
       const lead = practiceText(masked.slice(0, boundary.index));
       const stem = practiceText(masked.slice(start));
-      return claimsPracticeDelivery(lead, introducedDate || hasDate(lead))
-        || claimsPracticeDelivery(stem, hasDate(stem));
+      return claimsPracticeDelivery(lead) || claimsPracticeDelivery(stem);
     }
   }
-  return claimsPracticeDelivery(text, introducedDate || hasDate(text));
+  return claimsPracticeDelivery(text);
+}
+
+function dateIntro(text: string) {
+  if (!hasDate(text)) return false;
+  const intro = text.replace(calendarTime, '').replace(relativeTime, '');
+  return /^(?:我|系统|讲师)?(?:会|将|打算)?(?:在|到|等到)?(?:早上|上午|下午|晚上|早晨|上课时)?,$/u.test(intro);
+}
+
+// Only inherit an omitted object or action. An independent suggestion such
+// as “明天你可以自己再做” must not date a practice supplied in the current turn.
+function continuesDelivery(left: string, right: string) {
+  if (!left.endsWith(',') || independentClause.test(right)) return false;
+  if (practiceObject.test(left)) {
+    if (hasDate(left) || !hasDate(right) || practiceObject.test(right)) return false;
+    return /(?:[发送]给你|推送|发送|派发|送达|收到)(?:它|给你们?|哦|吧)?[。!?,]?$/u.test(right);
+  }
+  const action = handoff.test(left) || issuePractice.test(left) || left.endsWith('给你,');
+  return hasDate(left) && action && /^(?:给你|为你)?(?:[一两几]|这|那|新|同类|变式|练习)/u.test(right) && practiceObject.test(right);
+}
+
+function practiceClauses(sentence: string) {
+  const parts = sentence.split(/(?<=[，；;])|(?<=,)(?!\d)|(?=但是|不过|而是)/u);
+  const clauses: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    let part = parts[i]!;
+    const next = parts[i + 1];
+    if (next && dateIntro(practiceText(part)) && !independentClause.test(practiceText(next))) {
+      part += next;
+      i++;
+    }
+    const previous = clauses.at(-1);
+    if (previous && continuesDelivery(practiceText(previous), practiceText(part))) {
+      clauses[clauses.length - 1] = previous + part;
+    } else clauses.push(part);
+  }
+  return clauses;
 }
 
 function checkPracticeSentence(sentence: string, original: string) {
-  const parts = sentence.split(/(?<=[，；;])|(?<=,)(?!\d)|(?=但是|不过|而是)/u);
-  let timeIntro = '', corrected = false, output = '', offset = 0;
-  for (const masked of parts) {
+  let corrected = false, output = '', offset = 0;
+  for (const masked of practiceClauses(sentence)) {
     const part = original.slice(offset, offset + masked.length);
     offset += masked.length;
-    const text = practiceText(masked);
-    const timeOnly = text.replace(calendarTime, '').replace(relativeTime, '');
-    if (hasDate(text) && /^(?:在|到|等到)?(?:早上|上午|下午|晚上|早晨|上课时)?[,;]$/u.test(timeOnly)) {
-      timeIntro += part;
-      continue;
-    }
+    const text = practiceText(masked).replaceAll(',', '');
     const continuation = corrected && /^(?:并|还|又)?(?:加[进入]|放[进入]|安排|添加|排入)/u.test(text) && practiceObject.test(text);
-    if (continuation || checkPracticeClause(masked, text, Boolean(timeIntro))) {
-      const start = timeIntro || part;
-      if (!corrected) output += start.slice(0, start.length - start.trimStart().length) + '这次课堂对话没有安排后续练习。';
+    if (continuation || checkPracticeClause(masked, text)) {
+      if (!corrected) output += part.slice(0, part.length - part.trimStart().length) + '这次课堂对话没有安排后续练习。';
       corrected = true;
     } else {
-      output += timeIntro + part;
+      output += part;
       corrected = false;
     }
-    timeIntro = '';
   }
-  return output + timeIntro;
+  return output;
 }
 
 // Mask inline code at its UTF-16 offsets so punctuation inside an example
