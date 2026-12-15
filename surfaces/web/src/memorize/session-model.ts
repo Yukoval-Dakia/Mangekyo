@@ -316,7 +316,10 @@ function withoutInflections(part: string) {
 
 // 闭引号和右括号归前句，开引号和左括号归后句。去掉例句后原样拼回其余分段。
 const clauseBreak = /([:：;；|]+| \/ |(?<=[.!?。！？][\p{Pf}\p{Pe}"']{0,3})\s*(?=[\p{Pi}\p{Ps}"']{0,3}[a-zA-Z]))/u;
-const personalSubject = /^(?:i|we|he|she|they)\b/iu;
+
+// 人称代词也可引出并列名词短语或关系从句。只在主句中查找紧随主语的谓语。
+const personalPredicate = /^(?:i|we|he|she|they)\s+(?:am|is|are|do|does|have|has|said|[a-z]+ed)\b/iu;
+const thirdPersonVerb = /^(?:he|she)\s+(?!plus\b)[a-z]{2,}s\b/iu;
 
 // 仅在删去例句时带走它的序号。独立的数字释义仍可出题。
 function withoutListNumber(text: string) {
@@ -333,8 +336,8 @@ function startsExample(clause: string) {
   // what 等也可引导名词性释义。句首看问号，句中只检查从句前的谓语。
   const [main = ''] = clause.split(/(?:^|\s)(?:what|why|how|who|whom|whose|which|when|where|that)\b/iu, 1);
   if (!main) return question || /^That\s+(?:is|was|seems|looks|sounds)\b/u.test(clause);
-  if (personalSubject.test(clause) && !/^[A-Z]{2}/u.test(clause)) return true;
-  if (question && /^(?:you|it|this|these|those|there)\b/iu.test(clause)) return true;
+  if (question && /^(?:i|we|he|she|they|you|it|this|these|those|there)\b/iu.test(clause)) return true;
+  if (!/^[A-Z]{2}/u.test(main) && (personalPredicate.test(main) || thirdPersonVerb.test(main))) return true;
   // 句首助动词也可引出省略主语的释义，如 can be predicted。
   if (/^(?:do|does|did|can|could|will|would|is|are|was|were|should|must|may|might)\s/iu.test(clause)) return question;
   // 不把不定式中的动词当作主句谓语。
