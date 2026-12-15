@@ -461,7 +461,9 @@ export function openPaperReturnVision(
     return { state: 'pending' as const, generation: (await visionWork(tx, id))!.generation };
   }
 
-  async function executePdf(ref: WorkRef, id: k.FactId, scope: Record<string, unknown>, tick: Tick, signal?: AbortSignal) {
+  async function executePdf(
+    ref: WorkRef, id: k.FactId, scope: Record<string, unknown>, tick: Tick, replayOnly: boolean, signal?: AbortSignal,
+  ) {
     try {
       const request = pdfDiagnosticRequest(scope.pdf);
       if (request.sourceId !== id) throw stale();
@@ -474,7 +476,9 @@ export function openPaperReturnVision(
         return basis;
       }, signal);
       await page.confirm();
-      const result = await diagnosePdfReturnPage(db, page.read, page.confirm, target, tick, signal ?? new AbortController().signal);
+      const result = await diagnosePdfReturnPage(
+        db, page.read, page.confirm, target, tick, signal ?? new AbortController().signal, replayOnly,
+      );
       await publishPdf(ref, request, result);
     } catch (error) {
       signal?.throwIfAborted();
@@ -510,9 +514,26 @@ export function openPaperReturnVision(
     const id = k.factId(work.slotKey);
     const job = await host.snapshot(tx => visionWork(tx, id));
     if (!job || job.id !== ref.workId || job.generation !== ref.generation) return;
+    const intent = job.executionRef;
+    const redeliver = () => {
+      if (!intent) throw stale();
+      return host.lockedTx(tx => k.redeliverRoutedWork(tx, ref, intent));
+    };
     if (k.isRecord(job.slotScopeKeys) && job.slotScopeKeys.pdf) {
-      if (terminal) return void await k.failWork(db, ref);
-      return executePdf(ref, id, job.slotScopeKeys, job.requestedTick, signal);
+      if (terminal) {
+        const receipts = await host.snapshot(tx => k.listEffectRows(tx, {
+          ownerKind: 'session', ownerId: id, label: 'pdf-process-vision-v2', state: 'done',
+        }));
+        if (!receipts.some(r => k.isRecord(r.result) && r.result.kind === 'read')) return void await k.failWork(db, ref);
+      }
+      try {
+        await executePdf(ref, id, job.slotScopeKeys, job.requestedTick, terminal, signal);
+      } catch (error) {
+        if (!terminal || signal?.aborted) throw error;
+        if (error instanceof RequestError && error.status === 503) return redeliver();
+        await k.failWork(db, ref);
+      }
+      return;
     }
     const identity = { ownerKind: 'session' as const, ownerId: id, stepKey: ref.generation, label: paperVisionDeriver };
     let dispatch: 'unclaimed' | 'local' | 'sent' = 'unclaimed';
@@ -543,7 +564,10 @@ export function openPaperReturnVision(
     };
     const prior = () => host.snapshot(tx => k.readEffectReceipt(tx, identity));
     try {
-      if (terminal && (await prior())?.state !== 'done') return void await close();
+      if (terminal) {
+        const receipt = await prior();
+        if (receipt?.state !== 'done' || !receipt.result) return void await close();
+      }
       await verified.confirm();
       const basis = await host.snapshot(async tx => ({ ...await current(tx), gatherTick: await k.readLearnerClock(tx) }));
       const { original, live, assignment, printed, fingerprint } = basis;
@@ -589,7 +613,10 @@ export function openPaperReturnVision(
         if (receipt.state !== 'done' || !receipt.wrote.some(r => r.id === id) || !await k.finishWork(host.boundDb(tx), ref)) throw stale();
       });
     } catch (error) {
-      if (error instanceof RequestError && error.status === 503 && !terminal) throw error;
+      if (error instanceof RequestError && error.status === 503) {
+        if (!terminal) throw error;
+        return redeliver();
+      }
       if (error instanceof RequestError || k.isFactUnavailable(error) || error instanceof k.LifecycleError)
         return void await close(true);
       if (terminal) return void await close();
@@ -766,7 +793,7 @@ const boundedVisionFetch: typeof fetch = (input, init) => {
 
 async function diagnosePdfReturnPage(
   db: Db, open: (tx: ReadTransaction) => Promise<DiagnosticPage>, confirm: () => Promise<void>,
-  target: VisionTarget | null, requested: Tick, signal: AbortSignal,
+  target: VisionTarget | null, requested: Tick, signal: AbortSignal, replayOnly: boolean,
 ) {
   const host = studioHost(db);
   const { basis, watermark } = await host.snapshot(async tx => {
@@ -840,6 +867,10 @@ async function diagnosePdfReturnPage(
       let stepKey = baseStep;
       for (let i = 1; i <= empty.size && empty.has(stepKey); i++) {
         stepKey = stableId('pdf-process-empty-retry', baseStep, String(i));
+      }
+      // Terminal failure handling may publish a saved result, never start another vision stage.
+      if (replayOnly && !receipts.some(r => r.stepKey === stepKey)) {
+        throw new RequestError(409, '本页还有未完成的识别步骤，请重试。');
       }
       const attempt = paperVisionAttempt(confirm);
       const effect = await k.runEffect(

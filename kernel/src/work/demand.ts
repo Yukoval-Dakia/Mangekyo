@@ -91,6 +91,23 @@ export async function enqueueGeneration(
   await sendPgNotify(tx, 'work_outbox_ready_', payload, { scopedToStore: true });
   return ref;
 }
+// Rotate only the delivery intent. The original generation still owns any settled effects.
+export async function redeliverRoutedWork(tx: DbTransaction, ref: WorkRef, executionRef: string) {
+  const request = await readReadyWork(tx, ref);
+  if (!request) return;
+  await tx.withLearnerWrite(async () => {
+    const keys = [tx.learner, ref.workId, ref.generation, executionRef] as const;
+    const next = newUlid();
+    const updated = await tx.query(`UPDATE work SET execution_ref=$5
+      WHERE learner_id=$1 AND id=$2 AND generation=$3 AND execution_ref=$4 AND state='ready'
+        AND EXISTS (SELECT FROM work_outbox WHERE learner_id=$1 AND work_id=$2 AND generation=$3
+          AND intent_id=$4 AND state IN ('delivered','routed_delivered'))`, [...keys, next]);
+    if (!updated.rowCount) return;
+    await tx.query('DELETE FROM work_outbox WHERE learner_id=$1 AND work_id=$2 AND generation=$3 AND intent_id=$4', keys);
+    await enqueueGeneration(tx, request, ref, next, 'routed_pending');
+  });
+}
+
 export const clearWaits = (tx: DbTransaction, workId: string) =>
   tx.query('DELETE FROM work_waits WHERE learner_id=$1 AND work_id=$2', [tx.learner, workId]);
 export async function cancelPendingWork(

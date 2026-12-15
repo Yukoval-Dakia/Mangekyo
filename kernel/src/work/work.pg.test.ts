@@ -6,6 +6,7 @@ import { factId, learnerId, type Tick } from '../declarations/ids.ts';
 import type { Json } from '../declarations/types.ts';
 import { gatherSnapshot } from '../derivations/gather.ts';
 import { applyKernelSchema, kernelSchemaStatements, workerStorage } from '../schema.ts';
+import { redeliverRoutedWork } from './demand.ts';
 import { newUlid } from './identity.ts';
 import { acknowledgeStartedWork, cancelWork, finishWork, relayPending, requestWork, runEffect } from './index.ts';
 
@@ -125,6 +126,15 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
       }),
     ).rejects.toMatchObject({ errors: [{ message: 'response lost after Activity' }] });
     expect([await relayPending(db, start), accept.mock.calls.length]).toEqual([0, 1]);
+
+    const routed = await write((tx, tick) => requestWork(tx, tick, req, 'routed_pending'));
+    const lane = { deriver: req.deriver };
+    await relayPending(db, async (_, intent) => {
+      expect(await acknowledgeStartedWork(db, intent, lane)).toEqual(routed);
+      await db.tx({ learner }, tx => redeliverRoutedWork(tx, routed, intent));
+      expect(await acknowledgeStartedWork(db, intent, lane)).toBeNull();
+    }, lane);
+    expect(await relayPending(db, async ref => { expect(ref).toEqual(routed); }, lane)).toBe(1);
 
     const id = factId(newUlid());
     await write(async (tx, tick) => {

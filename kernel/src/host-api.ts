@@ -69,6 +69,7 @@ export {
 } from './work/index.ts';
 export { readLocalReceiptBases } from './work/local-read-basis.ts';
 export { bindSessionPayloadSources, bindWorkPayload, resolveWorkPublication } from './work/payload.ts';
+export { redeliverRoutedWork } from './work/demand.ts';
 export { reconcileRoutedWork } from './work/route-recovery.ts';
 export { type SessionErasure } from './work/session-erasure.ts';
 export { readActiveTodos } from './work/todo-reads.ts';
