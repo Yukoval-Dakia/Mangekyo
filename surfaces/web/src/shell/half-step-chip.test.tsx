@@ -435,3 +435,39 @@ it('MAN-363 随堂讲师在回执晚于续讲时仍按轮次留存，切换会�
   expect(text.indexOf(turn.answer!)).toBeLessThan(text.indexOf(prompt.fallback));
   expect(text.lastIndexOf(prompt.fallback)).toBeLessThan(text.indexOf(turn.message));
 });
+
+it('MAN-481 本人追问与提示分开，换段后迟到的失败只留在原段', async () => {
+  mockSessionStream();
+  const late = Promise.withResolvers<never>();
+  const api = vi.spyOn(transport, 'api').mockImplementation(url =>
+    url.endsWith('/chat') ? late.promise : Promise.resolve({ id: 's', status: 'ready', turns: [] }));
+  const blocks = ['a', 'b'].map(id => ({ id, kind: 'explanation', title: id, status: 'presented', markdown: id } as const));
+  const room = { id: 'r', sessionId: 's', topic: 't', status: 'active' as const, rev: 1, minutes: 5, activeStepId: null,
+    steps: [], handout: { version: 2 as const, rev: 1, blocks } };
+  const pane = (index: number, prefillPrompt?: string) => <ClassroomCopilotPane room={room} focusedBlock={blocks[index] ?? null}
+    prefillPrompt={prefillPrompt} onClearFocus={vi.fn()} onHandoutUpdated={vi.fn()} />;
+  await using view = scoped(await mountComponent(pane(1)));
+  const input = view.container.querySelector('textarea')!;
+  const click = (selector: string) => clickElement(view.container.querySelector(selector)!);
+  const original = 'QA-481', cited = 'blk-B 24 m';
+  await setInputValue(input, original);
+  await click('.classroom-quick button');
+  await view.rerender(pane(1, cited));
+  expect(input.value).toBe(original);
+  await click('button[type=submit]');
+  expect(api).toHaveBeenCalledWith('/classrooms/r/chat', expect.objectContaining({
+    body: expect.objectContaining({ blockId: 'b', message: expect.stringContaining(cited + '\n\n' + original) }),
+  }));
+  await view.rerender(pane(0));
+  expect(input.value).toBe('');
+  await setInputValue(input, 'A');
+  await act(async () => late.reject(new transport.ApiError(503)));
+  expect(input.value).toBe('A');
+  expect(view.container.querySelector('blockquote')).toBeNull();
+  await view.rerender(pane(-1));
+  expect(input.value).toBe('');
+  await view.rerender(pane(1));
+  expect(view.container.querySelector('blockquote')?.textContent).toBe(cited);
+  await click('.classroom-copilot-quote button');
+  expect(input.value).toBe(original);
+});

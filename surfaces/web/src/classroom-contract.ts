@@ -39,6 +39,12 @@ export type HandoutBlock =
       bridgeState?: Readonly<Record<string, unknown>>; distilledToPageId?: string;
     });
 
+// 同一块从未呈现到已呈现仍是同一份草稿，换题或改写后不能认领旧引用。
+export function handoutDraftKey(block: HandoutBlock): string {
+  return JSON.stringify([block.id, block.kind, block.title, block.updatedByAiRev,
+    block.kind === 'question' ? [block.questionRef, block.snapshot] : null]);
+}
+
 export interface HandoutDocument {
   version: 2; rev: number; preparedByJobId?: string; blocks: HandoutBlock[];
   archivedSnapshot?: { frozenAt: string; rev: number };

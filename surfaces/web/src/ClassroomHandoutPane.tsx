@@ -2,7 +2,7 @@ import { parseWorkedExample } from '@mangekyo/presentation-runtime/worked-exampl
 import { WorkedExampleView } from './textbook/WorkedExampleView';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  distillHandoutBlock, handoutReady, patchClassroomHandout, reprepareHandout, submitHandoutBlock,
+  distillHandoutBlock, handoutDraftKey, handoutReady, patchClassroomHandout, reprepareHandout, submitHandoutBlock,
   type Classroom, type HandoutBlock, type HandoutBlockStatus,
 } from './classroom-contract';
 import { Icon } from './icons';
@@ -174,7 +174,7 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
   }, []);
 
   const handleSubmitQuestion = useCallback(async (block: QuestionBlock) => {
-    const answer = (draftAnswers[block.id] ?? '').trim();
+    const answer = (draftAnswers[handoutDraftKey(block)] ?? '').trim();
     if (!answer) return setNotice({ tone: 'danger', text: '请先写下或选择你的作答后再提交。' });
     await runBlockAction(block.id, async () => {
       onRoomUpdated((await submitHandoutBlock(room.id, block.id, answer)).classroom);
@@ -198,7 +198,7 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
 
   const doneCount = handout.blocks.filter(b => b.status === 'presented' || b.status === 'answered').length;
   const retrying = retry === 'loading';
-  const hasDraft = handout.blocks.some(b => b.kind === 'question' && !b.answerState && draftAnswers[b.id]?.trim());
+  const hasDraft = handout.blocks.some(b => b.kind === 'question' && !b.answerState && draftAnswers[handoutDraftKey(b)]?.trim());
   const canRetry = !archived && room.status === 'active' && !room.carePause;
   const handleRetry = async () => {
     if (retrying || hasDraft || busyBlockId || archiving) return;
@@ -308,9 +308,9 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
                 )}
                 {block.kind === 'question' && (
                   <HandoutQuestionBody
-                    block={block} archived={archived} draft={draftAnswers[block.id] ?? ''}
+                    block={block} archived={archived} draft={draftAnswers[handoutDraftKey(block)] ?? ''}
                     busy={busyBlockId === block.id} disabled={retrying || busyBlockId !== null}
-                    onDraftChange={value => setDraftAnswers(prev => ({ ...prev, [block.id]: value }))}
+                    onDraftChange={value => setDraftAnswers(prev => ({ ...prev, [handoutDraftKey(block)]: value }))}
                     onSubmit={() => void handleSubmitQuestion(block)}
                   />
                 )}
@@ -323,7 +323,8 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
                 {showPivotBar && block.kind === 'question' && (
                   <DignityPivotBar
                     context="classroom" compact itemId={block.id} title={block.title}
-                    prompt={stripMkxToFallback(block.snapshot.prompt)} draft={draftAnswers[block.id]} disabled={busyBlockId !== null}
+                    prompt={stripMkxToFallback(block.snapshot.prompt)} draft={draftAnswers[handoutDraftKey(block)]}
+                    disabled={busyBlockId !== null}
                     onDefer={() => {
                       if (block.status === 'unpresented') void handleSkipUnpresented(block);
                       else {
@@ -334,7 +335,7 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
                         }
                       }
                     }}
-                    onPromptCompanion={({ prompt: pivotPrompt }) => onFocusBlock(block, pivotPrompt)}
+                    onPromptCompanion={({ prompt: pivotPrompt }) => onFocusBlock(block, pivotPrompt.replace(/^【[^】]+】/, ''))}
                   />
                 )}
                 {block.kind === 'mkx' && (

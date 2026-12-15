@@ -202,6 +202,14 @@
     display: grid; gap: 10px; max-height: calc(100dvh - var(--top-bar-height) - 24px);
     grid-template-rows: auto auto minmax(180px, 1fr) auto;
   }
+  .classroom-copilot-quote {
+    min-width: 0; padding: 6px 12px 10px; border-inline-start: 3px solid var(--primary);
+    background: var(--surface-container); border-radius: var(--shape-md); font-size: var(--type-body-sm);
+  }
+  .classroom-copilot-quote > div { display: flex; align-items: center; justify-content: space-between; }
+  .classroom-copilot-quote blockquote {
+    margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 7.5em; overflow-y: auto;
+  }
   .classroom-copilot-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
   .classroom-copilot-head p { margin: 2px 0 0; }
   .classroom-focus-pill {

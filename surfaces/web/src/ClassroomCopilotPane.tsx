@@ -1,10 +1,11 @@
 import { useInteractionHistory } from './use-interaction-history';
 import { useAbandonInteraction } from './use-abandon-interaction';
 import { LEAVE_SPACE_HINT, useLeaveSpaceGate } from './shell/dialogue-pacing';
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { Interaction, InteractionReceipts } from './presentation/mkx/Interaction';
 import { api, ApiError, sessionEvents, sessionPath, type Session, type SessionEvent, type Turn } from './api';
-import { chatClassroom, type Classroom, type HandoutBlock } from './classroom-contract';
+import { chatClassroom, handoutDraftKey, type Classroom, type HandoutBlock } from './classroom-contract';
+import { subscribeDeletionWatermark } from './deletion-watermark';
 import { Dictation } from './classroom-voice';
 import type { useConversation } from './conversation';
 import type { ApplySnapshot } from './presentation/TurnArtifact';
@@ -67,19 +68,31 @@ export interface ClassroomCopilotPaneProps {
   readonly onClearPrefill?: () => void; readonly onClearFocus: () => void; readonly onHandoutUpdated: () => void;
 }
 
-export function ClassroomCopilotPane({
+type Draft = { input: string; quote: string; error: string };
+const emptyDraft: Draft = { input: '', quote: '', error: '' };
+
+export function ClassroomCopilotPane(props: ClassroomCopilotPaneProps) {
+  return <CopilotSession key={JSON.stringify([props.room.id, props.room.sessionId])} {...props} />;
+}
+
+function CopilotSession({
   room, focusedBlock, prefillPrompt, onClearPrefill, onClearFocus, onHandoutUpdated,
 }: ClassroomCopilotPaneProps) {
-  const archived = room.status === 'archived';
+  const archived = room.status === 'archived' || Boolean(room.handout?.archivedSnapshot);
   const [loaded, setLoaded] = useState<Session>();
   const session = loaded?.id === room.sessionId ? loaded : undefined;
   const turns = session?.turns;
   const [live, setLive] = useState<CopilotLive>(EMPTY_LIVE);
-  const [input, setInput] = useState('');
+  const scope = focusedBlock ? handoutDraftKey(focusedBlock) : '';
+  const [drafts, setDrafts] = useState(() => new Map<string, Draft>());
+  const draft = drafts.get(scope) ?? emptyDraft;
+  const { input, quote, error } = draft;
+  const message = [quote && `引用提示：${quote}`, input.trim()].filter(Boolean).join('\n\n');
+  const access = useRef(0);
+  const completed = useRef<string | undefined>(undefined);
   const pacing = useLeaveSpaceGate(`${room.id}/${focusedBlock?.id ?? ''}`, Boolean(input.trim()));
   const [incoming, setPrompt] = useState<SessionEvent['prompt']>();
   const [sending, setSending] = useState(false);
-  const [error, setError] = useState('');
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const activeTurnRef = useRef<string | undefined>(undefined);
@@ -88,20 +101,36 @@ export function ClassroomCopilotPane({
   const liveStepsRef = useRef<readonly LiveToolStep[]>([]);
   liveStepsRef.current = live.steps;
 
-  useEffect(() => {
+  const edit = useCallback((patch: Partial<Draft>) => {
+    setDrafts(prev => new Map(prev).set(scope, { ...(prev.get(scope) ?? emptyDraft), error: '', ...patch }));
+  }, [scope]);
+
+  const revokeQuotes = useCallback(() => {
+    access.current++;
+    ++readNumber.current;
     setLoaded(undefined);
     setPrompt(undefined);
-    setLive(EMPTY_LIVE);
     activeTurnRef.current = undefined;
-    latestLoadedTurnRef.current = undefined;
-  }, [room.sessionId]);
+    setLive(EMPTY_LIVE);
+    setDrafts(prev => new Map([...prev].map(([key, value]) => [key, { ...value, quote: '' }])));
+  }, []);
 
-  useEffect(() => {
-    if (!prefillPrompt) return;
-    setInput(prefillPrompt);
+  useLayoutEffect(() => {
+    const valid = new Set(room.handout?.blocks.map(handoutDraftKey));
+    valid.add('');
+    setDrafts(prev => archived ? new Map() : new Map([...prev].filter(([key]) => valid.has(key))));
+  }, [archived, room.handout]);
+
+  const cite = useCallback((text: string) => {
+    edit({ quote: text });
     composerRef.current?.focus();
+  }, [edit]);
+
+  useLayoutEffect(() => {
+    if (!prefillPrompt || archived || !focusedBlock) return;
+    cite(prefillPrompt);
     onClearPrefill?.();
-  }, [prefillPrompt, onClearPrefill]);
+  }, [archived, cite, focusedBlock, prefillPrompt, onClearPrefill]);
 
   const loadTurns = useCallback(async (signal?: AbortSignal) => {
     const request = ++readNumber.current;
@@ -114,12 +143,16 @@ export function ClassroomCopilotPane({
       if (data.status !== 'pending') setLive(prev => (prev.user ? { ...prev, user: '' } : prev));
     } catch (error) {
       if (!stale() && error instanceof ApiError && [401, 403, 404, 409, 410].includes(error.status)) {
-        setLoaded(undefined);
-        setPrompt(undefined);
-        activeTurnRef.current = undefined;
+        revokeQuotes();
       }
     }
-  }, [room.sessionId]);
+  }, [room.sessionId, revokeQuotes]);
+
+  useEffect(() => subscribeDeletionWatermark(() => {
+    revokeQuotes();
+    onHandoutUpdated();
+    void loadTurns();
+  }, true), [loadTurns, onHandoutUpdated, revokeQuotes]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -181,6 +214,7 @@ export function ClassroomCopilotPane({
           if (!hit) return;
           setPrompt(undefined);
           const wasActive = activeTurnRef.current === hit.turnId;
+          completed.current = hit.turnId;
           lifecycle.retire(hit.turnId);
           if (wasActive) activeTurnRef.current = undefined;
           deltaState = undefined;
@@ -191,13 +225,9 @@ export function ClassroomCopilotPane({
           }
         });
         listen('session-error', () => {
-          ++readNumber.current;
-          setLoaded(undefined);
-          activeTurnRef.current = undefined;
-          setPrompt(undefined);
           lifecycle.terminate();
           deltaState = undefined;
-          setLive(prev => ({ ...prev, text: '', notice: '', steps: [] }));
+          revokeQuotes();
         });
       },
     });
@@ -206,31 +236,47 @@ export function ClassroomCopilotPane({
       lifecycle.dispose();
       controller.abort();
     };
-  }, [archived, loadTurns, onHandoutUpdated, room.sessionId]);
+  }, [archived, loadTurns, onHandoutUpdated, revokeQuotes, room.sessionId]);
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: 'smooth' });
   }, [turns?.length, live.text, live.user, incoming]);
 
-  const submitMessage = useCallback(async (text: string) => {
-    const trimmed = text.trim();
-    if (!trimmed || sending || archived) return;
+  async function submitMessage() {
+    if (!message || sending || archived) return;
+    const generation = access.current;
     setSending(true);
-    setError('');
-    setLive({ text: '', steps: [], notice: PHASE_LABELS.queued, user: trimmed });
+    pacing.reset();
+    // 只结算这一版草稿。等待回执时仍可切段、编辑或换一条提示。
+    const settle = (failure?: string) => setDrafts(prev => {
+      if (prev.get(scope) !== draft) return prev;
+      const next = new Map(prev);
+      if (failure) next.set(scope, { ...draft, error: failure });
+      else next.delete(scope);
+      return next;
+    });
     try {
-      const res = await chatClassroom(room.id, trimmed, focusedBlock?.id, pacing.metadata());
+      const res = await chatClassroom(room.id, message, focusedBlock?.id, pacing.metadata());
+      if (generation !== access.current) return;
+      if (!res?.turnId || res.classroom?.id !== room.id || res.classroom.sessionId !== room.sessionId) {
+        throw new Error('暂时无法确认这条追问是否已发送。');
+      }
+      settle();
+      if (completed.current === res.turnId) return;
       setPrompt(undefined);
-      pacing.reset();
       activeTurnRef.current = res.turnId;
-      setInput('');
+      setLive(prev => ({ ...prev, notice: prev.notice || PHASE_LABELS.queued, user: message }));
     } catch (err) {
-      setLive(EMPTY_LIVE);
-      setError(err instanceof Error ? err.message : '发送追问失败，请稍后重试。');
+      if (generation !== access.current) return;
+      settle(err instanceof Error && err.message ? err.message : '发送追问失败，请稍后重试。');
+      if (err instanceof ApiError && [401, 403, 404, 410].includes(err.status)) {
+        revokeQuotes();
+        onHandoutUpdated();
+      }
     } finally {
       setSending(false);
     }
-  }, [archived, focusedBlock?.id, room.id, sending, pacing]);
+  }
 
   const { prompt, finish, byTurn, waiting } = useInteractionHistory(room.sessionId, activeTurnRef.current, session, incoming);
   const chatTurns = useMemo<Turn[]>(() => (turns ?? []).flatMap((t, i) => {
@@ -248,7 +294,8 @@ export function ClassroomCopilotPane({
   const runningTool = live.steps.find(step => step.status === 'running') ?? live.steps.at(-1);
   const liveLabel = runningTool?.name === 'edit_handout_blocks' && runningTool.status === 'running'
     ? '随堂讲师正在原地调整后续未呈现讲义块…' : live.notice;
-  const pendingUser = live.user || (session?.status === 'pending' && session.pendingAnswer) || undefined;
+  const pendingAnswer = session?.status === 'pending' ? session.pendingAnswer : undefined;
+  const pendingUser = live.user || (pendingAnswer && stripClassroomPromptPrefixes(pendingAnswer)) || undefined;
   const hasPending = Boolean(pendingUser || liveLabel || live.text);
   const reloadTurns = useCallback(() => { void loadTurns(); }, [loadTurns]);
   const pendingChat = useMemo(() => ({
@@ -304,32 +351,36 @@ export function ClassroomCopilotPane({
         {!archived && (
           <form className="classroom-copilot-form" onSubmit={(e: FormEvent) => {
             e.preventDefault();
-            void submitMessage(input);
+            void submitMessage();
           }}>
             <div className="classroom-quick" role="group" aria-label="快捷插话">
               {QUICK_ASKS.map(q => (
-                <Chip key={q} onClick={() => {
-                  setInput(q);
-                  composerRef.current?.focus();
-                }}>{q}</Chip>
+                <Chip key={q} selected={quote === q} onClick={() => cite(q)}>{q}</Chip>
               ))}
             </div>
+            {quote && <div className="classroom-copilot-quote" role="group" aria-label="随追问发送的引用">
+              <div><strong>引用提示</strong>
+                <Button variant="text" size="sm" onClick={() => edit({ quote: '' })}>移除引用</Button>
+              </div>
+              <blockquote>{quote}</blockquote>
+            </div>}
             <textarea
-              ref={composerRef} rows={3} maxLength={2000} value={input} disabled={sending}
+              ref={composerRef} rows={3} maxLength={2000} value={input}
               aria-label={focusedBlock ? `针对「${focusedBlock.title}」向随堂讲师提问` : '向随堂讲师提问或调整后续讲义'}
-              placeholder={focusedBlock ? `针对「${focusedBlock.title}」插话追问或调整后续讲义…` : '直接插话追问，或让讲师调整后面的讲义…'}
-              onChange={e => { pacing.recordEdit(e.target.value.length < input.length); setInput(e.target.value); }}
+              placeholder={quote ? '可以补充自己的问题，也可以直接发送引用…'
+                : focusedBlock ? `针对「${focusedBlock.title}」插话追问或调整后续讲义…` : '直接插话追问，或让讲师调整后面的讲义…'}
+              onChange={e => { pacing.recordEdit(e.target.value.length < input.length); edit({ input: e.target.value }); }}
               onKeyDown={(e: KeyboardEvent<HTMLTextAreaElement>) => {
                 if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !isImeComposing(e)) {
                   e.preventDefault();
-                  void submitMessage(input);
+                  void submitMessage();
                 }
               }}
             />
             {!sending && pacing.muted && <p className="companion-leave-space-hint">{LEAVE_SPACE_HINT}</p>}
             <div className="classroom-copilot-foot">
-              <Dictation append={spoken => setInput(prev => (prev ? `${prev} ${spoken}` : spoken).slice(0, 2000))} />
-              <Button type="submit" variant="filled" size="sm" loading={sending} disabled={sending || !input.trim()}>发送</Button>
+              <Dictation key={scope} append={spoken => edit({ input: [input, spoken].filter(Boolean).join(' ').slice(0, 2000) })} />
+              <Button type="submit" variant="filled" size="sm" loading={sending} disabled={sending || !message}>发送</Button>
             </div>
           </form>
         )}
