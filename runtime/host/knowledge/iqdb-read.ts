@@ -3,12 +3,13 @@ import {
   type FactId, type ReadContext, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { inspectTeachingBankQuestion, type QuestionRef } from '@mangekyo/module-activity/views/iqdb-selection';
-import { questionContractHints, type QuestionAsset } from '@mangekyo/module-content/views/asset-contract';
 import { addSetValue } from '@mangekyo/module-content/views/content-guard';
 import { conceptLinksFromSnap } from '@mangekyo/module-content/views/knowledge-edge';
 import { questionVerificationDeriver, questionVerificationType } from '@mangekyo/module-content/views/question-verification';
 import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { purpose, storageRead, teachingRead } from '../core/identity.ts';
+import { loadAuthorizedRecordFlowSnapshot, type RecordFlowOptions } from '../core/record-flow.ts';
+import { listMemoryHolds } from './memory-holds.ts';
 
 export function readCurrentQuestionVerification(tx: ReadTransaction): ReadContext['slot'] {
   return async <Value>(slot: Parameters<ReadContext['slot']>[0], { mode }: Parameters<ReadContext['slot']>[1]) => {
@@ -31,13 +32,19 @@ export const inspectQuestion = (tx: ReadTransaction, id: FactId, pinned?: Questi
     ),
   );
 
-export function questionConceptIndex(snap: FlowGraphSnapshot, held?: ReadonlySet<string>) {
+export async function questionBankSnapshot(
+  tx: ReadTransaction,
+  options: Pick<RecordFlowOptions, 'workbookEvidence' | 'maySend' | 'learningAsOfMs'> & { purpose: 'storage' | 'teaching' },
+  holds?: ReadonlySet<string>,
+) {
+  const held = holds ?? await listMemoryHolds(tx);
+  const flow = await loadAuthorizedRecordFlowSnapshot(tx, { ...options, excludedIds: held, questionLinkHolds: held });
+  return { ...flow, conceptsFor: questionConceptIndex(flow.snap) };
+}
+
+// 评分合同的 kcLinks 没有版次和授权见证，不能恢复已失效的考查边。
+function questionConceptIndex(snap: FlowGraphSnapshot) {
   const linked = new Map<string, Set<string>>();
-  for (const { questionId, questionRev, conceptId, edgeRef } of conceptLinksFromSnap(snap)) {
-    if (snap.factsById.get(questionId)?.rev === questionRev && !held?.has(edgeRef.id)) addSetValue(linked, questionId, conceptId);
-  }
-  return (id: string, asset: QuestionAsset) => {
-    const ids = new Set([...(linked.get(id) ?? []), ...questionContractHints(asset).kcIds]);
-    return [...ids].filter(key => snap.factsById.has(key) && !held?.has(key));
-  };
+  for (const { questionId, conceptId } of conceptLinksFromSnap(snap)) addSetValue(linked, questionId, conceptId);
+  return (id: string) => [...(linked.get(id) ?? [])];
 }
