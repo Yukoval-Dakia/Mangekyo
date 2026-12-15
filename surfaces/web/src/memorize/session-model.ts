@@ -4,7 +4,12 @@ import type {
 } from './api';
 
 export type EffectiveMode = 'recognize' | 'cloze' | 'shadow' | 'transfer' | 'recall';
-export type CardProgress = { readonly outcome?: MemorizeOutcome; readonly hintUsed: boolean; readonly requeued: boolean };
+export type CardProgress = {
+  readonly outcome?: MemorizeOutcome;
+  readonly hintUsed: boolean;
+  readonly requeued: boolean;
+  readonly pending?: { readonly outcome: MemorizeOutcome; readonly latencyMs: number };
+};
 export type SessionAttemptTelemetry = { readonly correct: boolean; readonly latencyMs: number };
 type SessionBase = {
   readonly cards: readonly SessionCard[]; readonly index: number; readonly done: boolean; readonly day: string;
@@ -124,13 +129,19 @@ export function effectiveMode(card: SessionCard): EffectiveMode {
   return card.mode;
 }
 
+export function canRequeue(cards: readonly SessionCard[], progress: ReadonlyMap<string, CardProgress>, index: number) {
+  const card = cards[index];
+  return !!card && index < cards.length - 1 && !progress.get(card.key)?.requeued;
+}
+
 export function advanceQueue(cards: readonly SessionCard[], progress: ReadonlyMap<string, CardProgress>, index: number, outcome: MemorizeOutcome) {
   const card = cards[index];
   if (!card) return { cards, progress, next: null };
   const prior = progress.get(card.key);
-  const entry: CardProgress = { outcome, hintUsed: prior?.hintUsed ?? false, requeued: prior?.requeued ?? false };
-  const requeue = (outcome === 'incorrect' || outcome === 'revealed') && !entry.requeued && index < cards.length - 1;
-  const nextProgress = new Map(progress).set(card.key, requeue ? { ...entry, requeued: true } : entry);
+  const requeue = outcome !== 'correct' && canRequeue(cards, progress, index);
+  const nextProgress = prior?.requeued ? progress : new Map(progress).set(card.key, {
+    outcome, hintUsed: prior?.hintUsed ?? false, requeued: requeue,
+  });
   const nextCards = requeue ? [...cards.slice(0, index), ...cards.slice(index + 1), card] : cards;
   const nextIndex = requeue ? index : index + 1;
   return { cards: nextCards, progress: nextProgress, next: nextIndex < nextCards.length ? nextIndex : null };

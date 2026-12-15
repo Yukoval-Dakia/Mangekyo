@@ -21,9 +21,13 @@ const withIdb = async <T>(fn: () => Promise<T>, fallback: T): Promise<T> => {
 
 type EncounterReport = VocabEncounterPayload & { readonly conceptId?: string; readonly dripId?: string };
 
+const measureAnswer = (outcome: MemorizeOutcome, shownAt: number) => ({
+  outcome, latencyMs: Math.min(30000, Math.round(performance.now() - shownAt)),
+});
+
 export function useMemorizeSession(plan: string | undefined, deck: string | undefined) {
   const snapshotKey = memorizeSessionSnapshotKey(plan, deck);
-  const [state, setState] = useState<DeserializedSession>(EMPTY);
+  const [state, renderState] = useState<DeserializedSession>(EMPTY);
   const [load, setLoad] = useState<SessionLoad>({ state: 'loading' });
   const [reportError, setReportError] = useState('');
   const [reloadTick, setReloadTick] = useState(0);
@@ -31,7 +35,10 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
   const [compressionFallback, setCompressionFallback] = useState<string>();
   const sessionId = useRef(0);
   const stateRef = useRef(state);
-  stateRef.current = state;
+  const setState = useCallback((next: DeserializedSession) => {
+    stateRef.current = next;
+    renderState(next);
+  }, []);
   const shownAt = useRef(0);
   const chain = useRef<Promise<unknown>>(Promise.resolve());
 
@@ -133,53 +140,77 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
       }
     })();
     return () => ctrl.abort();
-  }, [plan, deck, reloadTick, snapshotKey, saveSnapshot]);
+  }, [plan, deck, reloadTick, snapshotKey, saveSnapshot, setState]);
+
+  // 回队后下标可能不变，旧卡的延时回调必须同时核对队列身份。
+  const currentTurn = useCallback(() => {
+    const cur = stateRef.current;
+    return !cur.done && cur.cards === state.cards && cur.index === state.index ? cur : undefined;
+  }, [state.cards, state.index]);
+
+  const judge = useCallback((outcome: MemorizeOutcome) => {
+    const cur = currentTurn();
+    const card = cur?.cards[cur.index];
+    if (!cur || !card) return;
+    const prior = cur.progress.get(card.key);
+    if (prior?.pending || prior?.requeued) return;
+    const progress = new Map(cur.progress).set(card.key, {
+      hintUsed: prior?.hintUsed ?? false, requeued: false, pending: measureAnswer(outcome, shownAt.current),
+    });
+    const next = { ...cur, progress };
+    setState(next);
+    saveSnapshot(next);
+  }, [currentTurn, saveSnapshot, setState]);
 
   const settle = useCallback(
     (outcome: MemorizeOutcome) => {
-      const cur = stateRef.current;
-      const current = cur.cards[cur.index];
-      if (!current || cur.done) return;
-      const latency = Math.min(30000, Math.round(performance.now() - shownAt.current));
-      const hintUsed = cur.progress.get(current.key)?.hintUsed ?? false;
-      enqueueEncounter({
-        key: current.key,
-        lang: current.lang,
-        day: cur.day,
-        ...(current.deckId ? { deckId: current.deckId } : {}),
-        ...(current.conceptId ? { conceptId: current.conceptId } : {}),
-        ...(current.dripId ? { dripId: current.dripId } : {}),
-        signal: { outcome, hintUsed, latencyMs: latency, taskMode: effectiveMode(current), sourceOrigin: current.origin },
-      });
-      const advanced = advanceQueue(cur.cards, cur.progress, cur.index, outcome);
-      const merged = new Map(advanced.progress);
-      const prior = merged.get(current.key);
-      if (prior) merged.set(current.key, { ...prior, hintUsed });
+      const cur = currentTurn();
+      const current = cur?.cards[cur.index];
+      if (!cur || !current) return;
+      const prior = cur.progress.get(current.key);
+      const first = prior?.pending ?? measureAnswer(outcome, shownAt.current);
+      const advanced = advanceQueue(cur.cards, cur.progress, cur.index, first.outcome);
       shownAt.current = performance.now();
       const next: DeserializedSession = {
         ...cur,
         cards: advanced.cards,
-        progress: merged,
+        progress: advanced.progress,
         index: advanced.next ?? cur.index,
         done: advanced.next === null,
-        recentAttempts: [...cur.recentAttempts, { correct: outcome === 'correct', latencyMs: latency }].slice(-8),
+        recentAttempts: prior?.requeued ? cur.recentAttempts : [
+          ...cur.recentAttempts, { correct: first.outcome === 'correct', latencyMs: first.latencyMs },
+        ].slice(-8),
       };
       setState(next);
+      if (!prior?.requeued) {
+        enqueueEncounter({
+          key: current.key,
+          lang: current.lang,
+          day: cur.day,
+          ...(current.deckId ? { deckId: current.deckId } : {}),
+          ...(current.conceptId ? { conceptId: current.conceptId } : {}),
+          ...(current.dripId ? { dripId: current.dripId } : {}),
+          signal: {
+            outcome: first.outcome, latencyMs: first.latencyMs, hintUsed: prior?.hintUsed ?? false,
+            taskMode: effectiveMode(current), sourceOrigin: current.origin,
+          },
+        });
+      }
       if (next.done && (typeof navigator === 'undefined' || navigator.onLine))
         void withIdb(() => deleteGuardedValue(snapshotKey), undefined);
       else saveSnapshot(next);
     },
-    [enqueueEncounter, saveSnapshot, snapshotKey],
+    [currentTurn, enqueueEncounter, saveSnapshot, setState, snapshotKey],
   );
 
   const useHint = useCallback(() => {
-    const cur = stateRef.current;
-    const current = cur.cards[cur.index];
-    if (!current) return;
+    const cur = currentTurn();
+    const current = cur?.cards[cur.index];
+    if (!cur || !current || cur.progress.get(current.key)?.pending) return;
     const next: DeserializedSession = { ...cur, progress: markHint(cur.progress, current) };
     setState(next);
     saveSnapshot(next);
-  }, [saveSnapshot]);
+  }, [currentTurn, saveSnapshot, setState]);
 
   const retryReports = useCallback(() => {
     setReportError('');
@@ -212,11 +243,12 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
       stoppingLine,
       compressionReceipt,
       compressionFallback,
+      judge,
       settle,
       useHint,
       retryReports,
       reload,
     }),
-    [load, card, state, reportError, stoppingLine, compressionReceipt, compressionFallback, settle, useHint, retryReports, reload],
+    [load, card, state, reportError, stoppingLine, compressionReceipt, compressionFallback, judge, settle, useHint, retryReports, reload],
   );
 }
