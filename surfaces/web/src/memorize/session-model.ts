@@ -140,7 +140,7 @@ export function advanceQueue(cards: readonly SessionCard[], progress: ReadonlyMa
   const prior = progress.get(card.key);
   const requeue = outcome !== 'correct' && canRequeue(cards, progress, index);
   const nextProgress = new Map(progress).set(card.key, prior?.requeued ? {
-    outcome: prior.outcome ?? 'incorrect', hintUsed: prior.hintUsed, requeued: true,
+    ...(prior.outcome ? { outcome: prior.outcome } : {}), hintUsed: prior.hintUsed, requeued: true,
   } : {
     outcome, hintUsed: prior?.hintUsed ?? false, requeued: requeue,
   });
@@ -271,6 +271,8 @@ export function deserializeSessionSnapshot(raw: unknown): DeserializedSession | 
     for (const pair of obj.progress) {
       if (!Array.isArray(pair) || typeof pair[0] !== 'string' || !pair[1] || typeof pair[1] !== 'object') continue;
       const entry = pair[1] as CardProgress;
+      if (typeof entry.hintUsed !== 'boolean' || typeof entry.requeued !== 'boolean') return null;
+      if (entry.outcome !== undefined && !['correct', 'incorrect', 'revealed'].includes(entry.outcome)) return null;
       const pending = entry.pending;
       if (pending !== undefined && (!pending || !['correct', 'incorrect'].includes(pending.outcome)
         || !Number.isInteger(pending.latencyMs) || pending.latencyMs < 0 || pending.latencyMs > 30000)) return null;
@@ -286,6 +288,14 @@ export function deserializeSessionSnapshot(raw: unknown): DeserializedSession | 
   };
 }
 
+// 排程统计会随作答更新，不参与题面比较。保留选项及顺序，跟读后的小检查也依赖这些选项。
+function questionSignature(card: SessionCard) {
+  return JSON.stringify([
+    card.mode, card.kind, card.example, card.phonetic, card.cloze?.hint, card.audioKey,
+    card.distractors, card.backtrace, card.sourceContext?.label, card.sourceContext?.href,
+  ]);
+}
+
 // 只沿用当天同一批卡的作答状态。题面、出处和可用卡片始终以服务端重读为准。
 export function resumeSession(fresh: DeserializedSession, saved: DeserializedSession | null): DeserializedSession {
   if (!saved || saved.done || saved.day !== fresh.day || !saved.progress.size || fresh.done) return fresh;
@@ -299,8 +309,12 @@ export function resumeSession(fresh: DeserializedSession, saved: DeserializedSes
       || card.dripId !== old.dripId || card.conceptId !== old.conceptId || card.head !== old.head
       || card.gloss !== old.gloss || card.cloze?.target !== old.cloze?.target) continue;
     const entry = saved.progress.get(card.key);
-    if (entry?.pending && effectiveMode(card) !== effectiveMode(old)) continue;
-    if (entry) progress.set(card.key, entry);
+    if (entry && questionSignature(card) === questionSignature(old)) {
+      progress.set(card.key, entry);
+    } else if (entry?.requeued) {
+      // 同卡已计分。换题后仍只做巩固，不沿用旧题的判定、耗时或提示。
+      progress.set(card.key, { requeued: true, hintUsed: false });
+    }
     if (at < saved.index) index++;
     cards.push(card);
     available.delete(card.key);
