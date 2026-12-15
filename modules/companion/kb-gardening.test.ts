@@ -9,6 +9,19 @@ describe('园艺计划与授权边界', () => {
   const concept = { id: id(1), kind: 'concept' as const, canonicalName: '向量', purpose };
   const question = { id: id(2), title: '向量题', status: 'draft' as const, purpose, updatedAt: '2026-01-01T00:00:00Z' };
 
+  it('索引外和循环引用不推断缺失，合法重定向仍改指，受保护的缺失引用只走红灯', () => {
+    const plan = buildKbGardeningPlan({
+      nowIso, requiredPurpose: 'storage', knownLiveIds: new Set([id(2)]), confirmedMissingIds: new Set([id(6)]),
+      entities: [concept, { ...concept, id: id(3), merged_into: id(3) }, { ...concept, id: id(4), merged_into: id(1) }],
+      edges: [3, 4, 5, 6].map(n => ({
+        id: id(n + 10), kind: 'derived_from', fromId: id(2), toId: id(n), purpose, sticky: n === 6,
+      })),
+    });
+    expect(plan.green).toMatchObject([{ targetId: id(14), preview: { toTargetId: id(1) } }]);
+    expect(plan.red).toMatchObject([{ assetId: id(16), rule: 'sticky_protected' }]);
+    expect(plan.yellow).toEqual([]);
+  });
+
   it('同向同类取首条未撤权实证，撤权边仍检查端点，题目与边按题去重', () => {
     const edge = { fromId: question.id, toId: concept.id, kind: 'targets_concept', purpose };
     const plan = buildKbGardeningPlan({

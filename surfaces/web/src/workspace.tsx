@@ -85,18 +85,27 @@ export const materialPath = (id: string, blockId?: string) =>
   '/materials/saved/' + encodeURIComponent(id) + (blockId ? '#' + encodeURIComponent(blockId) : '');
 export const chatPath = (id: string) => '/companion?session=' + encodeURIComponent(id);
 
-function SavedLinkOriginal({
-  material, verified, onChanged, onErase,
-}: {
+type SavedLinkProps = {
   material: Material; verified: boolean; onChanged: () => void; onErase: () => void;
-}) {
+};
+
+function SavedLinkOriginal(props: SavedLinkProps) {
+  const [confirmedRev, setConfirmedRev] = useState<number>();
+  const { revision, learningUse } = props.material;
+  // Only the acknowledgement survives the shelf update. Never carry web content across grants.
+  return <SavedLinkVersion key={`${revision}:${learningUse}`} {...props} onUpgrade={setConfirmedRev}
+    confirmed={Boolean(learningUse && confirmedRev !== undefined && confirmedRev === revision)} />;
+}
+
+function SavedLinkVersion({
+  material, verified, onChanged, onErase, confirmed, onUpgrade,
+}: SavedLinkProps & { confirmed: boolean; onUpgrade: (revision: number) => void }) {
   const reading = useResource<IntakeMetadata>(material.learningUse ? null : `/materials/${encodeURIComponent(material.id)}`);
-  const [upgraded, setUpgraded] = useState<IntakeMetadata | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
-  const current = upgraded ?? reading.data;
-  const learningUse = Boolean(material.learningUse || current?.teaching || current?.purposePreset === 'learning');
+  const current = reading.data;
+  const learningUse = material.learningUse;
   const revision = current?.revision ?? material.revision;
   const canUpgrade = !learningUse && revision !== undefined
     && current?.captureReceipt?.state === 'saved_only' && current.captureReceipt.canUpgradeToLearning;
@@ -113,8 +122,7 @@ function SavedLinkOriginal({
       if (next.id !== material.id || (!next.teaching && next.purposePreset !== 'learning')) {
         throw new Error('暂时无法确认学习用途。');
       }
-      setUpgraded(next);
-      setMessage('已改为学习使用，现在可以按需读取链接。');
+      onUpgrade(next.revision);
       notifyAccessChange();
     } catch (failure) {
       setError(formatLearnerError(failure, '暂时没能更改用途，请稍后再试。'));
@@ -156,7 +164,9 @@ function SavedLinkOriginal({
           )}
         </>
       )}
-      {verified && message && <p role="status" className="reading-plain-text">{message}</p>}
+      {verified && (message || confirmed) && <p role="status" className="reading-plain-text">
+        {message || '已改为学习使用，现在可以按需读取链接。'}
+      </p>}
       {error && <p role="alert" className="error-text">{error}</p>}
       {revision && <EraseOriginal id={material.id} revision={revision} onConfirmed={onErase} />}
     </section>
@@ -283,7 +293,7 @@ export function SavedMaterial({
         ‹ 返回材料
       </a>
       <ReadState resource={library} />
-      {(!m || m.kind) && library.error && <a href="/me?section=privacy">管理授权</a>}
+      {((!m && library.error) || (m?.kind && !verified)) && <a href="/me?section=privacy">管理授权</a>}
       {m ? (
         <MaterialReadingPosition key={m.id} sourceId={m.id} onSaved={library.reload}>
           <PageTitle title={m.title} meta={`${sourceLabel} · ${purposeLabel}`}>
@@ -318,7 +328,7 @@ export function SavedMaterial({
               <a href={`/papers/new?material=${m.id}`}>自己编卷</a>
             </>}
           </div>}
-          {m.kind === 'url' ? <SavedLinkOriginal key={`${id}:${m.revision}:${m.learningUse}`} material={m}
+          {m.kind === 'url' ? <SavedLinkOriginal key={id} material={m}
             verified={verified} onChanged={library.reload} onErase={beginErasure} />
             : m.kind === 'voice' ? <SavedVoiceOriginal key={`${id}:${m.revision}`} id={id} onErase={beginErasure} /> : <Suspense
             fallback={
