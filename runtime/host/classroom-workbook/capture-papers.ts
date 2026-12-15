@@ -130,7 +130,7 @@ export function openCapturePapers(
   const paperRequest = <T>(work: () => Promise<T>, background = false) =>
     work().catch(error => {
       if (error instanceof k.LifecycleError) throw error;
-      if (k.isExternalSourceUnconfirmed(error)) throw new hc.RequestError(503, '暂时无法核对纸面依据，请稍后重试。');
+      if (k.isExternalSourceTransientError(error)) throw new hc.RequestError(503, '暂时无法核对纸面依据，请稍后重试。');
       if (error instanceof paperOps.PaperExtractionError)
         throw new hc.RequestError(error.reason === 'missing-pin' ? 422 : 409, error.message);
       if (k.isFactUnavailable(error)) throw new hc.RequestError(404, '找不到当前可读取的纸面依据。');
