@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, submissionId } from '../api';
-import { deleteGuardedValue, readGuardedValue, writeGuardedValue } from '../offline/client-store';
+import { observedDeletionWatermark } from '../deletion-watermark';
+import { deleteGuardedValue, readGuardedValue, withClientLock, writeGuardedValue } from '../offline/client-store';
 import { enqueue, pendingCount, synchronizeQueue, type VocabEncounterPayload } from '../offline/offline-outbox';
 import { fetchMemorizeSession, postVocabEncounter, type CompressionReceiptView, type MemorizeOutcome } from './api';
 import {
   advanceQueue, deserializeSessionSnapshot, effectiveMode, markHint, memorizeSessionSnapshotKey,
-  resolveMemorizeStoppingLine, serializeSessionSnapshot, type DeserializedSession,
+  resolveMemorizeStoppingLine, resumeSession, serializeSessionSnapshot, type DeserializedSession,
 } from './session-model';
 
 export type SessionLoad = { readonly state: 'loading' } | { readonly state: 'error' } | { readonly state: 'ready' };
@@ -42,9 +43,16 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
   const shownAt = useRef(0);
   const chain = useRef<Promise<unknown>>(Promise.resolve());
 
+  const generation = useRef('');
   const saveSnapshot = useCallback(
     (next: DeserializedSession) => {
-      if (next.day && next.cards.length) void withIdb(() => writeGuardedValue(snapshotKey, serializeSessionSnapshot(next)), undefined);
+      const watermark = generation.current;
+      const clear = next.done && (typeof navigator === 'undefined' || navigator.onLine);
+      void withIdb(() => withClientLock(snapshotKey, async () => {
+        if (watermark !== observedDeletionWatermark()) return;
+        if (clear) await deleteGuardedValue(snapshotKey);
+        else if (next.day && next.cards.length) await writeGuardedValue(snapshotKey, serializeSessionSnapshot(next), watermark);
+      }), undefined);
     },
     [snapshotKey],
   );
@@ -97,6 +105,7 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
     const ctrl = new AbortController();
     setLoad({ state: 'loading' });
     sessionId.current += 1;
+    generation.current = observedDeletionWatermark();
     setCompressionReceipt(undefined);
     setCompressionFallback(undefined);
     setState(EMPTY);
@@ -106,8 +115,13 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
       setLoad({ state: 'ready' });
       shownAt.current = performance.now();
     };
+    const readSnapshot = () => withIdb(() => withClientLock(snapshotKey, async () => {
+      if (ctrl.signal.aborted || generation.current !== observedDeletionWatermark()) return null;
+      const saved = deserializeSessionSnapshot(await readGuardedValue(snapshotKey, generation.current));
+      return generation.current === observedDeletionWatermark() ? saved : null;
+    }), null);
     const hydrate = async () => {
-      const saved = await withIdb(async () => deserializeSessionSnapshot(await readGuardedValue(snapshotKey)), null);
+      const saved = await readSnapshot();
       if (ctrl.signal.aborted || !saved) return false;
       apply(saved);
       const queued = await pendingCount().catch(() => 0);
@@ -120,6 +134,8 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
         return;
       }
       await synchronizeQueue().catch(() => {});
+      if (ctrl.signal.aborted) return;
+      generation.current = observedDeletionWatermark();
       try {
         const value = await fetchMemorizeSession({ ...(plan ? { plan } : {}), ...(deck ? { deck } : {}) }, ctrl.signal);
         if (ctrl.signal.aborted) return;
@@ -133,10 +149,17 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
           ...(value.stoppingSignal ? { stoppingSignal: value.stoppingSignal } : {}),
           recentAttempts: [],
         };
-        apply(fresh);
-        saveSnapshot(fresh);
-      } catch {
-        if (!ctrl.signal.aborted && !(await hydrate())) setLoad({ state: 'error' });
+        const next = resumeSession(fresh, await readSnapshot());
+        if (ctrl.signal.aborted) return;
+        if (generation.current !== observedDeletionWatermark()) return setLoad({ state: 'error' });
+        apply(next);
+        saveSnapshot(next);
+      } catch (error) {
+        if (ctrl.signal.aborted) return;
+        const denied = error instanceof ApiError && [401, 403, 404, 410].includes(error.status);
+        if (denied || !(await hydrate())) {
+          if (!ctrl.signal.aborted) setLoad({ state: 'error' });
+        }
       }
     })();
     return () => ctrl.abort();
@@ -145,7 +168,10 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
   // 回队后下标可能不变，旧卡的延时回调必须同时核对队列身份。
   const currentTurn = useCallback(() => {
     const cur = stateRef.current;
-    return !cur.done && cur.cards === state.cards && cur.index === state.index ? cur : undefined;
+    if (cur.done || cur.cards !== state.cards || cur.index !== state.index) return;
+    if (generation.current === observedDeletionWatermark()) return cur;
+    setLoad({ state: 'error' });
+    return undefined;
   }, [state.cards, state.index]);
 
   const judge = useCallback((outcome: MemorizeOutcome) => {
@@ -153,9 +179,9 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
     const card = cur?.cards[cur.index];
     if (!cur || !card) return;
     const prior = cur.progress.get(card.key);
-    if (prior?.pending || prior?.requeued) return;
+    if (prior?.pending) return;
     const progress = new Map(cur.progress).set(card.key, {
-      hintUsed: prior?.hintUsed ?? false, requeued: false, pending: measureAnswer(outcome, shownAt.current),
+      ...(prior ?? { hintUsed: false, requeued: false }), pending: measureAnswer(outcome, shownAt.current),
     });
     const next = { ...cur, progress };
     setState(next);
@@ -177,7 +203,8 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
         progress: advanced.progress,
         index: advanced.next ?? cur.index,
         done: advanced.next === null,
-        recentAttempts: prior?.requeued ? cur.recentAttempts : [
+        // 巩固也影响休息建议，只有首轮产生学习记录。
+        recentAttempts: [
           ...cur.recentAttempts, { correct: first.outcome === 'correct', latencyMs: first.latencyMs },
         ].slice(-8),
       };
@@ -196,11 +223,9 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
           },
         });
       }
-      if (next.done && (typeof navigator === 'undefined' || navigator.onLine))
-        void withIdb(() => deleteGuardedValue(snapshotKey), undefined);
-      else saveSnapshot(next);
+      saveSnapshot(next);
     },
-    [currentTurn, enqueueEncounter, saveSnapshot, setState, snapshotKey],
+    [currentTurn, enqueueEncounter, saveSnapshot, setState],
   );
 
   const useHint = useCallback(() => {

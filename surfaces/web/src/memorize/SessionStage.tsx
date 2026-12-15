@@ -358,6 +358,7 @@ export function SessionStage({
   }, [resetKey]);
   const entry = card ? progress.get(card.key) : undefined;
   const hintUsed = entry?.hintUsed ?? false;
+  const recovered = !answered ? entry?.pending : undefined;
   const canHint = !answered && !entry?.pending && !hintOpen && !hintUsed;
   const mode = card ? effectiveMode(card) : 'recognize';
   const kind = card ? resolvedCardKind(card) : 'vocab';
@@ -368,6 +369,10 @@ export function SessionStage({
           : card.lang === 'zh' ? `第一个字是「${card.head[0] ?? ''}」` : `首字母 ${card.head[0] ?? ''} · 共 ${card.head.length} 个字母`
         : card.gloss;
   usePlainKey(e => {
+    if (recovered && !done && (e.key === 'Enter' || e.key === ' ') && e.target === document.body) {
+      e.preventDefault();
+      settle(recovered.outcome);
+    }
     if (hintText && !done && canHint && e.key.toLowerCase() === 'h') {
       e.preventDefault();
       session.useHint();
@@ -408,11 +413,13 @@ export function SessionStage({
     : mode === 'cloze' || mode === 'transfer' ? CLOZE_HEADLINE[kind]
       : mode === 'shadow' ? '听一听，跟读这个词'
         : kind === 'vocab' ? `选出与释义相符的${card.lang === 'zh' ? '词句' : '单词'}` : RECOGNIZE_HEADLINE[kind];
+  const fillIn = mode === 'cloze' || mode === 'transfer' || (mode === 'shadow' && (card.distractors?.length ?? 0) < 3);
   const showCompanion = shouldOfferCompanionCounterexample(card, {
-    wrong: struggled || entry?.outcome === 'incorrect', revealed: entry?.outcome === 'revealed',
+    wrong: struggled || entry?.pending?.outcome === 'incorrect' || entry?.outcome === 'incorrect',
+    revealed: entry?.outcome === 'revealed',
   });
   const taskCallbacks = {
-    willRequeue: canRequeue(cards, progress, index),
+    willRequeue: entry?.pending?.outcome !== 'correct' && canRequeue(cards, progress, index),
     onMistake: () => setStruggled(true),
     onAnswered: (outcome?: MemorizeOutcome) => {
       if (outcome) session.judge(outcome);
@@ -454,22 +461,38 @@ export function SessionStage({
           {mode === 'recognize' && <div className="recite-definition"><FormulaText text={maskRecognitionGloss(card)} /></div>}
           <h2 className="recite-task">{headline}</h2>
         </div>
-        {mode === 'recall' && <RecallTask card={card} settle={settle} resetKey={resetKey} {...taskCallbacks} />}
-        {mode === 'recognize' && (
+        {recovered ? (
+          <div className="recite-reveal m3-card" role="status">
+            <p>
+              {recovered.outcome === 'correct' ? '上次已答对。' : '上次未答对。'}答案是{' '}
+              <b lang={card.lang}><FormulaText text={fillIn ? card.cloze?.target ?? card.head : card.head} /></b>。
+              {taskCallbacks.willRequeue && '这张卡稍后再来看一次。'}
+            </p>
+            <button type="button" className="primary-button" onClick={() => settle(recovered.outcome)}>继续 ›</button>
+            {recovered.outcome === 'incorrect' && fillIn && (
+              <button type="button" className="text-button" onClick={() => setAnswered(true)}>再填一次</button>
+            )}
+          </div>
+        ) : (
           <>
-            {card.example && <MaskedSentence segments={maskedRecognitionExample(card)} lang={card.lang} filled={false} />}
-            <RecognizeChoices card={card} settle={settle} resetKey={resetKey} {...taskCallbacks} />
-          </>
-        )}
-        {mode === 'cloze' && <ClozeTask card={card} settle={settle} resetKey={resetKey} {...taskCallbacks} />}
-        {mode === 'shadow' && <ShadowTask card={card} settle={settle} resetKey={resetKey} {...taskCallbacks} />}
-        {mode === 'transfer' && (
-          <>
-            <ClozeTask card={card} settle={settle} resetKey={resetKey} {...taskCallbacks} />
-            {!!card.backtrace?.length && (
+            {mode === 'recall' && <RecallTask card={card} settle={settle} resetKey={resetKey} {...taskCallbacks} />}
+            {mode === 'recognize' && (
               <>
-                <button type="button" className="text-button" onClick={() => setTrace(card.backtrace![0]!)}>查看原题出处 ›</button>
-                {trace && <Backtrace occurrenceId={trace} onClose={() => setTrace(null)} />}
+                {card.example && <MaskedSentence segments={maskedRecognitionExample(card)} lang={card.lang} filled={false} />}
+                <RecognizeChoices card={card} settle={settle} resetKey={resetKey} {...taskCallbacks} />
+              </>
+            )}
+            {mode === 'cloze' && <ClozeTask card={card} settle={settle} resetKey={resetKey} {...taskCallbacks} />}
+            {mode === 'shadow' && <ShadowTask card={card} settle={settle} resetKey={resetKey} {...taskCallbacks} />}
+            {mode === 'transfer' && (
+              <>
+                <ClozeTask card={card} settle={settle} resetKey={resetKey} {...taskCallbacks} />
+                {!!card.backtrace?.length && (
+                  <>
+                    <button type="button" className="text-button" onClick={() => setTrace(card.backtrace![0]!)}>查看原题出处 ›</button>
+                    {trace && <Backtrace occurrenceId={trace} onClose={() => setTrace(null)} />}
+                  </>
+                )}
               </>
             )}
           </>
@@ -486,7 +509,7 @@ export function SessionStage({
             看提示
           </button>
         )}
-        {(hintOpen || hintUsed) && !answered && hintText && (
+        {(hintOpen || hintUsed) && !answered && !recovered && hintText && (
           <p className="recite-hint-text" role="note">提示：<FormulaText text={hintText} /></p>
         )}
         {session.stoppingLine?.stopRecommended && (
