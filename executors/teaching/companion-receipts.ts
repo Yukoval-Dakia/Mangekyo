@@ -153,11 +153,29 @@ function learnerArrangement(clause: string) {
   return learnerOperation.test(predicate);
 }
 
+// A practice noun can be the subject of a receipt (“复测已安排”), or
+// the object of someone else's action in a word problem. Inspect the
+// subject before the scheduling predicate, without relying on a name list.
+function thirdPartyArrangement(clause: string) {
+  const predicate = /安排|预约|约[好了]|排[好到入]|定在/u.exec(clause);
+  if (!predicate || !practiceObject.test(clause)) return false;
+  const before = clause.slice(0, predicate.index).replace(/^.*[:：]/u, '').replace(/^[“「‘『"【（(]+/u, '');
+  const premise = /^(?:已知|假设|在?(?:这道|本)?题(?:目|干|设)?[中里]的?)/u;
+  if (!before || /我|系统|讲师|助教|平台|自动|[替给为帮]你|^老师|^你/u.test(before)) return false;
+  const subject = before.replace(premise, '').split(/已|刚|曾|会|将|把|自己|自行|亲自|为|给/u, 1)[0]!;
+  const owner = subject.split('的', 1)[0]!;
+  if (!owner || practiceObject.test(owner) || planTarget.test(owner)) return false;
+  // Discourse markers, dates and modifiers of an exercise are not actors.
+  if (/^(?:请?放心|好|当然|可以|没问题|那就|这就|本次|这次|现在|今天|目前|接下来|之前|约练|在|再|又|也|都)/u.test(owner)) return false;
+  if (subject.includes('的') && /^(?:这|那|本|第|原|新|最|下|上|额外|一)/u.test(owner)) return false;
+  return /^[\p{L}\p{N}]+$/u.test(owner);
+}
+
 function claimsPracticeDelivery(text: string, presentsExercise = false) {
   // A refusal is different from promising not to forget.
   const claim = afterFailedRequest(text).replace(/^(?:但是?|不过|而是|然而|可是)/u, '').replace(/(?:不会|不能|没有|没)忘(?:记|了)?/gu, '');
   const clause = claim.replace(timeAdjunct, '');
-  if (learnerArrangement(clause)) return false;
+  if (learnerArrangement(clause) || thirdPartyArrangement(clause)) return false;
   if (/^(?:你可以|[你我]?能否|请你|我?建议你|如果|假如|[你我]?要是)|[?？]$/u.test(clause) || refusedAction.test(clause)) return false;
 
   // 马上 can introduce an exercise in this very reply. A separate transfer
