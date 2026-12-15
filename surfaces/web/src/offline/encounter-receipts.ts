@@ -44,20 +44,26 @@ export async function reportEncounter(
 ) {
   const { id, snapshotKey, deletionWatermark } = request;
   if (deletionWatermark !== observedDeletionWatermark()) return notifyQueueChanged();
+  let effectiveStatus = status;
   if (snapshotKey?.startsWith('memorize-session:')) {
     await withClientLock(snapshotKey, async () => {
       if (deletionWatermark !== observedDeletionWatermark()) return;
       const saved = await readGuardedValue<{ reports?: EncounterReport[] }>(snapshotKey, deletionWatermark);
-      if (!saved?.reports?.some(report => report.id === id)) return;
+      if (!saved?.reports) return;
+      const index = saved.reports.findIndex(report => report.id === id);
+      if (index < 0) return;
       const reports = updateReport(saved.reports, id, status);
-      if (deletionWatermark === observedDeletionWatermark()) {
+      // 其他标签页可能已先结算。没有跨页广播时，本页也要收到快照中已核实的结果。
+      const current = reports[index];
+      if (current && isEncounterStatus(current.status)) effectiveStatus = current.status;
+      if (current !== saved.reports[index] && deletionWatermark === observedDeletionWatermark()) {
         await writeGuardedValue(snapshotKey, { ...saved, reports }, deletionWatermark);
       }
     }).catch(() => {});
   }
   if (deletionWatermark === observedDeletionWatermark()) {
     notifyQueueChanged({
-      kind, commandKind: 'memorize-encounter', requestId: id, deletionWatermark, status,
+      kind, commandKind: 'memorize-encounter', requestId: id, deletionWatermark, status: effectiveStatus,
     } satisfies EncounterEvent);
   }
 }
