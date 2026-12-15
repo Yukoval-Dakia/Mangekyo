@@ -262,11 +262,13 @@ function recognitionDefinition(card: SessionCard) {
   return '';
 }
 
-// 未单列的英语例句按连续语段判断，译义中的单个术语、数字和分开的字母保留原样。
+// 未单列的英语例句需要句末标记。译义中嵌入的英文术语（如 vitamin C）按原样保留。
 function translationClue(part: string) {
   return part.replace(/[^\p{Script=Han}]+/gu, run => {
-    const words = run.match(/\p{Script=Latin}+/gu) ?? [];
-    return words.length > 1 && words.some(word => word.length > 1) ? ' ' : run;
+    const boundary = Math.max(run.lastIndexOf(':'), run.lastIndexOf('；'), run.lastIndexOf(';'));
+    const sentence = run.slice(boundary + 1);
+    if (!/[.!?][\s\p{P}]*$/u.test(sentence) || !/\b[a-z]+\s+[a-z]{2,}/iu.test(sentence)) return run;
+    return boundary < 0 ? ' ' : run.slice(0, boundary).trimEnd() + ' ';
   }).trim();
 }
 

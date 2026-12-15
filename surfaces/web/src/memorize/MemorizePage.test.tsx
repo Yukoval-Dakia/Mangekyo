@@ -16,13 +16,18 @@ vi.mock(import('../offline/offline-outbox'), async original => ({
 }));
 it('MAN-484 按完整目标遮住每处答案，保留其余原文和实际词形', () => {
   const card: api.SessionCard = { head: 'take', key: 'take', gloss: '摄取', lang: 'en', origin: 'imported', mode: 'recognize' };
+  const pending = { outcome: 'correct' as const, latencyMs: 125 };
+  const progress = new Map([[card.key, { pending, hintUsed: false, requeued: true }]]);
+  const session = { progress, index: 0, day: '2026-01-01', done: false, recentAttempts: [] };
   for (const [head, example, masked] of [
     ['ion', 'Diffusion of an ION.', 'Diffusion of an _.'],
     ['energy', 'Energy, often energy from ATP.', '_, often _ from ATP.'],
     ['take up', 'We take  up, not retake up.', 'We _, not retake up.'],
     ['能量', '吸收能量，释放能量。', '吸收_，释放_。'],
   ] as const) {
-    const { cloze } = resolveTask({ ...card, head, example });
+    const current = { ...card, head, example };
+    const { cloze } = resolveTask(current);
+    expect(reconcilePendingTask({ ...session, cards: [current] }).progress.get(card.key)?.pending).toBeUndefined();
     expect(cloze?.segments.map(s => s.blank ? '_' : s.text).join('')).toBe(masked);
     expect(cloze?.segments.map(s => s.text).join('')).toBe(example);
   }
@@ -31,21 +36,16 @@ it('MAN-484 按完整目标遮住每处答案，保留其余原文和实际词�
     const choice = resolveTask({ ...card, head, gloss, example: 'I run but ran.', distractors: ['a', 'b', 'c'] });
     expect(choice).toMatchObject({ mode: 'recognize', gloss: 'Only runes, Diffusion: ____, ____.', example: [] });
   }
+  const gloss = 'n. 缺乏 vitamin C 引起的疾病';
+  expect(resolveTask({ ...card, head: 'scurvy', gloss, distractors: ['a', 'b', 'c'] })).toMatchObject({ mode: 'recognize', gloss });
   const explicit = { ...card, example: 'It took up glucose.', cloze: { target: 'took' } };
   const task = resolveTask(explicit);
   expect(task.mode).toBe('cloze');
   expect(clozeChunks(explicit, task.cloze!)).toContain('took');
   expect(['TOOK', 'take'].map(input => clozeMatches(task.cloze!.target, input))).toEqual([true, false]);
-  const pending = { outcome: 'correct' as const, latencyMs: 125 };
-  const progress = new Map([[card.key, { pending, hintUsed: false, requeued: true }]]);
-  const session = { progress, index: 0, day: '2026-01-01', done: false, recentAttempts: [] };
   for (const invalid of [{ ...card, example: explicit.example }, { ...card, example: 'take, TAKE!' }, { ...card, cloze: explicit.cloze }]) {
     expect(resolveTask(invalid).mode).toBe('recall');
     expect(reconcilePendingTask({ ...session, cards: [invalid] }).progress.get(card.key)).toEqual({ hintUsed: false, requeued: true });
-  }
-  for (const sentence of ['Retake or take?', 'take and take']) {
-    const saved = { ...session, cards: [{ ...card, example: sentence }] };
-    expect(reconcilePendingTask(saved).progress.get(card.key)?.pending).toBeUndefined();
   }
   expect(reconcilePendingTask({ ...session, cards: [explicit] }).progress.get(card.key)?.pending).toEqual(pending);
 });
