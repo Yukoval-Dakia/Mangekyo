@@ -40,6 +40,17 @@ const relativeTime = new RegExp(`(?:再?过${duration.source}|${duration.source}
 const later = /稍[后等]|之后|改天|晚点|回头|等会儿?|等下|待会儿?|等等(?=给你|发题)/u;
 const hasDate = (text: string) => calendarTime.test(text) || relativeTime.test(text) || later.test(text);
 const practiceObject = /(?<![问主话标课议专命])题(?!卡)|练习|复测|测验|训练|复习|热身|变式|再练|换参/u;
+// In 解题步骤 and 这道题的解题步骤 the object is guidance. Consume just
+// that noun phrase, never a second object in “一道题和解题步骤”.
+const guidance = /讲解|解法|解析|详解|思路|答案|解答|说明|提示|图解|推导|步骤|方法|过程|方案|策略|技巧|要点|顺序|注意事项/u;
+const guidanceObject = new RegExp(
+  `(?:练习题?|题目?)(?:时?的[^和及与或并、题练变]{0,8}?)?(?:[解答审读做]题)?(?:${guidance.source})`, 'gu',
+);
+function practiceTarget(text: string) {
+  return text.replace(guidanceObject, '').replace(/[解答审读做]题的?计划/gu, '')
+    .replace(/(?:讲评?|讲解|点评|分析|解答|解释|演示|说明)(?:这|那|刚才的|上次的)?(?:一?道|个)?(?:练习题?|题目?)/gu, '');
+}
+
 const planEdit = /修改|调整|更改|更新|改写|改[到为成]|覆盖|取消|撤销|解锁|锁定|移除|删[除掉去]?|清[空除掉]|解除|[去撤]掉|写好|[加排放移转调写][入进到至]|列入|纳入|新增|添加/u;
 const planOperation = new RegExp(`(?:${planEdit.source}|改(?!善|变|进)|(?<![参增])加(?!强|速|减))`, 'u');
 // A qualified plan must refer to the learner's schedule. A bare 计划 can
@@ -192,9 +203,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
 
   // Booking confirmations and plan changes claim a write even when the
   // speaker leaves out both the date and the object from the prior turn.
-  const target = action
-    .replace(/(?:练习题|题目?|练习)的.{0,8}(?:讲解|解法|解析|思路|答案|解答|解题过程|说明|提示|图解|推导)/gu, '')
-    .replace(/(?:讲评?|讲解|点评|分析|解答|解释|演示|说明)(?:这|那|刚才的|上次的)?(?:一?道|个)?(?:练习题?|题目?)/gu, '');
+  const target = practiceTarget(action);
   const exercise = practiceObject.test(target);
   const reservation = classroomReservation(clause, exercise);
   if (dated && exercise && /^(?:你)?(?:会|将)(?:被安排|有一[道份组套]新)/u.test(clause)) return true;
