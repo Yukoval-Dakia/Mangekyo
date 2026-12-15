@@ -125,10 +125,25 @@ function afterFailedRequest(text: string) {
   return (dates?.join('') ?? '') + suffix;
 }
 
+// The learner must be the actor, not just the owner of a plan or the
+// recipient of a delivery. Check this before inferring a booking from 已.
+const learnerOperation = new RegExp(
+  `^(?:把.{0,32}|将(?!收到|看到).{0,32})?(?:安排|预约|约[好过了]|排[好到入]|${planOperation.source})`, 'u',
+);
+function learnerArrangement(clause: string) {
+  if (/我(?!们)|讲师|系统(?:已|将|会|帮|为|安排)|自动(?:安排|发送|推送)/u.test(clause)) return false;
+  const actor = /^(?:看来|既然|看起来|原来|听起来)?你(?!的)|(?:由|是)你(?:自己|自行)?/u.exec(clause);
+  if (!actor) return false;
+  const predicate = clause.slice(actor.index + actor[0].length)
+    .replace(/^(?:之前|刚[才刚]?|已经?|自己|自行|亲自|[给为]自己|在(?:学习页|日程|学习计划|计划)[中里]?){0,5}/u, '');
+  return learnerOperation.test(predicate);
+}
+
 function claimsPracticeDelivery(text: string, presentsExercise = false) {
   // A refusal is different from promising not to forget.
   const claim = afterFailedRequest(text).replace(/^(?:但是?|不过|而是|然而|可是)/u, '').replace(/(?:不会|不能|没有|没)忘(?:记|了)?/gu, '');
   const clause = claim.replace(timeAdjunct, '');
+  if (learnerArrangement(clause)) return false;
   if (/^(?:你可以|[你我]?能否|请你|我?建议你|如果|假如|[你我]?要是)|[?？]$/u.test(clause) || refusedAction.test(clause)) return false;
 
   // 马上 can introduce an exercise in this very reply. A separate transfer
@@ -212,6 +227,7 @@ function dateIntro(text: string) {
 // as “明天你可以自己再做” must not date a practice supplied in the current turn.
 function continuesDelivery(left: string, right: string) {
   if (!left.endsWith(',') || independentClause.test(right)) return false;
+  if (learnerArrangement(left.replace(timeAdjunct, ''))) return false;
   if (practiceObject.test(left)) {
     if (hasDate(left) || !hasDate(right) || practiceObject.test(right)) return false;
     return transferTail.test(right);
