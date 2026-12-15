@@ -277,7 +277,7 @@ function recognitionDefinition(card: SessionCard) {
     }
     // 单段英文释义仍可用遮过目标词的整句出题。
     if (parts.length === 1 && !clauseBreak.test(part)) return part;
-    return withoutExamples(part).trim();
+    return withoutExamples(part, true).trim();
   }).filter(Boolean);
   // 释义可能跨行，补充说明和术语也参与出题。只有缺少其他解释时才用孤立的用法词。
   const masked = clues.filter(clue => normalizeAnswer(clue) !== head)
@@ -325,9 +325,10 @@ function withoutListNumber(text: string) {
 
 // 主语不明确时只用有明显时态标记的动词。分词和情态动词也会出现在
 // not often found、a can opener 等释义里，不能单独据此删去整段。
-const finiteVerb = /\s(?:am|is|are|was|were|has|had|does|did|began|came|gave|knew|ran|took|went|wrote)\b/iu;
+const pastPredicate = /\s(?:was|were|had|did|began|came|gave|knew|ran|took|went|wrote)\b/iu;
+const presentPredicate = /\s(?:am|is|are|has|does)\b/iu;
 
-function startsExample(clause: string) {
+function startsExample(clause: string, englishDefinition: boolean) {
   if (!/\s+\w/u.test(clause)) return false;
   const question = /[?？][\s\p{P}]*$/u.test(clause);
   // what 等也可引导名词性释义。句首看问号，句中只检查从句前的谓语。
@@ -335,24 +336,27 @@ function startsExample(clause: string) {
   if (!main) {
     return question || /^That\s+(?:is|was|seems|looks|sounds)\b/u.test(clause);
   }
+  // 英英释义常用泛指的 you 或指代词头的 it 解释含义。独立例句字段已在分段前剔除。
+  const predicate = main.split(/(?:^|\s)to\b/iu, 1)[0] ?? '';
+  if (englishDefinition && /^(?:you|it)\b/iu.test(clause)) return question || pastPredicate.test(predicate);
   if (sentenceSubject.test(clause) && !/^[A-Z]{2}/u.test(clause)) return true;
   // 句首助动词也可引出省略主语的释义，如 can be predicted。
   if (/^(?:do|does|did|can|could|will|would|is|are|was|were|should|must|may|might)\s/iu.test(clause)) {
     return question;
   }
   // 不把不定式中的动词当作主句谓语。
-  return finiteVerb.test(main.split(/(?:^|\s)to\b/iu, 1)[0] ?? '');
+  return pastPredicate.test(predicate) || presentPredicate.test(predicate);
 }
 
 // 同一分隔符既可能引出例句，也可能连接句内分句。保留分隔符，遇到句尾才移除整条例句。
-function withoutExamples(text: string) {
+function withoutExamples(text: string, englishDefinition = false) {
   const pieces = text.split(clauseBreak);
   const kept: string[] = [];
   let start = -1;
   let retained = 0;
   for (let i = 0; i < pieces.length; i += 2) {
     const clause = pieces[i]!.replace(/^[\s\p{P}]+/u, '');
-    if (start < 0 && startsExample(clause)) start = i;
+    if (start < 0 && startsExample(clause, englishDefinition)) start = i;
     if (!/[.!?。！？][\s\p{P}\p{S}]*$/u.test(clause)) continue;
     if (start >= 0) {
       if (start > retained) {
