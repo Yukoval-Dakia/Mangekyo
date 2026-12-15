@@ -11,12 +11,15 @@ import {
   createExternalSourceReader, externalSourceSendBasis, openStudioExternalSourceHost,
 } from '../../core/external-source-host.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
+import { externalTeachingRecipients, syncWorkspaceRouteAuthorization } from '../../core/settings.ts';
 import { gardeningRoutePack, readGardeningEffects } from '../../knowledge/kb-gardening.ts';
+import { openKnowledgeMaintenance } from '../../research/research-maintenance.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
+import { mockProviderSettings, openStudioTestConfig } from './fixtures/studio-config.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 import { mutateFactAccess, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 
-async function selectedSource(db: Db) {
+async function selectedSource(db: Db, model?: string) {
   const mods = await loadStudioTestModules('capture', 'companion', 'content');
   const [capture] = mods;
   const externalHost = openStudioExternalSourceHost(db, capture);
@@ -35,7 +38,7 @@ async function selectedSource(db: Db) {
     active: true,
     root: { kind: 'page' as const, id: pageId },
     preset: 'learning' as const,
-    recipients: [{ id: recipientA, purpose: 'learning' }],
+    recipients: [{ id: recipientA, purpose: 'learning' }, ...(model ? [{ id: model, purpose: 'teaching' }] : [])],
     continuity: [{ id: studioLearner, purpose: 'storage', sinceEpoch: '1' }, { id: recipientA, purpose: 'learning', sinceEpoch: '1' }],
   };
   const grant = (expectedEpoch: string, selection = sel) => externalHost.mutate!(connectorId, 'grant', {
@@ -53,6 +56,43 @@ async function selectedSource(db: Db) {
   }, '2026-12-01T08:00:00.000Z', connectorId);
   await sendAs(captureSourceCommand, 'ingest-1', ingest as unknown as Json, 'learner', 'storage');
   return { externalHost, connector, connectorId, grant, sendAs, pageId, blockId, recipientA, sel, ingest };
+}
+
+for (const [after, access] of [[2, 'withdrawn'], [3, 'unconfirmed'], [3, 'authorized']] as const) {
+  studioPgTest(`MAN-545 自动编书在模型第 ${after} 次响应后复核外部摘录 ${access}`, async db => {
+    const config = openStudioTestConfig('maintenance-', { MANGEKYO_LLM_BASE_URL: '', MANGEKYO_LLM_API_KEY: '' });
+    try {
+      config.writeSettings(mockProviderSettings({ apiKey: '' }));
+      await syncWorkspaceRouteAuthorization();
+      const { connector, ingest } = await selectedSource(db, (await externalTeachingRecipients())[0]!.id);
+      const [activity, content] = await loadStudioTestModules('activity', 'content');
+      const { send } = studioTestCommands(db, [activity, content], 'book', 'teaching');
+      const topic = '保密公式';
+      await studioHost(db).lockedTx(tx => tx.withLearnerWrite(tick =>
+        seedStudioFact(tx, tick, stableId('goal'), 'activity.studyGoal', { text: topic }, ['storage'])));
+      for (const title of [topic, '单位']) {
+        await send('activity.saveWorkspaceEntry', title, {
+          id: stableId(title), purpose: 'teaching', basis: [], entry: { kind: 'concept', title, body: title, tags: [], links: [] },
+        });
+      }
+      const draft = {
+        title: topic, summary: '测量时要先统一单位。', sourceIds: [ingest.id],
+        sections: ['比较', '换算'].map(heading => ({ heading, kind: 'explanation', body: '一米和一百厘米表示相同的长度。' })),
+      };
+      const replies = [{ shouldAct: false }, {}, draft];
+      const excerpts: boolean[] = [];
+      using check = vi.spyOn(connector, 'confirmResourceAccess').mockImplementation(async () =>
+        excerpts.length >= after ? access : 'authorized');
+      using model = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) => {
+        excerpts.push(String(init?.body).includes(ingest.envelope.unit.blocks[0]!.body.text));
+        return Response.json({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify(replies.shift()) } }] });
+      });
+      const maintenance = openKnowledgeMaintenance(db, { activity, content, carePause: { paused: async () => false } });
+      const result = await maintenance.run({ eventTrigger: 'goal_established' });
+      expect(excerpts.slice(1)).toEqual(Array(after - 1).fill(true));
+      expect(result.authoredTextbookPages).toBe(access === 'authorized' ? 1 : 0);
+    } finally { config.close(); }
+  });
 }
 
 studioPgTest('MAN-463 园艺建议先确认辅助来源，同一见证只查一次，授权变化后拒绝旧结果', async db => {
