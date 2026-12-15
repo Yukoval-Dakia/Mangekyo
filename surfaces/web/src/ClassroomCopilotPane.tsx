@@ -66,8 +66,8 @@ export interface ClassroomCopilotPaneProps {
   readonly onClearPrefill?: () => void; readonly onClearFocus: () => void; readonly onHandoutUpdated: () => void;
 }
 
-type Draft = { input: string; quote: string; error: string; attempt?: symbol };
-const emptyDraft: Draft = { input: '', quote: '', error: '' };
+type Draft = { id: number; input: string; quote: string; error: string; attempt?: { input: string } };
+const emptyDraft: Draft = { id: 0, input: '', quote: '', error: '' };
 
 export function ClassroomCopilotPane(props: ClassroomCopilotPaneProps) {
   return <CopilotSession key={JSON.stringify([props.room.id, props.room.sessionId])} {...props} />;
@@ -82,7 +82,10 @@ function CopilotSession({
   const turns = session?.turns;
   const [live, setLive] = useState<CopilotLive>(EMPTY_LIVE);
   const scope = focusedBlock ? handoutDraftKey(focusedBlock) : '';
-  const [drafts, setDrafts] = useState(() => new Map<string, Draft>());
+  // 讲义改写后以独立序号保留本人文字，不再持有旧题面键或引用。
+  const sequence = useRef(0);
+  const [drafts, setDrafts] = useState(() => new Map<string | number, Draft>());
+  const previous = [...drafts].flatMap(([key, value]) => typeof key === 'number' ? [value] : []);
   const draft = drafts.get(scope) ?? emptyDraft;
   const { input, quote, error } = draft;
   const message = [quote && `引用提示：${quote}`, input.trim()].filter(Boolean).join('\n\n');
@@ -100,7 +103,13 @@ function CopilotSession({
   liveStepsRef.current = live.steps;
 
   const edit = useCallback((patch: Partial<Draft>) => {
-    setDrafts(prev => new Map(prev).set(scope, { ...(prev.get(scope) ?? emptyDraft), error: '', ...patch }));
+    const id = ++sequence.current;
+    setDrafts(prev => {
+      const current = prev.get(scope);
+      const edited = { ...emptyDraft, id, ...current, error: '', ...patch };
+      if (current?.error) delete edited.attempt;
+      return new Map(prev).set(scope, edited);
+    });
   }, [scope]);
 
   const revokeQuotes = useCallback(() => {
@@ -110,13 +119,24 @@ function CopilotSession({
     setPrompt(undefined);
     activeTurnRef.current = undefined;
     setLive(EMPTY_LIVE);
-    setDrafts(prev => new Map([...prev].map(([key, value]) => [key, { ...value, quote: '' }])));
+    setDrafts(prev => new Map([...prev].map(([key, value]) => [key, {
+      ...value, quote: '', error: value.error || (value.attempt ? '访问状态已变化，无法确认发送结果。' : ''),
+    }])));
   }, []);
 
   useLayoutEffect(() => {
     const valid = new Set(room.handout?.blocks.map(handoutDraftKey));
     valid.add('');
-    setDrafts(prev => archived ? new Map() : new Map([...prev].filter(([key]) => valid.has(key))));
+    setDrafts(prev => {
+      if (archived) return new Map();
+      const next = new Map(prev);
+      for (const [key, value] of prev) {
+        if (typeof key === 'number' || valid.has(key)) continue;
+        next.delete(key);
+        if (value.input || value.attempt) next.set(value.id, { ...value, quote: '' });
+      }
+      return next;
+    });
   }, [archived, room.handout]);
 
   const cite = useCallback((text: string) => {
@@ -246,14 +266,19 @@ function CopilotSession({
     setSending(true);
     pacing.reset();
     // 继续编辑会保留请求标识。失败只提示原段，成功只清除本人未改动的那一版。
-    const submitted = { ...draft, error: '', attempt: Symbol() };
+    const submitted = { ...draft, error: '', attempt: { input } };
     setDrafts(prev => new Map(prev).set(scope, submitted));
     const settle = (failure?: string) => setDrafts(prev => {
-      const current = prev.get(scope);
+      const key = prev.has(submitted.id) ? submitted.id : scope;
+      const current = prev.get(key);
       if (!current || current.attempt !== submitted.attempt) return prev;
       const next = new Map(prev);
-      if (failure) next.set(scope, { ...current, error: failure });
-      else if (current === submitted) next.delete(scope);
+      if (failure) next.set(key, { ...current, error: failure });
+      else if (current === submitted || (key === submitted.id && (!current.input || current.input === input))) next.delete(key);
+      else {
+        const { attempt: _sent, ...edited } = current;
+        next.set(key, edited);
+      }
       return next;
     });
     try {
@@ -350,6 +375,20 @@ function CopilotSession({
             </ol>
           )}
         </div>
+        {!archived && previous.length > 0 && <details className="classroom-previous-drafts">
+          <summary>讲义已更新 · 查看旧段追问（{previous.length}）{previous.some(d => d.error) && ' · 有发送异常'}</summary>
+          <p>旧引用已移除。可复制自己的文字，不会随当前问题发送。</p>
+          {previous.map(d => <section key={d.id}>
+            {d.error ? <Banner tone="danger">{d.error}</Banner> : d.attempt && <p>等待发送回执…</p>}
+            {d.attempt?.input && d.attempt.input !== d.input && <p>提交时的文字：{d.attempt.input}</p>}
+            {d.input && <p>{d.input}</p>}
+            {(!d.attempt || d.error) && <Button variant="text" size="sm" onClick={() => setDrafts(prev => {
+              const next = new Map(prev);
+              next.delete(d.id);
+              return next;
+            })}>丢弃旧稿</Button>}
+          </section>)}
+        </details>}
         {error && <Banner tone="danger">{error}</Banner>}
         {!archived && (
           <form className="classroom-copilot-form" onSubmit={(e: FormEvent) => {
