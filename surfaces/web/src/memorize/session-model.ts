@@ -238,13 +238,23 @@ const literalTarget = (target: string) => target.split(/\s+/).map(escapeRe).join
 // 英语四选一只用释义出题，例句留到首答之后。同一句可能同时含原形和不规则变化。
 // 导入器允许把例句拼在释义中，甚至用例句替代缺失的释义。
 function recognitionDefinition(card: SessionCard) {
-  const example = normalizeAnswer(card.example ?? '');
+  const example = card.example?.replace(/^[\p{P}\s]+|[\p{P}\s]+$/gu, '') ?? '';
+  const sentence = normalizeAnswer(example);
+  const head = normalizeAnswer(card.head);
   const parts = card.gloss.split(/(?:[\r\n—]+|\s+[-–]\s+|：)/u)
     .map(part => part.trim())
-    .filter(part => part && (!example || normalizeAnswer(part) !== example));
-  const translations = parts.filter(part => /\p{Script=Han}/u.test(part));
+    .filter(part => part && normalizeAnswer(part) !== sentence);
+  // 双语释义可能直接接英文例句。只隔开英文语句，保留译义内的独立字母和缩写。
+  const hasHan = (text: string) => /\p{Script=Han}/u.test(text);
+  const translations = parts.filter(hasHan).flatMap(part => {
+    if (!/[a-z]|[A-Z]\s+[A-Z]/u.test(part)) return [part];
+    const boundary = /(?<=\p{Script=Han})[\s\p{P}\p{S}]*(?=\p{Script=Latin})|(?<=\p{Script=Latin})[\s\p{P}\p{S}]*(?=\p{Script=Han})/u;
+    return part.split(boundary).filter(hasHan);
+  });
   if (translations.length) return translations.join('\n');
-  return parts[0] ?? '';
+  const definition = parts.find(part => normalizeAnswer(part) !== head) ?? '';
+  if (!example) return definition;
+  return sentenceSegments(definition, example).filter(s => !s.blank).map(s => s.text).join('').trim();
 }
 
 // 识别题的释义遮住常见词形。填空只接受题目明确指定的完整目标。
@@ -258,6 +268,7 @@ function recognitionTarget(head: string) {
     forms.push(word.slice(0, -1) + 'i(?:es|ed|ly|er|est)');
   } else {
     forms.push(word + (/(?:s|x|z|ch|sh)$/i.test(head) ? 'es' : 's'));
+    if (/o$/i.test(head)) forms.push(word + 'es');
     if (head.length > 2) forms.push(word + (/e$/i.test(head) ? 'd' : 'ed'));
   }
   const stem = word.length > 2 ? word.replace(/ie$/i, 'y').replace(/([^ei])e$/i, '$1') : word;
