@@ -139,6 +139,29 @@ export async function planningFlow(tx: ReadTransaction) {
 export const teachingConcept = (snap: Awaited<ReturnType<typeof loadRecordFlowSnapshot>>, id: string) =>
   allowsPurpose(snap.factsById.get(id)?.purpose ?? [], purpose);
 
+/** 选词只使用今天可推荐的概念标题。首切引用标题时也要核对同一份上游材料。 */
+export async function vocabularyConcepts(
+  flowSnap: Awaited<ReturnType<typeof loadRecordFlowSnapshot>>, sources: ReturnType<typeof collectGraphConceptSources>,
+  read: ReturnType<typeof vocabularyReader>, permitted: ReadonlySet<string>, needCut = false,
+) {
+  const signals = [];
+  let titles = '';
+  for (const source of sources) {
+    const { id, title, masteryLevel, errorStageCount } = source;
+    const cut = needCut && (masteryLevel === 'fragile' || masteryLevel === 'developing');
+    if (!cut && titles.length >= 2000) continue;
+    const fact = flowSnap.factsById.get(id);
+    if (!fact || !await vocabularyTitleAllowed(read, fact, permitted)) continue;
+    if (titles.length < 2000) titles += (titles ? '\n' : '') + title;
+    if (cut) {
+      const status = masteryLevel === 'fragile' ? 'weak' as const : 'shaky' as const;
+      signals.push({ conceptId: id, label: title, state: 'observed' as const, status,
+        ...(errorStageCount > 0 && { mistakeLabel: `${title}错因` }) });
+    }
+  }
+  return { titles: titles.slice(0, 2000), signals };
+}
+
 export const assembleTodayC5 = (tx: ReadTransaction, at: string, timeZone: string, suppressedConceptIds?: ReadonlySet<string>) =>
   createLearnerContextAssembler(tx, { ...(suppressedConceptIds && { suppressedConceptIds }) }).assemble({
     surface: 'today', privacyProfile: 'standard', purposeMask: ['teaching'], recipientCheck: async () => true, now: at, timeZone,
@@ -522,12 +545,9 @@ export function openPlanningDay(
         });
       }
     }
-    const cutSignals = !captures.freshSources.length ? [] : graphSources.flatMap(({ id, title, masteryLevel, errorStageCount }) => {
-      if (masteryLevel !== 'fragile' && masteryLevel !== 'developing') return [];
-      const status = masteryLevel === 'fragile' ? 'weak' as const : 'shaky' as const;
-      return [{ conceptId: id, label: title, state: 'observed' as const, status,
-        ...(errorStageCount > 0 && { mistakeLabel: `${title}错因` }) }];
-    });
+    const { titles, signals: cutSignals } = await vocabularyConcepts(
+      flowSnap, graphSources, vocabulary, permitted, captures.freshSources.length > 0,
+    );
     const freshSources = captures.freshSources.map(source => {
       const material = materials.get(source.id);
       if (!material || !permitted.has(source.id)) return source;
@@ -549,13 +569,6 @@ export function openPlanningDay(
     if (words.length >= 3) for (const fact of paperById.values()) {
       if (stems.length >= 2000) break;
       if (isTeaching(fact)) stems += await vocabularyPaperStems(tx, fact.value, maySend, permitted);
-    }
-    let titles = '';
-    for (const source of graphSources) {
-      if (titles.length >= 2000) break;
-      const fact = flowSnap.factsById.get(source.id);
-      if (fact && teachingConcept(flowSnap, source.id) && await vocabularyTitleAllowed(vocabulary, fact, permitted))
-        titles += (titles ? '\n' : '') + source.title;
     }
     const contextHits = [texts, stems, titles].map(text => text.slice(0, 2000));
     const vocabRehearsal = projectVocabDeckPractice({ words, contextHits, day }) ?? (vocab && projectVocabRehearsal(vocab));

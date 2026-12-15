@@ -52,13 +52,50 @@ import { projectInterleavedDiscriminationCandidate, readMasterySnapshot } from '
 import { readTodayRecoveryRhythm } from './recovery-rhythm.ts';
 import { readShadowWarmup } from './shadow-observations.ts';
 import { openStrategicAlignment } from './strategic-alignment.ts';
-import { planningFlow, assembleTodayC5, teachingConcept, openPlanningDay } from './organizer-planning.ts';
+import { planningFlow, assembleTodayC5, teachingConcept, openPlanningDay, vocabularyConcepts } from './organizer-planning.ts';
 import {
   validate, parseOfflinePackSubmit, type OfflineSnapshot, openOrganizerReview,
 } from './organizer-offline.ts';
 
 export { openRelationReview, openWorkspaceRelation, type OpenedRelationSource } from './organizer-relations.ts';
 export { readVocabSchedules, projectOrganizerCandidatesForDay } from './organizer-planning.ts';
+
+async function planningConcepts(
+  tx: ReadTransaction, { flowSnap, held }: Awaited<ReturnType<typeof planningFlow>>,
+  now: string, timeZone: string, goalId?: string,
+) {
+  const allowed = (id: string) => !held.has(id) && teachingConcept(flowSnap, id);
+  const disciplines = examDisciplines(flowSnap, allowed);
+  const assembled = await assembleTodayC5(tx, now, timeZone, flowSnap.suppressedConceptIds);
+  const signals = extractTodaySignalsFromC5(assembled);
+  // 展示只用唯一且获准教学的学科。拒绝过滤还要逐一核对本人可读的上游学科。
+  const local = signals.refusedTopics.length ? examDisciplines(flowSnap) : undefined;
+  const topics = new Set(disciplines.refused(signals.refusedTopics));
+  for (const topic of local?.refused(signals.refusedTopics) ?? []) topics.add(topic);
+  const c5Signals = { ...signals, refusedTopics: [...topics] };
+  const refused = new Set<string>();
+  const graphSources = collectGraphConceptSources(flowSnap, goalId).flatMap(source => {
+    const display = allowed(source.id) ? disciplines.concept(source) : undefined;
+    if (local) {
+      // 仅本人可读的概念也能排除关联题位，不能用于展示。
+      const names = [display?.subject ?? '', ...local.refusalSubjects(source.id, source.subject)];
+      if (names.some(topic => matchesC5Refusal({ title: source.title, topic }, c5Signals.refusedTopics))) {
+        refused.add(source.id);
+        return [];
+      }
+    }
+    return display ? [display] : [];
+  });
+  return { disciplines, local, assembled, c5Signals, refused, graphSources };
+}
+
+export async function todayVocabularyTitles(
+  tx: ReadTransaction, now: string, timeZone: string, read: ReturnType<typeof vocabularyReader>, permitted: ReadonlySet<string>,
+) {
+  const flow = await planningFlow(tx);
+  const { graphSources } = await planningConcepts(tx, flow, now, timeZone);
+  return (await vocabularyConcepts(flow.flowSnap, graphSources, read, permitted)).titles;
+}
 
 export function examPocketNotes(input: Parameters<typeof buildPocketCheatSheetData>[0]) {
   const [crystals, , review] = buildPocketCheatSheetData(input).panels;
@@ -231,29 +268,10 @@ export function openOrganizer(
       if (current.state === 'set' && 'witness' in current)
         goal = { id: current.witness.id, rev: current.witness.rev, text: current.text, status: current.status };
       const { latestActivityAt, lastInterleavedAt } = await planning.indexFacts(read);
-      const allowed = (id: string) => !held.has(id) && teachingConcept(flowSnap, id);
-      const disciplines = examDisciplines(flowSnap, allowed);
+      const concepts = await planningConcepts(tx, flow, restSettings.now, restSettings.timeZone, goal?.id);
+      const { disciplines, local, refused } = concepts;
+      ({ assembled, c5Signals, graphSources } = concepts);
       const gatheredRules = (offline?.candidateRules ?? rules.map(r => r.data)).map(disciplines.rule);
-      assembled = await assembleTodayC5(tx, restSettings.now, restSettings.timeZone, flowSnap.suppressedConceptIds);
-      const signals = extractTodaySignalsFromC5(assembled);
-      // 展示只用唯一且获准教学的学科。拒绝过滤还要逐一核对本人可读的上游学科。
-      const local = signals.refusedTopics.length ? examDisciplines(flowSnap) : undefined;
-      const topics = new Set(disciplines.refused(signals.refusedTopics));
-      for (const topic of local?.refused(signals.refusedTopics) ?? []) topics.add(topic);
-      c5Signals = { ...signals, refusedTopics: [...topics] };
-      const refused = new Set<string>();
-      graphSources = collectGraphConceptSources(flowSnap, goal?.id).flatMap(source => {
-        const display = allowed(source.id) ? disciplines.concept(source) : undefined;
-        if (local) {
-          // 仅本人可读的概念也能排除关联题位，不能用于展示。
-          const names = [display?.subject ?? '', ...local.refusalSubjects(source.id, source.subject)];
-          if (names.some(topic => matchesC5Refusal({ title: source.title, topic }, c5Signals.refusedTopics))) {
-            refused.add(source.id);
-            return [];
-          }
-        }
-        return display ? [display] : [];
-      });
       if (offline) {
         for (const id of local?.sourceIds ?? []) reviewSourceIds.add(id);
         for (const id of disciplines.sourceIds) reviewSourceIds.add(id);

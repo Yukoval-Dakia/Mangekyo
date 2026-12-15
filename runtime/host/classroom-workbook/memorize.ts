@@ -37,7 +37,7 @@ import { computeFireCredit } from '@mangekyo/module-plan/views/fire-credit';
 import { assessScheduleBacklog, composeMemorizeSession } from '@mangekyo/module-plan/views/vocab-deck-practice';
 import { todaySettings } from '../core/activity-requests.ts';
 import * as hc from '../core/index.ts';
-import { readVocabSchedules } from '../knowledge/organizer.ts';
+import { readVocabSchedules, todayVocabularyTitles } from '../knowledge/organizer.ts';
 import { vocabularyPaperStems, vocabularyReader, vocabularyTexts, vocabularyTitleAllowed } from '../knowledge/source-read.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { permittedMaterialIds } from '../core/learning-materials.ts';
@@ -71,12 +71,13 @@ const limitOf = (value: string | null, fallback: number) => {
 };
 
 async function extractMemorizeFlowContext(
-  tx: ReadTransaction, snap: FlowGraphSnapshot, read: ReadContext, permitted: ReadonlySet<string>, today: boolean,
+  tx: ReadTransaction, snap: FlowGraphSnapshot, permitted: ReadonlySet<string>, todayTitles?: () => Promise<string>,
 ) {
   const attemptPaperIds = new Map<string, string>();
   const latestByPaperItem = new Map<string, { attemptId: string; itemId: string; submittedAt: string; pending: boolean }>();
-  const texts = today ? vocabularyTexts(snap.factsById.values(), permitted) : '';
-  let stems = '', graphTitles = '';
+  const texts = todayTitles ? vocabularyTexts(snap.factsById.values(), permitted) : '';
+  let hasConcepts = false;
+  let stems = '';
   function indexAttempt(id: string, data: Record<string, unknown>) {
     const paperId = str(data.paperId);
     if (paperId) attemptPaperIds.set(id, paperId);
@@ -96,12 +97,10 @@ async function extractMemorizeFlowContext(
       indexAttempt(id, data);
       continue;
     }
-    if (!today) continue;
+    if (!todayTitles) continue;
+    if (data.kind === 'concept') hasConcepts = true;
     if (fact.type === 'activity.workbookPaper' && stems.length < 2000) {
       stems += await vocabularyPaperStems(tx, data, () => true, permitted);
-    } else if ((fact.type === 'content.asset' || fact.type === 'content.textbookPage') && graphTitles.length < 2000) {
-      const title = str(data.title) || str(data.name);
-      if (title && await vocabularyTitleAllowed(read, fact, permitted)) graphTitles += `\n${title}`;
     }
   }
   const pendingByAttempt = new Map<string, Set<string>>();
@@ -114,6 +113,7 @@ async function extractMemorizeFlowContext(
   const faultWitnesses = [...collectSingleConceptFaultWitnesses(snap, pendingByAttempt)].sort((a, b) =>
     b.occurredAt.localeCompare(a.occurredAt),
   );
+  const graphTitles = todayTitles && hasConcepts ? await todayTitles() : '';
   const contextHits = [texts, stems, graphTitles].map(text => text.slice(0, 2000).trim()).filter(Boolean);
   return { faultWitnesses, attemptPaperIds, contextHits };
 }
@@ -268,9 +268,9 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
         const [revoked, { items: crystals }] = await Promise.all([
           readRevokedDripIds(tx), readMisconceptions(tx, () => true),
         ]);
-        const { faultWitnesses, contextHits: hits, ...context } = await extractMemorizeFlowContext(
-          tx, reviewSnapshot, study.material, permitted, plan === 'today',
-        );
+        const titles = plan === 'today'
+          ? () => todayVocabularyTitles(tx, asOf, todaySettings(params, asOf).timeZone, study.material, permitted) : undefined;
+        const { faultWitnesses, contextHits: hits, ...context } = await extractMemorizeFlowContext(tx, reviewSnapshot, permitted, titles);
         contextHits.push(...hits);
         // 仅复核微卡实际依赖的概念。受限时连同旧错因携带的备用标题一起排除。
         const revokedIds = new Set(revoked);
@@ -278,8 +278,7 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
         const concepts = new Set([...faultWitnesses.map(w => w.conceptId), ...crystals.map(c => c.value.conceptId)]);
         for (const id of concepts) {
           const fact = reviewSnapshot.factsById.get(id);
-          if (!fact) continue;
-          if (!await vocabularyTitleAllowed(study.material, fact, permitted)) {
+          if (!fact || !await vocabularyTitleAllowed(study.material, fact, permitted)) {
             revokedIds.add(id);
             continue;
           }

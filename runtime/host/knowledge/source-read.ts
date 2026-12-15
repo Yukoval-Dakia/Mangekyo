@@ -75,7 +75,7 @@ import { independentArithmeticV1, openArithmeticPractice } from '@mangekyo/modul
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import {
   assetBlockText, assetBodyReference, assetType, parseAsset, questionPrompt, type Asset,
-  AssetBasisError, checkQuestionTeachingSources, parseTextbookBasis,
+  AssetBasisError, checkQuestionTeachingSources,
 } from '@mangekyo/module-content/views/asset-contract';
 import {
   KnowledgeEdgeBasisError,
@@ -774,7 +774,8 @@ export async function vocabularyTitleAllowed(
   read: ReadContext, row: { id: string; type: string; data: unknown }, permitted: ReadonlySet<string>,
 ) {
   if (vocabularyMaterial(row.type)) return permitted.has(row.id);
-  if (!arr(objRec(row.data).basis).length) return true;
+  const basis = objRec(row.data).basis;
+  if (basis === undefined || (Array.isArray(basis) && !basis.length)) return true;
   return Boolean(await readable(() => read.fact(factId(row.id), { mode: 'following' })));
 }
 
@@ -793,18 +794,15 @@ export function vocabularyReader(tx: ReadTransaction, base: ReadContext, permitt
     ...base,
     async fact<Value>(id: FactId, options: Parameters<ReadContext['fact']>[1]) {
       const source = await fact<Value>(id, options);
-      const raw = objRec(source.value).basis;
-      if (raw === undefined) return source;
+      if (source.type !== workspaceEntryType && source.type !== assetType && source.type !== textbookPageType) return source;
+      if (objRec(source.value).basis === undefined) return source;
       try {
-        if (source.type === workspaceEntryType) {
-          await verifyWorkspaceEntryBasis({ fact }, id, workspaceEntry(source.value).basis);
-        } else if (source.type === assetType || source.type === textbookPageType) {
-          const basis = tryOr(() => parseTextbookBasis(raw));
-          if (!basis) throw new AssetBasisError();
-          await checkQuestionTeachingSources({ fact }, { basis });
-        }
+        // 从根事实出发，跨工作区条目、资产和教材页逐层核对版本、用途和材料配对。
+        await checkQuestionTeachingSources({ fact }, {
+          basis: [{ id, rev: source.ref.rev, type: source.type, epoch: source.accessEpoch }],
+        });
       } catch (error) {
-        if (!(error instanceof AssetBasisError || error instanceof WorkspaceInputError)) throw error;
+        if (!(error instanceof AssetBasisError)) throw error;
         throw new FactReadDeniedError('purpose', '题目来源当前不可用。');
       }
       return source;

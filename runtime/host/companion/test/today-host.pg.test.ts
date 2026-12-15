@@ -276,6 +276,12 @@ studioPgTest('MAN-446 配对交入双端获准才影响今天选词、实际背�
     }));
     const questionStatus = async () => (await fetch(origin + '/api/memorize/card?id=' + questionMark)).status;
     expect(await questionStatus()).toBe(200);
+    expect(await read(200)).toMatchObject({ keys: both.keys, hits: both.hits });
+    const [question] = await db.tx({ learner: studioLearner }, tx => listFactsStatus(tx, [id]));
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+      seedStudioFact(tx, tick, stableId('concept'), 'activity.workspaceEntry', { kind: 'concept', title: 'yellow', body: '词义',
+        tags: [], links: [], basis: [{ id, rev: 1, epoch: question!.accessEpoch }] }, grant)));
+    expect((await read(200)).hits).toBe(3);
     await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
       seedStudioFact(tx, tick, hold, 'companion.memoryHold', { target: doc, held: true }, ['storage'])));
     expect(await questionStatus()).toBe(404);
