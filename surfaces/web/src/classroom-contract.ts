@@ -1,7 +1,7 @@
 import type { ExampleContrasts } from '@mangekyo/presentation-runtime/worked-example';
 import type { Body } from './textbook/contract';
 import type { PacingWire } from './shell/dialogue-pacing';
-import { api, ApiError, remember, remembered, requestId } from './api';
+import { api, ApiError, remember, remembered, requestId, type DurableJobRecord } from './api';
 import type { MasterFirst30sWire } from './workbook-v2/MasterCraftPanel.tsx';
 
 export interface ClassroomStep {
@@ -127,7 +127,9 @@ export const chatClassroom = (id: string, message: string, blockId?: string, pac
     method: 'POST', body: { requestId: requestId(), message, ...(pacing && { pacing }), ...(blockId ? { blockId } : {}) },
   });
 
-export const prepClassroom = (input: { topic: string; minutes?: number; rationale?: string }) =>
-  api<{ mode: 'queued' | 'ready'; classroom?: Classroom; job?: { id: string; status: string } }>('/classrooms/prep', {
-    method: 'POST', body: { requestId: requestId(), ...input },
+export const prepClassroom = (
+  input: { topic: string; minutes?: number; rationale?: string; retryOf?: string }, id = requestId(), signal?: AbortSignal,
+) =>
+  api<{ mode: 'queued' | 'ready'; classroom?: Classroom; job?: DurableJobRecord<Classroom> }>('/classrooms/prep', {
+    method: 'POST', body: { requestId: id, ...input }, ...(signal && { signal }),
   });

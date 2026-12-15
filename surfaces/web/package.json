@@ -11,6 +11,7 @@
     "@mangekyo/contracts": "workspace:*",
     "@mangekyo/kernel": "workspace:*",
     "@mangekyo/presentation-runtime": "workspace:*",
+    "@noble/hashes": "2.0.1",
     "jsqr": "1.4.0",
     "katex": "^0.16.47",
     "react": "^19.2.0",

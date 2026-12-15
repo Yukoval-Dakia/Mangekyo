@@ -3,6 +3,7 @@ import { act, createElement, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, setInputValue, type MountedHarness } from './__tests__/dom-harness.ts';
 import { subscribeDeletionWatermark } from './deletion-watermark';
+import { useClassroomPreparations } from './classroom-preparations';
 import { ClassroomStart, type ClassroomSubmission } from './classroom-start';
 import { MaterialOriginal } from './intake';
 import { IntakeLearningConsent } from './IntakeLearningConsent.tsx';
@@ -39,6 +40,68 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
+function Route({ rev }: { rev: number }) {
+  const preparations = useClassroomPreparations();
+  const submission = useState<ClassroomSubmission>();
+  const search = rev ? `?record=page&id=${MATERIAL}&rev=${rev}` : '';
+  return rev < 0 ? null : <ClassroomStart preparations={preparations} settings={settings} search={search} submission={submission} />;
+}
+const start = (rev = 0) => <Route rev={rev} />;
+const input = () => document.querySelector<HTMLTextAreaElement>('.classroom-modal-input')!;
+const click = (selector: string) => clickElement(document.querySelector(selector)!);
+
+it('MAN-425 没有推荐排队时跟踪同名两课，断流回读、逆序完成只更新所属课堂', async () => {
+  const events = [Promise.withResolvers<Response>(), Promise.withResolvers<Response>()];
+  const rooms = [MATERIAL, MATERIAL.slice(0, -1) + 'X'].map((id, i) => ({
+    id, topic: 'alpha', minutes: i ? 35 : 20, handoutReady: !!i, handoutDegraded: !i,
+  }));
+  const active: typeof rooms = [];
+  const jobs: { id: string; requestId: string; input: unknown; kind: string; status: string }[] = [];
+  reply = (url, init) => {
+    if (url.endsWith('/classrooms/prep')) {
+      const input = JSON.parse(String(init?.body));
+      jobs.push({ input, requestId: input.requestId, kind: 'classroom_prep', id: 'job_' + crypto.randomUUID(), status: 'running' });
+      return jobs.length === 1 ? events[0]!.promise.then(() => json({}, 503)) : json({ mode: 'queued', job: jobs[1] }, 202);
+    }
+    if (url.endsWith('/classrooms/prep/' + jobs[0]?.requestId)) return json({ jobId: jobs[0]?.id });
+    if (url.includes('/events?')) return events[jobs.findIndex(job => url.includes(job.id))]!.promise;
+    if (url.endsWith('/jobs/' + jobs[0]?.id)) return json({ job: active.length === 2 ? { status: 'done', result: rooms[0] } : jobs[0] });
+    if (url.endsWith('/classrooms?status=active')) return json({ items: active });
+    return json(url.endsWith('/review') ? [] : { items: [], templates: [] });
+  };
+  const view = await mountComponent(start(1));
+  const prepare = () => click('.classroom-modal-foot button[type=button]');
+  const link = () => document.querySelector('.classroom-modal-form .classroom-prep-receipt a')?.getAttribute('href');
+  try {
+    await setInputValue(input(), 'alpha');
+    await prepare();
+    expect(document.querySelector('.classroom-prep-receipt button:not(:disabled)')).not.toBeNull();
+    await click('.classroom-prep-receipt button');
+    await click('.classroom-modal-presets [role=radiogroup]:last-child button:last-child');
+    expect(document.querySelector('.classroom-modal-form .classroom-prep-receipt')).toBeNull();
+    await prepare();
+    active.push(rooms[1]!);
+    await act(async () => events[1]!.resolve(new Response('event: done\ndata: ' + JSON.stringify(rooms[1]) + '\n\n')));
+    expect(link()).toBe('/classroom/' + rooms[1]!.id);
+    expect(fetchLog.filter(r => r.url.endsWith('/classrooms?status=active'))).toHaveLength(2);
+    await view.rerender(<></>);
+    await view.rerender(start());
+    await click('.classroom-prep-receipt button:not(:disabled)');
+    await view.rerender(start(1));
+    expect(document.querySelector('.classroom-modal-foot button:not(:disabled)')).toBeNull();
+    await view.rerender(start(2));
+    expect(link()).toBeUndefined();
+    active.push(rooms[0]!);
+    await act(async () => events[0]!.resolve(json({}, 503)));
+    expect(view.container.querySelectorAll('.classroom-ready-card')).toHaveLength(2);
+    expect(link()).toBeUndefined();
+    await view.rerender(start(1));
+    expect(link()).toBe('/classroom/' + MATERIAL);
+    expect(fetchLog.filter(r => r.url.includes('/events?after='))).toHaveLength(2);
+    expect(jobs).toHaveLength(2);
+  } finally { await view.unmount(); }
+});
+
 it('MAN-423 换版、解除与返回只允许重试当前选择的未确认请求', async () => {
   const writes: Record<string, unknown>[] = [];
   const late = Promise.withResolvers<Response>();
@@ -50,16 +113,8 @@ it('MAN-423 换版、解除与返回只允许重试当前选择的未确认请�
     if (url.includes('/bus/query?')) return json({ items: [{ kind: 'note', id: MATERIAL, recordKind: 'page', rev: 3, title: 'gamma' }] });
     return json(url.endsWith('/review') ? [] : { items: [], templates: [] });
   };
-  function Route({ rev }: { rev: number }) {
-    const submission = useState<ClassroomSubmission>();
-    const search = rev ? `?record=page&id=${MATERIAL}&rev=${rev}` : '';
-    return rev < 0 ? null : <ClassroomStart settings={settings} search={search} submission={submission} />;
-  }
-  const start = (rev = 0) => <Route rev={rev} />;
   const view = await mountComponent(start(1));
-  const input = () => document.querySelector<HTMLTextAreaElement>('.classroom-modal-input')!;
   const submit = () => act(async () => { input().form!.requestSubmit(); });
-  const click = (selector: string) => clickElement(document.querySelector(selector)!);
   try {
     await setInputValue(input(), 'alpha');
     await submit();

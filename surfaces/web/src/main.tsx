@@ -2,6 +2,7 @@ import './styles/index.css';
 import { createRoot } from 'react-dom/client';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import { api, type OnboardingStatus, type Session, type Settings } from './api';
+import { useClassroomPreparations } from './classroom-preparations';
 import type { ClassroomSubmission } from './classroom-start';
 import type { CurrentObject } from './current-record';
 import { ErasureRequestsList } from './erasure';
@@ -193,6 +194,7 @@ type CompanionCiteState = {
 
 function App() {
   const [routeState, setRouteState] = useState(() => ({ ...readRoute(), seq: 0 }));
+  const preparations = useClassroomPreparations();
   const classroomSubmission = useState<ClassroomSubmission>();
   const [legacyError, setLegacyError] = useState(false);
   const navigate = useCallback((href: string, replace = false) => {
@@ -430,7 +432,7 @@ function App() {
       <SavedMaterial library={library} id={path.slice('/materials/saved/'.length)} settings={settings.data} onNavigate={navigate} />
     );
   } else if (path === '/classroom') {
-    content = <ClassroomStart search={routeState.search} submission={classroomSubmission}
+    content = <ClassroomStart preparations={preparations} search={routeState.search} submission={classroomSubmission}
       settings={settings.data} onNavigate={navigate} />;
   } else if (path === '/classroom/session' || /^\/classroom\/[0-9A-HJKMNP-TV-Z]{26}(?:\/print)?$/.test(path)) {
     const id = path === '/classroom/session' ? (searchParams.get('id') ?? '') : path.split('/')[2]!;
