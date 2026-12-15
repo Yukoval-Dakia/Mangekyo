@@ -128,7 +128,8 @@ export function selectedNoteDelivery(anchor: FirstTurnJitSlots['anchor']) {
   const version = anchor?.version;
   if (!anchor?.noteRead || !version) return;
   const { ref, rev } = version;
-  const archives = new Map<string, string>();
+  type Archive = { output: string; ranges: [number, number][] };
+  const archives = new Map<string, Archive>();
   const seen = new Map<number, string>();
   let total: number | undefined;
 
@@ -160,21 +161,40 @@ export function selectedNoteDelivery(anchor: FirstTurnJitSlots['anchor']) {
     }
   }
 
+  // A page boundary can split a JSON escape. Merge touching ranges within
+  // this handle before mapping the serialized offsets back to note text.
+  function recordRange(archive: Archive, start: number, end: number) {
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+        start < 0 || start >= end || end > archive.output.length) return;
+    if (archive.ranges.some(([a, b]) => a <= start && end <= b)) return;
+    archive.ranges = archive.ranges.filter(([a, b]) => {
+      if (b < start || end < a) return true;
+      start = Math.min(start, a);
+      end = Math.max(end, b);
+      return false;
+    });
+    archive.ranges.push([start, end]);
+    record(archive.output, start, end);
+  }
+
   function accept(messages: readonly AgentTurnMessage[], results: AgentTurnState['archivedResults']) {
     for (const m of messages) {
       if (m.role !== 'tool' || m.is_error || !['open_learning', 'read_workspace', 'open_tool_result'].includes(m.name ?? '')) continue;
       try {
         const value = JSON.parse(m.content);
         if (m.name === 'open_tool_result') {
-          const output = archives.get(value.handle);
-          if (output && output.slice(value.start, value.end) === value.text) record(output, value.start, value.end);
+          const archive = archives.get(value.handle);
+          if (archive && archive.output.slice(value.start, value.end) === value.text)
+            recordRange(archive, value.start, value.end);
         } else if (value.archived && value.tool === m.name) {
           const output = results?.[value.handle]?.value;
           if (!output) continue;
-          archives.set(value.handle, output);
+          const archive = archives.get(value.handle) ?? { output, ranges: [] };
+          if (archive.output !== output) continue;
+          archives.set(value.handle, archive);
           const { head, tail } = value.preview ?? {};
-          if (head && output.startsWith(head)) record(output, 0, head.length);
-          if (tail && output.endsWith(tail)) record(output, output.length - tail.length, output.length);
+          if (head && output.startsWith(head)) recordRange(archive, 0, head.length);
+          if (tail && output.endsWith(tail)) recordRange(archive, output.length - tail.length, output.length);
         } else record(m.content, 0, m.content.length);
       } catch {
         // A compacted tool message is not proof of delivery.
