@@ -239,15 +239,33 @@ export function reconcilePocketCardMarks(marks: readonly PocketCardMark[]): Pock
 const escapeHtml = (s: string) =>
   s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 
-export function renderPocketCheatSheetHtml(data: PocketCheatSheetData, _options?: { readonly autoPrint?: boolean }): string {
+type PrintMarker = { count: number; runs: readonly { start: number; row: number; length: number }[] };
+
+function pocketChecks(marker?: PrintMarker) {
+  if (marker?.count !== 25) return '<div>□ 稳了　□ 待复盘</div>';
+  // PK3 的二维码与两格共用同一坐标系，文本换行、打印缩放均不会挪动勾选区。
+  const path = marker.runs.map(({ start, row, length }) => `M${start} ${row}h${length}v1h-${length}z`).join('');
+  return `<svg class="checks" viewBox="-4 -4 78 33" xmlns="http://www.w3.org/2000/svg">
+    <path d="${escapeHtml(path)}" shape-rendering="crispEdges"/>
+    <g fill="none" stroke="black" stroke-width="1">
+      <rect x="30" y="0" width="10" height="10"/><rect x="30" y="15" width="10" height="10"/>
+    </g>
+    <text x="44" y="7" font-size="6">稳了</text><text x="44" y="22" font-size="6">待复盘</text>
+  </svg>`;
+}
+
+export function renderPocketCheatSheetHtml(data: PocketCheatSheetData, options?: {
+  readonly autoPrint?: boolean; readonly version?: string; readonly markers?: ReadonlyMap<string, PrintMarker>;
+}) {
+  const edition = options?.version ? ' · 版次 ' + escapeHtml(options.version.slice(0, 10)) : '';
   let seq = 0;
   const card = (i: PocketCheatSheetItem) => {
     const code = escapeHtml(i.code || `PK-${String(++seq).padStart(2, '0')}`);
     return [
       `<article class="card" data-code="${code}"><div class="meta"><span class="code">${code}</span>`,
-      `<span class="tag">${escapeHtml(i.tag)}</span></div><h3>${escapeHtml(i.title)}</h3>`,
-      `<p>${escapeHtml(i.detail)}</p><div class="checks"><span class="opt"><i class="box"></i>[✓] 稳了</span>`,
-      `<span class="opt"><i class="box"></i>[?] 待复盘</span></div></article>`,
+      `<span class="tag">${escapeHtml(i.tag)}</span></div>`,
+      `<div class="line"><h3>${escapeHtml(i.title)}</h3>${pocketChecks(options?.markers?.get(i.code))}</div>`,
+      `<p>${escapeHtml(i.detail)}</p></article>`,
     ].join('');
   };
   const cols = data.panels
@@ -276,19 +294,19 @@ main { display: grid; grid-template-columns: repeat(3, 1fr); min-height: 170mm; 
 .panel { padding: 2mm 4mm; display: flex; flex-direction: column; gap: 3mm; }
 .fold-guide { border-right: 1px dashed #94a3b8; }
 .panel h2 { margin: 0 0 1mm; font-size: 10.5pt; color: #0f172a; border-bottom: 1px solid #e2e8f0; padding-bottom: 1.5mm; }
-.card { border: 1px solid #cbd5e1; border-radius: 3mm; padding: 2.5mm 3mm; break-inside: avoid; }
+.card { border: 1px solid #cbd5e1; border-radius: 3mm; padding: 1.5mm 2mm; break-inside: avoid; overflow-wrap: anywhere; }
 .meta { display: flex; justify-content: space-between; align-items: center; gap: 2mm; margin-bottom: 1mm; }
 .code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8pt; font-weight: 700; color: #0f172a; letter-spacing: 0.04em; }
 .tag { display: inline-block; font-size: 7.5pt; color: #334155; background: #f1f5f9; border-radius: 2mm; padding: 0.5mm 2mm; }
 .card h3 { margin: 0 0 1mm; font-size: 9.5pt; } .card p { margin: 0; font-size: 8.5pt; line-height: 1.45; color: #334155; }
-.checks { display: flex; gap: 5mm; margin-top: 2mm; padding-top: 1.5mm; border-top: 1px dotted #cbd5e1; font-size: 8pt; color: #0f172a; }
-.opt { display: inline-flex; align-items: center; gap: 1.5mm; }
-.box { display: inline-block; width: 3.4mm; height: 3.4mm; border: 1.2pt solid #0f172a; border-radius: 0.6mm; }
+.line { display: flex; align-items: center; justify-content: space-between; gap: 1mm; }
+.checks { width: 39mm; height: 16.5mm; flex: none; }
 .empty { font-size: 8.5pt; color: #64748b; margin: 4mm 0; }
 </style></head><body>
-<div class="screen-only">按 ⌘P / Ctrl+P 打印为 A4 横向三折口袋卡 · 纸面勾选 [✓]/[?] 后可拍回保存</div>
-<div class="sheet" data-alignment="pocket-v2"><i class="fiducial tl"></i><i class="fiducial tr"></i><i class="fiducial bl"></i><i class="fiducial br"></i>
-<header><h1>${escapeHtml(data.title)}</h1><span>${escapeHtml(data.generatedDate)}${data.goalText ? ` · ${escapeHtml(data.goalText)}` : ''} · 沿虚线三折即成口袋卡</span></header>
+<div class="screen-only">按 ⌘P / Ctrl+P 打印为 A4 横向三折口袋卡 · 用深色笔涂满一格，拍回核对后保存</div>
+<div class="sheet" data-alignment="pocket-v3"><i class="fiducial tl"></i><i class="fiducial tr"></i><i class="fiducial bl"></i><i class="fiducial br"></i>
+<header><h1>${escapeHtml(data.title)}</h1>
+<span>${escapeHtml(data.generatedDate)}${edition}${data.goalText ? ` · ${escapeHtml(data.goalText)}` : ''} · 沿虚线三折即成口袋卡</span></header>
 <main>${cols}</main></div></body></html>`;
 }
 

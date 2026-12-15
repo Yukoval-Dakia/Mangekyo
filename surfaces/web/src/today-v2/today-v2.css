@@ -110,7 +110,8 @@
     padding-block: 12px; border-top: 1px solid var(--outline-variant);
   }
   .tv2-pocket-rows li > :first-child { flex: 1 1 20rem; min-width: 0; }
-  .tv2-pocket-rows .m3-btn { min-height: 44px; }
+  .tv2-photo-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .tv2-photo-actions .m3-btn, .tv2-pocket-rows .m3-btn { min-height: 44px; }
   .tv2-cheatsheet-grid {
     display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); min-width: 0;
   }

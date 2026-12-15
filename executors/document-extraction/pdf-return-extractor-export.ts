@@ -9,6 +9,23 @@ import { pdfPrintFont } from './pdf-print-font.ts';
 const markerQuietZone = 4;
 const imageLimits = { maxInputPixels: 16_000_000, maxCropBytes: 1100 * 1024 };
 
+export function paperMarker(text: string) {
+  const code = qrcode(0, 'M');
+  code.addData(text.toUpperCase(), 'Alphanumeric');
+  code.make();
+  const count = code.getModuleCount();
+  const runs = [];
+  for (let row = 0; row < count; row++) {
+    for (let col = 0; col < count;) {
+      const start = col;
+      while (col < count && code.isDark(row, col)) col++;
+      if (col !== start) runs.push({ start, row, length: col - start });
+      while (col < count && !code.isDark(row, col)) col++;
+    }
+  }
+  return { count, runs };
+}
+
 export async function readPdfCrop(bytes: Buffer, mediaType: string, bounds: {
   readonly left: number; readonly top: number; readonly right: number; readonly bottom: number;
 }) {
@@ -85,22 +102,14 @@ export async function renderAnchoredExamPdf<T extends PrintLayout>(
       if (slot.slotKind === 'diagram_overlay') drawDiagram(slot.diagram, slot.bbox);
     }
     for (const { x, y, size: markerSize, text } of markers(pageLayoutManifest, attemptId, sheet)) {
-      const code = qrcode(0, 'M');
-      code.addData(text.toUpperCase(), 'Alphanumeric');
-      code.make();
-      const count = code.getModuleCount();
+      const { count, runs } = paperMarker(text);
       const size = markerSize / (count + 2 * markerQuietZone);
-      for (let row = 0; row < count; row++) {
-        for (let col = 0; col < count;) {
-          const start = col;
-          while (col < count && code.isDark(row, col)) col++;
-          if (col !== start) page.drawRectangle({
-            x: x + (start + markerQuietZone) * size,
-            y: sheet.height - y - (row + markerQuietZone + 1) * size,
-            width: (col - start) * size, height: size, color: grayscale(0),
-          });
-          while (col < count && !code.isDark(row, col)) col++;
-        }
+      for (const { start, row, length } of runs) {
+        page.drawRectangle({
+          x: x + (start + markerQuietZone) * size,
+          y: sheet.height - y - (row + markerQuietZone + 1) * size,
+          width: length * size, height: size, color: grayscale(0),
+        });
       }
     }
   }

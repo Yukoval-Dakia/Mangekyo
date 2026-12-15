@@ -15,6 +15,7 @@ import ttsSource from '../CloudTtsSettings.tsx?raw';
 import { EmptyIcebreaker } from '../onboarding/EmptyIcebreaker.tsx';
 import icebreakerSource from '../onboarding/EmptyIcebreaker.tsx?raw';
 import { bookmarkQueueId, commuteBookmarksKey, commuteClips, withoutPersonalReveal, type CommuteBookmark } from '../shared/commute-audio';
+import * as photo from './pocket-photo';
 import { ExamTaperSection } from './ExamTaperToday.tsx';
 import { legacyPaperOriginal } from './today-plan';
 import { resolveTodayAuthoringTarget, TodaySurface } from './TodaySurface.tsx';
@@ -158,6 +159,46 @@ describe('MAN-103 Today authoring target', () => {
     state.plan = null;
     state.activeRoom = null;
     window.history.replaceState(null, '', '/today');
+  });
+
+  it('MAN-392 拍回只给出建议，取消后丢弃迟到结果，确认时仅提交保留项', async () => {
+    const items = ['PK-01', 'PK-02', 'PK-03'].map(code => ({ code, title: 'A', detail: code }));
+    const sheet = { generatedDate: '2027-01-03', timeZone: 'UTC', version: 'A'.repeat(26), panels: [{ items }] };
+    state.transport.mockResolvedValue(sheet);
+    const { container: root, unmount } = await mountComponent(pocketPage('steady'));
+    const expand = () => clickElement(root.querySelector('[aria-expanded]')!);
+    const buttons = () => root.querySelectorAll<HTMLButtonElement>('.tv2-photo-actions button');
+    const save = () => root.querySelector<HTMLButtonElement>('.tv2-cheatsheet-preview .tv2-focus-actions button')!;
+    const pick = () => act(async () => {
+      const input = root.querySelector<HTMLInputElement>('input[capture=environment]')!;
+      Object.defineProperty(input, 'files', { configurable: true, value: [new File(['a'], 'a.png', { type: 'image/png' })] });
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const result: photo.PocketReadings = new Map([['PK-01', 'checked'], ['PK-02', 'conflict'], ['PK-03', 'flagged']]);
+    const late = Promise.withResolvers<photo.PocketReadings>();
+    const scan = vi.spyOn(photo, 'readPocketPhoto').mockReturnValueOnce(late.promise)
+      .mockRejectedValueOnce(new Error()).mockResolvedValueOnce('mismatch').mockResolvedValue(result);
+    try {
+      await expand();
+      await pick();
+      await clickElement(buttons()[2]!);
+      await act(async () => late.resolve(result));
+      expect(buttons()).toHaveLength(2);
+      for (let i = 0; i < 2; i++) {
+        await pick();
+        expect(root.querySelector('[role=alert]')).not.toBeNull();
+      }
+      await pick();
+      expect(save().disabled).toBe(true);
+      await clickElement(buttons()[2]!);
+      expect(root.querySelectorAll('[aria-pressed=true]')).toHaveLength(2);
+      await clickElement(root.querySelectorAll('[aria-pressed=true]')[1]!);
+      expect(state.transport).toHaveBeenCalledTimes(1);
+      await clickElement(save());
+      expect(state.transport.mock.lastCall![1].body).toMatchObject({
+        version: sheet.version, timeZone: 'UTC', generatedDate: sheet.generatedDate, marks: [{ code: 'PK-01', topic: 'A', mark: 'checked' }],
+      });
+    } finally { scan.mockRestore(); await unmount(); }
   });
 
   it('MAN-391 同名纸卡按编号切换和撤销，换卡隔离草稿，保存失败可重试', async () => {

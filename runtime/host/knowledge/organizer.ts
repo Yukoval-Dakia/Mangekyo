@@ -183,7 +183,16 @@ export function openOrganizer(
   }
 
   const { calendar, readPlanRules, deliverables, openBookmark } = openOrganizerReview(
-    host, now, gatherToday, (input, wm) => organizerApi.note(input, wm),
+    host, now, gatherToday, async (tx, requestId, draft, wm) => {
+      const id = factId(stableId('organizer-note', requestId));
+      const command = prepareOrganizerNote(activity, draft, id);
+      const key = commandId(stableId('organizer-command', command.type, requestId));
+      const { wrote: [ref] } = await host.boundHandler([activity], hooks, tx)(
+        endpointCommand(storagePurpose, command.type, key, command.input as Json, wm),
+      ).catch(error => { throw translateOrganizerError(error); });
+      if (!ref || ref.id !== id) throw new RequestError(500, '无法确认纸卡保存结果。');
+      return { id, rev: ref.rev };
+    },
   );
 
   async function gatherToday(
