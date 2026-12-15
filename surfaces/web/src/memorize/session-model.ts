@@ -297,7 +297,8 @@ function withoutListNumber(text: string) {
 
 // 这些语法线索只用来识别释义中的例句，不推断填空目标，也不接受词形替代作答。
 const finiteVerb = /\s(?:am|is|are|was|were|has|have|had|does|did|can|could|will|would|must|should|may|might)\b/iu;
-const pastVerb = /\s(?:[a-z]{3,}ed|began|brought|came|did|found|gave|got|kept|knew|left|made|ran|said|saw|sent|took|went|wrote)\b/iu;
+// 单凭 -ed 后缀无法区分过去式与形容词，如 very tired、not allowed。
+const pastVerb = /\s(?:began|brought|came|did|found|gave|got|kept|knew|left|made|ran|said|saw|sent|took|went|wrote)\b/iu;
 
 function startsExample(clause: string) {
   if (!/\s+\w/u.test(clause)) return false;
@@ -310,9 +311,8 @@ function startsExample(clause: string) {
   if (/^(?:do|does|did|can|could|will|would|is|are|was|were|should|must|may|might)\s/iu.test(clause)) {
     return question;
   }
-  // 先去掉 designed to 等结构中的分词，保留 to，用它区分主句和不定式释义。
-  const subject = clause.replace(/\s[a-z]+ed(?=\s+(?:for|to|by|with)\b)/giu, '');
-  const [main = ''] = subject.split(/(?:^|\s)(?:to|who|whose|which|that|where|when)\b/iu, 1);
+  // 仅检查主句，不把不定式或定语从句中的动词当作主句谓语。
+  const [main = ''] = clause.split(/(?:^|\s)(?:to|who|whose|which|that|where|when)\b/iu, 1);
   return finiteVerb.test(main) || pastVerb.test(main);
 }
 
