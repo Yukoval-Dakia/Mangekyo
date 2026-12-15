@@ -29,9 +29,7 @@ type CopilotLive = { text: string; notice: string; steps: readonly LiveToolStep[
 const EMPTY_LIVE: CopilotLive = { text: '', notice: '', steps: [], user: '' };
 
 export function stripClassroomPromptPrefixes(raw: string): string {
-  let out = raw;
-  while (/^\[[^\]]+\]\n/.test(out)) out = out.replace(/^\[[^\]]+\]\n/, '');
-  return out;
+  return raw.replace(/^(?:\[(?:当前聚焦讲义块 |防剧透护栏：|可原地改写的未呈现块：)[^\n]*\]\n)+/, '');
 }
 
 export function parseCopilotSessionEvent(raw: string, expectedSessionId: string): SessionEvent | undefined {
@@ -68,7 +66,7 @@ export interface ClassroomCopilotPaneProps {
   readonly onClearPrefill?: () => void; readonly onClearFocus: () => void; readonly onHandoutUpdated: () => void;
 }
 
-type Draft = { input: string; quote: string; error: string };
+type Draft = { input: string; quote: string; error: string; attempt?: symbol };
 const emptyDraft: Draft = { input: '', quote: '', error: '' };
 
 export function ClassroomCopilotPane(props: ClassroomCopilotPaneProps) {
@@ -247,12 +245,15 @@ function CopilotSession({
     const generation = access.current;
     setSending(true);
     pacing.reset();
-    // 只结算这一版草稿。等待回执时仍可切段、编辑或换一条提示。
+    // 继续编辑会保留请求标识。失败只提示原段，成功只清除本人未改动的那一版。
+    const submitted = { ...draft, error: '', attempt: Symbol() };
+    setDrafts(prev => new Map(prev).set(scope, submitted));
     const settle = (failure?: string) => setDrafts(prev => {
-      if (prev.get(scope) !== draft) return prev;
+      const current = prev.get(scope);
+      if (!current || current.attempt !== submitted.attempt) return prev;
       const next = new Map(prev);
-      if (failure) next.set(scope, { ...draft, error: failure });
-      else next.delete(scope);
+      if (failure) next.set(scope, { ...current, error: failure });
+      else if (current === submitted) next.delete(scope);
       return next;
     });
     try {
@@ -295,7 +296,9 @@ function CopilotSession({
   const liveLabel = runningTool?.name === 'edit_handout_blocks' && runningTool.status === 'running'
     ? '随堂讲师正在原地调整后续未呈现讲义块…' : live.notice;
   const pendingAnswer = session?.status === 'pending' ? session.pendingAnswer : undefined;
-  const pendingUser = live.user || (pendingAnswer && stripClassroomPromptPrefixes(pendingAnswer)) || undefined;
+  const hasReceipt = session?.currentTurnId && byTurn.has(session.currentTurnId);
+  const pendingUser = live.user ||
+    (pendingAnswer && !hasReceipt ? stripClassroomPromptPrefixes(pendingAnswer) : pendingAnswer) || undefined;
   const hasPending = Boolean(pendingUser || liveLabel || live.text);
   const reloadTurns = useCallback(() => { void loadTurns(); }, [loadTurns]);
   const pendingChat = useMemo(() => ({
