@@ -69,7 +69,7 @@ export function CommuteBookmarks({ items, onAsk, onRemove, focusPlayer }: {
 
   if (!items.length) return null;
   const row = (item: CommuteBookmark, index: number) => {
-    const status = item.persisted === 'saved' ? '已存入整理夹' : item.persisted === 'queued' ? '待同步' : '';
+    const status = item.persisted === 'saved' ? '已存入个人笔记' : item.persisted === 'queued' ? '待同步' : '';
     const detail = [labels[index], item.savedAt, status].filter(Boolean).join(' · ');
     return (
       <div
