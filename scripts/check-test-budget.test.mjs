@@ -1,10 +1,8 @@
 import { execFile } from 'node:child_process';
-import { promises as fs } from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
+import { tempRepoFixture } from './fixtures/temp-repo.mjs';
 import { analyzeTestHealth, evaluateTestBudget, MAX_TEST_RATIO, TEST_RATIO_FLOORS } from './check-test-budget.mjs';
 
 const run = promisify(execFile);
@@ -14,19 +12,7 @@ function lines(prefix, count) {
   return Array.from({ length: count }, (_, index) => `${prefix}${index}`).join('\n') + '\n';
 }
 
-async function withTempRepo(files, fn) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mangekyo-test-budget-'));
-  try {
-    for (const [name, text] of Object.entries(files)) {
-      const file = path.join(root, name);
-      await fs.mkdir(path.dirname(file), { recursive: true });
-      await fs.writeFile(file, text);
-    }
-    return await fn(root);
-  } finally {
-    await fs.rm(root, { recursive: true, force: true });
-  }
-}
+const withTempRepo = tempRepoFixture('mangekyo-test-budget-');
 
 async function exitCodeOf(files) {
   return withTempRepo(files, async root => {

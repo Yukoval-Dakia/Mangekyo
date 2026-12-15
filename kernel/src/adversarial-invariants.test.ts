@@ -185,26 +185,11 @@ describe('purpose witnesses, erasure fences, and learner export', () => {
         inputs: [{ kind: 'fact', id, rev: one.ref.rev, accessEpoch: one.accessEpoch, mode: 'following' }],
       });
       expect([one.ref.rev, one.accessEpoch, one.equivalentSince]).toStrictEqual([1, '0', undefined]);
-      await expect(
-        run('scope-invalid', [
-          {
-            kind: 'set_purpose',
-            id,
-            expectedRev: 1,
-            purpose: ['storage'],
-            scopedPurpose: 'background-research',
-          },
-        ]),
-      ).rejects.toThrow('A scoped purpose change must preserve all other purposes');
-      const changed = await run('scope-unrelated', [
-        {
-          kind: 'set_purpose',
-          id,
-          expectedRev: 1,
-          purpose: ['storage', 'teaching'],
-          scopedPurpose: 'background-research',
-        },
-      ]);
+      const setPurpose = (key: string, expectedRev: number, purpose: string[], scopedPurpose: string) =>
+        run(key, [{ kind: 'set_purpose', id, expectedRev, purpose, scopedPurpose }]);
+      await expect(setPurpose('scope-invalid', 1, ['storage'], 'background-research'))
+        .rejects.toThrow('A scoped purpose change must preserve all other purposes');
+      const changed = await setPurpose('scope-unrelated', 1, ['storage', 'teaching'], 'background-research');
       expect(changed.scopedPurposeChanges).toStrictEqual([{ id, rev: 2, purpose: 'background-research' }]);
       const denied = { kind: 'invalid', reason: 'Fact input changed or is denied' };
       await db.snapshot(scope, async tx => {
@@ -231,16 +216,8 @@ describe('purpose witnesses, erasure fences, and learner export', () => {
         ).toStrictEqual(denied);
       });
 
-      await run('scope-revoked', [{ kind: 'set_purpose', id, expectedRev: 2, purpose: ['storage'], scopedPurpose: 'teaching' }]);
-      await run('scope-restored', [
-        {
-          kind: 'set_purpose',
-          id,
-          expectedRev: 3,
-          purpose: ['storage', 'teaching'],
-          scopedPurpose: 'teaching',
-        },
-      ]);
+      await setPurpose('scope-revoked', 2, ['storage'], 'teaching');
+      await setPurpose('scope-restored', 3, ['storage', 'teaching'], 'teaching');
       await db.snapshot(scope, async tx => {
         const read = createCommandReadContext(tx, 'teaching');
         expect(await revalidateManifest(tx, manifest)).toStrictEqual(denied);

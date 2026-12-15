@@ -59,7 +59,8 @@ studioPgTest('memory gateway memoryHold zero-leak covers management, history, pl
   };
 
   await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-    await seedStudioFact(tx, tick, turnId, 'activity.studyTurn', {
+    const seed = seedStudioFact.bind(null, tx, tick);
+    await seed(turnId, 'activity.studyTurn', {
       sessionId: turnId, caseId: 'companion', parentId: null, answer: turnAnswer, memoryVersion: 1,
       workspaceRevision: 'w1', allowBackgroundUnderstanding: true, model: 'm', baseUrl: 'http://127.0.0.1:4000/v1',
     }, ['storage', 'teaching', 'background-research']);
@@ -67,7 +68,7 @@ studioPgTest('memory gateway memoryHold zero-leak covers management, history, pl
       id: turnId, rev: 1, accessEpoch: '0', start: turnAnswer.indexOf(text), excerpt: text,
     });
     const directive = (held: boolean, key: string, category: 'preference' | 'claim', text: string) =>
-      seedStudioFact(tx, tick, id(key), 'companion.claim', structuredClaim({
+      seed(id(key), 'companion.claim', structuredClaim({
         action: 'remember', category, origin: 'turn', authority: 'directive', text,
         scope: { kind: 'general' }, valid_until: null, supersedes: null, evidence_refs: [turnEvidence(text)],
       }), ['storage', 'teaching']);
@@ -75,47 +76,42 @@ studioPgTest('memory gateway memoryHold zero-leak covers management, history, pl
     await directive(true, 'pref-claim-held', 'preference', heldPrefClaim);
     await directive(false, 'claim-open', 'claim', openClaim);
     await directive(true, 'claim-held', 'claim', heldClaim);
-    await seedStudioFact(tx, tick, id('learner-pref-open'), 'learner.preference',
+    await seed(id('learner-pref-open'), 'learner.preference',
       { text: openLearnerPref, tags: [], scope: {} }, ['storage', 'teaching']);
-    await seedStudioFact(tx, tick, heldIds.learnerPref, 'learner.preference',
+    await seed(heldIds.learnerPref, 'learner.preference',
       { text: heldLearnerPref, tags: [], scope: {} }, ['storage', 'teaching']);
 
     const attemptEvidence = { id: attemptId, rev: 2, accessEpoch: '1', itemId: 'q1', direction: 'support' as const };
-    const assertion = (key: string, text: string) => seedStudioFact(tx, tick, id(key), 'companion.memoryAssertion', {
+    const assertion = (key: string, text: string) => seed(id(key), 'companion.memoryAssertion', {
       text, scope: { subject: '物理', validUntil: expires }, links: [{ kind: 'source', id: attemptId }], evidence: [attemptEvidence],
     }, ['storage', 'teaching']);
     await assertion('memory-open', openMemory);
-    await seedStudioFact(tx, tick, id('malformed'), 'companion.memoryAssertion', {
+    await seed(id('malformed'), 'companion.memoryAssertion', {
       text: '缺少范围的旧断言', links: [{ kind: 'source', id: attemptId }], evidence: [attemptEvidence],
     }, ['storage', 'teaching']);
-    await seedStudioFact(tx, tick, heldIds.memory, 'companion.memoryAssertion', {
+    await seed(heldIds.memory, 'companion.memoryAssertion', {
       text: heldMemory, scope: { subject: '物理' }, links: [{ kind: 'source', id: attemptId }], evidence: [attemptEvidence],
     }, ['storage', 'teaching']);
 
-    const hypothesis = (key: string, text: string) => seedStudioFact(tx, tick, id(key), 'companion.memoryAssertion', {
+    const hypothesis = (key: string, text: string) => seed(id(key), 'companion.memoryAssertion', {
       version: 2, kind: 'observation', text, scope: { kind: 'general' }, ttl: null, sticky: false,
       undo_token: id(`${key}-undo`),
       evidence_refs: [{ id: attemptId, rev: 2, accessEpoch: '1', anchor: 'q1', excerpt: '2', direction: 'support' }],
       belief: { turn: turnId, supersedes: null, forgotten: false },
     }, ['storage', 'teaching']);
     await hypothesis('hypothesis-open', openHypothesis);
-    await seedStudioFact(tx, tick, id('state-open'), 'companion.memoryAssertion', {
+    await seed(id('state-open'), 'companion.memoryAssertion', {
       version: 2, kind: 'state', text: '只在今天生效的临时状态', scope: { kind: 'general' }, ttl: expires, sticky: false,
       undo_token: id('state-undo'),
       evidence_refs: [{ id: turnId, rev: 1, accessEpoch: '0', anchor: 'message', excerpt: openClaim, direction: 'support' }],
     }, ['storage', 'teaching']);
-    await seedStudioFact(tx, tick, id('string-version'), 'companion.memoryAssertion', {
+    await seed(id('string-version'), 'companion.memoryAssertion', {
       version: '2', kind: 'state', text: '字符串版本', scope: { kind: 'general' }, ttl: expires,
     }, ['storage', 'teaching']);
-    await seedStudioFact(tx, tick, heldIds.hypothesis, 'companion.memoryAssertion', {
-      version: 2, kind: 'observation', text: heldHypothesis, scope: { kind: 'general' }, ttl: null, sticky: false,
-      undo_token: id('hypothesis-held-undo'),
-      evidence_refs: [{ id: attemptId, rev: 2, accessEpoch: '1', anchor: 'q1', excerpt: '2', direction: 'support' }],
-      belief: { turn: turnId, supersedes: null, forgotten: false },
-    }, ['storage', 'teaching']);
+    await hypothesis('hypothesis-held', heldHypothesis);
 
     for (const [key, target] of Object.entries(heldIds))
-      await seedStudioFact(tx, tick, id(`hold-${key}`), memoryHoldType, { target, held: true }, ['storage']);
+      await seed(id(`hold-${key}`), memoryHoldType, { target, held: true }, ['storage']);
   }));
 
   await db.snapshot({ learner: studioLearner }, async tx => {

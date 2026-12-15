@@ -52,7 +52,8 @@ export async function startStudioHttp(db: StudioArgs[0], student: Partial<Studio
   const server = serve(db, (sessions ?? {}) as StudioArgs[1], libraryHost, student as StudioArgs[3], port);
   await listenLoopback(server, port);
   const origin = `http://127.0.0.1:${port}`;
-  return { origin, close: () => closeServer(server) };
+  const close = () => closeServer(server);
+  return { origin, close, [Symbol.asyncDispose]: close };
 }
 
 export const jsonBody = (input: unknown) => ({ headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) });

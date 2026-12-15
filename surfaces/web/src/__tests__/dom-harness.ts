@@ -11,6 +11,8 @@ export interface MountedHarness {
   unmount: () => Promise<void>;
 }
 
+export const scoped = (view: MountedHarness) => ({ ...view, [Symbol.asyncDispose]: view.unmount });
+
 export async function mountComponent(element: ReactElement): Promise<MountedHarness> {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   const container = document.createElement('div');

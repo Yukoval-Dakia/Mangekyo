@@ -1,27 +1,13 @@
 import { createHash } from 'node:crypto';
-import { promises as fs } from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { tempRepoFixture } from './fixtures/temp-repo.mjs';
 import { checkFrozenContracts } from './check-frozen-contracts.mjs';
 
 function sha256(text) {
   return createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex');
 }
 
-async function withTempRepo(files, fn) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mangekyo-frozen-'));
-  try {
-    for (const [rel, text] of Object.entries(files)) {
-      const full = path.join(root, rel);
-      await fs.mkdir(path.dirname(full), { recursive: true });
-      await fs.writeFile(full, text, 'utf8');
-    }
-    return await fn(root);
-  } finally {
-    await fs.rm(root, { recursive: true, force: true });
-  }
-}
+const withTempRepo = tempRepoFixture('mangekyo-frozen-');
 
 describe('frozen re-exports', () => {
   const shim = "export type * from '../../packages/contracts/wire.ts';\n";

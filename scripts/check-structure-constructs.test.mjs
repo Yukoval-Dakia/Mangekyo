@@ -1,22 +1,9 @@
-import { promises as fs } from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { tempRepoFixture } from './fixtures/temp-repo.mjs';
 import { checkStructure } from './check-structure.mjs';
 
-async function check(files) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mangekyo-constructs-'));
-  try {
-    for (const [name, source] of Object.entries(files)) {
-      const file = path.join(root, name);
-      await fs.mkdir(path.dirname(file), { recursive: true });
-      await fs.writeFile(file, source);
-    }
-    return await checkStructure(root);
-  } finally {
-    await fs.rm(root, { recursive: true, force: true });
-  }
-}
+const withTempRepo = tempRepoFixture('mangekyo-constructs-');
+const check = files => withTempRepo(files, checkStructure);
 
 const host = 'runtime/host/knowledge/packet-triage.ts';
 const manifest = 'modules/content/package.json';
