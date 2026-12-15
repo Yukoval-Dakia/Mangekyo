@@ -36,6 +36,7 @@
     "./views/retrieval-tiers": "./views/retrieval-tiers.ts",
     "./views/standing-directive": "./views/standing-directive.ts",
     "./views/study-context": "./views/study-context.ts",
+    "./views/surface-activity": "./views/surface-activity.ts",
     "./views/surface-plan": "./views/surface-plan.ts",
     "./views/teaching-feedback": "./views/teaching-feedback.ts",
     "./views/teaching-metadata": "./views/teaching-metadata.ts",
