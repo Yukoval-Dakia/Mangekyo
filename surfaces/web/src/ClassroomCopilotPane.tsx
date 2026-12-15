@@ -81,6 +81,7 @@ function CopilotSession({
 }: ClassroomCopilotPaneProps) {
   const archived = room.status === 'archived' || Boolean(room.handout?.archivedSnapshot);
   const [loaded, setLoaded] = useState<Session>();
+  const [historyFailed, setHistoryFailed] = useState(false);
   const activeTurnRef = useRef<string | undefined>(undefined);
   const current = loaded?.id === room.sessionId ? loaded : undefined;
   // 旧快照仍可提供历史，但其待答回执不能挂到新一轮。
@@ -103,7 +104,6 @@ function CopilotSession({
   const [incoming, setPrompt] = useState<SessionEvent['prompt']>();
   const sending = Boolean(draft.attempt && !error);
   const sent = useRef(0);
-  const accepted = useRef(0);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const latestLoadedTurnRef = useRef<string | undefined>(undefined);
@@ -134,7 +134,9 @@ function CopilotSession({
   const revokeQuotes = useCallback(() => {
     access.current++;
     ++readNumber.current;
+    stream.current?.terminate();
     setLoaded(undefined);
+    setHistoryFailed(false);
     setPrompt(undefined);
     liveStepsRef.current = [];
     latestLoadedTurnRef.current = undefined;
@@ -171,13 +173,19 @@ function CopilotSession({
     onClearPrefill?.();
   }, [archived, cite, focusedBlock, prefillPrompt, onClearPrefill]);
 
-  const loadTurns = useCallback(async (signal?: AbortSignal) => {
+  const loadTurns = useCallback(async (signal?: AbortSignal, acknowledged?: string) => {
     const request = ++readNumber.current;
     const stale = () => signal?.aborted || request !== readNumber.current;
     try {
       const data = await api<Session>(sessionPath(room.sessionId), { ...(signal ? { signal } : {}), cache: 'no-store' });
-      if (stale() || data.id !== room.sessionId) return;
+      if (stale()) return;
+      if (data.id !== room.sessionId) throw new Error('会话不匹配');
       const turn = data.currentTurnId ?? (data.status === 'pending' ? undefined : data.turns.at(-1)?.turnId);
+      // 迟到回执的轮次可能尚未写进历史，只让服务端确认仍待答的轮次继续显示。
+      if (acknowledged && turn && acknowledged !== turn) {
+        stream.current?.retire(acknowledged);
+        if (activeTurnRef.current === acknowledged) activateTurn(undefined);
+      }
       // 新轮可能直接完成，没有待答帧。历史已收录的旧轮不再保留流式气泡。
       for (const row of data.turns) {
         if (!row.turnId || (data.status === 'pending' && row.turnId === turn)) continue;
@@ -188,20 +196,21 @@ function CopilotSession({
         activateTurn(turn);
       }
       setLoaded(data);
+      setHistoryFailed(false);
       latestLoadedTurnRef.current = data.status === 'pending' ? undefined : turn;
       if (data.status !== 'pending' && turn) {
         stream.current?.retire(turn);
         if (turn === activeTurnRef.current) activateTurn(undefined);
       }
     } catch (error) {
-      if (!stale() && error instanceof ApiError && [401, 403, 404, 409, 410].includes(error.status)) {
+      if (stale()) return;
+      if (error instanceof ApiError && [401, 403, 404, 409, 410].includes(error.status)) {
         revokeQuotes();
-      }
+      } else setHistoryFailed(true);
     }
   }, [room.sessionId, revokeQuotes, activateTurn]);
 
   useEffect(() => subscribeDeletionWatermark(() => {
-    stream.current?.terminate();
     revokeQuotes();
     onHandoutUpdated();
     setStreamVersion(v => v + 1);
@@ -279,7 +288,6 @@ function CopilotSession({
           }
         });
         listen('session-error', () => {
-          lifecycle.terminate();
           deltaState = undefined;
           revokeQuotes();
         });
@@ -302,7 +310,6 @@ function CopilotSession({
     if (!message || sending || archived) return;
     const generation = access.current;
     const order = ++sent.current;
-    const prior = activeTurnRef.current;
     pacing.reset();
     // 继续编辑会保留请求标识。失败只提示原段，成功只清除本人未改动的那一版。
     const submitted = { ...draft, error: '', attempt: { input } };
@@ -327,15 +334,12 @@ function CopilotSession({
         throw new Error('暂时无法确认这条追问是否已发送。');
       }
       settle();
-      // 跨段请求可并发，各自结算草稿。迟到的回执不能接管较新请求的流式回复。
-      const active = activeTurnRef.current;
-      if (order < accepted.current || (order < sent.current && active && active !== prior && active !== res.turnId)) {
-        if (active !== res.turnId) stream.current?.retire(res.turnId);
-        void loadTurns();
+      // 只有最后发起且尚未结束的一轮可直接显示待答。其他回执仅核对历史，
+      // 也覆盖 complete 先到但第一次回读失败的情况。
+      if (order !== sent.current || stream.current?.isRetired(res.turnId)) {
+        if (latestLoadedTurnRef.current !== res.turnId) void loadTurns(undefined, res.turnId);
         return;
       }
-      accepted.current = order;
-      if (stream.current?.isRetired(res.turnId)) return;
       if (stream.current?.isClosed()) setStreamVersion(v => v + 1);
       activateTurn(res.turnId);
       setLive(prev => ({ ...prev, notice: prev.notice || PHASE_LABELS.queued, user: message }));
@@ -435,6 +439,10 @@ function CopilotSession({
             })}>丢弃旧稿</Button>}
           </section>)}
         </details>}
+        {historyFailed && <Banner tone="amber" className="classroom-history-error"
+          action={<Button size="sm" onClick={reloadTurns}>重新读取</Button>}>
+          暂时无法更新对话记录。请重新读取，无需重复发送追问。
+        </Banner>}
         {error && <Banner tone="danger">{error}</Banner>}
         {!archived && (
           <form className="classroom-copilot-form" onSubmit={(e: FormEvent) => {
