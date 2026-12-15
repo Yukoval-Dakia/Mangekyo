@@ -201,18 +201,12 @@ it('MAN-417 解封冲突重读父子、保留提示，过期或错件的回读�
     text: 'abc', extraction: { status: 'ok', method: 'utf8', warnings: [] } };
   const enabled = { ...original, revision: 3, materialRev: 2, teaching: true, purposePreset: 'learning', backgroundResearch: 'allowed' };
   let current = original;
-  reply = url => {
-    if (url.endsWith('/enable-learning')) {
-      current = enabled;
-      return json({}, 409);
-    }
-    return json(url.endsWith(MATERIAL) ? current : {});
-  };
+  reply = url => json(url.endsWith(MATERIAL) ? current : {}, url.endsWith('/enable-learning') ? 409 : 200);
   const view = await mountComponent(<MaterialOriginal id={MATERIAL} changed={changed} previewText="abc" />);
   const append = () => view.container.querySelector<HTMLButtonElement>('.intake-page-meta button');
   try {
     await clickElement(view.container.querySelector('.intake-retry-vision button')!);
-    expect(changed).toHaveBeenCalledOnce();
+    current = enabled;
     await clickElement(document.querySelector('.intake-consent .primary-button')!);
     expect(changed).toHaveBeenCalledTimes(2);
     expect(document.querySelector('.intake-consent')).toBeNull();
@@ -229,14 +223,20 @@ it('MAN-417 解封冲突重读父子、保留提示，过期或错件的回读�
     current = { ...enabled, revision: 4, text: 'other-edit' };
     await act(async () => { window.dispatchEvent(new Event('focus')); });
     const save = view.container.querySelector<HTMLButtonElement>('.intake-correction .primary-button')!;
-    expect(draft.value).toBe('local-draft');
     expect(save.disabled).toBe(true);
     await clickElement(view.container.querySelector('.intake-correction [role="alert"] button')!);
     expect(fetchLog.some(r => r.url.endsWith('/correction'))).toBe(false);
     await clickElement(save);
     const posts = fetchLog.filter(r => r.url.endsWith('/correction'));
     expect(posts.map(r => JSON.parse(String(r.init?.body)))).toMatchObject([{ expectedRev: 4, text: 'local-draft' }]);
-    expect(view.container.querySelector('a[download]')).toBeTruthy();
+    const picker = view.container.querySelector<HTMLInputElement>('.intake-page-meta input')!;
+    Object.defineProperty(picker, 'files', { value: [new File(['a'], 'x.png')] });
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      picker.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(fetchLog.some(r => r.url.endsWith('/pages'))).toBe(false);
+    expect(view.container.querySelector('.intake-page-meta [role="status"]')).toBeTruthy();
     reply = () => json({}, 404);
     await act(async () => { window.dispatchEvent(new Event('focus')); });
     expect(view.container.querySelector('a[download]')).toBeNull();

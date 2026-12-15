@@ -144,6 +144,30 @@ type OriginalProps = {
 };
 export const MaterialOriginal = (props: OriginalProps) => <OriginalDetails key={props.id} {...props} />;
 
+// Keyed to the document, material and grants seen when the picker opened.
+function AppendPhotos({ label, busy, submit }: {
+  label: string; busy: boolean; submit: (files: File[]) => boolean;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const [pending, setPending] = useState<File[]>([]);
+  if (pending.length) return <>
+    <span role="status">已选 {pending.length} 张照片，尚未上传。请核对用途后确认加页。</span>
+    <button type="button" className="text-button" disabled={busy} onClick={() => {
+      if (submit(pending)) setPending([]);
+    }}>确认加页</button>
+    <button type="button" className="text-button" onClick={() => setPending([])}>取消选择</button>
+  </>;
+  return <>
+    <input ref={input} type="file" accept=".png,.jpg,.jpeg,.webp,.heic,.heif,.avif,.tif,.tiff" multiple hidden
+      onChange={e => {
+        const files = Array.from(e.target.files ?? []);
+        e.target.value = '';
+        if (files.length && !submit(files)) setPending(files);
+      }} />
+    <button type="button" className="text-button" disabled={busy} onClick={() => input.current?.click()}>{label}</button>
+  </>;
+}
+
 function OriginalDetails({
   id, receipt, previewText, changed, erase, settings, onNavigate, libraryUse, libraryState, onVerified,
   questionCardsFirst, onPlainTextChange, onQuestionCardCountChange,
@@ -180,7 +204,7 @@ function OriginalDetails({
   const conflictRef = useRef<HTMLParagraphElement>(null);
   const originalRef = useRef<HTMLAnchorElement>(null);
   const fulltextRef = useRef<HTMLDivElement | null>(null);
-  const appendInput = useRef<HTMLInputElement>(null);
+  const recheckRequested = useRef(false);
   const correctionIntent = useRef<{ text: string; revision: number; requestId: string } | null>(null);
   const reportedCards = useRef<string | null>(null);
   const currentIsPending = useEffectEvent(() => metadata?.extraction.status === 'pending');
@@ -203,6 +227,8 @@ function OriginalDetails({
   const refParam = ownRef ?? refParams.get('ref');
   function reload() {
     readGen.current += 1;
+    // focus and the picker's change can arrive before React commits the checking state.
+    recheckRequested.current = true;
     setChecking(true);
     setRefresh(n => n + 1);
     changed?.();
@@ -277,6 +303,7 @@ function OriginalDetails({
   }, [id, metadata, onQuestionCardCountChange, initialQuestionCards.length]);
 
   useEffect(() => {
+    recheckRequested.current = false;
     const ac = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     let attempts = 0;
@@ -447,10 +474,7 @@ function OriginalDetails({
       if (!value?.id) return setErr('append', '还不能确认续拍是否成功，请刷新查看。');
       adoptMetadata(value);
       reload();
-    } catch { setErr('append', '续拍加页未能完成，请再试一次。'); } finally {
-      setBusyAction(null);
-      if (appendInput.current) appendInput.current.value = '';
-    }
+    } catch { setErr('append', '续拍加页未能完成，请再试一次。'); } finally { setBusyAction(null); }
   }
 
   function saveCorrection(event: FormEvent) {
@@ -632,17 +656,17 @@ function OriginalDetails({
               {isSealed && !notice && <p className="field-help">
                 新增页沿用当前用途（{currentPurpose(metadata)}），先在本机识别。发送给模型前会请你重新确认。
               </p>}
-              <input key={`${metadata.materialRev}:${metadata.revision}`} ref={appendInput} type="file"
-                accept=".png,.jpg,.jpeg,.webp,.heic,.heif,.avif,.tif,.tiff" multiple hidden
-                onChange={e => {
-                  const files = Array.from(e.target.files ?? []);
-                  e.target.value = '';
-                  if (notice) setErr('append', '用途尚未核实，未加页。请核实后重新选择。');
-                  else void appendPages(files);
+              <AppendPhotos
+                key={JSON.stringify([
+                  metadata.revision, metadata.materialRev, metadata.purposePreset, metadata.teaching, metadata.backgroundResearch,
+                ])}
+                label={busyAction === 'append' ? '正在加页…' : `继续拍${board ? '课堂笔记' : '原件'}（还可加 ${6 - pageCount} 页）`}
+                busy={isBusy}
+                submit={files => {
+                  if (isBusy || recheckRequested.current) return false;
+                  void appendPages(files);
+                  return true;
                 }} />
-              <button type="button" className="text-button" disabled={isBusy} onClick={() => appendInput.current?.click()}>
-                {busyAction === 'append' ? '正在加页…' : `继续拍${board ? '课堂笔记' : '原件'}（还可加 ${6 - pageCount} 页）`}
-              </button>
             </>}
           </div>
           <Err msg={actionErr.append} /><Err msg={actionErr[`page:${currentPage}`]} />
