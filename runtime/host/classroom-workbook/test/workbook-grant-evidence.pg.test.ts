@@ -782,6 +782,43 @@ studioPgTest('MAN-388 考试日只有错因时仍向本人揭晓自留口诀，�
   await check(false);
 });
 
+studioPgTest('MAN-392 整卡按日、版次与授权核对，选项重试不重复记笔记', async db => {
+  const { activity, plan, saveExam, workbook, now, submit, evidence } = await fixture(db);
+  await saveExam(1);
+  await displayPaperItems(workbook, paperId, 1, ['q1']);
+  await submit('first');
+  const before = await evidence();
+  let at = now;
+  const organizer = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => at);
+  const params = new URLSearchParams({ timeZone: 'UTC', format: 'html' });
+  const { data } = await organizer.pocketCheatsheet(params);
+  const { version, generatedDate, timeZone } = data;
+  const marks = data.panels.flatMap(p => p.items).map(({ code, title }, i) => ({ code, topic: title, mark: i ? 'flagged' : 'checked' }));
+  const input = { requestId: id('pocket'), version, generatedDate, timeZone, marks, deletionWatermark: '0' };
+  const save = (patch = {}) => organizer.reconcilePocketCheatsheet({ ...input, ...patch }, '0');
+  for (const patch of [{ version: '' }, { generatedDate: '2000-01-01' }, { marks: [...marks, marks[0]] },
+    { marks: [{ ...marks[0], topic: '另一项' }] }, { marks: [{ ...marks[0], code: 'PK-99' }] }]) {
+    await expect(save(patch)).rejects.toMatchObject({ status: 409 });
+  }
+  at = new Date(Date.parse(now) + 86400000).toISOString();
+  await expect(save()).rejects.toMatchObject({ status: 409 });
+  at = now;
+  expect((await organizer.snapshot()).notes).toHaveLength(0);
+  const [first, retry] = await Promise.all([save(), save()]);
+  expect(first).toMatchObject({ stabilizedCount: 1, flaggedCount: 1 });
+  expect(retry).toEqual(first);
+  expect((await organizer.snapshot()).notes.map(n => n.id).sort()).toEqual([first.acknowledgment!.id, first.notesCreated[0]!.id].sort());
+  expect(await evidence()).toEqual(before);
+  await mutateFactAccess(db, conceptId, { bumpEpoch: true });
+  await expect(save({ requestId: id('old') })).rejects.toMatchObject({ status: 409 });
+  const root = first.acknowledgment!.id;
+  await eraseOriginal(db, { learner: studioLearner }, {
+    actor: 'learner', confirmed: true, requestId: commandId(id('erase-pocket')), root, expectedRev: 1,
+  }, async () => ({ ids: [root], commandTypes: ['activity.organizerCreateNote'], hasObject: false }), async () => {});
+  await expect(save()).rejects.toMatchObject({ code: 'deletion_watermark_stale' });
+  expect((await organizer.snapshot()).notes).toHaveLength(1);
+});
+
 studioPgTest('MAN-388 同一概念从未测到独立错答，日常与考前的材料、今天、纸卡和串讲一致', async db => {
   const { activity, plan, saveExam, workbook, now, submit } = await fixture(db);
   const python = createPythonDeriverHost();

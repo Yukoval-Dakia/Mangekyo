@@ -6,13 +6,13 @@ import { bindDeletionWatermark, subscribeDeletionWatermark, synchronizeDeletion,
 import { captureTextFile, isLinkText } from '../intake-content';
 import { formatFileSize } from '../today-v2/shared';
 import { ConnectedGroup } from './ConnectedGroup';
-import { Icon } from '../icons';
 import type { IntakeMetadata } from '../intake';
 import { isTransientPurpose, purposePresets, readStoredPurpose, rememberPurpose, type IntakePurpose, type TemporaryIntakeReceipt,
 } from '../intake-purpose';
 import { enqueue } from '../offline-queue';
 import { PurposeCapsule } from '../purpose-capsule';
 import { SpeechDictationButton } from '../shared/SpeechControls';
+import { CaptureInputs, captureFileLimit } from './CaptureInputs';
 import { Button } from './Button';
 import { CaptureReceipt } from './CaptureReceipt';
 import { Chip } from './Chip';
@@ -55,7 +55,6 @@ function previewKind(text: string, file?: File) {
 }
 
 const ACCEPTED = '.pdf,.png,.jpg,.jpeg,.webp,.heic,.heif,.avif,.tif,.tiff,.txt,.md,.markdown';
-const LIMIT_BYTES = 25 * 1024 * 1024;
 const MAX_PAGES = 6;
 const MAX_MULTI_BYTES = 60 * 1024 * 1024;
 const VISION_TYPES = new Set(['image/png', 'image/jpeg', 'image/heic', 'image/heif', 'image/avif', 'image/tiff', 'image/webp']);
@@ -138,8 +137,6 @@ export function UnifiedCaptureSheet({
   const [receipt, setReceipt] = useState<BatchReceipt | null>(null);
   const reqRef = useRef<AbortController | null>(null);
   const batchRef = useRef<{ fingerprint: string; id: string } | null>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
-  const camRef = useRef<HTMLInputElement>(null);
   const dragDepth = useRef(0);
 
   const [devicePurpose, setDevicePurpose] = useState(readStoredPurpose);
@@ -177,7 +174,7 @@ export function UnifiedCaptureSheet({
     setError('');
     setNotice('');
     if (!incoming.length) return;
-    const valid = incoming.filter(f => f.size > 0 && f.size <= LIMIT_BYTES);
+    const valid = incoming.filter(f => f.size > 0 && f.size <= captureFileLimit);
     if (valid.length < incoming.length) setError('空文件或超过 25 MB 的文件已略过。');
     if (!valid.length) return;
     if (valid.length === 1 && !isPhoto(valid[0]!)) return setFiles([valid[0]!]);
@@ -348,10 +345,7 @@ export function UnifiedCaptureSheet({
       <div className="m3-capture-slot1" aria-label="课后 60 秒速记入口">
         <div className="m3-capture-slot1-actions">
           <Dictation append={spoken => setText((text ? `${text}\n` : '') + spoken)} />
-          <Button variant="tonal" size="sm" icon={<Icon name="document" />} disabled={busy} onClick={() => camRef.current?.click()}>
-            拍照
-          </Button>
-          <Button variant="tonal" size="sm" icon={<Icon name="plus" />} disabled={busy} onClick={() => fileRef.current?.click()}>{files.length ? `已选 ${files.length} 份` : '选图 / PDF'}</Button>
+          <CaptureInputs disabled={busy} onFiles={addFiles} documents={{ accept: ACCEPTED, selected: files.length }} />
           <button type="button" className="m3-chip m3-chip--interactive" aria-pressed={sealedBox} disabled={busy} onClick={() => setSealedBox(v => !v)}>
             {sealedBox ? '考后情绪封存盒 · 已开启' : '考后情绪封存盒'}
           </button>
@@ -383,8 +377,6 @@ export function UnifiedCaptureSheet({
         placeholder={sealedBox ? '把考卷照片或此刻想封存的感受放进来，无需整理…' : '口述要点、贴链接、⌘V 粘图，或直接拖入多页照片 / PDF…'}
         aria-label="交入内容"
       />
-      <input ref={camRef} type="file" hidden accept="image/*" capture="environment" multiple onChange={e => { addFiles(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
-      <input ref={fileRef} type="file" hidden accept={ACCEPTED} multiple onChange={e => { addFiles(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
       {(files.length > 0 || trimmed) && (
         <div className="m3-capture-preview" aria-live="polite">
           <Chip tone="sage">{sealedBox ? '仅自己保存' : previewKind(trimmed, files[0])}</Chip>

@@ -45,6 +45,7 @@ export async function persistCommuteBookmark(
   segment: CommuteAudioBriefing['segments'][number],
   request: CommuteBookmarkRequest | undefined,
   offline: boolean,
+  allowQueue = true,
 ): Promise<CommuteBookmarkReceipt> {
   if (!request || request.commute.segmentId !== segment.segmentId) throw new Error('请联网重新打开这期串讲。');
   const online = !offline && navigator.onLine;
@@ -70,6 +71,10 @@ export async function persistCommuteBookmark(
         throw error;
       }
     }
+  }
+  if (!allowQueue) {
+    if (token) await cancelBookmarkSave(request, token, false).catch(() => {});
+    throw new Error('暂时无法核对本机串讲，请联网后重试。');
   }
   const localChanged = await saveBookmark(request, { ...item, persisted: 'queued' }, token);
   return { status: 'queued', title, localChanged };
@@ -282,11 +287,12 @@ export function TodayCommuteAudio({
       setBookmarkToast({ text: `正在保存「${segment.title}」…` });
       try {
         // 下一曲会立即切段，按触发时的目标保存。另一页可能已撤下同一期的其他段。
-        const ids = await readGuardedValue<string[]>(deniedKey, generation);
+        // 本机库不可读时只走在线授权复核，不能把未核对的请求转入离线队列。
+        const ids = await readGuardedValue<string[]>(deniedKey, generation).catch(() => undefined);
         if (!current()) return;
-        if (ids) invalidate(ids);
+        if (Array.isArray(ids)) invalidate(ids);
         if (!current()) return;
-        const receipt = await persistCommuteBookmark(segment, request, offline);
+        const receipt = await persistCommuteBookmark(segment, request, offline, ids === null || Array.isArray(ids));
         if (!current()) return;
         setBookmarkToast(receipt.status === 'saved' ? {
           tone: 'sage', text: `已保存「${receipt.title}」。`,

@@ -132,6 +132,8 @@ export type TodayHomeworkTriageState = {
 };
 export type TodayStormResponse = { readonly summary: string };
 export type PocketCheatSheetData = {
+  readonly version: string;
+  readonly timeZone: string;
   readonly generatedDate: string;
   readonly title: string;
   readonly totalItems: number;
