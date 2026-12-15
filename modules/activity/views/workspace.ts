@@ -355,9 +355,11 @@ export function projectOpenedLearning(
 
 export function workspaceReadRecord(record: SourceProjection & { sourceRef: SourceRefV1 }, offset: number, assessments: unknown[]) {
   const { sourceRef, title, tags, links, blocks, content: original } = record;
-  const { content, nextOffset } = typeof original === 'string' ? textSlice(original, offset) : { content: original, nextOffset: null };
+  const slice = typeof original === 'string' ? textSlice(original, offset) : { content: original, nextOffset: null, offset: 0 };
+  const { content, nextOffset } = slice;
   return {
     id: sourceRef.fact.id,
+    ...(sourceRef.fact.type === organizerNoteType && { offset: slice.offset }),
     rev: sourceRef.fact.rev,
     kind: record.kind ?? workspaceRecordKind(sourceRef.fact.type),
     title,

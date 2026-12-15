@@ -162,12 +162,12 @@ async function openInteraction(db: Db, ask: (
   return { activity, api, origin, results, canAsk, runWorker, start, respond, route, config, session, receipts, [Symbol.asyncDispose]: dispose };
 }
 
-for (const scope of ['complete', 'partial', 'unsupported']) {
+for (const scope of ['complete', 'partial', 'unsupported', 'unsupported-cited', 'edit']) {
   studioPgTest(`MAN-457 笔记同版首轮取证、引用与撤权（${scope}）`, async db => {
     const partial = scope !== 'complete';
     const id = stableId('man-457-note'), title = '观测日志', quote = '复测编号为琥珀七九。';
     const tail = '尾部校验码', markdown = quote + (partial ? '复核风向🍀。'.repeat(80) + tail : '');
-    const reply = quote + '[[cite:' + id + ']]';
+    const reply = (scope === 'unsupported-cited' ? tail : quote) + '[[cite:' + id + ']]';
     const requests: string[] = [];
     await using interaction = await openInteraction(db, (_, __, messages) => {
       const input = JSON.stringify(messages);
@@ -196,9 +196,11 @@ for (const scope of ['complete', 'partial', 'unsupported']) {
     expect(turn.reads[0]!.text).toContain(quote);
     expect(requests[0]).toContain(turn.reads[0]!.text);
     expect(requests[0]).not.toContain(tail);
-    if (scope === 'unsupported') expect(turn.message).not.toContain(tail);
+    if (scope.startsWith('unsupported')) expect(turn.message).not.toContain(tail);
     else expect(turn.message).toContain(reply);
-    await send('activity.setWorkspaceTeaching', 'revoke', { id, expectedRev: 2, enabled: false });
+    if (scope === 'edit')
+      await send('activity.organizerSaveNote', 'edit', { id, title, expectedRev: 2, markdown: tail, materialId: null });
+    else await send('activity.setWorkspaceTeaching', 'revoke', { id, expectedRev: 2, enabled: false });
     expect(JSON.stringify(await session(start.body.id))).not.toContain(quote);
   });
 }

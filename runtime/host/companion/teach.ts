@@ -357,6 +357,12 @@ export async function teach(
     }
     const gatherTick = await host.clock(tx);
     const inputs = new Map([...checkpointInputs, ...ledger.inputs.values()].map(input => [canonicalJsonString(input), input]));
+    // Citation pins the observed revision. Require it to remain current even when
+    // the learner context budget drops the focus witness.
+    if (currentObject?.root.type === 'activity.organizerNote') {
+      const current = workspaceInput({ ...currentObject.root, mode: 'following' });
+      inputs.set(canonicalJsonString(current), current);
+    }
     const contextFactIds = new Set<string>(contextInputs.flatMap(input => (input.kind === 'fact' ? [input.id] : [])));
     if (turnPurpose === purpose) {
       for (const input of contextInputs) inputs.set(canonicalJsonString(input), input);

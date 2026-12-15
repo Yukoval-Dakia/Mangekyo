@@ -15,7 +15,7 @@ import {
 } from '../companion-tools.ts';
 import { checkCompanionReceipts, pendingCompanionReceipt } from '../companion-receipts.ts';
 import { evaluateCrisisSupport, type CarePauseSignal } from '../crisis-support.ts';
-import { selectedNoteReply, type FirstTurnJitContext } from '../first-turn-jit.ts';
+import { selectedNoteDelivery, selectedNoteReply, type FirstTurnJitContext } from '../first-turn-jit.ts';
 import type { TeachingActivity, TeachingDependencies } from '../index.ts';
 import {
   collectAllowedCitationIds, extractCitedIds, sanitizeInlineCitations, stripPendingCiteTail,
@@ -171,6 +171,7 @@ export async function runCompanionAgent(
       const insertAt = messages.findIndex(m => m.role !== 'system');
       messages.splice(insertAt === -1 ? messages.length : insertAt, 0, { role: 'system', content: companionSchoolCopilotGuidance });
     }
+    const initialCount = messages.length;
     let liveMessages: readonly AgentTurnMessage[] = messages;
     const built = await buildCompanionSpecs({
       ...options,
@@ -178,7 +179,7 @@ export async function runCompanionAgent(
       privateSources: () => messages.flatMap(m => typeof m.content === 'string' && m.role !== 'system' ? [m.content] : []),
       // Context frames also use the user role. Only real answers can witness a learner quote.
       learnerTexts: () => options.learnerMessages
-        ? [...options.learnerMessages, ...extractLearnerUtterances(liveMessages.filter(m => m.role !== 'user'))]
+        ? [...options.learnerMessages, ...extractLearnerUtterances(liveMessages.slice(initialCount))]
         : extractLearnerUtterances(liveMessages),
       onResultMeta(callId, name, isError, content, preview, delivery) {
         if (!nonCitationTools.has(name) && !name.startsWith('mcp_') && !isError) collectToolCitations(allowedCitationIds, content, preview);
@@ -276,7 +277,8 @@ export async function runCompanionAgent(
         return messages;
       },
       transformStreamText: v => cleanReply(stripPendingCiteTail(v)),
-      onModelAccepted(ctx) {
+      onModelAccepted(ctx, state) {
+        options.noteDelivery?.accept(ctx, state.archivedResults);
         if (!confirmDelivery) return;
         for (const m of ctx) {
           if (m.role !== 'tool') continue;
@@ -681,10 +683,11 @@ export async function executeCompanionTurn<
     interaction.bindState?.(captureTurnState);
   }
   const publishedFormalArtifact = workspace?.publishedFormalArtifact();
-  const jitAnchor = jit?.context.slots.anchor;
+  const jitSlots = jit?.context.slots;
+  const noteDelivery = selectedNoteDelivery(jitSlots?.anchor);
   // Hold selected-note replies until evidence and authorization have been checked at publication.
   const suppressDelta = Boolean(
-    jitAnchor?.noteRead ||
+    jitSlots?.anchor?.noteRead ||
     (classroom && classroom.mode !== 'advance' && classroom.mode !== 'chat') ||
       publishedFormalArtifact ||
       turnMemory?.hasPending(),
@@ -738,7 +741,8 @@ export async function executeCompanionTurn<
       ...(history.historyNotice ? { historyNotice: history.historyNotice } : {}),
       ...(teachingCraft ? { teachingCraft } : {}),
       ...(evidenceMessage ? { classroomEvidence: evidenceMessage } : {}),
-      ...(jit ? { jitContext: jit.context } : currentObject ? { currentLearningObject: JSON.stringify(currentObject.view) } : {}),
+      ...(jit ? { jitContext: jit.context, noteDelivery }
+        : currentObject ? { currentLearningObject: JSON.stringify(currentObject.view) } : {}),
       ...(learningMemory?.context ? { learningMemory: learningMemory.context } : {}),
       ...(assembledContext ? { assembledContext } : {}),
       ...(turnMemory ? { memoryTools: turnMemory.execute, onMemoryDelivered: turnMemory.onDelivered, beliefTools } : {}),
@@ -772,9 +776,13 @@ export async function executeCompanionTurn<
   const reply = classroom || isPrepareTurn ? result.message : checkCompanionReceipts(result.message, {
     draft: Boolean(standingDirectiveDraft), memory: memoryWrites.length > 0,
   });
-  const workspaceReads = workspace?.reads() ?? [];
-  const message = !jitAnchor?.noteRead || result.carePause || result.completion ? reply
-    : selectedNoteReply(jitAnchor, workspaceReads, reply, extractCitedIds(reply));
+  const delivered = noteDelivery?.reads() ?? [];
+  const workspaceReads = [
+    ...(workspace?.reads() ?? []).filter(read => read.id !== noteDelivery?.id),
+    ...(noteDelivery?.receipts(delivered) ?? []),
+  ];
+  const message = !jitSlots?.anchor?.noteRead || result.carePause || result.completion ? reply
+    : selectedNoteReply(jitSlots, delivered, reply);
   const citedIds = new Set(extractCitedIds(message));
   const citedRecall = companionRecallCitations(assembledContext, slotKey)
     .filter(({ witness }) => citedIds.has(witness.id))
@@ -796,7 +804,7 @@ export async function executeCompanionTurn<
     workspaceBasis: citedRecall.length
       ? [...workspaceBasis?.filter(w => !citedRecall.some(ref => ref.id === w.id && ref.rev === w.rev)) ?? [], ...citedRecall]
       : workspaceBasis,
-    workspaceReads, jitAnchor, jitBridge: jit?.context.slots.bridge,
+    workspaceReads, jitAnchor: jitSlots?.anchor, jitBridge: jitSlots?.bridge,
     preference: pref?.text, memoryId, settings,
   });
 }

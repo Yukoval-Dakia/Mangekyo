@@ -12,7 +12,7 @@ import { createStudyTools, studyToolDefinition, type PythonAttemptsRead, type St
 import { artifactMountTrace } from './artifact-trace.ts';
 import { createSimpleEffectLedger } from './authoring-shared.ts';
 import { companionCrisisGuidance } from './crisis-support.ts';
-import { firstTurnJitMessages, type FirstTurnJitContext } from './first-turn-jit.ts';
+import { firstTurnJitMessages, type FirstTurnJitContext, type selectedNoteDelivery } from './first-turn-jit.ts';
 import type { TeachingDependencies } from './index.ts';
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import { collectAllowedCitationIds } from '@mangekyo/presentation-runtime/inline-citations';
@@ -61,6 +61,7 @@ export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
   recordFeynman?: (state: FeynmanTurnMeta) => void;
   beliefTools?: boolean;
   jitContext?: FirstTurnJitContext;
+  noteDelivery?: ReturnType<typeof selectedNoteDelivery>;
   assembledContext?: AssembledLearnerContext;
   historyNotice?: string;
   metadataOnlyLearningMemory?: true;
@@ -98,7 +99,7 @@ export type CompanionTurnHandle<TWitness extends TurnWorkspaceWitness, TWrite> =
   publishedFormalArtifact: () => boolean;
   writes: () => readonly TWrite[];
   basis: () => readonly TWitness[];
-  reads: () => readonly { id: string; title: string; text: string; rev?: number; bodyComplete?: boolean }[];
+  reads: () => readonly { id: string; title: string; text: string }[];
   snapshot?: () => unknown;
   restore?: (state: unknown) => void;
 };

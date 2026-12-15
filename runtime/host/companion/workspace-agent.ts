@@ -376,10 +376,7 @@ export async function reopenWorkspaceBasis(
 }
 
 export { workspaceInput, workspaceProofKey, type WorkspaceWitness };
-export type SeenWorkspaceItem = {
-  id: string; title: string; text: string; workspace: true;
-  rev?: number; truncated?: boolean; bodyComplete?: boolean;
-};
+export type SeenWorkspaceItem = { id: string; title: string; text: string; workspace: true };
 
 const artifactTool = presentationTool(presentationCatalog.schema, presentationCatalog.bindings);
 const displayTool = toolDef('mount_artifact',
@@ -439,7 +436,7 @@ function entryBasis(target: string, previous: readonly EntryBasis[], witnesses: 
 
 type ReadValue = {
   id?: unknown; related?: unknown; title?: unknown; kind?: unknown; content?: unknown; sourceRef?: unknown;
-  ok?: boolean; part?: { kind?: string }; lens?: string; items?: ReadValue[]; nextOffset?: number;
+  ok?: boolean; part?: { kind?: string }; lens?: string; items?: ReadValue[];
   results?: { id?: unknown }[]; observations?: { id?: unknown }[]; recentAttempts?: { id?: unknown }[];
 };
 type BoardEvidence = { sourceRef: SourceRefV1; anchorId: string; summary: string; page: number };
@@ -572,18 +569,11 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
     };
   }
 
-  function rememberOpenedItem(name: string, item: ReadValue, ref: SourceRefV1 | undefined, byId: ReadonlyMap<string, WorkspaceWitness[]>) {
+  function rememberOpenedItem(item: ReadValue, ref: SourceRefV1 | undefined, byId: ReadonlyMap<string, WorkspaceWitness[]>) {
     if (typeof item.id !== 'string' || !byId.has(item.id)) return;
-    const note = name === 'open_learning' && ref && isWholeNoteItem(item) && typeof item.content === 'string';
-    const content = String(item.content ?? JSON.stringify(item));
-    const text = content.slice(0, 3000).toWellFormed();
     opened.set(item.id, {
-      id: item.id, workspace: true, title: String(item.title ?? item.kind ?? '学习记录'), text,
-      // open_learning can deliver more than the history preview retains.
-      ...(note && {
-        rev: ref.fact.rev, bodyComplete: item.nextOffset === undefined,
-        truncated: item.nextOffset !== undefined || content.length > text.length,
-      }),
+      id: item.id, workspace: true, title: String(item.title ?? item.kind ?? '学习记录'),
+      text: String(item.content ?? JSON.stringify(item)).slice(0, 3000),
     });
     if (!ref) return;
     const w = byId.get(ref.fact.id)?.find(c => c.rev === ref.fact.rev && c.type === ref.fact.type);
@@ -620,7 +610,7 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
     if (name === 'search_workspace' || radar) return;
     const byId = Map.groupBy(witnesses, w => w.id);
     const entries = items.map(item => ({ item, ref: sourceRefV1(item.sourceRef) }));
-    for (const { item, ref } of entries) rememberOpenedItem(name, item, ref, byId);
+    for (const { item, ref } of entries) rememberOpenedItem(item, ref, byId);
     return { entries, byId };
   }
 
@@ -685,6 +675,12 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
   ) {
     const pythonAttempts = name === 'python_attempts';
     if (!isJson(args)) return toolError('invalid_args', 'args', '请将查询字段放在一个 JSON 对象里。');
+    const selected = options.currentObject?.view.sourceRef.fact;
+    if (name === 'read_workspace' && selected?.type === organizerNoteType) {
+      const ref = typeof args.id === 'string' ? parseLearningReference(args.id) : sourceRefV1(args.id);
+      if (ref && typeof ref !== 'string' && ref.fact.id === selected.id && ref.fact.rev !== selected.rev)
+        return toolError('basis_stale', 'id', '请使用本轮选定的笔记版本。');
+    }
     const raw = await recordLocalRead(
       db,
       { learner: studioLearner, ownerKind: 'session', ownerId: turn, stepKey: String(step), label: 'local:' + name, input: args as Json },
