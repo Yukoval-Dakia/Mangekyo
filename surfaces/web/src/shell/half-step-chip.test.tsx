@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { clickElement, mountComponent, setInputValue } from '../__tests__/dom-harness.ts';
+import { clickElement, mountComponent, setInputValue, type MountedHarness } from '../__tests__/dom-harness.ts';
 import { notifyAccessChange } from '../deletion-watermark';
 import * as transport from '../api.ts';
 import type { Session, Settings, Turn } from '../api.ts';
@@ -27,6 +27,8 @@ function mount(mode: 'page' | 'lens', turns: Turn[], status: Session['status'] =
   const initial: Session = { id: 'session', currentTurnId: turns.at(-1)!.turnId!, caseId: 'companion', status, turns };
   return mountComponent(<CompanionCorePane mode={mode} settings={settings} initial={initial} active={false} />);
 }
+
+const scoped = (view: MountedHarness) => ({ ...view, [Symbol.asyncDispose]: view.unmount });
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -64,66 +66,64 @@ it('MAN-406 同一末轮复核历史，撤权覆盖迟到读取，失败不恢�
     url.endsWith('/answers') ? sent.promise : url === '/sessions/s' ? read() : Promise.resolve({}));
   const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
   const pane = (active: boolean) => <CompanionCorePane mode="page" settings={settings} initial={session} active={active} />;
-  const view = await mountComponent(pane(true));
+  await using view = scoped(await mountComponent(pane(true)));
   const rows = () => view.container.querySelectorAll('.chat-thread > li');
   const old = [...rows()[0]!.querySelectorAll('button')];
   const input = view.container.querySelector('textarea')!;
-  try {
-    await setInputValue(input, '草稿');
-    const receipt = rows()[0]!.querySelector<HTMLButtonElement>('.mkx-interaction button')!;
-    await clickElement(receipt);
-    await act(async () => {
-      window.dispatchEvent(new Event('pageshow'));
-      window.dispatchEvent(new Event('focus'));
-    });
-    expect(read).toHaveBeenCalledTimes(1);
-    expect(receipt.isConnected && receipt.getAttribute('aria-expanded') === 'true').toBe(true);
-    await revoke('s', 't1');
-    expect(rows()[0]!.textContent).not.toContain(turn.message);
-    expect(rows()[1]!.textContent).toContain(next.message);
-    await clickElement(view.container.querySelector('.m3-banner-actions button')!);
-    expect(rows()[1]!.textContent).toContain(next.message);
-    expect(rows()[0]!.textContent).not.toContain(turn.message);
-    await view.rerender(pane(false));
-    await view.rerender(pane(true));
-    expect(rows()[1]!.textContent).toContain(next.message);
-    await clickElement(view.container.querySelector('.m3-banner-actions button')!);
-    expect(rows()[1]!.textContent).toContain(next.message);
-    await act(async () => notifyAccessChange());
-    expect(view.container.textContent).not.toContain(turn.message);
-    await act(async () => { window.dispatchEvent(new Event('focus')); });
-    await act(async () => late.resolve(session));
-    expect(rows()[0]!.textContent).toContain(denied.message);
-    const visibility = vi.spyOn(document, 'visibilityState', 'get');
-    await act(async () => {
-      stream.onerror!(new Event('error'));
-      for (const state of ['hidden', 'visible'] as const) {
-        visibility.mockReturnValue(state);
-        document.dispatchEvent(new Event('visibilitychange'));
-      }
-    });
-    expect(rows()[0]!.textContent).toContain(denied.message);
-    expect(rows()[0]!.querySelector('.companion-turn-audio,.companion-half-step,.mkx-interaction')).toBeNull();
-    expect(old.every(b => !b.isConnected)).toBe(true);
-    await act(async () => old.forEach(b => b.click()));
-    expect(write).not.toHaveBeenCalled();
-    await clickElement([...rows()[1]!.querySelectorAll('button')].at(-1)!);
-    expect(write).toHaveBeenCalledWith(next.message);
-    expect(input.value).toBe('草稿');
-    expect(read).toHaveBeenCalledTimes(8);
-    expect(api.mock.calls.some(([, options]) => options?.method)).toBe(false);
-    const copy = [...rows()[1]!.querySelectorAll('button')].at(-1)!;
-    await act(async () => input.form!.requestSubmit());
-    expect(api.mock.calls.filter(([url]) => url.endsWith('/answers'))).toHaveLength(1);
-    await act(async () => { window.dispatchEvent(new Event('focus')); });
-    await act(async () => sent.resolve({ ...session, turns: [denied, next], status: 'pending', currentTurnId: 't3' }));
-    expect(read).toHaveBeenCalledTimes(9);
-    expect(copy.isConnected).toBe(true);
-    await view.rerender(pane(false));
-    await act(async () => notifyAccessChange());
-    expect(view.container.textContent).not.toContain(next.message);
-    expect(read).toHaveBeenCalledTimes(9);
-  } finally { await view.unmount(); }
+  await setInputValue(input, '草稿');
+  const receipt = rows()[0]!.querySelector<HTMLButtonElement>('.mkx-interaction button')!;
+  await clickElement(receipt);
+  await act(async () => {
+    window.dispatchEvent(new Event('pageshow'));
+    window.dispatchEvent(new Event('focus'));
+  });
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(receipt.isConnected && receipt.getAttribute('aria-expanded') === 'true').toBe(true);
+  await revoke('s', 't1');
+  expect(rows()[0]!.textContent).not.toContain(turn.message);
+  expect(rows()[1]!.textContent).toContain(next.message);
+  await clickElement(view.container.querySelector('.m3-banner-actions button')!);
+  expect(rows()[1]!.textContent).toContain(next.message);
+  expect(rows()[0]!.textContent).not.toContain(turn.message);
+  await view.rerender(pane(false));
+  await view.rerender(pane(true));
+  expect(rows()[1]!.textContent).toContain(next.message);
+  await clickElement(view.container.querySelector('.m3-banner-actions button')!);
+  expect(rows()[1]!.textContent).toContain(next.message);
+  await act(async () => notifyAccessChange());
+  expect(view.container.textContent).not.toContain(turn.message);
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  await act(async () => late.resolve(session));
+  expect(rows()[0]!.textContent).toContain(denied.message);
+  const visibility = vi.spyOn(document, 'visibilityState', 'get');
+  await act(async () => {
+    stream.onerror!(new Event('error'));
+    for (const state of ['hidden', 'visible'] as const) {
+      visibility.mockReturnValue(state);
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+  });
+  expect(rows()[0]!.textContent).toContain(denied.message);
+  expect(rows()[0]!.querySelector('.companion-turn-audio,.companion-half-step,.mkx-interaction')).toBeNull();
+  expect(old.every(b => !b.isConnected)).toBe(true);
+  await act(async () => old.forEach(b => b.click()));
+  expect(write).not.toHaveBeenCalled();
+  await clickElement([...rows()[1]!.querySelectorAll('button')].at(-1)!);
+  expect(write).toHaveBeenCalledWith(next.message);
+  expect(input.value).toBe('草稿');
+  expect(read).toHaveBeenCalledTimes(8);
+  expect(api.mock.calls.some(([, options]) => options?.method)).toBe(false);
+  const copy = [...rows()[1]!.querySelectorAll('button')].at(-1)!;
+  await act(async () => input.form!.requestSubmit());
+  expect(api.mock.calls.filter(([url]) => url.endsWith('/answers'))).toHaveLength(1);
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  await act(async () => sent.resolve({ ...session, turns: [denied, next], status: 'pending', currentTurnId: 't3' }));
+  expect(read).toHaveBeenCalledTimes(9);
+  expect(copy.isConnected).toBe(true);
+  await view.rerender(pane(false));
+  await act(async () => notifyAccessChange());
+  expect(view.container.textContent).not.toContain(next.message);
+  expect(read).toHaveBeenCalledTimes(9);
 });
 
 it('MAN-406 仅收到当前轮失效帧时，复核返回前即关闭已打开的出处', async () => {
@@ -156,42 +156,38 @@ it.each([false, true])('MAN-406 停止生成期间聚焦，只在授权变化时
   const read = vi.fn().mockResolvedValue(session);
   vi.spyOn(transport, 'api').mockImplementation(url =>
     url.endsWith('/cancel') ? stop.promise : url === '/sessions/s' ? read() : Promise.resolve({}));
-  const view = await mountComponent(<CompanionCorePane mode="page" settings={settings} initial={session} />);
-  try {
-    const row = view.container.querySelector('.turn-message')!;
-    await clickElement(view.container.querySelector('.m3-btn--danger')!);
-    await act(async () => { window.dispatchEvent(new Event('focus')); });
-    if (revoked) {
-      read.mockResolvedValue({ ...session, status: 'failed', interruptedReply: null,
-        turns: [{ ...turn, action: 'reply_unavailable', message: '' }] });
-      await act(async () => notifyAccessChange());
-    }
-    const interruptedReply = '未完成的推导';
-    await act(async () => stop.resolve({ cancelled: true, session: { ...session, status: 'failed', interruptedReply } }));
-    expect(row.isConnected).toBe(!revoked);
-    expect(view.container.textContent?.includes(interruptedReply)).toBe(!revoked);
-    expect(read).toHaveBeenCalledTimes(revoked ? 3 : 1);
-  } finally { await view.unmount(); }
+  await using view = scoped(await mountComponent(<CompanionCorePane mode="page" settings={settings} initial={session} />));
+  const row = view.container.querySelector('.turn-message')!;
+  await clickElement(view.container.querySelector('.m3-btn--danger')!);
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  if (revoked) {
+    read.mockResolvedValue({ ...session, status: 'failed', interruptedReply: null,
+      turns: [{ ...turn, action: 'reply_unavailable', message: '' }] });
+    await act(async () => notifyAccessChange());
+  }
+  const interruptedReply = '未完成的推导';
+  await act(async () => stop.resolve({ cancelled: true, session: { ...session, status: 'failed', interruptedReply } }));
+  expect(row.isConnected).toBe(!revoked);
+  expect(view.container.textContent?.includes(interruptedReply)).toBe(!revoked);
+  expect(read).toHaveBeenCalledTimes(revoked ? 3 : 1);
 });
 
 it.each(['failed', 'unconfirmed', 'transport', 'workspace', 'model'] as const)('MAN-377 %s 只根据确认分类恢复', async failureKind => {
   const initial: Session = { id: 'session', currentTurnId: 't2', caseId: 'companion', turns: [turn], pendingAnswer: '保留的问题',
     status: failureKind === 'unconfirmed' ? 'unknown' : 'failed', failureKind, error: failureKind === 'failed' ? '' : '权限 超时 private-key' };
   const api = vi.spyOn(transport, 'api').mockResolvedValue({ ...initial, status: 'ready', currentTurnId: 't3', turns: [turn] });
-  const view = await mountComponent(<CompanionCorePane mode="page" settings={settings} initial={initial} active={false} />);
-  try {
-    const guide = view.container.querySelector('.recovery-guide')!;
-    expect(view.container.textContent).toContain('保留的问题');
-    expect(guide.textContent).not.toMatch(/超时|private-key/);
-    expect(guide.querySelector('a')?.getAttribute('href')).toBe(failureKind === 'workspace' ? '/me?section=privacy'
-      : failureKind === 'model' ? '/me?section=models' : undefined);
-    expect(api).not.toHaveBeenCalled();
-    if (failureKind === 'transport') {
-      await clickElement(guide.querySelector('button')!);
-      expect(api).toHaveBeenCalledWith('/sessions/session/answers', expect.objectContaining({ body: expect.objectContaining({ answer: '保留的问题' }) }));
-      expect(view.container.querySelector('.recovery-guide')).toBeNull();
-    }
-  } finally { await view.unmount(); }
+  await using view = scoped(await mountComponent(<CompanionCorePane mode="page" settings={settings} initial={initial} active={false} />));
+  const guide = view.container.querySelector('.recovery-guide')!;
+  expect(view.container.textContent).toContain('保留的问题');
+  expect(guide.textContent).not.toMatch(/超时|private-key/);
+  expect(guide.querySelector('a')?.getAttribute('href')).toBe(failureKind === 'workspace' ? '/me?section=privacy'
+    : failureKind === 'model' ? '/me?section=models' : undefined);
+  expect(api).not.toHaveBeenCalled();
+  if (failureKind === 'transport') {
+    await clickElement(guide.querySelector('button')!);
+    expect(api).toHaveBeenCalledWith('/sessions/session/answers', expect.objectContaining({ body: expect.objectContaining({ answer: '保留的问题' }) }));
+    expect(view.container.querySelector('.recovery-guide')).toBeNull();
+  }
 });
 
 it.each(['$Q', '$$Q', '\\(Q'] as const)('MAN-377 断流和截断保留正文及未闭合尾部 %s', async tail => {
@@ -243,21 +239,19 @@ it.each(['$Q', '$$Q', '\\(Q'] as const)('MAN-377 断流和截断保留正文及�
 
 it.each(['page', 'lens'] as const)('%s 只有最新受限回复可推进，点击只填草稿，不自动发送', async mode => {
   const api = vi.spyOn(transport, 'api').mockResolvedValue({});
-  const view = await mount(mode, [turn]);
-  try {
-    const buttons = view.container.querySelectorAll<HTMLButtonElement>('.companion-half-step');
-    expect(buttons).toHaveLength(1);
-    expect(buttons[0]?.textContent).toBe('再多给半步');
-    expect(view.container.querySelector('input[type=range], [role=slider]')).toBeNull();
-    expect(view.container.textContent).not.toMatch(/回复长度|严厉度/);
-    await clickElement(buttons[0]!);
-    const input = view.container.querySelector('textarea')!;
-    expect(input.value).toBe('再多给半步');
-    expect(document.activeElement).toBe(input);
-    expect(api).not.toHaveBeenCalled();
-    await setInputValue(input, '我的草稿');
-    expect(view.container.querySelector('.companion-half-step')).toBeNull();
-  } finally { await view.unmount(); }
+  await using view = scoped(await mount(mode, [turn]));
+  const buttons = view.container.querySelectorAll<HTMLButtonElement>('.companion-half-step');
+  expect(buttons).toHaveLength(1);
+  expect(buttons[0]?.textContent).toBe('再多给半步');
+  expect(view.container.querySelector('input[type=range], [role=slider]')).toBeNull();
+  expect(view.container.textContent).not.toMatch(/回复长度|严厉度/);
+  await clickElement(buttons[0]!);
+  const input = view.container.querySelector('textarea')!;
+  expect(input.value).toBe('再多给半步');
+  expect(document.activeElement).toBe(input);
+  expect(api).not.toHaveBeenCalled();
+  await setInputValue(input, '我的草稿');
+  expect(view.container.querySelector('.companion-half-step')).toBeNull();
 });
 
 it.each(['page', 'lens'] as const)('MAN-299 %s 追问用 MKX 作答，跳过不伪造聊天消息', async mode => {
@@ -271,98 +265,96 @@ it.each(['page', 'lens'] as const)('MAN-299 %s 追问用 MKX 作答，跳过不�
     slots: [{ slotId: 's', schemaVersion: '1', fields: [{ path: '', kind: 'text' }] }], skippable: mode === 'page',
   };
   localStorage.setItem('mangekyo:visual-mode', mode === 'page' ? 'simple' : 'rich');
-  const view = await mountComponent(<CompanionCorePane mode={mode} settings={settings} initial={session} active />);
-  try {
+  await using view = scoped(await mountComponent(<CompanionCorePane mode={mode} settings={settings} initial={session} active />));
+  await act(async () => {
+    emit('delta', { turnId: 't2', seq: 0, delta: '先想一下。' });
+    for (const name of ['progress', 'interaction_prompt']) {
+      emit(name, { session, phase: 'checking', ...(name === 'interaction_prompt' && { prompt }) }, 't2:1');
+    }
+  });
+  const block = view.container.querySelector('.mkx[data-capture="prompt"]');
+  expect(block).toBeTruthy();
+  expect(view.container.querySelector<HTMLTextAreaElement>('textarea:not(.mkx textarea)')?.disabled).toBe(false);
+  const buttons = [...view.container.querySelectorAll<HTMLButtonElement>('.mkx-interaction button')];
+  const skip = buttons.find(b => b.textContent === '跳过');
+  if (mode === 'page') {
+    expect(block?.querySelector('.mkx-fallback')?.textContent).toContain(prompt.fallback);
+    await clickElement(skip!);
+    expect(post).toHaveBeenCalledWith('/interactions/probe/respond', { skipped: true });
+  } else {
+    expect(skip).toBeUndefined();
+    await setInputValue(block!.querySelector<HTMLInputElement>('[aria-label="你的判断"]')!, '时间翻倍');
+    await clickElement(buttons.find(b => b.textContent === '提交回答')!);
+    expect(post).toHaveBeenCalledWith('/interactions/probe/respond', {
+      answers: [{ slotId: 's', path: '', value: { kind: 'text', value: '时间翻倍' } }],
+    });
+  }
+  expect(api.mock.calls.filter(([url]) => url.endsWith('/answers'))).toHaveLength(0);
+  const state = mode === 'page' ? 'skipped' : 'submitted';
+  const receipt = () => view.container.querySelector(`.mkx-interaction[data-state="${state}"]`);
+  expect(receipt()?.textContent).toContain(mode === 'page' ? '已跳过' : '已提交');
+  expect(receipt()?.textContent).not.toMatch(/提交回答/);
+  expect(receipt()?.querySelector('.mkx-interaction-actions, .mkx')).toBeNull();
+  if (mode === 'lens') {
+    await clickElement(receipt()!.querySelector('button')!);
+    expect(receipt()?.querySelector('input')?.value).toBe('时间翻倍');
+    expect(receipt()?.querySelector('input')?.disabled).toBe(true);
+  }
+  await act(async () => {
+    window.dispatchEvent(new Event('pagehide'));
+    window.dispatchEvent(new Event('pageshow'));
+  });
+  expect(requests.mock.calls.some(([path]) => String(path).endsWith('/abandon'))).toBe(false);
+  await act(async () => {
+    emit('delta', { turnId: 't2', seq: 0, delta: '续跑结论' });
+    await new Promise(resolve => setTimeout(resolve, 25));
+  });
+  const label = mode === 'page' ? '已跳过' : '已提交';
+  expect(view.container.textContent).toContain('续跑结论');
+  expect(view.container.textContent!.indexOf(label)).toBeLessThan(view.container.textContent!.indexOf('续跑结论'));
+  const ready: Session = { ...session, status: 'ready', turns: [turn, { ...turn, turnId: 't2', answer: '再讲讲', message: '最后结论' }],
+    interactionReceipts: [{ turnId: 't2', checkId: prompt.checkId, state, promptSummary: prompt.fallback,
+      answers: state === 'submitted' ? ['时间翻倍'] : [] }] };
+  api.mockResolvedValue(ready);
+  await complete(ready);
+  const text = receipt()?.closest('li')?.textContent;
+  expect(view.container.querySelectorAll('.mkx-interaction')).toHaveLength(1);
+  expect(text).toContain('最后结论');
+  expect(text!.indexOf('再讲讲')).toBeLessThan(text!.indexOf(label));
+  expect(text!.indexOf(label)).toBeLessThan(text!.indexOf('最后结论'));
+  if (mode === 'lens') {
+    const next = { ...ready, currentTurnId: 't3', status: 'pending' };
     await act(async () => {
-      emit('delta', { turnId: 't2', seq: 0, delta: '先想一下。' });
-      for (const name of ['progress', 'interaction_prompt']) {
-        emit(name, { session, phase: 'checking', ...(name === 'interaction_prompt' && { prompt }) }, 't2:1');
+      for (const type of ['progress', 'interaction_prompt']) {
+        emit(type, { session: next, prompt: { ...prompt, checkId: 'next' } }, 't3:1');
       }
     });
-    const block = view.container.querySelector('.mkx[data-capture="prompt"]');
-    expect(block).toBeTruthy();
-    expect(view.container.querySelector<HTMLTextAreaElement>('textarea:not(.mkx textarea)')?.disabled).toBe(false);
-    const buttons = [...view.container.querySelectorAll<HTMLButtonElement>('.mkx-interaction button')];
-    const skip = buttons.find(b => b.textContent === '跳过');
-    if (mode === 'page') {
-      expect(block?.querySelector('.mkx-fallback')?.textContent).toContain(prompt.fallback);
-      await clickElement(skip!);
-      expect(post).toHaveBeenCalledWith('/interactions/probe/respond', { skipped: true });
-    } else {
-      expect(skip).toBeUndefined();
-      await setInputValue(block!.querySelector<HTMLInputElement>('[aria-label="你的判断"]')!, '时间翻倍');
-      await clickElement(buttons.find(b => b.textContent === '提交回答')!);
-      expect(post).toHaveBeenCalledWith('/interactions/probe/respond', {
-        answers: [{ slotId: 's', path: '', value: { kind: 'text', value: '时间翻倍' } }],
-      });
-    }
-    expect(api.mock.calls.filter(([url]) => url.endsWith('/answers'))).toHaveLength(0);
-    const state = mode === 'page' ? 'skipped' : 'submitted';
-    const receipt = () => view.container.querySelector(`.mkx-interaction[data-state="${state}"]`);
-    expect(receipt()?.textContent).toContain(mode === 'page' ? '已跳过' : '已提交');
-    expect(receipt()?.textContent).not.toMatch(/提交回答/);
-    expect(receipt()?.querySelector('.mkx-interaction-actions, .mkx')).toBeNull();
-    if (mode === 'lens') {
-      await clickElement(receipt()!.querySelector('button')!);
-      expect(receipt()?.querySelector('input')?.value).toBe('时间翻倍');
-      expect(receipt()?.querySelector('input')?.disabled).toBe(true);
-    }
-    await act(async () => {
-      window.dispatchEvent(new Event('pagehide'));
-      window.dispatchEvent(new Event('pageshow'));
-    });
-    expect(requests.mock.calls.some(([path]) => String(path).endsWith('/abandon'))).toBe(false);
-    await act(async () => {
-      emit('delta', { turnId: 't2', seq: 0, delta: '续跑结论' });
-      await new Promise(resolve => setTimeout(resolve, 25));
-    });
-    const label = mode === 'page' ? '已跳过' : '已提交';
-    expect(view.container.textContent).toContain('续跑结论');
-    expect(view.container.textContent!.indexOf(label)).toBeLessThan(view.container.textContent!.indexOf('续跑结论'));
-    const ready: Session = { ...session, status: 'ready', turns: [turn, { ...turn, turnId: 't2', answer: '再讲讲', message: '最后结论' }],
-      interactionReceipts: [{ turnId: 't2', checkId: prompt.checkId, state, promptSummary: prompt.fallback,
-        answers: state === 'submitted' ? ['时间翻倍'] : [] }] };
-    api.mockResolvedValue(ready);
-    await complete(ready);
-    const text = receipt()?.closest('li')?.textContent;
+    const draft = view.container.querySelector<HTMLInputElement>('[data-state="pending"] .mkx input')!;
+    await setInputValue(draft, '新想法');
+    const scroll = vi.spyOn(window, 'scrollTo');
+    await clickElement(receipt()!.querySelector('button')!);
+    expect(view.container.querySelector('[data-state="pending"] .mkx input')).toBe(draft);
+    expect(draft.value).toBe('新想法');
+    expect(scroll).not.toHaveBeenCalled();
+  }
+  const focus = { label: '教材选段', textbookAsk: {
+    kind: 'text_ask' as const, pageId: 'page', blockId: 'block', rev: 1, accessEpoch: '0',
+  } };
+  const reopened = <CompanionCorePane mode={mode} settings={settings} initial={ready} active={false}
+    activeFocus={mode === 'lens' ? focus : undefined} />;
+  for (const away of [<div />, <CompanionCorePane key="other" mode={mode} settings={settings} active={false} />]) {
+    await view.rerender(away);
+    expect(receipt()).toBeNull();
+    await view.rerender(reopened);
     expect(view.container.querySelectorAll('.mkx-interaction')).toHaveLength(1);
-    expect(text).toContain('最后结论');
-    expect(text!.indexOf('再讲讲')).toBeLessThan(text!.indexOf(label));
-    expect(text!.indexOf(label)).toBeLessThan(text!.indexOf('最后结论'));
-    if (mode === 'lens') {
-      const next = { ...ready, currentTurnId: 't3', status: 'pending' };
-      await act(async () => {
-        for (const type of ['progress', 'interaction_prompt']) {
-          emit(type, { session: next, prompt: { ...prompt, checkId: 'next' } }, 't3:1');
-        }
-      });
-      const draft = view.container.querySelector<HTMLInputElement>('[data-state="pending"] .mkx input')!;
-      await setInputValue(draft, '新想法');
-      const scroll = vi.spyOn(window, 'scrollTo');
+    expect(receipt()?.closest('li')?.textContent).toBe(text);
+    expect(receipt()?.querySelector('.mkx, input, .mkx-interaction-actions, [aria-expanded=true]')).toBeNull();
+    if (state === 'submitted') {
       await clickElement(receipt()!.querySelector('button')!);
-      expect(view.container.querySelector('[data-state="pending"] .mkx input')).toBe(draft);
-      expect(draft.value).toBe('新想法');
-      expect(scroll).not.toHaveBeenCalled();
+      expect(receipt()?.textContent).toContain('时间翻倍');
     }
-    const focus = { label: '教材选段', textbookAsk: {
-      kind: 'text_ask' as const, pageId: 'page', blockId: 'block', rev: 1, accessEpoch: '0',
-    } };
-    const reopened = <CompanionCorePane mode={mode} settings={settings} initial={ready} active={false}
-      activeFocus={mode === 'lens' ? focus : undefined} />;
-    for (const away of [<div />, <CompanionCorePane key="other" mode={mode} settings={settings} active={false} />]) {
-      await view.rerender(away);
-      expect(receipt()).toBeNull();
-      await view.rerender(reopened);
-      expect(view.container.querySelectorAll('.mkx-interaction')).toHaveLength(1);
-      expect(receipt()?.closest('li')?.textContent).toBe(text);
-      expect(receipt()?.querySelector('.mkx, input, .mkx-interaction-actions, [aria-expanded=true]')).toBeNull();
-      if (state === 'submitted') {
-        await clickElement(receipt()!.querySelector('button')!);
-        expect(receipt()?.textContent).toContain('时间翻倍');
-      }
-    }
-    expect(post).toHaveBeenCalledTimes(1);
-  } finally { await view.unmount(); }
+  }
+  expect(post).toHaveBeenCalledTimes(1);
 });
 
 const route = {
@@ -409,39 +401,37 @@ it('MAN-363 随堂讲师在回执晚于续讲时仍按轮次留存，切换会�
   vi.spyOn(transport, 'apiPost').mockReturnValue(new Promise<void>(done => { resolve = done; }));
   const pane = (sessionId: string) => <ClassroomCopilotPane focusedBlock={null} onClearFocus={vi.fn()} onHandoutUpdated={vi.fn()}
     room={{ id: 'room', rev: 1, topic: '力学', minutes: 5, steps: [], activeStepId: null, sessionId, status: 'active' }} />;
-  const view = await mountComponent(pane('first'));
-  try {
-    const prompt = { checkId: 'p', skippable: true, fallback: '猜一猜', promptMkx: '<InputSlot inputKind="text" bindSlot="s"/>',
-      slots: [{ slotId: 's', fields: [{ path: '', kind: 'text' }] }] };
-    const show = (checkId: string) => act(async () => {
-      for (const type of ['progress', 'interaction_prompt']) {
-        emit(type, { session, prompt: { ...prompt, checkId }, phase: 'checking' });
-      }
-    });
-    await show(first.checkId);
-    expect(view.container.querySelector('.mkx-interaction-actions')).toBeNull();
-    await show(prompt.checkId);
-    expect(view.container.querySelectorAll('.mkx-interaction')).toHaveLength(2);
-    await clickElement(view.container.querySelector('.mkx-interaction-actions button')!);
-    const ready = { ...session, status: 'ready', turns: [turn], interactionReceipts: [
-      first,
-      { turnId: 't1', checkId: 'p', promptSummary: prompt.fallback, state: 'skipped', answers: [] },
-    ] };
-    api.mockResolvedValue(ready);
-    await complete(ready);
-    await act(async () => resolve());
-    expect(view.container.querySelector('[data-state="skipped"]')?.closest('li')?.textContent).toContain(turn.message);
-    await view.rerender(pane('second'));
-    expect(view.container.querySelector('.mkx-interaction')).toBeNull();
-    await view.rerender(pane('first'));
-    const cards = [...view.container.querySelectorAll<HTMLElement>('.mkx-interaction')];
-    expect(cards.map(card => card.dataset.state)).toEqual(['submitted', 'skipped']);
-    await clickElement(cards[0]!.querySelector('button')!);
-    expect(cards[0]!.textContent).toContain(first.answers.join('\n'));
-    expect(view.container.querySelector('.mkx-interaction-actions, .mkx-interaction input')).toBeNull();
-    expect(transport.apiPost).toHaveBeenCalledTimes(1);
-    const text = cards[0]!.closest('li')!.textContent!;
-    expect(text.indexOf(turn.answer!)).toBeLessThan(text.indexOf(prompt.fallback));
-    expect(text.lastIndexOf(prompt.fallback)).toBeLessThan(text.indexOf(turn.message));
-  } finally { await view.unmount(); }
+  await using view = scoped(await mountComponent(pane('first')));
+  const prompt = { checkId: 'p', skippable: true, fallback: '猜一猜', promptMkx: '<InputSlot inputKind="text" bindSlot="s"/>',
+    slots: [{ slotId: 's', fields: [{ path: '', kind: 'text' }] }] };
+  const show = (checkId: string) => act(async () => {
+    for (const type of ['progress', 'interaction_prompt']) {
+      emit(type, { session, prompt: { ...prompt, checkId }, phase: 'checking' });
+    }
+  });
+  await show(first.checkId);
+  expect(view.container.querySelector('.mkx-interaction-actions')).toBeNull();
+  await show(prompt.checkId);
+  expect(view.container.querySelectorAll('.mkx-interaction')).toHaveLength(2);
+  await clickElement(view.container.querySelector('.mkx-interaction-actions button')!);
+  const ready = { ...session, status: 'ready', turns: [turn], interactionReceipts: [
+    first,
+    { turnId: 't1', checkId: 'p', promptSummary: prompt.fallback, state: 'skipped', answers: [] },
+  ] };
+  api.mockResolvedValue(ready);
+  await complete(ready);
+  await act(async () => resolve());
+  expect(view.container.querySelector('[data-state="skipped"]')?.closest('li')?.textContent).toContain(turn.message);
+  await view.rerender(pane('second'));
+  expect(view.container.querySelector('.mkx-interaction')).toBeNull();
+  await view.rerender(pane('first'));
+  const cards = [...view.container.querySelectorAll<HTMLElement>('.mkx-interaction')];
+  expect(cards.map(card => card.dataset.state)).toEqual(['submitted', 'skipped']);
+  await clickElement(cards[0]!.querySelector('button')!);
+  expect(cards[0]!.textContent).toContain(first.answers.join('\n'));
+  expect(view.container.querySelector('.mkx-interaction-actions, .mkx-interaction input')).toBeNull();
+  expect(transport.apiPost).toHaveBeenCalledTimes(1);
+  const text = cards[0]!.closest('li')!.textContent!;
+  expect(text.indexOf(turn.answer!)).toBeLessThan(text.indexOf(prompt.fallback));
+  expect(text.lastIndexOf(prompt.fallback)).toBeLessThan(text.indexOf(turn.message));
 });

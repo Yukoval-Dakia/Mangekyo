@@ -5,7 +5,7 @@ import { expect, it, vi } from 'vitest';
 import { clickElement, mountComponent } from '../__tests__/dom-harness';
 import { ApiError } from '../api';
 import { latestKey } from '../deletion-watermark';
-import { notifyQueueChanged, subscribeQueueChanged, transactStore, withClientLock } from '../offline/client-store';
+import { notifyQueueChanged, readGuardedValue, subscribeQueueChanged, transactStore, withClientLock, writeGuardedValue } from '../offline/client-store';
 import { reportEncounter } from '../offline/encounter-receipts';
 import { memorizeSessionSnapshotKey } from './session-model';
 import * as api from './api';
@@ -32,25 +32,25 @@ it('MAN-420 / MAN-422 订正与回队只计首答，限流重放和末卡拒绝�
   const pick = (word: string) => clickElement(Array.from(view.container.querySelectorAll('.recite-chunk'))
     .find(el => el.textContent === word)!);
   const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
-  const ready = () => act(() => withClientLock(memorizeSessionSnapshotKey(), async () => {}));
+  const key = memorizeSessionSnapshotKey();
+  const ready = () => act(() => withClientLock(key, async () => {}));
   await ready();
   await tick(180);
   await pick('pick');
+  const judged = await withClientLock(key, () => readGuardedValue(key));
   await view.rerender(<MemorizePage key="resume" search="" />);
   await ready();
   await click('.recite-reveal .text-button');
   for (let i = 0; i < 2; i++) await click('.recite-main > .text-button');
   await pick('alpha');
   expect(post).not.toHaveBeenCalled();
-  const queued = new Promise<void>(resolve => {
-    const stop = subscribeQueueChanged(detail => {
-      if ((detail as { status?: string } | null)?.status !== 'queued') return;
-      stop();
-      resolve();
-    });
-  });
+  const changed = vi.fn();
+  onTestFinished(subscribeQueueChanged(changed));
   await tick(600);
-  await act(() => queued);
+  await act(() => vi.waitFor(() => expect(changed).toHaveBeenCalledWith(expect.objectContaining({ status: 'queued' }))));
+  await writeGuardedValue(key, judged);
+  await view.rerender(<MemorizePage key="lagging-progress" search="" />);
+  await ready();
   await click('.recite-hint');
   await pick('beta');
   await tick(600);

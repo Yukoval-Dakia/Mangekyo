@@ -1,6 +1,6 @@
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
-import { useCallback, useMemo, useState } from 'react';
-import { api, isCarePauseTurn, type Session } from './api';
+import { useState } from 'react';
+import { api, ApiError, isCarePauseTurn, type Session } from './api';
 import { CLASSROOM_STEP_STATUS, roomApi, roomPath, type Classroom } from './classroom-contract';
 import MathText, { MathLabel } from './math-text';
 import { Message } from './message';
@@ -9,7 +9,7 @@ import { InterleavedTurnBody } from './shell/CompanionThreadParts';
 import { Banner, Button, LoadingIndicator, useLiveResource } from './ui';
 import { PdfExportButton } from './workbook-v2/PdfExportReturnControls';
 
-type Sheet = { room: Classroom; history: MountedSession };
+type Sheet = { room: Classroom; history: MountedSession; signal: AbortSignal };
 type PrintSnapshot = { classroom: Classroom; session: Session };
 const isCarePauseSheet = (value?: Sheet) => Boolean(value && (value.room.carePause || value.history.turns.some(isCarePauseTurn)));
 
@@ -85,20 +85,22 @@ function Paper({ value, presentedOnly = false }: { value: Sheet; presentedOnly?:
 
 export function ClassroomPrint({ id }: { id: string }) {
   const [presentedOnly, setPresentedOnly] = useState(false);
-  const print = useLiveResource<PrintSnapshot>({
-    path: `${roomApi(id)}/print`,
-    fetcher: useCallback(async (signal: AbortSignal) => {
-      const snapshot = await api<PrintSnapshot>(`${roomApi(id)}/print`, { signal, cache: 'no-store' });
-      if (snapshot.classroom.id !== id || !snapshot.classroom.sessionId || snapshot.classroom.sessionId !== snapshot.session.id)
+  const path = `${roomApi(id)}/print`;
+  const print = useLiveResource<Sheet>({
+    path,
+    requireFreshAccess: true,
+    fetcher: async signal => {
+      const request = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+      const { classroom, session } = await api<PrintSnapshot>(path, { signal: request, cache: 'no-store' });
+      request.throwIfAborted();
+      if (classroom.id !== id || !classroom.sessionId || classroom.sessionId !== session.id)
         throw new Error('Classroom print mismatch');
-      return snapshot;
-    }, [id]),
-    pollIntervalMs: data => (data?.classroom.status === 'active' ? (data.classroom.generation === 'pending' ? 3_000 : 12_000) : 0),
+      return { room: classroom, history: readSession(session), signal };
+    },
+    pollIntervalMs: data => (data?.room.status === 'active' ? (data.room.generation === 'pending' ? 3_000 : 12_000) : 0),
   });
-  const sheet = useMemo<Sheet | undefined>(
-    () => (print.data ? { room: print.data.classroom, history: readSession(print.data.session) } : undefined),
-    [print.data],
-  );
+  const sheet = print.data?.room.id === id && !print.data.signal.aborted ? print.data : undefined;
+  const denied = print.error instanceof ApiError && (print.error.status === 403 || print.error.status === 404);
 
   const carePause = isCarePauseSheet(sheet);
   const hasPending = Boolean(sheet?.room.steps.some(step => step.status === 'pending'));
@@ -115,12 +117,16 @@ export function ClassroomPrint({ id }: { id: string }) {
               <span>仅打印已学步骤</span>
             </label>
           )}
-          {exportable && <PdfExportButton classroomId={id} />}
-          {!carePause && <Button variant="filled" size="sm" disabled={!sheet} onClick={() => window.print()}>打印或存为 PDF</Button>}
+          {sheet && exportable && <PdfExportButton classroomId={id} accessSignal={sheet.signal} onDenied={print.reload} />}
+          {sheet && !carePause && <Button variant="filled" size="sm" onClick={() => {
+            if (!sheet.signal.aborted) window.print();
+          }}>打印或存为 PDF</Button>}
         </div>
       </div>
       {sheet ? <Paper value={sheet} presentedOnly={presentedOnly} /> : print.error ? (
-        <Banner tone="danger">当前无法读取可打印的课堂。</Banner>
+        <Banner tone={denied ? 'danger' : 'amber'} action={<Button size="sm" onClick={() => print.reload()}>重试</Button>}>
+          {denied ? '当前无法访问这节课的打印版。' : '暂时无法核对课堂访问权限，已暂停打印和导出。'}
+        </Banner>
       ) : (
         <LoadingIndicator label="正在准备打印讲义…" />
       )}

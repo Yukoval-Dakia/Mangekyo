@@ -48,24 +48,42 @@ function rememberPage(snapshotKey: string, watermark: string, next: Deserialized
   } catch { /* 历史记录不可写时仍保留本页回执。 */ }
 }
 
-// 两页可能先后继续同一组，也可能从某次作答开始分叉。只接续同日、同序的非空请求前缀。
+// 现场作答与恢复已判定的提交共用同一次推进。巩固也影响休息建议，只有首轮产生学习记录。
+function advanceAttempt(cur: DeserializedSession, first: ReturnType<typeof measureAnswer>): DeserializedSession {
+  const advanced = advanceQueue(cur.cards, cur.progress, cur.index, first.outcome);
+  return {
+    ...cur,
+    cards: advanced.cards,
+    progress: advanced.progress,
+    index: advanced.next ?? cur.index,
+    done: advanced.next === null,
+    recentAttempts: [
+      ...cur.recentAttempts, { correct: first.outcome === 'correct', latencyMs: first.latencyMs },
+    ].slice(-8),
+  };
+}
+
+// 两页可能先后继续同一组，也可能从某次作答开始分叉。首题尚无历史回执时，以判定时预留的请求号核对。
 function restorePage(page: SessionHistory, saved: DeserializedSession | null): DeserializedSession {
   const prior = saved?.day === page.day ? saved.reports ?? [] : [];
   const overlap = Math.min(prior.length, page.ids.length);
-  const same = overlap > 0 && prior.slice(0, overlap).every((r, i) => r.id === page.ids[i]);
-  if (same && saved && !page.done && prior.length >= page.ids.length) return saved;
+  const shared = overlap > 0 && prior.slice(0, overlap).every((r, i) => r.id === page.ids[i]);
+  if (shared && saved && !page.done && prior.length >= page.ids.length) return saved;
 
   const known = new Map(prior.map(r => [r.id, r]));
   const reports = page.ids.map(id => known.get(id) ?? { id, status: 'sending' as const });
-  if (!same || !saved || page.done) return { ...EMPTY, day: page.day, done: page.done, reports };
+  const summary = { ...EMPTY, day: page.day, done: page.done, reports };
+  if (!saved || saved.day !== page.day || page.done) return summary;
 
-  // 历史记录已登记下一条提交，快照可能还停在刚刚判定的瞬间。只推进本机进度，不再次提交。
   const card = saved.cards[saved.index];
   const entry = card && saved.progress.get(card.key);
+  const matches = entry?.pendingId && entry.pendingId === page.ids[prior.length];
+  if (!shared && !(prior.length === 0 && matches)) return summary;
+
+  // 历史已登记提交但进度尚未落盘，只推进本机队列。旧快照没有预留号时仍需已有共同请求。
   if (entry?.pending && !entry.requeued) {
-    const advanced = advanceQueue(saved.cards, saved.progress, saved.index, entry.pending.outcome);
-    return { ...saved, reports, cards: advanced.cards, progress: advanced.progress,
-      index: advanced.next ?? saved.index, done: advanced.next === null };
+    if (entry.pendingId && !matches) return summary;
+    return advanceAttempt({ ...saved, reports }, entry.pending);
   }
   return { ...saved, reports };
 }
@@ -138,10 +156,9 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
     [snapshotKey],
   );
 
-  const enqueueEncounter = useCallback((payload: EncounterPayload): EncounterReport => {
+  const enqueueEncounter = useCallback((payload: EncounterPayload, id = requestId()): EncounterReport => {
     const active = sessionId.current;
     const deletionWatermark = generation.current;
-    const id = requestId();
     try {
       recordNewSubmission(id);
     } catch {
@@ -301,7 +318,10 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
     const prior = cur.progress.get(card.key);
     if (prior?.pending) return;
     const progress = new Map(cur.progress).set(card.key, {
-      ...(prior ?? { hintUsed: false, requeued: false }), pending: measureAnswer(outcome, shownAt.current),
+      ...(prior ?? { hintUsed: false, requeued: false }),
+      pending: measureAnswer(outcome, shownAt.current),
+      // 只预留身份。继续时才绑定删除水位并写入回执列表。
+      ...(prior?.requeued ? {} : { pendingId: requestId() }),
     });
     const next = { ...cur, progress };
     setState(next);
@@ -315,19 +335,8 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
       if (!cur || !current) return;
       const prior = cur.progress.get(current.key);
       const first = prior?.pending ?? measureAnswer(outcome, shownAt.current);
-      const advanced = advanceQueue(cur.cards, cur.progress, cur.index, first.outcome);
+      const next = advanceAttempt(cur, first);
       shownAt.current = performance.now();
-      const next: DeserializedSession = {
-        ...cur,
-        cards: advanced.cards,
-        progress: advanced.progress,
-        index: advanced.next ?? cur.index,
-        done: advanced.next === null,
-        // 巩固也影响休息建议，只有首轮产生学习记录。
-        recentAttempts: [
-          ...cur.recentAttempts, { correct: first.outcome === 'correct', latencyMs: first.latencyMs },
-        ].slice(-8),
-      };
       let updated = next;
       if (!prior?.requeued) {
         const report = enqueueEncounter({
@@ -341,7 +350,7 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
             outcome: first.outcome, latencyMs: first.latencyMs, hintUsed: prior?.hintUsed ?? false,
             taskMode: effectiveMode(current), sourceOrigin: current.origin,
           },
-        });
+        }, prior?.pendingId);
         updated = { ...next, reports: [...(cur.reports ?? []), report] };
       }
       rememberPage(snapshotKey, generation.current, updated);

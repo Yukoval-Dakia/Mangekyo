@@ -9,6 +9,7 @@ export type CardProgress = {
   readonly outcome?: MemorizeOutcome;
   readonly hintUsed: boolean;
   readonly requeued: boolean;
+  readonly pendingId?: string;
   readonly pending?: { readonly outcome: MemorizeOutcome; readonly latencyMs: number };
 };
 export type SessionAttemptTelemetry = { readonly correct: boolean; readonly latencyMs: number };
@@ -277,6 +278,8 @@ export function deserializeSessionSnapshot(raw: unknown): DeserializedSession | 
       if (typeof entry.hintUsed !== 'boolean' || typeof entry.requeued !== 'boolean') return null;
       if (entry.outcome !== undefined && !['correct', 'incorrect', 'revealed'].includes(entry.outcome)) return null;
       const pending = entry.pending;
+      if (entry.pendingId !== undefined && (!pending || entry.requeued || typeof entry.pendingId !== 'string'
+        || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(entry.pendingId))) return null;
       if (pending !== undefined && (!pending || !['correct', 'incorrect'].includes(pending.outcome)
         || !Number.isInteger(pending.latencyMs) || pending.latencyMs < 0 || pending.latencyMs > 30000)) return null;
       progress.set(pair[0], entry);
