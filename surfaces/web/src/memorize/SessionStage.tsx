@@ -390,20 +390,21 @@ export function SessionStage({
 }) {
   const { card, cards, index, progress, done, load, settle } = session;
   const [trace, setTrace] = useState<string | null>(null);
-  const [hintOpen, setHintOpen] = useState(false);
+  const [hintFor, setHintFor] = useState<SessionCard | null>(null);
   const [struggled, setStruggled] = useState(false);
   const [answered, setAnswered] = useState(false);
   const resetKey = card ? `${card.key}@${index}` : 'empty';
   useEffect(() => {
     setTrace(null);
-    setHintOpen(false);
+    setHintFor(null);
     setStruggled(false);
     setAnswered(false);
   }, [resetKey]);
   const entry = card ? progress.get(card.key) : undefined;
-  const hintUsed = entry?.hintUsed ?? false;
+  // 已使用帮助影响计分，展开状态只属于本次正在查看的卡片。
+  const hintOpen = hintFor === card;
   const recovered = !answered ? entry?.pending : undefined;
-  const canHint = !answered && !entry?.pending && !hintOpen && !hintUsed;
+  const canHint = !answered && !entry?.pending && !hintOpen;
   const task = useMemo(() => card && resolveTask(card), [card]);
   const mode = task?.mode;
   const kind = card ? resolvedCardKind(card) : 'vocab';
@@ -418,10 +419,10 @@ export function SessionStage({
       e.preventDefault();
       settle(recovered.outcome);
     }
-    if (hintText && !done && canHint && e.key.toLowerCase() === 'h') {
+    if (card && hintText && !done && canHint && e.key.toLowerCase() === 'h') {
       e.preventDefault();
       session.useHint();
-      setHintOpen(true);
+      setHintFor(card);
     }
   });
   const backLabel = fromHref.includes('today') ? '返回今天' : '返回记忆库';
@@ -550,11 +551,11 @@ export function SessionStage({
           </div>
         )}
         {hintText && canHint && (
-          <button type="button" className="text-button recite-hint" onClick={() => { session.useHint(); setHintOpen(true); }}>
+          <button type="button" className="text-button recite-hint" onClick={() => { session.useHint(); setHintFor(card); }}>
             看提示
           </button>
         )}
-        {(hintOpen || hintUsed) && !answered && !recovered && hintText && (
+        {hintOpen && !answered && !recovered && hintText && (
           <p className="recite-hint-text" role="note">提示：<FormulaText text={hintText} /></p>
         )}
         {session.stoppingLine?.stopRecommended && (

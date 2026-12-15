@@ -127,9 +127,14 @@ type SessionTask =
   | { readonly mode: 'recognize'; readonly gloss: string; readonly example: Cloze['segments']; readonly cloze?: never }
   | { readonly mode: 'cloze' | 'transfer' | 'shadow'; readonly cloze: Cloze };
 
+function isRecallCard(card: SessionCard) {
+  return card.mode === 'recall' || isQaMemorizeCard(card)
+    || (card.origin === 'imported' && (card.kind === 'formula' || card.kind === 'fact'));
+}
+
 export function resolveTask(card: SessionCard): SessionTask {
   const recall = { mode: 'recall' } as const;
-  if (card.mode === 'recall' || isQaMemorizeCard(card) || (card.origin === 'imported' && (card.kind === 'formula' || card.kind === 'fact'))) return recall;
+  if (isRecallCard(card)) return recall;
   // 显式挖空是制卡人选定的题面，不随同一词书能否凑齐干扰项而改变。
   if (card.mode === 'recognize' && card.cloze) {
     const cloze = resolveCloze(card);
@@ -278,18 +283,33 @@ function translationClue(part: string) {
 }
 
 function hasDefinition(masked: string) {
-  // 括注里的其他词性、时态和变形不能把词性行变成可用的释义。
-  const main = masked.replace(/\([^()]*\)|\[[^\[\]]*\]|（[^（）]*）/gu, ' ');
-  const full = main.replace(/\b(?:art|tr|intr|pref|suff|comb|sing|t|i|rel|poss|infml|esp|usu|lit|fig|aux|abbrev)\./giu, ' ');
-  if (/^\s*combining form\s*$/i.test(full)) return false;
-  const words = full.toLowerCase().match(/\p{L}+/gu) ?? [];
-  return words.some(word => !partOfSpeechLabels.has(word) && !['and', 'or', 'also'].includes(word));
+  // 词典行会混排括注、词缀、缩写和连接词，标点不影响标签含义。
+  const main = masked.toLowerCase()
+    .replace(/\([^()]*\)|\[[^\[\]]*\]|（[^（）]*）/gu, ' ')
+    .replace(/(?:^|[\s,;])[-–]\p{L}+/gu, ' ')
+    .replace(/\b(?:combining form|(?:past|present) (?:tense|participle))\b/gu, ' ');
+  const words = main.match(/\p{L}+\.?/gu) ?? [];
+  const labelled = words.some(token => partOfSpeechLabels.has(token.replace(/\.$/u, '')));
+  return words.some(token => {
+    const word = token.replace(/\.$/u, '');
+    if (partOfSpeechLabels.has(word)) return false;
+    if (labelled && ['and', 'or', 'also'].includes(word)) return false;
+    if (!labelled && !token.endsWith('.')) return true;
+    return !abbreviations.has(word) && !/^[bcdfghjklmnpqrstvwxyz]{1,5}$/u.test(word);
+  });
 }
+
+// 只有带缩写点或与标签连用时才过滤，避免误删 art、sing 等独立释义。
+const abbreviations = new Set([
+  'art', 'pref', 'suff', 'comb', 'sing', 'i', 'rel', 'poss', 'infml', 'esp', 'usu',
+  'lit', 'fig', 'aux', 'abbrev', 'pres', 'part', 'comp', 'superl',
+]);
 
 const partOfSpeechLabels = new Set([
   'n', 'noun', 'v', 'vi', 'vt', 'verb', 'transitive', 'intransitive', 'aux', 'auxiliary', 'modal',
   'adj', 'adjective', 'adv', 'adverb', 'prep', 'preposition', 'pron', 'pronoun', 'det', 'determiner',
   'conj', 'conjunction', 'interj', 'interjection', 'num', 'numeral', 'pl', 'plural', 'singular',
+  'tr', 'intr', 'pp', 'participle', 'comparative', 'superlative', 'infinitive', 'gerund',
   'phr', 'phrase', 'phrasal', 'idiom', 'abbr', 'abbreviation', 'prefix', 'suffix',
   'article', 'definite', 'indefinite', 'exclamation', 'countable', 'uncountable', 'relative', 'possessive',
   'informal', 'formal', 'slang', 'colloquial', 'literary', 'archaic', 'obsolete', 'offensive', 'dialect',
@@ -406,7 +426,7 @@ export function deserializeSessionSnapshot(raw: unknown): DeserializedSession | 
 function samePendingTask(card: SessionCard, pending: NonNullable<CardProgress['pending']>) {
   const { mode, cloze } = resolveTask(card);
   if (pending.taskMode !== undefined) return pending.taskMode === mode;
-  if (!cloze) return mode !== 'recall';
+  if (!cloze) return mode !== 'recall' || isRecallCard(card);
   // 未记录题型的旧快照在有三个干扰项时判的是识别题。
   if (card.mode === 'recognize' && (card.distractors?.length ?? 0) >= 3) return false;
   const example = card.example ?? '';
