@@ -138,5 +138,6 @@ export function intakeExtraction(input: unknown): IntakeExtraction {
     status, method, ...body, pages, truncated: value.truncated, characterCount: body.text.length,
     ...artifact(value, pages ?? 1, !!(drafts?.questions.length || paperProcess?.length || pageExtractions?.some(p => p.questionCount))),
     stage, drafts, pageExtractions, paperProcess,
+    requiresVisionConsent: value.requiresVisionConsent === true ? true as const : undefined,
   });
 }

@@ -127,5 +127,12 @@ export async function writeIntakeCompletion(
   }
   const material = await ctx.read.fact(archived.materialId, { mode: 'following' });
   if (material.type !== materialType || material.ref.rev !== input.expectedMaterialRev) return [];
+  if (requested === 'vision_llm') {
+    // 确认只对本轮选中的页有效。后续重试或加页沿用确认要求，不沿用接收方。
+    const { visionConsent, ...documentWithoutConsent } = archived;
+    const extraction = visionConsent || archived.extraction.requiresVisionConsent
+      ? { ...input.extraction, requiresVisionConsent: true as const } : input.extraction;
+    return intakeUpdateWrites(material, input.intakeId, document.ref.rev, { ...documentWithoutConsent, extraction });
+  }
   return intakeUpdateWrites(material, input.intakeId, document.ref.rev, { ...archived, extraction: input.extraction });
 }

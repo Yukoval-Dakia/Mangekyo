@@ -23,7 +23,7 @@ import { digest } from '@mangekyo/executor-document-extraction/original';
 import {
   collectVisionOcrTelemetry, extractMultiPagePaperWithVisionOrFallback, isWeakVisionModel, mapVisionPageOutcomes,
   prepareVisionPdfPages, visionOcrEffectRecords,
-  type LocalExtractionResult, type MultiPageVisionPageOutcome, type VisionLlmConfig, type VisionOcrCallTelemetry,
+  type LocalExtractionResult, type MultiPageVisionPageOutcome, type VisionLlmConfig,
 } from '@mangekyo/executor-document-extraction/vision-ocr';
 import { pagePixelBox, type PaperOriginal } from '@mangekyo/executor-document-extraction/paper-extraction';
 import { paperPageProcessInstructions, refineIntakePaperProcess } from '@mangekyo/executor-document-extraction/paper-process-vision';
@@ -38,8 +38,8 @@ import { diagramBoxInEncodedPage } from '@mangekyo/module-capture/views/diagram-
 import { paperProcessDecoders } from '@mangekyo/module-capture/views/paper-process-decode';
 import type { WorkRef } from '@mangekyo/kernel/host-api';
 import {
-  completeMultiPageVisionExtraction, completeVisionIntakeCommand, failedVisionExtraction, fallbackVisionExtraction,
-  intakeTextLimit, isSealedIntake, maxIntakePhotoPages, planMultiPageVisionWork, type IntakeExtraction,
+  completeMultiPageVisionExtraction, completeVisionIntakeCommand, fallbackVisionExtraction,
+  intakeTextLimit, interruptedVisionExtraction, isSealedIntake, maxIntakePhotoPages, planMultiPageVisionWork, type IntakeExtraction,
 } from '@mangekyo/module-capture/views/intake-document';
 import {
   buildVisionPaperOcrPrompt, inferSchoolPulseMetadataFromText, normalizeSchoolPulseMeta, parseStructuredPaperOcr,
@@ -56,7 +56,7 @@ import {
 } from './intake-lifecycle.ts';
 import { loadSettings, readWorkspaceAccess, workspaceGrantRevision } from './settings.ts';
 
-export { visionIntakeRoute, visionIntakeSlot, type VisionOcrCallTelemetry };
+export { visionIntakeRoute, visionIntakeSlot };
 
 function attachSchoolPulse(extraction: IntakeExtraction, ocrs: readonly StructuredPaperOcr[], titleHint: string): IntakeExtraction {
   if ((extraction.status !== 'ok' && extraction.status !== 'partial') ||
@@ -108,6 +108,12 @@ export const resolveVisionIntakeConfig = async (): Promise<VisionLlmConfig | nul
 export const enqueueVisionIntake = (tx: DbTransaction, tick: Tick, intakeId: string) =>
   enqueueIntakeWork(tx, tick, visionIntakeSlot, visionIntakeDeriver, intakeId);
 
+export async function visionWorkEnded(tx: ReadTransaction, slotKey: string) {
+  const [work] = await k.listWorkRows(tx, { slotTypes: [visionIntakeSlot], slotKey });
+  return !work || (work.deriver === visionIntakeDeriver && work.slotPending === 'none' &&
+    ['cancelled', 'satisfied', 'blocked'].includes(work.state));
+}
+
 export async function readPendingVisionIntake(tx: ReadTransaction, ref: WorkRef) {
   const source = await readPendingIntakeWork(tx, ref, visionIntakeSlot, visionIntakeDeriver, 'vision_llm');
   return source && { ...source, watermark: await deletionWatermark(tx) };
@@ -121,18 +127,20 @@ export async function authorizeVisionIntake(tx: ReadTransaction, ref: WorkRef, f
 
 export const completeVisionIntake = (
   db: Db, runtime: { modules: LoadedModule[]; crossModuleWrites: CrossModuleWrites }, hooks: CommandHooks,
-  ref: WorkRef, input: VisionIntakeInput, extraction: IntakeExtraction, telemetry?: readonly VisionOcrCallTelemetry[],
+  ref: WorkRef, input: VisionIntakeInput, extraction: IntakeExtraction,
+  verifyTarget?: () => Promise<void>,
 ) =>
   completeIntakeWorkCommand(db, runtime, hooks, ref, input, extraction, {
     slotType: visionIntakeSlot, commandType: completeVisionIntakeCommand, stableTag: 'intake-vision-result',
-    authorize: tx => authorizeVisionIntake(tx, ref, input),
-    afterChanged: async (tx, tick) => {
-      if (extraction.artifactKind === 'board_or_notes') {
+    authorize: async tx => {
+      await authorizeVisionIntake(tx, ref, input);
+      await verifyTarget?.();
+    },
+    afterChanged: async tx => {
+      if (!extraction.requiresVisionConsent && extraction.artifactKind === 'board_or_notes') {
         await proposeBoardLink(tx, input.material.ref.id, studioHost(db).boundHandler(runtime.modules, hooks, tx));
       }
-      for (const record of visionOcrEffectRecords(input.material.ref.id, input.document.ref.rev, ref, telemetry ?? [])) {
-        await recordCompletedEffect(tx, tick, record);
-      }
+      if (!await k.finishWork(studioHost(db).boundDb(tx), ref)) throw new StoppedIntakeWork();
     },
   });
 
@@ -152,10 +160,12 @@ function visionResolver(custom?: VisionConfigReader) {
   };
 }
 
+class VisionTargetChanged extends RequestError {}
+
 async function checkTarget(target: VisionTarget, resolve: typeof resolveVisionIntakeTarget) {
   const active = await resolve();
   if (!active || routeKey(active) !== routeKey(target) || active.config.apiKey !== target.config.apiKey)
-    throw new RequestError(409, '视觉识别授权已变化。');
+    throw new VisionTargetChanged(409, '视觉识别授权已变化。');
 }
 
 type VisionPage = PaperOriginal & { page: number; name: string; originalSha256?: string };
@@ -167,14 +177,7 @@ function visionPlan(value: VisionIntakeInput['value']) {
   const pending = new Set(pagesToRun.map(p => p.page));
   const process = pdf ? [] : (value.extraction.paperProcess ?? []).filter(p => !pending.has(p.page));
   const titleHint = value.title;
-  const failPending = (reason: string) => {
-    if (pdf || !preservedPages.length) return failedVisionExtraction(reason, 'vision_llm', totalPages);
-    const failed = pagesToRun.map(({ page }) => ({
-      page, kind: 'vision_fallback' as const, fallbackReason: reason,
-      local: { status: 'failed' as const, text: '', error: reason, warnings: [], pages: 1, truncated: false },
-    }));
-    return completeMultiPageVisionExtraction([...preservedPages, ...failed], { titleHint });
-  };
+  const failPending = (reason: string) => interruptedVisionExtraction(value, reason);
   return { pdf, pagesToRun, preservedPages, totalPages, process, titleHint, failPending };
 }
 
@@ -219,7 +222,8 @@ export function openVisionIntakeWork(
   intake: {
     originalPage(materialId: string, page: number): Promise<{ original: { name: string; mediaType: string }; bytes: Buffer }>;
     completeVision(
-      ref: WorkRef, input: VisionIntakeInput, extraction: IntakeExtraction, telemetry?: readonly VisionOcrCallTelemetry[],
+      ref: WorkRef, input: VisionIntakeInput, extraction: IntakeExtraction,
+      verifyTarget?: () => Promise<void>,
     ): Promise<void>;
   },
   deps: {
@@ -251,7 +255,7 @@ export function openVisionIntakeWork(
     execute: (ref: WorkRef, terminalFailure = false, requestSignal?: AbortSignal) =>
       runPendingIntakeWork(
         db, ref, tx => readPendingVisionIntake(tx, ref), error => error instanceof RequestError,
-        async ({ frozen, host, finish }) => {
+        async ({ frozen, host }) => {
           let resolved: VisionTarget | null = null;
           const { signal, fetch: fetchPage } = authorizedFetchChannel(host, async tx => {
             await authorizeVisionIntake(tx, ref, frozen);
@@ -260,57 +264,89 @@ export function openVisionIntakeWork(
           }, requestSignal, deps.fetch);
           const plan = visionPlan(frozen.value);
           const { pdf, titleHint, process, preservedPages } = plan;
-          const publish = async (extraction: IntakeExtraction, telemetry?: readonly VisionOcrCallTelemetry[]) => {
+          const publish = async (extraction: IntakeExtraction) => {
             signal.throwIfAborted();
             const payload = process.length && extraction.artifactKind !== 'board_or_notes'
               ? { ...extraction, paperProcess: process } : extraction;
-            await intake.completeVision(ref, frozen, payload, telemetry);
-            await finish();
+            await intake.completeVision(ref, frozen, payload, async () => {
+              if (resolved) await checkTarget(resolved, resolveVision);
+              signal.throwIfAborted();
+            });
           };
           if (terminalFailure) return publish(plan.failPending('视觉识别未能在规定时间内完成。'));
           if (!plan.pagesToRun.length) return publish(completeMultiPageVisionExtraction(preservedPages, { titleHint }));
+          // 在第一次可能外发前独立提交认领。重复活动不得重跑已开始的整批请求。
+          // 若前一进程已退出，交给 Temporal 终态活动收尾，不能假定前次未计费。
+          await host.lockedTx(async tx => {
+            await authorizeVisionIntake(tx, ref, frozen);
+            signal.throwIfAborted();
+            const claim = {
+              ownerKind: 'session' as const, ownerId: frozen.material.ref.id, label: 'local:intake-vision-attempt',
+              stepKey: ref.workId + ':' + ref.generation,
+            };
+            if ((await k.listEffectRows(tx, claim)).length) throw new Error('本次识别已经开始，不能重复发送。');
+            await tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, { ...claim, input: null, result: null }));
+          });
           const pageInputs = await readPages(frozen.material.ref.id, plan, signal);
           if (!Array.isArray(pageInputs)) return publish(pageInputs);
           resolved = await resolveVision();
           // 排队后更改接收方或重新授权，不能沿用原先确认替换模型。仍可尝试本地识别。
           const { visionConsent, title } = frozen.value;
-          if ((isSealedIntake(title) || visionConsent) && visionConsent !== visionConsentKey(resolved)) resolved = null;
+          const needsConsent = isSealedIntake(title) || frozen.value.extraction.requiresVisionConsent || visionConsent;
+          if (needsConsent && visionConsent !== visionConsentKey(resolved)) resolved = null;
           const visionConfig = resolved?.config ?? null;
           const totalPages = pdf ? pageInputs.length : plan.totalPages;
           const prompt = frozen.value.blindDrop ? blindDropOcrPrompt : buildVisionPaperOcrPrompt;
-          const scanned = await extractMultiPagePaperWithVisionOrFallback({
-            pages: pageInputs.map(p => {
-              const opts = { filename: p.name, titleHint, pageNumber: p.page, totalPages };
-              const { systemPrompt, userPrompt } = prompt(opts);
-              return { page: p.page, bytes: p.bytes, systemPrompt, userPrompt: `${userPrompt}\n${paperPageProcessInstructions}` };
-            }),
-            textLimit: intakeTextLimit, visionConfig, signal, fetch: fetchPage, checkPaperBlur: true,
-            parseStructuredOutput: raw => {
-              const value: unknown = JSON.parse(raw);
-              const parsed = frozen.value.blindDrop ? parseBlindDropOcr(value) : { ocr: parseStructuredPaperOcr(value), regions: [] };
-              return { ...parsed, process: value };
-            },
-            ...(deps.fallbackExtractLocal && { fallbackExtractLocal: deps.fallbackExtractLocal }),
-          });
-          const sources = new Map(pageInputs.map(input => [input.page, input]));
-          const outcomes = [];
-          for (const scannedPage of scanned.pages) {
-            const source = sources.get(scannedPage.page);
-            if (!source) throw new StoppedIntakeWork();
-            const refined = await refineScannedPage(source, scannedPage, visionConfig, signal, fetchPage);
-            outcomes.push({ page: scannedPage.page, outcome: refined.outcome });
-            if (refined.process) process.push(refined.process);
+          try {
+            const telemetryMeta = { totalPages, route: resolved?.route ?? 'custom', requestedModel: visionConfig?.model ?? '' };
+            const scanned = await extractMultiPagePaperWithVisionOrFallback({
+              async onPage(page) {
+                const usage = collectVisionOcrTelemetry([page], telemetryMeta);
+                const [record] = visionOcrEffectRecords(frozen.material.ref.id, frozen.document.ref.rev, ref, usage);
+                if (!record) return;
+                await host.lockedTx(async tx => {
+                  await authorizeVisionIntake(tx, ref, frozen);
+                  await tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, record));
+                });
+              },
+              pages: pageInputs.map(p => {
+                const opts = { filename: p.name, titleHint, pageNumber: p.page, totalPages };
+                const { systemPrompt, userPrompt } = prompt(opts);
+                return { page: p.page, bytes: p.bytes, systemPrompt, userPrompt: `${userPrompt}\n${paperPageProcessInstructions}` };
+              }),
+              textLimit: intakeTextLimit, visionConfig, signal, fetch: fetchPage, checkPaperBlur: true,
+              parseStructuredOutput: raw => {
+                const value: unknown = JSON.parse(raw);
+                const parsed = frozen.value.blindDrop ? parseBlindDropOcr(value) : { ocr: parseStructuredPaperOcr(value), regions: [] };
+                return { ...parsed, process: value };
+              },
+              ...(deps.fallbackExtractLocal && { fallbackExtractLocal: deps.fallbackExtractLocal }),
+            });
+            const sources = new Map(pageInputs.map(input => [input.page, input]));
+            const outcomes = [];
+            for (const scannedPage of scanned.pages) {
+              const source = sources.get(scannedPage.page);
+              if (!source) throw new StoppedIntakeWork();
+              const refined = await refineScannedPage(source, scannedPage, visionConfig, signal, fetchPage);
+              outcomes.push({ page: scannedPage.page, outcome: refined.outcome });
+              if (refined.process) process.push(refined.process);
+            }
+            const { pageExtractions, ...rawMerged } = completeMultiPageVisionExtraction(
+              [...preservedPages, ...mapVisionPageOutcomes(outcomes)], { titleHint },
+            );
+            const merged = attachSchoolPulse(
+              rawMerged, outcomes.flatMap(o => (o.outcome.kind === 'vision_llm' ? [o.outcome.parsed] : [])), titleHint,
+            );
+            const payload = pdf
+              ? { ...merged, pages: totalPages } : { ...merged, ...(pageExtractions === undefined ? {} : { pageExtractions }) };
+            await publish(payload);
+          } catch (error) {
+            requestSignal?.throwIfAborted();
+            if (!(error instanceof VisionTargetChanged)) throw error;
+            // 发送通道已封闭。只写本地中止回执，完成命令仍在锁内复验用途、代次、版本和删除水位。
+            const interrupted = plan.failPending('识别模型或授权已变化，本次识别已中止。请核对接收方后重试。');
+            await intake.completeVision(ref, frozen, interrupted, async () => requestSignal?.throwIfAborted());
           }
-          const { pageExtractions, ...rawMerged } = completeMultiPageVisionExtraction(
-            [...preservedPages, ...mapVisionPageOutcomes(outcomes)], { titleHint },
-          );
-          const merged = attachSchoolPulse(
-            rawMerged, outcomes.flatMap(o => (o.outcome.kind === 'vision_llm' ? [o.outcome.parsed] : [])), titleHint,
-          );
-          const payload = pdf
-            ? { ...merged, pages: totalPages } : { ...merged, ...(pageExtractions === undefined ? {} : { pageExtractions }) };
-          const telemetryMeta = { totalPages, route: resolved?.route ?? 'custom', requestedModel: visionConfig?.model ?? '' };
-          await publish(payload, collectVisionOcrTelemetry(outcomes, telemetryMeta));
         },
       ),
   };

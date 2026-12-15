@@ -74,10 +74,11 @@ export default defineCommand({
     const nextTitle = archived.title.endsWith(autoTitleSuffix)
       ? `${archived.title.slice(0, -autoTitleSuffix.length)}（共 ${nextOriginals.length} 页）` : archived.title;
     // 旧确认仅针对当时已有的页面。新页先在本机尝试，外发需重新确认。
-    const { visionConsent: _previous, ...prior } = archived;
+    const { visionConsent, ...prior } = archived;
+    const requiresConsent = visionConsent || archived.extraction.requiresVisionConsent;
     return intakeUpdateWrites(material, input.intakeId, document.ref.rev, {
-      ...(sealed ? prior : archived), title: nextTitle, originals: nextOriginals,
-      requestedExtraction: 'vision_llm', extraction: nextExtraction,
+      ...prior, title: nextTitle, originals: nextOriginals, requestedExtraction: 'vision_llm',
+      extraction: requiresConsent ? { ...nextExtraction, requiresVisionConsent: true } : nextExtraction,
     });
   },
 });

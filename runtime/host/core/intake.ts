@@ -26,7 +26,7 @@ import {
   appendIntakePagesCommand, captureIntakeCommand, completeCloudIntakeCommand, completeMineruExtraction,
   completeVisionIntakeCommand, correctIntakeCommand, enableIntakeLearningCommand, failedMineruExtraction, fallbackVisionExtraction,
   IntakeAppendPagesConflict, intakeDocument, intakeDocumentPages, IntakeLearningConflict, intakeLearningInput, isSealedIntake,
-  IntakeResearchConflict, IntakeVisionRetryConflict,
+  IntakeResearchConflict, IntakeVisionRetryConflict, interruptedVisionExtraction,
   intakePurpose, intakeTextLimit, pendingMineruExtraction, pendingVisionExtraction, retainedWithoutExtraction,
   retryVisionIntakeCommand, setIntakeResearchCommand, type IntakeExtraction, type IntakeOriginal,
 } from '@mangekyo/module-capture/views/intake-document';
@@ -59,8 +59,8 @@ import {
   openIntakeObjects, readPendingIntakeWork, runPendingIntakeWork, sameIntakeWorkSnapshot, StoppedIntakeWork,
 } from './intake-lifecycle.ts';
 import {
-  completeVisionIntake, enqueueVisionIntake, resolveVisionIntakeTarget, visionConsentKey,
-  type VisionIntakeInput, type VisionOcrCallTelemetry,
+  completeVisionIntake, enqueueVisionIntake, resolveVisionIntakeTarget, visionConsentKey, visionWorkEnded,
+  type VisionIntakeInput,
 } from './intake-vision.ts';
 import { openIntakeLink } from './intake-link.ts';
 import { openIntakeVoice } from './intake-voice.ts';
@@ -269,8 +269,14 @@ export function openIntake(
       if (watermark !== undefined && material.type === captureSourceType) throw new RequestError(409, '上次提交的是纸卷照片，请重新交入。');
       const document = await read.fact(intakeId, { mode: 'following' });
       const teaching = (await listLiveFactRows(tx, { ids: [id, intakeId], purpose: 'teaching' })).length === 2;
-      const captureReceipt = includeReceipt ? (await projectReceipt(tx, intakeDocument(document.value), teaching)).receipt : undefined;
-      return { id, material, document, intakeId, teaching, captureReceipt };
+      const value = includeReceipt && intakeDocument(document.value);
+      // 存量待办只读投影，以工作状态为准，长时间运行也不触发恢复。
+      const view = value && teaching && value.requestedExtraction === 'vision_llm' &&
+        value.extraction.status === 'pending' && await visionWorkEnded(tx, intakeId)
+        ? { ...value, extraction: interruptedVisionExtraction(value, '上次识别已停止，未保存完整结果。请核对接收方后重试。') }
+        : value;
+      const captureReceipt = view ? (await projectReceipt(tx, view, teaching)).receipt : undefined;
+      return { id, material, document, intakeId, teaching, captureReceipt, view };
     });
   };
   const readFacts = (materialId: string, watermark?: string, includeReceipt = false) =>
@@ -280,7 +286,7 @@ export function openIntake(
       throw new RequestError(500, '这份材料的交入记录无法读取。');
     });
   const projectFacts = (f: Awaited<ReturnType<typeof readFacts>>) => readIntakeValue(() =>
-    intakeOps.projectIntakeFacts(f.id, f.material.value, f.document.value, f.document.ref.rev, f.document.purpose),
+    intakeOps.projectIntakeFacts(f.id, f.material.value, f.view || f.document.value, f.document.ref.rev, f.document.purpose),
   );
   const metadataFor = async (materialId: string, watermark?: string) => {
     const f = await readFacts(materialId, watermark, true);
@@ -581,6 +587,7 @@ export function openIntake(
           if (data.visionConsent && data.visionConsent !== visionConsentKey(await resolveVisionIntakeTarget())) {
             throw new IntakeVisionRetryConflict('识别接收方或授权已变化，请重新核对。');
           }
+          if (!await visionWorkEnded(tx, data.intakeId)) throw new IntakeVisionRetryConflict('当前识别尚未结束。');
           await enqueueVisionIntake(tx, tick, data.intakeId);
         }),
       );
@@ -662,8 +669,10 @@ export function openIntake(
           );
         },
       }),
-    completeVision: (ref: WorkRef, input: VisionIntakeInput, extraction: IntakeExtraction, telemetry?: readonly VisionOcrCallTelemetry[]) =>
-      completeVisionIntake(db, runtime, hooks, ref, input, extraction, telemetry),
+    completeVision: (
+      ref: WorkRef, input: VisionIntakeInput, extraction: IntakeExtraction,
+      verifyTarget?: () => Promise<void>,
+    ) => completeVisionIntake(db, runtime, hooks, ref, input, extraction, verifyTarget),
   };
 }
 

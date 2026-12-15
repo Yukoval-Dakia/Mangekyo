@@ -353,6 +353,7 @@ export type MultiPageVisionExtractionInput<TParsed = unknown> = Omit<
 > & {
   readonly pages: readonly MultiPageVisionPageInput[];
   readonly concurrency?: number | undefined;
+  readonly onPage?: (page: MultiPageVisionPageOutcome) => Promise<void>;
 };
 export type MultiPageVisionPageOutcome<TParsed = unknown> = {
   readonly page: number;
@@ -402,6 +403,7 @@ export async function extractMultiPagePaperWithVisionOrFallback<TParsed = unknow
             signal: groupController.signal,
           }),
         };
+        if (input.onPage) await input.onPage(results[index]!);
       } catch (err) {
         if (!groupController.signal.aborted) groupController.abort(err);
         throw err;
@@ -409,7 +411,14 @@ export async function extractMultiPagePaperWithVisionOrFallback<TParsed = unknow
     }
   };
   try {
-    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    const workers = Array.from({ length: concurrency }, () => worker());
+    try {
+      await Promise.all(workers);
+    } catch (error) {
+      // 其他页可能已返回，等待它们写完用量回执再结束本次识别。
+      if (input.onPage) await Promise.allSettled(workers);
+      throw error;
+    }
   } finally {
     input.signal?.removeEventListener('abort', onExternalAbort);
   }
