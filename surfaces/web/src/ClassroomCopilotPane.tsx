@@ -191,6 +191,7 @@ function CopilotSession({
 
   const loadTurns = useCallback(async (signal?: AbortSignal, acknowledged?: string) => {
     const request = ++readNumber.current;
+    const activeAtRead = activeTurnRef.current;
     const stale = () => signal?.aborted || request !== readNumber.current;
     try {
       const data = await api<Session>(sessionPath(room.sessionId), { ...(signal ? { signal } : {}), cache: 'no-store' });
@@ -214,11 +215,13 @@ function CopilotSession({
       }
       setLoaded(data);
       setHistoryFailed(false);
-      latestLoadedTurnRef.current = data.status === 'pending' ? undefined : turn;
       if (data.status !== 'pending' && turn) {
         stream.current?.retire(turn);
-        if (turn === activeTurnRef.current) activateTurn(undefined);
+        // 历史不含尚未收到反馈的旧轮。新终态也结束读前的待答，但不能清掉读期间新确认的轮次。
+        const superseded = activeAtRead && activeAtRead === activeTurnRef.current && turn !== latestLoadedTurnRef.current;
+        if (turn === activeTurnRef.current || superseded) activateTurn(undefined);
       }
+      latestLoadedTurnRef.current = data.status === 'pending' ? undefined : turn;
     } catch (error) {
       if (stale()) return;
       if (error instanceof ApiError && [401, 403, 404, 409, 410].includes(error.status)) {

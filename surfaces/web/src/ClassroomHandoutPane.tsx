@@ -369,7 +369,7 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
                         }
                       }
                     }}
-                    onPromptCompanion={({ prompt: pivotPrompt }) => onFocusBlock(block, pivotPrompt.replace(/^【[^】]+】/, ''))}
+                    onPromptCompanion={({ prompt: pivotPrompt }) => onFocusBlock(block, pivotPrompt)}
                   />
                 )}
                 {block.kind === 'mkx' && (
