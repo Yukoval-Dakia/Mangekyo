@@ -47,6 +47,7 @@ function Route({ rev }: { rev: number }) {
   return rev < 0 ? null : <ClassroomStart preparations={preparations} settings={settings} search={search} submission={submission} />;
 }
 const start = (rev = 0) => <Route rev={rev} />;
+const click = (selector: string) => clickElement(document.querySelector(selector)!);
 
 it('MAN-425 没有推荐排队时跟踪同名两课，断流回读、逆序完成只更新所属课堂', async () => {
   const events = [Promise.withResolvers<Response>(), Promise.withResolvers<Response>()];
@@ -54,20 +55,20 @@ it('MAN-425 没有推荐排队时跟踪同名两课，断流回读、逆序完�
     id, topic: 'alpha', minutes: i ? 35 : 20, handoutReady: !!i, handoutDegraded: !i,
   }));
   const active: typeof rooms = [];
-  let posts = 0, reads = 0;
+  const jobs: { id: string; requestId: string; input: unknown; kind: string; status: string }[] = [];
   reply = (url, init) => {
     if (url.endsWith('/classrooms/prep')) {
-      const job = { ...JSON.parse(String(init?.body)), kind: 'classroom_prep', id: String(posts++), status: 'running', lastSeq: 0 };
-      return json({ mode: 'queued', job }, 202);
+      const input = JSON.parse(String(init?.body));
+      jobs.push({ input, requestId: input.requestId, kind: 'classroom_prep', id: 'job_' + crypto.randomUUID(), status: 'running' });
+      return jobs.length === 1 ? events[0]!.promise.then(() => json({}, 503)) : json({ mode: 'queued', job: jobs[1] }, 202);
     }
-    if (url.includes('/jobs/0/events')) return events[0]!.promise;
-    if (url.includes('/jobs/1/events')) return events[1]!.promise;
-    if (url.endsWith('/jobs/0')) return json({ job: { status: 'done', result: rooms[0] } });
-    if (url.endsWith('/classrooms?status=active')) { reads++; return json({ items: active }); }
+    if (url.endsWith('/classrooms/prep/' + jobs[0]?.requestId)) return json({ jobId: jobs[0]?.id });
+    if (url.includes('/events?')) return events[jobs.findIndex(job => url.includes(job.id))]!.promise;
+    if (url.endsWith('/jobs/' + jobs[0]?.id)) return json({ job: active.length === 2 ? { status: 'done', result: rooms[0] } : jobs[0] });
+    if (url.endsWith('/classrooms?status=active')) return json({ items: active });
     return json(url.endsWith('/review') ? [] : { items: [], templates: [] });
   };
   const view = await mountComponent(start(1));
-  const click = (selector: string) => clickElement(document.querySelector(selector)!);
   const prepare = () => click('.classroom-modal-foot button[type=button]');
   const link = () => document.querySelector('.classroom-modal-form .classroom-prep-receipt a')?.getAttribute('href');
   try {
@@ -79,8 +80,10 @@ it('MAN-425 没有推荐排队时跟踪同名两课，断流回读、逆序完�
     active.push(rooms[1]!);
     await act(async () => events[1]!.resolve(new Response('event: done\ndata: ' + JSON.stringify(rooms[1]) + '\n\n')));
     expect(link()).toBe('/classroom/' + rooms[1]!.id);
-    expect(reads).toBe(2);
-    await view.rerender(start(-1));
+    expect(fetchLog.filter(r => r.url.endsWith('/classrooms?status=active'))).toHaveLength(2);
+    await view.rerender(<></>);
+    await view.rerender(start(1));
+    expect(document.querySelector('.classroom-modal-foot button:not(:disabled)')).toBeNull();
     await view.rerender(start(2));
     expect(link()).toBeUndefined();
     active.push(rooms[0]!);
@@ -90,7 +93,7 @@ it('MAN-425 没有推荐排队时跟踪同名两课，断流回读、逆序完�
     await view.rerender(start(1));
     expect(link()).toBe('/classroom/' + MATERIAL);
     expect(fetchLog.filter(r => r.url.includes('/events?after='))).toHaveLength(2);
-    expect(posts).toBe(2);
+    expect(jobs).toHaveLength(2);
   } finally { await view.unmount(); }
 });
 
@@ -108,7 +111,6 @@ it('MAN-423 换版、解除与返回只允许重试当前选择的未确认请�
   const view = await mountComponent(start(1));
   const input = () => document.querySelector<HTMLTextAreaElement>('.classroom-modal-input')!;
   const submit = () => act(async () => { input().form!.requestSubmit(); });
-  const click = (selector: string) => clickElement(document.querySelector(selector)!);
   try {
     await setInputValue(input(), 'alpha');
     await submit();

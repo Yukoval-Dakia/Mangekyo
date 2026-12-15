@@ -5,7 +5,7 @@ import {
   CLASSROOM_STATUS_LABEL, prepClassroom, recentRooms, rejected, rememberRoom, ROOM_ID_RE, roomApi, roomPath,
   DRAFT_LABEL, handoutReady, type Classroom, type ClassroomWrite, type HandoutStatus,
 } from './classroom-contract';
-import type { Preparation, useClassroomPreparations } from './classroom-preparations';
+import { usePreparationKey, type Preparation, type useClassroomPreparations } from './classroom-preparations';
 import { Dictation } from './classroom-voice';
 import { recordFromQuery, recordLabel, type CurrentObject } from './current-record';
 import { foldTexEscapes, normalizeMathDelimiters } from './math-blocks';
@@ -48,6 +48,7 @@ export type ClassroomSubmission = { roomId: string; custom: boolean } | {
   minutes: ClassroomDurationValue; rhythm: RhythmIntentId; selectedItems: StudyObjectItem[];
 };
 const prepLabels: Record<Preparation['status'], string> = {
+  checking: '正在核对备课进度…',
   sending: '正在提交备课请求…', running: '正在后台准备讲义，可以先离开。', disconnected: '暂时无法确认备课进度。',
   failed: '备课没有完成。', cancelled: '备课已取消。', unknown: '提交结果待确认，重试将沿用原请求。',
   draft: DRAFT_LABEL, ready: '活讲义已就绪', created: '课堂已创建',
@@ -205,7 +206,12 @@ export function ClassroomStart({
     seenRevision.current = preparations.revision;
     activeClassrooms.reload();
   }, [preparations.revision, activeClassrooms.reload]);
-  const rhythmIntent = pickedIntent ?? inferDefaultRhythmIntent(
+  const composedTopic = useMemo(() => formatStudyObjectClassroomTopic(selectedItems, topic), [selectedItems, topic]);
+  const draftContent = JSON.stringify([topic.trim(), composedTopic.trim(), currentObject,
+    selectedItems.map(item => [studyObjectKey(item), item.recordKind, item.rev])]);
+  const key = usePreparationKey(draftContent);
+  const prior = preparations.items.find(item => item.key === key);
+  const rhythmIntent = pickedIntent ?? prior?.rhythm ?? inferDefaultRhythmIntent(
     methods.data?.templates,
     remembered('study-method-selected:v1'),
     methods.data?.recommendedTemplateId,
@@ -215,7 +221,8 @@ export function ClassroomStart({
     const preset = RHYTHM_INTENT_PRESETS.find(item => item.value === next);
     if (preset) remember('study-method-selected:v1', preset.templateId);
   };
-  const effectiveMinutes = chosenDuration ?? snapDurationBudget(todayPlan.data?.assumedMinutes ?? todayPlan.data?.totalMinutes);
+  const effectiveMinutes = chosenDuration ?? prior?.minutes
+    ?? snapDurationBudget(todayPlan.data?.assumedMinutes ?? todayPlan.data?.totalMinutes);
 
   const activeSearch = useRef<string | null>(search);
   useLayoutEffect(() => {
@@ -254,11 +261,10 @@ export function ClassroomStart({
     || Boolean(serverHistory.error && recentRooms().length > 0);
   const firstLessonFallback = !effectiveObject && priorRoomsLoaded && !hasPriorClassroom;
   const blocked = Boolean((effectiveObject && !route?.accountRevision) || (!route && !firstLessonFallback));
-  const composedTopic = useMemo(() => formatStudyObjectClassroomTopic(selectedItems, topic), [selectedItems, topic]);
   const hasTopicInput = Boolean(composedTopic.trim());
-  const draftKey = JSON.stringify([topic.trim(), composedTopic.trim(), effectiveMinutes, rhythmIntent, currentObject,
-    selectedItems.map(item => [studyObjectKey(item), item.recordKind, item.rev])]);
-  const currentPrep = preparations.items.find(item => item.key === draftKey);
+  const draftKey = JSON.stringify([draftContent, effectiveMinutes, rhythmIntent]);
+  const currentPrep = preparations.items.find(item => item.key === key
+    && item.minutes === effectiveMinutes && item.rhythm === rhythmIntent);
   const canPrepare = !currentPrep || ['unknown', 'failed', 'cancelled'].includes(currentPrep.status);
   const error = launchError && (!launchError.key || launchError.key === draftKey) ? launchError.message : '';
   const pendingObject = pending?.body.currentObject;
@@ -267,7 +273,8 @@ export function ClassroomStart({
   const retryCustom = !!pending && !direct && !selectionChanged && pending.body.topic === composedTopic.trim();
   const matchesCourse = (key: string | undefined, title: string) =>
     direct && attempt?.targetKey === key && pending?.body.topic === title.trim();
-  const canSubmit = !busy && !blocked && hasTopicInput && (locked ? retryCustom : canPrepare && currentPrep?.status !== 'unknown');
+  const checked = !!key || !preparations.items.length;
+  const canSubmit = !busy && !blocked && hasTopicInput && (locked ? retryCustom : checked && canPrepare && currentPrep?.status !== 'unknown');
   const courseEntries = useMemo(() => {
     const activeByNorm = new Map<string, ClassroomRow>();
     for (const room of active) {
@@ -324,6 +331,10 @@ export function ClassroomStart({
           ? { studyMethodTemplateId: selectedTemplate.templateId, studyMethodTemplateVersion: selectedTemplate.version } : {}),
       },
     };
+    if (includeContext) {
+      setChosenDuration(effectiveMinutes);
+      setPickedIntent(rhythmIntent);
+    }
     const controller = new AbortController();
     const request = attempt ?? {
       operation, targetKey, minutes: effectiveMinutes, rhythm: rhythmIntent,
@@ -381,25 +392,31 @@ export function ClassroomStart({
   }
 
   function prepModal() {
-    if (!canPrepare || !hasTopicInput || locked || sending.current) return;
+    if (!key || !canPrepare || !hasTopicInput || locked || sending.current) return;
     setLaunchError(undefined);
-    void preparations.submit({ key: draftKey, topic: composedTopic.trim(), minutes: Number(effectiveMinutes) }, currentPrep);
+    setChosenDuration(effectiveMinutes);
+    setPickedIntent(rhythmIntent);
+    void preparations.submit({ key, topic: composedTopic.trim(), minutes: effectiveMinutes, rhythm: rhythmIntent }, currentPrep);
   }
 
   function prepReceipt(item: Preparation) {
     const failed = item.status === 'failed' || item.status === 'cancelled';
     const roomId = item.roomId;
+    const uncertain = item.status === 'unknown' || item.status === 'disconnected';
     const action = roomId ? (
       <Button type="button" variant="tonal" size="sm" href={roomPath(roomId)} onNavigate={onNavigate}
         onClick={() => rememberRoom(roomId, item.topic)}>{item.status === 'draft' ? '进入自查' : '进入课堂'}</Button>
-    ) : item.status === 'disconnected' ? (
-      <Button type="button" variant="text" size="sm" onClick={() => void preparations.reconnect(item)}>重新连接</Button>
+    ) : uncertain ? (
+      <>
+        <Button variant="text" size="sm" onClick={() => void preparations.reconnect(item)}>重新核对</Button>
+        <Button variant="text" size="sm" onClick={() => preparations.dismiss(item)}>已核对，放弃跟踪</Button>
+      </>
     ) : undefined;
     return (
       <Banner key={item.requestId} className="classroom-prep-receipt" action={action}
-        tone={failed ? 'danger' : item.status === 'unknown' || item.status === 'disconnected' ? 'amber' : roomId ? 'sage' : 'info'}
+        tone={failed ? 'danger' : uncertain ? 'amber' : roomId ? 'sage' : 'info'}
         onDismiss={roomId || failed ? () => preparations.dismiss(item) : undefined}>
-        {item.topic && <strong>{item.topic} · {item.minutes} 分钟　</strong>}{prepLabels[item.status]}
+        <strong>{item.topic || (item === currentPrep ? composedTopic : '上次备课')} · {item.minutes} 分钟　</strong>{prepLabels[item.status]}
       </Banner>
     );
   }
@@ -689,7 +706,7 @@ export function ClassroomStart({
           {currentPrep && prepReceipt(currentPrep)}
           <div className="classroom-modal-foot">
             {hasTopicInput && !locked && canPrepare && (
-              <Button type="button" variant="tonal" size="sm" onClick={prepModal}>
+              <Button type="button" variant="tonal" size="sm" disabled={!key} onClick={prepModal}>
                 {currentPrep ? '重试备课' : '先后台备讲义'}
               </Button>
             )}

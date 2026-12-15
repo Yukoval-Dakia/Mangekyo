@@ -576,6 +576,10 @@ export function openClassrooms(
       return { classroom, turnId };
     },
     prepInBackground,
+    prepStatus: (request: string) => readScope(true, async tx => {
+      const job = await k.readDurableJobRequest(tx, 'classroom_prep', hc.clientRequest(request));
+      return { jobId: job?.id ?? null };
+    }),
     prep: async (raw: Record<string, unknown>, jobs?: k.DurableJobManager) => {
       const requestId = hc.clientRequest(raw.requestId);
       hc.parseRequest(() => cls.classroomStart(raw), '备课参数无效。');

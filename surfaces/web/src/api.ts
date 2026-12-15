@@ -405,7 +405,7 @@ function settleTerminalJob<TResult>(
   });
   throw err;
 }
-function waitForReconnect(delayMs: number, signal?: AbortSignal): Promise<void> {
+export function waitForReconnect(delayMs: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.reject(abortError());
   return new Promise<void>((resolve, reject) => {
     const doc = typeof document !== 'undefined' ? document : null;
