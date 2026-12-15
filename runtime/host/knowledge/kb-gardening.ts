@@ -4,14 +4,16 @@ import {
 } from '../core/decisions.ts';
 import {
   derivationId, expireGardeningJournal, factId, isExternalSourceUnconfirmed, isFactUnavailable, listEffectReceipts,
-  listFactsStatus, readEffectiveDerivation, readLearnerClock, reclassifyRetrievalTiers, stableId,
+  listFactsStatus, listTombstonedIds, readEffectiveDerivation, readFactsWithRevs, readLearnerClock, reclassifyRetrievalTiers, stableId,
   type CommandId, type Db, type DbTransaction, type ExternalSourceCheck, type FactId, type Json, type LoadedModule, type ReadTransaction,
   type Revision, type SlotRef, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { readRetrievalTierCounts } from '@mangekyo/kernel';
+import { isSourceFactId } from '@mangekyo/module-activity/views/source-values';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import {
-  buildKbGardeningPlan, type GardeningGreenAction, type GardeningInboxPlan, type GardeningYellowProposal, type KbGardeningSnapshot,
+  buildKbGardeningPlan, type GardeningGreenAction, type GardeningInboxPlan, type GardeningYellowProposal,
+  type KbDanglingReference, type KbGardeningSnapshot,
 } from '@mangekyo/module-companion/views/kb-gardening';
 import { stableMasteryConcepts } from '@mangekyo/module-companion/views/retrieval-tiers';
 import {
@@ -68,7 +70,8 @@ const asStrings = (v: unknown): string[] => arr(v).filter((i): i is string => ty
 const bump = (map: Map<FactId, number>, id: FactId) => map.set(id, (map.get(id) ?? 0) + 1);
 const edgeEndpointId = (raw: unknown): FactId | undefined =>
   ((raw as Record<string, unknown> | undefined)?.sourceUse as HostSourceUse | undefined)?.id as FactId | undefined;
-const isOriginalPage = (row: HostContentRow) => row.anyLearnerRev && !arr(row.data.tags).includes(COMPANION_GENERATED_TAG);
+const isOriginalPage = (row: Pick<HostContentRow, 'anyLearnerRev' | 'data'>) =>
+  row.anyLearnerRev && !arr(row.data.tags).includes(COMPANION_GENERATED_TAG);
 function classifyGardeningError(error: unknown) {
   if (error && typeof error === 'object' && typeof (error as { status?: unknown }).status === 'number') return null;
   if (isExternalSourceUnconfirmed(error))
@@ -189,11 +192,31 @@ async function scanKbHostContent(tx: ReadTransaction, verifyContent: VerifyConte
     else if (row.type === 'content.asset' || row.type === 'content.textbookPage') addStudyAsset(row, title, updatedAt);
     else addMistakeNote(row, updatedAt);
   }
+  // 园艺只投影部分类型。索引外的引用只核对事实状态，不拉取正文。
+  const unindexed = new Set<FactId>();
+  const inspect = (id: FactId) => {
+    if (isSourceFactId(id) && !knownLiveIds.has(id) && !revokedIds.has(id)) unindexed.add(id);
+  };
+  for (const edge of edges) {
+    inspect(edge.fromId);
+    inspect(edge.toId);
+  }
+  for (const asset of [...textbookPages, ...questions]) asset.referencedIds?.forEach(inspect);
+  const confirmedMissingIds = await confirmMissing(tx, [...unindexed]);
+  const referenceVersions = new Map<FactId, string>();
+  for (const row of [...rows, ...auxRows]) referenceVersions.set(row.id, `${row.rev}@${row.accessEpoch}`);
   const snapshot: KbGardeningSnapshot = {
     nowIso: new Date(nowMs).toISOString(), requiredPurpose: 'storage', revokedIds, knownLiveIds,
-    entities, textbookPages, questions, edges, mistakeNotes, ...evidence,
+    entities, textbookPages, questions, edges, mistakeNotes, confirmedMissingIds, referenceVersions, ...evidence,
   };
   return { snapshot, entries };
+}
+
+async function confirmMissing(tx: ReadTransaction, ids: readonly FactId[]) {
+  const missing = new Set(ids);
+  for (const row of await listFactsStatus(tx, ids)) missing.delete(row.id);
+  for (const id of await listTombstonedIds(tx, 'fact', ids)) missing.delete(id as FactId);
+  return missing;
 }
 
 function indexEdges(rows: readonly HostContentRow[], conceptIds: ReadonlySet<FactId>) {
@@ -254,7 +277,7 @@ async function indexAuthorizedContent(rows: readonly ScanRow[], verifyContent: V
     const full = { ...raw, revoked: await isRowRevoked(raw) };
     entries.set(raw.id, full);
     if (full.revoked) revokedIds.add(raw.id);
-    else if (raw.type === 'activity.organizerNote') knownLiveIds.add(raw.id);
+    else knownLiveIds.add(raw.id);
     if (raw.type === 'content.asset' && raw.data.kind === 'concept') conceptIds.add(raw.id);
     if (raw.type === 'content.knowledgeEdge') edgeRows.push(full);
     else snapshotRows.push(full);
@@ -335,9 +358,40 @@ const assertNotRed = (plan: GardeningInboxPlan, targetIds: readonly string[], ac
 };
 const readQuestionStateRev = async (tx: ReadTransaction, questionId: string) =>
   (await listFactsStatus(tx, [await questionStateId(factId(questionId))]))[0]?.currentRev;
-function planAcceptCommands(
-  plan: GardeningInboxPlan, proposal: GardeningYellowProposal, request: ClientRequest, entries: Map<string, HostContentRow>,
-): ExecutionPlan {
+const referenceChanged = (): never => mismatch('引用或访问状态已变化，请刷新后重试。');
+
+async function verifyCleanup(tx: ReadTransaction, ref: KbDanglingReference, entries: Map<string, HostContentRow>) {
+  const { holderId, holderKind, field, targetId } = ref;
+  const expected = liveEntry(entries, holderId) ?? referenceChanged();
+  // 在写事务内按真实字段重读，不能用雷达缺项或一次授权读取失败作为撤边依据。
+  const [holder] = await readFactsWithRevs(tx, { ids: [holderId], purpose: 'storage', includeAnyLearnerRev: true });
+  if (!holder || holder.currentRev !== expected.rev || holder.accessEpoch !== expected.accessEpoch || holder.sticky)
+    return referenceChanged();
+  const data = rec(holder.data);
+  if (holderKind === 'edge') {
+    if (holder.type !== 'content.knowledgeEdge' || (field !== 'fromId' && field !== 'toId') ||
+        edgeEndpointId(field === 'fromId' ? data.from : data.to) !== targetId || ref.reason !== 'missing')
+      return referenceChanged();
+  } else {
+    const matches = holderKind === 'question' ? holder.type === 'content.asset' && data.kind === 'question'
+      : holder.type === 'content.textbookPage' && data.archived !== true && !isOriginalPage({ data, anyLearnerRev: holder.anyLearnerRev });
+    if (!matches || (field !== 'referencedIds' && field !== 'conceptIds') || !collectAssetReferencedIds(data).includes(targetId))
+      return referenceChanged();
+  }
+  if (ref.reason === 'missing') {
+    if (!(await confirmMissing(tx, [targetId])).has(targetId)) return referenceChanged();
+  } else {
+    const [target] = await listFactsStatus(tx, [targetId]);
+    if (ref.reason !== 'revoked' || !target || (await readFactsWithRevs(tx, { ids: [targetId], purpose: 'storage' })).length)
+      return referenceChanged();
+  }
+  return expected;
+}
+
+async function planAcceptCommands(
+  tx: ReadTransaction, plan: GardeningInboxPlan, proposal: GardeningYellowProposal, request: ClientRequest,
+  entries: Map<string, HostContentRow>,
+): Promise<ExecutionPlan> {
   const needLive = (id: unknown, msg: string) => requireLive(entries, id, mismatch, msg);
   const decision = { proposalId: proposal.proposalId, decision: 'accept' as const };
   if (proposal.proposalKind === 'merge_duplicate_concepts') {
@@ -389,10 +443,9 @@ function planAcceptCommands(
     const dangling = plan.radar.danglingReferences.find(item => item.id === (proposal.detail.danglingReferenceId ?? '')) ??
       mismatch('悬空引用已变化，请刷新后重试。');
     assertNotRed(plan, [dangling.holderId], proposal.proposalKind);
+    const holder = await verifyCleanup(tx, dangling, entries);
     if (dangling.holderKind !== 'edge') return { decision, commands: [] };
-    const edge = needLive(dangling.holderId, '悬空引用来源已不可用。');
-    guardSticky(edge, '该知识边已设置 sticky 保护，严禁撤回。');
-    return { decision, commands: [withdrawEdgeCmd(`withdraw:${proposal.proposalId}`, dangling.holderId, edge.rev)] };
+    return { decision, commands: [withdrawEdgeCmd(`withdraw:${proposal.proposalId}`, holder.id, holder.rev)] };
   }
   if (proposal.proposalKind === 'propose_split_coarse_concept') {
     const conceptRow = needLive(proposal.targetIds[0], '粗粒度概念已变化，请刷新后重试。');
@@ -534,18 +587,22 @@ async function planGardeningDecision(
 ): Promise<ExecutionPlan> {
   if (request.action === 'apply_green') {
     const actionId = asStr(request.actionId) || invalidReq('缺少绿灯动作标识。');
-    const found = plan.green
-      .find(i => i.actionId === actionId && i.executed !== true) ?? reject(404, '该绿灯动作不存在或已执行。', 'action_not_found');
+    const found = plan.green.find(i => i.actionId === actionId && i.executed !== true);
+    if (!found && (actionId.startsWith('green:retire_edge:') || actionId.startsWith('green:repoint:')))
+      return referenceChanged();
+    if (!found) return reject(404, '该绿灯动作不存在或已执行。', 'action_not_found');
     return planGreenCommands(tx, found, entries);
   }
   const proposalId = asStr(request.proposalId) || invalidReq('缺少提案标识。');
+  if (request.action === 'accept' && proposalId.startsWith('yellow:dangling:') &&
+      !plan.yellow.some(item => item.proposalId === proposalId)) return referenceChanged();
   const requestedTargets = asStrings(request.targetIds);
   if (request.action === 'accept' && requestedTargets.length && request.proposalKind)
     assertNotRed(plan, requestedTargets, request.proposalKind);
   const proposal = pendingGardeningProposal(plan.yellow, proposalId, request, requestedTargets, entries);
   return request.action === 'dismiss'
     ? { commands: [], decision: { proposalId, decision: 'dismiss' } }
-    : planAcceptCommands(plan, proposal, request, entries);
+    : planAcceptCommands(tx, plan, proposal, request, entries);
 }
 async function planGardeningUndo(
   tx: ReadTransaction, undoToken: string, result: Record<string, unknown>,
@@ -726,6 +783,11 @@ function openGardeningCore(db: Db, deps: GardeningHostDeps) {
     let inbox = await loadInbox(tx, check);
     const [nowIso, seenKeys] = [new Date().toISOString(), new Set<string>()];
     const { items } = request.effectInput;
+    // 先核对整批引用，避免在后项已过期时下发前项撤边命令。执行时还会按批内写入重扫。
+    for (const item of items.slice(1)) {
+      if (item.action === 'accept' && asStr(item.proposalId).startsWith('yellow:dangling:'))
+        await planGardeningDecision(tx, inbox.plan, inbox.entries, { ...item, action: 'accept' });
+    }
     for (const [i, item] of items.entries()) {
       const { action } = item;
       if (action !== 'accept' && action !== 'dismiss' && action !== 'apply_green') return invalidReq('园艺操作类型无效。');
