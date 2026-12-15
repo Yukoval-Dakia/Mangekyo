@@ -277,7 +277,7 @@ function recognitionDefinition(card: SessionCard) {
     }
     // 单段英文释义仍可用遮过目标词的整句出题。
     if (parts.length === 1 && !clauseBreak.test(part)) return part;
-    return withoutExamples(part, true).trim();
+    return withoutExamples(part).trim();
   }).filter(Boolean);
   // 释义可能跨行，补充说明和术语也参与出题。只有缺少其他解释时才用孤立的用法词。
   const masked = clues.filter(clue => normalizeAnswer(clue) !== head)
@@ -316,47 +316,40 @@ function withoutInflections(part: string) {
 
 // 闭引号和右括号归前句，开引号和左括号归后句。去掉例句后原样拼回其余分段。
 const clauseBreak = /([:：;；|]+| \/ |(?<=[.!?。！？][\p{Pf}\p{Pe}"']{0,3})\s*(?=[\p{Pi}\p{Ps}"']{0,3}[a-zA-Z]))/u;
-const sentenceSubject = /^(?:i|we|you|he|she|it|they|this|these|those|there)\b/iu;
+const personalSubject = /^(?:i|we|he|she|they)\b/iu;
 
 // 仅在删去例句时带走它的序号。独立的数字释义仍可出题。
 function withoutListNumber(text: string) {
   return text.replace(/(?:^|[\r\n—:：;；])\s*\(?\d+[.)、）]\s*$/u, '').trimEnd();
 }
 
-// 主语不明确时只用有明显时态标记的动词。分词和情态动词也会出现在
-// not often found、a can opener 等释义里，不能单独据此删去整段。
+// 定义常用一般现在时和泛指的 you、it 等。中英混排也只凭更明确的例句线索删句，
+// 避免把 A device is used to ... 这样的完整解释连同词性之后的正文一起删掉。
 const pastPredicate = /\s(?:was|were|had|did|began|came|gave|knew|ran|took|went|wrote)\b/iu;
-const presentPredicate = /\s(?:am|is|are|has|does)\b/iu;
 
-function startsExample(clause: string, englishDefinition: boolean) {
+function startsExample(clause: string) {
   if (!/\s+\w/u.test(clause)) return false;
   const question = /[?？][\s\p{P}]*$/u.test(clause);
   // what 等也可引导名词性释义。句首看问号，句中只检查从句前的谓语。
   const [main = ''] = clause.split(/(?:^|\s)(?:what|why|how|who|whom|whose|which|when|where|that)\b/iu, 1);
-  if (!main) {
-    return question || /^That\s+(?:is|was|seems|looks|sounds)\b/u.test(clause);
-  }
-  // 英英释义常用泛指的 you 或指代词头的 it 解释含义。独立例句字段已在分段前剔除。
-  const predicate = main.split(/(?:^|\s)to\b/iu, 1)[0] ?? '';
-  if (englishDefinition && /^(?:you|it)\b/iu.test(clause)) return question || pastPredicate.test(predicate);
-  if (sentenceSubject.test(clause) && !/^[A-Z]{2}/u.test(clause)) return true;
+  if (!main) return question || /^That\s+(?:is|was|seems|looks|sounds)\b/u.test(clause);
+  if (personalSubject.test(clause) && !/^[A-Z]{2}/u.test(clause)) return true;
+  if (question && /^(?:you|it|this|these|those|there)\b/iu.test(clause)) return true;
   // 句首助动词也可引出省略主语的释义，如 can be predicted。
-  if (/^(?:do|does|did|can|could|will|would|is|are|was|were|should|must|may|might)\s/iu.test(clause)) {
-    return question;
-  }
+  if (/^(?:do|does|did|can|could|will|would|is|are|was|were|should|must|may|might)\s/iu.test(clause)) return question;
   // 不把不定式中的动词当作主句谓语。
-  return pastPredicate.test(predicate) || presentPredicate.test(predicate);
+  return pastPredicate.test(main.split(/(?:^|\s)to\b/iu, 1)[0] ?? '');
 }
 
 // 同一分隔符既可能引出例句，也可能连接句内分句。保留分隔符，遇到句尾才移除整条例句。
-function withoutExamples(text: string, englishDefinition = false) {
+function withoutExamples(text: string) {
   const pieces = text.split(clauseBreak);
   const kept: string[] = [];
   let start = -1;
   let retained = 0;
   for (let i = 0; i < pieces.length; i += 2) {
     const clause = pieces[i]!.replace(/^[\s\p{P}]+/u, '');
-    if (start < 0 && startsExample(clause, englishDefinition)) start = i;
+    if (start < 0 && startsExample(clause)) start = i;
     if (!/[.!?。！？][\s\p{P}\p{S}]*$/u.test(clause)) continue;
     if (start >= 0) {
       if (start > retained) {
