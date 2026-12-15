@@ -82,6 +82,7 @@ studioPgTest('MAN-449 园艺按实际引用与授权复核教材依据和知识�
   const path = '/api/kb/gardening';
   const page = stableId('449-page'), asset = stableId('449-discipline'), edge = stableId('449-edge');
   const restored = stableId('449-restored'), missing = stableId('449-missing'), other = stableId('449-other');
+  const concept = stableId('449-concept'), question = stableId('449-question');
   const purpose = ['storage', 'teaching'];
   const use = (id: string) => ({ id, rev: 1, accessEpoch: '0' });
   const link = (id: string) => ({
@@ -100,7 +101,12 @@ studioPgTest('MAN-449 园艺按实际引用与授权复核教材依据和知识�
         title: '讲义', basis: [{ id: asset, rev: 1, epoch: '0', type: 'content.asset' }],
         blocks: [{ id: 'b1', parentId: null, body: { kind: 'text', text: '正文' } }],
       }, purpose, { author: 'companion' });
+      await seedStudioFact(tx, tick, concept, 'content.asset', { kind: 'concept' }, purpose);
+      await seedStudioFact(tx, tick, question, 'content.asset', {
+        kind: 'question', blocks: [{ body: { allOf: [page] } }],
+      }, purpose);
       await seedStudioFact(tx, tick, edge, 'content.knowledgeEdge', link(asset), purpose);
+      await seedStudioFact(tx, tick, stableId('449-link'), 'content.knowledgeEdge', link(concept), purpose);
     }));
     const before = await facts();
     expect(await scan()).toMatchObject({ radar: { danglingReferences: [] }, green: [], yellow: [] });
@@ -131,6 +137,16 @@ studioPgTest('MAN-449 园艺按实际引用与授权复核教材依据和知识�
     expect(plan).toMatchObject({ green: [], yellow: [{ targetIds: [missing, stableId('absent')] }] });
     expect(await accept('confirm', plan.yellow[0]!)).toMatchObject({ status: 200 });
     expect((await facts()).find(row => row.id === missing)).toMatchObject({ currentRev: 2, retractedRev: 2 });
+
+    await mutateFactAccess(db, concept, { retract: true });
+    const acceptRevoked = async (holder: string, target: string) => {
+      const proposal = (await scan()).yellow.find(p => p.targetIds[0] === holder);
+      expect(proposal).toMatchObject({ targetIds: [holder, target], detail: { danglingReason: 'revoked' } });
+      expect(await accept(holder, proposal!)).toMatchObject({ status: 200 });
+    };
+    await acceptRevoked(page, concept);
+    await mutateFactAccess(db, asset, { purpose: ['teaching'], bumpEpoch: true });
+    await acceptRevoked(question, page);
   } finally {
     await http.close();
   }

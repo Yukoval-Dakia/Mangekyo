@@ -205,11 +205,11 @@ async function scanKbHostContent(tx: ReadTransaction, verifyContent: VerifyConte
   const confirmedMissingIds = await confirmMissing(tx, [...unindexed]);
   const referenceVersions = new Map<FactId, string>();
   for (const row of [...rows, ...auxRows]) referenceVersions.set(row.id, `${row.rev}@${row.accessEpoch}`);
-  const snapshot: KbGardeningSnapshot = {
+  const snapshot = {
     nowIso: new Date(nowMs).toISOString(), requiredPurpose: 'storage', revokedIds, knownLiveIds,
     entities, textbookPages, questions, edges, mistakeNotes, confirmedMissingIds, referenceVersions, ...evidence,
-  };
-  return { snapshot, entries };
+  } satisfies KbGardeningSnapshot;
+  return { snapshot, entries, assetRefs };
 }
 
 async function confirmMissing(tx: ReadTransaction, ids: readonly FactId[]) {
@@ -360,9 +360,11 @@ const readQuestionStateRev = async (tx: ReadTransaction, questionId: string) =>
   (await listFactsStatus(tx, [await questionStateId(factId(questionId))]))[0]?.currentRev;
 const referenceChanged = (): never => mismatch('引用或访问状态已变化，请刷新后重试。');
 
-async function verifyCleanup(tx: ReadTransaction, ref: KbDanglingReference, entries: Map<string, HostContentRow>) {
+type GardeningInbox = Awaited<ReturnType<typeof scanKbHostContent>> & { plan: GardeningInboxPlan };
+
+async function verifyCleanup(tx: ReadTransaction, ref: KbDanglingReference, inbox: GardeningInbox) {
   const { holderId, holderKind, field, targetId } = ref;
-  const expected = liveEntry(entries, holderId) ?? referenceChanged();
+  const expected = liveEntry(inbox.entries, holderId) ?? referenceChanged();
   // 在写事务内按真实字段重读，不能用雷达缺项或一次授权读取失败作为撤边依据。
   const [holder] = await readFactsWithRevs(tx, { ids: [holderId], purpose: 'storage', includeAnyLearnerRev: true });
   if (!holder || holder.currentRev !== expected.rev || holder.accessEpoch !== expected.accessEpoch || holder.sticky)
@@ -375,23 +377,28 @@ async function verifyCleanup(tx: ReadTransaction, ref: KbDanglingReference, entr
   } else {
     const matches = holderKind === 'question' ? holder.type === 'content.asset' && data.kind === 'question'
       : holder.type === 'content.textbookPage' && data.archived !== true && !isOriginalPage({ data, anyLearnerRev: holder.anyLearnerRev });
-    if (!matches || (field !== 'referencedIds' && field !== 'conceptIds') || !collectAssetReferencedIds(data).includes(targetId))
+    // conceptIds 也包括当前事务中由可读知识边关联的概念。
+    if (!matches || (field !== 'referencedIds' && field !== 'conceptIds') ||
+        !inbox.assetRefs({ ...expected, data })[field]?.includes(targetId))
       return referenceChanged();
   }
   if (ref.reason === 'missing') {
     if (!(await confirmMissing(tx, [targetId])).has(targetId)) return referenceChanged();
   } else {
     const [target] = await listFactsStatus(tx, [targetId]);
-    if (ref.reason !== 'revoked' || !target || (await readFactsWithRevs(tx, { ids: [targetId], purpose: 'storage' })).length)
+    // ref 取自写事务重算的雷达，含外部授权、依赖与重定向链的撤权判断。
+    // 直接目标仍可能可读，仅在此核对它和扫描时是同一版本、同一代次。
+    if (ref.reason !== 'revoked' || !target ||
+        inbox.snapshot.referenceVersions.get(targetId) !== `${target.currentRev}@${target.accessEpoch}`)
       return referenceChanged();
   }
   return expected;
 }
 
 async function planAcceptCommands(
-  tx: ReadTransaction, plan: GardeningInboxPlan, proposal: GardeningYellowProposal, request: ClientRequest,
-  entries: Map<string, HostContentRow>,
+  tx: ReadTransaction, inbox: GardeningInbox, proposal: GardeningYellowProposal, request: ClientRequest,
 ): Promise<ExecutionPlan> {
+  const { plan, entries } = inbox;
   const needLive = (id: unknown, msg: string) => requireLive(entries, id, mismatch, msg);
   const decision = { proposalId: proposal.proposalId, decision: 'accept' as const };
   if (proposal.proposalKind === 'merge_duplicate_concepts') {
@@ -443,7 +450,7 @@ async function planAcceptCommands(
     const dangling = plan.radar.danglingReferences.find(item => item.id === (proposal.detail.danglingReferenceId ?? '')) ??
       mismatch('悬空引用已变化，请刷新后重试。');
     assertNotRed(plan, [dangling.holderId], proposal.proposalKind);
-    const holder = await verifyCleanup(tx, dangling, entries);
+    const holder = await verifyCleanup(tx, dangling, inbox);
     if (dangling.holderKind !== 'edge') return { decision, commands: [] };
     return { decision, commands: [withdrawEdgeCmd(`withdraw:${proposal.proposalId}`, holder.id, holder.rev)] };
   }
@@ -582,9 +589,10 @@ function planRepoint(green: GardeningGreenAction, target: HostContentRow, entrie
   });
 }
 async function planGardeningDecision(
-  tx: ReadTransaction, plan: GardeningInboxPlan, entries: Map<string, HostContentRow>,
+  tx: ReadTransaction, inbox: GardeningInbox,
   request: ClientRequest & { action: 'accept' | 'dismiss' | 'apply_green' },
 ): Promise<ExecutionPlan> {
+  const { plan, entries } = inbox;
   if (request.action === 'apply_green') {
     const actionId = asStr(request.actionId) || invalidReq('缺少绿灯动作标识。');
     const found = plan.green.find(i => i.actionId === actionId && i.executed !== true);
@@ -602,7 +610,7 @@ async function planGardeningDecision(
   const proposal = pendingGardeningProposal(plan.yellow, proposalId, request, requestedTargets, entries);
   return request.action === 'dismiss'
     ? { commands: [], decision: { proposalId, decision: 'dismiss' } }
-    : planAcceptCommands(tx, plan, proposal, request, entries);
+    : planAcceptCommands(tx, inbox, proposal, request);
 }
 async function planGardeningUndo(
   tx: ReadTransaction, undoToken: string, result: Record<string, unknown>,
@@ -737,12 +745,13 @@ function openGardeningCore(db: Db, deps: GardeningHostDeps) {
     };
   };
   const loadInbox = async (tx: ReadTransaction, check: ExternalSourceCheck) => {
-    const { snapshot, entries } = await scanKbHostContent(tx, verifierFor(tx, check));
+    const scan = await scanKbHostContent(tx, verifierFor(tx, check));
+    const { snapshot, entries } = scan;
     const effects = await readGardeningEffects(tx);
     const plan = mergeGardeningInbox(buildKbGardeningPlan(snapshot), effects, entries);
     const yellow = plan.yellow.map(p =>
       p.proposalKind === 'merge_duplicate_concepts' ? { ...p, targetRevisions: p.targetIds.map(id => entries.get(id)?.rev ?? 0) } : p);
-    return { plan: { ...plan, yellow }, entries, effects };
+    return { ...scan, plan: { ...plan, yellow }, effects };
   };
   const executeCommands = async (tx: DbTransaction, requestKey: string, specs: readonly CommandSpec[]) => {
     const bound = host.boundHandler(modules, createStudioCommandHooks({}), tx, {
@@ -786,7 +795,7 @@ function openGardeningCore(db: Db, deps: GardeningHostDeps) {
     // 先核对整批引用，避免在后项已过期时下发前项撤边命令。执行时还会按批内写入重扫。
     for (const item of items.slice(1)) {
       if (item.action === 'accept' && asStr(item.proposalId).startsWith('yellow:dangling:'))
-        await planGardeningDecision(tx, inbox.plan, inbox.entries, { ...item, action: 'accept' });
+        await planGardeningDecision(tx, inbox, { ...item, action: 'accept' });
     }
     for (const [i, item] of items.entries()) {
       const { action } = item;
@@ -794,7 +803,7 @@ function openGardeningCore(db: Db, deps: GardeningHostDeps) {
       const itemKey = `${action}:${String(action === 'apply_green' ? (item.actionId ?? '') : (item.proposalId ?? ''))}`;
       if (seenKeys.has(itemKey)) reject(409, '批量园艺请求包含重复项。', 'duplicate_batch_item');
       seenKeys.add(itemKey);
-      const decision = await planGardeningDecision(tx, inbox.plan, inbox.entries, { ...item, action });
+      const decision = await planGardeningDecision(tx, inbox, { ...item, action });
       const receipts = await executeCommands(tx, request.requestId, decision.commands);
       if (decision.green) {
         await recordGreenAction(tx, request.requestId, decision.green, receipts, nowIso);
