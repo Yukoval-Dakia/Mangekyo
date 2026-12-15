@@ -47,6 +47,7 @@ import {
 } from '../core/endpoint-kit.ts';
 import { loadedCommandSchema, loadedDeriver, purpose, studioLearner, studioModule } from '../core/identity.ts';
 import { examDisciplines } from './exam-disciplines.ts';
+import { vocabularyReader } from './source-read.ts';
 import { projectInterleavedDiscriminationCandidate, readMasterySnapshot } from './graph-mastery-read.ts';
 import { readTodayRecoveryRhythm } from './recovery-rhythm.ts';
 import { readShadowWarmup } from './shadow-observations.ts';
@@ -395,7 +396,7 @@ export function openOrganizer(
   async function rehearsal(tx: ReadTransaction, id: unknown, rev: number, params: URLSearchParams) {
     const ref = validate(() => vocabRehearsalRef(id, rev), null);
     const settings = calendar(params);
-    const source = await vocabRehearsalForDay(host.read(tx, purpose), ref, settings.dayOf(settings.now));
+    const source = await vocabRehearsalForDay(vocabularyReader(tx, host.read(tx, purpose)), ref, settings.dayOf(settings.now));
     if (!source) throw new RequestError(404, '这条原句当前无法回看。');
     return source;
   }

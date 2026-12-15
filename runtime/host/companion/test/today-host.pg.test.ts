@@ -213,12 +213,15 @@ studioPgTest('MAN-446 配对交入双端获准才影响今天选词、实际背�
   const { origin, close } = await startStudioHttp(db, { organizer, intake, routePacks: [openMemorize(db, hooks).routes] });
   const deckId = stableId('deck'), hold = stableId('hold'), grant = ['storage', 'teaching'];
   const words = ['red', 'blue', 'green', 'black', 'white', 'pink', 'yellow', 'purple', 'silver', 'bronze'];
-  const read = async () => {
+  const mark = stableId('mark'), cue = stableId('cue');
+  const read = async (status = 404) => {
     const { items } = await organizer.today(localTzParams());
     const vocab = items.find(i => i.candidate.id.startsWith('vocab-deck:'))!.candidate;
     const { body } = await studioJsonApi<{ cards: { key: string }[] }>(origin)('GET', '/api/memorize/session?plan=today');
     expect(body.cards, JSON.stringify(body)).toBeDefined();
     expect(body.cards.map(c => c.key)).toEqual(vocab.evidence);
+    for (const path of ['/api/memorize/card?id=' + mark, '/api/today/open?kind=vocab&rev=1&id=' + cue])
+      expect((await fetch(origin + path)).status).toBe(status);
     return { keys: vocab.evidence, hits: parseInt(vocab.reason, 10), cut: items.some(i => i.candidate.firstCut) };
   };
   try {
@@ -236,19 +239,33 @@ studioPgTest('MAN-446 配对交入双端获准才影响今天选词、实际背�
       title: '文档', filename: 'read.txt', bytes: Buffer.from(text) });
     if (!('id' in saved)) throw Error();
     const doc = identity.intakeIdFor(factId(saved.id));
-    const both = await read();
-    expect(both).toEqual({ keys: ['silver', 'bronze', ...words.slice(0, 6)], hits: 2, cut: true });
+    expect(await read()).toEqual({ keys: ['silver', 'bronze', ...words.slice(0, 6)], hits: 2, cut: true });
+    const source = { materialId: saved.id, materialRev: 1 };
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, cue, 'learner.vocabCue', { ...source, state: 'stuck', word: 'bronze', offset: 0 }, grant);
+      await seedStudioFact(tx, tick, mark, 'learner.studyMark', {
+        ...source, kind: 'material', head: 'bronze', language: 'en', region: 'passage', start: 0, end: 6,
+      }, grant);
+    }));
+    const both = await read(200);
+    expect(both).toEqual({ keys: ['bronze', 'silver', ...words.slice(0, 6)], hits: 2, cut: true });
     for (const id of [doc, saved.id]) {
       await mutateFactAccess(db, id, { purpose: ['storage'], bumpEpoch: true });
       expect(await read()).toEqual(control);
       expect(await (await fetch(origin + '/api/materials/' + saved.id + '/original')).text()).toBe(text);
       await mutateFactAccess(db, id, { purpose: grant, bumpEpoch: true });
-      expect(await read()).toEqual(both);
+      expect(await read(200)).toEqual(both);
     }
     await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
       seedStudioFact(tx, tick, hold, 'companion.memoryHold', { target: doc, held: true }, ['storage'])));
     expect(await read()).toEqual(control);
     await mutateFactAccess(db, [hold, doc], { retract: true });
+    expect(await read()).toEqual(control);
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      await tx.insert('tombstones', { learner_id: studioLearner, id: doc, kind: 'fact', generation: tick });
+      await tx.query('DELETE FROM fact_revs WHERE learner_id=$1 AND fact_id=$2', [studioLearner, doc]);
+      await tx.query('DELETE FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, doc]);
+    }));
     expect(await read()).toEqual(control);
   } finally { await close(); config.close(); }
 });

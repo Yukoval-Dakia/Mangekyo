@@ -56,7 +56,7 @@ import { listMemoryHolds } from './memory-holds.ts';
 import { loadRecordFlowSnapshot } from '../core/record-flow.ts';
 import { interactiveCheck, interactiveCheckType } from '@mangekyo/module-activity/views/interactive-check';
 import { createLearnerContextAssembler } from './learner-context.ts';
-import { vocabularyPaperStems } from './source-read.ts';
+import { vocabularyPaperStems, vocabularyReader } from './source-read.ts';
 
 const candidateFactTypes = [
   materialType, intakeFactType, studyTurnType, workbookPaperType,
@@ -389,15 +389,16 @@ export function openPlanningDay(
     const refusedItems = refusedWorkbookItems(refused);
     const storageRead = host.read(tx, storagePurpose);
     const teaching = host.read(tx, purpose);
-    const study = workbookStudyReaders(tx, storageRead, teaching);
-    const [captures, vocab, words, assessments, visibleIntakePapers, permitted] = await Promise.all([
+    const permitted = await permittedMaterialIds(tx, flowSnap.factsById.values(), Date.parse(restSettings.now), held);
+    const vocabulary = vocabularyReader(tx, teaching, permitted);
+    const study = workbookStudyReaders(tx, storageRead, vocabulary);
+    const [captures, vocab, words, assessments, visibleIntakePapers] = await Promise.all([
       capturedPaperPlanning(pendingFacts, read, held, flowSnap.neighborsById),
-      nextVocabRehearsal(tx, teaching, day),
+      nextVocabRehearsal(tx, vocabulary, day),
       readVocabSchedules(tx, restSettings.now).then(({ schedules }) =>
         readVocabPracticeWords(tx, study, storageRead, study.answer, day, schedules)),
       allAssessments(tx),
       visibleIntakeRepractice(pendingFacts, read),
-      permittedMaterialIds(tx, flowSnap.factsById.values(), Date.parse(restSettings.now), held),
     ]);
     if (!offline) {
       const canTeachFact = async (fact: FactSnapshot) =>

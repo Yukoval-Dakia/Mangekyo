@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { learningPythonReadLabel, questionNegativeRefs } from '@mangekyo/teaching/question-read-receipts';
 import {
   createAuthorizedFactReader,
+  FactReadDeniedError,
   factId,
   isExternalSourceUnconfirmed,
   isFactNotFound,
@@ -11,6 +12,7 @@ import {
   listCompletedEffects,
   listEffectRows,
   listErasureRequestsRows,
+  listLiveFactRows,
   listSlotStates,
   parseManifest,
   readable,
@@ -65,6 +67,8 @@ import { verifyWorkspaceEntryBasis } from '@mangekyo/module-activity/views/works
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import { boardScope } from '../core/capture-receipt.ts';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
+import { permittedMaterialIds } from '../core/learning-materials.ts';
+import { listMemoryHolds } from './memory-holds.ts';
 import { applyWidenedBasisEpochs, resolveWithWidenedBasis } from '@mangekyo/module-content/views/textbook-view';
 import { independentArithmeticV1, openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
@@ -735,6 +739,30 @@ export async function openWorkbookQuestionSources(
     if (!await verifyPaperSources(tx, attempt.paper, sourceAccess, itemId)) return;
     return { attempt, birth, paper, sourceAccess };
   }, isWorkbookUnavailable);
+}
+
+export async function vocabularyMaterialIds(tx: ReadTransaction) {
+  const [rows, held] = await Promise.all([
+    listLiveFactRows(tx, { types: [materialType, intakeFactType], purpose: teachingPurpose }),
+    listMemoryHolds(tx),
+  ]);
+  return permittedMaterialIds(tx, rows, Date.now(), held);
+}
+
+/** 固定版本的标词与卡词也受当前整份材料的授权约束。按快照复用，纯题面读取不加载材料。 */
+export function vocabularyReader(tx: ReadTransaction, base: ReadContext, permitted?: ReadonlySet<string>): ReadContext {
+  let pending: ReturnType<typeof vocabularyMaterialIds> | undefined;
+  return {
+    ...base,
+    async fact<Value>(id: FactId, options: Parameters<ReadContext['fact']>[1]) {
+      const source = await base.fact<Value>(id, options);
+      if (source.type === materialType) {
+        const allowed = permitted ?? await (pending ??= vocabularyMaterialIds(tx));
+        if (!allowed.has(id)) throw new FactReadDeniedError('purpose', '材料当前未获准学习。');
+      }
+      return source;
+    },
+  };
 }
 
 export async function vocabularyPaperStems(tx: ReadTransaction, value: unknown, maySend: WorkspaceSourceRecipient) {

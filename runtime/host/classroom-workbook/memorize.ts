@@ -37,10 +37,10 @@ import { computeFireCredit } from '@mangekyo/module-plan/views/fire-credit';
 import { assessScheduleBacklog, composeMemorizeSession } from '@mangekyo/module-plan/views/vocab-deck-practice';
 import { todaySettings } from '../core/activity-requests.ts';
 import * as hc from '../core/index.ts';
-import { permittedMaterialIds } from '../core/learning-materials.ts';
-import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { readVocabSchedules } from '../knowledge/organizer.ts';
-import { vocabularyPaperStems } from '../knowledge/source-read.ts';
+import { vocabularyPaperStems, vocabularyReader } from '../knowledge/source-read.ts';
+import { listMemoryHolds } from '../knowledge/memory-holds.ts';
+import { permittedMaterialIds } from '../core/learning-materials.ts';
 import { purgeTtsCache } from '../core/tts-cache.ts';
 import { isPositiveInt, optionalFact, parseUlid, readRevokedDripIds } from './shared.ts';
 
@@ -70,8 +70,7 @@ const limitOf = (value: string | null, fallback: number) => {
   return limit;
 };
 
-async function extractMemorizeFlowContext(tx: ReadTransaction, snap: FlowGraphSnapshot, today: boolean) {
-  const permitted = today && await permittedMaterialIds(tx, snap.factsById.values(), Date.now(), await listMemoryHolds(tx));
+async function extractMemorizeFlowContext(tx: ReadTransaction, snap: FlowGraphSnapshot, permitted?: ReadonlySet<string>) {
   const conceptTitles = new Map<string, string>();
   const attemptPaperIds = new Map<string, string>();
   const latestByPaperItem = new Map<string, { attemptId: string; itemId: string; submittedAt: string; pending: boolean }>();
@@ -169,7 +168,8 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
   const vocabObjects = hc.openIntakeObjects(db, { maximumPages: 512, decode: anki.vocabMediaMetadata });
   const storage = (tx: ReadTransaction) => host.read(tx, 'storage');
   const teaching = (tx: ReadTransaction) => host.read(tx, hc.purpose);
-  const readers = (tx: ReadTransaction) => workbookStudyReaders(tx, storage(tx), teaching(tx));
+  const readers = (tx: ReadTransaction, permitted?: ReadonlySet<string>) =>
+    workbookStudyReaders(tx, storage(tx), vocabularyReader(tx, teaching(tx), permitted));
   const storageFact = (tx: ReadTransaction, id: string) => optionalFact(storage(tx), factId(id));
   const run = async (tx: DbTransaction, plan: { type: string; id: string; input: unknown }, requestId: string, watermark?: string) => {
     const handler = host.boundHandler(await modules(), hooks, tx, {
@@ -254,22 +254,25 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
         .flatMap(v => v.split('\n'))
         .map(v => v.trim())
         .filter(Boolean);
-      const study = readers(tx);
       const asOf = new Date().toISOString();
+      const reviewSnapshot = !deckId || deckId === 'personal'
+        ? (await hc.loadAuthorizedRecordFlowSnapshot(tx, { purpose: hc.purpose })).snap : undefined;
+      const permitted = reviewSnapshot && await permittedMaterialIds(
+        tx, reviewSnapshot.factsById.values(), Date.parse(asOf), await listMemoryHolds(tx),
+      );
+      const study = readers(tx, permitted);
       const found = await memRead.readMemorizeSessionRows(tx, study, storage(tx), study.answer, deckId);
       if (!found) throw fail(404, '这本词书不存在或已删除。');
       const { schedules, stoppingSignal } = await schedule(tx, asOf);
       const confusableMap = await memRead.readMemorizeConfusableMap(tx, teaching(tx));
       let rows = found.rows;
-      let reviewSnapshot: FlowGraphSnapshot | undefined;
-      if (!deckId || deckId === 'personal') {
-        const [revokedIds, { snap }, { items: crystals }] = await Promise.all([
-          readRevokedDripIds(tx),
-          hc.loadAuthorizedRecordFlowSnapshot(tx, { purpose: hc.purpose }),
-          readMisconceptions(tx, () => true),
+      if (reviewSnapshot) {
+        const [revokedIds, { items: crystals }] = await Promise.all([
+          readRevokedDripIds(tx), readMisconceptions(tx, () => true),
         ]);
-        reviewSnapshot = snap;
-        const { faultWitnesses, contextHits: hits, ...context } = await extractMemorizeFlowContext(tx, snap, plan === 'today');
+        const { faultWitnesses, contextHits: hits, ...context } = await extractMemorizeFlowContext(
+          tx, reviewSnapshot, plan === 'today' ? permitted : undefined,
+        );
         contextHits.push(...hits);
         rows = memRead.mergeMistakeMicrocardRows(rows, {
           drips: projectFaultMicrocardDrips(faultWitnesses, { maxDrips: 4, revokedIds }),
