@@ -409,7 +409,7 @@ export function openIqdb(
           const fact = snapshots.get(row.id);
           const asset = fact?.ref.rev === row.rev ? tryParseQuestion(fact) : null;
           if (!asset) return row;
-          const conceptIds = conceptsFor(row.id, asset);
+          const conceptIds = conceptsFor(row.id);
           const verificationSummary = row.verificationStatus === 'pending' || row.verificationStatus === 'unverified_ai'
             ? authoredVerificationSummary(asset) : undefined;
           return {
@@ -562,7 +562,7 @@ export function openIqdb(
           const asset = tryParseQuestion(await read.fact(ref.id, { mode: 'pinned', rev: ref.rev }));
           if (!asset) throw requestError(409, '题目当前不可读取。');
           const { answer, rubric, equivalentAnswers } = questionContractHints(asset);
-          const conceptIds = conceptsFor(ref.id, asset).filter(cid => ulidExact.test(cid)).slice(0, 20);
+          const conceptIds = conceptsFor(ref.id).filter(cid => ulidExact.test(cid)).slice(0, 20);
           const sourceQuestionRef = { id: ref.id, rev: ref.rev };
           const concepts = conceptIds.length ? { conceptIds } : {};
           const item = inspected[index]!;

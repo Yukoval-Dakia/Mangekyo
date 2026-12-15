@@ -697,7 +697,7 @@ export async function loadAuthoringBasis(
       const asset = trySync(() => questionAsset(fact.value));
       if (!asset) continue;
       // 题目已入库时，考查关系可能仍在待审。只补充题版直接引用的当前概念。
-      const linked = new Set(conceptsFor(questionId, asset));
+      const linked = new Set(conceptsFor(questionId));
       for (const source of asset.basis ?? []) {
         if (snapshots.get(source.id)?.ref.rev === source.rev) linked.add(source.id);
       }

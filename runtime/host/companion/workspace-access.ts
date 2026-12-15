@@ -31,7 +31,7 @@ import { knowledgeEdgeEvidenceType, knowledgeEdgeType } from '@mangekyo/module-c
 import { textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { isPlainObject, projectWorkspacePreview, ulidFactPattern } from '@mangekyo/module-content/views/workspace-slice';
 import { encodeCursor, WorkspaceCatalogInputError, workspaceCatalogPage, workspaceCatalogQuery } from '../core/activity-requests.ts';
-import { summarizeRecordFlowForList } from '@mangekyo/module-learner/views/record-flow';
+import { projectRecordFlow, summarizeRecordFlowForList } from '@mangekyo/module-learner/views/record-flow';
 import goal from '@mangekyo/module-plan/facts/goal';
 import organizerTask from '@mangekyo/module-plan/facts/organizer-task';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
@@ -39,7 +39,7 @@ import { isRequestError, requestError } from '../core/endpoint-kit.ts';
 import { confirmExternalSourceRead, createExternalSourceReader, externalSourceReadScope } from '../core/external-source-host.ts';
 import { storageRead, studioHost, studioLearner, studioModule, syntheticStudyRecords, teachingRead, ulidExact } from '../core/identity.ts';
 import { materialIntakeLink } from '../core/reading.ts';
-import { loadRecordFlowSnapshot, readWorkspaceRecordFlow } from '../core/record-flow.ts';
+import { loadWorkspaceRecordFlowSnapshot } from '../core/record-flow.ts';
 import { loadSettings, readWorkspaceAccess, saveSettings, writeWorkspaceAccess } from '../core/settings.ts';
 import {
   readWorkspaceAccessRow, readWorkspaceAccessRows, workspaceAccessCatalog, type WorkspaceAccessRow,
@@ -159,6 +159,8 @@ export function openWorkspaceAccess(
   );
 
   const categoryViews = categories.map(({ id, label }) => ({ id, label }));
+  const flowSnapshot = async (tx: ReadTransaction) =>
+    loadWorkspaceRecordFlowSnapshot(tx, syntheticStudyRecords, await listMemoryHolds(tx));
   const requireFactId = (raw: string): FactId => {
     if (!ulidExact.test(raw)) throw requestError(400, '学习记录标识无效。');
     return factId(raw);
@@ -282,7 +284,7 @@ export function openWorkspaceAccess(
             if (read) visible.push({ row, read });
           }
           const flowSummaries = visible.length
-            ? summarizeRecordFlowForList(visible.map(v => v.row.id), await loadRecordFlowSnapshot(tx, syntheticStudyRecords))
+            ? summarizeRecordFlowForList(visible.map(v => v.row.id), await flowSnapshot(tx))
             : {};
           return {
             rows: visible, flowSummaries, last: page.at(-1), hasMore: rows.length > limit,
@@ -300,8 +302,7 @@ export function openWorkspaceAccess(
       };
     },
     async flow(id: string) {
-      const flow = await host.snapshot(async tx =>
-        readWorkspaceRecordFlow(tx, requireFactId(id), syntheticStudyRecords, await listMemoryHolds(tx)));
+      const flow = await host.snapshot(async tx => projectRecordFlow(requireFactId(id), await flowSnapshot(tx)));
       if (!flow) throw requestError(404, '找不到这条学习记录。');
       return flow;
     },

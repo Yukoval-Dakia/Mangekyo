@@ -16,6 +16,7 @@ import { boardNotes } from '../../knowledge/board-notes.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
 import { openTransparency } from '../../research/transparency.ts';
 import { openIqdb } from '../../knowledge/iqdb.ts';
+import { openWorkspaceAccess } from '../workspace-access.ts';
 import { simpleQuestionAsset } from './fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import { closeServer, jsonBody, listenLoopback, startMockServer, testIntakeServer, uploadForm } from './fixtures/studio-http.ts';
@@ -408,7 +409,8 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
   });
 
   it('确认入库的考查边只跨纯授权修订，暂缓或改题后不复用', async () => {
-    const [content, companion] = await loadStudioTestModules('content', 'companion');
+    const [content, companion, activity, capture, plan] = await loadStudioTestModules('content', 'companion', 'activity', 'capture', 'plan');
+    const workspace = openWorkspaceAccess(db, activity, content, capture, plan);
     const { send } = studioTestCommands(db, [content, companion], 'question-grants', 'storage');
     const iqdb = openIqdb(db, false, async () => { throw Error(); }, content, createStudioCommandHooks());
     const sheet = await intake.capture({ requestId: 'question-grants', deletionWatermark: await watermark(),
@@ -432,9 +434,12 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     const held = await row();
     expect(held).toHaveProperty('conceptIds', expect.arrayContaining(saved.conceptIds.slice(1)));
     expect(held).toHaveProperty('conceptIds.length', 2);
+    const summary = async () => (await workspace.list(new URLSearchParams())).items;
+    expect(await summary()).toContainEqual(expect.objectContaining({ id, conceptTags: expect.not.arrayContaining(['甲']) }));
     for (const [expectedRev, title] of [[4, '改题'], [5, '原题']] as const) {
       await send('content.correctQuestion', 'edit-' + expectedRev, { id, expectedRev, patch: { title } });
       expect(await row()).not.toHaveProperty('conceptIds');
+      expect(await summary()).toContainEqual(expect.objectContaining({ id, conceptTags: [] }));
     }
   });
 

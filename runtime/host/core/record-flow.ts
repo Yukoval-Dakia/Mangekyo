@@ -21,7 +21,6 @@ import {
   FLOW_FACT_TYPES,
   heldAttemptConceptIds,
   indexRecordFlowSnapshot,
-  projectRecordFlow,
   type FlowGraphSnapshot,
   type RawFlowDerivation,
   type RawFlowFact,
@@ -291,9 +290,6 @@ export const loadAuthorizedRecordFlowSnapshot = (tx: ReadTransaction, options: R
 export const loadRecordFlowSnapshot = async (tx: ReadTransaction, excludedIds: ReadonlySet<string> = new Set()) =>
   (await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'storage', excludedIds, workbookEvidence: true })).snap;
 
-export const readWorkspaceRecordFlow = async (
-  tx: ReadTransaction, id: string, excludedIds: ReadonlySet<string>, questionLinkHolds: ReadonlySet<string>,
-) => {
-  const { snap } = await loadRecordFlow(tx, { excludedIds, questionLinkHolds, workbookEvidence: true }, revalidateSnapshotManifest);
-  return projectRecordFlow(id, snap);
-};
+export const loadWorkspaceRecordFlowSnapshot = async (
+  tx: ReadTransaction, excludedIds: ReadonlySet<string>, questionLinkHolds: ReadonlySet<string>,
+) => (await loadRecordFlow(tx, { excludedIds, questionLinkHolds, workbookEvidence: true }, revalidateSnapshotManifest)).snap;
