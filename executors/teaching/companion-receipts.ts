@@ -61,13 +61,15 @@ function claimsPracticeDelivery(text: string, dated: boolean) {
   return handoff.test(target) || issuePractice.test(target);
 }
 
-function checkPracticeSentence(sentence: string) {
+function checkPracticeSentence(sentence: string, original: string) {
   // A time introduction can qualify the following clause, never an earlier
   // explanation. Keep colons (and decimal commas) with their object.
   const parts = sentence.split(/(?<=[，；;])|(?<=,)(?!\d)|(?=但是|不过|而是)/u);
-  let timeIntro = '', corrected = false, output = '';
-  for (const part of parts) {
-    const text = normalize(part).normalize('NFKC').replace(/\s+/gu, '');
+  let timeIntro = '', corrected = false, output = '', offset = 0;
+  for (const masked of parts) {
+    const part = original.slice(offset, offset + masked.length);
+    offset += masked.length;
+    const text = normalize(masked).normalize('NFKC').replace(/[\s\0]+/gu, '');
     const dated = calendarTime.test(text) || relativeTime.test(text);
     const timeOnly = text.replace(calendarTime, '').replace(relativeTime, '');
     if (dated && /^(?:在|到|等到)?(?:早上|上午|下午|晚上|早晨|上课时)?[,;]$/u.test(timeOnly)) {
@@ -88,17 +90,35 @@ function checkPracticeSentence(sentence: string) {
   return output + timeIntro;
 }
 
-// Recognize code before splitting sentences. In an append-only stream even an
-// unfinished example can contain punctuation that looks like the end of a claim.
+// Mask inline code at its UTF-16 offsets so punctuation inside an example
+// cannot end a sentence, but prose on both sides still describes one action.
 export function checkClassroomPractice(message: string, partial = false) {
-  const checked = outsideCode(message, (prose, last) => {
-    const sentences = prose.split(/(?<=[。！？!?])/u);
-    if (partial && last) sentences.pop();
+  let offset = 0, masked = '';
+  function flush(incomplete: boolean) {
+    const sentences = masked.split(/(?<=[。！？!?])/u);
+    masked = '';
+    if (incomplete) sentences.pop();
     return sentences.map(sentence => {
-      // Preserve the line break and indentation before a following fence.
       const body = sentence.trimEnd();
-      return checkPracticeSentence(body) + sentence.slice(body.length);
+      const original = message.slice(offset, offset + body.length);
+      offset += sentence.length;
+      return checkPracticeSentence(body, original) + sentence.slice(body.length);
     }).join('');
+  }
+  const checked = outsideCode(message, (prose, last) => {
+    masked += prose;
+    return last ? flush(partial) : '';
+  }, code => {
+    const start = offset + masked.length;
+    const lineStart = start === 0 || message[start - 1] === '\n';
+    if (code.startsWith('`') && !(lineStart && code.startsWith('```'))) {
+      masked += '\0'.repeat(code.length);
+      return '';
+    }
+    // A block is independent of the sentences before and after it.
+    const before = flush(false);
+    offset += code.length;
+    return before + code;
   });
   // The provider's final reply is trimmed. Keep trailing whitespace pending
   // until the next chunk confirms it is internal to the example.
