@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
-import { act, createElement } from 'react';
+import { act, createElement, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, setInputValue, type MountedHarness } from './__tests__/dom-harness.ts';
 import { subscribeDeletionWatermark } from './deletion-watermark';
-import { ClassroomStart } from './classroom-start';
+import { ClassroomStart, type ClassroomSubmission } from './classroom-start';
 import { MaterialOriginal } from './intake';
 import { IntakeLearningConsent } from './IntakeLearningConsent.tsx';
 import { EraseOriginal, ErasureProgress } from './erasure.tsx';
@@ -49,9 +49,12 @@ it('MAN-423 换版、解除与返回只允许重试当前选择的未确认请�
     }
     return json(url.endsWith('/review') ? [] : { items: [], templates: [] });
   };
-  const start = (rev?: number) => createElement(ClassroomStart, {
-    settings, search: rev ? `?record=page&id=${MATERIAL}&rev=${rev}` : '',
-  });
+  function Route({ rev }: { rev: number }) {
+    const submission = useState<ClassroomSubmission>();
+    const search = rev ? `?record=page&id=${MATERIAL}&rev=${rev}` : '';
+    return rev < 0 ? null : <ClassroomStart settings={settings} search={search} submission={submission} />;
+  }
+  const start = (rev = 0) => <Route rev={rev} />;
   const view = await mountComponent(start(1));
   const input = () => document.querySelector<HTMLTextAreaElement>('.classroom-modal-input')!;
   const submit = async () => {
@@ -67,6 +70,7 @@ it('MAN-423 换版、解除与返回只允许重试当前选择的未确认请�
     status = 503;
     await submit();
     expect(writes[1]).toMatchObject({ topic: 'beta', currentObject: { id: MATERIAL, rev: 2 } });
+    await view.rerender(start(-1));
     await view.rerender(start(1));
     await submit();
     expect(writes).toHaveLength(2);

@@ -40,9 +40,13 @@ type CuratedCourse = {
   key: string; title: string; reason: string; sourceKind: 'mistake' | 'plan'; minutes: string; rationale?: string;
 };
 type CardPrep = { status: 'prepping' | 'queued' | 'ready' | 'draft' | 'error'; roomId?: string; message?: string };
-type StartWrite = ClassroomWrite & { body: { currentObject?: CurrentObject } };
+type StartWrite = ClassroomWrite & { body: { currentObject?: CurrentObject; topic: string } };
+// The app retains just this outstanding submission across SPA navigation. Never persist the payload.
+export type ClassroomSubmission = { roomId: string } | {
+  operation: StartWrite; targetKey: string | undefined; controller?: AbortController;
+  minutes: ClassroomDurationValue; rhythm: RhythmIntentId;
+};
 type LaunchState = {
-  targetKey?: string | undefined; pending?: StartWrite | undefined; busy: boolean;
   preppingBg: boolean; prepNotice: string; error: string;
 };
 
@@ -152,21 +156,29 @@ function RoomOpenActions({ id, topic, draft, onNavigate }: {
 }
 
 export function ClassroomStart({
-  search, settings, onNavigate,
-}: { search: string; settings?: Settings | undefined; onNavigate?: ((href: string) => void) | undefined }) {
+  search, settings, onNavigate, submission: [submission, setSubmission],
+}: {
+  search: string; settings?: Settings | undefined; onNavigate?: ((href: string) => void) | undefined;
+  submission: ReturnType<typeof useState<ClassroomSubmission>>;
+}) {
+  const attempt = submission && 'operation' in submission ? submission : undefined;
+  const pending = attempt?.operation;
+  const busy = Boolean(attempt?.controller);
+  const locked = Boolean(submission);
+  const direct = attempt?.targetKey !== undefined;
   const query = useMemo(() => new URLSearchParams(search), [search]);
   const currentObject = useMemo(() => recordFromQuery(query), [query]);
   const sessionParam = query.get('session')?.trim() ?? '';
   const initialTopic = query.get('topic')?.trim() ?? '';
   const [topic, setTopic, clearTopicDraft] = usePersistentDraft('draft:classroom-start:topic');
   const [selectedItems, setSelectedItems] = useState<StudyObjectItem[]>([]);
-  const [chosenDuration, setChosenDuration] = useState<ClassroomDurationValue | null>(null);
-  const [launch, setLaunch] = useState<LaunchState>({ busy: false, preppingBg: false, prepNotice: '', error: '' });
+  const [chosenDuration, setChosenDuration] = useState<ClassroomDurationValue | null>(direct ? null : attempt?.minutes ?? null);
+  const [launch, setLaunch] = useState<LaunchState>({ preppingBg: false, prepNotice: '', error: '' });
   const [customOpen, setCustomOpen] = useState(() => Boolean(currentObject || initialTopic));
   const [filter, setFilter] = useState<'all' | 'pending' | 'ready'>('all');
   const [cardPreps, setCardPreps] = useState<Record<string, CardPrep>>({});
   const [sessionLinkState, setSessionLinkState] = useState<'idle' | 'loading' | 'failed'>(sessionParam ? 'loading' : 'idle');
-  const [pickedIntent, setPickedIntent] = useState<RhythmIntentId | null>(null);
+  const [pickedIntent, setPickedIntent] = useState<RhythmIntentId | null>(direct ? null : attempt?.rhythm ?? null);
   const tz = useMemo(() => {
     try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'; } catch { return 'Asia/Shanghai'; }
   }, []);
@@ -182,7 +194,6 @@ export function ClassroomStart({
   const todayPlan = useResource<TodayPlan>(`/today?timeZone=${encodeURIComponent(tz)}`);
   const reviewQueue = useResource<ReviewQueue>('/review');
   const sending = useRef(false);
-  const startAbort = useRef<AbortController | null>(null);
   const patchLaunch = (p: Partial<LaunchState>) => setLaunch(prev => ({ ...prev, ...p }));
   const rhythmIntent = pickedIntent ?? inferDefaultRhythmIntent(
     methods.data?.templates,
@@ -204,8 +215,8 @@ export function ClassroomStart({
     return () => { activeSearch.current = null; };
   }, [search, currentObject, initialTopic]);
   useEffect(() => {
-    if (initialTopic && !topic.trim() && !launch.pending) setTopic(initialTopic);
-  }, [initialTopic, setTopic, topic, launch.pending]);
+    if (initialTopic && !topic.trim() && !pending) setTopic(initialTopic);
+  }, [initialTopic, setTopic, topic, pending]);
 
   useEffect(() => {
     if (!sessionParam) return;
@@ -235,10 +246,13 @@ export function ClassroomStart({
   const blocked = Boolean((effectiveObject && !route?.accountRevision) || (!route && !firstLessonFallback));
   const composedTopic = useMemo(() => formatStudyObjectClassroomTopic(selectedItems, topic), [selectedItems, topic]);
   const hasTopicInput = Boolean(composedTopic.trim());
-  const pendingObject = launch.pending?.body.currentObject;
-  const selectionChanged = Boolean(launch.pending && (pendingObject?.kind !== effectiveObject?.kind
+  const pendingObject = pending?.body.currentObject;
+  const selectionChanged = Boolean(pending && (pendingObject?.kind !== effectiveObject?.kind
     || pendingObject?.id !== effectiveObject?.id || pendingObject?.rev !== effectiveObject?.rev));
-  const canSubmit = !launch.busy && !blocked && hasTopicInput && !selectionChanged;
+  const retryCustom = !!pending && !direct && !selectionChanged && pending.body.topic === composedTopic.trim();
+  const matchesCourse = (key: string | undefined, title: string) =>
+    direct && attempt?.targetKey === key && pending?.body.topic === title.trim();
+  const canSubmit = !busy && !blocked && hasTopicInput && (!locked || retryCustom);
   const courseEntries = useMemo(() => {
     const activeByNorm = new Map<string, ClassroomRow>();
     for (const room of active) {
@@ -276,13 +290,14 @@ export function ClassroomStart({
   }
 
   async function launchTopic(nextTopic: string, nextMinutes?: string, targetKey?: string, includeContext = false) {
-    if (sending.current || launch.busy || blocked || (launch.pending && (!includeContext || selectionChanged))) return;
+    if (sending.current || busy || blocked) return;
     const clean = nextTopic.trim();
+    if (locked && !(includeContext ? retryCustom : matchesCourse(targetKey, clean))) return;
     if (!clean) return;
     sending.current = true;
     const chosenMinutes = nextMinutes ?? effectiveMinutes;
     const rationale = courseEntries.find(({ course }) => course.key === targetKey)?.course.rationale;
-    const operation: StartWrite = launch.pending ?? {
+    const operation: StartWrite = pending ?? {
       path: '/classrooms',
       body: {
         requestId: requestId(), topic: clean, ...(route ? { route } : {}), ...(rationale ? { rationale } : {}),
@@ -292,30 +307,29 @@ export function ClassroomStart({
           ? { studyMethodTemplateId: selectedTemplate.templateId, studyMethodTemplateVersion: selectedTemplate.version } : {}),
       },
     };
-    patchLaunch({ busy: true, error: '', targetKey, pending: includeContext ? operation : undefined });
     const controller = new AbortController();
-    startAbort.current = controller;
+    const request = attempt ?? { operation, targetKey, minutes: effectiveMinutes, rhythm: rhythmIntent };
+    setSubmission({ ...request, controller });
+    patchLaunch({ error: '', prepNotice: '' });
     try {
       const room = await api<Classroom>(operation.path, { method: 'POST', body: operation.body, signal: controller.signal });
-      if (activeSearch.current === null) return;
-      if (includeContext && activeSearch.current !== search) {
-        patchLaunch({ pending: undefined, prepNotice: '上一次提交已开课，可在进行中的课堂查看。' });
-        activeClassrooms.reload();
-      } else openRoom(room);
+      if (activeSearch.current !== search) {
+        setSubmission({ roomId: room.id });
+      } else {
+        setSubmission(undefined);
+        openRoom(room);
+      }
     } catch (failure) {
-      // 断线或停止等待不能证明宿主未建课，保留原请求号供显式重试。
-      if (includeContext && !rejected(failure)) {
-        activeClassrooms.reload();
+      // A lost response or stopped wait does not prove the classroom wasn't created.
+      const uncertain = failure instanceof ApiError && (failure.status === 408 || failure.code === 'effect_outcome_unknown');
+      if (!rejected(failure) || uncertain) {
+        setSubmission(request);
         return;
       }
-      const invalid = operation.body.currentObject && failure instanceof ApiError && [403, 404].includes(failure.status);
-      const error = invalid ? '请检查教学授权，或解除关联、重新选择材料后再开课。'
-        : formatLearnerError(failure, '还不能确认是否已开课，请稍后再试。');
-      patchLaunch({ pending: undefined, error: activeSearch.current === search ? error : '' });
+      setSubmission(undefined);
+      if (activeSearch.current === search) patchLaunch({ error: formatLearnerError(failure) });
     } finally {
-      startAbort.current = null;
       sending.current = false;
-      patchLaunch({ busy: false, targetKey: undefined });
     }
   }
 
@@ -357,6 +371,11 @@ export function ClassroomStart({
     }
   }
 
+  const completedId = submission && 'roomId' in submission ? submission.roomId : undefined;
+  useEffect(() => {
+    if (completedId || (pending && !busy)) activeClassrooms.reload();
+  }, [completedId, pending, busy, activeClassrooms.reload]);
+
   const deepLinkBanner = sessionParam
     ? (sessionLinkState === 'loading'
       ? { loading: '正在打开这次课堂记录…' }
@@ -378,14 +397,31 @@ export function ClassroomStart({
     );
   }
 
-  const locked = Boolean(launch.pending);
   const allLoaded = [activeClassrooms, todayPlan, reviewQueue].every(r => r.data !== undefined || Boolean(r.error));
   const emptyShelf = allLoaded && active.length === 0 && courseEntries.length === 0;
   const launchProgressBar = (
     <div className="classroom-prep-progress" role="status">
       <LoadingIndicator inline label="教研团正在准备这节课的讲义…" />
-      <Button type="button" variant="text" size="sm" onClick={() => startAbort.current?.abort()}>停止等待</Button>
+      <Button type="button" variant="text" size="sm" onClick={() => attempt?.controller?.abort()}>停止等待</Button>
     </div>
+  );
+
+  const receipt = completedId ? (
+    <Banner tone="sage" action={<Button type="button" variant="text" size="sm" onClick={() => setSubmission(undefined)}>知道了</Button>}>
+      上一次提交已开课。
+      <Button type="button" variant="text" size="sm" onClick={() => {
+        setSubmission(undefined);
+        navigateSpa(roomPath(completedId), onNavigate);
+      }}>进入课堂</Button>
+    </Banner>
+  ) : pending && !busy && (
+    <Banner tone="amber" action={
+      <Button type="button" variant="text" size="sm" onClick={() => setSubmission(undefined)}>已核对，放弃重试</Button>
+    }>
+      上次开课结果未知，请先核对进行中的课堂。
+      {direct ? '如需重试，请使用原推荐微课。' : selectionChanged ? '随课材料已变更，回到原选择才能重试。'
+        : retryCustom ? '重试会沿用原请求。' : '当前草稿与原提交不同，无法重试。'}
+    </Banner>
   );
 
   return (
@@ -405,12 +441,8 @@ export function ClassroomStart({
         </Banner>
       )}
       {!customOpen && launch.error && <Banner tone="danger">{launch.error}</Banner>}
-      {!customOpen && locked && !launch.busy && (
-        <Banner tone="amber" action={<Button variant="text" size="sm" onClick={() => setCustomOpen(true)}>查看提交</Button>}>
-          上次临时约课结果未知，请核对进行中的课堂。
-        </Banner>
-      )}
-      {!customOpen && launch.busy && <SurfaceCard tone="low" pad="compact">{launchProgressBar}</SurfaceCard>}
+      {!customOpen && receipt}
+      {!customOpen && busy && <SurfaceCard tone="low" pad="compact">{launchProgressBar}</SurfaceCard>}
 
       <section className="classroom-shelf" aria-label="进行中的课堂">
         <div className="classroom-section-head">
@@ -487,7 +519,8 @@ export function ClassroomStart({
           {filteredCourses.length > 0 ? (
             <div className="classroom-course-grid">
               {filteredCourses.map(({ course, localPrep, roomId, state }) => {
-                const launchingThis = launch.busy && launch.targetKey === course.key;
+                const matching = matchesCourse(course.key, course.title);
+                const launchingThis = busy && matching;
                 const preppingThis = localPrep?.status === 'prepping' || localPrep?.status === 'queued';
                 return (
                   <ShelfCard
@@ -512,12 +545,12 @@ export function ClassroomStart({
                       <RoomOpenActions id={roomId} topic={course.title} draft={state === 'draft'} onNavigate={onNavigate} />
                     ) : <>
                       <Button type="button" variant="filled" size="sm" loading={launchingThis}
-                        disabled={launch.busy || locked || blocked}
+                        disabled={busy || (locked && !matching) || blocked}
                         onClick={() => void launchTopic(course.title, course.minutes, course.key, false)}>
-                        {launchingThis ? '正在开课…' : '直接上课'}
+                        {launchingThis ? '正在开课…' : matching ? '重试开课' : '直接上课'}
                       </Button>
                       <Button type="button" variant="tonal" size="sm" loading={localPrep?.status === 'prepping'}
-                        disabled={preppingThis || launch.busy} onClick={() => void prepCourse(course)}>
+                        disabled={preppingThis || locked} onClick={() => void prepCourse(course)}>
                         {localPrep?.status === 'queued' ? '后台备课中…' : '先后台备讲义'}
                       </Button>
                     </>}
@@ -564,7 +597,7 @@ export function ClassroomStart({
         </section>
       )}
 
-      <ModalDialog open={customOpen} onClose={() => !launch.busy && setCustomOpen(false)}
+      <ModalDialog open={customOpen} onClose={() => !busy && setCustomOpen(false)}
         title="临时约课" subtitle="写下想学的内容，轻触选好节奏与时长即可开课" className="classroom-custom-dialog">
         <form className="classroom-modal-form" onSubmit={(e: FormEvent) => {
           e.preventDefault();
@@ -572,11 +605,11 @@ export function ClassroomStart({
         }}>
           {currentObject && (
             <Banner tone="sage" action={<Button variant="text" size="sm" href="/classroom" onNavigate={onNavigate}>解除关联</Button>}>
-              随课材料：{recordLabel(currentObject)}
+              随课材料：{recordLabel(currentObject)}。材料不可用时，可解除关联或重选。
             </Banner>
           )}
           {selectedItems.length > 0 && (
-            <StudyObjectChips items={selectedItems} disabled={locked || launch.busy}
+            <StudyObjectChips items={selectedItems} disabled={locked}
               onRemove={item => setSelectedItems(prev => prev.filter(p => studyObjectKey(p) !== studyObjectKey(item)))} />
           )}
           <textarea
@@ -594,7 +627,7 @@ export function ClassroomStart({
           />
           <div className="classroom-modal-tools">
             <StudyObjectPickerTrigger selected={selectedItems} onChange={setSelectedItems} label="选学习项"
-              title="选择要加入本节课的学习项" confirmLabel="加入本课" disabled={locked || launch.busy} />
+              title="选择要加入本节课的学习项" confirmLabel="加入本课" disabled={locked} />
             {!locked && <Dictation compact append={spoken => setTopic(prev => (prev + spoken).slice(0, 300))} />}
           </div>
           <div className="classroom-modal-presets">
@@ -609,25 +642,16 @@ export function ClassroomStart({
           </div>
           <p className="classroom-inline-hint">个性学法微调直接对同伴说一句即可生效，并支持随时撤回。</p>
           {launch.error && <Banner tone="danger">{launch.error}</Banner>}
-          {locked && !launch.busy && (
-            <Banner tone="amber" action={
-              <Button type="button" variant="text" size="sm" onClick={() => patchLaunch({ pending: undefined })}>
-                已核对，放弃重试
-              </Button>
-            }>
-              上次开课结果未知，请先核对进行中的课堂。
-              {selectionChanged ? '随课材料已变更，回到原选择才能重试。' : '重试会沿用原请求。'}
-            </Banner>
-          )}
-          {launch.busy && launchProgressBar}
+          {receipt}
+          {busy && launchProgressBar}
           {launch.prepNotice && <Banner tone="sage">{launch.prepNotice}</Banner>}
           <div className="classroom-modal-foot">
-            {hasTopicInput && !launch.busy && !locked && (
+            {hasTopicInput && !busy && !locked && (
               <Button type="button" variant="tonal" size="sm" loading={launch.preppingBg} disabled={launch.preppingBg}
                 onClick={() => void prepModal()}>先后台备讲义</Button>
             )}
-            <Button type="submit" variant="filled" size="sm" loading={launch.busy} disabled={!canSubmit}>
-              {launch.busy ? '正在开课…' : locked ? '重试开课' : '开始上课'}
+            <Button type="submit" variant="filled" size="sm" loading={busy} disabled={!canSubmit}>
+              {busy ? '正在开课…' : pending && !direct ? '重试开课' : '开始上课'}
             </Button>
           </div>
         </form>
