@@ -4,13 +4,12 @@ import type {
   MemorizeStoppingSignal, Occurrence, Overview, SessionCard,
 } from './api';
 
-export type EffectiveMode = 'recognize' | 'cloze' | 'shadow' | 'transfer' | 'recall';
 export type CardProgress = {
   readonly outcome?: MemorizeOutcome;
   readonly hintUsed: boolean;
   readonly requeued: boolean;
   readonly pendingId?: string;
-  readonly pending?: { readonly outcome: MemorizeOutcome; readonly latencyMs: number };
+  readonly pending?: { readonly outcome: MemorizeOutcome; readonly latencyMs: number; readonly taskMode?: SessionCard['mode'] };
 };
 export type SessionAttemptTelemetry = { readonly correct: boolean; readonly latencyMs: number };
 type SessionBase = {
@@ -123,13 +122,21 @@ export function deterministicShuffle<T>(items: readonly T[], key: string): T[] {
   return items.map((item, at) => ({ item, order: (seed + at * 2654435761) >>> 0 })).sort((a, b) => a.order - b.order).map(e => e.item);
 }
 
-export function effectiveMode(card: SessionCard): EffectiveMode {
-  if (card.mode === 'recall' || isQaMemorizeCard(card) || (card.origin === 'imported' && (card.kind === 'formula' || card.kind === 'fact'))) return 'recall';
-  const fallback = card.example || card.cloze ? 'cloze' : 'recognize';
-  if ((card.mode === 'shadow' && !card.audioKey) || (card.mode === 'transfer' && !card.backtrace?.length)) return fallback;
-  if (card.mode === 'cloze' && !card.example && !card.cloze) return 'recognize';
-  if (card.mode === 'recognize' && !(card.distractors && card.distractors.length >= 3)) return fallback;
-  return card.mode;
+type SessionTask =
+  | { readonly mode: 'recall' | 'recognize' | 'shadow'; readonly cloze?: never }
+  | { readonly mode: 'cloze' | 'transfer' | 'shadow'; readonly cloze: Cloze };
+
+export function resolveTask(card: SessionCard): SessionTask {
+  const recall = { mode: 'recall' } as const;
+  if (card.mode === 'recall' || isQaMemorizeCard(card) || (card.origin === 'imported' && (card.kind === 'formula' || card.kind === 'fact'))) return recall;
+  const shadow = card.mode === 'shadow' && card.audioKey;
+  if ((card.mode === 'recognize' || shadow) && (card.distractors?.length ?? 0) >= 3) {
+    return { mode: shadow ? 'shadow' : 'recognize' };
+  }
+  const cloze = resolveCloze(card);
+  if (!cloze) return recall;
+  const mode = shadow ? 'shadow' : card.mode === 'transfer' && card.backtrace?.length ? 'transfer' : 'cloze';
+  return { mode, cloze };
 }
 
 export function canRequeue(cards: readonly SessionCard[], progress: ReadonlyMap<string, CardProgress>, index: number) {
@@ -157,24 +164,45 @@ export function markHint(progress: ReadonlyMap<string, CardProgress>, card: Sess
   return new Map(progress).set(card.key, { ...(prior?.outcome ? { outcome: prior.outcome } : {}), hintUsed: true, requeued: prior?.requeued ?? false });
 }
 
-export function clozeChunks(card: SessionCard): readonly string[] {
-  const pool: string[] = [card.cloze?.target ?? card.head];
-  for (const word of (card.example ?? '').replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/)) {
-    if (word.length > 2 && !pool.some(i => i.toLowerCase() === word.toLowerCase()) && pool.length < 4) pool.push(word);
+export type Cloze = { readonly target: string; readonly segments: readonly { readonly blank: boolean; readonly text: string }[] };
+
+export function resolveCloze(card: Pick<SessionCard, 'head' | 'cloze' | 'example'>): Cloze | undefined {
+  const target = (card.cloze?.target ?? card.head).trim();
+  const segments = clozeSegments(card.example ?? '', target);
+  if (!segments.some(s => s.blank) || !segments.some(s => !s.blank && /[\p{L}\p{N}]/u.test(s.text))) return;
+  return { target, segments };
+}
+
+export function clozeChunks(card: SessionCard, { target, segments }: Cloze): readonly string[] {
+  const pool = [target];
+  const visible = segments.filter(s => !s.blank).map(s => s.text).join(' ');
+  for (const word of visible.match(/[\p{L}\p{N}]+/gu) ?? []) {
+    if (pool.length === 4) break;
+    if (word.length > 2 && !pool.some(i => clozeMatches(i, word))) pool.push(word);
   }
   for (const item of card.lang === 'zh' ? ['之', '其', '而', '以'] : ['the', 'of', 'into', 'quite']) {
-    if (pool.length < 4 && !pool.includes(item)) pool.push(item);
+    if (pool.length < 4 && !pool.some(i => clozeMatches(i, item))) pool.push(item);
   }
   return deterministicShuffle(pool, card.key);
 }
 
-export function clozeSegments(card: SessionCard): readonly { readonly blank: boolean; readonly text: string }[] {
-  const example = card.example ?? '';
-  const target = card.cloze?.target ?? card.head;
-  if (!example) return [{ blank: true, text: target }];
-  const at = card.lang === 'zh' ? example.indexOf(target) : example.toLowerCase().indexOf(target.toLowerCase());
-  if (at < 0) return [{ blank: false, text: example }];
-  return [{ blank: false, text: example.slice(0, at) }, { blank: true, text: example.slice(at, at + target.length) }, { blank: false, text: example.slice(at + target.length) }].filter(s => s.text !== '');
+// 汉字之间无需空格。其余词边界排除相邻字母、组合标记、数字和下划线。
+function clozeSegments(example: string, target: string) {
+  if (!/[\p{L}\p{N}]/u.test(target)) return [{ blank: false, text: example }];
+  const word = String.raw`(?!\p{Script=Han})[\p{L}\p{M}\p{N}_]`;
+  const left = /^\p{Script=Han}/u.test(target) ? '' : `(?<!${word})`;
+  const right = /\p{Script=Han}$/u.test(target) ? '' : `(?!${word})`;
+  const literal = target.split(/\s+/).map(escapeRe).join('\\s+');
+  const pattern = new RegExp(`${left}${literal}${right}`, 'giu');
+  const segments = [];
+  let start = 0;
+  for (const match of example.matchAll(pattern)) {
+    if (match.index > start) segments.push({ blank: false, text: example.slice(start, match.index) });
+    segments.push({ blank: true, text: match[0] });
+    start = match.index + match[0].length;
+  }
+  if (start < example.length) segments.push({ blank: false, text: example.slice(start) });
+  return segments;
 }
 
 export function summarizeSessionProgress(
@@ -219,8 +247,8 @@ export function maskRecognitionGloss(card: Pick<SessionCard, 'head' | 'gloss' | 
 }
 
 export const normalizeAnswer = (value: string) => value.trim().toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
-export const clozeMatches = (card: SessionCard, input: string) => normalizeAnswer(input) === normalizeAnswer(card.cloze?.target ?? card.head);
-export const maskedRecognitionExample = (card: SessionCard) => { const { cloze: _c, ...rest } = card; return clozeSegments(rest); };
+export const clozeMatches = (target: string, input: string) => normalizeAnswer(input) === normalizeAnswer(target);
+export const maskedRecognitionExample = (card: SessionCard) => clozeSegments(card.example ?? '', card.head.trim());
 
 const CARD_KIND_LABEL: Record<MemorizeCardKind, { readonly text: string; readonly tone: 'neutral' | 'amber' | 'accent' }> = {
   vocab: { text: '词汇', tone: 'neutral' }, formula: { text: '公式', tone: 'accent' }, concept_pair: { text: '易混对', tone: 'amber' }, fact: { text: '要点', tone: 'neutral' },
@@ -293,6 +321,28 @@ export function deserializeSessionSnapshot(raw: unknown): DeserializedSession | 
     ...(obj.stoppingSignal ? { stoppingSignal: obj.stoppingSignal } : {}),
     recentAttempts: Array.isArray(obj.recentAttempts) ? obj.recentAttempts : [],
   };
+}
+
+// 旧版只遮首个子串。只有同一空位的首答可以继续，不能把旧题的判定交给翻卡或另一道填空。
+function samePendingTask(card: SessionCard, pending: NonNullable<CardProgress['pending']>) {
+  const { mode, cloze } = resolveTask(card);
+  if (pending.taskMode !== undefined) return pending.taskMode === mode;
+  if (!cloze) return mode !== 'recall';
+  const example = card.example ?? '';
+  const target = card.cloze?.target ?? card.head;
+  const at = card.lang === 'zh' ? example.indexOf(target) : example.toLowerCase().indexOf(target.toLowerCase());
+  const blanks = cloze.segments.filter(s => s.blank);
+  return blanks.length === 1 && blanks[0]!.text.length === target.length
+    && at === (cloze.segments[0]!.blank ? 0 : cloze.segments[0]!.text.length);
+}
+
+export function reconcilePendingTask(saved: DeserializedSession): DeserializedSession {
+  const card = saved.cards[saved.index];
+  if (!card) return saved;
+  const entry = saved.progress.get(card.key);
+  if (!entry?.pending || samePendingTask(card, entry.pending)) return saved;
+  const { pending, pendingId, ...prior } = entry;
+  return { ...saved, progress: new Map(saved.progress).set(card.key, prior) };
 }
 
 // 排程统计会随作答更新，不参与题面比较。保留选项及顺序，跟读后的小检查也依赖这些选项。
