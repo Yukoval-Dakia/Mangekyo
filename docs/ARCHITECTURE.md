@@ -340,7 +340,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 练习读取授权 | `runtime/host/classroom-workbook/workbook-teaching.ts` | 复用 `activity.setWorkspaceTeaching` 同事务切换试卷和当前作答，独立于送评及后台教研 | 禁止随交卷默许 |
 | 卷面回看 | `surfaces/web/src/workbook-v2/{ReadingWorkspace,paper-overlay,paper-overlay-review,exam-postmortem}.tsx` | 卷面锚点、过程证据与批注 | |
 | 复盘选择 | `surfaces/web/src/presentation/mkx/Interaction.tsx` | 歧义澄清、尾题归因用 MKX 单选 | 只更新原卷复盘 |
-| 课堂打印 | `surfaces/web/src/classroom-print.tsx` | 打印卷面 | |
+| 课堂打印 | `surfaces/web/src/{classroom-print.tsx,ui/useLiveResource.ts,workbook-v2/PdfExportReturnControls.tsx}` | 课堂打印单独启用逐次授权核验，复核前移除卷面并中止在途 PDF，当前课堂与会话匹配后恢复 | 禁止用待核验快照打印或下载 |
 | 母题 | `modules/content/views/question-part-material.ts` | 母题依据按修订与授权代次匹配 | |
 | 学科判分 | `modules/content/views/{question-evaluators,question-topology,code-sandbox-contract}.ts` | 有效数字分轨、拓扑与电路等价 | 禁止各题型复制判分器 |
 | 组合判分 | `modules/content/views/{composable-grading,assessment-budget,set-order-relation}.ts` | `×10^`、断句与 `maxBreaks` | |

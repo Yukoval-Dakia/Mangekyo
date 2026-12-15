@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
-import { subscribeDeletionWatermark } from '../deletion-watermark';
+import { flushSync } from 'react-dom';
+import { subscribeDeletionWatermark, subscribeMaterialAccess } from '../deletion-watermark';
 
 const swrCache = new Map<string, unknown>();
 
@@ -19,6 +20,8 @@ export interface UseLiveResourceOptions<T> {
   watchDeletionWatermark?: boolean | undefined;
   broadcastChannel?: string | undefined;
   keepStaleOnError?: boolean | undefined;
+  /** Revoke the current view before each access check, including silent polls. Never reuse SWR data. */
+  requireFreshAccess?: boolean;
   subscribe?: ((reload: (force?: boolean, silent?: boolean) => void) => (() => void) | void) | undefined;
 }
 
@@ -36,7 +39,7 @@ export function useLiveResource<T>(options: UseLiveResourceOptions<T>): LiveReso
     path,
     fetcher,
     enabled = true,
-    cacheKey,
+    requireFreshAccess = false,
     pollIntervalMs = 0,
     pollWhen,
     onSyncStart,
@@ -46,6 +49,7 @@ export function useLiveResource<T>(options: UseLiveResourceOptions<T>): LiveReso
     keepStaleOnError = true,
     subscribe,
   } = options;
+  const cacheKey = requireFreshAccess ? undefined : options.cacheKey;
   const active = enabled && (Boolean(fetcher) || Boolean(path));
   const [data, setData] = useState<T | undefined>(() => (cacheKey ? (swrCache.get(cacheKey) as T | undefined) : undefined));
   const [loading, setLoading] = useState(() => active && !(cacheKey && swrCache.has(cacheKey)));
@@ -63,9 +67,15 @@ export function useLiveResource<T>(options: UseLiveResourceOptions<T>): LiveReso
       refs.current.ctrl?.abort();
       const ctrl = new AbortController();
       refs.current.ctrl = ctrl;
-      if (silent || refs.current.data !== undefined) setRefreshing(true);
-      else setLoading(true);
-      if (!silent) setError(null);
+      if (requireFreshAccess) {
+        setData(undefined);
+        setError(null);
+        setLoading(true);
+      } else {
+        if (silent || refs.current.data !== undefined) setRefreshing(true);
+        else setLoading(true);
+        if (!silent) setError(null);
+      }
       const req = refs.current.fetcher ? refs.current.fetcher(ctrl.signal, { force }) : api<T>(path!, { signal: ctrl.signal });
       req
         .then(res => {
@@ -76,7 +86,7 @@ export function useLiveResource<T>(options: UseLiveResourceOptions<T>): LiveReso
         })
         .catch(err => {
           if (ctrl.signal.aborted) return;
-          if (!(silent && keepStaleOnError && refs.current.data !== undefined))
+          if (requireFreshAccess || !(silent && keepStaleOnError && refs.current.data !== undefined))
             setError(err instanceof Error ? err : new Error(String(err)));
         })
         .finally(() => {
@@ -85,8 +95,14 @@ export function useLiveResource<T>(options: UseLiveResourceOptions<T>): LiveReso
           setRefreshing(false);
         });
     },
-    [active, path, cacheKey, keepStaleOnError],
+    [active, path, cacheKey, keepStaleOnError, requireFreshAccess],
   );
+
+  // A native print can start in the same event as a foreground/access notification.
+  const refresh = useCallback(() => {
+    if (requireFreshAccess) flushSync(() => run(false, true));
+    else run(false, true);
+  }, [requireFreshAccess, run]);
 
   const requestedInterval = typeof pollIntervalMs === 'function' ? pollIntervalMs(data) : pollIntervalMs;
   const interval = active && Number.isFinite(requestedInterval) ? Math.max(0, requestedInterval) : 0;
@@ -108,7 +124,9 @@ export function useLiveResource<T>(options: UseLiveResourceOptions<T>): LiveReso
     run(false, cached !== undefined);
 
     const cleanups: (() => void)[] = [() => refs.current.ctrl?.abort()];
-    if (refreshOnFocus || pollingConfigured) {
+    if (requireFreshAccess) {
+      cleanups.push(subscribeMaterialAccess(refresh));
+    } else if (refreshOnFocus || pollingConfigured) {
       const onVis = () => {
         if (document.hidden) return;
         refs.current.onSyncStart?.();
@@ -152,7 +170,8 @@ export function useLiveResource<T>(options: UseLiveResourceOptions<T>): LiveReso
     return () => {
       for (const fn of cleanups) fn();
     };
-  }, [active, path, cacheKey, refreshOnFocus, pollingConfigured, broadcastChannel, watchDeletionWatermark, subscribe, run]);
+  }, [active, path, cacheKey, refreshOnFocus, pollingConfigured, broadcastChannel, watchDeletionWatermark, subscribe, run,
+    requireFreshAccess, refresh]);
 
   useEffect(() => {
     if (!active || interval <= 0) return;
@@ -161,7 +180,7 @@ export function useLiveResource<T>(options: UseLiveResourceOptions<T>): LiveReso
     const schedule = (ms: number) => {
       timer = window.setTimeout(() => {
         if (stopped) return;
-        if (!document.hidden && (refs.current.pollWhen?.(refs.current.data) ?? true)) run(false, true);
+        if (!document.hidden && (refs.current.pollWhen?.(refs.current.data) ?? true)) refresh();
         const next = intervalRef.current;
         if (!stopped && next > 0) schedule(next);
       }, ms);
@@ -171,7 +190,7 @@ export function useLiveResource<T>(options: UseLiveResourceOptions<T>): LiveReso
       stopped = true;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [active, interval, run]);
+  }, [active, interval, refresh]);
 
   const replace = useCallback(
     (value: T) => {
