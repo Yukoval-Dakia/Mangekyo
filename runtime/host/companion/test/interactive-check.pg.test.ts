@@ -146,6 +146,12 @@ async function openInteraction(db: Db, ask: (
     return started.body.id;
   };
   const respond = (id: string, input: object) => api('POST', '/api/interactions/' + id + '/respond', input);
+  async function session(id: string) {
+    const { status, body } = await studioJsonApi<Awaited<ReturnType<typeof getSession>>>(origin)('GET', '/api/sessions/' + id);
+    expect(status).toBe(200);
+    return body;
+  }
+  const receipts = async (id: string) => (await session(id)).interactionReceipts;
   async function dispose() {
     vi.useRealTimers();
     mock.mockRestore();
@@ -153,7 +159,7 @@ async function openInteraction(db: Db, ask: (
     await close();
     config.close();
   }
-  return { activity, api, origin, results, canAsk, runWorker, start, respond, route, config, [Symbol.asyncDispose]: dispose };
+  return { activity, api, origin, results, canAsk, runWorker, start, respond, route, config, session, receipts, [Symbol.asyncDispose]: dispose };
 }
 
 for (const scope of ['complete', 'partial', 'unsupported']) {
@@ -169,7 +175,7 @@ for (const scope of ['complete', 'partial', 'unsupported']) {
       if (scope === 'unsupported') return tail;
       return input.includes(quote) ? reply : undefined;
     }, true, true);
-    const { activity, api, route, runWorker, origin } = interaction;
+    const { activity, api, route, runWorker, session } = interaction;
     const { send } = studioTestCommands(db, [activity], 'man457', 'storage', { hooks: createStudioCommandHooks() });
     await send('activity.organizerCreateNote', 'create', { id, title, markdown, materialId: null });
     const ask = (rev: number) => api('POST', '/api/sessions', {
@@ -181,10 +187,7 @@ for (const scope of ['complete', 'partial', 'unsupported']) {
     const start = await ask(2);
     expect(start.status).toBe(202);
     await runWorker();
-    const reload = async () => (await studioJsonApi<Awaited<ReturnType<typeof getSession>>>(origin)(
-      'GET', '/api/sessions/' + start.body.id,
-    )).body;
-    const turn = (await reload()).turns[0]!;
+    const turn = (await session(start.body.id)).turns[0]!;
     expect(turn).toMatchObject({
       reads: [{ id, rev: 2, truncated: partial }],
       workspaceBasis: [{ id, rev: 2, mode: 'pinned', type: 'activity.organizerNote' }],
@@ -196,7 +199,7 @@ for (const scope of ['complete', 'partial', 'unsupported']) {
     if (scope === 'unsupported') expect(turn.message).not.toContain(tail);
     else expect(turn.message).toContain(reply);
     await send('activity.setWorkspaceTeaching', 'revoke', { id, expectedRev: 2, enabled: false });
-    expect(JSON.stringify(await reload())).not.toContain(quote);
+    expect(JSON.stringify(await session(start.body.id))).not.toContain(quote);
   });
 }
 
@@ -305,7 +308,7 @@ studioPgTest('MAN-372 a withdrawn workbook basis ends the turn without replaying
   const { activity, api, origin, runWorker, start, respond, canAsk, route } = interaction;
   const { send } = studioTestCommands(db, [activity], 'man372', 'storage', { hooks: createStudioCommandHooks() });
   const id = await start('first-372'), path = '/api/sessions/' + id;
-  const reload = async () => (await studioJsonApi<Awaited<ReturnType<typeof getSession>>>(origin)('GET', path)).body;
+  const reload = () => interaction.session(id);
   const paperId = stableId('man372-paper'), attemptId = stableId('man372-attempt');
   const question = { id: 'q1', kind: 'numeric', prompt: '试卷计算题', answer: 4, tolerance: 0, unit: null, explanation: null };
   await send('activity.saveWorkbookPaper', 'paper', { id: paperId, data: {
@@ -403,13 +406,8 @@ studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on
   });
   const second = await readPrompt(origin, turn);
   expect(second).not.toBe(first);
-  const reload = async () => {
-    const { status, body } = await studioJsonApi<Awaited<ReturnType<typeof getSession>>>(origin)('GET', '/api/sessions/' + turn);
-    expect(status).toBe(200);
-    return body.interactionReceipts;
-  };
   const submitted = { turnId: turn, checkId: first, promptSummary: prompt.fallback, state: 'submitted', answers: ['四'] };
-  expect(await reload()).toEqual([submitted]);
+  expect(await interaction.receipts(turn)).toEqual([submitted]);
   expect((await respond(second, { skipped: true })).status).toBe(202);
   await runWorker();
   expect(JSON.parse(results.get('ask-1')!)).toMatchObject({
@@ -419,7 +417,7 @@ studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on
   expect(await store.status(turn)).toBe('completed');
   expect((await getSession(db, turn)).status).toBe('ready');
   const skipped = { ...submitted, checkId: second, state: 'skipped', answers: [] };
-  expect(await reload()).toEqual([submitted, skipped]);
+  expect(await interaction.receipts(turn)).toEqual([submitted, skipped]);
   const checks = await db.query(`SELECT r.data->>'outcome' AS outcome, r.data->>'evidenceTier' AS tier
     FROM facts f JOIN fact_revs r ON r.fact_id=f.id WHERE f.type='activity.interactiveCheck' ORDER BY r.tick`);
   expect(checks.rows).toEqual([{ outcome: 'correct', tier: 'assisted' }, { outcome: 'skipped', tier: 'assisted' }]);
@@ -447,11 +445,11 @@ studioPgTest('MAN-299 resumes the same tool calls, caps prompts, and abandons on
   expect((await respond(pending, { answers })).status).toBe(409);
   expect((await getSession(db, other)).interactionReceipts).toBeUndefined();
   await mutateFactAccess(db, first, { purpose: ['storage'] });
-  expect(await reload()).toEqual([skipped]);
+  expect(await interaction.receipts(turn)).toEqual([skipped]);
   await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
     await tx.insert('tombstones', { learner_id: studioLearner, id: second, kind: 'fact', generation: tick });
   }));
-  expect(await reload()).toBeUndefined();
+  expect(await interaction.receipts(turn)).toBeUndefined();
   await send('activity.setWorkspaceTeaching', 'revoke-turn', { id: cold, expectedRev: 1, enabled: false });
   expect((await getSession(db, cold)).interactionReceipts).toBeUndefined();
 }, { timeout: 20000 });
@@ -666,7 +664,7 @@ studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径
   const continuation = '接下来核对你的作图。';
   await using interaction = await openInteraction(db, round =>
     round === 0 ? { promptMkx: controls, slots: [{ slotId: 's', fields }], intent: 'micro_check' } : continuation);
-  const { activity, origin, start, respond, runWorker, results } = interaction;
+  const { activity, start, respond, runWorker, results } = interaction;
   const turn = await start('genui-probe');
   const mounted = await studioHost(db).snapshot(tx => currentPrompt(tx, turn));
   expect(mounted, JSON.stringify([...results])).toBeDefined();
@@ -677,9 +675,7 @@ studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径
   expect(receipt).toMatchObject({ ok: true, answers: rows, outcome: 'unknown' });
   expect(await createAgentCheckpointStore(db, studioLearner, turn).status(turn)).toBe('completed');
   expect((await getSession(db, turn)).turns.at(-1)?.message).toBe(continuation);
-  const reload = async () => (await studioJsonApi<Awaited<ReturnType<typeof getSession>>>(origin)(
-    'GET', '/api/sessions/' + turn)).body.interactionReceipts;
-  const history = await reload();
+  const history = await interaction.receipts(turn);
   expect(history).toHaveLength(1);
   expect(history![0]).toMatchObject({
     checkId: mounted!.checkId, promptSummary: task, state: 'submitted',
@@ -700,7 +696,7 @@ studioPgTest('MAN-362 同一 Agent 收到九类控件的原始作答和按路径
     await seedStudioFact(tx, tick, stableId('man376', 'hold'), 'companion.memoryHold',
       { target: mounted!.checkId, held: true }, ['storage']);
   }));
-  expect(await reload()).toEqual([{ turnId: turn, checkId, state: 'submitted', promptSummary: '旧题',
+  expect(await interaction.receipts(turn)).toEqual([{ turnId: turn, checkId, state: 'submitted', promptSummary: '旧题',
     answers: ['已选 2 项', '已排序 2 项'] }]);
   expect(receipt.readableAnswers).toMatchObject([
     { path: '/choice', selected: [{ id: 'b', text: '\\left(\\sym{base}{x^2}\\right)' }, { id: '1', text: '1' }] },

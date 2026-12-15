@@ -121,13 +121,13 @@ export function fitSelectedNote(
 }
 
 export function selectedNoteReply(
-  anchor: FirstTurnJitSlots['anchor'], reads: readonly { id: string; rev?: number; truncated?: boolean }[],
+  anchor: FirstTurnJitSlots['anchor'], reads: readonly { id: string; rev?: number; bodyComplete?: boolean }[],
   reply: string, cited: readonly string[],
 ) {
   const version = anchor?.version;
   if (!version || !anchor.noteRead || anchor.noteRead === 'complete') return reply;
   const opened = reads.find(read => read.id === version.ref && read.rev === version.rev);
-  if (opened?.truncated === false) return reply;
+  if (opened?.bodyComplete) return reply;
   if (!opened && anchor.noteRead === 'unopened')
     return '我还没能打开所选版本的正文，无法据此回答。请从笔记重新提问，让我先打开原文核对。';
   return cited.includes(version.ref)

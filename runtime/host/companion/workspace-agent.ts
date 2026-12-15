@@ -376,7 +376,10 @@ export async function reopenWorkspaceBasis(
 }
 
 export { workspaceInput, workspaceProofKey, type WorkspaceWitness };
-export type SeenWorkspaceItem = { id: string; title: string; text: string; workspace: true; rev?: number; truncated?: boolean };
+export type SeenWorkspaceItem = {
+  id: string; title: string; text: string; workspace: true;
+  rev?: number; truncated?: boolean; bodyComplete?: boolean;
+};
 
 const artifactTool = presentationTool(presentationCatalog.schema, presentationCatalog.bindings);
 const displayTool = toolDef('mount_artifact',
@@ -572,10 +575,15 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
   function rememberOpenedItem(name: string, item: ReadValue, ref: SourceRefV1 | undefined, byId: ReadonlyMap<string, WorkspaceWitness[]>) {
     if (typeof item.id !== 'string' || !byId.has(item.id)) return;
     const note = name === 'open_learning' && ref && isWholeNoteItem(item) && typeof item.content === 'string';
+    const content = String(item.content ?? JSON.stringify(item));
+    const text = content.slice(0, 3000).toWellFormed();
     opened.set(item.id, {
-      id: item.id, workspace: true, title: String(item.title ?? item.kind ?? '学习记录'),
-      text: String(item.content ?? JSON.stringify(item)).slice(0, 3000).toWellFormed(),
-      ...(note && { rev: ref.fact.rev, truncated: item.nextOffset !== undefined || String(item.content).length > 3000 }),
+      id: item.id, workspace: true, title: String(item.title ?? item.kind ?? '学习记录'), text,
+      // open_learning can deliver more than the history preview retains.
+      ...(note && {
+        rev: ref.fact.rev, bodyComplete: item.nextOffset === undefined,
+        truncated: item.nextOffset !== undefined || content.length > text.length,
+      }),
     });
     if (!ref) return;
     const w = byId.get(ref.fact.id)?.find(c => c.rev === ref.fact.rev && c.type === ref.fact.type);
