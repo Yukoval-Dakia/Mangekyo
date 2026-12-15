@@ -6,9 +6,9 @@ import { factId, learnerId, type Tick } from '../declarations/ids.ts';
 import type { Json } from '../declarations/types.ts';
 import { gatherSnapshot } from '../derivations/gather.ts';
 import { applyKernelSchema, kernelSchemaStatements, workerStorage } from '../schema.ts';
-import { redeliverRoutedWork } from './demand.ts';
+import { resumeBlockedWork } from './demand.ts';
 import { newUlid } from './identity.ts';
-import { acknowledgeStartedWork, cancelWork, finishWork, relayPending, requestWork, runEffect } from './index.ts';
+import { acknowledgeStartedWork, blockRoutedWork, cancelWork, finishWork, relayPending, requestWork, runEffect } from './index.ts';
 
 const learner = learnerId('01KFS4AAA00000000000000000');
 const legacyWorkSchema = async (db: Db) => {
@@ -131,7 +131,10 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
     const lane = { deriver: req.deriver };
     await relayPending(db, async (_, intent) => {
       expect(await acknowledgeStartedWork(db, intent, lane)).toEqual(routed);
-      await db.tx({ learner }, tx => redeliverRoutedWork(tx, routed, intent));
+      const original = { ...routed, executionRef: intent };
+      await blockRoutedWork(db, original, 'pending_check', 'retry');
+      expect(await db.tx({ learner }, tx => resumeBlockedWork(tx, original, 'pending_check'))).toBe(true);
+      expect(await blockRoutedWork(db, original, 'pending_check', 'late failure')).toBe(false);
       expect(await acknowledgeStartedWork(db, intent, lane)).toBeNull();
     }, lane);
     expect(await relayPending(db, async ref => { expect(ref).toEqual(routed); }, lane)).toBe(1);

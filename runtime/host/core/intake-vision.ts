@@ -435,6 +435,19 @@ export function openPaperReturnVision(
       slotType: paperVisionSlot, slotKey, deriver: paperVisionDeriver,
     }, JSON.stringify(scope), { reuseSlot: 'renewScope', pendingState: 'routed_pending' }));
 
+  const pendingVerification = 'paper_verification_pending';
+  async function resumeVerification(
+    tx: DbTransaction, job: Awaited<ReturnType<typeof visionWork>>, fingerprint: string,
+  ) {
+    if (job?.state !== 'blocked') return false;
+    const [slot] = await k.listSlotStates(tx, { slotTypes: [paperVisionSlot], slotKey: job.slotKey });
+    if (!k.isRecord(slot?.lastError) || slot.lastError.code !== pendingVerification) return false;
+    if (!job.executionRef || !k.isRecord(job.slotScopeKeys) || job.slotScopeKeys.fingerprint !== fingerprint) throw stale();
+    const ref = { learner: tx.learner, workId: job.id, generation: job.generation, executionRef: job.executionRef };
+    if (!await k.resumeBlockedWork(tx, ref, pendingVerification)) throw stale();
+    return true;
+  }
+
   async function queuePdf(tx: DbTransaction, request: DiagnosticRequest, generation: unknown, check: k.ExternalSourceCheck) {
     const basis = await openPdf(tx, request, check);
     if (basis.pdfReturn.diagnostic) return;
@@ -457,7 +470,7 @@ export function openPaperReturnVision(
     if (generation !== undefined) throw stale();
     const target = await resolveVision();
     const fingerprint = await pdfFingerprint(tx, basis, target);
-    await enqueue(tx, id, { pdf: request, fingerprint });
+    if (!await resumeVerification(tx, existing, fingerprint)) await enqueue(tx, id, { pdf: request, fingerprint });
     return { state: 'pending' as const, generation: (await visionWork(tx, id))!.generation };
   }
 
@@ -502,22 +515,25 @@ export function openPaperReturnVision(
     if (basis.printed.allowed.length && !basis.env.paperProcess?.length && existing?.state !== 'ready') {
       if (existing && (await k.readSlotStatus(tx, paperVisionSlot, id))?.lastError?.status === 'unknown')
         throw new RequestError(409, '上次卷面识别发送结果尚未确定，请先核对服务回执。');
-      await enqueue(tx, id, { fingerprint: basis.fingerprint });
+      if (!await resumeVerification(tx, existing, basis.fingerprint)) await enqueue(tx, id, { fingerprint: basis.fingerprint });
     }
     return basis.assignment;
   }
 
-  async function executePageVision(ref: k.WorkRef, terminal: boolean, signal?: AbortSignal) {
+  async function executePageVision(
+    workRef: k.WorkRef, terminal: boolean, signal?: AbortSignal, delivery?: { executionRef: string; attempt: number },
+  ) {
+    const ref = delivery ? { ...workRef, executionRef: delivery.executionRef } : workRef;
     if (ref.learner !== host.learner) return;
     const work = await k.readWork(db, ref);
     if (!work || work.slotType !== paperVisionSlot || work.deriver !== paperVisionDeriver) return;
     const id = k.factId(work.slotKey);
     const job = await host.snapshot(tx => visionWork(tx, id));
     if (!job || job.id !== ref.workId || job.generation !== ref.generation) return;
-    const intent = job.executionRef;
-    const redeliver = () => {
-      if (!intent) throw stale();
-      return host.lockedTx(tx => k.redeliverRoutedWork(tx, ref, intent));
+    const deferVerification = async (error: RequestError) => {
+      // Only the existing Temporal failure activity retries. Never start a workflow on each outage.
+      if ((delivery?.attempt ?? 3) < 3) throw error;
+      await k.blockRoutedWork(db, ref, pendingVerification, '已保存识别结果，暂时无法核对卷面依据，请稍后重试。');
     };
     if (k.isRecord(job.slotScopeKeys) && job.slotScopeKeys.pdf) {
       if (terminal) {
@@ -530,7 +546,7 @@ export function openPaperReturnVision(
         await executePdf(ref, id, job.slotScopeKeys, job.requestedTick, terminal, signal);
       } catch (error) {
         if (!terminal || signal?.aborted) throw error;
-        if (error instanceof RequestError && error.status === 503) return redeliver();
+        if (error instanceof RequestError && error.status === 503) return deferVerification(error);
         await k.failWork(db, ref);
       }
       return;
@@ -550,7 +566,8 @@ export function openPaperReturnVision(
     if (!config) return void await close();
     const verified = paperVisionRead(db, host.learner, async (tx, check) => {
       const row = await visionWork(tx, id);
-      if (row?.id !== ref.workId || row.generation !== ref.generation || row.state !== 'ready') throw stale();
+      if (row?.id !== ref.workId || row.generation !== ref.generation || row.state !== 'ready'
+        || (delivery && row.executionRef !== delivery.executionRef)) throw stale();
       const page = await pageBasis(tx, id, config, check);
       if (!k.isRecord(row.slotScopeKeys) || page.fingerprint !== row.slotScopeKeys.fingerprint || page.env.paperProcess?.length) {
         throw stale();
@@ -593,7 +610,7 @@ export function openPaperReturnVision(
         // The extractor can return no page even when the network reply was lost.
         if (!result && wasSent()) throw new Error('卷面识别未收到可验证的结果。');
         return (result ?? null) as k.Json;
-      }, authorize, { manifest, work: { ...ref, ownerSlot: work } });
+      }, authorize, { manifest, work: { ...workRef, ownerSlot: work } });
       if (effect.kind === 'unknown') {
         const attempt = await prior();
         if (attempt?.state === 'done' || attempt?.state === 'started') throw new Error('卷面识别发送结果尚未确定。');
@@ -615,7 +632,7 @@ export function openPaperReturnVision(
     } catch (error) {
       if (error instanceof RequestError && error.status === 503) {
         if (!terminal) throw error;
-        return redeliver();
+        return deferVerification(error);
       }
       if (error instanceof RequestError || k.isFactUnavailable(error) || error instanceof k.LifecycleError)
         return void await close(true);
