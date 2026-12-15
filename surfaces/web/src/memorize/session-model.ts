@@ -290,8 +290,8 @@ function recognitionDefinition(card: SessionCard) {
   return fallback;
 }
 
-// 遇到句末后的新句也保留边界，避免把上一句释义和下一句的主语并成一个分句。
-const clauseBreak = /([:：;；|]+| \/ |(?<=[.!?。！？])\s*(?=[A-Z]))/u;
+// 闭引号和右括号归前句，开引号和左括号归后句。去掉例句后原样拼回其余分段。
+const clauseBreak = /([:：;；|]+| \/ |(?<=[.!?。！？][\p{Pf}\p{Pe}"']{0,3})\s*(?=[\p{Pi}\p{Ps}"']{0,3}[a-zA-Z]))/u;
 const sentenceSubject = /^(?:i|we|you|he|she|it|they|this|that|these|those|there|who|what|when|where|why|how)\b/iu;
 
 // 这些语法线索只用来识别释义中的例句，不推断填空目标，也不接受词形替代作答。
@@ -300,11 +300,12 @@ const pastVerb = /\s(?:[a-z]{3,}ed|began|brought|came|did|found|gave|got|kept|kn
 
 function startsExample(clause: string) {
   if (!/\s+\w/u.test(clause)) return false;
-  if (/^(?:A|An|The)\s+\S+\s+(?!of\b|for\b)\w+\s+\w/u.test(clause)) return true;
   if (sentenceSubject.test(clause) && !/^[A-Z]{2}/u.test(clause)) return true;
   if (/^(?:do|does|did|can|could|will|would|is|are|was|were)\s/iu.test(clause)) return true;
-  // 译义中的首字母大写术语和缩写也会带句点，不能只靠大小写判断。
-  return finiteVerb.test(clause) || pastVerb.test(clause);
+  // 词典释义常用带定语的名词短语。冠词和定语从句里的动词都不能证明主句有谓语。
+  const [main = ''] = clause.split(/\s+(?:who|whose|which|that|where|when)\b/iu, 1);
+  const subject = main.replace(/\s[a-z]+ed\s+(?:for|to|by|with)\b/giu, ' ');
+  return finiteVerb.test(main) || pastVerb.test(subject);
 }
 
 // 同一分隔符既可能引出例句，也可能连接句内分句。保留分隔符，遇到句尾才移除整条例句。

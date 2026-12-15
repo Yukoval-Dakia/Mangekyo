@@ -36,8 +36,8 @@ it('MAN-484 按完整目标遮住每处答案，保留其余原文和实际词�
     const choice = resolveTask({ ...card, head, gloss, example: 'I run but ran.', distractors: ['a', 'b', 'c'] });
     expect(choice).toMatchObject({ mode: 'recognize', gloss: 'Only runes, Diffusion: ____, ____.', example: [] });
   }
-  const gloss = 'n. 缺乏 vitamin C 引起的疾病：Severe vitamin deficiency.';
-  expect(resolveTask({ ...card, head: 'scurvy', gloss: `The body took in vitamin C.；${gloss}`, distractors: ['a'] })).toMatchObject({ mode: 'recognize', gloss });
+  const gloss = 'n. 缺乏 vitamin C 引起的疾病：Severe vitamin deficiency.\nn. A disease that affects the gums.';
+  expect(resolveTask({ ...card, head: 'scurvy', gloss: `The body took in vitamin C.；${gloss} “He ran; she walked.”`, distractors: ['a'] })).toMatchObject({ mode: 'recognize', gloss });
   const explicit = { ...card, example: 'It took up glucose.', cloze: { target: 'took' } };
   const task = resolveTask({ ...explicit, distractors: ['go', 'eat', 'see'] });
   expect(task.mode).toBe('cloze');
