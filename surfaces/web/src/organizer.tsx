@@ -3,7 +3,8 @@ import { api, ApiError, requestId } from './api';
 import { Icon } from './icons';
 import MathText from './math-text';
 import { RefreshIcon } from './materials-v2/ProvenanceWidgets';
-import { keepDraft, openNoteDrafts, sameContent, type NoteDraft } from './organizer-drafts';
+import { observedDeletionWatermark, subscribeDeletionWatermark } from './deletion-watermark';
+import { keepDraft, noteDraftPrefix, openNoteDrafts, sameContent, type NoteDraft } from './organizer-drafts';
 import { Disclosure } from './research';
 import { citeToCompanionDrawer } from './shell/AppShell';
 import { Banner, DialogHost, EmptyState, StudyObjectChips, StudyObjectPickerTrigger, type StudyObjectItem } from './ui';
@@ -35,20 +36,44 @@ const STATUS_ERRORS: Record<number, string> = {
 const problemText = (error: unknown) => (error instanceof ApiError && STATUS_ERRORS[error.status]) || '操作暂时无法完成，请重试。';
 const MATERIAL_ONLY: readonly StudyObjectKind[] = ['material'];
 
-function NoteEditor({
-  note,
-  materials,
-  initialMaterialId,
-  onReload,
-  onCreated,
-}: {
+type EditorProps = {
   note: OrganizerNote | null;
   materials: readonly OrganizerMaterial[];
   initialMaterialId: string | null;
+  writes: Map<string, Promise<void>>;
   onReload: () => void;
-  onCreated: (id: string) => void;
-}) {
-  const draftKey = 'mangekyo:note-draft:' + (note?.id ?? initialMaterialId ?? 'new');
+  onSaved: (created: string | null, cleaned: boolean) => void;
+};
+
+// Wait for the last editor of this draft to settle before opening its storage.
+// Once opened, the editor keeps its identity even if the material list changes.
+function NoteSlot(props: EditorProps & { onDetach: () => void }) {
+  const { note, initialMaterialId, materials, writes, onDetach } = props;
+  const draftKey = noteDraftPrefix + (note?.id ?? initialMaterialId ?? 'new');
+  const [prior, setPrior] = useState(() => writes.get(draftKey));
+  const [opened, setOpened] = useState(false);
+  const ready = Boolean(note) || !initialMaterialId || materials.some(m => m.id === initialMaterialId);
+  useLayoutEffect(() => {
+    if (ready && !prior) setOpened(true);
+  }, [ready, prior]);
+  useEffect(() => {
+    if (prior) void prior.then(() => setPrior(undefined));
+  }, [prior]);
+  if (prior) return <p role="status">正在核对上次保存的结果…</p>;
+  if (!opened && !ready) {
+    return (
+      <section className="m3-card organizer-card">
+        <p role="status">尚未找到要关联的材料。可以等待材料加载，或先写一份独立笔记。</p>
+        <button type="button" className="tonal-button" onClick={onDetach}>写独立笔记</button>
+      </section>
+    );
+  }
+  return <NoteEditor {...props} draftKey={draftKey} />;
+}
+
+function NoteEditor({
+  note, materials, initialMaterialId, writes, draftKey, onReload, onSaved,
+}: EditorProps & { draftKey: string }) {
   const [storage] = useState(() => openNoteDrafts(draftKey));
   const saved = {
     title: note?.title ?? '', markdown: note?.markdown ?? '',
@@ -68,6 +93,11 @@ function NoteEditor({
   const busy = sending || saved.base < committedRev;
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [previewError, setPreviewError] = useState('');
+  function report(reason: string) {
+    setError(reason);
+    if (preview) setPreviewError(reason);
+  }
   const pending = useRef<{ payload: string; request: string } | null>(null);
   const writing = useRef(false);
   const mounted = useRef(false);
@@ -109,14 +139,21 @@ function NoteEditor({
   }
 
   async function write(version?: OrganizerNoteVersion) {
-    if (busy || writing.current || !storage.current()) return;
+    if (busy || writing.current) return;
+    if (!storage.current()) {
+      report('删除记录已变化或无法核实，请刷新后再操作。');
+      return;
+    }
     if (version && (version !== preview || note?.rev !== expectedRev)) return;
     const copies = version && dirty ? keepDraft(kept, draft) : kept;
     if (version && dirty && !storage.write({ active: null, kept: copies })) {
-      setError('无法在本标签页保留草稿，已停止恢复。请取消后继续编辑。');
+      report('无法在本标签页保留草稿，已停止恢复。请取消后继续编辑。');
       return;
     }
+    const completion = Promise.withResolvers<void>();
+    writes.set(draftKey, completion.promise);
     writing.current = true;
+    setPreviewError('');
     setSending(true);
     setMessage('');
     setError('');
@@ -128,10 +165,15 @@ function NoteEditor({
       const result = await api<SaveResult>('/organizer/notes', {
         method: 'POST', body: { ...payload, requestId: pending.current.request },
       });
-      if (!mounted.current || !storage.current()) return;
-      if (note && (result.id !== note.id || result.rev !== expectedRev + 1)) throw new Error();
+      if (!storage.current()) {
+        report('删除记录已变化或无法核实，请刷新核对保存结果。');
+        return;
+      }
+      if (!result.id || result.rev !== expectedRev + 1 || (note && result.id !== note.id)) throw new Error();
+      const cleaned = Boolean(version && dirty) || storage.write({ active: null, kept: copies });
+      onSaved(!note && mounted.current ? result.id : null, cleaned);
+      if (!mounted.current) return;
       pending.current = null;
-      if (!version || !dirty) storage.write({ active: null, kept: copies });
       setKept(copies);
       setActive(null);
       setPreview(null);
@@ -139,19 +181,21 @@ function NoteEditor({
       if (note) {
         setCommittedRev(result.rev);
         setMessage(version ? `已将历史 #${version.rev} 恢复为第 ${result.rev} 版。` : '已保存修改。');
-        onReload();
-      } else {
-        onCreated(result.id);
       }
     } catch (err) {
-      if (!mounted.current || !storage.current()) return;
+      if (!storage.current()) {
+        report('删除记录已变化或无法核实，请刷新核对保存结果。');
+        return;
+      }
       if (version && dirty && !storage.write({ active: draft, kept })) setKept(copies);
       if (err instanceof ApiError && err.status === 409) {
         setPreview(null);
         onReload();
       }
-      setError(problemText(err));
+      report(problemText(err));
     } finally {
+      writes.delete(draftKey);
+      completion.resolve();
       writing.current = false;
       setSending(false);
     }
@@ -165,7 +209,7 @@ function NoteEditor({
   const recovery = note && kept.length > 0 && (
     <details className="organizer-kept">
       <summary>找回保留的草稿（{kept.length}）</summary>
-      <p>仅保留在本标签页。找回后可继续编辑，不会自动保存到笔记。{dirty && '当前修改也会保留为草稿。'}</p>
+      <p>关闭标签页或永久删除任何记录后，旧草稿将失效。找回后可继续编辑，不会自动保存到笔记。{dirty && '当前修改也会保留为草稿。'}</p>
       {kept.map((item, index) => (
         <div key={index}>
           <strong>{item.title || '未命名草稿'}</strong>
@@ -191,7 +235,10 @@ function NoteEditor({
               </a>
             )}
             {v.rev < note.rev && (
-              <button className="text-button" type="button" disabled={busy} onClick={() => setPreview(v)}>
+              <button className="text-button" type="button" disabled={busy} onClick={() => {
+                setPreviewError('');
+                setPreview(v);
+              }}>
                 预览历史 #{v.rev}
               </button>
             )}
@@ -219,9 +266,9 @@ function NoteEditor({
             <p>{preview.source ? `关联材料：${preview.source.title}` : '独立笔记'}</p>
             <p className="organizer-plain">{preview.markdown}</p>
             <p>恢复后，以上标题、正文和关联材料将成为第 {note.rev + 1} 版，现有版本仍可查看。</p>
-            {dirty && <p>未保存的修改将留在本标签页，可从「找回保留的草稿」继续编辑。关闭标签页后会丢失。</p>}
+            {dirty && <p>未保存的修改将留在本标签页，可从「找回保留的草稿」继续编辑。关闭标签页或永久删除任何记录后，旧草稿将失效。</p>}
             {expectedRev !== note.rev && <Banner tone="sage">笔记已有更新，请返回编辑页核对后再恢复。</Banner>}
-            {error && <Banner tone="danger">{error}</Banner>}
+            {previewError && <Banner tone="danger">{previewError}</Banner>}
           </div>
         </DialogHost>
       )}
@@ -351,7 +398,21 @@ export function Organizer({
   const [status, setStatus] = useState('');
   const notes = resource.data?.notes ?? [];
   const selectedNote = notes.find(n => n.id === selectedId) ?? null;
-  const initialMaterial = materials.some(m => m.id === materialParam) ? materialParam : null;
+  const [writes] = useState(() => new Map<string, Promise<void>>());
+  const live = useRef(false);
+  useLayoutEffect(() => {
+    live.current = true;
+    return () => { live.current = false; };
+  }, []);
+  useEffect(() => {
+    let previous = observedDeletionWatermark();
+    return subscribeDeletionWatermark(() => {
+      const current = observedDeletionWatermark();
+      if (current === previous) return;
+      previous = current;
+      setStatus('删除记录已更新。为防止已删除内容重新出现，本标签页中此前的笔记草稿和保留稿已失效。');
+    });
+  }, []);
 
   useEffect(() => {
     const url = new URL(location.href);
@@ -462,27 +523,28 @@ export function Organizer({
               正在打开新笔记…
             </p>
           </section>
-        ) : !selectedId && materialParam && !initialMaterial ? (
-          <section className="m3-card organizer-card">
-            <p role="status">尚未找到要关联的材料。可以等待材料加载，或先写一份独立笔记。</p>
-            <button type="button" className="tonal-button" onClick={() => {
+        ) : (
+          <NoteSlot
+            key={selectedId ?? `new-${newDraft}`}
+            note={selectedNote}
+            materials={materials}
+            initialMaterialId={materialParam || null}
+            writes={writes}
+            onDetach={() => {
               const url = new URL(location.href);
               url.searchParams.delete('material');
               history.replaceState(history.state, '', url);
               setMaterialParam(null);
-            }}>写独立笔记</button>
-          </section>
-        ) : (
-          <NoteEditor
-            key={selectedId ?? `new-${newDraft}`}
-            note={selectedNote}
-            materials={materials}
-            initialMaterialId={initialMaterial}
-            onReload={resource.reload}
-            onCreated={id => {
-              setSelectedId(id);
-              setWaitingFor(id);
-              setStatus('已创建笔记。');
+              setNewDraft(v => v + 1);
+            }}
+            onReload={() => { if (live.current) resource.reload(); }}
+            onSaved={(created, cleaned) => {
+              if (!live.current) return;
+              if (created) {
+                setSelectedId(created);
+                setWaitingFor(created);
+              }
+              setStatus(cleaned ? (created ? '已创建笔记。' : '') : '笔记已保存，但本地草稿未清理。再次提交前请核对已有笔记。');
               resource.reload();
             }}
           />

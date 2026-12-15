@@ -1,4 +1,4 @@
-import { observedDeletionWatermark, validWatermark } from './deletion-watermark';
+import { latestKey, subscribeDeletionWatermark, validWatermark } from './deletion-watermark';
 
 export type NoteDraft = { title: string; markdown: string; sourceId: string; base: number };
 export type NoteDrafts = { active: NoteDraft | null; kept: readonly NoteDraft[] };
@@ -19,13 +19,48 @@ function isDraft(value: unknown): value is NoteDraft {
     && typeof draft.sourceId === 'string' && Number.isSafeInteger(draft.base);
 }
 
+export const noteDraftPrefix = 'mangekyo:note-draft:';
+
+function generation() {
+  try { return localStorage.getItem(latestKey) ?? '0'; }
+  catch { return null; }
+}
+
+// A deleted note may never mount again. Sweep every note slot, including new
+// notes and material drafts, even when this tab is on a different page.
+export function watchNoteDrafts() {
+  function prune() {
+    const current = generation();
+    if (!validWatermark(current)) return;
+    try {
+      for (let i = sessionStorage.length - 1; i >= 0; i--) {
+        const key = sessionStorage.key(i);
+        if (!key?.startsWith(noteDraftPrefix)) continue;
+        const raw = sessionStorage.getItem(key);
+        if (!raw) continue;
+        let saved = '0';
+        try { saved = JSON.parse(raw)?.watermark ?? '0'; } catch { /* Legacy or unreadable. */ }
+        if (saved !== current) sessionStorage.removeItem(key);
+      }
+    } catch { /* Each editor also checks its own generation before reading or writing. */ }
+  }
+  prune();
+  window.addEventListener('pageshow', prune);
+  const unsubscribe = subscribeDeletionWatermark(prune);
+  return () => {
+    window.removeEventListener('pageshow', prune);
+    unsubscribe();
+  };
+}
+
 // Keep the editor and its recoverable copies in one atomic, tab-local record.
 // Never replace a snapshot we could not read or that another editor has changed.
 export function openNoteDrafts(key: string) {
-  const watermark = observedDeletionWatermark();
+  const watermark = generation();
   let previous: string | null | undefined;
   function read(): NoteDrafts {
     const empty = { active: null, kept: [] };
+    if (!validWatermark(watermark)) return empty;
     try {
       const raw = sessionStorage.getItem(key);
       const value = JSON.parse(raw ?? 'null');
@@ -51,7 +86,7 @@ export function openNoteDrafts(key: string) {
   }
 
   function current() {
-    return validWatermark(watermark) && watermark === observedDeletionWatermark();
+    return validWatermark(watermark) && watermark === generation();
   }
 
   function write({ active, kept }: NoteDrafts) {
