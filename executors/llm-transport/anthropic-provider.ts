@@ -273,6 +273,7 @@ function readAnthropicMessage(value: unknown, hooks: ProviderHooks): Completion 
     rawUsage?.input_tokens, rawUsage?.output_tokens, rawUsage?.cache_creation_input_tokens, rawUsage?.cache_read_input_tokens,
   );
   const stop = message.stop_reason;
+  if (hooks.strictCompletion && stop === 'refusal') throw new Error('Unusable completion');
   if (stop === 'max_tokens') {
     let partial = '';
     for (const item of message.content) {
@@ -496,6 +497,7 @@ export async function readAnthropicCompletion(response: Response, hooks: Provide
   }, undefined, hooks.onActivity);
 
   if (!finished) throw new Error('Incomplete completion stream');
+  if (hooks.strictCompletion && stopReason === 'refusal') throw new Error('Unusable completion');
   if (truncated) return { id, model, truncated: true, ...(content ? { content } : {}), ...(usage ? { usage } : {}) };
   if (!stopReason) throw new Error('Incomplete completion stream');
   if (blocks.some(block => block?.type === 'tool_use' && !block.complete)) throw new Error('Incomplete tool call');

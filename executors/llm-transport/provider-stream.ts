@@ -21,6 +21,8 @@ export type Completion = {
   reasoningDroppedReason?: ReasoningDroppedReason;
 } & ({ truncated: true; content?: string } | { content?: string; toolCalls?: FunctionCall[] });
 export type ProviderHooks = {
+  /** The caller owns recovery. Require an explicit terminal frame and never infer truncation from error prose. */
+  strictCompletion?: boolean;
   /** Transport overrides: host-mediated dispatch and an injected HTTP sender. */
   dispatchRequest?: <T>(send: () => Promise<T>) => Promise<T>; fetch?: typeof fetch;
   allowTools?: boolean;
@@ -118,6 +120,7 @@ type ProviderChunk = {
     index?: number;
     finish_reason?: string | null;
     delta?: {
+      refusal?: unknown;
       role?: string;
       content?: unknown;
       reasoning_content?: unknown;
@@ -180,11 +183,16 @@ export async function readProviderCompletion(response: Response, hooks: Provider
       id?: unknown; model?: unknown; error?: unknown; usage?: unknown;
       choices?: {
         finish_reason?: string;
-        message?: { role?: string; content?: unknown; reasoning_content?: unknown; reasoning?: unknown; tool_calls?: unknown; function_call?: unknown };
+        message?: {
+          role?: string; content?: unknown; refusal?: unknown; reasoning_content?: unknown;
+          reasoning?: unknown; tool_calls?: unknown; function_call?: unknown;
+        };
       }[];
     }) : null;
     const usage = completionUsage(completion?.usage);
     const choice = Array.isArray(completion?.choices) ? completion.choices[0] : undefined;
+    if (hooks.strictCompletion && (completion?.error || !choice?.finish_reason || choice.message?.refusal ||
+        (choice.finish_reason === 'stop' && !isRecord(choice.message)))) throw new Error('Unusable completion');
     if (completion?.error) {
       const outcome = classifyProviderError(completion.error, 'Provider response error', 'Invalid completion');
       if (outcome === 'truncated') return { id: completion.id, model: completion.model, truncated: true, ...(usage ? { usage } : {}) };
@@ -235,6 +243,7 @@ export async function readProviderCompletion(response: Response, hooks: Provider
     const chunk: ProviderChunk | null = JSON.parse(payload);
     if (!chunk || typeof chunk !== 'object') throw new Error('Invalid completion event');
     if (chunk.error) {
+      if (hooks.strictCompletion) throw new Error('Unusable completion');
       const outcome = classifyProviderError(chunk.error, 'Provider stream error', 'Invalid completion event');
       if (outcome === 'truncated') { truncated = true; return true; }
       throw outcome;
@@ -251,6 +260,7 @@ export async function readProviderCompletion(response: Response, hooks: Provider
     if (!Array.isArray(chunk.choices)) return;
     const choice = chunk.choices.find((item) => item && (item.index === undefined || item.index === 0));
     if (!choice) return;
+    if (hooks.strictCompletion && choice.delta?.refusal) throw new Error('Unusable completion');
     if (choice.finish_reason === 'length') {
       if (typeof choice.delta?.content === 'string' && choice.delta.content.length && output.length + choice.delta.content.length <= maximumContent) {
         output += choice.delta.content;

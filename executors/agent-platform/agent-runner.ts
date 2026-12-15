@@ -145,6 +145,8 @@ export type AgentSpec<TInput, TOutput> = {
   readonly toolCallBudget?: number; readonly strictToolBudget?: boolean; readonly stride?: number;
   readonly maxTokens?: number; readonly resolveMaxTokens?: (state: AgentTurnState, input: TInput) => number;
   readonly maxModelCalls?: number; readonly wrapUpInstruction?: string;
+  /** Let the skill alone decide whether to retry an explicitly completed response. */
+  readonly strictCompletion?: boolean;
   readonly maxNudges?: number; readonly maxMidFlowRetries?: number; readonly maxContinuations?: number;
   readonly fallbackToJsonOnTool400?: boolean; readonly toollessSystemAppend?: string;
   readonly verifyModelFamily?: boolean; readonly parallelToolCalls?: boolean;
@@ -458,6 +460,7 @@ async function runLoop<TInput, TOutput>(
       const hooks: ProviderHooks = {
         allowTools,
         ...definedProps({
+          strictCompletion: spec.strictCompletion,
           dispatchRequest: dispatchEachRequest && dispatch ? dispatch : undefined,
           maxRetries: options.maxRetries, ttftMs: options.ttftMs, idleMs: options.idleMs, onRetry: options.sink?.onRetry,
         }),
@@ -869,7 +872,7 @@ async function runLoop<TInput, TOutput>(
 
       await recordRoundTelemetry(round, turn.roundMeta, [], []);
       let nextTurn: { texts: readonly string[]; assistant?: string; steering?: boolean } | null = null;
-      if (turn.protocolSwallowed) {
+      if (turn.protocolSwallowed && !spec.strictCompletion) {
         if ((state.protocolLeakRetries ?? 0) >= 1) {
           throw new AgentError('model_failed', 'Model returned only protocol markup.');
         }
