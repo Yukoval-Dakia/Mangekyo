@@ -192,6 +192,7 @@ export type TodayFirstWeekArc = {
   } | null;
 };
 
+export type ExamOriginal = { originalHref: string; exposure: 'none' | 'consented' };
 export type TodayPlanV2 = {
   day: string;
   recoveryRhythm?: Readonly<Record<string, string>>;
@@ -220,6 +221,7 @@ export type TodayPlanV2 = {
   manualItems?: TodayPlanItem[];
   assumedMinutes?: number | null;
   postExamAutopsy?: {
+    originals: readonly ExamOriginal[];
     state: 'none' | 'window' | 'archived'; exposure: 'none' | 'consented'; originalHref: string | null;
     windowEndsAt: string | null; correction: { title: string; href: string } | null;
   } | null;

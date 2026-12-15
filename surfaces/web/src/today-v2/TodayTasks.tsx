@@ -15,7 +15,7 @@ import {
   actionVerb, conceptRecordHref, isConceptCandidate, kindLabel, openLink, todayParams,
   type ActiveRoom, type ActivityRef, type Duration, type PlanRulePayload, type ResumeBreadcrumbSnapshot,
   type RuleAction, type ScheduledEntry, type StoredRule, type TodayCandidate,
-  type TodayMode, type TodayPlanItem, type TodayReentryPlan,
+  type ExamOriginal, type TodayMode, type TodayPlanItem, type TodayReentryPlan,
 } from './today-types';
 
 type Nav = ((href: string) => void) | undefined;
@@ -434,9 +434,9 @@ export function TomorrowWarmupCard({
 }
 
 export function PostExamRecoveryCard({
-  originalHref, correction, offline, plannedConcessions, unexpectedGaps, onOpenCorrection,
+  originals, correction, offline, plannedConcessions, unexpectedGaps, onOpenCorrection,
 }: {
-  originalHref?: string | null | undefined; correction?: { title: string; href: string } | null | undefined;
+  originals: readonly ExamOriginal[]; correction?: { title: string; href: string } | null | undefined;
   offline: boolean; plannedConcessions: readonly PostExamAttributionItemView[];
   unexpectedGaps: readonly PostExamAttributionItemView[]; onOpenCorrection: (href: string) => void;
 }) {
@@ -448,8 +448,13 @@ export function PostExamRecoveryCard({
         {plannedConcessions.length > 0 && <Chip tone="sage">计划内取舍 {plannedConcessions.length} 项</Chip>}
         {unexpectedGaps.length > 0 && <Chip tone="amber">值得回看的失分点 {unexpectedGaps.length} 项</Chip>}
       </>}
-      actions={(originalHref || correction) ? (<>
-        {originalHref && <a className="tonal-button" href={originalHref}>打开这次的卷子</a>}
+      actions={(originals.length || correction) ? (<>
+        {originals.map(({ originalHref, exposure }, i) => (
+          <a key={originalHref} className="tonal-button" href={originalHref}>
+            {originals.length > 1 ? `打开第 ${i + 1} 份原卷` : '打开这次的卷子'}
+            {!offline && (exposure === 'consented' ? ' · 可分析' : ' · 仅回看')}
+          </a>
+        ))}
         {correction && <Button variant="tonal" size="sm" disabled={offline} onClick={() => onOpenCorrection(correction.href)}>订正一题</Button>}
       </>) : undefined}
     >

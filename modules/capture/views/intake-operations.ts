@@ -33,6 +33,7 @@ export function intakeRequestId(value: unknown): string {
 type IntakePrivacyInput = { readonly purposePreset?: unknown; readonly expiresAt?: unknown };
 type PageFileInput<B extends Uint8Array = Uint8Array> = { readonly filename?: unknown; readonly declaredType?: unknown; readonly bytes: B };
 type CaptureCommon = IntakePrivacyInput & {
+  readonly examReturn?: true;
   readonly requestId: unknown; readonly title?: unknown; readonly learnerNote?: unknown;
   readonly extraction?: unknown;
 };
@@ -148,11 +149,14 @@ function prepareCaptureMeta(
   fallbackTitle: string, invalidTitle: string,
 ) {
   const title = intakeTitle(input.title, fallbackTitle);
+  if (input.examReturn && (privacy.purposePreset !== 'save_only' || !isSealedIntake(title))) {
+    throw new IntakeInputError('invalid', '请先将返卷放入封存盒，仅自己保存。');
+  }
   const learnerNote = input.learnerNote === undefined ? undefined
     : validateIntakeValue(() => learnerNoteText(input.learnerNote), '学习者备注无效。');
   validateIntakeValue(() => materialFact.schema.parse({ title, text: '原件' }), invalidTitle);
   const materialId = factId(stableId('intake-material', requestId));
-  return { ...compact({ requestId, materialId, title, learnerNote }), ...privacy };
+  return { ...compact({ requestId, materialId, title, learnerNote, examReturn: input.examReturn }), ...privacy };
 }
 export function prepareIntakeLink(input: IntakeCaptureInput, recordedAt: string) {
   const { purposePreset } = parseIntakePrivacy(input);

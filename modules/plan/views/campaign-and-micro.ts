@@ -68,6 +68,7 @@ export type PostExamAutopsy = {
   readonly returnedCount: number;
   readonly exposure: 'none' | 'consented';
   readonly originalHref: string | null;
+  readonly originals: readonly { originalHref: string; exposure: 'none' | 'consented' }[];
   readonly correction: { readonly title: string; readonly href: string } | null;
   readonly lossScopes?: readonly { scopeId: string }[];
 };
@@ -199,6 +200,7 @@ export function projectPostExamAutopsy(input: PostExamAutopsyInput): PostExamAut
     returnedCount: 0,
     exposure: 'none',
     originalHref: null,
+    originals: [],
     correction: null,
   };
   if (!today || !input.receipts.length || !input.examDates.length) return none;
@@ -225,15 +227,21 @@ export function projectPostExamAutopsy(input: PostExamAutopsyInput): PostExamAut
   // The original can still be opened when overlapping return windows make attribution ambiguous.
   const scope = new Set(exam.scope.map(examScopeTitle));
   const materials = new Map(inGroup.filter(r => r.teachingAuthorized).map(r => [r.materialId, localDay(r.returnedAt, timeZone)]));
-  const losses = inWindow && latest.teachingAuthorized ? input.losses.filter(r => {
+  const losses = inWindow ? input.losses.filter(r => {
     const day = materials.get(r.materialId), subject = examScopeTitle(r.scopeId);
     if (!day || !scope.has(subject)) return false;
     return !exams.some(other => other !== exam && canMatchReturn(other.date, day) &&
       (!other.scope.length || other.scope.some(value => examScopeTitle(value) === subject)));
   }) : [];
   const planned = input.policy && new Set([...getStrategicBlankScopeIds(input.policy)].map(examScopeTitle));
-  const correction = planned && losses.find(r =>
-    r.materialId === latest.materialId && r.correction && !planned.has(examScopeTitle(r.scopeId)))?.correction;
+  const corrections = new Map<string, NonNullable<PostExamAutopsy['correction']>>();
+  for (const loss of losses) {
+    if (loss.correction && planned && !planned.has(examScopeTitle(loss.scopeId)) && !corrections.has(loss.materialId)) {
+      corrections.set(loss.materialId, loss.correction);
+    }
+  }
+  // 旧客户端只有一个原件入口，让它和订正来自同一卷。窗口仍按最后一次返卷计算。
+  const primary = inGroup.findLast(r => corrections.has(r.materialId)) ?? inGroup.findLast(r => r.teachingAuthorized) ?? latest;
   return {
     state: inWindow ? 'window' : 'archived',
     examRef: exam.ref,
@@ -242,9 +250,10 @@ export function projectPostExamAutopsy(input: PostExamAutopsyInput): PostExamAut
     latestReturnedAt: new Date(latest.ms).toISOString(),
     windowEndsAt: new Date(windowEndsMs).toISOString(),
     returnedCount: inGroup.length,
-    exposure: latest.teachingAuthorized ? 'consented' : 'none',
-    originalHref: latest.originalHref,
-    correction: correction ?? null,
+    originals: inGroup.map(r => ({ originalHref: r.originalHref, exposure: r.teachingAuthorized ? 'consented' : 'none' })),
+    exposure: primary.teachingAuthorized ? 'consented' : 'none',
+    originalHref: primary.originalHref,
+    correction: corrections.get(primary.materialId) ?? null,
     ...(losses.length && { lossScopes: losses.map(({ scopeId }) => ({ scopeId })) }),
   };
 }

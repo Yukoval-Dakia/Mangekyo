@@ -7,6 +7,7 @@ import { compact } from './parse.ts';
 import { boardAnnotations, boardText, visionOcrSupports, type StructuredPaperDrafts } from './vision-paper-ocr.ts';
 
 export type IntakeMetadata = {
+  readonly examReturn?: true;
   readonly materialRev?: number; readonly needsVision?: boolean;
   readonly id: string; readonly purposePreset?: IntakeDocument['purposePreset']; readonly title: string;
   readonly learnerNote?: string; readonly text: string; readonly characterCount: number;
@@ -50,7 +51,7 @@ export function projectIntakeMetadata(
     (extraction.status === 'corrected' && extraction.method === 'learner' &&
       (!isSealedIntake(document.title) || purpose.includes(intakeResearchPurpose)));
   return compact({
-    id: document.materialId, purposePreset: document.purposePreset, title: material.title,
+    id: document.materialId, purposePreset: document.purposePreset, title: material.title, examReturn: document.examReturn,
     needsVision: needsIntakeVision(document), learnerNote: document.learnerNote, text, characterCount: extraction.characterCount,
     truncated: extraction.truncated || (fullText !== null && fullText.length > materialTextLimit),
     fullText, revision, extraction, intakeStatus, original, requestedExtraction: document.requestedExtraction,

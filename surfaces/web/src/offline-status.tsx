@@ -123,7 +123,7 @@ export function OfflineStatus({ onOpenMaterial }: { onOpenMaterial: (href: strin
         const href = materialPath(receipt.id);
         return (
           <a key={receipt.id} className="text-button" href={href} onClick={(e) => handleSpaNavigation(e, href, onOpenMaterial)}>
-            试卷已保存 · {receipt.pageCount} 页 · 查看原件
+            原件已保存 · {receipt.pageCount} 页 · 查看原件
           </a>
         );
       })}
