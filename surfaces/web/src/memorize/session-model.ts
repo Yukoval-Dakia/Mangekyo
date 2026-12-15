@@ -187,6 +187,7 @@ export type Cloze = { readonly target: string; readonly segments: readonly { rea
 
 export function resolveCloze(card: Pick<SessionCard, 'head' | 'cloze' | 'example'>): Cloze | undefined {
   const target = (card.cloze?.target ?? card.head).trim();
+  if (!/[\p{L}\p{N}]/u.test(target)) return;
   const segments = sentenceSegments(card.example ?? '', target);
   if (!segments.some(s => s.blank) || !segments.some(s => !s.blank && /[\p{L}\p{N}]/u.test(s.text))) return;
   return { target, segments };
@@ -207,10 +208,12 @@ export function clozeChunks(card: SessionCard, { target, segments }: Cloze): rea
 
 // 汉字之间无需空格。其余词边界排除相邻字母、组合标记、数字和下划线。
 function sentenceSegments(example: string, target: string, targetPattern = literalTarget) {
-  if (!/[\p{L}\p{N}]/u.test(target)) return [{ blank: false, text: example }];
+  if (!target) return [{ blank: false, text: example }];
+  // 识别题还要遮住 3±2 等相邻数字中的符号。填空在 resolveCloze 单独校验目标。
+  const symbol = !/[\p{L}\p{N}]/u.test(target);
   const word = String.raw`(?!\p{Script=Han})[\p{L}\p{M}\p{N}_]`;
-  const left = /^\p{Script=Han}/u.test(target) ? '' : `(?<!${word})`;
-  const right = /\p{Script=Han}$/u.test(target) ? '' : `(?!${word})`;
+  const left = symbol || /^\p{Script=Han}/u.test(target) ? '' : `(?<!${word})`;
+  const right = symbol || /\p{Script=Han}$/u.test(target) ? '' : `(?!${word})`;
   const pattern = new RegExp(`${left}${targetPattern(target)}${right}`, 'giu');
   const segments = [];
   let start = 0;
@@ -251,8 +254,9 @@ const literalTarget = (target: string) => target.split(/\s+/).map(escapeRe).join
 // 英语识别题只用释义出题，例句留到首答之后。同一句可能同时含原形和不规则变化。
 // 导入器允许把例句拼在释义中，甚至用例句替代缺失的释义。
 function recognitionDefinition(card: SessionCard) {
-  const example = card.example?.replace(/^[\p{P}\s]+|[\p{P}\s]+$/gu, '') ?? '';
-  const sentence = normalizeAnswer(example);
+  const original = card.example ?? '';
+  const sentence = normalizeAnswer(original);
+  const example = sentence ? original.replace(/^[\p{P}\s]+|[\p{P}\s]+$/gu, '') : '';
   const head = normalizeAnswer(card.head);
   // 先按原句剔除重复内容，避免分段时漏掉数字开头或跨分隔符的例句。
   const parts = sentenceSegments(card.gloss, example)
@@ -260,8 +264,7 @@ function recognitionDefinition(card: SessionCard) {
       if (blank) return [];
       if (index > 0) text = text.replace(/^[\s\p{P}\p{S}]+/u, '');
       if (index < all.length - 1) {
-        // 只去掉紧邻原句的列表序号。独立的数字也可以是词义。
-        text = text.replace(/(?:^|\n)\s*\(?\d+[.)、）]\s*$/u, '');
+        text = withoutListNumber(text);
         text = text.replace(/(?:(?![.)\]）])[\s\p{P}\p{S}])+$/u, '');
       }
       return text.split(/(?:[\r\n—]+|\s+[-–]\s+)/u);
@@ -287,16 +290,25 @@ function recognitionDefinition(card: SessionCard) {
 const clauseBreak = /([:：;；|]+| \/ |(?<=[.!?。！？][\p{Pf}\p{Pe}"']{0,3})\s*(?=[\p{Pi}\p{Ps}"']{0,3}[a-zA-Z]))/u;
 const sentenceSubject = /^(?:i|we|you|he|she|it|they|this|these|those|there|what|why|how)\b/iu;
 
+// 仅在删去例句时带走它的序号。独立的数字释义仍可出题。
+function withoutListNumber(text: string) {
+  return text.replace(/(?:^|[\r\n—:：;；])\s*\(?\d+[.)、）]\s*$/u, '').trimEnd();
+}
+
 // 这些语法线索只用来识别释义中的例句，不推断填空目标，也不接受词形替代作答。
 const finiteVerb = /\s(?:am|is|are|was|were|has|have|had|does|did|can|could|will|would|must|should|may|might)\b/iu;
 const pastVerb = /\s(?:[a-z]{3,}ed|began|brought|came|did|found|gave|got|kept|knew|left|made|ran|said|saw|sent|took|went|wrote)\b/iu;
 
 function startsExample(clause: string) {
   if (!/\s+\w/u.test(clause)) return false;
+  const question = /[?？][\s\p{P}]*$/u.test(clause);
+  if (/^(?:who|whom|whose|which|when|where|that)\b/iu.test(clause)) {
+    return question || /^That\s+(?:is|was|seems|looks|sounds)\b/u.test(clause);
+  }
   if (sentenceSubject.test(clause) && !/^[A-Z]{2}/u.test(clause)) return true;
   // 句首助动词也可引出省略主语的释义，如 can be predicted。
   if (/^(?:do|does|did|can|could|will|would|is|are|was|were|should|must|may|might)\s/iu.test(clause)) {
-    return /[?？]/u.test(clause);
+    return question;
   }
   // 先去掉 designed to 等结构中的分词，保留 to，用它区分主句和不定式释义。
   const subject = clause.replace(/\s[a-z]+ed(?=\s+(?:for|to|by|with)\b)/giu, '');
@@ -316,7 +328,7 @@ function withoutExamples(text: string) {
     if (!/[.!?。！？][\s\p{P}\p{S}]*$/u.test(clause)) continue;
     if (start >= 0) {
       if (start > retained) {
-        const before = pieces.slice(retained, start - 1).join('').trimEnd();
+        const before = withoutListNumber(pieces.slice(retained, start - 1).join(''));
         if (/[\p{L}\p{N}]/u.test(before)) kept.push(before);
       }
       retained = i + 2;
@@ -405,6 +417,7 @@ function recognitionTarget(head: string) {
 export function maskRecognitionGloss(card: Pick<SessionCard, 'head' | 'gloss' | 'lang'>): string {
   const head = card.head.trim();
   if (!card.gloss || !head) return card.gloss;
+  if (!/[\p{L}\p{N}]/u.test(head)) return card.gloss.replaceAll(head, '____');
   if (card.lang === 'zh' || /\p{Script=Han}/u.test(head)) {
     return head.length >= 2 ? card.gloss.replaceAll(head, '____') : card.gloss;
   }
