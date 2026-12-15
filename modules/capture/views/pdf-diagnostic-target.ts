@@ -1,6 +1,6 @@
 import { factId, type ReadContext } from '@mangekyo/kernel';
 import { mayExtract } from './extraction.ts';
-import { checkedPaperIssuance, defaultPaperRunId, paperRun, paperRunType } from './paper.ts';
+import { defaultPaperRunId, paperRun, paperRunType, readIssuedPaperBasis } from './paper.ts';
 import { paperProcessReviewInput } from './paper-process-review.ts';
 import { captureObject, captureText } from './parse.ts';
 import { captureSourceType, sourceEnvelope } from './source.ts';
@@ -15,8 +15,7 @@ export async function readPdfDiagnosticPage(read: ReadContext, request: ReturnTy
   const runId = request.runId ?? await defaultPaperRunId(issuanceId);
   const run = await read.fact(runId, { mode: 'following' });
   const issuance = await read.fact(issuanceId, { mode: 'following' });
-  const issue = await checkedPaperIssuance(issuance, issuanceId);
-  const issuingSource = await read.fact(issue.source.id, { mode: 'pinned', rev: issue.source.rev });
+  const { issue, source: issuingSource } = await readIssuedPaperBasis(read, issuanceId, issuance);
   const collected = run.type === paperRunType ? paperRun(run.value) : undefined;
   const entry = collected?.pages.find(page => page.source.id === sourceId);
   const fact = await read.fact(sourceId, { mode: 'following' });

@@ -7,7 +7,7 @@ import { newUlid } from './identity.ts';
 import { sendPgNotify } from './work-queries.ts';
 
 export const todoSlot = 'working.todo';
-export type WorkRef = Readonly<{ learner: string; workId: string; generation: string }>;
+export type WorkRef = Readonly<{ learner: string; workId: string; generation: string; executionRef?: string }>;
 export type OutboxPendingState = 'pending' | 'capability_pending' | 'routed_pending';
 export type WorkRequest = Readonly<{ slotType: string; slotKey: string; deriver: string }>;
 type PendingWorkTarget = Readonly<{ id: string; slotType: string; slotKey: string }>;
@@ -91,6 +91,27 @@ export async function enqueueGeneration(
   await sendPgNotify(tx, 'work_outbox_ready_', payload, { scopedToStore: true });
   return ref;
 }
+// An explicit retry may resume a blocked delivery without invalidating settled effects.
+export async function resumeBlockedWork(tx: DbTransaction, ref: WorkRef & { executionRef: string }, failureCode: string) {
+  if (!ref.executionRef || tx.learner !== ref.learner) return false;
+  return tx.withLearnerWrite(async () => {
+    const keys = [tx.learner, ref.workId, ref.generation, ref.executionRef, failureCode] as const;
+    const job = await queryOne<Pick<WorkRequest, 'slotType' | 'slotKey'> & { lane: string }>(tx, `
+      SELECT w.slot_type AS "slotType", w.slot_key AS "slotKey", o.state AS lane
+      FROM work w JOIN slot_state s USING (learner_id,slot_type,slot_key)
+      JOIN work_outbox o ON (o.learner_id,o.work_id,o.generation,o.intent_id)=(w.learner_id,w.id,w.generation,w.execution_ref)
+      WHERE w.learner_id=$1 AND w.id=$2 AND w.generation=$3 AND w.execution_ref=$4 AND w.state='blocked'
+        AND o.state IN ('delivered','routed_delivered') AND s.last_error->>'status'='blocked' AND s.last_error->>'code'=$5
+      FOR UPDATE OF w`, keys);
+    if (!job) return false;
+    const next = newUlid();
+    await tx.query("UPDATE work SET execution_ref=$3,state='ready' WHERE learner_id=$1 AND id=$2", [tx.learner, ref.workId, next]);
+    await tx.query('DELETE FROM work_outbox WHERE learner_id=$1 AND intent_id=$2', [tx.learner, ref.executionRef]);
+    await enqueueGeneration(tx, job, ref, next, job.lane === 'routed_delivered' ? 'routed_pending' : 'pending');
+    return true;
+  });
+}
+
 export const clearWaits = (tx: DbTransaction, workId: string) =>
   tx.query('DELETE FROM work_waits WHERE learner_id=$1 AND work_id=$2', [tx.learner, workId]);
 export async function cancelPendingWork(
@@ -120,5 +141,6 @@ export const readCurrentWork = async (
   tx: ReadTransaction, ref: WorkRef, states: readonly ('ready' | 'waiting')[],
 ): Promise<WorkRequest | null> => tx.learner !== ref.learner ? null : (await queryOne<WorkRequest>(tx, `SELECT
   slot_type AS "slotType", slot_key AS "slotKey", deriver FROM work
-  WHERE learner_id=$1 AND id=$2 AND generation=$3 AND state=ANY($4::text[])`, [tx.learner, ref.workId, ref.generation, states])) ?? null;
+  WHERE learner_id=$1 AND id=$2 AND generation=$3 AND state=ANY($4::text[]) AND ($5::text IS NULL OR execution_ref=$5)`,
+  [tx.learner, ref.workId, ref.generation, states, ref.executionRef ?? null])) ?? null;
 export const readReadyWork = (tx: ReadTransaction, ref: WorkRef): Promise<WorkRequest | null> => readCurrentWork(tx, ref, ['ready']);

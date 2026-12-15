@@ -5,10 +5,10 @@ import {
   extractReturnedPdf, readPdfReturnRasters, readPdfReturnSlot, type ExtractedPdfPage,
 } from '@mangekyo/executor-document-extraction/pdf-return-extractor';
 import {
-  canonicalJsonString, commandId, factId,
-  type CommandId, type Db, type FactSnapshot, type Json, type ReadContext, type ReadTransaction,
+  assertDeletionWatermark, assertUnburned, canonicalJsonString, commandId, factId, readAvailable, readFactType,
+  type CommandId, type Db, type FactId, type FactReadOptions, type FactSnapshot, type Json, type ReadContext, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import { assertDeletionWatermark, assertUnburned } from '@mangekyo/kernel/host-api';
+import { classroomType } from '@mangekyo/module-activity/views/classroom-values';
 import {
   bindPdfStrokeTrace, readStrokeTrace, type StrokeTrace,
 } from '@mangekyo/module-capture/views/anchored-pdf-strokes';
@@ -23,7 +23,7 @@ import { anchoredPdfLayout as pdf, pdfReturnProtocol as protocol } from '@mangek
 import { captureSourceCommand, captureSourceType, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import * as hc from '../core/index.ts';
 import type { openCapturePapers, PaperStudioCommand } from './capture-papers.ts';
-import { openFact, sendPrivateBinary } from './shared.ts';
+import { openFact, parseUlid, sendPrivateBinary } from './shared.ts';
 
 type PdfPass = 'black' | 'correction';
 export type PdfPageCommit = {
@@ -44,6 +44,15 @@ export type PdfPageCommit = {
 };
 
 const missing = () => new hc.RequestError(404, '找不到已发行的 PDF 卷面。');
+// 仅按本人事实类型为 PDF 来源选择用途。发行记录、回收原件和其他引用沿用原读取器。
+export async function readPdfSource(tx: ReadTransaction, base: ReadContext, id: FactId, options: FactReadOptions) {
+  const type = await readFactType(tx, id);
+  const read = type === classroomType ? hc.teachingRead(tx) : base;
+  const fact = await read.fact(id, options);
+  if (fact.type !== type || fact.ref.learner !== tx.learner || fact.ref.id !== id) throw missing();
+  return fact;
+}
+
 const multipartOverheadLimit = 4 * 1024 * 1024;
 function mergeStrokeTraces(prior: StrokeTrace | undefined, next: StrokeTrace | undefined): StrokeTrace | undefined {
   if (!next) return prior;
@@ -232,17 +241,18 @@ export function registerPdfRoundtripRoutes(kit: hc.StudioRouteKit, db: Db, paper
     papers.diagnosePdf({ ...input, issuanceId: id }), kit.pendingStatus);
   kit.raw('POST', '/api/papers/export-pdf', async (req, res) => {
     const input = await hc.readJsonBody(req);
-    const basis = typeof input.issuanceId === 'string' ? await papers.pdfBasis(factId(input.issuanceId)) : undefined;
-    const directId = input.classroomId ?? input.paperId;
-    const candidate =
-      basis?.issue ??
-      (typeof directId === 'string'
-        ? await host.snapshot(async tx => {
-            const fact = await host.read(tx, 'storage').fact(factId(directId), { mode: 'following' });
-            return { source: { id: fact.ref.id, rev: fact.ref.rev }, epoch: fact.accessEpoch, extraction: undefined };
-          })
-        : undefined);
-    if (!candidate) throw missing();
+    const keys = ['issuanceId', 'classroomId', 'paperId'].filter(key => input[key] !== undefined);
+    const key = keys[0];
+    if (!key || keys.length !== 1) throw new hc.RequestError(400, '请指定唯一的导出来源。');
+    const id = parseUlid(input[key], '导出来源标识无效。', key);
+    const basis = key === 'issuanceId' ? await papers.pdfBasis(id) : undefined;
+    const candidate = basis?.issue ?? await host.snapshot(async tx => {
+      const fact = await readAvailable(() => readPdfSource(tx, hc.storageRead(tx), id, { mode: 'following' }));
+      if (!fact || (fact.type === classroomType) !== (key === 'classroomId')) {
+        throw new hc.RequestError(404, '找不到当前可导出的卷面来源。');
+      }
+      return { source: { id, rev: fact.ref.rev }, epoch: fact.accessEpoch, extraction: undefined };
+    });
     const issued = basis?.printed.pageLayoutManifest
       ? basis.printed
       : await papers.issue({

@@ -219,7 +219,7 @@ export function serve(
       ...opt('practiceAdmission', practiceAdmission),
       ...opt('pythonHost', pythonHost),
     }),
-    createCompanionRoutePack({ db, studio, workspace, memoryManagement }),
+    createCompanionRoutePack({ db, studio, workspace, memoryManagement, paperRead: capturePapers?.learnerRead }),
     ...(student.routePacks ?? []),
   ];
   return createHostCoreHttp({
