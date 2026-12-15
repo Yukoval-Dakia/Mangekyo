@@ -13,6 +13,7 @@ import {
   type CommuteBookmark, type CommuteBookmarkRequest, type CommuteClip, type CommuteMode,
 } from '../shared/commute-audio';
 import { Banner, Button, Chip, Disclosure, SurfaceCard } from '../ui';
+import { CommuteBookmarks } from './CommuteBookmarks';
 import type { CommuteAudioBriefing, PocketCheatSheetData } from './today-types';
 
 const MODE_KEY = 'mangekyo:commute-mode';
@@ -108,6 +109,7 @@ export function TodayCommuteAudio({
   const [prompting, setPrompting] = useState(false);
   const [speechRate, setSpeechRate] = useState<CommuteSpeed>(readCommuteSpeed);
   const [bookmarks, setBookmarks] = useState<CommuteBookmark[]>([]);
+  const controls = useRef<HTMLDivElement>(null);
   const [bookmarkToast, setBookmarkToast] = useState('');
   const [ttsNotice, setTtsNotice] = useState<TtsNotice>({ text: '', unconfigured: false });
 
@@ -548,14 +550,16 @@ export function TodayCommuteAudio({
       }
     >
       <div className="tv2-copilot-body">
-        <div className="tv2-copilot-actions">
+        <div ref={controls} className="tv2-copilot-actions">
           <Button variant="tonal" size="sm" loading={sheet.loading} disabled={offline} onClick={() => void loadPocketCheatsheet()}>
             {sheet.loading ? '正在整理…' : '预览 A4 三折口袋卡'}
           </Button>
           <Button variant="outlined" size="sm" disabled={offline} icon={<Icon name="document" />} onClick={openPrintSheet}>
             打印 / 导出 1 页 A4 PDF
           </Button>
-          <Button variant="filled" size="sm" loading={audio.loading} onClick={() => void loadCommute('button')}>{playLabel}</Button>
+          <Button data-commute-play variant="filled" size="sm" loading={audio.loading} onClick={() => void loadCommute('button')}>
+            {playLabel}
+          </Button>
         </div>
         {sheet.error && <Banner tone="danger">{sheet.error}</Banner>}
         {sheet.data && (
@@ -652,25 +656,16 @@ export function TodayCommuteAudio({
             </ol>
           </SurfaceCard>
         )}
-        {bookmarks.length > 0 && (
-          <div className="tv2-copilot-form" aria-label="留着问同伴的问题">
-            <strong className="tv2-copilot-label">回桌前问同伴（{bookmarks.length}）</strong>
-            <div className="tv2-focus-chips">
-              {bookmarks.slice(0, 6).map(b => (
-                <span key={b.segmentId} className="tv2-copilot-actions">
-                  <Button variant="tonal" size="sm" onClick={() => handoffBookmark(b)}>
-                    问同伴 · {b.title}（{b.savedAt}
-                    {b.persisted === 'saved' ? ' · 已存入整理夹' : b.persisted === 'queued' ? ' · 待同步' : ''}）
-                  </Button>
-                  <Button
-                    variant="text" size="sm" aria-label={`移除标记 ${b.title}`}
-                    onClick={() => void removeBookmark(timeZone, generation, b).catch(() => setBookmarkToast('未能移除标记，请重试。'))}
-                  >×</Button>
-                </span>
-              ))}
-            </div>
-          </div>
-        )}
+        <CommuteBookmarks
+          items={bookmarks} onAsk={handoffBookmark}
+          onRemove={item => void removeBookmark(timeZone, generation, item).catch(() => setBookmarkToast('未能移除标记，请重试。'))}
+          focusPlayer={() => {
+            const play = controls.current?.querySelector<HTMLButtonElement>('[data-commute-play]');
+            if (play && !play.disabled) return play.focus();
+            const triggerId = controls.current?.closest('[role="region"]')?.getAttribute('aria-labelledby');
+            if (triggerId) document.getElementById(triggerId)?.focus();
+          }}
+        />
       </div>
     </Disclosure>
   );

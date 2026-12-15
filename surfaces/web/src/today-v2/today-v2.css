@@ -127,6 +127,16 @@
   .tv2-commute-segments li.is-active {
     border-color: var(--primary); background: color-mix(in srgb, var(--primary-container) 24%, var(--surface-container-lowest));
   }
+  .tv2-commute-bookmarks { display: grid; min-width: 0; gap: 8px; }
+  .tv2-commute-bookmark {
+    display: grid; grid-template-columns: minmax(0, 1fr) 44px; align-items: center; gap: 8px;
+  }
+  .tv2-commute-ask {
+    min-width: 0; flex-direction: column; align-items: start; gap: 3px; padding: 10px 14px;
+    white-space: normal; overflow-wrap: anywhere; text-align: start; border-radius: var(--shape-md);
+  }
+  .tv2-commute-ask span:last-child { font-size: var(--type-meta); font-weight: 400; }
+  .tv2-commute-remove { width: 44px; min-height: 44px; }
   .tv2-intake-sheet-host { min-width: 0; }
   .tv2-unknown-line { color: var(--on-surface-variant); font-size: var(--type-meta); line-height: 1.55; padding-top: 4px; }
 

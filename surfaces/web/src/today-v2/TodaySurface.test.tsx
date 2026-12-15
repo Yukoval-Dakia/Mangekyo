@@ -462,6 +462,51 @@ it('MAN-352 离线建档按本地日历提交考试和休息日，云端语音�
   }
 });
 
+it('MAN-410 同名标记可展开、按期追问和移除，焦点交给仍可见的操作', async () => {
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  localStorage.setItem(latestKey, '1');
+  const key = commuteBookmarksKey('UTC', '1');
+  const segments = ['legacy-a', 'legacy-b', '2026-12-07:w6te46:seg-topic-1', '2026-12-07:w6te46:seg-topic-2'];
+  const items = Array.from({ length: 9 }, (_, i) => ({
+    segmentId: segments[i] ?? `2026-12-0${i}:abc:seg-intro`,
+    title: 'A', spokenText: `excerpt-${i}`, savedAt: '09:20',
+  }));
+  const ask = vi.fn();
+  await writeGuardedValue(key, items, '1');
+  const view = await mountComponent(<TodayCommuteAudio timeZone="UTC" generation="1" offline onCompanionHandoff={ask} />);
+  try {
+    const buttons = (action: string) => [...view.container.querySelectorAll<HTMLButtonElement>(`.tv2-commute-${action}`)];
+    await clickElement(view.container.querySelector('button[aria-expanded]')!);
+    await vi.waitFor(() => expect(buttons('remove')).toHaveLength(6));
+    const toggle = view.container.querySelector('.tv2-commute-bookmarks [aria-expanded]')!;
+    await clickElement(toggle);
+    expect(new Set(buttons('ask').map(b => b.textContent)).size).toBe(9);
+    expect(new Set(buttons('remove').map(b => b.getAttribute('aria-label'))).size).toBe(9);
+    const episode = items[7]!.segmentId.split(':')[0]!;
+    expect(buttons('ask')[7]!.textContent).toContain(episode);
+    expect(buttons('remove')[7]!.getAttribute('aria-label')).toContain(episode);
+    expect(buttons('ask')[0]!.textContent).not.toMatch(/\d{4}-\d{2}-\d{2}/);
+    await clickElement(buttons('ask')[7]!);
+    expect(ask).toHaveBeenCalledWith(expect.anything(), expect.stringContaining(items[7]!.spokenText), items[7]!.title);
+    await clickElement(buttons('remove')[7]!);
+    await vi.waitFor(() => expect(buttons('remove')).toHaveLength(8));
+    expect(document.activeElement).toBe(buttons('remove')[7]);
+    expect(await readGuardedValue(key, '1')).toEqual(items.filter((_, i) => i !== 7));
+    expect(ask).toHaveBeenCalledTimes(1);
+    const previous = buttons('ask').slice(1, 4).map(button => button.textContent);
+    await clickElement(buttons('remove')[0]!);
+    await vi.waitFor(() => expect(buttons('remove')).toHaveLength(7));
+    expect(buttons('ask').slice(0, 3).map(button => button.textContent)).toEqual(previous);
+    await clickElement(view.container.querySelector('.tv2-commute-bookmarks > button:last-child')!);
+    expect(document.activeElement).toBe(toggle);
+    expect(buttons('remove')).toHaveLength(6);
+  } finally {
+    await view.unmount();
+    localStorage.removeItem(latestKey);
+    vi.unstubAllGlobals();
+  }
+});
+
 it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请求，旧代次不发出', async () => {
   const segments = ['opening', 'second', 'third'].map(segmentId => ({ segmentId, title: segmentId, spokenText: '相同内容' }));
   let issued = Date.now();
@@ -512,7 +557,7 @@ it('MAN-390 第三段连点、回包丢失与离线重放使用相同笔记请�
     await offline();
     await act(async () => { expect(await synchronizeQueue()).toMatchObject({ sent: 1 }); });
     expect(saves).toEqual(Array(5).fill(request));
-    const chip = () => view.container.querySelector('.tv2-copilot-form .tv2-focus-chips button:last-child');
+    const chip = () => view.container.querySelector('.tv2-commute-remove');
     const cached = () => readGuardedValue<CommuteBookmark[]>(commuteBookmarksKey('UTC', '2'), '2');
     await persistCommuteBookmark(segments[2]!, issue('expired'), true);
     await offline();
