@@ -58,6 +58,7 @@ import { readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook
 import { frozenWorkbookRevision, licensedQuestionCopy } from '@mangekyo/module-activity/views/evidence-read';
 import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/learning-attempt-read';
 import type { StudioDiagnosisAccess } from '@mangekyo/module-activity/views/diagnosis-contracts';
+import { currentIntakeBasis } from '@mangekyo/module-content/views/intake-question-bank';
 import { isWorkbookUnavailable } from '@mangekyo/module-activity/views/workbook-read-helpers';
 import { catchUnavailable, memoAsync, recordAt, tryOr } from '@mangekyo/module-activity/views/validation';
 import { projectSource as project } from '@mangekyo/module-activity/views/workspace';
@@ -890,8 +891,10 @@ export function verifyPaperSources(
     if (sourceAccess[vocabularyAccess]) {
       if (!await sourceTraversal(tx, sourceAccess, read).visitPaper({ ...paper, questions })) return;
     } else await readFrozenWorkbookBank(read, { ...paper, questions }, sourceAccess.track);
-    for (const { kind, sourceQuestionRef, prompt } of questions) {
+    for (const question of questions) {
+      const { kind, sourceQuestionRef, prompt } = question;
       if (kind === 'bank' || !sourceQuestionRef) continue;
+      if (question.intakeBasis && !await currentIntakeBasis(read, question.intakeBasis)) return;
       const readable = await licensedQuestionCopy(tx, sourceQuestionRef, sourceAccess.purpose);
       const { type } = await read.fact(factId(readable.id), { mode: 'pinned', rev: readable.rev as Revision });
       if (

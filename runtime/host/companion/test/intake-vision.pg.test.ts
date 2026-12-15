@@ -1,11 +1,12 @@
 import { createRequire } from 'node:module';
 import { aroundAll, describe, expect, it } from 'vitest';
+import { choiceAnswer } from '@mangekyo/module-capture/views/intake-question-cards';
+import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import { factId } from '../../../../kernel/src/declarations/ids.ts';
 import { acknowledgeStartedWork, relayPending, type WorkRef } from '../../../../kernel/src/work/index.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { intakeIdFor } from '../../core/intake-lifecycle.ts';
-import { visionIntakeRoute } from '../../core/intake-vision.ts';
-import { openVisionIntakeWork } from '../../core/intake-vision.ts';
+import { openVisionIntakeWork, visionIntakeRoute } from '../../core/intake-vision.ts';
 import { cloudIntakeRoute, openCloudIntakeWork, intakeOptions, openIntake, type IntakeMetadata } from '../../core/intake.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { enqueueFacultyFactWakes, readFacultyWakeEvent } from '../../research/faculty-wake.ts';
@@ -103,6 +104,15 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     expect((await db.query("SELECT count(*)::int AS count FROM facts WHERE type ILIKE '%question%'")).rows[0]).toEqual({ count: 0 });
   });
 
+  async function scanFixture(requestId: string, result: object, title?: string) {
+    const { receipt } = await capture(requestId, title);
+    await openVisionIntakeWork(db, intake, {
+      resolveVisionConfig: () => ({ baseUrl: modelOrigin, model: 'vision-strong' }),
+      fetch: async () => Response.json({ choices: [{ message: { content: JSON.stringify(result) } }] }),
+    }).execute(await workFor());
+    return intake.metadata(receipt.id);
+  }
+
   it('MAN-348 · 板书按标题待审，只有标题零命中才回退正文', async () => {
     const seed = async (requestId: string, title: string) => {
       const { receipt } = await postForm('/api/intake', uploadForm({
@@ -118,13 +128,9 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
       page: { title: '磁场中的安培力', blocks: [{ id: 'b1', parentId: null, body: { kind: 'text', text: '安培力方向判断' } }] },
     });
     const scan = async (requestId: string, title: string, summary: string) => {
-      const { receipt } = await capture(requestId, title);
       const board = { artifactKind: 'board_or_notes', spatialAnchors: [{ summary, bbox: [0, 0, 500, 500] }] };
-      await openVisionIntakeWork(db, intake, {
-        resolveVisionConfig: () => ({ baseUrl: modelOrigin, model: 'vision-strong' }),
-        fetch: async () => Response.json({ choices: [{ message: { content: JSON.stringify(board) } }] }),
-      }).execute(await workFor());
-      expect((await intake.metadata(receipt.id)).extraction.spatialAnchors?.[0]?.summary).toBe(summary);
+      const receipt = await scanFixture(requestId, board, title);
+      expect(receipt.extraction.spatialAnchors?.[0]?.summary).toBe(summary);
       const notes = await db.snapshot({ learner: studioLearner }, async tx =>
         [...await boardNotes(tx, rods), ...await boardNotes(tx, momentum), ...await boardNotes(tx, amperePage.id)]);
       return notes.filter(note => note.materialId === receipt.id).map(({ targetId, proposalId, edgeId }) => ({
@@ -406,6 +412,38 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     expect((await form('link-ordinary', 'save_only', '复盘')).response.status).toBe(409);
     await checkSource(ordinary.receipt.id, ['storage', 'teaching']);
     expect(await state()).toEqual({ ...before, revisions: before.revisions + 2 });
+  });
+
+  it('拍卷选择与判分分离，只有同源且仍可核验的题卡携带概念', async () => {
+    const [activity, content, companion] = await loadStudioTestModules('activity', 'content', 'companion');
+    const workbook = openWorkbook(db, activity);
+    const options = [{ label: 'A', text: '甲' }, { label: 'B', text: '乙' }];
+    const multiple = { multiple: true, options: [...options, { label: 'C', text: 'A, B' }] };
+    expect(choiceAnswer(multiple, 'A, B')).toBe('A, B');
+    expect(choiceAnswer(multiple, 'A, B', 'reference')).toBeUndefined();
+    const row = { ...ocr.questions[0], questionType: 'single_choice', options, conceptTags: ['甲'],
+      studentAnswer: { status: 'present', text: 'A' }, redInk: { verdict: 'wrong', correction: 'A', marks: [], score: null } };
+    const sheet = await scanFixture('intake-choice', { ...ocr, questions: [row] });
+    const { draftId, stem } = sheet.drafts!.questions[0]!;
+    const issue = async (requestId: string) => {
+      const r = await intake.confirmDrafts(sheet.id, { mode: 'workbook', requestId, items: [draftId] }, workbook);
+      if (r.kind !== 'workbook') throw Error();
+      return (await workbook.get(r.paperId)).questions[0]!;
+    };
+    const direct = await issue('direct-choice');
+    expect(direct).toMatchObject({ kind: 'rubric', choice: { multiple: false, options } });
+    expect(direct.conceptIds).toBeUndefined();
+    const saved = await intake.confirmDrafts(sheet.id, {
+      mode: 'bank', requestId: 'add-choice', confirmedByLearner: true, expectedMaterialRev: sheet.materialRev,
+      expectedIntakeRev: sheet.revision, linkConcepts: true, purpose: 'teaching',
+      items: [{ title: '选择', draftId, stem, options, confirmedAnswer: 'B', conceptTags: ['微卷已核'] }],
+    });
+    if (saved.kind !== 'bank') throw Error();
+    expect(await issue('saved-choice')).toMatchObject({ kind: 'exact', conceptIds: saved.conceptIds,
+      sourceQuestionRef: { id: saved.questionIds[0], rev: 1 } });
+    await studioTestCommands(db, [content, companion], 'choice', 'storage').send('companion.setMemoryHold', 'hold',
+      { target: saved.conceptIds[0], held: true });
+    expect((await issue('held-choice')).conceptIds).toBeUndefined();
   });
 
   it('确认入库的考查边只跨纯授权修订，暂缓或改题后不复用', async () => {

@@ -158,6 +158,10 @@ async function observe(
   if (origin === 'activity.workbookCorrection') {
     const attempt = await open(str(rec(data.attempt).id));
     if (!attempt || attempt.ref.rev !== rec(data.attempt).rev || attempt.accessEpoch !== data.accessEpoch) return;
+    const question = arr(rec(rec(attempt.value).paper).questions).map(rec).find(q => q.id === itemId);
+    if (question?.intakeBasis && !await openWorkbookQuestionSources(tx, attempt, {
+      purpose, maySend, track: fact => { sources.push(fact); },
+    }, itemId)) return;
     sources.push(attempt);
     return { ...base, evidence: [event('correction', data.verdict === 'correct' ? 'contradict' : 'context')] };
   }

@@ -54,6 +54,7 @@ export function workbookQuestionView(
   if (question.kind !== 'bank') {
     const inline = {
       ...base,
+      ...(question.choice !== undefined && { choice: question.choice }),
       ...(question.sharedMaterials?.length ? { sharedMaterials: question.sharedMaterials } : {}),
       ...(question.sourceQuestionRef === undefined ? {} : { sourceQuestionRef: question.sourceQuestionRef }),
       ...(question.diagramOverlay ? { diagramOverlay: question.diagramOverlay } : {}),

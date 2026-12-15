@@ -204,12 +204,17 @@ const translateIntakeResearchError = translateWith({
   conflict: err => (err instanceof IntakeResearchConflict || err instanceof IntakeLearningConflict ? err.message : null),
 });
 
+export type IntakePaperDraft = ReturnType<typeof buildWorkbookDraftFromIntakeSelection> & {
+  expectedIntakeRev: number; expectedMaterialRev: number;
+};
+type IntakeWorkbook = { save(input: unknown, options: { intake: IntakePaperDraft }): Promise<{ id: string }> };
+
 export function openIntake(
   db: Db,
   captureModule: LoadedModule,
   content: LoadedModule,
   hooks: CommandHooks = createStudioCommandHooks(),
-  workbook?: { save(input: unknown): Promise<{ id: string }> },
+  workbook?: IntakeWorkbook,
 ) {
   const host = studioHost(db);
   const runtime = { modules: [captureModule, content], crossModuleWrites: intakeWriteTargets };
@@ -481,7 +486,8 @@ export function openIntake(
         const target = workbookOverride ?? workbook;
         if (!target) throw new RequestError(500, '练习模块未启用。');
         const facts = await readFacts(materialId);
-        if (value.expectedIntakeRev !== undefined && value.expectedIntakeRev !== facts.document.ref.rev)
+        if ((value.expectedIntakeRev !== undefined && value.expectedIntakeRev !== facts.document.ref.rev) ||
+            (value.expectedMaterialRev !== undefined && value.expectedMaterialRev !== facts.material.ref.rev))
           throw new RequestError(409, '题卡已更新，请重新核对再生成练习。');
         const draft = parseRequest(
           () =>
@@ -499,7 +505,7 @@ export function openIntake(
           materialId: draft.materialId,
           questions: draft.questions,
           expectedIntakeRev: facts.document.ref.rev,
-        });
+        }, { intake: { ...draft, expectedIntakeRev: facts.document.ref.rev, expectedMaterialRev: facts.material.ref.rev } });
         return {
           kind: 'workbook' as const,
           paperId: saved.id,
@@ -684,7 +690,7 @@ export async function handleIntakeRequest(
   pathname: string,
   method: string | undefined,
   papers?: IntakePaperIngestor,
-  workbook?: { save(input: unknown): Promise<{ id: string }> },
+  workbook?: IntakeWorkbook,
 ): Promise<boolean> {
   const handleCards = async (id: string, isCards: boolean) => {
     const action = isCards

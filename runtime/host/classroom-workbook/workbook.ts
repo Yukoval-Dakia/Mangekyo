@@ -1,3 +1,4 @@
+import { saveIntakePaper } from './intake-questions.ts';
 import { readMisconceptions } from '../knowledge/misconceptions.ts';
 import { failureSlopeThreshold } from '@mangekyo/module-learner/views/autonomy-fading';
 import { randomBytes } from 'node:crypto';
@@ -1142,7 +1143,17 @@ export function openWorkbook(
       }
     }),
     review: () => host.snapshot(tx => readWorkbookReview(tx, preSubmit)),
-    async save(input: unknown, options?: { graphPractice: true }): Promise<WorkbookDetailWithAssessment> {
+    async save(input: unknown, options?: { graphPractice?: true; intake?: hc.IntakePaperDraft }): Promise<WorkbookDetailWithAssessment> {
+      const intake = options?.intake;
+      if (intake) {
+        const paperId = hc.parseRequest(() => ops.workbookBankPaperId(asRecord(input).requestId), '微卷请求无效。');
+        await host.lockedTx(async tx => saveIntakePaper(tx, paperId, intake, await readPaperOrNull(tx, paperId), boundActivity(tx)));
+        return get(paperId);
+      }
+      const raw = asRecord(input).questions;
+      if (Array.isArray(raw) && raw.some(q => k.isRecord(q) && ('intakeBasis' in q || 'choice' in q))) {
+        fail(400, '拍卷题项须从原件生成。');
+      }
       if (includesBankReferences(input)) {
         const saved = await host.lockedTx(async tx => {
           const draft = options?.graphPractice ? { ...asRecord(input), deletionWatermark: await readDeletionWatermark(tx) } : input;
