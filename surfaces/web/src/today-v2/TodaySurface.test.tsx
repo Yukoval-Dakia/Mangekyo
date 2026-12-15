@@ -86,7 +86,7 @@ vi.mock('../api', async importOriginal => {
     api: (path: string, options: Parameters<typeof actual.api>[1]) =>
       path === '/organizer/notes' ? actual.api(path, options) :
       path.startsWith('/today/commute-audio?') || path.startsWith('/today/open?') ||
-        path.startsWith('/today/pocket-cheatsheet?') ||
+        path.startsWith('/today/pocket-cheatsheet?') || path === '/today/pocket-cheatsheet/reconcile' ||
         path === '/today/submit' || path === '/tts/settings'
         ? state.transport(path, options) : Promise.resolve({}),
   };
@@ -139,6 +139,52 @@ describe('MAN-103 Today authoring target', () => {
     state.plan = null;
     state.activeRoom = null;
     window.history.replaceState(null, '', '/today');
+  });
+
+  it('MAN-391 同名纸卡按编号切换和撤销，换卡隔离草稿，保存失败可重试', async () => {
+    const sheet = (detail: string) => ({ generatedDate: '2027-01-03', panels: [{ items: [
+      { code: 'PK-01', title: 'A', detail }, { code: 'PK-02', title: 'A', detail: 'two' },
+    ] }] });
+    const examTaper = { stage: 'steady' as const, title: null, date: '2027-01-04', reviews: [], stableTopics: [],
+      pocketTopics: [], pocketNotes: [{ id: 'a', detail: 'one' }] };
+    const view = await mountComponent(<ExamTaperSection evening={false} offline={false} plan={{ examTaper }} />);
+    const root = view.container;
+    const expand = () => clickElement(root.querySelector('[aria-expanded]')!);
+    const mark = (index: number) => clickElement(root.querySelectorAll('[aria-pressed]')[index]!);
+    const pressed = () => [...root.querySelectorAll('[aria-pressed]')].map(el => el.getAttribute('aria-pressed') === 'true');
+    const actions = () => root.querySelectorAll<HTMLButtonElement>('.tv2-cheatsheet-preview .tv2-focus-actions button');
+    try {
+      state.transport.mockResolvedValue(sheet('one'));
+      await expand();
+      expect([...root.querySelectorAll('ul li p')].map(el => el.textContent)).toEqual(['one', 'two']);
+      await mark(0);
+      await mark(1);
+      expect(pressed()).toEqual([false, true, false, false]);
+      await clickElement(actions()[1]!);
+      expect(actions()[0]!.disabled).toBe(true);
+      await mark(0);
+      await expand();
+      const late = Promise.withResolvers<unknown>();
+      state.transport.mockReturnValueOnce(late.promise).mockResolvedValue(sheet('new'));
+      await expand();
+      expect(actions()).toHaveLength(0);
+      await expand();
+      await expand();
+      expect(actions()[0]!.disabled).toBe(true);
+      await mark(3);
+      await act(async () => late.resolve(sheet('old')));
+      expect(pressed()).toEqual([false, false, false, true]);
+      await mark(3);
+      await mark(0);
+      state.transport.mockRejectedValueOnce(new Error()).mockResolvedValueOnce({ stabilizedCount: 1, flaggedCount: 0 });
+      await clickElement(actions()[0]!);
+      expect(pressed()).toEqual([true, false, false, false]);
+      const body = state.transport.mock.lastCall![1].body;
+      expect(body.marks).toEqual([{ code: 'PK-01', topic: 'A', mark: 'checked' }]);
+      await clickElement(actions()[0]!);
+      expect(state.transport.mock.lastCall![1].body).toEqual(body);
+      expect(actions()[0]!.disabled).toBe(true);
+    } finally { await view.unmount(); }
   });
 
   it('MAN-388 纸卡预览在每项保留自己的状态，清空后不残留旧判定', async () => {

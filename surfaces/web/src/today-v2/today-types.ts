@@ -125,12 +125,19 @@ export type TodayHomeworkTriageState = {
 };
 export type TodayStormResponse = { readonly summary: string };
 export type PocketCheatSheetData = {
+  readonly generatedDate: string;
   readonly title: string;
   readonly totalItems: number;
   readonly panels: readonly {
     readonly panelIndex: 1 | 2 | 3;
     readonly heading: string;
-    readonly items: readonly { readonly id: string; readonly title: string; readonly tag: string; readonly detail: string }[];
+    readonly items: readonly {
+      readonly id: string;
+      readonly code: string;
+      readonly title: string;
+      readonly tag: string;
+      readonly detail: string;
+    }[];
   }[];
 };
 export type CommuteAudioBriefing = {
