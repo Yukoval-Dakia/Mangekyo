@@ -1,5 +1,6 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { api, apiPost, formatLearnerError, remember, remembered, requestId, type Settings } from './api';
+import { notifyAccessChange, subscribeMaterialAccess } from './deletion-watermark';
 import { EraseOriginal, ErasureProgress, readErasure } from './erasure';
 import { Icon } from './icons';
 import type { IntakeMetadata } from './intake';
@@ -85,9 +86,9 @@ export const materialPath = (id: string, blockId?: string) =>
 export const chatPath = (id: string) => '/companion?session=' + encodeURIComponent(id);
 
 function SavedLinkOriginal({
-  material, onChanged, onErase,
+  material, verified, onChanged, onErase,
 }: {
-  material: Material; onChanged: () => void; onErase: () => void;
+  material: Material; verified: boolean; onChanged: () => void; onErase: () => void;
 }) {
   const reading = useResource<IntakeMetadata>(material.learningUse ? null : `/materials/${encodeURIComponent(material.id)}`);
   const [upgraded, setUpgraded] = useState<IntakeMetadata | null>(null);
@@ -114,7 +115,7 @@ function SavedLinkOriginal({
       }
       setUpgraded(next);
       setMessage('已改为学习使用，现在可以按需读取链接。');
-      onChanged();
+      notifyAccessChange();
     } catch (failure) {
       setError(formatLearnerError(failure, '暂时没能更改用途，请稍后再试。'));
       reading.reload();
@@ -141,7 +142,7 @@ function SavedLinkOriginal({
   return (
     <section aria-label="公开链接">
       <p className="reading-plain-text">{material.text}</p>
-      {learningUse ? (
+      {!verified ? null : learningUse ? (
         <button className="tonal-button" disabled={busy} onClick={() => void readLink()}>
           {busy ? '正在读取…' : '读取链接'}
         </button>
@@ -155,7 +156,7 @@ function SavedLinkOriginal({
           )}
         </>
       )}
-      {message && <p role="status" className="reading-plain-text">{message}</p>}
+      {verified && message && <p role="status" className="reading-plain-text">{message}</p>}
       {error && <p role="alert" className="error-text">{error}</p>}
       {revision && <EraseOriginal id={material.id} revision={revision} onConfirmed={onErase} />}
     </section>
@@ -205,6 +206,13 @@ export function SavedMaterial({
   const [questionCardReading, setQuestionCardReading] = useState<{ id: string; count: number } | null>(null);
   const [pendingRefresh, setPendingRefresh] = useState<{ id: string; staleData: Workspace } | null>(null);
   const m = library.data?.materials.find(x => x.id === id);
+  // Links and voice sources do not mount MaterialOriginal, so refresh their shelf entry here.
+  useLayoutEffect(() => {
+    if (!m?.kind) return;
+    const unsubscribe = subscribeMaterialAccess(library.reload);
+    library.reload();
+    return unsubscribe;
+  }, [id, m?.kind, library.reload]);
   const cutParams = typeof location === 'undefined' ? null : new URLSearchParams(location.search);
   const cutBar = cutParams?.get('cutQuote')
     ? { label: `${cutParams.get('cutPages') ?? '原文'} · 约 ${cutParams.get('cutMinutes') ?? '9'} 分钟`, reason: cutParams.get('cutReason') ?? '', quote: cutParams.get('cutQuote') ?? '' } : null;
@@ -246,7 +254,7 @@ export function SavedMaterial({
     );
 
   const sourceLabel = m?.kind === 'voice' ? '口述原件' : m?.kind === 'url' ? '公开链接' : '个人材料';
-  const verified = m?.kind || (!library.error && !library.refreshing && verifiedId === id);
+  const verified = !library.error && !library.refreshing && (Boolean(m?.kind) || verifiedId === id);
   const learningUse = verified && m?.learningUse;
   const purposeLabel = !verified ? '用途待核实' : learningUse ? '学习使用' : '仅保存';
   const beginErasure = () => {
@@ -275,7 +283,7 @@ export function SavedMaterial({
         ‹ 返回材料
       </a>
       <ReadState resource={library} />
-      {!m && library.error && <a href="/me?section=privacy">管理授权</a>}
+      {(!m || m.kind) && library.error && <a href="/me?section=privacy">管理授权</a>}
       {m ? (
         <MaterialReadingPosition key={m.id} sourceId={m.id} onSaved={library.reload}>
           <PageTitle title={m.title} meta={`${sourceLabel} · ${purposeLabel}`}>
@@ -310,8 +318,9 @@ export function SavedMaterial({
               <a href={`/papers/new?material=${m.id}`}>自己编卷</a>
             </>}
           </div>}
-          {m.kind === 'url' ? <SavedLinkOriginal key={id} material={m} onChanged={library.reload} onErase={beginErasure} />
-            : m.kind === 'voice' ? <SavedVoiceOriginal id={id} onErase={beginErasure} /> : <Suspense
+          {m.kind === 'url' ? <SavedLinkOriginal key={`${id}:${m.revision}:${m.learningUse}`} material={m}
+            verified={verified} onChanged={library.reload} onErase={beginErasure} />
+            : m.kind === 'voice' ? <SavedVoiceOriginal key={`${id}:${m.revision}`} id={id} onErase={beginErasure} /> : <Suspense
             fallback={
               <p role="status" className="muted">
                 正在读取…

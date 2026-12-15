@@ -236,6 +236,11 @@ it('MAN-417 解封冲突重读父子、保留提示，过期或错件的回读�
     await clickElement(save);
     const posts = fetchLog.filter(r => r.url.endsWith('/correction'));
     expect(posts.map(r => JSON.parse(String(r.init?.body)))).toMatchObject([{ expectedRev: 4, text: 'local-draft' }]);
+    expect(view.container.querySelector('a[download]')).toBeTruthy();
+    reply = () => json({}, 404);
+    await act(async () => { window.dispatchEvent(new Event('focus')); });
+    expect(view.container.querySelector('a[download]')).toBeNull();
+    expect(view.container.querySelector('[role="status"] button')).toBeTruthy();
   } finally { await view.unmount(); }
 });
 

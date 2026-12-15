@@ -175,6 +175,7 @@ function OriginalDetails({
   const [disclosure, setDisclosure] = useState<{ open: boolean; jump: typeof readingJump }>();
 
   const latest = useRef(metadata);
+  const unavailable = useRef(false);
   const readGen = useRef(0);
   const conflictRef = useRef<HTMLParagraphElement>(null);
   const originalRef = useRef<HTMLAnchorElement>(null);
@@ -183,10 +184,6 @@ function OriginalDetails({
   const correctionIntent = useRef<{ text: string; revision: number; requestId: string } | null>(null);
   const reportedCards = useRef<string | null>(null);
   const currentIsPending = useEffectEvent(() => metadata?.extraction.status === 'pending');
-  const syncPreview = useEffectEvent((m: IntakeMetadata) => {
-    if (libraryState === 'checking') return;
-    if (previewText !== m.text || (libraryUse !== undefined && libraryUse !== m.teaching)) changed?.();
-  });
   useEffect(() => { onPlainTextChange?.(plain); }, [plain, onPlainTextChange]);
   const isSealed = Boolean(metadata?.title.startsWith('【考后封存】'));
   const isSaveOnlyLocked = Boolean(metadata && (metadata.purposePreset ?? 'save_only') === 'save_only' && !metadata.teaching);
@@ -213,6 +210,20 @@ function OriginalDetails({
   const recheck = useEffectEvent(reload);
   useEffect(() => subscribeMaterialAccess(recheck), []);
   const mismatch = metadata && libraryUse !== undefined && libraryUse !== metadata.teaching;
+  // The shelf may finish its own read after the detail. Reconcile each version once, even during OCR.
+  const requestedSync = useRef<string | null>(null);
+  useEffect(() => {
+    if (!metadata || checking || error || (libraryState && libraryState !== 'ready')) return;
+    const textChanged = metadata.extraction.status !== 'pending' && previewText !== metadata.text;
+    if (!mismatch && !textChanged) {
+      requestedSync.current = null;
+      return;
+    }
+    const version = `${metadata.revision}:${metadata.materialRev}`;
+    if (requestedSync.current === version) return;
+    requestedSync.current = version;
+    changed?.();
+  }, [metadata, checking, error, libraryState, mismatch, previewText, changed]);
   const notice = checking || libraryState === 'checking' ? '正在核实当前用途，暂不能更改用途或加页。'
     : error || mismatch || libraryState === 'failed' ? '暂时无法核实当前用途，请联网后重试。' : '';
   useLayoutEffect(() => {
@@ -257,13 +268,13 @@ function OriginalDetails({
   ), [metadata?.id, metadata?.revision, annotationSeq]);
   const initialQuestionCards = metadata?.questionCards ?? [];
   useEffect(() => {
-    if (!metadata) return;
-    const key = `${metadata.id}:${initialQuestionCards.length}`;
+    if (!metadata && !reportedCards.current) return;
+    const key = `${id}:${initialQuestionCards.length}`;
     if (reportedCards.current !== key) {
       reportedCards.current = key;
-      onQuestionCardCountChange?.(metadata.id, initialQuestionCards.length);
+      onQuestionCardCountChange?.(id, initialQuestionCards.length);
     }
-  }, [metadata, onQuestionCardCountChange, initialQuestionCards.length]);
+  }, [id, metadata, onQuestionCardCountChange, initialQuestionCards.length]);
 
   useEffect(() => {
     const ac = new AbortController();
@@ -295,11 +306,20 @@ function OriginalDetails({
         }
         setPlain(false);
         if (value.extraction.status === 'pending') schedule();
-        else syncPreview(value);
       } catch (e) {
         if (stale()) return;
-        if (wasPending) { setError('暂时无法更新识别状态。'); schedule(); }
-        else if (!latest.current && e instanceof ApiError && e.status === 404) setPlain(true);
+        if (e instanceof ApiError && [401, 403, 404].includes(e.status)) {
+          if (!latest.current && e.status === 404) {
+            setPlain(true);
+            return;
+          }
+          unavailable.current = true;
+          setMetadata(null);
+          setAnnotations([]);
+          setPassageState(null);
+          setPlain(false);
+          setError('原件暂时不可用。');
+        } else if (wasPending) { setError('暂时无法更新识别状态。'); schedule(); }
         else setError('原件信息暂时无法读取。');
       } finally {
         if (!stale()) setChecking(false);
@@ -312,6 +332,7 @@ function OriginalDetails({
 
   const setErr = (key: string, msg: string) => setActionErr(prev => ({ ...prev, [key]: msg }));
   function adoptMetadata(value: IntakeMetadata, bumpGen = true) {
+    if (bumpGen && unavailable.current) return false;
     const previous = latest.current;
     if (value.id !== id || !Number.isSafeInteger(value.revision) || value.revision < 1) return false;
     if (value.materialRev !== undefined && (!Number.isSafeInteger(value.materialRev) || value.materialRev < 1)) return false;
@@ -319,6 +340,7 @@ function OriginalDetails({
       previous.revision > value.revision || (previous.materialRev ?? 0) > (value.materialRev ?? 0)
     )) return false;
     if (bumpGen) readGen.current += 1;
+    unavailable.current = false;
     latest.current = value;
     setMetadata(value);
     setError('');
