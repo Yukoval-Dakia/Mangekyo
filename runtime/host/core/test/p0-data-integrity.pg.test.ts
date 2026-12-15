@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as onboardingSkill from '@mangekyo/teaching/skills/onboarding-skill';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
-import { createCommandHandler } from '../../../../kernel/src/commands/handle.ts';
 import { FactReadDeniedError } from '../../../../kernel/src/commands/reads.ts';
 import { applyFactWrites } from '../../../../kernel/src/commands/writes.ts';
 import { commandId, factId, type Revision, type Tick } from '../../../../kernel/src/declarations/ids.ts';
@@ -24,7 +23,7 @@ import { researchSettingsId, stableId, studioLearner } from '../identity.ts';
 import { openOnboarding } from '../onboarding.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
 import { mockProviderSettings } from '../../companion/test/fixtures/studio-config.ts';
-import { loadStudioTestModules } from '../../companion/test/modules.ts';
+import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 
 const suite = testDatabaseUrl ? describe : describe.skip;
 
@@ -35,7 +34,7 @@ suite('P0 data integrity regressions (PG18)', () => {
       studioLearner,
       async db => {
         const hooks = createStudioCommandHooks();
-        const handle = createCommandHandler(db, { modules: [companion], hooks });
+        const { send } = studioTestCommands(db, [companion], 'p0-sticky', 'teaching', { hooks });
         const assertionId = factId(stableId('p0-sticky', 'assertion'));
         const assertionData = {
           version: 2,
@@ -83,13 +82,8 @@ suite('P0 data integrity regressions (PG18)', () => {
         });
 
         async function toggle(rev: number, sticky: boolean) {
-          await handle({
-            learner: studioLearner,
-            actor: 'learner',
-            purpose: 'teaching',
-            type: manageMemoryAssertionCommand,
-            id: commandId(stableId('p0-sticky', String(rev))),
-            input: { action: 'toggle-sticky', id: assertionId, rev, accessEpoch: '0', sticky },
+          await send(manageMemoryAssertionCommand, String(rev), {
+            action: 'toggle-sticky', id: assertionId, rev, accessEpoch: '0', sticky,
           });
           const { rows } = await db.query(
             `SELECT f.current_rev, f.sticky, r.sticky AS revision_sticky, r.data
@@ -122,140 +116,72 @@ suite('P0 data integrity regressions (PG18)', () => {
       studioLearner,
       async db => {
         const hooks = createStudioCommandHooks();
-        const handle = createCommandHandler(db, { modules: [activity, content], hooks });
+        const { send, sendAs } = studioTestCommands(db, [activity, content], 'p0-prop', 'teaching', { hooks });
         const c1 = factId(stableId('p0-prop', 'c1'));
         const c2 = factId(stableId('p0-prop', 'c2'));
         const tb1 = factId(stableId('p0-prop', 'tb1'));
 
-        await handle({
-          learner: studioLearner,
-          actor: 'learner',
-          purpose: 'teaching',
-          type: 'activity.saveWorkspaceEntry',
-          id: commandId(stableId('p0-prop', 'cmd-c1')),
-          input: { id: c1, entry: { kind: 'concept', title: '极限', body: '定义', tags: [], links: [] }, basis: [] },
-        });
-        await handle({
-          learner: studioLearner,
-          actor: 'learner',
-          purpose: 'teaching',
-          type: 'activity.saveWorkspaceEntry',
-          id: commandId(stableId('p0-prop', 'cmd-c2')),
-          input: { id: c2, entry: { kind: 'concept', title: '导数', body: '定义', tags: [], links: [] }, basis: [] },
-        });
-        await handle({
-          learner: studioLearner,
-          actor: 'learner',
-          purpose: 'teaching',
-          type: 'content.createTextbookPage',
-          id: commandId(stableId('p0-prop', 'cmd-tb1')),
-          input: {
-            id: tb1,
-            clientEditSeq: 0,
-            purpose: ['storage', 'teaching'],
-            page: {
-              title: '微积分讲义',
-              blocks: [{ id: 'b1', parentId: null, body: { kind: 'text', text: '正文' } }],
-              basis: [{ id: c1, rev: 1, epoch: '0', type: 'activity.workspaceEntry' }],
-            },
+        for (const [key, id, title] of [['cmd-c1', c1, '极限'], ['cmd-c2', c2, '导数']] as const) {
+          await send('activity.saveWorkspaceEntry', key, {
+            id, entry: { kind: 'concept', title, body: '定义', tags: [], links: [] }, basis: [],
+          });
+        }
+        await send('content.createTextbookPage', 'cmd-tb1', {
+          id: tb1,
+          clientEditSeq: 0,
+          purpose: ['storage', 'teaching'],
+          page: {
+            title: '微积分讲义',
+            blocks: [{ id: 'b1', parentId: null, body: { kind: 'text', text: '正文' } }],
+            basis: [{ id: c1, rev: 1, epoch: '0', type: 'activity.workspaceEntry' }],
           },
         });
 
         const c1Use = { id: c1, rev: 1, accessEpoch: '0' };
         const c2Use = { id: c2, rev: 1, accessEpoch: '0' };
-        // Valid proposal succeeds before revocation
-        const okEdge = await handle({
-          learner: studioLearner,
-          actor: 'companion',
-          purpose: 'teaching',
-          type: 'content.createKnowledgeEdge',
-          id: commandId(stableId('p0-prop', 'edge-ok')),
-          input: {
-            id: factId(stableId('p0-prop', 'edge-ok-fact')),
+        const proposeEdge = (key: string, factKey: string, kind: 'prereq_of' | 'related_to', to: typeof c2Use) =>
+          sendAs('content.createKnowledgeEdge', key, {
+            id: factId(stableId('p0-prop', factKey)),
             purpose: 'teaching',
             edge: {
-              kind: 'prereq_of',
-              scope: 'calculus',
+              kind, scope: 'calculus',
               from: { kind: 'concept', sourceUse: c1Use },
-              to: { kind: 'concept', sourceUse: c2Use },
-              sourceUses: [c1Use, c2Use],
+              to: { kind: 'concept', sourceUse: to },
+              sourceUses: [c1Use, to],
             },
-          },
-        });
+          }, 'companion');
+
+        // Valid proposal succeeds before revocation
+        const okEdge = await proposeEdge('edge-ok', 'edge-ok-fact', 'prereq_of', c2Use);
         expect(okEdge.state).toBe('proposed');
 
         // Learner revokes teaching purpose from c2 -> access_epoch bumps from 0 to 1
-        await handle({
-          learner: studioLearner,
-          actor: 'learner',
-          purpose: 'storage',
-          type: 'activity.setWorkspaceTeaching',
-          id: commandId(stableId('p0-prop', 'revoke-c2')),
-          input: { id: c2, expectedRev: 1, enabled: false },
-        });
+        await send('activity.setWorkspaceTeaching', 'revoke-c2', {
+          id: c2, expectedRev: 1, enabled: false,
+        }, 'storage');
 
         // Stale accessEpoch ('0') on edge.sourceUses is rejected
         await expect(
-          handle({
-            learner: studioLearner,
-            actor: 'companion',
-            purpose: 'teaching',
-            type: 'content.createKnowledgeEdge',
-            id: commandId(stableId('p0-prop', 'edge-stale-epoch')),
-            input: {
-              id: factId(stableId('p0-prop', 'edge-stale-fact')),
-              purpose: 'teaching',
-              edge: {
-                kind: 'related_to',
-                scope: 'calculus',
-                from: { kind: 'concept', sourceUse: c1Use },
-                to: { kind: 'concept', sourceUse: c2Use },
-                sourceUses: [c1Use, c2Use],
-              },
-            },
-          }),
+          proposeEdge('edge-stale-epoch', 'edge-stale-fact', 'related_to', c2Use),
         ).rejects.toBeInstanceOf(FactReadDeniedError);
 
         // Fresh accessEpoch ('1') on revoked teaching purpose is also rejected when request.purpose='teaching'
         const c2Epoch1 = { id: c2, rev: 2, accessEpoch: '1' };
         await expect(
-          handle({
-            learner: studioLearner,
-            actor: 'companion',
-            purpose: 'teaching',
-            type: 'content.createKnowledgeEdge',
-            id: commandId(stableId('p0-prop', 'edge-denied-purpose')),
-            input: {
-              id: factId(stableId('p0-prop', 'edge-denied-fact')),
-              purpose: 'teaching',
-              edge: {
-                kind: 'related_to',
-                scope: 'calculus',
-                from: { kind: 'concept', sourceUse: c1Use },
-                to: { kind: 'concept', sourceUse: c2Epoch1 },
-                sourceUses: [c1Use, c2Epoch1],
-              },
-            },
-          }),
+          proposeEdge('edge-denied-purpose', 'edge-denied-fact', 'related_to', c2Epoch1),
         ).rejects.toMatchObject({ reason: 'purpose' });
 
+        const revise = (key: string, source: typeof c1, clientEditSeq: number, text: string) =>
+          sendAs('content.reviseTextbookPage', key, {
+            id: tb1,
+            expectedRev: 1,
+            clientEditSeq,
+            edits: [{ kind: 'rewrite', blockId: 'b1', body: { kind: 'text', text } }],
+            basis: [{ id: source, rev: 1, epoch: '0', type: 'activity.workspaceEntry' }],
+          }, 'companion', 'storage');
+
         // Stale basis epoch on content.reviseTextbookPage is rejected even under storage purpose
-        await expect(
-          handle({
-            learner: studioLearner,
-            actor: 'companion',
-            purpose: 'storage',
-            type: 'content.reviseTextbookPage',
-            id: commandId(stableId('p0-prop', 'tb-stale-basis')),
-            input: {
-              id: tb1,
-              expectedRev: 1,
-              clientEditSeq: 1,
-              edits: [{ kind: 'rewrite', blockId: 'b1', body: { kind: 'text', text: '改写' } }],
-              basis: [{ id: c2, rev: 1, epoch: '0', type: 'activity.workspaceEntry' }],
-            },
-          }),
-        ).rejects.toMatchObject({ reason: 'changed' });
+        await expect(revise('tb-stale-basis', c2, 1, '改写')).rejects.toMatchObject({ reason: 'changed' });
 
         // Retract c1 and verify storage proposal referencing retracted c1 is rejected
         await db.tx({ learner: studioLearner }, tx =>
@@ -269,22 +195,7 @@ suite('P0 data integrity regressions (PG18)', () => {
             ),
           ),
         );
-        await expect(
-          handle({
-            learner: studioLearner,
-            actor: 'companion',
-            purpose: 'storage',
-            type: 'content.reviseTextbookPage',
-            id: commandId(stableId('p0-prop', 'tb-retracted-basis')),
-            input: {
-              id: tb1,
-              expectedRev: 1,
-              clientEditSeq: 2,
-              edits: [{ kind: 'rewrite', blockId: 'b1', body: { kind: 'text', text: '改写2' } }],
-              basis: [{ id: c1, rev: 1, epoch: '0', type: 'activity.workspaceEntry' }],
-            },
-          }),
-        ).rejects.toMatchObject({ reason: 'retracted' });
+        await expect(revise('tb-retracted-basis', c1, 2, '改写2')).rejects.toMatchObject({ reason: 'retracted' });
 
         const proposalCount = (
           await db.query<{ count: string }>('SELECT count(*)::text AS count FROM proposals WHERE learner_id=$1', [studioLearner])
@@ -425,22 +336,12 @@ suite('P0 data integrity regressions (PG18)', () => {
 
           // Verify priorRev > 0 undo path appends rev 3 restoring rev 1 without deleting rev 2
           const prefId = factId(stableId('p0-ob', 'prior-pref'));
-          const handleLearner = createCommandHandler(db, { modules: [learner], hooks: createStudioCommandHooks() });
-          await handleLearner({
-            learner: studioLearner,
-            actor: 'learner',
-            purpose: 'storage',
-            type: 'learner.declarePreference',
-            id: commandId(stableId('p0-ob', 'pref-v1')),
-            input: { id: prefId, data: { text: '旧偏好', tags: ['v1'], scope: {} } },
+          const { send } = studioTestCommands(db, [learner], 'p0-ob', 'storage', { hooks: createStudioCommandHooks() });
+          await send('learner.declarePreference', 'pref-v1', {
+            id: prefId, data: { text: '旧偏好', tags: ['v1'], scope: {} },
           });
-          await handleLearner({
-            learner: studioLearner,
-            actor: 'learner',
-            purpose: 'storage',
-            type: 'learner.revisePreference',
-            id: commandId(stableId('p0-ob', 'pref-v2')),
-            input: { id: prefId, expectedRev: 1 as Revision, data: { text: '覆盖偏好', tags: ['v2'], scope: {} } },
+          await send('learner.revisePreference', 'pref-v2', {
+            id: prefId, expectedRev: 1 as Revision, data: { text: '覆盖偏好', tags: ['v2'], scope: {} },
           });
           const restoreToken = 'undo-ob-p0-prior-restore';
           await db.tx({ learner: studioLearner }, tx =>
@@ -567,14 +468,9 @@ suite('P0 data integrity regressions (PG18)', () => {
       studioLearner,
       async db => {
         const targetId = factId(stableId('host-prim', 'pref'));
-        const handle = createCommandHandler(db, { modules: [learner], hooks: createStudioCommandHooks() });
-        await handle({
-          learner: studioLearner,
-          actor: 'learner',
-          purpose: 'storage',
-          type: 'learner.declarePreference',
-          id: commandId(stableId('host-prim', 'cmd-1')),
-          input: { id: targetId, data: { text: 'v1', tags: [], scope: {} } },
+        const { send } = studioTestCommands(db, [learner], 'host-prim', 'storage', { hooks: createStudioCommandHooks() });
+        await send('learner.declarePreference', 'cmd-1', {
+          id: targetId, data: { text: 'v1', tags: [], scope: {} },
         });
         await db.tx({ learner: studioLearner }, tx =>
           tx.withLearnerWrite(async tick => {

@@ -133,6 +133,23 @@ function conceptCandidate(): TodayCandidate {
   });
 }
 
+async function mountPlan() {
+  const onNavigate = vi.fn();
+  const view = await mountComponent(<TodaySurface onNavigate={onNavigate} />);
+  const click = async (selector: 'a' | 'button', text: string) => {
+    const target = Array.from(view.container.querySelectorAll(selector)).find(item => item.textContent?.includes(text));
+    expect(target).toBeDefined();
+    await clickElement(target!);
+  };
+  return { view, onNavigate, click };
+}
+
+function mountMaterial(overrides: Partial<TodayCandidate>) {
+  const item = candidate({ id: 'material:m1@1', ...overrides });
+  state.plan = plan({ items: [{ candidate: item, why: [], actions: [] }], reentryPlan: undefined });
+  return mountPlan();
+}
+
 describe('MAN-103 Today authoring target', () => {
   afterEach(async () => {
     state.author.mockReset();
@@ -220,7 +237,7 @@ describe('MAN-103 Today authoring target', () => {
       signOffCard: { visible: true, line1, line2, ...(hintLine ? { hintLine } : {}) },
       actions: ['rest'],
     });
-    const view = await mountComponent(<TodaySurface onNavigate={vi.fn()} />);
+    const { view } = await mountPlan();
     const card = view.container.querySelector('[aria-label="今日安心收工"]');
     expect(card?.querySelector('strong')?.textContent).toBe(line1);
     expect(Array.from(card?.querySelectorAll('p') ?? [], p => p.textContent)).toEqual(hintLine ? [line2, hintLine] : [line2]);
@@ -260,7 +277,7 @@ describe('MAN-103 Today authoring target', () => {
     const item = { ...conceptCandidate(), linkedQuestionCount: 8, ...(compressed ? { compression } : {}) };
     state.plan = plan({ items: [{ candidate: item, why: [], actions: [] }] });
     state.issue.mockResolvedValue({ kind: 'paper', paperId: PAPER_ID });
-    const view = await mountComponent(<TodaySurface onNavigate={vi.fn()} />);
+    const { view } = await mountPlan();
     const button = [...view.container.querySelectorAll('button')].find(element => element.textContent?.includes('开始练习'));
     await clickElement(button!);
     expect(state.issue).toHaveBeenCalledWith(CONCEPT_ID, { count: compressed ? 1 : 5, requestId: expect.any(String) });
@@ -338,11 +355,8 @@ describe('MAN-103 Today authoring target', () => {
   it('clicking 生成一份练习 without reentry sends the real concept anchor and opens the issued paper', async () => {
     state.plan = plan({ alternatives: [conceptCandidate()], reentryPlan: undefined });
     state.author.mockResolvedValue({ questions: [], paperId: PAPER_ID, paperHref: `/papers/${PAPER_ID}` });
-    const onNavigate = vi.fn();
-    const view = await mountComponent(<TodaySurface onNavigate={onNavigate} />);
-    const button = Array.from(view.container.querySelectorAll('button')).find(item => item.textContent?.includes('生成一份练习'));
-    expect(button).toBeDefined();
-    await clickElement(button!);
+    const { view, onNavigate, click } = await mountPlan();
+    await click('button', '生成一份练习');
 
     expect(state.author).toHaveBeenCalledTimes(1);
     expect(state.author.mock.calls[0]?.[0]).toMatchObject({
@@ -354,21 +368,11 @@ describe('MAN-103 Today authoring target', () => {
   });
 
   it('从新笔记带着原文去出摸底题', async () => {
-    state.plan = plan({
-      items: [{
-        candidate: candidate({
-          id: 'material:m1@1', kind: 'review', title: '生物实验', open: { kind: 'material', id: 'm1', rev: 1 },
-          freshMaterial: { savedAt: new Date().toISOString() },
-        }),
-        why: [], actions: [],
-      }],
-      reentryPlan: undefined,
+    const { view, onNavigate, click } = await mountMaterial({
+      kind: 'review', title: '生物实验', open: { kind: 'material', id: 'm1', rev: 1 },
+      freshMaterial: { savedAt: new Date().toISOString() },
     });
-    const onNavigate = vi.fn();
-    const view = await mountComponent(<TodaySurface onNavigate={onNavigate} />);
-    const link = [...view.container.querySelectorAll('a')].find(item => item.textContent?.includes('出摸底题'));
-    expect(link).toBeDefined();
-    await clickElement(link!);
+    await click('a', '出摸底题');
     expect(onNavigate).toHaveBeenCalledWith('/companion?mode=prepare&probe=1&material=m1');
     await view.unmount();
   });
@@ -377,25 +381,15 @@ describe('MAN-103 Today authoring target', () => {
     const materialId = '01ARZ3NDEKTSV4RRFFQ69G5FZZ';
     const href =
       `/materials/saved/${materialId}?cut=m1%3Ap14%3Aready&cutQuote=%E8%99%9A%E4%BD%8D%E7%A7%BB#:~:text=%E8%99%9A%E4%BD%8D%E7%A7%BB`;
-    state.plan = plan({
-      items: [{
-        candidate: candidate({
-          id: 'material:m1@1', title: '《分析力学第 2 章》只先看第 14–15 页（虚位移边界）· 约 9 分钟',
-          minutes: 9, topic: '分析力学', open: { kind: 'material', id: materialId, rev: 1 },
-          reason: '正好补你「虚位移边界」的薄弱缺口，也接上上次「拉格朗日约束漏符号」的错因。',
-          firstCut: { href },
-        }),
-        why: [], actions: [],
-      }],
-      reentryPlan: undefined,
+    const { view, onNavigate, click } = await mountMaterial({
+      title: '《分析力学第 2 章》只先看第 14–15 页（虚位移边界）· 约 9 分钟',
+      minutes: 9, topic: '分析力学', open: { kind: 'material', id: materialId, rev: 1 },
+      reason: '正好补你「虚位移边界」的薄弱缺口，也接上上次「拉格朗日约束漏符号」的错因。',
+      firstCut: { href },
     });
-    const onNavigate = vi.fn();
-    const view = await mountComponent(<TodaySurface onNavigate={onNavigate} />);
     expect(view.container.textContent).toContain('正好补你「虚位移边界」的薄弱缺口');
     expect(view.container.textContent).toContain('咬合切口 · 直跳原文');
-    const link = Array.from(view.container.querySelectorAll('a')).find(item => item.textContent?.includes('打开原件'));
-    expect(link).toBeDefined();
-    await clickElement(link!);
+    await click('a', '打开原件');
     expect(onNavigate).toHaveBeenCalledWith(href);
     await view.unmount();
   });
@@ -403,12 +397,9 @@ describe('MAN-103 Today authoring target', () => {
   it('clicking 生成一份练习 with only a goal topic still authors instead of dropping the anchor', async () => {
     state.plan = plan({ reentryPlan: undefined });
     state.author.mockResolvedValue({ questions: [], paperId: PAPER_ID });
-    const onNavigate = vi.fn();
-    const view = await mountComponent(<TodaySurface onNavigate={onNavigate} />);
+    const { view, onNavigate, click } = await mountPlan();
     expect(view.container.textContent).toContain('今天暂时没有待办任务');
-    const button = Array.from(view.container.querySelectorAll('button')).find(item => item.textContent?.includes('生成一份练习'));
-    expect(button).toBeDefined();
-    await clickElement(button!);
+    await click('button', '生成一份练习');
 
     expect(state.author.mock.calls[0]?.[0]).toMatchObject({ mode: 'concept_gap', topic: '期末电磁学目标', issuePaper: true });
     expect(state.author.mock.calls[0]?.[0]).not.toHaveProperty('conceptId');

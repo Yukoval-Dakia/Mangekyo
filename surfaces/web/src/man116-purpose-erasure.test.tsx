@@ -251,11 +251,13 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     await view.unmount();
   });
 
+  const readyPane = (message: string) => createElement(CompanionCorePane, { mode: 'page', settings, initial: {
+    id: MATERIAL, caseId: 'companion', currentTurnId: 't1', status: 'ready',
+    turns: [{ turnId: 't1', action: 'companion_reply', message, model: 'm', reads: [], evidenceIds: [], rationale: '' }],
+  } });
+
   it('MAN-380 回到当前末轮，未滚到可读位置时保留按钮，不提交草稿', async () => {
-    const pane = createElement(CompanionCorePane, { mode: 'page', settings, initial: {
-      id: MATERIAL, caseId: 'companion', currentTurnId: 't1', status: 'ready',
-      turns: [{ turnId: 't1', action: 'companion_reply', message: '末句', model: 'm', reads: [], evidenceIds: [], rationale: '' }],
-    } });
+    const pane = readyPane('末句');
     const view = await mountComponent(<div className="product-shell"><header className="app-top-bar" />{pane}</div>);
     await setInputValue(view.container.querySelector('textarea')!, '草稿');
     const form = view.container.querySelector('form')!;
@@ -315,11 +317,7 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
 
   it('MAN-380 末段图解增长时跟随到图底，上翻后暂停', async () => {
     const message = '引导句\n\n```mkx id="plot" title="箭头" fallback="图解"\n<Stage viewBox="0 0 200 160"><Arrow x1={10} y1={30} x2={100} y2={30}/></Stage>\n```';
-    const pane = createElement(CompanionCorePane, { mode: 'page', settings, initial: {
-      id: MATERIAL, caseId: 'companion', currentTurnId: 't1', status: 'ready',
-      turns: [{ turnId: 't1', action: 'companion_reply', message, model: 'm', reads: [], evidenceIds: [], rationale: '' }],
-    } });
-    const view = await mountComponent(pane);
+    const view = await mountComponent(readyPane(message));
     const root = view.container;
     let bottom = window.innerHeight - 200;
     let end = bottom + 350;
@@ -457,20 +455,20 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
   });
 });
 
-const holdButton = (root: ParentNode) => root.querySelector<HTMLButtonElement>('.erasure-hold-button');
-const openDialog = async (view: MountedHarness) => {
+async function openConfirmation(revision: number) {
+  const confirmed = vi.fn();
+  const view = await mountComponent(createElement(EraseOriginal, { id: MATERIAL, revision, onConfirmed: confirmed }));
   await clickElement(view.container.querySelector('.erasure-trigger')!);
-  return view.container.querySelector('dialog')!;
-};
+  const dialog = view.container.querySelector('dialog')!;
+  return { view, confirmed, dialog, btn: dialog.querySelector<HTMLButtonElement>('.erasure-hold-button')! };
+}
 const pointer = (el: Element, type: string) => act(async () => { el.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0 })); });
 const key = (el: Element, type: 'keydown' | 'keyup', k: string) =>
   act(async () => { el.dispatchEvent(new KeyboardEvent(type, { key: k, bubbles: true, cancelable: true })); });
 
 describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () => {
   it('确认卡：零 "DELETE" 输入框、零 <input>，仅 3 行直白后果；轻点不删除', async () => {
-    const confirmed = vi.fn();
-    const view = await mountComponent(createElement(EraseOriginal, { id: MATERIAL, revision: 3, onConfirmed: confirmed }));
-    const dialog = await openDialog(view);
+    const { view, confirmed, dialog, btn } = await openConfirmation(3);
     const lines = [...dialog.querySelectorAll('.erasure-consequences li')].map(li => li.textContent);
     expect(lines).toEqual([
       '删除原件、历史版本和相关错因，从搜索结果中移除，并防止从备份恢复。',
@@ -480,7 +478,7 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
     expect(dialog.querySelector('input')).toBeNull();
     expect(dialog.textContent).not.toMatch(/DELETE|输入.*删除/);
     expect(confirmed).not.toHaveBeenCalled();
-    await clickElement(holdButton(dialog)!);
+    await clickElement(btn);
     expect(confirmed).not.toHaveBeenCalled();
     expect(localStorage.getItem('mangekyo:erase-original:' + MATERIAL)).toBeNull();
     await view.unmount();
@@ -489,10 +487,7 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
   it('长按满 1.5s 才落删除意图并切换到回执；提前松手一律取消', async () => {
     vi.useFakeTimers();
     try {
-      const confirmed = vi.fn();
-      const view = await mountComponent(createElement(EraseOriginal, { id: MATERIAL, revision: 2, onConfirmed: confirmed }));
-      const dialog = await openDialog(view);
-      const btn = holdButton(dialog)!;
+      const { view, confirmed, btn } = await openConfirmation(2);
       await pointer(btn, 'pointerdown');
       expect(btn.hasAttribute('data-armed')).toBe(true);
       expect(btn.textContent).toContain('继续按住');
@@ -516,10 +511,7 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
   it('键盘可达：按住空格满 1.5s 确认，Escape 取消，松键不重复触发', async () => {
     vi.useFakeTimers();
     try {
-      const confirmed = vi.fn();
-      const view = await mountComponent(createElement(EraseOriginal, { id: MATERIAL, revision: 1, onConfirmed: confirmed }));
-      const dialog = await openDialog(view);
-      const btn = holdButton(dialog)!;
+      const { view, confirmed, btn } = await openConfirmation(1);
       await key(btn, 'keydown', ' ');
       await key(btn, 'keydown', ' ');
       await key(btn, 'keydown', 'Escape');
@@ -536,9 +528,7 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
   it('删除：非主键、指针取消、失焦及卸载都不会留下计时器', async () => {
     vi.useFakeTimers();
     try {
-      const confirmed = vi.fn();
-      const view = await mountComponent(createElement(EraseOriginal, { id: MATERIAL, revision: 1, onConfirmed: confirmed }));
-      const btn = holdButton(await openDialog(view))!;
+      const { view, confirmed, btn } = await openConfirmation(1);
       await act(async () => { btn.dispatchEvent(new PointerEvent('pointerdown', { button: 2, bubbles: true })); });
       vi.advanceTimersByTime(1500);
       await pointer(btn, 'pointerdown');
@@ -564,10 +554,13 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
   const steps = (root: ParentNode) => [...root.querySelectorAll('.erasure-receipt li')].map(li =>
     [li.getAttribute('data-state'), li.textContent?.replace(/^[✓…○]\s*/, '')]);
   const intent = { requestId: 'erase-1', expectedRev: 1 };
+  const mountReceipt = () => mountComponent(createElement(ErasureProgress, {
+    id: MATERIAL, initial: intent, start: true, onReset() {},
+  }));
 
   it('回执：确认后先如实显示等待，绝不伪造完成', async () => {
     reply = () => new Promise<Response>(() => {});
-    const view = await mountComponent(createElement(ErasureProgress, { id: MATERIAL, initial: intent, start: true, onReset() {} }));
+    const view = await mountReceipt();
     expect(steps(view.container)).toEqual([
       ['waiting', '等待确认：停止访问原件'], ['waiting', '等待确认：清理原件和相关记录'], ['waiting', '等待确认：防止原件从备份恢复'],
     ]);
@@ -577,7 +570,7 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
 
   it('回执：服务端回执 original=pending 时 ② 保持待核对并给出「继续核对删除进度」', async () => {
     reply = () => json(receiptPending);
-    const view = await mountComponent(createElement(ErasureProgress, { id: MATERIAL, initial: intent, start: true, onReset() {} }));
+    const view = await mountReceipt();
     await flushMicrotasks(12);
     expect(steps(view.container)).toEqual([
       ['done', '已停止访问原件'], ['pending', '待重试：清理原件和相关记录'], ['done', '已设置为不从备份恢复'],
@@ -588,7 +581,7 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
 
   it('回执：阶段与原件状态冲突时不标完成，可以沿用同一请求重试', async () => {
     reply = () => json({ ...receiptDone, stages: receiptPending.stages });
-    const view = await mountComponent(createElement(ErasureProgress, { id: MATERIAL, initial: intent, start: true, onReset() {} }));
+    const view = await mountReceipt();
     await flushMicrotasks(12);
     expect(view.container.querySelector('[data-state="done"]')).toBeNull();
     expect(view.container.querySelector('[role="alert"]')).toBeTruthy();
@@ -610,7 +603,7 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
       }
       return json({ watermark: '7', tombstones: [] }, 200, { 'Content-Type': 'application/json', 'X-Deletion-Watermark': '7' });
     };
-    const view = await mountComponent(createElement(ErasureProgress, { id: MATERIAL, initial: intent, start: true, onReset() {} }));
+    const view = await mountReceipt();
     await flushMicrotasks(12);
     expect(steps(view.container)).toEqual([
       ['done', '已停止访问原件'], ['done', '已清理原件和相关记录'], ['done', '已设置为不从备份恢复'],
