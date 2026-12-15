@@ -302,10 +302,10 @@ function startsExample(clause: string) {
   if (!/\s+\w/u.test(clause)) return false;
   if (sentenceSubject.test(clause) && !/^[A-Z]{2}/u.test(clause)) return true;
   if (/^(?:do|does|did|can|could|will|would|is|are|was|were)\s/iu.test(clause)) return true;
-  // 词典释义常用带定语的名词短语。冠词和定语从句里的动词都不能证明主句有谓语。
-  const [main = ''] = clause.split(/\s+(?:who|whose|which|that|where|when)\b/iu, 1);
-  const subject = main.replace(/\s[a-z]+ed\s+(?:for|to|by|with)\b/giu, ' ');
-  return finiteVerb.test(main) || pastVerb.test(subject);
+  // 先去掉 designed to 等结构中的分词，保留 to，用它区分主句和不定式释义。
+  const subject = clause.replace(/\s[a-z]+ed(?=\s+(?:for|to|by|with)\b)/giu, '');
+  const [main = ''] = subject.split(/(?:^|\s)(?:to|who|whose|which|that|where|when)\b/iu, 1);
+  return finiteVerb.test(main) || pastVerb.test(main);
 }
 
 // 同一分隔符既可能引出例句，也可能连接句内分句。保留分隔符，遇到句尾才移除整条例句。
