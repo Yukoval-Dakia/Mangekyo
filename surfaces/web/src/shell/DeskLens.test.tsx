@@ -54,6 +54,41 @@ function button(panel: Element, text: string) {
   return [...panel.querySelectorAll('button')].find(item => item.textContent === text)!;
 }
 
+it('MAN-437 过期稿保留输入，核对后仍按所见修订写入，再冲突须重新核对', async () => {
+  const writes: object[] = [];
+  let rev = 3;
+  vi.spyOn(transport, 'api').mockImplementation(async (path, init) => {
+    if (!path.endsWith('/projects')) return {};
+    if (init?.body) {
+      writes.push(init.body);
+      rev++;
+      throw new transport.ApiError(409);
+    }
+    return { projects: [{
+      id: 'A', title: 'A', rev, stage: 'draft', brief: { goal: 'goal' }, summaryMarkdown: '',
+      drafts: [{ version: rev - 3, body: String(rev), annotations: [] }],
+    }] };
+  });
+  await using view = scoped(await mountComponent(<StudioCritiqueSurface />));
+  const field = view.container.querySelector('textarea')!;
+  const save = () => view.container.querySelector<HTMLButtonElement>('.pressure-editor + div .m3-btn--filled')!;
+  const check = () => view.container.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+  await setInputValue(field, 'local');
+  await clickElement(save());
+  expect(field.value).toBe('local');
+  expect(view.container.querySelector<HTMLTextAreaElement>('textarea[readonly]')?.value).toBe('4');
+  expect(save().disabled).toBe(true);
+  await clickElement(check());
+  await setInputValue(field, 'local + 4');
+  await clickElement(save());
+  expect(writes).toEqual([
+    { op: 'draft', id: 'A', expectedRev: 3, body: 'local' },
+    { op: 'draft', id: 'A', expectedRev: 4, body: 'local + 4' },
+  ]);
+  expect(check().checked).toBe(false);
+  expect(field.value).toBe('local + 4');
+});
+
 it('MAN-400 演练切页和照护变更只刷新建议，求助只打开同伴槽', async () => {
   let blockedReason: string | null = null;
   const api = vi.spyOn(transport, 'api').mockImplementation(async path => path.startsWith('/learner/autonomy-readiness?timeZone=') ? {

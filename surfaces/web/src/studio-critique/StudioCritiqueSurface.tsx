@@ -14,13 +14,13 @@ import './studio-critique.css';
 type Tab = 'studio' | 'curiosity' | 'autonomy';
 type Lens = 'reviewer' | 'layperson' | 'future_maintainer';
 type StudioProjectView = {
-  rev?: number;
+  rev: number;
   id: string;
   title: string;
   kind?: 'essay' | 'code' | 'research' | 'project';
   stage: 'brief' | 'spine' | 'draft';
   brief: { goal: string };
-  spine: { thesisOrGoal: string } | null;
+  spine: { thesisOrGoal: string; structureNodes: string[] } | null;
   drafts: {
     version: number;
     body: string;
@@ -91,6 +91,51 @@ const TAB_OPTIONS: { value: Tab; label: string }[] = [
 
 const safeApi = <T,>(path: string, fallback: T) => api<T>(path, { cache: 'no-store' }).catch(() => fallback);
 
+type ProjectEdit = {
+  text: string;
+  baseRev: number;
+  brief: boolean;
+  saving?: boolean;
+  conflict?: { after: number; submitted: string };
+};
+
+function ConflictReview({ project, edit, valid, submit, discard }: {
+  project: StudioProjectView;
+  edit: ProjectEdit;
+  valid: boolean;
+  submit: (reviewedRev: number) => void;
+  discard: () => void;
+}) {
+  const [checked, setChecked] = useState(false);
+  const draft = project.drafts.at(-1);
+  const spine = project.spine;
+  const remote = draft?.body ?? (spine ? [spine.thesisOrGoal, ...spine.structureNodes].join('\n') : project.brief.goal);
+  const sameStage = edit.brief === (project.stage === 'brief');
+  return (
+    <div className="sc-note">
+      <strong>远端修订 {project.rev} · {draft ? `正文 v${draft.version}` : spine ? '已锁定的主干' : '作品目标'}</strong>
+      <textarea className="sc-field" readOnly rows={5} aria-label="远端内容" value={remote} />
+      {sameStage
+        ? <span>{edit.brief ? '请核对后再锁定主干。' : '可在上方合并修改。另存新版会让你的稿子成为当前稿，旧版仍保留。'}</span>
+        : <span>作品阶段已改变。请先复制要保留的内容，再放弃本地修改。</span>}
+      <label>
+        <input type="checkbox" checked={checked} disabled={edit.saving}
+          onChange={event => setChecked(event.currentTarget.checked)} />
+        我已核对本地稿和远端修订 {project.rev}
+      </label>
+      <div className="sc-row">
+        {sameStage && (
+          <Button size="sm" disabled={!checked || edit.saving || !valid}
+            onClick={() => submit(project.rev)}>
+            {edit.brief ? '确认并锁定主干' : edit.text === edit.conflict?.submitted ? '以我的稿另存新版' : '提交合并稿'}
+          </Button>
+        )}
+        <Button size="sm" variant="text" disabled={!checked || edit.saving} onClick={discard}>放弃本地修改</Button>
+      </div>
+    </div>
+  );
+}
+
 export function StudioCritiqueSurface() {
   const [tab, setTab] = useState<Tab>('studio');
   const [data, setData] = useState<{
@@ -102,7 +147,10 @@ export function StudioCritiqueSurface() {
   const [title, setTitle] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [composing, setComposing] = useState(false);
-  const [forms, setForms] = useState({ draftText: '', openQ: '' });
+  const [openQ, setOpenQ] = useState('');
+  const [edits, setEdits] = useState(new Map<string, ProjectEdit>());
+  const [projectRead, setProjectRead] = useState<'loading' | 'failed' | 'ready'>('loading');
+  const conflictNotice = useRef<HTMLElement>(null);
   const [status, setStatus] = useState('');
 
   const latestLoad = useRef(0);
@@ -130,26 +178,36 @@ export function StudioCritiqueSurface() {
 
   const loadAll = useCallback(async () => {
     const load = ++latestLoad.current;
+    setProjectRead('loading');
     const projectsEpoch = latestProjects.current;
-    const pRes = await safeApi<{ projects?: StudioProjectView[] }>('/studio-critique/projects', {});
+    const response = await api<{ projects: StudioProjectView[] }>('/studio-critique/projects', { cache: 'no-store' })
+      .catch(error => {
+        if (error instanceof ApiError && [401, 403].includes(error.status)) return { projects: [] };
+        return null;
+      });
     if (load !== latestLoad.current) return;
-    const fetched = Array.isArray(pRes.projects) ? pRes.projects : [];
-    const merged = fetched.map(item => {
+    if (!Array.isArray(response?.projects)) {
+      setProjectRead('failed');
+      void loadCuriosity();
+      return;
+    }
+    setProjectRead('ready');
+    const merged = response.projects.map(item => {
       const newer = writtenProjects.current.get(item.id);
-      return newer && newer.epoch > projectsEpoch ? newer.project : item;
+      return newer && newer.epoch > projectsEpoch && newer.project.rev > item.rev ? newer.project : item;
     });
     for (const [pid, entry] of writtenProjects.current) {
       if (entry.epoch > projectsEpoch && !merged.some(item => item.id === pid)) {
         merged.push(entry.project);
       }
     }
-    setData(prev => ({
-      ...prev,
-      projects: merged,
-    }));
+    const visible = new Set(merged.map(item => item.id));
+    setEdits(prev => new Map([...prev].filter(([id]) => visible.has(id))));
+    setActiveId(id => visible.has(id) ? id : merged[0]?.id ?? '');
+    setData(prev => ({ ...prev, projects: merged }));
     if (projectsEpoch === latestProjects.current) {
       const project = merged.find(p => p.id === activeIdRef.current) ?? merged[0];
-      await loadCuriosity(project);
+      void loadCuriosity(project);
     }
   }, [loadCuriosity]);
 
@@ -159,16 +217,54 @@ export function StudioCritiqueSurface() {
 
   const active = data.projects.find(p => p.id === activeId) ?? data.projects[0] ?? null;
   const latestDraft = active?.drafts.at(-1) ?? null;
-  const outline = forms.draftText.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const edit = active && edits.get(active.id);
+  const draftText = edit?.text ?? '';
+  const brief = edit?.brief ?? (active?.stage === 'brief');
+  const conflict = edit?.conflict;
+  const outline = draftText.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const valid = brief ? outline.length >= 3 : !!draftText.trim();
   const nextLayer = active?.allowedNextLayers?.at(-1)?.toLowerCase()
     ?? (latestDraft && !latestDraft.annotations.length ? 'macro' : undefined);
   const canCritique = latestDraft && nextLayer && !latestDraft.annotations.some(note => note.layer.toLowerCase() === nextLayer);
 
+  useEffect(() => {
+    if (conflict && tab === 'studio' && projectRead !== 'loading') {
+      conflictNotice.current?.scrollIntoView({ block: 'start', behavior: 'instant' });
+    }
+  }, [conflict, tab, projectRead]);
+
+  function updateEdit(id: string, change: (prev: ProjectEdit | undefined) => ProjectEdit | undefined) {
+    setEdits(prev => {
+      const next = new Map(prev);
+      const value = change(prev.get(id));
+      if (value) next.set(id, value);
+      else next.delete(id);
+      return next;
+    });
+  }
+
+  function submitEdit(reviewedRev?: number) {
+    if (!active || !edit || edit.saving || !valid) return;
+    if (conflict && (reviewedRev !== active.rev || projectRead !== 'ready' || active.rev <= conflict.after)) return;
+    const id = active.id;
+    const expectedRev = reviewedRev ?? edit.baseRev;
+    if (!Number.isSafeInteger(expectedRev) || expectedRev < 1) return;
+    updateEdit(id, prev => prev && { ...prev, saving: true });
+    const action = brief
+      ? { op: 'lock_spine', thesis: outline[0], structureNodes: outline.slice(1) }
+      : { op: 'draft', body: draftText };
+    void postAction('/studio-critique/projects', { ...action, id, expectedRev },
+      brief ? '已锁定作品主干，可以提交初稿。' : '已记录新稿版本。');
+  }
+
   async function postAction(path: string, body: Record<string, unknown>, okMsg: string) {
+    // Editor requests carry their original or explicitly reviewed revision through the queue.
+    const editId = typeof body.expectedRev === 'number' && typeof body.id === 'string' ? body.id : undefined;
     const run = async () => {
       try {
         const current = typeof body.id === 'string' ? writtenProjects.current.get(body.id)?.project : undefined;
-        const expectedRev = body.id === active?.id ? Math.max(current?.rev ?? 0, active?.rev ?? 0) : 0;
+        const expectedRev = body.expectedRev ?? (body.id === active?.id
+          ? Math.max(current?.rev ?? 0, active?.rev ?? 0) : 0);
         const result = await api<{ project?: StudioProjectView; undo_token?: string }>(path, {
           method: 'POST', body: expectedRev ? { ...body, expectedRev } : body,
         });
@@ -182,6 +278,10 @@ export function StudioCritiqueSurface() {
               try {
                 await api(`/commands/${encodeURIComponent(token)}/undo`, { method: 'POST', body: { deletionWatermark } });
                 writtenProjects.current.delete(project.id);
+                if (body.op === 'draft') {
+                  updateEdit(project.id, prev =>
+                    prev?.baseRev === project.rev && prev.text === body.body && !prev.saving && !prev.conflict ? undefined : prev);
+                }
                 showUndoToast({ phase: 'success', message: '已撤回这次修改。', durationMs: 2800 });
                 setStatus('已撤回这次修改。');
                 await loadAll();
@@ -192,6 +292,11 @@ export function StudioCritiqueSurface() {
           });
           const epoch = ++latestProjects.current;
           writtenProjects.current.set(project.id, { epoch, project });
+          if (editId === project.id) {
+            updateEdit(editId, prev => prev && !prev.brief
+              ? { text: prev.text, brief: false, baseRev: project.rev }
+              : undefined);
+          }
           if (body.op === 'create') {
             setActiveId(project.id);
             void loadCuriosity(project);
@@ -199,22 +304,29 @@ export function StudioCritiqueSurface() {
           setData(prev => ({
             ...prev,
             projects: prev.projects.some(item => item.id === project.id)
-              ? prev.projects.map(item => item.id === project.id ? project : item)
+              ? prev.projects.map(item => item.id === project.id && item.rev <= project.rev ? project : item)
               : [...prev.projects, project],
           }));
         }
-        if (body.op === 'lock_spine' || body.op === 'create') setForms(f => ({ ...f, draftText: '' }));
         setStatus(okMsg);
         if (!project) await loadAll();
         return true;
       } catch (err) {
         if (err instanceof ApiError && err.status === 409) {
-          setStatus('作品已有新修改，请核对最新内容后再提交。');
+          if (editId && typeof body.expectedRev === 'number') {
+            const conflict = { after: body.expectedRev, submitted: draftText };
+            updateEdit(editId, prev => prev && { ...prev, conflict });
+            setStatus('');
+          } else {
+            setStatus('作品已有新修改，请核对最新内容后再提交。');
+          }
           await loadAll();
           return false;
         }
         setStatus(err instanceof ApiError ? '这次没能保存，请检查作品主干或批注顺序。' : '网络暂时不太稳定，请稍后重试。');
         return false;
+      } finally {
+        if (editId) updateEdit(editId, prev => prev?.saving ? { ...prev, saving: false } : prev);
       }
     };
     if (path !== '/studio-critique/projects') return run();
@@ -253,7 +365,6 @@ export function StudioCritiqueSurface() {
               options={data.projects.map(p => ({ value: p.id, label: `${p.title}（${STAGE_LABELS[p.stage]}）`, disabled: creating }))}
               onChange={id => {
                 setActiveId(id);
-                setForms(f => ({ ...f, draftText: '' }));
                 void loadCuriosity(data.projects.find(p => p.id === id));
               }} />}
             {title === null ? (
@@ -296,34 +407,45 @@ export function StudioCritiqueSurface() {
                     </Chip>
                   ))}
                 </div>
-                {active.stage === 'brief' && outline.length < 3 && (
+                {brief && outline.length < 3 && (
                   <p className="sc-muted" id="studio-spine-hint">
                     先写一行核心论点，再分行写至少两个结构要点。锁定主干后就能提交新稿。
                   </p>
                 )}
+                {conflict && (
+                  <strong role="alert" id="studio-conflict" ref={conflictNotice}>
+                    作品已变更，未提交。下方是你的本地稿（起稿修订 {edit.baseRev}），请与远端核对。
+                  </strong>
+                )}
                 <PressureEditor key={active.id} scope={active.stage} projectKind={active.kind}
                   className="sc-field"
-                  aria-label={active.stage === 'brief' ? '作品主干' : '作品草稿内容'}
-                  aria-describedby={active.stage === 'brief' && outline.length < 3 ? 'studio-spine-hint' : undefined}
+                  aria-label={brief ? '作品主干' : '作品草稿内容'}
+                  aria-describedby={conflict ? 'studio-conflict' : brief && outline.length < 3 ? 'studio-spine-hint' : undefined}
                   rows={5}
-                  value={forms.draftText}
-                  onValue={draftText => setForms(f => ({ ...f, draftText }))}
-                  placeholder={active.stage === 'brief' ? '首行写核心论点，再分行列出至少两个结构要点。' : '在此打磨草稿…'}
+                  disabled={brief && edit?.saving}
+                  autoComplete="off"
+                  value={draftText}
+                  onValue={text => updateEdit(active.id, prev => ({ ...(prev ?? { baseRev: active.rev, brief }), text }))}
+                  placeholder={brief ? '首行写核心论点，再分行列出至少两个结构要点。' : '在此打磨草稿…'}
                 />
-                <div className="sc-row">
-                  {active.stage === 'brief' ? (
-                    <Button variant="filled" size="sm" disabled={outline.length < 3}
-                      onClick={() => void postAction('/studio-critique/projects', {
-                        op: 'lock_spine', id: active.id, thesis: outline[0], structureNodes: outline.slice(1),
-                      }, '已锁定作品主干，可以提交初稿。')}>确认并锁定主干</Button>
-                  ) : (
-                    <Button variant="filled" size="sm" disabled={!forms.draftText.trim()}
-                      onClick={() => void postAction('/studio-critique/projects', {
-                        op: 'draft', id: active.id, body: forms.draftText,
-                      }, '已记录新稿版本。')}>提交新稿</Button>
-                  )}
-                  {active.latestDiff && <span className="sc-muted">{active.latestDiff.summary}</span>}
-                </div>
+                {conflict ? (
+                  projectRead === 'loading' ? <span role="status">正在读取远端稿件…</span>
+                    : projectRead === 'failed' || !(active.rev > conflict.after) ? (
+                      <div className="sc-row" role="alert">
+                        未能核实远端新版，本地稿已保留。
+                        <Button size="sm" onClick={() => void loadAll()}>重试读取</Button>
+                      </div>
+                    ) : (
+                      <ConflictReview key={JSON.stringify([active.id, active.rev])} project={active} edit={edit}
+                        valid={valid} submit={submitEdit} discard={() => updateEdit(active.id, () => undefined)} />
+                    )
+                ) : (
+                  <div className="sc-row">
+                    <Button variant="filled" size="sm" disabled={edit?.saving || !valid}
+                      onClick={() => submitEdit()}>{brief ? '确认并锁定主干' : '提交新稿'}</Button>
+                    {active.latestDiff && <span className="sc-muted">{active.latestDiff.summary}</span>}
+                  </div>
+                )}
                 <p className="sc-muted">当前主线：{active.spine?.thesisOrGoal ?? active.brief.goal}</p>
               </>
             ) : (
@@ -368,12 +490,12 @@ export function StudioCritiqueSurface() {
               onArchive={id => setData(prev => ({ ...prev, echo: null, notes: prev.notes.filter(n => n.id !== id) }))} />
           )}
           <div className="sc-row">
-            <input className="sc-field" aria-label="随手灵感" maxLength={240} value={forms.openQ}
-              onChange={e => setForms(f => ({ ...f, openQ: e.target.value }))} placeholder="写下一个想慢慢琢磨的问题…" />
-            <Button variant="tonal" size="sm" disabled={!forms.openQ.trim()} onClick={async () => {
-              const body = { action: 'add', question: forms.openQ, purpose: 'curiosity' };
+            <input className="sc-field" aria-label="随手灵感" maxLength={240} value={openQ}
+              onChange={e => setOpenQ(e.currentTarget.value)} placeholder="写下一个想慢慢琢磨的问题…" />
+            <Button variant="tonal" size="sm" disabled={!openQ.trim()} onClick={async () => {
+              const body = { action: 'add', question: openQ, purpose: 'curiosity' };
               if (await postAction('/me/open-questions', body, '已放进好奇心抽屉。')) {
-                setForms(f => f.openQ === body.question ? { ...f, openQ: '' } : f);
+                setOpenQ(q => q === body.question ? '' : q);
               }
             }}>记下来</Button>
           </div>

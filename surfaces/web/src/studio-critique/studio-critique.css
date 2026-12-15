@@ -20,6 +20,7 @@
     padding: 0.55rem 0.75rem; border-radius: var(--shape-md); border: 1px solid var(--outline);
     background: var(--surface-container-lowest); color: var(--on-surface); font: inherit; font-size: var(--type-body);
   }
+  #studio-conflict { scroll-margin-top: 5rem; color: var(--error); }
   .sc-row input { width: auto; flex: 1 1 220px; }
 
   .sc-note { display: grid; gap: 0.4rem; justify-items: start; min-width: 0; padding: 0.75rem; border-radius: var(--shape-md);
