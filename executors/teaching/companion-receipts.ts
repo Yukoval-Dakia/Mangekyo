@@ -46,11 +46,22 @@ const issuePractice = /安排|布置|推送|准备|提供|发送|发放|派发|�
 
 const independentClause = /^(?:但是|不过|而是|如果|假如|请你|你可以|你能否|我?建议你)/u;
 
+// Remove time adjuncts for subject and predicate recognition only. Keep the
+// date on the original claim when deciding whether delivery is in the future.
+const timeAdjunct = new RegExp(`(?:在|到)?(?:${relativeTime.source}|${calendarTime.source})(?:早上|上午|下午|晚上|早晨|上课时)?`, 'gu');
+
+// Negation must govern a scheduling or delivery verb. An attribute of the
+// exercise (没有提示、不会太难) says nothing about whether it will be sent.
+const negative = /(?:没有|并未|尚未|无法|不能|不会|不曾|还没|不支持|不打算|未|不)(?:再|会|能|自动|直接|主动|另行|提前|[给为帮替]你)*/u;
+const refusedAction = new RegExp(
+  `${negative.source}(?:把|将|${handoff.source}|${issuePractice.source}|${booking.source}|${planWrite.source})`, 'u',
+);
+
 function claimsPracticeDelivery(text: string) {
   // A refusal is different from promising not to forget.
   const claim = text.replace(/(?:不会|不能|没有|没)忘(?:记|了)?/gu, '');
-  if (/没有|并未|尚未|无法|不能|不会|不曾|还没|不支持|不自动|不安排|不打算|未安排|未预约/u.test(claim)) return false;
-  if (/^(?:你可以|你能否|请你|我?建议你|如果|假如)|[?？]$/u.test(claim)) return false;
+  const clause = claim.replace(timeAdjunct, '');
+  if (/^(?:你可以|你能否|请你|我?建议你|如果|假如)|[?？]$/u.test(clause) || refusedAction.test(clause)) return false;
 
   const confirmed = /已|成功|好了|加入了|安排了|约了|^(?:那就|就这样|说定了)/u.test(claim);
   const instructor = /我(?!们)|系统|讲师|自动|[给为帮]你|会收到|将收到/u.test(claim);
