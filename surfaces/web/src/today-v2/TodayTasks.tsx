@@ -39,8 +39,13 @@ export type OpenedOfflinePack = {
   readonly title: string; readonly prompt: string; readonly choices: readonly string[];
 };
 
-const vocabSessionHref = (ref: ActivityRef, mode: string, duration: Duration | undefined) =>
-  ref.kind === 'vocab' && ref.id === 'session' ? '/memorize/session?plan=today&from=/today' : openLink(ref, mode, duration);
+function taskHref(candidate: TodayCandidate, mode: string, duration?: Duration) {
+  const ref = candidate.open;
+  if (candidate.firstCut) return candidate.firstCut.href;
+  if (!ref) return null;
+  if (ref.kind === 'vocab' && ref.id === 'session') return '/memorize/session?plan=today&from=/today';
+  return openLink(ref, mode, duration, candidate.pendingCorrection?.itemAttempts?.[0]);
+}
 
 function primaryLabel(candidate: TodayCandidate, roamActive?: boolean): string {
   if (candidate.state === 'in-progress') return '继续';
@@ -126,7 +131,7 @@ function TaskActionButton({
     const href = `/companion?mode=prepare&probe=1&material=${encodeURIComponent(candidate.open.id)}`;
     return <Button {...base} href={href} onNavigate={onNavigate}>用这份材料出摸底题</Button>;
   }
-  const openHref = candidate.firstCut?.href ?? (candidate.open ? vocabSessionHref(candidate.open, mode, duration) : null);
+  const openHref = taskHref(candidate, mode, duration);
   return openHref ? <Button {...base} href={openHref} onNavigate={onNavigate}>{primaryLabel(candidate, roamActive)}</Button> : null;
 }
 

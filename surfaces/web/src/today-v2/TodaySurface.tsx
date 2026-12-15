@@ -478,8 +478,9 @@ export function TodaySurface({
     ...remainingEntries.slice(readyLimit),
     ...manualItems.map(i => ({ ...i, isProtected: false })),
   ];
-  const conflictOpen = !loading && conflictActivity &&
-    (allPlanCandidates(plan).find(c => c.id === conflictActivity.id)?.open ?? conflictActivity.open);
+  const currentConflict = conflictActivity && allPlanCandidates(plan).find(c => c.id === conflictActivity.id);
+  const conflictOpen = !loading && (currentConflict?.open ?? (conflictActivity?.pendingCorrection ? null : conflictActivity?.open));
+  const conflictHref = conflictOpen && openLink(conflictOpen, mode, duration, currentConflict?.pendingCorrection?.itemAttempts?.[0]);
   const tasksById = new Map(scheduledEntries.map(({ candidate }) => [candidate.id, candidate.title]));
   const locks = plan.rules.filter(r => r.data.kind === 'lock' && r.data.date === plan.day && !(r.data as ExtendedRulePayload).warmup);
   const examRules = plan.rules.filter(r => r.data.kind === 'exam');
@@ -574,7 +575,7 @@ export function TodaySurface({
       {mutationError && (
         <Banner
           tone="danger"
-          action={conflictOpen ? <Button variant="text" size="sm" onClick={() => navigateTo(openLink(conflictOpen, mode, duration))}>打开行动</Button> : undefined}
+          action={conflictHref ? <Button variant="text" size="sm" onClick={() => navigateTo(conflictHref)}>打开行动</Button> : undefined}
         >
           {conflictActivity && `「${conflictActivity.title}」 · `}{mutationError}
         </Banner>

@@ -12,7 +12,9 @@ export function ExamTaperSection({
 }) {
   const { examTaper: taper, anxious, steadyStateNote } = plan;
   const canWrite = taper?.stage !== 'exam_day' && (anxious || (taper && evening));
-  const reviews = taper?.reviews?.map(review => ({ title: review.title, href: openLink(review.open, mode, duration) })) ?? [];
+  const reviews = taper?.reviews?.map(review => ({
+    title: review.title, href: openLink(review.open, mode, duration, review.target),
+  })) ?? [];
 
   return (
     <>

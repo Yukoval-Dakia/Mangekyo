@@ -233,16 +233,16 @@ export function openOrganizer(
       c5Signals = { ...signals, refusedTopics: [...topics] };
       const refused = new Set<string>();
       graphSources = collectGraphConceptSources(flowSnap, goal?.id).flatMap(source => {
-        if (!allowed(source.id)) return [];
-        const display = disciplines.concept(source);
+        const display = allowed(source.id) ? disciplines.concept(source) : undefined;
         if (local) {
-          const names = [display.subject ?? '', ...local.refusalSubjects(source.id, source.subject)];
+          // 仅本人可读的概念也能排除关联题位，不能用于展示。
+          const names = [display?.subject ?? '', ...local.refusalSubjects(source.id, source.subject)];
           if (names.some(topic => matchesC5Refusal({ title: source.title, topic }, c5Signals.refusedTopics))) {
             refused.add(source.id);
             return [];
           }
         }
-        return [display];
+        return display ? [display] : [];
       });
       if (offline) {
         for (const id of local?.sourceIds ?? []) reviewSourceIds.add(id);
@@ -262,7 +262,7 @@ export function openOrganizer(
       );
 
       const todayCandidates = await planning.projectCandidates(
-        read, gatheredRules, snapshotTick, graphSources, hostView, goal, examSubjects,
+        read, gatheredRules, snapshotTick, graphSources, hostView, goal, examSubjects, refused,
       );
       const rollingLoad = c5Signals.carePaused ? undefined : planning.rollingLoadFor(gatheredRules, hostView, params);
       if (!offline && !paused) {
@@ -440,8 +440,11 @@ export function openOrganizer(
           ...taper,
           ...(reentryPlan.triggered && reentryPlan.inactiveDays >= 14 ? { longBreakReentry: true } : {}),
           stableTopics: mergeStableTopics(stableExamTopics, [], taper.pocketTopics, reviewConcepts),
-          reviews: taper.stage === 'exam_day' ? [] : scheduled
-            .flatMap(c => (c.open && c.state !== 'completed' ? [{ title: c.title, open: c.open }] : [])),
+          reviews: taper.stage === 'exam_day' ? [] : scheduled.flatMap(c => {
+            if (!c.open || c.state === 'completed') return [];
+            const target = c.pendingCorrection?.itemAttempts?.[0];
+            return [{ title: c.title, open: c.open, ...(target && { target }) }];
+          }),
         };
         const campaignPhase = alignment?.campaignArc.phase ?? campaignState.phase;
         const recoveryRhythm = today.resting ? undefined : await readTodayRecoveryRhythm(tx, check, scheduled, {

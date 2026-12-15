@@ -13,12 +13,18 @@ export function todayParams(mode: string, duration?: Duration) {
   return new URLSearchParams({ mode, ...(duration && { duration }) });
 }
 
-export function openLink(ref: ActivityRef, mode: string, duration?: Duration) {
+type CorrectionTarget = { readonly attemptId: string; readonly itemId: string };
+
+export function openLink(ref: ActivityRef, mode: string, duration?: Duration, target?: CorrectionTarget) {
   if (ref.kind === 'material') return '/materials/saved/' + encodeURIComponent(ref.id);
   const params = todayParams(mode, duration);
   params.set('kind', ref.kind);
   params.set('id', ref.id);
   params.set('rev', String(ref.rev));
+  if (ref.kind === 'activity' && target) {
+    params.set('attempt', target.attemptId);
+    params.set('item', target.itemId);
+  }
   return '/today?' + params;
 }
 
@@ -66,6 +72,7 @@ export type TodayCandidate = {
   linkedQuestionCount?: number;
   compression?: { readonly motifConceptId: string; readonly coveredPrereqCount: number; readonly badgeLabel: string };
   firstCut?: TodayFirstCut;
+  pendingCorrection?: { readonly itemAttempts?: readonly CorrectionTarget[] };
   freshMaterial?: { savedAt: string; redPenErrorCount?: number };
 };
 
@@ -151,7 +158,7 @@ export type TodayExamTaper = {
   readonly title: string | null;
   readonly stableTopics: readonly string[];
   readonly pocketTopics: readonly string[];
-  readonly reviews: readonly { readonly title: string; readonly open: ActivityRef }[];
+  readonly reviews: readonly { readonly title: string; readonly open: ActivityRef; readonly target?: CorrectionTarget }[];
 };
 
 export type TodayFirstWeekArc = {
