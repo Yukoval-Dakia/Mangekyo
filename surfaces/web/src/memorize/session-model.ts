@@ -260,19 +260,29 @@ function recognitionDefinition(card: SessionCard) {
       if (blank) return [];
       if (index > 0) text = text.replace(/^[\s\p{P}\p{S}]+/u, '');
       if (index < all.length - 1) text = text.replace(/(?:(?![.)\]）])[\s\p{P}\p{S}])+$/u, '');
-      return text.split(/(?:[\r\n—]+|\s+[-–]\s+|：)/u);
+      return text.split(/(?:[\r\n—]+|\s+[-–]\s+)/u);
     })
     .map(part => part.trim())
     .filter(part => part && normalizeAnswer(part) !== sentence);
-  const translations = parts.filter(part => /\p{Script=Han}/u.test(part)).map(translationClue);
-  if (translations.length) return maskRecognitionGloss({ ...card, gloss: translations.join('\n') });
-  // 词性标签可能单独占一行。去掉例句和答案后，继续找第一段能独立出题的释义。
+  const bilingual = parts.some(part => /\p{Script=Han}/u.test(part));
   const clues = parts.flatMap(part => {
-    const sections = part.split(/[:;；|]| \/ /u);
+    if (/\p{Script=Han}/u.test(part)) return [translationClue(part)];
+    const sections = part.split(/[:：;；|]| \/ /u);
     if (parts.length === 1 && sections.length === 1) return [part];
+    // 独立例句可能含分号、冒号或斜杠，先按整段判断。保留冒号后列举目标词形的释义。
+    const first = sections[0] ?? '';
+    if (isExampleSentence(part) && !hasSentenceEnding(first) && !isUsageDefinition(first)
+      && !isFormList(card, part)) return [];
     const kept = sections.filter(section => !isExampleSentence(section));
     return kept.length === sections.length ? [part] : kept.map(section => section.trim());
   });
+  // 译义后的英文术语可以独占一行。保留原顺序，只排除例句、标签和孤立的答案。
+  if (bilingual) {
+    const translations = clues.filter(clue => /\p{Script=Han}/u.test(clue)
+      || (normalizeAnswer(clue) !== head && hasDefinition(clue)));
+    return maskRecognitionGloss({ ...card, gloss: translations.join('\n') });
+  }
+  // 词性标签可能单独占一行。去掉例句和答案后，继续找第一段能独立出题的释义。
   let fallback = '';
   for (const clue of clues) {
     if (normalizeAnswer(clue) === head) continue;
@@ -281,6 +291,11 @@ function recognitionDefinition(card: SessionCard) {
     if (!fallback && isUsageDefinition(masked)) fallback = masked;
   }
   return fallback;
+}
+
+function isFormList(card: SessionCard, part: string) {
+  const list = part.split(/[:：]/u).slice(1).at(-1);
+  return list?.includes(',') && !/[\p{L}\p{N}]/u.test(maskRecognitionGloss({ ...card, gloss: list }));
 }
 
 // 只在分段的释义中区分独立例句。单一英文释义仍可用遮过目标词的整句出题。
@@ -296,7 +311,9 @@ function hasSentenceEnding(text: string) {
 function translationClue(part: string) {
   return part.replace(/[^\p{Script=Han}]+/gu, run => {
     // 从两侧识别句子。分隔符也可能在英文句末，译义中的术语和标点原样保留。
-    const segments = run.split(/[:；;|]+/u);
+    const segments = run.split(/[:：；;|]+/u);
+    const first = segments.find(s => /[a-z0-9]/iu.test(s)) ?? '';
+    if (!hasSentenceEnding(first) && isExampleSentence(run)) return ' ';
     if (!segments.some(hasSentenceEnding)) return run;
     const kept = segments.filter(s => !hasSentenceEnding(s) && /[\p{L}\p{N}]/u.test(s));
     return kept.length ? kept.join(' ').trimEnd() + ' ' : ' ';
