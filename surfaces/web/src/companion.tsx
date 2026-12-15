@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import { sessionPath, type Session, type Settings } from './api';
 import './companion.css';
+import type { Exploration } from './shell/curiosity-handoff';
 import { recordFromQuery, type CurrentObject } from './current-record';
 import { Icon } from './icons';
 import { Message } from './message';
@@ -13,6 +14,7 @@ import { chatPath, PageTitle, ReadState, useResource, type ChatLink, type Materi
 export { canSteerCompanionTurn, isTurnOnlySession, materialSections, providerDisplayName };
 
 type CompanionRouteProps = {
+  exploration?: Exploration; onReceived?: (() => void) | undefined;
   settings: Settings | undefined; chats: Resource<ChatLink[]>;
   search?: string | undefined; navSeq?: number | undefined;
   onNavigate?: ((href: string, replace?: boolean) => void) | undefined;
@@ -124,7 +126,7 @@ export function Companion({ search, navSeq = 0, onNavigate, ...props }: Companio
 }
 
 function ChatRoom({
-  mode, initial, chats, source, entry, settings, prepare = false, onOpenSettings, onNavigate, onNewChat,
+  mode, initial, chats, source, entry, settings, exploration, onReceived, prepare = false, onOpenSettings, onNavigate, onNewChat,
 }: RoomProps & { mode: string; initial?: Session; source?: Material; entry?: CurrentObject | undefined; prepare?: boolean }) {
   const [activeId, setActiveId] = useState<string | undefined>(initial?.id);
   const handleSessionCreated = useCallback((id: string) => {
@@ -141,7 +143,8 @@ function ChatRoom({
       <div className={historyList.length === 0 ? 'chat-layout chat-layout--empty' : 'chat-layout'}>
         <CompanionCorePane
           mode="page" active caseId={mode} initial={initial} settings={settings} source={source}
-          startWithReading={mode === 'companion' && !initial && !source && !entry && !prepare}
+          curiosity={Boolean(exploration)} quote={exploration?.quote} supplement={exploration?.supplement} onReceived={onReceived}
+          startWithReading={!exploration && mode === 'companion' && !initial && !source && !entry && !prepare}
           prepare={prepare} entry={entry} onOpenSettings={onOpenSettings} onNavigate={onNavigate}
           onSessionCreated={handleSessionCreated} onReloadChats={chats.reload}
         />

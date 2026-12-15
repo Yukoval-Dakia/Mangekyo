@@ -477,7 +477,7 @@ function App() {
   return (
     <>
       <AppShell
-        route={routeKey} active={active} breadcrumb={breadcrumb} settings={settings.data}
+        route={routeKey} navSeq={routeState.seq} active={active} breadcrumb={breadcrumb} settings={settings.data}
         chats={chats} materials={library.data?.materials ?? []} onNavigate={href => navigate(href)}
         onOpenSettings={() => open('settings')} aiActivityRequest={aiActivityRequest}
         running={aiRunning} companionCitation={companionCitation}
