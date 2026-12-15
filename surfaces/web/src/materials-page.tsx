@@ -1,5 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import type { Settings } from './api';
+import { subscribeMaterialAccess } from './deletion-watermark';
 import { MaterialsSurface } from './materials-v2/MaterialsSurface';
 import { VocabLibraryPanel } from './materials-v2/VocabLibraryPanel';
 import { VocabCueListHint } from './materials-v2/VocabCuePanel';
@@ -151,6 +152,7 @@ export function MaterialsPage({
   onPracticeQuestion?: (payload: PracticeQuestionPayload) => void | Promise<void>;
   settings?: Settings | undefined;
 }) {
+  useEffect(() => onRefreshMaterials && subscribeMaterialAccess(onRefreshMaterials), [onRefreshMaterials]);
   const handleGraphCite = useCallback((node: KnowledgeGraphNode, context?: 'homed') =>
     onCiteToCompanion?.(formatGraphCitation(node, context)), [onCiteToCompanion]);
   const handleBankCite = useCallback(async (payload: CompanionCitationPayload) => {

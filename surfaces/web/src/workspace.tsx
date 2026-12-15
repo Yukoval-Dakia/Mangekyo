@@ -18,12 +18,12 @@ export type Material = {
 };
 export type Workspace = { materials: Material[]; goal: string | null };
 export type ChatLink = { id: string; title: string; caseId: string };
-export type Resource<T> = { data: T | undefined; error: boolean; reload: () => void };
+export type Resource<T> = { data: T | undefined; error: boolean; refreshing?: boolean; reload: () => void };
 
 export function useResource<T>(path: string | null): Resource<T> & { replace: (value: T) => void } {
   const res = useLiveResource<T>({ path, enabled: path !== null, watchDeletionWatermark: path === '/workspace', keepStaleOnError: false });
   const reload = useCallback(() => res.reload(false, false), [res.reload]);
-  return { data: res.data, error: Boolean(res.error), reload, replace: res.replace };
+  return { data: res.data, error: Boolean(res.error), refreshing: res.refreshing, reload, replace: res.replace };
 }
 
 export function ReadState({ resource }: { resource: Resource<unknown> }) {
@@ -200,6 +200,7 @@ export function SavedMaterial({
 }) {
   const [erasure, setErasure] = useState(() => readErasure(id));
   const [start, setStart] = useState(false);
+  const [verifiedId, setVerifiedId] = useState<string | null>(null);
   const [plainTextMaterial, setPlainTextMaterial] = useState(false);
   const [questionCardReading, setQuestionCardReading] = useState<{ id: string; count: number } | null>(null);
   const [pendingRefresh, setPendingRefresh] = useState<{ id: string; staleData: Workspace } | null>(null);
@@ -245,7 +246,9 @@ export function SavedMaterial({
     );
 
   const sourceLabel = m?.kind === 'voice' ? '口述原件' : m?.kind === 'url' ? '公开链接' : '个人材料';
-  const purposeLabel = m?.learningUse ? '学习使用' : '仅保存';
+  const verified = m?.kind || (!library.error && !library.refreshing && verifiedId === id);
+  const learningUse = verified && m?.learningUse;
+  const purposeLabel = !verified ? '用途待核实' : learningUse ? '学习使用' : '仅保存';
   const beginErasure = () => {
     setStart(true);
     setErasure(readErasure(id));
@@ -272,6 +275,7 @@ export function SavedMaterial({
         ‹ 返回材料
       </a>
       <ReadState resource={library} />
+      {!m && library.error && <a href="/me?section=privacy">管理授权</a>}
       {m ? (
         <MaterialReadingPosition key={m.id} sourceId={m.id} onSaved={library.reload}>
           <PageTitle title={m.title} meta={`${sourceLabel} · ${purposeLabel}`}>
@@ -282,8 +286,8 @@ export function SavedMaterial({
             )}
           </PageTitle>
           <ReadingResumeHint />
-          {m.learningUse && !m.kind && <SourceOutline id={m.id} />}
-          {cutBar && m.learningUse && (
+          {learningUse && !m.kind && <SourceOutline id={m.id} />}
+          {cutBar && learningUse && (
             <section className="m3-card intake-details" aria-label="本次咬合切口">
               <p><strong>本次咬合切口</strong> · 只切今天用得上的一小段，读完就收口。</p>
               <a className="text-button" href={`#:~:text=${encodeURIComponent(cutBar.quote.slice(0, 40))}`}>{cutBar.label} ↓ 直跳原文页段</a>
@@ -292,8 +296,8 @@ export function SavedMaterial({
               <div className="study-actions"><a className="tonal-button" href={`/companion?mode=prepare&material=${m.id}`}>这口消化了 → 顺手补进活教材（黄灯确认）</a><a href="/materials">先放回书架</a></div>
             </section>
           )}
-          {(!m.kind || (m.kind === 'voice' && m.learningUse)) && <div className="study-actions material-actions">
-            {m.learningUse && <>
+          {(!m.kind || (m.kind === 'voice' && learningUse)) && <div className="study-actions material-actions">
+            {learningUse && <>
             <a className="primary-button" href={`/companion?mode=prepare&material=${m.id}`}>
               让同伴备课
             </a>
@@ -318,6 +322,9 @@ export function SavedMaterial({
               id={m.id}
               previewText={m.text}
               changed={library.reload}
+              libraryUse={m.learningUse}
+              libraryState={library.error ? 'failed' : library.refreshing ? 'checking' : 'ready'}
+              onVerified={setVerifiedId}
               settings={settings}
               onNavigate={onNavigate}
               questionCardsFirst

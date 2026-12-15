@@ -34,6 +34,25 @@ export function subscribeDeletionWatermark(change: () => void, includeAccess = f
   };
 }
 
+export function subscribeMaterialAccess(recheck: () => void) {
+  const resume = () => { if (!document.hidden) recheck(); };
+  const restore = (event: PageTransitionEvent) => { if (event.persisted) recheck(); };
+  const unsubscribe = subscribeDeletionWatermark(recheck, true);
+  window.addEventListener('focus', resume);
+  window.addEventListener('pageshow', restore);
+  window.addEventListener('online', recheck);
+  window.addEventListener('offline', recheck);
+  document.addEventListener('visibilitychange', resume);
+  return () => {
+    unsubscribe();
+    window.removeEventListener('focus', resume);
+    window.removeEventListener('pageshow', restore);
+    window.removeEventListener('online', recheck);
+    window.removeEventListener('offline', recheck);
+    document.removeEventListener('visibilitychange', resume);
+  };
+}
+
 export async function readLifecycleState(signal?: AbortSignal): Promise<{ watermark: string; tombstones: readonly LifecycleTombstone[] }> {
   const response = await apiFetch('/api/lifecycle', { cache: 'no-store', ...(signal && { signal }) });
   if (response.status === 401) throw new Error('当前操作需要确认访问权限。');
