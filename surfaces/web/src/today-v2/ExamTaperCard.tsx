@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type SetStateAction } from 'react';
 import { api, ApiError, formatLearnerError, submissionId } from '../api';
-import { bindDeletionWatermark, observedDeletionWatermark, synchronizeDeletion } from '../deletion-watermark';
+import { bindDeletionWatermark, observedDeletionWatermark, subscribeDeletionWatermark, synchronizeDeletion } from '../deletion-watermark';
 import { cloudAudioPlayer } from '../shared/cloud-tts';
+import { CaptureInputs } from '../ui/CaptureInputs';
+import { readPocketPhoto, type PocketReadings } from './pocket-photo';
 import { Button, SurfaceCard } from '../ui';
 import { handleSpaNavigation } from './shared';
 import { formatDayLabel, type PocketCheatSheetData, type TodayExamTaper, type TodayPlanV2 } from './today-types';
@@ -42,11 +44,13 @@ export function verbalizeRecapForTts(raw: string): string {
     .replace(/\\[a-zA-Z]+|[$\\^{}`*_#]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-export async function reconcilePocketCard(marks: readonly PocketCardMarkPayload[], reqId = submissionId()): Promise<PocketReconcileReceipt> {
+export async function reconcilePocketCard(
+  { version, generatedDate, timeZone }: PocketCheatSheetData, marks: readonly PocketCardMarkPayload[], reqId = submissionId(),
+): Promise<PocketReconcileReceipt> {
   const deletionWatermark = bindDeletionWatermark(reqId) || observedDeletionWatermark();
   return api<PocketReconcileReceipt>('/today/pocket-cheatsheet/reconcile', {
     method: 'POST',
-    body: { requestId: reqId, deletionWatermark, marks },
+    body: { requestId: reqId, deletionWatermark, marks, version, generatedDate, timeZone },
   });
 }
 
@@ -169,6 +173,10 @@ function PocketCardActions({ disabled }: { disabled: boolean }) {
     return () => request.abort();
   }, [loading, timeZone, card]);
 
+  useEffect(() => subscribeDeletionWatermark(() => {
+    setCard(current => current && !current.stale ? { ...current, stale: true } : current);
+  }, true), []);
+
   function openUnifiedPrintSheet() {
     const win = window.open(`/api/today/pocket-cheatsheet?format=html&timeZone=${timeZone}`, '_blank');
     win?.addEventListener('load', () => { try { win.print(); } catch { /* ignore */ } }, { once: true });
@@ -179,16 +187,16 @@ function PocketCardActions({ disabled }: { disabled: boolean }) {
       <div className="tv2-focus-actions">
         <Button variant="tonal" disabled={disabled} onClick={openUnifiedPrintSheet}>打印 A4 三折口袋卡</Button>
         <Button variant="outlined" disabled={disabled} aria-expanded={open} onClick={() => setState(open ? 'closed' : 'loading')}>
-          {open ? '收起勾选' : '勾选完整纸卡'}
+          {open ? '收起勾选' : '勾选或拍回完整纸卡'}
         </Button>
       </div>
       {loading && <p role="status">正在读取完整纸卡…</p>}
       {state === 'error' && <p role="alert">{card?.stale
-        ? '删除记录有变化，暂时无法核对最新纸卡。请收起后再试。'
+        ? '纸卡需要更新，暂时无法核对最新内容。请收起后再试。'
         : '口袋卡暂时打不开，请收起后再试。'}</p>}
       {state === 'ready' && !loading && recovery && (
         <p role="alert">
-          {recovery === 'cleared' ? '删除后纸卡已更新，旧勾选已清空。' : '删除记录已更新，纸卡未变，勾选已保留。'}
+          {recovery === 'cleared' ? '纸卡或授权已更新，旧勾选已清空。' : '已重新核对，纸卡未变，勾选已保留。'}
           请先核对已有笔记，避免重复保存。
         </p>
       )}
@@ -207,10 +215,47 @@ function PocketEditor({ sheet, visible, onReview, onStale }: {
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState('');
   const requestId = useRef<string | undefined>(undefined);
+  const [photo, setPhoto] = useState<PocketReadings | string>();
+  const [scanning, setScanning] = useState(false);
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => {
+    if (!visible) {
+      setScanning(false);
+      setPhoto(undefined);
+    }
+    return () => pending.current?.abort();
+  }, [visible]);
   if (!visible) return null;
   const rows = sheet.panels.flatMap(panel => panel.items);
   if (!rows.length) return <p role="status">完整纸卡暂无可勾选的条目。</p>;
   const checked = marks.filter(item => item.mark === 'checked').length;
+
+  const suggestions = rows.flatMap(({ code, title }): PocketCardMarkPayload[] => {
+    const mark = photo instanceof Map && photo.get(code);
+    if ((mark !== 'checked' && mark !== 'flagged') || marks.some(item => item.code === code)) return [];
+    return [{ code, topic: title, mark }];
+  });
+
+  function discardPhoto() {
+    pending.current?.abort();
+    pending.current = null;
+    setPhoto(undefined);
+    setScanning(false);
+  }
+
+  async function scan(file: File) {
+    if (saving || scanning) return;
+    discardPhoto();
+    const request = new AbortController();
+    pending.current = request;
+    setStatus('');
+    setScanning(true);
+    const result = await readPocketPhoto(file, sheet, request.signal).catch(() => 'unknown' as const);
+    if (request.signal.aborted) return;
+    setScanning(false);
+    setPhoto(result === 'unknown' ? '没读清纸卡。请拍全带二维码的纸卡（不超过 25 MB），或手动勾选。'
+      : result === 'mismatch' ? '日期、版次或编号不符。请核对纸卡，或手动勾选。' : result);
+  }
 
   function edit(next: SetStateAction<readonly PocketCardMarkPayload[]>) {
     onReview();
@@ -228,18 +273,20 @@ function PocketEditor({ sheet, visible, onReview, onStale }: {
   }
 
   async function save() {
-    if (!marks.length || saving) return;
+    if (!marks.length || saving || scanning) return;
     onReview();
     setSaving(true);
     setStatus('');
     try {
       requestId.current ??= submissionId();
-      const receipt = await reconcilePocketCard(marks, requestId.current);
+      const receipt = await reconcilePocketCard(sheet, marks, requestId.current);
       requestId.current = undefined;
+      discardPhoto();
       setMarks([]);
       setStatus(receipt.summary || `已保存，稳了 ${receipt.stabilizedCount} 项，待复盘 ${receipt.flaggedCount} 项。`);
     } catch (error) {
-      if (error instanceof ApiError && error.status === 409 && error.code === 'deletion_watermark_stale') {
+      if (error instanceof ApiError && error.status === 409 &&
+          (error.code === 'deletion_watermark_stale' || error.code === 'pocket_sheet_stale')) {
         // 旧请求不能换绑删除水位。同步并重取整卡，待本人核对后再发起新提交。
         requestId.current = undefined;
         onStale();
@@ -255,14 +302,36 @@ function PocketEditor({ sheet, visible, onReview, onStale }: {
     <div className="tv2-cheatsheet-preview">
       <h3>完整纸卡 · {rows.length} 项</h3>
       <p className="tv2-muted">按纸面编号核对，再点同一标记可取消。保存后会写入个人笔记，不改变掌握情况。</p>
+      <div className="tv2-photo-actions">
+        <CaptureInputs disabled={saving || scanning} onFiles={files => void scan(files[0]!)} />
+        {!!suggestions.length && <Button variant="outlined" size="sm" disabled={saving}
+          onClick={() => edit([...marks, ...suggestions])}>
+          采用未选项的清晰标记（{suggestions.length}）
+        </Button>}
+        {(photo || scanning) && <Button variant="text" size="sm" disabled={saving} onClick={discardPhoto}>
+          {scanning ? '取消识别' : '关闭拍回提示'}
+        </Button>}
+      </div>
+      <p className="tv2-muted">{sheet.generatedDate} · 版次 {sheet.version?.slice(0, 10)} · 照片仅在本机识别，不上传、不保存。</p>
+      {scanning && <p role="status">正在核对纸卡编号和标记…</p>}
+      {typeof photo === 'string' && <p role="alert">{photo}</p>}
+      {photo instanceof Map && <p role="status">
+        已对上 {photo.size} / {rows.length} 项。可逐项点选或采用清晰标记，核对后只保存选中项。
+      </p>}
       <ul className="tv2-pocket-rows">
         {rows.map(row => {
+          const reading = photo instanceof Map ? photo.get(row.code) : undefined;
           const current = marks.find(item => item.code === row.code)?.mark;
           return (
             <li key={row.code}>
               <div>
                 <strong>{row.code} · {row.title}</strong>
                 <p className="tv2-muted">{row.detail}</p>
+                {photo instanceof Map && <strong>
+                  {reading === 'checked' || reading === 'flagged'
+                    ? `拍回建议 · ${reading === 'checked' ? '稳了' : '待复盘'}（${!current ? '待确认' : current === reading ? '已选' : '以手选为准'}）`
+                    : reading === 'blank' ? '纸面未标记' : reading === 'conflict' ? '标记冲突，请手选' : '漏拍或模糊，请手选'}
+                </strong>}
               </div>
               <div className="tv2-focus-chips" role="group" aria-label={`${row.code} ${row.title}`}>
                 {(['checked', 'flagged'] as const).map(kind => (
@@ -277,7 +346,7 @@ function PocketEditor({ sheet, visible, onReview, onStale }: {
         })}
       </ul>
       <div className="tv2-focus-actions">
-        <Button size="sm" loading={saving} disabled={!marks.length} onClick={() => void save()}>
+        <Button size="sm" loading={saving} disabled={!marks.length || scanning} onClick={() => void save()}>
           保存勾选（已选 {marks.length} 项）
         </Button>
         <Button variant="text" size="sm" disabled={saving || !marks.length} onClick={() => edit([])}>清空本次选择</Button>

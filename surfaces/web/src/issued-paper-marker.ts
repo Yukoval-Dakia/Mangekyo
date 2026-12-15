@@ -1,7 +1,9 @@
 // MK1 四角标记见 capture/views/anchored-pdf。只在设备上读取页码，不通过回收接口试探用途授权。
 const marker = /^MK1\.([0-9A-HJKMNP-TV-Z]{26})\.[0-9A-HJKMNP-TV-Z]{26}\.[1-9]\d*\.([1-9]\d*)\.[\da-fA-F]{64}\.[0-3]$/;
 
-export async function readPaperPage(photo: Blob, issuanceId: string, pageCount: number) {
+export async function scanPaperPhoto<T>(photo: Blob, scan: (
+  context: CanvasRenderingContext2D, decode: typeof import('jsqr')['default'],
+) => T | Promise<T>) {
   if (!photo.type.startsWith('image/')) return 'unknown';
   const image = await createImageBitmap(photo).catch(() => null);
   if (!image) return 'unknown';
@@ -14,6 +16,15 @@ export async function readPaperPage(photo: Blob, issuanceId: string, pageCount: 
     if (!context) return 'unknown';
     context.drawImage(image, 0, 0, width, height);
     const { default: jsQR } = await import('jsqr');
+    return await scan(context, jsQR);
+  } finally {
+    image.close();
+  }
+}
+
+export async function readPaperPage(photo: Blob, issuanceId: string, pageCount: number) {
+  return scanPaperPhoto<number | 'mismatch' | 'unknown'>(photo, (context, jsQR) => {
+    const { width, height } = context.canvas;
     const w = Math.ceil(width / 2), h = Math.ceil(height / 2);
     let found: number | undefined;
     for (const x of [0, width - w]) {
@@ -27,7 +38,5 @@ export async function readPaperPage(photo: Blob, issuanceId: string, pageCount: 
       }
     }
     return found ?? 'unknown';
-  } finally {
-    image.close();
-  }
+  });
 }
