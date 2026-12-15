@@ -1,5 +1,8 @@
-import { factId, type FactId, type FactSnapshot } from '@mangekyo/kernel';
-import { assetType, questionAsset, sameJsonValue, type AssetReadContext } from './asset-contract.ts';
+import { factId, isFactUnavailable, type FactId, type FactSnapshot } from '@mangekyo/kernel';
+import {
+  AssetBasisError, assetType, checkSharedMaterialProvenance, isPurposeWidenedContinuation,
+  parseAsset, questionAsset, sameJsonValue, type AssetBasis, type AssetReadContext,
+} from './asset-contract.ts';
 import { changedSource, checkIntakeAssetContinuation, openIntakeMaterial, rebindIntakeSources } from '../facts/question/intake-sources.ts';
 import { getOrInit } from './content-guard.ts';
 import { knowledgeEdgeType } from './knowledge-edge.ts';
@@ -23,6 +26,28 @@ export const intakeConceptId = (name: string): Promise<FactId> =>
   contentStableId('content.intakeConcept', 'concept', normalizeKnowledgeName(knowledgeName(name)));
 export const intakeQuestionConceptEdgeId = (questionId: FactId, conceptId: FactId): Promise<FactId> =>
   contentStableId(knowledgeEdgeType, 'targets_concept', questionId, conceptId);
+export const intakePartEdgeId = (child: FactId, parent: FactId) => contentStableId(knowledgeEdgeType, 'part_of', child, parent);
+export const intakeSharedId = (materialId: FactId, rev: number, shared: string) =>
+  contentStableId('content.intakeSharedMaterial', materialId, String(rev), shared);
+
+// 历史卷不重新认领后来增加的边。使用证据时逐项复核冻结见证与当前读取用途。
+export async function currentIntakeBasis(read: IntakeRead, basis: readonly AssetBasis[]) {
+  try {
+    for (const w of basis) {
+      const current = await read.fact(w.id, { mode: 'following' });
+      if (current.type !== w.type) return false;
+      if (current.ref.rev === w.rev && current.accessEpoch === w.epoch) continue;
+      if (current.type !== assetType || parseAsset(current.value).kind !== 'question') return false;
+      const pinned = await read.fact(w.id, { mode: 'pinned', rev: w.rev });
+      if (!await isPurposeWidenedContinuation(read, pinned, w.epoch)) return false;
+    }
+    await checkSharedMaterialProvenance(read, basis);
+    return true;
+  } catch (error) {
+    if (isFactUnavailable(error) || error instanceof AssetBasisError) return false;
+    throw error;
+  }
+}
 
 export async function intakeSharedParentSources(read: IntakeRead, question: FactSnapshot) {
   const asset = questionAsset(question.value);

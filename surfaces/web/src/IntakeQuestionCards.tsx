@@ -231,6 +231,7 @@ export function IntakeQuestionCards({
           method: 'POST',
           body: {
             requestId: requestId(), mode: 'workbook', expectedIntakeRev: bundle.intakeRev,
+            expectedMaterialRev: bundle.materialRev ?? materialRev,
             title: `${title} · ${chosen.every(needsReview) ? '错题微卷' : '拍卷回练'}`,
             items: chosen.map(c => c.draftId),
           },

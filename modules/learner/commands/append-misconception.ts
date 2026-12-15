@@ -1,6 +1,8 @@
+import { parseTextbookBasis } from '@mangekyo/module-content/views/asset-contract';
+import { currentIntakeBasis } from '@mangekyo/module-content/views/intake-question-bank';
 import { defineCommand, isFactNotFound, readable, factId, stableId, type FactWrite } from '@mangekyo/kernel';
 import { appendMisconception, contributionId, contributions, misconceptionType } from '../views/misconception.ts';
-import { rec } from '../views/mastery.ts';
+import { arr, rec } from '../views/mastery.ts';
 import { witness } from '../views/memory-evidence.ts';
 
 export default defineCommand({
@@ -14,9 +16,21 @@ export default defineCommand({
       : source.type === 'activity.interactiveCheck' ? d.turnId : rec(d.belief).turn;
     const parent = linked ? await readable(() => read.fact(factId(String(linked)), { mode: 'following' })) : undefined;
     if (linked && (!parent || rec(parent.value).turnOnly)) return [];
-    const rows = contributions(source, parent);
+    const attempt = source.type === 'activity.workbookAttempt' ? source : parent;
+    const questions = arr(rec(rec(attempt?.value).paper).questions).map(rec);
+    const rows = [];
+    const sources = new Set<string>();
+    for (const row of contributions(source, parent)) {
+      const basis = questions.find(q => q.id === row.itemId)?.intakeBasis;
+      if (basis) {
+        const witnesses = parseTextbookBasis(basis);
+        if (!await currentIntakeBasis(read, witnesses)) continue;
+        for (const { id } of witnesses) sources.add(id);
+      }
+      rows.push(row);
+    }
     if (!rows.length) return [];
-    for (const target of [source.ref.id, parent?.ref.id, ...rows.map(r => r.conceptId)]) {
+    for (const target of [source.ref.id, parent?.ref.id, ...rows.map(r => r.conceptId), ...sources]) {
       if (!target) continue;
       const hold = await read.fact(factId(stableId('memory-hold', target)), { mode: 'following' }).catch(error => {
         if (!isFactNotFound(error)) throw error;

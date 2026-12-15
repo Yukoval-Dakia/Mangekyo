@@ -476,8 +476,9 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
     return spec && !bound(spec.slotId, spec.path) ? spec : null;
   }, [question, bound]);
   const objectiveChoices = useMemo(
-    () => (question.kind === 'exact' ? parseObjectiveChoices(question.prompt) : []),
-    [question.kind, question.prompt],
+    () => question.choice !== undefined ? question.choice?.options ?? []
+      : question.kind === 'exact' ? parseObjectiveChoices(question.prompt) : [],
+    [question.choice, question.kind, question.prompt],
   );
   const isStructuredBank = isStructuredBankSchema(schemaSlots);
   const writableBoard = artifact?.version === 1;
@@ -542,6 +543,12 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
   const rawShownAnswer = formatSubmittedAnswer(
     props.submittedAnswer === undefined ? feedback?.answer : props.submittedAnswer, submitted ? '' : answer,
   );
+  const multiple = question.choice?.multiple === true;
+  const selectedLabels = (submitted ? rawShownAnswer ?? '' : answer).trim().toUpperCase().split(/[,，、\s]+/u);
+  function selectOption(label: string) {
+    const selected = objectiveChoices.filter(o => selectedLabels.includes(o.label) !== (o.label === label));
+    onAnswer(question.id, multiple ? selected.map(o => o.label).join(', ') : label);
+  }
   const shownAnswer = rawShownAnswer && isStructuredBank
     ? formatStructuredBankAnswer(rawShownAnswer, artifact) ?? rawShownAnswer : rawShownAnswer;
   const formattedExpected = showExpected(feedback?.expected) ? formatExpectedValue(feedback?.expected) : null;
@@ -592,15 +599,17 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
     </aside>
   ) : null;
 
+  const optionLines = question.choice?.options.map(o => `\n${o.label}. ${o.text}`).join('');
+  const stemText = optionLines && question.prompt.endsWith(optionLines) ? question.prompt.slice(0, -optionLines.length) : question.prompt;
   const scratchLen = scratch.trim().length;
   const { hintLadder, masterFirst30s } = props;
   const questionWorkNode = (
     <div className={splitLayout ? 'wbv2-split-work' : undefined}>
       {hideSharedMaterial && question.kind === 'bank' && shared.materials.map((m, i) => <StructuredBlocks key={i} blocks={m.blocks} />)}
       <div className="wbv2-prompt">
-        <MarkLayer language={/\p{Script=Han}/u.test(question.prompt) ? 'zh' : 'en'} region="stem" text={question.prompt}
+        <MarkLayer language={/\p{Script=Han}/u.test(stemText) ? 'zh' : 'en'} region="stem" text={stemText}
           source={markSource} marked={stemMarks} onChange={setStemMarks}>
-          <MathText text={foldTexEscapes(question.prompt)} />
+          <MathText text={foldTexEscapes(stemText)} />
         </MarkLayer>
       </div>
       <StructuredBlocks key={question.id} blocks={blocks} capture={hasMkx && question.kind === 'bank'
@@ -644,6 +653,21 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
           ) : null}
         </div>
       )}
+      {objectiveChoices.length >= 2 && (!submitted || question.choice) && (
+        <div className="wbv2-choices" role={multiple ? 'group' : 'radiogroup'} aria-label={multiple ? '多选题选项' : '单选题选项'}>
+          {objectiveChoices.map(choice => {
+            const selected = selectedLabels.includes(choice.label);
+            return (
+              <label key={choice.label} className="wbv2-choice" data-selected={selected || undefined}>
+                <input type={multiple ? 'checkbox' : 'radio'} name={`answer-${paperId}-${question.id}`}
+                  checked={selected} disabled={submitted || disabled} onChange={() => selectOption(choice.label)} />
+                <span className="wbv2-choice-key">{choice.label}</span>
+                <span className="wbv2-choice-text"><MathText text={foldTexEscapes(choice.text)} /></span>
+              </label>
+            );
+          })}
+        </div>
+      )}
       {!submitted ? (
         <>
           {codeQuestion ? (
@@ -655,21 +679,7 @@ function WorkbookQuestionCard(props: FocusedQuestionCardProps) {
               disabled={Boolean(disabled)} onAnswer={onAnswer} />
           ) : !(isStructuredBank && writableBoard) && !(hasMkx && !remaining.length) ? (
             <div className="wbv2-answer">
-              {objectiveChoices.length >= 2 && (
-                <div className="wbv2-choices" role="radiogroup" aria-label="选择题选项">
-                  {objectiveChoices.map(choice => {
-                    const selected = answer.trim().toUpperCase() === choice.label;
-                    return (
-                      <button key={choice.label} type="button" role="radio" aria-checked={selected} className="wbv2-choice"
-                        data-selected={selected || undefined} disabled={disabled} onClick={() => onAnswer(question.id, choice.label)}>
-                        <span className="wbv2-choice-key">{choice.label}</span>
-                        <span className="wbv2-choice-text"><MathText text={foldTexEscapes(choice.text)} /></span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-              {question.kind === 'numeric' || (question.kind === 'exact' && (!question.selfCheck || objectiveChoices.length >= 2))
+              {question.choice ? null : question.kind === 'numeric' || (question.kind === 'exact' && (!question.selfCheck || objectiveChoices.length >= 2))
                 ? <input type="text" inputMode={question.kind === 'numeric' ? 'decimal' : undefined} value={answer} disabled={disabled}
                     placeholder={objectiveChoices.length >= 2 ? '可直接点选上方选项，或手工输入答案' : '写下你的答案'}
                     onChange={e => onAnswer(question.id, e.currentTarget.value)} aria-label="答案" />

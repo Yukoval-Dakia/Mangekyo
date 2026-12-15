@@ -1,7 +1,7 @@
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import {
   createCommandReadContext, factId, isFactUnavailable,
-  listActiveFactsByTypes, snapshotFactReaders,
+  snapshotFactReaders,
   type CanonicalEvidenceSliceV1, type CommandHooks, type Db, type DurableJobManager, type ExternalSourceCheck,
   type FactId, type FactSnapshot, type ModelCompetitionOutputV1, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
@@ -15,7 +15,6 @@ import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import {
   buildNodePracticeInput, collectRedPenQuestionIds, mapQuickPaperDraft, type NodePracticeQuestion,
 } from '@mangekyo/module-activity/views/node-practice-candidates';
-import { tryOr } from '@mangekyo/module-activity/views/validation';
 import { workbookAttachmentFileLimit } from '@mangekyo/module-activity/views/workbook-attachments';
 import { hasUnverifiedBankQuestions } from '@mangekyo/module-activity/views/workbook-bank';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
@@ -44,12 +43,12 @@ import {
 import {
   captureBlindDrop, createExternalSourceReader, createStudioCommandHooks, endpointFactId,
   intakeIdFor,
-  loadAuthorizedRecordFlowSnapshot, openStudioEndpointHost, readBody, readJsonBody, RequestError, runAbortable,
+  openStudioEndpointHost, readBody, readJsonBody, RequestError, runAbortable,
   sendJson, storageRead, studioHost, submittedWatermark,
   type openIntake, type RoutePack, type StudioRouteKit,
 } from '../core/index.ts';
 import { readIntakeUpload } from '../core/intake-http.ts';
-import { inspectQuestion, loadExposedQuestionIds } from '../knowledge/iqdb.ts';
+import { inspectQuestion, loadExposedQuestionIds, questionBankSnapshot } from '../knowledge/iqdb.ts';
 import { readIntakeDiagramPng } from '../knowledge/routes.ts';
 import { createKnowledgeGraphAccess } from '../knowledge/source-read.ts';
 import type { openTextbook } from '../knowledge/textbook.ts';
@@ -221,24 +220,26 @@ async function loadQuickPaperGraph(tx: ReadTransaction, check: ExternalSourceChe
   if (!graph.nodes.some(node => node.id === nodeId)) throw new RequestError(404, '找不到这个知识点。');
   const prereqs = graph.edges.flatMap(edge => edge.kind === 'prereq_of' && edge.toId === nodeId ? [edge.fromId] : []);
   const scope = new Set([nodeId, ...prereqs]);
-  const links = graph.questionConceptLinks.filter(link => scope.has(link.conceptId));
-  const seen = new Set(links.map(link => `${link.questionId}:${link.conceptId}`));
-  const { rows } = await listActiveFactsByTypes(tx, { types: ['content.asset'], purpose: 'storage', limit: 256 });
-  for (const row of rows) {
-    const opened = await openFact(gated, row.id);
-    if (opened?.type !== 'content.asset') continue;
-    const asset = tryOr(() => parseAsset(opened.value));
-    if (asset?.kind !== 'question' || !asset.assessment_contract?.length) continue;
-    const { id, rev } = opened.ref;
-    for (const kcId of questionContractHints(asset).kcIds) {
-      const conceptId = factId(kcId);
-      const key = `${id}:${conceptId}`;
-      if (!scope.has(conceptId) || seen.has(key)) continue;
-      seen.add(key);
-      links.push({ questionId: id, questionRev: rev, conceptId, edgeRef: { id, rev, type: opened.type } });
+  const { snap, snapshots, held, links: verified } = await questionBankSnapshot(tx, { purpose: 'storage' });
+  if (held.has(nodeId)) throw new RequestError(404, '找不到这个知识点。');
+  // 题库发卷会一并冻结评分合同的概念。合同中任何一项缺少有效考查边时，都不能经图谱发放。
+  const byQuestion = Map.groupBy(verified, link => link.questionId);
+  const eligible = new Set<FactId>();
+  for (const [id, edges] of byQuestion) {
+    if (!edges.some(link => scope.has(link.conceptId))) continue;
+    const fact = snapshots.get(id);
+    if (!fact) continue;
+    if (fact.type === 'content.asset') {
+      const asset = parseAsset(fact.value);
+      if (asset.kind !== 'question') continue;
+      const checked = new Set<string>(edges.map(link => link.conceptId));
+      if (questionContractHints(asset).kcIds.some(id => !checked.has(id))) continue;
     }
+    eligible.add(id);
   }
-  return { gated, graph: { ...graph, questionConceptLinks: links } };
+  const links = verified.filter(link => eligible.has(link.questionId) && scope.has(link.conceptId))
+    .map(link => ({ ...link, questionRev: snapshots.get(link.questionId)!.ref.rev }));
+  return { gated, snap, graph: { ...graph, questionConceptLinks: links } };
 }
 
 async function quickPaperContent(gated: FactReader, opened: FactSnapshot, materialIds: Set<FactId>) {
@@ -308,7 +309,7 @@ export async function issueGraphQuickPaperResponse(
   if ('error' in request) throw new RequestError(400, request.error);
   const { canonicalId, paperIds, count, durationMinutes } = request;
   const prepared = await openStudioEndpointHost(db).readGuarded(async (tx, check) => {
-    const { gated, graph } = await loadQuickPaperGraph(tx, check, nodeId);
+    const { gated, graph, snap } = await loadQuickPaperGraph(tx, check, nodeId);
     const links = graph.questionConceptLinks;
     const replay = await readNodeQuickPaperReplay(paperIds, links, id =>
       workbook.readPaperSnapshot(tx, factId(id)).then(
@@ -345,7 +346,6 @@ export async function issueGraphQuickPaperResponse(
       ...(count !== undefined ? { count } : {}),
     });
     const selection = selectQuestionsForConceptNode(legacyInput);
-    const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'storage' });
     const candidates = recallSelectionCandidates(
       { conceptIds: [nodeId] },
       {

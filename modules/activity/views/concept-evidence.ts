@@ -1,8 +1,9 @@
 import { readWorkbookAppealGrade, workbookAppealGradeType } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
-  factId, listFactIds, listRevisionProvenance, parseManifest,
+  factId, listFactIds, listRevisionProvenance, parseManifest, readCurrentFactValues, stableId,
   type CriterionObservationV2, type EvidenceEventV1, type FactId, type FactSnapshot, type Revision, type Tick,
 } from '@mangekyo/kernel';
+import { currentIntakeBasis } from '@mangekyo/module-content/views/intake-question-bank';
 import type { QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { indexLinksByQuestionRev } from '@mangekyo/module-learner/views/diagnosis-slice';
 import { eventAttributedKcIds, eventKcOutcome, formalItemCriteriaV2 } from '@mangekyo/module-learner/views/evidence-slice-v2';
@@ -179,6 +180,16 @@ async function gradedCorrections(ids: readonly FactId[], following: (id: string)
   return Map.groupBy(corrections, ({ data }) => activityEvidenceEventRef(data.attempt.id, data.itemId));
 }
 
+async function intakeAttribution(
+  tx: ActivityEvidenceReadScope, read: ActivityFactReader, question: WorkbookQuestion,
+) {
+  if (question.kind === 'bank' || !question.intakeBasis) return question;
+  if (!question.conceptIds?.length || !await currentIntakeBasis(read, question.intakeBasis)) return;
+  const holds = await readCurrentFactValues(asReadTx(tx), question.intakeBasis.map(({ id }) => factId(stableId('memory-hold', id))));
+  if (!holds.some(row => optionalRecord(row.value)?.held)) return question;
+  return;
+}
+
 export async function readConceptAttemptEvidence(
   tx: ActivityEvidenceReadScope, read: ActivityFactReader, links: readonly QuestionConceptLink[],
   isUnavailable: (error: unknown) => boolean,
@@ -216,8 +227,10 @@ export async function readConceptAttemptEvidence(
     const { paper } = attempt;
     const releases = Map.groupBy(paper.assessmentRelease?.items ?? [], item => item.itemId);
     const questions = [];
-    for (const question of paper.questions) {
-      const matched = await match(question.sourceQuestionRef);
+    for (const frozen of paper.questions) {
+      const question = await intakeAttribution(tx, read, frozen);
+      if (!question) continue;
+      const matched = question.kind !== 'bank' && question.intakeBasis ? [] : await match(question.sourceQuestionRef);
       const releaseCriteria = releases.get(question.id)?.[0]?.criteria;
       const masteryCriteria = releaseCriteria?.filter(countsTowardWorkbookMastery);
       if (masteryCriteria?.length === 0) continue;
@@ -314,7 +327,13 @@ export async function readConceptAttemptEvidence(
       const authorized = await authorizeConceptTargets(following, matched, question, paperFact.ref, outcome, projected?.criteria);
       if (!authorized) continue;
       const { targets, authorizedCriteria } = authorized;
-      const basisRefs = [factRefMeta(paperFact)];
+      const sources = [factRefMeta(paperFact)];
+      if (question.kind !== 'bank' && question.intakeBasis) {
+        for (const { id, rev, type } of question.intakeBasis) {
+          if (!question.conceptIds?.includes(id)) sources.push({ id, rev, type });
+        }
+      }
+      const basisRefs = [...sources];
       if (appeal) basisRefs.push({ ...appeal.ref, type: workbookAppealGradeType }, ...appeal.basisRefs);
       appendEvidence(attempts, targets, {
         ...original, itemId: question.id, outcome, exposure: process.exposure.kind, helpLevel: process.helpLevel, basisRefs,
@@ -329,7 +348,7 @@ export async function readConceptAttemptEvidence(
           submission: factRefMeta(fact), itemId: question.id, occurredAt: data.correctedAt,
           recordedTick: (await factBirthTick(tx, fact.ref.id)) ?? birth.tick, outcome: data.verdict,
           exposure: 'exposed', helpLevel: 'solution_seen', evidenceKind: 'correction',
-          basisRefs: [factRefMeta(paperFact), original.submission],
+          basisRefs: [...sources, original.submission],
         });
       }
     }
@@ -351,8 +370,9 @@ export async function readPaperConceptQuestions(
     const fact = await openFactOrNull(read, factId(id), { mode: 'following' }, unavailable);
     const paper = fact?.type === workbookPaperType ? tryOr(() => workbookPaper(fact.value)) : undefined;
     if (!paper) continue;
-    for (const [index, q] of paper.questions.entries()) {
-      if (!q.conceptIds?.length) continue;
+    for (const [index, frozen] of paper.questions.entries()) {
+      const q = await intakeAttribution(tx, read, frozen);
+      if (!q?.conceptIds?.length) continue;
       const item = {
         id: q.sourceQuestionRef?.id ?? `${id}#${q.id}`, paperId: id, title: `${paper.title} · 第 ${index + 1} 题`,
       };

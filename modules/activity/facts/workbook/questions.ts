@@ -1,5 +1,5 @@
 import { isJson, type JsonObject } from '@mangekyo/kernel';
-import { intakeWorkbookDiagram } from '@mangekyo/module-capture/views/intake-question-cards';
+import { intakeChoice, intakeWorkbookDiagram } from '@mangekyo/module-capture/views/intake-question-cards';
 import { parseTextbookBasis } from '@mangekyo/module-content/views/asset-contract';
 import { checkedRecordParser, factIdParser, isTick, parseFinite, parseUniqueList, recordParser, tryOr } from '../../views/validation.ts';
 import { gradingText } from '../../views/workbook-grading-rules.ts';
@@ -84,6 +84,8 @@ export function draftQuestion(row: Record<string, unknown>, index: number, store
   }
   return inlineQuestion(row, {
     id, prompt, explanation, ...(sharedMaterials?.length && { sharedMaterials }), ...(conceptIds && { conceptIds }),
+    ...(row.choice !== undefined && { choice: intakeChoice(row.choice) }),
+    ...(row.intakeBasis !== undefined && { intakeBasis: parseTextbookBasis(row.intakeBasis) }),
     ...(row.diagramOverlay !== undefined && { diagramOverlay: workbookDiagramOverlay(row.diagramOverlay) }),
     ...(row.intakeDiagram !== undefined && { intakeDiagram: intakeWorkbookDiagram(row.intakeDiagram) }),
     ...(source && { sourceQuestionRef: source }),
