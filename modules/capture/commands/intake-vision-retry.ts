@@ -1,6 +1,6 @@
 import { defineCommand } from '@mangekyo/kernel';
 import {
-  intakeDocumentPages, IntakeVisionRetryConflict, isSealedIntake,
+  intakeDocumentPages, IntakeVisionRetryConflict, interruptedVisionExtraction, isSealedIntake,
   pendingPageExtraction, pendingVisionExtraction,
   retryableVisionPages, retryVisionIntakeCommand, retryVisionIntakeInput,
 } from '../views/intake-document.ts';
@@ -11,10 +11,15 @@ export default defineCommand({
   destructive: true,
   schema: { parse: retryVisionIntakeInput },
   async write(ctx, input) {
-    const { document, material, archived } = await readEditableIntake(
+    const { document, material, archived: current } = await readEditableIntake(
       ctx, input, msg => new IntakeVisionRetryConflict(msg), '原文版本已经变更，请刷新后再重试视觉识别。',
     );
-    if (isSealedIntake(archived.title) && (!input.visionConsent || input.expectedMaterialRev === undefined ||
+    // 宿主在同一写事务内核对任务已结束，才允许从遗留的 pending 开启新一轮。
+    const recovering = current.requestedExtraction === 'vision_llm' && current.extraction.status === 'pending';
+    const archived = recovering
+      ? { ...current, extraction: interruptedVisionExtraction(current, '上次识别已中止。') } : current;
+    const confirm = isSealedIntake(archived.title) || archived.extraction.visionInterrupted;
+    if (confirm && (!input.visionConsent || input.expectedMaterialRev === undefined ||
         ![material, document].every(source => source.purpose.includes('teaching')))) {
       throw new IntakeVisionRetryConflict('请核对原件的教学用途和识别接收方，再确认重试。');
     }
@@ -26,6 +31,9 @@ export default defineCommand({
 
     const allPages = intakeDocumentPages(archived);
     const targetPages = input.pages ?? retryable;
+    if (archived.extraction.visionInterrupted && targetPages.some(page => !retryable.includes(page))) {
+      throw new IntakeVisionRetryConflict('请只重试尚未成功的页面。');
+    }
     const overwritesLearnerAnswer = archived.extraction.drafts?.questions.some(question =>
       (archived.original.mediaType === 'application/pdf' || targetPages.includes(question.pageNumber ?? 1)) &&
       (question.studentAnswer.learnerCorrected || question.parts?.some(part => part.studentAnswer?.learnerCorrected)));

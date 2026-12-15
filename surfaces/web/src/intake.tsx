@@ -52,6 +52,7 @@ export type IntakeMetadata = {
   learnerNote?: string; purposePreset?: 'save_only' | 'learning' | 'turn_only'; revision: number; teaching?: boolean;
   id: string; title: string; text: string; characterCount: number; truncated: boolean; fullText: string | null;
   extraction: SchoolPulseMeta & {
+    visionInterrupted?: true;
     artifactKind?: 'exam_sheet' | 'board_or_notes'; spatialAnchors?: readonly BoardAnchor[];
     status: 'pending' | 'ok' | 'partial' | 'failed' | 'corrected'; error: string | null; warnings: string[];
     method: 'mineru' | 'pdfkit' | 'vision' | 'vision_llm' | 'vision_fallback' | 'pdfkit+vision' | 'utf8' | 'learner';
@@ -482,6 +483,7 @@ function OriginalDetails({
   const isPhoto = metadata.original.mediaType.startsWith('image/');
   const pageCount = metadata.pageCount ?? metadata.originals?.length ?? (isPhoto ? 1 : null);
   const pageExtractions = metadata.pageExtractions ?? [];
+  const confirmRetry = isSealed || metadata.extraction.visionInterrupted;
   const retryablePages = new Set(metadata.retryableVisionPages ?? []);
   const currentPage = Math.min(Math.max(1, activePage), pageCount ?? 1);
   const passageNotice = passageState && passageState !== 'hidden' ? passageState : null;
@@ -626,7 +628,7 @@ function OriginalDetails({
             ) : <p className="intake-page-fallback">第 {currentPage} 页原图暂时无法预览，可点右上角「下载原件」查看。</p>}
           </div>
           <div className="intake-page-meta">
-            {retryablePages.has(currentPage) && (isSealed ? retryConsent(currentPage) :
+            {retryablePages.has(currentPage) && (confirmRetry ? retryConsent(currentPage) :
               <button type="button" className="tonal-button" disabled={isBusy} onClick={() => void retryVision(currentPage)}>
                 {busyAction === `page:${currentPage}` ? `正在重试第 ${currentPage} 页…` : `重试第 ${currentPage} 页`}
               </button>
@@ -699,7 +701,7 @@ function OriginalDetails({
         {pageAnchorStatus && <p role="status">{pageAnchorStatus}</p>}
         {passageNotice?.degraded && <p role="status">已定位到原件第 {currentPage} 页。</p>}
       </>}
-      {metadata.canRetryVision && (isSealed ? <>{retryConsent()}<Err msg={actionErr.vision} /></>
+      {metadata.canRetryVision && (confirmRetry ? <>{retryConsent()}<Err msg={actionErr.vision} /></>
         : actionPanel('vision', '正在重新排队…', '重新用视觉模型识别', () => void retryVision()))}
       <Err msg={error} />
       {pollPaused && !notice && <button className="text-button" onClick={reload}>刷新状态</button>}

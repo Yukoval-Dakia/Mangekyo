@@ -353,6 +353,7 @@ export type MultiPageVisionExtractionInput<TParsed = unknown> = Omit<
 > & {
   readonly pages: readonly MultiPageVisionPageInput[];
   readonly concurrency?: number | undefined;
+  readonly onPage?: (page: MultiPageVisionPageOutcome) => void;
 };
 export type MultiPageVisionPageOutcome<TParsed = unknown> = {
   readonly page: number;
@@ -402,6 +403,7 @@ export async function extractMultiPagePaperWithVisionOrFallback<TParsed = unknow
             signal: groupController.signal,
           }),
         };
+        input.onPage?.(results[index]!);
       } catch (err) {
         if (!groupController.signal.aborted) groupController.abort(err);
         throw err;

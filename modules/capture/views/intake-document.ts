@@ -70,6 +70,7 @@ export type IntakePageExtraction = PaperArtifact & {
   readonly chapterTitle?: string | null; readonly chapterId?: string | null;
 };
 export type IntakeExtraction = PaperArtifact & {
+  readonly visionInterrupted?: true;
   readonly status: IntakeExtractionStatus; readonly method: IntakeExtractionMethod;
   readonly text: string; readonly error: string | null; readonly warnings: readonly string[];
   readonly pages: number | null; readonly truncated: boolean; readonly characterCount: number;
@@ -408,6 +409,21 @@ export function planMultiPageVisionWork(document: IntakeDocument) {
     else preservedPages.push({ page: page.page, kind: 'preserved', extraction: state, questions: draftQuestions.filter(q => q.pageNumber === page.page) });
   }
   return { totalPages: allPages.length, pagesToRun, preservedPages };
+}
+
+// 只恢复已归档的有效页和更正，不接收被中止的模型调用返回的内容。
+export function interruptedVisionExtraction(document: IntakeDocument, reason: string): IntakeExtraction {
+  const { pagesToRun, preservedPages, totalPages } = planMultiPageVisionWork(document);
+  const failed = pagesToRun.map(({ page }) => ({
+    page, kind: 'preserved' as const, extraction: failedPageExtraction(page, 'vision_llm', reason), questions: [],
+  }));
+  const result = preservedPages.length
+    ? completeMultiPageVisionExtraction([...preservedPages, ...failed], { titleHint: document.title })
+    : failedVisionExtraction(reason, 'vision_llm', totalPages);
+  return compact({
+    ...result, visionInterrupted: true as const, paperProcess: document.extraction.paperProcess,
+    ...(result.status === 'failed' ? { error: reason } : { warnings: [reason, ...result.warnings].slice(0, 8) }),
+  });
 }
 
 function uniqueDraftId(base: string, seen: Set<string>): string {
