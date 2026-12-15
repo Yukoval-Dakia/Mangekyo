@@ -279,6 +279,33 @@ const streamCompletion: CompletionTransport = (endpoint, body, key, id, hooks, p
   }, provider, signal);
 export const authoringTransport = Object.assign(streamCompletion, { ownsWatchdog: true });
 
+export function authorizedFetchChannel(
+  host: Pick<ReturnType<typeof studioHost>, 'startLockedEffect'>, authorize: (tx: DbTransaction) => Promise<void>,
+  parent?: AbortSignal, send: typeof fetch = fetch, confirmRemote?: () => Promise<void>,
+) {
+  const stopped = new AbortController();
+  const signal = parent ? AbortSignal.any([parent, stopped.signal]) : stopped.signal;
+  const deny = (error: unknown): never => {
+    stopped.abort(error);
+    throw error;
+  };
+  const guarded: typeof fetch = async (input, init) => {
+    signal.throwIfAborted();
+    init?.signal?.throwIfAborted();
+    // Connector confirmation may record a denial under its own learner lock.
+    if (confirmRemote) await confirmRemote().catch(deny);
+    return host.startLockedEffect(async tx => {
+      await authorize(tx).catch(deny);
+      signal.throwIfAborted();
+      init?.signal?.throwIfAborted();
+      const started = send(input, init);
+      void started.catch(() => undefined);
+      return { started };
+    }, ({ started }) => started);
+  };
+  return { signal, fetch: guarded };
+}
+
 async function invokeEndpointModel<T>(
   invoke: () => Promise<T | undefined>,
   failure: { current?: EndpointFailure },

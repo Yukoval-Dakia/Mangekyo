@@ -68,7 +68,7 @@ it('MAN-425 没有推荐排队时跟踪同名两课，断流回读、逆序完�
     if (url.includes('/events?')) return events[jobs.findIndex(job => url.includes(job.id))]!.promise;
     if (url.endsWith('/jobs/' + jobs[0]?.id)) return json({ job: active.length === 2 ? { status: 'done', result: rooms[0] } : jobs[0] });
     if (url.endsWith('/classrooms?status=active')) return json({ items: active });
-    return json(url.endsWith('/review') ? [] : { items: [], templates: [] });
+    return json(url.endsWith('/review') ? [] : { items: [], templates: [{ templateId: 'predict_counterexample_check', version: 2 }] });
   };
   const view = await mountComponent(start(1));
   const prepare = () => click('.classroom-modal-foot button[type=button]');
@@ -100,6 +100,10 @@ it('MAN-425 没有推荐排队时跟踪同名两课，断流回读、逆序完�
     expect(link()).toBe('/classroom/' + MATERIAL);
     expect(fetchLog.filter(r => r.url.includes('/events?after='))).toHaveLength(2);
     expect(jobs).toHaveLength(2);
+    expect(jobs[0]?.input).toMatchObject({
+      currentObject: { kind: 'page', id: MATERIAL, rev: 1 }, route: { accountRevision: settings.accountRevision },
+      studyMethodTemplateId: 'predict_counterexample_check', studyMethodTemplateVersion: 2,
+    });
   } finally { await view.unmount(); }
 });
 
@@ -112,7 +116,7 @@ it('MAN-423 换版、解除与返回只允许重试当前选择的未确认请�
       return writes.length === 5 ? late.promise : json({}, writes.length === 4 ? 503 : 404);
     }
     if (url.includes('/bus/query?')) return json({ items: [{ kind: 'note', id: MATERIAL, recordKind: 'page', rev: 3, title: 'gamma' }] });
-    return json(url.endsWith('/review') ? [] : { items: [], templates: [] });
+    return json(url.endsWith('/review') ? [] : { items: [], templates: [{ templateId: 'predict_counterexample_check', version: 2 }] });
   };
   const view = await mountComponent(start(1));
   const submit = () => act(async () => { input().form!.requestSubmit(); });

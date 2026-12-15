@@ -24,12 +24,12 @@ export type PreparedClassroomHandout = {
 export type PrepareClassroomHandoutOptions = {
   readonly db?: Db; readonly requestId?: string; readonly signal?: AbortSignal;
   readonly loadProvider?: () => Promise<Settings | null>;
-  readonly transport?: BackgroundLlmTransport; readonly timeoutMs?: number;
+  readonly fetch?: typeof fetch; readonly transport?: BackgroundLlmTransport; readonly timeoutMs?: number;
   readonly reserveFacultySpend?: FacultySpendReservation;
 };
 
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
-const validConceptId = (raw: unknown): string | undefined =>
+export const validConceptId = (raw: unknown): string | undefined =>
   typeof raw === 'string' && ULID_RE.test(raw.trim()) ? raw.trim() : undefined;
 const clampInt = (raw: unknown, lo: number, hi: number, fallback: number): number =>
   typeof raw === 'number' && Number.isInteger(raw) ? Math.max(lo, Math.min(hi, raw)) : fallback;
@@ -100,15 +100,14 @@ export async function prepareClassroomHandout(
   const conceptId = validConceptId(raw.conceptId);
   const rationale = typeof raw.rationale === 'string' && raw.rationale.trim() ? cleanText(raw.rationale, 320) : undefined;
   const rawObject = isRecord(raw.currentLearningObject) ? raw.currentLearningObject : undefined;
-  const objectContent = rawObject ? cleanText(rawObject.content, 3000) : '';
+  const objectContent = typeof rawObject?.content === 'string' ? rawObject.content.trim().slice(0, 3000) : '';
   const currentLearningObject = objectContent
     ? { title: cleanText(rawObject?.title, 200) || topic, content: objectContent }
     : undefined;
   const studySteps = Array.isArray(raw.studySteps) ? raw.studySteps.slice(0, 12).map(s => cleanText(s, 180)).filter(Boolean) : [];
   const day1Meta = day1 ? { isDay1FirstLesson: true as const, targetMinutes: day1.targetMinutes } : {};
-  const fallbackFocus = rationale ?? (currentLearningObject ? `${currentLearningObject.title}\n${currentLearningObject.content}` : undefined);
   const fallback = (reason: string): PreparedClassroomHandout => ({
-    blocks: buildDegradedHandoutBlocks(topic, fallbackFocus, conceptId, isDay1FirstLesson), source: 'fallback', reason, ...day1Meta,
+    blocks: buildDegradedHandoutBlocks(topic, rationale, conceptId, isDay1FirstLesson), source: 'fallback', reason, ...day1Meta,
   });
 
   const route = options.loadProvider
@@ -140,6 +139,7 @@ export async function prepareClassroomHandout(
     const { output: blocks, usage } = await withActivityProgressPulse(
       () => runStructuredSkill(classroomPrepSkill, skillInput, {
         provider: route.provider, timeoutMs, signal,
+        ...(options.fetch ? { fetch: options.fetch, maxRetries: 0 } : {}),
         ...(options.requestId ? { requestId: options.requestId } : {}),
         ...(transport ? { transport } : {}),
       }),
@@ -147,7 +147,7 @@ export async function prepareClassroomHandout(
     );
     return { blocks, source: 'model', ...(usage.reportedModel ? { model: usage.reportedModel } : {}), ...day1Meta };
   } catch (error) {
-    if (options.signal?.aborted) throw error;
+    options.signal?.throwIfAborted();
     if (backgroundCruise && error instanceof Error && error.cause instanceof RequestError) throw error.cause;
     return fallback(error instanceof Error ? error.name : 'model_failed');
   }

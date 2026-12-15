@@ -316,7 +316,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 教研编排 | `runtime/host/research/{faculty-orchestrator,faculty-artifacts}.ts` | 教研团编排、留稿与盲审，执行复用第 3 项 | |
 | 对话留白 | `packages/contracts/index.ts`（`DIALOGUE_PACING`） | Web 与学习者视图共用书写判定，宿主复用删改与卡题阈值 | 禁止各层重复定义阈值 |
 | 同伴节拍 | `runtime/host/core/{dialogue-pacing,silent-action-effects}.ts` | 同伴节拍、安全回退与静默维护回执 | |
-| 备课 | `executors/teaching/skills-md/classroom-prep/SKILL.md`、`runtime/host/knowledge/classroom-prep.ts`、`modules/activity/views/classroom-handout.ts`、`runtime/host/classroom-workbook/{classroom,routes}.ts`、`surfaces/web/src/classroom-preparations.ts` | 首课短提示、常规备课，今天和课堂共用讲义来源与就绪状态。临时约课按 SHA-256 草稿指纹匹配，课程架可独立恢复跟踪。暂停、失败和取消保留原请求，重试核对建课命令并共用课堂 ID，完成后按结果直达 | 临时约课禁止按同名主题认领备课结果 |
+| 备课 | `executors/teaching/skills-md/classroom-prep/SKILL.md`、`runtime/host/knowledge/classroom-prep.ts`、`modules/activity/views/classroom-handout.ts`、`runtime/host/classroom-workbook/{classroom-start,classroom,routes}.ts`、`runtime/host/core/endpoint-kit.ts`、`surfaces/web/src/{classroom-start.tsx,classroom-preparations.ts,ClassroomHandoutPane.tsx}` | 首课短提示、常规备课，今天和课堂共用讲义来源与就绪状态。临时约课按 SHA-256 草稿指纹匹配，课程架可独立恢复跟踪。暂停、失败和取消保留原请求，重试核对建课命令并共用课堂 ID，完成后按结果直达 | 临时约课禁止按同名主题认领备课结果 |
 | 课堂 | `runtime/host/classroom-workbook/{classroom-start,classroom,exam-pacing-strategy,stuck-reorientation}.ts` | 开课装配、考期配速与卡壳改道 | |
 | 讲义换稿 | `modules/activity/commands/write-classroom.ts` | 重备复核外发授权并按独立请求去重，校验课堂版本后原子换稿，保留作答与学习记录。课堂内联题与讲义冻结同事务记录 activity.interactiveCheck | assisted，不创建正式试卷作答 |
 | 微验 | `runtime/host/companion/{metacognitive-evidence,interactions}.ts` | 已授权自评与独立作答提供线索，ask_learner 负责暂停和恢复。未指定 bindPath 时，字段与核验的 path 均默认为空字符串，挂起前校验绑定与教学授权 | |
@@ -418,7 +418,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 - **活教材边注与复学（MAN-152）**　`runtime/host/knowledge/textbook-reflections.ts` 在教学授权内重开原始订正、同伴追问及概念关联。
   `modules/content/views/textbook-classroom-patch.ts` 每页最多展示两条静默 L2 原话，教材修订仅记录来源版本、授权代次与本人决定。
   `modules/plan/views/exam-pacing-and-reentry.ts` 复用稳固概念与回温排序，今天仅携带两分钟教材定位，不缓存原话。
-- **首日微课（MAN-252、MAN-270）**　直开与备课共用 `modules/activity/views/classroom.ts` 的首课判定与讲义裁剪，备课提示词由 `executors/teaching/skills-md/classroom-prep/SKILL.md` 提供。两条路径经 `runtime/host/knowledge/classroom-prep.ts` 编排，后台巡航沿用 `runtime/host/core/faculty-model-budget.ts` 的预算限制。直开经 `runtime/host/core/endpoint-kit.ts` 的已确认调用在发送前复核所选材料。课堂事实保存讲义、步骤和首次结课时间。首课提示从可读课堂顺序、时长与讲义来源推断，不写入课堂事实。
+- **首日微课（MAN-252、MAN-270）**　直开与备课共用 `modules/activity/views/classroom.ts` 的首课判定与讲义裁剪，备课提示词由 `executors/teaching/skills-md/classroom-prep/SKILL.md` 提供。两条路径经 `runtime/host/knowledge/classroom-prep.ts` 编排，后台巡航沿用 `runtime/host/core/faculty-model-budget.ts` 的预算限制。直开与临时备课共用受控引用解析、模板实例化与已确认调用。耐久任务保存选择和授权摘要，领取、每次实际外发和交付时复验。任务结果只回传课堂定位与就绪状态，原文由课堂读取时按授权重开。课堂事实保存讲义、步骤和首次结课时间。首课提示从可读课堂顺序、时长与讲义来源推断，不写入课堂事实。
   `runtime/host/knowledge/classroom-authority.ts` 复核课堂、原始回合与教学依据。`modules/plan/views/today-extras.ts` 仅在本地次日投影「明天验一验」，不写计划规则或离线缓存。
 - **推导复盘与单步修补**　`modules/activity/views/{workbook-operations,workbook-derivation,derivation-ecf}.ts` 仅对可订正的冻结作答投影首个分岔点。缺少逐步依据时提示从结论核对，未核验步骤保持未知。`runtime/host/classroom-workbook/workbook.ts` 复用订正命令，修补仅属 `assisted_weak`，不改写原作答。
 - **原件断点续读（MAN-169）**　`surfaces/web/src/workbook-v2/reading-passage.ts` 提供段锚点，原件阅读态离开时经 `/api/materials/:id/reading-position` 保存一次位置。
@@ -488,7 +488,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 - **生成任务恢复（MAN-290）**　教材、出题和入门规划复用传输层 `onActivity`，收到数据才推进流式进度，保留首字、空闲和 240 秒停滞检测。
   端点取消时，只有确定尚未调用模型或本机零费用的未结算尝试可释放。进程中断时，只有同一 Temporal 活动的更高尝试序号可接管带本机零费记录的 `started`。
   接管须复核输入、授权与删除水位。付费或来源不明的在途请求继续阻断重发，已完成结果复用。
-- **视觉识别**　交入、拍回及 PDF 诊断在 `runtime/host/core/intake-vision.ts` 复用授权校验与加锁发送。
+- **视觉识别**　交入、拍回及 PDF 诊断在 `runtime/host/core/intake-vision.ts` 与备课共用 `runtime/host/core/endpoint-kit.ts` 的 `authorizedFetchChannel`，每次发送在锁内复核权限。备课涉及外部来源时，每次发送（含修复）及成课交付前先在锁外确认远程访问，再在锁内复核同一资源、版本与授权摘要。
   PDF 诊断沿用拍回作业。HTTP 返回 202 和代次，按代次查询不派新任务。仅显式新代次可跳过既有空回执。
 - **教学工具与提示词**　`executors/teaching/learning-tools.ts` 注册唯一 Python 工具 `run_sandbox`。
   标题、备课及蒸馏的指令由 `executors/teaching/teaching-skills.ts` 从 `skills-md/` 加载。

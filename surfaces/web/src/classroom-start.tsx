@@ -180,6 +180,8 @@ export function ClassroomStart({
   const [selectedItems, setSelectedItems] = useState<StudyObjectItem[]>(() => attempt?.selectedItems ?? []);
   const [chosenDuration, setChosenDuration] = useState<ClassroomDurationValue | null>(direct ? null : attempt?.minutes ?? null);
   const [launchError, setLaunchError] = useState<{ key?: string | undefined; message: string }>();
+  const [topicOnlyCourse, setTopicOnlyCourse] = useState<string>();
+  const [skipMethod, setSkipMethod] = useState(false);
   const [customOpen, setCustomOpen] = useState(() => Boolean(currentObject || initialTopic || (attempt && !direct)));
   const [filter, setFilter] = useState<'all' | 'pending' | 'ready'>('all');
   const [cardPreps, setCardPreps] = useState<Record<string, CardPrep>>({});
@@ -209,17 +211,22 @@ export function ClassroomStart({
   const composedTopic = useMemo(() => formatStudyObjectClassroomTopic(selectedItems, topic), [selectedItems, topic]);
   const draftContent = JSON.stringify([topic.trim(), composedTopic.trim(), currentObject,
     selectedItems.map(item => [studyObjectKey(item), item.recordKind, item.rev])]);
-  const key = useMemo(() => preparationKey(draftContent), [draftContent]);
+  const route = settings && chatRoute(settings, 'companion');
+  const keyFor = (intent: RhythmIntentId) => {
+    const template = resolveRhythmPresetTemplate(methods.data?.templates, intent);
+    return preparationKey(JSON.stringify([draftContent, route, template?.templateId, template?.version]));
+  };
   const topicKey = useMemo(() => preparationKey(JSON.stringify(topic.trim())), [topic]);
   const linked = Boolean(currentObject || selectedItems.length);
   const related = !linked && preparations.items.some(item => item.linkedTopic === topicKey && !item.collapsed && !item.roomId);
-  const prior = preparations.items.find(item => item.key === key);
+  const prior = preparations.items.find(item => item.key === keyFor(item.rhythm));
   const rhythmIntent = pickedIntent ?? prior?.rhythm ?? inferDefaultRhythmIntent(
     methods.data?.templates,
     remembered('study-method-selected:v1'),
     methods.data?.recommendedTemplateId,
   );
   const selectRhythmIntent = (next: RhythmIntentId) => {
+    setSkipMethod(false);
     setPickedIntent(next);
     const preset = RHYTHM_INTENT_PRESETS.find(item => item.value === next);
     if (preset) remember('study-method-selected:v1', preset.templateId);
@@ -254,8 +261,20 @@ export function ClassroomStart({
   }, [onNavigate, sessionParam]);
 
   const selectedTemplate = resolveRhythmPresetTemplate(methods.data?.templates, rhythmIntent);
-  const route = settings && chatRoute(settings, 'companion');
+  const key = keyFor(rhythmIntent);
   const effectiveObject = currentObject ?? extractSingleCurrentObject(selectedItems);
+  const selection = (includeContext: boolean) => ({
+    ...(route && { route }), ...(includeContext && effectiveObject && { currentObject: effectiveObject }),
+    ...(selectedTemplate && {
+      studyMethodTemplateId: selectedTemplate.templateId, studyMethodTemplateVersion: selectedTemplate.version,
+    }),
+  });
+  const incomplete = linked && (!effectiveObject || selectedItems.length + Number(!!currentObject) > 1);
+  const methodUnavailable = !selectedTemplate && Boolean(methods.error || methods.data);
+  const courseMethodReady = (courseKey: string | undefined) =>
+    !!selectedTemplate || (methodUnavailable && !!courseKey && topicOnlyCourse === courseKey);
+  const cannotBind = incomplete || Boolean(effectiveObject && !route?.accountRevision)
+    || (!selectedTemplate && !(skipMethod && methodUnavailable && !linked));
   const active = activeClassrooms.data?.items ?? [];
   const readyCount = active.filter(handoutReady).length;
   const priorRoomsLoaded = serverHistory.data !== undefined && activeClassrooms.data !== undefined;
@@ -265,7 +284,7 @@ export function ClassroomStart({
   const firstLessonFallback = !effectiveObject && priorRoomsLoaded && !hasPriorClassroom;
   const blocked = Boolean((effectiveObject && !route?.accountRevision) || (!route && !firstLessonFallback));
   const hasTopicInput = Boolean(composedTopic.trim());
-  const draftKey = JSON.stringify([draftContent, effectiveMinutes, rhythmIntent]);
+  const draftKey = JSON.stringify([key, effectiveMinutes, rhythmIntent]);
   const currentPrep = preparations.items.find(item => item.key === key
     && item.minutes === effectiveMinutes && item.rhythm === rhythmIntent);
   const canPrepare = !currentPrep || ['unknown', 'failed', 'cancelled', 'paused'].includes(currentPrep.status);
@@ -276,7 +295,7 @@ export function ClassroomStart({
   const retryCustom = !!pending && !direct && !selectionChanged && pending.body.topic === composedTopic.trim();
   const matchesCourse = (key: string | undefined, title: string) =>
     direct && attempt?.targetKey === key && pending?.body.topic === title.trim();
-  const canSubmit = !busy && !blocked && hasTopicInput && (locked ? retryCustom : canPrepare && currentPrep?.status !== 'unknown');
+  const canSubmit = !busy && !blocked && !cannotBind && hasTopicInput && (locked ? retryCustom : canPrepare && currentPrep?.status !== 'unknown');
   const courseEntries = useMemo(() => {
     const activeByNorm = new Map<string, ClassroomRow>();
     for (const room of active) {
@@ -311,12 +330,14 @@ export function ClassroomStart({
       if (remembered(TOPIC_DRAFT) === topic) clearTopicDraft();
       setSelectedItems([]);
     }
+    setSkipMethod(false);
     setCustomOpen(false);
     navigateSpa(roomPath(room.id), onNavigate);
   }
 
   async function launchTopic(nextTopic: string, nextMinutes?: string, targetKey?: string, includeContext = false) {
     if (sending.current || busy || blocked) return;
+    if (!pending && (includeContext ? cannotBind : !courseMethodReady(targetKey))) return;
     const clean = nextTopic.trim();
     if (locked && !(includeContext ? retryCustom : matchesCourse(targetKey, clean))) return;
     if (!clean) return;
@@ -326,11 +347,9 @@ export function ClassroomStart({
     const operation: StartWrite = pending ?? {
       path: '/classrooms',
       body: {
-        requestId: requestId(), topic: clean, ...(route ? { route } : {}), ...(rationale ? { rationale } : {}),
+        requestId: requestId(), topic: clean, ...(rationale ? { rationale } : {}),
         ...(chosenMinutes && { minutes: Number(chosenMinutes) }),
-        ...(includeContext && effectiveObject ? { currentObject: effectiveObject } : {}),
-        ...(selectedTemplate
-          ? { studyMethodTemplateId: selectedTemplate.templateId, studyMethodTemplateVersion: selectedTemplate.version } : {}),
+        ...selection(includeContext),
       },
     };
     if (includeContext) {
@@ -344,6 +363,7 @@ export function ClassroomStart({
         ? selectedItems.map(({ id, kind, title, rev, recordKind }) => ({ id, kind, title, rev, recordKind }))
         : [],
     };
+    setTopicOnlyCourse(undefined);
     setSubmission({ ...request, controller });
     setLaunchError(undefined);
     try {
@@ -374,10 +394,12 @@ export function ClassroomStart({
 
   async function prepCourse(course: CuratedCourse) {
     const cur = cardPreps[course.key];
-    if (cur?.status === 'prepping' || cur?.status === 'queued') return;
+    if (cur?.status === 'prepping' || cur?.status === 'queued' || !courseMethodReady(course.key)) return;
+    setTopicOnlyCourse(undefined);
     setCardPreps(prev => ({ ...prev, [course.key]: { status: 'prepping' } }));
     try {
       const res = await prepClassroom({
+        ...selection(false),
         topic: course.title, minutes: Number(course.minutes), ...(course.rationale ? { rationale: course.rationale } : {}),
       });
       if (res.mode === 'ready' && res.classroom) {
@@ -395,11 +417,13 @@ export function ClassroomStart({
 
   function prepModal() {
     if (!canPrepare || !hasTopicInput || locked || sending.current) return;
+    if (cannotBind && currentPrep?.status !== 'paused') return;
     setLaunchError(undefined);
     setChosenDuration(effectiveMinutes);
     setPickedIntent(rhythmIntent);
     void preparations.submit({
-      key, topic: composedTopic.trim(), minutes: effectiveMinutes, rhythm: rhythmIntent, ...(linked && { linkedTopic: topicKey }),
+      key, selection: selection(true), topic: composedTopic.trim(), minutes: effectiveMinutes, rhythm: rhythmIntent,
+      ...(linked && { linkedTopic: topicKey }),
     }, currentPrep);
   }
 
@@ -427,7 +451,7 @@ export function ClassroomStart({
         onDismiss={roomId || failed ? () => preparations.dismiss(item) : undefined}>
         <strong>{item.topic || (item === currentPrep ? composedTopic : '上次备课')} · {item.minutes} 分钟　</strong>
         {!customOpen && <span>{new Date(item.submitted).toLocaleString()} · {item.linkedTopic && '有关联 · '}</span>}
-        {prepLabels[item.status]}
+        {item.failure ?? prepLabels[item.status]}
       </Banner>
     );
   }
@@ -607,6 +631,16 @@ export function ClassroomStart({
                     body={<>
                       <p className="classroom-course-reason"><MathLabel text={course.reason} /></p>
                       {course.rationale && <p className="classroom-card-sub"><MathLabel text={course.rationale} /></p>}
+                      {!roomId && !matching && !selectedTemplate && (
+                        <Banner tone="amber" action={methodUnavailable && !courseMethodReady(course.key) && (
+                          <Button type="button" size="sm" variant="text" onClick={() => setTopicOnlyCourse(course.key)}>
+                            仅按主题
+                          </Button>
+                        )}>
+                          {!methodUnavailable ? '正在核对学法…' : courseMethodReady(course.key)
+                            ? '本次只按主题开课或备课。' : '学法不可用，请刷新重试，或选择仅按主题。'}
+                        </Banner>
+                      )}
                       {!roomId && localPrep?.message && (
                         <p className={`classroom-course-status ${localPrep.status === 'error' ? 'is-error' : ''}`}>{localPrep.message}</p>
                       )}
@@ -615,12 +649,12 @@ export function ClassroomStart({
                       <RoomOpenActions id={roomId} topic={course.title} draft={state === 'draft'} onNavigate={onNavigate} />
                     ) : <>
                       <Button type="button" variant="filled" size="sm" loading={launchingThis}
-                        disabled={busy || (locked && !matching) || blocked}
+                        disabled={busy || blocked || (!matching && (locked || !courseMethodReady(course.key)))}
                         onClick={() => void launchTopic(course.title, course.minutes, course.key, false)}>
                         {launchingThis ? '正在开课…' : matching ? '重试开课' : '直接上课'}
                       </Button>
                       <Button type="button" variant="tonal" size="sm" loading={localPrep?.status === 'prepping'}
-                        disabled={preppingThis || locked} onClick={() => void prepCourse(course)}>
+                        disabled={preppingThis || locked || !courseMethodReady(course.key)} onClick={() => void prepCourse(course)}>
                         {localPrep?.status === 'queued' ? '后台备课中…' : '先后台备讲义'}
                       </Button>
                     </>}
@@ -667,7 +701,7 @@ export function ClassroomStart({
         </section>
       )}
 
-      <ModalDialog open={customOpen} onClose={() => !busy && setCustomOpen(false)}
+      <ModalDialog open={customOpen} onClose={() => { if (!busy) { setCustomOpen(false); setSkipMethod(false); } }}
         title="临时约课" subtitle="写下想学的内容，轻触选好节奏与时长即可开课" className="classroom-custom-dialog">
         <form className="classroom-modal-form" onSubmit={(e: FormEvent) => {
           e.preventDefault();
@@ -711,6 +745,18 @@ export function ClassroomStart({
             />
           </div>
           <p className="classroom-inline-hint">个性学法微调直接对同伴说一句即可生效，并支持随时撤回。</p>
+          {incomplete && <Banner tone="amber">
+            每次只能带一份可读取的材料或作答。请保留一份，或移除全部关联后仅按主题备课。
+          </Banner>}
+          {effectiveObject && !route?.accountRevision && <Banner tone="amber">
+            请先确认模型账户，或移除关联后仅按主题备课。
+          </Banner>}
+          {!selectedTemplate && <Banner tone="amber" action={methodUnavailable && !linked && !skipMethod && (
+            <Button type="button" variant="text" size="sm" onClick={() => setSkipMethod(true)}>仅按主题</Button>
+          )}>
+            {!methodUnavailable ? '正在核对所选学法…' : linked ? '学法不可用，请换一种学法或移除关联后仅按主题备课。'
+              : skipMethod ? '本次仅按主题，不使用学法模板。' : '未能读取学法，请刷新重试或选择仅按主题。'}
+          </Banner>}
           {error && <Banner tone="danger">{error}</Banner>}
           {receipt}
           {busy && launchProgressBar}
@@ -722,7 +768,7 @@ export function ClassroomStart({
           )}
           <div className="classroom-modal-foot">
             {hasTopicInput && !locked && canPrepare && (
-              <Button type="button" variant="tonal" size="sm" onClick={prepModal}>
+              <Button type="button" variant="tonal" size="sm" disabled={cannotBind && currentPrep?.status !== 'paused'} onClick={prepModal}>
                 {currentPrep?.status === 'paused' ? '恢复跟踪' : currentPrep ? '重试备课' : related ? '另备一课' : '先后台备讲义'}
               </Button>
             )}
