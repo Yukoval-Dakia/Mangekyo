@@ -32,14 +32,14 @@ it('MAN-484 按完整目标遮住每处答案，保留其余原文和实际词�
     expect(cloze?.segments.map(s => s.text).join('')).toBe(example);
   }
   for (const [head, form] of Object.entries({ use: 'used', create: 'CREATES', run: 'running', see: 'seeing', one: 'ONE', on: 'on', go: 'goes' })) {
-    const gloss = `v.\nOnly runes, Diffusion: ${form}, ${head}. — I ran.`;
+    const gloss = `art.\nv. tr.\nv.\nOnly runes, Diffusion: ${form}, ${head}. — I ran.`;
     const choice = resolveTask({ ...card, head, gloss, example: 'I run but ran.', distractors: ['a', 'b', 'c'] });
     expect(choice).toMatchObject({ mode: 'recognize', gloss: 'Only runes, Diffusion: ____, ____.', example: [] });
   }
   const gloss = 'n. 缺乏 vitamin C 引起的疾病';
   expect(resolveTask({ ...card, head: 'scurvy', gloss, distractors: ['a', 'b', 'c'] })).toMatchObject({ mode: 'recognize', gloss });
   const explicit = { ...card, example: 'It took up glucose.', cloze: { target: 'took' } };
-  const task = resolveTask(explicit);
+  const task = resolveTask({ ...explicit, distractors: ['go', 'eat', 'see'] });
   expect(task.mode).toBe('cloze');
   expect(clozeChunks(explicit, task.cloze!)).toContain('took');
   expect(['TOOK', 'take'].map(input => clozeMatches(task.cloze!.target, input))).toEqual([true, false]);

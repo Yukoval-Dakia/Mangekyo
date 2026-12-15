@@ -218,7 +218,9 @@ function ClozeTask({ card, cloze, settle, resetKey, onMistake, onAnswered, willR
   return (
     <>
       <MaskedSentence segments={cloze.segments} lang={card.lang} filled={status !== 'idle'} />
-      {card.cloze?.hint && <p className="recite-source">提示：<FormulaText text={card.cloze.hint} /></p>}
+      {status !== 'idle' && card.cloze?.hint && (
+        <p className="recite-source">提示：<FormulaText text={card.cloze.hint} /></p>
+      )}
       {status === 'correct' ? (
         <p className="m3-card recite-reveal" role="status">填对了，继续下一题。</p>
       ) : (
