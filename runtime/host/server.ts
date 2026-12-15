@@ -147,11 +147,7 @@ const carePause = openCarePause(db, companion);
 bindTtsCarePause(async () => (await carePause.read()).active);
 const { masterySnapshot } = openTransparency(db);
 const silentGardening = openSilentGardening(db, {
-  carePause, content, learner, companion, async masterySnapshot(tx, check, asOf) {
-    const snapshot = await masterySnapshot(tx, check, asOf);
-    await onMasterySignals(tx, snapshot, Date.parse(asOf));
-    return snapshot;
-  },
+  carePause, content, learner, companion, masterySnapshot, onMasterySignals,
 });
 const fallbackBudgetUsd = resolveCruiseBudgetUsd(process.env.MANGEKYO_CRUISE_BUDGET_USD);
 const facultyBudget = openFacultyBudget(db, fallbackBudgetUsd);
