@@ -298,6 +298,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 首切降级 | `modules/content/views/source-gap-cut.ts` | 最多两处 8–12 分钟切口，unknown 降级为 `reading_preflight@1` 主干段 | 尊重本人标注 sticky |
 | 校园共驾 | `modules/plan/commands/record-school-rule.ts`、`modules/plan/views/school-copilot.ts` | 拍照驱动 SchoolPulse 与纸质页码划题路线 | |
 | 维护 | `modules/plan/views/{maintenance-policy,silent-action-receipts}.ts` | 维护信号、执行资格、预算和静默回执 | |
+| 临时呈递（ADR-0046） | `modules/companion/{facts/offering,commands/manage-offering,views/offering,views/surface-plan}.ts`、`runtime/host/companion/{routes,surface-plan}.ts` | 复用受控读取与 manifest、考试节律、后台阻断及照护暂停。意图由命令修订，编排按安全点只读计算，GET 不领注意力 | 禁止用载体、备选或缓存绕过授权，禁止持久化临时布局 |
 | 考试节律 | `modules/plan/views/{campaign-and-micro,exam-taper,today,today-c5-signals}.ts` | 考试排序、冲刺和恢复窗口，今天 C5 零模型直读 | |
 | 考试范围 | `packages/contracts/index.ts`（`examScopeTitle`）、`runtime/host/knowledge/exam-disciplines.ts` | 建档与考前考后共用学科别名，按授权来源归科 | |
 | 考后恢复 | `runtime/host/knowledge/{organizer-planning,organizer}.ts`、`modules/plan/views/{campaign-and-micro,today-extras}.ts`、`modules/capture/views/intake-document.ts` | 纸卷拍回或本人交入时明确标为返卷的原件才计入 48 小时复盘窗。逐卷保留本人入口，原件和交入文档均获准教学才可分析。仅将已评定且科目明确的失分交给取舍策略分类 | 不按封存标题、时间或私密正文猜测返卷。日程和策略均不能证明失分 |

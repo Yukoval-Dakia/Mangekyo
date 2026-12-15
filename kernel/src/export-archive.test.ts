@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { withLearnerDatabase } from '../test/learner-database.ts';
+import { listErasureRequestsRows } from './commands/fact-queries.ts';
 import { learnerId } from './declarations/ids.ts';
 import { exportLearnerArchive } from './export-archive.ts';
 
@@ -17,6 +18,8 @@ it('exports active facts & derivations while excluding tombstones, ephemeral_24h
       await tx.insert('facts', [f('f-keep', 'study.note'), f('f-ephem', 'capture.intake'), f('f-retract', 'study.note', 1)]);
       await tx.insert('fact_revs', [r('f-keep', { text: 'kept' }), r('f-ephem', { purposePreset: 'ephemeral_24h', text: 'secret' }), r('f-retract', {}, 'retraction')]);
       await tx.insert('erasure_requests', { learner_id: learner, request_id: 'er-1', root_id: 'f-erased', expected_rev: 1, generation: '42' });
+      await tx.insert('erasure_requests', { learner_id: learner, request_id: 'er-0', root_id: 'prior', expected_rev: 1, generation: '9' });
+      expect((await listErasureRequestsRows(tx, { limit: 1 }))[0]?.generation).toBe('42');
       await tx.insert('tombstones', { learner_id: learner, id: 'f-erased', kind: 'fact', generation: '42' });
       await tx.insert('derivations', [d('d-ok', { ok: true }, 'effective', [{ id: 'f-keep' }]), d('d-null', null, 'stale', []), d('d-tomb', { leak: true }, 'superseded', [{ id: 'f-erased' }])]);
     }));
