@@ -87,6 +87,41 @@ it('MAN-437 过期稿保留输入，核对后仍按所见修订写入，再冲�
   ]);
   expect(check().checked).toBe(false);
   expect(field.value).toBe('local + 4');
+  expect(view.container.querySelectorAll('.sc-history')).toHaveLength(1);
+});
+
+it('MAN-438 接写旧版只改本件，刷新保留输入及起稿修订，重新认证清空未交稿', async () => {
+  const writes: object[] = [];
+  let rev = 4;
+  vi.spyOn(transport, 'api').mockImplementation(async (path, init) => {
+    if (!path.endsWith('/projects')) return {};
+    if (init?.body) writes.push(init.body);
+    return { projects: ['A', 'B'].map(id => ({
+      id, title: id, rev, stage: 'draft', brief: { goal: id }, summaryMarkdown: '',
+      drafts: [0, 1].map(version => ({ version, body: id + version, annotations: [] })),
+    })) };
+  });
+  await using view = scoped(await mountComponent(<StudioCritiqueSurface />));
+  const field = () => view.container.querySelector('textarea')!;
+  const resume = () => view.container.querySelector<HTMLButtonElement>('.sc-history button')!;
+  const pick = (index: number) => clickElement(view.container.querySelectorAll('[role=radio]')[index]!);
+  await setInputValue(view.container.querySelector('select')!, '0');
+  expect(field().value).toBe('A1');
+  await clickElement(resume());
+  expect(field().value).toBe('A0');
+  await setInputValue(field(), 'edited');
+  await pick(1);
+  expect(field().value).toBe('B1');
+  rev++;
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  await pick(0);
+  expect(resume().disabled).toBe(true);
+  expect(field().value).toBe('edited');
+  expect(writes).toEqual([]);
+  await clickElement(view.container.querySelector('.pressure-editor + div .m3-btn--filled')!);
+  expect(writes).toEqual([{ op: 'draft', id: 'A', expectedRev: 4, body: 'edited' }]);
+  await act(async () => { window.dispatchEvent(new Event(transport.AUTH_RESTORED_EVENT)); });
+  expect(field().value).toBe('A1');
 });
 
 it('MAN-400 演练切页和照护变更只刷新建议，求助只打开同伴槽', async () => {

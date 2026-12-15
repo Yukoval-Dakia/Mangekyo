@@ -21,6 +21,10 @@
     background: var(--surface-container-lowest); color: var(--on-surface); font: inherit; font-size: var(--type-body);
   }
   #studio-conflict { scroll-margin-top: 5rem; color: var(--error); }
+  .sc-history summary { cursor: pointer; color: var(--primary); padding-block: 0.5rem; }
+  .sc-history .sc-note { grid-template-columns: minmax(0, 1fr); }
+  .sc-body { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto;
+    width: 100%; margin: 0.5rem 0; font: inherit; line-height: 1.6; }
   .sc-row input { width: auto; flex: 1 1 220px; }
 
   .sc-note { display: grid; gap: 0.4rem; justify-items: start; min-width: 0; padding: 0.75rem; border-radius: var(--shape-md);
