@@ -55,7 +55,7 @@ import { listMemoryHolds } from './memory-holds.ts';
 import { loadRecordFlowSnapshot } from '../core/record-flow.ts';
 import { interactiveCheck, interactiveCheckType } from '@mangekyo/module-activity/views/interactive-check';
 import { createLearnerContextAssembler } from './learner-context.ts';
-import { vocabularyMaterials, vocabularyPaperStems, vocabularyReader, vocabularyTexts } from './source-read.ts';
+import { vocabularyMaterials, vocabularyPaperStems, vocabularyReader, vocabularyTexts, vocabularyTitleAllowed } from './source-read.ts';
 
 const candidateFactTypes = [
   materialType, intakeFactType, studyTurnType, workbookPaperType,
@@ -550,8 +550,14 @@ export function openPlanningDay(
       if (stems.length >= 2000) break;
       if (isTeaching(fact)) stems += await vocabularyPaperStems(tx, fact.value, maySend, permitted);
     }
-    const titles = graphSources.filter(source => teachingConcept(flowSnap, source.id));
-    const contextHits = [texts, stems, titles.map(s => s.title).join('\n')].map(text => text.slice(0, 2000));
+    let titles = '';
+    for (const source of graphSources) {
+      if (titles.length >= 2000) break;
+      const fact = flowSnap.factsById.get(source.id);
+      if (fact && teachingConcept(flowSnap, source.id) && await vocabularyTitleAllowed(vocabulary, fact, permitted))
+        titles += (titles ? '\n' : '') + source.title;
+    }
+    const contextHits = [texts, stems, titles].map(text => text.slice(0, 2000));
     const vocabRehearsal = projectVocabDeckPractice({ words, contextHits, day }) ?? (vocab && projectVocabRehearsal(vocab));
     const corrections = await collectPendingCorrectionSources(
       tx, pendingFacts, assessments, storageRead, directHolds, flowSnap.suppressedErrorKeys, flowSnap.suppressedConceptIds,

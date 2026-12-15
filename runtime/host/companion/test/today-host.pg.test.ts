@@ -1,5 +1,5 @@
 import { expect, vi } from 'vitest';
-import { commandId, eraseOriginal, learnerId } from '@mangekyo/kernel/host-api';
+import { commandId, eraseOriginal, learnerId, listFactsStatus } from '@mangekyo/kernel/host-api';
 import { structuredClaim } from '@mangekyo/module-companion/views/claim';
 import { planTodayDeriver } from '@mangekyo/module-plan/views/today';
 import { factId } from '../../../../kernel/src/declarations/ids.ts';
@@ -17,7 +17,7 @@ import { openOrganizer } from '../../knowledge/organizer.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import { openMemorize } from '../../classroom-workbook/memorize.ts';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
-import { displayPaperItems, mutateFactAccess, seedRubricAssessment, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
+import { displayPaperItems, mutateFactAccess, seedRubricAssessment, seedStudioFact, simpleQuestionAsset, studioPgTest } from './fixtures/studio-pg.ts';
 import { startStudioHttp, studioJsonApi, uploadForm } from './fixtures/studio-http.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
 
@@ -213,7 +213,7 @@ studioPgTest('MAN-446 配对交入双端获准才影响今天选词、实际背�
   const { origin, close } = await startStudioHttp(db, { organizer, intake, routePacks: [openMemorize(db, hooks).routes] });
   const deckId = stableId('deck'), hold = stableId('hold'), grant = ['storage', 'teaching'];
   const words = ['red', 'blue', 'green', 'black', 'white', 'pink', 'yellow', 'purple', 'silver', 'bronze'];
-  const mark = stableId('mark'), cue = stableId('cue');
+  const mark = stableId('mark'), cue = stableId('cue'), questionMark = stableId('question-mark');
   const read = async (status = 404) => {
     const { items } = await organizer.today(localTzParams());
     const vocab = items.find(i => i.candidate.id.startsWith('vocab-deck:'))!.candidate;
@@ -259,12 +259,26 @@ studioPgTest('MAN-446 配对交入双端获准才影响今天选词、实际背�
       await mutateFactAccess(db, id, { purpose: grant, bumpEpoch: true });
       expect(await read(200)).toEqual(both);
     }
+    const paperId = stableId('copy'), id = stableId('question');
+    const { send } = studioTestCommands(db, [content], 'man446', 'teaching');
+    const [original] = await db.tx({ learner: studioLearner }, tx => listFactsStatus(tx, [saved.id]));
+    await send('content.saveQuestion', 'source', { id, purpose: 'teaching', asset: {
+      ...simpleQuestionAsset('purple', 'bronze'), basis: [{ id: saved.id, rev: 1, type: materialType, epoch: original!.accessEpoch }],
+    } });
     await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-      await seedStudioFact(tx, tick, stableId('linked'), workbookPaperType, {
-        materialId: saved.id, title: '练习', savedAt: yesterday(), questions: [{ ...numericQ, prompt: 'bronze' }],
+      const paper = { title: '练习', savedAt: yesterday() }, item = { ...numericQ, prompt: 'bronze' };
+      await seedStudioFact(tx, tick, stableId('linked'), workbookPaperType, { ...paper, materialId: saved.id, questions: [item] }, grant);
+      await seedStudioFact(tx, tick, paperId, workbookPaperType, {
+        ...paper, materialId: null, questions: [{ ...item, sourceQuestionRef: { id, rev: 1 } }],
       }, grant);
-      await seedStudioFact(tx, tick, hold, 'companion.memoryHold', { target: doc, held: true }, ['storage']);
+      await seedStudioFact(tx, tick, questionMark, 'learner.studyMark', { kind: 'question', paperId, paperRev: 1,
+        questionId: item.id, head: item.prompt, language: 'en', region: 'stem', start: 0, end: 6 }, grant);
     }));
+    const questionStatus = async () => (await fetch(origin + '/api/memorize/card?id=' + questionMark)).status;
+    expect(await questionStatus()).toBe(200);
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+      seedStudioFact(tx, tick, hold, 'companion.memoryHold', { target: doc, held: true }, ['storage'])));
+    expect(await questionStatus()).toBe(404);
     expect(await read()).toEqual(control);
     await mutateFactAccess(db, [hold, doc], { retract: true });
     expect(await read()).toEqual(control);

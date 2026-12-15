@@ -75,6 +75,7 @@ import { independentArithmeticV1, openArithmeticPractice } from '@mangekyo/modul
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import {
   assetBlockText, assetBodyReference, assetType, parseAsset, questionPrompt, type Asset,
+  AssetBasisError, checkQuestionTeachingSources, parseTextbookBasis,
 } from '@mangekyo/module-content/views/asset-contract';
 import {
   KnowledgeEdgeBasisError,
@@ -767,16 +768,44 @@ export function vocabularyTexts(
   return texts.slice(0, 2000);
 }
 
-/** 固定版本的标词与卡词也受当前整份材料的授权约束。按快照复用，纯题面读取不加载材料。 */
+const vocabularyMaterial = (type: string) => type === materialType || type === intakeFactType;
+
+export async function vocabularyTitleAllowed(
+  read: ReadContext, row: { id: string; type: string; data: unknown }, permitted: ReadonlySet<string>,
+) {
+  if (vocabularyMaterial(row.type)) return permitted.has(row.id);
+  if (!arr(objRec(row.data).basis).length) return true;
+  return Boolean(await readable(() => read.fact(factId(row.id), { mode: 'following' })));
+}
+
+/** 固定版本的标词与卡词也受当前整份材料的授权约束。由题源校验器遍历依据，避免递归重开同一资产。 */
 export function vocabularyReader(tx: ReadTransaction, base: ReadContext, permitted?: ReadonlySet<string>): ReadContext {
   let pending: ReturnType<typeof vocabularyMaterialIds> | undefined;
+  const fact: ReadContext['fact'] = async <Value>(id: FactId, options: Parameters<ReadContext['fact']>[1]) => {
+    const source = await base.fact<Value>(id, options);
+    if (vocabularyMaterial(source.type)) {
+      const allowed = permitted ?? await (pending ??= vocabularyMaterialIds(tx));
+      if (!allowed.has(id)) throw new FactReadDeniedError('purpose', '材料当前未获准学习。');
+    }
+    return source;
+  };
   return {
     ...base,
     async fact<Value>(id: FactId, options: Parameters<ReadContext['fact']>[1]) {
-      const source = await base.fact<Value>(id, options);
-      if (source.type === materialType || source.type === intakeFactType) {
-        const allowed = permitted ?? await (pending ??= vocabularyMaterialIds(tx));
-        if (!allowed.has(id)) throw new FactReadDeniedError('purpose', '材料当前未获准学习。');
+      const source = await fact<Value>(id, options);
+      const raw = objRec(source.value).basis;
+      if (raw === undefined) return source;
+      try {
+        if (source.type === workspaceEntryType) {
+          await verifyWorkspaceEntryBasis({ fact }, id, workspaceEntry(source.value).basis);
+        } else if (source.type === assetType || source.type === textbookPageType) {
+          const basis = tryOr(() => parseTextbookBasis(raw));
+          if (!basis) throw new AssetBasisError();
+          await checkQuestionTeachingSources({ fact }, { basis });
+        }
+      } catch (error) {
+        if (!(error instanceof AssetBasisError || error instanceof WorkspaceInputError)) throw error;
+        throw new FactReadDeniedError('purpose', '题目来源当前不可用。');
       }
       return source;
     },
@@ -788,12 +817,10 @@ export async function vocabularyPaperStems(
 ) {
   const paper = tryOr(() => workbookPaper(value));
   if (!paper || (paper.materialId !== null && !permitted.has(paper.materialId))) return '';
-  // 题库题也可能独立引用材料。按原卷核对实际读到的题源，不让受限材料经题干参与选词。
-  let blocked = false;
-  const track: SourceTrack = fact => {
-    if ((fact.type === materialType || fact.type === intakeFactType) && !permitted.has(fact.ref.id)) blocked = true;
-  };
-  if (!await verifyPaperSources(tx, paper, { recipient: 'workspace', purpose: teachingPurpose, maySend, track }) || blocked) return '';
+  // 普通资产只回报根节点，须在读取每份上游依据时核对材料用途。
+  const recipient = externalSourceRecipient(maySend.recipientId, fact =>
+    maySend(fact) && (!vocabularyMaterial(fact.type) || permitted.has(fact.ref.id)));
+  if (!await verifyPaperSources(tx, paper, { recipient: 'workspace', purpose: teachingPurpose, maySend: recipient })) return '';
   let stems = '';
   for (const question of paper.questions) {
     if (stems.length >= 2000) break;

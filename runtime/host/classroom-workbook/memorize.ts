@@ -38,7 +38,7 @@ import { assessScheduleBacklog, composeMemorizeSession } from '@mangekyo/module-
 import { todaySettings } from '../core/activity-requests.ts';
 import * as hc from '../core/index.ts';
 import { readVocabSchedules } from '../knowledge/organizer.ts';
-import { vocabularyPaperStems, vocabularyReader, vocabularyTexts } from '../knowledge/source-read.ts';
+import { vocabularyPaperStems, vocabularyReader, vocabularyTexts, vocabularyTitleAllowed } from '../knowledge/source-read.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { permittedMaterialIds } from '../core/learning-materials.ts';
 import { purgeTtsCache } from '../core/tts-cache.ts';
@@ -70,11 +70,12 @@ const limitOf = (value: string | null, fallback: number) => {
   return limit;
 };
 
-async function extractMemorizeFlowContext(tx: ReadTransaction, snap: FlowGraphSnapshot, permitted?: ReadonlySet<string>) {
-  const conceptTitles = new Map<string, string>();
+async function extractMemorizeFlowContext(
+  tx: ReadTransaction, snap: FlowGraphSnapshot, read: ReadContext, permitted: ReadonlySet<string>, today: boolean,
+) {
   const attemptPaperIds = new Map<string, string>();
   const latestByPaperItem = new Map<string, { attemptId: string; itemId: string; submittedAt: string; pending: boolean }>();
-  const texts = permitted ? vocabularyTexts(snap.factsById.values(), permitted) : '';
+  const texts = today ? vocabularyTexts(snap.factsById.values(), permitted) : '';
   let stems = '', graphTitles = '';
   function indexAttempt(id: string, data: Record<string, unknown>) {
     const paperId = str(data.paperId);
@@ -91,17 +92,16 @@ async function extractMemorizeFlowContext(tx: ReadTransaction, snap: FlowGraphSn
   }
   for (const [id, fact] of snap.factsById) {
     const data = rec(fact.data);
-    const title = str(data.title) || str(data.name);
-    if (title) conceptTitles.set(id, title);
     if (fact.type === 'activity.workbookAttempt') {
       indexAttempt(id, data);
       continue;
     }
-    if (!permitted) continue;
+    if (!today) continue;
     if (fact.type === 'activity.workbookPaper' && stems.length < 2000) {
       stems += await vocabularyPaperStems(tx, data, () => true, permitted);
-    } else if ((fact.type === 'content.asset' || fact.type === 'content.textbookPage') && title && graphTitles.length < 2000) {
-      graphTitles += `\n${title}`;
+    } else if ((fact.type === 'content.asset' || fact.type === 'content.textbookPage') && graphTitles.length < 2000) {
+      const title = str(data.title) || str(data.name);
+      if (title && await vocabularyTitleAllowed(read, fact, permitted)) graphTitles += `\n${title}`;
     }
   }
   const pendingByAttempt = new Map<string, Set<string>>();
@@ -115,7 +115,7 @@ async function extractMemorizeFlowContext(tx: ReadTransaction, snap: FlowGraphSn
     b.occurredAt.localeCompare(a.occurredAt),
   );
   const contextHits = [texts, stems, graphTitles].map(text => text.slice(0, 2000).trim()).filter(Boolean);
-  return { faultWitnesses, conceptTitles, attemptPaperIds, contextHits };
+  return { faultWitnesses, attemptPaperIds, contextHits };
 }
 
 function reviewCompression(snap: FlowGraphSnapshot, now: string) {
@@ -262,19 +262,33 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
       const found = await memRead.readMemorizeSessionRows(tx, study, storage(tx), study.answer, deckId);
       if (!found) throw fail(404, '这本词书不存在或已删除。');
       const { schedules, stoppingSignal } = await schedule(tx, asOf);
-      const confusableMap = await memRead.readMemorizeConfusableMap(tx, teaching(tx));
+      const confusableMap = await memRead.readMemorizeConfusableMap(tx, study.material);
       let rows = found.rows;
-      if (reviewSnapshot) {
-        const [revokedIds, { items: crystals }] = await Promise.all([
+      if (reviewSnapshot && permitted) {
+        const [revoked, { items: crystals }] = await Promise.all([
           readRevokedDripIds(tx), readMisconceptions(tx, () => true),
         ]);
         const { faultWitnesses, contextHits: hits, ...context } = await extractMemorizeFlowContext(
-          tx, reviewSnapshot, plan === 'today' ? permitted : undefined,
+          tx, reviewSnapshot, study.material, permitted, plan === 'today',
         );
         contextHits.push(...hits);
+        // 仅复核微卡实际依赖的概念。受限时连同旧错因携带的备用标题一起排除。
+        const revokedIds = new Set(revoked);
+        const conceptTitles = new Map<string, string>();
+        const concepts = new Set([...faultWitnesses.map(w => w.conceptId), ...crystals.map(c => c.value.conceptId)]);
+        for (const id of concepts) {
+          const fact = reviewSnapshot.factsById.get(id);
+          if (!fact) continue;
+          if (!await vocabularyTitleAllowed(study.material, fact, permitted)) {
+            revokedIds.add(id);
+            continue;
+          }
+          const data = rec(fact.data), title = str(data.title) || str(data.name);
+          if (title) conceptTitles.set(id, title);
+        }
         rows = memRead.mergeMistakeMicrocardRows(rows, {
           drips: projectFaultMicrocardDrips(faultWitnesses, { maxDrips: 4, revokedIds }),
-          revokedIds,
+          revokedIds, conceptTitles,
           confusableMap,
           ...context,
           crystals: crystals.map(({ fact, value }) => ({

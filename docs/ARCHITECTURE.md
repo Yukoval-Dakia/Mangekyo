@@ -258,7 +258,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | ↳ 总线 | `runtime/host/knowledge/{bus-assets,bus-surface,bus-passage-ref}.ts` | 六模块资产注册、用途复核、签名引文 | 禁止阅读、补读、对读写入掌握度 |
 | ↳ 阅读辅助 | `runtime/host/knowledge/{bus-reading-aids,bus-annotations,textbook-dog-ears}.ts` | 批注、书页折角、四色荧光笔 | 禁止做题页放常驻「标句」按钮 |
 | ↳ 原文追问 | `runtime/host/knowledge/source-interrogation.ts`、`modules/content/views/source-interrogation-view.ts` | 原文追问与只读投影 | |
-| ↳ 来源核对 | `runtime/host/knowledge/source-read.ts`、`runtime/host/core/learning-materials.ts` | 按固定修订或当前修订核对来源及见证，诊断、今天选词与复习会话共用原卷来源核对。今天与背诵按教学用途核对文本、试卷及题源所引用的材料。标词回看、卡词证据与首切共用材料授权核对，配对交入须原件和文档均可用于教学 | 凭据失效、暂缓或仅剩擦除墓碑时禁止回退到原件摘要或关联题干 |
+| ↳ 来源核对 | `runtime/host/knowledge/source-read.ts`、`runtime/host/core/learning-materials.ts` | 按固定修订或当前修订核对来源及见证，诊断、今天选词与复习会话共用原卷来源核对。今天与背诵按教学用途核对文本、试卷、题源与资产标题所引用的材料。标词回看、卡词证据与首切共用材料授权核对，配对交入须原件和文档均可用于教学 | 凭据失效、暂缓或仅剩擦除墓碑时禁止回退到原件摘要、关联题干或标题 |
 | ↳ 原文阅读 | `surfaces/web/src/workbook-v2/reading-passage.ts` | `/api/bus/{query,resolve,reading-aids}` | |
 | ↳ 阅读位置 | `runtime/host/knowledge/reading-position.ts`、`modules/content/views/reading-position.ts` | 阅读位置 | |
 | ↳ 防剧透 | `kernel/src/spoiler-policy.ts`、`modules/activity/views/bus-preview.ts` | 受保护资产、递归字段与私有块裁剪。题面与引文仅取公开块，递归过滤答案 | |
