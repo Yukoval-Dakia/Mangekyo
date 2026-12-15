@@ -44,7 +44,7 @@ type StartWrite = ClassroomWrite & { body: { currentObject?: CurrentObject; topi
 // The app retains just this outstanding submission across SPA navigation. Never persist the payload.
 export type ClassroomSubmission = { roomId: string } | {
   operation: StartWrite; targetKey: string | undefined; controller?: AbortController;
-  minutes: ClassroomDurationValue; rhythm: RhythmIntentId;
+  minutes: ClassroomDurationValue; rhythm: RhythmIntentId; selectedItems: StudyObjectItem[];
 };
 type LaunchState = {
   preppingBg: boolean; prepNotice: string; error: string;
@@ -171,10 +171,10 @@ export function ClassroomStart({
   const sessionParam = query.get('session')?.trim() ?? '';
   const initialTopic = query.get('topic')?.trim() ?? '';
   const [topic, setTopic, clearTopicDraft] = usePersistentDraft('draft:classroom-start:topic');
-  const [selectedItems, setSelectedItems] = useState<StudyObjectItem[]>([]);
+  const [selectedItems, setSelectedItems] = useState<StudyObjectItem[]>(() => attempt?.selectedItems ?? []);
   const [chosenDuration, setChosenDuration] = useState<ClassroomDurationValue | null>(direct ? null : attempt?.minutes ?? null);
   const [launch, setLaunch] = useState<LaunchState>({ preppingBg: false, prepNotice: '', error: '' });
-  const [customOpen, setCustomOpen] = useState(() => Boolean(currentObject || initialTopic));
+  const [customOpen, setCustomOpen] = useState(() => Boolean(currentObject || initialTopic || (attempt && !direct)));
   const [filter, setFilter] = useState<'all' | 'pending' | 'ready'>('all');
   const [cardPreps, setCardPreps] = useState<Record<string, CardPrep>>({});
   const [sessionLinkState, setSessionLinkState] = useState<'idle' | 'loading' | 'failed'>(sessionParam ? 'loading' : 'idle');
@@ -308,7 +308,12 @@ export function ClassroomStart({
       },
     };
     const controller = new AbortController();
-    const request = attempt ?? { operation, targetKey, minutes: effectiveMinutes, rhythm: rhythmIntent };
+    const request = attempt ?? {
+      operation, targetKey, minutes: effectiveMinutes, rhythm: rhythmIntent,
+      selectedItems: includeContext
+        ? selectedItems.map(({ id, kind, title, rev, recordKind }) => ({ id, kind, title, rev, recordKind }))
+        : [],
+    };
     setSubmission({ ...request, controller });
     patchLaunch({ error: '', prepNotice: '' });
     try {

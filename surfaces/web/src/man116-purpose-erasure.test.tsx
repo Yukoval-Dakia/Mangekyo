@@ -47,6 +47,7 @@ it('MAN-423 换版、解除与返回只允许重试当前选择的未确认请�
       writes.push(JSON.parse(String(init.body)));
       return json({}, status);
     }
+    if (url.includes('/bus/query?')) return json({ items: [{ kind: 'note', id: MATERIAL, recordKind: 'page', rev: 3, title: 'gamma' }] });
     return json(url.endsWith('/review') ? [] : { items: [], templates: [] });
   };
   function Route({ rev }: { rev: number }) {
@@ -57,32 +58,36 @@ it('MAN-423 换版、解除与返回只允许重试当前选择的未确认请�
   const start = (rev = 0) => <Route rev={rev} />;
   const view = await mountComponent(start(1));
   const input = () => document.querySelector<HTMLTextAreaElement>('.classroom-modal-input')!;
-  const submit = async () => {
-    await act(async () => { input().form!.requestSubmit(); });
-    await flushMicrotasks();
-  };
+  const submit = () => act(async () => { input().form!.requestSubmit(); });
+  const click = (selector: string) => clickElement(document.querySelector(selector)!);
   try {
     await setInputValue(input(), 'alpha');
     await submit();
     expect(writes[0]?.currentObject).toEqual({ kind: 'page', id: MATERIAL, rev: 1 });
     await setInputValue(input(), 'beta');
     await view.rerender(start(2));
-    status = 503;
     await submit();
     expect(writes[1]).toMatchObject({ topic: 'beta', currentObject: { id: MATERIAL, rev: 2 } });
+    await view.rerender(start());
+    await submit();
+    expect(writes[2]?.topic).toBe('beta');
+    expect(writes[2]).not.toHaveProperty('currentObject');
+    expect(writes[2]?.requestId).not.toBe(writes[1]?.requestId);
+    await click('.sop-trigger');
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    await click('.sop-row');
+    await click('.sop-footer-actions button:last-child');
+    status = 503;
+    await submit();
+    expect(writes[3]?.currentObject).toEqual({ kind: 'page', id: MATERIAL, rev: 3 });
     await view.rerender(start(-1));
     await view.rerender(start(1));
     await submit();
-    expect(writes).toHaveLength(2);
-    await view.rerender(start(2));
-    status = 404;
-    await submit();
-    expect(writes[2]).toEqual(writes[1]);
+    expect(writes).toHaveLength(4);
     await view.rerender(start());
+    expect(document.querySelector('.sop-chip-title')?.textContent).toBe('gamma');
     await submit();
-    expect(writes[3]?.topic).toBe('beta');
-    expect(writes[3]).not.toHaveProperty('currentObject');
-    expect(writes[3]?.requestId).not.toBe(writes[2]?.requestId);
+    expect(writes[4]).toEqual(writes[3]);
   } finally { await view.unmount(); }
 });
 
