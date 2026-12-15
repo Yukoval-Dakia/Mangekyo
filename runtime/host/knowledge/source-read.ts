@@ -33,7 +33,8 @@ import {
 } from '@mangekyo/kernel/host-api';
 import { preservesUnexposedPractice } from '@mangekyo/module-activity/views/arithmetic-practice-history';
 import { helpExposureType } from '@mangekyo/module-activity/views/help-exposure-values';
-import { materialType, storagePurpose } from '@mangekyo/module-activity/views/library-values';
+import { materialType, storagePurpose, textMaterial } from '@mangekyo/module-activity/views/library-values';
+import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
 import { readIndependentSealedPractice } from '@mangekyo/module-activity/views/sealed-practice';
 import teachingFeedbackSlot from '@mangekyo/module-activity/slots/feedback';
 import {
@@ -741,12 +742,29 @@ export async function openWorkbookQuestionSources(
   }, isWorkbookUnavailable);
 }
 
-export async function vocabularyMaterialIds(tx: ReadTransaction) {
+export async function vocabularyMaterials(tx: ReadTransaction, holds?: ReadonlySet<string>, asOfMs = Date.now()) {
   const [rows, held] = await Promise.all([
     listLiveFactRows(tx, { types: [materialType, intakeFactType], purpose: teachingPurpose }),
-    listMemoryHolds(tx),
+    holds ?? listMemoryHolds(tx),
   ]);
-  return permittedMaterialIds(tx, rows, Date.now(), held);
+  const permitted = await permittedMaterialIds(tx, rows, asOfMs, held);
+  return { rows, permitted };
+}
+
+export async function vocabularyMaterialIds(tx: ReadTransaction) {
+  return (await vocabularyMaterials(tx)).permitted;
+}
+
+export function vocabularyTexts(
+  rows: Iterable<{ id: string; type: string; data: unknown; purpose?: readonly string[] }>, permitted: ReadonlySet<string>,
+) {
+  let texts = '';
+  for (const row of rows) {
+    if (texts.length >= 2000) break;
+    if (row.type !== materialType || !permitted.has(row.id) || isCuriosityIsolated({ ...row, value: row.data })) continue;
+    texts += tryOr(() => `\n${textMaterial(row.data).text.slice(0, 2000)}`) ?? '';
+  }
+  return texts.slice(0, 2000);
 }
 
 /** 固定版本的标词与卡词也受当前整份材料的授权约束。按快照复用，纯题面读取不加载材料。 */
@@ -756,7 +774,7 @@ export function vocabularyReader(tx: ReadTransaction, base: ReadContext, permitt
     ...base,
     async fact<Value>(id: FactId, options: Parameters<ReadContext['fact']>[1]) {
       const source = await base.fact<Value>(id, options);
-      if (source.type === materialType) {
+      if (source.type === materialType || source.type === intakeFactType) {
         const allowed = permitted ?? await (pending ??= vocabularyMaterialIds(tx));
         if (!allowed.has(id)) throw new FactReadDeniedError('purpose', '材料当前未获准学习。');
       }
@@ -765,9 +783,17 @@ export function vocabularyReader(tx: ReadTransaction, base: ReadContext, permitt
   };
 }
 
-export async function vocabularyPaperStems(tx: ReadTransaction, value: unknown, maySend: WorkspaceSourceRecipient) {
+export async function vocabularyPaperStems(
+  tx: ReadTransaction, value: unknown, maySend: WorkspaceSourceRecipient, permitted: ReadonlySet<string>,
+) {
   const paper = tryOr(() => workbookPaper(value));
-  if (!paper || !await verifyPaperSources(tx, paper, { recipient: 'workspace', purpose: teachingPurpose, maySend })) return '';
+  if (!paper || (paper.materialId !== null && !permitted.has(paper.materialId))) return '';
+  // 题库题也可能独立引用材料。按原卷核对实际读到的题源，不让受限材料经题干参与选词。
+  let blocked = false;
+  const track: SourceTrack = fact => {
+    if ((fact.type === materialType || fact.type === intakeFactType) && !permitted.has(fact.ref.id)) blocked = true;
+  };
+  if (!await verifyPaperSources(tx, paper, { recipient: 'workspace', purpose: teachingPurpose, maySend, track }) || blocked) return '';
   let stems = '';
   for (const question of paper.questions) {
     if (stems.length >= 2000) break;

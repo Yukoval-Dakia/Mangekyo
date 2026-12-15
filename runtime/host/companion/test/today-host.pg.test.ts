@@ -3,7 +3,7 @@ import { commandId, eraseOriginal, learnerId } from '@mangekyo/kernel/host-api';
 import { structuredClaim } from '@mangekyo/module-companion/views/claim';
 import { planTodayDeriver } from '@mangekyo/module-plan/views/today';
 import { factId } from '../../../../kernel/src/declarations/ids.ts';
-import { workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
+import { workbookPaperType, workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
 import { captureMaterial } from '@mangekyo/module-capture/views/intake-document';
 import { materialType } from '@mangekyo/module-content/views/text-material';
 import { vocabDeckChunkId, vocabDeckChunkType, vocabDeckType } from '@mangekyo/module-content/views/vocab-deck';
@@ -242,13 +242,16 @@ studioPgTest('MAN-446 配对交入双端获准才影响今天选词、实际背�
     expect(await read()).toEqual({ keys: ['silver', 'bronze', ...words.slice(0, 6)], hits: 2, cut: true });
     const source = { materialId: saved.id, materialRev: 1 };
     await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-      await seedStudioFact(tx, tick, cue, 'learner.vocabCue', { ...source, state: 'stuck', word: 'bronze', offset: 0 }, grant);
+      await seedStudioFact(tx, tick, cue, 'learner.vocabCue', { ...source, state: 'stuck', word: 'bronze', offset: 0 }, ['teaching']);
       await seedStudioFact(tx, tick, mark, 'learner.studyMark', {
         ...source, kind: 'material', head: 'bronze', language: 'en', region: 'passage', start: 0, end: 6,
       }, grant);
     }));
     const both = await read(200);
     expect(both).toEqual({ keys: ['bronze', 'silver', ...words.slice(0, 6)], hits: 2, cut: true });
+    await mutateFactAccess(db, [doc, saved.id], { purpose: ['teaching'], bumpEpoch: true });
+    expect((await read(200)).keys).toEqual(both.keys);
+    await mutateFactAccess(db, [doc, saved.id], { purpose: grant, bumpEpoch: true });
     for (const id of [doc, saved.id]) {
       await mutateFactAccess(db, id, { purpose: ['storage'], bumpEpoch: true });
       expect(await read()).toEqual(control);
@@ -256,8 +259,12 @@ studioPgTest('MAN-446 配对交入双端获准才影响今天选词、实际背�
       await mutateFactAccess(db, id, { purpose: grant, bumpEpoch: true });
       expect(await read(200)).toEqual(both);
     }
-    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
-      seedStudioFact(tx, tick, hold, 'companion.memoryHold', { target: doc, held: true }, ['storage'])));
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, stableId('linked'), workbookPaperType, {
+        materialId: saved.id, title: '练习', savedAt: yesterday(), questions: [{ ...numericQ, prompt: 'bronze' }],
+      }, grant);
+      await seedStudioFact(tx, tick, hold, 'companion.memoryHold', { target: doc, held: true }, ['storage']);
+    }));
     expect(await read()).toEqual(control);
     await mutateFactAccess(db, [hold, doc], { retract: true });
     expect(await read()).toEqual(control);

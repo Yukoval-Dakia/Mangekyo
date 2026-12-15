@@ -51,12 +51,11 @@ import type { todaySettings } from '../core/activity-requests.ts';
 import { readSavedWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import type { openStudioEndpointHost } from '../core/endpoint-kit.ts';
 import { intakeIdFor, purpose } from '../core/identity.ts';
-import { permittedMaterialIds } from '../core/learning-materials.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import { loadRecordFlowSnapshot } from '../core/record-flow.ts';
 import { interactiveCheck, interactiveCheckType } from '@mangekyo/module-activity/views/interactive-check';
 import { createLearnerContextAssembler } from './learner-context.ts';
-import { vocabularyPaperStems, vocabularyReader } from './source-read.ts';
+import { vocabularyMaterials, vocabularyPaperStems, vocabularyReader, vocabularyTexts } from './source-read.ts';
 
 const candidateFactTypes = [
   materialType, intakeFactType, studyTurnType, workbookPaperType,
@@ -389,7 +388,7 @@ export function openPlanningDay(
     const refusedItems = refusedWorkbookItems(refused);
     const storageRead = host.read(tx, storagePurpose);
     const teaching = host.read(tx, purpose);
-    const permitted = await permittedMaterialIds(tx, flowSnap.factsById.values(), Date.parse(restSettings.now), held);
+    const { rows, permitted } = await vocabularyMaterials(tx, held, Date.parse(restSettings.now));
     const vocabulary = vocabularyReader(tx, teaching, permitted);
     const study = workbookStudyReaders(tx, storageRead, vocabulary);
     const [captures, vocab, words, assessments, visibleIntakePapers] = await Promise.all([
@@ -545,14 +544,11 @@ export function openPlanningDay(
       }, cutSignals));
       return cut.status === 'not_applicable' ? source : { ...source, firstCut: cut };
     });
-    let texts = '', stems = '';
-    for (const [id, material] of materials) {
-      if (texts.length >= 2000) break;
-      if (permitted.has(id)) texts += tryOr(() => `\n${textMaterial(material.value).text.slice(0, 2000)}`) ?? '';
-    }
+    const texts = vocabularyTexts(rows, permitted);
+    let stems = '';
     if (words.length >= 3) for (const fact of paperById.values()) {
       if (stems.length >= 2000) break;
-      if (isTeaching(fact)) stems += await vocabularyPaperStems(tx, fact.value, maySend);
+      if (isTeaching(fact)) stems += await vocabularyPaperStems(tx, fact.value, maySend, permitted);
     }
     const titles = graphSources.filter(source => teachingConcept(flowSnap, source.id));
     const contextHits = [texts, stems, titles.map(s => s.title).join('\n')].map(text => text.slice(0, 2000));

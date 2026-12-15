@@ -38,7 +38,7 @@ import { assessScheduleBacklog, composeMemorizeSession } from '@mangekyo/module-
 import { todaySettings } from '../core/activity-requests.ts';
 import * as hc from '../core/index.ts';
 import { readVocabSchedules } from '../knowledge/organizer.ts';
-import { vocabularyPaperStems, vocabularyReader } from '../knowledge/source-read.ts';
+import { vocabularyPaperStems, vocabularyReader, vocabularyTexts } from '../knowledge/source-read.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { permittedMaterialIds } from '../core/learning-materials.ts';
 import { purgeTtsCache } from '../core/tts-cache.ts';
@@ -74,7 +74,8 @@ async function extractMemorizeFlowContext(tx: ReadTransaction, snap: FlowGraphSn
   const conceptTitles = new Map<string, string>();
   const attemptPaperIds = new Map<string, string>();
   const latestByPaperItem = new Map<string, { attemptId: string; itemId: string; submittedAt: string; pending: boolean }>();
-  let [texts, stems, graphTitles] = ['', '', ''];
+  const texts = permitted ? vocabularyTexts(snap.factsById.values(), permitted) : '';
+  let stems = '', graphTitles = '';
   function indexAttempt(id: string, data: Record<string, unknown>) {
     const paperId = str(data.paperId);
     if (paperId) attemptPaperIds.set(id, paperId);
@@ -97,11 +98,8 @@ async function extractMemorizeFlowContext(tx: ReadTransaction, snap: FlowGraphSn
       continue;
     }
     if (!permitted) continue;
-    if (fact.type === 'activity.textMaterial' && permitted.has(id) && texts.length < 2000) {
-      const body = str(data.text);
-      if (body) texts += `\n${body.slice(0, 2000)}`;
-    } else if (fact.type === 'activity.workbookPaper' && stems.length < 2000) {
-      stems += await vocabularyPaperStems(tx, data, () => true);
+    if (fact.type === 'activity.workbookPaper' && stems.length < 2000) {
+      stems += await vocabularyPaperStems(tx, data, () => true, permitted);
     } else if ((fact.type === 'content.asset' || fact.type === 'content.textbookPage') && title && graphTitles.length < 2000) {
       graphTitles += `\n${title}`;
     }
