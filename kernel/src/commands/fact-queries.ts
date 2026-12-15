@@ -384,7 +384,7 @@ export function listErasureRequestsRows(
   const b = buildWhere('learner_id', requireLearner(tx, opts.learnerId), { cmp: [['generation', '>', opts.afterGeneration, 'bigint']] })!;
   return queryRows<Row>(tx, `SELECT request_id AS "requestId", root_id AS "rootId", expected_rev AS "expectedRev",
     generation::text AS generation, object_removed AS "objectRemoved"
-    FROM erasure_requests ${b.tail('generation DESC', opts.limit ?? 100)}`, b.params);
+    FROM erasure_requests ${b.tail('erasure_requests.generation DESC', opts.limit ?? 100)}`, b.params);
 }
 export const readLatestSchemaMigration = async (db: DbQuery) =>
   (await queryOne<{ version: number | null }>(db, 'SELECT max(version)::int AS version FROM kernel_schema_migrations'))?.version ?? null;

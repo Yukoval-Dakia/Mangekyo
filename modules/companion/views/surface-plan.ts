@@ -115,9 +115,13 @@ export function surfacePlan(input: SurfaceInput): SurfacePlan {
   const held = input.protected.length > 0;
   const safe = !held && (event === 'arrival' || event === 'refresh' || event === 'task-end');
   const locked = new Set(base.filter(b => b.locked).map(b => b.anchor));
+  const items = [...choices.values()].filter((item): item is Item => typeof item !== 'string').sort(compare);
+  const occupied = new Set(items.map(item => item.placement.anchor));
   const frozen: Slot[] = [];
   for (const prior of previous?.slots ?? []) {
     const { anchor } = prior;
+    // At a safe point, rebuild each populated anchor without letting a retired sibling block it.
+    if (safe && occupied.has(anchor)) continue;
     if (locked.has(anchor)) {
       if (!safe) frozen.push({ anchor, exit: 'locked' });
       continue;
@@ -135,7 +139,6 @@ export function surfacePlan(input: SurfaceInput): SurfacePlan {
     }
   }
   if (!safe && (held || event !== 'open')) return finish(frozen);
-  const items = [...choices.values()].filter((item): item is Item => typeof item !== 'string').sort(compare);
   for (const item of items) {
     const { anchor } = item.placement;
     if (locked.has(anchor) || (!safe && item.mode !== 'manual') ||
