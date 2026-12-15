@@ -32,11 +32,11 @@ it('MAN-484 按完整目标遮住每处答案，保留其余原文和实际词�
     expect(cloze?.segments.map(s => s.text).join('')).toBe(example);
   }
   for (const [head, form] of Object.entries({ use: 'used', create: 'CREATES', run: 'running', see: 'seeing', one: 'ONE', on: 'on', go: 'goes' })) {
-    const gloss = `v. past part. — He ran; she walked.\npp.\ncombining form.\nn., pl. -ies\nart.\nv. tr\nv.\nOnly runes, Diffusion: ${form}, ${head}. — I ran.`;
+    const gloss = `v. past part. — Past tense: He ran; she walked.\npp.\ncombining form.\nn., pl. -ies\nart.\nv. tr\nv.\nOnly runes, Diffusion: ${form}, ${head}. — I ran.`;
     const choice = resolveTask({ ...card, head, gloss, example: 'I run but ran.', distractors: ['a', 'b', 'c'] });
     expect(choice).toMatchObject({ mode: 'recognize', gloss: 'Only runes, Diffusion: ____, ____.', example: [] });
   }
-  const gloss = 'n. 缺乏 vitamin C 引起的疾病：scorbutic disease';
+  const gloss = 'n. 缺乏 vitamin C 引起的疾病：Vitamin C deficiency.';
   expect(resolveTask({ ...card, head: 'scurvy', gloss: `They had it.；${gloss}`, distractors: ['a'] })).toMatchObject({ mode: 'recognize', gloss });
   const explicit = { ...card, example: 'It took up glucose.', cloze: { target: 'took' } };
   const task = resolveTask({ ...explicit, distractors: ['go', 'eat', 'see'] });

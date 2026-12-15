@@ -265,17 +265,14 @@ function recognitionDefinition(card: SessionCard) {
     .map(part => part.trim())
     .filter(part => part && normalizeAnswer(part) !== sentence);
   const bilingual = parts.some(part => /\p{Script=Han}/u.test(part));
-  const clues = parts.flatMap(part => {
-    if (/\p{Script=Han}/u.test(part)) return [translationClue(part)];
-    const sections = part.split(/[:：;；|]| \/ /u);
-    if (parts.length === 1 && sections.length === 1) return [part];
-    // 独立例句可能含分号、冒号或斜杠，先按整段判断。保留冒号后列举目标词形的释义。
-    const first = sections[0] ?? '';
-    if (isExampleSentence(part) && !hasSentenceEnding(first) && !isUsageDefinition(first)
-      && !isFormList(card, part)) return [];
-    const kept = sections.filter(section => !isExampleSentence(section));
-    return kept.length === sections.length ? [part] : kept.map(section => section.trim());
-  });
+  const clues = parts.map(part => {
+    if (/\p{Script=Han}/u.test(part)) {
+      return part.replace(/[^\p{Script=Han}]+/gu, run => withoutExamples(run, true) || ' ').trim();
+    }
+    // 单段英文释义仍可用遮过目标词的整句出题。
+    if (parts.length === 1 && !clauseBreak.test(part)) return part;
+    return withoutExamples(part, bilingual).trim();
+  }).filter(Boolean);
   // 译义后的英文术语可以独占一行。保留原顺序，只排除例句、标签和孤立的答案。
   if (bilingual) {
     const translations = clues.filter(clue => /\p{Script=Han}/u.test(clue)
@@ -293,31 +290,40 @@ function recognitionDefinition(card: SessionCard) {
   return fallback;
 }
 
-function isFormList(card: SessionCard, part: string) {
-  const list = part.split(/[:：]/u).slice(1).at(-1);
-  return list?.includes(',') && !/[\p{L}\p{N}]/u.test(maskRecognitionGloss({ ...card, gloss: list }));
+const clauseBreak = /([:：;；|]+| \/ )/u;
+const sentenceSubject = /^(?:i|we|you|he|she|it|they|this|that|these|those|there|who|what|when|where|why|how)\b/iu;
+
+function looksLikeExample(clause: string, bilingual: boolean) {
+  if (!/^[A-Z0-9]/u.test(clause) || !/\b[a-z]+\s+[a-z]{2,}/iu.test(clause)) return false;
+  if (isUsageDefinition(clause) || /^(?:To |(?:The|An?) [\w-]+ (?:of|for) )/u.test(clause)) return false;
+  // 译义中另起一行的缩写、专名和技术术语也会带句点。
+  const phrase = clause.replace(/^(?:A|An|The) /u, '');
+  if (bilingual && /\b[A-Z\d]*[A-Z][A-Z\d]*\b|^[A-Z][a-z]+ [A-Z][\w-]*[.。]/u.test(phrase)) return false;
+  return true;
 }
 
-// 只在分段的释义中区分独立例句。单一英文释义仍可用遮过目标词的整句出题。
-function isExampleSentence(text: string) {
-  return /^[\s\p{P}]*[A-Z0-9]/u.test(text) && hasSentenceEnding(text) && !isUsageDefinition(text);
-}
-
-function hasSentenceEnding(text: string) {
-  return /[.!?。！？][\s\p{P}\p{S}]*$/u.test(text) && /\b[a-z]+\s+[a-z]{2,}/iu.test(text);
-}
-
-// 未单列的英语例句需要句末标记。译义中嵌入的英文术语（如 vitamin C）按原样保留。
-function translationClue(part: string) {
-  return part.replace(/[^\p{Script=Han}]+/gu, run => {
-    // 从两侧识别句子。分隔符也可能在英文句末，译义中的术语和标点原样保留。
-    const segments = run.split(/[:：；;|]+/u);
-    const first = segments.find(s => /[a-z0-9]/iu.test(s)) ?? '';
-    if (!hasSentenceEnding(first) && isExampleSentence(run)) return ' ';
-    if (!segments.some(hasSentenceEnding)) return run;
-    const kept = segments.filter(s => !hasSentenceEnding(s) && /[\p{L}\p{N}]/u.test(s));
-    return kept.length ? kept.join(' ').trimEnd() + ' ' : ' ';
-  }).trim();
+// 同一分隔符既可能引出例句，也可能连接句内分句。保留分隔符，遇到句尾才移除整条例句。
+function withoutExamples(text: string, bilingual: boolean) {
+  const pieces = text.split(clauseBreak);
+  const kept: string[] = [];
+  let start = -1;
+  let retained = 0;
+  for (let i = 0; i < pieces.length; i += 2) {
+    const clause = pieces[i]!.replace(/^[\s\p{P}]+/u, '');
+    if (start < 0 && sentenceSubject.test(clause) && !/^[A-Z]{2}/u.test(clause) && /\s+\w/u.test(clause)) {
+      start = i;
+    }
+    if (!/[.!?。！？][\s\p{P}\p{S}]*$/u.test(clause)) continue;
+    if (start >= 0 || looksLikeExample(clause, bilingual)) {
+      const first = start < 0 ? i : start;
+      if (first > retained) kept.push(pieces.slice(retained, first - 1).join('').trimEnd());
+      retained = i + 2;
+    }
+    start = -1;
+  }
+  if (!retained) return text;
+  if (retained < pieces.length) kept.push(pieces.slice(retained).join('').trimStart());
+  return kept.filter(Boolean).join(' ');
 }
 
 // 单独的用法词和时态也可以是释义。只为判断去掉词性前缀，展示时仍保留原文。
