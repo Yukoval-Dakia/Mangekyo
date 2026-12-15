@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
-import { act, createElement } from 'react';
+import { act, createElement, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, setInputValue, type MountedHarness } from './__tests__/dom-harness.ts';
 import { subscribeDeletionWatermark } from './deletion-watermark';
+import { ClassroomStart, type ClassroomSubmission } from './classroom-start';
 import { MaterialOriginal } from './intake';
 import { IntakeLearningConsent } from './IntakeLearningConsent.tsx';
 import { EraseOriginal, ErasureProgress } from './erasure.tsx';
@@ -37,6 +38,65 @@ beforeEach(() => {
   });
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+it('MAN-423 换版、解除与返回只允许重试当前选择的未确认请求', async () => {
+  const writes: Record<string, unknown>[] = [];
+  const late = Promise.withResolvers<Response>();
+  reply = (url, init) => {
+    if (url.endsWith('/api/classrooms') && init?.method === 'POST') {
+      writes.push(JSON.parse(String(init.body)));
+      return writes.length === 5 ? late.promise : json({}, writes.length === 4 ? 503 : 404);
+    }
+    if (url.includes('/bus/query?')) return json({ items: [{ kind: 'note', id: MATERIAL, recordKind: 'page', rev: 3, title: 'gamma' }] });
+    return json(url.endsWith('/review') ? [] : { items: [], templates: [] });
+  };
+  function Route({ rev }: { rev: number }) {
+    const submission = useState<ClassroomSubmission>();
+    const search = rev ? `?record=page&id=${MATERIAL}&rev=${rev}` : '';
+    return rev < 0 ? null : <ClassroomStart settings={settings} search={search} submission={submission} />;
+  }
+  const start = (rev = 0) => <Route rev={rev} />;
+  const view = await mountComponent(start(1));
+  const input = () => document.querySelector<HTMLTextAreaElement>('.classroom-modal-input')!;
+  const submit = () => act(async () => { input().form!.requestSubmit(); });
+  const click = (selector: string) => clickElement(document.querySelector(selector)!);
+  try {
+    await setInputValue(input(), 'alpha');
+    await submit();
+    expect(writes[0]?.currentObject).toEqual({ kind: 'page', id: MATERIAL, rev: 1 });
+    await setInputValue(input(), 'beta');
+    await view.rerender(start(2));
+    await submit();
+    expect(writes[1]).toMatchObject({ topic: 'beta', currentObject: { id: MATERIAL, rev: 2 } });
+    await view.rerender(start());
+    await submit();
+    expect(writes[2]?.topic).toBe('beta');
+    expect(writes[2]).not.toHaveProperty('currentObject');
+    expect(writes[2]?.requestId).not.toBe(writes[1]?.requestId);
+    await click('.sop-trigger');
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    await click('.sop-row');
+    await click('.sop-footer-actions button:last-child');
+    await submit();
+    expect(writes[3]?.currentObject).toEqual({ kind: 'page', id: MATERIAL, rev: 3 });
+    await view.rerender(start(-1));
+    await view.rerender(start(1));
+    await submit();
+    expect(writes).toHaveLength(4);
+    await view.rerender(start());
+    expect(document.querySelector('.sop-chip-title')?.textContent).toBe('gamma');
+    await submit();
+    expect(writes[4]).toEqual(writes[3]);
+    await view.rerender(start(2));
+    await act(async () => late.resolve(json({ id: MATERIAL }, 202)));
+    await click('.classroom-modal-form .m3-banner-actions button');
+    await submit();
+    expect(writes).toHaveLength(5);
+    await setInputValue(input(), 'delta');
+    await submit();
+    expect(writes[5]).toMatchObject({ topic: 'delta', currentObject: { rev: 2 } });
+  } finally { await view.unmount(); }
+});
 
 it('MAN-408 封存件重试取消后重新核对接收方，不沿用上次勾选', async () => {
   const onConfirm = vi.fn();
