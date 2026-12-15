@@ -6,6 +6,7 @@ import { clickElement, mountComponent } from '../__tests__/dom-harness';
 import { ApiError } from '../api';
 import { latestKey } from '../deletion-watermark';
 import { notifyQueueChanged, subscribeQueueChanged, transactStore, withClientLock } from '../offline/client-store';
+import { reportEncounter } from '../offline/encounter-receipts';
 import { memorizeSessionSnapshotKey } from './session-model';
 import * as api from './api';
 import { MemorizePage } from './MemorizePage';
@@ -69,7 +70,7 @@ it('MAN-420 / MAN-422 订正与回队只计首答，限流重放和末卡拒绝�
   await act(async () => notifyQueueChanged({ ...receipt, requestId: 'other-session' }));
   expect(statuses()).toEqual(['sending', 'queued']);
   await act(async () => {
-    notifyQueueChanged({ ...receipt, requestId });
+    await reportEncounter(rows[0], 'confirmed', 'replayed', rows[0].position);
     notifyQueueChanged({ ...receipt, requestId, kind: 'reported', status: 'queued' });
     last.reject(new ApiError(422));
   });

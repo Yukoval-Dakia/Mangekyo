@@ -207,8 +207,7 @@ export async function discardQueued(position: number): Promise<void> {
 
 async function finishQueued(row: OutboxRow, status: EncounterStatus) {
   if (row.kind !== 'memorize-encounter') return removeQueued(row.position);
-  await transactStore('outbox', 'readwrite', store => store.delete(row.position));
-  await reportEncounter(row, status, status === 'discarded' ? 'reported' : 'replayed');
+  await reportEncounter(row, status, status === 'discarded' ? 'reported' : 'replayed', row.position);
 }
 
 async function removeQueued(position: number, detail?: PaperCaptureReceipt | OutboxReplayEvent): Promise<void> {

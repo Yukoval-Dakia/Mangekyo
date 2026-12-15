@@ -347,7 +347,7 @@ function EncounterSummary({ session }: { session: ReturnType<typeof useMemorizeS
   const queued = count('queued');
   const login = count('login');
   const confirmed = count('confirmed');
-  const unverified = count('unverified');
+  const unverified = count('unverified') + count('missing');
   const failed = reports.length - sending - queued - login - confirmed - unverified;
   const expired = count('expired');
   return (
@@ -360,10 +360,11 @@ function EncounterSummary({ session }: { session: ReturnType<typeof useMemorizeS
         {failed > 0 && <span data-status="failed" className="recite-error">未记入 {failed}</span>}
       </p>
       {unverified > 0 && (
-        <button type="button" className="text-button" onClick={session.recheck}>暂时读不到本机记录，重新核实</button>
+        <button type="button" className="text-button" onClick={session.recheck}>重新核实</button>
       )}
       {count('unsaved') > 0 && <p>本机未能保存，请检查浏览器存储权限。</p>}
       {count('discarded') > 0 && <p>已丢弃待发记录。</p>}
+      {count('unverified') > 0 && <p>暂时读不到本机记录。</p>}
       {count('missing') > 0 && <p>没有找到待发记录，暂时无法确认结果。</p>}
       {count('rejected') > 0 && <p>有作答未被接受，请核对卡片后重新练习。</p>}
       {expired > 0 && <p>原卡片或记录已过期，请获取最新卡片。</p>}

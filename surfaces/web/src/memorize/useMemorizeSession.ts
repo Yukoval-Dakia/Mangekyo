@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, AUTH_RESTORED_EVENT, requestId } from '../api';
 import { observedDeletionWatermark, recordNewSubmission, subscribeDeletionWatermark } from '../deletion-watermark';
 import { deleteGuardedValue, readGuardedValue, subscribeQueueChanged, withClientLock, writeGuardedValue } from '../offline/client-store';
-import { isEncounterStatus, needsQueueCheck, updateReport, type EncounterEvent, type EncounterReport } from '../offline/encounter-receipts';
+import {
+  isEncounterStatus, isSettled, needsQueueCheck, updateReport, type EncounterEvent, type EncounterReport,
+} from '../offline/encounter-receipts';
 import { reconcileReports, sendEncounter, type EncounterPayload } from './encounters';
 import { synchronizeQueue } from '../offline/offline-outbox';
 import { fetchMemorizeSession, type CompressionReceiptView, type MemorizeOutcome } from './api';
@@ -62,7 +64,12 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
         const prior = new Map(saved?.reports?.map(r => [r.id, r]));
         const snapshot = serializeSessionSnapshot({
           ...(next.done ? { ...EMPTY, done: true, day: next.day } : next),
-          reports: reports.map(report => prior.get(report.id) ?? report),
+          reports: reports.map(report => {
+            const savedReport = prior.get(report.id);
+            // 上次本机写入失败时，允许页面已拿到的明确结果修复旧的在途状态。
+            if (!savedReport || (isSettled(report.status) && !isSettled(savedReport.status))) return report;
+            return savedReport;
+          }),
         });
         if (watermark === observedDeletionWatermark()) await writeGuardedValue(snapshotKey, snapshot, watermark);
       }), undefined);
@@ -115,7 +122,7 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
     const cur = stateRef.current;
     // 已收到的回执仍代表当次结果，过期后只保留摘要，不再展示旧题或重发。
     const reports = cur.reports?.map(report =>
-      report.status === 'sending' || needsQueueCheck(report.status) ? { ...report, status: 'expired' as const } : report);
+      isSettled(report.status) ? report : { ...report, status: 'expired' as const });
     setState({ ...EMPTY, done: cur.done, reports: reports ?? [] });
     if (!cur.done) setLoad({ state: 'expired' });
   }, [setState]);
