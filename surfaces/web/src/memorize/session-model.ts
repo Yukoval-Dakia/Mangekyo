@@ -4,13 +4,12 @@ import type {
   MemorizeStoppingSignal, Occurrence, Overview, SessionCard,
 } from './api';
 
-export type EffectiveMode = 'recognize' | 'cloze' | 'shadow' | 'transfer' | 'recall';
 export type CardProgress = {
   readonly outcome?: MemorizeOutcome;
   readonly hintUsed: boolean;
   readonly requeued: boolean;
   readonly pendingId?: string;
-  readonly pending?: { readonly outcome: MemorizeOutcome; readonly latencyMs: number };
+  readonly pending?: { readonly outcome: MemorizeOutcome; readonly latencyMs: number; readonly taskMode?: SessionCard['mode'] };
 };
 export type SessionAttemptTelemetry = { readonly correct: boolean; readonly latencyMs: number };
 type SessionBase = {
@@ -123,13 +122,40 @@ export function deterministicShuffle<T>(items: readonly T[], key: string): T[] {
   return items.map((item, at) => ({ item, order: (seed + at * 2654435761) >>> 0 })).sort((a, b) => a.order - b.order).map(e => e.item);
 }
 
-export function effectiveMode(card: SessionCard): EffectiveMode {
-  if (card.mode === 'recall' || isQaMemorizeCard(card) || (card.origin === 'imported' && (card.kind === 'formula' || card.kind === 'fact'))) return 'recall';
-  const fallback = card.example || card.cloze ? 'cloze' : 'recognize';
-  if ((card.mode === 'shadow' && !card.audioKey) || (card.mode === 'transfer' && !card.backtrace?.length)) return fallback;
-  if (card.mode === 'cloze' && !card.example && !card.cloze) return 'recognize';
-  if (card.mode === 'recognize' && !(card.distractors && card.distractors.length >= 3)) return fallback;
-  return card.mode;
+type SessionTask =
+  | { readonly mode: 'recall' | 'shadow'; readonly cloze?: never }
+  | { readonly mode: 'recognize'; readonly gloss: string; readonly example: Cloze['segments']; readonly cloze?: never }
+  | { readonly mode: 'cloze' | 'transfer' | 'shadow'; readonly cloze: Cloze };
+
+function isRecallCard(card: SessionCard) {
+  return card.mode === 'recall' || isQaMemorizeCard(card)
+    || (card.origin === 'imported' && (card.kind === 'formula' || card.kind === 'fact'));
+}
+
+export function resolveTask(card: SessionCard): SessionTask {
+  const recall = { mode: 'recall' } as const;
+  if (isRecallCard(card)) return recall;
+  // 显式挖空是制卡人选定的题面，不随同一词书能否凑齐干扰项而改变。
+  if (card.mode === 'recognize' && card.cloze) {
+    const cloze = resolveCloze(card);
+    return cloze ? { mode: 'cloze', cloze } : recall;
+  }
+  const shadow = card.mode === 'shadow' && card.audioKey;
+  const distractors = card.distractors?.length ?? 0;
+  // 没有例句的小词书仍可在两个或三个选项间辨认，不能只给出正确选项。
+  const choices = card.mode === 'recognize' && (distractors >= 3 || (!card.example && distractors > 0));
+  if (choices || (shadow && distractors >= 3)) {
+    if (shadow) return { mode: 'shadow' };
+    const definitionOnly = card.lang === 'en' && resolvedCardKind(card) === 'vocab';
+    const example = definitionOnly ? [] : sentenceSegments(card.example ?? '', card.head.trim(), recognitionTarget);
+    const gloss = definitionOnly ? recognitionDefinition(card) : maskRecognitionGloss(card);
+    if (!/[\p{L}\p{N}]/u.test(gloss) && !example.some(s => !s.blank && /[\p{L}\p{N}]/u.test(s.text))) return recall;
+    return { mode: 'recognize', gloss, example };
+  }
+  const cloze = resolveCloze(card);
+  if (!cloze) return recall;
+  const mode = shadow ? 'shadow' : card.mode === 'transfer' && card.backtrace?.length ? 'transfer' : 'cloze';
+  return { mode, cloze };
 }
 
 export function canRequeue(cards: readonly SessionCard[], progress: ReadonlyMap<string, CardProgress>, index: number) {
@@ -157,24 +183,47 @@ export function markHint(progress: ReadonlyMap<string, CardProgress>, card: Sess
   return new Map(progress).set(card.key, { ...(prior?.outcome ? { outcome: prior.outcome } : {}), hintUsed: true, requeued: prior?.requeued ?? false });
 }
 
-export function clozeChunks(card: SessionCard): readonly string[] {
-  const pool: string[] = [card.cloze?.target ?? card.head];
-  for (const word of (card.example ?? '').replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/)) {
-    if (word.length > 2 && !pool.some(i => i.toLowerCase() === word.toLowerCase()) && pool.length < 4) pool.push(word);
+export type Cloze = { readonly target: string; readonly segments: readonly { readonly blank: boolean; readonly text: string }[] };
+
+export function resolveCloze(card: Pick<SessionCard, 'head' | 'cloze' | 'example'>): Cloze | undefined {
+  const target = (card.cloze?.target ?? card.head).trim();
+  if (!/[\p{L}\p{N}]/u.test(target)) return;
+  const segments = sentenceSegments(card.example ?? '', target);
+  if (!segments.some(s => s.blank) || !segments.some(s => !s.blank && /[\p{L}\p{N}]/u.test(s.text))) return;
+  return { target, segments };
+}
+
+export function clozeChunks(card: SessionCard, { target, segments }: Cloze): readonly string[] {
+  const pool = [target];
+  const visible = segments.filter(s => !s.blank).map(s => s.text).join(' ');
+  for (const word of visible.match(/[\p{L}\p{N}]+/gu) ?? []) {
+    if (pool.length === 4) break;
+    if (word.length > 2 && !pool.some(i => clozeMatches(i, word))) pool.push(word);
   }
   for (const item of card.lang === 'zh' ? ['之', '其', '而', '以'] : ['the', 'of', 'into', 'quite']) {
-    if (pool.length < 4 && !pool.includes(item)) pool.push(item);
+    if (pool.length < 4 && !pool.some(i => clozeMatches(i, item))) pool.push(item);
   }
   return deterministicShuffle(pool, card.key);
 }
 
-export function clozeSegments(card: SessionCard): readonly { readonly blank: boolean; readonly text: string }[] {
-  const example = card.example ?? '';
-  const target = card.cloze?.target ?? card.head;
-  if (!example) return [{ blank: true, text: target }];
-  const at = card.lang === 'zh' ? example.indexOf(target) : example.toLowerCase().indexOf(target.toLowerCase());
-  if (at < 0) return [{ blank: false, text: example }];
-  return [{ blank: false, text: example.slice(0, at) }, { blank: true, text: example.slice(at, at + target.length) }, { blank: false, text: example.slice(at + target.length) }].filter(s => s.text !== '');
+// 汉字之间无需空格。其余词边界排除相邻字母、组合标记、数字和下划线。
+function sentenceSegments(example: string, target: string, targetPattern = literalTarget) {
+  if (!target) return [{ blank: false, text: example }];
+  // 识别题还要遮住 3±2 等相邻数字中的符号。填空在 resolveCloze 单独校验目标。
+  const symbol = !/[\p{L}\p{N}]/u.test(target);
+  const word = String.raw`(?!\p{Script=Han})[\p{L}\p{M}\p{N}_]`;
+  const left = symbol || /^\p{Script=Han}/u.test(target) ? '' : `(?<!${word})`;
+  const right = symbol || /\p{Script=Han}$/u.test(target) ? '' : `(?!${word})`;
+  const pattern = new RegExp(`${left}${targetPattern(target)}${right}`, 'giu');
+  const segments = [];
+  let start = 0;
+  for (const match of example.matchAll(pattern)) {
+    if (match.index > start) segments.push({ blank: false, text: example.slice(start, match.index) });
+    segments.push({ blank: true, text: match[0] });
+    start = match.index + match[0].length;
+  }
+  if (start < example.length) segments.push({ blank: false, text: example.slice(start) });
+  return segments;
 }
 
 export function summarizeSessionProgress(
@@ -200,27 +249,214 @@ export function summarizeSessionProgress(
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+const literalTarget = (target: string) => target.split(/\s+/).map(escapeRe).join('\\s+');
+
+// 英语识别题只用释义出题，例句留到首答之后。同一句可能同时含原形和不规则变化。
+// 导入器允许把例句拼在释义中，甚至用例句替代缺失的释义。
+function recognitionDefinition(card: SessionCard) {
+  const original = card.example ?? '';
+  const sentence = normalizeAnswer(original);
+  const example = sentence ? original.replace(/^[\p{P}\s]+|[\p{P}\s]+$/gu, '') : '';
+  const head = normalizeAnswer(card.head);
+  // 先按原句剔除重复内容，避免分段时漏掉数字开头或跨分隔符的例句。
+  const parts = sentenceSegments(card.gloss, example)
+    .flatMap(({ blank, text }, index, all) => {
+      if (blank) return [];
+      if (index > 0) text = text.replace(/^[\s\p{P}\p{S}]+/u, '');
+      if (index < all.length - 1) {
+        text = withoutListNumber(text);
+        text = text.replace(/(?:(?![.)\]）])[\s\p{P}\p{S}])+$/u, '');
+      }
+      return withoutInflections(text).split(/(?:[\r\n—]+|\s+[-–]\s+)/u);
+    })
+    .map(part => part.trim())
+    .filter(part => part && normalizeAnswer(part) !== sentence);
+  const clues = parts.map(part => {
+    if (/\p{Script=Han}/u.test(part)) {
+      return part.replace(/[^\p{Script=Han}]+/gu, run => withoutExamples(run) || ' ').trim();
+    }
+    // 单段英文释义仍可用遮过目标词的整句出题。
+    if (parts.length === 1 && !clauseBreak.test(part)) return part;
+    return withoutExamples(part).trim();
+  }).filter(Boolean);
+  // 释义可能跨行，补充说明和术语也参与出题。只有缺少其他解释时才用孤立的用法词。
+  const masked = clues.filter(clue => normalizeAnswer(clue) !== head)
+    .map(gloss => maskRecognitionGloss({ ...card, gloss }));
+  const definitions = masked.filter(hasDefinition);
+  return (definitions.length ? definitions : masked.filter(isUsageDefinition)).join('\n');
+}
+
+// 仅识别完整标注。past 也可能是普通释义的一部分，简写 past ran 需要动词语境佐证。
+function isInflection(note: string, verb: boolean) {
+  const label = note.replace(/[:\s]+[a-z][a-z'-]*\.?$/iu, '');
+  if (note === label) return false;
+  if (/^past$/iu.test(label)) return verb || note.includes(':');
+  if (/^(?:1st|2nd|3rd|first|second|third)[-\s]+person\s+(?:singular|plural|sing\.|pl\.)$/iu.test(label)) return true;
+  if (/^(?:past|present|plural|singular|comparative|superlative)(?:\s+form)?\s+of$/iu.test(label)) return true;
+  if (/^(?:pl\.|sing\.|p\.?p\.|pres\.|plural)$/iu.test(label)) return true;
+  return /^(?:past tense and )?(?:past|present)\s+(?:tense|participle|part\.)(?:\s+of)?$/iu.test(label);
+}
+
+// 先处理括号内分隔符，保留同一括号中的释义和原有括号。核对时仍展示整份原文。
+function withoutInflections(part: string) {
+  const cleaned = part.replace(/[(（\[]([^()（）\[\]]+)[)）\]]/gu, (whole, inner: string, offset: number) => {
+    const prefix = part.slice(0, offset).split(/[\r\n—;；]|\s+[-–]\s+/u).at(-1)?.trim() ?? '';
+    const verb = /\b(?:v[ti]?\.|verb)$/iu.test(prefix) || /^to\s+[a-z]/iu.test(prefix);
+    const pieces = inner.split(/([,，;；、—]|\s+[-–]\s+)/u);
+    let meaning = '';
+    for (let i = 0; i < pieces.length; i += 2) {
+      const piece = pieces[i]!;
+      if (!isInflection(piece.trim(), verb)) meaning += (meaning ? pieces[i - 1] : '') + piece;
+    }
+    if (meaning === inner) return whole;
+    return meaning.trim() ? whole[0] + meaning.trim() + whole.at(-1) : '';
+  });
+  return (cleaned === part ? part : cleaned.replace(/[ \t]{2,}/gu, ' ')).trim();
+}
+
+// 闭引号和右括号归前句，开引号和左括号归后句。去掉例句后原样拼回其余分段。
+const clauseBreak = /([:：;；|]+| \/ |(?<=[.!?。！？][\p{Pf}\p{Pe}"']{0,3})\s*(?=[\p{Pi}\p{Ps}"']{0,3}[a-zA-Z]))/u;
+
+// 人称代词也可引出并列名词短语或关系从句。只在主句中查找紧随主语的谓语。
+const personalPredicate = /^(?:i|we|he|she|they)\s+(?:am|is|are|do|does|have|has|said|[a-z]+ed)\b/iu;
+const thirdPersonVerb = /^(?:he|she)\s+(?!plus\b)[a-z]{2,}s\b/iu;
+
+// 仅在删去例句时带走它的序号。独立的数字释义仍可出题。
+function withoutListNumber(text: string) {
+  return text.replace(/(?:^|[\r\n—:：;；])\s*\(?\d+[.)、）]\s*$/u, '').trimEnd();
+}
+
+// 定义常用一般现在时和泛指的 you、it 等。中英混排也只凭更明确的例句线索删句，
+// 避免把 A device is used to ... 这样的完整解释连同词性之后的正文一起删掉。
+const pastPredicate = /\s(?:was|were|had|did|began|came|gave|knew|ran|took|went|wrote)\b/iu;
+
+function startsExample(clause: string) {
+  if (!/\s+\w/u.test(clause)) return false;
+  const question = /[?？][\s\p{P}]*$/u.test(clause);
+  // what 等也可引导名词性释义。句首看问号，句中只检查从句前的谓语。
+  const [main = ''] = clause.split(/(?:^|\s)(?:what|why|how|who|whom|whose|which|when|where|that)\b/iu, 1);
+  if (!main) return question || /^That\s+(?:is|was|seems|looks|sounds)\b/u.test(clause);
+  if (question && /^(?:i|we|he|she|they|you|it|this|these|those|there)\b/iu.test(clause)) return true;
+  if (!/^[A-Z]{2}/u.test(main) && (personalPredicate.test(main) || thirdPersonVerb.test(main))) return true;
+  // 句首助动词也可引出省略主语的释义，如 can be predicted。
+  if (/^(?:do|does|did|can|could|will|would|is|are|was|were|should|must|may|might)\s/iu.test(clause)) return question;
+  // 不把不定式中的动词当作主句谓语。
+  return pastPredicate.test(main.split(/(?:^|\s)to\b/iu, 1)[0] ?? '');
+}
+
+// 同一分隔符既可能引出例句，也可能连接句内分句。保留分隔符，遇到句尾才移除整条例句。
+function withoutExamples(text: string) {
+  const pieces = text.split(clauseBreak);
+  const kept: string[] = [];
+  let start = -1;
+  let retained = 0;
+  for (let i = 0; i < pieces.length; i += 2) {
+    const clause = pieces[i]!.replace(/^[\s\p{P}]+/u, '');
+    if (start < 0 && startsExample(clause)) start = i;
+    if (!/[.!?。！？][\s\p{P}\p{S}]*$/u.test(clause)) continue;
+    if (start >= 0) {
+      if (start > retained) {
+        const before = withoutListNumber(pieces.slice(retained, start - 1).join(''));
+        if (/[\p{L}\p{N}]/u.test(before)) kept.push(before);
+      }
+      retained = i + 2;
+    }
+    start = -1;
+  }
+  if (!retained) return text;
+  if (retained < pieces.length) kept.push(pieces.slice(retained).join('').trimStart());
+  return kept.join(' ');
+}
+
+// 完整单词如 phrase 也可以充当释义。只为判断去掉词性前缀，展示时仍保留原文。
+function isUsageDefinition(text: string) {
+  const words = text.toLowerCase().trim().split(/\s+/u);
+  const tag = words[0]?.replace(/[.()[\]]/gu, '');
+  const labelled = tag && shortLabels.has(tag);
+  if (labelled) words.shift();
+  const meaning = words.join(' ');
+  // 独立的时态缩写有句点，完整的 past tense 等释义允许末尾标点。
+  if (/^(?:past|present)\.$/u.test(meaning)) return false;
+  const word = meaning.replace(/[.!?。！？]$/u, '');
+  if (labelled && fullLabels.has(word)) return true;
+  return ambiguousDefinitions.has(word) || (meaning === word && abbreviations.has(word) && word.length > 1);
+}
+
+const ambiguousDefinitions = new Set([
+  'informal', 'formal', 'slang', 'colloquial', 'literary', 'archaic', 'obsolete', 'offensive', 'dialect',
+  'past', 'present', 'form', 'tense', 'past tense', 'present tense', 'relative', 'possessive', 'article',
+  'phrase', 'idiom', 'abbreviation', 'prefix', 'suffix', 'singular', 'plural', 'comparative', 'superlative',
+  'definite', 'indefinite', 'countable', 'uncountable', 'adjective', 'adverb', 'also',
+]);
+
+function hasDefinition(masked: string) {
+  if (/[\p{N}\p{Script=Han}]/u.test(masked)) return true;
+  // 可数性缩写本身不算释义。
+  const main = masked.toLowerCase()
+    .replace(/[(（\[]\s*[cu]\s*[)）\]]/gu, ' ')
+    .replace(/(?:^|[\s,;])[-–]\p{L}+/gu, ' ');
+  const words = main.match(/\p{L}+\.?/gu) ?? [];
+  const labelled = words.some(token => shortLabels.has(token.replace(/\.$/u, '')));
+  return words.some(token => {
+    const word = token.replace(/\.$/u, '');
+    if (shortLabels.has(word) || fullLabels.has(word)) return false;
+    return !(labelled || token.endsWith('.')) || !abbreviations.has(word);
+  });
+}
+
+// art、sing 等本身有词义，只有存在缩写标记时才作为标签处理。
+const abbreviations = new Set([
+  'art', 'pref', 'suff', 'comb', 'sing', 'i', 't', 'p', 'rel', 'poss', 'infml', 'esp', 'usu',
+  'lit', 'fig', 'abbrev', 'pres', 'part', 'comp', 'superl', 'def', 'indef', 'fem', 'masc', 'neut', 'int', 'imp',
+  'and', 'or',
+]);
+
+const shortLabels = new Set([
+  'n', 'v', 'vi', 'vt', 'aux', 'adj', 'adv', 'prep', 'pron', 'det', 'conj', 'interj', 'num',
+  'pl', 'tr', 'intr', 'pp', 'phr', 'abbr',
+]);
+
+const fullLabels = new Set([
+  'noun', 'verb', 'transitive', 'intransitive', 'auxiliary', 'modal',
+  'preposition', 'pronoun', 'determiner', 'conjunction', 'interjection', 'numeral',
+  'participle', 'infinitive', 'gerund', 'phrasal', 'combining', 'exclamation',
+  ...ambiguousDefinitions,
+]);
+
+// 识别题的释义遮住常见词形。填空只接受题目明确指定的完整目标。
+function recognitionTarget(head: string) {
+  if (!/^[a-z][a-z'-]+$/i.test(head)) return literalTarget(head);
+  const word = escapeRe(head);
+  const forms = [word];
+  if (head.length >= 3) forms.push(word + '(?:ly|ful|less|ness)');
+  if (head.length >= 3 && !/e$/i.test(head)) forms.push(word + '(?:ers?|est)');
+  if (/[^aeiou]y$/i.test(head)) {
+    forms.push(word.slice(0, -1) + 'i(?:es|ed|ly|er|est)');
+  } else {
+    forms.push(word + (/(?:s|x|z|ch|sh)$/i.test(head) ? 'es' : 's'));
+    if (/o$/i.test(head)) forms.push(word + 'es');
+    if (head.length > 2) forms.push(word + (/e$/i.test(head) ? 'd' : 'ed'));
+  }
+  const stem = word.length > 2 ? word.replace(/ie$/i, 'y').replace(/([^ei])e$/i, '$1') : word;
+  forms.push(stem + 'ing');
+  if (/[^aeiou][aeiou][b-df-hj-np-tv-z]$/i.test(head)) {
+    forms.push(word + word.slice(-1) + '(?:ed|ing|er|est)');
+  }
+  return `(?:${forms.join('|')})`;
+}
+
 export function maskRecognitionGloss(card: Pick<SessionCard, 'head' | 'gloss' | 'lang'>): string {
   const head = card.head.trim();
   if (!card.gloss || !head) return card.gloss;
+  if (!/[\p{L}\p{N}]/u.test(head)) return card.gloss.replaceAll(head, '____');
   if (card.lang === 'zh' || /\p{Script=Han}/u.test(head)) {
     return head.length >= 2 ? card.gloss.replaceAll(head, '____') : card.gloss;
   }
-  const tokens = head.split(/\s+/).filter(Boolean);
-  if (tokens.length === 1 && /^[A-Za-z][A-Za-z'-]{1,}$/.test(head)) {
-    const stem = head.length >= 4 && head.endsWith('e')
-      ? `${escapeRe(head.slice(0, -1))}(?:e|es|ed|ing|ly|r|rs)?`
-      : head.length >= 4 && head.endsWith('y')
-        ? `${escapeRe(head.slice(0, -1))}(?:y|ies|ied|ying|ily)?`
-        : `${escapeRe(head)}(?:s|es|ed|d|ing|ly|er|est)?`;
-    return card.gloss.replace(new RegExp(`(?<![A-Za-z])${stem}(?![A-Za-z])`, 'gi'), '____');
-  }
-  return card.gloss.replace(new RegExp(`(?<![A-Za-z])${tokens.map(escapeRe).join('\\s+')}(?![A-Za-z])`, 'gi'), '____');
+  return sentenceSegments(card.gloss, head, recognitionTarget).map(s => s.blank ? '____' : s.text).join('');
 }
 
 export const normalizeAnswer = (value: string) => value.trim().toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
-export const clozeMatches = (card: SessionCard, input: string) => normalizeAnswer(input) === normalizeAnswer(card.cloze?.target ?? card.head);
-export const maskedRecognitionExample = (card: SessionCard) => { const { cloze: _c, ...rest } = card; return clozeSegments(rest); };
+export const clozeMatches = (target: string, input: string) => normalizeAnswer(input) === normalizeAnswer(target);
 
 const CARD_KIND_LABEL: Record<MemorizeCardKind, { readonly text: string; readonly tone: 'neutral' | 'amber' | 'accent' }> = {
   vocab: { text: '词汇', tone: 'neutral' }, formula: { text: '公式', tone: 'accent' }, concept_pair: { text: '易混对', tone: 'amber' }, fact: { text: '要点', tone: 'neutral' },
@@ -293,6 +529,30 @@ export function deserializeSessionSnapshot(raw: unknown): DeserializedSession | 
     ...(obj.stoppingSignal ? { stoppingSignal: obj.stoppingSignal } : {}),
     recentAttempts: Array.isArray(obj.recentAttempts) ? obj.recentAttempts : [],
   };
+}
+
+// 旧版只遮首个子串。只有同一空位的首答可以继续，不能把旧题的判定交给翻卡或另一道填空。
+function samePendingTask(card: SessionCard, pending: NonNullable<CardProgress['pending']>) {
+  const { mode, cloze } = resolveTask(card);
+  if (pending.taskMode !== undefined) return pending.taskMode === mode;
+  if (!cloze) return mode !== 'recall' || isRecallCard(card);
+  // 未记录题型的旧快照在有三个干扰项时判的是识别题。
+  if (card.mode === 'recognize' && (card.distractors?.length ?? 0) >= 3) return false;
+  const example = card.example ?? '';
+  const target = card.cloze?.target ?? card.head;
+  const at = card.lang === 'zh' ? example.indexOf(target) : example.toLowerCase().indexOf(target.toLowerCase());
+  const blanks = cloze.segments.filter(s => s.blank);
+  return blanks.length === 1 && blanks[0]!.text.length === target.length
+    && at === (cloze.segments[0]!.blank ? 0 : cloze.segments[0]!.text.length);
+}
+
+export function reconcilePendingTask(saved: DeserializedSession): DeserializedSession {
+  const card = saved.cards[saved.index];
+  if (!card) return saved;
+  const entry = saved.progress.get(card.key);
+  if (!entry?.pending || samePendingTask(card, entry.pending)) return saved;
+  const { pending, pendingId, ...prior } = entry;
+  return { ...saved, progress: new Map(saved.progress).set(card.key, prior) };
 }
 
 // 排程统计会随作答更新，不参与题面比较。保留选项及顺序，跟读后的小检查也依赖这些选项。

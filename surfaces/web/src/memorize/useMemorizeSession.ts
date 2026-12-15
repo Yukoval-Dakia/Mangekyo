@@ -9,8 +9,8 @@ import { reconcileReports, sendEncounter, type EncounterPayload } from './encoun
 import { synchronizeQueue } from '../offline/offline-outbox';
 import { fetchMemorizeSession, type CompressionReceiptView, type MemorizeOutcome } from './api';
 import {
-  advanceQueue, deserializeSessionSnapshot, effectiveMode, markHint, memorizeSessionSnapshotKey,
-  resolveMemorizeStoppingLine, resumeSession, serializeSessionSnapshot, type DeserializedSession,
+  advanceQueue, deserializeSessionSnapshot, markHint, memorizeSessionSnapshotKey, reconcilePendingTask,
+  resolveMemorizeStoppingLine, resolveTask, resumeSession, serializeSessionSnapshot, type DeserializedSession,
 } from './session-model';
 
 export type SessionLoad = { readonly state: 'loading' | 'error' | 'expired' | 'ready' };
@@ -243,7 +243,8 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
       if (saved?.reports?.length) {
         saved = { ...saved, reports: await checkReceipts(snapshotKey, saved.reports, generation.current, true) };
       }
-      return generation.current === observedDeletionWatermark() ? saved : null;
+      // 先按历史请求号推进已提交的首答，再对在线、离线共用的未提交题面做兼容检查。
+      return saved && generation.current === observedDeletionWatermark() ? reconcilePendingTask(saved) : null;
     }), null);
     const hydrate = async () => {
       const saved = await readSnapshot();
@@ -319,7 +320,7 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
     if (prior?.pending) return;
     const progress = new Map(cur.progress).set(card.key, {
       ...(prior ?? { hintUsed: false, requeued: false }),
-      pending: measureAnswer(outcome, shownAt.current),
+      pending: { ...measureAnswer(outcome, shownAt.current), taskMode: resolveTask(card).mode },
       // 只预留身份。继续时才绑定删除水位并写入回执列表。
       ...(prior?.requeued ? {} : { pendingId: requestId() }),
     });
@@ -348,7 +349,7 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
           ...(current.dripId ? { dripId: current.dripId } : {}),
           signal: {
             outcome: first.outcome, latencyMs: first.latencyMs, hintUsed: prior?.hintUsed ?? false,
-            taskMode: effectiveMode(current), sourceOrigin: current.origin,
+            taskMode: prior?.pending?.taskMode ?? resolveTask(current).mode, sourceOrigin: current.origin,
           },
         }, prior?.pendingId);
         updated = { ...next, reports: [...(cur.reports ?? []), report] };

@@ -20,7 +20,14 @@
     transition: width var(--dur-standard-spatial-fast) var(--motion-standard-spatial-fast); }
   .recite-head { margin: 16px 0 8px; }
   .recite-head h1 { font-size: var(--type-display); margin: 0; }
-  .recite-definition { margin: 4px 0 8px; color: var(--on-surface-variant); font-size: var(--type-body-sm); line-height: 1.55; }
+  .recite-definition {
+    margin: 4px 0 8px;
+    color: var(--on-surface-variant);
+    font-size: var(--type-body-sm);
+    line-height: 1.55;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+  }
   .recite-sentence {
     margin: 12px 0; padding: 14px 16px; border: 1px solid var(--surface-card-ring); border-radius: var(--shape-lg);
     background: var(--surface-container-low); font-size: 17px; line-height: 1.68; overflow-wrap: anywhere;
