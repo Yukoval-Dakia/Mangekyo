@@ -27,6 +27,9 @@ const PHASE_LABELS: Record<NonNullable<SessionEvent['phase']>, string> = {
 const NOOP_SNAPSHOT: ApplySnapshot = () => {};
 type CopilotLive = { text: string; notice: string; steps: readonly LiveToolStep[]; user: string };
 const EMPTY_LIVE: CopilotLive = { text: '', notice: '', steps: [], user: '' };
+type TurnProgress = {
+  turnId: string; delta: DeltaState | undefined; phase: SessionEvent['phase']; prompt?: SessionEvent['prompt'];
+};
 
 export function stripClassroomPromptPrefixes(raw: string): string {
   return raw.replace(/^(?:\[(?:当前聚焦讲义块 |防剧透护栏：|可原地改写的未呈现块：)[^\n]*\]\n)+/, '');
@@ -83,6 +86,8 @@ function CopilotSession({
   const [loaded, setLoaded] = useState<Session>();
   const [historyFailed, setHistoryFailed] = useState(false);
   const activeTurnRef = useRef<string | undefined>(undefined);
+  const deltaState = useRef<DeltaState | undefined>(undefined);
+  const candidate = useRef<TurnProgress | undefined>(undefined);
   const current = loaded?.id === room.sessionId ? loaded : undefined;
   // 旧快照仍可提供历史，但其待答回执不能挂到新一轮。
   const session = current?.status === 'pending' && current.currentTurnId !== activeTurnRef.current
@@ -114,15 +119,20 @@ function CopilotSession({
   const readNumber = useRef(0);
   const liveStepsRef = useRef<readonly LiveToolStep[]>([]);
 
-  // HTTP 回执和流式进度均可能先到。同轮保留已显示的回复，换轮时一起清空正文、工具和交互。
+  // 只有发送回执或会话快照能确认换轮。确认前暂存一轮进度和紧随其后的交互题。
   const activateTurn = useCallback((turnId: string | undefined) => {
     const prior = activeTurnRef.current;
     if (turnId && prior === turnId) return;
     if (prior) stream.current?.retire(prior);
     activeTurnRef.current = turnId;
     liveStepsRef.current = [];
-    setPrompt(undefined);
-    setLive(EMPTY_LIVE);
+    const queued = turnId && candidate.current?.turnId === turnId ? candidate.current : undefined;
+    if (turnId) candidate.current = undefined;
+    deltaState.current = queued?.delta;
+    setPrompt(queued?.prompt);
+    setLive(queued ? {
+      ...EMPTY_LIVE, text: queued.delta?.text ?? '', notice: queued.phase ? PHASE_LABELS[queued.phase] : '',
+    } : EMPTY_LIVE);
   }, []);
 
   const edit = useCallback((patch: Partial<Draft>) => {
@@ -145,6 +155,8 @@ function CopilotSession({
     liveStepsRef.current = [];
     latestLoadedTurnRef.current = undefined;
     activeTurnRef.current = undefined;
+    candidate.current = undefined;
+    deltaState.current = undefined;
     setLive(EMPTY_LIVE);
     setDrafts(prev => new Map([...prev].map(([key, value]) => [key, {
       ...value, quote: '', error: value.error || (value.attempt ? '访问状态已变化，无法确认发送结果。' : ''),
@@ -196,7 +208,8 @@ function CopilotSession({
         stream.current?.retire(row.turnId);
         if (row.turnId === activeTurnRef.current) activateTurn(undefined);
       }
-      if (data.status === 'pending' && turn && !activeTurnRef.current && !stream.current?.isRetired(turn)) {
+      if (data.status === 'pending' && turn && !stream.current?.isRetired(turn) &&
+          (!activeTurnRef.current || candidate.current?.turnId === turn)) {
         activateTurn(turn);
       }
       setLoaded(data);
@@ -224,7 +237,7 @@ function CopilotSession({
     const controller = new AbortController();
     void loadTurns(controller.signal);
     if (archived) return () => controller.abort();
-    let deltaState: DeltaState | undefined;
+    let checking: string | undefined;
     const lifecycle = createSessionStream({
       open: () => sessionEvents(room.sessionId, [], { includeMounts: true }),
       reconnectDelayMs: 2000,
@@ -236,37 +249,54 @@ function CopilotSession({
         };
         listen('interaction_prompt', ev => {
           const hit = readTurnUpdate(ev.data);
-          if (hit && activeTurnRef.current === hit.turnId) {
-            deltaState = undefined;
+          if (!hit) return;
+          if (activeTurnRef.current === hit.turnId) {
+            deltaState.current = undefined;
             setLive(prev => (prev.text ? { ...prev, text: '' } : prev));
             setPrompt(hit.update.prompt);
+          } else if (candidate.current?.turnId === hit.turnId) {
+            candidate.current.delta = undefined;
+            candidate.current.prompt = hit.update.prompt;
           }
         });
         listen('progress', ev => {
           const hit = readTurnUpdate(ev.data);
           if (!hit || hit.update.session.status !== 'pending') return;
-          setPrompt(undefined);
           const { update, turnId } = hit;
-          activateTurn(turnId);
-          if (deltaState?.turnId !== turnId) {
-            deltaState = progressDeltaState(turnId, update.message);
-          } else if (update.message !== undefined) {
-            const reconciled = reconcileProgressText(deltaState, update.message);
-            deltaState = reconciled === undefined ? deltaState : { turnId, lastSeq: deltaState?.lastSeq ?? -1, text: reconciled };
+          const active = activeTurnRef.current === turnId;
+          const previous = active ? deltaState.current : candidate.current?.delta;
+          const prior = previous?.turnId === turnId ? previous : undefined;
+          const text = reconcileProgressText(prior, update.message);
+          const delta = prior && text !== undefined ? { ...prior, text } : progressDeltaState(turnId, text);
+          if (!active) {
+            candidate.current = { turnId, delta, phase: update.phase };
+            if (checking !== turnId) {
+              checking = turnId;
+              void loadTurns(controller.signal).finally(() => {
+                if (checking === turnId) checking = undefined;
+              });
+            }
+            return;
           }
-          const text = deltaState?.text ?? '';
+          setPrompt(undefined);
+          deltaState.current = delta;
           setLive(prev => ({
-            ...prev, text,
+            ...prev, text: text ?? '',
             ...(update.phase ? { notice: PHASE_LABELS[update.phase] } : {}),
           }));
         });
         listen('delta', ev => {
           const chunk = parseDeltaEvent(ev.data);
           // 增量和工具帧只补充已确认的当前轮，不能自行开启一轮。
-          if (!chunk || chunk.turnId !== activeTurnRef.current || lifecycle.isRetired(chunk.turnId)) return;
-          const next = applyDeltaChunk(deltaState, chunk, activeTurnRef.current);
-          if (!next || next === deltaState) return;
-          deltaState = next;
+          if (!chunk || lifecycle.isRetired(chunk.turnId)) return;
+          if (chunk.turnId !== activeTurnRef.current) {
+            const queued = candidate.current;
+            if (queued?.turnId === chunk.turnId) queued.delta = applyDeltaChunk(queued.delta, chunk, queued.turnId);
+            return;
+          }
+          const next = applyDeltaChunk(deltaState.current, chunk, activeTurnRef.current);
+          if (!next || next === deltaState.current) return;
+          deltaState.current = next;
           setLive(prev => ({ ...prev, text: next.text }));
         });
         listen('activity', ev => {
@@ -282,19 +312,14 @@ function CopilotSession({
           if (!turnId) return;
           lifecycle.retire(turnId);
           const wasActive = activeTurnRef.current === turnId;
-          if (wasActive) {
-            activateTurn(undefined);
-            deltaState = undefined;
-          }
+          if (candidate.current?.turnId === turnId) candidate.current = undefined;
+          if (wasActive) activateTurn(undefined);
           if (wasActive || turnId !== latestLoadedTurnRef.current) {
             void loadTurns(controller.signal);
             onHandoutUpdated();
           }
         });
-        listen('session-error', () => {
-          deltaState = undefined;
-          revokeQuotes();
-        });
+        listen('session-error', revokeQuotes);
       },
     });
     stream.current = lifecycle;
