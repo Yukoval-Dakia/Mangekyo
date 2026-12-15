@@ -52,7 +52,7 @@ export function processCopilotActivityEvent(
 } {
   const item = parseActivityEvent(raw);
   const handoutMutated = item?.kind === 'tool' && item.step.name === 'edit_handout_blocks' && item.step.status === 'done';
-  if (!item || stream?.isRetired(item.turnId) || (activeTurnId && item.turnId !== activeTurnId)) {
+  if (!item || item.turnId !== activeTurnId || stream?.isRetired(item.turnId)) {
     return { handled: false, steps: prevSteps, handoutMutated };
   }
   if (item.kind === 'thinking') return { handled: true, steps: prevSteps, notice: PHASE_LABELS.thinking, handoutMutated: false };
@@ -100,7 +100,11 @@ function CopilotSession({
   const access = useRef(0);
   const stream = useRef<SessionStream | undefined>(undefined);
   const [streamVersion, setStreamVersion] = useState(0);
-  const pacing = useLeaveSpaceGate(`${room.id}/${focusedBlock?.id ?? ''}`, Boolean(input.trim()));
+  const pacing = useLeaveSpaceGate(scope, Boolean(input.trim()));
+  // 仅在当前草稿已清空时重置。发送失败或另一段收到回执时保留本段的编辑节拍。
+  useEffect(() => {
+    if (draft === emptyDraft) pacing.reset();
+  }, [draft]);
   const [incoming, setPrompt] = useState<SessionEvent['prompt']>();
   const sending = Boolean(draft.attempt && !error);
   const sent = useRef(0);
@@ -258,8 +262,8 @@ function CopilotSession({
         });
         listen('delta', ev => {
           const chunk = parseDeltaEvent(ev.data);
-          if (!chunk || lifecycle.isRetired(chunk.turnId)) return;
-          if (!activeTurnRef.current) activateTurn(chunk.turnId);
+          // 增量和工具帧只补充已确认的当前轮，不能自行开启一轮。
+          if (!chunk || chunk.turnId !== activeTurnRef.current || lifecycle.isRetired(chunk.turnId)) return;
           const next = applyDeltaChunk(deltaState, chunk, activeTurnRef.current);
           if (!next || next === deltaState) return;
           deltaState = next;
@@ -310,7 +314,6 @@ function CopilotSession({
     if (!message || sending || archived) return;
     const generation = access.current;
     const order = ++sent.current;
-    pacing.reset();
     // 继续编辑会保留请求标识。失败只提示原段，成功只清除本人未改动的那一版。
     const submitted = { ...draft, error: '', attempt: { input } };
     setDrafts(prev => new Map(prev).set(scope, submitted));
