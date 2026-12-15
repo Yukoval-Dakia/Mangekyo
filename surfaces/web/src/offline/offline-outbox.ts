@@ -4,12 +4,12 @@ import {
   bindDeletionWatermark, readLifecycleState, validWatermark, verifyGenerationReceipt, watermarkHeader,
 } from '../deletion-watermark';
 import {
-  confirmsBookmark, type BookmarkResult, type CommuteBookmarkRequest,
+  bookmarkQueueId, confirmsBookmark, type BookmarkResult, type CommuteBookmarkRequest,
 } from '../shared/commute-audio';
 import { isRecord, isUlid } from '../shared/safe-values';
 import { confirmsPaperSubmission, type PaperReceipt, type PaperSubmission } from '../workbook-submission';
-import { notifyQueueChanged, openClientDb, queueChanged, transactStore, withClientLock } from './client-store';
-import { finishBookmark } from './commute-bookmarks';
+import { notifyQueueChanged, openClientDb, queueChanged, readGuardedValue, transactStore, withClientLock } from './client-store';
+import { expiredKey, finishBookmark } from './commute-bookmarks';
 import { extractEntityIds, shouldPruneForWatermark, type LifecycleTombstone } from './outbox-tombstones';
 
 export { queueChanged };
@@ -49,7 +49,10 @@ export type OutboxSummary = {
   readonly paperIds: readonly string[]; readonly packKeys: readonly string[];
 };
 export type OutboxReplayEvent =
-  | { readonly kind: 'replayed'; readonly commandKind: 'commute-bookmark'; readonly queueId: string; readonly result: BookmarkResult }
+  | {
+      readonly kind: 'replayed'; readonly commandKind: 'commute-bookmark'; readonly queueId: string;
+      readonly result: BookmarkResult; readonly timeZone?: string;
+    }
   | { readonly kind: 'replayed'; readonly commandKind: 'paper'; readonly requestId: string; readonly paperId: string; readonly receipt: Record<string, unknown> }
   | {
       readonly kind: 'replayed'; readonly commandKind: 'today-pack'; readonly requestId: string;
@@ -316,6 +319,16 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
         result.failed = failedItems.push(item);
         result.failedItems = failedItems;
         continue;
+      }
+      if (row.kind === 'commute-bookmark') {
+        // 另一页可能已收到同一依据的 410。仅按本次读到的位置出队，不再向服务端提交。
+        const key = expiredKey(row.payload.commute.timeZone, row.deletionWatermark);
+        const denied = await readGuardedValue<string[]>(key, row.deletionWatermark);
+        if (denied?.includes(bookmarkQueueId(row.payload))) {
+          await finishBookmark(row, 'expired');
+          result.removed++;
+          continue;
+        }
       }
       const { path, init } = bodyFor(row, effectiveWatermark);
       const response = await apiFetch(path, { ...init, emitAuth: false });
