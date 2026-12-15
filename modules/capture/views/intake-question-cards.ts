@@ -163,16 +163,19 @@ export function intakeChoice(value: unknown): IntakeChoice | null {
   throw new Error('选择题选项无效。');
 }
 
-export function choiceAnswer(choice: IntakeChoice, raw: string) {
+export function choiceAnswer(choice: IntakeChoice, raw: string, source: 'response' | 'reference' = 'response') {
   const value = raw.normalize('NFKC').trim();
-  const items = choice.options.filter(o => o.label === value.toUpperCase() || o.text.normalize('NFKC').trim() === value);
-  if (items.length) return items.length === 1 ? items[0]!.label : undefined;
-  if (!choice.multiple) return;
+  const label = choice.options.find(o => o.label === value.toUpperCase());
+  if (label) return label.label;
+  const text = choice.options.find(o => o.text.normalize('NFKC').trim() === value);
+  if (!choice.multiple) return text?.label;
   const tokens = value.toUpperCase().split(/[,，、\s]+/u);
   const labels = tokens.length === 1 && choice.options.every(o => o.label.length === 1) ? [...tokens[0]!] : tokens;
   const matched = choice.options.filter(o => labels.includes(o.label));
-  if (matched.length && matched.length === labels.length) return matched.map(o => o.label).join(', ');
-  return;
+  if (!matched.length || matched.length !== labels.length) return text?.label;
+  // 控件提交的是标签集合。确认答案兼容选项正文，若两种解释冲突则要求本人核对。
+  if (text && source === 'reference') return;
+  return matched.map(o => o.label).join(', ');
 }
 
 function sourceExplanation(question: IntakeQuestionCard, override: IntakeWorkbookQuestionOverride): string | null {
@@ -207,7 +210,7 @@ function questionDraft(
   }
   if (typeof confirmed === 'string' || (choice && typeof confirmed === 'number')) {
     const text = storedText(String(confirmed), '标准答案', 500);
-    const answer = choice ? choiceAnswer(choice, text) : text;
+    const answer = choice ? choiceAnswer(choice, text, 'reference') : text;
     if (!answer || answer.length > 500) throw new Error('请核对标准答案与选项。');
     return { kind: 'exact', prompt: fullPrompt, answers: [answer], selfCheck: false, explanation };
   }
