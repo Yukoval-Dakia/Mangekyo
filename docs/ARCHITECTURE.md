@@ -494,7 +494,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
   标题、备课及蒸馏的指令由 `executors/teaching/teaching-skills.ts` 从 `skills-md/` 加载。
 - **回合暂存**　`runtime/host/core/dialogue-pacing.ts` 将草稿摘要与焦点摘要作为会话本地效果随回合提交。
   读取只认 15 分钟内的记录，草稿随终态清理，后续写入按容量和过期时间回收。
-- **拍回识别**　上传与耐久排队共用事务。`paper-return-vision-v1` 由 Temporal 恢复。整页定位和单题细读各自禁用空结果及截断自动重发。按原件和作业代次认领效果。课堂以教学授权绑定卷面指纹，不作为存储用途输入。拍回与 PDF 诊断逐次发送前在锁外确认远端见证，在锁内复验原件、发放依据与视觉路由授权，回写前再次核验。首次发送前远端核验失败且尚未进入派发检查时，`kernel/src/work/effects.ts` 仅释放本次未发送凭据，暂时失败保留原作业重试。结果修订和完成作业同事务提交。已发送而结果不明时，记录 `effect_outcome_unknown`，禁止自动重发及人工另起代次。仅在无在途作业且无未决发送时，显式重试可通过 `renewScope` 更新依据并申请下一代。
+- **拍回识别**　上传与耐久排队共用事务。`paper-return-vision-v1` 由 Temporal 恢复。整页定位和单题细读各自禁用空结果及截断自动重发。按原件和作业代次认领效果。课堂以教学授权绑定卷面指纹，不作为存储用途输入。拍回与 PDF 诊断逐次发送前在锁外确认远端见证，在锁内复验原件、发放依据与视觉路由授权，回写前再次核验。首次发送前远端核验失败且尚未进入派发检查时，`kernel/src/work/effects.ts` 仅释放本次未发送凭据，暂时失败保留原作业重试。已收到的有效结果先保存为效果回执，再核验远端授权。核验暂时失败时复用回执，不重复发送，撤权后不得发布。结果修订和完成作业同事务提交。已发送而结果不明时，记录 `effect_outcome_unknown`，禁止自动重发及人工另起代次。仅在无在途作业且无未决发送时，显式重试可通过 `renewScope` 更新依据并申请下一代。
 - **HTTP 请求体限制**　`runtime/host/core/http-kit.ts` 的 `readHttpBody` 统一执行大小上限。声明超限时直接拒绝进入业务处理，最多用 100 ms 丢弃在途字节后返回 413，避免连接重置吞掉响应。
 - **HTTP 校验回执**　400 响应包含中文 `error` 与机读 `code`。可定位到具体字段时附带 `field`，嵌套字段使用点分路径，如 `conceptIds.0`。
 - **有界进程与代码执行准入（MAN-200）**：`executors/code-sandbox/process.ts` 的 `runBoundedProcess` 是 timeout / 输出上限 / abort / 进程组 kill / clean env / POSIX rlimit 的唯一实现；`runner.ts` 的 `resolveCodeSandboxRunner(env)` 是镜像、unsafe 进程模式与生产拒绝的唯一准入。`document-extraction` 的 Swift/sips 与 `teaching/python-ast-check` 必须复用它，不得再裸 `execFile`/`spawn` 造第二套有界进程；容器生命周期（`container.ts` 的 `docker run`/`rm`）保留独立。

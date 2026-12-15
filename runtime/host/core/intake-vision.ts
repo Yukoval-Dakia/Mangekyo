@@ -568,7 +568,6 @@ export function openPaperReturnVision(
         });
         // The extractor can return no page even when the network reply was lost.
         if (!result && wasSent()) throw new Error('卷面识别未收到可验证的结果。');
-        await verified.confirm();
         return (result ?? null) as k.Json;
       }, authorize, { manifest, work: { ...ref, ownerSlot: work } });
       if (effect.kind === 'unknown') {
@@ -576,6 +575,8 @@ export function openPaperReturnVision(
         if (attempt?.state === 'done' || attempt?.state === 'started') throw new Error('卷面识别发送结果尚未确定。');
       }
       if (effect.kind !== 'done' || !effect.result) return void await close();
+      // 先保存可复用的视觉回执。远端暂不可用时仅重试核验和发布。
+      await verified.confirm();
       await host.lockedCommand([capture], hooks, async (tx, handle) => {
         await checkTarget(config, resolveVision);
         const page = await current(tx);
@@ -858,7 +859,6 @@ async function diagnosePdfReturnPage(
               await authorize(tx);
             }, signal, boundedVisionFetch, attempt.beforeSend),
           });
-          await confirm();
           if (output.kind === 'empty') return { kind: 'empty' };
           const { output: rows, usage } = output.result;
           return {
@@ -872,7 +872,10 @@ async function diagnosePdfReturnPage(
         authorize,
       );
       if (effect.kind === 'done' && k.isRecord(effect.result)) {
-        if (effect.result.kind === 'read' && 'rows' in effect.result) return readPdfStageReceipt(effect.result.rows, process);
+        if (effect.result.kind === 'read' && 'rows' in effect.result) {
+          await confirm();
+          return readPdfStageReceipt(effect.result.rows, process);
+        }
         if (effect.result.kind === 'empty')
           throw new RequestError(409, '视觉模型返回了空响应。请再次点击「分析本页笔迹」重试。', 'pdf_diagnostic_empty');
       }
