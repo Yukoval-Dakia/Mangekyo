@@ -1,5 +1,5 @@
 import type { AssembledLearnerContext, ContextBlockId, OmissionCause } from '@mangekyo/contracts/learner-context';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import { Icon } from '../icons';
 import { handleInternalLinkClick } from '../shared/safe-navigation';
@@ -39,7 +39,7 @@ export function MemoryActionBar(p: {
   showMastered?: boolean;
   masteredVariant?: 'text' | 'tonal';
   editLabel?: string;
-  onEdit?: () => void;
+  onEdit?: (() => void) | undefined;
   onRun: (task: () => Promise<void>) => void;
   onToggleHold: (id: string, held: boolean) => Promise<void>;
   onMasteredMute?: ((id: string) => Promise<void>) | undefined;
@@ -83,11 +83,8 @@ const PREVIEW_SURFACES: { value: SurfaceId; label: string }[] = [
 
 type LiveContextPreview = Pick<AssembledLearnerContext, 'surface' | 'blocks' | 'omissions' | 'totalEstimatedTokens'>;
 
-function approximateLength({ blocks, totalEstimatedTokens }: LiveContextPreview) {
-  // 优先数实际带入的中英文字符。只有用量估计时，按中英混排约一字一个词元粗估。
-  const length = blocks.every(block => typeof block.renderedText === 'string')
-    ? blocks.reduce((n, block) => n + Array.from(block.renderedText.replace(/\s/g, '')).length, 0)
-    : totalEstimatedTokens;
+function approximateLength({ blocks }: LiveContextPreview) {
+  const length = blocks.reduce((n, block) => n + Array.from(block.renderedText.replace(/\s/g, '')).length, 0);
   return length < 100 ? length : Math.round(length / 50) * 50;
 }
 
@@ -101,7 +98,49 @@ const OMISSION_CAUSE_LABELS: Record<Exclude<OmissionCause, 'stale_fallback'>, st
   purpose_denied: '未授权用于这个场景', budget: '这次能参考的内容有限', surface_masked: '这个场景用不到',
 };
 
-export function KeypointRow({ point, handlers }: { point: NetworkKeypoint; handlers: KeypointHandlers }) {
+function validPreview(data: LiveContextPreview, surface: SurfaceId) {
+  if (data.surface !== surface || !Array.isArray(data.blocks) || !Array.isArray(data.omissions)) return false;
+  if (!Number.isSafeInteger(data.totalEstimatedTokens) || data.totalEstimatedTokens < 0) return false;
+  for (const block of data.blocks) {
+    if (!Object.hasOwn(BACKGROUND_LABELS, block.id) || !Array.isArray(block.items) || typeof block.renderedText !== 'string') return false;
+    for (const item of block.items) {
+      if (typeof item.text !== 'string' || typeof item.sourceLabel !== 'string' || !Array.isArray(item.surfacesVisible)) return false;
+    }
+  }
+  return data.omissions.every(entry => Object.hasOwn(BACKGROUND_LABELS, entry.blockId) &&
+    Number.isSafeInteger(entry.count) && entry.count >= 0 &&
+    (entry.cause === 'stale_fallback' || Object.hasOwn(OMISSION_CAUSE_LABELS, entry.cause)));
+}
+
+type PreviewPoint = NetworkKeypoint & { previewText: string };
+
+function projectPreview(preview: LiveContextPreview, points: readonly NetworkKeypoint[], held: ReadonlySet<string>) {
+  // 只按入选条目的主事实与版本关联。共同依据不能证明某条推断也被选中。
+  const byId = new Map<string, NetworkKeypoint>();
+  for (const point of points) if (point.factRef) byId.set(point.factRef.id, point);
+  const selected: PreviewPoint[] = [];
+  const categories = new Set<string>();
+  for (const block of preview.blocks) {
+    if (block.id === 'B9') continue;
+    for (const item of block.items) {
+      const { factId, rev } = item;
+      if (!item.surfacesVisible.includes(preview.surface) || (factId && held.has(factId))) continue;
+      const point = factId && byId.get(factId);
+      if (!point || !rev || !Number.isSafeInteger(rev) || rev < 1 || point.factRef?.rev !== rev ||
+          point.sourceRefs.some(ref => held.has(ref.id)) || !item.text.trim()) {
+        categories.add(BACKGROUND_LABELS[block.id]);
+        continue;
+      }
+      selected.push({
+        ...point, previewText: item.text, why: item.sourceLabel,
+        sourceRefs: point.sourceRefs.filter(ref => ref.id === factId && ref.rev === rev),
+      });
+    }
+  }
+  return { selected, categories };
+}
+
+function KeypointRow({ point, handlers }: { point: PreviewPoint; handlers: KeypointHandlers }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(point.text);
   const { busy, error, setError, run } = useMemoryTask();
@@ -125,9 +164,8 @@ export function KeypointRow({ point, handlers }: { point: NetworkKeypoint; handl
             <Button type="button" variant="text" size="sm" onClick={() => setEditing(false)}>取消</Button>
           </form>
         ) : (
-          <span className="mn-keypoint-text">{point.text}</span>
+          <span className="mn-keypoint-text">{point.previewText}</span>
         )}
-        {point.path && point.path.length > 1 && <span className="mn-keypoint-path">{point.path.join(' → ')}</span>}
         <span className="mn-keypoint-why" title={point.why}>
           {point.sourceRefs.flatMap(ref => {
             const source = handlers.sourceLinks?.get(ref.id);
@@ -147,11 +185,11 @@ export function KeypointRow({ point, handlers }: { point: NetworkKeypoint; handl
           <MemoryActionBar
             id={fact.id} held={held} busy={busy} actions={actions}
             showMastered={point.topic === 'misconception'}
-            onEdit={() => {
+            onEdit={point.text === point.previewText ? () => {
               setText(point.text);
               setError('');
               setEditing(true);
-            }}
+            } : undefined}
             onRun={task => void run(task)} onToggleHold={handlers.onToggleHold}
             onMasteredMute={handlers.onMasteredMute} onToggleSticky={handlers.onToggleSticky} onForget={handlers.onForget}
           />
@@ -162,45 +200,56 @@ export function KeypointRow({ point, handlers }: { point: NetworkKeypoint; handl
   );
 }
 
-export function KeypointsPreviewCard({ keypoints, expanded, onExpand, ...handlers }: {
-  keypoints: readonly NetworkKeypoint[]; expanded: boolean; onExpand: () => void;
+export function KeypointsPreviewCard({ keypoints, expanded, onExpand, refreshKey, ...handlers }: {
+  keypoints: readonly NetworkKeypoint[]; refreshKey: number; expanded: boolean; onExpand: () => void;
 } & KeypointHandlers) {
   const [surface, setSurface] = useState<SurfaceId>('copilot');
-  const [livePreview, setLivePreview] = useState<LiveContextPreview | null>(null);
+  const [retry, setRetry] = useState(0);
   const [omissionsOpen, setOmissionsOpen] = useState(false);
+  // 换场景或快照时立即隐藏上一份结果，即使条数相同或切回原场景。
+  const request = useMemo(() => ({ surface, keypoints, held: handlers.heldIds, refreshKey, retry }),
+    [surface, keypoints, handlers.heldIds, refreshKey, retry]);
+  const [result, setResult] = useState<{ request: typeof request; data: LiveContextPreview | null }>();
+  const livePreview = result?.request === request ? result.data : undefined;
 
   useEffect(() => {
     const controller = new AbortController();
-    api<LiveContextPreview>(`/me/context-preview?surface=${surface}`, { signal: controller.signal, cache: 'no-store' })
-      .then(data => { if (!controller.signal.aborted) setLivePreview(data); })
-      .catch(() => {});
+    setOmissionsOpen(false);
+    api<LiveContextPreview>(`/me/context-preview?surface=${request.surface}`, { signal: controller.signal, cache: 'no-store' })
+      .then(data => {
+        if (controller.signal.aborted) return;
+        setResult({ request, data: validPreview(data, request.surface) ? data : null });
+      })
+      .catch(() => { if (!controller.signal.aborted) setResult({ request, data: null }); });
     return () => controller.abort();
-  }, [surface, keypoints.length, handlers.heldIds.size]);
+  }, [request]);
 
   // 使用最新原件是读取方式的变化，不代表少带入了一项背景。
   const omissions = livePreview?.omissions.flatMap(o => o.cause === 'stale_fallback' ? [] : [{
     ...o, label: OMISSION_CAUSE_LABELS[o.cause] ?? '本次未参考',
   }]) ?? [];
-  const hard = keypoints.filter(p => p.lane === 'hard');
-  const soft = keypoints.filter(p => p.lane === 'soft');
+  const { selected, categories } = livePreview ? projectPreview(livePreview, keypoints, handlers.heldIds)
+    : { selected: [], categories: new Set<string>() };
+  const hard = selected.filter(p => p.lane === 'hard');
+  const soft = selected.filter(p => p.lane === 'soft');
   const visible = [...hard, ...soft].slice(0, 2);
 
-  const renderLane = (title: string, points: readonly NetworkKeypoint[], empty: string) => {
+  const renderLane = (title: string, points: readonly PreviewPoint[]) => {
+    if (!points.length) return null;
     const lead = points.filter(p => visible.includes(p));
     const rest = points.filter(p => !visible.includes(p));
-    if (!expanded && points.length > 0 && lead.length === 0) return null;
+    if (!expanded && !lead.length) return null;
     return (
       <div className="mn-lane">
         <h3>{title}</h3>
         <ul className="mn-keypoint-list">
-          {lead.map(point => <KeypointRow key={`${point.factRef?.id ?? point.text}:${point.topic}`} point={point} handlers={handlers} />)}
-          {!points.length && <li className="mn-empty">{empty}</li>}
+          {lead.map(point => <KeypointRow key={`${point.factRef?.id}:${point.factRef?.rev}:${point.topic}`} point={point} handlers={handlers} />)}
         </ul>
         {rest.length > 0 && (
           <div className="m3e-collapse mn-preview-more" data-open={expanded}>
             <div className="m3e-collapse-inner">
               <ul className="mn-keypoint-list">
-                {rest.map(point => <KeypointRow key={`${point.factRef?.id ?? point.text}:${point.topic}`}
+                {rest.map(point => <KeypointRow key={`${point.factRef?.id}:${point.factRef?.rev}:${point.topic}`}
                   point={point} handlers={handlers} />)}
               </ul>
             </div>
@@ -214,13 +263,20 @@ export function KeypointsPreviewCard({ keypoints, expanded, onExpand, ...handler
     <SurfaceCard as="section" className="mn-preview" aria-labelledby="mn-preview-title">
       <div className="mn-preview-head mn-surface-head">
         <div>
-          <h2 id="mn-preview-title">同伴当前看到的背景</h2>
-          <p className="mn-sub">切换不同场景，看看 AI 本次会参考哪些内容。</p>
+          <h2 id="mn-preview-title">场景预览</h2>
+          <p className="mn-sub">这里显示当前场景会参考的内容。下方可单独管理全部记忆。</p>
         </div>
         <ConnectedGroup role="radiogroup" size="sm" ariaLabel="切换学习场景" value={surface} onChange={setSurface} options={PREVIEW_SURFACES} />
       </div>
 
-      {livePreview?.surface === surface && (
+      {livePreview === undefined && <p role="status" className="mn-sub">正在核对本次会参考的内容…</p>}
+      {livePreview === null && (
+        <div className="mn-surface-meta">
+          <p role="alert" className="mn-error-line">暂时无法核对当前场景会参考的内容。</p>
+          <Button variant="tonal" size="sm" onClick={() => setRetry(n => n + 1)}>重试</Button>
+        </div>
+      )}
+      {livePreview && (
         <div className="mn-surface-matrix">
           <div className="mn-surface-meta">
             <Chip tone="sage">带入 {livePreview.blocks.length} 项背景 · 约 {approximateLength(livePreview)} 字</Chip>
@@ -243,11 +299,13 @@ export function KeypointsPreviewCard({ keypoints, expanded, onExpand, ...handler
         </div>
       )}
 
-      {renderLane('必守规则', hard, '还没有设定固定规则。')}
-      {renderLane('按主题参考', soft, '还没有可参考的线索。')}
-      {keypoints.length > 2 && (
+      {livePreview && !selected.length && !categories.size && <p className="mn-empty">本次没有带入学习背景。</p>}
+      {categories.size > 0 && <p className="mn-sub">{[...categories].join('、')}（仅显示类别）</p>}
+      {renderLane('必守规则', hard)}
+      {renderLane('按主题参考', soft)}
+      {selected.length > 2 && (
         <button type="button" className="mn-collapse-toggle mn-preview-toggle" aria-expanded={expanded} onClick={onExpand}>
-          <span>{expanded ? '收起' : `展开全部 ${keypoints.length} 条`}</span>
+          <span>{expanded ? '收起' : `展开全部 ${selected.length} 条`}</span>
           <span className={`mn-chevron ${expanded ? 'is-open' : ''}`}><Icon name="chevron" /></span>
         </button>
       )}

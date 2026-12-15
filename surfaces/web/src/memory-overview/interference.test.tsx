@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { act } from 'react';
 import { expect, it, vi } from 'vitest';
 import { clickElement, mountComponent } from '../__tests__/dom-harness.ts';
 import { ConceptDetailPanel } from '../knowledge-graph/ConceptDetailPanel.tsx';
@@ -38,6 +39,61 @@ it.each([
       expect(Array.from(tags, tag => [tag.getAttribute('data-interference-kind'), tag.textContent]))
         .toEqual(label ? [[interferenceKind, label]] : []);
     }
+  } finally { await view.unmount(); fetch.mockRestore(); }
+});
+
+it('MAN-418 场景预览逐条核对版本，切换、暂缓和读取失败时隔离全局偏好', async () => {
+  const late = Promise.withResolvers<Response>();
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async path => {
+    const surface = new URL(String(path), location.href).searchParams.get('surface');
+    if (!surface) return new Response(null, { status: 404 });
+    if (surface === 'textbook') return late.promise;
+    const item = (factId: string, rev: number, text: string) => ({ factId, rev, text, sourceLabel: '偏好', surfacesVisible: [surface] });
+    const items = surface === 'today' ? [item('a', 2, '选中正文'), item('b', 1, '失效正文')] : [];
+    const causes = surface === 'faculty_orchestrator' ? ['purpose_denied', 'save_only'] : ['budget'];
+    return Response.json({ surface, totalEstimatedTokens: items.length, blocks: items.length ? [{ id: 'B2', items, renderedText: '预览' }] : [],
+      omissions: causes.map(cause => ({ blockId: 'B2', cause, count: 1, reason: '未选正文' })) });
+  });
+  const panel = (rev: number, heldIds: string[] = []) => {
+    const keypoints = ['a', 'b'].map(id => ({ factRef: { id, rev }, lane: 'hard', topic: 'preference', text: '全局正文' }));
+    const directives = { items: [{ id: 'b', kind: 'preference', text: '全局正文' }] };
+    const fetchJson = async () => normalizeOverview({ memoryNetwork: { heldIds, keypoints, directives } });
+    return <MemoryOverviewPanel fetchJson={fetchJson} initialComparisons={null} />;
+  };
+  const view = await mountComponent(panel(2));
+  const card = view.container.querySelector('.mn-preview')!;
+  const select = (i: number) => clickElement(card.querySelectorAll('[role=radio]')[i]!);
+  const rows = () => Array.from(card.querySelectorAll('.mn-keypoint-text'), el => el.textContent);
+  try {
+    expect(rows()).toEqual([]);
+    await select(4);
+    await clickElement(card.querySelector('.mn-collapse-toggle')!);
+    expect(card.querySelectorAll('.mn-omission-ledger li')).toHaveLength(2);
+    expect(card.textContent).not.toMatch(/全局正文|未选正文/);
+    await select(2);
+    await select(3);
+    await act(async () => late.resolve(Response.json({ surface: 'textbook', blocks: [], omissions: [], totalEstimatedTokens: 0 })));
+    expect(rows()).toEqual(['选中正文']);
+    await view.rerender(panel(2, ['a']));
+    expect(rows()).toEqual([]);
+    await view.rerender(panel(2, ['b']));
+    expect(rows()).toEqual(['选中正文']);
+    await view.rerender(panel(3, ['b']));
+    expect(card.textContent).toContain('我的偏好');
+    expect(rows()).toEqual([]);
+    fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await select(1);
+    expect(card.querySelector('[role=alert]')).toBeTruthy();
+    expect(view.container.querySelector('.mn-directive')?.textContent).toContain('全局正文');
+    const retry = () => clickElement(card.querySelector('.mn-surface-meta button')!);
+    for (const invalid of [{ totalEstimatedTokens: null }, { blocks: [{ id: 'B2', items: [] }] },
+      { omissions: [{ blockId: 'B2', cause: 'budget', count: -1 }] }]) {
+      fetch.mockResolvedValueOnce(Response.json({ surface: 'classroom', blocks: [], omissions: [], totalEstimatedTokens: 0, ...invalid }));
+      await retry();
+      expect(card.querySelector('[role=alert]')).toBeTruthy();
+    }
+    await retry();
+    expect(card.querySelector('.mn-surface-matrix')).toBeTruthy();
   } finally { await view.unmount(); fetch.mockRestore(); }
 });
 

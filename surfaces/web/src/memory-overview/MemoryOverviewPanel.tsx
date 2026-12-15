@@ -505,7 +505,7 @@ export function MemoryOverviewPanel({
         <>
           <GardeningHealthBar health={gardening} onOpenLog={() => setDrawerOpen(true)} />
           <KeypointsPreviewCard
-            keypoints={network.keypoints} expanded={previewExpanded} onExpand={() => setPreviewExpanded(v => !v)}
+            keypoints={network.keypoints} refreshKey={reloadKey} expanded={previewExpanded} onExpand={() => setPreviewExpanded(v => !v)}
             heldIds={heldIds} sourceLinks={sourceLinks} {...sharedHandlers}
           />
           <div className="mn-lane-tabs">
