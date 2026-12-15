@@ -241,34 +241,47 @@ function recognitionDefinition(card: SessionCard) {
   const example = card.example?.replace(/^[\p{P}\s]+|[\p{P}\s]+$/gu, '') ?? '';
   const sentence = normalizeAnswer(example);
   const head = normalizeAnswer(card.head);
-  const parts = card.gloss.split(/(?:[\r\n—]+|\s+[-–]\s+|：)/u)
+  // 先按原句剔除重复内容，避免分段时漏掉数字开头或跨分隔符的例句。
+  const parts = sentenceSegments(card.gloss, example)
+    .flatMap(({ blank, text }, index, all) => {
+      if (blank) return [];
+      if (index > 0) text = text.replace(/^[\s\p{P}\p{S}]+/u, '');
+      if (index < all.length - 1) text = text.replace(/[\s\p{P}\p{S}]+$/u, '');
+      return text.split(/(?:[\r\n—]+|\s+[-–]\s+|：)/u);
+    })
     .map(part => part.trim())
     .filter(part => part && normalizeAnswer(part) !== sentence);
-  // 双语释义可能直接接英文例句。只隔开英文语句，保留译义内的独立字母和缩写。
-  const hasHan = (text: string) => /\p{Script=Han}/u.test(text);
-  const translations = parts.filter(hasHan).flatMap(part => {
-    if (!/[a-z]|[A-Z]\s+[A-Z]/u.test(part)) return [part];
-    const boundary = /(?<=\p{Script=Han})[\s\p{P}\p{S}]*(?=\p{Script=Latin})|(?<=\p{Script=Latin})[\s\p{P}\p{S}]*(?=\p{Script=Han})/u;
-    return part.split(boundary).filter(hasHan);
-  });
+  const translations = parts.filter(part => /\p{Script=Han}/u.test(part)).map(translationClue);
   if (translations.length) return maskRecognitionGloss({ ...card, gloss: translations.join('\n') });
   // 词性标签可能单独占一行。去掉例句和答案后，继续找第一段能独立出题的释义。
   for (const part of parts) {
     if (normalizeAnswer(part) === head) continue;
-    const gloss = example
-      ? sentenceSegments(part, example).filter(s => !s.blank).map(s => s.text).join('').trim()
-      : part;
-    const masked = maskRecognitionGloss({ ...card, gloss });
-    const words = masked.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-    if (words.some(word => !partOfSpeechLabels.has(word))) return masked;
+    const masked = maskRecognitionGloss({ ...card, gloss: part });
+    if (hasDefinition(masked)) return masked;
   }
   return '';
+}
+
+// 未单列的英语例句按连续语段判断，译义中的单个术语、数字和分开的字母保留原样。
+function translationClue(part: string) {
+  return part.replace(/[^\p{Script=Han}]+/gu, run => {
+    const words = run.match(/\p{Script=Latin}+/gu) ?? [];
+    return words.length > 1 && words.some(word => word.length > 1) ? ' ' : run;
+  }).trim();
+}
+
+function hasDefinition(masked: string) {
+  // 括注里的其他词性、时态和变形不能把词性行变成可用的释义。
+  const main = masked.replace(/\([^()]*\)|\[[^\[\]]*\]|（[^（）]*）/gu, ' ');
+  const words = main.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  return words.some(word => !partOfSpeechLabels.has(word) && !['and', 'or', 'also'].includes(word));
 }
 
 const partOfSpeechLabels = new Set([
   'n', 'noun', 'v', 'vi', 'vt', 'verb', 'transitive', 'intransitive', 'aux', 'auxiliary', 'modal',
   'adj', 'adjective', 'adv', 'adverb', 'prep', 'preposition', 'pron', 'pronoun', 'det', 'determiner',
   'conj', 'conjunction', 'interj', 'interjection', 'num', 'numeral', 'pl', 'plural', 'singular',
+  'phr', 'phrase', 'phrasal', 'idiom', 'abbr', 'abbreviation',
 ]);
 
 // 识别题的释义遮住常见词形。填空只接受题目明确指定的完整目标。
