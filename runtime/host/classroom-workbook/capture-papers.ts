@@ -3,6 +3,7 @@ import { rasterizeIntakePdf } from '@mangekyo/executor-document-extraction/local
 import { paperFirstPass, resolvePaperCrop } from '@mangekyo/executor-document-extraction/paper-extraction';
 import { readPdfCrop } from '@mangekyo/executor-document-extraction/pdf-return-extractor-export';
 import * as k from '@mangekyo/kernel/host-api';
+import { classroomType } from '@mangekyo/module-activity/views/classroom-values';
 import { activityEvidenceEventRef } from '@mangekyo/module-activity/views/evidence';
 import {
   issuedPosttestPaper, posttestIssuanceType, retentionPaperType, retentionTeachingPurpose,
@@ -39,7 +40,7 @@ import {
   posttestAttemptFor, readPosttestIssuance, retentionPurpose, selectedWorkbookRead, studioWorkbookEvidence,
 } from '../knowledge/posttest-reads.ts';
 import { openClassrooms } from './classroom.ts';
-import { commitPdfPaperPage, type PdfPageCommit } from './pdf-roundtrip.ts';
+import { commitPdfPaperPage, readPdfSource, type PdfPageCommit } from './pdf-roundtrip.ts';
 import { externalScope, openFact, sendPrivateBinary } from './shared.ts';
 
 const printKinds = new Map<string, 'workbook' | 'posttest' | 'question' | 'textbook'>([
@@ -63,6 +64,7 @@ export function openCapturePapers(
   }
   const bindRead = (tx: k.ReadTransaction, use: string, base: k.ReadContext, check?: k.ExternalSourceCheck) =>
     paperOps.bindPaperCommandRead(base, {
+      readPdfSource: (id, options) => readPdfSource(tx, base, id, options),
       readExtraction: async ({ learner, source, extraction }, mode) => {
         const row =
           learner === tx.learner
@@ -90,8 +92,11 @@ export function openCapturePapers(
   const learnerRead = (tx: k.ReadTransaction, check?: k.ExternalSourceCheck) => bindRead(tx, 'storage', hc.storageRead(tx), check);
   const snapshot = <T>(run: (tx: k.ReadTransaction, read: k.ReadContext) => Promise<T>) =>
     externalScope(db, { readOnly: true }).read((tx, check) => run(tx, learnerRead(tx, check)));
-  async function admitSource(tx: k.ReadTransaction, read: k.ReadContext, { source }: paperOps.PaperIssuance, pinned?: k.FactSnapshot) {
-    const fact = pinned ?? await read.fact(source.id, { mode: 'pinned', rev: source.rev });
+  async function admitSource(
+    tx: k.ReadTransaction, read: k.ReadContext, { source, layout }: paperOps.PaperIssuance, pinned?: k.FactSnapshot,
+  ) {
+    const options = { mode: 'pinned', rev: source.rev } as const;
+    const fact = pinned ?? await (layout.pdf ? readPdfSource(tx, read, source.id, options) : read.fact(source.id, options));
     if (fact.type === retentionPaperType) throw new hc.RequestError(404, '后测卷尚无可用的发放题项。');
     if (fact.type === posttestIssuanceType) {
       const { issuance, fact: released } = await readPosttestIssuance(tx, read, source.id);
@@ -114,7 +119,7 @@ export function openCapturePapers(
   async function printedBasis(tx: k.ReadTransaction, read: k.ReadContext, issuanceId: k.FactId, page: number) {
     const issued = await read.fact(issuanceId, { mode: 'following' });
     const { source, printed } = await openIssued(tx, read, issuanceId, issued);
-    const current = await read.fact(source.ref.id, { mode: 'following' });
+    const current = await readPdfSource(tx, read, source.ref.id, { mode: 'following' });
     if (!printed.pages.some(p => p.number === page)) throw stale();
     return {
       allowed: printed.questionAnchors.filter(q => q.pages.includes(page)).map(q => q.number),
@@ -125,6 +130,7 @@ export function openCapturePapers(
   const paperRequest = <T>(work: () => Promise<T>, background = false) =>
     work().catch(error => {
       if (error instanceof k.LifecycleError) throw error;
+      if (k.isExternalSourceUnconfirmed(error)) throw new hc.RequestError(503, '暂时无法核对纸面依据，请稍后重试。');
       if (error instanceof paperOps.PaperExtractionError)
         throw new hc.RequestError(error.reason === 'missing-pin' ? 422 : 409, error.message);
       if (k.isFactUnavailable(error)) throw new hc.RequestError(404, '找不到当前可读取的纸面依据。');
@@ -214,9 +220,9 @@ export function openCapturePapers(
       if (options.source || options.issuances?.length) {
         await scope.read(async (tx, check) => {
           const read = learnerRead(tx, check);
-          const sources = options.source ? [await read.fact(options.source, { mode: 'following' })] : [];
+          const sources = options.source ? [await readPdfSource(tx, read, options.source, { mode: 'following' })] : [];
           for (const id of options.issuances ?? []) sources.push((await readIssuance(tx, read, id)).source);
-          for (const fact of sources) if (fact.type === 'activity.classroom') await classroomSnapshot(tx, fact.ref.id, check);
+          for (const fact of sources) if (fact.type === classroomType) await classroomSnapshot(tx, fact.ref.id, check);
         });
       }
       return host.lockedCommand(

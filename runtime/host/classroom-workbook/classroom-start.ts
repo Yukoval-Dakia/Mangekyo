@@ -12,6 +12,12 @@ const conflict = (message: string) => new hc.RequestError(409, message);
 type Start = ReturnType<typeof cls.classroomStart> & { conceptId?: string };
 type Route = ReturnType<typeof cls.classroomRoute>;
 
+export async function assertCurrentLessonSource(tx: k.ReadTransaction, currentObject: Start['currentObject']) {
+  if (!currentObject) return;
+  const latest = await hc.teachingRead(tx).fact(k.factId(currentObject.id), { mode: 'following' });
+  if (latest.ref.rev !== currentObject.rev) throw unavailable();
+}
+
 async function classroomStartRoute(tx: k.ReadTransaction, route: Route, currentObject: Start['currentObject'], settings: hc.Settings) {
   const account = hc.providerAccount(settings);
   const confirmed = account && route?.accountRevision === account.accountRevision;
@@ -26,8 +32,7 @@ async function classroomStartRoute(tx: k.ReadTransaction, route: Route, currentO
   };
   if (!currentObject) return { revision, extra };
   if (!recipient || !confirmed) throw new hc.RequestError(403, '请确认模型账户与工作区教学授权。');
-  const latest = await hc.teachingRead(tx).fact(k.factId(currentObject.id), { mode: 'following' });
-  if (latest.ref.rev !== currentObject.rev) throw unavailable();
+  await assertCurrentLessonSource(tx, currentObject);
   const maySend = hc.externalSourceRecipient(recipient);
   const source = await readCurrentLearningObject(tx, currentObject, maySend);
   if (!source?.view.content.trim()) throw unavailable();

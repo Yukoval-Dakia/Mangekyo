@@ -1,5 +1,5 @@
 import {
-  derivationId, factId, FactNotFoundError, type DerivationId, type DerivationSnapshot, type FactId, type FactSnapshot,
+  derivationId, factId, FactNotFoundError, type DerivationId, type DerivationSnapshot, type FactId, type FactReadOptions, type FactSnapshot,
   type LearnerId, type ReadContext,
 } from '@mangekyo/kernel';
 import { assetType, checkQuestionTeachingSources, checkTextbookBasis, parseTextbookPage, questionAsset, questionPrompt, textbookPageType,
@@ -67,11 +67,23 @@ export type PaperExtractionReader = (request: ExtractionRequest, mode: 'current'
 const paperExtraction = Symbol.for('@mangekyo/module-capture/paper.extraction-reader');
 const classroomPrint = Symbol.for('@mangekyo/module-capture/paper.classroom-print');
 type PaperClassroomReader = (id: FactId) => Promise<{ readonly rev: number; readonly title: string; readonly pieces: readonly PdfPrintPiece[] }>;
-type BoundPaperRead = ReadContext & { readonly [paperExtraction]?: PaperExtractionReader; readonly [classroomPrint]?: PaperClassroomReader };
+const pdfSource = Symbol.for('@mangekyo/module-capture/paper.pdf-source');
+type BoundPaperRead = ReadContext & {
+  readonly [paperExtraction]?: PaperExtractionReader;
+  readonly [classroomPrint]?: PaperClassroomReader;
+  readonly [pdfSource]?: (id: FactId, options: FactReadOptions) => Promise<FactSnapshot>;
+};
+
+function issueSource(read: BoundPaperRead, issue: PaperIssuance, mode: 'following' | 'pinned') {
+  const { id, rev } = issue.source;
+  const options: FactReadOptions = mode === 'following' ? { mode } : { mode, rev };
+  return issue.layout.pdf && read[pdfSource] ? read[pdfSource](id, options) : read.fact(id, options);
+}
 
 export function bindPaperCommandRead(
   base: ReadContext,
-  { readExtraction, readQuestionSlot, readClassroom }: {
+  { readExtraction, readQuestionSlot, readClassroom, readPdfSource }: {
+    readonly readPdfSource?: BoundPaperRead[typeof pdfSource];
     readonly readExtraction?: PaperExtractionReader;
     readonly readQuestionSlot?: ReadContext['slot'];
     readonly readClassroom?: PaperClassroomReader;
@@ -82,6 +94,7 @@ export function bindPaperCommandRead(
     slot: (ref, options) => (readQuestionSlot && ref.type === questionVerificationType && options.mode === 'following'
       ? readQuestionSlot(ref, options) : base.slot(ref, options)),
     ...(readExtraction ? { [paperExtraction]: readExtraction } : {}),
+    ...(readPdfSource ? { [pdfSource]: readPdfSource } : {}),
     ...(readClassroom ? { [classroomPrint]: readClassroom } : {}),
   };
   return read;
@@ -390,10 +403,11 @@ async function projectPaper(
   read: ReadContext, issuance: StoredIssuance, mode: 'current' | 'pinned', choosingEdition: boolean,
   readExtraction = (read as BoundPaperRead)[paperExtraction], pinned?: FactSnapshot,
 ) {
-  const fact = pinned ?? await read.fact(issuance.source.id, { mode: 'pinned', rev: issuance.source.rev });
+  const fact = pinned ?? await issueSource(read, issuance, 'pinned');
   if (fact.accessEpoch !== issuance.epoch || fact.ref.id !== issuance.source.id || fact.ref.rev !== issuance.source.rev) {
     throw new Error('原件发放版本或用途已变更。');
   }
+  if (issuance.classroomPrintHash && fact.type !== 'activity.classroom') throw new AnchoredPdfError('课堂来源已变化。');
   let data = issuance;
   const classroom = issuance.layout.pdf && fact.type === 'activity.classroom'
     ? await classroomParts(read, fact, issuance, choosingEdition) : undefined;
@@ -442,7 +456,7 @@ async function storedPaperIssuance(read: ReadContext, id: ReturnType<typeof fact
 
 export async function readIssuedPaperBasis(read: ReadContext, id: FactId, stored?: FactSnapshot) {
   const issue = await checkedPaperIssuance(stored ?? await read.fact(id, { mode: 'following' }), id);
-  const source = await read.fact(issue.source.id, { mode: 'pinned', rev: issue.source.rev });
+  const source = await issueSource(read, issue, 'pinned');
   const print = async (reader?: PaperExtractionReader) => (await projectPaper(read, issue, 'pinned', false, reader, source)).printed;
   return { issue, source, print };
 }
@@ -458,7 +472,7 @@ export async function projectNewPaper(read: ReadContext, issuance: PaperIssuance
 export async function resolvePaperIssue(read: ReadContext, data: PaperIssuance, readExtraction?: PaperExtractionReader) {
   const project = (target: StoredIssuance, mode: 'current' | 'pinned', choosing: boolean) => projectPaper(read, target, mode, choosing, readExtraction);
   const assertCurrent = async () => {
-    const current = await read.fact(data.source.id, { mode: 'following' });
+    const current = await issueSource(read, data, 'following');
     if (current.ref.rev !== data.source.rev || current.accessEpoch !== data.epoch) throw new Error('原件发放版本或用途已变更。');
   };
   if (data.layout.pdf) {

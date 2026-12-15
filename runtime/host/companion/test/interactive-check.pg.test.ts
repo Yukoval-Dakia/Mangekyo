@@ -1,3 +1,4 @@
+import { openCapturePapers } from '../../classroom-workbook/capture-papers.ts';
 import { openClassrooms } from '../../classroom-workbook/classroom.ts';
 import { expect, vi } from 'vitest';
 import { acknowledgeStartedWork, relayPending, type WorkDeliveryLane } from '../../../../kernel/src/work/index.ts';
@@ -13,7 +14,7 @@ import { testDatabaseUrl } from '../../../../kernel/test/learner-database.ts';
 import { listenForSessionEvents, prepareSessionEvents } from '../stream.ts';
 import { teach } from '../teach.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
-import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
+import { jsonBody, startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 import { mutateFactAccess, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from './modules.ts';
 import { validateJsonSchemaArgs } from '@mangekyo/contracts/agent-harness';
@@ -761,4 +762,38 @@ studioPgTest('MAN-424 同一原件与学法在直开、后台交付和撤权后�
   await mutateFactAccess(db, id, { purpose: ['storage'], bumpEpoch: true });
   await expect(rooms.get(room.id)).rejects.toMatchObject({ status: 404 });
   jobs.stop();
+});
+
+studioPgTest('MAN-474 教学课堂手写卷冻结已学块，教材换版后拒绝发行和复读', async db => {
+  await using interaction = await openInteraction(db, () => JSON.stringify({ blocks: [
+    { id: 'shown', kind: 'explanation', title: '面积', markdown: '长乘宽' },
+    { id: 'later', kind: 'question', title: '随堂题', snapshot: { kind: 'short-answer', prompt: '长三宽二呢？' } },
+  ] }), true);
+  const [content, capture] = await loadStudioTestModules('content', 'capture');
+  const { send } = studioTestCommands(db, [content], 'man474', 'teaching');
+  const id = stableId('man474-page'), hooks = createStudioCommandHooks();
+  await send('content.createTextbookPage', 'page', {
+    id, clientEditSeq: 0, purpose: ['storage', 'teaching'],
+    page: { title: '面积', blocks: [{ id: 'b', parentId: null, body: { kind: 'text', text: '长乘宽' } }] },
+  });
+  const room = await openClassrooms(db, interaction.activity, hooks).prep({
+    requestId: 'man474-prep', topic: '面积', currentObject: { id, kind: 'page', rev: 1 }, route: interaction.route,
+  });
+  if (room.mode !== 'ready') throw new Error();
+  const capturePapers = openCapturePapers(db, capture, interaction.activity, hooks);
+  const { origin, close } = await startStudioHttp(db, { capturePapers });
+  const download = (data: object) => fetch(origin + '/api/papers/export-pdf', { method: 'POST', ...jsonBody(data) });
+  try {
+    const direct = { classroomId: room.classroom.id };
+    const pdf = await download(direct);
+    expect(pdf.headers.get('content-type')).toBe('application/pdf');
+    const { issuanceId } = (await capturePapers.list()).issued[0]!;
+    const { printed } = await capturePapers.pdfBasis(issuanceId);
+    expect(printed.questionAnchors.map(q => q.itemId)).toEqual(['shown']);
+    expect(await (await download({ issuanceId })).bytes()).toEqual(await pdf.bytes());
+    await send('content.reviseTextbookPage', 'edit', {
+      id, expectedRev: 1, clientEditSeq: 1, edits: [{ kind: 'rewrite', blockId: 'b', body: { kind: 'text', text: '新版' } }],
+    });
+    for (const source of [direct, { issuanceId }]) expect((await download(source)).status).toBe(404);
+  } finally { await close(); }
 });
