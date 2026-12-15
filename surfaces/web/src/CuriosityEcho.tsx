@@ -35,12 +35,14 @@ function reviewDraft(content: string): Draft {
 const fits = ({ question, notes }: Draft) => question.length > 0 && question.length <= questionLimit &&
   notes.length <= notesLimit && question.isWellFormed() && notes.isWellFormed();
 
-export function SaveCuriosity({ text, subject = '选段' }: { text: string; subject?: '选段' | '我的提问' }) {
+type SaveProps = { text: string; subject?: '选段' | '我的提问'; onReviewChange?: (open: boolean) => void };
+
+export function SaveCuriosity({ text, ...options }: SaveProps) {
   const content = text.trim().replace(/\r\n?/g, '\n');
-  return content ? <SaveQuestion key={content} content={content} subject={subject} /> : null;
+  return content ? <SaveQuestion key={content} text={content} {...options} /> : null;
 }
 
-function SaveQuestion({ content, subject }: { content: string; subject: string }) {
+function SaveQuestion({ text: content, subject = '选段', onReviewChange }: SaveProps) {
   const [state, setState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [draft, setDraft] = useState<Draft>();
   const parts = splitQuestion(content);
@@ -48,41 +50,42 @@ function SaveQuestion({ content, subject }: { content: string; subject: string }
   const saving = state === 'saving';
   const success = needsReview ? '已收藏核对后的内容' : `${subject}已放进好奇心抽屉`;
   const ready = draft && { question: draft.question.trim(), notes: draft.notes.trim() };
-  const cancel = () => {
+  function finish(state: 'idle' | 'saved') {
+    setState(state);
     setDraft(undefined);
-    setState('idle');
-  };
+    if (draft) onReviewChange?.(false);
+  }
   async function save({ question, notes }: Draft) {
     setState('saving');
     try {
       await api(questions, {
         method: 'POST', body: { action: 'add', question, ...(notes && { notes }), purpose: 'curiosity' },
       });
-      setDraft(undefined);
-      setState('saved');
+      finish('saved');
     } catch { setState('error'); }
   }
   function start() {
-    if (needsReview) setDraft(reviewDraft(content));
-    else void save(parts);
+    if (!needsReview) return void save(parts);
+    onReviewChange?.(true);
+    setDraft(reviewDraft(content));
   }
   return <>
     <Button type="button" variant="text" size="sm" disabled={state === 'saved' || saving || !!draft} onClick={start}>
       {state === 'saved' ? success : state === 'error' && !draft ? '没能收好，再试一次' : `把${subject}放进好奇心抽屉`}
     </Button>
     {draft && ready && <div onKeyDown={e => e.stopPropagation()} onMouseDown={e => e.stopPropagation()}>
-      <DialogHost open onClose={cancel} dismissible={!saving} className="curiosity-review" title="核对要收藏的内容"
+      <DialogHost open onClose={() => finish('idle')} dismissible={!saving} className="curiosity-review" title="核对要收藏的内容"
         footer={<>
           {!fits(ready) && <p role="status">请填写问题，并将两栏都调整到容量以内。</p>}
           {state === 'error' && <p role="alert">保存失败，修改仍在这里。请重试。</p>}
           <div className="dialog-actions">
-            <Button type="button" variant="text" disabled={saving} onClick={cancel}>取消</Button>
+            <Button type="button" variant="text" disabled={saving} onClick={() => finish('idle')}>取消</Button>
             <Button type="button" disabled={saving || !fits(ready)} onClick={() => void save(ready)}>
               {saving ? '正在保存…' : '确认保存'}
             </Button>
           </div>
         </>}>
-        <p>原文太长，请选留要收藏的内容。每栏首尾空白会去掉，部分表情占两格。原文不变。</p>
+        <p>两栏无法直接放下原文，请选留要收藏的内容。每栏首尾空白会去掉，部分表情占两格。原文不变。</p>
         <label className="field">问题 · {ready.question.length} / {questionLimit}
           <textarea rows={3} value={draft.question} disabled={saving}
             aria-invalid={!ready.question || ready.question.length > questionLimit}

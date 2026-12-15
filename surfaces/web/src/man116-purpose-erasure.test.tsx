@@ -571,8 +571,8 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
   it('MAN-493 超限核对两栏，取消不写，失败保留末行，边界内直接收藏', async () => {
     const notes = '记录\n'.repeat(399) + '甲😀';
     const question = '问'.repeat(238) + '😀';
-    const long = <SaveCuriosity text={notes + '乙\n' + question} />;
-    await using view = scoped(await mountComponent(long));
+    const review = vi.fn();
+    await using view = scoped(await mountComponent(<SaveCuriosity text={notes + '乙\n' + question} onReviewChange={review} />));
     const open = () => clickElement(view.container.querySelector('button')!);
     const confirm = () => view.container.querySelector<HTMLButtonElement>('footer .m3-btn--filled')!;
     const fields = () => [...view.container.querySelectorAll('textarea')];
@@ -594,6 +594,7 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     expect(fields()).toHaveLength(0);
     const expected = { action: 'add', question, notes, purpose: 'curiosity' };
     expect(posted()).toEqual([expected, expected]);
+    expect(review.mock.calls).toEqual([[true], [false], [true], [false]]);
     await view.rerender(<SaveCuriosity text={question + notes} />);
     await open();
     expect(posted().at(-1)).toEqual(expected);
