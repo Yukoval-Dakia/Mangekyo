@@ -1,7 +1,7 @@
 import { latestKey, subscribeDeletionWatermark, validWatermark } from './deletion-watermark';
 
 export type NoteDraft = { title: string; markdown: string; sourceId: string; base: number };
-export type NoteDrafts = { active: NoteDraft | null; kept: readonly NoteDraft[] };
+export type NoteDrafts = { active: NoteDraft | null; kept: readonly NoteDraft[]; createRequest?: string };
 
 export function sameContent(a: NoteDraft, b: NoteDraft) {
   return a.title === b.title && a.markdown === b.markdown && a.sourceId === b.sourceId;
@@ -79,7 +79,10 @@ export function openNoteDrafts(key: string) {
       }
       if ((value.active === null || isDraft(value.active)) && Array.isArray(value.kept) && value.kept.every(isDraft)) {
         previous = raw;
-        return { active: value.active, kept: value.kept };
+        const drafts = { active: value.active, kept: value.kept };
+        const id = value.createRequest;
+        return typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)
+          ? { ...drafts, createRequest: id } : drafts;
       }
     } catch { /* Leave unreadable drafts untouched. */ }
     return empty;
@@ -89,10 +92,10 @@ export function openNoteDrafts(key: string) {
     return validWatermark(watermark) && watermark === generation();
   }
 
-  function write({ active, kept }: NoteDrafts) {
+  function write({ active, kept, createRequest }: NoteDrafts) {
     try {
       if (!current() || previous === undefined || sessionStorage.getItem(key) !== previous) return false;
-      const next = active || kept.length ? JSON.stringify({ active, kept, watermark }) : null;
+      const next = active || kept.length ? JSON.stringify({ active, kept, watermark, createRequest }) : null;
       if (next === null) sessionStorage.removeItem(key);
       else sessionStorage.setItem(key, next);
       if (sessionStorage.getItem(key) !== next) return false;

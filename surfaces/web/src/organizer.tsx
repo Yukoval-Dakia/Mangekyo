@@ -95,8 +95,8 @@ function NoteEditor({
   const [error, setError] = useState('');
   const [previewError, setPreviewError] = useState('');
   function report(reason: string) {
-    setError(reason);
     if (preview) setPreviewError(reason);
+    else setError(reason);
   }
   const pending = useRef<{ payload: string; request: string } | null>(null);
   const writing = useRef(false);
@@ -121,6 +121,7 @@ function NoteEditor({
     const next = { ...draft, ...patch };
     setActive(next);
     if (!storage.write({ active: next, kept })) setError('暂时无法在本标签页保留草稿，请先不要离开。');
+    else if (next.base === saved.base) setError('');
   }
 
   function recover(item: NoteDraft) {
@@ -146,8 +147,9 @@ function NoteEditor({
     }
     if (version && (version !== preview || note?.rev !== expectedRev)) return;
     const copies = version && dirty ? keepDraft(kept, draft) : kept;
-    if (version && dirty && !storage.write({ active: null, kept: copies })) {
-      report('无法在本标签页保留草稿，已停止恢复。请取消后继续编辑。');
+    // Even an edit reverted to the saved text must not resurface after a restore.
+    if (version && (active || storage.initial.active) && !storage.write({ active: null, kept: copies })) {
+      report('无法安全更新本标签页的草稿，已停止恢复。请取消后继续编辑。');
       return;
     }
     const completion = Promise.withResolvers<void>();
@@ -161,7 +163,12 @@ function NoteEditor({
       const fields = version ? { restoreRev: version.rev } : { title, markdown, materialId: sourceId || null };
       const payload = note ? { id: note.id, expectedRev, ...fields } : fields;
       const data = JSON.stringify(payload);
-      if (pending.current?.payload !== data) pending.current = { payload: data, request: requestId() };
+      if (pending.current?.payload !== data) {
+        const prior = !note && active === storage.initial.active ? storage.initial.createRequest : undefined;
+        pending.current = { payload: data, request: prior ?? requestId() };
+      }
+      // If cleanup fails, reopening this exact new draft can retry the same creation.
+      if (!note) storage.write({ active: draft, kept, createRequest: pending.current.request });
       const result = await api<SaveResult>('/organizer/notes', {
         method: 'POST', body: { ...payload, requestId: pending.current.request },
       });
@@ -170,7 +177,7 @@ function NoteEditor({
         return;
       }
       if (!result.id || result.rev !== expectedRev + 1 || (note && result.id !== note.id)) throw new Error();
-      const cleaned = Boolean(version && dirty) || storage.write({ active: null, kept: copies });
+      const cleaned = Boolean(version) || storage.write({ active: null, kept: copies });
       onSaved(!note && mounted.current ? result.id : null, cleaned);
       if (!mounted.current) return;
       pending.current = null;
@@ -187,12 +194,16 @@ function NoteEditor({
         report('删除记录已变化或无法核实，请刷新核对保存结果。');
         return;
       }
-      if (version && dirty && !storage.write({ active: draft, kept })) setKept(copies);
+      // The editor still owns the active draft. If rollback fails, the protected
+      // copy remains in storage for reopening, not a second item in this editor.
+      if (version && dirty) storage.write({ active: draft, kept });
       if (err instanceof ApiError && err.status === 409) {
         setPreview(null);
+        setError(problemText(err));
         onReload();
+      } else {
+        report(problemText(err));
       }
-      report(problemText(err));
     } finally {
       writes.delete(draftKey);
       completion.resolve();
@@ -329,6 +340,9 @@ function NoteEditor({
         >
           原笔记已有更新。你的草稿仍在下面，请在历史记录里核对新内容。
         </Banner>
+      )}
+      {!note && active === storage.initial.active && storage.initial.createRequest && (
+        <Banner tone="sage">这份草稿已尝试创建笔记，请先核对列表。原样重试会沿用上一次请求。</Banner>
       )}
       <form className="organizer-editor-form" onSubmit={submit}>
         <label className="field">
