@@ -36,16 +36,16 @@ const normalize = (text: string) => text.replace(INLINE_CITE_ID_PATTERN, '').rep
 function claimsPracticeDelivery(sentence: string) {
   const text = normalize(sentence).normalize('NFKC').replace(/\s+/gu, '');
   const practice = /题|练习|复测|测验|训练|复习|变式|再练|换参|(?:自己|独立)(?:来)?(?:做|练|试)/u.test(text);
-  const later = /明[天日早晚]|后天|次日|隔天|下(?:周|星期|次|节课)|[0-9一二三四五六七八九十]+[月日号]|周[一二三四五六日天]/u.test(text);
+  const later = /明[天日早晚]|后天|次日|隔天|课后|后续|下(?:周|星期|次|节课)|[0-9一二三四五六七八九十]+[月日号]|周[一二三四五六日天]/u.test(text);
   if (!practice && !(later && /预约|约好|安排好|排好|排入/u.test(text))) return false;
-  const booked = /(?:已(?:经)?|给你|帮你|为你|我会)(?:帮你|给你|为你)?(?:排[到入进好]|预约|约[在到好]|加入计划)|(?:约好|安排好|排好)了|(?:预约|安排|排期)(?:成功|完成)/u;
-  const assigned = /(?:已(?:经)?(?:帮你|给你|为你)?|我会|给你|帮你|为你)安排/u;
+  const booked = /(?:已(?:经)?|给你|帮你|为你|我会)(?:帮你|给你|为你)?(?:排[到入进好]|预约|约[在到好]|加入计划)|约好了|(?<!安)排好了|(?:预约|排期)(?:成功|完成)/u;
+  const assigned = /(?:已(?:经)?(?:帮你|给你|为你)?|我会|给你|帮你|为你)安排|安排(?:好了|成功|完成)/u;
   const delivery = /(?:给你|帮你|为你|我(?!们)|系统|讲师|自动|到时).{0,12}(?:出|换|发|送|布置|推送|准备|提供|留|一道|一[组套题份]|复测)|(?:出|推|发|送)给你|(?:会|将)收到/u;
   return text.split(/[,;:]/u).some(clause => {
     if (/没有|并未|尚未|无法|不能|不会|不曾|还没|不支持|不自动|未安排|未预约/u.test(clause)) return false;
     if (booked.test(clause)) return true;
-    if (assigned.test(clause) && (later || /练习|复测|测验|为你|给你|帮你/u.test(clause))) return true;
-    return practice && later && delivery.test(clause);
+    // “安排一道练习”也可以是当场出题，只有未来交付或明确预约才需要计划回执。
+    return later && (assigned.test(clause) || (practice && delivery.test(clause)));
   });
 }
 
