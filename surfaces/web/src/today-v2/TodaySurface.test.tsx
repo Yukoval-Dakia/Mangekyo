@@ -535,7 +535,7 @@ it('MAN-389/390 静音选段、行内保存与离线重放使用相同笔记请�
   state.transport.mockResolvedValue(initial);
   const play = vi.spyOn(cloudAudioPlayer, 'play').mockResolvedValue({ ok: true, fromCache: true });
   const stop = vi.spyOn(cloudAudioPlayer, 'stop');
-  const renderAudio = (key: string) => <TodayCommuteAudio key={key} timeZone="UTC" generation="2" offline={false} onCompanionHandoff={vi.fn()} />;
+  const renderAudio = (key: string, disconnected = false) => <TodayCommuteAudio key={key} timeZone="UTC" generation="2" offline={disconnected} onCompanionHandoff={vi.fn()} />;
   const view = await mountComponent(renderAudio('initial'));
   const offline = () => persistCommuteBookmark(segments[2]!, request, true);
   try {
@@ -578,8 +578,16 @@ it('MAN-389/390 静音选段、行内保存与离线重放使用相同笔记请�
     expect(await synchronizeQueue()).toMatchObject({ sent: 0 });
     status = 200;
     await act(async () => { expect(await synchronizeQueue()).toMatchObject({ sent: 1 }); });
-    await offline();
+    await view.rerender(renderAudio('initial', true));
+    await act(async () => {
+      await clickElement(button);
+      await vi.waitFor(async () => expect(await readOutboxSummary()).toMatchObject({ total: 1 }));
+    });
+    expect(link()).toBeNull();
+    await view.rerender(renderAudio('initial'));
     await act(async () => { expect(await synchronizeQueue()).toMatchObject({ sent: 1 }); });
+    expect(await readOutboxSummary()).toMatchObject({ total: 0 });
+    expect(link()?.getAttribute('href')).toBe('/notes');
     expect(saves).toEqual(Array(5).fill(request));
     const chip = () => view.container.querySelector('.tv2-commute-remove');
     const cached = () => readGuardedValue<CommuteBookmark[]>(commuteBookmarksKey('UTC', '2'), '2');

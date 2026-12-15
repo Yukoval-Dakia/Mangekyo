@@ -182,8 +182,9 @@ async function changeBookmarks(timeZone: string, deletionWatermark: string, chan
       kind: 'replayed', commandKind: 'commute-bookmark', queueId: bookmarkQueueId(expired), timeZone, result: 'expired',
     } satisfies OutboxReplayEvent);
   } else if (change.kind === 'settle' && dequeued) {
-    notifyQueueChanged(changed ? {
-      kind: 'replayed', commandKind: change.row.kind, queueId: change.row.id, result: change.result,
+    // 再次离线保存已存段落时，标记不会降级为待同步，但排队提示仍需收到本次出队结果。
+    notifyQueueChanged(observedDeletionWatermark() === deletionWatermark ? {
+      kind: 'replayed', commandKind: change.row.kind, queueId: change.row.id, timeZone, result: change.result,
     } satisfies OutboxReplayEvent : null);
   } else if (changed || enqueue) notifyQueueChanged();
   return changed;

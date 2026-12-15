@@ -250,10 +250,14 @@ export function TodayCommuteAudio({
       const event = detail as OutboxReplayEvent | null;
       if (event?.commandKind !== 'commute-bookmark' || (event.timeZone && event.timeZone !== timeZone)) return;
       if (event.result === 'expired') return invalidate([event.queueId]);
-      if (!liveRef.current.bookmarks.some(b => b.queueId === event.queueId && b.persisted === 'queued')) return;
-      if (event.result === 'saved') setBookmarkToast({ tone: 'sage', text: '通勤书签已同步。', href: '/notes' });
-      else if (event.result === 'rejected') setBookmarkToast({ tone: 'danger', text: '书签同步失败，请重新打开串讲后再试。' });
-      else setBookmarkToast({ text: '已取消同步这段串讲。' });
+      if (observedDeletionWatermark() !== generation) return;
+      const pending = liveRef.current.bookmarks.some(b => b.queueId === event.queueId && b.persisted === 'queued');
+      setBookmarkToast(prev => {
+        if (prev ? prev.queued !== event.queueId : !pending) return prev;
+        if (event.result === 'saved') return { tone: 'sage', text: '通勤书签已同步。', href: '/notes' };
+        if (event.result === 'rejected') return { tone: 'danger', text: '书签同步失败，请重新打开串讲后再试。' };
+        return { text: '已取消同步这段串讲。' };
+      });
     });
     window.addEventListener('pageshow', refresh);
     window.addEventListener('focus', refresh);
