@@ -19,7 +19,8 @@ export type EffectRequest = Readonly<{
   learner: string; ownerKind: 'derivation' | 'session'; ownerId: string; stepKey: string; label: string;
   // Reclaim by attempt number is only for session endpoints.
   localAttempt?: LocalAttempt;
-  // A work-bound session may only release before dispatch checks. Never infer safety from a missing response.
+  // Atomically stop future sends and certify that this invocation never entered the transport.
+  cancelUnsent?: () => boolean;
   cancellation?: Readonly<{ signal: AbortSignal; safeToRelease: () => boolean }>;
   input: Json; payloadWork?: WorkRef; status?: Readonly<{ expiresAtMs: number; data: JsonObject }>;
 }>;
@@ -278,9 +279,7 @@ export async function runEffect(
   if (reservation.kind !== 'invoke') return reservation;
   let dispatchError: { value: unknown } | undefined;
   let supersededAtDispatch = false;
-  let dispatchAttempted = false;
   const checkDispatch = async (tx: DbTransaction) => {
-    dispatchAttempted = true;
     try {
       if (tx.learner !== learner) throw new Error('Effect dispatch learner mismatch');
       await lockLearner(tx, learner);
@@ -315,11 +314,12 @@ export async function runEffect(
     invoked = { value: canonicalizeJson(await invoke(reservation.providerEffectId, checkDispatch)) };
   } catch (error) {
     // Cancellation may also invalidate authorize(). Release only this attempt, without publishing any result.
-    const unsentWork = ownerKind === 'session' && !budget && !work && basis?.work && !dispatchAttempted;
-    if ((endpoint || unsentWork) && request.cancellation?.signal.aborted && request.cancellation.safeToRelease()) {
+    const unsent = (endpoint || (ownerKind === 'session' && !budget && !work && !!basis?.work))
+      && request.cancelUnsent?.() === true;
+    if (unsent || (endpoint && request.cancellation?.signal.aborted && request.cancellation.safeToRelease())) {
       await db.tx({ learner }, tx => tx.withLearnerWrite(() => tx.query(
         `DELETE FROM effects WHERE ${BY_IDENTITY} AND state='started' AND started_tick=$6 AND provider_effect_id=$7
-          AND result IS NULL AND ${MAY_SETTLE}`, [...identity, reservation.tick, reservation.providerEffectId],
+          AND result IS NULL AND ($8 OR ${MAY_SETTLE})`, [...identity, reservation.tick, reservation.providerEffectId, unsent],
       )));
       throw error;
     }

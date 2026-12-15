@@ -362,20 +362,20 @@ function paperVisionRead<T>(
   };
 }
 
-// 每份发送凭据独立计数。整页一旦通过首次确认，后续细读遇到故障也不能重放整页。
-function paperVisionAttempt(confirm: () => Promise<void>) {
-  const refused = new AbortController();
-  let granted = false;
+// 整页和细读共用凭据时，首次进入传输后即不得因后续失败而释放。
+function paperVisionAttempt(transport: typeof fetch) {
+  let sent = false;
+  const stopped = new AbortController();
+  const send: typeof fetch = (input, init) => {
+    stopped.signal.throwIfAborted();
+    sent = true;
+    return transport(input, init);
+  };
   return {
-    cancellation: { signal: refused.signal, safeToRelease: () => !granted },
-    async beforeSend() {
-      try {
-        await confirm();
-        granted = true;
-      } catch (error) {
-        refused.abort(error);
-        throw error;
-      }
+    send, wasSent: () => sent,
+    cancelUnsent() {
+      stopped.abort();
+      return !sent;
     },
   };
 }
@@ -566,11 +566,11 @@ export function openPaperReturnVision(
       return;
     }
     const identity = { ownerKind: 'session' as const, ownerId: id, stepKey: ref.generation, label: paperVisionDeriver };
-    let dispatch: 'unclaimed' | 'local' | 'sent' = 'unclaimed';
-    const wasSent = () => dispatch === 'sent';
+    const attempt = paperVisionAttempt(fetch);
+    let claimed = false;
     const close = (cancel = false) => (cancel ? k.cancelWork : k.failWork)(db, ref, async (tx, tick) => {
       const receipt = await k.readEffectReceipt(tx, identity);
-      if (dispatch !== 'local' && receipt && receipt.state !== 'done') {
+      if ((!claimed || attempt.wasSent()) && receipt && receipt.state !== 'done') {
         await k.markSlotFailed(tx, paperVisionSlot, id, {
           status: 'unknown', code: 'effect_outcome_unknown', reason: '卷面识别发送结果尚未确定。',
         }, tick);
@@ -608,21 +608,17 @@ export function openPaperReturnVision(
           kind: 'fact', id: f.ref.id, rev: f.ref.rev, accessEpoch: f.accessEpoch, mode: 'following',
         })),
       });
-      const attempt = paperVisionAttempt(verified.confirm);
       const effect = await k.runEffect(db, {
-        ...identity, learner: ref.learner, input: { fingerprint }, cancellation: attempt.cancellation,
+        ...identity, learner: ref.learner, input: { fingerprint }, cancelUnsent: attempt.cancelUnsent,
       }, async (_, checkDispatch) => {
-        dispatch = 'local';
+        claimed = true;
         const bytes = await (options.readPage ?? openIntakeObjects(db).readPage)(id, 1, original);
         const result = await extract({ ...original, bytes }, config, assignment.page, printed.allowed, async tx => {
           await current(tx);
           await checkDispatch(tx);
-        }, attempt.beforeSend, signal, (url, init) => {
-          dispatch = 'sent';
-          return fetch(url, init);
-        });
+        }, verified.confirm, signal, attempt.send);
         // The extractor can return no page even when the network reply was lost.
-        if (!result && wasSent()) throw new Error('卷面识别未收到可验证的结果。');
+        if (!result && attempt.wasSent()) throw new Error('卷面识别未收到可验证的结果。');
         return (result ?? null) as k.Json;
       }, authorize, { manifest, work: { ...workRef, ownerSlot: work } });
       if (effect.kind === 'unknown') {
@@ -903,12 +899,12 @@ async function diagnosePdfReturnPage(
       if (replayOnly && !receipts.some(r => r.stepKey === stepKey)) {
         throw new RequestError(409, '本页还有未完成的识别步骤，请重试。');
       }
-      const attempt = paperVisionAttempt(confirm);
+      const attempt = paperVisionAttempt(boundedVisionFetch);
       const effect = await k.runEffect(
         db,
         {
           learner: host.learner, ownerKind: 'session', ownerId: fact.ref.id, label: pdfVisionLabel, input,
-          stepKey, cancellation: attempt.cancellation,
+          stepKey, cancelUnsent: attempt.cancelUnsent,
         },
         async (_id, checkDispatch) => {
           const output = await readPdfProcessVision(image, {
@@ -919,7 +915,7 @@ async function diagnosePdfReturnPage(
             ...authorizedFetchChannel(host, async tx => {
               await checkDispatch(tx);
               await authorize(tx);
-            }, signal, boundedVisionFetch, attempt.beforeSend),
+            }, signal, attempt.send, confirm),
           });
           if (output.kind === 'empty') return { kind: 'empty' };
           const { output: rows, usage } = output.result;

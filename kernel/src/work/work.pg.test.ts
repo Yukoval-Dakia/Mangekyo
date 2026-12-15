@@ -1,6 +1,6 @@
 import { testDatabaseUrl, withLearnerDatabase } from '../../test/learner-database.ts';
 import { aroundEach, describe, expect, it, vi } from 'vitest';
-import { effectBudgetUsage, EffectBudgetExceeded, EffectIdentityMismatch } from './effects.ts';
+import { effectBudgetUsage, EffectBudgetExceeded, EffectIdentityMismatch, hasUnsettledSessionEffect } from './effects.ts';
 import type { Db, DbTransaction } from '../db/types.ts';
 import { factId, learnerId, type Tick } from '../declarations/ids.ts';
 import type { Json } from '../declarations/types.ts';
@@ -160,6 +160,15 @@ describe.skipIf(!testDatabaseUrl)('Durable work in PostgreSQL', () => {
       return { kind: 'input', data: null, effects: [] };
     });
     const eReq = { learner, ownerKind: 'session' as const, ownerId: id, stepKey: 'grade', label: 'model', input: {} };
+    const pending = () => db.snapshot({ learner }, tx => hasUnsettledSessionEffect(tx, id, eReq.label));
+    const interrupt = (unsent: boolean) => runEffect(db, { ...eReq, stepKey: 'probe', cancelUnsent: () => unsent }, async (_, check) => {
+      await db.tx({ learner }, check);
+      throw Error('interrupted');
+    });
+    await expect(interrupt(true)).rejects.toThrow('interrupted');
+    expect(await pending()).toBe(false);
+    expect((await interrupt(false)).kind).toBe('unknown');
+    expect(await pending()).toBe(true);
     const send = vi.fn(async () => {
       await write((tx, tick) =>
         tx.insert('erasure_requests', {
