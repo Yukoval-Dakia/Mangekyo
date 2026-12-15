@@ -13,7 +13,9 @@ import {
   type CompanionMemoryHandle, type CompanionMemoryPacket, type CompanionMessage, type CompanionTurnHandle,
   type CompanionTurnOptions, type PreparedPythonAttempts, type StudyAgentOptions,
 } from '../companion-tools.ts';
-import { checkClassroomPractice, checkCompanionReceipts, pendingCompanionReceipt, takePracticeSentences } from '../companion-receipts.ts';
+import {
+  checkClassroomPractice, checkCompanionReceipts, hasPracticeBoundary, pendingCompanionReceipt, takePracticeSentences,
+} from '../companion-receipts.ts';
 import { evaluateCrisisSupport, type CarePauseSignal } from '../crisis-support.ts';
 import { selectedNoteDelivery, selectedNoteReply, type FirstTurnJitContext } from '../first-turn-jit.ts';
 import type { TeachingActivity, TeachingDependencies } from '../index.ts';
@@ -404,7 +406,7 @@ export async function runCompanionTurn(
         // in a frame of its own. Resume scanning at the next punctuation.
         const codeBoundary = /[`~\r\n]/u.test(delta);
         if (nextScan !== Infinity && codeBoundary) nextScan = 0;
-        if (pending.length < nextScan || !/[。！？!?]/u.test(delta)) return;
+        if (pending.length < nextScan || !hasPracticeBoundary(pending, delta)) return;
         const batch = takePracticeSentences(pending, released > 0);
         if (!batch) {
           // Punctuation in a long open code span cannot release any prose.

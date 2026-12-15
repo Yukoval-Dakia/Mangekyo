@@ -233,7 +233,7 @@ function checkPracticeSentence(sentence: string, original: string) {
   for (const masked of practiceClauses(sentence)) {
     const part = original.slice(offset, offset + masked.length);
     offset += masked.length;
-    const text = practiceText(masked).replaceAll(',', '');
+    const text = practiceText(masked).replaceAll(',', '').replace(/\.$/u, '。');
     const continuation = corrected && /^(?:并|还|又)?(?:加[进入]|放[进入]|安排|添加|排入)/u.test(text) && practiceObject.test(text);
     if (continuation || checkPracticeClause(masked, text)) {
       if (!corrected) output += practiceCorrection(part);
@@ -246,12 +246,35 @@ function checkPracticeSentence(sentence: string, original: string) {
   return output;
 }
 
+// Use the same sentence offsets for streaming and final correction. A dot
+// after a digit needs lookahead: the next frame may start with a fraction.
+function* sentenceEnds(text: string, atTail = true, start = 0) {
+  const punctuation = /[。！？!?]|\.(?=\s|\p{Script=Han}|$)/gu;
+  punctuation.lastIndex = start;
+  for (const match of text.matchAll(punctuation)) {
+    const end = match.index + 1;
+    if (match[0] === '.') {
+      if (end === text.length && (!atTail || /\d/u.test(text[end - 2] ?? ''))) continue;
+      const token = text.slice(Math.max(0, end - 10), end);
+      if (/\b(?:Dr|Mr|Mrs|Ms|Prof|Jr|Sr|Fig|Eq|No|vs|etc|[ei]|e\.g|i\.e)\.$/iu.test(token)) continue;
+    }
+    yield end;
+  }
+}
+
+// Check only the incoming frame and a dot that needed one more character.
+// Only a candidate hidden inside code should back off the full scan.
+export function hasPracticeBoundary(tail: string, frame: string) {
+  const start = tail.length - frame.length;
+  return !sentenceEnds(tail, true, tail[start - 1] === '.' ? start - 1 : start).next().done;
+}
+
 // A source offset, not the length of the corrected text. Punctuation inside
 // code cannot finish the surrounding sentence, even across provider frames.
 function completeEnd(message: string) {
   let end = 0, offset = 0;
-  outsideCode(message, prose => {
-    for (const match of prose.matchAll(/[。！？!?]/gu)) end = offset + match.index + 1;
+  outsideCode(message, (prose, last) => {
+    for (const boundary of sentenceEnds(prose, last)) end = offset + boundary;
     offset += prose.length;
     return '';
   }, code => {
@@ -288,14 +311,19 @@ export function checkClassroomPractice(message: string, partial = false): string
   if (partial) message = message.slice(0, completeEnd(message));
   let offset = 0, masked = '';
   function flush() {
-    const sentences = masked.split(/(?<=[。！？!?])/u);
+    const prose = masked;
     masked = '';
-    return sentences.map(sentence => {
+    let output = '', start = 0;
+    for (const end of [...sentenceEnds(prose), prose.length]) {
+      if (start === end) continue;
+      const sentence = prose.slice(start, end);
+      start = end;
       const body = sentence.trimEnd();
       const original = message.slice(offset, offset + body.length);
       offset += sentence.length;
-      return checkPracticeSentence(body, original) + sentence.slice(body.length);
-    }).join('');
+      output += checkPracticeSentence(body, original) + sentence.slice(body.length);
+    }
+    return output;
   }
   return outsideCode(message, (prose, last) => {
     masked += prose;
