@@ -316,7 +316,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 教研编排 | `runtime/host/research/{faculty-orchestrator,faculty-artifacts}.ts` | 教研团编排、留稿与盲审，执行复用第 3 项 | |
 | 对话留白 | `packages/contracts/index.ts`（`DIALOGUE_PACING`） | Web 与学习者视图共用书写判定，宿主复用删改与卡题阈值 | 禁止各层重复定义阈值 |
 | 同伴节拍 | `runtime/host/core/{dialogue-pacing,silent-action-effects}.ts` | 同伴节拍、安全回退与静默维护回执 | |
-| 备课 | `executors/teaching/skills-md/classroom-prep/SKILL.md`、`runtime/host/knowledge/classroom-prep.ts`、`modules/activity/views/classroom-handout.ts`、`runtime/host/classroom-workbook/{classroom,routes}.ts`、`surfaces/web/src/classroom-preparations.ts` | 首课短提示、常规备课，今天和课堂共用讲义来源与就绪状态。临时约课以原请求核对任务 ID 并跟踪终态，按提交快照显示提示，按结果课堂 ID 打开 | 临时约课禁止按同名主题认领备课结果 |
+| 备课 | `executors/teaching/skills-md/classroom-prep/SKILL.md`、`runtime/host/knowledge/classroom-prep.ts`、`modules/activity/views/classroom-handout.ts`、`runtime/host/classroom-workbook/{classroom,routes}.ts`、`surfaces/web/src/classroom-preparations.ts` | 首课短提示、常规备课，今天和课堂共用讲义来源与就绪状态。临时约课按提交快照跟踪任务，暂停后保留请求标识。失败或取消先核对已提交的建课命令，重试共用原课堂 ID，完成后按结果直达 | 临时约课禁止按同名主题认领备课结果 |
 | 课堂 | `runtime/host/classroom-workbook/{classroom-start,classroom,exam-pacing-strategy,stuck-reorientation}.ts` | 开课装配、考期配速与卡壳改道 | |
 | 讲义换稿 | `modules/activity/commands/write-classroom.ts` | 重备复核外发授权并按独立请求去重，校验课堂版本后原子换稿，保留作答与学习记录。课堂内联题与讲义冻结同事务记录 activity.interactiveCheck | assisted，不创建正式试卷作答 |
 | 微验 | `runtime/host/companion/{metacognitive-evidence,interactions}.ts` | 已授权自评与独立作答提供线索，ask_learner 负责暂停和恢复。未指定 bindPath 时，字段与核验的 path 均默认为空字符串，挂起前校验绑定与教学授权 | |

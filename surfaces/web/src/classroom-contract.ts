@@ -127,7 +127,9 @@ export const chatClassroom = (id: string, message: string, blockId?: string, pac
     method: 'POST', body: { requestId: requestId(), message, ...(pacing && { pacing }), ...(blockId ? { blockId } : {}) },
   });
 
-export const prepClassroom = (input: { topic: string; minutes?: number; rationale?: string }, id = requestId()) =>
+export const prepClassroom = (
+  input: { topic: string; minutes?: number; rationale?: string; retryOf?: string }, id = requestId(), signal?: AbortSignal,
+) =>
   api<{ mode: 'queued' | 'ready'; classroom?: Classroom; job?: DurableJobRecord<Classroom> }>('/classrooms/prep', {
-    method: 'POST', body: { requestId: id, ...input },
+    method: 'POST', body: { requestId: id, ...input }, ...(signal && { signal }),
   });

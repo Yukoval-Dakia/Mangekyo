@@ -48,7 +48,7 @@ export type ClassroomSubmission = { roomId: string; custom: boolean } | {
   minutes: ClassroomDurationValue; rhythm: RhythmIntentId; selectedItems: StudyObjectItem[];
 };
 const prepLabels: Record<Preparation['status'], string> = {
-  checking: '正在核对备课进度…',
+  checking: '正在核对备课进度…', paused: '已暂停跟踪，后台仍可能完成。',
   sending: '正在提交备课请求…', running: '正在后台准备讲义，可以先离开。', disconnected: '暂时无法确认备课进度。',
   failed: '备课没有完成。', cancelled: '备课已取消。', unknown: '提交结果待确认，重试将沿用原请求。',
   draft: DRAFT_LABEL, ready: '活讲义已就绪', created: '课堂已创建',
@@ -265,7 +265,7 @@ export function ClassroomStart({
   const draftKey = JSON.stringify([draftContent, effectiveMinutes, rhythmIntent]);
   const currentPrep = preparations.items.find(item => item.key === key
     && item.minutes === effectiveMinutes && item.rhythm === rhythmIntent);
-  const canPrepare = !currentPrep || ['unknown', 'failed', 'cancelled'].includes(currentPrep.status);
+  const canPrepare = !currentPrep || ['unknown', 'failed', 'cancelled', 'paused'].includes(currentPrep.status);
   const error = launchError && (!launchError.key || launchError.key === draftKey) ? launchError.message : '';
   const pendingObject = pending?.body.currentObject;
   const selectionChanged = Boolean(pending && (pendingObject?.kind !== effectiveObject?.kind
@@ -403,13 +403,14 @@ export function ClassroomStart({
     const failed = item.status === 'failed' || item.status === 'cancelled';
     const roomId = item.roomId;
     const uncertain = item.status === 'unknown' || item.status === 'disconnected';
+    const waiting = item.status === 'sending' || item.status === 'checking' || item.status === 'running';
     const action = roomId ? (
       <Button type="button" variant="tonal" size="sm" href={roomPath(roomId)} onNavigate={onNavigate}
         onClick={() => rememberRoom(roomId, item.topic)}>{item.status === 'draft' ? '进入自查' : '进入课堂'}</Button>
-    ) : uncertain ? (
+    ) : uncertain || waiting ? (
       <>
-        <Button variant="text" size="sm" onClick={() => void preparations.reconnect(item)}>重新核对</Button>
-        <Button variant="text" size="sm" onClick={() => preparations.dismiss(item)}>已核对，放弃跟踪</Button>
+        {uncertain && <Button variant="text" size="sm" onClick={() => void preparations.reconnect(item)}>重新核对</Button>}
+        <Button variant="text" size="sm" onClick={() => preparations.pause(item)}>暂停跟踪</Button>
       </>
     ) : undefined;
     return (
@@ -500,7 +501,7 @@ export function ClassroomStart({
       )}
       {!customOpen && error && <Banner tone="danger">{error}</Banner>}
       {!customOpen && receipt}
-      {!customOpen && preparations.items.map(prepReceipt)}
+      {!customOpen && preparations.items.filter(item => item.status !== 'paused').map(prepReceipt)}
       {!customOpen && busy && <SurfaceCard tone="low" pad="compact">{launchProgressBar}</SurfaceCard>}
 
       <section className="classroom-shelf" aria-label="进行中的课堂">
@@ -707,11 +708,12 @@ export function ClassroomStart({
           <div className="classroom-modal-foot">
             {hasTopicInput && !locked && canPrepare && (
               <Button type="button" variant="tonal" size="sm" disabled={!key} onClick={prepModal}>
-                {currentPrep ? '重试备课' : '先后台备讲义'}
+                {currentPrep?.status === 'paused' ? '恢复跟踪' : currentPrep ? '重试备课' : '先后台备讲义'}
               </Button>
             )}
             <Button type="submit" variant="filled" size="sm" loading={busy} disabled={!canSubmit}>
-              {busy ? '正在开课…' : pending && !direct ? '重试开课' : '开始上课'}
+              {busy ? '正在开课…' : pending && !direct ? '重试开课'
+                : currentPrep?.status === 'paused' ? '另开新课' : '开始上课'}
             </Button>
           </div>
         </form>

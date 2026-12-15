@@ -25,6 +25,9 @@ import { asRecord, externalScope } from './shared.ts';
 export const factId = k.factId;
 const conflict = (msg: string) => new hc.RequestError(409, msg);
 const classroomId = (session: string) => k.factId(k.stableId('classroom', session));
+const classroomSession = (request: string) => k.factId(k.stableId('classroom-session', request));
+const prepAttempt = (request: string, retryOf?: string) =>
+  retryOf ? k.stableId('classroom-prep-retry', request, retryOf) : request;
 
 const ensureHandout = (state: cls.Classroom) =>
   state.handout ?? ho.buildFallbackHandout(state.topic, state.steps.map(step => step.title), state.studyMethodPlan);
@@ -302,7 +305,7 @@ export function openClassrooms(
       start: ReturnType<typeof cls.classroomStart>,
     ) => Promise<Extract<AuthorizedClassroomSnapshot, { kind: 'create' }>>,
   ) {
-    const sessionId = k.factId(k.stableId('classroom-session', requestId));
+    const sessionId = classroomSession(requestId);
     const id = classroomId(sessionId);
     await runClassroomCommand(requestId, bodyFor(id, start), async tx => {
       const created = await build(tx, sessionId, start);
@@ -312,10 +315,21 @@ export function openClassrooms(
     return readView(id);
   }
 
+  const committedPrep = (request: string) => handleErrors(() => readScope(true, async (tx, check) => {
+    const command = await k.readRecordedCommand(tx, classroomCommandId(request));
+    if (!command) return;
+    const input = asRecord(asRecord(command.input).input);
+    if (command.state !== 'done' || input.op !== 'prep') throw unavailable();
+    return view(tx, classroomId(classroomSession(request)), check);
+  }));
+
   const prepInBackground = async (
     raw: Record<string, unknown>, prepared?: PreparedClassroomHandout, check?: (tx: k.ReadTransaction) => Promise<void>,
   ) => {
-    const requestId = hc.clientRequest(raw.requestId ?? k.stableId('cls-prep', String(raw.topic ?? 'topic'), String(Date.now())));
+    const attempt = hc.clientRequest(raw.requestId ?? k.stableId('cls-prep', String(raw.topic ?? 'topic'), String(Date.now())));
+    // A cancelled worker can still commit. All attempts share one creation command and classroom.
+    const requestId = raw.retryOf ? hc.clientRequest(raw.prepRequestId) : attempt;
+    if (raw.retryOf && attempt !== prepAttempt(requestId, hc.clientRequest(raw.retryOf))) throw conflict('备课请求不一致。');
     const start = hc.parseRequest(() => cls.classroomStart(raw), '备课参数无效。');
     const lesson = prepared ?? await prepareClassroomHandout(raw, { db, requestId });
     const jobTag = typeof raw.jobId === 'string' && raw.jobId.trim() ? raw.jobId.trim() : `prep-${requestId.slice(0, 16)}`;
@@ -576,16 +590,33 @@ export function openClassrooms(
       return { classroom, turnId };
     },
     prepInBackground,
-    prepStatus: (request: string) => readScope(true, async tx => {
-      const job = await k.readDurableJobRequest(tx, 'classroom_prep', hc.clientRequest(request));
-      return { jobId: job?.id ?? null };
-    }),
+    prepStatus: async (request: string, previous: string | null) => {
+      const id = hc.clientRequest(request);
+      const attempt = prepAttempt(id, previous === null ? undefined : hc.clientRequest(previous));
+      const job = await readScope(true, tx => k.readDurableJobRequest(tx, 'classroom_prep', attempt));
+      const room = !job || job.status === 'failed' || job.status === 'cancelled' ? await committedPrep(id) : undefined;
+      if (!room) return { jobId: job?.id ?? null };
+      const { topic, handoutReady, handoutDegraded, carePause } = room;
+      return { jobId: job?.id ?? null, classroom: { id: room.id, topic, handoutReady, handoutDegraded, carePause } };
+    },
     prep: async (raw: Record<string, unknown>, jobs?: k.DurableJobManager) => {
       const requestId = hc.clientRequest(raw.requestId);
-      hc.parseRequest(() => cls.classroomStart(raw), '备课参数无效。');
+      const start = hc.parseRequest(() => cls.classroomStart(raw), '备课参数无效。');
+      const retryOf = raw.retryOf === undefined ? undefined : hc.clientRequest(raw.retryOf);
+      if (retryOf) {
+        const previous = await jobs?.get(retryOf);
+        if (!previous || previous.kind !== 'classroom_prep' || !['failed', 'cancelled'].includes(previous.status)
+          || (previous.input.prepRequestId ?? previous.requestId) !== requestId
+          || previous.input.topic !== start.topic || previous.input.minutes !== start.minutes) {
+          throw conflict('请先核对上次备课结果。');
+        }
+        const classroom = await committedPrep(requestId);
+        if (classroom) return { mode: 'ready' as const, classroom };
+      }
+      const input = { ...raw, ...start, prepRequestId: requestId, requestId: prepAttempt(requestId, retryOf) };
       return jobs
-        ? { mode: 'queued' as const, job: await jobs.start('classroom_prep', { ...raw, requestId }) }
-        : { mode: 'ready' as const, classroom: await prepInBackground({ ...raw, requestId }) };
+        ? { mode: 'queued' as const, job: await jobs.start('classroom_prep', input) }
+        : { mode: 'ready' as const, classroom: await prepInBackground(input) };
     },
   };
 }

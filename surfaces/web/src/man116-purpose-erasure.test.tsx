@@ -74,6 +74,7 @@ it('MAN-425 没有推荐排队时跟踪同名两课，断流回读、逆序完�
   try {
     await setInputValue(document.querySelector<HTMLTextAreaElement>('.classroom-modal-input')!, 'alpha');
     await prepare();
+    expect(document.querySelector('.classroom-prep-receipt button:not(:disabled)')).not.toBeNull();
     await click('.classroom-modal-presets [role=radiogroup]:last-child button:last-child');
     expect(document.querySelector('.classroom-modal-form .classroom-prep-receipt')).toBeNull();
     await prepare();

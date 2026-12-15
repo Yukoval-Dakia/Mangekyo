@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, ApiError, getDurableJob, remember, requestId, subscribeDurableJobEvents, waitForReconnect, type DurableJobRecord } from './api';
+import {
+  api, ApiError, getDurableJob, remember, requestId, subscribeDurableJobEvents, waitForReconnect, type DurableJobRecord,
+} from './api';
 import { handoutReady, prepClassroom, rejected, ROOM_ID_RE, type Classroom } from './classroom-contract';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from './deletion-watermark';
 import { fingerprint } from './shared/fingerprint';
@@ -7,18 +9,22 @@ import {
   CLASSROOM_DURATION_PRESETS, RHYTHM_INTENT_PRESETS, type ClassroomDurationValue, type RhythmIntentId,
 } from './study-method-templates-model';
 
+type PreparedRoom = Pick<Classroom, 'id' | 'topic' | 'carePause' | 'handoutReady' | 'handoutDegraded'>;
 type Draft = { key: string; topic: string; minutes: ClassroomDurationValue; rhythm: RhythmIntentId };
 export type Preparation = Draft & {
-  requestId: string; jobId?: string; roomId?: string; submitted: number;
-  status: 'sending' | 'checking' | 'unknown' | 'running' | 'disconnected' | 'failed' | 'cancelled' | 'ready' | 'draft' | 'created';
+  requestId: string; jobId?: string; retryOf?: string; roomId?: string; submitted: number;
+  status: 'sending' | 'checking' | 'paused' | 'unknown' | 'running' | 'disconnected'
+    | 'failed' | 'cancelled' | 'ready' | 'draft' | 'created';
 };
 
 const prefix = 'classroom:pending-prep:';
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
 // Keep a separate handle per request, never the topic, selected records, response or error.
-function persist({ requestId, key, minutes, rhythm, submitted, jobId }: Preparation) {
-  remember(prefix + requestId, JSON.stringify({ key, minutes, rhythm, submitted, jobId, generation: observedDeletionWatermark() }));
+function persist({ requestId, key, minutes, rhythm, submitted, jobId, retryOf, status }: Preparation) {
+  remember(prefix + requestId, JSON.stringify({
+    key, minutes, rhythm, submitted, jobId, retryOf, paused: status === 'paused', generation: observedDeletionWatermark(),
+  }));
 }
 
 function restore(): Preparation[] {
@@ -34,12 +40,13 @@ function restore(): Preparation[] {
       if (!saved || saved.generation !== observedDeletionWatermark() || typeof saved.key !== 'string'
         || !Number.isSafeInteger(saved.submitted) || !CLASSROOM_DURATION_PRESETS.some(p => p.value === saved.minutes)
         || !RHYTHM_INTENT_PRESETS.some(p => p.value === saved.rhythm)
-        || (saved.jobId && (typeof saved.jobId !== 'string' || !saved.jobId.startsWith('job_') || !uuid.test(saved.jobId.slice(4))))) {
+        || [saved.jobId, saved.retryOf].some(job => job !== undefined
+          && (typeof job !== 'string' || !job.startsWith('job_') || !uuid.test(job.slice(4))))) {
         localStorage.removeItem(name);
         continue;
       }
-      const { key, minutes, rhythm, submitted, jobId } = saved;
-      items.push({ key, minutes, rhythm, submitted, jobId, requestId: id, topic: '', status: 'checking' });
+      const { key, minutes, rhythm, submitted, jobId, retryOf, paused } = saved;
+      items.push({ key, minutes, rhythm, submitted, jobId, retryOf, requestId: id, topic: '', status: paused ? 'paused' : 'checking' });
     }
   } catch { /* Storage is optional. */ }
   return items.sort((a, b) => b.submitted - a.submitted);
@@ -61,9 +68,17 @@ export function useClassroomPreparations() {
   const [items, setItems] = useState(restore);
   const [revision, setRevision] = useState(0);
   const active = useRef(new Map<string, AbortController>());
-  const posting = useRef(new Map<string, string>());
+  const posting = useRef(new Map<string, AbortController>());
   function replace(entry: Preparation) {
     setItems(prev => [entry, ...prev.filter(p => p.requestId !== entry.requestId)].sort((a, b) => b.submitted - a.submitted));
+  }
+  function pause(entry: Preparation) {
+    active.current.get(entry.requestId)?.abort();
+    active.current.delete(entry.requestId);
+    posting.current.delete(JSON.stringify([entry.key, entry.minutes, entry.rhythm]));
+    const paused = { ...entry, status: 'paused' as const };
+    persist(paused);
+    replace(paused);
   }
   function dismiss(entry: Preparation) {
     active.current.get(entry.requestId)?.abort();
@@ -75,7 +90,7 @@ export function useClassroomPreparations() {
     remember(prefix + entry.requestId, null);
     replace({ ...entry, status, ...(roomId && { roomId }) });
   }
-  function finish(entry: Preparation, room: Classroom | null) {
+  function finish(entry: Preparation, room: PreparedRoom | null) {
     setRevision(n => n + 1);
     if (!room || !ROOM_ID_RE.test(room.id) || room.carePause) return dismiss(entry);
     const status = room.handoutDegraded ? 'draft' : handoutReady(room) ? 'ready' : 'created';
@@ -88,16 +103,32 @@ export function useClassroomPreparations() {
     active.current.get(id)?.abort();
     active.current.set(id, controller);
     const { signal } = controller;
-    if (!initial) replace({ ...entry, status: 'checking' });
-    let terminal = false;
+    if (!initial) {
+      entry = { ...entry, status: 'checking' };
+      persist(entry);
+      replace(entry);
+    }
+    const suffix = entry.retryOf ? '?retryOf=' + encodeURIComponent(entry.retryOf) : '';
+    const lookup = () => api<{ jobId: string | null; classroom?: PreparedRoom }>(
+      `/classrooms/prep/${id}${suffix}`, { signal, cache: 'no-store' },
+    );
+    async function confirmFailure(status: 'failed' | 'cancelled') {
+      if (!signal.aborted) replace({ ...entry, status: 'checking' });
+      const result = await lookup();
+      if (signal.aborted) return;
+      if (result.classroom) return finish(entry, result.classroom);
+      if (result.jobId !== entry.jobId) return dismiss(entry);
+      settle(entry, status);
+    }
     try {
       let jobId = initial?.id ?? entry.jobId;
       if (!jobId) {
         // The original POST may still be committing when the page is restored. Only repeat reads.
         for (const delay of [0, 1000, 4000]) {
           if (delay) await waitForReconnect(delay, signal);
-          const result = await api<{ jobId: string | null }>(`/classrooms/prep/${id}`, { signal, cache: 'no-store' });
+          const result = await lookup();
           if (signal.aborted) return;
+          if (result.classroom) return finish(entry, result.classroom);
           if (result.jobId) {
             jobId = result.jobId;
             break;
@@ -112,19 +143,25 @@ export function useClassroomPreparations() {
       persist(entry);
       const job = initial ?? await getDurableJob<Classroom>(jobId, signal);
       if (signal.aborted) return;
-      if (job.id !== jobId || job.kind !== 'classroom_prep' || job.requestId !== id) return dismiss(entry);
+      const matches = entry.retryOf ? job.input.prepRequestId === id && job.input.retryOf === entry.retryOf : job.requestId === id;
+      if (job.id !== jobId || job.kind !== 'classroom_prep' || !matches) return dismiss(entry);
       entry = { ...entry, jobId, status: 'running', topic: entry.topic || String(job.input.topic) };
-      if (job.status === 'failed' || job.status === 'cancelled') return settle(entry, job.status);
+      if (job.status === 'failed' || job.status === 'cancelled') return await confirmFailure(job.status);
       if (job.status === 'done') return finish(entry, job.result);
       replace(entry);
-      const room = await subscribeDurableJobEvents<Classroom>(
-        jobId, event => { terminal = event.event === 'error'; }, signal, job.lastSeq,
-      );
-      if (!signal.aborted) finish(entry, room);
+      let terminal = false;
+      try {
+        const room = await subscribeDurableJobEvents<Classroom>(
+          jobId, event => { terminal = event.event === 'error'; }, signal, job.lastSeq,
+        );
+        if (!signal.aborted) finish(entry, room);
+      } catch (error) {
+        if (!terminal || signal.aborted) throw error;
+        await confirmFailure(error instanceof ApiError && error.code === 'cancelled' ? 'cancelled' : 'failed');
+      }
     } catch (error) {
       if (signal.aborted) return;
-      if (terminal) settle(entry, error instanceof ApiError && error.code === 'cancelled' ? 'cancelled' : 'failed');
-      else if (error instanceof ApiError && [403, 404, 410].includes(error.status)) dismiss(entry);
+      if (error instanceof ApiError && [403, 404, 410].includes(error.status)) dismiss(entry);
       else replace({ ...entry, status: entry.jobId ? 'disconnected' : 'unknown' });
     } finally {
       if (!signal.aborted) active.current.delete(id);
@@ -132,7 +169,7 @@ export function useClassroomPreparations() {
   }
 
   useEffect(() => {
-    for (const entry of items) void follow(entry);
+    for (const entry of items) if (entry.status !== 'paused') void follow(entry);
     function stop() {
       for (const controller of active.current.values()) controller.abort();
       active.current.clear();
@@ -149,27 +186,33 @@ export function useClassroomPreparations() {
   async function submit(draft: Draft, retry?: Preparation) {
     const key = JSON.stringify([draft.key, draft.minutes, draft.rhythm]);
     if (posting.current.has(key)) return;
-    const id = retry?.status === 'unknown' ? retry.requestId : requestId();
-    const entry: Preparation = { ...draft, submitted: Date.now(), requestId: id, status: 'sending' };
-    posting.current.set(key, id);
-    if (retry && retry.requestId !== id) dismiss(retry);
+    if (retry?.status === 'paused') return follow(retry);
+    const id = retry?.requestId ?? requestId();
+    const retryOf = retry?.jobId ?? retry?.retryOf;
+    const entry: Preparation = { ...draft, submitted: Date.now(), requestId: id, status: 'sending', ...(retryOf && { retryOf }) };
+    const controller = new AbortController();
+    const { signal } = controller;
+    posting.current.set(key, controller);
     active.current.get(id)?.abort();
-    active.current.delete(id);
+    active.current.set(id, controller);
     persist(entry);
     replace(entry);
     try {
-      const result = await prepClassroom({ topic: draft.topic, minutes: Number(draft.minutes) }, id);
-      if (posting.current.get(key) !== id) return;
+      const result = await prepClassroom({
+        topic: draft.topic, minutes: Number(draft.minutes), ...(retryOf && { retryOf }),
+      }, id, signal);
+      if (signal.aborted) return;
       if (result.mode === 'ready' && result.classroom) finish(entry, result.classroom);
       else void follow(entry, result.job);
     } catch (error) {
-      if (posting.current.get(key) !== id) return;
+      if (signal.aborted) return;
       if (rejected(error) && error instanceof ApiError && error.status !== 408 && error.code !== 'effect_outcome_unknown') {
         settle(entry, 'failed');
       } else void follow(entry);
     } finally {
-      if (posting.current.get(key) === id) posting.current.delete(key);
+      if (active.current.get(id) === controller) active.current.delete(id);
+      if (posting.current.get(key) === controller) posting.current.delete(key);
     }
   }
-  return { items, revision, submit, dismiss, reconnect: follow };
+  return { items, revision, submit, dismiss, pause, reconnect: follow };
 }
