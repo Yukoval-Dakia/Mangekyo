@@ -51,8 +51,9 @@ export function processCopilotActivityEvent(
   readonly notice?: string | undefined; readonly handoutMutated: boolean;
 } {
   const item = parseActivityEvent(raw);
+  const handoutMutated = item?.kind === 'tool' && item.step.name === 'edit_handout_blocks' && item.step.status === 'done';
   if (!item || stream?.isRetired(item.turnId) || (activeTurnId && item.turnId !== activeTurnId)) {
-    return { handled: false, steps: prevSteps, handoutMutated: false };
+    return { handled: false, steps: prevSteps, handoutMutated };
   }
   if (item.kind === 'thinking') return { handled: true, steps: prevSteps, notice: PHASE_LABELS.thinking, handoutMutated: false };
   if (item.kind !== 'tool') return { handled: true, steps: prevSteps, handoutMutated: false };
@@ -60,7 +61,7 @@ export function processCopilotActivityEvent(
   if (item.step.name !== 'edit_handout_blocks') return { handled: true, steps, notice: item.step.label, handoutMutated: false };
   const notice = item.step.status === 'running' ? '随堂讲师正在原地调整后续未呈现讲义块…'
     : item.step.status === 'done' ? item.step.summary || '已原地更新后续未呈现讲义块' : '讲义修订未能生效，保留原讲义';
-  return { handled: true, steps, notice, handoutMutated: item.step.status === 'done' };
+  return { handled: true, steps, notice, handoutMutated };
 }
 
 export interface ClassroomCopilotPaneProps {
@@ -100,7 +101,9 @@ function CopilotSession({
   const [streamVersion, setStreamVersion] = useState(0);
   const pacing = useLeaveSpaceGate(`${room.id}/${focusedBlock?.id ?? ''}`, Boolean(input.trim()));
   const [incoming, setPrompt] = useState<SessionEvent['prompt']>();
-  const [sending, setSending] = useState(false);
+  const sending = Boolean(draft.attempt && !error);
+  const sent = useRef(0);
+  const accepted = useRef(0);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const latestLoadedTurnRef = useRef<string | undefined>(undefined);
@@ -175,6 +178,12 @@ function CopilotSession({
       const data = await api<Session>(sessionPath(room.sessionId), { ...(signal ? { signal } : {}), cache: 'no-store' });
       if (stale() || data.id !== room.sessionId) return;
       const turn = data.currentTurnId ?? (data.status === 'pending' ? undefined : data.turns.at(-1)?.turnId);
+      // 新轮可能直接完成，没有待答帧。历史已收录的旧轮不再保留流式气泡。
+      for (const row of data.turns) {
+        if (!row.turnId || (data.status === 'pending' && row.turnId === turn)) continue;
+        stream.current?.retire(row.turnId);
+        if (row.turnId === activeTurnRef.current) activateTurn(undefined);
+      }
       if (data.status === 'pending' && turn && !activeTurnRef.current && !stream.current?.isRetired(turn)) {
         activateTurn(turn);
       }
@@ -249,20 +258,22 @@ function CopilotSession({
         });
         listen('activity', ev => {
           const result = processCopilotActivityEvent(ev.data, activeTurnRef.current, liveStepsRef.current, lifecycle);
+          if (result.handoutMutated) onHandoutUpdated();
           if (!result.handled) return;
           liveStepsRef.current = result.steps;
           setLive(prev => ({ ...prev, steps: result.steps, ...(result.notice ? { notice: result.notice } : {}) }));
-          if (result.handoutMutated) onHandoutUpdated();
         });
         listen('complete', ev => {
-          const hit = readTurnUpdate(ev.data);
-          if (!hit) return;
-          const wasActive = activeTurnRef.current === hit.turnId;
-          lifecycle.retire(hit.turnId);
-          if (!wasActive && activeTurnRef.current) return;
-          activateTurn(undefined);
-          deltaState = undefined;
-          if (wasActive || hit.turnId !== latestLoadedTurnRef.current) {
+          // 退役只阻止旧轮修改当前气泡。迟到的完成事件仍须回读历史和讲义。
+          const turnId = parseCopilotSessionEvent(ev.data, room.sessionId)?.session.currentTurnId;
+          if (!turnId) return;
+          lifecycle.retire(turnId);
+          const wasActive = activeTurnRef.current === turnId;
+          if (wasActive) {
+            activateTurn(undefined);
+            deltaState = undefined;
+          }
+          if (wasActive || turnId !== latestLoadedTurnRef.current) {
             void loadTurns(controller.signal);
             onHandoutUpdated();
           }
@@ -278,6 +289,7 @@ function CopilotSession({
     lifecycle.start();
     return () => {
       lifecycle.dispose();
+      stream.current = undefined;
       controller.abort();
     };
   }, [archived, loadTurns, onHandoutUpdated, revokeQuotes, room.sessionId, activateTurn, streamVersion]);
@@ -289,7 +301,8 @@ function CopilotSession({
   async function submitMessage() {
     if (!message || sending || archived) return;
     const generation = access.current;
-    setSending(true);
+    const order = ++sent.current;
+    const prior = activeTurnRef.current;
     pacing.reset();
     // 继续编辑会保留请求标识。失败只提示原段，成功只清除本人未改动的那一版。
     const submitted = { ...draft, error: '', attempt: { input } };
@@ -314,7 +327,16 @@ function CopilotSession({
         throw new Error('暂时无法确认这条追问是否已发送。');
       }
       settle();
+      // 跨段请求可并发，各自结算草稿。迟到的回执不能接管较新请求的流式回复。
+      const active = activeTurnRef.current;
+      if (order < accepted.current || (order < sent.current && active && active !== prior && active !== res.turnId)) {
+        if (active !== res.turnId) stream.current?.retire(res.turnId);
+        void loadTurns();
+        return;
+      }
+      accepted.current = order;
       if (stream.current?.isRetired(res.turnId)) return;
+      if (stream.current?.isClosed()) setStreamVersion(v => v + 1);
       activateTurn(res.turnId);
       setLive(prev => ({ ...prev, notice: prev.notice || PHASE_LABELS.queued, user: message }));
     } catch (err) {
@@ -324,8 +346,6 @@ function CopilotSession({
         revokeQuotes();
         onHandoutUpdated();
       }
-    } finally {
-      setSending(false);
     }
   }
 
