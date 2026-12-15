@@ -402,9 +402,9 @@ export async function runCompanionTurn(
       pending += delta;
       if (dependencies.classroomChat) {
         if (!released) pending = pending.trimStart();
-        // A delimiter can close a long inline/fenced span or end indentation
+        // A delimiter can close a long code span, quoted example or indentation
         // in a frame of its own. Resume scanning at the next punctuation.
-        const codeBoundary = /[`~\r\n]/u.test(delta);
+        const codeBoundary = /[`~\r\n”」’"]/u.test(delta);
         if (nextScan !== Infinity && codeBoundary) nextScan = 0;
         if (pending.length < nextScan || !hasPracticeBoundary(pending, delta)) return;
         const batch = takePracticeSentences(pending, released > 0);

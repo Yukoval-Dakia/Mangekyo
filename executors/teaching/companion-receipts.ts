@@ -78,7 +78,8 @@ const bookingStatus = /(?:预约|约练|安排|排期)(?:已经?)?(?:完成|成�
 const booking = /预约|约[好了]|(?<!安)排[到入进好]|安排[到在]|排期/u;
 const scheduleVerb = /(?:安排|预约|(?:^|[已要会将你我]|已经|复测|约练|练习|练习题|测验|变式题)(?:约|排|定))(?:在|到|好|于)?/u;
 const scheduledTime = new RegExp(`${scheduleVerb.source}(?:${calendarTime.source}|${relativeTime.source})`, 'u');
-const handoff = /[发送出推]给?你|给你(?:再|另|来|换|发|送|一|两|几|新|同类|变式|练习|题)|留给你|(?<![保预])留(?:一|两|几|道|题|练习)/u;
+const leaveExercise = /(?<![保预])留(?:了|好)?(?:给你|一|两|几|道|题|练习)/u;
+const handoff = new RegExp(`[发送出推]给?你|给你(?:再|另|来|换|发|送|一|两|几|新|同类|变式|练习|题)|${leaveExercise.source}`, 'u');
 const transfer = /[发送推传寄投递](?:给?你|到|至)|推送|发送|派发|送达|分配|收到|(?<![出开研])发(?=练习|题|习题|测验|复测|变式|[一两几道]|$)/u;
 const deliveryResult = /你(?:将|会|能)(?:看到|看见|得到|收到|有)|会有.{0,20}等着你|给你加|陪你练/u;
 const createExercise = /准备|布置|分配|(?<![求算画得写推导列看指])出(?:[一两几新道个组份套题]|练习|习题|测验|复测|变式)|留作(?:练习|作业)/u;
@@ -128,7 +129,7 @@ function afterFailedRequest(text: string) {
 // The learner must be the actor, not just the owner of a plan or the
 // recipient of a delivery. Check this before inferring a booking from 已.
 const learnerOperation = new RegExp(
-  `^(?:把.{0,32}|将(?!收到|看到).{0,32})?(?:安排|预约|约[好过了]|排[好到入]|${planOperation.source})`, 'u',
+  `^(?:把.{0,32}|将(?!收到|看到).{0,32})?(?:安排|预约|准备|留|约[好过了]|排[好到入]|${planOperation.source})`, 'u',
 );
 function learnerArrangement(clause: string) {
   if (/我(?!们)|讲师|系统(?:已|将|会|帮|为|安排)|自动(?:安排|发送|推送)/u.test(clause)) return false;
@@ -160,6 +161,8 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   // Booking confirmations and plan changes claim a write even when the
   // speaker leaves out both the date and the object from the prior turn.
   const exercise = practiceObject.test(action);
+  if (dated && exercise && /^(?:你)?(?:会|将)(?:被安排|有一[道份组套]新)/u.test(clause)) return true;
+  if ((confirmed || instructor) && /明早的?锁(?:定)?(?:被)?(?:关掉|打开)了/u.test(action)) return true;
   if (dated && /约(?:一[次道场]|个)(?:复测|测验|练习)|(?:复测|测验|约练|练习)(?:移|改|调)到/u.test(action)) return true;
   // A duration within an exercise or a classroom instruction has no
   // delivery actor. A dated assignment or automatic dispatch still does.
@@ -168,11 +171,11 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   const supplied = presentsExercise && !dated && !booking.test(action) && !destination.test(action) && !transfer.test(action);
   if (!supplied && scheduledPractice(action, exercise, confirmed)) return true;
   const promised = confirmed || dated || /会|将|打算|准备把|新增了/u.test(action);
-  if (destination.test(action) && appearance.test(action) && promised
+  if ((destination.test(action) || /自动/u.test(action)) && appearance.test(action) && promised
     && (exercise || transfer.test(action)) && !/(?:不会|没有|未能|尚未|无法|可以|如何)/u.test(action)) return true;
   if (planWrite.test(action)) return claimsPlanChange(action);
   if (supplied) return false;
-  const delivered = transfer.test(action) || deliveryResult.test(action);
+  const delivered = transfer.test(action) || deliveryResult.test(action) || leaveExercise.test(action);
   if (!instructor && !confirmed && !implicit && !(dated && (dispatch || delivered))) return false;
   if (booking.test(action) && (dated || exercise || confirmed)) return true;
   if (confirmed && exercise && /取消|撤销/u.test(action)) return true;
@@ -187,7 +190,8 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   if (!practiceObject.test(target)) return false;
   if (!dated && !/后续的?(?:练习|复测|训练|习题)/u.test(claim)) {
     const immediate = /现在|马上|当场|这就|本轮|当下/u.test(target);
-    return promised && !immediate && (delivered || (!confirmed && createExercise.test(target)));
+    const currentExercise = confirmed && /这(?:一?道|个)|以下|如下|请先读题/u.test(target);
+    return promised && !immediate && (delivered || (!currentExercise && createExercise.test(target)));
   }
   return delivered || handoff.test(target) || issuePractice.test(target) || /把.{1,32}给你/u.test(target);
 }
@@ -245,11 +249,13 @@ function practiceClauses(sentence: string) {
   for (let i = 0; i < lines.length; i++) {
     let part = lines[i]!;
     const next = lines[i + 1];
-    // A how-to question describes a hypothetical operation. Asking for
-    // assent after asserting an action does not undo that assertion.
+    // Only a hypothetical request belongs to a following how-to question.
+    // A completed action still needs its own receipt.
     const question = next && /[，,]$/u.test(part) && /[?？]$/u.test(next)
+      && /^(?:如果|假如|要是|[我你](?:要是|想|要|打算|希望))/u.test(fragment(part))
       && /^(?:我|你)?(?:应该|该|要)?(?:如何|怎样|怎么)/u.test(fragment(next));
-    if (next && (question || (dateIntro(fragment(part)) && !independentClause.test(fragment(next))))) {
+    const readNow = next && /准备/u.test(part) && /^请先读题/u.test(fragment(next));
+    if (next && (question || readNow || (dateIntro(fragment(part)) && !independentClause.test(fragment(next))))) {
       part += next;
       i++;
     }
@@ -304,7 +310,11 @@ function* sentenceEnds(text: string, start = 0) {
       const token = text.slice(Math.max(0, end - 10), end);
       if (/\b(?:Dr|Mr|Mrs|Ms|Prof|Jr|Sr|Fig|Eq|No|vs|etc|[ei]|e\.g|i\.e)\.$/iu.test(token)) continue;
     }
-    yield end;
+    // A closing mark belongs to the sentence that just ended. Both the
+    // streamed prefix and the final pass must consume exactly this span.
+    let boundary = end;
+    while (boundary < text.length && /[”」’』】"）)*_~]/u.test(text[boundary]!)) boundary++;
+    yield boundary;
   }
 }
 
@@ -315,18 +325,24 @@ export function hasPracticeBoundary(tail: string, frame: string) {
   return !sentenceEnds(tail, tail[start - 1] === '.' ? start - 1 : start).next().done;
 }
 
+// Only explicitly introduced examples are quotations of language. Bare
+// quotation marks do not exempt a promise. Keep the UTF-16 source offsets
+// and hold unfinished examples until their closing mark or finalization.
+function maskLanguageExamples(prose: string, streaming: boolean) {
+  const examples = /(?:句子|例句|这句话|示例句)[：: \t]*(?:“[^”\r\n]*(?:”|$)|「[^」\r\n]*(?:」|$)|‘[^’\r\n]*(?:’|$)|"[^"\r\n]*(?:"|$))/gu;
+  return prose.replace(examples, example => {
+    const closed = /[”」’]$/u.test(example) || /".*"$/u.test(example);
+    if (!closed && !streaming) return example;
+    return '\0'.repeat(example.length - 1) + '；';
+  });
+}
+
 // A source offset, not the length of the corrected text. Punctuation inside
 // code cannot finish the surrounding sentence, even across provider frames.
 function completeEnd(message: string) {
-  let end = 0, offset = 0;
-  outsideCode(message, prose => {
-    for (const boundary of sentenceEnds(prose)) end = offset + boundary;
-    offset += prose.length;
-    return '';
-  }, code => {
-    offset += code.length;
-    return '';
-  });
+  let end = 0;
+  const prose = outsideCode(message, part => part, code => '\0'.repeat(code.length));
+  for (const boundary of sentenceEnds(maskLanguageExamples(prose, true))) end = boundary;
   return end;
 }
 
@@ -335,11 +351,8 @@ function completeEnd(message: string) {
 export function takePracticeSentences(tail: string, continued: boolean) {
   const prefix = continued ? '。' : '';
   const source = prefix + tail;
-  let end = completeEnd(source);
+  const end = completeEnd(source);
   if (end <= prefix.length) return;
-  // Include closing marks already present in this frame, never the
-  // opening delimiter of a subsequent line.
-  end += source.slice(end).match(/^[”」’』"）)*_~]+/u)?.[0].length ?? 0;
   return { text: checkClassroomPractice(source.slice(0, end)).slice(prefix.length), consumed: end - prefix.length };
 }
 
@@ -360,14 +373,14 @@ export function checkClassroomPractice(message: string, partial = false): string
   if (partial) message = message.slice(0, completeEnd(message));
   let offset = 0, masked = '';
   function flush() {
-    const prose = masked;
+    const prose = maskLanguageExamples(masked, false);
     masked = '';
     let output = '', start = 0;
     for (const end of [...sentenceEnds(prose), prose.length]) {
       if (start === end) continue;
       const sentence = prose.slice(start, end);
       start = end;
-      const body = sentence.trimEnd();
+      const body = sentence.trimEnd().replace(/(?<=[。！？!?.])[”」’』】"）)*_~]+$/u, '');
       const original = message.slice(offset, offset + body.length);
       offset += sentence.length;
       output += checkPracticeSentence(body, original) + sentence.slice(body.length);
