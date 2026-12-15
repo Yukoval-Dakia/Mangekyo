@@ -9,7 +9,8 @@ import { ClassroomStart, type ClassroomSubmission } from './classroom-start';
 import { MaterialOriginal } from './intake';
 import { IntakeLearningConsent } from './IntakeLearningConsent.tsx';
 import { EraseOriginal, ErasureProgress } from './erasure.tsx';
-import { CompanionCorePane } from './shell/DeskLens.tsx';
+import { CompanionCorePane, CompanionLensSlot } from './shell/DeskLens.tsx';
+import StudioCritiqueSurface from './studio-critique/StudioCritiqueSurface';
 import { UnifiedCaptureSheet, type UnifiedCaptureResult } from './ui/UnifiedCaptureSheet.tsx';
 import type { Settings, StudyAttachment } from './api.ts';
 
@@ -509,6 +510,53 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     expect(posted[0]!.allowBackgroundUnderstanding).toBeUndefined();
     expect(form().getAttribute('data-purpose-mode')).toBe('turn_only');
     await view.unmount();
+  });
+
+  it('MAN-439 跨作品探索只发所选灵感和补充，回声题名可选且不沿用', async () => {
+    const note = { id: 'metro', topic: '环线', excerpt: '首班车' };
+    const projects = ['Zine-A', 'Script-B'].map(title => ({
+      id: title, title, stage: 'brief', brief: { goal: 'private-goal' }, summaryMarkdown: 'private-body', drafts: [],
+    }));
+    intakeReplies();
+    const intake = reply;
+    reply = (url, init) => {
+      if (url.endsWith('/studio-critique/projects')) return json({ projects });
+      if (url.includes('/curiosity/wilderness?')) return json({ notes: [note],
+        echo: { ...note, noteId: note.id, purpose: ['curiosity'], prompt: note.topic, sourceKind: 'open_question' } });
+      if (url.endsWith('/api/sessions')) return json({ id: MATERIAL, caseId: 'companion', status: 'ready',
+        currentTurnId: 't', turns: [], privacyProfile: 'turn_only' }, 202);
+      return intake(url, init);
+    };
+    const view = await mountComponent(<StudioCritiqueSurface />);
+    const tab = (i: number) => clickElement(view.container.querySelectorAll('.sc-tabs [role=tab]')[i]!);
+    const explore = () => clickElement(view.container.querySelector('.sc-note button')!);
+    const preview = () => document.querySelector('.companion-quote-chip > span')?.textContent;
+    try {
+      await tab(1);
+      await explore();
+      await view.rerender(<><StudioCritiqueSurface /><CompanionLensSlot open route="/studio-critique" pageLabel="工坊"
+        settings={settings} chats={{ data: [], error: false, reload: vi.fn() }} onOpenCompanion={vi.fn()} onOpenSettings={vi.fn()} /></>);
+      expect(preview()).toBe('环线\n首班车');
+      await tab(0);
+      await clickElement(view.container.querySelectorAll('[aria-label="选择开放作品"] button')[1]!);
+      await tab(1);
+      await explore();
+      expect(preview()).toBe('环线\n首班车');
+      await setInputValue(view.container.querySelector('.companion-drawer-composer textarea')!, '刻度');
+      await clickElement(view.container.querySelector('.companion-drawer-composer button[type=submit]')!);
+      const upload = fetchLog.find(c => c.url.endsWith('/api/intake'))!.init!.body as FormData;
+      expect(upload.get('purposePreset')).toBe('turn_only');
+      expect(await (upload.get('file') as File).text()).toBe('环线\n首班车\n\n刻度');
+      const post = fetchLog.find(c => c.url.endsWith('/api/sessions'))!.init!.body as string;
+      expect(JSON.parse(post).question).toBe('环线\n首班车\n\n刻度');
+      expect(post).not.toMatch(/Zine-A|Script-B|private-|currentObject/);
+      const echo = () => clickElement(view.container.querySelector('.curiosity-echo button')!);
+      await clickElement(view.container.querySelector('.curiosity-echo input')!);
+      await echo();
+      expect(preview()).toContain('Script-B');
+      await echo();
+      expect(preview()).toBe('环线\n首班车');
+    } finally { await view.unmount(); }
   });
 
   it('MAN-399 探索首轮发出引用，后续独立提问不再带入', async () => {

@@ -37,6 +37,39 @@ function pageRequests(snapshotKey: string, watermark: string) {
     ? page : undefined;
 }
 
+function rememberPage(snapshotKey: string, watermark: string, next: DeserializedSession) {
+  const reports = next.reports ?? [];
+  const page = pageRequests(snapshotKey, watermark);
+  if (!reports.length || (page?.day === next.day && page.done === next.done && page.ids.length === reports.length
+    && reports.every((report, i) => report.id === page.ids[i]))) return;
+  const memorizePage = { snapshotKey, watermark, day: next.day, done: next.done, ids: reports.map(r => r.id) };
+  try {
+    history.replaceState({ ...history.state, memorizeFirstRequest: reports[0]?.id, memorizePage }, '');
+  } catch { /* 历史记录不可写时仍保留本页回执。 */ }
+}
+
+// 两页可能先后继续同一组，也可能从某次作答开始分叉。只接续同日、同序的非空请求前缀。
+function restorePage(page: SessionHistory, saved: DeserializedSession | null): DeserializedSession {
+  const prior = saved?.day === page.day ? saved.reports ?? [] : [];
+  const overlap = Math.min(prior.length, page.ids.length);
+  const same = overlap > 0 && prior.slice(0, overlap).every((r, i) => r.id === page.ids[i]);
+  if (same && saved && !page.done && prior.length >= page.ids.length) return saved;
+
+  const known = new Map(prior.map(r => [r.id, r]));
+  const reports = page.ids.map(id => known.get(id) ?? { id, status: 'sending' as const });
+  if (!same || !saved || page.done) return { ...EMPTY, day: page.day, done: page.done, reports };
+
+  // 历史记录已登记下一条提交，快照可能还停在刚刚判定的瞬间。只推进本机进度，不再次提交。
+  const card = saved.cards[saved.index];
+  const entry = card && saved.progress.get(card.key);
+  if (entry?.pending && !entry.requeued) {
+    const advanced = advanceQueue(saved.cards, saved.progress, saved.index, entry.pending.outcome);
+    return { ...saved, reports, cards: advanced.cards, progress: advanced.progress,
+      index: advanced.next ?? saved.index, done: advanced.next === null };
+  }
+  return { ...saved, reports };
+}
+
 function clearPageRequests() {
   try {
     history.replaceState({ ...history.state, memorizeFirstRequest: undefined, memorizePage: undefined }, '');
@@ -84,13 +117,6 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
     (next: DeserializedSession) => {
       const watermark = generation.current;
       const reports = next.reports ?? [];
-      const page = pageRequests(snapshotKey, watermark);
-      if (reports.length && (page?.ids.length !== reports.length || page.done !== next.done || page.ids[0] !== reports[0]?.id)) {
-        const memorizePage = { snapshotKey, watermark, day: next.day, done: next.done, ids: reports.map(r => r.id) };
-        try {
-          history.replaceState({ ...history.state, memorizeFirstRequest: reports[0]?.id, memorizePage }, '');
-        } catch { /* 历史记录不可写时仍保留本页回执。 */ }
-      }
       void withIdb(() => withClientLock(snapshotKey, async () => {
         if (watermark !== observedDeletionWatermark()) return;
         if (!next.day || (!next.cards.length && !reports.length)) return deleteGuardedValue(snapshotKey);
@@ -183,6 +209,7 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
     window.addEventListener('offline', sync);
     window.addEventListener(AUTH_RESTORED_EVENT, sync);
     const apply = (next: DeserializedSession) => {
+      rememberPage(snapshotKey, generation.current, next);
       setState(next);
       setLoad({ state: 'ready' });
       shownAt.current = performance.now();
@@ -192,11 +219,7 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
       let saved = deserializeSessionSnapshot(await readGuardedValue(snapshotKey, generation.current));
       const page = pageRequests(snapshotKey, generation.current);
       if (page && (!day || page.day === day)) {
-        const same = saved?.day === page.day && saved.reports?.length === page.ids.length
-          && saved.reports.every((r, i) => r.id === page.ids[i]);
-        const prior = new Map(saved?.day === page.day ? saved.reports?.map(r => [r.id, r]) : []);
-        const reports = page.ids.map(id => prior.get(id) ?? { id, status: 'sending' as const });
-        saved = { ...(same && saved ? saved : EMPTY), day: page.day, done: page.done, reports };
+        saved = restorePage(page, saved);
       } else if (saved?.done && (reloadTick || history.state?.memorizeFirstRequest !== saved.reports?.[0]?.id)) {
         return null;
       }
@@ -321,10 +344,11 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
         });
         updated = { ...next, reports: [...(cur.reports ?? []), report] };
       }
+      rememberPage(snapshotKey, generation.current, updated);
       setState(updated);
       saveSnapshot(updated);
     },
-    [currentTurn, enqueueEncounter, saveSnapshot, setState],
+    [currentTurn, enqueueEncounter, saveSnapshot, setState, snapshotKey],
   );
 
   const useHint = useCallback(() => {

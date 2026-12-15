@@ -363,7 +363,8 @@ export function StudioCritiqueSurface() {
         <SurfaceCard tone="low" className="sc-panel">
           <h2 className="sc-h2">好奇心抽屉</h2>
           {data.echo && (
-            <CuriosityEcho key={data.echo.noteId} echo={data.echo} context={active?.title ?? '随手灵感'}
+            <CuriosityEcho key={JSON.stringify([data.echo.noteId, active?.id, active?.title])} echo={data.echo}
+              context={active ? { projectTitle: active.title } : {}}
               onArchive={id => setData(prev => ({ ...prev, echo: null, notes: prev.notes.filter(n => n.id !== id) }))} />
           )}
           <div className="sc-row">
@@ -381,7 +382,7 @@ export function StudioCritiqueSurface() {
               <strong>{n.topic}</strong>
               {n.excerpt && <p>{n.excerpt}</p>}
               <Button type="button" size="sm" variant="text"
-                onClick={() => exploreCuriosity(n.topic, active?.title ?? '随手灵感', n.excerpt)}>和同伴一起探索</Button>
+                onClick={() => exploreCuriosity(n)}>和同伴一起探索</Button>
             </article>
           ))}
         </SurfaceCard>

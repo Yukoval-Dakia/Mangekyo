@@ -3,8 +3,8 @@ import {
   decisionReplay, gardeningUndoRequest, gardeningUndoTarget, GARDENING_UNDO_WINDOW_MS, pendingGardeningProposal,
 } from '../core/decisions.ts';
 import {
-  derivationId, expireGardeningJournal, factId, isExternalSourceUnconfirmed, isFactUnavailable, listEffectReceipts,
-  listFactIds, listFactsStatus, listTombstonedIds, readEffectiveDerivation, readFactsWithRevs, readLearnerClock,
+  derivationId, expireGardeningJournal, ExternalSourceUncheckedError, factId, isExternalSourceUnconfirmed, isFactUnavailable,
+  listEffectReceipts, listFactIds, listFactsStatus, listTombstonedIds, readEffectiveDerivation, readFactsWithRevs, readLearnerClock,
   reclassifyRetrievalTiers, stableId,
   type CommandId, type Db, type DbTransaction, type ExternalSourceCheck, type FactId, type Json, type LoadedModule, type ReadTransaction,
   type Revision, type SlotRef, type Tick,
@@ -32,6 +32,7 @@ import { createExternalSourceReader, externalSourceReadScope } from '../core/ext
 import { studioLearner } from '../core/identity.ts';
 import { bindStudioSessionEffectWriter } from '../core/session-effects.ts';
 import { listGardeningContent, listGardeningDependencies } from '@mangekyo/module-companion/views/gardening-inputs';
+import type { readMasterySnapshot } from './graph-mastery-read.ts';
 
 export const gardeningOwnerId = stableId('studio-kb-gardening');
 export const GARDENING_ACTION_LABEL = 'kb-gardening-action';
@@ -77,6 +78,8 @@ function classifyGardeningError(error: unknown) {
   if (error && typeof error === 'object' && typeof (error as { status?: unknown }).status === 'number') return null;
   if (isExternalSourceUnconfirmed(error))
     return { status: 503, message: '暂时无法核对外部来源，请稍后重试。', code: 'external_source_unconfirmed' };
+  if (error instanceof ExternalSourceUncheckedError)
+    return { status: 503, message: '外部来源已变化，请刷新后重试。', code: 'external_source_unchecked' };
   if (isFactUnavailable(error)) return { status: 403, message: '目标或依据当前不可读。', code: 'access_denied' };
   if (error instanceof Error) {
     if (/Fact revision conflict|Fact already exists|冲突|已变化|已归档|已有同名/.test(error.message))
@@ -747,8 +750,6 @@ export async function recordGreenAction(
 function openGardeningCore(db: Db, deps: GardeningHostDeps) {
   const host = openStudioEndpointHost(db, classifyGardeningError);
   const modules = [deps.content, deps.learner, ...(deps.companion ? [deps.companion] : [])];
-  const openRead = <T>(run: (tx: DbTransaction, check: ExternalSourceCheck) => Promise<T>) =>
-    externalSourceReadScope(db, studioLearner).read(async () => {}, run);
   const verifierFor = (tx: ReadTransaction, check: ExternalSourceCheck): VerifyContentUse => {
     const reader = createExternalSourceReader(tx, { purpose: 'storage', check, remoteOnly: true });
     const memo = new Map<string, Promise<boolean>>();
@@ -860,38 +861,44 @@ function openGardeningCore(db: Db, deps: GardeningHostDeps) {
     });
     return result;
   };
-  return { host, openRead, verifierFor, loadInbox, runActions, runUndo };
+  const probe = async (tx: ReadTransaction, check: ExternalSourceCheck) => {
+    await scanKbHostContent(tx, verifierFor(tx, check));
+  };
+  return { host, probe, loadInbox, runActions, runUndo };
 }
 export function gardeningRoutePack(db: Db, deps: GardeningHostDeps): RoutePack {
-  const { host, openRead, verifierFor, loadInbox, runActions, runUndo } = openGardeningCore(db, deps);
-  const probe = async (tx: ReadTransaction, check: ExternalSourceCheck) => { await scanKbHostContent(tx, verifierFor(tx, check)); };
+  const { host, probe, loadInbox, runActions, runUndo } = openGardeningCore(db, deps);
   return kit => {
-    kit.get('/api/kb/gardening', () => openRead(async (tx, check) => (await loadInbox(tx, check)).plan));
+    kit.get('/api/kb/gardening', () => host.readGuarded(async (tx, check) => (await loadInbox(tx, check)).plan));
     kit.offline('/api/kb/gardening/actions', host.offlineGuarded(parseActionRequest, probe, runActions));
     kit.offline('/api/kb/gardening/undo', host.offlineGuarded(gardeningUndoRequest, probe, runUndo));
   };
 }
+type GardeningMastery = Pick<Awaited<ReturnType<typeof readMasterySnapshot>>, 'mastery' | 'attempts' | 'forecasts'>;
 type SilentGardeningDeps = GardeningHostDeps & {
   readonly companion: LoadedModule;
-  readonly masterySnapshot: (tx: DbTransaction, check: ExternalSourceCheck, asOf: string) => Promise<{
-    readonly mastery: ReadonlyMap<string, { readonly status: string; readonly independentCount: number }>;
-    readonly attempts: readonly { readonly conceptId: string; readonly occurredAt: string }[];
-  }>;
+  readonly masterySnapshot: (tx: ReadTransaction, check: ExternalSourceCheck, asOf: string) => Promise<GardeningMastery>;
+  readonly onMasterySignals: (tx: DbTransaction, snapshot: GardeningMastery, now: number) => Promise<void>;
 };
 export function openSilentGardening(db: Db, deps: SilentGardeningDeps) {
-  const { openRead, loadInbox, runActions } = openGardeningCore(db, deps);
+  const { host, probe, loadInbox, runActions } = openGardeningCore(db, deps);
   const run = async (at = new Date(), signal?: AbortSignal) => {
     signal?.throwIfAborted();
-    if (await openRead(tx => deps.carePause.paused(tx, at.getTime()))) return { skipped: 'care_paused' as const };
-    const tiers = await openRead(async (tx, check) => {
-      const snapshot = await deps.masterySnapshot(tx, check, at.toISOString());
-      signal?.throwIfAborted();
-      return reclassifyRetrievalTiers(tx, at, stableMasteryConcepts(snapshot.mastery, snapshot.attempts, at));
-    });
+    const paused = await host.snapshot(tx => deps.carePause.paused(tx, at.getTime()), { lockLearner: true });
+    if (paused) return { skipped: 'care_paused' as const };
+    const scope = () => externalSourceReadScope(db, studioLearner, signal ? { signal } : {});
+    const tiers = await scope().publishAfterChecks(
+      (tx, check) => deps.masterySnapshot(tx, check, at.toISOString()),
+      async (tx, snapshot) => {
+        signal?.throwIfAborted();
+        await deps.onMasterySignals(tx, snapshot, at.getTime());
+        return reclassifyRetrievalTiers(tx, at, stableMasteryConcepts(snapshot.mastery, snapshot.attempts, at));
+      },
+    );
     signal?.throwIfAborted();
-    const expired = await openRead(tx => expireGardeningJournal(tx, new Date(at.getTime() - GARDENING_UNDO_WINDOW_MS)));
+    const expired = await host.lockedTx(tx => expireGardeningJournal(tx, new Date(at.getTime() - GARDENING_UNDO_WINDOW_MS)));
     const undoKey = (a: { actionKind: string; targetId: string }) => `${a.actionKind}|${a.targetId}`;
-    const candidates = await openRead(async (tx, check) => {
+    const candidates = await host.readGuarded(async (tx, check) => {
       const { effects, plan } = await loadInbox(tx, check);
       const undone = new Set(effects.green.filter(r => r.undone).map(r => undoKey(r.result.action!)));
       return plan.green
@@ -902,7 +909,7 @@ export function openSilentGardening(db: Db, deps: SilentGardeningDeps) {
       signal?.throwIfAborted();
       const requestId = `silent:${stableId('kb-gardening-silent', actionId, at.toISOString())}`;
       try {
-        await openRead((tx, check) => runActions(tx, check, {
+        await scope().read(probe, (tx, check) => runActions(tx, check, {
           requestId,
           effectInput: { batch: false, items: [{ action: 'apply_green', actionId }] },
         }));

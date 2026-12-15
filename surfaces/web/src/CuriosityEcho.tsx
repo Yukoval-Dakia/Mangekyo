@@ -40,16 +40,20 @@ export function SaveCuriosity({ text, subject = '选段' }: { text: string; subj
   );
 }
 
-export function exploreCuriosity(topic: string, context: string, excerpt?: string) {
+export function exploreCuriosity({ topic, excerpt }: Pick<Echo, 'topic' | 'excerpt'>, context?: string) {
+  const question = [topic, excerpt].filter(Boolean).join('\n');
   openDeskLens('companion', {
-    curiosity: true, title: context, prompt: [topic, excerpt].filter(Boolean).join('\n'),
+    curiosity: true, title: '好奇心抽屉',
+    prompt: context ? `【好奇心抽屉 · ${context}】\n${question}` : question,
   });
 }
 
 export function CuriosityEcho({ echo, context, onArchive }: {
-  echo: Echo; context: string; onArchive?: (id: string) => void;
+  echo: Echo; context: string | { projectTitle?: string }; onArchive?: (id: string) => void;
 }) {
   const [exploring, setExploring] = useState(false);
+  const [includeTitle, setIncludeTitle] = useState(false);
+  const projectTitle = typeof context === 'string' ? undefined : context.projectTitle;
   const [state, setState] = useState<'visible' | 'saving' | 'hidden' | 'error'>('visible');
   if (state === 'hidden' || echo.purpose?.length !== 1 || echo.purpose[0] !== 'curiosity') return null;
   const canArchive = exploring && echo.sourceKind === 'open_question' && echo.rev !== undefined;
@@ -67,12 +71,18 @@ export function CuriosityEcho({ echo, context, onArchive }: {
   }
   return (
     <aside className="curiosity-echo" aria-label="旧日回声">
-      <span title={echo.topic}>{echo.prompt}</span>
+      <span title={echo.topic}>{echo.prompt}
+        {projectTitle && <label>
+          <input type="checkbox" checked={includeTitle} onChange={e => setIncludeTitle(e.currentTarget.checked)} />
+          仅本轮带上作品题名《{projectTitle}》
+        </label>}
+      </span>
       <div>
         <Button type="button" variant="text" size="sm" disabled={state === 'saving'} onClick={() => {
-          exploreCuriosity(echo.topic, context, echo.excerpt);
+          exploreCuriosity(echo, typeof context === 'string' ? context : includeTitle ? projectTitle : undefined);
+          setIncludeTitle(false);
           setExploring(true);
-        }}>借这节聊两句</Button>
+        }}>{typeof context === 'string' ? '借这节聊两句' : '和同伴聊两句'}</Button>
         <Button type="button" variant="text" size="sm" disabled={state === 'saving'} onClick={() => void hide(false)}>先留着</Button>
       </div>
       {canArchive && (
