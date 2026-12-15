@@ -13,7 +13,7 @@ import { IntakeLearningConsent } from './IntakeLearningConsent.tsx';
 import { EraseOriginal, ErasureProgress } from './erasure.tsx';
 import { CompanionCorePane, CompanionLensSlot } from './shell/DeskLens.tsx';
 import { useCuriosityHandoff } from './shell/curiosity-handoff';
-import { exploreCuriosity } from './CuriosityEcho';
+import { exploreCuriosity, SaveCuriosity } from './CuriosityEcho';
 import StudioCritiqueSurface from './studio-critique/StudioCritiqueSurface';
 import { UnifiedCaptureSheet, type UnifiedCaptureResult } from './ui/UnifiedCaptureSheet.tsx';
 import type { Settings, StudyAttachment } from './api.ts';
@@ -566,6 +566,41 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     });
     expect(posted[0]!.allowBackgroundUnderstanding).toBeUndefined();
     expect(form().getAttribute('data-purpose-mode')).toBe('turn_only');
+  });
+
+  it('MAN-493 超限核对两栏，取消不写，失败保留末行，边界内直接收藏', async () => {
+    const notes = '记录\n'.repeat(399) + '甲😀';
+    const question = '问'.repeat(238) + '😀';
+    const long = <SaveCuriosity text={notes + '乙\n' + question} />;
+    await using view = scoped(await mountComponent(long));
+    const open = () => clickElement(view.container.querySelector('button')!);
+    const confirm = () => view.container.querySelector<HTMLButtonElement>('footer .m3-btn--filled')!;
+    const fields = () => [...view.container.querySelectorAll('textarea')];
+    const posted = () => fetchLog.map(c => JSON.parse(String(c.init?.body)));
+    await open();
+    expect(fields().map(e => e.value)).toEqual([question, notes + '乙']);
+    expect(confirm().disabled).toBe(true);
+    await clickElement(view.container.querySelector('footer .m3-btn--text')!);
+    expect(posted()).toEqual([]);
+    await open();
+    await setInputValue(fields()[1]!, notes);
+    await setInputValue(fields()[0]!, question + '？');
+    expect(confirm().disabled).toBe(true);
+    await setInputValue(fields()[0]!, question);
+    await clickElement(confirm());
+    expect(fields().map(e => e.value)).toEqual([question, notes]);
+    reply = () => json({}, 201);
+    await clickElement(confirm());
+    expect(fields()).toHaveLength(0);
+    const expected = { action: 'add', question, notes, purpose: 'curiosity' };
+    expect(posted()).toEqual([expected, expected]);
+    await view.rerender(<SaveCuriosity text={question + notes} />);
+    await open();
+    expect(posted().at(-1)).toEqual(expected);
+    await view.rerender(<SaveCuriosity text={'甲'.repeat(239) + '😀' + '乙'.repeat(1199)} />);
+    await open();
+    expect(fields().map(e => e.value.length)).toEqual([239, 1201]);
+    expect(posted()).toHaveLength(3);
   });
 
   it('MAN-494 交接失败保留原稿，接收后仅本轮发送并保留普通草稿', async () => {

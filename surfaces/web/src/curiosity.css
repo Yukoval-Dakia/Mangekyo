@@ -1,4 +1,9 @@
 @layer surfaces {
+  .curiosity-review { white-space: normal; font: 400 var(--type-body-sm) / 1.6 var(--font-sans); }
+  .curiosity-review .dialog-actions { margin-top: 8px; }
+  .curiosity-review .field textarea { resize: vertical; }
+  .curiosity-review .field:has([aria-invalid="true"]), .curiosity-review [role="alert"] { color: var(--error); }
+  .curiosity-review .field [aria-invalid="true"] { border-color: var(--error); }
   .curiosity-echo {
     display: flex;
     flex-wrap: wrap;

@@ -100,6 +100,7 @@ export function SelectionAskBar({
   onAsk?: (cite: { text: string; blockId?: string; rev?: number; ref?: string }) => void;
   onAnnotate?: ((note: { ref: string; sourceId: string; quote: string }) => void) | undefined;
 }) {
+  const bar = useRef<HTMLSpanElement>(null);
   const [sel, setSel] = useState<SelectionInfo | null>(null);
   const [busy, setBusy] = useState(false);
   const [noteOpen, setNoteOpen] = useState(false);
@@ -129,7 +130,8 @@ export function SelectionAskBar({
 
   useEffect(() => {
     const onChange = () => {
-      if (document.activeElement?.closest('.dw-ask-note')) return;
+      // A modal action edits a snapshot of the selection. Focusing its fields collapses the DOM range.
+      if (bar.current?.querySelector('dialog[open]') || document.activeElement?.closest('.dw-ask-note')) return;
       const s = window.getSelection();
       const raw = s?.toString() ?? '';
       const fullText = raw.trim();
@@ -281,7 +283,7 @@ export function SelectionAskBar({
 
   return (
     <span
-      className="dw-ask-bar" data-extra={Boolean(extraAction) || undefined} style={{ left: extraAction ? undefined : sel.x, top: sel.y }}
+      ref={bar} className="dw-ask-bar" data-extra={Boolean(extraAction) || undefined} style={{ left: extraAction ? undefined : sel.x, top: sel.y }}
       onMouseDown={e => { if (!(e.target instanceof HTMLInputElement)) e.preventDefault(); }}
     >
       {confirmed ? (

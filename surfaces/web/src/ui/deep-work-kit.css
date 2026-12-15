@@ -28,12 +28,12 @@
     justify-content: center;
     border-radius: var(--shape-lg);
   }
-  .dw-ask-bar button {
+  .dw-ask-bar button:where(:not(dialog *)) {
     border: 0; background: transparent; color: inherit; font: inherit; padding: 5px 10px; border-radius: var(--shape-full);
     cursor: pointer;
   }
-  .dw-ask-bar button:hover:not(:disabled) { background: var(--secondary-container); color: var(--on-secondary-container); }
-  .dw-ask-bar button:disabled { opacity: 0.5; cursor: default; }
+  .dw-ask-bar button:where(:not(dialog *)):hover:not(:disabled) { background: var(--secondary-container); color: var(--on-secondary-container); }
+  .dw-ask-bar button:where(:not(dialog *)):disabled { opacity: 0.5; cursor: default; }
   .dw-hl-dots { display: inline-flex; align-items: center; gap: 5px; padding: 0 6px; }
   .dw-ask-bar .dw-hl-dot {
     width: 18px; height: 18px; padding: 0; border-radius: 50%;
