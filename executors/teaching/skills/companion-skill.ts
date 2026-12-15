@@ -399,6 +399,7 @@ export async function runCompanionTurn(
     ...(dependencies.onTextDelta && { async onTextDelta(delta: string) {
       pending += delta;
       if (dependencies.classroomChat) {
+        if (!released) pending = pending.trimStart();
         // A delimiter can close a long inline/fenced span or end indentation
         // in a frame of its own. Resume scanning at the next punctuation.
         const codeBoundary = /[`~\r\n]/u.test(delta);
@@ -411,7 +412,9 @@ export async function runCompanionTurn(
           nextScan = !codeBoundary && pending.length >= 512 ? pending.length * 2 : 0;
           return;
         }
-        if (pendingCompanionReceipt(batch.text)) {
+        // Diagram validation and the per-reply limit can shorten a fence.
+        // From the first MKX block on, publish only the finalized suffix.
+        if (/^[^\S\r\n]*`{3,}[^\S\r\n]*mkx(?:\s|$)/imu.test(pending) || pendingCompanionReceipt(batch.text)) {
           nextScan = Infinity;
           return;
         }
