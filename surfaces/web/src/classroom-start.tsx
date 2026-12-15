@@ -42,7 +42,7 @@ type CuratedCourse = {
 type CardPrep = { status: 'prepping' | 'queued' | 'ready' | 'draft' | 'error'; roomId?: string; message?: string };
 type StartWrite = ClassroomWrite & { body: { currentObject?: CurrentObject; topic: string } };
 // The app retains just this outstanding submission across SPA navigation. Never persist the payload.
-export type ClassroomSubmission = { roomId: string } | {
+export type ClassroomSubmission = { roomId: string; custom: boolean } | {
   operation: StartWrite; targetKey: string | undefined; controller?: AbortController;
   minutes: ClassroomDurationValue; rhythm: RhythmIntentId; selectedItems: StudyObjectItem[];
 };
@@ -50,6 +50,7 @@ type LaunchState = {
   preppingBg: boolean; prepNotice: string; error: string;
 };
 
+const TOPIC_DRAFT = 'draft:classroom-start:topic';
 const cleanTopicLabel = (raw?: string) =>
   (raw ?? '').replace(/^(?:摸底自测|巩固练习|复习回顾|专项练习|梳理)[:：]\s*/u, '').replace(/（\d+\s*题）$/u, '').trim();
 const normTopicKey = (raw: string) => cleanTopicLabel(raw).toLowerCase().replace(/\s+/g, '');
@@ -170,7 +171,7 @@ export function ClassroomStart({
   const currentObject = useMemo(() => recordFromQuery(query), [query]);
   const sessionParam = query.get('session')?.trim() ?? '';
   const initialTopic = query.get('topic')?.trim() ?? '';
-  const [topic, setTopic, clearTopicDraft] = usePersistentDraft('draft:classroom-start:topic');
+  const [topic, setTopic, clearTopicDraft] = usePersistentDraft(TOPIC_DRAFT);
   const [selectedItems, setSelectedItems] = useState<StudyObjectItem[]>(() => attempt?.selectedItems ?? []);
   const [chosenDuration, setChosenDuration] = useState<ClassroomDurationValue | null>(direct ? null : attempt?.minutes ?? null);
   const [launch, setLaunch] = useState<LaunchState>({ preppingBg: false, prepNotice: '', error: '' });
@@ -281,10 +282,12 @@ export function ClassroomStart({
       : [];
   }, [active, serverHistory.data, serverHistory.error]);
 
-  function openRoom(room: Pick<Classroom, 'id' | 'topic'>) {
+  function openRoom(room: Pick<Classroom, 'id' | 'topic'>, custom = true) {
     rememberRoom(room.id, room.topic);
-    clearTopicDraft();
-    setSelectedItems([]);
+    if (custom) {
+      if (remembered(TOPIC_DRAFT) === topic) clearTopicDraft();
+      setSelectedItems([]);
+    }
     setCustomOpen(false);
     navigateSpa(roomPath(room.id), onNavigate);
   }
@@ -319,10 +322,12 @@ export function ClassroomStart({
     try {
       const room = await api<Classroom>(operation.path, { method: 'POST', body: operation.body, signal: controller.signal });
       if (activeSearch.current !== search) {
-        setSubmission({ roomId: room.id });
+        // The originating form may have unmounted. Don't erase a newer draft from another tab.
+        if (includeContext && remembered(TOPIC_DRAFT) === topic) clearTopicDraft();
+        setSubmission({ roomId: room.id, custom: includeContext });
       } else {
         setSubmission(undefined);
-        openRoom(room);
+        openRoom(room, includeContext);
       }
     } catch (failure) {
       // A lost response or stopped wait does not prove the classroom wasn't created.
@@ -376,7 +381,15 @@ export function ClassroomStart({
     }
   }
 
-  const completedId = submission && 'roomId' in submission ? submission.roomId : undefined;
+  const completed = submission && 'roomId' in submission ? submission : undefined;
+  const completedId = completed?.roomId;
+  useLayoutEffect(() => {
+    if (!completed?.custom) return;
+    setSelectedItems([]);
+    setChosenDuration(null);
+    setPickedIntent(null);
+    setTopic(remembered(TOPIC_DRAFT) ?? '');
+  }, [completed, setTopic]);
   useEffect(() => {
     if (completedId || (pending && !busy)) activeClassrooms.reload();
   }, [completedId, pending, busy, activeClassrooms.reload]);

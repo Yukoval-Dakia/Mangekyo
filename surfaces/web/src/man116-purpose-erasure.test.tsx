@@ -41,11 +41,11 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 it('MAN-423 换版、解除与返回只允许重试当前选择的未确认请求', async () => {
   const writes: Record<string, unknown>[] = [];
-  let status = 404;
+  const late = Promise.withResolvers<Response>();
   reply = (url, init) => {
     if (url.endsWith('/api/classrooms') && init?.method === 'POST') {
       writes.push(JSON.parse(String(init.body)));
-      return json({}, status);
+      return writes.length === 5 ? late.promise : json({}, writes.length === 4 ? 503 : 404);
     }
     if (url.includes('/bus/query?')) return json({ items: [{ kind: 'note', id: MATERIAL, recordKind: 'page', rev: 3, title: 'gamma' }] });
     return json(url.endsWith('/review') ? [] : { items: [], templates: [] });
@@ -77,7 +77,6 @@ it('MAN-423 换版、解除与返回只允许重试当前选择的未确认请�
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
     await click('.sop-row');
     await click('.sop-footer-actions button:last-child');
-    status = 503;
     await submit();
     expect(writes[3]?.currentObject).toEqual({ kind: 'page', id: MATERIAL, rev: 3 });
     await view.rerender(start(-1));
@@ -88,6 +87,14 @@ it('MAN-423 换版、解除与返回只允许重试当前选择的未确认请�
     expect(document.querySelector('.sop-chip-title')?.textContent).toBe('gamma');
     await submit();
     expect(writes[4]).toEqual(writes[3]);
+    await view.rerender(start(2));
+    await act(async () => late.resolve(json({ id: MATERIAL }, 202)));
+    await click('.classroom-modal-form .m3-banner-actions button');
+    await submit();
+    expect(writes).toHaveLength(5);
+    await setInputValue(input(), 'delta');
+    await submit();
+    expect(writes[5]).toMatchObject({ topic: 'delta', currentObject: { rev: 2 } });
   } finally { await view.unmount(); }
 });
 
