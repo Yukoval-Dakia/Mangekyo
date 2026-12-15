@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type SetStateAction } from 'react';
 import { api, ApiError, formatLearnerError, submissionId } from '../api';
-import { bindDeletionWatermark, observedDeletionWatermark } from '../deletion-watermark';
+import { bindDeletionWatermark, observedDeletionWatermark, synchronizeDeletion } from '../deletion-watermark';
 import { cloudAudioPlayer } from '../shared/cloud-tts';
 import { Button, SurfaceCard } from '../ui';
 import { handleSpaNavigation } from './shared';
@@ -137,24 +137,28 @@ export function ExamTaperCard({ data, onNavigate }: { readonly data: ExamTaperCa
 
 function PocketCardActions({ disabled }: { disabled: boolean }) {
   const [state, setState] = useState<'closed' | 'loading' | 'ready' | 'error'>('closed');
-  const [sheet, setSheet] = useState<PocketCheatSheetData>();
+  const [card, setCard] = useState<{ sheet: PocketCheatSheetData; version: string; stale: boolean }>();
   const timeZone = encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
   const open = state !== 'closed';
+  const loading = state === 'loading' || (state === 'ready' && card?.stale);
 
   useEffect(() => {
-    if (state !== 'loading') return;
+    if (!loading) return;
     const request = new AbortController();
-    void api<PocketCheatSheetData>(`/today/pocket-cheatsheet?timeZone=${timeZone}`, {
-      cache: 'no-store', signal: request.signal,
-    }).then(result => {
-      if (request.signal.aborted) return;
-      setSheet(result);
+    const { signal } = request;
+    async function load() {
+      if (card?.stale) await synchronizeDeletion(signal);
+      return api<PocketCheatSheetData>(`/today/pocket-cheatsheet?timeZone=${timeZone}`, { cache: 'no-store', signal });
+    }
+    void load().then(sheet => {
+      if (signal.aborted) return;
+      setCard({ sheet, version: JSON.stringify(sheet), stale: false });
       setState('ready');
     }, () => {
-      if (!request.signal.aborted) setState('error');
+      if (!signal.aborted) setState('error');
     });
     return () => request.abort();
-  }, [state, timeZone]);
+  }, [loading, timeZone, card]);
 
   function openUnifiedPrintSheet() {
     const win = window.open(`/api/today/pocket-cheatsheet?format=html&timeZone=${timeZone}`, '_blank');
@@ -169,15 +173,16 @@ function PocketCardActions({ disabled }: { disabled: boolean }) {
           {open ? '收起勾选' : '勾选完整纸卡'}
         </Button>
       </div>
-      {state === 'loading' && <p role="status">正在读取完整纸卡…</p>}
+      {loading && <p role="status">正在读取完整纸卡…</p>}
       {state === 'error' && <p role="alert">口袋卡暂时打不开，请收起后再试。</p>}
       {/* 同一页重新取卡时，只在整张纸卡完全一致时恢复草稿。 */}
-      {sheet && <PocketEditor key={JSON.stringify(sheet)} sheet={sheet} visible={state === 'ready'} />}
+      {card && <PocketEditor key={card.version} sheet={card.sheet} visible={state === 'ready' && !card.stale}
+        onStale={() => setCard(current => current?.version === card.version ? { ...current, stale: true } : current)} />}
     </>
   );
 }
 
-function PocketEditor({ sheet, visible }: { sheet: PocketCheatSheetData; visible: boolean }) {
+function PocketEditor({ sheet, visible, onStale }: { sheet: PocketCheatSheetData; visible: boolean; onStale: () => void }) {
   const [marks, setMarks] = useState<readonly PocketCardMarkPayload[]>([]);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState('');
@@ -211,6 +216,13 @@ function PocketEditor({ sheet, visible }: { sheet: PocketCheatSheetData; visible
       edit([]);
       setStatus(receipt.summary || `已保存，稳了 ${receipt.stabilizedCount} 项，待复盘 ${receipt.flaggedCount} 项。`);
     } catch (error) {
+      if (error instanceof ApiError && error.status === 409 && error.code === 'deletion_watermark_stale') {
+        // 旧请求不能换绑删除水位。同步并重取整卡，待本人核对后再发起新提交。
+        requestId.current = undefined;
+        setStatus('删除记录已更新，请先核对纸卡和已有笔记，确认无重复后再保存。');
+        onStale();
+        return;
+      }
       const reason = error instanceof ApiError && error.status < 500
         ? formatLearnerError(error) : '暂时无法确认保存结果。';
       setStatus(`${reason}勾选已保留，请核对后重试。`);
