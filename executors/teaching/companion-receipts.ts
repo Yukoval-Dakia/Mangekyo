@@ -40,7 +40,7 @@ const practiceObject = /(?<![问主话])题|练习|复测|测验|训练|复习|�
 const planWrite = /(?:修改|调整|更改|更新|改写|锁定|加[入进]|排[入进]|放[入进]|列入|写入|纳入).{0,16}(?:计划|日程|课表)|(?:计划|日程|课表).{0,8}(?:已改|已更新|已调整)/u;
 const booking = /预约|约[在到好]|(?<!安)排[到入进好]|安排到|排期/u;
 const handoff = /[发送]给?你|给你(?:再|另|来|换|一|两|几|新|同类|变式|练习|题)|留给你|(?<![保预])留(?:一|两|几|道|题|练习)/u;
-const issuePractice = /安排|布置|推送|准备|提供|发送|发放|派发|送达|收到|(?<![求算画得写推导列看指])出(?:[一两几新道个组份]|题)|换(?:一|个|题|参)/u;
+const issuePractice = /安排|布置|推送|准备|提供|发送|发放|派发|送达|收到|[发送]题|(?<![求算画得写推导列看指])出(?:[一两几新道个组份]|题)|换(?:一|个|题|参)/u;
 
 function claimsPracticeDelivery(text: string, dated: boolean) {
   // A refusal is different from promising not to forget.
@@ -61,23 +61,41 @@ function claimsPracticeDelivery(text: string, dated: boolean) {
   return handoff.test(target) || issuePractice.test(target);
 }
 
+const practiceText = (part: string) => normalize(part).normalize('NFKC').replace(/[\s\0]+/gu, '');
+const hasDate = (text: string) => calendarTime.test(text) || relativeTime.test(text);
+
+// An exercise stem has its own timeline. Only separate it once the speaker
+// has introduced the exercise, not in “明天我会安排：一道练习题”.
+function checkPracticeClause(masked: string, text: string, introducedDate: boolean) {
+  const headings = /(?<=题|练习|测验|训练|复测|变式)[*\t ]*(?:[：:\r\n“「]|——)/gu;
+  let start = 0;
+  for (const boundary of masked.matchAll(headings)) {
+    const heading = practiceText(masked.slice(start, boundary.index));
+    start = boundary.index + boundary[0].length;
+    if (handoff.test(heading) || issuePractice.test(heading)) {
+      const lead = practiceText(masked.slice(0, boundary.index));
+      const stem = practiceText(masked.slice(start));
+      return claimsPracticeDelivery(lead, introducedDate || hasDate(lead))
+        || claimsPracticeDelivery(stem, hasDate(stem));
+    }
+  }
+  return claimsPracticeDelivery(text, introducedDate || hasDate(text));
+}
+
 function checkPracticeSentence(sentence: string, original: string) {
-  // A time introduction can qualify the following clause, never an earlier
-  // explanation. Keep colons (and decimal commas) with their object.
   const parts = sentence.split(/(?<=[，；;])|(?<=,)(?!\d)|(?=但是|不过|而是)/u);
   let timeIntro = '', corrected = false, output = '', offset = 0;
   for (const masked of parts) {
     const part = original.slice(offset, offset + masked.length);
     offset += masked.length;
-    const text = normalize(masked).normalize('NFKC').replace(/[\s\0]+/gu, '');
-    const dated = calendarTime.test(text) || relativeTime.test(text);
+    const text = practiceText(masked);
     const timeOnly = text.replace(calendarTime, '').replace(relativeTime, '');
-    if (dated && /^(?:在|到|等到)?(?:早上|上午|下午|晚上|早晨|上课时)?[,;]$/u.test(timeOnly)) {
+    if (hasDate(text) && /^(?:在|到|等到)?(?:早上|上午|下午|晚上|早晨|上课时)?[,;]$/u.test(timeOnly)) {
       timeIntro += part;
       continue;
     }
     const continuation = corrected && /^(?:并|还|又)?(?:加[进入]|放[进入]|安排|添加|排入)/u.test(text) && practiceObject.test(text);
-    if (continuation || claimsPracticeDelivery(text, dated || Boolean(timeIntro))) {
+    if (continuation || checkPracticeClause(masked, text, Boolean(timeIntro))) {
       const start = timeIntro || part;
       if (!corrected) output += start.slice(0, start.length - start.trimStart().length) + '这次课堂对话没有安排后续练习。';
       corrected = true;
