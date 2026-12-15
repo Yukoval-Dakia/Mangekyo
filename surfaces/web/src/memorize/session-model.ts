@@ -288,7 +288,7 @@ function recognitionDefinition(card: SessionCard) {
 
 // 闭引号和右括号归前句，开引号和左括号归后句。去掉例句后原样拼回其余分段。
 const clauseBreak = /([:：;；|]+| \/ |(?<=[.!?。！？][\p{Pf}\p{Pe}"']{0,3})\s*(?=[\p{Pi}\p{Ps}"']{0,3}[a-zA-Z]))/u;
-const sentenceSubject = /^(?:i|we|you|he|she|it|they|this|these|those|there|what|why|how)\b/iu;
+const sentenceSubject = /^(?:i|we|you|he|she|it|they|this|these|those|there)\b/iu;
 
 // 仅在删去例句时带走它的序号。独立的数字释义仍可出题。
 function withoutListNumber(text: string) {
@@ -302,7 +302,9 @@ const finiteVerb = /\s(?:am|is|are|was|were|has|had|does|did|began|came|gave|kne
 function startsExample(clause: string) {
   if (!/\s+\w/u.test(clause)) return false;
   const question = /[?？][\s\p{P}]*$/u.test(clause);
-  if (/^(?:who|whom|whose|which|when|where|that)\b/iu.test(clause)) {
+  // what 等也可引导名词性释义。句首看问号，句中只检查从句前的谓语。
+  const [main = ''] = clause.split(/(?:^|\s)(?:what|why|how|who|whom|whose|which|when|where|that)\b/iu, 1);
+  if (!main) {
     return question || /^That\s+(?:is|was|seems|looks|sounds)\b/u.test(clause);
   }
   if (sentenceSubject.test(clause) && !/^[A-Z]{2}/u.test(clause)) return true;
@@ -310,9 +312,8 @@ function startsExample(clause: string) {
   if (/^(?:do|does|did|can|could|will|would|is|are|was|were|should|must|may|might)\s/iu.test(clause)) {
     return question;
   }
-  // 仅检查主句，不把不定式或定语从句中的动词当作主句谓语。
-  const [main = ''] = clause.split(/(?:^|\s)(?:to|who|whose|which|that|where|when)\b/iu, 1);
-  return finiteVerb.test(main);
+  // 不把不定式中的动词当作主句谓语。
+  return finiteVerb.test(main.split(/(?:^|\s)to\b/iu, 1)[0] ?? '');
 }
 
 // 同一分隔符既可能引出例句，也可能连接句内分句。保留分隔符，遇到句尾才移除整条例句。
