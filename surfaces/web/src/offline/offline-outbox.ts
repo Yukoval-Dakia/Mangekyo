@@ -24,7 +24,7 @@ export type VocabEncounterPayload = {
   };
 };
 type EntityScope = { readonly entityId?: string; readonly entityIds?: readonly string[] };
-type CaptureIntent = { purposePreset?: 'save_only' | 'learning'; extraction?: 'local' | 'vision_llm' };
+type CaptureIntent = { purposePreset?: 'save_only' | 'learning'; extraction?: 'local' | 'vision_llm'; examReturn?: boolean };
 type QueuedCapture = CaptureIntent & (
   | { kind: 'material'; id: string; title: string; text: string }
   | { kind: 'file'; id: string; title: string; file: File; learnerNote?: string }
@@ -139,7 +139,8 @@ function isDuplicateMatch(existing: OutboxRow | undefined, command: PendingComma
   }
   if (
     isCapture(command) && isCapture(existing) &&
-    ((existing.purposePreset ?? 'save_only') !== (command.purposePreset ?? 'save_only') ||
+    (Boolean(existing.examReturn) !== Boolean(command.examReturn) ||
+      (existing.purposePreset ?? 'save_only') !== (command.purposePreset ?? 'save_only') ||
       (existing.extraction ?? 'local') !== (command.extraction ?? 'local'))
   ) return false;
   if (command.kind === 'file' || command.kind === 'paper-capture') {
@@ -218,6 +219,7 @@ function bodyFor(row: Exclude<OutboxRow, { kind: 'practice' }>, effectiveWaterma
     form.set('deletionWatermark', effectiveWatermark);
     form.set('extraction', row.extraction ?? 'local');
     form.set('purposePreset', row.purposePreset ?? 'save_only');
+    if (row.examReturn) form.set('intent', 'exam-return');
     if ('learnerNote' in row && row.learnerNote) form.set('learnerNote', row.learnerNote);
     if (row.kind === 'paper-capture') {
       if (row.title) form.set('title', row.title);
@@ -246,6 +248,7 @@ function bodyFor(row: Exclude<OutboxRow, { kind: 'practice' }>, effectiveWaterma
 
 const captureReceiptMatches = (row: QueuedCapture, receipt: Record<string, unknown> | null) =>
   isUlid(receipt?.id) && receipt.purposePreset === (row.purposePreset ?? 'save_only') &&
+  (receipt.examReturn === true) === Boolean(row.examReturn) &&
   receipt.requestedExtraction === (row.extraction === 'vision_llm' ? 'vision_llm' : undefined);
 
 function paperCaptureReceipt(

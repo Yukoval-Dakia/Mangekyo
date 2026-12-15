@@ -49,6 +49,7 @@ type SchoolPulseMeta = Readonly<{
 }>;
 type SchoolPulseDrafts = SchoolPulseMeta & { questions: readonly unknown[] };
 export type IntakeMetadata = {
+  examReturn?: true;
   materialRev?: number; needsVision?: boolean;
   kind?: 'voice' | 'url'; blocks?: readonly { id: string; text: string }[]; hasAudio?: boolean;
   captureReceipt?: CaptureReceiptData;
@@ -172,10 +173,10 @@ function OriginalDetails({
   const currentIsPending = useEffectEvent(() => metadata?.extraction.status === 'pending');
   const syncPreview = useEffectEvent((text: string) => { if (previewText !== text) changed?.(); });
   useEffect(() => { onPlainTextChange?.(plain); }, [plain, onPlainTextChange]);
-  const isSealedExam = Boolean(metadata?.title.startsWith('【考后封存】'));
+  const isSealed = Boolean(metadata?.title.startsWith('【考后封存】'));
   const isSaveOnlyLocked = Boolean(metadata && (metadata.purposePreset ?? 'save_only') === 'save_only' && !metadata.teaching);
-  const canUnseal = isSaveOnlyLocked && isSealedExam;
-  const canEnableLearning = isSaveOnlyLocked && !isSealedExam;
+  const canUnseal = isSaveOnlyLocked && isSealed;
+  const canEnableLearning = isSaveOnlyLocked && !isSealed;
   const isScan = metadata?.original.mediaType === 'application/pdf' || metadata?.original.mediaType.startsWith('image/');
   useEffect(() => {
     if (!canEnableLearning || !isScan || metadata?.fullText?.trim()) return;
@@ -342,7 +343,7 @@ function OriginalDetails({
     const images = files.filter(f => f.type.startsWith('image/') || /\.(?:png|jpe?g|webp|heic|heif|avif|tiff?)$/i.test(f.name));
     if (!images.length) return setErr('append', '续拍加页仅支持照片。');
     const room = 6 - (metadata.pageCount ?? metadata.originals?.length ?? 1);
-    if (room <= 0) return setErr('append', '这份试卷已满 6 页，无法再加页。');
+    if (room <= 0) return setErr('append', '这份原件已满 6 页，无法再加页。');
     const accepted = images.slice(0, room);
     if (images.length > room) setErr('append', `最多还能加 ${room} 页，已先收前 ${room} 张。`);
     const oversize = accepted.find(f => f.size > INTAKE_LIMIT);
@@ -355,7 +356,7 @@ function OriginalDetails({
       const form = new FormData();
       form.set('requestId', requestId());
       form.set('expectedRev', String(metadata.revision));
-      if (isSealedExam && metadata.materialRev !== undefined) form.set('expectedMaterialRev', String(metadata.materialRev));
+      if (isSealed && metadata.materialRev !== undefined) form.set('expectedMaterialRev', String(metadata.materialRev));
       for (const f of usable) form.append('files', f);
       const res = await apiFetch(`/api/materials/${encodeURIComponent(metadata.id)}/pages`, { method: 'POST', body: form });
       if (res.status === 409) reload();
@@ -490,7 +491,7 @@ function OriginalDetails({
       {questionCardsFirst ? questionCards : null}
       <header className="intake-original-head">
         <div>
-          <h2>原件与识别文字</h2>
+          <h2>{metadata.examReturn ? '返卷原件' : '原件'}与识别文字</h2>
           <p>{orig.name} · {typeLabel(orig.mediaType)} · {fileSizeText}</p>
         </div>
         <a ref={originalRef} className="tonal-button" href={`/api/materials/${encodedId}/original`} download={orig.name}><Icon name="document" /> 下载原件</a>
@@ -528,19 +529,19 @@ function OriginalDetails({
           </div>
           <div className="intake-page-preview">
             {!pageImageFailed.has(currentPage) ? (
-              <img key={currentPage} alt={`${board ? '笔记' : '试卷'}第 ${currentPage} 页原图`}
+              <img key={currentPage} alt={`${board ? '笔记' : metadata.examReturn ? '试卷' : '原件'}第 ${currentPage} 页原图`}
                 src={pageCount > 1 ? `/api/materials/${encodedId}/pages/${currentPage}/original` : `/api/materials/${encodedId}/original`}
                 onError={() => setPageImageFailed(cur => new Set(cur).add(currentPage))} />
             ) : <p className="intake-page-fallback">第 {currentPage} 页原图暂时无法预览，可点右上角「下载原件」查看。</p>}
           </div>
           <div className="intake-page-meta">
-            {retryablePages.has(currentPage) && (isSealedExam ? retryConsent(currentPage) :
+            {retryablePages.has(currentPage) && (isSealed ? retryConsent(currentPage) :
               <button type="button" className="tonal-button" disabled={isBusy} onClick={() => void retryVision(currentPage)}>
                 {busyAction === `page:${currentPage}` ? `正在重试第 ${currentPage} 页…` : `重试第 ${currentPage} 页`}
               </button>
             )}
             {!canUnseal && pageCount < 6 && <>
-              {isSealedExam && <p className="field-help">新增页沿用本件用途，先在本机识别。发送给模型前会请你重新确认。</p>}
+              {isSealed && <p className="field-help">新增页沿用本件用途，先在本机识别。发送给模型前会请你重新确认。</p>}
               <input ref={appendInput} type="file" accept=".png,.jpg,.jpeg,.webp,.heic,.heif,.avif,.tif,.tiff" multiple hidden
                 onChange={e => {
                   const files = Array.from(e.target.files ?? []);
@@ -548,7 +549,7 @@ function OriginalDetails({
                   void appendPages(files);
                 }} />
               <button type="button" className="text-button" disabled={isBusy} onClick={() => appendInput.current?.click()}>
-                {busyAction === 'append' ? '正在加页…' : `继续拍${board ? '课堂笔记' : '卷面或草稿'}（还可加 ${6 - pageCount} 页）`}
+                {busyAction === 'append' ? '正在加页…' : `继续拍${board ? '课堂笔记' : '原件'}（还可加 ${6 - pageCount} 页）`}
               </button>
             </>}
           </div>
@@ -603,7 +604,7 @@ function OriginalDetails({
         {pageAnchorStatus && <p role="status">{pageAnchorStatus}</p>}
         {passageNotice?.degraded && <p role="status">已定位到原件第 {currentPage} 页。</p>}
       </>}
-      {metadata.canRetryVision && (isSealedExam ? <>{retryConsent()}<Err msg={actionErr.vision} /></>
+      {metadata.canRetryVision && (isSealed ? <>{retryConsent()}<Err msg={actionErr.vision} /></>
         : actionPanel('vision', '正在重新排队…', '重新用视觉模型识别', () => void retryVision()))}
       <Err msg={error} />
       {(pollPaused || error) && <button className="text-button" onClick={reload}>刷新状态</button>}

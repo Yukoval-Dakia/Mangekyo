@@ -18,7 +18,7 @@ import { workbookStudyReaders } from '@mangekyo/module-activity/views/workbook-s
 import { readFrozenWorkbookRecord } from '@mangekyo/module-activity/views/workbook-bank';
 import { workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
 import { captureSourceType, sourceEnvelope } from '@mangekyo/module-capture/views/source';
-import { intakeDocument, intakeFactType } from '@mangekyo/module-capture/views/intake-document';
+import { intakeDocument, intakeFactType, type IntakeDocument } from '@mangekyo/module-capture/views/intake-document';
 import { projectFirstCut, sourceGapCutInputForMaterial } from '@mangekyo/module-content/views/source-gap-cut';
 import cognitiveRebuttalFact from '@mangekyo/module-learner/facts/cognitive-rebuttal';
 import vocabEncounter from '@mangekyo/module-learner/facts/vocab-encounter';
@@ -49,7 +49,7 @@ import { projectVocabRehearsal } from '@mangekyo/module-plan/views/vocab-rehears
 import type { todaySettings } from '../core/activity-requests.ts';
 import { readSavedWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import type { openStudioEndpointHost } from '../core/endpoint-kit.ts';
-import { purpose } from '../core/identity.ts';
+import { intakeIdFor, purpose } from '../core/identity.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import { loadRecordFlowSnapshot } from '../core/record-flow.ts';
 import { interactiveCheck, interactiveCheckType } from '@mangekyo/module-activity/views/interactive-check';
@@ -63,7 +63,7 @@ const candidateFactTypes = [
 ];
 const todayFactTypes = [planRuleType, ...candidateFactTypes, captureSourceType];
 const isTeaching = (fact: FactSnapshot) => allowsPurpose(fact.purpose, purpose);
-function collectExamReturn(receipts: PostExamReturnReceipt[], fact: FactSnapshot | undefined, intakeAuthorized = true) {
+function collectExamReturn(receipts: PostExamReturnReceipt[], fact: FactSnapshot | undefined, teachingAuthorized: boolean) {
   if (!fact) return;
   const materialId = fact.ref.id;
   const captured = fact.type === captureSourceType;
@@ -73,7 +73,7 @@ function collectExamReturn(receipts: PostExamReturnReceipt[], fact: FactSnapshot
   if (!returnedAt) return;
   const id = encodeURIComponent(materialId);
   receipts.push({
-    materialId, returnedAt, teachingAuthorized: intakeAuthorized && isTeaching(fact),
+    materialId, returnedAt, teachingAuthorized,
     originalHref: captured ? `/api/materials/${id}/original` : `/materials/saved/${id}`,
   });
 }
@@ -181,7 +181,7 @@ export function openPlanningDay(
   const lastCompletedByTrack: Parameters<typeof collectTrackCompletionFromFact>[0] = {};
   let latestActivityAt: string | undefined;
   let texts = '';
-  const firstIntake = new Map<string, ReturnType<typeof intakeDocument> | null>();
+  const firstIntake = new Map<string, IntakeDocument | null>();
 
   function rollingDay(key: string) {
     if (offline || paused || key > day) return null;
@@ -220,7 +220,9 @@ export function openPlanningDay(
     if (typeof title === 'string' && title.trim()) previousCompletions.push({ submittedAt, title: title.trim() });
   }
   async function indexFacts(read: GatherContext['read']) {
-    const sealed: { materialId: string; authorized: boolean }[] = [];
+    // 只读快照里的用途是事实与当前修订的交集，封存原件仍可由本人打开。
+    const canAnalyze = (id: string) => !held.has(id) && teachingConcept(flowSnap, id);
+    const examReturns: FactId[] = [];
     const seenStudyRecords = new Set<string>();
     const types = offline ? candidateFactTypes : todayFactTypes;
     for await (const fact of readFactCollection(tx, read, types, { pinTypes: [workbookPaperType] })) {
@@ -274,22 +276,19 @@ export function openPlanningDay(
         }
         case materialType:
           materials.set(id, fact);
-          if (!paused && isTeaching(fact) && texts.length < 2000) {
+          if (!paused && canAnalyze(id) && texts.length < 2000) {
             texts += tryOr(() => `\n${textMaterial(fact.value).text.slice(0, 2000)}`) ?? '';
           }
           break;
         case intakeFactType: {
-          const doc = intakeDocument(fact.value);
+          const { materialId, examReturn } = fact.value as Pick<IntakeDocument, 'materialId' | 'examReturn'>;
           // 首份交入没有教学授权时，不得改取同材料的后续交入。
-          const authorized = isTeaching(fact);
-          if (!firstIntake.has(doc.materialId)) firstIntake.set(doc.materialId, authorized ? doc : null);
-          if (!offline && doc.title.startsWith('【考后封存】')) sealed.push({
-            materialId: doc.materialId, authorized: authorized && !held.has(id) && !held.has(doc.materialId),
-          });
+          if (!firstIntake.has(materialId)) firstIntake.set(materialId, canAnalyze(id) ? intakeDocument(fact.value) : null);
+          if (!offline && examReturn === true && id === intakeIdFor(materialId)) examReturns.push(materialId);
           break;
         }
         case captureSourceType: {
-          collectExamReturn(returnReceipts, fact, !held.has(id));
+          collectExamReturn(returnReceipts, fact, canAnalyze(id));
           const source = tryOr(() => sourceEnvelope(fact.value));
           const capturedAt = source?.recordedAt ?? source?.occurredAt;
           if (source?.kind === 'paper-return' && capturedAt) {
@@ -326,7 +325,9 @@ export function openPlanningDay(
         id, at, title: card.key, ...(conceptId ? { conceptId } : {}), outcome, format: 'practice', purpose: fact.purpose,
       });
     }
-    for (const { materialId, authorized } of sealed) collectExamReturn(returnReceipts, materials.get(materialId), authorized);
+    for (const id of examReturns) {
+      collectExamReturn(returnReceipts, materials.get(id), canAnalyze(id) && canAnalyze(intakeIdFor(id)));
+    }
     return { latestActivityAt, lastInterleavedAt };
   }
 
@@ -506,7 +507,7 @@ export function openPlanningDay(
     });
     const freshSources = captures.freshSources.map(source => {
       const material = materials.get(source.id);
-      if (!material || !isTeaching(material)) return source;
+      if (!material || !teachingConcept(flowSnap, source.id)) return source;
       const doc = firstIntake.get(source.id);
       const text = doc?.extraction.text?.trim() || textMaterial(material.value).text;
       const pages = doc?.extraction.pageExtractions?.filter(page => page.text.trim())

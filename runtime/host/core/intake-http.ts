@@ -83,6 +83,7 @@ export function parseMultipartIntakeForm(form: FormData, hasPapers: boolean, all
   const watermark = submittedWatermark({ deletionWatermark: field('deletionWatermark') });
   const intent = field('intent');
   const baseFields = {
+    ...(intent === 'exam-return' && { examReturn: true as const }),
     deletionWatermark: watermark, requestId: field('requestId'), title: field('title'), learnerNote: field('learnerNote'),
     extraction: field('extraction'), purposePreset: field('purposePreset'), expiresAt: field('expiresAt'),
   };
@@ -98,7 +99,10 @@ export function parseMultipartIntakeForm(form: FormData, hasPapers: boolean, all
       },
     };
   }
-  if (intent === undefined) {
+  if (intent === undefined || (intent === 'exam-return' && allowMultiple)) {
+    if (intent === 'exam-return' && files.some(file => file.type === 'text/uri-list')) {
+      throw new RequestError(400, '请提交返卷原件，不能只交链接。');
+    }
     if (files.length === 1) return { kind: 'capture' as const, file: files[0]!, fields: singleFields(files[0]!) };
     if (files.length > maxIntakePhotoPages) throw new RequestError(400, `单次最多合并 ${maxIntakePhotoPages} 页试卷照片。`);
     return { kind: 'capture-pages' as const, files, fields: baseFields };

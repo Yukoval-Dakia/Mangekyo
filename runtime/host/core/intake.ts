@@ -10,7 +10,7 @@ import {
 import type { CrossModuleWrites } from '@mangekyo/kernel/host-api';
 import {
   classifyKernelError, commandId, createSettledDerivation, factId, isFactUnavailable, isKernelErrorKind, isRecord, LifecycleError,
-  listWorkRows, parseManifest, readLearnerClock, requestWork,
+  listLiveFactRows, listWorkRows, parseManifest, readLearnerClock, requestWork,
   type CommandHooks, type CommandId, type Db, type DbTransaction, type FactId, type Json, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { cardsWithCapturedGrades } from '@mangekyo/module-activity/views/captured-paper-grade-view';
@@ -45,7 +45,6 @@ import { linkReceiptConcept, projectReceipt, proposeBoardLink } from './capture-
 import { createStudioCommandHooks } from './command-hooks.ts';
 import { recordSilentCompletion, silentFactRef } from './silent-action-effects.ts';
 import type { IntakePaperIngestor } from './context.ts';
-import { grantsPurpose } from './read-support.ts';
 import { sendHttpJson } from './http-kit.ts';
 import {
   clientRequest, loadedDeriver, parseRequest, RequestError, stableId, studioHost,
@@ -148,11 +147,12 @@ function capturePlan(prepared: PreparedCapture, extraction: IntakeUpload['extrac
     originals ? method ?? 'vision_llm' : method, original.mediaType, mineruSupports, { asyncPhotoDefault: true },
   ));
   if (plan.cloud && !mineruToken()) throw new RequestError(503, 'MinerU 云识别尚未配置。');
-  const matches = (prior: IntakeMetadata) => (prior.purposePreset ?? 'save_only') === purposePreset && (
-    originals
-      ? intakeOps.matchesMultiPageCaptureReplay(prior, originals, title, plan.requested, learnerNote)
-      : intakeOps.matchesCaptureReplay(prior, original, title, original.mediaType, plan.requested, learnerNote)
-  );
+  const matches = (prior: IntakeMetadata) => prior.examReturn === prepared.examReturn &&
+    (prior.purposePreset ?? 'save_only') === purposePreset && (
+      originals
+        ? intakeOps.matchesMultiPageCaptureReplay(prior, originals, title, plan.requested, learnerNote)
+        : intakeOps.matchesCaptureReplay(prior, original, title, original.mediaType, plan.requested, learnerNote)
+    );
   return { ...plan, originals, matches };
 }
 
@@ -263,7 +263,7 @@ export function openIntake(
       const material = await read.fact(id, { mode: 'following' });
       if (watermark !== undefined && material.type === captureSourceType) throw new RequestError(409, '上次提交的是纸卷照片，请重新交入。');
       const document = await read.fact(intakeId, { mode: 'following' });
-      const teaching = [material, document].every(row => grantsPurpose(row.purpose, 'teaching'));
+      const teaching = (await listLiveFactRows(tx, { ids: [id, intakeId], purpose: 'teaching' })).length === 2;
       const captureReceipt = includeReceipt ? (await projectReceipt(tx, intakeDocument(document.value), teaching)).receipt : undefined;
       return { id, material, document, intakeId, teaching, captureReceipt };
     });
@@ -354,6 +354,7 @@ export function openIntake(
           deletionWatermark,
           input: {
             materialId, intakeId, title, original, purposePreset, extraction,
+            ...(prepared.examReturn && { examReturn: true }),
             savedAt: new Date().toISOString(),
             ...(originals ? { originals } : {}),
             ...(learnerNote === undefined ? {} : { learnerNote }),

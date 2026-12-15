@@ -77,10 +77,11 @@ async function postVoice<T>(path: string, input: object, watermark: string, sign
 }
 
 export async function submitIntake({
-  id, purposePreset, extraction, title, note, files, text, signal, question = false,
+  id, purposePreset, extraction, title, note, files, text, signal, question = false, examReturn = false,
 }: {
   id: string; purposePreset: IntakePurpose; extraction: 'vision_llm' | 'local'; title: string;
   note?: string | undefined; files: readonly File[]; text: string; signal: AbortSignal; question?: boolean;
+  examReturn?: boolean;
 }) {
   const link = !question && !files.length && isLinkText(text);
   if (link && purposePreset === 'ephemeral_24h') throw new Error('阅后即焚不读取网页，请粘贴需要的正文。');
@@ -93,6 +94,7 @@ export async function submitIntake({
   form.set('requestId', id);
   form.set('deletionWatermark', watermark);
   form.set('title', title);
+  if (examReturn) form.set('intent', 'exam-return');
   if (note) form.set('learnerNote', note);
   if (files.length > 1) for (const f of files) form.append('files', f);
   else if (question) form.set('file', new File([text], '仅本轮提问.txt', { type: 'text/plain' }));
@@ -109,6 +111,7 @@ export async function submitIntake({
   const value = (await response.json()) as IntakeMetadata | TemporaryIntakeReceipt;
   if (
     value.purposePreset !== purposePreset ||
+    ('examReturn' in value && value.examReturn === true) !== examReturn ||
     (link && (!('kind' in value) || value.kind !== 'url' || value.text !== text)) ||
     (value.purposePreset === 'ephemeral_24h' ? !value.shredded : !value.id || (files.length > 1 && value.pageCount !== files.length))
   ) throw new Error('还不能确认这次交入是否成功，草稿已保留。');
@@ -125,6 +128,7 @@ export function UnifiedCaptureSheet({
   const [files, setFiles] = useState<File[]>([]);
   const [previews, setPreviews] = useState<string[]>([]);
   const [sealedBox, setSealedBox] = useState(false);
+  const returnChoice = useRef<HTMLInputElement>(null);
   const [purposeOverride, setPurposeOverride] = useState<IntakePurpose | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -212,6 +216,7 @@ export function UnifiedCaptureSheet({
   }
 
   function clearDraft() {
+    if (returnChoice.current) returnChoice.current.checked = false;
     setTemporaryDraft(null);
     setPurposeOverride(null);
     setFiles([]);
@@ -279,13 +284,14 @@ export function UnifiedCaptureSheet({
       const displayTitle = rawTitle || files[0]?.name || '课后速记';
       const finalTitle = sealedBox && !rawTitle.startsWith('【考后封存】') ? `【考后封存】${displayTitle}` : rawTitle;
       const attachments = files.map(f => [f.name, f.size, f.lastModified]);
-      const fingerprint = JSON.stringify([purposePreset, extraction, trimmed, finalTitle, attachments]);
+      const examReturn = returnChoice.current?.checked === true;
+      const fingerprint = JSON.stringify([purposePreset, extraction, trimmed, finalTitle, attachments, examReturn]);
       if (batchRef.current?.fingerprint !== fingerprint) batchRef.current = { fingerprint, id: submissionId() };
       const id = batchRef.current.id;
       if (!navigator.onLine) {
         if (purposePreset === 'ephemeral_24h') throw new Error('阅后即焚的内容不会保存在本机，请联网后使用。');
         if (purposePreset !== 'save_only' && purposePreset !== 'learning') throw new Error('当前用途需要联网。');
-        const pending = { id, title: finalTitle, purposePreset, extraction } as const;
+        const pending = { id, title: finalTitle, purposePreset, extraction, examReturn } as const;
         const learnerNote = note ? { learnerNote: note } : {};
         const queued = enqueue(files.length > 1 ? { ...pending, ...learnerNote, kind: 'paper-capture', files }
           : files[0] ? { ...pending, ...learnerNote, kind: 'file', file: files[0] }
@@ -299,7 +305,7 @@ export function UnifiedCaptureSheet({
         return;
       }
       const upload = submitIntake({
-        id, purposePreset, extraction, title: finalTitle, note, files, text: trimmed, signal: ctrl.signal,
+        id, purposePreset, extraction, title: finalTitle, note, files, text: trimmed, signal: ctrl.signal, examReturn,
       });
       const value = await Promise.race([upload, stopped]);
       batchRef.current = null;
@@ -356,7 +362,11 @@ export function UnifiedCaptureSheet({
           }} />}
         </div>
       </div>
-      {sealedBox && <Banner tone="sage">已切为情绪安全封存盒：仅私人保存，不评分、不催练、不触发后台教研，等你心情平复再打开。</Banner>}
+      {sealedBox && <Banner tone="sage">仅自己保存，不评分、不触发后台教研。感受和日记不会计入返卷。</Banner>}
+      {sealedBox && !link && <label className="m3-capture-hint">
+        <input type="checkbox" name="examReturn" ref={returnChoice} disabled={busy} />
+        这是发回的试卷，计入 48 小时复盘窗。分析需另行授权。
+      </label>}
       <textarea
         className="m3-capture-input" rows={embedded ? 3 : 4} autoFocus={!embedded} value={text} disabled={busy} maxLength={4000}
         onChange={e => setText(e.target.value)}
@@ -377,7 +387,7 @@ export function UnifiedCaptureSheet({
       <input ref={fileRef} type="file" hidden accept={ACCEPTED} multiple onChange={e => { addFiles(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
       {(files.length > 0 || trimmed) && (
         <div className="m3-capture-preview" aria-live="polite">
-          <Chip tone="sage">{previewKind(trimmed, files[0])}</Chip>
+          <Chip tone="sage">{sealedBox ? '仅自己保存' : previewKind(trimmed, files[0])}</Chip>
           {link ? <span>{domain || '请检查链接地址'} · 仅保存地址，不会自动读取网页</span>
             : files.length ? <span>{files.length > 1 ? '按页码合并，可用箭头调整顺序' : '可在上方附上备注'}</span>
               : <span>{suggestedCaptureTitle(trimmed)} · {trimmed.length} 字</span>}
