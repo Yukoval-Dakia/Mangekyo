@@ -1,6 +1,6 @@
 import { parseWorkedExample } from '@mangekyo/presentation-runtime/worked-example';
 import { WorkedExampleView } from './textbook/WorkedExampleView';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   distillHandoutBlock, handoutReady, patchClassroomHandout, reprepareHandout, submitHandoutBlock,
   type Classroom, type HandoutBlock, type HandoutBlockStatus,
@@ -15,8 +15,9 @@ import { PageDocStateProvider } from './presentation/page-doc-state.ts';
 import { ReadingPatchMargin } from './textbook/ElasticTextbookWidgets';
 import { MasteredBridgeStrip } from './textbook/MasteredBridgeStrip';
 import { useReadingAidLinks } from './textbook/ReadingOrbitRail';
-import { Banner, Button, Chip, SurfaceCard } from './ui';
-import { loadFaultPatterns, type FaultPatternWire } from './workbook-v2/api';
+import { isUlid } from './shared/safe-values';
+import { Banner, Button, Chip, SurfaceCard, useLiveResource } from './ui';
+import { loadFaultPatterns } from './workbook-v2/api';
 import { DignityPivotBar } from './workbook-v2/DignityPivotBar';
 import { InhibitionAnchorCard } from './workbook-v2/InhibitionAnchorCard';
 import { MasterCraftPanel } from './workbook-v2/MasterCraftPanel';
@@ -111,6 +112,21 @@ export function ClassroomHandoutPane(props: ClassroomHandoutPaneProps) {
   );
 }
 
+function OpeningReminder({ conceptId }: { conceptId: string }) {
+  const { data } = useLiveResource({
+    fetcher: signal => loadFaultPatterns(conceptId, signal),
+    requireFreshAccess: true,
+  });
+  if (!Array.isArray(data?.patterns)) return null;
+  const pattern = data.patterns.find(item => item?.conceptId === conceptId);
+  // The projection falls back to the raw ID when the concept can no longer be opened.
+  if (!pattern?.competition || typeof pattern.conceptTitle !== 'string' || !pattern.conceptTitle.trim() ||
+      pattern.conceptTitle === conceptId || typeof pattern.anchor?.formatted !== 'string' || !pattern.anchor.formatted.trim()) {
+    return null;
+  }
+  return <div className="classroom-block-anchor"><InhibitionAnchorCard pattern={pattern} compact /></div>;
+}
+
 function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArchive, archiving,
 }: ClassroomHandoutPaneProps) {
   const handout = room.handout!;
@@ -125,7 +141,6 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
   const [retry, setRetry] = useState<'idle' | 'loading' | 'failed'>('idle');
   const [distilledLinks, setDistilledLinks] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState<{ tone: 'sage' | 'danger'; text: string } | null>(null);
-  const [faultPatterns, setFaultPatterns] = useState<readonly FaultPatternWire[]>([]);
 
   const outlineChipsRef = useRef<HTMLDivElement | null>(null);
   const [outlineFadeRight, setOutlineFadeRight] = useState(false);
@@ -144,14 +159,6 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
     observer.observe(el);
     return () => observer.disconnect();
   }, [handout.blocks.length, updateOutlineFade]);
-
-  useEffect(() => {
-    let active = true;
-    void loadFaultPatterns().then(res => { if (active) setFaultPatterns(res.patterns); }).catch(() => {});
-    return () => { active = false; };
-  }, [room.id]);
-
-  const patternByConcept = useMemo(() => new Map(faultPatterns.map(p => [p.conceptId, p])), [faultPatterns]);
 
   const runBlockAction = useCallback(async (blockId: string, task: () => Promise<string | void>, fallback: string) => {
     setBusyBlockId(blockId);
@@ -266,8 +273,6 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
           const isFrozen = archived || block.status === 'presented' || block.status === 'answered';
           const isAiUpdated = !archived && block.updatedByAiRev === handout.rev && block.status === 'unpresented';
           const distillHref = distilledLinks[block.id] ?? (block.kind !== 'question' && block.distilledToPageId ? `/textbooks/page#textbook=${encodeURIComponent(block.distilledToPageId)}` : undefined);
-          const blockConceptId = block.kind === 'explanation' ? block.conceptId : block.kind === 'question' ? block.snapshot.conceptId : undefined;
-          const matchedPattern = blockConceptId ? patternByConcept.get(blockConceptId) : faultPatterns[0];
           const showPivotBar = !archived && block.kind === 'question' && block.status !== 'answered' && block.status !== 'skipped';
           const reviewMistake = !archived && block.kind === 'question' && Boolean(
             block.answerState && (block.answerState.result === 'incorrect' || block.answerState.result === 'partial'),
@@ -296,8 +301,8 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
                         ? <WorkedExampleView key={prose} example={example} contrast={room.exampleContrasts?.[block.id]} />
                         : <MathText text={prose} />}
                     </ReadingPatchMargin>
-                    {matchedPattern && index === 0 && (
-                      <div className="classroom-block-anchor"><InhibitionAnchorCard pattern={matchedPattern} compact /></div>
+                    {index === 0 && !room.carePause && block.status !== 'skipped' && isUlid(block.conceptId) && (
+                      <OpeningReminder key={`${room.id}:${room.sessionId}:${handout.rev}:${block.conceptId}`} conceptId={block.conceptId} />
                     )}
                   </div>
                 )}

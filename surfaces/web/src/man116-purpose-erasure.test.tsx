@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, setInputValue, type MountedHarness } from './__tests__/dom-harness.ts';
 import { notifyAccessChange, subscribeDeletionWatermark } from './deletion-watermark';
 import { ClassroomPrint } from './classroom-print';
+import { ClassroomHandoutPane } from './ClassroomHandoutPane';
 import { Organizer } from './organizer';
 import { useClassroomPreparations } from './classroom-preparations';
 import { ClassroomStart, type ClassroomSubmission } from './classroom-start';
@@ -76,6 +77,41 @@ it.each(['active', 'archived'])('MAN-479 %s 复核撤下打印树，迟到的读
     await clickElement(view.container.querySelector('.m3-banner-actions button')!);
     expect(actions()).toHaveLength(2);
   } finally { await view.unmount(); }
+});
+
+it('MAN-456 首段只展示本课精确匹配的错因，换课和撤权后不复用旧结果', async () => {
+  const other = MATERIAL.slice(0, -1) + 'X';
+  const pattern = (conceptId: string, formatted: string) => ({
+    conceptId, conceptTitle: 'alpha', anchor: { formatted }, competition: { loadStatus: 'unknown' },
+  });
+  const hit = pattern(MATERIAL, 'target456');
+  const miss = pattern(other, 'other456');
+  const pane = (id: string, conceptId?: string) => <ClassroomHandoutPane
+    room={{ id, rev: 1, topic: 'alpha', minutes: 5, status: 'active', sessionId: id, steps: [], activeStepId: null,
+      handout: { version: 2, rev: 1, blocks: [{ id: 'b', title: 'alpha', kind: 'explanation',
+        markdown: 'body', status: 'presented', ...(conceptId && { conceptId }) }] } }}
+    focusedBlockId={null} onFocusBlock={vi.fn()} onRoomUpdated={vi.fn()} onArchive={async () => false} archiving={false} />;
+  const patterns = [miss, hit];
+  reply = url => url.includes('/fault-patterns') ? json({ patterns }) : json({});
+  await using view = scoped(await mountComponent(pane(MATERIAL)));
+  const card = () => view.container.querySelector('.classroom-block-anchor');
+  expect(card()).toBeNull();
+  expect(fetchLog.some(call => call.url.includes('/fault-patterns'))).toBe(false);
+  await view.rerender(pane(MATERIAL, MATERIAL));
+  expect(fetchLog.some(call => call.url.endsWith(`/fault-patterns?conceptId=${MATERIAL}`))).toBe(true);
+  expect(card()?.querySelector('.wbv2-inhibition-text')?.textContent).toBe(hit.anchor.formatted);
+  patterns.reverse();
+  await act(notifyAccessChange);
+  expect(card()?.textContent).toContain(hit.anchor.formatted);
+  const late = Promise.withResolvers<Response>();
+  reply = () => late.promise;
+  await act(notifyAccessChange);
+  expect(card()).toBeNull();
+  reply = () => json({ patterns: [miss] });
+  await view.rerender(pane(other, MATERIAL));
+  expect(card()).toBeNull();
+  await act(async () => late.resolve(json({ patterns })));
+  expect(card()).toBeNull();
 });
 
 function Route({ rev }: { rev: number }) {
