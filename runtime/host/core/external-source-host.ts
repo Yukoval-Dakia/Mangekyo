@@ -436,9 +436,11 @@ export function createStudioExternalSourceGuard(db: Db, registry = defaultRegist
       );
       const describe = async (tx: ReadTransaction, fact: FactSnapshot) => {
         const r = await resolveExternalResource(tx, fact, registry);
-        return r && {
-          ...r, key: externalSourceResourceKey(r),
-          witness: `${fact.ref.id}:${fact.ref.rev}:${fact.accessEpoch}`,
+        if (!r) return undefined;
+        const key = externalSourceResourceKey(r);
+        return {
+          ...r, key,
+          witness: `${fact.ref.id}:${fact.ref.rev}:${fact.accessEpoch}:${key}`,
           selectionKey: `${r.connectorId}:${r.selectionId}:${r.selectionEpoch}`,
         };
       };
