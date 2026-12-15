@@ -23,7 +23,7 @@ import { digest } from '@mangekyo/executor-document-extraction/original';
 import {
   collectVisionOcrTelemetry, extractMultiPagePaperWithVisionOrFallback, isWeakVisionModel, mapVisionPageOutcomes,
   prepareVisionPdfPages, visionOcrEffectRecords,
-  type LocalExtractionResult, type MultiPageVisionPageOutcome, type VisionLlmConfig, type VisionOcrCallTelemetry,
+  type LocalExtractionResult, type MultiPageVisionPageOutcome, type VisionLlmConfig,
 } from '@mangekyo/executor-document-extraction/vision-ocr';
 import { pagePixelBox, type PaperOriginal } from '@mangekyo/executor-document-extraction/paper-extraction';
 import { paperPageProcessInstructions, refineIntakePaperProcess } from '@mangekyo/executor-document-extraction/paper-process-vision';
@@ -56,7 +56,7 @@ import {
 } from './intake-lifecycle.ts';
 import { loadSettings, readWorkspaceAccess, workspaceGrantRevision } from './settings.ts';
 
-export { visionIntakeRoute, visionIntakeSlot, type VisionOcrCallTelemetry };
+export { visionIntakeRoute, visionIntakeSlot };
 
 function attachSchoolPulse(extraction: IntakeExtraction, ocrs: readonly StructuredPaperOcr[], titleHint: string): IntakeExtraction {
   if ((extraction.status !== 'ok' && extraction.status !== 'partial') ||
@@ -127,7 +127,7 @@ export async function authorizeVisionIntake(tx: ReadTransaction, ref: WorkRef, f
 
 export const completeVisionIntake = (
   db: Db, runtime: { modules: LoadedModule[]; crossModuleWrites: CrossModuleWrites }, hooks: CommandHooks,
-  ref: WorkRef, input: VisionIntakeInput, extraction: IntakeExtraction, telemetry?: readonly VisionOcrCallTelemetry[],
+  ref: WorkRef, input: VisionIntakeInput, extraction: IntakeExtraction,
   verifyTarget?: () => Promise<void>,
 ) =>
   completeIntakeWorkCommand(db, runtime, hooks, ref, input, extraction, {
@@ -136,12 +136,9 @@ export const completeVisionIntake = (
       await authorizeVisionIntake(tx, ref, input);
       await verifyTarget?.();
     },
-    afterChanged: async (tx, tick) => {
-      if (!extraction.visionInterrupted && extraction.artifactKind === 'board_or_notes') {
+    afterChanged: async tx => {
+      if (!extraction.requiresVisionConsent && extraction.artifactKind === 'board_or_notes') {
         await proposeBoardLink(tx, input.material.ref.id, studioHost(db).boundHandler(runtime.modules, hooks, tx));
-      }
-      for (const record of visionOcrEffectRecords(input.material.ref.id, input.document.ref.rev, ref, telemetry ?? [])) {
-        await recordCompletedEffect(tx, tick, record);
       }
       if (!await k.finishWork(studioHost(db).boundDb(tx), ref)) throw new StoppedIntakeWork();
     },
@@ -225,7 +222,7 @@ export function openVisionIntakeWork(
   intake: {
     originalPage(materialId: string, page: number): Promise<{ original: { name: string; mediaType: string }; bytes: Buffer }>;
     completeVision(
-      ref: WorkRef, input: VisionIntakeInput, extraction: IntakeExtraction, telemetry?: readonly VisionOcrCallTelemetry[],
+      ref: WorkRef, input: VisionIntakeInput, extraction: IntakeExtraction,
       verifyTarget?: () => Promise<void>,
     ): Promise<void>;
   },
@@ -267,12 +264,11 @@ export function openVisionIntakeWork(
           }, requestSignal, deps.fetch);
           const plan = visionPlan(frozen.value);
           const { pdf, titleHint, process, preservedPages } = plan;
-          const telemetry: VisionOcrCallTelemetry[] = [];
           const publish = async (extraction: IntakeExtraction) => {
             signal.throwIfAborted();
             const payload = process.length && extraction.artifactKind !== 'board_or_notes'
               ? { ...extraction, paperProcess: process } : extraction;
-            await intake.completeVision(ref, frozen, payload, telemetry, async () => {
+            await intake.completeVision(ref, frozen, payload, async () => {
               if (resolved) await checkTarget(resolved, resolveVision);
               signal.throwIfAborted();
             });
@@ -296,14 +292,23 @@ export function openVisionIntakeWork(
           resolved = await resolveVision();
           // 排队后更改接收方或重新授权，不能沿用原先确认替换模型。仍可尝试本地识别。
           const { visionConsent, title } = frozen.value;
-          if ((isSealedIntake(title) || visionConsent) && visionConsent !== visionConsentKey(resolved)) resolved = null;
+          const needsConsent = isSealedIntake(title) || frozen.value.extraction.requiresVisionConsent || visionConsent;
+          if (needsConsent && visionConsent !== visionConsentKey(resolved)) resolved = null;
           const visionConfig = resolved?.config ?? null;
           const totalPages = pdf ? pageInputs.length : plan.totalPages;
           const prompt = frozen.value.blindDrop ? blindDropOcrPrompt : buildVisionPaperOcrPrompt;
           try {
             const telemetryMeta = { totalPages, route: resolved?.route ?? 'custom', requestedModel: visionConfig?.model ?? '' };
             const scanned = await extractMultiPagePaperWithVisionOrFallback({
-              onPage: page => telemetry.push(...collectVisionOcrTelemetry([page], telemetryMeta)),
+              async onPage(page) {
+                const usage = collectVisionOcrTelemetry([page], telemetryMeta);
+                const [record] = visionOcrEffectRecords(frozen.material.ref.id, frozen.document.ref.rev, ref, usage);
+                if (!record) return;
+                await host.lockedTx(async tx => {
+                  await authorizeVisionIntake(tx, ref, frozen);
+                  await tx.withLearnerWrite(tick => recordCompletedEffect(tx, tick, record));
+                });
+              },
               pages: pageInputs.map(p => {
                 const opts = { filename: p.name, titleHint, pageNumber: p.page, totalPages };
                 const { systemPrompt, userPrompt } = prompt(opts);
@@ -340,7 +345,7 @@ export function openVisionIntakeWork(
             if (!(error instanceof VisionTargetChanged)) throw error;
             // 发送通道已封闭。只写本地中止回执，完成命令仍在锁内复验用途、代次、版本和删除水位。
             const interrupted = plan.failPending('识别模型或授权已变化，本次识别已中止。请核对接收方后重试。');
-            await intake.completeVision(ref, frozen, interrupted, telemetry, async () => requestSignal?.throwIfAborted());
+            await intake.completeVision(ref, frozen, interrupted, async () => requestSignal?.throwIfAborted());
           }
         },
       ),

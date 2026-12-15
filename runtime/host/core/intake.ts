@@ -60,7 +60,7 @@ import {
 } from './intake-lifecycle.ts';
 import {
   completeVisionIntake, enqueueVisionIntake, resolveVisionIntakeTarget, visionConsentKey, visionWorkEnded,
-  type VisionIntakeInput, type VisionOcrCallTelemetry,
+  type VisionIntakeInput,
 } from './intake-vision.ts';
 import { openIntakeLink } from './intake-link.ts';
 import { openIntakeVoice } from './intake-voice.ts';
@@ -671,8 +671,8 @@ export function openIntake(
       }),
     completeVision: (
       ref: WorkRef, input: VisionIntakeInput, extraction: IntakeExtraction,
-      telemetry?: readonly VisionOcrCallTelemetry[], verifyTarget?: () => Promise<void>,
-    ) => completeVisionIntake(db, runtime, hooks, ref, input, extraction, telemetry, verifyTarget),
+      verifyTarget?: () => Promise<void>,
+    ) => completeVisionIntake(db, runtime, hooks, ref, input, extraction, verifyTarget),
   };
 }
 

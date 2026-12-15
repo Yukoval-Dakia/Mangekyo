@@ -70,7 +70,7 @@ export type IntakePageExtraction = PaperArtifact & {
   readonly chapterTitle?: string | null; readonly chapterId?: string | null;
 };
 export type IntakeExtraction = PaperArtifact & {
-  readonly visionInterrupted?: true;
+  readonly requiresVisionConsent?: true;
   readonly status: IntakeExtractionStatus; readonly method: IntakeExtractionMethod;
   readonly text: string; readonly error: string | null; readonly warnings: readonly string[];
   readonly pages: number | null; readonly truncated: boolean; readonly characterCount: number;
@@ -421,7 +421,7 @@ export function interruptedVisionExtraction(document: IntakeDocument, reason: st
     ? completeMultiPageVisionExtraction([...preservedPages, ...failed], { titleHint: document.title })
     : failedVisionExtraction(reason, 'vision_llm', totalPages);
   return compact({
-    ...result, visionInterrupted: true as const, paperProcess: document.extraction.paperProcess,
+    ...result, requiresVisionConsent: true as const, paperProcess: document.extraction.paperProcess,
     ...(result.status === 'failed' ? { error: reason } : { warnings: [reason, ...result.warnings].slice(0, 8) }),
   });
 }

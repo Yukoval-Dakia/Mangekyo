@@ -18,7 +18,7 @@ export default defineCommand({
     const recovering = current.requestedExtraction === 'vision_llm' && current.extraction.status === 'pending';
     const archived = recovering
       ? { ...current, extraction: interruptedVisionExtraction(current, '上次识别已中止。') } : current;
-    const confirm = isSealedIntake(archived.title) || archived.extraction.visionInterrupted;
+    const confirm = isSealedIntake(archived.title) || archived.extraction.requiresVisionConsent;
     if (confirm && (!input.visionConsent || input.expectedMaterialRev === undefined ||
         ![material, document].every(source => source.purpose.includes('teaching')))) {
       throw new IntakeVisionRetryConflict('请核对原件的教学用途和识别接收方，再确认重试。');
@@ -31,7 +31,7 @@ export default defineCommand({
 
     const allPages = intakeDocumentPages(archived);
     const targetPages = input.pages ?? retryable;
-    if (archived.extraction.visionInterrupted && targetPages.some(page => !retryable.includes(page))) {
+    if (archived.extraction.requiresVisionConsent && targetPages.some(page => !retryable.includes(page))) {
       throw new IntakeVisionRetryConflict('请只重试尚未成功的页面。');
     }
     const overwritesLearnerAnswer = archived.extraction.drafts?.questions.some(question =>

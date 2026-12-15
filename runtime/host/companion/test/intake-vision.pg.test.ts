@@ -194,7 +194,7 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     expect(rows[0]).toEqual({ status: empty ? 'corrected' : 'pending' });
     if (!empty) {
       const orphan = await intake.metadata(receipt.id);
-      expect(orphan).toMatchObject({ canRetryVision: true, extraction: { status: 'failed', visionInterrupted: true } });
+      expect(orphan).toMatchObject({ canRetryVision: true, extraction: { status: 'failed', requiresVisionConsent: true } });
       await intake.retryVision({
         materialId: receipt.id, requestId: 'recover-orphan', expectedRev: orphan.revision,
         expectedMaterialRev: orphan.materialRev, visionConsent: (await intakeOptions()).visionConsent,
@@ -217,13 +217,35 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     };
     await work.execute(ref);
     const stopped = await intake.metadata(receipt.id);
-    expect(stopped).toMatchObject({ canRetryVision: true, extraction: { status: 'failed', visionInterrupted: true } });
-    const retry = { materialId: receipt.id, requestId: 'retry-switch', expectedRev: stopped.revision, expectedMaterialRev: stopped.materialRev };
-    await expect(intake.retryVision(retry)).rejects.toMatchObject({ status: 409 });
-    await intake.retryVision({ ...retry, visionConsent: (await intakeOptions()).visionConsent });
+    expect(stopped).toMatchObject({ canRetryVision: true, extraction: { status: 'failed', requiresVisionConsent: true } });
+    const retry = async (m: IntakeMetadata, pages?: number[]) => {
+      const request = { materialId: m.id, requestId: 'retry-switch-' + m.revision, expectedRev: m.revision, expectedMaterialRev: m.materialRev, pages };
+      await expect(intake.retryVision(request)).rejects.toMatchObject({ status: 409 });
+      await intake.retryVision({ ...request, visionConsent: (await intakeOptions()).visionConsent });
+    };
+    await retry(stopped, [1]);
     await work.execute(ref, true);
     expect([1, 2]).toContain(modelRequests.length - before);
     expect((await intake.metadata(receipt.id)).extraction.status).toBe('pending');
+    await work.execute(await workFor());
+    const partial = await intake.metadata(receipt.id);
+    expect(partial.retryableVisionPages).toEqual([2, 3, 4]);
+    setModel('group/powerful');
+    await retry(partial);
+    const receipts = async () => (await openTransparency(db).aiActivity()).usage.recentCalls
+      .filter(c => c.ownerId === receipt.id && c.label === 'vision-ocr').length;
+    const prior = await receipts();
+    const next = await workFor();
+    const failPublish = openVisionIntakeWork(db, {
+      originalPage: intake.originalPage,
+      async completeVision() { throw new Error('stop before publish'); },
+    });
+    await expect(failPublish.execute(next)).rejects.toThrow('stop before publish');
+    await work.execute(next, true);
+    expect(await receipts()).toBe(prior + 3);
+    const interrupted = await intake.metadata(receipt.id);
+    expect(interrupted.retryableVisionPages).toEqual([2, 3, 4]);
+    await retry(interrupted);
     await work.execute(await workFor());
     expect((await intake.metadata(receipt.id)).extraction.status).toBe('ok');
   });

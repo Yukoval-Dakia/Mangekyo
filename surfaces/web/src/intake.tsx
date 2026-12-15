@@ -52,7 +52,7 @@ export type IntakeMetadata = {
   learnerNote?: string; purposePreset?: 'save_only' | 'learning' | 'turn_only'; revision: number; teaching?: boolean;
   id: string; title: string; text: string; characterCount: number; truncated: boolean; fullText: string | null;
   extraction: SchoolPulseMeta & {
-    visionInterrupted?: true;
+    requiresVisionConsent?: true;
     artifactKind?: 'exam_sheet' | 'board_or_notes'; spatialAnchors?: readonly BoardAnchor[];
     status: 'pending' | 'ok' | 'partial' | 'failed' | 'corrected'; error: string | null; warnings: string[];
     method: 'mineru' | 'pdfkit' | 'vision' | 'vision_llm' | 'vision_fallback' | 'pdfkit+vision' | 'utf8' | 'learner';
@@ -483,7 +483,7 @@ function OriginalDetails({
   const isPhoto = metadata.original.mediaType.startsWith('image/');
   const pageCount = metadata.pageCount ?? metadata.originals?.length ?? (isPhoto ? 1 : null);
   const pageExtractions = metadata.pageExtractions ?? [];
-  const confirmRetry = isSealed || metadata.extraction.visionInterrupted;
+  const confirmRetry = isSealed || metadata.extraction.requiresVisionConsent;
   const retryablePages = new Set(metadata.retryableVisionPages ?? []);
   const currentPage = Math.min(Math.max(1, activePage), pageCount ?? 1);
   const passageNotice = passageState && passageState !== 'hidden' ? passageState : null;
