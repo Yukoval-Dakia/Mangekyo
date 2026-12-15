@@ -2,7 +2,7 @@ import { companionMarkdown } from '@mangekyo/presentation-runtime';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError, isCarePauseTurn, requestId, sessionPath, type Session } from './api';
 import {
-  CLASSROOM_STATUS_LABEL, CLASSROOM_STEP_STATUS, rejected, rememberRoom, roomApi, roomPath, sameJson,
+  CLASSROOM_STATUS_LABEL, CLASSROOM_STEP_STATUS, handoutDraftKey, rejected, rememberRoom, roomApi, roomPath, sameJson,
   writeRoom, type Classroom, type ClassroomWrite, type HandoutBlock,
 } from './classroom-contract';
 import { CuriosityEcho } from './CuriosityEcho';
@@ -132,12 +132,21 @@ function ClassroomLegacySteps({
   );
 }
 
-export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiActivity?: (() => void) | undefined }) {
+type RoomProps = { id: string; onOpenAiActivity?: (() => void) | undefined };
+
+export function ClassroomRoom(props: RoomProps) {
+  return <RoomView key={props.id} {...props} />;
+}
+
+function RoomView({ id, onOpenAiActivity }: RoomProps) {
   const [room, setRoom] = useState<Classroom>();
   useCheckCarePause(room?.carePause ? room.sessionId : undefined);
   const [io, setIo] = useState<RoomIo>({ readError: '', writeError: '', busy: false, syncing: false });
   const focusKey = `classroom:focus:${id}`;
-  const [focus, setFocus] = useState<{ blockId: string | null; prefill?: string | undefined }>(() => {
+  const [focus, setFocus] = useState<{
+    blockId: string | null;
+    prefill?: { key: string; prompt: string } | undefined;
+  }>(() => {
     try { return { blockId: sessionStorage.getItem(focusKey) }; } catch { return { blockId: null }; }
   });
   const sending = useRef(false);
@@ -189,7 +198,7 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
         return next;
       } catch (error) {
         if (!signal.aborted && seq === pollSeq.current) {
-          const fatal = (error instanceof ApiError && (error.status === 403 || error.status === 404)) || !roomRef.current;
+          const fatal = (error instanceof ApiError && [401, 403, 404, 410].includes(error.status)) || !roomRef.current;
           if (fatal || !(error instanceof ApiError)) pollHalted.current = true;
           if (fatal) setRoom(undefined);
           patchIo({
@@ -303,9 +312,9 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
 
   const handleHandoutUpdated = useCallback(() => reloadRoom(), [reloadRoom]);
   const handleFocusBlock = useCallback((block: HandoutBlock, prefill?: string) => {
-    setFocus(prev => ({ blockId: block.id, prefill: prefill ?? prev.prefill }));
+    setFocus({ blockId: block.id, prefill: prefill ? { key: handoutDraftKey(block, room?.handout), prompt: prefill } : undefined });
     void markReadingBlockPresented(block.id);
-  }, [markReadingBlockPresented]);
+  }, [markReadingBlockPresented, room?.handout]);
 
   const focusedBlock = useMemo(
     () => room?.handout?.blocks.find(b => b.id === focus.blockId) ?? null, [room?.handout?.blocks, focus.blockId]
@@ -373,15 +382,17 @@ export function ClassroomRoom({ id, onOpenAiActivity }: { id: string; onOpenAiAc
       {waiting && !hasHandout ? (
         <ClassroomGenerationProgress resetKey={room.id} onOpenAiActivity={onOpenAiActivity} />
       ) : hasHandout ? (
-        <div className="classroom-split-layout">
+        <div className="classroom-split-layout" key={room.sessionId}>
           <ClassroomHandoutPane
             room={room} focusedBlockId={focus.blockId} onFocusBlock={handleFocusBlock}
             onRoomUpdated={applyRoom} onArchive={() => handleAction('archive')} archiving={io.busy}
           />
           <ClassroomCopilotPane
-            room={room} focusedBlock={focusedBlock} prefillPrompt={focus.prefill}
+            room={room} focusedBlock={focusedBlock}
+            prefillPrompt={focusedBlock && focus.prefill?.key === handoutDraftKey(focusedBlock, room.handout)
+              ? focus.prefill.prompt : undefined}
             onClearPrefill={() => setFocus(prev => ({ ...prev, prefill: undefined }))}
-            onClearFocus={() => setFocus(prev => ({ ...prev, blockId: null }))}
+            onClearFocus={() => setFocus({ blockId: null })}
             onHandoutUpdated={handleHandoutUpdated}
           />
         </div>

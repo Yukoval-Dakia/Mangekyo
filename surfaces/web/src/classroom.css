@@ -200,7 +200,20 @@
   .classroom-review-row { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
   .classroom-copilot-card {
     display: grid; gap: 10px; max-height: calc(100dvh - var(--top-bar-height) - 24px);
-    grid-template-rows: auto auto minmax(180px, 1fr) auto;
+    grid-template-rows: auto minmax(8rem, 1fr); overflow-y: auto;
+  }
+  .classroom-previous-drafts, .classroom-previous-answers {
+    min-width: 0; max-height: 10rem; overflow: auto; overflow-wrap: anywhere; font-size: var(--type-body-sm);
+  }
+  :is(.classroom-previous-drafts, .classroom-previous-answers) summary { cursor: pointer; color: var(--primary); }
+  :is(.classroom-previous-drafts, .classroom-previous-answers) p { white-space: pre-wrap; margin: 4px 0; }
+  .classroom-copilot-quote {
+    min-width: 0; padding: 6px 12px 10px; border-inline-start: 3px solid var(--primary);
+    background: var(--surface-container); border-radius: var(--shape-md); font-size: var(--type-body-sm);
+  }
+  .classroom-copilot-quote > div { display: flex; align-items: center; justify-content: space-between; }
+  .classroom-copilot-quote blockquote {
+    margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 7.5em; overflow-y: auto;
   }
   .classroom-copilot-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
   .classroom-copilot-head p { margin: 2px 0 0; }

@@ -318,7 +318,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 对话留白 | `packages/contracts/index.ts`（`DIALOGUE_PACING`） | Web 与学习者视图共用书写判定，宿主复用删改与卡题阈值 | 禁止各层重复定义阈值 |
 | 同伴节拍 | `runtime/host/core/{dialogue-pacing,silent-action-effects}.ts` | 同伴节拍、安全回退与静默维护回执 | |
 | 备课 | `executors/teaching/skills-md/classroom-prep/SKILL.md`、`runtime/host/knowledge/classroom-prep.ts`、`modules/activity/views/classroom-handout.ts`、`runtime/host/classroom-workbook/{classroom-start,classroom,routes}.ts`、`runtime/host/core/endpoint-kit.ts`、`surfaces/web/src/{classroom-start.tsx,classroom-preparations.ts,ClassroomHandoutPane.tsx}` | 首课短提示、常规备课，今天和课堂共用讲义来源与就绪状态。临时约课按 SHA-256 草稿指纹匹配，课程架可独立恢复跟踪。暂停、失败和取消保留原请求，重试核对建课命令并共用课堂 ID，完成后按结果直达 | 临时约课禁止按同名主题认领备课结果 |
-| 课堂 | `runtime/host/classroom-workbook/{classroom-start,classroom,exam-pacing-strategy,stuck-reorientation}.ts` | 开课装配、考期配速与卡壳改道 | |
+| 课堂 | `runtime/host/classroom-workbook/{classroom-start,classroom,exam-pacing-strategy,stuck-reorientation}.ts`、`surfaces/web/src/{classroom.tsx,classroom-contract.ts,ClassroomHandoutPane.tsx,ClassroomCopilotPane.tsx}` | 开课装配、考期配速与卡壳改道。随堂追问按课堂、会话和讲义块隔离内存草稿，分开本人输入和可移除引用，改写或重备后仅保留本人追问、手写演算和发送状态供核对，回执只清理原稿 | 禁止跨段复用题干或演算 |
 | 讲义换稿 | `modules/activity/commands/write-classroom.ts` | 重备复核外发授权并按独立请求去重，校验课堂版本后原子换稿，保留作答与学习记录。课堂内联题与讲义冻结同事务记录 activity.interactiveCheck | assisted，不创建正式试卷作答 |
 | 微验 | `runtime/host/companion/{metacognitive-evidence,interactions}.ts` | 已授权自评与独立作答提供线索，ask_learner 负责暂停和恢复。未指定 bindPath 时，字段与核验的 path 均默认为空字符串，挂起前校验绑定与教学授权 | |
 | 同伴提示 | `executors/teaching/{teaching-skills,companion-tools,intro-diagnostic,mount-guard,skills/companion-skill}.ts` | 通用 Agent 根据学习目标和获准材料生成 MKX 追问，ask_learner 校验九类控件绑定，从常显题干生成公开摘要，历史自测只读回放 | 保留防剧透 |
