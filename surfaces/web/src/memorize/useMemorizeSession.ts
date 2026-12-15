@@ -92,12 +92,22 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
 
   const reconcile = useCallback(async () => {
     const reports = stateRef.current.reports;
-    if (!reports?.some(r => r.status === 'queued' || r.status === 'login')) return;
-    const checked = await reconcileReports(reports, generation.current);
-    if (reports === stateRef.current.reports && checked.some((r, i) => r !== reports[i])) {
-      setState({ ...stateRef.current, reports: checked });
+    if (!reports?.some(r => ['queued', 'login', 'missing'].includes(r.status))) return;
+    const watermark = generation.current;
+    const checked = await reconcileReports(reports, watermark);
+    // 不支持跨页广播时只收到失效信号。缺行不能证明成功，须查同一请求在本代快照中的回执。
+    if (checked.some(r => r.status === 'missing') && watermark === observedDeletionWatermark()) {
+      const saved = await withIdb(() => readGuardedValue(snapshotKey, watermark), null);
+      const receipts = deserializeSessionSnapshot(saved)?.reports;
+      for (const [i, report] of checked.entries()) {
+        if (report.status !== 'missing') continue;
+        const receipt = receipts?.find(r => r.id === report.id);
+        if (receipt && ['confirmed', 'rejected', 'expired', 'discarded'].includes(receipt.status)) checked[i] = receipt;
+      }
     }
-  }, [setState]);
+    if (watermark !== observedDeletionWatermark() || reports !== stateRef.current.reports) return;
+    if (checked.some((r, i) => r !== reports[i])) setState({ ...stateRef.current, reports: checked });
+  }, [setState, snapshotKey]);
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -127,7 +137,10 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
         if (cur.day) setLoad({ state: 'error' });
         return;
       }
-      setState({ ...cur, reports: cur.reports?.map(({ id }) => ({ id, status: 'expired' })) ?? [] });
+      // 已收到的回执仍代表当次提交结果，只有尚待发送或确认的旧代请求失效。
+      const reports = cur.reports?.map(report =>
+        ['sending', 'queued', 'login'].includes(report.status) ? { ...report, status: 'expired' as const } : report);
+      setState({ ...cur, reports: reports ?? [] });
     });
     const sync = () => {
       setOnline(navigator.onLine);

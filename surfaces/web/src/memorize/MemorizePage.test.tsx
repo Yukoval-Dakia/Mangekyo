@@ -4,6 +4,7 @@ import { act } from 'react';
 import { expect, it, vi } from 'vitest';
 import { clickElement, mountComponent } from '../__tests__/dom-harness';
 import { ApiError } from '../api';
+import { latestKey } from '../deletion-watermark';
 import { notifyQueueChanged, subscribeQueueChanged, transactStore, withClientLock } from '../offline/client-store';
 import { memorizeSessionSnapshotKey } from './session-model';
 import * as api from './api';
@@ -75,4 +76,8 @@ it('MAN-420 / MAN-422 订正与回队只计首答，限流重放和末卡拒绝�
   await ready();
   expect(statuses()).toEqual(['confirmed', 'failed']);
   expect(view.container.querySelectorAll('.recite-done button')).toHaveLength(1);
+  onTestFinished(() => localStorage.removeItem(latestKey));
+  localStorage.setItem(latestKey, '1');
+  await act(async () => { window.dispatchEvent(new Event(latestKey)); });
+  expect(statuses()).toEqual(['confirmed', 'failed']);
 });
