@@ -105,7 +105,7 @@ function extractLearnerUtterances(messages: readonly AgentTurnMessage[], probes?
       for (const call of msg.tool_calls) if (call.function.name === 'ask_learner') askIds.add(call.id);
       continue;
     }
-    if (msg.role === 'tool' && askIds.has(msg.tool_call_id) && typeof msg.content === 'string') {
+    if (msg.role === 'tool' && msg.name === 'ask_learner' && !msg.is_error && askIds.has(msg.tool_call_id)) {
       try {
         const parsed = JSON.parse(msg.content) as {
           checkId?: string; answers?: readonly { value?: { kind?: unknown; value?: unknown } }[];
@@ -171,16 +171,12 @@ export async function runCompanionAgent(
       const insertAt = messages.findIndex(m => m.role !== 'system');
       messages.splice(insertAt === -1 ? messages.length : insertAt, 0, { role: 'system', content: companionSchoolCopilotGuidance });
     }
-    const initialCount = messages.length;
-    let liveMessages: readonly AgentTurnMessage[] = messages;
+    let liveMessages: readonly AgentTurnMessage[] = options.learnerMessages ? [] : messages;
     const built = await buildCompanionSpecs({
       ...options,
       connections,
       privateSources: () => messages.flatMap(m => typeof m.content === 'string' && m.role !== 'system' ? [m.content] : []),
-      // Context frames also use the user role. Only real answers can witness a learner quote.
-      learnerTexts: () => options.learnerMessages
-        ? [...options.learnerMessages, ...extractLearnerUtterances(liveMessages.slice(initialCount))]
-        : extractLearnerUtterances(liveMessages),
+      learnerTexts: () => [...(options.learnerMessages ?? []), ...extractLearnerUtterances(liveMessages)],
       onResultMeta(callId, name, isError, content, preview, delivery) {
         if (!nonCitationTools.has(name) && !name.startsWith('mcp_') && !isError) collectToolCitations(allowedCitationIds, content, preview);
         if (preview) previews.set(callId, preview);
@@ -233,7 +229,12 @@ export async function runCompanionAgent(
       ...(skills ? { skills } : {}),
       hooks: {
         beforeToolCall: input => {
-          liveMessages = input.state.messages;
+          // On resume the rebuilt prompt can differ from the saved journal.
+          // Keep the ask/answer pairs, but only accept journaled steering as new user text.
+          const { messages, steeringMessageIndices } = input.state;
+          liveMessages = options.learnerMessages
+            ? messages.filter((m, i) => m.role !== 'user' || steeringMessageIndices?.includes(i))
+            : messages;
           return mountGuard.beforeToolCall?.(input);
         },
         afterToolCall: ({ name, state }) => {
