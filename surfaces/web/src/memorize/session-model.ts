@@ -295,10 +295,9 @@ function withoutListNumber(text: string) {
   return text.replace(/(?:^|[\r\n—:：;；])\s*\(?\d+[.)、）]\s*$/u, '').trimEnd();
 }
 
-// 这些语法线索只用来识别释义中的例句，不推断填空目标，也不接受词形替代作答。
-const finiteVerb = /\s(?:am|is|are|was|were|has|have|had|does|did|can|could|will|would|must|should|may|might)\b/iu;
-// 单凭 -ed 后缀无法区分过去式与形容词，如 very tired、not allowed。
-const pastVerb = /\s(?:began|brought|came|did|found|gave|got|kept|knew|left|made|ran|said|saw|sent|took|went|wrote)\b/iu;
+// 主语不明确时只用有明显时态标记的动词。分词和情态动词也会出现在
+// not often found、a can opener 等释义里，不能单独据此删去整段。
+const finiteVerb = /\s(?:am|is|are|was|were|has|had|does|did|began|came|gave|knew|ran|took|went|wrote)\b/iu;
 
 function startsExample(clause: string) {
   if (!/\s+\w/u.test(clause)) return false;
@@ -313,7 +312,7 @@ function startsExample(clause: string) {
   }
   // 仅检查主句，不把不定式或定语从句中的动词当作主句谓语。
   const [main = ''] = clause.split(/(?:^|\s)(?:to|who|whose|which|that|where|when)\b/iu, 1);
-  return finiteVerb.test(main) || pastVerb.test(main);
+  return finiteVerb.test(main);
 }
 
 // 同一分隔符既可能引出例句，也可能连接句内分句。保留分隔符，遇到句尾才移除整条例句。
@@ -344,25 +343,28 @@ function withoutExamples(text: string) {
 function isUsageDefinition(text: string) {
   const words = text.toLowerCase().trim().split(/\s+/u);
   const tag = words[0]?.replace(/[.()[\]]/gu, '');
-  if (tag && shortLabels.has(tag)) words.shift();
+  const labelled = tag && shortLabels.has(tag);
+  if (labelled) words.shift();
   const meaning = words.join(' ');
   // 独立的时态缩写有句点，完整的 past tense 等释义允许末尾标点。
   if (/^(?:past|present)\.$/u.test(meaning)) return false;
-  return ambiguousDefinitions.has(meaning.replace(/[.!?。！？]$/u, ''));
+  const word = meaning.replace(/[.!?。！？]$/u, '');
+  if (labelled && fullLabels.has(word)) return true;
+  return ambiguousDefinitions.has(word) || (meaning === word && abbreviations.has(word) && word.length > 1);
 }
 
 const ambiguousDefinitions = new Set([
   'informal', 'formal', 'slang', 'colloquial', 'literary', 'archaic', 'obsolete', 'offensive', 'dialect',
   'past', 'present', 'form', 'tense', 'past tense', 'present tense', 'relative', 'possessive', 'article',
   'phrase', 'idiom', 'abbreviation', 'prefix', 'suffix', 'singular', 'plural', 'comparative', 'superlative',
-  'definite', 'indefinite', 'countable', 'uncountable',
+  'definite', 'indefinite', 'countable', 'uncountable', 'adjective', 'adverb', 'also',
 ]);
 
 function hasDefinition(masked: string) {
   if (/[\p{N}\p{Script=Han}]/u.test(masked)) return true;
-  // 词典行会混排括注、词缀、缩写和连接词，标点不影响标签含义。
+  // 括号也可包围完整释义。只跳过词形标注和可数性缩写，其余内容和正文一同判断。
   const main = masked.toLowerCase()
-    .replace(/\([^()]*\)|\[[^\[\]]*\]|（[^（）]*）/gu, ' ')
+    .replace(/[(（\[]\s*(?:[cu]|(?:past|present|plural)(?:\s+tense)?\s+\p{L}+)\s*[)）\]]/gu, ' ')
     .replace(/(?:^|[\s,;])[-–]\p{L}+/gu, ' ');
   const words = main.match(/\p{L}+\.?/gu) ?? [];
   const labelled = words.some(token => shortLabels.has(token.replace(/\.$/u, '')));
@@ -377,7 +379,7 @@ function hasDefinition(masked: string) {
 const abbreviations = new Set([
   'art', 'pref', 'suff', 'comb', 'sing', 'i', 't', 'p', 'rel', 'poss', 'infml', 'esp', 'usu',
   'lit', 'fig', 'abbrev', 'pres', 'part', 'comp', 'superl', 'def', 'indef', 'fem', 'masc', 'neut', 'int', 'imp',
-  'and', 'or', 'also',
+  'and', 'or',
 ]);
 
 const shortLabels = new Set([
@@ -386,7 +388,7 @@ const shortLabels = new Set([
 ]);
 
 const fullLabels = new Set([
-  'noun', 'verb', 'transitive', 'intransitive', 'auxiliary', 'modal', 'adjective', 'adverb',
+  'noun', 'verb', 'transitive', 'intransitive', 'auxiliary', 'modal',
   'preposition', 'pronoun', 'determiner', 'conjunction', 'interjection', 'numeral',
   'participle', 'infinitive', 'gerund', 'phrasal', 'combining', 'exclamation',
   ...ambiguousDefinitions,
