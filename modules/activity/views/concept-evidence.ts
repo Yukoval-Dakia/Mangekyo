@@ -1,4 +1,6 @@
-import { readWorkbookAppealGrade, workbookAppealGradeType } from '@mangekyo/module-learner/views/workbook-appeal-grade';
+import {
+  preloadWorkbookAppeals, readWorkbookAppealGrade, workbookAppealGradeType,
+} from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
   factId, listFactIds, listRevisionProvenance, parseManifest, readCurrentFactValues, stableId,
   type CriterionObservationV2, type EvidenceEventV1, type FactId, type FactSnapshot, type Revision, type Tick,
@@ -215,6 +217,7 @@ export async function readConceptAttemptEvidence(
   ]);
   const windowTruncated = rawSubmissionIds.length > limit;
   const submissionIds = windowTruncated ? rawSubmissionIds.slice(0, limit) : rawSubmissionIds;
+  await read.preloadFollowing?.([...submissionIds, ...correctionIds]);
   const correctionsByItem = await gradedCorrections(correctionIds, following);
   const readItem = openMountedWorkbookItems(tx, read, unavailable);
   const attempts: ConceptEvidenceRow[] = [];
@@ -318,6 +321,7 @@ export async function readConceptAttemptEvidence(
       if (!projected && outcome === 'unknown' && question.kind === 'rubric') outcome = await rubricOutcome(question);
       return { outcome, scoreNorm: projected?.scoreNorm, projected, appeal };
     };
+    await preloadWorkbookAppeals(read, attempt.paperId, submission.ref, questions.filter(q => !q.excluded).map(q => q.question));
     for (const item of questions) {
       const { question, matched } = item;
       const { process, unassistedRetry } = await readItem(submission.ref, paperFact.ref, question.id, birth.tick, paperBirth);
@@ -366,7 +370,9 @@ export async function readPaperConceptQuestions(
   tx: ActivityEvidenceReadScope, read: ActivityFactReader, unavailable: (error: unknown) => boolean,
 ) {
   const byConcept = new Map<FactId, { id: string; title: string; paperId: string }[]>();
-  for (const id of await listFactIds(asReadTx(tx), { types: [workbookPaperType], order: 'created_desc', limit: 256 })) {
+  const paperIds = await listFactIds(asReadTx(tx), { types: [workbookPaperType], order: 'created_desc', limit: 256 });
+  await read.preloadFollowing?.(paperIds);
+  for (const id of paperIds) {
     const fact = await openFactOrNull(read, factId(id), { mode: 'following' }, unavailable);
     const paper = fact?.type === workbookPaperType ? tryOr(() => workbookPaper(fact.value)) : undefined;
     if (!paper) continue;

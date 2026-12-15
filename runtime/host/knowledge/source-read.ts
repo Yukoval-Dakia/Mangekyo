@@ -781,14 +781,20 @@ export async function openWorkbookQuestionSources(
   access: StudioDiagnosisAccess,
   itemId?: string,
 ) {
+  const open = await workbookQuestionReader(tx, submission, access);
+  return open?.(itemId);
+}
+
+// 一份作答只挂载一次原卷。逐题复核题源，见证写入该题自己的收集器。
+export async function workbookQuestionReader(tx: ReadTransaction, submission: FactSnapshot, access: StudioDiagnosisAccess) {
   if (submission.type !== workbookAttemptType || submission.ref.learner !== tx.learner) return;
   const attempt = workbookAttempt(submission.value);
   const birth = await readActivitySubmissionBirth(tx, submission.ref, workbookAttemptType);
   if (!birth?.unchanged || birth.submittedAt !== attempt.submittedAt) return;
-  return catchUnavailable(async () => {
-    const paper = await openFrozenPaper(tx, attempt, birth.tick, access);
-    if (!paper) return;
-    const sourceAccess = { ...access, recipient: 'workspace' as const, purpose: access.purpose ?? teachingPurpose };
+  const paper = await catchUnavailable(() => openFrozenPaper(tx, attempt, birth.tick, access), isWorkbookUnavailable);
+  if (!paper) return;
+  return (itemId?: string, track = access.track) => catchUnavailable(async () => {
+    const sourceAccess = { ...access, track, recipient: 'workspace' as const, purpose: access.purpose ?? teachingPurpose };
     if (!await verifyPaperSources(tx, attempt.paper, sourceAccess, itemId)) return;
     return { attempt, birth, paper, sourceAccess };
   }, isWorkbookUnavailable);

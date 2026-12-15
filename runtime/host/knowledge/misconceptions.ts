@@ -1,8 +1,9 @@
 import {
   derivationId, factId, listLiveFactRows, parseManifest, readAvailable, readSlotDerivations, snapshotFactReaders,
-  type FactSnapshot, type ReadTransaction,
+  type FactId, type FactSnapshot, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { formalItemOutcome } from '@mangekyo/module-activity/views/workbook';
+import { memoAsync } from '@mangekyo/module-activity/views/validation';
 import { workbookAttempt, workbookFormalAssessmentType } from '@mangekyo/module-activity/views/workbook-values';
 import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
 import { mistakeCrystal, mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
@@ -15,7 +16,7 @@ import { isModelCompetitionOutput, modelCompetitionDeriver, modelCompetitionType
 import { witness } from '@mangekyo/module-learner/views/memory-evidence';
 import { grantsPurpose, manifestValidFor, trySync } from '../core/read-support.ts';
 import { purpose } from '../core/identity.ts';
-import { openWorkbookQuestionSources, type SourceTrack, type WorkspaceSourceRecipient } from './source-read.ts';
+import { openWorkbookQuestionSources, workbookQuestionReader, type SourceTrack, type WorkspaceSourceRecipient } from './source-read.ts';
 import {
   readWorkspaceAppealGrades, readWorkspaceAttemptAssessments, workspaceAssessmentBasis, type WorkspaceAssessmentBasis,
 } from './workspace-read.ts';
@@ -95,16 +96,11 @@ async function formalGrade(
   return grade;
 }
 
-export async function readGradedMistakes(
-  tx: ReadTransaction, fact: FactSnapshot, maySend: WorkspaceSourceRecipient, trackGrade: boolean, itemId?: string,
+async function attemptGrades(
+  tx: ReadTransaction, fact: FactSnapshot, attempt: ReturnType<typeof workbookAttempt>, maySend: WorkspaceSourceRecipient,
+  trackGrade: boolean,
 ) {
-  if (!trySync(() => workbookAttempt(fact.value))) return;
-  const sources: Parameters<SourceTrack>[] = [[fact, 'following']];
-  const opened = await openWorkbookQuestionSources(tx, fact, {
-    purpose, maySend, track: (...args) => { sources.push(args); },
-  }, itemId);
-  if (!opened) return;
-  const { attempt } = opened;
+  const sources: Parameters<SourceTrack>[] = [];
   const { paper, feedback } = attempt;
   const grades: WorkspaceAssessmentBasis[] = [];
   const assessed = trackGrade
@@ -132,8 +128,39 @@ export async function readGradedMistakes(
   return { wrong, sources, grades, paper };
 }
 
+function gradedMistakeReader(tx: ReadTransaction, maySend: Recipient, trackGrade: boolean) {
+  async function prepare(fact: FactSnapshot) {
+    const attempt = trySync(() => workbookAttempt(fact.value));
+    if (!attempt) return;
+    const common: Parameters<SourceTrack>[] = [[fact, 'following']];
+    const open = await workbookQuestionReader(tx, fact, { purpose, maySend, track: (...args) => common.push(args) });
+    if (!open) return;
+    const grades = memoAsync(() => attemptGrades(tx, fact, attempt, maySend, trackGrade));
+    return async (itemId?: string) => {
+      const sources = [...common];
+      if (!await open(itemId, (...args) => sources.push(args))) return;
+      const result = await grades();
+      return { ...result, sources: [...sources, ...result.sources] };
+    };
+  }
+  // 只在本次读取、同一接收人内按已授权快照复用。不同题位的来源不能相互背书。
+  const attempts = new WeakMap<FactSnapshot, ReturnType<typeof prepare>>();
+  return async (fact: FactSnapshot, itemId?: string) => {
+    let pending = attempts.get(fact);
+    if (!pending) attempts.set(fact, pending = prepare(fact));
+    return (await pending)?.(itemId);
+  };
+}
+
+export function readGradedMistakes(
+  tx: ReadTransaction, fact: FactSnapshot, maySend: WorkspaceSourceRecipient, trackGrade: boolean, itemId?: string,
+) {
+  return gradedMistakeReader(tx, maySend, trackGrade)(fact, itemId);
+}
+
 async function observe(
   tx: ReadTransaction, fact: FactSnapshot, open: Open, maySend: Recipient, replaced: ReadonlySet<string>,
+  readMistakes: ReturnType<typeof gradedMistakeReader>,
 ): Promise<Observation | undefined> {
   const row = trySync(() => contribution(fact.value));
   if (!row) return;
@@ -186,7 +213,7 @@ async function observe(
     sources.push(attempt);
     return { ...base, evidence: [event('dialogue', 'context')] };
   }
-  const result = await readGradedMistakes(tx, source, maySend, true, itemId);
+  const result = await readMistakes(source, itemId);
   const loss = result?.wrong.find(f => f.questionId === itemId);
   if (!result || !loss) return;
   sources.push(...result.sources.slice(1).map(([s]) => s));
@@ -205,12 +232,10 @@ async function observe(
   };
 }
 
-async function competition(tx: ReadTransaction, concept: string, open: Open): Promise<Competition | undefined> {
-  const [slot] = await readSlotDerivations(tx, {
-    slotTypes: [modelCompetitionType], slotKey: concept, derivers: [modelCompetitionDeriver],
-    lifecycles: ['effective'], onlyLive: true, currentOnly: true, limit: 1,
-  });
-  if (!slot || !isModelCompetitionOutput(slot.value) || slot.value.state !== 'observed') return;
+async function competition(
+  tx: ReadTransaction, slot: Awaited<ReturnType<typeof readSlotDerivations>>[number], open: Open,
+): Promise<Competition | undefined> {
+  if (!isModelCompetitionOutput(slot.value) || slot.value.state !== 'observed') return;
   const manifest = parseManifest(slot.manifest);
   if (!await manifestValidFor(tx, manifest, 'teaching', true)) return;
   const sources: FactSnapshot[] = [];
@@ -225,10 +250,7 @@ async function competition(tx: ReadTransaction, concept: string, open: Open): Pr
   return { output: slot.value, id: slot.id, gatherTick: slot.gatherTick, sources };
 }
 
-export async function readMisconceptions(
-  tx: ReadTransaction, recipient: Recipient, concepts?: readonly string[],
-  options: { before?: bigint; includeResolved?: boolean; check?: (fact: FactSnapshot) => Promise<boolean> } = {},
-) {
+async function misconceptionEvidence(tx: ReadTransaction, recipient: Recipient) {
   const held = await listMemoryHolds(tx);
   const rootAllowed = (fact: FactSnapshot) => !held.has(str(rec(fact.value).sessionId)) &&
     !rec(fact.value).turnOnly && recipient(fact);
@@ -236,16 +258,36 @@ export async function readMisconceptions(
   const readers = snapshotFactReaders(tx);
   const rootReader = readers('teaching', rootAllowed);
   const reader = readers('teaching', maySend);
-  const openWith = (r: ReturnType<typeof readers>): Open => async (id, ref) => {
+  const readMistakes = gradedMistakeReader(tx, maySend, true);
+  const live = await listLiveFactRows(tx, {
+    types: [misconceptionType, mistakeCrystalType, 'companion.memoryAssertion'], order: 'changed_desc',
+  });
+  const replaced = collectSupersededClaimIds(live).get('companion.memoryAssertion') ?? new Set<string>();
+  return { held, maySend, reader, rootReader, readMistakes, live, replaced };
+}
+
+// 本人教学视角只共享基础证据。存储复核、外部来源检查和概念筛选都留在每次读取内。
+export function learnerMisconceptions(tx: ReadTransaction) {
+  return { tx, evidence: memoAsync(() => misconceptionEvidence(tx, () => true)) };
+}
+export type LearnerMisconceptions = ReturnType<typeof learnerMisconceptions>;
+
+export async function readMisconceptions(
+  tx: ReadTransaction, recipient: Recipient | LearnerMisconceptions, concepts?: readonly string[],
+  options: {
+    before?: bigint; includeResolved?: boolean; check?: (fact: FactSnapshot) => Promise<boolean>;
+    preloadFollowing?: (ids: readonly FactId[]) => Promise<void>;
+  } = {},
+) {
+  if (typeof recipient !== 'function' && recipient.tx !== tx) throw new Error('错因依据不属于本次读取。');
+  const { held, maySend, reader, rootReader, readMistakes, live, replaced } = typeof recipient === 'function'
+    ? await misconceptionEvidence(tx, recipient) : await recipient.evidence();
+  const openWith = (r: typeof reader): Open => async (id, ref) => {
     const fact = await readAvailable(() => ref ? r.reopen({ ...ref, mode: 'pinned' })
       : r.fact(factId(id), { mode: 'following' }));
     return fact && (!options.check || await options.check(fact)) ? fact : undefined;
   };
   const rootOpen = openWith(rootReader), open = openWith(reader);
-  const live = await listLiveFactRows(tx, {
-    types: [misconceptionType, mistakeCrystalType, 'companion.memoryAssertion'], order: 'changed_desc',
-  });
-  const replaced = collectSupersededClaimIds(live).get('companion.memoryAssertion') ?? new Set<string>();
   const rows = live.filter(row => {
     if (!grantsPurpose(row.purpose, purpose)) return false;
     const d = rec(row.data);
@@ -255,21 +297,33 @@ export async function readMisconceptions(
     const concept = str(d.conceptId ?? rec(d.scope).object);
     return !d.withdrawn && !held.has(concept) && (!concepts?.length || concepts.includes(concept));
   });
-  if (rows.length) await rootReader.preloadFollowing(rows.map(r => r.id));
+  if (rows.length) {
+    const ids = rows.map(r => r.id);
+    await rootReader.preloadFollowing(ids);
+    await options.preloadFollowing?.(ids);
+  }
   const observations: Observation[] = [], unsupported = [];
   for (const row of rows) {
     const fact = await rootOpen(row.id);
     if (!fact) continue;
-    const item = fact.type === misconceptionType ? await observe(tx, fact, open, maySend, replaced)
+    const item = fact.type === misconceptionType ? await observe(tx, fact, open, maySend, replaced, readMistakes)
       : fact.type === mistakeCrystalType ? await legacyCrystal(fact, open) : await legacyAssertion(tx, fact, open);
     if (item && (!options.check || fact.type !== misconceptionType ||
         (await Promise.all(item.sources.map(s => options.check!(s)))).every(Boolean))) observations.push(item);
     else if (!held.has(row.id)) unsupported.push({ id: row.id, rev: row.currentRev });
   }
   const signals = new Map<string, Competition>();
-  for (const concept of new Set(observations.map(o => o.conceptId))) {
-    const signal = await competition(tx, concept, open);
-    if (signal) signals.set(concept, signal);
+  const slotKeys = [...new Set(observations.map(o => o.conceptId))];
+  const slots = slotKeys.length ? await readSlotDerivations(tx, {
+    slotTypes: [modelCompetitionType], slotKeys, derivers: [modelCompetitionDeriver],
+    lifecycles: ['effective'], onlyLive: true, currentOnly: true,
+  }) : [];
+  const byConcept = new Map(slots.map(slot => [slot.slotKey, slot]));
+  for (const key of slotKeys) {
+    const slot = byConcept.get(key);
+    if (!slot) continue;
+    const signal = await competition(tx, slot, open);
+    if (signal) signals.set(slot.slotKey, signal);
   }
   const isHeldGroup = (m: OpenedMisconception) =>
     held.has(m.value.id) || held.has(m.fact.ref.id) || m.sources.some(s => held.has(s.ref.id));

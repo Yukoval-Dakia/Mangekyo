@@ -1,6 +1,6 @@
 import { expect, vi } from 'vitest';
 import {
-  commandId, deletionWatermark, eraseOriginal, factId, isFactUnavailable, revisionsOnlyChangeGrants,
+  commandId, deletionWatermark, eraseOriginal, factId, isFactUnavailable, learnerId, revisionsOnlyChangeGrants,
   type Db, type JsonObject, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { listWorkbookCorrectionIds } from '@mangekyo/module-activity/views/workbook-operations';
@@ -18,6 +18,8 @@ import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from '..
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { personalTakeaways } from '../../knowledge/personal-takeaways.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
+import { learnerMisconceptions, readMisconceptions } from '../../knowledge/misconceptions.ts';
+import * as workspace from '../../knowledge/workspace-read.ts';
 import { openStrategicAlignment } from '../../knowledge/strategic-alignment.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
 import { openTakeaway } from '../takeaway.ts';
@@ -442,6 +444,36 @@ studioPgTest('MAN-387 本人订正随授权往返保留，原卷、今天与总�
     expect(refs).toContainEqual({ id: attempt, rev, href: `/papers/${target}` });
     expect(refs.some(ref => ref.id === saved.id)).toBe(rev === 1);
   }
+});
+
+studioPgTest('MAN-510 同卷错因共享评分，题源与接收限制逐项生效，撤权后重新核验', async db => {
+  const { workbook, question, savePaper, submit, send, host } = await fixture(db);
+  const target = id('pair'), attempt = id('pair-attempt');
+  const source = await saveSource(send, question.prompt);
+  await savePaper('pair', target, [question, { ...question, id: 'q2', sourceQuestionRef: { id: source.id, rev: 1 } }]);
+  await submit('pair-attempt', target, { q1: '1', q2: '1' });
+  await workbook.setTeaching(target, attempt, { paperRev: 1, attemptRev: 1, enabled: true });
+  const read = () => host.snapshot(async tx => {
+    const causes = learnerMisconceptions(tx);
+    const items = async (omit?: string) => {
+      const result = await readMisconceptions(tx, causes, [conceptId], { check: async f => f.ref.id !== omit });
+      return result.items.flatMap(m => m.value.sourceRefs.map(r => r.itemId)).sort();
+    };
+    return [await items(), await items(source.id), await items(attempt), await items()];
+  });
+  const both = ['q1', 'q2'];
+  using grades = vi.spyOn(workspace, 'readWorkspaceAttemptAssessments');
+  expect(await read()).toEqual([both, ['q1'], [], both]);
+  expect(grades).toHaveBeenCalledTimes(1);
+  const stale = await host.snapshot(async tx => learnerMisconceptions(tx));
+  await db.snapshot({ learner: learnerId(id('other')) }, async tx => {
+    await expect(readMisconceptions(tx, stale)).rejects.toThrow();
+    expect((await readMisconceptions(tx, learnerMisconceptions(tx))).items).toEqual([]);
+  });
+  await mutateFactAccess(db, source.id, { purpose: ['storage'], bumpEpoch: true });
+  expect(await read()).toEqual([['q1'], ['q1'], [], ['q1']]);
+  await workbook.setTeaching(target, attempt, { paperRev: 2, attemptRev: 2, enabled: false });
+  expect(await read()).toEqual([[], [], [], []]);
 });
 
 studioPgTest('MAN-387 同概念逐题读取最新订正，未判定的单步修补仍待完成，题源失效即移除引用', async db => {

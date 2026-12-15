@@ -1,4 +1,4 @@
-import { readMisconceptions } from './misconceptions.ts';
+import { readMisconceptions, type LearnerMisconceptions } from './misconceptions.ts';
 import { readWarmStartAnchor } from './textbook-reflections.ts';
 import { recallStudy } from '@mangekyo/executor-memory-engine/facade';
 import type { RecallPacket } from '@mangekyo/contracts/recall';
@@ -61,12 +61,12 @@ export { openRelationReview, openWorkspaceRelation, type OpenedRelationSource } 
 export { readVocabSchedules, projectOrganizerCandidatesForDay } from './organizer-planning.ts';
 
 async function planningConcepts(
-  tx: ReadTransaction, { flowSnap, held }: Awaited<ReturnType<typeof planningFlow>>,
+  tx: ReadTransaction, { flowSnap, held, causes }: Awaited<ReturnType<typeof planningFlow>>,
   now: string, timeZone: string, goalId?: string,
 ) {
   const allowed = (id: string) => !held.has(id) && teachingConcept(flowSnap, id);
   const disciplines = examDisciplines(flowSnap, allowed);
-  const assembled = await assembleTodayC5(tx, now, timeZone, flowSnap.suppressedConceptIds);
+  const assembled = await assembleTodayC5(tx, now, timeZone, flowSnap.suppressedConceptIds, causes);
   const signals = extractTodaySignalsFromC5(assembled);
   // 展示只用唯一且获准教学的学科。拒绝过滤还要逐一核对本人可读的上游学科。
   const local = signals.refusedTopics.length ? examDisciplines(flowSnap) : undefined;
@@ -154,16 +154,16 @@ function reviewCrystal(factId: string, value: OpenedMisconception['value'], titl
   return { factId, rule, conceptId: value.conceptId, ...(conceptTitle && { conceptTitle }) };
 }
 
-const checkedMisconceptions = (tx: ReadTransaction, check: ExternalSourceCheck, conceptIds?: readonly string[]) =>
-  readMisconceptions(tx, () => true, conceptIds, {
+const checkedMisconceptions = (causes: LearnerMisconceptions, check: ExternalSourceCheck, conceptIds?: readonly string[]) =>
+  readMisconceptions(causes.tx, causes, conceptIds, {
     check: async fact => { await check(fact); return true; },
   });
 
 export async function examMisconceptions(
-  tx: ReadTransaction, conceptIds: readonly string[], check: ExternalSourceCheck, titles?: ReadonlyMap<string, string>,
+  causes: LearnerMisconceptions, conceptIds: readonly string[], check: ExternalSourceCheck, titles?: ReadonlyMap<string, string>,
 ) {
   if (!conceptIds.length) return { crystals: [], sourceIds: [] };
-  const { items } = await checkedMisconceptions(tx, check, conceptIds);
+  const { items } = await checkedMisconceptions(causes, check, conceptIds);
   // 分组 ID 保持节目期次稳定，授权复核使用背后的主事实和证据。
   return {
     crystals: distinctMistakeCrystals(items.map(({ value }) => reviewCrystal(value.id, value, titles?.get(value.conceptId)))),
@@ -202,11 +202,11 @@ export function openOrganizer(
   }
 
   async function dailyMistakeCrystals(
-    tx: ReadTransaction, check: ExternalSourceCheck, signals: TodayC5Signals,
+    causes: LearnerMisconceptions, check: ExternalSourceCheck, signals: TodayC5Signals,
     graph: ReturnType<typeof collectGraphConceptSources>, paused: boolean,
   ) {
     if (!graph.length || !signals.mistakeCrystals.length || signals.carePaused || paused) return [];
-    const { items } = await checkedMisconceptions(tx, check);
+    const { items } = await checkedMisconceptions(causes, check);
     // C5 以主事实 ID 定位错因，按它的窗口和顺序回填。
     const byFact = new Map<string, OpenedMisconception['value']>(items.map(({ fact, value }) => [fact.ref.id, value]));
     const concepts = new Map(graph.map(source => [source.id, source]));
@@ -239,7 +239,7 @@ export function openOrganizer(
     offline?: OfflineSnapshot,
   ) {
     const flow = offline?.flow ?? await planningFlow(tx);
-    const { held, flowSnap } = flow;
+    const { held, flowSnap, causes } = flow;
     const alignment = await strategic.getAlignmentInTx(tx, params, settings.now).catch(() => null);
     const paused = (await carePause?.paused(tx)) === true;
     const { dayOf, ...restSettings } = settings;
@@ -322,7 +322,7 @@ export function openOrganizer(
       const canReview = !paused && !c5Signals.carePaused && !(offline && taper?.stage === 'exam_day');
       if (canReview && (offline || reviewWindow || campaignPhase === 'shield' || reentry)) {
         // 暂缓按受影响的概念过滤，保留同卷其他题位的独立证据。
-        const snapshot = await readMasterySnapshot(tx, storagePurpose, check, restSettings.now, purpose, python);
+        const snapshot = await readMasterySnapshot(tx, storagePurpose, check, restSettings.now, purpose, python, { causes });
         const subjects = new Map(graphSources.map(s => [s.id, s.subject]));
         const available = snapshot.graph.nodes.filter(node => node.entityKind === 'concept' && subjects.has(node.id));
         const concepts = available.map(({ id, title, discipline }) => {
@@ -337,7 +337,7 @@ export function openOrganizer(
         examPocketTopics = review?.pocketTopics;
         if (review) {
           const titles = new Map(review.concepts.map(c => [c.conceptId, c.title]));
-          const exam = await examMisconceptions(tx, review.concepts.map(c => c.conceptId), check, titles);
+          const exam = await examMisconceptions(causes, review.concepts.map(c => c.conceptId), check, titles);
           examCrystals = exam.crystals;
           for (const id of exam.sourceIds) reviewSourceIds.add(id);
         }
@@ -362,7 +362,7 @@ export function openOrganizer(
         }
         if (taper?.stage === 'quiet') stableExamTopics = stableExamAssetTopics(taper, reviewConcepts, c5Signals.refusedTopics);
       }
-      const mistakeCrystals = examCrystals ?? await dailyMistakeCrystals(tx, check, c5Signals, graphSources, paused);
+      const mistakeCrystals = examCrystals ?? await dailyMistakeCrystals(causes, check, c5Signals, graphSources, paused);
       c5Signals = { ...c5Signals, mistakeCrystals: mistakeCrystals.filter(c => !c.conceptId || !refused.has(c.conceptId)) };
       const source = useBuiltinPacks ? [...todayCandidates, ...mergePackCandidatesWithCompletion(completed, day)] : todayCandidates;
       const { candidates, roamMode } = projectTodayCandidates(source, hostView, gatheredRules, day, rawMode, c5Signals, alignment);
@@ -380,7 +380,7 @@ export function openOrganizer(
           recallMeta = { receipt, degraded, omissions };
           return result;
         },
-        undefined, new Date(restSettings.now),
+        undefined, new Date(restSettings.now), flow.directHolds, undefined, causes,
       );
       const contentOrder = retrieval && retrievalContentOrder(candidates, retrieval);
       const firstWeekArc = planning.firstWeekArc(graphSources, candidates);
