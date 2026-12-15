@@ -8,7 +8,7 @@ import { Backtrace } from './Backtrace';
 import { FormulaText } from './FormulaText';
 import {
   buildCompanionCounterexampleCitation, canRequeue, cardKindMeta, type Cloze, clozeChunks, clozeMatches,
-  deterministicShuffle, maskRecognitionGloss, maskedRecognitionExample, resolvedCardKind, resolveTask,
+  deterministicShuffle, resolvedCardKind, resolveTask,
   safeSourceContextHref, shouldOfferCompanionCounterexample, summarizeSessionProgress,
 } from './session-model';
 import type { useMemorizeSession } from './useMemorizeSession';
@@ -499,7 +499,7 @@ export function SessionStage({
               {card.phonetic && <small className="recite-phonetic"> {card.phonetic}</small>}
             </h1>
           )}
-          {mode === 'recognize' && <div className="recite-definition"><FormulaText text={maskRecognitionGloss(card)} /></div>}
+          {task.mode === 'recognize' && <div className="recite-definition"><FormulaText text={task.gloss} /></div>}
           <h2 className="recite-task">{headline}</h2>
         </div>
         {recovered ? (
@@ -517,9 +517,9 @@ export function SessionStage({
         ) : (
           <>
             {mode === 'recall' && <RecallTask card={card} settle={settle} resetKey={resetKey} {...taskCallbacks} />}
-            {mode === 'recognize' && (
+            {task.mode === 'recognize' && (
               <>
-                {card.example && <MaskedSentence segments={maskedRecognitionExample(card)} lang={card.lang} filled={false} />}
+                {!!task.example.length && <MaskedSentence segments={task.example} lang={card.lang} filled={false} />}
                 <RecognizeChoices card={card} settle={settle} resetKey={resetKey} {...taskCallbacks} />
               </>
             )}

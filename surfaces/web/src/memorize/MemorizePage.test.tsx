@@ -26,9 +26,9 @@ it('MAN-484 按完整目标遮住每处答案，保留其余原文和实际词�
     expect(cloze?.segments.map(s => s.blank ? '_' : s.text).join('')).toBe(masked);
     expect(cloze?.segments.map(s => s.text).join('')).toBe(example);
   }
-  for (const [head, form] of [['use', 'used'], ['create', 'CREATES'], ['run', 'running'], ['see', 'seeing']] as const) {
-    const segments = maskedRecognitionExample({ ...card, head, example: `Diffusion: ${form}, ${head}.` });
-    expect(segments.map(s => s.blank ? '_' : s.text).join('')).toBe('Diffusion: _, _.');
+  for (const [head, form] of [['use', 'used'], ['create', 'CREATES'], ['run', 'running'], ['see', 'seeing'], ['one', 'ONE']] as const) {
+    const segments = maskedRecognitionExample({ ...card, head, example: `Only runes, Diffusion: ${form}, ${head}.` });
+    expect(segments.map(s => s.blank ? '_' : s.text).join('')).toBe('Only runes, Diffusion: _, _.');
   }
   const example = 'It took up glucose.';
   const explicit = { ...card, example, cloze: { target: 'took' } };

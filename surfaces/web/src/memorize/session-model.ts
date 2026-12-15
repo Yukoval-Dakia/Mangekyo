@@ -123,7 +123,8 @@ export function deterministicShuffle<T>(items: readonly T[], key: string): T[] {
 }
 
 type SessionTask =
-  | { readonly mode: 'recall' | 'recognize' | 'shadow'; readonly cloze?: never }
+  | { readonly mode: 'recall' | 'shadow'; readonly cloze?: never }
+  | { readonly mode: 'recognize'; readonly gloss: string; readonly example: Cloze['segments']; readonly cloze?: never }
   | { readonly mode: 'cloze' | 'transfer' | 'shadow'; readonly cloze: Cloze };
 
 export function resolveTask(card: SessionCard): SessionTask {
@@ -131,7 +132,15 @@ export function resolveTask(card: SessionCard): SessionTask {
   if (card.mode === 'recall' || isQaMemorizeCard(card) || (card.origin === 'imported' && (card.kind === 'formula' || card.kind === 'fact'))) return recall;
   const shadow = card.mode === 'shadow' && card.audioKey;
   if ((card.mode === 'recognize' || shadow) && (card.distractors?.length ?? 0) >= 3) {
-    return { mode: shadow ? 'shadow' : 'recognize' };
+    if (shadow) return { mode: 'shadow' };
+    const example = maskedRecognitionExample(card);
+    // 导入时释义可能还拼有同一句。无法安全展示的例句也不要通过释义露出。
+    const gloss = !example.length && card.example?.trim()
+      ? sentenceSegments(card.gloss, card.example.trim()).filter(s => !s.blank).map(s => s.text).join('')
+      : card.gloss;
+    const masked = maskRecognitionGloss({ ...card, gloss });
+    if (!/[\p{L}\p{N}]/u.test(masked) && !example.some(s => !s.blank && /[\p{L}\p{N}]/u.test(s.text))) return recall;
+    return { mode: 'recognize', gloss: masked, example };
   }
   const cloze = resolveCloze(card);
   if (!cloze) return recall;
@@ -233,11 +242,20 @@ const literalTarget = (target: string) => target.split(/\s+/).map(escapeRe).join
 function recognitionTarget(head: string) {
   if (!/^[a-z][a-z'-]+$/i.test(head)) return literalTarget(head);
   const word = escapeRe(head);
-  const base = escapeRe(head.slice(0, -1));
-  if (head.length >= 3 && /e$/i.test(head)) return `${base}(?:e|es|ed|e?ing|e?ly|ers?|est)`;
-  if (head.length >= 3 && /[^aeiou]y$/i.test(head)) return `${base}(?:y|ies|ied|ying|ily|ier|iest)`;
-  const doubled = /[aeiou][b-df-hj-np-tv-z]$/i.test(head) ? `${head.slice(-1)}?` : '';
-  return `${word}(?:s|es|ly|${doubled}(?:ed|ing|er|est))?`;
+  const forms = [word, word + '(?:ly|ful|less|ness)'];
+  if (head.length >= 3 && !/e$/i.test(head)) forms.push(word + '(?:ers?|est)');
+  if (/[^aeiou]y$/i.test(head)) {
+    forms.push(word.slice(0, -1) + 'i(?:es|ed|ly|er|est)');
+  } else {
+    forms.push(word + (/(?:s|x|z|ch|sh)$/i.test(head) ? 'es' : 's'));
+    if (head.length > 2) forms.push(word + (/e$/i.test(head) ? 'd' : 'ed'));
+  }
+  const stem = word.length > 2 ? word.replace(/ie$/i, 'y').replace(/([^ei])e$/i, '$1') : word;
+  forms.push(stem + 'ing');
+  if (/[^aeiou][aeiou][b-df-hj-np-tv-z]$/i.test(head)) {
+    forms.push(word + word.slice(-1) + '(?:ed|ing|er|est)');
+  }
+  return `(?:${forms.join('|')})`;
 }
 
 export function maskRecognitionGloss(card: Pick<SessionCard, 'head' | 'gloss' | 'lang'>): string {
@@ -246,12 +264,17 @@ export function maskRecognitionGloss(card: Pick<SessionCard, 'head' | 'gloss' | 
   if (card.lang === 'zh' || /\p{Script=Han}/u.test(head)) {
     return head.length >= 2 ? card.gloss.replaceAll(head, '____') : card.gloss;
   }
-  return card.gloss.replace(new RegExp(`(?<![A-Za-z])${recognitionTarget(head)}(?![A-Za-z])`, 'gi'), '____');
+  return sentenceSegments(card.gloss, head, recognitionTarget).map(s => s.blank ? '____' : s.text).join('');
 }
 
 export const normalizeAnswer = (value: string) => value.trim().toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
 export const clozeMatches = (target: string, input: string) => normalizeAnswer(input) === normalizeAnswer(target);
-export const maskedRecognitionExample = (card: SessionCard) => sentenceSegments(card.example ?? '', card.head.trim(), recognitionTarget);
+export function maskedRecognitionExample(card: SessionCard) {
+  const segments = sentenceSegments(card.example ?? '', card.head.trim(), recognitionTarget);
+  // 英语词汇四选一以释义为题干。没有可靠命中时，答前省略可选例句，不猜不规则词形。
+  if (card.lang === 'en' && resolvedCardKind(card) === 'vocab' && !segments.some(s => s.blank)) return [];
+  return segments;
+}
 
 const CARD_KIND_LABEL: Record<MemorizeCardKind, { readonly text: string; readonly tone: 'neutral' | 'amber' | 'accent' }> = {
   vocab: { text: '词汇', tone: 'neutral' }, formula: { text: '公式', tone: 'accent' }, concept_pair: { text: '易混对', tone: 'amber' }, fact: { text: '要点', tone: 'neutral' },
