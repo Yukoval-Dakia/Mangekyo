@@ -267,9 +267,9 @@ function recognitionDefinition(card: SessionCard) {
         text = withoutListNumber(text);
         text = text.replace(/(?:(?![.)\]）])[\s\p{P}\p{S}])+$/u, '');
       }
-      return text.split(/(?:[\r\n—]+|\s+[-–]\s+)/u);
+      return withoutInflections(text).split(/(?:[\r\n—]+|\s+[-–]\s+)/u);
     })
-    .map(withoutInflections)
+    .map(part => part.trim())
     .filter(part => part && normalizeAnswer(part) !== sentence);
   const clues = parts.map(part => {
     if (/\p{Script=Han}/u.test(part)) {
@@ -286,16 +286,30 @@ function recognitionDefinition(card: SessionCard) {
   return (definitions.length ? definitions : masked.filter(isUsageDefinition)).join('\n');
 }
 
-// 先移除词形标注，避免人称序号被当作数字释义，或在真实释义旁展示答案变形。
-// 括号内的普通解释照常参与出题，核对时仍展示整份原文。
+// 仅识别完整标注。past 也可能是普通释义的一部分，简写 past ran 需要动词语境佐证。
+function isInflection(note: string, verb: boolean) {
+  const label = note.replace(/[:\s]+[a-z][a-z'-]*\.?$/iu, '');
+  if (note === label) return false;
+  if (/^past$/iu.test(label)) return verb || note.includes(':');
+  if (/^(?:1st|2nd|3rd|first|second|third)[-\s]+person\s+(?:singular|plural|sing\.|pl\.)$/iu.test(label)) return true;
+  if (/^(?:past|present|plural|singular|comparative|superlative)(?:\s+form)?\s+of$/iu.test(label)) return true;
+  if (/^(?:pl\.|sing\.|p\.?p\.|pres\.|plural)$/iu.test(label)) return true;
+  return /^(?:past tense and )?(?:past|present)\s+(?:tense|participle|part\.)(?:\s+of)?$/iu.test(label);
+}
+
+// 先处理括号内分隔符，保留同一括号中的释义和原有括号。核对时仍展示整份原文。
 function withoutInflections(part: string) {
-  const cleaned = part.replace(/[(（\[]([^()（）\[\]]+)[)）\]]/gu, (whole, inner: string) => {
-    const note = inner.trim();
-    if (/^(?:1st|2nd|3rd|first|second|third)[-\s]+person(?:\s+(?:singular|plural|sing\.|pl\.)|$)/iu.test(note)) return '';
-    if (/^(?:pl\.|sing\.|p\.?p\.|pres\.|(?:past|present)\s+(?:tense|participle|part\.))(?=[:\s]|$)/iu.test(note)) return '';
-    if (/^(?:past|present|plural|singular|comparative|superlative)(?::|\s+of\b)/iu.test(note)) return '';
-    if (/^(?:past|plural)\s+\p{L}+$/iu.test(note)) return '';
-    return whole;
+  const cleaned = part.replace(/[(（\[]([^()（）\[\]]+)[)）\]]/gu, (whole, inner: string, offset: number) => {
+    const prefix = part.slice(0, offset).split(/[\r\n—;；]|\s+[-–]\s+/u).at(-1)?.trim() ?? '';
+    const verb = /\b(?:v[ti]?\.|verb)$/iu.test(prefix) || /^to\s+[a-z]/iu.test(prefix);
+    const pieces = inner.split(/([,，;；、—]|\s+[-–]\s+)/u);
+    let meaning = '';
+    for (let i = 0; i < pieces.length; i += 2) {
+      const piece = pieces[i]!;
+      if (!isInflection(piece.trim(), verb)) meaning += (meaning ? pieces[i - 1] : '') + piece;
+    }
+    if (meaning === inner) return whole;
+    return meaning.trim() ? whole[0] + meaning.trim() + whole.at(-1) : '';
   });
   return (cleaned === part ? part : cleaned.replace(/[ \t]{2,}/gu, ' ')).trim();
 }

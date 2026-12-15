@@ -32,9 +32,9 @@ it('MAN-484 按完整目标遮住每处答案，保留其余原文和实际词�
     expect(cloze?.segments.map(s => s.text).join('')).toBe(example);
   }
   for (const [head, form] of Object.entries({ use: 'used', create: 'CREATES', run: 'running', see: 'seeing', one: 'ONE', on: 'on', go: 'goes' })) {
-    const gloss = `v. past part. — Past tense. He ran; she walked.\npp.\ncombining form.\nn., pl. -ies\nart.\nv. tr\nv.\nto have ${form}, ${head}.\nOnly runes, Diffusion. — I ran.`;
+    const gloss = `v. past part. — Past tense. He ran; she walked.\npp.\ncombining form.\nn., pl. -ies\nart.\nv. tr\nv.\nto have ${form}, ${head}.\nn. (pl. histories — past events)\nOnly runes, Diffusion. — I ran.`;
     const choice = resolveTask({ ...card, head, gloss, example: 'I run but ran.', distractors: ['a', 'b', 'c'] });
-    expect(choice).toMatchObject({ mode: 'recognize', gloss: 'to have ____, ____.\nOnly runes, Diffusion.', example: [] });
+    expect(choice).toMatchObject({ mode: 'recognize', gloss: 'to have ____, ____.\nn. (past events)\nOnly runes, Diffusion.', example: [] });
   }
   const gloss = 'n. 缺乏 vitamin C 引起的疾病：Severe vitamin deficiency.\nn. (A disease that affects the gums.)\nFeeling very tired.\nNot often found.\nWhat a person lacking vitamin C may develop.';
   expect(resolveTask({ ...card, head: 'scurvy', gloss: `The body took in vitamin C.；${gloss} “He ran; she walked.”`, distractors: ['a'] })).toMatchObject({ mode: 'recognize', gloss });
