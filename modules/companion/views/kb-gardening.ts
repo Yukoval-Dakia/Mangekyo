@@ -43,6 +43,8 @@ export type KbGardeningSnapshot = {
   readonly questions?: readonly KbQuestionInput[]; readonly edges?: readonly KbEdgeInput[];
   readonly knownLiveIds?: ReadonlySet<FactId>; readonly mistakeNotes?: readonly KbMistakeNoteInput[];
   readonly confirmedMissingIds?: ReadonlySet<FactId>;
+  /** 园艺投影之外的目标只能人工确认清理，不据此自动退休边。 */
+  readonly unindexed?: ReadonlySet<FactId>;
   readonly referenceVersions?: ReadonlyMap<FactId, string>;
   readonly thresholds?: KbGardeningThresholds;
 };
@@ -169,19 +171,26 @@ function scanWithIndex(snapshot: KbGardeningSnapshot, ctx: KbIndex) {
   ) => {
     const path = `${holderKind}:${holderId}:${field}:${targetId}`;
     const versions = snapshot.referenceVersions;
-    const id = versions ? `${path}:${versions.get(holderId)}:${versions.get(targetId) ?? 'absent'}` : path;
-    if (danglingById.has(id)) return;
-    const put = (reason: KbDanglingReferenceReason, redirect?: Pick<KbDanglingReference, 'resolvedTargetId' | 'redirectChain'>) =>
-      danglingById.set(id, {
+    if (danglingById.has(path)) return;
+    const put = (reason: KbDanglingReferenceReason, redirect?: Pick<KbDanglingReference, 'resolvedTargetId' | 'redirectChain'>) => {
+      const trace = redirect?.redirectChain ?? [targetId];
+      const revisions = trace.map(id => versions?.get(id) ?? 'absent').join(':');
+      const id = versions ? `${path}:${versions.get(holderId)}:${revisions}` : path;
+      danglingById.set(path, {
         id, holderKind, holderId, field, targetId, reason, sticky, holderTitle, ...redirect,
         ...(hasUserAuthoredContent ? { hasUserAuthoredContent: true } : {}),
       });
+    };
     if (isRevoked(targetId)) { put('revoked'); return; }
     const targetEntity = entityById.get(targetId);
     if (targetEntity && entityRedirectTarget(targetEntity) !== null) {
       const { resolved, anyRevoked, allAuthorized } = resolveRedirect(targetId);
       // 循环、异类或无法核实的重定向都不能证明当前端点不存在。
-      if (anyRevoked) put('revoked');
+      const end = resolved.missingTargetId;
+      if (end && snapshot.unindexed?.has(end) && !resolved.redirectChain.some(isRevoked) &&
+          (snapshot.confirmedMissingIds?.has(end) || isRevoked(end))) {
+        put(isRevoked(end) ? 'revoked' : 'missing', { redirectChain: [...resolved.redirectChain, end] });
+      } else if (anyRevoked) put('revoked');
       else if (allAuthorized && resolved.finalId !== null)
         put('redirected_entity', { resolvedTargetId: resolved.finalId, redirectChain: resolved.redirectChain });
       return;
@@ -389,7 +398,8 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
     }
     if (f.sticky || f.hasUserAuthoredContent === true) return;
     const refPath = `${f.holderKind} ${f.holderId}.${f.field}`;
-    if (f.holderKind === 'edge' && f.reason === 'revoked') {
+    const endpoint = f.redirectChain?.at(-1) ?? f.targetId;
+    if (f.holderKind === 'edge' && f.reason === 'revoked' && !snapshot.unindexed?.has(endpoint)) {
       addGreen(`green:retire_edge:${f.id}`, 'retire_invalid_edge', 'edge', f.holderId, '退休一条目标已失效的知识边',
         '这条知识关系指向的目标已撤权或删除，已标为失效并保留历史（可 7 天内撤销）',
         f.id, { goneTargetId: f.targetId, reasonCode: 'revoked' }, 'content.withdrawKnowledgeEdge');
@@ -401,8 +411,9 @@ export function buildKbGardeningPlan(snapshot: KbGardeningSnapshot): GardeningIn
         { fromTargetId: f.targetId, toTargetId: f.resolvedTargetId, ...(f.redirectChain ? { redirectChain: f.redirectChain } : {}) },
         'content.repointReference');
     } else {
+      const route = f.redirectChain ? `经 ${f.targetId} 重定向到` : '指向';
       addYellow(`yellow:dangling:${f.id}`, 'cleanup_dangling_reference', `清理悬空引用：${title}`,
-        `${refPath} 指向${f.reason === 'revoked' ? '已撤权' : '不存在的'}目标 ${f.targetId}，待人工确认清理`,
+        `${refPath} ${route}${f.reason === 'revoked' ? '已撤权' : '不存在的'}目标 ${endpoint}，待人工确认清理`,
         'content.cleanupReference', [f.holderId, f.targetId], { danglingReferenceId: f.id, danglingReason: f.reason });
     }
   });

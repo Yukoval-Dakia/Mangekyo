@@ -4,7 +4,8 @@ import {
 } from '../core/decisions.ts';
 import {
   derivationId, expireGardeningJournal, factId, isExternalSourceUnconfirmed, isFactUnavailable, listEffectReceipts,
-  listFactsStatus, listTombstonedIds, readEffectiveDerivation, readFactsWithRevs, readLearnerClock, reclassifyRetrievalTiers, stableId,
+  listFactIds, listFactsStatus, listTombstonedIds, readEffectiveDerivation, readFactsWithRevs, readLearnerClock,
+  reclassifyRetrievalTiers, stableId,
   type CommandId, type Db, type DbTransaction, type ExternalSourceCheck, type FactId, type Json, type LoadedModule, type ReadTransaction,
   type Revision, type SlotRef, type Tick,
 } from '@mangekyo/kernel/host-api';
@@ -202,21 +203,35 @@ async function scanKbHostContent(tx: ReadTransaction, verifyContent: VerifyConte
     inspect(edge.toId);
   }
   for (const asset of [...textbookPages, ...questions]) asset.referencedIds?.forEach(inspect);
-  const confirmedMissingIds = await confirmMissing(tx, [...unindexed]);
+  for (const entity of entities) if (entity.merged_into) inspect(entity.merged_into);
+  const confirmedMissingIds = new Set<FactId>();
   const referenceVersions = new Map<FactId, string>();
   for (const row of [...rows, ...auxRows]) referenceVersions.set(row.id, `${row.rev}@${row.accessEpoch}`);
+  for (const [id, state] of await inspectUnindexed(tx, [...unindexed])) {
+    referenceVersions.set(id, state.version);
+    if (state.reason === 'missing') confirmedMissingIds.add(id);
+    else if (state.reason === 'revoked') revokedIds.add(id);
+    else knownLiveIds.add(id);
+  }
   const snapshot = {
     nowIso: new Date(nowMs).toISOString(), requiredPurpose: 'storage', revokedIds, knownLiveIds,
-    entities, textbookPages, questions, edges, mistakeNotes, confirmedMissingIds, referenceVersions, ...evidence,
+    entities, textbookPages, questions, edges, mistakeNotes, confirmedMissingIds, referenceVersions, unindexed, ...evidence,
   } satisfies KbGardeningSnapshot;
   return { snapshot, entries, assetRefs };
 }
 
-async function confirmMissing(tx: ReadTransaction, ids: readonly FactId[]) {
-  const missing = new Set(ids);
-  for (const row of await listFactsStatus(tx, ids)) missing.delete(row.id);
-  for (const id of await listTombstonedIds(tx, 'fact', ids)) missing.delete(id as FactId);
-  return missing;
+async function inspectUnindexed(tx: ReadTransaction, ids: readonly FactId[]) {
+  const rows = await listFactsStatus(tx, ids);
+  const erased = await listTombstonedIds(tx, 'fact', ids);
+  const types = [...new Set(rows.filter(row => row.retractedRev === null && !erased.has(row.id)).map(row => row.type))];
+  const readable = new Set(types.length ? await listFactIds(tx, { types, purpose: 'storage' }) : []);
+  const states = new Map<FactId, { reason: 'missing' | 'revoked' | 'live'; version: string }>();
+  for (const id of ids) states.set(id, { reason: 'missing', version: erased.has(id) ? 'erased' : 'absent' });
+  for (const { id, currentRev, accessEpoch, retractedRev } of rows) {
+    const reason = retractedRev === null && readable.has(id) ? 'live' : 'revoked';
+    states.set(id, { reason, version: `${currentRev}@${accessEpoch}:${reason}` });
+  }
+  return states;
 }
 
 function indexEdges(rows: readonly HostContentRow[], conceptIds: ReadonlySet<FactId>) {
@@ -372,7 +387,7 @@ async function verifyCleanup(tx: ReadTransaction, ref: KbDanglingReference, inbo
   const data = rec(holder.data);
   if (holderKind === 'edge') {
     if (holder.type !== 'content.knowledgeEdge' || (field !== 'fromId' && field !== 'toId') ||
-        edgeEndpointId(field === 'fromId' ? data.from : data.to) !== targetId || ref.reason !== 'missing')
+        edgeEndpointId(field === 'fromId' ? data.from : data.to) !== targetId)
       return referenceChanged();
   } else {
     const matches = holderKind === 'question' ? holder.type === 'content.asset' && data.kind === 'question'
@@ -382,9 +397,17 @@ async function verifyCleanup(tx: ReadTransaction, ref: KbDanglingReference, inbo
         !inbox.assetRefs({ ...expected, data })[field]?.includes(targetId))
       return referenceChanged();
   }
-  if (ref.reason === 'missing') {
-    if (!(await confirmMissing(tx, [targetId])).has(targetId)) return referenceChanged();
+  let endpoint = targetId;
+  for (const next of ref.redirectChain?.slice(1) ?? []) {
+    if (liveEntry(inbox.entries, endpoint)?.data.merged_into !== next) return referenceChanged();
+    endpoint = next;
+  }
+  if (inbox.snapshot.unindexed.has(endpoint)) {
+    const state = (await inspectUnindexed(tx, [endpoint])).get(endpoint);
+    if (!state || state.reason !== ref.reason || state.version !== inbox.snapshot.referenceVersions.get(endpoint))
+      return referenceChanged();
   } else {
+    if (holderKind === 'edge') return referenceChanged();
     const [target] = await listFactsStatus(tx, [targetId]);
     // ref 取自写事务重算的雷达，含外部授权、依赖与重定向链的撤权判断。
     // 直接目标仍可能可读，仅在此核对它和扫描时是同一版本、同一代次。

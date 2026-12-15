@@ -145,6 +145,19 @@ studioPgTest('MAN-449 园艺按实际引用与授权复核教材依据和知识�
       expect(await accept(holder, proposal!)).toMatchObject({ status: 200 });
     };
     await acceptRevoked(page, concept);
+    const erased = stableId('449-erased'), alias = stableId('449-alias'), claim = stableId('449-claim');
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+      await tx.insert('tombstones', { learner_id: studioLearner, kind: 'fact', id: erased, generation: tick });
+      await seedStudioFact(tx, tick, alias, 'content.asset', { kind: 'concept', merged_into: erased }, purpose);
+      await seedStudioFact(tx, tick, claim, 'companion.claim', {}, purpose);
+      for (const id of [erased, alias, claim])
+        await seedStudioFact(tx, tick, stableId('edge', id), 'content.knowledgeEdge', link(id), purpose);
+    }));
+    await mutateFactAccess(db, claim, { retract: true });
+    const cleanup = (await scan()).yellow.filter(p => p.targetIds[0] === stableId('edge', p.targetIds[1]!));
+    expect(cleanup.map(p => p.detail.danglingReason).sort()).toEqual(['missing', 'missing', 'revoked']);
+    expect(await accept('cleanup', { batch: true, proposals: cleanup })).toMatchObject({ status: 200 });
+    expect((await facts()).filter(r => cleanup.some(p => p.targetIds[0] === r.id) && r.retractedRev === 2)).toHaveLength(3);
     await mutateFactAccess(db, asset, { purpose: ['teaching'], bumpEpoch: true });
     await acceptRevoked(question, page);
   } finally {
