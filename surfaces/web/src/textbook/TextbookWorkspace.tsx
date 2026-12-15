@@ -699,8 +699,8 @@ function Editor({ address, pages }: { address: Address; pages: PageRef[] }) {
           {ready && !pinned && zoomLevel !== 3 && page?.curiosityEcho && (
             <CuriosityEcho key={page.curiosityEcho.noteId} echo={page.curiosityEcho} context={page.title} />
           )}
-          <SelectionAskBar {...(page?.title ? { pageTitle: page.title } : {})} {...(page ? { defaultRev: page.rev } : {})}
-            extraAction={text => <SaveCuriosity key={text} text={text} />} />
+          <SelectionAskBar key={page?.id} {...(page?.title ? { pageTitle: page.title } : {})} {...(page ? { defaultRev: page.rev } : {})}
+            extraAction={(text, onReviewChange) => <SaveCuriosity key={text} text={text} onReviewChange={onReviewChange} />} />
         </main>
         {(tocItems.length > 0 || canAnchor) && (
           <ReadingTocRail {...(page && canAnchor && !calmShield && { pageId: page.id })}

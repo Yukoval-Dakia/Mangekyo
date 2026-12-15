@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { api, apiPost } from '../api';
 import {
   HIGHLIGHT_COLORS, applyHighlightSpan, eraseHighlightRange, hasHighlightOverlap,
@@ -93,13 +93,15 @@ export function SelectionAskBar({
   scopeSelector = '[data-ask-scope]', pageTitle = '当前阅读', defaultRev,
   materialPurpose, materialText, onEnableLearning, onAsk, onAnnotate, extraAction,
 }: {
-  extraAction?: (text: string) => ReactNode;
+  extraAction?: (text: string, setReviewing: (open: boolean) => void) => ReactNode;
   scopeSelector?: string; pageTitle?: string; defaultRev?: number;
   materialPurpose?: 'save_only' | 'learning' | 'turn_only' | 'private' | undefined;
   materialText?: string | undefined; onEnableLearning?: (() => void) | undefined;
   onAsk?: (cite: { text: string; blockId?: string; rev?: number; ref?: string }) => void;
   onAnnotate?: ((note: { ref: string; sourceId: string; quote: string }) => void) | undefined;
 }) {
+  const [reviewing, setReviewing] = useState(false);
+  const snapshot = useRef<{ range: Range; text: string; scope: HTMLElement } | null>(null);
   const [sel, setSel] = useState<SelectionInfo | null>(null);
   const [busy, setBusy] = useState(false);
   const [noteOpen, setNoteOpen] = useState(false);
@@ -127,7 +129,9 @@ export function SelectionAskBar({
     if (initial.length > 0) syncScopeHighlights(scope, initial);
   }, [scopeSelector, pageTitle, materialText, syncScopeHighlights]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // Focus inside a modal editor can collapse the reading selection.
+    if (reviewing) return;
     const onChange = () => {
       if (document.activeElement?.closest('.dw-ask-note')) return;
       const s = window.getSelection();
@@ -165,9 +169,21 @@ export function SelectionAskBar({
         ...(domOffsets ? { domStart: domOffsets.start, domEnd: domOffsets.end } : {}),
       });
     };
+    const saved = snapshot.current;
+    if (saved) {
+      snapshot.current = null;
+      const selection = window.getSelection();
+      const { scope, range, text } = saved;
+      if (selection?.isCollapsed && scope.isConnected && scope.contains(range.commonAncestorContainer) &&
+        range.toString().trim() === text) {
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+      onChange();
+    }
     document.addEventListener('selectionchange', onChange);
     return () => document.removeEventListener('selectionchange', onChange);
-  }, [scopeSelector, defaultRev, materialText, pageTitle]);
+  }, [scopeSelector, defaultRev, materialText, pageTitle, reviewing]);
 
   const commitHighlights = (updater: (cur: readonly HighlightSpan[], start: number, end: number) => HighlightSpan[]) => {
     const scope = activeScopeRef.current;
@@ -182,6 +198,20 @@ export function SelectionAskBar({
   };
 
   if (!sel) return null;
+
+  const reviewSelection = (open: boolean) => {
+    if (open) {
+      const selection = window.getSelection();
+      const scope = activeScopeRef.current;
+      if (scope && selection?.rangeCount) {
+        snapshot.current = { range: selection.getRangeAt(0).cloneRange(), text: sel.fullText, scope };
+      } else {
+        setSel(null);
+        return;
+      }
+    }
+    setReviewing(open);
+  };
 
   async function issueRef(own = false): Promise<IssuedCitation | null> {
     if (!sel?.sourceId || (materialPurpose && sel.start === undefined)) return null;
@@ -315,7 +345,7 @@ export function SelectionAskBar({
             materialPurpose === 'save_only' ? '仅这次把选段带去问' : '问同伴',
             () => void ask(materialPurpose === 'save_only' || materialPurpose === 'turn_only'),
           )}
-          {extraAction?.(sel.fullText)}
+          {extraAction?.(sel.fullText, reviewSelection)}
           {onEnableLearning && barBtn('设为学习用途', onEnableLearning)}
           {canAnnotate && materialPurpose && barBtn('复制出处', () => void copy())}
           {canAnnotate && barBtn('划重点', () => void annotate('highlight'))}
