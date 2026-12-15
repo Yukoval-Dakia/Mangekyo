@@ -267,15 +267,29 @@ function recognitionDefinition(card: SessionCard) {
   const translations = parts.filter(part => /\p{Script=Han}/u.test(part)).map(translationClue);
   if (translations.length) return maskRecognitionGloss({ ...card, gloss: translations.join('\n') });
   // 词性标签可能单独占一行。去掉例句和答案后，继续找第一段能独立出题的释义。
+  const clues = parts.flatMap(part => {
+    const sections = part.split(/[:;；|]| \/ /u);
+    if (parts.length === 1 && sections.length === 1) return [part];
+    const kept = sections.filter(section => !isExampleSentence(section));
+    return kept.length === sections.length ? [part] : kept.map(section => section.trim());
+  });
   let fallback = '';
-  for (const part of parts) {
-    if (normalizeAnswer(part) === head) continue;
-    const masked = maskRecognitionGloss({ ...card, gloss: part });
+  for (const clue of clues) {
+    if (normalizeAnswer(clue) === head) continue;
+    const masked = maskRecognitionGloss({ ...card, gloss: clue });
     if (hasDefinition(masked)) return masked;
-    // 单独写出的完整词也可能就是释义（如 informal）。有明确解释时优先用解释。
-    if (!fallback && ambiguousDefinitions.has(masked.toLowerCase())) fallback = masked;
+    if (!fallback && isUsageDefinition(masked)) fallback = masked;
   }
   return fallback;
+}
+
+// 只在分段的释义中区分独立例句。单一英文释义仍可用遮过目标词的整句出题。
+function isExampleSentence(text: string) {
+  return /^[\s\p{P}]*[A-Z0-9]/u.test(text) && hasSentenceEnding(text) && !isUsageDefinition(text);
+}
+
+function hasSentenceEnding(text: string) {
+  return /[.!?。！？][\s\p{P}\p{S}]*$/u.test(text) && /\b[a-z]+\s+[a-z]{2,}/iu.test(text);
 }
 
 // 未单列的英语例句需要句末标记。译义中嵌入的英文术语（如 vitamin C）按原样保留。
@@ -283,14 +297,23 @@ function translationClue(part: string) {
   return part.replace(/[^\p{Script=Han}]+/gu, run => {
     // 从两侧识别句子。分隔符也可能在英文句末，译义中的术语和标点原样保留。
     const segments = run.split(/[:；;|]+/u);
-    const sentence = (s: string) => /[.!?。！？][\s\p{P}\p{S}]*$/u.test(s) && /\b[a-z]+\s+[a-z]{2,}/iu.test(s);
-    if (!segments.some(sentence)) return run;
-    const kept = segments.filter(s => !sentence(s) && /[\p{L}\p{N}]/u.test(s));
+    if (!segments.some(hasSentenceEnding)) return run;
+    const kept = segments.filter(s => !hasSentenceEnding(s) && /[\p{L}\p{N}]/u.test(s));
     return kept.length ? kept.join(' ').trimEnd() + ' ' : ' ';
   }).trim();
 }
 
-// 无缩写点、括号或词性前缀时，用法词和时态本身可作完整释义。
+// 单独的用法词和时态也可以是释义。只为判断去掉词性前缀，展示时仍保留原文。
+function isUsageDefinition(text: string) {
+  const words = text.toLowerCase().trim().split(/\s+/u);
+  const tag = words[0]?.replace(/[.()[\]]/gu, '');
+  if (tag && shortLabels.has(tag)) words.shift();
+  const meaning = words.join(' ');
+  // 独立的时态缩写有句点，完整的 past tense 等释义允许末尾标点。
+  if (/^(?:past|present)\.$/u.test(meaning)) return false;
+  return ambiguousDefinitions.has(meaning.replace(/\.$/u, ''));
+}
+
 const ambiguousDefinitions = new Set([
   'informal', 'formal', 'slang', 'colloquial', 'literary', 'archaic', 'obsolete', 'offensive', 'dialect',
   'past', 'present', 'form', 'tense', 'past tense', 'present tense', 'relative', 'possessive', 'article',
@@ -313,7 +336,7 @@ function hasDefinition(masked: string) {
 // art、sing 等本身有词义，只有存在缩写标记时才作为标签处理。
 const abbreviations = new Set([
   'art', 'pref', 'suff', 'comb', 'sing', 'i', 't', 'p', 'rel', 'poss', 'infml', 'esp', 'usu',
-  'lit', 'fig', 'abbrev', 'pres', 'part', 'comp', 'superl', 'def', 'indef', 'fem', 'masc', 'neut', 'int',
+  'lit', 'fig', 'abbrev', 'pres', 'part', 'comp', 'superl', 'def', 'indef', 'fem', 'masc', 'neut', 'int', 'imp',
   'and', 'or', 'also',
 ]);
 
