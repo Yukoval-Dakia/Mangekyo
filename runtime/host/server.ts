@@ -19,7 +19,7 @@ import { workCancellationSignal, type WorkFailureCause } from '@mangekyo/tempora
 import { createPgDb } from '@mangekyo/kernel/host-api';
 import {
   attachPgNotificationListener, ensureDatabaseSchema, ExternalSourceTemporaryError,
-  getDbNotificationBus, openDurableJobs, WORK_OUTBOX_CHANNEL,
+  getDbNotificationBus, openDurableJobs, type DurableJobManager, WORK_OUTBOX_CHANNEL,
 } from '@mangekyo/kernel/host-api';
 import { deriveDeclarationSurface } from '@mangekyo/kernel';
 import { applyKernelSchema, ensureLearningRetrieval, workerStorage } from '@mangekyo/kernel/host-api';
@@ -253,7 +253,8 @@ const iqdb = openIqdb(db, Boolean(iqdbHost), workbook.issueBank, content, studio
 });
 const onboarding = openOnboarding(db, { plan, content, companion, learner }, { hooks: studioHooks });
 const preemption = createLanePreemptionController();
-const durableJobs = openDurableJobs(db, {
+const classroom = openClassrooms(db, activity, studioHooks);
+const durableJobs: DurableJobManager = openDurableJobs(db, {
   learner: studioLearner,
   handlers: {
     onboarding: { ...onboarding.durableHandler(), lane: 'user-async' },
@@ -264,22 +265,27 @@ const durableJobs = openDurableJobs(db, {
       run: ctx => iqdb.author({ ...ctx.input, requestId: ctx.requestId }, ctx.signal),
     },
     classroom_prep: {
+      prepare: input => classroom.prepareJob(input, durableJobs),
       lane: 'user-async',
       run: ctx =>
         withActivityProgressPulse(async () => {
-          const prepare = (signal: AbortSignal) => prepareClassroomHandout(ctx.input, {
-            db, requestId: ctx.requestId, signal, reserveFacultySpend: facultyBudget.reserve,
-          });
-          const classroom = openClassrooms(db, activity, studioHooks);
-          const input = { ...ctx.input, requestId: ctx.requestId, jobId: `job-${ctx.requestId}` };
-          if (!ctx.input.backgroundCruise) return classroom.prepInBackground(input, await prepare(ctx.signal));
+          if (!ctx.input.backgroundCruise) return classroom.runPreparation(ctx);
+          if (ctx.input.currentObject || ctx.input.route || ctx.input.studyMethodTemplateId || ctx.input.binding
+            || ctx.input.currentLearningObject || ctx.input.studySteps) throw new RequestError(409, '巡航任务不能携带随课材料。');
+          const { topic, minutes, conceptId, rationale, budgetUsd } = ctx.input;
+          const input = {
+            topic, minutes, conceptId, rationale, budgetUsd, backgroundCruise: true,
+            requestId: ctx.requestId, jobId: `job-${ctx.requestId}`,
+          };
           const task = preemption.registerPreemptible(ctx.signal);
           const sources = (ctx.input.sources ?? []) as AgentSource[];
           try {
             const prepared = await schedule_agent_job.execute(db, {
               skillId: 'classroom-prep', basisDigest: JSON.stringify([ctx.input.topic, sources]), signal: task.signal, sources,
             }, async signal => {
-              const lesson = await prepare(signal);
+              const lesson = await prepareClassroomHandout(input, {
+                db, requestId: ctx.requestId, signal, reserveFacultySpend: facultyBudget.reserve,
+              });
               if (lesson.reason === 'cruise_budget_zero') throw new RequestError(409, '后台备课已暂停。', 'faculty_budget_exhausted');
               return lesson;
             }, lesson => lesson.source === 'model');

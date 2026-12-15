@@ -47,7 +47,7 @@ import {
   type StructuredPaperOcr,
 } from '@mangekyo/module-capture/views/vision-paper-ocr';
 import { proposeBoardLink } from './capture-receipt.ts';
-import { RequestError } from './endpoint-kit.ts';
+import { authorizedFetchChannel, RequestError } from './endpoint-kit.ts';
 import { stableId, storageRead, studioHost } from './identity.ts';
 import {
   completeIntakeWorkCommand, enqueueIntakeWork, openIntakeObjects, readPendingIntakeWork, runPendingIntakeWork,
@@ -157,29 +157,6 @@ async function checkTarget(target: VisionTarget, resolve: typeof resolveVisionIn
     throw new RequestError(409, '视觉识别授权已变化。');
 }
 
-function visionChannel(
-  host: Pick<ReturnType<typeof studioHost>, 'startLockedEffect'>, authorize: (tx: DbTransaction) => Promise<void>,
-  parent?: AbortSignal, send: typeof fetch = fetch,
-) {
-  const stopped = new AbortController();
-  const signal = parent ? AbortSignal.any([parent, stopped.signal]) : stopped.signal;
-  const guarded: typeof fetch = (input, init) =>
-    host.startLockedEffect(async tx => {
-      try {
-        await authorize(tx);
-      } catch (error) {
-        stopped.abort(error);
-        throw error;
-      }
-      signal.throwIfAborted();
-      init?.signal?.throwIfAborted();
-      const started = send(input, init);
-      void started.catch(() => undefined);
-      return { started };
-    }, ({ started }) => started);
-  return { signal, fetch: guarded };
-}
-
 type VisionPage = PaperOriginal & { page: number; name: string; originalSha256?: string };
 type ScannedPage = MultiPageVisionPageOutcome<ReturnType<typeof parseBlindDropOcr> & { process: unknown }>;
 
@@ -275,7 +252,7 @@ export function openVisionIntakeWork(
         db, ref, tx => readPendingVisionIntake(tx, ref), error => error instanceof RequestError,
         async ({ frozen, host, finish }) => {
           let resolved: VisionTarget | null = null;
-          const { signal, fetch: fetchPage } = visionChannel(host, async tx => {
+          const { signal, fetch: fetchPage } = authorizedFetchChannel(host, async tx => {
             await authorizeVisionIntake(tx, ref, frozen);
             if (!resolved) throw new StoppedIntakeWork();
             await checkTarget(resolved, resolveVision);
@@ -388,7 +365,7 @@ export function openPaperReturnVision(
     authorize: (tx: k.DbTransaction) => Promise<void>, signal?: AbortSignal, send?: typeof fetch,
   ) {
     if (digest(original.bytes) !== original.sha256) throw stale();
-    const channel = visionChannel(host, async tx => {
+    const channel = authorizedFetchChannel(host, async tx => {
       await authorize(tx);
       await checkTarget(target, resolveVision);
     }, signal, send);
@@ -828,7 +805,7 @@ async function diagnosePdfReturnPage(
             ...(red ? { annotationUrl: `data:image/png;base64,${red.toString('base64')}` } : {}),
             ...(stageHotspots.length ? { strokeHotspots: stageHotspots } : {}),
             parse: value => decodePdfStage(value, process, raster, stage) as unknown as k.Json,
-            ...visionChannel(host, async tx => {
+            ...authorizedFetchChannel(host, async tx => {
               await checkDispatch(tx);
               await authorize(tx);
             }, signal, boundedVisionFetch),

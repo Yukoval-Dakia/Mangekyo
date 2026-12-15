@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  api, ApiError, getDurableJob, remember, requestId, subscribeDurableJobEvents, waitForReconnect, type DurableJobRecord,
+  api, ApiError, formatLearnerError, getDurableJob, remember, requestId, subscribeDurableJobEvents, waitForReconnect, type DurableJobRecord,
 } from './api';
-import { handoutReady, prepClassroom, rejected, ROOM_ID_RE, type Classroom } from './classroom-contract';
+import { handoutReady, prepClassroom, rejected, ROOM_ID_RE, type ClassroomSelection, type PreparedRoom } from './classroom-contract';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from './deletion-watermark';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
@@ -10,10 +10,12 @@ import {
   CLASSROOM_DURATION_PRESETS, RHYTHM_INTENT_PRESETS, type ClassroomDurationValue, type RhythmIntentId,
 } from './study-method-templates-model';
 
-type PreparedRoom = Pick<Classroom, 'id' | 'topic' | 'carePause' | 'handoutReady' | 'handoutDegraded'>;
-type Draft = { key: string; linkedTopic?: string; topic: string; minutes: ClassroomDurationValue; rhythm: RhythmIntentId };
+type Draft = {
+  key: string; linkedTopic?: string; topic: string; minutes: ClassroomDurationValue; rhythm: RhythmIntentId;
+  selection?: ClassroomSelection;
+};
 export type Preparation = Draft & {
-  requestId: string; jobId?: string; retryOf?: string; roomId?: string; submitted: number; collapsed?: boolean;
+  failure?: string; requestId: string; jobId?: string; retryOf?: string; roomId?: string; submitted: number; collapsed?: boolean;
   status: 'sending' | 'checking' | 'paused' | 'unknown' | 'running' | 'disconnected'
     | 'failed' | 'cancelled' | 'ready' | 'draft' | 'created';
 };
@@ -105,7 +107,7 @@ export function useClassroomPreparations() {
     settle({ ...entry, topic: room.topic }, status, room.id);
   }
 
-  async function follow(entry: Preparation, initial?: DurableJobRecord<Classroom>) {
+  async function follow(entry: Preparation, initial?: DurableJobRecord<PreparedRoom>) {
     const controller = new AbortController();
     const id = entry.requestId;
     active.current.get(id)?.abort();
@@ -149,17 +151,19 @@ export function useClassroomPreparations() {
       }
       entry = { ...entry, jobId };
       persist(entry);
-      const job = initial ?? await getDurableJob<Classroom>(jobId, signal);
+      const job = initial ?? await getDurableJob<PreparedRoom>(jobId, signal);
       if (signal.aborted) return;
       const matches = entry.retryOf ? job.input.prepRequestId === id && job.input.retryOf === entry.retryOf : job.requestId === id;
       if (job.id !== jobId || job.kind !== 'classroom_prep' || !matches) return forget(entry);
-      entry = { ...entry, jobId, status: 'running', topic: entry.topic || String(job.input.topic) };
+      const { currentObject, route, studyMethodTemplateId, studyMethodTemplateVersion } = job.input;
+      const selection = { currentObject, route, studyMethodTemplateId, studyMethodTemplateVersion } as ClassroomSelection;
+      entry = { ...entry, selection, jobId, status: 'running', topic: entry.topic || String(job.input.topic) };
       if (job.status === 'failed' || job.status === 'cancelled') return await confirmFailure(job.status);
       if (job.status === 'done') return finish(entry, job.result);
       replace(entry);
       let terminal = false;
       try {
-        const room = await subscribeDurableJobEvents<Classroom>(
+        const room = await subscribeDurableJobEvents<PreparedRoom>(
           jobId, event => { terminal = event.event === 'error'; }, signal, job.lastSeq,
         );
         if (!signal.aborted) finish(entry, room);
@@ -197,9 +201,9 @@ export function useClassroomPreparations() {
     if (retry?.status === 'paused') return follow(retry);
     const id = retry?.requestId ?? requestId();
     const retryOf = retry?.jobId ?? retry?.retryOf;
-    const { topic, minutes, rhythm, linkedTopic } = draft;
+    const { topic, minutes, rhythm, linkedTopic, selection } = draft;
     const entry: Preparation = {
-      key: draft.key, topic, minutes, rhythm, ...(linkedTopic && { linkedTopic }),
+      key: draft.key, topic, minutes, rhythm, ...(linkedTopic && { linkedTopic }), ...(selection && { selection }),
       submitted: Date.now(), requestId: id, status: 'sending', ...(retryOf && { retryOf }),
     };
     const controller = new AbortController();
@@ -211,7 +215,7 @@ export function useClassroomPreparations() {
     replace(entry);
     try {
       const result = await prepClassroom({
-        topic: draft.topic, minutes: Number(draft.minutes), ...(retryOf && { retryOf }),
+        ...draft.selection, topic: draft.topic, minutes: Number(draft.minutes), ...(retryOf && { retryOf }),
       }, id, signal);
       if (signal.aborted) return;
       if (result.mode === 'ready' && result.classroom) finish(entry, result.classroom);
@@ -219,7 +223,7 @@ export function useClassroomPreparations() {
     } catch (error) {
       if (signal.aborted) return;
       if (rejected(error) && error instanceof ApiError && error.status !== 408 && error.code !== 'effect_outcome_unknown') {
-        settle(entry, 'failed');
+        settle({ ...entry, failure: formatLearnerError(error) }, 'failed');
       } else void follow(entry);
     } finally {
       if (active.current.get(id) === controller) active.current.delete(id);

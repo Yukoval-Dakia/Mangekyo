@@ -41,7 +41,7 @@ export function resolveRhythmPresetTemplate(
 ): StudyMethodTemplate | undefined {
   if (!templates?.length) return undefined;
   const preset = RHYTHM_INTENT_PRESETS.find(item => item.value === intent);
-  return templates.find(item => item.templateId === preset?.templateId) ?? templates[0];
+  return templates.find(item => item.templateId === preset?.templateId);
 }
 
 export function snapDurationBudget(budgetMinutes?: number | null): ClassroomDurationValue {
