@@ -9,7 +9,7 @@ import { discardQueued, readOutboxSummary, synchronizeQueue } from '../offline-q
 import { cloudAudioPlayer } from '../shared/cloud-tts';
 import { persistCommuteBookmark, TodayCommuteAudio } from './TodayCommuteAudio';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { clickElement, mountComponent, setInputValue } from '../__tests__/dom-harness.ts';
+import { clickElement, mountComponent, setInputValue, type MountedHarness } from '../__tests__/dom-harness.ts';
 import { CloudTtsSettings } from '../CloudTtsSettings.tsx';
 import ttsSource from '../CloudTtsSettings.tsx?raw';
 import { EmptyIcebreaker } from '../onboarding/EmptyIcebreaker.tsx';
@@ -21,31 +21,31 @@ import { legacyPaperOriginal } from './today-plan';
 import { resolveTodayAuthoringTarget, TodaySurface } from './TodaySurface.tsx';
 import type { ActiveRoom, TodayCandidate, TodayPlanV2 } from './today-types.ts';
 
+const scoped = (view: MountedHarness) => ({ ...view, [Symbol.asyncDispose]: view.unmount });
+
 const CONCEPT_ID = '01ARZ3NDEKTSV4RRFFQ69G5FA0';
 const PAPER_ID = '01ARZ3NDEKTSV4RRFFQ69G5FA1';
 
 it.each([[false, false], [false, true], [true, false], [true, true]])('MAN-378 安静回看：稳固项 %s，口袋卡 %s', async (stable, card) => {
   const stableTopics = stable ? ['相似'] : [];
   const pocketTopics = card ? ['平行'] : [];
-  const view = await mountComponent(<ExamTaperSection evening={false} offline={false} plan={{
+  await using view = scoped(await mountComponent(<ExamTaperSection evening={false} offline={false} plan={{
     examTaper: {
       stage: 'quiet', title: null, date: '2027-01-04', reviews: [], longBreakReentry: stable && card,
       stableTopics: [...stableTopics, ...pocketTopics, '  '], pocketTopics,
       pocketNotes: pocketTopics.map(detail => ({ id: 'p', detail })),
     },
     steadyStateNote: { lines: [stable ? '' : 'summary-s', 'summary-w', 'summary-u'] },
-  }} />);
-  try {
-    const root = view.container;
-    expect(root.querySelectorAll('h3')).toHaveLength(Number(stable));
-    expect(Array.from(root.querySelectorAll('h3 + ul li'), li => li.textContent)).toEqual(stableTopics);
-    expect(root.querySelector('ul:empty, ol:empty')).toBeNull();
-    expect(root.textContent?.match(/summary-./g)).toEqual(['summary-u']);
-    expect(root.querySelectorAll('section')).toHaveLength(card ? 2 : 1);
-    expect(root.querySelectorAll('section:first-child > p')).toHaveLength(stable && !card ? 1 : 2);
-    expect(root.querySelectorAll('details li')).toHaveLength(stableTopics.length + pocketTopics.length);
-    expect(Array.from(root.querySelectorAll('section > ol li'), li => li.textContent)).toEqual(pocketTopics);
-  } finally { await view.unmount(); }
+  }} />));
+  const root = view.container;
+  expect(root.querySelectorAll('h3')).toHaveLength(Number(stable));
+  expect(Array.from(root.querySelectorAll('h3 + ul li'), li => li.textContent)).toEqual(stableTopics);
+  expect(root.querySelector('ul:empty, ol:empty')).toBeNull();
+  expect(root.textContent?.match(/summary-./g)).toEqual(['summary-u']);
+  expect(root.querySelectorAll('section')).toHaveLength(card ? 2 : 1);
+  expect(root.querySelectorAll('section:first-child > p')).toHaveLength(stable && !card ? 1 : 2);
+  expect(root.querySelectorAll('details li')).toHaveLength(stableTopics.length + pocketTopics.length);
+  expect(Array.from(root.querySelectorAll('section > ol li'), li => li.textContent)).toEqual(pocketTopics);
 });
 
 const pocketExam = { title: null, date: '2027-01-04', reviews: [], stableTopics: [], pocketTopics: [],
@@ -53,13 +53,11 @@ const pocketExam = { title: null, date: '2027-01-04', reviews: [], stableTopics:
 const pocketPage = (stage: 'quiet' | 'steady') => <ExamTaperSection evening={false} offline={false}
   plan={{ examTaper: { ...pocketExam, stage }, steadyStateNote: { lines: ['summary-s', '', ''] } }} />;
 it('MAN-378 仅错因卡可回看，空说明不占行，串讲不补造主题', async () => {
-  const view = await mountComponent(pocketPage('quiet'));
-  try {
-    expect(view.container.querySelector('h3, details, ul')).toBeNull();
-    expect(view.container.querySelector('section > ol li')?.textContent).toBe('样例错因');
-    await view.rerender(pocketPage('steady'));
-    expect(Array.from(view.container.querySelectorAll('ul li'), el => el.textContent)).toEqual(['summary-s']);
-  } finally { await view.unmount(); }
+  await using view = scoped(await mountComponent(pocketPage('quiet')));
+  expect(view.container.querySelector('h3, details, ul')).toBeNull();
+  expect(view.container.querySelector('section > ol li')?.textContent).toBe('样例错因');
+  await view.rerender(pocketPage('steady'));
+  expect(Array.from(view.container.querySelectorAll('ul li'), el => el.textContent)).toEqual(['summary-s']);
 });
 
 it('MAN-350 通勤口诀只留在本页揭晓，云端朗读和离线副本只取判据', () => {
@@ -142,7 +140,7 @@ async function mountPlan() {
     expect(target).toBeDefined();
     await clickElement(target!);
   };
-  return { view, onNavigate, click };
+  return { ...scoped(view), onNavigate, click };
 }
 
 function mountMaterial(overrides: Partial<TodayCandidate>) {
@@ -161,14 +159,19 @@ describe('MAN-103 Today authoring target', () => {
     window.history.replaceState(null, '', '/today');
   });
 
+  function pocketCard({ container: root, unmount }: MountedHarness) {
+    const expand = () => clickElement(root.querySelector('[aria-expanded]')!);
+    const actions = () => root.querySelectorAll<HTMLButtonElement>('.tv2-cheatsheet-preview .tv2-focus-actions button');
+    return { root, unmount, expand, actions };
+  }
+
   it('MAN-392 拍回只给出建议，取消后丢弃迟到结果，确认时仅提交保留项', async () => {
     const items = ['PK-01', 'PK-02', 'PK-03'].map(code => ({ code, title: 'A', detail: code }));
     const sheet = { generatedDate: '2027-01-03', timeZone: 'UTC', version: 'A'.repeat(26), panels: [{ items }] };
     state.transport.mockResolvedValue(sheet);
-    const { container: root, unmount } = await mountComponent(pocketPage('steady'));
-    const expand = () => clickElement(root.querySelector('[aria-expanded]')!);
+    const { root, unmount, expand, actions } = pocketCard(await mountComponent(pocketPage('steady')));
     const buttons = () => root.querySelectorAll<HTMLButtonElement>('.tv2-photo-actions button');
-    const save = () => root.querySelector<HTMLButtonElement>('.tv2-cheatsheet-preview .tv2-focus-actions button')!;
+    const save = () => actions()[0]!;
     const pick = () => act(async () => {
       const input = root.querySelector<HTMLInputElement>('input[capture=environment]')!;
       Object.defineProperty(input, 'files', { configurable: true, value: [new File(['a'], 'a.png', { type: 'image/png' })] });
@@ -205,11 +208,9 @@ describe('MAN-103 Today authoring target', () => {
     const sheet = (detail: string) => ({ generatedDate: '2027-01-03', panels: [{ items: [
       { code: 'PK-01', title: 'A', detail }, { code: 'PK-02', title: 'A', detail: 'two' },
     ] }] });
-    const { container: root, unmount } = await mountComponent(pocketPage('steady'));
-    const expand = () => clickElement(root.querySelector('[aria-expanded]')!);
+    const { root, unmount, expand, actions } = pocketCard(await mountComponent(pocketPage('steady')));
     const mark = (index: number) => clickElement(root.querySelectorAll('[aria-pressed]')[index]!);
     const pressed = () => [...root.querySelectorAll('[aria-pressed]')].map(el => el.getAttribute('aria-pressed') === 'true');
-    const actions = () => root.querySelectorAll<HTMLButtonElement>('.tv2-cheatsheet-preview .tv2-focus-actions button');
     try {
       state.transport.mockResolvedValue(sheet('one'));
       await expand();
@@ -253,16 +254,14 @@ describe('MAN-103 Today authoring target', () => {
   it('MAN-388 纸卡预览在每项保留自己的状态，清空后不残留旧判定', async () => {
     const panel = { panelIndex: 2, heading: '第二折 · 概念回看' };
     const items = [{ id: 'a', tag: '已稳要点', title: '功' }, { id: 'b', tag: '薄弱概念', title: '功率' }];
-    const view = await mountComponent(<TodayCommuteAudio timeZone="UTC" generation="1" offline={false} onCompanionHandoff={vi.fn()} />);
-    try {
-      await clickElement(view.container.querySelector('button[aria-expanded="false"]')!);
-      for (const shown of [items, []]) {
-        state.transport.mockResolvedValue({ panels: [{ ...panel, items: shown }], totalItems: shown.length });
-        await clickElement([...view.container.querySelectorAll('button')].find(el => el.textContent?.includes('预览 A4'))!);
-        const preview = view.container.querySelector('[aria-label="口袋折叠卡预览"]')!;
-        expect([...preview.querySelectorAll('li')].map(li => li.textContent)).toEqual(shown.map(i => i.tag + ' · ' + i.title));
-      }
-    } finally { await view.unmount(); }
+    await using view = scoped(await mountComponent(<TodayCommuteAudio timeZone="UTC" generation="1" offline={false} onCompanionHandoff={vi.fn()} />));
+    await clickElement(view.container.querySelector('button[aria-expanded="false"]')!);
+    for (const shown of [items, []]) {
+      state.transport.mockResolvedValue({ panels: [{ ...panel, items: shown }], totalItems: shown.length });
+      await clickElement([...view.container.querySelectorAll('button')].find(el => el.textContent?.includes('预览 A4'))!);
+      const preview = view.container.querySelector('[aria-label="口袋折叠卡预览"]')!;
+      expect([...preview.querySelectorAll('li')].map(li => li.textContent)).toEqual(shown.map(i => i.tag + ' · ' + i.title));
+    }
   });
 
   it.each([
@@ -278,22 +277,20 @@ describe('MAN-103 Today authoring target', () => {
       signOffCard: { visible: true, line1, line2, ...(hintLine ? { hintLine } : {}) },
       actions: ['rest'],
     });
-    const { view } = await mountPlan();
+    await using view = await mountPlan();
     const card = view.container.querySelector('[aria-label="今日安心收工"]');
     expect(card?.querySelector('strong')?.textContent).toBe(line1);
     expect(Array.from(card?.querySelectorAll('p') ?? [], p => p.textContent)).toEqual(hintLine ? [line2, hintLine] : [line2]);
     expect(Array.from(card?.querySelectorAll('button') ?? [], button => button.textContent))
       .toEqual(['今天就到这里', '再看一会儿']);
-    await view.unmount();
   });
 
   it('MAN-433 订正入口只定位本次推荐的作答与题位', async () => {
     const pendingCorrection = { itemAttempts: [{ attemptId: 'attempt2', itemId: 'q&2' }] };
     const item = candidate({ open: { kind: 'activity', id: PAPER_ID, rev: 1 }, pendingCorrection });
     state.plan = plan({ items: [{ candidate: item, why: [], actions: [] }] });
-    const view = await mountComponent(<TodaySurface />);
+    await using view = scoped(await mountComponent(<TodaySurface />));
     expect(view.container.querySelector('a[href*="attempt=attempt2&item=q%262"]')).toBeTruthy();
-    await view.unmount();
   });
 
   it('MAN-301 盲选第一步从今天交给同伴，不请求专属题面或交答', async () => {
@@ -303,14 +300,12 @@ describe('MAN-103 Today authoring target', () => {
     });
     state.plan = plan({ items: [{ candidate: item, why: [], actions: [] }], totalMinutes: 3, budgetMinutes: 3 });
     const handoff = vi.fn();
-    const view = await mountComponent(<TodaySurface mode="one-hand" duration="3min" onCiteToCompanion={handoff} />);
-    try {
-      await clickElement([...view.container.querySelectorAll('button')].find(el => el.textContent?.includes('盲选第一步'))!);
-      expect(handoff).toHaveBeenCalledWith({
-        title: item.title, topic: item.topic, text: expect.stringContaining('盲选第一步'),
-      });
-      expect(state.transport).not.toHaveBeenCalled();
-    } finally { await view.unmount(); }
+    await using view = scoped(await mountComponent(<TodaySurface mode="one-hand" duration="3min" onCiteToCompanion={handoff} />));
+    await clickElement([...view.container.querySelectorAll('button')].find(el => el.textContent?.includes('盲选第一步'))!);
+    expect(handoff).toHaveBeenCalledWith({
+      title: item.title, topic: item.topic, text: expect.stringContaining('盲选第一步'),
+    });
+    expect(state.transport).not.toHaveBeenCalled();
   }, 15_000);
 
   it.each([true, false])('MAN-124 压缩母题只出一题，普通练习保留原题量（压缩 %s）', async compressed => {
@@ -318,11 +313,10 @@ describe('MAN-103 Today authoring target', () => {
     const item = { ...conceptCandidate(), linkedQuestionCount: 8, ...(compressed ? { compression } : {}) };
     state.plan = plan({ items: [{ candidate: item, why: [], actions: [] }] });
     state.issue.mockResolvedValue({ kind: 'paper', paperId: PAPER_ID });
-    const { view } = await mountPlan();
+    await using view = await mountPlan();
     const button = [...view.container.querySelectorAll('button')].find(element => element.textContent?.includes('开始练习'));
     await clickElement(button!);
     expect(state.issue).toHaveBeenCalledWith(CONCEPT_ID, { count: compressed ? 1 : 5, requestId: expect.any(String) });
-    await view.unmount();
   });
 
   it('resolves reentry first, then ULID concept candidates, then topic-only fallbacks', () => {
@@ -357,72 +351,66 @@ describe('MAN-103 Today authoring target', () => {
       examSchedule: { recent: { date: '2026-12-08', daysSinceExam: 1, title: '期末', scope: ['物理', '化学', '生物'] } },
     };
     state.plan = recovery;
-    const view = await mountComponent(<TodaySurface hasModel />);
-    try {
-      const card = () => view.container.querySelector('[aria-label="考后恢复"]')!;
-      expect(card().textContent).toContain('考后安静恢复');
-      expect(card().textContent).not.toMatch(/失分|取舍|满分|订正|物理|化学|生物/);
-      expect(card().querySelector('a')).toBeNull();
-      expect(view.container.textContent).not.toContain('今天暂时没有待办任务');
-      expect(view.container.textContent).not.toContain('生成一份练习');
-      const originalHref = '/materials/saved/' + PAPER_ID;
-      const navigate = vi.fn();
-      const photo = { originalHref: '/api/materials/' + CONCEPT_ID + '/original', exposure: 'none' };
-      expect(legacyPaperOriginal(photo.originalHref)).toEqual([photo]);
-      expect(legacyPaperOriginal(originalHref)).toEqual([]);
-      const originals = [{ originalHref, exposure: 'consented' }, photo];
-      const correction = { title: '卷', href: '/papers/' + PAPER_ID + '?from=%2Ftoday&attempt=' + CONCEPT_ID + '&item=q1' };
-      const postExamAutopsy = { state: 'window', exposure: 'consented', originalHref, originals, correction };
-      state.plan = { ...recovery, postExamAutopsy, examLossAttribution: { unexpectedGaps: [{ scopeLabel: '物理' }] } };
-      await view.rerender(<TodaySurface hasModel onNavigate={navigate} />);
-      expect([...card().querySelectorAll('a')].map(a => a.getAttribute('href'))).toEqual(originals.map(r => r.originalHref));
-      await clickElement(card().querySelector('button')!);
-      expect(navigate).toHaveBeenCalledWith(correction.href);
-      expect(card().textContent).toContain('值得回看的失分点：物理');
-      expect(card().textContent).not.toMatch(/化学|生物/);
-      state.plan = { ...recovery, postExamAutopsy, examLossAttribution: { plannedConcessions: [{ scopeLabel: '化学' }] } };
-      await view.rerender(<TodaySurface hasModel />);
-      expect(card().textContent).toContain('计划内取舍 1 项');
-      expect(card().textContent).not.toMatch(/失分|物理|订正/);
-      state.plan = { ...recovery, postExamAutopsy };
-      await view.rerender(<TodaySurface hasModel />);
-      expect(card().querySelector('a')?.getAttribute('href')).toBe(originalHref);
-      expect(card().textContent).not.toMatch(/失分|取舍|满分|订正|物理/);
-    } finally {
-      await view.unmount();
-    }
+    await using view = scoped(await mountComponent(<TodaySurface hasModel />));
+    const card = () => view.container.querySelector('[aria-label="考后恢复"]')!;
+    expect(card().textContent).toContain('考后安静恢复');
+    expect(card().textContent).not.toMatch(/失分|取舍|满分|订正|物理|化学|生物/);
+    expect(card().querySelector('a')).toBeNull();
+    expect(view.container.textContent).not.toContain('今天暂时没有待办任务');
+    expect(view.container.textContent).not.toContain('生成一份练习');
+    const originalHref = '/materials/saved/' + PAPER_ID;
+    const navigate = vi.fn();
+    const photo = { originalHref: '/api/materials/' + CONCEPT_ID + '/original', exposure: 'none' };
+    expect(legacyPaperOriginal(photo.originalHref)).toEqual([photo]);
+    expect(legacyPaperOriginal(originalHref)).toEqual([]);
+    const originals = [{ originalHref, exposure: 'consented' }, photo];
+    const correction = { title: '卷', href: '/papers/' + PAPER_ID + '?from=%2Ftoday&attempt=' + CONCEPT_ID + '&item=q1' };
+    const postExamAutopsy = { state: 'window', exposure: 'consented', originalHref, originals, correction };
+    state.plan = { ...recovery, postExamAutopsy, examLossAttribution: { unexpectedGaps: [{ scopeLabel: '物理' }] } };
+    await view.rerender(<TodaySurface hasModel onNavigate={navigate} />);
+    expect([...card().querySelectorAll('a')].map(a => a.getAttribute('href'))).toEqual(originals.map(r => r.originalHref));
+    await clickElement(card().querySelector('button')!);
+    expect(navigate).toHaveBeenCalledWith(correction.href);
+    expect(card().textContent).toContain('值得回看的失分点：物理');
+    expect(card().textContent).not.toMatch(/化学|生物/);
+    state.plan = { ...recovery, postExamAutopsy, examLossAttribution: { plannedConcessions: [{ scopeLabel: '化学' }] } };
+    await view.rerender(<TodaySurface hasModel />);
+    expect(card().textContent).toContain('计划内取舍 1 项');
+    expect(card().textContent).not.toMatch(/失分|物理|订正/);
+    state.plan = { ...recovery, postExamAutopsy };
+    await view.rerender(<TodaySurface hasModel />);
+    expect(card().querySelector('a')?.getAttribute('href')).toBe(originalHref);
+    expect(card().textContent).not.toMatch(/失分|取舍|满分|订正|物理/);
   });
 
   it('clicking 生成一份练习 without reentry sends the real concept anchor and opens the issued paper', async () => {
     state.plan = plan({ alternatives: [conceptCandidate()], reentryPlan: undefined });
     state.author.mockResolvedValue({ questions: [], paperId: PAPER_ID, paperHref: `/papers/${PAPER_ID}` });
-    const { view, onNavigate, click } = await mountPlan();
-    await click('button', '生成一份练习');
+    await using view = await mountPlan();
+    await view.click('button', '生成一份练习');
 
     expect(state.author).toHaveBeenCalledTimes(1);
     expect(state.author.mock.calls[0]?.[0]).toMatchObject({
       requestId: expect.any(String), mode: 'concept_gap', conceptId: CONCEPT_ID,
       topic: '楞次定律与电磁感应', count: 2, issuePaper: true,
     });
-    expect(onNavigate).toHaveBeenCalledWith(`/papers/${PAPER_ID}?from=%2Ftoday`);
-    await view.unmount();
+    expect(view.onNavigate).toHaveBeenCalledWith(`/papers/${PAPER_ID}?from=%2Ftoday`);
   });
 
   it('从新笔记带着原文去出摸底题', async () => {
-    const { view, onNavigate, click } = await mountMaterial({
+    await using view = await mountMaterial({
       kind: 'review', title: '生物实验', open: { kind: 'material', id: 'm1', rev: 1 },
       freshMaterial: { savedAt: new Date().toISOString() },
     });
-    await click('a', '出摸底题');
-    expect(onNavigate).toHaveBeenCalledWith('/companion?mode=prepare&probe=1&material=m1');
-    await view.unmount();
+    await view.click('a', '出摸底题');
+    expect(view.onNavigate).toHaveBeenCalledWith('/companion?mode=prepare&probe=1&material=m1');
   });
 
   it('shows a gap-anchored first cut card and deep-links into the real source slice', async () => {
     const materialId = '01ARZ3NDEKTSV4RRFFQ69G5FZZ';
     const href =
       `/materials/saved/${materialId}?cut=m1%3Ap14%3Aready&cutQuote=%E8%99%9A%E4%BD%8D%E7%A7%BB#:~:text=%E8%99%9A%E4%BD%8D%E7%A7%BB`;
-    const { view, onNavigate, click } = await mountMaterial({
+    await using view = await mountMaterial({
       title: '《分析力学第 2 章》只先看第 14–15 页（虚位移边界）· 约 9 分钟',
       minutes: 9, topic: '分析力学', open: { kind: 'material', id: materialId, rev: 1 },
       reason: '正好补你「虚位移边界」的薄弱缺口，也接上上次「拉格朗日约束漏符号」的错因。',
@@ -430,22 +418,20 @@ describe('MAN-103 Today authoring target', () => {
     });
     expect(view.container.textContent).toContain('正好补你「虚位移边界」的薄弱缺口');
     expect(view.container.textContent).toContain('咬合切口 · 直跳原文');
-    await click('a', '打开原件');
-    expect(onNavigate).toHaveBeenCalledWith(href);
-    await view.unmount();
+    await view.click('a', '打开原件');
+    expect(view.onNavigate).toHaveBeenCalledWith(href);
   });
 
   it('clicking 生成一份练习 with only a goal topic still authors instead of dropping the anchor', async () => {
     state.plan = plan({ reentryPlan: undefined });
     state.author.mockResolvedValue({ questions: [], paperId: PAPER_ID });
-    const { view, onNavigate, click } = await mountPlan();
+    await using view = await mountPlan();
     expect(view.container.textContent).toContain('今天暂时没有待办任务');
-    await click('button', '生成一份练习');
+    await view.click('button', '生成一份练习');
 
     expect(state.author.mock.calls[0]?.[0]).toMatchObject({ mode: 'concept_gap', topic: '期末电磁学目标', issuePaper: true });
     expect(state.author.mock.calls[0]?.[0]).not.toHaveProperty('conceptId');
-    expect(onNavigate).toHaveBeenCalledWith(`/papers/${PAPER_ID}?from=%2Ftoday`);
-    await view.unmount();
+    expect(view.onNavigate).toHaveBeenCalledWith(`/papers/${PAPER_ID}?from=%2Ftoday`);
   });
 });
 
@@ -503,9 +489,14 @@ it('MAN-352 离线建档按本地日历提交考试和休息日，云端语音�
   }
 });
 
-it('MAN-410 同名标记可展开、按期追问和移除，焦点交给仍可见的操作', async () => {
+function setupCommuteStorage(watermark: string, fetcher?: (path: string, init: RequestInit) => Promise<Response>) {
   vi.stubGlobal('indexedDB', new IDBFactory());
-  localStorage.setItem(latestKey, '1');
+  if (fetcher) vi.stubGlobal('fetch', fetcher);
+  localStorage.setItem(latestKey, watermark);
+}
+
+it('MAN-410 同名标记可展开、按期追问和移除，焦点交给仍可见的操作', async () => {
+  setupCommuteStorage('1');
   const key = commuteBookmarksKey('UTC', '1');
   const segments = ['legacy-a', 'legacy-b', '2026-12-07:w6te46:seg-topic-1', '2026-12-07:w6te46:seg-topic-2'];
   const items = Array.from({ length: 9 }, (_, i) => ({
@@ -570,9 +561,7 @@ it('MAN-389/390 静音选段、行内保存与离线重放使用相同笔记请�
     if (body.commute.basis.startsWith('expired')) return Response.json({}, { status: 410, headers });
     return Response.json({ requestId: body.requestId, id: CONCEPT_ID, rev: 1 }, { status, headers });
   };
-  vi.stubGlobal('indexedDB', new IDBFactory());
-  vi.stubGlobal('fetch', fetcher);
-  localStorage.setItem(latestKey, watermark);
+  setupCommuteStorage(watermark, fetcher);
   state.transport.mockResolvedValue(initial);
   const play = vi.spyOn(cloudAudioPlayer, 'play').mockResolvedValue({ ok: true, fromCache: true });
   const stop = vi.spyOn(cloudAudioPlayer, 'stop');

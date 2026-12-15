@@ -255,35 +255,21 @@ describe('bus-surface spoiler stripping & query ranking', () => {
   });
 
   it('filters archived textbooks, broken-basis phantom textbooks, and merged concepts from bus query & preview', async () => {
+    const textbook = (id: string, title: string, summary: string, basisId: string): StoredFact => ({
+      id, type: 'content.textbookPage', rev: 1,
+      data: { title, summary, basis: [{ id: basisId, rev: 1, epoch: '1', type: 'activity.textMaterial' }] },
+    });
     const db = fakeDb([
       { id: LIVE_BASIS_ID, type: 'activity.textMaterial', rev: 1, data: { title: '力学原件' } },
       { id: REV_ID, type: 'activity.textMaterial', rev: 1, retracted: true, data: { title: '已撤回原件' } },
-      {
-        id: VALID_TB_ID,
-        type: 'content.textbookPage',
-        rev: 1,
-        data: {
-          title: '牛顿力学活教材',
-          summary: '有效依据的教材',
-          basis: [{ id: LIVE_BASIS_ID, rev: 1, epoch: '1', type: 'activity.textMaterial' }],
-        },
-      },
+      textbook(VALID_TB_ID, '牛顿力学活教材', '有效依据的教材', LIVE_BASIS_ID),
       {
         id: ARCH_TB_ID,
         type: 'content.textbookPage',
         rev: 2,
         data: { title: '牛顿力学归档旧章', summary: '已归档', archived: true },
       },
-      {
-        id: PHANTOM_TB_ID,
-        type: 'content.textbookPage',
-        rev: 1,
-        data: {
-          title: '牛顿力学幻影教材',
-          summary: '依据已撤回',
-          basis: [{ id: REV_ID, rev: 1, epoch: '1', type: 'activity.textMaterial' }],
-        },
-      },
+      textbook(PHANTOM_TB_ID, '牛顿力学幻影教材', '依据已撤回', REV_ID),
       {
         id: MERGED_CONCEPT_ID,
         type: 'content.asset',

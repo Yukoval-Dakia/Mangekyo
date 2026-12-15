@@ -12,10 +12,27 @@ import type { WorkbookV2Assessment, WorkbookV2Detail } from './types.ts';
 
 afterEach(() => vi.restoreAllMocks());
 
-async function review(local: boolean) {
-  vi.spyOn(deletion, 'synchronizeDeletion').mockResolvedValue('wm-1');
+function reviewProfile(local: boolean, label: string, model: string) {
+  return {
+    id: 'review', label, baseUrl: 'http://127.0.0.1:3425/v1', model, protocol: 'openai' as const,
+    reasoningEffort: 'low', hasKey: !local, localZeroCost: local,
+  };
+}
+
+function mockReviewActions() {
   vi.spyOn(api, 'loadReviewActions').mockResolvedValue({ selfEvaluations: {}, appeals: {} });
   vi.spyOn(api, 'loadFaultPatterns').mockResolvedValue({ patterns: [], quietMode: true });
+}
+
+function mockGrantedReview() {
+  mockReviewActions();
+  vi.spyOn(transport, 'api').mockImplementation(async path =>
+    path.endsWith('/presentation') ? { permit: 'granted', recorded: true } : {});
+}
+
+async function review(local: boolean) {
+  vi.spyOn(deletion, 'synchronizeDeletion').mockResolvedValue('wm-1');
+  mockReviewActions();
   vi.spyOn(transport, 'api').mockImplementation((async (path, init) => {
     if (path.endsWith('/presentation')) {
       return (init?.body as { phase: string }).phase === 'permit' ? { permit: 'permit' } : { recorded: true };
@@ -41,10 +58,7 @@ async function review(local: boolean) {
     graded.push(grade(body.questionId));
     return paper();
   });
-  const profile = {
-    id: 'review', label: '批改', baseUrl: 'http://127.0.0.1:3425/v1', model: 'm', protocol: 'openai' as const,
-    reasoningEffort: 'low', hasKey: !local, localZeroCost: local,
-  };
+  const profile = reviewProfile(local, '批改', 'm');
   const initialPaper = paper();
   const render = (accountRevision: string) => {
     const data: transport.Settings = {
@@ -55,39 +69,37 @@ async function review(local: boolean) {
   };
   const view = await mountComponent(render('account-1'));
   const button = (label: string) => [...view.container.querySelectorAll('button')].find(b => b.textContent === label);
-  return { view, button, assess, render };
+  return { view, button, assess, render, [Symbol.asyncDispose]: view.unmount };
 }
 
 it.each([true, false])('整卷只批改有作答的待批主观题，本机零费 %s', async local => {
-  const { view, button, assess } = await review(local);
-  try {
-    await clickElement(button('批改整卷（2 道待批）')!);
-    if (!local) {
-      expect(assess).not.toHaveBeenCalled();
-      expect(view.container.textContent).toContain('可能产生费用');
-      await clickElement(button('确认批改')!);
-    }
-    expect(assess.mock.calls.map(([, , body]) => body.questionId)).toEqual(['one', 'two']);
-    for (const [, , body] of assess.mock.calls) {
-      expect(body).toMatchObject({ localOnly: local, accountRevision: 'account-1', consent: 'send-question-answer-rubric' });
-    }
-    expect(button('确认批改')).toBeUndefined();
-    expect(view.container.textContent).not.toContain('批改整卷');
-  } finally { await view.unmount(); }
+  await using workbook = await review(local);
+  const { view, button, assess } = workbook;
+  await clickElement(button('批改整卷（2 道待批）')!);
+  if (!local) {
+    expect(assess).not.toHaveBeenCalled();
+    expect(view.container.textContent).toContain('可能产生费用');
+    await clickElement(button('确认批改')!);
+  }
+  expect(assess.mock.calls.map(([, , body]) => body.questionId)).toEqual(['one', 'two']);
+  for (const [, , body] of assess.mock.calls) {
+    expect(body).toMatchObject({ localOnly: local, accountRevision: 'account-1', consent: 'send-question-answer-rubric' });
+  }
+  expect(button('确认批改')).toBeUndefined();
+  expect(view.container.textContent).not.toContain('批改整卷');
 });
 
 it.each([false, true])('付费逐题确认后继续批改，账户变更时重新确认 %s', async changed => {
-  const { view, button, assess, render } = await review(false);
-  try {
-    await clickElement(button('批改')!);
-    expect(assess).not.toHaveBeenCalled();
-    await clickElement(button('确认批改')!);
-    expect(assess).toHaveBeenCalledTimes(1);
-    if (changed) await view.rerender(render('account-2'));
-    await clickElement(button('批改整卷（1 道待批）')!);
-    expect(assess).toHaveBeenCalledTimes(changed ? 1 : 2);
-    expect(Boolean(button('确认批改'))).toBe(changed);
-  } finally { await view.unmount(); }
+  await using workbook = await review(false);
+  const { view, button, assess, render } = workbook;
+  await clickElement(button('批改')!);
+  expect(assess).not.toHaveBeenCalled();
+  await clickElement(button('确认批改')!);
+  expect(assess).toHaveBeenCalledTimes(1);
+  if (changed) await view.rerender(render('account-2'));
+  await clickElement(button('批改整卷（1 道待批）')!);
+  expect(assess).toHaveBeenCalledTimes(changed ? 1 : 2);
+  expect(Boolean(button('确认批改'))).toBe(changed);
 });
 
 it.each(['local', 'workspace', 'paid'] as const)('MAN-276 交卷只提交一次整卷批改选择（%s）', async mode => {
@@ -96,14 +108,8 @@ it.each(['local', 'workspace', 'paid'] as const)('MAN-276 交卷只提交一次�
   vi.spyOn(frozen, 'freezeSubmission').mockImplementation(async (_paper, _id, _current, build) => build());
   vi.spyOn(frozen, 'forgetSubmission').mockResolvedValue(undefined);
   vi.spyOn(api, 'loadPreSubmitPitfalls').mockResolvedValue([]);
-  vi.spyOn(api, 'loadReviewActions').mockResolvedValue({ selfEvaluations: {}, appeals: {} });
-  vi.spyOn(api, 'loadFaultPatterns').mockResolvedValue({ patterns: [], quietMode: true });
-  vi.spyOn(transport, 'api').mockImplementation(async path =>
-    path.endsWith('/presentation') ? { permit: 'granted', recorded: true } : {});
-  const profile = {
-    id: 'review', label: '阅卷', baseUrl: 'http://127.0.0.1:3425/v1', model: 'review-model', protocol: 'openai' as const,
-    reasoningEffort: 'low', hasKey: mode !== 'local', localZeroCost: mode === 'local', accountRevision: 'account-1',
-  };
+  mockGrantedReview();
+  const profile = { ...reviewProfile(mode === 'local', '阅卷', 'review-model'), accountRevision: 'account-1' };
   vi.spyOn(access, 'loadWorkspaceProviders').mockResolvedValue({ providers: [{ ...profile, authorized: mode === 'workspace' }] });
   const questions = ['one', 'two'].map(id => ({
     id, kind: 'bank' as const, prompt: '写出理由', selfCheck: false as const, requiresAssessmentConsent: true as const,
@@ -146,10 +152,7 @@ it('旧式 rubric 耐久批改排队时展示刷新按钮并自动轮询拉回�
   vi.useFakeTimers();
   try {
     vi.spyOn(deletion, 'synchronizeDeletion').mockResolvedValue('0');
-    vi.spyOn(api, 'loadReviewActions').mockResolvedValue({ selfEvaluations: {}, appeals: {} });
-    vi.spyOn(api, 'loadFaultPatterns').mockResolvedValue({ patterns: [], quietMode: true });
-    vi.spyOn(transport, 'api').mockImplementation(async path =>
-      path.endsWith('/presentation') ? { permit: 'granted', recorded: true } : {});
+    mockGrantedReview();
     const questions = [{ id: 'q1', kind: 'rubric' as const, prompt: '简述动量守恒', selfCheck: false, rubricVersion: 'v1' }];
     const initial: WorkbookV2Detail = {
       id: 'legacy-paper', revision: 1, title: '旧式主观卷', questions,

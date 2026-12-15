@@ -72,24 +72,16 @@ describe('check-test-budget (ADR-0045 Step 2)', () => {
   });
 
   it('enforces the <10% ceiling using unrounded counts, plus explicit floors and warnings', () => {
-    expect(
-      evaluateTestBudget({
-        prodNonEmptyLines: 180001,
-        testNonEmptyLines: 19999,
-        helperNonEmptyLines: 0,
-        testRatio: 0.10,
-        warnings: [],
-        layers: {},
-      }),
-    ).toEqual({ ok: true, violations: [] });
-    const atCeiling = evaluateTestBudget({
-      prodNonEmptyLines: 90,
-      testNonEmptyLines: 10,
+    const evaluateAtTenPercent = (prodNonEmptyLines, testNonEmptyLines) => evaluateTestBudget({
+      prodNonEmptyLines,
+      testNonEmptyLines,
       helperNonEmptyLines: 0,
       testRatio: 0.10,
       warnings: [],
       layers: {},
     });
+    expect(evaluateAtTenPercent(180001, 19999)).toEqual({ ok: true, violations: [] });
+    const atCeiling = evaluateAtTenPercent(90, 10);
     expect(atCeiling.ok).toBe(false);
     expect(atCeiling.violations).toEqual([
       'repo test ratio 0.1 meets or exceeds hard ceiling 0.1 (test=10, prod=90, helper=0)',
