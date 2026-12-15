@@ -414,7 +414,10 @@ export async function runCompanionTurn(
         }
         // Diagram validation and the per-reply limit can shorten a fence.
         // From the first MKX block on, publish only the finalized suffix.
-        if (/^[^\S\r\n]*`{3,}[^\S\r\n]*mkx(?:\s|$)/imu.test(pending) || pendingCompanionReceipt(batch.text)) {
+        // Use the final receipt projection itself, including its code-span
+        // boundaries. A prefix that depends on a receipt must wait for it.
+        const provisional = checkCompanionReceipts(batch.text, { draft: false, memory: false });
+        if (/^[^\S\r\n]*`{3,}[^\S\r\n]*mkx(?:\s|$)/imu.test(pending) || provisional !== batch.text) {
           nextScan = Infinity;
           return;
         }
