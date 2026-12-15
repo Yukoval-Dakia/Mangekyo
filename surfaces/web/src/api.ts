@@ -485,12 +485,17 @@ export async function subscribeDurableJobEvents<TResult = unknown>(
     if (terminalError) throw terminalError;
     if (finished) return (finished as { value: TResult }).value;
     if (signal?.aborted) throw abortError();
+    let snapshot: DurableJobRecord<TResult> | undefined;
     try {
-      const settled = settleTerminalJob(await getDurableJob<TResult>(jobId, signal), onEvent);
-      if (settled.done) return settled.value;
+      snapshot = await getDurableJob<TResult>(jobId, signal);
     } catch (pollError) {
       if (signal?.aborted || isAbortLike(pollError)) throw abortError();
       if (pollError instanceof ApiError && ![502, 503, 504].includes(pollError.status)) throw pollError;
+    }
+    // A failed job can itself carry HTTP 502/503/504. Only retry transport failures.
+    if (snapshot) {
+      const settled = settleTerminalJob(snapshot, onEvent);
+      if (settled.done) return settled.value;
     }
     if (receivedFrame) attempt = 0;
     if (++attempt > 15) throw new ApiError(0, '连接多次中断，任务仍在后台运行，请稍后刷新查看进度。', 'stream_reconnect_exhausted');
