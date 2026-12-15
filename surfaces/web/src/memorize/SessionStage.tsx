@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { notifyAuthRequired } from '../api';
 import { cloudAudioPlayer } from '../shared/cloud-tts';
 import { citeToCompanionDrawer } from '../shell/AppShell';
 import { isImeComposing } from '../ui/ime';
@@ -338,13 +339,55 @@ function CompressionReceiptCard({ receipt }: { readonly receipt: CompressionRece
   );
 }
 
+function EncounterSummary({ session }: { session: ReturnType<typeof useMemorizeSession> }) {
+  const { reports = [], retrying, retryReports, reload } = session;
+  if (!reports.length) return null;
+  const count = (status: string) => reports.filter(report => report.status === status).length;
+  const sending = count('sending');
+  const queued = count('queued');
+  const login = count('login');
+  const confirmed = count('confirmed');
+  const unverified = count('unverified') + count('missing');
+  const failed = reports.length - sending - queued - login - confirmed - unverified;
+  const expired = count('expired');
+  return (
+    <div role="status">
+      <p className="recite-reports">
+        {sending > 0 && <span data-status="sending">发送中 {sending}</span>}
+        {queued + login > 0 && <span data-status="queued">本机待发 {queued + login}</span>}
+        {confirmed > 0 && <span data-status="confirmed">已确认 {confirmed}</span>}
+        {unverified > 0 && <span data-status="unverified">待核实 {unverified}</span>}
+        {failed > 0 && <span data-status="failed" className="recite-error">未记入 {failed}</span>}
+      </p>
+      {unverified > 0 && (
+        <button type="button" className="text-button" onClick={session.recheck}>重新核实</button>
+      )}
+      {count('unsaved') > 0 && <p>本机未能保存，请检查浏览器存储权限。</p>}
+      {count('discarded') > 0 && <p>已丢弃待发记录。</p>}
+      {count('unverified') > 0 && <p>暂时读不到本机记录。</p>}
+      {count('missing') > 0 && <p>没有找到待发记录，暂时无法确认结果。</p>}
+      {count('rejected') > 0 && <p>有作答未被接受，请核对卡片后重新练习。</p>}
+      {expired > 0 && <p>原卡片或记录已过期，请获取最新卡片。</p>}
+      {login > 0 && <button type="button" className="text-button" onClick={() => notifyAuthRequired()}>登录后同步</button>}
+      {queued > 0 && login === 0 && !session.online && <p>联网后会自动同步。</p>}
+      {queued > 0 && !login && session.online && session.retryNotice && <p role="alert">{session.retryNotice}</p>}
+      {queued > 0 && login === 0 && session.online && (
+        <button type="button" className="text-button" disabled={retrying} onClick={retryReports}>
+          {retrying ? '正在同步…' : '重试发送'}
+        </button>
+      )}
+      {failed > 0 && session.done && <button type="button" className="text-button" onClick={reload}>重新取卡</button>}
+    </div>
+  );
+}
+
 export function SessionStage({
   session, onExit, fromHref, onNavigate,
 }: {
   readonly session: ReturnType<typeof useMemorizeSession>; readonly onExit: () => void;
   readonly fromHref: string; readonly onNavigate?: ((href: string) => void) | undefined;
 }) {
-  const { card, cards, index, progress, done, load, reportError, settle } = session;
+  const { card, cards, index, progress, done, load, settle } = session;
   const [trace, setTrace] = useState<string | null>(null);
   const [hintOpen, setHintOpen] = useState(false);
   const [struggled, setStruggled] = useState(false);
@@ -381,25 +424,24 @@ export function SessionStage({
   });
   const backLabel = fromHref.includes('today') ? '返回今天' : '返回记忆库';
   if (load.state === 'loading') return <p role="status" className="recite-status">正在准备今天的记忆卡…</p>;
-  if (load.state === 'error' || !cards.length || done) {
+  if (load.state !== 'ready' || !cards.length || done) {
     const isErr = load.state === 'error';
+    const expired = load.state === 'expired';
+    const title = expired ? '删除记录已更新，请重新取卡' : isErr ? '暂时读不到记忆队列'
+      : done && (cards.length || session.reports?.length) ? '这一组完成了' : '暂时没有可复习的内容';
     return (
-      <section className="recite-done" role={isErr ? 'alert' : 'status'}>
-        <h2>{isErr ? '暂时读不到记忆队列' : done ? '这一组完成了' : '暂时没有可复习的内容'}</h2>
+      <section className="recite-done" role={isErr || expired ? 'alert' : 'status'}>
+        <h2>{title}</h2>
         {isErr ? (
           <p className="recite-error">本机服务或网络暂时没有响应，可以重试加载或先返回。</p>
-        ) : done && !reportError ? (
-          <p>今天的记录已保存，后续会按掌握节奏再安排。</p>
-        ) : done && reportError ? (
-          <p role="alert" className="recite-error">
-            {reportError} <button type="button" className="text-button" onClick={session.retryReports}>重试保存</button>
-          </p>
-        ) : null}
+        ) : <EncounterSummary session={session} />}
         {done && session.compressionReceipt && <CompressionReceiptCard receipt={session.compressionReceipt} />}
         {done && session.compressionFallback && <p>{session.compressionFallback}</p>}
         <div className="recite-error-actions" style={{ justifyContent: 'center' }}>
-          {isErr && <button type="button" className="primary-button" onClick={session.reload}>重试</button>}
-          <a className={isErr ? 'tonal-button' : 'primary-button'} href={fromHref} onClick={e => { e.preventDefault(); onExit(); }}>
+          {(isErr || expired) && (
+            <button type="button" className="primary-button" onClick={session.reload}>{expired ? '重新取卡' : '重试'}</button>
+          )}
+          <a className={isErr || expired ? 'tonal-button' : 'primary-button'} href={fromHref} onClick={e => { e.preventDefault(); onExit(); }}>
             {backLabel}
           </a>
         </div>
@@ -517,11 +559,7 @@ export function SessionStage({
             {session.stoppingLine.headline} <button type="button" className="text-button" onClick={onExit}>先收尾休息</button>
           </p>
         )}
-        {reportError && (
-          <p role="alert" className="recite-error">
-            {reportError} <button type="button" className="text-button" onClick={session.retryReports}>重试保存</button>
-          </p>
-        )}
+        <EncounterSummary session={session} />
       </div>
     </section>
   );

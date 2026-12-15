@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, submissionId } from '../api';
-import { observedDeletionWatermark } from '../deletion-watermark';
-import { deleteGuardedValue, readGuardedValue, withClientLock, writeGuardedValue } from '../offline/client-store';
-import { enqueue, pendingCount, synchronizeQueue, type VocabEncounterPayload } from '../offline/offline-outbox';
-import { fetchMemorizeSession, postVocabEncounter, type CompressionReceiptView, type MemorizeOutcome } from './api';
+import { ApiError, AUTH_RESTORED_EVENT, requestId } from '../api';
+import { observedDeletionWatermark, recordNewSubmission, subscribeDeletionWatermark } from '../deletion-watermark';
+import { deleteGuardedValue, readGuardedValue, subscribeQueueChanged, withClientLock, writeGuardedValue } from '../offline/client-store';
+import {
+  isEncounterStatus, isSettled, needsQueueCheck, readResults, updateReport, type EncounterEvent, type EncounterReport,
+} from '../offline/encounter-receipts';
+import { reconcileReports, sendEncounter, type EncounterPayload } from './encounters';
+import { synchronizeQueue } from '../offline/offline-outbox';
+import { fetchMemorizeSession, type CompressionReceiptView, type MemorizeOutcome } from './api';
 import {
   advanceQueue, deserializeSessionSnapshot, effectiveMode, markHint, memorizeSessionSnapshotKey,
   resolveMemorizeStoppingLine, resumeSession, serializeSessionSnapshot, type DeserializedSession,
 } from './session-model';
 
-export type SessionLoad = { readonly state: 'loading' } | { readonly state: 'error' } | { readonly state: 'ready' };
+export type SessionLoad = { readonly state: 'loading' | 'error' | 'expired' | 'ready' };
 const EMPTY: DeserializedSession = { cards: [], progress: new Map(), index: 0, done: false, day: '', recentAttempts: [] };
 const withIdb = async <T>(fn: () => Promise<T>, fallback: T): Promise<T> => {
   if (typeof indexedDB === 'undefined') return fallback;
@@ -20,112 +24,231 @@ const withIdb = async <T>(fn: () => Promise<T>, fallback: T): Promise<T> => {
   }
 };
 
-type EncounterReport = VocabEncounterPayload & { readonly conceptId?: string; readonly dripId?: string };
-
 const measureAnswer = (outcome: MemorizeOutcome, shownAt: number) => ({
   outcome, latencyMs: Math.min(30000, Math.round(performance.now() - shownAt)),
 });
+
+// 历史记录仅标明此页的请求归属。完成与否不能用来推断写入结果。
+type SessionHistory = { snapshotKey: string; watermark: string; day: string; done: boolean; ids: string[] };
+function pageRequests(snapshotKey: string, watermark: string) {
+  const page: SessionHistory | undefined = history.state?.memorizePage;
+  return page?.snapshotKey === snapshotKey && page.watermark === watermark && typeof page.day === 'string'
+    && typeof page.done === 'boolean' && Array.isArray(page.ids) && page.ids.length && page.ids.every(id => typeof id === 'string')
+    ? page : undefined;
+}
+
+function rememberPage(snapshotKey: string, watermark: string, next: DeserializedSession) {
+  const reports = next.reports ?? [];
+  const page = pageRequests(snapshotKey, watermark);
+  if (!reports.length || (page?.day === next.day && page.done === next.done && page.ids.length === reports.length
+    && reports.every((report, i) => report.id === page.ids[i]))) return;
+  const memorizePage = { snapshotKey, watermark, day: next.day, done: next.done, ids: reports.map(r => r.id) };
+  try {
+    history.replaceState({ ...history.state, memorizeFirstRequest: reports[0]?.id, memorizePage }, '');
+  } catch { /* 历史记录不可写时仍保留本页回执。 */ }
+}
+
+// 现场作答与恢复已判定的提交共用同一次推进。巩固也影响休息建议，只有首轮产生学习记录。
+function advanceAttempt(cur: DeserializedSession, first: ReturnType<typeof measureAnswer>): DeserializedSession {
+  const advanced = advanceQueue(cur.cards, cur.progress, cur.index, first.outcome);
+  return {
+    ...cur,
+    cards: advanced.cards,
+    progress: advanced.progress,
+    index: advanced.next ?? cur.index,
+    done: advanced.next === null,
+    recentAttempts: [
+      ...cur.recentAttempts, { correct: first.outcome === 'correct', latencyMs: first.latencyMs },
+    ].slice(-8),
+  };
+}
+
+// 两页可能先后继续同一组，也可能从某次作答开始分叉。首题尚无历史回执时，以判定时预留的请求号核对。
+function restorePage(page: SessionHistory, saved: DeserializedSession | null): DeserializedSession {
+  const prior = saved?.day === page.day ? saved.reports ?? [] : [];
+  const overlap = Math.min(prior.length, page.ids.length);
+  const shared = overlap > 0 && prior.slice(0, overlap).every((r, i) => r.id === page.ids[i]);
+  if (shared && saved && !page.done && prior.length >= page.ids.length) return saved;
+
+  const known = new Map(prior.map(r => [r.id, r]));
+  const reports = page.ids.map(id => known.get(id) ?? { id, status: 'sending' as const });
+  const summary = { ...EMPTY, day: page.day, done: page.done, reports };
+  if (!saved || saved.day !== page.day || page.done) return summary;
+
+  const card = saved.cards[saved.index];
+  const entry = card && saved.progress.get(card.key);
+  const matches = entry?.pendingId && entry.pendingId === page.ids[prior.length];
+  if (!shared && !(prior.length === 0 && matches)) return summary;
+
+  // 历史已登记提交但进度尚未落盘，只推进本机队列。旧快照没有预留号时仍需已有共同请求。
+  if (entry?.pending && !entry.requeued) {
+    if (entry.pendingId && !matches) return summary;
+    return advanceAttempt({ ...saved, reports }, entry.pending);
+  }
+  return { ...saved, reports };
+}
+
+function clearPageRequests() {
+  try {
+    history.replaceState({ ...history.state, memorizeFirstRequest: undefined, memorizePage: undefined }, '');
+  } catch { /* 仍可重新取卡 */ }
+}
+
+async function checkReceipts(snapshotKey: string, reports: readonly EncounterReport[], watermark: string, restoring = false) {
+  const checked = await reconcileReports(reports, watermark, restoring);
+  if (!checked.some(r => r.status === 'missing') || watermark !== observedDeletionWatermark()) return checked;
+  const [results, saved] = await Promise.all([
+    withIdb(() => readResults(snapshotKey, watermark), null),
+    withIdb(() => readGuardedValue(snapshotKey, watermark), null),
+  ]);
+  const receipts = deserializeSessionSnapshot(saved)?.reports;
+  return checked.map(report => {
+    if (report.status !== 'missing') return report;
+    const recorded = results?.get(report.id);
+    const status = recorded && isSettled(recorded) ? recorded : receipts?.find(r => r.id === report.id)?.status;
+    return status && isSettled(status) ? { id: report.id, status } : report;
+  });
+}
 
 export function useMemorizeSession(plan: string | undefined, deck: string | undefined) {
   const snapshotKey = memorizeSessionSnapshotKey(plan, deck);
   const [state, renderState] = useState<DeserializedSession>(EMPTY);
   const [load, setLoad] = useState<SessionLoad>({ state: 'loading' });
-  const [reportError, setReportError] = useState('');
+  const [online, setOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine);
+  const [retrying, setRetrying] = useState(false);
+  const [retryFailure, setRetryFailure] = useState<{ ids: Set<string>; message: string }>();
   const [reloadTick, setReloadTick] = useState(0);
   const [compressionReceipt, setCompressionReceipt] = useState<CompressionReceiptView>();
   const [compressionFallback, setCompressionFallback] = useState<string>();
   const sessionId = useRef(0);
+  const retrySession = useRef<number | undefined>(undefined);
   const stateRef = useRef(state);
   const setState = useCallback((next: DeserializedSession) => {
     stateRef.current = next;
     renderState(next);
   }, []);
   const shownAt = useRef(0);
-  const chain = useRef<Promise<unknown>>(Promise.resolve());
+  const chain = useRef(Promise.resolve());
 
   const generation = useRef('');
   const saveSnapshot = useCallback(
     (next: DeserializedSession) => {
       const watermark = generation.current;
-      const clear = next.done && (typeof navigator === 'undefined' || navigator.onLine);
+      const reports = next.reports ?? [];
       void withIdb(() => withClientLock(snapshotKey, async () => {
         if (watermark !== observedDeletionWatermark()) return;
-        if (clear) await deleteGuardedValue(snapshotKey);
-        else if (next.day && next.cards.length) await writeGuardedValue(snapshotKey, serializeSessionSnapshot(next), watermark);
+        if (!next.day || (!next.cards.length && !reports.length)) return deleteGuardedValue(snapshotKey);
+        // 与迟到的在线回执和跨页重放共用快照锁。完成后只保留回执元数据。
+        const saved = reports.length ? deserializeSessionSnapshot(await readGuardedValue(snapshotKey, watermark)) : null;
+        const prior = new Map(saved?.reports?.map(r => [r.id, r]));
+        const snapshot = serializeSessionSnapshot({
+          ...(next.done ? { ...EMPTY, done: true, day: next.day } : next),
+          reports: reports.map(report => {
+            const savedReport = prior.get(report.id);
+            // 上次本机写入失败时，允许页面已拿到的明确结果修复旧的在途状态。
+            if (!savedReport || (isSettled(report.status) && !isSettled(savedReport.status))) return report;
+            return savedReport;
+          }),
+        });
+        if (watermark === observedDeletionWatermark()) await writeGuardedValue(snapshotKey, snapshot, watermark);
       }), undefined);
     },
     [snapshotKey],
   );
 
-  const enqueueEncounter = useCallback((payload: EncounterReport) => {
+  const enqueueEncounter = useCallback((payload: EncounterPayload, id = requestId()): EncounterReport => {
     const active = sessionId.current;
-    const id = submissionId();
-    chain.current = chain.current
-      .then(async () => {
-        if (typeof navigator !== 'undefined' && !navigator.onLine) {
-          await enqueue({ kind: 'memorize-encounter', id, payload });
-          setReportError('当前离线，本次作答已暂存本机，刷新不会丢失；本地记忆曲线将在连网后自动同步。');
-          return;
-        }
-        try {
-          const result = await postVocabEncounter(payload, id);
-          if (active !== sessionId.current) return;
-          if (result?.compressionReceipt || result?.compressionFallback) {
-            setCompressionReceipt(result.compressionReceipt);
-            setCompressionFallback(result.compressionFallback?.fallbackReason);
-          }
-        } catch (f) {
-          if (f instanceof ApiError && f.status >= 400 && f.status < 500) {
-            setReportError(f.message || '这次作答未能记入，请核对最新记录。');
-            return;
-          }
-          await enqueue({ kind: 'memorize-encounter', id, payload });
-          setReportError('这次作答已存入本机待发队列，刷新不会丢失；连网后会自动同步，也可点击重试保存。');
-        }
-      })
-      .catch(() => setReportError('这次作答未能暂存，请检查浏览器存储权限后重试。'));
-    void chain.current.catch(() => {});
-  }, []);
+    const deletionWatermark = generation.current;
+    try {
+      recordNewSubmission(id);
+    } catch {
+      return { id, status: 'unsaved' };
+    }
+    chain.current = chain.current.then(async () => {
+      const result = await sendEncounter({ id, payload, snapshotKey, deletionWatermark });
+      if (active !== sessionId.current || deletionWatermark !== observedDeletionWatermark()) return;
+      if (result?.compressionReceipt || result?.compressionFallback) {
+        setCompressionReceipt(result.compressionReceipt);
+        setCompressionFallback(result.compressionFallback?.fallbackReason);
+      }
+    });
+    return { id, status: 'sending' };
+  }, [snapshotKey]);
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const onOnline = () =>
-      void synchronizeQueue().then(
-        r => {
-          if (r.reason) setReportError(r.reason);
-          else if (r.sent > 0) setReportError('');
-        },
-        () => {},
-      );
-    window.addEventListener('online', onOnline);
-    return () => window.removeEventListener('online', onOnline);
-  }, []);
+  const reconcile = useCallback(async () => {
+    const reports = stateRef.current.reports;
+    if (!reports?.some(r => needsQueueCheck(r.status))) return;
+    const watermark = generation.current;
+    const checked = await checkReceipts(snapshotKey, reports, watermark);
+    if (watermark !== observedDeletionWatermark() || reports !== stateRef.current.reports) return;
+    if (checked.some((r, i) => r !== reports[i])) setState({ ...stateRef.current, reports: checked });
+  }, [setState, snapshotKey]);
+
+  const expireSession = useCallback(() => {
+    setCompressionReceipt(undefined);
+    setCompressionFallback(undefined);
+    const cur = stateRef.current;
+    // 已收到的回执仍代表当次结果，过期后只保留摘要，不再展示旧题或重发。
+    const reports = cur.reports?.map(report =>
+      isSettled(report.status) ? report : { ...report, status: 'expired' as const });
+    setState({ ...EMPTY, done: cur.done, reports: reports ?? [] });
+    if (!cur.done) setLoad({ state: 'expired' });
+  }, [setState]);
 
   useEffect(() => {
     const ctrl = new AbortController();
     setLoad({ state: 'loading' });
     sessionId.current += 1;
+    chain.current = Promise.resolve();
+    setRetrying(false);
+    setRetryFailure(undefined);
     generation.current = observedDeletionWatermark();
     setCompressionReceipt(undefined);
     setCompressionFallback(undefined);
     setState(EMPTY);
-    setReportError('');
+    const unsubscribe = subscribeQueueChanged(detail => {
+      const event = detail as EncounterEvent | null;
+      const cur = stateRef.current;
+      if (event?.commandKind !== 'memorize-encounter') return void reconcile();
+      if ((event.kind !== 'reported' && event.kind !== 'replayed') || !isEncounterStatus(event.status)) return;
+      if (event.deletionWatermark !== generation.current || generation.current !== observedDeletionWatermark()) return;
+      if (!cur.reports?.some(r => r.id === event.requestId)) return;
+      setState({ ...cur, reports: updateReport(cur.reports, event.requestId, event.status) });
+    });
+    const stopWatermark = subscribeDeletionWatermark(() => {
+      if (stateRef.current.day && generation.current !== observedDeletionWatermark()) expireSession();
+    });
+    const sync = () => {
+      setOnline(navigator.onLine);
+      if (navigator.onLine) void synchronizeQueue().catch(() => {}).then(reconcile);
+    };
+    window.addEventListener('online', sync);
+    window.addEventListener('offline', sync);
+    window.addEventListener(AUTH_RESTORED_EVENT, sync);
     const apply = (next: DeserializedSession) => {
+      rememberPage(snapshotKey, generation.current, next);
       setState(next);
       setLoad({ state: 'ready' });
       shownAt.current = performance.now();
     };
-    const readSnapshot = () => withIdb(() => withClientLock(snapshotKey, async () => {
+    const readSnapshot = (day?: string) => withIdb(() => withClientLock(snapshotKey, async () => {
       if (ctrl.signal.aborted || generation.current !== observedDeletionWatermark()) return null;
-      const saved = deserializeSessionSnapshot(await readGuardedValue(snapshotKey, generation.current));
+      let saved = deserializeSessionSnapshot(await readGuardedValue(snapshotKey, generation.current));
+      const page = pageRequests(snapshotKey, generation.current);
+      if (page && (!day || page.day === day)) {
+        saved = restorePage(page, saved);
+      } else if (saved?.done && (reloadTick || history.state?.memorizeFirstRequest !== saved.reports?.[0]?.id)) {
+        return null;
+      }
+      if (saved?.reports?.length) {
+        saved = { ...saved, reports: await checkReceipts(snapshotKey, saved.reports, generation.current, true) };
+      }
       return generation.current === observedDeletionWatermark() ? saved : null;
     }), null);
     const hydrate = async () => {
       const saved = await readSnapshot();
       if (ctrl.signal.aborted || !saved) return false;
       apply(saved);
-      const queued = await pendingCount().catch(() => 0);
-      if (queued > 0) setReportError(`已从本机恢复当前进度（${queued} 条作答待连网同步）。`);
       return true;
     };
     void (async () => {
@@ -149,11 +272,18 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
           ...(value.stoppingSignal ? { stoppingSignal: value.stoppingSignal } : {}),
           recentAttempts: [],
         };
-        const next = resumeSession(fresh, await readSnapshot());
+        const saved = await readSnapshot(fresh.day);
+        let next = resumeSession(fresh, saved);
+        if (saved?.reports?.length && saved.day === fresh.day && history.state?.memorizeFirstRequest === saved.reports[0]?.id) {
+          // 已经记入的卡可能从今天的队列消失，仍保留本次打开的请求归属。
+          next = saved.done ? saved : { ...next, reports: saved.reports };
+        }
         if (ctrl.signal.aborted) return;
-        if (generation.current !== observedDeletionWatermark()) return setLoad({ state: 'error' });
+        if (generation.current !== observedDeletionWatermark()) return expireSession();
+        const page = pageRequests(snapshotKey, generation.current);
+        if (page && page.day !== fresh.day) clearPageRequests();
         apply(next);
-        saveSnapshot(next);
+        if (!next.done || !next.reports?.length) saveSnapshot(next);
       } catch (error) {
         if (ctrl.signal.aborted) return;
         const denied = error instanceof ApiError && [401, 403, 404, 410].includes(error.status);
@@ -162,17 +292,24 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
         }
       }
     })();
-    return () => ctrl.abort();
-  }, [plan, deck, reloadTick, snapshotKey, saveSnapshot, setState]);
+    return () => {
+      ctrl.abort();
+      unsubscribe();
+      stopWatermark();
+      window.removeEventListener('online', sync);
+      window.removeEventListener('offline', sync);
+      window.removeEventListener(AUTH_RESTORED_EVENT, sync);
+    };
+  }, [plan, deck, reloadTick, snapshotKey, saveSnapshot, setState, reconcile, expireSession]);
 
   // 回队后下标可能不变，旧卡的延时回调必须同时核对队列身份。
   const currentTurn = useCallback(() => {
     const cur = stateRef.current;
     if (cur.done || cur.cards !== state.cards || cur.index !== state.index) return;
     if (generation.current === observedDeletionWatermark()) return cur;
-    setLoad({ state: 'error' });
+    expireSession();
     return undefined;
-  }, [state.cards, state.index]);
+  }, [state.cards, state.index, expireSession]);
 
   const judge = useCallback((outcome: MemorizeOutcome) => {
     const cur = currentTurn();
@@ -181,7 +318,10 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
     const prior = cur.progress.get(card.key);
     if (prior?.pending) return;
     const progress = new Map(cur.progress).set(card.key, {
-      ...(prior ?? { hintUsed: false, requeued: false }), pending: measureAnswer(outcome, shownAt.current),
+      ...(prior ?? { hintUsed: false, requeued: false }),
+      pending: measureAnswer(outcome, shownAt.current),
+      // 只预留身份。继续时才绑定删除水位并写入回执列表。
+      ...(prior?.requeued ? {} : { pendingId: requestId() }),
     });
     const next = { ...cur, progress };
     setState(next);
@@ -195,22 +335,11 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
       if (!cur || !current) return;
       const prior = cur.progress.get(current.key);
       const first = prior?.pending ?? measureAnswer(outcome, shownAt.current);
-      const advanced = advanceQueue(cur.cards, cur.progress, cur.index, first.outcome);
+      const next = advanceAttempt(cur, first);
       shownAt.current = performance.now();
-      const next: DeserializedSession = {
-        ...cur,
-        cards: advanced.cards,
-        progress: advanced.progress,
-        index: advanced.next ?? cur.index,
-        done: advanced.next === null,
-        // 巩固也影响休息建议，只有首轮产生学习记录。
-        recentAttempts: [
-          ...cur.recentAttempts, { correct: first.outcome === 'correct', latencyMs: first.latencyMs },
-        ].slice(-8),
-      };
-      setState(next);
+      let updated = next;
       if (!prior?.requeued) {
-        enqueueEncounter({
+        const report = enqueueEncounter({
           key: current.key,
           lang: current.lang,
           day: cur.day,
@@ -221,11 +350,14 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
             outcome: first.outcome, latencyMs: first.latencyMs, hintUsed: prior?.hintUsed ?? false,
             taskMode: effectiveMode(current), sourceOrigin: current.origin,
           },
-        });
+        }, prior?.pendingId);
+        updated = { ...next, reports: [...(cur.reports ?? []), report] };
       }
-      saveSnapshot(next);
+      rememberPage(snapshotKey, generation.current, updated);
+      setState(updated);
+      saveSnapshot(updated);
     },
-    [currentTurn, enqueueEncounter, saveSnapshot, setState],
+    [currentTurn, enqueueEncounter, saveSnapshot, setState, snapshotKey],
   );
 
   const useHint = useCallback(() => {
@@ -237,16 +369,37 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
     saveSnapshot(next);
   }, [currentTurn, saveSnapshot, setState]);
 
-  const retryReports = useCallback(() => {
-    setReportError('');
-    void synchronizeQueue().then(
-      r => {
-        if (r.reason) setReportError(r.reason);
-      },
-      () => setReportError('暂时无法同步，作答仍保留在本机待发队列中。'),
-    );
+  const retryReports = useCallback(async () => {
+    const active = sessionId.current;
+    if (retrySession.current === active) return;
+    retrySession.current = active;
+    setRetrying(true);
+    setRetryFailure(undefined);
+    await reconcile();
+    if (active !== sessionId.current) return;
+    const ids = new Set(stateRef.current.reports?.filter(r => r.status === 'queued').map(r => r.id));
+    if (ids.size) {
+      const result = await synchronizeQueue().catch(() => null);
+      if (active !== sessionId.current) return;
+      await reconcile();
+      if (active === sessionId.current && stateRef.current.reports?.some(r => ids.has(r.id) && r.status === 'queued')) {
+        const message = !result ? '暂时无法同步，请检查网络和本机存储后重试。'
+          : result.blocked || result.reason ? '同步暂时受阻，请稍后重试或查看待发队列。'
+          : '本组仍有待发作答，请稍后重试。';
+        setRetryFailure({ ids, message });
+      }
+    }
+    if (active === sessionId.current) {
+      retrySession.current = undefined;
+      setRetrying(false);
+    }
+  }, [reconcile]);
+  const reload = useCallback(() => {
+    clearPageRequests();
+    setReloadTick(t => t + 1);
   }, []);
-  const reload = useCallback(() => setReloadTick(t => t + 1), []);
+  const retryNotice = retryFailure && state.reports?.some(r => r.status === 'queued' && retryFailure.ids.has(r.id))
+    ? retryFailure.message : undefined;
   const card = state.cards[state.index];
   const stoppingLine = useMemo(
     () => resolveMemorizeStoppingLine(state.stoppingSignal, state.recentAttempts),
@@ -264,7 +417,8 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
       total: state.cards.length,
       day: state.day,
       source: state.source,
-      reportError,
+      reports: state.reports,
+      online, retrying, retryNotice, recheck: reconcile,
       stoppingLine,
       compressionReceipt,
       compressionFallback,
@@ -274,6 +428,9 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
       retryReports,
       reload,
     }),
-    [load, card, state, reportError, stoppingLine, compressionReceipt, compressionFallback, judge, settle, useHint, retryReports, reload],
+    [
+      load, card, state, online, retrying, retryNotice, reconcile, stoppingLine, compressionReceipt, compressionFallback,
+      judge, settle, useHint, retryReports, reload,
+    ],
   );
 }

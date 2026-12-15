@@ -35,6 +35,8 @@ export function shouldPruneForWatermark(
   row: TombstoneScopedCommand, original: bigint, current: bigint, tombstones: readonly LifecycleTombstone[],
 ): boolean {
   if (original >= current) return false;
+  // 独立背诵的首答绑定形成时的删除代次，不可借其他材料的墓碑换代重发。
+  if (row.kind === 'memorize-encounter') return true;
   const newer = tombstones.filter(item => BigInt(item.generation) > original);
   const entityIds = extractEntityIds(row);
   if (entityIds.length === 0 || newer.length === 0) return true;

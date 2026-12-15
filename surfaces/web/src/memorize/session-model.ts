@@ -1,3 +1,4 @@
+import { isEncounterStatus, type EncounterReport } from '../offline/encounter-receipts';
 import type {
   MemorizeCardKind, MemorizeDeckKind, MemorizeOutcome, MemorizeSourceContext,
   MemorizeStoppingSignal, Occurrence, Overview, SessionCard,
@@ -8,10 +9,12 @@ export type CardProgress = {
   readonly outcome?: MemorizeOutcome;
   readonly hintUsed: boolean;
   readonly requeued: boolean;
+  readonly pendingId?: string;
   readonly pending?: { readonly outcome: MemorizeOutcome; readonly latencyMs: number };
 };
 export type SessionAttemptTelemetry = { readonly correct: boolean; readonly latencyMs: number };
 type SessionBase = {
+  readonly reports?: readonly EncounterReport[];
   readonly cards: readonly SessionCard[]; readonly index: number; readonly done: boolean; readonly day: string;
   readonly source?: { readonly kind: string; readonly label: string }; readonly stoppingSignal?: MemorizeStoppingSignal;
 };
@@ -257,6 +260,7 @@ export const memorizeSessionSnapshotKey = (plan?: string, deck?: string) => `mem
 
 export const serializeSessionSnapshot = (state: Omit<DeserializedSession, 'recentAttempts'> & { readonly recentAttempts?: readonly SessionAttemptTelemetry[] }): MemorizeSessionSnapshot => ({
   cards: state.cards, progress: [...state.progress.entries()], index: state.index, done: state.done, day: state.day,
+  ...(state.reports?.length ? { reports: state.reports } : {}),
   ...(state.source ? { source: state.source } : {}),
   ...(state.stoppingSignal ? { stoppingSignal: state.stoppingSignal } : {}),
   ...(state.recentAttempts?.length ? { recentAttempts: state.recentAttempts.slice(-8) } : {}),
@@ -274,6 +278,8 @@ export function deserializeSessionSnapshot(raw: unknown): DeserializedSession | 
       if (typeof entry.hintUsed !== 'boolean' || typeof entry.requeued !== 'boolean') return null;
       if (entry.outcome !== undefined && !['correct', 'incorrect', 'revealed'].includes(entry.outcome)) return null;
       const pending = entry.pending;
+      if (entry.pendingId !== undefined && (!pending || entry.requeued || typeof entry.pendingId !== 'string'
+        || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(entry.pendingId))) return null;
       if (pending !== undefined && (!pending || !['correct', 'incorrect'].includes(pending.outcome)
         || !Number.isInteger(pending.latencyMs) || pending.latencyMs < 0 || pending.latencyMs > 30000)) return null;
       progress.set(pair[0], entry);
@@ -282,6 +288,7 @@ export function deserializeSessionSnapshot(raw: unknown): DeserializedSession | 
   const safeIndex = obj.cards.length ? Math.max(0, Math.min(obj.cards.length - 1, Math.floor(obj.index))) : 0;
   return {
     cards: obj.cards, progress, index: safeIndex, done: obj.done || !obj.cards.length, day: obj.day,
+    ...(Array.isArray(obj.reports) ? { reports: obj.reports.filter(r => typeof r?.id === 'string' && isEncounterStatus(r.status)) } : {}),
     ...(obj.source ? { source: obj.source } : {}),
     ...(obj.stoppingSignal ? { stoppingSignal: obj.stoppingSignal } : {}),
     recentAttempts: Array.isArray(obj.recentAttempts) ? obj.recentAttempts : [],
@@ -321,7 +328,10 @@ export function resumeSession(fresh: DeserializedSession, saved: DeserializedSes
   }
   cards.push(...available.values());
   if (!progress.size) return fresh;
-  return { ...fresh, cards, index, done: index === cards.length, progress, recentAttempts: saved.recentAttempts };
+  return {
+    ...fresh, cards, index, done: index === cards.length, progress, recentAttempts: saved.recentAttempts,
+    ...(saved.reports ? { reports: saved.reports } : {}),
+  };
 }
 
 export type MemorizeStoppingLineView = { readonly stopRecommended: boolean; readonly fatigueEarlyStop: boolean; readonly reason: string; readonly headline: string };
