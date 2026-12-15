@@ -6,7 +6,8 @@ import { isRecord, isUlid } from '../shared/safe-values';
 import { Banner, CalmEmptyCard, IconButton, SegmentedItem, SegmentedList, useLiveResource } from '../ui';
 import type { ChatLink, Resource } from '../workspace';
 import type { CompanionCitationPayload } from './AppShell';
-import { CompanionCorePane, type DrawerFocus } from './CompanionCorePane';
+import type { OpenExploration } from './curiosity-handoff';
+import { CompanionCorePane, type DrawerFocus, type PaneSnapshot } from './CompanionCorePane';
 import { PAPER_ROUTE, readPaperHintTarget, type PaperHintRef } from './companion-paper-hints';
 import { SmBtn } from './DeskLensParts';
 import {
@@ -35,6 +36,7 @@ export interface CompanionLensSlotProps {
   settings: Settings | undefined;
   chats: Resource<ChatLink[]>;
   onOpenCompanion: (href: string) => void;
+  onOpenExploration?: OpenExploration;
   onOpenSettings: () => void;
   pendingCitation?: (CompanionCitationPayload & { seq: number }) | undefined;
 }
@@ -51,7 +53,7 @@ function formatBacktraceCompanionQuote(incoming: BacktraceLensPayload): string {
   return `【${incoming.title.trim()}】${parts.length ? `\n${parts.join('\n')}` : ''}`.slice(0, 1200);
 }
 
-export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onOpenCompanion,
+export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onOpenCompanion, onOpenExploration,
   onOpenSettings, pendingCitation }: CompanionLensSlotProps) {
   const [cite, setCite] = useState<{
     curiosity?: boolean | undefined;
@@ -190,7 +192,36 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
   }
   const recentChats = useMemo(() => (chats.data ?? []).filter(i => isCompanionCase(i.caseId)).slice(0, 6), [chats.data]);
   const focusLabelText = shownFocus ? shownFocus.label : contextTitle;
-  const fullHref = activeSession ? `/companion?session=${encodeURIComponent(activeSession.id)}` : '/companion';
+  const snapshot = useRef<PaneSnapshot>(null);
+  const transfer = useRef<AbortController | null>(null);
+  const [moving, setMoving] = useState(false);
+  const [moveError, setMoveError] = useState(false);
+  const cancelMove = useCallback(() => {
+    transfer.current?.abort();
+    transfer.current = null;
+    setMoving(false);
+    setMoveError(false);
+  }, []);
+  useLayoutEffect(() => {
+    cancelMove();
+    return () => transfer.current?.abort();
+  }, [cancelMove, open, cite.seq, historyUi.show, route]);
+  function fullPage() {
+    if (transfer.current) return;
+    const id = snapshot.current?.sessionId ?? activeSession?.id;
+    if (id) return onOpenCompanion(`/companion?session=${encodeURIComponent(id)}`);
+    if (!cite.curiosity) return onOpenCompanion('/companion');
+    const supplement = snapshot.current?.supplement;
+    if (!onOpenExploration || supplement === undefined || !cite.quote) return setMoveError(true);
+    const controller = new AbortController();
+    transfer.current = controller;
+    setMoving(true);
+    setMoveError(false);
+    onOpenExploration({ quote: cite.quote, supplement }, controller.signal, () => {
+      cancelMove();
+      setMoveError(true);
+    });
+  }
   const citePage = () => {
     const sel = window.getSelection();
     if (sel?.anchorNode?.parentElement?.closest('[data-ask-scope][data-source-id]')) return;
@@ -225,9 +256,12 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
             }
             setActiveSession(undefined);
           }}>新对话</SmBtn>}
-          <SmBtn onClick={() => onOpenCompanion(fullHref)}>完整页</SmBtn>
+          <SmBtn disabled={moving} onClick={fullPage}>完整页</SmBtn>
         </div>
       </div>
+      {(moving || moveError) && <Banner tone="amber" action={<SmBtn onClick={cancelMove}>取消</SmBtn>}>
+        {moving ? '正在打开完整页，原稿还在这里。' : '暂时无法交接，请留在侧栏继续编辑或稍后重试。'}
+      </Banner>}
       {historyUi.show ? (
         <div className="companion-sheet-scroll">
           {historyUi.loading && <p className="drawer-hint" role="status">正在读取历史对话…</p>}
@@ -239,7 +273,7 @@ export function CompanionLensSlot({ open, route, pageLabel, settings, chats, onO
           ))}</SegmentedList> : !chats.error ? <CalmEmptyCard compact title="还没有历史对话" description="开始提问后，最近的对话会保存在这里。" /> : null}
         </div>
       ) : (
-        <CompanionCorePane key={activeSession?.id ?? `new:${cite.seq}`}
+        <CompanionCorePane snapshot={snapshot} onDraftChange={cancelMove} key={activeSession?.id ?? `new:${cite.seq}`}
           mode="lens" active={open} initial={activeSession} settings={settings}
           curiosity={cite.curiosity} motif={cite.motif} quote={cite.quote} quoteHintItem={cite.hintItem} attachment={cite.attachment}
           onClearQuote={sent => {

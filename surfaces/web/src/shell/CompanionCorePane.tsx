@@ -1,5 +1,5 @@
 import { companionMarkdown } from '@mangekyo/presentation-runtime';
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, type Ref, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   api, formatLearnerError, isCarePauseTurn, remember, remembered, requestId, sessionPath,
   type Session, type Settings, type StudyAttachment,
@@ -46,7 +46,12 @@ export type DrawerFocus = {
   teaching?: Pick<BacktraceLensPayload, 'teachingAnchor' | 'prompt'>;
 };
 
+export type PaneSnapshot = { sessionId: string | null; supplement: string | undefined };
 export interface CompanionCorePaneProps {
+  snapshot?: Ref<PaneSnapshot>;
+  onDraftChange?: () => void;
+  supplement?: string | undefined;
+  onReceived?: (() => void) | undefined;
   startWithReading?: boolean;
   mode: 'page' | 'lens';
   active?: boolean | undefined;
@@ -74,7 +79,7 @@ export interface CompanionCorePaneProps {
 
 export function CompanionCorePane({
   mode, startWithReading = false, active = true, caseId = 'companion', initial, settings: allSettings, source, prepare = false, entry,
-  curiosity, motif, quote = '', quoteHintItem, attachment, onClearQuote, scratchAsk,
+  curiosity, supplement, snapshot, onDraftChange, onReceived, motif, quote = '', quoteHintItem, attachment, onClearQuote, scratchAsk,
   onClearScratch, onSessionReady, activeFocus, onOpenSettings,
   onNavigate, onSessionCreated, onReloadChats,
 }: CompanionCorePaneProps) {
@@ -109,7 +114,7 @@ export function CompanionCorePane({
     : `draft:drawer:${drawerKey}`;
   const draftKey = sessionId ? `free-chat:${sessionId}` : openingKey;
   const [opening, setOpening] = useState(() => {
-    if (curiosity) return '';
+    if (curiosity) return supplement ?? '';
     const saved = remembered(draftKey);
     if (saved !== null) return saved;
     if (!isPage) return '';
@@ -168,10 +173,10 @@ export function CompanionCorePane({
   useEffect(() => {
     if (!sessionId || sessionId === lastId.current) return;
     lastId.current = sessionId;
-    remember(openingKey, null);
+    if (!curiosity) remember(openingKey, null);
     onSessionCreated?.(sessionId);
     onReloadChats?.();
-  }, [sessionId, openingKey, onSessionCreated, onReloadChats]);
+  }, [sessionId, openingKey, curiosity, onSessionCreated, onReloadChats]);
   useEffect(() => {
     if (!isPage || !sessionId || session?.status !== 'ready' || (session.turns.length ?? 0) !== 1) return;
     const timer = window.setTimeout(() => onReloadChats?.(), 2600);
@@ -181,7 +186,7 @@ export function CompanionCorePane({
   const sessionFailed = session?.status === 'failed' || session?.status === 'unknown';
   const fatalLock = Boolean(chat.invalidated), unavailable = sessionFailed || fatalLock;
   const rawDraft = sessionId ? chat.draft : opening;
-  const teaching = caseId === 'companion' && !prepare && !attachment && rawDraft.startsWith(teachCompanionMarker);
+  const teaching = !curiosity && caseId === 'companion' && !prepare && !attachment && rawDraft.startsWith(teachCompanionMarker);
   const value = teaching ? rawDraft.slice(teachCompanionMarker.length) : rawDraft;
   const maxLength = 4000 - (teaching ? teachCompanionMarker.length : 0);
   const allowBg = (caseId === 'companion' && !turnScoped && !teaching && !motif) || undefined;
@@ -302,7 +307,7 @@ export function CompanionCorePane({
       pacing.reset();
       if (!sessionId) {
         setOpening('');
-        remember(draftKey, null);
+        if (!curiosity) remember(draftKey, null);
       }
       if (pickedItems.length > 0) setPickedItems([]);
       if (!curiosity && (quote || attachment)) onClearQuote?.(!turnScoped && !isScratchSubmit);
@@ -345,6 +350,15 @@ export function CompanionCorePane({
   const pendingMounts = session?.status === 'pending' && session.currentTurnId
     ? (mountsByTurnId.get(session.currentTurnId) ?? EMPTY_MOUNTS) : EMPTY_MOUNTS;
   const toolbarLocked = pending || fatalLock || Boolean(chat.retryOperation);
+  useLayoutEffect(() => {
+    if (exploring) onDraftChange?.();
+  }, [opening, exploring, toolbarLocked, onDraftChange]);
+  useImperativeHandle(snapshot, () => ({
+    sessionId, supplement: exploring && !toolbarLocked ? opening : undefined,
+  }), [sessionId, exploring, toolbarLocked, opening]);
+  useLayoutEffect(() => {
+    if (isPage && exploring && quote && opening === supplement) onReceived?.();
+  }, [isPage, exploring, quote, opening, supplement, onReceived]);
   const inputLocked = (pending && !canSteer) || fatalLock || Boolean(chat.retryOperation) || (!isPage && !route);
   const activeValue = canSteer ? steer.draft : value;
   const pacing = useLeaveSpaceGate(draftKey, Boolean(activeValue.trim()));

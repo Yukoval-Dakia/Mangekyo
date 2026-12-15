@@ -23,6 +23,7 @@ import {
   type BacktraceLensPayload, type DeskLensSlot, type OpenDeskLensDetail, type SpoilerShieldState,
 } from './desk-lens-events';
 import { isPenScratchRoute, PenScratchLayer } from './PenScratchLayer';
+import { useCuriosityHandoff } from './curiosity-handoff';
 import { busy, useUpdates } from './update-signal';
 import { UpdateReadyBar } from './UpdateReadyBar';
 
@@ -76,10 +77,10 @@ const FOCUS_ROUTE_RE = new RegExp(
 );
 
 export function AppShell({
-  route, active, breadcrumb, settings, chats, onNavigate, onOpenSettings, onSavedMaterial,
+  route, navSeq = 0, active, breadcrumb, settings, chats, onNavigate, onOpenSettings, onSavedMaterial,
   captureRequest, aiActivityRequest, companionCitation, running, children,
 }: {
-  route: string; active: string; breadcrumb: string[]; settings: Settings | undefined;
+  route: string; navSeq?: number; active: string; breadcrumb: string[]; settings: Settings | undefined;
   chats: Resource<ChatLink[]>; materials: Material[]; onNavigate: (href: string, replace?: boolean) => void;
   onOpenSettings: () => void; onSavedMaterial: () => void; captureRequest?: number; aiActivityRequest?: number | undefined;
   companionCitation?: (CompanionCitationPayload & { seq: number }) | undefined; running: boolean; children: ReactNode;
@@ -255,11 +256,12 @@ export function AppShell({
   };
 
   const navigate = (href: string) => {
+    onNavigate(href);
     setDrawer('none');
     setCaptureOpen(false);
     setPaletteOpen(false);
-    onNavigate(href);
   };
+  const exploration = useCuriosityHandoff(route, navSeq, navigate, settings, chats);
 
   const navigateReference = (href: string) => {
     const target = new URL(href, location.origin);
@@ -420,7 +422,7 @@ export function AppShell({
             }}>回到原句</button>
           )}
           {showMemoryReturn && <nav aria-label="返回记忆网络"><a className="text-button" href="/me/memory">‹ 返回记忆网络</a></nav>}
-          <div key={route.split(/[?#]/)[0]} className="page-stage">{children}</div>
+          {exploration.render(children)}
         </main>
       </div>
       {!focusingPaper && nav('mobile-nav')}
@@ -433,7 +435,7 @@ export function AppShell({
       <Suspense fallback={null}>
         {drawer === 'ai' && <AiActivityDrawer open onClose={() => setDrawer('none')} onNavigate={navigate} />}
         {(lensMounted || lensOpen) && (
-          <UnifiedDeskLens
+          <UnifiedDeskLens onOpenExploration={exploration.open}
             margin={margin} open={lensOpen} slot={lensSlot} onSlotChange={slot => openLens(slot)} onClose={() => setDrawer('none')}
             route={route} pageLabel={breadcrumb.join(' / ') || '今天'} settings={settings} chats={chats} onNavigate={navigate}
             onOpenSettings={() => {

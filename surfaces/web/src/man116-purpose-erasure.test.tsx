@@ -12,6 +12,8 @@ import { MaterialOriginal } from './intake';
 import { IntakeLearningConsent } from './IntakeLearningConsent.tsx';
 import { EraseOriginal, ErasureProgress } from './erasure.tsx';
 import { CompanionCorePane, CompanionLensSlot } from './shell/DeskLens.tsx';
+import { useCuriosityHandoff } from './shell/curiosity-handoff';
+import { exploreCuriosity } from './CuriosityEcho';
 import StudioCritiqueSurface from './studio-critique/StudioCritiqueSurface';
 import { UnifiedCaptureSheet, type UnifiedCaptureResult } from './ui/UnifiedCaptureSheet.tsx';
 import type { Settings, StudyAttachment } from './api.ts';
@@ -564,6 +566,39 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     });
     expect(posted[0]!.allowBackgroundUnderstanding).toBeUndefined();
     expect(form().getAttribute('data-purpose-mode')).toBe('turn_only');
+  });
+
+  it('MAN-494 交接失败保留原稿，接收后仅本轮发送并保留普通草稿', async () => {
+    const chats = { data: [], error: false, reload: vi.fn() };
+    const go = vi.fn().mockReturnValue(1).mockImplementationOnce(() => { throw new Error(); });
+    function Route() {
+      const [seq, move] = useState(0);
+      const route = seq ? '/companion' : '/studio-critique';
+      const handoff = useCuriosityHandoff(route, seq, href => move(go(href)), settings, chats);
+      return <>{handoff.render(null)}<CompanionLensSlot open={!seq} route={route} pageLabel="A" settings={settings}
+        chats={chats} onOpenCompanion={go} onOpenSettings={vi.fn()} onOpenExploration={handoff.open} /></>;
+    }
+    localStorage.setItem('mangekyo:free-chat:companion', 'other');
+    intakeReplies();
+    await using view = scoped(await mountComponent(<Route />));
+    await act(() => exploreCuriosity({ topic: 'metro' }, 'Zine'));
+    const input = () => view.container.querySelector<HTMLTextAreaElement>('form[data-purpose-mode=turn_only] textarea')!;
+    const open = () => clickElement(view.container.querySelector('.desk-lens-toolbar-actions button')!);
+    await setInputValue(input(), 'elevator');
+    await open();
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(input().value).toBe('elevator');
+    await open();
+    expect(go.mock.calls).toEqual([['/companion'], ['/companion']]);
+    expect(view.container.querySelector('.chat-composer .companion-quote-chip')?.textContent).toContain('Zine');
+    expect(input().value).toBe('elevator');
+    expect(fetchLog.some(c => c.init?.method === 'POST')).toBe(false);
+    await setInputValue(input(), 'lift');
+    await clickElement(input().form!.querySelector('button[type=submit]')!);
+    const upload = fetchLog.find(c => c.url.endsWith('/api/intake'))!.init!.body as FormData;
+    expect(upload.get('purposePreset')).toBe('turn_only');
+    expect(await (upload.get('file') as File).text()).toMatch(/Zine.*metro.*lift/s);
+    expect(localStorage.getItem('mangekyo:free-chat:companion')).toBe('other');
   });
 
   it('MAN-439 跨作品探索只发所选灵感和补充，回声题名可选且不沿用', async () => {

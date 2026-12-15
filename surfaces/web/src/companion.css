@@ -192,7 +192,7 @@
   }
   .companion-quote-chip > span { flex: 1 1 auto; min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
     overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .companion-drawer-composer[data-purpose-mode="turn_only"] .companion-quote-chip > span {
+  :is(.companion-drawer-composer, .chat-composer)[data-purpose-mode="turn_only"] .companion-quote-chip > span {
     display: block; max-height: 15dvh; overflow-y: auto;
   }
   .companion-drawer-composer {
