@@ -124,7 +124,8 @@ export function openCapturePapers(
     return {
       allowed: printed.questionAnchors.filter(q => q.pages.includes(page)).map(q => q.number),
       witness: k.canonicalJsonString([issued, current].map(f => [f.ref, f.accessEpoch, f.purpose])),
-      facts: [issued, current],
+      // 课堂按教学用途独立复核，仍绑定到上面的指纹。存储清单只引用能按存储用途读取的输入。
+      facts: current.type === classroomType ? [issued] : [issued, current],
     };
   }
   const paperRequest = <T>(work: () => Promise<T>, background = false) =>
@@ -247,8 +248,8 @@ export function openCapturePapers(
       );
     }, options.background);
   const vision = hc.openPaperReturnVision(db, capture, hooks, options,
-    (tx, request) => paperRequest(async () => {
-      const read = learnerRead(tx, externalScope(db, { readOnly: true }).check(tx));
+    (tx, request, check) => paperRequest(async () => {
+      const read = learnerRead(tx, check);
       const basis = await readPdfDiagnosticPage(read, request);
       await admitSource(tx, read, basis.issue, basis.issuingSource);
       await paperOps.openIssuedPaper(read, request.issuanceId);
@@ -263,10 +264,11 @@ export function openCapturePapers(
       }, undefined, result.watermark);
       if (!await k.finishWork(host.boundDb(tx), ref)) throw stale();
     }, { issuances: [request.issuanceId], background: true }),
-    (tx, id, page) => printedBasis(tx, learnerRead(tx, externalScope(db, { readOnly: true }).check(tx)), id, page),
+    (tx, id, page, check) => paperRequest(() => printedBasis(tx, learnerRead(tx, check), id, page)),
   );
   return {
-    stale, executePageVision: vision.executePageVision, retryPageVision: vision.retryPageVision,
+    stale, learnerRead, executePageVision: vision.executePageVision,
+    retryPageVision: (id: k.FactId) => paperRequest(() => vision.retryPageVision(id)),
     pdfBasis: (id: k.FactId) =>
       paperRequest(() => snapshot((tx, read) => openIssued(tx, read, id).then(({ issue, printed }) => ({ issue, printed })))),
     pdfImage: (crop: PdfCropRef) =>
@@ -327,8 +329,9 @@ export function openCapturePapers(
     diagnosePdf: (input: Record<string, unknown>) =>
       paperRequest(async () => {
         const request = parseInput(() => pdfDiagnosticRequest(input));
-        await snapshot((tx, read) => openIssued(tx, read, request.issuanceId));
-        const pending = await host.lockedTx(tx => vision.queuePdf(tx, request, input.generation));
+        const scope = externalScope(db, { readOnly: true });
+        await scope.read((tx, check) => openIssued(tx, learnerRead(tx, check), request.issuanceId));
+        const pending = await host.lockedTx(tx => vision.queuePdf(tx, request, input.generation, scope.check(tx)));
         return pending ?? snapshot((tx, read) => readPaperReview({ tx, read, input: request }));
       }),
     review: (input: unknown) => paperRequest(() => snapshot((tx, read) => readPaperReview({ tx, read, input }))),
@@ -441,7 +444,7 @@ export function openCapturePapers(
             try { await upload.install(); } catch { throw new hc.RequestError(500, '拍回原件未能保存。'); }
           }
           const uploadReceipt = paperOps.paperReturnUploadReceipt(receipt, id, sourceRev, upload.title, source, !prior);
-          if (!prior && visionConfig) await vision.queuePage(tx, id, visionConfig);
+          if (!prior && visionConfig) await vision.queuePage(tx, id, visionConfig, scope.check(tx));
           return { ...uploadReceipt, retryId, visionStatus: await vision.visionStatus(tx, id) };
         },
         { issuances: [assignment.issuanceId] },

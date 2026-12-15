@@ -48,6 +48,7 @@ import {
 } from '@mangekyo/module-capture/views/vision-paper-ocr';
 import { proposeBoardLink } from './capture-receipt.ts';
 import { authorizedFetchChannel, RequestError } from './endpoint-kit.ts';
+import { externalSourceReadScope } from './external-source-host.ts';
 import { stableId, storageRead, studioHost } from './identity.ts';
 import {
   completeIntakeWorkCommand, enqueueIntakeWork, openIntakeObjects, readPendingIntakeWork, runPendingIntakeWork,
@@ -340,11 +341,29 @@ type PrintedBasis = {
   readonly facts: readonly k.FactSnapshot[];
 };
 
+// 每次远端核验用独立的收集范围，后续锁内重读只认该次确认过的见证。
+function paperVisionRead<T>(
+  db: Db, learner: k.LearnerId, project: (tx: ReadTransaction, check: k.ExternalSourceCheck) => Promise<T>, signal?: AbortSignal,
+) {
+  let confirmed: ReturnType<typeof externalSourceReadScope> | undefined;
+  return {
+    async confirm() {
+      const scope = externalSourceReadScope(db, learner, { readOnly: true, ...(signal && { signal }) });
+      await scope.read(project);
+      confirmed = scope;
+    },
+    read: (tx: ReadTransaction) => {
+      if (!confirmed) throw new k.ExternalSourceUncheckedError();
+      return project(tx, confirmed.check(tx));
+    },
+  };
+}
+
 export function openPaperReturnVision(
   db: k.Db, capture: k.LoadedModule, hooks: k.CommandHooks, options: CapturePaperOptions,
-  openPdf: (tx: ReadTransaction, request: DiagnosticRequest) => Promise<DiagnosticPage>,
+  openPdf: (tx: ReadTransaction, request: DiagnosticRequest, check: k.ExternalSourceCheck) => Promise<DiagnosticPage>,
   publishPdf: (ref: WorkRef, request: DiagnosticRequest, result: DiagnosticResult) => Promise<void>,
-  printedBasis: (tx: k.ReadTransaction, issuanceId: k.FactId, page: number) => Promise<PrintedBasis>,
+  printedBasis: (tx: k.ReadTransaction, issuanceId: k.FactId, page: number, check: k.ExternalSourceCheck) => Promise<PrintedBasis>,
 ) {
   const host = studioHost(db);
   const stale = () => new RequestError(409, '原件、发放依据或识别授权已变化。');
@@ -362,19 +381,19 @@ export function openPaperReturnVision(
 
   async function extract(
     original: Parameters<PaperProcessExtractor>[0], target: VisionTarget, page: number, allowedIndices: readonly number[],
-    authorize: (tx: k.DbTransaction) => Promise<void>, signal?: AbortSignal, send?: typeof fetch,
+    authorize: (tx: k.DbTransaction) => Promise<void>, confirm: () => Promise<void>, signal?: AbortSignal, send?: typeof fetch,
   ) {
     if (digest(original.bytes) !== original.sha256) throw stale();
     const channel = authorizedFetchChannel(host, async tx => {
       await authorize(tx);
       await checkTarget(target, resolveVision);
-    }, signal, send);
+    }, signal, send, confirm);
     return extractProcess(original, {
       page, allowedIndices, visionConfig: target.config, ...channel, decode: paperProcessDecoders,
     });
   }
 
-  async function pageBasis(tx: k.ReadTransaction, id: k.FactId, target: VisionTarget) {
+  async function pageBasis(tx: k.ReadTransaction, id: k.FactId, target: VisionTarget, check: k.ExternalSourceCheck) {
     const read = storageRead(tx);
     const live = await read.fact(id, { mode: 'following' });
     if (live.type !== captureSourceType) throw new RequestError(404, '找不到拍回原件。');
@@ -386,7 +405,7 @@ export function openPaperReturnVision(
     const [authorized] = await k.readFactsWithRevs(tx, { ids: [id], purpose: use });
     if (!authorized) throw new RequestError(403, '原件未授权视觉识别用途。');
     if (authorized.sticky || !live.purpose.every(p => authorized.purpose.includes(p))) throw stale();
-    const printed = await printedBasis(tx, assignment.issuanceId, assignment.page);
+    const printed = await printedBasis(tx, assignment.issuanceId, assignment.page, check);
     const fingerprint = digest(Buffer.from(k.canonicalJsonString([
       live.ref, live.accessEpoch, original.sha256, printed.witness, printed.allowed, routeKey(target),
     ])));
@@ -398,8 +417,8 @@ export function openPaperReturnVision(
       slotType: paperVisionSlot, slotKey, deriver: paperVisionDeriver,
     }, JSON.stringify(scope), { reuseSlot: 'renewScope', pendingState: 'routed_pending' }));
 
-  async function queuePdf(tx: DbTransaction, request: DiagnosticRequest, generation: unknown) {
-    const basis = await openPdf(tx, request);
+  async function queuePdf(tx: DbTransaction, request: DiagnosticRequest, generation: unknown, check: k.ExternalSourceCheck) {
+    const basis = await openPdf(tx, request, check);
     if (basis.pdfReturn.diagnostic) return;
     const id = request.sourceId;
     const existing = await visionWork(tx, id);
@@ -429,14 +448,15 @@ export function openPaperReturnVision(
       const request = pdfDiagnosticRequest(scope.pdf);
       if (request.sourceId !== id) throw stale();
       const target = await resolveVision();
-      const open = async (tx: ReadTransaction) => {
+      const page = paperVisionRead(db, host.learner, async (tx, check) => {
         if ((await k.readReadyWork(tx, ref))?.slotKey !== id) throw stale();
-        const basis = await openPdf(tx, request);
+        const basis = await openPdf(tx, request, check);
         if (basis.pdfReturn.diagnostic || await pdfFingerprint(tx, basis, target) !== scope.fingerprint) throw stale();
         if (target) await checkTarget(target, resolveVision);
         return basis;
-      };
-      const result = await diagnosePdfReturnPage(db, open, target, tick, signal ?? new AbortController().signal);
+      }, signal);
+      await page.confirm();
+      const result = await diagnosePdfReturnPage(db, page.read, page.confirm, target, tick, signal ?? new AbortController().signal);
       await publishPdf(ref, request, result);
     } catch (error) {
       signal?.throwIfAborted();
@@ -452,8 +472,8 @@ export function openPaperReturnVision(
     }
   }
 
-  async function queuePage(tx: k.DbTransaction, id: k.FactId, config: VisionTarget) {
-    const basis = await pageBasis(tx, id, config);
+  async function queuePage(tx: k.DbTransaction, id: k.FactId, config: VisionTarget, check: k.ExternalSourceCheck) {
+    const basis = await pageBasis(tx, id, config, check);
     const existing = await visionWork(tx, id);
     if (existing?.state === 'ready' && (!k.isRecord(existing.slotScopeKeys) || existing.slotScopeKeys.fingerprint !== basis.fingerprint))
       throw stale();
@@ -489,15 +509,16 @@ export function openPaperReturnVision(
     });
     const config = await resolveVision();
     if (!config) return void await close();
-    const current = async (tx: k.ReadTransaction) => {
+    const verified = paperVisionRead(db, host.learner, async (tx, check) => {
       const row = await visionWork(tx, id);
       if (row?.id !== ref.workId || row.generation !== ref.generation || row.state !== 'ready') throw stale();
-      const page = await pageBasis(tx, id, config);
+      const page = await pageBasis(tx, id, config, check);
       if (!k.isRecord(row.slotScopeKeys) || page.fingerprint !== row.slotScopeKeys.fingerprint || page.env.paperProcess?.length) {
         throw stale();
       }
       return page;
-    };
+    }, signal);
+    const current = verified.read;
     const authorize = async (tx: k.ReadTransaction) => {
       await current(tx);
       await checkTarget(config, resolveVision);
@@ -505,6 +526,7 @@ export function openPaperReturnVision(
     const prior = () => host.snapshot(tx => k.readEffectReceipt(tx, identity));
     try {
       if (terminal && (await prior())?.state !== 'done') return void await close();
+      await verified.confirm();
       const basis = await host.snapshot(async tx => ({ ...await current(tx), gatherTick: await k.readLearnerClock(tx) }));
       const { original, live, assignment, printed, fingerprint } = basis;
       const manifest = k.parseManifest({
@@ -521,12 +543,13 @@ export function openPaperReturnVision(
         const result = await extract({ ...original, bytes }, config, assignment.page, printed.allowed, async tx => {
           await current(tx);
           await checkDispatch(tx);
-        }, signal, (url, init) => {
+        }, verified.confirm, signal, (url, init) => {
           dispatch = 'sent';
           return fetch(url, init);
         });
         // The extractor can return no page even when the network reply was lost.
         if (!result && wasSent()) throw new Error('卷面识别未收到可验证的结果。');
+        await verified.confirm();
         return (result ?? null) as k.Json;
       }, authorize, { manifest, work: { ...ref, ownerSlot: work } });
       if (effect.kind === 'unknown') {
@@ -546,6 +569,7 @@ export function openPaperReturnVision(
         if (receipt.state !== 'done' || !receipt.wrote.some(r => r.id === id) || !await k.finishWork(host.boundDb(tx), ref)) throw stale();
       });
     } catch (error) {
+      if (error instanceof RequestError && error.status === 503 && !terminal) throw error;
       if (error instanceof RequestError || k.isFactUnavailable(error) || error instanceof k.LifecycleError)
         return void await close(true);
       if (terminal) return void await close();
@@ -559,7 +583,10 @@ export function openPaperReturnVision(
       const id = k.factId(sourceId);
       const config = await resolveVision();
       if (!config) throw new RequestError(503, '尚未配置已获授权的视觉识别服务。');
-      const assignment = await host.lockedTx(tx => queuePage(tx, id, config));
+      const assignment = await externalSourceReadScope(db, host.learner).read(
+        (tx, check) => pageBasis(tx, id, config, check),
+        (tx, check) => queuePage(tx, id, config, check),
+      );
       const retryId = assignment.retryId ?? k.factId(stableId('paper-return-retry', assignment.issuanceId, String(assignment.page), id));
       return { sourceId: id, page: assignment.page, retryId, visionStatus: await host.snapshot(tx => visionStatus(tx, id)) };
     },
@@ -718,7 +745,8 @@ const boundedVisionFetch: typeof fetch = (input, init) => {
 };
 
 async function diagnosePdfReturnPage(
-  db: Db, open: (tx: ReadTransaction) => Promise<DiagnosticPage>, target: VisionTarget | null, requested: Tick, signal: AbortSignal,
+  db: Db, open: (tx: ReadTransaction) => Promise<DiagnosticPage>, confirm: () => Promise<void>,
+  target: VisionTarget | null, requested: Tick, signal: AbortSignal,
 ) {
   const host = studioHost(db);
   const { basis, watermark } = await host.snapshot(async tx => {
@@ -808,8 +836,9 @@ async function diagnosePdfReturnPage(
             ...authorizedFetchChannel(host, async tx => {
               await checkDispatch(tx);
               await authorize(tx);
-            }, signal, boundedVisionFetch),
+            }, signal, boundedVisionFetch, confirm),
           });
+          await confirm();
           if (output.kind === 'empty') return { kind: 'empty' };
           const { output: rows, usage } = output.result;
           return {

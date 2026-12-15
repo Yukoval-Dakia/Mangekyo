@@ -1,8 +1,8 @@
 import {
   canonicalJsonString, createAuthorizedFactReader, factId, isRecord, readAvailable, readFactCommandBirth,
-  readLearnerClock, revisionsOnlyChangeGrants, type FactSnapshot, type ReadTransaction,
+  readLearnerClock, revisionsOnlyChangeGrants, type FactSnapshot, type ReadContext, type ReadTransaction,
 } from '@mangekyo/kernel';
-import { readFactsWithRevs } from '@mangekyo/kernel/host-api';
+import { isExternalSourceTransientError, readFactsWithRevs } from '@mangekyo/kernel/host-api';
 import {
   critiqueRevisionPairs, isProcessTracePurposeAllowed, normalizeProcessTraceAsset, processTraceRef, PROCESS_TRACE_ANCHOR_TAG,
   projectProcessTracePreSubmitChecks, type CodeTraceFrameRef, type ProcessTraceRef, type StrokeHotspotRef,
@@ -21,7 +21,7 @@ import { parseCodeTestSuiteRule } from '@mangekyo/module-content/views/code-sand
 import { openKnowledgeName } from '@mangekyo/module-content/views/knowledge-entity';
 import { declarePreferenceCommand, learnerPreferenceType } from '@mangekyo/module-learner/views/understanding';
 import { readWorkbookAppealGrade } from '@mangekyo/module-learner/views/workbook-appeal-grade';
-import { stableId, storageRead, teachingRead } from '../core/identity.ts';
+import { RequestError, stableId, storageRead, teachingRead } from '../core/identity.ts';
 import { isAssessmentReadFailure, readSavedWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import { openFactWith } from './claim-evidence.ts';
 import { listMemoryHolds } from './memory-holds.ts';
@@ -113,12 +113,16 @@ async function codeTrace(tx: ReadTransaction, source: FactSnapshot, ref: CodeTra
   return asset && { ...asset, basis: [...basis, formal.derivationId], conceptIds: await concepts(tx, question, maySend), paperId };
 }
 
-async function strokeTrace(tx: ReadTransaction, source: FactSnapshot, ref: StrokeHotspotRef, maySend: WorkspaceSourceRecipient) {
+async function strokeTrace(
+  tx: ReadTransaction, source: FactSnapshot, ref: StrokeHotspotRef, maySend: WorkspaceSourceRecipient, paperRead: ReadContext,
+) {
   if (source.type !== captureSourceType) return;
   // Run and issuance are storage-only routing metadata. Reopen the returned original and the printed source for teaching.
-  const run = await readAvailable(() => readPaperProcessRun(storageRead(tx), {
+  const run = await readAvailable(() => readPaperProcessRun(paperRead, {
     runId: factId(ref.runId), issuanceId: factId(ref.issuanceId),
   })).catch(error => {
+    if (isExternalSourceTransientError(error)) throw new RequestError(503, '暂时无法核对纸面依据，请稍后重试。');
+    if (error instanceof RequestError && error.status >= 500) throw error;
     if (error instanceof Error && !('code' in error)) return undefined;
     throw error;
   });
@@ -139,7 +143,7 @@ async function strokeTrace(tx: ReadTransaction, source: FactSnapshot, ref: Strok
   return asset && { ...asset, basis: [issued.ref, issued.accessEpoch], conceptIds: question ? await concepts(tx, question, maySend) : [] };
 }
 
-async function reopen(tx: ReadTransaction, ref: ProcessTraceRef, maySend: WorkspaceSourceRecipient) {
+async function reopen(tx: ReadTransaction, ref: ProcessTraceRef, maySend: WorkspaceSourceRecipient, paperRead: ReadContext) {
   if (ref.kind === 'critique_revision_pair') {
     const source = await openFactWith(createAuthorizedFactReader(tx, teaching, maySend), studioProjectId(ref.id));
     if (source?.type !== studioProjectType) return;
@@ -155,18 +159,18 @@ async function reopen(tx: ReadTransaction, ref: ProcessTraceRef, maySend: Worksp
   const source = await openFactWith(createAuthorizedFactReader(tx, teaching, maySend), factId(ref.id));
   if (!source || source.ref.rev !== ref.rev) return;
   const result = ref.kind === 'code_trace_frame'
-    ? await codeTrace(tx, source, ref, maySend) : await strokeTrace(tx, source, ref, maySend);
+    ? await codeTrace(tx, source, ref, maySend) : await strokeTrace(tx, source, ref, maySend, paperRead);
   return result && { ...result, epoch: source.accessEpoch };
 }
 
 export async function resolveProcessTrace(tx: ReadTransaction, raw: unknown, send: WorkspaceSourceRecipient = () => true,
-  held?: ReadonlySet<string>) {
+  held?: ReadonlySet<string>, paperRead: ReadContext = storageRead(tx)) {
   const ref = processTraceRef(raw);
   if (!ref) return;
   const holds = held ?? await listMemoryHolds(tx);
   if (holds.has(ref.id)) return;
   const seen = new Set<string>();
-  const evidence = await readAvailable(() => reopen(tx, ref, allowed(holds, send, seen)));
+  const evidence = await readAvailable(() => reopen(tx, ref, allowed(holds, send, seen), paperRead));
   if (!evidence || !await currentGrants(tx, seen)) return;
   const { conceptIds: _conceptIds, ...integrity } = evidence;
   const context = stableId(PROCESS_TRACE_ANCHOR_TAG, canonicalJsonString({ ref, evidence: integrity }));
@@ -174,7 +178,9 @@ export async function resolveProcessTrace(tx: ReadTransaction, raw: unknown, sen
   return { ref, data, evidence };
 }
 
-export async function readProcessTraces(tx: ReadTransaction, send: WorkspaceSourceRecipient = () => true, codeOnly = false) {
+export async function readProcessTraces(
+  tx: ReadTransaction, send: WorkspaceSourceRecipient = () => true, codeOnly = false, paperRead?: ReadContext,
+) {
   const rows = await readFactsWithRevs(tx, {
     types: [learnerPreferenceType], jsonField: ['text', label], purpose: teaching, order: 'created_desc',
   });
@@ -190,7 +196,7 @@ export async function readProcessTraces(tx: ReadTransaction, send: WorkspaceSour
     if (!fact) continue;
     const birth = await readFactCommandBirth(tx, row.id, { rev: 1, commandTypes: [declarePreferenceCommand], author: 'learner' });
     const envelope = birth?.commandInput as { input?: { processTrace?: unknown } } | undefined;
-    const asset = await resolveProcessTrace(tx, envelope?.input?.processTrace, send, held);
+    const asset = await resolveProcessTrace(tx, envelope?.input?.processTrace, send, held, paperRead);
     if (asset && canonicalJsonString(asset.data) === canonicalJsonString(fact.value)) assets.push(asset.evidence);
   }
   return assets;
