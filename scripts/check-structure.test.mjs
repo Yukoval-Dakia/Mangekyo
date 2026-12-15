@@ -1,22 +1,10 @@
 import { promises as fs } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { tempRepoFixture } from './fixtures/temp-repo.mjs';
 import { checkStructure, updateRatchetBaselines } from './check-structure.mjs';
 
-async function withTempRepo(files, fn) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mangekyo-structure-'));
-  try {
-    for (const [name, text] of Object.entries(files)) {
-      const file = path.join(root, name);
-      await fs.mkdir(path.dirname(file), { recursive: true });
-      await fs.writeFile(file, text);
-    }
-    return await fn(root);
-  } finally {
-    await fs.rm(root, { recursive: true, force: true });
-  }
-}
+const withTempRepo = tempRepoFixture('mangekyo-structure-');
 
 const check = files => withTempRepo(files, root => checkStructure(root));
 

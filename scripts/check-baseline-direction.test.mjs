@@ -1,30 +1,21 @@
 import { execFileSync } from 'node:child_process';
-import { promises as fs } from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { tempRepoFixture, writeFile } from './fixtures/temp-repo.mjs';
 import { checkBaselineDirection, evaluateBaselineDirection } from './check-baseline-direction.mjs';
 
 function git(root, args) {
   return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
-async function withTempGitRepo(fn) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mangekyo-baseline-direction-'));
-  try {
+const withTempRepo = tempRepoFixture('mangekyo-baseline-direction-');
+
+function withTempGitRepo(fn) {
+  return withTempRepo({}, root => {
     git(root, ['init', '-q', '-b', 'main']);
     git(root, ['config', 'user.email', 'baseline-direction@example.com']);
     git(root, ['config', 'user.name', 'Baseline Direction Test']);
-    return await fn(root);
-  } finally {
-    await fs.rm(root, { recursive: true, force: true });
-  }
-}
-
-async function writeFile(root, relPath, text) {
-  const fullPath = path.join(root, relPath);
-  await fs.mkdir(path.dirname(fullPath), { recursive: true });
-  await fs.writeFile(fullPath, text, 'utf8');
+    return fn(root);
+  });
 }
 
 async function writeBaseline(root, data) {

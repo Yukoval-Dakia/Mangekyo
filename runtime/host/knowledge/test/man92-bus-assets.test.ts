@@ -43,28 +43,24 @@ it('MAN-92 查找六模块资产、保留默认集合和历史事实见证', { t
         await seedStudioFact(tx, tick, id(purposePreset), 'capture.source', { title: purposePreset, purposePreset });
       }
     }));
-    const http = await startStudioHttp(db, { routePacks: [createBusSurfaceRoutePack(db)] });
-    try {
-      const api = studioJsonApi<{ items: { id: string }[] }>(http.origin, { strict: true });
-      const query = (params: Record<string, string> = {}) =>
-        api('GET', `/api/bus/query?${new URLSearchParams({ actions: '0', ...params })}`);
-      const resolve = (key: string) => api('GET', `/api/bus/resolve?id=${id(key)}`);
-      const expectedDefault = cases.filter(([, , kind]) => ['concept', 'textbook', 'material', 'paper', 'mistake'].includes(kind));
-      expect((await query()).body.items.map(x => x.id).sort()).toEqual(expectedDefault.map(([type]) => id(type)).sort());
-      for (const [type, alias, kind] of cases) {
-        expect((await query({ kinds: alias })).body.items).toContainEqual(expect.objectContaining({ id: id(type), kind }));
-        expect((await resolve(type)).body).toMatchObject({
-          id: id(type), hidden: false, kind, witnesses: [{ id: id(type), type, rev: 1 }],
-        });
-      }
-      const preferences = await query({ kinds: 'learner.preference', q: '少给提示' });
-      expect(preferences.body.items).toMatchObject([{ id: id('learner.preference') }]);
-      expect((await query({ kinds: 'learner.preference', q: '绝密偏好' })).body.items).toEqual([]);
-      expect((await query({ kinds: 'source' })).body.items).toMatchObject([{ id: id('capture.source') }]);
-      for (const key of ['private', 'turn_only', 'ephemeral_24h', 'turn-grant-only']) expect((await resolve(key)).body).toMatchObject({ hidden: true });
-    } finally {
-      await http.close();
+    await using http = await startStudioHttp(db, { routePacks: [createBusSurfaceRoutePack(db)] });
+    const api = studioJsonApi<{ items: { id: string }[] }>(http.origin, { strict: true });
+    const query = (params: Record<string, string> = {}) =>
+      api('GET', `/api/bus/query?${new URLSearchParams({ actions: '0', ...params })}`);
+    const resolve = (key: string) => api('GET', `/api/bus/resolve?id=${id(key)}`);
+    const expectedDefault = cases.filter(([, , kind]) => ['concept', 'textbook', 'material', 'paper', 'mistake'].includes(kind));
+    expect((await query()).body.items.map(x => x.id).sort()).toEqual(expectedDefault.map(([type]) => id(type)).sort());
+    for (const [type, alias, kind] of cases) {
+      expect((await query({ kinds: alias })).body.items).toContainEqual(expect.objectContaining({ id: id(type), kind }));
+      expect((await resolve(type)).body).toMatchObject({
+        id: id(type), hidden: false, kind, witnesses: [{ id: id(type), type, rev: 1 }],
+      });
     }
+    const preferences = await query({ kinds: 'learner.preference', q: '少给提示' });
+    expect(preferences.body.items).toMatchObject([{ id: id('learner.preference') }]);
+    expect((await query({ kinds: 'learner.preference', q: '绝密偏好' })).body.items).toEqual([]);
+    expect((await query({ kinds: 'source' })).body.items).toMatchObject([{ id: id('capture.source') }]);
+    for (const key of ['private', 'turn_only', 'ephemeral_24h', 'turn-grant-only']) expect((await resolve(key)).body).toMatchObject({ hidden: true });
   }, { postgres: false });
 });
 
@@ -94,40 +90,36 @@ it('MAN-92 阻断题目与冻结试卷的答案查询、摘要和引文，并复
         kind: 'question', title: '撤权检查', promptBlockId: 'stem', blocks,
       });
     }));
-    const http = await startStudioHttp(db, { routePacks: [createBusSurfaceRoutePack(db)] });
-    try {
-      const api = studioJsonApi<{ items: unknown[] }>(http.origin, { strict: true });
-      const query = (q: string) => api('GET', `/api/bus/query?${new URLSearchParams({ q, actions: '0' })}`);
-      const resolve = (params: Record<string, string>) => api('GET', `/api/bus/resolve?${new URLSearchParams(params)}`);
-      expect((await query(secret)).body.items).toEqual([]);
-      expect(JSON.stringify((await query('')).body)).not.toContain(secret);
-      for (const key of keys) {
-        const response = await resolve({ id: id(key) });
-        expect(response.body).toMatchObject({ hidden: false, spoilerProtected: key !== 'note' });
-        expect(JSON.stringify(response.body)).not.toContain(secret);
-        for (const b of ['solution', 'detail']) {
-          const ref = encodePassageRef({ v: 1, id: id(key), rev: revision, g: 'block', b });
-          expect((await resolve({ ref })).body).toMatchObject({ hidden: true });
-        }
-        await expect(issueBusCitation(db, { id: id(key), quote: secret })).rejects.toMatchObject({ status: 422 });
+    await using http = await startStudioHttp(db, { routePacks: [createBusSurfaceRoutePack(db)] });
+    const api = studioJsonApi<{ items: unknown[] }>(http.origin, { strict: true });
+    const query = (q: string) => api('GET', `/api/bus/query?${new URLSearchParams({ q, actions: '0' })}`);
+    const resolve = (params: Record<string, string>) => api('GET', `/api/bus/resolve?${new URLSearchParams(params)}`);
+    expect((await query(secret)).body.items).toEqual([]);
+    expect(JSON.stringify((await query('')).body)).not.toContain(secret);
+    for (const key of keys) {
+      const response = await resolve({ id: id(key) });
+      expect(response.body).toMatchObject({ hidden: false, spoilerProtected: key !== 'note' });
+      expect(JSON.stringify(response.body)).not.toContain(secret);
+      for (const b of ['solution', 'detail']) {
+        const ref = encodePassageRef({ v: 1, id: id(key), rev: revision, g: 'block', b });
+        expect((await resolve({ ref })).body).toMatchObject({ hidden: true });
       }
-      const issued = await issueBusCitation(db, { id: id('question'), quote: '公开题干' });
-      const another = await issueBusCitation(db, { id: id('revoke'), quote: '公开题干' });
-      const erased = await issueBusCitation(db, { id: id('note'), quote: '公开题干' });
-      expect((await resolve({ ref: issued.ref })).body).toMatchObject({ hidden: false, passage: { quote: '公开题干' } });
-      await db.tx(scope, tx => tx.withLearnerWrite(tick =>
-        seedStudioFact(tx, tick, id('hold'), 'companion.memoryHold', { target: id('question'), held: true }, ['storage']),
-      ));
-      await mutateFactAccess(db, id('revoke'), { purpose: ['storage'], bumpEpoch: true });
-      await eraseOriginal(db, scope, {
-        root: id('note'), requestId: commandId(id('erase-note')), actor: 'learner', confirmed: true, expectedRev: 1,
-      }, async () => ({ ids: [id('note')], commandTypes: [], hasObject: false }), async () => {});
-      expect((await query('等待作答')).body.items).toEqual([]);
-      for (const params of [{ id: id('question') }, { ref: issued.ref }, { ref: another.ref }, { ref: erased.ref }]) {
-        expect((await resolve(params)).body).toMatchObject({ hidden: true });
-      }
-    } finally {
-      await http.close();
+      await expect(issueBusCitation(db, { id: id(key), quote: secret })).rejects.toMatchObject({ status: 422 });
+    }
+    const issued = await issueBusCitation(db, { id: id('question'), quote: '公开题干' });
+    const another = await issueBusCitation(db, { id: id('revoke'), quote: '公开题干' });
+    const erased = await issueBusCitation(db, { id: id('note'), quote: '公开题干' });
+    expect((await resolve({ ref: issued.ref })).body).toMatchObject({ hidden: false, passage: { quote: '公开题干' } });
+    await db.tx(scope, tx => tx.withLearnerWrite(tick =>
+      seedStudioFact(tx, tick, id('hold'), 'companion.memoryHold', { target: id('question'), held: true }, ['storage']),
+    ));
+    await mutateFactAccess(db, id('revoke'), { purpose: ['storage'], bumpEpoch: true });
+    await eraseOriginal(db, scope, {
+      root: id('note'), requestId: commandId(id('erase-note')), actor: 'learner', confirmed: true, expectedRev: 1,
+    }, async () => ({ ids: [id('note')], commandTypes: [], hasObject: false }), async () => {});
+    expect((await query('等待作答')).body.items).toEqual([]);
+    for (const params of [{ id: id('question') }, { ref: issued.ref }, { ref: another.ref }, { ref: erased.ref }]) {
+      expect((await resolve(params)).body).toMatchObject({ hidden: true });
     }
   }, { postgres: false });
 });

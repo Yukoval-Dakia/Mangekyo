@@ -59,43 +59,37 @@ studioPgTest('MAN-463 园艺建议先确认辅助来源，同一见证只查一�
   const { externalHost, connector, grant, ingest } = await selectedSource(db);
   const [content, learner] = await loadStudioTestModules('content', 'learner');
   const route = gardeningRoutePack(db, { content, learner, carePause: { paused: async () => false } });
-  const http = await startStudioHttp(db, { routePacks: [route] });
+  await using http = await startStudioHttp(db, { routePacks: [route] });
   const scan = () => studioJsonApi(http.origin)('GET', '/api/kb/gardening');
-  const remote = vi.spyOn(externalHost.registry, 'hasActiveRemote').mockReturnValue(false);
-  const check = vi.spyOn(connector, 'confirmResourceAccess').mockResolvedValue('authorized');
+  using remote = vi.spyOn(externalHost.registry, 'hasActiveRemote').mockReturnValue(false);
+  using check = vi.spyOn(connector, 'confirmResourceAccess').mockResolvedValue('authorized');
   const host = studioHost(db);
-  try {
-    expect((await scan()).status).toBe(200);
-    expect(check).not.toHaveBeenCalled();
-    remote.mockReturnValue(true);
-    expect((await scan()).status).toBe(200);
-    expect(check).toHaveBeenCalledTimes(1);
-    const basis = [{ id: ingest.id, rev: 1, epoch: '0', type: captureSourceType }];
-    await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
-      for (const id of ['left', 'right']) await seedStudioFact(tx, tick, stableId(id), 'content.asset',
-        { kind: 'concept', title: '受控概念', blocks: [], basis }, ['storage']);
-    }));
-    check.mockResolvedValueOnce('temporary-failure');
-    expect(await scan()).toMatchObject({ status: 503, body: { code: 'external_source_unconfirmed' } });
-    expect(await scan()).toMatchObject({ status: 200, body: { yellow: [{ proposalKind: 'merge_duplicate_concepts' }] } });
-    expect(check).toHaveBeenCalledTimes(3);
-    check.mockResolvedValueOnce('withdrawn');
-    const denied = await scan();
-    expect(denied).toMatchObject({ status: 200, body: { yellow: [] } });
-    expect(JSON.stringify(denied.body)).not.toContain('受控概念');
-    for (const change of [() => grant('1'), () => mutateFactAccess(db, ingest.id, { bumpEpoch: true })]) {
-      check.mockImplementationOnce(async () => {
-        await change();
-        return 'authorized';
-      });
-      expect(await scan()).toMatchObject({ status: 503, body: { code: 'external_source_unchecked' } });
-    }
-    expect(await host.snapshot(readGardeningEffects)).toMatchObject({ decisions: [], green: [] });
-  } finally {
-    check.mockRestore();
-    remote.mockRestore();
-    await http.close();
+  expect((await scan()).status).toBe(200);
+  expect(check).not.toHaveBeenCalled();
+  remote.mockReturnValue(true);
+  expect((await scan()).status).toBe(200);
+  expect(check).toHaveBeenCalledTimes(1);
+  const basis = [{ id: ingest.id, rev: 1, epoch: '0', type: captureSourceType }];
+  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+    for (const id of ['left', 'right']) await seedStudioFact(tx, tick, stableId(id), 'content.asset',
+      { kind: 'concept', title: '受控概念', blocks: [], basis }, ['storage']);
+  }));
+  check.mockResolvedValueOnce('temporary-failure');
+  expect(await scan()).toMatchObject({ status: 503, body: { code: 'external_source_unconfirmed' } });
+  expect(await scan()).toMatchObject({ status: 200, body: { yellow: [{ proposalKind: 'merge_duplicate_concepts' }] } });
+  expect(check).toHaveBeenCalledTimes(3);
+  check.mockResolvedValueOnce('withdrawn');
+  const denied = await scan();
+  expect(denied).toMatchObject({ status: 200, body: { yellow: [] } });
+  expect(JSON.stringify(denied.body)).not.toContain('受控概念');
+  for (const change of [() => grant('1'), () => mutateFactAccess(db, ingest.id, { bumpEpoch: true })]) {
+    check.mockImplementationOnce(async () => {
+      await change();
+      return 'authorized';
+    });
+    expect(await scan()).toMatchObject({ status: 503, body: { code: 'external_source_unchecked' } });
   }
+  expect(await host.snapshot(readGardeningEffects)).toMatchObject({ decisions: [], green: [] });
 });
 
 studioPgTest('ExternalSourceGuard enforces recipient scoping, tombstones, and zero-leak revocation on next request', async db => {
@@ -120,9 +114,9 @@ studioPgTest('ExternalSourceGuard enforces recipient scoping, tombstones, and ze
   await expect(host.snapshot(tx => externalSourceSendBasis(tx, witness, maySendB, undefined, 'learning'))).rejects.toThrow();
 
   // 2. Canonical connector discovery, settings, and missing-source behavior.
-  const { origin, close } = await startStudioHttp(db, { externalSources: externalHost });
-  try {
-    const api = studioJsonApi<Record<string, unknown>>(origin);
+  {
+    await using http = await startStudioHttp(db, { externalSources: externalHost });
+    const api = studioJsonApi<Record<string, unknown>>(http.origin);
     const list = await api('GET', '/api/connectors');
     expect(list.status).toBe(200);
     expect(Array.isArray(list.body.connectors)).toBe(true);
@@ -138,8 +132,6 @@ studioPgTest('ExternalSourceGuard enforces recipient scoping, tombstones, and ze
       const aliasSettings = await api('GET', `${connector.descriptor.legacyRoutePrefix}/settings`);
       expect(aliasSettings.status).toBe(404);
     }
-  } finally {
-    await close();
   }
 
   // 3. Revoke selection -> ZERO leakage on the VERY NEXT fact reader snapshot, model sendBasis, and readTool!
