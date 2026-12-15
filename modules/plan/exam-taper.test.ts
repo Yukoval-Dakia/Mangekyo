@@ -74,6 +74,8 @@ it.each(['partial', 'incorrect'] as const)('MAN-280 考前三天只投影获准�
     items: [{ itemId: 'q', outcome, corrected: false, source: 'attempt' as const, evidenceRef: 'a@1' }],
   };
   const pending = projectPendingCorrectionCandidates([source]);
+  const retry = { ...source, attemptId: 'b', submittedAt: '2026-12-04T09:00:00Z' };
+  expect(projectPendingCorrectionCandidates([retry, source], new Set(['b:q']))).toEqual([]);
   const topic = '动量守恒与碰撞模型';
   const graph = [
     { conceptId: 'momentum', title: topic, subject: '物理', state: 'unknown' },

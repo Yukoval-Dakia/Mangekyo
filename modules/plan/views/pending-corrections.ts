@@ -88,7 +88,9 @@ function compareAttempts(a: PendingCorrectionSource, b: PendingCorrectionSource)
   return a.attemptId.localeCompare(b.attemptId);
 }
 
-export function projectPendingCorrectionCandidates(sources: readonly PendingCorrectionSource[]): PlanCandidate[] {
+export function projectPendingCorrectionCandidates(
+  sources: readonly PendingCorrectionSource[], refusedItems?: ReadonlySet<string>,
+): PlanCandidate[] {
   const byPaper = new Map<string, PendingCorrectionSource[]>();
   for (const source of sources.map(parseSource)) byPaper.set(source.paperId, [...byPaper.get(source.paperId) ?? [], source]);
   const candidates: PlanCandidate[] = [];
@@ -97,7 +99,9 @@ export function projectPendingCorrectionCandidates(sources: readonly PendingCorr
     const source = attempts[attempts.length - 1]!;
     const latestByItem = new Map<string, { item: PendingCorrectionItem; attempt: PendingCorrectionSource }>();
     for (const attempt of attempts) for (const item of attempt.items) latestByItem.set(item.itemId, { item, attempt });
+    // 先确定每题的最新作答，再排除拒绝项，避免回退到更早的错答。
     const items = [...latestByItem.values()]
+      .filter(({ item, attempt }) => !refusedItems?.has(`${attempt.attemptId}:${item.itemId}`))
       .flatMap(({ item, attempt }) => item.outcome === 'correct' || item.corrected ? [] : [{ item, attempt }])
       .sort((a, b) => a.item.itemId.localeCompare(b.item.itemId));
     if (!items.length) continue;

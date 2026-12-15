@@ -575,6 +575,16 @@ studioPgTest('MAN-388 未关联概念的待订正卷复核书签依据并按本�
   expect(JSON.stringify([await organizer.pocketCheatsheet(params), await organizer.commuteAudio(params)])).not.toContain(title);
 });
 
+function linkSubject(db: Db, concept: string, subjectId: string, edgeId: string, title: string, purposes = ['storage'], key?: string) {
+  return db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, subjectId, 'content.asset', { kind: 'discipline', title, key, blocks: [] }, purposes);
+    const ref = (id: string) => ({ sourceUse: { id, rev: 1, accessEpoch: '0' } });
+    await seedStudioFact(tx, tick, edgeId, 'content.knowledgeEdge', {
+      kind: 'derived_from', from: ref(concept), to: ref(subjectId),
+    }, ['storage']);
+  }));
+}
+
 studioPgTest('MAN-388 暂缓同卷错题仍保留独立答对项，拒绝仅本人可读的上游学科后不再推荐它', async db => {
   const { activity, plan, send, workbook, paper, question, now } = await fixture(db);
   const [companion] = await loadStudioTestModules('companion');
@@ -609,15 +619,7 @@ studioPgTest('MAN-388 暂缓同卷错题仍保留独立答对项，拒绝仅本�
   expect(await items()).toEqual([[conceptId, '薄弱概念'], [peer, '已稳要点']]);
   await studioTestCommands(db, [companion], id, 'storage').send('companion.setMemoryHold', 'hold', { target: attempt, held: true });
   expect(await items()).toEqual([[peer, '已稳要点']]);
-  const linkSubject = (subjectId: string, edgeId: string, title: string, purposes: string[]) =>
-    db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-      await seedStudioFact(tx, tick, subjectId, 'content.asset', { kind: 'discipline', title, blocks: [] }, purposes);
-      const ref = (id: string) => ({ sourceUse: { id, rev: 1, accessEpoch: '0' } });
-      await seedStudioFact(tx, tick, edgeId, 'content.knowledgeEdge', {
-        kind: 'derived_from', from: ref(peer), to: ref(subjectId),
-      }, ['storage']);
-    }));
-  await linkSubject(discipline, id('edge'), '数学', ['storage', 'teaching']);
+  await linkSubject(db, peer, discipline, id('edge'), '数学', ['storage', 'teaching']);
   await mutateFactAccess(db, discipline, { purpose: ['storage'] });
   expect(await items()).toEqual([[peer, '已稳要点']]);
   const date = new Date(Date.parse(now) + 86_400_000).toISOString().slice(0, 10);
@@ -649,7 +651,7 @@ studioPgTest('MAN-388 暂缓同卷错题仍保留独立答对项，拒绝仅本�
     expect(Boolean(today.steadyStateNote?.lines[0].includes('合并同类项'))).toBe(visible);
     expect(JSON.stringify(today.reentryPlan).includes(peer)).toBe(visible);
   };
-  await linkSubject(id('physics'), id('other-edge'), '物理', ['storage']);
+  await linkSubject(db, peer, id('physics'), id('other-edge'), '物理');
   await checkReentry(true);
   const { sendAs } = studioTestCommands(db, [activity, companion], 'refuse-388', 'teaching');
   await saveTurnDirective(sendAs, id('refusal'), '不要推数学', { kind: 'learner_request' });
@@ -662,6 +664,48 @@ studioPgTest('MAN-388 暂缓同卷错题仍保留独立答对项，拒绝仅本�
   expect(JSON.stringify([await organizer.pocketCheatsheet(params), await organizer.commuteAudio(params)])).not.toContain('合并同类项');
 });
 
+studioPgTest('MAN-433 中性卷名逐题核对本人拒绝的上游别名和直接学科，解除后仅恢复未订正项', async db => {
+  const { activity, plan, send, workbook, paper, question, now } = await fixture(db);
+  const target = id('weekly'), attempt = id('weekly-attempt'), grade = id('grade');
+  const physics = id('motion'), chemistry = id('reaction'), subject = id('subject');
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    const concept = (title: string, tags: string[]) => ({ kind: 'concept', title, body: title, basis: [], tags, links: [] });
+    await seedStudioFact(tx, tick, physics, 'activity.workspaceEntry', concept('匀速', []), ['storage']);
+    await seedStudioFact(tx, tick, chemistry, 'activity.workspaceEntry', concept('置换', ['学科：化学']), ['storage', 'teaching']);
+  }));
+  await linkSubject(db, physics, subject, id('edge'), '物理', ['storage'], '物A');
+  const q2 = { id: 'q2', kind: 'rubric', prompt: '说明反应', rubric: '解释', rubricVersion: workbookRubricVersion, conceptIds: [chemistry] };
+  await send('activity.saveWorkbookPaper', 'weekly', { id: target, data: { ...paper, title: '周测一', questions: [
+    { ...question, conceptIds: [conceptId, physics] }, q2,
+  ] } });
+  await send('activity.submitWorkbookAttempt', 'weekly-attempt', {
+    id: attempt, data: { paperId: target, requestId: attempt, submittedAt: now, answers: { q1: '1', q2: '接近' } },
+  });
+  await seedRubricAssessment(db, { id: grade, paperId: target, attemptId: attempt, questionId: 'q2', rubric: q2.rubric, verdict: 'partial' });
+  const [companion] = await loadStudioTestModules('companion');
+  const { sendAs } = studioTestCommands(db, [activity, companion], 'refuse-433', 'teaching');
+  const organizer = openOrganizer(db, activity, plan);
+  const server = await startStudioHttp(db, { organizer, workbook });
+  const api = studioJsonApi<Awaited<ReturnType<typeof organizer.today>>>(server.origin);
+  const pending = async () => (await api('GET', '/api/today?timeZone=UTC')).body.items
+    .find(i => i.candidate.id === `correction:${target}@1`)?.candidate;
+  try {
+    expect(await pending()).toMatchObject({ minutes: 6, pendingCorrection: { itemIds: ['q1', 'q2'], incorrectCount: 1, partialCount: 1 } });
+    await saveTurnDirective(sendAs, id('omit'), '不要推物A', { kind: 'learner_request' });
+    expect(await pending()).toMatchObject({
+      minutes: 3, reason: expect.stringContaining('1 道部分正确'), evidence: [attempt + '@1', grade + '@1'],
+      pendingCorrection: { itemIds: ['q2'], incorrectCount: 0, partialCount: 1, itemAttempts: [{ itemId: 'q2', attemptId: attempt, attemptRev: 1 }] },
+    });
+    await saveTurnDirective(sendAs, id('omit2'), '不要推化学', { kind: 'learner_request' });
+    expect(await pending()).toBeUndefined();
+    await send('activity.recordWorkbookCorrection', 'correct', {
+      id: id('fix'), data: { paperId: target, attempt: { id: attempt, rev: 1 }, itemId: 'q1' },
+    });
+    await mutateFactAccess(db, [id('omit'), id('omit2')], { retract: true });
+    expect((await pending())?.pendingCorrection?.itemIds).toEqual(['q2']);
+  } finally { await server.close(); }
+});
+
 studioPgTest('MAN-388 直接学科不遮蔽仅本人可读的上游学科拒绝', async db => {
   const { activity, plan, send, workbook, paper, question, now, submit } = await fixture(db);
   const concept = id('tagged'), target = id('tagged-paper'), title = '变化率';
@@ -669,12 +713,8 @@ studioPgTest('MAN-388 直接学科不遮蔽仅本人可读的上游学科拒绝'
     await seedStudioFact(tx, tick, concept, 'activity.workspaceEntry', {
       kind: 'concept', title, body: title, basis: [], tags: ['学科：数学'], links: [],
     }, ['storage', 'teaching']);
-    await seedStudioFact(tx, tick, id('physics'), 'content.asset', { kind: 'discipline', title: '物理', blocks: [] }, ['storage']);
-    const ref = (id: string) => ({ sourceUse: { id, rev: 1, accessEpoch: '0' } });
-    await seedStudioFact(tx, tick, id('origin'), 'content.knowledgeEdge', {
-      kind: 'derived_from', from: ref(concept), to: ref(id('physics')),
-    }, ['storage']);
   }));
+  await linkSubject(db, concept, id('physics'), id('origin'), '物理');
   await send('activity.saveWorkbookPaper', 'tagged-paper', {
     id: target, data: { ...paper, questions: [{ ...question, conceptIds: [concept] }] },
   });

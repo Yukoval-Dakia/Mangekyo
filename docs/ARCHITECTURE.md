@@ -354,6 +354,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 断句 | `modules/content/views/sentence-break-assessment.ts`、`modules/activity/views/sentence-break-publication.ts` | 断句判定与发布核验 | |
 | 考前减负 | `surfaces/web/src/today-v2/{ExamTaperCard,ExamTaperToday,WorryDumpPad}.tsx` | 考前 72h 与 D06 瞬时杂念卸载笺 | 禁止倒计时、排名或分数焦虑 |
 | 今天排程 | `modules/plan/derivers/today/schedule.ts` | 今天排程及明早预演 | 禁止在 ExamTaperCard 重造独立口袋卡或私有播放器 |
+| 待订正推荐 | `runtime/host/knowledge/organizer-planning.ts`、`modules/plan/views/pending-corrections.ts`、`surfaces/web/src/today-v2/today-types.ts` | 逐题取最新作答，按本人可读的概念及学科来源排除拒绝项，再汇总计数、耗时与证据。今天和考前入口按同一作答与题号定位 | 拒绝仅约束推荐，不改订正状态、原卷权限或掌握证据 |
 | 评估回执 | `runtime/host/core/workbook-assessment-read.ts` | 评估回执与沿用 | |
 | 代码评估 | `runtime/host/classroom-workbook/workbook-code-sandbox.ts` | 调用沙箱并交回评估投影 | |
 | 正式评阅 | `runtime/host/classroom-workbook/{workbook-assessment,workbook-assessment-agent}.ts` | 原位批注及单句修改复核 | |

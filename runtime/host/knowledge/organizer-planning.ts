@@ -24,6 +24,7 @@ import cognitiveRebuttalFact from '@mangekyo/module-learner/facts/cognitive-rebu
 import vocabEncounter from '@mangekyo/module-learner/facts/vocab-encounter';
 import { cognitiveRebuttalType } from '@mangekyo/module-learner/views/cognitive-rebuttal-values';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
+import { eventAttributedKcIds } from '@mangekyo/module-learner/views/evidence-slice-v2';
 import {
   countStabilizedDripEncounters, projectVocabSchedule, readVocabPracticeWords, readVocabScheduleEvidence,
 } from '@mangekyo/module-learner/views/memorize-read';
@@ -330,16 +331,38 @@ export function openPlanningDay(
     return { latestActivityAt, lastInterleavedAt };
   }
 
-  function projectCorrections(pendingCorrections: readonly PlanCandidate[], gatheredRules: PlanRule[]) {
+  // 只为本次推荐计算排除项。冻结题面、当前题面、题源关联和有效评分均可能指向被拒概念。
+  function refusedWorkbookItems(refused: ReadonlySet<string>) {
+    const excluded = new Set<string>();
+    if (!refused.size) return excluded;
+    for (const fact of pendingFacts) {
+      if (fact.type !== workbookAttemptType || directHolds.has(fact.ref.id)) continue;
+      const attempt = workbookAttempt(fact.value);
+      const paper = paperById.get(attempt.paperId);
+      if (!paper || directHolds.has(attempt.paperId)) continue;
+      for (const question of [...attempt.paper.questions, ...workbookPaper(paper.value).questions]) {
+        const key = `${fact.ref.id}:${question.id}`;
+        const source = question.sourceQuestionRef?.id;
+        const links = source ? flowSnap.neighborsById.get(source) : undefined;
+        const criteria = flowSnap.assessmentsByKey.get(key)?.projectedCriteria;
+        if (question.conceptIds?.some(id => refused.has(id)) ||
+            links?.some(e => e.direction === 'out' && e.relation === 'targets_concept' && refused.has(e.targetId)) ||
+            eventAttributedKcIds({ criteria })?.some(id => refused.has(id))) excluded.add(key);
+      }
+    }
+    return excluded;
+  }
+
+  function projectCorrections(pendingCorrections: readonly PlanCandidate[], gatheredRules: PlanRule[], refused: ReadonlySet<string>) {
     const pendingByAttempt = new Map<string, Set<string>>();
     for (const c of pendingCorrections) {
       const corr = c.pendingCorrection;
       if (!corr) continue;
-      const set = pendingByAttempt.get(corr.attemptId) ?? new Set<string>();
-      for (const itemId of corr.itemIds) set.add(itemId);
-      if (set.size) pendingByAttempt.set(corr.attemptId, set);
       if (c.open?.kind !== 'activity') continue;
       for (const { attemptId, itemId } of corr.itemAttempts ?? []) {
+        const set = pendingByAttempt.get(attemptId) ?? new Set<string>();
+        set.add(itemId);
+        pendingByAttempt.set(attemptId, set);
         const key = `${attemptId}:${itemId}`;
         const loss = examLosses.get(key);
         if (!loss) continue;
@@ -351,7 +374,7 @@ export function openPlanningDay(
       const stabilized = countStabilizedDripEncounters(microcards);
       faultMicrocardDrips = projectFaultMicrocardDrips(
         collectSingleConceptFaultWitnesses(flowSnap, pendingByAttempt)
-          .filter(w => !held.has(w.attemptId) && !held.has(w.conceptId)).map(w => ({
+          .filter(w => !held.has(w.attemptId) && !held.has(w.conceptId) && !refused.has(w.conceptId)).map(w => ({
             ...w, stabilizedCardCount: stabilized.get(`drip:${w.attemptId}:${w.conceptId}`) ?? 0,
           })),
         { maxDrips: 4, revokedIds: revokedDripIdsFromRules(gatheredRules) },
@@ -362,9 +385,10 @@ export function openPlanningDay(
   async function projectCandidates(
     read: GatherContext['read'], gatheredRules: PlanRule[], snapshotTick: Tick,
     graphSources: ReturnType<typeof collectGraphConceptSources>, hostView: TodayHostView, goal: TodayInput['goal'] | null,
-    examSubjects: ReadonlyMap<string, string>,
+    examSubjects: ReadonlyMap<string, string>, refused: ReadonlySet<string>,
   ) {
     if (paused) return [];
+    const refusedItems = refusedWorkbookItems(refused);
     const storageRead = host.read(tx, storagePurpose);
     const teaching = host.read(tx, purpose);
     const study = workbookStudyReaders(tx, storageRead, teaching);
@@ -435,6 +459,7 @@ export function openPlanningDay(
         }
         for (const question of questions) {
           const errorKey = `${fact.ref.id}:${question.id}`;
+          if (refusedItems.has(errorKey)) continue;
           if (question.conceptIds?.some(id => held.has(id)) || flowSnap.suppressedErrorKeys?.has(errorKey) ||
               question.conceptIds?.some(id => flowSnap.suppressedErrorKeys?.has(`${id}:${errorKey}`))) continue;
           const fbResult = feedback.find(item => item.questionId === question.id)?.result;
@@ -535,8 +560,8 @@ export function openPlanningDay(
       for (const id of row.sourceIds) ids.add(id);
       correctionSources.set(row.paperId, ids);
     }
-    const pendingCorrections = [...projectPendingCorrectionCandidates(corrections), ...captures.pending];
-    if (!offline) projectCorrections(pendingCorrections, gatheredRules);
+    const pendingCorrections = [...projectPendingCorrectionCandidates(corrections, refusedItems), ...captures.pending];
+    if (!offline) projectCorrections(pendingCorrections, gatheredRules, refused);
     const { lastOpenedAt, now } = restSettings;
     const selection = !offline && !paused && lastOpenedAt && hostView.inactiveDays >= compressionGapDays
       ? selectCompressionMotif({ ...collectCompressionInputs(flowSnap, now, graphSources), lastOpenedAt, now, requirePractice: true })

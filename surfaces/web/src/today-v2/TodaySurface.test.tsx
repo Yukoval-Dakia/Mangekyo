@@ -178,6 +178,15 @@ describe('MAN-103 Today authoring target', () => {
     await view.unmount();
   });
 
+  it('MAN-433 订正入口只定位本次推荐的作答与题位', async () => {
+    const pendingCorrection = { itemAttempts: [{ attemptId: 'attempt2', itemId: 'q&2' }] };
+    const item = candidate({ open: { kind: 'activity', id: PAPER_ID, rev: 1 }, pendingCorrection });
+    state.plan = plan({ items: [{ candidate: item, why: [], actions: [] }] });
+    const view = await mountComponent(<TodaySurface />);
+    expect(view.container.querySelector('a[href*="attempt=attempt2&item=q%262"]')).toBeTruthy();
+    await view.unmount();
+  });
+
   it('MAN-301 盲选第一步从今天交给同伴，不请求专属题面或交答', async () => {
     const item = candidate({
       id: 'strategy:' + CONCEPT_ID, title: '盲选起手式 · 数学', kind: 'probe', minutes: 3, focus: 'strategy_selection',

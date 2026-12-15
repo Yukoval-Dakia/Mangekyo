@@ -75,8 +75,9 @@ function useAiRunning(): boolean {
   return isRunningAi(activity);
 }
 
-function TodayActivityRedirect({ kind, id, rev, onNavigate,
+function TodayActivityRedirect({ kind, id, rev, attempt, item, onNavigate,
 }: {
+  attempt: string | null; item: string | null;
   kind: 'activity' | 'pack'; id: string; rev: number; onNavigate: (href: string, replace?: boolean) => void;
 }) {
   const [error, setError] = useState('');
@@ -90,7 +91,13 @@ function TodayActivityRedirect({ kind, id, rev, onNavigate,
         if (v.kind === 'activity' && v.id === id && v.rev === rev && typeof v.href === 'string') {
           const target = new URL(v.href, location.origin);
           if (target.origin === location.origin && target.pathname !== '/today') {
-            if (/^\/papers\/[0-9A-HJKMNP-TV-Z]{26}$/.test(target.pathname)) target.searchParams.set('from', '/today');
+            if (/^\/papers\/[0-9A-HJKMNP-TV-Z]{26}$/.test(target.pathname)) {
+              target.searchParams.set('from', '/today');
+              if (attempt && item && target.pathname === `/papers/${id}`) {
+                target.searchParams.set('attempt', attempt);
+                target.searchParams.set('item', item);
+              }
+            }
             onNavigate(target.pathname + target.search + target.hash, true);
             return;
           }
@@ -99,7 +106,7 @@ function TodayActivityRedirect({ kind, id, rev, onNavigate,
       })
       .catch(() => { if (!ctrl.signal.aborted) setError('无法打开这个活动，请返回今天重试。'); });
     return () => ctrl.abort();
-  }, [kind, id, rev, onNavigate]);
+  }, [kind, id, rev, attempt, item, onNavigate]);
   if (error) return (
       <p role="alert">{error} <a href="/today">返回今天</a></p>
     );
@@ -342,7 +349,8 @@ function App() {
         ? (
           <VocabRehearsal key={routeKey} id={id} rev={rev} mode={mode} duration={duration} />
         ) : (
-          <TodayActivityRedirect key={routeKey} kind={kind === 'pack' ? 'pack' : 'activity'} id={id} rev={rev} onNavigate={navigate} />
+          <TodayActivityRedirect key={routeKey} kind={kind === 'pack' ? 'pack' : 'activity'} id={id} rev={rev}
+            attempt={searchParams.get('attempt')} item={searchParams.get('item')} onNavigate={navigate} />
         );
     } else {
       content = (
