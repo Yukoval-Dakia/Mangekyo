@@ -314,14 +314,16 @@ it('MAN-417 解封冲突重读父子、保留提示，过期或错件的回读�
   expect(view.container.querySelector('[role="status"] button')).toBeTruthy();
 });
 
-it('MAN-406 批注撤权和删除成功才通知授权订阅者，不触发删除水位', async () => {
-  const item = { annotationId: 'private-note', ref: 'source', kind: 'note', quote: 'fixture', factRev: 1, teaching: true };
-  let failed = true;
+it('MAN-406/464 批注冲突核对独立版本，成功才通知授权订阅者，不触发删除水位', async () => {
+  let item = { sourceId: MATERIAL, annotationId: 'private-note', ref: 'source', kind: 'note', quote: 'fixture', factRev: 1, teaching: true };
+  let status = 409;
+  const late = Promise.withResolvers<Response>();
+  let read = () => Promise.resolve(json({ sourceId: MATERIAL, items: [item] }));
   reply = (url, init) => {
     if (url.endsWith('/materials/' + MATERIAL)) return json({ id: MATERIAL, title: 'sample', revision: 1, teaching: true, text: 'abc',
       fullText: 'abc', original: { mediaType: 'text/plain' }, extraction: { status: 'ok', method: 'utf8', warnings: [] } });
-    if (url.includes('/bus/annotations?')) return json({ items: [item] });
-    return json({}, failed && init?.method === 'PUT' ? 409 : 200);
+    if (url.includes('/bus/annotations?')) return read();
+    return json({ rev: item.factRev }, init?.method === 'PUT' || init?.method === 'POST' ? status : 200);
   };
   const view = await mountComponent(<MaterialOriginal id={MATERIAL} />);
   const access = vi.fn(), deletion = vi.fn();
@@ -329,16 +331,49 @@ it('MAN-406 批注撤权和删除成功才通知授权订阅者，不触发删�
   try {
     const list = () => view.container.querySelector('.intake-annotation-list');
     if (!list()) await clickElement([...view.container.querySelectorAll('.intake-details button')].at(-1)!);
-    await clickElement(list()!.querySelector('.text-button')!);
+    const toggle = () => clickElement(list()!.querySelector('.text-button')!);
+    const alert = () => view.container.querySelector('.intake-annotations [role="alert"]');
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    await act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    expect(list()).toBeNull();
+    hidden.mockReturnValue(false);
+    item = { ...item, factRev: 2, teaching: false };
+    await act(() => { window.dispatchEvent(new Event('focus')); });
+    item = { ...item, factRev: 3, teaching: true };
+    await toggle();
+    expect(alert()).toBeTruthy();
     expect(access).not.toHaveBeenCalled();
-    failed = false;
-    await clickElement(list()!.querySelector('.text-button')!);
+    status = 200;
+    item = { ...item, factRev: 4, teaching: false };
+    await toggle();
+    expect(fetchLog.filter(r => r.init?.method === 'PUT').map(r => JSON.parse(String(r.init?.body)))).toEqual([
+      { expectedRev: 2, enabled: true }, { expectedRev: 3, enabled: false },
+    ]);
     expect(access).toHaveBeenCalledTimes(1);
     const token = localStorage.getItem('mangekyo:access-changed');
     expect(token).toBeTruthy();
     expect(token).not.toContain(item.annotationId);
+    expect(alert()).toBeNull();
+    status = 503;
     await clickElement(list()!.querySelector('.intake-annotation-delete')!);
+    expect(alert()).toBeTruthy();
+    expect(access).toHaveBeenCalledTimes(1);
+    const old = await read();
+    read = () => late.promise;
+    await act(() => { window.dispatchEvent(new StorageEvent('storage', { key: 'mangekyo:access-changed' })); });
     expect(access).toHaveBeenCalledTimes(2);
+    expect(list()).toBeNull();
+    read = () => Promise.resolve(json({ hidden: true }));
+    await act(() => { window.dispatchEvent(new Event('focus')); });
+    await act(async () => late.resolve(old));
+    expect(list()).toBeNull();
+    read = () => Promise.resolve(json({ sourceId: MATERIAL, items: [item] }));
+    await clickElement(view.container.querySelector('.intake-annotations button')!);
+    status = 200;
+    read = () => Promise.resolve(json({ sourceId: MATERIAL, items: [] }));
+    await clickElement(list()!.querySelector('.intake-annotation-delete')!);
+    expect(list()).toBeNull();
+    expect(access).toHaveBeenCalledTimes(3);
     expect(localStorage.getItem('mangekyo:access-changed')).not.toBe(token);
     expect(deletion).not.toHaveBeenCalled();
   } finally { off(); offDeletion(); await view.unmount(); }

@@ -5,6 +5,7 @@ import { ApiError, api, apiFetch, requestId, type Settings } from './api';
 import { notifyAccessChange, subscribeMaterialAccess } from './deletion-watermark';
 import { EraseOriginal } from './erasure';
 import { Icon } from './icons';
+import { IntakeAnnotations } from './IntakeAnnotations';
 import { IntakeLearningConsent, type UnsealChoice } from './IntakeLearningConsent';
 import { IntakeQuestionCards } from './IntakeQuestionCards';
 import MathText from './math-text';
@@ -36,11 +37,6 @@ type FileMeta = Readonly<{ name: string; mediaType: string; size: number; sha256
 type PageStatus = 'pending' | 'ready' | 'fallback' | 'failed';
 type PageChipStatus = PageStatus | 'retained';
 type PassageNotice = { quote: string; degraded: boolean; degradationReason?: string; staleRevision?: boolean; latestRev?: number };
-type AnnotationItem = {
-  annotationId: string; ref: string; kind: 'highlight' | 'note'; note?: string;
-  factRev?: number; teaching?: boolean;
-  quote: string; start?: number; end?: number; occurrenceIndex?: number;
-};
 type SchoolPhotoScene = 'blackboard' | 'homework_sheet' | 'syllabus_toc' | 'exam_paper';
 type SchoolPulseMeta = Readonly<{
   schoolScene?: SchoolPhotoScene; chapterId?: string; chapterTitle?: string;
@@ -186,12 +182,7 @@ function OriginalDetails({
   const [activePage, setActivePage] = useState(1);
   const [plainSelection, setPlainSelection] = useState(false);
   const [passageState, setPassageState] = useState<PassageNotice | 'hidden' | null>(null);
-  const [annotations, setAnnotations] = useState<readonly AnnotationItem[]>([]);
   const [annotationSeq, setAnnotationSeq] = useState(0);
-  const annotationAccessChanged = () => {
-    notifyAccessChange();
-    setAnnotationSeq(n => n + 1);
-  };
   const [pageImageFailed, setPageImageFailed] = useState<ReadonlySet<number>>(new Set());
   const [pageAnchorStatus, setPageAnchorStatus] = useState('');
   const readingResume = useReadingResume();
@@ -281,17 +272,6 @@ function OriginalDetails({
       () => setPassageState(null),
     );
   }, [ownRef, refParam, metadata?.id, metadata?.revision]);
-  useEffect(() => (
-    metadata?.id
-      ? abortable(
-          signal => api<{ hidden: boolean; items?: AnnotationItem[] }>(
-            `/bus/annotations?sourceId=${encodeURIComponent(metadata.id)}`, { signal },
-          ),
-          res => setAnnotations(res.hidden ? [] : (res.items ?? [])),
-          () => setAnnotations([]),
-        )
-      : undefined
-  ), [metadata?.id, metadata?.revision, annotationSeq]);
   const initialQuestionCards = metadata?.questionCards ?? [];
   useEffect(() => {
     if (!metadata && !reportedCards.current) return;
@@ -342,7 +322,6 @@ function OriginalDetails({
           }
           unavailable.current = true;
           setMetadata(null);
-          setAnnotations([]);
           setPassageState(null);
           setPlain(false);
           setError('原件暂时不可用。');
@@ -764,36 +743,9 @@ function OriginalDetails({
           />}
         </Disclosure>
       )}
-      {annotations.length > 0 && (
-        <Disclosure className="intake-details" summary={`我的批注与划重点 · ${annotations.length} 条`}>
-          <ul className="intake-annotation-list">
-            {annotations.map(item => (
-              <li key={item.annotationId}>
-                <button type="button" className="intake-annotation-jump"
-                  onClick={() => { if (fulltextRef.current) scrollToQuote(fulltextRef.current, item); }}>
-                  <span className="intake-annotation-kind">{item.kind === 'note' ? '批注' : '划重点'}</span>
-                  <span className="intake-annotation-quote">{item.quote.length > 60 ? `${item.quote.slice(0, 60)}…` : item.quote}</span>
-                </button>
-                {item.note && <p className="intake-annotation-note">{item.note}</p>}
-                {item.kind === 'note' && item.factRev !== undefined && (
-                  <button type="button" className="text-button"
-                    onClick={() => void api(`/workspace/access/records/${encodeURIComponent(item.annotationId)}`, {
-                      method: 'PUT',
-                      body: { expectedRev: item.factRev, enabled: !item.teaching },
-                    }).then(annotationAccessChanged).catch(() => undefined)}>
-                    {item.teaching ? '取消教学回响' : '允许教学回响'}
-                  </button>
-                )}
-                <button type="button" className="text-button intake-annotation-delete"
-                  onClick={() => void api('/bus/annotations', {
-                    method: 'POST',
-                    body: { ref: item.ref, sourceId: metadata.id, requestId: requestId(), annotationId: item.annotationId, delete: true },
-                  }).then(annotationAccessChanged).catch(() => undefined)}>删除</button>
-              </li>
-            ))}
-          </ul>
-        </Disclosure>
-      )}
+      <IntakeAnnotations sourceId={metadata.id} revision={metadata.revision} refresh={refresh + annotationSeq}
+        blocked={Boolean(notice)} isCurrent={() => !recheckRequested.current}
+        jump={item => { if (fulltextRef.current) scrollToQuote(fulltextRef.current, item); }} />
       {metadata.truncated && <p className="field-help">材料卡片只显示前 4000 字，完整文字和原件都在这里。</p>}
       {!notice && metadata.backgroundResearch && (
         <div className="intake-research">
