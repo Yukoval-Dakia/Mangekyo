@@ -34,10 +34,23 @@ afterEach(() => {
   localStorage.clear();
 });
 
+function mockSessionStream(readyState?: number) {
+  const stream = Object.assign(new EventTarget(), { close() {} },
+    readyState === undefined ? {} : { readyState }) as unknown as EventSource;
+  vi.spyOn(transport, 'sessionEvents').mockReturnValue(stream);
+  function emit(type: string, data: object, lastEventId = '') {
+    stream.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(data), lastEventId }));
+  }
+  const complete = (session: object) => act(async () => emit('complete', { session }));
+  const revoke = (sessionId: string, turnId: Session['currentTurnId']) => act(async () => {
+    emit('mount-permissions', { sessionId, authorizedMountIds: [], unavailableTurnIds: [turnId] });
+  });
+  return { stream, emit, complete, revoke };
+}
+
 it('MAN-406 同一末轮复核历史，撤权覆盖迟到读取，失败不恢复旧载荷', async () => {
   vi.stubGlobal('EventSource', { OPEN: 1, CLOSED: 2 });
-  const stream = Object.assign(new EventTarget(), { readyState: 1, close() {} }) as unknown as EventSource;
-  vi.spyOn(transport, 'sessionEvents').mockReturnValue(stream);
+  const { stream, revoke } = mockSessionStream(1);
   const next = { ...turn, turnId: 't2', message: '独立回复' };
   const session: Session = { id: 's', caseId: 'companion', status: 'ready', currentTurnId: 't2', turns: [turn, next],
     interactionReceipts: [{ turnId: 't1', checkId: 'probe', state: 'submitted', promptSummary: '测验', answers: ['答案'] }] };
@@ -65,9 +78,7 @@ it('MAN-406 同一末轮复核历史，撤权覆盖迟到读取，失败不恢�
     });
     expect(read).toHaveBeenCalledTimes(1);
     expect(receipt.isConnected && receipt.getAttribute('aria-expanded') === 'true').toBe(true);
-    await act(async () => { stream.dispatchEvent(new MessageEvent('mount-permissions', {
-      data: JSON.stringify({ sessionId: 's', authorizedMountIds: [], unavailableTurnIds: ['t1'] }),
-    })); });
+    await revoke('s', 't1');
     expect(rows()[0]!.textContent).not.toContain(turn.message);
     expect(rows()[1]!.textContent).toContain(next.message);
     await clickElement(view.container.querySelector('.m3-banner-actions button')!);
@@ -117,8 +128,7 @@ it('MAN-406 同一末轮复核历史，撤权覆盖迟到读取，失败不恢�
 
 it('MAN-406 仅收到当前轮失效帧时，复核返回前即关闭已打开的出处', async () => {
   vi.stubGlobal('EventSource', { OPEN: 1 });
-  const stream = Object.assign(new EventTarget(), { readyState: 1, close() {} });
-  vi.spyOn(transport, 'sessionEvents').mockReturnValue(stream as unknown as EventSource);
+  const { revoke } = mockSessionStream(1);
   const session: Session = { id: 's', currentTurnId: 't1', caseId: 'companion', status: 'ready', turns: [turn] };
   const read = Promise.withResolvers<Session>();
   vi.spyOn(transport, 'api').mockImplementation(async url => url === '/sessions/s' ? read.promise : {});
@@ -133,9 +143,7 @@ it('MAN-406 仅收到当前轮失效帧时，复核返回前即关闭已打开�
     const drawer = document.querySelector('.reference-workslot');
     expect(drawer).toBeTruthy();
     expect(view.container.textContent).toContain(turn.message);
-    await act(async () => { stream.dispatchEvent(new MessageEvent('mount-permissions', {
-      data: JSON.stringify({ sessionId: session.id, authorizedMountIds: [], unavailableTurnIds: [session.currentTurnId] }),
-    })); });
+    await revoke(session.id, session.currentTurnId);
     expect(drawer!.isConnected).toBe(false);
     expect(view.container.textContent).not.toContain(turn.message);
   } finally { await view.unmount(); read.resolve(session); }
@@ -143,8 +151,7 @@ it('MAN-406 仅收到当前轮失效帧时，复核返回前即关闭已打开�
 
 it.each([false, true])('MAN-406 停止生成期间聚焦，只在授权变化时拒绝旧响应，撤权 %s', async revoked => {
   const session: Session = { id: 's', currentTurnId: 't2', caseId: 'companion', status: 'pending', turns: [turn] };
-  const stream = Object.assign(new EventTarget(), { close() {} });
-  vi.spyOn(transport, 'sessionEvents').mockReturnValue(stream as unknown as EventSource);
+  mockSessionStream();
   const stop = Promise.withResolvers<{ cancelled: boolean; session: Session }>();
   const read = vi.fn().mockResolvedValue(session);
   vi.spyOn(transport, 'api').mockImplementation(url =>
@@ -190,22 +197,21 @@ it.each(['failed', 'unconfirmed', 'transport', 'workspace', 'model'] as const)('
 it.each(['$Q', '$$Q', '\\(Q'] as const)('MAN-377 断流和截断保留正文及未闭合尾部 %s', async tail => {
   vi.stubGlobal('EventSource', { CLOSED: 2 });
   const session: Session = { id: 'session', currentTurnId: 't2', caseId: 'companion', status: 'pending', turns: [], pendingAnswer: '原题' };
-  const stream = Object.assign(new EventTarget(), { close() {} }) as unknown as EventSource;
-  vi.spyOn(transport, 'sessionEvents').mockReturnValue(stream);
+  const { stream, emit, complete } = mockSessionStream();
   const api = vi.spyOn(transport, 'api').mockResolvedValue(session);
   const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
   const view = await mountComponent(<CompanionCorePane mode="lens" settings={settings} initial={session} active />);
   const text = '先看 $x^2$，然后 ' + tail;
   try {
     await act(async () => {
-      stream.dispatchEvent(new MessageEvent('delta', { data: JSON.stringify({ turnId: 't2', seq: 0, delta: text }) }));
+      emit('delta', { turnId: 't2', seq: 0, delta: text });
       stream.onerror!(new Event('error'));
     });
     expect(view.container.textContent).toContain('连接中断');
     await act(async () => { window.dispatchEvent(new Event('pageshow')); });
     const failed: Session = { ...session, status: 'failed', failureKind: 'length', interruptedReply: text };
     api.mockResolvedValue(failed);
-    await act(async () => { stream.dispatchEvent(new MessageEvent('complete', { data: JSON.stringify({ session: failed }) })); });
+    await complete(failed);
     expect(view.container.textContent).not.toMatch(/连接中断|工作区权限/);
     expect(view.container.textContent?.match(/长度上限/g)).toHaveLength(2);
     await vi.waitFor(() => expect(view.container.querySelectorAll('.katex')).toHaveLength(1));
@@ -229,7 +235,7 @@ it.each(['$Q', '$$Q', '\\(Q'] as const)('MAN-377 断流和截断保留正文及�
     expect(view.container.textContent).toContain(tail);
     const withdrawn = { ...failed, interruptedReply: null };
     api.mockResolvedValue(withdrawn);
-    await act(async () => { stream.dispatchEvent(new MessageEvent('complete', { data: JSON.stringify({ session: withdrawn }) })); });
+    await complete(withdrawn);
     expect(view.container.textContent).not.toContain('复制已生成');
     expect(view.container.textContent).not.toContain(tail);
   } finally { await view.unmount(); }
@@ -256,8 +262,7 @@ it.each(['page', 'lens'] as const)('%s 只有最新受限回复可推进，点�
 
 it.each(['page', 'lens'] as const)('MAN-299 %s 追问用 MKX 作答，跳过不伪造聊天消息', async mode => {
   const session: Session = { id: 'session', currentTurnId: 't2', caseId: 'companion', status: 'pending', turns: [turn] };
-  const stream = Object.assign(new EventTarget(), { close() {} });
-  vi.spyOn(transport, 'sessionEvents').mockReturnValue(stream as unknown as EventSource);
+  const { emit, complete } = mockSessionStream();
   const api = vi.spyOn(transport, 'api').mockResolvedValue(session);
   const requests = vi.spyOn(transport, 'apiFetch').mockResolvedValue(new Response('{}'));
   const post = vi.spyOn(transport, 'apiPost').mockResolvedValue({});
@@ -269,10 +274,10 @@ it.each(['page', 'lens'] as const)('MAN-299 %s 追问用 MKX 作答，跳过不�
   const view = await mountComponent(<CompanionCorePane mode={mode} settings={settings} initial={session} active />);
   try {
     await act(async () => {
-      stream.dispatchEvent(new MessageEvent('delta', { data: JSON.stringify({ turnId: 't2', seq: 0, delta: '先想一下。' }) }));
-      for (const name of ['progress', 'interaction_prompt']) stream.dispatchEvent(new MessageEvent(name, {
-        lastEventId: 't2:1', data: JSON.stringify({ session, phase: 'checking', ...(name === 'interaction_prompt' && { prompt }) }),
-      }));
+      emit('delta', { turnId: 't2', seq: 0, delta: '先想一下。' });
+      for (const name of ['progress', 'interaction_prompt']) {
+        emit(name, { session, phase: 'checking', ...(name === 'interaction_prompt' && { prompt }) }, 't2:1');
+      }
     });
     const block = view.container.querySelector('.mkx[data-capture="prompt"]');
     expect(block).toBeTruthy();
@@ -308,7 +313,7 @@ it.each(['page', 'lens'] as const)('MAN-299 %s 追问用 MKX 作答，跳过不�
     });
     expect(requests.mock.calls.some(([path]) => String(path).endsWith('/abandon'))).toBe(false);
     await act(async () => {
-      stream.dispatchEvent(new MessageEvent('delta', { data: JSON.stringify({ turnId: 't2', seq: 0, delta: '续跑结论' }) }));
+      emit('delta', { turnId: 't2', seq: 0, delta: '续跑结论' });
       await new Promise(resolve => setTimeout(resolve, 25));
     });
     const label = mode === 'page' ? '已跳过' : '已提交';
@@ -318,9 +323,7 @@ it.each(['page', 'lens'] as const)('MAN-299 %s 追问用 MKX 作答，跳过不�
       interactionReceipts: [{ turnId: 't2', checkId: prompt.checkId, state, promptSummary: prompt.fallback,
         answers: state === 'submitted' ? ['时间翻倍'] : [] }] };
     api.mockResolvedValue(ready);
-    await act(async () => {
-      stream.dispatchEvent(new MessageEvent('complete', { data: JSON.stringify({ session: ready }) }));
-    });
+    await complete(ready);
     const text = receipt()?.closest('li')?.textContent;
     expect(view.container.querySelectorAll('.mkx-interaction')).toHaveLength(1);
     expect(text).toContain('最后结论');
@@ -329,9 +332,9 @@ it.each(['page', 'lens'] as const)('MAN-299 %s 追问用 MKX 作答，跳过不�
     if (mode === 'lens') {
       const next = { ...ready, currentTurnId: 't3', status: 'pending' };
       await act(async () => {
-        for (const type of ['progress', 'interaction_prompt']) stream.dispatchEvent(new MessageEvent(type, {
-          lastEventId: 't3:1', data: JSON.stringify({ session: next, prompt: { ...prompt, checkId: 'next' } }),
-        }));
+        for (const type of ['progress', 'interaction_prompt']) {
+          emit(type, { session: next, prompt: { ...prompt, checkId: 'next' } }, 't3:1');
+        }
       });
       const draft = view.container.querySelector<HTMLInputElement>('[data-state="pending"] .mkx input')!;
       await setInputValue(draft, '新想法');
@@ -397,8 +400,7 @@ it('MAN-341 公网模型保留名称和服务商命名空间，只有模型标�
 });
 
 it('MAN-363 随堂讲师在回执晚于续讲时仍按轮次留存，切换会话后清空', async () => {
-  const stream = Object.assign(new EventTarget(), { close() {} });
-  vi.spyOn(transport, 'sessionEvents').mockReturnValue(stream as unknown as EventSource);
+  const { emit, complete } = mockSessionStream();
   const first = { turnId: 't1', checkId: 'first', promptSummary: '猜一猜', state: 'submitted',
     answers: ['已选：否、向右', '排序：读题 → 写式', '已选 1 项'] };
   const session = { id: 'first', currentTurnId: 't1', status: 'pending', turns: [], interactionReceipts: [first] };
@@ -413,7 +415,7 @@ it('MAN-363 随堂讲师在回执晚于续讲时仍按轮次留存，切换会�
       slots: [{ slotId: 's', fields: [{ path: '', kind: 'text' }] }] };
     const show = (checkId: string) => act(async () => {
       for (const type of ['progress', 'interaction_prompt']) {
-        stream.dispatchEvent(new MessageEvent(type, { data: JSON.stringify({ session, prompt: { ...prompt, checkId }, phase: 'checking' }) }));
+        emit(type, { session, prompt: { ...prompt, checkId }, phase: 'checking' });
       }
     });
     await show(first.checkId);
@@ -426,7 +428,7 @@ it('MAN-363 随堂讲师在回执晚于续讲时仍按轮次留存，切换会�
       { turnId: 't1', checkId: 'p', promptSummary: prompt.fallback, state: 'skipped', answers: [] },
     ] };
     api.mockResolvedValue(ready);
-    await act(async () => { stream.dispatchEvent(new MessageEvent('complete', { data: JSON.stringify({ session: ready }) })); });
+    await complete(ready);
     await act(async () => resolve());
     expect(view.container.querySelector('[data-state="skipped"]')?.closest('li')?.textContent).toContain(turn.message);
     await view.rerender(pane('second'));

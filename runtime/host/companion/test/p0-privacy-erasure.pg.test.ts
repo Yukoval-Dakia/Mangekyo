@@ -143,30 +143,20 @@ studioPgTest(
           created_tick: tick,
           changed_tick: tick,
         });
-        await tx.insert('fact_revs', {
-          learner_id: studioLearner,
-          fact_id: retPaperId,
-          rev: 1,
-          kind: 'value',
-          purpose: ['storage', 'teaching'],
-          sticky: false,
-          author: 'learner',
-          command_id: retPaperId,
-          tick,
-          data: JSON.stringify(paperDoc(qAllowedPresV1, 'item-pres')),
-        });
-        await tx.insert('fact_revs', {
-          learner_id: studioLearner,
-          fact_id: retPaperId,
-          rev: 2,
-          kind: 'value',
-          purpose: ['storage', 'teaching'],
-          sticky: false,
-          author: 'learner',
-          command_id: retPaperId,
-          tick,
-          data: JSON.stringify(paperDoc(qWrongRevV2, 'item-pres')),
-        });
+        for (const [rev, question] of [[1, qAllowedPresV1], [2, qWrongRevV2]] as const) {
+          await tx.insert('fact_revs', {
+            learner_id: studioLearner,
+            fact_id: retPaperId,
+            rev,
+            kind: 'value',
+            purpose: ['storage', 'teaching'],
+            sticky: false,
+            author: 'learner',
+            command_id: retPaperId,
+            tick,
+            data: JSON.stringify(paperDoc(question, 'item-pres')),
+          });
+        }
         const displayed = (key: string, paperId: FactId, item: string, purpose: string[]) =>
           seedStudioFact(
             tx,
@@ -337,37 +327,21 @@ studioPgTest(
       expect(exposed.has(qTombstonedPaper)).toBe(false);
 
       // Verify 3: link-before-create (HNSW 512d + fallback 32d)
-      const hnswSaveOnly = await evaluateLinkBeforeCreate(tx, {
-        text: 'SECRET_SAVE_ONLY_PLAYBOOK_STEP',
-        factTypes: ['learner.playbook'],
-        incomingTier: 'deductive',
-        embedding: { model: 'stem-512', vector: vecSaveOnly512 },
-      });
-      expect(hnswSaveOnly.decision).toBe('create');
-
-      const hnswTeaching = await evaluateLinkBeforeCreate(tx, {
-        text: '逐层标出外层与内层函数求导',
-        factTypes: ['learner.playbook'],
-        incomingTier: 'deductive',
-        embedding: { model: 'stem-512', vector: vecTeaching512 },
-      });
-      expect(hnswTeaching).toMatchObject({ decision: 'merge', targetId: teachingPlaybookId });
-
-      const fallbackSaveOnly = await evaluateLinkBeforeCreate(tx, {
-        text: 'SECRET_SAVE_ONLY_PLAYBOOK_STEP',
-        factTypes: ['learner.playbook'],
-        incomingTier: 'deductive',
-        embedding: { model: 'fallback-32', vector: vecSaveOnly32 },
-      });
-      expect(fallbackSaveOnly.decision).toBe('create');
-
-      const fallbackTeaching = await evaluateLinkBeforeCreate(tx, {
-        text: '逐层标出外层与内层函数求导',
-        factTypes: ['learner.playbook'],
-        incomingTier: 'deductive',
-        embedding: { model: 'fallback-32', vector: vecTeaching32 },
-      });
-      expect(fallbackTeaching).toMatchObject({ decision: 'merge', targetId: teachingPlaybookId });
+      for (const [model, privateVector, teachingVector] of [
+        ['stem-512', vecSaveOnly512, vecTeaching512],
+        ['fallback-32', vecSaveOnly32, vecTeaching32],
+      ] as const) {
+        const evaluate = (text: string, vector: number[]) => evaluateLinkBeforeCreate(tx, {
+          text,
+          factTypes: ['learner.playbook'],
+          incomingTier: 'deductive',
+          embedding: { model, vector },
+        });
+        const saveOnly = await evaluate('SECRET_SAVE_ONLY_PLAYBOOK_STEP', privateVector);
+        expect(saveOnly.decision).toBe('create');
+        const teaching = await evaluate('逐层标出外层与内层函数求导', teachingVector);
+        expect(teaching).toMatchObject({ decision: 'merge', targetId: teachingPlaybookId });
+      }
 
       // Verify 4: dialectic(depth='deep') + getReasoningChain with authorization guard
       const maySend = externalSourceRecipient('recipient-p0-test', fact => fact.ref.id !== restrictedExternalId);
@@ -473,79 +447,43 @@ studioPgTest(
       await db.tx({ learner: studioLearner }, async tx => {
         await lockLearner(tx, studioLearner);
         await tx.withLearnerWrite(async tick => {
-          await seedStudioFact(
-            tx,
-            tick,
+          const seedTeaching = (id: FactId, type: string, data: object) =>
+            seedStudioFact(tx, tick, id, type, data, ['storage', 'teaching']);
+          const turn = (sessionId: FactId, answer: string) => ({
+            sessionId,
+            caseId: 'companion',
+            parentId: null,
+            answer,
+            model: 'test-model',
+            baseUrl: 'http://127.0.0.1:1/v1',
+          });
+          await seedTeaching(materialId, 'activity.textMaterial', {
+            title: '待擦除原件', text: 'SECRET_ORIGINAL_TEXT', source: 'intake',
+          });
+          await seedTeaching(intakeDocId, 'activity.intakeDocument', {
             materialId,
-            'activity.textMaterial',
-            { title: '待擦除原件', text: 'SECRET_ORIGINAL_TEXT', source: 'intake' },
-            ['storage', 'teaching'],
-          );
-          await seedStudioFact(
-            tx,
-            tick,
-            intakeDocId,
-            'activity.intakeDocument',
-            {
-              materialId,
-              title: '待擦除原件',
-              original: { name: 'secret.txt', mediaType: 'text/plain', size: 20, sha256: 'b'.repeat(64) },
-              extraction: {
-                status: 'ok',
-                method: 'utf8',
-                text: 'SECRET_ORIGINAL_TEXT',
-                error: null,
-                warnings: [],
-                pages: null,
-                truncated: false,
-                characterCount: 20,
-              },
+            title: '待擦除原件',
+            original: { name: 'secret.txt', mediaType: 'text/plain', size: 20, sha256: 'b'.repeat(64) },
+            extraction: {
+              status: 'ok',
+              method: 'utf8',
+              text: 'SECRET_ORIGINAL_TEXT',
+              error: null,
+              warnings: [],
+              pages: null,
+              truncated: false,
+              characterCount: 20,
             },
-            ['storage', 'teaching'],
-          );
-          await seedStudioFact(
-            tx,
-            tick,
-            turnId,
-            'activity.studyTurn',
-            {
-              sessionId: turnId,
-              caseId: 'companion',
-              parentId: null,
-              answer: '请分析这份待擦除原件',
-              attachment: { id: materialId, title: '待擦除原件', text: 'SECRET_ORIGINAL_TEXT', mode: 'ask' },
-              model: 'test-model',
-              baseUrl: 'http://127.0.0.1:1/v1',
-            },
-            ['storage', 'teaching'],
-          );
-          await seedStudioFact(
-            tx,
-            tick,
-            contentCalcId,
-            'content.calcArtifact',
-            { kind: 'calc_artifact', turnId, handle: '@calc_legacy', name: 'legacy.json', content: 'SECRET_CONTENT_CALC_PAYLOAD' },
-            ['storage', 'teaching'],
-          );
-          await seedStudioFact(tx, tick, controlMaterialId, 'activity.textMaterial', { title: '保留对照原件', text: 'CONTROL_KEEP_TEXT' }, [
-            'storage',
-            'teaching',
-          ]);
-          await seedStudioFact(
-            tx,
-            tick,
-            controlTurnId,
-            'activity.studyTurn',
-            {
-              sessionId: controlTurnId,
-              caseId: 'companion',
-              parentId: null,
-              answer: '对照回合',
-              model: 'test-model',
-              baseUrl: 'http://127.0.0.1:1/v1',
-            },
-            ['storage', 'teaching'],
-          );
+          });
+          await seedTeaching(turnId, 'activity.studyTurn', {
+            ...turn(turnId, '请分析这份待擦除原件'),
+            attachment: { id: materialId, title: '待擦除原件', text: 'SECRET_ORIGINAL_TEXT', mode: 'ask' },
+          });
+          await seedTeaching(contentCalcId, 'content.calcArtifact', {
+            kind: 'calc_artifact', turnId, handle: '@calc_legacy', name: 'legacy.json', content: 'SECRET_CONTENT_CALC_PAYLOAD',
+          });
+          await seedTeaching(controlMaterialId, 'activity.textMaterial', { title: '保留对照原件', text: 'CONTROL_KEEP_TEXT' });
+          await seedTeaching(controlTurnId, 'activity.studyTurn', turn(controlTurnId, '对照回合'));
           // Legacy bus-passage-annotation effect under shared owner
           await recordCompletedEffect(tx, tick, {
             ownerKind: 'session',
@@ -600,40 +538,31 @@ studioPgTest(
         accessEpoch: '0' as Tick,
       });
       let targetEndpointCalls = 0;
-      const runTargetEndpoint = () =>
+      const runEndpoint = (id: FactId, requestId: string, generate: () => Promise<{ generated: string }>) =>
         runConfirmedEndpointEffect(
           db,
           {
             scope: 'iqdb-author',
-            requestId: 'p0-ep-erase-1',
+            requestId,
             input: { mode: 'concept_gap', provider: 'test-model' },
-            facts: new Map([[materialId, snapFor(materialId)]]),
+            facts: new Map([[id, snapFor(id)]]),
             maySend: externalSourceRecipient('p0-ep-recipient'),
             purpose: 'teaching',
             missing: () => new Error('missing'),
           },
-          async () => {
-            targetEndpointCalls += 1;
-            return { generated: 'SECRET_ENDPOINT_PAYLOAD' };
-          },
+          generate,
         );
+      const runTargetEndpoint = () => runEndpoint(materialId, 'p0-ep-erase-1', async () => {
+        targetEndpointCalls += 1;
+        return { generated: 'SECRET_ENDPOINT_PAYLOAD' };
+      });
       expect(await runTargetEndpoint()).toEqual({ generated: 'SECRET_ENDPOINT_PAYLOAD' });
       expect(await runTargetEndpoint()).toEqual({ generated: 'SECRET_ENDPOINT_PAYLOAD' });
       expect(targetEndpointCalls).toBe(1);
 
-      const controlEndpoint = await runConfirmedEndpointEffect(
-        db,
-        {
-          scope: 'iqdb-author',
-          requestId: 'p0-ep-keep-1',
-          input: { mode: 'concept_gap', provider: 'test-model' },
-          facts: new Map([[controlMaterialId, snapFor(controlMaterialId)]]),
-          maySend: externalSourceRecipient('p0-ep-recipient'),
-          purpose: 'teaching',
-          missing: () => new Error('missing'),
-        },
-        async () => ({ generated: 'CONTROL_ENDPOINT_PAYLOAD' }),
-      );
+      const controlEndpoint = await runEndpoint(controlMaterialId, 'p0-ep-keep-1', async () => ({
+        generated: 'CONTROL_ENDPOINT_PAYLOAD',
+      }));
       expect(controlEndpoint).toEqual({ generated: 'CONTROL_ENDPOINT_PAYLOAD' });
 
       // 5. Permanently erase the target material via openIntakeLifecycle (real eraseOriginal + teachingErasure + purgeTtsCache)
