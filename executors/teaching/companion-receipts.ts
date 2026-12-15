@@ -1,4 +1,5 @@
 import { CODE_SPAN_SPLIT_PATTERN, INLINE_CITE_ID_PATTERN } from '@mangekyo/presentation-runtime/inline-citations';
+import { outsideCode } from '@mangekyo/presentation-runtime/mkx';
 
 type Receipts = { draft: boolean; memory: boolean };
 
@@ -75,7 +76,8 @@ function checkPracticeSentence(sentence: string) {
     }
     const continuation = corrected && /^(?:并|还|又)?(?:加[进入]|放[进入]|安排|添加|排入)/u.test(text) && practiceObject.test(text);
     if (continuation || claimsPracticeDelivery(text, dated || Boolean(timeIntro))) {
-      if (!corrected) output += part.slice(0, part.length - part.trimStart().length) + '这次课堂对话没有安排后续练习。';
+      const start = timeIntro || part;
+      if (!corrected) output += start.slice(0, start.length - start.trimStart().length) + '这次课堂对话没有安排后续练习。';
       corrected = true;
     } else {
       output += timeIntro + part;
@@ -86,11 +88,21 @@ function checkPracticeSentence(sentence: string) {
   return output + timeIntro;
 }
 
-// Only release complete sentences to the append-only stream.
+// Recognize code before splitting sentences. In an append-only stream even an
+// unfinished example can contain punctuation that looks like the end of a claim.
 export function checkClassroomPractice(message: string, partial = false) {
-  const sentences = message.split(/(?<=[。！？!?])/u);
-  if (partial) sentences.pop();
-  return sentences.map(checkPracticeSentence).join('');
+  const checked = outsideCode(message, (prose, last) => {
+    const sentences = prose.split(/(?<=[。！？!?])/u);
+    if (partial && last) sentences.pop();
+    return sentences.map(sentence => {
+      // Preserve the line break and indentation before a following fence.
+      const body = sentence.trimEnd();
+      return checkPracticeSentence(body) + sentence.slice(body.length);
+    }).join('');
+  });
+  // The provider's final reply is trimmed. Keep trailing whitespace pending
+  // until the next chunk confirms it is internal to the example.
+  return partial ? checked.trimEnd() : checked;
 }
 
 const prefixes = new Set([...labels.keys()].flatMap(label => Array.from(label, (_, i) => label.slice(0, i + 1))));

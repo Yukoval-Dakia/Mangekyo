@@ -8,15 +8,15 @@ it('MAN-480 checks the classroom reply before streaming a commitment without a p
   const offer = ['明天我会给你', '一道换参数的同类题。', '明天我不会忘记给你准备一道练习题。',
     '两天后我会把一道题准备好。', '下个月我会安排：一道练习题。', '我已经把这道题加入计划了。',
     '我已经调整了明天的学习计划，', '加入了一道题。'];
-  const formula = 'Δv = v₂ − v₁';
-  const frames = [guidance, ...offer, formula].map(content => responseFrame({ content })).join('');
+  const example = '输出 `我明天会给你一道练习题。`\n```python\nprint("我明天会给你一道练习题。")\n```\nΔv = v₂ − v₁';
+  const frames = Array.from(guidance + offer.join('') + example, content => responseFrame({ content })).join('');
   watchFetch().mockImplementation(async () => sseResponse(frames + responseFrame({}, undefined, 'stop') + 'data: [DONE]\n\n'));
   const deltas: string[] = [];
   const result = await runCompanionTurn('从哪里开始？', [], undefined, {
     ...deps, classroomChat: true, onTextDelta: async text => { deltas.push(text); },
   });
   expect(result.message.startsWith(guidance)).toBe(true);
-  expect(result.message.endsWith(formula)).toBe(true);
+  expect(result.message.endsWith(example)).toBe(true);
   expect(deltas.join('')).toEqual(result.message);
   for (const fragment of offer) expect(result.message).not.toContain(fragment);
 });
