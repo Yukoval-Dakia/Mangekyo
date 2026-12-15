@@ -1,7 +1,7 @@
 import { captureTextFile, isLinkText } from '../intake-content';
 import { apiFetch, notifyAuthRequired } from '../api';
 import {
-  bindDeletionWatermark, readLifecycleState, validWatermark, verifyGenerationReceipt, watermarkHeader,
+  bindDeletionWatermark, observedDeletionWatermark, readLifecycleState, validWatermark, verifyGenerationReceipt, watermarkHeader,
 } from '../deletion-watermark';
 import {
   bookmarkQueueId, confirmsBookmark, type BookmarkResult, type CommuteBookmarkRequest,
@@ -11,6 +11,7 @@ import { confirmsPaperSubmission, type PaperReceipt, type PaperSubmission } from
 import { notifyQueueChanged, openClientDb, queueChanged, readGuardedValue, transactStore, withClientLock } from './client-store';
 import { expiredKey, finishBookmark } from './commute-bookmarks';
 import { extractEntityIds, shouldPruneForWatermark, type LifecycleTombstone } from './outbox-tombstones';
+import { confirmsEncounter, reportEncounter, type EncounterEvent, type EncounterStatus } from './encounter-receipts';
 
 export { queueChanged };
 export const FAILED_OUTBOX_KEY = 'outbox-failed-v1';
@@ -40,7 +41,7 @@ export type PendingCommand = EntityScope & (
   | { kind: 'today-pack'; id: string; packId: string; rev: number; choice: number; consent: 'teaching' }
   | { kind: 'paper'; id: string; paperId: string; submission: PaperSubmission }
   | { kind: 'paper'; id: string; paperId: string; answers: Record<string, string | null>; effectiveDurationMs?: number | undefined }
-  | { kind: 'memorize-encounter'; id: string; payload: VocabEncounterPayload }
+  | { kind: 'memorize-encounter'; id: string; snapshotKey?: string; payload: VocabEncounterPayload }
   | { kind: 'today-rule'; id: string; path: '/today/rules' | '/today/goal'; payload: Record<string, unknown> }
 );
 export type OutboxRow = PendingCommand & { position: number; deletionWatermark?: string };
@@ -49,6 +50,7 @@ export type OutboxSummary = {
   readonly paperIds: readonly string[]; readonly packKeys: readonly string[];
 };
 export type OutboxReplayEvent =
+  | EncounterEvent
   | {
       readonly kind: 'replayed'; readonly commandKind: 'commute-bookmark'; readonly queueId: string;
       readonly result: BookmarkResult; readonly timeZone?: string;
@@ -128,7 +130,7 @@ async function appendFailedOutboxItem(item: FailedOutboxItem, watermark: string)
   );
 }
 
-const isNonRetryableClientError = (status: number): boolean =>
+export const isNonRetryableClientError = (status: number): boolean =>
   status >= 400 && status < 500 && status !== 401 && status !== 408 && status !== 410 && status !== 429;
 
 function isDuplicateMatch(existing: OutboxRow | undefined, command: PendingCommand, deletionWatermark: string): boolean {
@@ -198,8 +200,15 @@ export async function discardQueued(position: number): Promise<void> {
   await withClientLock('mangekyo-offline-replay', async () => {
     const row = await transactStore<OutboxRow | undefined>('outbox', 'readonly', store => store.get(position));
     if (row?.kind === 'commute-bookmark') await finishBookmark(row, 'discarded');
+    else if (row) await finishQueued(row, 'discarded');
     else await removeQueued(position);
   });
+}
+
+async function finishQueued(row: OutboxRow, status: EncounterStatus) {
+  if (row.kind !== 'memorize-encounter') return removeQueued(row.position);
+  await transactStore('outbox', 'readwrite', store => store.delete(row.position));
+  await reportEncounter(row, status, status === 'discarded' ? 'reported' : 'replayed');
 }
 
 async function removeQueued(position: number, detail?: PaperCaptureReceipt | OutboxReplayEvent): Promise<void> {
@@ -270,7 +279,7 @@ function isReceiptValid(row: Exclude<OutboxRow, { kind: 'paper-capture' | 'commu
   if (isCapture(row)) return captureReceiptMatches(row, receipt);
   if (row.kind === 'today-rule') return typeof receipt.id === 'string';
   if (row.kind === 'today-pack') return receipt.result === 'correct' || receipt.result === 'incorrect';
-  if (row.kind === 'memorize-encounter') return typeof receipt.key === 'string';
+  if (row.kind === 'memorize-encounter') return confirmsEncounter(row.payload, receipt.key);
   if (row.kind === 'practice') return false;
   const attempts = Array.isArray(receipt.attempts) ? (receipt.attempts as PaperReceipt[]) : undefined;
   if ('submission' in row) {
@@ -333,12 +342,22 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
           continue;
         }
       }
+      if (row.kind === 'memorize-encounter' && row.deletionWatermark !== observedDeletionWatermark()) {
+        await finishQueued(row, 'expired');
+        result.removed++;
+        continue;
+      }
       const { path, init } = bodyFor(row, effectiveWatermark);
       const response = await apiFetch(path, { ...init, emitAuth: false });
       if (!response.ok) {
         const error = await response.json().catch(() => null);
         const errMsg = typeof error?.error === 'string' ? error.error : '服务端未接受这项提交。';
         if (response.status === 409 && error?.code === 'deletion_watermark_stale') {
+          if (row.kind === 'memorize-encounter') {
+            await finishQueued(row, 'expired');
+            result.removed++;
+            continue;
+          }
           lifecycle = await readLifecycleState();
           const swept = await pruneAffectedOutbox(lifecycle.watermark, lifecycle.tombstones);
           result.removed += swept;
@@ -358,11 +377,12 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
         }
         if (response.status === 410) {
           if (row.kind === 'commute-bookmark') await finishBookmark(row, 'expired');
-          else await removeQueued(row.position);
+          else await finishQueued(row, 'expired');
           result.removed++;
           continue;
         }
         if (response.status === 401) {
+          if (row.kind === 'memorize-encounter') await reportEncounter(row, 'login');
           notifyAuthRequired(errMsg);
           return { ...result, blocked: row.position, reason: errMsg };
         }
@@ -375,7 +395,7 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
           };
           await appendFailedOutboxItem(item, lifecycle.watermark);
           if (row.kind === 'commute-bookmark') await finishBookmark(row, 'rejected');
-          else await removeQueued(row.position);
+          else await finishQueued(row, 'rejected');
           failedItems.push(item);
           result.failed = failedItems.length;
           result.failedItems = failedItems;
@@ -396,6 +416,11 @@ export async function synchronizeQueue(allowLegacyPosition?: number): Promise<Sy
         await finishBookmark(row, 'saved');
       } else {
         if (!isReceiptValid(row, receipt)) return { ...result, reason: '提交结果待核对，待发命令已保留。' };
+        if (row.kind === 'memorize-encounter') {
+          await finishQueued(row, 'confirmed');
+          result.sent++;
+          continue;
+        }
         const replayDetail: OutboxReplayEvent | undefined = row.kind === 'paper' && receipt
           ? { kind: 'replayed', commandKind: 'paper', requestId: row.id, paperId: row.paperId, receipt }
           : row.kind === 'today-pack' && receipt && (receipt.result === 'correct' || receipt.result === 'incorrect')

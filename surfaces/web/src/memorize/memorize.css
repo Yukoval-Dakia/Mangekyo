@@ -33,6 +33,11 @@
     background: var(--surface); }
   .recite-foot .primary-button, .backtrace-return { display: block; width: 100%; max-width: 360px; margin: 0 auto; min-height: 48px; }
   .recite-done { max-width: 680px; margin: 15vh auto; padding: 20px; text-align: center; }
+  .recite-reports {
+    display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 12px;
+    font-size: var(--type-body-sm); font-variant-numeric: tabular-nums;
+  }
+  .recite-reports span { white-space: nowrap; }
   .recite-done h2 { color: var(--primary); }
   .backtrace-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
     color: var(--on-surface-variant); font-size: var(--type-body-sm); margin: 8px 0; }

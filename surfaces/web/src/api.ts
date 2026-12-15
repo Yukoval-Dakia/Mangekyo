@@ -311,6 +311,9 @@ export async function apiJson<T>(path: string, options: ApiRequestOptions = {}):
     watermark = bindDeletionWatermark(body.requestId);
     if ('deletionWatermark' in body && body.deletionWatermark !== watermark) throw new Error('删除记录有更新，请核对后再提交。');
     const current = await synchronizeDeletion();
+    if (path === '/memorize/encounter' && current !== watermark) {
+      throw new ApiError(409, undefined, 'deletion_watermark_stale');
+    }
     if (bookmark && current !== watermark) throw new Error('这期串讲已失效，请重新打开。');
   }
   const response = await apiFetch(`/api${path}`, {
