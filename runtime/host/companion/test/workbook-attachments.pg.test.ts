@@ -23,6 +23,7 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
   let db: Parameters<typeof openWorkbook>[0], origin: string, config: ReturnType<typeof openStudioTestConfig>;
   let research: ReturnType<typeof openResearch>, assessment: ReturnType<typeof openWorkbookAssessment>;
   let api: ReturnType<typeof studioJsonApi<Record<string, unknown>>>;
+  let earned = 5;
   const seenResearch: { attachments?: WorkbookAttachmentEvidence[] }[] = [], seenGrading: (readonly WorkbookAttachmentEvidence[] | undefined)[] = [];
   const releaseRef = { id: factId(stableId('workbook-paper', 'paper-attach-001')), rev: 1 as Revision };
   const paperDraft = { requestId: 'paper-attach-001', title: '单题拍照综合卷', questions: [{ kind: 'numeric' as const, prompt: '求 6 × 7', answer: 42, tolerance: 0 }, { kind: 'rubric' as const, prompt: '写推导', rubric: '写出关键步' }] };
@@ -54,7 +55,7 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
       resolveAssessmentRoute: async routeId => routeId === 'vision-route-v1' ? { id: routeId, reserve: async () => true, score: async input => {
         expect(input).toMatchObject(constraints);
         seenGrading.push(input.attachments);
-        return { state: 'scored', earned: 5, feedback: '手写推导完整。', quote: '关键步骤正确', reportedModel: 'vision-v1' };
+        return { state: 'scored', earned, feedback: '手写推导已评。', quote: '关键步骤正确', reportedModel: 'vision-v1' };
       } } : null,
     });
     const studio = await startStudioHttp(db, { workbook: openWorkbook(db, activity, { capture, assessment, onResearchFactsChanged: research.workbookChanged }), intake: openIntake(db, capture, content), research });
@@ -142,6 +143,21 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
     const wsId = ((await api('GET', `/api/papers/${paperId}/attempts/${attempt.id}/research`)).body.worksheet as { id: string }).id;
     expect((await api('GET', `/api/papers/${paperId}/attempts/${attempt.id}/research/${wsId}/source`)).body.attachments).toEqual([{ originalId: png.originalId, rev: 1, url: png.url, mimeType: 'image/png' }]);
 
+    const correctPhoto = (id: string, deletionWatermark = '0') => api('POST', `/api/papers/${paperId}/attempts/${id}/corrections`, {
+      itemId: 'q2', attemptRev: 1, requestId: 'photo-correction', note: '重写推导', deletionWatermark,
+    });
+    expect(await readAttempt()).toMatchObject({ correctionItemIds: ['q1'] });
+    expect((await correctPhoto(attempt.id)).status).toBe(403);
+    earned = 3;
+    const photo = await api('POST', `/api/papers/${paperId}/attempts`, {
+      requestId: 'only-photo-02', answers: {}, assessmentConsent: 'send-question-answer-rubric',
+      questionAttachments: { q2: [{ originalId: webp.originalId, rev: 1 }] },
+    });
+    const only = (photo.body.attempts as { id: string; requestId: string }[]).find(a => a.requestId === 'only-photo-02')!;
+    await drainWork();
+    expect((await api('GET', `/api/papers/${paperId}`)).body.attempts).toContainEqual(expect.objectContaining({ id: only.id, correctionItemIds: ['q2'] }));
+    expect((await correctPhoto(only.id)).status).toBe(200);
+
     await db.query('UPDATE facts SET access_epoch = access_epoch + 1, purpose = ARRAY[]::text[] WHERE learner_id=$1 AND id=$2', [studioLearner, jpeg.originalId]);
     expect((await fetch(origin + jpeg.url)).status).toBe(404);
     const revoked = await readAttempt();
@@ -162,6 +178,7 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
     await drainWork();
     expect(seenResearch.slice(1).every(i => !i.attachments?.length)).toBe(true);
     const watermark = (await api('GET', '/api/lifecycle')).body.watermark as string;
+    expect((await correctPhoto(only.id, watermark)).status).toBe(403);
     expect((await api('POST', `/api/papers/${paperId}/attempts`, { requestId: 'attempt-erased-1', deletionWatermark: watermark, answers: { q1: '42' }, questionAttachments: { q1: [{ originalId: png.originalId, rev: 1 }] } })).status).toBe(410);
   });
 });
