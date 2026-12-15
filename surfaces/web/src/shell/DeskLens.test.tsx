@@ -173,18 +173,20 @@ it('MAN-399 窄屏首次探索绑定单轮引用，换题和普通引用隔离�
   const api = vi.spyOn(transport, 'api').mockResolvedValue({});
   vi.spyOn(window, 'matchMedia').mockReturnValue(Object.assign(new EventTarget(), { matches: false }) as MediaQueryList);
   transport.remember('draft:drawer:new', 'draft');
-  exploreCuriosity('alpha', 'source');
+  exploreCuriosity({ topic: 'alpha' }, 'source');
   const props = lensProps();
   const view = await mountComponent(<UnifiedDeskLens {...props} slot="companion" />);
   try {
     const form = () => document.querySelector<HTMLFormElement>('.companion-drawer-composer')!;
     const quote = () => form().querySelector('.companion-quote-chip')?.textContent;
     expect(quote()).toContain('alpha');
+    expect(quote()).toContain('source');
     expect(form().dataset.purposeMode).toBe('turn_only');
     expect(form().querySelector('textarea')!.value).toBe('');
     await setInputValue(form().querySelector('textarea')!, 'private');
-    await act(() => exploreCuriosity('beta', 'source'));
+    await act(() => exploreCuriosity({ topic: 'beta' }));
     expect(quote()).toContain('beta');
+    expect(quote()).not.toContain('source');
     expect(quote()).not.toContain('alpha');
     await view.rerender(<UnifiedDeskLens {...props} slot="companion" pendingCitation={{ seq: 1, title: 'ref', text: 'gamma' }} />);
     expect(quote()).toContain('gamma');
