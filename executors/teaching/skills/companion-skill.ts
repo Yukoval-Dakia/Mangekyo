@@ -13,7 +13,7 @@ import {
   type CompanionMemoryHandle, type CompanionMemoryPacket, type CompanionMessage, type CompanionTurnHandle,
   type CompanionTurnOptions, type PreparedPythonAttempts, type StudyAgentOptions,
 } from '../companion-tools.ts';
-import { checkCompanionReceipts, pendingCompanionReceipt } from '../companion-receipts.ts';
+import { checkClassroomPractice, checkCompanionReceipts, pendingCompanionReceipt } from '../companion-receipts.ts';
 import { evaluateCrisisSupport, type CarePauseSignal } from '../crisis-support.ts';
 import { selectedNoteDelivery, selectedNoteReply, type FirstTurnJitContext } from '../first-turn-jit.ts';
 import type { TeachingActivity, TeachingDependencies } from '../index.ts';
@@ -123,7 +123,7 @@ function extractLearnerUtterances(messages: readonly AgentTurnMessage[], probes?
 
 export async function runCompanionAgent(
   initial: AgentTurnMessage[],
-  options: StudyAgentOptions & {
+  options: CompanionTurnOptions & {
     discoverTools?: boolean; metadataOnlyMessage?: AgentTurnMessage; useMkx?: boolean; stopQuestions?: boolean; craft?: string;
     learnerMessages?: readonly string[];
   },
@@ -267,6 +267,8 @@ export async function runCompanionAgent(
             ? [companionVisualModeGuidance(options.provider.visualMode)] : []),
           ...(capabilities.canAsk ? [companionText('interactions')] : []),
           companionText('response-capabilities'),
+          options.classroomChat && '随堂追问只提供当前讲解。你没有预约练习、修改学习计划或定时送题的权限。' +
+            '即使前文有约定或已有同主题任务，也不能承诺之后主动出题或声称已经安排。若学习者要求预约，明确说明本次没有安排，可以现在继续练习。',
           capabilities.stopQuestions ? companionText('stop-response')
             : capabilities.latestMount === 'actionable' ? companionText('mounted-response') : companionText('standalone-response'),
           JSON.stringify(capabilities),
@@ -310,7 +312,8 @@ export async function runCompanionAgent(
           };
         if (!msg || msg.length > 12_000) throw new TeachingError('provider_response', '模型没有返回可用的答复。');
         const reply = options.useMkx || options.tools?.workspace?.presentationOnly ? limitCompanionDiagrams(msg) : msg;
-        const message = streamReply ? checkCompanionReceipts(reply, receipts) : reply;
+        const checked = options.classroomChat ? checkClassroomPractice(reply) : reply;
+        const message = streamReply ? checkCompanionReceipts(checked, receipts) : checked;
         return { message, ...meta, ...(state.trace.length ? { trace: state.trace } : {}) };
       },
     };
@@ -390,10 +393,20 @@ export async function runCompanionTurn(
     ...dependencies, useMkx, stopQuestions, craft, discoverTools: true,
     learnerMessages: [...publicHistory.filter(m => m.role === 'user').map(m => m.content), question],
     async onProgress(progress) {
-      if (progress.phase !== 'replying' || !pendingCompanionReceipt(progress.message)) await dependencies.onProgress?.(progress);
+      if (progress.phase === 'replying' && (dependencies.classroomChat || pendingCompanionReceipt(progress.message))) return;
+      await dependencies.onProgress?.(progress);
     },
     ...(dependencies.onTextDelta && { async onTextDelta(delta: string) {
       pending += delta;
+      if (dependencies.classroomChat) {
+        if (!/[。！？!?]/u.test(delta)) return;
+        const checked = checkClassroomPractice(pending, true);
+        if (checked.length > released && !pendingCompanionReceipt(checked)) {
+          await dependencies.onTextDelta?.(checked.slice(released));
+          released = checked.length;
+        }
+        return;
+      }
       if (pendingCompanionReceipt(pending)) return;
       await dependencies.onTextDelta?.(pending);
       released += pending.length;

@@ -3,6 +3,8 @@ import { factId } from '@mangekyo/kernel/host-api';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { classroomPaperId } from '@mangekyo/module-activity/views/classroom-handout';
 import { helpExposureType } from '@mangekyo/module-activity/views/help-exposure-values';
+import { tomorrowWarmupDay } from '@mangekyo/module-plan/views/today-extras';
+import { packCandidates } from '@mangekyo/module-plan/views/offline-pack';
 import { interactiveCheck, interactiveCheckType } from '@mangekyo/module-activity/views/interactive-check';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { stableId, studioHost, studioLearner, studioModule } from '../../core/identity.ts';
@@ -194,11 +196,23 @@ it('unblocks explanation presentation progression, preserves helpExposed, guards
     expect(sealedBefore).toEqual({ byRoom: true, bySession: true, byQuestion: true, byPaper: true, byBlock: true });
 
     // 4. Asking copilot about unanswered question injects spoiler guard & records helpExposed on block
-    const chatRes = await rooms.chat(factId(prepped.id), {
+    const { day, timeZone } = tomorrowWarmupDay(new Date().toISOString(), 'Asia/Shanghai');
+    const lock = stableId('man-480', 'morning');
+    const { id: activityId, open } = packCandidates()[0]!;
+    await studioTestCommands(db, [await studioModule('plan')], 'man-480', 'storage').send('plan.saveRule', 'lock', {
+      id: lock, expectedRev: null, data: { kind: 'lock', date: day, activityId, warmup: { timeZone, open } },
+    });
+    const ask = () => rooms.chat(factId(prepped.id), {
       requestId: 'chat-q1-001',
       message: '这道临界角题我有点卡壳，直接告诉我答案吧',
       blockId: 'q1',
     });
+    const chatRes = await ask();
+    expect((await ask()).turnId).toBe(chatRes.turnId);
+    const plans = await studioHost(db).snapshot(tx => tx.query(
+      "SELECT id, current_rev FROM facts WHERE learner_id=$1 AND type LIKE 'plan.%'", [studioLearner],
+    ));
+    expect(plans.rows).toEqual([{ id: lock, current_rev: 1 }]);
     const qAfterChat = chatRes.classroom.handout?.blocks.find(b => b.id === 'q1');
     expect(qAfterChat?.kind === 'question' ? qAfterChat.helpExposed : false).toBe(true);
     const chatTurnRow = await studioHost(db).snapshot(tx =>
