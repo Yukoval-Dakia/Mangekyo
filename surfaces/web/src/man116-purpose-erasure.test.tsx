@@ -47,6 +47,7 @@ function Route({ rev }: { rev: number }) {
   return rev < 0 ? null : <ClassroomStart preparations={preparations} settings={settings} search={search} submission={submission} />;
 }
 const start = (rev = 0) => <Route rev={rev} />;
+const input = () => document.querySelector<HTMLTextAreaElement>('.classroom-modal-input')!;
 const click = (selector: string) => clickElement(document.querySelector(selector)!);
 
 it('MAN-425 没有推荐排队时跟踪同名两课，断流回读、逆序完成只更新所属课堂', async () => {
@@ -72,9 +73,10 @@ it('MAN-425 没有推荐排队时跟踪同名两课，断流回读、逆序完�
   const prepare = () => click('.classroom-modal-foot button[type=button]');
   const link = () => document.querySelector('.classroom-modal-form .classroom-prep-receipt a')?.getAttribute('href');
   try {
-    await setInputValue(document.querySelector<HTMLTextAreaElement>('.classroom-modal-input')!, 'alpha');
+    await setInputValue(input(), 'alpha');
     await prepare();
     expect(document.querySelector('.classroom-prep-receipt button:not(:disabled)')).not.toBeNull();
+    await click('.classroom-prep-receipt button');
     await click('.classroom-modal-presets [role=radiogroup]:last-child button:last-child');
     expect(document.querySelector('.classroom-modal-form .classroom-prep-receipt')).toBeNull();
     await prepare();
@@ -83,6 +85,8 @@ it('MAN-425 没有推荐排队时跟踪同名两课，断流回读、逆序完�
     expect(link()).toBe('/classroom/' + rooms[1]!.id);
     expect(fetchLog.filter(r => r.url.endsWith('/classrooms?status=active'))).toHaveLength(2);
     await view.rerender(<></>);
+    await view.rerender(start());
+    await click('.classroom-prep-receipt button:not(:disabled)');
     await view.rerender(start(1));
     expect(document.querySelector('.classroom-modal-foot button:not(:disabled)')).toBeNull();
     await view.rerender(start(2));
@@ -110,7 +114,6 @@ it('MAN-423 换版、解除与返回只允许重试当前选择的未确认请�
     return json(url.endsWith('/review') ? [] : { items: [], templates: [] });
   };
   const view = await mountComponent(start(1));
-  const input = () => document.querySelector<HTMLTextAreaElement>('.classroom-modal-input')!;
   const submit = () => act(async () => { input().form!.requestSubmit(); });
   try {
     await setInputValue(input(), 'alpha');

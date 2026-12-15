@@ -4,15 +4,16 @@ import {
 } from './api';
 import { handoutReady, prepClassroom, rejected, ROOM_ID_RE, type Classroom } from './classroom-contract';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from './deletion-watermark';
-import { fingerprint } from './shared/fingerprint';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import {
   CLASSROOM_DURATION_PRESETS, RHYTHM_INTENT_PRESETS, type ClassroomDurationValue, type RhythmIntentId,
 } from './study-method-templates-model';
 
 type PreparedRoom = Pick<Classroom, 'id' | 'topic' | 'carePause' | 'handoutReady' | 'handoutDegraded'>;
-type Draft = { key: string; topic: string; minutes: ClassroomDurationValue; rhythm: RhythmIntentId };
+type Draft = { key: string; linkedTopic?: string; topic: string; minutes: ClassroomDurationValue; rhythm: RhythmIntentId };
 export type Preparation = Draft & {
-  requestId: string; jobId?: string; retryOf?: string; roomId?: string; submitted: number;
+  requestId: string; jobId?: string; retryOf?: string; roomId?: string; submitted: number; collapsed?: boolean;
   status: 'sending' | 'checking' | 'paused' | 'unknown' | 'running' | 'disconnected'
     | 'failed' | 'cancelled' | 'ready' | 'draft' | 'created';
 };
@@ -21,9 +22,10 @@ const prefix = 'classroom:pending-prep:';
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
 // Keep a separate handle per request, never the topic, selected records, response or error.
-function persist({ requestId, key, minutes, rhythm, submitted, jobId, retryOf, status }: Preparation) {
+function persist({ requestId, key, linkedTopic, minutes, rhythm, submitted, jobId, retryOf, status, collapsed }: Preparation) {
   remember(prefix + requestId, JSON.stringify({
-    key, minutes, rhythm, submitted, jobId, retryOf, paused: status === 'paused', generation: observedDeletionWatermark(),
+    key, linkedTopic, minutes, rhythm, submitted, jobId, retryOf, collapsed, generation: observedDeletionWatermark(),
+    status: status === 'paused' || status === 'failed' || status === 'cancelled' ? status : 'checking',
   }));
 }
 
@@ -38,6 +40,8 @@ function restore(): Preparation[] {
       let saved;
       try { saved = JSON.parse(raw); } catch { continue; }
       if (!saved || saved.generation !== observedDeletionWatermark() || typeof saved.key !== 'string'
+        || !/^[0-9a-f]{64}$/.test(saved.key)
+        || (saved.linkedTopic !== undefined && (typeof saved.linkedTopic !== 'string' || !/^[0-9a-f]{64}$/.test(saved.linkedTopic)))
         || !Number.isSafeInteger(saved.submitted) || !CLASSROOM_DURATION_PRESETS.some(p => p.value === saved.minutes)
         || !RHYTHM_INTENT_PRESETS.some(p => p.value === saved.rhythm)
         || [saved.jobId, saved.retryOf].some(job => job !== undefined
@@ -45,24 +49,19 @@ function restore(): Preparation[] {
         localStorage.removeItem(name);
         continue;
       }
-      const { key, minutes, rhythm, submitted, jobId, retryOf, paused } = saved;
-      items.push({ key, minutes, rhythm, submitted, jobId, retryOf, requestId: id, topic: '', status: paused ? 'paused' : 'checking' });
+      const { key, linkedTopic, minutes, rhythm, submitted, jobId, retryOf, status } = saved;
+      const collapsed = saved.collapsed === true && (status === 'failed' || status === 'cancelled');
+      items.push({
+        key, linkedTopic, minutes, rhythm, submitted, jobId, retryOf, requestId: id, topic: '', collapsed,
+        status: collapsed || status === 'paused' ? status : 'checking',
+      });
     }
   } catch { /* Storage is optional. */ }
   return items.sort((a, b) => b.submitted - a.submitted);
 }
 
-export function usePreparationKey(content: string) {
-  const [match, setMatch] = useState<{ content: string; key: string }>();
-  useEffect(() => {
-    let live = true;
-    void fingerprint(new TextEncoder().encode(content)).then(key => {
-      if (live) setMatch({ content, key });
-    });
-    return () => { live = false; };
-  }, [content]);
-  return match?.content === content ? match.key : undefined;
-}
+// Keep identity stable on LAN origins without Web Crypto as well as over HTTPS.
+export const preparationKey = (content: string) => bytesToHex(sha256(utf8ToBytes(content)));
 
 export function useClassroomPreparations() {
   const [items, setItems] = useState(restore);
@@ -80,19 +79,28 @@ export function useClassroomPreparations() {
     persist(paused);
     replace(paused);
   }
-  function dismiss(entry: Preparation) {
+  function forget(entry: Preparation) {
     active.current.get(entry.requestId)?.abort();
     active.current.delete(entry.requestId);
     remember(prefix + entry.requestId, null);
     setItems(prev => prev.filter(p => p.requestId !== entry.requestId));
   }
+  function dismiss(entry: Preparation) {
+    // Closing a failure notice must not change the command identity of the next retry.
+    if (entry.roomId || !(entry.jobId || entry.retryOf)) return forget(entry);
+    const collapsed = { ...entry, collapsed: true };
+    persist(collapsed);
+    replace(collapsed);
+  }
   function settle(entry: Preparation, status: Preparation['status'], roomId?: string) {
-    remember(prefix + entry.requestId, null);
-    replace({ ...entry, status, ...(roomId && { roomId }) });
+    const result = { ...entry, status, ...(roomId && { roomId }) };
+    if (!roomId && (entry.jobId || entry.retryOf)) persist(result);
+    else remember(prefix + entry.requestId, null);
+    replace(result);
   }
   function finish(entry: Preparation, room: PreparedRoom | null) {
     setRevision(n => n + 1);
-    if (!room || !ROOM_ID_RE.test(room.id) || room.carePause) return dismiss(entry);
+    if (!room || !ROOM_ID_RE.test(room.id) || room.carePause) return forget(entry);
     const status = room.handoutDegraded ? 'draft' : handoutReady(room) ? 'ready' : 'created';
     settle({ ...entry, topic: room.topic }, status, room.id);
   }
@@ -117,7 +125,7 @@ export function useClassroomPreparations() {
       const result = await lookup();
       if (signal.aborted) return;
       if (result.classroom) return finish(entry, result.classroom);
-      if (result.jobId !== entry.jobId) return dismiss(entry);
+      if (result.jobId !== entry.jobId) return forget(entry);
       settle(entry, status);
     }
     try {
@@ -144,7 +152,7 @@ export function useClassroomPreparations() {
       const job = initial ?? await getDurableJob<Classroom>(jobId, signal);
       if (signal.aborted) return;
       const matches = entry.retryOf ? job.input.prepRequestId === id && job.input.retryOf === entry.retryOf : job.requestId === id;
-      if (job.id !== jobId || job.kind !== 'classroom_prep' || !matches) return dismiss(entry);
+      if (job.id !== jobId || job.kind !== 'classroom_prep' || !matches) return forget(entry);
       entry = { ...entry, jobId, status: 'running', topic: entry.topic || String(job.input.topic) };
       if (job.status === 'failed' || job.status === 'cancelled') return await confirmFailure(job.status);
       if (job.status === 'done') return finish(entry, job.result);
@@ -161,7 +169,7 @@ export function useClassroomPreparations() {
       }
     } catch (error) {
       if (signal.aborted) return;
-      if (error instanceof ApiError && [403, 404, 410].includes(error.status)) dismiss(entry);
+      if (error instanceof ApiError && [403, 404, 410].includes(error.status)) forget(entry);
       else replace({ ...entry, status: entry.jobId ? 'disconnected' : 'unknown' });
     } finally {
       if (!signal.aborted) active.current.delete(id);
@@ -169,7 +177,7 @@ export function useClassroomPreparations() {
   }
 
   useEffect(() => {
-    for (const entry of items) if (entry.status !== 'paused') void follow(entry);
+    for (const entry of items) if (entry.status !== 'paused' && !entry.collapsed) void follow(entry);
     function stop() {
       for (const controller of active.current.values()) controller.abort();
       active.current.clear();
@@ -189,7 +197,11 @@ export function useClassroomPreparations() {
     if (retry?.status === 'paused') return follow(retry);
     const id = retry?.requestId ?? requestId();
     const retryOf = retry?.jobId ?? retry?.retryOf;
-    const entry: Preparation = { ...draft, submitted: Date.now(), requestId: id, status: 'sending', ...(retryOf && { retryOf }) };
+    const { topic, minutes, rhythm, linkedTopic } = draft;
+    const entry: Preparation = {
+      key: draft.key, topic, minutes, rhythm, ...(linkedTopic && { linkedTopic }),
+      submitted: Date.now(), requestId: id, status: 'sending', ...(retryOf && { retryOf }),
+    };
     const controller = new AbortController();
     const { signal } = controller;
     posting.current.set(key, controller);

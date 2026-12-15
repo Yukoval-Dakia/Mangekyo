@@ -1,4 +1,3 @@
-import { fingerprint } from './shared/fingerprint';
 import { ApiError, apiFetch, requestId } from './api';
 import { synchronizeDeletion, validWatermark, verifyGenerationReceipt } from './deletion-watermark';
 
@@ -16,6 +15,16 @@ export type ReturnReceipt = {
   intent: 'paper-return'; id: string; revision: number; title: string; source: { id: string; rev: number };
   issuanceId: string; page: number; original: 0; runId: string; rev: number; independence: 'unknown'; created: boolean;
 };
+
+async function fingerprint(bytes: Uint8Array<ArrayBuffer>) {
+  // Plain HTTP LAN lacks SubtleCrypto; local lookup never replaces server byte verification.
+  if (!crypto.subtle) {
+    let hash = 2166136261;
+    for (const byte of bytes) hash = Math.imul(hash ^ byte, 16777619);
+    return `${bytes.length}-${(hash >>> 0).toString(16)}`;
+  }
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), n => n.toString(16).padStart(2, '0')).join('');
+}
 
 export async function bindUpload(upload: Upload): Promise<UploadIntent> {
   const { issuanceId, page, retryId, purpose, file } = upload;
