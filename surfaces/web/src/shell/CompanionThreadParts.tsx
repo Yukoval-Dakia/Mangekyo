@@ -97,7 +97,11 @@ export function formatUserBubbleText(raw: string): { readonly badge?: string; re
     const rest = feynman[1]!.trim();
     return { badge: '我来教同伴', text: rest || '我来用自己的话讲给你听' };
   }
-  const pivot = PIVOT_PROMPT_RE.exec(trimmed);
+  // 课堂把提示与本人追问用空行分隔。只摘要提示，保留追问里的段落和演算。
+  const cited = trimmed.startsWith('引用提示：');
+  const source = cited ? trimmed.slice('引用提示：'.length) : trimmed;
+  const boundary = cited ? source.indexOf('\n\n') : -1;
+  const pivot = PIVOT_PROMPT_RE.exec(boundary < 0 ? source : source.slice(0, boundary));
   if (pivot) {
     const [, kind, head = '', rest = ''] = pivot;
     const topic = /「([^」]+)」/.exec(head)?.[1];
@@ -107,7 +111,8 @@ export function formatUserBubbleText(raw: string): { readonly badge?: string; re
         : kind === '微支架' ? (topic ? `在「${topic}」这一步需要一点提示` : '需要这一步的思路提示')
         : kind === '温和止损' ? (topic ? `先看清「${topic}」的关键思路` : '先看清这道题的关键思路')
         : (topic ? `请帮我拆解「${topic}」的概念卡点` : '请帮我拆解这个概念卡点');
-    return { badge: kind!, text: idea ? `${summary}\n我的思路：${idea}` : summary };
+    const text = idea ? `${summary}\n我的思路：${idea}` : summary;
+    return { badge: kind!, text: boundary < 0 ? text : text + source.slice(boundary) };
   }
   const quote = QUOTE_HEADER_RE.exec(trimmed);
   if (quote) {
