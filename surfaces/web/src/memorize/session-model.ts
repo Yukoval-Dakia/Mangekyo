@@ -259,12 +259,15 @@ function recognitionDefinition(card: SessionCard) {
     .flatMap(({ blank, text }, index, all) => {
       if (blank) return [];
       if (index > 0) text = text.replace(/^[\s\p{P}\p{S}]+/u, '');
-      if (index < all.length - 1) text = text.replace(/(?:(?![.)\]）])[\s\p{P}\p{S}])+$/u, '');
+      if (index < all.length - 1) {
+        // 只去掉紧邻原句的列表序号。独立的数字也可以是词义。
+        text = text.replace(/(?:^|\n)\s*\(?\d+[.)、）]\s*$/u, '');
+        text = text.replace(/(?:(?![.)\]）])[\s\p{P}\p{S}])+$/u, '');
+      }
       return text.split(/(?:[\r\n—]+|\s+[-–]\s+)/u);
     })
     .map(part => part.trim())
     .filter(part => part && normalizeAnswer(part) !== sentence);
-  const bilingual = parts.some(part => /\p{Script=Han}/u.test(part));
   const clues = parts.map(part => {
     if (/\p{Script=Han}/u.test(part)) {
       return part.replace(/[^\p{Script=Han}]+/gu, run => withoutExamples(run) || ' ').trim();
@@ -273,26 +276,16 @@ function recognitionDefinition(card: SessionCard) {
     if (parts.length === 1 && !clauseBreak.test(part)) return part;
     return withoutExamples(part).trim();
   }).filter(Boolean);
-  // 译义后的英文术语可以独占一行。保留原顺序，只排除例句、标签和孤立的答案。
-  if (bilingual) {
-    const translations = clues.filter(clue => /\p{Script=Han}/u.test(clue)
-      || (normalizeAnswer(clue) !== head && hasDefinition(clue)));
-    return maskRecognitionGloss({ ...card, gloss: translations.join('\n') });
-  }
-  // 词性标签可能单独占一行。去掉例句和答案后，继续找第一段能独立出题的释义。
-  let fallback = '';
-  for (const clue of clues) {
-    if (normalizeAnswer(clue) === head) continue;
-    const masked = maskRecognitionGloss({ ...card, gloss: clue });
-    if (hasDefinition(masked)) return masked;
-    if (!fallback && isUsageDefinition(masked)) fallback = masked;
-  }
-  return fallback;
+  // 释义可能跨行，补充说明和术语也参与出题。只有缺少其他解释时才用孤立的用法词。
+  const masked = clues.filter(clue => normalizeAnswer(clue) !== head)
+    .map(gloss => maskRecognitionGloss({ ...card, gloss }));
+  const definitions = masked.filter(hasDefinition);
+  return (definitions.length ? definitions : masked.filter(isUsageDefinition)).join('\n');
 }
 
 // 闭引号和右括号归前句，开引号和左括号归后句。去掉例句后原样拼回其余分段。
 const clauseBreak = /([:：;；|]+| \/ |(?<=[.!?。！？][\p{Pf}\p{Pe}"']{0,3})\s*(?=[\p{Pi}\p{Ps}"']{0,3}[a-zA-Z]))/u;
-const sentenceSubject = /^(?:i|we|you|he|she|it|they|this|that|these|those|there|who|what|when|where|why|how)\b/iu;
+const sentenceSubject = /^(?:i|we|you|he|she|it|they|this|these|those|there|what|why|how)\b/iu;
 
 // 这些语法线索只用来识别释义中的例句，不推断填空目标，也不接受词形替代作答。
 const finiteVerb = /\s(?:am|is|are|was|were|has|have|had|does|did|can|could|will|would|must|should|may|might)\b/iu;
@@ -301,7 +294,10 @@ const pastVerb = /\s(?:[a-z]{3,}ed|began|brought|came|did|found|gave|got|kept|kn
 function startsExample(clause: string) {
   if (!/\s+\w/u.test(clause)) return false;
   if (sentenceSubject.test(clause) && !/^[A-Z]{2}/u.test(clause)) return true;
-  if (/^(?:do|does|did|can|could|will|would|is|are|was|were)\s/iu.test(clause)) return true;
+  // 句首助动词也可引出省略主语的释义，如 can be predicted。
+  if (/^(?:do|does|did|can|could|will|would|is|are|was|were|should|must|may|might)\s/iu.test(clause)) {
+    return /[?？]/u.test(clause);
+  }
   // 先去掉 designed to 等结构中的分词，保留 to，用它区分主句和不定式释义。
   const subject = clause.replace(/\s[a-z]+ed(?=\s+(?:for|to|by|with)\b)/giu, '');
   const [main = ''] = subject.split(/(?:^|\s)(?:to|who|whose|which|that|where|when)\b/iu, 1);
@@ -332,7 +328,7 @@ function withoutExamples(text: string) {
   return kept.join(' ');
 }
 
-// 单独的用法词和时态也可以是释义。只为判断去掉词性前缀，展示时仍保留原文。
+// 完整单词如 phrase 也可以充当释义。只为判断去掉词性前缀，展示时仍保留原文。
 function isUsageDefinition(text: string) {
   const words = text.toLowerCase().trim().split(/\s+/u);
   const tag = words[0]?.replace(/[.()[\]]/gu, '');
@@ -346,9 +342,12 @@ function isUsageDefinition(text: string) {
 const ambiguousDefinitions = new Set([
   'informal', 'formal', 'slang', 'colloquial', 'literary', 'archaic', 'obsolete', 'offensive', 'dialect',
   'past', 'present', 'form', 'tense', 'past tense', 'present tense', 'relative', 'possessive', 'article',
+  'phrase', 'idiom', 'abbreviation', 'prefix', 'suffix', 'singular', 'plural', 'comparative', 'superlative',
+  'definite', 'indefinite', 'countable', 'uncountable',
 ]);
 
 function hasDefinition(masked: string) {
+  if (/[\p{N}\p{Script=Han}]/u.test(masked)) return true;
   // 词典行会混排括注、词缀、缩写和连接词，标点不影响标签含义。
   const main = masked.toLowerCase()
     .replace(/\([^()]*\)|\[[^\[\]]*\]|（[^（）]*）/gu, ' ')
@@ -376,10 +375,8 @@ const shortLabels = new Set([
 
 const fullLabels = new Set([
   'noun', 'verb', 'transitive', 'intransitive', 'auxiliary', 'modal', 'adjective', 'adverb',
-  'preposition', 'pronoun', 'determiner', 'conjunction', 'interjection', 'numeral', 'plural', 'singular',
-  'participle', 'comparative', 'superlative', 'infinitive', 'gerund',
-  'phrase', 'phrasal', 'idiom', 'abbreviation', 'prefix', 'suffix', 'combining',
-  'definite', 'indefinite', 'exclamation', 'countable', 'uncountable',
+  'preposition', 'pronoun', 'determiner', 'conjunction', 'interjection', 'numeral',
+  'participle', 'infinitive', 'gerund', 'phrasal', 'combining', 'exclamation',
   ...ambiguousDefinitions,
 ]);
 
