@@ -4,7 +4,7 @@ import { Icon } from './icons';
 import MathText from './math-text';
 import { RefreshIcon } from './materials-v2/ProvenanceWidgets';
 import { observedDeletionWatermark, subscribeDeletionWatermark } from './deletion-watermark';
-import { keepDraft, noteDraftPrefix, openNoteDrafts, sameContent, type NoteDraft } from './organizer-drafts';
+import { creationDigest, keepDraft, noteDraftPrefix, openNoteDrafts, sameContent, type NoteDraft } from './organizer-drafts';
 import { Disclosure } from './research';
 import { citeToCompanionDrawer } from './shell/AppShell';
 import { Banner, DialogHost, EmptyState, StudyObjectChips, StudyObjectPickerTrigger, type StudyObjectItem } from './ui';
@@ -84,6 +84,9 @@ function NoteEditor({
     return draft && (!note || !sameContent(draft, saved)) ? draft : null;
   });
   const [kept, setKept] = useState(storage.initial.kept);
+  const [creation, setCreation] = useState(storage.initial.creation);
+  const retryRequest = useMemo(() => !note && active && creation && creationDigest(active) === creation.digest
+    ? creation.request : undefined, [note, active, creation]);
   const [editing, setEditing] = useState(!note || Boolean(active));
   const [selection, setPreview] = useState<OrganizerNoteVersion | null>(null);
   // A refresh replaces version objects. A confirmation belongs to the exact snapshot shown.
@@ -120,7 +123,7 @@ function NoteEditor({
     if (busy || writing.current) return;
     const next = { ...draft, ...patch };
     setActive(next);
-    if (!storage.write({ active: next, kept })) setError('暂时无法在本标签页保留草稿，请先不要离开。');
+    if (!storage.write({ active: next, kept, creation })) setError('暂时无法在本标签页保留草稿，请先不要离开。');
     else if (next.base === saved.base) setError('');
   }
 
@@ -163,12 +166,14 @@ function NoteEditor({
       const fields = version ? { restoreRev: version.rev } : { title, markdown, materialId: sourceId || null };
       const payload = note ? { id: note.id, expectedRev, ...fields } : fields;
       const data = JSON.stringify(payload);
-      if (pending.current?.payload !== data) {
-        const prior = !note && active === storage.initial.active ? storage.initial.createRequest : undefined;
-        pending.current = { payload: data, request: prior ?? requestId() };
+      if (!note) {
+        const attempt = { request: retryRequest ?? requestId(), digest: creationDigest(draft) };
+        setCreation(attempt);
+        storage.write({ active: draft, kept, creation: attempt });
+        pending.current = { payload: data, request: attempt.request };
+      } else if (pending.current?.payload !== data) {
+        pending.current = { payload: data, request: requestId() };
       }
-      // If cleanup fails, reopening this exact new draft can retry the same creation.
-      if (!note) storage.write({ active: draft, kept, createRequest: pending.current.request });
       const result = await api<SaveResult>('/organizer/notes', {
         method: 'POST', body: { ...payload, requestId: pending.current.request },
       });
@@ -341,7 +346,7 @@ function NoteEditor({
           原笔记已有更新。你的草稿仍在下面，请在历史记录里核对新内容。
         </Banner>
       )}
-      {!note && active === storage.initial.active && storage.initial.createRequest && (
+      {retryRequest && !sending && (
         <Banner tone="sage">这份草稿已尝试创建笔记，请先核对列表。原样重试会沿用上一次请求。</Banner>
       )}
       <form className="organizer-editor-form" onSubmit={submit}>

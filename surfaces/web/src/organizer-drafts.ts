@@ -1,7 +1,17 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { latestKey, subscribeDeletionWatermark, validWatermark } from './deletion-watermark';
 
 export type NoteDraft = { title: string; markdown: string; sourceId: string; base: number };
-export type NoteDrafts = { active: NoteDraft | null; kept: readonly NoteDraft[]; createRequest?: string };
+export type NoteDrafts = {
+  active: NoteDraft | null;
+  kept: readonly NoteDraft[];
+  creation?: { request: string; digest: string } | undefined;
+};
+
+export function creationDigest({ base, title, markdown, sourceId }: NoteDraft) {
+  return bytesToHex(sha256(utf8ToBytes(JSON.stringify([base, title, markdown, sourceId]))));
+}
 
 export function sameContent(a: NoteDraft, b: NoteDraft) {
   return a.title === b.title && a.markdown === b.markdown && a.sourceId === b.sourceId;
@@ -80,9 +90,14 @@ export function openNoteDrafts(key: string) {
       if ((value.active === null || isDraft(value.active)) && Array.isArray(value.kept) && value.kept.every(isDraft)) {
         previous = raw;
         const drafts = { active: value.active, kept: value.kept };
-        const id = value.createRequest;
-        return typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)
-          ? { ...drafts, createRequest: id } : drafts;
+        // Older records stored a request only for the unchanged active draft.
+        const request = value.creation?.request ?? value.createRequest;
+        if (typeof request !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(request)) {
+          return drafts;
+        }
+        const digest = value.creation ? value.creation.digest : value.active && creationDigest(value.active);
+        return typeof digest === 'string' && /^[0-9a-f]{64}$/.test(digest)
+          ? { ...drafts, creation: { request, digest } } : drafts;
       }
     } catch { /* Leave unreadable drafts untouched. */ }
     return empty;
@@ -92,10 +107,10 @@ export function openNoteDrafts(key: string) {
     return validWatermark(watermark) && watermark === generation();
   }
 
-  function write({ active, kept, createRequest }: NoteDrafts) {
+  function write({ active, kept, creation }: NoteDrafts) {
     try {
       if (!current() || previous === undefined || sessionStorage.getItem(key) !== previous) return false;
-      const next = active || kept.length ? JSON.stringify({ active, kept, watermark, createRequest }) : null;
+      const next = active || kept.length ? JSON.stringify({ active, kept, watermark, creation }) : null;
       if (next === null) sessionStorage.removeItem(key);
       else sessionStorage.setItem(key, next);
       if (sessionStorage.getItem(key) !== next) return false;
