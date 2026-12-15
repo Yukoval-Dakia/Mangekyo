@@ -463,7 +463,7 @@ export function TodaySurface({
   const reentryPlan = activeDay && plan.reentryPlan?.triggered ? plan.reentryPlan : null;
   const manualItems = plan.manualItems ?? [];
   const autopsy =
-    plan.postExamAutopsy?.originalHref && plan.postExamAutopsy.state === 'window' &&
+    plan.postExamAutopsy?.originals?.length && plan.postExamAutopsy.state === 'window' &&
     (!offline || Date.parse(plan.postExamAutopsy.windowEndsAt ?? '') >= Date.now())
       ? plan.postExamAutopsy : null;
 
@@ -664,7 +664,7 @@ export function TodaySurface({
           <>
             {showPostExamCard && (
               <PostExamRecoveryCard
-                originalHref={autopsy?.originalHref} correction={unexpectedGaps.length ? autopsy?.correction : null} offline={offline}
+                originals={autopsy?.originals ?? []} correction={unexpectedGaps.length ? autopsy?.correction : null} offline={offline}
                 plannedConcessions={plannedConcessions} unexpectedGaps={unexpectedGaps} onOpenCorrection={navigateTo}
               />
             )}

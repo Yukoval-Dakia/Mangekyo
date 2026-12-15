@@ -130,7 +130,8 @@ const intakeReplies = (): void => {
       const purposePreset = String((init?.body as FormData).get('purposePreset'));
       const receipt = purposePreset === 'ephemeral_24h'
         ? { purposePreset, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), shredded: true, text: '本机识别出的临时文字' }
-        : { id: MATERIAL, title: '课后速记', fullText: '这道题我卡在哪一步？', revision: 1, purposePreset, pageCount: 1,
+        : { id: MATERIAL, examReturn: (init?.body as FormData).get('intent') === 'exam-return' || undefined,
+          title: '课后速记', fullText: '这道题我卡在哪一步？', revision: 1, purposePreset, pageCount: 1,
           teaching: false, extraction: { status: 'ok', method: 'utf8' }, original: { mediaType: 'text/plain' } };
       return json(receipt, 201, { 'Content-Type': 'application/json', 'X-Deletion-Watermark': '0' });
     }
@@ -175,6 +176,23 @@ async function mountCapture(): Promise<{ view: MountedHarness; saved: UnifiedCap
     { embedded: true, draftKey: 'test:man116', onSaved: r => saved.push(r) }));
   return { view, saved };
 }
+
+it('MAN-407 封存只为明确选中的这一份登记返卷', async () => {
+  const { view, saved } = await mountCapture();
+  const root = view.container;
+  try {
+    await clickElement(root.querySelector('.m3-capture-slot1 button.m3-chip[aria-pressed]')!);
+    for (const paper of [false, true, false]) {
+      await setInputValue(root.querySelector('textarea')!, '同一个标题');
+      if (paper) await clickElement(root.querySelector('input[name="examReturn"]')!);
+      await clickElement(root.querySelector('button[type="submit"]')!);
+      await flushMicrotasks(12);
+    }
+    expect(saved.map(s => [s.metadata?.purposePreset, s.metadata?.examReturn])).toEqual([
+      ['save_only', undefined], ['save_only', true], ['save_only', undefined],
+    ]);
+  } finally { await view.unmount(); }
+});
 
 const capsule = (root: ParentNode) => root.querySelector<HTMLElement>('.purpose-capsule');
 const trigger = (root: ParentNode) => root.querySelector<HTMLButtonElement>('.purpose-capsule-trigger');
