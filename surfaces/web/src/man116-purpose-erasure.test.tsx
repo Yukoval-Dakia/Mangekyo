@@ -3,6 +3,7 @@ import { act, createElement, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, setInputValue, type MountedHarness } from './__tests__/dom-harness.ts';
 import { subscribeDeletionWatermark } from './deletion-watermark';
+import { Organizer } from './organizer';
 import { useClassroomPreparations } from './classroom-preparations';
 import { ClassroomStart, type ClassroomSubmission } from './classroom-start';
 import { MaterialOriginal } from './intake';
@@ -719,4 +720,43 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
     expect(saved.receipt).toMatchObject({ generation: '7', original: 'removed' });
     await view.unmount();
   });
+});
+
+it('MAN-455 只读预览，确认一次，重开后可找回阅读态隐藏的草稿', async () => {
+  const old = { rev: 1, title: 'a', markdown: '<img src="/a">', source: { id: 'm', title: 'ref' } };
+  const versions = [old, { rev: 2, title: 'b', markdown: 'body', source: null }];
+  const posts: unknown[] = [];
+  reply = (_, init) => {
+    if (init?.method !== 'POST') return json({ notes: [{ id: MATERIAL, ...versions.at(-1), versions }] });
+    posts.push(JSON.parse(String(init.body)));
+    versions.push({ ...old, rev: 3 });
+    return json({ id: MATERIAL, rev: 3 });
+  };
+  const view = await mountComponent(<Organizer materials={[]} />);
+  const field = () => document.querySelector('.organizer-editor textarea') as HTMLTextAreaElement;
+  try {
+    await click('.organizer-note-list a');
+    await click('.organizer-note-reading .text-button');
+    await setInputValue(field(), 'local');
+    await click('.organizer-editor-heading button');
+    await click('.settings-disclosure-button');
+    await click('.organizer-version-list button');
+    expect(document.querySelector('dialog .organizer-plain')?.textContent).toBe(old.markdown);
+    await click('dialog footer .text-button');
+    await click('.organizer-version-list button');
+    expect(posts).toHaveLength(0);
+    const confirm = document.querySelector<HTMLButtonElement>('dialog footer .primary-button')!;
+    await act(async () => {
+      confirm.click();
+      confirm.click();
+    });
+    await view.rerender(<Organizer key="reopen" materials={[]} />);
+    await click('.organizer-kept button');
+    expect(field().value).toBe('local');
+    expect(posts).toMatchObject([{ id: MATERIAL, expectedRev: 2, restoreRev: 1 }]);
+  } finally {
+    await view.unmount();
+    sessionStorage.removeItem('mangekyo:note-draft:' + MATERIAL);
+    history.replaceState(null, '', '/');
+  }
 });

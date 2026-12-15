@@ -22,7 +22,9 @@ export type ChatLink = { id: string; title: string; caseId: string };
 export type Resource<T> = { data: T | undefined; error: boolean; refreshing?: boolean; reload: () => void };
 
 export function useResource<T>(path: string | null): Resource<T> & { replace: (value: T) => void } {
-  const res = useLiveResource<T>({ path, enabled: path !== null, watchDeletionWatermark: path === '/workspace', keepStaleOnError: false });
+  const res = useLiveResource<T>({
+    path, enabled: path !== null, watchDeletionWatermark: path === '/workspace' || path === '/organizer', keepStaleOnError: false,
+  });
   const reload = useCallback(() => res.reload(false, false), [res.reload]);
   return { data: res.data, error: Boolean(res.error), refreshing: res.refreshing, reload, replace: res.replace };
 }
