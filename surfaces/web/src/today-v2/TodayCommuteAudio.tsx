@@ -119,13 +119,15 @@ export function TodayCommuteAudio({
   const saveAbort = useRef<AbortController | null>(null);
   const download = useRef<AbortController | null>(null);
   const playSequence = useRef(0);
-  const liveRef = useRef({ briefing, playingIdx, speechRate, mode, bookmarks });
-  liveRef.current = { briefing, playingIdx, speechRate, mode, bookmarks };
+  const pauseSequence = useRef(0);
+  const liveRef = useRef({ briefing, playingIdx, paused, speechRate, mode, bookmarks });
+  liveRef.current = { briefing, playingIdx, paused, speechRate, mode, bookmarks };
 
   const patchAudio = (patch: Partial<typeof audio>) => setAudio(prev => ({ ...prev, ...patch }));
   const notifyTts = (text: string, unconfigured = false) => setTtsNotice({ text, unconfigured });
   const stopSpeech = useCallback(() => {
     playSequence.current += 1;
+    liveRef.current.playingIdx = null;
     cloudAudioPlayer.stop();
     notifyTts('');
     setPrompting(false);
@@ -190,11 +192,14 @@ export function TodayCommuteAudio({
 
   const setPlaybackPaused = useCallback(async (nextPaused: boolean) => {
     const data = liveRef.current.briefing;
-    if (!data) return;
+    if (!data || liveRef.current.playingIdx === null) return;
+    // 暂停立即生效，较早的继续请求即使通过异步复核也不能覆盖后续操作。
+    const action = ++pauseSequence.current;
+    liveRef.current.paused = nextPaused;
+    setPaused(nextPaused);
     if (nextPaused) cloudAudioPlayer.pause();
     if (!await checkPlayback(data, playSequence.current)) return;
-    if (!nextPaused) cloudAudioPlayer.resume();
-    setPaused(nextPaused);
+    if (!nextPaused && action === pauseSequence.current && liveRef.current.playingIdx !== null) cloudAudioPlayer.resume();
   }, [checkPlayback]);
 
   useEffect(() => {
@@ -283,17 +288,20 @@ export function TodayCommuteAudio({
       const [first, reveal] = commuteClips(segment, liveRef.current.mode);
       const playClip = async (clip: CommuteClip, answer?: CommuteClip) => {
         const sequence = ++playSequence.current;
+        // 复核期间也要接收暂停和停止，尤其是耳机刚发出播放指令时。
+        liveRef.current.playingIdx = index;
+        liveRef.current.paused = false;
+        setPlayingIdx(index);
+        setPaused(false);
         const current = () => sequence === playSequence.current && liveRef.current.briefing === data &&
           observedDeletionWatermark() === generation;
         if (!await checkPlayback(data, sequence) || !current()) return;
         if (clip === first) onStartSpeaking?.();
-        liveRef.current.playingIdx = index;
-        setPlayingIdx(index);
-        setPaused(false);
         let ended = false;
         setPrompting(Boolean(answer));
         notifyTts('正在准备云端语音…');
         const interrupted = () => {
+          liveRef.current.playingIdx = null;
           setPrompting(false);
           setPlayingIdx(null);
           setPaused(false);
@@ -332,6 +340,7 @@ export function TodayCommuteAudio({
           stopSpeech();
           notifyTts('语音已停止，可阅读本段文字。');
         });
+        if (liveRef.current.paused) cloudAudioPlayer.pause();
       };
       playClip(first, reveal);
     },
@@ -350,8 +359,8 @@ export function TodayCommuteAudio({
     if (typeof MediaMetadata !== 'undefined') ms.metadata = new MediaMetadata(briefing.mediaSession);
     const handlers: [MediaSessionAction, MediaSessionActionHandler][] = [
       ['play', () => {
-        if (liveRef.current.playingIdx !== null && paused) setPlaybackPaused(false);
-        else speakSegment(briefing, liveRef.current.playingIdx ?? 0);
+        if (liveRef.current.playingIdx === null) speakSegment(briefing, 0);
+        else if (liveRef.current.paused) setPlaybackPaused(false);
       }],
       ['pause', () => { if (liveRef.current.playingIdx !== null) setPlaybackPaused(true); }],
       ['nexttrack', () => {
@@ -367,7 +376,7 @@ export function TodayCommuteAudio({
       ms.metadata = null;
       for (const [action] of handlers) silently(() => ms.setActionHandler(action, null));
     };
-  }, [briefing, bookmarkCurrentSegment, paused, setPlaybackPaused, speakSegment]);
+  }, [briefing, bookmarkCurrentSegment, setPlaybackPaused, speakSegment]);
 
   useEffect(() => () => {
     liveRef.current.briefing = null;
@@ -437,9 +446,13 @@ export function TodayCommuteAudio({
     }
   }
 
-  async function loadCommute(play: boolean) {
-    if (loadAbort.current) return;
-    if (briefing && playingIdx !== null) return setPlaybackPaused(!paused);
+  async function loadCommute(source: 'button' | 'reconnect') {
+    // 失效通知保留在途的新节目。只有用户明确重新获取时才接替挂起的请求。
+    if (source === 'reconnect' && (loadAbort.current || saveAbort.current)) return;
+    if (loadAbort.current && !expired) return;
+    if (briefing && playingIdx !== null) return setPlaybackPaused(!liveRef.current.paused);
+    loadAbort.current?.abort();
+    const play = source === 'button' && !expired;
     if (play) cloudAudioPlayer.prepare();
     saveAbort.current?.abort();
     saveAbort.current = null;
@@ -478,7 +491,7 @@ export function TodayCommuteAudio({
   const wasOffline = useRef(offline);
   useEffect(() => {
     const reconnect = () => {
-      if (expired && !offline && !liveRef.current.briefing) void loadCommute(false);
+      if (expired && !offline && !liveRef.current.briefing) void loadCommute('reconnect');
     };
     if (wasOffline.current && !offline) reconnect();
     wasOffline.current = offline;
@@ -542,7 +555,7 @@ export function TodayCommuteAudio({
           <Button variant="outlined" size="sm" disabled={offline} icon={<Icon name="document" />} onClick={openPrintSheet}>
             打印 / 导出 1 页 A4 PDF
           </Button>
-          <Button variant="filled" size="sm" loading={audio.loading} onClick={() => void loadCommute(!expired)}>{playLabel}</Button>
+          <Button variant="filled" size="sm" loading={audio.loading} onClick={() => void loadCommute('button')}>{playLabel}</Button>
         </div>
         {sheet.error && <Banner tone="danger">{sheet.error}</Banner>}
         {sheet.data && (
