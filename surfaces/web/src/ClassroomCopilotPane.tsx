@@ -81,7 +81,7 @@ function CopilotSession({
   const session = loaded?.id === room.sessionId ? loaded : undefined;
   const turns = session?.turns;
   const [live, setLive] = useState<CopilotLive>(EMPTY_LIVE);
-  const scope = focusedBlock ? handoutDraftKey(focusedBlock) : '';
+  const scope = focusedBlock ? handoutDraftKey(focusedBlock, room.handout) : '';
   // 讲义改写后以独立序号保留本人文字，不再持有旧题面键或引用。
   const sequence = useRef(0);
   const [drafts, setDrafts] = useState(() => new Map<string | number, Draft>());
@@ -105,8 +105,8 @@ function CopilotSession({
   const edit = useCallback((patch: Partial<Draft>) => {
     const id = ++sequence.current;
     setDrafts(prev => {
-      const current = prev.get(scope);
-      const edited = { ...emptyDraft, id, ...current, error: '', ...patch };
+      const current = prev.get(scope) ?? { ...emptyDraft, id };
+      const edited = { ...current, error: '', ...patch };
       if (current?.error) delete edited.attempt;
       return new Map(prev).set(scope, edited);
     });
@@ -125,7 +125,7 @@ function CopilotSession({
   }, []);
 
   useLayoutEffect(() => {
-    const valid = new Set(room.handout?.blocks.map(handoutDraftKey));
+    const valid = new Set(room.handout?.blocks.map(block => handoutDraftKey(block, room.handout)));
     valid.add('');
     setDrafts(prev => {
       if (archived) return new Map();
@@ -347,13 +347,13 @@ function CopilotSession({
             {archived && <Chip tone="neutral">已归档</Chip>}
           </header>
           <SpoilerShieldBanner shield={spoilerShield} />
+          {focusedBlock && !archived && (
+            <div className="classroom-focus-pill" role="status">
+              <span>聚焦：{focusedBlock.title}</span>
+              <button type="button" onClick={onClearFocus} aria-label="取消聚焦当前段落">×</button>
+            </div>
+          )}
         </div>
-        {focusedBlock && !archived && (
-          <div className="classroom-focus-pill" role="status">
-            <span>聚焦：{focusedBlock.title}</span>
-            <button type="button" onClick={onClearFocus} aria-label="取消聚焦当前段落">×</button>
-          </div>
-        )}
         <div ref={listRef} className="classroom-copilot-messages">
           {chatTurns.length === 0 && !hasPending && !prompt && !waiting.length ? (
             <p className="classroom-copilot-empty">

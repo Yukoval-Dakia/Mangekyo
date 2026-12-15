@@ -1,6 +1,6 @@
 import { parseWorkedExample } from '@mangekyo/presentation-runtime/worked-example';
 import { WorkedExampleView } from './textbook/WorkedExampleView';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   distillHandoutBlock, handoutDraftKey, handoutReady, patchClassroomHandout, reprepareHandout, submitHandoutBlock,
   type Classroom, type HandoutBlock, type HandoutBlockStatus,
@@ -41,6 +41,7 @@ const VERDICT_LABEL: Record<string, { label: string; tone: 'sage' | 'amber' | 'n
 };
 
 type QuestionBlock = Extract<HandoutBlock, { kind: 'question' }>;
+type AnswerDrafts = { active: Record<string, { value: string; typed: boolean }>; previous: string[] };
 
 export interface ClassroomHandoutPaneProps {
   readonly room: Classroom;
@@ -136,7 +137,26 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
   const links = useReadingAidLinks(intro && !archived && !room.carePause && room.status === 'active'
     ? { sourceId: room.id, rev: room.rev, blockId: intro.id }
     : undefined);
-  const [draftAnswers, setDraftAnswers] = useState<Record<string, string>>({});
+  const [{ active: draftAnswers, previous }, setAnswers] = useState<AnswerDrafts>({ active: {}, previous: [] });
+  useLayoutEffect(() => {
+    const questions = new Map(handout.blocks.flatMap(b =>
+      b.kind === 'question' ? [[handoutDraftKey(b, handout), b] as const] : []));
+    setAnswers(prev => {
+      if (archived) return { active: {}, previous: [] };
+      const active = { ...prev.active };
+      const previous = [...prev.previous];
+      for (const [key, draft] of Object.entries(active)) {
+        const question = questions.get(key);
+        if (question && !question.answerState) continue;
+        // 只留本人写的演算，不复制旧选项或已提交的答案。
+        if (draft.typed && draft.value.trim() && draft.value.trim() !== question?.answerState?.answer) {
+          previous.push(draft.value);
+        }
+        delete active[key];
+      }
+      return { active, previous };
+    });
+  }, [handout, archived]);
   const [busyBlockId, setBusyBlockId] = useState<string | null>(null);
   const [retry, setRetry] = useState<'idle' | 'loading' | 'failed'>('idle');
   const [distilledLinks, setDistilledLinks] = useState<Record<string, string>>({});
@@ -174,20 +194,20 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
   }, []);
 
   const handleSubmitQuestion = useCallback(async (block: QuestionBlock) => {
-    const answer = (draftAnswers[handoutDraftKey(block)] ?? '').trim();
+    const answer = draftAnswers[handoutDraftKey(block, handout)]?.value.trim();
     if (!answer) return setNotice({ tone: 'danger', text: '请先写下或选择你的作答后再提交。' });
     await runBlockAction(block.id, async () => {
       onRoomUpdated((await submitHandoutBlock(room.id, block.id, answer)).classroom);
       return `「${block.title}」已提交并记入学习记录。`;
     }, '提交作答失败，请重试。');
-  }, [draftAnswers, onRoomUpdated, room.id, runBlockAction]);
+  }, [draftAnswers, handout, onRoomUpdated, room.id, runBlockAction]);
 
   const handleDistill = useCallback((block: HandoutBlock) => runBlockAction(block.id, async () => {
     const receipt = await distillHandoutBlock(room.id, block.id);
     if (receipt.classroom) onRoomUpdated(receipt.classroom);
-    setDistilledLinks(prev => ({ ...prev, [block.id]: receipt.href }));
+    setDistilledLinks(prev => ({ ...prev, [handoutDraftKey(block, handout)]: receipt.href }));
     return `「${block.title}」已收进你的个人活教材。`;
-  }, '沉淀进教材失败，请重试。'), [onRoomUpdated, room.id, runBlockAction]);
+  }, '沉淀进教材失败，请重试。'), [handout, onRoomUpdated, room.id, runBlockAction]);
 
   const handleSkipUnpresented = useCallback((block: HandoutBlock) => {
     if (archived || block.status !== 'unpresented') return Promise.resolve();
@@ -198,7 +218,7 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
 
   const doneCount = handout.blocks.filter(b => b.status === 'presented' || b.status === 'answered').length;
   const retrying = retry === 'loading';
-  const hasDraft = handout.blocks.some(b => b.kind === 'question' && !b.answerState && draftAnswers[handoutDraftKey(b)]?.trim());
+  const hasDraft = Object.values(draftAnswers).some(draft => draft.value.trim());
   const canRetry = !archived && room.status === 'active' && !room.carePause;
   const handleRetry = async () => {
     if (retrying || hasDraft || busyBlockId || archiving) return;
@@ -261,6 +281,16 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
         </Banner>
       )}
       {notice && <Banner tone={notice.tone}>{notice.text}</Banner>}
+      {!archived && previous.length > 0 && <details className="classroom-previous-answers">
+        <summary>查看旧题的手写草稿（{previous.length}）</summary>
+        <p>仅供复制核对，不会代入新题或追问。</p>
+        {previous.map((value, index) => <section key={index}>
+          <p>{value}</p>
+          <Button variant="text" size="sm" onClick={() => setAnswers(prev => ({
+            ...prev, previous: prev.previous.filter((_, i) => i !== index),
+          }))}>丢弃旧稿</Button>
+        </section>)}
+      </details>}
       {archived && (
         <Banner tone="sage">本课已收课归档：本课讲义、作答与交互记录均已保留，后续修订不会改动此次回放。</Banner>
       )}
@@ -272,7 +302,9 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
           const example = prose && parseWorkedExample(prose);
           const isFrozen = archived || block.status === 'presented' || block.status === 'answered';
           const isAiUpdated = !archived && block.updatedByAiRev === handout.rev && block.status === 'unpresented';
-          const distillHref = distilledLinks[block.id] ?? (block.kind !== 'question' && block.distilledToPageId ? `/textbooks/page#textbook=${encodeURIComponent(block.distilledToPageId)}` : undefined);
+          const draftKey = handoutDraftKey(block, handout);
+          const distillHref = distilledLinks[draftKey] ?? (block.kind !== 'question' && block.distilledToPageId
+            ? `/textbooks/page#textbook=${encodeURIComponent(block.distilledToPageId)}` : undefined);
           const showPivotBar = !archived && block.kind === 'question' && block.status !== 'answered' && block.status !== 'skipped';
           const reviewMistake = !archived && block.kind === 'question' && Boolean(
             block.answerState && (block.answerState.result === 'incorrect' || block.answerState.result === 'partial'),
@@ -308,9 +340,11 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
                 )}
                 {block.kind === 'question' && (
                   <HandoutQuestionBody
-                    block={block} archived={archived} draft={draftAnswers[handoutDraftKey(block)] ?? ''}
+                    block={block} archived={archived} draft={draftAnswers[draftKey]?.value ?? ''}
                     busy={busyBlockId === block.id} disabled={retrying || busyBlockId !== null}
-                    onDraftChange={value => setDraftAnswers(prev => ({ ...prev, [handoutDraftKey(block)]: value }))}
+                    onDraftChange={value => setAnswers(prev => ({
+                      ...prev, active: { ...prev.active, [draftKey]: { value, typed: !block.snapshot.choices?.length } },
+                    }))}
                     onSubmit={() => void handleSubmitQuestion(block)}
                   />
                 )}
@@ -323,7 +357,7 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
                 {showPivotBar && block.kind === 'question' && (
                   <DignityPivotBar
                     context="classroom" compact itemId={block.id} title={block.title}
-                    prompt={stripMkxToFallback(block.snapshot.prompt)} draft={draftAnswers[handoutDraftKey(block)]}
+                    prompt={stripMkxToFallback(block.snapshot.prompt)} draft={draftAnswers[draftKey]?.value}
                     disabled={busyBlockId !== null}
                     onDefer={() => {
                       if (block.status === 'unpresented') void handleSkipUnpresented(block);

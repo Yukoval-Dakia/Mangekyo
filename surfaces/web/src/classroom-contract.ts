@@ -40,8 +40,8 @@ export type HandoutBlock =
     });
 
 // 跳过也会写 updatedByAiRev，作答还会揭示额外解析。只绑定块本身和可提问的内容。
-export function handoutDraftKey(block: HandoutBlock): string {
-  const identity = [block.id, block.kind, block.title];
+export function handoutDraftKey(block: HandoutBlock, handout: HandoutDocument | undefined): string {
+  const identity = [handout?.preparedByJobId, block.id, block.kind, block.title];
   switch (block.kind) {
     case 'question': {
       const { id, rev, source } = block.questionRef;

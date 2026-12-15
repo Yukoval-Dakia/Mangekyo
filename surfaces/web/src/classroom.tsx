@@ -312,9 +312,9 @@ function RoomView({ id, onOpenAiActivity }: RoomProps) {
 
   const handleHandoutUpdated = useCallback(() => reloadRoom(), [reloadRoom]);
   const handleFocusBlock = useCallback((block: HandoutBlock, prefill?: string) => {
-    setFocus({ blockId: block.id, prefill: prefill ? { key: handoutDraftKey(block), prompt: prefill } : undefined });
+    setFocus({ blockId: block.id, prefill: prefill ? { key: handoutDraftKey(block, room?.handout), prompt: prefill } : undefined });
     void markReadingBlockPresented(block.id);
-  }, [markReadingBlockPresented]);
+  }, [markReadingBlockPresented, room?.handout]);
 
   const focusedBlock = useMemo(
     () => room?.handout?.blocks.find(b => b.id === focus.blockId) ?? null, [room?.handout?.blocks, focus.blockId]
@@ -382,14 +382,15 @@ function RoomView({ id, onOpenAiActivity }: RoomProps) {
       {waiting && !hasHandout ? (
         <ClassroomGenerationProgress resetKey={room.id} onOpenAiActivity={onOpenAiActivity} />
       ) : hasHandout ? (
-        <div className="classroom-split-layout" key={JSON.stringify([room.sessionId, room.handout?.preparedByJobId])}>
+        <div className="classroom-split-layout" key={room.sessionId}>
           <ClassroomHandoutPane
             room={room} focusedBlockId={focus.blockId} onFocusBlock={handleFocusBlock}
             onRoomUpdated={applyRoom} onArchive={() => handleAction('archive')} archiving={io.busy}
           />
           <ClassroomCopilotPane
             room={room} focusedBlock={focusedBlock}
-            prefillPrompt={focusedBlock && focus.prefill?.key === handoutDraftKey(focusedBlock) ? focus.prefill.prompt : undefined}
+            prefillPrompt={focusedBlock && focus.prefill?.key === handoutDraftKey(focusedBlock, room.handout)
+              ? focus.prefill.prompt : undefined}
             onClearPrefill={() => setFocus(prev => ({ ...prev, prefill: undefined }))}
             onClearFocus={() => setFocus({ blockId: null })}
             onHandoutUpdated={handleHandoutUpdated}
