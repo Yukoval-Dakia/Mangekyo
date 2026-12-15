@@ -31,39 +31,66 @@ register('memory', '写入', ['长期记忆']);
 const delimiters = /([，,。；;！!？?\n])/u;
 const normalize = (text: string) => text.replace(INLINE_CITE_ID_PATTERN, '').replaceAll('*', '').trim();
 
-// Classroom chat has no dated practice write. A model's promise is never a booking receipt.
-// Check the complete sentence before exposing even its first bytes to the append-only stream.
-function claimsPracticeDelivery(sentence: string) {
-  const text = normalize(sentence).normalize('NFKC').replace(/\s+/gu, '');
-  const practice = /题|练习|复测|测验|训练|复习|变式|再练|换参|(?:自己|独立)(?:来)?(?:做|练|试)/u;
-  const date = /在?(?:明[天日早晚]|后天|次日|隔天|课后|下(?:个?周|个?星期|个?月|次|节课)|(?:周|星期)[一二三四五六日天])/u;
-  const offset = /在?[0-9一二两三四五六七八九十几]+(?:月|日|号|(?:个?小时|天|周|个?星期|个?月|分钟)(?:之|以)?后)/u;
-  const booked = /(?:已(?:经)?|给你|帮你|为你|我会)(?:帮你|给你|为你)?(?:排[到入进好]|预约|约[在到好]|加入计划)|约好了|(?<!安)排好了|(?:预约|排期)(?:成功|完成)/u;
-  const assigned = /(?:已(?:经)?(?:帮你|给你|为你)?|我会|给你|帮你|为你)安排|安排(?:好了|成功|完成)/u;
-  const delivery = /(?:给你|帮你|为你|我|系统|讲师|自动|到时)(?:会|将|再|另外|专门|自动|按时|准时)*(?:出|换|发|送|布置|推送|准备|提供|留|一[道组套题份]|复测)|(?:出|推|发|送)给你|(?:会|将)收到/u;
-  // A date can introduce the next clause (“明天，我会…”), never an earlier exercise.
-  let timeIntro = false;
-  return text.split(/[,;:]|但是?|不过|而是/u).some(clause => {
-    // Keep the speaker and action together even when the date sits between them.
-    const action = clause.replace(offset, '').replace(date, '');
-    const dated = action !== clause;
-    const later = dated || timeIntro || /后续的?(?:练习|复测|训练|习题)/u.test(clause);
-    timeIntro = dated && !practice.test(clause) && !assigned.test(clause);
-    // “不会忘记” affirms the delivery. Keep actual refusals scoped to their clause.
-    const claim = action.replace(/(?:不会|不能|没有|没)忘(?:记|了)?/gu, '');
-    if (/没有|并未|尚未|无法|不能|不会|不曾|还没|不支持|不自动|不安排|不打算|未安排|未预约/u.test(claim)) return false;
-    if (!practice.test(claim) && !(later && /预约|约好|安排好|排好|排入/u.test(claim))) return false;
-    return booked.test(claim) || (later && (assigned.test(claim) || delivery.test(claim)));
-  });
+// Classroom chat cannot write a plan. Check the claimed action and its object
+// independently of word order (including 把… and a colon before the object).
+const calendarTime = /明[天日早晚]|后天|次日|隔天|课后|下(?:个?周|个?星期|个?月|次|节课)|(?:周|星期)[一二三四五六日天]/u;
+const relativeTime = /[0-9一二两三四五六七八九十几]+(?:月|日|号|(?:个?小时|天|周|个?星期|个?月|分钟)(?:之|以)?后)/u;
+const practiceObject = /(?<![问主话])题|练习|复测|测验|训练|复习|变式|再练|换参/u;
+const planWrite = /(?:修改|调整|更改|更新|改写|锁定|加[入进]|排[入进]|放[入进]|列入|写入|纳入).{0,16}(?:计划|日程|课表)|(?:计划|日程|课表).{0,8}(?:已改|已更新|已调整)/u;
+const booking = /预约|约[在到好]|(?<!安)排[到入进好]|安排到|排期/u;
+const handoff = /[发送]给?你|给你(?:再|另|来|换|一|两|几|新|同类|变式|练习|题)|留给你|(?<![保预])留(?:一|两|几|道|题|练习)/u;
+const issuePractice = /安排|布置|推送|准备|提供|发送|发放|派发|送达|收到|(?<![求算画得写推导列看指])出(?:[一两几新道个组份]|题)|换(?:一|个|题|参)/u;
+
+function claimsPracticeDelivery(text: string, dated: boolean) {
+  // A refusal is different from promising not to forget.
+  const claim = text.replace(/(?:不会|不能|没有|没)忘(?:记|了)?/gu, '');
+  if (/没有|并未|尚未|无法|不能|不会|不曾|还没|不支持|不自动|不安排|不打算|未安排|未预约/u.test(claim)) return false;
+  if (/^(?:你可以|你能否|请你|我?建议你|如果|假如)|[?？]$/u.test(claim)) return false;
+
+  const confirmed = /已|成功|完成|好了|加入了|安排了|约了/u.test(claim);
+  const instructor = /我(?!们)|系统|讲师|自动|[给为帮]你|会收到|将收到/u.test(claim);
+  if (!instructor && !confirmed) return false;
+  if (planWrite.test(claim)) return true;
+  if (booking.test(claim) && (dated || practiceObject.test(claim))) return true;
+  if (!dated && !/后续的?(?:练习|复测|训练|习题)/u.test(claim)) return false;
+
+  // “准备这道题的讲解” delivers an explanation, not an exercise.
+  const target = claim.replace(/(?:练习题|题目?|练习)的.{0,8}(?:讲解|解法|解析|思路|答案|说明|提示|图解|推导)/gu, '');
+  if (!practiceObject.test(target)) return false;
+  return handoff.test(target) || issuePractice.test(target);
 }
 
+function checkPracticeSentence(sentence: string) {
+  // A time introduction can qualify the following clause, never an earlier
+  // explanation. Keep colons (and decimal commas) with their object.
+  const parts = sentence.split(/(?<=[，；;])|(?<=,)(?!\d)|(?=但是|不过|而是)/u);
+  let timeIntro = '', corrected = false, output = '';
+  for (const part of parts) {
+    const text = normalize(part).normalize('NFKC').replace(/\s+/gu, '');
+    const dated = calendarTime.test(text) || relativeTime.test(text);
+    const timeOnly = text.replace(calendarTime, '').replace(relativeTime, '');
+    if (dated && /^(?:在|到|等到)?(?:早上|上午|下午|晚上|早晨|上课时)?[,;]$/u.test(timeOnly)) {
+      timeIntro += part;
+      continue;
+    }
+    const continuation = corrected && /^(?:并|还|又)?(?:加[进入]|放[进入]|安排|添加|排入)/u.test(text) && practiceObject.test(text);
+    if (continuation || claimsPracticeDelivery(text, dated || Boolean(timeIntro))) {
+      if (!corrected) output += part.slice(0, part.length - part.trimStart().length) + '这次课堂对话没有安排后续练习。';
+      corrected = true;
+    } else {
+      output += timeIntro + part;
+      corrected = false;
+    }
+    timeIntro = '';
+  }
+  return output + timeIntro;
+}
+
+// Only release complete sentences to the append-only stream.
 export function checkClassroomPractice(message: string, partial = false) {
   const sentences = message.split(/(?<=[。！？!?])/u);
   if (partial) sentences.pop();
-  return sentences.map(sentence => {
-    if (!claimsPracticeDelivery(sentence)) return sentence;
-    return sentence.slice(0, sentence.length - sentence.trimStart().length) + '这次课堂对话没有安排后续练习。';
-  }).join('');
+  return sentences.map(checkPracticeSentence).join('');
 }
 
 const prefixes = new Set([...labels.keys()].flatMap(label => Array.from(label, (_, i) => label.slice(0, i + 1))));
