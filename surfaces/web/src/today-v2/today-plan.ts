@@ -8,9 +8,9 @@ import {
   listGuardedKeys, offlinePackCacheKey, offlinePaperCacheKey, readGuardedValue, subscribeQueueChanged,
   TODAY_PLAN_CACHE_KEY, writeGuardedValue,
 } from '../offline/client-store';
-import { isRecord, readNumber } from '../shared/safe-values';
+import { isRecord, isUlid, readNumber } from '../shared/safe-values';
 import {
-  todayParams, type ActiveRoom, type Duration, type PlanRulePayload, type ScheduledEntry,
+  todayParams, type ActiveRoom, type Duration, type ExamOriginal, type PlanRulePayload, type ScheduledEntry,
   type TodayMode, type TodayPlanV2,
 } from './today-types';
 
@@ -20,12 +20,24 @@ const isValidTodayPlan = (value: unknown): value is TodayPlanV2 =>
   isRecord(value) && Array.isArray(value.items) && Array.isArray(value.protectedItems) &&
   Array.isArray(value.rules) && Array.isArray(value.alternatives) && Number.isFinite(value.totalMinutes);
 
+// 旧版考后卡中只有 paper-return 回执使用原件下载路径。材料详情链接也可能指向日记。
+export function legacyPaperOriginal(href: string | null): ExamOriginal[] {
+  const id = typeof href === 'string' && /^\/api\/materials\/([^/]+)\/original$/.exec(href)?.[1];
+  return href && isUlid(id) ? [{ originalHref: href, exposure: 'none' }] : [];
+}
+
 async function readCachedTodayPlan(): Promise<CachedTodayPlan | null> {
   try {
     const saved = await readGuardedValue<unknown>(TODAY_PLAN_CACHE_KEY, observedDeletionWatermark());
-    return isRecord(saved) && typeof saved.savedAt === 'string' && typeof saved.deletionWatermark === 'string' && isValidTodayPlan(saved.plan)
-      ? (saved as CachedTodayPlan)
-      : null;
+    if (!isRecord(saved) || typeof saved.savedAt !== 'string' || typeof saved.deletionWatermark !== 'string' ||
+      !isValidTodayPlan(saved.plan)) return null;
+    const cached = saved as CachedTodayPlan;
+    const review = cached.plan.postExamAutopsy;
+    if (review && review.originals === undefined) {
+      const originals = legacyPaperOriginal(review.originalHref);
+      cached.plan.postExamAutopsy = originals.length ? { ...review, originals, exposure: 'none', correction: null } : null;
+    }
+    return cached;
   } catch {
     return null;
   }

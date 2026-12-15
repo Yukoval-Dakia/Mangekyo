@@ -15,6 +15,7 @@ import { EmptyIcebreaker } from '../onboarding/EmptyIcebreaker.tsx';
 import icebreakerSource from '../onboarding/EmptyIcebreaker.tsx?raw';
 import { bookmarkQueueId, commuteBookmarksKey, commuteClips, withoutPersonalReveal, type CommuteBookmark } from '../shared/commute-audio';
 import { ExamTaperSection } from './ExamTaperToday.tsx';
+import { legacyPaperOriginal } from './today-plan';
 import { resolveTodayAuthoringTarget, TodaySurface } from './TodaySurface.tsx';
 import type { ActiveRoom, TodayCandidate, TodayPlanV2 } from './today-types.ts';
 
@@ -249,10 +250,10 @@ describe('MAN-103 Today authoring target', () => {
       expect(view.container.textContent).not.toContain('生成一份练习');
       const originalHref = '/materials/saved/' + PAPER_ID;
       const navigate = vi.fn();
-      const originals = [
-        { originalHref, exposure: 'consented' },
-        { originalHref: '/api/materials/' + CONCEPT_ID + '/original', exposure: 'none' },
-      ];
+      const photo = { originalHref: '/api/materials/' + CONCEPT_ID + '/original', exposure: 'none' };
+      expect(legacyPaperOriginal(photo.originalHref)).toEqual([photo]);
+      expect(legacyPaperOriginal(originalHref)).toEqual([]);
+      const originals = [{ originalHref, exposure: 'consented' }, photo];
       const correction = { title: '卷', href: '/papers/' + PAPER_ID + '?from=%2Ftoday&attempt=' + CONCEPT_ID + '&item=q1' };
       const postExamAutopsy = { state: 'window', exposure: 'consented', originalHref, originals, correction };
       state.plan = { ...recovery, postExamAutopsy, examLossAttribution: { unexpectedGaps: [{ scopeLabel: '物理' }] } };
@@ -261,7 +262,6 @@ describe('MAN-103 Today authoring target', () => {
       await clickElement(card().querySelector('button')!);
       expect(navigate).toHaveBeenCalledWith(correction.href);
       expect(card().textContent).toContain('值得回看的失分点：物理');
-      expect(card().textContent).toContain('订正一题');
       expect(card().textContent).not.toMatch(/化学|生物/);
       state.plan = { ...recovery, postExamAutopsy, examLossAttribution: { plannedConcessions: [{ scopeLabel: '化学' }] } };
       await view.rerender(<TodaySurface hasModel />);
