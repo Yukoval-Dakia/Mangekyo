@@ -359,6 +359,24 @@ function paperVisionRead<T>(
   };
 }
 
+// 每份发送凭据独立计数。整页一旦通过首次确认，后续细读遇到故障也不能重放整页。
+function paperVisionAttempt(confirm: () => Promise<void>) {
+  const refused = new AbortController();
+  let granted = false;
+  return {
+    cancellation: { signal: refused.signal, safeToRelease: () => !granted },
+    async beforeSend() {
+      try {
+        await confirm();
+        granted = true;
+      } catch (error) {
+        refused.abort(error);
+        throw error;
+      }
+    },
+  };
+}
+
 export function openPaperReturnVision(
   db: k.Db, capture: k.LoadedModule, hooks: k.CommandHooks, options: CapturePaperOptions,
   openPdf: (tx: ReadTransaction, request: DiagnosticRequest, check: k.ExternalSourceCheck) => Promise<DiagnosticPage>,
@@ -535,15 +553,16 @@ export function openPaperReturnVision(
           kind: 'fact', id: f.ref.id, rev: f.ref.rev, accessEpoch: f.accessEpoch, mode: 'following',
         })),
       });
+      const attempt = paperVisionAttempt(verified.confirm);
       const effect = await k.runEffect(db, {
-        ...identity, learner: ref.learner, input: { fingerprint },
+        ...identity, learner: ref.learner, input: { fingerprint }, cancellation: attempt.cancellation,
       }, async (_, checkDispatch) => {
         dispatch = 'local';
         const bytes = await (options.readPage ?? openIntakeObjects(db).readPage)(id, 1, original);
         const result = await extract({ ...original, bytes }, config, assignment.page, printed.allowed, async tx => {
           await current(tx);
           await checkDispatch(tx);
-        }, verified.confirm, signal, (url, init) => {
+        }, attempt.beforeSend, signal, (url, init) => {
           dispatch = 'sent';
           return fetch(url, init);
         });
@@ -821,11 +840,12 @@ async function diagnosePdfReturnPage(
       for (let i = 1; i <= empty.size && empty.has(stepKey); i++) {
         stepKey = stableId('pdf-process-empty-retry', baseStep, String(i));
       }
+      const attempt = paperVisionAttempt(confirm);
       const effect = await k.runEffect(
         db,
         {
           learner: host.learner, ownerKind: 'session', ownerId: fact.ref.id, label: 'pdf-process-vision-v2', input,
-          stepKey,
+          stepKey, cancellation: attempt.cancellation,
         },
         async (_id, checkDispatch) => {
           const output = await readPdfProcessVision(image, {
@@ -836,7 +856,7 @@ async function diagnosePdfReturnPage(
             ...authorizedFetchChannel(host, async tx => {
               await checkDispatch(tx);
               await authorize(tx);
-            }, signal, boundedVisionFetch, confirm),
+            }, signal, boundedVisionFetch, attempt.beforeSend),
           });
           await confirm();
           if (output.kind === 'empty') return { kind: 'empty' };
