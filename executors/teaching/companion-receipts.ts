@@ -41,10 +41,26 @@ const later = /稍[后等]|之后|改天|晚点|回头|等会儿?|等下|待会�
 const hasDate = (text: string) => calendarTime.test(text) || relativeTime.test(text) || later.test(text);
 const practiceObject = /(?<![问主话标课议专命])题(?!卡)|练习|复测|测验|训练|复习|变式|再练|换参/u;
 const planTarget = /(?<!实验|项目|旅行|生产|研究)计划|日程|课表|待办|(?:明早|明天|明日)的?锁定?/u;
-const planEdit = /修改|调整|更改|更新|改写|改[了好过到为成]|覆盖|取消|撤销|解锁|锁定|[加排放移转调][入进到至]|列入|写入|纳入/u;
+const planEdit = /修改|调整|更改|更新|改写|改[到为成]|覆盖|取消|撤销|解锁|锁定|[加排放移转调][入进到至]|列入|写入|纳入|新增|添加/u;
+const planOperation = new RegExp(`(?:${planEdit.source}|改(?!善|变|进)|(?<![参增])加(?!强|速|减))`, 'u');
 const planWrite = new RegExp(
-  `(?:${planEdit.source}).{0,16}(?:${planTarget.source})|(?:${planTarget.source}).{0,12}(?:${planEdit.source}|已改|加了?|添加)`, 'u',
+  `${planOperation.source}.{0,16}(?:${planTarget.source})|(?:${planTarget.source}).{0,12}${planOperation.source}`, 'u',
 );
+const planCompleted = new RegExp(
+  `(?:已|刚刚|成功|将被|被我).{0,16}${planOperation.source}|${planOperation.source}(?:了|好|过|完成|成功|.{1,16}了[。!,;]?$)`, 'u',
+);
+
+// A plan and an edit verb identify the topic, not a receipt. Require a
+// completed change, a commitment by the instructor, or a direct acceptance.
+function claimsPlanChange(action: string) {
+  const text = action.replace(/已(?:经)?锁定的/gu, '');
+  if (/^(?:你(?!的)|请|建议|我建议)|(?:修改|调整|更新|加入|取消)(?:操作)?失败/u.test(text)) return false;
+  if (/(?:如何|怎样|怎么|教你|讲解|说明|演示|操作步骤|的方法|的入口)/u.test(text)) return false;
+  if (/(?:没有|未|没|不能|不会)(?:被|由我)?(?:改|加|调整|更新|取消|覆盖|修改)/u.test(text)) return false;
+  if (planCompleted.test(text) || /^(?:那就|就这样|说定了)/u.test(text)) return true;
+  if (/^(?:[加排放移][入进到至]|纳入)/u.test(text)) return true;
+  return /(?:我|系统|讲师)(?:会|将|要|马上|来|这就|打算)|[帮替为]你|[将会]自动/u.test(text);
+}
 const booking = /预约|约[到好了]|(?<!安)排[到入进好]|安排[到在]|排期/u;
 const handoff = /[发送出推]给?你|给你(?:再|另|来|换|发|送|一|两|几|新|同类|变式|练习|题)|留给你|(?<![保预])留(?:一|两|几|道|题|练习)/u;
 const transfer = /[发送推传寄投递](?:给?你|到|至)|推送|发送|派发|送达|分配|收到|(?<![出开研])发(?=练习|题|习题|测验|复测|变式|[一两几道]|$)/u;
@@ -87,8 +103,7 @@ function claimsPracticeDelivery(text: string) {
   // Booking confirmations and plan changes claim a write even when the
   // speaker leaves out both the date and the object from the prior turn.
   const exercise = practiceObject.test(action);
-  const learnerPlan = /^(?:把|将|已|你的?|那就)?(?:学习计划|计划|日程|课表|待办|明早的?锁)/u.test(action);
-  if ((instructor || implicit || confirmed || learnerPlan || exercise) && planWrite.test(action)) return true;
+  if (planWrite.test(action)) return claimsPlanChange(action);
   const delivered = transfer.test(action) || deliveryResult.test(action);
   if (!instructor && !confirmed && !implicit && !(dated && (dispatch || delivered))) return false;
   if (booking.test(action) && (dated || exercise || confirmed)) return true;
