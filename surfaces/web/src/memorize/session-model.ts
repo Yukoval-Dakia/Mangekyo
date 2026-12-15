@@ -269,7 +269,7 @@ function recognitionDefinition(card: SessionCard) {
       }
       return text.split(/(?:[\r\n—]+|\s+[-–]\s+)/u);
     })
-    .map(part => part.trim())
+    .map(withoutInflections)
     .filter(part => part && normalizeAnswer(part) !== sentence);
   const clues = parts.map(part => {
     if (/\p{Script=Han}/u.test(part)) {
@@ -284,6 +284,20 @@ function recognitionDefinition(card: SessionCard) {
     .map(gloss => maskRecognitionGloss({ ...card, gloss }));
   const definitions = masked.filter(hasDefinition);
   return (definitions.length ? definitions : masked.filter(isUsageDefinition)).join('\n');
+}
+
+// 先移除词形标注，避免人称序号被当作数字释义，或在真实释义旁展示答案变形。
+// 括号内的普通解释照常参与出题，核对时仍展示整份原文。
+function withoutInflections(part: string) {
+  const cleaned = part.replace(/[(（\[]([^()（）\[\]]+)[)）\]]/gu, (whole, inner: string) => {
+    const note = inner.trim();
+    if (/^(?:1st|2nd|3rd|first|second|third)[-\s]+person(?:\s+(?:singular|plural|sing\.|pl\.)|$)/iu.test(note)) return '';
+    if (/^(?:pl\.|sing\.|p\.?p\.|pres\.|(?:past|present)\s+(?:tense|participle|part\.))(?=[:\s]|$)/iu.test(note)) return '';
+    if (/^(?:past|present|plural|singular|comparative|superlative)(?::|\s+of\b)/iu.test(note)) return '';
+    if (/^(?:past|plural)\s+\p{L}+$/iu.test(note)) return '';
+    return whole;
+  });
+  return (cleaned === part ? part : cleaned.replace(/[ \t]{2,}/gu, ' ')).trim();
 }
 
 // 闭引号和右括号归前句，开引号和左括号归后句。去掉例句后原样拼回其余分段。
@@ -363,9 +377,9 @@ const ambiguousDefinitions = new Set([
 
 function hasDefinition(masked: string) {
   if (/[\p{N}\p{Script=Han}]/u.test(masked)) return true;
-  // 括号也可包围完整释义。只跳过词形标注和可数性缩写，其余内容和正文一同判断。
+  // 可数性缩写本身不算释义。
   const main = masked.toLowerCase()
-    .replace(/[(（\[]\s*(?:[cu]|(?:past|present|plural)(?:\s+tense)?\s+\p{L}+)\s*[)）\]]/gu, ' ')
+    .replace(/[(（\[]\s*[cu]\s*[)）\]]/gu, ' ')
     .replace(/(?:^|[\s,;])[-–]\p{L}+/gu, ' ');
   const words = main.match(/\p{L}+\.?/gu) ?? [];
   const labelled = words.some(token => shortLabels.has(token.replace(/\.$/u, '')));

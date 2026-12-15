@@ -15,7 +15,7 @@ vi.mock(import('../offline/offline-outbox'), async original => ({
   ...await original(), synchronizeQueue: async () => ({ sent: 1, removed: 0 }),
 }));
 it('MAN-484 按完整目标遮住每处答案，保留其余原文和实际词形', () => {
-  const card: api.SessionCard = { head: 'take', key: 'take', gloss: '摄取', lang: 'en', origin: 'imported', mode: 'recognize' };
+  const card: api.SessionCard = { head: 'take', key: 'take', gloss: 'v. (past participle taken)', lang: 'en', origin: 'imported', mode: 'recognize' };
   const pending = { outcome: 'correct' as const, latencyMs: 125 };
   const progress = new Map([[card.key, { pending, hintUsed: false, requeued: true }]]);
   const session = { progress, index: 0, day: '2026-01-01', done: false, recentAttempts: [] };
@@ -43,7 +43,7 @@ it('MAN-484 按完整目标遮住每处答案，保留其余原文和实际词�
   expect(task.mode).toBe('cloze');
   expect(clozeChunks(explicit, task.cloze!)).toContain('took');
   expect(['TOOK', 'take'].map(input => clozeMatches(task.cloze!.target, input))).toEqual([true, false]);
-  for (const invalid of [{ ...card, example: explicit.example }, { ...card, example: 'take, TAKE!' }, { ...card, cloze: explicit.cloze }]) {
+  for (const invalid of [{ ...card, example: explicit.example }, { ...card, example: 'take, TAKE!' }, { ...card, cloze: explicit.cloze }, { ...card, distractors: ['go', 'eat', 'see'] }]) {
     expect(resolveTask(invalid).mode).toBe('recall');
     expect(reconcilePendingTask({ ...session, cards: [invalid] }).progress.get(card.key)).toEqual({ hintUsed: false, requeued: true });
   }
