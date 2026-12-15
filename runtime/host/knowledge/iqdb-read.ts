@@ -9,6 +9,8 @@ import { conceptLinksFromSnap } from '@mangekyo/module-content/views/knowledge-e
 import { questionVerificationDeriver, questionVerificationType } from '@mangekyo/module-content/views/question-verification';
 import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { purpose, storageRead, teachingRead } from '../core/identity.ts';
+import { loadAuthorizedRecordFlowSnapshot, type RecordFlowOptions } from '../core/record-flow.ts';
+import { listMemoryHolds } from './memory-holds.ts';
 
 export function readCurrentQuestionVerification(tx: ReadTransaction): ReadContext['slot'] {
   return async <Value>(slot: Parameters<ReadContext['slot']>[0], { mode }: Parameters<ReadContext['slot']>[1]) => {
@@ -31,13 +33,23 @@ export const inspectQuestion = (tx: ReadTransaction, id: FactId, pinned?: Questi
     ),
   );
 
-export function questionConceptIndex(snap: FlowGraphSnapshot, held?: ReadonlySet<string>) {
+export async function questionBankSnapshot(
+  tx: ReadTransaction,
+  options: Pick<RecordFlowOptions, 'workbookEvidence' | 'maySend' | 'learningAsOfMs'> & { purpose: 'storage' | 'teaching' },
+  holds?: ReadonlySet<string>,
+) {
+  const held = holds ?? await listMemoryHolds(tx);
+  const flow = await loadAuthorizedRecordFlowSnapshot(tx, { ...options, excludedIds: held, questionLinkHolds: held });
+  return { ...flow, conceptsFor: questionConceptIndex(flow.snap) };
+}
+
+// 快照在建立邻接表前已按当前题版、来源及用途核验每条考查边。
+function questionConceptIndex(snap: FlowGraphSnapshot) {
   const linked = new Map<string, Set<string>>();
-  for (const { questionId, questionRev, conceptId, edgeRef } of conceptLinksFromSnap(snap)) {
-    if (snap.factsById.get(questionId)?.rev === questionRev && !held?.has(edgeRef.id)) addSetValue(linked, questionId, conceptId);
-  }
+  for (const { questionId, conceptId } of conceptLinksFromSnap(snap)) addSetValue(linked, questionId, conceptId);
   return (id: string, asset: QuestionAsset) => {
+    if (!snap.factsById.has(id)) return [];
     const ids = new Set([...(linked.get(id) ?? []), ...questionContractHints(asset).kcIds]);
-    return [...ids].filter(key => snap.factsById.has(key) && !held?.has(key));
+    return [...ids].filter(key => snap.factsById.has(key));
   };
 }

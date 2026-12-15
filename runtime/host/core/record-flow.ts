@@ -1,13 +1,13 @@
 import {
   createAuthorizedFactReader, factId, FactReadDeniedError, listLiveFactRows, listRevisionProvenance,
-  manifestFactInputs, parseManifest, readSlotDerivations, revalidateManifest, revalidateSnapshotManifest,
+  manifestFactInputs, parseManifest, readSlotDerivations, revalidateManifest, revalidateSnapshotManifest, snapshotFactReaders,
   type FactSnapshot, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { isFactUnavailable } from '@mangekyo/kernel';
 import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
 import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
-import { conceptLinksFromSnap } from '@mangekyo/module-content/views/knowledge-edge';
+import { conceptLinksFromSnap, unavailableQuestionConceptEdges } from '@mangekyo/module-content/views/knowledge-edge';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
 import {
   checkQuestionTeachingSources,
@@ -61,13 +61,14 @@ async function checkExternalFact(
   }
 }
 
-type RecordFlowOptions = {
+export type RecordFlowOptions = {
   learningAsOfMs?: number;
   includePosttestEvidence?: boolean;
   workbookEvidence?: boolean | Awaited<ReturnType<typeof readConceptAttemptEvidence>>;
   purpose?: string;
   maySend?: ExternalSourceRecipient;
   excludedIds?: ReadonlySet<string>;
+  questionLinkHolds?: ReadonlySet<string>;
   include?: (tx: ReadTransaction, fact: FactSnapshot) => Promise<boolean>;
   sourceGuard?: Pick<ExternalSourceGuardPort, 'checkFact'>;
 };
@@ -152,12 +153,9 @@ async function loadRecordFlow(
   const refs = candidates.map(r => ({ id: r.id, rev: r.currentRev as Revision }));
   const authors = new Map((await listRevisionProvenance(tx, refs)).map(p => [p.id, p.author]));
   const snapshots = new Map<string, FactSnapshot>();
-  const allowed: (RawFlowFact & Pick<FactSnapshot, 'accessEpoch'>)[] = [];
-  const gradeReader = createAuthorizedFactReader(
-    tx,
-    use,
-    fact => !options.excludedIds?.has(fact.ref.id) && (options.maySend?.(fact) ?? true),
-  );
+  let allowed: (RawFlowFact & Pick<FactSnapshot, 'accessEpoch'>)[] = [];
+  const permitted = (fact: FactSnapshot) => !excludedIds?.has(fact.ref.id) && (options.maySend?.(fact) ?? true);
+  const gradeReader = createAuthorizedFactReader(tx, use, permitted);
   const authorize = async (fact: FactSnapshot) => {
     if (options.include && !(await options.include(tx, fact).catch(() => false)))
       throw new FactReadDeniedError('recipient', '复核依据不可用。');
@@ -196,6 +194,14 @@ async function loadRecordFlow(
     allowed.push({
       id, type, rev: row.currentRev, author: authors.get(id) ?? '', createdTick, purpose: snapshot.purpose, accessEpoch, data,
     });
+  }
+  if (options.questionLinkHolds) {
+    const held = options.questionLinkHolds;
+    const reader = snapshotFactReaders(tx)(use, fact => !held.has(fact.ref.id) && permitted(fact));
+    const read = { fact: async (...args: Parameters<typeof reader.fact>) => authorize(await reader.fact(...args)) };
+    const invalid = await unavailableQuestionConceptEdges(tx, read, snapshots, use, held);
+    for (const id of invalid) snapshots.delete(id);
+    allowed = allowed.filter(row => !invalid.has(row.id));
   }
   const derivations = await authorizedDerivations(tx, rawDerivs, snapshots, use, revalidate);
   const workbookEvidence = new Map<string, { helpLevel: string; concepts: Set<string> }>();
@@ -285,7 +291,9 @@ export const loadAuthorizedRecordFlowSnapshot = (tx: ReadTransaction, options: R
 export const loadRecordFlowSnapshot = async (tx: ReadTransaction, excludedIds: ReadonlySet<string> = new Set()) =>
   (await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'storage', excludedIds, workbookEvidence: true })).snap;
 
-export const readWorkspaceRecordFlow = async (tx: ReadTransaction, id: string, excludedIds: ReadonlySet<string> = new Set()) => {
-  const { snap } = await loadRecordFlow(tx, { excludedIds, workbookEvidence: true }, revalidateSnapshotManifest);
+export const readWorkspaceRecordFlow = async (
+  tx: ReadTransaction, id: string, excludedIds: ReadonlySet<string>, questionLinkHolds: ReadonlySet<string>,
+) => {
+  const { snap } = await loadRecordFlow(tx, { excludedIds, questionLinkHolds, workbookEvidence: true }, revalidateSnapshotManifest);
   return projectRecordFlow(id, snap);
 };

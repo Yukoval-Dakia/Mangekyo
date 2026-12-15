@@ -226,6 +226,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | FIRe | `modules/plan/views/{fire-credit,fire-compression,knowledge-graph-motif}.ts` | 断档母题与记忆回执共用先修边，仅投影隐式信用。考日只读，见 ADR-0038 | |
 | 相似度 | `kernel/src/bus.ts` | 统一用 `cosineSimilarity`，业务层保留模型匹配、缺测和分值范围语义 | |
 | 记录流 | `modules/learner/views/{record-flow,record-flow-mistakes,question-selection}.ts`、`runtime/host/core/record-flow.ts` | 一次投影裁剪同伴视角、索引题目与题族首次接触、还原旧暂缓概念 | |
+| 题库概念关联 | `modules/content/views/knowledge-edge.ts`、`kernel/src/commands/fact-collection.ts`、`runtime/host/knowledge/{iqdb-read,iqdb}.ts` | 列表、记录详情和出卷候选按请求用途核验考查边、两端、来源和暂缓状态。仅题目端可凭连续的纯授权修订证明沿用原关联 | 不改写边或放宽通用来源见证，不据此取得出卷资格 |
 | 保持预测 | `modules/activity/views/learner-radar-support.ts`、`runtime/host/knowledge/learner-radar.ts` | 装配预测与对账依据，外发前逐项复验 | |
 | 干预回放 | `modules/learner/views/{intervention-lift,retention-replay}.ts` | 干预窗口与独立回放样本选择 | |
 | 检索存储 | `kernel/src/{commands/fact-queries,retrieval-store,work/work-queries}.ts` | 类型化查询与检索存储，`countStorageOnlyFacts` 仅返回排除暂停带入的记录后的份数，不返回标识或正文 | 禁止内核外裸 SQL 或模块回调袋 |

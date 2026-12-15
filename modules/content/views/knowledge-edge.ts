@@ -1,6 +1,11 @@
-import { factId, type FactId, type FactSnapshot, type Revision, type Tick } from '@mangekyo/kernel';
-import { assetType, checkTextbookBasis, isPurposeWidenedContinuation, openAssetReference, parseAsset, type AssetReadContext } from './asset-contract.ts';
-import { pushMapValue } from './content-guard.ts';
+import {
+  factId, isFactUnavailable, revisionsOnlyChangeGrants, type FactId, type FactSnapshot, type ReadTransaction, type Revision, type Tick,
+} from '@mangekyo/kernel';
+import {
+  AssetBasisError, assetType, checkQuestionTeachingSources, checkSharedMaterialProvenance, checkTextbookBasis,
+  isPurposeWidenedContinuation, openAssetReference, parseAsset, type AssetReadContext,
+} from './asset-contract.ts';
+import { getOrInit, pushMapValue } from './content-guard.ts';
 import { openKnowledgeEntity } from './knowledge-entity.ts';
 import {
   choice, compact, dedupeStrings, fields, hasPurpose, isPlainObject, key, list, opt, pageId,
@@ -301,13 +306,73 @@ export function matchingKnowledgeEdgeEvidence(proof: FactSnapshot, claim: Knowle
   return JSON.stringify(normalize(evidence.edge)) === JSON.stringify(normalize(claim)) ? evidence : undefined;
 }
 
-async function verifiedEdgeBasis(ctx: AssetReadContext, edge: KnowledgeEdge) {
-  const facts = await verifyKnowledgeEdge(ctx, edge);
-  if (!edge.verification) return facts;
+async function readEdgeProof(ctx: AssetReadContext, edge: KnowledgeEdge) {
+  if (!edge.verification) return;
   const { verification, ...claim } = edge;
   const proof = await readKnowledgeUse(ctx, verification);
   if (!matchingKnowledgeEdgeEvidence(proof, claim)) throw new KnowledgeEdgeBasisError('图谱核验证据失效。');
-  return [...facts, proof];
+  return proof;
+}
+
+async function verifiedEdgeBasis(ctx: AssetReadContext, edge: KnowledgeEdge) {
+  const facts = await verifyKnowledgeEdge(ctx, edge);
+  const proof = await readEdgeProof(ctx, edge);
+  return proof ? [...facts, proof] : facts;
+}
+
+/** 只用于当前题目关联投影。旧边与核验证据仍保留原始见证。 */
+export async function unavailableQuestionConceptEdges(
+  tx: ReadTransaction, read: AssetReadContext['read'], snapshots: ReadonlyMap<string, FactSnapshot>,
+  purpose: string, held: ReadonlySet<string>,
+) {
+  const ctx = { learner: tx.learner, read };
+  const unavailable = new Set<string>();
+  const endpoints = new Map<string, Promise<boolean>>();
+  const valid = (endpoint: KnowledgeEndpoint) => {
+    const use = endpoint.sourceUse;
+    const key = `${endpoint.kind}:${knowledgeUseKey(use)}:${endpoint.blockId ?? ''}`;
+    return getOrInit(endpoints, key, async () => {
+      const fact = snapshots.get(use.id);
+      if (!fact || held.has(use.id) || fact.ref.learner !== tx.learner || fact.ref.id !== use.id ||
+          !hasPurpose(fact.purpose, purpose) || knowledgeEndpointKind(fact) !== endpoint.kind) return false;
+      const steps = fact.ref.rev - use.rev;
+      if (steps < 0 || BigInt(fact.accessEpoch) - BigInt(use.accessEpoch) !== BigInt(steps)) return false;
+      if (steps > 0) {
+        if (fact.type !== assetType || endpoint.kind !== 'question') return false;
+        if (!await revisionsOnlyChangeGrants(tx, use.id, use.rev, fact.ref.rev)) return false;
+      }
+      if (fact.type === assetType) {
+        let asset;
+        try { asset = parseAsset(fact.value); } catch { return false; }
+        if (asset.kind === 'concept' && asset.merged_into) return false;
+        if (purpose === 'teaching') await checkQuestionTeachingSources(read, asset);
+        else await checkSharedMaterialProvenance(read, asset.basis ?? []);
+      } else {
+        await checkSharedMaterialProvenance(read, [{ id: use.id, rev: use.rev, epoch: use.accessEpoch, type: fact.type }]);
+      }
+      if (endpoint.blockId !== undefined) {
+        await openAssetReference(read, { fact: fact.ref, type: fact.type, anchor: { kind: 'block', blockId: endpoint.blockId } });
+      }
+      return true;
+    });
+  };
+  for (const [id, fact] of snapshots) {
+    if (fact.type !== knowledgeEdgeType || !isPlainObject(fact.value) || fact.value.kind !== 'targets_concept') continue;
+    unavailable.add(id);
+    if (held.has(id) || !hasPurpose(fact.purpose, purpose)) continue;
+    let edge: KnowledgeEdge;
+    try { edge = parseKnowledgeEdge(fact.value); } catch { continue; }
+    try {
+      if (!await valid(edge.from) || !await valid(edge.to)) continue;
+      const ends = new Set([knowledgeUseKey(edge.from.sourceUse), knowledgeUseKey(edge.to.sourceUse)]);
+      for (const use of edge.sourceUses) if (!ends.has(knowledgeUseKey(use))) await readKnowledgeUse(ctx, use);
+      await readEdgeProof(ctx, edge);
+      unavailable.delete(id);
+    } catch (error) {
+      if (!isFactUnavailable(error) && !(error instanceof AssetBasisError || error instanceof KnowledgeEdgeBasisError)) throw error;
+    }
+  }
+  return unavailable;
 }
 
 async function projectKnowledgeEndpoint(ctx: AssetReadContext, endpoint: KnowledgeEndpoint, fact: FactSnapshot) {

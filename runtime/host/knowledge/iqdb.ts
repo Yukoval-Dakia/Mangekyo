@@ -50,11 +50,11 @@ import { resolveKnowledgeEntity, type ResolvableEntityInput } from '@mangekyo/mo
 import {
   intakeSharedParentSources, materialType, refreshIntakeQuestionSourcesCommand,
 } from '@mangekyo/module-content/views/intake-question-bank';
-import { conceptLinksFromSnap, knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
+import { knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
 import {
   parseQuestionMetaDraft, parseQuestionVerificationKey, questionKey, questionMetaDraftId, readQuestionState,
 } from '@mangekyo/module-content/views/question-state';
-import { addSetValue, getOrInit } from '@mangekyo/module-content/views/content-guard';
+import { getOrInit } from '@mangekyo/module-content/views/content-guard';
 import { compact, hasPurpose, jsonText, pageId } from '@mangekyo/module-content/views/parse';
 import { findUnexposedVariantInPool } from '@mangekyo/module-content/views/variant-pool';
 import { arr, rec, str } from '@mangekyo/module-learner/views/mastery';
@@ -74,9 +74,9 @@ import {
 } from '../core/identity.ts';
 import { intakeIdFor } from '../core/intake-lifecycle.ts';
 import { trySync } from '../core/read-support.ts';
-import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
+import { authoringWitnesses } from '../core/record-flow.ts';
 import { listStoredQuestionIds } from '@mangekyo/module-content/views/question-bank';
-import { inspectQuestion, questionConceptIndex } from './iqdb-read.ts';
+import { inspectQuestion, questionBankSnapshot } from './iqdb-read.ts';
 import { loadAuthoringBasis } from './learner-context.ts';
 
 export { inspectQuestion, readCurrentQuestionVerification } from './iqdb-read.ts';
@@ -404,8 +404,7 @@ export function openIqdb(
     questions: () =>
       host.snapshot(async tx => {
         const { rows } = await projectQuestionBankStructure(tx, await listQuestions(tx));
-        const { snapshots, snap } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose: 'storage' });
-        const conceptsFor = questionConceptIndex(snap);
+        const { snapshots, conceptsFor } = await questionBankSnapshot(tx, { purpose: 'storage' });
         const questions = rows.map(row => {
           const fact = snapshots.get(row.id);
           const asset = fact?.ref.rev === row.rev ? tryParseQuestion(fact) : null;
@@ -434,7 +433,7 @@ export function openIqdb(
       if (!input.questionRefs.length) {
         const prepared = await host.snapshot(async tx => {
           await assertDeletionWatermark(tx, watermark);
-          const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose, workbookEvidence: Boolean(authoring?.pythonHost) });
+          const { snap } = await questionBankSnapshot(tx, { purpose, workbookEvidence: Boolean(authoring?.pythonHost) });
           const questions = await listQuestions(tx, true);
           const authQ = new Set<string>(questions.map(q => q.id));
           const authorizedSnap: FlowGraphSnapshot = {
@@ -520,7 +519,7 @@ export function openIqdb(
         const plan = persisted.selectionPlan
           ? sanitizeSelectionPlan(
               persisted.selectionPlan,
-              (await loadAuthorizedRecordFlowSnapshot(tx, { purpose })).snap,
+              (await questionBankSnapshot(tx, { purpose })).snap,
               new Map(selected.map(q => [q.public.id, q.public.rev])),
               new Map((await listQuestions(tx, true)).map(q => [q.id, q.rev])),
             )
@@ -558,15 +557,12 @@ export function openIqdb(
           throw requestError(409, '请重新选择当前获准且已独立验收的固定题版。');
         }
         const read = teachingRead(tx);
-        const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, { purpose });
-        const linkConceptMap = new Map<string, Set<FactId>>();
-        for (const { questionId, conceptId } of conceptLinksFromSnap(snap)) addSetValue(linkConceptMap, questionId, conceptId);
+        const { conceptsFor } = await questionBankSnapshot(tx, { purpose });
         const questions = await Promise.all(refs.map(async (ref, index) => {
           const asset = tryParseQuestion(await read.fact(ref.id, { mode: 'pinned', rev: ref.rev }));
           if (!asset) throw requestError(409, '题目当前不可读取。');
-          const { answer, rubric, equivalentAnswers, kcIds } = questionContractHints(asset);
-          const conceptIds = [...new Set([...(linkConceptMap.get(ref.id) ?? []), ...kcIds])]
-            .filter(cid => ulidExact.test(cid)).slice(0, 20);
+          const { answer, rubric, equivalentAnswers } = questionContractHints(asset);
+          const conceptIds = conceptsFor(ref.id, asset).filter(cid => ulidExact.test(cid)).slice(0, 20);
           const sourceQuestionRef = { id: ref.id, rev: ref.rev };
           const concepts = conceptIds.length ? { conceptIds } : {};
           const item = inspected[index]!;

@@ -407,6 +407,37 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     expect(await state()).toEqual({ ...before, revisions: before.revisions + 2 });
   });
 
+  it('确认入库的考查边只跨纯授权修订，暂缓或改题后不复用', async () => {
+    const [content, companion] = await loadStudioTestModules('content', 'companion');
+    const { send } = studioTestCommands(db, [content, companion], 'question-grants', 'storage');
+    const iqdb = openIqdb(db, false, async () => { throw Error(); }, content, createStudioCommandHooks());
+    const sheet = await intake.capture({ requestId: 'question-grants', deletionWatermark: await watermark(),
+      filename: 'sheet.txt', bytes: Buffer.from('题干'), purposePreset: 'learning' });
+    if (!('id' in sheet)) throw Error();
+    const saved = await intake.confirmDrafts(sheet.id, {
+      mode: 'bank', requestId: 'confirm-grants', confirmedByLearner: true, expectedMaterialRev: 1, linkConcepts: true,
+      items: [{ draftId: 'one', title: '原题', stem: '题干', conceptTags: ['甲', '乙', '丙'] }],
+    });
+    if (saved.kind !== 'bank') throw Error();
+    const id = saved.questionIds[0]!;
+    const row = async () => (await iqdb.questions()).questions.find(q => q.id === id);
+    for (const [index, teachingAuthorized] of [false, true, false, true].entries()) {
+      if (index) await iqdb.setTeaching(id, { requestId: 'toggle-' + index, expectedRev: index, allowed: teachingAuthorized });
+      const current = await row();
+      expect(current).toMatchObject({ rev: index + 1, teachingAuthorized, status: 'draft' });
+      expect(current).toHaveProperty('conceptIds', expect.arrayContaining([...saved.conceptIds]));
+      expect(current).toHaveProperty('conceptIds.length', 3);
+    }
+    await send('companion.setMemoryHold', 'hold', { target: saved.conceptIds[0], held: true });
+    const held = await row();
+    expect(held).toHaveProperty('conceptIds', expect.arrayContaining(saved.conceptIds.slice(1)));
+    expect(held).toHaveProperty('conceptIds.length', 2);
+    for (const [expectedRev, title] of [[4, '改题'], [5, '原题']] as const) {
+      await send('content.correctQuestion', 'edit-' + expectedRev, { id, expectedRev, patch: { title } });
+      expect(await row()).not.toHaveProperty('conceptIds');
+    }
+  });
+
   it('题库连带授权不能解封来源，冲突不改原件或文档', async () => {
     const [capture, content, activity] = await loadStudioTestModules('capture', 'content', 'activity');
     const saved = await intake.capture({ requestId: 'sealed-source', deletionWatermark: await watermark(),

@@ -45,6 +45,7 @@ import {
   readWorkspaceAccessRow, readWorkspaceAccessRows, workspaceAccessCatalog, type WorkspaceAccessRow,
 } from '@mangekyo/module-activity/views/workspace-catalog';
 import { saveQuestionCommand } from '../knowledge/authoring.ts';
+import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { openKnowledgeEdge, openKnowledgeEdgeEvidence, resolveSource } from '../knowledge/source-read.ts';
 import { artifactRequiresSubmission, compileArtifact } from '../../../surfaces/shared/presentation/index.ts';
 import { trySync } from '../core/read-support.ts';
@@ -299,7 +300,8 @@ export function openWorkspaceAccess(
       };
     },
     async flow(id: string) {
-      const flow = await host.snapshot(tx => readWorkspaceRecordFlow(tx, requireFactId(id), syntheticStudyRecords));
+      const flow = await host.snapshot(async tx =>
+        readWorkspaceRecordFlow(tx, requireFactId(id), syntheticStudyRecords, await listMemoryHolds(tx)));
       if (!flow) throw requestError(404, '找不到这条学习记录。');
       return flow;
     },
