@@ -200,6 +200,8 @@ export async function linkReceiptConcept(
 }
 
 export const boardScope = '课堂板书原图';
+export const boardProposalId = (from: KnowledgeEdge['from']['sourceUse']) =>
+  stableId('board-link', from.id, String(from.rev), from.accessEpoch);
 
 async function boardTarget(tx: ReadTransaction, primaryHints: readonly string[], anchorHints: readonly string[]) {
   const concepts = await conceptCatalog(tx);
@@ -252,7 +254,7 @@ export async function proposeBoardLink(
   const to = sourceUseOf(await open(factId(book?.id ?? conceptId!)));
   const sourceUses = [from, sourceUseOf(material), to];
   if (book && conceptId) sourceUses.push(sourceUseOf(await open(conceptId)));
-  const key = stableId('board-link', from.id, String(from.rev), from.accessEpoch);
+  const key = boardProposalId(from);
   await propose_revision(handle, {
     id: commandId(key), actor: 'companion', purpose, type: createKnowledgeEdgeCommand,
     input: {

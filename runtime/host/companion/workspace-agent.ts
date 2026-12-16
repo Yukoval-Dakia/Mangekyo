@@ -778,17 +778,19 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
 
     if (!current) return staleRead(name, args, payload, legacyWorkbookRead);
 
-    if (payload.board && receiveImage) {
+    if (payload.board) {
       const { sourceRef, anchorId } = payload.board;
       const image = await host.lockedTx(async tx => {
         await authorize(tx);
         await reopenWorkspaceBasis(host, tx, witnesses, maySend);
-        if (!sourceRef.textFact) return;
-        const source = await teachingRead(tx).fact(factId(sourceRef.textFact.id), { mode: 'following' });
-        if (source.ref.rev !== sourceRef.textFact.rev || !maySend(source)) return;
-        return readIntakeDiagramPng(host.boundDb(tx), source, anchorId);
+        // 本地回执可能重放，固定见证本身不能证明附加概念没有被暂缓。
+        const [link] = await readBoardLinks(tx, sourceRef.fact.id, maySend);
+        if (!link || canonicalJsonString(link.sourceRef) !== canonicalJsonString(sourceRef)) return;
+        const source = link.witnesses.find(f => f.ref.id === sourceRef.textFact?.id);
+        return source && { png: receiveImage && await readIntakeDiagramPng(host.boundDb(tx), source, anchorId) };
       });
-      if (image && image.length <= 1100 * 1024) receiveImage({ mediaType: 'image/png', data: image.toString('base64') });
+      if (!image) return staleRead(name, args, payload, legacyWorkbookRead);
+      if (image.png && image.png.length <= 1100 * 1024) receiveImage?.({ mediaType: 'image/png', data: image.png.toString('base64') });
     }
     if (intakeImage) {
       if (intakeImage.crop && !receiveImage) return toolError('image_unavailable', 'part', '当前调用入口不接收原图裁剪。');
