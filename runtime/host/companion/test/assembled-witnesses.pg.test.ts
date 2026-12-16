@@ -9,18 +9,12 @@ import { openStudio } from '../sessions.ts';
 import { prepareSessionEvents } from '../stream.ts';
 import { teach } from '../teach.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
-import { seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
+import { localTeachingModel, startTeachingClock, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 import { openMemoryManagement } from '../memory-management.ts';
 import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from './modules.ts';
 
-// Keep teaching in daytime without replacing network or database timers.
-beforeEach(() => {
-  vi.useFakeTimers({ toFake: ['Date'] });
-  vi.setSystemTime(new Date(2026, 5, 15, 12));
-});
-afterEach(() => {
-  vi.useRealTimers();
-});
+beforeEach(startTeachingClock);
+afterEach(() => { vi.useRealTimers(); });
 
 const scenarios = [
   'late hold', 'C5 only', 'automatic recall', 'JIT', 'scoped preference', 'JIT late hold',
@@ -38,10 +32,7 @@ for (const scenario of scenarios) {
     const config = openStudioTestConfig('c5-witness-');
     const text = '分数题优先用数轴表示七分之一';
     const id = stableId('preference', text);
-    const route = {
-      providerId: 'default', baseUrl: 'http://127.0.0.1:9/v1', model: 'm-context', protocol: 'openai', reasoningEffort: 'high',
-      accountRevision: 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7',
-    };
+    const { route, configure } = localTeachingModel('m-context', 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7');
     const payloads: string[] = [];
     const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) => {
       payloads.push(String(init?.body));
@@ -75,14 +66,7 @@ for (const scenario of scenarios) {
       },
     }));
     try {
-      config.writeSettings({ version: 2, activeProviderId: 'default', mcpServers: [], providers: [{
-        ...route, id: 'default', label: '受控请求', apiKey: 'test-key', credentialRevision: route.accountRevision,
-      }] });
-      if (workspace) config.writeAccess({ version: 1, routes: {
-        default: {
-          enabled: true, baseUrl: route.baseUrl, protocol: route.protocol, revision: 'wrev-1', credentialRevision: route.accountRevision,
-        },
-      } });
+      configure(config, '受控请求', workspace && 'wrev-1', 'route');
       const [activity, companion] = await loadStudioTestModules('activity', 'companion');
       await prepareSessionEvents(db);
       const studio = await openStudio(db, activity, { enableJit: jit });

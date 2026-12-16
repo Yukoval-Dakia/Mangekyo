@@ -18,8 +18,13 @@ import { createLearnerContextAssembler } from '../../knowledge/learner-context.t
 import { createTtsRoutePack } from '../../knowledge/tts-route.ts';
 import { FACULTY_CRUISE_EFFECT_LABEL } from '../../research/faculty-orchestrator.ts';
 import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from './modules.ts';
-import { seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
+import { seedStudioFact, seedStudioRevisions, studioPgTest } from './fixtures/studio-pg.ts';
 
+const teaching = ['storage', 'teaching'];
+const preference = (text: string) => ({ text, tags: [], scope: {} });
+const studyTurn = (sessionId: FactId, answer: string, model: string, baseUrl: string) => ({
+  sessionId, caseId: 'companion', parentId: null, answer, model, baseUrl,
+});
 function unitVector(dim: number, hotIndex: number): number[] {
   return Array.from({ length: dim }, (_, index) => (index === hotIndex ? 1 : 0));
 }
@@ -71,13 +76,10 @@ studioPgTest(
         const seed = seedStudioFact.bind(null, tx, tick);
         allowedRawTick = tick;
         for (const [idx, prefId] of allowedPrefIds.entries()) {
-          await seed(prefId, 'learner.preference', { text: `合法教学偏好_${idx + 1}`, tags: [], scope: {} }, [
-            'storage',
-            'teaching',
-          ]);
+          await seed(prefId, 'learner.preference', preference(`合法教学偏好_${idx + 1}`), teaching);
         }
-        await seed(allowedGoalId, 'plan.goal', { title: '合法教学目标_高数期末' }, ['storage', 'teaching']);
-        await seed(tombstonedPrefId, 'learner.preference', { text: 'SECRET_TOMBSTONED_PREF' }, ['storage', 'teaching']);
+        await seed(allowedGoalId, 'plan.goal', { title: '合法教学目标_高数期末' }, teaching);
+        await seed(tombstonedPrefId, 'learner.preference', { text: 'SECRET_TOMBSTONED_PREF' }, teaching);
         await tombstone(tombstonedPrefId, tick);
       });
 
@@ -85,26 +87,10 @@ studioPgTest(
       await tx.withLearnerWrite(async tick => {
         const seed = seedStudioFact.bind(null, tx, tick);
         for (let i = 0; i < 200; i += 1) {
-          await seed(
-            id(`save-only-pref-${i}`),
-            'learner.preference',
-            { text: `SECRET_SAVE_ONLY_PREF_${i}`, tags: [], scope: {} },
-            ['storage'],
-          );
+          await seed(id(`save-only-pref-${i}`), 'learner.preference', preference(`SECRET_SAVE_ONLY_PREF_${i}`), ['storage']);
         }
-        await seed(
-          saveOnlyTurnId,
-          'activity.studyTurn',
-          {
-            sessionId: saveOnlyTurnId,
-            caseId: 'companion',
-            parentId: null,
-            answer: 'SECRET_SAVE_ONLY_TURN',
-            model: 'm',
-            baseUrl: 'http://x',
-          },
-          ['storage'],
-        );
+        const turn = studyTurn(saveOnlyTurnId, 'SECRET_SAVE_ONLY_TURN', 'm', 'http://x');
+        await seed(saveOnlyTurnId, 'activity.studyTurn', turn, ['storage']);
       });
 
       // Seed IQDB papers, attempts, and presentations (both authorized and save_only/tombstoned/wrong-rev)
@@ -116,7 +102,7 @@ studioPgTest(
           savedAt: '2026-12-01T00:00:00.000Z',
           questions: [{ id: itemId, kind: 'bank', prompt: '题干', sourceQuestionRef: { id: qId, rev: 1 } }],
         });
-        await seed(id('paper-allowed'), 'activity.workbookPaper', paperDoc(qAllowedPaper), ['storage', 'teaching']);
+        await seed(id('paper-allowed'), 'activity.workbookPaper', paperDoc(qAllowedPaper), teaching);
         await seed(id('paper-save'), 'activity.workbookPaper', paperDoc(qSavePaper), ['storage']);
         await seed(
           id('attempt-save'),
@@ -129,29 +115,10 @@ studioPgTest(
         // rev 1 has qAllowedPresV1, rev 2 has qWrongRevV2.
         // Presentation pins rev 1 -> must NOT expose rev 2's question (guards against pr.rev = pr.rev tautology).
         const retPaperId = id('retention-paper-multi');
-        await tx.insert('facts', {
-          learner_id: studioLearner,
-          id: retPaperId,
-          type: 'activity.retentionPaper',
-          current_rev: 2,
-          purpose: ['storage', 'teaching'],
-          created_tick: tick,
-          changed_tick: tick,
-        });
-        for (const [rev, question] of [[1, qAllowedPresV1], [2, qWrongRevV2]] as const) {
-          await tx.insert('fact_revs', {
-            learner_id: studioLearner,
-            fact_id: retPaperId,
-            rev,
-            kind: 'value',
-            purpose: ['storage', 'teaching'],
-            sticky: false,
-            author: 'learner',
-            command_id: retPaperId,
-            tick,
-            data: JSON.stringify(paperDoc(question, 'item-pres')),
-          });
-        }
+        await seedStudioRevisions(tx, tick, retPaperId, 'activity.retentionPaper', [
+          paperDoc(qAllowedPresV1, 'item-pres'),
+          paperDoc(qWrongRevV2, 'item-pres'),
+        ], teaching);
         const displayed = (key: string, paperId: FactId, item: string, purpose: string[]) =>
           seed(
             id(key),
@@ -164,7 +131,6 @@ studioPgTest(
             },
             purpose,
           );
-        const teaching = ['storage', 'teaching'];
         await displayed('pres-allowed', retPaperId, 'item-pres', teaching);
 
         // Exposure needs teaching permission on both the paper and its presentation.
@@ -178,23 +144,20 @@ studioPgTest(
 
         // Tombstoned teaching paper -> must NOT leak
         const tombPaperId = id('paper-tombstoned');
-        await seed(tombPaperId, 'activity.workbookPaper', paperDoc(qTombstonedPaper), ['storage', 'teaching']);
+        await seed(tombPaperId, 'activity.workbookPaper', paperDoc(qTombstonedPaper), teaching);
         await tombstone(tombPaperId, tick);
       });
 
       // Seed link-before-create + dialectic facts
       await tx.withLearnerWrite(async tick => {
         const seed = seedStudioFact.bind(null, tx, tick);
-        await seed(allowedNoteId, 'activity.organizerNote', { text: 'ALLOWED_UPSTREAM_NOTE_CHAIN_RULE' }, [
-          'storage',
-          'teaching',
-        ]);
+        await seed(allowedNoteId, 'activity.organizerNote', { text: 'ALLOWED_UPSTREAM_NOTE_CHAIN_RULE' }, teaching);
         await seed(saveOnlyNoteId, 'activity.organizerNote', { text: 'SECRET_SAVE_ONLY_UPSTREAM_NOTE' }, ['storage']);
         await seed(
           restrictedExternalId,
           'capture.source',
           { kind: 'external', title: 'SECRET_EXTERNAL_SOURCE_TITLE', text: 'SECRET_EXTERNAL_SOURCE_BODY' },
-          ['storage', 'teaching'],
+          teaching,
         );
         await seed(
           teachingPlaybookId,
@@ -206,7 +169,7 @@ studioPgTest(
             reflection: { rationale: '防止漏乘内层导数', evidence_refs: [{ id: allowedNoteId, rev: 1 }] },
             embedding: { model: 'stem-512', vector: vecTeaching512 },
           },
-          ['storage', 'teaching'],
+          teaching,
         );
         await seed(
           saveOnlyPlaybookId,
@@ -261,7 +224,7 @@ studioPgTest(
             evidence_refs: [{ id: allowedNoteId, rev: 1, accessEpoch: '0', type: 'activity.organizerNote' }],
             embedding: { model: 'stem-512', vector: vecTeaching512 },
           },
-          ['storage', 'teaching'],
+          teaching,
         );
       });
     });
@@ -429,15 +392,9 @@ studioPgTest(
         await lockLearner(tx, studioLearner);
         await tx.withLearnerWrite(async tick => {
           const seedTeaching = (id: FactId, type: string, data: object) =>
-            seedStudioFact(tx, tick, id, type, data, ['storage', 'teaching']);
-          const turn = (sessionId: FactId, answer: string) => ({
-            sessionId,
-            caseId: 'companion',
-            parentId: null,
-            answer,
-            model: 'test-model',
-            baseUrl: 'http://127.0.0.1:1/v1',
-          });
+            seedStudioFact(tx, tick, id, type, data, teaching);
+          const turn = (sessionId: FactId, answer: string) =>
+            studyTurn(sessionId, answer, 'test-model', 'http://127.0.0.1:1/v1');
           await seedTeaching(materialId, 'activity.textMaterial', {
             title: '待擦除原件', text: 'SECRET_ORIGINAL_TEXT', source: 'intake',
           });

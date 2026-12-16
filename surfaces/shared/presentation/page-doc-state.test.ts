@@ -17,18 +17,11 @@ describe('page-doc-state (scoped view-only brushing bus)', () => {
     store.setActiveSym('scope-a', 'theta');
     store.setSymValue('scope-a', 'regime', '即将滑动');
 
-    expect(store.getSnapshot('scope-a')).toEqual({
-      scopeId: 'scope-a',
-      symRoles: {},
-      activeSym: 'theta',
-      values: { regime: '即将滑动' },
+    const snapshot = (scopeId: string, activeSym: string | null = null, values = {}) => ({
+      scopeId, symRoles: {}, activeSym, values,
     });
-    expect(store.getSnapshot('scope-b')).toEqual({
-      scopeId: 'scope-b',
-      symRoles: {},
-      activeSym: null,
-      values: {},
-    });
+    expect(store.getSnapshot('scope-a')).toEqual(snapshot('scope-a', 'theta', { regime: '即将滑动' }));
+    expect(store.getSnapshot('scope-b')).toEqual(snapshot('scope-b'));
     expect(callsA).toHaveBeenCalledTimes(2);
     expect(callsB).toHaveBeenCalledTimes(0);
 
@@ -38,12 +31,7 @@ describe('page-doc-state (scoped view-only brushing bus)', () => {
     expect(callsA).toHaveBeenCalledTimes(2);
 
     store.resetScope('scope-a');
-    expect(store.getSnapshot('scope-a')).toEqual({
-      scopeId: 'scope-a',
-      symRoles: {},
-      activeSym: null,
-      values: {},
-    });
+    expect(store.getSnapshot('scope-a')).toEqual(snapshot('scope-a'));
     unsubA();
     unsubB();
   });

@@ -29,16 +29,20 @@ afterEach(() => {
   config = undefined;
 });
 
+function writeVisionSettings(config: ReturnType<typeof openStudioTestConfig>, active: ReturnType<typeof provider>) {
+  config.writeSettings({
+    version: 2, activeProviderId: active.id, mcpServers: [], allowSearch: false,
+    providers: [active], routes: { vision: active.id },
+  });
+}
+
 async function optionsFor(host: string) {
   config = openStudioTestConfig('man329-vision-');
   const active = {
     ...provider('auto/vision-v4.1-flash'), baseUrl: `https://${host}:8443/v1`,
     capabilities: { source: 'manual', supportsVision: true, contextWindow: 8192, maxOutputTokens: 1024 },
   };
-  config.writeSettings({
-    version: 2, activeProviderId: active.id, mcpServers: [], allowSearch: false,
-    providers: [active], routes: { vision: active.id },
-  });
+  writeVisionSettings(config, active);
   config.writeAccess(grant(active));
   return intakeOptions();
 }
@@ -61,10 +65,7 @@ it.each(['vision.example.org', '172.15.0.1', '172.32.0.1', '[2606:4700::1]'])(
 it('MAN-174 resolves vision OCR from authorized settings, never from MANGEKYO_VISION_OCR_*', async () => {
   config = openStudioTestConfig('man174-vision-settings-', envVision);
   const active = provider();
-  config.writeSettings({
-    version: 2, activeProviderId: active.id, mcpServers: [], allowSearch: false,
-    providers: [active], routes: { vision: active.id },
-  });
+  writeVisionSettings(config, active);
   config.writeAccess(grant(active));
 
   await expect(resolveVisionIntakeTarget()).resolves.toMatchObject({
@@ -75,11 +76,7 @@ it('MAN-174 resolves vision OCR from authorized settings, never from MANGEKYO_VI
 
 it('MAN-174 ignores env vision credentials when the settings route lacks workspace consent', async () => {
   config = openStudioTestConfig('man174-vision-consent-', envVision);
-  const active = provider();
-  config.writeSettings({
-    version: 2, activeProviderId: active.id, mcpServers: [], allowSearch: false,
-    providers: [active], routes: { vision: active.id },
-  });
+  writeVisionSettings(config, provider());
 
   await expect(resolveVisionIntakeTarget()).resolves.toBeNull();
 });

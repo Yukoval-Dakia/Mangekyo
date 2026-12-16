@@ -15,7 +15,7 @@ import { listenForSessionEvents, prepareSessionEvents } from '../stream.ts';
 import { teach } from '../teach.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
 import { jsonBody, startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
-import { mutateFactAccess, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
+import { mutateFactAccess, localTeachingModel, startTeachingClock, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from './modules.ts';
 import { validateJsonSchemaArgs } from '@mangekyo/contracts/agent-harness';
 import { displayArtifactSchema, mountArtifact } from '../../classroom-workbook/presentation-store.ts';
@@ -58,13 +58,8 @@ function setInteractionHour(hour: number) {
   vi.setSystemTime(new Date(2026, 5, 15, hour));
 }
 
-function startClock() {
-  vi.useFakeTimers({ toFake: ['Date'] });
-  setInteractionHour(12);
-}
-
 studioPgTest('MAN-345 不存在、教学未授权、已合并或暂缓的知识点均不可挂起，诊断不泄露具体状态', async db => {
-  startClock();
+  startTeachingClock();
   try {
     const id = (key: string) => stableId('man-345', key);
     const concept = { kind: 'concept', title: '私有样本' };
@@ -97,19 +92,11 @@ studioPgTest('MAN-345 不存在、教学未授权、已合并或暂缓的知识�
 async function openInteraction(db: Db, ask: (
   round: number, receipts: ReadonlyMap<string, string>, messages: { role: string; content: unknown }[],
 ) => Record<string, unknown> | string | Response | undefined, workspace = false, enableJit = false) {
-  startClock();
+  startTeachingClock();
   const config = openStudioTestConfig('man-299-');
-  const baseUrl = 'http://127.0.0.1:9/v1';
-  const model = 'm-context';
-  config.writeSettings({ version: 2, activeProviderId: 'default', mcpServers: [], providers: [{
-    id: 'default', label: '追问', apiKey: 'test-key', credentialRevision: 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7',
-    baseUrl, protocol: 'openai', model, reasoningEffort: 'high',
-  }] });
-  const route = { providerId: 'default', baseUrl, protocol: 'openai', model, reasoningEffort: 'high',
-    accountRevision: 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7' };
-  if (workspace) config.writeAccess({ version: 1, routes: { default: {
-    enabled: true, baseUrl, protocol: route.protocol, revision: 'r1', credentialRevision: route.accountRevision,
-  } } });
+  const { route, configure } = localTeachingModel('m-context', 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7');
+  configure(config, '追问', workspace && 'r1', 'provider');
+  const { baseUrl, model } = route;
   const [activity] = await loadStudioTestModules('activity');
   await prepareSessionEvents(db);
   const stop = await listenForSessionEvents(db, () => new pg.Client({ connectionString: testDatabaseUrl }));

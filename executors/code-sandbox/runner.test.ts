@@ -52,29 +52,20 @@ sys.stdout.write("link:" + str(os.path.islink("link")))`;
       { status: 'output_limit_exceeded' },
     );
 
-    await expectFirst(
-      run({
+    for (const [input, actualOutput] of [
+      [{
         language: 'javascript',
         sourceCode: 'import fs from "node:fs"\nconsole.log(fs.readFileSync(0, "utf8").trim().toUpperCase())',
-      }),
-      { status: 'passed', actualOutput: 'HI\n' },
-    );
-    await expectFirst(
-      run({ language: 'javascript', entrypoint: 'solve', sourceCode: 'export function solve(text) { return text + "!" }' }),
-      { status: 'passed', actualOutput: 'hi!' },
-    );
-    await expectFirst(
-      run({
-        language: 'typescript',
-        entrypoint: 'solve',
+      }, 'HI\n'],
+      [{ language: 'javascript', entrypoint: 'solve', sourceCode: 'export function solve(text) { return text + "!" }' }, 'hi!'],
+      [{
+        language: 'typescript', entrypoint: 'solve',
         sourceCode: 'export function solve(text: string): string { return text.trim() }',
-      }),
-      { status: 'passed', actualOutput: 'hi' },
-    );
-    await expectFirst(
-      run({ language: 'javascript', entrypoint: 'solve', sourceCode: 'export function solve() { return Symbol("x") }' }),
-      { status: 'passed', actualOutput: 'Symbol(x)' },
-    );
+      }, 'hi'],
+      [{ language: 'javascript', entrypoint: 'solve', sourceCode: 'export function solve() { return Symbol("x") }' }, 'Symbol(x)'],
+    ] as const) {
+      await expectFirst(run(input), { status: 'passed', actualOutput });
+    }
     for (const [entrypoint, sourceCode] of [
       ['solve', 'export function solve() { return "unused" }\nexport function then(resolve) { resolve("HIJACKED") }'],
       ['solve', 'process.exit(0)\nexport function solve(text) { return text }'],

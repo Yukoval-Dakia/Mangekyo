@@ -3,7 +3,7 @@ import * as onboardingSkill from '@mangekyo/teaching/skills/onboarding-skill';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { FactReadDeniedError } from '../../../../kernel/src/commands/reads.ts';
 import { applyFactWrites } from '../../../../kernel/src/commands/writes.ts';
-import { commandId, factId, type Revision, type Tick } from '../../../../kernel/src/declarations/ids.ts';
+import { commandId, factId, type Revision } from '../../../../kernel/src/declarations/ids.ts';
 import type { Json } from '../../../../kernel/src/declarations/types.ts';
 import { openDurableJobs } from '@mangekyo/kernel/host-api';
 import {
@@ -23,6 +23,7 @@ import { researchSettingsId, stableId, studioLearner } from '../identity.ts';
 import { openOnboarding } from '../onboarding.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
 import { mockProviderSettings } from '../../companion/test/fixtures/studio-config.ts';
+import { seedLegacySelection } from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 
 const suite = testDatabaseUrl ? describe : describe.skip;
@@ -395,42 +396,9 @@ suite('P0 data integrity regressions (PG18)', () => {
         const legacySelFactId = await externalSelectionFactId(studioLearner, 'p0-ext-legacy', legacySelType);
 
         await db.tx({ learner: studioLearner }, tx =>
-          tx.withLearnerWrite(async tick => {
-            const legacyData = JSON.stringify({
-              id: 'p0-ext-legacy',
-              root: { kind: 'page', id: '44444444-4444-4444-4444-444444444444' },
-              preset: 'storage',
-              recipients: [],
-              active: true,
-              continuity: [{ id: studioLearner, purpose: 'storage', sinceEpoch: '1' }],
-            });
-            await tx.insert('facts', {
-              learner_id: studioLearner,
-              id: legacySelFactId,
-              type: legacySelType,
-              current_rev: 1,
-              access_epoch: 0,
-              purpose: ['storage'],
-              sticky: true,
-              retracted_rev: null,
-              created_tick: tick,
-              changed_tick: tick,
-            });
-            await tx.insert('fact_revs', {
-              learner_id: studioLearner,
-              fact_id: legacySelFactId,
-              rev: 1,
-              data: legacyData,
-              purpose: ['storage'],
-              sticky: true,
-              source_derivation_id: null,
-              kind: 'value',
-              author: 'learner',
-              command_id: stableId('p0-legacy-sel-seed'),
-              tick: tick as Tick,
-              corrects_rev: null,
-            });
-          }),
+          tx.withLearnerWrite(tick =>
+            seedLegacySelection(tx, tick, legacySelFactId, legacySelType, 'p0-ext-legacy', stableId('p0-legacy-sel-seed')),
+          ),
         );
 
         await expect(externalHost.clearConnectorLocal!(connectorId, 'rest')).resolves.toBeUndefined();

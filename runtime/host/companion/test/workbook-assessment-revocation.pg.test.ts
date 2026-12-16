@@ -14,6 +14,12 @@ import { startMockServer } from './fixtures/studio-http.ts';
 import { mutateFactAccess, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 import { loadStudioTestModule } from './modules.ts';
 
+function writeAssessmentSettings(config: ReturnType<typeof openStudioTestConfig>, origin: string) {
+  const settings = mockProviderSettings({ baseUrl: origin + '/v1', model: 'assessment-fixture' });
+  config.writeSettings(settings);
+  return settings;
+}
+
 for (const scenario of ['authorized Python follow-up', 'revoked Python follow-up', 'revoked HTTP retry', 'revoked late score'] as const) {
   studioPgTest(`MAN-17 formal assessment: ${scenario}`, async db => {
     const paperId = factId(stableId('assessment-revocation-paper'));
@@ -68,8 +74,7 @@ for (const scenario of ['authorized Python follow-up', 'revoked Python follow-up
     });
     const config = openStudioTestConfig('mangekyo-formal-assessment-', { MANGEKYO_LLM_BASE_URL: '', MANGEKYO_LLM_API_KEY: '' });
     try {
-      const settings = mockProviderSettings({ baseUrl: `${provider.origin}/v1`, model: 'assessment-fixture' });
-      config.writeSettings(settings);
+      const settings = writeAssessmentSettings(config, provider.origin);
       const { id, baseUrl, protocol, credentialRevision } = settings.providers[0]!;
       config.writeAccess({ version: 1, routes: { [id]: { enabled: true, baseUrl, protocol, credentialRevision, revision: 'assessment-grant' } } });
       await relayPending(db, ref => assessment.execute(ref));
@@ -106,9 +111,7 @@ studioPgTest('MAN-17 manual rubric checks attempt access before retrying a 503',
   });
   const config = openStudioTestConfig('mangekyo-manual-retry-', { MANGEKYO_LLM_BASE_URL: '', MANGEKYO_LLM_API_KEY: '' });
   try {
-    const settings = mockProviderSettings({ baseUrl: `${provider.origin}/v1`, model: 'assessment-fixture' });
-    config.writeSettings(settings);
-    const { model, baseUrl, protocol, reasoningEffort, activeProviderId: providerId } = settings;
+    const { model, baseUrl, protocol, reasoningEffort, activeProviderId: providerId } = writeAssessmentSettings(config, provider.origin);
     await expect(workbook.assess(paperId, attempt.id, { questionId: 'q1', requestId: 'manual-rubric-score',
       route: { model, baseUrl, protocol, reasoningEffort, providerId }, providerBaseUrl: baseUrl,
       consent: 'send-question-answer-rubric' })).rejects.toThrow();
@@ -143,9 +146,7 @@ studioPgTest('MAN-279 同卷两题模型请求重叠，独立写回且不修改�
   const config = openStudioTestConfig('mangekyo-parallel-', { MANGEKYO_LLM_BASE_URL: '', MANGEKYO_LLM_API_KEY: '' });
   const timer = setTimeout(() => barrier.resolve(false), 5000);
   try {
-    const settings = mockProviderSettings({ baseUrl: provider.origin + '/v1', model: 'assessment-fixture' });
-    config.writeSettings(settings);
-    const { model, baseUrl, protocol, reasoningEffort, activeProviderId: providerId } = settings;
+    const { model, baseUrl, protocol, reasoningEffort, activeProviderId: providerId } = writeAssessmentSettings(config, provider.origin);
     await Promise.all(['q1', 'q2'].map(questionId => workbook.assess(paper.id, attempt.id, {
       questionId, requestId: 'parallel-' + questionId, providerBaseUrl: baseUrl, consent: 'send-question-answer-rubric',
       route: { model, baseUrl, protocol, reasoningEffort, providerId },

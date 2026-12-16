@@ -12,6 +12,7 @@ import type { StudioRouteKit } from '../context.ts';
 import { createStudioRouteKit, isRequestError, requestError } from '../endpoint-kit.ts';
 import { createLocalSpaHttpServer, resolveHttpBodyLimit } from '../http-kit.ts';
 import { stableId, studioLearner, studioModule } from '../identity.ts';
+import { seedStudioFact } from '../../companion/test/fixtures/studio-pg.ts';
 
 const host = 'study.example.test';
 const origin = 'https://' + host;
@@ -279,16 +280,9 @@ describe('mounted proposal approval invariants', () => {
       const learner = studioLearner;
       const source = factId(stableId('adversarial-proposal-source'));
       const sourceBody = { title: 'Wave notes', text: 'Amplitude observations' };
-      await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
-        await tx.insert('facts', {
-          learner_id: learner, id: source, type: 'content.material', current_rev: 1,
-          purpose: ['storage', 'teaching'], created_tick: tick, changed_tick: tick,
-        });
-        await tx.insert('fact_revs', {
-          learner_id: learner, fact_id: source, rev: 1, data: JSON.stringify(sourceBody), purpose: ['storage', 'teaching'],
-          sticky: false, kind: 'value', author: 'learner', command_id: source, tick,
-        });
-      }));
+      await db.tx({ learner }, tx => tx.withLearnerWrite(tick =>
+        seedStudioFact(tx, tick, source, 'content.material', sourceBody, ['storage', 'teaching'], { commandId: source }),
+      ));
 
       const type = 'content.createKnowledgeEntity';
       const handle = createCommandHandler(db, {

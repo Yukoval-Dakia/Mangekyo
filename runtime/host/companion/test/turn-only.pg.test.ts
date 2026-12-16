@@ -24,18 +24,12 @@ import { listenForSessionEvents, prepareSessionEvents } from '../stream.ts';
 import { teach } from '../teach.ts';
 import { parseWorkspaceSearch, searchWorkspaceRecords } from '../../knowledge/workspace-read.ts';
 import { loadStudioTestModules } from './modules.ts';
-import { seedStudioFact } from './fixtures/studio-pg.ts';
+import { localTeachingModel, startTeachingClock, seedStudioFact } from './fixtures/studio-pg.ts';
 import { openStudioTestConfig } from './fixtures/studio-config.ts';
 import { startStudioHttp } from './fixtures/studio-http.ts';
 
-// Keep teaching in daytime without replacing network or database timers.
-beforeEach(() => {
-  vi.useFakeTimers({ toFake: ['Date'] });
-  vi.setSystemTime(new Date(2026, 5, 15, 12));
-});
-afterEach(() => {
-  vi.useRealTimers();
-});
+beforeEach(startTeachingClock);
+afterEach(() => { vi.useRealTimers(); });
 
 vi.mock(import('@mangekyo/executor-document-extraction/local'), async importOriginal => {
   const local = await importOriginal();
@@ -51,16 +45,8 @@ it.skipIf(!testDatabaseUrl).each(['text', 'photos'] as const)(
         privateReply = 'G5PrivateReply9861',
         privateQuestion = 'G5PrivateQuestion8241';
       const pageTexts = fixture === 'photos' ? [secret, 'G5BoundSecondPage5201'] : [secret];
-      const baseUrl = 'http://127.0.0.1:9/v1',
-        model = 'm-turn-only';
-      const route = {
-        providerId: 'default',
-        baseUrl,
-        model,
-        protocol: 'openai',
-        reasoningEffort: 'high',
-        accountRevision: 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7',
-      };
+      const { route, configure } = localTeachingModel('m-turn-only', 'b3ce6da0-a112-4ac1-a78f-fcf5007b63f7');
+      const { model } = route;
       const payloads: string[] = [];
       const actualFetch = globalThis.fetch;
       const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
@@ -72,12 +58,7 @@ it.skipIf(!testDatabaseUrl).each(['text', 'photos'] as const)(
         );
       });
       try {
-        config.writeSettings({
-          version: 2,
-          activeProviderId: 'default',
-          providers: [{ ...route, id: 'default', label: '私密回合测试', apiKey: 'test-key', credentialRevision: route.accountRevision }],
-          mcpServers: [],
-        });
+        configure(config, '私密回合测试', false, 'route');
         const [activity, capture, content] = await loadStudioTestModules('activity', 'capture', 'content');
         await prepareSessionEvents(db);
         const studio = await openStudio(db, activity),
