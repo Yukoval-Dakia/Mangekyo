@@ -286,7 +286,10 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
 }
 
 const markdownPrefix = /^\s*(?:(?:[-+*]|>+|\d+[.)]|\[[ xX]\]|#{1,6})[ \t]+)*/u;
-const practiceText = (part: string) => normalize(part.replace(markdownPrefix, '')).normalize('NFKC').replace(/[\s\0\p{Default_Ignorable_Code_Point}]+/gu, '');
+// Test the assertion, never its display delimiters. A closing quote can
+// already be outside this span when it follows the sentence terminator.
+const practiceText = (part: string) => normalize(part.replace(markdownPrefix, '')).normalize('NFKC')
+  .replace(/[\s\0\p{Default_Ignorable_Code_Point}“”「」『』‘’"*_~]+/gu, '');
 
 // An exercise stem has its own timeline. Only separate it once the speaker
 // has introduced the exercise, not in “明天我会安排：一道练习题”.
@@ -338,7 +341,7 @@ function* assertionSpans(sentence: string) {
   let start = 0;
   for (const match of sentence.matchAll(quotes)) {
     const quote = match[0];
-    if (!claimsPracticeDelivery(practiceText(quote.slice(1).replace(/[”」』’"]$/u, '')))) continue;
+    if (!claimsPracticeDelivery(practiceText(quote))) continue;
     if (match.index > start) yield sentence.slice(start, match.index);
     yield quote;
     start = match.index + quote.length;
@@ -350,7 +353,7 @@ function practiceClauses(sentence: string) {
   // Soft wraps within a predicate or its object are not clause boundaries.
   // Keep an attribution separate so a correction inside its quotation
   // cannot consume the speaker or the opening delimiter.
-  const parts = sentence.split(/(?<=[，；;、])|(?<=,)(?!\d)|(?=但|不过|而是)|(?<=说|写道|补充道|提到|回答|表示|回复|提醒|[：:])(?=[ \t]*[“「‘『"【])/u);
+  const parts = sentence.split(/(?<=[，；;、]|……)|(?<=,)(?!\d)|(?=但|不过|而是)|(?<=说|写道|补充道|提到|回答|表示|回复|提醒|[：:])(?=[ \t]*[“「‘『"【])/u);
   const lines = parts.flatMap(part => part.split(/(?<=\n)/u));
   const fragment = (part: string) => practiceText(part.replace(/[、\n]$/u, ','));
   const clauses: string[] = [];
@@ -385,6 +388,25 @@ function emphasisEnd(body: string, opening: string) {
   return first ? '' : marks.at(-1)!;
 }
 
+// A label or an instruction ending in inline code may precede an independent
+// claim without a comma. Keep its original bytes, including Markdown. Do
+// not split a code token inside a promise (给你一道 `Python` 练习题).
+function preambleLength(masked: string) {
+  const start = masked.match(markdownPrefix)![0].length;
+  const rest = masked.slice(start);
+  const labels = /^(?:(?:【[^【】\n]{1,48}】|（[^（）\n]{1,48}）|\([^()\n]{1,48}\))[ \t]*)+/u.exec(rest)?.[0] ?? '';
+  let end = start + labels.length;
+  const codeEnd = masked.lastIndexOf('\0') + 1;
+  if (codeEnd > end) {
+    const join = /^[ \t]*(?:(?:之|以|然)?后|再|接着)?[ \t]*/u.exec(masked.slice(codeEnd))![0];
+    end = codeEnd + join.length;
+  }
+  if (end === start || end === masked.length) return 0;
+  const before = practiceText(masked.slice(0, end));
+  if (hasDate(before) || claimsPracticeDelivery(before) || refusedAction.test(before)) return 0;
+  return claimsPracticeDelivery(practiceText(masked.slice(end))) ? end : 0;
+}
+
 function practiceCorrection(part: string) {
   const prefix = part.match(markdownPrefix)![0];
   const body = part.slice(prefix.length).trimEnd();
@@ -392,7 +414,7 @@ function practiceCorrection(part: string) {
   // Keep outer delimiters even when a terminator or newline puts their
   // matching half into the next frame.
   const opening = body.match(/^[“「‘『【"（(*_~]{1,12}/u)?.[0] ?? '';
-  const punctuation = body.match(/[。！？!?.]$/u)?.[0] ?? '';
+  const punctuation = body.match(/(?:[。！？!?.]|…{1,2}|——)$/u)?.[0] ?? '';
   const core = body.slice(0, body.length - punctuation.length);
   const closing = core.match(/[”」’』】"）)*_~]{1,12}$/u)?.[0] ?? '';
   // Keep wrappers around the claim, not the end of a discarded aside.
@@ -400,7 +422,9 @@ function practiceCorrection(part: string) {
   const end = [...closing].filter(mark => pairs[mark] && opening.includes(pairs[mark])).join('');
   const suffix = emphasisEnd(core, opening) + end;
   const correction = '这次课堂对话没有安排后续练习';
-  return prefix + opening + correction + (punctuation ? suffix + punctuation : '。' + suffix) + trailing;
+  // When the quote has its own closing mark, the punctuation belongs
+  // outside it in the next span. Do not invent a second stop inside.
+  return prefix + opening + correction + (punctuation || end ? suffix + punctuation : '。' + suffix) + trailing;
 }
 
 function checkPracticeSentence(sentence: string, original: string) {
@@ -408,11 +432,13 @@ function checkPracticeSentence(sentence: string, original: string) {
   for (const masked of [...assertionSpans(sentence)].flatMap(practiceClauses)) {
     const part = original.slice(offset, offset + masked.length);
     offset += masked.length;
-    const text = practiceText(masked).replaceAll(',', '').replace(/\.$/u, '。');
+    const start = preambleLength(masked);
+    const claim = masked.slice(start);
+    const text = practiceText(claim).replaceAll(',', '').replace(/\.$/u, '。');
     if (corrected && /^(?:可以吗|好吗|行吗|对吗|好不好|行不行)\?$/u.test(text)) continue;
     const continuation = corrected && /^(?:并|还|又)?(?:加[进入]|放[进入]|安排|添加|排入)/u.test(text) && practiceObject.test(text);
-    if (continuation || checkPracticeClause(masked, text)) {
-      if (!corrected) output += practiceCorrection(part);
+    if (continuation || checkPracticeClause(claim, text)) {
+      if (!corrected || start || output.endsWith('……')) output += part.slice(0, start) + practiceCorrection(part.slice(start));
       corrected = !part.endsWith('\n');
     } else {
       output += part;
@@ -451,16 +477,14 @@ export function hasPracticeBoundary(tail: string, frame: string) {
 }
 
 function attributedSpeech(intro: string) {
-  const attribution = intro.replace(/[*_~]/gu, '').replace(/[：: \t]+$/u, '');
-  const speaker = /([\p{L}]{1,12}?)(?:[对向跟][我你他她]们?)?(?:说[道到]?|写道|回答道?|表示|问道?)$/u.exec(attribution)?.[1];
-  if (speaker) return !/我|讲师|系统|助手/u.test(speaker);
-  // Only speaker cues can introduce bare dialogue. A short heading alone
-  // is insufficient. Closing punctuation and formatting may already have
-  // been consumed by a prior streaming batch.
-  if (!/[：:]$/u.test(intro)) return false;
-  const name = /(?:^|[^\p{L}\p{N}])([\p{L}]{1,5})$/u.exec(attribution)?.[1];
+  // A reporting verb alone (换句话说) does not identify a speaker.
+  // Use the same actor test with and without a verb or emphasized colon.
+  const attribution = intro.replace(/[：: \t]+$/u, '');
+  const actor = attribution.replace(/(?:[对向跟][我你他她]们?)?(?:说[道到]?|写道|回答道?|表示|问道?)$/u, '');
+  if (actor === attribution && !/[：:]$/u.test(intro)) return false;
+  const name = /(?:^|[^\p{L}\p{N}])([\p{L}]{1,5})$/u.exec(actor)?.[1];
   if (!name || /我|你|讲师|系统|助手|说|道/u.test(name) || hasDate(name) || practiceObject.test(name) || booking.test(name)) return false;
-  if (/^(?:[甲乙丙丁他她A-Z]|\p{Script=Han}{0,3}(?:同学|老师|同桌|同伴|学生))$/u.test(name)) return true;
+  if (/^(?:[甲乙丙丁他她A-Z]|作者|旁白|主人公|\p{Script=Han}{0,3}(?:同学|老师|同桌|同伴|学生))$/u.test(name)) return true;
   // Word segmentation is not named-entity recognition. Require a family
   // name or nickname prefix and exclude lesson headings.
   if (/测|结|贴|提示|提醒|目标|计划|安排|通知|消息|重点|预告|复盘|总结/u.test(name)) return false;
@@ -475,7 +499,7 @@ function maskLanguageExamples(prose: string, streaming: boolean) {
     // The first sentence of a longer quotation may not yet mention a
     // practice. Keep its opening mark for the entire quoted passage.
     if (!closed) return streaming ? '\0'.repeat(example.length) : example;
-    const intro = prose.slice(Math.max(0, index - 40), index).trimEnd();
+    const intro = prose.slice(Math.max(0, index - 40), index).replace(/[*_~]/gu, '').trimEnd();
     const label = /(?:句子|例句|这句话|题目|题干|对话|选项|引号|翻译|用[\p{L}]{1,8}表达)(?:[中里]的?)?(?:是|为)?[，,：: \t]*$/u.test(intro);
     if (!label && !attributedSpeech(intro)) {
       // In “把…译成英文” and “…用英语怎么说” the instruction arrives
@@ -505,11 +529,6 @@ function completeEnd(message: string) {
   let end = 0;
   const prose = outsideCode(message, part => part, code => '\0'.repeat(code.length));
   for (const boundary of sentenceEnds(maskLanguageExamples(prose, true))) end = boundary;
-  // A trailing emphasis run may start the next sentence. Leave it pending
-  // until its role is clear, without delaying the preceding punctuation.
-  let run = end;
-  while (run && /[*_~]/u.test(message[run - 1]!)) run--;
-  if (run < end && message.slice(0, run).split(message.slice(run, end)).length % 2 === 1) return run;
   return end;
 }
 
@@ -550,13 +569,7 @@ export function checkClassroomPractice(message: string, partial = false): string
       const body = sentence.trimEnd().replace(/(?<=[。！？!?.])[”」’』】"）)*_~]+$/u, '');
       const original = message.slice(offset, offset + body.length);
       offset += sentence.length;
-      const checked = checkPracticeSentence(body, original);
-      let suffix = sentence.slice(body.length);
-      if (checked !== original && offset === message.length && /^[*_~]+$/u.test(suffix)) {
-        const before = message.slice(0, offset - suffix.length);
-        if (before.split(suffix).length % 2 === 1) suffix = '';
-      }
-      output += checked + suffix;
+      output += checkPracticeSentence(body, original) + sentence.slice(body.length);
     }
     return output;
   }

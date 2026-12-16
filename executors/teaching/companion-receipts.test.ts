@@ -4,9 +4,9 @@ import { deps, responseFrame, sseResponse, stubCompanionPorts, watchFetch } from
 
 it('MAN-480 checks the classroom reply before streaming a commitment without a practice receipt', async () => {
   const guidance = 'Dr. Li uses 3.14 and `x.y`.\n你已经安排好了明天的复习。这道题中，小明已经安排好了明天的训练。现在给你一道题：3小时后到站，求平均速度。句子“明天我会给你一道题。”表示将来时。预约的书可以保留至周五。小禾已预约一本书。状态显示：明早的锁已解除。“好。”我说“';
-  const offer = ['我会给你留一道题”然后走了。', '周末我会给你发一道\n没有提示的 `Python` 练习题。', '明天我会发题（笑）。', '我删了明早的锁，如何恢复？', '我帮你把明早的锁关了。', '明天我会发一道题和解题思路。',
-    '预约失败后明天我会再给你一道题。', '我已经安排\u200b好了明天的训练。', '明天的预约已经确认好了。', '等你明天来，我会给你一道题。', '小测：“明天我会发题。”', '\n- [ ] **复测安排在明天**！'];
-  const example = '\n- `明天我会给你一道题。`\n```python\nprint("明天我会给你一道题。")\n```\n我改了解题计划。我会给你准备解题步骤：先列方程，再求解。Δv=v₂−v₁\n这道题中的小明已安排明天的训练。**讲评。**张三：“明天我会发题。”“明天我会给你一道题。”是一般将来时。';
+  const offer = ['我会给你留一道题”然后走了。', '周末我会给你发一道\n没有提示的 `Python` 练习题。', '【提示】明天我会发题……', '我删了明早的锁，如何恢复？', '我帮你把明早的锁关了。', '明天我会发一道题和解题思路。',
+    '预约失败后明天我会再给你一道题。', '我已经安排\u200b好了明天的训练。', '“明天的预约已提交。”', '等你明天来，我会给你一道题。', '也就是说：“明天会有一道练习题”！', '\n- [ ] **复测安排在明天**！'];
+  const example = '\n- `明天我会给你一道题。`\n```python\nprint("明天我会给你一道题。")\n```\n我改了解题计划。我会给你准备解题步骤：先列方程，再求解。Δv=v₂−v₁\n这道题中的小明已安排明天的训练。**讲评。**\n**张三：**“明天我会发题。”“明天我会给你一道题。”是一般将来时。';
   const frames = (guidance + offer.join('') + example + '\n先看题目。**已记住**这条偏好。\n**我已起草嘱托草案，等你确认**。\n```mkx\n<broken\n```\n图后。尾句').match(/先看题目。[*]|讲评。[*][*]|好。”|./gsu)!;
   watchFetch().mockResolvedValue(sseResponse(frames.map(content => responseFrame({ content })).join('') + responseFrame({}, undefined, 'stop')));
   const deltas: string[] = [];
@@ -15,7 +15,7 @@ it('MAN-480 checks the classroom reply before streaming a commitment without a p
     tools: { workspace: { ...stubCompanionPorts().openWorkspace(), presentationOnly: true } },
   });
   expect(deltas[0]).toEqual(guidance.split('\n')[0]);
-  expect(result.message.split(guidance)[1]).toMatch(/^[^”]+”[^。]+。.*[*]{2}！.*(?:[*]{2}[^*]+[*]{2}。\n?){2}/su);
+  expect(result.message.split(guidance)[1]).toMatch(/^[^”]+”[^。]+。.*【[^】]+】[^。]+…….*[^。]”！.*[*]{2}！.*(?:[*]{2}[^*]+[*]{2}。\n?){2}/su);
   expect(result.message).toContain(example);
   expect(deltas.join('')).toEqual(result.message);
   for (const fragment of offer) expect(result.message).not.toContain(fragment);
