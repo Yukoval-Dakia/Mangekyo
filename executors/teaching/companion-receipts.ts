@@ -979,11 +979,18 @@ function sentenceBody(sentence: string) {
   return sentence.trimEnd().replace(/(?<=[。！？!?.])[”」’』】"）)*_~]+$/u, '');
 }
 
+// Both the boundary scan and the final check need the exercise noun to
+// wait for a stem. Keep all other code opaque at the same source offsets.
+function maskPracticeCode(code: string, closed: boolean) {
+  if (closed && /^`+(?:练习题?|复测|习题|测验|题目?)`+$/u.test(code)) return code.replaceAll('`', '\0');
+  return '\0'.repeat(code.length);
+}
+
 // Return a source offset, independent of the length of corrected text.
 function completeEnd(message: string) {
   let end = 0, ready = 0;
-  const prose = outsideCode(message, part => part, code =>
-    indentedLine(code) ? maskExampleLines(code) : '\0'.repeat(code.length));
+  const prose = outsideCode(message, part => part, (code, closed) =>
+    indentedLine(code) ? maskExampleLines(code) : maskPracticeCode(code, closed));
   const markup = maskPracticeMarkup(prose, true);
   const text = maskLanguageExamples(markup, true);
   for (const boundary of sentenceEnds(text)) {
@@ -1078,9 +1085,7 @@ export function checkClassroomPractice(message: string, partial = false): string
     const content = code.replace(/^[ \t]*(?:`{3,}|~{3,})[^\n]*\n/u, '');
     if (/[^`~\s]/u.test(content)) recordMaterial(start, code.length);
     if (code.startsWith('`') && !(lineStart && code.startsWith('```'))) {
-      // A formatted noun can still be the object of a delivery verb in
-      // prose. A code sample or a quoted program string stays opaque.
-      masked += /^`+(?:练习题?|复测|习题|测验|题目?)`+$/u.test(code) ? code.replaceAll('`', '\0') : '\0'.repeat(code.length);
+      masked += maskPracticeCode(code, closed);
       return '';
     }
     // A block is independent of the sentences before and after it.
