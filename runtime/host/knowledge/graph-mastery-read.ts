@@ -22,6 +22,7 @@ import { readCurrentQuestionVerification } from './iqdb.ts';
 import { readAuthorizedRetention } from './learner-radar.ts';
 import { masteryEvaluator } from './mastery-evaluator.ts';
 import { readActiveMisconceptionConceptIds } from './misconception-read.ts';
+import type { LearnerMisconceptions } from './misconceptions.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import { readShadowEvidence } from './shadow-observations.ts';
 import { createKnowledgeGraphAccess, readMotifNote } from './source-read.ts';
@@ -85,8 +86,12 @@ export async function readMotifNotes(tx: ReadTransaction, { read, pairs }: PairC
 
 export async function readMasterySnapshot(
   tx: ReadTransaction, use: string, check: ExternalSourceCheck, asOf: string,
-  retentionUse = purpose, python?: Pick<PythonDeriverHost, 'derive'>, permits?: (fact: FactSnapshot) => boolean,
-  selectAttempts?: (rows: readonly ConceptEvidenceRow[]) => readonly ConceptEvidenceRow[],
+  retentionUse = purpose, python?: Pick<PythonDeriverHost, 'derive'>,
+  { permits, selectAttempts, causes }: {
+    permits?: (fact: FactSnapshot) => boolean;
+    selectAttempts?: (rows: readonly ConceptEvidenceRow[]) => readonly ConceptEvidenceRow[];
+    causes?: LearnerMisconceptions;
+  } = {},
 ) {
   const readers = snapshotFactReaders(tx);
   const read = graphEvidenceReader(tx, readers, use, check, permits);
@@ -102,7 +107,7 @@ export async function readMasterySnapshot(
       return { ...node, questions: [...byId.values()], counts: { ...node.counts, questions: byId.size } };
     }),
   };
-  const misconceptions = await readActiveMisconceptionConceptIds(tx, read, check);
+  const misconceptions = await readActiveMisconceptionConceptIds(tx, read, check, causes);
   const { attempts: rows, incompleteConceptIds, windowTruncated, unassistedRetries } = await readConceptAttemptEvidence(
     tx, read, graph.questionConceptLinks, isFactUnavailable,
   );

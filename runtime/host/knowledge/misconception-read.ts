@@ -1,5 +1,5 @@
 import { type ExternalSourceCheck, type FactId, type ReadContext, type ReadTransaction } from '@mangekyo/kernel/host-api';
-import { readMisconceptions } from './misconceptions.ts';
+import { readMisconceptions, type LearnerMisconceptions } from './misconceptions.ts';
 import { openObjectiveCitations } from '@mangekyo/module-companion/views/objective-evidence';
 import { type ExtractedUnderstanding } from '@mangekyo/module-companion/views/understanding';
 import { hasRemoteExternalSource } from '../core/external-source-host.ts';
@@ -33,10 +33,11 @@ export async function* openOverviewFacts<T extends { id: FactId }>(read: Overvie
 }
 
 export async function readActiveMisconceptionConceptIds(
-  tx: ReadTransaction, readStorage: OverviewReader, check: ExternalSourceCheck,
+  tx: ReadTransaction, readStorage: OverviewReader, check: ExternalSourceCheck, causes?: LearnerMisconceptions,
 ): Promise<ReadonlySet<string>> {
   const verify = overviewSourceCheck(check);
-  const { items } = await readMisconceptions(tx, () => true, undefined, {
+  const { items } = await readMisconceptions(tx, causes ?? (() => true), undefined, {
+    ...(readStorage.preloadFollowing && { preloadFollowing: readStorage.preloadFollowing }),
     check: async fact => {
       const current = await openFactWith(readStorage, fact.ref.id);
       if (!current || current.ref.rev !== fact.ref.rev || current.accessEpoch !== fact.accessEpoch) return false;

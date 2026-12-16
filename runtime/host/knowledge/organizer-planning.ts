@@ -1,6 +1,8 @@
 import { createPythonDeriverHost, type PythonDeriverHost } from '@mangekyo/python-deriver';
+import { learnerMisconceptions, type LearnerMisconceptions } from './misconceptions.ts';
 import {
-  readFactCollection, createCommandReadContext, factId, readable, type FactId, type FactSnapshot, type ReadTransaction, type Revision,
+  readFactCollection, createCommandReadContext, factId, readable, snapshotFactReaders,
+  type FactId, type FactSnapshot, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { openMountedWorkbookItems, readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
 import { allAssessments, readTeachingAttemptAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
@@ -30,7 +32,9 @@ import {
 } from '@mangekyo/module-learner/views/memorize-read';
 import { type collectGraphConceptSources, collectSingleConceptFaultWitnesses } from '@mangekyo/module-learner/views/record-flow';
 import type { CognitionOutput } from '@mangekyo/module-learner/views/retention';
-import { readWorkbookAppealGrade, readWorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
+import {
+  readWorkbookAppealGrade, readWorkbookAppealGrades, type WorkbookAppealGrades,
+} from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { nextVocabRehearsal } from '@mangekyo/module-learner/views/vocab-rehearsal';
 import { projectFaultMicrocardDrips, type FaultMicrocardDripProposal } from '@mangekyo/module-plan/views/asymmetric-recipe';
 import type { PostExamAutopsyInput, PostExamReturnReceipt } from '@mangekyo/module-plan/views/campaign-and-micro';
@@ -133,7 +137,7 @@ export async function planningFlow(tx: ReadTransaction) {
   const directHolds = await listMemoryHolds(tx);
   const flowSnap = await loadRecordFlowSnapshot(tx, directHolds);
   const held = flowSnap.suppressedConceptIds ? new Set([...directHolds, ...flowSnap.suppressedConceptIds]) : directHolds;
-  return { directHolds, held, flowSnap };
+  return { directHolds, held, flowSnap, causes: learnerMisconceptions(tx) };
 }
 
 export const teachingConcept = (snap: Awaited<ReturnType<typeof loadRecordFlowSnapshot>>, id: string) =>
@@ -162,8 +166,10 @@ export async function vocabularyConcepts(
   return { titles: titles.slice(0, 2000), signals };
 }
 
-export const assembleTodayC5 = (tx: ReadTransaction, at: string, timeZone: string, suppressedConceptIds?: ReadonlySet<string>) =>
-  createLearnerContextAssembler(tx, { ...(suppressedConceptIds && { suppressedConceptIds }) }).assemble({
+export const assembleTodayC5 = (
+  tx: ReadTransaction, at: string, timeZone: string, suppressedConceptIds?: ReadonlySet<string>, causes?: LearnerMisconceptions,
+) =>
+  createLearnerContextAssembler(tx, { ...(suppressedConceptIds && { suppressedConceptIds }), ...(causes && { causes }) }).assemble({
     surface: 'today', privacyProfile: 'standard', purposeMask: ['teaching'], recipientCheck: async () => true, now: at, timeZone,
   });
 
@@ -410,6 +416,8 @@ export function openPlanningDay(
     if (paused) return [];
     const refusedItems = refusedWorkbookItems(refused);
     const storageRead = host.read(tx, storagePurpose);
+    const appealRead = snapshotFactReaders(tx)(storagePurpose, maySend);
+    const appealsByAttempt = new Map<FactSnapshot, WorkbookAppealGrades>();
     const teaching = host.read(tx, purpose);
     const { rows, permitted } = await vocabularyMaterials(tx, held, Date.parse(restSettings.now));
     const vocabulary = vocabularyReader(tx, teaching, permitted);
@@ -445,7 +453,8 @@ export function openPlanningDay(
         if (!paper || held.has(attempt.paperId) || !(await canTeachFact(paper))) continue;
         const questions = attempt.paper.questions;
         const attemptAssessments = assessments.get(fact.ref.id) ?? [];
-        const appeals = await readWorkbookAppealGrades(storageRead, attempt.paperId, fact.ref, questions).catch(() => undefined);
+        const appeals = await readWorkbookAppealGrades(appealRead, attempt.paperId, fact.ref, questions).catch(() => undefined);
+        if (appeals) appealsByAttempt.set(fact, appeals);
         const birth = await readActivitySubmissionBirth(tx, fact.ref, workbookAttemptType).catch(() => undefined);
         const cutoff = birth?.tick ?? snapshotTick;
         const formal = attempt.paperRev !== undefined && questions.some(q => q.kind === 'bank')
@@ -574,6 +583,7 @@ export function openPlanningDay(
     const vocabRehearsal = projectVocabDeckPractice({ words, contextHits, day }) ?? (vocab && projectVocabRehearsal(vocab));
     const corrections = await collectPendingCorrectionSources(
       tx, pendingFacts, assessments, storageRead, directHolds, flowSnap.suppressedErrorKeys, flowSnap.suppressedConceptIds,
+      appealsByAttempt,
     );
     if (offline) for (const row of corrections) {
       const ids = correctionSources.get(row.paperId) ?? new Set<string>();

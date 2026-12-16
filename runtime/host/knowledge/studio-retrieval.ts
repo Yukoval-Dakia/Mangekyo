@@ -1,4 +1,4 @@
-import { readMisconceptions } from './misconceptions.ts';
+import { readMisconceptions, type LearnerMisconceptions } from './misconceptions.ts';
 import type { RecallPacket } from '@mangekyo/contracts/recall';
 import { factId, readAvailable, type FactSnapshot, type ReadTransaction } from '@mangekyo/kernel/host-api';
 import { memoAsync } from '@mangekyo/module-activity/views/validation';
@@ -110,6 +110,7 @@ function softPoint(fact: FactSnapshot, basis: GatewayWitness[], held: ReadonlySe
 export async function openStudioRetrieval(
   tx: ReadTransaction, anchors: readonly string[], recipient: WorkspaceSourceRecipient | 'learner' | RetrievalAccessOverride,
   now = new Date(), heldTargets?: ReadonlySet<string>, scene?: 'workspace_search', ownTurn?: string,
+  causes?: LearnerMisconceptions,
 ) {
   const access = resolveAccess(tx, recipient);
   const held = heldTargets ?? await listMemoryHolds(tx);
@@ -158,7 +159,7 @@ export async function openStudioRetrieval(
     return { ...misconception, text: short(assertion.text, 60) };
   }
   const allCauses = memoAsync(async () => {
-    const canRead = typeof recipient === 'function' ? recipient : () => true;
+    const canRead = recipient === 'learner' && causes ? causes : typeof recipient === 'function' ? recipient : () => true;
     return (await readMisconceptions(tx, canRead)).items;
   });
   async function loadExtraCandidates() {
@@ -269,8 +270,9 @@ export async function openStudioRetrieval(
 export async function retrieveStudioContext(
   tx: ReadTransaction, input: RetrievalInput, recipient: WorkspaceSourceRecipient | 'learner' | RetrievalAccessOverride, driver: Driver,
   hard?: readonly HardStudyPoint[], now = new Date(), heldTargets?: ReadonlySet<string>, ownTurn?: string,
+  causes?: LearnerMisconceptions,
 ) {
-  const ports = await openStudioRetrieval(tx, input.anchors, recipient, now, heldTargets, undefined, ownTurn);
+  const ports = await openStudioRetrieval(tx, input.anchors, recipient, now, heldTargets, undefined, ownTurn, causes);
   let packet: RecallPacket | undefined;
   let graph = { nodeCount: 0, edgeCount: 0, capped: false };
   const result = await retrieveStudyContext(

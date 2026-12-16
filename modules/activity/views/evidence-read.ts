@@ -1,7 +1,7 @@
 import {
   createCommandReadContext, factId, isFactUnavailable, listFactIds, listFactsStatus, listLiveFactRows,
   listRevisionProvenance, readCurrentFactValues, readFactCommandBirth, readFactOrigin, revisionsOnlyChangeGrants,
-  type FactId, type FactRef, type FactSnapshot, type LiveFactRow, type ReadContext, type Revision, type Tick,
+  type FactId, type FactRef, type FactSnapshot, type LiveFactRow, type ReadContext, type Revision, type Tick, type snapshotFactReaders,
 } from '@mangekyo/kernel';
 import { activityHelpProcess, controlledWorkbookHelp, projectMountedHelpProcess } from './evidence.ts';
 import type { AdmittedHelpEvent } from './help-exposure.ts';
@@ -20,7 +20,8 @@ import { readActivitySubmissionBirth, type ActivityEvidenceReadScope } from './s
 export { readActivitySubmissionBirth, type ActivityEvidenceReadScope };
 export { readRevisionData } from './revision-data.ts';
 
-export type ActivityFactReader = { fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot> };
+type SnapshotReader = ReturnType<ReturnType<typeof snapshotFactReaders>>;
+export type ActivityFactReader = Pick<SnapshotReader, 'fact'> & Partial<Pick<SnapshotReader, 'preloadFollowing'>>;
 export type WorkbookHistoryTarget = { paper: HelpRef; itemId: string };
 export type WorkbookItemHelpProcess = ReturnType<typeof activityHelpProcess>;
 export type Rev1FactRow = {
@@ -263,6 +264,9 @@ const openPaperHistory = (tx: ActivityEvidenceReadScope) => memoAsync(async () =
   const paperIds = await listFactIds(readTx, { types: [workbookPaperType, retentionPaperType], includeRetracted: true });
   const paperHeads = await readActivityFactHeads(tx, paperIds);
   const submitted = memoAsync((id: FactId, type: string) => birthOf(readTx, id, type, [submitWorkbookAttemptCommand], 'learner'));
+  const presentationBirth = memoAsync((id: FactId, exposure: boolean) => exposure
+    ? birthOf(readTx, id, helpExposureType, [recordHelpExposureCommand])
+    : birthOf(readTx, id, workbookPresentationType, [recordWorkbookPresentationCommand], 'learner'));
   const refs = [...paperHeads.values()].flatMap(({ id, currentRev }) =>
     Array.from({ length: currentRev }, (_, i) => ({ id, rev: (i + 1) as Revision })));
   const revTicks = new Map((await listRevisionProvenance(readTx, refs)).map(row => [`${row.id}:${row.rev}`, row.tick]));
@@ -280,7 +284,7 @@ const openPaperHistory = (tx: ActivityEvidenceReadScope) => memoAsync(async () =
     }
     return fence;
   };
-  return { refs, revTicks, getPaperRevData, submitted, submissionFence };
+  return { refs, revTicks, getPaperRevData, submitted, submissionFence, presentationBirth };
 });
 
 async function itemHistory(
@@ -288,7 +292,7 @@ async function itemHistory(
   ownIssuance?: FactId, windowStart?: Tick, history?: readonly Rev1FactRow[], papers = openPaperHistory(tx),
 ) {
   const readTx = asReadTx(tx);
-  const { refs, revTicks, getPaperRevData, submitted, submissionFence } = await papers();
+  const { refs, revTicks, getPaperRevData, submitted, submissionFence, presentationBirth } = await papers();
   const targetData = await getPaperRevData(target.paper.id, target.paper.rev);
   const targetQuestion = asRecords(optionalRecord(targetData)?.questions).find(q => q.id === target.itemId);
   if (!targetQuestion) return { seen: false, cross_help: false, cross_exposure: false, cross_feedback: false };
@@ -337,9 +341,7 @@ async function itemHistory(
     const items = exposure ? [recordAt(data, 'mount', 'item')?.itemId, ...asRecords(data.alsoAppliesTo).map(h => h.itemId)] : data.items;
     const hit = matchesByMountRev.get(`${ref.id}:${ref.rev}`)?.filter(m => hasItem(items, m.itemId));
     if (!hit?.length) return;
-    const birth = exposure ? await birthOf(readTx, row.id, helpExposureType, [recordHelpExposureCommand])
-      : await birthOf(readTx, row.id, workbookPresentationType, [recordWorkbookPresentationCommand], 'learner');
-    if (!birth) return;
+    if (!await presentationBirth(row.id, exposure)) return;
     seen = true;
     crossExposure ||= (exposure || data.kind === 'solution') && hit.some(m => m.paperId !== target.paper.id);
   };

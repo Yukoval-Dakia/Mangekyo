@@ -420,7 +420,7 @@ studioPgTest('empty today enables builtin pack when noModel probe is true or deb
   const organizer = openOrganizer(db, activity, plan, hooks, undefined, async () => modelUnavailable);
   const today = (opts?: { lastOpenedAt?: string; debugPack?: boolean }) =>
     organizer.today(new URLSearchParams({
-      timeZone: 'UTC',
+      ...Object.fromEntries(localTzParams()),
       ...(opts?.lastOpenedAt ? { lastOpenedAt: opts.lastOpenedAt } : {}),
       ...(opts?.debugPack ? { debugPack: '1' } : {}),
     }));

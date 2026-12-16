@@ -154,7 +154,7 @@ async function loadRecordFlow(
   const snapshots = new Map<string, FactSnapshot>();
   let allowed: (RawFlowFact & Pick<FactSnapshot, 'accessEpoch'>)[] = [];
   const permitted = (fact: FactSnapshot) => !excludedIds?.has(fact.ref.id) && (options.maySend?.(fact) ?? true);
-  const gradeReader = createAuthorizedFactReader(tx, use, permitted);
+  const gradeReader = snapshotFactReaders(tx)(use, permitted);
   const authorize = async (fact: FactSnapshot) => {
     if (options.include && !(await options.include(tx, fact).catch(() => false)))
       throw new FactReadDeniedError('recipient', '复核依据不可用。');
@@ -162,6 +162,7 @@ async function loadRecordFlow(
     return fact;
   };
   const basis = {
+    preloadFollowing: gradeReader.preloadFollowing,
     fact: async (...args: Parameters<typeof gradeReader.fact>) => authorize(await gradeReader.fact(...args)),
   };
   for (const row of candidates) {

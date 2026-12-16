@@ -17,7 +17,7 @@ import {
   applySurfaceMask, ASSEMBLY_TYPES, CONTEXT_FACT_TYPES, createOmissionLedger, MEMORY_TYPES,
   STATIC_BLOCKS, WATERMARK_CONSOLIDATED_TYPES, WATERMARK_RAW_TYPES, claimBlock, type ContextCandidateItem,
 } from '@mangekyo/module-companion/views/learner-context-assembler';
-import { readMisconceptions } from './misconceptions.ts';
+import { readMisconceptions, type LearnerMisconceptions } from './misconceptions.ts';
 import { resolveTurnPacing } from '../core/dialogue-pacing.ts';
 import { formatPersonaPrompt, isTemporaryFullSupportActive, PERSONA_REDLINE_SUFFIX } from '@mangekyo/module-companion/views/persona';
 import { inferConclusionTier } from '@mangekyo/module-companion/views/understanding';
@@ -394,6 +394,7 @@ function playbookCandidate(row: LiveFactRow, recall: PlaybookRecall) {
 
 export function createLearnerContextAssembler(
   tx: ReadTransaction, options: {
+    readonly causes?: LearnerMisconceptions;
     readonly suppressedConceptIds?: ReadonlySet<string>;
     readonly candidates?: readonly ContextCandidateItem[];
     readonly companionRecall?: {
@@ -578,7 +579,7 @@ export function createLearnerContextAssembler(
         if (effectivePurposeMask.includes('teaching') && authorized.some(r => r.type === 'learner.misconception' ||
             (r.type === 'companion.mistakeCrystal' && asRec(r.data).conceptId) || asRec(r.data).kind === 'misconception')) {
           const { items } = await readMisconceptions(tx,
-            f => !companion || (permitsRecallFact(f) && (!companion.maySend || companion.maySend(f))),
+            companion ? f => permitsRecallFact(f) && (!companion.maySend || companion.maySend(f)) : options.causes ?? (() => true),
             undefined, { check: async f => input.recipientCheck(f) });
           for (const { fact, value, sources } of items) if (!heldFactIds.has(value.conceptId)) candidates.push({
             blockId: 'B6', provenance: 'system_inferred', conclusionTier: 'inductive', priority: 32,

@@ -159,7 +159,9 @@ export function readWorkspaceAppealGrades(
   cutoff?: Tick,
 ) {
   const { paperId, paper } = workbookAttempt(attempt.value);
-  const reader = createExternalSourceReader(tx, { purpose, recipient: maySend, track: (fact, mode) => track(fact, mode!) });
+  const reader = createExternalSourceReader(tx, {
+    purpose, recipient: maySend, base: snapshotFactReaders(tx)(purpose, maySend), track: (fact, mode) => track(fact, mode!),
+  });
   return readWorkbookAppealGrades(
     reader,
     paperId,

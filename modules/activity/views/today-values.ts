@@ -1,4 +1,4 @@
-import { readWorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
+import { readWorkbookAppealGrades, type WorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { intakeQuestionId } from '@mangekyo/module-content/views/intake-question-bank';
 import { readable, type FactSnapshot, type ReadContext, type ReadTransaction } from '@mangekyo/kernel';
@@ -113,6 +113,7 @@ export async function collectPendingCorrectionSources(
   held?: ReadonlySet<string>,
   suppressedErrorKeys?: ReadonlySet<string>,
   suppressedConceptIds?: ReadonlySet<string>,
+  appealsByAttempt?: ReadonlyMap<FactSnapshot, WorkbookAppealGrades>,
 ) {
   const papers = new Map<string, FactSnapshot>();
   const [attempts, rubrics] = [[] as FactSnapshot[], [] as FactSnapshot[]];
@@ -183,7 +184,8 @@ export async function collectPendingCorrectionSources(
       sourceIds.add(ref.id);
       items.push({ itemId, outcome, source, evidenceRef, corrected: corrected.has(itemId) });
     };
-    const appeals = await readWorkbookAppealGrades(read, attempt.paperId, attemptFact.ref, attempt.paper.questions);
+    const appeals = appealsByAttempt?.get(attemptFact)
+      ?? await readWorkbookAppealGrades(read, attempt.paperId, attemptFact.ref, attempt.paper.questions);
     for (const [itemId, grade] of appeals) recordItem(itemId, grade.verdict, 'rubric', grade.ref);
     for (const fb of attempt.feedback) {
       if (!appeals.has(fb.questionId) && fb.answer !== null) {
