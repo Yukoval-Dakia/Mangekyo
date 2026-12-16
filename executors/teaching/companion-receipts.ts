@@ -392,7 +392,11 @@ function continuesDelivery(left: string, right: string) {
   return hasDate(left) && action && /^(?:给你|为你)?(?:[一两几]|这|那|新|同类|变式|练习)/u.test(right) && practiceObject.test(right);
 }
 
-const quotes = /“[^”\r\n]*(?:”|$)|「[^」\r\n]*(?:」|$)|『[^』\r\n]*(?:』|$)|‘[^’\r\n]*(?:’|$)|"[^"\r\n]*(?:"|$)/gu;
+// A line wrap does not close a quotation. Keep the opening context until
+// the matching delimiter arrives, even if a sentence ended on another line.
+const quoteEnds = new Map([['“', '”'], ['「', '」'], ['『', '』'], ['‘', '’'], ['"', '"']]);
+const quotes = new RegExp([...quoteEnds].map(([open, close]) =>
+  open + '[^' + close + ']*(?:' + close + '|$)').join('|'), 'gu');
 
 // Isolate quoted assertions from their attribution and following narration.
 // A quoted noun alone still belongs to the surrounding delivery clause.
@@ -589,7 +593,7 @@ function attributedSpeech(intro: string) {
 // Inspect both sides of the quote, while keeping UTF-16 source offsets.
 function maskLanguageExamples(prose: string, streaming: boolean) {
   const quoted = prose.replace(quotes, (example: string, index: number) => {
-    const closed = example.length > 1 && /[”」』’"]$/u.test(example);
+    const closed = example.length > 1 && example.at(-1) === quoteEnds.get(example[0]!);
     // The first sentence of a longer quotation may not yet mention a
     // practice. Keep its opening mark for the entire quoted passage.
     if (!closed) return streaming ? '\0'.repeat(example.length) : example;
@@ -617,8 +621,8 @@ function maskLanguageExamples(prose: string, streaming: boolean) {
     }
     return '\0'.repeat(example.length - 1) + '；';
   });
-  // An unquoted example ends with its first sentence, not the paragraph.
-  return quoted.replace(/(?:示例句|例句)[：:](?![ \t]*[“「‘『"])[^。！？!?.\r\n]*/gu, example => '\0'.repeat(example.length));
+  // Never extend an unquoted example past the boundary of a masked quote.
+  return quoted.replace(/(?:示例句|例句)[：:](?![ \t]*[“「‘『"])[^；。！？!?.\r\n]*/gu, example => '\0'.repeat(example.length));
 }
 
 // A source offset, not the length of the corrected text. Punctuation inside
