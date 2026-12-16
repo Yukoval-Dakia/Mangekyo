@@ -1,5 +1,5 @@
 import { CODE_SPAN_SPLIT_PATTERN, INLINE_CITE_ID_PATTERN } from '@mangekyo/presentation-runtime/inline-citations';
-import { outsideCode } from '@mangekyo/presentation-runtime/mkx';
+import { mapDollarMath, outsideCode } from '@mangekyo/presentation-runtime/mkx';
 
 type Receipts = { draft: boolean; memory: boolean };
 
@@ -722,7 +722,7 @@ function checkPracticeSentence(sentence: string, original: string) {
     }
     if (checkPracticeClause(claim, text, prior) || (corrected && additionalPractice.test(text))) {
       if (!corrected || start || output.endsWith('……')) {
-        output += part.slice(0, start) + separator + practiceCorrection(maskPracticeLinks(part.slice(start), false));
+        output += part.slice(0, start) + separator + practiceCorrection(maskPracticeMarkup(part.slice(start), false));
       }
       corrected = !part.endsWith('\n');
     } else {
@@ -832,7 +832,7 @@ function maskLanguageExamples(prose: string, streaming: boolean) {
 // inline code, never mark the start of an independent assertion.
 function maskPracticeLinks(prose: string, streaming: boolean) {
   const opaque = (length: number) => '\u2060'.repeat(length);
-  const link = /\[([^[\]\r\n]*)(?:\]\(|\]?$)/gu;
+  const link = /(?<!\\)\[([^[\]\r\n]*)(?:\]\(|\]?$)/gu;
   let output = '', start = 0;
   for (let match; (match = link.exec(prose));) {
     const destination = match[0].endsWith('](');
@@ -864,6 +864,26 @@ function maskPracticeLinks(prose: string, streaming: boolean) {
   });
 }
 
+// Keep equation punctuation out of both sentence and clause boundaries.
+// Word joiners preserve UTF-16 offsets without separating a verb and noun.
+function maskPracticeMarkup(prose: string, streaming: boolean) {
+  const linked = maskPracticeLinks(prose, streaming);
+  if (!/[$\\]/u.test(linked)) return linked;
+  // Keep prose in TeX text commands visible to the receipt check.
+  const mask = (span: string) => span.replace(/[^\p{Script=Han}]+/gu, part => '\u2060'.repeat(part.length));
+  // A frame ending in "$5!" can still continue as "$5!+n$". Defer the
+  // price rule's end-of-input decision until the next frame or final text.
+  // The shared price heuristic also accepts "$5!$" as a price. Its
+  // factorial is not a full stop, even when rendered as plain text.
+  const numeric = linked.replace(/(?<![\\$])\$\d+(?:\.\d+)?!\$(?!\d)/gu, mask);
+  const source = streaming ? numeric + '\u2060' : numeric;
+  const dollars = mapDollarMath(source, part => part, mask, streaming).join('').slice(0, linked.length);
+  return dollars.replace(/(?<!\\)\\(?:\([^\n]*?(?:\\\)|(?=\n|$))|\[[\s\S]*?(?:\\\]|$))/gu, (span, at: number) => {
+    const closed = span.endsWith(span[1] === '(' ? '\\)' : '\\]');
+    return closed || (streaming && at + span.length === dollars.length) ? mask(span) : span;
+  });
+}
+
 // Indented prose can open a quotation that spans unindented lines. Both
 // projections must see that opener. Unfinished code can still close later,
 // so only the final projection may inspect its contents as prose.
@@ -877,7 +897,7 @@ function completeEnd(message: string) {
   let end = 0;
   const prose = outsideCode(message, part => part, code =>
     indentedLine(code) ? maskExampleLines(code) : '\0'.repeat(code.length));
-  const text = maskLanguageExamples(maskPracticeLinks(prose, true), true);
+  const text = maskLanguageExamples(maskPracticeMarkup(prose, true), true);
   for (const boundary of sentenceEnds(text)) {
     // An incomplete host in a Chinese claim may end a frame at "example.".
     // Keep ordinary English sentences streaming at their final period.
@@ -915,7 +935,7 @@ export function checkClassroomPractice(message: string, partial = false): string
   if (partial) message = message.slice(0, completeEnd(message));
   let offset = 0, masked = '';
   function flush() {
-    const prose = maskLanguageExamples(maskPracticeLinks(masked, false), false);
+    const prose = maskLanguageExamples(maskPracticeMarkup(masked, false), false);
     masked = '';
     let output = '', start = 0;
     for (const end of [...sentenceEnds(prose), prose.length]) {
