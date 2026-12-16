@@ -123,7 +123,10 @@ function claimsPlanChange(action: string) {
     if (/锁|状态|处于|保持/u.test(text) && /^(?:已经?|未)?被?(?:解除|关[掉闭上好]?|取消|打开|设置|锁上)$/u.test(status)) return false;
     if (/^[中里]已经?加入了?(?:明早|明天|明日|下周)/u.test(value)) return false;
   }
-  const clause = text.replace(timeAdjunct, '').replace(/^(我|讲师|系统)(?:今早|早上|上午|中午|下午|晚上)/u, '$1');
+  // 到 marks the edit predicate in 移到/调到, even when the following
+  // date can otherwise be removed as a single time adjunct.
+  const clause = text.replace(timeAdjunct, time => time.startsWith('到') ? '到' : '')
+    .replace(/^(我|讲师|系统)(?:今早|早上|上午|中午|下午|晚上)/u, '$1');
   if (actingOnPlan.test(clause)) return true;
   // Completion alone does not attribute an edit to the classroom. In a
   // passive sentence the agent follows 被/由, not the plan being edited.
@@ -135,7 +138,7 @@ function claimsPlanChange(action: string) {
   if (planCompleted.test(text) || /^(?:那就|就这样|说定了)/u.test(text)) return true;
   if (/锁(?:定)?(?:解除|解锁|取消|清除)/u.test(text)) return true;
   if (/^(?:[加排放移写][入进到至]|纳入|这就|现在就)/u.test(text)) return true;
-  return /(?:我|系统|讲师)(?:会|将|要|马上|来|这就|打算|[帮替为]你|(?:刚刚?|现在就?)?把)|^[帮替为]你|[将会]自动/u.test(text);
+  return /(?:我|系统|讲师)(?:会|将|要|马上|来|这就|打算|[帮替为]你|(?:刚刚?|现在就?)?把)|^(?:会|将)?[帮替为]你|[将会]自动/u.test(text);
 }
 
 const destination = /学习页|练习页|列表|待办|首页|信箱|邮箱|收件箱|练习册/u;
@@ -143,6 +146,13 @@ const appearance = /出现|新增|多[出了]|显示|看[到见]|更新|收到|�
 // Use the same noun phrase for delivery, availability and additions to a
 // workbook. Neither the count nor the choice of classifier implies delivery.
 const exerciseList = `(?:一?些|一?批)?${directExercise.source}`;
+// 分配 can refer to a variable, time, or the distributive law. Bind the
+// exercise to the verb in both direct and fronted-object constructions.
+const assignedObject = `(?:[这那][个道组套份])?${exerciseList}`;
+const allocateExercise = new RegExp(
+  `分配好?了?(?:给你)?${assignedObject}(?!题|册|本|的?(?:时间|分值|步骤|变量))` +
+  `|${assignedObject}(?:已经?|会|将)?分配好?了?给你`, 'u',
+);
 const directHandoff = new RegExp(
   `^(?:我(?:们)?|系统|讲师)?(?:会|将)?(?:再|就|自动)?(?:给你?)?(?:加|[发送出]|布置|给你?|推送)${exerciseList}`, 'u',
 );
@@ -151,7 +161,7 @@ const workbookAddition = new RegExp(
 );
 const addExercise = new RegExp(`(?:[加放](?:上|了)?|多)${exerciseList}`, 'u');
 const availableExercise = new RegExp(`^你?就?(?:[会将]被安排|[会将]?有${exerciseList})`, 'u');
-const completedDelivery = new RegExp(`(?:发|送|留|加|准备|布置|分配|推送|发送)了(?:给你)?${exerciseList}`, 'u');
+const completedDelivery = new RegExp(`(?:发|送|留|加|准备|布置|推送|发送)了(?:给你)?${exerciseList}`, 'u');
 const bookingStatus = /(?:预约|约练|安排|排期)(?:已经?)?(?:完成|成功|妥当|生效|办好|搞定)|已(?:经)?(?:[替为帮给]你)?安排[。!,;]?$/u;
 const booking = /预约|约[好了]|(?<!安)排(?:[到入进]|好了?[。!,;]?$)|安排[到在]|排期/u;
 
@@ -193,7 +203,7 @@ const handoff = new RegExp(
   `[发送出推]给?你|(?<!留)给你(?:再(?![保预]?留)|另|来|换|发|送|一|两|几|新|同类|变式|练习|题)|${leaveExercise.source}`, 'u',
 );
 const transfer = new RegExp(
-  `[发送推传寄投递](?:给?你|到|至)|推送|发送|派发|送达|分配|收到|${pushExercise.source}|(?<![出开研])发(?=[一两几道]|$|${exerciseQuantity.source}|练习|题|习题|测验|复测|变式)`, 'u',
+  `[发送推传寄投递](?:给?你|到|至)|推送|发送|派发|送达|收到|${allocateExercise.source}|${pushExercise.source}|(?<![出开研])发(?=[一两几道]|$|${exerciseQuantity.source}|练习|题|习题|测验|复测|变式)`, 'u',
 );
 const deliveryResult = /你(?:将|会|能)(?:看到|看见|得到|拿到|收到|有)|会有.{0,20}等着你|给你加|陪你练/u;
 // Bind 准备 to its object, including coordinated and fronted exercises.
@@ -208,7 +218,7 @@ const prepareExercise = new RegExp(
 // 出 takes an exercise as its object. A count alone can also introduce a
 // hint, diagram or example used to explain a problem later in the clause.
 const assignExercise = new RegExp(
-  `布置|分配|留作(?:练习|作业)|(?<![求算画得写推导列看指留])出` +
+  `布置|留作(?:练习|作业)|(?<![求算画得写推导列看指留])出` +
   `(?:${directExercise.source}|(?:${exerciseQuantity.source}|[道组份套]|一?些)(?:基础|进阶|综合|强化)?${exerciseNoun.source})`, 'u',
 );
 const createExercise = new RegExp(`${prepareExercise.source}|${assignExercise.source}`, 'u');
@@ -373,7 +383,8 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
     target = target.replace(/。(?=[和及与])/gu, '材料');
   }
   const exercise = practiceObject.test(target);
-  const completed = instructor && completedDelivery.test(target);
+  const completed = instructor && (completedDelivery.test(target)
+    || (/分配好?(?:给你)?了/u.test(target) && allocateExercise.test(target)));
   const confirmed = completed || /已|成功|好了|加入了|安排了|约了|排期了|预约了|取消了|撤销了|^(?:那就|就这样|说定了)/u.test(action);
   const reservation = classroomReservation(clause, exercise);
   if ((dated || question) && directHandoff.test(practiceTarget(clause))) return true;
@@ -386,7 +397,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   if (/(?:明早|明[天日])的?锁|[把将]锁/u.test(action) && lockOperation.test(action)) return claimsPlanChange(action);
   if (/(?:锁定|锁上)了?明早[。!,;]?$/u.test(action)) return claimsPlanChange(action.replace('锁上', '锁定'));
   if (instructor && exercise && dated && /锁定(?!的)/u.test(action) && !planTarget.test(action)) return claimsPlanChange(action);
-  if (dated && /(?:复测|测验|约练|练习)(?:移|改|调)到/u.test(action)) return true;
+  if (dated && /(?:复测|测验|约练|练习)(?:已经?|被|已被|会|将)?[移改调]到/u.test(action)) return claimsPlanChange(action);
   // A duration within an exercise or a classroom instruction has no
   // delivery actor. A dated assignment or automatic dispatch still does.
   if (!instructor && !confirmed && !transfer.test(action) && !calendarTime.test(action)
