@@ -953,12 +953,13 @@ function completeEnd(message: string) {
   let end = 0, ready = 0;
   const prose = outsideCode(message, part => part, code =>
     indentedLine(code) ? maskExampleLines(code) : '\0'.repeat(code.length));
-  const text = maskLanguageExamples(maskPracticeMarkup(prose, true), true);
+  const markup = maskPracticeMarkup(prose, true);
+  const text = maskLanguageExamples(markup, true);
   for (const boundary of sentenceEnds(text)) {
-    // An incomplete host in a Chinese claim may end a frame at "example.".
-    // Keep ordinary English sentences streaming at their final period.
-    if (boundary === text.length && /[a-z-]\.$/iu.test(text)
-      && /\p{Script=Han}|^[a-z0-9-]+\.$/iu.test(text.slice(end).trimStart())) break;
+    // An example can end a frame at "example.". Inspect its letters
+    // before the language mask hides them, at the same source offsets.
+    if (boundary === markup.length && /[a-z0-9-]\.$/iu.test(markup)
+      && /\p{Script=Han}|^[a-z0-9-]+\.$/iu.test(markup.slice(end).trimStart())) break;
     // Keep a lesson, its exercise introduction and the following stem
     // together so the date and the problem survive a frame boundary.
     const sentence = sentenceBody(text.slice(end, boundary));
