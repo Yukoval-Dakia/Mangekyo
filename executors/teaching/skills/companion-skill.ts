@@ -390,7 +390,7 @@ export async function runCompanionTurn(
   const { messages: turnMsgs, useMkx, stopQuestions, craft } =
     planCompanionTurn(question, publicHistory, material, dependencies, prepare, preference);
   // Never publish an unverified acknowledgement before the write receipt arrives.
-  let pending = '', released = 0, nextScan = 0;
+  let pending = '', released = 0, nextScan = 0, classroomPrefix = '';
   const result = await runCompanionAgent(turnMsgs, {
     ...dependencies, useMkx, stopQuestions, craft, discoverTools: true,
     learnerMessages: [...publicHistory.filter(m => m.role === 'user').map(m => m.content), question],
@@ -425,7 +425,8 @@ export async function runCompanionTurn(
         }
         pending = pending.slice(batch.consumed);
         nextScan = 0;
-        released += batch.text.length;
+        classroomPrefix += batch.text;
+        released = classroomPrefix.length;
         await dependencies.onTextDelta?.(batch.text);
         return;
       }
@@ -435,7 +436,11 @@ export async function runCompanionTurn(
       pending = '';
     } }),
   }, true);
-  if (pending && result.message.length > released) await dependencies.onTextDelta?.(result.message.slice(released));
+  // An append-only stream cannot repair a different prefix (for example
+  // after a tool round). Leave reconciliation to the full completion event.
+  if (pending && result.message.length > released && result.message.startsWith(classroomPrefix)) {
+    await dependencies.onTextDelta?.(result.message.slice(released));
+  }
   return result;
 }
 
