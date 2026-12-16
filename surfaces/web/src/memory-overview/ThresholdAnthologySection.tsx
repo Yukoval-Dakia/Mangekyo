@@ -1,4 +1,4 @@
-import { dollarMathPattern } from '@mangekyo/presentation-runtime/mkx';
+import { scanDollar } from '@mangekyo/presentation-runtime/mkx';
 import { useState } from 'react';
 import { formatLearnerError } from '../api';
 import { MathLabel } from '../math-text';
@@ -16,13 +16,30 @@ const BREAKTHROUGH_LABEL = {
   inhibited_under_load: '高负荷下也稳住了',
 } as const;
 
-// 先隔开两端紧贴内容的完整行内公式，避免前面的残缺定界符吃掉它的开头。
-// 其他片段（含内侧留白的公式、金额和转义）仍由 MathLabel 按原文处理。
-const proseBreak = /[\s，。；：！？、]/.source;
-const inlineEquation = new RegExp(String.raw`(?<=${proseBreak})(?=\$[^\s$])(${dollarMathPattern})(?<!${proseBreak}\$)`);
+// 默认沿用共享解析器的配对，避免把相邻公式之间的正文识别为公式。
+// 疑似截断的上下标或孤立结束符抢占后续公式开头时，隔开原文残片。
+function excerptRuns(text: string) {
+  const cuts = [0];
+  let cursor = 0;
+  while ((cursor = text.indexOf('$', cursor)) >= 0) {
+    const at = cursor;
+    const span = scanDollar(text, at);
+    cursor = span.end;
+    if (!span.math || text[at + 1] === '$') continue;
+    const close = span.end - 1;
+    if (!/[\s，。；：！？、]/.test(text.charAt(close - 1))) continue;
+    const orphan = text[at - 1] === '}' && /\s/.test(text.charAt(at + 1));
+    const unfinished = /[_^]\s+\p{L}{2,}/u.test(text.slice(at, close));
+    if ((orphan || unfinished) && scanDollar(text, close).math) {
+      cuts.push(close);
+      cursor = close;
+    }
+  }
+  return cuts.map((start, i) => text.slice(start, cuts[i + 1]));
+}
 
 export function WitnessExcerpt({ text }: { text: string }) {
-  const runs = text.split(/(?= · 我的作答：)/).flatMap(part => part.split(inlineEquation));
+  const runs = text.split(/(?= · 我的作答：)/).flatMap(excerptRuns);
   return <p>{runs.map((part, i) => <MathLabel key={i} text={part} />)}</p>;
 }
 

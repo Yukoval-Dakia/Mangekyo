@@ -222,7 +222,7 @@ it('MAN-386 仅充分样本展示可展开分档，影子或失败只回退到�
 
 it('MAN-537 两类原迹分栏排版，残缺题干不吞掉本人作答，冷却时移除对照', async () => {
   using fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 404 }));
-  const text = '价格 $5 和 $10。缺 }$ 后文 $v_0=-3$。残片 $x_ 后文，$m=2$，$x · 我的作答：$\\\\Delta v$ 和 $ y $。';
+  const text = '价格 $5 和 $10。缺 }$ 后文 $v_0=-3$。残片 $x_ 后文，$m=2$，$x · 我的作答：$\\\\Delta v$。设$ a+b=c $，求$ c $';
   const past = { stuckExcerpt: text, href: '/papers/past' };
   const present = { kind: 'independent', excerpt: text, independentStepExcerpt: text, href: '/papers/now' };
   const playbook = { id: 'pb', strategyId: 'private-strategy' };
@@ -234,7 +234,7 @@ it('MAN-537 两类原迹分栏排版，残缺题干不吞掉本人作答，冷�
   expect(sides).toHaveLength(4);
   for (const side of sides) {
     const formulas = Array.from(side.querySelectorAll('math annotation'), node => node.textContent?.trim());
-    expect(formulas).toEqual(['v_0=-3', 'm=2', '\\Delta v', 'y']);
+    expect(formulas).toEqual(['v_0=-3', 'm=2', '\\Delta v', 'a+b=c', 'c']);
     expect(side.querySelector('math msub')).toBeTruthy();
     expect(side.textContent).toContain('$5 和 $10。缺 }$ 后文');
     expect(side.textContent).toContain('残片 $x_ 后文');
