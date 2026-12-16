@@ -278,7 +278,14 @@ function thirdPartySubject(prefix: string) {
   return /^[\p{L}\p{N}]+$/u.test(owner);
 }
 
+// The date and action in a how-to lesson belong to the learner's task.
+// Exclude that complement before identifying an actor or a booking date.
+const followUp = /(?:并且?|然后|同时|接着|随后|再)(?=我|系统|讲师|[给帮替为]你|自动|明天|预约|安排|推送|发[给送题])/u;
+const instructionTopic = new RegExp(
+  `(?:讲评?|讲解|点评|分析|解答|解释|演示|说明|教会?)(?:你们?|大家|同学们?)?(?:如何|怎样|怎么).*?(?=${followUp.source}|$)`, 'gu',
+);
 function claimsPracticeDelivery(text: string, presentsExercise = false) {
+  text = text.replace(instructionTopic, '');
   // A cancellation receipt is a claimed operation. In a longer sentence
   // a cancelled or failed attempt can instead introduce a new promise.
   if (reservationAcknowledgement(text.replace(timeAdjunct, ''))) return true;
@@ -294,10 +301,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   // 马上 can introduce an exercise in this very reply. A separate transfer
   // still requires a receipt, as does any explicitly later date.
   const dated = hasDate(claim) || (claim.includes('马上') && transfer.test(claim));
-  // A topic of instruction (how to edit a plan, discussing an exercise)
-  // is not itself the object being scheduled or sent.
-  const action = claim.replace(/(?:讲评?|讲解|点评|分析|解答|解释|演示|说明)(?:如何|怎样|怎么).*?(?=并|然后|同时|再给你|$)/gu, '')
-    .replace(/明[天日](?:早上|早晨|上午)(?=的?锁)/gu, '明早');
+  const action = claim.replace(/明[天日](?:早上|早晨|上午)(?=的?锁)/gu, '明早');
   const confirmed = /已|成功|好了|加入了|安排了|约了|排期了|预约了|取消了|撤销了|^(?:那就|就这样|说定了)/u.test(action);
   const instructor = /我(?!们)|^系统|讲师|自动|[给为帮发送出推]你/u.test(clause);
   const implicit = /^(?:安排[到在]|排[到至]|预约|[加放移][入进到至]|纳入)/u.test(claim)
@@ -493,13 +497,23 @@ function emphasisEnd(body: string, opening: string) {
 // claim without a comma. Keep its original bytes, including Markdown. Do
 // not split a code token inside a promise (给你一道 `Python` 练习题).
 const displayLabel = /^(?:(?:【[^【】\n]{1,48}】|（[^（）\n]{1,48}）|\([^()\n]{1,48}\)|\*\*[^*\n]{1,48}\*\*|__[^_\n]{1,48}__)[：: \t]*)+/u;
-function practiceAssertion(masked: string) {
+function practiceAssertion(masked: string): { start: number; claim: string; separator?: string } {
   const whole = { start: 0, claim: masked };
   const start = masked.match(markdownPrefix)![0].length;
   const rest = masked.slice(start);
   const labels = displayLabel.exec(rest)?.[0] ?? '';
   const labelEnd = start + labels.length;
   const codeEnd = masked.lastIndexOf('\0') + 1;
+  // A separate commitment can follow the lesson without a comma.
+  const topic = masked.matchAll(instructionTopic).next().value;
+  if (topic) {
+    const end = topic.index + topic[0].length;
+    const before = practiceText(masked.slice(0, topic.index));
+    if (end < masked.length && !hypothetical.test(before) && !claimsPracticeDelivery(before)) {
+      const next = masked.slice(end).replace(followUp, '');
+      if (claimsPracticeDelivery(practiceText(next))) return { start: end, claim: next, separator: '。' };
+    }
+  }
   // Try the label independently. A later code span may be part of the
   // exercise itself and must not invalidate an earlier display boundary.
   const boundaries = [labelEnd];
@@ -543,20 +557,20 @@ function checkPracticeSentence(sentence: string, original: string) {
   for (const masked of [...assertionSpans(sentence)].flatMap(practiceClauses)) {
     const part = original.slice(offset, offset + masked.length);
     offset += masked.length;
-    const { start, claim } = practiceAssertion(masked);
+    const { start, claim, separator = '' } = practiceAssertion(masked);
     let text = practiceText(claim).replace(/[,、]/gu, '').replace(/\.$/u, '。');
     // Let a sequenced delivery inherit a date, without deleting the first
     // teaching step or treating an unrelated suggestion as a promise.
     const follows = /^(?:然后|接着|再|随后)(?:我会?)?(?:给你|为你|发|出|推送)/u.test(text) && /我|讲师|系统/u.test(prior);
     const accepts = practiceObject.test(prior) && /^我(?:会|将)?[给为帮替]你(?:安排|约)/u.test(text);
     if ((follows || accepts) && !hypothetical.test(prior) && !hasDate(text)) text = (prior.match(timeAdjunct)?.join('') ?? '') + text;
-    prior = /[，,]$/u.test(masked) ? practiceText(masked) : '';
+    prior = /[，,]$/u.test(masked) ? practiceText(masked).replace(instructionTopic, '') : '';
     // Drop a redundant confirmation only after a complete replacement.
     // A follow-up outside a quote supplies its own words and punctuation.
     if (corrected && /[。！？!?.]$/u.test(output) && /^(?:可以吗|好吗|行吗|对吗|好不好|行不行)\?$/u.test(text)) continue;
     if (checkPracticeClause(claim, text) || (corrected && additionalPractice.test(text))) {
       if (!corrected || start || output.endsWith('……')) {
-        output += part.slice(0, start) + practiceCorrection(maskPracticeLinks(part.slice(start), false));
+        output += part.slice(0, start) + separator + practiceCorrection(maskPracticeLinks(part.slice(start), false));
       }
       corrected = !part.endsWith('\n');
     } else {
