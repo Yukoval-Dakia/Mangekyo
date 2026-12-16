@@ -552,6 +552,7 @@ function continuesDelivery(left: string, right: string) {
   if (learnerArrangement(left.replace(timeAdjunct, ''))) return false;
   if (/[把将][^,]{1,24},$/u.test(left) && planTarget.test(left)) return actingOnPlan.test(left.slice(0, -1) + right);
   if (practiceObject.test(left)) {
+    if (exerciseIntro(left) && right.endsWith('?')) return false;
     if (practiceObject.test(right) || !transferTail.test(right)) return false;
     if (!hasDate(left)) return hasDate(right);
     return /(?:题目?|练习|复测|测验|训练|热身),$/u.test(left) && !guidance.test(left);
@@ -582,6 +583,17 @@ function* assertionSpans(sentence: string) {
 
 // A stem can begin on a new line or in the following sentence.
 const stemStart = /^[\s*_~]*请?(?:已知|设(?!置)|计算|求解?|解(?:答|方程|不等式)|判断|证明|写出|阅读)/u;
+// A word problem often asks for the unknown only after describing a
+// situation. Inspect just the adjacent sentence, never a later exercise.
+function hasExerciseStem(stem: string) {
+  if (stemStart.test(stem)) return true;
+  const task = stem.replace(markdownPrefix, '').replace(/__([\p{L}\p{N}][^_\n]*)__/gu, '$1')
+    .replace(/^[*_~]*请(?:你|问)?/u, '');
+  if (/给你发|发给你|预约|安排练习|^你(?:想|需要|希望|觉得|有|看|打算)/u.test(task)) return false;
+  if (/^(?:填空|(?:从|在)?下列.*选出|选[择出].*(?:答案|正确|错误|选项|一项))/u.test(task)) return true;
+  if (/[（(]\s*[）)]|_{2,}/u.test(task)) return true;
+  return /[?？]/u.test(task) && /多少|几|多[长远重高大快久]|哪|谁|什么|如何|怎么|[=＝]|\b(?:what|how|which|why)\b/iu.test(task);
+}
 function exerciseIntro(text: string) {
   return /(?:题目?|练习|测验|训练|复测)[。!,;]?$/u.test(text) && deliveryIntro.test(text);
 }
@@ -591,7 +603,10 @@ function exerciseIntro(text: string) {
 function awaitsStem(sentence: string) {
   const text = practiceText(sentence);
   if (!exerciseIntro(text)) return false;
-  const tail = practiceText(practiceClauses(sentence).at(-1) ?? '');
+  return currentHandoff(practiceText(practiceClauses(sentence).at(-1) ?? ''));
+}
+
+function currentHandoff(tail: string) {
   return !hasDate(tail) && (immediateDelivery.test(tail) || giveExercise.test(tail)
     || sendExercise.test(tail) || poseExercise.test(tail) || prepareExercise.test(tail));
 }
@@ -746,7 +761,7 @@ function practiceCorrection(part: string) {
   return prefix + opening + correction + (punctuation || end ? suffix + punctuation : '。' + suffix) + trailing;
 }
 
-function checkPracticeSentence(sentence: string, original: string, prior: string, followedByStem: (end: number) => boolean) {
+function checkPracticeSentence(sentence: string, original: string, prior: string, followedByStem: (end: number, intro: string) => boolean) {
   let corrected = false, output = '', offset = 0;
   for (const masked of [...assertionSpans(sentence)].flatMap(practiceClauses)) {
     const part = original.slice(offset, offset + masked.length);
@@ -764,7 +779,7 @@ function checkPracticeSentence(sentence: string, original: string, prior: string
       prior = '';
       continue;
     }
-    const supplied = exerciseIntro(text) && followedByStem(offset);
+    const supplied = exerciseIntro(text) && followedByStem(offset, text);
     if (checkPracticeClause(claim, text, prior, supplied) || (corrected && additionalPractice.test(text))) {
       if (!corrected || start || output.endsWith('……')) {
         output += part.slice(0, start) + separator + practiceCorrection(maskPracticeMarkup(part.slice(start), false));
@@ -1021,16 +1036,21 @@ export function checkClassroomPractice(message: string, partial = false): string
     const prose = maskLanguageExamples(markup, false);
     masked = '';
     let output = '', start = 0, prior = '';
-    for (const end of [...sentenceEnds(prose), prose.length]) {
+    const ends = [...sentenceEnds(prose), prose.length];
+    for (const [index, end] of ends.entries()) {
       if (start === end) continue;
       const sentence = prose.slice(start, end);
       start = end;
       const body = sentenceBody(sentence);
       const original = message.slice(offset, offset + body.length);
-      output += checkPracticeSentence(body, original, prior, clauseEnd => {
+      output += checkPracticeSentence(body, original, prior, (clauseEnd, intro) => {
         const last = clauseEnd === body.length;
         if (last && !awaitsStem(body)) return false;
-        if (last && stemStart.test(prose.slice(end, end + 48))) return true;
+        // A trailing emphasis run can open the next sentence. Include
+        // it when distinguishing emphasized text from a fill-in blank.
+        const emphasis = last && sentence.endsWith('__') && !body.includes('__') ? '__' : '';
+        const stem = last ? emphasis + prose.slice(end, ends[index + 1]) : body.slice(clauseEnd, clauseEnd + 512);
+        if ((last || currentHandoff(intro)) && hasExerciseStem(stem)) return true;
         let at = offset + (last ? sentence.length : clauseEnd);
         while (at < message.length && /\s/u.test(message[at]!)) at++;
         return materialStems.has(at);
