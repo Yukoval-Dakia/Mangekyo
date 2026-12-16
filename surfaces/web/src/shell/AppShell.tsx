@@ -389,11 +389,12 @@ export function AppShell({
                 <Icon name="practice" />
               </button>
             )}
-            {!focusingPaper && running && (
+            {!focusingPaper && (
               <button className="icon-button top-ai-dot" type="button" aria-pressed={drawer === 'ai'}
-                aria-label="后台整理进行中，点击查看状态" title="后台整理进行中"
+                aria-label={running ? '后台整理进行中，点击查看状态' : 'AI 运作与待确认建议'}
+                title={running ? '后台整理进行中' : 'AI 运作与待确认建议'}
                 onClick={() => setDrawer(drawer === 'ai' ? 'none' : 'ai')}>
-                <i className="m3-breathe" aria-hidden="true" />
+                {running ? <i className="m3-breathe" aria-hidden="true" /> : <Icon name="history" />}
               </button>
             )}
             {!onCompanionPage && !onClassroomRoom && (

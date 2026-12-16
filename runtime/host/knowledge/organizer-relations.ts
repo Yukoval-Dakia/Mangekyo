@@ -120,25 +120,26 @@ export function openWorkspaceRelation(options: {
   };
 }
 
+const unavailableBasis = (e: unknown) =>
+  isFactUnavailable(e) || e instanceof KnowledgeEdgeBasisError || e instanceof KnowledgeEdgeEvidenceError;
+export async function pendingDescription(tx: ReadTransaction, edge: KnowledgeEdge) {
+  const current = await listFactsStatus(tx, edge.sourceUses.map(use => use.id));
+  if (edge.sourceUses.some(
+    u => !current.some(r => r.id === u.id && r.currentRev === u.rev && r.accessEpoch === u.accessEpoch && r.retractedRev === null),
+  )) return undefined;
+  try {
+    return await readPendingKnowledgeSources(tx, edge);
+  } catch (error) {
+    if (unavailableBasis(error)) return undefined;
+    throw error;
+  }
+}
+
 export function openRelationReview(db: Db, contentModule: LoadedModule, afterFactsChanged?: CommandHooks['onFactsChanged']) {
   const host = studioHost(db);
   const handle = host.commandHandler([contentModule], createStudioCommandHooks(afterFactsChanged ? { afterFactsChanged } : {}));
-  const unavailableBasis = (e: unknown) =>
-    isFactUnavailable(e) || e instanceof KnowledgeEdgeBasisError || e instanceof KnowledgeEdgeEvidenceError;
   const acceptKey = (id: string) => commandId(stableId('accept-knowledge-edge', id));
 
-  async function pendingDescription(tx: ReadTransaction, edge: KnowledgeEdge) {
-    const current = await listFactsStatus(tx, edge.sourceUses.map(use => use.id));
-    if (edge.sourceUses.some(
-      u => !current.some(r => r.id === u.id && r.currentRev === u.rev && r.accessEpoch === u.accessEpoch && r.retractedRev === null),
-    )) return undefined;
-    try {
-      return await readPendingKnowledgeSources(tx, edge);
-    } catch (error) {
-      if (unavailableBasis(error)) return undefined;
-      throw error;
-    }
-  }
   const translate = (error: unknown): never => {
     if (unavailableBasis(error)) throw new RequestError(409, '知识边依据已变化或不可读。');
     throw mapKernelError(error, {

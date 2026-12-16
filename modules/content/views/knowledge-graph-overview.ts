@@ -1,5 +1,5 @@
 import {
-  FactNotFoundError, factId, listLiveFactRows, listPendingProposals,
+  FactNotFoundError, factId, listLiveFactRows, iteratePendingProposals,
   type FactId, type FactSnapshot, type LiveFactRow, type MasteryBeliefV2, type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import { type AssetBasis, AssetBasisError, assetSummary, assetType, checkTextbookBasis, parseAsset } from './asset-contract.ts';
@@ -86,7 +86,7 @@ export type KnowledgeGraphResponse = {
 
 const createEntityCommand = 'content.createKnowledgeEntity';
 export const graphProposalCommands = [createKnowledgeEdgeCommand, evolveGraphCommand, createEntityCommand, mergeEntityCommand] as const;
-const graphProposalCommandSet: ReadonlySet<string> = new Set(graphProposalCommands);
+
 const defaultUnknownMastery: KnowledgeGraphMastery = { status: 'unknown', retrievability: null, independentCount: 0, basisRefs: [], reason: 'no-independent-evidence' };
 const hubKindSet: ReadonlySet<string> = new Set(knowledgeEntityKinds);
 const isHubKind = (kind: unknown): kind is KnowledgeGraphHubKind => typeof kind === 'string' && hubKindSet.has(kind);
@@ -140,10 +140,48 @@ async function openLegacyWorkspaceEntry(access: KnowledgeGraphOverviewAccess, id
   return { fact, value: record(fact.value) };
 }
 
+export async function openPendingGraphProposal(
+  access: KnowledgeGraphOverviewAccess, row: { id: string; type: string; input: unknown; created_tick: Tick },
+): Promise<KnowledgeGraphProposal | undefined> {
+  const { id: proposalId, type: commandType, input, created_tick: createdTick } = row;
+  const base = { proposalId, commandType, status: 'pending' as const, createdTick };
+  try {
+    if (commandType === createKnowledgeEdgeCommand) {
+      const { edge, purpose } = parseEdgeWrite(input);
+      if (hasHeldKnowledgeSource(edge, await access.readHolds())) return;
+      const opened = await verifyKnowledgeEdgeProposal(access, edge, purpose);
+      if (!await allExternalSourcesOk(access, opened)) return;
+      const lookup = (use: KnowledgeSourceUse) => opened.find(f => f.ref.id === use.id && f.ref.rev === use.rev)
+        ?? opened.find(f => f.ref.id === use.id && f.ref.rev > use.rev);
+      const [fromFact, toFact] = [lookup(edge.from.sourceUse), lookup(edge.to.sourceUse)];
+      if (!fromFact || !toFact || knowledgeEndpointKind(fromFact) !== edge.from.kind ||
+          knowledgeEndpointKind(toFact) !== edge.to.kind) return;
+      const [fromTitle, toTitle] = [factTitle(fromFact), factTitle(toFact)];
+      return {
+        ...base, edgeKind: edge.kind, scope: edge.scope,
+        fromId: fromFact.ref.id, fromTitle, toId: toFact.ref.id, toTitle,
+        summary: `${fromTitle} 与 ${toTitle}（${knowledgeEdgeLabels[edge.kind]}）`,
+      };
+    }
+    if (commandType === createEntityCommand) {
+      const { id, sources, entity } = parseCreateKnowledgeEntity(input);
+      if (!await allExternalSourcesOk(access, await Promise.all(sources.map(use => readKnowledgeUse(access, use))))) return;
+      return { ...base, targetId: id, summary: `新建概念：${entity.canonicalName}` };
+    }
+    const proposal = await projectGraphEvolution(access, commandType, input);
+    return proposal ? { ...base, ...proposal } : undefined;
+  } catch (error) {
+    if (isKnowledgeUnavailable(access, error)) return;
+    throw error;
+  }
+}
+
 export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access: KnowledgeGraphOverviewAccess): Promise<AuthorizedKnowledgeGraph> {
   if (!access.purpose.trim() || !access.recipient.trim()) return { nodes: [], edges: [], pendingProposals: [], questionConceptLinks: [] };
-  const openEach = async <T>(rows: readonly T[], open: (row: T) => Promise<void>, ignore?: (error: unknown) => boolean) => {
-    for (const row of rows) {
+  const openEach = async <T>(
+    rows: readonly T[] | AsyncIterable<T>, open: (row: T) => Promise<void>, ignore?: (error: unknown) => boolean,
+  ) => {
+    for await (const row of rows) {
       try { await open(row); } catch (error) { if (!isKnowledgeUnavailable(access, error) && !ignore?.(error)) throw error; }
     }
   };
@@ -151,14 +189,11 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
     allExternalSourcesOk(access, await Promise.all(uses.map(use => readKnowledgeUse(access, use))));
   const evolutionLinks = access.evolutionEvidence && access.purpose === 'teaching'
     ? new Map<FactId, EvolutionLink[]>() : undefined;
-  const [liveRows, pendingResult] = await Promise.all([
-    listLiveFactRows(tx, { types: [assetType, workspaceEntryType, knowledgeEdgeType], order: 'id',
-      ...(evolutionLinks ? { purpose: access.purpose } : {}),
-    }),
-    evolutionLinks ? { rows: [] } : listPendingProposals(tx, 1024),
-  ]);
+  const liveRows = await listLiveFactRows(tx, {
+    types: [assetType, workspaceEntryType, knowledgeEdgeType], order: 'id',
+    ...(evolutionLinks ? { purpose: access.purpose } : {}),
+  });
   const { conceptRows, edgeRows, legacyLinkRows } = graphCandidates(liveRows);
-  const proposalRows = pendingResult.rows.filter(row => graphProposalCommandSet.has(row.type)).slice(0, 128);
   const preloadIds = [...conceptRows.map(r => r.id), ...edgeRows.map(r => r.id), ...legacyLinkRows];
   if (preloadIds.length) await access.read.preloadFollowing?.(preloadIds);
 
@@ -362,31 +397,13 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
   }
 
   const pendingProposals: KnowledgeGraphProposal[] = [];
-  await openEach(proposalRows, async ({ id: proposalId, type: commandType, input, created_tick: createdTick }) => {
-    const base = { proposalId, commandType, status: 'pending' as const, createdTick };
-    if (commandType === createKnowledgeEdgeCommand) {
-      const { edge, purpose } = parseEdgeWrite(input);
-      if (hasHeldKnowledgeSource(edge, await access.readHolds())) return;
-      const opened = await verifyKnowledgeEdgeProposal(access, edge, purpose);
-      if (!await allExternalSourcesOk(access, opened)) return;
-      const lookup = (use: KnowledgeSourceUse) => opened.find(f => f.ref.id === use.id && f.ref.rev === use.rev)
-        ?? opened.find(f => f.ref.id === use.id && f.ref.rev > use.rev);
-      const [fromFact, toFact] = [lookup(edge.from.sourceUse), lookup(edge.to.sourceUse)];
-      if (!fromFact || !toFact || knowledgeEndpointKind(fromFact) !== edge.from.kind || knowledgeEndpointKind(toFact) !== edge.to.kind) return;
-      const [fromTitle, toTitle] = [factTitle(fromFact), factTitle(toFact)];
-      pendingProposals.push({
-        ...base, edgeKind: edge.kind, scope: edge.scope,
-        fromId: canonicalId(fromFact.ref.id), fromTitle, toId: canonicalId(toFact.ref.id), toTitle,
-        summary: `${fromTitle} 与 ${toTitle}（${knowledgeEdgeLabels[edge.kind]}）`,
-      });
-    } else if (commandType === createEntityCommand) {
-      const { id, sources, entity } = parseCreateKnowledgeEntity(input);
-      if (!await sourcesOk(sources)) return;
-      pendingProposals.push({ ...base, targetId: id, summary: `新建概念：${entity.canonicalName}` });
-    } else {
-      const proposal = await projectGraphEvolution(access, commandType, input);
-      if (proposal) pendingProposals.push({ ...base, ...proposal });
-    }
+  const proposalRows = evolutionLinks ? [] : iteratePendingProposals(tx, graphProposalCommands);
+  await openEach(proposalRows, async row => {
+    const proposal = await openPendingGraphProposal(access, row);
+    if (!proposal) return;
+    const { edgeKind, fromId, toId } = proposal;
+    pendingProposals.push(edgeKind && fromId && toId
+      ? { ...proposal, fromId: canonicalId(fromId), toId: canonicalId(toId) } : proposal);
   }, error => error instanceof Error && /无效|缺少|冲突|合并|拆分/.test(error.message));
 
   const nodes = Array.from(nodeMap.values(), ({ resources, ...node }) => {

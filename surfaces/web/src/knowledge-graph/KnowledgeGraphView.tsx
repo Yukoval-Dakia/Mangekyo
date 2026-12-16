@@ -1,3 +1,4 @@
+import { subscribeProposals } from '../proposal-events';
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ApiError } from '../api.ts';
 import type { RawMistakeEntry, RawQuestionCatalogResponse } from '../materials-v2/types';
@@ -34,7 +35,7 @@ function useGraphData(props: KnowledgeGraphViewProps) {
     enabled: props.fetchOnMount !== false && props.data === undefined,
     watchDeletionWatermark: true, keepStaleOnError: false,
   };
-  const graph = useLiveResource({ ...options, path: '/knowledge/graph' });
+  const graph = useLiveResource({ ...options, subscribe: subscribeProposals, path: '/knowledge/graph' });
   const shelf = useLiveResource<Shelf>({ ...options, path: '/textbooks?shelf=1' });
   const catalog = useLiveResource<RawQuestionCatalogResponse>({ ...options, path: '/iqdb/questions' });
   const reviews = useLiveResource<RawMistakeEntry[]>({ ...options, path: '/review' });

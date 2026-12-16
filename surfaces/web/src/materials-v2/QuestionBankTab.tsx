@@ -1,3 +1,4 @@
+import { proposalChanged } from '../proposal-events';
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   api, ApiError, authorIqdbQuestions, describeAuthoringError, describeAuthoringOrigin, formatLearnerError,
@@ -319,6 +320,7 @@ export function QuestionBankTab({ onPracticeQuestion, onCiteToCompanion, onNavig
     };
     const unsubscribeDeletion = subscribeDeletionWatermark(onDeletion);
     const listeners: readonly [EventTarget, string, EventListener][] = [
+      [window, proposalChanged.name, () => void reload(true)],
       [document, 'visibilitychange', () => {
         if (document.visibilityState === 'visible' && Date.now() - lastLoadedRef.current > REVALIDATE_COOLDOWN_MS) void reload(true);
       }],

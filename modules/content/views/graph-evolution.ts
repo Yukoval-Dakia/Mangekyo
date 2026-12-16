@@ -10,7 +10,13 @@ export const splitConceptHierarchyEdgeId = (child: string, parent: string) =>
   contentStableId(knowledgeEdgeType, 'part_of', child, parent);
 
 export async function projectGraphEvolution(access: AssetReadContext, commandType: string, input: unknown) {
-  const change = commandType === mergeEntityCommand ? parseMergeKnowledgeEntity(input) : parseGraphEvolution(input);
+  let change;
+  try {
+    change = commandType === mergeEntityCommand ? parseMergeKnowledgeEntity(input) : parseGraphEvolution(input);
+  } catch {
+    // 旧提议无法解析时仅跳过这一项，后续读取失败仍交由调用方处理。
+    return;
+  }
   const current = async (id: FactId, rev: Revision) => {
     const { snapshot, entity, redirects } = await openKnowledgeEntity(access.read, id);
     return !redirects.length && snapshot.ref.rev === rev ? { id: snapshot.ref.id, title: entity.canonicalName } : undefined;

@@ -178,6 +178,7 @@ const directActivity = (data: AiActivityResult | undefined): AiActivity | undefi
   data?.source === "direct" ? data.activity : undefined;
 
 export interface UseAiActivityOptions {
+  requireFreshAccess?: boolean;
   enabled?: boolean | undefined;
   cacheKey?: string | undefined;
   pollIntervalMs?: number | ((activity: AiActivity | undefined) => number) | undefined;
@@ -197,6 +198,7 @@ export function useAiActivity(options: UseAiActivityOptions = {}): AiActivityRes
   const state = useLiveResource<AiActivityResult>({
     fetcher,
     enabled: options.enabled,
+    requireFreshAccess: options.requireFreshAccess ?? false,
     cacheKey,
     subscribe: options.subscribe,
     pollIntervalMs:

@@ -1,6 +1,7 @@
-import { useState, type ReactNode } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import '../companion.css';
-import { ApiError, runResearchMaintenance } from '../api';
+import { ApiError, apiPost, runResearchMaintenance } from '../api';
+import { proposalChanged, subscribeProposals } from '../proposal-events';
 import { Icon } from '../icons';
 import { formatUsdMicros } from '../shared/format-time';
 import { isSafeInternalHref } from '../shared/safe-navigation';
@@ -221,8 +222,31 @@ function resolveProposalHref(item: AiPendingProposalItem) {
   if (isSpaHref(item.actionPath)) return item.actionPath;
   if (isSpaHref(item.actions?.inspect?.path)) return item.actions.inspect.path;
   if (item.kind === 'textbook_patch') return '/textbooks';
-  if (item.kind === 'question_draft' || item.kind === 'question_meta') return '/materials?view=iqdb';
-  return item.kind === 'knowledge_edge' || item.kind === 'graph_evolution' || item.kind === 'knowledge_entity' ? '/materials' : null;
+  if (item.kind === 'question_draft' || item.kind === 'question_meta') return '/materials?tab=bank';
+  return item.kind === 'knowledge_edge' || item.kind === 'graph_evolution' || item.kind === 'knowledge_entity' ? '/materials?tab=graph' : null;
+}
+
+type Decision = 'accept' | 'reject';
+
+function ProposalActions({ disabled, onDecision }: { disabled: boolean; onDecision: (choice: Decision) => void }) {
+  const [choice, choose] = useState<Decision>();
+  return (
+    <div>
+      {choice ? (
+        <>
+          <Button size="sm" variant="filled" disabled={disabled} onClick={() => onDecision(choice)}>
+            {choice === 'accept' ? '确认采纳' : '确认拒绝'}
+          </Button>
+          <Button size="sm" variant="text" disabled={disabled} onClick={() => choose(undefined)}>取消</Button>
+        </>
+      ) : (
+        <>
+          <Button size="sm" variant="tonal" disabled={disabled} onClick={() => choose('accept')}>采纳</Button>
+          <Button size="sm" variant="text" disabled={disabled} onClick={() => choose('reject')}>拒绝</Button>
+        </>
+      )}
+    </div>
+  );
 }
 
 export function AiActivityDrawer({
@@ -236,7 +260,33 @@ export function AiActivityDrawer({
 }) {
   const [maintenanceBusy, setMaintenanceBusy] = useState(false);
   const [maintenanceNote, setMaintenanceNote] = useState('');
-  const resource = useAiActivity({ enabled: open, pollIntervalMs: 30_000 });
+  const resource = useAiActivity({ enabled: open, pollIntervalMs: 30_000, requireFreshAccess: true, subscribe: subscribeProposals });
+  const [visibleCount, setVisibleCount] = useState(8);
+  const [reviewNote, setReviewNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const sending = useRef(false);
+
+  async function decide(item: AiPendingProposalItem, decision: Decision) {
+    const action = item.actions?.[decision];
+    const path = `/proposals/${encodeURIComponent(item.id)}/${decision}`;
+    if (sending.current || action?.method !== 'POST' || action.path !== '/api' + path) return;
+    sending.current = true;
+    setBusy(true);
+    setReviewNote('');
+    try {
+      const result = await apiPost<{ status: string }>(path, {});
+      const expected = decision === 'reject' ? 'rejected' : item.kind === 'knowledge_edge' ? 'saved' : 'confirmed';
+      setReviewNote(result.status !== expected ? '建议已失效，请查看最新列表。'
+        : decision === 'accept' ? '已采纳这条建议。' : '已拒绝这条建议。');
+    } catch (error) {
+      setReviewNote(error instanceof ApiError && error.status === 409
+        ? '建议或来源已变化，请重新核对。' : '暂时无法确认处理结果，请核对最新列表。');
+    } finally {
+      sending.current = false;
+      setBusy(false);
+      proposalChanged.dispatch();
+    }
+  }
 
   async function runMaintenance() {
     if (maintenanceBusy) return;
@@ -332,12 +382,15 @@ export function AiActivityDrawer({
       .join(' · '),
   }));
 
-  const proposalRows: DrawerRowItem[] = (activity?.pendingProposals ?? []).map(item => ({
+  const proposals = activity?.pendingProposals ?? [];
+  const proposalRows: DrawerRowItem[] = proposals.slice(0, visibleCount).map(item => ({
     key: item.id,
     title: cleanTitle(item.title),
     href: resolveProposalHref(item),
     chip: <Chip tone="info">{PROPOSAL_KINDS[item.kind] ?? '待确认'}</Chip>,
     meta: item.summary,
+    extra: (item.kind === 'knowledge_edge' || item.kind === 'question_meta') && item.actions?.accept && item.actions.reject
+      ? <ProposalActions disabled={busy} onDecision={choice => void decide(item, choice)} /> : null,
   }));
 
   const toolRows: DrawerRowItem[] = (activity?.recentTools ?? []).map((item, i) => {
@@ -463,7 +516,13 @@ export function AiActivityDrawer({
             onNavigate={onNavigate}
           />
           <DrawerListSection title="后台学习整理" count={activity.handoffs.length} items={handoffRows} onNavigate={onNavigate} />
+          {reviewNote && <div role="status" className="ai-drawer-meta">{reviewNote}</div>}
           <DrawerListSection title="待确认建议" count={activity.pendingProposals.length} items={proposalRows} onNavigate={onNavigate} />
+          {visibleCount < proposals.length && (
+            <Button variant="text" size="sm" onClick={() => setVisibleCount(count => count + 8)}>
+              查看更多建议（还有 {proposals.length - visibleCount} 项）
+            </Button>
+          )}
           <DrawerListSection title="近期使用工具" count={activity.recentTools.length} items={toolRows} onNavigate={onNavigate} />
           <section className="ai-drawer-section">
             <div className="ai-drawer-section-head">

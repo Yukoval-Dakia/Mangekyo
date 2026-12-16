@@ -1,8 +1,11 @@
 import type { FactId, FactSnapshot, Json, ReadContext, Revision } from '@mangekyo/kernel';
-import { assetType, checkQuestionTeachingSources, checkTextbookBasis, freezeQuestionAssessment, parseTextbookBasis, questionAsset, type AssetReadContext } from './asset-contract.ts';
+import {
+  assetType, checkQuestionTeachingSources, checkTextbookBasis, freezeQuestionAssessment,
+  mergeTextbookBasis, parseTextbookBasis, questionAsset, type AssetBasis, type AssetReadContext,
+} from './asset-contract.ts';
 import { contentStableId, normalizeKnowledgeName } from './knowledge-entity.ts';
-import { fields, hasPurpose, isPlainObject, pageId, parseWireRef, record, revision } from './parse.ts';
-import { parseQuestionMetadata } from './question-authoring.ts';
+import { compact, jsonDeepEqual, fields, hasPurpose, isPlainObject, pageId, parseWireRef, record, revision } from './parse.ts';
+import { parseQuestionMetadata, type parseQuestionMetaProposal } from './question-authoring.ts';
 import { pinQuestionHintSource } from './question-meta-source.ts';
 import { independentQuestionExecutions, type QuestionExecution } from './question-effects.ts';
 import { parseQuestionState } from '../facts/question/state.ts';
@@ -139,6 +142,8 @@ export async function openQuestionMetaDraft(read: AssetReadContext['read'], ques
   return res;
 }
 
+export class QuestionMetaConflict extends Error {}
+
 export function validateQuestionMetaReferences(draft: QuestionMetaDraft) {
   if (!draft.append_metadata) return;
   const { tags, solutions, hint_ladder: ladder } = draft.append_metadata;
@@ -146,7 +151,57 @@ export function validateQuestionMetaReferences(draft: QuestionMetaDraft) {
     if (!source_ref || draft.basis.some(u => u.id === source_ref)) continue;
     const source = parseWireRef(source_ref)?.fact;
     if (!source || !draft.basis.some(u => u.id === source.id && u.rev === source.rev && u.type === source.type)) {
-      throw new Error('请先打开题目元信息引用的来源版本。');
+      throw new QuestionMetaConflict('请先打开题目元信息引用的来源版本。');
     }
   }
+}
+
+/** Resolve the same merge for the read-only review and the command, including legacy key conflicts. */
+export async function previewQuestionMeta(
+  ctx: AssetReadContext, { id, expectedRev, expectedMetaRev, append_metadata, basis }: ReturnType<typeof parseQuestionMetaProposal>,
+) {
+  const target = await ctx.read.fact(id, { mode: 'following' });
+  if (target.ref.rev !== expectedRev) throw new QuestionMetaConflict(`Fact revision conflict: ${id}`);
+  if (target.type !== assetType || !isPlainObject(target.value) || target.value.kind !== 'question') {
+    throw new QuestionMetaConflict('请选择题目资产。');
+  }
+  await checkTextbookBasis(ctx.read, basis);
+  validateQuestionMetaReferences({ id, expectedRev, append_metadata, basis, sticky: true });
+  const { snapshot, draft: previous } = await readQuestionMetaForUpdate(ctx.read, target.ref);
+  const conflict = () => { throw new QuestionMetaConflict(`Fact revision conflict: ${snapshot.ref.id}`); };
+  if (expectedMetaRev !== undefined && snapshot.ref.rev !== expectedMetaRev) conflict();
+  function apply<Entry extends Json>(existing: readonly Entry[], proposed: readonly Entry[], key: (entry: Entry) => string) {
+    const merged = new Map(existing.map(entry => [key(entry), entry]));
+    for (const entry of proposed) {
+      const before = merged.get(key(entry));
+      if (expectedMetaRev === undefined && before !== undefined && !jsonDeepEqual(before, entry)) conflict();
+      merged.set(key(entry), entry);
+    }
+    return [...merged.values()];
+  }
+  const tags = apply(previous.append_metadata?.tags ?? [], append_metadata.tags, questionTagKey);
+  const solutions = apply(previous.append_metadata?.solutions ?? [], append_metadata.solutions, questionSolutionKey);
+  if (tags.length > 16) throw new QuestionMetaConflict('题目术语标签最多保留 16 条。');
+  if (solutions.length > 8) throw new QuestionMetaConflict('题目解法最多保留 8 条。');
+  const proposedLadder = append_metadata.hint_ladder;
+  const previousLadder = previous.sticky ? previous.append_metadata?.hint_ladder : undefined;
+  const pin = async (ladder: NonNullable<typeof proposedLadder>, witnesses: readonly AssetBasis[]) => ({
+    ...ladder, source_ref: await pinQuestionHintSource(ctx, ladder.source_ref, witnesses),
+  });
+  const retained = previousLadder && (!proposedLadder || expectedMetaRev === undefined)
+    ? await pin(previousLadder, previous.basis) : undefined;
+  let ladder = retained;
+  if (proposedLadder) {
+    if (!hasPurpose(target.purpose, 'teaching')) throw new QuestionMetaConflict('题目未授权教学用途。');
+    await checkQuestionTeachingSources(ctx.read, { basis });
+    ladder = await pin(proposedLadder, basis);
+    if (retained && !jsonDeepEqual(retained, ladder)) conflict();
+  }
+  return {
+    target, snapshot, previous,
+    data: {
+      id, expectedRev, basis: mergeTextbookBasis(previous.basis, basis), sticky: true,
+      append_metadata: { tags, solutions, ...compact({ hint_ladder: ladder }) },
+    },
+  };
 }

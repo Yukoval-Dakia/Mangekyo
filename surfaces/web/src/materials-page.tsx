@@ -159,32 +159,33 @@ export function MaterialsPage({
     onCiteToCompanion?.(formatBankCitation(payload));
   }, [onCiteToCompanion]);
   const handleSelectQuestion = (id: string) => onNavigate(`/materials/records/${encodeURIComponent(id)}`);
-  const [search, setSearch] = useState(() => new URLSearchParams(typeof location === 'undefined' ? '' : location.search));
-  const tab = search.get('tab');
-  const expandOriginals = tab === 'originals' || tab === 'intake';
-
-  useEffect(() => {
-    const syncSearch = () => setSearch(new URLSearchParams(window.location.search));
-    window.addEventListener('popstate', syncSearch);
-    return () => window.removeEventListener('popstate', syncSearch);
-  }, []);
+  // 面板切换和同页导航都可能只写 pushState。渲染面板时再取当前查询参数。
+  const query = () => new URLSearchParams(typeof location === 'undefined' ? '' : location.search);
 
   return (
     <MaterialsSurface
       syncUrl historyMode="push" onNavigate={onNavigate} onCaptureMaterial={onCaptureMaterial}
       bankProps={{ onCiteToCompanion: handleBankCite, ...(onPracticeQuestion ? { onPracticeQuestion } : {}), onNavigate }}
-      renderGraph={() => (
-        <KnowledgeGraphView settings={settings} materials={materials} onNavigate={onNavigate} onCaptureMaterial={onCaptureMaterial}
-          onSelectQuestion={handleSelectQuestion} {...(onCiteToCompanion && { onCiteToCompanion: handleGraphCite })}
-          initialMode={(tab ?? search.get('view')) === 'graph' ? 'graph' : 'list'}
-          focusNodeId={search.get('focus') ?? search.get('concept')} />
-      )}
-      renderTextbooks={() => (
-        <TextbooksAndNotesPanel
-          materials={materials} onNavigate={onNavigate} onOpenTextbookAccess={onOpenTextbookAccess}
-          onRefreshMaterials={onRefreshMaterials} expandOriginals={expandOriginals}
-        />
-      )}
+      renderGraph={() => {
+        const search = query();
+        const focus = search.get('focus') ?? search.get('concept');
+        return (
+          <KnowledgeGraphView key={focus} settings={settings} materials={materials} onNavigate={onNavigate}
+            onCaptureMaterial={onCaptureMaterial} onSelectQuestion={handleSelectQuestion}
+            {...(onCiteToCompanion && { onCiteToCompanion: handleGraphCite })}
+            initialMode={(search.get('tab') ?? search.get('view')) === 'graph' ? 'graph' : 'list'}
+            focusNodeId={focus} />
+        );
+      }}
+      renderTextbooks={() => {
+        const tab = query().get('tab');
+        return (
+          <TextbooksAndNotesPanel
+            materials={materials} onNavigate={onNavigate} onOpenTextbookAccess={onOpenTextbookAccess}
+            onRefreshMaterials={onRefreshMaterials} expandOriginals={tab === 'originals' || tab === 'intake'}
+          />
+        );
+      }}
       renderPapers={() => <section className="mv2-stack" aria-label="我的试卷"><PaperList embedded /></section>}
       renderMemorize={() => <VocabLibraryPanel onNavigate={onNavigate} />}
     />
