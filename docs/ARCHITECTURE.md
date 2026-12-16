@@ -486,7 +486,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 - **独立作答证据**　宿主在同一授权快照中按需复核展示与帮助记录。Learner 按提交、修订、题项和概念对齐见证，选题和迁移桥共用事件投影。迁移桥至少需要两条不同、可评分且无反驳的独立证据。教材引子只取作答投影。
   `modules/activity/views/backtrace-evidence.ts` 从获准的原卷、材料和知识边读取跨场依据。自编题以原卷与题项定位。
   `runtime/host/knowledge/graph-mastery-read.ts` 为图谱与「今天」稳态提示共用掌握度读取，沿用独立作答与 cognition@6.1。
-  `runtime/host/research/memory-overview.ts` 复用同一快照的最终题位证据与获准事实，按提交修订、题位和概念计独立样本。成长镜沿用作答时间，申诉改判不追加样本（MAN-508）。
+  `runtime/host/research/memory-overview.ts` 复用同一快照的最终题位证据与获准事实，仅用快照复核整卷材料、题位共享来源及作答附件，按提交修订、题位和概念计独立样本。成长镜沿用作答时间，申诉改判不追加样本（MAN-508）。
   同题已有批改反馈时，`modules/activity/views/{evidence-read,concept-evidence}.ts` 单独保留已核验题面展示、无提示和答案暴露的重做凭据。
   `modules/learner/views/record-flow.ts` 仅用它闭环同题更早的作答错因，保留演变记录，不向认知引擎追加独立样本（MAN-311）。
 - **FIRe 先修线索（MAN-249）**　图谱、学情和母题回执沿用作答事实标识及其真实修订号。学情独立展示 FIRe 徽标，先验仅取 cognition@6.1 的输出。

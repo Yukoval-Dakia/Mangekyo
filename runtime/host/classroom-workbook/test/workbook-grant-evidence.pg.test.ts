@@ -56,7 +56,7 @@ async function fixture(db: Db) {
   const question = { id: 'q1', kind: 'exact', prompt: '解方程 x+4=6', answers: ['2'], selfCheck: false, conceptIds: [conceptId] };
   const savedAt = new Date(Date.parse(now) - 600_000).toISOString();
   const paper = { title: '代数练习', materialId: null, savedAt, questions: [question] };
-  const savePaper = (key: string, target: string, questions: object[], overrides: Partial<Pick<typeof paper, 'title' | 'savedAt'>> = {}) =>
+  const savePaper = (key: string, target: string, questions: object[], overrides: { title?: string; savedAt?: string; materialId?: string } = {}) =>
     send('activity.saveWorkbookPaper', key, { id: target, data: { ...paper, questions, ...overrides } });
   await savePaper('paper', paperId, [question]);
   const submit = (key: string, target = paperId, answer: string | Record<string, string> = '1', submittedAt = now) => {
@@ -128,7 +128,10 @@ studioPgTest('MAN-508 总览按题位合并题库边和直绑概念，只计可�
   const essay = {
     id: 'essay', kind: 'rubric', prompt: '说明理由', rubric: '依据', rubricVersion: workbookRubricVersion, conceptIds,
   };
-  await savePaper('mixed', target, [essay, linked, { ...edge, id: 'edge' }, { ...edge, id: 'unseen' }]);
+  const materialId = id('material');
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, materialId, 'activity.textMaterial', { title: topic, text: essay.prompt }, ['storage'])));
+  await savePaper('mixed', target, [essay, linked, { ...edge, id: 'edge' }, { ...edge, id: 'unseen' }], { materialId });
   await displayPaperItems(workbook, target, 1, ['essay', 'q1', 'edge']);
   const answers = { essay: '两边同减', q1: '2', edge: '1', unseen: '1' };
   await submit('answer', target, answers);
@@ -143,6 +146,8 @@ studioPgTest('MAN-508 总览按题位合并题库边和直绑概念，只计可�
   expect((await profile())?.independentCount).toBe(3);
   await mutateFactAccess(db, id('source'), { purpose: ['teaching'], bumpEpoch: true });
   expect((await profile())?.independentCount).toBe(1);
+  await mutateFactAccess(db, materialId, { purpose: ['teaching'], bumpEpoch: true });
+  expect(await profile()).toMatchObject({ independentCount: 0, evidenceRefs: [] });
 });
 
 studioPgTest('MAN-385 成长镜和跨期回看共同遵守暂缓与恢复', async db => {

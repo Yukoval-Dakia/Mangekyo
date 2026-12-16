@@ -11,7 +11,12 @@ import {
 import type { ConceptEvidenceRow } from '@mangekyo/module-activity/views/concept-evidence';
 import { readThresholdAnthology } from './threshold-anthology.ts';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
-import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
+import { materialType } from '@mangekyo/module-capture/views/intake-document';
+import { readWorkbookQuestionAttachments } from '@mangekyo/module-activity/views/workbook-attachments';
+import { readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
+import {
+  workbookAttempt, workbookAttemptType, WorkbookSourceMismatch, type WorkbookAttempt, type WorkbookQuestion,
+} from '@mangekyo/module-activity/views/workbook-values';
 import {
   hypothesisStatus, managedUnderstanding, recallClaimEvidence, saveBeliefCommand, type memoryReceipt,
 } from '@mangekyo/module-companion/views/belief';
@@ -245,18 +250,54 @@ async function readOverviewForecasts(
   return forecasts;
 }
 
-// 只从已复核的题位取归属和最终判定。原卷快照仅用于核对来源、定位和展示。
-function* independentItems({ attemptEvidence, snapshots, excluded, suppressedItems }: OverviewOptions) {
+// 只用本次已授权的快照，缺少固定版本时不以新版代读，也不逐题补查。
+function overviewItemReader({ snapshots, excluded }: OverviewOptions) {
+  const open = (id: string) => excluded.has(id) ? undefined : snapshots.get(id);
+  const read: Parameters<typeof readFrozenWorkbookBank>[0] = {
+    async fact(id, options) {
+      const fact = open(id);
+      if (!fact || (options.mode === 'pinned' && fact.ref.rev !== options.rev) ||
+          (options.requirePurpose && !purposeAllows(fact.purpose, options.requirePurpose))) {
+        throw new WorkbookSourceMismatch('当前快照无法核验题源。');
+      }
+      return fact;
+    },
+  };
+  return async (attempt: WorkbookAttempt, question: WorkbookQuestion) => {
+    const attachments = attempt.questionAttachments?.[question.id];
+    if (attachments?.length) {
+      const photos = await readWorkbookQuestionAttachments(async id => open(id) ?? null, attempt, question.id);
+      if (photos.length !== attachments.length) return false;
+    }
+    if (question.kind === 'bank' || question.sharedMaterials?.length) {
+      try {
+        await readFrozenWorkbookBank(read, { ...attempt.paper, questions: [question] });
+      } catch (error) {
+        if (error instanceof WorkbookSourceMismatch) return false;
+        throw error;
+      }
+    }
+    return true;
+  };
+}
+
+async function* independentItems(options: OverviewOptions) {
+  const { attemptEvidence, snapshots, excluded, suppressedItems } = options;
+  const readableItem = overviewItemReader(options);
   for (const [id, rows] of Map.groupBy(attemptEvidence, row => row.submission.id)) {
     const fact = snapshots.get(id);
     if (!fact || excluded.has(id)) continue;
     const attempt = trySync(() => workbookAttempt(fact.value));
     if (!attempt || excluded.has(attempt.paperId)) continue;
+    const { materialId } = attempt.paper;
+    if (materialId && (excluded.has(materialId) || snapshots.get(materialId)?.type !== materialType)) continue;
     const questions = new Map(attempt.paper.questions.map(q => [q.id, q]));
+    const readableByItem = new Map<string, boolean>();
     const ref = { id, rev: fact.ref.rev, href: `/papers/${attempt.paperId}` };
     const seen = new Set<string>();
     for (const row of rows) {
       const { submission, itemId, conceptId, outcome, occurredAt } = row;
+      // 后测的 paperId 是发放记录，原卷见证也在 basisRefs 中，二者都受暂缓约束。
       if (row.evidenceKind === 'correction' || submission.rev !== ref.rev || submission.type !== fact.type ||
           !itemId || outcome === 'unknown' || row.basisRefs.some(basis => excluded.has(basis.id)) ||
           row.exposure !== 'independent' || row.helpLevel !== 'independent' || excluded.has(conceptId)) continue;
@@ -267,6 +308,8 @@ function* independentItems({ attemptEvidence, snapshots, excluded, suppressedIte
         if (!source || excluded.has(source.ref.id) || source.ref.rev < row.questionRev ||
             (q.kind === 'bank' && source.accessEpoch !== q.sourceAccessEpoch)) continue;
       }
+      if (!readableByItem.has(itemId)) readableByItem.set(itemId, await readableItem(attempt, q));
+      if (!readableByItem.get(itemId)) continue;
       const key = `${conceptId}:${itemId}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -276,7 +319,7 @@ function* independentItems({ attemptEvidence, snapshots, excluded, suppressedIte
   }
 }
 
-function collectAttemptEvidence(inputs: GlassBoxInputs, overrides: OverviewOptions) {
+async function collectAttemptEvidence(inputs: GlassBoxInputs, overrides: OverviewOptions) {
   const stats = new Map<FactId, {
     count: number; latestAt: number; latestTick: Tick; latestOutcome: 'correct' | 'incorrect' | 'partial';
     refs: { id: string; rev: number; href?: string }[];
@@ -285,7 +328,7 @@ function collectAttemptEvidence(inputs: GlassBoxInputs, overrides: OverviewOptio
   const pastWitnesses: MirrorPastWitness[] = [];
   const presentWitnesses: MirrorPresentWitness[] = [];
 
-  for (const { ref, cid, itemId, occurredAt, outcome, excerpt, recordedTick } of independentItems(overrides)) {
+  for await (const { ref, cid, itemId, occurredAt, outcome, excerpt, recordedTick } of independentItems(overrides)) {
     const submittedMs = Date.parse(occurredAt);
     const workRefId = `${ref.id}:${itemId}`;
     const title = inputs.concepts.get(cid)?.title ?? cid;
@@ -316,7 +359,7 @@ async function readGlassBoxOverview(tx: ReadTransaction, asOf: string, nowMs: nu
   const inputs = await readGlassBoxInputs(tx, asOf, overrides.readStorage);
   const forecasts = await readOverviewForecasts(tx, inputs, overrides);
   const { concepts, prereqEdges, examDate } = inputs;
-  const { stats, fireEvidence, pastWitnesses, presentWitnesses } = collectAttemptEvidence(inputs, overrides);
+  const { stats, fireEvidence, pastWitnesses, presentWitnesses } = await collectAttemptEvidence(inputs, overrides);
   const conceptLabels = Object.fromEntries([...concepts].map(([id, c]) => [id, c.title]));
   const fireSummary = computeFireCredit({ edges: prereqEdges, evidence: fireEvidence, conceptLabels });
   const fireEdges = projectFireFreshnessEdges(fireSummary, prereqEdges);
