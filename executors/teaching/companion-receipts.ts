@@ -555,7 +555,9 @@ function checkPracticeSentence(sentence: string, original: string) {
     // A follow-up outside a quote supplies its own words and punctuation.
     if (corrected && /[。！？!?.]$/u.test(output) && /^(?:可以吗|好吗|行吗|对吗|好不好|行不行)\?$/u.test(text)) continue;
     if (checkPracticeClause(claim, text) || (corrected && additionalPractice.test(text))) {
-      if (!corrected || start || output.endsWith('……')) output += part.slice(0, start) + practiceCorrection(part.slice(start));
+      if (!corrected || start || output.endsWith('……')) {
+        output += part.slice(0, start) + practiceCorrection(maskPracticeLinks(part.slice(start), false));
+      }
       corrected = !part.endsWith('\n');
     } else {
       output += part;
@@ -652,12 +654,56 @@ function maskLanguageExamples(prose: string, streaming: boolean) {
   return quoted.replace(unquotedExample, example => '\0'.repeat(example.length));
 }
 
+// Keep link text visible to the claim check, but hide the destination at
+// its UTF-16 offsets. Word joiners disappear in practiceText and, unlike
+// inline code, never mark the start of an independent assertion.
+function maskPracticeLinks(prose: string, streaming: boolean) {
+  const opaque = (length: number) => '\u2060'.repeat(length);
+  const link = /\[([^[\]\r\n]*)(?:\]\(|\]?$)/gu;
+  let output = '', start = 0;
+  for (let match; (match = link.exec(prose));) {
+    const destination = match[0].endsWith('](');
+    if (!destination && !streaming) break;
+    let depth = 1, end = link.lastIndex;
+    while (depth && end < prose.length && !/[\r\n]/u.test(prose[end]!)) {
+      const char = prose[end++];
+      if (char === '\\' && end < prose.length) end++;
+      else if (char === '(') depth++;
+      else if (char === ')') depth--;
+    }
+    link.lastIndex = end;
+    if (depth && !(streaming && end === prose.length)) continue;
+    // A frame can finish inside the label, before "](" arrives.
+    const label = match[1]!.replace(/[。！？!?.，,；;、*_~]/gu, opaque(1));
+    output += prose.slice(start, match.index) + opaque(1) + label + opaque(end - match.index - label.length - 1);
+    start = end;
+  }
+  // Bare hosts, paths and query strings can contain sentence and clause
+  // separators. Leave trailing prose punctuation outside the address.
+  const address = /(?:https?:\/\/|(?:[a-z0-9-]{1,63}\.)+[a-z0-9-])[a-z0-9._~:/?#@!$&+,;=%-]*/giu;
+  return (output + prose.slice(start)).replace(address, (url: string, index: number) => {
+    if (/^(?:e\.g|i\.e)\.?$/iu.test(url)) return url;
+    let end = url.length;
+    if (!streaming || index + end < prose.length) {
+      while (end && /[.!?,;]/u.test(url[end - 1]!)) end--;
+    }
+    return opaque(end) + url.slice(end);
+  });
+}
+
 // A source offset, not the length of the corrected text. Punctuation inside
 // code cannot finish the surrounding sentence, even across provider frames.
 function completeEnd(message: string) {
   let end = 0;
   const prose = outsideCode(message, part => part, code => '\0'.repeat(code.length));
-  for (const boundary of sentenceEnds(maskLanguageExamples(prose, true))) end = boundary;
+  const text = maskLanguageExamples(maskPracticeLinks(prose, true), true);
+  for (const boundary of sentenceEnds(text)) {
+    // An incomplete host in a Chinese claim may end a frame at "example.".
+    // Keep ordinary English sentences streaming at their final period.
+    if (boundary === text.length && /[a-z-]\.$/iu.test(text)
+      && /\p{Script=Han}|^[a-z0-9-]+\.$/iu.test(text.slice(end).trimStart())) break;
+    end = boundary;
+  }
   return end;
 }
 
@@ -688,7 +734,7 @@ export function checkClassroomPractice(message: string, partial = false): string
   if (partial) message = message.slice(0, completeEnd(message));
   let offset = 0, masked = '';
   function flush() {
-    const prose = maskLanguageExamples(masked, false);
+    const prose = maskLanguageExamples(maskPracticeLinks(masked, false), false);
     masked = '';
     let output = '', start = 0;
     for (const end of [...sentenceEnds(prose), prose.length]) {
