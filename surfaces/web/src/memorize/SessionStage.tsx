@@ -7,7 +7,7 @@ import type { CompressionReceiptView, MemorizeCardKind, MemorizeOutcome, Session
 import { Backtrace } from './Backtrace';
 import { FormulaText } from './FormulaText';
 import {
-  buildCompanionCounterexampleCitation, canRequeue, cardKindMeta, type Cloze, clozeChunks, clozeMatches,
+  buildCompanionCounterexampleCitation, canRequeue, cardKindMeta, type Cloze, clozeChunks, clozeHint, clozeMatches,
   deterministicShuffle, resolvedCardKind, resolveTask,
   safeSourceContextHref, shouldOfferCompanionCounterexample, summarizeSessionProgress,
 } from './session-model';
@@ -191,15 +191,10 @@ function RecognizeChoices({ card, settle, resetKey, onMistake, onAnswered, willR
   );
 }
 
-function ClozeTask({ card, cloze, settle, resetKey, onMistake, onAnswered, willRequeue }: TaskProps & { cloze: Cloze }) {
+function ClozeTask({ card, cloze, settle, onMistake, onAnswered, willRequeue }: TaskProps & { cloze: Cloze }) {
   const [keyboard, setKeyboard] = useState(false);
   const [typed, setTyped] = useState('');
   const [status, setStatus] = useState<'idle' | 'correct' | 'wrong'>('idle');
-  useEffect(() => {
-    setKeyboard(false);
-    setTyped('');
-    setStatus('idle');
-  }, [resetKey]);
   const chunks = useMemo(() => clozeChunks(card, cloze), [card, cloze]);
   const answer = (value: string) => {
     if (status !== 'idle') return;
@@ -218,9 +213,6 @@ function ClozeTask({ card, cloze, settle, resetKey, onMistake, onAnswered, willR
   return (
     <>
       <MaskedSentence segments={cloze.segments} lang={card.lang} filled={status !== 'idle'} />
-      {status !== 'idle' && card.cloze?.hint && (
-        <p className="recite-source">提示：<FormulaText text={card.cloze.hint} /></p>
-      )}
       {status === 'correct' ? (
         <p className="m3-card recite-reveal" role="status">填对了，继续下一题。</p>
       ) : (
@@ -316,7 +308,7 @@ function ShadowTask({ card, cloze, settle, resetKey, onMistake, onAnswered, will
       ) : !cloze ? (
         <RecognizeChoices {...shared} />
       ) : (
-        <ClozeTask {...shared} cloze={cloze} />
+        <ClozeTask key={resetKey} {...shared} cloze={cloze} />
       )}
     </>
   );
@@ -404,7 +396,6 @@ export function SessionStage({
   // 已使用帮助影响计分，展开状态只属于本次正在查看的卡片。
   const hintOpen = hintFor === card;
   const recovered = !answered ? entry?.pending : undefined;
-  const canHint = !answered && !entry?.pending && !hintOpen;
   const task = useMemo(() => card && resolveTask(card), [card]);
   const mode = task?.mode;
   const kind = card ? resolvedCardKind(card) : 'vocab';
@@ -413,16 +404,21 @@ export function SessionStage({
       : mode === 'recognize'
         ? kind !== 'vocab' ? (card.cloze?.hint ?? card.example ?? '')
           : card.lang === 'zh' ? `第一个字是「${card.head[0] ?? ''}」` : `首字母 ${card.head[0] ?? ''} · 共 ${card.head.length} 个字母`
-        : card.gloss;
+        : task?.cloze ? clozeHint(card, task.cloze.target) : card.gloss;
+  const correcting = task?.cloze && entry?.pending?.outcome === 'incorrect';
+  const showHint = hintText && (correcting || (!answered && !entry?.pending));
+  const canHint = showHint && !hintOpen;
+  const openHint = () => {
+    if (canHint && card && session.useHint()) setHintFor(card);
+  };
   usePlainKey(e => {
     if (recovered && !done && (e.key === 'Enter' || e.key === ' ') && e.target === document.body) {
       e.preventDefault();
       settle(recovered.outcome);
     }
-    if (card && hintText && !done && canHint && e.key.toLowerCase() === 'h') {
+    if (!done && canHint && e.key.toLowerCase() === 'h') {
       e.preventDefault();
-      session.useHint();
-      setHintFor(card);
+      openHint();
     }
   });
   const backLabel = fromHref.includes('today') ? '返回今天' : '返回记忆库';
@@ -529,7 +525,7 @@ export function SessionStage({
               </>
             )}
             {task.cloze && mode !== 'shadow' && (
-              <ClozeTask card={card} cloze={task.cloze} settle={settle} resetKey={resetKey} {...taskCallbacks} />
+              <ClozeTask key={resetKey} card={card} cloze={task.cloze} settle={settle} resetKey={resetKey} {...taskCallbacks} />
             )}
             {mode === 'shadow' && <ShadowTask card={card} cloze={task.cloze} settle={settle} resetKey={resetKey} {...taskCallbacks} />}
             {mode === 'transfer' && !!card.backtrace?.length && (
@@ -550,13 +546,16 @@ export function SessionStage({
             </button>
           </div>
         )}
-        {hintText && canHint && (
-          <button type="button" className="text-button recite-hint" onClick={() => { session.useHint(); setHintFor(card); }}>
+        {canHint && (
+          <button
+            type="button" className="text-button recite-hint" onClick={openHint}
+            onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }}
+          >
             看提示
           </button>
         )}
-        {hintOpen && !answered && !recovered && hintText && (
-          <p className="recite-hint-text" role="note">提示：<FormulaText text={hintText} /></p>
+        {hintOpen && showHint && (
+          <p className="recite-hint-text" role="status">提示：<FormulaText text={hintText} /></p>
         )}
         {session.stoppingLine?.stopRecommended && (
           <p role="status" className="recite-hint-text">

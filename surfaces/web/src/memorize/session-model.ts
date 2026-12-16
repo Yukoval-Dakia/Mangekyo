@@ -193,6 +193,19 @@ export function resolveCloze(card: Pick<SessionCard, 'head' | 'cloze' | 'example
   return { target, segments };
 }
 
+// 无独立释义时，导入器可能以完整例句兜底。两种线索都按实际挖空目标核对。
+export function clozeHint(card: Pick<SessionCard, 'cloze' | 'gloss'>, target: string) {
+  const visible = (text: string) => text.normalize('NFKC').replace(/\p{Cf}/gu, '').trim();
+  const answer = visible(target);
+  for (const candidate of [card.cloze?.hint, card.gloss]) {
+    if (!candidate) continue;
+    const clue = visible(candidate);
+    if (!clue || clozeMatches(answer, clue)) continue;
+    if (!sentenceSegments(clue, answer).some(segment => segment.blank)) return candidate;
+  }
+  return '';
+}
+
 export function clozeChunks(card: SessionCard, { target, segments }: Cloze): readonly string[] {
   const pool = [target];
   const visible = segments.filter(s => !s.blank).map(s => s.text).join(' ');

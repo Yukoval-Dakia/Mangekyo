@@ -7,7 +7,7 @@ import { ApiError } from '../api';
 import { latestKey } from '../deletion-watermark';
 import { notifyQueueChanged, readGuardedValue, subscribeQueueChanged, transactStore, withClientLock, writeGuardedValue } from '../offline/client-store';
 import { reportEncounter } from '../offline/encounter-receipts';
-import { clozeChunks, clozeMatches, memorizeSessionSnapshotKey, reconcilePendingTask, resolveTask } from './session-model';
+import { clozeChunks, clozeHint, clozeMatches, memorizeSessionSnapshotKey, reconcilePendingTask, resolveTask } from './session-model';
 import * as api from './api';
 import { MemorizePage } from './MemorizePage';
 
@@ -50,12 +50,26 @@ it('MAN-484 按完整目标遮住每处答案，保留其余原文和实际词�
   expect(reconcilePendingTask({ ...session, cards: [explicit] }).progress.get(card.key)?.pending).toEqual(pending);
 });
 
+it('MAN-486 按实际挖空目标挑选线索，显式提示与释义都不能给出答案', () => {
+  const target = 'take up';
+  const gloss = '吸收';
+  expect(clozeHint({ gloss }, target)).toBe(gloss);
+  for (const hint of [' TAKE-UP! ', 'ＴＡＫＥ UP', 'Plants take  up water.']) {
+    const cloze = { target, hint };
+    expect(clozeHint({ cloze, gloss }, target)).toBe(gloss);
+    expect(clozeHint({ cloze, gloss: hint }, target)).toBeFalsy();
+  }
+  expect(clozeHint({ gloss: '释放能量' }, '能量')).toBeFalsy();
+  expect(clozeHint({ gloss: 'Diffusion' }, 'ion')).toBe('Diffusion');
+});
+
 it('MAN-420 / MAN-422 订正与回队只计首答，限流重放和末卡拒绝按各自请求结算', async ({ onTestFinished }) => {
   vi.stubGlobal('indexedDB', new IDBFactory());
   vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
   onTestFinished(() => { vi.useRealTimers().restoreAllMocks().unstubAllGlobals(); });
   const cards = ['alpha', 'beta'].map((head): api.SessionCard => ({
     head, key: head, gloss: head, example: `pick ${head}`, lang: 'en', origin: 'personal', mode: 'cloze',
+    cloze: { target: head, hint: `clue-${head.length}` },
   }));
   vi.spyOn(api, 'fetchMemorizeSession').mockResolvedValue({
     cards, day: '2026-01-01', source: { kind: 'today', label: 'test' },
@@ -70,12 +84,16 @@ it('MAN-420 / MAN-422 订正与回队只计首答，限流重放和末卡拒绝�
   const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
   const key = memorizeSessionSnapshotKey();
   const ready = () => act(() => withClientLock(key, async () => {}));
+  const hint = () => view.container.querySelector('.recite-hint-text')?.textContent;
   await ready();
+  expect(view.container.innerHTML).not.toContain('clue-5');
   await tick(180);
   await pick('pick');
   const judged = await withClientLock(key, () => readGuardedValue(key));
   await view.rerender(<MemorizePage key="resume" search="" />);
   await ready();
+  await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h' })); });
+  expect(hint()).toContain('clue-5');
   await click('.recite-reveal .text-button');
   for (let i = 0; i < 2; i++) await click('.recite-main > .text-button');
   await pick('alpha');
@@ -87,9 +105,15 @@ it('MAN-420 / MAN-422 订正与回队只计首答，限流重放和末卡拒绝�
   await writeGuardedValue(key, judged);
   await view.rerender(<MemorizePage key="lagging-progress" search="" />);
   await ready();
+  expect(view.container.innerHTML).not.toContain('clue-4');
   await click('.recite-hint');
+  expect(hint()).toContain('clue-4');
+  await view.rerender(<MemorizePage key="hinted" search="" />);
+  await ready();
+  expect(hint()).toBeUndefined();
   await pick('beta');
   await tick(600);
+  expect(hint()).toBeUndefined();
   await pick('alpha');
   await tick(600);
   expect(post.mock.calls.map(([p]) => p.signal)).toMatchObject([

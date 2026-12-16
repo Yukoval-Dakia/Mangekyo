@@ -364,10 +364,14 @@ export function useMemorizeSession(plan: string | undefined, deck: string | unde
   const useHint = useCallback(() => {
     const cur = currentTurn();
     const current = cur?.cards[cur.index];
-    if (!cur || !current || cur.progress.get(current.key)?.pending) return;
+    if (!cur || !current) return false;
+    const prior = cur.progress.get(current.key);
+    // 订正、回队时只查看线索，保留已锁定的首答帮助状态。
+    if (prior?.pending || prior?.requeued) return true;
     const next: DeserializedSession = { ...cur, progress: markHint(cur.progress, current) };
     setState(next);
     saveSnapshot(next);
+    return true;
   }, [currentTurn, saveSnapshot, setState]);
 
   const retryReports = useCallback(async () => {
