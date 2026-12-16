@@ -223,11 +223,10 @@ it('MAN-386 仅充分样本展示可展开分档，影子或失败只回退到�
 it('MAN-537 两类原迹分栏排版，残缺题干不吞掉本人作答，冷却时移除对照', async () => {
   using fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 404 }));
   const text = '只需$5! 计算$ x $ and $y$。$5 和 $10。缺 }$ 后文，求 $v_0=-3$ (a) $x=1$。残片 $x_ fragment, $m=2$于是$n=3$，$x · 我的作答：'
-    + '$\\\\Delta v$。设$ a+b=c $，求$ c $。计算$x_ ij kl, $ and $xy$ 和 $x_ ij $与$ c $，$5! kg $。$x_ ij $和 $$z$$。$x_ ij $与$ c';
+    + '$\\\\Delta v$。设$ a+b=c $，求$ c $。算$x_ ij, $ a=2 $xy$ and $z$。$5!x$ (a) $y$。$x_ ij $与$ c $和 $$z$$。$x_ ij $与$ c';
   const past = { stuckExcerpt: text, href: '/papers/past' };
   const present = { kind: 'independent', excerpt: text, independentStepExcerpt: text, href: '/papers/now' };
-  const playbook = { id: 'pb', strategyId: 'private-strategy' };
-  const entry = { id: 'entry', toneVerified: true, past, present, playbook };
+  const entry = { id: 'entry', toneVerified: true, past, present, playbook: { id: 'pb', strategyId: 'private-strategy' } };
   const thresholdAnthology = { quarters: [{ key: 'q', entries: [entry] }] };
   const data = normalizeOverview({ quietMasteryMirror: { status: 'ready', card: entry }, thresholdAnthology });
   await using view = scoped(await mountComponent(<MemoryOverviewPanel initialOverview={data} initialComparisons={null} />));
@@ -236,12 +235,12 @@ it('MAN-537 两类原迹分栏排版，残缺题干不吞掉本人作答，冷�
   for (const side of sides) {
     const formulas = Array.from(side.querySelectorAll('math annotation'), node => node.textContent?.trim());
     expect(formulas).toEqual(['x', 'y', 'v_0=-3', 'x=1', 'm=2', 'n=3',
-      '\\Delta v', 'a+b=c', 'c', 'x_ ij kl,', 'xy', 'x_ ij', 'c', '5! kg', 'x_ ij', 'z', 'x_ ij']);
+      '\\Delta v', 'a+b=c', 'c', 'x_ ij,', 'xy', 'z', '5!x', 'y', 'x_ ij', 'c', 'z', 'x_ ij']);
     expect(side.querySelector('math msub')).toBeTruthy();
     expect(side.textContent).toContain('$5 和 $10。缺 }$ 后文');
     expect(side.textContent).toContain('残片 $x_ fragment,');
     expect(side.querySelector('a')?.pathname).toMatch(/^\/papers\/(past|now)$/);
-    expect(side.textContent).not.toContain(playbook.strategyId);
+    expect(side.textContent).not.toContain(entry.playbook.strategyId);
   }
   const quietMasteryMirror = { status: 'cooldown', nextEligibleAt: '2027-01-01', remainingDays: 8 };
   const cool = normalizeOverview({ quietMasteryMirror });

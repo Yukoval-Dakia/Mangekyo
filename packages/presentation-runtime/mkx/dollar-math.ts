@@ -1,19 +1,18 @@
 // Shared with Markdown normalization. A single-dollar span stays on one line.
 // Don't pair prices like "$5 和 $10" or "$5, 当前 {v}, $10" or consume a later formula's opener.
-// Only reinterpret a closing dollar as an opener when it starts a distinct expression.
-// A variable, TeX command or operation is stronger evidence than the prose between spans.
-const expressionStart = /[ \t]*(?:\d|[\\({[+-][a-zA-Z0-9]|[a-zA-Z]+[ \t]*[=<>+*/^_(!\\-])/;
-const equation = String.raw`(?:\$\$|\$${expressionStart.source}[^$\n]*\$(?!\d))`;
-const identifier = /\$[ \t]*[a-zA-Z]+[ \t]*/.source;
-// Between single-dollar formulas a plain word can be either an identifier or
-// prose. Follow only consecutive bare words in pairs (identifier, connector)
-// until a distinct expression or a final closed identifier settles the grouping.
-const nextExpression = '(?:' + equation + '|' + identifier + '\\$(?![$\\d]))';
-const finalIdentifier = identifier + '(?!' + nextExpression + ')\\$(?!\\d)';
-const separateMath = '(?:' + identifier + identifier + ')*(?:' + equation + '|' + finalIdentifier + ')';
-const startsMath = new RegExp('^' + nextExpression);
-// A hyphen or slash between words is weak evidence in prose.
-const operation = /^(?:\\[a-zA-Z]+|[a-zA-Z0-9]+\s*(?:[=<>+*^_\\]\s*\S|[-/]\s*\d))/;
+// A closing dollar can look like an opener when the text between formulas is
+// itself math-like. Follow only overlapping inline candidates up to the first
+// prose, line break or display delimiter. Consume a formula and its connector
+// together. Restart only if a final formula remains, never on a connector.
+const inlineBody = /(?:\\.|[^\\$\n])+/.source;
+const start = /\$(?=[ \t]*[^ \t$\n，。；：！？、\u3400-\u9fff])/.source;
+const candidate = start + inlineBody + /(?=\$(?!\$))/.source;
+const chain = '(?:' + candidate + candidate + ')*' + candidate + '(?!' + candidate + ')';
+// A trailing $word may be an unfinished formula. Avoid using it to
+// re-pair complete formulas earlier on the same line.
+const independent = chain + /\$(?!\d|[a-zA-Z\\][^$\n]*(?:\n|$))/.source;
+const separateMath = '(?:\\$\\$|' + independent + ')';
+const restartsMath = new RegExp(independent, 'y');
 const afterExclamation = /!(?:[ \t]+|[ \t]*[A-Za-z\u3400-\u9fff][^$\n]*)/.source;
 const priceTail = [
   /[，、。；：！？）》】」』]/.source,
@@ -27,7 +26,7 @@ const priceTail = [
 const price = new RegExp(/\d+(?:[.,]\d+)*/.source + '(?:' + priceTail + ')');
 export const dollarMathPattern = [
   /\$\$(?:\\.|[^\\$]|\$(?!\$))*\$\$/.source,
-  /\$(?!\$)/.source + '(?!' + price.source + ')' + /(?:\\.|[^\\$\n])+\$(?!\d)/.source,
+  /\$(?!\$)/.source + '(?!' + price.source + ')' + inlineBody + /\$(?!\d)/.source,
 ].join('|');
 
 const closed = new RegExp(dollarMathPattern, 'y');
@@ -88,18 +87,11 @@ export function splitMathExcerpt(text: string) {
     if (!prose && !/^\s+\p{L}+(?:[ \t]+\p{L}+)*[,;:，。；：！？、]\s*$/u.test(tail)) continue;
     const next = scanDollar(text, close);
     if (!next.math) continue;
-    const candidate = text.slice(close + 1, next.end - 1);
-    if (/^[\s\p{Ideographic}\p{P}]*$/u.test(candidate)) continue;
-    // 单词加标点也可能是合法下标。两种读法竞争时，只在错位的一侧能
-    // 恢复连续两式时才重排，不能把两式中间的括注当成第二个公式。
+    const inner = text.slice(close + 1, next.end - 1);
+    if (/^[\s\p{Ideographic}\p{P}]*$/u.test(inner)) continue;
     if (!prose) {
-      if (!startsMath.test(text.slice(close, next.end))) continue;
-      const following = scanDollar(text, next.end - 1);
-      if (following.math && startsMath.test(text.slice(next.end - 1, following.end))) {
-        const second = scanDollar(text, following.end - 1);
-        if (!operation.test(candidate.trim()) || !second.math
-          || !startsMath.test(text.slice(following.end - 1, second.end))) continue;
-      }
+      restartsMath.lastIndex = close;
+      if (!restartsMath.test(text)) continue;
     }
     cuts.push(close);
     cursor = close;
