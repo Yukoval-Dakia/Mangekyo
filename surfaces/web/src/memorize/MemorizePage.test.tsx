@@ -54,12 +54,17 @@ it('MAN-486 按实际挖空目标挑选线索，显式提示与释义都不能�
   const target = 'take up';
   const gloss = '吸收';
   expect(clozeHint({ gloss }, target)).toBe(gloss);
-  for (const hint of [' TAKE-UP! ', 'ＴＡＫＥ UP', 'Plants take  up water.']) {
+  for (const hint of [' TAKE-UP! ', 'ＴＡＫＥ UP', 'Plants take  up water.', 'Use take-up here.', 'Use takeup here.', 'Use take™up here.']) {
     const cloze = { target, hint };
     expect(clozeHint({ cloze, gloss }, target)).toBe(gloss);
     expect(clozeHint({ cloze, gloss: hint }, target)).toBeFalsy();
   }
   expect(clozeHint({ gloss: '释放能量' }, '能量')).toBeFalsy();
+  expect(clozeHint({ gloss: '释放能·量' }, '能量')).toBeFalsy();
+  expect(clozeHint({ gloss: 'Try take up.' }, 'take-up')).toBeFalsy();
+  for (const safe of ['retake-up', 'take-ups', 'take-up2']) {
+    expect(clozeHint({ gloss: safe }, target)).toBe(safe);
+  }
   expect(clozeHint({ gloss: 'Diffusion' }, 'ion')).toBe('Diffusion');
 });
 

@@ -193,6 +193,14 @@ export function resolveCloze(card: Pick<SessionCard, 'head' | 'cloze' | 'example
   return { target, segments };
 }
 
+// 片段外仍守词界，内部允许省略或插入判分忽略的字符。例句挖空仍按原文字面定位。
+function containsAnswer(text: string, target: string) {
+  const answer = normalizeAnswer(target);
+  if (!answer || normalizeAnswer(text) === answer) return true;
+  const pattern = (word: string) => Array.from(word, escapeRe).join(answerSeparator.source + '*');
+  return sentenceSegments(text, answer, pattern).some(segment => segment.blank);
+}
+
 // 无独立释义时，导入器可能以完整例句兜底。两种线索都按实际挖空目标核对。
 export function clozeHint(card: Pick<SessionCard, 'cloze' | 'gloss'>, target: string) {
   const visible = (text: string) => text.normalize('NFKC').replace(/\p{Cf}/gu, '').trim();
@@ -200,8 +208,10 @@ export function clozeHint(card: Pick<SessionCard, 'cloze' | 'gloss'>, target: st
   for (const candidate of [card.cloze?.hint, card.gloss]) {
     if (!candidate) continue;
     const clue = visible(candidate);
-    if (!clue || clozeMatches(answer, clue)) continue;
-    if (!sentenceSegments(clue, answer).some(segment => segment.blank)) return candidate;
+    if (!clue || containsAnswer(clue, answer)) continue;
+    // 兼容归一化可能把符号展开成字母，还要核对可直接提交的原文。
+    if ((candidate !== clue || target !== answer) && containsAnswer(candidate, target)) continue;
+    return candidate;
   }
   return '';
 }
@@ -468,7 +478,8 @@ export function maskRecognitionGloss(card: Pick<SessionCard, 'head' | 'gloss' | 
   return sentenceSegments(card.gloss, head, recognitionTarget).map(s => s.blank ? '____' : s.text).join('');
 }
 
-export const normalizeAnswer = (value: string) => value.trim().toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+const answerSeparator = /[\s\p{P}\p{S}]/gu;
+export const normalizeAnswer = (value: string) => value.trim().toLowerCase().replace(answerSeparator, '');
 export const clozeMatches = (target: string, input: string) => normalizeAnswer(input) === normalizeAnswer(target);
 
 const CARD_KIND_LABEL: Record<MemorizeCardKind, { readonly text: string; readonly tone: 'neutral' | 'amber' | 'accent' }> = {
