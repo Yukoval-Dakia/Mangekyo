@@ -182,7 +182,16 @@ const transfer = new RegExp(
   `[发送推传寄投递](?:给?你|到|至)|推送|发送|派发|送达|分配|收到|${pushExercise.source}|(?<![出开研])发(?=[一两几道]|$|${exerciseQuantity.source}|练习|题|习题|测验|复测|变式)`, 'u',
 );
 const deliveryResult = /你(?:将|会|能)(?:看到|看见|得到|拿到|收到|有)|会有.{0,20}等着你|给你加|陪你练/u;
-const createExercise = /准备|布置|分配|(?<![求算画得写推导列看指留])出(?:[一两几新道个组份套题]|[0-9二三四五六七八九十]{1,3}[道个组份套]|同类|练习|习题|测验|复测|变式)|留作(?:练习|作业)/u;
+// Bind 准备 to its object, including coordinated and fronted exercises.
+// In “准备纸笔来演算这道题” the problem belongs to the purpose clause.
+const prepareExercise = new RegExp(
+  `准备好?了?(?:给你)?[:,]?(?:[^。!,来用]{1,16}[和及与])?(?:(?:${calendarTime.source})的?)?` +
+  `(?:(?:${exerciseQuantity.source}|[这那]道|一?[些批])?(?:[^。!,]{1,16}的|解题|理解)?${directExercise.source}` +
+  `|${exerciseQuantity.source}[^。!,来用帮做你这那供助便]{1,5}(?:练习|测验|训练|复测))` +
+  `|(?:${practiceObject.source})(?:已经?)?准备好了?[。!,;]?$`, 'u',
+);
+const assignExercise = /布置|分配|(?<![求算画得写推导列看指留])出(?:[一两几新道个组份套题]|[0-9二三四五六七八九十]{1,3}[道个组份套]|同类|练习|习题|测验|复测|变式)|留作(?:练习|作业)/u;
+const createExercise = new RegExp(`${prepareExercise.source}|${assignExercise.source}`, 'u');
 const transferTail = /(?:[发送推]给?你|推送|发送|派发|送达|收到|(?<![出开研])发)(?:它|给你们?|哦|吧)?[。!?,]?$/u;
 const issuePractice = new RegExp(
   `${createExercise.source}|${transfer.source}|安排|提供|发放|[发送换](?:[一两几新道个组份套题]|练习|习题|测验|复测|变式)|换参`, 'u',
@@ -364,7 +373,11 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   if (!exercise) return false;
   if (!dated && !/后续的?(?:练习|复测|训练|习题)/u.test(claim)) {
     const immediate = /现在|马上|当场|这就|本轮|当下/u.test(target);
-    const currentExercise = confirmed && /这(?:一?道|个)|以下|如下|请先读题/u.test(target);
+    // A reference to this problem after the prepared object can describe
+    // its purpose, e.g. 准备一道练习题来帮助你理解这道题.
+    const referring = target.search(/这(?:一?道|个)/u);
+    const currentExercise = confirmed && (/以下|如下|请先读题/u.test(target)
+      || (referring >= 0 && !prepareExercise.test(target.slice(0, referring))));
     const newExercise = createExercise.test(target) || /(?:再给你|给你再)(?![保预]?留)/u.test(target) || (bookingAction === '安排' && !confirmed);
     return promised && !immediate && (delivered || (!currentExercise && newExercise));
   }
@@ -417,7 +430,7 @@ function continuesDelivery(left: string, right: string) {
     if (!hasDate(left)) return hasDate(right);
     return /(?:题目?|练习|复测|测验|训练|热身),$/u.test(left) && !guidance.test(left);
   }
-  const action = handoff.test(left) || issuePractice.test(left) || left.endsWith('给你,');
+  const action = handoff.test(left) || issuePractice.test(left) || /(?:给你|准备好?),$/u.test(left);
   return hasDate(left) && action && /^(?:给你|为你)?(?:[一两几]|这|那|新|同类|变式|练习)/u.test(right) && practiceObject.test(right);
 }
 
