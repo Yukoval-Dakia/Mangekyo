@@ -75,7 +75,8 @@ import { applyWidenedBasisEpochs, resolveWithWidenedBasis } from '@mangekyo/modu
 import { independentArithmeticV1, openArithmeticPractice } from '@mangekyo/module-content/views/arithmetic-practice';
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
 import {
-  assetBlockText, assetBodyReference, assetType, isPurposeWidenedContinuation, parseAsset, questionPrompt, type Asset,
+  AssetBasisError, assetBlockText, assetBodyReference, assetType, checkQuestionTeachingSources,
+  isPurposeWidenedContinuation, parseAsset, questionPrompt, type Asset, type QuestionAsset,
 } from '@mangekyo/module-content/views/asset-contract';
 import {
   KnowledgeEdgeBasisError,
@@ -453,9 +454,34 @@ async function graphSource(tx: ReadTransaction, ref: string | SourceRefV1, acces
 
 function graphReads(tx: ReadTransaction, access: SourceAccess, scoped?: ReturnType<typeof snapshotFactReaders>) {
   // 同一快照只复用事实行。重开见证和解析来源仍分别检查接收人。
-  const reader = sourceReader(scoped ?? snapshotFactReaders(tx), access);
+  const facts = scoped ?? snapshotFactReaders(tx);
+  const reader = sourceReader(facts, access);
   const source = (ref: SourceRefV1) => graphSource(tx, ref, access, reader);
-  return { reader, source: scoped ? memoAsync(source) : source };
+  const questionReads = memoAsync(async () => {
+    const held = await listMemoryHolds(tx);
+    return { held, teaching: facts(teachingPurpose, fact => !held.has(fact.ref.id)) };
+  });
+  return { reader, source: scoped ? memoAsync(source) : source, questionReads };
+}
+
+async function verifiedQuestionAnchor(
+  reads: ReturnType<typeof graphReads>, edge: KnowledgeEdge, key: string, asset: QuestionAsset,
+): Promise<SourceAnchorV1> {
+  // 只为与已重开的题目见证完全匹配的端点构造题面锚点，附带依据仍不可当作题面。
+  const endpoints = [edge.from, edge.to].filter(e => knowledgeUseKey(e.sourceUse) === key);
+  if (!endpoints.length || endpoints.some(e => e.kind !== 'question' ||
+      (e.blockId !== undefined && !asset.blocks.some(block => block.id === e.blockId)))) {
+    throw new KnowledgeEdgeBasisError('题目端点或内容块不符。');
+  }
+  const { held, teaching } = await reads.questionReads();
+  if (edge.sourceUses.some(s => held.has(s.id))) throw new KnowledgeEdgeBasisError('关系来源已暂缓。');
+  try {
+    await checkQuestionTeachingSources(teaching, asset);
+  } catch (error) {
+    if (error instanceof AssetBasisError) throw new KnowledgeEdgeBasisError(error.message);
+    throw error;
+  }
+  return { kind: 'question', itemId: 'question' };
 }
 
 async function openTypedFact(reader: SourceReader, input: string | SourceRefV1, expectedType: string) {
@@ -465,7 +491,8 @@ async function openTypedFact(reader: SourceReader, input: string | SourceRefV1, 
 }
 
 export async function readKnowledgeSources(tx: ReadTransaction, edge: KnowledgeEdge, access: SourceAccess, reads = graphReads(tx, access)) {
-  if (edge.scope === boardScope && access.recipient === 'learner') {
+  const boardLink = edge.scope === boardScope && edge.from.kind === 'source' && (edge.to.kind === 'concept' || edge.to.kind === 'chapter');
+  if (boardLink && access.recipient === 'learner') {
     access = { recipient: 'workspace', maySend: () => true };
     reads = graphReads(tx, access);
   }
@@ -481,18 +508,21 @@ export async function readKnowledgeSources(tx: ReadTransaction, edge: KnowledgeE
       external.push(sourceReference(auth, whole));
       continue;
     }
-    const ref = sourceReference(snapshot, whole);
-    const resolved = access.recipient === 'learner' && snapshot.type === assetType && isNamedConcept(parseAssetFact(snapshot))
+    const asset = access.recipient === 'learner' && snapshot.type === assetType ? parseAssetFact(snapshot) : undefined;
+    const key = knowledgeUseKey(use);
+    const anchor = asset?.kind === 'question' ? await verifiedQuestionAnchor(reads, edge, key, asset) : whole;
+    const ref = sourceReference(snapshot, anchor);
+    const resolved = asset && isNamedConcept(asset)
       ? await graphSource(tx, ref, { ...access, rootType: assetType }, reads.reader)
       : await reads.source(ref);
     opened.push(...resolved.opened);
     if (!resolved.source) throw new KnowledgeEdgeBasisError('来源或其依据当前不可用。');
-    sources.set(knowledgeUseKey(use), resolved.source);
+    sources.set(key, resolved.source);
   }
   const endpoint = ({ sourceUse, kind }: KnowledgeEdge['from']) => {
     const source = sources.get(knowledgeUseKey(sourceUse));
     const type = source?.sourceRef.fact.type;
-    const board = edge.scope === boardScope &&
+    const board = boardLink &&
       ((type === intakeFactType && kind === 'source') || (type === textbookPageType && kind === 'chapter'));
     if (!source || (!board && (!isEndpointType(source.sourceRef.fact.type) || source.kind !== kind)))
       throw new KnowledgeEdgeBasisError('概念或题目端点类型不符。');
