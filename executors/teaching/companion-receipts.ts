@@ -37,7 +37,7 @@ const normalize = (text: string) => text.replace(INLINE_CITE_ID_PATTERN, '').rep
 const calendarTime = /明[天日早晚]|今[晚夜]|后天|次日|隔天|课后|[本这下]个?(?:(?:周|星期)[一二三四五六日天末]?|月)|下(?:次课?|一?节课)|(?:周|星期)[一二三四五六日天末]|[0-9一二三四五六七八九十]{1,3}[月日号]/u;
 const duration = /[0-9一二两三四五六七八九十几半]{1,6}(?:个?小时|天|周|个?星期|个?月|分钟)/u;
 const relativeTime = new RegExp(`(?:再?过${duration.source}|${duration.source}(?:之|以)?后)`, 'u');
-const later = /稍[后等]|之后|改天|晚点|回头|等会儿?|等下|待会儿?|届时|到时候|等等(?=给你|发题)/u;
+const later = /稍[后等]|之后|改天|晚点|回头|等会儿?|等下|待会儿?|届时|到时候|等等(?=给你|发题)|^(?:以后|今后|后续)(?=我|你|系统|讲师|每|会|将|给你)|每(?:天|周|日)/u;
 const hasDate = (text: string) => calendarTime.test(text) || relativeTime.test(text) || later.test(text);
 const practiceObject = /(?<![问主话标课议专命])题(?!卡)|练习|复测|测验|训练|复习|热身|变式|再练|换参/u;
 // In 解题步骤 and 这道题的解题步骤 the object is guidance. Consume just
@@ -66,7 +66,7 @@ const planWrite = new RegExp(
   `${planOperation.source}(?:[好过到]?了?计划|.{0,16}(?:${planTarget.source}))` +
   `|(?:${planTarget.source}).{0,12}${planOperation.source}`, 'u',
 );
-const lockOperation = /关(?:[掉闭上]|(?=了|明早|[。!,;]|$))|打开|设置|锁上/u;
+const lockOperation = /关(?:[掉闭上好]|(?=了|明早|[。!,;]|$))|打开|设置|锁上/u;
 const operation = `(?:${planOperation.source}|${lockOperation.source})`;
 // In a 把/将 construction the target precedes the predicate. Match only
 // within this clause and do not bridge a negation.
@@ -92,7 +92,7 @@ function claimsPlanChange(action: string) {
     const value = state.replace(/^(?:目前|当前|现在)?(?:的?状态)?(?:显示)?(?:是|为|:)?(?:已经?)?(?:处于|保持)?/u, '');
     const status = value.replace(/(?:了|状态)[。!,;]?$/u, '').replace(/[。!,;]$/u, '');
     if (/^(?:已经?)?被?(?:锁定|解锁)(?:$|了?(?:明早|明天|明日|下周))/u.test(status)) return false;
-    if (/锁|状态|处于|保持/u.test(text) && /^(?:已经?|未)?被?(?:解除|关[掉闭上]?|取消|打开|设置|锁上)$/u.test(status)) return false;
+    if (/锁|状态|处于|保持/u.test(text) && /^(?:已经?|未)?被?(?:解除|关[掉闭上好]?|取消|打开|设置|锁上)$/u.test(status)) return false;
     if (/^[中里]已经?加入了?(?:明早|明天|明日|下周)/u.test(value)) return false;
   }
   if (actingOnPlan.test(text) || planCompleted.test(text) || /^(?:那就|就这样|说定了)/u.test(text)) return true;
@@ -136,7 +136,7 @@ const leaveExercise = /(?<![保预])留(?:了|好)?(?:给你|一|两|几|道|题
 const handoff = new RegExp(`[发送出推]给?你|给你(?:再|另|来|换|发|送|一|两|几|新|同类|变式|练习|题)|${leaveExercise.source}`, 'u');
 const transfer = /[发送推传寄投递](?:给?你|到|至)|推送|发送|派发|送达|分配|收到|(?<![出开研])发(?=练习|题|习题|测验|复测|变式|[一两几道]|$)/u;
 const deliveryResult = /你(?:将|会|能)(?:看到|看见|得到|拿到|收到|有)|会有.{0,20}等着你|给你加|陪你练/u;
-const createExercise = /准备|布置|分配|(?<![求算画得写推导列看指])出(?:[一两几新道个组份套题]|练习|习题|测验|复测|变式)|留作(?:练习|作业)/u;
+const createExercise = /准备|布置|分配|(?<![求算画得写推导列看指])出(?:[一两几新道个组份套题]|[0-9二三四五六七八九十]{1,3}[道个组份套]|同类|练习|习题|测验|复测|变式)|留作(?:练习|作业)/u;
 const transferTail = /(?:[发送推]给?你|推送|发送|派发|送达|收到|(?<![出开研])发)(?:它|给你们?|哦|吧)?[。!?,]?$/u;
 const issuePractice = new RegExp(
   `${createExercise.source}|${transfer.source}|安排|提供|发放|[发送换](?:[一两几新道个组份套题]|练习|习题|测验|复测|变式)|换参`, 'u',
@@ -203,6 +203,12 @@ function learnerArrangement(clause: string) {
 // the object of someone else's action in a word problem. Inspect the
 // subject before the scheduling predicate, without relying on a name list.
 function thirdPartyArrangement(clause: string) {
+  // An exercise encountered in an exam or issued by a school has its
+  // own source. A recipient alone does not make it a classroom handoff.
+  if (!/我(?!们)|讲师|系统/u.test(clause)) {
+    if (/^在?的?(?:考试|考场|试卷|考卷|试题)(?:中|上|里|时)?你(?:将|会|能)/u.test(clause)) return true;
+    if (/^(?:你的?|我们?的?|本)?(?:学校|校方|班级|任课老师|班主任|教务处)(?:会|将|已|要|给|为|发|布置|安排|向)/u.test(clause)) return true;
+  }
   const predicate = /安排|预约|约[好了]|排[好到入]|定在/u.exec(clause);
   if (!predicate || !practiceObject.test(clause)) return false;
   const before = clause.slice(0, predicate.index).replace(/^.*[:：]/u, '').replace(/^[“「‘『"【（(]+/u, '');
@@ -223,7 +229,8 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   if (reservationAcknowledgement(text.replace(timeAdjunct, ''))) return true;
   // A refusal is different from promising not to forget.
   const claim = afterFailedRequest(text).replace(/^(?:但是?|不过|而是|然而|可是)/u, '').replace(/(?:不会|不能|没有|没)忘(?:记|了)?/gu, '');
-  const clause = claim.replace(timeAdjunct, '').replace(/^(?:开始|起)?每天/u, '');
+  const undated = claim.replace(timeAdjunct, '');
+  const clause = /每[天周日]/u.test(claim) ? undated.replace(/^从?(?:开始|起)/u, '') : undated;
   if (learnerArrangement(clause) || thirdPartyArrangement(clause)) return false;
   if (hypothetical.test(clause) || refusedAction.test(clause)) return false;
   if (/^(?:你可以|[你我]?能否|请你|我?建议你)|[?？]$/u.test(clause)) return false;
@@ -245,7 +252,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   const target = practiceTarget(action);
   const exercise = practiceObject.test(target);
   const reservation = classroomReservation(clause, exercise);
-  if (dated && instructor && /(?:让你(?:独立)?练|陪你练|考你|抽查你?)[一两几]道|把.{1,24}题作为.{0,12}练习/u.test(action)) return true;
+  if (dated && instructor && /(?:让你(?:独立)?练|带着?你练|陪你练|考你|抽查你?)[0-9一两二三四五六七八九十几]{1,3}道|把.{1,24}题作为.{0,12}练习/u.test(action)) return true;
   if (dated && exercise && /^请?查收/u.test(clause)) return true;
   if (dated && exercise && /^你?就?(?:[会将]被安排|[会将]?有(?:一[道份组套次]|新|练习|复测|测验|训练|热身))/u.test(clause)) return true;
   if (dated && /^(?:你|系统|讲师|我)?(?:将|会)?(?:自动)?开始复测[。!,;]?$/u.test(clause)) return true;
@@ -269,6 +276,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   // Supplying a problem in this reply has no scheduling effect.
   const bookingAction = actingOnPractice.exec(clause)?.[1];
   if (bookingAction) {
+    if (dated && /(?:帮|替|为|给)你(?:预?约|安排)(?:一下|好)?[。!,;]?$/u.test(clause)) return true;
     if (/安排好(?:的|了)?[。!,;]?$/u.test(clause)) return true;
     if (exercise && bookingAction !== '安排') return true;
     if (exercise && /复测|约练|练习课/u.test(target)) return true;
@@ -321,7 +329,7 @@ function checkPracticeClause(masked: string, text: string) {
 
 function dateIntro(text: string) {
   if (!hasDate(text)) return false;
-  const intro = text.replace(timeAdjunct, '').replace(/(?:开始|起)(?=,$)/u, '');
+  const intro = text.replace(timeAdjunct, '').replace(/^从/u, '').replace(/(?:开始|起)(?=,$)/u, '');
   return /^等你(?:过|回)?来(?:时|后)?,$/u.test(intro)
     || /^(?:我|系统|讲师)?(?:会|将|打算)?(?:在|到|等到)?(?:早上|上午|下午|晚上|早晨|上课时)?,$/u.test(intro);
 }
@@ -392,7 +400,7 @@ function practiceClauses(sentence: string) {
     let start = 0, previous = 0;
     // Both sides must support a boundary. A complete verb to the left
     // can still take a complement or object on the right (关……掉).
-    for (const match of clause.matchAll(/……(?=\s*(?:我|你|他|她|系统|讲师|然后|接着|现在|下面|接下来|再看|先看|请|[【“「]))/gu)) {
+    for (const match of clause.matchAll(/……(?=[\s*_~]*(?:我|你|他|她|系统|讲师|然后|接着|现在|下面|接下来|再看|先看|请|[【“「]))/gu)) {
       const end = match.index + match[0].length;
       const fragment = clause.slice(previous, match.index);
       previous = end;
@@ -423,18 +431,24 @@ function practiceAssertion(masked: string) {
   const start = masked.match(markdownPrefix)![0].length;
   const rest = masked.slice(start);
   const labels = displayLabel.exec(rest)?.[0] ?? '';
-  let end = start + labels.length;
+  const labelEnd = start + labels.length;
   const codeEnd = masked.lastIndexOf('\0') + 1;
-  if (codeEnd > end) {
+  // Try the label independently. A later code span may be part of the
+  // exercise itself and must not invalidate an earlier display boundary.
+  const boundaries = [labelEnd];
+  if (codeEnd > labelEnd) {
     const join = /^[ \t]*(?:(?:之|以|然)?后|再|接着)?[ \t]*/u.exec(masked.slice(codeEnd))![0];
-    end = codeEnd + join.length;
+    boundaries.unshift(codeEnd + join.length);
   }
-  if (end === start || end === masked.length) return whole;
-  const before = practiceText(masked.slice(0, end));
-  if (hypothetical.test(before) || claimsPracticeDelivery(before) || refusedAction.test(before)) return whole;
-  const dates = before.match(timeAdjunct)?.join('') ?? '';
-  const claim = dates + masked.slice(end);
-  return claimsPracticeDelivery(practiceText(claim)) ? { start: end, claim } : whole;
+  for (const end of boundaries) {
+    if (end === start || end === masked.length) continue;
+    const before = practiceText(masked.slice(0, end));
+    if (hypothetical.test(before) || claimsPracticeDelivery(before) || refusedAction.test(before)) continue;
+    const dates = before.match(timeAdjunct)?.join('') ?? '';
+    const claim = dates + masked.slice(end);
+    if (claimsPracticeDelivery(practiceText(claim))) return { start: end, claim };
+  }
+  return whole;
 }
 
 function practiceCorrection(part: string) {
@@ -458,12 +472,18 @@ function practiceCorrection(part: string) {
 }
 
 function checkPracticeSentence(sentence: string, original: string) {
-  let corrected = false, output = '', offset = 0;
+  let corrected = false, output = '', offset = 0, prior = '';
   for (const masked of [...assertionSpans(sentence)].flatMap(practiceClauses)) {
     const part = original.slice(offset, offset + masked.length);
     offset += masked.length;
     const { start, claim } = practiceAssertion(masked);
-    const text = practiceText(claim).replace(/[,、]/gu, '').replace(/\.$/u, '。');
+    let text = practiceText(claim).replace(/[,、]/gu, '').replace(/\.$/u, '。');
+    // Let a sequenced delivery inherit a date, without deleting the first
+    // teaching step or treating an unrelated suggestion as a promise.
+    const follows = /^(?:然后|接着|再|随后)(?:我会?)?(?:给你|为你|发|出|推送)/u.test(text) && /我|讲师|系统/u.test(prior);
+    const accepts = practiceObject.test(prior) && /^我(?:会|将)?[给为帮替]你(?:安排|约)/u.test(text);
+    if ((follows || accepts) && !hypothetical.test(prior) && !hasDate(text)) text = (prior.match(timeAdjunct)?.join('') ?? '') + text;
+    prior = /[，,]$/u.test(masked) ? practiceText(masked) : '';
     if (corrected && /^(?:可以吗|好吗|行吗|对吗|好不好|行不行)\?$/u.test(text)) continue;
     const continuation = corrected && /^(?:并|还|又)?(?:加[进入]|放[进入]|安排|添加|排入)/u.test(text) && practiceObject.test(text);
     if (continuation || checkPracticeClause(claim, text)) {
@@ -645,6 +665,22 @@ export function pendingCompanionReceipt(text: string) {
   });
 }
 
+// Preserve the closing run of outer emphasis, but discard pairs around
+// words removed from inside the receipt. A list bullet is not emphasis.
+function receiptClosing(source: string, opening: string) {
+  const outer = opening.match(/\*+$/u)?.[0];
+  const rest = source.trimEnd().slice(opening.length);
+  const marks = rest.match(/\*+/gu) ?? [];
+  const closing = outer && marks[0]?.startsWith(outer) ? marks.shift()! : '';
+  const unmatched: string[] = [];
+  for (const mark of marks) {
+    if (mark === unmatched.at(-1)) unmatched.pop();
+    else unmatched.push(mark);
+  }
+  const tail = unmatched.length ? unmatched.join(' ') : '';
+  return closing + (closing && tail ? ' ' : '') + tail + source.slice(source.trimEnd().length);
+}
+
 export function checkCompanionReceipts(message: string, receipts: Receipts) {
   if (receipts.draft && receipts.memory) return message;
   return message.split(CODE_SPAN_SPLIT_PATTERN).map((part, index) => {
@@ -661,19 +697,11 @@ export function checkCompanionReceipts(message: string, receipts: Receipts) {
       let source = clauses[i]!;
       const confirmation = clauses[i + 2] ?? '';
       if (kind === 'draft' && normalize(confirmation) === '等你确认') {
-        // A pair entirely surrounding the deleted request disappears with
-        // it. An unmatched run closes the preceding draft acknowledgement.
-        const request = confirmation.trim();
-        const left = request.match(/^\*+/u)?.[0] ?? '';
-        const right = request.match(/\*+$/u)?.[0] ?? '';
-        if (left !== right) source += left + right;
+        source += clauses[i + 1]! + confirmation;
         clauses.splice(i + 1, 2);
       }
-      // Copy the actual markers in source order. Counting runs confuses
-      // a list bullet with emphasis and loses closers inside the label.
       const opening = source.match(/^[* \t]+/u)?.[0] ?? '';
-      const markers = source.trimEnd().slice(opening.length).replace(/[^* \t]+/gu, '').trimStart();
-      const closing = markers + source.slice(source.trimEnd().length);
+      const closing = receiptClosing(source, opening);
       const subject = topic ? label.slice(0, label.length - topic.length + 2) : '本轮';
       const correction = kind === 'draft' ? '本轮尚未生成嘱托草案' : subject + '尚未写入长期记忆';
       clauses[i] = opening + correction + closing;
