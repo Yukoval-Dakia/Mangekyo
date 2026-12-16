@@ -424,6 +424,8 @@ export function openTextbook(
   },
 ) {
   const hostFor = (learner: LearnerId) => studioHost(db, { learner });
+  const revisionCommandId = (learner: LearnerId, requestId: string) =>
+    commandId(stableId('textbook-command', learner, reviseTextbookCommand, requestId));
   const contentHandler = (learner: LearnerId, tx?: DbTransaction) => hostFor(learner).commandHandler([contentModule], hooks, tx);
   const strategic = openStrategicAlignment(db);
   const assistFn = authoring?.assistBlock ?? assistTextbookBlockWithModel;
@@ -693,6 +695,18 @@ export function openTextbook(
   }
   return {
     get,
+    insertBase: async (input: { learner: LearnerId; id: string; requestId: string; blockId: string; purpose: string }) => {
+      const page = await get(input);
+      if (page.kind !== 'textbook' || !page.blocks.some(block => block.id === input.blockId)) return page.rev;
+      // Recover only the base. revise still checks the full command identity, including the page and body.
+      const key = revisionCommandId(input.learner, input.requestId);
+      const prior = await hostFor(input.learner).snapshot(tx => readRecordedCommand(tx, key));
+      if (prior?.state !== 'done' || prior.type !== reviseTextbookCommand)
+        throw requestError(409, '这一块已在目标教材页中，请刷新查看。');
+      const edit = (prior.input as { input: TextbookRevision }).input;
+      if (edit.id !== page.id) throw requestError(409, '这次请求已用于其他教材页，请刷新后重试。');
+      return edit.expectedRev;
+    },
     minefield: async (input: { learner: unknown; id: unknown; rev?: unknown; purpose?: unknown }) => {
       const { learner, purpose } = scopedRead(input);
       return runRead(learner, async (tx, check) => {
@@ -951,7 +965,7 @@ export function openTextbook(
       const originalEdit = parseInput(() => parseTextbookRevision({
         id: input.id, expectedRev: input.expectedRev, clientEditSeq: input.clientEditSeq, edits: input.edits,
       }));
-      const cmdKey = commandId(stableId('textbook-command', learner, reviseTextbookCommand, requestId));
+      const cmdKey = revisionCommandId(learner, requestId);
       try {
         const outcome = await hostFor(learner).lockedTx(async tx => {
           const { rows: [prior] } = await findTextbookEditReceipt(
