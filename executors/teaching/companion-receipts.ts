@@ -149,19 +149,29 @@ const exerciseList = `(?:一?些|一?批)?${directExercise.source}`;
 // 分配 can refer to a variable, time, or the distributive law. Bind the
 // exercise to the verb in both direct and fronted-object constructions.
 const assignedObject = `(?:[这那][个道组套份]?)?${exerciseList}`;
+// A count may introduce a table or an experiment used to explain a
+// problem. Require the exercise itself as the object of 出 and 布置.
+const assignment = new RegExp(
+  `(?:${assignedObject}|(?:${exerciseQuantity.source}|[道组份套]|一?些)(?:基础|进阶|综合|强化)?${exerciseNoun.source})` +
+  `(?!题|册|本|解)`, 'u',
+);
+const setExercise = new RegExp(
+  `布置(?:好|一下)?了?(?:给你)?(?:[^。!,来用]{1,16}[和及与])?(?:(?:${calendarTime.source})的?)?${assignment.source}` +
+  `|[把将]${assignment.source}布置`, 'u',
+);
 const allocateExercise = new RegExp(
   `分配好?(?:了给你|(?:给你)?了?)${assignedObject}(?!题|册|本|的?(?:时间|分值|步骤|变量))` +
   `|${assignedObject}(?:我们?|讲师|系统)?(?:已经?|会|将)?(?:给你分配好?了?|分配好?了?给你了?|分配好了)[。!,;]?$`, 'u',
 );
 const directHandoff = new RegExp(
-  `^(?:我(?:们)?|系统|讲师)?(?:会|将)?(?:再|就|自动)?(?:给你?)?(?:加|[发送出]|布置|给你?|推送)${exerciseList}`, 'u',
+  `^(?:我(?:们)?|系统|讲师)?(?:会|将)?(?:再|就|自动)?(?:给你?)?(?:(?:加|[发送出]|给你?|推送)${exerciseList}|${setExercise.source})`, 'u',
 );
 const workbookAddition = new RegExp(
   `练习册[中里上]?(?:放[进入]?了|多出了?|加了)道?${exerciseList}|${exerciseList}(?:放|加)[进入到]了(?:你的)?练习册`, 'u',
 );
 const addExercise = new RegExp(`(?:[加放](?:上|了)?|多)${exerciseList}`, 'u');
 const availableExercise = new RegExp(`^你?就?(?:[会将]被安排|[会将]?有${exerciseList})`, 'u');
-const completedDelivery = new RegExp(`(?:发|送|留|加|准备|布置|推送|发送)了(?:给你)?${exerciseList}`, 'u');
+const completedDelivery = new RegExp(`(?:发|送|留|加|准备|推送|发送)了(?:给你)?${exerciseList}`, 'u');
 const bookingStatus = /(?:预约|约练|安排|排期)(?:已经?)?(?:完成|成功|妥当|生效|办好|搞定)|已(?:经)?(?:[替为帮给]你)?安排[。!,;]?$/u;
 const booking = /预约|约[好了]|(?<!安)排(?:[到入进]|好了?[。!,;]?$)|安排[到在]|排期/u;
 
@@ -201,7 +211,7 @@ const leaveExercise = new RegExp(
   `|(?:${practiceObject.source})(?:已经?)?(?:[给为帮替]你)?[保预]?留(?:给你|好了?)`, 'u',
 );
 const handoff = new RegExp(
-  `[发送出推]给?你|(?<!留)给你(?:再(?![保预]?留)|另|来|换|发|送|一|两|几|新|同类|变式|练习|题)|${leaveExercise.source}`, 'u',
+  `[发送出推]给?你|(?<!留)给你(?:再(?![保预]?留|布置)|另|来|换|发|送|一|两|几|新|同类|变式|练习|题)|${leaveExercise.source}`, 'u',
 );
 const transfer = new RegExp(
   `[发送推传寄投递](?:给?你|到|至)|推送|发送|派发|送达|收到|${allocateExercise.source}|${pushExercise.source}|(?<![出开研])发(?=[一两几道]|$|${exerciseQuantity.source}|练习|题|习题|测验|复测|变式)`, 'u',
@@ -216,11 +226,8 @@ const prepareExercise = new RegExp(
   `|${exerciseQuantity.source}[^。!,来用帮做你这那供助便]{1,5}(?:练习|测验|训练|复测))` +
   `|(?:${practiceObject.source})(?:已经?)?准备好了?(?=[。!,;]?$|来|用于|以便|帮助|供你)`, 'u',
 );
-// 出 takes an exercise as its object. A count alone can also introduce a
-// hint, diagram or example used to explain a problem later in the clause.
 const assignExercise = new RegExp(
-  `布置|留作(?:练习|作业)|(?<![求算画得写推导列看指留])出` +
-  `(?:${directExercise.source}|(?:${exerciseQuantity.source}|[道组份套]|一?些)(?:基础|进阶|综合|强化)?${exerciseNoun.source})`, 'u',
+  `${setExercise.source}|留作(?:练习|作业)|(?<![求算画得写推导列看指留])出${assignment.source}`, 'u',
 );
 const createExercise = new RegExp(`${prepareExercise.source}|${assignExercise.source}`, 'u');
 const transferTail = /(?:[发送推]给?你|推送|发送|派发|送达|收到|(?<![出开研])发)(?:它|给你们?|哦|吧)?[。!?,]?$/u;
@@ -402,6 +409,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   }
   const exercise = practiceObject.test(target);
   const completed = instructor && (completedDelivery.test(target)
+    || (/布置好?(?:给你)?了/u.test(target) && setExercise.test(target))
     || (/分配好?(?:给你)?了/u.test(target) && allocateExercise.test(target)));
   const confirmed = completed || /已|成功|好了|加入了|安排了|约了|排期了|预约了|取消了|撤销了|^(?:那就|就这样|说定了)/u.test(action);
   const reservation = classroomReservation(clause, exercise);
@@ -466,8 +474,8 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
     // its purpose, e.g. 准备一道练习题来帮助你理解这道题.
     const referring = target.search(/这(?:一?道|个)/u);
     const currentExercise = confirmed && (/以下|如下|请先读题/u.test(target)
-      || (referring >= 0 && !prepareExercise.test(target.slice(0, referring))));
-    const newExercise = completed || createExercise.test(target) || /(?:再给你|给你再)(?![保预]?留)/u.test(target) || (bookingAction === '安排' && !confirmed);
+      || (referring >= 0 && !createExercise.test(target.slice(0, referring))));
+    const newExercise = completed || createExercise.test(target) || /(?:再给你|给你再)(?![保预]?留|布置)/u.test(target) || (bookingAction === '安排' && !confirmed);
     return promised && !immediate && (delivered || (!currentExercise && newExercise));
   }
   return delivered || handoff.test(target) || issuePractice.test(target) || /把.{1,32}给你|让你做/u.test(target);
