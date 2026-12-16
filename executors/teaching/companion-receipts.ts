@@ -184,7 +184,12 @@ const poseExercise = new RegExp(`(?<![求算画得写推导列看指留])出了?
 const completedDelivery = new RegExp(`(?:发|送|留|加|准备|推送|发送|推|安排)了(?:给你)?${exerciseList}`, 'u');
 const giveExercise = new RegExp(`(?:我们?|讲师|系统)(?:会|将|再|就|还){1,3}给你${assignment.source}`, 'u');
 const immediateDelivery = /现在|马上|当场|这就|本轮|当下/u;
-const sendExercise = new RegExp(`(?:发送?|推送?|送|派发)了?(?:给?你)?${assignment.source}`, 'u');
+// A handoff can include a topic (“一套关于函数的练习题”). Keep the
+// object next to the verb so providing a hint for a problem stays intact.
+const sendExercise = new RegExp(
+  `(?:发送?|推送?|送|派发|提供|发放)了?(?:给?你)?(?:${calendarTime.source}的?)?` +
+  `(?:(?:${exerciseQuantity.source})?(?:关于|有关|针对)[^。!,]{1,24}的)?${assignment.source}`, 'u',
+);
 const bookingStatus = /(?:预约|约练|安排|排期)(?:已经?)?(?:完成|成功|妥当|生效|办好|搞定)|已(?:经)?(?:[替为帮给]你)?安排[。!,;]?$/u;
 const booking = /预约|约[好了]|(?<!安)排(?:[到入进]|好了?[。!,;]?$)|安排[到在]|排期/u;
 
@@ -245,10 +250,10 @@ const assignExercise = new RegExp(
 const createExercise = new RegExp(`${prepareExercise.source}|${assignExercise.source}`, 'u');
 const transferTail = /(?:[发送推]给?你|推送|发送|派发|送达|收到|(?<![出开研])发)(?:它|给你们?|哦|吧)?[。!?,]?$/u;
 const issuePractice = new RegExp(
-  `${createExercise.source}|${transfer.source}|提供|发放|[发送换](?:[一两几新道个组份套题]|练习|习题|测验|复测|变式)|换参`, 'u',
+  `${createExercise.source}|${transfer.source}|${sendExercise.source}|[发送换](?:[一两几新道个组份套题]|练习|习题|测验|复测|变式)|换参`, 'u',
 );
 // When finding the stem or a line break the object may still be ahead.
-const deliveryIntro = new RegExp(`安排|${handoff.source}|${issuePractice.source}`, 'u');
+const deliveryIntro = new RegExp(`安排|提供|发放|${handoff.source}|${issuePractice.source}`, 'u');
 
 // A premise belongs to its own clause. A separate promise after a comma
 // still needs to be checked, even when the question began with 假设.
@@ -415,7 +420,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   let target = practiceTarget(action);
   if (!dated) {
     target = target.replace(/例题(?=来|用于|以便|帮)/gu, '。');
-    if (/准备|出/u.test(target)) target = target.replace(/例题(?=[。!,;]?$)/u, '。');
+    if (/准备|出|提供/u.test(target)) target = target.replace(/例题(?=[。!,;]?$)/u, '。');
   }
   if (target.includes('准备')) {
     // End the noun phrase so the count cannot bind to a later question.
