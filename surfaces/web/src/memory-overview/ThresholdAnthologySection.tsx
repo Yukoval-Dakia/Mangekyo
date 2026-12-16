@@ -1,3 +1,4 @@
+import { dollarMathPattern } from '@mangekyo/presentation-runtime/mkx';
 import { useState } from 'react';
 import { formatLearnerError } from '../api';
 import { MathLabel } from '../math-text';
@@ -15,9 +16,13 @@ const BREAKTHROUGH_LABEL = {
   inhibited_under_load: '高负荷下也稳住了',
 } as const;
 
+// 先隔开两端紧贴内容的完整行内公式，避免前面的残缺定界符吃掉它的开头。
+// 其他片段（含内侧留白的公式、金额和转义）仍由 MathLabel 按原文处理。
+const proseBreak = /[\s，。；：！？、]/.source;
+const inlineEquation = new RegExp(String.raw`(?<=${proseBreak})(?=\$[^\s$])(${dollarMathPattern})(?<!${proseBreak}\$)`);
+
 export function WitnessExcerpt({ text }: { text: string }) {
-  // 题干末尾残留的定界符不能和本人回答中的公式配对。保留分隔文字和两侧原文。
-  const runs = text.split(/(?<=[^\s\\$]\$)(?=\s)|(?= · 我的作答：)/);
+  const runs = text.split(/(?= · 我的作答：)/).flatMap(part => part.split(inlineEquation));
   return <p>{runs.map((part, i) => <MathLabel key={i} text={part} />)}</p>;
 }
 

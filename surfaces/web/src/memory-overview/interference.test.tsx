@@ -222,7 +222,7 @@ it('MAN-386 仅充分样本展示可展开分档，影子或失败只回退到�
 
 it('MAN-537 两类原迹分栏排版，残缺题干不吞掉本人作答，冷却时移除对照', async () => {
   using fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 404 }));
-  const text = '价格 $5 和 $10。缺 }$ 后文 $v_0=-3$。残片 $x · 我的作答：$\\\\Delta v$';
+  const text = '价格 $5 和 $10。缺 }$ 后文 $v_0=-3$。残片 $x_ 后文，$m=2$，$x · 我的作答：$\\\\Delta v$ 和 $ y $。';
   const past = { stuckExcerpt: text, href: '/papers/past' };
   const present = { kind: 'independent', excerpt: text, independentStepExcerpt: text, href: '/papers/now' };
   const playbook = { id: 'pb', strategyId: 'private-strategy' };
@@ -233,10 +233,11 @@ it('MAN-537 两类原迹分栏排版，残缺题干不吞掉本人作答，冷�
   const sides = view.container.querySelectorAll('.mn-mirror-side');
   expect(sides).toHaveLength(4);
   for (const side of sides) {
-    expect(Array.from(side.querySelectorAll('math annotation'), node => node.textContent)).toEqual(['v_0=-3', '\\Delta v']);
+    const formulas = Array.from(side.querySelectorAll('math annotation'), node => node.textContent?.trim());
+    expect(formulas).toEqual(['v_0=-3', 'm=2', '\\Delta v', 'y']);
     expect(side.querySelector('math msub')).toBeTruthy();
     expect(side.textContent).toContain('$5 和 $10。缺 }$ 后文');
-    expect(side.textContent).toContain('$x');
+    expect(side.textContent).toContain('残片 $x_ 后文');
     expect(side.querySelector('a')?.pathname).toMatch(/^\/papers\/(past|now)$/);
     expect(side.textContent).not.toContain(playbook.strategyId);
   }
