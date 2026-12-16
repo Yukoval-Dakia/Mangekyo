@@ -90,6 +90,12 @@ const directOffer = new RegExp(
   `^(?:我(?:们|[跟和]你)?|讲师|老师|系统)?(?:已经?|会|将|要|这就)?(?:[帮替为]你)?(?:给你)?` +
   `(?:${shortBooking.source}|${pushExercise.source}|安排约练)(?:了|哦|吧)?[。!,;]?$`, 'u',
 );
+// Only inherit the speaker for a complete verb and object. In a clause
+// like 安排练习时要注意难度 the exercise is part of an introductory phrase.
+const additionalPractice = new RegExp(
+  `^(?:并|还|又)?(?:加[进入]|放[进入]|安排|添加|排[进入])(?:好|到)?了?(?:你的)?(?:(?:${calendarTime.source})的?)?` +
+  `(?:${directExercise.source}|(?:练习|复习|训练|复测)(?:册|列表|计划|页))了?[。!;]?$`, 'u',
+);
 const actingOnPractice = new RegExp(`(?:${agentPredicate.source}|^(?:会|将)?[帮替为给]你)(安排|预约|约|取消|撤销|预留)`, 'u');
 const planCompleted = new RegExp(
   `(?:已|刚刚|成功|被).{0,16}${operation}|${operation}(?:了|好|过|完成|成功|.{1,16}了[。!,;]?$)`, 'u',
@@ -282,7 +288,8 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
     .replace(/明[天日](?:早上|早晨|上午)(?=的?锁)/gu, '明早');
   const confirmed = /已|成功|好了|加入了|安排了|约了|排期了|预约了|取消了|撤销了|^(?:那就|就这样|说定了)/u.test(action);
   const instructor = /我(?!们)|^系统|讲师|自动|[给为帮发送出推]你/u.test(clause);
-  const implicit = /^(?:安排[到在]|排到|预约|[加排放移][入进到至]|纳入)/u.test(claim);
+  const implicit = /^(?:安排[到在]|排[到至]|预约|[加放移][入进到至]|纳入)/u.test(claim)
+    || (/^排[入进]/u.test(claim) && (dated || additionalPractice.test(claim)));
   const dispatch = /^(?:我|系统|讲师)?(?:会|将|再|要|来|自动|帮你|给你|为你)*(?:发|送|推|出题|派发|安排)/u.test(clause);
 
   // Booking confirmations and plan changes claim a write even when the
@@ -534,8 +541,7 @@ function checkPracticeSentence(sentence: string, original: string) {
     // Drop a redundant confirmation only after a complete replacement.
     // A follow-up outside a quote supplies its own words and punctuation.
     if (corrected && /[。！？!?.]$/u.test(output) && /^(?:可以吗|好吗|行吗|对吗|好不好|行不行)\?$/u.test(text)) continue;
-    const continuation = corrected && /^(?:并|还|又)?(?:加[进入]|放[进入]|安排|添加|排入)/u.test(text) && practiceObject.test(text);
-    if (continuation || checkPracticeClause(claim, text)) {
+    if (checkPracticeClause(claim, text) || (corrected && additionalPractice.test(text))) {
       if (!corrected || start || output.endsWith('……')) output += part.slice(0, start) + practiceCorrection(part.slice(start));
       corrected = !part.endsWith('\n');
     } else {
