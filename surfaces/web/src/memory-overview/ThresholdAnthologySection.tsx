@@ -29,11 +29,15 @@ function excerptRuns(text: string) {
     const close = span.end - 1;
     if (!/[\s，。；：！？、]/.test(text.charAt(close - 1))) continue;
     const orphan = text[at - 1] === '}' && /\s/.test(text.charAt(at + 1));
-    const unfinished = /[_^]\s+\p{L}{2,}/u.test(text.slice(at, close));
-    if ((orphan || unfinished) && scanDollar(text, close).math) {
-      cuts.push(close);
-      cursor = close;
-    }
+    if (!orphan && !/[_^]\s+\p{L}{2,}/u.test(text.slice(at, close))) continue;
+    const alternative = scanDollar(text, close);
+    if (!alternative.math) continue;
+    // 若沿用原配对能读出下一条公式，就保留两组完整定界符。
+    // 错位时下一对可能从句读开始，或只包住了公式间的空白。
+    const next = scanDollar(text, alternative.end - 1);
+    if (next.math && !/^\s*(?:[，。；：！？、]|$)/.test(text.slice(alternative.end, next.end - 1))) continue;
+    cuts.push(close);
+    cursor = close;
   }
   return cuts.map((start, i) => text.slice(start, cuts[i + 1]));
 }
