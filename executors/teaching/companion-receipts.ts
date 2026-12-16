@@ -482,24 +482,30 @@ const practiceText = (part: string) => normalize(part.replace(markdownPrefix, ''
 
 // An exercise stem has its own timeline. Only separate it once the speaker
 // has introduced the exercise, not in “明天我会安排：一道练习题”.
-function checkPracticeClause(masked: string, text: string) {
+function checkPracticeClause(masked: string, text: string, prior: string) {
   const headings = /(?<=题|练习|测验|训练|复测|变式)[*\t ]*(?:[：:\r\n“「]|——|[里中]的?)/gu;
   let start = 0;
+  let presentsExercise = false;
   for (const boundary of masked.matchAll(headings)) {
     const heading = practiceText(masked.slice(start, boundary.index));
     start = boundary.index + boundary[0].length;
     if (handoff.test(heading) || issuePractice.test(heading) || /(?:做|分析|看|解|这道|这类|这|那)题$/u.test(heading)) {
-      const lead = practiceText(masked.slice(0, boundary.index));
+      text = practiceText(masked.slice(0, boundary.index));
       const stem = practiceText(masked.slice(start));
       // The text after the colon can be the actual exercise, or it can
       // specify a later handoff with the subject and object omitted.
       if (claimsPracticeDelivery(stem) || (hasDate(stem) && /^请?查收[。!,;]?$/u.test(stem.replace(timeAdjunct, '')))) return true;
       // A colon can introduce a formula, inline code or a separate line.
-      const presentsExercise = /[：:]/u.test(boundary[0]) || /[\p{L}\p{N}]/u.test(stem);
-      return claimsPracticeDelivery(lead, presentsExercise);
+      presentsExercise = /[：:]/u.test(boundary[0]) || /[\p{L}\p{N}]/u.test(stem);
+      break;
     }
   }
-  return claimsPracticeDelivery(text);
+  // Inherit a delivery date only after isolating the stem. A date inside
+  // the exercise must neither supply nor override the instructor's date.
+  const follows = /^(?:然后|接着|再|随后)(?:我会?)?(?:给你|为你|发|出|推送)/u.test(text) && /我|讲师|系统/u.test(prior);
+  const accepts = practiceObject.test(prior) && /^我(?:会|将)?[给为帮替]你(?:安排|约)/u.test(text);
+  if ((follows || accepts) && !hypothetical.test(prior) && !hasDate(text)) text = (prior.match(timeAdjunct)?.join('') ?? '') + text;
+  return claimsPracticeDelivery(text, presentsExercise);
 }
 
 function dateIntro(text: string) {
@@ -700,16 +706,13 @@ function checkPracticeSentence(sentence: string, original: string) {
     const connector = lessonConnector.exec(text);
     if (connector?.index === 0) text = lessonContinuation(prior, text.slice(connector[0].length)) || text;
     else if (completedLesson.test(prior)) text = lessonContinuation(prior, text) || text;
-    // Let a sequenced delivery inherit a date, without deleting the first
-    // teaching step or treating an unrelated suggestion as a promise.
-    const follows = /^(?:然后|接着|再|随后)(?:我会?)?(?:给你|为你|发|出|推送)/u.test(text) && /我|讲师|系统/u.test(prior);
-    const accepts = practiceObject.test(prior) && /^我(?:会|将)?[给为帮替]你(?:安排|约)/u.test(text);
-    if ((follows || accepts) && !hypothetical.test(prior) && !hasDate(text)) text = (prior.match(timeAdjunct)?.join('') ?? '') + text;
-    prior = /[，,；;]$/u.test(masked) ? practiceText(masked).replace(instructionTopic, '') : '';
     // Drop a redundant confirmation only after a complete replacement.
     // A follow-up outside a quote supplies its own words and punctuation.
-    if (corrected && /[。！？!?.]$/u.test(output) && /^(?:可以吗|好吗|行吗|对吗|好不好|行不行)\?$/u.test(text)) continue;
-    if (checkPracticeClause(claim, text) || (corrected && additionalPractice.test(text))) {
+    if (corrected && /[。！？!?.]$/u.test(output) && /^(?:可以吗|好吗|行吗|对吗|好不好|行不行)\?$/u.test(text)) {
+      prior = '';
+      continue;
+    }
+    if (checkPracticeClause(claim, text, prior) || (corrected && additionalPractice.test(text))) {
       if (!corrected || start || output.endsWith('……')) {
         output += part.slice(0, start) + separator + practiceCorrection(maskPracticeLinks(part.slice(start), false));
       }
@@ -718,6 +721,7 @@ function checkPracticeSentence(sentence: string, original: string) {
       output += part;
       corrected = false;
     }
+    prior = /[，,；;]$/u.test(masked) ? practiceText(masked).replace(instructionTopic, '') : '';
   }
   return output;
 }
