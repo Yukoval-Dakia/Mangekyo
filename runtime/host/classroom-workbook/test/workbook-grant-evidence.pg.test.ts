@@ -42,6 +42,8 @@ async function fixture(db: Db) {
   const host = studioHost(db);
   const workbook = openWorkbook(db, activity);
   const now = new Date().toISOString();
+  // 保持与 UTC 考试日期同日，并给待订正任务留足当天的排程时间。
+  const timeZone = new Date(now).getUTCHours() >= 12 ? 'America/Los_Angeles' : 'Asia/Tokyo';
   await send('activity.saveWorkspaceEntry', 'note', {
     id: id('note'), entry: { kind: 'page', title: '代数笔记', body: topic, tags: [], links: [] }, basis: [],
   }, 'teaching');
@@ -69,7 +71,9 @@ async function fixture(db: Db) {
   };
   const evidence = (purpose = 'storage') => host.snapshot(tx =>
     readConceptAttemptEvidence(tx, host.read(tx, purpose), [], isFactUnavailable));
-  return { activity, content, plan, send, host, workbook, now, question, paper, submit, evidence, createConcept, savePaper, saveExam };
+  return {
+    activity, content, plan, send, host, workbook, now, timeZone, question, paper, submit, evidence, createConcept, savePaper, saveExam,
+  };
 }
 
 async function createPage(send: Awaited<ReturnType<typeof fixture>>['send']) {
@@ -338,7 +342,7 @@ studioPgTest('MAN-360 来源题仅沿本人可读的目标边绑定口诀，重�
 });
 
 studioPgTest('MAN-374 本人订正在试卷授权往返后仍可重开、去重并退出今天，反思不随卷授权', async db => {
-  const { activity, plan, host, workbook, submit, evidence } = await fixture(db);
+  const { activity, plan, host, workbook, submit, evidence, timeZone } = await fixture(db);
   const attempt = id('first');
   await displayPaperItems(workbook, paperId, 1, ['q1']);
   await submit('first');
@@ -349,7 +353,7 @@ studioPgTest('MAN-374 本人订正在试卷授权往返后仍可重开、去重�
   await using server = await startStudioHttp(db, { organizer, workbook });
   const api = studioJsonApi<Awaited<ReturnType<typeof organizer.today>>>(server.origin);
   const pending = async () => {
-    const today = await api('GET', '/api/today?timeZone=UTC');
+    const today = await api('GET', `/api/today?timeZone=${timeZone}`);
     expect(today.status).toBe(200);
     return today.body.items.some(({ candidate }) => candidate.pendingCorrection?.attemptId === attempt);
   };
@@ -415,7 +419,7 @@ function checkPending(db: Db, paper: string, attempt: string) {
 }
 
 studioPgTest('MAN-387 本人订正随授权往返保留，原卷、今天与总览区分待订正题位和独立错答', async db => {
-  const { workbook, activity, plan, target, attempt, note, saved } = await weaknessFixture(db);
+  const { workbook, activity, plan, target, attempt, note, saved, timeZone } = await weaknessFixture(db);
   const organizer = openOrganizer(db, activity, plan);
   await using python = scopedPython();
   const transparency = openTransparency(db, { python, backtrace: () => async () => null });
@@ -428,7 +432,7 @@ studioPgTest('MAN-387 本人订正随授权往返保留，原卷、今天与总�
     expect(sheet).toMatchObject({ status: 200, body: { attempts: [{
       rev, correctedItemIds: ['b1', 'b2'], corrections: { b1: { note }, b2: saved },
     }] } });
-    const day = await today('GET', '/api/today?timeZone=UTC');
+    const day = await today('GET', `/api/today?timeZone=${timeZone}`);
     expect(day.status).toBe(200);
     expect(day.body.items.some(({ candidate }) => candidate.pendingCorrection)).toBe(false);
     const result = await overview('GET', '/api/memory/overview');
@@ -477,7 +481,7 @@ studioPgTest('MAN-510 同卷错因共享评分，题源与接收限制逐项生�
 });
 
 studioPgTest('MAN-387 同概念逐题读取最新订正，未判定的单步修补仍待完成，题源失效即移除引用', async db => {
-  const { activity, plan, workbook, question, savePaper, submit, send, watermark } = await weaknessFixture(db);
+  const { activity, plan, workbook, question, savePaper, submit, send, watermark, timeZone } = await weaknessFixture(db);
   const target = id('mixed'), attempt = id('mixed-attempt');
   const source = await saveSource(send, question.prompt);
   const step = {
@@ -496,7 +500,7 @@ studioPgTest('MAN-387 同概念逐题读取最新订正，未判定的单步修�
   }, watermark);
   expect(repair).toMatchObject({ correctionVerdict: 'pending', independentStrongEvidence: false });
   expect((await workbook.get(target)).attempts[0]).toMatchObject({ correctedItemIds: ['q1'] });
-  const today = await openOrganizer(db, activity, plan).today(new URLSearchParams({ timeZone: 'UTC' }));
+  const today = await openOrganizer(db, activity, plan).today(new URLSearchParams({ timeZone }));
   expect(today.items.map(i => i.candidate.pendingCorrection).filter(Boolean)).toMatchObject([
     { attemptId: attempt, itemIds: ['q2', 'step'], incorrectCount: 1, partialCount: 1 },
   ]);
@@ -673,7 +677,7 @@ studioPgTest('MAN-388 暂缓同卷错题仍保留独立答对项，拒绝仅本�
 });
 
 studioPgTest('MAN-433 中性卷名逐题核对本人拒绝的上游别名和直接学科，解除后仅恢复未订正项', async db => {
-  const { activity, plan, send, workbook, savePaper, question, submit } = await fixture(db);
+  const { activity, plan, send, workbook, savePaper, question, submit, timeZone } = await fixture(db);
   const target = id('weekly'), attempt = id('weekly-attempt'), grade = id('grade');
   const physics = id('motion'), chemistry = id('reaction'), subject = id('subject');
   await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
@@ -691,7 +695,7 @@ studioPgTest('MAN-433 中性卷名逐题核对本人拒绝的上游别名和直�
   const organizer = openOrganizer(db, activity, plan);
   await using server = await startStudioHttp(db, { organizer, workbook });
   const api = studioJsonApi<Awaited<ReturnType<typeof organizer.today>>>(server.origin);
-  const pending = async () => (await api('GET', '/api/today?timeZone=UTC')).body.items
+  const pending = async () => (await api('GET', `/api/today?timeZone=${timeZone}`)).body.items
     .find(i => i.candidate.id === `correction:${target}@1`)?.candidate;
   expect(await pending()).toMatchObject({ minutes: 6, pendingCorrection: { itemIds: ['q1', 'q2'], incorrectCount: 1, partialCount: 1 } });
   await saveTurnDirective(sendAs, id('omit'), '不要推物A', { kind: 'learner_request' });
@@ -829,11 +833,11 @@ studioPgTest('MAN-392 整卡按日、版次与授权核对，选项重试不重�
 });
 
 studioPgTest('MAN-388 同一概念从未测到独立错答，日常与考前的材料、今天、纸卡和串讲一致', async db => {
-  const { activity, plan, saveExam, workbook, now, submit } = await fixture(db);
+  const { activity, plan, saveExam, workbook, now, submit, timeZone } = await fixture(db);
   await using python = scopedPython();
   const organizer = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => now, python);
   const transparency = openTransparency(db, { python, backtrace: () => async () => null });
-  const params = new URLSearchParams({ timeZone: 'UTC', format: 'html' });
+  const params = new URLSearchParams({ timeZone, format: 'html' });
   const compare = async (tested: boolean, exam: boolean) => {
     const graph = await transparency.knowledgeGraph();
     expect(graph.nodes.find(n => n.id === conceptId)?.mastery.independentCount).toBe(tested ? 1 : 0);
