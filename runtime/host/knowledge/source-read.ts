@@ -67,8 +67,8 @@ import {
 } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { verifyWorkspaceEntryBasis } from '@mangekyo/module-activity/views/workspace-values';
 import { captureSourceType, isExternalSourceData, sourceEnvelope } from '@mangekyo/module-capture/views/source';
-import { boardScope } from '../core/capture-receipt.ts';
-import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
+import { boardBasisReader, isBoardCandidate } from './board-basis.ts';
+import { intakeFactType, type IntakeDocument } from '@mangekyo/module-capture/views/intake-document';
 import { permittedMaterialIds } from '../core/learning-materials.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import { applyWidenedBasisEpochs, resolveWithWidenedBasis } from '@mangekyo/module-content/views/textbook-view';
@@ -464,7 +464,18 @@ function graphReads(tx: ReadTransaction, access: SourceAccess, scoped?: ReturnTy
     const held = await listMemoryHolds(tx);
     return { held, teaching: facts(teachingPurpose, fact => !held.has(fact.ref.id)) };
   });
-  return { reader, source: scoped ? memoAsync(source) : source, teachingBasis };
+  const boards = boardBasisReader(tx, facts(teachingPurpose, fact => sourceMaySend(access, fact)));
+  return { reader, source: scoped ? memoAsync(source) : source, teachingBasis, boards, facts };
+}
+
+export async function boardSourceReader(tx: ReadTransaction, edges: readonly KnowledgeEdge[], maySend?: WorkspaceSourceRecipient) {
+  const access = { recipient: 'workspace' as const, maySend: maySend ?? (() => true) };
+  const reads = graphReads(tx, access, snapshotFactReaders(tx));
+  if (edges.length) {
+    const { held } = await reads.teachingBasis();
+    await reads.boards.preload(edges.filter(edge => !hasHeldKnowledgeSource(edge, held)));
+  }
+  return (edge: KnowledgeEdge, pending: boolean) => readKnowledgeSources(tx, edge, access, reads, pending);
 }
 
 async function verifiedQuestionAnchor(
@@ -498,15 +509,22 @@ export async function readPendingKnowledgeSources(tx: ReadTransaction, edge: Kno
   const reads = graphReads(tx, owner);
   // 暂缓不改变来源的修订或授权代次。审批先核对整条边，再分别复验工作区和本人读取。
   if (hasHeldKnowledgeSource(edge, (await reads.teachingBasis()).held)) return undefined;
-  await readKnowledgeSources(tx, edge, { recipient: 'workspace', maySend: () => true });
-  return readKnowledgeSources(tx, edge, owner, reads);
+  // 板书本人读取也需教学授权，复用同一快照下的板书身份核对和教学读取。
+  if (!isBoardCandidate(edge)) await readKnowledgeSources(tx, edge, { recipient: 'workspace', maySend: () => true });
+  return readKnowledgeSources(tx, edge, owner, reads, true);
 }
 
-export async function readKnowledgeSources(tx: ReadTransaction, edge: KnowledgeEdge, access: SourceAccess, reads = graphReads(tx, access)) {
-  const boardLink = edge.scope === boardScope && edge.from.kind === 'source' && (edge.to.kind === 'concept' || edge.to.kind === 'chapter');
-  if (boardLink && access.recipient === 'learner') {
-    access = { recipient: 'workspace', maySend: () => true };
-    reads = graphReads(tx, access);
+export async function readKnowledgeSources(
+  tx: ReadTransaction, edge: KnowledgeEdge, access: SourceAccess, reads = graphReads(tx, access), pending = false,
+) {
+  let boardLink: IntakeDocument | undefined;
+  if (isBoardCandidate(edge)) {
+    if (hasHeldKnowledgeSource(edge, (await reads.teachingBasis()).held)) throw new KnowledgeEdgeBasisError('关系来源已暂缓。');
+    boardLink = await reads.boards.verify(edge, pending);
+    if (access.recipient === 'learner') {
+      access = { ...access, recipient: 'workspace', maySend: () => true };
+      reads = graphReads(tx, access, reads.facts);
+    }
   }
   const sources = new Map<string, ResolvedWorkspaceSource>();
   const [opened, external]: [Parameters<SourceTrack>[], SourceRefV1[]] = [[], []];
@@ -541,7 +559,7 @@ export async function readKnowledgeSources(tx: ReadTransaction, edge: KnowledgeE
     return source;
   };
   const refs = Array.from(sources.values(), s => s.sourceRef);
-  return { from: endpoint(edge.from), to: endpoint(edge.to), sources: [...refs, ...external], opened };
+  return { from: endpoint(edge.from), to: endpoint(edge.to), sources: [...refs, ...external], opened, boardLink };
 }
 
 function edgeProjection(fact: FactSnapshot, edge: KnowledgeEdge, refs: Awaited<ReturnType<typeof readKnowledgeSources>>) {
@@ -639,7 +657,8 @@ export async function readKnowledgeGraph<Result>(
   select: (source: ResolvedWorkspaceSource, fact: FactSnapshot, hop: number) => Result | undefined,
   fits?: (edge: EdgeHit, node: Result) => boolean,
 ) {
-  const { source: concept, opened: rootWitnesses } = await graphSource(tx, query.conceptId, access, graphReads(tx, access).reader);
+  const reads = graphReads(tx, access);
+  const { source: concept, opened: rootWitnesses } = await graphSource(tx, query.conceptId, access, reads.reader);
   const root = rootWitnesses.find(([fact]) => fact.ref.id === query.conceptId)?.[0];
   if (concept?.kind !== 'concept' || !root || !isEndpointType(root.type)) return;
   rootWitnesses.forEach(w => access.track?.(...w));
@@ -652,10 +671,13 @@ export async function readKnowledgeGraph<Result>(
         tx, knowledgeEdgeType, sourcePurpose(access), query.edgeKinds,
         JSON.stringify(endpoints), query.direction, query.conceptsOnly === true,
       );
+      reads.boards.candidates(rows);
       for (const { id } of rows) {
         if (seen.has(id)) continue;
         // Rejected edges do not count toward the traversal limit. Release their endpoints after each edge.
-        const opened = await openKnowledgeEdge(tx, id, access);
+        const opened = await openKnowledgeEdge(tx, id, access, {
+          ...graphReads(tx, access), boards: reads.boards, teachingBasis: reads.teachingBasis,
+        });
         if (opened) yield opened;
       }
     },

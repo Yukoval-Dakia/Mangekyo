@@ -13,7 +13,8 @@ import { enqueueFacultyFactWakes, readFacultyWakeEvent } from '../../research/fa
 import { onLearningChanges } from '../../research/event-hooks.ts';
 import { openResearch } from '../../research/research.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
-import { boardNotes } from '../../knowledge/board-notes.ts';
+import { openRelationReview } from '../../knowledge/organizer-relations.ts';
+import { boardNotes, readBoardLinks } from '../../knowledge/board-notes.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
 import { openTransparency } from '../../research/transparency.ts';
 import { openIqdb } from '../../knowledge/iqdb.ts';
@@ -142,6 +143,38 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     expect(await scan('board-draft', 'IMG_001.jpg', '由动量守恒推导')).toEqual(pending(momentum));
     expect(await scan('board-conflict', '双杆模型与动量守恒', '动量守恒与冲量')).toEqual([]);
     expect(await scan('board-page-hit', '磁场中的安培力', '由动量守恒推导')).toEqual(pending(amperePage.id));
+
+    // MAN-561 · 章节命中时概念仅为附加依据，暂缓不改变任何固定见证。
+    const title = '弹性势能的计算';
+    const target = await seed('board-elastic', title);
+    const page = await textbooks.create({
+      learner: studioLearner, requestId: 'board-page-elastic', clientEditSeq: 0, purpose: 'teaching',
+      page: { title, blocks: [{ id: 'p', parentId: null, body: { kind: 'text', text: title } }] },
+    });
+    const [content, companion] = await loadStudioTestModules('content', 'companion');
+    const review = openRelationReview(db, content);
+    const { send } = studioTestCommands(db, [companion], 'board-hold', 'storage');
+    const create = async (requestId: string) => {
+      const spatialAnchors = [{ summary: title, bbox: [0, 0, 500, 500] }];
+      const receipt = await scanFixture(requestId, { artifactKind: 'board_or_notes', spatialAnchors }, title);
+      const [note] = await db.snapshot({ learner: studioLearner }, tx => boardNotes(tx, receipt.id));
+      expect(note).toMatchObject({ targetId: page.id, anchors: [expect.objectContaining({ summary: title })] });
+      return note!;
+    };
+    const saved = await create('board-confirmed');
+    expect(await review.accept(saved.proposalId)).toMatchObject({ status: 'saved' });
+    const pendingNote = await create('board-pending');
+    expect(await review.proposal(pendingNote.proposalId)).toMatchObject({ status: 'pending' });
+    const crops = () => db.snapshot({ learner: studioLearner }, tx => readBoardLinks(tx, page.id, () => true));
+    expect(await crops()).toHaveLength(1);
+    await send('companion.setMemoryHold', 'hold', { target, held: true });
+    for (const id of [page.id, target, saved.materialId, pendingNote.materialId])
+      expect(await db.snapshot({ learner: studioLearner }, tx => boardNotes(tx, id))).toEqual([]);
+    expect(await crops()).toEqual([]);
+    expect(await review.proposal(saved.proposalId)).not.toHaveProperty('sources');
+    expect(await review.accept(pendingNote.proposalId)).toMatchObject({ status: 'expired' });
+    await send('companion.setMemoryHold', 'resume', { target, held: false });
+    expect(await crops()).toMatchObject([{ view: { proposalId: saved.proposalId } }]);
   });
 
   it('runs explicit PDF vision intake through the same page OCR and draft contracts', async () => {
