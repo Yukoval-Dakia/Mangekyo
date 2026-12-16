@@ -72,7 +72,14 @@ const operation = `(?:${planOperation.source}|${lockOperation.source})`;
 // within this clause and do not bridge a negation.
 const agentPredicate = /(?:我|讲师|系统)(?:现在|正在|正|在|会|将|要|马上|这就|打算)?(?:[帮为替给]你)?(?:[把将][^，,。；;不未没我]{1,24}?)?/u;
 const actingOnPlan = new RegExp(`${agentPredicate.source}${operation}`, 'u');
-const actingOnPractice = new RegExp(`${agentPredicate.source}(安排|预约|约(?=一|个|下|好|练)|取消|撤销|预留)`, 'u');
+// A recipient can stand in for the omitted speaker in “帮你约一下复测”.
+// Keep the predicate separate from its object (a slot, an exercise or
+// an omitted object), so the same action works with either subject.
+const bookingActor = `(?:${agentPredicate.source}|^(?:会|将)?[帮替为给]你)`;
+const exerciseQuantity = /[0-9一两二三四五六七八九十几]{1,3}[次场道个组份套节]/u;
+const shortBooking = new RegExp(`[约排](?=${exerciseQuantity.source}|一下|个|下|好|练|复测|时间)`, 'u');
+const actingOnPractice = new RegExp(`${bookingActor}(安排|预约|${shortBooking.source}|取消|撤销|预留)`, 'u');
+const datedBooking = new RegExp(`^(?:会|将)?(${shortBooking.source})`, 'u');
 const planCompleted = new RegExp(
   `(?:已|刚刚|成功|被).{0,16}${operation}|${operation}(?:了|好|过|完成|成功|.{1,16}了[。!,;]?$)`, 'u',
 );
@@ -134,7 +141,9 @@ const scheduleVerb = /(?:安排|预约|(?:^|[已要会将你我]|已经|复测|�
 const scheduledTime = new RegExp(`${scheduleVerb.source}(?:${calendarTime.source}|${relativeTime.source})`, 'u');
 const leaveExercise = /(?<![保预])留(?:了|好)?(?:给你|一|两|几|道|题|练习)/u;
 const handoff = new RegExp(`[发送出推]给?你|给你(?:再|另|来|换|发|送|一|两|几|新|同类|变式|练习|题)|${leaveExercise.source}`, 'u');
-const transfer = /[发送推传寄投递](?:给?你|到|至)|推送|发送|派发|送达|分配|收到|(?<![出开研])发(?=练习|题|习题|测验|复测|变式|[一两几道]|$)/u;
+const transfer = new RegExp(
+  `[发送推传寄投递](?:给?你|到|至)|推送|发送|派发|送达|分配|收到|(?<![出开研])(?:发(?=[一两几道]|$)|[发推](?=${exerciseQuantity.source}|练习|题|习题|测验|复测|变式))`, 'u',
+);
 const deliveryResult = /你(?:将|会|能)(?:看到|看见|得到|拿到|收到|有)|会有.{0,20}等着你|给你加|陪你练/u;
 const createExercise = /准备|布置|分配|(?<![求算画得写推导列看指])出(?:[一两几新道个组份套题]|[0-9二三四五六七八九十]{1,3}[道个组份套]|同类|练习|习题|测验|复测|变式)|留作(?:练习|作业)/u;
 const transferTail = /(?:[发送推]给?你|推送|发送|派发|送达|收到|(?<![出开研])发)(?:它|给你们?|哦|吧)?[。!?,]?$/u;
@@ -157,7 +166,7 @@ const timeAdjunct = new RegExp(`(?:在|到)?(?:${relativeTime.source}|${calendar
 // exercise (没有提示、不会太难) says nothing about whether it will be sent.
 const negative = /(?:没有|并未|尚未|无法|不能|不会|不曾|没|不支持|不打算|未|不)(?:再|会|能|自动|直接|主动|另行|提前|[给为帮替]你)*/u;
 const refusedAction = new RegExp(
-  `${negative.source}(?:把|将|约|预留|保留|留好|在(?:你的?)?(?:学习)?计划|给你|让你|陪你|考你|抽查|${handoff.source}|${issuePractice.source}|${booking.source}|${planEdit.source})`, 'u',
+  `${negative.source}(?:把|将|约|${shortBooking.source}|预留|保留|留好|在(?:你的?)?(?:学习)?计划|给你|让你|陪你|考你|抽查|${handoff.source}|${issuePractice.source}|${booking.source}|${planEdit.source})`, 'u',
 );
 
 // A booking can be stated with the exercise as subject, without naming
@@ -194,7 +203,7 @@ function learnerArrangement(clause: string) {
   if (/我(?!们)|讲师|系统(?:已|将|会|帮|为|安排)|自动(?:安排|发送|推送)/u.test(clause)) return false;
   // Describing the contents of the learner's schedule is distinct from
   // claiming to have put something into that schedule on their behalf.
-  if (/^在?你(?:自己)?的(?:学习计划|计划|日程|课表)[里中上](?:原来|原本|之前|本来)?已经?安排/u.test(clause)
+  if (/^在?你(?:自己)?的?(?:学习计划|计划|日程|课表)[里中上](?:原来|原本|之前|本来|早)?(?:已经?安排|安排了)/u.test(clause)
     && !/[给为帮替]你|自动/u.test(clause)) return true;
   const actor = /^(?:看来|既然|看起来|原来|听起来)?你(?!的)|(?:由|是)你(?:自己|自行)?/u.exec(clause);
   if (!actor) return false;
@@ -212,7 +221,7 @@ function thirdPartyArrangement(clause: string) {
   if (!/我(?!们|校)|讲师|系统/u.test(clause)) {
     if (/(?:考试|考场|试卷|考卷|试题)(?:中|上|里|时)?你(?:将|会|能)/u.test(clause)) return true;
     const institution = clause.replace(/^(?:[你我]们?的?|本)/u, '');
-    if (/^(?:学校|校方|校|班级|任课老师|班主任|教务处)(?:会|将|已|要|给|为|发|布置|安排|向)/u.test(institution)) return true;
+    if (/^(?:学校|校方|校|班级群?|[\p{L}]{1,6}老师|班主任|教务处)(?:会|将|已|要|给|为|发|布置|安排|向)/u.test(institution)) return true;
   }
   const predicate = /安排|预约|约[好了]|排[好到入]|定在/u.exec(clause);
   if (!predicate || !practiceObject.test(clause)) return false;
@@ -264,7 +273,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   if (/明早的?锁/u.test(action) && lockOperation.test(action)) return claimsPlanChange(action);
   if (/(?:锁定|锁上)了?明早[。!,;]?$/u.test(action)) return claimsPlanChange(action.replace('锁上', '锁定'));
   if (instructor && exercise && dated && /锁定(?!的)/u.test(action) && !planTarget.test(action)) return claimsPlanChange(action);
-  if (dated && /约(?:一[次道场]|个)(?:复测|测验|练习)|(?:复测|测验|约练|练习)(?:移|改|调)到/u.test(action)) return true;
+  if (dated && /(?:复测|测验|约练|练习)(?:移|改|调)到/u.test(action)) return true;
   // A duration within an exercise or a classroom instruction has no
   // delivery actor. A dated assignment or automatic dispatch still does.
   if (!instructor && !confirmed && !transfer.test(action) && !calendarTime.test(action)
@@ -279,10 +288,12 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   if (supplied) return false;
   // An actor can accept or cancel a booking without specifying a date.
   // Supplying a problem in this reply has no scheduling effect.
-  const bookingAction = actingOnPractice.exec(clause)?.[1];
-  const impliedActor = /^(?:会|将)?(?:[帮替为给]你|约练)/u.test(clause);
-  if (dated && (bookingAction || impliedActor) && /(?:[帮替为给]你(?:预?约|安排)(?:一下|好)?|约练)[。!,;]?$/u.test(clause)) return true;
-  if (bookingAction) {
+  const bookingMatch = actingOnPractice.exec(clause) ?? (dated ? datedBooking.exec(clause) : null);
+  const bookingAction = bookingMatch?.[1];
+  if (bookingMatch && bookingAction) {
+    const object = clause.slice(bookingMatch.index + bookingMatch[0].length).replace(/[。!,;]$/u, '');
+    if (promised && /^(?:约|排|预约|安排)$/u.test(bookingAction)
+      && /^(?:一下|好)?(?:一?个?时间段?|时段|练)?$/u.test(object)) return true;
     if (/安排好(?:的|了)?[。!,;]?$/u.test(clause)) return true;
     if (exercise && bookingAction !== '安排') return true;
     if (exercise && /复测|约练|练习课/u.test(target)) return true;
@@ -490,7 +501,9 @@ function checkPracticeSentence(sentence: string, original: string) {
     const accepts = practiceObject.test(prior) && /^我(?:会|将)?[给为帮替]你(?:安排|约)/u.test(text);
     if ((follows || accepts) && !hypothetical.test(prior) && !hasDate(text)) text = (prior.match(timeAdjunct)?.join('') ?? '') + text;
     prior = /[，,]$/u.test(masked) ? practiceText(masked) : '';
-    if (corrected && /^(?:可以吗|好吗|行吗|对吗|好不好|行不行)\?$/u.test(text)) continue;
+    // Drop a redundant confirmation only after a complete replacement.
+    // A follow-up outside a quote supplies its own words and punctuation.
+    if (corrected && /[。！？!?.]$/u.test(output) && /^(?:可以吗|好吗|行吗|对吗|好不好|行不行)\?$/u.test(text)) continue;
     const continuation = corrected && /^(?:并|还|又)?(?:加[进入]|放[进入]|安排|添加|排入)/u.test(text) && practiceObject.test(text);
     if (continuation || checkPracticeClause(claim, text)) {
       if (!corrected || start || output.endsWith('……')) output += part.slice(0, start) + practiceCorrection(part.slice(start));
@@ -568,7 +581,8 @@ function maskLanguageExamples(prose: string, streaming: boolean) {
       const description = (stop < 0 ? context : context.slice(0, stop)).replace(/^[，,\s]*/u, '');
       const after = description.replace(/^(?:这句话|这个句子)/u, '');
       const analysis = /^(?:这句话|这个句子)(?:对吗|正确吗|有什么问题)/u.test(description)
-        || /^(?:的|是什么|属于什么)?(?:时态|句型|语法|句式|主语|谓语|宾语|定语|状语|补语)/u.test(after);
+        || /^(?:的|是什么|是哪种|属于什么)?(?:时态|句型|语法|句式|主语|谓语|宾语|定语|状语|补语)/u.test(after)
+        || /^表达(?:了)?(?:将来|现在|过去)/u.test(after);
       const transform = /[把将]$/u.test(intro) && /^(?:翻译|译|改写|改成|改为|转换|变成|作为|用作)/u.test(after);
       const language = /^(?:请?翻译|(?:怎么|如何)?用[\p{L}]{1,8}(?:说|表达)|[\p{L}]{1,6}[语文](?:怎么|如何)(?:说|表达)|表示|是什么意思|怎么翻译|(?:是|用了?)什么时态|是正确的)/u.test(after);
       const partial = streaming && stop < 0 && context.length < 32;
