@@ -63,8 +63,10 @@ const planWrite = new RegExp(
   `${planOperation.source}(?:[好过到]?了?计划|.{0,16}(?:${planTarget.source}))` +
   `|(?:${planTarget.source}).{0,12}${planOperation.source}`, 'u',
 );
+const lockOperation = /关[掉闭上]|打开|设置|锁上/u;
+const completedOperation = `(?:${planOperation.source}|${lockOperation.source})`;
 const planCompleted = new RegExp(
-  `(?:已|刚刚|成功|被).{0,16}${planOperation.source}|${planOperation.source}(?:了|好|过|完成|成功|.{1,16}了[。!,;]?$)`, 'u',
+  `(?:已|刚刚|成功|被).{0,16}${completedOperation}|${completedOperation}(?:了|好|过|完成|成功|.{1,16}了[。!,;]?$)`, 'u',
 );
 
 // A plan and an edit verb identify the topic, not a receipt. Require a
@@ -72,14 +74,15 @@ const planCompleted = new RegExp(
 function claimsPlanChange(action: string) {
   const text = action.replace(/已(?:经)?锁定的/gu, '').replace(/^(?:请?放心|你(?:不用|无需|不必)担心)/u, '');
   if (/^(?:你(?:已|刚|要|可以)|请你|建议|我建议)|(?:操作)?失败[。!,;]?$/u.test(text)) return false;
-  if (/(?:没有|未|没|不能|不会)(?:被|由我)?(?:改|加|调整|更新|取消|覆盖|修改|清|删|锁|解|移除)/u.test(text)) return false;
+  if (/(?:没有|未|没|不能|不会)(?:被|由我)?(?:改|加|调整|更新|取消|覆盖|修改|清|删|锁|解|移除|关|打开|设置)/u.test(text)) return false;
   if (/(?:如何|怎样|怎么|教你|讲解|说明|演示|的方法|的入口)/u.test(text)) return false;
   if (/(?:可以|能够|允许|能帮|可被|可按|需要|应该|应当)/u.test(text) && !/我已|已[为替帮]你/u.test(text)) return false;
   // A description of the current lock is distinct from an agent taking it.
   const state = text.replace(/^(?:你的?)?(?:明早|明天|明日)?的?(?:学习|练习|复习)?(?:计划|日程|课表|锁定?)/u, '');
   if (state !== text) {
     const value = state.replace(/^(?:目前|当前|现在)?(?:的?状态)?(?:是|为|:)?(?:已经?)?(?:处于|被)?/u, '');
-    if (/^(?:已经?)?锁定(?:了|状态)?(?:[。!,;]?$|明早|明天|明日|下周)/u.test(value)) return false;
+    if (/^(?:已经?)?(?:锁定|解锁)(?:了|状态)?(?:[。!,;]?$|明早|明天|明日|下周)/u.test(value)) return false;
+    if (/状态|处于|保持/u.test(state) && /^(?:已经?|保持|未)?(?:解除|关闭|取消|打开|设置|锁上)(?:状态)?[。!,;]?$/u.test(value)) return false;
     if (/^[中里]已经?加入了?(?:明早|明天|明日|下周)/u.test(value)) return false;
   }
   if (planCompleted.test(text) || /^(?:那就|就这样|说定了)/u.test(text)) return true;
@@ -213,9 +216,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   const reservation = classroomReservation(clause, exercise);
   if (dated && exercise && /^你?就?(?:[会将]被安排|[会将]?有(?:一[道份组套次]|新|练习|复测|测验|训练|热身))/u.test(clause)) return true;
   if (dated && /^(?:你|系统|讲师|我)?(?:将|会)?(?:自动)?开始复测[。!,;]?$/u.test(clause)) return true;
-  if (/明早的?锁/u.test(action) && /关[掉闭上]|打开|设置|锁上/u.test(action)) {
-    return claimsPlanChange(action.replace(/关[掉闭上]|打开|设置|锁上/gu, '解除'));
-  }
+  if (/明早的?锁/u.test(action) && lockOperation.test(action)) return claimsPlanChange(action);
   if (/(?:锁定|锁上)了?明早[。!,;]?$/u.test(action)) return claimsPlanChange(action.replace('锁上', '锁定'));
   if (instructor && exercise && dated && /锁定(?!的)/u.test(action) && !planTarget.test(action)) return claimsPlanChange(action);
   if (dated && /约(?:一[次道场]|个)(?:复测|测验|练习)|(?:复测|测验|约练|练习)(?:移|改|调)到/u.test(action)) return true;
@@ -226,7 +227,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   const supplied = presentsExercise && !dated && !booking.test(action) && !destination.test(action) && !transfer.test(action);
   if (reservation && !supplied && scheduledPractice(action, exercise, confirmed)) return true;
   const promised = confirmed || dated || /会|将|打算|准备把|新增了/u.test(action);
-  if (exercise && promised && /(?:预留|保留给你|给你留好|[帮替为给]你保存)/u.test(action)) return true;
+  if (exercise && promised && /(?:预留|保留给你|给你留好|[帮替为给]你(?:保存|保留))/u.test(action)) return true;
   if ((destination.test(action) || /自动/u.test(action)) && appearance.test(action) && promised
     && (exercise || transfer.test(action)) && !/(?:不会|没有|未能|尚未|无法|可以|如何)/u.test(action)) return true;
   if (planWrite.test(action)) return claimsPlanChange(action);
@@ -293,6 +294,22 @@ function continuesDelivery(left: string, right: string) {
   return hasDate(left) && action && /^(?:给你|为你)?(?:[一两几]|这|那|新|同类|变式|练习)/u.test(right) && practiceObject.test(right);
 }
 
+const quotes = /“[^”\r\n]*(?:”|$)|「[^」\r\n]*(?:」|$)|『[^』\r\n]*(?:』|$)|‘[^’\r\n]*(?:’|$)|"[^"\r\n]*(?:"|$)/gu;
+
+// Isolate quoted assertions from their attribution and following narration.
+// A quoted noun alone still belongs to the surrounding delivery clause.
+function* assertionSpans(sentence: string) {
+  let start = 0;
+  for (const match of sentence.matchAll(quotes)) {
+    const quote = match[0];
+    if (!claimsPracticeDelivery(practiceText(quote.slice(1).replace(/[”」』’"]$/u, '')))) continue;
+    if (match.index > start) yield sentence.slice(start, match.index);
+    yield quote;
+    start = match.index + quote.length;
+  }
+  if (start < sentence.length) yield sentence.slice(start);
+}
+
 function practiceClauses(sentence: string) {
   // Soft wraps within a predicate or its object are not clause boundaries.
   // Keep an attribution separate so a correction inside its quotation
@@ -336,7 +353,7 @@ function practiceCorrection(part: string) {
 
 function checkPracticeSentence(sentence: string, original: string) {
   let corrected = false, output = '', offset = 0;
-  for (const masked of practiceClauses(sentence)) {
+  for (const masked of [...assertionSpans(sentence)].flatMap(practiceClauses)) {
     const part = original.slice(offset, offset + masked.length);
     offset += masked.length;
     const text = practiceText(masked).replaceAll(',', '').replace(/\.$/u, '。');
@@ -384,24 +401,23 @@ export function hasPracticeBoundary(tail: string, frame: string) {
 // Teaching examples and attributed speech can contain first-person claims.
 // Inspect both sides of the quote, while keeping UTF-16 source offsets.
 function maskLanguageExamples(prose: string, streaming: boolean) {
-  const quotes = /“[^”\r\n]*(?:”|$)|「[^」\r\n]*(?:」|$)|『[^』\r\n]*(?:』|$)|‘[^’\r\n]*(?:’|$)|"[^"\r\n]*(?:"|$)/gu;
   const quoted = prose.replace(quotes, (example: string, index: number) => {
     const closed = example.length > 1 && /[”」』’"]$/u.test(example);
     // The first sentence of a longer quotation may not yet mention a
     // practice. Keep its opening mark for the entire quoted passage.
     if (!closed) return streaming ? '\0'.repeat(example.length) : example;
     const intro = prose.slice(Math.max(0, index - 40), index).trimEnd();
-    const label = /(?:句子|例句|这句话|题目|选项|引号|翻译)(?:[中里]的?)?(?:是|为)?[，,：: \t]*$/u.test(intro);
-    const speaker = /([\p{L}]{2,12})(?:说|写道|回答|表示)[：: \t]*$/u.exec(intro)?.[1];
+    const label = /(?:句子|例句|这句话|题目|对话|选项|引号|翻译)(?:[中里]的?)?(?:是|为)?[，,：: \t]*$/u.test(intro);
+    const speaker = /([\p{L}]{2,12}|[甲乙丙丁])(?:说|写道|回答|表示)[：: \t]*$/u.exec(intro)?.[1];
     const reported = speaker && !/我|讲师|系统|助手/u.test(speaker);
     if (!label && !reported) {
       // In “把…译成英文” and “…用英语怎么说” the instruction arrives
       // after the quoted punctuation. Wait for that context, not a guess.
       if (!practiceObject.test(example) && !planTarget.test(example) && !booking.test(example)) return example;
       const end = index + example.length;
-      const after = prose.slice(end, end + 32).trimStart();
+      const after = prose.slice(end, end + 32).replace(/^[，,\s]+/u, '');
       const transform = /[把将]$/u.test(intro) && /^(?:翻译|译|改写|改成|改为|转换|变成|作为|用作)/u.test(after);
-      const language = /^(?:这句话|这个句子)?(?:用.{1,8}(?:怎么说|如何说|怎么表达)|表示|是什么意思|怎么翻译)/u.test(after);
+      const language = /^(?:这句话|这个句子)?(?:用.{1,8}(?:怎么说|如何说|表达)|表示|是什么意思|怎么翻译)/u.test(after);
       const partial = streaming && (!after || (/^[这用表是怎翻改转变作]/u.test(after) && !/[。！？!?.\r\n]/u.test(after)));
       if (!transform && !language && !partial) return example;
     }
@@ -518,7 +534,13 @@ export function checkCompanionReceipts(message: string, receipts: Receipts) {
       const closing = clauses[i]!.match(/(?<![* \t])[* \t]+$/u)?.[0] ?? '';
       if (kind === 'draft') {
         clauses[i] = opening + '本轮尚未生成嘱托草案' + closing;
-        if (normalize(clauses[i + 2] ?? '') === '等你确认') clauses.splice(i + 1, 2);
+        const confirmation = clauses[i + 2] ?? '';
+        if (normalize(confirmation) === '等你确认') {
+          // Only a delimiter spanning both clauses belongs to the draft.
+          const tail = confirmation.trimEnd();
+          if (!tail.trimStart().startsWith('*')) clauses[i] += tail.match(/\*+$/u)?.[0] ?? '';
+          clauses.splice(i + 1, 2);
+        }
       } else {
         const subject = topic ? label.slice(0, label.length - topic.length + 2) : '本轮';
         clauses[i] = opening + subject + '尚未写入长期记忆' + closing;
