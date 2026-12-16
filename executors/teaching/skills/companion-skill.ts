@@ -392,8 +392,8 @@ export async function runCompanionTurn(
     planCompanionTurn(question, publicHistory, material, dependencies, prepare, preference);
   // Never publish an unverified acknowledgement before the write receipt arrives.
   let pending = '', released = 0, classroomPrefix = '';
-  let received = 0, scanCredit = 8192, codeCredit = 0;
-  let codeChanged = false, holdSuffix = false;
+  let received = 0, scanCredit = 8192, codeCredit = 0, quoteCredit = 0;
+  let codeChanged = false, quoteChanged = false, boundaryPending = false, holdSuffix = false;
   const result = await runCompanionAgent(turnMsgs, {
     ...dependencies, useMkx, stopQuestions, craft, discoverTools: true,
     learnerMessages: [...publicHistory.filter(m => m.role === 'user').map(m => m.content), question],
@@ -411,17 +411,25 @@ export async function runCompanionTurn(
         }
         pending += released || pending ? delta : delta.trimStart();
         // Charge every full scan against new input, including failed scans
-        // inside quotes and code. No delimiter can reset the budget. Reserve
-        // one pass for a closing code marker even after dense punctuation.
-        scanCredit += delta.length * 16;
+        // inside quotes and code. Remember a deferred boundary so that
+        // replenishing the budget doesn't require another punctuation mark.
+        scanCredit += delta.length * 13;
         codeCredit += delta.length;
+        quoteCredit += delta.length * 3;
         codeChanged ||= /[`~\r\n]/u.test(delta);
-        const reserve = pending.length > scanCredit;
-        if (reserve && (!codeChanged || pending.length > codeCredit)) return;
-        if (!hasPracticeBoundary(pending, delta)) return;
-        if (reserve) codeCredit -= pending.length;
-        else scanCredit -= pending.length;
-        codeChanged = false;
+        quoteChanged ||= /[”」』’"]/u.test(delta);
+        const candidate = hasPracticeBoundary(pending, delta);
+        boundaryPending ||= candidate;
+        if (!boundaryPending) return;
+        // A quote inside code cannot spend the pass reserved for the
+        // first new sentence boundary after the code closes.
+        if (pending.length <= scanCredit) scanCredit -= pending.length;
+        else if (candidate && codeChanged && pending.length <= codeCredit) codeCredit -= pending.length;
+        else if (candidate && quoteChanged && pending.length <= quoteCredit) quoteCredit -= pending.length;
+        else return;
+        boundaryPending = false;
+        if (candidate) codeChanged = false;
+        quoteChanged = /[”」』’"]$/u.test(delta);
         const batch = takePracticeSentences(pending, released > 0);
         if (!batch) return;
         // Diagram validation and the per-reply limit can shorten a fence.

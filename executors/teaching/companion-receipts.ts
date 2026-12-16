@@ -192,6 +192,10 @@ const learnerOperation = new RegExp(
 );
 function learnerArrangement(clause: string) {
   if (/我(?!们)|讲师|系统(?:已|将|会|帮|为|安排)|自动(?:安排|发送|推送)/u.test(clause)) return false;
+  // Describing the contents of the learner's schedule is distinct from
+  // claiming to have put something into that schedule on their behalf.
+  if (/^在?你(?:自己)?的(?:学习计划|计划|日程|课表)[里中上](?:原来|原本|之前|本来)?已经?安排/u.test(clause)
+    && !/[给为帮替]你|自动/u.test(clause)) return true;
   const actor = /^(?:看来|既然|看起来|原来|听起来)?你(?!的)|(?:由|是)你(?:自己|自行)?/u.exec(clause);
   if (!actor) return false;
   const predicate = clause.slice(actor.index + actor[0].length)
@@ -205,9 +209,10 @@ function learnerArrangement(clause: string) {
 function thirdPartyArrangement(clause: string) {
   // An exercise encountered in an exam or issued by a school has its
   // own source. A recipient alone does not make it a classroom handoff.
-  if (!/我(?!们)|讲师|系统/u.test(clause)) {
-    if (/^在?的?(?:考试|考场|试卷|考卷|试题)(?:中|上|里|时)?你(?:将|会|能)/u.test(clause)) return true;
-    if (/^(?:你的?|我们?的?|本)?(?:学校|校方|班级|任课老师|班主任|教务处)(?:会|将|已|要|给|为|发|布置|安排|向)/u.test(clause)) return true;
+  if (!/我(?!们|校)|讲师|系统/u.test(clause)) {
+    if (/(?:考试|考场|试卷|考卷|试题)(?:中|上|里|时)?你(?:将|会|能)/u.test(clause)) return true;
+    const institution = clause.replace(/^(?:[你我]们?的?|本)/u, '');
+    if (/^(?:学校|校方|校|班级|任课老师|班主任|教务处)(?:会|将|已|要|给|为|发|布置|安排|向)/u.test(institution)) return true;
   }
   const predicate = /安排|预约|约[好了]|排[好到入]|定在/u.exec(clause);
   if (!predicate || !practiceObject.test(clause)) return false;
@@ -275,8 +280,9 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   // An actor can accept or cancel a booking without specifying a date.
   // Supplying a problem in this reply has no scheduling effect.
   const bookingAction = actingOnPractice.exec(clause)?.[1];
+  const impliedActor = /^(?:会|将)?(?:[帮替为给]你|约练)/u.test(clause);
+  if (dated && (bookingAction || impliedActor) && /(?:[帮替为给]你(?:预?约|安排)(?:一下|好)?|约练)[。!,;]?$/u.test(clause)) return true;
   if (bookingAction) {
-    if (dated && /(?:帮|替|为|给)你(?:预?约|安排)(?:一下|好)?[。!,;]?$/u.test(clause)) return true;
     if (/安排好(?:的|了)?[。!,;]?$/u.test(clause)) return true;
     if (exercise && bookingAction !== '安排') return true;
     if (exercise && /复测|约练|练习课/u.test(target)) return true;
@@ -549,7 +555,7 @@ function maskLanguageExamples(prose: string, streaming: boolean) {
     // practice. Keep its opening mark for the entire quoted passage.
     if (!closed) return streaming ? '\0'.repeat(example.length) : example;
     const intro = prose.slice(Math.max(0, index - 40), index).replace(/[*_~]/gu, '').trimEnd();
-    const label = /(?:句子|例句|这句话|题目|题干|对话|选项|引号|翻译|用[\p{L}]{1,8}表达)(?:[中里]的?)?(?:是|为)?[，,：: \t]*$/u.test(intro);
+    const label = /(?:句子|例句|例如|比如|这句话|题目|题干|对话|选项|引号|翻译|用[\p{L}]{1,8}(?:表达|说))(?:[中里]的?)?(?:是|为)?[，,：: \t]*$/u.test(intro);
     if (!label && !attributedSpeech(intro)) {
       // In “把…译成英文” and “…用英语怎么说” the instruction arrives
       // after the quoted punctuation. Wait for that context, not a guess.
@@ -566,7 +572,7 @@ function maskLanguageExamples(prose: string, streaming: boolean) {
       const transform = /[把将]$/u.test(intro) && /^(?:翻译|译|改写|改成|改为|转换|变成|作为|用作)/u.test(after);
       const language = /^(?:请?翻译|(?:怎么|如何)?用[\p{L}]{1,8}(?:说|表达)|[\p{L}]{1,6}[语文](?:怎么|如何)(?:说|表达)|表示|是什么意思|怎么翻译|(?:是|用了?)什么时态|是正确的)/u.test(after);
       const partial = streaming && stop < 0 && context.length < 32;
-      const grammar = /^(?:是|属于)(?:一?个|一?句)?(?:例句|示例|(?:一般|现在|过去|将来|完成|进行){1,3}时(?:态)?)/u.test(after);
+      const grammar = /^(?:是|属于|使?用了?)(?:一?个|一?句)?(?:例句|示例|什么修辞|(?:一般|现在|过去|将来|完成|进行){1,3}时(?:态)?)/u.test(after);
       if (!transform && !language && !grammar && !analysis && !partial) return example;
     }
     return '\0'.repeat(example.length - 1) + '；';
