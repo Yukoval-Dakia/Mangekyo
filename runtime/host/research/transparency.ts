@@ -521,7 +521,7 @@ export function openTransparency(
         const timeZone = safeTimeZone(query?.get('timeZone') ?? undefined, Intl.DateTimeFormat().resolvedOptions().timeZone);
         const alignment = await openStrategicAlignment(db, { learner }).getAlignmentInTx(tx, new URLSearchParams({ timeZone }), asOf);
         // 管理视图保留暂缓项的恢复入口。成长线只取过滤后的见证。
-        const { snap } = await loadAuthorizedRecordFlowSnapshot(tx, {
+        const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, {
           purpose: 'storage', include, includePosttestEvidence: true,
           workbookEvidence: { attempts, incompleteConceptIds, ...(unassistedRetries && { unassistedRetries }) },
         });
@@ -540,7 +540,7 @@ export function openTransparency(
         const overview = await readMemoryOverview(tx, asOf, {
           readStorage, readTeaching: graphEvidenceReader(tx, readers, teachingPurpose, check),
           calmShieldActive: alignment.campaignArc.policy.calmShield,
-          check, calibration, attemptEvidence: attempts, shadowEvidence, metacognitivePatterns, weaknessSummary,
+          check, calibration, attemptEvidence: attempts, snapshots, shadowEvidence, metacognitivePatterns, weaknessSummary,
           excluded, suppressedItems,
           ...(dismissedAnthologyIds.length ? { dismissedAnthologyIds } : {}),
           ...(cognition ? { cognition } : {}),

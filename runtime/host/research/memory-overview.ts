@@ -11,8 +11,7 @@ import {
 import type { ConceptEvidenceRow } from '@mangekyo/module-activity/views/concept-evidence';
 import { readThresholdAnthology } from './threshold-anthology.ts';
 import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
-import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
-import { workbookAttempt, workbookAttemptType, type WorkbookAttempt } from '@mangekyo/module-activity/views/workbook-values';
+import { workbookAttempt, workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import {
   hypothesisStatus, managedUnderstanding, recallClaimEvidence, saveBeliefCommand, type memoryReceipt,
 } from '@mangekyo/module-companion/views/belief';
@@ -41,20 +40,16 @@ import {
   classifyMasteryState, DAY_MS, masteryCrossing, num, projectInterference, toConceptMasteryStatus,
 } from '@mangekyo/module-learner/views/mastery';
 import { contribution, contributionId, misconceptionType } from '@mangekyo/module-learner/views/misconception';
-import { indexRecordFlowSnapshot, type FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
+import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import {
   forecastType, readParameterFitStatus, type CognitionPriorBeliefMeta, type ParameterFitStatus, type RetentionForecast,
 } from '@mangekyo/module-learner/views/retention';
-import {
-  projectWeaknessAndErrorSummary, type WeaknessAndErrorSummaryView, type WeaknessErrorSample,
-} from '@mangekyo/module-learner/views/weakness-error-summary';
+import type { WeaknessAndErrorSummaryView } from '@mangekyo/module-learner/views/weakness-error-summary';
 import {
   computeFireCredit, projectFireFreshnessEdges, type SynthesisStepEvidence, type VerifiedPrereqEdge,
 } from '@mangekyo/module-plan/views/fire-credit';
 import { projectExamDayDecay, type ExamDecayNodeInput, type KnowledgeHubKind } from '@mangekyo/module-plan/views/knowledge-graph-motif';
-import {
-  projectMetacognitivePatterns, type MetacognitiveObservation, type MetacognitivePatternView,
-} from '@mangekyo/module-plan/views/metacognitive-patterns';
+import type { MetacognitivePatternView } from '@mangekyo/module-plan/views/metacognitive-patterns';
 import rule from '@mangekyo/module-plan/facts/rule';
 import { isoDayAt } from '@mangekyo/module-plan/views/today-extras';
 import { verifyExternalSourceFact } from '../core/external-source-host.ts';
@@ -113,7 +108,6 @@ type MemoryOverviewItem = RefHead & {
 };
 export type MemoryOverviewResponse = Awaited<ReturnType<typeof readMemoryOverview>>;
 
-const EMPTY_FLOW_SNAP = indexRecordFlowSnapshot([], []);
 const asRecord = (v: unknown): Record<string, unknown> | null => (v && typeof v === 'object' ? (v as Record<string, unknown>) : null);
 const parseJsonInput = (v: unknown) => asRecord(typeof v === 'string' ? JSON.parse(v) : v);
 const cmpKey = (a: string | bigint, b: string | bigint) => (a < b ? -1 : a > b ? 1 : 0);
@@ -148,10 +142,11 @@ type OverviewOptions = {
   readonly calibration: CalibrationSummary;
   readonly calmShieldActive?: boolean;
   readonly cognition?: import('@mangekyo/module-learner/views/graph-mastery').GraphConceptMasteryView;
-  readonly weaknessSummary?: WeaknessAndErrorSummaryView;
-  readonly metacognitivePatterns?: MetacognitivePatternView;
+  readonly weaknessSummary: WeaknessAndErrorSummaryView;
+  readonly metacognitivePatterns: MetacognitivePatternView;
   readonly lastMirrorShownAt?: string;
-  readonly attemptEvidence?: readonly ConceptEvidenceRow[];
+  readonly attemptEvidence: readonly ConceptEvidenceRow[];
+  readonly snapshots: ReadonlyMap<string, FactSnapshot>;
   readonly excluded: ReadonlySet<string>;
   readonly suppressedItems: ReadonlySet<string>;
   readonly dismissedAnthologyIds?: readonly string[];
@@ -161,15 +156,13 @@ type OverviewOptions = {
 async function readGlassBoxInputs(tx: ReadTransaction, asOf: string, readStorage: OverviewReader) {
   const [rows, derivations] = await Promise.all([
     listLiveFactRows(tx, {
-      types: [assetType, 'content.knowledgeEntity', knowledgeEdgeType, workbookAttemptType, posttestSubmissionType, rule.type],
+      types: [assetType, 'content.knowledgeEntity', knowledgeEdgeType, rule.type],
       order: 'changed_desc',
     }),
     readCurrentValueDerivations<RetentionForecast>(tx, forecastType, 64).catch(() => []),
   ]);
   const concepts = new Map<FactId, { title: string; entityKind: KnowledgeHubKind }>();
-  const qConcepts = new Map<string, Set<FactId>>();
   const prereqEdges: VerifiedPrereqEdge[] = [];
-  const attempts: { fact: FactSnapshot; attempt: WorkbookAttempt }[] = [];
   let examDate: string | undefined;
   const todayDay = isoDayAt(asOf, 'Asia/Shanghai') ?? asOf.slice(0, 10);
 
@@ -185,11 +178,7 @@ async function readGlassBoxInputs(tx: ReadTransaction, asOf: string, readStorage
       const edge = trySync(() => parseKnowledgeEdge(fact.value));
       if (!edge) continue;
       const edgeKind = String(edge.kind);
-      if (edge.kind === 'targets_concept') {
-        const question = edge.from.sourceUse.id;
-        const targets = qConcepts.get(question) ?? new Set<FactId>();
-        qConcepts.set(question, targets.add(edge.to.sourceUse.id));
-      } else if (edgeKind === 'prereq_of' || edgeKind === 'encompasses' || edgeKind === 'subskill_of') {
+      if (edgeKind === 'prereq_of' || edgeKind === 'encompasses' || edgeKind === 'subskill_of') {
         const verified = Boolean(edge.verification && (await openFactWith(readStorage, edge.verification.id)));
         prereqEdges.push({
           edgeId: fact.ref.id, fromConceptId: edge.from.sourceUse.id, toConceptId: edge.to.sourceUse.id,
@@ -199,13 +188,10 @@ async function readGlassBoxInputs(tx: ReadTransaction, asOf: string, readStorage
     } else if (fact.type === rule.type) {
       const parsed = trySync(() => rule.schema.parse(fact.value));
       if (parsed?.kind === 'exam' && parsed.date >= todayDay && (!examDate || parsed.date < examDate)) examDate = parsed.date;
-    } else if (fact.type === workbookAttemptType || fact.type === posttestSubmissionType) {
-      const parsed = trySync(() => workbookAttempt(fact.value));
-      if (parsed) attempts.push({ fact, attempt: parsed });
     }
   }
 
-  return { concepts, qConcepts, prereqEdges, attempts, examDate, derivations };
+  return { concepts, prereqEdges, examDate, derivations };
 }
 
 type GlassBoxInputs = Awaited<ReturnType<typeof readGlassBoxInputs>>;
@@ -259,84 +245,78 @@ async function readOverviewForecasts(
   return forecasts;
 }
 
-function questionFeedback(fb: WorkbookAttempt['feedback'][number] | undefined, rawHelp: unknown) {
-  const result = fb?.result;
-  const outcome = result === 'correct' || result === 'incorrect' || result === 'partial' ? result : 'unknown';
-  const itemHelp = asRecord(fb)?.helpLevel;
-  const help = typeof itemHelp === 'string' ? itemHelp : typeof rawHelp === 'string' ? rawHelp : '';
-  const helpLevel = help.includes('solution') ? 'solution_seen' : help.includes('hint') ? 'hinted' : 'independent';
-  return { outcome, helpLevel, error: fb?.errorStage ? { errorStage: fb.errorStage } : {} } as const;
-}
-
-function* linkedQuestionEvidence({ attempts, qConcepts }: GlassBoxInputs, { excluded, suppressedItems }: OverviewOptions) {
-  for (const { fact, attempt } of attempts) {
-    const rawHelp = asRecord(fact.value)?.helpLevel;
-    const submittedMs = Date.parse(attempt.submittedAt) || 0;
-    const ref = { id: fact.ref.id, rev: fact.ref.rev, href: `/papers/${attempt.paperId}` };
-    for (const [index, q] of attempt.paper.questions.entries()) {
-      const linked = qConcepts.get(q.sourceQuestionRef?.id ?? q.id);
-      if (!linked || excluded.has(ref.id) || suppressedItems.has(`${ref.id}:${q.id}`)) continue;
-      if (excluded.size && [...linked, ...(q.conceptIds ?? [])].some(id => excluded.has(id))) continue;
-      // workbookAttempt restores feedback to paper order.
-      const feedback = questionFeedback(attempt.feedback[index], rawHelp);
-      const excerpt = (q.prompt || attempt.paper.title || '').trim();
-      const item = { itemId: q.id, occurredAt: attempt.submittedAt, paperId: attempt.paperId, excerpt, ...feedback };
-      for (const cid of linked) yield { ref, cid, submittedMs, item };
+// 只从已复核的题位取归属和最终判定。原卷快照仅用于核对来源、定位和展示。
+function* independentItems({ attemptEvidence, snapshots, excluded, suppressedItems }: OverviewOptions) {
+  for (const [id, rows] of Map.groupBy(attemptEvidence, row => row.submission.id)) {
+    const fact = snapshots.get(id);
+    if (!fact || excluded.has(id)) continue;
+    const attempt = trySync(() => workbookAttempt(fact.value));
+    if (!attempt || excluded.has(attempt.paperId)) continue;
+    const questions = new Map(attempt.paper.questions.map(q => [q.id, q]));
+    const ref = { id, rev: fact.ref.rev, href: `/papers/${attempt.paperId}` };
+    const seen = new Set<string>();
+    for (const row of rows) {
+      const { submission, itemId, conceptId, outcome, occurredAt } = row;
+      if (row.evidenceKind === 'correction' || submission.rev !== ref.rev || submission.type !== fact.type ||
+          !itemId || outcome === 'unknown' || row.basisRefs.some(basis => excluded.has(basis.id)) ||
+          row.exposure !== 'independent' || row.helpLevel !== 'independent' || excluded.has(conceptId)) continue;
+      const q = questions.get(itemId);
+      if (!q || suppressedItems.has(`${id}:${itemId}`) || q.conceptIds?.some(cid => excluded.has(cid))) continue;
+      if (q.sourceQuestionRef) {
+        const source = snapshots.get(q.sourceQuestionRef.id);
+        if (!source || excluded.has(source.ref.id) || source.ref.rev < row.questionRev ||
+            (q.kind === 'bank' && source.accessEpoch !== q.sourceAccessEpoch)) continue;
+      }
+      const key = `${conceptId}:${itemId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const excerpt = (q.prompt || attempt.paper.title).trim();
+      yield { ref, cid: conceptId, itemId, occurredAt, outcome, excerpt, recordedTick: row.recordedTick };
     }
   }
 }
 
 function collectAttemptEvidence(inputs: GlassBoxInputs, overrides: OverviewOptions) {
   const stats = new Map<FactId, {
-    count: number; latestAt: number; latestOutcome: 'correct' | 'incorrect' | 'partial' | 'unknown';
+    count: number; latestAt: number; latestTick: Tick; latestOutcome: 'correct' | 'incorrect' | 'partial';
     refs: { id: string; rev: number; href?: string }[];
   }>();
   const fireEvidence: SynthesisStepEvidence[] = [];
   const pastWitnesses: MirrorPastWitness[] = [];
   const presentWitnesses: MirrorPresentWitness[] = [];
-  const weaknessSamples: WeaknessErrorSample[] = [];
-  const metaObservations: MetacognitiveObservation[] = [];
 
-  for (const { ref, cid, submittedMs, item } of linkedQuestionEvidence(inputs, overrides)) {
-    const { itemId, occurredAt, paperId, excerpt, outcome, helpLevel, error } = item;
+  for (const { ref, cid, itemId, occurredAt, outcome, excerpt, recordedTick } of independentItems(overrides)) {
+    const submittedMs = Date.parse(occurredAt);
     const workRefId = `${ref.id}:${itemId}`;
     const title = inputs.concepts.get(cid)?.title ?? cid;
-    const st = stats.get(cid) ?? { count: 0, latestAt: -1, latestOutcome: 'unknown', refs: [] };
-    if (helpLevel === 'independent' && outcome !== 'unknown') {
-      st.count += 1;
-      if (submittedMs >= st.latestAt) {
-        st.latestAt = submittedMs;
-        st.latestOutcome = outcome;
-      }
+    const st = stats.get(cid) ?? { count: 0, latestAt: submittedMs, latestTick: recordedTick, latestOutcome: outcome, refs: [] };
+    st.count += 1;
+    if (submittedMs > st.latestAt || (submittedMs === st.latestAt && BigInt(recordedTick) > BigInt(st.latestTick))) {
+      st.latestAt = submittedMs;
+      st.latestTick = recordedTick;
+      st.latestOutcome = outcome;
     }
     if (st.refs.length < 4 && !st.refs.some(r => r.id === ref.id && r.rev === ref.rev)) st.refs.push(ref);
     stats.set(cid, st);
     fireEvidence.push({
-      submissionId: ref.id, submissionRev: ref.rev, conceptId: cid, conceptLabel: title, outcome, helpLevel, stepIds: [itemId],
-    });
-    if (!overrides.weaknessSummary) weaknessSamples.push({
-      evidenceRef: { ...ref, itemId }, occurredAt, outcome, conceptId: cid, helpLevel, ...error,
-    });
-    if (!overrides.metacognitivePatterns) metaObservations.push({
-      id: workRefId, attemptId: ref.id, itemId, paperId, conceptId: cid, conceptTitle: title, verdict: outcome,
-      helpLevel, occurredAt, ...error, ...(excerpt ? { promptExcerpt: excerpt } : {}),
+      submissionId: ref.id, submissionRev: ref.rev, conceptId: cid, conceptLabel: title, outcome,
+      helpLevel: 'independent', stepIds: [itemId],
     });
     const work = { workRefId, conceptId: cid, occurredAt, href: ref.href };
     if (outcome === 'incorrect' || outcome === 'partial') {
       pastWitnesses.push({ ...work, conceptTitle: title, stuckExcerpt: excerpt || title });
-    } else if (outcome === 'correct' && helpLevel === 'independent') {
+    } else {
       presentWitnesses.push({ ...work, independentStepExcerpt: excerpt || title, unprompted: true });
     }
   }
-  return { stats, fireEvidence, pastWitnesses, presentWitnesses, weaknessSamples, metaObservations };
+  return { stats, fireEvidence, pastWitnesses, presentWitnesses };
 }
 
 async function readGlassBoxOverview(tx: ReadTransaction, asOf: string, nowMs: number, overrides: OverviewOptions) {
   const inputs = await readGlassBoxInputs(tx, asOf, overrides.readStorage);
   const forecasts = await readOverviewForecasts(tx, inputs, overrides);
   const { concepts, prereqEdges, examDate } = inputs;
-  const { stats, fireEvidence, pastWitnesses, presentWitnesses, weaknessSamples, metaObservations } =
-    collectAttemptEvidence(inputs, overrides);
+  const { stats, fireEvidence, pastWitnesses, presentWitnesses } = collectAttemptEvidence(inputs, overrides);
   const conceptLabels = Object.fromEntries([...concepts].map(([id, c]) => [id, c.title]));
   const fireSummary = computeFireCredit({ edges: prereqEdges, evidence: fireEvidence, conceptLabels });
   const fireEdges = projectFireFreshnessEdges(fireSummary, prereqEdges);
@@ -379,16 +359,7 @@ async function readGlassBoxOverview(tx: ReadTransaction, asOf: string, nowMs: nu
       examWillCrossBeforeTarget: decay?.willCrossBeforeTarget ?? null,
     };
   });
-  const weaknessSummary = overrides.weaknessSummary ?? projectWeaknessAndErrorSummary({
-    asOf, errorSamples: weaknessSamples,
-    concepts: drafts.map(d => ({
-      conceptId: d.conceptId, title: d.title, status: d.status, retrievability: d.retrievability,
-      independentAttempts: d.independentCount, evidenceRefs: d.evidenceRefs,
-    })),
-  });
-  const metacognitivePatterns =
-    overrides.metacognitivePatterns ??
-    projectMetacognitivePatterns({ snap: EMPTY_FLOW_SNAP, observations: metaObservations, asOfAt: asOf });
+  const { weaknessSummary, metacognitivePatterns } = overrides;
   const quietMasteryMirror = projectQuietMasteryMirror({
     pastWitnesses, presentWitnesses, nowIso: asOf,
     ...(overrides.lastMirrorShownAt ? { lastShownAt: overrides.lastMirrorShownAt } : {}),
@@ -652,7 +623,7 @@ export async function readMemoryOverview(tx: ReadTransaction, asOf: string, opti
   );
   const glassBox = await readGlassBoxOverview(tx, asOf, nowMs, options);
   const thresholdAnthology = await readThresholdAnthology(
-    tx, options.readTeaching, asOf, options.attemptEvidence ?? [], options.dismissedAnthologyIds ?? [], options.excluded,
+    tx, options.readTeaching, asOf, options.attemptEvidence, options.dismissedAnthologyIds ?? [], options.excluded,
   );
   const shadowSources = (options.shadowEvidence ?? []).slice(0, 5).map(({ evidence, href }) => ({
     ref: evidence.ref, label: evidence.sourceLabel, sentence: evidence.sentence, rating: evidence.ratingLabel,

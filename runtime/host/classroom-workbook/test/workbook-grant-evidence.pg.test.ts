@@ -119,6 +119,32 @@ async function linkConfusable(send: Send, key: string, edgeId: string, peer: str
   }, 'teaching');
 }
 
+studioPgTest('MAN-508 总览按题位合并题库边和直绑概念，只计可核验的独立终评', async db => {
+  const base = await fixture(db);
+  const { savePaper, workbook, submit } = base;
+  const target = id('mixed'), attemptId = id('answer');
+  const linked = await linkedQuestion(base);
+  const { conceptIds, ...edge } = linked;
+  const essay = {
+    id: 'essay', kind: 'rubric', prompt: '说明理由', rubric: '依据', rubricVersion: workbookRubricVersion, conceptIds,
+  };
+  await savePaper('mixed', target, [essay, linked, { ...edge, id: 'edge' }, { ...edge, id: 'unseen' }]);
+  await displayPaperItems(workbook, target, 1, ['essay', 'q1', 'edge']);
+  const answers = { essay: '两边同减', q1: '2', edge: '1', unseen: '1' };
+  await submit('answer', target, answers);
+  const overview = openTransparency(db).memoryOverview;
+  const profile = async () => (await overview()).conceptProfiles.find(c => c.conceptId === conceptId);
+  expect(await profile()).toMatchObject({ independentCount: 2, evidenceRefs: [{ id: attemptId, rev: 1 }] });
+  await seedRubricAssessment(db, {
+    paperId: target, attemptId, questionId: essay.id, rubric: essay.rubric, evidence: [answers.essay],
+  });
+  expect(await profile()).toMatchObject({ independentCount: 3, evidenceRefs: [{ id: attemptId, rev: 1 }] });
+  await submit('retry', target, answers);
+  expect((await profile())?.independentCount).toBe(3);
+  await mutateFactAccess(db, id('source'), { purpose: ['teaching'], bumpEpoch: true });
+  expect((await profile())?.independentCount).toBe(1);
+});
+
 studioPgTest('MAN-385 成长镜和跨期回看共同遵守暂缓与恢复', async db => {
   const base = await fixture(db);
   const { createConcept, savePaper, workbook, submit } = base;
@@ -141,6 +167,7 @@ studioPgTest('MAN-385 成长镜和跨期回看共同遵守暂缓与恢复', asyn
     if (state !== 'initial') await claims.send('companion.setMemoryHold', state, { target: shared, held });
     const result = await overview();
     expect(result.quietMasteryMirror.status).toBe(held ? 'no_eligible_pair' : 'ready');
+    expect(result.conceptProfiles.find(c => c.conceptId === shared)?.independentCount).toBe(held ? 0 : 2);
     expect(result.thresholdAnthology.totalEntries).toBe(held ? 0 : 2);
     expect(result.conceptProfiles.find(c => c.conceptId === conceptId)?.evidenceRefs).toHaveLength(held ? 0 : 2);
     const response = await fetch(server.origin + '/api/export?format=folio');
@@ -883,7 +910,10 @@ studioPgTest('MAN-337 同伴授权开关和研究用途变更保留首次独立�
     }]);
     const graph = await transparency.knowledgeGraph();
     expect(graph.nodes.find(node => node.id === conceptId)?.mastery).toMatchObject({ independentCount: 1 });
-    const { memoryNetwork, weaknessSummary } = await transparency.memoryOverview();
+    const { memoryNetwork, weaknessSummary, conceptProfiles } = await transparency.memoryOverview();
+    expect(conceptProfiles.find(c => c.conceptId === conceptId)).toMatchObject({
+      independentCount: 1, evidenceRefs: [{ id: attemptId, rev: attemptRev }],
+    });
     expect(memoryNetwork.threads.find(thread => thread.conceptId === conceptId)).toMatchObject({
       status: 'fragile', attempts: [{ verdict: 'incorrect', occurredAt: now }],
       companionHref: `/companion?record=attempt&id=${attemptId}&rev=${attemptRev}`,
