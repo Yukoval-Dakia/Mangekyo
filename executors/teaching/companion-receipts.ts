@@ -165,13 +165,22 @@ function classroomReservation(clause: string, exercise: boolean) {
 
 const scheduleVerb = /(?:安排|预约|(?:^|[已要会将你我]|已经|复测|约练|练习|练习题|测验|变式题)(?:约|排|定))(?:在|到|好|于)?/u;
 const scheduledTime = new RegExp(`${scheduleVerb.source}(?:${calendarTime.source}|${relativeTime.source})`, 'u');
-const leaveExercise = /(?<![保预])留(?:了|好)?(?:给你|一|两|几|道|题|练习)/u;
-const handoff = new RegExp(`[发送出推]给?你|给你(?:再|另|来|换|发|送|一|两|几|新|同类|变式|练习|题)|${leaveExercise.source}`, 'u');
+// Bind 留 to the exercise itself, including a fronted object (把题留给你).
+// A number alone can introduce thinking time or space to work on a problem.
+const leaveExercise = new RegExp(
+  `(?:(?<!保)留|[帮替为给]你保留|保留给你)(?:好|出|下)?了?(?:给你)?的?` +
+  `(?:${directExercise.source}|(?:${exerciseCount.source}|道|些)(?:${problem.source}))` +
+  `(?!题|目|的?(?:思考|解答|作答|演算)?(?:时间|空间))` +
+  `|(?:${practiceObject.source})(?:已经?)?(?:[给为帮替]你)?[保预]?留(?:给你|好了?)`, 'u',
+);
+const handoff = new RegExp(
+  `[发送出推]给?你|(?<!留)给你(?:再(?![保预]?留)|另|来|换|发|送|一|两|几|新|同类|变式|练习|题)|${leaveExercise.source}`, 'u',
+);
 const transfer = new RegExp(
   `[发送推传寄投递](?:给?你|到|至)|推送|发送|派发|送达|分配|收到|${pushExercise.source}|(?<![出开研])发(?=[一两几道]|$|${exerciseQuantity.source}|练习|题|习题|测验|复测|变式)`, 'u',
 );
 const deliveryResult = /你(?:将|会|能)(?:看到|看见|得到|拿到|收到|有)|会有.{0,20}等着你|给你加|陪你练/u;
-const createExercise = /准备|布置|分配|(?<![求算画得写推导列看指])出(?:[一两几新道个组份套题]|[0-9二三四五六七八九十]{1,3}[道个组份套]|同类|练习|习题|测验|复测|变式)|留作(?:练习|作业)/u;
+const createExercise = /准备|布置|分配|(?<![求算画得写推导列看指留])出(?:[一两几新道个组份套题]|[0-9二三四五六七八九十]{1,3}[道个组份套]|同类|练习|习题|测验|复测|变式)|留作(?:练习|作业)/u;
 const transferTail = /(?:[发送推]给?你|推送|发送|派发|送达|收到|(?<![出开研])发)(?:它|给你们?|哦|吧)?[。!?,]?$/u;
 const issuePractice = new RegExp(
   `${createExercise.source}|${transfer.source}|安排|提供|发放|[发送换](?:[一两几新道个组份套题]|练习|习题|测验|复测|变式)|换参`, 'u',
@@ -316,7 +325,8 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
     && (!transfer.test(action) || pushExercise.test(target));
   if (reservation && !supplied && scheduledPractice(action, exercise, confirmed)) return true;
   const promised = confirmed || dated || /会|将|打算|准备把|新增了/u.test(action);
-  if (exercise && promised && /(?:预留|保留给你|给你留好|[帮替为给]你(?:保存|保留))/u.test(action)) return true;
+  const reservesExercise = exercise && clause.includes('留') && leaveExercise.test(practiceTarget(clause));
+  if (exercise && promised && (/[帮替为给]你保存/u.test(action) || (reservesExercise && /预留|保留|留好/u.test(action)))) return true;
   if ((destination.test(action) || /自动/u.test(action)) && appearance.test(action) && promised
     && (exercise || transfer.test(action)) && !/(?:不会|没有|未能|尚未|无法|可以|如何)/u.test(action)) return true;
   if (planWrite.test(action)) return claimsPlanChange(action);
@@ -326,7 +336,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   if ((dated || !presentsExercise) && directOffer.test(practiceTarget(clause).replace(/今天|今日/gu, ''))) return true;
   const bookingMatch = actingOnPractice.exec(clause);
   const bookingAction = bookingMatch?.[1];
-  if (bookingMatch && bookingAction) {
+  if (bookingMatch && bookingAction && (bookingAction !== '预留' || reservesExercise)) {
     const object = clause.slice(bookingMatch.index + bookingMatch[0].length).replace(/[。!,;]$/u, '');
     if (promised && /^(?:约|排|预约|安排)$/u.test(bookingAction)
       && /^(?:一下|好)?(?:一?个?时间段?|时段|练)?$/u.test(object)) return true;
@@ -334,7 +344,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
     if (exercise && bookingAction !== '安排' && bookingAction !== '约') return true;
     if (exercise && /复测|约练|练习课/u.test(target)) return true;
   }
-  const delivered = transfer.test(action) || deliveryResult.test(action) || leaveExercise.test(action);
+  const delivered = transfer.test(action) || deliveryResult.test(action) || reservesExercise;
   if (!instructor && !confirmed && !implicit && !(dated && (dispatch || delivered))) return false;
   if (reservation && booking.test(action) && (dated || exercise || confirmed)) return true;
   if (confirmed && exercise && /取消|撤销/u.test(action)) return true;
@@ -346,7 +356,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   if (!dated && !/后续的?(?:练习|复测|训练|习题)/u.test(claim)) {
     const immediate = /现在|马上|当场|这就|本轮|当下/u.test(target);
     const currentExercise = confirmed && /这(?:一?道|个)|以下|如下|请先读题/u.test(target);
-    const newExercise = createExercise.test(target) || /再给你|给你再/u.test(target) || (bookingAction === '安排' && !confirmed);
+    const newExercise = createExercise.test(target) || /(?:再给你|给你再)(?![保预]?留)/u.test(target) || (bookingAction === '安排' && !confirmed);
     return promised && !immediate && (delivered || (!currentExercise && newExercise));
   }
   return delivered || handoff.test(target) || issuePractice.test(target) || /把.{1,32}给你|让你做/u.test(target);
