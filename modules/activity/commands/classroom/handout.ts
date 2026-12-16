@@ -176,13 +176,12 @@ function gradeHandoutQuestion(block: HandoutQuestionBlock, answer: string): Hand
     return key === selected ? 'correct' : 'incorrect';
   }
 
-  const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, '');
-  const actual = numericAnswerRational(answer);
+  // Previously presented short answers may still carry a prose reference.
   const target = numericAnswerRational(expected);
-  const matched = actual !== null && target !== null
-    ? compareRationals(actual, target) === 0
-    : norm(answer) === norm(expected);
-  return matched ? 'correct' : 'incorrect';
+  if (!target) return 'self-check';
+  const actual = numericAnswerRational(answer);
+  if (!actual) return 'self-check';
+  return compareRationals(actual, target) === 0 ? 'correct' : 'incorrect';
 }
 
 export function recordHandoutQuestionAnswer(

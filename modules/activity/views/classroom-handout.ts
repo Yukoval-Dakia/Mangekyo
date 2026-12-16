@@ -1,5 +1,6 @@
 import { factId, stableId, type FactId, type Json, type JsonObject, type Revision } from '@mangekyo/kernel';
 import { normalizeArtifact, verifyArtifactSecurityAndBindings } from '@mangekyo/presentation-runtime';
+import { numericAnswerRational } from '@mangekyo/module-content/views/parse';
 import { parseTextbookBlockBody, type TextbookBlockBody } from '@mangekyo/module-content/views/textbook-page';
 import type { StudyMethodPlanInstance } from '@mangekyo/module-content/views/study-method-template';
 import type { HelpExposureEvent } from './help-exposure-values.ts';
@@ -113,6 +114,15 @@ function parseQuestionSnapshot(raw: unknown): HandoutQuestionSnapshot {
 }
 
 export function normalizeHandoutBlockDraft(raw: unknown, fallbackId: string, status: HandoutBlockStatus = 'unpresented'): HandoutBlock {
+  const block = parseHandoutBlock(raw, fallbackId, status);
+  if (block.kind !== 'question' || block.snapshot.kind !== 'short-answer') return block;
+  const expected = block.gradingKey?.expected;
+  if (expected && numericAnswerRational(expected)) return block;
+  return { ...block, snapshot: { ...block.snapshot, kind: 'rubric' } };
+}
+
+// Stored snapshots retain their original kind, including already presented short answers.
+function parseHandoutBlock(raw: unknown, fallbackId: string, status: HandoutBlockStatus): HandoutBlock {
   const o = object(raw);
   if (typeof o.kind !== 'string' || !validKinds.has(o.kind)) throw new Error('讲义块类别无效。');
   const id = typeof o.id === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(o.id.trim()) ? o.id.trim() : fallbackId;
@@ -153,7 +163,7 @@ export function parseHandoutDocument(input: unknown): HandoutDocument {
     const o = object(entry);
     const status = o.status as HandoutBlockStatus;
     if (!validStatuses.has(status)) throw new Error('讲义块状态无效。');
-    const base = normalizeHandoutBlockDraft(o, `blk-${idx + 1}`, status);
+    const base = parseHandoutBlock(o, `blk-${idx + 1}`, status);
     const revFields = {
       ...(isPositiveRevision(o.frozenAtRev) ? { frozenAtRev: o.frozenAtRev } : {}),
       ...(isPositiveRevision(o.updatedByAiRev) ? { updatedByAiRev: o.updatedByAiRev } : {}),
