@@ -43,7 +43,7 @@ import goal from '@mangekyo/module-plan/facts/goal';
 import task from '@mangekyo/module-plan/facts/organizer-task';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { clientRequest, RequestError, resolveAuthorizedProvider, runAuthorizedModelRoute } from '../core/endpoint-kit.ts';
-import { stableId, studioHost, teachingRead } from '../core/identity.ts';
+import { stableId, storageRead, studioHost, teachingRead } from '../core/identity.ts';
 import { readMissedPosttest } from '../knowledge/learner-radar.ts';
 import { eligibleExtraction } from '../knowledge/understanding-read.ts';
 import { openFacultyBudget, readFacultyStatus } from './faculty-budget.ts';
@@ -164,7 +164,16 @@ export function openResearch(
   const permission = (paperId: string, attemptId: string) =>
     host.snapshot(async tx => {
       const fact = await workbookSource(tx, paperId, attemptId);
-      return { allowed: allowsResearch(fact), revision: fact.ref.rev };
+      const paper = await whenAvailable(() => storageRead(tx).fact(factId(paperId), { mode: 'following' }));
+      return {
+        paperId, attemptId, allowed: allowsResearch(fact), revision: fact.ref.rev,
+        teaching: purposeAllows(fact.purpose, 'teaching'),
+        ...(paper?.type === workbookPaperType && {
+          paperRev: paper.ref.rev, paperTeaching: purposeAllows(paper.purpose, 'teaching'),
+          canGrantTeaching: sameWorkbookJson(workbookPaper(paper.value), workbookAttempt(fact.value).paper),
+          canEditTeaching: !paper.purpose.includes('all') && !fact.purpose.includes('all'),
+        }),
+      };
     });
 
   const readRetentionPermission = (tx: ReadTransaction, key: string) =>

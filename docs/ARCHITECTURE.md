@@ -342,7 +342,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 纸面闭环 | `modules/capture/views/{anchored-pdf-strokes,exam-postmortem,anchored-pdf,blind-drop,paper-pdf-content}.ts` | 笔迹热区、校外纸卷盲投 | |
 | 复盘投影 | `modules/capture/views/{paper,paper-answers,paper-process-assessment-view}.ts` | 原件与复盘投影 | |
 | 纸卷判分 | `modules/capture/views/paper-process-assessment.ts` | 以 `strokeTrace` 的停顿与擦除热区诊断过程 | |
-| 练习读取授权 | `runtime/host/classroom-workbook/workbook-teaching.ts` | 复用 `activity.setWorkspaceTeaching` 同事务切换试卷和当前作答，独立于送评及后台教研 | 禁止随交卷默许 |
+| 练习读取授权 | `runtime/host/classroom-workbook/workbook-teaching.ts`、`runtime/host/research/research.ts`、`surfaces/web/src/workbook-v2/AttemptUses.tsx` | `activity.setWorkspaceTeaching` 同事务切换试卷和当前作答。卷面按作答和卷的版本核对两项授权，后台教研单独确认与撤回，复用 `activity.setWorkbookResearchUse` | 禁止随交卷、送评或教学默许后台用途 |
 | 卷面回看 | `surfaces/web/src/workbook-v2/{ReadingWorkspace,paper-overlay,paper-overlay-review,exam-postmortem}.tsx` | 卷面锚点、过程证据与批注 | |
 | 复盘选择 | `surfaces/web/src/presentation/mkx/Interaction.tsx` | 歧义澄清、尾题归因用 MKX 单选 | 只更新原卷复盘 |
 | 课堂打印 | `surfaces/web/src/{classroom-print.tsx,ui/useLiveResource.ts,workbook-v2/PdfExportReturnControls.tsx}` | 课堂打印单独启用逐次授权核验，复核前移除卷面并中止在途 PDF，当前课堂与会话匹配后恢复 | 禁止用待核验快照打印或下载 |

@@ -38,6 +38,10 @@
   .wbv2-progress { font-weight: 600; white-space: nowrap; }
   .wbv2-desk-note { margin-inline-start: auto; }
   .wbv2-confirm-text { margin: 0; font-size: var(--type-body-sm); color: var(--on-surface-variant); }
+  .wbv2-uses { display: grid; gap: 6px; line-height: 1.55; }
+  .wbv2-uses p { margin: 0; }
+  .wbv2-uses strong { color: var(--on-surface); }
+  .wbv2-uses label { display: flex; align-items: center; gap: 6px; min-height: 40px; }
   .wbv2-error { margin: 0; color: var(--error); font-size: var(--type-body-sm); }
 
   /* 通用卡片与堆叠 */

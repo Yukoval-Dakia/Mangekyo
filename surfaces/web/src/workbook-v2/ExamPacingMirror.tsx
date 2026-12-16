@@ -3,7 +3,7 @@ import { Chip } from '../ui';
 import { runOptimisticUndoAction } from '../ui/UndoToast.tsx';
 import { useLiveResource } from '../ui/useLiveResource.ts';
 import {
-  loadExamPacingMirror, loadOpeningReminder, loadPacingPermission, requestId, savePacingReminder, undoPacingReminder,
+  loadExamPacingMirror, loadOpeningReminder, loadAttemptPermission, requestId, savePacingReminder, undoPacingReminder,
 } from './api.ts';
 import type { WorkbookV2Attempt } from './types.ts';
 
@@ -57,13 +57,15 @@ export function ExamPacingMirrorCard({ paperId, attempt, onChange }: CardProps) 
   const [confirming, setConfirming] = useState(false);
   const alreadySaved = saved || mirror?.activeReminder?.paperId === paperId;
   const permission = useLiveResource({
-    fetcher: signal => loadPacingPermission(paperId, attempt.id, signal),
+    fetcher: signal => loadAttemptPermission(paperId, attempt.id, signal),
     enabled: enabled && mirror?.status === 'ready' && Boolean(positive) && !alreadySaved,
-    ...quiet,
+    requireFreshAccess: true,
   });
   if (!enabled || review.error || mirror?.status !== 'ready' || !(positive || bottleneck || tradeoff)) return null;
 
-  const canSave = positive && !permission.error && permission.data?.revision === positive.attemptRev;
+  const canSave = positive && attempt.rev === positive.attemptRev && !permission.error &&
+    permission.data?.revision === positive.attemptRev &&
+    permission.data.attemptId === attempt.id && permission.data.paperId === paperId && typeof permission.data.allowed === 'boolean';
   const needsGrant = permission.data?.allowed === false;
   const onCarry = async () => {
     if (!positive || !canSave || busy) return;
@@ -101,7 +103,8 @@ export function ExamPacingMirrorCard({ paperId, attempt, onChange }: CardProps) 
         {bottleneck ? <p className="wbv2-pacing-bottleneck">第 {bottleneck.position} 题{bottleneck.summaryLabel}</p>
           : tradeoff && <p className="wbv2-pacing-bottleneck">{tradeoff.summaryLabel}</p>}
         {alreadySaved && <p className="wbv2-pacing-saved" role="status">这张卷已有配速提醒。</p>}
-        {confirming && needsGrant && <p>保存需要允许后台教研使用这次作答。撤回提醒时会一并撤销本次授权。</p>}
+        {confirming && needsGrant && <p>保存会授权后台教研使用这次作答整理复习资料。已有教学授权时也可供自动巡检。撤回提醒会一并撤销这次新增的授权。</p>}
+        {confirming && needsGrant && !busy && <Chip onClick={() => setConfirming(false)}>取消</Chip>}
       </div>
       {canSave && !alreadySaved && !busy && (
         <Chip tone="sage" onClick={onCarry} className="wbv2-pacing-carry">

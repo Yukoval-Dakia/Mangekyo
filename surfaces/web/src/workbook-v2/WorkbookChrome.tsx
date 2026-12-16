@@ -219,16 +219,16 @@ export function WorkbookQuestionNav({
   );
 }
 
-export function WorkbookTeachingChoice({ checked, disabled, onChange }: {
+function WorkbookTeachingChoice({ checked, disabled, onChange }: {
   checked: boolean; disabled: boolean; onChange: (enabled: boolean) => void;
 }) {
   return (
     <div className="wbv2-confirm-text">
       <label>
         <input type="checkbox" checked={checked} disabled={disabled} onChange={event => onChange(event.currentTarget.checked)} />
-        允许同伴与教研团读取这份练习与错题
+        允许同伴教学和我主动发起的整理
       </label>
-      <p>开启后，同伴可读取试卷和这次作答，帮你跨科复盘错题。关闭后这次作答只留给自己，送评选择不变。</p>
+      <p>开启后可读取试卷和本次作答，帮你复盘错题。送评另选。无人值守的自动巡检还需后台教研授权，可在交卷后单独决定。</p>
     </div>
   );
 }
