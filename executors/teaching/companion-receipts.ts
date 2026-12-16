@@ -710,11 +710,19 @@ function maskPracticeLinks(prose: string, streaming: boolean) {
   });
 }
 
+// Indented prose can open a quotation that spans unindented lines. Both
+// projections must see that opener. Unfinished code can still close later,
+// so only the final projection may inspect its contents as prose.
+function indentedLine(code: string) {
+  return /^(?: {4}|\t)/u.test(code) && !/^[ \t]*(?:`{3,}|~{3,})/u.test(code);
+}
+
 // A source offset, not the length of the corrected text. Punctuation inside
 // code cannot finish the surrounding sentence, even across provider frames.
 function completeEnd(message: string) {
   let end = 0;
-  const prose = outsideCode(message, part => part, code => '\0'.repeat(code.length));
+  const prose = outsideCode(message, part => part, code =>
+    indentedLine(code) ? maskExampleLines(code) : '\0'.repeat(code.length));
   const text = maskLanguageExamples(maskPracticeLinks(prose, true), true);
   for (const boundary of sentenceEnds(text)) {
     // An incomplete host in a Chinese claim may end a frame at "example.".
@@ -771,7 +779,7 @@ export function checkClassroomPractice(message: string, partial = false): string
     masked += prose;
     return last ? flush() : '';
   }, (code, closed) => {
-    if (!closed || (/^(?: {4}|\t)/u.test(code) && !/^[ \t]*(?:`{3,}|~{3,})/u.test(code))) {
+    if (!closed || indentedLine(code)) {
       masked += maskExampleLines(code);
       return '';
     }
