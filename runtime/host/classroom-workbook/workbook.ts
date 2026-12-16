@@ -552,7 +552,7 @@ async function readWorkbookReview(tx: k.ReadTransaction, preSubmit?: WorkbookPre
     return row?.rev === rev ? (await formalAssessment(tx, row.attempt.paper, { id, rev }))?.result : undefined;
   });
   const entries = await projectWorkbookReview(
-    attempts, assessments,
+    tx, read, attempts, assessments,
     pid => readPaperOrNull(tx, k.factId(pid)).then(Boolean, error => (workbookUnavailable(error) ? false : Promise.reject(error))),
     (_, ref) => reviewResult(ref.id, ref.rev),
   );
