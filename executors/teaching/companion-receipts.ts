@@ -517,7 +517,7 @@ function checkPracticeClause(masked: string, text: string, prior: string, presen
       // specify a later handoff with the subject and object omitted.
       if (claimsPracticeDelivery(stem) || (hasDate(stem) && /^请?查收[。!,;]?$/u.test(stem.replace(timeAdjunct, '')))) return true;
       // A colon can introduce a formula, inline code or a separate line.
-      presentsExercise = /[：:]/u.test(boundary[0]) || /[\p{L}\p{N}]/u.test(stem);
+      presentsExercise ||= /[：:]/u.test(boundary[0]) || /[\p{L}\p{N}]/u.test(stem);
       break;
     }
   }
@@ -738,7 +738,7 @@ function practiceCorrection(part: string) {
   return prefix + opening + correction + (punctuation || end ? suffix + punctuation : '。' + suffix) + trailing;
 }
 
-function checkPracticeSentence(sentence: string, original: string, prior: string, followedByStem: boolean) {
+function checkPracticeSentence(sentence: string, original: string, prior: string, followedByStem: (end: number) => boolean) {
   let corrected = false, output = '', offset = 0;
   for (const masked of [...assertionSpans(sentence)].flatMap(practiceClauses)) {
     const part = original.slice(offset, offset + masked.length);
@@ -756,7 +756,7 @@ function checkPracticeSentence(sentence: string, original: string, prior: string
       prior = '';
       continue;
     }
-    const supplied = followedByStem && offset === sentence.length && exerciseIntro(text);
+    const supplied = exerciseIntro(text) && followedByStem(offset);
     if (checkPracticeClause(claim, text, prior, supplied) || (corrected && additionalPractice.test(text))) {
       if (!corrected || start || output.endsWith('……')) {
         output += part.slice(0, start) + separator + practiceCorrection(maskPracticeMarkup(part.slice(start), false));
@@ -908,11 +908,14 @@ function maskPracticeLinks(prose: string, streaming: boolean) {
 
 // Keep equation punctuation out of both sentence and clause boundaries.
 // Word joiners preserve UTF-16 offsets without separating a verb and noun.
-function maskPracticeMarkup(prose: string, streaming: boolean) {
+function maskPracticeMarkup(prose: string, streaming: boolean, onFormula?: (at: number, length: number) => void) {
   const linked = maskPracticeLinks(prose, streaming);
   if (!/[$\\]/u.test(linked)) return linked;
   // Keep prose in TeX text commands visible to the receipt check.
-  const mask = (span: string) => span.replace(/[^\p{Script=Han}]+/gu, part => '\u2060'.repeat(part.length));
+  const mask = (span: string, at: number) => {
+    if (onFormula && /[^$\s\\[\]()]/u.test(span)) onFormula(at, span.length);
+    return span.replace(/[^\p{Script=Han}]+/gu, part => '\u2060'.repeat(part.length));
+  };
   // A frame ending in "$5!" can still continue as "$5!+n$". Defer the
   // price rule's end-of-input decision until the next frame or final text.
   // The shared price heuristic also accepts "$5!$" as a price. Its
@@ -922,7 +925,7 @@ function maskPracticeMarkup(prose: string, streaming: boolean) {
   const dollars = mapDollarMath(source, part => part, mask, streaming).join('').slice(0, linked.length);
   return dollars.replace(/(?<!\\)\\(?:\([^\n]*?(?:\\\)|(?=\n|$))|\[[\s\S]*?(?:\\\]|$))/gu, (span, at: number) => {
     const closed = span.endsWith(span[1] === '(' ? '\\)' : '\\]');
-    return closed || (streaming && at + span.length === dollars.length) ? mask(span) : span;
+    return closed || (streaming && at + span.length === dollars.length) ? mask(span, at) : span;
   });
 }
 
@@ -995,8 +998,19 @@ function maskExampleLines(code: string) {
 export function checkClassroomPractice(message: string, partial = false): string {
   if (partial) message = message.slice(0, completeEnd(message));
   let offset = 0, masked = '';
+  // Keep the original offsets of complete examples, even when a fence
+  // separates the introduction and the task into different prose blocks.
+  const materialStems = new Set<number>();
+  function recordMaterial(at: number, length: number) {
+    const task = message.slice(at + length, at + length + 48);
+    const question = task.replace(/^[\s*_~]*(?:请问|请你|请)?/u, '');
+    if (stemStart.test(question) || /^(?:(?:这段)?(?:代码|程序)(?:的|会)?)?(?:输出|运行结果|返回值)/u.test(question)) {
+      materialStems.add(at);
+    }
+  }
   function flush() {
-    const prose = maskLanguageExamples(maskPracticeMarkup(masked, false), false);
+    const markup = maskPracticeMarkup(masked, false, (at, length) => recordMaterial(offset + at, length));
+    const prose = maskLanguageExamples(markup, false);
     masked = '';
     let output = '', start = 0, prior = '';
     for (const end of [...sentenceEnds(prose), prose.length]) {
@@ -1005,9 +1019,15 @@ export function checkClassroomPractice(message: string, partial = false): string
       start = end;
       const body = sentenceBody(sentence);
       const original = message.slice(offset, offset + body.length);
+      output += checkPracticeSentence(body, original, prior, clauseEnd => {
+        const last = clauseEnd === body.length;
+        if (last && !awaitsStem(body)) return false;
+        if (last && stemStart.test(prose.slice(end, end + 48))) return true;
+        let at = offset + (last ? sentence.length : clauseEnd);
+        while (at < message.length && /\s/u.test(message[at]!)) at++;
+        return materialStems.has(at);
+      }) + sentence.slice(body.length);
       offset += sentence.length;
-      const followedByStem = stemStart.test(prose.slice(end, end + 48)) && awaitsStem(body);
-      output += checkPracticeSentence(body, original, prior, followedByStem) + sentence.slice(body.length);
       prior = lessonDate(body);
     }
     return output;
@@ -1022,6 +1042,8 @@ export function checkClassroomPractice(message: string, partial = false): string
     }
     const start = offset + masked.length;
     const lineStart = start === 0 || message[start - 1] === '\n';
+    const content = code.replace(/^[ \t]*(?:`{3,}|~{3,})[^\n]*\n/u, '');
+    if (/[^`~\s]/u.test(content)) recordMaterial(start, code.length);
     if (code.startsWith('`') && !(lineStart && code.startsWith('```'))) {
       // A formatted noun can still be the object of a delivery verb in
       // prose. A code sample or a quoted program string stays opaque.
