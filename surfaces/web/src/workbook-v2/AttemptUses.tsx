@@ -32,20 +32,28 @@ export function AttemptUses({ paperId, paperRev, attempt, disabled, onRefresh, o
 function VerifiedUses({ permission, disabled, onChange }: Pick<Props, 'disabled' | 'onChange'> & { permission: AttemptPermission }) {
   const [confirming, setConfirming] = useState(false);
   const { teaching, paperTeaching, allowed } = permission;
-  const locked = !permission.canEditTeaching || (!teaching && !permission.canGrantTeaching);
+  const missingPaper = teaching && !paperTeaching;
+  const canToggle = permission.canEditTeaching && (teaching && paperTeaching || permission.canGrantTeaching);
   return (
     <section className="wbv2-uses wbv2-confirm-text" aria-label="本次作答用途">
       <div className="wbv2-confirm-actions">
-        <strong>本次作答已保存 · 教学{teaching ? '已授权' : '未授权'}</strong>
+        <strong>本次作答已保存 · {missingPaper ? '仅作答已授权教学' : teaching ? '教学已授权' : '教学未授权'}</strong>
         <label>
-          <input type="checkbox" checked={teaching} disabled={disabled || locked || confirming}
+          <input type="checkbox" checked={teaching && paperTeaching} disabled={disabled || !canToggle || confirming}
             onChange={event => onChange('teaching', event.currentTarget.checked)} />
-          同伴教学与我主动发起的整理
+          {missingPaper ? '一并授权当前卷面用于教学' : '同伴教学与我主动发起的整理'}
         </label>
+        {missingPaper && permission.canEditTeaching && (
+          <Button size="sm" variant="text" disabled={disabled || confirming} onClick={() => onChange('teaching', false)}>
+            撤回本次作答的教学授权
+          </Button>
+        )}
       </div>
       <p>
-        {locked ? '当前卷面无法更改教学授权。' : '开启时一并授权卷面。关闭时保留其他作答所需的卷面授权。送评和后台授权独立。'}
         {paperTeaching ? '当前卷面已授权教学。' : '当前卷面未授权教学。'}
+        {missingPaper && '整卷教学未开启。同伴教学与我主动发起的整理仍可按权限使用本次作答。'}
+        {!canToggle ? '当前无法切换整卷教学。' : !missingPaper && '开启时一并授权卷面。关闭时保留其他作答所需的卷面授权。'}
+        送评和后台授权独立。
       </p>
       <div className="wbv2-confirm-actions">
         <strong>后台教研{allowed ? '已授权' : '未授权'}</strong>

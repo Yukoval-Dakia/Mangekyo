@@ -2,6 +2,7 @@ import { expect } from 'vitest';
 import { factId } from '@mangekyo/kernel/host-api';
 import { workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
 import { loadStudioTestModules } from '../../companion/test/modules.ts';
+import { openWorkspaceAccess } from '../../companion/workspace-access.ts';
 import { mutateFactAccess, seedRubricAssessment, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
 import { openResearch } from '../../research/research.ts';
 import { openWorkbook } from '../workbook.ts';
@@ -42,7 +43,7 @@ studioPgTest('MAN-541 错题按原作答展示本人改答，区分待判与失�
 });
 
 studioPgTest('MAN-509 作答的教学和后台用途分别变更，过期请求不得重授', async db => {
-  const [activity, companion] = await loadStudioTestModules('activity', 'companion');
+  const [activity, companion, content, capture, plan] = await loadStudioTestModules('activity', 'companion', 'content', 'capture', 'plan');
   const workbook = openWorkbook(db, activity);
   const research = openResearch(db, activity, companion);
   const { id } = await workbook.save({
@@ -59,10 +60,17 @@ studioPgTest('MAN-509 作答的教学和后台用途分别变更，过期请求�
   expect(await read()).toMatchObject({ teaching: true, allowed: false });
   expect(await research.permission(id, second)).toMatchObject({ paperTeaching: true, teaching: false, allowed: false });
   expect(await change(2, true)).toMatchObject({ paperRev: 2, teaching: true, allowed: true });
+  await openWorkspaceAccess(db, activity, content, capture, plan).setTeaching(id, { expectedRev: 2, enabled: false });
+  expect(await read()).toMatchObject({ paperTeaching: false, teaching: true, allowed: true });
+  await workbook.setTeaching(id, first, { paperRev: 3, attemptRev: 3, enabled: true });
+  expect(await read()).toMatchObject({ revision: 3, paperTeaching: true, teaching: true, allowed: true });
+  await workbook.setTeaching(id, second, { paperRev: 4, attemptRev: 1, enabled: true });
+  await workbook.setTeaching(id, second, { paperRev: 4, attemptRev: 2, enabled: false });
+  expect(await read()).toMatchObject({ paperTeaching: true, teaching: true, allowed: true });
   expect(await change(3, false)).toMatchObject({ teaching: true, allowed: false });
   await expect(change(3, true)).rejects.toMatchObject({ status: 409 });
   expect(await read()).toMatchObject({ revision: 4, allowed: false });
   await change(4, true);
-  await workbook.setTeaching(id, first, { paperRev: 2, attemptRev: 5, enabled: false });
+  await workbook.setTeaching(id, first, { paperRev: 4, attemptRev: 5, enabled: false });
   expect(await read()).toMatchObject({ paperTeaching: false, teaching: false, allowed: true });
 });
