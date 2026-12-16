@@ -133,6 +133,58 @@ export function markHandoutQuestionHelpExposed(
   return { handout: replaceBlock(doc, idx, { ...current, helpExposed: true }), changed: true };
 }
 
+function choicePosition(value: string) {
+  if (/^[A-Za-z]$/.test(value)) return value.toUpperCase().charCodeAt(0) - 65;
+  return /^[1-9]\d*$/.test(value) ? Number(value) - 1 : undefined;
+}
+
+function choiceParts(raw: string) {
+  const text = raw.trim();
+  // Keep decimal options intact, including when a full-width point is used.
+  if (/^\d+[.．]\d/.test(text)) return { body: text };
+  const prefix = /^(?:\(([A-Za-z]|\d+)\)|（([A-Za-z]|\d+)）|([A-Za-z]|\d+)[.．、:：)）])\s*/.exec(text);
+  if (!prefix) return { body: text };
+  const label = prefix[1] ?? prefix[2] ?? prefix[3]!;
+  return { body: text.slice(prefix[0].length), position: choicePosition(label) ?? -1 };
+}
+
+function gradeHandoutQuestion(block: HandoutQuestionBlock, answer: string): HandoutQuestionAnswerState['result'] {
+  const { kind, choices } = block.snapshot;
+  const expected = block.gradingKey?.expected;
+  if (!expected || kind === 'rubric') return 'self-check';
+  if (kind === 'choice') {
+    if (!choices?.length) return 'self-check';
+    const options = choices.map(choiceParts);
+    if (options.some(({ body, position }, i) => !body || (position !== undefined && position !== i))) return 'self-check';
+
+    function resolve(value: string) {
+      const { body, position } = choiceParts(value);
+      // A bare label can also be another option's literal text. Neither interpretation wins.
+      const ordinal = position === undefined ? choicePosition(body) : undefined;
+      let match: number | undefined;
+      for (const [i, option] of options.entries()) {
+        if (option.body !== body && ordinal !== i) continue;
+        if (match !== undefined || (position !== undefined && position !== i)) return undefined;
+        match = i;
+      }
+      return match;
+    }
+
+    const key = resolve(expected);
+    const selected = resolve(answer);
+    if (key === undefined || selected === undefined) return 'self-check';
+    return key === selected ? 'correct' : 'incorrect';
+  }
+
+  const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, '');
+  const actual = numericAnswerRational(answer);
+  const target = numericAnswerRational(expected);
+  const matched = actual !== null && target !== null
+    ? compareRationals(actual, target) === 0
+    : norm(answer) === norm(expected);
+  return matched ? 'correct' : 'incorrect';
+}
+
 export function recordHandoutQuestionAnswer(
   doc: HandoutDocument,
   blockId: string,
@@ -147,16 +199,7 @@ export function recordHandoutQuestionAnswer(
   if (current.status === 'answered') throw new ClassroomConflict('该题已作答并冻结。');
   const cleanAnswer = bounded(payload.answer, 4000, true);
   const expected = current.gradingKey?.expected;
-  const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, '');
-  const [actualNum, targetNum] = expected ? [numericAnswerRational(cleanAnswer), numericAnswerRational(expected)] : [null, null];
-  const matched = actualNum !== null && targetNum !== null
-    ? compareRationals(actualNum, targetNum) === 0
-    : Boolean(expected && norm(cleanAnswer) === norm(expected));
-  const result: HandoutQuestionAnswerState['result'] = current.snapshot.kind === 'rubric' || !expected
-    ? 'self-check'
-    : matched
-      ? 'correct'
-      : 'incorrect';
+  const result = gradeHandoutQuestion(current, cleanAnswer);
   const helpExposed = current.helpExposed === true || payload.helpExposed === true;
   const block: HandoutQuestionBlock = {
     ...current, status: 'answered', frozenAtRev: doc.rev + 1, submissionRef: payload.submissionRef,
