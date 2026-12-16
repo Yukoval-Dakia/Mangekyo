@@ -5,6 +5,7 @@ import { pendingErasures, readErasure } from '../erasure';
 import { Icon } from '../icons';
 import { errorStageLabel } from '../learning-labels.ts';
 import { CalmGardeningPanel } from '../materials-v2/CalmGardeningPanel';
+import { MathLabel } from '../math-text';
 import { CarePauseContext } from '../shell/care-pause';
 import { handleInternalLinkClick } from '../shared/safe-navigation';
 import { Banner, Button, Chip, ConnectedGroup, LoadingIndicator, SideSheet, SurfaceCard, runOptimisticUndoAction } from '../ui';
@@ -551,16 +552,22 @@ export function MemoryOverviewPanel({
                     return (
                       <SurfaceCard key={pb.id} as="article" className={`mn-playbook-card ${pb.held ? 'is-held' : ''}`}>
                         <header className="mn-thread-head">
-                          <h3>{pb.steps[0] || '教学讲法'}</h3>
+                          <h3><MathLabel text={pb.steps[0] || '教学讲法'} /></h3>
                           <div className="mn-badges">
                             <Chip tone={meta.tone}>{meta.label}</Chip>
                             <Chip tone="neutral">{pb.provenanceLabel}</Chip>
                           </div>
                         </header>
                         {pb.steps.length > 1 && (
-                          <ul className="mn-playbook-steps">{pb.steps.slice(1, 3).map((s, i) => <li key={i}>{s}</li>)}</ul>
+                          <ul className="mn-playbook-steps">
+                            {pb.steps.slice(1, 3).map((s, i) => <li key={i}><MathLabel text={s} /></li>)}
+                          </ul>
                         )}
-                        {pb.counterexamples.length > 0 && <p className="mn-muted">避坑：{pb.counterexamples.join('；')}</p>}
+                        {pb.counterexamples.length > 0 && (
+                          <p className="mn-muted">避坑：{pb.counterexamples.map((s, i) => (
+                            <span key={i}>{i > 0 && '；'}<MathLabel text={s} /></span>
+                          ))}</p>
+                        )}
                         <div className="mn-keypoint-actions">
                           <Button variant="text" size="sm" aria-pressed={pb.held} onClick={() => void toggleHold(pb.id, !pb.held)}>
                             {pb.held ? '恢复带入' : '🚫 暂不带入'}

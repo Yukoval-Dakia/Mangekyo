@@ -16,10 +16,29 @@ const BREAKTHROUGH_LABEL = {
   inhibited_under_load: '高负荷下也稳住了',
 } as const;
 
-// 默认沿用共享解析器的配对，避免把相邻公式之间的正文识别为公式。
-// 疑似截断的上下标或孤立结束符抢占后续公式开头时，隔开原文残片。
+// 从有争议的 $ 向后核对整串定界符。只看相邻一对会把公式间的正文误当成公式。
+// 句读、空白段或无法继续配对处结束。缓存同一段的后缀，避免重复扫描。
+function pairsToEnd(text: string, start: number, paired: Map<number, boolean>) {
+  const positions: number[] = [];
+  let at = start;
+  while (!paired.has(at)) {
+    const span = scanDollar(text, at);
+    if (!span.math || text[at + 1] === '$' || /^\s*(?:[，。；：！？、]|$)/.test(text.slice(at + 1, span.end - 1))) break;
+    positions.push(at);
+    at = span.end - 1;
+  }
+  let complete = paired.get(at) ?? false;
+  for (const pos of positions.reverse()) {
+    complete = !complete;
+    paired.set(pos, complete);
+  }
+  return complete;
+}
+
+// 只在疑似残片抢占后文的起始符且后文能完整配对时隔开残片。
 function excerptRuns(text: string) {
   const cuts = [0];
+  const paired = new Map<number, boolean>();
   let cursor = 0;
   while ((cursor = text.indexOf('$', cursor)) >= 0) {
     const at = cursor;
@@ -30,12 +49,7 @@ function excerptRuns(text: string) {
     if (!/[\s，。；：！？、]/.test(text.charAt(close - 1))) continue;
     const orphan = text[at - 1] === '}' && /\s/.test(text.charAt(at + 1));
     if (!orphan && !/[_^]\s+\p{L}{2,}/u.test(text.slice(at, close))) continue;
-    const alternative = scanDollar(text, close);
-    if (!alternative.math) continue;
-    // 若沿用原配对能读出下一条公式，就保留两组完整定界符。
-    // 错位时下一对可能从句读开始，或只包住了公式间的空白。
-    const next = scanDollar(text, alternative.end - 1);
-    if (next.math && !/^\s*(?:[，。；：！？、]|$)/.test(text.slice(alternative.end, next.end - 1))) continue;
+    if (!pairsToEnd(text, close, paired)) continue;
     cuts.push(close);
     cursor = close;
   }
