@@ -79,9 +79,11 @@ const actingOnPlan = new RegExp(`${agentPredicate.source}${operation}`, 'u');
 // does not make “推一个公式” or “排好步骤” an exercise delivery.
 const exerciseCount = /[0-9一两二三四五六七八九十几]{1,3}/u;
 const exerciseQuantity = new RegExp(`${exerciseCount.source}[次场道个组份套节]`, 'u');
+const exerciseNoun = new RegExp(
+  `(?:新的?|同类的?|类似的?|换参的?|变式的?)?(?:练习课|${problem.source}|复测|约练|测验|训练|复习|热身题?|变式题?)`, 'u',
+);
 const directExercise = new RegExp(
-  `(?:${exerciseCount.source}道[^。,题]{0,16}题|(?:${exerciseQuantity.source}|个)?(?:新的?|同类的?|类似的?|换参的?|变式的?)?` +
-  `(?:练习课|${problem.source}|复测|约练|测验|训练|复习|热身题?|变式题?))`, 'u',
+  `(?:${exerciseCount.source}道(?!提示|线索)(?:(?![这那]道)[^。,题]){0,16}题|(?:${exerciseQuantity.source}|个)?${exerciseNoun.source})`, 'u',
 );
 const shortBooking = new RegExp(
   `(?:预?约|排)(?:一下|下|好)?了?的?(?:${directExercise.source}(?:的?时间)?|一?个?时间段?|时段)|约练`, 'u',
@@ -192,7 +194,12 @@ const prepareExercise = new RegExp(
   `|${exerciseQuantity.source}[^。!,来用帮做你这那供助便]{1,5}(?:练习|测验|训练|复测))` +
   `|(?:${practiceObject.source})(?:已经?)?准备好了?(?=[。!,;]?$|来|用于|以便|帮助|供你)`, 'u',
 );
-const assignExercise = /布置|分配|(?<![求算画得写推导列看指留])出(?:[一两几新道个组份套题]|[0-9二三四五六七八九十]{1,3}[道个组份套]|同类|练习|习题|测验|复测|变式)|留作(?:练习|作业)/u;
+// 出 takes an exercise as its object. A count alone can also introduce a
+// hint, diagram or example used to explain a problem later in the clause.
+const assignExercise = new RegExp(
+  `布置|分配|留作(?:练习|作业)|(?<![求算画得写推导列看指留])出` +
+  `(?:${directExercise.source}|(?:${exerciseQuantity.source}|[道组份套]|一?些)(?:基础|进阶|综合|强化)?${exerciseNoun.source})`, 'u',
+);
 const createExercise = new RegExp(`${prepareExercise.source}|${assignExercise.source}`, 'u');
 const transferTail = /(?:[发送推]给?你|推送|发送|派发|送达|收到|(?<![出开研])发)(?:它|给你们?|哦|吧)?[。!?,]?$/u;
 const issuePractice = new RegExp(
