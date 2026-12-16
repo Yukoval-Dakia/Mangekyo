@@ -2,15 +2,21 @@
 // Don't pair prices like "$5 和 $10" or "$5, 当前 {v}, $10" or consume a later formula's opener.
 // Only reinterpret a closing dollar as an opener when it starts a distinct expression.
 // A variable, TeX command or operation is stronger evidence than the prose between spans.
-const expressionStart = /[ \t]*(?:[a-zA-Z](?=[ \t]*\$)|[\\({[+-][a-zA-Z0-9]|[a-zA-Z0-9]+[ \t]*[=<>+*/^_(!\\-])/;
-const separateMath = String.raw`(?:\$\$|\$${expressionStart.source}[^$\n]*\$(?!\d))`;
-const startsMath = new RegExp('^' + separateMath);
+const expressionStart = /[ \t]*(?:\d|[\\({[+-][a-zA-Z0-9]|[a-zA-Z]+[ \t]*[=<>+*/^_(!\\-])/;
+const equation = String.raw`(?:\$\$|\$${expressionStart.source}[^$\n]*\$(?!\d))`;
+const identifier = /\$[ \t]*[a-zA-Z]+[ \t]*/.source;
+const startsMath = new RegExp('^(?:' + equation + '|' + /\$[ \t]*[a-zA-Z][ \t]*\$/.source + ')');
+// A bare identifier may be prose between two formulas. Keep the original pair
+// when its alternative closing delimiter already opens another expression.
+const nextExpression = '(?:' + equation + '|' + identifier + '\\$(?![$\\d]))';
+const separateMath = '(?:' + equation + '|' + identifier + '(?!' + nextExpression + ')\\$(?!\\d))';
+const afterExclamation = /!(?:[ \t]+|[ \t]*[A-Za-z\u3400-\u9fff][^$\n]*)/.source;
 const priceTail = [
   /[，、。；：！？）》】」』]/.source,
   /[,;:?)\]]\s*(?:[\u3400-\u9fff$<{]|[A-Za-z]{2,}|[A-Za-z]\s+[A-Za-z\u3400-\u9fff$]|$)/.source,
   // ! can be factorial. Keep a price before another price or a separate equation.
   /!\s*(?:$|\$\d)/.source,
-  /![ \t]*(?:[A-Za-z\u3400-\u9fff][^$\n]*)?[ \t]/.source + separateMath,
+  afterExclamation + separateMath,
   /\.\s+(?:[\u3400-\u9fff$<{]|[A-Za-z]{2,}|[A-Za-z]\s+[A-Za-z\u3400-\u9fff$])/.source,
   /\s+(?:[\u3400-\u9fff$]|[A-Za-z]{2,}\s+\$)/.source,
 ].join('|');
