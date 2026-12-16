@@ -72,6 +72,9 @@ export function mapDollarMath<T>(source: string, plain: (s: string) => T, math: 
 // 直接跟着一段正文，且下一段公式可以独立闭合时，保留残片并从下一段重新扫描。
 export function splitMathExcerpt(text: string) {
   const cuts = [0];
+  // 摘录结尾可能还有单独截断的起始符。只在已识别出明确正文时排除它，不改动原文。
+  const unfinished = /[ \t]\$[a-zA-Z\\][^$\n]*$/.exec(text);
+  const complete = unfinished ? text.slice(0, unfinished.index + 1) : text;
   let cursor = 0;
   while ((cursor = text.indexOf('$', cursor)) >= 0) {
     const at = cursor;
@@ -89,10 +92,9 @@ export function splitMathExcerpt(text: string) {
     if (!next.math) continue;
     const inner = text.slice(close + 1, next.end - 1);
     if (/^[\s\p{Ideographic}\p{P}]*$/u.test(inner)) continue;
-    if (!prose) {
-      restartsMath.lastIndex = close;
-      if (!restartsMath.test(text)) continue;
-    }
+    restartsMath.lastIndex = close;
+    // 末尾也可能是闭合符后紧接正文。仅让边界紧凑的候选式触发截断恢复。
+    if (!restartsMath.test(prose && inner === inner.trim() ? complete : text)) continue;
     cuts.push(close);
     cursor = close;
   }

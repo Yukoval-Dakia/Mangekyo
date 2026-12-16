@@ -41,8 +41,9 @@ function AnthologyEntryCard({ entry, playbooks, onNavigate, onDismiss, onChanged
   const [composing, setComposing] = useState(false);
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
-  const method = entry.playbook && playbooks.find(pb => !pb.held && pb.status === 'verified'
-    && pb.id === entry.playbook?.id && pb.strategyId === entry.playbook.strategyId)?.steps[0];
+  // 同一响应中的两处讲法共享事实 ID。实证录的策略名已过滤语气，不能用作关联键。
+  const method = entry.playbook?.id && playbooks.find(pb =>
+    pb.id === entry.playbook?.id && !pb.held && pb.status === 'verified')?.steps[0];
   const saveNote = async () => {
     const text = draft.trim();
     if (!text || saving) return;

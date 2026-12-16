@@ -211,9 +211,8 @@ function anthologyExtras(input: AnthologyInput) {
   }
   const playbooks = new Map<string, AnthologyPlaybook>();
   for (const pb of input.playbooks ?? []) {
-    const strategyId = sanitizeMirrorText(pb.strategyId);
-    if (allowed(pb) && pb.verified && strategyId && !playbooks.has(pb.conceptId)) {
-      playbooks.set(pb.conceptId, { id: pb.id, strategyId });
+    if (allowed(pb) && pb.verified && pb.id && pb.strategyId.trim() && !playbooks.has(pb.conceptId)) {
+      playbooks.set(pb.conceptId, { id: pb.id, strategyId: sanitizeMirrorText(pb.strategyId) });
     }
   }
   const notes = new Map<string, string>();
