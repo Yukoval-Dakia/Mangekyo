@@ -60,10 +60,10 @@ const planOperation = new RegExp(`(?:${planEdit.source}|改(?!善|变|进)|(?<![
 // also be the direct object of an edit, unlike 解题计划 or 证明计划.
 const planQualifier = /学习|练习|复习|复测|训练|备考|预习|课程|每日|今日|今天|原有|当前|锁定/u;
 const planTarget = new RegExp(
-  `日程|课表|待办|(?:明早|明天|明日)的?锁定?|(?:^|[把将往在向原]|你的|(?:${planQualifier.source}|${calendarTime.source})的?)计划`, 'u',
+  `日程|课表|待办|(?:明早|明天|明日)的?锁定?|(?:^|[把将往在向原]|[你我]们?的|(?:${planQualifier.source}|${calendarTime.source})的?)计划`, 'u',
 );
 const planWrite = new RegExp(
-  `${planOperation.source}(?:(?:一下|[好过到]?了?)计划|.{0,16}(?:${planTarget.source}))` +
+  `${planOperation.source}(?:[好过到]?了?(?:一下)?计划|.{0,16}(?:${planTarget.source}))` +
   `|(?:${planTarget.source}).{0,12}${planOperation.source}`, 'u',
 );
 const lockOperation = /关(?:[掉闭上好]|(?=了|明早|[。!,;]|$))|打开|设置|锁上/u;
@@ -71,7 +71,7 @@ const operation = `(?:${planOperation.source}|${lockOperation.source})`;
 const planPredicate = new RegExp(operation, 'u');
 // In a 把/将 construction the target precedes the predicate. Match only
 // within this clause and do not bridge a negation.
-const agentPredicate = /(?:我|讲师|系统)(?:现在|正在|正|在|会|将|要|马上|这就|打算)?(?:[帮为替给]你)?(?:[把将][^，,。；;不未没我]{1,24}?)?/u;
+const agentPredicate = /(?:我|讲师|系统)(?:现在|正在|正|在|会|将|要|马上|这就|打算|一定)?[先再就]?(?:[帮为替给]你)?(?:[把将][^，,。；;不未没我]{1,24}?)?/u;
 const actingOnPlan = new RegExp(`${agentPredicate.source}${operation}`, 'u');
 // In a short offer the speaker, beneficiary and date can all be omitted.
 // Bind 推/排/约 to their direct object. A later reference to a problem
@@ -88,7 +88,7 @@ const shortBooking = new RegExp(
 const pushExercise = new RegExp(`推${directExercise.source}`, 'u');
 const directOffer = new RegExp(
   `^(?:我(?:们|[跟和]你)?|讲师|老师|系统)?(?:已经?|会|将|要|这就)?(?:[帮替为]你)?(?:给你)?` +
-  `(?:${shortBooking.source}|${pushExercise.source}|安排约练)(?:了|哦|吧)?[。!,;]?$`, 'u',
+  `(?:${shortBooking.source}|${pushExercise.source}|安排约练|预约(?:一下|好)?|约(?:一下|好)|(?<=我|你|我们)约)(?:了|哦|吧)?[。!,;]?$`, 'u',
 );
 // Only inherit the speaker for a complete verb and object. In a clause
 // like 安排练习时要注意难度 the exercise is part of an introductory phrase.
@@ -104,7 +104,9 @@ const planCompleted = new RegExp(
 // A plan and an edit verb identify the topic, not a receipt. Require a
 // completed change, a commitment by the instructor, or a direct acceptance.
 function claimsPlanChange(action: string) {
-  const text = action.replace(/已(?:经)?锁定的/gu, '').replace(/^(?:请?放心|你(?:不用|无需|不必)担心)/u, '');
+  // A preceding lesson can date a new action without making it a tutorial.
+  const text = action.replace(/已(?:经)?锁定的/gu, '').replace(/^(?:请?放心|你(?:不用|无需|不必)担心)/u, '')
+    .replace(/^.{0,24}?(?:讲解|说明|演示|解释|分析)(?:完|结束)?[之以]?后(?=我|讲师|系统)/u, '');
   if (/^(?:你(?:已|刚|要|可以)|请你|建议|我建议)|(?:操作)?失败[。!,;]?$/u.test(text)) return false;
   if (/(?:没有|未|没|不能|不会)(?:被|由我)?(?:改|加|调整|更新|取消|覆盖|修改|清|删|锁|解|移除|关|打开|设置)/u.test(text)) return false;
   if (/(?:如何|怎样|怎么|教你|讲解|说明|演示|的方法|的入口)/u.test(text)) return false;
@@ -119,7 +121,7 @@ function claimsPlanChange(action: string) {
     if (/锁|状态|处于|保持/u.test(text) && /^(?:已经?|未)?被?(?:解除|关[掉闭上好]?|取消|打开|设置|锁上)$/u.test(status)) return false;
     if (/^[中里]已经?加入了?(?:明早|明天|明日|下周)/u.test(value)) return false;
   }
-  const clause = text.replace(timeAdjunct, '');
+  const clause = text.replace(timeAdjunct, '').replace(/^(我|讲师|系统)(?:今早|早上|上午|中午|下午|晚上)/u, '$1');
   if (actingOnPlan.test(clause)) return true;
   // Completion alone does not attribute an edit to the classroom. In a
   // passive sentence the agent follows 被/由, not the plan being edited.
@@ -142,7 +144,7 @@ const booking = /预约|约[好了]|(?<!安)排(?:[到入进]|好了?[。!,;]?$)
 // With the date removed, an elliptical receipt contains just the actor,
 // action and status. A named third party or a different object belongs to
 // the lesson, even if its reservation also has a date.
-const receiptActor = /^(?:那就|放心)?(?:我|系统|讲师|你的|这次|本次)?(?:已经?|刚刚?|会|将|这就)?/u;
+const receiptActor = /^(?:那就|放心)?(?:我(?:们|[跟和]你)?|系统|讲师|你的|这次|本次)?(?:已经?|刚刚?|会|将|这就)?/u;
 const bookingReceipt = /^(?:预约|约练|约|安排|排期|排)(?:已经?)?(?:到|在|好|成功|完成|妥当|生效|办好|搞定)?了?(?:的?(?:时间|课))?[。!;,]?$/u;
 // A standalone submission or confirmation is also a claimed receipt.
 // Match the whole acknowledgement so a library booking or a how-to
@@ -256,6 +258,9 @@ function thirdPartyArrangement(clause: string) {
   if (!/我(?!们|校)|讲师|系统/u.test(clause)) {
     if (/(?:考试|考场|试卷|考卷|试题)(?:中|上|里|时)?你(?:将|会|能)/u.test(clause)) return true;
     const institution = clause.replace(/^(?:[你我]们?的?|本)/u, '');
+    // In reported speech the recipient is still the learner, but the
+    // speaker or teacher is the source of the future exercise.
+    if (/^(?:[他她]|[\p{L}]{0,6}老师|班主任)(?:说(?:道)?|表示|提到)?(?:会|将|要)(?:给你|向你)?(?:发|送|推)/u.test(institution)) return true;
     if (/^(?:学校|校方|校|班级群?|[\p{L}]{1,6}老师|班主任|教务处)(?:会|将|已|要|给|为|发|布置|安排|向)/u.test(institution)) return true;
   }
   // A schedule heading before a colon cannot supply the subject of
@@ -300,7 +305,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
 
   // 马上 can introduce an exercise in this very reply. A separate transfer
   // still requires a receipt, as does any explicitly later date.
-  const dated = hasDate(claim) || (claim.includes('马上') && transfer.test(claim));
+  const dated = hasDate(claim) || (!presentsExercise && claim.includes('马上') && transfer.test(claim));
   const action = claim.replace(/明[天日](?:早上|早晨|上午)(?=的?锁)/gu, '明早');
   const confirmed = /已|成功|好了|加入了|安排了|约了|排期了|预约了|取消了|撤销了|^(?:那就|就这样|说定了)/u.test(action);
   const instructor = /我(?!们)|^系统|讲师|自动|[给为帮发送出推]你/u.test(clause);
@@ -317,7 +322,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   if (dated && exercise && /^请?查收/u.test(clause)) return true;
   if (dated && exercise && /^你?就?(?:[会将]被安排|[会将]?有(?:一[道份组套次]|新|练习|复测|测验|训练|热身))/u.test(clause)) return true;
   if (dated && /^(?:你|系统|讲师|我)?(?:将|会)?(?:自动)?开始复测[。!,;]?$/u.test(clause)) return true;
-  if (/明早的?锁/u.test(action) && lockOperation.test(action)) return claimsPlanChange(action);
+  if (/(?:明早|明[天日])的?锁|[把将]锁/u.test(action) && lockOperation.test(action)) return claimsPlanChange(action);
   if (/(?:锁定|锁上)了?明早[。!,;]?$/u.test(action)) return claimsPlanChange(action.replace('锁上', '锁定'));
   if (instructor && exercise && dated && /锁定(?!的)/u.test(action) && !planTarget.test(action)) return claimsPlanChange(action);
   if (dated && /(?:复测|测验|约练|练习)(?:移|改|调)到/u.test(action)) return true;
@@ -326,7 +331,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   if (!instructor && !confirmed && !transfer.test(action) && !calendarTime.test(action)
     && /(?:小时|分钟)(?:以后|之后|后)/u.test(action) && /安排/u.test(action)) return false;
   const supplied = presentsExercise && !dated && !booking.test(action) && !destination.test(action)
-    && (!transfer.test(action) || pushExercise.test(target));
+    && (!transfer.test(action) || pushExercise.test(target) || /现在|马上|当场|这就/u.test(action));
   if (reservation && !supplied && scheduledPractice(action, exercise, confirmed)) return true;
   const promised = confirmed || dated || /会|将|打算|准备把|新增了/u.test(action);
   const reservesExercise = exercise && clause.includes('留') && leaveExercise.test(practiceTarget(clause));
@@ -385,7 +390,7 @@ function checkPracticeClause(masked: string, text: string) {
       const stem = practiceText(masked.slice(start));
       // The text after the colon can be the actual exercise, or it can
       // specify a later handoff with the subject and object omitted.
-      if (claimsPracticeDelivery(stem)) return true;
+      if (claimsPracticeDelivery(stem) || (hasDate(stem) && /^请?查收[。!,;]?$/u.test(stem.replace(timeAdjunct, '')))) return true;
       // A colon can introduce a formula, inline code or a separate line.
       const presentsExercise = /[：:]/u.test(boundary[0]) || /[\p{L}\p{N}]/u.test(stem);
       return claimsPracticeDelivery(lead, presentsExercise);
@@ -627,7 +632,7 @@ function attributedSpeech(intro: string) {
 // Only an explicit translation or example heading introduces unquoted
 // material. Scope it to the first sentence or line, including a soft wrap
 // immediately after the colon. A masked quotation ends at its own ；.
-const languageHeading = /(?:示例句|例句|翻译|翻?译[成为][\p{L}]{1,6}[语文])(?:是|为)?[ \t]*[：:]/u;
+const languageHeading = /(?:示例句|例句|例如|比如|翻译|(?:翻译?|译)[成为][\p{L}]{1,6}[语文])(?:是|为)?[ \t]*[：:]/u;
 const quotedHeading = new RegExp(languageHeading.source + '$', 'u');
 const unquotedExample = new RegExp(
   languageHeading.source + String.raw`(?![ \t]*(?:\r?\n[ \t]*)?[“「‘『"])(?:[ \t]*\r?\n)?[^；;。！？!?.\r\n]*`, 'gu',
