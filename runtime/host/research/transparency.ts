@@ -404,7 +404,7 @@ export function openTransparency(
         const asOfMs = Date.parse(asOf);
         const reader = await conceptTeachingReader(tx, snapshotFactReaders(tx), check, usePurpose, asOfMs);
         const { read, graph, attempts, mastery } = await readMasterySnapshot(
-          tx, usePurpose, check, asOf, teachingPurpose, pulseHost?.python, { permits: reader.permitsGraphFact },
+          tx, usePurpose, check, asOf, teachingPurpose, pulseHost?.python, { permits: reader.permitsGraphFact, held: reader.held },
         );
         const projection = graph.nodes.length ? await readConceptEvolution(tx, reader, check, asOfMs) : undefined;
         const base = composeKnowledgeGraphResponse(asOf, graph, mastery);
@@ -513,7 +513,7 @@ export function openTransparency(
           readers, read: readStorage, graph, attempts, incompleteConceptIds, attemptsWindowTruncated,
           retention, mastery, cognition, shadowEvidence, unassistedRetries,
         } = await readMasterySnapshot(
-          tx, 'storage', check, asOf, undefined, pulseHost?.python, { selectAttempts },
+          tx, 'storage', check, asOf, undefined, pulseHost?.python, { selectAttempts, held },
         );
         const calibration = projectCalibrationSummary(
           retention.reconciliations.flatMap(({ view }) => (view.kind === 'reconciliation' ? [view] : [])),

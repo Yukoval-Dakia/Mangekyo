@@ -79,6 +79,7 @@ import {
   isPurposeWidenedContinuation, parseAsset, questionPrompt, type Asset, type QuestionAsset,
 } from '@mangekyo/module-content/views/asset-contract';
 import {
+  hasHeldKnowledgeSource,
   KnowledgeEdgeBasisError,
   knowledgeEdgeEvidenceType,
   knowledgeEdgeType,
@@ -421,6 +422,7 @@ export function createKnowledgeGraphAccess(
   use: string,
   check?: ExternalSourceCheck,
   preloadFollowing?: (ids: readonly FactId[]) => Promise<void>,
+  held?: ReadonlySet<string>,
 ) {
   const verifyLegacyBasis = (source: FactSnapshot) =>
     verifyWorkspaceEntryBasis(read, source.ref.id, workspaceEntry(source.value).basis).then(
@@ -433,6 +435,7 @@ export function createKnowledgeGraphAccess(
     purpose: use,
     recipient: tx.learner,
     read: boundRead,
+    readHolds: memoAsync(async () => held ?? listMemoryHolds(tx)),
     isUnavailable: isFactUnavailable,
     reopenLegacyQuestion: async (ref: { id: FactId; rev: Revision; accessEpoch: FactSnapshot['accessEpoch'] }) => {
       const fact = await read.fact(ref.id, { mode: 'pinned', rev: ref.rev });
@@ -457,11 +460,11 @@ function graphReads(tx: ReadTransaction, access: SourceAccess, scoped?: ReturnTy
   const facts = scoped ?? snapshotFactReaders(tx);
   const reader = sourceReader(facts, access);
   const source = (ref: SourceRefV1) => graphSource(tx, ref, access, reader);
-  const questionReads = memoAsync(async () => {
+  const teachingBasis = memoAsync(async () => {
     const held = await listMemoryHolds(tx);
     return { held, teaching: facts(teachingPurpose, fact => !held.has(fact.ref.id)) };
   });
-  return { reader, source: scoped ? memoAsync(source) : source, questionReads };
+  return { reader, source: scoped ? memoAsync(source) : source, teachingBasis };
 }
 
 async function verifiedQuestionAnchor(
@@ -473,8 +476,8 @@ async function verifiedQuestionAnchor(
       (e.blockId !== undefined && !asset.blocks.some(block => block.id === e.blockId)))) {
     throw new KnowledgeEdgeBasisError('题目端点或内容块不符。');
   }
-  const { held, teaching } = await reads.questionReads();
-  if (edge.sourceUses.some(s => held.has(s.id))) throw new KnowledgeEdgeBasisError('关系来源已暂缓。');
+  const { held, teaching } = await reads.teachingBasis();
+  if (hasHeldKnowledgeSource(edge, held)) throw new KnowledgeEdgeBasisError('关系来源已暂缓。');
   try {
     await checkQuestionTeachingSources(teaching, asset);
   } catch (error) {
@@ -488,6 +491,15 @@ async function openTypedFact(reader: SourceReader, input: string | SourceRefV1, 
   if (typeof input !== 'string' && (input.fact.type !== expectedType || input.anchor.kind !== 'whole' || input.textFact)) return;
   const fact = await (typeof input === 'string' ? reader.fact(factId(input), { mode: 'following' }) : readPinned(reader, input.fact));
   return fact.type === expectedType ? fact : undefined;
+}
+
+export async function readPendingKnowledgeSources(tx: ReadTransaction, edge: KnowledgeEdge) {
+  const owner = { recipient: 'learner' } as const;
+  const reads = graphReads(tx, owner);
+  // 暂缓不改变来源的修订或授权代次。审批先核对整条边，再分别复验工作区和本人读取。
+  if (hasHeldKnowledgeSource(edge, (await reads.teachingBasis()).held)) return undefined;
+  await readKnowledgeSources(tx, edge, { recipient: 'workspace', maySend: () => true });
+  return readKnowledgeSources(tx, edge, owner, reads);
 }
 
 export async function readKnowledgeSources(tx: ReadTransaction, edge: KnowledgeEdge, access: SourceAccess, reads = graphReads(tx, access)) {

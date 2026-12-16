@@ -23,7 +23,6 @@ import { readAuthorizedRetention } from './learner-radar.ts';
 import { masteryEvaluator } from './mastery-evaluator.ts';
 import { readActiveMisconceptionConceptIds } from './misconception-read.ts';
 import type { LearnerMisconceptions } from './misconceptions.ts';
-import { listMemoryHolds } from './memory-holds.ts';
 import { readShadowEvidence } from './shadow-observations.ts';
 import { createKnowledgeGraphAccess, readMotifNote } from './source-read.ts';
 import {
@@ -87,7 +86,8 @@ export async function readMotifNotes(tx: ReadTransaction, { read, pairs }: PairC
 export async function readMasterySnapshot(
   tx: ReadTransaction, use: string, check: ExternalSourceCheck, asOf: string,
   retentionUse = purpose, python?: Pick<PythonDeriverHost, 'derive'>,
-  { permits, selectAttempts, causes }: {
+  { permits, selectAttempts, causes, held: currentHolds }: {
+    held?: ReadonlySet<string>;
     permits?: (fact: FactSnapshot) => boolean;
     selectAttempts?: (rows: readonly ConceptEvidenceRow[]) => readonly ConceptEvidenceRow[];
     causes?: LearnerMisconceptions;
@@ -95,7 +95,8 @@ export async function readMasterySnapshot(
 ) {
   const readers = snapshotFactReaders(tx);
   const read = graphEvidenceReader(tx, readers, use, check, permits);
-  const graphRaw = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, read, use, check, read.preloadFollowing));
+  const access = createKnowledgeGraphAccess(tx, read, use, check, read.preloadFollowing, currentHolds);
+  const graphRaw = await readAuthorizedKnowledgeGraph(tx, access);
   const paperQuestionsByConcept = await readPaperConceptQuestions(tx, read, isFactUnavailable);
   const graph = {
     ...graphRaw,
@@ -127,7 +128,7 @@ export async function readMasterySnapshot(
   );
   const auxiliaryRead = graphEvidenceReader(tx, readers, purpose, check);
   if (python) {
-    const held = await listMemoryHolds(tx);
+    const held = await access.readHolds();
     const ids = await listFactIds(tx, { types: [interactiveCheckType], purpose, order: 'changed_desc', limit: 256 });
     for (const id of ids) {
       if (held.has(id)) continue;
