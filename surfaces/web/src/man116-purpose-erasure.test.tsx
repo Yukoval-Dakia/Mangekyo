@@ -796,66 +796,64 @@ describe('MAN-116 永久删除「3 行直白后果 + 三步实态回执」', () 
     await view.unmount();
   });
 
-  it('长按满 1.5s 才落删除意图并切换到回执；提前松手一律取消', async () => {
+  function holdClock() {
     vi.useFakeTimers();
-    try {
-      const { view, confirmed, btn } = await openConfirmation(2);
-      await pointer(btn, 'pointerdown');
-      expect(btn.hasAttribute('data-armed')).toBe(true);
-      expect(btn.textContent).toContain('继续按住');
-      vi.advanceTimersByTime(1000);
-      await pointer(btn, 'pointerup');
-      vi.advanceTimersByTime(2000);
-      expect(confirmed).not.toHaveBeenCalled();
-      expect(btn.hasAttribute('data-armed')).toBe(false);
-      await pointer(btn, 'pointerdown');
-      vi.advanceTimersByTime(1499);
-      expect(confirmed).not.toHaveBeenCalled();
-      await act(async () => { vi.advanceTimersByTime(1); });
-      expect(confirmed).toHaveBeenCalledTimes(1);
-      const intent = JSON.parse(localStorage.getItem('mangekyo:erase-original:' + MATERIAL)!) as { expectedRev: number; requestId: string };
-      expect(intent.expectedRev).toBe(2);
-      expect(typeof intent.requestId).toBe('string');
-      await view.unmount();
-    } finally { vi.useRealTimers(); }
+    return { [Symbol.dispose]: () => vi.useRealTimers() };
+  }
+  it('长按满 1.5s 才落删除意图并切换到回执；提前松手一律取消', async () => {
+    using clock = holdClock();
+    const { view, confirmed, btn } = await openConfirmation(2);
+    await pointer(btn, 'pointerdown');
+    expect(btn.hasAttribute('data-armed')).toBe(true);
+    expect(btn.textContent).toContain('继续按住');
+    vi.advanceTimersByTime(1000);
+    await pointer(btn, 'pointerup');
+    vi.advanceTimersByTime(2000);
+    expect(confirmed).not.toHaveBeenCalled();
+    expect(btn.hasAttribute('data-armed')).toBe(false);
+    await pointer(btn, 'pointerdown');
+    vi.advanceTimersByTime(1499);
+    expect(confirmed).not.toHaveBeenCalled();
+    await act(async () => { vi.advanceTimersByTime(1); });
+    expect(confirmed).toHaveBeenCalledTimes(1);
+    const intent = JSON.parse(localStorage.getItem('mangekyo:erase-original:' + MATERIAL)!) as { expectedRev: number; requestId: string };
+    expect(intent.expectedRev).toBe(2);
+    expect(typeof intent.requestId).toBe('string');
+    await view.unmount();
   });
 
   it('键盘可达：按住空格满 1.5s 确认，Escape 取消，松键不重复触发', async () => {
-    vi.useFakeTimers();
-    try {
-      const { view, confirmed, btn } = await openConfirmation(1);
-      await key(btn, 'keydown', ' ');
-      await key(btn, 'keydown', ' ');
-      await key(btn, 'keydown', 'Escape');
-      vi.advanceTimersByTime(3000);
-      expect(confirmed).not.toHaveBeenCalled();
-      await key(btn, 'keydown', ' ');
-      await act(async () => { vi.advanceTimersByTime(1500); });
-      await key(btn, 'keyup', ' ');
-      expect(confirmed).toHaveBeenCalledTimes(1);
-      await view.unmount();
-    } finally { vi.useRealTimers(); }
+    using clock = holdClock();
+    const { view, confirmed, btn } = await openConfirmation(1);
+    await key(btn, 'keydown', ' ');
+    await key(btn, 'keydown', ' ');
+    await key(btn, 'keydown', 'Escape');
+    vi.advanceTimersByTime(3000);
+    expect(confirmed).not.toHaveBeenCalled();
+    await key(btn, 'keydown', ' ');
+    await act(async () => { vi.advanceTimersByTime(1500); });
+    await key(btn, 'keyup', ' ');
+    expect(confirmed).toHaveBeenCalledTimes(1);
+    await view.unmount();
   });
 
   it('删除：非主键、指针取消、失焦及卸载都不会留下计时器', async () => {
-    vi.useFakeTimers();
-    try {
-      const { view, confirmed, btn } = await openConfirmation(1);
-      await act(async () => { btn.dispatchEvent(new PointerEvent('pointerdown', { button: 2, bubbles: true })); });
-      vi.advanceTimersByTime(1500);
-      await pointer(btn, 'pointerdown');
-      await pointer(btn, 'pointercancel');
-      vi.advanceTimersByTime(1500);
-      btn.focus();
-      await key(btn, 'keydown', 'Enter');
-      await act(async () => btn.blur());
-      vi.advanceTimersByTime(1500);
-      await key(btn, 'keydown', 'Enter');
-      await view.unmount();
-      vi.advanceTimersByTime(1500);
-      expect(confirmed).not.toHaveBeenCalled();
-      expect(localStorage.getItem('mangekyo:erase-original:' + MATERIAL)).toBeNull();
-    } finally { vi.useRealTimers(); }
+    using clock = holdClock();
+    const { view, confirmed, btn } = await openConfirmation(1);
+    await act(async () => { btn.dispatchEvent(new PointerEvent('pointerdown', { button: 2, bubbles: true })); });
+    vi.advanceTimersByTime(1500);
+    await pointer(btn, 'pointerdown');
+    await pointer(btn, 'pointercancel');
+    vi.advanceTimersByTime(1500);
+    btn.focus();
+    await key(btn, 'keydown', 'Enter');
+    await act(async () => btn.blur());
+    vi.advanceTimersByTime(1500);
+    await key(btn, 'keydown', 'Enter');
+    await view.unmount();
+    vi.advanceTimersByTime(1500);
+    expect(confirmed).not.toHaveBeenCalled();
+    expect(localStorage.getItem('mangekyo:erase-original:' + MATERIAL)).toBeNull();
   });
 
   const receiptDone = { id: MATERIAL, generation: '7', blocked: true, original: 'removed',

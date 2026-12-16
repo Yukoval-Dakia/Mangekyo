@@ -180,6 +180,15 @@ describe('McpTransport & ConnectorRegistry', () => {
       ),
     ).rejects.toMatchObject({ code: 'ssrf_blocked' });
 
+    async function listen(server: ReturnType<typeof createServer>) {
+      await once(server.listen(0, '127.0.0.1'), 'listening');
+      onTestFinished(() => new Promise<void>(resolve => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      }));
+      return `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
+    }
+
     const leakServer = createServer(async (req, res) => {
       if (req.method === 'DELETE') {
         res.writeHead(204).end();
@@ -208,15 +217,7 @@ describe('McpTransport & ConnectorRegistry', () => {
         }),
       );
     });
-    await once(leakServer.listen(0, '127.0.0.1'), 'listening');
-    onTestFinished(
-      () =>
-        new Promise<void>(resolve => {
-          leakServer.close(() => resolve());
-          leakServer.closeAllConnections();
-        }),
-    );
-    const leakUrl = `http://127.0.0.1:${(leakServer.address() as AddressInfo).port}/mcp`;
+    const leakUrl = await listen(leakServer);
     await expect(
       callMcpTool({ id: 'leaky', url: leakUrl, token: 'secret-mcp-bearer-99', allowedTools: ['search'] }, 'search', {}),
     ).rejects.toMatchObject({ code: 'credential_leak' });
@@ -225,30 +226,14 @@ describe('McpTransport & ConnectorRegistry', () => {
     const slowServer = createServer((_req, _res) => {
       /* intentionally hang until client timeout */
     });
-    await once(slowServer.listen(0, '127.0.0.1'), 'listening');
-    onTestFinished(
-      () =>
-        new Promise<void>(resolve => {
-          slowServer.close(() => resolve());
-          slowServer.closeAllConnections();
-        }),
-    );
-    const slowUrl = `http://127.0.0.1:${(slowServer.address() as AddressInfo).port}/mcp`;
+    const slowUrl = await listen(slowServer);
     const slowCfg = { id: 'slow', url: slowUrl, allowedTools: ['search'], timeoutMs: 80 };
-    for (let i = 0; i < 3; i++) {
+    for (const message of ['跳过', '跳过', '跳过', '熔断']) {
       const degraded = JSON.parse(await callMcpTool(slowCfg, 'search', {})) as { ok: boolean; code: string; message: string };
       expect(degraded.ok).toBe(false);
       expect(degraded.code).toBe('execution_failed');
-      expect(degraded.message).toContain('跳过');
+      expect(degraded.message).toContain(message);
     }
-    const circuitDegraded = JSON.parse(await callMcpTool(slowCfg, 'search', {})) as {
-      ok: boolean;
-      code: string;
-      message: string;
-    };
-    expect(circuitDegraded.ok).toBe(false);
-    expect(circuitDegraded.code).toBe('execution_failed');
-    expect(circuitDegraded.message).toContain('熔断');
     resetMcpCircuitBreakers();
   });
 });

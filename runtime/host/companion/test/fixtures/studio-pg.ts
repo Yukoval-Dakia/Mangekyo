@@ -1,4 +1,5 @@
-import { it, type TestOptions } from 'vitest';
+import { it, vi, type TestOptions } from 'vitest';
+import type { openStudioTestConfig } from './studio-config.ts';
 import { derivationId, storeSettledValue, type Db, type DbTransaction, type FactId, type Tick } from '@mangekyo/kernel/host-api';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../../kernel/test/learner-database.ts';
 import {
@@ -12,27 +13,80 @@ export function studioPgTest(name: string, run: (db: Db) => Promise<void>, optio
   return it.skipIf(!testDatabaseUrl)(name, options, () => withLearnerDatabase(studioLearner, run));
 }
 
-export async function seedStudioFact(
+// Keep teaching in daytime without replacing network or database timers.
+export function startTeachingClock() {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(2026, 5, 15, 12));
+}
+
+export function localTeachingModel(model: string, accountRevision: string) {
+  const baseUrl = 'http://127.0.0.1:9/v1';
+  const protocol = 'openai';
+  const provider = { baseUrl, protocol, model, reasoningEffort: 'high' };
+  const route = { ...provider, providerId: 'default', accountRevision };
+  function configure(
+    config: ReturnType<typeof openStudioTestConfig>,
+    label: string,
+    workspaceRevision: string | false,
+    settingsShape: 'route' | 'provider',
+  ) {
+    config.writeSettings({
+      version: 2, activeProviderId: 'default', mcpServers: [],
+      providers: [{
+        ...(settingsShape === 'route' ? route : provider),
+        id: 'default', label, apiKey: 'test-key', credentialRevision: accountRevision,
+      }],
+    });
+    if (workspaceRevision) config.writeAccess({ version: 1, routes: { default: {
+      enabled: true, baseUrl, protocol, revision: workspaceRevision, credentialRevision: accountRevision,
+    } } });
+  }
+  return { route, configure };
+}
+
+type SeedOptions = { sticky?: boolean; author?: string; commandId?: string };
+
+export function seedStudioFact(
   tx: DbTransaction,
   tick: Tick,
   id: string,
   type: string,
   data: unknown,
   purpose = ['teaching'],
-  { sticky = false, author = 'learner', commandId = id } = {},
+  options: SeedOptions = {},
+) {
+  return seedStudioRevisions(tx, tick, id, type, [data], purpose, options);
+}
+
+export async function seedStudioRevisions(
+  tx: DbTransaction, tick: Tick, id: string, type: string, versions: readonly [unknown, ...unknown[]], purpose: string[],
+  { sticky = false, author = 'learner', commandId = id }: SeedOptions = {},
 ) {
   const scope = { learner_id: tx.learner, purpose, sticky };
-  await tx.insert('facts', { ...scope, id, type, current_rev: 1, created_tick: tick, changed_tick: tick });
-  await tx.insert('fact_revs', {
-    ...scope,
-    fact_id: id,
-    rev: 1,
-    kind: 'value',
-    author,
-    command_id: commandId,
-    tick,
-    data: JSON.stringify(data),
-  });
+  await tx.insert('facts', { ...scope, id, type, current_rev: versions.length, created_tick: tick, changed_tick: tick });
+  for (const [index, data] of versions.entries()) {
+    await tx.insert('fact_revs', {
+      ...scope,
+      fact_id: id,
+      rev: index + 1,
+      kind: 'value',
+      author,
+      command_id: commandId,
+      tick,
+      data: JSON.stringify(data),
+    });
+  }
+}
+
+export function seedLegacySelection(
+  tx: DbTransaction, tick: Tick, factId: string, type: string, id: string, commandId: string,
+) {
+  return seedStudioFact(tx, tick, factId, type, {
+    id,
+    root: { kind: 'page', id: '44444444-4444-4444-4444-444444444444' },
+    preset: 'storage', recipients: [], active: true,
+    continuity: [{ id: studioLearner, purpose: 'storage', sinceEpoch: '1' }],
+  }, ['storage'], { sticky: true, commandId });
 }
 
 export async function seedRubricAssessment(

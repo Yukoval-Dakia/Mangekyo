@@ -196,32 +196,17 @@ it.skipIf(!testDatabaseUrl)('rolls back a failed migration and serializes concur
     learner,
     async db => {
       await db.tx({ learner }, async tx => {
-        await tx.insert('slot_state', [
-          { learner_id: learner, slot_type: 'slot', slot_key: 'a', pending: 'running', scope_keys: '{}' },
-          { learner_id: learner, slot_type: 'slot', slot_key: 'b', pending: 'waiting', scope_keys: '{}' },
-        ]);
-        await tx.insert('work', [
-          {
-            learner_id: learner,
-            id: 'a',
-            slot_type: 'slot',
-            slot_key: 'a',
-            deriver: 'derive',
-            state: 'running',
-            gather: '{}',
-            token: 'old',
-          },
-          {
-            learner_id: learner,
-            id: 'b',
-            slot_type: 'slot',
-            slot_key: 'b',
-            deriver: 'derive',
-            state: 'waiting',
-            gather: null,
-            token: null,
-          },
-        ]);
+        const legacy = [
+          { id: 'a', state: 'running', gather: '{}', token: 'old' },
+          { id: 'b', state: 'waiting', gather: null, token: null },
+        ];
+        const slot = (id: string) => ({ learner_id: learner, slot_type: 'slot', slot_key: id });
+        await tx.insert('slot_state', legacy.map(({ id, state }) => ({
+          ...slot(id), pending: state, scope_keys: '{}',
+        })));
+        await tx.insert('work', legacy.map(row => ({
+          ...slot(row.id), deriver: 'derive', ...row,
+        })));
         await tx.insert('work_waits', { learner_id: learner, work_id: 'b', slot_type: 'slot', slot_key: 'a', observed_change_tick: 7 });
       });
       await db.query('CREATE TABLE work_outbox (blocker int)');

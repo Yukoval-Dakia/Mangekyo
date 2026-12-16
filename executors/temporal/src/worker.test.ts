@@ -36,6 +36,7 @@ it('retries one failed bundle, then shares the successful bundle across task que
 it('aborts the in-flight work locally when the stall watchdog fires (A7-05)', async () => {
   // Without a local abort, a stalled activity keeps holding its model stream and database
   // transaction while the heartbeat-timeout retry executes the same work concurrently.
+  const heartbeat = (stallTimeoutMs: number, sendHeartbeat = () => {}) => ({ intervalMs: 10, stallTimeoutMs, sendHeartbeat });
   let observedAbort = false;
   let finished = false;
   const run = runWithActivityHeartbeat(async stallSignal => {
@@ -43,11 +44,7 @@ it('aborts the in-flight work locally when the stall watchdog fires (A7-05)', as
     stallSignal?.addEventListener('abort', () => { observedAbort = true; });
     await delay(120);
     finished = true;
-  }, {
-    intervalMs: 10,
-    stallTimeoutMs: 40,
-    sendHeartbeat: () => {},
-  });
+  }, heartbeat(40));
   await run;
   expect(finished).toBe(true);
   expect(observedAbort).toBe(true);
@@ -61,22 +58,14 @@ it('aborts the in-flight work locally when the stall watchdog fires (A7-05)', as
       await delay(30);
       reportActivityProgress();
     }
-  }, {
-    intervalMs: 10,
-    stallTimeoutMs: 60,
-    sendHeartbeat: () => {},
-  });
+  }, heartbeat(60));
   expect(leaseAborted).toBe(false);
   // A progress report after the stall abort must not resume heartbeats.
   let postStallBeats = 0;
   await runWithActivityHeartbeat(async () => {
     await delay(80);
     expect(reportActivityProgress()).toBe(false);
-  }, {
-    intervalMs: 10,
-    stallTimeoutMs: 30,
-    sendHeartbeat: () => { postStallBeats += 1; },
-  });
+  }, heartbeat(30, () => { postStallBeats += 1; }));
   expect(postStallBeats).toBeLessThanOrEqual(4);
 
   // The server cancellation signal flows into the same lease signal.
@@ -85,12 +74,7 @@ it('aborts the in-flight work locally when the stall watchdog fires (A7-05)', as
   const pending = runWithActivityHeartbeat(async stallSignal => {
     stallSignal?.addEventListener('abort', () => { cancelSeen = true; });
     await delay(200);
-  }, {
-    intervalMs: 10,
-    stallTimeoutMs: 500,
-    signal: ac.signal,
-    sendHeartbeat: () => {},
-  });
+  }, { ...heartbeat(500), signal: ac.signal });
   ac.abort();
   await pending;
   expect(cancelSeen).toBe(true);

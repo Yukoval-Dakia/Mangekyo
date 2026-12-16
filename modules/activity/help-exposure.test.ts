@@ -22,10 +22,15 @@ test('按实际展示的范围、录入顺序和观测覆盖投影证据', () =>
   expect(projectHelpExposure({ submission, coverage: null, events: [] }).kind).toBe('unknown');
 });
 
+function displayedTiers() {
+  const displayed = (ref: typeof shown.ref, kind: 'hint_l1' | 'hint_l2' | 'solution', order: number) => ({
+    ...shown, ref, value: helpExposure({ ...example, kind: 'displayed', step: { kind, order } }),
+  });
+  return [displayed(shown.ref, 'hint_l1', 1), displayed(late.ref, 'hint_l2', 2), displayed(prepared.ref, 'solution', 3)] as const;
+}
+
 test('分级切片只使用交卷之前实际绘制的提示档次', () => {
-  const first = { ...shown, value: helpExposure({ ...example, kind: 'displayed', step: { kind: 'hint_l1', order: 1 } }) };
-  const second = { ...shown, ref: late.ref,
-    value: helpExposure({ ...example, kind: 'displayed', step: { kind: 'hint_l2', order: 2 } }) };
+  const [first, second, answer] = displayedTiers();
   const project = (events: typeof first[]) => activityHelpProcess(projectHelpExposure({ submission, coverage, events }), events);
   expect(project([first, { ...second, admittedAt: late.admittedAt }]).helpLevel).toBe('hint_l1');
   const process = project([first, second]);
@@ -35,24 +40,13 @@ test('分级切片只使用交卷之前实际绘制的提示档次', () => {
     submission: submission.ref, occurredAt, concepts: [], novelty: 'same', helpLevel: process.helpLevel, result: 'correct',
   }]).events[0]?.help_level).toBe('hint_l2');
   expect(project([shown]).helpLevel).toBe('hinted');
-  const answer = {
-    ...shown,
-    ref: prepared.ref,
-    value: helpExposure({ ...example, kind: 'displayed', step: { kind: 'solution', order: 3 } }),
-  };
   expect(project([first, second, answer]).helpLevel).toBe('solution_seen');
   expect(() => helpExposure({ ...example, kind: 'displayed', step: { kind: 'hint_l1', order: 2 } })).toThrow('档次与阶次');
 });
 
 test('防苏格拉底疲劳三档枚举与次日换参复测判定', () => {
   expect(HELP_SCAFFOLD_TIERS).toEqual(['socratic_nudge', 'faded_step_relay', 'full_reveal_deferred']);
-  const nudge = { ...shown, value: helpExposure({ ...example, kind: 'displayed', step: { kind: 'hint_l1', order: 1 } }) };
-  const relay = { ...shown, ref: late.ref, value: helpExposure({ ...example, kind: 'displayed', step: { kind: 'hint_l2', order: 2 } }) };
-  const reveal = {
-    ...shown,
-    ref: prepared.ref,
-    value: helpExposure({ ...example, kind: 'displayed', step: { kind: 'solution', order: 3 } }),
-  };
+  const [nudge, relay, reveal] = displayedTiers();
   const e1 = projectHelpExposure({ submission, coverage, events: [nudge, { ...reveal, admittedAt: late.admittedAt }] });
   const e2 = projectHelpExposure({ submission, coverage, events: [relay, nudge] });
   const e3 = projectHelpExposure({ submission, coverage, events: [reveal, nudge] });

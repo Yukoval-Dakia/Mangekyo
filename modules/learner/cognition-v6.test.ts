@@ -33,14 +33,16 @@ describe('learner/cognition@6.1 bidirectional FIRe, FSRS-6 w20/CMRR, ln(RT) & fr
   afterAll(async () => { await host.close(); });
 
   const derive = (input: Partial<WireSlice>) => derive61(host, mkSlice(input));
-  const proceduralGraph = (id: string) => ({
-    nodes: ['H', 'P'].map(kc_id => ({ kc_id, kli_profile: 'procedural_fluency' as const })),
-    edges: [{ from_kc_id: 'H', to_kc_id: 'P', kind: 'encompasses', weight: 0.8, verified: true, ref: { id, rev: 1 } }],
+  const edge = (from_kc_id: string, to_kc_id: string, kind: 'prereq_of' | 'encompasses', id: string) => ({
+    from_kc_id, to_kc_id, kind, weight: 0.8, verified: true, ref: { id, rev: 1 },
   });
+  const directedGraph = (ids: string[], kli_profile: 'memory_discrimination' | 'procedural_fluency', edges: ReturnType<typeof edge>[]) =>
+    ({ nodes: ids.map(kc_id => ({ kc_id, kli_profile })), edges }) as unknown as NonNullable<WireSlice['concept_graph']>;
+  const proceduralGraph = (id: string) => directedGraph(['H', 'P'], 'procedural_fluency', [edge('H', 'P', 'encompasses', id)]);
 
   it('bidirectional FIRe: upward failure penetration, speed/misconception blocking, and reference_peek attenuation', async () => {
     expect(defaultRetentionMethod).toBe('cognition@6.1');
-    const graph = proceduralGraph('e1') as unknown as NonNullable<WireSlice['concept_graph']>;
+    const graph = proceduralGraph('e1');
     const higher = [mkEv('h1', ['H']), mkEv('h2', ['H'], { occurred_at: atDay(2) })];
     const missed = mkEv('pm', ['P'], { occurred_at: atDay(3), outcome: 'incorrect', error_stage: 'modeling' });
     const transfer = (duration: number, prior = {}) => derive({
@@ -226,26 +228,12 @@ describe('learner/cognition@6.1 bidirectional FIRe, FSRS-6 w20/CMRR, ln(RT) & fr
   });
 
   it('R2: blocks too-fast/lucky-guess FIRe & ln(RT) bonus, and detects encompasses cycles without false positives', async () => {
-    const validCg = {
-      nodes: [
-        { kc_id: 'H', kli_profile: 'memory_discrimination' as const },
-        { kc_id: 'P', kli_profile: 'memory_discrimination' as const },
-      ],
-      edges: [
-        { from_kc_id: 'P', to_kc_id: 'H', kind: 'prereq_of', weight: 0.8, verified: true, ref: { id: 'ep', rev: 1 } },
-        { from_kc_id: 'H', to_kc_id: 'P', kind: 'encompasses', weight: 0.8, verified: true, ref: { id: 'ee', rev: 1 } },
-      ],
-    } as unknown as NonNullable<WireSlice['concept_graph']>;
-    const cycCg = {
-      nodes: [
-        { kc_id: 'A', kli_profile: 'procedural_fluency' as const },
-        { kc_id: 'B', kli_profile: 'procedural_fluency' as const },
-      ],
-      edges: [
-        { from_kc_id: 'A', to_kc_id: 'B', kind: 'encompasses', weight: 0.8, verified: true, ref: { id: 'c1', rev: 1 } },
-        { from_kc_id: 'B', to_kc_id: 'A', kind: 'encompasses', weight: 0.8, verified: true, ref: { id: 'c2', rev: 1 } },
-      ],
-    } as unknown as NonNullable<WireSlice['concept_graph']>;
+    const validCg = directedGraph(['H', 'P'], 'memory_discrimination', [
+      edge('P', 'H', 'prereq_of', 'ep'), edge('H', 'P', 'encompasses', 'ee'),
+    ]);
+    const cycCg = directedGraph(['A', 'B'], 'procedural_fluency', [
+      edge('A', 'B', 'encompasses', 'c1'), edge('B', 'A', 'encompasses', 'c2'),
+    ]);
     const attempt = (effective_duration_ms: number, confidence?: number) => derive({
       as_of_at: atDay(5), concept_graph: validCg,
       events: [

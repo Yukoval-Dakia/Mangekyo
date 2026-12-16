@@ -25,6 +25,17 @@ const CAPTURE_ID = '01ARZ3NDEKTSV4RRFFQ69G5FB3';
 const ENTRY_ID = '01ARZ3NDEKTSV4RRFFQ69G5FB4';
 const NOTE_ID = '01ARZ3NDEKTSV4RRFFQ69G5FB5';
 
+const stored = (id: string, type: string, data: StoredFact['data'], rev = 1): StoredFact => ({ id, type, rev, data });
+const textBlock = (id: string, parentId: string | null, text: string) => ({ id, parentId, body: { kind: 'text', text } });
+const stem = (text: string) => textBlock('stem', null, text);
+const privateBlocks = (parentId: string | null, childId: string) => [
+  textBlock('solution', parentId, '秘密答案'),
+  textBlock(childId, 'solution', '秘密详解'),
+];
+const question = (
+  title: string, promptBlockId: string, blocks: ReturnType<typeof textBlock>[], extra: Record<string, unknown> = {},
+) => stored(Q_ID, 'content.asset', parseAsset({ kind: 'question', title, promptBlockId, blocks, ...extra }));
+
 function fakeDb(facts: readonly StoredFact[], observe?: (params: readonly unknown[]) => void): Db {
   const byId = new Map(facts.map(f => [f.id, f]));
   const row = (f: StoredFact) => ({
@@ -114,14 +125,7 @@ describe('bus-surface spoiler stripping & query ranking', () => {
   });
 
   it('MAN-91 ignores a private promptBlockId in question previews and search results', async () => {
-    const data = parseAsset({
-      kind: 'question', title: '导数题', promptBlockId: 'solution',
-      blocks: [
-        { id: 'solution', parentId: null, body: { kind: 'text', text: '秘密答案' } },
-        { id: 'prompt', parentId: 'solution', body: { kind: 'text', text: '秘密详解' } },
-      ],
-    });
-    const db = fakeDb([{ id: Q_ID, type: 'content.asset', rev: 1, data }]);
+    const db = fakeDb([question('导数题', 'solution', privateBlocks(null, 'prompt'))]);
     const preview = await resolveBusPreview(db, Q_ID);
     expect(preview.hidden ? undefined : preview.payload).toEqual({ kind: 'question', title: '导数题' });
     const { items } = await queryBusSurface(db, '导数', 1, { kinds: ['question'] });
@@ -130,15 +134,7 @@ describe('bus-surface spoiler stripping & query ranking', () => {
 
   it('MAN-91 only cites public question blocks, preserving whitespace and UTF-16 offsets', async () => {
     const quote = '  🧭\n  求导数  ';
-    const data = parseAsset({
-      kind: 'question', title: '导数题', promptBlockId: 'stem',
-      blocks: [
-        { id: 'stem', parentId: null, body: { kind: 'text', text: '题干' + quote + '。' } },
-        { id: 'solution', parentId: 'stem', body: { kind: 'text', text: '秘密答案' } },
-        { id: 'detail', parentId: 'solution', body: { kind: 'text', text: '秘密详解' } },
-      ],
-    });
-    const db = fakeDb([{ id: Q_ID, type: 'content.asset', rev: 1, data }]);
+    const db = fakeDb([question('导数题', 'stem', [stem('题干' + quote + '。'), ...privateBlocks('stem', 'detail')])]);
     const { ref } = await issueBusCitation(db, { id: Q_ID, blockId: 'stem', quote });
     expect(await resolveBusPassage(db, ref)).toMatchObject({
       hidden: false, passage: { quote, start: 2, end: 2 + quote.length, prefix: '题干', suffix: '。' },
@@ -212,23 +208,12 @@ describe('bus-surface spoiler stripping & query ranking', () => {
 
   it('MAN-91 splits question and note entries from assets without exposing answers', async () => {
     const db = fakeDb([
-      {
-        id: Q_ID, type: 'content.asset', rev: 1,
-        data: parseAsset({
-          kind: 'question', title: '力学题', promptBlockId: 'stem',
-          blocks: [{ id: 'stem', parentId: null, body: { kind: 'text', text: '计算重力' } }],
-          assessment_contract: [{ answer: '秘密答案' }],
-        }),
-      },
-      {
-        id: ENTRY_ID, type: 'activity.workspaceEntry', rev: 1,
-        data: workspaceEntry({ kind: 'question', title: '力学练习', body: '计算合力', answer: '秘密答案', basis: [] }),
-      },
-      {
-        id: NOTE_ID, type: 'activity.workspaceEntry', rev: 1,
-        data: workspaceEntry({ kind: 'page', title: '力学笔记', body: '合力', basis: [] }),
-      },
-      { id: CAPTURE_ID, type: 'content.asset', rev: 1, data: parseAsset({ kind: 'capture', title: '力学讲义', blocks: [] }) },
+      question('力学题', 'stem', [stem('计算重力')], { assessment_contract: [{ answer: '秘密答案' }] }),
+      stored(ENTRY_ID, 'activity.workspaceEntry', workspaceEntry({
+        kind: 'question', title: '力学练习', body: '计算合力', answer: '秘密答案', basis: [],
+      })),
+      stored(NOTE_ID, 'activity.workspaceEntry', workspaceEntry({ kind: 'page', title: '力学笔记', body: '合力', basis: [] })),
+      stored(CAPTURE_ID, 'content.asset', parseAsset({ kind: 'capture', title: '力学讲义', blocks: [] })),
     ]);
     const questions = await queryBusSurface(db, '力学', 16, { kinds: ['question'] });
     expect(questions.items.map(item => item.id).sort()).toEqual([Q_ID, ENTRY_ID]);
@@ -263,19 +248,9 @@ describe('bus-surface spoiler stripping & query ranking', () => {
       { id: LIVE_BASIS_ID, type: 'activity.textMaterial', rev: 1, data: { title: '力学原件' } },
       { id: REV_ID, type: 'activity.textMaterial', rev: 1, retracted: true, data: { title: '已撤回原件' } },
       textbook(VALID_TB_ID, '牛顿力学活教材', '有效依据的教材', LIVE_BASIS_ID),
-      {
-        id: ARCH_TB_ID,
-        type: 'content.textbookPage',
-        rev: 2,
-        data: { title: '牛顿力学归档旧章', summary: '已归档', archived: true },
-      },
+      stored(ARCH_TB_ID, 'content.textbookPage', { title: '牛顿力学归档旧章', summary: '已归档', archived: true }, 2),
       textbook(PHANTOM_TB_ID, '牛顿力学幻影教材', '依据已撤回', REV_ID),
-      {
-        id: MERGED_CONCEPT_ID,
-        type: 'content.asset',
-        rev: 1,
-        data: { kind: 'concept', title: '牛顿力学旧概念', merged_into: Q_ID },
-      },
+      stored(MERGED_CONCEPT_ID, 'content.asset', { kind: 'concept', title: '牛顿力学旧概念', merged_into: Q_ID }),
     ]);
 
     const res = await queryBusSurface(db, '牛顿力学', 16);

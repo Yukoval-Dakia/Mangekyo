@@ -1,6 +1,6 @@
 import { expect, vi } from 'vitest';
 import {
-  EXTERNAL_SOURCE_DENIAL_LABEL, externalSourceDenialOwner, snapshotFactReaders, type Db, type Json,
+  EXTERNAL_SOURCE_DENIAL_LABEL, externalSourceDenialOwner, snapshotFactReaders, type Db, type Json, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { recordLocalRead } from '../../../../kernel/src/work/effects.ts';
 import { externalLearningReader, externalSelectionFactId, externalSelectionWitness } from '@mangekyo/module-capture/views/external-selection';
@@ -17,7 +17,7 @@ import { openKnowledgeMaintenance } from '../../research/research-maintenance.ts
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import { mockProviderSettings, openStudioTestConfig } from './fixtures/studio-config.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
-import { mutateFactAccess, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
+import { mutateFactAccess, seedLegacySelection, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 
 async function selectedSource(db: Db, model?: string) {
   const mods = await loadStudioTestModules('capture', 'companion', 'content');
@@ -219,20 +219,8 @@ studioPgTest('ExternalSourceGuard enforces recipient scoping, tombstones, and ze
   // Seed pre-MAN-5 legacy capture.<connectorId>Selection row -> clearConnectorLocal revokes it cleanly without crashing.
   const legacySelType = `capture.${connectorId}Selection`;
   const legacySelFactId = await externalSelectionFactId(studioLearner, 'ext-sel-legacy', legacySelType);
-  await host.lockedTx(async tx => {
-    const legacyData = JSON.stringify({
-      id: 'ext-sel-legacy', root: { kind: 'page', id: '44444444-4444-4444-4444-444444444444' },
-      preset: 'storage', recipients: [], active: true,
-      continuity: [{ id: studioLearner, purpose: 'storage', sinceEpoch: '1' }],
-    });
-    await tx.insert('facts', {
-      learner_id: studioLearner, id: legacySelFactId, type: legacySelType, current_rev: 1,
-      access_epoch: 0, purpose: ['storage'], sticky: true, retracted_rev: null, created_tick: 1, changed_tick: 1,
-    });
-    await tx.insert('fact_revs', {
-      learner_id: studioLearner, fact_id: legacySelFactId, rev: 1, data: legacyData,
-      purpose: ['storage'], sticky: true, source_derivation_id: null, kind: 'value', author: 'learner', command_id: stableId('legacy-sel-seed'), tick: 1, corrects_rev: null,
-    });
-  });
+  await host.lockedTx(tx =>
+    seedLegacySelection(tx, '1' as Tick, legacySelFactId, legacySelType, 'ext-sel-legacy', stableId('legacy-sel-seed')),
+  );
   await expect(externalHost.clearConnectorLocal!(connectorId, 'rest')).resolves.toBeUndefined();
 });
