@@ -17,7 +17,7 @@ import { QuestionPresentation, useWorkbookPresentation } from '../workbook-prese
 import type { Resource } from '../workspace.tsx';
 import {
   ApiError, loadFaultPatterns, loadPaper, loadPreSubmitCue, loadPreSubmitPitfalls, loadReviewActions,
-  markCorrected, recheckCritique, setAttemptTeaching, type FaultPatternWire,
+  markCorrected, recheckCritique, setAttemptResearch, setAttemptTeaching, type FaultPatternWire,
 } from './api.ts';
 import { WorkbookBacktraceReview } from './DualBacktraceDrawer.tsx';
 import { ExamPacingMirrorCard, PacingOpeningReminder } from './ExamPacingMirror.tsx';
@@ -35,13 +35,12 @@ import type {
   CompanionCitation, L0Source, OpenedHintState, PreSubmitPitfall, SavedTakeawayState,
   WorkbookMaterialAnchor, WorkbookReviewActions, WorkbookV2Assessment, WorkbookV2Attempt, WorkbookV2Detail,
 } from './types.ts';
-import {
-  WorkbookBottomDock, WorkbookHeader, WorkbookQuestionNav, WorkbookSubmitConfirm, WorkbookTeachingChoice,
-} from './WorkbookChrome.tsx';
+import { AttemptUses } from './AttemptUses.tsx';
+import { WorkbookBottomDock, WorkbookHeader, WorkbookQuestionNav, WorkbookSubmitConfirm } from './WorkbookChrome.tsx';
 
 type PreSubmitState = { open: boolean; loading: boolean; unavailable: boolean; pitfalls: readonly PreSubmitPitfall[] };
 type SubmitState = { busy: boolean; error: string; queued: boolean };
-type ReviewAction = 'assess' | 'correct' | 'recheck' | 'repair' | 'teaching';
+type ReviewAction = 'assess' | 'correct' | 'recheck' | 'repair' | 'teaching' | 'research';
 const CLOSED_PRESUBMIT: PreSubmitState = { open: false, loading: false, unavailable: false, pitfalls: [] };
 const IDLE_SUBMIT: SubmitState = { busy: false, error: '', queued: false };
 
@@ -941,12 +940,23 @@ function WorkbookSession({
           setPaperUrlAttempt();
         }}
       />
-      {submittedAttempt?.rev && paper.revision && !paper.sealedPractice && (
-        <WorkbookTeachingChoice checked={submittedAttempt.teaching === true} disabled={Boolean(busyAction) || busy}
-          onChange={enabled => void runReviewAction('teaching', submittedAttempt.id, async () => {
+      {submittedAttempt && !paper.sealedPractice && (
+        <AttemptUses key={`${reviewKey}:${paper.revision}`} paperId={paperId} paperRev={paper.revision}
+          attempt={submittedAttempt} disabled={Boolean(busyAction) || busy}
+          onRefresh={() => void runReviewAction('teaching', submittedAttempt.id, refreshPaper, () => '请联网后刷新卷面。')}
+          onChange={(kind, enabled) => void runReviewAction(kind, submittedAttempt.id, async () => {
+            if (!paper.revision || !submittedAttempt.rev) return;
             refreshAbortRef.current?.abort();
-            applyLoadedPaper(await setAttemptTeaching(paperId, submittedAttempt.id, paper.revision!, submittedAttempt.rev!, enabled));
-          }, () => '没能确认读取权限，请刷新后核对开关。')} />
+            try {
+              if (kind === 'teaching') {
+                await setAttemptTeaching(paperId, submittedAttempt.id, paper.revision, submittedAttempt.rev, enabled);
+              } else {
+                await setAttemptResearch(paperId, submittedAttempt.id, submittedAttempt.rev, enabled);
+              }
+            } finally {
+              await refreshPaper();
+            }
+          }, () => '用途变更未能确认，请核对最新状态后再决定。')} />
       )}
       {destination && (pendingIds.length > 0 || grading.progress) && total > 1 && !singleQuestionOnly && (
         <AssessTrigger key={scope} destination={destination}

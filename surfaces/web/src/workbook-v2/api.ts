@@ -1,5 +1,5 @@
 import { api, ApiError, apiUpload, deletedSubmission, requestId, submissionId } from '../api.ts';
-import { observedDeletionWatermark } from '../deletion-watermark.ts';
+import { notifyAccessChange, observedDeletionWatermark } from '../deletion-watermark.ts';
 import { notifyTakeawayChange } from '../shared/takeaway-changes';
 import { offlinePaperCacheKey, readGuardedValue, writeGuardedValue } from '../offline/client-store.ts';
 import type { ItemPacing } from '../workbook-pacing.ts';
@@ -91,7 +91,8 @@ export type SubmitAttemptBody = {
 export const submitAttempt = (paperId: string, body: SubmitAttemptBody) =>
   post<WorkbookV2Detail>(paperPath(paperId, '/attempts'), body);
 export const setAttemptTeaching = (paperId: string, attemptId: string, paperRev: number, attemptRev: number, enabled: boolean) =>
-  post<WorkbookV2Detail>(attemptPath(paperId, attemptId, '/teaching'), { paperRev, attemptRev, enabled });
+  post<WorkbookV2Detail>(attemptPath(paperId, attemptId, '/teaching'), { paperRev, attemptRev, enabled })
+    .finally(notifyAccessChange);
 export const loadPreSubmitCue = (paperId: string, rev: number, itemId: string, signal: AbortSignal) =>
   getNoStore<{ itemId: string; text: string; justGraduated: false } | null>(
     paperPath(paperId, `/items/${enc(itemId)}/inhibition?paperRev=${rev}`), signal,
@@ -104,13 +105,23 @@ export const loadOpeningReminder = (paperId: string, signal: AbortSignal) =>
   getNoStore<{ status?: 'unknown' | 'ready'; activeReminder: PacingReminder | null }>(
     `/papers/exam-pacing?paperId=${enc(paperId)}&view=opening`, signal,
   );
-export const loadPacingPermission = (paperId: string, attemptId: string, signal: AbortSignal) =>
-  getNoStore<{ allowed: boolean; revision: number }>(attemptPath(paperId, attemptId, '/research-permission'), signal);
+export type AttemptPermission = {
+  paperId: string; attemptId: string; revision: number; allowed: boolean; teaching: boolean;
+  paperRev?: number; paperTeaching?: boolean; canGrantTeaching?: boolean; canEditTeaching?: boolean;
+};
+export const loadAttemptPermission = (paperId: string, attemptId: string, signal: AbortSignal) =>
+  getNoStore<AttemptPermission>(attemptPath(paperId, attemptId, '/research-permission'), signal);
+export const setAttemptResearch = (paperId: string, attemptId: string, revision: number, allowed: boolean) =>
+  api<AttemptPermission>(attemptPath(paperId, attemptId, '/research-permission'), {
+    method: 'PUT', body: { revision, allowed, requestId: requestId() },
+  }).finally(notifyAccessChange);
 export const savePacingReminder = (
   paperId: string, body: { requestId: string; attemptId: string; attemptRev: number; allowResearch: boolean },
-) => post<{ id: string; rev: number; undo_token: string; line: string }>(paperPath(paperId, '/exam-pacing-reminder'), body);
+) => post<{ id: string; rev: number; undo_token: string; line: string }>(paperPath(paperId, '/exam-pacing-reminder'), body)
+  .finally(notifyAccessChange);
 export const undoPacingReminder = (paperId: string, undoToken: string) =>
-  post<{ status: 'undone'; id: string }>(paperPath(paperId, '/exam-pacing-reminder/undo'), { undo_token: undoToken });
+  post<{ status: 'undone'; id: string }>(paperPath(paperId, '/exam-pacing-reminder/undo'), { undo_token: undoToken })
+    .finally(notifyAccessChange);
 export const runCodePublicSample = (paperId: string, itemId: string, body: { answer: string }) =>
   post<CodePublicSampleResult>(paperPath(paperId, `/items/${enc(itemId)}/code-sample-run`), body);
 
