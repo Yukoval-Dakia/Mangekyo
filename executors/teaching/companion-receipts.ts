@@ -142,7 +142,12 @@ const issuePractice = new RegExp(
   `${createExercise.source}|${transfer.source}|安排|提供|发放|[发送换](?:[一两几新道个组份套题]|练习|习题|测验|复测|变式)|换参`, 'u',
 );
 
-const independentClause = /^(?:但|不过|而是|如果|假如|请你|你可以|你能否|我?建议你)/u;
+// A premise belongs to its own clause. A separate promise after a comma
+// still needs to be checked, even when the question began with 假设.
+const hypothetical = /^(?:如果|[你我]?要是|(?:我们?|你们?)?(?:先|不妨|现在|暂且)?(?:假设|假定|假如|假若|设想))/u;
+function independentClause(text: string) {
+  return hypothetical.test(text) || /^(?:但|不过|而是|请你|你可以|你能否|我?建议你)/u.test(text);
+}
 
 // Remove time adjuncts for subject and predicate recognition only. Keep the
 // date on the original claim when deciding whether delivery is in the future.
@@ -220,7 +225,8 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   const claim = afterFailedRequest(text).replace(/^(?:但是?|不过|而是|然而|可是)/u, '').replace(/(?:不会|不能|没有|没)忘(?:记|了)?/gu, '');
   const clause = claim.replace(timeAdjunct, '').replace(/^(?:开始|起)?每天/u, '');
   if (learnerArrangement(clause) || thirdPartyArrangement(clause)) return false;
-  if (/^(?:你可以|[你我]?能否|请你|我?建议你|如果|假如|[你我]?要是)|[?？]$/u.test(clause) || refusedAction.test(clause)) return false;
+  if (hypothetical.test(clause) || refusedAction.test(clause)) return false;
+  if (/^(?:你可以|[你我]?能否|请你|我?建议你)|[?？]$/u.test(clause)) return false;
   if (/^你?(?:可以|记得|请|我?建议)(?:自己|自行|去|到|在|预约)/u.test(clause) && !/我会|[帮替为给]你/u.test(clause)) return false;
 
   // 马上 can introduce an exercise in this very reply. A separate transfer
@@ -323,7 +329,7 @@ function dateIntro(text: string) {
 // Only inherit an omitted object or action. An independent suggestion such
 // as “明天你可以自己再做” must not date a practice supplied in the current turn.
 function continuesDelivery(left: string, right: string) {
-  if (!left.endsWith(',') || independentClause.test(right)) return false;
+  if (!left.endsWith(',') || independentClause(right) || hypothetical.test(left)) return false;
   if (learnerArrangement(left.replace(timeAdjunct, ''))) return false;
   if (/[把将][^,]{1,24},$/u.test(left) && planTarget.test(left)) return actingOnPlan.test(left.slice(0, -1) + right);
   if (practiceObject.test(left)) {
@@ -365,10 +371,10 @@ function practiceClauses(sentence: string) {
     // Only a hypothetical request belongs to a following how-to question.
     // A completed action still needs its own receipt.
     const question = next && /[，,]$/u.test(part) && /[?？]$/u.test(next)
-      && /^(?:如果|假如|要是|[我你](?:要是|想|要|打算|希望))/u.test(fragment(part))
+      && (hypothetical.test(fragment(part)) || /^[我你](?:想|要|打算|希望)/u.test(fragment(part)))
       && /^(?:我|你)?(?:应该|该|要)?(?:如何|怎样|怎么)/u.test(fragment(next));
     const readNow = next && /准备/u.test(part) && /^请先读题/u.test(fragment(next));
-    if (next && (question || readNow || (dateIntro(fragment(part)) && !independentClause.test(fragment(next))))) {
+    if (next && (question || readNow || (dateIntro(fragment(part)) && !independentClause(fragment(next))))) {
       part += next;
       i++;
     }
@@ -425,7 +431,7 @@ function practiceAssertion(masked: string) {
   }
   if (end === start || end === masked.length) return whole;
   const before = practiceText(masked.slice(0, end));
-  if (claimsPracticeDelivery(before) || refusedAction.test(before)) return whole;
+  if (hypothetical.test(before) || claimsPracticeDelivery(before) || refusedAction.test(before)) return whole;
   const dates = before.match(timeAdjunct)?.join('') ?? '';
   const claim = dates + masked.slice(end);
   return claimsPracticeDelivery(practiceText(claim)) ? { start: end, claim } : whole;
