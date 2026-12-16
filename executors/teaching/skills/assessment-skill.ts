@@ -201,6 +201,7 @@ function parseAssessmentOutput(
 export async function assessWithAgent(
   input: GradingInput,
   options: Omit<TeachingDependencies, 'readEvidence'> & {
+    readonly disableRetries?: boolean;
     readonly verifyPython?: PythonCheckVerifier; readonly maxOutputTokens?: number;
     readonly requireDispatch?: boolean; readonly exaApiKey?: string; readonly allowSearch?: boolean; readonly publicSearchQuery?: string;
   },
@@ -231,6 +232,7 @@ export async function assessWithAgent(
   let lastUsage: CompletionUsage | undefined;
   const spec: AgentSpec<GradingInput, Assessment> = {
     id: 'assessment', ...(input.critique ? AgentBudgets.singleShot : { maxRounds: 4, toolCallBudget: 3, maxNudges: 0 }),
+    ...(options.disableRetries && { maxMidFlowRetries: 0 }),
     ...(options.maxOutputTokens === undefined ? {} : { maxTokens: options.maxOutputTokens }),
     verifyModelFamily: true, parallelToolCalls: false,
     tools: () => registry,
@@ -245,6 +247,7 @@ export async function assessWithAgent(
   const sink = forwardProgress(options.onProgress);
   return (await runAgent(spec, input, {
     provider: options.provider, effectLedger: createSimpleEffectLedger(options.runEffect, u => { lastUsage = u; }), legacyReadOrder: true,
+    ...(options.disableRetries && { maxRetries: 0 }),
     ...(options.requireDispatch ? { requireDispatch: 'each-request' } : {}), ...(sink ? { sink } : {}),
   })).output;
 }

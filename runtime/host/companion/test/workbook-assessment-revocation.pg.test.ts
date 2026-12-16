@@ -163,3 +163,44 @@ studioPgTest('MAN-279 同卷两题模型请求重叠，独立写回且不修改�
     await provider.close();
   }
 });
+
+studioPgTest('MAN-562 只有明确拒单可换代，重试再次限流后重放仍复用原回执', async db => {
+  const workbook = openWorkbook(db, await loadStudioTestModule('activity'));
+  const paper = await workbook.save({
+    requestId: 'refusal-paper', title: '批改', questions: [
+      { kind: 'rubric', prompt: '计算', rubric: '核对' }, { kind: 'rubric', prompt: '验算', rubric: '核对' },
+    ],
+  });
+  const { attempts: [attempt] } = await workbook.submit(paper.id, {
+    requestId: 'refusal-attempt', answers: { q1: '42', q2: '42' }, assessmentConsent: [],
+  });
+  let calls = 0;
+  const provider = await startMockServer((_, res) => {
+    calls++;
+    if (calls <= 2) res.writeHead(429).end();
+    else if (calls === 3) res.writeHead(503).end('insufficient_quota');
+    else {
+      const checks = [{ criterion: '结果', status: 'correct', reference: '42', quote: '42', earned: 1, possible: 1 }];
+      const delta = { content: JSON.stringify({ verdict: 'correct', checks }) };
+      const chunk = { model: 'assessment-fixture', choices: [{ delta, finish_reason: 'stop' }] };
+      res.writeHead(200, { 'content-type': 'text/event-stream' }).end('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n');
+    }
+  });
+  const config = openStudioTestConfig('rubric-refusal-', { MANGEKYO_LLM_BASE_URL: '', MANGEKYO_LLM_API_KEY: '' });
+  try {
+    const { model, baseUrl, protocol, reasoningEffort, activeProviderId: providerId } = writeAssessmentSettings(config, provider.origin);
+    const grade = (questionId: string, requestId: string) => workbook.assess(paper.id, attempt!.id, {
+      questionId, requestId, providerBaseUrl: baseUrl, consent: 'send-question-answer-rubric',
+      route: { model, baseUrl, protocol, reasoningEffort, providerId },
+    });
+    for (const id of ['first-send', 'first-retry', 'first-retry', 'first-send']) {
+      await expect(grade('q1', id)).rejects.toMatchObject({ responseCode: 'grading_rate_limit' });
+    }
+    for (const id of ['other-send', 'other-retry']) {
+      await expect(grade('q2', id)).rejects.toMatchObject({ responseCode: 'grading_unknown' });
+    }
+    const result = await grade('q1', 'last-retry');
+    expect(result.attempts[0]?.assessments).toMatchObject([{ questionId: 'q1', verdict: 'correct' }]);
+    expect(calls).toBe(4);
+  } finally { config.close(); await provider.close(); }
+});

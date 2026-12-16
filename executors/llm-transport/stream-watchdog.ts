@@ -14,9 +14,14 @@ export type StreamWatchdog = Readonly<{
 const billingErrorRe = /insufficient[_\s-]*(quota|balance|credit|credits|fund|funds)|credit[_\s-]*balance.*(low|exhausted|insufficient)|exceeded your current quota|quota[_\s-]*exceeded|out of credits?|billing[_\s-]*(hard[_\s-]*limit|not[_\s-]*active|error)|payment[_\s-]*required|arrearage|余额不足|额度不足|额度已用尽|欠费|账单异常/i;
 const authErrorRe = /invalid[_\s-]*api[_\s-]*key|incorrect api key|authentication[_\s-]*failed|unauthorized|permission[_\s-]*denied|access[_\s-]*denied|account.*(suspended|deactivated|banned|disabled)|api key.*(expired|revoked|invalid)|密钥无效|无权限|权限不足|鉴权失败/i;
 
+export function quotaRejectionReason(status: number | undefined) {
+  const tag = status ? `HTTP ${status}` : '服务拒绝';
+  return `模型服务余额或额度不足（${tag}），请充值或切换其他模型。`;
+}
+
 export function classifyFatalProviderError(status: number | undefined, detail: string): string | undefined {
   const tag = status ? `HTTP ${status}` : '服务拒绝';
-  if (status === 402 || billingErrorRe.test(detail)) return `模型服务余额或额度不足（${tag}），请充值或切换其他模型。`;
+  if (status === 402 || billingErrorRe.test(detail)) return quotaRejectionReason(status);
   if (status === 401 || status === 403 || authErrorRe.test(detail)) return `模型服务鉴权或权限不足（${tag}），请检查 API Key 或供应商权限配置。`;
   return undefined;
 }

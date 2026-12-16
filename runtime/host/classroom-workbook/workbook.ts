@@ -1,8 +1,8 @@
+import { checkRubricReceipt, rubricFailure, rubricGeneration, uncertainGrade } from './rubric-recovery.ts';
 import { saveIntakePaper } from './intake-questions.ts';
 import { readMisconceptions } from '../knowledge/misconceptions.ts';
 import { failureSlopeThreshold } from '@mangekyo/module-learner/views/autonomy-fading';
 import { randomBytes } from 'node:crypto';
-import { TeachingError } from '@mangekyo/executor-llm-transport';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { createPythonDeriverHost, type PythonDeriverHost } from '@mangekyo/python-deriver';
 import type { TeachingDispatch } from '@mangekyo/teaching';
@@ -892,19 +892,22 @@ export function openWorkbook(
     const definition = focus
       ? { verifiableChecks: [{ checkId: focus.checkId, label: focus.label }], ungradableDimensions: [], focusCheckId: focus.checkId }
       : hc.parseRequest(() => wb.workbookCritiqueDefinition(selected.question.rubric), '没能读懂这道题的批改要求，请检查参考要点。');
-    const generation = revision && prior ? hc.stableId('rubric-recheck', prior.id, request.requestId) : prior?.id ?? hc.stableId(
-      'rubric-input', JSON.stringify(selected.manifest.inputs), request.providerBaseUrl, request.publicSearchQuery ?? '',
-    );
+    const generation = revision && prior ? hc.stableId('rubric-recheck', prior.id, request.requestId)
+      : await rubricGeneration(db, attemptId, request, selected.manifest, {
+        priorId: prior?.id, durable, confirmed: route !== undefined,
+      });
+    let toolFallback = false;
     const runAssessmentEffect: NonNullable<Parameters<typeof assessWithAgent>[1]['runEffect']> = async (step, invoke) => {
       const authorize = async (tx: k.DbTransaction) => {
         const current = await hc.loadSettings('assessment');
-        const sameProvider = hc.sameActiveProvider(settings, current) && current.apiKey === settings.apiKey;
+        const sameProvider = hc.sameActiveProvider(settings, current) && current.apiKey === settings.apiKey &&
+          hc.providerAccount(current)?.accountRevision === hc.providerAccount(settings)?.accountRevision;
         const searchAuthorized = current.allowSearch && current.exaApiKey === settings.exaApiKey;
         const valid = await manifestValid(tx, selected.manifest);
         if (!sameProvider || (automatic && !(await canAutomaticallyGrade(current)))) fail(409, '模型配置已变化，请重新确认批改。');
         if (step.provider === 'tool:exa_search' && !searchAuthorized) fail(409, '公开检索授权已撤回。');
         if (!valid) fail(409, '批改依据已经变化。');
-        if (revision && (await allAssessments(tx, paperId, selected.assessmentId)).get(attemptId)?.[0]?.id !== prior?.id) {
+        if ((await allAssessments(tx, paperId, selected.assessmentId)).get(attemptId)?.[0]?.id !== prior?.id) {
           fail(409, '原批注已变化，请刷新后再复核。');
         }
       };
@@ -926,8 +929,9 @@ export function openWorkbook(
         },
         authorize, selected.independent && !request.publicSearchQuery ? { manifest: selected.manifest } : undefined,
       );
-      if (effect.kind === 'unknown') fail(409, '还没确认这次批改的结果，暂时没有重复发送。');
+      if (effect.kind === 'unknown') throw uncertainGrade();
       if (typeof effect.result !== 'string') throw new Error('提供方返回的批改结果无效。');
+      if (!step.provider.startsWith('tool:')) toolFallback = checkRubricReceipt(effect.result, step.index, toolFallback);
       return effect.result as Awaited<ReturnType<typeof invoke>>;
     };
     const answer = revision?.revisedAnswer ?? selected.answer;
@@ -936,17 +940,10 @@ export function openWorkbook(
       ...(selected.question.explanation && { context: { referenceSolution: selected.question.explanation } }),
       answer, rubric: selected.question.rubric, ...(definition && { critique: definition }),
     }, {
-      provider: settings, runEffect: runAssessmentEffect, requireDispatch: true,
+      provider: settings, runEffect: runAssessmentEffect, requireDispatch: true, disableRetries: true,
       allowSearch: settings.allowSearch, exaApiKey: settings.exaApiKey,
       ...(request.publicSearchQuery ? { publicSearchQuery: request.publicSearchQuery } : {}),
-    }).catch((error: unknown) => {
-      if (error instanceof hc.RequestError) throw error;
-      if (definition) fail(502, '批注未完成，原作答和此前批注已保留。');
-      if (!durable && error instanceof TeachingError) {
-        return { verdict: 'pending' as const, feedback: error.message, evidence: [], trace: [] };
-      }
-      fail(502, '批改未完成，原作答已保留。');
-    });
+    }).catch((error: unknown) => rubricFailure(error, !!definition, durable));
     const assessedAt = new Date().toISOString();
     const resolveResult = () => {
       if (!definition) return wb.workbookAssessmentResult(assessed);
@@ -1044,7 +1041,7 @@ export function openWorkbook(
       }, false, !explicit, true);
       await k.finishWork(db, ref);
     } catch (error) {
-      if (error instanceof hc.RequestError && (error.status === 400 || error.status === 403 || error.status === 404)) {
+      if (error instanceof hc.RequestError && [400, 403, 404, 429].includes(error.status)) {
         await k.failWork(db, ref, tx => k.markSlotFailed(
           tx, workbookRubricAssessmentSlot, work.slotKey, { status: 'blocked', reason: error.message },
         ));

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { formatLearnerError, requestId, type Settings } from '../api.ts';
+import { ApiError, formatLearnerError, requestId, type Settings } from '../api.ts';
 import { selectedRoute } from '../model-route.ts';
 import { assessRubric } from './api.ts';
 import type { WorkbookV2Attempt } from './types.ts';
@@ -41,7 +41,7 @@ function mergeQuestion(previous: WorkbookV2Attempt, incoming: WorkbookV2Attempt,
 export function useRubricGrading(scope: string) {
   const active = useRef<AbortController | null>(null);
   const [progress, setProgress] = useState('');
-  const [errors, setErrors] = useState(new Map<string, string>());
+  const [errors, setErrors] = useState(new Map<string, { message: string; unknown: boolean }>());
   useEffect(() => {
     setErrors(new Map());
     setProgress('');
@@ -88,7 +88,8 @@ export function useRubricGrading(scope: string) {
           if (signal.aborted) throw error;
           failed++;
           const message = formatLearnerError(error, '批改没有完成。');
-          setErrors(previous => new Map(previous).set(questionId, message));
+          const unknown = error instanceof ApiError && error.code === 'grading_unknown';
+          setErrors(previous => new Map(previous).set(questionId, { message, unknown }));
         }
         setProgress(status());
       });
