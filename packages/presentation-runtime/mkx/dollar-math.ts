@@ -1,12 +1,16 @@
 // Shared with Markdown normalization. A single-dollar span stays on one line.
 // Don't pair prices like "$5 和 $10" or "$5, 当前 {v}, $10" or consume a later formula's opener.
+// Only reinterpret a closing dollar as an opener when it starts a distinct expression.
+// A variable, TeX command or operation is stronger evidence than the prose between spans.
+const expressionStart = /[ \t]*(?:[a-zA-Z](?=[ \t]*\$)|[\\({[+-][a-zA-Z0-9]|[a-zA-Z0-9]+[ \t]*[=<>+*/^_(!\\-])/;
+const separateMath = String.raw`(?:\$\$|\$${expressionStart.source}[^$\n]*\$(?!\d))`;
+const startsMath = new RegExp('^' + separateMath);
 const priceTail = [
   /[，、。；：！？）》】」』]/.source,
   /[,;:?)\]]\s*(?:[\u3400-\u9fff$<{]|[A-Za-z]{2,}|[A-Za-z]\s+[A-Za-z\u3400-\u9fff$]|$)/.source,
   // ! can be factorial. Keep a price before another price or a separate equation.
   /!\s*(?:$|\$\d)/.source,
-  /![ \t]*[A-Za-z\u3400-\u9fff]{2}[^$\n]*\$(?=\$|[^$\n]+\$(?!\d))/.source,
-  /![ \t]+\$(?=\$|(?:[A-Za-z]|\\[A-Za-z]+)(?:[_^=+*/-][^$\n]*)?\$(?!\d))/.source,
+  /![ \t]*(?:[A-Za-z\u3400-\u9fff][^$\n]*)?[ \t]/.source + separateMath,
   /\.\s+(?:[\u3400-\u9fff$<{]|[A-Za-z]{2,}|[A-Za-z]\s+[A-Za-z\u3400-\u9fff$])/.source,
   /\s+(?:[\u3400-\u9fff$]|[A-Za-z]{2,}\s+\$)/.source,
 ].join('|');
@@ -70,10 +74,14 @@ export function splitMathExcerpt(text: string) {
     const script = Math.max(body.lastIndexOf('_'), body.lastIndexOf('^'));
     if (script < 0 && text[at - 1] !== '}') continue;
     const tail = body.slice(script + 1);
-    const prose = /^\s+\p{Ideographic}{2,}\s+$/u.test(tail) || /^\s+\p{L}[\p{L} \t]*[,;:，。；：！？、]\s*$/u.test(tail);
+    const prose = /^\s+\p{Ideographic}{2,}[\s，。；：！？、,;:]+$/u.test(tail)
+      || /^\s+\p{L}+(?:[ \t]+\p{L}+)+[,;:，。；：！？、]\s*$/u.test(tail);
     if (!prose) continue;
     const next = scanDollar(text, close);
     if (!next.math || /^[\s\p{Ideographic}\p{P}]*$/u.test(text.slice(close + 1, next.end - 1))) continue;
+    // 若原配对后已经有独立公式，保留二者之间的正文，不能将其读作公式。
+    const following = scanDollar(text, next.end - 1);
+    if (following.math && startsMath.test(text.slice(next.end - 1, following.end))) continue;
     cuts.push(close);
     cursor = close;
   }
