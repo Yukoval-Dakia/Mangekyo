@@ -146,3 +146,14 @@ export const pruneTurnStream = async (
   return (await tx.query(`DELETE FROM studio_turn_stream WHERE learner_id=$1${hasKeep ? ' AND NOT (turn_id=ANY($2::text[]))' : ''}`,
     hasKeep ? [learner, opts.keepTurnIds!] : [learner])).rowCount;
 };
+
+// A missing live row is not proof that a session step was never dispatched.
+export function listSessionEffectSteps(tx: ReadTransaction, ownerId: string, label: string, prefix: string) {
+  return queryRows<{ stepKey: string; endedTick: Tick | null; result: unknown }>(tx, `
+    SELECT step_key AS "stepKey", ended_tick::text AS "endedTick",
+      CASE WHEN state='done' AND effect_may_settle(learner_id, owner_id, started_tick, input_basis) THEN result END AS result
+    FROM effects WHERE learner_id=$1 AND owner_kind='session' AND owner_id=$2 AND label=$3 AND starts_with(step_key,$4)
+    UNION ALL SELECT step_key, NULL, NULL FROM erased_effect_receipts
+    WHERE learner_id=$1 AND owner_kind='session' AND owner_id=$2 AND label=$3 AND starts_with(step_key,$4)`,
+  [tx.learner, ownerId, label, prefix]);
+}

@@ -832,7 +832,8 @@ function WorkbookSession({
       !formalCriteria?.some(c => c.itemId === q.id) && !(appeal?.status === 'resolved' && !appeal.stale) &&
       (!assessment || (!assessment.critique && assessment.verdict === 'pending'));
   }).map(q => q.id) : [];
-  const currentAssessEligible = Boolean(current && pendingIds.includes(current.id));
+  const sendableIds = pendingIds.filter(id => !grading.errors.get(id)?.unknown);
+  const currentAssessEligible = Boolean(current && sendableIds.includes(current.id));
   // 正式评分可判定纯照片失分，原始反馈仍可能是 pending。订正资格以宿主核验后的题位为准。
   const currentCorrection = submittedAttempt && current && correctionItemIds.has(current.id) && typeof submittedAttempt.rev === 'number'
     ? { attemptRev: submittedAttempt.rev, recorded: currentCorrected } : undefined;
@@ -958,18 +959,22 @@ function WorkbookSession({
             }
           }, () => '用途变更未能确认，请核对最新状态后再决定。')} />
       )}
-      {destination && (pendingIds.length > 0 || grading.progress) && total > 1 && !singleQuestionOnly && (
+      {destination && (sendableIds.length > 0 || grading.progress) && total > 1 && !singleQuestionOnly && (
         <AssessTrigger key={scope} destination={destination}
-          progress={grading.progress} count={pendingIds.length} onAssess={() => handleAssess(pendingIds)} />
+          progress={grading.progress} count={sendableIds.length} onAssess={() => handleAssess(sendableIds)} />
       )}
       {destination?.authorized && grading.errors.size > 0 && questions.map((question, order) => {
-        const message = grading.errors.get(question.id);
-        if (!message || !pendingIds.includes(question.id)) return null;
+        const failure = grading.errors.get(question.id);
+        if (!failure || !pendingIds.includes(question.id)) return null;
         return (
           <div className="wbv2-error" key={question.id} role="alert">
-            {formatGradingErrorMessage(order, message)}{' '}
+            {formatGradingErrorMessage(order, failure.message)}{' '}
             <Button variant="text" size="sm" disabled={Boolean(busyAction)}
-              onClick={() => handleAssess([question.id])}>重试第 {order + 1} 题</Button>
+              onClick={() => failure.unknown
+                ? void runReviewAction('assess', question.id, refreshPaper, () => '请联网后刷新卷面。')
+                : handleAssess([question.id])}>
+              {failure.unknown ? '刷新批改结果' : `重试第 ${order + 1} 题`}
+            </Button>
           </div>
         );
       })}
