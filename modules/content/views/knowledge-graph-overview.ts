@@ -7,7 +7,7 @@ import { addSetValue, getOrInit } from './content-guard.ts';
 import { parseCreateKnowledgeEntity } from '../facts/knowledge-entity/proposal.ts';
 import { evolveGraphCommand, mergeEntityCommand, projectGraphEvolution } from './graph-evolution.ts';
 import {
-  createKnowledgeEdgeCommand, knowledgeEdgeLabels, knowledgeEdgeType, knowledgeEndpointKind,
+  createKnowledgeEdgeCommand, hasHeldKnowledgeSource, knowledgeEdgeLabels, knowledgeEdgeType, knowledgeEndpointKind,
   openKnowledgeWalkEdge, parseEdgeEvidence, parseEdgeWrite, readKnowledgeUse, verifyKnowledgeEdgeProposal, workspaceEntryType,
   type KnowledgeEdgeKind, type KnowledgeEndpoint, type KnowledgeMotifBridge, type KnowledgeSourceUse,
 } from './knowledge-edge.ts';
@@ -22,6 +22,7 @@ import { textbookPageFrom, textbookPageType } from './textbook-page.ts';
 export type ContentReadScope = ReadTransaction;
 export type KnowledgeGraphOverviewAccess = KnowledgeReadAccess & {
   readonly read: KnowledgeReadAccess['read'] & { readonly preloadFollowing?: (ids: readonly FactId[]) => Promise<void> };
+  readonly readHolds: () => Promise<ReadonlySet<string>>;
   readonly evolutionEvidence?: boolean;
   readonly motifEvidence?: boolean;
   readonly verifyFact?: (fact: FactSnapshot) => Promise<boolean>;
@@ -365,6 +366,7 @@ export async function readAuthorizedKnowledgeGraph(tx: ContentReadScope, access:
     const base = { proposalId, commandType, status: 'pending' as const, createdTick };
     if (commandType === createKnowledgeEdgeCommand) {
       const { edge, purpose } = parseEdgeWrite(input);
+      if (hasHeldKnowledgeSource(edge, await access.readHolds())) return;
       const opened = await verifyKnowledgeEdgeProposal(access, edge, purpose);
       if (!await allExternalSourcesOk(access, opened)) return;
       const lookup = (use: KnowledgeSourceUse) => opened.find(f => f.ref.id === use.id && f.ref.rev === use.rev)

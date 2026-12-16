@@ -73,6 +73,8 @@ export type PrerequisiteDagEdgeInput =
   | { readonly kind: KnowledgeEdgeKind; readonly fromId: FactId; readonly toId: FactId };
 
 export const knowledgeUseKey = (use: KnowledgeSourceUse): string => `${use.id}:${use.rev}:${use.accessEpoch}`;
+export const hasHeldKnowledgeSource = (edge: KnowledgeEdge, held: ReadonlySet<string>) =>
+  edge.sourceUses.some(use => held.has(use.id));
 export const isEntityEndpoint = (kind: KnowledgeEndpointKind) => kind === 'concept' || kind === 'method' || kind === 'archetype';
 
 export function knowledgeEndpointKind(fact: FactSnapshot): KnowledgeEndpointKind | undefined {
@@ -208,7 +210,9 @@ export async function verifyKnowledgeEdgeProposal(
 ): Promise<readonly FactSnapshot[]> {
   const facts = await verifyKnowledgeEdge(ctx, edge);
   for (const use of edge.sourceUses) {
-    const current = await ctx.read.fact(use.id, { mode: 'following' });
+    const current = await ctx.read.fact(use.id, {
+      mode: 'following', ...(purpose === 'teaching' && { requirePurpose: purpose }),
+    });
     if (current.ref.rev !== use.rev || current.accessEpoch !== use.accessEpoch) throw new KnowledgeEdgeBasisError('提议引用的来源版本已更新。');
     if (purpose === 'teaching' && !hasPurpose(current.purpose, 'teaching')) throw new KnowledgeEdgeBasisError('提议来源的学习用途已变化。');
   }

@@ -18,11 +18,10 @@ import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import type { WorkspaceWitness } from '../core/context.ts';
 import { RequestError } from '../core/endpoint-kit.ts';
 import { purpose, purposeReader, studioHost, studioModule } from '../core/identity.ts';
-import { readKnowledgeSources, type SourceAccess, type WorkspaceSourceRecipient } from './source-read.ts';
+import { readKnowledgeSources, readPendingKnowledgeSources, type SourceAccess, type WorkspaceSourceRecipient } from './source-read.ts';
 
 export type OpenedRelationSource = { ref: SourceRefV1; witness: WorkspaceWitness };
 const ownerAccess: SourceAccess = { recipient: 'learner' };
-const reviewAccess: SourceAccess = { recipient: 'workspace', maySend: () => true };
 const reopenRelationAction = (refs: string | string[]) => ({ tool: 'open_learning' as const, args: { refs }, why: '请先重新打开当前获准的来源与核验证明。' });
 const retryRelationAction = { tool: 'save_relation' as const, args: {}, why: '按工具声明提供关系类型、起止节点引用和适用边界。' };
 const searchRelationAction = { tool: 'search_workspace' as const, args: {}, why: '重新检索当前获准的学习记录。' };
@@ -134,8 +133,7 @@ export function openRelationReview(db: Db, contentModule: LoadedModule, afterFac
       u => !current.some(r => r.id === u.id && r.currentRev === u.rev && r.accessEpoch === u.accessEpoch && r.retractedRev === null),
     )) return undefined;
     try {
-      await readKnowledgeSources(tx, edge, reviewAccess);
-      return await readKnowledgeSources(tx, edge, ownerAccess);
+      return await readPendingKnowledgeSources(tx, edge);
     } catch (error) {
       if (unavailableBasis(error)) return undefined;
       throw error;

@@ -34,7 +34,7 @@ export async function conceptTeachingReader(
     allowed.has(row.id) && row.type === 'activity.intakeDocument' && isRecord(row.data) && ids.has(String(row.data.materialId))
   ));
   const intakeIds = rows.filter(row => row.type === 'activity.intakeDocument' && allowed.has(row.id)).map(row => row.id);
-  return { read, recent, permitsGraphFact, intakeIds };
+  return { read, recent, permitsGraphFact, intakeIds, held };
 }
 
 export async function openRecentFragments(
