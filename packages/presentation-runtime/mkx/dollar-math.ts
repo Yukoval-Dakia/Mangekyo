@@ -2,8 +2,11 @@
 // Don't pair prices like "$5 和 $10" or "$5, 当前 {v}, $10" or consume a later formula's opener.
 const priceTail = [
   /[，、。；：！？）》】」』]/.source,
-  // A number followed by ! and its closing dollar is a factorial, not a price ending a sentence.
-  /(?:[,;:?)\]]|!(?!\$))\s*(?:[\u3400-\u9fff$<{]|[A-Za-z]{2,}|[A-Za-z]\s+[A-Za-z\u3400-\u9fff$]|$)/.source,
+  /[,;:?)\]]\s*(?:[\u3400-\u9fff$<{]|[A-Za-z]{2,}|[A-Za-z]\s+[A-Za-z\u3400-\u9fff$]|$)/.source,
+  // ! can be factorial. Keep a price before another price or a separate equation.
+  /!\s*(?:$|\$\d)/.source,
+  /![ \t]*[A-Za-z\u3400-\u9fff]{2}[^$\n]*\$(?=\$|[^$\n]+\$(?!\d))/.source,
+  /![ \t]+\$(?=\$|(?:[A-Za-z]|\\[A-Za-z]+)(?:[_^=+*/-][^$\n]*)?\$(?!\d))/.source,
   /\.\s+(?:[\u3400-\u9fff$<{]|[A-Za-z]{2,}|[A-Za-z]\s+[A-Za-z\u3400-\u9fff$])/.source,
   /\s+(?:[\u3400-\u9fff$]|[A-Za-z]{2,}\s+\$)/.source,
 ].join('|');
@@ -52,29 +55,10 @@ export function mapDollarMath<T>(source: string, plain: (s: string) => T, math: 
   return parts;
 }
 
-// 从有争议的 $ 向后核对整串定界符。只看相邻一对会把公式间的正文误当成公式。
-// 句读、空白段或无法继续配对处结束。缓存同一段的后缀，避免重复扫描。
-function pairsToEnd(text: string, start: number, paired: Map<number, boolean>) {
-  const positions: number[] = [];
-  let at = start;
-  while (!paired.has(at)) {
-    const span = scanDollar(text, at);
-    if (!span.math || text[at + 1] === '$' || /^\s*(?:[，。；：！？、]|$)/.test(text.slice(at + 1, span.end - 1))) break;
-    positions.push(at);
-    at = span.end - 1;
-  }
-  let complete = paired.get(at) ?? false;
-  for (const pos of positions.reverse()) {
-    complete = !complete;
-    paired.set(pos, complete);
-  }
-  return complete;
-}
-
-// 只在疑似残片抢占后文的起始符且后文能完整配对时隔开残片。
+// 不根据后文的定界符数量重排已配对的公式。仅在孤立的结束符或悬空上下标后
+// 直接跟着一段正文，且下一段公式可以独立闭合时，保留残片并从下一段重新扫描。
 export function splitMathExcerpt(text: string) {
   const cuts = [0];
-  const paired = new Map<number, boolean>();
   let cursor = 0;
   while ((cursor = text.indexOf('$', cursor)) >= 0) {
     const at = cursor;
@@ -82,10 +66,14 @@ export function splitMathExcerpt(text: string) {
     cursor = span.end;
     if (!span.math || text[at + 1] === '$') continue;
     const close = span.end - 1;
-    if (!/[\s，。；：！？、]/.test(text.charAt(close - 1))) continue;
-    const orphan = text[at - 1] === '}' && /\s/.test(text.charAt(at + 1));
-    if (!orphan && !/[_^]\s+\p{L}{2,}/u.test(text.slice(at, close))) continue;
-    if (!pairsToEnd(text, close, paired)) continue;
+    const body = text.slice(at + 1, close);
+    const script = Math.max(body.lastIndexOf('_'), body.lastIndexOf('^'));
+    if (script < 0 && text[at - 1] !== '}') continue;
+    const tail = body.slice(script + 1);
+    const prose = /^\s+\p{Ideographic}{2,}\s+$/u.test(tail) || /^\s+\p{L}[\p{L} \t]*[,;:，。；：！？、]\s*$/u.test(tail);
+    if (!prose) continue;
+    const next = scanDollar(text, close);
+    if (!next.math || /^[\s\p{Ideographic}\p{P}]*$/u.test(text.slice(close + 1, next.end - 1))) continue;
     cuts.push(close);
     cursor = close;
   }
