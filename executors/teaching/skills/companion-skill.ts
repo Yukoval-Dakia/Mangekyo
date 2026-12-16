@@ -48,6 +48,7 @@ export type {
   CompanionMemoryHandle, CompanionMemoryPacket, CompanionMessage, CompanionTurnHandle,
   CompanionTurnOptions, PreparedPythonAttempts, StudyAgentOptions,
 };
+const replyLimit = 12_000;
 const nonCitationTools = new Set([
   'report_motif_counterexample',
   'exa_search', 'read_file', 'write_file', 'find_tools', 'run_sandbox', 'read_skill', 'read_skill_resource', 'report_feynman_progress',
@@ -312,7 +313,7 @@ export async function runCompanionAgent(
             trace: state.trace,
             ...meta,
           };
-        if (!msg || msg.length > 12_000) throw new TeachingError('provider_response', '模型没有返回可用的答复。');
+        if (!msg || msg.length > replyLimit) throw new TeachingError('provider_response', '模型没有返回可用的答复。');
         const reply = options.useMkx || options.tools?.workspace?.presentationOnly ? limitCompanionDiagrams(msg) : msg;
         const checked = options.classroomChat ? checkClassroomPractice(reply) : reply;
         const message = streamReply ? checkCompanionReceipts(checked, receipts) : checked;
@@ -390,7 +391,9 @@ export async function runCompanionTurn(
   const { messages: turnMsgs, useMkx, stopQuestions, craft } =
     planCompanionTurn(question, publicHistory, material, dependencies, prepare, preference);
   // Never publish an unverified acknowledgement before the write receipt arrives.
-  let pending = '', released = 0, nextScan = 0, classroomPrefix = '';
+  let pending = '', released = 0, classroomPrefix = '';
+  let received = 0, scanCredit = 8192, codeCredit = 0;
+  let codeChanged = false, holdSuffix = false;
   const result = await runCompanionAgent(turnMsgs, {
     ...dependencies, useMkx, stopQuestions, craft, discoverTools: true,
     learnerMessages: [...publicHistory.filter(m => m.role === 'user').map(m => m.content), question],
@@ -399,37 +402,44 @@ export async function runCompanionTurn(
       await dependencies.onProgress?.(progress);
     },
     ...(dependencies.onTextDelta && { async onTextDelta(delta: string) {
-      pending += delta;
       if (dependencies.classroomChat) {
-        if (!released) pending = pending.trimStart();
-        // A delimiter can close a long code span, quoted example or indentation
-        // in a frame of its own. Resume scanning at the next punctuation.
-        const codeBoundary = /[`~\r\n”」’"]/u.test(delta);
-        if (nextScan !== Infinity && codeBoundary) nextScan = 0;
-        if (pending.length < nextScan || !hasPracticeBoundary(pending, delta)) return;
-        const batch = takePracticeSentences(pending, released > 0);
-        if (!batch) {
-          // Punctuation in a long open code span cannot release any prose.
-          // Bound repeated scans of that span until more input arrives.
-          nextScan = !codeBoundary && pending.length >= 512 ? pending.length * 2 : 0;
+        if (holdSuffix) return;
+        received += delta.length;
+        if (received > replyLimit) {
+          holdSuffix = true;
           return;
         }
+        pending += released || pending ? delta : delta.trimStart();
+        // Charge every full scan against new input, including failed scans
+        // inside quotes and code. No delimiter can reset the budget. Reserve
+        // one pass for a closing code marker even after dense punctuation.
+        scanCredit += delta.length * 16;
+        codeCredit += delta.length;
+        codeChanged ||= /[`~\r\n]/u.test(delta);
+        const reserve = pending.length > scanCredit;
+        if (reserve && (!codeChanged || pending.length > codeCredit)) return;
+        if (!hasPracticeBoundary(pending, delta)) return;
+        if (reserve) codeCredit -= pending.length;
+        else scanCredit -= pending.length;
+        codeChanged = false;
+        const batch = takePracticeSentences(pending, released > 0);
+        if (!batch) return;
         // Diagram validation and the per-reply limit can shorten a fence.
         // From the first MKX block on, publish only the finalized suffix.
         // Use the final receipt projection itself, including its code-span
         // boundaries. A prefix that depends on a receipt must wait for it.
         const provisional = checkCompanionReceipts(batch.text, { draft: false, memory: false });
         if (/^[^\S\r\n]*`{3,}[^\S\r\n]*mkx(?:\s|$)/imu.test(pending) || provisional !== batch.text) {
-          nextScan = Infinity;
+          holdSuffix = true;
           return;
         }
         pending = pending.slice(batch.consumed);
-        nextScan = 0;
         classroomPrefix += batch.text;
         released = classroomPrefix.length;
         await dependencies.onTextDelta?.(batch.text);
         return;
       }
+      pending += delta;
       if (pendingCompanionReceipt(pending)) return;
       await dependencies.onTextDelta?.(pending);
       released += pending.length;
@@ -438,7 +448,7 @@ export async function runCompanionTurn(
   }, true);
   // An append-only stream cannot repair a different prefix (for example
   // after a tool round). Leave reconciliation to the full completion event.
-  if (pending && result.message.length > released && result.message.startsWith(classroomPrefix)) {
+  if ((pending || holdSuffix) && result.message.length > released && result.message.startsWith(classroomPrefix)) {
     await dependencies.onTextDelta?.(result.message.slice(released));
   }
   return result;

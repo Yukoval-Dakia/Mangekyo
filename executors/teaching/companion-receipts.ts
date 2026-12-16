@@ -115,8 +115,13 @@ const bookingReceipt = /^(?:预约|约练|约|安排|排期|排)(?:已经?)?(?:�
 // Match the whole acknowledgement so a library booking or a how-to
 // explanation cannot be mistaken for an action in this classroom.
 function reservationAcknowledgement(clause: string) {
-  const status = clause.replace(receiptActor, '').replace(/^[为帮替给]你/u, '');
-  return /^(?:[把将]?(?:你的)?预约(?:申请)?(?:已经?)?(?:提交|确认)(?:了|成功|完成)?|(?:提交|确认)了?(?:你的)?预约(?:申请)?)[。!;,]?$/u.test(status);
+  // timeAdjunct has already removed the date, leaving 的 in 明天的预约.
+  const status = clause.replace(receiptActor, '').replace(/^[为帮替给]你/u, '')
+    .replace(/[。!;,]$/u, '').replace(/(?:成功|完成|好)?了?$/u, '');
+  const subject = /^(?:[把将])?(?:你|这次|本次|那次)?的?预约(?:申请)?/u.exec(status);
+  const action = subject ? status.slice(subject[0].length).replace(receiptActor, '')
+    : status.replace(/了?(?:你|这次|本次)?的?预约(?:申请)?$/u, '');
+  return (subject || action !== status) && /^(?:提交|确认|取消|撤销)$/u.test(action);
 }
 
 function classroomReservation(clause: string, exercise: boolean) {
@@ -208,6 +213,9 @@ function thirdPartyArrangement(clause: string) {
 }
 
 function claimsPracticeDelivery(text: string, presentsExercise = false) {
+  // A cancellation receipt is a claimed operation. In a longer sentence
+  // a cancelled or failed attempt can instead introduce a new promise.
+  if (reservationAcknowledgement(text.replace(timeAdjunct, ''))) return true;
   // A refusal is different from promising not to forget.
   const claim = afterFailedRequest(text).replace(/^(?:但是?|不过|而是|然而|可是)/u, '').replace(/(?:不会|不能|没有|没)忘(?:记|了)?/gu, '');
   const clause = claim.replace(timeAdjunct, '');
@@ -231,7 +239,6 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   const target = practiceTarget(action);
   const exercise = practiceObject.test(target);
   const reservation = classroomReservation(clause, exercise);
-  if (reservationAcknowledgement(clause)) return true;
   if (dated && instructor && /(?:让你(?:独立)?练|陪你练|考你|抽查你?)[一两几]道|把.{1,24}题作为.{0,12}练习/u.test(action)) return true;
   if (dated && exercise && /^请?查收/u.test(clause)) return true;
   if (dated && exercise && /^你?就?(?:[会将]被安排|[会将]?有(?:一[道份组套次]|新|练习|复测|测验|训练|热身))/u.test(clause)) return true;
@@ -385,9 +392,15 @@ function practiceCorrection(part: string) {
   // Keep outer delimiters even when a terminator or newline puts their
   // matching half into the next frame.
   const opening = body.match(/^[“「‘『【"（(*_~]{1,12}/u)?.[0] ?? '';
-  const closing = body.match(/([”」’』】"）)*_~]{1,12})[。！？!?，,；;.]?$/u)?.[1] ?? '';
-  const end = closing.replace(/[*_~]+/gu, '');
-  return prefix + opening + '这次课堂对话没有安排后续练习。' + emphasisEnd(body, opening) + end + trailing;
+  const punctuation = body.match(/[。！？!?.]$/u)?.[0] ?? '';
+  const core = body.slice(0, body.length - punctuation.length);
+  const closing = core.match(/[”」’』】"）)*_~]{1,12}$/u)?.[0] ?? '';
+  // Keep wrappers around the claim, not the end of a discarded aside.
+  const pairs: Record<string, string> = { '”': '“', '」': '「', '’': '‘', '』': '『', '】': '【', '"': '"', '）': '（', ')': '(' };
+  const end = [...closing].filter(mark => pairs[mark] && opening.includes(pairs[mark])).join('');
+  const suffix = emphasisEnd(core, opening) + end;
+  const correction = '这次课堂对话没有安排后续练习';
+  return prefix + opening + correction + (punctuation ? suffix + punctuation : '。' + suffix) + trailing;
 }
 
 function checkPracticeSentence(sentence: string, original: string) {
@@ -437,19 +450,21 @@ export function hasPracticeBoundary(tail: string, frame: string) {
   return !sentenceEnds(tail, tail[start - 1] === '.' ? start - 1 : start).next().done;
 }
 
-const words = new Intl.Segmenter('zh', { granularity: 'word' });
 function attributedSpeech(intro: string) {
-  const speaker = /([\p{L}]{2,12}|[甲乙丙丁他她A-Z])(?:说|写道|回答|表示)[：: \t]*$/u.exec(intro)?.[1];
+  const attribution = intro.replace(/[*_~]/gu, '').replace(/[：: \t]+$/u, '');
+  const speaker = /([\p{L}]{1,12}?)(?:[对向跟][我你他她]们?)?(?:说[道到]?|写道|回答道?|表示|问道?)$/u.exec(attribution)?.[1];
   if (speaker) return !/我|讲师|系统|助手/u.test(speaker);
   // Only speaker cues can introduce bare dialogue. A short heading alone
   // is insufficient. Closing punctuation and formatting may already have
   // been consumed by a prior streaming batch.
-  const name = /(?:^|[^\p{L}\p{N}])([\p{L}]{1,5})[：:]$/u.exec(intro)?.[1];
+  if (!/[：:]$/u.test(intro)) return false;
+  const name = /(?:^|[^\p{L}\p{N}])([\p{L}]{1,5})$/u.exec(attribution)?.[1];
   if (!name || /我|你|讲师|系统|助手|说|道/u.test(name) || hasDate(name) || practiceObject.test(name) || booking.test(name)) return false;
-  if (/^(?:[甲乙丙丁他她A-Z]|[小老阿]\p{Script=Han}|\p{Script=Han}{0,3}(?:同学|老师|同桌|同伴|学生))$/u.test(name)) return true;
-  // Keep a possible surname + given name distinct from a two-character
-  // word used as a heading. This is only a display heuristic.
-  return /^\p{Script=Han}{2}$/u.test(name) && words.segment(name).containing(0)?.segment.length === 1;
+  if (/^(?:[甲乙丙丁他她A-Z]|\p{Script=Han}{0,3}(?:同学|老师|同桌|同伴|学生))$/u.test(name)) return true;
+  // Word segmentation is not named-entity recognition. Require a family
+  // name or nickname prefix and exclude lesson headings.
+  if (/测|结|贴|提示|提醒|目标|计划|安排|通知|消息|重点|预告|复盘|总结/u.test(name)) return false;
+  return /^[小老阿王李张刘陈杨黄赵周吴徐孙胡朱马郭何林罗高郑梁谢宋唐许韩冯邓曹彭曾肖田董方]\p{Script=Han}{1,2}$/u.test(name);
 }
 
 // Teaching examples and attributed speech can contain first-person claims.
@@ -475,7 +490,8 @@ function maskLanguageExamples(prose: string, streaming: boolean) {
       const transform = /[把将]$/u.test(intro) && /^(?:翻译|译|改写|改成|改为|转换|变成|作为|用作)/u.test(after);
       const language = /^(?:请?翻译|(?:怎么|如何)?用[\p{L}]{1,8}(?:说|表达)|[\p{L}]{1,6}[语文](?:怎么|如何)(?:说|表达)|表示|是什么意思|怎么翻译|(?:是|用了?)什么时态|是正确的)/u.test(after);
       const partial = streaming && stop < 0 && context.length < 32;
-      if (!transform && !language && !partial) return example;
+      const grammar = /^(?:是|属于)(?:一?个|一?句)?(?:例句|示例|(?:一般|现在|过去|将来|完成|进行){1,3}时(?:态)?)/u.test(after);
+      if (!transform && !language && !grammar && !partial) return example;
     }
     return '\0'.repeat(example.length - 1) + '；';
   });
@@ -489,6 +505,11 @@ function completeEnd(message: string) {
   let end = 0;
   const prose = outsideCode(message, part => part, code => '\0'.repeat(code.length));
   for (const boundary of sentenceEnds(maskLanguageExamples(prose, true))) end = boundary;
+  // A trailing emphasis run may start the next sentence. Leave it pending
+  // until its role is clear, without delaying the preceding punctuation.
+  let run = end;
+  while (run && /[*_~]/u.test(message[run - 1]!)) run--;
+  if (run < end && message.slice(0, run).split(message.slice(run, end)).length % 2 === 1) return run;
   return end;
 }
 
@@ -529,7 +550,13 @@ export function checkClassroomPractice(message: string, partial = false): string
       const body = sentence.trimEnd().replace(/(?<=[。！？!?.])[”」’』】"）)*_~]+$/u, '');
       const original = message.slice(offset, offset + body.length);
       offset += sentence.length;
-      output += checkPracticeSentence(body, original) + sentence.slice(body.length);
+      const checked = checkPracticeSentence(body, original);
+      let suffix = sentence.slice(body.length);
+      if (checked !== original && offset === message.length && /^[*_~]+$/u.test(suffix)) {
+        const before = message.slice(0, offset - suffix.length);
+        if (before.split(suffix).length % 2 === 1) suffix = '';
+      }
+      output += checked + suffix;
     }
     return output;
   }
