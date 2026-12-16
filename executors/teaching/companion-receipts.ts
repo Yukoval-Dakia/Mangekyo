@@ -249,6 +249,9 @@ function thirdPartyArrangement(clause: string) {
     const institution = clause.replace(/^(?:[你我]们?的?|本)/u, '');
     if (/^(?:学校|校方|校|班级群?|[\p{L}]{1,6}老师|班主任|教务处)(?:会|将|已|要|给|为|发|布置|安排|向)/u.test(institution)) return true;
   }
+  // A schedule heading before a colon cannot supply the subject of
+  // an explicit first-person or system claim following that colon.
+  if (/:(?:我(?!们)|讲师|系统)/u.test(clause)) return false;
   const predicate = /安排|预约|约[好了]|排[好到入]|定在/u.exec(clause);
   return !!predicate && practiceObject.test(clause) && thirdPartySubject(clause.slice(0, predicate.index));
 }
@@ -595,6 +598,15 @@ function attributedSpeech(intro: string) {
   return /^[小老阿王李张刘陈杨黄赵周吴徐孙胡朱马郭何林罗高郑梁谢宋唐许韩冯邓曹彭曾肖田董方]\p{Script=Han}{1,2}$/u.test(name);
 }
 
+// Only an explicit translation or example heading introduces unquoted
+// material. Scope it to the first sentence or line, including a soft wrap
+// immediately after the colon. A masked quotation ends at its own ；.
+const languageHeading = /(?:示例句|例句|翻译|翻?译[成为][\p{L}]{1,6}[语文])(?:是|为)?[ \t]*[：:]/u;
+const quotedHeading = new RegExp(languageHeading.source + '$', 'u');
+const unquotedExample = new RegExp(
+  languageHeading.source + String.raw`(?![ \t]*(?:\r?\n[ \t]*)?[“「‘『"])(?:[ \t]*\r?\n)?[^；;。！？!?.\r\n]*`, 'gu',
+);
+
 // Teaching examples and attributed speech can contain first-person claims.
 // Inspect both sides of the quote, while keeping UTF-16 source offsets.
 function maskLanguageExamples(prose: string, streaming: boolean) {
@@ -605,7 +617,7 @@ function maskLanguageExamples(prose: string, streaming: boolean) {
     if (!closed) return streaming ? '\0'.repeat(example.length) : example;
     const intro = prose.slice(Math.max(0, index - 40), index).replace(/[*_~]/gu, '').trimEnd();
     const label = /(?:句子|例句|例如|比如|这句话|题目|题干|对话|选项|引号|翻译|用[\p{L}]{1,8}(?:表达|说))(?:[中里]的?)?(?:是|为)?[，,：: \t]*$/u.test(intro);
-    if (!label && !attributedSpeech(intro)) {
+    if (!label && !quotedHeading.test(intro) && !attributedSpeech(intro)) {
       // In “把…译成英文” and “…用英语怎么说” the instruction arrives
       // after the quoted punctuation. Wait for that context, not a guess.
       if (!practiceObject.test(example) && !planTarget.test(example) && !booking.test(example)) return example;
@@ -627,8 +639,7 @@ function maskLanguageExamples(prose: string, streaming: boolean) {
     }
     return '\0'.repeat(example.length - 1) + '；';
   });
-  // Never extend an unquoted example past the boundary of a masked quote.
-  return quoted.replace(/(?:示例句|例句)[：:](?![ \t]*[“「‘『"])[^；。！？!?.\r\n]*/gu, example => '\0'.repeat(example.length));
+  return quoted.replace(unquotedExample, example => '\0'.repeat(example.length));
 }
 
 // A source offset, not the length of the corrected text. Punctuation inside
