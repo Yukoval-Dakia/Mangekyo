@@ -68,6 +68,7 @@ const planWrite = new RegExp(
 );
 const lockOperation = /关(?:[掉闭上好]|(?=了|明早|[。!,;]|$))|打开|设置|锁上/u;
 const operation = `(?:${planOperation.source}|${lockOperation.source})`;
+const planPredicate = new RegExp(operation, 'u');
 // In a 把/将 construction the target precedes the predicate. Match only
 // within this clause and do not bridge a negation.
 const agentPredicate = /(?:我|讲师|系统)(?:现在|正在|正|在|会|将|要|马上|这就|打算)?(?:[帮为替给]你)?(?:[把将][^，,。；;不未没我]{1,24}?)?/u;
@@ -112,7 +113,16 @@ function claimsPlanChange(action: string) {
     if (/锁|状态|处于|保持/u.test(text) && /^(?:已经?|未)?被?(?:解除|关[掉闭上好]?|取消|打开|设置|锁上)$/u.test(status)) return false;
     if (/^[中里]已经?加入了?(?:明早|明天|明日|下周)/u.test(value)) return false;
   }
-  if (actingOnPlan.test(text.replace(timeAdjunct, '')) || planCompleted.test(text) || /^(?:那就|就这样|说定了)/u.test(text)) return true;
+  const clause = text.replace(timeAdjunct, '');
+  if (actingOnPlan.test(clause)) return true;
+  // Completion alone does not attribute an edit to the classroom. In a
+  // passive sentence the agent follows 被/由, not the plan being edited.
+  const edit = planPredicate.exec(clause);
+  if (edit) {
+    const actor = clause.slice(0, edit.index).replace(/^.*[被由]/u, '').replace(/[替给为帮]你(?=把|将|$)/u, '');
+    if (/^你(?:本人|自己|自行|亲自)?$/u.test(actor) || thirdPartySubject(actor)) return false;
+  }
+  if (planCompleted.test(text) || /^(?:那就|就这样|说定了)/u.test(text)) return true;
   if (/锁(?:定)?(?:解除|解锁|取消|清除)/u.test(text)) return true;
   if (/^(?:[加排放移写][入进到至]|纳入|这就|现在就)/u.test(text)) return true;
   return /(?:我|系统|讲师)(?:会|将|要|马上|来|这就|打算|[帮替为]你|(?:刚刚?|现在就?)?把)|^[帮替为]你|[将会]自动/u.test(text);
@@ -234,13 +244,16 @@ function thirdPartyArrangement(clause: string) {
     if (/^(?:学校|校方|校|班级群?|[\p{L}]{1,6}老师|班主任|教务处)(?:会|将|已|要|给|为|发|布置|安排|向)/u.test(institution)) return true;
   }
   const predicate = /安排|预约|约[好了]|排[好到入]|定在/u.exec(clause);
-  if (!predicate || !practiceObject.test(clause)) return false;
-  const before = clause.slice(0, predicate.index).replace(/^.*[:：]/u, '').replace(/^[“「‘『"【（(]+/u, '');
+  return !!predicate && practiceObject.test(clause) && thirdPartySubject(clause.slice(0, predicate.index));
+}
+
+function thirdPartySubject(prefix: string) {
+  const before = prefix.replace(/^.*[:：]/u, '').replace(/^[“「‘『"【（(]+/u, '');
   const premise = /^(?:已知|假设|在?(?:这[个道]|本)?例?题(?:目|干|设)?(?:[中里]的?|的))/u;
   if (!before || /我|系统|讲师|助教|平台|自动|[替给为帮]你|^老师|^你/u.test(before)) return false;
   const subject = before.replace(premise, '').split(/已|刚|曾|会|将|把|自己|自行|亲自|为|给/u, 1)[0]!;
   const owner = subject.split('的', 1)[0]!;
-  if (!owner || owner === '约' || practiceObject.test(owner) || planTarget.test(owner)) return false;
+  if (!owner || /^(?:约|锁定?|成功|确认|现|本轮|本次对话)$/u.test(owner) || practiceObject.test(owner) || planTarget.test(owner)) return false;
   // Discourse markers, dates and modifiers of an exercise are not actors.
   if (/^(?:请?放心|好|当然|可以|没问题|那就|这就|本次|这次|现在|今天|目前|接下来|之前|约练|在|再|又|也|都)/u.test(owner)) return false;
   if (subject.includes('的') && /^(?:这|那|本|第|原|新|最|下|上|额外|一)/u.test(owner)) return false;
