@@ -6,7 +6,8 @@
   "dependencies": {
     "@mangekyo/contracts": "workspace:*",
     "@mangekyo/kernel": "workspace:*",
-    "@mangekyo/module-content": "workspace:*"
+    "@mangekyo/module-content": "workspace:*",
+    "@mangekyo/presentation-runtime": "workspace:*"
   },
   "exports": {
     ".": "./module.ts",

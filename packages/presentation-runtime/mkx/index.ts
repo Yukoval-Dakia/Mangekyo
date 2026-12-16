@@ -7,7 +7,7 @@ export {
 export { sanitizeStreamingSvgPath } from './svg-path.ts';
 export * from './validator.ts';
 export * from './inline.ts';
-export { dollarMathPattern, mapDollarMath, scanDollar } from './dollar-math.ts';
+export { dollarMathPattern, mapDollarMath, splitMathExcerpt } from './dollar-math.ts';
 export {
   companionMarkdown, splitCompanionTurn, stripArtifactAnchors,
   MKX_MAX_BLOCKS, limitCompanionDiagrams, MKX_SYM, MKX_SYM_VALUE, mkxSummary, stripMkxToFallback, stripPendingSymTail,

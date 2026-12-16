@@ -1,4 +1,4 @@
-import { scanDollar } from '@mangekyo/presentation-runtime/mkx';
+import { splitMathExcerpt } from '@mangekyo/presentation-runtime/mkx';
 import { useState } from 'react';
 import { formatLearnerError } from '../api';
 import { MathLabel } from '../math-text';
@@ -16,48 +16,8 @@ const BREAKTHROUGH_LABEL = {
   inhibited_under_load: '高负荷下也稳住了',
 } as const;
 
-// 从有争议的 $ 向后核对整串定界符。只看相邻一对会把公式间的正文误当成公式。
-// 句读、空白段或无法继续配对处结束。缓存同一段的后缀，避免重复扫描。
-function pairsToEnd(text: string, start: number, paired: Map<number, boolean>) {
-  const positions: number[] = [];
-  let at = start;
-  while (!paired.has(at)) {
-    const span = scanDollar(text, at);
-    if (!span.math || text[at + 1] === '$' || /^\s*(?:[，。；：！？、]|$)/.test(text.slice(at + 1, span.end - 1))) break;
-    positions.push(at);
-    at = span.end - 1;
-  }
-  let complete = paired.get(at) ?? false;
-  for (const pos of positions.reverse()) {
-    complete = !complete;
-    paired.set(pos, complete);
-  }
-  return complete;
-}
-
-// 只在疑似残片抢占后文的起始符且后文能完整配对时隔开残片。
-function excerptRuns(text: string) {
-  const cuts = [0];
-  const paired = new Map<number, boolean>();
-  let cursor = 0;
-  while ((cursor = text.indexOf('$', cursor)) >= 0) {
-    const at = cursor;
-    const span = scanDollar(text, at);
-    cursor = span.end;
-    if (!span.math || text[at + 1] === '$') continue;
-    const close = span.end - 1;
-    if (!/[\s，。；：！？、]/.test(text.charAt(close - 1))) continue;
-    const orphan = text[at - 1] === '}' && /\s/.test(text.charAt(at + 1));
-    if (!orphan && !/[_^]\s+\p{L}{2,}/u.test(text.slice(at, close))) continue;
-    if (!pairsToEnd(text, close, paired)) continue;
-    cuts.push(close);
-    cursor = close;
-  }
-  return cuts.map((start, i) => text.slice(start, cuts[i + 1]));
-}
-
 export function WitnessExcerpt({ text }: { text: string }) {
-  const runs = text.split(/(?= · 我的作答：)/).flatMap(excerptRuns);
+  const runs = text.split(/(?= · 我的作答：)/).flatMap(splitMathExcerpt);
   return <p>{runs.map((part, i) => <MathLabel key={i} text={part} />)}</p>;
 }
 

@@ -10,7 +10,7 @@ import { readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook
 import { workbookAttempt, workbookAttemptType, WorkbookSourceMismatch } from '@mangekyo/module-activity/views/workbook-values';
 import { witnessList } from '@mangekyo/module-learner/views/memory-evidence';
 import {
-  projectThresholdAnthology, sanitizeMirrorText, type AnthologyInput, type MasteryMirrorResult,
+  projectThresholdAnthology, sanitizeMirrorExcerpt, type AnthologyInput, type MasteryMirrorResult,
 } from '@mangekyo/module-learner/views/mastery-mirror';
 import {
   isModelCompetitionOutput, modelCompetitionDeriver, modelCompetitionType,
@@ -140,9 +140,9 @@ export async function withMirrorAnswers(
     ...mirror,
     card: {
       ...card,
-      past: past ? { ...card.past, stuckExcerpt: sanitizeMirrorText(past.excerpt), href: past.work.href } : card.past,
+      past: past ? { ...card.past, stuckExcerpt: sanitizeMirrorExcerpt(past.excerpt), href: past.work.href } : card.past,
       present: present ? {
-        ...card.present, independentStepExcerpt: sanitizeMirrorText(present.excerpt), href: present.work.href,
+        ...card.present, independentStepExcerpt: sanitizeMirrorExcerpt(present.excerpt), href: present.work.href,
       } : card.present,
     },
   };

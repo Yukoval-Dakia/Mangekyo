@@ -158,7 +158,7 @@ studioPgTest('MAN-385 成长镜和跨期回看共同遵守暂缓与恢复', asyn
   const item = { ...await linkedQuestion(base), conceptIds: [conceptId, shared] };
   const claims = studioTestCommands(db, await loadStudioTestModules('companion'), id, 'storage');
   const overview = openTransparency(db).memoryOverview;
-  for (const [key, answer, days] of [['past', '1', 28], ['present', '2', 1]] as const) {
+  for (const [key, answer, days] of [['past', '试算！$5! = 120$，\\(n!\\)', 28], ['present', '2', 1]] as const) {
     const target = id(key + '-paper');
     const at = new Date(Date.now() - days * 86_400_000).toISOString();
     await savePaper(key + '-paper', target, [item], { savedAt: at });
@@ -178,6 +178,7 @@ studioPgTest('MAN-385 成长镜和跨期回看共同遵守暂缓与恢复', asyn
       const { past, present } = result.quietMasteryMirror.card;
       const pair = result.thresholdAnthology.quarters[0]!.entries[0]!;
       expect([past.stuckExcerpt, present.independentStepExcerpt]).toEqual([pair.past.stuckExcerpt, pair.present.excerpt]);
+      expect(past.stuckExcerpt).toContain('试算。$5! = 120$，\\(n!\\)');
       expect([past.href, present.href]).toEqual([pair.past.href, pair.present.href]);
     }
     expect(result.conceptProfiles.find(c => c.conceptId === conceptId)?.evidenceRefs).toHaveLength(held ? 0 : 2);
