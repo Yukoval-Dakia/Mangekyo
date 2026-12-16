@@ -1,18 +1,25 @@
 import { useState } from 'react';
 import { formatLearnerError } from '../api';
+import { MathLabel } from '../math-text';
 import { handleInternalLinkClick } from '../shared/safe-navigation';
 import { Button, SurfaceCard, runOptimisticUndoAction } from '../ui';
 import {
   dismissAnthologyEntry, postAnthologyNote, readDismissedAnthologyIds, retractAnthologyNote,
 } from './memory-overview-data';
 import { memoryReturnHref } from './ThreadCardsSection';
-import type { ThresholdAnthologyEntryView, ThresholdAnthologyView } from './types';
+import type { GlassBoxPlaybookItem, ThresholdAnthologyEntryView, ThresholdAnthologyView } from './types';
 
 const NOTE_LIMIT = 120;
 const BREAKTHROUGH_LABEL = {
   independent: '独立走通',
   inhibited_under_load: '高负荷下也稳住了',
 } as const;
+
+export function WitnessExcerpt({ text }: { text: string }) {
+  // 题干末尾残留的定界符不能和本人回答中的公式配对。保留分隔文字和两侧原文。
+  const runs = text.split(/(?<=[^\s\\$]\$)(?=\s)|(?= · 我的作答：)/);
+  return <p>{runs.map((part, i) => <MathLabel key={i} text={part} />)}</p>;
+}
 
 function AnthologyTraceLink({ href, onNavigate, children }: {
   href: string | undefined; onNavigate: ((href: string) => void) | undefined; children: string;
@@ -24,8 +31,9 @@ function AnthologyTraceLink({ href, onNavigate, children }: {
   );
 }
 
-function AnthologyEntryCard({ entry, onNavigate, onDismiss, onChanged }: {
+function AnthologyEntryCard({ entry, playbooks, onNavigate, onDismiss, onChanged }: {
   entry: ThresholdAnthologyEntryView;
+  playbooks: readonly GlassBoxPlaybookItem[];
   onNavigate: ((href: string) => void) | undefined;
   onDismiss: (id: string) => void;
   onChanged: () => void;
@@ -33,6 +41,8 @@ function AnthologyEntryCard({ entry, onNavigate, onDismiss, onChanged }: {
   const [composing, setComposing] = useState(false);
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
+  const method = entry.playbook && playbooks.find(pb => !pb.held && pb.status === 'verified'
+    && pb.id === entry.playbook?.id && pb.strategyId === entry.playbook.strategyId)?.steps[0];
   const saveNote = async () => {
     const text = draft.trim();
     if (!text || saving) return;
@@ -65,14 +75,14 @@ function AnthologyEntryCard({ entry, onNavigate, onDismiss, onChanged }: {
       <div className="mn-mirror-pair">
         <div className="mn-mirror-side">
           <span className="mn-tag">那时候卡在这里（{entry.past.monthLabel}）</span>
-          <p>{entry.past.stuckExcerpt}</p>
+          <WitnessExcerpt text={entry.past.stuckExcerpt} />
           <AnthologyTraceLink href={entry.past.href} onNavigate={onNavigate}>回看当时的原卷</AnthologyTraceLink>
         </div>
         <div className="mn-mirror-side is-now">
           <span className="mn-tag">后来在这里通了（{entry.present.monthLabel}）</span>
-          <p>{entry.present.excerpt}</p>
-          {entry.pin && <p className="mn-muted">[pin] {entry.pin.text}</p>}
-          {entry.playbook && <p className="mn-muted">已验证讲法 · {entry.playbook.strategyId}</p>}
+          <WitnessExcerpt text={entry.present.excerpt} />
+          {entry.pin && <p className="mn-muted">我的批注：<MathLabel text={entry.pin.text} /></p>}
+          {entry.playbook && <p className="mn-muted">已验证讲法{method && <> · <MathLabel text={method} /></>}</p>}
           {entry.note && <p className="mn-receipt">我自己的话：{entry.note}</p>}
           <AnthologyTraceLink href={entry.present.href} onNavigate={onNavigate}>查看这次作答</AnthologyTraceLink>
         </div>
@@ -99,7 +109,8 @@ function AnthologyEntryCard({ entry, onNavigate, onDismiss, onChanged }: {
 }
 
 /** 门槛跃迁实证录：只在有可见跃迁对时出现；零数字总分、零 XP、零打卡、零感叹号。 */
-export function ThresholdAnthologySection({ anthology, onNavigate, onChanged }: {
+export function ThresholdAnthologySection({ anthology, playbooks = [], onNavigate, onChanged }: {
+  playbooks?: readonly GlassBoxPlaybookItem[] | undefined;
   onChanged: () => void;
   anthology: ThresholdAnthologyView | undefined;
   onNavigate: ((href: string) => void) | undefined;
@@ -119,7 +130,7 @@ export function ThresholdAnthologySection({ anthology, onNavigate, onChanged }: 
           <h3 className="mn-anthology-quarter-label">{q.label}</h3>
           {q.entries.map(entry => (
             <AnthologyEntryCard
-              key={entry.id} entry={entry} onNavigate={onNavigate} onChanged={onChanged}
+              key={entry.id} entry={entry} playbooks={playbooks} onNavigate={onNavigate} onChanged={onChanged}
               onDismiss={id => {
                 setDismissed(dismissAnthologyEntry(id, dismissed));
                 onChanged();

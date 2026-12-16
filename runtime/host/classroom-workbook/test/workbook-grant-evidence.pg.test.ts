@@ -174,6 +174,12 @@ studioPgTest('MAN-385 成长镜和跨期回看共同遵守暂缓与恢复', asyn
     expect(result.quietMasteryMirror.status).toBe(held ? 'no_eligible_pair' : 'ready');
     expect(result.conceptProfiles.find(c => c.conceptId === shared)?.independentCount).toBe(held ? 0 : 2);
     expect(result.thresholdAnthology.totalEntries).toBe(held ? 0 : 2);
+    if (result.quietMasteryMirror.status === 'ready') {
+      const { past, present } = result.quietMasteryMirror.card;
+      const pair = result.thresholdAnthology.quarters[0]!.entries[0]!;
+      expect([past.stuckExcerpt, present.independentStepExcerpt]).toEqual([pair.past.stuckExcerpt, pair.present.excerpt]);
+      expect([past.href, present.href]).toEqual([pair.past.href, pair.present.href]);
+    }
     expect(result.conceptProfiles.find(c => c.conceptId === conceptId)?.evidenceRefs).toHaveLength(held ? 0 : 2);
     const response = await fetch(server.origin + '/api/export?format=folio');
     expect(response.status).toBe(200);

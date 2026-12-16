@@ -15,7 +15,7 @@ import {
   summarizeCalibrationScorecard,
 } from './memory-overview-data';
 import { memoryReturnHref, ThreadCardsSection } from './ThreadCardsSection';
-import { ThresholdAnthologySection } from './ThresholdAnthologySection';
+import { ThresholdAnthologySection, WitnessExcerpt } from './ThresholdAnthologySection';
 import type {
   CalibrationSummary, GardeningHealth, GardeningRecentItem, MemoryActionSpec, MemoryNetworkView,
   MemoryOverviewPanelProps, MemoryOverviewResponse, MemoryOverviewState, QuietMasteryMirrorView,
@@ -240,7 +240,7 @@ function QuietMasteryMirrorCard({
           return (
             <div key={key} className={`mn-mirror-side${cls}`}>
               <span className="mn-tag">{tag}</span>
-              <p>{text}</p>
+              <WitnessExcerpt text={text} />
               {href && (
                 <a href={href} onClick={e => { if (onNavigate) handleInternalLinkClick(e, href, onNavigate, false); }}>{cta}</a>
               )}
@@ -485,7 +485,9 @@ export function MemoryOverviewPanel({
         <>
           <CalibrationScorecardCard report={comparisons} calibration={state.data.calibration} />
           <QuietMasteryMirrorCard mirror={state.data.quietMasteryMirror} onNavigate={onNavigate} />
-          <ThresholdAnthologySection anthology={state.data.thresholdAnthology} onNavigate={onNavigate} onChanged={changed} />
+          <ThresholdAnthologySection
+            anthology={state.data.thresholdAnthology} playbooks={state.data.lanes?.playbooks} onNavigate={onNavigate} onChanged={changed}
+          />
           {Boolean(state.data.shadowSources?.length) && (
             <section aria-label="跟读自评来源">
               <h3>跟读自评</h3>
@@ -549,14 +551,14 @@ export function MemoryOverviewPanel({
                     return (
                       <SurfaceCard key={pb.id} as="article" className={`mn-playbook-card ${pb.held ? 'is-held' : ''}`}>
                         <header className="mn-thread-head">
-                          <h3>{pb.strategyId}</h3>
+                          <h3>{pb.steps[0] || '教学讲法'}</h3>
                           <div className="mn-badges">
                             <Chip tone={meta.tone}>{meta.label}</Chip>
                             <Chip tone="neutral">{pb.provenanceLabel}</Chip>
                           </div>
                         </header>
-                        {pb.steps.length > 0 && (
-                          <ul className="mn-playbook-steps">{pb.steps.slice(0, 3).map((s, i) => <li key={i}>{s}</li>)}</ul>
+                        {pb.steps.length > 1 && (
+                          <ul className="mn-playbook-steps">{pb.steps.slice(1, 3).map((s, i) => <li key={i}>{s}</li>)}</ul>
                         )}
                         {pb.counterexamples.length > 0 && <p className="mn-muted">避坑：{pb.counterexamples.join('；')}</p>}
                         <div className="mn-keypoint-actions">
