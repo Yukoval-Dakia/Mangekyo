@@ -218,7 +218,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   if (reservationAcknowledgement(text.replace(timeAdjunct, ''))) return true;
   // A refusal is different from promising not to forget.
   const claim = afterFailedRequest(text).replace(/^(?:但是?|不过|而是|然而|可是)/u, '').replace(/(?:不会|不能|没有|没)忘(?:记|了)?/gu, '');
-  const clause = claim.replace(timeAdjunct, '');
+  const clause = claim.replace(timeAdjunct, '').replace(/^(?:开始|起)?每天/u, '');
   if (learnerArrangement(clause) || thirdPartyArrangement(clause)) return false;
   if (/^(?:你可以|[你我]?能否|请你|我?建议你|如果|假如|[你我]?要是)|[?？]$/u.test(clause) || refusedAction.test(clause)) return false;
   if (/^你?(?:可以|记得|请|我?建议)(?:自己|自行|去|到|在|预约)/u.test(clause) && !/我会|[帮替为给]你/u.test(clause)) return false;
@@ -288,7 +288,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
 const markdownPrefix = /^\s*(?:(?:[-+*]|>+|\d+[.)]|\[[ xX]\]|#{1,6})[ \t]+)*/u;
 // Test the assertion, never its display delimiters. A closing quote can
 // already be outside this span when it follows the sentence terminator.
-const practiceText = (part: string) => normalize(part.replace(markdownPrefix, '')).normalize('NFKC')
+const practiceText = (part: string) => normalize(part.replace(markdownPrefix, '').replace(/…|——/gu, '')).normalize('NFKC')
   .replace(/[\s\0\p{Default_Ignorable_Code_Point}“”「」『』‘’"*_~]+/gu, '');
 
 // An exercise stem has its own timeline. Only separate it once the speaker
@@ -315,7 +315,7 @@ function checkPracticeClause(masked: string, text: string) {
 
 function dateIntro(text: string) {
   if (!hasDate(text)) return false;
-  const intro = text.replace(timeAdjunct, '');
+  const intro = text.replace(timeAdjunct, '').replace(/(?:开始|起)(?=,$)/u, '');
   return /^等你(?:过|回)?来(?:时|后)?,$/u.test(intro)
     || /^(?:我|系统|讲师)?(?:会|将|打算)?(?:在|到|等到)?(?:早上|上午|下午|晚上|早晨|上课时)?,$/u.test(intro);
 }
@@ -325,9 +325,11 @@ function dateIntro(text: string) {
 function continuesDelivery(left: string, right: string) {
   if (!left.endsWith(',') || independentClause.test(right)) return false;
   if (learnerArrangement(left.replace(timeAdjunct, ''))) return false;
+  if (/[把将][^,]{1,24},$/u.test(left) && planTarget.test(left)) return actingOnPlan.test(left.slice(0, -1) + right);
   if (practiceObject.test(left)) {
-    if (hasDate(left) || !hasDate(right) || practiceObject.test(right)) return false;
-    return transferTail.test(right);
+    if (practiceObject.test(right) || !transferTail.test(right)) return false;
+    if (!hasDate(left)) return hasDate(right);
+    return /(?:题目?|练习|复测|测验|训练|热身),$/u.test(left) && !guidance.test(left);
   }
   const action = handoff.test(left) || issuePractice.test(left) || left.endsWith('给你,');
   return hasDate(left) && action && /^(?:给你|为你)?(?:[一两几]|这|那|新|同类|变式|练习)/u.test(right) && practiceObject.test(right);
@@ -353,7 +355,7 @@ function practiceClauses(sentence: string) {
   // Soft wraps within a predicate or its object are not clause boundaries.
   // Keep an attribution separate so a correction inside its quotation
   // cannot consume the speaker or the opening delimiter.
-  const parts = sentence.split(/(?<=[，；;、]|……)|(?<=,)(?!\d)|(?=但|不过|而是)|(?<=说|写道|补充道|提到|回答|表示|回复|提醒|[：:])(?=[ \t]*[“「‘『"【])/u);
+  const parts = sentence.split(/(?<=[，；;、])|(?<=,)(?!\d)|(?=但|不过|而是)|(?<=说|写道|补充道|提到|回答|表示|回复|提醒|[：:])(?=[ \t]*[“「‘『"【])/u);
   const lines = parts.flatMap(part => part.split(/(?<=\n)/u));
   const fragment = (part: string) => practiceText(part.replace(/[、\n]$/u, ','));
   const clauses: string[] = [];
@@ -376,7 +378,25 @@ function practiceClauses(sentence: string) {
       clauses[clauses.length - 1] = previous + part;
     } else clauses.push(part);
   }
-  return clauses;
+  // An ellipsis can pause a single predicate anywhere. Only separate
+  // already complete assertions, without dividing a verb from its object.
+  return clauses.flatMap(clause => {
+    if (!clause.includes('……')) return [clause];
+    const spans: string[] = [];
+    let start = 0, previous = 0;
+    // Both sides must support a boundary. A complete verb to the left
+    // can still take a complement or object on the right (关……掉).
+    for (const match of clause.matchAll(/……(?=\s*(?:我|你|他|她|系统|讲师|然后|接着|现在|下面|接下来|再看|先看|请|[【“「]))/gu)) {
+      const end = match.index + match[0].length;
+      const fragment = clause.slice(previous, match.index);
+      previous = end;
+      if (!claimsPracticeDelivery(practiceText(fragment))) continue;
+      spans.push(clause.slice(start, end));
+      start = end;
+    }
+    if (start < clause.length) spans.push(clause.slice(start));
+    return spans;
+  });
 }
 
 // Collapse internal emphasis with the words it decorated. An unmatched
@@ -391,20 +411,24 @@ function emphasisEnd(body: string, opening: string) {
 // A label or an instruction ending in inline code may precede an independent
 // claim without a comma. Keep its original bytes, including Markdown. Do
 // not split a code token inside a promise (给你一道 `Python` 练习题).
-function preambleLength(masked: string) {
+const displayLabel = /^(?:(?:【[^【】\n]{1,48}】|（[^（）\n]{1,48}）|\([^()\n]{1,48}\)|\*\*[^*\n]{1,48}\*\*|__[^_\n]{1,48}__)[：: \t]*)+/u;
+function practiceAssertion(masked: string) {
+  const whole = { start: 0, claim: masked };
   const start = masked.match(markdownPrefix)![0].length;
   const rest = masked.slice(start);
-  const labels = /^(?:(?:【[^【】\n]{1,48}】|（[^（）\n]{1,48}）|\([^()\n]{1,48}\))[ \t]*)+/u.exec(rest)?.[0] ?? '';
+  const labels = displayLabel.exec(rest)?.[0] ?? '';
   let end = start + labels.length;
   const codeEnd = masked.lastIndexOf('\0') + 1;
   if (codeEnd > end) {
     const join = /^[ \t]*(?:(?:之|以|然)?后|再|接着)?[ \t]*/u.exec(masked.slice(codeEnd))![0];
     end = codeEnd + join.length;
   }
-  if (end === start || end === masked.length) return 0;
+  if (end === start || end === masked.length) return whole;
   const before = practiceText(masked.slice(0, end));
-  if (hasDate(before) || claimsPracticeDelivery(before) || refusedAction.test(before)) return 0;
-  return claimsPracticeDelivery(practiceText(masked.slice(end))) ? end : 0;
+  if (claimsPracticeDelivery(before) || refusedAction.test(before)) return whole;
+  const dates = before.match(timeAdjunct)?.join('') ?? '';
+  const claim = dates + masked.slice(end);
+  return claimsPracticeDelivery(practiceText(claim)) ? { start: end, claim } : whole;
 }
 
 function practiceCorrection(part: string) {
@@ -432,9 +456,8 @@ function checkPracticeSentence(sentence: string, original: string) {
   for (const masked of [...assertionSpans(sentence)].flatMap(practiceClauses)) {
     const part = original.slice(offset, offset + masked.length);
     offset += masked.length;
-    const start = preambleLength(masked);
-    const claim = masked.slice(start);
-    const text = practiceText(claim).replaceAll(',', '').replace(/\.$/u, '。');
+    const { start, claim } = practiceAssertion(masked);
+    const text = practiceText(claim).replace(/[,、]/gu, '').replace(/\.$/u, '。');
     if (corrected && /^(?:可以吗|好吗|行吗|对吗|好不好|行不行)\?$/u.test(text)) continue;
     const continuation = corrected && /^(?:并|还|又)?(?:加[进入]|放[进入]|安排|添加|排入)/u.test(text) && practiceObject.test(text);
     if (continuation || checkPracticeClause(claim, text)) {
@@ -510,12 +533,15 @@ function maskLanguageExamples(prose: string, streaming: boolean) {
       // Later sentences cannot change the classification of an emitted span.
       const context = prose.slice(end, end + 32);
       const stop = context.search(/[。！？!?.\r\n]/u);
-      const after = (stop < 0 ? context : context.slice(0, stop)).replace(/^[，,\s]*(?:这句话|这个句子)?/u, '');
+      const description = (stop < 0 ? context : context.slice(0, stop)).replace(/^[，,\s]*/u, '');
+      const after = description.replace(/^(?:这句话|这个句子)/u, '');
+      const analysis = /^(?:这句话|这个句子)(?:对吗|正确吗|有什么问题)/u.test(description)
+        || /^(?:的|是什么|属于什么)?(?:时态|句型|语法|句式|主语|谓语|宾语|定语|状语|补语)/u.test(after);
       const transform = /[把将]$/u.test(intro) && /^(?:翻译|译|改写|改成|改为|转换|变成|作为|用作)/u.test(after);
       const language = /^(?:请?翻译|(?:怎么|如何)?用[\p{L}]{1,8}(?:说|表达)|[\p{L}]{1,6}[语文](?:怎么|如何)(?:说|表达)|表示|是什么意思|怎么翻译|(?:是|用了?)什么时态|是正确的)/u.test(after);
       const partial = streaming && stop < 0 && context.length < 32;
       const grammar = /^(?:是|属于)(?:一?个|一?句)?(?:例句|示例|(?:一般|现在|过去|将来|完成|进行){1,3}时(?:态)?)/u.test(after);
-      if (!transform && !language && !grammar && !partial) return example;
+      if (!transform && !language && !grammar && !analysis && !partial) return example;
     }
     return '\0'.repeat(example.length - 1) + '；';
   });
@@ -626,22 +652,25 @@ export function checkCompanionReceipts(message: string, receipts: Receipts) {
       if (!kind || receipts[kind]) continue;
       // Emphasis can straddle a streamed sentence boundary. Rewrite the
       // acknowledgement inside its original delimiters, even across frames.
-      const opening = clauses[i]!.match(/^[* \t]+/u)?.[0] ?? '';
-      const space = clauses[i]!.match(/[ \t]+$/u)?.[0] ?? '';
-      const closing = emphasisEnd(clauses[i]!, opening) + space;
-      if (kind === 'draft') {
-        clauses[i] = opening + '本轮尚未生成嘱托草案' + closing;
-        const confirmation = clauses[i + 2] ?? '';
-        if (normalize(confirmation) === '等你确认') {
-          // Only a delimiter spanning both clauses belongs to the draft.
-          const tail = confirmation.trimEnd();
-          if (!tail.trimStart().startsWith('*')) clauses[i] += tail.match(/\*+$/u)?.[0] ?? '';
-          clauses.splice(i + 1, 2);
-        }
-      } else {
-        const subject = topic ? label.slice(0, label.length - topic.length + 2) : '本轮';
-        clauses[i] = opening + subject + '尚未写入长期记忆' + closing;
+      let source = clauses[i]!;
+      const confirmation = clauses[i + 2] ?? '';
+      if (kind === 'draft' && normalize(confirmation) === '等你确认') {
+        // A pair entirely surrounding the deleted request disappears with
+        // it. An unmatched run closes the preceding draft acknowledgement.
+        const request = confirmation.trim();
+        const left = request.match(/^\*+/u)?.[0] ?? '';
+        const right = request.match(/\*+$/u)?.[0] ?? '';
+        if (left !== right) source += left + right;
+        clauses.splice(i + 1, 2);
       }
+      // Copy the actual markers in source order. Counting runs confuses
+      // a list bullet with emphasis and loses closers inside the label.
+      const opening = source.match(/^[* \t]+/u)?.[0] ?? '';
+      const markers = source.trimEnd().slice(opening.length).replace(/[^* \t]+/gu, '').trimStart();
+      const closing = markers + source.slice(source.trimEnd().length);
+      const subject = topic ? label.slice(0, label.length - topic.length + 2) : '本轮';
+      const correction = kind === 'draft' ? '本轮尚未生成嘱托草案' : subject + '尚未写入长期记忆';
+      clauses[i] = opening + correction + closing;
     }
     return clauses.join('');
   }).join('');
