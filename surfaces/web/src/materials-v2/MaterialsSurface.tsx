@@ -80,13 +80,10 @@ export function MaterialsSurface({
   bankProps, onCaptureMaterial, onNavigate,
 }: MaterialsSurfaceExtendedProps) {
   const isControlled = controlledTab !== undefined;
-  const resolveInitial = useCallback((): CanonicalTabId => {
-    if (controlledTab) return toCanonicalTab(controlledTab);
-    const fromUrl = syncUrl && typeof window !== 'undefined' ? readMaterialsTabFromSearch(window.location.search) : null;
-    return toCanonicalTab(fromUrl ?? defaultTab);
-  }, [controlledTab, defaultTab, syncUrl]);
-
-  const [internalTab, setInternalTab] = useState<CanonicalTabId>(resolveInitial);
+  // Same-page SPA navigation can change the query without firing popstate.
+  const fromUrl = syncUrl && typeof window !== 'undefined' ? readMaterialsTabFromSearch(window.location.search) : null;
+  const routeTab = toCanonicalTab(fromUrl ?? defaultTab);
+  const [internalTab, setInternalTab] = useState<CanonicalTabId>(routeTab);
   const currentTab: CanonicalTabId = isControlled ? toCanonicalTab(controlledTab) : internalTab;
   const activeTriageId = useListNavigationMemory('materials', { triage: '' }).filters.triage || undefined;
   const tabsShellRef = useRef<HTMLDivElement>(null);
@@ -97,8 +94,8 @@ export function MaterialsSurface({
   }, [currentTab]);
 
   useEffect(() => {
-    if (!isControlled) setInternalTab(resolveInitial());
-  }, [isControlled, resolveInitial]);
+    if (!isControlled) setInternalTab(routeTab);
+  }, [isControlled, routeTab]);
 
   useEffect(() => {
     if (!syncUrl || typeof window === 'undefined') return;

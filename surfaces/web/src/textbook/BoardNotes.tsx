@@ -1,3 +1,4 @@
+import { proposalChanged, subscribeProposals } from '../proposal-events';
 import { useState } from 'react';
 import { apiPost } from '../api';
 import { MathLabel } from '../math-text';
@@ -31,7 +32,7 @@ export function BoardAnchors({ materialId, anchors }: { materialId: string; anch
 
 export function BoardNotes({ id, mode }: { id: string; mode: 'rail' | 'material' | 'backtrace' | 'concept' }) {
   const resource = useLiveResource<BoardLink[]>({
-    path: '/board-notes/' + encodeURIComponent(id), keepStaleOnError: false, refreshOnFocus: true,
+    subscribe: subscribeProposals, path: '/board-notes/' + encodeURIComponent(id), keepStaleOnError: false, refreshOnFocus: true,
     watchDeletionWatermark: true, pollIntervalMs: 5000,
   });
   const [busy, setBusy] = useState(false);
@@ -46,7 +47,7 @@ export function BoardNotes({ id, mode }: { id: string; mode: 'rail' | 'material'
       if (result.status === 'expired') setError('原件或教材已变化，请重新打开。');
     } catch { setError('关联已变化，请刷新后再试。'); }
     finally {
-      resource.reload(true);
+      proposalChanged.dispatch();
       setBusy(false);
     }
   }

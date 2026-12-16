@@ -516,11 +516,29 @@ export const listCurrentSlotFacts = (tx: ReadTransaction, q: CurrentSlotQuery): 
     WHERE f.learner_id=$1 AND f.type=$2 AND ($4::text IS NULL OR r.data->>$4=$5)
     ORDER BY f.created_tick${q.newestFirst ? ' DESC' : ''} LIMIT $6`,
   [tx.learner, q.factType, q.slotType, q.keyField ?? null, q.keyValue ?? null, q.limit ?? 100]);
-export const listPendingProposals = (tx: ReadTransaction, limit = 128) => tx.query<{
+type PendingProposalCursor = { id: string; created_tick: Tick };
+export const listPendingProposals = (
+  tx: ReadTransaction, limit = 128, types?: readonly string[], after?: PendingProposalCursor,
+) => tx.query<{
   id: string; type: string; input: unknown; created_tick: Tick;
 }>(`SELECT p.command_id AS id, c.type, p.input, p.created_tick::text FROM proposals p
   JOIN commands c ON (c.learner_id,c.id)=(p.learner_id,p.command_id)
-  WHERE p.learner_id=$1 AND p.state='pending' ORDER BY p.created_tick DESC, p.command_id LIMIT $2`, [tx.learner, limit]);
+  WHERE p.learner_id=$1 AND p.state='pending' AND ($3::text[] IS NULL OR c.type=ANY($3))
+    AND ($4::bigint IS NULL OR p.created_tick < $4 OR (p.created_tick=$4 AND p.command_id > $5))
+  ORDER BY p.created_tick DESC, p.command_id LIMIT $2`,
+[tx.learner, limit, types ?? null, after?.created_tick ?? null, after?.id ?? null]);
+
+export async function* iteratePendingProposals(tx: ReadTransaction, types: readonly string[]) {
+  const size = 128;
+  let after: PendingProposalCursor | undefined;
+  for (;;) {
+    const { rows } = await listPendingProposals(tx, size, types, after);
+    yield* rows;
+    if (rows.length < size) return;
+    after = rows.at(-1);
+  }
+}
+
 export const listWorkByFamily = (
   tx: ReadTransaction,
   q: Readonly<{ families: readonly string[]; states: readonly string[]; limit: number; order?: 'registered' | 'coalesced' }>,

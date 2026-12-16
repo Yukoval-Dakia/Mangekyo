@@ -7,12 +7,14 @@ import { stableId, studioLearner } from '../../core/identity.ts';
 import { buildAuthoredQuestionCommands } from '../authoring.ts';
 import { openRelationReview } from '../organizer-relations.ts';
 
-studioPgTest('MAN-553 · 新题考查边按固定题面预览并在采纳时重验暂缓', async db => {
+studioPgTest('MAN-505 / MAN-553 · 新题补充和考查边按固定题面预览并在采纳时重验暂缓', async db => {
   const content = await loadStudioTestModule('content');
   const { sendAs } = studioTestCommands(db, [content], 'man553', 'teaching');
-  expect.assertions(4);
+  expect.assertions(14);
   await using http = await startStudioHttp(db, { relationReview: openRelationReview(db, content) });
-  const api = studioJsonApi(http.origin);
+  type Suggestion = { id: string; kind: string; title: string; actions: { accept: { path: string } } };
+  const api = studioJsonApi<{ pendingProposals: Suggestion[] }>(http.origin);
+  const pending = async () => (await api('GET', '/api/ai/activity')).body.pendingProposals;
   const id = stableId('man553-concept'), title = '合并数量';
   const seed = (key: string, type: string, value: unknown) => db.tx({ learner: studioLearner }, tx =>
     tx.withLearnerWrite(tick => seedStudioFact(tx, tick, key, type, value, ['storage', 'teaching'])));
@@ -21,16 +23,28 @@ studioPgTest('MAN-553 · 新题考查边按固定题面预览并在采纳时重�
     const prompt = held ? '三颗糖再加两颗有几颗？' : '两个球再加四个有几个？';
     const { commands } = await buildAuthoredQuestionCommands({
       requestId: stableId(prompt), mode: 'concept_gap', witnesses: [{ id, type: 'content.asset:concept' }], conceptIds: [id],
-      drafts: [{ prompt, answer: held ? '5' : '6', explanation: title }],
+      purpose: 'teaching', drafts: [{ prompt, answer: held ? '5' : '6', explanation: 'private_solution' }],
     });
+    let metaId: string | undefined;
     for (const cmd of commands) {
       const receipt = await sendAs(cmd.type, stableId(prompt, cmd.key), cmd.input, 'companion');
+      if (cmd.type === 'content.proposeQuestionMeta') metaId = receipt.proposals[0];
       if (cmd.type !== 'content.createKnowledgeEdge') continue;
       const proposal = receipt.proposals[0]!;
       const preview = await api('GET', '/api/workspace/relations/proposals/' + proposal);
       expect(preview.body).toMatchObject({ status: 'pending', kind: 'targets_concept', fromTitle: prompt, toTitle: title });
+      const items = await pending();
+      expect(items).toMatchObject([
+        { id: proposal, kind: 'knowledge_edge', title: expect.stringContaining(prompt) },
+        { id: metaId, kind: 'question_meta', title: prompt },
+      ]);
+      expect(JSON.stringify(items)).not.toContain('private_solution');
       if (held) await seed(stableId('hold'), 'companion.memoryHold', { target: id, held });
-      const result = await api('POST', '/api/proposals/' + proposal + '/accept', {});
+      const meta = await api('POST', items[1]!.actions.accept.path, {});
+      expect(meta.status).toBe(held ? 409 : 200);
+      expect(await pending()).toHaveLength(held ? 0 : 1);
+      const result = await api('POST', items[0]!.actions.accept.path, {});
+      expect(await pending()).toEqual([]);
       expect(result.body).toMatchObject({ status: held ? 'expired' : 'saved' });
     }
   }
