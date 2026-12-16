@@ -620,22 +620,27 @@ export function openClassrooms(
       if (room.generation === 'pending' && room.isDay1FirstLesson) throw conflict('请先等课堂编排完成。');
       const block = room.handout?.blocks.find(b => b.id === blockId);
       if (!block) throw new hc.RequestError(404, '找不到要沉淀的讲义块。');
-      const mapped = ho.handoutBlockToTextbookBlock(block);
+      const mapped = ho.handoutBlockToTextbookBlock(room.id, block);
       const targetPageId = typeof raw.targetPageId === 'string' && raw.targetPageId.trim() ? raw.targetPageId.trim() : undefined;
-      const inserted = { id: mapped.id, parentId: null, body: mapped.body };
-      const receipt = targetPageId
-        ? await textbook.get({ learner: hc.studioLearner, id: targetPageId, purpose: 'storage' }).then(cur => textbook.revise({
-            learner: hc.studioLearner, id: targetPageId, expectedRev: cur.rev, clientEditSeq: cur.rev + 1,
-            requestId, purpose: 'storage',
-            edits: [{ kind: 'insert', blockId: mapped.id, parentId: null, beforeId: null, body: mapped.body }],
-          }))
-        : await textbook.create({
-            learner: hc.studioLearner, requestId, clientEditSeq: 1, purpose: ['storage', 'teaching'],
-            page: { title: `${room.topic} · ${mapped.title}`.slice(0, 120), blocks: [inserted], tags: ['课堂沉淀'], updateSource: 'material' },
-          });
+      const { title, ...inserted } = mapped;
+      const source = { learner: hc.studioLearner, requestId };
+      let receipt;
+      if (targetPageId) {
+        const target = { ...source, id: targetPageId, purpose: 'storage' };
+        const expectedRev = await textbook.insertBase({ ...target, blockId: mapped.id });
+        receipt = await textbook.revise({
+          ...target, expectedRev, clientEditSeq: expectedRev + 1,
+          edits: [{ kind: 'insert', blockId: mapped.id, parentId: null, beforeId: null, body: mapped.body }],
+        });
+      } else {
+        receipt = await textbook.create({
+          ...source, clientEditSeq: 1, purpose: ['storage', 'teaching'],
+          page: { title: `${room.topic} · ${title}`.slice(0, 120), blocks: [inserted], tags: ['课堂沉淀'], updateSource: 'material' },
+        });
+      }
       const classroom = room.status === 'archived'
         ? await readView(id)
-        : await updateClassroom(id, `${requestId}-mark`, { id, op: 'distill_mark', blockId, pageId: receipt.id } as k.Json);
+        : await updateClassroom(room.id, `${requestId}-mark`, { id: room.id, op: 'distill_mark', blockId, pageId: receipt.id } as k.Json);
       const href = `/textbooks/page#textbook=${encodeURIComponent(receipt.id)}`;
       return { pageId: receipt.id, rev: receipt.rev, blockId: mapped.id, href, classroom };
     },

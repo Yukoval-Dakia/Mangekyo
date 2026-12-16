@@ -263,14 +263,15 @@ export function buildFallbackHandout(
 export const unansweredHandoutQuestions = (doc: HandoutDocument | undefined): readonly HandoutQuestionBlock[] =>
   (doc?.blocks ?? []).filter((block): block is HandoutQuestionBlock => block.kind === 'question' && block.status !== 'answered' && block.status !== 'skipped');
 
-export function handoutBlockToTextbookBlock(block: HandoutBlock): {
+export function handoutBlockToTextbookBlock(classroomId: FactId, block: HandoutBlock): {
   readonly id: string; readonly parentId: null; readonly title: string;
   readonly body:
     | HandoutDiagram
     | { readonly kind: 'text'; readonly text: string }
     | { readonly kind: 'interaction'; readonly view: JsonObject; readonly bridgeState?: JsonObject };
 } {
-  const id = `cls_${block.id.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 48)}`;
+  // The fixed-width classroom ID and the full local ID fit the 128-character key, outside legacy cls_*.
+  const id = `cls.${classroomId}.${block.id}`;
   if (block.kind === 'mkx') {
     const { title, source, fallback } = block;
     return { id, parentId: null, title, body: { kind: 'mkx', title, source, fallback } };
