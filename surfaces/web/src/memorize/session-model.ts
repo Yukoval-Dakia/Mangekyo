@@ -193,12 +193,18 @@ export function resolveCloze(card: Pick<SessionCard, 'head' | 'cloze' | 'example
   return { target, segments };
 }
 
+const wordCharacter = String.raw`(?!\p{Script=Han})[\p{L}\p{M}\p{N}_]`;
+// 忽略提示中包围词的下划线，保留标识符内部连接两段文字的下划线。
+const edgeUnderscores = new RegExp(`(?<!${wordCharacter})_+|(?<!_)_+(?!${wordCharacter})`, 'gu');
+
 // 片段外仍守词界，内部允许省略或插入判分忽略的字符。例句挖空仍按原文字面定位。
 function containsAnswer(text: string, target: string) {
   const answer = normalizeAnswer(target);
   if (!answer || normalizeAnswer(text) === answer) return true;
   const pattern = (word: string) => Array.from(word, escapeRe).join(answerSeparator.source + '*');
-  return sentenceSegments(text, answer, pattern).some(segment => segment.blank);
+  // 两侧都先转小写，覆盖 İ 等会展开为多个码点的字符。
+  const clue = text.toLowerCase().replace(edgeUnderscores, ' ');
+  return sentenceSegments(clue, answer, pattern).some(segment => segment.blank);
 }
 
 // 无独立释义时，导入器可能以完整例句兜底。两种线索都按实际挖空目标核对。
@@ -234,9 +240,8 @@ function sentenceSegments(example: string, target: string, targetPattern = liter
   if (!target) return [{ blank: false, text: example }];
   // 识别题还要遮住 3±2 等相邻数字中的符号。填空在 resolveCloze 单独校验目标。
   const symbol = !/[\p{L}\p{N}]/u.test(target);
-  const word = String.raw`(?!\p{Script=Han})[\p{L}\p{M}\p{N}_]`;
-  const left = symbol || /^\p{Script=Han}/u.test(target) ? '' : `(?<!${word})`;
-  const right = symbol || /\p{Script=Han}$/u.test(target) ? '' : `(?!${word})`;
+  const left = symbol || /^\p{Script=Han}/u.test(target) ? '' : `(?<!${wordCharacter})`;
+  const right = symbol || /\p{Script=Han}$/u.test(target) ? '' : `(?!${wordCharacter})`;
   const pattern = new RegExp(`${left}${targetPattern(target)}${right}`, 'giu');
   const segments = [];
   let start = 0;
