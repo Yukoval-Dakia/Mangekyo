@@ -372,9 +372,13 @@ async function readEffectActivity(tx: ReadTransaction, readStorage: ReadContext)
   };
 }
 
-const endpointLabel = (source: ResolvedWorkspaceSource) =>
-  safeSlice(source.kind === 'question' && typeof source.content === 'string'
-    ? source.content.trim() || source.title : source.title, 96);
+function endpointLabel(source: ResolvedWorkspaceSource) {
+  // 只有固定题面锚点的 content 是纯题干。旧工作区整条展示还含答案和判据。
+  if (source.kind !== 'question') return safeSlice(source.title, 96);
+  const prompt = source.sourceRef.anchor.kind === 'question' ? source.content
+    : isRecord(source.question) ? source.question.prompt : undefined;
+  return safeSlice(typeof prompt === 'string' && prompt.trim() || source.title, 96);
+}
 
 const reviewActions = (id: string) => {
   const action = (decision: 'accept' | 'reject') => ({ method: 'POST' as const, path: `/api/proposals/${id}/${decision}` });

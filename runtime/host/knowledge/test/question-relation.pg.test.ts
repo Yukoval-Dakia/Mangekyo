@@ -10,7 +10,7 @@ import { openRelationReview } from '../organizer-relations.ts';
 studioPgTest('MAN-505 / MAN-553 · 新题补充和考查边按固定题面预览并在采纳时重验暂缓', async db => {
   const content = await loadStudioTestModule('content');
   const { sendAs } = studioTestCommands(db, [content], 'man553', 'teaching');
-  expect.assertions(14);
+  expect.assertions(17);
   await using http = await startStudioHttp(db, { relationReview: openRelationReview(db, content) });
   type Suggestion = { id: string; kind: string; title: string; actions: { accept: { path: string } } };
   const api = studioJsonApi<{ pendingProposals: Suggestion[] }>(http.origin);
@@ -19,6 +19,21 @@ studioPgTest('MAN-505 / MAN-553 · 新题补充和考查边按固定题面预览
   const seed = (key: string, type: string, value: unknown) => db.tx({ learner: studioLearner }, tx =>
     tx.withLearnerWrite(tick => seedStudioFact(tx, tick, key, type, value, ['storage', 'teaching'])));
   await seed(id, 'content.asset', { kind: 'concept', title, blocks: [{ id: 'a', parentId: null, body: { kind: 'text', text: title } }] });
+  const legacy = stableId('legacy-question');
+  await seed(legacy, 'activity.workspaceEntry', {
+    kind: 'question', title: '旧题', body: '1+2=?', answer: 'hidden_answer', rubric: 'hidden_rubric', basis: [],
+  });
+  const sourceUses = [legacy, id].map(id => ({ id, rev: 1, accessEpoch: '0' }));
+  const edge = await sendAs('content.createKnowledgeEdge', 'legacy', {
+    id: stableId('legacy-edge'), purpose: 'teaching', edge: {
+      kind: 'targets_concept', scope: 'legacy', sourceUses,
+      from: { kind: 'question', sourceUse: sourceUses[0] }, to: { kind: 'concept', sourceUse: sourceUses[1] },
+    },
+  }, 'companion');
+  const old = await pending();
+  expect(old).toMatchObject([{ id: edge.proposals[0], title: expect.stringContaining('1+2=?') }]);
+  expect(JSON.stringify(old)).not.toMatch(/hidden_answer|hidden_rubric/);
+  await api('POST', '/api/proposals/' + edge.proposals[0] + '/reject', {});
   for (const held of [false, true]) {
     const prompt = held ? '三颗糖再加两颗有几颗？' : '两个球再加四个有几个？';
     const { commands } = await buildAuthoredQuestionCommands({
@@ -28,7 +43,13 @@ studioPgTest('MAN-505 / MAN-553 · 新题补充和考查边按固定题面预览
     let metaId: string | undefined;
     for (const cmd of commands) {
       const receipt = await sendAs(cmd.type, stableId(prompt, cmd.key), cmd.input, 'companion');
-      if (cmd.type === 'content.proposeQuestionMeta') metaId = receipt.proposals[0];
+      if (cmd.type === 'content.proposeQuestionMeta') {
+        metaId = receipt.proposals[0];
+        if (!held) {
+          const bad = await sendAs(cmd.type, 'non-question', { ...cmd.input, id }, 'companion');
+          expect((await api('POST', '/api/proposals/' + bad.proposals[0] + '/accept', {})).status).toBe(409);
+        }
+      }
       if (cmd.type !== 'content.createKnowledgeEdge') continue;
       const proposal = receipt.proposals[0]!;
       const preview = await api('GET', '/api/workspace/relations/proposals/' + proposal);

@@ -162,7 +162,9 @@ export async function previewQuestionMeta(
 ) {
   const target = await ctx.read.fact(id, { mode: 'following' });
   if (target.ref.rev !== expectedRev) throw new QuestionMetaConflict(`Fact revision conflict: ${id}`);
-  if (target.type !== assetType) throw new QuestionMetaConflict('请选择题目资产。');
+  if (target.type !== assetType || !isPlainObject(target.value) || target.value.kind !== 'question') {
+    throw new QuestionMetaConflict('请选择题目资产。');
+  }
   await checkTextbookBasis(ctx.read, basis);
   validateQuestionMetaReferences({ id, expectedRev, append_metadata, basis, sticky: true });
   const { snapshot, draft: previous } = await readQuestionMetaForUpdate(ctx.read, target.ref);
