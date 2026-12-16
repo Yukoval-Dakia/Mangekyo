@@ -775,6 +775,9 @@ function attributedSpeech(intro: string) {
 const exampleCue = /(?:示例句?|例句|原句|译文|比方说|(?:课?文[中里]|本文|作者)提到|(?:例如|比如)(?:说|这(?:样一)?句话?)?|翻译(?:一下)?|(?:翻译?|译)[成为][\p{L}]{1,6}[语文]|用[\p{L}]{1,6}[语文](?:怎么|如何)?(?:表达|说))/u;
 const languageHeading = new RegExp(`(?:${exampleCue.source}|[中英日法德西俄韩]文)(?:是|为)?[ \\t]*[：:]`, 'u');
 const quotedHeading = new RegExp(`(?:${languageHeading.source}|${exampleCue.source})$`, 'u');
+// The quoted text is the object of the instruction. Keep this cue out of
+// unquoted headings so it cannot exempt a later claim in the same sentence.
+const analysisInstruction = /(?:^|[。！？!?；;，,\n]|请(?:你|大家|同学们)?|我们(?:一起)?来?)(?:先|试着)?分析(?:一下)?[ \t]*[：:]?$/u;
 const unquotedExample = new RegExp(
   languageHeading.source + String.raw`(?![ \t]*(?:\r?\n[ \t]*)?[“「‘『"])(?:[ \t]*\r?\n)?[^；;。！？!?.\r\n]*`, 'gu',
 );
@@ -790,7 +793,7 @@ function maskLanguageExamples(prose: string, streaming: boolean) {
     const intro = prose.slice(Math.max(0, index - 40), index).replace(/[*_~]/gu, '').trimEnd();
     const label = /(?:句子|例句|例如|比如|这句话(?:的[\p{L}]{1,6}[语文])?|题目|题干|对话|选项|引号|翻译|用[\p{L}]{1,8}(?:表达|说))(?:[中里]的?)?(?:是|为)?[，,：: \t]*$/u.test(intro);
     const phrasing = /(?:^|[。！？!?\n])我会说[：:]$/u.test(intro);
-    if (!label && !phrasing && !quotedHeading.test(intro) && !attributedSpeech(intro)) {
+    if (!label && !phrasing && !quotedHeading.test(intro) && !analysisInstruction.test(intro) && !attributedSpeech(intro)) {
       // In “把…译成英文” and “…用英语怎么说” the instruction arrives
       // after the quoted punctuation. Wait for that context, not a guess.
       if (!practiceObject.test(example) && !planTarget.test(example) && !booking.test(example)) return example;
@@ -802,7 +805,7 @@ function maskLanguageExamples(prose: string, streaming: boolean) {
       const description = (stop < 0 ? context : context.slice(0, stop)).replace(/^[，,\s]*/u, '');
       const after = description.replace(/^(?:这句话|这个句子|这里用的|这(?=是))/u, '');
       const analysis = /^(?:这句话|这个句子)(?:对吗|正确吗|有什么问题)/u.test(description)
-        || /^(?:的|是什么|是哪种|属于什么)?(?:时态|句型|语法|句式|表达|主语|谓语|宾语|定语|状语|补语)/u.test(after)
+        || /^(?:的|是什么|是哪种|属于什么)?(?:时态|句型|语法|句法|句子(?:成分|结构)|句式|表达|主语|谓语|宾语|定语|状语|补语)/u.test(after)
         || /^表达(?:了)?(?:将来|现在|过去)/u.test(after);
       const transform = (/[把将]$/u.test(intro) && /^(?:翻译|译|改写|改成|改为|转换|变成|作为|用作)/u.test(after))
         || (/以$/u.test(intro) && /^为例/u.test(after));
