@@ -5,11 +5,15 @@
 const expressionStart = /[ \t]*(?:\d|[\\({[+-][a-zA-Z0-9]|[a-zA-Z]+[ \t]*[=<>+*/^_(!\\-])/;
 const equation = String.raw`(?:\$\$|\$${expressionStart.source}[^$\n]*\$(?!\d))`;
 const identifier = /\$[ \t]*[a-zA-Z]+[ \t]*/.source;
-const startsMath = new RegExp('^(?:' + equation + '|' + /\$[ \t]*[a-zA-Z][ \t]*\$/.source + ')');
-// A bare identifier may be prose between two formulas. Keep the original pair
-// when its alternative closing delimiter already opens another expression.
+// Between single-dollar formulas a plain word can be either an identifier or
+// prose. Follow only consecutive bare words in pairs (identifier, connector)
+// until a distinct expression or a final closed identifier settles the grouping.
 const nextExpression = '(?:' + equation + '|' + identifier + '\\$(?![$\\d]))';
-const separateMath = '(?:' + equation + '|' + identifier + '(?!' + nextExpression + ')\\$(?!\\d))';
+const finalIdentifier = identifier + '(?!' + nextExpression + ')\\$(?!\\d)';
+const separateMath = '(?:' + identifier + identifier + ')*(?:' + equation + '|' + finalIdentifier + ')';
+const startsMath = new RegExp('^' + nextExpression);
+// A hyphen or slash between words is weak evidence in prose.
+const operation = /^(?:\\[a-zA-Z]+|[a-zA-Z0-9]+\s*(?:[=<>+*^_\\]\s*\S|[-/]\s*\d))/;
 const afterExclamation = /!(?:[ \t]+|[ \t]*[A-Za-z\u3400-\u9fff][^$\n]*)/.source;
 const priceTail = [
   /[，、。；：！？）》】」』]/.source,
@@ -80,14 +84,23 @@ export function splitMathExcerpt(text: string) {
     const script = Math.max(body.lastIndexOf('_'), body.lastIndexOf('^'));
     if (script < 0 && text[at - 1] !== '}') continue;
     const tail = body.slice(script + 1);
-    const prose = /^\s+\p{Ideographic}{2,}[\s，。；：！？、,;:]+$/u.test(tail)
-      || /^\s+\p{L}+(?:[ \t]+\p{L}+)+[,;:，。；：！？、]\s*$/u.test(tail);
-    if (!prose) continue;
+    const prose = /^\s+\p{Ideographic}{2}[\s，。；：！？、,;:\p{Ideographic}]+$/u.test(tail);
+    if (!prose && !/^\s+\p{L}+(?:[ \t]+\p{L}+)*[,;:，。；：！？、]\s*$/u.test(tail)) continue;
     const next = scanDollar(text, close);
-    if (!next.math || /^[\s\p{Ideographic}\p{P}]*$/u.test(text.slice(close + 1, next.end - 1))) continue;
-    // 若原配对后已经有独立公式，保留二者之间的正文，不能将其读作公式。
-    const following = scanDollar(text, next.end - 1);
-    if (following.math && startsMath.test(text.slice(next.end - 1, following.end))) continue;
+    if (!next.math) continue;
+    const candidate = text.slice(close + 1, next.end - 1);
+    if (/^[\s\p{Ideographic}\p{P}]*$/u.test(candidate)) continue;
+    // 单词加标点也可能是合法下标。两种读法竞争时，只在错位的一侧能
+    // 恢复连续两式时才重排，不能把两式中间的括注当成第二个公式。
+    if (!prose) {
+      if (!startsMath.test(text.slice(close, next.end))) continue;
+      const following = scanDollar(text, next.end - 1);
+      if (following.math && startsMath.test(text.slice(next.end - 1, following.end))) {
+        const second = scanDollar(text, following.end - 1);
+        if (!operation.test(candidate.trim()) || !second.math
+          || !startsMath.test(text.slice(following.end - 1, second.end))) continue;
+      }
+    }
     cuts.push(close);
     cursor = close;
   }
