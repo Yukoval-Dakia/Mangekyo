@@ -42,13 +42,16 @@ const hasDate = (text: string) => calendarTime.test(text) || relativeTime.test(t
 const practiceObject = /(?<![问主话标课议专命])题(?!卡)|练习|复测|测验|训练|复习|热身|变式|再练|换参/u;
 // In 解题步骤 and 这道题的解题步骤 the object is guidance. Consume just
 // that noun phrase, never a second object in “一道题和解题步骤”.
-const guidance = /讲解|解法|解析|详解|思路|答案|解答|说明|提示|图解|推导|步骤|方法|过程|方案|策略|技巧|要点|顺序|注意事项/u;
+const guidance = /讲解|讲评|点评|分析|解法|解析|详解|思路|答案|解答|说明|提示|图解|推导|步骤|方法|过程|方案|策略|技巧|要点|顺序|注意事项/u;
+const problem = /练习题?|[错习试例难原]题|题目?/u;
 const guidanceObject = new RegExp(
-  `(?:练习题?|题目?)(?:时?的[^和及与或并、题练变]{0,8}?)?(?:[解答审读做]题)?(?:${guidance.source})`, 'gu',
+  `(?:${problem.source})(?:时?的[^和及与或并、题练变]{0,8}?)?(?:[解答审读做]题)?(?:${guidance.source})`, 'gu',
+);
+const explainedProblem = new RegExp(
+  `(?:讲评?|讲解|点评|分析|解答|解释|演示|说明)(?:这|那|刚才的|上次的)?(?:一?道|个)?(?:${problem.source})`, 'gu',
 );
 function practiceTarget(text: string) {
-  return text.replace(guidanceObject, '').replace(/[解答审读做]题的?计划/gu, '')
-    .replace(/(?:讲评?|讲解|点评|分析|解答|解释|演示|说明)(?:这|那|刚才的|上次的)?(?:一?道|个)?(?:练习题?|题目?)/gu, '');
+  return text.replace(guidanceObject, '').replace(explainedProblem, '').replace(/[解答审读做]题的?计划/gu, '');
 }
 
 const planEdit = /修改|调整|更改|更新|改写|改[到为成]|覆盖|取消|撤销|解锁|锁定|移除|删[除掉去]?|清[空除掉]|解除|[去撤]掉|写好|保存|[加排放移转调写记存][入进到至]|列入|纳入|新增|添加/u;
@@ -65,7 +68,9 @@ const planWrite = new RegExp(
 );
 const lockOperation = /关[掉闭上]|打开|设置|锁上/u;
 const operation = `(?:${planOperation.source}|${lockOperation.source})`;
-const agentPredicate = /(?:我|讲师|系统)(?:现在|正在|正|会|将|要|马上|这就|打算)?(?:[帮为替给]你)?/u;
+// In a 把/将 construction the target precedes the predicate. Match only
+// within this clause and do not bridge a negation.
+const agentPredicate = /(?:我|讲师|系统)(?:现在|正在|正|在|会|将|要|马上|这就|打算)?(?:[帮为替给]你)?(?:[把将][^，,。；;不未没我]{1,24}?)?/u;
 const actingOnPlan = new RegExp(`${agentPredicate.source}${operation}`, 'u');
 const actingOnPractice = new RegExp(`${agentPredicate.source}(安排|预约|约(?=一|个|下|好|练)|取消|撤销|预留)`, 'u');
 const planCompleted = new RegExp(
@@ -83,9 +88,10 @@ function claimsPlanChange(action: string) {
   // A description of the current lock is distinct from an agent taking it.
   const state = text.replace(/^(?:目前|当前|现在)?(?:你的?)?(?:明早|明天|明日)?的?(?:学习|练习|复习)?(?:计划|日程|课表|锁定?)/u, '');
   if (state !== text) {
-    const value = state.replace(/^(?:目前|当前|现在)?(?:的?状态)?(?:是|为|:)?(?:已经?)?(?:处于|保持)?/u, '');
-    if (/^(?:已经?)?被?(?:锁定|解锁)(?:了|状态)?(?:[。!,;]?$|明早|明天|明日|下周)/u.test(value)) return false;
-    if (/锁|状态|处于|保持/u.test(text) && /^(?:已经?|未)?(?:解除|关闭|取消|打开|设置|锁上)(?:状态)?[。!,;]?$/u.test(value)) return false;
+    const value = state.replace(/^(?:目前|当前|现在)?(?:的?状态)?(?:显示)?(?:是|为|:)?(?:已经?)?(?:处于|保持)?/u, '');
+    const status = value.replace(/(?:了|状态)[。!,;]?$/u, '').replace(/[。!,;]$/u, '');
+    if (/^(?:已经?)?被?(?:锁定|解锁)(?:$|了?(?:明早|明天|明日|下周))/u.test(status)) return false;
+    if (/锁|状态|处于|保持/u.test(text) && /^(?:已经?|未)?(?:解除|关闭|取消|打开|设置|锁上)$/u.test(status)) return false;
     if (/^[中里]已经?加入了?(?:明早|明天|明日|下周)/u.test(value)) return false;
   }
   if (actingOnPlan.test(text) || planCompleted.test(text) || /^(?:那就|就这样|说定了)/u.test(text)) return true;
@@ -410,6 +416,16 @@ export function hasPracticeBoundary(tail: string, frame: string) {
   return !sentenceEnds(tail, tail[start - 1] === '.' ? start - 1 : start).next().done;
 }
 
+function attributedSpeech(intro: string) {
+  const speaker = /([\p{L}]{2,12}|[甲乙丙丁A-Z])(?:说|写道|回答|表示)[：: \t]*$/u.exec(intro)?.[1];
+  if (speaker) return !/我|讲师|系统|助手/u.test(speaker);
+  // A dialogue line may name its speaker without a reporting verb. Date,
+  // topic and reply headings are not speaker names.
+  const name = /(?:^|[\s，,。！？!?])([甲乙丙丁他她A-Z]|[\p{L}]{2,4})[：:]$/u.exec(intro)?.[1];
+  if (!name || hasDate(name) || practiceObject.test(name) || planTarget.test(name)) return false;
+  return !/我|讲师|系统|助手|说|道|提示|提醒|回复|答复|回答|承诺|安排|预约|计划|说明|确认|通知/u.test(name);
+}
+
 // Teaching examples and attributed speech can contain first-person claims.
 // Inspect both sides of the quote, while keeping UTF-16 source offsets.
 function maskLanguageExamples(prose: string, streaming: boolean) {
@@ -420,9 +436,7 @@ function maskLanguageExamples(prose: string, streaming: boolean) {
     if (!closed) return streaming ? '\0'.repeat(example.length) : example;
     const intro = prose.slice(Math.max(0, index - 40), index).trimEnd();
     const label = /(?:句子|例句|这句话|题目|题干|对话|选项|引号|翻译|用[\p{L}]{1,8}表达)(?:[中里]的?)?(?:是|为)?[，,：: \t]*$/u.test(intro);
-    const speaker = /([\p{L}]{2,12}|[甲乙丙丁A-Z])(?:说|写道|回答|表示)[：: \t]*$/u.exec(intro)?.[1];
-    const reported = (speaker && !/我|讲师|系统|助手/u.test(speaker)) || /(?:^|[\s，,。])[甲乙丙丁A-Z][:：]$/u.test(intro);
-    if (!label && !reported) {
+    if (!label && !attributedSpeech(intro)) {
       // In “把…译成英文” and “…用英语怎么说” the instruction arrives
       // after the quoted punctuation. Wait for that context, not a guess.
       if (!practiceObject.test(example) && !planTarget.test(example) && !booking.test(example)) return example;
@@ -433,8 +447,8 @@ function maskLanguageExamples(prose: string, streaming: boolean) {
       const stop = context.search(/[。！？!?.\r\n]/u);
       const after = (stop < 0 ? context : context.slice(0, stop)).replace(/^[，,\s]*(?:这句话|这个句子)?/u, '');
       const transform = /[把将]$/u.test(intro) && /^(?:翻译|译|改写|改成|改为|转换|变成|作为|用作)/u.test(after);
-      const language = /^(?:请?翻译|用[\p{L}]{1,8}(?:说|表达)|表示|是什么意思|怎么翻译)/u.test(after);
-      const partial = streaming && stop < 0 && context.length < 32 && (!after || /^[这用表是怎请翻改转变作译]/u.test(after));
+      const language = /^(?:请?翻译|用[\p{L}]{1,8}(?:说|表达)|[\p{L}]{1,6}[语文](?:怎么|如何)(?:说|表达)|表示|是什么意思|怎么翻译)/u.test(after);
+      const partial = streaming && stop < 0 && context.length < 32;
       if (!transform && !language && !partial) return example;
     }
     return '\0'.repeat(example.length - 1) + '；';
