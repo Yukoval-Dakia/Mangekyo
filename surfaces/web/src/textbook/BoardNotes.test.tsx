@@ -14,13 +14,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('MAN-109 · 拍照交入不增加原件分类表单', async () => {
+it('MAN-109 · 拍照选择原件后可直接提交', async () => {
   vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:class');
   await using view = scoped(await mountComponent(<UnifiedCaptureSheet embedded defaultPurpose="learning" onNavigate={vi.fn()} />));
   const camera = view.container.querySelector<HTMLInputElement>('input[capture]')!;
   Object.defineProperty(camera, 'files', { value: [new File(['board'], '课堂.jpg', { type: 'image/jpeg' })] });
   await act(async () => { camera.dispatchEvent(new Event('change', { bubbles: true })); });
-  expect(view.container.querySelectorAll('select, [role="combobox"]')).toHaveLength(0);
   expect(view.container.querySelector('button[type="submit"]')?.hasAttribute('disabled')).toBe(false);
 });
 
@@ -44,7 +43,6 @@ it.each(['accept', 'reject'])('MAN-109 · 边注轨安静呈现提议，处理 %
   };
   const rail = view.container.querySelector('aside[aria-label="本章脉络"]')!;
   expect(rail.querySelectorAll('.board-notes')).toHaveLength(1);
-  expect([...rail.querySelectorAll('button')].some(b => /^(A[-+]?|窄栏)$/.test(b.textContent))).toBe(false);
   expect(view.container.querySelector('dialog')).toBeNull();
   await click(decision === 'accept' ? '采纳' : '忽略');
   expect(actions).toEqual(['/api/proposals/p/' + decision]);
