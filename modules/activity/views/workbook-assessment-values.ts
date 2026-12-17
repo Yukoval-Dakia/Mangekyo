@@ -239,5 +239,7 @@ export const sameWorkbookDraft = (paper: WorkbookPaper, draft: Omit<WorkbookPape
   const { savedAt: _, ...savedDraft } = paper;
   return sameJsonValue(savedDraft, draft);
 };
-export const rubricAssessmentIdentity = (attemptId: FactId, question: WorkbookRubricQuestion) =>
+export const rubricAssessmentIdentity = (
+  attemptId: FactId, question: Pick<WorkbookRubricQuestion, 'id' | 'rubricVersion' | 'rubric'>,
+) =>
   ['workbook-rubric-assessment', attemptId, question.id, question.rubricVersion, question.rubric] as const;

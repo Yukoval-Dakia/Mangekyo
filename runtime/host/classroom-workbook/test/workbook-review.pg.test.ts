@@ -1,9 +1,11 @@
 import { expect } from 'vitest';
-import { factId } from '@mangekyo/kernel/host-api';
-import { workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
+import { factId, parseManifest, stableId } from '@mangekyo/kernel/host-api';
+import { querySlotDerivations, unchangedAssessmentBasis } from '@mangekyo/module-activity/views/learning-attempt-read';
+import { studioLearner } from '../../core/identity.ts';
+import { workbookRubricAssessmentType, workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
 import { loadStudioTestModules } from '../../companion/test/modules.ts';
 import { openWorkspaceAccess } from '../../companion/workspace-access.ts';
-import { mutateFactAccess, seedRubricAssessment, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import { mutateFactAccess, seedRubricAssessment, seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
 import { openResearch } from '../../research/research.ts';
 import { openWorkbook } from '../workbook.ts';
 
@@ -73,4 +75,33 @@ studioPgTest('MAN-509 作答的教学和后台用途分别变更，过期请求�
   await change(4, true);
   await workbook.setTeaching(id, first, { paperRev: 4, attemptRev: 5, enabled: false });
   expect(await read()).toMatchObject({ paperTeaching: false, teaching: false, allowed: true });
+});
+
+studioPgTest('MAN-593 共享材料只授权保存时保留本人原判，缺漏、重复或跨题依据不能续用', async db => {
+  const [activity] = await loadStudioTestModules('activity');
+  const workbook = openWorkbook(db, activity);
+  const source = { id: factId(stableId('material')), type: 'activity.textMaterial', rev: 1, epoch: '0' };
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, source.id, source.type, { text: 'A' }, ['storage'])));
+  const sharedMaterials = [{ source, pieces: [{ text: 'A' }] }];
+  const question = { id: 'q1', kind: 'rubric', prompt: '说明理由', rubric: '举例', sharedMaterials };
+  const { id } = await workbook.save({ requestId: 'shared-593', title: '练习', questions: [question] });
+  const submitted = await workbook.submit(id, { requestId: 'attempt-593', answers: { q1: 'B' } });
+  const attemptId = factId(submitted.attempts[0]!.id);
+  await seedRubricAssessment(db, {
+    paperId: factId(id), attemptId, questionId: question.id, rubric: question.rubric, verdict: 'incorrect',
+    evidence: ['B'], mode: 'following', extraInputs: [{ id: source.id, rev: 1, accessEpoch: '0' }],
+  });
+  await workbook.correct(id, attemptId, { attemptRev: 1, itemId: 'q1', answer: 'C' }, '0');
+  await workbook.setTeaching(id, attemptId, { paperRev: 1, attemptRev: 1, enabled: true });
+  expect(await workbook.review()).toMatchObject([{ answer: 'B', correction: { correctedAnswer: 'C', verdict: 'pending' } }]);
+  await db.snapshot({ learner: studioLearner }, async tx => {
+    const [row] = await querySlotDerivations(tx, { mode: 'archived', slotType: workbookRubricAssessmentType, ids: [attemptId] });
+    expect(await unchangedAssessmentBasis(tx, row!)).toMatchObject({ teaching: false });
+    const manifest = parseManifest(row!.manifest);
+    const pair = manifest.inputs.slice(0, 2);
+    for (const inputs of [pair, [...pair, pair[0]], [...pair, { ...pair[0], id: stableId('other') }]]) {
+      expect(await unchangedAssessmentBasis(tx, { ...row!, manifest: { ...manifest, inputs } })).toBeUndefined();
+    }
+  });
 });
