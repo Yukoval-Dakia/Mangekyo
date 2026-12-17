@@ -76,6 +76,15 @@ function maskPracticeLinks(prose: string, streaming: boolean) {
   });
 }
 
+// Keep quantities and times in prose, including mixed Chinese and digits
+// inside TeX commands. Equation operands do not count as prose quantities.
+export function formulaProjection(body: string) {
+  const plain = body.replace(/\\(?:text|mathrm|mathbf|mathsf|mathit|,|;|!| )|[{}\s]/gu, '');
+  const prose = /^[\p{Script=Han}。！？，、；0-9０-９:：]+$/u.test(plain.replace(/[.．][0０]+/gu, ''));
+  const hidden = prose ? /[.．][0０]+|[^0-9０-９:：\p{Script=Han}]+/gu : /[^\p{Script=Han}]+/gu;
+  return body.replace(hidden, part => '\u2060'.repeat(part.length));
+}
+
 // Keep equation punctuation out of both sentence and clause boundaries.
 // Word joiners preserve UTF-16 offsets without separating a verb and noun.
 export function maskPracticeMarkup(prose: string, streaming: boolean, onFormula?: (at: number, length: number) => void) {
@@ -87,13 +96,7 @@ export function maskPracticeMarkup(prose: string, streaming: boolean, onFormula?
   // Keep prose in TeX text commands visible to the receipt check.
   const mask = (span: string, at: number) => {
     if (onFormula && /[^$\s\\[\]()]/u.test(span)) onFormula(at, span.length);
-    // A numeric span can supply the count or time of the delivery. Keep
-    // equations opaque so their operands cannot become quantities in prose.
-    const width = span.startsWith('$') && !span.startsWith('$$') ? 1 : 2;
-    const plain = span.slice(width, -width).replace(/\\(?:text|mathrm|mathbf|mathsf|mathit|,|;|!| )|[{}\s]/gu, '');
-    const hidden = /^[0-9０-９]+(?:[:：][0-9０-９]{2}|[.．][0０]+)?\p{Script=Han}*$/u.test(plain)
-      ? /[.．][0０]+|[^0-9０-９:：.．\p{Script=Han}]+/gu : /[^\p{Script=Han}]+/gu;
-    return span.replace(hidden, part => '\u2060'.repeat(part.length));
+    return formulaProjection(span.replace(/\$|\\[()[\]]/gu, mark => ' '.repeat(mark.length)));
   };
   // A frame ending in "$5!" can still continue as "$5!+n$". Defer the
   // price rule's end-of-input decision until the next frame or final text.
@@ -248,19 +251,37 @@ const exampleMarker = /(?:[-+*①-⑳]|(?:[A-Za-z]|\d{1,3})[.、)）]|[（(](?:[
 // Consume each marker before looking for a terminator. A new item may
 // be on the same line, but unnumbered prose starts a fresh assertion.
 const exampleItem = new RegExp(
-  String.raw`[ \t]*(?:\r?\n[ \t]*)?` + exampleMarker.source +
+  String.raw`\s*` + exampleMarker.source +
   String.raw`(?:(?![ \t](?:[A-Z]|\d{1,3})[.)）、])[^；;。！？!?.\r\n])*(?:[；;。！？!?.][”」’』"]?)?`, 'uy',
 );
-export function maskExampleLists(prose: string, headings: RegExp) {
+// Keep indented commentary in the same streaming batch as the list.
+// The final pass checks its assertions separately from the example items.
+const continuation = /\s*?\n(?: {2}|\t)[ \t]*\S[^\r\n]*/uy;
+export function maskExampleLists(prose: string, headings: RegExp, streaming: boolean) {
   headings.lastIndex = 0;
   let output = '', start = 0;
   for (let heading; (heading = headings.exec(prose));) {
     const first = headings.lastIndex;
-    exampleItem.lastIndex = first;
-    while (exampleItem.test(prose)) headings.lastIndex = exampleItem.lastIndex;
-    if (headings.lastIndex === first) continue;
-    output += prose.slice(start, heading.index) + '\0'.repeat(headings.lastIndex - heading.index - 1) + '；';
-    start = headings.lastIndex;
+    let cursor = first;
+    while (cursor < prose.length) {
+      exampleItem.lastIndex = cursor;
+      if (exampleItem.test(prose)) {
+        const from = cursor === first ? heading.index : cursor;
+        const end = exampleItem.lastIndex;
+        output += prose.slice(start, from) + '\0'.repeat(end - from - 1) + '；';
+        start = cursor = end;
+      } else {
+        if (cursor === first) break;
+        continuation.lastIndex = cursor;
+        if (!continuation.test(prose)) break;
+        cursor = continuation.lastIndex;
+        if (streaming) {
+          output += '\0'.repeat(cursor - start);
+          start = cursor;
+        }
+      }
+    }
+    headings.lastIndex = cursor;
   }
   return output + prose.slice(start);
 }

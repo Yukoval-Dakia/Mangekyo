@@ -1,5 +1,6 @@
 import { mapDollarMath, mkxSummary, parseMkx, rewriteMkxFences, stripInline, type MkxAttribute, type MkxNode } from '@mangekyo/presentation-runtime/mkx';
 import { compileAssessmentMathExpr } from '@mangekyo/presentation-runtime/math-expr';
+import { formulaProjection } from './classroom-markup.ts';
 
 type HasClaim = (text: string) => boolean;
 
@@ -52,6 +53,8 @@ function diagramClaim(nodes: MkxNode[], hasClaim: HasClaim) {
     const { children, compare, suffix } = scope;
     let headings = scope.headings;
     let run = '';
+    const last = suffix ? children.findLast(child => child.kind === 'text' ? child.text.trim()
+      : child.kind !== 'element' || (child.tag !== 'SymbolRole' && !alwaysHidden(child.attrs.visible))) : undefined;
     for (const node of children) {
       if (node.kind !== 'element') {
         run += node.kind === 'text' ? node.text : displayed(node);
@@ -62,10 +65,19 @@ function diagramClaim(nodes: MkxNode[], hasClaim: HasClaim) {
       // Ignore only a statically hidden subtree. A learner can reveal
       // data-dependent branches, so their text still needs checking.
       if (alwaysHidden(attrs.visible)) continue;
-      if (!compare && (tag === 'Sym' || tag === 'SymVal')) {
+      if (tag === 'Sym' || tag === 'SymVal') {
         const label = node.children.map(child => child.kind === 'text' ? child.text : child.kind === 'expr' ? displayed(child) : '').join('');
-        run += tag === 'SymVal' ? displayed(attrs.fallback) || label : label;
-        if (attrs.unit) run += ' ' + displayed(attrs.unit);
+        const value = tag === 'SymVal' ? displayed(attrs.fallback) || label : label;
+        const unit = displayed(attrs.unit);
+        const symbol = value + (unit ? ' ' + unit : '');
+        if (compare) {
+          // A symbol occupies its own side, not a continuation of its neighbour.
+          if (claims(value) || claims(unit) || claims(run)) return true;
+          const side = symbol + (node === last ? suffix : '');
+          if (headings.some(prefix => claims(prefix + side))) return true;
+          headings = [''];
+          run = '';
+        } else run += symbol;
         continue;
       }
       const card = tag === 'Card' || tag === 'Callout';
@@ -80,7 +92,7 @@ function diagramClaim(nodes: MkxNode[], hasClaim: HasClaim) {
       run = '';
       headings = [''];
       // A Metric shows either its value or its children before the unit.
-      let parts: string[] = [], tail = '';
+      let parts: string[] = [], tail = node === last ? suffix : '';
       // Only project rendered fields. Common attributes such as id and
       // title on a layout container do not contribute any displayed text.
       if (card) {
@@ -98,8 +110,7 @@ function diagramClaim(nodes: MkxNode[], hasClaim: HasClaim) {
         parts = [displayed(attrs.label) || displayed(attrs.title) || displayed(attrs.bind)];
         if (claims(displayed(attrs.unit))) return true;
       } else if (tag === 'Formula') {
-        if (claims(attrs.expr)) return true;
-        continue;
+        if (typeof attrs.expr === 'string') parts = [formulaProjection(attrs.expr)];
       } else if (tag === 'Sim') {
         if (claims(displayed(attrs.title ?? attrs.label))) return true;
         continue;
@@ -115,7 +126,7 @@ function diagramClaim(nodes: MkxNode[], hasClaim: HasClaim) {
         const delta = displayed(attrs.delta);
         if ([label, unit, delta].some(claims)) return true;
         parts = [label];
-        tail = unit + delta;
+        tail = unit + delta + tail;
         // A numeric binding always renders a value (or a dash), never
         // its fallback children. Check the unit with a count placeholder.
         const value = displayed(attrs.value);
@@ -123,8 +134,8 @@ function diagramClaim(nodes: MkxNode[], hasClaim: HasClaim) {
           if (claims(value)) return true;
           // Compact and fixed-precision metrics may display a decimal
           // count. Its formatting must not split the surrounding prose.
-          if (value.trim() && Number(value) === 0) continue;
-          const count = Number.isFinite(Number(value)) && value.trim() ? '1' : value || '—';
+          const numeric = value.trim() && Number.isFinite(Number(value));
+          const count = numeric ? (Number(value) === 0 ? '0' : '1') : value || '—';
           if (inherited.some(prefix => claims(prefix + label + count + tail))) return true;
           continue;
         }
@@ -140,7 +151,11 @@ function diagramClaim(nodes: MkxNode[], hasClaim: HasClaim) {
         if (starts.some(claims)) return true;
         starts.push('');
       }
-      pending.push({ children: node.children, compare: tag === 'Compare', headings: starts, suffix: tail });
+      if (tag === 'Formula') {
+        if (starts.some(prefix => claims(prefix + tail))) return true;
+      } else {
+        pending.push({ children: node.children, compare: tag === 'Compare', headings: starts, suffix: tail });
+      }
     }
     if (headings.some(prefix => claims(prefix + run + suffix))) return true;
   }

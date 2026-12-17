@@ -177,7 +177,7 @@ const allocateExercise = new RegExp(
   `|${assignedObject}(?:我们?|讲师|系统)?(?:已经?|会|将)?(?:给你分配好?了?|分配好?了?给你了?|分配好了)[。!,;]?$`, 'u',
 );
 const directHandoff = new RegExp(
-  `^(?:我(?:们)?|系统|讲师)?(?:会|将)?(?:再|就|自动)?(?:给你?)?(?:(?:加|[发送出]|给你?|推送)${exerciseList}|${setExercise.source})`, 'u',
+  `^(?:我(?:们)?|系统|讲师)?(?:会|将)?(?:再|就|自动)?(?:给你?)?(?:(?:加|[发送出]|给你?|推送)(?:共|道)?${exerciseList}|${setExercise.source})`, 'u',
 );
 // A completion marker can stand in for an omitted speaker. Anchor it to
 // the clause so a learner, third party or negation cannot be dropped.
@@ -233,7 +233,7 @@ const datedAssignment = new RegExp(
 );
 const poseExercise = new RegExp(`(?<![求算画得写推导列看指留])出了?${assignment.source}`, 'u');
 const completedDelivery = new RegExp(`(?:发|送|留|加|准备|推送|发送|推|安排)了(?:给你)?${exerciseList}`, 'u');
-const giveExercise = new RegExp(`(?:我们?|讲师|系统)(?:会|将|再|就|还){1,3}给你(?:出|布置|安排)?${assignment.source}`, 'u');
+const giveExercise = new RegExp(`(?:我们?|讲师|系统)(?:会|将|再|就|还){1,3}给你(?:出|布置|安排)?共?${assignment.source}`, 'u');
 const immediateDelivery = /现在|马上|当场|这就|本轮|当下/u;
 // A handoff can include a topic (“一套关于函数的练习题”). Keep the
 // object next to the verb so providing a hint for a problem stays intact.
@@ -393,7 +393,7 @@ function afterFailedRequest(text: string) {
 // The learner must be the actor, not just the owner of a plan or the
 // recipient of a delivery. Check this before inferring a booking from 已.
 const learnerOperation = new RegExp(
-  `^(?:把.{0,32}|将(?!收到|看到).{0,32})?(?:安排|预约|准备|留|约[好过了]|排[好到入]|${planOperation.source})`, 'u',
+  `^(?:把.{0,32}|将(?!收到|看到).{0,32})?(?:安排|预约|准备|留|约[好过了]|排[好到入]|${operation})`, 'u',
 );
 const schedule = /(?:学习)?计划(?:表(?!明))?|日程表?|课表/u;
 const scheduleTime = /(?:目前|当前|现在|今日|今天)的?/u;
@@ -415,7 +415,7 @@ const learnerModifier = new RegExp(
   `^(?:需要|应该|应当|必须|得|可以|最好|要|去|提前|之前|刚[才刚]?|已经?|自己|自行|亲自|[给为]自己` +
   `|在(?:你的?)?(?:学习页|练习册|${schedule.source})[中里上]?)+`, 'u',
 );
-function learnerArrangement(clause: string) {
+function learnerArrangement(clause: string, prior = '') {
   // Describing the contents of the learner's schedule is distinct from
   // claiming to have put something into that schedule on their behalf.
   clause = clause.replace(observation, '').replace(/^(?:我会?)?(?:根据|按照?)/u, '');
@@ -425,8 +425,10 @@ function learnerArrangement(clause: string) {
   if (location && !/[给为帮替]你/u.test(clause) && reportsSchedule(clause.slice(location[0].length))) return true;
   clause = clause.replace(pastTime, '');
   const actor = /^(?:看来|既然|看起来|原来|听起来)?你(?!的)|(?:由|是)你(?:自己|自行)?/u.exec(clause);
-  if (!actor) return false;
-  const predicate = clause.slice(actor.index + actor[0].length).replace(learnerModifier, '');
+  // An adjacent completed learner action can supply the omitted actor.
+  const continued = /^你(?!的)[^,]{1,32}了[^,]*,$/u.test(prior) && /^(?:然后|接着)?(?:[把将]|修?改|删除|移到|调整)/u.test(clause);
+  if (!actor && !continued) return false;
+  const predicate = (actor ? clause.slice(actor.index + actor[0].length) : clause.replace(/^(?:然后|接着)/u, '')).replace(learnerModifier, '');
   return learnerOperation.test(predicate);
 }
 
@@ -531,7 +533,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false, prior = 
   if (dated && timedSession.test(timed)) return true;
   // A plan observation may supply the omitted object of the next edit.
   if (dated && scheduleSource.test(prior.replace(observation, '')) && followUpEdit.test(clause)) return true;
-  if (learnerArrangement(timed) || thirdPartyArrangement(clause)) return false;
+  if (learnerArrangement(claim, prior) || (dated && learnerArrangement(timed)) || thirdPartyArrangement(clause)) return false;
   if (hypothetical.test(clause) || refusedAction.test(clause)) return false;
   if (/^(?:预?约|安排)(?:线上|线下)?(?:复测|测验|练习)的(?:方法|步骤|流程)(?:是|为|如下|[。!,:;]|$)/u.test(clause)
     && !/我|系统|讲师|自动|[帮给替为]你/u.test(clause)) return false;
@@ -573,6 +575,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false, prior = 
     if (clockBooking.test(event) || (event !== timed && timedSession.test(event))) return true;
   }
   if (dated && /^约(?:一?个)?时间(?:复测|测验|约练|练习)[。!,;]?$/u.test(clause)) return true;
+  if (/^(?:我们?|讲师|系统)?(?:会|将)?给你共?[0零]道(?:练习)?题[。!,;]?$/u.test(clause)) return false;
   if ((dated || question) && directHandoff.test(practiceTarget(clause))) return true;
   if (dated && (countedHandoff.test(clause) || makeupExercise.test(clause))) return true;
   if (taskReceipt.test(clause) && (dated || confirmed || /[会将]|安排好|预约成功/u.test(clause))) return true;
@@ -1088,7 +1091,7 @@ const unquotedExample = new RegExp(
 // Inspect both sides of the quote, while keeping UTF-16 source offsets.
 function maskLanguageExamples(prose: string, streaming: boolean, source: string) {
   let exampleEnd = -1;
-  prose = maskExampleLists(prose, exampleHeadings);
+  prose = maskExampleLists(prose, exampleHeadings, streaming);
   const groups = coordinatedQuotes(prose, intro => /[两二2](?:句话|个句子)/u.test(intro) && readingInstruction.test(intro));
   const quoted = prose.replace(quotes, (example: string, index: number) => {
     const closed = example.length > 1 && example.at(-1) === quoteEnds.get(example[0]!);
