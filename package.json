@@ -18,6 +18,7 @@
     "eval:agent:audit": "tsx scripts/eval/flash-audit.mjs",
     "eval:agent:report": "node scripts/eval/agent-report.mjs",
     "eval:teaching:replay": "node scripts/eval/run.mjs --mode=replay",
+    "bench:platform": "pnpm --filter @mangekyo/runtime-host exec tsx ../../scripts/acceptance/platform/run.mjs",
     "verify:teaching": "node scripts/acceptance/studio/teaching-acceptance.mjs",
     "verify:acceptance": "vitest run --config vitest.acceptance.config.ts",
     "test:boundary": "node kernel/test/package-boundary/check.mjs",

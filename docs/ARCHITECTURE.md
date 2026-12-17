@@ -71,6 +71,8 @@ packages/contracts              ← @mangekyo/contracts：零外部依赖的跨�
 
 ## 2. 内核数据模型、统一总线与生效协议
 
+[ADR-0051](adr/0051-unified-compute-storage-platform.md) 决定以单一事实账本和八张可重建物理投影支持长期档案。P0 仅建基准，P1 起经契约评审分阶段迁移。现行读写、授权与生效协议继续有效。
+
 ### 2.1 学习者串行时钟与核心表
 
 - 所有状态写入在 PG 事务内先 `SELECT ... FOR UPDATE` 学习者行，实现同一学习者写入串行化（[ADR-0005](adr/0005-serialized-writes-learner-clock.md)）。仅当实际改变领域状态时推进逻辑时钟 `clock = clock + 1`（`tick`）；幂等重放、失败校验、纯读取和 `waiting` 登记不推进刻度。写事务内严禁运行模型或等待外部网络。
@@ -201,6 +203,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 ---
 
 ## 5. 九大平台能力与复用地图（防重复造轮子权威清单）
+
+统一计算与存储平台按 [ADR-0051 §2、§7](adr/0051-unified-compute-storage-platform.md) 复用以下原语。各阶段接通生产入口时同步更新本表。
 
 沿一次实际教学回合检查这些原语如何协作，见 [Agent 验收指南](AGENT.md)。
 
