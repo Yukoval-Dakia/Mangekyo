@@ -191,14 +191,15 @@ export const quotes = new RegExp([...quoteEnds].map(([open, close]) =>
 
 // In “A”和“B”原样输出, the instruction follows the last object. Resolve
 // the shared context once, including a final quote that is still streaming.
-export function coordinatedQuotes(prose: string) {
+export function coordinatedQuotes(prose: string, introducesPair: (intro: string) => boolean) {
   const groups = new Map<number, { start: number; end: number }>();
   let previous: RegExpMatchArray | undefined;
   for (const span of prose.matchAll(quotes)) {
     if (previous) {
       const start = previous.index!;
       const gap = prose.slice(start + previous[0].length, span.index).replace(/[\s*_~]/gu, '');
-      if (/^[）)]?(?:[，,]?(?:和|以及|或[是者]?|与|及)|、)[（(]?$/u.test(gap)) {
+      const linePair = !gap && !groups.has(start) && introducesPair(prose.slice(Math.max(0, start - 40), start).trimEnd());
+      if (linePair || /^[）)]?(?:[，,]?(?:和|以及|或[是者]?|与|及)|、)[（(]?$/u.test(gap)) {
         const group = groups.get(start) ?? { start, end: 0 };
         group.end = span.index + span[0].length;
         groups.set(start, group);
@@ -208,4 +209,27 @@ export function coordinatedQuotes(prose: string) {
     previous = span;
   }
   return groups;
+}
+
+// Keep the heading and its enumerated material together across stream
+// boundaries. Only the first sentence of each marked item is an example.
+const exampleMarker = /(?:[-+*①-⑳]|(?:[A-Za-z]|\d{1,3})[.、)）]|[（(](?:[A-Za-z]|\d{1,3})[)）])/u;
+// Consume each marker before looking for a terminator. A new item may
+// be on the same line, but unnumbered prose starts a fresh assertion.
+const exampleItem = new RegExp(
+  String.raw`[ \t]*(?:\r?\n[ \t]*)?` + exampleMarker.source +
+  String.raw`(?:(?![ \t](?:[A-Z]|\d{1,3})[.)）、])[^；;。！？!?.\r\n])*(?:[；;。！？!?.][”」’』"]?)?`, 'uy',
+);
+export function maskExampleLists(prose: string, headings: RegExp) {
+  headings.lastIndex = 0;
+  let output = '', start = 0;
+  for (let heading; (heading = headings.exec(prose));) {
+    const first = headings.lastIndex;
+    exampleItem.lastIndex = first;
+    while (exampleItem.test(prose)) headings.lastIndex = exampleItem.lastIndex;
+    if (headings.lastIndex === first) continue;
+    output += prose.slice(start, heading.index) + '\0'.repeat(headings.lastIndex - heading.index - 1) + '；';
+    start = headings.lastIndex;
+  }
+  return output + prose.slice(start);
 }
