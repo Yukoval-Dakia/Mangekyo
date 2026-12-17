@@ -339,9 +339,11 @@ export function snapshotFactReaders(tx: ReadTransaction) {
     const key = JSON.stringify([purpose, id, options.mode, options.mode === 'pinned' ? options.rev : null, options.requirePurpose ?? null]);
     const existing = reads.get(key);
     if (existing) return existing;
-    const preloaded = options.mode === 'following' ? rowsByPurpose.get(purpose) : undefined;
-    const result = preloaded?.has(id)
-      ? Promise.resolve().then(() => projectFactRow(tx, purpose, id, { mode: 'following' }, options, preloaded.get(id)))
+    const preloaded = rowsByPurpose.get(purpose);
+    const row = preloaded?.get(id);
+    // A pin can reuse the current row only at that exact revision. Preserve pinned projection and all access checks.
+    const result = preloaded?.has(id) && (options.mode === 'following' || row?.rev === options.rev)
+      ? Promise.resolve().then(() => projectFactRow(tx, purpose, id, parseFactOptions(options), options, row))
       : readFact(tx, purpose, id, options);
     reads.set(key, result);
     return result;

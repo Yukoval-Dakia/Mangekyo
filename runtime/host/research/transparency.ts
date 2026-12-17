@@ -96,7 +96,7 @@ export async function gatherWeaknessOverview(
   const uncorrectedRefsByConcept = new Map<FactId, WeaknessEvidenceRef[]>();
   const paperBySubmission = new Map<string, FactId>();
   const seen = new Set<string>();
-  const match = matchConceptLinks(input.read, input.links, isFactUnavailable);
+  const match = matchConceptLinks(input.read, input.links, isFactUnavailable, tx);
   for (const { id, rev, attempt, fact, appeals } of attemptFacts) {
     if (input.held.has(id)) continue;
     const paperId = factId(attempt.paperId);
@@ -402,11 +402,12 @@ export function openTransparency(
       return readScope(async (tx, check) => {
         const asOf = new Date().toISOString();
         const asOfMs = Date.parse(asOf);
-        const reader = await conceptTeachingReader(tx, snapshotFactReaders(tx), check, usePurpose, asOfMs);
-        const { read, graph, attempts, mastery } = await readMasterySnapshot(
-          tx, usePurpose, check, asOf, teachingPurpose, pulseHost?.python, { permits: reader.permitsGraphFact, held: reader.held },
+        const readers = snapshotFactReaders(tx);
+        const reader = await conceptTeachingReader(tx, readers, check, usePurpose, asOfMs);
+        const { graph, attempts, mastery, paperCandidates } = await readMasterySnapshot(
+          tx, usePurpose, check, asOf, teachingPurpose, pulseHost?.python, { readers, permits: reader.permitsGraphFact, held: reader.held },
         );
-        const projection = graph.nodes.length ? await readConceptEvolution(tx, reader, check, asOfMs) : undefined;
+        const projection = graph.nodes.length ? await readConceptEvolution(tx, reader, check, asOfMs, paperCandidates) : undefined;
         const base = composeKnowledgeGraphResponse(asOf, graph, mastery);
         const strategic = openStrategicAlignment(db, { learner });
         const blankScopes = await strategic.readStrategicBlankScopes(tx);
@@ -448,6 +449,7 @@ export function openTransparency(
         ).motifs;
         const verifiedPrereqEdges: VerifiedPrereqEdge[] = base.edges.map(e => ({
           edgeId: e.id, fromConceptId: e.fromId, toConceptId: e.toId, kind: e.kind, verified: e.verified,
+          ...(e.weight !== undefined && { weight: e.weight }),
         }));
         const conceptLabels = Object.fromEntries(dimmedNodes.map(n => [n.id, n.title]));
         const fireEvidence: SynthesisStepEvidence[] = attempts.map(a => ({
@@ -459,17 +461,7 @@ export function openTransparency(
             : String(a.helpLevel).includes('solution') ? 'solution_seen'
             : String(a.helpLevel).includes('hint') ? 'hinted' : 'unknown',
         }));
-        const snapshots = new Map<string, FactSnapshot>();
-        const ids = await listFactIds(tx, {
-          types: ['content.asset', 'content.knowledgeEdge', 'activity.workbookPaper'],
-          purpose: usePurpose, limit: 512,
-        });
-        ids.push(...reader.intakeIds.slice(0, 512));
-        await read.preloadFollowing(ids);
-        for (const id of ids) {
-          const snap = await readable(() => read.fact(id, { mode: 'following' }));
-          if (snap) snapshots.set(snap.ref.id, snap);
-        }
+        const snapshots = graph.contrastFacts;
         const pastWorkMap = new Map<string, QuestionPastWorkMetadata>();
         for (const a of attempts) {
           if (!pastWorkMap.has(a.questionId)) pastWorkMap.set(a.questionId, { attemptId: a.submission.id, occurredAt: a.occurredAt });
@@ -495,7 +487,7 @@ export function openTransparency(
             return { ...proposal, actions: { accept: action('accept'), reject: action('reject') } };
           }),
           fireEdges: projectFireFreshnessEdges(computeFireCredit({ edges: verifiedPrereqEdges, evidence: fireEvidence, conceptLabels }), verifiedPrereqEdges),
-          contrastPairs: projectPastWorkContrastPairs(foldingInputsFromSnapshots(snapshots, undefined, pastWorkMap)),
+          contrastPairs: projectPastWorkContrastPairs(foldingInputsFromSnapshots(snapshots, undefined, pastWorkMap, graph.contrastTargets)),
           examDecay: { ...examDecay, daily }, examTargetDate: examDecay.targetDateIso,
           calmShieldActive: examDecay.calmShieldActive, calmShieldNotice: examDecay.calmShieldNotice,
         };
@@ -522,7 +514,9 @@ export function openTransparency(
         const alignment = await openStrategicAlignment(db, { learner }).getAlignmentInTx(tx, new URLSearchParams({ timeZone }), asOf);
         // 管理视图保留暂缓项的恢复入口。成长线只取过滤后的见证。
         const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, {
-          purpose: 'storage', include, includePosttestEvidence: true,
+          purpose: 'storage', includePosttestEvidence: true,
+          include: async (scope, fact) =>
+            (fact.type !== 'content.knowledgeEdge' || graph.visibleEdgeIds.has(fact.ref.id)) && include(scope, fact),
           workbookEvidence: { attempts, incompleteConceptIds, ...(unassistedRetries && { unassistedRetries }) },
         });
         const active = growth ? {
@@ -539,7 +533,7 @@ export function openTransparency(
         });
         const readTeaching = graphEvidenceReader(tx, readers, teachingPurpose, check);
         const overview = await readMemoryOverview(tx, asOf, {
-          readStorage, readTeaching,
+          graph, readStorage, readTeaching,
           calmShieldActive: alignment.campaignArc.policy.calmShield,
           check, calibration, attemptEvidence: attempts, snapshots, shadowEvidence, metacognitivePatterns, weaknessSummary,
           excluded, suppressedItems,

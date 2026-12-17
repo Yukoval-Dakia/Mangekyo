@@ -20,7 +20,9 @@ const factOrderSql = {
   created_desc_id_desc: 'f.created_tick DESC, f.id DESC', changed_desc: 'f.changed_tick DESC, f.id',
 } as const;
 
-export type ActiveFactsQuery = Readonly<{ types: readonly string[]; purpose: string; afterId?: FactId; limit?: number }>;
+export type ActiveFactsQuery = Readonly<{
+  types: readonly string[]; purpose: string; afterId?: FactId; limit?: number; kinds?: readonly string[];
+}>;
 export type LiveFactRow = Readonly<{
   id: FactId; type: string; currentRev: number; accessEpoch: Tick;
   purpose: readonly string[]; createdTick: Tick; changedTick: Tick; data: unknown;
@@ -108,9 +110,20 @@ function buildFactWhere(learner: string, q: FactsWithRevsQuery) {
 export const listActiveFactsByTypes = (tx: ReadTransaction, q: ActiveFactsQuery) => tx.query<{ id: FactId }>(
   `SELECT f.id ${FACT_REV_JOIN} WHERE f.learner_id=$1 AND f.type=ANY($2::text[]) AND f.retracted_rev IS NULL
      AND r.kind='value' AND f.purpose && ARRAY[$3,'all']::text[] AND r.purpose && ARRAY[$3,'all']::text[]
-     AND ${NOT_TOMBSTONED} AND ($4::text IS NULL OR f.id>$4) ORDER BY f.id LIMIT $5`,
-  [tx.learner, q.types, q.purpose, q.afterId ?? null, q.limit ?? 100],
+     AND ${NOT_TOMBSTONED} AND ($4::text IS NULL OR f.id>$4)
+     AND ($6::text[] IS NULL OR r.data->>'kind'=ANY($6)) ORDER BY f.id LIMIT $5`,
+  [tx.learner, q.types, q.purpose, q.afterId ?? null, q.limit ?? 100, q.kinds ?? null],
 );
+export async function* activeFactBatches(tx: ReadTransaction, query: Omit<ActiveFactsQuery, 'afterId' | 'limit'>) {
+  const limit = 256;
+  let afterId: FactId | undefined;
+  for (;;) {
+    const { rows } = await listActiveFactsByTypes(tx, { ...query, limit, ...(afterId && { afterId }) });
+    if (rows.length) yield rows.map(row => row.id);
+    if (rows.length < limit) return;
+    afterId = rows[rows.length - 1]!.id;
+  }
+}
 export function listLiveFactRows(tx: ReadTransaction, q: LiveFactRowsQuery): Promise<readonly LiveFactRow[]> {
   const built = buildFactWhere(tx.learner, { ...q, includeRetracted: false, includeTombstoned: false });
   if (!built) return Promise.resolve([]);

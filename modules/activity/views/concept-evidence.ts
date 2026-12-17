@@ -2,11 +2,11 @@ import {
   preloadWorkbookAppeals, readWorkbookAppealGrade, workbookAppealGradeType,
 } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
-  factId, listFactIds, listRevisionProvenance, parseManifest, readCurrentFactValues, stableId,
+  activeFactBatches, factId, listFactIds, listRevisionProvenance, parseManifest, readCurrentFactValues, revisionsOnlyChangeGrants, stableId,
   type CriterionObservationV2, type EvidenceEventV1, type FactId, type FactSnapshot, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import { currentIntakeBasis } from '@mangekyo/module-content/views/intake-question-bank';
-import type { QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
+import { paperMaterialReadable, type AuthorizedKnowledgeGraph, type QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { indexLinksByQuestionRev } from '@mangekyo/module-learner/views/diagnosis-slice';
 import { eventAttributedKcIds, eventKcOutcome, formalItemCriteriaV2 } from '@mangekyo/module-learner/views/evidence-slice-v2';
 import { countsTowardWorkbookMastery } from './workbook-grading-rules.ts';
@@ -53,6 +53,22 @@ export type ConceptEvidenceRow = {
   readonly basisRefs: readonly { readonly id: FactId; readonly rev: Revision; readonly type: string }[];
 };
 
+export function visibleConceptEvidence(
+  rows: readonly ConceptEvidenceRow[], held: ReadonlySet<string>, suppressedConcepts?: ReadonlySet<string>,
+) {
+  // 旧错题暂缓按整份作答存储。仅在已按生效判分核对过错题范围的复习视图保留同卷独立答对的其他题位。
+  const mixed = new Set<FactId>();
+  if (suppressedConcepts?.size) for (const row of rows) {
+    if (held.has(row.submission.id) && suppressedConcepts.has(row.conceptId) &&
+        (row.outcome === 'incorrect' || row.outcome === 'partial')) mixed.add(row.submission.id);
+  }
+  return rows.filter(row => {
+    if (held.has(row.conceptId) || held.has(row.questionId) || row.basisRefs.some(ref => held.has(ref.id))) return false;
+    return !held.has(row.submission.id) || (mixed.has(row.submission.id) && !suppressedConcepts?.has(row.conceptId) &&
+      row.exposure === 'independent' && row.outcome === 'correct');
+  });
+}
+
 export function latestReadingEvidence(attempts: readonly ConceptEvidenceRow[], eligible: ReadonlySet<FactId>, asOf: string) {
   const latest = new Map<FactId, ConceptEvidenceRow>();
   for (const row of attempts) {
@@ -81,7 +97,15 @@ async function verifyPinnedManifestInputs(
 
 export function matchConceptLinks(
   read: ActivityFactReader, links: readonly QuestionConceptLink[], unavailable: (error: unknown) => boolean,
+  personalStorage?: ActivityEvidenceReadScope,
 ) {
+  const grantContinuation = memoAsync(async (id: FactId, from: Revision, to: Revision) => {
+    if (!personalStorage) return false;
+    const current = await openFactOrNull(read, id, { mode: 'following' }, unavailable);
+    if (current?.type !== 'content.asset' || current.ref.rev !== to || optionalRecord(current.value)?.kind !== 'question') return false;
+    const original = await openFactOrNull(read, id, { mode: 'pinned', rev: from }, unavailable);
+    return !!original && revisionsOnlyChangeGrants(asReadTx(personalStorage), id, from, to);
+  });
   const byQuestion = indexLinksByQuestionRev(links);
   return async (ref: WorkbookQuestion['sourceQuestionRef'], widened: 'first' | 'all' = 'first') => {
     const byRev = ref && byQuestion.get(ref.id);
@@ -91,7 +115,9 @@ export function matchConceptLinks(
     // 证据只归属一组，诊断收集所有可核对的后续版本。每次匹配都重验授权链。
     const matches: QuestionConceptLink[] = [];
     for (const [rev, group] of byRev) {
-      if (rev <= ref.rev || !await widenedRevOr(read, factId(ref.id), ref.rev, rev, unavailable)) continue;
+      if (rev <= ref.rev) continue;
+      const id = factId(ref.id);
+      if (!await grantContinuation(id, ref.rev, rev) && !await widenedRevOr(read, id, ref.rev, rev, unavailable)) continue;
       if (widened === 'first') return group;
       matches.push(...group);
     }
@@ -182,20 +208,39 @@ async function gradedCorrections(ids: readonly FactId[], following: (id: string)
   return Map.groupBy(corrections, ({ data }) => activityEvidenceEventRef(data.attempt.id, data.itemId));
 }
 
+function intakeBasisOf(question: WorkbookQuestion) {
+  return question.kind === 'bank' ? undefined : question.intakeBasis;
+}
+
 async function intakeAttribution(
-  tx: ActivityEvidenceReadScope, read: ActivityFactReader, question: WorkbookQuestion,
+  read: ActivityFactReader, basis: ReturnType<typeof intakeBasisOf>, held: ReadonlySet<string>,
 ) {
-  if (question.kind === 'bank' || !question.intakeBasis) return question;
-  if (!question.conceptIds?.length || !await currentIntakeBasis(read, question.intakeBasis)) return;
-  const holds = await readCurrentFactValues(asReadTx(tx), question.intakeBasis.map(({ id }) => factId(stableId('memory-hold', id))));
-  if (!holds.some(row => optionalRecord(row.value)?.held)) return question;
-  return;
+  if (!basis) return true;
+  return !basis.some(ref => held.has(ref.id)) && currentIntakeBasis(read, basis);
+}
+
+function attemptIntakeHolds(tx: ActivityEvidenceReadScope, held?: ReadonlySet<string>) {
+  const checked = new Set<FactId>();
+  const blocked = new Set<FactId>();
+  return async (questions: readonly WorkbookQuestion[]) => {
+    if (held) return held;
+    const missing = new Map<FactId, FactId>();
+    for (const { id } of questions.flatMap(q => intakeBasisOf(q) ?? [])) {
+      if (checked.has(id)) continue;
+      checked.add(id);
+      missing.set(factId(stableId('memory-hold', id)), id);
+    }
+    for (const row of await readCurrentFactValues(asReadTx(tx), [...missing.keys()])) {
+      if (optionalRecord(row.value)?.held) blocked.add(missing.get(row.id)!);
+    }
+    return blocked;
+  };
 }
 
 export async function readConceptAttemptEvidence(
   tx: ActivityEvidenceReadScope, read: ActivityFactReader, links: readonly QuestionConceptLink[],
   isUnavailable: (error: unknown) => boolean,
-  window?: { readonly purpose: string; readonly limit: number },
+  window?: { readonly purpose: string; readonly limit?: number; readonly held?: ReadonlySet<string> },
 ): Promise<{
   readonly attempts: readonly ConceptEvidenceRow[];
   readonly incompleteConceptIds: ReadonlySet<string>;
@@ -204,7 +249,7 @@ export async function readConceptAttemptEvidence(
 }> {
   const unavailable = (error: unknown) => isFactUnavailableOrDenied(error) || isUnavailable(error);
   const incompleteConceptIds = new Set<string>();
-  const match = matchConceptLinks(read, links, unavailable);
+  const match = matchConceptLinks(read, links, unavailable, window?.purpose === 'storage' ? tx : undefined);
   const following = (id: string) => openFactOrNull(read, factId(id), { mode: 'following' }, unavailable);
   const paperTick = memoAsync((id: FactId) => factBirthTick(tx, id));
   const limit = window?.limit ?? 256;
@@ -222,18 +267,20 @@ export async function readConceptAttemptEvidence(
   const readItem = openMountedWorkbookItems(tx, read, unavailable);
   const attempts: ConceptEvidenceRow[] = [];
   const unassistedRetries = new Set<string>();
+  const intakeHolds = attemptIntakeHolds(tx, window?.held);
   const openAttempt = async (id: FactId) => {
     const submission = await following(id);
     if (!submission || (submission.type !== posttestSubmissionType && submission.type !== workbookAttemptType)) return;
     const attempt = tryOr(() => workbookAttempt(submission.value));
     if (!attempt) return;
     const { paper } = attempt;
+    const held = await intakeHolds(paper.questions);
     const releases = Map.groupBy(paper.assessmentRelease?.items ?? [], item => item.itemId);
     const questions = [];
-    for (const frozen of paper.questions) {
-      const question = await intakeAttribution(tx, read, frozen);
-      if (!question) continue;
-      const matched = question.kind !== 'bank' && question.intakeBasis ? [] : await match(question.sourceQuestionRef);
+    for (const question of paper.questions) {
+      const basis = intakeBasisOf(question);
+      if (basis && (!question.conceptIds?.length || !await intakeAttribution(read, basis, held))) continue;
+      const matched = basis ? [] : await match(question.sourceQuestionRef);
       const releaseCriteria = releases.get(question.id)?.[0]?.criteria;
       const masteryCriteria = releaseCriteria?.filter(countsTowardWorkbookMastery);
       if (masteryCriteria?.length === 0) continue;
@@ -366,26 +413,74 @@ export async function readConceptAttemptEvidence(
   return { attempts, incompleteConceptIds, windowTruncated, unassistedRetries };
 }
 
+type PaperSlot = {
+  index: number; id: string; conceptIds: readonly FactId[];
+  source: WorkbookQuestion['sourceQuestionRef']; basis: ReturnType<typeof intakeBasisOf>;
+};
+type PaperCandidate = { rev: Revision; title: string; materialId: string | null; slots: PaperSlot[] };
+export type PaperCandidates = ReadonlyMap<FactId, PaperCandidate>;
+
+function* candidateBatches(candidates: PaperCandidates) {
+  const ids = [...candidates.keys()];
+  for (let i = 0; i < ids.length; i += 256) yield ids.slice(i, i + 256);
+}
+
 export async function readPaperConceptQuestions(
   tx: ActivityEvidenceReadScope, read: ActivityFactReader, unavailable: (error: unknown) => boolean,
+  purpose: string, graph: Pick<AuthorizedKnowledgeGraph, 'nodes' | 'questionConceptLinks'>, held: ReadonlySet<string>,
+  candidates?: PaperCandidates,
 ) {
+  const concepts = new Set(graph.nodes.map(node => node.id));
+  const links = graph.questionConceptLinks;
+  const match = matchConceptLinks(read, links, unavailable, purpose === 'storage' ? tx : undefined);
   const byConcept = new Map<FactId, { id: string; title: string; paperId: string }[]>();
-  const paperIds = await listFactIds(asReadTx(tx), { types: [workbookPaperType], order: 'created_desc', limit: 256 });
-  await read.preloadFollowing?.(paperIds);
-  for (const id of paperIds) {
-    const fact = await openFactOrNull(read, factId(id), { mode: 'following' }, unavailable);
-    const paper = fact?.type === workbookPaperType ? tryOr(() => workbookPaper(fact.value)) : undefined;
-    if (!paper) continue;
-    for (const [index, frozen] of paper.questions.entries()) {
-      const q = await intakeAttribution(tx, read, frozen);
-      if (!q?.conceptIds?.length) continue;
-      const item = {
-        id: q.sourceQuestionRef?.id ?? `${id}#${q.id}`, paperId: id, title: `${paper.title} · 第 ${index + 1} 题`,
-      };
-      for (const cid of q.conceptIds) pushToMap(byConcept, cid, item);
+  const selected = new Map<FactId, PaperCandidate>();
+  if (!concepts.size) return { byConcept, selected };
+  const batches = candidates ? candidateBatches(candidates) : activeFactBatches(asReadTx(tx), { types: [workbookPaperType], purpose });
+  for await (const paperIds of batches) {
+    await read.preloadFollowing?.(paperIds);
+    const batch = new Map<FactId, PaperCandidate>();
+    const sources = new Set<FactId>();
+    for (const id of paperIds) {
+      if (held.has(id)) continue;
+      const fact = await openFactOrNull(read, id, { mode: 'following' }, unavailable);
+      if (fact?.type !== workbookPaperType) continue;
+      // 同一快照只复用命中的冻结题位。教学读取仍须重开原卷，核对材料、依据和教学图的边。
+      const cached = candidates?.get(id);
+      if (cached && cached.rev !== fact.ref.rev) continue;
+      const paper = cached ?? tryOr(() => workbookPaper(fact.value));
+      if (!paper || (paper.materialId && held.has(paper.materialId))) continue;
+      const items = 'slots' in paper ? paper.slots : paper.questions.flatMap((q, index) => q.conceptIds?.length
+        ? [{ index, id: q.id, conceptIds: q.conceptIds, source: q.sourceQuestionRef, basis: intakeBasisOf(q) }] : []);
+      const slots: PaperSlot[] = [];
+      for (const item of items) {
+        if (!item.conceptIds.some(cid => concepts.has(cid))) continue;
+        const authorized = item.source && new Set((await match(item.source)).map(link => link.conceptId));
+        const conceptIds = item.conceptIds.filter(cid => concepts.has(cid) && (!authorized || authorized.has(cid)));
+        if (!conceptIds.length || item.basis?.some(ref => held.has(ref.id))) continue;
+        for (const ref of item.basis ?? []) sources.add(ref.id);
+        slots.push({ ...item, conceptIds });
+      }
+      if (!slots.length) continue;
+      batch.set(id, { rev: fact.ref.rev, title: paper.title, materialId: paper.materialId, slots });
+      if (paper.materialId) sources.add(factId(paper.materialId));
+    }
+    await read.preloadFollowing?.([...sources]);
+    for (const [id, paper] of batch) {
+      if (!await paperMaterialReadable(read, held, paper.materialId, unavailable)) continue;
+      const accepted: PaperSlot[] = [];
+      for (const slot of paper.slots) {
+        if (!await intakeAttribution(read, slot.basis, held)) continue;
+        const item = {
+          id: slot.source?.id ?? `${id}#${slot.id}`, paperId: id, title: `${paper.title} · 第 ${slot.index + 1} 题`,
+        };
+        for (const cid of slot.conceptIds) pushToMap(byConcept, cid, item);
+        if (!candidates) accepted.push(slot);
+      }
+      if (accepted.length) selected.set(id, { ...paper, slots: accepted });
     }
   }
-  return byConcept;
+  return { byConcept, selected };
 }
 
 export function conceptForecastSignals(

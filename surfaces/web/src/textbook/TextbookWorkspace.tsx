@@ -62,6 +62,7 @@ export function CoverConceptStrip({
   const [busy, setBusy] = useState(false);
   const [search, setSearch] = useState('');
   const [graphState, setGraphState] = useState<'loading' | readonly { id: string; title: string }[] | null>(null);
+  const [candidateLimit, setCandidateLimit] = useState(8);
   const stripRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const pickerOpen = pickerAnchor !== undefined;
@@ -71,7 +72,7 @@ export function CoverConceptStrip({
     setActiveId(null);
     if (pickerAnchor) stripRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     requestAnimationFrame(() => inputRef.current?.focus());
-    if (graphState !== null) return;
+    setCandidateLimit(8);
     const ctrl = new AbortController();
     setGraphState('loading');
     void api<unknown>('/knowledge/graph', { signal: ctrl.signal, cache: 'no-store' })
@@ -80,7 +81,7 @@ export function CoverConceptStrip({
       })
       .catch(() => { if (!ctrl.signal.aborted) setGraphState([]); });
     return () => ctrl.abort();
-  }, [pickerOpen, pickerAnchor, graphState]);
+  }, [pickerOpen, pickerAnchor]);
 
   useEffect(() => {
     if (!activeId && !pickerOpen) return;
@@ -185,9 +186,14 @@ export function CoverConceptStrip({
                   else if (!exactMatch) void bind({ title: query });
                 }} />
               {graphLoading && <div className="tb-menu-label">正在读取知识图谱…</div>}
-              {!graphLoading && candidates.slice(0, 8).map(n => (
+              {!graphLoading && candidates.slice(0, candidateLimit).map(n => (
                 <button key={n.id} type="button" disabled={busy} onClick={() => void bind({ conceptId: n.id })}>{n.title}</button>
               ))}
+              {!graphLoading && candidates.length > candidateLimit && (
+                <button type="button" onClick={() => setCandidateLimit(n => n + 8)}>
+                  显示更多（已显示 {candidateLimit} / {candidates.length}）
+                </button>
+              )}
               {query && !exactMatch && (
                 <button type="button" className="tb-primary" disabled={busy} onClick={() => void bind({ title: query })}>
                   新建并关联「{query}」

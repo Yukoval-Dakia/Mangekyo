@@ -67,11 +67,11 @@ async function diagnosisImageCrop(
 }
 
 export async function resolveDiagnosisConcepts(
-  reader: Pick<k.ReadContext, 'fact'>,
+  tx: k.ReadTransaction, use: string, reader: Pick<k.ReadContext, 'fact'>,
   graph: Pick<AuthorizedKnowledgeGraph, 'nodes' | 'questionConceptLinks'>,
   questions: readonly Pick<wb.WorkbookQuestion, 'sourceQuestionRef' | 'conceptIds'>[],
 ) {
-  const match = matchConceptLinks(reader, graph.questionConceptLinks, k.isFactUnavailable);
+  const match = matchConceptLinks(reader, graph.questionConceptLinks, k.isFactUnavailable, use === 'storage' ? tx : undefined);
   const linked = new Set<k.FactId>();
   for (const { sourceQuestionRef, conceptIds } of questions) {
     for (const id of conceptIds ?? []) linked.add(id);
@@ -102,9 +102,9 @@ async function readDiagnosisContext(
   const unknown = { imageCrop: image, conceptHistory: noLinks, mastery: noLinks, retention: noLinks };
   try {
     const graph = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, reader, use, undefined, facts.preloadFollowing));
-    const { concepts, conceptIds, links } = await resolveDiagnosisConcepts(reader, graph, attempt.paper.questions);
+    const { concepts, conceptIds, links } = await resolveDiagnosisConcepts(tx, use, reader, graph, attempt.paper.questions);
     if (!conceptIds.length) return unknown;
-    const evidence = await readConceptAttemptEvidence(tx, reader, links, k.isFactUnavailable);
+    const evidence = await readConceptAttemptEvidence(tx, reader, links, k.isFactUnavailable, { purpose: use });
     const attempts: ConceptEvidenceRow[] = [];
     for (const row of evidence.attempts) {
       if (concepts.has(row.conceptId) && await verifyEvidence([row.submission, ...row.basisRefs])) attempts.push(row);

@@ -8,7 +8,7 @@ import {
 import { assertDeletionWatermark, assertUnburned } from '@mangekyo/kernel/host-api';
 import type { ClassroomOperation } from '@mangekyo/module-activity/views/classroom-values';
 import type { CodeSandboxRunner } from './workbook-code-sandbox.ts';
-import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
+import { visibleConceptEvidence, matchConceptLinks, readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
 import { gatherExamPacingSlice, verifyExamPacingSlice } from '@mangekyo/module-activity/views/exam-pacing-slice';
 import { requiresBankPractice } from '@mangekyo/module-activity/views/iqdb-selection';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
@@ -44,7 +44,7 @@ import {
   captureBlindDrop, createExternalSourceReader, createStudioCommandHooks, endpointFactId,
   intakeIdFor,
   openStudioEndpointHost, readBody, readJsonBody, RequestError, runAbortable,
-  sendJson, storageRead, studioHost, submittedWatermark,
+  sendJson, studioHost, submittedWatermark,
   type openIntake, type RoutePack, type StudioRouteKit,
 } from '../core/index.ts';
 import { readIntakeUpload } from '../core/intake-http.ts';
@@ -216,12 +216,14 @@ export const faultPatternRoutePack =
 async function loadQuickPaperGraph(tx: ReadTransaction, check: ExternalSourceCheck, nodeId: FactId) {
   const read = snapshotFactReaders(tx)('storage', () => true);
   const gated = createExternalSourceReader(tx, { purpose: 'storage', check, remoteOnly: true, base: read });
-  const graph = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, gated, 'storage', check, read.preloadFollowing));
+  const access = createKnowledgeGraphAccess(tx, gated, 'storage', check, read.preloadFollowing);
+  const graph = await readAuthorizedKnowledgeGraph(tx, access);
   if (!graph.nodes.some(node => node.id === nodeId)) throw new RequestError(404, '找不到这个知识点。');
   const prereqs = graph.edges.flatMap(edge => edge.kind === 'prereq_of' && edge.toId === nodeId ? [edge.fromId] : []);
   const scope = new Set([nodeId, ...prereqs]);
-  const { snap, snapshots, held, links: verified } = await questionBankSnapshot(tx, { purpose: 'storage' });
-  if (held.has(nodeId)) throw new RequestError(404, '找不到这个知识点。');
+  const held = await access.readHolds();
+  const { snap, snapshots, links } = await questionBankSnapshot(tx, { purpose: 'storage' }, held);
+  const verified = links.filter(link => graph.targetEdgeIds.has(link.edgeRef.id));
   // 题库发卷会一并冻结评分合同的概念。合同中任何一项缺少有效考查边时，都不能经图谱发放。
   const byQuestion = Map.groupBy(verified, link => link.questionId);
   const eligible = new Set<FactId>();
@@ -237,9 +239,9 @@ async function loadQuickPaperGraph(tx: ReadTransaction, check: ExternalSourceChe
     }
     eligible.add(id);
   }
-  const links = verified.filter(link => eligible.has(link.questionId) && scope.has(link.conceptId))
+  const selected = verified.filter(link => eligible.has(link.questionId) && scope.has(link.conceptId))
     .map(link => ({ ...link, questionRev: snapshots.get(link.questionId)!.ref.rev }));
-  return { gated, snap, graph: { ...graph, questionConceptLinks: links } };
+  return { gated, snap, held, graph: { ...graph, questionConceptLinks: selected } };
 }
 
 async function quickPaperContent(gated: FactReader, opened: FactSnapshot, materialIds: Set<FactId>) {
@@ -309,9 +311,10 @@ export async function issueGraphQuickPaperResponse(
   if ('error' in request) throw new RequestError(400, request.error);
   const { canonicalId, paperIds, count, durationMinutes } = request;
   const prepared = await openStudioEndpointHost(db).readGuarded(async (tx, check) => {
-    const { gated, graph, snap } = await loadQuickPaperGraph(tx, check, nodeId);
+    const { gated, graph, snap, held } = await loadQuickPaperGraph(tx, check, nodeId);
     const links = graph.questionConceptLinks;
-    const replay = await readNodeQuickPaperReplay(paperIds, links, id =>
+    const match = matchConceptLinks(gated, links, isFactUnavailable, tx);
+    const replay = await readNodeQuickPaperReplay(paperIds, async ref => (await match(ref)).length > 0, id =>
       workbook.readPaperSnapshot(tx, factId(id)).then(
         ({ paper }) => ({
           ...paper,
@@ -328,11 +331,12 @@ export async function issueGraphQuickPaperResponse(
     if (replay?.body) return { kind: 'replay' as const, body: replay.body };
     const { questions, byQuestion, solutions, bankQuestionIds } =
       await loadQuickPaperQuestions(tx, gated, links, !workbook.verificationConfigured);
-    const evidence = await readConceptAttemptEvidence(tx, { ...storageRead(tx), fact: gated.fact }, links, isFactUnavailable);
+    const evidence = await readConceptAttemptEvidence(tx, gated, links, isFactUnavailable, { purpose: 'storage' });
+    const attempts = visibleConceptEvidence(evidence.attempts, held);
     const mastery = projectBatchConceptMastery({
       asOf: new Date().toISOString(),
       conceptIds: graph.nodes.map(i => i.id),
-      attempts: evidence.attempts,
+      attempts,
       forecasts: [],
       incompleteConceptIds: evidence.incompleteConceptIds,
       activeMisconceptionConceptIds: new Set(),
@@ -341,7 +345,7 @@ export async function issueGraphQuickPaperResponse(
       graph,
       nodeId,
       masteryByConcept: mastery,
-      attempts: evidence.attempts,
+      attempts,
       readableQuestions: questions,
       ...(count !== undefined ? { count } : {}),
     });

@@ -24,6 +24,10 @@ import { openStrategicAlignment } from '../../knowledge/strategic-alignment.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
 import { openTakeaway } from '../takeaway.ts';
 import { openTransparency } from '../../research/transparency.ts';
+import { readAuthorizedKnowledgeGraph } from '@mangekyo/module-content/views/knowledge-graph-overview';
+import { readTodayRecoveryRhythm } from '../../knowledge/recovery-rhythm.ts';
+import { createKnowledgeGraphAccess } from '../../knowledge/source-read.ts';
+import { resolveDiagnosisConcepts } from '../workbook-diagnosis.ts';
 import { openWorkbook } from '../workbook.ts';
 
 const id = (key: string) => factId(stableId('man337', key));
@@ -1135,4 +1139,35 @@ for (const cross of [false, true]) studioPgTest(`MAN-385 ${cross ? '跨科' : '�
   }
   await mutateFactAccess(db, id('a'), { purpose: ['teaching'], bumpEpoch: true });
   await check(keys.length - 1);
+});
+
+studioPgTest('MAN-607 题库撤权再授权后，存储诊断和今天按冻结题版找回历史题位', async db => {
+  const base = await fixture(db);
+  const { host, send, savePaper, workbook, submit, now } = base;
+  const { conceptIds: _, ...question } = await linkedQuestion(base);
+  for (const [i, answer] of ['2', '1', '2'].entries()) {
+    const key = 'recovery-' + i;
+    await savePaper(key, id(key), [question]);
+    await displayPaperItems(workbook, id(key), 1, [question.id]);
+    await submit('answer-' + i, id(key), answer, new Date(Date.parse(now) - (3 - i) * 60_000).toISOString());
+  }
+  for (const [i, allowed] of [false, true].entries()) {
+    await send('content.setQuestionTeaching', 'grant-' + i, { id: id('source'), expectedRev: i + 1, allowed });
+  }
+  await host.snapshot(async tx => {
+    const read = host.read(tx, 'storage');
+    const graph = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, read, 'storage'));
+    const frozen = [{ sourceQuestionRef: { id: id('source'), rev: 1 as Revision } }];
+    const diagnosis = await resolveDiagnosisConcepts(tx, 'storage', read, graph, frozen);
+    expect(diagnosis.conceptIds).toEqual([conceptId]);
+    expect(diagnosis.links).toMatchObject([{ questionRev: 3 }]);
+    const teaching = await resolveDiagnosisConcepts(tx, 'teaching', host.read(tx, 'teaching'), graph, frozen);
+    expect(teaching.conceptIds).toEqual([]);
+    const asOf = new Date(Date.parse(now) + 86_400_000).toISOString().slice(0, 10) + 'T12:00:00.000Z';
+    const rhythm = await readTodayRecoveryRhythm(tx, async () => {}, [{
+      id: 'review', title: topic, topic, kind: 'review', minutes: 5, input: 'tap', durationBasis: topic,
+      reason: topic, evidence: [], delayImpact: topic, open: { kind: 'activity', id: conceptId, rev: 1 },
+    }], { asOf, timeZone: 'UTC', calmShield: false, carePaused: false });
+    expect(rhythm?.review).toBeTruthy();
+  });
 });
