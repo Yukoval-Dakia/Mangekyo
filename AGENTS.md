@@ -10,7 +10,7 @@
 
 ## 权威文档（冲突时自上而下裁决）
 1. **产品宪法**：`docs/PRD.md`（愿景、场景、承诺、5 地方 + 交入、D01–D10 范围、§11 推翻条件）
-2. **不可逆架构裁决**：`docs/adr/`（36 份 ADR 文档，含 [ADR-0051](docs/adr/0051-unified-compute-storage-platform.md)）
+2. **不可逆架构裁决**：`docs/adr/`（37 份 ADR 文档，含 [ADR-0051](docs/adr/0051-unified-compute-storage-platform.md)）
 3. **唯一架构与边界规范**：`docs/ARCHITECTURE.md`（内核语义、统一总线与 6 逻辑记忆权威、`cognition@6.1` 与三态信念、`AgentPlatform`、三色自治、9 大平台原语复用地图、Anti-Goodhart Gate v2）
 4. **术语与部署**：`GLOSSARY.md`（唯一术语表，语义变更就地修改）、`docs/deploy/self-hosted.md`（单机部署与备份恢复）；任务与缺陷追踪以 Linear Team `Mangekyo`（`MAN-*`）为唯一权威
 
@@ -21,6 +21,7 @@
 - **先查地图再动手**：新建任何能力前先查 `docs/ARCHITECTURE.md §5` 平台原语地图，已有原语必须直接复用或扩展，严禁重复造轮子；平台原语变更须同提交更新地图。
 - **反作弊与代码纪律**：严禁靠压行、改名、伪 `./facts/*` 导出、新增 `*Ports`/`*Deps` DI 袋或全局服务定位器绕过门禁；不复制旧项目 `the-learning-project` 代码；提交与验收关联 Linear `MAN-*`；与 owner 中文交流；重大不可逆裁决记入新 ADR。
 - **严禁 Prompt 变更检测测试（Change-Detector Tests，ADR-0045）**：严禁编写断言系统提示词、`SKILL.md`、工具 `description` 或内置包文案中自然语言关键词/措辞不变的测试（如 `toContain('...')` / `assert.match(..., /中文措辞/)`）。测试只验证真实行为与状态决策、协议/解析器校验、隐私/安全/防泄密边界、动态数据注入（用户/学科包自定义字段是否带入）与示例可执行性（如 `SKILL.md` 内 MKX 或工具 JSON 示例能通过真实 validator/schema）。
+- **严禁生产代码中使用启发式 NLP / 中文关键词正则提取信息（ADR-0048）**：生产代码（`modules/`、`executors/`、`runtime/`、`surfaces/web/src/`）严禁用自然语言/中文关键词/学科词/情绪词正则或字面截取来推断学习者理解程度、学科归属、元认知意图、情绪状态或错误语义；凡需要语义提取一律交给 LLM（或由结构化交互动作、显式授权状态、协议字段与事实引用表达）。协议/格式解析（如 MKX 围栏、LaTeX 定界、ID/URL 校验、工具搜索别名）不属启发式 NLP 正则；清理存量启发式正则时，严禁在未以显式授权/结构化意图/保守拒绝等价替换前直接拆除隐私、照护或拒答兜底。
 
 ## Anti-Goodhart Gate v2 必跑门禁（提交前全绿）
 - `pnpm check:contracts`：校验 `.swarm-contracts/FROZEN.sha256` 冻结跨包契约

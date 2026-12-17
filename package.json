@@ -8,9 +8,15 @@
   },
   "scripts": {
     "test": "node scripts/check-test-budget.mjs && vitest run",
+    "test:agent": "vitest run scripts/eval packages/presentation-runtime/mkx executors/llm-transport executors/agent-platform executors/teaching executors/memory-engine modules/companion modules/learner runtime/host/companion/test runtime/host/research/test half-step-chip.test.tsx interference.test.tsx man116-purpose-erasure.test.tsx",
+    "test:agent:pg": "node -e \"if (!process.env.MANGEKYO_TEST_DATABASE_URL?.trim()) throw Error('请设置 MANGEKYO_TEST_DATABASE_URL 指向隔离测试库')\" && vitest run --config vitest.pg.config.ts executors/agent-platform executors/memory-engine agent-evidence assembled-witnesses memory-hold-zero-leak learning-retrieval workspace-agent interactive-check turn-only p0-privacy-erasure schedule-agent-job classroom-handout workbook-grant-evidence",
     "test:golden": "vitest run executors/teaching/golden-regression.test.ts runtime/host/companion/test/prd-counterexamples.test.ts",
     "test:pg": "node scripts/check-test-budget.mjs && vitest run --config vitest.pg.config.ts",
-    "eval:teaching": "node scripts/eval/run.mjs",
+    "eval:teaching": "tsx scripts/eval/run.mjs",
+    "eval:agent:flash": "tsx scripts/eval/run.mjs --mode=live --magpie-flash --parallel=2",
+    "eval:agent:studio": "tsx scripts/eval/flash-studio.mjs",
+    "eval:agent:audit": "tsx scripts/eval/flash-audit.mjs",
+    "eval:agent:report": "node scripts/eval/agent-report.mjs",
     "eval:teaching:replay": "node scripts/eval/run.mjs --mode=replay",
     "bench:platform": "pnpm --filter @mangekyo/runtime-host exec tsx ../../scripts/acceptance/platform/run.mjs",
     "verify:teaching": "node scripts/acceptance/studio/teaching-acceptance.mjs",
@@ -41,6 +47,7 @@
     "fake-indexeddb": "^6.2.9",
     "happy-dom": "^21.0.4",
     "tsrs": "7.1.0-beta.tsrs4",
+    "tsx": "^4.20.0",
     "typescript": "^6.0.0",
     "vitest": "^5.1.0"
   }

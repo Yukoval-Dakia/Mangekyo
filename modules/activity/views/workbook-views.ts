@@ -69,7 +69,7 @@ async function reviewCorrections(
   if (!await historicalWorkbookMount(tx, paperId, fact, read, isWorkbookUnavailable)) return;
   const prior = await personalWorkbookCorrections(tx, fact, paperId, mistakes.map(m => m.questionId), saved);
   if (!prior.length) return;
-  const openBank = () => readFrozenWorkbookBank(read, attempt.paper).then(() => true);
+  const openBank = () => readFrozenWorkbookBank(read, attempt.paper, undefined, tx).then(() => true);
   if (!await catchUnavailable(openBank, isWorkbookUnavailable)) return;
   const latest = new Map(prior.map(row => [row.itemId, row]));
   const readable = await readableCorrectionItems(withWorkbookWorkspaceBasis(read), attempt, new Set(latest.keys()));

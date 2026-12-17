@@ -88,7 +88,7 @@ import {
   frozenSubmission, openWorkbookAssessment, prepareWorkbookRelease,
 } from './workbook-assessment.ts';
 import { canAutomaticallyGrade, matchesAssessmentDestination } from './workbook-assessment-agent.ts';
-import { carryRubricAssessments, readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
+import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 
 type FactReader = Pick<k.ReadContext, 'fact'>;
 export type WorkbookQuestionWithContext = wb.WorkbookQuestionView & { readingContext?: CapsuleHandle[] };
@@ -480,16 +480,16 @@ type WorkbookDetailWithAssessment = Omit<wb.WorkbookDetail, 'attempts'> & {
   })[];
 };
 
-export async function readWorkbookPaperSnapshot(tx: k.ReadTransaction, id: k.FactId) {
-  const snapshot = await ops.readWorkbookPaperSnapshot(tx, id, ids => assertUnburned(tx, 'fact', ids))
+export async function readWorkbookPaperSnapshot(tx: k.ReadTransaction, id: k.FactId, mode?: 'history') {
+  const snapshot = await ops.readWorkbookPaperSnapshot(tx, id, ids => assertUnburned(tx, 'fact', ids), mode)
     .catch(error => mapWorkbookReadFailure(error, '找不到这份试卷。', '这份试卷当前不可读取。'));
   return snapshot ?? fail(404, '找不到这份试卷。');
 }
 const readAttempt = (tx: k.ReadTransaction, id: k.FactId) => ops.readWorkbookAttemptOrNull(tx, id)
   .catch(error => mapWorkbookReadFailure(error, '找不到这次作答。', '这次作答当前不可读取。'));
 const readPaper = async (tx: k.ReadTransaction, id: k.FactId) => (await readWorkbookPaperSnapshot(tx, id)).paper;
-const readPaperOrNull = async (tx: k.ReadTransaction, id: k.FactId): Promise<wb.WorkbookPaper | null> =>
-  (await factType(tx, id)) === wb.workbookPaperType ? readPaper(tx, id) : null;
+const readPaperOrNull = async (tx: k.ReadTransaction, id: k.FactId, mode?: 'history'): Promise<wb.WorkbookPaper | null> =>
+  (await factType(tx, id)) === wb.workbookPaperType ? (await readWorkbookPaperSnapshot(tx, id, mode)).paper : null;
 
 const formalAssessment = async (tx: k.ReadTransaction, paper: wb.WorkbookPaper, ref: { id: k.FactId; rev: k.Revision }) => {
   if (!paper.assessmentRelease) return;
@@ -553,7 +553,7 @@ async function readWorkbookReview(tx: k.ReadTransaction, preSubmit?: WorkbookPre
   });
   const entries = await projectWorkbookReview(
     tx, read, attempts, assessments,
-    pid => readPaperOrNull(tx, k.factId(pid)).then(Boolean, error => (workbookUnavailable(error) ? false : Promise.reject(error))),
+    pid => readPaperOrNull(tx, k.factId(pid), 'history').then(Boolean, error => (workbookUnavailable(error) ? false : Promise.reject(error))),
     (_, ref) => reviewResult(ref.id, ref.rev),
   );
   if (!entries.length) return [];
@@ -660,7 +660,6 @@ export function openWorkbook(
   const hooks = hc.createStudioCommandHooks({
     async afterFactsChanged(tx, tick, changes) {
       await assessment.afterFactsChanged(tx, tick, changes);
-      await carryRubricAssessments(tx, tick, changes);
       const read = hc.storageRead(tx);
       for (const { ref, kind, factType: changedType } of changes) {
         if (changedType !== wb.workbookAttemptType || (kind !== 'create' && kind !== 'correct')) continue;
@@ -802,7 +801,7 @@ export function openWorkbook(
         catch (error) { mapWorkbookReadFailure(error, '找不到已发放的后测。', '后测当前不可读取。'); }
       }
       const loaded = (await ops.loadWorkbookDetail(
-        tx, paperId, await readWorkbookPaperSnapshot(tx, paperId),
+        tx, paperId, await readWorkbookPaperSnapshot(tx, paperId, 'history'),
         capsules.questions(tx), (frozen, ref) => formalAssessment(tx, frozen, ref),
       )) as WorkbookDetailWithAssessment;
       const queuedLegacy = new Set(
@@ -1077,7 +1076,8 @@ export function openWorkbook(
       const read = hc.storageRead(tx);
       return readWorkbookSummaries(
         await ops.listWorkbookPaperIds(tx), await readWorkbookAttempts(tx, read, k.isFactUnavailable),
-        id => readPaper(tx, id), id => ops.readWorkbookSourceView(read, id), workbookUnavailable,
+        async id => (await readWorkbookPaperSnapshot(tx, id, 'history')).paper,
+        id => ops.readWorkbookSourceView(read, id), workbookUnavailable,
       );
     }),
     preSubmitCue: (id: string, rev: number, itemId: string) => inhibition.before(paperIdOf(id), rev, itemId),

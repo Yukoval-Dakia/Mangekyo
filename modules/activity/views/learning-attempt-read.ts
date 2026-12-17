@@ -1,8 +1,8 @@
 import {
-  createAuthorizedFactReader, createCommandReadContext, derivationId,
-  parseManifest, readSlotDerivations, revalidateManifest, revisionsOnlyChangeGrants,
+  createAuthorizedFactReader, createCommandReadContext, derivationId, factId, stableId,
+  parseManifest, readSlotDerivations, revalidateManifest,
   type CanonicalEvidenceSliceV1, type FactId, type FactRef,
-  type FactSnapshot, type ManifestInput, type ReadTransaction, type Revision,
+  type FactSnapshot, type ManifestInput, type ReadTransaction,
 } from '@mangekyo/kernel';
 import type { ActivityEvidenceReadScope } from './evidence-read.ts';
 import {
@@ -11,14 +11,17 @@ import {
 } from './exam-time-value.ts';
 import { storagePurpose } from './library-values.ts';
 import {
-  allowsPurpose, asReadTx, asText, compareAscii, compareTicksDesc, openFactOrNull,
+  allowsPurpose, asReadTx, asText, compareAscii, compareTicksDesc,
   optionalRecord, pushToMap, recordAt, tryOr,
 } from './validation.ts';
-import { matchingRubricAssessment } from './workbook-assessment-values.ts';
+import { matchingRubricAssessment, rubricAssessmentIdentity } from './workbook-assessment-values.ts';
+import { memoWorkbookFacts } from './workbook-context-read.ts';
+import { workbookGrantHistory } from './workbook-bank.ts';
+import { workbookRubricBasis } from './workbook-rubric-basis.ts';
 import { questionOf } from './workbook-read-helpers.ts';
 import {
-  sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaperType,
-  workbookRubricAssessment, workbookRubricAssessmentType, workbookRubricAssessmentVersion, type WorkbookRubricAssessment, type WorkbookRubricAssessmentView,
+  workbookAttempt, workbookAttemptType,
+  workbookRubricAssessment, workbookRubricAssessmentType, type WorkbookRubricAssessment, type WorkbookRubricAssessmentView,
 } from './workbook-values.ts';
 
 export type { AuthorizedExamTimeValueBundle } from './exam-time-value.ts';
@@ -26,7 +29,10 @@ export { readActivityHelpEvents } from './evidence-read.ts';
 export { readActivitySubmissionBirth } from './submission-birth.ts';
 
 const teachingPurpose = 'teaching';
-export type SlotDerivationRow = { id: string; slot_key: string; value: unknown; manifest: unknown; original_id: string | null; current: boolean };
+export type SlotDerivationRow = {
+  id: string; slot_key: string; value: unknown; manifest: unknown; original_id: string | null; current: boolean;
+  effectiveScope?: { attemptId: string; paperId: string };
+};
 type SlotDerivationQuery =
   | { mode: 'archived'; slotType: string; ids: readonly string[] }
   | { mode: 'all'; slotType: string; paperId?: string; slotKey?: string }
@@ -36,6 +42,9 @@ type SlotDerivationQuery =
 type SlotDeriv = Awaited<ReturnType<typeof readSlotDerivations>>[number];
 const scopeText = (r: SlotDeriv, key: string) => asText(optionalRecord(r.scopeKeys)?.[key]);
 const toSlotRow = (r: SlotDeriv, current: boolean): SlotDerivationRow => ({
+  ...(current && isEffective(r) && { effectiveScope: {
+    attemptId: scopeText(r, 'attemptId') ?? '', paperId: scopeText(r, 'paperId') ?? '',
+  } }),
   id: r.id, slot_key: r.slotKey, value: r.value, manifest: r.manifest, original_id: scopeText(r, 'originalAssessmentId'), current,
 });
 const isSettled = (r: SlotDeriv) =>
@@ -52,8 +61,9 @@ export async function querySlotDerivations(tx: ActivityEvidenceReadScope, q: Slo
       : [];
     return rows.filter(r => {
       if (!isArchived(r)) return false;
-      const [paperId, attemptId] = [scopeText(r, 'paperId'), scopeText(r, 'attemptId')];
-      return (paperId !== null && idSet.has(paperId)) || (attemptId !== null && idSet.has(attemptId));
+      // 共享材料单独授权也可能使原评定重新满足教学用途，候选仍须按冻结题位完整复验。
+      const manifest = tryOr(() => parseManifest(r.manifest));
+      return manifest?.inputs.some(input => input.kind === 'fact' && idSet.has(input.id));
     }).map(r => toSlotRow(r, false));
   }
   if (q.mode === 'all') {
@@ -87,55 +97,72 @@ export async function querySlotDerivations(tx: ActivityEvidenceReadScope, q: Slo
     .map(r => toSlotRow(r, true));
 }
 
-export async function unchangedAssessmentBasis(tx: ReadTransaction, row: SlotDerivationRow) {
-  const [prior, assessment] = [parseManifest(row.manifest), workbookRubricAssessment(row.value)];
-  if (prior.learner !== tx.learner || prior.purpose !== storagePurpose || prior.inputs.length !== 2 ||
-      assessment.assessmentVersion !== workbookRubricAssessmentVersion || assessment.verdict === 'pending') return;
-  const read = createCommandReadContext(tx, storagePurpose);
-  const inputs: Extract<ManifestInput, { kind: 'fact' }>[] = [];
-  const seen = new Set<string>();
-  let [teaching, purposeChanged] = [true, false];
+const rubricReader = (tx: ReadTransaction) => memoWorkbookFacts(createCommandReadContext(tx, storagePurpose).fact);
+
+async function verifiedAssessmentBasis(tx: ReadTransaction, row: SlotDerivationRow, read: ReturnType<typeof rubricReader>) {
+  const prior = tryOr(() => parseManifest(row.manifest));
+  const assessment = tryOr(() => workbookRubricAssessment(row.value));
+  if (!assessment || prior?.learner !== tx.learner || prior.purpose !== storagePurpose) return;
+  const { paperId, attemptId, questionId } = assessment;
+  const basis = await workbookRubricBasis(read, factId(paperId), factId(attemptId), questionId, tx);
+  if (!basis || prior.inputs.length !== basis.inputs.length) return;
+  const { attempt, question, inputs, facts } = basis;
+  if (row.slot_key !== stableId(...rubricAssessmentIdentity(factId(attemptId), question)) ||
+      assessment.rubric !== question.rubric || assessment.rubricVersion !== question.rubricVersion) return;
+  if (row.current) {
+    if ((await revalidateManifest(tx, prior)).kind !== 'valid') return;
+  } else if (!matchingRubricAssessment(attempt, question, assessment, attemptId)) return;
+
+  let purposeChanged = false;
+  let teaching = true;
   for (const input of prior.inputs) {
-    if (input.kind !== 'fact' || input.mode !== 'following' || seen.has(input.id)) return;
-    seen.add(input.id);
-    const expectedType = input.id === assessment.attemptId ? workbookAttemptType : input.id === assessment.paperId ? workbookPaperType : undefined;
-    if (!expectedType) return;
-    const current = await openFactOrNull(read, input.id);
-    const historical = current ? await openFactOrNull(read, input.id, { mode: 'pinned', rev: input.rev as Revision }) : undefined;
-    if (!current || !historical) return;
-    const revisions = current.ref.rev - input.rev;
-    if (current.type !== expectedType || revisions < 0 || BigInt(current.accessEpoch) - BigInt(input.accessEpoch) !== BigInt(revisions) || !sameWorkbookJson(historical.value, current.value)) return;
-    if (revisions > 0) {
-      if (!await revisionsOnlyChangeGrants(tx, input.id, input.rev as Revision, current.ref.rev)) return;
-      for (let rev = input.rev + 1; rev <= current.ref.rev; rev++) {
-        if (!await openFactOrNull(read, input.id, { mode: 'pinned', rev: rev as Revision })) return;
-      }
-      purposeChanged = true;
-    }
-    if (expectedType === workbookAttemptType) {
-      const attempt = workbookAttempt(current.value);
-      const question = questionOf(attempt.paper, assessment.questionId);
-      if (question?.kind !== 'rubric' || !matchingRubricAssessment(attempt, question, assessment, input.id)) return;
-    }
+    if (input.kind !== 'fact' || (!row.current && input.mode !== 'following')) return;
+    const current = facts.get(input.id);
+    if (!current) return;
+    facts.delete(input.id);
     teaching &&= allowsPurpose(current.purpose, teachingPurpose);
-    inputs.push({ ...input, rev: current.ref.rev, accessEpoch: current.accessEpoch });
+    if (!await workbookGrantHistory(tx, read, current, input.rev, input.accessEpoch)) return;
+    purposeChanged ||= current.ref.rev !== input.rev;
   }
-  return purposeChanged ? { assessment, inputs, teaching } : undefined;
+  if (!row.current && !purposeChanged) return;
+  return { assessment, inputs, teaching, prior, attempt, question };
+}
+
+export async function unchangedAssessmentBasis(tx: ReadTransaction, row: SlotDerivationRow) {
+  return row.current ? undefined : verifiedAssessmentBasis(tx, row, rubricReader(tx));
 }
 
 export async function allAssessments(tx: ReadTransaction, paperId?: string, key?: string) {
-  const rows = await querySlotDerivations(tx, { mode: 'all', slotType: workbookRubricAssessmentType, ...(paperId !== undefined ? { paperId } : {}), ...(key !== undefined ? { slotKey: key } : {}) });
-  const result = new Map<string, WorkbookRubricAssessmentView[]>();
-  const append = (id: string, assessment: WorkbookRubricAssessment) => pushToMap(result, assessment.attemptId, { id, ...assessment });
+  return (await assessmentViews(tx, paperId, key)).personal;
+}
+
+export function planningAssessments(tx: ReadTransaction, held: ReadonlySet<string>) {
+  return assessmentViews(tx, undefined, undefined, held);
+}
+
+async function assessmentViews(tx: ReadTransaction, paperId?: string, key?: string, held?: ReadonlySet<string>) {
+  const rows = await querySlotDerivations(tx, {
+    mode: 'all', slotType: workbookRubricAssessmentType,
+    ...(paperId !== undefined ? { paperId } : {}), ...(key !== undefined ? { slotKey: key } : {}),
+  });
+  const personal = new Map<string, WorkbookRubricAssessmentView[]>();
+  const teaching = new Map<string, WorkbookRubricAssessmentView[]>();
+  const read = rubricReader(tx);
   for (const row of rows) {
-    if (row.current) {
-      if ((await revalidateManifest(tx, parseManifest(row.manifest))).kind === 'valid') append(row.original_id ?? row.id, workbookRubricAssessment(row.value));
-    } else {
-      const basis = await unchangedAssessmentBasis(tx, row);
-      if (basis) append(row.original_id ?? row.id, basis.assessment);
+    const basis = await verifiedAssessmentBasis(tx, row, read);
+    if (!basis) continue;
+    const { assessment, prior, attempt, question } = basis;
+    const view = { id: row.original_id ?? row.id, ...assessment };
+    pushToMap(personal, assessment.attemptId, view);
+    // 本人订正可以看历史原判。教学规划只用当前生效、整份清单获准的评定。
+    if (!held || !basis.teaching || row.effectiveScope?.attemptId !== assessment.attemptId ||
+        row.effectiveScope.paperId !== assessment.paperId || basis.inputs.some(input => held.has(input.id)) ||
+        !matchingRubricAssessment(attempt, question, assessment, assessment.attemptId)) continue;
+    if ((await revalidateManifest(tx, prior, teachingPurpose)).kind === 'valid') {
+      pushToMap(teaching, assessment.attemptId, view);
     }
   }
-  return result;
+  return { personal, teaching };
 }
 
 export type TeachingAttemptAssessmentAuthorization = { readonly purpose: typeof teachingPurpose; readonly recipientEligible: boolean };
@@ -151,21 +178,21 @@ export async function readTeachingAttemptAssessments(
   if (!attempt) return [];
   const { ref, accessEpoch } = attemptSnapshot;
   const result: TeachingAttemptAssessment[] = [];
+  const read = rubricReader(tx);
   for (const row of await querySlotDerivations(tx, { mode: 'effective', slotType: workbookRubricAssessmentType, attemptId: ref.id, paperId: attempt.paperId })) {
-    const parsed = tryOr(() => ({ manifest: parseManifest(row.manifest), assessment: workbookRubricAssessment(row.value), id: derivationId(row.id) }));
-    if (!parsed) continue;
-    const { manifest, assessment, id } = parsed;
+    const basis = await verifiedAssessmentBasis(tx, row, read);
+    if (!basis?.teaching) continue;
+    const { assessment, prior } = basis;
     const question = questionOf(attempt.paper, assessment.questionId);
     if (question?.kind !== 'rubric' || !matchingRubricAssessment(attempt, question, assessment, ref.id)) continue;
-    const attemptInputs = manifest.inputs.filter(input => input.kind === 'fact' && input.id === ref.id);
-    const [input] = attemptInputs;
-    if (attemptInputs.length !== 1 || input?.kind !== 'fact' || input.rev !== ref.rev || input.accessEpoch !== accessEpoch ||
-        !manifest.inputs.some(entry => entry.kind === 'fact' && entry.id === attempt.paperId) || (await revalidateManifest(tx, manifest, authorization.purpose)).kind !== 'valid') continue;
+    const input = prior.inputs.find(entry => entry.kind === 'fact' && entry.id === ref.id);
+    if (input?.kind !== 'fact' || input.rev !== ref.rev || input.accessEpoch !== accessEpoch ||
+        (await revalidateManifest(tx, prior, authorization.purpose)).kind !== 'valid') continue;
     result.push({
       attempt: { learner: ref.learner, id: ref.id, rev: ref.rev }, questionId: question.id, rubricVersion: question.rubricVersion, verdict: assessment.verdict,
       ...(assessment.score ? { score: assessment.score } : {}), ...(assessment.errorStage ? { errorStage: assessment.errorStage } : {}),
       feedback: assessment.feedback, evidence: assessment.evidence,
-      ref: { kind: 'slot', slotType: workbookRubricAssessmentType, slotKey: row.slot_key, derivationId: id, mode: 'following' },
+      ref: { kind: 'slot', slotType: workbookRubricAssessmentType, slotKey: row.slot_key, derivationId: derivationId(row.id), mode: 'following' },
     });
   }
   return result;

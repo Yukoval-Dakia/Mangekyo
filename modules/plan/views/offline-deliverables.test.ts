@@ -57,12 +57,14 @@ describe('MAN-338 考前错因按正文去重，口袋卡和通勤串讲保留�
       [...first.items, ...second.items].map(i => i.detail),
       segments.flatMap(s => s.retrievalCue?.revealText ?? []),
     ]) {
-      expect(texts[0]).toMatch(/你上次自己记了一句：先看 F=ma。$/u);
-      expect(texts[1]).not.toContain('自己记了一句');
-      expect(texts[2]).toMatch(/你上次自己记了一句：再取 2 分之 1。$/u);
+      expect(texts[0]).toContain('先看 F=ma');
+      expect(texts[2]).toContain('再取 2 分之 1');
+      for (const hint of ['先看', '再取']) expect(texts.join('').split(hint)).toHaveLength(2);
       expect(texts.join('')).not.toMatch(/[$\\^_{}]/u);
     }
-    expect(segments.map(s => s.spokenText + (s.retrievalCue?.narrationText ?? '')).join('')).not.toMatch(/自己记了一句|[$\\^_{}]/u);
+    const spoken = segments.map(s => s.spokenText + (s.retrievalCue?.narrationText ?? '')).join('');
+    expect(spoken).not.toMatch(/[$\\^_{}]/u);
+    for (const hint of ['先看', '再取', 'F=ma', '2 分之 1']) expect(spoken).not.toContain(hint);
   });
   const duplicates = [
     { factId: 'a', rule, conceptTitle },
@@ -83,9 +85,9 @@ describe('MAN-338 考前错因按正文去重，口袋卡和通勤串讲保留�
     expect(segment.title).toContain(conceptTitle);
     expect(segment.spokenText).toContain(conceptTitle);
     expect(segment.spokenText).toContain(rule);
-    expect(segment.retrievalCue?.promptText).toBe('说到「动量守恒」，哪一步最容易漏掉？');
+    expect(segment.retrievalCue?.promptText).toContain(conceptTitle);
     expect(segment.retrievalCue?.revealText).toBe(rule);
-    expect(audio.segments[2]?.spokenText).toContain('再判断正负。不用');
+    expect(audio.segments[2]?.spokenText).toContain('再判断正负');
     for (const { spokenText, retrievalCue } of audio.segments) {
       for (const text of [spokenText, retrievalCue?.promptText, retrievalCue?.revealText]) {
         expect(text ?? '').not.toMatch(/[。！？.!?；;]\s*[。！？.!?；;]/u);

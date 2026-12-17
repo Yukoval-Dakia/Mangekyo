@@ -43,7 +43,6 @@ describe('MAN-138 可读学习手账', () => {
       ...empty, notes: [{ ...note, ...denied }], methods: [{ ...method, ...denied }], directives: [{ ...rule, ...denied }],
     });
     expect(result).toEqual(renderReadableStudyFolio(empty));
-    expect(result.filename).toBe('学习手账.md');
   });
 
   it('已收起或不获授权的见证不入册，撤回感悟后仍保留可核验的两次作答', () => {

@@ -7,6 +7,7 @@ import {
   workbookRubricVersion,
   type WorkbookErrorStage,
 } from '@mangekyo/module-activity/views/workbook-values';
+import { rubricAssessmentIdentity } from '@mangekyo/module-activity/views/workbook-assessment-values';
 import { stableId, studioLearner } from '../../../core/identity.ts';
 
 export function studioPgTest(name: string, run: (db: Db) => Promise<void>, options: TestOptions = {}) {
@@ -152,7 +153,7 @@ export async function seedRubricAssessment(
           kind: 'publish',
           id: gradeId,
           previous: null,
-          key: gradeId,
+          key: stableId(...rubricAssessmentIdentity(attemptId, { id: questionId, rubricVersion: workbookRubricVersion, rubric })),
           slotType: 'activity.workbookRubricAssessment',
           deriver: workbookRubricAssessmentVersion,
           scope: { paperId, attemptId },

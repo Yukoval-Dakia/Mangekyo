@@ -1,6 +1,6 @@
 # MAN-637 · 长期档案基准
 
-本目录记录 [ADR-0051 §6](../../../docs/adr/0051-unified-compute-storage-platform.md) 的 P0 对照。生产代码基于 `63604993ef43247de36c4e6b56405c97fc41a7e0`。在既有内核 schema 上执行，不创建任何目标投影，不接入服务启动、CI 或生产请求。
+本目录记录 [ADR-0051 §6](../../../docs/adr/0051-unified-compute-storage-platform.md) 的 P0 对照。复现本次耗时和往返数据请使用提交 `34d072a27f5ade31f41c4eecf2f6981312be624e`，该轮生产代码基于 `63604993ef43247de36c4e6b56405c97fc41a7e0`。在既有内核 schema 上执行，不创建任何目标投影，不接入服务启动、CI 或生产请求。
 
 [本次三档结果与执行计划摘要](baseline.md) 是短样本。P6 的判定需要在同一台机器跑标准轮次，在同权限、同水位下复测并完成真实档案验收。
 
