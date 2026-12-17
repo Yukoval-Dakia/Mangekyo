@@ -13,6 +13,7 @@ import {
 } from './types.ts';
 
 export type IndexCandidate = {
+  causeId?: string;
   id: string; rev: number; epoch: string; type: string; tier: Tier; concepts: string[]; terms: string; tags: string[];
   occurredAt: Date | string; lastUsedAt?: Date | string | null; validUntil: Date | string | null;
   floor: number; hits: number; misses: number; streak: number; basis: string[]; lexical: number;
@@ -32,7 +33,9 @@ type Candidate = RankingCandidate & {
 const names = new Set(['content.asset', 'content.knowledgeName', 'activity.workspaceEntry']);
 const consolidatedTypes = new Set(['companion.memoryAssertion', 'companion.mistakeCrystal', 'learner.misconception']);
 // Only names are aliases. Two questions or pages about the same concept remain distinct results.
-const candidateId = (row: IndexCandidate) => row.type === 'content.knowledgeName' ? row.concepts[0] ?? row.id : row.id;
+// Several misconception groups may cite the same attempt. Only their local ranking keys differ.
+const rowKey = (row: IndexCandidate) => row.causeId ?? row.id;
+const candidateId = (row: IndexCandidate) => row.type === 'content.knowledgeName' ? row.concepts[0] ?? row.id : rowKey(row);
 
 export type RetrievalPorts = GraphPorts & {
   readonly openCandidate: (row: IndexCandidate) => Promise<RetrievedPoint | undefined>;
@@ -232,8 +235,8 @@ export async function recallStudyCandidates(
 
   const dedupeRows = (base: readonly IndexCandidate[], extra: readonly IndexCandidate[]) => {
     if (!extra.length) return [...base];
-    const seen = new Set(base.map(r => r.id));
-    return [...base, ...extra.filter(r => !seen.has(r.id))];
+    const seen = new Set(base.map(rowKey));
+    return [...base, ...extra.filter(r => !seen.has(rowKey(r)))];
   };
   const qTerms = queryTerms(input.query);
   const qGrams = ngrams(input.query);
@@ -257,7 +260,7 @@ export async function recallStudyCandidates(
   ]);
 
   const markStale = (row: IndexCandidate): IndexCandidate => {
-    if (!staleness.watermark.stale || !consolidatedTypes.has(row.type)) return row;
+    if (!staleness.watermark.stale || (!row.causeId && !consolidatedTypes.has(row.type))) return row;
     const rowTick = BigInt(row.sourceMaxTick ?? '0');
     return rowTick < BigInt(staleness.watermark.latestRawTick) ? { ...row, stale: true } : row;
   };
@@ -265,7 +268,7 @@ export async function recallStudyCandidates(
   const opened = new Map<string, Candidate | null>();
   const hydrate = async (rawRow: IndexCandidate, pprScore?: number) => {
     const row = markStale(rawRow);
-    const cached = opened.get(row.id);
+    const cached = opened.get(rowKey(row));
     if (cached !== undefined) {
       if (cached && pprScore !== undefined && (cached.pprScore ?? 0) < pprScore) {
         return { ...cached, pprScore };
@@ -273,7 +276,7 @@ export async function recallStudyCandidates(
       return cached ?? undefined;
     }
     const view = await ports.openCandidate(row);
-    const memoryType = (row.type === 'companion.memoryAssertion' || row.type === 'learner.misconception') &&
+    const memoryType = (row.causeId || row.type === 'companion.memoryAssertion' || row.type === 'learner.misconception') &&
       view?.point.topic === 'misconception' ? 'misconception' : row.type;
     const candidate: Candidate | undefined = view && !view.witnesses.some(ref => ports.held.has(ref.id)) ? {
       id: candidateId(row), summary: view.point.text, concepts: row.concepts, memoryType, tier: row.tier,
@@ -288,7 +291,7 @@ export async function recallStudyCandidates(
       ...(pprScore !== undefined ? { pprScore } : {}), ...(view.cluster ? { cluster: view.cluster } : {}),
       ...(row.validUntil ? { expiresAt: new Date(row.validUntil).toISOString() } : {}),
     } : undefined;
-    opened.set(row.id, candidate ?? null);
+    opened.set(rowKey(row), candidate ?? null);
     return candidate;
   };
 
@@ -355,7 +358,7 @@ export async function recallStudyCandidates(
   } else {
     const grams = ngrams(input.query);
     const pool = [...new Map([...lexicalRows, ...extraLexical, ...graphRows, ...temporalRows, ...extraCandidates]
-      .map(r => [r.id, r])).values()];
+      .map(r => [rowKey(r), r])).values()];
     r3Candidates = pool
       .filter(hasUnexplainedSignal)
       .map(row => ({ row, score: positiveFallbackScore(row, grams, graphIds) }))

@@ -21,6 +21,24 @@ import { createStudioPreSubmitAuthority } from '../../research/faculty-signals.t
 const id = (key: string) => factId(stableId('MAN-627', key));
 const research = 'background-research';
 
+async function seedPhotos(db: Db, paperId: string, items: string[]) {
+  const questionAttachments: Record<string, { originalId: string; rev: number }[]> = {};
+  await studioHost(db).lockedTx(tx => tx.withLearnerWrite(async tick => {
+    for (const itemId of items) {
+      const scope = itemId === 'q1' ? 'once' : 'inherit';
+      const originalId = id(itemId);
+      await seedStudioFact(tx, tick, originalId, 'capture.source', {
+        kind: 'photo', retentionPolicy: 'retained', occurredAt: null, recordedAt: new Date().toISOString(),
+        unit: { kind: 'capture', title: '作答照片', blocks: [] },
+        originals: [{ blobRef: originalId, name: 'a.png', mediaType: 'image/png', size: 12, sha256: 'c'.repeat(64) }],
+        workbookAttachment: { paperId, itemId, scope },
+      }, ['storage', 'workbook-assessment', ...(scope === 'once' ? [] : [research])]);
+      questionAttachments[itemId] = [{ originalId, rev: 1 }];
+    }
+  }));
+  return questionAttachments;
+}
+
 async function fixture(db: Db, photos = false) {
   const modules = await loadStudioTestModules('activity', 'companion', 'learner');
   const workbook = openWorkbook(db, modules[0]);
@@ -39,19 +57,7 @@ async function fixture(db: Db, photos = false) {
   }));
   const paper = await workbook.save({ requestId: 'paper-627', title: '练习', questions });
   const answers = Object.fromEntries(paper.questions.map(q => [q.id, '1']));
-  const questionAttachments: Record<string, { originalId: string; rev: number }[]> = {};
-  if (photos) await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
-    for (const [itemId, scope] of [['q1', 'once'], ['q2', 'inherit']] as const) {
-      const originalId = id(itemId);
-      await seedStudioFact(tx, tick, originalId, 'capture.source', {
-        kind: 'photo', retentionPolicy: 'retained', occurredAt: null, recordedAt: new Date().toISOString(),
-        unit: { kind: 'capture', title: '作答照片', blocks: [] },
-        originals: [{ blobRef: originalId, name: 'a.png', mediaType: 'image/png', size: 12, sha256: 'c'.repeat(64) }],
-        workbookAttachment: { paperId: paper.id, itemId, scope },
-      }, ['storage', 'workbook-assessment', ...(scope === 'once' ? [] : [research])]);
-      questionAttachments[itemId] = [{ originalId, rev: 1 }];
-    }
-  }));
+  const questionAttachments = photos ? await seedPhotos(db, paper.id, ['q1', 'q2']) : undefined;
   const submit = (requestId: string) => workbook.submit(paper.id, { requestId, answers, ...(photos && { questionAttachments }) });
   const attempt = factId((await submit('first-627')).attempts[0]!.id);
   const pointers = () => host.snapshot(tx => listLiveFactRows(tx, { types: [misconceptionType] }));
@@ -63,7 +69,20 @@ async function fixture(db: Db, photos = false) {
     requestId: 'background-' + revision, type: 'activity.setWorkbookResearchUse', purpose: 'storage',
     input: { paperId: paper.id, attemptId: attempt, revision, allowed },
   });
-  return { host, workbook, run, concepts, paper, submit, attempt, pointers, read, teaching, background };
+  const submitTurn = (key: string, extra: JsonObject = {}) => run({
+    type: 'activity.submitTurn', purpose: 'teaching', requestId: key, input: { id: id(key), data: {
+      caseId: 'companion', sessionId: id(key), parentId: null, answer: '第 3 题', allowBackgroundUnderstanding: true,
+      model: 'test', baseUrl: 'http://127.0.0.1:9/v1', ...extra,
+    } },
+  });
+  const rebut = (conceptId: string) => run({
+    type: 'learner.declareCognitiveRebuttal', purpose: 'storage', requestId: 'rebuttal', input: {
+      id: id('rebuttal'), teach: true, data: {
+        kind: 'execution_slip', conceptId, targetSubmissionId: attempt, declaredAt: new Date().toISOString(),
+      },
+    },
+  });
+  return { host, workbook, run, concepts, paper, submit, attempt, pointers, read, teaching, background, submitTurn, rebut };
 }
 
 studioPgTest('MAN-627 授权只改变可读用途，八题十六个原指针不增写，旧副本不能绕过暂缓', async db => {
@@ -84,6 +103,7 @@ studioPgTest('MAN-627 授权只改变可读用途，八题十六个原指针不�
   await host.snapshot(async tx => {
     const gateway = await openStudioRetrieval(tx, [], 'learner');
     const candidates = await gateway.loadExtraCandidates();
+    expect(candidates[0]).toMatchObject({ id: attempt, rev: 2, epoch: '1', type: 'activity.workbookAttempt' });
     const hit = await gateway.openCandidate(candidates[0]!);
     expect(hit?.point.topic).toBe('misconception');
     expect(hit?.witnesses.some(w => w.id === attempt)).toBe(true);
@@ -132,16 +152,13 @@ studioPgTest('MAN-627 授权只改变可读用途，八题十六个原指针不�
 });
 
 studioPgTest('MAN-627 整卷追问不写指针，明确题位只补对话上下文，订正与反驳保留', async db => {
-  const { host, run, workbook, paper, concepts, attempt, pointers, read, teaching } = await fixture(db);
+  const { host, submitTurn, rebut, workbook, paper, concepts, attempt, pointers, read, teaching } = await fixture(db);
   await teaching(1, 1, true);
   const selection = { kind: 'attempt' as const, id: attempt, rev: 2 };
   const current = await host.snapshot(tx => readCurrentLearningObject(tx, selection, () => true));
-  const turn = (key: string, itemId?: string, rev = 2, extra: JsonObject = {}) => run({
-    type: 'activity.submitTurn', purpose: 'teaching', requestId: key, input: { id: id(key), data: {
-      caseId: 'companion', sessionId: id(key), parentId: null, answer: '第 3 题', allowBackgroundUnderstanding: true,
-      currentObject: { ...selection, rev, basisDigest: current!.basisDigest, ...(itemId && { itemId }) },
-      model: 'test', baseUrl: 'http://127.0.0.1:9/v1', ...extra,
-    } },
+  const turn = (key: string, itemId?: string, rev = 2, extra: JsonObject = {}) => submitTurn(key, {
+    currentObject: { ...selection, rev, basisDigest: current!.basisDigest, ...(itemId && { itemId }) },
+    ...extra,
   });
   await turn('whole');
   await expect(turn('turn-only', 'q3', 2, { turnOnly: true })).rejects.toThrow();
@@ -160,11 +177,7 @@ studioPgTest('MAN-627 整卷追问不写指针，明确题位只补对话上下�
   expect(items.flatMap(item => item.value.evidenceRefs).filter(e => e.kind === 'dialogue'))
     .toMatchObject([{ direction: 'context' }, { direction: 'context' }]);
   await workbook.correct(paper.id, attempt, { attemptRev: 2, itemId: 'q3', answer: '2', purpose: 'teaching' }, '0');
-  await run({ type: 'learner.declareCognitiveRebuttal', purpose: 'storage', requestId: 'rebuttal', input: {
-    id: id('rebuttal'), teach: true, data: {
-      kind: 'execution_slip', conceptId: concepts[3]!, targetSubmissionId: attempt, declaredAt: new Date().toISOString(),
-    },
-  } });
+  await rebut(concepts[3]!);
   await teaching(2, 2, false);
   expect(await read()).toEqual([]);
   await teaching(3, 3, true);
@@ -179,13 +192,17 @@ studioPgTest('MAN-627 待批题收到新判分后沿用原题位指针', async d
   const paper = await workbook.save({
     requestId: 'essay-627', title: '推导', questions: [{ kind: 'rubric', prompt: '说明理由', rubric, conceptIds: [concepts[1]] }],
   });
-  const result = await workbook.submit(paper.id, { requestId: 'essay-answer', answers: { q1: 'x=1' }, assessmentConsent: [] });
+  const questionAttachments = await seedPhotos(db, paper.id, ['q1']);
+  const result = await workbook.submit(paper.id, {
+    requestId: 'essay-answer', answers: { q1: 'x=1' }, assessmentConsent: [], questionAttachments,
+  });
   const attemptId = factId(result.attempts[0]!.id);
   const original = await pointers();
   expect(original).toHaveLength(17);
   await workbook.setTeaching(paper.id, attemptId, { paperRev: 1, attemptRev: 1, enabled: true });
   expect(await read()).toEqual([]);
   const derivationId = await seedRubricAssessment(db, {
+    extraInputs: [{ id: id('q1'), rev: 1, accessEpoch: '0' }],
     paperId: factId(paper.id), attemptId, questionId: 'q1', rubric, verdict: 'partial', evidence: ['x=1'],
     paperRev: 2, attemptRev: 2, accessEpoch: '1', mode: 'following', errorStage: 'execution',
   });
@@ -196,6 +213,7 @@ studioPgTest('MAN-627 待批题收到新判分后沿用原题位指针', async d
     const [candidate] = await authority.loadRules!(tx, scope, factId(paper.id));
     const rule = await buildPreSubmitPitfallRule(tx, scope, () => true, candidate!);
     expect(rule?.ref.id).toBe(attemptId);
+    expect(rule?.basis.some(w => w.id === id('q1'))).toBe(false);
     expect(rule?.basis.some(w => w.type === misconceptionType)).toBe(false);
     expect(rule?.supportingItems).toMatchObject([{ id: attemptId, itemId: 'q1' }]);
     expect(await buildPreSubmitPitfallRule(tx, scope, f => f.ref.id !== attemptId, candidate!)).toBeUndefined();
@@ -299,23 +317,43 @@ studioPgTest('MAN-627 图片按评定授权核验，不向教学或教研传递�
 });
 
 studioPgTest('MAN-627 结构化追问按概念和作答用途交集写入，后台教研独立重开', async db => {
-  const { host, run, read, concepts, attempt, paper, pointers, background } = await fixture(db);
+  const { host, run, read, concepts, attempt, paper, pointers, background, submitTurn } = await fixture(db);
   await background(1, true);
   await run({ type: 'activity.setWorkspaceTeaching', purpose: 'storage', requestId: 'grant-research',
     input: { id: paper.id, expectedRev: 1, enabled: true, use: research } });
   await mutateFactAccess(db, concepts[3]!, { purpose: ['storage', 'teaching'] });
   const selection = { kind: 'attempt' as const, id: attempt, rev: 2, itemId: 'q3' };
   const current = await host.snapshot(tx => readCurrentLearningObject(tx, selection, () => true, undefined, research));
-  await run({ type: 'activity.submitTurn', purpose: 'teaching', requestId: 'research-turn', input: {
-    id: id('research-turn'), data: {
-      caseId: 'companion', sessionId: id('research-turn'), parentId: null, answer: '为什么', allowBackgroundUnderstanding: true,
-      currentObject: { ...selection, basisDigest: current!.basisDigest }, model: 'test', baseUrl: 'http://127.0.0.1:9/v1',
-    },
-  } });
+  await submitTurn('research-turn', { currentObject: { ...selection, basisDigest: current!.basisDigest } });
   const rows = (await pointers()).filter(r => contribution(r.data).origin === 'activity.studyTurn');
   expect(rows).toMatchObject([{ purpose: ['storage', research], data: { conceptId: concepts[0] } }]);
   expect((await read(research)).flatMap(m => m.value.evidenceRefs).filter(e => e.kind === 'dialogue')).toHaveLength(1);
   expect(await read()).toEqual([]);
+});
+
+studioPgTest('MAN-627 即时检查与反驳按概念和目标作答的当前用途隔离', async db => {
+  const { run, read, concepts, pointers, teaching, background, submitTurn, rebut } = await fixture(db);
+  const check = concepts[1]!, denial = concepts[2]!, turnId = id('check-turn');
+  await mutateFactAccess(db, check, { purpose: ['storage', research] });
+  await mutateFactAccess(db, denial, { purpose: ['storage', 'teaching'] });
+  await submitTurn('check-turn');
+  await run({ type: 'activity.recordInteractiveCheck', purpose: 'storage', requestId: 'check', input: {
+    checkId: id('check'), turnId, sessionId: turnId, conceptIds: [check, denial], intent: 'diagnose',
+    promptSummary: 'x', response: { answers: [] }, outcome: 'incorrect', occurredAt: new Date().toISOString(),
+  } });
+  await teaching(1, 1, true);
+  await background(2, true);
+  await rebut(denial);
+  const rows = (await pointers()).filter(r => contribution(r.data).origin !== 'activity.workbookAttempt');
+  expect(rows.find(r => contribution(r.data).conceptId === check)?.purpose).toEqual(['storage']);
+  expect(rows.filter(r => contribution(r.data).conceptId === denial).map(r => r.purpose))
+    .toEqual([['storage', 'teaching'], ['storage', 'teaching']]);
+  const evidence = async () => (await read()).flatMap(m => m.value.evidenceRefs).map(e => e.kind);
+  expect(await evidence()).toContain('rebuttal');
+  await teaching(2, 3, false);
+  expect(await evidence()).toEqual(['interactive']);
+  await mutateFactAccess(db, denial, { purpose: ['storage'] });
+  expect(await evidence()).toEqual([]);
 });
 
 for (const damage of ['content', 'epoch', 'gap', 'retract'] as const) {

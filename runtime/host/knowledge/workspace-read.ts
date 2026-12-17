@@ -1,3 +1,5 @@
+import { listMemoryHolds } from './memory-holds.ts';
+import { gradeAttachmentIds } from '../core/workbook-assessment-read.ts';
 import { recallStudy } from '@mangekyo/executor-memory-engine/facade';
 import { learningToolError } from '@mangekyo/teaching/tool-error';
 import {
@@ -19,6 +21,7 @@ import { readTeachingAttemptAssessments } from '@mangekyo/module-activity/views/
 import { readLearningOverview } from '@mangekyo/module-activity/views/learning-overview';
 import { isSourceFactId, parseLearningReference, sourceRefV1, type SourceRefV1 } from '@mangekyo/module-activity/views/source-values';
 import {
+  workbookAssessmentPurpose,
   workbookAttempt,
   workbookAttemptType,
   workbookFormalAssessmentType,
@@ -137,8 +140,17 @@ export async function workspaceAssessmentBasis(
   const facts = extractAssessmentManifestFacts(manifest.inputs, attemptId, syntheticStudyRecords);
   if (!facts || !facts.some(f => f.id === attemptId) || !facts.some(f => f.id === paperId)) return;
   return readAvailable(async () => {
+    const question = optionalRecord(current.value)?.questionId;
+    if (slot.slotType === workbookRubricAssessmentType && typeof question !== 'string') return;
+    const local = await gradeAttachmentIds(tx, attemptId, paperId, typeof question === 'string' ? question : undefined);
+    if (!local) return;
     const authorized: WorkspaceAssessmentBasis['facts'] = [];
     for (const ref of facts) {
+      if (local.delete(ref.id)) {
+        if (ref.mode !== 'following') return;
+        await guardAccess(tx, ref, { purpose: workbookAssessmentPurpose, maySend: () => true });
+        continue;
+      }
       // A frozen release can predate its teaching grant. Keep the manifest epoch and verify the entire revision interval.
       const release = slot.slotType === workbookFormalAssessmentType && ref.id === paperId && ref.mode === 'pinned';
       const fact = await guardAccess(tx, release
@@ -148,6 +160,7 @@ export async function workspaceAssessmentBasis(
       if (ref.id === attemptId && fact.type !== workbookAttemptType) return;
       if (ref.id === paperId && fact.type !== workbookPaperType) return;
     }
+    if (local.size) return;
     return { slot, facts: authorized };
   });
 }
@@ -193,6 +206,7 @@ export async function readWorkspaceAttemptAssessments(
   for (const { ref, attempt: _attempt, ...assessment } of await readTeachingAttemptAssessments(tx, attempt, {
     purpose: use,
     recipientEligible: maySend(attempt),
+    held: await listMemoryHolds(tx),
   })) {
     if (appeals.has(assessment.questionId)) continue;
     const basis = await workspaceAssessmentBasis(tx, ref as AssessmentSlot, maySend, use);

@@ -6,9 +6,8 @@ import { busWitnessOf } from '@mangekyo/module-activity/views/pre-submit-revisio
 import { formalItemOutcome } from '@mangekyo/module-activity/views/workbook';
 import { memoAsync } from '@mangekyo/module-activity/views/validation';
 import { workbookGrantHistory } from '@mangekyo/module-activity/views/workbook-bank';
-import { readWorkbookQuestionAttachments } from '@mangekyo/module-activity/views/workbook-attachments';
 import {
-  workbookAssessmentPurpose, workbookAttempt, workbookAttemptType, workbookFormalAssessmentType, workbookPaperType,
+  workbookAttempt, workbookAttemptType, workbookFormalAssessmentType, workbookPaperType,
 } from '@mangekyo/module-activity/views/workbook-values';
 import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
 import { mistakeCrystal, mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
@@ -25,7 +24,7 @@ import { openWorkbookQuestionSources, workbookQuestionReader, type SourceTrack, 
 import {
   readWorkspaceAppealGrades, readWorkspaceAttemptAssessments, workspaceAssessmentBasis, type WorkspaceAssessmentBasis,
 } from './workspace-read.ts';
-import { formalAssessmentSlotKey, readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
+import { boundAssessmentPhotos, formalAssessmentSlotKey, readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import { assertionSupport } from './assertion-evidence.ts';
 import { readCurrentLearningObject } from './current-learning-object.ts';
 import { listMemoryHolds } from './memory-holds.ts';
@@ -190,12 +189,15 @@ async function observe(
   if (origin === workbookAttemptType) {
     if (!await grants(source, ref)) return;
   } else if (source.ref.rev !== ref.rev || source.accessEpoch !== ref.accessEpoch) return;
-  const sources = [source], data = rec(source.value);
+  const concept = await open(conceptId);
+  if (!concept) return;
+  const sources = [source, concept], data = rec(source.value);
   const event = (kind: Evidence['kind'], direction: Evidence['direction']): Evidence => ({
     id: source.ref.id, rev: source.ref.rev, accessEpoch: source.accessEpoch, itemId, kind, direction,
   });
   const base = { conceptId, fact, sources };
   if (origin === 'activity.interactiveCheck') {
+    if (!arr(data.conceptIds).includes(conceptId)) return;
     if (data.turnId) {
       const turn = await open(str(data.turnId));
       if (turn?.type !== 'activity.studyTurn' || rec(turn.value).sessionId !== data.sessionId) return;
@@ -216,7 +218,17 @@ async function observe(
     sources.push(attempt);
     return { ...base, evidence: [event('correction', data.verdict === 'correct' ? 'contradict' : 'context')] };
   }
-  if (origin === 'learner.cognitiveRebuttal') return { ...base, evidence: [event('rebuttal', 'contradict')] };
+  if (origin === 'learner.cognitiveRebuttal') {
+    if (data.conceptId !== conceptId) return;
+    if (data.targetSubmissionId) {
+      const targetId = trySync(() => factId(str(data.targetSubmissionId)));
+      if (!targetId) return;
+      const target = await open(targetId);
+      if (!target || target.ref.id !== itemId) return;
+      sources.push(target);
+    }
+    return { ...base, evidence: [event('rebuttal', 'contradict')] };
+  }
   if (origin === 'companion.memoryAssertion') {
     const refs = await assertionSupport(tx, source, use, conceptId, new Date().toISOString());
     if (!refs?.length) return;
@@ -234,9 +246,6 @@ async function observe(
     const object = rec(data.currentObject);
     const attempt = await open(str(object.id));
     if (!attempt || !contributions(source, attempt).some(c => c.itemId === itemId && c.conceptId === conceptId)) return;
-    const concept = await open(conceptId);
-    if (!concept) return;
-    sources.push(concept);
     const current = await readCurrentLearningObject(tx, {
       kind: 'attempt', id: attempt.ref.id, rev: attempt.ref.rev, itemId,
     }, maySend, undefined, use);
@@ -252,20 +261,11 @@ async function observe(
   if (!result || !loss) return;
   const question = result.paper.questions.find(q => q.id === itemId);
   if (!question?.conceptIds?.includes(conceptId)) return;
-  const concept = await open(conceptId);
-  if (!concept) return;
-  sources.push(concept);
   const { attempt } = result;
   const paper = await open(attempt.paperId);
   if (paper?.type !== workbookPaperType || !await grants(paper)) return;
   // Validate the attachment binding locally. The image is never a teaching or research packet witness.
-  const attachments = await readWorkbookQuestionAttachments(async id => {
-    if (held.has(id)) return null;
-    return await readAvailable(() => storageRead(tx).fact(id, {
-      mode: 'following', requirePurpose: workbookAssessmentPurpose,
-    })) ?? null;
-  }, attempt, itemId);
-  if (attachments.length !== (attempt.questionAttachments?.[itemId]?.length ?? 0)) return;
+  if (!await boundAssessmentPhotos(tx, attempt, [itemId], held)) return;
   sources.push(...result.sources.slice(1).map(([s]) => s.ref.id === paper.ref.id ? paper : s));
   for (const { facts, slot } of result.grades) {
     if (slot.derivationId !== loss.gradeId) continue;
