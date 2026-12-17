@@ -3,13 +3,51 @@ import { sanitizeTextbookSections } from './skills/textbook-author-skill.ts';
 import { deriveDialoguePacingMode } from '../../modules/learner/views/dialogue-pacing.ts';
 import { detectSafetyFallback } from '../../modules/learner/views/autonomy-fading.ts';
 import { selectTeachingSkills, stopCompanionQuestions } from './teaching-skills.ts';
-import { ToolRegistry } from '@mangekyo/executor-agent-platform';
+import { createRecoveryGuard, ToolRegistry } from '@mangekyo/executor-agent-platform';
+import { executeExternalSourceRead } from './external-source-read-tool.ts';
+import { adaptWorkspaceResult } from './learning-tools.ts';
 import { createMountGuard } from './mount-guard.ts';
 import { expect, it } from 'vitest';
 import { goldenPassThreshold, runGoldenRegressions } from './golden-regression.ts';
 import { companionScenarios } from './test/golden/companion.ts';
 import { scoutScenarios } from './test/golden/scout.ts';
 import { toolScenarios } from './test/golden/tools.ts';
+
+it('MAN-566 never resends an unconfirmed external refresh after resume', async () => {
+  const args = { source_id: 'source', refresh: true };
+  let reads = 0;
+  const invoke = async () => {
+    const result = await executeExternalSourceRead(args, {
+      async read() {
+        reads++;
+        return { ok: false, kind: 'unconfirmed' };
+      },
+    }, { step: 1 });
+    return { content: JSON.stringify(result) };
+  };
+  const guard = createRecoveryGuard();
+  const first = JSON.parse((await guard.run('external_source_read', args, invoke)).content);
+  expect(first).toMatchObject({ code: 'execution_failed', retryable: false });
+  expect(first).not.toHaveProperty('next');
+  const resumed = createRecoveryGuard(undefined, guard.snapshot());
+  await resumed.run('external_source_read', { ...args, block_ids: ['other'] }, invoke);
+  expect(reads).toBe(1);
+});
+
+it('MAN-566 keeps workspace error codes and permits one crop correction', async () => {
+  const guard = createRecoveryGuard();
+  const error = (code: string) => adaptWorkspaceResult(JSON.stringify({ ok: false, code, field: 'crop' }), 'open_learning');
+  for (const code of ['ambiguous_ref', 'invalid_memory', 'image_unavailable'])
+    expect(error(code)).toMatchObject({ code, field: 'crop' });
+  const attempts: number[] = [];
+  for (const width of [4000, 3000, 2000]) {
+    await guard.run('open_learning', { refs: 'image', crop: { width } }, async () => {
+      attempts.push(width);
+      return { content: JSON.stringify(error('image_unavailable')) };
+    });
+  }
+  expect(attempts).toEqual([4000, 3000]);
+});
 
 it('runs the 15 Scout, 10 tool and 3 companion golden regressions', async () => {
   expect(scoutScenarios).toHaveLength(15);
@@ -83,6 +121,9 @@ it('MAN-381 只接受本轮可操作的挂载，拒绝旧回执和空结果，�
     guard = createMountGuard(new ToolRegistry(), 'current');
     result(mounted);
     expect(JSON.parse(result(response).content)).toMatchObject({ ok: false, retryable: false });
+    const saved = guard.recovery.snapshot();
+    guard = createMountGuard(new ToolRegistry(), 'current');
+    guard.recovery.restore(saved);
     expect(result(mounted, 'manage_activity').isError).toBe(true);
     expect(state()).toMatchObject({ canMount: false, actions: [] });
   }

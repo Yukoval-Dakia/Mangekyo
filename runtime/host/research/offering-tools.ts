@@ -28,7 +28,7 @@ const targetField = {
   type: 'string', pattern: '^[0-9A-HJKMNP-TV-Z]{26}$',
   description: '回顾用已见的概念 id，续读用教材 id。只有试卷或交卷时，先查找并打开关联概念。',
 };
-const denied = () => ({ content: JSON.stringify({ ok: false, code: 'unavailable' }), isError: true });
+const denied = () => ({ content: JSON.stringify({ ok: false, code: 'unavailable', retryable: false }), isError: true });
 const success = (data: unknown) => ({ content: JSON.stringify({ ok: true, data }) });
 
 async function inspect(tx: ReadTransaction, scope: Scope, target: FactId) {

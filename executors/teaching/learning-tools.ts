@@ -1,6 +1,6 @@
 import { teachingToolResult } from './tool-result.ts';
 import { createHash } from 'node:crypto';
-import { isRecord, type JsonObject, type ToolError, type ToolErrorCode } from '@mangekyo/kernel';
+import { isRecord, type JsonObject, type ToolErrorCode } from '@mangekyo/kernel';
 import {
   createToolResultArchive, defineToolSpec, findToolsSpec, openToolResultSpec, safeSlice, ToolRegistry, validateToolSpecArgs,
   type ToolAccess, type ToolDefinition, type ToolExecutionOutput, type ToolImage, type ToolResultArchive, type ToolSpec,
@@ -8,7 +8,7 @@ import {
 import { pythonCodeError, runSandbox, type StudyTools, type CalculationArtifact, type CalculationInput } from './agent-tools.ts';
 import type { StudyWorkspaceTools } from './companion-tools.ts';
 import { pythonReads, sandboxFields, type PythonRead, type PythonReadValue } from './python-sdk.ts';
-import { createGuidedToolError, formatToolErrorMessage } from './tool-error.ts';
+import { createGuidedToolError, formatToolErrorMessage, learningToolError, TOOL_ERROR_CODES, type ToolError } from './tool-error.ts';
 import { nameTool, posIntSchema, resolveToolHandles, stringListSchema, textSchema, toolDef, unexpectedToolField } from './tool-input.ts';
 import {
   artifactExamples, diagramSavePageTool, workspaceDefinitions,
@@ -164,7 +164,7 @@ export type HostedTool = HostedRead | HostedWrite | OnDemandTool | 'mount_artifa
 export type ToolArgs = Record<string, unknown>;
 export type { ToolDefinition };
 type Definitions<T extends string> = { [K in T]: ToolDefinition & { function: { name: K } } };
-export type LearningError = ToolError & { field?: string; valid_fields?: readonly string[]; selfHeal?: unknown };
+export type LearningError = ToolError & { retryable?: false; valid_fields?: readonly string[]; selfHeal?: unknown };
 export type LearningResult =
   | (LearningError & { items?: readonly unknown[] })
   | { ok: true; data: unknown; warnings?: readonly LearningError[] };
@@ -173,6 +173,10 @@ export type ResultHandle = { step: number; value: string; mediaType?: 'image/png
 
 export function toolFailure(code: ToolErrorCode, message: string, next: { tool: string; args: JsonObject }, field?: string): LearningError {
   return createGuidedToolError(code, message, next, [], { ...(field ? { field } : {}), maxMessageLength: 320 });
+}
+
+export function terminalToolFailure(code: ToolErrorCode, message: string, field?: string): LearningError {
+  return { ...learningToolError(code, field, message), retryable: false };
 }
 
 export type PersistedCalcArtifact = Readonly<{
@@ -334,12 +338,10 @@ const renamed = <K extends keyof typeof workspaceToolAliases>(name: K) => {
 };
 export const learningToolFallback = (name: string) => ({ tool: 'find_tools', args: { query: name } });
 type WorkspaceFailure = {
+  retryable?: unknown;
   code?: unknown; field?: unknown; message?: unknown; selfHeal?: unknown; next?: { tool: string; args: JsonObject };
 };
-const PASSTHROUGH_CODES = new Set<ToolErrorCode>([
-  'invalid_args', 'execution_failed', 'partial_success', 'tool_unavailable',
-  'not_found', 'access_revoked', 'basis_stale', 'version_conflict', 'evidence_not_opened', 'limit_exceeded',
-]);
+const PASSTHROUGH_CODES = new Set<ToolErrorCode>(TOOL_ERROR_CODES);
 const RETRYABLE_TOOLS = new Set([
   'open_learning', 'search_learning', 'search_workspace', 'save_page', 'save_edge', 'save_belief', 'mount_artifact',
 ]);
@@ -369,12 +371,11 @@ function adaptWorkspaceError(value: WorkspaceFailure, name: HostedTool, catalog?
       : typeof value.code === 'string' && PASSTHROUGH_CODES.has(value.code as ToolErrorCode)
         ? (value.code as ToolErrorCode)
         : 'execution_failed';
-  const err = toolFailure(
-    normalized,
-    String(value.message ?? '工具无法完成。'),
-    retry,
-    typeof value.field === 'string' ? value.field : undefined,
-  );
+  const message = String(value.message ?? '工具无法完成。');
+  const field = typeof value.field === 'string' ? value.field : undefined;
+  const err = value.retryable === false
+    ? terminalToolFailure(normalized, message, field)
+    : toolFailure(normalized, message, retry, field);
   return value.selfHeal !== undefined ? { ...err, selfHeal: value.selfHeal } : err;
 }
 
@@ -669,7 +670,8 @@ const canonicalRef = (v: unknown) => {
 const TARGET_FIELDS: Record<string, readonly string[]> = {
   save_page: ['ref', 'id', 'title'],
   save_belief: ['supersedes', 'intent_key', 'category'],
-  save_question: ['title'],
+  // Creation uses the turn's source grants, independent of the draft title.
+  save_question: ['ref'],
   read_context: ['intent'],
   query_learner_model: ['question'],
   external_source_read: ['source_id'],

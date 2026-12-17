@@ -456,6 +456,24 @@ const demo = {
   version: 1, id: 'demo', revision: 'r1', title: '朝代', fallback: '唐在宋之前。',
   sections: [{ id: 'main', layout: 'stack', title: '顺序', nodes: [{ kind: 'text', id: 'body', text: '唐 → 宋' }] }],
 };
+studioPgTest('MAN-566 挂起前后不同字段的挂载失败共用两次额度', async db => {
+  await using interaction = await openInteraction(db, round => [
+    { view: { ...demo, version: 3 } },
+    prompt,
+    { view: { ...demo, title: 42 } },
+    { view: demo },
+  ][round], true);
+  const { start, respond, runWorker, results } = interaction;
+  const turn = await start('resume-mount-566');
+  const card = await studioHost(db).snapshot(tx => currentPrompt(tx, turn));
+  expect(JSON.parse(results.get('ask-0')!)).toMatchObject({ mountFailures: 1, retryable: true });
+  expect((await respond(card!.checkId, { answers })).status).toBe(202);
+  await runWorker();
+  expect(JSON.parse(results.get('ask-2')!)).toMatchObject({ mountFailures: 2, retryable: false });
+  expect(JSON.parse(results.get('ask-3')!)).toMatchObject({ ok: false });
+  expect(await getSession(db, turn)).toMatchObject({ status: 'ready', turns: [{ artifacts: [] }] });
+});
+
 studioPgTest('MAN-381 停问时无提交动作的点选和文本框也不能冒充展示', async db => {
   const controls = [
     { kind: 'selection', id: 'pick', label: '顺序', layout: 'passage', items: [{ id: 'first', label: '唐' }], tail: '', selected: [] },

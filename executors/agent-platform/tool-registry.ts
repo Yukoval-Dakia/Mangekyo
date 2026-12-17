@@ -622,13 +622,20 @@ export class ToolRegistry {
 }
 
 type RecoveryPhase = 'offered' | 'recovering' | 'retry' | 'finished';
+type ToolPolicyState = Readonly<Record<string, number | boolean>>;
+export type ToolRecoveryPolicy = {
+  snapshot(): ToolPolicyState;
+  restore(saved: ToolPolicyState): void;
+};
 type RecoverySnapshot = {
   offered: [string, string][];
   state: [string, RecoveryPhase][];
   fields?: [string, string[]][];
+  policy?: ToolPolicyState;
 };
 
-export function createRecoveryGuard(registry?: ToolRegistry, initial?: RecoverySnapshot) {
+export function createRecoveryGuard(registry?: ToolRegistry, initial?: RecoverySnapshot, policy?: ToolRecoveryPolicy) {
+  if (initial?.policy) policy?.restore(initial.policy);
   const offered = new Map(initial?.offered);
   const state = new Map(initial?.state);
   const fields = new Map(initial?.fields);
@@ -644,6 +651,7 @@ export function createRecoveryGuard(registry?: ToolRegistry, initial?: RecoveryS
     snapshot: (): RecoverySnapshot => ({
       offered: [...offered], state: [...state],
       ...(fields.size && { fields: [...fields] }),
+      ...(policy && { policy: policy.snapshot() }),
     }),
     close(name: string, args: Record<string, unknown>) {
       state.set(name + ':' + targetFor(name, args), 'finished');
@@ -674,8 +682,11 @@ export function createRecoveryGuard(registry?: ToolRegistry, initial?: RecoveryS
         try { const parsed: unknown = JSON.parse(result.content); if (isRecord(parsed)) payload = parsed; } catch { /* non-JSON */ }
       }
       const failed = payload?.ok === false;
-      const noRetry = payload?.retryable === false ||
-        ['access_revoked', 'execution_failed', 'partial_success', 'tool_error'].includes(String(payload?.code));
+      // Only an explicit read of the current version can repair a stale basis.
+      const reopen = name === 'open_learning' && isRecord(payload?.next) && payload.next.tool === name;
+      const noRetry = payload?.retryable === false || (payload?.code === 'basis_stale' && !reopen) ||
+        ['access_revoked', 'unavailable', 'unconfirmed', 'external_source_unconfirmed',
+          'execution_failed', 'partial_success', 'tool_error'].includes(String(payload?.code));
       if ((failed && noRetry) || (!failed && 'isError' in result && result.isError)) {
         if (recovery && chain) {
           offered.delete(offeredKey);
@@ -689,7 +700,8 @@ export function createRecoveryGuard(registry?: ToolRegistry, initial?: RecoveryS
       // Validation can surface a different field after the first defect has
       // been fixed. Text, argument order and array indices are not identities.
       // A direct repair and a schema-assisted repair share the same allowance.
-      if (failed && payload?.code === 'invalid_args' && (!chain || chain === id)) {
+      if (failed && (payload?.code === 'invalid_args' || (payload?.code === 'image_unavailable' && payload.field === 'crop')) &&
+          (!chain || chain === id)) {
         const path = typeof payload.field === 'string' ? payload.field : 'arguments';
         const field = path.replace(/\[\d+\]/g, '[]').replace(/^arguments\./, '') || 'arguments';
         const previous = fields.get(id) ?? [];

@@ -244,6 +244,7 @@ export async function runCompanionAgent(
         },
         afterModelCall: ({ telemetry }) => options.onRound?.(telemetry),
       },
+      toolRecovery: mountGuard.recovery,
       transformToolResult: mountGuard.transformToolResult,
       cacheTtl: '1h',
       ...(workspace || options.learningTools ? AgentBudgets.full : AgentBudgets.brief),

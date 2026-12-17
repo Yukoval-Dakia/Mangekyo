@@ -162,5 +162,15 @@ export function createMountGuard(registry: ToolRegistry, turnId?: string, useMkx
       latestAsk, latestMount, actions,
     };
   }
-  return { beforeToolCall, transformToolResult, capabilities };
+  // Keep the shared budget across pauses. Display and action receipts belong
+  // to the previous page and must be re-established after the learner replies.
+  const recovery = {
+    snapshot: () => ({ failures, unavailable }),
+    restore(saved: Readonly<Record<string, number | boolean>>) {
+      if (typeof saved.failures === 'number') failures = saved.failures;
+      unavailable = saved.unavailable === true;
+      if (unavailable || exhausted()) registry.unregister(mount);
+    },
+  };
+  return { beforeToolCall, transformToolResult, capabilities, recovery };
 }

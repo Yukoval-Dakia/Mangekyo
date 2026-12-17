@@ -136,11 +136,10 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
     await resumed.run('save', { id: 'a', title: 'renamed' }, fail('view.parts[0].id', '另一种描述'));
     const invoke = vi.fn(async () => ({ content: '{"ok":true}' }));
     await resumed.run('save', { id: 'a' }, invoke);
-    await resumed.run('save', { id: 'b' }, fail('id', 'denied', 'access_revoked'));
-    await resumed.run('save', { id: 'b', notes: 'changed' }, invoke);
-    expect(invoke).not.toHaveBeenCalled();
-    await resumed.run('save', { id: 'd' }, fail('id', 'unconfirmed', 'execution_failed'));
-    await resumed.run('save', { id: 'd' }, invoke);
+    for (const code of ['access_revoked', 'basis_stale', 'unavailable', 'unconfirmed', 'execution_failed']) {
+      await resumed.run('save', { id: code }, fail('id', 'denied', code));
+      await resumed.run('save', { id: code, notes: 'changed' }, invoke);
+    }
     expect(invoke).not.toHaveBeenCalled();
     await resumed.run('read', { id: 'a' }, invoke);
     await resumed.run('save', { id: 'c' }, fail('id', 'invalid'));

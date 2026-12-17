@@ -2,7 +2,7 @@ import { propose_revision } from '../core/propose-revision.ts';
 import { searchCompanionSubject } from '../knowledge/companion-inventory.ts';
 import { readDocumentImage } from '@mangekyo/executor-document-extraction/image';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
-import { toolFailure } from '@mangekyo/teaching/learning-tools';
+import { terminalToolFailure, toolFailure } from '@mangekyo/teaching/learning-tools';
 import type { PreparedPythonAttempts } from '@mangekyo/teaching/skills/companion-skill';
 import { learningToolError } from '@mangekyo/teaching/tool-error';
 import {
@@ -221,9 +221,12 @@ const questionConflict = (schema: Parameters<typeof toolFailure>[2]) =>
   toolFailure('version_conflict', '题目版本已变更，请重新打开。', schema, 'expected_rev');
 
 function questionFailure(error: unknown, schema: Parameters<typeof toolFailure>[2]) {
-  if (isFactUnavailable(error)) return toolFailure('access_revoked', '题目草稿的依据已不可用。', schema);
+  if (isFactUnavailable(error)) return terminalToolFailure('access_revoked', '题目草稿的依据已不可用。', 'shared_materials');
   if (error instanceof QuestionAuthoringError) return toolFailure(error.code, error.message, schema, error.field);
-  if (error instanceof AssetBasisError) return toolFailure(error.toolCode, error.message, schema, 'links');
+  if (error instanceof AssetBasisError) {
+    if (error.toolCode === 'basis_stale') return terminalToolFailure(error.toolCode, error.message, 'shared_materials');
+    return toolFailure(error.toolCode, error.message, schema, 'shared_materials');
+  }
   if (isKernelErrorKind(error, 'revision_conflict') || isKernelErrorKind(error, 'protected_draft'))
     return questionConflict(schema);
   throw error;

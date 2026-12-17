@@ -22,7 +22,7 @@ import {
 import type { SkillRegistry } from './skill-registry.ts';
 import {
   callDiscoveredToolName, createRecoveryGuard, createToolResultArchive, executeToolBatch,
-  ToolRegistry, validateToolSpecArgs,
+  ToolRegistry, validateToolSpecArgs, type ToolRecoveryPolicy,
   type EffectLedgerPort, type ToolContext, type ToolExecutionOutput, type ToolImage, type ToolSuspension,
 } from './tool-registry.ts';
 
@@ -155,6 +155,7 @@ export type AgentSpec<TInput, TOutput> = {
   readonly skills?: SkillRegistry | ((input: TInput) => SkillRegistry | Promise<SkillRegistry>);
   readonly buildInitialMessages: (input: TInput) => AgentTurnMessage[] | Promise<AgentTurnMessage[]>;
   readonly tools?: (input: TInput) => ToolRegistry | Promise<ToolRegistry>;
+  readonly toolRecovery?: ToolRecoveryPolicy;
   readonly transformContext?: (
     messages: AgentTurnMessage[], state: AgentTurnState, offeredTools: readonly string[],
   ) => AgentTurnMessage[] | Promise<AgentTurnMessage[]>;
@@ -351,7 +352,7 @@ async function runLoop<TInput, TOutput>(
   state.continuations ??= 0;
 
   const archive = createToolResultArchive(state.archivedResults);
-  const recovery = options.useRecoveryGuard === false ? null : createRecoveryGuard(toolRegistry, pending?.recovery);
+  const recovery = options.useRecoveryGuard === false ? null : createRecoveryGuard(toolRegistry, pending?.recovery, spec.toolRecovery);
   const usage = new UsageAggregator(profile.model, state.startedAtMs);
   if (stateInput) usage.addRaw(state);
   const syncUsageToState = () => {
