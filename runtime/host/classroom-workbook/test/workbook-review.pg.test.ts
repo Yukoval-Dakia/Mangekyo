@@ -78,7 +78,7 @@ studioPgTest('MAN-509 作答的教学和后台用途分别变更，过期请求�
 });
 
 studioPgTest('MAN-593 共享材料只授权保存时保留本人原判，缺漏、重复或跨题依据不能续用', async db => {
-  const [activity] = await loadStudioTestModules('activity');
+  const [activity, companion, content, capture, plan] = await loadStudioTestModules('activity', 'companion', 'content', 'capture', 'plan');
   const workbook = openWorkbook(db, activity);
   const source = { id: factId(stableId('material')), type: 'activity.textMaterial', rev: 1, epoch: '0' };
   await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
@@ -104,4 +104,14 @@ studioPgTest('MAN-593 共享材料只授权保存时保留本人原判，缺漏�
       expect(await unchangedAssessmentBasis(tx, { ...row!, manifest: { ...manifest, inputs } })).toBeUndefined();
     }
   });
+  const research = openResearch(db, activity, companion);
+  await openWorkspaceAccess(db, activity, content, capture, plan).setTeaching(source.id, { expectedRev: 1, enabled: true });
+  const effective = () => db.snapshot({ learner: studioLearner }, tx => querySlotDerivations(tx, {
+    mode: 'effective', slotType: workbookRubricAssessmentType, paperId: id, attemptId,
+  }));
+  expect(await effective()).toHaveLength(1);
+  for (const [revision, allowed] of [[2, true], [3, false]] as const) {
+    await research.allow(id, attemptId, { requestId: 'research-' + revision, revision, allowed });
+    expect(await effective()).toMatchObject([{ value: { verdict: 'incorrect' } }]);
+  }
 });

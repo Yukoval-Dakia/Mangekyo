@@ -54,8 +54,9 @@ export async function querySlotDerivations(tx: ActivityEvidenceReadScope, q: Slo
       : [];
     return rows.filter(r => {
       if (!isArchived(r)) return false;
-      const [paperId, attemptId] = [scopeText(r, 'paperId'), scopeText(r, 'attemptId')];
-      return (paperId !== null && idSet.has(paperId)) || (attemptId !== null && idSet.has(attemptId));
+      // 共享材料单独授权也可能使原评定重新满足教学用途，候选仍须按冻结题位完整复验。
+      const manifest = tryOr(() => parseManifest(r.manifest));
+      return manifest?.inputs.some(input => input.kind === 'fact' && idSet.has(input.id));
     }).map(r => toSlotRow(r, false));
   }
   if (q.mode === 'all') {
