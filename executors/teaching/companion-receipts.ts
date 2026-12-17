@@ -190,6 +190,7 @@ const workbookOffer = workbookChange(workbookActor, '了?');
 // explicit actor or completed passive, not an instruction to the learner.
 const workbookMutation = new RegExp(
   `(?:${workbookActor}在${workbookLocation.source}${workbookEdit.source}了?${assignedObject}` +
+  `|${workbookActor}[把将]${assignedObject}(?:[放加移][进入到]了?(?:你的?)?练习册[里中上]?|从${workbookLocation.source}${workbookEdit.source}了?)` +
   `|${workbookObject.source}(?:已经?)?(?:(?:被|由)?${workbookActor}${workbookEdit.source}了?` +
   `|(?:被${workbookEdit.source}|被?减少|变少|少)了(?:${exerciseCount.source}道)?))[。!,;]?$`, 'u',
 );
@@ -268,7 +269,7 @@ const handoff = new RegExp(
 const transfer = new RegExp(
   `[发送推传寄投递](?:给?你|到|至)|推送|发送|派发|送达|收到|${allocateExercise.source}|${pushExercise.source}|(?<![出开研])发(?=[一两几道]|$|${exerciseQuantity.source}|练习|题|习题|测验|复测|变式)`, 'u',
 );
-const deliveryResult = /你(?:将|会|能)(?:看到|看见|得到|拿到|收到|有)|会有.{0,20}等着你|给你加|陪你练/u;
+const deliveryResult = /你(?:将会?|会|就?能|就可以)(?:看到|看见|得到|拿到|收到|有)|会有.{0,20}等着你|给你加|陪你练/u;
 // Bind 准备 to its object, including coordinated and fronted exercises.
 // In “准备纸笔来演算这道题” the problem belongs to the purpose clause.
 const coordinatedExercise = new RegExp(`^${directExercise.source}`, 'u');
@@ -333,7 +334,7 @@ const failedRequest = /取消(?:预约|安排|约练)?(?=后)|(?:没有?|未)(?:
 // can refer to it even after the cancellation receipt itself was corrected.
 const cancelledRequest = /(?:取消(?:预约|安排|约练|发送)?|(?:预约|安排|约练|发送)(?:已经?)?被?取消)(?:成功|完成)?了?后?[,;]?$/u;
 const retryContext = (text: string) => cancelledRequest.test(text) || failedRequest.test(text);
-const existingTask = /(?:已经?|原本|本来)有了?同主题的?任务了?[,;]?$/u;
+const existingTask = /(?:(?:已经?|原本|本来)(?:有了?|存在)同主题的?任务|同主题的?任务(?:已经?存在|正在执行))了?[,;]?$/u;
 const resumeTask = /^(?:我们?|系统|讲师)?[会将]?(?:自动)?(?:(?:继续|接着)(?:执行)?|执行)(?:(同主题的?任务)|[这该此][个项]?任务)?[。!,;]?$/u;
 const taskReceipt = /^(?:我们?|系统|讲师)?(?:已经?)?(?:[帮给为]你)?[把将]?同主题的?任务(?:已经?|会|将)?(?:安排|预约)(?:好了?|了|成功|完成|到|在)?[。!,;]?$/u;
 const makeupExercise = new RegExp(`^(?:我们?|系统|讲师)?[会将]?(?:自动)?(?:给你)?补${assignment.source}[。!,;]?$`, 'u');
@@ -451,6 +452,13 @@ function claimsPracticeDelivery(text: string, presentsExercise = false, prior = 
   // A cancellation receipt is a claimed operation. In a longer sentence
   // a cancelled or failed attempt can instead introduce a new promise.
   if (reservationAcknowledgement(text.replace(timeAdjunct, ''))) return true;
+  // HTTP acceptance alone does not establish that an exercise was booked.
+  if (text.includes('202') || prior.includes('202')) {
+    const acknowledgement = /^(?:系统)?(?:返回了?)?(?:HTTP)?202(?:状态码)?[,;]?/iu;
+    const status = /^(?:就)?(?:表示|代表|说明|意味着?|是|即|等于)?(?:已经?)?(?:预约|约练|约)(?:成功|完成|好)了?[。!;,]?$/u;
+    const report = prior.includes('202') ? prior + text : text;
+    if (acknowledgement.test(report) && status.test(report.replace(acknowledgement, ''))) return true;
+  }
   // A refusal is different from promising not to forget.
   const claim = afterFailedRequest(text).replace(/^(?:但是?|不过|而是|然而|可是)/u, '').replace(/(?:不会|不能|没有|没)忘(?:记|了)?/gu, '');
   // Continuing an earlier task does not supply a delivery receipt.
@@ -861,7 +869,9 @@ function practiceAssertion(masked: string, original: string): { start: number; c
 }
 
 const noPractice = '这次课堂对话没有安排后续练习';
-function practiceCorrection(part: string) {
+function practiceCorrection(part: string): string {
+  const literal = /[：:][ \t]*(`+[^`\n]+`+[。！？.!?]?\s*)$/u.exec(part);
+  if (literal) part = part.slice(0, literal.index);
   const prefix = part.match(markdownPrefix)![0];
   const body = part.slice(prefix.length).trimEnd();
   const trailing = part.slice(prefix.length + body.length);
@@ -877,7 +887,7 @@ function practiceCorrection(part: string) {
   const suffix = emphasisEnd(core, opening) + end;
   // When the quote has its own closing mark, the punctuation belongs
   // outside it in the next span. Do not invent a second stop inside.
-  return prefix + opening + noPractice + (punctuation || end ? suffix + punctuation : '。' + suffix) + trailing;
+  return prefix + opening + noPractice + (punctuation || end ? suffix + punctuation : '。' + suffix) + trailing + (literal?.[1] ?? '');
 }
 
 function checkPracticeSentence(sentence: string, original: string, prior: string, followedByStem: (end: number, intro: string) => boolean) {
@@ -985,7 +995,7 @@ const quotedHeading = new RegExp(`(?:${languageHeading.source}|${languageCue.sou
 // The quoted text is the object of the instruction. Keep this cue out of
 // unquoted headings so it cannot exempt a later claim in the same sentence.
 const writingTask = /^(?:造句|仿写|有语病|有没有语病|哪里不对|有什么毛病|是不是病句|的(?:[\p{L}]{1,6}[语文])?翻译)/u;
-const analysisInstruction = /(?:^|[。！？!?；;，,\n]|请(?:你|大家|同学们)?|我们(?:一起)?来?)(?:先|试着)?(?:分析|判断|仿照|仿写|修改病句)(?:一下)?[ \t]*[：:]?$/u;
+const analysisInstruction = /(?:^|[。！？!?；;，,\n]|请(?:你|大家|同学们)?|我们(?:一起)?来?)(?:先|试着)?(?:分析|解释|朗读|判断|仿照|仿写|修改病句)(?:一下)?[ \t]*[：:]?$/u;
 // Keep the heading and its enumerated material together across stream
 // boundaries. Only the first sentence of each marked item is an example.
 const exampleMarker = /(?:[-+*①-⑳]|(?:[A-Za-z]|\d{1,3})[.、)）]|[（(](?:[A-Za-z]|\d{1,3})[)）])/u;
@@ -1022,9 +1032,16 @@ function maskLanguageExamples(prose: string, streaming: boolean) {
     // practice. Keep its opening mark for the entire quoted passage.
     if (!closed) return streaming ? '\0'.repeat(example.length) : example;
     const intro = prose.slice(Math.max(0, index - 40), index).replace(/[*_~]/gu, '').trimEnd();
+    // A short quoted status label is a literal. Keep an unquoted
+    // cancellation or a statement about a booking subject to receipt checks.
+    const status = /^(?:已经?取消|取消成功)[。!]$/u.test(example.slice(1, -1));
+    const single = /^[^。！？!?.\n]+[。！？!?.]$/u.test(example.slice(1, -1));
+    if (status && !booking.test(intro.split(/[。！？!?\n]/u).at(-1)!)) return '\0'.repeat(example.length - 1) + '。';
+    if (streaming && single && checkPracticeSentence(example, example, '', () => false) === example
+      && !lessonContext(example.slice(1, -1))) return example;
     const label = /(?:句子|例句|例如|比如|这句话(?:的[\p{L}]{1,6}[语文])?|题目|题干|对话|选项|引号|翻译|用[\p{L}]{1,8}(?:表达|说))(?:[中里]的?)?(?:是|为)?[，,：: \t]*$/u.test(intro);
     const phrasing = /(?:^|[。！？!?\n])我会说[：:]$/u.test(intro)
-      || /(?:弹窗|按钮|对话框|页面|界面)(?:上)?(?:显示|提示|写着)(?:了|的是)?[：:]?$/u.test(intro);
+      || /(?:弹窗|按钮|对话框|页面|界面)[上里中]?(?:(?:内容|文字|显示|提示|写着)(?:了|的?是)?[：:]?|[：:])$/u.test(intro);
     if (!label && !phrasing && !quotedHeading.test(intro) && !analysisInstruction.test(intro) && !attributedSpeech(intro)) {
       // In “把…译成英文” and “…用英语怎么说” the instruction arrives
       // after the quoted punctuation. Wait for that context, not a guess.
@@ -1041,16 +1058,12 @@ function maskLanguageExamples(prose: string, streaming: boolean) {
       const analysis = writingTask.test(after) || /^(?:是否(?:正确|恰当|合适)|正确吗|是对的吗)/u.test(after)
         || ((description !== after || /[。！？!?.].$/u.test(example)) && /^(?:这样)?(?:对吗|对不对|有什么问题)/u.test(after))
         || /^(?:的|是什么|是哪种|属于什么)?(?:时态|句型|语法|句法|句子(?:成分|结构)|句式|表达|主语|谓语|宾语|定语|状语|补语)/u.test(after)
-        || /^表达(?:了)?(?:将来|现在|过去)/u.test(after);
+        || /^(?:表达(?:了)?(?:将来|现在|过去)|的?[\p{L}]{1,6}[语文](?:是什么|怎么说)|[中里]的?(?:主语|谓语|宾语))/u.test(after);
       const instruction = after.replace(/^(?:请(?:你|大家|同学们)?)?(?:帮我)?(?:把(?:这句话|这个句子))?/u, '');
       const transform = /^(?:分析|翻译|译成|译为|改写|改成|改为|转换|变成|为例)/u.test(instruction)
         || (/[把将]$/u.test(intro) && /^(?:译|作为|用作)/u.test(after));
       const language = /^(?:请?翻译|(?:怎么|如何)?用[\p{L}]{1,8}(?:说|表达)|[\p{L}]{1,6}[语文](?:怎么|如何)(?:说|表达)|表示|是什么意思|怎么翻译|(?:是|用了?)什么时态|是正确的)/u.test(after);
-      // Every quotation can be teaching material. Only hold a closed
-      // quote for a later instruction if it could contain a claim.
-      const partial = streaming && stop < 0 && context.length < 32
-        && (practiceObject.test(example) || planTarget.test(example) || booking.test(example)
-          || hasDate(example) || /取消|任务|失败|重发|补发|安排|给你|发给/u.test(example));
+      const partial = streaming && stop < 0 && context.length < 32;
       const grammar = /^(?:是|属于|使?用了?)(?:一?个|一?句)?(?:例句|示例|什么修辞|(?:一般|现在|过去|将来|完成|进行){1,3}时(?:态)?)/u.test(after);
       if (!transform && !language && !grammar && !analysis && !partial) return example;
     }
@@ -1146,8 +1159,9 @@ function lessonContext(sentence: string) {
 
 // A closing wrapper belongs to the original sentence but cannot change
 // whether its last clause introduces an exercise in the next sentence.
-function sentenceBody(sentence: string) {
-  return sentence.trimEnd().replace(/(?<=[。！？!?.])[”」’』】"）)*_~]+$/u, '');
+function sentenceBody(sentence: string, source = sentence) {
+  // Projected backticks look like spaces. Only trim actual whitespace.
+  return sentence.slice(0, source.trimEnd().length).replace(/(?<=[。！？!?.])[”」’』】"）)*_~]+$/u, '');
 }
 
 // Backticks can emphasize only part of a Chinese word or a quantity.
@@ -1160,7 +1174,8 @@ function maskPracticeCode(code: string, closed: boolean, before: string) {
     // A standalone example sentence is a literal, not part of an
     // external predicate. Keep counts and noun fragments visible.
     const lead = before.slice(-48).split(/[。！？!?；;\n]/u).at(-1)!;
-    const attached = hasDate(lead) || /(?:我|讲师|系统|[给为帮替]你)(?:会|将|再|要)?\s*$/u.test(lead);
+    const attached = /(?:我|讲师|系统|[给为帮替]你)(?:会|将|再|要)?\s*$/u.test(lead)
+      || (hasDate(lead) && !hasDate(fragment) && !/翻译|解释|示例|分析|朗读|照抄|例句|字符串/u.test(lead));
     if ((/^\d+$/u.test(fragment) || /\p{Script=Han}/u.test(fragment))
       && (attached || !claimsPracticeDelivery(fragment))) return words;
   }
@@ -1247,7 +1262,7 @@ function checkPracticeProse(message: string) {
       if (start === end) continue;
       const sentence = prose.slice(start, end);
       start = end;
-      const body = sentenceBody(sentence);
+      const body = sentenceBody(sentence, message.slice(offset, offset + sentence.length));
       const original = message.slice(offset, offset + body.length);
       output += checkPracticeSentence(body, original, prior, (clauseEnd, intro) => {
         const last = clauseEnd === body.length;
