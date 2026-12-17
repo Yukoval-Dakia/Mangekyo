@@ -1,6 +1,7 @@
 import { CODE_SPAN_SPLIT_PATTERN, INLINE_CITE_ID_PATTERN } from '@mangekyo/presentation-runtime/inline-citations';
-import { mapDollarMath, outsideCode } from '@mangekyo/presentation-runtime/mkx';
+import { outsideCode } from '@mangekyo/presentation-runtime/mkx';
 import { checkClassroomDiagrams } from './classroom-diagrams.ts';
+import { exerciseMaterials, maskPracticeMarkup } from './classroom-markup.ts';
 
 type Receipts = { draft: boolean; memory: boolean };
 
@@ -870,8 +871,6 @@ function practiceAssertion(masked: string, original: string): { start: number; c
 
 const noPractice = '这次课堂对话没有安排后续练习';
 function practiceCorrection(part: string): string {
-  const literal = /[：:][ \t]*(`+[^`\n]+`+[。！？.!?]?\s*)$/u.exec(part);
-  if (literal) part = part.slice(0, literal.index);
   const prefix = part.match(markdownPrefix)![0];
   const body = part.slice(prefix.length).trimEnd();
   const trailing = part.slice(prefix.length + body.length);
@@ -887,12 +886,13 @@ function practiceCorrection(part: string): string {
   const suffix = emphasisEnd(core, opening) + end;
   // When the quote has its own closing mark, the punctuation belongs
   // outside it in the next span. Do not invent a second stop inside.
-  return prefix + opening + noPractice + (punctuation || end ? suffix + punctuation : '。' + suffix) + trailing + (literal?.[1] ?? '');
+  return prefix + opening + noPractice + (punctuation || end ? suffix + punctuation : '。' + suffix) + trailing;
 }
 
 function checkPracticeSentence(sentence: string, original: string, prior: string, followedByStem: (end: number, intro: string) => boolean) {
   let corrected = false, output = '', offset = 0;
-  for (const masked of [...assertionSpans(sentence)].flatMap(practiceClauses)) {
+  const clauses = [...assertionSpans(sentence)].flatMap(practiceClauses);
+  for (const { masked, material } of exerciseMaterials(clauses, original)) {
     const part = original.slice(offset, offset + masked.length);
     offset += masked.length;
     const { start, claim, separator = '' } = practiceAssertion(masked, part);
@@ -919,6 +919,7 @@ function checkPracticeSentence(sentence: string, original: string, prior: string
         const stop = start && masked[start - 1] === '\u2060' ? '。' : separator;
         output += part.slice(0, start) + stop + practiceCorrection(maskPracticeMarkup(part.slice(start), false));
       }
+      if (material) output += '请看' + material;
       corrected = !part.endsWith('\n');
     } else {
       output += part;
@@ -1034,15 +1035,20 @@ function maskLanguageExamples(prose: string, streaming: boolean) {
     const intro = prose.slice(Math.max(0, index - 40), index).replace(/[*_~]/gu, '').trimEnd();
     // A short quoted status label is a literal. Keep an unquoted
     // cancellation or a statement about a booking subject to receipt checks.
-    const status = /^(?:已经?取消|取消成功)[。!]$/u.test(example.slice(1, -1));
-    const single = /^[^。！？!?.\n]+[。！？!?.]$/u.test(example.slice(1, -1));
+    const status = /^(?:已经?取消|取消成功)[。!?.]?$/u.test(practiceText(example));
+    const single = /^[^。！？!?.\n]+[。！？!?.]?$/u.test(example.slice(1, -1));
     if (status && !booking.test(intro.split(/[。！？!?\n]/u).at(-1)!)) return '\0'.repeat(example.length - 1) + '。';
     if (streaming && single && checkPracticeSentence(example, example, '', () => false) === example
       && !lessonContext(example.slice(1, -1))) return example;
     const label = /(?:句子|例句|例如|比如|这句话(?:的[\p{L}]{1,6}[语文])?|题目|题干|对话|选项|引号|翻译|用[\p{L}]{1,8}(?:表达|说))(?:[中里]的?)?(?:是|为)?[，,：: \t]*$/u.test(intro);
     const phrasing = /(?:^|[。！？!?\n])我会说[：:]$/u.test(intro)
       || /(?:弹窗|按钮|对话框|页面|界面)[上里中]?(?:(?:内容|文字|显示|提示|写着)(?:了|的?是)?[：:]?|[：:])$/u.test(intro);
-    if (!label && !phrasing && !quotedHeading.test(intro) && !analysisInstruction.test(intro) && !attributedSpeech(intro)) {
+    // Prefix attribution is conclusive at the closing quote. Surface
+    // either its inner stop or the following outer stop immediately.
+    // Only the lookahead-dependent mask below uses the full-width ；.
+    if (label || phrasing || quotedHeading.test(intro) || analysisInstruction.test(intro) || attributedSpeech(intro)) {
+      return '\0'.repeat(example.length - 1) + (/[。！？!?.].$/u.test(example) ? '。' : ';');
+    } else {
       // In “把…译成英文” and “…用英语怎么说” the instruction arrives
       // after the quoted punctuation. Wait for that context, not a guess.
       const end = index + example.length;
@@ -1073,68 +1079,6 @@ function maskLanguageExamples(prose: string, streaming: boolean) {
   // before the instruction that determined its classification.
   const joined = streaming ? quoted.replace(/(\0；[，,\s*_~]*)[。.]/gu, '$1\0') : quoted;
   return joined.replace(unquotedExample, example => '\0'.repeat(example.length));
-}
-
-// Keep link text visible to the claim check, but hide the destination at
-// its UTF-16 offsets. Word joiners disappear in practiceText and, unlike
-// inline code, require separate prose before starting a new assertion.
-function maskPracticeLinks(prose: string, streaming: boolean) {
-  const opaque = (length: number) => '\u2060'.repeat(length);
-  const link = /(?<!\\)\[([^[\]\r\n]*)(?:\]\(|\]?$)/gu;
-  let output = '', start = 0;
-  for (let match; (match = link.exec(prose));) {
-    const destination = match[0].endsWith('](');
-    if (!destination && !streaming) break;
-    let depth = 1, end = link.lastIndex;
-    while (depth && end < prose.length && !/[\r\n]/u.test(prose[end]!)) {
-      const char = prose[end++];
-      if (char === '\\' && end < prose.length) end++;
-      else if (char === '(') depth++;
-      else if (char === ')') depth--;
-    }
-    link.lastIndex = end;
-    if (depth && !(streaming && end === prose.length)) continue;
-    // A frame can finish inside the label, before "](" arrives.
-    const label = match[1]!.replace(/[。！？!?.，,；;、*_~]/gu, opaque(1));
-    output += prose.slice(start, match.index) + opaque(1) + label + opaque(end - match.index - label.length - 1);
-    start = end;
-  }
-  // Bare hosts, paths and query strings can contain sentence and clause
-  // separators. Leave trailing prose punctuation outside the address.
-  const address = /(?:https?:\/\/|(?:[a-z0-9-]{1,63}\.)+[a-z0-9-])[a-z0-9._~:/?#@!$&+,;=%-]*/giu;
-  return (output + prose.slice(start)).replace(address, (url: string, index: number) => {
-    // A sentence followed immediately by the next option (tomorrow.B.)
-    // is not a host. Keep both stops visible to the list parser.
-    if (/^(?:e\.g|i\.e)\.?$/iu.test(url) || /^[a-z0-9-]+\.[a-z0-9]\.$/iu.test(url)) return url;
-    let end = url.length;
-    if (!streaming || index + end < prose.length) {
-      while (end && /[.!?,;]/u.test(url[end - 1]!)) end--;
-    }
-    return opaque(end) + url.slice(end);
-  });
-}
-
-// Keep equation punctuation out of both sentence and clause boundaries.
-// Word joiners preserve UTF-16 offsets without separating a verb and noun.
-function maskPracticeMarkup(prose: string, streaming: boolean, onFormula?: (at: number, length: number) => void) {
-  const linked = maskPracticeLinks(prose, streaming);
-  if (!/[$\\]/u.test(linked)) return linked;
-  // Keep prose in TeX text commands visible to the receipt check.
-  const mask = (span: string, at: number) => {
-    if (onFormula && /[^$\s\\[\]()]/u.test(span)) onFormula(at, span.length);
-    return span.replace(/[^\p{Script=Han}]+/gu, part => '\u2060'.repeat(part.length));
-  };
-  // A frame ending in "$5!" can still continue as "$5!+n$". Defer the
-  // price rule's end-of-input decision until the next frame or final text.
-  // The shared price heuristic also accepts "$5!$" as a price. Its
-  // factorial is not a full stop, even when rendered as plain text.
-  const numeric = linked.replace(/(?<![\\$])\$\d+(?:\.\d+)?!\$(?!\d)/gu, mask);
-  const source = streaming ? numeric + '\u2060' : numeric;
-  const dollars = mapDollarMath(source, part => part, mask, streaming).join('').slice(0, linked.length);
-  return dollars.replace(/(?<!\\)\\(?:\([^\n]*?(?:\\\)|(?=\n|$))|\[[\s\S]*?(?:\\\]|$))/gu, (span, at: number) => {
-    const closed = span.endsWith(span[1] === '(' ? '\\)' : '\\]');
-    return closed || (streaming && at + span.length === dollars.length) ? mask(span, at) : span;
-  });
 }
 
 // Indented prose can open a quotation that spans unindented lines. Both

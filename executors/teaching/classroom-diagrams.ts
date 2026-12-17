@@ -25,6 +25,10 @@ function diagramClaim(nodes: MkxNode[], hasClaim: HasClaim) {
       }
       if (node.kind === 'expr' || node.tag === 'SymbolRole') continue;
       const { attrs, tag } = node;
+      // Ignore only a statically hidden subtree. A learner can reveal
+      // data-dependent branches, so their text still needs checking.
+      const visible = typeof attrs.visible === 'object' ? attrs.visible.expr : attrs.visible;
+      if (typeof visible === 'string' && /^(?:false|[+-]?(?:0+\.?0*|\.0+))$/u.test(visible.trim())) continue;
       if (!compare && (tag === 'Sym' || tag === 'SymVal')) {
         const label = node.children.map(child => child.kind === 'text' ? child.text : '').join('');
         run += tag === 'SymVal' && typeof attrs.fallback === 'string' && attrs.fallback ? attrs.fallback : label;
