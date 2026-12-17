@@ -2,7 +2,7 @@ import { readWorkbookAppealGrades } from '@mangekyo/module-learner/views/workboo
 import {
   createCommandReadContext, factId, isFactUnavailable, listFactsStatus, listLiveFactRows, listTombstonedIds,
   parseManifest, readAvailable, readLearnerClock, stableId,
-  type FactId, type FactSnapshot, type ReadContext, type ReadTransaction, type Revision,
+  type FactId, type ReadContext, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel';
 import { applyOpenCritiqueRecheck, openCritiqueValue, type OpenCritique } from './assessment-values.ts';
 import type { ActivityEvidenceReadScope } from './evidence-read.ts';
@@ -12,11 +12,11 @@ import { openSealedPractice, practiceCustodyId, readPracticeCustody } from './se
 import { practiceCustodyType } from './practice-custody-values.ts';
 import {
   allowsPurpose, asReadTx, asRecords, catchUnavailable, compareAscii, compareCreatedId, compareTicksDesc,
-  openAttachmentReader, openFactOrNull, optionalRecord, recordAt, sameJsonValue,
+  openFactOrNull, optionalRecord, recordAt, sameJsonValue,
 } from './validation.ts';
 import { legacyRubricInput, rubricAssessmentIdentity } from './workbook-assessment-values.ts';
 import {
-  parseWorkbookAttachmentSource, projectWorkbookAttemptAttachments, readWorkbookQuestionAttachments,
+  parseWorkbookAttachmentSource, projectWorkbookAttemptAttachments,
 } from './workbook-attachments.ts';
 import { readFrozenWorkbookBank } from './workbook-bank.ts';
 import { historicalWorkbookMount, memoWorkbookFacts, withWorkbookWorkspaceBasis } from './workbook-context-read.ts';
@@ -34,6 +34,7 @@ import {
   type workbookCritiqueDefinition,
   type WorkbookAttempt, type WorkbookPaper, type WorkbookQuestionView, type WorkbookSourceView,
 } from './workbook-values.ts';
+import { workbookRubricBasis } from './workbook-rubric-basis.ts';
 import { currentWorkbookScore, workbookAttemptView } from './workbook.ts';
 import { readWorkbookAttempts } from './workbook-views.ts';
 
@@ -95,6 +96,7 @@ export async function hasWorkbookOnceAttachmentReuse(
 
 export async function readWorkbookPaperSnapshot(
   tx: ReadTransaction, id: FactId, assertUnburnedFact: (ids: readonly string[]) => Promise<void>,
+  mode?: 'history',
 ): Promise<WorkbookPaperSnapshot | null> {
   const type = await factTypeOf(tx, id);
   if (type === null) {
@@ -106,7 +108,7 @@ export async function readWorkbookPaperSnapshot(
   const read = storageRead(tx);
   const fact = await read.fact(id, { mode: 'following' });
   const paper = workbookPaper(fact.value);
-  await readFrozenWorkbookBank(read, paper);
+  await readFrozenWorkbookBank(read, paper, undefined, mode === 'history' ? tx : undefined);
   return { paper, revision: fact.ref.rev, epoch: fact.accessEpoch, teaching: allowsPurpose(fact.purpose, 'teaching') };
 }
 
@@ -153,7 +155,9 @@ export async function loadWorkbookDetail<
   const sources = withWorkbookWorkspaceBasis(read);
   const attempts = [];
   for (const { id, rev, attempt, fact, appeals } of submissions) {
-    const bank = await catchUnavailable(() => readFrozenWorkbookBank(read, attempt.paper).then(() => true), isWorkbookUnavailable);
+    const bank = await catchUnavailable(
+      () => readFrozenWorkbookBank(read, attempt.paper, undefined, tx).then(() => true), isWorkbookUnavailable,
+    );
     if (!bank) continue;
     const mount = await historicalWorkbookMount(tx, paperId, fact, read, isWorkbookUnavailable);
     if (!mount && attempt.paperRev !== undefined) continue;
@@ -200,7 +204,7 @@ export async function readWorkbookCorrectionHistory(
   formalResult: (paper: WorkbookPaper, ref: FactRevisionRef) => Promise<StepAssessment | undefined>,
 ) {
   const read = storageRead(tx);
-  const { fact, attempt, question, index } = await openWorkbookCorrectionTarget(read, data);
+  const { fact, attempt, question, index } = await openWorkbookCorrectionTarget(read, data, tx);
   if (!await historicalWorkbookMount(tx, data.paperId, fact, read, isWorkbookUnavailable)) return null;
   const [formal, grades, appeals] = await Promise.all([
     formalResult(attempt.paper, fact.ref),
@@ -236,25 +240,11 @@ export async function selectWorkbookRubricAssessment(
   if (input.state !== 'ready') return input;
   const { question, answer } = input;
   const assessmentId = factId(stableId(...rubricAssessmentIdentity(attemptId, question)));
-  const reads = storageRead(tx);
-  const inputFor = (id: FactId, rev: Revision, accessEpoch: string) => ({ kind: 'fact' as const, id, rev, accessEpoch, mode: 'following' as const });
-  const manifestInputs = [];
-  for (const source of [paperId, attemptId]) {
-    const rec = await reads.fact(source, { mode: 'following' });
-    manifestInputs.push(inputFor(source, rec.ref.rev, rec.accessEpoch));
-  }
-  if (question.sharedMaterials?.length) {
-    const tracked = new Map<FactId, FactSnapshot>();
-    const ok = await catchUnavailable(
-      () => readFrozenWorkbookBank(reads, attempt.paper, (fact, mode) => { if (mode === 'following') tracked.set(fact.ref.id, fact); }).then(() => true),
-      isWorkbookUnavailable,
-    );
-    if (!ok) return { state: 'source-unavailable' as const };
-    for (const fact of tracked.values()) manifestInputs.push(inputFor(fact.ref.id, fact.ref.rev, fact.accessEpoch));
-  }
-  const attached = await readWorkbookQuestionAttachments(openAttachmentReader(reads, isFactUnavailable), attempt, question.id);
-  for (const { basis } of attached) manifestInputs.push(inputFor(basis.id, basis.rev, basis.epoch));
-  const manifest = parseManifest({ version: 1, learner: tx.learner, purpose: storagePurpose, gatherTick: await readLearnerClock(tx), inputs: manifestInputs });
+  const basis = await workbookRubricBasis(storageRead(tx), paperId, attemptId, questionId);
+  if (!basis) return { state: 'source-unavailable' as const };
+  const manifest = parseManifest({
+    version: 1, learner: tx.learner, purpose: storagePurpose, gatherTick: await readLearnerClock(tx), inputs: basis.inputs,
+  });
   return {
     state: 'ready' as const, question, answer, assessmentId, manifest,
     independent: independentlyAuthoredPaper(paper) && independentlyAuthoredPaper(attempt.paper),

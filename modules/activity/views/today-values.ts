@@ -155,7 +155,7 @@ export async function collectPendingCorrectionSources(
       for (const row of latest.values()) sourceIds.add(row.id);
       const completed = new Set([...latest.values()].filter(correctionCompleted).map(row => row.itemId));
       const verify = new Set([...photos, ...completed]);
-      const openBank = () => readFrozenWorkbookBank(read, attempt.paper).then(() => true);
+      const openBank = () => readFrozenWorkbookBank(read, attempt.paper, undefined, tx).then(() => true);
       if (verify.size && await catchUnavailable(openBank, isWorkbookUnavailable)) {
         for (const id of await readableCorrectionItems(sources, attempt, verify)) {
           if (completed.has(id)) corrected.add(id);

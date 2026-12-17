@@ -5,7 +5,7 @@ import {
   type FactId, type FactSnapshot, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { openMountedWorkbookItems, readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
-import { allAssessments, readTeachingAttemptAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
+import { planningAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { materialType, storagePurpose, textMaterial } from '@mangekyo/module-activity/views/library-values';
 import { allowsPurpose, tryOr } from '@mangekyo/module-activity/views/validation';
 import {
@@ -427,7 +427,7 @@ export function openPlanningDay(
       nextVocabRehearsal(tx, vocabulary, day),
       readVocabSchedules(tx, restSettings.now).then(({ schedules }) =>
         readVocabPracticeWords(tx, study, storageRead, study.answer, day, schedules)),
-      allAssessments(tx),
+      planningAssessments(tx, held),
       visibleIntakeRepractice(pendingFacts, read),
     ]);
     if (!offline) {
@@ -452,7 +452,7 @@ export function openPlanningDay(
         const paper = paperById.get(attempt.paperId);
         if (!paper || held.has(attempt.paperId) || !(await canTeachFact(paper))) continue;
         const questions = attempt.paper.questions;
-        const attemptAssessments = assessments.get(fact.ref.id) ?? [];
+        const attemptAssessments = assessments.teaching.get(fact.ref.id) ?? [];
         const appeals = await readWorkbookAppealGrades(appealRead, attempt.paperId, fact.ref, questions).catch(() => undefined);
         if (appeals) appealsByAttempt.set(fact, appeals);
         const birth = await readActivitySubmissionBirth(tx, fact.ref, workbookAttemptType).catch(() => undefined);
@@ -471,8 +471,6 @@ export function openPlanningDay(
           && workbookPaper(paper.value).materialId === materialId && appeals
           && await readable(() => readFrozenWorkbookRecord(teaching, fact).then(() => true)).catch(e =>
             e instanceof WorkbookSourceMismatch ? false : Promise.reject(e));
-        const grades = returnedPaper && attemptAssessments.length
-          ? await readTeachingAttemptAssessments(tx, fact, { purpose: 'teaching', recipientEligible: true }) : [];
         const pacingByItem = new Map(attempt.pacing?.items.map(item => [item.questionId, item.effectiveDurationMs]) ?? []);
         const multi = questions.length > 1;
         const totalMinutes = attempt.effectiveDurationMs !== undefined && attempt.effectiveDurationMs > 0
@@ -505,9 +503,7 @@ export function openPlanningDay(
             const linked = new Set(question.conceptIds.map(id => examSubjects.get(id)));
             const [scopeId] = linked;
             const appeal = appeals.get(question.id);
-            const verified = appeal
-              ? await readWorkbookAppealGrade(teaching, attempt.paperId, fact.ref, question.id)
-              : fbResult !== 'pending' || grades.some(g => g.questionId === question.id && g.verdict === outcome);
+            const verified = !appeal || await readWorkbookAppealGrade(teaching, attempt.paperId, fact.ref, question.id);
             if (linked.size === 1 && scopeId && verified) examLosses.set(errorKey, { materialId, scopeId });
           }
           const helpItem = outcome === 'correct'
@@ -582,7 +578,7 @@ export function openPlanningDay(
     const contextHits = [texts, stems, titles].map(text => text.slice(0, 2000));
     const vocabRehearsal = projectVocabDeckPractice({ words, contextHits, day }) ?? (vocab && projectVocabRehearsal(vocab));
     const corrections = await collectPendingCorrectionSources(
-      tx, pendingFacts, assessments, storageRead, directHolds, flowSnap.suppressedErrorKeys, flowSnap.suppressedConceptIds,
+      tx, pendingFacts, assessments.personal, storageRead, directHolds, flowSnap.suppressedErrorKeys, flowSnap.suppressedConceptIds,
       appealsByAttempt,
     );
     if (offline) for (const row of corrections) {

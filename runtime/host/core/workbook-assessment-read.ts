@@ -253,9 +253,7 @@ export async function readWorkbookAssessment(
 const rubricPropagation = k.createPropagationHooks([]);
 
 export async function carryRubricAssessments(tx: k.DbTransaction, tick: k.Tick, changes: readonly k.FactChange[]) {
-  const ids = changes
-    .filter(c => c.kind === 'set_purpose' && (c.factType === workbookAttemptType || c.factType === workbookPaperType))
-    .map(c => c.ref.id);
+  const ids = changes.filter(c => c.kind === 'set_purpose').map(c => c.ref.id);
   if (!ids.length) return;
   for (const row of await querySlotDerivations(tx, { mode: 'archived', slotType: workbookRubricAssessmentType, ids })) {
     const basis = await unchangedAssessmentBasis(tx, row);

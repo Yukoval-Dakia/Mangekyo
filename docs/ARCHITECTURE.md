@@ -357,7 +357,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 作答判定 | `modules/activity/views/{question-assessment,assessment-diagnostics}.ts` | 按冻结标准离散直判或 Fast-Pass 升格，检查作答预算 | |
 | 步骤核验 | `modules/activity/views/{workbook-step-checks,process-trace-asset}.ts` | 过程轨迹与投影错因 | |
 | 考期节奏 | `modules/learner/views/exam-pacing-reminder.ts`、`runtime/host/knowledge/process-trace.ts` | 提醒与过程轨迹读取 | |
-| 历史核验 | `modules/activity/views/{evidence-read,workbook-operations,workbook-correction,workbook-attachments,workbook-views,today-values}.ts` | 同一快照共用展示和接触历史，每题独立核验截止时刻、许可和订正依据。纯照片作答按原卷、题位和版本重验本人可读的附件。错题回看按作答和题位展示本人改答，与原卷和今天共用订正完成规则 | 订正不改变原始失分或独立作答证据 |
+| 历史核验 | `modules/content/views/asset-contract.ts`、`modules/activity/views/{evidence-read,learning-attempt-read,workbook-operations,workbook-bank,workbook-rubric-basis,workbook-correction,workbook-attachments,workbook-views,today-values}.ts` | 同一快照共用展示和接触历史，每题独立核验截止时刻、许可和订正依据。主观题按冻结题位重建原卷、作答、共享来源与附件清单。本人回看所有非题库题时，沿共享材料的固定版本和跟随引用递归核验每版仅变更用途、授权代次连续且仍可读，保留原卷、作答和原判，送评仍用原冻结见证。今天的本人订正使用存储视图，教学轨迹和考后分析只取逐项复验可教学的有效评定。纯照片作答按原卷、题位和版本重验本人可读的附件。错题回看按作答和题位展示本人改答，与原卷和今天共用订正完成规则 | 订正不改变原始失分或独立作答证据 |
 | 评阅契约 | `modules/content/views/assessment.ts` | 发布与结果共用的严格字段、修订引用及 JSON 校验 | |
 | 结果封套 | `modules/activity/views/assessment-values.ts` | 消费评阅结果 | 禁止重复判分 |
 | 代码判分 | `modules/activity/views/{code-sandbox-assessment,workbook-assessment-values}.ts` | `code-test-suite` 与 `traceFrames[]` | |
@@ -365,7 +365,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 考前减负 | `surfaces/web/src/today-v2/{ExamTaperCard,ExamTaperToday,WorryDumpPad}.tsx` | 考前 72h 与 D06 瞬时杂念卸载笺 | 禁止倒计时、排名或分数焦虑 |
 | 今天排程 | `modules/plan/derivers/today/schedule.ts` | 今天排程及明早预演 | 禁止在 ExamTaperCard 重造独立口袋卡或私有播放器 |
 | 待订正推荐 | `runtime/host/knowledge/organizer-planning.ts`、`modules/plan/views/pending-corrections.ts`、`surfaces/web/src/today-v2/today-types.ts` | 逐题取最新作答，按本人可读的概念及学科来源排除拒绝项，再汇总计数、耗时与证据。今天和考前入口按同一作答与题号定位 | 拒绝仅约束推荐，不改订正状态、原卷权限或掌握证据 |
-| 评估回执 | `runtime/host/core/workbook-assessment-read.ts` | 评估回执与沿用 | |
+| 评估回执 | `runtime/host/core/{command-hooks,workbook-assessment-read}.ts` | 卷面、作答或共享来源变更用途时，按原评定输入定位候选。共用命令钩子在失效传播后、同一事务内复核完整依据，只有全部满足教学用途才续用原判 | |
 | 代码评估 | `runtime/host/classroom-workbook/workbook-code-sandbox.ts` | 调用沙箱并交回评估投影 | |
 | 逐题批改 | `runtime/host/classroom-workbook/{workbook,rubric-recovery}.ts`、`kernel/src/work/work-queries.ts`、`surfaces/web/src/workbook-v2/rubric-grading.ts` | `listSessionEffectSteps` 核对逐题回执、依据及擦除记录，`recordLocalRead` 固定请求代次。仅本人确认后对明确拒单换代 | 禁止自动换代、混入成功步骤或按异常文案重发 |
 | 正式评阅 | `runtime/host/classroom-workbook/{workbook-assessment,workbook-assessment-agent}.ts` | 原位批注及单句修改复核 | |

@@ -132,7 +132,9 @@ export async function openWorkbookCorrectionSource(
   }
 }
 
-export async function openWorkbookCorrectionTarget(read: ReadContext, target: ReturnType<typeof workbookCorrectionTarget>) {
+export async function openWorkbookCorrectionTarget(
+  read: ReadContext, target: ReturnType<typeof workbookCorrectionTarget>, historyTx?: ReadTransaction,
+) {
   const fact = await read.fact(target.attempt.id, { mode: 'following' });
   if (fact.type !== workbookAttemptType || fact.ref.rev !== target.attempt.rev) {
     throw new WorkbookSourceMismatch('作答已变化，请重新打开原作答。');
@@ -144,6 +146,6 @@ export async function openWorkbookCorrectionTarget(read: ReadContext, target: Re
     throw new WorkbookSourceMismatch('在这份作答中找不到已提交的题位。');
   }
   await openAnsweredItem(withWorkbookWorkspaceBasis(read), attempt, question);
-  await readFrozenWorkbookBank(read, attempt.paper);
+  await readFrozenWorkbookBank(read, attempt.paper, undefined, historyTx);
   return { fact, attempt, question, index };
 }
