@@ -17,7 +17,7 @@ import {
   workbookDiagnosisView,
   type WorkbookDiagnosisContext,
 } from '@mangekyo/module-activity/views/workbook-views';
-import { intakeTextOf } from '@mangekyo/module-activity/views/workspace';
+import { intakeTextOf, openedSubmission } from '@mangekyo/module-activity/views/workspace';
 import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
 import { diagnosisCrystals, readMisconceptions } from '../knowledge/misconceptions.ts';
 import {
@@ -27,7 +27,7 @@ import {
 } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import {
   filterValidDiagnosisSignals,
-  projectDiagnosisConceptHistory,
+  independentObservation, projectDiagnosisConceptHistory,
   projectDiagnosisMastery,
   projectDiagnosisRetention,
 } from '@mangekyo/module-learner/views/diagnosis-slice';
@@ -89,6 +89,7 @@ export async function resolveDiagnosisConcepts(
 async function readDiagnosisContext(
   tx: k.ReadTransaction,
   attempt: wb.WorkbookAttempt,
+  submitted: k.FactRef,
   access: StudioDiagnosisAccess,
 ): Promise<WorkbookDiagnosisContext> {
   const use = access.purpose ?? purpose;
@@ -105,11 +106,18 @@ async function readDiagnosisContext(
     const { concepts, conceptIds, links } = await resolveDiagnosisConcepts(tx, use, reader, graph, attempt.paper.questions);
     if (!conceptIds.length) return unknown;
     const evidence = await readConceptAttemptEvidence(tx, reader, links, k.isFactUnavailable, { purpose: use });
+    if (evidence.windowTruncated) return unknown;
     const attempts: ConceptEvidenceRow[] = [];
     for (const row of evidence.attempts) {
       if (concepts.has(row.conceptId) && await verifyEvidence([row.submission, ...row.basisRefs])) attempts.push(row);
     }
     const conceptHistory = projectDiagnosisConceptHistory(conceptIds, concepts, attempts);
+    const independentItems = new Set<string>();
+    for (const row of attempts) {
+      if (row.submission.id === submitted.id && row.submission.rev === submitted.rev &&
+          row.itemId && !evidence.incompleteConceptIds.has(row.conceptId) && independentObservation(row))
+        independentItems.add(row.itemId);
+    }
     const retentionRows = await readAuthorizedRetention(tx, { callerPurpose: use, maySend: access.maySend }, async fact => {
       if (!access.maySend(fact)) return false;
       access.track(fact, 'following');
@@ -137,7 +145,7 @@ async function readDiagnosisContext(
           : { ...identity, status: 'unknown' as const, retrievability: null, independentCount: 0 },
       );
     }
-    return { imageCrop: image, conceptHistory, mastery: projectDiagnosisMastery(conceptIds, masteryConcepts), retention };
+    return { imageCrop: image, conceptHistory, independentItems, mastery: projectDiagnosisMastery(conceptIds, masteryConcepts), retention };
   } catch (error) {
     if (!k.isFactUnavailable(error)) throw error;
     return unknown;
@@ -173,7 +181,12 @@ import { openWorkbookDiagnosisSource } from '../knowledge/workbook-diagnosis-sou
 export async function readWorkbookDiagnosis(tx: k.ReadTransaction, reference: string | SourceRefV1, access: StudioDiagnosisAccess) {
   const opened = await openWorkbookDiagnosisSource(tx, reference, access);
   if (!opened) return;
-  const { source, submission, attempt, birth, paper, sourceAccess } = opened;
+  const { source, submission, basis } = opened;
+  if (!basis) return {
+    id: source.id, rev: source.rev, title: source.title, sourceRef: source.sourceRef,
+    ...openedSubmission(submission, false),
+  };
+  const { attempt, birth, paper, sourceAccess } = basis;
   return ifAvailable(async () => {
     const targets = attempt.paper.questions.map(({ id }) => ({
       activityId: paper.id,
@@ -205,7 +218,7 @@ export async function readWorkbookDiagnosis(tx: k.ReadTransaction, reference: st
       reviewed?.assessments ?? [],
       formalDiagnosisSummary(formal, attempt.paper, reviewed?.appeals),
       workbookAttemptView(submission.ref.id, attempt, [], formal?.result, reviewed?.appeals).feedback,
-      await readDiagnosisContext(tx, attempt, sourceAccess),
+      await readDiagnosisContext(tx, attempt, submission.ref, sourceAccess),
     );
     return (
       diagnosis && {

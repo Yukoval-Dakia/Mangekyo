@@ -21,6 +21,7 @@ import {
   FLOW_FACT_TYPES,
   heldAttemptConceptIds,
   indexRecordFlowSnapshot,
+  withAttemptMastery,
   type FlowGraphSnapshot,
   type RawFlowDerivation,
   type RawFlowFact,
@@ -63,7 +64,7 @@ async function checkExternalFact(
 export type RecordFlowOptions = {
   learningAsOfMs?: number;
   includePosttestEvidence?: boolean;
-  workbookEvidence?: boolean | Awaited<ReturnType<typeof readConceptAttemptEvidence>>;
+  workbookEvidence?: boolean | 'mastery' | Awaited<ReturnType<typeof readConceptAttemptEvidence>>;
   purpose?: string;
   maySend?: ExternalSourceRecipient;
   excludedIds?: ReadonlySet<string>;
@@ -86,9 +87,15 @@ async function authorizedDerivations(
       if ((await revalidate(tx, manifest, use)).kind !== 'valid') continue;
       if (use !== manifest.purpose && (await revalidate(tx, manifest)).kind !== 'valid') continue;
       const inputs = await manifestFactInputs(tx, manifest.inputs);
-      if (inputs.some(input => !snapshots.has(input.id))) continue;
+      if (inputs.some(input => {
+        const fact = snapshots.get(input.id);
+        return !fact || fact.ref.rev !== input.rev || fact.accessEpoch !== input.accessEpoch;
+      })) continue;
       const { id, slotType, slotKey, value, effectiveTick } = row;
-      derivations.push({ id, slotType, slotKey, value, manifest: row.manifest, ...(effectiveTick !== null ? { effectiveTick } : {}) });
+      derivations.push({
+        id, slotType, slotKey, value, manifest: row.manifest, inputFacts: inputs,
+        ...(effectiveTick !== null ? { effectiveTick } : {}),
+      });
     } catch {
       continue;
     }
@@ -272,8 +279,10 @@ async function loadRecordFlow(
   };
   const eligible = (type: string) => type === workbookAttemptType || (options.includePosttestEvidence && type === posttestSubmissionType);
   if (!options.workbookEvidence || !allowed.some(fact => eligible(fact.type))) return { snap, snapshots };
-  const { attempts, incompleteConceptIds, unassistedRetries } = options.workbookEvidence === true
-    ? await readConceptAttemptEvidence(tx, basis, conceptLinksFromSnap(snap), isFactUnavailable)
+  const { attempts, incompleteConceptIds, unassistedRetries, windowTruncated } = typeof options.workbookEvidence !== 'object'
+    ? await readConceptAttemptEvidence(tx, basis, conceptLinksFromSnap(snap), isFactUnavailable, {
+        purpose: use, ...(excludedIds && { held: excludedIds }),
+      })
     : options.workbookEvidence;
   for (const { submission, itemId, conceptId, helpLevel } of attempts) {
     if (!eligible(submission.type) || !itemId || incompleteConceptIds.has(conceptId)) continue;
@@ -282,7 +291,10 @@ async function loadRecordFlow(
     group.concepts.add(conceptId);
     workbookEvidence.set(key, group);
   }
-  return { snap: { ...snap, ...(unassistedRetries && { unassistedRetries }) }, snapshots };
+  const observed = options.workbookEvidence === 'mastery' && options.learningAsOfMs !== undefined && !windowTruncated
+    ? withAttemptMastery(snap, attempts, incompleteConceptIds, new Date(options.learningAsOfMs).toISOString())
+    : snap;
+  return { snap: { ...observed, ...(unassistedRetries && { unassistedRetries }) }, snapshots };
 }
 
 export const loadAuthorizedRecordFlowSnapshot = (tx: ReadTransaction, options: RecordFlowOptions = {}) =>

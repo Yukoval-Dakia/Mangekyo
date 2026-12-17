@@ -28,6 +28,11 @@ import { readAuthorizedKnowledgeGraph } from '@mangekyo/module-content/views/kno
 import { readTodayRecoveryRhythm } from '../../knowledge/recovery-rhythm.ts';
 import { createKnowledgeGraphAccess } from '../../knowledge/source-read.ts';
 import { resolveDiagnosisConcepts } from '../workbook-diagnosis.ts';
+import { buildAuthoringBasis } from '@mangekyo/module-learner/views/authoring-basis';
+import { extractMaintenanceInputFromFlow } from '@mangekyo/module-plan/views/maintenance-policy';
+import { readMaintenanceGraph } from '../../research/research-maintenance.ts';
+import { collectCalibration } from '../../companion/metacognitive-evidence.ts';
+import { readWorkbookDiagnosis } from '../workbook-diagnosis.ts';
 import { openWorkbook } from '../workbook.ts';
 
 const id = (key: string) => factId(stableId('man337', key));
@@ -908,6 +913,95 @@ studioPgTest('MAN-388 同一概念从未测到独立错答，日常与考前的�
   await compare(true, true);
   await saveExam(7, [topic], 'later', 1);
   await compare(true, false);
+});
+
+studioPgTest('MAN-516 交卷、批改和重答分开，少了试卷权限只读本人提交', async db => {
+  const { host, workbook, submit, now } = await fixture(db);
+  const first = id('first'), retry = id('retry');
+  const open = (target: string, deny?: string) => host.snapshot(async tx => {
+    const witnesses = new Set<string>();
+    const data = await readWorkbookDiagnosis(tx, target, {
+      maySend: fact => fact.ref.id !== deny, track: fact => { witnesses.add(fact.ref.id); },
+    });
+    return { data, witnesses };
+  });
+  await displayPaperItems(workbook, paperId, 1, ['q1']);
+  await submit('first');
+  expect((await open(first)).data).toBeUndefined();
+  await workbook.setTeaching(paperId, first, { paperRev: 1, attemptRev: 1, enabled: true });
+  const original = {
+    id: first, lens: 'diagnose', submittedAt: now,
+    questions: [{ id: 'q1', answerRole: 'learner_submission', answer: '1', independence: 'independent',
+      assessment: { verdict: 'incorrect', source: 'submission_feedback' } }],
+  };
+  expect((await open(first)).data).toMatchObject(original);
+  await submit('retry', paperId, '2', new Date(Date.parse(now) + 1000).toISOString());
+  await workbook.setTeaching(paperId, retry, { paperRev: 2, attemptRev: 1, enabled: true });
+  expect((await open(retry)).data).toMatchObject({
+    id: retry, questions: [{ answer: '2', answerRole: 'learner_submission', independence: 'unknown', assessment: { verdict: 'correct' } }],
+  });
+  expect((await open(first)).data).toMatchObject(original);
+  const { data, witnesses } = await open(first, paperId);
+  expect(witnesses).toEqual(new Set([first]));
+  expect(data).toMatchObject({ scope: 'submission_only', answerRole: 'learner_submission',
+    assessment: 'unavailable', referenceAnswer: 'unavailable', independence: 'unknown' });
+  expect(data).not.toHaveProperty('questions');
+  expect(data && 'content' in data && JSON.parse(data.content)).toEqual({ q1: '1' });
+  expect((await open(first, first)).data).toBeUndefined();
+});
+
+studioPgTest('MAN-512 无认知槽时，巡检只按当前获准的独立证据选题', async db => {
+  const { host, workbook, send, submit, evidence } = await fixture(db);
+  const attempt = id('first');
+  const inspect = (manual: boolean, deny?: string) => host.snapshot(async tx => {
+    const nowMs = Date.now();
+    const { snap } = await readMaintenanceGraph(tx, nowMs, manual, f => f.ref.id !== deny);
+    const input = extractMaintenanceInputFromFlow(snap, { nowMs, currentDate: '2026-04-04' });
+    const authored = buildAuthoringBasis({ snap, conceptId, mode: 'concept_gap', heldFactIds: new Set() });
+    const candidate = input.concepts.find(c => c.id === conceptId);
+    expect(authored.mastery.level).toBe(candidate?.masteryLevel);
+    expect(authored.mastery.independentCount).toBe(candidate?.independentCount);
+    expect(authored.witnessFactIds.includes(attempt)).toBe(candidate?.beliefState === 'observed');
+    return { ...candidate, basis: snap.masteryBasisByConcept?.get(conceptId) ?? [] };
+  });
+  const unknown = { masteryLevel: 'unknown', beliefState: 'unknown', attemptCount: 0, basis: [] };
+  const observed = { masteryLevel: 'fragile', beliefState: 'observed', independentCount: 1, attemptCount: 1,
+    basis: expect.arrayContaining([attempt]) };
+  const outcome = (deny?: string, localHour = 12) => host.snapshot(async tx => (await collectCalibration(tx, {
+    guard: { localHour }, focusId: attempt, maySend: fact => fact.ref.id !== deny,
+  }))?.recentOutcome);
+  await displayPaperItems(workbook, paperId, 1, ['q1']);
+  await submit('first');
+  expect((await evidence()).attempts).toMatchObject([{ itemId: 'q1', exposure: 'independent', outcome: 'incorrect' }]);
+  expect(await inspect(true)).toMatchObject(unknown);
+  expect(await outcome()).toBeUndefined();
+  await workbook.setTeaching(paperId, attempt, { paperRev: 1, attemptRev: 1, enabled: true });
+  expect(await outcome()).toBe('incorrect');
+  expect(await outcome(conceptId)).toBeUndefined();
+  expect(await outcome(paperId)).toBeUndefined();
+  expect(await outcome(undefined, 23)).toBeUndefined();
+  expect(await inspect(true)).toMatchObject(observed);
+  expect(await inspect(false)).toMatchObject(unknown);
+  expect(await inspect(true, attempt)).toMatchObject(unknown);
+  await send('activity.setWorkbookResearchUse', 'allow', { paperId, attemptId: attempt, revision: 2, allowed: true });
+  expect(await inspect(false)).toMatchObject(observed);
+  expect(await inspect(false, paperId)).toMatchObject({ beliefState: 'unknown' });
+  const [companion] = await loadStudioTestModules('companion');
+  const claims = studioTestCommands(db, [companion], id, 'storage');
+  const hold = (held: boolean) => claims.send('companion.setMemoryHold', 'pause-' + held, { target: attempt, held });
+  await hold(true);
+  expect(await inspect(false)).toMatchObject(unknown);
+  expect(await inspect(true)).toMatchObject(unknown);
+  await hold(false);
+  expect(await inspect(false)).toMatchObject(observed);
+  await send('activity.setWorkbookResearchUse', 'withdraw', { paperId, attemptId: attempt, revision: 3, allowed: false });
+  expect(await inspect(false)).toMatchObject(unknown);
+  expect(await inspect(true)).toMatchObject(observed);
+  await eraseOriginal(db, host.scope, {
+    actor: 'learner', confirmed: true, requestId: commandId(id('erase-attempt')), root: attempt, expectedRev: 4,
+  }, async () => ({ ids: [attempt], commandTypes: ['activity.submitWorkbookAttempt'], hasObject: false }), async () => {});
+  expect(await inspect(true)).toMatchObject(unknown);
+  expect(await inspect(false)).toMatchObject(unknown);
 });
 
 studioPgTest('MAN-337 同伴授权开关和研究用途变更保留首次独立错答、概念脉络及考前留神盘', async db => {

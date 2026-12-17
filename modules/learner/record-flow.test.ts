@@ -4,6 +4,28 @@ import {
 } from './views/record-flow.ts';
 import { flowEdge, flowFact } from './test/evidence.ts';
 
+it('MAN-203 旧认知结果按清单中的作答版本核验，重复来源不增加证据数', () => {
+  const project = (rev: number, n_indep: number) => indexRecordFlowSnapshot([], [{
+    id: 'raw', slotType: 'learner.cognition', slotKey: 'snapshot', inputFacts: [{ id: 'answer', rev: 2 }],
+    value: { method_version: 'cognition@6.1', beliefs_v2: [{
+      kc_id: 'a', state: 'observed', probability: 0.9, control_state: { n_indep },
+      evidence_refs: [{ id: 'answer#item', rev }, { id: 'answer#item', rev }],
+    }] },
+  }]).masteryByConcept?.get('a');
+  expect(project(2, 2)).toMatchObject({ beliefState: 'observed', evidenceCount: 1 });
+  expect(project(2, 0)).toMatchObject({ level: 'unknown', evidenceCount: 0 });
+  expect(project(1, 2)).toMatchObject({ level: 'unknown', evidenceCount: 0 });
+  const legacy = (rev: number) => indexRecordFlowSnapshot([], [{
+    id: 'legacy', slotType: 'learner.cognition', slotKey: 'snapshot', inputFacts: [{ id: 'answer', rev: 2 }],
+    value: { method_version: 'cognition@6', state_vector: [{
+      concept_id: 'a', state: 'known', mastery_prob: 0.9, r_now: 0.9, effective_evidence: 3,
+      evidence_refs: [{ ref: 'answer#item', rev }, { ref: 'answer#item', rev }],
+    }] },
+  }]).masteryByConcept?.get('a');
+  expect(legacy(2)).toMatchObject({ beliefState: 'observed', evidenceCount: 1 });
+  expect(legacy(1)).toMatchObject({ level: 'unknown', evidenceCount: 0 });
+});
+
 it.each([
   [0.45, 0.10, 'retrieval'], [0.10, 0.30, 'encoding'], [0.40, 0.25, 'retrieval'],
   [0.39, 0.25, 'encoding'], [0.39, 0.24, undefined],

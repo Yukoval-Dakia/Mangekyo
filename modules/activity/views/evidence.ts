@@ -31,6 +31,8 @@ export type ActivityEvidenceNoveltyInput = Omit<ActivityEvidenceObservation, 'no
   readonly itemId: string;
   readonly paperId: string;
   readonly sourceQuestionId?: string;
+  /** Local identity of the already authorized frozen prompt. Never projected. */
+  readonly promptKey?: string;
 };
 export const examTimeValueMethod = 'plan/exam-pacing@2' as const;
 export type ExamTimeValueRef = { readonly id: FactId; readonly rev: Revision };
@@ -181,42 +183,52 @@ export function activityEvidenceSlice(
 }
 
 export function classifyEvidenceNovelty(rawItems: readonly ActivityEvidenceNoveltyInput[]): ActivityEvidenceObservation[] {
-  const sorted = [...rawItems].sort((a, b) => {
-    const lt = Date.parse(a.occurredAt);
-    const rt = Date.parse(b.occurredAt);
-    return (
-      (Number.isFinite(lt) && Number.isFinite(rt) ? lt - rt : a.occurredAt.localeCompare(b.occurredAt)) ||
-      String(a.submission.id).localeCompare(String(b.submission.id)) ||
-      a.itemId.localeCompare(b.itemId)
-    );
-  });
+  const sorted = rawItems.toSorted((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt) ||
+    a.submission.id.localeCompare(b.submission.id) || a.itemId.localeCompare(b.itemId));
   const seenQuestions = new Set<string>();
-  const seenConceptKeys = new Set<string>();
-  // Only the first paper matters until the concept appears on a second one.
-  const solePaper = new Map<string, string | null>();
-  return sorted.map(entry => {
-    const questionKey = entry.sourceQuestionId ? `src:${entry.sourceQuestionId}` : `paper:${entry.paperId}#${entry.itemId}`;
-    const conceptKey = [...entry.concepts].sort().join('|');
-    const seenConcept = entry.concepts.some(c => solePaper.has(c));
-    let novelty: EvidenceEventV1['item_novelty'];
-    if (seenQuestions.has(questionKey)) {
-      novelty = 'same';
-    } else if (entry.sourceQuestionId) {
-      const seenElsewhere = entry.concepts.some(c => solePaper.has(c) && solePaper.get(c) !== entry.paperId);
-      const newMulti = entry.concepts.length > 1 && seenConcept && !seenConceptKeys.has(conceptKey);
-      novelty = seenElsewhere || newMulti ? 'transfer' : 'isomorphic';
-    } else {
-      novelty = seenConcept ? 'isomorphic' : 'same';
+  const seenStems = new Set<string>();
+  const seenConcepts = new Set<string>();
+  const seenCombinations = new Set<string>();
+  const datedSubmission = new Map<string, number>();
+  for (const item of sorted) {
+    const time = Date.parse(item.occurredAt);
+    const previous = datedSubmission.get(item.submission.id);
+    // A conflicting time cannot be used to order two items on the same submission.
+    datedSubmission.set(item.submission.id, previous === undefined || previous === time ? time : NaN);
+  }
+  const observations: ActivityEvidenceObservation[] = [];
+  for (const [time, batch] of Map.groupBy(sorted, item => Date.parse(item.occurredAt))) {
+    // All simultaneous items see only earlier evidence. Stable IDs order the
+    // output for display, never the learner's history.
+    const updates = [];
+    for (const item of batch) {
+      const { sourceQuestionId, paperId, promptKey, ...row } = item;
+      const key = sourceQuestionId ? 'src:' + sourceQuestionId : 'paper:' + paperId + '#' + row.itemId;
+      const concepts = [...new Set(row.concepts)].sort();
+      const combination = JSON.stringify(concepts);
+      const witnessed = Number.isFinite(time) && datedSubmission.get(row.submission.id) === time;
+      const repeat = seenQuestions.has(key) || (promptKey && seenStems.has(promptKey));
+      const familiar = concepts.some(c => seenConcepts.has(c));
+      // A new paper or question id alone does not establish transfer. A new
+      // combination must be anchored by the authorized target graph and a
+      // distinct frozen question. Help is measured independently.
+      let novelty: EvidenceEventV1['item_novelty'] = 'same';
+      if (witnessed && !repeat && sourceQuestionId) {
+        const newCombination = promptKey && concepts.length > 1 && familiar && !seenCombinations.has(combination);
+        novelty = newCombination ? 'transfer' : 'isomorphic';
+      } else if (witnessed && !repeat && familiar) novelty = 'isomorphic';
+      observations.push({ ...row, novelty });
+      if (witnessed && row.helpLevel !== 'unknown') updates.push({ key, promptKey, concepts, combination, sourceQuestionId });
     }
-    seenQuestions.add(questionKey);
-    if (conceptKey) seenConceptKeys.add(conceptKey);
-    for (const c of entry.concepts) {
-      if (!solePaper.has(c)) solePaper.set(c, entry.paperId);
-      else if (solePaper.get(c) !== entry.paperId) solePaper.set(c, null);
+    for (const update of updates) {
+      seenQuestions.add(update.key);
+      if (update.promptKey) seenStems.add(update.promptKey);
+      if (!update.sourceQuestionId || !update.promptKey) continue;
+      seenCombinations.add(update.combination);
+      for (const concept of update.concepts) seenConcepts.add(concept);
     }
-    const { paperId: _p, sourceQuestionId: _sq, ...rest } = entry;
-    return { ...rest, novelty };
-  });
+  }
+  return observations;
 }
 
 export const retentionExposure = (observed: HelpExposureEvidence, level?: 'hint_l1' | 'hint_l2') =>

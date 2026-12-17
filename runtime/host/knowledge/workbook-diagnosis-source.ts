@@ -18,6 +18,12 @@ export async function openWorkbookDiagnosisSource(tx: k.ReadTransaction, referen
     },
   });
   if (!source || !submission) return;
-  const opened = await openWorkbookQuestionSources(tx, submission, access);
-  return opened && { source, submission, ...opened };
+  // The learner's own submission and the complete diagnostic basis are different
+  // capabilities. Keep only the witnesses of the authorized root on downgrade.
+  const dependencies: Parameters<StudioDiagnosisAccess['track']>[] = [];
+  const basis = await openWorkbookQuestionSources(tx, submission, {
+    ...access, track: (...args) => { dependencies.push(args); },
+  });
+  if (basis) for (const args of dependencies) access.track(...args);
+  return { source, submission, basis };
 }

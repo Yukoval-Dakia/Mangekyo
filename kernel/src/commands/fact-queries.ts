@@ -44,7 +44,8 @@ export type CommandsLogQuery = Readonly<{
   sinceTick?: Tick; order?: 'tick_asc' | 'tick_desc'; limit?: number;
 }>;
 export type FactIdsQuery = Readonly<{
-  types: readonly string[]; purpose?: string; includeRetracted?: boolean; jsonField?: readonly [string, string];
+  types: readonly string[]; purpose?: string; includeRetracted?: boolean;
+  jsonField?: readonly [string | readonly [string, ...string[]], string];
   matchHistoricalRevisions?: boolean; order?: keyof typeof factOrderSql; limit?: number;
 }>;
 export type FactStatusRow = Readonly<{
@@ -107,7 +108,8 @@ function buildFactWhere(learner: string, q: FactsWithRevsQuery) {
   if (!b) return null;
   if (q.jsonField) {
     const [key, value] = q.jsonField;
-    const field = key === 'kind' ? catalogKind : `r.data->>$${b.params.push(key)}`;
+    const field = key === 'kind' ? catalogKind
+      : typeof key === 'string' ? `r.data->>$${b.params.push(key)}` : `r.data#>>$${b.params.push(key)}::text[]`;
     b.where.push(`${field}=$${b.params.push(value)}`);
   }
   const purposes = q.purpose === undefined ? q.purposes : [q.purpose];
@@ -277,10 +279,11 @@ export async function listFactIds(tx: ReadTransaction, q: FactIdsQuery): Promise
   }
   if (q.jsonField) {
     const [k, v] = [b.params.push(q.jsonField[0]), b.params.push(q.jsonField[1])];
+    const field = typeof q.jsonField[0] === 'string' ? `r.data->>$${k}` : `r.data#>>$${k}::text[]`;
     const rev = q.matchHistoricalRevisions ? '' : 'AND r.rev=f.current_rev ';
     const purp = pIdx ? `AND r.purpose && ARRAY[$${pIdx},'all']::text[] ` : '';
     b.where.push(`EXISTS (SELECT 1 FROM fact_revs r WHERE (r.learner_id,r.fact_id)=(f.learner_id,f.id) ` +
-      `${rev}${purp}AND r.data->>$${k}=$${v})`);
+      `${rev}${purp}AND ${field}=$${v})`);
   }
   return (await queryRows<{ id: FactId }>(tx, `SELECT f.id ${from} ${b.tail(factOrderSql[q.order ?? 'id'], q.limit)}`, b.params))
     .map(r => r.id);

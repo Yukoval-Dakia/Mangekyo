@@ -13,7 +13,10 @@ import {
   openFactOrNull, optionalRecord, recordAt, sameJsonValue, tryFactId,
 } from './validation.ts';
 import { recordWorkbookPresentationCommand, workbookPresentationType } from './workbook-presentation-values.ts';
-import { saveWorkbookPaperCommand, submitWorkbookAttemptCommand, workbookAttemptType, workbookPaperType, type WorkbookSourceQuestionRef } from './workbook-values.ts';
+import {
+  saveWorkbookPaperCommand, submitWorkbookAttemptCommand, workbookAttemptType, workbookPaperType,
+  type WorkbookQuestion, type WorkbookSourceQuestionRef,
+} from './workbook-values.ts';
 import { birthOf, readRevisionData } from './revision-data.ts';
 import { readActivitySubmissionBirth, type ActivityEvidenceReadScope } from './submission-birth.ts';
 
@@ -50,8 +53,11 @@ export async function readActivityFactHeads(tx: ActivityEvidenceReadScope, ids: 
 }
 
 export async function readRev1Facts(tx: ActivityEvidenceReadScope, types: readonly string[]): Promise<Rev1FactRow[]> {
+  return readOrigins(tx, await listFactIds(asReadTx(tx), { types, includeRetracted: true }));
+}
+
+async function readOrigins(tx: ActivityEvidenceReadScope, ids: readonly FactId[]): Promise<Rev1FactRow[]> {
   const readTx = asReadTx(tx);
-  const ids = await listFactIds(readTx, { types, includeRetracted: true });
   if (!ids.length) return [];
   const [heads, origins] = await Promise.all([
     readActivityFactHeads(tx, ids), listRevisionProvenance(readTx, ids.map(id => ({ id, rev: rev1 }))),
@@ -393,6 +399,27 @@ export async function readControlledWorkbookHelp(
   return cross_help ? activityHelpProcess({ kind: 'unknown', reason: 'incomplete-observation', evidenceRefs: [] }, []) : process;
 }
 
+// An inline item without a sourceQuestionRef has no identity on another paper.
+// Include old and retracted help mounts just as the full history does. A truncated
+// history cannot establish independence, even if a display is already visible.
+async function inlineHistory(tx: ActivityEvidenceReadScope, paperId: FactId) {
+  const readTx = asReadTx(tx);
+  const limit = 128;
+  const history = (type: string, key: string | [string, ...string[]]) => listFactIds(readTx, {
+    types: [type], includeRetracted: true, matchHistoricalRevisions: true, jsonField: [key, paperId], limit: limit + 1,
+  });
+  const groups = await Promise.all([
+    history(workbookPresentationType, ['paper', 'id']), history(workbookAttemptType, 'paperId'),
+    history(helpExposureType, ['mount', 'activityId']), history(helpExposureType, ['mount', 'issuance', 'id']),
+  ]);
+  if (groups.some(group => group.length > limit)) return;
+  const [live, rows] = await Promise.all([
+    listLiveFactRows(readTx, { ids: groups[0], types: [workbookPresentationType], purpose: 'storage' }),
+    readOrigins(tx, [...new Set(groups.flat())]),
+  ]);
+  return { livePresById: new Map(live.map(row => [row.id, row])), rev1Rows: rows };
+}
+
 export function openMountedWorkbookItems(
   tx: ActivityEvidenceReadScope, read: ActivityFactReader, unavailable: (error: unknown) => boolean = isFactUnavailable,
 ) {
@@ -400,15 +427,24 @@ export function openMountedWorkbookItems(
   const presentation = memoAsync((id: FactId) => birthOf(readTx, id, workbookPresentationType, [recordWorkbookPresentationCommand]));
   const grantsOnly = memoAsync((id: FactId, from: Revision, to: Revision) => revisionsOnlyChangeGrants(readTx, id, from, to));
   const papers = openPaperHistory(tx);
+  const inline = memoAsync((id: FactId) => inlineHistory(tx, id));
   const snapshot = memoAsync(async () => {
     const [live, history] = await Promise.all([
       listLiveFactRows(readTx, { types: [workbookPresentationType], purpose: 'storage' }), readWorkbookHistory(tx),
     ]);
     return { livePresById: new Map(live.map(row => [row.id, row])), rev1Rows: history };
   });
-  return async (submission: FactRef, paper: HelpRef, itemId: string, cutoff: Tick, windowStart?: Tick) => {
+  return async (
+    submission: FactRef, paper: HelpRef, itemId: string, cutoff: Tick, windowStart?: Tick, inlineQuestion?: WorkbookQuestion,
+  ) => {
+    const localOnly = inlineQuestion?.id === itemId && !inlineQuestion.sourceQuestionRef;
     const cutoffTick = BigInt(cutoff);
-    const { livePresById, rev1Rows } = await snapshot();
+    const observed = localOnly ? await inline(paper.id) : await snapshot();
+    if (!observed) {
+      const process = activityHelpProcess({ kind: 'unknown', reason: 'incomplete-observation', evidenceRefs: [] }, []);
+      return { process, relevant: [], unassistedRetry: false };
+    }
+    const { livePresById, rev1Rows } = observed;
     const storageRead = createCommandReadContext(readTx, 'storage');
     const coverage = { displayed: false, revealed: false, priorFeedback: false };
     const revs = new Set([paper.rev, rev1]);
@@ -451,10 +487,10 @@ export function openMountedWorkbookItems(
     const mounts: HelpTarget[] = [...revs].map(rev => ({ activityId: paper.id, issuance: { id: paper.id, rev }, item: { itemId } }));
     const relevant = events.filter(({ value }) => mounts.some(mount => helpAppliesTo(value, mount)));
     const localClean = coverage.displayed && !coverage.revealed && !omitted && !relevant.length;
-    const history = localClean
+    const history = localClean && !localOnly
       ? await itemHistory(tx, { paper, itemId }, cutoff, undefined, windowStart, rev1Rows, papers)
       : undefined;
-    const noExposure = localClean && !history!.cross_exposure;
+    const noExposure = localClean && !history?.cross_exposure;
     const priorFeedback = coverage.priorFeedback || Boolean(history?.cross_feedback);
     // A retry after grading can resolve a mistake, but cannot count as fresh mastery evidence.
     const process = projectMountedHelpProcess(submission, cutoff, mounts, relevant, noExposure && !priorFeedback);

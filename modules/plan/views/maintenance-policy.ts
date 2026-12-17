@@ -29,6 +29,8 @@ export type MaintenanceConceptUse = { readonly id: string; readonly rev: number;
 export type MaintenanceEdgeInput = { readonly fromId: string; readonly toId: string; readonly kind: string };
 export type MaintenanceSignalInput = { readonly id: string; readonly kind: MaintenanceSignalKind; readonly title: string; readonly excerpt: string; readonly tick?: string };
 export type MaintenanceContextConcept = {
+  readonly beliefState?: 'observed' | 'prior_belief' | 'unknown';
+  readonly independentCount?: number;
   readonly id: string; readonly title: string; readonly summary?: string; readonly masteryLevel: MaintenanceMasteryLevel; readonly attemptCount: number;
   readonly errorStages: readonly string[]; readonly linkedQuestionCount?: number;
 };
@@ -212,6 +214,8 @@ export function extractMaintenanceInputFromFlow(
     concepts.push({
       ...revisionOf(fact), title, ...(summary ? { summary } : {}),
       masteryLevel: flow.mastery.level, attemptCount: flow.attempts.length,
+      beliefState: flow.mastery.beliefState ?? 'unknown',
+      ...(flow.mastery.independentCount !== undefined ? { independentCount: flow.mastery.independentCount } : {}),
       errorStages: dedupeStrings([...(meta.misconceptionStages?.get(fact.id) ?? []), ...stages], 8, 48),
       linkedQuestionCount: questions.length, updatedTick: fact.createdTick,
     });
@@ -398,7 +402,12 @@ function maintenanceBasis(input: BasisInput) {
     else signalTick = advanceTick(signalTick, tick);
   }
   const maxTick = advanceTick(signalTick, input.latestSignalTick);
-  const canonical = `g:${goalPart}|c:${partOf(input.concepts)}|p:${partOf(input.textbookPages ?? [])}|t:${maxTick}`;
+  const observations = input.concepts
+    .filter(c => c.beliefState && c.beliefState !== 'unknown')
+    .map(c => [c.id, c.beliefState, c.masteryLevel, c.independentCount ?? null])
+    .sort(([a], [b]) => String(a).localeCompare(String(b)));
+  const canonical = `g:${goalPart}|c:${partOf(input.concepts)}|p:${partOf(input.textbookPages ?? [])}|t:${maxTick}`
+    + (observations.length ? `|o:${JSON.stringify(observations)}` : '');
   let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
   for (let i = 0; i < canonical.length; i++) {
     const code = canonical.charCodeAt(i);
@@ -543,6 +552,8 @@ function selectConcepts(
     .map(c => ({
       id: c.id, title: c.title, ...(c.summary ? { summary: c.summary } : {}),
       masteryLevel: c.masteryLevel, attemptCount: c.attemptCount, errorStages: c.errorStages,
+      ...(c.beliefState && { beliefState: c.beliefState }),
+      ...(c.independentCount !== undefined && { independentCount: c.independentCount }),
       ...(c.linkedQuestionCount !== undefined ? { linkedQuestionCount: Math.max(0, Math.floor(c.linkedQuestionCount)) } : {}),
     }));
 }

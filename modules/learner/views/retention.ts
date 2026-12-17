@@ -1,10 +1,10 @@
 import type { CanonicalEvidenceSliceV1, EvidenceEventV1, FactId, MasteryBeliefV2, Revision, Tick } from '@mangekyo/kernel';
 import {
-  eventAttributedKcIds, eventHasScoredKcOutcome, eventIsOmitted, eventRefCandidates, parseEventRefKey,
+  eventAttributedKcIds, eventHasScoredKcOutcome, eventIsOmitted, eventKcOutcome, eventRefCandidates, eventSourceKey, parseEventRefKey,
   type SliceOmission,
 } from './evidence-refs.ts';
 import { adaptV1SliceToV2 } from './evidence-slice-v2.ts';
-import { buildFallbackCriterion, extractEventCoordinates, extractPriorBeliefMeta } from './mastery.ts';
+import { arr, buildFallbackCriterion, extractEventCoordinates, extractPriorBeliefMeta, num, rec, str } from './mastery.ts';
 
 export const forecastType = 'predict.forecast';
 export const reconciliationType = 'predict.reconciliation';
@@ -313,6 +313,78 @@ function bucketEvidence(input: RetentionInput, slice: CanonicalEvidenceSliceV1) 
 export function independentRetentionEvidence(input: RetentionInput) {
   const { kcId } = targetBucket(input);
   return bucketEvidence(input, retentionSlice(input)).filter(e => e.help_level === 'independent' && eventHasScoredKcOutcome(e, kcId));
+}
+
+export function forecastConceptId(value: Record<string, unknown>) {
+  const target = rec(rec(value.input).target);
+  return str(rec(target.dimensions).kcId) || str(rec(rec(value.estimate).bucket).kcId);
+}
+
+function scoredObservations(input: RetentionInput) {
+  const { kcId } = targetBucket(input);
+  const events = bucketEvidence(input, retentionSlice(input));
+  return events.flatMap(event => {
+    const outcome = eventKcOutcome(event, kcId);
+    if (outcome === 'unknown' || event.help_level === 'unknown') return [];
+    const { baseId, rev } = extractEventCoordinates(event);
+    return [{
+      key: eventSourceKey(event), id: baseId, rev, kcId, outcome, at: Date.parse(event.occurred_at),
+      independent: event.help_level === 'independent', transfer: event.item_novelty === 'transfer',
+    }];
+  });
+}
+
+/** An event only counts in its own dimension, under a reopened revision of the original answer.
+ * The same item can appear through several sources. Conflicting copies cannot establish independence. */
+export function teachingObservations(
+  input: unknown, basis: readonly { id: string; rev: number }[], now = Infinity,
+) {
+  let events: ReturnType<typeof scoredObservations>;
+  try {
+    events = scoredObservations(input as RetentionInput);
+  } catch {
+    return [];
+  }
+  const revisions = new Set(basis.map(ref => `${ref.id}:${ref.rev}`));
+  const current = events.filter(o => o.at <= now && revisions.has(`${o.id}:${o.rev}`));
+  return [...Map.groupBy(current, o => o.key).values()].flatMap(group => {
+    const first = group[0]!;
+    if (group.some(o => o.outcome !== first.outcome || o.independent !== first.independent ||
+        o.transfer !== first.transfer || o.at !== first.at)) return [];
+    return [first];
+  });
+}
+
+export function summarizeTeachingObservations(observations: ReturnType<typeof teachingObservations>) {
+  const independent = observations.filter(o => o.independent).sort((a, b) => b.at - a.at);
+  const latest = independent.filter(o => o.at === independent[0]!.at);
+  const outcome = latest[0]?.outcome;
+  const recent = latest.every(o => o.outcome === outcome) ? outcome : undefined;
+  const second = independent[1];
+  return {
+    independent: independent.length, correct: independent.filter(o => o.outcome === 'correct').length,
+    assisted: observations.length - independent.length,
+    ...(recent && { recent }),
+    ...(recent === 'correct' && latest.every(o => o.transfer) && { transferSolved: true }),
+    ...(second && independent.every(o => o.at < second.at || o.outcome === 'incorrect') && { consecutiveFailures: true }),
+  };
+}
+
+/** Raw cognition uses fact ids in beliefs_v2 and event refs in state_vector.
+ * Both need a matching revision in the live manifest. */
+export function verifiedBeliefCount(belief: Record<string, unknown>, basis?: readonly { id: string; rev: number }[]) {
+  const declared = num(rec(belief.control_state).n_indep);
+  const refs = arr(belief.evidence_refs);
+  if (!basis) return declared ?? refs.length;
+  const unique = new Set<string>();
+  for (const raw of refs) {
+    const ref = rec(raw);
+    const key = str(ref.id) || str(ref.ref);
+    const { baseId } = parseEventRefKey(key);
+    if (!basis.some(w => w.id === baseId && w.rev === ref.rev)) return 0;
+    unique.add(JSON.stringify([key, ref.rev]));
+  }
+  return declared !== null && (!Number.isInteger(declared) || declared < 1) ? 0 : Math.min(declared ?? unique.size, unique.size);
 }
 
 export function freezeCognition(input: RetentionInput, output: CognitionOutput): RetentionForecast {
