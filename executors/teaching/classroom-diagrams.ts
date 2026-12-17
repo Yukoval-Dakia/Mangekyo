@@ -129,7 +129,16 @@ function diagramClaim(nodes: MkxNode[], hasClaim: HasClaim) {
         parts = [displayed(attrs.label ?? attrs.title) || (tag === 'Tab' ? displayed(attrs.value) : '')];
       } else if (tag === 'Slider' || tag === 'Toggle' || tag === 'Preset' || tag === 'Drag') {
         parts = [displayed(attrs.label).trim() || displayed(attrs.title).trim() || displayed(attrs.bind)];
-        if (claims(displayed(attrs.unit))) return true;
+        const unit = displayed(attrs.unit);
+        if (claims(unit)) return true;
+        if (tag === 'Slider') {
+          // A movable slider can display a nonzero value even if it
+          // starts at zero. Only a fixed zero range rules that out.
+          const min = displayed(attrs.min) || '0';
+          const max = displayed(attrs.max) || '100';
+          const fixedZero = Number(min) === 0 && Number(max) === 0 && !Number(displayed(attrs.value));
+          parts.push(fixedZero ? '0' : '1', unit);
+        }
       } else if (tag === 'Formula') {
         if (typeof attrs.expr === 'string') parts = [formulaProjection(projectMkxFormula(attrs.expr, {}, numberSlot))];
       } else if (tag === 'Sim') {

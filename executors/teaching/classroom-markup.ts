@@ -272,6 +272,44 @@ export const quoteEnds = new Map([['“', '”'], ['「', '」'], ['『', '』']
 export const quotes = new RegExp([...quoteEnds].map(([open, close]) =>
   open + '[^' + close + ']*(?:' + close + '|$)').join('|'), 'gu');
 
+export function clauseLines(sentence: string, premise: (lead: string) => boolean) {
+  // Soft wraps within a predicate or its object are not clause boundaries.
+  // Keep an attribution separate so a correction inside its quotation
+  // cannot consume the speaker or the opening delimiter.
+  const parts = sentence.split(/(?<=[，；;、])|(?<=,)(?!\d)|(?=但|不过|而是)|(?<=说|写道|补充道|提到|回答|表示|回复|提醒|[：:])(?=[ \t]*[“「‘『"【])/u)
+    .flatMap(part => {
+      const end = part.search(/[：:]/u) + 1;
+      if (!end || end === part.length || !premise(part.slice(0, end))) return [part];
+      return [part.slice(0, end), part.slice(end)];
+    });
+  // Keep table delimiters outside the replaceable text. Pipes in
+  // inline code, formulas and link destinations are already masked.
+  return parts.flatMap(part => part.split(/(?<=\n|先看(?:思路|讲解)(?:[之以]?后)?[：:]|先看(?:思路|讲解)[之以]?后)(?![，,；;：:])/u))
+    .flatMap(line => /(?<!\\)\|/u.test(line) ? line.split(/(?<!\\)(?=\|)|(?<=(?<!\\)\|)/u) : [line]);
+}
+
+export function splitPauses(clauses: string[], isClaim: (fragment: string) => boolean) {
+  // An ellipsis can pause a single predicate anywhere. Only separate
+  // already complete assertions, without dividing a verb from its object.
+  return clauses.flatMap(clause => {
+    if (!clause.includes('……')) return [clause];
+    const spans: string[] = [];
+    let start = 0, previous = 0;
+    // Both sides must support a boundary. A complete verb to the left
+    // can still take a complement or object on the right (关……掉).
+    for (const match of clause.matchAll(/……(?=[\s*_~]*(?:我|你|他|她|系统|讲师|然后|接着|现在|下面|接下来|再看|先看|请|[【“「]))/gu)) {
+      const end = match.index + match[0].length;
+      const fragment = clause.slice(previous, match.index);
+      previous = end;
+      if (!isClaim(fragment)) continue;
+      spans.push(clause.slice(start, end));
+      start = end;
+    }
+    if (start < clause.length) spans.push(clause.slice(start));
+    return spans;
+  });
+}
+
 // Isolate quoted assertions from their attribution and following narration.
 // A quoted noun alone still belongs to the surrounding delivery clause.
 export function* assertionSpans(sentence: string, isAssertion: (quote: string) => boolean) {

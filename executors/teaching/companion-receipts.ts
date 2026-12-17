@@ -2,8 +2,8 @@ import { CODE_SPAN_SPLIT_PATTERN, INLINE_CITE_ID_PATTERN } from '@mangekyo/prese
 import { outsideCode } from '@mangekyo/presentation-runtime/mkx';
 import { checkClassroomDiagrams } from './classroom-diagrams.ts';
 import {
-  assertionSpans, codeProjection, coordinatedQuotes, exerciseMaterials, indentedLine, maskExampleLines, maskExampleLists,
-  markdownPrefix, maskPracticeMarkup, practiceCorrection, quoteEnds, quotes, sentenceBody, sentenceEnds,
+  assertionSpans, clauseLines, codeProjection, coordinatedQuotes, exerciseMaterials, indentedLine, maskExampleLines, maskExampleLists,
+  markdownPrefix, maskPracticeMarkup, practiceCorrection, quoteEnds, quotes, sentenceBody, sentenceEnds, splitPauses,
 } from './classroom-markup.ts';
 
 export { hasPracticeBoundary } from './classroom-markup.ts';
@@ -171,10 +171,12 @@ const deliveryLead = /^(?:我们?|讲师|系统)?(?:会|将|再|就|自动){0,3}
 const zeroExercise = new RegExp(
   `^[0零][道份套组个](?!.*${exerciseQuantity.source})(?:[^。!,;题和及与并、]{0,16}题|${exerciseNoun.source})$`, 'u',
 );
+const deliveryJoin = /[,、]?(?:并且?|以及|和|及|与|且|同时|另外?)|[,、]/u;
+const itemLead = new RegExp(`^(?:${deliveryJoin.source})`, 'u');
 function emptyDelivery(clause: string) {
   if (!/[0零][道份套组个]/u.test(clause)) return false;
   const objects = clause.replace(/[。!,;]$/u, '');
-  return objects.split(/以及|和|及|与|并且?|同时|、/u).every(item => zeroExercise.test(item.replace(deliveryLead, '')));
+  return objects.split(deliveryJoin).every(item => zeroExercise.test(item.replace(deliveryLead, '')));
 }
 const coordinatedHandoff = new RegExp(`${deliveryLead.source}${assignment.source}[。!,;]?$`, 'u');
 const arrangeExercise = new RegExp(
@@ -507,7 +509,7 @@ const instructionTopic = new RegExp(
 );
 // Neither HTTP acceptance nor an existing task is proof of a booking.
 // Carry this premise only into the immediately adjacent assertion.
-const inferenceLead = /^(?:所以|因此|则)?(?:这就?|就)?(?:表示|代表|说明|显示|意味着?|是|即|等于|相当于|也就是(?:说)?)?:?/u;
+const inferenceLead = /^(?:所以|因此|则|且)?(?:这就?|就)?(?:表示|代表|说明|显示|意味着?|是|即|等于|相当于|也就是(?:说)?)?:?/u;
 const acceptedResponse = /^(?:系统|接口|服务[端器])?(?:返回了?)?(?:HTTP)?(?:响应)?(?:状态码)?202(?!\d)(?:状态码?|响应|Accepted)?了?[,;:]?/iu;
 function bookingPremise(text: string) {
   return existingTask.test(text) || acceptedResponse.exec(text)?.[0] === text;
@@ -532,7 +534,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false, prior = 
   const accepted = acceptedResponse.exec(text)?.[0];
   if (accepted) {
     prior = accepted;
-    text = text.slice(accepted.length);
+    text = text.slice(accepted.length).replace(assertionLead, '');
   }
   // An explanation without a booking premise, date or exercise may
   // describe an unrelated agreement.
@@ -749,7 +751,7 @@ function checkPracticeClause(masked: string, text: string, prior: string, presen
   // with an actual stem or a discussion of how to assign work stands alone.
   const next = text.replace(assertionLead, '');
   if (!presentsExercise && next !== text && coordinatedHandoff.test(next)
-    && /我|讲师|系统/u.test(prior) && !hypothetical.test(prior)) {
+    && /我|讲师|系统/u.test(prior) && !hypothetical.test(prior) && !negative.test(prior)) {
     const date = prior.match(timeAdjunct)?.join('');
     if (date) {
       const speaker = /^(?:我|讲师|系统)/u.test(next) ? '' : /^[会将]/u.test(next) ? '我' : '我会';
@@ -830,19 +832,7 @@ function currentHandoff(tail: string) {
 }
 
 function practiceClauses(sentence: string) {
-  // Soft wraps within a predicate or its object are not clause boundaries.
-  // Keep an attribution separate so a correction inside its quotation
-  // cannot consume the speaker or the opening delimiter.
-  const parts = sentence.split(/(?<=[，；;、])|(?<=,)(?!\d)|(?=但|不过|而是)|(?<=说|写道|补充道|提到|回答|表示|回复|提醒|[：:])(?=[ \t]*[“「‘『"【])/u)
-    .flatMap(part => {
-      const end = part.search(/[：:]/u) + 1;
-      if (!end || end === part.length || !bookingPremise(practiceText(part.slice(0, end)))) return [part];
-      return [part.slice(0, end), part.slice(end)];
-    });
-  // Keep table delimiters outside the replaceable text. Pipes in
-  // inline code, formulas and link destinations are already masked.
-  const lines = parts.flatMap(part => part.split(/(?<=\n|先看(?:思路|讲解)(?:[之以]?后)?[：:]|先看(?:思路|讲解)[之以]?后)(?![，,；;：:])/u))
-    .flatMap(line => /(?<!\\)\|/u.test(line) ? line.split(/(?<!\\)(?=\|)|(?<=(?<!\\)\|)/u) : [line]);
+  const lines = clauseLines(sentence, lead => bookingPremise(practiceText(lead)));
   const fragment = (part: string) => practiceText(part.replace(/[、\n]$/u, ','));
   const clauses: string[] = [];
   for (let i = 0; i < lines.length; i++) {
@@ -869,31 +859,19 @@ function practiceClauses(sentence: string) {
     const wrapped = previous?.endsWith('\n') && /(?:给你|[发送出]|准备|安排|[一两几][道份组套])\s*$/u.test(previous);
     const objects = previous?.endsWith('、') && /准备[^、]{1,16}、$/u.test(previous)
       && coordinatedExercise.test(fragment(part));
+    // A counted list can span several clauses. Keep the date and
+    // predicate available for every item, stopping at unrelated prose.
+    const counted = previous && /[，,、]$/u.test(previous) && /[0０零]/u.test(previous + part)
+      && countedLead(fragment(previous)) && exerciseQuantity.test(fragment(part))
+      && coordinatedHandoff.test(fragment(part).replace(itemLead, ''));
     // This is the masked projection. Keep the same offsets into the original.
-    if (previous && objects) clauses[clauses.length - 1] = previous.slice(0, -1) + '和' + part;
-    else if (previous && (wrapped || continuesDelivery(fragment(previous), fragment(part)))) {
+    if (previous && (objects || (counted && !itemLead.test(fragment(part))))) {
+      clauses[clauses.length - 1] = previous.slice(0, -1) + '和' + part;
+    } else if (previous && (wrapped || counted || continuesDelivery(fragment(previous), fragment(part)))) {
       clauses[clauses.length - 1] = previous + part;
     } else clauses.push(part);
   }
-  // An ellipsis can pause a single predicate anywhere. Only separate
-  // already complete assertions, without dividing a verb from its object.
-  return clauses.flatMap(clause => {
-    if (!clause.includes('……')) return [clause];
-    const spans: string[] = [];
-    let start = 0, previous = 0;
-    // Both sides must support a boundary. A complete verb to the left
-    // can still take a complement or object on the right (关……掉).
-    for (const match of clause.matchAll(/……(?=[\s*_~]*(?:我|你|他|她|系统|讲师|然后|接着|现在|下面|接下来|再看|先看|请|[【“「]))/gu)) {
-      const end = match.index + match[0].length;
-      const fragment = clause.slice(previous, match.index);
-      previous = end;
-      if (!claimsPracticeDelivery(practiceText(fragment))) continue;
-      spans.push(clause.slice(start, end));
-      start = end;
-    }
-    if (start < clause.length) spans.push(clause.slice(start));
-    return spans;
-  });
+  return splitPauses(clauses, fragment => claimsPracticeDelivery(practiceText(fragment)));
 }
 
 // A label or an instruction ending in inline code may precede an independent
@@ -978,6 +956,36 @@ function practiceAssertion(masked: string, original: string): { start: number; c
 
 const noPractice = '这次课堂对话没有安排后续练习';
 
+// Only a complete list with a shared date and delivery verb can inherit
+// that verb. Keep zero counts in either order and check each other object
+// against the same rules as a standalone claim.
+function countedLead(text: string) {
+  const start = text.search(exerciseQuantity);
+  if (start < 1) return;
+  const lead = text.slice(0, start);
+  const actor = lead.replace(datedSlot, '');
+  if (!actor || actor === lead || actor.replace(deliveryLead, '')) return;
+  return lead;
+}
+
+function mixedDelivery(masked: string) {
+  if (!/[0０零]/u.test(masked)) return;
+  const items = practiceText(masked).replace(/[。!.,、]$/u, '').split(deliveryJoin);
+  if (items.length < 2) return;
+  const lead = countedLead(items[0]!);
+  if (!lead) return;
+  items[0] = items[0]!.slice(lead.length);
+  const kept: string[] = [];
+  for (const item of items) {
+    const object = item.replace(deliveryLead, '');
+    if (object.search(exerciseQuantity) !== 0 || !coordinatedHandoff.test(object)) return;
+    if (zeroExercise.test(object)) kept.push(object);
+    else if (!claimsPracticeDelivery(lead + object)) return;
+  }
+  if (!kept.length || kept.length === items.length) return;
+  return lead + kept.join('和') + '，' + noPractice;
+}
+
 function checkPracticeSentence(sentence: string, original: string, prior: string, followedByStem: (end: number, intro: string) => boolean) {
   let corrected = false, output = '', offset = 0;
   const clauses = [...assertionSpans(sentence, quote => claimsPracticeDelivery(practiceText(quote)))].flatMap(practiceClauses);
@@ -1002,8 +1010,9 @@ function checkPracticeSentence(sentence: string, original: string, prior: string
     }
     const introduction = exerciseIntro(text) || (guidanceStep.test(prior) && practiceAfterGuidance.test(text));
     const supplied = introduction && followedByStem(offset, text);
-    if (checkPracticeClause(claim, text, prior, supplied) || (corrected && additionalPractice.test(text))) {
-      if (!corrected || start || output.endsWith('……')) {
+    const list = mixedDelivery(claim);
+    if (list || checkPracticeClause(claim, text, prior, supplied) || (corrected && additionalPractice.test(text))) {
+      if (list || !corrected || start || output.endsWith('……')) {
         // A correction is an independent sentence, not the missing
         // consequence of a trailing “后” or part of the previous formula.
         if (guidanceStep.test(prior)) output = output.replace(/(先看(?:思路|讲解))[之以]?后[，,：:]?$/u, '$1。');
@@ -1011,8 +1020,8 @@ function checkPracticeSentence(sentence: string, original: string, prior: string
         // Projected code is isolated as a quote, but any punctuation
         // after its closing backtick still belongs to the source suffix.
         const externalStop = part.startsWith('`') && part.endsWith('`') && /^[*_~]*[。！？!?.，,、；;：:…—]/u.test(original.slice(offset));
-        const replacement = externalStop ? noPractice
-          : practiceCorrection(maskPracticeMarkup(part.slice(start), false), noPractice, clockRange);
+        const replacement = externalStop ? list ?? noPractice
+          : practiceCorrection(maskPracticeMarkup(part.slice(start), false), list ?? noPractice, clockRange);
         output += part.slice(0, start) + stop + replacement;
       }
       if (material === '：' || material === ':') output += '请看' + material;
