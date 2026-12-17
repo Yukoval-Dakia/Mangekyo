@@ -7,7 +7,7 @@ import './workbook-v2.css';
 
 export type DignityPivotActionId =
   | 'lateral_angle' | 'one_step_scaffold' | 'defer_for_later'
-  | 'stoploss_retest' | 'teach_companion' | 'pen_scratch';
+  | 'stoploss_retest' | 'explain_now' | 'teach_companion' | 'pen_scratch';
 
 export type DignityPivotAction = Readonly<{
   id: DignityPivotActionId; label: string; hint: string;
@@ -35,7 +35,14 @@ export const DIGNITY_PIVOT_ACTIONS: readonly DignityPivotAction[] = [
 
 export { buildFeynmanPhaseSteps } from '../feynman-ui';
 
+// 课堂追问只能请求本轮讲解，没有预约或发放另一道题的回执。
+const classroomExplanation: DignityPivotAction = {
+  id: 'explain_now', label: '先看思路', hint: '本次只看讲解，未安排后续练习。',
+  intent: 'companion_prompt', deskLensSlot: 'companion',
+};
+
 const PROMPT_HEAD: Partial<Record<DignityPivotActionId, (title: string) => string>> = {
+  explain_now: t => `【温和止损·先看思路】请讲讲「${t}」该从哪里入手，提醒我容易出错的地方。让我自己完成剩下的步骤。`,
   lateral_angle: t => `【换个视角看·生活/图像角度】我在「${t}」想换个切入角。请用生活类比或几何图像帮我看清直觉与结构，只启发不剧透步骤或答案。`,
   one_step_scaffold: t => `【微支架·只给这一步】我在「${t}」当前这一步卡住了，请只给这一步的最小方向脚手架，绝不给出完整解法或答案。`,
   stoploss_retest: t => `【温和止损·约明日复测】我在「${t}」先止损保节奏：请帮我看清关键思路与易错边界，并约明天一道换参独立复测（本次讲解不计掌握度）。`,
@@ -74,7 +81,9 @@ export function DignityPivotBar({
   const shouldOpenLens = openLensOnPrompt ?? (context === 'workbook' || !onPromptCompanion);
   const allowed = useFeynmanInvites();
   const live = useLensFeynman(activeId === 'teach_companion');
-  const actions = DIGNITY_PIVOT_ACTIONS.filter(
+  const actions = DIGNITY_PIVOT_ACTIONS.map(action =>
+    context === 'classroom' && action.id === 'stoploss_retest' ? classroomExplanation : action,
+  ).filter(
     a => (allowed || a.id !== 'teach_companion') &&
       (!hideDefer || a.id !== 'defer_for_later') && (!hidePenScratch || a.id !== 'pen_scratch'),
   );
@@ -111,6 +120,7 @@ export function DignityPivotBar({
       openDeskLens(action.deskLensSlot, !onPromptCompanion ? { title, prompt: promptText } : undefined);
     }
     if (action.id === 'teach_companion') setNote('先讲讲你的思路，再一起看反例，最后独立做一道题。讲解不计入掌握度。');
+    else if (action.id === 'explain_now') setNote(action.hint);
     else if (action.id === 'stoploss_retest') setNote('先看解题思路，明天再独立练一道同类题。');
   }
 

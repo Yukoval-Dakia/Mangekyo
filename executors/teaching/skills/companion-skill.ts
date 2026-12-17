@@ -123,7 +123,7 @@ function extractLearnerUtterances(messages: readonly AgentTurnMessage[], probes?
 
 export async function runCompanionAgent(
   initial: AgentTurnMessage[],
-  options: StudyAgentOptions & {
+  options: CompanionTurnOptions & {
     discoverTools?: boolean; metadataOnlyMessage?: AgentTurnMessage; useMkx?: boolean; stopQuestions?: boolean; craft?: string;
     learnerMessages?: readonly string[];
   },
@@ -267,6 +267,7 @@ export async function runCompanionAgent(
             ? [companionVisualModeGuidance(options.provider.visualMode)] : []),
           ...(capabilities.canAsk ? [companionText('interactions')] : []),
           companionText('response-capabilities'),
+          options.classroomChat && companionText('classroom-chat'),
           capabilities.stopQuestions ? companionText('stop-response')
             : capabilities.latestMount === 'actionable' ? companionText('mounted-response') : companionText('standalone-response'),
           JSON.stringify(capabilities),
@@ -612,8 +613,10 @@ export async function executeCompanionTurn<
     submission.caseId === 'companion' &&
     !classroom &&
     (await ports.readToolContract('method-templates', 'save_method_template', 'method-template-v1')) === 'method-template-v1';
-  const toolsV1 =
-    learningV1 && workspace && turnMemory ? ports.openLearningTools({ workspace, turnMemory, manageBeliefs, methodTemplates }) : undefined;
+  // Classroom chat has a handout editor, but no authority to change plan rules.
+  const toolsV1 = classroom?.mode !== 'chat' && learningV1 && workspace && turnMemory
+    ? ports.openLearningTools({ workspace, turnMemory, manageBeliefs, methodTemplates })
+    : undefined;
   let expandedMemory: CompanionMemoryPacket<TWitness, TExpand> | undefined;
   const openMemoryRegion = learningMemory
     ? createOpenMemoryRegionHandler({

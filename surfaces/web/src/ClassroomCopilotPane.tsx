@@ -424,7 +424,7 @@ function CopilotSession({
       <SurfaceCard tone="low" pad="compact" className="classroom-copilot-card">
         <div className="desk-lens-copilot-top">
           <header className="classroom-copilot-head desk-lens-copilot-head">
-            <div><strong>随堂 AI 讲师</strong><p className="classroom-inline-hint">随时插话，后面的讲义会跟着你的节奏微调</p></div>
+            <div><strong>随堂 AI 讲师</strong><p className="classroom-inline-hint">随时追问或调整讲义。课堂对话不会预约练习。</p></div>
             {archived && <Chip tone="neutral">已归档</Chip>}
           </header>
           <SpoilerShieldBanner shield={spoilerShield} />
