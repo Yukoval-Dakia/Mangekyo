@@ -120,13 +120,6 @@ export async function workbookGrantHistory(
   return true;
 }
 
-async function historicalSource(tx: ReadTransaction, read: FrozenBankRead, witness: TextbookBasis) {
-  const current = await read.fact(witness.id, { mode: 'following' });
-  if (current.ref.rev === witness.rev || current.type !== witness.type ||
-      !await workbookGrantHistory(tx, read, current, witness.rev, witness.epoch)) return witness;
-  return { ...witness, rev: current.ref.rev, epoch: current.accessEpoch };
-}
-
 export async function readFrozenWorkbookBank(
   read: FrozenBankRead, paper: WorkbookPaper, track?: (fact: FactSnapshot, mode: 'pinned' | 'following') => void,
   historyTx?: ReadTransaction,
@@ -135,6 +128,8 @@ export async function readFrozenWorkbookBank(
     fact: memoAsync((id: FactId, options: Parameters<ReadContext['fact']>[1]) =>
       read.fact(id, options).then(fact => { track?.(fact, options.mode); return fact; })),
   };
+  const history = historyTx && ((current: FactSnapshot, rev: Revision, epoch: string) =>
+    workbookGrantHistory(historyTx, tracked, current, rev, epoch));
   const open = async (witness: TextbookBasis) => {
     const fact = await tracked.fact(factId(witness.id), { mode: 'pinned', rev: witness.rev, requirePurpose: 'teaching' });
     if (fact.type !== witness.type || fact.accessEpoch !== witness.epoch || !allowsPurpose(fact.purpose, 'teaching')) {
@@ -155,11 +150,7 @@ export async function readFrozenWorkbookBank(
       let witnesses: readonly TextbookBasis[];
       try { witnesses = sharedMaterialWitnesses(question.sharedMaterials); }
       catch { throw new WorkbookSourceMismatch('共享材料来源见证无效。'); }
-      // 只为主观题回看重开授权链。新发卷、送评、题库及上游来源沿用原有见证规则。
-      if (historyTx && question.kind === 'rubric') {
-        witnesses = await Promise.all(witnesses.map(w => historicalSource(historyTx, tracked, w)));
-      }
-      await checkSharedMaterialProvenance(tracked, witnesses).catch(mapSourceError('共享材料来源当前不可读取。'));
+      await checkSharedMaterialProvenance(tracked, witnesses, history).catch(mapSourceError('共享材料来源当前不可读取。'));
       continue;
     }
     const [original, ...basis] = frozenBankQuestionBasis(question);

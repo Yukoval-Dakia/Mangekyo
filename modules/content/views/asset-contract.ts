@@ -603,29 +603,34 @@ function questionSources(fact: FactSnapshot, invalid: () => AssetBasisError): Qu
   }
 }
 
-export async function checkSharedMaterialProvenance(read: AssetReader, witnesses: readonly AssetBasis[]) {
-  const pending = [...witnesses];
+export async function checkSharedMaterialProvenance(
+  read: AssetReader, witnesses: readonly AssetBasis[],
+  grantHistory?: (current: FactSnapshot, rev: Revision, epoch: string) => Promise<boolean>,
+) {
+  const pending = pinnedSources(witnesses);
   const checked = new Set<string>();
   const revisions = new Set<string>();
   while (pending.length) {
     const witness = pending.pop()!;
     const revision = `${witness.id}:${witness.rev}`;
-    const key = `${revision}:${witness.epoch}:${witness.type}`;
+    const key = `${revision}:${witness.epoch}:${witness.mode === 'pinned' ? witness.type : ''}`;
     if (checked.has(key)) continue;
     checked.add(key);
     if (!revisions.has(revision) && revisions.size >= assetBasisLimit) throw new AssetBasisError('共享材料来源层级超过上限。');
     const current = await read.fact(witness.id, { mode: 'following' });
-    if (current.type !== witness.type) throw new AssetBasisError('共享材料来源已变更。');
-    const pinned = await readBasisFact(read, witness, current);
+    if (witness.mode === 'pinned' && current.type !== witness.type) throw new AssetBasisError('共享材料来源已变更。');
+    let source = current;
+    if (grantHistory) {
+      // 本人回看逐跳确认只有授权发生变化，核验通过后才可沿当前内容继续查找上游。
+      if (!await grantHistory(current, witness.rev, witness.epoch)) throw new AssetBasisError('共享材料来源已变更。');
+    } else if (witness.mode === 'pinned') {
+      source = await readBasisFact(read, witness, current);
+    } else if (current.ref.rev !== witness.rev || current.accessEpoch !== witness.epoch) {
+      throw new AssetBasisError('共享材料上游依据已变更。');
+    }
     if (revisions.has(revision)) continue;
     revisions.add(revision);
-    for (const parent of questionSources(pinned, () => new AssetBasisError('共享材料上游依据无效。'))) {
-      if (parent.mode === 'pinned') pending.push(parent);
-      else {
-        const opened = await read.fact(parent.id, { mode: 'following' });
-        if (opened.ref.rev !== parent.rev || opened.accessEpoch !== parent.epoch) throw new AssetBasisError('共享材料上游依据已变更。');
-      }
-    }
+    pending.push(...questionSources(source, () => new AssetBasisError('共享材料上游依据无效。')));
   }
 }
 

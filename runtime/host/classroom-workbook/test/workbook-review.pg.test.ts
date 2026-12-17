@@ -91,14 +91,24 @@ studioPgTest('MAN-593 共享材料只授权保存时保留本人原判，缺漏�
     sessionId: turn.id, caseId: 'companion', parentId: null, answer: 'A', allowBackgroundUnderstanding: true,
     model: 'test', baseUrl: 'http://127.0.0.1:9/v1',
   } });
-  const sharedMaterials = [source, turn].map(source => ({ source, pieces: [{ text: 'A' }] }));
+  const asset = { id: factId(stableId('asset')), type: 'content.asset', rev: 1, epoch: '0' };
+  const entry = { id: factId(stableId('entry')), type: 'activity.workspaceEntry', rev: 1, epoch: '0' };
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, asset.id, asset.type, {
+      kind: 'capture', title: '材料', blocks: [], basis: [source],
+    }, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, entry.id, entry.type, {
+      kind: 'page', title: '笔记', body: 'A', basis: [{ id: turn.id, rev: turn.rev, epoch: turn.epoch }],
+    }, ['storage', 'teaching']);
+  }));
+  const sharedMaterials = [asset, entry].map(source => ({ source, pieces: [{ text: 'A' }] }));
   const question = { id: 'q1', kind: 'rubric', prompt: '说明理由', rubric: '举例', sharedMaterials };
   const { id } = await workbook.save({ requestId: 'shared-593', title: '练习', questions: [question] });
   const submitted = await workbook.submit(id, { requestId: 'attempt-593', answers: { q1: 'B' } });
   const attemptId = factId(submitted.attempts[0]!.id);
   await seedRubricAssessment(db, {
     paperId: factId(id), attemptId, questionId: question.id, rubric: question.rubric, verdict: 'incorrect',
-    evidence: ['B'], mode: 'following', extraInputs: [source, turn].map(({ id }) => ({ id, rev: 1, accessEpoch: '0' })),
+    evidence: ['B'], mode: 'following', extraInputs: [asset, entry, source, turn].map(({ id }) => ({ id, rev: 1, accessEpoch: '0' })),
   });
   await workbook.correct(id, attemptId, { attemptRev: 1, itemId: 'q1', answer: 'C' }, '0');
   await workbook.setTeaching(id, attemptId, { paperRev: 1, attemptRev: 1, enabled: true });
@@ -136,4 +146,31 @@ studioPgTest('MAN-593 共享材料只授权保存时保留本人原判，缺漏�
   expect(await tomorrow()).toMatchObject({ day2: null });
   expect(await workbook.review()).toMatchObject([{ answer: 'B', correction: { correctedAnswer: 'C', verdict: 'pending' } }]);
   expect((await workbook.get(id)).attempts[0]).toMatchObject({ correctedItemIds: ['q1'], assessments: [{ verdict: 'incorrect' }] });
+  await mutateFactAccess(db, turn.id, { bumpEpoch: true });
+  expect(await workbook.review()).toEqual([]);
+  expect(await workbook.list()).toEqual([]);
+});
+
+studioPgTest('MAN-593 客观题共享材料撤销教学后本人仍可查看原卷和错答，来源撤回后隐藏', async db => {
+  const [activity, content, capture, plan] = await loadStudioTestModules('activity', 'content', 'capture', 'plan');
+  const workbook = openWorkbook(db, activity);
+  const source = { id: factId(stableId('exact-source')), type: 'activity.textMaterial', rev: 1, epoch: '0' };
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, source.id, source.type, { title: '材料', text: 'A' }, ['storage', 'teaching'])));
+  const sharedMaterials = [{ source, pieces: [{ text: 'A' }] }];
+  const { id } = await workbook.save({
+    requestId: 'exact-paper', title: '练习', questions: [
+      { id: 'q1', kind: 'exact', prompt: '计算', answers: ['4'], selfCheck: false, sharedMaterials },
+    ],
+  });
+  await workbook.submit(id, { requestId: 'exact-attempt', answers: { q1: '3' } });
+  await openWorkspaceAccess(db, activity, content, capture, plan).setTeaching(source.id, { expectedRev: 1, enabled: false });
+  expect(await workbook.list()).toMatchObject([{ id }]);
+  expect(await workbook.get(id)).toMatchObject({
+    questions: [{ sharedMaterials }], attempts: [{ answers: { q1: '3' }, correctionItemIds: ['q1'] }],
+  });
+  expect(await workbook.review()).toMatchObject([{ questionId: 'q1', answer: '3' }]);
+  await mutateFactAccess(db, source.id, { retract: true });
+  expect(await workbook.list()).toEqual([]);
+  expect(await workbook.review()).toEqual([]);
 });
