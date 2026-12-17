@@ -118,7 +118,8 @@
   .mn-omission-ledger, .mn-playbook-steps { margin: 0; padding-left: 18px; font-size: var(--type-body-sm); display: grid; gap: 4px; }
   .mn-omission-ledger { color: var(--on-surface-variant); }
   .mn-lane-tabs { display: flex; justify-content: flex-start; }
-  .mn-playbook-card { display: grid; gap: 8px; padding: 14px 16px; }
+  .mn-playbook-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 14px 16px; overflow-wrap: anywhere; }
+  .mn-playbook-card :is(h3, li, p):has(.katex) { min-width: 0; max-width: 100%; overflow: auto; padding-block: 0.15em; }
   .mn-growth-check { display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
   .mn-growth-check p { margin: 0; }
   .mn-cal-card, .mn-mirror-card, .mn-digest { display: grid; gap: 12px; }
@@ -140,15 +141,16 @@
   .mn-cal-bar-obs { background: var(--primary); }
   .mn-mirror-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .mn-mirror-side {
+    min-width: 0; overflow-wrap: anywhere;
     display: grid; gap: 6px; padding: 12px 14px; border-radius: var(--shape-md); background: var(--surface-container-low);
     font-size: var(--type-body-sm);
   }
   .mn-mirror-side.is-now { background: var(--secondary-container); color: var(--on-secondary-container); }
-  .mn-mirror-side p { margin: 0; line-height: var(--type-body-leading); }
+  .mn-mirror-side p { margin: 0; min-width: 0; line-height: var(--type-body-leading); }
+  .mn-mirror-side p:has(.katex) { overflow: auto hidden; padding-block: 0.15em; }
   .mn-anthology, .mn-anthology-quarter { display: grid; gap: 12px; }
   .mn-anthology-quarter-label { font-size: var(--type-body-sm); color: var(--on-surface-variant); margin: 0; font-weight: 640; }
   .mn-anthology-entry .mn-keypoint-actions { justify-content: flex-end; }
-  .mn-anthology-entry .mn-mirror-side { overflow-wrap: anywhere; }
   .mn-anthology-entry .mn-mirror-side a { font-size: var(--type-body-sm); color: inherit; }
   .mn-meta-strip, .mn-rebut-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .mn-rebut-bar { padding-top: 6px; border-top: 1px dashed var(--outline-variant); }

@@ -9,7 +9,9 @@ import { catchUnavailable, memoAsync, optionalRecord } from '@mangekyo/module-ac
 import { readFrozenWorkbookBank } from '@mangekyo/module-activity/views/workbook-bank';
 import { workbookAttempt, workbookAttemptType, WorkbookSourceMismatch } from '@mangekyo/module-activity/views/workbook-values';
 import { witnessList } from '@mangekyo/module-learner/views/memory-evidence';
-import { projectThresholdAnthology, type AnthologyInput } from '@mangekyo/module-learner/views/mastery-mirror';
+import {
+  projectThresholdAnthology, sanitizeMirrorExcerpt, type AnthologyInput, type MasteryMirrorResult,
+} from '@mangekyo/module-learner/views/mastery-mirror';
 import {
   isModelCompetitionOutput, modelCompetitionDeriver, modelCompetitionType,
 } from '@mangekyo/module-learner/views/model-competition';
@@ -118,6 +120,32 @@ async function readWitness(
     workRefId: `${submission.id}:${row.itemId}`, conceptId, occurredAt: attempt.submittedAt, href: `/papers/${attempt.paperId}?${query}`,
   };
   return { work, title, excerpt, feedbackCorrect, highLoad: Boolean(attempt.pacing) || attempt.paper.questions.length >= 4 };
+}
+
+// 成长镜已按独立证据选定两端。仅为原题位补充教学授权仍有效的本人作答，不从实证录另选一对。
+export async function withMirrorAnswers(
+  mirror: MasteryMirrorResult, attempts: readonly ConceptEvidenceRow[], read: FactReader, excluded: ReadonlySet<string>,
+): Promise<MasteryMirrorResult> {
+  if (mirror.status !== 'ready') return mirror;
+  const { card } = mirror;
+  const open = teachingFacts(read, excluded);
+  const openAttempt = openAttempts(read, open);
+  const resolve = async (workRefId: string) => {
+    const row = attempts.find(r => r.conceptId === card.conceptId && `${r.submission.id}:${r.itemId}` === workRefId);
+    return row && readWitness(row, open, openAttempt, excluded);
+  };
+  const past = await resolve(card.past.workRefId);
+  const present = await resolve(card.present.workRefId);
+  return {
+    ...mirror,
+    card: {
+      ...card,
+      past: past ? { ...card.past, stuckExcerpt: sanitizeMirrorExcerpt(past.excerpt), href: past.work.href } : card.past,
+      present: present ? {
+        ...card.present, independentStepExcerpt: sanitizeMirrorExcerpt(present.excerpt), href: present.work.href,
+      } : card.present,
+    },
+  };
 }
 
 export async function readOwnWordsPin(value: unknown, open: Open) {

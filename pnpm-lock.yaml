@@ -257,6 +257,9 @@ importers:
       '@mangekyo/module-content':
         specifier: workspace:*
         version: link:../content
+      '@mangekyo/presentation-runtime':
+        specifier: workspace:*
+        version: link:../../packages/presentation-runtime
 
   modules/plan:
     dependencies:

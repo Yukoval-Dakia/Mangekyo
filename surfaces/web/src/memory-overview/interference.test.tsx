@@ -219,3 +219,32 @@ it('MAN-386 仅充分样本展示可展开分档，影子或失败只回退到�
   await view.rerender(panel('unavailable'));
   expect(card()).toBeNull();
 });
+
+it('MAN-537 两类原迹分栏排版，残缺题干不吞掉本人作答，冷却时移除对照', async () => {
+  using fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 404 }));
+  const text = '只需$5! 计算$ x $ and $y$。$5 和 $10。缺 }$ 后文，求 $v_0=-3$ (a) $x=1$。残片 $x_ 后文，$ then $m=2$ and $n=3$，$x · 我的作答：'
+    + '$\\\\Delta v$。设$ a+b=c $，求$ c $。算$x_ ij, $ a=2 $xy$ and $z$。$5!x$ (a) $y$。$x_ ij $与$ c $和 $$z$$。$x_ ij $与$ c';
+  const past = { stuckExcerpt: text, href: '/papers/past' };
+  const present = { kind: 'independent', excerpt: text, independentStepExcerpt: text, href: '/papers/now' };
+  const entry = { id: 'entry', toneVerified: true, past, present, playbook: { id: 'pb', strategyId: 'method。' } };
+  const thresholdAnthology = { quarters: [{ key: 'q', entries: [entry] }] };
+  const lanes = { playbooks: [{ id: 'pb', strategyId: 'method!', status: 'verified', steps: ['first'], counterexamples: [] }] };
+  const data = normalizeOverview({ quietMasteryMirror: { status: 'ready', card: entry }, thresholdAnthology, lanes });
+  await using view = scoped(await mountComponent(<MemoryOverviewPanel initialOverview={data} initialComparisons={null} />));
+  const sides = view.container.querySelectorAll('.mn-mirror-side');
+  expect(sides).toHaveLength(4);
+  for (const side of sides) {
+    const formulas = Array.from(side.querySelectorAll('math annotation'), node => node.textContent?.trim());
+    expect(formulas).toEqual(['x', 'y', 'v_0=-3', 'x=1', 'x_ 后文，', 'm=2', 'n=3',
+      '\\Delta v', 'a+b=c', 'c', 'x_ ij,', 'xy', 'z', '5!x', 'y', 'x_ ij', 'c', 'z', 'x_ ij']);
+    expect(side.querySelector('math msub')).toBeTruthy();
+    for (const fragment of ['$5 和 $10。缺 }$ 后文', ' then ']) expect(side.textContent).toContain(fragment);
+    expect(side.querySelector('a')?.pathname).toMatch(/^\/papers\/(past|now)$/);
+    expect(side.textContent).not.toContain(entry.playbook.strategyId);
+  }
+  expect(view.container.querySelector('.mn-anthology-entry')?.textContent).toContain(lanes.playbooks[0]!.steps[0]);
+  const cool = normalizeOverview({ quietMasteryMirror: { status: 'cooldown', nextEligibleAt: '2027-01-01', remainingDays: 8 } });
+  await view.rerender(<MemoryOverviewPanel key="cool" initialOverview={cool} initialComparisons={null} />);
+  expect(view.container.querySelector('.mn-mirror-card')?.textContent).toContain('8');
+  expect(view.container.querySelector('.mn-mirror-side')).toBeNull();
+});

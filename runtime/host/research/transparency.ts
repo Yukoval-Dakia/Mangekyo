@@ -49,7 +49,7 @@ import { RequestError } from '../core/endpoint-kit.ts';
 import { externalSourceReadScope } from '../core/external-source-host.ts';
 import { purpose as teachingPurpose, studioLearner } from '../core/identity.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
-import { readGrowthHolds } from './threshold-anthology.ts';
+import { readGrowthHolds, withMirrorAnswers } from './threshold-anthology.ts';
 import { conceptTeachingReader } from '../knowledge/recent-fragments.ts';
 import { readConceptEvolution } from '../knowledge/concept-evolution.ts';
 import { graphEvidenceReader, readMasterySnapshot } from '../knowledge/graph-mastery-read.ts';
@@ -537,8 +537,9 @@ export function openTransparency(
           nodes: graph.nodes.filter(node => !excluded.has(node.id)),
           attemptEvidence: attempts, held, suppressedItems,
         });
+        const readTeaching = graphEvidenceReader(tx, readers, teachingPurpose, check);
         const overview = await readMemoryOverview(tx, asOf, {
-          readStorage, readTeaching: graphEvidenceReader(tx, readers, teachingPurpose, check),
+          readStorage, readTeaching,
           calmShieldActive: alignment.campaignArc.policy.calmShield,
           check, calibration, attemptEvidence: attempts, snapshots, shadowEvidence, metacognitivePatterns, weaknessSummary,
           excluded, suppressedItems,
@@ -559,6 +560,7 @@ export function openTransparency(
         });
         return {
           ...overview, weaknessSummary, ...metacognitivePatterns, memoryNetwork,
+          quietMasteryMirror: await withMirrorAnswers(overview.quietMasteryMirror, attempts, readTeaching, excluded),
           carePaused, calmShieldActive,
           ...(extras?.gardening ? { gardening: await extras.gardening(tx, check) } : {}),
         };

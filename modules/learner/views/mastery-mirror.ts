@@ -1,4 +1,5 @@
 import { stableId } from '@mangekyo/kernel';
+import { mapDollarMath, splitMathExcerpt } from '@mangekyo/presentation-runtime/mkx';
 import { compareId, DAY_MS } from './mastery.ts';
 
 export type MirrorPastWitness = {
@@ -40,21 +41,43 @@ export const EMOJI_RE = /[🎉🏆🥇🥈🥉🎖🏅🔥👏✨💪🌟🙌�
 
 /** Shared anti-hype sanitizer for quiet memory views (mastery mirror and first-week arc). */
 export function sanitizeMirrorText(input: string): string {
+  return trimMirrorText(quietProse(input));
+}
+
+function quietProse(input: string) {
   return input
     .replace(EMOJI_RE, '')
     .replace(HYPE_RE, '')
     .replace(/[!！]+/g, '。')
     .replace(/。{2,}/g, '。')
-    .replace(/\s{2,}/g, ' ')
-    .replace(/^[\s，,。、:：]+/, '')
+    .replace(/\s{2,}/g, ' ');
+}
+
+function trimMirrorText(input: string) {
+  return input.replace(/^[\s，,。、:：]+/, '')
     .trim();
+}
+
+// 摘录保留原始数学内容。只在整段首尾清理空白，避免吞掉公式两侧的文字间隔。
+function quietOutsideTex(text: string) {
+  let out = '', start = 0;
+  for (const match of text.matchAll(/(?<!\\)(\\{1,2})(?:\([^\n]*?\1\)|\[[\s\S]*?\1\])/g)) {
+    out += quietProse(text.slice(start, match.index)) + match[0];
+    start = match.index + match[0].length;
+  }
+  return out + quietProse(text.slice(start));
+}
+
+export function sanitizeMirrorExcerpt(input: string): string {
+  const runs = input.split(/(?= · 我的作答：)/).flatMap(splitMathExcerpt);
+  return trimMirrorText(runs.flatMap(part => mapDollarMath(part, quietOutsideTex, span => span)).join(''));
 }
 
 function earliestByConcept(previous: readonly MirrorPastWitness[], nowMs: number) {
   const earliestPast = new Map<string, { witness: MirrorPastWitness; ms: number; excerpt: string }>();
   for (const past of previous) {
     const ms = Date.parse(past.occurredAt);
-    const excerpt = sanitizeMirrorText(past.stuckExcerpt);
+    const excerpt = sanitizeMirrorExcerpt(past.stuckExcerpt);
     if (!Number.isFinite(ms) || ms > nowMs || !excerpt) continue;
     const prev = earliestPast.get(past.conceptId);
     if (!prev || ms < prev.ms || (ms === prev.ms && past.workRefId < prev.witness.workRefId)) {
@@ -79,7 +102,7 @@ function matchWitnesses(previous: readonly MirrorPastWitness[], current: readonl
     if (!present.unprompted) continue;
     reason = 'gap_too_short';
     const presentMs = Date.parse(present.occurredAt);
-    const independentStepExcerpt = sanitizeMirrorText(present.independentStepExcerpt);
+    const independentStepExcerpt = sanitizeMirrorExcerpt(present.independentStepExcerpt);
     const spanMs = presentMs - pastEntry.ms;
     if (!Number.isFinite(presentMs) || presentMs > nowMs || !independentStepExcerpt || spanMs < 14 * DAY_MS) continue;
     if (!best || (presentMs - best.presentMs || spanMs - best.spanMs || compareId(best.present.conceptId, present.conceptId)) > 0) {
@@ -183,14 +206,13 @@ function anthologySide(w: MirrorPastWitness | MirrorPresentWitness): AnthologySi
 function anthologyExtras(input: AnthologyInput) {
   const pins = new Map<string, AnthologyPin>();
   for (const pin of input.pins ?? []) {
-    const text = sanitizeMirrorText(pin.text);
+    const text = sanitizeMirrorExcerpt(pin.text);
     if (allowed(pin) && text && !pins.has(pin.conceptId)) pins.set(pin.conceptId, { text, ...(pin.href ? { href: pin.href } : {}) });
   }
   const playbooks = new Map<string, AnthologyPlaybook>();
   for (const pb of input.playbooks ?? []) {
-    const strategyId = sanitizeMirrorText(pb.strategyId);
-    if (allowed(pb) && pb.verified && strategyId && !playbooks.has(pb.conceptId)) {
-      playbooks.set(pb.conceptId, { id: pb.id, strategyId });
+    if (allowed(pb) && pb.verified && pb.id && pb.strategyId.trim() && !playbooks.has(pb.conceptId)) {
+      playbooks.set(pb.conceptId, { id: pb.id, strategyId: sanitizeMirrorText(pb.strategyId) });
     }
   }
   const notes = new Map<string, string>();
@@ -222,7 +244,7 @@ export function projectThresholdAnthology(input: AnthologyInput): ThresholdAntho
     if (!past || past.witness.workRefId === w.workRefId || ms <= past.ms) continue;
     const inhibited = w.breakthrough === 'inhibited_under_load';
     if (!inhibited && (!w.unprompted || ms - past.ms < 21 * DAY_MS)) continue;
-    const excerpt = sanitizeMirrorText(w.independentStepExcerpt);
+    const excerpt = sanitizeMirrorExcerpt(w.independentStepExcerpt);
     const start = Math.floor(ms / quarterMs) * quarterMs;
     if (!excerpt || (quarters.get(start)?.entries.length ?? 0) >= 5) continue;
     const id = `anthology:${stableId(conceptId, past.witness.workRefId, w.workRefId)}`;
