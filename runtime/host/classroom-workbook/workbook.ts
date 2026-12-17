@@ -28,7 +28,7 @@ import {
 } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import {
-  bindPreSubmitRevisionWitness, busWitnessOf, openFrozenPreSubmitPaper, type PreSubmitRevisionCheck,
+  bindPreSubmitRevisionWitness, busWitnessOf,
 } from '@mangekyo/module-activity/views/pre-submit-revision';
 import { formalItemErrorStage, type AssessmentResult } from '@mangekyo/module-activity/views/assessment-values';
 import {
@@ -65,16 +65,11 @@ import {
 import { workspaceEntryType } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { captureSourceCommand } from '@mangekyo/module-capture/views/source';
 import { formatQuestionPromptWithSharedMaterials } from '@mangekyo/module-content/views/asset-contract';
-import { selectAuthorizedPreSubmitItems } from '@mangekyo/module-learner/views/diagnosis-slice';
-import {
-  projectPreSubmitPitfalls, type PreSubmitPitfall, type PreSubmitPitfallRead,
-} from '@mangekyo/module-learner/views/pre-submit-pitfalls';
 import {
   recurringErrorCluster, type RecurringErrorItemRef, type RecurringErrorRead,
 } from '@mangekyo/module-learner/views/recurring-error-cluster';
 import * as hc from '../core/index.ts';
 import { readCurrentQuestionVerification, workbookPartEdges, type IssueBank } from '../knowledge/iqdb.ts';
-import { tracePitfalls } from '../knowledge/process-trace.ts';
 import { openKnowledgeEdge, resolveSource, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import {
   isWorkbookExternalSource, retentionPurpose, selectedWorkbookRead, studioWorkbookEvidence,
@@ -306,64 +301,9 @@ export function openWorkbookContext(db: k.Db, activity: LoadedModule, hooks: k.C
   };
 }
 
-import {
-  buildPreSubmitPitfallRule, type PitfallRule, type WorkbookPreSubmitAuthority, type WorkbookPreSubmitReadOptions,
-} from '../knowledge/workbook-pre-submit.ts';
-
-export async function readWorkbookPreSubmitPitfalls(
-  tx: k.ReadTransaction, paperId: k.FactId, options: WorkbookPreSubmitReadOptions = {},
-): Promise<PreSubmitPitfall[]> {
-  const use = options.purpose ?? hc.purpose;
-  const maySend: WorkspaceSourceRecipient = options.maySend ?? (() => true);
-  const scope: PreSubmitPitfallRead['scope'] = { learner: tx.learner, purpose: use, recipient: options.recipient ?? 'learner' };
-  const authorized = k.createAuthorizedFactReader(tx, use, maySend);
-  const paperFact = await openFact(authorized, paperId);
-  if (paperFact?.type !== wb.workbookPaperType) return [];
-  const observedThrough = await k.readLearnerClock(tx);
-  const candidates = options.rules ?? (await options.loadRules?.(tx, scope, paperId)) ?? [];
-  const trace = use === hc.purpose && scope.recipient === 'learner'
-    ? await tracePitfalls(tx, paperFact, maySend) : [];
-  if (!candidates.length) return trace;
-  const rules = (await Promise.all(candidates.map(c => buildPreSubmitPitfallRule(tx, scope, maySend, c))))
-    .filter((r): r is PitfallRule => r !== undefined);
-  if (!rules.length) return trace;
-  const history = options.history ?? (await options.loadHistory?.(tx, scope, paperId)) ?? [];
-  const evidence = studioWorkbookEvidence(use, maySend);
-  const base = await projectPreSubmitPitfalls({
-    scope,
-    reopen: (_scope, ref) =>
-      openFact(authorized, ref.id, ref.mode === 'following' ? { mode: 'following' } : { mode: 'pinned', rev: ref.rev }),
-    openItem: options.openItem ?? (async () => undefined),
-    ...(options.observeDiscipline ? { observeDiscipline: options.observeDiscipline } : {}),
-    openPaper: (_scope, witness) => openFrozenPreSubmitPaper({
-      tx, read: authorized, purpose: use, observedThrough, witness, isDenied: k.isFactReadDenied,
-      readConceptLinks: source => evidence.readItemConceptLinks(tx, source, observedThrough, edgeId =>
-        openKnowledgeEdge(tx, edgeId, { recipient: 'workspace', purpose: use, maySend }),
-      ),
-    }),
-  }, { asOfAt: options.asOfAt ?? new Date().toISOString(), observedThrough, paper: busWitnessOf(paperFact, 'following'), history, rules });
-  return [...base, ...trace];
-}
-
-export async function verifyWorkbookPreSubmitRevision(
-  tx: k.ReadTransaction, check: PreSubmitRevisionCheck, authority: WorkbookPreSubmitAuthority = {},
-): Promise<readonly string[]> {
-  const eligible = selectAuthorizedPreSubmitItems(
-    await readWorkbookPreSubmitPitfalls(tx, check.paperId, { ...authority, asOfAt: check.submittedAt }), check.candidateItemIds,
-  );
-  if (!eligible.length) return [];
-  const revised: string[] = [];
-  const cutoff = (BigInt(await k.readLearnerClock(tx)) + 1n).toString() as k.Tick;
-  const evidence = studioWorkbookEvidence(storagePurpose, () => true);
-  for (const itemId of eligible) {
-    const res = await evidence.readPreSubmitIndependence(
-      tx, { id: check.paperId, rev: check.paperRev }, itemId,
-      { learner: tx.learner, id: check.attemptId, rev: 1 as k.Revision }, cutoff,
-    );
-    if (res.independent) revised.push(itemId);
-  }
-  return revised;
-}
+import type { WorkbookPreSubmitAuthority, WorkbookPreSubmitReadOptions } from '../knowledge/workbook-pre-submit.ts';
+import { readWorkbookPreSubmitPitfalls, verifyWorkbookPreSubmitRevision } from './pre-submit.ts';
+export { readWorkbookPreSubmitPitfalls, verifyWorkbookPreSubmitRevision } from './pre-submit.ts';
 
 function fail(status: number, message: string): never {
   throw new hc.RequestError(status, message);
@@ -567,7 +507,8 @@ async function readWorkbookReview(tx: k.ReadTransaction, preSubmit?: WorkbookPre
   const asOfAt = new Date().toISOString();
   const evidence = studioWorkbookEvidence(use, maySend);
   const birthOf = cr.memoWorkbookRead((ref: k.FactSnapshot['ref']) => readActivitySubmissionBirth(tx, ref, wb.workbookAttemptType));
-  const causes = preSubmit?.openItem ? [] : (await readMisconceptions(tx, maySend)).items;
+  const prepared = preSubmit?.openItem ?? await preSubmit?.prepareHistory?.(tx, scope, defaultHistory, maySend);
+  const causes = prepared ? [] : (await readMisconceptions(tx, maySend)).items;
   const questionEvidence = async (source: wb.WorkbookSourceQuestionRef | undefined, through: k.Tick) => {
     if (!source) return { concepts: [], question: undefined };
     const links = await evidence.readItemConceptLinks(tx, source, through, edgeId =>
@@ -625,7 +566,7 @@ async function readWorkbookReview(tx: k.ReadTransaction, preSubmit?: WorkbookPre
     };
   };
   const reader: RecurringErrorRead = {
-    scope, openItem: preSubmit?.openItem ?? openItem,
+    scope, openItem: prepared ?? openItem,
     reopen: (_scope, ref) =>
       openFact(authorized, ref.id, ref.mode === 'following' ? { mode: 'following' } : { mode: 'pinned', rev: ref.rev }),
   };

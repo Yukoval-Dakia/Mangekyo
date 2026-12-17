@@ -334,15 +334,18 @@ export const createAuthorizedFactReader = (
 ) => authorizedFactReader(tx, purpose, maySend, readFact, options);
 export function snapshotFactReaders(tx: ReadTransaction) {
   const reads = new Map<string, Promise<FactSnapshot>>();
+  const pins = new Map<string, FactRow | undefined>();
+  const pinKey = (use: string, id: FactId, rev: number) => JSON.stringify([use, id, rev]);
   const rowsByPurpose = new Map<string, Map<FactId, FactRow | undefined>>();
   const load: typeof readFact = (_tx, purpose, id, options) => {
     const key = JSON.stringify([purpose, id, options.mode, options.mode === 'pinned' ? options.rev : null, options.requirePurpose ?? null]);
     const existing = reads.get(key);
     if (existing) return existing;
     const preloaded = rowsByPurpose.get(purpose);
-    const row = preloaded?.get(id);
-    // A pin can reuse the current row only at that exact revision. Preserve pinned projection and all access checks.
-    const result = preloaded?.has(id) && (options.mode === 'following' || row?.rev === options.rev)
+    const pin = options.mode === 'pinned' ? pinKey(purpose, id, options.rev) : undefined;
+    const cachedPin = pin !== undefined && pins.has(pin);
+    const row = cachedPin ? pins.get(pin) : preloaded?.get(id);
+    const result = cachedPin || (preloaded?.has(id) && (options.mode === 'following' || row?.rev === options.rev))
       ? Promise.resolve().then(() => projectFactRow(tx, purpose, id, parseFactOptions(options), options, row))
       : readFact(tx, purpose, id, options);
     reads.set(key, result);
@@ -350,6 +353,23 @@ export function snapshotFactReaders(tx: ReadTransaction) {
   };
   return (purpose: string, maySend: ExternalSourceRecipient, options?: AuthorizedFactReaderOptions) => ({
     ...authorizedFactReader(tx, purpose, maySend, load, options),
+    async preloadPinned(refs: readonly { id: FactId; rev: number }[]) {
+      const missing = new Map<string, { id: FactId; rev: number }>();
+      for (const { id, rev } of refs) {
+        const key = pinKey(purpose, requireFactId(id), requireRevision(rev as Revision));
+        if (!pins.has(key) && rowsByPurpose.get(purpose)?.get(id)?.rev !== rev) missing.set(key, { id, rev });
+      }
+      if (!missing.size) return;
+      const batch = [...missing.values()];
+      const rows = await queryRows<FactRow & { id: FactId; requested: number }>(tx,
+        `SELECT f.id,p.rev AS requested,${factColumns('$4::text')},f.current_rev AS equivalent_rev
+         FROM unnest($2::text[],$3::int[]) p(id,rev) JOIN facts f ON f.learner_id=$1 AND f.id=p.id
+         LEFT JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,p.rev)
+         WHERE ${factNotErased}`,
+        [tx.learner, batch.map(r => r.id), batch.map(r => r.rev), purpose]);
+      for (const key of missing.keys()) pins.set(key, undefined);
+      for (const row of rows) pins.set(pinKey(purpose, row.id, row.requested), row);
+    },
     async preloadFollowing(ids: readonly FactId[]) {
       let cache = rowsByPurpose.get(purpose);
       if (!cache) rowsByPurpose.set(purpose, cache = new Map());

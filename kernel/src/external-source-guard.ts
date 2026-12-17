@@ -25,6 +25,8 @@ export interface ExternalSourceReadScope<View = ReadTransaction, Tx = DbTransact
   read<T>(project: (tx: View, check: ExternalSourceCheck) => Promise<T>): Promise<T>;
   read<P, T>(project: (tx: View, check: ExternalSourceCheck) => Promise<P>, publish: (tx: Tx, check: ExternalSourceCheck) => Promise<T>): Promise<T>;
   check(tx: View): ExternalSourceCheck;
+  prepareWrite?<P, T>(project: (tx: View, check: ExternalSourceCheck) => Promise<P>,
+    publish: (tx: Tx, prepared: P) => Promise<T>): Promise<T>;
   publishAfterChecks<P, T>(project: (tx: Tx, check: ExternalSourceCheck, collect: boolean) => Promise<P>, publish: (tx: Tx, prepared: P) => Promise<T>): Promise<T>;
 }
 export interface ExternalSourceGuard {
@@ -213,5 +215,41 @@ export function createExternalSourceReadFence<View, Tx extends View, P extends E
       return publish(tx, await project(tx, check(tx), false));
     });
   }
-  return { read, check, publishAfterChecks };
+  // The caller must fence its local snapshot (including absence) in publish.
+  // Replay authority checks under lock, never the projection or remote I/O.
+  async function prepareWrite<P2, T>(project: (tx: View, check: ExternalSourceCheck) => Promise<P2>,
+    publish: (tx: Tx, prepared: P2) => Promise<T>) {
+    if (lockedReadOnly) throw new Error('A read-only external source scope cannot publish');
+    const { initial, plan } = await snapshot(async tx => {
+      const plan = prepare(tx);
+      return { initial: await project(tx, plan.collect), plan };
+    });
+    const recheck: ((verify: ExternalSourceCheck) => Promise<void>)[] = [];
+    let prepared = initial;
+    if (!plan.empty()) {
+      await plan.resolve();
+      prepared = await snapshot(async tx => {
+        const verify = check(tx);
+        const track: ExternalSourceCheck = async fact => {
+          await verify(fact);
+          recheck.push(current => current(fact));
+        };
+        track.choose = async proofs => {
+          const index = await verify.choose!(proofs);
+          recheck.push(async current => {
+            if (await current.choose!(proofs) !== index) throw new ExternalSourceUnconfirmedError();
+          });
+          return index;
+        };
+        return project(tx, track);
+      });
+    }
+    return locked(async tx => {
+      signal?.throwIfAborted();
+      const verify = check(tx);
+      for (const confirm of recheck) await confirm(verify);
+      return publish(tx, prepared);
+    });
+  }
+  return { read, check, publishAfterChecks, prepareWrite };
 }

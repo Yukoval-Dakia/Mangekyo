@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { assertDeletionWatermark } from '@mangekyo/kernel/host-api';
 import {
-  canonicalJsonString,
+  canonicalJsonString, readLearnerClock,
   commandId,
   isFactUnavailable,
   type Db,
@@ -102,6 +102,27 @@ export function openStudioEndpointHost(
     assertDeletionWatermark,
     readGuarded: <Result>(run: GuardedEndpoint<ReadTransaction, Result>) =>
       guardFor(db, sourceGuard).readScope(studioLearner, { readOnly: true }).read(run).catch(reject),
+    async preparedWrite<P, Result>(watermark: string, prepare: GuardedEndpoint<ReadTransaction, P>,
+      publish: (tx: DbTransaction, prepared: P) => Promise<Result>) {
+      const changed = Symbol('snapshot changed');
+      for (let attempt = 0; ; attempt++) {
+        const scope = guardFor(db, sourceGuard).readScope(studioLearner);
+        if (!scope.prepareWrite) throw requestError(503, '来源核验不可用。');
+        try {
+          return await scope.prepareWrite(async (tx, check) => {
+            await assertDeletionWatermark(tx, watermark);
+            return { clock: await readLearnerClock(tx), value: await prepare(tx, check) };
+          }, async (tx, prepared) => {
+            await assertDeletionWatermark(tx, watermark);
+            if (await readLearnerClock(tx) !== prepared.clock) throw changed;
+            return publish(tx, prepared.value);
+          });
+        } catch (error) {
+          if (error !== changed) return reject(error);
+          if (attempt >= 2) throw requestError(409, '依据已变化，请重新核对。', 'pocket_sheet_stale');
+        }
+      }
+    },
     offlineGuarded:
       <Input, Result>(
         parse: (raw: Record<string, unknown>, requestId: string) => Input,

@@ -66,7 +66,7 @@ export function assemble(db, [activity, content, , capture, companion, learner],
   const workbook = openWorkbook(db, activity, {
     capture, pythonHost: python, verificationConfigured: false,
     context: { backtrace: workbookBacktrace, activePosttest: retention.activePosttest },
-    preSubmit: createStudioPreSubmitAuthority(db),
+    preSubmit: createStudioPreSubmitAuthority(),
     onResearchFactsChanged: async (tx, tick, changes) => {
       await research.workbookChanged(tx, tick, changes);
       await afterFactUpdate(tx, tick, changes);

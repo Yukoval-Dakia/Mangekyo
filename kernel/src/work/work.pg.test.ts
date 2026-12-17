@@ -220,7 +220,7 @@ it.skipIf(!testDatabaseUrl)('rolls back a failed migration and serializes concur
         (await db.query('SELECT observed_change_tick::text FROM work_waits')).rows,
         (await db.query('SELECT work_id, generation::text, state FROM work_outbox')).rows,
       ]).toEqual([
-        Array.from({ length: 24 }, (_, i) => ({ version: i + 1 })),
+        Array.from({ length: 25 }, (_, i) => ({ version: i + 1 })),
         [
           { id: 'a', state: 'ready', gather: null },
           { id: 'b', state: 'waiting', gather: null },
@@ -234,9 +234,9 @@ it.skipIf(!testDatabaseUrl)('rolls back a failed migration and serializes concur
         (await db.query("SELECT pending FROM slot_state WHERE slot_key = 'b'")).rows,
       ]).toEqual([true, [], [{ pending: 'none' }]]);
       const store = await workerStorage(db);
-      await db.query('INSERT INTO kernel_schema_migrations (version) VALUES (25)');
+      await db.query('INSERT INTO kernel_schema_migrations (version) VALUES (26)');
       expect(await workerStorage(db)).toBe(store);
-      await db.query('UPDATE kernel_runtime_identity SET minimum_worker_schema = 25');
+      await db.query('UPDATE kernel_runtime_identity SET minimum_worker_schema = 26');
       await expect(workerStorage(db)).rejects.toThrow('incompatible');
     },
     { initialize: legacyWorkSchema },

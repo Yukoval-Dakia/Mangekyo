@@ -170,37 +170,31 @@ export function openOrganizerReview(
         throw new RequestError(400, '请重新打开纸卡。');
       const reqId = endpointRequestId(input);
       const marks = validate(parsePocketCardMarks, input.marks);
-      const read = pocket(new URLSearchParams({ timeZone: input.timeZone }));
-      const verify = async (tx: ReadTransaction, check: ExternalSourceCheck) => {
-        const sheet = await read(tx, check);
+      const params = new URLSearchParams({ timeZone: input.timeZone });
+      const res = reconcilePocketCardMarks(marks);
+      return host.preparedWrite(wm, pocket(params), async (tx, sheet) => {
+        const current = calendar(params);
         const titles = new Map(sheet.panels.flatMap(panel => panel.items.map(row => [row.code, row.title] as const)));
-        if (sheet.version !== input.version || sheet.generatedDate !== input.generatedDate ||
+        if (current.dayOf(current.now) !== sheet.generatedDate || sheet.version !== input.version ||
+            sheet.generatedDate !== input.generatedDate ||
             new Set(marks.map(m => m.code)).size !== marks.length || marks.some(m => titles.get(m.code) !== m.topic))
           throw new RequestError(409, '纸卡内容或授权已变化，请重新核对。', 'pocket_sheet_stale');
-        return sheet;
-      };
-      return host.offlineGuarded(
-        () => reconcilePocketCardMarks(marks),
-        async (tx, check) => { await verify(tx, check); },
-        async (tx, check, res) => {
-          const sheet = await verify(tx, check);
-          const save = (suffix: string, title: string, markdown: string) =>
-            saveNote(tx, stableId('pocket-note', reqId, suffix), {
-              title, markdown: `${sheet.generatedDate} · 版次 ${sheet.version.slice(0, 10)}\n\n${markdown}`,
-            }, wm);
-          const notesCreated = [];
-          for (const item of res.flaggedFollowUps) {
-            const saved = await save(item.code, item.noteTitle, item.noteMarkdown);
-            notesCreated.push({ ...saved, code: item.code, topic: item.topic, title: item.noteTitle });
-          }
-          const acknowledgment = res.ackMarkdown
-            ? await save('ack', `口袋卡已看完 · ${sheet.generatedDate}`, res.ackMarkdown) : undefined;
-          return {
-            stabilizedCount: res.stabilizedTopics.length, flaggedCount: res.flaggedFollowUps.length,
-            notesCreated, ...(acknowledgment ? { acknowledgment } : {}), summary: res.summary,
-          };
-        },
-      )(input, wm);
+        const save = (suffix: string, title: string, markdown: string) =>
+          saveNote(tx, stableId('pocket-note', reqId, suffix), {
+            title, markdown: `${sheet.generatedDate} · 版次 ${sheet.version.slice(0, 10)}\n\n${markdown}`,
+          }, wm);
+        const notesCreated = [];
+        for (const item of res.flaggedFollowUps) {
+          const saved = await save(item.code, item.noteTitle, item.noteMarkdown);
+          notesCreated.push({ ...saved, code: item.code, topic: item.topic, title: item.noteTitle });
+        }
+        const acknowledgment = res.ackMarkdown
+          ? await save('ack', `口袋卡已看完 · ${sheet.generatedDate}`, res.ackMarkdown) : undefined;
+        return {
+          stabilizedCount: res.stabilizedTopics.length, flaggedCount: res.flaggedFollowUps.length,
+          notesCreated, ...(acknowledgment ? { acknowledgment } : {}), summary: res.summary,
+        };
+      });
     },
     commuteAudio: (params: URLSearchParams) => host.readGuarded((tx, check) => commute(tx, check, params)),
   };
