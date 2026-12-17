@@ -195,7 +195,7 @@ export async function runEffect(
   db: Db, request: EffectRequest,
   invoke: (providerEffectId: string, checkDispatch: (tx: DbTransaction) => Promise<void>) => Promise<Json>,
   authorize?: (tx: DbTransaction) => Promise<void> | void,
-  basis?: { manifest: Manifest; work?: WorkRef & { ownerSlot?: WorkRequest } }, budget?: EffectBudget,
+  basis?: { manifest: Manifest; recipientKey?: string; work?: WorkRef & { ownerSlot?: WorkRequest } }, budget?: EffectBudget,
 ): Promise<EffectResult> {
   const { ownerKind, ownerId, stepKey, label, input, payloadWork: work } = request;
   const learner = learnerId(request.learner), identity: EffectIdentity = [learner, ownerKind, ownerId, stepKey, label];

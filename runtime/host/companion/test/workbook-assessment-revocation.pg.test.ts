@@ -12,7 +12,8 @@ import { stableId, studioLearner } from '../../core/identity.ts';
 import { mockProviderSettings, openStudioTestConfig } from './fixtures/studio-config.ts';
 import { startMockServer } from './fixtures/studio-http.ts';
 import { mutateFactAccess, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
-import { loadStudioTestModule } from './modules.ts';
+import { openResearch } from '../../research/research.ts';
+import { loadStudioTestModule, studioTestCommands } from './modules.ts';
 
 function writeAssessmentSettings(config: ReturnType<typeof openStudioTestConfig>, origin: string) {
   const settings = mockProviderSettings({ baseUrl: origin + '/v1', model: 'assessment-fixture' });
@@ -202,5 +203,135 @@ studioPgTest('MAN-562 只有明确拒单可换代，重试再次限流后重放�
     const result = await grade('q1', 'last-retry');
     expect(result.attempts[0]?.assessments).toMatchObject([{ questionId: 'q1', verdict: 'correct' }]);
     expect(calls).toBe(4);
+  } finally { config.close(); await provider.close(); }
+});
+
+studioPgTest('MAN-591 独立与关联作答仅确认后可重批，暂缓、换账号和收窄再授权均不重发', async db => {
+  const activity = await loadStudioTestModule('activity');
+  const workbook = openWorkbook(db, activity);
+  const companion = await loadStudioTestModule('companion');
+  const research = openResearch(db, activity, companion);
+  const { send } = studioTestCommands(db, [companion], 'retry', 'storage');
+  const question = { id: 'q1', kind: 'rubric', prompt: '计算', rubric: '核对' };
+  const independent = await workbook.save({ requestId: 'retry-paper', title: '批改', questions: [question] });
+  const materialId = stableId('retry-material');
+  const sourceQuestionRef = { id: stableId('retry-source'), rev: 1 };
+  const upstream = { id: stableId('retry-upstream'), type: 'activity.textMaterial', rev: 1, epoch: '0' };
+  const source = { id: stableId('retry-shared'), type: 'content.asset', rev: 1, epoch: '0' };
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    for (const id of [materialId, upstream.id]) {
+      await seedStudioFact(tx, tick, id, upstream.type, { title: '材料', text: 'A' }, ['storage']);
+    }
+    await seedStudioFact(tx, tick, source.id, source.type, {
+      kind: 'capture', title: '共享材料', blocks: [], basis: [upstream],
+    }, ['storage']);
+    await seedStudioFact(tx, tick, sourceQuestionRef.id, 'activity.workspaceEntry', {
+      kind: 'question', title: '习题', body: question.prompt, rubric: question.rubric, basis: [],
+    }, ['storage']);
+  }));
+  const sharedMaterials = [{ source, pieces: [{ text: 'A' }] }];
+  const linked = await workbook.save({
+    requestId: 'linked-paper', title: '关联批改', materialId, questions: [{ ...question, sourceQuestionRef, sharedMaterials }],
+  });
+  const hold = (target: string, held: boolean) => send('companion.setMemoryHold', target + held, { target, held });
+  let calls = 0, outcome = 'pending', model = 'assessment-fixture';
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const provider = await startMockServer(async (_, res) => {
+    calls++;
+    if (outcome === 'rate') return void res.writeHead(429).end();
+    if (outcome === 'race') {
+      started.resolve();
+      await release.promise;
+    }
+    const verdict = outcome === 'race' ? 'incorrect' : 'correct';
+    const checks = [{ criterion: '结果', status: verdict, reference: '核对', quote: '42' }];
+    const delta = { content: outcome === 'pending' ? '{}' : JSON.stringify({ verdict, checks }) };
+    const chunk = { model, choices: [{ delta, finish_reason: 'stop' }] };
+    res.writeHead(200, { 'content-type': 'text/event-stream' }).end('data: ' + JSON.stringify(chunk) + '\n\ndata: [DONE]\n\n');
+  });
+  const config = openStudioTestConfig('retry-', { MANGEKYO_LLM_BASE_URL: '', MANGEKYO_LLM_API_KEY: '' });
+  try {
+    for (const mode of ['grant', 'same', 'model', 'both', 'rate', 'revoked', 'linked', 'linked-rate']) {
+      const paper = mode.startsWith('linked') ? linked : independent;
+      model = 'assessment-fixture';
+      const start = calls;
+      const [attempt] = (await workbook.submit(paper.id, {
+        requestId: 'attempt-' + mode, answers: { q1: '42' }, assessmentConsent: [],
+      })).attempts;
+      const id = attempt!.id;
+      const allow = (revision: number, allowed: boolean) =>
+        research.allow(paper.id, id, { requestId: 'grant-' + mode + '-' + revision, revision, allowed });
+      let settings = writeAssessmentSettings(config, provider.origin);
+      const grade = (requestId: string, confirmed = true) => workbook.assess(paper.id, id, {
+        requestId: 'grade-' + requestId, questionId: 'q1', consent: 'send-question-answer-rubric', providerBaseUrl: settings.baseUrl,
+        ...(confirmed && { route: { ...settings.tasks.assessment, baseUrl: settings.baseUrl, protocol: settings.protocol } }),
+      });
+      const grades = async () => (await workbook.get(paper.id)).attempts.find(a => a.id === id)?.assessments;
+      outcome = mode === 'rate' || mode === 'linked-rate' ? 'rate' : 'pending';
+      if (outcome === 'rate') await expect(grade('initial')).rejects.toMatchObject({ status: 429 });
+      else {
+        await grade('initial');
+        expect(await grades()).toMatchObject([{ verdict: 'pending' }]);
+      }
+      const testHold = mode === 'grant' || mode === 'linked';
+      if (testHold) await hold(id, true);
+      if (mode !== 'same' && mode !== 'model') await allow(1, true);
+      if (testHold) {
+        await expect(grade('held-attempt')).rejects.toMatchObject({ status: 403 });
+        expect(calls - start).toBe(1);
+        await hold(id, false);
+      }
+      if (mode === 'revoked') {
+        await allow(2, false);
+        await allow(3, true);
+        await expect(grade('blocked')).rejects.toMatchObject({ responseCode: 'grading_unknown' });
+        expect(calls - start).toBe(1);
+        continue;
+      }
+      if (mode === 'model' || mode === 'both') {
+        model = 'replacement';
+        settings = mockProviderSettings({ baseUrl: settings.baseUrl, model });
+        config.writeSettings(settings);
+      }
+      const correct = () => workbook.correct(paper.id, id, { attemptRev: 2, itemId: 'q1', answer: '43' }, '0');
+      if (mode === 'grant') {
+        await expect(correct()).rejects.toMatchObject({ status: 403 });
+        await expect(grade('initial')).rejects.toMatchObject({ status: 409 });
+      }
+      if (mode === 'linked') {
+        // The current command only offers holds for certain types. Existing source holds still apply.
+        for (const target of [paper.id, materialId, sourceQuestionRef.id, source.id, upstream.id]) {
+          const marker = stableId('memory-hold', target);
+          await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+            seedStudioFact(tx, tick, marker, 'companion.memoryHold', { target, held: true }, ['storage'])));
+          await expect(grade('held-' + target)).rejects.toMatchObject({ status: 403 });
+          expect(calls - start).toBe(1);
+          await mutateFactAccess(db, marker, { retract: true });
+        }
+      }
+      if (mode === 'grant' || mode === 'rate' || paper === linked) {
+        const original = settings;
+        settings = mockProviderSettings({ baseUrl: original.baseUrl, credentialRevision: 'different-account' });
+        config.writeSettings(settings);
+        await expect(grade('redirect')).rejects.toMatchObject({ responseCode: 'grading_unknown' });
+        settings = original;
+        config.writeSettings(settings);
+      }
+      outcome = mode === 'grant' ? 'race' : 'success';
+      await expect(grade('unconfirmed', false)).rejects.toMatchObject({ status: 409 });
+      expect(calls - start).toBe(1);
+      const retry = grade('retry');
+      if (mode === 'grant') {
+        await started.promise;
+        try { await expect(grade('competing')).rejects.toMatchObject({ responseCode: 'grading_unknown' }); }
+        finally { release.resolve(); }
+      }
+      await retry;
+      await grade('retry');
+      await grade('after-success');
+      expect(await grades()).toMatchObject([{ verdict: mode === 'grant' ? 'incorrect' : 'correct' }]);
+      if (mode === 'grant') await correct();
+      expect(calls - start).toBe(2);
+    }
   } finally { config.close(); await provider.close(); }
 });
