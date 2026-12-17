@@ -257,9 +257,10 @@ export async function carryRubricAssessments(tx: k.DbTransaction, tick: k.Tick, 
   if (!ids.length) return;
   for (const row of await querySlotDerivations(tx, { mode: 'archived', slotType: workbookRubricAssessmentType, ids })) {
     const basis = await unchangedAssessmentBasis(tx, row);
-    if (!basis?.teaching || !k.isJson(row.value)) continue;
+    if (!basis || (!basis.teaching && !basis.research) || !k.isJson(row.value)) continue;
     const manifest = k.parseManifest({ version: 1, learner: tx.learner, purpose: storagePurpose, gatherTick: tick, inputs: basis.inputs });
-    if ((await k.revalidateManifest(tx, manifest, 'teaching')).kind !== 'valid') continue;
+    const use = basis.teaching ? 'teaching' : 'background-research';
+    if ((await k.revalidateManifest(tx, manifest, use)).kind !== 'valid') continue;
     await k.storeSettledValue(tx, tick, {
       kind: 'carry', id: k.derivationId(k.stableId('rubric-purpose-carry', row.id, tick)),
       slotType: workbookRubricAssessmentType, key: row.slot_key, deriver: workbookRubricAssessmentVersion,

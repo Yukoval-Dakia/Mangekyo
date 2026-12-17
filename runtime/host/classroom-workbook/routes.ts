@@ -23,7 +23,7 @@ import { intakeFactType, materialType } from '@mangekyo/module-capture/views/int
 import {
   projectFaultPatterns, type FaultBacktraceMistakeSource, type FaultMistakeCrystalSource,
 } from '@mangekyo/module-companion/views/fault-pattern';
-import { readMisconceptions } from '../knowledge/misconceptions.ts';
+import { misconceptionWitnesses, readMisconceptions } from '../knowledge/misconceptions.ts';
 import {
   applyAssetQuestionSolutions, parseAsset, questionContractHints, questionPrompt, resolveQuestionSharedMaterials,
   type QuestionSolutionFields,
@@ -163,14 +163,16 @@ export async function loadFaultPatternsForLearner(db: Db, conceptId?: string) {
     const crystals: FaultMistakeCrystalSource[] = [];
     const attributed = new Set<string>();
     const { items } = await readMisconceptions(tx, () => true, conceptId ? [conceptId] : undefined);
-    for (const { fact: snap, value: crystal, sources } of items) {
+    for (const item of items) {
+      const { value: crystal } = item;
+      const sources = misconceptionWitnesses(item);
       const evidence = crystal.sourceRefs.flatMap(ref => {
         const source = sources.find(s => s.ref.id === ref.id);
         attributed.add(`${ref.id}:${ref.rev}:${ref.itemId}`);
         return faultBacktraces(ref.id, source?.value).filter(row => row.itemId === ref.itemId);
       });
       crystals.push({
-        id: snap.ref.id,
+        id: crystal.id,
         conceptId: crystal.conceptId,
         patternKey: crystal.patternKey,
         rule: crystal.rule,

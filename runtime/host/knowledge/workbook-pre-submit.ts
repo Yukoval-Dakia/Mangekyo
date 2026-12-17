@@ -1,7 +1,7 @@
 import * as k from '@mangekyo/kernel/host-api';
 import { busWitnessOf, collectPreSubmitRuleBasis } from '@mangekyo/module-activity/views/pre-submit-revision';
 import { assemblePreSubmitRule } from '@mangekyo/module-learner/views/diagnosis-slice';
-import { readMisconceptions } from './misconceptions.ts';
+import { misconceptionWitnesses, readMisconceptions } from './misconceptions.ts';
 import type { BusWitness, FactId, ReadTransaction } from '@mangekyo/kernel';
 import type { PreSubmitPitfallInput, PreSubmitPitfallRead } from '@mangekyo/module-learner/views/pre-submit-pitfalls';
 import type { RecurringErrorItemRef } from '@mangekyo/module-learner/views/recurring-error-cluster';
@@ -34,11 +34,16 @@ export async function buildPreSubmitPitfallRule(
   tx: k.ReadTransaction, scope: PreSubmitPitfallRead['scope'], maySend: WorkspaceSourceRecipient, candidate: PreSubmitPitfallRuleCandidate,
 ): Promise<PitfallRule | undefined> {
   if (candidate.kind === 'misconception' && candidate.extraBasis) {
-    const { items } = await readMisconceptions(tx, maySend, candidate.conceptIds);
-    const item = items.find(m => m.fact.ref.id === candidate.id && m.value.errorStage === candidate.errorStage);
+    const use = scope.purpose;
+    if (use !== 'teaching' && use !== 'background-research') return;
+    const { items } = await readMisconceptions(tx, maySend, candidate.conceptIds, { purpose: use });
+    const item = items.find(m => m.value.id === candidate.id && m.value.errorStage === candidate.errorStage);
     if (!item) return;
+    const sources = misconceptionWitnesses(item, use);
+    const root = sources[0];
+    if (!root) return;
     return {
-      ...assemblePreSubmitRule(candidate, busWitnessOf(item.fact), item.sources.map(s => busWitnessOf(s))),
+      ...assemblePreSubmitRule(candidate, busWitnessOf(root), sources.map(s => busWitnessOf(s))),
       supportingItems: item.value.sourceRefs,
     };
   }

@@ -2,7 +2,7 @@ import {
   authorizeRubricDispatch, checkRubricReceipt, rubricDispatchBasis, rubricFailure, rubricGeneration, rubricRecipientKey, uncertainGrade,
 } from './rubric-recovery.ts';
 import { saveIntakePaper } from './intake-questions.ts';
-import { readMisconceptions } from '../knowledge/misconceptions.ts';
+import { readMisconceptions, reviewMisconceptions } from '../knowledge/misconceptions.ts';
 import { failureSlopeThreshold } from '@mangekyo/module-learner/views/autonomy-fading';
 import { randomBytes } from 'node:crypto';
 import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
@@ -508,7 +508,8 @@ async function readWorkbookReview(tx: k.ReadTransaction, preSubmit?: WorkbookPre
   const evidence = studioWorkbookEvidence(use, maySend);
   const birthOf = cr.memoWorkbookRead((ref: k.FactSnapshot['ref']) => readActivitySubmissionBirth(tx, ref, wb.workbookAttemptType));
   const prepared = preSubmit?.openItem ?? await preSubmit?.prepareHistory?.(tx, scope, defaultHistory, maySend);
-  const causes = prepared ? [] : (await readMisconceptions(tx, maySend)).items;
+  const causeUse = use === wb.workbookResearchPurpose ? wb.workbookResearchPurpose : hc.purpose;
+  const causes = prepared ? [] : (await readMisconceptions(tx, maySend, undefined, { purpose: causeUse })).items;
   const questionEvidence = async (source: wb.WorkbookSourceQuestionRef | undefined, through: k.Tick) => {
     if (!source) return { concepts: [], question: undefined };
     const links = await evidence.readItemConceptLinks(tx, source, through, edgeId =>
@@ -546,11 +547,7 @@ async function readWorkbookReview(tx: k.ReadTransaction, preSubmit?: WorkbookPre
     const { concepts, question } = await questionEvidence(source, cutoff.observedThrough);
     const subW = busWitnessOf(row.fact, 'pinned');
     const activity = busWitnessOf(paperFact);
-    const misconceptions = causes.filter(({ value }) =>
-      value.sourceRefs.some(r => r.id === row.fact.ref.id && r.rev === row.fact.ref.rev && r.itemId === itemId))
-      .map(({ fact, sources }) => ({
-        ref: busWitnessOf(fact), stage: 'supported' as const, basis: [subW, ...sources.map(s => busWitnessOf(s))],
-      }));
+    const misconceptions = reviewMisconceptions(causes, subW, itemId, causeUse);
     return {
       submission: subW, itemId, activity,
       source: question ? { ref: busWitnessOf(question, 'pinned'), itemId: 'question' } : { ref: activity, itemId },

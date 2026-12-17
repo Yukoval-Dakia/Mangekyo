@@ -207,16 +207,18 @@ export function openOrganizer(
   ) {
     if (!graph.length || !signals.mistakeCrystals.length || signals.carePaused || paused) return [];
     const { items } = await checkedMisconceptions(causes, check);
-    // C5 以主事实 ID 定位错因，按它的窗口和顺序回填。
-    const byFact = new Map<string, OpenedMisconception['value']>(items.map(({ fact, value }) => [fact.ref.id, value]));
+    // C5 uses the licensed witness. Several concepts may share a submission.
+    const byFact = Map.groupBy(items, item => misconceptionWitnesses(item)[0]?.ref.id as string | undefined);
     const concepts = new Map(graph.map(source => [source.id, source]));
-    return signals.mistakeCrystals.flatMap(({ factId }) => {
-      const value = byFact.get(factId);
-      if (!value) return [];
+    return signals.mistakeCrystals.flatMap(({ factId, rule }) => {
+      const matches = byFact.get(factId);
+      const index = matches?.findIndex(item => item.value.rule.trim() === rule) ?? -1;
+      if (!matches || index < 0) return [];
+      const { value } = matches.splice(index, 1)[0]!;
       // 错因正文也受概念的教学授权、暂缓与拒绝约束。
       const concept = concepts.get(value.conceptId);
       if (!concept || matchesC5Refusal({ title: concept.title, topic: concept.subject ?? '' }, signals.refusedTopics)) return [];
-      return [reviewCrystal(factId, value, concept.title)];
+      return [reviewCrystal(value.id, value, concept.title)];
     });
   }
 

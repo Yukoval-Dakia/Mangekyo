@@ -179,7 +179,7 @@ export async function readWorkspaceAttemptAssessments(
   maySend: WorkspaceSourceRecipient,
   track: (basis: WorkspaceAssessmentBasis) => void,
   trackFact: SourceTrack,
-  use: string = purpose,
+  use: 'teaching' | 'background-research' = purpose,
 ) {
   const appeals = await readWorkspaceAppealGrades(tx, attempt, maySend, trackFact, undefined, use);
   const gradeIds = new Map<string, string>();
@@ -191,7 +191,7 @@ export async function readWorkspaceAttemptAssessments(
     ...(grade.score ? { score: grade.score } : {}),
   }));
   for (const { ref, attempt: _attempt, ...assessment } of await readTeachingAttemptAssessments(tx, attempt, {
-    purpose,
+    purpose: use,
     recipientEligible: maySend(attempt),
   })) {
     if (appeals.has(assessment.questionId)) continue;

@@ -635,12 +635,13 @@ export async function resolveThreadHoldTarget(
   const attempt = await openFactWith(read, factId(attemptId));
   if (attempt?.type !== workbookAttemptType) return conceptId;
   if (held.has(attemptId)) return attemptId;
+  const grants = attemptGrantReader(tx);
   for (const id of held) {
     if (!ulidExact.test(id)) continue;
     const fact = await openFactWith(read, factId(id));
     const row = fact?.type === misconceptionType && trySync(() => contribution(fact.value));
     if (row && row.origin === attempt.type && row.itemId === itemId && row.conceptId === conceptId &&
-        contributionId(row) === id && await attemptGrantReader(tx)(attempt, row.source)) return id;
+        contributionId(row) === id && await grants(attempt, row.source)) return id;
   }
   return conceptId;
 }

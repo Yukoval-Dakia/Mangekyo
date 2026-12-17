@@ -14,7 +14,9 @@ export type HostCommandInput = Pick<CommandRequest, 'type' | 'input' | 'purpose'
 }>;
 type Dispatch = (command: HostCommandInput | CommandRequest) => Promise<CommandReceipt>;
 type BoundHandler = Dispatch & { propose?: Dispatch };
-type CommandExtraOptions = Pick<CommandRuntimeOptions, 'bindCommandRead' | 'crossModuleWrites'>;
+type CommandExtraOptions = Pick<CommandRuntimeOptions, 'bindCommandRead' | 'crossModuleWrites'> & {
+  verifyTurnUses?: (tx: ReadTransaction, source: FactSnapshot) => Promise<string[]>;
+};
 export function createLearnerHost(db: Db, learner: LearnerId, options: {
   actor?: CommandRequest['actor']; learnerModule?: () => Promise<LoadedModule>;
 } = {}) {
@@ -34,9 +36,10 @@ export function createLearnerHost(db: Db, learner: LearnerId, options: {
             if (!evidenceTypes.has(factType) || kind === 'retract' || kind === 'set_purpose') continue;
             const source = await readAvailable(() => createCommandReadContext(tx, 'storage').fact(ref.id, { mode: 'following' }));
             if (!source || source.ref.rev !== ref.rev) continue;
+            let turnUses: string[] | undefined;
             if (factType === 'activity.studyTurn') {
-              const object = (source.value as { currentObject?: { kind: string; itemId?: string } }).currentObject;
-              if (object?.kind !== 'attempt' || !object.itemId) continue;
+              turnUses = await extra?.verifyTurnUses?.(tx, source);
+              if (!turnUses?.length) continue;
             } else if (factType !== 'activity.workbookCorrection' && !contributions(source).length) continue;
             const handle = createCommandHandler(boundDb(tx), {
               modules: [await options.learnerModule()], hooks: createPropagationHooks([]),
@@ -44,7 +47,7 @@ export function createLearnerHost(db: Db, learner: LearnerId, options: {
             await handle({
               learner, actor: 'companion', purpose: 'storage', type: appendMisconception,
               id: commandId(stableId(appendMisconception, ref.id, String(ref.rev), source.accessEpoch)),
-              input: { id: ref.id, rev: ref.rev, accessEpoch: source.accessEpoch },
+              input: { id: ref.id, rev: ref.rev, accessEpoch: source.accessEpoch, ...(turnUses && { turnUses }) },
             });
           }
         },

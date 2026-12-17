@@ -2,11 +2,14 @@ import {
   derivationId, factId, listLiveFactRows, parseManifest, readAvailable, readSlotDerivations, snapshotFactReaders,
   type FactId, type FactSnapshot, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
+import { busWitnessOf } from '@mangekyo/module-activity/views/pre-submit-revision';
 import { formalItemOutcome } from '@mangekyo/module-activity/views/workbook';
 import { memoAsync } from '@mangekyo/module-activity/views/validation';
 import { workbookGrantHistory } from '@mangekyo/module-activity/views/workbook-bank';
 import { readWorkbookQuestionAttachments } from '@mangekyo/module-activity/views/workbook-attachments';
-import { workbookAttempt, workbookAttemptType, workbookFormalAssessmentType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
+import {
+  workbookAssessmentPurpose, workbookAttempt, workbookAttemptType, workbookFormalAssessmentType, workbookPaperType,
+} from '@mangekyo/module-activity/views/workbook-values';
 import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
 import { mistakeCrystal, mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
 import { arr, canonicalErrorStage, rec, str } from '@mangekyo/module-learner/views/mastery';
@@ -176,7 +179,7 @@ export function attemptGrantReader(tx: ReadTransaction) {
 
 async function observe(
   tx: ReadTransaction, fact: FactSnapshot, open: Open, maySend: Recipient, replaced: ReadonlySet<string>,
-  readMistakes: ReturnType<typeof gradedMistakeReader>, grants: ReturnType<typeof attemptGrantReader>, use: Use,
+  readMistakes: ReturnType<typeof gradedMistakeReader>, grants: ReturnType<typeof attemptGrantReader>, use: Use, held: ReadonlySet<string>,
 ): Promise<Observation | undefined> {
   const row = trySync(() => contribution(fact.value));
   if (!row || contributionId(row) !== fact.ref.id) return;
@@ -231,9 +234,12 @@ async function observe(
     const object = rec(data.currentObject);
     const attempt = await open(str(object.id));
     if (!attempt || !contributions(source, attempt).some(c => c.itemId === itemId && c.conceptId === conceptId)) return;
+    const concept = await open(conceptId);
+    if (!concept) return;
+    sources.push(concept);
     const current = await readCurrentLearningObject(tx, {
       kind: 'attempt', id: attempt.ref.id, rev: attempt.ref.rev, itemId,
-    }, maySend);
+    }, maySend, undefined, use);
     if (!current || current.basisDigest !== object.basisDigest) return;
     if (!await openWorkbookQuestionSources(tx, attempt, {
       purpose: use, maySend, track: fact => { sources.push(fact); },
@@ -252,14 +258,17 @@ async function observe(
   const { attempt } = result;
   const paper = await open(attempt.paperId);
   if (paper?.type !== workbookPaperType || !await grants(paper)) return;
+  // Validate the attachment binding locally. The image is never a teaching or research packet witness.
   const attachments = await readWorkbookQuestionAttachments(async id => {
-    const attached = await open(id);
-    if (attached) sources.push(attached);
-    return attached ?? null;
+    if (held.has(id)) return null;
+    return await readAvailable(() => storageRead(tx).fact(id, {
+      mode: 'following', requirePurpose: workbookAssessmentPurpose,
+    })) ?? null;
   }, attempt, itemId);
   if (attachments.length !== (attempt.questionAttachments?.[itemId]?.length ?? 0)) return;
   sources.push(...result.sources.slice(1).map(([s]) => s.ref.id === paper.ref.id ? paper : s));
-  for (const { facts } of result.grades) {
+  for (const { facts, slot } of result.grades) {
+    if (slot.derivationId !== loss.gradeId) continue;
     for (const w of facts) {
       const opened = await open(w.id);
       if (!opened || opened.ref.rev !== w.rev || opened.accessEpoch !== w.accessEpoch) return;
@@ -294,12 +303,13 @@ async function competition(
 
 async function misconceptionEvidence(tx: ReadTransaction, recipient: Recipient, use: Use = purpose) {
   const held = await listMemoryHolds(tx);
-  const rootAllowed = (fact: FactSnapshot) => !held.has(str(rec(fact.value).sessionId)) &&
-    !rec(fact.value).turnOnly && !fact.purpose.some(p => p === 'turn-only' || p.startsWith('turn-only:')) && recipient(fact);
+  const persistent = (fact: FactSnapshot) => !held.has(str(rec(fact.value).sessionId)) &&
+    !rec(fact.value).turnOnly && !fact.purpose.some(p => p === 'turn-only' || p.startsWith('turn-only:'));
+  const rootAllowed = (fact: FactSnapshot) => persistent(fact) && recipient(fact);
   const maySend = (fact: FactSnapshot) => !held.has(fact.ref.id) && rootAllowed(fact);
   const readers = snapshotFactReaders(tx);
   const rootReader = readers(use, rootAllowed);
-  const indexReader = readers('storage', rootAllowed);
+  const indexReader = readers('storage', fact => !held.has(fact.ref.id) && persistent(fact));
   const reader = readers(use, maySend);
   const readMistakes = gradedMistakeReader(tx, maySend, true, use);
   const grants = attemptGrantReader(tx);
@@ -345,7 +355,7 @@ export async function readMisconceptions(
       const key = JSON.stringify([entry.source.id, entry.itemId, entry.conceptId]);
       aliases.set(row.id, key);
       if (held.has(row.id) || d.withdrawn || row.currentRev !== 1 || row.accessEpoch !== '0') blocked.add(key);
-      if (grantsPurpose(row.purpose, 'storage')) indexes.add(row.id);
+      if (!grantsPurpose(row.purpose, use) && grantsPurpose(row.purpose, 'storage')) indexes.add(row.id);
     }
     if (!indexes.has(row.id) && !grantsPurpose(row.purpose, use)) return false;
     if (use !== purpose && row.type !== misconceptionType) return false;
@@ -374,7 +384,7 @@ export async function readMisconceptions(
     if (key) seen.add(key);
     const fact = await (indexes.has(row.id) ? indexOpen : rootOpen)(row.id);
     if (!fact) continue;
-    const item = fact.type === misconceptionType ? await observe(tx, fact, open, maySend, replaced, readMistakes, grants, use)
+    const item = fact.type === misconceptionType ? await observe(tx, fact, open, maySend, replaced, readMistakes, grants, use, held)
       : fact.type === mistakeCrystalType ? await legacyCrystal(fact, open) : await legacyAssertion(tx, fact, open);
     if (item && (!options.check || fact.type !== misconceptionType ||
         (await Promise.all(item.sources.map(s => options.check!(s)))).every(Boolean))) {
@@ -406,11 +416,31 @@ export function misconceptionWitnesses(item: OpenedMisconception, use: Use = pur
   return [item.fact, ...item.sources].filter(f => f.type !== misconceptionType || grantsPurpose(f.purpose, use));
 }
 
+export function reviewMisconceptions(
+  items: readonly OpenedMisconception[], submission: ReturnType<typeof busWitnessOf>, itemId: string, use: Use,
+) {
+  return items.flatMap(item => {
+    const supported = item.value.sourceRefs.some(r => r.id === submission.id && r.rev === submission.rev &&
+      r.accessEpoch === submission.accessEpoch && r.itemId === itemId);
+    if (!supported) return [];
+    const witnesses = misconceptionWitnesses(item, use);
+    const root = witnesses[0];
+    if (!root) return [];
+    return [{
+      ref: busWitnessOf(root), stage: 'supported' as const, groupId: item.value.id,
+      basis: [submission, ...witnesses.map(s => busWitnessOf(s))],
+    }];
+  });
+}
+
 export function diagnosisCrystals(diagnosis: { readonly concept_history?: unknown }, crystals: readonly OpenedMisconception[]) {
   const history = (diagnosis.concept_history ?? {}) as {
     state?: string; concepts?: readonly { conceptId: string }[]; conceptIds?: readonly string[];
   };
   const ids = history.state === 'observed' ? (history.concepts ?? []).map(item => item.conceptId) : history.conceptIds ?? [];
   return crystals.filter(({ value }) => ids.includes(value.conceptId))
-    .map(({ fact, value }) => ({ id: fact.ref.id, rev: fact.ref.rev, rule: value.rule, source_refs: value.sourceRefs }));
+    .flatMap(item => {
+      const [root] = misconceptionWitnesses(item);
+      return root ? [{ id: root.ref.id, rev: root.ref.rev, rule: item.value.rule, source_refs: item.value.sourceRefs }] : [];
+    });
 }

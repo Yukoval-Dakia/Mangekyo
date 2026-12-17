@@ -261,12 +261,16 @@ export function createStudioPreSubmitAuthority(): WorkbookPreSubmitAuthority {
         types: [type], purposes: [scope.purpose], order: 'changed_desc', limit: 40,
       });
       const [claims, assertions] = await Promise.all([recent(claimType), recent(memoryAssertionType)]);
-      const { items } = await readMisconceptions(tx, maySend);
+      const use = scope.purpose;
       const rules = [...claims, ...assertions].flatMap(pitfallRules);
-      for (const { fact, value, sources } of items) {
+      if (use !== 'teaching' && use !== researchPurpose) return rules;
+      const { items } = await readMisconceptions(tx, maySend, undefined, { purpose: use });
+      for (const item of items) {
+        const { value } = item;
         if (!isAssessmentErrorStage(value.errorStage) || !value.sourceRefs.length) continue;
+        const sources = misconceptionWitnesses(item, use);
         rules.push({
-          id: fact.ref.id, kind: 'misconception', stage: value.status === 'relapsed' ? 'relapsed' : 'supported',
+          id: factId(value.id), kind: 'misconception', stage: value.status === 'relapsed' ? 'relapsed' : 'supported',
           errorStage: value.errorStage, conceptIds: value.conceptIds, extraBasis: sources.map(s => busWitnessOf(s)),
         });
       }
@@ -317,11 +321,11 @@ export function createStudioPreSubmitAuthority(): WorkbookPreSubmitAuthority {
           read.fact(factId(question.sourceQuestionRef!.id), { mode: 'pinned', rev: question.sourceQuestionRef!.rev }),
         );
         const birth = qSnap ? await readActivitySubmissionBirth(tx, subSnap.ref, workbookAttemptType) : undefined;
-        if (!qSnap || !birth) return undefined;
+        if (!qSnap || !birth?.unchanged || BigInt(birth.tick) > BigInt(cutoff.observedThrough)) return undefined;
         const evidence = studioWorkbookEvidence(scope.purpose, maySend);
         const ind = await evidence.readPreSubmitIndependence(
           tx, { id: factId(attempt.paperId), rev: attempt.paperRev ?? paperSnap.ref.rev }, item.itemId,
-          { learner: scope.learner, id: subSnap.ref.id, rev: subSnap.ref.rev }, cutoff.observedThrough,
+          { learner: scope.learner, id: subSnap.ref.id, rev: subSnap.ref.rev }, birth.tick,
         );
         if (!ind.independent) return undefined;
         const links = await evidence.readItemConceptLinks(tx, question.sourceQuestionRef, cutoff.observedThrough, edgeId =>

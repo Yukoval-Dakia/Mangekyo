@@ -100,7 +100,9 @@ export async function querySlotDerivations(tx: ActivityEvidenceReadScope, q: Slo
 
 const rubricReader = (tx: ReadTransaction) => memoWorkbookFacts(createCommandReadContext(tx, storagePurpose).fact);
 
-async function verifiedAssessmentBasis(tx: ReadTransaction, row: SlotDerivationRow, read: ReturnType<typeof rubricReader>) {
+async function verifiedAssessmentBasis(
+  tx: ReadTransaction, row: SlotDerivationRow, read: ReturnType<typeof rubricReader>,
+) {
   const prior = tryOr(() => parseManifest(row.manifest));
   const assessment = tryOr(() => workbookRubricAssessment(row.value));
   if (!assessment || prior?.learner !== tx.learner || prior.purpose !== storagePurpose) return;
@@ -116,17 +118,19 @@ async function verifiedAssessmentBasis(tx: ReadTransaction, row: SlotDerivationR
 
   let purposeChanged = false;
   let teaching = true;
+  let research = true;
   for (const input of prior.inputs) {
     if (input.kind !== 'fact' || (!row.current && input.mode !== 'following')) return;
     const current = facts.get(input.id);
     if (!current) return;
     facts.delete(input.id);
     teaching &&= allowsPurpose(current.purpose, teachingPurpose);
+    research &&= allowsPurpose(current.purpose, 'background-research');
     if (!await workbookGrantHistory(tx, read, current, input.rev, input.accessEpoch)) return;
     purposeChanged ||= current.ref.rev !== input.rev;
   }
   if (!row.current && !purposeChanged) return;
-  return { assessment, inputs, teaching, prior, attempt, question };
+  return { assessment, inputs, teaching, research, prior, attempt, question };
 }
 
 export async function unchangedAssessmentBasis(tx: ReadTransaction, row: SlotDerivationRow) {
@@ -166,7 +170,10 @@ async function assessmentViews(tx: ReadTransaction, paperId?: string, key?: stri
   return { personal, teaching };
 }
 
-export type TeachingAttemptAssessmentAuthorization = { readonly purpose: typeof teachingPurpose; readonly recipientEligible: boolean };
+export type TeachingAttemptAssessmentAuthorization = {
+  readonly purpose: typeof teachingPurpose | 'background-research';
+  readonly recipientEligible: boolean;
+};
 export type TeachingAttemptAssessment = Pick<WorkbookRubricAssessment, 'rubricVersion' | 'score' | 'errorStage' | 'feedback' | 'evidence'> & {
   attempt: FactRef; questionId: string; verdict: Exclude<WorkbookRubricAssessment['verdict'], 'pending'>; ref: Extract<ManifestInput, { kind: 'slot' }>;
 };
@@ -174,7 +181,9 @@ export type TeachingAttemptAssessment = Pick<WorkbookRubricAssessment, 'rubricVe
 export async function readTeachingAttemptAssessments(
   tx: ReadTransaction, attemptSnapshot: FactSnapshot<unknown>, authorization: TeachingAttemptAssessmentAuthorization,
 ): Promise<TeachingAttemptAssessment[]> {
-  if (authorization?.purpose !== teachingPurpose || authorization.recipientEligible !== true || attemptSnapshot.type !== workbookAttemptType || attemptSnapshot.ref.learner !== tx.learner) return [];
+  if (authorization?.purpose !== teachingPurpose && authorization?.purpose !== 'background-research') return [];
+  if (authorization.recipientEligible !== true || attemptSnapshot.type !== workbookAttemptType ||
+      attemptSnapshot.ref.learner !== tx.learner) return [];
   const attempt = tryOr(() => workbookAttempt(attemptSnapshot.value));
   if (!attempt) return [];
   const { ref, accessEpoch } = attemptSnapshot;
@@ -182,7 +191,7 @@ export async function readTeachingAttemptAssessments(
   const read = rubricReader(tx);
   for (const row of await querySlotDerivations(tx, { mode: 'effective', slotType: workbookRubricAssessmentType, attemptId: ref.id, paperId: attempt.paperId })) {
     const basis = await verifiedAssessmentBasis(tx, row, read);
-    if (!basis?.teaching) continue;
+    if (!basis || !(authorization.purpose === teachingPurpose ? basis.teaching : basis.research)) continue;
     const { assessment, prior } = basis;
     const question = questionOf(attempt.paper, assessment.questionId);
     if (question?.kind !== 'rubric' || !matchingRubricAssessment(attempt, question, assessment, ref.id)) continue;

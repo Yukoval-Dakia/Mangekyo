@@ -286,8 +286,8 @@ export async function readTextbookMinefield(
   }
   const mistakeCrystals = topConcepts.length
     ? await readMisconceptions(tx, ownFact(tx), topConcepts)
-        .then(({ items: crystals }) => crystals.map(({ fact, value }) => ({
-          id: fact.ref.id, conceptId: value.conceptId, rule: value.rule,
+        .then(({ items: crystals }) => crystals.map(({ value }) => ({
+          id: value.id, conceptId: value.conceptId, rule: value.rule,
           sourceCount: value.evidenceRefs.filter(e => e.direction === 'support').length,
         }))).catch(err => (isTextbookPulseUnavailable(err) ? [] : Promise.reject(err)))
     : [];

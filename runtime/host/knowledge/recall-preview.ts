@@ -9,7 +9,7 @@ import { trySync } from '../core/read-support.ts';
 import { openClaimBasis, openFactWith, parseStoredClaim } from './claim-evidence.ts';
 import { cleanRecallExcerpt, isStudyRecollection, permitsCompanionRecall, recallText } from './companion-recall.ts';
 import { memoryBasis, openAuthorizedWorkbookRecall } from './learner-context.ts';
-import { readMisconceptions } from './misconceptions.ts';
+import { misconceptionWitnesses, readMisconceptions } from './misconceptions.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 
 async function originalExcerpt(
@@ -60,7 +60,7 @@ export async function readRecallPreview(
     for (const ref of [...cause.value.sourceRefs, ...cause.value.evidenceRefs]) {
       if (ref.itemId && !itemIds.has(ref.id)) itemIds.set(ref.id, ref.itemId);
     }
-    sources.push(...cause.sources);
+    sources.push(...misconceptionWitnesses(cause).filter(s => s.ref.id !== id));
   } else if (MEMORY_TYPES.has(root.type)) {
     if (root.type === 'companion.claim' && claimBlock(data) !== 'B6') return;
     if (data.withdrawn || data.cognitive_state === 'resolved' || rec(data.belief).forgotten === true) return;
