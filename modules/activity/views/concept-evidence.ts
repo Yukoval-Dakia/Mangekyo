@@ -2,7 +2,7 @@ import {
   preloadWorkbookAppeals, readWorkbookAppealGrade, workbookAppealGradeType,
 } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
-  factId, listFactIds, listRevisionProvenance, parseManifest, readCurrentFactValues, stableId,
+  activeFactBatches, factId, listFactIds, listRevisionProvenance, parseManifest, readCurrentFactValues, stableId,
   type CriterionObservationV2, type EvidenceEventV1, type FactId, type FactSnapshot, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import { currentIntakeBasis } from '@mangekyo/module-content/views/intake-question-bank';
@@ -368,21 +368,26 @@ export async function readConceptAttemptEvidence(
 
 export async function readPaperConceptQuestions(
   tx: ActivityEvidenceReadScope, read: ActivityFactReader, unavailable: (error: unknown) => boolean,
+  purpose: string, links: readonly QuestionConceptLink[], held: ReadonlySet<string>,
 ) {
+  const match = matchConceptLinks(read, links, unavailable);
   const byConcept = new Map<FactId, { id: string; title: string; paperId: string }[]>();
-  const paperIds = await listFactIds(asReadTx(tx), { types: [workbookPaperType], order: 'created_desc', limit: 256 });
-  await read.preloadFollowing?.(paperIds);
-  for (const id of paperIds) {
-    const fact = await openFactOrNull(read, factId(id), { mode: 'following' }, unavailable);
-    const paper = fact?.type === workbookPaperType ? tryOr(() => workbookPaper(fact.value)) : undefined;
-    if (!paper) continue;
-    for (const [index, frozen] of paper.questions.entries()) {
-      const q = await intakeAttribution(tx, read, frozen);
-      if (!q?.conceptIds?.length) continue;
-      const item = {
-        id: q.sourceQuestionRef?.id ?? `${id}#${q.id}`, paperId: id, title: `${paper.title} · 第 ${index + 1} 题`,
-      };
-      for (const cid of q.conceptIds) pushToMap(byConcept, cid, item);
+  for await (const paperIds of activeFactBatches(asReadTx(tx), { types: [workbookPaperType], purpose })) {
+    await read.preloadFollowing?.(paperIds);
+    for (const id of paperIds) {
+      if (held.has(id)) continue;
+      const fact = await openFactOrNull(read, id, { mode: 'following' }, unavailable);
+      const paper = fact?.type === workbookPaperType ? tryOr(() => workbookPaper(fact.value)) : undefined;
+      if (!paper) continue;
+      for (const [index, frozen] of paper.questions.entries()) {
+        const q = await intakeAttribution(tx, read, frozen);
+        if (!q?.conceptIds?.length) continue;
+        const authorized = q.sourceQuestionRef && new Set((await match(q.sourceQuestionRef)).map(link => link.conceptId));
+        const item = {
+          id: q.sourceQuestionRef?.id ?? `${id}#${q.id}`, paperId: id, title: `${paper.title} · 第 ${index + 1} 题`,
+        };
+        for (const cid of q.conceptIds) if (!authorized || authorized.has(cid)) pushToMap(byConcept, cid, item);
+      }
     }
   }
   return byConcept;

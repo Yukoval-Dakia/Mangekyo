@@ -20,6 +20,7 @@ import { groundedMotifPairs } from '@mangekyo/module-plan/views/motif-breakdown-
 import { purpose, ulidExact } from '../core/identity.ts';
 import { readCurrentQuestionVerification } from './iqdb.ts';
 import { readAuthorizedRetention } from './learner-radar.ts';
+import { listMemoryHolds } from './memory-holds.ts';
 import { masteryEvaluator } from './mastery-evaluator.ts';
 import { readActiveMisconceptionConceptIds } from './misconception-read.ts';
 import type { LearnerMisconceptions } from './misconceptions.ts';
@@ -86,18 +87,22 @@ export async function readMotifNotes(tx: ReadTransaction, { read, pairs }: PairC
 export async function readMasterySnapshot(
   tx: ReadTransaction, use: string, check: ExternalSourceCheck, asOf: string,
   retentionUse = purpose, python?: Pick<PythonDeriverHost, 'derive'>,
-  { permits, selectAttempts, causes, held: currentHolds }: {
+  { permits, selectAttempts, causes, held: currentHolds, readers = snapshotFactReaders(tx) }: {
+    readers?: ReturnType<typeof snapshotFactReaders>;
     held?: ReadonlySet<string>;
     permits?: (fact: FactSnapshot) => boolean;
     selectAttempts?: (rows: readonly ConceptEvidenceRow[]) => readonly ConceptEvidenceRow[];
     causes?: LearnerMisconceptions;
   } = {},
 ) {
-  const readers = snapshotFactReaders(tx);
+  const held = currentHolds ?? await listMemoryHolds(tx);
+  // Shared papers need item-level suppression before dropping held targets (see readGrowthHolds).
   const read = graphEvidenceReader(tx, readers, use, check, permits);
-  const access = createKnowledgeGraphAccess(tx, read, use, check, read.preloadFollowing, currentHolds);
+  const access = createKnowledgeGraphAccess(tx, read, use, check, read.preloadFollowing, held);
   const graphRaw = await readAuthorizedKnowledgeGraph(tx, access);
-  const paperQuestionsByConcept = await readPaperConceptQuestions(tx, read, isFactUnavailable);
+  const paperQuestionsByConcept = await readPaperConceptQuestions(
+    tx, read, isFactUnavailable, use, graphRaw.questionConceptLinks, held,
+  );
   const graph = {
     ...graphRaw,
     nodes: graphRaw.nodes.map(node => {
@@ -112,15 +117,25 @@ export async function readMasterySnapshot(
   const { attempts: rows, incompleteConceptIds, windowTruncated, unassistedRetries } = await readConceptAttemptEvidence(
     tx, read, graph.questionConceptLinks, isFactUnavailable,
   );
-  const attempts = selectAttempts ? selectAttempts(rows) : rows;
+  const conceptIds = graph.nodes.map(n => n.id);
+  const conceptSet = new Set(conceptIds);
+  const attempts = (selectAttempts ? selectAttempts(rows) : rows).filter(row =>
+    conceptSet.has(row.conceptId) && !held.has(row.questionId) && !row.basisRefs.some(ref => held.has(ref.id)),
+  ).map(row => {
+    if (!row.criteria) return row;
+    const criteria = row.criteria.flatMap(c => {
+      if (!c.kc_links.length) return [c];
+      const links = c.kc_links.filter(link => conceptSet.has(factId(link.kc_id)));
+      return links.length ? [{ ...c, kc_links: links }] : [];
+    });
+    return { ...row, criteria };
+  });
   const retention = await readAuthorizedRetention(tx, { callerPurpose: retentionUse, maySend: () => true }, async fact =>
     Boolean(await readable(() => verifyExternalSourceFact(tx, fact, retentionUse, check, true))),
   );
-  const conceptIds = graph.nodes.map(n => n.id);
   const shadowEvidence = await readShadowEvidence(tx, asOf, { check, forCognition: Boolean(python) });
-  const conceptSet = new Set(conceptIds);
   const auxiliaryEvidence = shadowEvidence.flatMap(({ evidence, fact, mount, concept }) =>
-    concept && conceptSet.has(concept.ref.id) ? [{
+    concept && conceptSet.has(concept.ref.id) && ![fact, mount.source, mount.turn].some(item => held.has(item.ref.id)) ? [{
       event: shadowCognitionEvent(evidence, concept.ref.id),
       witnesses: [busWitnessOf(fact, 'following'), busWitnessOf(mount.source, 'following'),
         busWitnessOf(mount.turn, 'following'), busWitnessOf(concept, 'pinned')],
@@ -128,7 +143,6 @@ export async function readMasterySnapshot(
   );
   const auxiliaryRead = graphEvidenceReader(tx, readers, purpose, check);
   if (python) {
-    const held = await access.readHolds();
     const ids = await listFactIds(tx, { types: [interactiveCheckType], purpose, order: 'changed_desc', limit: 256 });
     for (const id of ids) {
       if (held.has(id)) continue;
@@ -157,6 +171,7 @@ export async function readMasterySnapshot(
       }, masteryEvaluator('graph', python, async refs => {
         const opened: BusWitness[] = [];
         for (const ref of refs) {
+          if (held.has(ref.id)) continue;
           const f = await (auxiliaryKeys.has(busWitnessKey(ref)) ? auxiliaryRead : read).reopen(ref).catch(() => undefined);
           if (f && f.ref.id === ref.id && f.ref.rev === ref.rev &&
               f.accessEpoch === ref.accessEpoch && (!ref.type || f.type === ref.type)) {

@@ -32,8 +32,7 @@ import {
   claimUnderstanding, extractedUnderstanding, inferConclusionTier, isExtractedUnderstanding, workbookUnderstanding,
   type ExtractedUnderstanding,
 } from '@mangekyo/module-companion/views/understanding';
-import { assetType } from '@mangekyo/module-content/views/asset-contract';
-import { knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
+import type { AuthorizedKnowledgeGraph } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import type { CalibrationSummary } from '@mangekyo/module-learner/views/knowledge-mastery';
 import {
   projectQuietMasteryMirror, type MirrorPastWitness, type MirrorPresentWitness,
@@ -141,6 +140,7 @@ export async function readHiddenAssertionUndo(tx: ReadTransaction, id: string, a
 }
 
 type OverviewOptions = {
+  readonly graph: AuthorizedKnowledgeGraph;
   readonly readStorage: OverviewReader;
   readonly readTeaching: Pick<ReadContext, 'fact'>;
   readonly check: ExternalSourceCheck;
@@ -158,39 +158,25 @@ type OverviewOptions = {
   readonly shadowEvidence?: readonly import('../knowledge/shadow-observations.ts').AuthorizedShadowEvidence[];
 };
 
-async function readGlassBoxInputs(tx: ReadTransaction, asOf: string, readStorage: OverviewReader) {
+async function readGlassBoxInputs(tx: ReadTransaction, asOf: string, { graph, readStorage }: OverviewOptions) {
   const [rows, derivations] = await Promise.all([
     listLiveFactRows(tx, {
-      types: [assetType, 'content.knowledgeEntity', knowledgeEdgeType, rule.type],
+      types: [rule.type],
       order: 'changed_desc',
     }),
     readCurrentValueDerivations<RetentionForecast>(tx, forecastType, 64).catch(() => []),
   ]);
   const concepts = new Map<FactId, { title: string; entityKind: KnowledgeHubKind }>();
-  const prereqEdges: VerifiedPrereqEdge[] = [];
+  for (const { id, title, entityKind } of graph.nodes) concepts.set(id, { title, entityKind });
+  const prereqEdges: VerifiedPrereqEdge[] = graph.edges.map(edge => ({
+    edgeId: edge.id, fromConceptId: edge.fromId, toConceptId: edge.toId,
+    kind: edge.kind, verified: edge.verified, ...(edge.weight !== undefined && { weight: edge.weight }),
+  }));
   let examDate: string | undefined;
   const todayDay = isoDayAt(asOf, 'Asia/Shanghai') ?? asOf.slice(0, 10);
 
   for await (const { fact } of openOverviewFacts(readStorage, rows)) {
-    if (fact.type === assetType || fact.type === 'content.knowledgeEntity') {
-      const raw = asRecord(fact.value);
-      const kind = raw?.kind;
-      if (raw && (kind === 'concept' || kind === 'method' || kind === 'archetype') && raw.merged_into == null && raw.mergedInto == null) {
-        const title = String(raw.canonicalName ?? raw.title ?? fact.ref.id).trim() || fact.ref.id;
-        concepts.set(fact.ref.id, { title, entityKind: kind });
-      }
-    } else if (fact.type === knowledgeEdgeType) {
-      const edge = trySync(() => parseKnowledgeEdge(fact.value));
-      if (!edge) continue;
-      const edgeKind = String(edge.kind);
-      if (edgeKind === 'prereq_of' || edgeKind === 'encompasses' || edgeKind === 'subskill_of') {
-        const verified = Boolean(edge.verification && (await openFactWith(readStorage, edge.verification.id)));
-        prereqEdges.push({
-          edgeId: fact.ref.id, fromConceptId: edge.from.sourceUse.id, toConceptId: edge.to.sourceUse.id,
-          kind: edgeKind, verified, ...(edge.weight !== undefined ? { weight: edge.weight } : {}),
-        });
-      }
-    } else if (fact.type === rule.type) {
+    if (fact.type === rule.type) {
       const parsed = trySync(() => rule.schema.parse(fact.value));
       if (parsed?.kind === 'exam' && parsed.date >= todayDay && (!examDate || parsed.date < examDate)) examDate = parsed.date;
     }
@@ -202,7 +188,7 @@ async function readGlassBoxInputs(tx: ReadTransaction, asOf: string, readStorage
 type GlassBoxInputs = Awaited<ReturnType<typeof readGlassBoxInputs>>;
 
 async function readOverviewForecasts(
-  tx: ReadTransaction, { concepts, derivations }: GlassBoxInputs, { readStorage, readTeaching, cognition }: OverviewOptions,
+  tx: ReadTransaction, { concepts, derivations }: GlassBoxInputs, { readTeaching, cognition }: OverviewOptions,
 ) {
   const forecasts = new Map<FactId, Pick<ConceptBeliefProfile,
     'beliefState' | 'priorBelief' | 'retrievability' | 'stabilityDays' | 'crossingAt' |
@@ -217,7 +203,7 @@ async function readOverviewForecasts(
     const rawKc = (est.kind === 'probabilistic' ? est.bucket?.kcId : undefined) ?? row.value.value.input.target.dimensions?.kcId;
     if (!rawKc) continue;
     const kcId = factId(rawKc);
-    if (forecasts.has(kcId) || (!concepts.has(kcId) && !(await openFactWith(readStorage, kcId)))) continue;
+    if (forecasts.has(kcId) || !concepts.has(kcId)) continue;
     if (est.kind === 'probabilistic') {
       const fitStatus = readParameterFitStatus(est.fitStatus);
       forecasts.set(kcId, {
@@ -356,7 +342,7 @@ async function collectAttemptEvidence(inputs: GlassBoxInputs, overrides: Overvie
 }
 
 async function readGlassBoxOverview(tx: ReadTransaction, asOf: string, nowMs: number, overrides: OverviewOptions) {
-  const inputs = await readGlassBoxInputs(tx, asOf, overrides.readStorage);
+  const inputs = await readGlassBoxInputs(tx, asOf, overrides);
   const forecasts = await readOverviewForecasts(tx, inputs, overrides);
   const { concepts, prereqEdges, examDate } = inputs;
   const { stats, fireEvidence, pastWitnesses, presentWitnesses } = await collectAttemptEvidence(inputs, overrides);
@@ -402,6 +388,18 @@ async function readGlassBoxOverview(tx: ReadTransaction, asOf: string, nowMs: nu
       examWillCrossBeforeTarget: decay?.willCrossBeforeTarget ?? null,
     };
   });
+  // The personal management view keeps a neutral resume row. No graph inputs, labels or decay totals.
+  for (const id of overrides.excluded) {
+    const fact = overrides.snapshots.get(id);
+    const value = asRecord(fact?.value);
+    if (!fact || fact.type !== 'content.asset' || !value || value.kind !== 'concept' ||
+        value.merged_into || value.mergedInto || concepts.has(fact.ref.id)) continue;
+    conceptProfiles.push({
+      conceptId: fact.ref.id, title: '已暂缓', beliefState: 'unknown', independentCount: 0, evidenceRefs: [],
+      priorBelief: null, stabilityDays: null, retrievability: null, crossingAt: null, fireBadge: null,
+      examProjectedRetrievability: null, examWillCrossBeforeTarget: null,
+    });
+  }
   const { weaknessSummary, metacognitivePatterns } = overrides;
   const quietMasteryMirror = projectQuietMasteryMirror({
     pastWitnesses, presentWitnesses, nowIso: asOf,

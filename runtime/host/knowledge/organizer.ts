@@ -322,7 +322,7 @@ export function openOrganizer(
       const canReview = !paused && !c5Signals.carePaused && !(offline && taper?.stage === 'exam_day');
       if (canReview && (offline || reviewWindow || campaignPhase === 'shield' || reentry)) {
         // 暂缓按受影响的概念过滤，保留同卷其他题位的独立证据。
-        const snapshot = await readMasterySnapshot(tx, storagePurpose, check, restSettings.now, purpose, python, { causes });
+        const snapshot = await readMasterySnapshot(tx, storagePurpose, check, restSettings.now, purpose, python, { causes, held });
         const subjects = new Map(graphSources.map(s => [s.id, s.subject]));
         const available = snapshot.graph.nodes.filter(node => node.entityKind === 'concept' && subjects.has(node.id));
         const concepts = available.map(({ id, title, discipline }) => {

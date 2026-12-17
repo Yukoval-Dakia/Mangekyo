@@ -1,9 +1,9 @@
 import { subscribeProposals } from '../proposal-events';
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ApiError } from '../api.ts';
-import type { RawMistakeEntry, RawQuestionCatalogResponse } from '../materials-v2/types';
+import type { RawMistakeEntry } from '../materials-v2/types';
 import { ConceptTraces } from '../ui/ProcessTraceAnchorPill';
-import { linkResources, type Shelf } from './resources';
+import { linkResources } from './resources';
 import { Icon } from '../icons.tsx';
 import {
   Button, Chip, ConnectedGroup, Disclosure, EmptyState, LoadingIndicator, ModalDialog, SideSheet, SurfaceCard, useLiveResource,
@@ -36,18 +36,16 @@ function useGraphData(props: KnowledgeGraphViewProps) {
     watchDeletionWatermark: true, keepStaleOnError: false,
   };
   const graph = useLiveResource({ ...options, subscribe: subscribeProposals, path: '/knowledge/graph' });
-  const shelf = useLiveResource<Shelf>({ ...options, path: '/textbooks?shelf=1' });
-  const catalog = useLiveResource<RawQuestionCatalogResponse>({ ...options, path: '/iqdb/questions' });
   const reviews = useLiveResource<RawMistakeEntry[]>({ ...options, path: '/review' });
   const raw = props.data ?? graph.data;
   const data = useMemo(() => normalizeKnowledgeGraphResponse(raw), [raw]);
   const extras = useMemo(() => readGraphExtras(raw), [raw]);
-  const nodes = useMemo(() => linkResources(data.nodes, props.materials, shelf.data, catalog.data, reviews.data),
-    [data.nodes, props.materials, shelf.data, catalog.data, reviews.data]);
+  const nodes = useMemo(() => linkResources(data.nodes, props.materials, reviews.data),
+    [data.nodes, props.materials, reviews.data]);
   return {
-    ...data, nodes, extras, reloadGraph: graph.reload, loading: props.loading ?? (graph.loading || shelf.loading),
+    ...data, nodes, extras, reloadGraph: graph.reload, loading: props.loading ?? graph.loading,
     error: props.error ?? (graph.error instanceof ApiError && graph.error.status === 404 ? null : graph.error?.message),
-    incomplete: shelf.error || catalog.error || reviews.error,
+    incomplete: reviews.error,
   };
 }
 
@@ -65,6 +63,9 @@ function TreeList({ flat, nodes, edges, pending, selectedId, onSelect, focusNode
     [flat, nodes, edges, pending]);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const rootRef = useRef<HTMLDivElement>(null);
+  const [limit, setLimit] = useState(60);
+  const focused = flat ? forest.findIndex(entry => entry.node.id === focusNodeId) : -1;
+  const shown = flat ? forest.slice(0, Math.max(limit, focused + 1)) : forest;
 
   useEffect(() => {
     if (!focusNodeId) return;
@@ -153,9 +154,17 @@ function TreeList({ flat, nodes, edges, pending, selectedId, onSelect, focusNode
     return <EmptyState compact title="当前筛选下没有匹配的概念" description="试试切换掌握状态或清空搜索词。" />;
   }
   return (
-    <div className="kg-tree" role={flat ? 'list' : 'tree'} aria-label={flat ? '概念列表' : '概念图谱'} ref={rootRef}>
-      {forest.map(entry => renderRow(entry, 0))}
-    </div>
+    <>
+      {shown.length < forest.length && <p className="kg-muted" role="status">
+        已显示前 {shown.length} 个，共 {forest.length} 个。搜索覆盖全部匹配的概念与材料。
+      </p>}
+      <div className="kg-tree" role={flat ? 'list' : 'tree'} aria-label={flat ? '概念列表' : '概念图谱'} ref={rootRef}>
+        {shown.map(entry => renderRow(entry, 0))}
+      </div>
+      {shown.length < forest.length && (
+        <Button size="sm" onClick={() => setLimit(shown.length + 60)}>显示更多概念</Button>
+      )}
+    </>
   );
 }
 

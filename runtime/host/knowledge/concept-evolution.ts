@@ -118,7 +118,7 @@ export async function readConceptEvolution(
   const purpose = 'teaching';
   const { read } = reader;
   const graph = await readAuthorizedKnowledgeGraph(tx, {
-    ...createKnowledgeGraphAccess(tx, read, purpose, check), evolutionEvidence: true,
+    ...createKnowledgeGraphAccess(tx, read, purpose, check, read.preloadFollowing, reader.held), evolutionEvidence: true,
   });
   const result = new Map<FactId, ConceptEvolutionCompression>();
   const projection = { evolution: result, groups: await readHomedGroups(graph, reader, asOfMs) };
@@ -133,7 +133,7 @@ export async function readConceptEvolution(
     historyIds.length ? await readFactRevHistory(tx, { factIds: historyIds, order: 'rev_asc' }) : [],
     row => row.factId,
   );
-  const papers = await readPaperConceptQuestions(tx, read, isFactUnavailable);
+  const papers = await readPaperConceptQuestions(tx, read, isFactUnavailable, purpose, graph.questionConceptLinks, reader.held);
   const { attempts } = await readConceptAttemptEvidence(
     tx, read, graph.questionConceptLinks, isFactUnavailable, { purpose, limit: 256 },
   );

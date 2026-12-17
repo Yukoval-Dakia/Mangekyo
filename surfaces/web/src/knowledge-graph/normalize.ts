@@ -128,7 +128,7 @@ function normalizeEdge(raw: unknown): KnowledgeGraphEdge | null {
   if (!id || !from || !to) return null;
   return {
     id, rev: readNumber(raw.rev) ?? 0, kind: pickString(raw, 'kind') ?? 'related_to',
-    from, to, status: 'verified', basisRefs: refs(raw.basisRefs ?? raw.sourceRefs),
+    from, to, status: raw.verified === true || raw.status === 'verified' ? 'verified' : 'accepted', basisRefs: refs(raw.basisRefs ?? raw.sourceRefs),
   };
 }
 

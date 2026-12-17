@@ -1,4 +1,4 @@
-import type { FactSnapshot } from '@mangekyo/kernel';
+import type { FactId, FactSnapshot } from '@mangekyo/kernel';
 import { parseAsset, type Asset, type QuestionAsset } from '@mangekyo/module-content/views/asset-contract';
 import { parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
 import type {
@@ -60,6 +60,7 @@ export function foldingInputsFromSnapshots(
   snapshots: ReadonlyMap<string, FactSnapshot>,
   masteryByQuestionId?: ReadonlyMap<string, ArchetypeFoldingMastery>,
   pastWorkByQuestionId?: ReadonlyMap<string, QuestionPastWorkMetadata>,
+  canonicalTargets?: ReadonlyMap<string, FactId>,
 ): {
   readonly questions: readonly ArchetypeClusterQuestionInput[];
   readonly archetypes: readonly ArchetypeClusterArchetypeInput[];
@@ -87,7 +88,7 @@ export function foldingInputsFromSnapshots(
         const { kind, from, to, variant } = parseKnowledgeEdge(snapshot.value);
         if (!isClusterEdgeKind(kind)) continue;
         const fromId = from.sourceUse.id;
-        const toId = to.sourceUse.id;
+        const toId = canonicalTargets?.get(snapshot.ref.id) ?? to.sourceUse.id;
         if (!snapshots.has(fromId) || !snapshots.has(toId)) continue;
         edges.push({
           id: snapshot.ref.id, kind, fromId, toId,

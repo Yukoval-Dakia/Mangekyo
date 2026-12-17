@@ -303,7 +303,8 @@ export function parseEdgeEvidence(input: unknown) {
 
 export function matchingKnowledgeEdgeEvidence(proof: FactSnapshot, claim: KnowledgeEdge) {
   if (proof.type !== knowledgeEdgeEvidenceType) return undefined;
-  const evidence = parseEdgeEvidence(proof.value);
+  let evidence;
+  try { evidence = parseEdgeEvidence(proof.value); } catch { return undefined; }
   // 反例只作边界笔记，不能充当整条边的核验证明。
   if (evidence.motifNote) return undefined;
   const normalize = (v: KnowledgeEdge) => ({ ...v, sourceUses: v.sourceUses.map(knowledgeUseKey).sort() });
@@ -415,7 +416,7 @@ async function readEdgeFact(
   }
   if (input?.acceptEdge && !input.acceptEdge(edge)) return undefined;
   const basis = await verifiedEdgeBasis(ctx, edge);
-  return { fact, original: edge, projected: project ? await projectKnowledgeEdge(ctx, edge, basis) : edge };
+  return { fact, basis, original: edge, projected: project ? await projectKnowledgeEdge(ctx, edge, basis) : edge };
 }
 
 export const openKnowledgeWalkEdge = (ctx: AssetReadContext, id: FactId, input: {

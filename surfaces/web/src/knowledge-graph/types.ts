@@ -55,7 +55,7 @@ export type KnowledgeGraphEdge = {
   kind: string;
   from: string;
   to: string;
-  status: 'verified';
+  status: 'verified' | 'accepted';
   basisRefs: readonly unknown[];
 };
 

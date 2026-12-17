@@ -424,8 +424,15 @@ export function createKnowledgeGraphAccess(
   preloadFollowing?: (ids: readonly FactId[]) => Promise<void>,
   held?: ReadonlySet<string>,
 ) {
+  const readHolds = memoAsync(async () => held ?? listMemoryHolds(tx));
+  const basisRead: Pick<ReadContext, 'fact'> = {
+    async fact(id, options) {
+      if ((await readHolds()).has(id)) throw new AssetBasisError('来源已暂缓。');
+      return read.fact(id, options);
+    },
+  };
   const verifyLegacyBasis = (source: FactSnapshot) =>
-    verifyWorkspaceEntryBasis(read, source.ref.id, workspaceEntry(source.value).basis).then(
+    verifyWorkspaceEntryBasis(basisRead, source.ref.id, workspaceEntry(source.value).basis).then(
       () => true,
       () => false,
     );
@@ -435,7 +442,7 @@ export function createKnowledgeGraphAccess(
     purpose: use,
     recipient: tx.learner,
     read: boundRead,
-    readHolds: memoAsync(async () => held ?? listMemoryHolds(tx)),
+    readHolds,
     isUnavailable: isFactUnavailable,
     reopenLegacyQuestion: async (ref: { id: FactId; rev: Revision; accessEpoch: FactSnapshot['accessEpoch'] }) => {
       const fact = await read.fact(ref.id, { mode: 'pinned', rev: ref.rev });

@@ -216,12 +216,13 @@ export const faultPatternRoutePack =
 async function loadQuickPaperGraph(tx: ReadTransaction, check: ExternalSourceCheck, nodeId: FactId) {
   const read = snapshotFactReaders(tx)('storage', () => true);
   const gated = createExternalSourceReader(tx, { purpose: 'storage', check, remoteOnly: true, base: read });
-  const graph = await readAuthorizedKnowledgeGraph(tx, createKnowledgeGraphAccess(tx, gated, 'storage', check, read.preloadFollowing));
+  const access = createKnowledgeGraphAccess(tx, gated, 'storage', check, read.preloadFollowing);
+  const graph = await readAuthorizedKnowledgeGraph(tx, access);
   if (!graph.nodes.some(node => node.id === nodeId)) throw new RequestError(404, '找不到这个知识点。');
   const prereqs = graph.edges.flatMap(edge => edge.kind === 'prereq_of' && edge.toId === nodeId ? [edge.fromId] : []);
   const scope = new Set([nodeId, ...prereqs]);
-  const { snap, snapshots, held, links: verified } = await questionBankSnapshot(tx, { purpose: 'storage' });
-  if (held.has(nodeId)) throw new RequestError(404, '找不到这个知识点。');
+  const { snap, snapshots, links } = await questionBankSnapshot(tx, { purpose: 'storage' }, await access.readHolds());
+  const verified = links.filter(link => graph.targetEdgeIds.has(link.edgeRef.id));
   // 题库发卷会一并冻结评分合同的概念。合同中任何一项缺少有效考查边时，都不能经图谱发放。
   const byQuestion = Map.groupBy(verified, link => link.questionId);
   const eligible = new Set<FactId>();
@@ -237,9 +238,9 @@ async function loadQuickPaperGraph(tx: ReadTransaction, check: ExternalSourceChe
     }
     eligible.add(id);
   }
-  const links = verified.filter(link => eligible.has(link.questionId) && scope.has(link.conceptId))
+  const selected = verified.filter(link => eligible.has(link.questionId) && scope.has(link.conceptId))
     .map(link => ({ ...link, questionRev: snapshots.get(link.questionId)!.ref.rev }));
-  return { gated, snap, graph: { ...graph, questionConceptLinks: links } };
+  return { gated, snap, graph: { ...graph, questionConceptLinks: selected } };
 }
 
 async function quickPaperContent(gated: FactReader, opened: FactSnapshot, materialIds: Set<FactId>) {
