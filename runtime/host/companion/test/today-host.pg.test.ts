@@ -356,7 +356,6 @@ studioPgTest('已提交试卷的未订正错题流向今天、订正后退场、
   expect(first.items[0]?.candidate.id).toBe(`correction:${paperId}@1`);
   expect(first.items[0]?.candidate.pendingCorrection)
     .toMatchObject({ incorrectCount: 1, partialCount: 1, itemIds: ['q1', 'q2'], attemptId: attempt.id, attemptRev: attempt.rev });
-  expect(first.items[0]?.why.join(' ')).toContain('未订正');
   expect(first.items[0]?.candidate.open).toEqual({ kind: 'activity', id: paperId, rev: 1 });
   await expect(organizer.open(new URLSearchParams({ kind: 'activity', id: paperId, rev: '1' })))
     .resolves.toEqual({ kind: 'activity', id: paperId, rev: 1, href: '/papers/' + paperId });

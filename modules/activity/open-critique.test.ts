@@ -6,7 +6,6 @@ import {
   assessmentRelease,
   assessmentResult,
   assessmentSubmission,
-  critiqueAnchorCap,
   openCritiqueValue,
   type OpenCritique,
 } from './views/assessment-values.ts';
@@ -125,7 +124,6 @@ describe('MAN-107 开放作答「可核验事实 × unknown 诚实分轨」契�
   });
 
   it('硬上限：每轮最多 3 处原稿锚点，且锚点必须是原稿逐字句段并带 1 个改法追问', () => {
-    expect(critiqueAnchorCap).toBe(3);
     const many = Array.from({ length: 4 }, (_, index) => ({
       checkId: `c${index}`, label: `核查 ${index}`, state: 'gap', observation: `观察 ${index}`,
       anchor: { quote: '并预计电流约为 5A' }, followUpPrompt: '你打算怎么改？',

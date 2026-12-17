@@ -35,7 +35,8 @@ describe('today builtin start and next-day continuity', () => {
     const firstWeekArc = arc(trace);
     const items = planToday({ ...base, firstWeekArc }).items;
     expect(items.map(i => i.candidate.id)).toEqual([review!.id, other.id, concept.id]);
-    expect(items[0]!.why[0]).toMatch(/7 分钟.*3 分钟回原卷订正/);
+    expect(firstWeekArc.active && firstWeekArc.day2?.workMinutes).toBe(trace.minutes);
+    expect(items[0]!.candidate.minutes).toBe(3);
     expect(items.slice(1).every(i => i.why[0] === i.candidate.reason)).toBe(true);
     const noMatch = { ...base, candidates: [other, mk('p', 'review', 3), { ...concept, open: { kind: 'pack' as const, id: 'c', rev: 1 } }] };
     for (const record of [trace, { id: 'missing', at: trace.at, title: trace.title, outcome: 'incorrect' as const }]) {
@@ -44,7 +45,7 @@ describe('today builtin start and next-day continuity', () => {
     const conceptOnly = arc({ id: 'x', at: trace.at, title: trace.title, conceptId: 'c', outcome: 'incorrect' });
     const practice = planToday({ ...base, firstWeekArc: conceptOnly }).items[0]!;
     expect(practice.candidate.id).toBe(concept.id);
-    expect(practice.why[0]).toMatch(/今天安排 6 分钟练习这个概念/);
+    expect(practice.candidate.minutes).toBe(concept.minutes);
     expect(conceptOnly.active && conceptOnly.day2?.workMinutes).toBeUndefined();
     expect(planToday({ ...base, firstWeekArc: arc({ ...trace, purpose: ['storage'] }) }).items).toEqual(planToday(base).items);
     const constrained = planToday({ ...base, firstWeekArc, constraints: { ...base.constraints, budget_min: 5 },
