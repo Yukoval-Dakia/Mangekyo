@@ -117,6 +117,7 @@ export async function workspaceAssessmentBasis(
   tx: ReadTransaction,
   slot: AssessmentSlot,
   maySend: WorkspaceSourceRecipient,
+  use: string = purpose,
 ): Promise<WorkspaceAssessmentBasis | undefined> {
   if (!isWorkspaceAssessmentSlot(slot.slotType) || slot.mode !== 'following') return;
   const [current] = await readSlotDerivations(tx, {
@@ -141,7 +142,7 @@ export async function workspaceAssessmentBasis(
       // A frozen release can predate its teaching grant. Keep the manifest epoch and verify the entire revision interval.
       const release = slot.slotType === workbookFormalAssessmentType && ref.id === paperId && ref.mode === 'pinned';
       const fact = await guardAccess(tx, release
-        ? { id: ref.id, mode: 'following', accessEpoch: ref.accessEpoch } : ref, { purpose, maySend });
+        ? { id: ref.id, mode: 'following', accessEpoch: ref.accessEpoch } : ref, { purpose: use, maySend });
       if (release && !await revisionsOnlyChangeGrants(tx, ref.id, revision(ref.rev), fact.ref.rev)) return;
       authorized.push(release ? { ...ref, mode: 'following', rev: fact.ref.rev } : ref);
       if (ref.id === attemptId && fact.type !== workbookAttemptType) return;
@@ -157,10 +158,11 @@ export function readWorkspaceAppealGrades(
   maySend: WorkspaceSourceRecipient,
   track: SourceTrack,
   cutoff?: Tick,
+  use: string = purpose,
 ) {
   const { paperId, paper } = workbookAttempt(attempt.value);
   const reader = createExternalSourceReader(tx, {
-    purpose, recipient: maySend, base: snapshotFactReaders(tx)(purpose, maySend), track: (fact, mode) => track(fact, mode!),
+    purpose: use, recipient: maySend, base: snapshotFactReaders(tx)(use, maySend), track: (fact, mode) => track(fact, mode!),
   });
   return readWorkbookAppealGrades(
     reader,
@@ -177,8 +179,9 @@ export async function readWorkspaceAttemptAssessments(
   maySend: WorkspaceSourceRecipient,
   track: (basis: WorkspaceAssessmentBasis) => void,
   trackFact: SourceTrack,
+  use: string = purpose,
 ) {
-  const appeals = await readWorkspaceAppealGrades(tx, attempt, maySend, trackFact);
+  const appeals = await readWorkspaceAppealGrades(tx, attempt, maySend, trackFact, undefined, use);
   const gradeIds = new Map<string, string>();
   const assessments = [...appeals.values()].map(grade => ({
     questionId: grade.itemId,
@@ -192,7 +195,7 @@ export async function readWorkspaceAttemptAssessments(
     recipientEligible: maySend(attempt),
   })) {
     if (appeals.has(assessment.questionId)) continue;
-    const basis = await workspaceAssessmentBasis(tx, ref as AssessmentSlot, maySend);
+    const basis = await workspaceAssessmentBasis(tx, ref as AssessmentSlot, maySend, use);
     if (basis) {
       track(basis);
       gradeIds.set(assessment.questionId, ref.derivationId);

@@ -74,7 +74,7 @@ import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../core/re
 import { readCurrentQuestionVerification } from '../knowledge/iqdb.ts';
 import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
 import type { LiftRecomputeResult } from './playbook-lift-runner.ts';
-import { readMisconceptions } from '../knowledge/misconceptions.ts';
+import { misconceptionWitnesses, readMisconceptions } from '../knowledge/misconceptions.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { fragmentTypes } from '@mangekyo/module-content/views/recent-fragment-homing';
 import { isRecord, purposeAllows, recheckFactBasis } from './research-shared.ts';
@@ -560,13 +560,15 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       });
       const misconceptionStages = new Map<string, Set<string>>();
       const causeIds: string[] = [];
-      for (const { fact, value, sources } of items) {
+      for (const item of items) {
+        const { value } = item;
         if (!value.errorStage || !authorized.has(value.conceptId)) continue;
-        causeIds.push(fact.ref.id);
+        const witnesses = misconceptionWitnesses(item);
+        causeIds.push(...witnesses.map(f => f.ref.id));
         const errors = misconceptionStages.get(value.conceptId) ?? new Set<string>();
         errors.add(value.errorStage);
         misconceptionStages.set(value.conceptId, errors);
-        for (const source of [fact, ...sources]) snapshots.set(source.ref.id, source);
+        for (const source of witnesses) snapshots.set(source.ref.id, source);
       }
       const [latestCause] = causeIds.length
         ? await listLiveFactRows(tx, { ids: causeIds, purpose: readPurpose, order: 'changed_desc', limit: 1 }) : [];

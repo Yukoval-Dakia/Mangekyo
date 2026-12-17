@@ -1,4 +1,4 @@
-import { readMisconceptions, type LearnerMisconceptions } from './misconceptions.ts';
+import { misconceptionWitnesses, readMisconceptions, type LearnerMisconceptions } from './misconceptions.ts';
 import { readWarmStartAnchor } from './textbook-reflections.ts';
 import { recallStudy } from '@mangekyo/executor-memory-engine/facade';
 import type { RecallPacket } from '@mangekyo/contracts/recall';
@@ -167,7 +167,7 @@ export async function examMisconceptions(
   // 分组 ID 保持节目期次稳定，授权复核使用背后的主事实和证据。
   return {
     crystals: distinctMistakeCrystals(items.map(({ value }) => reviewCrystal(value.id, value, titles?.get(value.conceptId)))),
-    sourceIds: items.flatMap(({ fact, sources }) => [fact.ref.id, ...sources.map(s => s.ref.id)]),
+    sourceIds: items.flatMap(item => misconceptionWitnesses(item).map(s => s.ref.id)),
   };
 }
 

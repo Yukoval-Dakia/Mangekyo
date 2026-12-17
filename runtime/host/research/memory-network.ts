@@ -147,7 +147,7 @@ async function readMemoryNetwork({
   const threads = [];
   for (const signal of signals) {
     if (!isUlid(signal.id)) continue;
-    const holdTargetId = await resolveThreadHoldTarget(readStorage, snap, held, signal.id, signal.misconceptions[0]?.id);
+    const holdTargetId = await resolveThreadHoldTarget(tx, readStorage, snap, held, signal.id, signal.misconceptions[0]?.id);
     if (held.has(holdTargetId)) heldIds.add(holdTargetId);
     else if (signal.witnessFactIds.length && (await Promise.all(signal.witnessFactIds.map(mayReadForTeaching))).every(Boolean))
       recallSignals.push(signal);

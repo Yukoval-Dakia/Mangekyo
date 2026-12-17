@@ -375,11 +375,12 @@ studioPgTest('MAN-387 本人订正随授权往返保留，原卷、今天与总�
 });
 
 studioPgTest('MAN-510 同卷错因共享评分，题源与接收限制逐项生效，撤权后重新核验', async db => {
-  const { workbook, question, savePaper, submit, send, host } = await fixture(db);
-  const target = id('pair'), attempt = id('pair-attempt');
+  const { workbook, question, savePaper, send, host } = await fixture(db);
+  const target = id('pair');
   const source = await saveSource(send, question.prompt);
   await savePaper('pair', target, [question, { ...question, id: 'q2', sourceQuestionRef: { id: source.id, rev: 1 } }]);
-  await submit('pair-attempt', target, { q1: '1', q2: '1' });
+  const submitted = await workbook.submit(target, { requestId: 'pair-attempt', answers: { q1: '1', q2: '1' } });
+  const attempt = submitted.attempts[0]!.id;
   await workbook.setTeaching(target, attempt, { paperRev: 1, attemptRev: 1, enabled: true });
   const read = () => host.snapshot(async tx => {
     const causes = learnerMisconceptions(tx);

@@ -31,11 +31,12 @@ export function createLearnerHost(db: Db, learner: LearnerId, options: {
           await hooks.onFactsChanged(tx, tick, changes);
           if (!options.learnerModule) return;
           for (const { factType, kind, ref } of changes) {
-            if (!evidenceTypes.has(factType) || kind === 'retract') continue;
+            if (!evidenceTypes.has(factType) || kind === 'retract' || kind === 'set_purpose') continue;
             const source = await readAvailable(() => createCommandReadContext(tx, 'storage').fact(ref.id, { mode: 'following' }));
             if (!source || source.ref.rev !== ref.rev) continue;
             if (factType === 'activity.studyTurn') {
-              if ((source.value as { currentObject?: { kind: string } }).currentObject?.kind !== 'attempt') continue;
+              const object = (source.value as { currentObject?: { kind: string; itemId?: string } }).currentObject;
+              if (object?.kind !== 'attempt' || !object.itemId) continue;
             } else if (factType !== 'activity.workbookCorrection' && !contributions(source).length) continue;
             const handle = createCommandHandler(boundDb(tx), {
               modules: [await options.learnerModule()], hooks: createPropagationHooks([]),

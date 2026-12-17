@@ -6,7 +6,7 @@ import {
 import { materialType } from '@mangekyo/module-activity/views/library-values';
 import { organizerNote, organizerNoteType } from '@mangekyo/module-activity/views/organizer-note';
 import { allowsPurpose, memoAsync, tryOr } from '@mangekyo/module-activity/views/validation';
-import { readGradedMistakes, readMisconceptions } from './misconceptions.ts';
+import { misconceptionWitnesses, readGradedMistakes, readMisconceptions } from './misconceptions.ts';
 import {
   workbookAttemptType, workbookFormalAssessmentType, workbookRubricAssessmentType,
 } from '@mangekyo/module-activity/views/workbook-values';
@@ -133,7 +133,7 @@ export async function readCompanionInventory(
         group.concepts.add(linked.id);
       }
       const cause = causes.find(c => c.value.sourceRefs.some(r => r.id === fact.ref.id && r.itemId === f.questionId));
-      if (cause) for (const s of [cause.fact, ...cause.sources]) group.sources.push([s, 'following']);
+      if (cause) for (const s of misconceptionWitnesses(cause)) group.sources.push([s, 'following']);
       const stage = f.errorStage ? '·' + ERROR_STAGE_META[f.errorStage].shortLabel : '';
       const reminder = cause && cause.value.patternKey !== 'unclassified' ? '，' + cause.value.rule : '';
       group.excerpts.push(`第${index + 1}题${f.result === 'partial' ? '部分正确' : '答错'}${stage}${reminder}`);

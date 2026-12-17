@@ -10,6 +10,8 @@ export default defineCommand({
   async write({ read }, ref): Promise<readonly FactWrite[]> {
     const source = await read.fact(ref.id, { mode: 'following' });
     if (source.ref.rev !== ref.rev || source.accessEpoch !== ref.accessEpoch) throw new Error('错因来源已经变化。');
+    // A submitted workbook is immutable. Further grants cannot create a missing or duplicate pointer.
+    if (source.type === 'activity.workbookAttempt' && source.ref.rev !== 1) return [];
     const d = rec(source.value);
     const linked = source.type === 'activity.workbookCorrection' ? rec(d.attempt).id
       : source.type === 'activity.studyTurn' ? rec(d.currentObject).id
@@ -18,9 +20,16 @@ export default defineCommand({
     if (linked && (!parent || rec(parent.value).turnOnly)) return [];
     const attempt = source.type === 'activity.workbookAttempt' ? source : parent;
     const questions = arr(rec(rec(attempt?.value).paper).questions).map(rec);
+    const dialogue = source.type === 'activity.studyTurn';
+    const grants = (list: readonly string[]) => list.includes('teaching') || list.includes('all');
+    if (dialogue && (!parent || !grants(source.purpose) || !grants(parent.purpose))) return [];
     const rows = [];
     const sources = new Set<string>();
     for (const row of contributions(source, parent)) {
+      if (dialogue) {
+        const concept = await readable(() => read.fact(row.conceptId, { mode: 'following' }));
+        if (!concept || !grants(concept.purpose)) continue;
+      }
       const basis = questions.find(q => q.id === row.itemId)?.intakeBasis;
       if (basis) {
         const witnesses = parseTextbookBasis(basis);
@@ -38,7 +47,6 @@ export default defineCommand({
       if (hold && rec(hold.value).held) return [];
     }
     const purpose = ['storage'];
-    const grants = (list: readonly string[]) => list.includes('teaching') || list.includes('all');
     if (grants(source.purpose) && (!parent || grants(parent.purpose))) purpose.push('teaching');
     if (source.purpose.includes('background-research') && (!parent || parent.purpose.includes('background-research')))
       purpose.push('background-research');

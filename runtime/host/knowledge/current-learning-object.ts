@@ -66,6 +66,7 @@ export function readCurrentLearningObject(
       const opened = await openWorkbookDiagnosisSource(tx, sourceRef, access);
       if (!opened?.basis) return;
       const { attempt } = opened.basis;
+      if (selection.itemId && !attempt.paper.questions.some(q => q.id === selection.itemId)) return;
       title = opened.source.title;
       original = workbookAnswerText(attempt, true);
       if (attempt.paper.questions.length === 1) answerSlot = attempt.paper.questions[0]?.id;

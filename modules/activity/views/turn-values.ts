@@ -29,11 +29,14 @@ export function studyMcpGrants(input: unknown) {
 }
 
 export function studyCurrentObjectSelection(input: unknown) {
-  const { kind, id, rev } = object(input);
+  const { kind, id, rev, itemId } = object(input);
   if ((kind !== 'attempt' && kind !== 'page') || !isSourceFactId(id) || !isInt32Revision(rev)) {
     throw new Error('当前学习对象须包含类型、ID 和版本。');
   }
-  return { kind, id, rev: rev as number };
+  if (itemId !== undefined && (kind !== 'attempt' || typeof itemId !== 'string' || !itemId.trim() || itemId.length > 200)) {
+    throw new Error('当前作答的题位无效。');
+  }
+  return { kind, id, rev: rev as number, ...(itemId !== undefined && { itemId }) };
 }
 export type StudyCurrentObjectSelection = ReturnType<typeof studyCurrentObjectSelection>;
 
