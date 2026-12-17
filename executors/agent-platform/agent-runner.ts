@@ -130,6 +130,7 @@ export type AgentTurnState = {
   doomLoop?: DoomLoopState; compaction?: CompactionCheckpoint; roundTelemetry?: AgentRoundTelemetry[];
   wrapUpReason?: WrapUpReason; protocolLeakRetries?: number;
   inputTokens?: number; outputTokens?: number; totalTokens?: number; cacheReadTokens?: number; cacheCreationTokens?: number;
+  normalizedTotalInputTokens?: number;
   reportedModel?: string; lastText: string; lastTruncated: boolean; usedTools: boolean; readonly startedAtMs: number;
 };
 
@@ -354,8 +355,8 @@ async function runLoop<TInput, TOutput>(
   const usage = new UsageAggregator(profile.model, state.startedAtMs);
   if (stateInput) usage.addRaw(state);
   const syncUsageToState = () => {
-    const { reportedModel, inputTokens, outputTokens, totalTokens, cacheReadTokens, cacheCreationTokens } = usage.finish(now());
-    Object.assign(state, definedProps({ reportedModel, inputTokens, outputTokens, totalTokens, cacheReadTokens, cacheCreationTokens }));
+    const { model: _model, durationMs: _elapsed, cacheHitRate: _rate, ...counters } = usage.finish(now());
+    Object.assign(state, definedProps(counters));
   };
 
   const thinkingFlusher = new ThinkingFlusher({
@@ -640,7 +641,7 @@ async function runLoop<TInput, TOutput>(
         state.effectBase = roundBase + Math.max(stride, toolCount + 2);
       };
       const activeSet = new Set(state.activeDiscoveredTools);
-      const definitions = state.toolsEnabled && toolRegistry ? toolRegistry.definitions(activeSet) : [];
+      const definitions = state.toolsEnabled && toolRegistry ? toolRegistry.definitions(activeSet, state.limitedToolCalls) : [];
       const finalWrapUp = (maxRounds >= 2 && round >= maxRounds - 1 && state.usedTools) || round >= maxRounds;
       if (finalWrapUp && state.usedTools) state.wrapUpReason ??= 'final_round';
       if (state.toolCallCount >= toolCallBudget && state.usedTools) state.wrapUpReason ??= 'budget';
@@ -756,7 +757,7 @@ async function runLoop<TInput, TOutput>(
               return toolFail('tool_unavailable', msg, `Unavailable · ${name}`, { next: { tool: 'find_tools', args: { query: name } } });
             }
             if (name === 'find_tools') {
-              const found = await toolRegistry.findTools(parsedArgs.query);
+              const found = await toolRegistry.findTools(parsedArgs.query, state.limitedToolCalls, parsedArgs.example);
               for (const matched of found.matchedNames) {
                 if (!state.activeDiscoveredTools.includes(matched)) state.activeDiscoveredTools.push(matched);
               }
@@ -788,6 +789,14 @@ async function runLoop<TInput, TOutput>(
 
           const emitEnd = async (out: ToolExecutionOutput & { summary: string }) => {
             const result = spec.transformToolResult?.(name, parsedArgs ?? {}, out) ?? out;
+            // A surface can reject an apparently successful but unverifiable
+            // receipt. Preserve that decision when the registry is rebuilt.
+            if (recovery && parsedArgs && result !== out && result.isError) {
+              try {
+                const receipt: unknown = JSON.parse(result.content);
+                if (isRecord(receipt) && receipt.retryable === false) recovery.close(name, parsedArgs);
+              } catch { recovery.close(name, parsedArgs); }
+            }
             const durationMs = Math.max(0, now() - startedAt);
             const meta = parseToolOutcomeMeta(result.content, result.isError);
             // Recoverable argument corrections are not execution failures; keep them neutral for the breaker.
@@ -804,8 +813,10 @@ async function runLoop<TInput, TOutput>(
 
           try {
             const authorized = toolSpec && (!toolSpec.discoverable || state.activeDiscoveredTools.includes(name));
-            const result = !parsedArgs || overBudget || name === 'find_tools' || !authorized || !recovery
-              ? await execInner() : await recovery.run(name, parsedArgs, execInner);
+            // An exact schema lookup can be the recovery step offered by a
+            // failed call. It must also consume that offer before a retry.
+            const result = overBudget || !authorized || !recovery
+              ? await execInner() : await recovery.run(name, parsedArgs ?? {}, execInner);
             return await emitEnd(result);
           } catch (error) {
             if (error instanceof SuspendCall) throw error;
@@ -814,6 +825,7 @@ async function runLoop<TInput, TOutput>(
               throw error;
             }
             const errMsg = error instanceof Error ? safeSlice(error.message, 300) : 'Tool failed.';
+            if (parsedArgs) recovery?.close(name, parsedArgs);
             return await emitEnd({
               content: JSON.stringify({ ok: false, code: 'tool_error', message: `${name} failed: ${errMsg}` }),
               summary: `Error · ${name}`, isError: true,

@@ -118,7 +118,7 @@ export function learnerInteraction(db: Db, session: string, turn: string, simple
   const store = createAgentCheckpointStore(db, studioLearner, session);
   let readState: (() => unknown) | undefined;
   const tool: ToolSpec = {
-    name: 'ask_learner', label: '等你回答', access: 'serial', journaled: false, maxCallsPerTurn: 2,
+    name: 'ask_learner', recoveryTarget: () => '', label: '等你回答', access: 'serial', journaled: false, maxCallsPerTurn: 2,
     description: '在当前对话即时追问，最多两次。自评、信心用 self_check。仅引用已打开的知识点。' +
       '把完整题干写在 Stack 内常显的 Card 纯文本中（共 1 至 1000 字），精简、朗读和回看共用它，请省略 fallback。' +
       '不看图也能独立作答：写清已知条件、参照物、单位、操作和任务。画图给出坐标系、已知点坐标和输入方法。' +
@@ -177,7 +177,10 @@ export function learnerInteraction(db: Db, session: string, turn: string, simple
           checkpoint: turnState !== undefined ? { prompt: checkpoint, turnState } : checkpoint,
         };
       } catch (error) {
-        if (error instanceof RequestError || isFactUnavailableOrDenied(error)) return invalidArgs('conceptIds');
+        if (error instanceof RequestError || isFactUnavailableOrDenied(error)) {
+          const failure = createToolError('invalid_args', hints.conceptIds[1], { field: 'conceptIds' });
+          return { content: JSON.stringify({ ...failure, retryable: false }), isError: true };
+        }
         const failure = createToolError('execution_failed', '暂时无法保存追问，请稍后重试。');
         return { content: JSON.stringify(failure), isError: true };
       }

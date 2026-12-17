@@ -16,7 +16,13 @@ export * from './asset-display.ts';
 
 export const textbookPageType = 'content.textbookPage';
 export const assetType = 'content.asset';
-export class AssetBasisError extends Error {}
+export class AssetBasisError extends Error {
+  readonly toolCode: 'invalid_args' | 'basis_stale';
+  constructor(message = '', code: AssetBasisError['toolCode'] = 'invalid_args') {
+    super(message);
+    this.toolCode = code;
+  }
+}
 
 type AssetReader = { fact(...args: Parameters<ReadContext['fact']>): Promise<FactSnapshot> };
 export type AssetReadContext = { learner: FactRef['learner']; read: AssetReader };
@@ -172,7 +178,7 @@ export function parseTextbookBasis(input: unknown): readonly TextbookBasis[] {
     return { id: pageId(value.id), rev: revision(value.rev), epoch, type: key(value.type) };
   });
   if (basis.length > assetBasisLimit || new Set(basis.map(item => `${item.id}:${item.rev}`)).size !== basis.length)
-    throw new Error('教材依据重复或超过上限。');
+    throw new AssetBasisError('教材依据重复或超过上限。');
   return basis;
 }
 
@@ -181,7 +187,7 @@ async function readBasisFact(read: AssetReader, { id, rev, type, epoch }: AssetB
   if (fact.type !== type || fact.accessEpoch !== epoch) {
     const head = current ?? await read.fact(fact.ref.id, { mode: 'following' });
     const widened = await verifyPurposeWidening(read, fact, epoch, head);
-    if (!widened || widened.type !== type) throw new AssetBasisError('教材依据已变更。');
+    if (!widened || widened.type !== type) throw new AssetBasisError('教材依据已变更。', 'basis_stale');
   }
   return fact;
 }
@@ -641,7 +647,7 @@ export async function checkQuestionTeachingSources(
 ) {
   const pending = pinnedSources(asset.basis);
   const checked = new Map<string, FactSnapshot>();
-  const unavailable = () => new AssetBasisError('题目来源未授权教学用途或依据已变化。');
+  const unavailable = () => new AssetBasisError('题目来源未授权教学用途或依据已变化。', 'basis_stale');
   while (pending.length) {
     let source = pending.pop()!;
     const k = `${source.mode}:${source.id}:${source.rev}`;
@@ -695,7 +701,7 @@ export const refreshPurposeOnlyTeachingSources = (
         !jsonDeepEqual(current.value, prior.value) ||
         !hasPurpose(current.purpose, 'teaching')
       ) {
-        throw new AssetBasisError('题目来源未授权教学用途或依据已变化。');
+        throw new AssetBasisError('题目来源未授权教学用途或依据已变化。', 'basis_stale');
       }
       return { ...source, rev: current.ref.rev, epoch: current.accessEpoch };
     }),

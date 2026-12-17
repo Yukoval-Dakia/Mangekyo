@@ -6,7 +6,7 @@ import {
 import { materialType } from '../../views/text-material.ts';
 
 type IntakeRead = AssetReadContext['read'];
-export const changedSource = () => new AssetBasisError('题目来源未授权教学用途或依据已变化。');
+export const changedSource = () => new AssetBasisError('题目来源未授权教学用途或依据已变化。', 'basis_stale');
 
 export async function openWidenedSource(read: IntakeRead, source: AssetBasis, expectedType: string, requireSameCurrentType = true) {
   const [pinned, current] = await Promise.all([read.fact(source.id, { mode: 'pinned', rev: source.rev }), read.fact(source.id, { mode: 'following' })]);

@@ -11,7 +11,7 @@ import { pythonReads, sandboxFields, type PythonRead, type PythonReadValue } fro
 import { createGuidedToolError, formatToolErrorMessage } from './tool-error.ts';
 import { nameTool, posIntSchema, resolveToolHandles, stringListSchema, textSchema, toolDef, unexpectedToolField } from './tool-input.ts';
 import {
-  diagramSavePageTool, workspaceDefinitions,
+  artifactExamples, diagramSavePageTool, workspaceDefinitions,
   type ReceiveStudyImage, type StudyImage, type WorkspaceWriteReceipt,
 } from './workspace-tools.ts';
 
@@ -337,6 +337,7 @@ type WorkspaceFailure = {
   code?: unknown; field?: unknown; message?: unknown; selfHeal?: unknown; next?: { tool: string; args: JsonObject };
 };
 const PASSTHROUGH_CODES = new Set<ToolErrorCode>([
+  'invalid_args', 'execution_failed', 'partial_success', 'tool_unavailable',
   'not_found', 'access_revoked', 'basis_stale', 'version_conflict', 'evidence_not_opened', 'limit_exceeded',
 ]);
 const RETRYABLE_TOOLS = new Set([
@@ -367,7 +368,7 @@ function adaptWorkspaceError(value: WorkspaceFailure, name: HostedTool, catalog?
       ? 'limit_exceeded'
       : typeof value.code === 'string' && PASSTHROUGH_CODES.has(value.code as ToolErrorCode)
         ? (value.code as ToolErrorCode)
-        : 'invalid_args';
+        : 'execution_failed';
   const err = toolFailure(
     normalized,
     String(value.message ?? '工具无法完成。'),
@@ -539,12 +540,11 @@ export function learningHostDefinitions(
       'manage_activity',
       '管理学习活动与校园共驾安排。action="reconcile_schoolwork" 记录今日校内作业（传 topic，可选 minutes、stuckPrompt），' +
         '自动免除同主题课外重复刷题并返回防剧透 1 句启动思路；action="report_overload" 登记作业过载或发烧/请假缺课突发保护' +
-        '（传 sentence），清零课外加餐预算；action="mount_artifact" 挂载交互作品（传 view）。',
+        '（传 sentence），清零课外加餐预算。',
       {
         action: {
           type: 'string',
-          enum: ['mount_artifact', 'reconcile_schoolwork', 'report_overload'],
-          description: '动作：reconcile_schoolwork 记录校内作业；report_overload 过载/缺课保护；mount_artifact 挂载作品。',
+          enum: ['reconcile_schoolwork', 'report_overload'],
         },
         topic: { ...textSchema, maxLength: 160, description: '校内作业主题（reconcile_schoolwork 必填）。' },
         minutes: { type: 'integer', minimum: 5, maximum: 240, description: '校内作业预计分钟数，默认 30。' },
@@ -552,7 +552,6 @@ export function learningHostDefinitions(
         sentence: { ...textSchema, maxLength: 240, description: '作业过载或发烧缺课说明（report_overload 必填）。' },
         date: { ...textSchema, maxLength: 10, description: '可选：生效日期 YYYY-MM-DD。' },
         timeZone: { ...textSchema, maxLength: 64, description: '可选：IANA 时区。' },
-        ...((artifact?.function.parameters.properties ?? {}) as object),
       },
       ['action'],
     ),
@@ -574,7 +573,7 @@ export const residentTaskHints: Readonly<Record<string, readonly string[]>> = {
   read_context: ['上下文', '学情', 'context', 'radar', 'management'],
   query_learner_model: ['辩证', '推理链', '深挖', '认知模型', '错因溯源', 'query_learner_model', 'dialectic'],
   manage_activity: [
-    '挂载', '作品', 'artifact', 'mount', '校内作业', '作业核销', '核销', '过载', '缺课', '突发减压',
+    '校内作业', '作业核销', '核销', '过载', '缺课', '突发减压',
     'reconcile_schoolwork', 'report_overload',
   ],
   mount_artifact: [
@@ -683,7 +682,7 @@ const learningTarget = (tool: string, args: Record<string, unknown>): string => 
     return [...new Set(refs.map(canonicalRef).filter(Boolean))].sort().join(',');
   }
   if (tool === 'save_edge' || tool === 'save_relation') return [args.from, args.to].map(canonicalRef).filter(Boolean).join('->');
-  if (tool === 'run_sandbox') return '';
+  if (tool === 'run_sandbox' || tool === 'mount_artifact') return '';
   for (const key of TARGET_FIELDS[tool] ?? ['query', 'conceptId', 'kind', 'ref', 'id']) {
     if (args[key] !== undefined && args[key] !== null) return canonicalRef(args[key]);
   }
@@ -789,6 +788,7 @@ export function sandboxSpec(
   ].filter(Boolean).join('');
   const definition = toolDef('run_sandbox', description, properties, ['code']);
   return defineToolSpec(definition, {
+    outlineVariants: true,
     access: 'serial', journaled: !model,
     label: '运行 Python 验算', summarizeArgs: () => '数值与符号验算', recoveryTarget: () => '',
     async execute(args, ctx) {
@@ -872,6 +872,9 @@ export function buildLearningToolSpecs(
   const wrapHosted = (def: ToolDefinition, discoverable: boolean): ToolSpec => {
     const name = def.function.name as HostedTool;
     const isRead = (hostedReads as readonly string[]).includes(name) || name === 'query_learner_model';
+    const fields = def.function.parameters.properties;
+    const view = isRecord(fields) && isRecord(fields.view) && fields.view.properties;
+    const canDraw = isRecord(view) && isRecord(view.drawingId);
     const access: ToolSpec['access'] = isRead
       ? 'read'
       : name === 'external_source_read'
@@ -880,6 +883,15 @@ export function buildLearningToolSpecs(
           ? 'serial' : host.writeKeys(name as HostedWrite, a) as ToolAccess;
     return defineToolSpec(def, {
       access, discoverable, journaled: false, label: toolDisplayLabel(name),
+      ...(name === 'save_page' && { outlineVariants: true }),
+      ...(name === 'mount_artifact' && canDraw && {
+        outlineVariants: { fields: ['predictionPrompt'] },
+        examplesForDiscovery: artifactExamples,
+        summaryForDiscovery: '挂载独立作品。view.version 为数字 1，每个 section 都要 title。仅公开内容，不含答案或评分依据。' +
+          '逐笔画图先取 find_tools(query="mount_artifact",example="stroke")，照例改坐标，单笔调用一次。' +
+          '同一画布每笔复用 view.drawingId、view.revision、标题和宽高，不能递增版本。' +
+          '其他示例有 steps、curve、shadow。断句或计算绑定等先省略 example 查完整约束。',
+      }),
       summarizeArgs: a => toolCallSummary(name, a), recoveryTarget: a => learningTarget(name, a),
       async execute(args, ctx) {
         const refs = name === 'save_page'

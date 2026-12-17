@@ -51,18 +51,35 @@ it('MAN-381 只接受本轮可操作的挂载，拒绝旧回执和空结果，�
   expect(state()).toMatchObject({ latestAsk: 'answered', latestMount: 'unknown', actions: [] });
   result({ ...mounted, actions: [] });
   expect(state()).toMatchObject({ latestMount: 'display', actions: [] });
-  guard = createMountGuard(new ToolRegistry(), 'current');
+  const schemaRegistry = new ToolRegistry();
+  schemaRegistry.register({
+    name: 'mount_artifact', description: 'mount', access: 'serial', label: 'mount', async execute() { return { content: '{}' }; },
+    parameters: { type: 'object', properties: { view: { type: 'object', required: ['version'], properties: { version: { const: 1 } } } } },
+  });
+  guard = createMountGuard(schemaRegistry, 'current');
   result({ ok: true, outcome: 'correct' }, 'ask_learner');
   expect(state()).toMatchObject({ latestAsk: 'answered', latestMount: 'unknown', actions: [] });
-  expect(result({ ...mounted, turnId: 'old' }).isError).toBe(true);
+  const firstFail = guard.transformToolResult('mount_artifact', { view: { layout: 'secret-value' } }, {
+    content: JSON.stringify({ ok: false, code: 'invalid_args', field: 'view.version' }), summary: '',
+  });
+  expect(firstFail.isError).toBe(true);
+  expect(firstFail.content).not.toContain('secret-value');
+  expect(JSON.parse(firstFail.content).corrections).toEqual([
+    { field: 'view.version', expected: 1, missing: true },
+    { field: 'view.layout', expected: { unexpected: true, allowed: ['version'] }, missing: false },
+  ]);
   expect(state()).toMatchObject({ canMount: true, latestMount: 'failed' });
-  const empty = result({ ok: true, data: {} }, 'manage_activity');
-  expect(JSON.parse(empty.content)).toMatchObject({ ok: false, retryable: false, mountFailures: 2 });
+  const invalid = result({ ok: false, code: 'invalid_args', field: 'view.id' }, 'manage_activity');
+  expect(JSON.parse(invalid.content)).toMatchObject({ ok: false, retryable: false, mountFailures: 2 });
   expect(state()).toMatchObject({ canMount: false, canAsk: true, latestMount: 'failed' });
   const blockedRetry = JSON.parse(result({ ok: false, code: 'access_revoked' }, 'manage_activity').content);
   expect(blockedRetry).toMatchObject({ code: 'limit_exceeded', retryable: false, mountFailures: 2 });
   expect(blockedRetry.selfHeal).toBeUndefined();
-  for (const response of [{ ok: false, code: 'access_revoked' }, { ok: true, data: { state: 'proposed' } }]) {
+  for (const response of [
+    { ok: false, code: 'access_revoked' }, { ok: true, data: { state: 'proposed' } },
+    { ok: false, code: 'invalid_args', retryable: false }, { ok: false, code: 'partial_success' },
+    { ...mounted, turnId: 'old' }, { ok: true, data: {} }, { ok: false, code: 'execution_failed' },
+  ]) {
     guard = createMountGuard(new ToolRegistry(), 'current');
     result(mounted);
     expect(JSON.parse(result(response).content)).toMatchObject({ ok: false, retryable: false });

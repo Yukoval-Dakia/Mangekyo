@@ -77,7 +77,7 @@ studioPgTest('MAN-345 不存在、教学未授权、已合并或暂缓的知识�
       });
       if (typeof result === 'string' || !('content' in result)) throw Error('Expected invalid_args');
       expect(JSON.parse(result.content)).toMatchObject({
-        code: 'invalid_args', field: 'conceptIds', message: expect.stringMatching(/授权.*合并.*暂缓.*省略/),
+        code: 'invalid_args', field: 'conceptIds', retryable: false,
       });
       expect(result.content).not.toContain(id(key));
       expect(result.content).not.toContain('私有样本');
@@ -783,4 +783,61 @@ studioPgTest('MAN-474 教学课堂手写卷冻结已学块，教材换版后拒�
     });
     for (const source of [direct, { issuanceId }]) expect((await download(source)).status).toBe(404);
   } finally { await close(); }
+});
+
+studioPgTest('MAN-566 无单位判据支持正确、错误和跳过，并发重交只写入一次', async db => {
+  for (const outcome of ['correct', 'incorrect', 'skipped']) {
+    const draft = {
+      promptMkx: '<Stack><Card>2+2=?</Card><InputSlot bindSlot="s" inputKind="numeric"/></Stack>',
+      intent: 'micro_check', slots: [{ slotId: 's', fields: [{ kind: 'numeric' }] }],
+      check: { evaluator: 'discrete', criteria: [{ slotId: 's', value: { kind: 'numeric', value: 4 } }] },
+    };
+    await using agent = await openInteraction(db, (round, results) =>
+      round < 2 && !JSON.parse(results.get('ask-0') ?? '{}').ok ? draft : undefined, true);
+    const turn = await agent.start('numeric-' + outcome);
+    const card = await studioHost(db).snapshot(tx => currentPrompt(tx, turn));
+    expect(card).toBeDefined();
+    const value = { kind: 'numeric', value: outcome === 'correct' ? 4 : 5, unit: null };
+    const response = outcome === 'skipped' ? { skipped: true } : { answers: [{ slotId: 's', path: '', value }] };
+    const send = () => agent.respond(card!.checkId, response);
+    const statuses = (await Promise.all([send(), send()])).map(r => r.status);
+    expect(statuses).toContain(202);
+    expect(statuses.every(status => status === 202 || status === 409)).toBe(true);
+    await agent.runWorker();
+    await agent.runWorker();
+    expect(agent.canAsk).toHaveLength(2);
+    expect(JSON.parse(agent.results.get('ask-0')!)).toMatchObject({ outcome });
+    expect(await agent.receipts(turn)).toHaveLength(1);
+    const calls = await db.query<{ state: string; cost: string | null }>(
+      "SELECT state, actual_usd_micros AS cost FROM effects WHERE owner_id=$1 AND label='teaching-model'", [turn],
+    );
+    expect(calls.rows).toHaveLength(2);
+    expect(calls.rows.every(r => r.state === 'done' && (r.cost === null || r.cost === '0'))).toBe(true);
+  }
+  expect((await checks(db)).rows).toHaveLength(3);
+});
+
+studioPgTest('MAN-566 逐笔发布的顺序、图元和交互状态与两次回执一致', async db => {
+  const stroke = (x: number) => ({
+    view: {
+      ...demo, drawingId: 'sketch',
+      sections: [{ ...demo.sections[0], nodes: [{
+        id: 'board', kind: 'scene', label: '画布', description: '线段', width: 320, height: 240,
+        objects: [{ kind: 'line', id: 'line' + x, stroke: 'ink', points: [{ x, y: 10 }, { x, y: 80 }] }],
+      }] }],
+    },
+  });
+  await using agent = await openInteraction(db, round => [stroke(30), stroke(80)][round], true);
+  const turn = await agent.start('draw-566', '在白板画两条竖线。');
+  const history = await agent.session(turn);
+  const artifacts = history.turns.at(-1)?.artifacts;
+  expect(artifacts).toHaveLength(2);
+  for (const [index, x] of [30, 80].entries()) {
+    const receipt = JSON.parse(agent.results.get('ask-' + index)!).data;
+    expect(receipt).toMatchObject({ state: 'done', turnId: turn, actions: [], drawing: { lastPoint: { x, y: 80 } } });
+    const { id: _id, ...view } = stroke(x).view;
+    expect(artifacts?.[index]).toMatchObject({
+      mountId: receipt.mountId, submitted: false, predicting: false, view,
+    });
+  }
 });

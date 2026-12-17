@@ -29,11 +29,20 @@ export type StructuredSkillSpec<TInput, TOutput> = {
   readonly salvageTruncated?: (rawText: string, input: TInput) => Record<string, unknown> | null;
 };
 
+export type StructuredReceipt = {
+  readonly phase: 'initial' | 'empty' | 'truncated' | 'repair';
+  readonly usage: AgentUsage;
+};
+
 export type StructuredRunOptions = {
   readonly provider: TeachingProvider; readonly requestId?: string; readonly timeoutMs?: number;
   readonly ttftMs?: number; readonly idleMs?: number; readonly maxTokens?: number; readonly temperature?: number;
   readonly transport?: CompletionTransport; readonly fetch?: typeof fetch; readonly maxRetries?: number; readonly effectLedger?: EffectLedgerPort;
   readonly signal?: AbortSignal; readonly stream?: boolean; readonly now?: () => number;
+  /** Shared by stages of one action. A new stage does not reset its retry allowance. */
+  readonly claimRecovery?: () => boolean;
+  /** Successful model responses only, including responses rejected by a later parser. */
+  readonly onReceipt?: (receipt: StructuredReceipt) => void;
 };
 
 export type StructuredRunResult<TOutput> = {
@@ -76,8 +85,14 @@ export async function runStructuredSkill<TInput, TOutput>(
     skill.maxRetryTokens !== undefined ? { explicitCap: skill.maxRetryTokens } : explicitMax !== undefined ? { explicitCap: initialMaxTokens * 2 } : undefined,
   );
   const minRetryBudgetMs = skill.minRetryBudgetMs ?? 20_000, autoRepairRounds = skill.autoRepairRounds ?? 1;
-  const maxEmptyRetries = skill.retryOnEmpty ?? 0, stream = options.stream ?? true, temperature = options.temperature ?? skill.temperature;
+  const retryEmpty = (skill.retryOnEmpty ?? 0) > 0, stream = options.stream ?? true, temperature = options.temperature ?? skill.temperature;
   const usage = new UsageAggregator(profile.model, startedAtMs), initialMessages = skill.buildPrompt(input);
+  let recovered = false;
+  const claimRecovery = () => {
+    if (recovered || options.claimRecovery?.() === false) return false;
+    recovered = true;
+    return true;
+  };
   let nativeSchemaActive = Boolean(skill.jsonSchema || skill.responseFormat), stepCounter = 0;
 
   const invokeOnce = async (
@@ -131,6 +146,7 @@ export async function runStructuredSkill<TInput, TOutput>(
     };
 
     try {
+      const sentAt = options.onReceipt ? now() : undefined;
       let parsed = await sendPayload(nativeSchemaActive, suffix);
       if (parsed.rejectedHttpStatus === 400 && nativeSchemaActive) {
         nativeSchemaActive = false;
@@ -138,6 +154,12 @@ export async function runStructuredSkill<TInput, TOutput>(
       }
       if (parsed.rejectedHttpStatus !== undefined) checkProviderOutcome(parsed);
       usage.add({ model: parsed.model, ...(parsed.usage ? { usage: parsed.usage } : {}) });
+      if (options.onReceipt) {
+        const one = new UsageAggregator(profile.model, sentAt);
+        one.add({ model: parsed.model, ...(parsed.usage ? { usage: parsed.usage } : {}) });
+        const phase = suffix === 'init' ? 'initial' : suffix === 'repair' ? 'repair' : suffix === 'trunc-retry' ? 'truncated' : 'empty';
+        options.onReceipt({ phase, usage: one.finish(now()) });
+      }
       const text = parsed.toolArguments ?? (parsed.content ? publicAssistantContent(parsed.content) : '');
       return { text, truncated: parsed.truncated };
     } catch (error) {
@@ -145,17 +167,16 @@ export async function runStructuredSkill<TInput, TOutput>(
     }
   };
 
-  let emptyRetries = 0, currentMaxTokens = explicitMax === undefined ? undefined : initialMaxTokens;
+  let currentMaxTokens = explicitMax === undefined ? undefined : initialMaxTokens;
   const remainingMs = () => (options.timeoutMs !== undefined ? options.timeoutMs - (now() - startedAtMs) : Infinity);
 
   let attempt = await invokeOnce(initialMessages, currentMaxTokens, 'init', options.timeoutMs);
-  while (!attempt.text.trim() && emptyRetries < maxEmptyRetries && remainingMs() >= minRetryBudgetMs) {
-    emptyRetries += 1;
+  if (!attempt.text.trim() && retryEmpty && remainingMs() >= minRetryBudgetMs && claimRecovery()) {
     const retryBase = currentMaxTokens ?? initialMaxTokens;
     if (attempt.truncated && skill.retryOnTruncated && retryBase < maxRetryTokens) {
       currentMaxTokens = Math.min(maxRetryTokens, retryBase * 2);
     }
-    attempt = await invokeOnce(initialMessages, currentMaxTokens, `empty-${emptyRetries}`, remainingMs());
+    attempt = await invokeOnce(initialMessages, currentMaxTokens, 'empty-1', remainingMs());
   }
   if (!attempt.text.trim()) {
     if (!attempt.truncated) throw new EmptyStructuredResponseError(skill.id);
@@ -176,7 +197,8 @@ export async function runStructuredSkill<TInput, TOutput>(
     throw err;
   };
   const retryBase = currentMaxTokens ?? initialMaxTokens;
-  if (attempt.truncated && skill.retryOnTruncated && retryBase < maxRetryTokens && remainingMs() >= minRetryBudgetMs) {
+  if (attempt.truncated && skill.retryOnTruncated && retryBase < maxRetryTokens &&
+      remainingMs() >= minRetryBudgetMs && claimRecovery()) {
     try {
       const retryAttempt = await invokeOnce(initialMessages, Math.min(maxRetryTokens, retryBase * 2), 'trunc-retry', remainingMs());
       if (retryAttempt.text.trim()) {
@@ -193,7 +215,7 @@ export async function runStructuredSkill<TInput, TOutput>(
     return finishOk(attempt.text, attempt.truncated);
   } catch (parseErr) {
     if (attempt.truncated) return orSalvage(parseErr, attempt.text);
-    if (autoRepairRounds <= 0) throw parseErr;
+    if (autoRepairRounds <= 0 || !claimRecovery()) throw parseErr;
     const reason = parseErr instanceof Error ? parseErr.message : 'Invalid JSON';
     const repairMsg = skill.repairPrompt ? skill.repairPrompt(attempt.text, reason, input) : defaultRepairPrompt(attempt.text, reason);
     const repaired = await invokeOnce(

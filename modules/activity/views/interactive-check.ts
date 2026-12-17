@@ -26,13 +26,32 @@ function concepts(raw: unknown) {
   return raw.map(id => factId(id));
 }
 
-function answersFor(slots: readonly AnswerSlot[], raw: unknown) {
+function boundUnit(nodes: readonly MkxNode[], slotId: string, path: string): unknown {
+  for (const node of nodes) {
+    if (node.kind !== 'element') continue;
+    if (node.attrs.bindSlot === slotId && (node.attrs.bindPath ?? '') === path) return node.attrs.unit;
+    const unit = boundUnit(node.children, slotId, path);
+    if (unit !== undefined) return unit;
+  }
+  return undefined;
+}
+
+function answersFor(slots: readonly AnswerSlot[], raw: unknown, controls?: readonly MkxNode[]) {
   const fields = slots.flatMap(s => s.fields.map(f => ({ ...f, slotId: s.slotId })));
   if (!Array.isArray(raw) || raw.length !== fields.length) invalid();
   const answers = fields.map(({ slotId, path, kind }) => {
     const entry = raw.find(row => row?.slotId === slotId && row.path === path);
     const { value } = strictRecord(entry, '作答', ['slotId', 'path', 'value']);
     if (!isRecord(value) || value.kind !== kind) invalid();
+    // Only the model's private criterion can use shorthand. Never repair a
+    // learner submission or infer a unit from the prose of a question.
+    if (controls && kind === 'numeric') {
+      const unit = boundUnit(controls, slotId, path);
+      if (unit !== undefined && unit !== value.unit) invalid();
+      if (unit === undefined && (value.unit === undefined || value.unit === '')) {
+        return { slotId, path, value: answerValue({ ...value, unit: null }, kind) };
+      }
+    }
     return { slotId, path, value: answerValue(value, kind) };
   });
   if (!fitsAssessmentAnswerBudget(answers)) invalid();
@@ -219,10 +238,10 @@ function parsePart<T>(issue: PromptIssue, parse: () => T): T {
   }
 }
 
-function promptCheck(raw: unknown, slots: readonly AnswerSlot[]) {
+function promptCheck(raw: unknown, slots: readonly AnswerSlot[], controls: readonly MkxNode[]) {
   const check = raw === undefined ? { evaluator: 'none', criteria: undefined } : strictRecord(raw, '核验', ['evaluator', 'criteria']);
   const evaluator = choice(check.evaluator, ['discrete', 'fast_pass', 'none'] as const, '核验方式');
-  const criteria = check.criteria === undefined ? undefined : answersFor(slots, check.criteria);
+  const criteria = check.criteria === undefined ? undefined : answersFor(slots, check.criteria, controls);
   return { evaluator, ...(evaluator !== 'none' && criteria && { criteria }) };
 }
 
@@ -257,7 +276,7 @@ export function parseLearnerPrompt(input: unknown, publicSummary?: unknown) {
       : parsePart('fallback', () => summary(publicSummary)),
     skippable: row.skippable !== false && validated.skippable !== false,
     intent: choice(row.intent, intents, '意图'), conceptIds: parsePart('conceptIds', () => concepts(row.conceptIds ?? [])),
-    check: parsePart('check', () => promptCheck(row.check, slots)),
+    check: parsePart('check', () => promptCheck(row.check, slots, validated.doc.children)),
   };
 }
 

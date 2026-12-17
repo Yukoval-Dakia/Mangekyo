@@ -1,5 +1,6 @@
 import { teachingToolResult } from './tool-result.ts';
 import { isRecord } from '@mangekyo/kernel';
+import type { Artifact } from '@mangekyo/contracts/presentation';
 import { learningToolError } from './tool-error.ts';
 import { posIntSchema, stringListSchema, textSchema, toolDef, unexpectedToolField } from './tool-input.ts';
 export { posIntSchema, stringListSchema, textSchema, toolDef } from './tool-input.ts';
@@ -240,10 +241,36 @@ export function projectStaleWorkspaceWrite(write: WorkspaceWriteReceipt, withdra
   return write;
 }
 
+function demonstration(title: string, fallback: string, nodes: Artifact['sections'][number]['nodes'], drawingId?: string) {
+  const view: Artifact = {
+    version: 1, id: 'demo', revision: 'r1', ...(drawingId && { drawingId }),
+    title, fallback, sections: [{ id: 'part', title, layout: 'stack', nodes }],
+  };
+  return { view };
+}
+
+export const artifactExamples = {
+  steps: demonstration('小实验', '先预测，再测量', [
+    { id: 'flow', kind: 'steps', items: ['预测', '测量'] },
+  ]),
+  stroke: demonstration('水平线', '从左向右画一条水平线', [{
+    id: 'board', kind: 'scene', label: '白板', description: '从左向右的一笔', width: 320, height: 240,
+    objects: [{ kind: 'line', id: 'segment', stroke: 'ink', points: [{ x: 40, y: 120 }, { x: 280, y: 120 }] }],
+  }], 'sketch'),
+  curve: demonstration('雨量变化', '降雨量从一毫米上升到四毫米又回落到两毫米', [
+    { kind: 'range', id: 'hours', label: '时刻', unit: '时', values: [10, 11, 12], initial: 0 },
+    { kind: 'curve', id: 'rain', label: '降雨量', unit: '毫米', source: 'hours', values: [1, 4, 2] },
+  ]),
+  shadow: demonstration('跟读', '跟读 We saw the moon.', [
+    { kind: 'shadow', id: 'sentence', label: 'We saw the moon.', lang: 'en-US' },
+  ]),
+};
+
 export function presentationTool(schema: object, bindings: string) {
   const line = { type: 'array', minItems: 1, maxItems: 128, items: text }, obj = { type: 'object' }, objs = { type: 'array', items: obj };
   return toolDef('mount_artifact',
-    '本轮常驻工具（直接调用，勿经 find_tools）。只接受 version: 1 的受控作品。概念图解用正文 mkx；' +
+    '本轮常驻工具。只接受 version: 1 的受控作品。每个 section 也需要非空 title。单个笔画一次挂载完成，不拆成多段。' +
+    '节点字段不确定可用 find_tools 精确查询本工具名。概念图解用正文 mkx；' +
     '所有字段放 view 内，仅含公开图景与题面（排除答案、评分依据与 assessment_contract），正规练习留给独立题目步骤。需冻结预测传 predictionPrompt；正式断句传 sentenceBreaks（仅 v1）。' + bindings, {
       view: schema, predictionPrompt: { ...text, maxLength: 160 },
       sentenceBreaks: {

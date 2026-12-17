@@ -20,6 +20,24 @@ function events(changes: object) {
   return interactiveEvents({ value, ref: { id: checkId, rev: 1 } } as unknown as FactSnapshot);
 }
 
+it('MAN-566 只补齐无单位控件的私有数值判据，不改学习者提交', () => {
+  const criteria = [{ slotId: 'x', path: '', value: { kind: 'numeric', value: 4 } }];
+  const draft = { ...prompt, promptMkx: '<Stack><Card>二加二等于几？</Card><InputSlot bindSlot="x" inputKind="numeric"/></Stack>',
+    slots: [{ ...slot, fields: [{ path: '', kind: 'numeric' }] }], check: { evaluator: 'discrete', criteria } };
+  const parsed = parseLearnerPrompt(draft);
+  const answers = [{ ...criteria[0], value: { ...criteria[0]!.value, unit: null } }];
+  expect(evaluateResponse(parsed, { answers }).outcome).toBe('correct');
+  expect(() => evaluateResponse(parsed, { answers: criteria })).toThrow();
+  const measured = { ...draft, promptMkx: draft.promptMkx.replace('<InputSlot ', '<InputSlot unit="m" ') };
+  expect(() => parseLearnerPrompt(measured)).toThrow();
+  const withUnit = (unit: string) => [{ ...criteria[0], value: { kind: 'numeric', value: 4, unit } }];
+  expect(() => parseLearnerPrompt({ ...measured, check: { evaluator: 'discrete', criteria: withUnit('cm') } })).toThrow();
+  const card = parseLearnerPrompt({ ...measured, check: { evaluator: 'discrete', criteria: withUnit('m') } });
+  expect(evaluateResponse(card, { answers: withUnit('m') }).outcome).toBe('correct');
+  expect(evaluateResponse(card, { answers: withUnit('cm') }).outcome).toBe('incorrect');
+  expect(() => parseLearnerPrompt({ ...draft, check: { evaluator: 'discrete', criteria: [] } })).toThrow();
+});
+
 it('MAN-376 回执只接受与结构化已选项逐项对应的纯文本，提交方不能自填标签', () => {
   const value = { kind: 'structured', value: { kind: 'selection', ids: ['b'] } };
   const response = { answers: [{ slotId: 's', path: '', value }] };
