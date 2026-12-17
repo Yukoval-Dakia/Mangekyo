@@ -195,7 +195,7 @@ const workbookOffer = workbookChange(workbookActor, '了?');
 // explicit actor or completed change, not an instruction to the learner.
 const workbookMutation = new RegExp(
   `(?:${workbookActor}在${workbookLocation.source}(?:${workbookEdit.source}|[记写])了?${assignedObject}` +
-  `|${workbookActor}[把将]${assignedObject}(?:[放加移记][进入到]了?(?:你的?)?练习册[里中上]?了?|从${workbookLocation.source}${workbookEdit.source}了?)` +
+  `|${workbookActor}[把将]${assignedObject}(?:[放加移记写][进入到]了?(?:你的?)?练习册[里中上]?了?|从${workbookLocation.source}${workbookEdit.source}了?)` +
   `|${workbookObject.source}(?:已经?)?(?:(?:被|由)?${workbookActor}${workbookEdit.source}了?` +
   `|(?:被${workbookEdit.source}|被?减少|变少|少)了(?:${exerciseCount.source}道)?)` +
   `|^${workbookObject.source}(?:已经?)?删[掉除减]?了)[。!,;]?$`, 'u',
@@ -267,8 +267,8 @@ const clockTime = /(?:[零一二两三四五六七八九十\d]{1,3}[点时](?:�
 const clockSlot = `${clockTime.source}(?:[到至–—〜−-](?:早上|上午|下午|晚上)?${clockTime.source})?`;
 // A single tilde between times is a range, never a Markdown closer.
 const clockRange = new RegExp(`(${clockTime.source})\\s*~\\s*(?=(?:早上|上午|下午|晚上)?${clockTime.source})`, 'gu');
-const clockBooking = new RegExp(`^(?:预?约(?:了|好)?|预约时间(?:定|安排))(?:在|到)?(?:${clockSlot})?[。!,;]?$`, 'u');
-const sessionName = /(?:线[上下])?(?:复测|测验|约练)/u;
+const clockBooking = new RegExp(`^(?:预?约(?:了|好|一?个的?时间)?|预约时间(?:定|安排))(?:在|到)?(?:${clockSlot})?[。!,;]?$`, 'u');
+const sessionName = /(?:线[上下](?:进行)?)?(?:复测|测验|约练)/u;
 const sessionHeading = `(?:预约|${sessionName.source})(?:时间)?(?:是|为|:|定在)?`;
 const timedSession = new RegExp(
   `^(?:(?:安排|排)(?:在|到)?${clockSlot}|${sessionHeading}${clockSlot}(?:线[上下]进行)?` +
@@ -481,11 +481,11 @@ function infersBooking(text: string, prior: string) {
     if (!accepted) return false;
     text = text.slice(accepted[0].length);
   }
-  const result = text.replace(/^(?:所以|因此|则)?(?:这就?|就)?(?:表示|代表|说明|显示|意味着?|是|即|等于|也就是(?:说)?)?:?/u, '')
+  const result = text.replace(/^(?:所以|因此|则)?(?:这就?|就)?(?:表示|代表|说明|显示|意味着?|是|即|等于|相当于|也就是(?:说)?)?:?/u, '')
     .replace(/[。!;,]$/u, '');
   // Require a completed action or a concrete date, preserving questions,
   // denials and other objects such as 已经预约教室.
-  if (/^(?:已经?)?成功(?:预约|约练|约好|安排)了?(?:的?(?:线[上下])?(?:复测|练习|测验|约练))?了?$/u.test(result.replace(datedSlot, ''))) return true;
+  if (/^(?:(?:已经?)?成功(?:预约|约练|约好|安排)|已经?(?:约好|安排))了?(?:的?(?:线[上下])?(?:复测|练习|测验|约练))?了?$/u.test(result.replace(datedSlot, ''))) return true;
   if (/^(?:已经?)?(?:预约|约练|约|安排)(?:已经?)?(?:成功|完成|好)了?$/u.test(result)) return true;
   if (/^(?:已经?(?:预约|约练)了?|(?:预约|约练|约)了)$/u.test(result)) return true;
   return hasDate(result) && /^(?:已经?)?(?:预约|约练|约)(?:已经?)?到?了?$/u.test(result.replace(timeAdjunct, ''));
@@ -514,7 +514,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false, prior = 
   const clause = /每[天周日]/u.test(claim) ? undated.replace(/^从?(?:开始|起)/u, '') : undated;
   // Keep the clock for explicit session times and timetable reports.
   // Remove the entire date and clock together for actor and verb checks.
-  const timed = dated ? claim.replace(timeAdjunct, '') : clause;
+  const timed = dated ? claim.replace(timeAdjunct, '').replace(/\(([^()]+)\)/gu, '$1') : clause;
   if (dated && timedSession.test(timed)) return true;
   // A plan observation may supply the omitted object of the next edit.
   if (dated && scheduleSource.test(prior.replace(observation, '')) && followUpEdit.test(clause)) return true;
@@ -1055,17 +1055,20 @@ const writingTask = /^(?:造句|仿写|有语病|有没有语病|哪里不对|�
 const sentenceGroup = /(?:下列|以下|下面的?|这|上面这?)?(?:[一二两三四五几数\d]+个?句子|[一二两三四五几数\d]+句话?|几句例句)/u;
 const readingAction = /(?:照抄|抄写|写一遍|原样输出|朗读|阅读|背下来|翻译|分析)/u;
 const readingOrder = /(?:分别|依次|逐句|也)?/u;
-const readingInstruction = new RegExp(
-  `(?:^|[。！？!?；;，,\\n”」’』]|请(?:你|大家|同学们)?|我们(?:一起)?来?|[把将])(?:先|试着)?` +
+const readingCue = new RegExp(
+  `(?:(?<![\\p{L}\\p{N}])|请(?:你|大家|同学们)?|我们(?:一起)?来?|[把将])(?:先|试着)?` +
   `(?:${sentenceGroup.source}|${languageObject.source})?${readingOrder.source}${readingAction.source}` +
-  `(?:一下|一遍)?(?:${sentenceGroup.source})?[：:]?$`, 'u',
+  `(?:一下|一遍)?(?:${sentenceGroup.source})?`, 'u',
 );
+const readingInstruction = new RegExp(`${readingCue.source}[：:]?$`, 'u');
 const analysisInstruction = /(?:^|[。！？!?；;，,\n”」’』]|请(?:你|大家|同学们)?|我们(?:一起)?来?)(?:先|试着)?(?:解释|判断|仿照|仿写|修改病句)(?:一下|一遍)?[ \t]*[：:]?$/u;
 const postInstruction = new RegExp(
   `^(?:请(?:你|大家|同学们)?)?(?:帮我)?(?:把?(?:这句话|这个句子|${sentenceGroup.source}))?${readingOrder.source}`, 'u',
 );
 const postAction = new RegExp(`^(?:${readingAction.source}|译成|译为|改写|改成|改为|转换|变成|为例|判断(?:正误|对错))`, 'u');
-const exampleHeadings = new RegExp(`${languageHeading.source}|${languageExercise.source}[*_~]{0,3}[ \\t]*(?=\\r?\\n)`, 'gu');
+const exampleHeadings = new RegExp(
+  `${languageHeading.source}|(?:${readingCue.source}|${languageExercise.source})[*_~]{0,3}[ \\t]*(?:[：:]|(?=\\r?\\n))`, 'gu',
+);
 const unquotedExample = new RegExp(
   languageHeading.source + String.raw`(?![ \t]*(?:\r?\n[ \t]*)?[“「‘『"])(?:[ \t]*\r?\n)?[^；;。！？!?.\r\n]*`, 'gu',
 );

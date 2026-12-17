@@ -62,6 +62,9 @@ function maskPracticeLinks(prose: string, streaming: boolean) {
   // separators. Leave trailing prose punctuation outside the address.
   const address = /(?:https?:\/\/|(?:[a-z0-9-]{1,63}\.)+[a-z0-9-])[a-z0-9._~:@!$&+,;=%-]*(?:[/?#][\p{L}\p{M}\p{N}._~:/?#@!$&+,;=%-]*)?/giu;
   return (output + prose.slice(start)).replace(address, (url: string, index: number) => {
+    // A decimal in math is not a host. Consuming its closing dollar
+    // would pair the opener with the next formula across ordinary prose.
+    if (/^\d+\.\d+\$*$/u.test(url)) return url;
     // A sentence followed immediately by the next option (tomorrow.B.)
     // is not a host. Keep both stops visible to the list parser.
     if (/^(?:e\.g|i\.e)\.?$/iu.test(url) || /^[a-z0-9-]+\.[a-z0-9]\.$/iu.test(url)) return url;
@@ -84,7 +87,13 @@ export function maskPracticeMarkup(prose: string, streaming: boolean, onFormula?
   // Keep prose in TeX text commands visible to the receipt check.
   const mask = (span: string, at: number) => {
     if (onFormula && /[^$\s\\[\]()]/u.test(span)) onFormula(at, span.length);
-    return span.replace(/[^\p{Script=Han}]+/gu, part => '\u2060'.repeat(part.length));
+    // A numeric span can supply the count or time of the delivery. Keep
+    // equations opaque so their operands cannot become quantities in prose.
+    const width = span.startsWith('$') && !span.startsWith('$$') ? 1 : 2;
+    const plain = span.slice(width, -width).replace(/\\(?:text|mathrm|mathbf|mathsf|mathit|,|;|!| )|[{}\s]/gu, '');
+    const hidden = /^[0-9０-９]+(?:[:：][0-9０-９]{2}|[.．][0０]+)?\p{Script=Han}*$/u.test(plain)
+      ? /[.．][0０]+|[^0-9０-９:：.．\p{Script=Han}]+/gu : /[^\p{Script=Han}]+/gu;
+    return span.replace(hidden, part => '\u2060'.repeat(part.length));
   };
   // A frame ending in "$5!" can still continue as "$5!+n$". Defer the
   // price rule's end-of-input decision until the next frame or final text.
