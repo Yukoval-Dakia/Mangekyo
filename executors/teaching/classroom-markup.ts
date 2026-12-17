@@ -1,3 +1,4 @@
+import { INLINE_CITE_ID_PATTERN } from '@mangekyo/presentation-runtime/inline-citations';
 import { mapDollarMath } from '@mangekyo/presentation-runtime/mkx';
 
 // Markdown skips inline HTML but keeps the text between tags. Project
@@ -75,7 +76,10 @@ function maskPracticeLinks(prose: string, streaming: boolean) {
 // Keep equation punctuation out of both sentence and clause boundaries.
 // Word joiners preserve UTF-16 offsets without separating a verb and noun.
 export function maskPracticeMarkup(prose: string, streaming: boolean, onFormula?: (at: number, length: number) => void) {
-  const linked = maskPracticeLinks(inlineText(prose, streaming), streaming);
+  // A citation is metadata, not a shortcut link. Keep offsets intact so
+  // untouched prose still carries the original reference.
+  const cited = prose.replace(INLINE_CITE_ID_PATTERN, tag => invisible(tag.length));
+  const linked = maskPracticeLinks(inlineText(cited, streaming), streaming);
   if (!/[$\\]/u.test(linked)) return linked;
   // Keep prose in TeX text commands visible to the receipt check.
   const mask = (span: string, at: number) => {
@@ -193,8 +197,8 @@ export function coordinatedQuotes(prose: string) {
   for (const span of prose.matchAll(quotes)) {
     if (previous) {
       const start = previous.index!;
-      const gap = prose.slice(start + previous[0].length, span.index);
-      if (/^[\s*_~]*(?:[，,]?\s*(?:和|以及|或[是者]?|与|及)|、)[\s*_~]*$/u.test(gap)) {
+      const gap = prose.slice(start + previous[0].length, span.index).replace(/[\s*_~]/gu, '');
+      if (/^[）)]?(?:[，,]?(?:和|以及|或[是者]?|与|及)|、)[（(]?$/u.test(gap)) {
         const group = groups.get(start) ?? { start, end: 0 };
         group.end = span.index + span[0].length;
         groups.set(start, group);
