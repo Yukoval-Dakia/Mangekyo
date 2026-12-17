@@ -5,7 +5,7 @@ type HasClaim = (text: string) => boolean;
 // Project literal text and numeric constants without evaluating bindings.
 function literal(value: MkxAttribute | undefined): string {
   if (typeof value === 'string') return value;
-  if (typeof value === 'object' && /^\s*\d+\s*$/u.test(value.expr)) return value.expr.trim();
+  if (typeof value === 'object' && /^\s*[+-]?(?:\d+\.?\d*|\.\d+)\s*$/u.test(value.expr)) return String(Number(value.expr));
   return '';
 }
 
@@ -45,11 +45,13 @@ function diagramClaim(nodes: MkxNode[], hasClaim: HasClaim) {
         continue;
       }
       if (claims(run) || (prefix && claims(prefix + run)) || Object.values(attrs).some(claims)) return true;
+      // Layout wrappers do not insert text between a heading and its
+      // first visible run. Do not carry it to siblings or Compare sides.
+      const inherited = !run.trim() && (tag === 'Stack' || tag === 'Row') ? prefix : '';
       run = '';
       prefix = '';
-      // MkxLayout renders these headings directly before the first run.
       // A Metric shows either its value or its children before the unit.
-      let heading = '', tail = '';
+      let heading = inherited, tail = '';
       if (tag === 'Card' || tag === 'Callout') {
         heading = literal(attrs.title ?? attrs.label) + literal(attrs.subtitle);
       } else if (tag === 'Fold') {
@@ -57,7 +59,9 @@ function diagramClaim(nodes: MkxNode[], hasClaim: HasClaim) {
       } else if (tag === 'Metric') {
         heading = literal(attrs.label ?? attrs.title);
         tail = literal(attrs.unit) + literal(attrs.delta);
-        const value = literal(attrs.value);
+        // A numeric binding always renders a value (or a dash), never
+        // its fallback children. Check the unit with a count placeholder.
+        const value = literal(attrs.value) || (typeof attrs.value === 'object' ? '1' : '');
         if (value) {
           if (claims(heading + value + tail)) return true;
           continue;

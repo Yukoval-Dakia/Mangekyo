@@ -127,3 +127,36 @@ export function* exerciseMaterials(clauses: string[], source: string, isHandoff:
     yield { masked: clause.slice(start), material: '' };
   }
 }
+
+// Use the same sentence offsets for streaming and final correction. A dot
+// after a digit needs lookahead: the next frame may start with a fraction.
+export function* sentenceEnds(text: string, start = 0, streaming = false) {
+  const punctuation = /[。！？!?.]/gu;
+  punctuation.lastIndex = start;
+  let previous = start;
+  for (const match of text.matchAll(punctuation)) {
+    const end = match.index + 1;
+    if (match[0] === '.') {
+      if (/\d/u.test(text[end - 2] ?? '') && (end === text.length || /\d/u.test(text[end] ?? ''))) continue;
+      // An ordered list marker belongs to the task that follows it.
+      if (/[ \t]/u.test(text[end] ?? '') && /(?:^|[\n。！？])\s*\d+\.$/u.test(text.slice(Math.max(0, end - 16), end))) continue;
+      const token = text.slice(Math.max(0, end - 10), end);
+      if (/\b(?:Dr|Mr|Mrs|Ms|Prof|Jr|Sr|Fig|Eq|No|vs|etc|[ei]|e\.g|i\.e)\.$/iu.test(token)) continue;
+    }
+    // Only consume a matching outer delimiter. A run after a plain
+    // sentence (including the synthetic streaming stop) opens the next.
+    let boundary = end;
+    while (boundary < text.length && /[”」’』】"）)]/u.test(text[boundary]!)) boundary++;
+    if ((streaming && boundary === text.length) || /[*_~]/u.test(text[boundary] ?? '')) {
+      const body = text.slice(previous, end).trimStart();
+      const outer = /^[*_~]{1,3}(?=\S)/u.exec(body)?.[0];
+      if (outer && !body.includes(outer, outer.length)) {
+        if (text.startsWith(outer, boundary)) boundary += outer.length;
+        // A split closer must not become the next assertion's opener.
+        else if (streaming && outer.startsWith(text.slice(boundary))) return;
+      }
+    }
+    previous = boundary;
+    yield boundary;
+  }
+}
