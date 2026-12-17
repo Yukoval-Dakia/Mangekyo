@@ -17,8 +17,9 @@ export default defineCommand({
   async write(ctx, hold): Promise<readonly FactWrite[]> {
     const id = factId(stableId('memory-hold', hold.target));
     const target = await ctx.read.fact(hold.target, { mode: 'following' });
-    // 规范实体当前以 content.asset 保存，题目、材料等其他资产不能暂缓。
-    const type = target.type === assetType ? 'content.knowledgeEntity' : target.type;
+    // 新旧两类载体只允许未合并的概念、方法和母题，排除题目、材料等其他记录。
+    const entity = target.type === assetType || target.type === 'activity.workspaceEntry';
+    const type = entity ? 'content.knowledgeEntity' : target.type;
     const value = target.value;
     const validEntity = isRecord(value) && knowledgeEntityKinds.some(kind => kind === value.kind)
       && value.merged_into == null && value.mergedInto == null;

@@ -1,10 +1,12 @@
-import { expect } from 'vitest';
+import pg from 'pg';
+import { expect, vi } from 'vitest';
+import { commandId, eraseOriginal, factId } from '@mangekyo/kernel/host-api';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
-import { seedStudioFact, simpleQuestionAsset, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import { mutateFactAccess, seedStudioFact, simpleQuestionAsset, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import { openMemoryManagement } from '../../companion/memory-management.ts';
 import { loadStudioTestModule, loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
-import { stableId, studioLearner } from '../../core/identity.ts';
+import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { buildAuthoredQuestionCommands } from '../authoring.ts';
 import { openTransparency } from '../../research/transparency.ts';
 import { openRelationReview } from '../organizer-relations.ts';
@@ -152,4 +154,119 @@ studioPgTest('MAN-607 · 首尾考查边跨批可达，暂缓附加依据后不�
   expect(memoryNetwork.threads.find(t => t.conceptId === id(2))).toMatchObject({
     held: true, holdTargetId: id(2), title: expect.not.stringContaining(id(2)), neighbors: [], attempts: [], evidenceHrefs: [],
   });
+});
+
+studioPgTest('MAN-607 旧工作区概念暂缓时仅留无证据恢复行，恢复后重新显示', async db => {
+  const [activity, companion] = await loadStudioTestModules('activity', 'companion');
+  const memory = openMemoryManagement(db, activity, companion);
+  const view = openTransparency(db);
+  const target = stableId('legacy-hub');
+  const title = 'legacy-private-title';
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, target, 'activity.workspaceEntry', {
+      kind: 'concept', title, body: title, tags: [], links: [], basis: [],
+    }, ['storage', 'teaching'])));
+  await memory.manage(target, { action: 'hold', requestId: stableId('pause') });
+  const held = await view.memoryOverview();
+  expect(held.memoryNetwork.threads.filter(t => t.conceptId === target)).toMatchObject([{
+    held: true, holdTargetId: target, attempts: [], misconceptions: [], neighbors: [], evidenceHrefs: [], studyMarks: [],
+  }]);
+  expect(JSON.stringify(held)).not.toContain(title);
+  await memory.manage(target, { action: 'unhold', requestId: stableId('resume') });
+  expect((await view.memoryOverview()).conceptProfiles.find(row => row.conceptId === target)?.title).toBe(title);
+});
+
+studioPgTest('MAN-607 暂缓或擦除原卷材料后，题位、对照标题和额外见证边一并退出', async db => {
+  const id = (key: string) => factId(stableId('paper-material', key));
+  const materialId = id('material');
+  const title = 'confidential-paper-title';
+  const concept = id('concept');
+  const paper = id('paper');
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    const seed = (key: string, type: string, value: unknown) =>
+      seedStudioFact(tx, tick, id(key), type, value, ['storage', 'teaching']);
+    await seed('material', 'activity.textMaterial', { title, text: title });
+    await seed('intake', 'activity.intakeDocument', { title, materialId, purposePreset: 'learning' });
+    await seed('paper', 'activity.workbookPaper', {
+      title, materialId, savedAt: new Date().toISOString(),
+      questions: [{ id: 'item', kind: 'exact', prompt: '1+1', answers: ['2'], selfCheck: false, conceptIds: [concept] }],
+    });
+    for (const kind of ['concept', 'archetype']) await seed(kind, 'content.asset', {
+      kind, title: kind, blocks: [{ id: 'a', parentId: null, body: { kind: 'text', text: kind } }],
+    });
+    await seed('original', 'content.asset', {
+      ...simpleQuestionAsset('original'), basis: [{ id: paper, rev: 1, epoch: '0', type: 'activity.workbookPaper' }],
+    });
+    await seed('variant', 'content.asset', simpleQuestionAsset('variant'));
+    const edge = (kind: string, keys: string[], from: string, to: string, extra = {}) => {
+      const sourceUses = keys.map(key => ({ id: id(key), rev: 1, accessEpoch: '0' }));
+      return seed(kind, 'content.knowledgeEdge', {
+        scope: 'test', kind, sourceUses, ...extra, from: { kind: from, sourceUse: sourceUses[0] },
+        to: { kind: to, sourceUse: sourceUses[1] },
+      });
+    };
+    await edge('instance_of', ['original', 'archetype'], 'question', 'archetype');
+    await edge('variant_of', ['variant', 'original'], 'question', 'question', {
+      variant: { familyId: 'math', preserved: ['sum'], changed: ['input'], spoilsNext: 'former' },
+    });
+    await edge('related_to', ['concept', 'archetype', 'intake'], 'concept', 'archetype');
+  }));
+  const view = openTransparency(db);
+  const check = async (available: boolean) => {
+    const graph = await view.knowledgeGraph();
+    const node = graph.nodes.find(n => n.id === concept);
+    expect(node?.questions.map(q => q.id)).toEqual(available ? [paper + '#item'] : []);
+    expect(graph.edges.some(e => e.id === id('related_to'))).toBe(available);
+    const titles = graph.contrastPairs.flatMap(p => [p.leftSourcePaperTitle, p.rightSourcePaperTitle]);
+    expect(titles.includes(title)).toBe(available);
+    if (!available) expect(JSON.stringify(graph)).not.toContain(title);
+  };
+  await check(true);
+  const hold = stableId('memory-hold', materialId);
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, hold, 'companion.memoryHold', { target: materialId, held: true }, ['storage'])));
+  await check(false);
+  await mutateFactAccess(db, hold, { retract: true });
+  await check(true);
+  await eraseOriginal(db, studioHost(db).scope, {
+    actor: 'learner', confirmed: true, requestId: commandId(id('erase')), root: materialId, expectedRev: 1,
+  }, async () => ({ ids: [materialId], commandTypes: [], hasObject: false }), async () => {});
+  await check(false);
+});
+
+studioPgTest('MAN-607 同次读取只枚举一次原卷，重复题位共用暂缓集合并跳过未授权概念的依据', async db => {
+  const id = (key: string) => factId(stableId('paper-scan', key));
+  const concept = id('visible');
+  const material = id('shared');
+  const unused = id('unused');
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    const seed = (key: string, type: string, value: unknown) =>
+      seedStudioFact(tx, tick, id(key), type, value, ['storage', 'teaching']);
+    await seed('visible', 'content.asset', {
+      kind: 'concept', title: concept, blocks: [{ id: 'a', parentId: null, body: { kind: 'text', text: concept } }],
+    });
+    await seed('shared', 'activity.textMaterial', { title: 'source', text: '1+1' });
+    await seed('paper', 'activity.workbookPaper', {
+      title: 'shared', materialId: null, savedAt: new Date().toISOString(),
+      questions: Array.from({ length: 25 }, (_, index) => ({
+        id: 'item' + index, kind: 'exact', prompt: '1+1', answers: ['2'], selfCheck: false,
+        conceptIds: [index ? concept : id('hidden')],
+        intakeBasis: [{ id: index ? material : unused, type: 'activity.textMaterial', rev: 1, epoch: '0' }],
+      })),
+    });
+  }));
+  const queries = vi.spyOn(pg.Client.prototype, 'query');
+  try {
+    const graph = await openTransparency(db).knowledgeGraph();
+    expect(graph.nodes.find(node => node.id === concept)?.questions).toHaveLength(24);
+    const params = queries.mock.calls.map(call => Array.from<unknown>(call)[1]).filter(Array.isArray);
+    const scans = params.filter(values => Array.isArray(values[1]) && values[1].length === 1 &&
+      values[1][0] === 'activity.workbookPaper' && values[3] === null);
+    expect(scans).toHaveLength(1);
+    const requested = params.flat(2);
+    expect(requested).not.toContain(unused);
+    expect(requested.filter(value => value === stableId('memory-hold', material)).length).toBeLessThanOrEqual(1);
+  } finally {
+    queries.mockRestore();
+  }
 });

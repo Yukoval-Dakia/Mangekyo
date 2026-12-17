@@ -3,7 +3,7 @@ import {
   type FactId, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { isSourceFactId } from '@mangekyo/module-activity/views/source-values';
-import { readConceptAttemptEvidence, readPaperConceptQuestions } from '@mangekyo/module-activity/views/concept-evidence';
+import { readConceptAttemptEvidence, readPaperConceptQuestions, type PaperCandidates } from '@mangekyo/module-activity/views/concept-evidence';
 import {
   conceptMaterialSection, permitsConceptEvidence, projectConceptEvolutionCompression,
   type ConceptEvolutionCompression, type EvolutionEvidence, type EvolutionRef,
@@ -114,6 +114,7 @@ function sourceEvidence(title: string, link: EvolutionLink, meta?: Metadata, his
 /** Storage permits looking up a record, not deriving an understanding from it. Reopen the whole path for teaching. */
 export async function readConceptEvolution(
   tx: ReadTransaction, reader: Awaited<ReturnType<typeof conceptTeachingReader>>, check: ExternalSourceCheck, asOfMs: number,
+  paperCandidates: PaperCandidates,
 ) {
   const purpose = 'teaching';
   const { read } = reader;
@@ -133,9 +134,11 @@ export async function readConceptEvolution(
     historyIds.length ? await readFactRevHistory(tx, { factIds: historyIds, order: 'rev_asc' }) : [],
     row => row.factId,
   );
-  const papers = await readPaperConceptQuestions(tx, read, isFactUnavailable, purpose, graph.questionConceptLinks, reader.held);
+  const { byConcept: papers } = await readPaperConceptQuestions(
+    tx, read, isFactUnavailable, purpose, graph, reader.held, paperCandidates,
+  );
   const { attempts } = await readConceptAttemptEvidence(
-    tx, read, graph.questionConceptLinks, isFactUnavailable, { purpose, limit: 256 },
+    tx, read, graph.questionConceptLinks, isFactUnavailable, { purpose, held: reader.held },
   );
   const byConcept = Map.groupBy(attempts, attempt => attempt.conceptId);
   for (const node of graph.nodes) {

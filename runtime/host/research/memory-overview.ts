@@ -393,8 +393,9 @@ async function readGlassBoxOverview(tx: ReadTransaction, asOf: string, nowMs: nu
   for (const id of overrides.excluded) {
     const fact = overrides.snapshots.get(id);
     const value = asRecord(fact?.value);
-    if (!fact || fact.type !== 'content.asset' || !value || !knowledgeEntityKinds.some(kind => value.kind === kind) ||
-        value.merged_into || value.mergedInto || concepts.has(fact.ref.id)) continue;
+    if (!fact || (fact.type !== 'content.asset' && fact.type !== 'activity.workspaceEntry')) continue;
+    if (!value || !knowledgeEntityKinds.some(kind => value.kind === kind) || value.merged_into || value.mergedInto ||
+        concepts.has(fact.ref.id)) continue;
     conceptProfiles.push({
       conceptId: fact.ref.id, title: '已暂缓', beliefState: 'unknown', independentCount: 0, evidenceRefs: [],
       priorBelief: null, stabilityDays: null, retrievability: null, crossingAt: null, fireBadge: null,

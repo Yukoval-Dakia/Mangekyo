@@ -100,7 +100,7 @@ export async function readTodayRecoveryRhythm(
   if (!targets.length) return;
   const concepts = new Set(targets.flatMap(target => target.conceptIds));
   const { attempts, incompleteConceptIds, windowTruncated } = await readConceptAttemptEvidence(
-    tx, read, graph.questionConceptLinks, isFactUnavailable,
+    tx, read, graph.questionConceptLinks, isFactUnavailable, { purpose },
   );
   for (const id of incompleteConceptIds) concepts.delete(id);
   const rhythms = await readRecoveryRhythms(tx, read, asOf, guard, attempts, concepts, windowTruncated);

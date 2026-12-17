@@ -404,10 +404,10 @@ export function openTransparency(
         const asOfMs = Date.parse(asOf);
         const readers = snapshotFactReaders(tx);
         const reader = await conceptTeachingReader(tx, readers, check, usePurpose, asOfMs);
-        const { graph, attempts, mastery } = await readMasterySnapshot(
+        const { graph, attempts, mastery, paperCandidates } = await readMasterySnapshot(
           tx, usePurpose, check, asOf, teachingPurpose, pulseHost?.python, { readers, permits: reader.permitsGraphFact, held: reader.held },
         );
-        const projection = graph.nodes.length ? await readConceptEvolution(tx, reader, check, asOfMs) : undefined;
+        const projection = graph.nodes.length ? await readConceptEvolution(tx, reader, check, asOfMs, paperCandidates) : undefined;
         const base = composeKnowledgeGraphResponse(asOf, graph, mastery);
         const strategic = openStrategicAlignment(db, { learner });
         const blankScopes = await strategic.readStrategicBlankScopes(tx);

@@ -14,7 +14,7 @@ import {
 } from './knowledge-edge.ts';
 import { knowledgeEntityKinds, openKnowledgeEntity, type KnowledgeEntityKind } from './knowledge-entity.ts';
 import { isKnowledgeUnavailable, openKnowledgeQuestion, type KnowledgeReadAccess } from './knowledge-reads.ts';
-import { compact, isPlainObject, record } from './parse.ts';
+import { compact, isPlainObject, record, ulidPattern } from './parse.ts';
 import { materialType } from './text-material.ts';
 import { isTextbookLinkKind } from './textbook-mastery-pulse.ts';
 import { parseTextbookRevision } from './textbook-edits.ts';
@@ -147,6 +147,21 @@ const factTitle = (fact: FactSnapshot): string => firstNonEmpty(fact.value, 'tit
 const isExternalSourceFact = (fact: FactSnapshot) =>
   fact.type === 'capture.source' && isPlainObject(fact.value) && knowledgeEndpointKind(fact) === 'note';
 
+export async function paperMaterialReadable(
+  read: KnowledgeReadAccess['read'], held: ReadonlySet<string>, materialId: unknown,
+  isUnavailable: (error: unknown) => boolean,
+) {
+  if (materialId == null) return true;
+  if (typeof materialId !== 'string' || !ulidPattern.test(materialId) || held.has(materialId)) return false;
+  try {
+    const material = await read.fact(factId(materialId), { mode: 'following' });
+    return material.type === materialType;
+  } catch (error) {
+    if (isUnavailable(error)) return false;
+    throw error;
+  }
+}
+
 async function sourcesAvailable(access: KnowledgeGraphOverviewAccess, facts: readonly FactSnapshot[]) {
   for (const fact of facts) {
     if (isExternalSourceFact(fact) && !await access.verifyFact?.(fact)) return false;
@@ -219,9 +234,16 @@ export async function readAuthorizedKnowledgeGraph(
     ...scope,
     read: {
       ...scope.read,
-      fact(id, options) {
+      async fact(id, options) {
         if (held.has(id)) throw new AssetBasisError('来源已暂缓。');
-        return scope.read.fact(id, options);
+        const fact = await scope.read.fact(id, options);
+        // 边依据、题目嵌套依据和对照标题都经过同一个材料门禁。
+        if (fact.type === 'activity.intakeDocument' || fact.type === 'activity.workbookPaper') {
+          if (!isPlainObject(fact.value) || !await paperMaterialReadable(scope.read, held, fact.value.materialId, scope.isUnavailable)) {
+            throw new AssetBasisError('原卷材料不可用。');
+          }
+        }
+        return fact;
       },
     },
   };
@@ -298,11 +320,6 @@ export async function readAuthorizedKnowledgeGraph(
     const item = resourceOf(fact, external ? '外部笔记' : kind === 'note' ? '关联笔记' : '关联原件');
     if (fact.type === 'activity.intakeDocument') {
       item.id = firstNonEmpty(fact.value, 'materialId') ?? item.id;
-      if (held.has(item.id)) return;
-      if (item.id !== fact.ref.id) {
-        const material = await access.read.fact(factId(item.id), { mode: 'following' });
-        if (material.type !== materialType) return;
-      }
     }
     const bucket = external ? node.resources.externalBlocks : node.resources.notes;
     if (!edge && bucket.has(item.id)) return;

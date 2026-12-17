@@ -102,8 +102,8 @@ export async function readMasterySnapshot(
   const read = graphEvidenceReader(tx, readers, use, check, permits);
   const access = createKnowledgeGraphAccess(tx, read, use, check, read.preloadFollowing, held);
   const graphRaw = await readAuthorizedKnowledgeGraph(tx, access);
-  const paperQuestionsByConcept = await readPaperConceptQuestions(
-    tx, read, isFactUnavailable, use, graphRaw.questionConceptLinks, held,
+  const { byConcept: paperQuestionsByConcept, selected: paperCandidates } = await readPaperConceptQuestions(
+    tx, read, isFactUnavailable, use, graphRaw, held,
   );
   const graph = {
     ...graphRaw,
@@ -117,7 +117,7 @@ export async function readMasterySnapshot(
   };
   const misconceptions = await readActiveMisconceptionConceptIds(tx, read, check, causes);
   const { attempts: rows, incompleteConceptIds, windowTruncated, unassistedRetries } = await readConceptAttemptEvidence(
-    tx, read, graph.questionConceptLinks, isFactUnavailable, { purpose: use },
+    tx, read, graph.questionConceptLinks, isFactUnavailable, { purpose: use, held },
   );
   const conceptIds = graph.nodes.map(n => n.id);
   const conceptSet = new Set<string>(conceptIds);
@@ -194,7 +194,7 @@ export async function readMasterySnapshot(
     asOf, conceptIds, attempts, forecasts: allForecasts, incompleteConceptIds, activeMisconceptionConceptIds: misconceptions,
   });
   return {
-    readers, read, graph, attempts, incompleteConceptIds, unassistedRetries,
+    readers, read, graph, paperCandidates, attempts, incompleteConceptIds, unassistedRetries,
     masteryEdges: conceptGraph?.edges ?? [],
     attemptsWindowTruncated: windowTruncated, retention, shadowEvidence, forecasts: currentForecasts,
     ...(cognition ? { cognition: cognition.view } : {}),
