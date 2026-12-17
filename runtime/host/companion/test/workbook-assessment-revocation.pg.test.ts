@@ -13,7 +13,7 @@ import { mockProviderSettings, openStudioTestConfig } from './fixtures/studio-co
 import { startMockServer } from './fixtures/studio-http.ts';
 import { mutateFactAccess, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 import { openResearch } from '../../research/research.ts';
-import { loadStudioTestModule } from './modules.ts';
+import { loadStudioTestModule, studioTestCommands } from './modules.ts';
 
 function writeAssessmentSettings(config: ReturnType<typeof openStudioTestConfig>, origin: string) {
   const settings = mockProviderSettings({ baseUrl: origin + '/v1', model: 'assessment-fixture' });
@@ -206,13 +206,34 @@ studioPgTest('MAN-562 只有明确拒单可换代，重试再次限流后重放�
   } finally { config.close(); await provider.close(); }
 });
 
-studioPgTest('MAN-591 待批和明确拒单仅在确认后重试，纯扩权可续，收窄再授权不可续', async db => {
+studioPgTest('MAN-591 独立与关联作答仅确认后可重批，暂缓、换账号和收窄再授权均不重发', async db => {
   const activity = await loadStudioTestModule('activity');
   const workbook = openWorkbook(db, activity);
-  const research = openResearch(db, activity, await loadStudioTestModule('companion'));
-  const paper = await workbook.save({
-    requestId: 'retry-paper', title: '批改', questions: [{ kind: 'rubric', prompt: '计算', rubric: '核对' }],
+  const companion = await loadStudioTestModule('companion');
+  const research = openResearch(db, activity, companion);
+  const { send } = studioTestCommands(db, [companion], 'retry', 'storage');
+  const question = { id: 'q1', kind: 'rubric', prompt: '计算', rubric: '核对' };
+  const independent = await workbook.save({ requestId: 'retry-paper', title: '批改', questions: [question] });
+  const materialId = stableId('retry-material');
+  const sourceQuestionRef = { id: stableId('retry-source'), rev: 1 };
+  const upstream = { id: stableId('retry-upstream'), type: 'activity.textMaterial', rev: 1, epoch: '0' };
+  const source = { id: stableId('retry-shared'), type: 'content.asset', rev: 1, epoch: '0' };
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    for (const id of [materialId, upstream.id]) {
+      await seedStudioFact(tx, tick, id, upstream.type, { title: '材料', text: 'A' }, ['storage']);
+    }
+    await seedStudioFact(tx, tick, source.id, source.type, {
+      kind: 'capture', title: '共享材料', blocks: [], basis: [upstream],
+    }, ['storage']);
+    await seedStudioFact(tx, tick, sourceQuestionRef.id, 'activity.workspaceEntry', {
+      kind: 'question', title: '习题', body: question.prompt, rubric: question.rubric, basis: [],
+    }, ['storage']);
+  }));
+  const sharedMaterials = [{ source, pieces: [{ text: 'A' }] }];
+  const linked = await workbook.save({
+    requestId: 'linked-paper', title: '关联批改', materialId, questions: [{ ...question, sourceQuestionRef, sharedMaterials }],
   });
+  const hold = (target: string, held: boolean) => send('companion.setMemoryHold', target + held, { target, held });
   let calls = 0, outcome = 'pending', model = 'assessment-fixture';
   const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   const provider = await startMockServer(async (_, res) => {
@@ -230,7 +251,8 @@ studioPgTest('MAN-591 待批和明确拒单仅在确认后重试，纯扩权可�
   });
   const config = openStudioTestConfig('retry-', { MANGEKYO_LLM_BASE_URL: '', MANGEKYO_LLM_API_KEY: '' });
   try {
-    for (const mode of ['grant', 'same', 'model', 'both', 'rate', 'revoked']) {
+    for (const mode of ['grant', 'same', 'model', 'both', 'rate', 'revoked', 'linked', 'linked-rate']) {
+      const paper = mode.startsWith('linked') ? linked : independent;
       model = 'assessment-fixture';
       const start = calls;
       const [attempt] = (await workbook.submit(paper.id, {
@@ -245,13 +267,20 @@ studioPgTest('MAN-591 待批和明确拒单仅在确认后重试，纯扩权可�
         ...(confirmed && { route: { ...settings.tasks.assessment, baseUrl: settings.baseUrl, protocol: settings.protocol } }),
       });
       const grades = async () => (await workbook.get(paper.id)).attempts.find(a => a.id === id)?.assessments;
-      outcome = mode === 'rate' ? 'rate' : 'pending';
+      outcome = mode === 'rate' || mode === 'linked-rate' ? 'rate' : 'pending';
       if (outcome === 'rate') await expect(grade('initial')).rejects.toMatchObject({ status: 429 });
       else {
         await grade('initial');
         expect(await grades()).toMatchObject([{ verdict: 'pending' }]);
       }
+      const testHold = mode === 'grant' || mode === 'linked';
+      if (testHold) await hold(id, true);
       if (mode !== 'same' && mode !== 'model') await allow(1, true);
+      if (testHold) {
+        await expect(grade('held-attempt')).rejects.toMatchObject({ status: 403 });
+        expect(calls - start).toBe(1);
+        await hold(id, false);
+      }
       if (mode === 'revoked') {
         await allow(2, false);
         await allow(3, true);
@@ -269,7 +298,18 @@ studioPgTest('MAN-591 待批和明确拒单仅在确认后重试，纯扩权可�
         await expect(correct()).rejects.toMatchObject({ status: 403 });
         await expect(grade('initial')).rejects.toMatchObject({ status: 409 });
       }
-      if (mode === 'grant' || mode === 'rate') {
+      if (mode === 'linked') {
+        // The current command only offers holds for certain types. Existing source holds still apply.
+        for (const target of [paper.id, materialId, sourceQuestionRef.id, source.id, upstream.id]) {
+          const marker = stableId('memory-hold', target);
+          await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+            seedStudioFact(tx, tick, marker, 'companion.memoryHold', { target, held: true }, ['storage'])));
+          await expect(grade('held-' + target)).rejects.toMatchObject({ status: 403 });
+          expect(calls - start).toBe(1);
+          await mutateFactAccess(db, marker, { retract: true });
+        }
+      }
+      if (mode === 'grant' || mode === 'rate' || paper === linked) {
         const original = settings;
         settings = mockProviderSettings({ baseUrl: original.baseUrl, credentialRevision: 'different-account' });
         config.writeSettings(settings);

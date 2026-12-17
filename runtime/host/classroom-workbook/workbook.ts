@@ -1,4 +1,6 @@
-import { checkRubricReceipt, rubricFailure, rubricGeneration, uncertainGrade } from './rubric-recovery.ts';
+import {
+  authorizeRubricDispatch, checkRubricReceipt, rubricDispatchBasis, rubricFailure, rubricGeneration, rubricRecipientKey, uncertainGrade,
+} from './rubric-recovery.ts';
 import { saveIntakePaper } from './intake-questions.ts';
 import { readMisconceptions } from '../knowledge/misconceptions.ts';
 import { failureSlopeThreshold } from '@mangekyo/module-learner/views/autonomy-fading';
@@ -81,7 +83,7 @@ import { openWorkbookTeaching, parseCorrectionPurpose } from './workbook-teachin
 import { workbookReviewLabels } from './workbook-review-labels.ts';
 import { workbookInhibition } from './inhibition.ts';
 import { isPracticeWorkbook, submitWithPracticeCustody } from './sealed-practice.ts';
-import { asRecord, assertDone, externalScope, manifestValid, openFact, verdictFromScore } from './shared.ts';
+import { asRecord, assertDone, externalScope, openFact, verdictFromScore } from './shared.ts';
 import { offerReorientation, readStuckContext, saveBypass } from './stuck-reorientation.ts';
 import { loadPaperHintsAndTakeaways } from './takeaway.ts';
 import {
@@ -862,13 +864,14 @@ export function openWorkbook(
       const paper = await readPaper(tx, paperId);
       const attempt = await readAttempt(tx, attemptId);
       if (!attempt || attempt.paperId !== paperId) fail(404, '找不到这次作答。');
-      const result = await ops.selectWorkbookRubricAssessment(tx, paperId, paper, attemptId, attempt, request.questionId);
+      const result = await ops.selectWorkbookRubricAssessment(tx, paperId, attemptId, attempt, request.questionId);
       if (result.state === 'unavailable') {
         if (result.kind === 'automatic') fail(409, '交卷后会自动批改这道题，请刷新查看进度。');
         fail(400, result.reason.replace('评分标准', '参考要点'));
       }
       if (result.state === 'source-unavailable') fail(409, '共享材料来源当前不可读取。');
-      return result;
+      const basis = await rubricDispatchBasis(tx, paper, result.question, result.manifest);
+      return { ...result, basis };
     });
     const settings = await hc.loadSettings('assessment');
     if (request.publicSearchQuery && !settings.allowSearch) fail(400, '请在设置中启用公开检索。');
@@ -891,11 +894,10 @@ export function openWorkbook(
     const definition = focus
       ? { verifiableChecks: [{ checkId: focus.checkId, label: focus.label }], ungradableDimensions: [], focusCheckId: focus.checkId }
       : hc.parseRequest(() => wb.workbookCritiqueDefinition(selected.question.rubric), '没能读懂这道题的批改要求，请检查参考要点。');
-    const recipientKey = hc.stableId(
-      settings.activeProviderId, settings.baseUrl, settings.protocol, hc.providerAccount(settings)?.accountRevision ?? '',
-    );
+    const recipientKey = rubricRecipientKey(settings);
     const generation = revision && prior ? hc.stableId('rubric-recheck', prior.id, request.requestId)
-      : await rubricGeneration(db, attemptId, request, selected.manifest, {
+      : await rubricGeneration(db, attemptId, request, {
+        basis: selected.basis,
         prior, durable, recipientKey, paperId, confirmed: route !== undefined, assessmentId: selected.assessmentId,
         providerId: settings.activeProviderId, protocol: settings.protocol,
       });
@@ -904,12 +906,11 @@ export function openWorkbook(
       const authorize = async (tx: k.DbTransaction) => {
         const current = await hc.loadSettings('assessment');
         const sameProvider = hc.sameActiveProvider(settings, current) && current.apiKey === settings.apiKey &&
-          hc.providerAccount(current)?.accountRevision === hc.providerAccount(settings)?.accountRevision;
+          rubricRecipientKey(current) === recipientKey;
         const searchAuthorized = current.allowSearch && current.exaApiKey === settings.exaApiKey;
-        const valid = await manifestValid(tx, selected.manifest);
         if (!sameProvider || (automatic && !(await canAutomaticallyGrade(current)))) fail(409, '模型配置已变化，请重新确认批改。');
         if (step.provider === 'tool:exa_search' && !searchAuthorized) fail(409, '公开检索授权已撤回。');
-        if (!valid) fail(409, '批改依据已经变化。');
+        await authorizeRubricDispatch(tx, selected.basis);
         if ((await allAssessments(tx, paperId, selected.assessmentId)).get(attemptId)?.[0]?.id !== prior?.id) {
           fail(409, '原批注已变化，请刷新后再复核。');
         }
@@ -930,7 +931,7 @@ export function openWorkbook(
             hc.dispatchLockedEffect(db, hc.studioLearner, checkDispatch, authorize, send, started => started);
           return step.provider.startsWith('tool:') ? dispatch(() => invoke(id)) : invoke(id, dispatch);
         },
-        authorize, selected.independent && !request.publicSearchQuery ? { manifest: selected.manifest, recipientKey } : undefined,
+        authorize, { manifest: selected.basis.manifest, recipientKey },
       );
       if (effect.kind === 'unknown') throw uncertainGrade();
       if (typeof effect.result !== 'string') throw new Error('提供方返回的批改结果无效。');
@@ -971,7 +972,7 @@ export function openWorkbook(
       },
     });
     await host.lockedTx(async tx => {
-      if (!(await manifestValid(tx, selected.manifest))) throw new hc.RequestError(409, '本次批改依据已经变化。');
+      await authorizeRubricDispatch(tx, selected.basis);
       if ((await allAssessments(tx, paperId, selected.assessmentId)).get(attemptId)?.[0]?.id !== prior?.id) {
         if (revision) fail(409, '原批注已变化，请刷新后再复核。');
         return;

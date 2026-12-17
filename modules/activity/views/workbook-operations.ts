@@ -29,7 +29,7 @@ import { workbookStepVerdicts } from './workbook-derivation.ts';
 import type { StepAssessment } from './workbook-step-checks.ts';
 import { isWorkbookUnavailable } from './workbook-read-helpers.ts';
 import {
-  independentlyAuthoredPaper, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType,
+  workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType,
   workbookAssessmentResult, workbookQuestionsView, workbookRequestId, WorkbookSourceMismatch,
   type workbookCritiqueDefinition,
   type WorkbookAttempt, type WorkbookPaper, type WorkbookQuestionView, type WorkbookSourceView,
@@ -234,7 +234,7 @@ export async function readWorkbookCorrectionHistory(
 }
 
 export async function selectWorkbookRubricAssessment(
-  tx: ReadTransaction, paperId: FactId, paper: WorkbookPaper, attemptId: FactId, attempt: WorkbookAttempt, questionId: string,
+  tx: ReadTransaction, paperId: FactId, attemptId: FactId, attempt: WorkbookAttempt, questionId: string,
 ) {
   const input = legacyRubricInput(attempt, questionId);
   if (input.state !== 'ready') return input;
@@ -247,7 +247,6 @@ export async function selectWorkbookRubricAssessment(
   });
   return {
     state: 'ready' as const, question, answer, assessmentId, manifest,
-    independent: independentlyAuthoredPaper(paper) && independentlyAuthoredPaper(attempt.paper),
     existing: (await allAssessments(tx, paperId, assessmentId)).get(attemptId)?.[0],
   };
 }

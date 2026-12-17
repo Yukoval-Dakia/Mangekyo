@@ -3,12 +3,14 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import {
   workbookRubricAssessment, workbookRubricAssessmentType, workbookRubricAssessmentVersion,
-  type WorkbookAssessmentRequest, type WorkbookRubricAssessmentView,
+  type WorkbookAssessmentRequest, type WorkbookPaper, type WorkbookRubricAssessmentView, type WorkbookRubricQuestion,
 } from '@mangekyo/module-activity/views/workbook-values';
 import { rubricAssessmentIdentity } from '@mangekyo/module-activity/views/workbook-assessment-values';
 import { isPurposeWidenedContinuation } from '@mangekyo/module-content/views/asset-contract';
 import { quotaRejectionReason, TeachingError } from '@mangekyo/executor-llm-transport';
-import { RequestError, studioLearner } from '../core/index.ts';
+import { type loadSettings, providerAccount, RequestError, studioLearner } from '../core/index.ts';
+import { listMemoryHolds } from '../knowledge/memory-holds.ts';
+import { verifyPaperSources } from '../knowledge/source-read.ts';
 import { manifestValid } from './shared.ts';
 
 export const uncertainGrade = () => new RequestError(
@@ -71,7 +73,52 @@ function rejectedRound(steps: Steps) {
   return undefined;
 }
 
+export function rubricRecipientKey(settings: Awaited<ReturnType<typeof loadSettings>>) {
+  return k.stableId(
+    settings.activeProviderId, settings.baseUrl, settings.protocol, providerAccount(settings)?.accountRevision ?? '',
+  );
+}
+
+// Keep the assessment's exact input list for history. Only the outbound receipt needs the additional source witnesses.
+export async function rubricDispatchBasis(
+  tx: k.ReadTransaction, paper: WorkbookPaper, question: WorkbookRubricQuestion, assessment: k.Manifest,
+) {
+  const known = new Set(assessment.inputs.flatMap(i => i.kind === 'fact' ? [i.id + ':' + i.rev] : []));
+  const additional = new Map<string, Extract<k.ManifestInput, { kind: 'fact' }>>();
+  const track = ({ ref, accessEpoch }: k.FactSnapshot, mode: 'following' | 'pinned' = 'pinned') => {
+    const key = ref.id + ':' + ref.rev;
+    if (known.has(key) || additional.get(key)?.mode === 'following') return;
+    additional.set(key, { kind: 'fact', id: ref.id, rev: ref.rev, accessEpoch, mode });
+  };
+  const verified = await verifyPaperSources(tx, paper, {
+    recipient: 'workspace', purpose: assessment.purpose, track,
+    maySend(fact) {
+      // Asset projections report only the root to track, but every upstream read must respect holds.
+      track(fact);
+      return true;
+    },
+  }, question.id);
+  if (!verified) throw new RequestError(403, '批改来源当前不可用。');
+  const sources = [...additional.keys()].sort().map(key => additional.get(key)!);
+  return {
+    manifest: k.parseManifest({ ...assessment, inputs: [...assessment.inputs, ...sources] }),
+    assessmentInputCount: assessment.inputs.length,
+    conceptIds: question.conceptIds ?? [],
+  };
+}
+
+type DispatchBasis = Awaited<ReturnType<typeof rubricDispatchBasis>>;
+
+export async function authorizeRubricDispatch(tx: k.ReadTransaction, { manifest, conceptIds }: DispatchBasis) {
+  const held = await listMemoryHolds(tx);
+  if (manifest.inputs.some(i => i.kind === 'fact' && held.has(i.id)) || conceptIds.some(id => held.has(id))) {
+    throw new RequestError(403, '这次批改涉及已暂缓的内容。');
+  }
+  if (!await manifestValid(tx, manifest)) throw new RequestError(409, '批改依据已经变化。');
+}
+
 type RetryContext = {
+  basis: DispatchBasis;
   prior: WorkbookRubricAssessmentView | undefined; durable: boolean; confirmed: boolean;
   assessmentId: string; paperId: string; providerId: string; protocol: string; recipientKey: string;
 };
@@ -116,13 +163,14 @@ async function settledBeforeWidening(
   if (last && rejectedDigests.has(last.digest)) {
     return steps.size === (fallback ? 2 : 1) && (generation === base || generation.startsWith(base + '~'));
   }
+  const assessment = { ...before, inputs: before.inputs.slice(0, context.basis.assessmentInputCount) };
   const records = await k.readSlotDerivations(tx, {
     slotTypes: [workbookRubricAssessmentType], slotKey: context.assessmentId, isShadow: false,
   });
   for (const row of records) {
     if (!row.effectiveTick || row.deriver !== workbookRubricAssessmentVersion ||
         (row.lifecycle !== 'stale' && row.lifecycle !== 'superseded') ||
-        !isDeepStrictEqual(row.manifest, before) ||
+        !isDeepStrictEqual(row.manifest, assessment) ||
         [...steps.values()].some(s => BigInt(s.endedTick!) > BigInt(row.effectiveTick!))) continue;
     const pending = workbookRubricAssessment(row.value);
     if (row.id !== k.stableId('rubric-result', context.assessmentId, generation, pending.requestId)) continue;
@@ -137,9 +185,10 @@ async function settledBeforeWidening(
 }
 
 export async function rubricGeneration(
-  db: k.Db, attemptId: string, request: WorkbookAssessmentRequest, manifest: k.Manifest, context: RetryContext,
+  db: k.Db, attemptId: string, request: WorkbookAssessmentRequest, context: RetryContext,
 ) {
   const { prior, durable, confirmed } = context;
+  const { manifest } = context.basis;
   const priorId = prior?.id;
   if (prior && (durable || !confirmed || prior.score || prior.providerBaseUrl !== request.providerBaseUrl ||
       prior.providerId !== context.providerId || prior.providerProtocol !== context.protocol)) throw uncertainGrade();
@@ -182,9 +231,7 @@ export async function rubricGeneration(
       if (durable || !confirmed || !rejectedRound(steps)) throw uncertainGrade();
     }
     return generation;
-  }, async tx => {
-    if (!await manifestValid(tx, manifest)) throw new RequestError(409, '批改依据已经变化。');
-  });
+  }, tx => authorizeRubricDispatch(tx, context.basis));
   if (chosen === 'unresolved') throw uncertainGrade();
   if (chosen !== root && !chosen.startsWith(root + '~')) throw new RequestError(409, '批改依据已经变化，请刷新后再试。');
   return chosen;
