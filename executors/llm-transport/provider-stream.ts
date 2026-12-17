@@ -334,7 +334,7 @@ const privateTags = new Set([
   'think', 'analysis', 'reasoning', 'tool_call', 'tool_calls',
   'function_call', 'function_calls', 'invoke', 'parameter',
 ]);
-const pipeDsmlRe = /^[｜|]\s*DSML\s*[｜|]\s*([a-z0-9_-]*)(?=[\s/>｜|]|$)/i;
+const pipeDsmlRe = /^[｜|]+\s*DSML\s*[｜|]+\s*([a-z0-9_-]*)(?=[\s/>｜|]|$)/i;
 const pipeToolRe = /^[｜|]\s*tool[\u2581_\s]?calls?(?:[\u2581_\s]?section)?[\u2581_\s]?(begin|end)(?:\s*[｜|])?(?=[\s/>｜|]|$)/i;
 const pipeCallRe = /^[｜|]\s*(\/?)\s*(tool_call|tool_calls)\s*[｜|](?=[\s/>]|$)/i;
 const protocolStartRe = /<(\/?)(?:[｜|][^>\n]*|(?:[a-z_]+:)?[a-z_]+)(?=[\s/>]|$)/gi;

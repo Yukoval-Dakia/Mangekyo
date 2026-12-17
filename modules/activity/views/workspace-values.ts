@@ -26,7 +26,8 @@ export async function verifyWorkspaceEntryBasis(
     if (visited.has(key)) return;
     if (visited.size + visiting.size > 1024 || visiting.size > 32) throw new WorkspaceInputError('依据清单太长。');
     const fact = await read.fact(w.id, { mode: 'following' });
-    if (fact.accessEpoch !== w.epoch || fact.ref.rev !== w.rev) throw new WorkspaceInputError('来源版本或用途已经变化，请重新读取。');
+    if (fact.accessEpoch !== w.epoch || fact.ref.rev !== w.rev)
+      throw new WorkspaceInputError('来源版本或用途已经变化，请重新读取。', 'basis_stale');
     if (fact.type === workspaceEntryType) {
       visiting.add(w.id);
       for (const source of workspaceEntry(fact.value).basis) await visit(source);

@@ -2,6 +2,7 @@ import type { CalculationArtifact } from '@mangekyo/teaching/agent-tools';
 import { classifyArtifact, type StoredCalcArtifact } from '@mangekyo/teaching/calc-artifacts';
 import type { PersistedCalcArtifact } from '@mangekyo/teaching/learning-tools';
 import { learningToolError } from '@mangekyo/teaching/tool-error';
+import { drawingStroke } from '@mangekyo/presentation-runtime';
 import {
   gatherSnapshot, sealCandidate, submitCandidate, type CandidatePolicy,
 } from '@mangekyo/kernel/host-api';
@@ -256,12 +257,21 @@ export async function mountArtifact(
     if (!opened || opened.mount.turnId !== turnId || opened.mount.status !== 'open' ||
         (displayOnly && !staticDisplay(opened.snapshot.view)))
       return learningToolError('access_revoked', 'view', '写入后无法确认作品可用，请勿重复挂载。');
-    return { ...result, turnId, actions: opened.grant.actions.map(a => a.intent) };
+    const displayed = opened.snapshot.view;
+    const stroke = displayed.version === 1 ? drawingStroke(displayed) : undefined;
+    const drawing = stroke && displayed.version === 1 && !opened.snapshot.predicting && !opened.snapshot.prediction &&
+      !opened.snapshot.submitted ? {
+        view: { drawingId: displayed.drawingId, revision: displayed.revision },
+        canvas: { width: stroke.scene.width, height: stroke.scene.height },
+        lastPoint: stroke.line.points.at(-1),
+        next: '若还要在同一画布添笔，沿用这里的 view 字段和画布尺寸。只提交新增的一笔，保留标题。',
+      } : undefined;
+    return { ...result, turnId, actions: opened.grant.actions.map(a => a.intent), ...(drawing && { drawing }) };
   } catch (error) {
     if (unavailableMount(error)) return learningToolError('access_revoked', 'view', '当前无法展示该作品。');
     if (error instanceof cb.CalcArtifactSpoilerError || error instanceof CalcBindingUnavailableError)
       return learningToolError('invalid_args', 'calcBindings', error.message);
-    if (isUnconfirmed(error)) return learningToolError('invalid_args', 'calcBindings', '暂时无法核对验算工件的外部来源，请稍后重试。');
+    if (isUnconfirmed(error)) return learningToolError('execution_failed', 'calcBindings', '暂时无法核对验算工件的外部来源，请稍后重试。');
     throw error;
   }
 }

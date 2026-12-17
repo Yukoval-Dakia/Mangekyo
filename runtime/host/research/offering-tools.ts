@@ -23,8 +23,12 @@ type Scope = {
   authorize(tx: ReadTransaction): Promise<void>; track(fact: FactSnapshot): void;
 };
 const anchors = ['focus', 'inline', 'shelf', 'note'] as const;
-const targetField = { type: 'string', pattern: '^[0-9A-HJKMNP-TV-Z]{26}$' };
-const denied = () => ({ content: JSON.stringify({ ok: false, code: 'unavailable' }), isError: true });
+const discoveryTopic = '今天页安静复习提醒与教材续读';
+const targetField = {
+  type: 'string', pattern: '^[0-9A-HJKMNP-TV-Z]{26}$',
+  description: '回顾用已见的概念 id，续读用教材 id。只有试卷或交卷时，先查找并打开关联概念。',
+};
+const denied = () => ({ content: JSON.stringify({ ok: false, code: 'unavailable', retryable: false }), isError: true });
 const success = (data: unknown) => ({ content: JSON.stringify({ ok: true, data }) });
 
 async function inspect(tx: ReadTransaction, scope: Scope, target: FactId) {
@@ -84,7 +88,7 @@ export function offeringTools(db: Db, scope: Scope): ToolSpec[] {
       name: 'inspect_surface', description: '查看本轮已读教材页或已观测概念的呈递锚点、节律、禁入、余量与本轮依据。',
       parameters: { type: 'object', additionalProperties: false, properties: { target: targetField }, required: ['target'] },
     } }, {
-      label: '查看呈递资格', discoverable: true, access: 'read', journaled: false,
+      label: '查看呈递资格', discoveryTopic, discoverable: true, access: 'read', journaled: false,
       execute: args => guarded(args.target, async target => {
         if (Object.keys(args).length !== 1) return denied();
         const result = await host.snapshot(tx => inspect(tx, scope, target));
@@ -102,7 +106,7 @@ export function offeringTools(db: Db, scope: Scope): ToolSpec[] {
         },
       },
     } }, {
-      label: '管理呈递', discoverable: true, access: 'serial', journaled: false,
+      label: '管理呈递', discoveryTopic, discoverable: true, access: 'serial', journaled: false,
       execute: (args, ctx) => guarded(args.target, async target => {
         const { op, intent, expectedRev, anchor, hours } = args;
         const keys = ['op', 'target', 'intent', 'expectedRev', 'basis'];

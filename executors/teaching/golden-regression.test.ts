@@ -3,13 +3,51 @@ import { sanitizeTextbookSections } from './skills/textbook-author-skill.ts';
 import { deriveDialoguePacingMode } from '../../modules/learner/views/dialogue-pacing.ts';
 import { detectSafetyFallback } from '../../modules/learner/views/autonomy-fading.ts';
 import { selectTeachingSkills, stopCompanionQuestions } from './teaching-skills.ts';
-import { ToolRegistry } from '@mangekyo/executor-agent-platform';
+import { createRecoveryGuard, ToolRegistry } from '@mangekyo/executor-agent-platform';
+import { executeExternalSourceRead } from './external-source-read-tool.ts';
+import { adaptWorkspaceResult } from './learning-tools.ts';
 import { createMountGuard } from './mount-guard.ts';
 import { expect, it } from 'vitest';
 import { goldenPassThreshold, runGoldenRegressions } from './golden-regression.ts';
 import { companionScenarios } from './test/golden/companion.ts';
 import { scoutScenarios } from './test/golden/scout.ts';
 import { toolScenarios } from './test/golden/tools.ts';
+
+it('MAN-566 never resends an unconfirmed external refresh after resume', async () => {
+  const args = { source_id: 'source', refresh: true };
+  let reads = 0;
+  const invoke = async () => {
+    const result = await executeExternalSourceRead(args, {
+      async read() {
+        reads++;
+        return { ok: false, kind: 'unconfirmed' };
+      },
+    }, { step: 1 });
+    return { content: JSON.stringify(result) };
+  };
+  const guard = createRecoveryGuard();
+  const first = JSON.parse((await guard.run('external_source_read', args, invoke)).content);
+  expect(first).toMatchObject({ code: 'execution_failed', retryable: false });
+  expect(first).not.toHaveProperty('next');
+  const resumed = createRecoveryGuard(undefined, guard.snapshot());
+  await resumed.run('external_source_read', { ...args, block_ids: ['other'] }, invoke);
+  expect(reads).toBe(1);
+});
+
+it('MAN-566 keeps workspace error codes and permits one crop correction', async () => {
+  const guard = createRecoveryGuard();
+  const error = (code: string) => adaptWorkspaceResult(JSON.stringify({ ok: false, code, field: 'crop' }), 'open_learning');
+  for (const code of ['ambiguous_ref', 'invalid_memory', 'image_unavailable'])
+    expect(error(code)).toMatchObject({ code, field: 'crop' });
+  const attempts: number[] = [];
+  for (const width of [4000, 3000, 2000]) {
+    await guard.run('open_learning', { refs: 'image', crop: { width } }, async () => {
+      attempts.push(width);
+      return { content: JSON.stringify(error('image_unavailable')) };
+    });
+  }
+  expect(attempts).toEqual([4000, 3000]);
+});
 
 it('runs the 15 Scout, 10 tool and 3 companion golden regressions', async () => {
   expect(scoutScenarios).toHaveLength(15);
@@ -51,21 +89,41 @@ it('MAN-381 只接受本轮可操作的挂载，拒绝旧回执和空结果，�
   expect(state()).toMatchObject({ latestAsk: 'answered', latestMount: 'unknown', actions: [] });
   result({ ...mounted, actions: [] });
   expect(state()).toMatchObject({ latestMount: 'display', actions: [] });
-  guard = createMountGuard(new ToolRegistry(), 'current');
+  const schemaRegistry = new ToolRegistry();
+  schemaRegistry.register({
+    name: 'mount_artifact', description: 'mount', access: 'serial', label: 'mount', async execute() { return { content: '{}' }; },
+    parameters: { type: 'object', properties: { view: { type: 'object', required: ['version'], properties: { version: { const: 1 } } } } },
+  });
+  guard = createMountGuard(schemaRegistry, 'current');
   result({ ok: true, outcome: 'correct' }, 'ask_learner');
   expect(state()).toMatchObject({ latestAsk: 'answered', latestMount: 'unknown', actions: [] });
-  expect(result({ ...mounted, turnId: 'old' }).isError).toBe(true);
+  const firstFail = guard.transformToolResult('mount_artifact', { view: { layout: 'secret-value' } }, {
+    content: JSON.stringify({ ok: false, code: 'invalid_args', field: 'view.version' }), summary: '',
+  });
+  expect(firstFail.isError).toBe(true);
+  expect(firstFail.content).not.toContain('secret-value');
+  expect(JSON.parse(firstFail.content).corrections).toEqual([
+    { field: 'view.version', expected: 1, missing: true },
+    { field: 'view.layout', expected: { unexpected: true, allowed: ['version'] }, missing: false },
+  ]);
   expect(state()).toMatchObject({ canMount: true, latestMount: 'failed' });
-  const empty = result({ ok: true, data: {} }, 'manage_activity');
-  expect(JSON.parse(empty.content)).toMatchObject({ ok: false, retryable: false, mountFailures: 2 });
+  const invalid = result({ ok: false, code: 'invalid_args', field: 'view.id' }, 'manage_activity');
+  expect(JSON.parse(invalid.content)).toMatchObject({ ok: false, retryable: false, mountFailures: 2 });
   expect(state()).toMatchObject({ canMount: false, canAsk: true, latestMount: 'failed' });
   const blockedRetry = JSON.parse(result({ ok: false, code: 'access_revoked' }, 'manage_activity').content);
   expect(blockedRetry).toMatchObject({ code: 'limit_exceeded', retryable: false, mountFailures: 2 });
   expect(blockedRetry.selfHeal).toBeUndefined();
-  for (const response of [{ ok: false, code: 'access_revoked' }, { ok: true, data: { state: 'proposed' } }]) {
+  for (const response of [
+    { ok: false, code: 'access_revoked' }, { ok: true, data: { state: 'proposed' } },
+    { ok: false, code: 'invalid_args', retryable: false }, { ok: false, code: 'partial_success' },
+    { ...mounted, turnId: 'old' }, { ok: true, data: {} }, { ok: false, code: 'execution_failed' },
+  ]) {
     guard = createMountGuard(new ToolRegistry(), 'current');
     result(mounted);
     expect(JSON.parse(result(response).content)).toMatchObject({ ok: false, retryable: false });
+    const saved = guard.recovery.snapshot();
+    guard = createMountGuard(new ToolRegistry(), 'current');
+    guard.recovery.restore(saved);
     expect(result(mounted, 'manage_activity').isError).toBe(true);
     expect(state()).toMatchObject({ canMount: false, actions: [] });
   }

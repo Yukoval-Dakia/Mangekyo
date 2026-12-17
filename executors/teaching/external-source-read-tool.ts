@@ -1,5 +1,5 @@
 import {
-  learningToolFallback, toolFailure,
+  learningToolFallback, terminalToolFailure, toolFailure,
   type LearningError, type LearningResult, type ToolArgs,
 } from './learning-tools.ts';
 import { toolDef, unexpectedToolField } from './tool-input.ts';
@@ -55,20 +55,14 @@ const ERROR_NAME_TO_KIND: Record<string, FailureKind> = {
   ExternalSourceUnconfirmedError: 'unconfirmed', ExternalSourceTemporaryError: 'unconfirmed', ExternalSourceUncheckedError: 'unconfirmed',
 };
 
-function failureFor(kind: FailureKind, input: ExternalSourceReadInput, message: string | undefined): LearningError {
-  if (kind === 'withdrawn' || kind === 'denied') return toolFailure('access_revoked', message ?? '外部来源已撤回或拒绝访问。', { tool: 'search_learning', args: {} }, 'source_id');
-  if (kind === 'not_found') return toolFailure('not_found', message ?? '未找到获准的外部来源。', { tool: 'search_learning', args: {} }, 'source_id');
-  const retry = { tool: externalSourceReadToolName, args: { source_id: input.sourceId, refresh: kind === 'unconfirmed' ? input.refresh : false } };
-  return toolFailure('basis_stale', message ?? (kind === 'unconfirmed' ? '暂时无法确认外部来源，请稍后重试。' : '外部来源或访问代次已变化。'), retry, 'source_id');
-}
-
-function errorFrom(error: unknown, input: ExternalSourceReadInput): LearningError | undefined {
-  const v = error as { code?: unknown; name?: unknown; message?: unknown; snapshot?: unknown; invalidated?: unknown } | null | undefined;
-  const code = typeof v?.code === 'string' ? v.code : undefined, name = typeof v?.name === 'string' ? v.name : undefined;
-  const message = typeof v?.message === 'string' ? v.message : undefined;
-  if (code === 'external_source_unchanged' || name === 'UnchangedExternalSourceError') return v?.snapshot ? undefined : failureFor('unconfirmed', input, '外部原件未变化，请重试。');
-  if (name === 'ExternalSourceUnavailable') return failureFor(v?.invalidated ? 'denied' : 'stale', input, message);
-  return failureFor((name && ERROR_NAME_TO_KIND[name]) || 'unconfirmed', input, message);
+function failureFor(kind: FailureKind, message?: string): LearningError {
+  if (kind === 'withdrawn' || kind === 'denied')
+    return terminalToolFailure('access_revoked', message ?? '外部来源已撤回或拒绝访问。', 'source_id');
+  if (kind === 'not_found')
+    return toolFailure('not_found', message ?? '未找到获准的外部来源。', { tool: 'search_learning', args: {} }, 'source_id');
+  if (kind === 'unconfirmed')
+    return terminalToolFailure('execution_failed', '外部来源读取结果未确认，本轮停止读取。', 'source_id');
+  return terminalToolFailure('basis_stale', message ?? '外部来源或访问代次已变化。', 'source_id');
 }
 
 export async function executeExternalSourceRead(args: ToolArgs, host: ExternalSourceReadHostPort, context: { step: number }): Promise<LearningResult> {
@@ -79,12 +73,13 @@ export async function executeExternalSourceRead(args: ToolArgs, host: ExternalSo
     if (outcome.ok) return { ok: true, data: outcome.data };
     return outcome.kind === 'unchanged'
       ? { ok: true, data: { ...outcome.snapshot, status: 'unchanged', diff: emptyDiff } }
-      : failureFor(outcome.kind, parsed.input, outcome.message);
+      : failureFor(outcome.kind, outcome.message);
   } catch (error) {
-    const mapped = errorFrom(error, parsed.input);
-    if (mapped) return mapped;
-    return error instanceof Error && typeof (error as { code?: unknown }).code === 'string'
-      ? failureFor('stale', parsed.input, error.message)
-      : failureFor('unconfirmed', parsed.input, error instanceof Error ? error.message : undefined);
+    const failure = error as { name?: unknown; invalidated?: unknown; message?: unknown } | null;
+    if (typeof failure?.name !== 'string') return failureFor('unconfirmed');
+    const message = typeof failure.message === 'string' ? failure.message : undefined;
+    if (failure.name === 'ExternalSourceUnavailable')
+      return failureFor(failure.invalidated ? 'denied' : 'stale', message);
+    return failureFor(ERROR_NAME_TO_KIND[failure.name] ?? 'unconfirmed', message);
   }
 }

@@ -6,7 +6,7 @@ import {
 } from '@mangekyo/executor-agent-platform';
 import { providerProtocol, TeachingError, type CompletionUsage } from '@mangekyo/executor-llm-transport';
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
-import { forwardProgress, mapAgentErrorToTeachingError } from '../authoring-shared.ts';
+import { forwardProgress, mapAgentErrorToTeachingError, turnUsage } from '../authoring-shared.ts';
 import {
   buildCompanionSpecs, companionSynonyms, planCompanionTurn, collectToolCitations, companionRecallCitations,
   ledgerFromRunEffect, mergeTeachingCraft,
@@ -216,7 +216,6 @@ export async function runCompanionAgent(
       return streamReply ? stripArtifactAnchors(cited) : cited;
     };
     const { toolCallBudget } = options;
-    let lastUsage: CompletionUsage | undefined;
     const confirmDelivery = options.learningTools?.onDelivered ?? options.onMemoryDelivered;
     const spec: AgentSpec<
       AgentTurnMessage[],
@@ -245,6 +244,7 @@ export async function runCompanionAgent(
         },
         afterModelCall: ({ telemetry }) => options.onRound?.(telemetry),
       },
+      toolRecovery: mountGuard.recovery,
       transformToolResult: mountGuard.transformToolResult,
       cacheTtl: '1h',
       ...(workspace || options.learningTools ? AgentBudgets.full : AgentBudgets.brief),
@@ -299,7 +299,7 @@ export async function runCompanionAgent(
         const savedTurnState = options.captureTurnState?.();
         const meta = {
           ...(state.reportedModel ? { reportedModel: state.reportedModel } : {}),
-          ...(lastUsage ? { usage: lastUsage } : {}),
+          ...turnUsage(state),
           ...(savedTurnState !== undefined ? { savedTurnState } : {}),
         };
         if (!msg && writes?.length)
@@ -325,14 +325,11 @@ export async function runCompanionAgent(
       effectLedger: ledgerFromRunEffect(
         options.runEffect,
         { jitContext: Boolean(options.jitContext), learningMemory: Boolean(options.learningMemory) },
-        u => {
-          lastUsage = u;
-        },
       ),
       requireDispatch: Boolean(options.jitContext),
       legacyReadOrder: !options.learningTools,
       ...(options.turnTimeoutMs !== undefined ? { turnTimeoutMs: options.turnTimeoutMs } : {}),
-      useRecoveryGuard: Boolean(options.learningTools),
+      useRecoveryGuard: Boolean(options.learningTools || ask || workspace),
       sink: {
         ...forwardProgress(options.onProgress),
         ...(streamReply && options.onTextDelta ? { onTextDelta: options.onTextDelta } : {}),

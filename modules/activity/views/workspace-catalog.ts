@@ -2,7 +2,13 @@ import {
   listRevisionProvenance, readFactsWithRevs, searchFactsLexical, type FactId, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel';
 
-export class WorkspaceInputError extends Error {}
+export class WorkspaceInputError extends Error {
+  readonly toolCode: 'invalid_args' | 'basis_stale';
+  constructor(message: string, code: WorkspaceInputError['toolCode'] = 'invalid_args') {
+    super(message);
+    this.toolCode = code;
+  }
+}
 export const workspaceEntryKinds = ['question', 'page', 'concept', 'relation', 'observation', 'annotation'] as const;
 export const workspaceTagLimit = 64;
 

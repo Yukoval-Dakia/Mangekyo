@@ -2,7 +2,7 @@ import { propose_revision } from '../core/propose-revision.ts';
 import { searchCompanionSubject } from '../knowledge/companion-inventory.ts';
 import { readDocumentImage } from '@mangekyo/executor-document-extraction/image';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
-import { toolFailure } from '@mangekyo/teaching/learning-tools';
+import { terminalToolFailure, toolFailure } from '@mangekyo/teaching/learning-tools';
 import type { PreparedPythonAttempts } from '@mangekyo/teaching/skills/companion-skill';
 import { learningToolError } from '@mangekyo/teaching/tool-error';
 import {
@@ -221,17 +221,14 @@ const questionConflict = (schema: Parameters<typeof toolFailure>[2]) =>
   toolFailure('version_conflict', '题目版本已变更，请重新打开。', schema, 'expected_rev');
 
 function questionFailure(error: unknown, schema: Parameters<typeof toolFailure>[2]) {
-  if (isFactUnavailable(error)) return toolFailure('access_revoked', '题目草稿的依据已不可用。', schema);
+  if (isFactUnavailable(error)) return terminalToolFailure('access_revoked', '题目草稿的依据已不可用。', 'shared_materials');
   if (error instanceof QuestionAuthoringError) return toolFailure(error.code, error.message, schema, error.field);
-  if (error instanceof AssetBasisError) return toolFailure('invalid_args', error.message, schema);
-  if (!(error instanceof Error)) throw error;
-  const { message } = error;
-  if (message.startsWith('Fact revision conflict') || message === 'Only an unedited companion draft can be revised')
+  if (error instanceof AssetBasisError) {
+    if (error.toolCode === 'basis_stale') return terminalToolFailure(error.toolCode, error.message, 'shared_materials');
+    return toolFailure(error.toolCode, error.message, schema, 'shared_materials');
+  }
+  if (isKernelErrorKind(error, 'revision_conflict') || isKernelErrorKind(error, 'protected_draft'))
     return questionConflict(schema);
-  if (message.startsWith('教材依据已变更') || message.startsWith('题目来源未授权教学用途或依据已变化'))
-    return toolFailure('basis_stale', '题目草稿的依据已变更。', schema);
-  if (message.includes('重复或超过上限') || message.startsWith('教材依据重复')) return toolFailure('invalid_args', message, schema);
-  if (/题目|评估|作答|题干|JSON/.test(message)) return toolFailure('invalid_args', '题面或评估契约无效。', schema);
   throw error;
 }
 
@@ -463,11 +460,11 @@ function entryWriteFailure(error: unknown, reopen: Parameters<typeof toolError>[
   if (isFactUnavailable(error)) return toolError('access_revoked', field ?? 'links', '写入所需的依据当前不可读。');
   if (error instanceof WorkspaceInputError) {
     const next = observation && { tool: 'open_learning', args: { refs: [...observation.keys()] }, why: '重新核对作答和版本。' };
-    return toolError(error.message.includes('来源版本') ? 'basis_stale' : 'invalid_args', field, error.message, next);
+    return toolError(error.toolCode, field ?? 'links', error.message, next);
   }
   if (isKernelErrorKind(error, 'revision_conflict'))
     return toolError('version_conflict', 'rev', '条目已更新。读取当前版本后重试。', reopen);
-  if (error instanceof Error && error.message === 'Only an unedited companion draft can be revised')
+  if (isKernelErrorKind(error, 'protected_draft'))
     return toolError('invalid_args', 'id', '该记录由学习者保留。可省略 id 新建条目，再用 links 关联。');
   throw error;
 }

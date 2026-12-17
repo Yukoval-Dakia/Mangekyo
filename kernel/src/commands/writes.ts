@@ -4,6 +4,7 @@ import type { FactWrite, Json } from '../declarations/types.ts';
 import type { DbTransaction, ReadTransaction } from '../db/types.ts';
 import { assertUnburned } from '../lifecycle.ts';
 import { canonicalJsonString } from './canonical.ts';
+import { ProtectedDraftError } from './errors.ts';
 import type { Actor, FactChange, FactWriteTarget, WriteOptions } from './contracts.ts';
 
 type FactSchema = { parse(value: unknown): unknown };
@@ -215,7 +216,7 @@ export async function applyFactWrites(
       failWrite(`Companion cannot ${action} sticky fact: ${write.id}`);
     }
     if (write.kind === 'revise' && !(await isUneditedCompanionDraft(tx, write.id, row!.sticky))) {
-      failWrite('Only an unedited companion draft can be revised');
+      throw new ProtectedDraftError('Only an unedited companion draft can be revised');
     }
     if (write.kind === 'correct' || write.kind === 'restore' || write.kind === 'revise') {
       write.data = parseFactData(declaration!, row!.type, write.data, 'Correct write data');

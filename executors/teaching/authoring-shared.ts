@@ -33,13 +33,25 @@ export function clipText(value: unknown, maxLen: number, reserveEllipsis = true)
   return clean.length <= maxLen ? clean : `${safeSlice(clean, reserveEllipsis ? maxLen - 1 : maxLen).trimEnd()}…`;
 }
 
+export function turnUsage(state: Partial<AgentUsage>): { usage?: CompletionUsage } {
+  const usage: CompletionUsage = {};
+  if (state.inputTokens !== undefined) usage.prompt_tokens = state.inputTokens;
+  if (state.outputTokens !== undefined) usage.completion_tokens = state.outputTokens;
+  if (state.totalTokens !== undefined) usage.total_tokens = state.totalTokens;
+  if (state.cacheReadTokens !== undefined) usage.cache_read_input_tokens = state.cacheReadTokens;
+  if (state.cacheCreationTokens !== undefined) usage.cache_creation_input_tokens = state.cacheCreationTokens;
+  if (state.normalizedTotalInputTokens !== undefined) usage.cache_total_input_tokens = state.normalizedTotalInputTokens;
+  return Object.keys(usage).length ? { usage } : {};
+}
+
 export function createSimpleEffectLedger(
   runEffect: TeachingDependencies['runEffect'],
-  onUsage: (usage: CompletionUsage) => void,
+  onUsage?: (usage: CompletionUsage) => void,
 ): EffectLedgerPort {
   return {
     async runEffect(req, invoke) {
       const raw = await runEffect({ index: req.index, provider: req.provider, model: req.model, requestDigest: req.requestDigest }, invoke);
+      if (!onUsage) return raw;
       try {
         const parsed = JSON.parse(raw) as { usage?: CompletionUsage };
         if (parsed.usage) onUsage(parsed.usage);

@@ -1,4 +1,6 @@
 import { expect } from 'vitest';
+import { createRecoveryGuard } from '@mangekyo/executor-agent-platform';
+import { factId, type Tick } from '@mangekyo/kernel';
 import { commandId, learnerId } from '../../../../kernel/src/declarations/ids.ts';
 import { createCommandHandler } from '../../../../kernel/src/commands/handle.ts';
 import { studioLearner, stableId } from '../../core/identity.ts';
@@ -222,7 +224,11 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
     ],
   });
   expect(JSON.stringify(batch)).not.toContain('答案检索隔离词');
-  const revokedHost = makeHost(stableId('batch revoked'), { prior: witness, maySend: fact => fact.ref.id !== originalQuestion.id });
+  const pin = witness.find(w => w.id === originalQuestion.id)!;
+  const revokedHost = makeHost(stableId('batch revoked'), {
+    prior: witness, maySend: fact => fact.ref.id !== originalQuestion.id,
+    draftBasis: () => [{ id: factId(pin.id), rev: pin.rev, epoch: pin.epoch as Tick }],
+  });
   expect(JSON.parse(await revokedHost.execute('open_learning', { refs: [originalQuestion.id, variant.id] }, 24)).items).toMatchObject([
     {
       ok: false,
@@ -230,4 +236,17 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
     },
     { id: variant.id },
   ]);
+  const guard = createRecoveryGuard();
+  let writes = 0;
+  const save = (title: string) => {
+    const args = { title, prompt: '求平均速度。' };
+    return guard.run('save_question', args, async () => ({
+      content: JSON.stringify(await revokedHost.saveQuestion!(args, ++writes)),
+    }));
+  };
+  const denied = JSON.parse((await save('速度')).content);
+  expect(denied).toMatchObject({ code: 'access_revoked', field: 'shared_materials', retryable: false });
+  expect(denied).not.toHaveProperty('next');
+  await save('更名');
+  expect(writes).toBe(1);
 });

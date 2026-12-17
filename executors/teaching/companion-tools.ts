@@ -6,7 +6,7 @@ import {
   type AgentCheckpointStore, type AgentTurnMessage, type EffectLedgerPort, type McpPort, type ToolDefinition, type ToolSpec,
 } from '@mangekyo/executor-agent-platform';
 import {
-  invokeWatchedCompletion, profileFor, providerEndpoint, publicAssistantContent, TeachingError, verifyTeachingModel, type CompletionUsage,
+  invokeWatchedCompletion, profileFor, providerEndpoint, publicAssistantContent, TeachingError, verifyTeachingModel,
 } from '@mangekyo/executor-llm-transport';
 import { createStudyTools, studyToolDefinition, type PythonAttemptsRead, type StudyToolName } from './agent-tools.ts';
 import { artifactMountTrace } from './artifact-trace.ts';
@@ -490,7 +490,6 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
 export function ledgerFromRunEffect(
   runEffect: CompanionToolsConfig['runEffect'],
   opts: { jitContext?: boolean; learningMemory?: boolean },
-  onUsage?: (usage: CompletionUsage | undefined) => void,
 ): EffectLedgerPort {
   return createSimpleEffectLedger(
     (req, invoke) => {
@@ -503,7 +502,6 @@ export function ledgerFromRunEffect(
         invoke,
       );
     },
-    u => onUsage?.(u),
   );
 }
 

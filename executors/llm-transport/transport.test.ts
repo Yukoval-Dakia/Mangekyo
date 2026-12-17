@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { sanitizeProtocolMarkup } from './provider-stream.ts';
 import {
   requestCompletion,
   classifyFatalProviderError,
@@ -15,6 +16,15 @@ import {
 } from './index.ts';
 
 describe('@mangekyo/executor-llm-transport', () => {
+  it('withholds partial and complete nested call markup across the entire stream', () => {
+    for (const pipe of ['|', '｜', '||', '｜｜']) {
+      const marker = pipe + 'DSML' + pipe;
+      const block = `<${marker} calls>\n<${marker} invoke name="read_context">hidden</${marker} invoke>\n</${marker} calls>`;
+      for (let i = 1; i <= block.length; i++) expect(sanitizeProtocolMarkup('A' + block.slice(0, i))).toBe('A');
+      expect(sanitizeProtocolMarkup('A' + block + 'B < 4')).toBe('AB < 4');
+    }
+  });
+
   it('enforces TTFT 90s / idle 60s defaults, 5x exponential backoff, and watchdog timeouts', async () => {
     expect(DEFAULT_TTFT_MS).toBe(90_000);
     expect(DEFAULT_IDLE_MS).toBe(60_000);

@@ -3,7 +3,7 @@ import { FactReadDeniedError } from './reads.ts';
 
 export type KernelErrorKind =
   | 'not_found' | 'denied' | 'duplicate_command' | 'revision_conflict' | 'already_exists'
-  | 'retracted' | 'purpose_write_denied' | 'proposal_not_found' | 'proposal_decided' | 'unknown_command'
+  | 'retracted' | 'purpose_write_denied' | 'protected_draft' | 'proposal_not_found' | 'proposal_decided' | 'unknown_command'
   | 'command_not_found' | 'command_already_undone' | 'command_not_undoable' | 'unknown';
 export type KernelError = Readonly<{ kind: KernelErrorKind; reason?: string; cause: unknown }>;
 export type KernelErrorHandlers<T> = Partial<Record<KernelErrorKind, (e: KernelError) => T>> &
@@ -20,7 +20,10 @@ const stringRules: readonly (readonly [RegExp, KernelErrorKind])[] = [
   [/^Command not found:/, 'command_not_found'], [/^Command already undone:/, 'command_already_undone'],
   [/^(?:Cannot undo an undo command:|Command is not undoable)/, 'command_not_undoable'],
 ];
+export class ProtectedDraftError extends Error {}
+
 export function classifyKernelError(cause: unknown): KernelError {
+  if (cause instanceof ProtectedDraftError) return { kind: 'protected_draft', cause };
   if (cause instanceof FactNotFoundError) return { kind: 'not_found', cause };
   if (cause instanceof FactReadDeniedError) return { kind: 'denied', reason: cause.reason, cause };
   if (cause instanceof Error) for (const [pattern, kind] of stringRules) if (pattern.test(cause.message)) return { kind, cause };
