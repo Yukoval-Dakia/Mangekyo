@@ -53,7 +53,10 @@ function diagramClaim(nodes: MkxNode[], hasClaim: HasClaim) {
       // A Metric shows either its value or its children before the unit.
       let heading = inherited, tail = '';
       if (tag === 'Card' || tag === 'Callout') {
-        heading = literal(attrs.title ?? attrs.label) + literal(attrs.subtitle);
+        const title = literal(attrs.title ?? attrs.label);
+        heading = (title ? literal(attrs.icon) + title : '') + literal(attrs.subtitle);
+      } else if (tag === 'PredictGate') {
+        heading = literal(attrs.reveal);
       } else if (tag === 'Fold') {
         heading = literal(attrs.summary ?? attrs.title ?? attrs.label);
       } else if (tag === 'Metric') {
@@ -63,7 +66,10 @@ function diagramClaim(nodes: MkxNode[], hasClaim: HasClaim) {
         // its fallback children. Check the unit with a count placeholder.
         const value = literal(attrs.value) || (typeof attrs.value === 'object' ? '1' : '');
         if (value) {
-          if (claims(heading + value + tail)) return true;
+          // Compact and fixed-precision metrics may display a decimal
+          // count. Its formatting must not split the surrounding prose.
+          const count = Number.isFinite(Number(value)) && value.trim() ? '1' : value;
+          if (claims(heading + count + tail)) return true;
           continue;
         }
       }
