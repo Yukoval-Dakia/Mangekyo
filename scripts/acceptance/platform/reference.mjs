@@ -1,0 +1,148 @@
+import assert from 'node:assert/strict';
+import { isFactUnavailable, deletionWatermark } from '../../../kernel/src/host-api.ts';
+import { factWriter } from '../../../kernel/test/fact-writer.ts';
+import { readConceptAttemptEvidence } from '../../../modules/activity/views/concept-evidence.ts';
+import { readAuthorizedKnowledgeGraph } from '../../../modules/content/views/knowledge-graph-overview.ts';
+import { openWorkbook } from '../../../runtime/host/classroom-workbook/workbook.ts';
+import { studioTestCommands } from '../../../runtime/host/companion/test/modules.ts';
+import { studioHost } from '../../../runtime/host/core/identity.ts';
+import { createKnowledgeGraphAccess } from '../../../runtime/host/knowledge/source-read.ts';
+import { asOf, id, scope, seed } from './profile.mjs';
+
+const purpose = ['storage', 'teaching'];
+const hot = id('shared');
+const other = id('second');
+const concept = i => id('historical', i);
+const concepts = Array.from({ length: 513 }, (_, i) => concept(i));
+const sources = [hot, other];
+const blocks = [{ id: 'a', parentId: null, body: { kind: 'text', text: 'P0' } }];
+const pair = (q, c) => id('edge', q, c);
+const order = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+
+async function graphFixture(db) {
+  const write = factWriter(db, { ...scope, purpose: 'storage' });
+  const rows = [];
+  const add = (id, factType, data) => rows.push({ kind: 'create', id, factType, data, purpose });
+  for (const c of concepts) add(c, 'content.asset', { kind: 'concept', title: c, blocks });
+  for (const q of sources) {
+    add(q, 'content.asset', { kind: 'question', title: 'P0', blocks, promptBlockId: 'a' });
+    for (const c of concepts) {
+      const sourceUses = [q, c].map(id => ({ id, rev: 1, accessEpoch: '0' }));
+      add(pair(q, c), 'content.knowledgeEdge', {
+        kind: 'targets_concept', scope: seed, sourceUses,
+        from: { kind: 'question', sourceUse: sourceUses[0] }, to: { kind: 'concept', sourceUse: sourceUses[1] },
+      });
+    }
+  }
+  await write(rows, 1);
+  return (expectedRev, purpose) => write([{ kind: 'set_purpose', id: hot, expectedRev, purpose }], expectedRev + 1);
+}
+
+// Independent, exhaustive join over the two sources and every concept in this closed world.
+// No cursor, retrieval score or production candidate window determines the expected set.
+async function compareGraph(host, allowed, held = new Set()) {
+  return host.snapshot(async tx => {
+    const read = host.read(tx, 'teaching');
+    const access = createKnowledgeGraphAccess(tx, read, 'teaching', undefined, undefined, held);
+    const graph = await readAuthorizedKnowledgeGraph(tx, access);
+    const expected = [];
+    for (const q of allowed) {
+      for (const c of concepts) {
+        if (held.has(c) || held.has(q)) continue;
+        expected.push([q, 1, c, pair(q, c), 1]);
+      }
+    }
+    const actual = graph.questionConceptLinks.map(link =>
+      [link.questionId, link.questionRev, link.conceptId, link.edgeRef.id, link.edgeRef.rev]);
+    const byEdge = (a, b) => order(a[3], b[3]);
+    assert.deepEqual(actual.sort(byEdge), expected.sort(byEdge));
+    assert.deepEqual(graph.nodes.map(n => n.id).sort(), concepts.filter(c => !held.has(c)).sort());
+    return actual.length;
+  });
+}
+
+async function checkHistory(db, modules, host) {
+  const workbook = openWorkbook(db, modules[0]);
+  const { send } = studioTestCommands(db, modules, seed + '-history', 'storage');
+  const paper = id('original');
+  const distractor = id('later');
+  const attempt = id('old');
+  const itemId = 'q1';
+  const target = concept(512);
+  const save = (key, conceptIds) => send('activity.saveWorkbookPaper', key, {
+    id: key, data: {
+      title: 'P0', materialId: null, savedAt: '2026-12-15T00:00:00.000Z',
+      questions: [{ id: itemId, kind: 'exact', prompt: '1+1', answers: ['2'], selfCheck: false, conceptIds }],
+    },
+  });
+  const submit = (paperId, key) => send('activity.submitWorkbookAttempt', key, {
+    id: key, data: { paperId, requestId: key, submittedAt: asOf, answers: { [itemId]: '1' } },
+  });
+  await save(paper, [target]);
+  const display = { paper: { id: paper, rev: 1 }, kind: 'question', items: [itemId] };
+  const { permit } = await workbook.recordPresentation(paper, { ...display, phase: 'permit' });
+  await workbook.recordPresentation(paper, { ...display, phase: 'displayed', permit });
+  await submit(paper, attempt);
+  const correction = await workbook.correct(paper, attempt, {
+    itemId, attemptRev: 1, answer: '2', note: 'P0',
+  }, await host.snapshot(deletionWatermark));
+  await save(distractor, []);
+  for (let i = 0; i < 256; i++) await submit(distractor, id('later', i));
+  return host.snapshot(async tx => {
+    const { rows: [{ n }] } = await tx.query('SELECT count(*)::int n FROM facts WHERE learner_id=$1', [scope.learner]);
+    const evidence = (purpose, limit) => readConceptAttemptEvidence(
+      tx, host.read(tx, purpose), [], isFactUnavailable, { purpose, limit },
+    );
+    const all = await evidence('storage', n);
+    const limited = await evidence('storage', 256);
+    const denied = await evidence('teaching', n);
+    const actual = all.attempts.map(row => [
+      row.submission.id, row.submission.rev, row.questionId, row.questionRev, row.itemId, row.conceptId,
+      row.evidenceKind ?? 'attempt', row.outcome, row.exposure, row.occurredAt,
+      row.basisRefs.map(ref => [ref.id, ref.rev]),
+    ]);
+    assert.deepEqual(actual, [
+      [attempt, 1, paper, 1, itemId, target, 'attempt', 'incorrect', 'independent', asOf, [[paper, 1], [target, 1]]],
+      [correction.id, 1, paper, 1, itemId, target, 'correction', 'correct', 'exposed', asOf,
+        [[paper, 1], [attempt, 1], [target, 1]]],
+    ]);
+    assert(!all.windowTruncated && limited.windowTruncated);
+    assert.equal(denied.attempts.length, 0);
+    return { eligible: actual.length, limited: limited.attempts.length, deniedVisible: denied.attempts.length };
+  });
+}
+
+async function recovery(db, modules, host) {
+  const tick = async tx => (await tx.query('SELECT clock FROM learners WHERE id=$1', [scope.learner])).rows[0].clock;
+  const before = await host.snapshot(tick);
+  const abort = new Error('interrupted');
+  await assert.rejects(db.tx(scope, tx => tx.withLearnerWrite(() => { throw abort; })), e => e === abort);
+  assert.equal(await host.snapshot(tick), before);
+  const commit = () => studioTestCommands(db, modules, seed + '-background', 'storage').send(
+    'plan.saveRule', 'once', { id: id('rule'), expectedRev: null,
+      data: { kind: 'exam', date: '2026-12-18', scope: ['P0'], weights: [] } },
+  );
+  await host.snapshot(async tx => {
+    assert.equal(await tick(tx), before);
+    await commit();
+    assert.equal(await tick(tx), before);
+  });
+  const after = await host.snapshot(tick);
+  assert.equal(BigInt(after), BigInt(before) + 1n);
+  await commit();
+  assert.equal(await host.snapshot(tick), after);
+  return { rollback: true, snapshotIsolated: true, committedTicks: 1 };
+}
+
+export async function reference(db, modules) {
+  const host = studioHost(db);
+  const grant = await graphFixture(db);
+  const shared = await compareGraph(host, sources);
+  const held = await compareGraph(host, sources, new Set([hot]));
+  await grant(1, ['storage']);
+  const revoked = await compareGraph(host, [other]);
+  await grant(2, purpose);
+  const regranted = await compareGraph(host, [other]);
+  const history = await checkHistory(db, modules, host);
+  return { shared, held, revoked, regranted, history, recovery: await recovery(db, modules, host) };
+}

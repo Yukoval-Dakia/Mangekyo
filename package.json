@@ -12,6 +12,7 @@
     "test:pg": "node scripts/check-test-budget.mjs && vitest run --config vitest.pg.config.ts",
     "eval:teaching": "node scripts/eval/run.mjs",
     "eval:teaching:replay": "node scripts/eval/run.mjs --mode=replay",
+    "bench:platform": "pnpm --filter @mangekyo/runtime-host exec tsx ../../scripts/acceptance/platform/run.mjs",
     "verify:teaching": "node scripts/acceptance/studio/teaching-acceptance.mjs",
     "verify:acceptance": "vitest run --config vitest.acceptance.config.ts",
     "test:boundary": "node kernel/test/package-boundary/check.mjs",
