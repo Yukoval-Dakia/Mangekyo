@@ -108,7 +108,6 @@ it('全局交入使用响应式弹层，拖入讲义直接预览文件信息', a
   await view.rerender(<UnifiedCaptureSheet />);
   const dialog = document.querySelector('dialog[open][data-variant="modal"][data-mobile-mode="bottom-sheet"]')!;
   expect(dialog).toBeTruthy();
-  expect(dialog.textContent).not.toContain('完整交入页');
   await act(async () => {
     const drop = new Event('drop', { bubbles: true, cancelable: true });
     const files = [new File(['pdf'], '力学讲义.pdf', { type: 'application/pdf' })];

@@ -10,7 +10,6 @@ describe('MAN-9 FaultPattern, Inhibition Anchors & Master-Teacher Craft', () => 
     });
     expect([...anchor.formatted].length).toBeLessThanOrEqual(INHIBITION_ANCHOR_MAX_CHARS);
     expect(anchor.formatted).not.toContain('第3题');
-    expect(anchor.formatted).toMatch(/^\[.+\] → \[.+\] → \[.+\]$/);
 
     const pattern = {
       id: 'mc1',

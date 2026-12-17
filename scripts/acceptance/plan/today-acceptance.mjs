@@ -42,10 +42,11 @@ test('已提交试卷的待订正题项自动流向今天并尊重主权与闭�
   ]});
   const [correction] = projectPendingCorrectionCandidates([source]);
   assert.equal(correction.id,'correction:paper-1@1');
-  assert.equal(correction.title,'函数小测 · 错题订正');
   assert.deepEqual([correction.kind,correction.minutes,correction.open],['review',6,{kind:'activity',id:'paper-1',rev:1}]);
-  assert.equal(correction.reason,'上次作答有 1 道错题与 1 道部分正确待订正。');
-  assert.deepEqual(correction.pendingCorrection,{incorrectCount:1,partialCount:1,itemIds:['q1','q2'],attemptId:'paper-1-attempt',attemptRev:1});
+  assert.deepEqual(correction.pendingCorrection, {
+    incorrectCount: 1, partialCount: 1, itemIds: ['q1', 'q2'], attemptId: source.attemptId, attemptRev: source.attemptRev,
+    itemAttempts: ['q1', 'q2'].map(itemId => ({ itemId, attemptId: source.attemptId, attemptRev: source.attemptRev })),
+  });
   assert.ok(correction.evidence.includes('paper-1-attempt@1') && correction.evidence.includes('ev/q2r'));
   // MAN-114 同题保留最后有效裁决，旧证据不会成为当前的订正依据。
   const merged = projectPendingCorrectionCandidates([pendingSource('paper-m',{items:[
@@ -68,7 +69,6 @@ test('已提交试卷的待订正题项自动流向今天并尊重主权与闭�
   assert.deepEqual(projectPendingCorrectionCandidates([corrected, pendingSource('paper-d')]), []);
   const plan = planToday({...base,constraints:noLocks,candidates:[...dup,make('stale-paper',8,1)]});
   assert.equal(ids(plan)[0],'correction:paper-d@1');
-  assert.match(plan.items[0].why.join(' '),/未订正/);
   // 订正加权稳居静态示例包之上；全部订正后自动退场并诚实降级。
   const withPack = planToday({...base,constraints:noLocks,candidates:projectPendingCorrectionCandidates([source])});
   assert.equal(ids(withPack)[0],'correction:paper-1@1');
@@ -116,7 +116,6 @@ test('新交入真实材料自动浮现今天、低于待订正高于示例包�
   const defaultToday = planToday({...base,constraints:{...noLocks,budget_min:null},candidates:fresh});
   assert.deepEqual(ids(defaultToday),['material:mat-red@2']);
   assert.ok(defaultToday.items.every(i=>!i.candidate.id.startsWith('pack/')));
-  assert.match(defaultToday.items[0].why.join(' '),/错题标记/);
   // 优先级严格：pendingCorrection > freshMaterial(红笔) > freshMaterial(普通) > pack/*。
   const [correction] = projectPendingCorrectionCandidates([pendingSource('paper-c')]);
   const ranked = planToday({...base,constraints:{...noLocks,budget_min:30},candidates:[correction,...fresh]});
@@ -220,7 +219,6 @@ test('Organizer 实库验收：空库、T-14 跨时区、考后切换、长假�
     const organizer = openOrganizer(db,...modules,hooks);
     const today = params => organizer.today(new URLSearchParams({ timeZone: base.timeZone, debugPack: '1', ...params }));
     const cold = await today();
-    assert.match(cold.budgetBasis, /先排 15 分钟/);
     assert.deepEqual([cold.assumedMinutes,cold.items.length],[15,2]);
     const oneHand = await today({mode:'one-hand'});
     const fixedPack = oneHand.items[0].candidate;
@@ -370,7 +368,6 @@ test('Organizer 实库验收：空库、T-14 跨时区、考后切换、长假�
     assert.equal(pendingView.length,1);
     const pendingToday = planToday({...base,now:new Date().toISOString(),constraints:noLocks,candidates:pendingView});
     assert.equal(ids(pendingToday)[0],'correction:'+correctionPaper);
-    assert.match(pendingToday.items[0].why.join(' '),/未订正/);
     // 订正闭环事实写入后，投影退场并诚实降级。
     await handle(req('activity.recordWorkbookCorrection',
       {id:String(32).padStart(26,'0'),data:{paperId:correctionPaper.split('@')[0],

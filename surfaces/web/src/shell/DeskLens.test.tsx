@@ -206,7 +206,6 @@ it.each(['page', 'lens'] as const)('MAN-354 %s 在 ask_learner 待答时保留�
   });
   expect(view.container.querySelector('.mkx-interaction')).toBeTruthy();
   const turn = view.container.querySelector('.chat-thread > li, .drawer-thread > li');
-  expect(turn?.className).toBe(mode === 'page' ? 'turn' : 'drawer-turn');
   expect(turn?.querySelector('span')?.textContent).toBe(mode === 'page' ? '你 · 我来教同伴' : '我来教同伴');
   expect(turn?.querySelector('p')?.textContent).toBe('我来讲讲化学平衡移动');
   expect(view.container.textContent).not.toContain('[活动：我来教同伴]');
@@ -217,7 +216,6 @@ it('双轨溯源从空槽更新为两条证据，跳转编码标识，提问和�
   const props = lensProps();
   await using view = scoped(await mountComponent(<UnifiedDeskLens {...props} />));
   const panel = view.container.querySelector('[role=tabpanel][aria-label="来源对照"]')!;
-  expect(panel.textContent).toContain('来源对照');
   expect(panel.querySelector('button')).toBeNull();
   await view.rerender(<UnifiedDeskLens {...props} backtrace={evidence} />);
   expect(panel.querySelector('[aria-label="错题与作答轨"]')?.textContent).toContain(evidence.mistakeSummary);

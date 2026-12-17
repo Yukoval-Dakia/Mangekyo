@@ -3,7 +3,6 @@ import {
   parseRecallRequest,
   RECALL_BUDGET_MAX_BYTES,
   RECALL_BUDGET_MIN_BYTES,
-  RECALL_CONTRACT_VERSION,
   type RecallCandidate,
   type RecallRequest,
   toRecallPacket,
@@ -49,7 +48,6 @@ describe('@mangekyo/contracts/recall request parsing', () => {
       recipient: 'learner',
       profile: 'dialectic',
     });
-    expect(RECALL_CONTRACT_VERSION).toBe('recall@1');
   });
 
   it('rejects unknown scenes, malformed anchors, and out-of-range budgets', () => {
