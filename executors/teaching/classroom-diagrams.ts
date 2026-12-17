@@ -1,4 +1,7 @@
-import { mapDollarMath, mkxSummary, parseMkx, rewriteMkxFences, stripInline, type MkxAttribute, type MkxNode } from '@mangekyo/presentation-runtime/mkx';
+import {
+  formatMkxMetric, mapDollarMath, mkxSummary, parseMkx, projectMkxFormula, rewriteMkxFences, stripInline,
+  type MkxAttribute, type MkxNode,
+} from '@mangekyo/presentation-runtime/mkx';
 import { compileAssessmentMathExpr } from '@mangekyo/presentation-runtime/math-expr';
 import { formulaProjection } from './classroom-markup.ts';
 
@@ -33,6 +36,14 @@ function displayed(value: MkxAttribute | undefined): string {
   if (!value.includes('{')) return value;
   const interpolate = (part: string) => part.replace(/\{([^{}]+)\}/gu, (_, expr) => numberSlot(expr));
   return value.includes('$') ? mapDollarMath(value, interpolate, span => span).join('') : interpolate(value);
+}
+
+function metricValue(attrs: Record<string, MkxAttribute>) {
+  const value = displayed(attrs.value);
+  if (!(attrs.compact || attrs.precision) || value.includes('$')) return value;
+  const precision = typeof attrs.precision === 'object' ? attrs.precision.expr : String(attrs.precision ?? '');
+  const number = typeof attrs.value === 'object' ? constant(attrs.value.expr) ?? 1 : value.trim() ? Number(value) : NaN;
+  return formatMkxMetric(number, constant(precision) ?? 2);
 }
 
 // Check the same summaries used for headings, simple mode and speech.
@@ -107,10 +118,10 @@ function diagramClaim(nodes: MkxNode[], hasClaim: HasClaim) {
       } else if (tag === 'Tab' || tag === 'Step') {
         parts = [displayed(attrs.label ?? attrs.title) || (tag === 'Tab' ? displayed(attrs.value) : '')];
       } else if (tag === 'Slider' || tag === 'Toggle' || tag === 'Preset' || tag === 'Drag') {
-        parts = [displayed(attrs.label) || displayed(attrs.title) || displayed(attrs.bind)];
+        parts = [displayed(attrs.label).trim() || displayed(attrs.title).trim() || displayed(attrs.bind)];
         if (claims(displayed(attrs.unit))) return true;
       } else if (tag === 'Formula') {
-        if (typeof attrs.expr === 'string') parts = [formulaProjection(attrs.expr)];
+        if (typeof attrs.expr === 'string') parts = [formulaProjection(projectMkxFormula(attrs.expr, {}, numberSlot))];
       } else if (tag === 'Sim') {
         if (claims(displayed(attrs.title ?? attrs.label))) return true;
         continue;
@@ -129,8 +140,8 @@ function diagramClaim(nodes: MkxNode[], hasClaim: HasClaim) {
         tail = unit + delta + tail;
         // A numeric binding always renders a value (or a dash), never
         // its fallback children. Check the unit with a count placeholder.
-        const value = displayed(attrs.value);
-        if (value || attrs.compact || attrs.precision) {
+        const value = metricValue(attrs);
+        if (value) {
           if (claims(value)) return true;
           // Compact and fixed-precision metrics may display a decimal
           // count. Its formatting must not split the surrounding prose.

@@ -79,10 +79,19 @@ function maskPracticeLinks(prose: string, streaming: boolean) {
 // Keep quantities and times in prose, including mixed Chinese and digits
 // inside TeX commands. Equation operands do not count as prose quantities.
 export function formulaProjection(body: string) {
-  const plain = body.replace(/\\(?:text|mathrm|mathbf|mathsf|mathit|,|;|!| )|[{}\s]/gu, '');
-  const prose = /^[\p{Script=Han}。！？，、；0-9０-９:：]+$/u.test(plain.replace(/[.．][0０]+/gu, ''));
-  const hidden = prose ? /[.．][0０]+|[^0-9０-９:：\p{Script=Han}]+/gu : /[^\p{Script=Han}]+/gu;
-  return body.replace(hidden, part => '\u2060'.repeat(part.length));
+  const blank = (part: string) => ' '.repeat(part.length);
+  const visible = body.replace(/\\[a-zA-Z]+|\\[,;! ]|[{}]/gu, blank);
+  const atom = /^(?:[a-zA-Z]+\s*=\s*)?[0-9０-９]+(?:[:：][0-9０-９]{2}|[.．][0０]+)?$/u.test(visible.trim());
+  const hidden = (part: string) => '\u2060'.repeat(part.length);
+  // Inspect each quantity in context so an operator elsewhere in the
+  // formula cannot hide a time or count embedded in a text command.
+  return visible.replace(/[0-9０-９]+(?:[:：][0-9０-９]{2}|[.．][0０]+)?|[^0-9０-９\p{Script=Han}]+/gu, (part, at) => {
+    if (!/^[0-9０-９]/u.test(part)) return hidden(part);
+    const following = visible.slice(at + part.length).trimStart();
+    const preceding = visible.slice(0, at).trimEnd();
+    if (!atom && !/^[\p{Script=Han}]/u.test(following) && !/\p{Script=Han}$/u.test(preceding)) return hidden(part);
+    return part.replace(/[.．][0０]+/u, hidden);
+  });
 }
 
 // Keep equation punctuation out of both sentence and clause boundaries.
@@ -206,6 +215,22 @@ export function indentedLine(code: string) {
 // code, and their source positions must still line up with the reply.
 export function codeProjection(message: string) {
   return message.replace(/(?<!\\)(?:\\\\)*\\`/gu, run => ' '.repeat(run.length));
+}
+
+// Indentation may be a paragraph continuation. An unmatched delimiter is
+// also ambiguous until the last frame. Protect recognizable source lines
+// and leave natural-language lines in the surrounding sentence.
+export function maskExampleLines(code: string, maskPracticeCode: (span: string, closed: boolean) => string) {
+  const program = /^(?:[a-zA-Z_$][\w.$]*\s*[=(]|(?:const|let|var|return|yield|throw|print|echo)\b|\/\/|\/\*|#\s|["'])/u;
+  return code.replace(/[^\r\n]+/gu, line => {
+    const span = /^(\s*)(`+)([^`]+)\2(?!`)/u.exec(line);
+    if (span) {
+      const code = span[0].slice(span[1]!.length);
+      return span[1] + maskPracticeCode(code, true) + line.slice(span[0].length);
+    }
+    const body = line.trimStart().replace(/^`+/u, '').trimStart();
+    return program.test(body) ? '\0'.repeat(line.length) : line.replace(/`/gu, ' ');
+  });
 }
 
 // Collapse internal emphasis with the words it decorated. An unmatched

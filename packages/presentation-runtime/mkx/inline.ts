@@ -32,6 +32,13 @@ export function outsideCode(source: string, transform: (part: string, last: bool
   return result + transform(source.slice(start), true);
 }
 
+// Keep the visible rounding and negative-zero rules identical for
+// rendering and consumers of the diagram's displayed text.
+export function formatMkxMetric(number: number, precision: number) {
+  const digits = Math.max(0, Math.min(10, precision));
+  return Number.isFinite(number) ? number.toFixed(digits).replace(/^-0(?=\.0+$|$)/, '0') : '—';
+}
+
 // Both the renderer and the static receipt must consume the entire symbol
 // annotation. Only the renderer can resolve live values or attach symbol keys.
 export function projectMkxFormula(

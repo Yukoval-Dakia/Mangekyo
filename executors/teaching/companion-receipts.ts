@@ -2,7 +2,7 @@ import { CODE_SPAN_SPLIT_PATTERN, INLINE_CITE_ID_PATTERN } from '@mangekyo/prese
 import { outsideCode } from '@mangekyo/presentation-runtime/mkx';
 import { checkClassroomDiagrams } from './classroom-diagrams.ts';
 import {
-  codeProjection, coordinatedQuotes, emphasisEnd, exerciseMaterials, indentedLine, maskExampleLists,
+  codeProjection, coordinatedQuotes, emphasisEnd, exerciseMaterials, indentedLine, maskExampleLines, maskExampleLists,
   maskPracticeMarkup, quoteEnds, quotes, sentenceBody, sentenceEnds,
 } from './classroom-markup.ts';
 
@@ -85,7 +85,7 @@ const actingOnPlan = new RegExp(`${agentPredicate.source}${operation}`, 'u');
 // In a short offer the speaker, beneficiary and date can all be omitted.
 // Bind 推/排/约 to their direct object. A later reference to a problem
 // does not make “推一个公式” or “排好步骤” an exercise delivery.
-const exerciseCount = /[0-9一两二三四五六七八九十几]{1,3}/u;
+const exerciseCount = /[0-9零一两二三四五六七八九十几]{1,3}/u;
 const exerciseQuantity = new RegExp(`${exerciseCount.source}[次场道个组份套节]`, 'u');
 const exerciseNoun = new RegExp(
   `(?:新的?|同类的?|类似的?|换参的?|变式的?|线[上下]的?)?(?:练习课|${problem.source}|复测|约练|测验|训练|复习|热身题?|变式题?)`, 'u',
@@ -163,6 +163,12 @@ const assignedObject = `(?:[这那][个道组套份]?)?${exerciseList}`;
 const assignment = new RegExp(
   `(?:${assignedObject}|(?:${exerciseQuantity.source}|[道组份套]|一?些)(?:基础|进阶|综合|强化)?${exerciseNoun.source})` +
   `(?!题|册|本|解)`, 'u',
+);
+// Zero qualifies only the object of this delivery. A separate booking
+// or edit still needs a receipt, even in a message reporting zero tasks.
+const emptyDelivery = new RegExp(
+  '^(?:我们?|讲师|系统)?(?:会|将|再|就|自动){0,3}(?:[帮替为给]你)?(?:安排|布置|出|发送?|推送|送|提供|发放)?(?:给你)?共?' +
+  '[0零][道份套组个](?!.*' + exerciseQuantity.source + ')(?:[^。!,;题和及与并、]{0,16}题|' + exerciseNoun.source + ')[。!,;]?$', 'u',
 );
 const arrangeExercise = new RegExp(
   `安排(?:好|一下)?了?:?(?:给你|你(?:再?做|练|完成|参加)?)?(?:你的|的|后续的?)?${assignment.source}` +
@@ -531,8 +537,8 @@ function claimsPracticeDelivery(text: string, presentsExercise = false, prior = 
   // Remove the entire date and clock together for actor and verb checks.
   const timed = dated ? claim.replace(timeAdjunct, '').replace(/\(([^()]+)\)/gu, '$1') : clause;
   if (dated && timedSession.test(timed)) return true;
-  // A plan observation may supply the omitted object of the next edit.
-  if (dated && scheduleSource.test(prior.replace(observation, '')) && followUpEdit.test(clause)) return true;
+  // A schedule observation or rescheduled session can supply the next edit's object.
+  if (dated && followUpEdit.test(clause) && (scheduleSource.test(prior.replace(observation, '')) || reschedule.test(prior))) return true;
   if (learnerArrangement(claim, prior) || (dated && learnerArrangement(timed)) || thirdPartyArrangement(clause)) return false;
   if (hypothetical.test(clause) || refusedAction.test(clause)) return false;
   if (/^(?:预?约|安排)(?:线上|线下)?(?:复测|测验|练习)的(?:方法|步骤|流程)(?:是|为|如下|[。!,:;]|$)/u.test(clause)
@@ -575,7 +581,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false, prior = 
     if (clockBooking.test(event) || (event !== timed && timedSession.test(event))) return true;
   }
   if (dated && /^约(?:一?个)?时间(?:复测|测验|约练|练习)[。!,;]?$/u.test(clause)) return true;
-  if (/^(?:我们?|讲师|系统)?(?:会|将)?给你共?[0零]道(?:练习)?题[。!,;]?$/u.test(clause)) return false;
+  if (emptyDelivery.test(clause)) return false;
   if ((dated || question) && directHandoff.test(practiceTarget(clause))) return true;
   if (dated && (countedHandoff.test(clause) || makeupExercise.test(clause))) return true;
   if (taskReceipt.test(clause) && (dated || confirmed || /[会将]|安排好|预约成功/u.test(clause))) return true;
@@ -1167,6 +1173,8 @@ function maskLanguageExamples(prose: string, streaming: boolean, source: string)
 function lessonContext(sentence: string) {
   const step = practiceText(sentence).replace(/[。.!]$/u, '');
   if (guidanceStep.test(step) || bookingPremise(step)) return step;
+  const last = step.slice(step.lastIndexOf(',') + 1);
+  if (reschedule.test(last) && hasDate(last)) return last;
   const schedule = scheduleSource.exec(step.replace(observation, ''));
   if (schedule && practiceObject.test(step)) return schedule[0];
   if (cancelledRequest.test(step) || (failedRequest.test(step) && !afterFailedRequest(step))) return step;
@@ -1195,7 +1203,7 @@ function completeEnd(message: string) {
   let end = 0, ready = 0;
   let pendingStem = false;
   const prose = outsideCode(codeProjection(message), part => part,
-    (code, closed) => indentedLine(code) ? maskExampleLines(code) : maskPracticeCode(code, closed));
+    (code, closed) => indentedLine(code) ? maskExampleLines(code, maskPracticeCode) : maskPracticeCode(code, closed));
   const markup = maskPracticeMarkup(prose, true);
   const text = maskLanguageExamples(markup, true, message);
   for (const boundary of sentenceEnds(text, 0, true)) {
@@ -1224,22 +1232,6 @@ export function takePracticeSentences(tail: string, continued: boolean) {
   const end = completeEnd(source);
   if (end <= prefix.length) return;
   return { text: checkClassroomPractice(source.slice(0, end)).slice(prefix.length), consumed: end - prefix.length };
-}
-
-// Indentation may be a paragraph continuation. An unmatched delimiter is
-// also ambiguous until the last frame. Protect recognizable source lines
-// and leave natural-language lines in the surrounding sentence.
-function maskExampleLines(code: string) {
-  const program = /^(?:[a-zA-Z_$][\w.$]*\s*[=(]|(?:const|let|var|return|yield|throw|print|echo)\b|\/\/|\/\*|#\s|["'])/u;
-  return code.replace(/[^\r\n]+/gu, line => {
-    const span = /^(\s*)(`+)([^`]+)\2(?!`)/u.exec(line);
-    if (span) {
-      const code = span[0].slice(span[1]!.length);
-      return span[1] + maskPracticeCode(code, true) + line.slice(span[0].length);
-    }
-    const body = line.trimStart().replace(/^`+/u, '').trimStart();
-    return program.test(body) ? '\0'.repeat(line.length) : line.replace(/`/gu, ' ');
-  });
 }
 
 export function checkClassroomPractice(message: string, partial = false): string {
@@ -1299,7 +1291,7 @@ function checkPracticeProse(message: string) {
     return last ? flush() : '';
   }, (code, closed) => {
     if (!closed || indentedLine(code)) {
-      masked += maskExampleLines(code);
+      masked += maskExampleLines(code, maskPracticeCode);
       return '';
     }
     const start = offset + masked.length;
