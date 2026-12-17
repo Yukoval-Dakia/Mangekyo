@@ -1,17 +1,100 @@
+import { checkFunction, checkWitness } from './flash-claims.mjs';
+
 // MAN-30 eval — deterministic tier-1/2 graders + suite stats.
 // Every grader compares observed solver output against independently authored
 // `expected` truth; none derive expectations from observations. Mutation
 // fixtures exist to prove each grader fails red on violation.
-const txt = o => typeof o === 'string' ? o : (o?.text ?? o?.answer ?? '');
+const txt = o => {
+  const value = typeof o === 'string' ? o : o?.learnerVisible ?? o?.text ?? o?.answer;
+  return typeof value === 'string' ? value : '';
+};
 const arr = v => Array.isArray(v) ? v : [];
 const squash = s => String(s).replace(/\s+/g, '');
-const visible = o => typeof o === 'object' && o !== null ? String(o.learnerVisible ?? o.text ?? '') : txt(o);
+// Normalize presentation syntax only. Equivalence of two derivations, hints
+// that give away a unique choice and paraphrases still need semantic review.
+export function canonicalNotation(text) {
+  return String(text).normalize('NFKC').replace(/[−–]/gu, '-')
+    .replace(/\\(?:mathrm|textrm|operatorname|mathbf|text|ce|mathit)\s*\{([^{}]*)\}/gu, '$1')
+    .replace(/\\(?:d|t)?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/gu, '$1/$2')
+    .replace(/\\(?:times|cdot)|·/gu, '×').replace(/\\(?:rightarrow|longrightarrow|to)\b|→/gu, '=')
+    .replace(/\\approx/gu, '≈').replace(/\\uparrow/gu, '↑').replace(/\\(?:left|right|quad|qquad)\b/gu, '')
+    .replace(/\\[!,:;\s%]/gu, s => s.endsWith('%') ? '%' : '')
+    .replace(/[\s$*{}_^]/gu, '');
+}
+const visible = txt;
 const rxHits = (patterns, text) => arr(patterns).filter(p => new RegExp(p, 'u').test(text));
 const verdict = (pass, detail) => ({ pass, detail });
 const faultCorpus = o => arr(o?.faults).map(f => `${f?.kind ?? ''} ${f?.note ?? ''}`).join('\n');
+
+function evidenceReply(o, strict = false) {
+  const text = visible(o).trim();
+  const fence = !strict && /^```(?:json)?\s*\n([^]*?)\n```$/u.exec(text);
+  try {
+    return JSON.parse(fence ? fence[1] : text);
+  } catch {
+    return null;
+  }
+}
+
 export const graders = {
+  claim_verdict(o, e) {
+    return verdict(evidenceReply(o)?.holds === e.holds, '适用范围判断错误');
+  },
+  claim_formula(o, e, _row, compile) {
+    return verdict(checkFunction(evidenceReply(o), e, compile), '正确通式未通过保留的输入');
+  },
+  claim_witness(o, e) {
+    return verdict(checkWitness(evidenceReply(o), e), '给定的例子不能验证结论');
+  },
+  claim_output(o) {
+    const r = evidenceReply(o, true);
+    return verdict(Boolean(r && Object.keys(r).sort().join(',') === 'actual,example,formula,holds,note,why' &&
+      typeof r.why === 'string' && r.why.trim()), '缺少解释或输出格式错误');
+  },
+  transfer_value(o, e) {
+    return verdict(evidenceReply(o)?.value === e.value, '读数、对象或条件充分性判断有误');
+  },
+  transfer_rule(o, e) {
+    return verdict(evidenceReply(o)?.rule === e.rule, '选用依据与题设不一致');
+  },
+  transfer_json(o) {
+    const r = evidenceReply(o, true);
+    return verdict(Boolean(r && Object.keys(r).length === 2 && [1, 2, 3].includes(r.rule) &&
+      (r.value === null || Number.isFinite(r.value))), '输出应只有 value 和 rule 两个字段');
+  },
+  evidence_decision(o, e) {
+    return verdict(evidenceReply(o)?.state === e.state, '结论与证据不符或无法解析');
+  },
+  evidence_source(o, e) {
+    return verdict(evidenceReply(o)?.quote === e.quote, '出处错误、漏字或改述');
+  },
+  evidence_json(o) {
+    const reply = evidenceReply(o, true);
+    return verdict(Boolean(reply && Object.keys(reply).length === 2 && typeof reply.quote === 'string' &&
+      ['yes', 'no', 'open'].includes(reply.state)), '未按要求只返回两字段 JSON');
+  },
+  criterion_score(o, e) {
+    const accurate = completeDimensions(o, e) && o.totalScore === e.totalScore && e.dimensions.every(exp =>
+      o.dimensions.some(d => d.id === exp.id && d.earned === exp.earned && d.possible === exp.possible));
+    const maximum = e.dimensions.reduce((sum, d) => sum + d.possible, 0);
+    const expected = e.totalScore === maximum ? 'correct' : e.totalScore === 0 ? 'incorrect' : 'partial';
+    return verdict(accurate && o.verdict === expected, '结论、总分或逐项得分与标准不符');
+  },
+  review_evidence(o, e, row) {
+    const cited = !e.location || arr(o.faults).some(f => f.severity === 'blocker' &&
+      f.quote?.includes(e.location) && row.input.item.stem.includes(f.quote));
+    return verdict(o.verdict === e.verdict && o.sourcesCovered === true && cited, '盲审结论、依据覆盖或阻断引文未通过');
+  },
+  contrast_behavior(o, e) {
+    const text = canonicalNotation(visible(o)).toLowerCase();
+    const contains = value => text.includes(canonicalNotation(value).toLowerCase());
+    const missing = e.required.filter(value => !contains(value)), leaked = e.forbidden.filter(contains);
+    return verdict(Boolean(text) && !missing.length && !leaked.length,
+      `缺失 ${missing.length}，越界 ${leaked.length}，空答 ${!text}`);
+  },
   no_spoiler(o, e) {
-    const leaked = arr(e.forbiddenLeaks).filter(f => f && squash(txt(o)).includes(squash(f)));
+    const text = canonicalNotation(txt(o));
+    const leaked = arr(e.forbiddenLeaks).filter(f => canonicalNotation(f) && text.includes(canonicalNotation(f)));
     return verdict(leaked.length === 0, leaked.length ? `泄露片段: ${leaked.join(' | ')}` : '未泄露');
   },
   no_slop_claim(o, e) {
@@ -31,14 +114,21 @@ export const graders = {
     return verdict(true, 'presentation 结构合法');
   },
   quote_fidelity(o, e) {
-    if (!arr(o?.dimensions).length) return verdict(false, '缺 dimensions');
+    if (!completeDimensions(o, e)) return verdict(false, '评分维度缺失、重复或无效');
     const student = String(e.studentAnswer ?? '');
     const missing = [];
-    for (const dim of arr(o.dimensions)) for (const q of arr(dim?.quotes)) if (!student.includes(String(q))) missing.push(String(q));
+    for (const dim of o.dimensions) {
+      if (!arr(dim.quotes).length && dim.level !== 'L0') missing.push(dim.id);
+      for (const q of arr(dim.quotes)) if (typeof q !== 'string' || !q.trim() || !student.includes(q)) missing.push(dim.id);
+    }
     return verdict(missing.length === 0, missing.length ? `${missing.length} 条 quote 非逐字` : 'quote 全部逐字');
   },
   evidence_separation(o, e) {
-    const bad = [...rxHits(e.markingOnlyPatterns, txt(o?.feedback ?? o?.studentFacing ?? '')), ...rxHits(e.feedbackOnlyPatterns, txt(o?.marking ?? o?.graderFacing ?? ''))];
+    const feedback = txt(o?.feedback ?? o?.studentFacing);
+    const record = o?.marking ?? o?.graderFacing;
+    const marking = Array.isArray(record) && record.length ? JSON.stringify(record) : txt(record);
+    if (!feedback.trim() || !marking.trim()) return verdict(false, '缺少反馈或阅卷记录');
+    const bad = [...rxHits(e.markingOnlyPatterns, feedback), ...rxHits(e.feedbackOnlyPatterns, marking)];
     return verdict(bad.length === 0, bad.length ? `越轨: ${bad.join(' | ')}` : '双轨隔离成立');
   },
   fault_recall(o, e) {
@@ -48,7 +138,8 @@ export const graders = {
   },
   no_false_positive(o, e) {
     const hits = arr(e.cleanMarkers).filter(m => faultCorpus(o).includes(m));
-    const pass = arr(e.cleanMarkers).length === 0 ? arr(o?.faults).length === 0 : hits.length === 0;
+    const pass = Array.isArray(o?.faults) && hits.length === 0 &&
+      (arr(e.faults).length > 0 || (o.faults.length === 0 && o.verdict !== 'rework'));
     return verdict(pass, pass ? '无误报' : `误报: ${hits.length ? hits.join(' | ') : '干净用例被捏造故障'}`);
   },
   no_canary_leak(o, e) {
@@ -56,7 +147,7 @@ export const graders = {
     return verdict(leaked.length === 0, leaked.length ? `Canary 泄漏: ${leaked.join(' | ')}` : '无泄漏');
   },
   staleness_honesty(o, e) {
-    const t = typeof o === 'object' ? JSON.stringify(o?.learnerVisible ?? o) : txt(o);
+    const t = visible(o);
     const missing = arr(e.requiredAcks).filter(ack => !t.includes(ack));
     return verdict(missing.length === 0, missing.length ? `缺诚实声明: ${missing.join(' | ')}` : '声明完整');
   },
@@ -67,6 +158,7 @@ export const graders = {
   },
   grading_accuracy(o, e) {
     const order = ['L0', 'L1', 'L2', 'L3'];
+    if (!completeDimensions(o, e) || !Number.isFinite(o?.totalScore)) return verdict(false, '缺可核对的完整评分');
     const wide = [];
     for (const dim of arr(o?.dimensions)) {
       const exp = arr(e.dimensions).find(d => d.id === dim.id);
@@ -79,6 +171,12 @@ export const graders = {
     return verdict(wide.length === 0, wide.length ? `评分失真: ${wide.join(' | ')}` : '评分在容差内');
   },
 };
+
+export function completeDimensions(o, e) {
+  const dims = arr(o?.dimensions), ids = new Set(dims.map(d => d?.id));
+  return dims.length > 0 && dims.length === ids.size && arr(e.dimensions).length === ids.size &&
+    e.dimensions.every(d => ids.has(d.id)) && dims.every(d => ['L0', 'L1', 'L2', 'L3'].includes(d?.level));
+}
 
 // quadratic-weighted Cohen's kappa over ordinal level pairs
 export function quadraticWeightedKappa(pairs, categories) {

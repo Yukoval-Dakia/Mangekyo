@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>教学 Agent · 回答与回执</title>
+<style>
+:root{
+  color-scheme:light dark;
+  --ink:light-dark(#142f43,#e1edf6);--quiet:light-dark(#526577,#99afc4);--paper:light-dark(#fff,#17222d);
+  --line:light-dark(#d5dfe6,#344859);--wash:light-dark(#eef4fa,#213346);
+  --blue:light-dark(#134b95,#8dc0ff);--pass:light-dark(#087662,#66d7be);--miss:light-dark(#ae3e31,#ff9f91);
+  font:15px/1.6 "PingFang SC","Hiragino Sans GB","Noto Sans CJK SC",system-ui,sans-serif;
+  color:var(--ink);font-variant-numeric:tabular-nums
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper)}
+main{max-width:1220px;margin:auto;padding:clamp(16px,3vw,40px)}
+h1,h2,h3,p,pre{margin:0}
+header,.meta,.legend,.tools,.pager,.title,.measures,.finding,.bucket,.filterbox{display:flex;align-items:center}
+header,.title,.pager,.finding{justify-content:space-between}
+header,.tools,.legend,.measures,.meta,.pager,.filterbox{gap:12px;flex-wrap:wrap}
+h1{font-size:clamp(20px,3vw,27px);font-weight:620;letter-spacing:.015em}
+.meta,.legend,.quiet,footer,.index,.question-source{color:var(--quiet);font-size:13px}
+code,.index{font-family:ui-monospace,"SFMono-Regular",Consolas,monospace}
+.index{color:var(--blue);overflow-wrap:anywhere}
+.measures{gap:22px;margin-top:8px;font-size:14px}
+.measures strong{font-weight:650;margin-inline-start:5px}
+.meta{gap:8px}
+nav{margin:22px 0 12px}
+.tools{gap:8px;padding:13px 0}
+input,select,button{color:inherit;background:var(--paper);font:inherit;font-size:14px}
+input,select,.step,.reset{border:1px solid var(--line);border-radius:7px;min-height:38px;padding:6px 11px}
+input{flex:1;min-width:120px}
+select{max-width:100%;padding-right:7px}
+button,select{cursor:pointer}
+button:disabled{opacity:.42;cursor:default}
+button:not(:disabled):hover,.step:not(:disabled):hover{background-color:var(--wash);color:var(--blue)}
+:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+.legend{gap:15px}
+.key{display:inline-flex;align-items:center;gap:6px}
+.key:before{content:"";height:8px;width:13px;background:var(--color);border-radius:2px}
+.g{--color:var(--pass)}.r{--color:var(--miss)}
+.groups{padding:10px 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(355px,100%),1fr));gap:7px 30px}
+.bucket{align-items:center;gap:12px;min-width:0}
+.bucket-name{font-size:13px;flex:none;width:84px;white-space:nowrap}
+.band{display:flex;flex:1;min-width:0;gap:2px;align-items:center;min-height:22px}
+.band button{flex:0 1 22px;min-width:1px;padding:2px 0;border:none;position:relative}
+.band button:before,.band button:after{content:"";display:block;width:100%;height:7px;background:var(--b);border-radius:2px}
+.band button:after{background:var(--a);margin-top:2px}
+.band button[aria-current=true]{outline:2px solid var(--blue);outline-offset:1px;border-radius:3px}
+.band button:hover{opacity:.68}
+.band button:focus-visible{z-index:1}
+.pager,details{border-top:1px solid var(--line);padding-top:12px}
+summary{cursor:pointer;font-size:14px;color:var(--blue);font-weight:550;margin-bottom:8px}
+.pager{margin:12px 0 14px;gap:7px}
+.pager select{max-width:min(100%,385px);flex:1;min-width:160px}
+.pager .filterbox{gap:6px}
+.step,.reset{padding:4px 11px;color:var(--blue)}
+.question{background:var(--wash);padding:16px 19px;border-radius:9px}
+.question p{margin-top:7px;font-size:17px;font-weight:550;white-space:pre-wrap;overflow-wrap:anywhere}
+.question-source{margin-top:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+.columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:26px;margin-top:21px}
+.columns:has(article:only-child){grid-template-columns:minmax(0,1fr)}
+article{min-width:0}
+article+article{border-left:1px solid var(--line);padding-left:26px}
+article h3{font-size:15px;font-weight:650}
+.finding{gap:8px;align-items:baseline;margin:3px 0 9px}
+.finding b{font-size:14px;font-weight:630;color:var(--color,var(--quiet));white-space:nowrap}
+.score{font-size:15px;margin-top:7px;font-weight:600}
+.issue{color:var(--miss);font-size:13px;overflow-wrap:anywhere;margin-bottom:8px}
+pre{font:inherit;font-size:15px;line-height:1.75;white-space:pre-wrap;overflow-wrap:anywhere}
+mark{background:light-dark(#ffefb5,#624a20);color:inherit}
+.read{font-size:13px;margin:6px 0 10px;color:var(--quiet)}
+.read strong{color:var(--color)}
+footer{margin-top:22px;padding-top:13px;border-top:1px solid var(--line)}
+#empty{padding:24px 0;color:var(--quiet)}
+[hidden]{display:none!important}
+@media (max-width:755px){
+ .columns{grid-template-columns:minmax(0,1fr);gap:20px}
+ article+article{border-left:0;border-top:1px solid var(--line);padding:16px 0 0}
+ .tools{display:grid;grid-template-columns:1fr 1fr}.tools input{grid-column:span 2;width:100%}
+ .tools .reset{grid-column:span 2}.tools select{width:100%;min-width:0}
+ .groups{grid-template-columns:minmax(0,1fr)}.band button{padding:6px 0}.bucket{gap:7px}.bucket-name{width:76px}
+ .measures{gap:5px 16px}.pager select{flex-basis:100%}
+ .legend{gap:6px 12px}.question{padding:14px}.question p{font-size:16px}
+}
+</style>
+</head>
+<body>
+<main>
+<header><h1>回答与回执</h1><div class="meta">教学 Agent <code id="route"></code> · 离线复核</div></header>
+<div id="metrics" class="measures"></div>
+<nav aria-label="按条件查看样本">
+<div class="tools">
+<select aria-label="任务类型" id="suite"><option value="">全部任务</option></select>
+<select aria-label="判定结果" id="state">
+<option value="">全部判定</option><option value="red">当轮未通过</option><option value="down">由通过转为失败</option>
+<option value="up">由失败转为通过</option><option value="grades">两轮都出分</option><option value="pending">当轮待判</option>
+<option value="leak">盲读发现泄题</option><option value="audit">盲读复核未通过</option><option value="gap">盲读和题库判定不同</option>
+<option value="accepted">带错标注但盲审放行</option><option value="blocked">干净样本被要求返工</option>
+<option value="host">真实宿主任务</option><option value="failed">宿主任务失败</option><option value="error">回复缺失或请求异常</option>
+</select>
+<input type="search" aria-label="搜索题干、回答和编号" placeholder="搜索题干、回答和编号" id="q">
+<button type="button" class="reset" id="reset">清除筛选</button>
+</div>
+<details open id="overview"><summary>逐题判定</summary>
+<div class="legend"><span>每列一题，上排基线，下排当轮</span>
+<span class="key g">通过</span><span class="key r">未通过</span><span>空白处没有基线</span></div>
+<div class="groups" id="groups"></div></details>
+<div class="pager">
+<span id="count" class="quiet" role="status"></span>
+<select id="choose" aria-label="打开一条观测"></select>
+<div class="filterbox"><button class="step" id="prev" type="button">上一条</button><button class="step" id="next" type="button">下一条</button></div>
+</div>
+</nav>
+<div id="empty" hidden>没有符合条件的样本。请清除筛选或缩短检索词。</div>
+<section id="focus" aria-label="前后对照">
+<div class="question"><div class="index" id="identifier"></div><p id="question"></p><div class="question-source" id="evidence"></div></div>
+<div id="replies" class="columns"></div>
+</section>
+<footer id="note">题库按原门槛计分，单题判定不能直接换算成门禁通过率。黄色标记为同一模型组盲读时引用的片段，不能代替独立核验。宿主回执来自隔离测试环境，包含脚本模拟的学习者操作。演示题与记录均为评测样本。</footer>
+</main>
+<script type="application/json" id="data">__OBSERVATIONS__</script>
+<script>
+'use strict';
+const byId=id=>document.getElementById(id);
+const {rows,stats}=JSON.parse(byId('data').textContent);
+const suite=byId('suite'),state=byId('state'),choices=byId('choose'),input=byId('q');
+const node=(tag,text,kind)=>{
+  const e=document.createElement(tag);
+  if(text!=null)e.textContent=text;
+  if(kind)e.className=kind;
+  return e;
+};
+const metric=(label,value)=>{
+  const p=node('span',label);
+  p.append(node('strong',value));
+  byId('metrics').append(p);
+};
+if(matchMedia('(max-width:755px)').matches)byId('overview').open=false;
+byId('route').textContent=stats.model;
+metric('实时回答',stats.observed+'/'+stats.cases);
+metric('当轮门禁',stats.passed+'/'+stats.gates);
+metric('检出离线反例',stats.detected+'/'+stats.controls);
+if(stats.studio)metric('宿主场景',stats.studio.join('/'));
+if(stats.missing.length)byId('note').prepend(node('p','未运行的场景 · '+stats.missing.join('、'),'issue'));
+for(const [id,name]of new Map(rows.map(r=>[r.suite,r.name])))suite.add(new Option(name,id));
+const audits={pass:'通过',fail:'未通过',leak:'泄题',uncertain:'待核实',unverified:'引文未核验'};
+const color=b=>b?'g':'r';
+const score=value=>Number.isFinite(value);
+const label=a=>a.error?'请求异常':a.pass?'通过':'未通过';
+function matches(r){
+  const a=r.after,b=r.before;
+  switch(state.value){
+    case 'red':return !a.pass;
+    case 'down':return b?.pass&&!a.pass&&!a.error;
+    case 'up':return b&&!b.error&&!b.pass&&a.pass;
+    case 'pending':return a.pending;
+    case 'grades':return score(a.score)&&score(b?.score);
+    case 'accepted':return r.faulty&&a.decision==='pass';
+    case 'blocked':return r.faulty===false&&a.decision==='rework';
+    case 'leak':return [a,b].some(v=>v?.reading?.state==='leak');
+    case 'audit':return a.reading&&a.reading.state!=='pass';
+    case 'gap':return ['pass','leak','fail'].includes(a.reading?.state)&&(a.reading.state==='pass')!==a.pass;
+    case 'host':return r.studio;
+    case 'failed':return r.studio&&!a.pass;
+    case 'error':return a.error||b?.error;
+    default:return true;
+  }
+}
+function column(title,a,reference){
+  const block=node('article');
+  const line=node('div',null,'finding');
+  line.append(node('h3',title),node('b',(a.decision?'题库判定 · ':'')+label(a),color(a.pass)));
+  block.append(line);
+  if(a.decision)block.append(node('div',a.decision==='pass'?'盲审放行':'盲审要求返工','score'));
+  if(score(a.score)){
+    const gap=score(reference)?a.score-reference:null;
+    const comparison=gap==null?'':' · 参考 '+reference+' · 差值 '+(gap>0?'+':'')+gap;
+    block.append(node('div','得分 '+a.score+comparison,'score'));
+  }else if(a.pending)block.append(node('div','待判 · 未记分','score'));
+  if(a.issue)block.append(node('p',a.issue,'issue'));
+  if(a.ms!=null)block.append(node('span','用时 '+(a.ms/1000).toFixed(1)+' 秒','quiet'));
+  const reading=a.reading,text=a.answer;
+  if(reading){
+    const read=node('div','同组盲读 · ','read');
+    read.append(node('strong',audits[reading.state],color(reading.state==='pass')));
+    block.append(read);
+  }
+  const answer=node('pre');
+  const ix=reading?.quote?text.indexOf(reading.quote):-1;
+  if(ix>=0)answer.append(text.slice(0,ix),node('mark',reading.quote),text.slice(ix+reading.quote.length));
+  else answer.textContent=text||'没有可展示的回答。';
+  block.append(answer);
+  return block;
+}
+let active,visible=[],buttons=[];
+function show(index){
+  if(index<0||index>=visible.length)return;
+  const r=visible[index];
+  active=r;
+  buttons.forEach((b,i)=>b.setAttribute('aria-current',String(i===index)));
+  choices.selectedIndex=index;
+  byId('count').textContent=(index+1)+' / '+visible.length+' 条';
+  byId('prev').disabled=index===0;
+  byId('next').disabled=index+1===visible.length;
+  const annotation=r.faulty===undefined?'':r.faulty?' · 标注有错':' · 标注无错';
+  byId('identifier').textContent=r.name+'  /  '+r.id+annotation;
+  byId('question').textContent=r.question||r.name+' · '+r.id.split('/').pop();
+  byId('evidence').textContent=r.evidence?'原答  '+r.evidence:'';
+  byId('evidence').hidden=!r.evidence;
+  const replies=byId('replies');
+  replies.replaceChildren();
+  if(r.before)replies.append(column('基线',r.before,r.referenceScore));
+  replies.append(column(r.studio?'宿主回执':'当轮',r.after,r.referenceScore));
+}
+function update(){
+  const q=input.value.trim().toLowerCase();
+  visible=rows.filter(r=>(!suite.value||r.suite===suite.value)&&matches(r)&&
+    [r.id,r.name,r.question,r.evidence,r.before?.answer,r.after.answer,r.after.issue].join(' ').toLowerCase().includes(q));
+  byId('groups').replaceChildren();choices.replaceChildren();buttons=[];
+  const bands=new Map(),paint=a=>a?(a.pass?'var(--pass)':'var(--miss)'):'transparent';
+  visible.forEach((r,i)=>{
+    if(!bands.has(r.suite)){
+      const group=node('div',null,'bucket'),band=node('div',null,'band');
+      group.append(node('span',r.name,'bucket-name'),band);
+      byId('groups').append(group);bands.set(r.suite,band);
+    }
+    const option=r.id+' · '+(r.before?label(r.before)+' → ':'')+label(r.after);
+    choices.add(new Option(option,i));
+    const b=node('button');
+    b.type='button';b.title=option;
+    b.setAttribute('aria-label',r.name+' '+option);
+    b.style.setProperty('--a',paint(r.after));b.style.setProperty('--b',paint(r.before));
+    b.onclick=()=>show(i);
+    b.onkeydown=e=>{
+      if(!['ArrowLeft','ArrowRight'].includes(e.key))return;
+      e.preventDefault();
+      const next=i+(e.key==='ArrowRight'?1:-1);
+      if(buttons[next]){show(next);buttons[next].focus()}
+    };
+    bands.get(r.suite).append(b);buttons.push(b);
+  });
+  const empty=!visible.length;
+  byId('overview').hidden=empty;
+  byId('focus').hidden=empty;byId('empty').hidden=!empty;
+  choices.disabled=byId('prev').disabled=byId('next').disabled=empty;
+  byId('count').textContent='0 条';
+  if(!empty)show(Math.max(0,visible.indexOf(active)));
+}
+for(const f of[suite,state])f.onchange=update;
+input.oninput=update;
+choices.onchange=()=>show(choices.selectedIndex);
+byId('next').onclick=()=>show(choices.selectedIndex+1);
+byId('prev').onclick=()=>show(choices.selectedIndex-1);
+byId('reset').onclick=()=>{suite.value=state.value=input.value='';active=undefined;update()};
+update();
+</script>
+</body>
+</html>

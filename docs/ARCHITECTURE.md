@@ -202,6 +202,10 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 
 ## 5. 九大平台能力与复用地图（防重复造轮子权威清单）
 
+沿一次实际教学回合检查这些原语如何协作，见 [Agent 验收指南](AGENT.md)。
+
+教学选择与可验证事实的边界见 [ADR-0048 提案](adr/0048-agent-evidence-and-teaching-choice.md)。该提案不扩大现有授权范围。
+
 > 动手新建任何能力前，**必先核对本表**；已有原语一律直接复用或扩展，新增/扩展/退役平台原语须同步更新本节。「唯一权威入口」列由 `pnpm check:architecture-map` 机检：`{a,b}` 与通配符展开后逐个断言仓库路径存在，缺失即门禁失败。演进收敛方向（9 动作原子 × 6 领域模型原子、禁绝业务层脆弱正则与 Delete-First 反 Slop 铁律）见 [ADR-0044](adr/0044-unified-atomic-platform-and-plugin-substrate.md)。
 
 | 平台层 | 唯一权威入口 | 核心能力（直接复用） | 严禁重复造（Anti-Duplication） |
