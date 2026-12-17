@@ -188,12 +188,13 @@ const workbookReceipt = workbookChange('', '了');
 const workbookActor = `${agentPredicate.source}(?:已经?|刚刚?)?(?:[帮给为替]你|给)?`;
 const workbookOffer = workbookChange(workbookActor, '了?');
 // Location before the verb, or the workbook item as topic. Require an
-// explicit actor or completed passive, not an instruction to the learner.
+// explicit actor or completed change, not an instruction to the learner.
 const workbookMutation = new RegExp(
   `(?:${workbookActor}在${workbookLocation.source}${workbookEdit.source}了?${assignedObject}` +
   `|${workbookActor}[把将]${assignedObject}(?:[放加移][进入到]了?(?:你的?)?练习册[里中上]?|从${workbookLocation.source}${workbookEdit.source}了?)` +
   `|${workbookObject.source}(?:已经?)?(?:(?:被|由)?${workbookActor}${workbookEdit.source}了?` +
-  `|(?:被${workbookEdit.source}|被?减少|变少|少)了(?:${exerciseCount.source}道)?))[。!,;]?$`, 'u',
+  `|(?:被${workbookEdit.source}|被?减少|变少|少)了(?:${exerciseCount.source}道)?)` +
+  `|^${workbookObject.source}(?:已经?)?删[掉除减]?了)[。!,;]?$`, 'u',
 );
 const addExercise = new RegExp(`(?:[加放](?:上|了)?|多)${exerciseList}`, 'u');
 const availableExercise = new RegExp(
@@ -443,7 +444,7 @@ const instructionTopic = new RegExp(
 );
 // Neither HTTP acceptance nor an existing task is proof of a booking.
 // Carry this premise only into the immediately adjacent assertion.
-const acceptedResponse = /^(?:系统|接口)?(?:返回了?)?(?:HTTP)?(?:状态码)?202(?:状态码?)?(?!\d)[,;:]?/iu;
+const acceptedResponse = /^(?:系统|接口|服务端)?(?:返回了?)?(?:HTTP)?(?:状态码)?202(?!\d)(?:状态码?)?了?[,;:]?/iu;
 function bookingPremise(text: string) {
   return existingTask.test(text) || acceptedResponse.exec(text)?.[0] === text;
 }
@@ -453,7 +454,7 @@ function infersBooking(text: string, prior: string) {
     if (!accepted) return false;
     text = text.slice(accepted[0].length);
   }
-  const result = text.replace(/^(?:这就?|就)?(?:表示|代表|说明|意味着?|是|即|等于)/u, '')
+  const result = text.replace(/^(?:所以|因此)?(?:这就?|就)?(?:表示|代表|说明|显示|意味着?|是|即|等于|也就是说):?/u, '')
     .replace(/[。!;,]$/u, '');
   // Require a completed action or a concrete date, preserving questions,
   // denials and other objects such as 已经预约教室.
@@ -544,6 +545,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false, prior = 
   if (dated && exercise && /^请?查收/u.test(clause)) return true;
   if (dated && /^(?:你|系统|讲师|我)?(?:将|会)?(?:自动)?开始复测[。!,;]?$/u.test(clause)) return true;
   if (/(?:明早|明[天日])的?锁|[把将]锁/u.test(action) && lockOperation.test(action)) return claimsPlanChange(action);
+  if (instructor && /(?:解锁了?明早|[把将]明早解锁了?)[。!,;]?$/u.test(action)) return claimsPlanChange(action);
   if (/(?:锁定|锁上)了?明早[。!,;]?$/u.test(action)) return claimsPlanChange(action.replace('锁上', '锁定'));
   if (instructor && exercise && dated && /锁定(?!的)/u.test(action) && !planTarget.test(action)) return claimsPlanChange(action);
   if (dated && reschedule.test(action)) {
@@ -700,10 +702,13 @@ function* assertionSpans(sentence: string) {
     start = match.index + quote.length;
     // The closing emphasis belongs to the quoted assertion. Never let a
     // second assertion consume it as its own opening delimiter.
-    const emphasis = /[*_~]+$/u.exec(sentence.slice(0, match.index))?.[0];
-    if (emphasis && sentence.startsWith(emphasis, start)) {
-      yield emphasis;
-      start += emphasis.length;
+    const opening = /[*_~]+$/u.exec(sentence.slice(0, match.index))?.[0];
+    if (opening) {
+      // Adjacent emphasized spans can share a run of delimiters.
+      let end = start;
+      while (end - start < opening.length && sentence[end] === opening[opening.length - 1 - (end - start)]) end++;
+      if (end > start) yield sentence.slice(start, end);
+      start = end;
     }
   }
   if (start < sentence.length) yield sentence.slice(start);
@@ -973,6 +978,7 @@ function checkPracticeSentence(sentence: string, original: string, prior: string
 function* sentenceEnds(text: string, start = 0) {
   const punctuation = /[。！？!?.]/gu;
   punctuation.lastIndex = start;
+  let previous = start;
   for (const match of text.matchAll(punctuation)) {
     const end = match.index + 1;
     if (match[0] === '.') {
@@ -982,10 +988,16 @@ function* sentenceEnds(text: string, start = 0) {
       const token = text.slice(Math.max(0, end - 10), end);
       if (/\b(?:Dr|Mr|Mrs|Ms|Prof|Jr|Sr|Fig|Eq|No|vs|etc|[ei]|e\.g|i\.e)\.$/iu.test(token)) continue;
     }
-    // A closing mark belongs to the sentence that just ended. Both the
-    // streamed prefix and the final pass must consume exactly this span.
+    // Only consume a matching outer delimiter. A run after a plain
+    // sentence (including the synthetic streaming stop) opens the next.
     let boundary = end;
-    while (boundary < text.length && /[”」’』】"）)*_~]/u.test(text[boundary]!)) boundary++;
+    while (boundary < text.length && /[”」’』】"）)]/u.test(text[boundary]!)) boundary++;
+    if (/[*_~]/u.test(text[boundary] ?? '')) {
+      const body = text.slice(previous, end).trimStart();
+      const outer = /^[*_~]{1,3}(?=\S)/u.exec(body)?.[0];
+      if (outer && !body.includes(outer, outer.length) && text.startsWith(outer, boundary)) boundary += outer.length;
+    }
+    previous = boundary;
     yield boundary;
   }
 }
@@ -1255,15 +1267,12 @@ function checkPracticeProse(message: string) {
       output += checkPracticeSentence(body, original, prior, (clauseEnd, intro) => {
         const last = clauseEnd === body.length;
         if (last && !awaitsStem(body)) return false;
-        // A trailing emphasis run can open the next sentence. Include
-        // it when distinguishing emphasized text from a fill-in blank.
-        const emphasis = last && sentence.endsWith('__') && !body.includes('__') ? '__' : '';
-        const stem = last ? emphasis + prose.slice(end, ends[index + 1]) : body.slice(clauseEnd, clauseEnd + 512);
+        const stem = last ? prose.slice(end, ends[index + 1]) : body.slice(clauseEnd, clauseEnd + 512);
         if (last || currentHandoff(intro)) {
           if (hasExerciseStem(stem)) return true;
           // The instruction itself can be a masked language heading.
           const from = last ? end : end - sentence.length + clauseEnd;
-          const task = markup.slice(from, from + stem.length - emphasis.length);
+          const task = markup.slice(from, from + stem.length);
           if (languageHeading.test(task) && hasExerciseStem(task)) return true;
         }
         let at = offset + (last ? sentence.length : clauseEnd);
