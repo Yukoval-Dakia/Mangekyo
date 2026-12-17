@@ -2,7 +2,7 @@ import {
   preloadWorkbookAppeals, readWorkbookAppealGrade, workbookAppealGradeType,
 } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
-  activeFactBatches, factId, listFactIds, listRevisionProvenance, parseManifest, readCurrentFactValues, stableId,
+  activeFactBatches, factId, listFactIds, listRevisionProvenance, parseManifest, readCurrentFactValues, revisionsOnlyChangeGrants, stableId,
   type CriterionObservationV2, type EvidenceEventV1, type FactId, type FactSnapshot, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import { currentIntakeBasis } from '@mangekyo/module-content/views/intake-question-bank';
@@ -53,6 +53,22 @@ export type ConceptEvidenceRow = {
   readonly basisRefs: readonly { readonly id: FactId; readonly rev: Revision; readonly type: string }[];
 };
 
+export function visibleConceptEvidence(
+  rows: readonly ConceptEvidenceRow[], held: ReadonlySet<string>, suppressedConcepts?: ReadonlySet<string>,
+) {
+  // 旧错题暂缓按整份作答存储。仅在已按生效判分核对过错题范围的复习视图保留同卷独立答对的其他题位。
+  const mixed = new Set<FactId>();
+  if (suppressedConcepts?.size) for (const row of rows) {
+    if (held.has(row.submission.id) && suppressedConcepts.has(row.conceptId) &&
+        (row.outcome === 'incorrect' || row.outcome === 'partial')) mixed.add(row.submission.id);
+  }
+  return rows.filter(row => {
+    if (held.has(row.conceptId) || held.has(row.questionId) || row.basisRefs.some(ref => held.has(ref.id))) return false;
+    return !held.has(row.submission.id) || (mixed.has(row.submission.id) && !suppressedConcepts?.has(row.conceptId) &&
+      row.exposure === 'independent' && row.outcome === 'correct');
+  });
+}
+
 export function latestReadingEvidence(attempts: readonly ConceptEvidenceRow[], eligible: ReadonlySet<FactId>, asOf: string) {
   const latest = new Map<FactId, ConceptEvidenceRow>();
   for (const row of attempts) {
@@ -81,7 +97,15 @@ async function verifyPinnedManifestInputs(
 
 export function matchConceptLinks(
   read: ActivityFactReader, links: readonly QuestionConceptLink[], unavailable: (error: unknown) => boolean,
+  personalStorage?: ActivityEvidenceReadScope,
 ) {
+  const grantContinuation = memoAsync(async (id: FactId, from: Revision, to: Revision) => {
+    if (!personalStorage) return false;
+    const current = await openFactOrNull(read, id, { mode: 'following' }, unavailable);
+    if (current?.type !== 'content.asset' || current.ref.rev !== to || optionalRecord(current.value)?.kind !== 'question') return false;
+    const original = await openFactOrNull(read, id, { mode: 'pinned', rev: from }, unavailable);
+    return !!original && revisionsOnlyChangeGrants(asReadTx(personalStorage), id, from, to);
+  });
   const byQuestion = indexLinksByQuestionRev(links);
   return async (ref: WorkbookQuestion['sourceQuestionRef'], widened: 'first' | 'all' = 'first') => {
     const byRev = ref && byQuestion.get(ref.id);
@@ -91,7 +115,9 @@ export function matchConceptLinks(
     // 证据只归属一组，诊断收集所有可核对的后续版本。每次匹配都重验授权链。
     const matches: QuestionConceptLink[] = [];
     for (const [rev, group] of byRev) {
-      if (rev <= ref.rev || !await widenedRevOr(read, factId(ref.id), ref.rev, rev, unavailable)) continue;
+      if (rev <= ref.rev) continue;
+      const id = factId(ref.id);
+      if (!await grantContinuation(id, ref.rev, rev) && !await widenedRevOr(read, id, ref.rev, rev, unavailable)) continue;
       if (widened === 'first') return group;
       matches.push(...group);
     }
@@ -195,7 +221,7 @@ async function intakeAttribution(
 export async function readConceptAttemptEvidence(
   tx: ActivityEvidenceReadScope, read: ActivityFactReader, links: readonly QuestionConceptLink[],
   isUnavailable: (error: unknown) => boolean,
-  window?: { readonly purpose: string; readonly limit: number },
+  window?: { readonly purpose: string; readonly limit?: number },
 ): Promise<{
   readonly attempts: readonly ConceptEvidenceRow[];
   readonly incompleteConceptIds: ReadonlySet<string>;
@@ -204,7 +230,7 @@ export async function readConceptAttemptEvidence(
 }> {
   const unavailable = (error: unknown) => isFactUnavailableOrDenied(error) || isUnavailable(error);
   const incompleteConceptIds = new Set<string>();
-  const match = matchConceptLinks(read, links, unavailable);
+  const match = matchConceptLinks(read, links, unavailable, window?.purpose === 'storage' ? tx : undefined);
   const following = (id: string) => openFactOrNull(read, factId(id), { mode: 'following' }, unavailable);
   const paperTick = memoAsync((id: FactId) => factBirthTick(tx, id));
   const limit = window?.limit ?? 256;
@@ -370,7 +396,7 @@ export async function readPaperConceptQuestions(
   tx: ActivityEvidenceReadScope, read: ActivityFactReader, unavailable: (error: unknown) => boolean,
   purpose: string, links: readonly QuestionConceptLink[], held: ReadonlySet<string>,
 ) {
-  const match = matchConceptLinks(read, links, unavailable);
+  const match = matchConceptLinks(read, links, unavailable, purpose === 'storage' ? tx : undefined);
   const byConcept = new Map<FactId, { id: string; title: string; paperId: string }[]>();
   for await (const paperIds of activeFactBatches(asReadTx(tx), { types: [workbookPaperType], purpose })) {
     await read.preloadFollowing?.(paperIds);

@@ -328,20 +328,27 @@ async function currentEndpoint(tx: ReadTransaction, endpoint: KnowledgeEndpoint,
     await revisionsOnlyChangeGrants(tx, use.id, use.rev, fact.ref.rev));
 }
 
-// Only the personal storage graph follows the bank's current question through grant-only changes.
-// Keep the original claim for proof matching. Other witnesses, teaching and pending proposals stay pinned.
-async function storageTarget(tx: ReadTransaction, ctx: AssetReadContext, original: KnowledgeEdge) {
-  if (original.kind !== 'targets_concept') return original;
-  const use = original.from.sourceUse;
-  const current = await ctx.read.fact(use.id, { mode: 'following' });
-  if (!await currentEndpoint(tx, original.from, current)) return;
-  if (current.ref.rev !== use.rev) {
+// Only personal graph reads may follow question endpoints through grant-only revisions.
+// Preserve the original edge for proof matching and never promote additional witnesses.
+async function storageEndpoints(tx: ReadTransaction, ctx: AssetReadContext, edge: KnowledgeEdge) {
+  const follow = async (endpoint: KnowledgeEndpoint) => {
+    if (endpoint.kind !== 'question') return endpoint;
+    const use = endpoint.sourceUse;
+    const current = await ctx.read.fact(use.id, { mode: 'following' });
+    if (!await currentEndpoint(tx, endpoint, current)) return;
+    if (current.ref.rev === use.rev) return endpoint;
     await ctx.read.fact(use.id, { mode: 'pinned', rev: use.rev });
-    const sourceUse = sourceUseOf(current);
-    const sourceUses = original.sourceUses.map(s => knowledgeUseKey(s) === knowledgeUseKey(use) ? sourceUse : s);
-    return { ...original, from: { ...original.from, sourceUse }, sourceUses };
-  }
-  return original;
+    return { ...endpoint, sourceUse: sourceUseOf(current) };
+  };
+  const from = await follow(edge.from);
+  const to = await follow(edge.to);
+  if (!from || !to) return;
+  if (from === edge.from && to === edge.to) return edge;
+  const replacements = new Map([
+    [knowledgeUseKey(edge.from.sourceUse), from.sourceUse],
+    [knowledgeUseKey(edge.to.sourceUse), to.sourceUse],
+  ]);
+  return { ...edge, from, to, sourceUses: edge.sourceUses.map(use => replacements.get(knowledgeUseKey(use)) ?? use) };
 }
 
 /** 只用于当前题目关联投影。旧边与核验证据仍保留原始见证。 */
@@ -430,7 +437,7 @@ async function readEdgeFact(
     throw new KnowledgeEdgeBasisError('候选知识边不符合关系契约。', { cause: error });
   }
   if (input?.acceptEdge && !input.acceptEdge(edge)) return undefined;
-  const current = storageGraph ? await storageTarget(storageGraph, ctx, edge) : edge;
+  const current = storageGraph ? await storageEndpoints(storageGraph, ctx, edge) : edge;
   if (!current) return;
   const facts = await verifyKnowledgeEdge(ctx, current);
   const proof = await readEdgeProof(ctx, edge);

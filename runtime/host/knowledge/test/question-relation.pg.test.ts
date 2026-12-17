@@ -6,6 +6,7 @@ import { openMemoryManagement } from '../../companion/memory-management.ts';
 import { loadStudioTestModule, loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
 import { buildAuthoredQuestionCommands } from '../authoring.ts';
+import { openTransparency } from '../../research/transparency.ts';
 import { openRelationReview } from '../organizer-relations.ts';
 
 studioPgTest('MAN-505 / MAN-553 · 新题补充和考查边按固定题面预览并在采纳时重验暂缓', async db => {
@@ -137,14 +138,18 @@ studioPgTest('MAN-607 · 首尾考查边跨批可达，暂缓附加依据后不�
   expect(nodes.find(n => n.id === id(1))?.questions).toMatchObject([{ id: id(601) }]);
   expect(nodes.find(n => n.id === id(513))?.questions).toMatchObject([{ id: id(600) }]);
   const quick = () => api('POST', '/api/knowledge/graph/' + id(513) + '/quick-paper', { requestId: stableId('tail'), count: 1 });
+  const first = await quick();
+  expect(first.status).toBe(201);
   for (const [i, allowed] of [true, false].entries()) {
     await send('content.setQuestionTeaching', 'grant-' + i, { id: id(600), expectedRev: i + 1, allowed });
   }
   expect((await graph()).find(n => n.id === id(513))?.questions).toMatchObject([{ id: id(600) }]);
-  const first = await quick();
-  expect(first.status).toBe(201);
   expect((await quick()).body.paperId).toBe(first.body.paperId);
   await api('POST', '/api/memory/claims/' + id(2), { action: 'hold', requestId: stableId('hold') });
   expect((await graph()).find(n => n.id === id(513))?.questions).toEqual([]);
   expect((await quick()).status).toBe(409);
+  const { memoryNetwork } = await openTransparency(db).memoryOverview();
+  expect(memoryNetwork.threads.find(t => t.conceptId === id(2))).toMatchObject({
+    held: true, holdTargetId: id(2), title: expect.not.stringContaining(id(2)), neighbors: [], attempts: [], evidenceHrefs: [],
+  });
 });

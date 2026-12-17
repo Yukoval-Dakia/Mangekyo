@@ -3,6 +3,7 @@ import {
   commandId, factId, mapKernelError, readRecordedCommand,
   type CommandReceipt, type Db, type DbTransaction, type ExternalSourceCheck, type Json, type ReadContext, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
+import { knowledgeEntityKinds } from '@mangekyo/module-content/views/knowledge-entity';
 import { readGoal } from '@mangekyo/module-activity/views/learning-overview';
 import { isInt32Revision, isNonEmptyString, isStorable, isUlid } from '@mangekyo/module-activity/views/validation';
 import { claimType } from '@mangekyo/module-companion/views/claim';
@@ -113,8 +114,17 @@ async function readMemoryNetwork({
   const masteryEntries = [...mastery.entries()];
   const focus = masteryEntries.filter(([, view]) => view.status !== 'unknown').map(([id]) => id);
   const focusIds = [...new Set([...weaknessConceptIds, ...focus, ...recoveryRhythms.keys()])].slice(0, 8);
-  const signals = projectLearnerModelFlowSignals(focusIds, snap, 6);
   const held = await listMemoryHolds(tx);
+  // Exclude hidden targets before fallback ranking. Their resume controls do not compete for a signal slot.
+  const factsById = new Map(snap.factsById);
+  for (const [id, fact] of factsById) {
+    if (held.has(id)) factsById.delete(id);
+    else if (!mastery.has(id) && (fact.type === 'content.asset' || fact.type === 'activity.workspaceEntry')) {
+      const { kind } = describeBasisFact(fact.type, fact.data);
+      if (knowledgeEntityKinds.some(entity => entity === kind)) factsById.delete(id);
+    }
+  }
+  const signals = projectLearnerModelFlowSignals(focusIds, { ...snap, factsById }, 6);
   const { rows: [changes] } = await readMemoryChangeCounts(tx, claimType, new Date(Date.now() - 7 * 86_400_000).toISOString());
   const goal = rawGoal.state === 'set'
     ? ((await mayReadForTeaching(rawGoal.witness.id)) ? rawGoal : { ...rawGoal, status: 'unavailable' as const })
@@ -184,6 +194,14 @@ async function readMemoryNetwork({
         ...(item.href ? { href: item.href } : {}),
       })),
       evidenceHrefs: attempts.flatMap(item => (item.href ? [item.href] : [])).slice(0, 4),
+    });
+  }
+
+  for (const { conceptId, title } of overview.conceptProfiles) {
+    if (!held.has(conceptId)) continue;
+    threads.push({
+      conceptId, title, holdTargetId: conceptId, held: true, status: 'unknown' as const,
+      statusText: '恢复后重新核对可用依据。', attempts: [], misconceptions: [], neighbors: [], evidenceHrefs: [], studyMarks: [],
     });
   }
 

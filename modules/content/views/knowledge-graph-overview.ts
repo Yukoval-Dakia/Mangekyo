@@ -76,6 +76,7 @@ export type EvolutionLink = {
   fact: FactSnapshot; resource: GraphResource; blockId?: string; explains: boolean;
 };
 export type AuthorizedKnowledgeGraph = {
+  readonly visibleEdgeIds: ReadonlySet<FactId>;
   readonly targetEdgeIds: ReadonlySet<FactId>;
   readonly contrastTargets: ReadonlyMap<string, FactId>;
   readonly contrastFacts: ReadonlyMap<string, FactSnapshot>;
@@ -204,11 +205,14 @@ export async function openPendingGraphProposal(
 export async function readAuthorizedKnowledgeGraph(
   tx: ContentReadScope, scope: KnowledgeGraphOverviewAccess,
 ): Promise<AuthorizedKnowledgeGraph> {
+  const visibleEdgeIds = new Set<FactId>();
   const targetEdgeIds = new Set<FactId>();
   const contrastTargets = new Map<string, FactId>();
   const contrastFacts = new Map<string, FactSnapshot>();
   if (!scope.purpose.trim() || !scope.recipient.trim()) {
-    return { targetEdgeIds, contrastTargets, contrastFacts, nodes: [], edges: [], pendingProposals: [], questionConceptLinks: [] };
+    return {
+      visibleEdgeIds, targetEdgeIds, contrastTargets, contrastFacts, nodes: [], edges: [], pendingProposals: [], questionConceptLinks: [],
+    };
   }
   const held = await scope.readHolds();
   const access: KnowledgeGraphOverviewAccess = {
@@ -286,7 +290,7 @@ export async function readAuthorizedKnowledgeGraph(
   };
   const recordSource = async (
     node: Hub & { resources: Resources }, fact: FactSnapshot, kind: 'note' | 'source',
-    edge?: { kind: KnowledgeEdgeKind; blockId?: string },
+    edge?: { id: FactId; kind: KnowledgeEdgeKind; blockId?: string },
   ) => {
     const external = isExternalSourceFact(fact);
     if (external && !await access.verifyFact?.(fact)) return;
@@ -303,6 +307,7 @@ export async function readAuthorizedKnowledgeGraph(
     const bucket = external ? node.resources.externalBlocks : node.resources.notes;
     if (!edge && bucket.has(item.id)) return;
     bucket.set(item.id, item);
+    if (edge) visibleEdgeIds.add(edge.id);
     if (evolutionLinks) getOrInit(evolutionLinks, node.id, (): EvolutionLink[] => []).push({
       fact, resource: item, explains: edge?.kind === 'explains', ...compact({ blockId: edge?.blockId }),
     });
@@ -316,6 +321,7 @@ export async function readAuthorizedKnowledgeGraph(
     if (resource.kind === 'question') {
       const opened = await openKnowledgeQuestion(access, resource.sourceUse);
       if (!opened) return;
+      visibleEdgeIds.add(edgeRef.id);
       bucket.questions.set(opened.ref.id, resourceOf(opened, '关联题目'));
       if (edgeKind === 'targets_concept') targetEdgeIds.add(edgeRef.id);
       if (['targets_concept', 'related_to', 'addresses_pitfall'].includes(edgeKind)) linkQuestion(conceptId, opened.ref, edgeRef);
@@ -323,6 +329,7 @@ export async function readAuthorizedKnowledgeGraph(
     }
     const fact = await readKnowledgeUse(access, resource.sourceUse);
     const remember = (opened: FactSnapshot, item: GraphResource) => {
+      visibleEdgeIds.add(edgeRef.id);
       if (evolutionLinks) getOrInit(evolutionLinks, conceptId, (): EvolutionLink[] => []).push({
         fact: opened, resource: item, explains: edgeKind === 'explains', ...compact({ blockId: resource.blockId }),
       });
@@ -343,7 +350,7 @@ export async function readAuthorizedKnowledgeGraph(
         bucket.notes.set(current.ref.id, remember(current, resourceOf(current, '教材原件')));
       }
     } else if (resource.kind === 'note' || (!access.motifEvidence && resource.kind === 'source')) {
-      await recordSource(node, fact, resource.kind, { kind: edgeKind, ...compact({ blockId: resource.blockId }) });
+      await recordSource(node, fact, resource.kind, { id: edgeRef.id, kind: edgeKind, ...compact({ blockId: resource.blockId }) });
     }
   };
 
@@ -381,6 +388,7 @@ export async function readAuthorizedKnowledgeGraph(
     const wholeQuestions = wholeQuestion(from) && wholeQuestion(to);
     if ((fromConcept && toConcept) || (kind === 'part_of' && wholeQuestions)) {
       if (edgesById.has(fact.ref.id)) return;
+      visibleEdgeIds.add(id);
       edgesById.set(fact.ref.id, {
         id: fact.ref.id, rev: fact.ref.rev, kind,
         fromId: fromConcept?.id ?? from.sourceUse.id, toId: toConcept?.id ?? to.sourceUse.id, scope: projected.scope,
@@ -410,6 +418,7 @@ export async function readAuthorizedKnowledgeGraph(
       contrastFacts.set(id, fact);
       contrastFacts.set(variant.ref.id, variant);
       contrastFacts.set(base.ref.id, base);
+      visibleEdgeIds.add(id);
       variantQuestionLinks.push({
         questionId: variant.ref.id, questionRev: variant.ref.rev, baseKey: `${base.ref.id}:${base.ref.rev}`, edgeRef,
         title: resourceOf(variant, '变式题').title,
@@ -496,7 +505,8 @@ export async function readAuthorizedKnowledgeGraph(
   nodes.sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
   const edges = [...edgesById.values()].sort((a, b) => a.id.localeCompare(b.id));
   return {
-    targetEdgeIds, contrastTargets, contrastFacts, nodes, edges, pendingProposals, questionConceptLinks, ...compact({ evolutionLinks }),
+    visibleEdgeIds, targetEdgeIds, contrastTargets, contrastFacts, nodes, edges, pendingProposals, questionConceptLinks,
+    ...compact({ evolutionLinks }),
   };
 }
 

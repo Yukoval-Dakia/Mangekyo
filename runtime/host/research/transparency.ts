@@ -96,7 +96,7 @@ export async function gatherWeaknessOverview(
   const uncorrectedRefsByConcept = new Map<FactId, WeaknessEvidenceRef[]>();
   const paperBySubmission = new Map<string, FactId>();
   const seen = new Set<string>();
-  const match = matchConceptLinks(input.read, input.links, isFactUnavailable);
+  const match = matchConceptLinks(input.read, input.links, isFactUnavailable, tx);
   for (const { id, rev, attempt, fact, appeals } of attemptFacts) {
     if (input.held.has(id)) continue;
     const paperId = factId(attempt.paperId);
@@ -514,7 +514,9 @@ export function openTransparency(
         const alignment = await openStrategicAlignment(db, { learner }).getAlignmentInTx(tx, new URLSearchParams({ timeZone }), asOf);
         // 管理视图保留暂缓项的恢复入口。成长线只取过滤后的见证。
         const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, {
-          purpose: 'storage', include, includePosttestEvidence: true,
+          purpose: 'storage', includePosttestEvidence: true,
+          include: async (scope, fact) =>
+            (fact.type !== 'content.knowledgeEdge' || graph.visibleEdgeIds.has(fact.ref.id)) && include(scope, fact),
           workbookEvidence: { attempts, incompleteConceptIds, ...(unassistedRetries && { unassistedRetries }) },
         });
         const active = growth ? {

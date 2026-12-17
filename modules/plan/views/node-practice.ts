@@ -1,3 +1,4 @@
+import type { Revision } from '@mangekyo/kernel';
 import { instant, object, oneOf, text } from '../facts/common/fields.ts';
 import { integer } from './validation.ts';
 
@@ -292,19 +293,19 @@ export function finalizeNodePracticeSelection(input: {
 
 export async function readNodeQuickPaperReplay(
   paperIds: readonly string[],
-  links: readonly { readonly questionId: string; readonly questionRev: number }[],
+  stillLinked: (ref: { readonly id: string; readonly rev: Revision }) => Promise<boolean>,
   readPaper: (id: string) => Promise<{
     readonly title: string;
-    readonly questions: readonly { readonly sourceQuestionRef?: { readonly id: string; readonly rev: number } }[];
+    readonly questions: readonly { readonly sourceQuestionRef?: { readonly id: string; readonly rev: Revision } }[];
     readonly verificationStatus?: 'unverified_ai';
   } | null>,
 ) {
   for (const id of paperIds) {
     const paper = await readPaper(id);
     if (!paper) continue;
-    const stillLinked = paper.questions.every(({ sourceQuestionRef: ref }) =>
-      ref && links.some(link => link.questionId === ref.id && link.questionRev === ref.rev));
-    if (!stillLinked) return { conflict: true as const };
+    for (const { sourceQuestionRef } of paper.questions) {
+      if (!sourceQuestionRef || !await stillLinked(sourceQuestionRef)) return { conflict: true as const };
+    }
     const { verificationStatus } = paper;
     return {
       body: { ...quickPaperReceipt(id, paper.title, paper.questions.length), ...(verificationStatus ? { verificationStatus } : {}) },

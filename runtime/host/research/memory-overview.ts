@@ -1,3 +1,4 @@
+import { knowledgeEntityKinds } from '@mangekyo/module-content/views/knowledge-entity';
 import {
   queryCurrentMemoryClaims, matchesRef, openFactWith, openClaimEvidence, openClaimScope, openEvidenceWith,
   parseStoredClaim, readMemoryClaimOrigin,
@@ -392,7 +393,7 @@ async function readGlassBoxOverview(tx: ReadTransaction, asOf: string, nowMs: nu
   for (const id of overrides.excluded) {
     const fact = overrides.snapshots.get(id);
     const value = asRecord(fact?.value);
-    if (!fact || fact.type !== 'content.asset' || !value || value.kind !== 'concept' ||
+    if (!fact || fact.type !== 'content.asset' || !value || !knowledgeEntityKinds.some(kind => value.kind === kind) ||
         value.merged_into || value.mergedInto || concepts.has(fact.ref.id)) continue;
     conceptProfiles.push({
       conceptId: fact.ref.id, title: '已暂缓', beliefState: 'unknown', independentCount: 0, evidenceRefs: [],

@@ -4,7 +4,7 @@ import {
   type BusWitness, type ExternalSourceCheck, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import {
-  conceptForecastSignals, readPaperConceptQuestions, readConceptAttemptEvidence, type ConceptEvidenceRow,
+  conceptForecastSignals, visibleConceptEvidence, readPaperConceptQuestions, readConceptAttemptEvidence, type ConceptEvidenceRow,
 } from '@mangekyo/module-activity/views/concept-evidence';
 import { projectGraphMastery, withCapturedPaperReview } from '@mangekyo/module-activity/views/graph-mastery-evidence';
 import { interactiveCheck, interactiveCheckType, interactiveEvents } from '@mangekyo/module-activity/views/interactive-check';
@@ -59,7 +59,8 @@ export async function readMotifPairs(tx: ReadTransaction, check: ExternalSourceC
     (!pageId || concepts.has(edge.fromId) || concepts.has(edge.toId)));
   if (!edges.length) return { read, pairs: [], concepts };
   const { attempts } = await readConceptAttemptEvidence(tx, read, graph.questionConceptLinks, isFactUnavailable);
-  const independent = new Set(attempts.filter(a =>
+  const held = await access.readHolds();
+  const independent = new Set(visibleConceptEvidence(attempts, held).filter(a =>
     a.exposure === 'independent' && a.outcome !== 'unknown' && a.evidenceKind !== 'correction',
   ).map(a => a.conceptId));
   const pairs = groundedMotifPairs(graph.nodes.map(node => ({
@@ -87,9 +88,10 @@ export async function readMotifNotes(tx: ReadTransaction, { read, pairs }: PairC
 export async function readMasterySnapshot(
   tx: ReadTransaction, use: string, check: ExternalSourceCheck, asOf: string,
   retentionUse = purpose, python?: Pick<PythonDeriverHost, 'derive'>,
-  { permits, selectAttempts, causes, held: currentHolds, readers = snapshotFactReaders(tx) }: {
+  { permits, selectAttempts, suppressedConcepts, causes, held: currentHolds, readers = snapshotFactReaders(tx) }: {
     readers?: ReturnType<typeof snapshotFactReaders>;
     held?: ReadonlySet<string>;
+    suppressedConcepts?: ReadonlySet<string> | undefined;
     permits?: (fact: FactSnapshot) => boolean;
     selectAttempts?: (rows: readonly ConceptEvidenceRow[]) => readonly ConceptEvidenceRow[];
     causes?: LearnerMisconceptions;
@@ -115,17 +117,16 @@ export async function readMasterySnapshot(
   };
   const misconceptions = await readActiveMisconceptionConceptIds(tx, read, check, causes);
   const { attempts: rows, incompleteConceptIds, windowTruncated, unassistedRetries } = await readConceptAttemptEvidence(
-    tx, read, graph.questionConceptLinks, isFactUnavailable,
+    tx, read, graph.questionConceptLinks, isFactUnavailable, { purpose: use },
   );
   const conceptIds = graph.nodes.map(n => n.id);
-  const conceptSet = new Set(conceptIds);
-  const attempts = (selectAttempts ? selectAttempts(rows) : rows).filter(row =>
-    conceptSet.has(row.conceptId) && !held.has(row.questionId) && !row.basisRefs.some(ref => held.has(ref.id)),
-  ).map(row => {
+  const conceptSet = new Set<string>(conceptIds);
+  const visible = visibleConceptEvidence(selectAttempts ? selectAttempts(rows) : rows, held, suppressedConcepts);
+  const attempts = visible.filter(row => conceptSet.has(row.conceptId)).map(row => {
     if (!row.criteria) return row;
     const criteria = row.criteria.flatMap(c => {
       if (!c.kc_links.length) return [c];
-      const links = c.kc_links.filter(link => conceptSet.has(factId(link.kc_id)));
+      const links = c.kc_links.filter(link => conceptSet.has(link.kc_id));
       return links.length ? [{ ...c, kc_links: links }] : [];
     });
     return { ...row, criteria };
@@ -153,7 +154,7 @@ export async function readMasterySnapshot(
       const turn = await readable(() => auxiliaryRead.fact(factId(turnId), { mode: 'following' }));
       if (!turn || turn.type !== 'activity.studyTurn') continue;
       for (const event of interactiveEvents(fact)) {
-        if (held.has(event.concept_ids[0]!) || !conceptSet.has(factId(event.concept_ids[0]!))) continue;
+        if (held.has(event.concept_ids[0]!) || !conceptSet.has(event.concept_ids[0]!)) continue;
         auxiliaryEvidence.push({ event, witnesses: [busWitnessOf(fact, 'following'), busWitnessOf(turn, 'following')] });
       }
     }

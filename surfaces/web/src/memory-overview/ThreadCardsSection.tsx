@@ -124,6 +124,16 @@ function ThreadCard({
     });
   }
 
+  if (held && holdTargetId === thread.conceptId) return (
+    <SurfaceCard as="article" className="mn-thread" id={`mn-node-${thread.conceptId}`}>
+      <h3>{thread.title}</h3>
+      <p>{thread.statusText}</p>
+      <Button variant="text" size="sm" disabled={busy || !isUlid(holdTargetId)} aria-pressed
+        onClick={() => handleRebuttal('exclude_for_now')}>恢复计入</Button>
+      {error && <p className="mn-error-line" role="alert">{error}</p>}
+    </SurfaceCard>
+  );
+
   const rawProj = decayNode?.projectedRetrievability ?? profile?.examProjectedRetrievability ?? null;
   const projPct = rawProj != null ? Math.round(rawProj * 100) : null;
   const crossing = decayNode ? decayNode.willCrossBeforeTarget : profile?.examWillCrossBeforeTarget;
