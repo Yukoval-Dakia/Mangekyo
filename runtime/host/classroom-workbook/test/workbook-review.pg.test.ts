@@ -3,7 +3,8 @@ import { factId, parseManifest, stableId } from '@mangekyo/kernel/host-api';
 import { querySlotDerivations, unchangedAssessmentBasis } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { studioLearner } from '../../core/identity.ts';
 import { workbookRubricAssessmentType, workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
-import { loadStudioTestModules } from '../../companion/test/modules.ts';
+import { createStudioCommandHooks } from '../../core/command-hooks.ts';
+import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { openWorkspaceAccess } from '../../companion/workspace-access.ts';
 import { mutateFactAccess, seedRubricAssessment, seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
@@ -84,14 +85,20 @@ studioPgTest('MAN-593 共享材料只授权保存时保留本人原判，缺漏�
   const source = { id: factId(stableId('material')), type: 'activity.textMaterial', rev: 1, epoch: '0' };
   await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
     seedStudioFact(tx, tick, source.id, source.type, { title: '材料', text: 'A' }, ['storage'])));
-  const sharedMaterials = [{ source, pieces: [{ text: 'A' }] }];
+  const turn = { id: factId(stableId('source-turn')), type: 'activity.studyTurn', rev: 1, epoch: '0' };
+  const { send } = studioTestCommands(db, [activity], 'history', 'storage', { hooks: createStudioCommandHooks() });
+  await send('activity.submitTurn', 'turn', { id: turn.id, data: {
+    sessionId: turn.id, caseId: 'companion', parentId: null, answer: 'A', allowBackgroundUnderstanding: true,
+    model: 'test', baseUrl: 'http://127.0.0.1:9/v1',
+  } });
+  const sharedMaterials = [source, turn].map(source => ({ source, pieces: [{ text: 'A' }] }));
   const question = { id: 'q1', kind: 'rubric', prompt: '说明理由', rubric: '举例', sharedMaterials };
   const { id } = await workbook.save({ requestId: 'shared-593', title: '练习', questions: [question] });
   const submitted = await workbook.submit(id, { requestId: 'attempt-593', answers: { q1: 'B' } });
   const attemptId = factId(submitted.attempts[0]!.id);
   await seedRubricAssessment(db, {
     paperId: factId(id), attemptId, questionId: question.id, rubric: question.rubric, verdict: 'incorrect',
-    evidence: ['B'], mode: 'following', extraInputs: [{ id: source.id, rev: 1, accessEpoch: '0' }],
+    evidence: ['B'], mode: 'following', extraInputs: [source, turn].map(({ id }) => ({ id, rev: 1, accessEpoch: '0' })),
   });
   await workbook.correct(id, attemptId, { attemptRev: 1, itemId: 'q1', answer: 'C' }, '0');
   await workbook.setTeaching(id, attemptId, { paperRev: 1, attemptRev: 1, enabled: true });
@@ -100,7 +107,7 @@ studioPgTest('MAN-593 共享材料只授权保存时保留本人原判，缺漏�
     const [row] = await querySlotDerivations(tx, { mode: 'archived', slotType: workbookRubricAssessmentType, ids: [attemptId] });
     expect(await unchangedAssessmentBasis(tx, row!)).toMatchObject({ teaching: false });
     const manifest = parseManifest(row!.manifest);
-    const pair = manifest.inputs.slice(0, 2);
+    const pair = manifest.inputs.slice(0, -1);
     for (const inputs of [pair, [...pair, pair[0]], [...pair, { ...pair[0], id: stableId('other') }]]) {
       expect(await unchangedAssessmentBasis(tx, { ...row!, manifest: { ...manifest, inputs } })).toBeUndefined();
     }
@@ -110,7 +117,8 @@ studioPgTest('MAN-593 共享材料只授权保存时保留本人原判，缺漏�
   const tomorrow = async () => (await organizer.today(new URLSearchParams({ timeZone: 'UTC' }))).firstWeekArc;
   expect(await tomorrow()).toMatchObject({ day2: null });
   const research = openResearch(db, activity, companion);
-  await openWorkspaceAccess(db, activity, content, capture, plan).setTeaching(source.id, { expectedRev: 1, enabled: true });
+  const access = openWorkspaceAccess(db, activity, content, capture, plan);
+  await access.setTeaching(source.id, { expectedRev: 1, enabled: true });
   const effective = () => db.snapshot({ learner: studioLearner }, tx => querySlotDerivations(tx, {
     mode: 'effective', slotType: workbookRubricAssessmentType, paperId: id, attemptId,
   }));
@@ -120,4 +128,12 @@ studioPgTest('MAN-593 共享材料只授权保存时保留本人原判，缺漏�
     await research.allow(id, attemptId, { requestId: 'research-' + revision, revision, allowed });
     expect(await effective()).toMatchObject([{ value: { verdict: 'incorrect' } }]);
   }
+  await send('activity.setWorkspaceTeaching', 'scope', {
+    id: turn.id, expectedRev: 1, enabled: false, purpose: 'background-research',
+  }, 'background-research');
+  expect(await tomorrow()).toMatchObject({ day2: { conceptTitle: question.prompt } });
+  await access.setTeaching(source.id, { expectedRev: 2, enabled: false });
+  expect(await tomorrow()).toMatchObject({ day2: null });
+  expect(await workbook.review()).toMatchObject([{ answer: 'B', correction: { correctedAnswer: 'C', verdict: 'pending' } }]);
+  expect((await workbook.get(id)).attempts[0]).toMatchObject({ correctedItemIds: ['q1'], assessments: [{ verdict: 'incorrect' }] });
 });

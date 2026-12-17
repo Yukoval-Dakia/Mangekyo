@@ -1,8 +1,8 @@
 import {
   createAuthorizedFactReader, createCommandReadContext, derivationId, factId, stableId,
-  parseManifest, readSlotDerivations, revalidateManifest, revisionsOnlyChangeGrants,
+  parseManifest, readSlotDerivations, revalidateManifest,
   type CanonicalEvidenceSliceV1, type FactId, type FactRef,
-  type FactSnapshot, type ManifestInput, type ReadTransaction, type Revision,
+  type FactSnapshot, type ManifestInput, type ReadTransaction,
 } from '@mangekyo/kernel';
 import type { ActivityEvidenceReadScope } from './evidence-read.ts';
 import {
@@ -11,11 +11,12 @@ import {
 } from './exam-time-value.ts';
 import { storagePurpose } from './library-values.ts';
 import {
-  allowsPurpose, asReadTx, asText, compareAscii, compareTicksDesc, openFactOrNull,
+  allowsPurpose, asReadTx, asText, compareAscii, compareTicksDesc,
   optionalRecord, pushToMap, recordAt, tryOr,
 } from './validation.ts';
 import { matchingRubricAssessment, rubricAssessmentIdentity } from './workbook-assessment-values.ts';
 import { memoWorkbookFacts } from './workbook-context-read.ts';
+import { workbookGrantHistory } from './workbook-bank.ts';
 import { workbookRubricBasis } from './workbook-rubric-basis.ts';
 import { questionOf } from './workbook-read-helpers.ts';
 import {
@@ -103,7 +104,7 @@ async function verifiedAssessmentBasis(tx: ReadTransaction, row: SlotDerivationR
   const assessment = tryOr(() => workbookRubricAssessment(row.value));
   if (!assessment || prior?.learner !== tx.learner || prior.purpose !== storagePurpose) return;
   const { paperId, attemptId, questionId } = assessment;
-  const basis = await workbookRubricBasis(read, factId(paperId), factId(attemptId), questionId);
+  const basis = await workbookRubricBasis(read, factId(paperId), factId(attemptId), questionId, tx);
   if (!basis || prior.inputs.length !== basis.inputs.length) return;
   const { attempt, question, inputs, facts } = basis;
   if (row.slot_key !== stableId(...rubricAssessmentIdentity(factId(attemptId), question)) ||
@@ -120,17 +121,11 @@ async function verifiedAssessmentBasis(tx: ReadTransaction, row: SlotDerivationR
     if (!current) return;
     facts.delete(input.id);
     teaching &&= allowsPurpose(current.purpose, teachingPurpose);
-    const revisions = current.ref.rev - input.rev;
-    if (revisions < 0 || BigInt(current.accessEpoch) - BigInt(input.accessEpoch) !== BigInt(revisions)) return;
-    if (!revisions) continue;
-    if (!await revisionsOnlyChangeGrants(tx, input.id, input.rev as Revision, current.ref.rev)) return;
-    for (let rev = input.rev; rev < current.ref.rev; rev++) {
-      if (!await openFactOrNull(read, input.id, { mode: 'pinned', rev: rev as Revision })) return;
-    }
-    purposeChanged = true;
+    if (!await workbookGrantHistory(tx, read, current, input.rev, input.accessEpoch)) return;
+    purposeChanged ||= current.ref.rev !== input.rev;
   }
   if (!row.current && !purposeChanged) return;
-  return { assessment, inputs, teaching, prior, attempt, question, purposeChanged };
+  return { assessment, inputs, teaching, prior, attempt, question };
 }
 
 export async function unchangedAssessmentBasis(tx: ReadTransaction, row: SlotDerivationRow) {
@@ -160,7 +155,7 @@ async function assessmentViews(tx: ReadTransaction, paperId?: string, key?: stri
     const view = { id: row.original_id ?? row.id, ...assessment };
     pushToMap(personal, assessment.attemptId, view);
     // 本人订正可以看历史原判。教学规划只用当前生效、整份清单获准的评定。
-    if (!held || !basis.teaching || basis.purposeChanged || row.effectiveScope?.attemptId !== assessment.attemptId ||
+    if (!held || !basis.teaching || row.effectiveScope?.attemptId !== assessment.attemptId ||
         row.effectiveScope.paperId !== assessment.paperId || basis.inputs.some(input => held.has(input.id)) ||
         !matchingRubricAssessment(attempt, question, assessment, assessment.attemptId)) continue;
     if ((await revalidateManifest(tx, prior, teachingPurpose)).kind === 'valid') {

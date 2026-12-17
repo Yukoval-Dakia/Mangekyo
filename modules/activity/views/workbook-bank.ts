@@ -1,4 +1,6 @@
-import { factId, type FactId, type FactSnapshot, type Json, type ReadContext, type Revision } from '@mangekyo/kernel';
+import {
+  factId, revisionsOnlyChangeGrants, type FactId, type FactSnapshot, type Json, type ReadContext, type ReadTransaction, type Revision,
+} from '@mangekyo/kernel';
 import { readIntakeWorkbookDiagram } from '@mangekyo/module-capture/views/intake-question-cards';
 import {
   checkQuestionTeachingSources, checkSharedMaterialProvenance, formatQuestionPromptWithSharedMaterials,
@@ -8,7 +10,7 @@ import { openQuestionForRelease, projectQuestionPrompt, readQuestionPartMaterial
 import { assessmentRelease, type AssessmentRelease } from './assessment-values.ts';
 import { inspectBankQuestion } from './iqdb-selection.ts';
 import { validateBankItem } from './question-assessment.ts';
-import { allowsPurpose, memoAsync } from './validation.ts';
+import { allowsPurpose, memoAsync, openFactOrNull } from './validation.ts';
 import { isWorkbookTextCriterion, workbookGradingConstraints } from './workbook-grading-rules.ts';
 import {
   isWorkbookBankReference, sharedMaterialWitnesses, workbookAttempt, workbookAttemptType, workbookBankReference, workbookDraft,
@@ -104,8 +106,30 @@ export async function freezeWorkbookBank(
 
 type FrozenBankRead = { fact(id: FactId, options: Parameters<ReadContext['fact']>[1]): Promise<FactSnapshot> };
 
+// 历史评定的输入和冻结共享材料都要核对原版本到当前版本的整条授权链。
+export async function workbookGrantHistory(
+  tx: ReadTransaction, read: FrozenBankRead, current: FactSnapshot, revision: number, epoch: string,
+) {
+  const { id, rev } = current.ref;
+  if (revision > rev || BigInt(current.accessEpoch) - BigInt(epoch) !== BigInt(rev - revision)) return false;
+  if (revision === rev) return true;
+  if (!await revisionsOnlyChangeGrants(tx, id, revision as Revision, rev)) return false;
+  for (let i = revision; i < rev; i++) {
+    if (!await openFactOrNull(read, id, { mode: 'pinned', rev: i as Revision })) return false;
+  }
+  return true;
+}
+
+async function historicalSource(tx: ReadTransaction, read: FrozenBankRead, witness: TextbookBasis) {
+  const current = await read.fact(witness.id, { mode: 'following' });
+  if (current.ref.rev === witness.rev || current.type !== witness.type ||
+      !await workbookGrantHistory(tx, read, current, witness.rev, witness.epoch)) return witness;
+  return { ...witness, rev: current.ref.rev, epoch: current.accessEpoch };
+}
+
 export async function readFrozenWorkbookBank(
   read: FrozenBankRead, paper: WorkbookPaper, track?: (fact: FactSnapshot, mode: 'pinned' | 'following') => void,
+  historyTx?: ReadTransaction,
 ) {
   const tracked: FrozenBankRead = {
     fact: memoAsync((id: FactId, options: Parameters<ReadContext['fact']>[1]) =>
@@ -131,6 +155,10 @@ export async function readFrozenWorkbookBank(
       let witnesses: readonly TextbookBasis[];
       try { witnesses = sharedMaterialWitnesses(question.sharedMaterials); }
       catch { throw new WorkbookSourceMismatch('共享材料来源见证无效。'); }
+      // 只为主观题回看重开授权链。新发卷、送评、题库及上游来源沿用原有见证规则。
+      if (historyTx && question.kind === 'rubric') {
+        witnesses = await Promise.all(witnesses.map(w => historicalSource(historyTx, tracked, w)));
+      }
       await checkSharedMaterialProvenance(tracked, witnesses).catch(mapSourceError('共享材料来源当前不可读取。'));
       continue;
     }

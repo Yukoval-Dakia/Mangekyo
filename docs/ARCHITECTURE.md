@@ -356,7 +356,7 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 | 作答判定 | `modules/activity/views/{question-assessment,assessment-diagnostics}.ts` | 按冻结标准离散直判或 Fast-Pass 升格，检查作答预算 | |
 | 步骤核验 | `modules/activity/views/{workbook-step-checks,process-trace-asset}.ts` | 过程轨迹与投影错因 | |
 | 考期节奏 | `modules/learner/views/exam-pacing-reminder.ts`、`runtime/host/knowledge/process-trace.ts` | 提醒与过程轨迹读取 | |
-| 历史核验 | `modules/activity/views/{evidence-read,learning-attempt-read,workbook-operations,workbook-rubric-basis,workbook-correction,workbook-attachments,workbook-views,today-values}.ts` | 同一快照共用展示和接触历史，每题独立核验截止时刻、许可和订正依据。主观题按冻结题位重建原卷、作答、共享来源与附件清单。仅用途逐版变化时保留本人原判，今天的本人订正使用存储视图，教学轨迹和考后分析只取逐项复验可教学的有效评定。纯照片作答按原卷、题位和版本重验本人可读的附件。错题回看按作答和题位展示本人改答，与原卷和今天共用订正完成规则 | 订正不改变原始失分或独立作答证据 |
+| 历史核验 | `modules/activity/views/{evidence-read,learning-attempt-read,workbook-operations,workbook-bank,workbook-rubric-basis,workbook-correction,workbook-attachments,workbook-views,today-values}.ts` | 同一快照共用展示和接触历史，每题独立核验截止时刻、许可和订正依据。主观题按冻结题位重建原卷、作答、共享来源与附件清单。本人回看逐版验证共享来源的用途变化并保留原判，送评仍用原冻结见证。今天的本人订正使用存储视图，教学轨迹和考后分析只取逐项复验可教学的有效评定。纯照片作答按原卷、题位和版本重验本人可读的附件。错题回看按作答和题位展示本人改答，与原卷和今天共用订正完成规则 | 订正不改变原始失分或独立作答证据 |
 | 评阅契约 | `modules/content/views/assessment.ts` | 发布与结果共用的严格字段、修订引用及 JSON 校验 | |
 | 结果封套 | `modules/activity/views/assessment-values.ts` | 消费评阅结果 | 禁止重复判分 |
 | 代码判分 | `modules/activity/views/{code-sandbox-assessment,workbook-assessment-values}.ts` | `code-test-suite` 与 `traceFrames[]` | |

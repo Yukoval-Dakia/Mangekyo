@@ -1,5 +1,5 @@
 import {
-  type FactId, type FactSnapshot, type ReadContext,
+  type FactId, type FactSnapshot, type ReadContext, type ReadTransaction,
 } from '@mangekyo/kernel';
 import { catchUnavailable, openFactOrNull, tryOr } from './validation.ts';
 import { legacyRubricInput } from './workbook-assessment-values.ts';
@@ -11,7 +11,9 @@ import {
 } from './workbook-values.ts';
 
 // 送评和回看都从作答冻结的同一题位重建依赖，不能由历史清单自行声明哪些材料属于本题。
-export async function workbookRubricBasis(read: Pick<ReadContext, 'fact'>, paperId: FactId, attemptId: FactId, questionId: string) {
+export async function workbookRubricBasis(
+  read: Pick<ReadContext, 'fact'>, paperId: FactId, attemptId: FactId, questionId: string, historyTx?: ReadTransaction,
+) {
   const paper = await openFactOrNull(read, paperId);
   const submission = await openFactOrNull(read, attemptId);
   if (paper?.type !== workbookPaperType || submission?.type !== workbookAttemptType) return;
@@ -26,7 +28,7 @@ export async function workbookRubricBasis(read: Pick<ReadContext, 'fact'>, paper
     const ok = await catchUnavailable(
       () => readFrozenWorkbookBank(read, { ...attempt.paper, questions: [question] }, (fact, mode) => {
         if (mode === 'following') facts.set(fact.ref.id, fact);
-      }).then(() => true),
+      }, historyTx).then(() => true),
       isWorkbookUnavailable,
     );
     if (!ok) return;

@@ -96,6 +96,7 @@ export async function hasWorkbookOnceAttachmentReuse(
 
 export async function readWorkbookPaperSnapshot(
   tx: ReadTransaction, id: FactId, assertUnburnedFact: (ids: readonly string[]) => Promise<void>,
+  mode?: 'history',
 ): Promise<WorkbookPaperSnapshot | null> {
   const type = await factTypeOf(tx, id);
   if (type === null) {
@@ -107,7 +108,7 @@ export async function readWorkbookPaperSnapshot(
   const read = storageRead(tx);
   const fact = await read.fact(id, { mode: 'following' });
   const paper = workbookPaper(fact.value);
-  await readFrozenWorkbookBank(read, paper);
+  await readFrozenWorkbookBank(read, paper, undefined, mode === 'history' ? tx : undefined);
   return { paper, revision: fact.ref.rev, epoch: fact.accessEpoch, teaching: allowsPurpose(fact.purpose, 'teaching') };
 }
 
@@ -154,7 +155,9 @@ export async function loadWorkbookDetail<
   const sources = withWorkbookWorkspaceBasis(read);
   const attempts = [];
   for (const { id, rev, attempt, fact, appeals } of submissions) {
-    const bank = await catchUnavailable(() => readFrozenWorkbookBank(read, attempt.paper).then(() => true), isWorkbookUnavailable);
+    const bank = await catchUnavailable(
+      () => readFrozenWorkbookBank(read, attempt.paper, undefined, tx).then(() => true), isWorkbookUnavailable,
+    );
     if (!bank) continue;
     const mount = await historicalWorkbookMount(tx, paperId, fact, read, isWorkbookUnavailable);
     if (!mount && attempt.paperRev !== undefined) continue;
@@ -201,7 +204,7 @@ export async function readWorkbookCorrectionHistory(
   formalResult: (paper: WorkbookPaper, ref: FactRevisionRef) => Promise<StepAssessment | undefined>,
 ) {
   const read = storageRead(tx);
-  const { fact, attempt, question, index } = await openWorkbookCorrectionTarget(read, data);
+  const { fact, attempt, question, index } = await openWorkbookCorrectionTarget(read, data, tx);
   if (!await historicalWorkbookMount(tx, data.paperId, fact, read, isWorkbookUnavailable)) return null;
   const [formal, grades, appeals] = await Promise.all([
     formalResult(attempt.paper, fact.ref),
