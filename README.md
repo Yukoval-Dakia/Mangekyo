@@ -86,6 +86,8 @@ Studio 支持本机零费用题库核验。将 `MANGEKYO_IQDB_LOCAL_WASM` 设置
 - 教研室、自由对话、起步课堂、个人教材、四页拍卷、个人化排课与删除生命周期均在统一宿主 `runtime/host` 下装配，详见[产品需求](docs/PRD.md)与[模块装配 ADR](docs/adr/0013-module-five-primitives-and-host-assembly.md)。
 - 产品行为以 [PRD](docs/PRD.md) 与[术语表](GLOSSARY.md)为准，架构与边界以[架构说明](docs/ARCHITECTURE.md)、[仓库协作指引](AGENTS.md)及 [docs/adr/](docs/adr/0002-facts-derivations-commands.md) 为准。
 
+教学 Agent 可按[专项验收指南](docs/AGENT.md)单独测试。对照样本、真实工具回执与未通过项见 [Magpie Flash 实测报告](docs/agent-flash-evaluation.md)。
+
 ### 教学账户确认的滚动切换
 
 1. 暂停旧 Web 的附件、受账户约束的续轮和 JIT 流量，等这些写入完成。确认仍可能处理这些任务且缺少最终发前锁的 Worker 已退出，包括 v8。保留原部署、构建 ID 和 Temporal 历史，供屏障完成后恢复普通 PINNED 任务。

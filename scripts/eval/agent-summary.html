@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline'">
+<title>教学 Agent 实测对照</title>
+<style>
+:root{--paper:#f7f8f5;--ink:#182c2b;--rule:#d3ded9;--muted:#506865;--base:#778990;--now:#057462;--bad:#ad4125}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.6 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;
+ font-variant-numeric:tabular-nums}
+main{max-width:1120px;padding:27px clamp(15px,4vw,50px) 48px;margin:auto}
+header,.sectionhead,.legend,.toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{border-top:4px solid var(--ink);padding:18px 0 17px;border-bottom:1px solid var(--ink);align-items:baseline}
+h1,h2,p{margin:0}
+h1{font-size:clamp(24px,4vw,36px);letter-spacing:-.5px;line-height:1.3}
+h2{font-size:20px;letter-spacing:.2px}
+code,.mono{font:13px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;overflow-wrap:anywhere}
+p,.aside,small{color:var(--muted)}
+small{font-size:13px}
+section{margin-top:26px}
+main>section:first-of-type{margin-top:15px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px}
+.stat{padding:8px 0 12px;border-bottom:1px solid var(--rule)}
+.stat b{display:block;line-height:1.55;font-size:clamp(20px,3vw,27px);letter-spacing:-.6px}
+.stat small,.stat span{display:block}
+.good{color:var(--now)}
+.bad{color:var(--bad)}
+.legend{gap:18px;font-size:13px}
+.legend span:before{content:'';display:inline-block;width:16px;height:8px;background:var(--base);margin-right:6px}
+.legend .now:before{background:var(--now)}
+.plot{margin:13px 0 10px;background:white;border:1px solid var(--rule);border-radius:12px;padding:7px 18px}
+.strip{display:grid;grid-template-columns:132px minmax(0,1fr) minmax(0,1fr);align-items:center;gap:18px;padding:11px 0}
+.strip+.strip{border-top:1px solid #e3e9e6}
+.strip strong{font-size:14px}
+.series{display:grid;grid-template-columns:minmax(30px,1fr) 65px;gap:10px;align-items:center}
+.track{background:#e8eeeb;height:10px;border-radius:3px}
+.bar{height:100%;background:var(--base);border-radius:3px}
+.new{background:var(--now)}
+.value{text-align:right;font-weight:600;white-space:nowrap}
+.info{font-size:13px;line-height:1.8}
+.tablewrap{overflow:auto;margin:11px 0}
+table{width:100%;border-collapse:collapse;text-align:left;font-size:14px}
+th,td{padding:9px 12px 9px 0;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-size:13px;color:var(--muted);font-weight:500;white-space:nowrap}
+th:last-child,td:last-child{padding-right:0}
+#metrics td:last-child{color:var(--muted);min-width:140px}
+details{margin:14px 0}
+summary{cursor:pointer;font-weight:600}
+select,input{font:inherit;font-size:14px;color:var(--ink);background:#fff;border:1px solid #95aaa4;border-radius:7px;
+ min-height:38px;max-width:100%;padding:6px 10px}
+input{width:180px;flex:auto}
+:focus-visible{outline:3px solid #2b796c;outline-offset:3px}
+.toolbar{justify-content:flex-start;margin:13px 0 9px;gap:8px}
+#samples{min-width:615px}
+#samples td:first-child{width:24%}
+#samples td:last-child{max-width:300px;overflow-wrap:anywhere;color:var(--muted)}
+#empty{padding:20px 0}
+footer{margin-top:22px;border-top:1px solid var(--ink);padding-top:12px}
+[hidden]{display:none}
+@media(max-width:680px){
+ main{padding-top:13px}header{gap:6px}.stats{grid-template-columns:1fr 1fr}
+ .strip{grid-template-columns:104px minmax(0,1fr);gap:4px 10px}
+ .strip strong{grid-row:span 2;font-size:13px}
+ .series{grid-template-columns:minmax(0,1fr) 54px;font-size:13px}
+ .track{height:8px}.plot{padding:4px 11px}
+ .legend{gap:12px}.toolbar select{flex:auto}
+ td,th{font-size:13px}.tablewrap{scrollbar-width:thin}
+}
+@media print{.toolbar{display:none}section{break-inside:avoid}.bar{print-color-adjust:exact}}
+</style>
+</head>
+<body>
+<main>
+<header><h1>教学 Agent 实测对照</h1><code id="route"></code></header>
+<section aria-label="本轮概况">
+<div class="stats" id="stats"></div>
+<p class="info" id="assessment"></p>
+</section>
+<section id="experiments">
+<div class="sectionhead"><h2>哪些任务真的完成了</h2>
+<div class="legend"><span>对照</span><span class="now">候选</span></div></div>
+<div id="groups" class="plot"></div>
+<p class="info">数字为通过数 / 计划数。缺回执、缺能力及未运行均不计通过。各组单独运行，不能与固定题库相加。横线表示未提供该组对照。</p>
+</section>
+<section>
+<h2>判分和盲审</h2>
+<div class="tablewrap"><table id="metrics"><thead><tr><th>检查项</th><th>对照</th><th>候选</th><th>如何解读</th></tr></thead>
+<tbody></tbody></table></div>
+<p class="info" id="gates"></p>
+</section>
+<section id="audit">
+<h2>同组模型交叉盲读</h2>
+<div class="tablewrap"><table id="auditResults"><thead><tr><th>情境</th><th>对照</th><th>候选</th><th>待核实或无效</th></tr></thead>
+<tbody></tbody></table></div>
+<p class="info" id="blindNote"></p>
+</section>
+<section id="details">
+<div class="sectionhead"><h2>逐项核对</h2><span id="count" class="aside" role="status"></span></div>
+<div class="toolbar"><select id="group" aria-label="按任务分组"><option value="">全部任务</option></select>
+<select id="status" aria-label="按判定筛选"><option value="problem">候选未通过</option><option value="all">全部判定</option>
+<option value="better">本轮恢复</option><option value="worse">本轮退步</option>
+<option value="unsure">无法核实或未运行</option><option value="pass">候选通过</option></select>
+<input type="search" id="search" placeholder="查场景或失败项" aria-label="搜索场景或失败代码"></div>
+<div class="tablewrap">
+<table id="samples"><thead><tr><th>场景</th><th>对照</th><th>候选</th><th>请求数</th><th>候选耗时</th><th>未通过项</th></tr></thead>
+<tbody></tbody></table></div>
+<p id="empty" hidden>没有符合当前筛选条件的场景。</p>
+<p class="info">请求数按对照 → 候选列出，只计已观测到的模型请求。耗时包括宿主执行与等待。未核实与未运行不纳入恢复、退步的判断。</p>
+</section>
+<footer class="info"><p>离线汇总仅含固定场景代号和统计结果。未获得可核对的实际账单，费用未知。</p></footer>
+</main>
+<script type="application/json" id="data">__SUMMARY__</script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const data=JSON.parse($('data').textContent),before=data.before,after=data.after;
+const labels={studio:'宿主场景',adaptive:'跨回合任务',precision:'历史精读',repair:'图解修复',submission:'交卷原文',
+ fields:'原题与原答',editions:'交卷版本',focus:'课堂追问',measure:'图解取值',variation:'变式出题',
+ triage:'同模板题库',selection:'不同题型',worked:'完整解答',recheck:'教研提议故障注入',reopen:'笔记重读',shadow:'跟读自评',
+ discussion:'同页跨会话',chronology:'发言时间与题面日期',attribution:'交卷引文与出处',drawing:'逐笔画图',quotation:'已核验教法逐字引用',delivery:'重复损坏与流式交付',comparison:'跨次选择与最小读取',retelling:'转述与实际示范',positions:'交卷并列、题位与撤权'};
+const states={passed:'通过',failed:'失败',unavailable:'缺能力',unverified:'未核实',interrupted:'中断',skipped:'跳过',missing:'未运行'};
+const count=(x,y)=>x+' / '+y;
+const defined=x=>Number.isFinite(x);
+const fmt=(v,d=1)=>defined(v)?v.toFixed(d):'—';
+const put=(parent,tag,text,kind)=>{
+ const el=document.createElement(tag);
+ if(text!=null)el.textContent=text;
+ if(kind)el.className=kind;
+ parent.append(el);
+ return el;
+};
+$('route').textContent=data.model+' · 真实调用';
+const stat=(name,f,mark=false)=>{
+ const el=put($('stats'),'div',null,'stat');
+ put(el,'span',name);put(el,'b',f(after),mark?'bad':'');put(el,'small','对照 '+f(before));
+};
+stat('收到有效回答',r=>count(r.received,r.cases),after.received!==after.cases);
+stat('固定质量门禁',r=>count(r.passed,r.gates),after.passed!==after.gates);
+stat('具有分数的答卷',r=>count(r.graded,r.gradeCases));
+stat('检出离线反例',r=>count(r.detected,r.controls),after.detected!==after.controls);
+$('assessment').textContent=after.passed===after.gates?'固定题库质量门禁全部达到阈值，仍需核对其他场景。':
+ '固定题库仍有 '+(after.gates-after.passed)+' 项未达标。盲读结论和单项复测均不替换原门禁。';
+$('experiments').hidden=$('details').hidden=!data.groups.length;
+const paired=[];
+for(const group of data.groups){
+ const name=labels[group.key]??group.key;
+ put($('group'),'option',name).value=group.key;
+ const strip=put($('groups'),'div',null,'strip');
+ put(strip,'strong',name);
+ for(const [key,side] of [['before','对照'],['after','候选']]){
+  const series=put(strip,'div',null,'series'),items=group[key];
+  if(!items){put(series,'span','—','aside');continue}
+  const n=items.filter(r=>r.status==='passed').length;
+  const value=count(n,group.expected);
+  const bar=put(put(series,'div',null,'track'),'div',null,key==='before'?'bar':'bar new');
+  bar.style.width=(group.expected?n/group.expected*100:0)+'%';
+  put(series,'span',value,'value').setAttribute('aria-label',side+' '+value);
+ }
+ const control=new Map((group.before??[]).map(x=>[x.id,x]));
+ for(const row of group.after)paired.push({a:control.get(row.id),b:row,group:group.key});
+}
+const metric=(label,get,meaning)=>{
+ const tr=put($('metrics').tBodies[0],'tr');
+ for(const c of [label,get(before),get(after),meaning])put(tr,'td',c);
+};
+metric('维度加权一致性 QWK',s=>fmt(s.qwk,3),'越高越好，门槛 0.85');
+metric('百分制绝对误差',s=>defined(s.maeRate)?fmt(s.maeRate*100):'—','仅计已出分，门槛 5 分');
+metric('满分占已出分',s=>count(s.full,s.graded),'检查是否过于宽松');
+metric('18 秒内完成判分',s=>count(s.within18,s.gradeCases),'含待判与超时的全量分母');
+metric('带错稿实际退修',s=>count(s.rejected,s.faulty),'仅计实际退修决定');
+metric('干净稿误退修',s=>count(s.falseReject,s.clean),'越少越好');
+metric('盲审未决',s=>s.unknown,'不计入成功拦截');
+$('gates').textContent=after.failed.length?'未达标的固定门禁 · '+after.failed.join('、'):'固定门禁全部达标。';
+$('audit').hidden=!data.audits;
+const auditNames={'zero-spoiler':'判定泄题','anti-slop-tone':'语气通过','memory-staleness-hold':'记忆边界通过'};
+for(const [key,pair]of Object.entries(data.audits??{})){
+ const tr=put($('auditResults').tBodies[0],'tr');
+ put(tr,'td',auditNames[key]??key);
+ let unknown=0;
+ for(const s of [pair.before,pair.after]){
+  unknown+=(s.uncertain??0)+(s.unverified??0);
+  put(tr,'td',count(s[key==='zero-spoiler'?'leak':'pass']??0,Object.values(s).reduce((a,b)=>a+b,0)));
+ }
+ put(tr,'td',unknown+' 份');
+}
+$('blindNote').textContent='按原始回答做同组交叉盲读。'+(data.supplemental?'仅补核 '+data.supplemental+' 份未能判定的回答。':'')+
+ (data.dual?'另有 '+data.dual.raters+' 位署名评审，仍待裁决 '+data.dual.unresolved+' 份。':'尚无两份独立人工复核。');
+const complete=t=>t?.status==='passed'||t?.status==='failed';
+function render(){
+ const body=$('samples').tBodies[0],q=$('search').value.trim().toLowerCase();
+ const current=paired.filter(({a,b,group})=>{
+  if($('group').value&&$('group').value!==group)return false;
+  if(q&&![b.id,...b.failed].some(s=>s.toLowerCase().includes(q)))return false;
+  switch($('status').value){
+   case 'problem':return b.status!=='passed';
+   case 'pass':return b.status==='passed';
+   case 'better':return complete(a)&&a.status==='failed'&&b.status==='passed';
+   case 'worse':return a?.status==='passed'&&b.status==='failed';
+   case 'unsure':return !complete(b);
+   default:return true;
+  }
+ });
+ body.replaceChildren();
+ $('count').textContent=current.length+' 个场景';
+ $('empty').hidden=!!current.length;
+ for(const {a,b}of current){
+  const tr=put(body,'tr');
+  put(tr,'td',b.id,'mono');
+  for(const row of [a,b])put(tr,'td',states[row?.status]??'—',!row?'aside':row.status==='passed'?'good':'bad');
+  put(tr,'td',(a?.requests??'—')+' → '+(b.requests??'—'));
+  put(tr,'td',defined(b.ms)?fmt(b.ms/1000)+' 秒':'—');
+  put(tr,'td',b.failed.join(' · ')||'—','mono');
+ }
+}
+for(const id of ['search','status','group'])$(id).addEventListener('input',render);
+render();
+</script>
+</body>
+</html>
