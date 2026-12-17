@@ -76,6 +76,16 @@ function diagramClaim(nodes: MkxNode[], hasClaim: HasClaim) {
       // Ignore only a statically hidden subtree. A learner can reveal
       // data-dependent branches, so their text still needs checking.
       if (alwaysHidden(attrs.visible)) continue;
+      // A formula can be the quantity between a verb and its unit.
+      // Compare children still occupy independent sides.
+      if (tag === 'Formula' && !compare) {
+        if (typeof attrs.expr === 'string') {
+          const formula = formulaProjection(projectMkxFormula(attrs.expr, {}, numberSlot));
+          if (claims(formula)) return true;
+          run += formula;
+        }
+        continue;
+      }
       if (tag === 'Sym' || tag === 'SymVal') {
         const label = node.children.map(child => child.kind === 'text' ? child.text : child.kind === 'expr' ? displayed(child) : '').join('');
         const value = tag === 'SymVal' ? displayed(attrs.fallback) || label : label;

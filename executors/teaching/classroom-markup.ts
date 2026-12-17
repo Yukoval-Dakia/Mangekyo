@@ -80,8 +80,11 @@ function maskPracticeLinks(prose: string, streaming: boolean) {
 // inside TeX commands. Equation operands do not count as prose quantities.
 export function formulaProjection(body: string) {
   const blank = (part: string) => ' '.repeat(part.length);
-  const visible = body.replace(/\\[a-zA-Z]+|\\[,;! ]|[{}]/gu, blank);
-  const atom = /^(?:[a-zA-Z]+\s*=\s*)?[0-9０-９]+(?:[:：][0-9０-９]{2}|[.．][0０]+)?$/u.test(visible.trim());
+  const visible = body.replace(/\\sym\s*\{[^{}]*\}|\\[a-zA-Z]+|\\[,;! ]|[{}]/gu, blank);
+  // A single value can take its unit from the surrounding sentence
+  // (e.g. a time after t=3). Do not concatenate unrelated operands.
+  const numbers = /[0-9０-９]+(?:[:：][0-9０-９]{2}|[.．][0０]+)?/gu;
+  const atom = visible.match(numbers)?.length === 1;
   const hidden = (part: string) => '\u2060'.repeat(part.length);
   // Inspect each quantity in context so an operator elsewhere in the
   // formula cannot hide a time or count embedded in a text command.
@@ -233,9 +236,30 @@ export function maskExampleLines(code: string, maskPracticeCode: (span: string, 
   });
 }
 
+export const markdownPrefix = /^\s*(?:(?:[-+*]|>+|\d+[.)]|\[[ xX]\]|#{1,6})[ \t]+)*/u;
+
+export function practiceCorrection(part: string, replacement: string, clockRange: RegExp): string {
+  const prefix = part.match(markdownPrefix)![0];
+  const body = part.slice(prefix.length).trimEnd();
+  const trailing = part.slice(prefix.length + body.length);
+  // Keep outer delimiters even when a terminator or newline puts their
+  // matching half into the next frame.
+  const opening = body.match(/^[“「‘『【"（(*_~]{1,12}/u)?.[0] ?? '';
+  const punctuation = body.match(/(?:[。！？!?.]|…{1,2}|——)$/u)?.[0].replace(/[？?]/u, '。') ?? '';
+  const core = body.slice(0, body.length - punctuation.length);
+  const closing = core.match(/[”」’』】"）)*_~]{1,12}$/u)?.[0] ?? '';
+  // Keep wrappers around the claim, not the end of a discarded aside.
+  const pairs: Record<string, string> = { '”': '“', '」': '「', '’': '‘', '』': '『', '】': '【', '"': '"', '）': '（', ')': '(' };
+  const end = [...closing].filter(mark => pairs[mark] && opening.includes(pairs[mark])).join('');
+  const suffix = emphasisEnd(core.replace(clockRange, '$1至'), opening) + end;
+  // When the quote has its own closing mark, the punctuation belongs
+  // outside it in the next span. Do not invent a second stop inside.
+  return prefix + opening + replacement + (punctuation || end ? suffix + punctuation : '。' + suffix) + trailing;
+}
+
 // Collapse internal emphasis with the words it decorated. An unmatched
 // run may pair with a marker outside this clause or in an earlier frame.
-export function emphasisEnd(body: string, opening: string) {
+function emphasisEnd(body: string, opening: string) {
   const marks = body.match(/\*+|_+|~+/gu) ?? [];
   const first = opening.match(/[*_~]+/u)?.[0] ?? '';
   if (marks.length % 2 === 0) return first;

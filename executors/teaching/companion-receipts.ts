@@ -2,8 +2,8 @@ import { CODE_SPAN_SPLIT_PATTERN, INLINE_CITE_ID_PATTERN } from '@mangekyo/prese
 import { outsideCode } from '@mangekyo/presentation-runtime/mkx';
 import { checkClassroomDiagrams } from './classroom-diagrams.ts';
 import {
-  codeProjection, coordinatedQuotes, emphasisEnd, exerciseMaterials, indentedLine, maskExampleLines, maskExampleLists,
-  maskPracticeMarkup, quoteEnds, quotes, sentenceBody, sentenceEnds,
+  codeProjection, coordinatedQuotes, exerciseMaterials, indentedLine, maskExampleLines, maskExampleLists,
+  markdownPrefix, maskPracticeMarkup, practiceCorrection, quoteEnds, quotes, sentenceBody, sentenceEnds,
 } from './classroom-markup.ts';
 
 export { hasPracticeBoundary } from './classroom-markup.ts';
@@ -112,7 +112,7 @@ const planCompleted = new RegExp(
   `(?:已|刚刚|成功|被).{0,16}${operation}|${operation}(?:了|好|过|完成|成功|.{1,16}了[。!,;]?$)`, 'u',
 );
 
-const observation = /^我(?:已经?|刚才|刚刚?)?(?:查?看[到见过]?|发现|查|翻)(?:了(?:一?下)?)?/u;
+const observation = /^[我你](?:已经?|刚才|刚刚?)?(?:查?看[到见过]?|发现|查|翻)(?:了(?:一?下)?)?/u;
 // A plan and an edit verb identify the topic, not a receipt. Require a
 // completed change, a commitment by the instructor, or a direct acceptance.
 function claimsPlanChange(action: string) {
@@ -166,10 +166,15 @@ const assignment = new RegExp(
 );
 // Zero qualifies only the object of this delivery. A separate booking
 // or edit still needs a receipt, even in a message reporting zero tasks.
-const emptyDelivery = new RegExp(
-  '^(?:我们?|讲师|系统)?(?:会|将|再|就|自动){0,3}(?:[帮替为给]你)?(?:安排|布置|出|发送?|推送|送|提供|发放)?(?:给你)?共?' +
-  '[0零][道份套组个](?!.*' + exerciseQuantity.source + ')(?:[^。!,;题和及与并、]{0,16}题|' + exerciseNoun.source + ')[。!,;]?$', 'u',
+const deliveryLead = /^(?:我们?|讲师|系统)?(?:会|将|再|就|自动){0,3}(?:[帮替为给]你)?(?:安排|布置|出|发送?|推送|送|提供|发放)?(?:给你)?共?/u;
+const zeroExercise = new RegExp(
+  `^[0零][道份套组个](?!.*${exerciseQuantity.source})(?:[^。!,;题和及与并、]{0,16}题|${exerciseNoun.source})$`, 'u',
 );
+function emptyDelivery(clause: string) {
+  if (!/[0零][道份套组个]/u.test(clause)) return false;
+  const objects = clause.replace(deliveryLead, '').replace(/[。!,;]$/u, '');
+  return objects.split(/以及|和|及|与|并且?|、/u).every(item => zeroExercise.test(item));
+}
 const arrangeExercise = new RegExp(
   `安排(?:好|一下)?了?:?(?:给你|你(?:再?做|练|完成|参加)?)?(?:你的|的|后续的?)?${assignment.source}` +
   `|${assignment.source}(?:已经?|由系统|被|会|将|我|给你|帮你){0,3}安排`, 'u',
@@ -195,8 +200,8 @@ const workbookAddition = new RegExp(
   `练习册[中里上]?(?:放[进入]?了|多(?:出了?|了)|少了|增?加了|新增了)道?${exerciseList}|${exerciseList}(?:放|加)[进入到]了(?:你的)?练习册`, 'u',
 );
 const workbookLocation = /(?:你的?)?练习册[里中上]/u;
-const workbookObject = new RegExp(`(?:${workbookLocation.source}的?.{0,16}题|(?:你的?)?练习册)`, 'u');
-const workbookEdit = /(?:修?改掉?|删[除掉减]?)(?:一下)?/u;
+const workbookObject = new RegExp(`(?:${workbookLocation.source}的?(?:.{0,16}题|内容)|(?:你的?)?练习册)`, 'u');
+const workbookEdit = /(?:修?改[掉好]?|更新|删[除掉减]?)(?:了?一下)?/u;
 function workbookChange(actor: string, aspect: string) {
   const edit = workbookEdit.source + aspect;
   const object = workbookObject.source;
@@ -512,8 +517,16 @@ function infersBooking(text: string, prior: string) {
   return hasDate(result) && /^(?:已经?)?(?:预约|约练|约)(?:已经?)?到?了?$/u.test(result.replace(timeAdjunct, ''));
 }
 
+// Strip discourse markers before inferring an actor or matching an
+// anchored verb. Keep the negation in 并非 and the speaker in 老师表示.
+const assertionLead = /^(?:(?:并且|并(?!非|不|未|没)|然后|同时|接着|随后|那么|所以|因此):?)+/u;
 function claimsPracticeDelivery(text: string, presentsExercise = false, prior = '') {
-  text = text.replace(instructionTopic, '').replace(afterLesson, '');
+  text = text.replace(instructionTopic, '').replace(afterLesson, '').replace(assertionLead, '');
+  // An explanation without a booking premise, date or exercise may
+  // describe an unrelated agreement.
+  if (/^(?:说明|表示)/u.test(text) && (retryContext(prior) || hasDate(text) || practiceObject.test(text) || text.includes('预约'))) {
+    text = text.replace(/^(?:说明|表示):?/u, '');
+  }
   // A request for consent still offers an action. Leave questions about
   // the learner's own plan and ordinary how-to questions unchanged.
   const question = text.endsWith('?');
@@ -581,7 +594,7 @@ function claimsPracticeDelivery(text: string, presentsExercise = false, prior = 
     if (clockBooking.test(event) || (event !== timed && timedSession.test(event))) return true;
   }
   if (dated && /^约(?:一?个)?时间(?:复测|测验|约练|练习)[。!,;]?$/u.test(clause)) return true;
-  if (emptyDelivery.test(clause)) return false;
+  if (emptyDelivery(clause)) return false;
   if ((dated || question) && directHandoff.test(practiceTarget(clause))) return true;
   if (dated && (countedHandoff.test(clause) || makeupExercise.test(clause))) return true;
   if (taskReceipt.test(clause) && (dated || confirmed || /[会将]|安排好|预约成功/u.test(clause))) return true;
@@ -606,7 +619,8 @@ function claimsPracticeDelivery(text: string, presentsExercise = false, prior = 
   if (dated && instructor && /(?:让你(?:独立)?练|带着?你练|陪你练|考你|抽查你?)[0-9一两二三四五六七八九十几]{1,3}道|把.{1,24}题作为.{0,12}练习/u.test(action)) return true;
   if (dated && exercise && /^请?查收/u.test(clause)) return true;
   if (dated && /^(?:你|系统|讲师|我)?(?:将|会)?(?:自动)?开始复测[。!,;]?$/u.test(clause)) return true;
-  if (/(?:明早|明[天日])的?锁|[把将]锁/u.test(action) && lockOperation.test(action)) return claimsPlanChange(action);
+  const morningLock = /明早|明[天日](?:早上|早晨|上午)/u.test(action) && /(?:关[掉闭上好]?|打开|解开|设置)了?锁了?[。!,;]?$/u.test(clause);
+  if ((morningLock || /(?:明早|明[天日])的?锁|[把将]锁/u.test(action)) && lockOperation.test(action)) return claimsPlanChange(action);
   if ((instructor || completedActor.test(action)) && /(?:解锁了?明早|[把将给为]明早解锁了?)[。!,;]?$/u.test(action)) {
     return claimsPlanChange(action);
   }
@@ -673,7 +687,6 @@ function claimsPracticeDelivery(text: string, presentsExercise = false, prior = 
   return delivered || handoff.test(target) || arranged || issuePractice.test(target) || /把.{1,32}给你|让你做/u.test(target);
 }
 
-const markdownPrefix = /^\s*(?:(?:[-+*]|>+|\d+[.)]|\[[ xX]\]|#{1,6})[ \t]+)*/u;
 // Test the assertion, never its display delimiters. A closing quote can
 // already be outside this span when it follows the sentence terminator.
 const practiceText = (part: string) => normalize(part.replace(markdownPrefix, '').replace(/…|——/gu, '')).normalize('NFKC')
@@ -962,24 +975,6 @@ function practiceAssertion(masked: string, original: string): { start: number; c
 }
 
 const noPractice = '这次课堂对话没有安排后续练习';
-function practiceCorrection(part: string): string {
-  const prefix = part.match(markdownPrefix)![0];
-  const body = part.slice(prefix.length).trimEnd();
-  const trailing = part.slice(prefix.length + body.length);
-  // Keep outer delimiters even when a terminator or newline puts their
-  // matching half into the next frame.
-  const opening = body.match(/^[“「‘『【"（(*_~]{1,12}/u)?.[0] ?? '';
-  const punctuation = body.match(/(?:[。！？!?.]|…{1,2}|——)$/u)?.[0].replace(/[？?]/u, '。') ?? '';
-  const core = body.slice(0, body.length - punctuation.length);
-  const closing = core.match(/[”」’』】"）)*_~]{1,12}$/u)?.[0] ?? '';
-  // Keep wrappers around the claim, not the end of a discarded aside.
-  const pairs: Record<string, string> = { '”': '“', '」': '「', '’': '‘', '』': '『', '】': '【', '"': '"', '）': '（', ')': '(' };
-  const end = [...closing].filter(mark => pairs[mark] && opening.includes(pairs[mark])).join('');
-  const suffix = emphasisEnd(core.replace(clockRange, '$1至'), opening) + end;
-  // When the quote has its own closing mark, the punctuation belongs
-  // outside it in the next span. Do not invent a second stop inside.
-  return prefix + opening + noPractice + (punctuation || end ? suffix + punctuation : '。' + suffix) + trailing;
-}
 
 function checkPracticeSentence(sentence: string, original: string, prior: string, followedByStem: (end: number, intro: string) => boolean) {
   let corrected = false, output = '', offset = 0;
@@ -1014,7 +1009,8 @@ function checkPracticeSentence(sentence: string, original: string, prior: string
         // Projected code is isolated as a quote, but any punctuation
         // after its closing backtick still belongs to the source suffix.
         const externalStop = part.startsWith('`') && part.endsWith('`') && /^[*_~]*[。！？!?.，,、；;：:…—]/u.test(original.slice(offset));
-        const replacement = externalStop ? noPractice : practiceCorrection(maskPracticeMarkup(part.slice(start), false));
+        const replacement = externalStop ? noPractice
+          : practiceCorrection(maskPracticeMarkup(part.slice(start), false), noPractice, clockRange);
         output += part.slice(0, start) + stop + replacement;
       }
       if (material === '：' || material === ':') output += '请看' + material;
