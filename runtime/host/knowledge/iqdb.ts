@@ -9,7 +9,7 @@ import {
   assertDeletionWatermark, deletionWatermark, gatherSnapshot, sealCandidate, submitCandidate, type CandidatePolicy,
   failWork, readReadyWork, recordLocalRead, requestCatalogedWork, runEffect, type LoadedModule, type WorkRef,
   classifyKernelError, commandId, createPropagationHooks, factId, FactNotFoundError, guardAccess,
-  listCompletedEffects, listLiveFactRows, readAvailable, readFactRevHistory, readFactsWithRevs, readLearnerClock,
+  listCompletedEffects, listFactsStatus, listLiveFactRows, readAvailable, readFactRevHistory, readFactsWithRevs, readLearnerClock,
   readSlotStatus, revalidateManifest, stableId,
   type CommandHooks, type Db, type DbTransaction, type FactId, type Json, type JsonObject,
   type ReadTransaction, type Revision, type Tick,
@@ -604,29 +604,42 @@ export function openIqdb(
         parseSetQuestionTeachingInput(id, raw),
       );
       try {
+        const intent = await host.snapshot(async tx => {
+          const clock = await readLearnerClock(tx);
+          const read = host.read(tx, 'storage');
+          const question = await read.fact(questionId, { mode: 'following' });
+          if (question.type !== assetType || question.ref.rev !== expectedRev) throw requestError(409, questionRevisionChanged);
+          const metadata = await read.fact(await questionMetaDraftId(question.ref), { mode: 'following' });
+          const authorizeSources = allowed && includeSourceMaterial === true;
+          const shared = authorizeSources ? await intakeSharedParentSources(read, question) : undefined;
+          const materialIds = new Set([...questionSourceMaterialIds(question, metadata), ...(shared ? [shared.material.ref.id] : [])]);
+          const sources = await Promise.all(
+            [...materialIds].map(async materialId => {
+              const material = await read.fact(materialId, { mode: 'following' });
+              const intake = await host.readOrNull(tx, 'storage', intakeIdFor(materialId), { mode: 'following' });
+              return {
+                id: materialId, rev: material.ref.rev, intakeId: intake?.ref.id, witnesses: intake ? [material, intake] : [material],
+                teaching: hasTeaching(material.purpose),
+              };
+            }),
+          );
+          const pending = authorizeSources ? sources.filter(s => !s.teaching) : [];
+          if (pending.length && !(activity && capture)) throw requestError(409, sourcePermissionRequired);
+          return { clock, question, metadata, sources, pending, shared, authorizeSources };
+        });
         return await host.lockedCommand(
           modules,
           hooks!,
           async (tx, lockedExec) => {
-            const read = host.read(tx, 'storage');
-            const question = await read.fact(questionId, { mode: 'following' });
-            if (question.type !== assetType || question.ref.rev !== expectedRev) throw requestError(409, questionRevisionChanged);
-            const metadata = await read.fact(await questionMetaDraftId(question.ref), { mode: 'following' });
-            const authorizeSources = allowed && includeSourceMaterial === true;
-            const shared = authorizeSources ? await intakeSharedParentSources(read, question) : undefined;
-            const materialIds = new Set([...questionSourceMaterialIds(question, metadata), ...(shared ? [shared.material.ref.id] : [])]);
-            const sources = await Promise.all(
-              [...materialIds].map(async materialId => {
-                const material = await read.fact(materialId, { mode: 'following' });
-                const intakeId = (await host.readOrNull(tx, 'storage', intakeIdFor(materialId), { mode: 'following' }))?.ref.id;
-                return {
-                  id: materialId, rev: material.ref.rev, ...(intakeId ? { intakeId } : {}),
-                  teaching: hasTeaching(material.purpose),
-                };
-              }),
-            );
-            const pending = authorizeSources ? sources.filter(s => !s.teaching) : [];
-            if (pending.length && !(activity && capture)) throw requestError(409, sourcePermissionRequired);
+            const { clock, question, metadata, sources, pending, shared, authorizeSources } = intent;
+            const basis = [question, metadata, ...(shared ? [shared.parent, shared.material] : []), ...sources.flatMap(s => s.witnesses)];
+            const current = new Map((await listFactsStatus(tx, basis.map(f => f.ref.id))).map(row => [row.id, row]));
+            if (await readLearnerClock(tx) !== clock || basis.some(f => {
+              const row = current.get(f.ref.id);
+              return !row || row.currentRev !== f.ref.rev || row.accessEpoch !== f.accessEpoch || row.retractedRev !== null;
+            })) {
+              throw requestError(409, questionRevisionChanged);
+            }
             const run = (type: string, cmdKey: string, input: Json) =>
               lockedExec({ learner: tx.learner, actor: 'learner', purpose: 'storage', type, id: commandId(cmdKey), input });
             for (const s of pending) {

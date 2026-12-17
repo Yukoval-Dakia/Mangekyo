@@ -3,7 +3,7 @@
   "version": "0.19.0",
   "codename": "In the Margins",
   "channel": "stable",
-  "minSchemaVersion": 24,
+  "minSchemaVersion": 25,
   "title": "在书页上动手试一试，看看自己是从哪一步想岔的",
   "highlights": [
     "读到公式，试着指一指其中一个符号。正文、公式和图里对应的地方会一起亮起来。遇到能拖动的图，先猜一猜，再动手看看结果。课堂和活教材都能这样读。（MAN-256、MAN-259、MAN-305、MAN-310）",

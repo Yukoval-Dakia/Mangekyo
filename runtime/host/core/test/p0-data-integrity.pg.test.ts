@@ -411,6 +411,13 @@ suite('P0 data integrity regressions (PG18)', () => {
           )
         ).rows[0];
         expect(row).toEqual({ type: legacySelType, current_rev: 2, active: false });
+        const signals = await db.query(
+          `SELECT c.change_kind,c.tick<=l.auth_changed_tick AS fenced FROM change_set c
+           JOIN learners l ON l.id=c.learner_id AND l.shadow_build=c.build_id
+           WHERE l.id=$1 AND source_kind='selection' AND source_key=$2 ORDER BY tick,ordinal`,
+          [studioLearner, legacySelFactId],
+        );
+        expect(signals.rows).toEqual([{ change_kind: 'grant', fenced: true }, { change_kind: 'revoke', fenced: true }]);
       } finally {
         await db.query('DROP TRIGGER IF EXISTS p0_immutable_fact_type ON facts');
         await db.query('DROP FUNCTION IF EXISTS forbid_fact_type_mutation()');

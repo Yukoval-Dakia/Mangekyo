@@ -506,8 +506,10 @@ export function openTextbook(
     const mapped = classifyTextbookWriteError(error);
     throw mapped ? requestError(mapped.status, mapped.message) : error;
   };
-  async function readFact(tx: ReadTransaction, check: ExternalSourceCheck, use: string, id: string, rev?: unknown) {
-    const fact = await busFactReader(tx, use).fact(
+  async function readFact(
+    tx: ReadTransaction, check: ExternalSourceCheck, use: string, id: string, rev?: unknown, reader = busFactReader(tx, use),
+  ) {
+    const fact = await reader.fact(
       pageId(id), rev === undefined ? { mode: 'following' } : { mode: 'pinned', rev: revision(rev) },
     );
     await checkStudioExternalFact(tx, fact, STORAGE, 'learner');
@@ -890,24 +892,29 @@ export function openTextbook(
         const ids = await listFactIds(tx, { types: [textbookPageType, organizerNoteType], order: 'changed_desc' });
         const [pages, legacyNotes]: [TextbookShelfSummary[], TextbookSummary[]] = [[], []];
         const shelfSnap = input.shelf ? (await loadAuthorizedRecordFlowSnapshot(tx, { purpose: STORAGE })).snap : undefined;
-        for (const id of ids) {
-          const fact = await readAvailable(() => readFact(tx, check, purpose, id));
-          if (!fact) continue;
-          const tb = fact.type === textbookPageType ? textbookPageFrom(fact) : undefined;
-          if (tb?.archived) continue;
-          const { graphNeighbors, ...metadata } = tb && shelfSnap ? projectTextbookShelf(shelfSnap, fact.ref.id) : { graphNeighbors: [] };
-          const linked = graphNeighbors.filter(n => n.kind === 'concept' && isTextbookLinkKind(n.relation));
-          const conceptIds = [...new Set(linked.map(n => n.id))], conceptTitles = [...new Set(linked.map(n => n.title))];
-          const view = tb ? {
-            title: tb.title, kind: 'textbook' as const, readOnly: false,
-            ...(shelfSnap ? {
-              ...textbookShelfPage(tb), ...metadata,
-              ...(conceptTitles.length ? {
-                conceptIds, linkedConceptTitles: conceptTitles, linkedConceptCount: conceptIds.length,
+        for (let offset = 0; offset < ids.length; offset += 64) {
+          const reader = snapshotFactReaders(tx)(purpose, () => true);
+          const page = ids.slice(offset, offset + 64);
+          await reader.preloadFollowing(page);
+          for (const id of page) {
+            const fact = await readAvailable(() => readFact(tx, check, purpose, id, undefined, reader));
+            if (!fact) continue;
+            const tb = fact.type === textbookPageType ? textbookPageFrom(fact) : undefined;
+            if (tb?.archived) continue;
+            const { graphNeighbors, ...metadata } = tb && shelfSnap ? projectTextbookShelf(shelfSnap, fact.ref.id) : { graphNeighbors: [] };
+            const linked = graphNeighbors.filter(n => n.kind === 'concept' && isTextbookLinkKind(n.relation));
+            const conceptIds = [...new Set(linked.map(n => n.id))], conceptTitles = [...new Set(linked.map(n => n.title))];
+            const view = tb ? {
+              title: tb.title, kind: 'textbook' as const, readOnly: false,
+              ...(shelfSnap ? {
+                ...textbookShelfPage(tb), ...metadata,
+                ...(conceptTitles.length ? {
+                  conceptIds, linkedConceptTitles: conceptTitles, linkedConceptCount: conceptIds.length,
+                } : {}),
               } : {}),
-            } : {}),
-          } : { title: organizerNote(fact.value).title, kind: 'legacyNote' as const, readOnly: true };
-          (tb ? pages : legacyNotes).push({ id, rev: fact.ref.rev, purpose: fact.purpose, ...view } as TextbookShelfSummary);
+            } : { title: organizerNote(fact.value).title, kind: 'legacyNote' as const, readOnly: true };
+            (tb ? pages : legacyNotes).push({ id, rev: fact.ref.rev, purpose: fact.purpose, ...view } as TextbookShelfSummary);
+          }
         }
         return { pages, legacyNotes };
       });

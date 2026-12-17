@@ -602,7 +602,7 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
       },
     }));
     const queue = async () => (await db.query<{ slot_type: string; generation: string }>(
-      'SELECT slot_type, generation FROM work ORDER BY id',
+      "SELECT slot_type, generation FROM work WHERE family<>'projection' ORDER BY id",
     )).rows;
     const generation = (rows: Awaited<ReturnType<typeof queue>>) =>
       Number(rows.find(row => row.slot_type === 'companion.researchWake')?.generation);

@@ -29,6 +29,6 @@ describe('kernel migration count', () => {
 
   it('matches the current kernel migration array', () => {
     // Bump this number in the same commit that appends a kernel migration.
-    expect(kernelMigrationCount(SCHEMA_SOURCE)).toBe(24);
+    expect(kernelMigrationCount(SCHEMA_SOURCE)).toBe(25);
   });
 });

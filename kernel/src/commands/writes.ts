@@ -50,7 +50,8 @@ async function advanceFactRevision(
   spec: {
     readonly id: FactId; readonly expectedRev: number; readonly purpose: readonly string[]; readonly sticky: boolean;
     readonly kind: 'value' | 'retraction'; readonly data: Json; readonly author: Actor; readonly commandId: CommandId;
-    readonly tick: Tick; readonly bumpEpoch: boolean; readonly requireRetracted?: boolean;
+    readonly tick: Tick; readonly operation: PreparedWrite['kind']; readonly ordinal: number;
+    readonly bumpEpoch: boolean; readonly requireRetracted?: boolean;
   },
 ): Promise<Revision | null> {
   const nextRev = spec.expectedRev + 1;
@@ -64,7 +65,7 @@ async function advanceFactRevision(
   await tx.insert('fact_revs', {
     learner_id: tx.learner, fact_id: spec.id, rev: nextRev, data: JSON.stringify(spec.data), purpose: [...spec.purpose],
     sticky: spec.sticky, source_derivation_id: null, kind: spec.kind, author: spec.author,
-    command_id: spec.commandId, tick: spec.tick, corrects_rev: spec.expectedRev,
+    command_id: spec.commandId, write_kind: spec.operation, write_ordinal: spec.ordinal, tick: spec.tick, corrects_rev: spec.expectedRev,
   });
   return validatedRevision(nextRev);
 }
@@ -230,7 +231,8 @@ export async function applyFactWrites(
       if (priorRetracted) {
         const rev = await advanceFactRevision(tx, {
           id: write.id, expectedRev: priorRetracted.current_rev, purpose: write.purpose, sticky: write.sticky,
-          kind: 'value', data: write.data, author: options.actor, commandId: auditedCommandId, tick, bumpEpoch: true, requireRetracted: true,
+          kind: 'value', data: write.data, author: options.actor, commandId: auditedCommandId, tick,
+          operation: 'restore', ordinal: changes.length, bumpEpoch: true, requireRetracted: true,
         });
         if (rev === null) throw new Error('Fact update conflict');
         changes.push({ ref: { learner: tx.learner, id: write.id, rev }, factType: write.factType, kind: 'create' });
@@ -243,7 +245,7 @@ export async function applyFactWrites(
       await tx.insert('fact_revs', {
         learner_id: tx.learner, fact_id: write.id, rev: 1, data: JSON.stringify(write.data), purpose: write.purpose,
         sticky: write.sticky, source_derivation_id: null, kind: 'value', author: options.actor,
-        command_id: auditedCommandId, tick, corrects_rev: null,
+        command_id: auditedCommandId, tick, corrects_rev: null, write_kind: 'create', write_ordinal: changes.length,
       });
       changes.push({ ref: { learner: tx.learner, id: write.id, rev: validatedRevision(1) }, factType: write.factType, kind: 'create' });
       continue;
@@ -257,6 +259,7 @@ export async function applyFactWrites(
       id: write.id, expectedRev: row.current_rev, purpose, sticky,
       kind: write.kind === 'retract' ? 'retraction' : 'value', data: write.data,
       author: options.actor, commandId: auditedCommandId, tick,
+      operation: write.kind, ordinal: changes.length,
       bumpEpoch: write.kind === 'retract' || write.kind === 'set_purpose' || write.kind === 'restore',
     });
     if (rev === null) throw new Error('Fact update conflict');

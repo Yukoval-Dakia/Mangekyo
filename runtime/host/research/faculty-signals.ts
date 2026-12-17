@@ -4,7 +4,7 @@ import { composeConceptualSurgeryPrompt, shouldActivateConceptualSurgery } from 
 import { FACULTY_CHILD_JOB_KIND, reportActivityProgress } from '@mangekyo/temporal';
 import {
   createAuthorizedFactReader, createPropagationHooks, derivationId, factId, gatherSnapshot, listLiveFactRows, readAvailable,
-  readEffectiveDerivation, revalidateManifest, storeSettledValue,
+  readEffectiveDerivation, revalidateManifest, snapshotFactReaders, storeSettledValue,
   type Db, type DbTransaction, type DurableJobManager, type LiveFactRow, type ModelCompetitionOutputV1, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { isAssessmentErrorStage, type AssessmentErrorStage } from '@mangekyo/module-activity/views/assessment-values';
@@ -251,18 +251,17 @@ function pitfallRules({ id, type, data }: LiveFactRow): PreSubmitPitfallRuleCand
   return [];
 }
 
-export function createStudioPreSubmitAuthority(db: Db): WorkbookPreSubmitAuthority {
-  const host = studioHost(db);
+export function createStudioPreSubmitAuthority(): WorkbookPreSubmitAuthority {
   const witness = (learner: typeof studioLearner, row: LiveFactRow) => busWitnessOf({
     ref: { learner, id: row.id, rev: row.currentRev as Revision }, type: row.type, accessEpoch: row.accessEpoch,
   });
   return {
-    async loadRules(tx, scope) {
+    async loadRules(tx, scope, _paper, maySend) {
       const recent = (type: string) => listLiveFactRows(tx, {
         types: [type], purposes: [scope.purpose], order: 'changed_desc', limit: 40,
       });
       const [claims, assertions] = await Promise.all([recent(claimType), recent(memoryAssertionType)]);
-      const { items } = await readMisconceptions(tx, () => true);
+      const { items } = await readMisconceptions(tx, maySend);
       const rules = [...claims, ...assertions].flatMap(pitfallRules);
       for (const { fact, value, sources } of items) {
         if (!isAssessmentErrorStage(value.errorStage) || !value.sourceRefs.length) continue;
@@ -289,10 +288,21 @@ export function createStudioPreSubmitAuthority(db: Db): WorkbookPreSubmitAuthori
       }
       return items;
     },
-    openItem: (scope, item, cutoff): Promise<RecurringErrorEvidence | undefined> =>
-      host.snapshot(async tx => {
-        const maySend = () => true;
-        const read = createAuthorizedFactReader(tx, scope.purpose, maySend);
+    async prepareHistory(tx, scope, history, maySend) {
+      const read = snapshotFactReaders(tx)(scope.purpose, maySend);
+      const ids = [...new Set(history.map(item => item.submission.id))];
+      await read.preloadFollowing(ids);
+      const attempts = await Promise.all(ids.map(async id => {
+        const fact = await openFactWith(read, id);
+        return fact?.type === workbookAttemptType ? trySync(() => workbookAttempt(fact.value)) : undefined;
+      }));
+      await read.preloadFollowing(attempts.flatMap(a => a ? [factId(a.paperId)] : []));
+      await read.preloadPinned(attempts.flatMap(a => a?.paper.questions.flatMap(q =>
+        q.sourceQuestionRef ? [{ id: factId(q.sourceQuestionRef.id), rev: q.sourceQuestionRef.rev }] : []) ?? []));
+      const claims = await listLiveFactRows(tx, { types: [claimType], purpose: scope.purpose, order: 'id', limit: 24 });
+      const sticky = claims.filter(row => isRecord(row.data) && row.data.sticky === true);
+      return async (requested, item, cutoff): Promise<RecurringErrorEvidence | undefined> => {
+        if (requested.learner !== tx.learner || requested.purpose !== scope.purpose || requested.recipient !== scope.recipient) return;
         const subSnap = await openFactWith(read, item.submission.id);
         const attempt = subSnap?.type === workbookAttemptType ? trySync(() => workbookAttempt(subSnap.value)) : undefined;
         if (!subSnap || !attempt || subSnap.ref.rev !== item.submission.rev) return undefined;
@@ -322,8 +332,6 @@ export function createStudioPreSubmitAuthority(db: Db): WorkbookPreSubmitAuthori
         const activity = busWitnessOf(paperSnap);
         const source = { ref: busWitnessOf(qSnap, 'pinned'), itemId: 'question' };
         const grade = busWitnessOf(subSnap);
-        const claims = await listLiveFactRows(tx, { types: [claimType], purpose: scope.purpose, order: 'id', limit: 24 });
-        const sticky = claims.filter(row => isRecord(row.data) && row.data.sticky === true);
         return {
           submission: item.submission, itemId: item.itemId, activity, source, grade,
           admittedAt: birth.tick, basis: [activity, source.ref, ...sticky.map(row => witness(tx.learner, row))],
@@ -334,7 +342,8 @@ export function createStudioPreSubmitAuthority(db: Db): WorkbookPreSubmitAuthori
           },
           evaluation: { ref: grade, concept: busWitnessOf(conceptSnap), basis: [] },
         };
-      }),
+      };
+    },
   };
 }
 

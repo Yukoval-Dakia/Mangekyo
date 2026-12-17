@@ -16,10 +16,14 @@ export type WorkbookPreSubmitAuthority = {
   readonly purpose?: string; readonly recipient?: string; readonly maySend?: WorkspaceSourceRecipient;
   readonly loadRules?: (
     tx: ReadTransaction, scope: PreSubmitPitfallRead['scope'], paperId: FactId,
+    maySend: WorkspaceSourceRecipient,
   ) => Promise<readonly PreSubmitPitfallRuleCandidate[]>;
   readonly loadHistory?: (
     tx: ReadTransaction, scope: PreSubmitPitfallRead['scope'], paperId: FactId,
   ) => Promise<readonly RecurringErrorItemRef[]>;
+  readonly prepareHistory?: (
+    tx: ReadTransaction, scope: PreSubmitPitfallRead['scope'], history: readonly RecurringErrorItemRef[], maySend: WorkspaceSourceRecipient,
+  ) => Promise<PreSubmitPitfallRead['openItem']>;
   readonly openItem?: PreSubmitPitfallRead['openItem']; readonly observeDiscipline?: PreSubmitPitfallRead['observeDiscipline'];
 };
 export type WorkbookPreSubmitReadOptions = WorkbookPreSubmitAuthority & {

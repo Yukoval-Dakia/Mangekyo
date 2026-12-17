@@ -300,6 +300,11 @@ export async function readMisconceptions(
   if (rows.length) {
     const ids = rows.map(r => r.id);
     await rootReader.preloadFollowing(ids);
+    const references = rows.flatMap(row => {
+      const item = row.type === misconceptionType && trySync(() => contribution(row.data));
+      return item ? [factId(item.source.id)] : [];
+    });
+    await reader.preloadFollowing(references);
     await options.preloadFollowing?.(ids);
   }
   const observations: Observation[] = [], unsupported = [];

@@ -42,7 +42,10 @@ describe.skipIf(!testDatabaseUrl)('Candidate transactions in PostgreSQL', () => 
   const register = () => db.tx({ learner }, tx => tx.withLearnerWrite(tick => requestWork(tx, tick, request)));
   const sealed = (ref: WorkRef, mode?: 'following' | 'pinned') => seal(ref, policy, mode ? readFact(fact, mode) : undefined);
   const value = { kind: 'value', value: 3 };
-  const ledger = () => db.query('SELECT clock::text, current_id, last_id, changed_tick::text FROM learners JOIN slot_state ON id = learner_id');
+  const ledger = () => db.query(
+    'SELECT clock::text,current_id,last_id,changed_tick::text FROM learners JOIN slot_state ON id=learner_id WHERE slot_type=$1 AND slot_key=$2',
+    [slotType, request.slotKey],
+  );
 
   it.each([['S02: following after correction', 'following'], ['S15: pinned after purpose restoration', 'pinned']] as const)(
     '%s requires a fresh gather', async (_scenario, mode) => {
@@ -104,7 +107,13 @@ describe.skipIf(!testDatabaseUrl)('Candidate transactions in PostgreSQL', () => 
   it('distinguishes a slot rule rejection, terminal failure and cancellation', async () => {
     const ref = await register(), candidate = await sealed(ref);
     expect(await submitCandidate(db, ref, { ...policy, slot: { type: slotType, accept: () => ({ ok: false, reason: 'below threshold' } as const) } }, candidate.id, value, hooks)).toEqual({ kind: 'rejected', reason: 'below threshold' });
-    expect((await db.query('SELECT state, pending, last_error, current_id FROM work JOIN slot_state USING (learner_id, slot_type, slot_key)')).rows).toEqual([{ state: 'blocked', pending: 'none', last_error: { status: 'blocked', reason: 'below threshold' }, current_id: null }]);
+    const blocked = await db.query(
+      'SELECT state,pending,last_error,current_id FROM work JOIN slot_state USING (learner_id,slot_type,slot_key) WHERE slot_type=$1 AND slot_key=$2',
+      [slotType, request.slotKey],
+    );
+    expect(blocked.rows).toEqual([{
+      state: 'blocked', pending: 'none', last_error: { status: 'blocked', reason: 'below threshold' }, current_id: null,
+    }]);
     const failing = await register(), failed = await sealed(failing), terminal = { kind: 'failed', reason: 'deriver failed' };
     expect(await submitCandidate(db, failing, policy, failed.id, terminal, hooks)).toEqual(terminal);
     expect((await db.query('SELECT lifecycle, value FROM derivations WHERE id = $1', [failed.id])).rows).toEqual([{ lifecycle: 'failed', value: null }]);
