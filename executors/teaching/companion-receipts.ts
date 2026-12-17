@@ -173,17 +173,32 @@ const directHandoff = new RegExp(
 const workbookAddition = new RegExp(
   `练习册[中里上]?(?:放[进入]?了|多出了?|加了)道?${exerciseList}|${exerciseList}(?:放|加)[进入到]了(?:你的)?练习册`, 'u',
 );
-const workbookObject = /(?:你的?)?练习册(?:[里中上]的?.{0,16}题)?/u;
-const workbookEdit = /(?:修?改掉?|删[除掉]?)/u;
+const workbookLocation = /(?:你的?)?练习册[里中上]/u;
+const workbookObject = new RegExp(`(?:${workbookLocation.source}的?.{0,16}题|(?:你的?)?练习册)`, 'u');
+const workbookEdit = /(?:修?改掉?|删[除掉]?)(?:一下)?/u;
 function workbookChange(actor: string, aspect: string) {
   const edit = workbookEdit.source + aspect;
   const object = workbookObject.source;
   return new RegExp(`${actor}(?:${edit}${object}|[把将]${object}${edit})[。!,;]?$`, 'u');
 }
 const workbookReceipt = workbookChange('', '了');
-const workbookOffer = workbookChange(agentPredicate.source, '');
+const workbookOffer = workbookChange(agentPredicate.source, '了?');
+// Location before the verb, or the workbook item as topic. Require an
+// explicit actor so directions to edit one's own workbook stay intact.
+const workbookMutation = new RegExp(
+  `(?:${agentPredicate.source}在${workbookLocation.source}${workbookEdit.source}了?${assignedObject}` +
+  `|${workbookObject.source}${agentPredicate.source}${workbookEdit.source}了?)[。!,;]?$`, 'u',
+);
 const addExercise = new RegExp(`(?:[加放](?:上|了)?|多)${exerciseList}`, 'u');
-const availableExercise = new RegExp(`^你?就?(?:[会将]被安排|[会将]?有${exerciseList})`, 'u');
+const availableExercise = new RegExp(
+  `^(?:我们|你|课上|课表[上里中](?=[会将]))?就?(?:[会将]被安排|[会将]?有${exerciseList})`, 'u',
+);
+const bookingObject = `(?:你的?)?(?:这次的?|本次的?|的)?${exerciseList}`;
+const frontedBooking = new RegExp(`[把将]${bookingObject}排上了?[。!,;]?$`, 'u');
+const bookedExercise = new RegExp(
+  `^(?:我们?|讲师|系统)?(?:已经?|会|将|要|马上)?先?(?:[帮给为替]你)?` +
+  `(?:${bookingObject}排上了?|排上了?${bookingObject})[。!,;]?$`, 'u',
+);
 const poseExercise = new RegExp(`(?<![求算画得写推导列看指留])出了?${assignment.source}`, 'u');
 const completedDelivery = new RegExp(`(?:发|送|留|加|准备|推送|发送|推|安排)了(?:给你)?${exerciseList}`, 'u');
 const giveExercise = new RegExp(`(?:我们?|讲师|系统)(?:会|将|再|就|还){1,3}给你${assignment.source}`, 'u');
@@ -443,9 +458,11 @@ function claimsPracticeDelivery(text: string, presentsExercise = false) {
   const reservation = classroomReservation(clause, exercise);
   if ((dated || question) && directHandoff.test(practiceTarget(clause))) return true;
   if (dated && /^(?:我|讲师|系统)?(?:会|将)?再?给你[发送推][一两几]道[。!,;]?$/u.test(clause)) return true;
-  if (instructor && /把(?:你的?)?(?:复测|测验|练习|约练)排上了?[。!,;]?$/u.test(clause)) return true;
+  if (clause.includes('排上') && (bookedExercise.test(clause) || (instructor && frontedBooking.test(clause)))) return true;
+  if (dated && /^线[上下](?:复测|测验|约练)[。!]?$/u.test(clause)) return true;
   if (dated && exercise && /^课表[里中上][会将]安排/u.test(clause)) return true;
-  if (instructor && !negative.test(clause) && (workbookReceipt.test(action) || workbookOffer.test(clause))) return true;
+  if (clause.includes('练习册') && !negative.test(clause)
+    && ((instructor && workbookReceipt.test(action)) || workbookOffer.test(clause) || workbookMutation.test(clause))) return true;
   if (workbookAddition.test(target) && !negative.test(clause)) return true;
   if (dated && availableExercise.test(clause.replace(/^(?:你的)?练习册[里中上]?/u, ''))) return true;
   if (dated && instructor && /(?:让你(?:独立)?练|带着?你练|陪你练|考你|抽查你?)[0-9一两二三四五六七八九十几]{1,3}道|把.{1,24}题作为.{0,12}练习/u.test(action)) return true;
@@ -598,7 +615,11 @@ function* assertionSpans(sentence: string) {
 }
 
 // A stem can begin on a new line or in the following sentence.
-const stemStart = /^[\s*_~]*(?:请?(?:已知|设(?!置)|计算|求解?|解(?:答|方程|不等式)|判断|证明|写出|阅读)|(?:题目|题干|代码)(?:如下|是)?[：:])/u;
+const taskVerb = /请?(?:计算|求(?!助|你)解?|解(?:答|方程|不等式)|判断|证明|写出|阅读)/u;
+const stemStart = new RegExp(
+  `^[\\s*_~]*(?:请?(?:已知|设(?!置))|${taskVerb.source}|(?:(?:题目|题干|代码)(?:如下|是)?|如下)[：:]|(?:题目|题干|代码)如下\\s*\\n)`, 'u',
+);
+const conditionalTask = new RegExp(`^(?:若|如果|当)[^。！？!?]+(?:时|[，,；;])\\s*${taskVerb.source}`, 'u');
 // A word problem often asks for the unknown only after describing a
 // situation. Inspect just the adjacent sentence, never a later exercise.
 function hasExerciseStem(stem: string) {
@@ -606,6 +627,7 @@ function hasExerciseStem(stem: string) {
   const task = stem.replace(markdownPrefix, '').replace(/__([\p{L}\p{N}][^_\n]*)__/gu, '$1')
     .replace(/^[*_~]*请(?:你|问)?/u, '');
   if (/给你发|发给你|预约|安排练习|^你(?:想|需要|希望|觉得|有|看|打算)/u.test(task)) return false;
+  if (conditionalTask.test(task)) return true;
   if (/^(?:填空|(?:从|在)?下列.*选出|选[择出].*(?:答案|正确|错误|选项|一项))/u.test(task)) return true;
   if (/[（(]\s*[）)]|_{2,}/u.test(task)) return true;
   return /[?？]/u.test(task) && /多少|几|多[长远重高大快久]|哪|谁|什么|如何|怎么|[=＝]|\b(?:what|how|which|why)\b/iu.test(task);
@@ -626,7 +648,7 @@ function currentHandoff(tail: string) {
   const next = tail.replace(/^(?:并且?|同时|然后|接着|随后|再)/u, '');
   return !hasDate(tail) && (immediateDelivery.test(tail) || giveExercise.test(tail)
     || (next !== tail && (directHandoff.test(next) || arrangeExercise.test(next)))
-    || sendExercise.test(tail) || poseExercise.test(tail) || prepareExercise.test(tail));
+    || sendExercise.test(tail) || createExercise.test(tail));
 }
 
 function practiceClauses(sentence: string) {
@@ -721,7 +743,9 @@ function practiceAssertion(masked: string): { start: number; claim: string; sepa
   const whole = { start: 0, claim: masked };
   const start = masked.match(markdownPrefix)![0].length;
   const rest = masked.slice(start);
-  const labels = displayLabel.exec(rest)?.[0] ?? /^[\p{L}\p{N}]{1,16}[：:][ \t]*(?=[*_~])/u.exec(rest)?.[0] ?? '';
+  const labels = displayLabel.exec(rest)?.[0]
+    ?? /^(?:(?:温馨)?(?:提醒|提示)|预告|注意|好消息)[：:][ \t]*/u.exec(rest)?.[0]
+    ?? /^[\p{L}\p{N}]{1,16}[：:][ \t]*(?=[*_~])/u.exec(rest)?.[0] ?? '';
   const labelEnd = start + labels.length;
   const codeEnd = masked.lastIndexOf('\0') + 1;
   const finished = completedLesson.exec(masked)?.[0];
@@ -865,12 +889,17 @@ function attributedSpeech(intro: string) {
 // material. Scope it to the first sentence or line, including a soft wrap
 // immediately after the colon. A masked quotation ends at its own ；.
 const exampleCue = /(?:示例句?|例句|原句|译文|比方说|(?:课?文[中里]|本文|作者)提到|(?:例如|比如)(?:说|这(?:样一)?句话?)?|翻译(?:一下)?|(?:翻译?|译)[成为][\p{L}]{1,6}[语文]|用[\p{L}]{1,6}[语文](?:怎么|如何)?(?:表达|说))/u;
-const materialHeading = /原文|课文|对话|(?<!\p{L})[如例]|判断(?:下列|以下|这个)?(?:句子|说法|表达)(?:是否正确|正误)/u;
-const languageHeading = new RegExp(`(?:${exampleCue.source}|${materialHeading.source}|[中英日法德西俄韩]文)(?:是|为)?[ \\t]*[：:]`, 'u');
-const quotedHeading = new RegExp(`(?:${languageHeading.source}|${exampleCue.source})$`, 'u');
+const languageObject = /(?:下列|以下|下面的?)?(?:这[个种]?|这?一?句)?(?:话|句子|说法|表达)/u;
+const judgmentHeading = new RegExp(`判断(?:${languageObject.source})?(?:是否(?:正确|恰当|合适)|正误|对错)`, 'u');
+const tenseHeading = /改写?[成为](?:一般|现在|过去|将来|完成|进行){1,3}时态?/u;
+const languageCue = new RegExp(
+  `(?:${exampleCue.source}(?:${languageObject.source})?|${judgmentHeading.source}|${tenseHeading.source}|原文|课文|对话|(?<!\\p{L})[如例])(?:是|为)?`, 'u',
+);
+const languageHeading = new RegExp(`(?:${languageCue.source}|[中英日法德西俄韩]文(?:是|为)?)[ \\t]*[：:]`, 'u');
+const quotedHeading = new RegExp(`(?:${languageHeading.source}|${languageCue.source})$`, 'u');
 // The quoted text is the object of the instruction. Keep this cue out of
 // unquoted headings so it cannot exempt a later claim in the same sentence.
-const analysisInstruction = /(?:^|[。！？!?；;，,\n]|请(?:你|大家|同学们)?|我们(?:一起)?来?)(?:先|试着)?分析(?:一下)?[ \t]*[：:]?$/u;
+const analysisInstruction = /(?:^|[。！？!?；;，,\n]|请(?:你|大家|同学们)?|我们(?:一起)?来?)(?:先|试着)?(?:分析|判断)(?:一下)?[ \t]*[：:]?$/u;
 const unquotedExample = new RegExp(
   languageHeading.source + String.raw`(?![ \t]*(?:\r?\n[ \t]*)?[“「‘『"])(?:[ \t]*\r?\n)?[^；;。！？!?.\r\n]*`, 'gu',
 );
@@ -898,8 +927,10 @@ function maskLanguageExamples(prose: string, streaming: boolean) {
       const stop = rest.search(/[。！？!?.\r\n]/u);
       const description = stop < 0 ? rest : rest.slice(0, stop);
       const after = description.replace(/^(?:这句话|这个句子|这种说法|这种表达|这里用的|这(?=是))/u, '');
-      const analysis = /^(?:是否(?:正确|恰当|合适)|正确吗)/u.test(after)
-        || ((description !== after || /判断(?:一下)?$/u.test(intro)) && /^(?:对吗|有什么问题)/u.test(after))
+      // A question about a complete quoted sentence differs from a
+      // request to confirm the lecturer's own offer (“…”对吗？).
+      const analysis = /^(?:是否(?:正确|恰当|合适)|正确吗|是对的吗)/u.test(after)
+        || ((description !== after || /[。！？!?.].$/u.test(example)) && /^(?:对吗|有什么问题)/u.test(after))
         || /^(?:的|是什么|是哪种|属于什么)?(?:时态|句型|语法|句法|句子(?:成分|结构)|句式|表达|主语|谓语|宾语|定语|状语|补语)/u.test(after)
         || /^表达(?:了)?(?:将来|现在|过去)/u.test(after);
       const instruction = after.replace(/^(?:请(?:你|大家|同学们)?)?(?:帮我)?(?:把(?:这句话|这个句子))?/u, '');
