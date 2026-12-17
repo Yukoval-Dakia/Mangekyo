@@ -33,10 +33,19 @@ function inlineText(prose: string, streaming: boolean) {
 // inline code, require separate prose before starting a new assertion.
 function maskPracticeLinks(prose: string, streaming: boolean) {
   const opaque = (length: number) => '\u2060'.repeat(length);
-  const link = /(?<!\\)\[([^[\]\r\n]*)(?:\]([\[(])|\]?$)/gu;
+  const link = /(?<!\\)\[([^[\]\r\n]*)(?:\]([\[(])|\](?!:)|$)/gu;
   let output = '', start = 0;
   for (let match; (match = link.exec(prose));) {
     const destination = match[2];
+    // Shortcut definitions can arrive after this sentence has streamed.
+    // Treat the brackets around a possible label as formatting in both
+    // passes, without hiding any prose or punctuation inside the label.
+    if (!destination && match[0].endsWith(']') && !(streaming && link.lastIndex === prose.length)) {
+      if (!match[1]!.trim() || /^[xX]$/u.test(match[1]!)) continue; // task-list checkbox
+      output += prose.slice(start, match.index) + invisible(1) + match[1] + invisible(1);
+      start = link.lastIndex;
+      continue;
+    }
     if (!destination && !streaming) break;
     const close = destination === '[' ? ']' : ')';
     let depth = 1, end = link.lastIndex;
