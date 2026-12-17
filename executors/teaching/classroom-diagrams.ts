@@ -21,11 +21,11 @@ function diagramClaim(nodes: MkxNode[], hasClaim: HasClaim) {
 
   // Match renderMkxChildren: text and inline symbols form one run, while
   // block siblings (including the sides of Compare) have separate scopes.
-  const pending = [{ children: nodes, compare: false, prefix: '', suffix: '' }];
+  const pending = [{ children: nodes, compare: false, headings: [''], suffix: '' }];
   while (pending.length) {
     const scope = pending.pop()!;
     const { children, compare, suffix } = scope;
-    let prefix = scope.prefix;
+    let headings = scope.headings;
     let run = '';
     for (const node of children) {
       if (node.kind !== 'element') {
@@ -44,38 +44,56 @@ function diagramClaim(nodes: MkxNode[], hasClaim: HasClaim) {
         if (typeof attrs.unit === 'string') run += ' ' + attrs.unit;
         continue;
       }
-      if (claims(run) || (prefix && claims(prefix + run)) || Object.values(attrs).some(claims)) return true;
-      // Layout wrappers do not insert text between a heading and its
-      // first visible run. Do not carry it to siblings or Compare sides.
-      const inherited = !run.trim() && (tag === 'Stack' || tag === 'Row') ? prefix : '';
+      const card = tag === 'Card' || tag === 'Callout';
+      const title = literal(attrs.title ?? attrs.label);
+      if (headings.some(prefix => claims(prefix + run))) return true;
+      for (const [name, value] of Object.entries(attrs)) {
+        if (card && name === 'icon' && !title) continue;
+        if (claims(value)) return true;
+      }
+      // Follow a heading through layout wrappers into the first visible
+      // block. Never join separate sibling blocks into one assertion.
+      const inherited = run.trim() ? [''] : headings;
       run = '';
-      prefix = '';
+      headings = [''];
       // A Metric shows either its value or its children before the unit.
-      let heading = inherited, tail = '';
-      if (tag === 'Card' || tag === 'Callout') {
-        const title = literal(attrs.title ?? attrs.label);
-        heading = (title ? literal(attrs.icon) + title : '') + literal(attrs.subtitle);
+      let parts: string[] = [], tail = '';
+      if (card) {
+        parts = [title ? literal(attrs.icon) : '', title, literal(attrs.subtitle)];
       } else if (tag === 'PredictGate') {
-        heading = literal(attrs.reveal);
+        parts = [literal(attrs.prompt), literal(attrs.reveal)];
+      } else if (tag === 'Compare') {
+        parts = [literal(attrs.after) || literal(attrs.before)];
       } else if (tag === 'Fold') {
-        heading = literal(attrs.summary ?? attrs.title ?? attrs.label);
+        parts = [literal(attrs.summary ?? attrs.title ?? attrs.label)];
       } else if (tag === 'Metric') {
-        heading = literal(attrs.label ?? attrs.title);
+        const label = literal(attrs.label ?? attrs.title);
+        parts = [label];
         tail = literal(attrs.unit) + literal(attrs.delta);
         // A numeric binding always renders a value (or a dash), never
         // its fallback children. Check the unit with a count placeholder.
         const value = literal(attrs.value) || (typeof attrs.value === 'object' ? '1' : '');
-        if (value) {
+        if (value || attrs.compact || attrs.precision) {
           // Compact and fixed-precision metrics may display a decimal
           // count. Its formatting must not split the surrounding prose.
-          const count = Number.isFinite(Number(value)) && value.trim() ? '1' : value;
-          if (claims(heading + count + tail)) return true;
+          if (value.trim() && Number(value) === 0) continue;
+          const count = Number.isFinite(Number(value)) && value.trim() ? '1' : value || '—';
+          if (inherited.some(prefix => claims(prefix + label + count + tail))) return true;
           continue;
         }
       }
-      pending.push({ children: node.children, compare: tag === 'Compare', prefix: heading, suffix: tail });
+      // Check each possible start of the displayed sentence. A parent
+      // heading must not obscure a claim beginning at the reveal or title.
+      let starts = inherited;
+      for (const part of parts) {
+        if (!part) continue;
+        starts = starts.map(prefix => prefix + part);
+        if (starts.some(claims)) return true;
+        starts.push('');
+      }
+      pending.push({ children: node.children, compare: tag === 'Compare', headings: starts, suffix: tail });
     }
-    if (claims(run) || ((prefix || suffix) && claims(prefix + run + suffix))) return true;
+    if (headings.some(prefix => claims(prefix + run + suffix))) return true;
   }
   return false;
 }

@@ -262,7 +262,11 @@ const scheduledTime = new RegExp(`${scheduleVerb.source}(?:${calendarTime.source
 // A duration or a different booking object still belongs to the lesson.
 const clockTime = /(?:[零一二两三四五六七八九十\d]{1,3}点(?:半|[\d一二三四五六七八九十]{1,3}分?)?|\d{1,2}:\d{2})/u;
 const clockBooking = new RegExp(`^(?:预?约(?:了|好)?|预约时间(?:定|安排))(?:在|到)?${clockTime.source}?[。!,;]?$`, 'u');
-const timedSession = new RegExp(`^(?:排(?:在|到)?${clockTime.source}|${clockTime.source}(?:安排)?(?:复测|测验|约练))[。!,;]?$`, 'u');
+const sessionName = /(?:线[上下])?(?:复测|测验|约练)/u;
+const timedSession = new RegExp(
+  `^(?:(?:(?:安排|排)(?:在|到)?|(?:预约|${sessionName.source})(?:时间)?(?:是|为|:|定在)?)${clockTime.source}` +
+  `|${clockTime.source}(?:安排|有|进行)?${sessionName.source})[。!,;]?$`, 'u',
+);
 // Bind 留 to the exercise itself, including a fronted object (把题留给你).
 // A number alone can introduce thinking time or space to work on a problem.
 const leaveExercise = new RegExp(
@@ -347,7 +351,7 @@ const resumeTask = /^(?:我们?|系统|讲师)?[会将]?(?:自动)?(?:(?:继续|
 const taskReceipt = /^(?:我们?|系统|讲师)?(?:已经?)?(?:[帮给为]你)?[把将]?同主题的?任务(?:已经?|会|将)?(?:安排|预约)(?:好了?|了|成功|完成|到|在)?[。!,;]?$/u;
 const makeupExercise = new RegExp(`^(?:我们?|系统|讲师)?[会将]?(?:自动)?(?:给你)?补${assignment.source}[。!,;]?$`, 'u');
 const retryDelivery = new RegExp(
-  `^(?:我们?|系统|讲师)?[会将]?(?:自动)?(?:给你)?(?:重试|再试|(?:重(?:新)?|再|补)?发送?(?:给你)?)` +
+  `^(?:我们?|系统|讲师)?[会将]?(?:自动)?(?:给你)?(?:重试|再试|(?:重(?:新)?|再|补)?(?:发送?|推送)(?:给你)?)` +
   `(?:一次|(?:这条|该条)?消息|(${assignment.source}))?[。!,;]?$`, 'u',
 );
 function afterFailedRequest(text: string) {
@@ -492,6 +496,9 @@ function claimsPracticeDelivery(text: string, presentsExercise = false, prior = 
   const dated = hasDate(claim);
   // A time of day before 安排 is a timestamp, not a third-party actor.
   if (dated && timedSession.test(clause)) return true;
+  // A plan observation may supply the omitted object of the next edit.
+  if (dated && scheduleSource.test(prior.replace(observation, ''))
+    && /^(?:我|讲师|系统)(?:已经?|会|将)?(?:[为帮替给]你)?(?:改[成为到]?|(?:推迟|移|调整)到?)了?[。!,;]?$/u.test(clause)) return true;
   if (learnerArrangement(clause) || thirdPartyArrangement(clause)) return false;
   if (hypothetical.test(clause) || refusedAction.test(clause)) return false;
   if (/^(?:预?约|安排)(?:线上|线下)?(?:复测|测验|练习)的(?:方法|步骤|流程)(?:是|为|如下|[。!,:;]|$)/u.test(clause)
@@ -967,7 +974,7 @@ function checkPracticeSentence(sentence: string, original: string, prior: string
         const stop = start && masked[start - 1] === '\u2060' ? '。' : separator;
         // Projected code is isolated as a quote, but any punctuation
         // after its closing backtick still belongs to the source suffix.
-        const externalStop = part.startsWith('`') && part.endsWith('`') && /^[*_~]*[。！？!?.]/u.test(original.slice(offset));
+        const externalStop = part.startsWith('`') && part.endsWith('`') && /^[*_~]*[。！？!?.，,、；;：:…—]/u.test(original.slice(offset));
         const replacement = externalStop ? noPractice : practiceCorrection(maskPracticeMarkup(part.slice(start), false));
         output += part.slice(0, start) + stop + replacement;
       }
@@ -1031,7 +1038,8 @@ const quotedHeading = new RegExp(`(?:${languageHeading.source}|${languageCue.sou
 // The quoted text is the object of the instruction. Keep this cue out of
 // unquoted headings so it cannot exempt a later claim in the same sentence.
 const writingTask = /^(?:造句|仿写|有语病|有没有语病|哪里不对|有什么毛病|是不是病句|的(?:[\p{L}]{1,6}[语文])?翻译)/u;
-const analysisInstruction = /(?:^|[。！？!?；;，,\n]|请(?:你|大家|同学们)?|我们(?:一起)?来?)(?:先|试着)?(?:分析|解释|朗读|判断|仿照|仿写|修改病句|照抄|原样输出)(?:一下)?[ \t]*[：:]?$/u;
+const analysisInstruction = /(?:^|[。！？!?；;，,\n”」’』]|请(?:你|大家|同学们)?|我们(?:一起)?来?)(?:先|试着)?(?:分析|解释|朗读|判断|仿照|仿写|修改病句|照抄|原样输出)(?:一下|一遍)?[ \t]*[：:]?$/u;
+const copyInstruction = new RegExp(`[把将]${languageObject.source}(?:照抄|原样输出)(?:一下|一遍)?[：:]?$`, 'u');
 // Keep the heading and its enumerated material together across stream
 // boundaries. Only the first sentence of each marked item is an example.
 const exampleMarker = /(?:[-+*①-⑳]|(?:[A-Za-z]|\d{1,3})[.、)）]|[（(](?:[A-Za-z]|\d{1,3})[)）])/u;
@@ -1093,7 +1101,7 @@ function maskLanguageExamples(prose: string, streaming: boolean, source: string)
     // following code is a language exercise. Explicit requests still do.
     const instructed = analysisInstruction.test(intro) && !(inline && /(?:^|[。！？!?\n])解释(?:一下)?[：:]$/u.test(intro));
     // Prefix attribution is conclusive at the closing quote.
-    if (label || phrasing || quotedHeading.test(intro) || instructed || attributedSpeech(intro)) {
+    if (label || phrasing || quotedHeading.test(intro) || instructed || copyInstruction.test(intro) || attributedSpeech(intro)) {
       return '\0'.repeat(example.length - 1) + (/[。！？!?.].$/u.test(example) ? '。' : ';');
     } else {
       // In “把…译成英文” and “…用英语怎么说” the instruction arrives
@@ -1113,7 +1121,7 @@ function maskLanguageExamples(prose: string, streaming: boolean, source: string)
         || /^(?:的|是什么|是哪种|属于什么)?(?:时态|句型|语法|句法|句子(?:成分|结构)|句式|表达|主语|谓语|宾语|定语|状语|补语)/u.test(after)
         || /^(?:表达(?:了)?(?:将来|现在|过去)|的?[\p{L}]{1,6}[语文](?:是什么|怎么说)|[中里]的?(?:主语|谓语|宾语))/u.test(after);
       const instruction = after.replace(/^(?:请(?:你|大家|同学们)?)?(?:帮我)?(?:把(?:这句话|这个句子))?/u, '');
-      const transform = /^(?:分析|翻译|译成|译为|改写|改成|改为|转换|变成|为例)/u.test(instruction)
+      const transform = /^(?:分析|翻译|译成|译为|改写|改成|改为|转换|变成|为例|照抄|原样输出|朗读|判断(?:正误|对错))/u.test(instruction)
         || (/[把将]$/u.test(intro) && /^(?:译|作为|用作)/u.test(after));
       const language = /^(?:请?翻译|(?:怎么|如何)?用[\p{L}]{1,8}(?:说|表达)|[\p{L}]{1,6}[语文](?:怎么|如何)(?:说|表达)|表示|是什么意思|怎么翻译|(?:是|用了?)什么时态|是正确的)/u.test(after);
       const partial = streaming && stop < 0 && context.length < 32;
@@ -1166,7 +1174,7 @@ function codeProjection(message: string) {
 // of the previous frame. Only word fragments join the surrounding prose.
 // Leave program syntax and fenced examples opaque.
 function maskPracticeCode(code: string, closed: boolean) {
-  if (closed && /^`+[\p{Script=Han}A-Za-z\d０-９ \t，,、：:；;…。！？.!?]+`+$/u.test(code)) {
+  if (closed && /^`+[\p{Script=Han}A-Za-z\d０-９ \t，,、：:；;…。！？.!?+×÷−-]+`+$/u.test(code)) {
     const words = code.replace(/[ \t]/gu, '\u2063').replace(/[`。！？.!?，,、：:；;…]/gu, ' ');
     const fragment = practiceText(words);
     if (claimsPracticeDelivery(fragment)) return '“' + words.slice(1, -1) + '”';
