@@ -99,7 +99,10 @@ export function maskPracticeMarkup(prose: string, streaming: boolean, onFormula?
 // as supplied. Check the following material independently, including any later claim.
 // Match only separators present in both source and projection, never a
 // colon inside a code span, equation, URL or quoted example.
-export function* exerciseMaterials(clauses: string[], source: string, isHandoff: (text: string) => boolean, stemStart: RegExp) {
+export function* exerciseMaterials(
+  clauses: string[], source: string,
+  isHandoff: (text: string, lead: string) => boolean, stemStart: RegExp,
+) {
   let offset = 0;
   for (const clause of clauses) {
     const raw = source.slice(offset, offset + clause.length);
@@ -120,7 +123,7 @@ export function* exerciseMaterials(clauses: string[], source: string, isHandoff:
       // following the literal makes a second claim.
       const next = matches[i + 1]?.index;
       const literal = /^[ \t*_~]*`/u.test(raw.slice(end, next));
-      if (!literal && isHandoff(clause.slice(end, next))) continue;
+      if (!literal && isHandoff(clause.slice(end, next), clause.slice(start, end))) continue;
       yield { masked: clause.slice(start, end), material: match[0] };
       start = end;
     }
@@ -159,4 +162,46 @@ export function* sentenceEnds(text: string, start = 0, streaming = false) {
     previous = boundary;
     yield boundary;
   }
+}
+
+// Escaped backticks render as literal punctuation. They cannot open
+// code, and their source positions must still line up with the reply.
+export function codeProjection(message: string) {
+  return message.replace(/(?<!\\)(?:\\\\)*\\`/gu, run => ' '.repeat(run.length));
+}
+
+// Collapse internal emphasis with the words it decorated. An unmatched
+// run may pair with a marker outside this clause or in an earlier frame.
+export function emphasisEnd(body: string, opening: string) {
+  const marks = body.match(/\*+|_+|~+/gu) ?? [];
+  const first = opening.match(/[*_~]+/u)?.[0] ?? '';
+  if (marks.length % 2 === 0) return first;
+  return first ? '' : marks.at(-1)!;
+}
+
+// A line wrap does not close a quotation. Keep the opening context until
+// the matching delimiter arrives, even if a sentence ended on another line.
+export const quoteEnds = new Map([['“', '”'], ['「', '」'], ['『', '』'], ['‘', '’'], ['"', '"']]);
+export const quotes = new RegExp([...quoteEnds].map(([open, close]) =>
+  open + '[^' + close + ']*(?:' + close + '|$)').join('|'), 'gu');
+
+// In “A”和“B”原样输出, the instruction follows the last object. Resolve
+// the shared context once, including a final quote that is still streaming.
+export function coordinatedQuotes(prose: string) {
+  const groups = new Map<number, { start: number; end: number }>();
+  let previous: RegExpMatchArray | undefined;
+  for (const span of prose.matchAll(quotes)) {
+    if (previous) {
+      const start = previous.index!;
+      const gap = prose.slice(start + previous[0].length, span.index);
+      if (/^[\s*_~]*(?:[，,]?\s*(?:和|以及|或[是者]?|与|及)|、)[\s*_~]*$/u.test(gap)) {
+        const group = groups.get(start) ?? { start, end: 0 };
+        group.end = span.index + span[0].length;
+        groups.set(start, group);
+        groups.set(span.index, group);
+      }
+    }
+    previous = span;
+  }
+  return groups;
 }

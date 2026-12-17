@@ -45,10 +45,13 @@ function diagramClaim(nodes: MkxNode[], hasClaim: HasClaim) {
         continue;
       }
       const card = tag === 'Card' || tag === 'Callout';
+      // The renderer gates the icon on attribute presence, even when
+      // evaluating the title itself would require a live binding.
+      const showsIcon = attrs.title || attrs.label;
       const title = literal(attrs.title ?? attrs.label);
       if (headings.some(prefix => claims(prefix + run))) return true;
       for (const [name, value] of Object.entries(attrs)) {
-        if (card && name === 'icon' && !title) continue;
+        if (card && name === 'icon' && !showsIcon) continue;
         if (claims(value)) return true;
       }
       // Follow a heading through layout wrappers into the first visible
@@ -59,7 +62,7 @@ function diagramClaim(nodes: MkxNode[], hasClaim: HasClaim) {
       // A Metric shows either its value or its children before the unit.
       let parts: string[] = [], tail = '';
       if (card) {
-        parts = [title ? literal(attrs.icon) : '', title, literal(attrs.subtitle)];
+        parts = [showsIcon ? literal(attrs.icon) : '', title, literal(attrs.subtitle)];
       } else if (tag === 'PredictGate') {
         parts = [literal(attrs.prompt), literal(attrs.reveal)];
       } else if (tag === 'Compare') {
