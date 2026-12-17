@@ -37,7 +37,7 @@ export const recovery = [
     RETURN true;
   END $$`,
   `CREATE FUNCTION rebuild_shadow(who text, job text, target bigint) RETURNS boolean LANGUAGE plpgsql AS $$
-  DECLARE base learners; b bigint; r fact_revs; c record; d derivations; k text; deletion bigint;
+  DECLARE base learners; b bigint; r fact_revs; e record; deletion bigint;
   BEGIN
     -- Competing builders must not insert the same next build. No foreground path takes this lock.
     IF NOT pg_try_advisory_xact_lock(7264042,hashtext(jsonb_build_array(current_schema(),who,'shadow')::text))
@@ -54,30 +54,37 @@ export const recovery = [
     IF base.projection_floor>0 THEN
       PERFORM shadow_record(who,b,base.projection_floor,'coverage','history','gap',base.projection_floor::text);
     END IF;
-    FOR r IN SELECT v.* FROM fact_revs v WHERE v.learner_id=who AND v.tick>base.projection_floor
-      AND NOT EXISTS (SELECT FROM tombstones WHERE learner_id=who AND kind='fact' AND id=v.fact_id)
-      ORDER BY v.tick,v.write_ordinal,v.fact_id,v.rev
+    -- Merge source metadata before opening any revision bodies. The shared order is assigned
+    -- on the original rows even when a legacy writer supplies no command-local ordinal.
+    FOR e IN
+      SELECT v.tick,v.capture_order AS seq,'fact' AS src,v.fact_id AS k,v.rev,NULL AS op,v.command_id AS origin,NULL AS part
+      FROM fact_revs v WHERE v.learner_id=who AND v.tick>base.projection_floor
+        AND NOT EXISTS (SELECT FROM tombstones WHERE learner_id=who AND kind='fact' AND id=v.fact_id)
+      UNION ALL
+      SELECT tick,capture_order,'command',id,NULL,'receipt',id,NULL
+      FROM commands cmd WHERE learner_id=who AND tick>base.projection_floor
+        AND NOT EXISTS (SELECT FROM tombstones t WHERE t.learner_id=who AND t.kind='command' AND t.id=cmd.id)
+      UNION ALL
+      SELECT x.t,x.seq,'slot',jsonb_build_array(d.slot_type,d.slot_key)::text,NULL,x.op,d.id,NULL
+      FROM derivations d CROSS JOIN LATERAL (VALUES
+        (effective_tick,effective_order,'effective'),
+        (selection_ended_tick,superseded_order,'superseded'),
+        (invalidated_tick,invalidated_order,'invalidated')
+      ) x(t,seq,op)
+      WHERE d.learner_id=who AND NOT d.is_shadow AND x.t>base.projection_floor
+      UNION ALL
+      SELECT started_tick,denial_order,'denial',owner_id,NULL,'revoke',label,step_key
+      FROM effects WHERE learner_id=who AND denial_order IS NOT NULL AND started_tick>base.projection_floor
+      ORDER BY tick,seq
     LOOP
-      PERFORM shadow_revision(b,r,(SELECT type FROM facts WHERE learner_id=who AND id=r.fact_id));
-    END LOOP;
-    FOR c IN SELECT id,tick FROM commands cmd WHERE learner_id=who AND tick>base.projection_floor
-      AND NOT EXISTS (SELECT FROM tombstones t WHERE t.learner_id=who AND t.kind='command' AND t.id=cmd.id)
-      ORDER BY tick,id
-    LOOP
-      PERFORM shadow_record(who,b,c.tick,'command',c.id,'receipt',c.id);
-    END LOOP;
-    FOR d IN SELECT * FROM derivations WHERE learner_id=who AND NOT is_shadow
-      AND greatest(effective_tick,selection_ended_tick,invalidated_tick)>base.projection_floor ORDER BY id
-    LOOP
-      k:=jsonb_build_array(d.slot_type,d.slot_key)::text;
-      IF d.effective_tick>base.projection_floor THEN
-        PERFORM shadow_record(who,b,d.effective_tick,'slot',k,'effective',d.id,NULL,d.id);
-      END IF;
-      IF d.selection_ended_tick>base.projection_floor THEN
-        PERFORM shadow_record(who,b,d.selection_ended_tick,'slot',k,'superseded',d.id,d.id);
-      END IF;
-      IF d.invalidated_tick>base.projection_floor THEN
-        PERFORM shadow_record(who,b,d.invalidated_tick,'slot',k,'invalidated',d.id,d.id);
+      IF e.seq IS NULL THEN RAISE EXCEPTION 'missing shadow source order'; END IF;
+      IF e.src='fact' THEN
+        SELECT * INTO STRICT r FROM fact_revs WHERE learner_id=who AND fact_id=e.k AND rev=e.rev;
+        PERFORM shadow_revision(b,r,(SELECT type FROM facts WHERE learner_id=who AND id=e.k));
+      ELSE
+        PERFORM shadow_record(who,b,e.tick,e.src,e.k,e.op,e.origin,
+          CASE WHEN e.op IN ('superseded','invalidated') THEN e.origin END,
+          CASE WHEN e.op='effective' THEN e.origin END,part=>e.part);
       END IF;
     END LOOP;
     INSERT INTO object_head(learner_id,build_id,changed_tick,object_id,fact_type,kind,subkind,current_rev,

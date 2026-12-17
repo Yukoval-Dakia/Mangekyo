@@ -86,6 +86,42 @@ suite('kernel schema migrations', () => {
     await pool.end().catch(() => {});
   });
 
+  it('preserves v24 data, fences unknown history and captures the next authorization transition', async () => {
+    const { db, schema } = await scratchSchema(pool, 'schema_v24');
+    schemas.push(schema);
+    // Seed at the real v24 boundary without duplicating the old schema or exposing a partial migration API.
+    await db.query('CREATE TABLE kernel_schema_migrations (version integer PRIMARY KEY CHECK (version > 0))');
+    await db.query(`CREATE FUNCTION seed_v24() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        INSERT INTO learners(id,clock) VALUES('legacy',4),('empty',0);
+        INSERT INTO facts(learner_id,id,type,current_rev,access_epoch,created_tick,changed_tick)
+          VALUES('legacy','old','note.entry',1,5,4,4);
+        INSERT INTO fact_revs(learner_id,fact_id,rev,data,purpose,sticky,kind,author,command_id,tick)
+          VALUES('legacy','old',1,'{"text":"original"}','{storage}',false,'value','learner','first',4);
+        RETURN NULL;
+      END $$`);
+    await db.query(`CREATE TRIGGER seed_legacy AFTER INSERT ON kernel_schema_migrations
+      FOR EACH ROW WHEN (NEW.version=24) EXECUTE FUNCTION seed_v24()`);
+    await applyKernelSchema(db);
+    expect((await db.query('SELECT learner_id,tick,change_kind FROM change_set')).rows).toEqual([
+      { learner_id: 'legacy', tick: '4', change_kind: 'gap' },
+    ]);
+    await db.schemaTransaction(async tx => {
+      await tx.query("UPDATE learners SET clock=5 WHERE id='legacy'");
+      await tx.query("UPDATE facts SET current_rev=2,access_epoch=6,purpose='{teaching}',changed_tick=5 WHERE learner_id='legacy'");
+      await tx.query(`INSERT INTO fact_revs(learner_id,fact_id,rev,data,purpose,sticky,kind,author,command_id,tick,write_kind)
+        SELECT learner_id,fact_id,2,data,'{teaching}',sticky,kind,author,'second',5,'set_purpose' FROM fact_revs`);
+    });
+    await db.query("SELECT rebuild_shadow(learner_id,id,generation) FROM work WHERE family='projection'");
+    const events = await db.query('SELECT change_kind,old_epoch,new_epoch FROM change_set WHERE build_id=2 ORDER BY tick,ordinal');
+    expect(events.rows).toMatchObject([
+      { change_kind: 'gap' }, { change_kind: 'revoke', old_epoch: '5', new_epoch: '6' }, { change_kind: 'grant' },
+    ]);
+    expect((await db.query('SELECT object_id,current_rev,access_epoch FROM object_head')).rows).toEqual([
+      { object_id: 'old', current_rev: 2, access_epoch: '6' },
+    ]);
+  });
+
   it('upgrades a pre-migration v1 database to the exact schema of a fresh database', async () => {
     const fresh = await scratchSchema(pool, 'schema_fresh');
     schemas.push(fresh.schema);

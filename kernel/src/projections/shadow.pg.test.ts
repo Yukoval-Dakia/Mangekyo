@@ -4,10 +4,13 @@ import { noteModule } from '../../test/commands/fixture.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../test/learner-database.ts';
 import { createCommandHandler } from '../commands/handle.ts';
 import { snapshotFactReaders } from '../commands/reads.ts';
+import { withinLearnerTransaction } from '../db/learner.ts';
 import type { Db } from '../db/types.ts';
 import { defineCommand } from '../declarations/define.ts';
 import { commandId, factId, learnerId, type Revision } from '../declarations/ids.ts';
+import { EXTERNAL_SOURCE_DENIAL_LABEL, externalSourceDenialOwner } from '../external-source-guard.ts';
 import { eraseOriginal } from '../lifecycle.ts';
+import { recordLocalRead } from '../work/effects.ts';
 import { newUlid } from '../work/identity.ts';
 import { relayPending, type WorkRef } from '../work/index.ts';
 import { shadowSlot, tables } from './capture.ts';
@@ -103,31 +106,118 @@ it.skipIf(!testDatabaseUrl)('retains the write order, hold target and correction
   withLearnerDatabase(learner, async db => {
     const [correction, hold] = [newUlid(), newUlid()].sort();
     await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
+      const publish = (key: string) => tx.insert('derivations', {
+        learner_id: learner, id: key, slot_type: 'example', slot_key: 'key', deriver: 'test', scope_keys: '{}',
+        lifecycle: 'effective', freshness: 'current', gather_tick: tick, effective_tick: tick, manifest: '{}',
+      });
+      await publish('z');
       const pair = [
         { id: hold!, type: 'companion.memoryHold', data: { target: id, held: true } },
         { id: correction!, type: 'activity.workbookCorrection', data: { itemId: 'item-7' } },
       ];
-      for (const [ordinal, fact] of pair.entries()) {
+      for (const fact of pair) {
         await tx.insert('facts', {
           learner_id: learner, id: fact.id, type: fact.type, current_rev: 1, created_tick: tick, changed_tick: tick,
         });
         await tx.insert('fact_revs', {
           learner_id: learner, fact_id: fact.id, rev: 1, tick, kind: 'value', author: 'learner', command_id: record.id,
-          write_kind: 'create', write_ordinal: ordinal, purpose: ['storage'], sticky: false, data: JSON.stringify(fact.data),
+          purpose: ['storage'], sticky: false, data: JSON.stringify(fact.data),
         });
       }
+      await tx.query("UPDATE derivations SET selection_ended_tick=$1,lifecycle='superseded' WHERE id='z'", [tick]);
+      await tx.insert('commands', {
+        learner_id: learner, id: record.id, type: record.type, input: '{}', state: 'done', tick,
+      });
+      await publish('a');
+      await tx.query("UPDATE derivations SET invalidated_tick=$1,lifecycle='stale' WHERE id='a'", [tick]);
     }));
-    const rows = async () => (await db.query(
-      `SELECT change_id,ordinal,change_kind,scope_key,part_id FROM change_set c JOIN learners l
+    const rows = async () => (await db.query<Record<string, unknown>>(
+      `SELECT c.* FROM change_set c JOIN learners l
        ON (l.id,l.shadow_build)=(c.learner_id,c.build_id) WHERE l.id=$1 ORDER BY tick,ordinal`, [learner],
     )).rows;
     const initial = await rows();
     expect(initial).toMatchObject([
-      { change_kind: 'create' }, { change_kind: 'hold', scope_key: id }, { change_kind: 'correction', part_id: 'item-7' },
+      { change_kind: 'effective' }, { change_kind: 'create' }, { change_kind: 'hold', scope_key: id },
+      { change_kind: 'correction', part_id: 'item-7' }, { change_kind: 'superseded' }, { change_kind: 'receipt' },
+      { change_kind: 'effective' }, { change_kind: 'invalidated' },
     ]);
     const work = await pending(db);
+    await db.query('DELETE FROM change_set WHERE learner_id=$1', [learner]);
     expect(await rebuild(db, work)).toBe(true);
-    expect(await rows()).toEqual(initial);
+    expect(await rows()).toEqual(initial.map(row => ({ ...row, build_id: '2' })));
     await db.query('SELECT discard_shadow($1,1)', [learner]);
-    expect(await rows()).toEqual(initial);
+    expect(await rows()).toEqual(initial.map(row => ({ ...row, build_id: '2' })));
+  }));
+
+it.skipIf(!testDatabaseUrl)('tracks selection continuity and remote denials even with unchanged storage purpose', () =>
+  withLearnerDatabase(learner, async db => {
+    const stamp = async () => (await db.query('SELECT auth_changed_tick FROM learners')).rows[0];
+    const select = async (rev: number, since: number, recipient?: string) => {
+      await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
+        if (rev === 1) await tx.insert('facts', {
+          learner_id: learner, id, type: 'capture.externalSelection', current_rev: rev, created_tick: tick, changed_tick: tick,
+        });
+        else await tx.query('UPDATE facts SET current_rev=$1,changed_tick=$2 WHERE id=$3', [rev, tick, id]);
+        const recipients = recipient ? [{ id: recipient, purpose: 'teaching' }] : [];
+        const continuity = recipient ? [
+          { id: learner, purpose: 'storage', sinceEpoch: String(since) },
+          { ...recipients[0], sinceEpoch: String(rev) },
+        ] : [];
+        const data = { id, root: { kind: 'page', id: 'page' }, preset: 'learning', active: !!recipient, recipients, continuity };
+        await tx.insert('fact_revs', {
+          learner_id: learner, fact_id: id, rev, tick, kind: 'value', author: 'learner', command_id: newUlid(),
+          write_kind: rev === 1 ? 'create' : 'correct', purpose: ['storage'], sticky: false, data: JSON.stringify(data),
+        });
+      }));
+      expect(await stamp()).toEqual({ auth_changed_tick: String(rev) });
+    };
+    await select(1, 1, 'teacher');
+    await select(2, 1, 'other');
+    await select(3, 1);
+    await select(4, 4, 'teacher');
+    const ownerId = externalSourceDenialOwner(id, '4');
+    const deny = (store = db) => recordLocalRead(store, {
+      learner, ownerId, ownerKind: 'session', stepKey: 'root', label: EXTERNAL_SOURCE_DENIAL_LABEL, input: { selectionId: id },
+    }, async () => 'denied', async () => {});
+    await expect(db.tx({ learner }, async tx => {
+      await deny(withinLearnerTransaction(db, tx));
+      throw Error('rollback denial');
+    })).rejects.toThrow('rollback denial');
+    expect(await stamp()).toEqual({ auth_changed_tick: '4' });
+    await deny();
+    await deny();
+    expect(await stamp()).toEqual({ auth_changed_tick: '5' });
+    const signals = async () => (await db.query<{ change_kind: string }>(
+      "SELECT * FROM change_set WHERE source_kind IN ('selection','denial') ORDER BY tick,ordinal",
+    )).rows;
+    const before = await signals();
+    expect(before.map(row => row.change_kind)).toEqual([
+      'grant', 'grant', 'revoke', 'grant', 'revoke', 'revoke', 'grant', 'grant', 'revoke',
+    ]);
+    expect(before[2]).toMatchObject({ scope_key: '["teacher", "teaching"]', old_epoch: '1', new_epoch: '2' });
+    expect(before[3]).toMatchObject({ scope_key: '["other", "teaching"]', new_purposes: ['teaching'] });
+    expect(before[8]).toMatchObject({ source_key: ownerId, part_id: 'root', tick: '5' });
+    const work = await pending(db);
+    await db.query('DELETE FROM change_set WHERE learner_id=$1', [learner]);
+    expect(await rebuild(db, work)).toBe(true);
+    expect(await signals()).toEqual(before.map(row => ({ ...row, build_id: '2' })));
+  }));
+
+it.skipIf(!testDatabaseUrl)('excludes overlapping membership intervals per build under concurrent writes', () =>
+  withLearnerDatabase(learner, async db => {
+    const add = (start: number, end: number | null, build = 1) => db.query(
+      `INSERT INTO scope_member(learner_id,build_id,changed_tick,scope_id,slot_type,slot_key,valid_from_tick,
+        valid_to_tick,eligible,eligibility_tick,member_changed_tick,scope_version)
+        VALUES($1,$2,0,'scope','slot','member',$3,$4,true,0,0,1)`, [learner, build, start, end],
+    );
+    await add(0, 4);
+    await add(4, 8);
+    await add(0, null, 2);
+    await expect(add(-1, 0)).rejects.toMatchObject({ code: '23514' });
+    await expect(add(2, 5)).rejects.toMatchObject({ code: '23P01' });
+    await expect(add(7, null)).rejects.toMatchObject({ code: '23P01' });
+    await expect(db.query('UPDATE scope_member SET valid_to_tick=6 WHERE valid_to_tick=4')).rejects.toMatchObject({ code: '23P01' });
+    const race = await Promise.allSettled([add(8, 12), add(10, null)]);
+    expect(race.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    await expect(db.query('UPDATE scope_member SET extractor_version=0')).rejects.toMatchObject({ code: '23514' });
   }));

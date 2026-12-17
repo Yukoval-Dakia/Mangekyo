@@ -1,3 +1,5 @@
+import { authority } from './authority.ts';
+
 // One reserved routed work key per learner. Only the current generation can be relayed.
 // No business payload, second delivery lane or independent notification protocol.
 export const shadowSlot = 'kernel.projectionShadow';
@@ -36,12 +38,13 @@ export const capture = [
     SELECT COALESCE(max(ordinal),0)+1 INTO pos FROM change_set WHERE learner_id=who AND build_id=b AND tick=t;
     INSERT INTO change_set(learner_id,build_id,changed_tick,tick,ordinal,change_id,source_kind,source_key,change_kind,
       old_version,new_version,old_epoch,new_epoch,old_purposes,new_purposes,part_id,scope_key,generation,deletion_generation,origin_ref)
-    VALUES(who,b,t,t,pos,jsonb_build_array(src,k,t,op,origin,prev,next_ver,part)::text,src,k,op,
+    VALUES(who,b,t,t,pos,jsonb_build_array(src,k,t,op,origin,prev,next_ver,part,scope)::text,src,k,op,
       prev,next_ver,prev_epoch,epoch,prev_uses,uses,part,scope,t,deletion,origin);
     IF pos=1 AND b=(SELECT shadow_build FROM learners WHERE id=who) THEN
       PERFORM shadow_queue(who,t);
     END IF;
   END $$`,
+  ...authority,
   `CREATE FUNCTION shadow_revision(b bigint, r fact_revs, typ text) RETURNS void LANGUAGE plpgsql AS $$
   DECLARE prior fact_revs; op text; address text; target text;
   BEGIN
@@ -76,6 +79,7 @@ export const capture = [
       PERFORM shadow_record(r.learner_id,b,r.tick,'fact',r.fact_id,op,r.command_id,
         NULLIF(r.rev-1,0)::text,r.rev::text,prior.revision_epoch,r.revision_epoch,prior.purpose,r.purpose,address,target);
     END LOOP;
+    IF shadow_selection_type(typ) THEN PERFORM shadow_authority(b,r); END IF;
   END $$`,
   `CREATE FUNCTION capture_revision() RETURNS trigger LANGUAGE plpgsql AS $$
   BEGIN
@@ -88,7 +92,8 @@ export const capture = [
   BEGIN
     SELECT f.type,l.shadow_build INTO STRICT typ,b FROM facts f JOIN learners l ON l.id=f.learner_id
       WHERE f.learner_id=NEW.learner_id AND f.id=NEW.fact_id;
-    IF typ='companion.memoryHold' OR NEW.write_kind IN ('set_purpose','restore','unknown') OR NEW.kind='retraction' THEN
+    IF typ='companion.memoryHold' OR shadow_selection_type(typ)
+      OR NEW.write_kind IN ('set_purpose','restore','unknown') OR NEW.kind='retraction' THEN
       UPDATE learners SET auth_changed_tick=GREATEST(auth_changed_tick,NEW.tick) WHERE id=NEW.learner_id;
     END IF;
     PERFORM shadow_revision(b,NEW,typ);
@@ -104,6 +109,21 @@ export const capture = [
   END $$`,
   `CREATE TRIGGER record_command AFTER INSERT ON commands FOR EACH ROW
      WHEN (NEW.tick IS NOT NULL) EXECUTE FUNCTION log_command()`,
+  `CREATE FUNCTION order_selection() RETURNS trigger LANGUAGE plpgsql AS $$
+  BEGIN
+    IF NEW.effective_tick IS NOT NULL AND OLD.effective_tick IS NULL THEN
+      NEW.effective_order:=nextval('shadow_source_order');
+    END IF;
+    IF NEW.selection_ended_tick IS NOT NULL AND OLD.selection_ended_tick IS NULL THEN
+      NEW.superseded_order:=nextval('shadow_source_order');
+    END IF;
+    IF NEW.invalidated_tick IS NOT NULL AND OLD.invalidated_tick IS NULL THEN
+      NEW.invalidated_order:=nextval('shadow_source_order');
+    END IF;
+    RETURN NEW;
+  END $$`,
+  `CREATE TRIGGER stamp_selection BEFORE INSERT OR UPDATE OF effective_tick,selection_ended_tick,invalidated_tick
+    ON derivations FOR EACH ROW WHEN (NOT NEW.is_shadow) EXECUTE FUNCTION order_selection()`,
   `CREATE FUNCTION log_selection() RETURNS trigger LANGUAGE plpgsql AS $$
   DECLARE b bigint; k text; who text:=NEW.learner_id;
   BEGIN
