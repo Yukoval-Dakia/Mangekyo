@@ -1,4 +1,4 @@
-export { MKX_MAX_BYTES, parseMkx, splitMkxSegments } from './parser.ts';
+export { MKX_MAX_BYTES, parseMkx, rewriteMkxFences, splitMkxSegments } from './parser.ts';
 export {
   MKX_VERSION, type InlineNode, type InteractionPrompt, type MkxAttribute, type MkxDocument, type MkxElement,
   type MkxExpression, type MkxMetadata, type MkxNode, type MkxOptions, type MkxSegment, type MkxSlot, type MkxValidation,
