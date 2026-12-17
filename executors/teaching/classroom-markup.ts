@@ -272,6 +272,30 @@ export const quoteEnds = new Map([['“', '”'], ['「', '」'], ['『', '』']
 export const quotes = new RegExp([...quoteEnds].map(([open, close]) =>
   open + '[^' + close + ']*(?:' + close + '|$)').join('|'), 'gu');
 
+// Isolate quoted assertions from their attribution and following narration.
+// A quoted noun alone still belongs to the surrounding delivery clause.
+export function* assertionSpans(sentence: string, isAssertion: (quote: string) => boolean) {
+  let start = 0;
+  for (const match of sentence.matchAll(quotes)) {
+    const quote = match[0];
+    if (!isAssertion(quote)) continue;
+    if (match.index > start) yield sentence.slice(start, match.index);
+    yield quote;
+    start = match.index + quote.length;
+    // The closing emphasis belongs to the quoted assertion. Never let a
+    // second assertion consume it as its own opening delimiter.
+    const opening = /[*_~]+$/u.exec(sentence.slice(0, match.index))?.[0];
+    if (opening) {
+      // Adjacent emphasized spans can share a run of delimiters.
+      let end = start;
+      while (end - start < opening.length && sentence[end] === opening[opening.length - 1 - (end - start)]) end++;
+      if (end > start) yield sentence.slice(start, end);
+      start = end;
+    }
+  }
+  if (start < sentence.length) yield sentence.slice(start);
+}
+
 // In “A”和“B”原样输出, the instruction follows the last object. Resolve
 // the shared context once, including a final quote that is still streaming.
 export function coordinatedQuotes(prose: string, introducesPair: (intro: string) => boolean) {
