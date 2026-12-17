@@ -1,5 +1,6 @@
 import { CODE_SPAN_SPLIT_PATTERN, INLINE_CITE_ID_PATTERN } from '@mangekyo/presentation-runtime/inline-citations';
-import { mapDollarMath, mkxSummary, outsideCode, parseMkx, rewriteMkxFences, stripInline, type MkxNode } from '@mangekyo/presentation-runtime/mkx';
+import { mapDollarMath, outsideCode } from '@mangekyo/presentation-runtime/mkx';
+import { checkClassroomDiagrams } from './classroom-diagrams.ts';
 
 type Receipts = { draft: boolean; memory: boolean };
 
@@ -801,7 +802,7 @@ function lessonContinuation(before: string, after: string) {
   if (/^(?:建议你|你|请|我|讲师|系统|不|未|没)/u.test(after)) return after;
   return '我会' + after;
 }
-function practiceAssertion(masked: string): { start: number; claim: string; separator?: string } {
+function practiceAssertion(masked: string, original: string): { start: number; claim: string; separator?: string } {
   const whole = { start: 0, claim: masked };
   const start = masked.match(markdownPrefix)![0].length;
   const rest = masked.slice(start);
@@ -814,7 +815,11 @@ function practiceAssertion(masked: string): { start: number; claim: string; sepa
   const materialEnd = masked.lastIndexOf('\u2060') + 1;
   const separate = materialEnd && !hasDate(masked.slice(0, materialEnd))
     && (/^[ \t]/u.test(masked.slice(materialEnd)) || hasDate(masked.slice(materialEnd)));
-  const codeEnd = Math.max(masked.lastIndexOf('\0') + 1, separate ? materialEnd : 0);
+  // Backticks projected as whitespace still delimit a separate example.
+  const tick = original.lastIndexOf('`') + 1;
+  const example = tick && masked[tick - 1] === ' ' && hasDate(masked.slice(tick))
+    && !hasDate(masked.slice(0, tick)) && !deliveryIntro.test(masked.slice(0, tick));
+  const codeEnd = Math.max(masked.lastIndexOf('\0') + 1, separate ? materialEnd : 0, example ? tick : 0);
   const finished = completedLesson.exec(masked)?.[0];
   if (finished && finished.length < masked.length) {
     const next = masked.slice(finished.length).replace(/^(?:然后|接着|再|随后)/u, '');
@@ -880,7 +885,7 @@ function checkPracticeSentence(sentence: string, original: string, prior: string
   for (const masked of [...assertionSpans(sentence)].flatMap(practiceClauses)) {
     const part = original.slice(offset, offset + masked.length);
     offset += masked.length;
-    const { start, claim, separator = '' } = practiceAssertion(masked);
+    const { start, claim, separator = '' } = practiceAssertion(masked, part);
     let text = practiceText(claim).replace(/[,、]/gu, '').replace(/\.$/u, '。');
     const source = scheduleSource.exec(prior)?.[0];
     if (source && prior === source + ',' && scheduleState.test(text.replace(timeAdjunct, ''))) text = source + text;
@@ -1018,11 +1023,11 @@ function maskLanguageExamples(prose: string, streaming: boolean) {
     if (!closed) return streaming ? '\0'.repeat(example.length) : example;
     const intro = prose.slice(Math.max(0, index - 40), index).replace(/[*_~]/gu, '').trimEnd();
     const label = /(?:句子|例句|例如|比如|这句话(?:的[\p{L}]{1,6}[语文])?|题目|题干|对话|选项|引号|翻译|用[\p{L}]{1,8}(?:表达|说))(?:[中里]的?)?(?:是|为)?[，,：: \t]*$/u.test(intro);
-    const phrasing = /(?:^|[。！？!?\n])我会说[：:]$/u.test(intro);
+    const phrasing = /(?:^|[。！？!?\n])我会说[：:]$/u.test(intro)
+      || /(?:弹窗|按钮|对话框|页面|界面)(?:上)?(?:显示|提示|写着)(?:了|的是)?[：:]?$/u.test(intro);
     if (!label && !phrasing && !quotedHeading.test(intro) && !analysisInstruction.test(intro) && !attributedSpeech(intro)) {
       // In “把…译成英文” and “…用英语怎么说” the instruction arrives
       // after the quoted punctuation. Wait for that context, not a guess.
-      if (!practiceObject.test(example) && !planTarget.test(example) && !booking.test(example)) return example;
       const end = index + example.length;
       // Skip the separator before the instruction, but never search past
       // the first sentence of the instruction or the lookahead limit.
@@ -1041,7 +1046,11 @@ function maskLanguageExamples(prose: string, streaming: boolean) {
       const transform = /^(?:分析|翻译|译成|译为|改写|改成|改为|转换|变成|为例)/u.test(instruction)
         || (/[把将]$/u.test(intro) && /^(?:译|作为|用作)/u.test(after));
       const language = /^(?:请?翻译|(?:怎么|如何)?用[\p{L}]{1,8}(?:说|表达)|[\p{L}]{1,6}[语文](?:怎么|如何)(?:说|表达)|表示|是什么意思|怎么翻译|(?:是|用了?)什么时态|是正确的)/u.test(after);
-      const partial = streaming && stop < 0 && context.length < 32;
+      // Every quotation can be teaching material. Only hold a closed
+      // quote for a later instruction if it could contain a claim.
+      const partial = streaming && stop < 0 && context.length < 32
+        && (practiceObject.test(example) || planTarget.test(example) || booking.test(example)
+          || hasDate(example) || /取消|任务|失败|重发|补发|安排|给你|发给/u.test(example));
       const grammar = /^(?:是|属于|使?用了?)(?:一?个|一?句)?(?:例句|示例|什么修辞|(?:一般|现在|过去|将来|完成|进行){1,3}时(?:态)?)/u.test(after);
       if (!transform && !language && !grammar && !analysis && !partial) return example;
     }
@@ -1141,10 +1150,20 @@ function sentenceBody(sentence: string) {
   return sentence.trimEnd().replace(/(?<=[。！？!?.])[”」’』】"）)*_~]+$/u, '');
 }
 
-// Both the boundary scan and the final check need the exercise noun to
-// wait for a stem. Keep all other code opaque at the same source offsets.
-function maskPracticeCode(code: string, closed: boolean) {
-  if (closed && /^`+(?:练习题?|复测|习题|测验|题目?)`+$/u.test(code)) return code.replaceAll('`', ' ');
+// Backticks can emphasize only part of a Chinese word or a quantity.
+// Keep plain word fragments at their original offsets in both projections.
+// Program syntax, punctuation and fenced examples stay opaque.
+function maskPracticeCode(code: string, closed: boolean, before: string) {
+  if (closed && /^`+[\p{Script=Han}A-Za-z\d０-９ \t]+[。！？.!?]?`+$/u.test(code)) {
+    const words = code.replace(/[`。！？.!?]/gu, ' ');
+    const fragment = practiceText(words);
+    // A standalone example sentence is a literal, not part of an
+    // external predicate. Keep counts and noun fragments visible.
+    const lead = before.slice(-48).split(/[。！？!?；;\n]/u).at(-1)!;
+    const attached = hasDate(lead) || /(?:我|讲师|系统|[给为帮替]你)(?:会|将|再|要)?\s*$/u.test(lead);
+    if ((/^\d+$/u.test(fragment) || /\p{Script=Han}/u.test(fragment))
+      && (attached || !claimsPracticeDelivery(fragment))) return words;
+  }
   return '\0'.repeat(code.length);
 }
 
@@ -1152,8 +1171,11 @@ function maskPracticeCode(code: string, closed: boolean) {
 function completeEnd(message: string) {
   let end = 0, ready = 0;
   let pendingStem = false;
-  const prose = outsideCode(message, part => part, (code, closed) =>
-    indentedLine(code) ? maskExampleLines(code) : maskPracticeCode(code, closed));
+  let before = '';
+  const prose = outsideCode(message, part => {
+    before = part;
+    return part;
+  }, (code, closed) => indentedLine(code) ? maskExampleLines(code) : maskPracticeCode(code, closed, before));
   const markup = maskPracticeMarkup(prose, true);
   const text = maskLanguageExamples(markup, true);
   for (const boundary of sentenceEnds(text)) {
@@ -1195,54 +1217,16 @@ function maskExampleLines(code: string) {
   });
 }
 
-// Check the same summaries used for headings, simple mode and speech.
-// A diagram is data: never run the prose rewriter on its source or
-// expressions. If visible body text claims delivery, use a plain fallback.
-function diagramClaim(nodes: MkxNode[]) {
-  const pending = nodes.slice();
-  while (pending.length) {
-    const node = pending.pop()!;
-    if (node.kind === 'expr') continue;
-    if (node.kind === 'element') pending.push(...node.children);
-    const values = node.kind === 'text' ? [node.text] : Object.values(node.attrs);
-    for (const value of values) {
-      if (typeof value !== 'string' || !/\p{Script=Han}/u.test(value)) continue;
-      const text = stripInline(value, true).trim();
-      if (checkPracticeProse(text) !== text) return true;
-    }
-  }
-  return false;
-}
-
 export function checkClassroomPractice(message: string, partial = false): string {
   if (partial) message = message.slice(0, completeEnd(message));
-  if (message.includes('```') && /mkx/iu.test(message)) {
-    message = rewriteMkxFences(message, (block, raw) => {
-      if (!block.closed) return;
-      if (diagramClaim(parseMkx(block.source).children)) return noPractice + '。';
-      const fields = { id: block.id, title: block.title, fallback: block.fallback };
-      let changed = false;
-      for (const key of ['title', 'fallback'] as const) {
-        const summary = mkxSummary(fields[key]);
-        if (summary && checkPracticeProse(summary) !== summary) {
-          fields[key] = noPractice + '。';
-          changed = true;
-        }
-      }
-      if (!changed) return;
-      // Preserve the original fence length, line endings and diagram ID.
-      const header = Object.entries(fields).flatMap(([key, value]) =>
-        value === undefined ? [] : [key + '="' + value.replace(/["\\]/gu, '\\$&') + '"']).join(' ');
-      return raw.replace(/^(\s*`{3,}\s*mkx)[^\r\n]*/iu, (_, opening) => opening + ' ' + header);
-    });
-  }
+  message = checkClassroomDiagrams(message, text => checkPracticeProse(text) !== text, noPractice + '。');
   return checkPracticeProse(message);
 }
 
 // Mask inline code at its UTF-16 offsets so punctuation inside an example
 // cannot end a sentence, but prose on both sides still describes one action.
 function checkPracticeProse(message: string) {
-  let offset = 0, masked = '';
+  let offset = 0, masked = '', before = '';
   // Keep the original offsets of complete examples, even when a fence
   // separates the introduction and the task into different prose blocks.
   const materialStems = new Set<number>();
@@ -1282,13 +1266,14 @@ function checkPracticeProse(message: string) {
         let at = offset + (last ? sentence.length : clauseEnd);
         while (at < message.length && /\s/u.test(message[at]!)) at++;
         return materialStems.has(at);
-      }) + sentence.slice(body.length);
+      }) + message.slice(offset + body.length, offset + sentence.length);
       offset += sentence.length;
       prior = lessonContext(body);
     }
     return output;
   }
   return outsideCode(message, (prose, last) => {
+    before = prose;
     masked += prose;
     return last ? flush() : '';
   }, (code, closed) => {
@@ -1301,13 +1286,13 @@ function checkPracticeProse(message: string) {
     const content = code.replace(/^[ \t]*(?:`{3,}|~{3,})[^\n]*\n/u, '');
     if (/[^`~\s]/u.test(content)) recordMaterial(start, code.length);
     if (code.startsWith('`') && !(lineStart && code.startsWith('```'))) {
-      masked += maskPracticeCode(code, closed);
+      masked += maskPracticeCode(code, closed, before);
       return '';
     }
     // A block is independent of the sentences before and after it.
-    const before = flush();
+    const checked = flush();
     offset += code.length;
-    return before + code;
+    return checked + code;
   });
 }
 
