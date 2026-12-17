@@ -2,8 +2,8 @@ import { studioTestCommands } from '../../../runtime/host/companion/test/modules
 import { id, seed } from './profile.mjs';
 
 // One independent writer per learner, with no unbounded queue if foreground holds the lock.
-export function background(db, modules, mode, recompute) {
-  const { send, sendAs } = studioTestCommands(db, modules, seed + '-load', 'storage');
+export function background(db, modules, mode, recompute, hooks) {
+  const { send, sendAs } = studioTestCommands(db, modules, seed + '-load', 'storage', { hooks });
   const counts = { completed: 0, busy: 0, failures: 0 };
   let pending;
   const task = async () => {

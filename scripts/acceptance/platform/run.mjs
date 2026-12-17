@@ -9,6 +9,9 @@ import { applyKernelSchema } from '../../../kernel/src/schema.ts';
 import { loadStudioTestModules } from '../../../runtime/host/companion/test/modules.ts';
 import { openStudioTestConfig } from '../../../runtime/host/companion/test/fixtures/studio-config.ts';
 import { asOf, inventory, scope, seed, seedProfile } from './profile.mjs';
+import { remoteBoundary } from './scenarios.mjs';
+import { cloneRestore, ledger } from './copy.mjs';
+import { assemble } from './assembly.mjs';
 import { background } from './load.mjs';
 import { paths, pythonMeter } from './paths.mjs';
 import { instrument, measure, percentiles, explain } from './meter.mjs';
@@ -48,18 +51,15 @@ assert(['postgres:', 'postgresql:'].includes(url.protocol));
 assert(Number.isSafeInteger(samples) && samples > 0);
 assert.equal(process.env.TZ, 'Asia/Tokyo');
 if (real) {
-  assert(['D212', 'D219'].includes(real) && process.env.P0_APPROVED_COPY === 'yes');
+  assert(['D212', 'D219', 'synthetic-copy'].includes(real) && process.env.P0_APPROVED_COPY === 'yes');
   assert(!process.env.P0_DEBUG && process.env.P0_SCHEMA && url.pathname === '/p0_copy');
   for (const key of ['concept', 'paper', 'deck']) assert(/^[0-9A-HJKMNP-TV-Z]{26}$/.test(anchors[key]));
 } else assert.equal(url.pathname, '/p0_synthetic');
 const poolSize = 4;
-const pool = new pg.Pool({
-  connectionString: url.href, max: poolSize, connectionTimeoutMillis: 120000, statement_timeout: 120000,
-  options: '-c jit=off -c timezone=Asia/Tokyo' +
-    (real ? ' -c default_transaction_read_only=on' : ''),
-});
-const modules = await loadStudioTestModules('activity', 'content', 'plan', 'capture');
-const config = openStudioTestConfig('p0-', {}, { intake: true });
+let pool;
+let copy;
+const modules = await loadStudioTestModules('activity', 'content', 'plan', 'capture', 'companion', 'learner');
+const config = openStudioTestConfig('p0-', { MANGEKYO_LLM_BASE_URL: '', MANGEKYO_LLM_API_KEY: '' }, { intake: true });
 
 async function measurePath(db, name, invoke, cpu) {
   let index = 0;
@@ -103,10 +103,15 @@ async function benchmark(size) {
   const db = createPgDb(instrument(pool), { schema });
   const python = pythonMeter();
   let stop;
+  let host;
+  let remote;
+  let source;
+  let before;
   if (!real) await pool.query('CREATE SCHEMA ' + schema);
   try {
     const started = performance.now();
-    if (!real) {
+    if (real) before = await ledger(db);
+    else {
       await applyKernelSchema(db);
       await ensureLearningRetrieval(db);
       await db.query('INSERT INTO learners (id) VALUES ($1)', [scope.learner]);
@@ -115,9 +120,25 @@ async function benchmark(size) {
         print({ reference: await reference(db, modules) });
         return;
       }
-      await seedProfile(db, modules, size, tail);
+      source = await seedProfile(db, modules, size, tail);
     }
+    remote = remoteBoundary(db, modules[3], source);
+    if (real) {
+      const result = await db.query(`SELECT f.id FROM facts f JOIN fact_revs r
+        ON (f.learner_id,f.id,f.current_rev)=(r.learner_id,r.fact_id,r.rev)
+        WHERE f.learner_id=$1 AND f.type='capture.source' AND f.retracted_rev IS NULL
+          AND r.data ? 'sourceSelectionId' AND 'storage'=ANY(f.purpose)
+        ORDER BY f.id LIMIT 1`, [scope.learner]);
+      source = result.rows[0]?.id;
+    }
+    if (source) print({ boundary: await remote.verify(source) });
     const profile = await inventory(db);
+    if (!real) {
+      assert.equal(profile.facts, size);
+      assert.equal(profile.mistakes, size === 9401 ? 1504 : 1459);
+      assert(profile.max_rev >= 20 && profile.held && profile.external_sources && profile.corrections);
+      assert(profile.max_fanout >= 64 && profile.workbook_events >= 2 && profile.epoch_changed);
+    }
     if (real) {
       assert(profile.tick != null && profile.facts > 0);
       const { rows } = await db.query(`SELECT id,type FROM facts
@@ -129,12 +150,13 @@ async function benchmark(size) {
     }
     const label = real || size;
     print({ label, profile, setupMs: Math.round(performance.now() - started) });
-    const routes = paths(db, modules, python.host, anchors);
+    host = assemble(db, modules, python.host);
+    const routes = paths(db, modules, python.host, anchors, host);
     if (selected) {
       assert(selected.every(key => Object.hasOwn(routes, key)));
       if (selected.includes('reconcile') && !selected.includes('pocket-cheatsheet')) await routes['pocket-cheatsheet']();
     }
-    if (mode !== 'idle') stop = background(db, modules, mode, routes['learner-context']);
+    if (mode !== 'idle') stop = background(db, modules, mode, routes['learner-context'], host.hooks);
     for (const [name, invoke] of Object.entries(routes)) {
       if (selected && !selected.includes(name)) continue;
       const result = await measurePath(db, name, invoke, python.cpu);
@@ -147,7 +169,13 @@ async function benchmark(size) {
       print({ label: size, load });
       if (!load.completed || load.failures) process.exitCode = 1;
     }
+    host?.stop();
+    remote?.stop();
     await python.host.close();
+    if (before) {
+      assert.deepEqual(await ledger(db), before);
+      print({ ledgerUnchanged: true });
+    }
     if (!real) await pool.query('DROP SCHEMA ' + schema + ' CASCADE');
   }
 }
@@ -155,17 +183,19 @@ async function benchmark(size) {
 try {
   mock.timers.enable({ apis: ['Date'], now: Date.parse(asOf) });
   globalThis.fetch = async () => { throw Error('offline'); };
+  if (real) copy = await cloneRestore(pg, url);
+  pool = new pg.Pool({
+    connectionString: (copy?.url ?? url).href, max: poolSize, connectionTimeoutMillis: 120000,
+    statement_timeout: 120000, options: '-c jit=off -c timezone=Asia/Tokyo',
+  });
   const { rows: [pgInfo] } = await pool.query(`SELECT current_setting('server_version_num') AS pg,
     current_setting('shared_buffers') AS buffers, current_setting('jit') AS jit`);
   assert.equal(Math.floor(Number(pgInfo.pg) / 10000), 18);
-  if (real) {
-    const result = await pool.query('SHOW transaction_read_only');
-    assert(result.rows[0].transaction_read_only === 'on');
-  } else {
+  if (!real) {
     await pool.query('CREATE EXTENSION IF NOT EXISTS vector');
     await pool.query('CREATE EXTENSION IF NOT EXISTS pg_trgm');
   }
-  print({ seed, asOf, tail, mode, warm, samples, rounds, poolSize, node: process.version, pgInfo,
+  if (!replay) print({ seed, asOf, tail, mode, warm, samples, rounds, poolSize, node: process.version, pgInfo,
     cpu: cpus()[0].model, cores: cpus().length, memory: totalmem() });
   for (const size of replay ? [10000] : sizes) {
     assert(real || [9108, 9401, 10000, 50000, 200000].includes(size));
@@ -178,5 +208,9 @@ try {
 } finally {
   mock.timers.reset();
   config.close();
-  await pool.end();
+  try {
+    await pool?.end();
+  } finally {
+    await copy?.close();
+  }
 }

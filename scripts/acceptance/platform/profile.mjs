@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
-import { stableId, studioLearner } from '../../../runtime/host/core/identity.ts';
+import { stableId, studioLearner, studioHost } from '../../../runtime/host/core/identity.ts';
 import { studioTestCommands } from '../../../runtime/host/companion/test/modules.ts';
 import { questionMetaDraftId, questionStateId } from '../../../modules/content/views/question-state.ts';
 import { vocabDeckChunkId } from '../../../modules/content/views/vocab-deck.ts';
 import { contributionId } from '../../../modules/learner/views/misconception.ts';
-import { interactiveCheck } from '../../../modules/activity/views/interactive-check.ts';
-import { externalSelectionFactId } from '../../../modules/capture/views/external-selection.ts';
+import { interactiveCheck, interactiveEvents } from '../../../modules/activity/views/interactive-check.ts';
+import { isFactUnavailable } from '../../../kernel/src/host-api.ts';
+import { readConceptAttemptEvidence, visibleConceptEvidence } from '../../../modules/activity/views/concept-evidence.ts';
+import { listMemoryHolds } from '../../../runtime/host/knowledge/memory-holds.ts';
+import { seedExternal, seedHistory } from './scenarios.mjs';
 
 export const asOf = '2026-12-17T03:00:00.000Z';
 export const seed = 'MAN-637-v1';
@@ -30,7 +33,8 @@ async function batch(tx, tick, rows) {
 
 export async function seedProfile(db, modules, size, tail) {
   const { send } = studioTestCommands(db, modules, seed + '-commands', 'storage');
-  const mistakes = size === 9401 ? 1504 : 1459;
+  // The historical workbook adds one genuine storage-only misconception.
+  const mistakes = size === 9401 ? 1503 : 1458;
   const rows = [];
   const add = (id, type, data, purpose = both) => rows.push({ id, type, data, purpose });
   const deckId = id('deck');
@@ -42,11 +46,6 @@ export async function seedProfile(db, modules, size, tail) {
     mediaCount: 0, mediaManifest: [], importedAt: '2026-11-01T00:00:00.000Z',
   }, local);
   add(vocabDeckChunkId(deckId, 0), 'content.vocabDeckChunk', { deckId, entries, index: 0 }, local);
-  const selection = 'synthetic-selection';
-  add(await externalSelectionFactId(studioLearner, selection), 'capture.externalSelection', {
-    id: selection, connectorId: 'notion', active: true, preset: 'storage', recipients: [],
-    root: { kind: 'page', id: '11111111-1111-1111-1111-111111111111' },
-  }, local);
   for (let i = 0; i < 40; i++) {
     add(id('concept', i), 'content.asset', { kind: 'concept', title: 'C' + i, blocks: block('C' + i) });
   }
@@ -94,7 +93,9 @@ export async function seedProfile(db, modules, size, tail) {
   await send('plan.saveRule', 'exam', {
     id: id('exam'), expectedRev: null, data: { kind: 'exam', date: '2026-12-18', scope: ['C1'], weights: [] },
   });
-  const start = (await inventory(db)).facts;
+  await seedHistory(db, modules);
+  const source = await seedExternal(db, modules);
+  const { rows: [{ n: start }] } = await db.query('SELECT count(*)::int n FROM facts WHERE learner_id=$1', [studioLearner]);
   assert(start < size);
   // A growing, unrelated storage-only tail. Never counted as independent evidence.
   await db.tx(scope, tx => tx.withLearnerWrite(async tick => {
@@ -133,13 +134,19 @@ export async function seedProfile(db, modules, size, tail) {
   }));
   await db.query('ANALYZE facts');
   await db.query('ANALYZE fact_revs');
-  assert.equal((await inventory(db)).facts, size);
+  return source;
 }
 
 export async function inventory(db) {
   const { rows: [row] } = await db.query(`SELECT count(*)::int facts,
     count(*) FILTER (WHERE f.type='learner.misconception')::int mistakes,
     count(*) FILTER (WHERE f.type='learner.misconception' AND 'teaching'=ANY(f.purpose))::int teaching_mistakes,
+    count(*) FILTER (WHERE f.current_rev>1)::int revised,
+    max(f.current_rev) max_rev,
+    count(*) FILTER (WHERE f.access_epoch>0)::int epoch_changed,
+    count(*) FILTER (WHERE f.type='capture.source' AND r.data ? 'sourceSelectionId')::int external_sources,
+    count(*) FILTER (WHERE f.type='activity.workbookCorrection')::int corrections,
+    coalesce(sum(jsonb_array_length(r.data->'questions')) FILTER (WHERE f.type='activity.workbookPaper'),0)::int slots,
     count(*) FILTER (WHERE f.type='content.knowledgeEdge')::int edges,
     count(*) FILTER (WHERE f.type='companion.memoryHold' AND r.data->>'held'='true')::int held,
     count(*) FILTER (WHERE f.purpose=ARRAY['storage']::text[])::int storage_only,
@@ -148,5 +155,32 @@ export async function inventory(db) {
     pg_indexes_size('facts')+pg_indexes_size('fact_revs') AS index_bytes
     FROM facts f JOIN fact_revs r ON (f.learner_id,f.id,f.current_rev)=(r.learner_id,r.fact_id,r.rev)
     WHERE f.learner_id=$1 AND f.retracted_rev IS NULL AND r.kind='value'`, [studioLearner]);
-  return row;
+  const { rows: [dependencies] } = await db.query(`WITH fanout AS (
+    SELECT input->>'id', count(DISTINCT d.id)::int n
+    FROM derivations d CROSS JOIN LATERAL jsonb_array_elements(d.manifest->'inputs') input
+    WHERE d.learner_id=$1 AND d.lifecycle='effective' AND input->>'kind'='fact'
+    GROUP BY input->>'id'
+  ) SELECT coalesce(max(n),0) max_fanout, coalesce(sum(n),0)::int fact_dependencies FROM fanout`, [studioLearner]);
+  const host = studioHost(db);
+  const events = await host.snapshot(async tx => {
+    const held = await listMemoryHolds(tx);
+    const read = host.read(tx, 'storage');
+    const evidence = await readConceptAttemptEvidence(tx, read, [], isFactUnavailable, {
+      purpose: 'storage', held, limit: Math.max(1, row.revisions),
+    });
+    assert(!evidence.windowTruncated);
+    const attempts = visibleConceptEvidence(evidence.attempts, held);
+    const checks = await tx.query(`SELECT f.id, f.current_rev rev, r.data value
+      FROM facts f JOIN fact_revs r ON (f.learner_id,f.id,f.current_rev)=(r.learner_id,r.fact_id,r.rev)
+      WHERE f.learner_id=$1 AND f.retracted_rev IS NULL AND f.type='activity.interactiveCheck'
+        AND 'storage'=ANY(f.purpose) AND r.data->>'outcome' IN ('incorrect','correct')`, [studioLearner]);
+    let effective = attempts.length;
+    for (const { id, rev, value } of checks.rows) {
+      if (held.has(id)) continue;
+      const items = interactiveEvents({ ref: { id, rev }, value });
+      effective += items.filter(event => !held.has(event.concept_ids[0])).length;
+    }
+    return { effective, workbook_events: attempts.length };
+  });
+  return { ...row, ...dependencies, ...events, revised_ratio: row.revised / row.facts, held_ratio: row.held / row.facts };
 }

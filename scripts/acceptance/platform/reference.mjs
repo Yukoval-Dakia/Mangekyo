@@ -40,7 +40,7 @@ async function graphFixture(db) {
 
 // Independent, exhaustive join over the two sources and every concept in this closed world.
 // No cursor, retrieval score or production candidate window determines the expected set.
-async function compareGraph(host, allowed, held = new Set()) {
+async function compareGraph(host, phase, allowed, held = new Set()) {
   return host.snapshot(async tx => {
     const read = host.read(tx, 'teaching');
     const access = createKnowledgeGraphAccess(tx, read, 'teaching', undefined, undefined, held);
@@ -57,7 +57,29 @@ async function compareGraph(host, allowed, held = new Set()) {
     const byEdge = (a, b) => order(a[3], b[3]);
     assert.deepEqual(actual.sort(byEdge), expected.sort(byEdge));
     assert.deepEqual(graph.nodes.map(n => n.id).sort(), concepts.filter(c => !held.has(c)).sort());
-    return actual.length;
+    const candidates = graph.nodes.map((node, ordinal) => {
+      const links = graph.questionConceptLinks.filter(link => link.conceptId === node.id);
+      const actions = node.questions.map(q => ({ kind: 'openQuestion', id: q.id }));
+      assert.deepEqual(actions.map(a => a.id).sort(), allowed.filter(q => !held.has(q)).sort());
+      assert.equal(node.rev, 1);
+      assert.equal(node.counts.questions, links.length);
+      return {
+        ordinal, id: node.id, rev: node.rev, actions,
+        support: links.map(({ questionId, questionRev, edgeRef }) => ({
+          questionId, questionRev, edgeRef, sourceEpoch: '0',
+        })),
+        counterEvidence: [],
+      };
+    });
+    // The audit side records the excluded fixture keys. They must never enter the recipient's candidates.
+    const rejected = [];
+    for (const question of sources) {
+      if (allowed.includes(question) && !held.has(question)) continue;
+      for (const c of concepts) {
+        rejected.push({ id: pair(question, c), rev: 1, reason: phase, actions: [] });
+      }
+    }
+    return { phase, purpose: 'teaching', candidates, rejected, visibleLinks: actual.length };
   });
 }
 
@@ -108,7 +130,23 @@ async function checkHistory(db, modules, host) {
     ]);
     assert(!all.windowTruncated && limited.windowTruncated);
     assert.equal(denied.attempts.length, 0);
-    return { eligible: actual.length, limited: limited.attempts.length, deniedVisible: denied.attempts.length };
+    const events = all.attempts.map((row, ordinal) => ({
+      ordinal, submission: row.submission, questionId: row.questionId, questionRev: row.questionRev,
+      itemId: row.itemId, conceptId: row.conceptId, kind: row.evidenceKind ?? 'attempt',
+      occurredAt: row.occurredAt, recordedTick: row.recordedTick, outcome: row.outcome,
+      exposure: row.exposure, helpLevel: row.helpLevel, basis: row.basisRefs,
+      actions: [{ kind: 'openEvidence', id: row.submission.id, rev: row.submission.rev }],
+    }));
+    return {
+      purpose: 'storage', events, target,
+      support: events.filter(event => event.outcome === 'correct').map(event => event.ordinal),
+      counterEvidence: events.filter(event => event.outcome === 'incorrect').map(event => event.ordinal),
+      limited: limited.attempts.length,
+      teaching: {
+        candidates: denied.attempts,
+        rejected: events.map(event => ({ submission: event.submission, reason: 'storage-only', actions: [] })),
+      },
+    };
   });
 }
 
@@ -137,12 +175,15 @@ async function recovery(db, modules, host) {
 export async function reference(db, modules) {
   const host = studioHost(db);
   const grant = await graphFixture(db);
-  const shared = await compareGraph(host, sources);
-  const held = await compareGraph(host, sources, new Set([hot]));
+  const shared = await compareGraph(host, 'initial', sources);
+  const held = await compareGraph(host, 'held', sources, new Set([hot]));
   await grant(1, ['storage']);
-  const revoked = await compareGraph(host, [other]);
+  const revoked = await compareGraph(host, 'revoked', [other]);
   await grant(2, purpose);
-  const regranted = await compareGraph(host, [other]);
+  const regranted = await compareGraph(host, 'stale-after-regrant', [other]);
   const history = await checkHistory(db, modules, host);
-  return { shared, held, revoked, regranted, history, recovery: await recovery(db, modules, host) };
+  return {
+    version: 1, seed, asOf, subject: scope.learner, recipient: scope.learner,
+    graph: [shared, held, revoked, regranted], history, recovery: await recovery(db, modules, host),
+  };
 }
