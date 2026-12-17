@@ -88,7 +88,7 @@ import {
   frozenSubmission, openWorkbookAssessment, prepareWorkbookRelease,
 } from './workbook-assessment.ts';
 import { canAutomaticallyGrade, matchesAssessmentDestination } from './workbook-assessment-agent.ts';
-import { carryRubricAssessments, readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
+import { readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 
 type FactReader = Pick<k.ReadContext, 'fact'>;
 export type WorkbookQuestionWithContext = wb.WorkbookQuestionView & { readingContext?: CapsuleHandle[] };
@@ -660,7 +660,6 @@ export function openWorkbook(
   const hooks = hc.createStudioCommandHooks({
     async afterFactsChanged(tx, tick, changes) {
       await assessment.afterFactsChanged(tx, tick, changes);
-      await carryRubricAssessments(tx, tick, changes);
       const read = hc.storageRead(tx);
       for (const { ref, kind, factType: changedType } of changes) {
         if (changedType !== wb.workbookAttemptType || (kind !== 'create' && kind !== 'correct')) continue;

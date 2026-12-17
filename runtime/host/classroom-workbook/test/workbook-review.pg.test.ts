@@ -6,6 +6,7 @@ import { workbookRubricAssessmentType, workbookRubricVersion } from '@mangekyo/m
 import { loadStudioTestModules } from '../../companion/test/modules.ts';
 import { openWorkspaceAccess } from '../../companion/workspace-access.ts';
 import { mutateFactAccess, seedRubricAssessment, seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import { openOrganizer } from '../../knowledge/organizer.ts';
 import { openResearch } from '../../research/research.ts';
 import { openWorkbook } from '../workbook.ts';
 
@@ -82,7 +83,7 @@ studioPgTest('MAN-593 共享材料只授权保存时保留本人原判，缺漏�
   const workbook = openWorkbook(db, activity);
   const source = { id: factId(stableId('material')), type: 'activity.textMaterial', rev: 1, epoch: '0' };
   await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
-    seedStudioFact(tx, tick, source.id, source.type, { text: 'A' }, ['storage'])));
+    seedStudioFact(tx, tick, source.id, source.type, { title: '材料', text: 'A' }, ['storage'])));
   const sharedMaterials = [{ source, pieces: [{ text: 'A' }] }];
   const question = { id: 'q1', kind: 'rubric', prompt: '说明理由', rubric: '举例', sharedMaterials };
   const { id } = await workbook.save({ requestId: 'shared-593', title: '练习', questions: [question] });
@@ -104,12 +105,17 @@ studioPgTest('MAN-593 共享材料只授权保存时保留本人原判，缺漏�
       expect(await unchangedAssessmentBasis(tx, { ...row!, manifest: { ...manifest, inputs } })).toBeUndefined();
     }
   });
+  const nextDay = new Date(Date.parse(submitted.attempts[0]!.submittedAt) + 86_400_000).toISOString();
+  const organizer = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => nextDay);
+  const tomorrow = async () => (await organizer.today(new URLSearchParams({ timeZone: 'UTC' }))).firstWeekArc;
+  expect(await tomorrow()).toMatchObject({ day2: null });
   const research = openResearch(db, activity, companion);
   await openWorkspaceAccess(db, activity, content, capture, plan).setTeaching(source.id, { expectedRev: 1, enabled: true });
   const effective = () => db.snapshot({ learner: studioLearner }, tx => querySlotDerivations(tx, {
     mode: 'effective', slotType: workbookRubricAssessmentType, paperId: id, attemptId,
   }));
   expect(await effective()).toHaveLength(1);
+  expect(await tomorrow()).toMatchObject({ day2: { conceptTitle: question.prompt } });
   for (const [revision, allowed] of [[2, true], [3, false]] as const) {
     await research.allow(id, attemptId, { requestId: 'research-' + revision, revision, allowed });
     expect(await effective()).toMatchObject([{ value: { verdict: 'incorrect' } }]);

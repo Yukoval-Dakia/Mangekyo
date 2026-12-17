@@ -41,7 +41,6 @@ import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge
 import { correctionRetestDue, scheduleCorrectionRetest, type RecordedCorrection } from '@mangekyo/module-learner/views/correction-check';
 import goal from '@mangekyo/module-plan/facts/goal';
 import task from '@mangekyo/module-plan/facts/organizer-task';
-import { carryRubricAssessments } from '../core/workbook-assessment-read.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { clientRequest, RequestError, resolveAuthorizedProvider, runAuthorizedModelRoute } from '../core/endpoint-kit.ts';
 import { stableId, storageRead, studioHost, teachingRead } from '../core/identity.ts';
@@ -117,7 +116,6 @@ export function openResearch(
   };
   const hooks: CommandHooks = createStudioCommandHooks({
     async afterFactsChanged(tx, tick, changes) {
-      await carryRubricAssessments(tx, tick, changes);
       for (const change of changes) {
         if (change.factType === researchSettingsType) {
           await cancelResearchTodos(tx);

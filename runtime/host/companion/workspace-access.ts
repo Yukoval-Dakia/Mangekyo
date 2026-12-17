@@ -7,7 +7,6 @@ import {
   readFactCommandBirth, stableId, type CommandHooks, type Db, type ExternalSourceCheck, type FactId, type FactSnapshot,
   type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
-import { carryRubricAssessments } from '../core/workbook-assessment-read.ts';
 import { materialType } from '@mangekyo/module-activity/views/library-values';
 import { sourceRefV1 } from '@mangekyo/module-activity/views/source-values';
 import { studyRecordType } from '@mangekyo/module-activity/views/turn-values';
@@ -144,12 +143,7 @@ export function openWorkspaceAccess(
   onResearchChanged?: CommandHooks['onFactsChanged'],
 ) {
   const host = studioHost(db);
-  const hooks = createStudioCommandHooks({
-    async afterFactsChanged(tx, tick, changes) {
-      await carryRubricAssessments(tx, tick, changes);
-      await onResearchChanged?.(tx, tick, changes);
-    },
-  });
+  const hooks = createStudioCommandHooks(onResearchChanged ? { afterFactsChanged: onResearchChanged } : {});
   const handle = host.boundHandler(
     [activity, content, capture, plan], hooks,
     undefined,

@@ -28,7 +28,10 @@ export { readActivityHelpEvents } from './evidence-read.ts';
 export { readActivitySubmissionBirth } from './submission-birth.ts';
 
 const teachingPurpose = 'teaching';
-export type SlotDerivationRow = { id: string; slot_key: string; value: unknown; manifest: unknown; original_id: string | null; current: boolean };
+export type SlotDerivationRow = {
+  id: string; slot_key: string; value: unknown; manifest: unknown; original_id: string | null; current: boolean;
+  effectiveScope?: { attemptId: string; paperId: string };
+};
 type SlotDerivationQuery =
   | { mode: 'archived'; slotType: string; ids: readonly string[] }
   | { mode: 'all'; slotType: string; paperId?: string; slotKey?: string }
@@ -38,6 +41,9 @@ type SlotDerivationQuery =
 type SlotDeriv = Awaited<ReturnType<typeof readSlotDerivations>>[number];
 const scopeText = (r: SlotDeriv, key: string) => asText(optionalRecord(r.scopeKeys)?.[key]);
 const toSlotRow = (r: SlotDeriv, current: boolean): SlotDerivationRow => ({
+  ...(current && isEffective(r) && { effectiveScope: {
+    attemptId: scopeText(r, 'attemptId') ?? '', paperId: scopeText(r, 'paperId') ?? '',
+  } }),
   id: r.id, slot_key: r.slotKey, value: r.value, manifest: r.manifest, original_id: scopeText(r, 'originalAssessmentId'), current,
 });
 const isSettled = (r: SlotDeriv) =>
@@ -124,7 +130,7 @@ async function verifiedAssessmentBasis(tx: ReadTransaction, row: SlotDerivationR
     purposeChanged = true;
   }
   if (!row.current && !purposeChanged) return;
-  return { assessment, inputs, teaching, prior };
+  return { assessment, inputs, teaching, prior, attempt, question, purposeChanged };
 }
 
 export async function unchangedAssessmentBasis(tx: ReadTransaction, row: SlotDerivationRow) {
@@ -132,15 +138,36 @@ export async function unchangedAssessmentBasis(tx: ReadTransaction, row: SlotDer
 }
 
 export async function allAssessments(tx: ReadTransaction, paperId?: string, key?: string) {
-  const rows = await querySlotDerivations(tx, { mode: 'all', slotType: workbookRubricAssessmentType, ...(paperId !== undefined ? { paperId } : {}), ...(key !== undefined ? { slotKey: key } : {}) });
-  const result = new Map<string, WorkbookRubricAssessmentView[]>();
-  const append = (id: string, assessment: WorkbookRubricAssessment) => pushToMap(result, assessment.attemptId, { id, ...assessment });
+  return (await assessmentViews(tx, paperId, key)).personal;
+}
+
+export function planningAssessments(tx: ReadTransaction, held: ReadonlySet<string>) {
+  return assessmentViews(tx, undefined, undefined, held);
+}
+
+async function assessmentViews(tx: ReadTransaction, paperId?: string, key?: string, held?: ReadonlySet<string>) {
+  const rows = await querySlotDerivations(tx, {
+    mode: 'all', slotType: workbookRubricAssessmentType,
+    ...(paperId !== undefined ? { paperId } : {}), ...(key !== undefined ? { slotKey: key } : {}),
+  });
+  const personal = new Map<string, WorkbookRubricAssessmentView[]>();
+  const teaching = new Map<string, WorkbookRubricAssessmentView[]>();
   const read = rubricReader(tx);
   for (const row of rows) {
     const basis = await verifiedAssessmentBasis(tx, row, read);
-    if (basis) append(row.original_id ?? row.id, basis.assessment);
+    if (!basis) continue;
+    const { assessment, prior, attempt, question } = basis;
+    const view = { id: row.original_id ?? row.id, ...assessment };
+    pushToMap(personal, assessment.attemptId, view);
+    // 本人订正可以看历史原判。教学规划只用当前生效、整份清单获准的评定。
+    if (!held || !basis.teaching || basis.purposeChanged || row.effectiveScope?.attemptId !== assessment.attemptId ||
+        row.effectiveScope.paperId !== assessment.paperId || basis.inputs.some(input => held.has(input.id)) ||
+        !matchingRubricAssessment(attempt, question, assessment, assessment.attemptId)) continue;
+    if ((await revalidateManifest(tx, prior, teachingPurpose)).kind === 'valid') {
+      pushToMap(teaching, assessment.attemptId, view);
+    }
   }
-  return result;
+  return { personal, teaching };
 }
 
 export type TeachingAttemptAssessmentAuthorization = { readonly purpose: typeof teachingPurpose; readonly recipientEligible: boolean };
