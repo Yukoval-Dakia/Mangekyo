@@ -99,14 +99,19 @@ export function maskPracticeMarkup(prose: string, streaming: boolean, onFormula?
 // as supplied. Check the following material independently, including any later claim.
 // Match only separators present in both source and projection, never a
 // colon inside a code span, equation, URL or quoted example.
-export function* exerciseMaterials(clauses: string[], source: string, isHandoff: (text: string) => boolean) {
+export function* exerciseMaterials(clauses: string[], source: string, isHandoff: (text: string) => boolean, stemStart: RegExp) {
   let offset = 0;
   for (const clause of clauses) {
     const raw = source.slice(offset, offset + clause.length);
     offset += clause.length;
     let start = 0;
-    const boundary = /(?<=题|题目|练习|复测|测验|训练|变式)(?:[：:](?=[ \t]*[^ \t\r\n])|[ \t]+(?=[`*_~$\[]|\\[([]))/gu;
-    const matches = [...raw.matchAll(boundary)].filter(match => clause.startsWith(match[0], match.index));
+    const boundary = /(?<=题|题目|练习|复测|测验|训练|变式)(?:[：:](?=[ \t]*[^ \t\r\n])|[ \t]+)/gu;
+    const matches = [...raw.matchAll(boundary)].filter(match => {
+      if (!clause.startsWith(match[0], match.index)) return false;
+      if (match[0].trim()) return true;
+      const end = match.index + match[0].length;
+      return /^[`*_~$\[]|^\\[([]/u.test(raw.slice(end)) || stemStart.test(clause.slice(end));
+    });
     for (const [i, match] of matches.entries()) {
       const end = match.index + match[0].length;
       // A time and omitted object can complete the delivery claim

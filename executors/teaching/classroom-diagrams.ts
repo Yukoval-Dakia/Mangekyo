@@ -1,6 +1,13 @@
-import { mkxSummary, parseMkx, rewriteMkxFences, stripInline, type MkxNode } from '@mangekyo/presentation-runtime/mkx';
+import { mkxSummary, parseMkx, rewriteMkxFences, stripInline, type MkxAttribute, type MkxNode } from '@mangekyo/presentation-runtime/mkx';
 
 type HasClaim = (text: string) => boolean;
+
+// Project literal text and numeric constants without evaluating bindings.
+function literal(value: MkxAttribute | undefined): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'object' && /^\s*\d+\s*$/u.test(value.expr)) return value.expr.trim();
+  return '';
+}
 
 // Check the same summaries used for headings, simple mode and speech.
 // A diagram is data: never run the prose rewriter on its source or
@@ -14,32 +21,51 @@ function diagramClaim(nodes: MkxNode[], hasClaim: HasClaim) {
 
   // Match renderMkxChildren: text and inline symbols form one run, while
   // block siblings (including the sides of Compare) have separate scopes.
-  const pending = [{ children: nodes, compare: false }];
+  const pending = [{ children: nodes, compare: false, prefix: '', suffix: '' }];
   while (pending.length) {
-    const { children, compare } = pending.pop()!;
+    const scope = pending.pop()!;
+    const { children, compare, suffix } = scope;
+    let prefix = scope.prefix;
     let run = '';
     for (const node of children) {
-      if (node.kind === 'text') {
-        run += node.text;
+      if (node.kind !== 'element') {
+        run += node.kind === 'text' ? node.text : literal(node);
         continue;
       }
-      if (node.kind === 'expr' || node.tag === 'SymbolRole') continue;
+      if (node.tag === 'SymbolRole') continue;
       const { attrs, tag } = node;
       // Ignore only a statically hidden subtree. A learner can reveal
       // data-dependent branches, so their text still needs checking.
       const visible = typeof attrs.visible === 'object' ? attrs.visible.expr : attrs.visible;
       if (typeof visible === 'string' && /^(?:false|[+-]?(?:0+\.?0*|\.0+))$/u.test(visible.trim())) continue;
       if (!compare && (tag === 'Sym' || tag === 'SymVal')) {
-        const label = node.children.map(child => child.kind === 'text' ? child.text : '').join('');
+        const label = node.children.map(child => child.kind === 'text' ? child.text : child.kind === 'expr' ? literal(child) : '').join('');
         run += tag === 'SymVal' && typeof attrs.fallback === 'string' && attrs.fallback ? attrs.fallback : label;
         if (typeof attrs.unit === 'string') run += ' ' + attrs.unit;
         continue;
       }
-      if (claims(run) || Object.values(attrs).some(claims)) return true;
+      if (claims(run) || (prefix && claims(prefix + run)) || Object.values(attrs).some(claims)) return true;
       run = '';
-      pending.push({ children: node.children, compare: tag === 'Compare' });
+      prefix = '';
+      // MkxLayout renders these headings directly before the first run.
+      // A Metric shows either its value or its children before the unit.
+      let heading = '', tail = '';
+      if (tag === 'Card' || tag === 'Callout') {
+        heading = literal(attrs.title ?? attrs.label) + literal(attrs.subtitle);
+      } else if (tag === 'Fold') {
+        heading = literal(attrs.summary ?? attrs.title ?? attrs.label);
+      } else if (tag === 'Metric') {
+        heading = literal(attrs.label ?? attrs.title);
+        tail = literal(attrs.unit) + literal(attrs.delta);
+        const value = literal(attrs.value);
+        if (value) {
+          if (claims(heading + value + tail)) return true;
+          continue;
+        }
+      }
+      pending.push({ children: node.children, compare: tag === 'Compare', prefix: heading, suffix: tail });
     }
-    if (claims(run)) return true;
+    if (claims(run) || ((prefix || suffix) && claims(prefix + run + suffix))) return true;
   }
   return false;
 }

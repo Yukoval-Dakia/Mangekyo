@@ -107,6 +107,7 @@ const planCompleted = new RegExp(
   `(?:已|刚刚|成功|被).{0,16}${operation}|${operation}(?:了|好|过|完成|成功|.{1,16}了[。!,;]?$)`, 'u',
 );
 
+const observation = /^我(?:已经?|刚才|刚刚?)?(?:看[到见]了?|看了|发现了?)/u;
 // A plan and an edit verb identify the topic, not a receipt. Require a
 // completed change, a commitment by the instructor, or a direct acceptance.
 function claimsPlanChange(action: string) {
@@ -117,7 +118,7 @@ function claimsPlanChange(action: string) {
   if (/(?:如何|怎样|怎么|教你|讲解|说明|演示|的方法|的入口)/u.test(text)) return false;
   if (/(?:可以|能够|允许|能帮|可被|可按|需要|应该|应当)/u.test(text) && !/我已|已[为替帮]你/u.test(text)) return false;
   // A description of the current lock is distinct from an agent taking it.
-  const description = text.replace(/^(?:目前|当前|现在)?(?:状态|界面上?)(?:显示)?(?:是|为|:)?/u, '');
+  const description = text.replace(observation, '').replace(/^(?:目前|当前|现在)?(?:状态|界面上?)(?:显示)?(?:是|为|:)?/u, '');
   const state = description.replace(/^(?:目前|当前|现在)?(?:你的?)?(?:明早|明天|明日)?的?(?:学习|练习|复习)?(?:计划|日程|课表|锁定?)/u, '');
   if (state !== description) {
     const value = state.replace(/^(?:目前|当前|现在)?(?:的?状态)?(?:显示)?(?:是|为|:)?(?:已经?)?(?:处于|保持)?/u, '');
@@ -378,7 +379,7 @@ const learnerModifier = new RegExp(
 function learnerArrangement(clause: string) {
   // Describing the contents of the learner's schedule is distinct from
   // claiming to have put something into that schedule on their behalf.
-  clause = clause.replace(/^(?:我(?:(?:已经?)?看[到见]?|发现)|(?:我会?)?(?:根据|按照?))/u, '');
+  clause = clause.replace(observation, '').replace(/^(?:我看|(?:我会?)?(?:根据|按照?))/u, '');
   if (/我|讲师|系统|自动/u.test(clause)) return false;
   if (scheduledItem.test(clause)) return true;
   const location = scheduleSource.exec(clause);
@@ -784,12 +785,6 @@ function practiceClauses(sentence: string) {
       i++;
     }
     const previous = clauses.at(-1);
-    // A concrete exercise can follow a comma or a line break. Normalize
-    // only this separator in the projection, preserving the original bytes.
-    if (previous && /[，,\n]$/u.test(previous) && stemStart.test(part) && exerciseIntro(fragment(previous))) {
-      clauses[clauses.length - 1] = previous.slice(0, -1) + '：' + part;
-      continue;
-    }
     const wrapped = previous?.endsWith('\n') && /(?:给你|[发送出]|准备|安排|[一两几][道份组套])\s*$/u.test(previous);
     const objects = previous?.endsWith('、') && /准备[^、]{1,16}、$/u.test(previous)
       && coordinatedExercise.test(fragment(part));
@@ -932,13 +927,14 @@ function practiceCorrection(part: string): string {
 function checkPracticeSentence(sentence: string, original: string, prior: string, followedByStem: (end: number, intro: string) => boolean) {
   let corrected = false, output = '', offset = 0;
   const clauses = [...assertionSpans(sentence)].flatMap(practiceClauses);
-  for (const { masked, material } of exerciseMaterials(clauses, original, stemPromisesDelivery)) {
+  for (const { masked, material } of exerciseMaterials(clauses, original, stemPromisesDelivery, stemStart)) {
     const part = original.slice(offset, offset + masked.length);
     offset += masked.length;
     const { start, claim, separator = '' } = practiceAssertion(masked, part);
     let text = practiceText(claim).replace(/[,、]/gu, '').replace(/\.$/u, '。');
-    const source = scheduleSource.exec(prior)?.[0];
-    if (source && prior === source + ',' && scheduleState.test(text.replace(timeAdjunct, ''))) text = source + text;
+    const report = prior.replace(observation, '');
+    const source = scheduleSource.exec(report)?.[0];
+    if (source && report === source + ',' && scheduleState.test(text.replace(timeAdjunct, ''))) text = source + text;
     const connector = lessonConnector.exec(text);
     if (connector?.index === 0 && !practiceAfterGuidance.test(text)) {
       text = lessonContinuation(prior, text.slice(connector[0].length)) || text;
@@ -967,7 +963,8 @@ function checkPracticeSentence(sentence: string, original: string, prior: string
     }
     if (masked.trim()) {
       const current = practiceText(masked).replace(instructionTopic, '');
-      prior = /[，,；;：:]$/u.test(masked) || guidanceStep.test(masked) || bookingPremise(current) ? current : '';
+      if (masked.endsWith('\n') && scheduleSource.test(current.replace(observation, ''))) prior = current + ',';
+      else prior = /[，,；;：:]$/u.test(masked) || guidanceStep.test(masked) || bookingPremise(current) ? current : '';
     }
   }
   return output;
@@ -975,7 +972,7 @@ function checkPracticeSentence(sentence: string, original: string, prior: string
 
 // Use the same sentence offsets for streaming and final correction. A dot
 // after a digit needs lookahead: the next frame may start with a fraction.
-function* sentenceEnds(text: string, start = 0) {
+function* sentenceEnds(text: string, start = 0, streaming = false) {
   const punctuation = /[。！？!?.]/gu;
   punctuation.lastIndex = start;
   let previous = start;
@@ -992,10 +989,14 @@ function* sentenceEnds(text: string, start = 0) {
     // sentence (including the synthetic streaming stop) opens the next.
     let boundary = end;
     while (boundary < text.length && /[”」’』】"）)]/u.test(text[boundary]!)) boundary++;
-    if (/[*_~]/u.test(text[boundary] ?? '')) {
+    if ((streaming && boundary === text.length) || /[*_~]/u.test(text[boundary] ?? '')) {
       const body = text.slice(previous, end).trimStart();
       const outer = /^[*_~]{1,3}(?=\S)/u.exec(body)?.[0];
-      if (outer && !body.includes(outer, outer.length) && text.startsWith(outer, boundary)) boundary += outer.length;
+      if (outer && !body.includes(outer, outer.length)) {
+        if (text.startsWith(outer, boundary)) boundary += outer.length;
+        // A split closer must not become the next assertion's opener.
+        else if (streaming && outer.startsWith(text.slice(boundary))) return;
+      }
     }
     previous = boundary;
     yield boundary;
@@ -1006,7 +1007,7 @@ function* sentenceEnds(text: string, start = 0) {
 // Only a candidate hidden inside code should back off the full scan.
 export function hasPracticeBoundary(tail: string, frame: string) {
   const start = Math.max(0, tail.length - frame.length);
-  if (/[”」』’"]/u.test(frame[0] ?? '') && /[。！？!?.]/u.test(tail[start - 1] ?? '')) return true;
+  if (/[。！？!?.][*_~]{0,2}$/u.test(tail.slice(Math.max(0, start - 3), start))) return true;
   return !sentenceEnds(tail, tail[start - 1] === '.' ? start - 1 : start).next().done;
 }
 
@@ -1159,19 +1160,25 @@ function sentenceBody(sentence: string, source = sentence) {
   return sentence.slice(0, source.trimEnd().length).replace(/(?<=[。！？!?.])[”」’』】"）)*_~]+$/u, '');
 }
 
+// Escaped backticks render as literal punctuation. They cannot open
+// code, and their source positions must still line up with the reply.
+function codeProjection(message: string) {
+  return message.replace(/(?<!\\)(?:\\\\)*\\`/gu, run => ' '.repeat(run.length));
+}
+
 // Backticks can emphasize only part of a Chinese word or a quantity.
 // Keep plain word fragments at their original offsets in both projections.
 // Program syntax, punctuation and fenced examples stay opaque.
 function maskPracticeCode(code: string, closed: boolean, before: string) {
-  if (closed && /^`+[\p{Script=Han}A-Za-z\d０-９ \t]+[。！？.!?]?`+$/u.test(code)) {
-    const words = code.replace(/[`。！？.!?]/gu, ' ');
+  if (closed && /^`+[\p{Script=Han}A-Za-z\d０-９ \t，,、]+[。！？.!?]?`+$/u.test(code)) {
+    const words = code.replace(/[`。！？.!?，,、]/gu, ' ');
     const fragment = practiceText(words);
     // A standalone example sentence is a literal, not part of an
     // external predicate. Keep counts and noun fragments visible.
-    const lead = before.slice(-48).split(/[。！？!?；;\n]/u).at(-1)!;
-    // Treat an emphasized standalone assertion as quoted prose so a
+    const lead = before.slice(-48).split(/[。！？!?.；;\n]/u).at(-1)!;
+    // Treat a standalone assertion as quoted prose so a
     // trailing translation instruction can still identify it as an example.
-    if (/^(?:(?:提醒|提示|请注意|预告)[：:]\s*)?[*_~]+$/u.test(lead.trim()) && claimsPracticeDelivery(fragment)) {
+    if (/^(?:[*_~]+\s+)?(?:(?:提醒|提示|请注意|预告)[：:]\s*)?[*_~]*$/u.test(lead.trim()) && claimsPracticeDelivery(fragment)) {
       return '“' + words.slice(1, -1) + '”';
     }
     const attached = /(?:我|讲师|系统|[给为帮替]你)(?:会|将|再|要)?\s*$/u.test(lead)
@@ -1187,13 +1194,13 @@ function completeEnd(message: string) {
   let end = 0, ready = 0;
   let pendingStem = false;
   let before = '';
-  const prose = outsideCode(message, part => {
+  const prose = outsideCode(codeProjection(message), part => {
     before = part;
     return part;
   }, (code, closed) => indentedLine(code) ? maskExampleLines(code) : maskPracticeCode(code, closed, before));
   const markup = maskPracticeMarkup(prose, true);
   const text = maskLanguageExamples(markup, true);
-  for (const boundary of sentenceEnds(text)) {
+  for (const boundary of sentenceEnds(text, 0, true)) {
     // An example can end a frame at "example.". Inspect its letters
     // before the language mask hides them, at the same source offsets.
     if (boundary === markup.length && /[a-z0-9-]\.$/iu.test(markup)
@@ -1228,7 +1235,7 @@ function maskExampleLines(code: string) {
   const program = /^(?:[a-zA-Z_$][\w.$]*\s*[=(]|(?:const|let|var|return|yield|throw|print|echo)\b|\/\/|\/\*|#\s|["'])/u;
   return code.replace(/[^\r\n]+/gu, line => {
     const body = line.trimStart().replace(/^`+/u, '').trimStart();
-    return program.test(body) ? '\0'.repeat(line.length) : line;
+    return program.test(body) ? '\0'.repeat(line.length) : line.replace(/`/gu, ' ');
   });
 }
 
@@ -1284,7 +1291,7 @@ function checkPracticeProse(message: string) {
     }
     return output;
   }
-  return outsideCode(message, (prose, last) => {
+  return outsideCode(codeProjection(message), (prose, last) => {
     before = prose;
     masked += prose;
     return last ? flush() : '';
@@ -1304,7 +1311,7 @@ function checkPracticeProse(message: string) {
     // A block is independent of the sentences before and after it.
     const checked = flush();
     offset += code.length;
-    return checked + code;
+    return checked + message.slice(offset - code.length, offset);
   });
 }
 
