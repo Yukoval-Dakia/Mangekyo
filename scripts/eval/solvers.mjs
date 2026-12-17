@@ -84,10 +84,27 @@ async function solveRubric({ input }, ctx) {
   };
 }
 
+// The baseline parser validates checkedSources but discards it. A rework
+// verdict alone cannot distinguish a valid blocker from a missing source.
+export function reviewSourcesCovered(review, sources, checked) {
+  if (typeof review.sourcesCovered === 'boolean') return review.sourcesCovered;
+  if (!Array.isArray(sources) || !sources.length || !Array.isArray(checked)) return false;
+  return sources.every(source =>
+    typeof source?.id === 'string' && source.id.length > 0 && typeof source.excerpt === 'string' &&
+    checked.some(item => item?.id === source.id && typeof item.quote === 'string' &&
+      item.quote.trim().length >= 4 && item.quote.length <= 120 && source.excerpt.includes(item.quote)));
+}
+
 async function solveBlindReview({ input }, ctx) {
   const { runBackgroundSkill } = await import('../../executors/teaching/authoring-shared.ts');
   const { facultyBlindRehearsalSkill } = await import('../../executors/teaching/skills/faculty-blind-rehearsal-skill.ts');
-  const { output, usage } = await runBackgroundSkill(facultyBlindRehearsalSkill, {
+  const { output, usage } = await runBackgroundSkill({
+    ...facultyBlindRehearsalSkill,
+    parse(raw, text, request, phase) {
+      const review = facultyBlindRehearsalSkill.parse(raw, text, request, phase);
+      return { ...review, sourcesCovered: reviewSourcesCovered(review, request.sources, raw.checkedSources) };
+    },
+  }, {
     targetArtifactId: 'draft', targetKind: 'textbook_page', artifactTitle: input.subject,
     artifactBody: input.item.stem, antiPatterns: [], localRubricOverlays: [],
     ...(input.sources ? { sources: input.sources } : {}),

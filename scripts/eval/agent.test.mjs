@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { flashRoute, reviewSourcesCovered, solveLive } from './solvers.mjs';
 import { collect, gradeRow, loadCases, suiteMetrics } from './run.mjs';
 import { evaluateGates } from './report.mjs';
 import { adaptiveSummary, compareStudio, studioSummary } from './agent-report.mjs';
@@ -103,4 +104,31 @@ it('rejects duplicate observations, changed inputs and unexpected routes on resc
     writeFileSync(observations, [entry, entry].map(row => JSON.stringify(row)).join('\n'));
     await expect(read()).rejects.toThrow();
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('distinguishes source coverage from a grounded blocker on the same manuscript', async ({ onTestFinished }) => {
+  const row = loadCases('manuscript').find(r => r.expected.verdict === 'rework');
+  const [source] = row.input.sources;
+  const checked = [{ id: source.id, quote: source.excerpt }];
+  const fetch = vi.spyOn(globalThis, 'fetch');
+  onTestFinished(() => fetch.mockRestore());
+  for (const [checkedSources, pass] of [
+    [checked, true],
+    [[], false],
+    [[{ id: source.id, quote: 'unrelated' }], false],
+    [[{ id: 'another', quote: source.excerpt }], false],
+  ]) {
+    const content = JSON.stringify({
+      verdict: 'rework', summary: 'mismatch', checkedSources,
+      findings: [{ severity: 'blocker', category: 'factual', detail: 'mismatch', evidenceQuote: row.expected.location }],
+    });
+    fetch.mockImplementation(async () => Response.json({
+      model: flashRoute.model, choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }],
+    }));
+    const { observed } = await solveLive({ suite: row.suite, input: row.input }, { profile: flashRoute });
+    expect(gradeRow(row, observed).pass).toBe(pass);
+  }
+  expect(reviewSourcesCovered({}, [source, { ...source, id: 'another' }], checked)).toBe(false);
+  expect(reviewSourcesCovered({ sourcesCovered: false }, [source], checked)).toBe(false);
+  expect(reviewSourcesCovered({ sourcesCovered: true }, [source], [])).toBe(true);
 });
