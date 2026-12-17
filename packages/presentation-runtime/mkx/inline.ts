@@ -3,7 +3,7 @@ import { mapDollarMath, scanDollar } from './dollar-math.ts';
 
 // Keep multi-backtick spans, tilde fences and unfinished streaming examples opaque.
 export function outsideCode(source: string, transform: (part: string, last: boolean) => string,
-  code: (part: string, closed: boolean) => string = part => part, mkx = false,
+  code: (part: string) => string = part => part, mkx = false,
 ) {
   const marker = /^[ \t]*(`{3,}|~{3,})[^\n]*|^ {4}[^\n]*|^\t[^\n]*|`+/gm;
   let start = 0;
@@ -14,29 +14,19 @@ export function outsideCode(source: string, transform: (part: string, last: bool
       marker.lastIndex = match.index + 1;
       continue;
     }
-    let closed = true;
     if (fence) {
       const close = new RegExp('^[ \\t]*' + fence[0] + '{' + fence.length + ',}[ \\t]*\\r?$', 'gm');
       close.lastIndex = marker.lastIndex;
-      closed = close.test(source);
-      marker.lastIndex = closed ? close.lastIndex : source.length;
+      marker.lastIndex = close.exec(source) ? close.lastIndex : source.length;
     } else if (match[0].startsWith('`')) {
       const end = new RegExp('(?<!`)' + match[0] + '(?!`)', 'g');
       end.lastIndex = marker.lastIndex;
-      closed = end.test(source);
-      marker.lastIndex = closed ? end.lastIndex : source.length;
+      marker.lastIndex = end.exec(source) ? end.lastIndex : source.length;
     }
-    result += transform(source.slice(start, match.index), false) + code(source.slice(match.index, marker.lastIndex), closed);
+    result += transform(source.slice(start, match.index), false) + code(source.slice(match.index, marker.lastIndex));
     start = marker.lastIndex;
   }
   return result + transform(source.slice(start), true);
-}
-
-// Keep the visible rounding and negative-zero rules identical for
-// rendering and consumers of the diagram's displayed text.
-export function formatMkxMetric(number: number, precision: number) {
-  const digits = Math.max(0, Math.min(10, precision));
-  return Number.isFinite(number) ? number.toFixed(digits).replace(/^-0(?=\.0+$|$)/, '0') : '—';
 }
 
 // Both the renderer and the static receipt must consume the entire symbol

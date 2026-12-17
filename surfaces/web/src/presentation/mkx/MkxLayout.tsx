@@ -1,6 +1,6 @@
 import { Fragment, type ReactNode } from 'react';
 import type { MkxDocument, MkxElement, MkxNode } from '@mangekyo/contracts/presentation';
-import { formatMkxMetric, MKX_LAYOUT_TAGS, parseMkxPreset, parseMkxSyms, projectMkxFormula, stripInline } from '@mangekyo/presentation-runtime/mkx';
+import { MKX_LAYOUT_TAGS, parseMkxPreset, parseMkxSyms, projectMkxFormula, stripInline } from '@mangekyo/presentation-runtime/mkx';
 import { Inline, InlineNotesOnly } from './Inline.tsx';
 import MathText, { renderMathRuns } from '../../math-text.tsx';
 import { sanitizeSymKey } from '../page-doc-state.ts';
@@ -263,8 +263,9 @@ function body({ node, scene }: NodeProps): ReactNode {
     }
     case 'Metric': {
       const value = text(a.value, vars);
+      const digits = Math.max(0, Math.min(10, numeric(a.precision, vars, 2)));
       const number = typeof a.value === 'object' ? numeric(a.value, vars, NaN) : value.trim() ? Number(value) : NaN;
-      const fixed = formatMkxMetric(number, numeric(a.precision, vars, 2));
+      const fixed = Number.isFinite(number) ? number.toFixed(digits).replace(/^-0(?=\.0+$|$)/, '0') : '—';
       const display = (a.compact || a.precision) && !value.includes('$') ? fixed : value;
       return <>
         <span>{renderMathRuns(text(a.label ?? a.title, vars))}</span>

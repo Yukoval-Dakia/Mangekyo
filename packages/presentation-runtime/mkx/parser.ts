@@ -32,11 +32,11 @@ export function splitMkxSegments(markdown: string, { streaming = false }: MkxOpt
 
 type Block = Extract<MkxSegment, { kind: 'mkx' }>;
 
-export function rewriteMkxFences(markdown: string, replace: (block: Block, raw: string) => string | undefined) {
+export function rewriteMkxFences(markdown: string, replace: (block: Block) => string | undefined) {
   let result = '';
   let cursor = 0;
   scanMarkdown(markdown, false, (block, start, end) => {
-    const text = replace(block, markdown.slice(start, end));
+    const text = replace(block);
     if (text === undefined) return;
     result += markdown.slice(cursor, start) + text;
     cursor = end;

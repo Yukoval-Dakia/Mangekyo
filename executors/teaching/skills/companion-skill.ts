@@ -13,9 +13,7 @@ import {
   type CompanionMemoryHandle, type CompanionMemoryPacket, type CompanionMessage, type CompanionTurnHandle,
   type CompanionTurnOptions, type PreparedPythonAttempts, type StudyAgentOptions,
 } from '../companion-tools.ts';
-import {
-  checkClassroomPractice, checkCompanionReceipts, hasPracticeBoundary, pendingCompanionReceipt, takePracticeSentences,
-} from '../companion-receipts.ts';
+import { checkCompanionReceipts, pendingCompanionReceipt } from '../companion-receipts.ts';
 import { evaluateCrisisSupport, type CarePauseSignal } from '../crisis-support.ts';
 import { selectedNoteDelivery, selectedNoteReply, type FirstTurnJitContext } from '../first-turn-jit.ts';
 import type { TeachingActivity, TeachingDependencies } from '../index.ts';
@@ -48,7 +46,6 @@ export type {
   CompanionMemoryHandle, CompanionMemoryPacket, CompanionMessage, CompanionTurnHandle,
   CompanionTurnOptions, PreparedPythonAttempts, StudyAgentOptions,
 };
-const replyLimit = 12_000;
 const nonCitationTools = new Set([
   'report_motif_counterexample',
   'exa_search', 'read_file', 'write_file', 'find_tools', 'run_sandbox', 'read_skill', 'read_skill_resource', 'report_feynman_progress',
@@ -270,8 +267,7 @@ export async function runCompanionAgent(
             ? [companionVisualModeGuidance(options.provider.visualMode)] : []),
           ...(capabilities.canAsk ? [companionText('interactions')] : []),
           companionText('response-capabilities'),
-          options.classroomChat && '随堂追问只提供当前讲解。你没有预约练习、修改学习计划或定时送题的权限。' +
-            '即使前文有约定或已有同主题任务，也不能承诺之后主动出题或声称已经安排。若学习者要求预约，明确说明本次没有安排，可以现在继续练习。',
+          options.classroomChat && companionText('classroom-chat'),
           capabilities.stopQuestions ? companionText('stop-response')
             : capabilities.latestMount === 'actionable' ? companionText('mounted-response') : companionText('standalone-response'),
           JSON.stringify(capabilities),
@@ -313,10 +309,9 @@ export async function runCompanionAgent(
             trace: state.trace,
             ...meta,
           };
-        if (!msg || msg.length > replyLimit) throw new TeachingError('provider_response', '模型没有返回可用的答复。');
+        if (!msg || msg.length > 12_000) throw new TeachingError('provider_response', '模型没有返回可用的答复。');
         const reply = options.useMkx || options.tools?.workspace?.presentationOnly ? limitCompanionDiagrams(msg) : msg;
-        const checked = options.classroomChat ? checkClassroomPractice(reply) : reply;
-        const message = streamReply ? checkCompanionReceipts(checked, receipts) : checked;
+        const message = streamReply ? checkCompanionReceipts(reply, receipts) : reply;
         return { message, ...meta, ...(state.trace.length ? { trace: state.trace } : {}) };
       },
     };
@@ -391,62 +386,14 @@ export async function runCompanionTurn(
   const { messages: turnMsgs, useMkx, stopQuestions, craft } =
     planCompanionTurn(question, publicHistory, material, dependencies, prepare, preference);
   // Never publish an unverified acknowledgement before the write receipt arrives.
-  let pending = '', released = 0, classroomPrefix = '';
-  let received = 0, scanCredit = 8192, codeCredit = 0, quoteCredit = 0;
-  let codeChanged = false, quoteChanged = false, boundaryPending = false, holdSuffix = false;
+  let pending = '', released = 0;
   const result = await runCompanionAgent(turnMsgs, {
     ...dependencies, useMkx, stopQuestions, craft, discoverTools: true,
     learnerMessages: [...publicHistory.filter(m => m.role === 'user').map(m => m.content), question],
     async onProgress(progress) {
-      if (progress.phase === 'replying' && (dependencies.classroomChat || pendingCompanionReceipt(progress.message))) return;
-      await dependencies.onProgress?.(progress);
+      if (progress.phase !== 'replying' || !pendingCompanionReceipt(progress.message)) await dependencies.onProgress?.(progress);
     },
     ...(dependencies.onTextDelta && { async onTextDelta(delta: string) {
-      if (dependencies.classroomChat) {
-        if (holdSuffix) return;
-        received += delta.length;
-        if (received > replyLimit) {
-          holdSuffix = true;
-          return;
-        }
-        pending += released || pending ? delta : delta.trimStart();
-        // Charge every full scan against new input, including failed scans
-        // inside quotes and code. Remember a deferred boundary so that
-        // replenishing the budget doesn't require another punctuation mark.
-        scanCredit += delta.length * 13;
-        codeCredit += delta.length;
-        quoteCredit += delta.length * 3;
-        codeChanged ||= /[`~\r\n]/u.test(delta);
-        quoteChanged ||= /[”」』’"]/u.test(delta);
-        const candidate = hasPracticeBoundary(pending, delta);
-        boundaryPending ||= candidate;
-        if (!boundaryPending) return;
-        // A quote inside code cannot spend the pass reserved for the
-        // first new sentence boundary after the code closes.
-        if (pending.length <= scanCredit) scanCredit -= pending.length;
-        else if (candidate && codeChanged && pending.length <= codeCredit) codeCredit -= pending.length;
-        else if (candidate && quoteChanged && pending.length <= quoteCredit) quoteCredit -= pending.length;
-        else return;
-        boundaryPending = false;
-        if (candidate) codeChanged = false;
-        quoteChanged = /[”」』’"]$/u.test(delta);
-        const batch = takePracticeSentences(pending, released > 0);
-        if (!batch) return;
-        // Diagram validation and the per-reply limit can shorten a fence.
-        // From the first MKX block on, publish only the finalized suffix.
-        // Use the final receipt projection itself, including its code-span
-        // boundaries. A prefix that depends on a receipt must wait for it.
-        const provisional = checkCompanionReceipts(batch.text, { draft: false, memory: false });
-        if (/^[^\S\r\n]*`{3,}[^\S\r\n]*mkx(?:\s|$)/imu.test(pending) || provisional !== batch.text) {
-          holdSuffix = true;
-          return;
-        }
-        pending = pending.slice(batch.consumed);
-        classroomPrefix += batch.text;
-        released = classroomPrefix.length;
-        await dependencies.onTextDelta?.(batch.text);
-        return;
-      }
       pending += delta;
       if (pendingCompanionReceipt(pending)) return;
       await dependencies.onTextDelta?.(pending);
@@ -454,11 +401,7 @@ export async function runCompanionTurn(
       pending = '';
     } }),
   }, true);
-  // An append-only stream cannot repair a different prefix (for example
-  // after a tool round). Leave reconciliation to the full completion event.
-  if ((pending || holdSuffix) && result.message.length > released && result.message.startsWith(classroomPrefix)) {
-    await dependencies.onTextDelta?.(result.message.slice(released));
-  }
+  if (pending && result.message.length > released) await dependencies.onTextDelta?.(result.message.slice(released));
   return result;
 }
 
@@ -670,8 +613,7 @@ export async function executeCompanionTurn<
     submission.caseId === 'companion' &&
     !classroom &&
     (await ports.readToolContract('method-templates', 'save_method_template', 'method-template-v1')) === 'method-template-v1';
-  // Classroom follow-ups use their own handout editor, never the general
-  // activity tools that can change plan rules, even on a versioned turn.
+  // Classroom chat has a handout editor, but no authority to change plan rules.
   const toolsV1 = classroom?.mode !== 'chat' && learningV1 && workspace && turnMemory
     ? ports.openLearningTools({ workspace, turnMemory, manageBeliefs, methodTemplates })
     : undefined;
