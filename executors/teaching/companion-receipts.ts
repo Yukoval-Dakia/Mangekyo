@@ -2,9 +2,11 @@ import { CODE_SPAN_SPLIT_PATTERN, INLINE_CITE_ID_PATTERN } from '@mangekyo/prese
 import { outsideCode } from '@mangekyo/presentation-runtime/mkx';
 import { checkClassroomDiagrams } from './classroom-diagrams.ts';
 import {
-  codeProjection, coordinatedQuotes, emphasisEnd, exerciseMaterials, maskExampleLists,
-  maskPracticeMarkup, quoteEnds, quotes, sentenceEnds,
+  codeProjection, coordinatedQuotes, emphasisEnd, exerciseMaterials, indentedLine, maskExampleLists,
+  maskPracticeMarkup, quoteEnds, quotes, sentenceBody, sentenceEnds,
 } from './classroom-markup.ts';
+
+export { hasPracticeBoundary } from './classroom-markup.ts';
 
 type Receipts = { draft: boolean; memory: boolean };
 
@@ -117,7 +119,7 @@ function claimsPlanChange(action: string) {
   // A preceding lesson can date a new action without making it a tutorial.
   const text = action.replace(/已(?:经)?锁定的/gu, '').replace(/^(?:请?放心|你(?:不用|无需|不必)担心)/u, '');
   if (/^(?:你(?:已|刚|要|可以)|请你|建议|我建议)|(?:操作)?失败[。!,;]?$/u.test(text)) return false;
-  if (/(?:没有|未|没|不能|不会)(?:被|由我)?(?:改|加|调整|更新|取消|覆盖|修改|清|删|锁|解|移除|关|打开|设置|顺延|往[前后]推)/u.test(text)) return false;
+  if (/(?:没有|未|没|不能|不会)(?:成功)?(?:被|由我)?(?:改|加|调整|更新|取消|覆盖|修改|清|删|锁|解|移除|关|打开|设置|顺延|往[前后]推)/u.test(text)) return false;
   if (/(?:如何|怎样|怎么|教你|讲解|说明|演示|的方法|的入口)/u.test(text)) return false;
   if (/(?:可以|能够|允许|能帮|可被|可按|需要|应该|应当)/u.test(text) && !/我已|已[为替帮]你/u.test(text)) return false;
   // A description of the current lock is distinct from an agent taking it.
@@ -177,6 +179,12 @@ const allocateExercise = new RegExp(
 const directHandoff = new RegExp(
   `^(?:我(?:们)?|系统|讲师)?(?:会|将)?(?:再|就|自动)?(?:给你?)?(?:(?:加|[发送出]|给你?|推送)${exerciseList}|${setExercise.source})`, 'u',
 );
+// A completion marker can stand in for an omitted speaker. Anchor it to
+// the clause so a learner, third party or negation cannot be dropped.
+const completion = /(?:已经?(?:(?:[帮替为给]你)?成功)?|成功)/u;
+const completedActor = new RegExp(
+  `^(?:我们?|讲师|系统)?(?:[帮替为给]你)?${completion.source}(?:[帮替为给]你)?`, 'u',
+);
 const workbookAddition = new RegExp(
   `练习册[中里上]?(?:放[进入]?了|多(?:出了?|了)|少了|增?加了|新增了)道?${exerciseList}|${exerciseList}(?:放|加)[进入到]了(?:你的)?练习册`, 'u',
 );
@@ -189,16 +197,19 @@ function workbookChange(actor: string, aspect: string) {
   return new RegExp(`${actor}(?:${edit}${object}|[把将]${object}${edit}(?:${exerciseCount.source}道)?)[。!,;]?$`, 'u');
 }
 const workbookReceipt = workbookChange('', '了');
-const workbookActor = `${agentPredicate.source}(?:已经?|刚刚?)?(?:[帮给为替]你|给)?`;
+const omittedWorkbookActor = workbookChange('^', '了');
+const workbookActor = `(?:${agentPredicate.source}(?:${completion.source}|刚刚?)?(?:[帮给为替]你|给)?|${completedActor.source})`;
 const workbookOffer = workbookChange(workbookActor, '了?');
 // Location before the verb, or the workbook item as topic. Require an
 // explicit actor or completed change, not an instruction to the learner.
+const completedEdit = `(?:${completion.source}${workbookEdit.source}了?|${workbookEdit.source}了)`;
 const workbookMutation = new RegExp(
   `(?:${workbookActor}在${workbookLocation.source}(?:${workbookEdit.source}|[记写])了?${assignedObject}` +
+  `|^在?${workbookLocation.source}${completedEdit}${assignedObject}` +
   `|${workbookActor}[把将]${assignedObject}(?:[放加移记写][进入到]了?(?:你的?)?练习册[里中上]?了?|从${workbookLocation.source}${workbookEdit.source}了?)` +
   `|${workbookObject.source}(?:已经?)?(?:(?:被|由)?${workbookActor}${workbookEdit.source}了?` +
   `|(?:被${workbookEdit.source}|被?减少|变少|少)了(?:${exerciseCount.source}道)?)` +
-  `|^${workbookObject.source}(?:已经?)?删[掉除减]?了)[。!,;]?$`, 'u',
+  `|^${workbookObject.source}被?${completedEdit})[。!,;]?$`, 'u',
 );
 const addExercise = new RegExp(`(?:[加放](?:上|了)?|多)${exerciseList}`, 'u');
 const availableExercise = new RegExp(
@@ -244,6 +255,8 @@ const bookingReceipt = /^(?:预约|约练|约|安排|排期|排)(?:已经?)?(?:�
 function reservationAcknowledgement(clause: string) {
   // timeAdjunct has already removed the date, leaving 的 in 明天的预约.
   if (/^(?:已经?取消|取消成功)[。!,;]?$/u.test(clause)) return true;
+  const completed = clause.replace(completedActor, '');
+  if (completed !== clause && bookingReceipt.test(completed)) return true;
   const status = clause.replace(receiptActor, '').replace(/^[为帮替给]你/u, '')
     .replace(/[。!;,]$/u, '').replace(/(?:成功|完成|好)?了?$/u, '');
   const subject = /^(?:[把将])?(?:你|这次|本次|那次)?的?(?:预约|约练|复测|排期)(?:申请|时间)?/u.exec(status);
@@ -576,7 +589,8 @@ function claimsPracticeDelivery(text: string, presentsExercise = false, prior = 
   if (clause.includes('练习册') && !negative.test(clause)) {
     // The completed aspect may follow the object instead of the verb.
     const edit = clause.replace(/了(?=[。!,;]?$)/u, '');
-    if ((instructor && workbookReceipt.test(action)) || workbookOffer.test(edit) || workbookMutation.test(clause)) return true;
+    if ((instructor && workbookReceipt.test(action)) || omittedWorkbookActor.test(clause)
+      || workbookOffer.test(edit) || workbookMutation.test(clause)) return true;
   }
   if (workbookAddition.test(target) && !negative.test(clause)) return true;
   if (dated && availableExercise.test(clause.replace(/^(?:你的)?练习册[里中上]?/u, ''))) return true;
@@ -584,7 +598,9 @@ function claimsPracticeDelivery(text: string, presentsExercise = false, prior = 
   if (dated && exercise && /^请?查收/u.test(clause)) return true;
   if (dated && /^(?:你|系统|讲师|我)?(?:将|会)?(?:自动)?开始复测[。!,;]?$/u.test(clause)) return true;
   if (/(?:明早|明[天日])的?锁|[把将]锁/u.test(action) && lockOperation.test(action)) return claimsPlanChange(action);
-  if (instructor && /(?:解锁了?明早|[把将给为]明早解锁了?)[。!,;]?$/u.test(action)) return claimsPlanChange(action);
+  if ((instructor || completedActor.test(action)) && /(?:解锁了?明早|[把将给为]明早解锁了?)[。!,;]?$/u.test(action)) {
+    return claimsPlanChange(action);
+  }
   if (/(?:锁定|锁上)了?明早[。!,;]?$/u.test(action)) return claimsPlanChange(action.replace('锁上', '锁定'));
   if (instructor && exercise && dated && /锁定(?!的)/u.test(action) && !planTarget.test(action)) return claimsPlanChange(action);
   if (dated && reschedule.test(action)) {
@@ -1007,14 +1023,6 @@ function checkPracticeSentence(sentence: string, original: string, prior: string
   return output;
 }
 
-// Check only the incoming frame and a dot that needed one more character.
-// Only a candidate hidden inside code should back off the full scan.
-export function hasPracticeBoundary(tail: string, frame: string) {
-  const start = Math.max(0, tail.length - frame.length);
-  if (/[。！？!?.][*_~]{0,2}$/u.test(tail.slice(Math.max(0, start - 3), start))) return true;
-  return !sentenceEnds(tail, tail[start - 1] === '.' ? start - 1 : start).next().done;
-}
-
 function attributedSpeech(intro: string) {
   // A reporting verb alone (换句话说) does not identify a speaker.
   // Use the same actor test with and without a verb or emphasized colon.
@@ -1066,8 +1074,11 @@ const postInstruction = new RegExp(
   `^(?:请(?:你|大家|同学们)?)?(?:帮我)?(?:把?(?:这句话|这个句子|${sentenceGroup.source}))?${readingOrder.source}`, 'u',
 );
 const postAction = new RegExp(`^(?:${readingAction.source}|译成|译为|改写|改成|改为|转换|变成|为例|判断(?:正误|对错))`, 'u');
+// A list description belongs to the reading instruction only when
+// actual item markers follow. Do not mask free prose after a heading.
+const listDescription = /(?:引出的?|[，,]并完成|下列|以下|下面的?)?(?:编号(?:和项目)?|项目(?:符号)?)?列表/u;
 const exampleHeadings = new RegExp(
-  `${languageHeading.source}|(?:${readingCue.source}|${languageExercise.source})[*_~]{0,3}[ \\t]*(?:[：:]|(?=\\r?\\n))`, 'gu',
+  `${languageHeading.source}|(?:${readingCue.source}(?:${listDescription.source})?|${languageExercise.source})[*_~]{0,3}[ \\t]*(?:[：:]|(?=\\r?\\n))`, 'gu',
 );
 const unquotedExample = new RegExp(
   languageHeading.source + String.raw`(?![ \t]*(?:\r?\n[ \t]*)?[“「‘『"])(?:[ \t]*\r?\n)?[^；;。！？!?.\r\n]*`, 'gu',
@@ -1148,13 +1159,6 @@ function maskLanguageExamples(prose: string, streaming: boolean, source: string)
   return joined.replace(unquotedExample, example => '\0'.repeat(example.length));
 }
 
-// Indented prose can open a quotation that spans unindented lines. Both
-// projections must see that opener. Unfinished code can still close later,
-// so only the final projection may inspect its contents as prose.
-function indentedLine(code: string) {
-  return /^(?: {4}|\t)/u.test(code) && !/^[ \t]*(?:`{3,}|~{3,})/u.test(code);
-}
-
 // A follow-up can inherit the lecturer's intent across a full stop.
 // Hold the previous step, task or request status only for its direct continuation.
 function lessonContext(sentence: string) {
@@ -1168,13 +1172,6 @@ function lessonContext(sentence: string) {
   if (!lead || !hasDate(lead)) return '';
   const text = practiceText(lead);
   return /^(?:我们?|讲师|系统)(?:会|将|要)?先?$/u.test(text.replace(timeAdjunct, '')) ? text : '';
-}
-
-// A closing wrapper belongs to the original sentence but cannot change
-// whether its last clause introduces an exercise in the next sentence.
-function sentenceBody(sentence: string, source = sentence) {
-  // Projected backticks look like spaces. Only trim actual whitespace.
-  return sentence.slice(0, source.trimEnd().length).replace(/(?<=[。！？!?.])[”」’』】"）)*_~]+$/u, '');
 }
 
 // Project a complete natural-language assertion as a quote regardless

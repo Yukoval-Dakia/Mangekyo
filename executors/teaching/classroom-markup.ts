@@ -177,6 +177,28 @@ export function* sentenceEnds(text: string, start = 0, streaming = false) {
   }
 }
 
+// Check only the incoming frame and a dot that needed one more character.
+// Only a candidate hidden inside code should back off the full scan.
+export function hasPracticeBoundary(tail: string, frame: string) {
+  const start = Math.max(0, tail.length - frame.length);
+  if (/[。！？!?.][*_~]{0,2}$/u.test(tail.slice(Math.max(0, start - 3), start))) return true;
+  return !sentenceEnds(tail, tail[start - 1] === '.' ? start - 1 : start).next().done;
+}
+
+// A closing wrapper belongs to the original sentence but cannot change
+// whether its last clause introduces an exercise in the next sentence.
+export function sentenceBody(sentence: string, source = sentence) {
+  // Projected backticks look like spaces. Only trim actual whitespace.
+  return sentence.slice(0, source.trimEnd().length).replace(/(?<=[。！？!?.])[”」’』】"）)*_~]+$/u, '');
+}
+
+// Indented prose can open a quotation that spans unindented lines. Both
+// projections must see that opener. Unfinished code can still close later,
+// so only the final projection may inspect its contents as prose.
+export function indentedLine(code: string) {
+  return /^(?: {4}|\t)/u.test(code) && !/^[ \t]*(?:`{3,}|~{3,})/u.test(code);
+}
+
 // Escaped backticks render as literal punctuation. They cannot open
 // code, and their source positions must still line up with the reply.
 export function codeProjection(message: string) {
