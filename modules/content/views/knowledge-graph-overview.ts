@@ -8,7 +8,7 @@ import { parseCreateKnowledgeEntity } from '../facts/knowledge-entity/proposal.t
 import { evolveGraphCommand, mergeEntityCommand, projectGraphEvolution } from './graph-evolution.ts';
 import {
   createKnowledgeEdgeCommand, hasHeldKnowledgeSource, knowledgeEdgeLabels, knowledgeEdgeType, knowledgeEndpointKind,
-  openKnowledgeWalkEdge, parseEdgeEvidence, parseKnowledgeEdge, parseEdgeWrite,
+  openOverviewEdge, parseEdgeEvidence, parseKnowledgeEdge, parseEdgeWrite,
   readKnowledgeUse, verifyKnowledgeEdgeProposal, workspaceEntryType,
   type KnowledgeEdgeKind, type KnowledgeEndpoint, type KnowledgeMotifBridge, type KnowledgeSourceUse,
 } from './knowledge-edge.ts';
@@ -362,7 +362,7 @@ export async function readAuthorizedKnowledgeGraph(
   };
   await openEach(edgesOf(workspaceEntryType, ['relation']), row => recordLegacyRelation(row.ref.id));
   await openEach(edgesOf(knowledgeEdgeType), async ({ ref: { id } }) => {
-    const opened = await openKnowledgeWalkEdge(access, id, { mode: 'following', classifyMalformed: true });
+    const opened = await openOverviewEdge(tx, access, id);
     if (!opened) return;
     const { fact, basis, original, projected } = opened;
     // Additional entity witnesses follow the same redirects as endpoints, including held intermediate nodes.

@@ -107,19 +107,21 @@ studioPgTest('MAN-560 · 关系端点或附加依据暂缓后，图谱和两条�
 });
 
 studioPgTest('MAN-607 · 首尾考查边跨批可达，暂缓附加依据后不再发卷或重放', async db => {
-  const [activity, companion] = await loadStudioTestModules('activity', 'companion');
+  const [activity, companion, content] = await loadStudioTestModules('activity', 'companion', 'content');
   await using http = await startStudioHttp(db, {
     workbook: openWorkbook(db, activity), memoryManagement: openMemoryManagement(db, activity, companion),
   });
   const api = studioJsonApi<{ nodes: { id: string; questions: { id: string }[] }[]; paperId: string }>(http.origin);
   const id = (n: number) => String(n).padStart(26, '0');
+  const { send } = studioTestCommands(db, [content], 'tail-grants', 'storage');
+  await send('content.saveQuestion', 'question', { id: id(600), purpose: 'storage', asset: simpleQuestionAsset(id(600)) });
   await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
     const seed = (n: number, type: string, value: unknown) =>
       seedStudioFact(tx, tick, id(n), type, value, ['storage', 'teaching']);
     for (let i = 1; i <= 513; i++) await seed(i, 'content.asset', {
       kind: 'concept', title: id(i), blocks: [{ id: 'a', parentId: null, body: { kind: 'text', text: id(i) } }],
     });
-    for (const n of [600, 601]) await seed(n, 'content.asset', simpleQuestionAsset(id(n)));
+    await seed(601, 'content.asset', simpleQuestionAsset(id(601)));
     for (let i = 0; i <= 1024; i++) {
       const refs = i === 0 ? [600, 513, 2] : [601, 1 + (i % 512)];
       const sourceUses = refs.map(n => ({ id: id(n), rev: 1, accessEpoch: '0' }));
@@ -135,6 +137,10 @@ studioPgTest('MAN-607 · 首尾考查边跨批可达，暂缓附加依据后不�
   expect(nodes.find(n => n.id === id(1))?.questions).toMatchObject([{ id: id(601) }]);
   expect(nodes.find(n => n.id === id(513))?.questions).toMatchObject([{ id: id(600) }]);
   const quick = () => api('POST', '/api/knowledge/graph/' + id(513) + '/quick-paper', { requestId: stableId('tail'), count: 1 });
+  for (const [i, allowed] of [true, false].entries()) {
+    await send('content.setQuestionTeaching', 'grant-' + i, { id: id(600), expectedRev: i + 1, allowed });
+  }
+  expect((await graph()).find(n => n.id === id(513))?.questions).toMatchObject([{ id: id(600) }]);
   const first = await quick();
   expect(first.status).toBe(201);
   expect((await quick()).body.paperId).toBe(first.body.paperId);

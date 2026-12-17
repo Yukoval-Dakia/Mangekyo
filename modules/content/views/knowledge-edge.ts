@@ -319,10 +319,29 @@ async function readEdgeProof(ctx: AssetReadContext, edge: KnowledgeEdge) {
   return proof;
 }
 
-async function verifiedEdgeBasis(ctx: AssetReadContext, edge: KnowledgeEdge) {
-  const facts = await verifyKnowledgeEdge(ctx, edge);
-  const proof = await readEdgeProof(ctx, edge);
-  return proof ? [...facts, proof] : facts;
+async function currentEndpoint(tx: ReadTransaction, endpoint: KnowledgeEndpoint, fact: FactSnapshot) {
+  const use = endpoint.sourceUse;
+  if (fact.ref.learner !== tx.learner || fact.ref.id !== use.id) return false;
+  const steps = fact.ref.rev - use.rev;
+  if (steps < 0 || BigInt(fact.accessEpoch) - BigInt(use.accessEpoch) !== BigInt(steps)) return false;
+  return steps === 0 || (fact.type === assetType && endpoint.kind === 'question' &&
+    await revisionsOnlyChangeGrants(tx, use.id, use.rev, fact.ref.rev));
+}
+
+// Only the personal storage graph follows the bank's current question through grant-only changes.
+// Keep the original claim for proof matching. Other witnesses, teaching and pending proposals stay pinned.
+async function storageTarget(tx: ReadTransaction, ctx: AssetReadContext, original: KnowledgeEdge) {
+  if (original.kind !== 'targets_concept') return original;
+  const use = original.from.sourceUse;
+  const current = await ctx.read.fact(use.id, { mode: 'following' });
+  if (!await currentEndpoint(tx, original.from, current)) return;
+  if (current.ref.rev !== use.rev) {
+    await ctx.read.fact(use.id, { mode: 'pinned', rev: use.rev });
+    const sourceUse = sourceUseOf(current);
+    const sourceUses = original.sourceUses.map(s => knowledgeUseKey(s) === knowledgeUseKey(use) ? sourceUse : s);
+    return { ...original, from: { ...original.from, sourceUse }, sourceUses };
+  }
+  return original;
 }
 
 /** 只用于当前题目关联投影。旧边与核验证据仍保留原始见证。 */
@@ -340,12 +359,7 @@ export async function unavailableQuestionConceptEdges(
       const fact = snapshots.get(use.id);
       if (!fact || held.has(use.id) || fact.ref.learner !== tx.learner || fact.ref.id !== use.id ||
           !hasPurpose(fact.purpose, purpose) || knowledgeEndpointKind(fact) !== endpoint.kind) return false;
-      const steps = fact.ref.rev - use.rev;
-      if (steps < 0 || BigInt(fact.accessEpoch) - BigInt(use.accessEpoch) !== BigInt(steps)) return false;
-      if (steps > 0) {
-        if (fact.type !== assetType || endpoint.kind !== 'question') return false;
-        if (!await revisionsOnlyChangeGrants(tx, use.id, use.rev, fact.ref.rev)) return false;
-      }
+      if (!await currentEndpoint(tx, endpoint, fact)) return false;
       if (fact.type === assetType) {
         let asset;
         try { asset = parseAsset(fact.value); } catch { return false; }
@@ -406,6 +420,7 @@ export async function openKnowledgeWalkRoot(ctx: AssetReadContext, endpoint: Kno
 async function readEdgeFact(
   ctx: AssetReadContext, id: FactId, options: Parameters<AssetReadContext['read']['fact']>[1], project: boolean,
   input?: { readonly acceptEdge?: (edge: KnowledgeEdge) => boolean; readonly classifyMalformed?: boolean },
+  storageGraph?: ReadTransaction,
 ) {
   const fact = await ctx.read.fact(id, options);
   if (fact.type !== knowledgeEdgeType) throw new KnowledgeEdgeBasisError('图谱边类型不符。');
@@ -415,9 +430,16 @@ async function readEdgeFact(
     throw new KnowledgeEdgeBasisError('候选知识边不符合关系契约。', { cause: error });
   }
   if (input?.acceptEdge && !input.acceptEdge(edge)) return undefined;
-  const basis = await verifiedEdgeBasis(ctx, edge);
-  return { fact, basis, original: edge, projected: project ? await projectKnowledgeEdge(ctx, edge, basis) : edge };
+  const current = storageGraph ? await storageTarget(storageGraph, ctx, edge) : edge;
+  if (!current) return;
+  const facts = await verifyKnowledgeEdge(ctx, current);
+  const proof = await readEdgeProof(ctx, edge);
+  const basis = proof ? [...facts, proof] : facts;
+  return { fact, basis, original: edge, projected: project ? await projectKnowledgeEdge(ctx, current, basis) : current };
 }
+
+export const openOverviewEdge = (tx: ReadTransaction, ctx: AssetReadContext & { purpose: string }, id: FactId) =>
+  readEdgeFact(ctx, id, { mode: 'following' }, true, { classifyMalformed: true }, ctx.purpose === 'storage' ? tx : undefined);
 
 export const openKnowledgeWalkEdge = (ctx: AssetReadContext, id: FactId, input: {
   readonly mode: 'following' | 'pinned';
