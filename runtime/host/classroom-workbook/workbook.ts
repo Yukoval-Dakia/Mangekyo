@@ -891,9 +891,13 @@ export function openWorkbook(
     const definition = focus
       ? { verifiableChecks: [{ checkId: focus.checkId, label: focus.label }], ungradableDimensions: [], focusCheckId: focus.checkId }
       : hc.parseRequest(() => wb.workbookCritiqueDefinition(selected.question.rubric), '没能读懂这道题的批改要求，请检查参考要点。');
+    const recipientKey = hc.stableId(
+      settings.activeProviderId, settings.baseUrl, settings.protocol, hc.providerAccount(settings)?.accountRevision ?? '',
+    );
     const generation = revision && prior ? hc.stableId('rubric-recheck', prior.id, request.requestId)
       : await rubricGeneration(db, attemptId, request, selected.manifest, {
-        priorId: prior?.id, durable, confirmed: route !== undefined,
+        prior, durable, recipientKey, paperId, confirmed: route !== undefined, assessmentId: selected.assessmentId,
+        providerId: settings.activeProviderId, protocol: settings.protocol,
       });
     let toolFallback = false;
     const runAssessmentEffect: NonNullable<Parameters<typeof assessWithAgent>[1]['runEffect']> = async (step, invoke) => {
@@ -926,7 +930,7 @@ export function openWorkbook(
             hc.dispatchLockedEffect(db, hc.studioLearner, checkDispatch, authorize, send, started => started);
           return step.provider.startsWith('tool:') ? dispatch(() => invoke(id)) : invoke(id, dispatch);
         },
-        authorize, selected.independent && !request.publicSearchQuery ? { manifest: selected.manifest } : undefined,
+        authorize, selected.independent && !request.publicSearchQuery ? { manifest: selected.manifest, recipientKey } : undefined,
       );
       if (effect.kind === 'unknown') throw uncertainGrade();
       if (typeof effect.result !== 'string') throw new Error('提供方返回的批改结果无效。');

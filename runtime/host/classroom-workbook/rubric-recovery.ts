@@ -1,5 +1,12 @@
 import * as k from '@mangekyo/kernel/host-api';
-import type { WorkbookAssessmentRequest } from '@mangekyo/module-activity/views/workbook-values';
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import {
+  workbookRubricAssessment, workbookRubricAssessmentType, workbookRubricAssessmentVersion,
+  type WorkbookAssessmentRequest, type WorkbookRubricAssessmentView,
+} from '@mangekyo/module-activity/views/workbook-values';
+import { rubricAssessmentIdentity } from '@mangekyo/module-activity/views/workbook-assessment-values';
+import { isPurposeWidenedContinuation } from '@mangekyo/module-content/views/asset-contract';
 import { quotaRejectionReason, TeachingError } from '@mangekyo/executor-llm-transport';
 import { RequestError, studioLearner } from '../core/index.ts';
 import { manifestValid } from './shared.ts';
@@ -64,14 +71,80 @@ function rejectedRound(steps: Steps) {
   return undefined;
 }
 
-export async function rubricGeneration(
-  db: k.Db, attemptId: string, request: WorkbookAssessmentRequest, manifest: k.Manifest,
-  { priorId, durable, confirmed }: { priorId: string | undefined; durable: boolean; confirmed: boolean },
+type RetryContext = {
+  prior: WorkbookRubricAssessmentView | undefined; durable: boolean; confirmed: boolean;
+  assessmentId: string; paperId: string; providerId: string; protocol: string; recipientKey: string;
+};
+
+const inputGeneration = (manifest: k.Manifest, request: WorkbookAssessmentRequest) =>
+  k.stableId('rubric-input', JSON.stringify(manifest.inputs), request.providerBaseUrl, request.publicSearchQuery ?? '');
+
+const refusalDigest = (rejectedHttpStatus: number, rejectedReason?: string) =>
+  createHash('sha256').update(JSON.stringify({ rejectedHttpStatus, rejectedReason })).digest('hex');
+const rejectedDigests = new Set([402, 429].flatMap(status =>
+  [refusalDigest(status), refusalDigest(status, quotaRejectionReason(status))]));
+
+async function widenedAttempt(tx: k.ReadTransaction, id: string, before: k.Manifest, now: k.Manifest) {
+  if (before.learner !== tx.learner || before.purpose !== now.purpose || before.inputs.length !== now.inputs.length) return false;
+  const old = before.inputs.find(i => i.kind === 'fact' && i.id === id);
+  const next = now.inputs.find(i => i.kind === 'fact' && i.id === id);
+  if (old?.kind !== 'fact' || next?.kind !== 'fact' || old.mode !== 'following' || old.rev >= next.rev ||
+      !isDeepStrictEqual(before.inputs.map(i => i === old ? next : i), now.inputs)) return false;
+  const read = k.createCommandReadContext(tx, now.purpose);
+  const pinned = await read.fact(old.id, { mode: 'pinned', rev: old.rev as k.Revision });
+  return await k.revisionsOnlyChangeGrants(tx, old.id, pinned.ref.rev, next.rev as k.Revision) &&
+    !!await isPurposeWidenedContinuation(read, pinned, old.accessEpoch);
+}
+
+// A pending derivation is evidence of finalization, never a grade or permission to replay the response.
+async function settledBeforeWidening(
+  tx: k.ReadTransaction, attemptId: string, request: WorkbookAssessmentRequest, manifest: k.Manifest,
+  generation: string, steps: Steps, context: RetryContext,
 ) {
+  const first = steps.get('0')?.closed;
+  if (!first || context.durable || !context.confirmed || request.publicSearchQuery) return false;
+  const before = k.parseManifest(first.manifest);
+  if (BigInt(before.gatherTick) > BigInt(manifest.gatherTick)) return false;
+  for (const step of steps.values()) {
+    if (!step.closed || step.closed.provider !== request.providerBaseUrl || !isDeepStrictEqual(step.closed.manifest, before) ||
+        !step.endedTick || BigInt(step.endedTick) > BigInt(manifest.gatherTick)) return false;
+  }
+  if (!await widenedAttempt(tx, attemptId, before, manifest)) return false;
+  const base = inputGeneration(before, request);
+  const fallback = first.digest === refusalDigest(400);
+  const last = steps.get(fallback ? '1' : '0')?.closed;
+  if (last && rejectedDigests.has(last.digest)) {
+    return steps.size === (fallback ? 2 : 1) && (generation === base || generation.startsWith(base + '~'));
+  }
+  const records = await k.readSlotDerivations(tx, {
+    slotTypes: [workbookRubricAssessmentType], slotKey: context.assessmentId, isShadow: false,
+  });
+  for (const row of records) {
+    if (!row.effectiveTick || row.deriver !== workbookRubricAssessmentVersion ||
+        (row.lifecycle !== 'stale' && row.lifecycle !== 'superseded') ||
+        !isDeepStrictEqual(row.manifest, before) ||
+        [...steps.values()].some(s => BigInt(s.endedTick!) > BigInt(row.effectiveTick!))) continue;
+    const pending = workbookRubricAssessment(row.value);
+    if (row.id !== k.stableId('rubric-result', context.assessmentId, generation, pending.requestId)) continue;
+    const slot = k.stableId(...rubricAssessmentIdentity(k.factId(attemptId), { ...pending, id: pending.questionId }));
+    return slot === context.assessmentId && pending.paperId === context.paperId &&
+      pending.verdict === 'pending' && !pending.critique && !pending.score && pending.attemptId === attemptId &&
+      pending.questionId === request.questionId && pending.consent === request.consent && !pending.publicSearchQuery &&
+      pending.providerBaseUrl === request.providerBaseUrl && pending.providerId === context.providerId &&
+      pending.providerProtocol === context.protocol;
+  }
+  return false;
+}
+
+export async function rubricGeneration(
+  db: k.Db, attemptId: string, request: WorkbookAssessmentRequest, manifest: k.Manifest, context: RetryContext,
+) {
+  const { prior, durable, confirmed } = context;
+  const priorId = prior?.id;
+  if (prior && (durable || !confirmed || prior.score || prior.providerBaseUrl !== request.providerBaseUrl ||
+      prior.providerId !== context.providerId || prior.providerProtocol !== context.protocol)) throw uncertainGrade();
   const prefix = `rubric:${request.questionId}:`;
-  const root = priorId ?? k.stableId(
-    'rubric-input', JSON.stringify(manifest.inputs), request.providerBaseUrl, request.publicSearchQuery ?? '',
-  );
+  const root = priorId ?? inputGeneration(manifest, request);
   // Persist the choice even for the first click. A replay of a failed retry must not advance again.
   const chosen = await k.recordLocalRead(db, {
     learner: studioLearner, ownerKind: 'session', ownerId: attemptId, label: 'workbook-rubric-request',
@@ -81,12 +154,18 @@ export async function rubricGeneration(
     const rounds = new Map<string, Steps>();
     for (const row of rows) {
       // Bind even a losing click, so replay after the winner settles cannot turn it into a retry.
-      if (row.result == null || !row.endedTick) return 'unresolved';
+      if (row.recipientKey && row.recipientKey !== context.recipientKey) return 'unresolved';
+      if ((!row.closed && row.result == null) || !row.endedTick) return 'unresolved';
       const [generation, index] = row.stepKey.slice(prefix.length).split(':');
       if (!generation || !index) throw uncertainGrade();
       const steps = rounds.get(generation) ?? new Map();
       steps.set(index, row);
       rounds.set(generation, steps);
+    }
+    for (const [key, steps] of rounds) {
+      if (![...steps.values()].some(step => step.closed)) continue;
+      if (!await settledBeforeWidening(tx, attemptId, request, manifest, key, steps, context)) return 'unresolved';
+      rounds.delete(key);
     }
     let generation = root;
     for (let n = 1; rounds.has(generation); n++) {
