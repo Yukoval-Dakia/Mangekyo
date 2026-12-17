@@ -441,6 +441,12 @@ const afterLesson = new RegExp(`(?:讲解?|说明|演示|解释|分析)(?:完|�
 const instructionTopic = new RegExp(
   `(?:讲评?|讲解|点评|分析|解答|解释|演示|说明|教会?|学习?)(?:你们?|大家|同学们?)?(?:如何|怎样|怎么).*?(?=${followUp.source}|$)`, 'gu',
 );
+// HTTP acceptance is a premise only for the immediately adjacent assertion.
+const acceptedResponse = /^(?:系统|接口)?(?:返回了?)?(?:HTTP)?(?:状态码)?202(?:状态码?)?(?!\d)[,;:]?/iu;
+function acceptanceOnly(text: string) {
+  return acceptedResponse.exec(text)?.[0] === text;
+}
+
 function claimsPracticeDelivery(text: string, presentsExercise = false, prior = '') {
   text = text.replace(instructionTopic, '').replace(afterLesson, '');
   // A request for consent still offers an action. Leave questions about
@@ -455,10 +461,9 @@ function claimsPracticeDelivery(text: string, presentsExercise = false, prior = 
   if (reservationAcknowledgement(text.replace(timeAdjunct, ''))) return true;
   // HTTP acceptance alone does not establish that an exercise was booked.
   if (text.includes('202') || prior.includes('202')) {
-    const acknowledgement = /^(?:系统)?(?:返回了?)?(?:HTTP)?202(?:状态码)?[,;]?/iu;
-    const status = /^(?:就)?(?:表示|代表|说明|意味着?|是|即|等于)?(?:已经?)?(?:预约|约练|约)(?:成功|完成|好)了?[。!;,]?$/u;
-    const report = prior.includes('202') ? prior + text : text;
-    if (acknowledgement.test(report) && status.test(report.replace(acknowledgement, ''))) return true;
+    const status = /^(?:这就?|就)?(?:表示|代表|说明|意味着?|是|即|等于)?(?:已经?)?(?:预约|约练|约)(?:成功|完成|好)了?[。!;,]?$/u;
+    const report = acceptanceOnly(prior) ? prior + text : text;
+    if (acceptedResponse.test(report) && status.test(report.replace(acceptedResponse, ''))) return true;
   }
   // A refusal is different from promising not to forget.
   const claim = afterFailedRequest(text).replace(/^(?:但是?|不过|而是|然而|可是)/u, '').replace(/(?:不会|不能|没有|没)忘(?:记|了)?/gu, '');
@@ -603,6 +608,10 @@ const guidanceStep = /先看(?:思路|讲解)(?:[之以]?后)?[,;:]?$/u;
 const practiceAfterGuidance = new RegExp(
   `^再?[练做](?:${directExercise.source}|${exerciseCount.source}[道题])(?:吧|哦)?[。!]?$`, 'u',
 );
+function stemPromisesDelivery(masked: string) {
+  const stem = practiceText(masked);
+  return claimsPracticeDelivery(stem) || (hasDate(stem) && /^请?查收[。!,;]?$/u.test(stem.replace(timeAdjunct, '')));
+}
 function checkPracticeClause(masked: string, text: string, prior: string, presentsExercise: boolean) {
   const headings = /(?<=(?:题目?|练习|测验|训练|复测|变式)(?:给你)?)[*_~\t ]*(?:[：:\r\n“「]|[（(](?=请?(?:计算|求|判断|证明|解方程))|——|[里中]的?)/gu;
   let start = 0;
@@ -611,10 +620,10 @@ function checkPracticeClause(masked: string, text: string, prior: string, presen
     start = boundary.index + boundary[0].length;
     if (deliveryIntro.test(heading) || /(?:做|分析|看|解|这道|这类|这|那)题$/u.test(heading)) {
       text = practiceText(masked.slice(0, boundary.index));
-      const stem = practiceText(masked.slice(start));
+      const stem = masked.slice(start);
       // The text after the colon can be the actual exercise, or it can
       // specify a later handoff with the subject and object omitted.
-      if (claimsPracticeDelivery(stem) || (hasDate(stem) && /^请?查收[。!,;]?$/u.test(stem.replace(timeAdjunct, '')))) return true;
+      if (stemPromisesDelivery(stem)) return true;
       // A colon can introduce a formula, inline code or a separate line.
       presentsExercise ||= /[：:]/u.test(boundary[0]) || /[\p{L}\p{N}]/u.test(stem);
       break;
@@ -892,7 +901,7 @@ function practiceCorrection(part: string): string {
 function checkPracticeSentence(sentence: string, original: string, prior: string, followedByStem: (end: number, intro: string) => boolean) {
   let corrected = false, output = '', offset = 0;
   const clauses = [...assertionSpans(sentence)].flatMap(practiceClauses);
-  for (const { masked, material } of exerciseMaterials(clauses, original)) {
+  for (const { masked, material } of exerciseMaterials(clauses, original, stemPromisesDelivery)) {
     const part = original.slice(offset, offset + masked.length);
     offset += masked.length;
     const { start, claim, separator = '' } = practiceAssertion(masked, part);
@@ -919,13 +928,16 @@ function checkPracticeSentence(sentence: string, original: string, prior: string
         const stop = start && masked[start - 1] === '\u2060' ? '。' : separator;
         output += part.slice(0, start) + stop + practiceCorrection(maskPracticeMarkup(part.slice(start), false));
       }
-      if (material) output += '请看' + material;
+      if (material === '：' || material === ':') output += '请看' + material;
       corrected = !part.endsWith('\n');
     } else {
       output += part;
       corrected = false;
     }
-    if (masked.trim()) prior = /[，,；;：:]$/u.test(masked) || guidanceStep.test(masked) ? practiceText(masked).replace(instructionTopic, '') : '';
+    if (masked.trim()) {
+      const current = practiceText(masked).replace(instructionTopic, '');
+      prior = /[，,；;：:]$/u.test(masked) || guidanceStep.test(masked) || acceptanceOnly(current) ? current : '';
+    }
   }
   return output;
 }
@@ -1089,10 +1101,10 @@ function indentedLine(code: string) {
 }
 
 // A follow-up can inherit the lecturer's intent across a full stop.
-// Carry only a recognized lesson step or its dated subject.
+// Hold the previous step, task or request status only for its direct continuation.
 function lessonContext(sentence: string) {
   const step = practiceText(sentence).replace(/[。.!]$/u, '');
-  if (guidanceStep.test(step) || existingTask.test(step)) return step;
+  if (guidanceStep.test(step) || existingTask.test(step) || acceptanceOnly(step)) return step;
   if (cancelledRequest.test(step) || (failedRequest.test(step) && !afterFailedRequest(step))) return step;
   if (/^(?:我们?|讲师)(?:会|将|要)/u.test(step) && lessonStep.test(step)) return step;
   const lead = /^[^:。！？，；!?;,\n]{1,24}(?=讲|说明|演示|解释|分析)/u.exec(sentence.trimStart())?.[0];
