@@ -11,7 +11,8 @@ import { parseManifest } from '../derivations/manifest.ts';
 import { manifestFactInputs, revalidateManifest } from '../derivations/revalidate.ts';
 import type { ExternalSourceCheck, ExternalSourceGuard, ExternalSourceRecipient } from '../external-source-guard.ts';
 import { canonicalJsonString } from './canonical.ts';
-import { listTombstonedIds, readLearnerRow } from './fact-queries.ts';
+import { listLiveFactRows, listTombstonedIds, readLearnerRow } from './fact-queries.ts';
+import { isUneditedCompanionDraft } from './draft-state.ts';
 import { revisionsOnlyChangeGrants } from './fact-collection.ts';
 import { markLearnerLocked } from '../db/learner.ts';
 import { followingRevisionFloor } from './purpose-witness.ts';
@@ -47,8 +48,7 @@ export async function isFactMemoryHeld(read: unknown, target: FactId): Promise<b
         return typeof value === 'object' && value !== null &&
           (value as Record<string, unknown>).held === true;
       } catch (error) {
-        if (error instanceof FactReadDeniedError) return true;
-        return false;
+        return !(error instanceof FactNotFoundError);
       }
     }
   }
@@ -67,6 +67,40 @@ export function bindFactMemoryHolds<T extends object>(read: T, tx: ReadTransacti
         [tx.learner, target],
       );
       return row !== undefined;
+    },
+  });
+}
+const draftSymbol = Symbol.for('@mangekyo/kernel.fact-draft-state.v1');
+type DraftReader = { readonly [draftSymbol]?: (id: FactId) => Promise<boolean> };
+export async function isFactUneditedCompanionDraft(read: unknown, id: FactId): Promise<boolean> {
+  const check = typeof read === 'object' && read !== null ? (read as DraftReader)[draftSymbol] : undefined;
+  return typeof check === 'function' ? check(id) : false;
+}
+export function bindFactDraftState<T extends object>(read: T, tx: ReadTransaction): T {
+  return Object.assign(read, { [draftSymbol]: (id: FactId) => isUneditedCompanionDraft(tx, id) });
+}
+export type ReadableFactRef = {
+  readonly id: FactId; readonly rev: Revision; readonly type: string;
+  readonly accessEpoch: Tick; readonly purpose: readonly string[];
+};
+const factIndexSymbol = Symbol.for('@mangekyo/kernel.fact-index.v1');
+type FactIndexReader = {
+  readonly [factIndexSymbol]?: (types: readonly string[], limit: number) => Promise<readonly ReadableFactRef[]>;
+};
+export async function listReadableFactRefs(
+  read: unknown, types: readonly string[], limit = 512,
+): Promise<readonly ReadableFactRef[]> {
+  const check = typeof read === 'object' && read !== null ? (read as FactIndexReader)[factIndexSymbol] : undefined;
+  return typeof check === 'function' ? check(types, limit) : [];
+}
+export function bindFactIndex<T extends object>(read: T, tx: ReadTransaction, purpose: string): T {
+  return Object.assign(read, {
+    [factIndexSymbol]: async (types: readonly string[], limit = 512) => {
+      const rows = await listLiveFactRows(tx, { types, purpose, order: 'changed_desc', limit });
+      return rows.map(row => ({
+        id: row.id, rev: row.currentRev as Revision, type: row.type,
+        accessEpoch: row.accessEpoch, purpose: row.purpose,
+      }));
     },
   });
 }
@@ -314,7 +348,7 @@ export function createCommandReadContext(tx: ReadTransaction, purpose: string, o
   const actor = { purpose: checkedPurpose, maySend: () => true };
   const factReaderOptions = onRead
     ? { onRead: (snapshot: FactSnapshot, mode: FactReadOptions['mode']) => onRead({ kind: 'fact', snapshot, mode }) } : undefined;
-  return bindFactMemoryHolds(bindFactGrantHistory({
+  return bindFactIndex(bindFactDraftState(bindFactMemoryHolds(bindFactGrantHistory({
     fact: <Value = Json>(id: FactId, readOptions: FactReadOptions) =>
       guardAccess(tx, { ...readOptions, id }, actor, factReaderOptions) as Promise<FactSnapshot<Value>>,
     slot: async <Value = Json>(ref: SlotRef, readOptions: { readonly mode: SlotReadMode }) => {
@@ -327,7 +361,7 @@ export function createCommandReadContext(tx: ReadTransaction, purpose: string, o
       onRead?.({ kind: 'range', slotType, scope, snapshot: snapshot as RangeSnapshot });
       return snapshot;
     },
-  }, tx), tx);
+  }, tx), tx), tx), tx, checkedPurpose);
 }
 type FactWitness = {
   readonly id: FactId; readonly rev: number; readonly mode: FactReadOptions['mode'];
@@ -375,7 +409,7 @@ function authorizedFactReader(
   tx: ReadTransaction, purpose: string, maySend: ExternalSourceRecipient, load: typeof readFact, options?: AuthorizedFactReaderOptions,
 ) {
   const actor = { purpose: requirePurpose(purpose), maySend };
-  return bindFactMemoryHolds(bindFactGrantHistory({
+  return bindFactIndex(bindFactDraftState(bindFactMemoryHolds(bindFactGrantHistory({
     fact: (id: FactId, readOptions: FactReadOptions) => guardFactAccess(tx, { ...readOptions, id }, actor, load, options),
     async reopen(witness: FactWitness) {
       if (witness.rev === undefined || witness.accessEpoch === undefined) {
@@ -383,7 +417,7 @@ function authorizedFactReader(
       }
       return guardFactAccess(tx, witness, actor, load, options);
     },
-  }, tx), tx);
+  }, tx), tx), tx), tx, actor.purpose);
 }
 export const createAuthorizedFactReader = (
   tx: ReadTransaction, purpose: string, maySend: ExternalSourceRecipient, options?: AuthorizedFactReaderOptions,

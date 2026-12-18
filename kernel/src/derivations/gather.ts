@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { canonicalJsonString } from '../commands/canonical.ts';
 import { readLearnerRow } from '../commands/fact-queries.ts';
-import { bindFactGrantHistory, bindFactMemoryHolds, createCommandReadContext } from '../commands/reads.ts';
+import {
+  bindFactDraftState, bindFactGrantHistory, bindFactIndex, bindFactMemoryHolds, createCommandReadContext,
+} from '../commands/reads.ts';
 import { queryOne, queryRows } from '../db/insert.ts';
 import type { Db, ReadTransaction } from '../db/types.ts';
 import { derivationId, factId, learnerId, type FactId, type Revision, type Tick } from '../declarations/ids.ts';
@@ -107,7 +109,7 @@ export async function gatherSnapshot(
     };
     const ctx: GatherContext = {
       learner: tx.learner, snapshotTick: manifest.gatherTick,
-      read: bindFactMemoryHolds(bindFactGrantHistory(gatherRead, tx), tx),
+      read: bindFactIndex(bindFactDraftState(bindFactMemoryHolds(bindFactGrantHistory(gatherRead, tx), tx), tx), tx, scope.purpose),
     };
     let plan: GatherInput<Json> | Waiting;
     try {

@@ -1,8 +1,9 @@
-import { ulidPattern } from '@mangekyo/module-content/views/parse';
 import { parseTextbookBasis } from '@mangekyo/module-content/views/asset-contract';
+import { resolveMisconceptionParent } from '@mangekyo/module-content/views/misconception-source';
 import { currentIntakeBasis } from '@mangekyo/module-content/views/intake-question-bank';
 import {
-  defineCommand, isFactNotFound, readable, factId, type FactSnapshot, type FactWrite, type FactId,
+  defineCommand, factId, isFactNotFound, isFactUneditedCompanionDraft, readable,
+  type FactSnapshot, type FactWrite, type FactId,
 } from '@mangekyo/kernel';
 import { appendMisconception, contributionId, contributions, misconceptionType } from '../views/misconception.ts';
 import { arr, rec, str } from '../views/mastery.ts';
@@ -14,7 +15,7 @@ import {
   type MisconceptionPatternSource,
 } from '../views/misconception-pattern.ts';
 
-type Row = ReturnType<typeof contributions>[number] & { patternId: FactId };
+type Row = ReturnType<typeof contributions>[number] & { patternId: FactId; turnUses?: readonly string[] };
 type Bucket = {
   conceptId: FactId; patternKey: string; errorStage?: ReturnType<typeof contributionPattern>['errorStage'];
   entries: MisconceptionPatternSource[]; purpose: Set<string>;
@@ -41,20 +42,17 @@ export default defineCommand({
         const current = await readable(() => read.fact(id, { mode: 'following' }));
         if (!current || current.type !== misconceptionPatternType) continue;
         const pattern = parseMisconceptionPattern(current.value);
+        if (pattern.withdrawn || pattern.mergedIntoId !== null || await isMisconceptionFactHeld(read, id)) continue;
+        if (!await isFactUneditedCompanionDraft(read, id)) continue;
         const purpose = await effectiveMisconceptionPatternPurposes(read, pattern.conceptId, pattern.sourceRefs);
         if (samePurposeSet(current.purpose, purpose)) continue;
         writes.push({ kind: 'set_purpose', id, expectedRev: current.ref.rev, purpose });
       }
       return writes;
     }
-    const d = rec(source.value);
-    const linked = source.type === 'activity.workbookCorrection' ? rec(d.attempt).id
-      : source.type === 'activity.studyTurn' ? rec(d.currentObject).id
-      : source.type === 'learner.cognitiveRebuttal' ? d.targetSubmissionId
-      : source.type === 'activity.interactiveCheck' ? d.turnId : rec(d.belief).turn;
-    if (linked && !ulidPattern.test(String(linked))) return [];
-    const parent = linked ? await readable(() => read.fact(factId(String(linked)), { mode: 'following' })) : undefined;
-    if (linked && (!parent || rec(parent.value).turnOnly)) return [];
+    const parentResult = await resolveMisconceptionParent(read, source.type, source);
+    if (!parentResult.ok) return [];
+    const parent = parentResult.parent;
     const attempt = source.type === 'activity.workbookAttempt' ? source : parent;
     const questions = arr(rec(rec(attempt?.value).paper).questions).map(rec);
     const dialogue = source.type === 'activity.studyTurn';
@@ -89,7 +87,7 @@ export default defineCommand({
         ...row.source, origin: row.origin, itemId: row.itemId,
         ...(dialogue ? { turnUses: ref.turnUses } : {}),
       };
-      rows.push({ data: { ...row, patternId }, purpose, entry });
+      rows.push({ data: { ...row, patternId, ...(dialogue ? { turnUses: ref.turnUses } : {}) }, purpose, entry });
       const key = patternId;
       const bucket = patterns.get(key) ?? {
         conceptId: row.conceptId, patternKey: cause.patternKey,
@@ -139,14 +137,17 @@ export default defineCommand({
     for (const [patternId, target] of targets) {
       if (target.pattern && target.snapshot) {
         const merged = mergePatternSources(target.pattern, target.entries);
-        const purpose = await effectiveMisconceptionPatternPurposes(read, target.conceptId, merged.pattern.sourceRefs);
-        const purposeChanged = !samePurposeSet(target.snapshot.purpose, purpose);
-        if (merged.changed) patternWrites.push({
-          kind: 'correct', id: patternId, expectedRev: target.snapshot.ref.rev, data: merged.pattern,
-        });
-        else if (purposeChanged) patternWrites.push({
-          kind: 'set_purpose', id: patternId, expectedRev: target.snapshot.ref.rev, purpose,
-        });
+        if (!await isFactUneditedCompanionDraft(read, patternId)) continue;
+        if (merged.changed) {
+          patternWrites.push({
+            kind: 'revise', id: patternId, expectedRev: target.snapshot.ref.rev, data: merged.pattern,
+          });
+        } else {
+          const purpose = await effectiveMisconceptionPatternPurposes(read, target.conceptId, merged.pattern.sourceRefs);
+          if (!samePurposeSet(target.snapshot.purpose, purpose)) patternWrites.push({
+            kind: 'set_purpose', id: patternId, expectedRev: target.snapshot.ref.rev, purpose,
+          });
+        }
       } else {
         const purpose = await effectiveMisconceptionPatternPurposes(read, target.conceptId, target.entries);
         patternWrites.push({

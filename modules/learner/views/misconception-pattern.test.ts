@@ -60,4 +60,16 @@ it('MAN-644 用途计算受父作答、turnUses 与暂缓约束且读取拒绝 f
     },
   };
   expect(await isMisconceptionFactHeld(denied, id('target'))).toBe(true);
+  const failed = {
+    fact: async () => {
+      throw new Error('unexpected');
+    },
+  };
+  expect(await isMisconceptionFactHeld(failed, id('target'))).toBe(true);
+  const missing = {
+    fact: async () => {
+      throw new FactNotFoundError('missing');
+    },
+  };
+  expect(await isMisconceptionFactHeld(missing, id('target'))).toBe(false);
 });

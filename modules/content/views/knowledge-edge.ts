@@ -8,6 +8,9 @@ import {
   isPurposeWidenedContinuation, openAssetReference, parseAsset, type AssetReadContext,
 } from './asset-contract.ts';
 import { getOrInit, pushMapValue } from './content-guard.ts';
+import {
+  misconceptionSourceOrigins, parseMisconceptionTurnUses, resolveMisconceptionParent,
+} from './misconception-source.ts';
 import { openKnowledgeEntity } from './knowledge-entity.ts';
 import {
   choice, compact, dedupeStrings, fields, hasPurpose, isPlainObject, key, list, opt, pageId,
@@ -199,10 +202,7 @@ export function conceptLinksFromSnap(
   return links;
 }
 
-const misconceptionOrigins = new Set([
-  'activity.workbookAttempt', 'activity.interactiveCheck', 'activity.workbookCorrection',
-  'learner.cognitiveRebuttal', 'companion.memoryAssertion', 'activity.studyTurn',
-]);
+const misconceptionOrigins = misconceptionSourceOrigins;
 type MisconceptionPatternShape = {
   conceptId: FactId; patternKey: string; sourceRefs: readonly Record<string, unknown>[];
   mergedIntoId: FactId | null; withdrawn: boolean;
@@ -222,26 +222,9 @@ function misconceptionPatternShape(value: unknown): MisconceptionPatternShape {
 
 const patternFactHeld = (ctx: AssetReadContext, id: FactId) => isFactMemoryHeld(ctx.read, id);
 
-async function verifyPatternParentAttempt(
-  ctx: AssetReadContext, attemptId: string, conceptId: FactId, itemId: string | undefined,
-): Promise<void> {
-  if (await patternFactHeld(ctx, factId(attemptId))) throw new KnowledgeEdgeBasisError('错因模式父作答已暂缓。');
-  let attempt: FactSnapshot;
-  try { attempt = await ctx.read.fact(factId(attemptId), { mode: 'following' }); }
-  catch { throw new KnowledgeEdgeBasisError('错因模式父作答已失效或未授权。'); }
-  if (attempt.type !== 'activity.workbookAttempt' || attempt.ref.learner !== ctx.learner) {
-    throw new KnowledgeEdgeBasisError('错因模式父作答类型不符。');
-  }
-  const questions = list(record(record(attempt.value).paper).questions).map(record);
-  const question = questions.find(row => typeof row.id === 'string' && (!itemId || row.id === itemId));
-  if (!question || !list(question.conceptIds).includes(conceptId)) {
-    throw new KnowledgeEdgeBasisError('错因模式来源与概念或题位不符。');
-  }
-}
-
 async function verifyPatternSourceEvidence(
   ctx: AssetReadContext, pattern: MisconceptionPatternShape, origin: string, itemId: string,
-  source: FactSnapshot, use: KnowledgeSourceUse,
+  source: FactSnapshot, use: KnowledgeSourceUse, entry: Record<string, unknown>,
 ): Promise<void> {
   if (record(source.value).turnOnly === true ||
       source.purpose.some(useName => useName === 'turn-only' || useName.startsWith('turn-only:'))) {
@@ -253,6 +236,17 @@ async function verifyPatternSourceEvidence(
       await verifyGrantOnlyRevisions(ctx.read, source.ref.id, use.rev, source.ref.rev);
     if (!grantOnly) throw new KnowledgeEdgeBasisError('错因模式来源授权历史异常。');
   }
+  let turnUses: readonly string[] | undefined;
+  try { turnUses = parseMisconceptionTurnUses(origin, entry.turnUses); }
+  catch { throw new KnowledgeEdgeBasisError('错因模式来源用途无效。'); }
+  if (origin === 'activity.studyTurn' && !turnUses?.length) {
+    throw new KnowledgeEdgeBasisError('错因模式对话来源用途无效。');
+  }
+  const parent = await resolveMisconceptionParent(ctx.read, origin, source, {
+    ...(origin === 'activity.workbookCorrection' || origin === 'activity.studyTurn'
+      ? { item: { conceptId: pattern.conceptId, itemId } } : {}),
+  });
+  if (!parent.ok) throw new KnowledgeEdgeBasisError('错因模式父作答或父回合已失效或未授权。');
   const data = record(source.value);
   if (origin === 'activity.workbookAttempt') {
     const questions = list(record(data.paper).questions).map(record);
@@ -268,19 +262,14 @@ async function verifyPatternSourceEvidence(
         !['incorrect', 'correct'].includes(String(data.outcome))) {
       throw new KnowledgeEdgeBasisError('错因模式即时检查来源无效。');
     }
+    if (parent.parent && typeof data.sessionId === 'string' &&
+        record(parent.parent.value).sessionId !== data.sessionId) {
+      throw new KnowledgeEdgeBasisError('错因模式即时检查父回合不符。');
+    }
   } else if (origin === 'activity.workbookCorrection') {
-    const attemptId = String(record(data.attempt).id ?? '');
-    if (data.itemId !== itemId || !attemptId) throw new KnowledgeEdgeBasisError('错因模式订正来源无效。');
-    await verifyPatternParentAttempt(ctx, attemptId, pattern.conceptId, itemId);
+    if (data.itemId !== itemId) throw new KnowledgeEdgeBasisError('错因模式订正来源无效。');
   } else if (origin === 'learner.cognitiveRebuttal') {
     if (data.conceptId !== pattern.conceptId) throw new KnowledgeEdgeBasisError('错因模式反驳来源概念不符。');
-    if (typeof data.targetSubmissionId === 'string' && data.targetSubmissionId) {
-      if (await patternFactHeld(ctx, factId(data.targetSubmissionId))) {
-        throw new KnowledgeEdgeBasisError('错因模式反驳目标已暂缓。');
-      }
-      try { await ctx.read.fact(factId(data.targetSubmissionId), { mode: 'following' }); }
-      catch { throw new KnowledgeEdgeBasisError('错因模式反驳来源已失效。'); }
-    }
   } else if (origin === 'companion.memoryAssertion') {
     const belief = record(data.belief);
     if (data.kind !== 'observation' || record(data.scope).object !== pattern.conceptId ||
@@ -293,7 +282,9 @@ async function verifyPatternSourceEvidence(
         typeof object.basisDigest !== 'string' || !object.basisDigest || typeof object.id !== 'string') {
       throw new KnowledgeEdgeBasisError('错因模式对话来源无效。');
     }
-    await verifyPatternParentAttempt(ctx, object.id, pattern.conceptId, itemId);
+    if (parent.parent && Number.isSafeInteger(object.rev) && parent.parent.ref.rev < Number(object.rev)) {
+      throw new KnowledgeEdgeBasisError('错因模式对话来源版本无效。');
+    }
   }
 }
 
@@ -342,7 +333,7 @@ async function verifyMisconceptionEndpoint(
         BigInt(opened.accessEpoch) - BigInt(use.accessEpoch) !== BigInt(opened.ref.rev - use.rev)) {
       throw new KnowledgeEdgeBasisError('错因模式来源已失效或未授权。');
     }
-    await verifyPatternSourceEvidence(ctx, data, origin, itemId, opened, use);
+    await verifyPatternSourceEvidence(ctx, data, origin, itemId, opened, use, source);
   }
   if (data.mergedIntoId !== null) {
     if (await patternFactHeld(ctx, data.mergedIntoId)) throw new KnowledgeEdgeBasisError('错因模式重定向目标已暂缓。');

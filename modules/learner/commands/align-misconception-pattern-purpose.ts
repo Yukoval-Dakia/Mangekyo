@@ -8,6 +8,7 @@ import {
 export default defineCommand({
   type: 'learner.alignMisconceptionPatternPurpose',
   destructive: false,
+  requiredPurpose: 'storage',
   schema: {
     parse(input) {
       const row = input && typeof input === 'object' && !Array.isArray(input) ? input as Record<string, unknown> : {};

@@ -36,6 +36,9 @@ import { helpExposureType } from '@mangekyo/module-activity/views/help-exposure-
 import { materialType, storagePurpose, textMaterial } from '@mangekyo/module-activity/views/library-values';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
 import { parseMisconceptionPattern, misconceptionPatternType, type MisconceptionPattern } from '@mangekyo/module-learner/views/misconception-pattern';
+import {
+  resolveMisconceptionParent, type MisconceptionParentReader,
+} from '@mangekyo/module-content/views/misconception-source';
 import { classifyPatternSource } from '@mangekyo/module-learner/views/misconception-state';
 import { readIndependentSealedPractice } from '@mangekyo/module-activity/views/sealed-practice';
 import teachingFeedbackSlot from '@mangekyo/module-activity/slots/feedback';
@@ -341,6 +344,7 @@ function sourceTraversal(
           if (BigInt(source.accessEpoch) - BigInt(entry.accessEpoch) !== BigInt(source.ref.rev - entry.rev)) return false;
           if (!await revisionsOnlyChangeGrants(tx, factId(entry.id), entry.rev as Revision, source.ref.rev)) return false;
         }
+        if (entry.origin === 'activity.studyTurn' && !entry.turnUses?.length) return false;
         if (!await classifyPatternSource(reader as Pick<ReadContext, 'fact'>, pattern, entry, source)) return false;
       }
       if (pattern.mergedIntoId === null) return true;
@@ -588,7 +592,9 @@ async function openTypedFact(reader: SourceReader, input: string | SourceRefV1, 
   return fact.type === expectedType ? fact : undefined;
 }
 
-async function checkMisconceptionEdgeHolds(tx: ReadTransaction, edge: KnowledgeEdge, held: ReadonlySet<string>) {
+async function checkMisconceptionEdgeHolds(
+  tx: ReadTransaction, edge: KnowledgeEdge, held: ReadonlySet<string>, reader: MisconceptionParentReader,
+) {
   if (hasHeldKnowledgeSource(edge, held)) throw new KnowledgeEdgeBasisError('关系来源已暂缓。');
   const read = storageRead(tx);
   for (const endpoint of [edge.from, edge.to]) {
@@ -613,14 +619,8 @@ async function checkMisconceptionEdgeHolds(tx: ReadTransaction, edge: KnowledgeE
         let source: FactSnapshot;
         try { source = await read.fact(factId(entry.id), { mode: 'following' }); }
         catch { continue; }
-        const data = objRec(source.value);
-        const parent = entry.origin === 'activity.workbookCorrection' ? objRec(data.attempt).id
-          : entry.origin === 'learner.cognitiveRebuttal' ? data.targetSubmissionId
-          : entry.origin === 'activity.studyTurn' ? objRec(data.currentObject).id
-          : entry.origin === 'activity.interactiveCheck' ? data.turnId : undefined;
-        if (typeof parent === 'string' && held.has(parent)) {
-          throw new KnowledgeEdgeBasisError('错因模式父作答已暂缓。');
-        }
+        const parent = await resolveMisconceptionParent(reader, entry.origin, source);
+        if (!parent.ok) throw new KnowledgeEdgeBasisError('错因模式父作答或父回合已失效或已暂缓。');
       }
       if (pattern.mergedIntoId === null) break;
       currentId = pattern.mergedIntoId;
@@ -648,7 +648,9 @@ export async function readKnowledgeSources(
       throw new KnowledgeEdgeBasisError('错因模式端点不能带教材块锚点。');
     }
     const held = await reads.teachingBasis();
-    await checkMisconceptionEdgeHolds(tx, edge, access.recipient === 'learner' ? held.held : await listMemoryHolds(tx));
+    await checkMisconceptionEdgeHolds(
+      tx, edge, access.recipient === 'learner' ? held.held : await listMemoryHolds(tx), reads.reader,
+    );
     try { await verifyKnowledgeEdge({ learner: tx.learner, read: reads.reader }, edge); }
     catch (error) {
       if (error instanceof KnowledgeEdgeBasisError) throw error;

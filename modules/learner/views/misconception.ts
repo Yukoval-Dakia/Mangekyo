@@ -1,5 +1,6 @@
 import { factId, stableId, type FactId, type FactSnapshot, type ModelCompetitionOutputV1, type Tick } from '@mangekyo/kernel';
 import { ulidPattern } from '@mangekyo/module-content/views/parse';
+import { parseMisconceptionTurnUses } from '@mangekyo/module-content/views/misconception-source';
 import { arr, canonicalErrorStage, ERROR_STAGE_META, rec, str, type ErrorStage } from './mastery.ts';
 import { record, witness } from './memory-evidence.ts';
 import { competitionSignature, projectModelCompetitionView } from './model-competition-engine.ts';
@@ -23,7 +24,11 @@ export function contribution(input: unknown) {
   const conceptId = str(row.conceptId);
   if (!conceptId || !itemId) throw new Error('错因缺少知识点或题位。');
   const patternId = row.patternId === undefined ? undefined : factId(str(row.patternId));
-  return { source, origin, itemId, conceptId: factId(conceptId), ...(patternId ? { patternId } : {}) };
+  const turnUses = parseMisconceptionTurnUses(origin, row.turnUses);
+  return {
+    source, origin, itemId, conceptId: factId(conceptId),
+    ...(patternId ? { patternId } : {}), ...(turnUses ? { turnUses } : {}),
+  };
 }
 export type Contribution = ReturnType<typeof contribution>;
 export const contributionId = ({ source, origin, itemId, conceptId }: Contribution) =>
@@ -108,7 +113,8 @@ export function assessmentCause(input: { stage?: unknown; tag?: unknown; reason?
   };
 }
 
-function projectGroup(conceptId: FactId, patternKey: string, rows: Observation[], signal?: Competition) {
+function projectGroup(conceptId: FactId, key: string, rows: Observation[], signal?: Competition) {
+  const patternKey = key.startsWith('pattern:') ? (rows.find(row => row.pattern)?.pattern ?? 'unclassified') : key;
   const primary = rows.find(r => r.fact.type === 'companion.mistakeCrystal')
     ?? rows.find(r => r.confirmed && r.rule) ?? rows.find(r => r.rule) ?? rows[0]!;
   const evidence = rows.flatMap(r => r.evidence);
@@ -170,6 +176,7 @@ export function foldMisconceptions(rows: Observation[], signals = new Map<string
     // Strong labels come first, independently of the order in which the facts were written.
     const specificity = (r: Observation) => !r.pattern ? 0 : r.pattern.startsWith('stage:') ? 1 : 2;
     for (const row of supports.sort((a, b) => specificity(b) - specificity(a))) {
+      if (row.patternId) { insert(`pattern:${row.patternId}`, row); continue; }
       const sameItem = [...groups].filter(([, bucket]) => bucket.some(other =>
         other.evidence.some(e => row.evidence.some(r => r.id === e.id && r.itemId === e.itemId))));
       const candidates = [...groups].filter(([, bucket]) => !row.pattern ||
@@ -180,6 +187,8 @@ export function foldMisconceptions(rows: Observation[], signals = new Map<string
     }
     for (const row of group) {
       if (supports.includes(row)) continue;
+      const ownKey = row.patternId ? `pattern:${row.patternId}` : undefined;
+      if (ownKey && groups.has(ownKey)) { groups.get(ownKey)!.push(row); continue; }
       const source = rec(row.sources[0]?.value);
       const target = rec(source.attempt).id ?? rec(source.currentObject).id ?? source.targetSubmissionId;
       const matches = [...groups].filter(([key, bucket]) => target

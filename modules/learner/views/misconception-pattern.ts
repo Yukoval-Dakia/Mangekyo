@@ -4,15 +4,16 @@ import {
   type Revision,
 } from '@mangekyo/kernel';
 import { ulidPattern } from '@mangekyo/module-content/views/parse';
+import {
+  misconceptionSourceOrigins, misconceptionTurnUsesAllow, parseMisconceptionTurnUses,
+  resolveMisconceptionParent,
+} from '@mangekyo/module-content/views/misconception-source';
 import { arr, canonicalErrorStage, ERROR_STAGE_META, rec, str, type ErrorStage } from './mastery.ts';
 import { witness, type Witness } from './memory-evidence.ts';
 import { competitionSignature } from './model-competition-engine.ts';
 
 export const misconceptionPatternType = 'learner.misconceptionPattern';
-export const misconceptionEvidenceTypes = new Set([
-  'activity.workbookAttempt', 'activity.interactiveCheck', 'activity.workbookCorrection',
-  'learner.cognitiveRebuttal', 'companion.memoryAssertion', 'activity.studyTurn',
-]);
+export const misconceptionEvidenceTypes = misconceptionSourceOrigins;
 
 export type MisconceptionPatternSource = Witness & {
   origin: string; itemId: string; turnUses?: readonly string[];
@@ -43,14 +44,7 @@ function patternSource(input: unknown): MisconceptionPatternSource {
   if (!misconceptionEvidenceTypes.has(origin)) throw new Error('错因模式来源类型无效。');
   const itemId = str(row.itemId);
   if (!itemId || itemId.length > 256) throw new Error('错因模式缺少题位来源。');
-  let turnUses: readonly string[] | undefined;
-  if (row.turnUses !== undefined) {
-    if (origin !== 'activity.studyTurn' || !Array.isArray(row.turnUses)) throw new Error('错因模式来源用途无效。');
-    const uses = row.turnUses.map(value => str(value));
-    if (!uses.length || uses.some(use => use !== 'teaching' && use !== 'background-research') ||
-        new Set(uses).size !== uses.length) throw new Error('错因模式来源用途无效。');
-    turnUses = uses;
-  }
+  const turnUses = parseMisconceptionTurnUses(origin, row.turnUses);
   return { ...base, origin, itemId, ...(turnUses ? { turnUses } : {}) };
 }
 
@@ -92,26 +86,6 @@ export async function isMisconceptionFactHeld(read: Pick<ReadContext, 'fact'>, t
   return isFactMemoryHeld(read, target);
 }
 
-async function sourceParentAttempt(
-  read: Pick<ReadContext, 'fact'>, snapshot: FactSnapshot,
-): Promise<{ required: boolean; attempt?: FactSnapshot }> {
-  const data = rec(snapshot.value);
-  const required = snapshot.type === 'activity.workbookCorrection' || snapshot.type === 'activity.studyTurn';
-  const raw = snapshot.type === 'activity.workbookCorrection' ? rec(data.attempt).id
-    : snapshot.type === 'learner.cognitiveRebuttal' ? data.targetSubmissionId
-    : snapshot.type === 'activity.studyTurn' ? rec(data.currentObject).id : undefined;
-  const id = str(raw);
-  if (!id) return { required };
-  if (!ulidPattern.test(id)) return { required: true };
-  const attemptId = factId(id);
-  if (await isMisconceptionFactHeld(read, attemptId)) return { required: true };
-  const attempt = await readOptional(read, attemptId, { mode: 'following' });
-  return {
-    required: true,
-    ...(attempt?.type === 'activity.workbookAttempt' ? { attempt } : {}),
-  };
-}
-
 /** Recompute pattern purposes from every currently effective source witness and the concept. */
 export async function effectiveMisconceptionPatternPurposes(
   read: Pick<ReadContext, 'fact'>, conceptId: FactId, entries: readonly MisconceptionPatternSource[],
@@ -131,10 +105,10 @@ export async function effectiveMisconceptionPatternPurposes(
     if (snapshot.type === 'activity.studyTurn' && (rec(snapshot.value).turnOnly === true ||
         snapshot.purpose.some(use => use === 'turn-only' || use.startsWith('turn-only:')))) continue;
     if (snapshot.type === 'activity.studyTurn' && !entry.turnUses?.length) continue;
-    const parent = await sourceParentAttempt(read, snapshot);
-    if (parent.required && !parent.attempt) continue;
+    const parent = await resolveMisconceptionParent(read, entry.origin, snapshot);
+    if (!parent.ok) continue;
     valid.push({
-      snapshot, ...(parent.attempt ? { parent: parent.attempt } : {}),
+      snapshot, ...(parent.parent ? { parent: parent.parent } : {}),
       ...(entry.turnUses ? { turnUses: entry.turnUses } : {}),
     });
   }
@@ -145,7 +119,7 @@ export async function effectiveMisconceptionPatternPurposes(
         !await readOptional(read, conceptId, { mode: 'following', requirePurpose: use })) continue;
     let all = true;
     for (const source of valid) {
-      if ((source.turnUses && !source.turnUses.includes(use)) ||
+      if (!misconceptionTurnUsesAllow(source.snapshot.type, source.turnUses, use) ||
           !allowsUse(source.snapshot.purpose, use) ||
           (source.parent && !allowsUse(source.parent.purpose, use)) ||
           !await readOptional(read, source.snapshot.ref.id, { mode: 'following', requirePurpose: use }) ||

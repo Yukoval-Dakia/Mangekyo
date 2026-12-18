@@ -1,5 +1,6 @@
 import {
-  bindFactGrantHistory, bindFactMemoryHolds, canonicalJsonString, createCommandReadContext, derivationId, factId,
+  bindFactGrantHistory, bindFactIndex, bindFactMemoryHolds, canonicalJsonString, createCommandReadContext,
+  derivationId, factId,
   invalidateDerivationTree, listLiveFactRows,
   manifestFactInputs, MissingSlotInputs, parseManifest, readLearnerClock, readSlotDerivations, revalidateManifest,
   stableId, storeSettledValue, type CommandHooks, type DbTransaction, type DerivationSnapshot, type FactReadOptions,
@@ -89,7 +90,7 @@ export async function syncMisconceptionStates(
       const key = canonicalJsonString(input);
       if (!keys.has(key)) { keys.add(key); inputs.push(input); }
     };
-    const read: Pick<ReadContext, 'fact' | 'slot'> = bindFactMemoryHolds(bindFactGrantHistory({
+    const read: Pick<ReadContext, 'fact' | 'slot'> = bindFactIndex(bindFactMemoryHolds(bindFactGrantHistory({
       async fact<Value = never>(id: Parameters<ReadContext['fact']>[0], readOptions: FactReadOptions) {
         if (held.has(id)) throw new Error('Fact is held');
         const snapshot = await base.fact<Value>(id, readOptions);
@@ -122,7 +123,7 @@ export async function syncMisconceptionStates(
           throw new MissingSlotInputs([{ ref, changedTick: writeTick }]);
         }
       },
-    }, tx), tx);
+    }, tx), tx), tx, 'storage');
     const sourceIds = [...group].sort((left, right) => left === targetId ? -1 : right === targetId ? 1 : left.localeCompare(right));
     const collected = await collectMisconceptionState(read, tx.learner, factId(targetId), writeTick, sourceIds.map(factId))
       .catch(() => undefined);

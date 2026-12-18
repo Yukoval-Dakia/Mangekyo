@@ -6,6 +6,7 @@ import type { DbTransaction, ReadTransaction } from '../db/types.ts';
 import { LifecycleError } from '../lifecycle.ts';
 import { canonicalJsonString } from './canonical.ts';
 import { ProtectedDraftError } from './errors.ts';
+import { isUneditedCompanionDraft } from './draft-state.ts';
 import type { Actor, FactChange, FactWriteTarget, WriteOptions } from './contracts.ts';
 
 type FactSchema = { parse(value: unknown): unknown };
@@ -114,21 +115,6 @@ function factRow(row: unknown, id: FactId): FactRow {
   return { type: row.type, current_rev: row.current_rev, purpose: validatePurpose(row.purpose, 'Fact purpose'), sticky: row.sticky, retracted_rev: row.retracted_rev };
 }
 
-async function readFactRow(tx: ReadTransaction, id: FactId): Promise<FactRow | null> {
-  const { rows: [row] } = await tx.query<Record<string, unknown>>(
-    'SELECT type, current_rev, purpose, sticky, retracted_rev FROM facts WHERE learner_id=$1 AND id=$2', [tx.learner, id],
-  );
-  return row === undefined ? null : factRow(row, id);
-}
-export async function isUneditedCompanionDraft(tx: ReadTransaction, id: FactId, sticky?: boolean) {
-  if (sticky ?? (await readFactRow(tx, id))?.sticky ?? true) return false;
-  const { rows: [birth] } = await tx.query<{ author: string; learnerEdited: boolean }>(
-    `SELECT author, EXISTS (SELECT 1 FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND author='learner') AS "learnerEdited"
-     FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND rev=1`,
-    [tx.learner, id],
-  );
-  return birth?.author === 'companion' && !birth.learnerEdited;
-}
 type LoadedFactRow = FactRow & {
   readonly id: FactId; readonly data: unknown; readonly burned: boolean;
 };

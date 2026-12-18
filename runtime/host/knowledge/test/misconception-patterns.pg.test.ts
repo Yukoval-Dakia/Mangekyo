@@ -6,15 +6,18 @@ import {
   factId,
   learnerId,
   listLiveFactRows,
+  readFactOrigin,
   readSlotDerivations,
   storeSettledValue,
   undoCommand,
   type Db,
   type FactId,
   type Json,
+  type Revision,
 } from '@mangekyo/kernel/host-api';
-import { parseAsset } from '@mangekyo/module-content/views/asset-contract';
-import { knowledgeEdgeEvidenceType } from '@mangekyo/module-content/views/knowledge-edge';
+import { buildSubQuestionAsset, parseAsset } from '@mangekyo/module-content/views/asset-contract';
+import { knowledgeEdgeEvidenceType, knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
+import { materialType } from '@mangekyo/module-content/views/text-material';
 import { modelCompetitionDeriver, modelCompetitionType } from '@mangekyo/module-learner/views/model-competition';
 import { misconceptionType } from '@mangekyo/module-learner/views/misconception';
 import { misconceptionPatternId, misconceptionPatternType } from '@mangekyo/module-learner/views/misconception-pattern';
@@ -63,6 +66,11 @@ async function fixture(db: Db) {
   await host.lockedTx(tx => tx.withLearnerWrite(tick => seedStudioFact(
     tx, tick, concept, 'content.asset', conceptAsset, ['storage', 'teaching'],
   )));
+  const factSticky = async (factIdValue: FactId) => (await db.query<{ sticky: boolean }>(
+    'SELECT sticky FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, factIdValue],
+  )).rows[0]?.sticky;
+  const revisionAuthor = (factIdValue: FactId, rev: number) => host.snapshot(async tx =>
+    (await readFactOrigin(tx, factIdValue, rev as never))?.author);
   const seed = (factIdValue: FactId, factType: string, data: Json, purpose: string[] = ['storage', 'teaching']) =>
     host.lockedTx(tx => tx.withLearnerWrite(tick =>
       seedStudioFact(tx, tick, factIdValue, factType, data, purpose)));
@@ -348,7 +356,8 @@ async function fixture(db: Db) {
     commandId: command as never, requestId,
   });
   return {
-    host, run, workbook, paper, item, concept, seed, submit, pointers, patterns, patternRow, findPattern,
+    host, run, workbook, paper, item, concept, seed,
+    factSticky, revisionAuthor, submit, pointers, patterns, patternRow, findPattern,
     states, read, pitfallContext, teach, teachCurrent, hold, append, correct, rebut, customPattern, define, merge,
     withdraw, decide, mergeDirect, directDefine, seedCrossPattern, seedOtherLearner, seedChecks, publish,
     seedPitfallBasis, createEdge, verifyPitfallEdge, submitSame, wholePaperTurn, markHelpLevel,
@@ -463,8 +472,9 @@ studioPgTest('MAN-644 语义合并、撤回、暂缓、提议分支与拒绝路�
   const withdrawable = await f.define('withdrawable', f.customPattern(a1, 2, '1', 'teaching', 'tag:withdrawable'));
   expect((await f.decide(withdrawable.proposals[0]!)).wrote).toHaveLength(1);
   await f.hold(a1, true);
+  const withdrawRev = (await f.patternRow(withdrawableId))!.currentRev;
   const withdrawProposal = await propose(db, 'learner.withdrawMisconceptionPattern', 'withdraw-held-644', {
-    id: withdrawableId, expectedRev: 1,
+    id: withdrawableId, expectedRev: withdrawRev,
   });
   expect((await f.decide(withdrawProposal.proposals[0]!)).state).toBe('done');
   expect((await f.patternRow(withdrawableId))?.data).toMatchObject({ withdrawn: true });
@@ -482,7 +492,9 @@ studioPgTest('MAN-644 语义合并、撤回、暂缓、提议分支与拒绝路�
     conceptId: foreign.otherConcept, patternKey: 'tag:foreign', purpose: 'teaching',
   })).rejects.toThrow();
   await f.hold(a1, false);
-  const merge = await f.merge('merge-644', customId, 1, baseId, 2);
+  const customRev = (await f.patternRow(customId))!.currentRev;
+  const baseRev = (await f.patternRow(baseId))!.currentRev;
+  const merge = await f.merge('merge-644', customId, customRev, baseId, baseRev);
   expect(merge.state).toBe('proposed');
   expect((await f.patternRow(customId))?.data).toMatchObject({ mergedIntoId: null });
   await f.decide(merge.proposals[0]!);
@@ -491,7 +503,9 @@ studioPgTest('MAN-644 语义合并、撤回、暂缓、提议分支与拒绝路�
   expect((await f.states([baseId]))[0]?.value).toMatchObject({
     value: { patternId: baseId, confirmed: true },
   });
-  await expect(f.mergeDirect(baseId, customId, 2, 2)).rejects.toThrow();
+  await expect(f.mergeDirect(
+    baseId, customId, (await f.patternRow(baseId))!.currentRev, (await f.patternRow(customId))!.currentRev,
+  )).rejects.toThrow();
   const openHold = id('open-hold-644');
   await f.seed(openHold, 'companion.memoryHold', { target: a1, held: true }, ['storage']);
   expect(await f.read()).toEqual([]);
@@ -503,7 +517,7 @@ studioPgTest('MAN-644 语义合并、撤回、暂缓、提议分支与拒绝路�
   expect(await f.read()).toEqual([]);
   expect(await f.states([baseId])).toEqual([]);
   await f.hold(baseId, false);
-  const withdraw = await f.withdraw('withdraw-644', baseId, 2);
+  const withdraw = await f.withdraw('withdraw-644', baseId, (await f.patternRow(baseId))!.currentRev);
   expect(withdraw.state).toBe('proposed');
   expect(await f.read()).toHaveLength(1);
   await f.decide(withdraw.proposals[0]!);
@@ -530,19 +544,47 @@ studioPgTest('MAN-644 学习者合并/追加不崩溃且撤权收窄不回滚', 
   const a2 = await f.submit('attempt-644-c2');
   expect(await f.pointers()).toHaveLength(2);
   expect((await f.patternRow(customId))?.data).toMatchObject({
-    sourceRefs: expect.arrayContaining([expect.objectContaining({ id: a2 })]),
+    sourceRefs: [expect.objectContaining({ id: a1, rev: 2 })],
+  });
+  const [beforeTeach] = await f.states([customId]);
+  expect(beforeTeach?.value).toMatchObject({
+    value: { support: expect.arrayContaining([
+      expect.objectContaining({ id: a1 }),
+      expect.objectContaining({ id: a2 }),
+    ]) },
   });
   await f.teach(a2, 2, 1, true);
   expect((await f.patternRow(customId))?.purpose).toEqual(['storage', 'teaching']);
   await f.correct(a2, 2, '4');
   await f.rebut(a2, 'rebut-2');
-  expect((await f.patternRow(customId))?.data).toMatchObject({
-    sourceRefs: expect.arrayContaining([
-      expect.objectContaining({ origin: 'activity.workbookCorrection' }),
-      expect.objectContaining({ origin: 'learner.cognitiveRebuttal' }),
-    ]),
+  const [aggregated] = await f.states([customId]);
+  expect(aggregated?.value).toMatchObject({
+    value: {
+      support: expect.arrayContaining([
+        expect.objectContaining({ id: a1 }),
+        expect.objectContaining({ id: a2 }),
+      ]),
+      contradict: expect.arrayContaining([
+        expect.objectContaining({ origin: 'activity.workbookCorrection' }),
+        expect.objectContaining({ origin: 'learner.cognitiveRebuttal' }),
+      ]),
+    },
   });
+  const manifest = aggregated?.manifest as { inputs?: { kind: string; id?: string }[] };
+  const pointerInputs = manifest.inputs
+    ?.filter(input => input.kind === 'fact').map(input => input.id) ?? [];
+  const pointerIds = (await f.pointers()).map(row => row.id);
+  expect(pointerInputs).toEqual(expect.arrayContaining(pointerIds));
   expect(await f.pointers()).toHaveLength(4);
+  const aggregatedItem = (await f.read()).find(item => item.value.patternId === customId);
+  expect(aggregatedItem?.value.evidenceRefs).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: a1 }),
+    expect.objectContaining({ id: a2 }),
+  ]));
+  expect(aggregatedItem?.value.contradiction).toEqual(expect.arrayContaining([
+    expect.objectContaining({ origin: 'activity.workbookCorrection' }),
+    expect.objectContaining({ origin: 'learner.cognitiveRebuttal' }),
+  ]));
   await f.teachCurrent(a1, false);
   expect((await f.patternRow(customId))?.purpose).toEqual(['storage']);
   expect((await f.patternRow(baseId))?.data).toMatchObject({ mergedIntoId: customId });
@@ -605,7 +647,8 @@ studioPgTest('MAN-644 知识边端点、合并重定向、反查、暂缓与跨�
   await f.hold(a1, true);
   expect(await f.pitfallContext()).toEqual({ items: [], links: [] });
   await f.hold(a1, false);
-  const withdraw = await f.withdraw('withdraw-edge', baseId, 2);
+  const edgeRev = (await f.patternRow(baseId))!.currentRev;
+  const withdraw = await f.withdraw('withdraw-edge', baseId, edgeRev);
   await f.decide(withdraw.proposals[0]!);
   expect(await f.read()).toEqual([]);
   expect(await f.pitfallContext()).toEqual({ items: [], links: [] });
@@ -653,4 +696,195 @@ studioPgTest('MAN-644 异源合并、幂等并发、整卷追问、受助作答�
   const helpedEvidence = (await f.read()).flatMap(item => item.value.evidenceRefs)
     .find(ref => ref.id === sameAttemptId);
   expect(helpedEvidence).toMatchObject({ id: sameAttemptId, helpLevel: 'hinted', result: 'incorrect' });
+});
+
+studioPgTest('MAN-644 R3 伙伴草稿、originActor 与父作答/父回合联动', async db => {
+  const f = await fixture(db);
+  const a1 = await f.submit('attempt-644-f1');
+  const baseId = (await f.patterns())[0]!.id as FactId;
+  const a2 = await f.submit('attempt-644-f2');
+  const auto = (await f.patternRow(baseId))!;
+  expect(auto.currentRev).toBe(2);
+  expect(auto.data).toMatchObject({
+    sourceRefs: expect.arrayContaining([
+      expect.objectContaining({ id: a1 }),
+      expect.objectContaining({ id: a2 }),
+    ]),
+  });
+  expect(await f.factSticky(baseId)).toBe(false);
+  expect(await f.revisionAuthor(baseId, 2)).toBe('companion');
+  await f.teach(a1, 1, 1, true);
+  await f.teach(a2, 2, 1, true);
+  expect((await f.patternRow(baseId))?.purpose).toEqual(['storage', 'teaching']);
+  await db.query('UPDATE facts SET sticky=true WHERE learner_id=$1 AND id=$2', [studioLearner, baseId]);
+  const stickyRev = (await f.patternRow(baseId))!.currentRev;
+  const checkId = id('companion-check');
+  await f.run({
+    requestId: 'companion-check-644',
+    type: 'activity.recordInteractiveCheck',
+    purpose: 'storage',
+    actor: 'companion',
+    input: {
+      checkId,
+      conceptIds: [f.concept],
+      intent: 'diagnose',
+      promptSummary: 'x',
+      response: { answers: [] },
+      outcome: 'incorrect',
+      occurredAt: new Date().toISOString(),
+    },
+  });
+  expect((await f.patternRow(baseId))?.currentRev).toBe(stickyRev);
+  expect((await f.patternRow(baseId))?.purpose).toEqual(['storage', 'teaching']);
+  expect(await f.factSticky(baseId)).toBe(true);
+  const checkPointer = (await f.pointers()).find(row =>
+    (row.data as { source?: { id?: string } }).source?.id === checkId);
+  expect(checkPointer).toBeDefined();
+  expect(await f.revisionAuthor(checkPointer!.id as FactId, 1)).toBe('companion');
+  expect((await f.patternRow(baseId))?.data).toMatchObject({
+    sourceRefs: expect.not.arrayContaining([expect.objectContaining({ id: checkId })]),
+  });
+  await f.correct(a2, 2, '4');
+  const correctionId = (await f.pointers())
+    .map(row => row.data as PointerData)
+    .find(row => row.origin === 'activity.workbookCorrection')!.source.id;
+  const correctionPatternId = misconceptionPatternId(f.concept, 'tag:correction-parent');
+  const correctionDef = await f.define('correction-parent', {
+    id: correctionPatternId,
+    conceptId: f.concept,
+    patternKey: 'tag:correction-parent',
+    sourceRefs: [{
+      id: correctionId, rev: 1, accessEpoch: '0',
+      origin: 'activity.workbookCorrection', itemId: f.item,
+    }],
+    purpose: 'teaching',
+  });
+  expect((await f.decide(correctionDef.proposals[0]!)).wrote).toHaveLength(1);
+  expect((await f.patternRow(correctionPatternId))?.purpose).toEqual(['storage', 'teaching']);
+  await f.teachCurrent(a2, false);
+  expect((await f.patternRow(correctionPatternId))?.purpose).toEqual(['storage']);
+  expect((await f.patternRow(baseId))?.purpose).toEqual(['storage']);
+  expect(await f.factSticky(baseId)).toBe(true);
+  await expect(f.run({
+    requestId: 'grant-copy-644',
+    type: 'learner.appendMisconception',
+    purpose: 'storage',
+    actor: 'companion',
+    input: { id: a1, rev: 2, accessEpoch: '1' },
+  })).resolves.toMatchObject({ state: 'done' });
+  expect((await f.patternRow(baseId))?.purpose).toEqual(['storage']);
+  const turnId = id('parent-turn');
+  const sessionId = id('parent-session');
+  await f.seed(turnId, 'activity.studyTurn', {
+    sessionId, caseId: 'companion', allowBackgroundUnderstanding: true, parentId: null,
+    answer: '我在想', model: 'test', baseUrl: 'http://127.0.0.1:9/v1',
+  }, ['storage', 'teaching']);
+  const turnCheckId = id('turn-check');
+  await f.seed(turnCheckId, 'activity.interactiveCheck', {
+    checkId: turnCheckId, turnId, sessionId, conceptIds: [f.concept], intent: 'diagnose',
+    promptSummary: 'x', response: { answers: [] }, outcome: 'incorrect', errorStage: 'execution',
+    occurredAt: new Date().toISOString(),
+  }, ['storage', 'teaching']);
+  const turnMemId = id('turn-memory');
+  await f.seed(turnMemId, 'companion.memoryAssertion', {
+    kind: 'observation', scope: { kind: 'object', object: f.concept },
+    belief: { turn: turnId, forgotten: false },
+  }, ['storage', 'teaching']);
+  const checkPatternId = misconceptionPatternId(f.concept, 'tag:turn-check');
+  const memPatternId = misconceptionPatternId(f.concept, 'tag:turn-memory');
+  const checkDef = await f.define('turn-check', {
+    id: checkPatternId, conceptId: f.concept, patternKey: 'tag:turn-check',
+    sourceRefs: [{
+      id: turnCheckId, rev: 1, accessEpoch: '0',
+      origin: 'activity.interactiveCheck', itemId: turnCheckId,
+    }],
+    purpose: 'teaching',
+  }, 'teaching');
+  expect((await f.decide(checkDef.proposals[0]!)).wrote).toHaveLength(1);
+  const memDef = await f.define('turn-memory', {
+    id: memPatternId, conceptId: f.concept, patternKey: 'tag:turn-memory',
+    sourceRefs: [{
+      id: turnMemId, rev: 1, accessEpoch: '0',
+      origin: 'companion.memoryAssertion', itemId: turnMemId,
+    }],
+    purpose: 'teaching',
+  }, 'teaching');
+  expect((await f.decide(memDef.proposals[0]!)).wrote).toHaveLength(1);
+  expect((await f.patternRow(checkPatternId))?.purpose).toEqual(['storage', 'teaching']);
+  expect((await f.patternRow(memPatternId))?.purpose).toEqual(['storage', 'teaching']);
+  await f.hold(turnId, true);
+  expect((await f.patternRow(checkPatternId))?.purpose).toEqual(['storage']);
+  expect((await f.patternRow(memPatternId))?.purpose).toEqual(['storage']);
+  expect(await f.states([checkPatternId])).toEqual([]);
+  expect(await f.states([memPatternId])).toEqual([]);
+  await f.hold(turnId, false);
+  expect((await f.patternRow(checkPatternId))?.purpose).toEqual(['storage', 'teaching']);
+  expect((await f.patternRow(memPatternId))?.purpose).toEqual(['storage', 'teaching']);
+  expect(await f.states([checkPatternId])).not.toEqual([]);
+  expect(await f.states([memPatternId])).not.toEqual([]);
+});
+
+studioPgTest('MAN-644 R3 拍卷图谱不为暂缓错因模式授予教学边', async db => {
+  const f = await fixture(db);
+  const a1 = await f.submit('attempt-644-g1');
+  await f.teach(a1, 1, 1, true);
+  const patternId = (await f.patterns())[0]!.id as FactId;
+  await f.hold(patternId, true);
+  const patternRev = (await f.patternRow(patternId))!;
+  const patternUse = { id: patternId, rev: patternRev.currentRev, accessEpoch: patternRev.accessEpoch };
+  const materialId = id('intake-material');
+  const parentId = id('intake-parent');
+  const childId = id('intake-child');
+  const material = { title: '材料', text: '共用材料内容' };
+  await f.seed(materialId, materialType, material);
+  const materialRef = {
+    learner: studioLearner, id: materialId, rev: 1,
+  };
+  const parentAsset = parseAsset({
+    kind: 'question', title: '母题', promptBlockId: 'prompt',
+    basis: [{ id: materialId, rev: 1, epoch: '0', type: materialType }],
+    blocks: [
+      { id: 'prompt', parentId: null, body: { kind: 'text', text: '共用材料内容' } },
+      {
+        id: 'ref', parentId: null,
+        body: {
+          kind: 'reference', role: 'citation',
+          target: { type: materialType, fact: materialRef, anchor: { kind: 'whole' } },
+        },
+      },
+    ],
+  });
+  const sub = buildSubQuestionAsset({
+    learner: studioLearner,
+    parent: { id: parentId, rev: 1 as Revision, accessEpoch: '0' },
+    title: '子题', prompt: '请解答',
+  });
+  const childAsset = parseAsset({
+    ...sub,
+    basis: [...(sub.basis ?? []), { id: materialId, rev: 1, epoch: '0', type: materialType }],
+  });
+  await f.seed(parentId, 'content.asset', parentAsset);
+  await f.seed(childId, 'content.asset', childAsset);
+  const edgeId = id('intake-pitfall-edge');
+  const claim = {
+    kind: 'addresses_pitfall',
+    from: { kind: 'question', sourceUse: { id: childId, rev: 1, accessEpoch: '0' } },
+    to: { kind: 'misconception', sourceUse: patternUse },
+    sourceUses: [
+      { id: childId, rev: 1, accessEpoch: '0' },
+      patternUse,
+    ],
+    scope: 'variant',
+  };
+  await f.seed(edgeId, knowledgeEdgeType, claim, ['storage']);
+  const sync = (key: string) => f.sendAs('content.syncIntakeQuestionGraph', key, {
+    id: childId, expectedRev: 1, edgeIds: [edgeId], step: 'teach_edges',
+  }, 'learner', 'storage');
+  expect((await sync('held-644')).state).toBe('done');
+  const edgePurpose = async () => (await f.host.snapshot(tx =>
+    listLiveFactRows(tx, { types: [knowledgeEdgeType], ids: [edgeId] })))[0]?.purpose;
+  expect(await edgePurpose()).toEqual(['storage']);
+  await f.hold(patternId, false);
+  expect((await sync('unheld-644')).state).toBe('done');
+  expect(await edgePurpose()).toEqual(expect.arrayContaining(['storage', 'teaching']));
 });

@@ -467,7 +467,7 @@ export async function readMisconceptions(
       if (resolved) {
         if (resolved.pattern.conceptId !== item.conceptId) continue;
         item.patternId = resolved.row.id;
-        if (resolved.pattern.patternKey !== 'unclassified' || !item.pattern) item.pattern = resolved.pattern.patternKey;
+        item.pattern = resolved.pattern.patternKey;
         if (resolved.pattern.errorStage) item.stage = resolved.pattern.errorStage;
       } else {
         item.patternId = inferred;
