@@ -114,8 +114,10 @@ export const authorityProjectionSql = [
       NULL,NULL,deriv_id
     FROM jsonb_array_elements(COALESCE(manifest->'inputs','[]'::jsonb)) WITH ORDINALITY AS input(item,ord)
     CROSS JOIN LATERAL (VALUES ('evidence'),('access')) AS r(role)
-    WHERE input.item->>'kind'<>'fact' OR NOT EXISTS (
-      SELECT 1 FROM tombstones t WHERE t.learner_id=who AND t.kind='fact' AND t.id=input.item->>'id');
+    WHERE (input.item->>'kind'<>'fact' OR NOT EXISTS (
+        SELECT 1 FROM tombstones t WHERE t.learner_id=who AND t.kind='fact' AND t.id=input.item->>'id'))
+      AND (input.item->>'kind'<>'slot' OR NOT EXISTS (
+        SELECT 1 FROM tombstones t WHERE t.learner_id=who AND t.kind='fact' AND t.id=input.item->>'slotKey'));
     INSERT INTO dependency(learner_id,build_id,extractor_version,changed_tick,output_kind,output_key,output_version,
       input_ordinal,member_ordinal,role,input_kind,input_key,input_version,mode,purpose,input_epoch,
       part_id,scope_id,watermark,recipient_scope,selection_epoch,basis_ref)
@@ -136,7 +138,7 @@ export const authorityProjectionSql = [
     range_input jsonb; init_auth bigint;
   BEGIN
     IF NEW.is_shadow THEN RETURN NULL; END IF;
-    IF (NEW.value IS NULL AND NEW.lifecycle='stale') OR EXISTS (
+    IF (NEW.value IS NULL AND NEW.error IS NULL AND NEW.lifecycle='stale') OR EXISTS (
       SELECT 1 FROM tombstones t WHERE t.learner_id=NEW.learner_id AND t.kind='fact' AND t.id=NEW.slot_key)
     THEN RETURN NULL; END IF;
     SELECT shadow_build, auth_changed_tick, projection_floor INTO b, auth_tick, floor_gen
@@ -359,7 +361,9 @@ export const authorityProjectionSql = [
     FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
     JOIN learners l ON l.id=f.learner_id
     CROSS JOIN LATERAL retrieval_source_refs(f.type, r.data) WITH ORDINALITY AS ref(id,rev,epoch,ord)
-    WHERE f.type NOT IN ('activity.interactiveCheck','activity.calcArtifact')
+    WHERE f.retracted_rev IS NULL
+      AND f.type NOT IN ('activity.interactiveCheck','activity.calcArtifact')
+      AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id IN (f.id,ref.id))
     ON CONFLICT DO NOTHING`,
   `CREATE OR REPLACE FUNCTION rebuild_retrieval_dependents(who text, source_id text) RETURNS void LANGUAGE plpgsql AS $dependents$
     DECLARE dep record; build bigint;

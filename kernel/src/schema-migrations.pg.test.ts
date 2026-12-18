@@ -129,10 +129,13 @@ suite('kernel schema migrations', () => {
     await db.query(`CREATE FUNCTION seed_v25() RETURNS trigger LANGUAGE plpgsql AS $$
       BEGIN
         INSERT INTO learners(id,clock,shadow_build,auth_changed_tick) VALUES('legacy',5,1,5);
-        INSERT INTO facts(learner_id,id,type,current_rev,access_epoch,purpose,created_tick,changed_tick)
-          VALUES('legacy','old','note.entry',1,0,'{storage}',5,5);
+        INSERT INTO tombstones(learner_id,id,kind,generation) VALUES('legacy','gone','fact',3);
+        INSERT INTO facts(learner_id,id,type,current_rev,access_epoch,purpose,retracted_rev,created_tick,changed_tick)
+          VALUES('legacy','old','note.entry',1,0,'{storage}',NULL,5,5),
+            ('legacy','retired','note.entry',1,0,'{storage}',1,5,5);
         INSERT INTO fact_revs(learner_id,fact_id,rev,data,purpose,sticky,kind,author,command_id,tick,write_kind)
-          VALUES('legacy','old',1,'{"text":"kept"}','{storage}',false,'value','learner','first',5,'create');
+          VALUES('legacy','old',1,'{"text":"kept","basis":[{"id":"gone","rev":1,"epoch":"0"},{"id":"kept","rev":1,"epoch":"0"}]}','{storage}',false,'value','learner','first',5,'create'),
+            ('legacy','retired',1,'{"text":"retired","basis":[{"id":"kept","rev":1,"epoch":"0"}]}','{storage}',false,'value','learner','first',5,'create');
         INSERT INTO derivations(learner_id,id,slot_type,slot_key,deriver,scope_keys,value,lifecycle,freshness,
           gather_tick,effective_tick,manifest,is_shadow)
           VALUES('legacy','derived','note.entry','k','note/v1','{}'::jsonb,'{"kind":"value","value":1}','effective',
@@ -153,6 +156,11 @@ suite('kernel schema migrations', () => {
       WHERE learner_id='legacy' AND derivation_id='derived'`)).rows).toEqual([
       { lifecycle: 'effective', freshness: 'current', validated_auth_tick: '0' },
     ]);
+    expect((await db.query(`SELECT output_key, input_key FROM dependency
+      WHERE learner_id='legacy' AND output_kind='fact'`)).rows).toEqual([{ output_key: 'old', input_key: 'kept' }]);
+    expect((await db.query(`SELECT count(*)::int AS n FROM dependency
+      WHERE learner_id='legacy' AND (input_key IN ('gone','retired') OR output_key IN ('gone','retired'))`)).rows)
+      .toEqual([{ n: 0 }]);
     expect((await db.query(`SELECT count(*)::int AS n FROM kernel_schema_migrations`)).rows).toEqual([{ n: 26 }]);
   });
 

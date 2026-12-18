@@ -518,3 +518,27 @@ it.skipIf(!testDatabaseUrl)('deletes same-tick scope members that stop matching 
       expect((await tx.query('SELECT 1 FROM scope_member WHERE learner_id=$1 AND slot_key=$2', [learner, 'z'])).rowCount).toBe(0);
     }));
   }));
+
+
+it.skipIf(!testDatabaseUrl)('moves a normally invalidated candidate head from candidate/pending to stale/gap', () =>
+  withLearnerDatabase(learner, async db => {
+    const writer = write(db);
+    const source = factId(newUlid()), candidate = newUlid();
+    await writer([{ kind: 'create', id: source, factType: 'note.entry', data: { text: 'A' }, purpose: ['storage', 'teaching'] }], 1);
+    await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
+      await tx.insert('derivations', { learner_id: learner, id: candidate, slot_type: 'p3.candidate', slot_key: 'c',
+        deriver: 'test/v1', scope_keys: '{}', value: null, lifecycle: 'candidate', freshness: 'current',
+        gather_tick: tick, effective_tick: null, manifest: JSON.stringify(manifest('storage', tick, [factInput(source)])),
+        is_shadow: false });
+    }));
+    const head = () => db.snapshot({ learner }, tx => tx.query<{ lifecycle: string; coverage: string }>(
+      `SELECT lifecycle, coverage FROM projection_head WHERE learner_id=$1 AND derivation_id=$2`, [learner, candidate]));
+    expect((await head()).rows).toEqual([{ lifecycle: 'candidate', coverage: 'pending' }]);
+    await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
+      const changes = await applyFactWrites(tx, tick, [{ kind: 'correct', id: source, expectedRev: 1 as Revision, data: { text: 'B' } }],
+        { actor: 'learner', purpose: 'storage', commandId: commandId(newUlid()) },
+        type => ({ type, schema: { parse: (value: unknown) => value } }));
+      await hooks.onFactsChanged(tx, tick, changes);
+    }));
+    expect((await head()).rows).toEqual([{ lifecycle: 'stale', coverage: 'gap' }]);
+  }));
