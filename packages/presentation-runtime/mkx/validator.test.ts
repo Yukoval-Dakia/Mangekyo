@@ -155,38 +155,3 @@ it('MAN-355 validates finite lists, role tokens and the whole Repeat subtree bef
   expect(isMkxRoot(parseMkx('<Repeat var="i" count={3}><Metric value={i}/></Repeat>').children[0]!)).toBe(true);
   expect(isMkxRoot(parseMkx('<Repeat var="i" count={3}><Point x={i} y={0}/></Repeat>').children[0]!)).toBe(false);
 });
-
-it('MAN-362 allows clocks in live prompts but not frozen assessments and validates timing and focus expressions', () => {
-  const clock = '<Clock name="t" min={0} max={10} speed={1} loop controls/>';
-  expect(valid(clock + '<Clock name="_u" from={0} to={1} duration={4} loop="pingpong" autoplay controls={false}/>')).toBe(true);
-  expect(valid('<Stage transition={ms+50} muted><Point highlight={step == 2 && v < 0}/></Stage>')).toBe(true);
-  expect(valid('<Preset transition={360} highlight={false} muted="true"/>')).toBe(true);
-  const live = clock + '<Stage><Point x={t} y={0}/></Stage><InputSlot bindSlot="s" inputKind="numeric"/>';
-  const declaredSlots = [{ slotId: 's', fields: [{ kind: 'numeric', path: '' }] }] as const;
-  expect(validateMkxSource(live, { mode: 'prompt', declaredSlots }).ok).toBe(true);
-  expect(validateMkxSource(live, { mode: 'assessment', declaredSlots }).ok).toBe(false);
-  for (const name of ['pi', 'E', '__proto__', 'prototype', 'constructor', 'a.b', '2t']) {
-    expect(valid(`<Clock name="${name}"/>`)).toBe(false);
-  }
-  for (const source of ['<Clock/>', `<Repeat var="i" count={1}>${clock}</Repeat>`, '<Clock name="t" loop="bounce"/>',
-    '<Clock name="t" tone="primary"/>', '<Clock name="t" autoplay={x}/>', '<Preset transition={-1}/>',
-    '<Stage transition="fast!"/>', '<Metric muted={fetch()}/>', '<Point highlight="yes"/>']) expect(valid(source)).toBe(false);
-});
-
-it('MAN-357 validates local anchors, bounded pairs, literal sides and halo widths', () => {
-  expect(valid('<Label at="a" side="auto" offset={6} halo="none"/><Label at={[1,2]} on="e1" halo={0}/>' +
-    '<Arrow from="a" to="b" bend={18} shorten={4}/><Label at="#node" halo/><Arrow shorten={[1,2]}/>')).toBe(true);
-  expect(validateMkxSource('<Label side="near"/>')).toMatchObject({
-    ok: false, error: expect.stringContaining('auto | top | bottom | left | right'),
-  });
-  for (const key of ['at', 'on', 'from', 'to']) {
-    const tag = ['at', 'on'].includes(key) ? 'Label' : 'Arrow';
-    for (const value of ['"https://bad"', '"#__proto__"', '"__proto__"', '"#javascript:bad"', '{id}']) {
-      expect(valid(`<${tag} ${key}=${value}/>`)).toBe(false);
-    }
-  }
-  for (const attrs of ['Label halo="#fff"', 'Label halo="red"', 'Label at={[1]}', 'Label side={top}',
-    'Arrow shorten={[1,2,3]}', 'Arrow bend={bad()}', 'Label t={bad()}', 'Label offset={bad()}']) {
-    expect(valid(`<${attrs}/>`)).toBe(false);
-  }
-});

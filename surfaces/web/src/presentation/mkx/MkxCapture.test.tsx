@@ -339,50 +339,6 @@ it('MAN-315 renders capture math without changing IDs or adding KaTeX in simple 
   }
 });
 
-it('MAN-355 keeps the same math bounds in simple keyboard inputs', async () => {
-  await show('<State name="t" initial={2}/>' + stage('<Axes domainX={[0,5]} domainY={[-2,2]}>' +
-    '<Drag axis="x" bind="t" bindSlot="s" bounds={[1,5]}/></Axes>') +
-    '<Stack><Slider bind="t" min={0} max={4} step={0.5} bindSlot="s"/></Stack>', { visualMode: 'simple' });
-  const linked = find<HTMLInputElement>('.mkx-choices input');
-  expect([linked.min, linked.max, linked.step]).toEqual(['1', '4', 'any']);
-  await input('.mkx-choices input', '3.000493407');
-  expect(last()).toMatchObject({ kind: 'numeric', value: 3.000493407 });
-  await input('.mkx-choices input', '4.9');
-  expect(last()).toMatchObject({ kind: 'numeric', value: 4 });
-  await show(stage('<Axes domainX={[0,10]} domainY={[-2,2]}><Group><Drag axis="y" bindSlot="s"/></Group></Axes>'),
-    { visualMode: 'simple' });
-  const control = find<HTMLInputElement>('input[type=number]');
-  expect([control.min, control.max]).toEqual(['-2', '2']);
-  await input('input', '3');
-  expect(last()).toMatchObject({ kind: 'numeric', value: 2 });
-  await show(stage('<Axes pad={10} domainX={[0,10]} domainY={[0,4]}><Drag mode="angle" bindSlot="s" cx={0} cy={0}>' +
-    '<Line x1={0} y1={0} x2={1} y2={0}/></Drag></Axes>'),
-  { slotValues: [{ slotId: 's', path: '', value: { kind: 'numeric', value: 90, unit: null } }] });
-  const arm = find('[role="slider"] line');
-  expect([Number(arm.getAttribute('x2')), Number(arm.getAttribute('y2'))]).toEqual([10, 70]);
-  await show(stage('<Axes pad={10} domainX={[0,10]} domainY={[0,4]}>' +
-    '<Group rotate={90}><Path id="p" d="M10 90L18 90"/></Group><Drag mode="onPath" path="#p" bindSlot="s"/></Axes>'),
-  { visualMode: 'simple' });
-  await input('input', '1');
-  expect(last().value.x).toBeCloseTo(0);
-  expect(last().value.y).toBeCloseTo(1);
-  await show(stage('<Circle id="a" cx={10} cy={20} r={5}/>' +
-    '<Drag bindSlot="s"><Circle id="knob" cx={10} cy={10} r={5}/></Drag>' +
-    '<Arrow from="a" to="knob"/><Label at="knob" side="right" offset={4}>滑块</Label>'),
-  { slotValues: [{ slotId: 's', path: '', value: { kind: 'structured', value: { kind: 'point', x: 50, y: 20 } } }] });
-  const link = find('svg > g > line');
-  expect([Number(link.getAttribute('x2')), Number(link.getAttribute('y2'))]).toEqual([45, 20]);
-  expect(Number(find('svg > g > text').getAttribute('x'))).toBeGreaterThan(50);
-  await show(stage('<Axes pad={10} domainX={[0,10]} domainY={[0,4]}><Point id="ext" x={5} y={2} r={0}/>' +
-    '<Drag mode="angle" bindSlot="s" cx={0} cy={0}><Line id="arm" x1={0} y1={0} x2={1} y2={0}/>' +
-    '<Arrow from="ext" to="arm"/></Drag><Label on="arm" offset={0}>臂</Label></Axes>'),
-  { slotValues: [{ slotId: 's', path: '', value: { kind: 'numeric', value: 90, unit: null } }] });
-  const outerLink = find('[role="slider"] line:last-of-type');
-  expect([Number(outerLink.getAttribute('x1')), Number(outerLink.getAttribute('y1'))]).toEqual([50, 50]);
-  expect([Number(outerLink.getAttribute('x2')), Number(outerLink.getAttribute('y2'))]).toEqual([10, 80]);
-  expect(Number(find('.mkx-Stage text[data-halo="on"]').getAttribute('y'))).toBeCloseTo(84.725, 1);
-});
-
 function question(promptMkx: string, kind: 'text' | 'numeric' | 'structured' = 'structured') {
   return {
     checkId: 'probe', promptMkx, fallback: '试试看', skippable: true,

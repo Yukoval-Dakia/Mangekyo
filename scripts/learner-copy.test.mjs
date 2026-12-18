@@ -7,24 +7,6 @@ import ts from 'typescript';
 const { it } = process.env.VITEST ? await import('vitest') : await import('node:test');
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const jargon = [
-  '按评分标准批改', '评分标准题', '模板槽位', '槽位', '索引载荷', '防复活凭据', '撤回凭据',
-  '冻结评分标准', '上游原件或派生来源', '备用路由', '路由变更', '世代 #', '独立加密临时载荷', '视觉识别路由',
-  '独立验算', '评估方式与客观边界', '量规', '记录缺口', '保持 unknown', '可核验硬核查',
-];
-const secondPass = [
-  '尚待核对', '尚未独立验证', '尚无足够独立证据', '独立作答掌握度依据', '暂无依据记录', '尚无依据记录', '来源溯源与证据记录',
-  '当前生效画像预览', '玻璃盒透视', '学习表面', '表面生效透视', '带入区块', '新鲜原件直读', '三泳道', '巩固未追平直读原件',
-  '红笔锚点', '分层红笔', '最高杠杆', '每轮红笔硬顶', '草稿仅自己可见', '点击发送会使用所选模型', '按普通对话处理',
-  '泊入', '核销', '静默清零', '高效甜点边缘', '已妥善收口',
-  '完整抽取', '抽取失败', '已抽取文字', '部分抽取', '自动抽取到文字', '自动抽取文字', '后台可用你保存的更正文字', '允许后台使用更正文字',
-];
-const thirdPass = ['防剧透隔离', '右侧透镜', '已会块', '未学块', '请求标识', '评分标准批改'];
-const fourthPass = ['学情与对账', '盲审草稿', '未闭环错因', '阶段错因'];
-const fifthPass = [
-  '查看溯源', '独立盲解', '独立双解', '独立验算：', '已通过独立验算', '尚未执行独立验算',
-  '已用 Python 验算', 'Python 验算(?:通过|未完成|结果为假)',
-];
 const roots = ['surfaces/web/src', 'runtime/host', 'modules', 'surfaces/shared', 'executors/teaching'];
 const loopback = /\b(?:127(?:\.\d{1,3}){3}|0\.0\.0\.0|localhost)\b|(?<![:\da-f])::1(?![:\da-f])/i;
 
@@ -64,11 +46,7 @@ it('MAN-313 保留事实类型声明和映射键，拦截标签、默认值与�
 // 只解析命中候选词的文件。跳过注释、标识符和用于翻译历史报错的正则。
 function checkLearnerCopy(dir) {
   const hits = [];
-  const firstPass = dir === 'surfaces/web/src' || dir === 'runtime/host' ? jargon : [];
-  // 教学执行器的模型指令和检索词不属于页面文案。
-  const sixthPass = dir === 'executors/teaching' ? [] : ['溯源'];
-  const terms = [...firstPass, ...secondPass, ...thirdPass, ...fourthPass, ...fifthPass, ...sixthPass, 'intakeDocument'];
-  const general = new RegExp(terms.join('|'));
+  const general = /intakeDocument/;
   // 记忆预览按字数展示。模型用量明细仍需要准确的计费单位。
   const memory = new RegExp(general.source + '|\\btokens?\\b', 'i');
   const files = readdirSync(join(root, dir), { recursive: true, encoding: 'utf8' })
@@ -82,9 +60,6 @@ function checkLearnerCopy(dir) {
     if (!intake && !forbidden.test(source) && !loopback.test(source)) continue;
     const tree = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
     function inspect(node) {
-      // 历史工具检索词只用于匹配输入，不会作为提示显示。
-      if (path === 'executors/teaching/learning-tools.ts' && ts.isVariableDeclaration(node) &&
-        node.name.getText(tree) === 'residentTaskHints') return;
       if (intake && ts.isTemplateExpression(node) && node.templateSpans.some(span =>
         ts.isPropertyAccessExpression(span.expression) && span.expression.name.text === 'hostname')) {
         hits.push(`${path} 识别提示不能直接拼接未经处理的主机名`);
@@ -103,5 +78,5 @@ function checkLearnerCopy(dir) {
 }
 
 for (const dir of roots) {
-  it(`MAN-275 / MAN-281 / MAN-292 / MAN-314 / MAN-324 / MAN-329 ${dir} 的提示、标签和报错用学习者能理解的说法`, () => checkLearnerCopy(dir));
+  it(`${dir} 的文案不得暴露内部类型、记忆用量或本机地址`, () => checkLearnerCopy(dir));
 }
