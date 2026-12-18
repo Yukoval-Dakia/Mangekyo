@@ -341,7 +341,7 @@ function sourceTraversal(
           if (BigInt(source.accessEpoch) - BigInt(entry.accessEpoch) !== BigInt(source.ref.rev - entry.rev)) return false;
           if (!await revisionsOnlyChangeGrants(tx, factId(entry.id), entry.rev as Revision, source.ref.rev)) return false;
         }
-        if (!await classifyPatternSource({ fact: reader.fact as never }, pattern, entry, source)) return false;
+        if (!await classifyPatternSource(reader as Pick<ReadContext, 'fact'>, pattern, entry, source)) return false;
       }
       if (pattern.mergedIntoId === null) return true;
       if (seen.has(pattern.mergedIntoId) || held.has(pattern.mergedIntoId)) return false;
@@ -605,8 +605,23 @@ async function checkMisconceptionEdgeHolds(tx: ReadTransaction, edge: KnowledgeE
       let pattern: MisconceptionPattern;
       try { pattern = parseMisconceptionPattern(fact.value); } catch { throw new KnowledgeEdgeBasisError('错因模式端点无效。'); }
       if (pattern.withdrawn) throw new KnowledgeEdgeBasisError('错因模式已撤回。');
-      if (held.has(pattern.conceptId) || held.has(fact.ref.id) ||
-          pattern.sourceRefs.some(entry => held.has(entry.id))) throw new KnowledgeEdgeBasisError('错因模式端点或来源已暂缓。');
+      if (held.has(pattern.conceptId) || held.has(fact.ref.id)) {
+        throw new KnowledgeEdgeBasisError('错因模式端点或概念已暂缓。');
+      }
+      for (const entry of pattern.sourceRefs) {
+        if (held.has(entry.id)) throw new KnowledgeEdgeBasisError('错因模式来源已暂缓。');
+        let source: FactSnapshot;
+        try { source = await read.fact(factId(entry.id), { mode: 'following' }); }
+        catch { continue; }
+        const data = objRec(source.value);
+        const parent = entry.origin === 'activity.workbookCorrection' ? objRec(data.attempt).id
+          : entry.origin === 'learner.cognitiveRebuttal' ? data.targetSubmissionId
+          : entry.origin === 'activity.studyTurn' ? objRec(data.currentObject).id
+          : entry.origin === 'activity.interactiveCheck' ? data.turnId : undefined;
+        if (typeof parent === 'string' && held.has(parent)) {
+          throw new KnowledgeEdgeBasisError('错因模式父作答已暂缓。');
+        }
+      }
       if (pattern.mergedIntoId === null) break;
       currentId = pattern.mergedIntoId;
       if (depth === 15) throw new KnowledgeEdgeBasisError('错因模式合并链过长。');

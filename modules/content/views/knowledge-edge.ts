@@ -225,6 +225,7 @@ const patternFactHeld = (ctx: AssetReadContext, id: FactId) => isFactMemoryHeld(
 async function verifyPatternParentAttempt(
   ctx: AssetReadContext, attemptId: string, conceptId: FactId, itemId: string | undefined,
 ): Promise<void> {
+  if (await patternFactHeld(ctx, factId(attemptId))) throw new KnowledgeEdgeBasisError('错因模式父作答已暂缓。');
   let attempt: FactSnapshot;
   try { attempt = await ctx.read.fact(factId(attemptId), { mode: 'following' }); }
   catch { throw new KnowledgeEdgeBasisError('错因模式父作答已失效或未授权。'); }
@@ -274,6 +275,9 @@ async function verifyPatternSourceEvidence(
   } else if (origin === 'learner.cognitiveRebuttal') {
     if (data.conceptId !== pattern.conceptId) throw new KnowledgeEdgeBasisError('错因模式反驳来源概念不符。');
     if (typeof data.targetSubmissionId === 'string' && data.targetSubmissionId) {
+      if (await patternFactHeld(ctx, factId(data.targetSubmissionId))) {
+        throw new KnowledgeEdgeBasisError('错因模式反驳目标已暂缓。');
+      }
       try { await ctx.read.fact(factId(data.targetSubmissionId), { mode: 'following' }); }
       catch { throw new KnowledgeEdgeBasisError('错因模式反驳来源已失效。'); }
     }
@@ -316,7 +320,7 @@ async function verifyMisconceptionEndpoint(
     const concept = await ctx.read.fact(data.conceptId, { mode: 'following' });
     const value = record(concept.value);
     if (concept.ref.learner !== ctx.learner || knowledgeEndpointKind(concept) !== 'concept' ||
-        value.kind !== 'concept' || value.merged_into !== undefined || value.mergedInto !== undefined) throw new Error('concept');
+        value.kind !== 'concept' || value.merged_into != null || value.mergedInto != null) throw new Error('concept');
   } catch { throw new KnowledgeEdgeBasisError('错因模式概念端点已失效或未授权。'); }
   for (const source of data.sourceRefs) {
     const origin = String(source.origin ?? '');

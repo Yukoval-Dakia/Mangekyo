@@ -53,7 +53,8 @@ function turnOnlySnapshot(snapshot: FactSnapshot) {
 async function openAttempt(read: Pick<ReadContext, 'fact'>, id: string): Promise<FactSnapshot | undefined> {
   try {
     const snapshot = await read.fact(factId(id), { mode: 'following' });
-    return snapshot.type === 'activity.workbookAttempt' ? snapshot : undefined;
+    if (snapshot.type !== 'activity.workbookAttempt' || await isMisconceptionFactHeld(read, snapshot.ref.id)) return;
+    return snapshot;
   } catch { return undefined; }
 }
 
@@ -85,7 +86,7 @@ async function attemptForItem(
   read: Pick<ReadContext, 'fact'>, attemptId: string, conceptId: FactId, itemId: string,
 ): Promise<FactSnapshot | undefined> {
   const attempt = await openAttempt(read, attemptId);
-  if (!attempt) return;
+  if (!attempt || await isMisconceptionFactHeld(read, attempt.ref.id)) return;
   const question = arr(rec(rec(attempt.value).paper).questions).map(rec).find(row => str(row.id) === itemId);
   return question && arr(question.conceptIds).includes(conceptId) ? attempt : undefined;
 }
@@ -199,7 +200,7 @@ export async function collectMisconceptionState(
     const concept = await read.fact(target.conceptId, { mode: 'following' });
     const value = rec(concept.value);
     if (concept.ref.learner !== learner || concept.type !== 'content.asset' || value.kind !== 'concept' ||
-        value.merged_into !== undefined || value.mergedInto !== undefined) {
+        value.merged_into != null || value.mergedInto != null) {
       return { ok: false, reason: 'misconception-concept-unavailable' };
     }
   } catch { return { ok: false, reason: 'misconception-concept-unavailable' }; }

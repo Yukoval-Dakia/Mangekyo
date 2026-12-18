@@ -21,6 +21,7 @@ export default defineCommand({
     const current = await read.fact(id, { mode: 'following' });
     if (current.type !== misconceptionPatternType) throw new Error('错因模式类型不符。');
     const pattern = parseMisconceptionPattern(current.value);
+    if (pattern.withdrawn || pattern.mergedIntoId !== null) return [];
     const purpose = await effectiveMisconceptionPatternPurposes(read, pattern.conceptId, pattern.sourceRefs);
     if (samePurposeSet(current.purpose, purpose)) return [];
     return [{ kind: 'set_purpose', id, expectedRev: current.ref.rev, purpose }];

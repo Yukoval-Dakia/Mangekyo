@@ -528,13 +528,15 @@ export async function readMisconceptions(
       ...(item.value.errorStage ? { errorStage: item.value.errorStage } : {}),
       sourceRefs: [], mergedIntoId: null, withdrawn: false,
     };
-    const stateEvidence: StateEvidence[] = [...new Map(item.value.evidenceRefs.map(ref => [
-      JSON.stringify([ref.id, ref.rev, ref.accessEpoch, ref.itemId, ref.direction]),
-      {
-        id: ref.id, rev: ref.rev, accessEpoch: ref.accessEpoch, itemId: ref.itemId,
-        origin: ref.origin ?? ref.kind, kind: originKind(ref.kind), direction: ref.direction,
-      },
-    ])).values()];
+    const stateEvidence: StateEvidence[] = [...new Map(item.value.evidenceRefs
+      .filter(ref => ref.kind !== 'competition')
+      .map(ref => [
+        JSON.stringify([ref.id, ref.rev, ref.accessEpoch, ref.itemId, ref.direction]),
+        {
+          id: ref.id, rev: ref.rev, accessEpoch: ref.accessEpoch, itemId: ref.itemId,
+          origin: ref.origin ?? ref.kind, kind: originKind(ref.kind), direction: ref.direction,
+        },
+      ])).values()];
     const signal = signals.get(item.value.conceptId);
     const matching = signal && pattern.patternKey
       ? signal.output.competing_models.filter(m => m.model_id === competitionSignature(pattern.patternKey)) : [];

@@ -46,7 +46,10 @@ export async function isFactMemoryHeld(read: unknown, target: FactId): Promise<b
         const value = snapshot.value;
         return typeof value === 'object' && value !== null &&
           (value as Record<string, unknown>).held === true;
-      } catch { return false; }
+      } catch (error) {
+        if (error instanceof FactReadDeniedError) return true;
+        return false;
+      }
     }
   }
   return false;
@@ -54,16 +57,16 @@ export async function isFactMemoryHeld(read: unknown, target: FactId): Promise<b
 export function bindFactMemoryHolds<T extends object>(read: T, tx: ReadTransaction): T {
   return Object.assign(read, {
     [memoryHoldSymbol]: async (target: FactId) => {
-      const id = factId(stableId('memory-hold', target));
-      const row = await queryOne<{ data: unknown }>(
+      const row = await queryOne<{ hit: number }>(
         tx,
-        `SELECT r.data FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
-         WHERE f.learner_id=$1 AND f.id=$2 AND f.type='companion.memoryHold' AND f.retracted_rev IS NULL
-           AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)`,
-        [tx.learner, id],
+        `SELECT 1 AS hit FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+         WHERE f.learner_id=$1 AND f.type='companion.memoryHold' AND f.retracted_rev IS NULL
+           AND r.kind='value' AND r.data->>'target'=$2 AND r.data->'held'='true'::jsonb
+           AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)
+         LIMIT 1`,
+        [tx.learner, target],
       );
-      const data = row?.data;
-      return typeof data === 'object' && data !== null && (data as Record<string, unknown>).held === true;
+      return row !== undefined;
     },
   });
 }

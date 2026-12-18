@@ -14,7 +14,7 @@ type PreparedWrite =
   | { readonly kind: 'create'; readonly id: FactId; readonly factType: string; data: Json; readonly purpose: readonly string[]; readonly sticky: boolean; readonly recreateIfRetracted: boolean }
   | { readonly kind: 'correct'; readonly id: FactId; readonly expectedRev: Revision; data: Json; readonly sticky?: boolean }
   | { readonly kind: 'restore'; readonly id: FactId; readonly expectedRev: Revision; data: Json; readonly purpose: readonly string[]; readonly sticky: boolean }
-  | { readonly kind: 'revise'; readonly id: FactId; readonly expectedRev: Revision; data: Json; readonly purpose?: readonly string[] }
+  | { readonly kind: 'revise'; readonly id: FactId; readonly expectedRev: Revision; data: Json }
   | { readonly kind: 'retract'; readonly id: FactId; readonly expectedRev: Revision; data: null }
   | { readonly kind: 'set_purpose'; readonly id: FactId; readonly expectedRev: Revision; readonly purpose: readonly string[]; readonly scopedPurpose?: string; data: Json };
 
@@ -84,12 +84,9 @@ function validateWrite(write: FactWrite, writeTarget: FactWriteTarget, options: 
     };
   }
   if (write.kind === 'revise') {
-    assertKnownFields(write, ['kind', 'id', 'expectedRev', 'data', 'purpose']);
+    assertKnownFields(write, ['kind', 'id', 'expectedRev', 'data']);
     if (options.actor !== 'companion') throw new Error('Only a companion may revise its own draft');
-    return {
-      kind: 'revise', ...base(), data: validateJson(write.data, 'Correct write data'),
-      ...(write.purpose === undefined ? {} : { purpose: validatePurpose(write.purpose, 'Revise write purpose') }),
-    };
+    return { kind: 'revise', ...base(), data: validateJson(write.data, 'Correct write data') };
   }
   if (write.kind === 'retract') {
     assertKnownFields(write, ['kind', 'id', 'expectedRev']);
@@ -250,17 +247,15 @@ async function applyFactWritesCore(
     }
     const row = rows.get(write.id);
     if (row === undefined) throw new Error(`Fact does not exist: ${write.id}`);
-    const purpose = write.kind === 'set_purpose' || write.kind === 'restore' || write.kind === 'revise' && write.purpose !== undefined
-      ? write.purpose ?? row.purpose : row.purpose;
+    const purpose = write.kind === 'set_purpose' || write.kind === 'restore' ? write.purpose : row.purpose;
     const sticky = write.kind === 'restore' ? write.sticky
       : write.kind === 'correct' && options.actor === 'learner' && write.sticky === false ? false : write.kind === 'correct' || row.sticky;
     const rev = validatedRevision(row.current_rev + 1);
     const retraction = write.kind === 'retract';
-    const purposeChanged = purpose.length !== row.purpose.length || purpose.some(use => !row.purpose.includes(use));
     factUpdates.push({
       id: write.id, expected_rev: row.current_rev, next_rev: rev, purpose, sticky,
       retracted: retraction ? rev : null,
-      bump: retraction || write.kind === 'set_purpose' || write.kind === 'restore' || purposeChanged, tick,
+      bump: retraction || write.kind === 'set_purpose' || write.kind === 'restore', tick,
       require_retracted: false,
     });
     revisionRows.push({

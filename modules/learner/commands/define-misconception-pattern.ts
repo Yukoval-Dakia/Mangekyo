@@ -19,7 +19,10 @@ function parseInput(input: unknown) {
     const origin = str(entry.origin);
     const itemId = str(entry.itemId);
     if (!origin || !itemId) throw new Error('错因模式来源见证无效。');
-    return { ...base, origin, itemId } as MisconceptionPatternSource;
+    return {
+      ...base, origin, itemId,
+      ...(entry.turnUses === undefined ? {} : { turnUses: entry.turnUses as readonly string[] }),
+    } as MisconceptionPatternSource;
   });
   const purpose = row.purpose === 'teaching' ? 'teaching' : 'storage';
   const pattern = parseMisconceptionPattern({
@@ -40,7 +43,7 @@ export default defineCommand({
     const concept = await read.fact(pattern.conceptId, { mode: 'following', ...(purpose === 'teaching' ? { requirePurpose: 'teaching' } : {}) });
     const value = rec(concept.value);
     if (concept.type !== 'content.asset' || value.kind !== 'concept' ||
-        value.merged_into !== undefined || value.mergedInto !== undefined) throw new Error('错因模式概念端点无效。');
+        value.merged_into != null || value.mergedInto != null) throw new Error('错因模式概念端点无效。');
     if (await isMisconceptionFactHeld(read, id) || await isMisconceptionFactHeld(read, pattern.conceptId)) {
       throw new Error('错因模式或概念已暂缓。');
     }

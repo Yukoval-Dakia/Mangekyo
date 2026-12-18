@@ -5,7 +5,7 @@ import {
   defineCommand, isFactNotFound, readable, factId, type FactSnapshot, type FactWrite, type FactId,
 } from '@mangekyo/kernel';
 import { appendMisconception, contributionId, contributions, misconceptionType } from '../views/misconception.ts';
-import { arr, rec } from '../views/mastery.ts';
+import { arr, rec, str } from '../views/mastery.ts';
 import { witness } from '../views/memory-evidence.ts';
 import {
   contributionPattern, effectiveMisconceptionPatternPurposes, isMisconceptionFactHeld, mergePatternSources,
@@ -22,7 +22,7 @@ type Bucket = {
 
 export default defineCommand({
   type: appendMisconception, destructive: false,
-  schema: { parse: input => ({ ...witness(input), turnUses: arr(rec(input).turnUses) }) },
+  schema: { parse: input => ({ ...witness(input), turnUses: arr(rec(input).turnUses).map(str) }) },
   async write({ read }, ref): Promise<readonly FactWrite[]> {
     const source = await read.fact(ref.id, { mode: 'following' });
     if (source.ref.rev !== ref.rev || source.accessEpoch !== ref.accessEpoch) throw new Error('错因来源已经变化。');
@@ -85,7 +85,10 @@ export default defineCommand({
       const cause = contributionPattern(source, parent, row);
       const patternId = misconceptionPatternId(row.conceptId, cause.patternKey);
       const purpose = ['storage', ...granted];
-      const entry = { ...row.source, origin: row.origin, itemId: row.itemId };
+      const entry = {
+        ...row.source, origin: row.origin, itemId: row.itemId,
+        ...(dialogue ? { turnUses: ref.turnUses } : {}),
+      };
       rows.push({ data: { ...row, patternId }, purpose, entry });
       const key = patternId;
       const bucket = patterns.get(key) ?? {
@@ -139,8 +142,7 @@ export default defineCommand({
         const purpose = await effectiveMisconceptionPatternPurposes(read, target.conceptId, merged.pattern.sourceRefs);
         const purposeChanged = !samePurposeSet(target.snapshot.purpose, purpose);
         if (merged.changed) patternWrites.push({
-          kind: 'revise', id: patternId, expectedRev: target.snapshot.ref.rev, data: merged.pattern,
-          ...(purposeChanged ? { purpose } : {}),
+          kind: 'correct', id: patternId, expectedRev: target.snapshot.ref.rev, data: merged.pattern,
         });
         else if (purposeChanged) patternWrites.push({
           kind: 'set_purpose', id: patternId, expectedRev: target.snapshot.ref.rev, purpose,
