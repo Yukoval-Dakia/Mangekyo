@@ -184,17 +184,23 @@ export function openWorkbookAppealHost(
         let advanced = false;
         for (const input of original.inputs) {
           if (input.kind !== 'fact') throw new Error(teachingPending);
-          const fact = await read.fact(input.id, input.mode === 'following'
+          const snapshot = await read.fact(input.id, input.mode === 'following'
             ? { mode: 'following' } : { mode: 'pinned', rev: input.rev as k.Revision });
-          const exact = fact.ref.rev === input.rev && fact.accessEpoch === input.accessEpoch;
-          const continued = fact.ref.rev > input.rev &&
-            (input.mode === 'following'
-              ? BigInt(fact.accessEpoch) - BigInt(input.accessEpoch) === BigInt(fact.ref.rev - input.rev)
-              : BigInt(fact.accessEpoch) >= BigInt(input.accessEpoch)) &&
-            await equivalentGrantRevision(tx, input.id, input.rev as k.Revision, fact);
-          if (!exact && !continued) throw new Error(teachingPending);
-          advanced ||= continued;
-          inputs.push(exact ? input : {
+          if (snapshot.ref.rev === input.rev && snapshot.accessEpoch === input.accessEpoch) {
+            inputs.push(input);
+            continue;
+          }
+          // 钉住读返回旧修订和当前授权代次，须另取当前修订核对扩权历史。
+          const fact = input.mode === 'pinned' && snapshot.ref.rev === input.rev
+            ? await read.fact(input.id, { mode: 'following' }) : snapshot;
+          const epochDelta = BigInt(fact.accessEpoch) - BigInt(input.accessEpoch);
+          if (
+            epochDelta < 0n ||
+            (input.mode === 'following' && epochDelta !== BigInt(fact.ref.rev - input.rev)) ||
+            !await equivalentGrantRevision(tx, input.id, input.rev as k.Revision, fact)
+          ) throw new Error(teachingPending);
+          advanced = true;
+          inputs.push({
             ...input, rev: fact.ref.rev, accessEpoch: fact.accessEpoch, mode: 'following',
           });
         }

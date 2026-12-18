@@ -16,7 +16,7 @@ import { selectedSource } from '../../companion/test/fixtures/selected-source.ts
 import { mockProviderSettings, openStudioTestConfig } from '../../companion/test/fixtures/studio-config.ts';
 import { startMockServer, startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import {
-  mutateFactAccess, seedStudioFact, simpleQuestionAsset, studioPgTest,
+  mutateFactAccess, seedRubricAssessment, seedStudioFact, simpleQuestionAsset, studioPgTest,
 } from '../../companion/test/fixtures/studio-pg.ts';
 import { storageRead, studioHost, studioLearner } from '../../core/identity.ts';
 import { externalTeachingRecipients } from '../../core/settings.ts';
@@ -274,6 +274,24 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
         expect(calls).toBe(before);
       }
     }
+
+    const pinnedPaper = await createPaper(fresh('paper-pinned'));
+    const pinnedAttempt = await submitAttempt(pinnedPaper, fresh('attempt-pinned'));
+    await setTeaching(pinnedPaper, pinnedAttempt, 1, true);
+    const assessmentId = await seedRubricAssessment(db, {
+      paperId: factId(pinnedPaper), paperRev: 2, attemptId: factId(pinnedAttempt), attemptRev: 2,
+      questionId: 'q1', rubric, verdict: 'incorrect', evidence: ['推理'], mode: 'pinned', accessEpoch: '1',
+    });
+    const pinned = await appeal(pinnedPaper, pinnedAttempt, 'pinned', false);
+    expectPending(pinned);
+    expect(pinned.body.priorAssessmentSnapshot).toMatchObject({ source: 'rubric', assessmentId });
+    await writes([{
+      kind: 'set_purpose', id: factId(pinnedPaper), expectedRev: 2 as Revision,
+      purpose: ['storage', 'teaching', 'background-research'],
+    }], ++writeSeq);
+    before = calls;
+    expectResolved(await retry(pinnedPaper, pinnedAttempt, 'pinned'));
+    expect(calls).toBe(before + 1);
 
     const externalId = factId(stableId('man661-external', 'source'));
     await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
