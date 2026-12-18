@@ -14,9 +14,9 @@ export async function openWorkbookDiagnosisSource(tx: k.ReadTransaction, referen
     rootType: wb.workbookAttemptType,
     ...access,
     trackWorkbookBasis(value) { basis = value; },
-    track(fact: k.FactSnapshot, mode?: 'pinned' | 'following') {
+    track(fact: k.FactSnapshot, mode?: 'pinned' | 'following', submissionOnly?: true) {
       if (fact.ref.id === id && fact.type === wb.workbookAttemptType) submission = fact;
-      access.track(fact, mode);
+      access.track(fact, mode, submissionOnly);
     },
   });
   if (!source || !submission) return;

@@ -117,12 +117,11 @@ import {
 import { listKnowledgeEdgeCandidateIds } from '@mangekyo/module-content/views/knowledge-edge-candidates';
 
 export type SourceReadMode = 'pinned' | 'following';
-export type SourceTrack = (fact: FactSnapshot, mode?: SourceReadMode) => void;
+export type SourceTrack = (fact: FactSnapshot, mode?: SourceReadMode, submissionOnly?: true) => void;
 export type WorkspaceSourceRecipient = ExternalSourceRecipient;
 const vocabularyAccess = Symbol('vocabulary');
 export type SourceAccess = {
   track?: SourceTrack;
-  trackSubmissionOnly?: (fact: FactSnapshot) => void;
   trackWorkbookBasis?: (basis: NonNullable<Awaited<ReturnType<typeof openWorkbookQuestionSources>>>) => void;
   exactReadModes?: true;
   rootType?: string;
@@ -395,8 +394,7 @@ async function resolveSourceInner(
       if (!basis) {
         const answer = target.kind === 'answer-slot' ? project(fact, target, 'workspace') : undefined;
         if (target.kind !== 'whole' && !answer) return;
-        access.trackSubmissionOnly?.(fact);
-        access.track?.(fact, reference ? mode : 'following');
+        access.track?.(fact, reference ? mode : 'following', true);
         return {
           id: fact.ref.id, rev: fact.ref.rev, title: '本人作答', sourceRef: sourceReference(fact, target),
           ...openedSubmission(fact, false), ...(answer && { content: answer.content }),
@@ -428,7 +426,8 @@ export function resolveSource(
   const id = ref?.fact.id ?? input;
   if (!isSourceFactId(id) || (mode !== 'pinned' && mode !== 'following')) return Promise.resolve(undefined);
   const read = bound ?? sourceReader(snapshotFactReaders(tx), access);
-  const track: SourceTrack = (fact, m) => access.track?.(fact, fact.type === textbookPageType ? 'pinned' : m);
+  const track: SourceTrack = (fact, m, submissionOnly) =>
+    access.track?.(fact, fact.type === textbookPageType ? 'pinned' : m, submissionOnly);
   const recipient = access.track ? { ...access, track } : access;
   const run = () => resolveSourceInner(tx, id, ref, recipient, mode, read);
   return resolveWithWidenedBasis(run, epochs => widenedBasis.run(epochs, run), {

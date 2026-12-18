@@ -5,7 +5,7 @@ import { commandId, learnerId } from '../../../../kernel/src/declarations/ids.ts
 import { createCommandHandler } from '../../../../kernel/src/commands/handle.ts';
 import { recordLocalRead } from '../../../../kernel/src/work/effects.ts';
 import { studioLearner, stableId } from '../../core/identity.ts';
-import { fixture, id, paperId } from '../../classroom-workbook/test/workbook-evidence.ts';
+import { fixture, id, paperId, conceptId } from '../../classroom-workbook/test/workbook-evidence.ts';
 import { readWorkbookDiagnosis } from '../../classroom-workbook/workbook-diagnosis.ts';
 import { resolveSource } from '../../knowledge/source-read.ts';
 import { openWorkspaceAccess } from '../workspace-access.ts';
@@ -62,6 +62,11 @@ studioPgTest('MAN-516 交卷、批改和重答分开，少了试卷权限只读�
   expect(opened).toMatchObject({ ok: true, items: [{ id: attempt, scope: 'submission_only' }] });
   const listed = JSON.parse(await basisTools.execute('search_workspace', { kind: 'attempt' }, 3));
   expect(listed.results).toContainEqual(expect.objectContaining({ id: attempt, excerpt: '' }));
+  const { material: deniedMaterial, attempt: flowAttempt } = await basisAnswer(true, '-flow');
+  const flowTools = openWorkspaceTools({ db, turn: id('denied-flow'), prior: [], authorize: async () => {},
+    maySend: fact => fact.ref.id !== deniedMaterial, track() {} });
+  const mixed = JSON.parse(await flowTools.execute('open_learning', { refs: [flowAttempt, conceptId] }, 1));
+  expect(mixed).toMatchObject({ ok: false, code: 'basis_stale' });
 });
 
 studioPgTest('MAN-567 旧版作答读取回执失效，不重放题干摘录', async db => {

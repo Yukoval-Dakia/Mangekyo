@@ -1,6 +1,6 @@
 import type { FactSnapshot } from '@mangekyo/kernel';
 
-type DiagnosisTrack = (fact: FactSnapshot, mode?: 'pinned' | 'following') => void;
+type DiagnosisTrack = (fact: FactSnapshot, mode?: 'pinned' | 'following', submissionOnly?: true) => void;
 type DiagnosisMaySend = (fact: FactSnapshot) => boolean;
 export type StudioDiagnosisAccess = {
   purpose?: string;

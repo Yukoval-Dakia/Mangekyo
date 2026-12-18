@@ -84,7 +84,7 @@ export async function openFrozenPreSubmitPaper(params: {
   readonly tx: ActivityEvidenceReadScope; readonly read: ActivityFactReader; readonly purpose: string; readonly observedThrough: Tick;
   readonly witness: BusWitness; readonly isDenied: (error: unknown) => boolean;
   readonly readConceptLinks: (source: WorkbookPaper['questions'][number]['sourceQuestionRef']) =>
-    Promise<readonly { conceptId: string; opened: readonly (readonly [FactSnapshot, ('pinned' | 'following' | undefined)?])[] }[]>;
+    Promise<readonly { conceptId: string; opened: readonly (readonly [FactSnapshot, ('pinned' | 'following' | undefined)?, (true | undefined)?])[] }[]>;
 }) {
   const skip = (error: unknown) => isUnavailable(error, params.isDenied);
   const opened = await openFactOrNull(params.read, params.witness.id, { mode: 'following' }, skip);

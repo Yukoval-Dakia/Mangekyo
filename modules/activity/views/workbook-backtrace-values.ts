@@ -19,7 +19,7 @@ type FollowupInput = {
   observations: readonly { submission: Pick<FactRef, 'id' | 'rev'>; exposure: { kind: string }; result: string }[];
 };
 type Reader = Pick<ReadContext, 'fact'>;
-type ConceptLink = { conceptId: string; opened: readonly (readonly [FactSnapshot, ('pinned' | 'following' | undefined)?])[] };
+type ConceptLink = { conceptId: string; opened: readonly (readonly [FactSnapshot, ('pinned' | 'following' | undefined)?, (true | undefined)?])[] };
 export type WorkbookTraceQuestionRef = { id: string; rev: number };
 export type WorkbookTraceProof = { text: string; content: { id: FactId; rev: Revision }; witnesses: readonly BusWitness[] };
 export class WorkbookTraceReadError extends Error {}

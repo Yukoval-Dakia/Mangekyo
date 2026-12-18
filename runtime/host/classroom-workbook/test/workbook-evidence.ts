@@ -57,16 +57,17 @@ async function fixture(db: Db) {
     await submit('first', paperId, answer, submittedAt);
     return id('first');
   };
-  const basisAnswer = async () => {
-    const material = id('basis-material'), target = id('basis-paper'), attempt = id('basis-attempt');
+  const basisAnswer = async (withholdPaperTeaching = false, suffix = '') => {
+    const material = id('basis-material' + suffix), target = id('basis-paper' + suffix), attempt = id('basis-attempt' + suffix);
     await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
       seedStudioFact(tx, tick, material, 'activity.textMaterial', { title: topic, text: topic }, ['storage', 'teaching'])));
-    await savePaper('basis-paper', target, [{
+    await savePaper('basis-paper' + suffix, target, [{
       ...question, intakeBasis: [{ id: material, type: 'activity.textMaterial', rev: 1, epoch: '0' }],
     }]);
     await displayPaperItems(workbook, target, 1, ['q1']);
-    await submit('basis-attempt', target, '1');
+    await submit('basis-attempt' + suffix, target, '1');
     await workbook.setTeaching(target, attempt, { paperRev: 1, attemptRev: 1, enabled: true });
+    if (withholdPaperTeaching) await mutateFactAccess(db, target, { purpose: ['storage'], bumpEpoch: true });
     return { material, attempt };
   };
   const evidence = (purpose = 'storage') => host.snapshot(tx =>
