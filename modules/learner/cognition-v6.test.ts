@@ -39,6 +39,8 @@ describe('learner/cognition@6.1 bidirectional FIRe, FSRS-6 w20/CMRR, ln(RT) & fr
   const directedGraph = (ids: string[], kli_profile: 'memory_discrimination' | 'procedural_fluency', edges: ReturnType<typeof edge>[]) =>
     ({ nodes: ids.map(kc_id => ({ kc_id, kli_profile })), edges }) as unknown as NonNullable<WireSlice['concept_graph']>;
   const proceduralGraph = (id: string) => directedGraph(['H', 'P'], 'procedural_fluency', [edge('H', 'P', 'encompasses', id)]);
+  const deriveAt = (day: number, events: ReturnType<typeof mkEv>[], extra: Partial<WireSlice> = {}) =>
+    derive({ as_of_at: atDay(day), events, ...extra });
 
   it('bidirectional FIRe: upward failure penetration, speed/misconception blocking, and reference_peek attenuation', async () => {
     expect(defaultRetentionMethod).toBe('cognition@6.1');
@@ -84,35 +86,22 @@ describe('learner/cognition@6.1 bidirectional FIRe, FSRS-6 w20/CMRR, ln(RT) & fr
       days.map((day, i) => mkEv(kc + i, [kc], {
         occurred_at: atDay(day), ...(duration !== undefined && { effective_duration_ms: duration }),
       }));
-    const timed = (ms: number) => derive({
-      as_of_at: atDay(6),
-      concept_graph: cg,
-      events: recalls('DECL', [0, 3], ms),
-    });
+    const timed = (ms: number) => deriveAt(6, recalls('DECL', [0, 3], ms), { concept_graph: cg });
     const [kliOut, sameDay, spaced, examNear, fastRt, slowRt, fatigue] = await Promise.all([
-      derive({
-        as_of_at: atDay(20),
-        concept_graph: cg,
-        events: cg.nodes.map(n => mkEv(n.kc_id, [n.kc_id])),
-      }),
-      derive({ as_of_at: atDay(2), events: recalls('SD', [0, 0.05, 0.1, 0.15]) }),
-      derive({ as_of_at: atDay(10), events: recalls('SP', [0, 3, 8]) }),
-      derive({
-        as_of_at: atDay(5),
+      deriveAt(20, cg.nodes.map(n => mkEv(n.kc_id, [n.kc_id])), { concept_graph: cg }),
+      deriveAt(2, recalls('SD', [0, 0.05, 0.1, 0.15])),
+      deriveAt(10, recalls('SP', [0, 3, 8])),
+      deriveAt(5, [mkEv('ex1', ['EX'])], {
         constraints: { budget_min: null, locks: [], deadlines: [], exam_horizon_days: 1 },
-        events: [mkEv('ex1', ['EX'])],
       }),
       timed(900),
       timed(9500),
-      derive({
-        as_of_at: atDay(1.01),
-        events: [
-          mkEv('f1', ['FT'], { occurred_at: atDay(1.001), outcome: 'incorrect', effective_duration_ms: 600 }),
-          mkEv('f2', ['FT'], { occurred_at: atDay(1.003), outcome: 'incorrect', effective_duration_ms: 700 }),
-          mkEv('f3', ['FT'], { occurred_at: atDay(1.005), outcome: 'incorrect', effective_duration_ms: 500 }),
-          mkEv('lg', ['LG'], { occurred_at: atDay(0.5), outcome: 'correct', confidence: 0.2 }),
-        ],
-      }),
+      deriveAt(1.01, [
+        mkEv('f1', ['FT'], { occurred_at: atDay(1.001), outcome: 'incorrect', effective_duration_ms: 600 }),
+        mkEv('f2', ['FT'], { occurred_at: atDay(1.003), outcome: 'incorrect', effective_duration_ms: 700 }),
+        mkEv('f3', ['FT'], { occurred_at: atDay(1.005), outcome: 'incorrect', effective_duration_ms: 500 }),
+        mkEv('lg', ['LG'], { occurred_at: atDay(0.5), outcome: 'correct', confidence: 0.2 }),
+      ]),
     ]);
     // Declarative decays faster than procedural which decays faster than principle
     expect(obs(kliOut, 'DECL').r_now!).toBeLessThan(obs(kliOut, 'PROC').r_now!);
@@ -234,13 +223,10 @@ describe('learner/cognition@6.1 bidirectional FIRe, FSRS-6 w20/CMRR, ln(RT) & fr
     const cycCg = directedGraph(['A', 'B'], 'procedural_fluency', [
       edge('A', 'B', 'encompasses', 'c1'), edge('B', 'A', 'encompasses', 'c2'),
     ]);
-    const attempt = (effective_duration_ms: number, confidence?: number) => derive({
-      as_of_at: atDay(5), concept_graph: validCg,
-      events: [
-        mkEv('p1', ['P']),
-        mkEv('h1', ['H'], { occurred_at: atDay(3), effective_duration_ms, ...(confidence !== undefined && { confidence }) }),
-      ],
-    });
+    const attempt = (effective_duration_ms: number, confidence?: number) => deriveAt(5, [
+      mkEv('p1', ['P']),
+      mkEv('h1', ['H'], { occurred_at: atDay(3), effective_duration_ms, ...(confidence !== undefined && { confidence }) }),
+    ], { concept_graph: validCg });
     const [fluent, tooFast, lucky, cyc] = await Promise.all([
       attempt(900), attempt(200), attempt(900, 0.2),
       derive({ as_of_at: atDay(2), concept_graph: cycCg, events: [mkEv('a1', ['A'], { occurred_at: atDay(1) })] }),

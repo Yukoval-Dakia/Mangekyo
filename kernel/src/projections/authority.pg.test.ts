@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { aroundEach, describe, expect, it } from 'vitest';
 import { applyFactWrites } from '../commands/writes.ts';
 import { createCommandHandler } from '../commands/handle.ts';
 import { createBusScope } from '../bus.ts';
@@ -56,9 +56,40 @@ const scopedCommand = defineCommand({
   }],
 });
 
-it.skipIf(!testDatabaseUrl)('maintains dependencies, scope intervals and projection watermarks, then resumes cleanup', () =>
-  withLearnerDatabase(learner, async db => {
-    const writer = write(db);
+describe.skipIf(!testDatabaseUrl)('projection authority', () => {
+  let db: Db;
+  let writer: ReturnType<typeof write>;
+  aroundEach(run => withLearnerDatabase(learner, async database => {
+    db = database;
+    writer = write(db);
+    await run();
+  }));
+  const snapshot = <T>(run: Parameters<typeof db.snapshot<T>>[1]) => db.snapshot({ learner }, run);
+  const mutate = async (writes: Parameters<typeof applyFactWrites>[2]) => {
+    let changed = '';
+    await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
+      changed = tick;
+      const changes = await applyFactWrites(tx, tick, writes,
+        { actor: 'learner', purpose: 'storage', commandId: commandId(newUlid()) },
+        type => ({ type, schema: { parse: (value: unknown) => value } }));
+      await hooks.onFactsChanged(tx, tick, changes);
+    }));
+    return changed;
+  };
+  const revokePurpose = async (id: FactId, purpose = ['storage'], expectedRev = 1, notify = true) => {
+    let changed = '';
+    await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
+      changed = tick;
+      const changes = await applyFactWrites(tx, tick,
+        [{ kind: 'set_purpose', id, expectedRev: expectedRev as Revision, purpose }],
+        { actor: 'learner', purpose: 'storage', commandId: commandId(newUlid()) },
+        type => ({ type, schema: { parse: (value: unknown) => value } }));
+      if (notify) await hooks.onFactsChanged(tx, tick, changes);
+    }));
+    return changed;
+  };
+
+  it('maintains dependencies, scope intervals and projection watermarks, then resumes cleanup', async () => {
     const source = factId(newUlid()), other = factId(newUlid());
     await writer([
       { kind: 'create', id: source, factType: 'note.entry', data: { text: 'A' }, purpose: ['storage', 'teaching'] },
@@ -80,7 +111,6 @@ it.skipIf(!testDatabaseUrl)('maintains dependencies, scope intervals and project
       await settle(tx, tick, 'p3.summary', 's', summary, {}, 'S',
         manifest('storage', tick, [factInput(source), ...rangeManifest.inputs]));
     }));
-    const snapshot = <T>(run: Parameters<typeof db.snapshot<T>>[1]) => db.snapshot({ learner }, run);
     const dependencies = await snapshot(tx => tx.query<{
       output_key: string; output_version: string; input_kind: string; input_key: string; input_version: string;
       role: string; member_ordinal: number; scope_id: string | null; watermark: string | null;
@@ -113,14 +143,7 @@ it.skipIf(!testDatabaseUrl)('maintains dependencies, scope intervals and project
       expect.objectContaining({ slot_key: 's', derivation_id: summary, lifecycle: 'effective', coverage: 'complete', validated_auth_tick: '0' }),
     ]));
     expect(await snapshot(tx => verifyManifestAuth(tx, [{ manifest: summaryManifest }]))).toMatchObject({ valid: true });
-    let revokeTick = '';
-    await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
-      revokeTick = tick;
-      const changes = await applyFactWrites(tx, tick, [{ kind: 'set_purpose', id: source, expectedRev: 1 as Revision, purpose: ['storage'] }],
-        { actor: 'learner', purpose: 'storage', commandId: commandId(newUlid()) },
-        type => ({ type, schema: { parse: (value: unknown) => value } }));
-      await hooks.onFactsChanged(tx, tick, changes);
-    }));
+    const revokeTick = await revokePurpose(source);
     expect((await snapshot(tx => tx.query('SELECT auth_changed_tick::text FROM learners WHERE id=$1', [learner]))).rows)
       .toEqual([{ auth_changed_tick: revokeTick }]);
     const statuses = new Map((await snapshot(tx => tx.query<{ id: string; lifecycle: string }>(
@@ -176,11 +199,9 @@ it.skipIf(!testDatabaseUrl)('maintains dependencies, scope intervals and project
       .toEqual([{ lifecycle: 'stale' }]);
     expect((await snapshot(tx => tx.query(`SELECT state, generation::text FROM work WHERE learner_id=$1 AND id=$2`, [learner, ref.workId]))).rows)
       .toEqual([{ state: 'ready', generation: '2' }]);
-  }));
+  });
 
-it.skipIf(!testDatabaseUrl)('batch revalidation matches single checks across scoped purpose, pinned, asof and moving ranges', () =>
-  withLearnerDatabase(learner, async db => {
-    const writer = write(db);
+  it('batch revalidation matches single checks across scoped purpose, pinned, asof and moving ranges', async () => {
     const fact = factId(newUlid()), member = factId(newUlid());
     await writer([
       { kind: 'create', id: fact, factType: 'note.entry', data: { text: 'scoped' },
@@ -218,7 +239,6 @@ it.skipIf(!testDatabaseUrl)('batch revalidation matches single checks across sco
       { slotKey: 'm', derivationId: current },
     ])]);
     const tests = [scopedFollowing, scopedDenied, pinnedOld, pinnedCurrent, followingOld, asofOld, movingRange];
-    const snapshot = <T>(run: Parameters<typeof db.snapshot<T>>[1]) => db.snapshot({ learner }, run);
     const batch = await snapshot(tx => revalidateManifestBatch(tx, tests.map(item => ({ manifest: item }))));
     const single = [];
     for (const item of tests) single.push(await snapshot(tx => revalidateManifest(tx, item)));
@@ -226,11 +246,9 @@ it.skipIf(!testDatabaseUrl)('batch revalidation matches single checks across sco
     expect(batch.map(verdict => verdict.kind === 'valid' ? verdict.freshness : 'invalid')).toEqual([
       'current', 'invalid', 'invalid', 'current', 'invalid', 'behind', 'current',
     ]);
-  }));
+  });
 
-it.skipIf(!testDatabaseUrl)('tracks high-fanout submission and batched reverse-dependency cleanup progress', () =>
-  withLearnerDatabase(learner, async db => {
-    const writer = write(db);
+  it('tracks high-fanout submission and batched reverse-dependency cleanup progress', async () => {
     const sources = [factId(newUlid()), factId(newUlid()), factId(newUlid())];
     await writer(sources.map((id, index) => ({
       kind: 'create' as const, id, factType: 'note.entry', data: { text: String(index) }, purpose: ['storage', 'teaching'],
@@ -247,15 +265,9 @@ it.skipIf(!testDatabaseUrl)('tracks high-fanout submission and batched reverse-d
         }
       }
     }));
-    let revokeTick = '';
-    await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
-      revokeTick = tick;
-      const changes = await applyFactWrites(tx, tick, sources.map(id => ({
-        kind: 'set_purpose' as const, id, expectedRev: 1 as Revision, purpose: ['storage'],
-      })), { actor: 'learner', purpose: 'storage', commandId: commandId(newUlid()) },
-      type => ({ type, schema: { parse: (value: unknown) => value } }));
-      await hooks.onFactsChanged(tx, tick, changes);
-    }));
+    const revokeTick = await mutate(sources.map(id => ({
+      kind: 'set_purpose' as const, id, expectedRev: 1 as Revision, purpose: ['storage'],
+    })));
     expect((await db.query(`SELECT count(*)::int AS n FROM derivations WHERE learner_id=$1 AND id=ANY($2::text[])
       AND lifecycle='stale' AND invalidated_tick=$3::bigint`, [learner, derivations, revokeTick])).rows).toEqual([{ n: 72 }]);
     const work = (await db.query<{ id: string; generation: string; execution_ref: string }>(
@@ -275,11 +287,9 @@ it.skipIf(!testDatabaseUrl)('tracks high-fanout submission and batched reverse-d
     expect(pages.map(page => [page.processed, page.affected, page.done])).toEqual([[2, 48, false], [1, 24, true]]);
     expect((await db.query(`SELECT count(*)::int AS n FROM projection_head WHERE learner_id=$1`, [learner])).rows).toEqual([{ n: 0 }]);
     expect(tickValue).not.toBe('');
-  }));
+  });
 
-it.skipIf(!testDatabaseUrl)('fences effect dispatch, old handles and erasure cleanup after revocation or grant epoch changes', () =>
-  withLearnerDatabase(learner, async db => {
-    const writer = write(db);
+  it('fences effect dispatch, old handles and erasure cleanup after revocation or grant epoch changes', async () => {
     const source = factId(newUlid()), derived = newUlid();
     await writer([{ kind: 'create', id: source, factType: 'note.entry', data: { text: 'live' }, purpose: ['storage', 'teaching'] }], 1);
     await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
@@ -310,14 +320,7 @@ it.skipIf(!testDatabaseUrl)('fences effect dispatch, old handles and erasure cle
       return { ok: true };
     }, undefined, { manifest: effectManifest });
     await reached;
-    let revoked = '';
-    await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
-      revoked = tick;
-      const changes = await applyFactWrites(tx, tick, [{ kind: 'set_purpose', id: source, expectedRev: 1 as Revision, purpose: ['storage'] }],
-        { actor: 'learner', purpose: 'storage', commandId: commandId(newUlid()) },
-        type => ({ type, schema: { parse: (value: unknown) => value } }));
-      await hooks.onFactsChanged(tx, tick, changes);
-    }));
+    const revoked = await revokePurpose(source);
     release();
     await expect(inFlight).rejects.toMatchObject({ code: 'auth_barrier_stale' });
     const calls: string[] = [];
@@ -356,12 +359,9 @@ it.skipIf(!testDatabaseUrl)('fences effect dispatch, old handles and erasure cle
       WHERE learner_id=$1 AND (output_key=$2 OR input_key=$2)`, [learner, erased])).rows).toEqual([{ n: 0 }]);
     expect((await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM dependency WHERE learner_id=$1 AND input_key=$2`,
       [learner, source])).rows[0]!.n).toBeGreaterThan(0);
-  }));
+  });
 
-
-it.skipIf(!testDatabaseUrl)('keeps behind watermarks and treats erase and memory holds as auth overlapping', () =>
-  withLearnerDatabase(learner, async db => {
-    const writer = write(db);
+  it('keeps behind watermarks and treats erase and memory holds as auth overlapping', async () => {
     const source = factId(newUlid()), erased = factId(newUlid()), hold = factId(newUlid());
     await writer([
       { kind: 'create', id: source, factType: 'note.entry', data: { text: 'A' }, purpose: ['storage', 'teaching'] },
@@ -392,11 +392,9 @@ it.skipIf(!testDatabaseUrl)('keeps behind watermarks and treats erase and memory
         expected_rev: 1, generation: tick });
     }));
     expect(await db.snapshot({ learner }, tx => proveAuthDisjoint(tx, '0' as Tick, [source]))).toMatchObject({ disjoint: false });
-  }));
+  });
 
-it.skipIf(!testDatabaseUrl)('cleans nested dependency closure and indexes members added after an empty range', () =>
-  withLearnerDatabase(learner, async db => {
-    const writer = write(db);
+  it('cleans nested dependency closure and indexes members added after an empty range', async () => {
     const source = factId(newUlid()), other = factId(newUlid());
     await writer([
       { kind: 'create', id: source, factType: 'note.entry', data: { text: 'A' }, purpose: ['storage', 'teaching'] },
@@ -412,13 +410,7 @@ it.skipIf(!testDatabaseUrl)('cleans nested dependency closure and indexes member
       await settle(tx, tick, 'p3.chain', 'three', three, {}, '3', manifest('storage', tick, [slot('p3.chain', 'two', two)]));
       await settle(tx, tick, 'p3.other', 'u', unrelated, {}, 'U', manifest('storage', tick, [factInput(other)]));
     }));
-    let revokeTick = '';
-    await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
-      revokeTick = String(tick);
-      await applyFactWrites(tx, tick, [{ kind: 'set_purpose', id: source, expectedRev: 1 as Revision, purpose: ['storage'] }],
-        { actor: 'learner', purpose: 'storage', commandId: commandId(newUlid()) },
-        type => ({ type, schema: { parse: (value: unknown) => value } }));
-    }));
+    const revokeTick = await revokePurpose(source, ['storage'], 1, false);
     const work = (await db.query<{ id: string; generation: string; execution_ref: string }>(
       `SELECT id, generation::text, execution_ref FROM work WHERE learner_id=$1 AND slot_type=$2`, [learner, authCleanupSlot])).rows[0]!;
     const ref: WorkRef & { executionRef: string } = {
@@ -439,12 +431,9 @@ it.skipIf(!testDatabaseUrl)('cleans nested dependency closure and indexes member
     expect((await db.query<{ slot_key: string }>(`SELECT slot_key FROM scope_member
       WHERE learner_id=$1 AND slot_type='p3.late' AND slot_key='z' AND valid_to_tick IS NULL`, [learner])).rows)
       .toEqual([{ slot_key: 'z' }]);
-  }));
+  });
 
-
-it.skipIf(!testDatabaseUrl)('erases real payloads and rebuilds shadow without resurrecting tombstoned dependency or scope members', () =>
-  withLearnerDatabase(learner, async db => {
-    const writer = write(db);
+  it('erases real payloads and rebuilds shadow without resurrecting tombstoned dependency or scope members', async () => {
     const source = factId(newUlid()), erased = factId(newUlid());
     await writer([
       { kind: 'create', id: source, factType: 'note.entry', data: { text: 'S' }, purpose: ['storage', 'teaching'] },
@@ -474,11 +463,9 @@ it.skipIf(!testDatabaseUrl)('erases real payloads and rebuilds shadow without re
     expect((await db.query<{ ok: boolean }>('SELECT rebuild_shadow($1,$2,$3) ok',
       [learner, work.id, work.generation])).rows[0]!.ok).toBe(true);
     expect(await residue()).not.toContain(erased);
-  }));
+  });
 
-it.skipIf(!testDatabaseUrl)('indexes fact source dependencies before retrieval refresh in one multi-write command', () =>
-  withLearnerDatabase(learner, async db => {
-    const writer = write(db);
+  it('indexes fact source dependencies before retrieval refresh in one multi-write command', async () => {
     const source = factId(newUlid()), dependent = factId(newUlid());
     const data = (title: string, rev = 1, epoch = '0') => ({ kind: 'concept', title, aliases: [], blocks: [],
       basis: [{ id: source, rev, epoch }] });
@@ -497,10 +484,9 @@ it.skipIf(!testDatabaseUrl)('indexes fact source dependencies before retrieval r
       'SELECT fact_id, fact_type, rev, source_ids FROM retrieval_index WHERE learner_id=$1 AND fact_id=$2',
       [learner, dependent])).rows)
       .toEqual([{ fact_id: dependent, fact_type: 'content.asset', rev: 2, source_ids: [source] }]);
-  }));
+  });
 
-it.skipIf(!testDatabaseUrl)('deletes same-tick scope members that stop matching through slot and range triggers', () =>
-  withLearnerDatabase(learner, async db => {
+  it('deletes same-tick scope members that stop matching through slot and range triggers', async () => {
     const scopeId = (await db.query<{ id: string }>(
       `SELECT kernel_scope_id('p3.tick','storage','{"kp":"K"}'::jsonb) AS id`)).rows[0]!.id;
     await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
@@ -517,12 +503,9 @@ it.skipIf(!testDatabaseUrl)('deletes same-tick scope members that stop matching 
       await tx.query(`UPDATE slot_state SET changed_tick=changed_tick WHERE learner_id=$1 AND slot_type='p3.tick'`, [learner]);
       expect((await tx.query('SELECT 1 FROM scope_member WHERE learner_id=$1 AND slot_key=$2', [learner, 'z'])).rowCount).toBe(0);
     }));
-  }));
+  });
 
-
-it.skipIf(!testDatabaseUrl)('moves a normally invalidated candidate head from candidate/pending to stale/gap', () =>
-  withLearnerDatabase(learner, async db => {
-    const writer = write(db);
+  it('moves a normally invalidated candidate head from candidate/pending to stale/gap', async () => {
     const source = factId(newUlid()), candidate = newUlid();
     await writer([{ kind: 'create', id: source, factType: 'note.entry', data: { text: 'A' }, purpose: ['storage', 'teaching'] }], 1);
     await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
@@ -534,11 +517,7 @@ it.skipIf(!testDatabaseUrl)('moves a normally invalidated candidate head from ca
     const head = () => db.snapshot({ learner }, tx => tx.query<{ lifecycle: string; coverage: string }>(
       `SELECT lifecycle, coverage FROM projection_head WHERE learner_id=$1 AND derivation_id=$2`, [learner, candidate]));
     expect((await head()).rows).toEqual([{ lifecycle: 'candidate', coverage: 'pending' }]);
-    await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
-      const changes = await applyFactWrites(tx, tick, [{ kind: 'correct', id: source, expectedRev: 1 as Revision, data: { text: 'B' } }],
-        { actor: 'learner', purpose: 'storage', commandId: commandId(newUlid()) },
-        type => ({ type, schema: { parse: (value: unknown) => value } }));
-      await hooks.onFactsChanged(tx, tick, changes);
-    }));
+    await mutate([{ kind: 'correct', id: source, expectedRev: 1 as Revision, data: { text: 'B' } }]);
     expect((await head()).rows).toEqual([{ lifecycle: 'stale', coverage: 'gap' }]);
-  }));
+  });
+});
