@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import {
-  collectSingleConceptFaultWitnesses, indexRecordFlowSnapshot, projectAgentRecordFlow, projectRecordFlow,
+  collectSingleConceptFaultWitnesses, indexRecordFlowSnapshot, projectAgentRecordFlow, projectRecordFlow, type RawFlowDerivation,
 } from './views/record-flow.ts';
 import { flowEdge, flowFact } from './test/evidence.ts';
 
@@ -10,14 +10,13 @@ const independent = {
 };
 
 it.each(['beliefs_v2', 'state_vector'])('MAN-567 %s 只计清单中当前版次的独立已判题位', field => {
-  const project = (attempt = independent, rev = 2, n_indep = 2) => {
+  const project = (attempt = independent, rev = 2, n_indep = 2, newer?: RawFlowDerivation) => {
     const ref = { ref: 'answer#item', rev }, row = field === 'beliefs_v2'
       ? { kc_id: 'a', state: 'observed', probability: 0.9, control_state: { n_indep }, evidence_refs: [{ id: 'answer', rev }, ref] }
       : { concept_id: 'a', state: 'known', r_now: 0.9, effective_evidence: 3, evidence_refs: [ref, ref] };
-    return indexRecordFlowSnapshot([], [{
-      id: 'raw', slotType: 'learner.cognition', slotKey: 'snapshot', inputFacts: [submission],
-      value: { method_version: field === 'beliefs_v2' ? 'cognition@6.1' : 'cognition@6', [field]: [row] },
-    }], [attempt]).masteryByConcept?.get('a');
+    const raw = { id: 'raw', slotType: 'learner.cognition', slotKey: 'snapshot', inputFacts: [submission],
+      value: { method_version: field === 'beliefs_v2' ? 'cognition@6.1' : 'cognition@6', [field]: [row] } };
+    return indexRecordFlowSnapshot([], newer ? [raw, newer] : [raw], [attempt]).masteryByConcept?.get('a');
   };
   expect(project()).toMatchObject({ beliefState: 'observed', independentCount: 1 });
   const unknown = { level: 'unknown', evidenceCount: 0 };
@@ -27,6 +26,10 @@ it.each(['beliefs_v2', 'state_vector'])('MAN-567 %s 只计清单中当前版次�
     { helpLevel: 'hinted' }, { exposure: 'exposed' }, { outcome: 'unknown' }, { conceptId: 'other' },
     { evidenceKind: 'correction' }, { submission: { ...submission, type: 'activity.workbookPaper' } },
   ]) expect(project({ ...independent, ...change })).toMatchObject(unknown);
+  const unknownSlot = { id: 'new', slotType: 'learner.cognition', slotKey: 'new', effectiveTick: '2', inputFacts: [submission],
+    value: { method_version: field === 'beliefs_v2' ? 'cognition@6.1' : 'cognition@6',
+      [field]: [field === 'beliefs_v2' ? { kc_id: 'a', state: 'unknown' } : { concept_id: 'a', state: 'unknown' }] } };
+  expect(project(independent, 2, 2, unknownSlot)).toMatchObject(unknown);
 });
 
 it.each([

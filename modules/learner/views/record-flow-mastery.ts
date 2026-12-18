@@ -90,7 +90,9 @@ export function indexCognitionDerivation(
   for (const raw of arr(val.state_vector)) {
     const row = rec(raw);
     const kcId = str(row.concept_id);
-    if (seenKcs.has(kcId) || str(row.state) !== 'known') continue;
+    if (seenKcs.has(kcId)) continue;
+    if (row.state === 'unknown') { put(kcId, UNKNOWN_MASTERY, 0); continue; }
+    if (str(row.state) !== 'known') continue;
     const rNow = num(row.r_now);
     const ev = verifiedBeliefCount(row, kcId, deriv.inputFacts, attempts);
     const unc = rec(row.uncertainty);

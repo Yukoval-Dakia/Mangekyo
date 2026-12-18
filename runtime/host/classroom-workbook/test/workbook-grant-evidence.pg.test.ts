@@ -27,7 +27,7 @@ import { readTodayRecoveryRhythm } from '../../knowledge/recovery-rhythm.ts';
 import { createKnowledgeGraphAccess } from '../../knowledge/source-read.ts';
 import {
   id, paperId, conceptId, topic, fixture, weaknessFixture, scopedPython,
-  createPage, saveSource, linkSource, linkedQuestion, linkConfusable, linkSubject,
+  createPage, saveSource, linkSource, linkedQuestion, linkConfusable, linkSubject, checkPending, checkBookmarkEpochs,
 } from './workbook-evidence.ts';
 import { resolveDiagnosisConcepts } from '../workbook-diagnosis.ts';
 import { buildAuthoringBasis } from '@mangekyo/module-learner/views/authoring-basis';
@@ -342,19 +342,6 @@ studioPgTest('MAN-374 本人订正在试卷授权往返后仍可重开、去重�
   expect(await pending()).toBe(true);
 });
 
-function checkPending(db: Db, paper: string, attempt: string) {
-  const overview = openTransparency(db);
-  return async (rev: number, ...items: string[]) => {
-    const [priority] = (await overview.memoryOverview()).weaknessSummary.priorityConcepts;
-    expect(priority).toMatchObject({
-      conceptId, uncorrectedErrorCount: items.length, nextAction: items.length ? 'review_mistake' : 'quick_paper',
-    });
-    expect(priority?.evidenceRefs.filter(ref => ref.itemId)).toEqual(
-      items.map(itemId => ({ id: attempt, rev, itemId, href: `/papers/${paper}` })),
-    );
-  };
-}
-
 studioPgTest('MAN-387 本人订正随授权往返保留，原卷、今天与总览区分待订正题位和独立错答', async db => {
   const { workbook, activity, plan, target, attempt, note, saved, timeZone } = await weaknessFixture(db);
   const organizer = openOrganizer(db, activity, plan);
@@ -494,24 +481,6 @@ studioPgTest('MAN-374 / MAN-387 不延续不可读、撤回或已擦除的订正
   expect((await detail())?.corrections).toBeUndefined();
   await pending(4, 'q1');
 });
-
-async function checkBookmarkEpochs(db: Db, organizer: ReturnType<typeof openOrganizer>, params: URLSearchParams,
-  segmentId: string, sources: readonly string[], teachingSource?: string) {
-  const episode = await organizer.commuteAudio(params);
-  let bookmark = episode.bookmarks[segmentId]!;
-  for (const source of sources) {
-    if (teachingSource) {
-      const teaching = source === teachingSource;
-      await mutateFactAccess(db, source, { purpose: teaching ? ['storage'] : ['storage', 'teaching'], bumpEpoch: true });
-      await mutateFactAccess(db, source, { purpose: teaching ? ['storage', 'teaching'] : ['storage'], bumpEpoch: true });
-    } else await mutateFactAccess(db, source, { bumpEpoch: true });
-    const fresh = await organizer.commuteAudio(params);
-    expect(fresh.segments).toEqual(episode.segments);
-    await expect(organizer.note(bookmark, bookmark.deletionWatermark)).rejects.toMatchObject({ status: 410 });
-    bookmark = fresh.bookmarks[segmentId]!;
-  }
-  await expect(organizer.note(bookmark, bookmark.deletionWatermark)).resolves.toMatchObject({ rev: 1 });
-}
 
 studioPgTest('MAN-388 未关联概念的待订正卷复核书签依据并按本人可读的学科别名排除', async db => {
   const { activity, plan, saveExam, savePaper, question, submit, now } = await fixture(db);

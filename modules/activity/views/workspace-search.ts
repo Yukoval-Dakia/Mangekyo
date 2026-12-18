@@ -186,6 +186,7 @@ export async function runWorkspaceSearch<Source extends SearchableWorkspaceSourc
     if (!opened?.source || !opened.fact || opened.fact.type !== candidate.type ||
         opened.fact.ref.rev !== candidate.rev || opened.fact.accessEpoch !== candidate.accessEpoch ||
         (criteria.related && !related?.links?.includes(candidate.id) && !opened.source.links?.includes(criteria.related))) continue;
+    if (opened.source.scope === 'submission_only' && criteria.query) continue;
     const result = projectWorkspaceSearchResult<Source['sourceRef']>(opened.source, opened.fact, criteria);
     if (!result) continue;
     const position = `${fingerprint}:${await shortSha256Hex(candidateKey(candidate))}`;

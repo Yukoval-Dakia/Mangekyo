@@ -247,8 +247,11 @@ export async function workspaceSearch(
   args: Arguments,
   track: SourceTrack,
   maySend: WorkspaceSourceRecipient,
+  trackSubmissionOnly?: (fact: FactSnapshot) => void,
 ): Promise<string> {
-  const result = await workspaceQuery(tx, args, { recipient: 'workspace', track, maySend });
+  const result = await workspaceQuery(tx, args, {
+    recipient: 'workspace', track, maySend, ...(trackSubmissionOnly && { trackSubmissionOnly }),
+  });
   if (result && 'error' in result && result.code) {
     const { cursor: _cursor, ...query } = args;
     return workspaceToolError(
@@ -267,9 +270,12 @@ export async function workspaceRead(
   track: SourceTrack,
   maySend: WorkspaceSourceRecipient,
   trackAssessment?: (basis: WorkspaceAssessmentBasis) => void,
+  trackSubmissionOnly?: (fact: FactSnapshot) => void,
 ): Promise<string> {
   if (args.id === 'learner') {
-    const search = (kind: string) => searchWorkspaceRecords(tx, parseWorkspaceSearch({ kind }), { recipient: 'workspace', track, maySend });
+    const search = (kind: string) => searchWorkspaceRecords(tx, parseWorkspaceSearch({ kind }), {
+      recipient: 'workspace', track, maySend, ...(trackSubmissionOnly && { trackSubmissionOnly }),
+    });
     const [observations, attempts, overview] = await Promise.all([
       search('observation'),
       search('attempt'),
@@ -289,15 +295,16 @@ export async function workspaceRead(
   const offset = args.offset ?? 0;
   if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0)
     return workspaceToolError('invalid_args', 'offset', 'offset 须为非负整数。');
-  const value = await readWorkspaceReference(tx, reference, track, maySend, trackAssessment, offset);
+  const value = await readWorkspaceReference(tx, reference, track, maySend, trackAssessment, offset, trackSubmissionOnly);
   return value ? JSON.stringify(value) : workspaceSourceUnavailable;
 }
 
 export async function readWorkspaceReference(
   tx: ReadTransaction, reference: string | SourceRefV1, track: SourceTrack, maySend: WorkspaceSourceRecipient,
   trackAssessment?: (basis: WorkspaceAssessmentBasis) => void, offset = 0,
+  trackSubmissionOnly?: (fact: FactSnapshot) => void,
 ): Promise<OpenedLearningRecord | undefined> {
-  const access = { recipient: 'workspace' as const, maySend };
+  const access = { recipient: 'workspace' as const, maySend, ...(trackSubmissionOnly && { trackSubmissionOnly }) };
   if (typeof reference !== 'string' && reference.fact.type === knowledgeEdgeType) {
     const edge = await openKnowledgeEdge(tx, reference, access);
     edge?.opened.forEach(w => track(...w));

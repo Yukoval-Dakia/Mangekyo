@@ -147,6 +147,7 @@ async function openLearningBatch(
     board?: ((id: string) => Promise<BoardEvidence | undefined>) | undefined;
     currentObject?: { alias: string; sourceRef: SourceRefV1 } | undefined;
     trackAssessment?: ((basis: WorkspaceAssessmentBasis) => void) | undefined;
+    trackSubmissionOnly?: ((fact: FactSnapshot) => void) | undefined;
   },
   read: (ref: string | SourceRefV1, track: SourceTrack) => Promise<OpenedLearningRecord | undefined>,
 ) {
@@ -176,9 +177,12 @@ async function openLearningBatch(
     const witnesses: Parameters<SourceTrack>[] = [];
     const track: SourceTrack = (...w) => { witnesses.push(w); };
     if (args.lens === 'diagnose') {
-      const diagnosis = await readWorkbookDiagnosis(tx, ref, {
-        maySend: access.maySend, track, ...(access.trackAssessment ? { trackAssessment: access.trackAssessment } : {}),
-      });
+      const diagnosisAccess = {
+        maySend: access.maySend, track,
+        ...(access.trackAssessment ? { trackAssessment: access.trackAssessment } : {}),
+        ...(access.trackSubmissionOnly ? { trackSubmissionOnly: access.trackSubmissionOnly } : {}),
+      };
+      const diagnosis = await readWorkbookDiagnosis(tx, ref, diagnosisAccess);
       if (!diagnosis)
         return learningToolError(access.known(id) ? 'basis_stale' : 'not_found', 'refs', '没有可用于诊断的已交卷作答及获准题源。');
       for (const witness of witnesses) access.track(...witness);
@@ -359,6 +363,7 @@ function openWorkspaceQuestion(
 
 export async function reopenWorkspaceBasis(
   host: LearnerHost, tx: ReadTransaction, witnesses: readonly WorkspaceWitness[], maySend: ExternalSourceRecipient,
+  submissionOnlyIds: ReadonlySet<string> = new Set(),
 ) {
   const reader = createExternalSourceReader(tx, {
     purpose, recipient: maySend, base: host.trackingReader(tx, purpose, maySend),
@@ -367,6 +372,7 @@ export async function reopenWorkspaceBasis(
   let derivedSource = false;
   for (const witness of witnesses) {
     const fact = await reader.reopen({ ...workspaceInput(witness), type: witness.type });
+    if (fact.type === workbookAttemptType && submissionOnlyIds.has(fact.ref.id)) continue;
     await readFrozenWorkbookRecord(reader, fact, (source, mode) => bankWitnesses.push(toWitness(source, mode)));
     if (fact.type === workspaceEntryType && ['observation', 'annotation'].includes(workspaceEntry(fact.value).kind)) derivedSource = true;
   }
@@ -441,7 +447,7 @@ type BoardEvidence = { sourceRef: SourceRefV1; anchorId: string; summary: string
 type LocalReadPayload = {
   board?: BoardEvidence;
   text: string; witnesses: WorkspaceWitness[]; assessmentBasis?: WorkspaceAssessmentBasis[];
-  workbookProjection?: number; sourceProjection?: number; pythonAttemptsProjection?: number;
+  workbookProjection?: number; sourceProjection?: number; pythonAttemptsProjection?: number; submissionOnlyIds?: string[];
   retentionBasis?: RetentionBasis[]; intakeImage?: IntakeImage; todoBasis?: { source: { id: string } };
 };
 // Older receipts could contain embedded prompts without witnessing the original paper.
@@ -692,8 +698,10 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
         };
         const assessmentBasis: WorkspaceAssessmentBasis[] = [];
         const retentionBasis: RetentionBasis[] = [];
+        const submissionOnly = new Set<string>();
+        const trackSubmissionOnly = (fact: FactSnapshot) => { submissionOnly.add(fact.ref.id); };
         const trackAssessment = options.trackAssessment ? (b: WorkspaceAssessmentBasis) => assessmentBasis.push(b) : undefined;
-        const access = { known: (id: string) => sources.has(id), track, maySend };
+        const access = { known: (id: string) => sources.has(id), track, maySend, trackSubmissionOnly };
         let text: string;
         let intakeImage: IntakeImage | undefined;
         let board: BoardEvidence | undefined;
@@ -723,22 +731,26 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
                 tx, parsed as OpenLearningArgs, { ...access, board: boardFor, trackAssessment, currentObject: options.currentObject?.view },
                 async (ref, itemTrack) =>
                   (await readPosttestSlot(tx, ref, itemTrack)) ??
-                  readWorkspaceReference(tx, ref, itemTrack, maySend, parsed.part.kind === 'assessment' ? trackAssessment : undefined),
+                  readWorkspaceReference(tx, ref, itemTrack, maySend, parsed.part.kind === 'assessment' ? trackAssessment : undefined,
+                    0, trackSubmissionOnly),
               ),
             );
           }
-        } else if (name === 'read_workspace') text = await workspaceRead(tx, args, track, maySend, trackAssessment);
+        } else if (name === 'read_workspace') text = await workspaceRead(tx, args, track, maySend, trackAssessment, trackSubmissionOnly);
         else if (name === 'read_learner_radar') {
           const radar = await readLearnerRadar(tx, args, maySend, track, options.trackRetention ? b => retentionBasis.push(b) : undefined);
           text = JSON.stringify(radar.view);
           todoBasis = radar.todoBasis;
         } else if (pythonAttempts) text = JSON.stringify(await readPythonAttempts(tx, args, access));
         else if (args.subject !== undefined) text = await searchCompanionSubject(tx, args, track, maySend, trackAssessment);
-        else text = await workspaceSearch(tx, args, track, maySend);
+        else text = await workspaceSearch(tx, args, track, maySend, trackSubmissionOnly);
+        const attemptWitnesses = new Set([...witnesses.values()].filter(w => w.type === workbookAttemptType).map(w => w.id));
+        const submissionOnlyIds = [...submissionOnly].filter(id => attemptWitnesses.has(id));
         return JSON.stringify({
           text, witnesses: [...witnesses.values()], assessmentBasis, intakeImage, board, todoBasis, sourceProjection: 1,
           ...(pythonAttempts ? { pythonAttemptsProjection: 1 } : {}),
           workbookProjection: workbookProjectionVersion,
+          ...(submissionOnlyIds.length ? { submissionOnlyIds } : {}),
           ...(name === 'read_learner_radar' ? { retentionBasis } : {}),
         });
       },
@@ -749,8 +761,9 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
     const payload = JSON.parse(raw) as LocalReadPayload;
     const {
       witnesses, assessmentBasis = [], workbookProjection, sourceProjection,
-      pythonAttemptsProjection, retentionBasis = [], intakeImage,
+      pythonAttemptsProjection, retentionBasis = [], intakeImage, submissionOnlyIds = [],
     } = payload;
+    const submissionOnlyBasis = new Set(submissionOnlyIds);
     let text = payload.text;
     let value = JSON.parse(text);
     const workspaceReadout = name === 'read_workspace' || name === 'open_learning';
@@ -764,7 +777,8 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
 
     const current = await host.snapshot(async tx => {
       if (legacyWorkbookRead || (pythonAttempts && pythonAttemptsProjection !== 1)) return false;
-      const reopened = await catchUnavailable(() => reopenWorkspaceBasis(host, tx, witnesses, maySend), isWorkbookUnavailable);
+      const reopened = await catchUnavailable(
+        () => reopenWorkspaceBasis(host, tx, witnesses, maySend, submissionOnlyBasis), isWorkbookUnavailable);
       if (!reopened) return false;
       if (reopened.derivedSource && sourceProjection !== 1) throw new TeachingError('evidence_scope', '观察的题源须重新核对，请重新发送。');
       if ((assessmentBasis.length && !options.trackAssessment) || (retentionBasis.length && !options.trackRetention)) return false;
@@ -784,7 +798,7 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
       const { sourceRef, anchorId } = payload.board;
       const image = await host.lockedTx(async tx => {
         await authorize(tx);
-        await reopenWorkspaceBasis(host, tx, witnesses, maySend);
+        await reopenWorkspaceBasis(host, tx, witnesses, maySend, submissionOnlyBasis);
         // 本地回执可能重放，固定见证本身不能证明附加概念没有被暂缓。
         const [link] = await readBoardLinks(tx, sourceRef.fact.id, maySend);
         if (!link || canonicalJsonString(link.sourceRef) !== canonicalJsonString(sourceRef)) return;

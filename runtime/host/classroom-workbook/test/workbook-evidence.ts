@@ -1,9 +1,12 @@
+import { expect } from 'vitest';
 import { deletionWatermark, factId, isFactUnavailable, type Db } from '@mangekyo/kernel/host-api';
 import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
 import { createPythonDeriverHost } from '@mangekyo/python-deriver';
-import { displayPaperItems, seedStudioFact, simpleQuestionAsset } from '../../companion/test/fixtures/studio-pg.ts';
+import { displayPaperItems, mutateFactAccess, seedStudioFact, simpleQuestionAsset } from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
+import { openOrganizer } from '../../knowledge/organizer.ts';
+import { openTransparency } from '../../research/transparency.ts';
 import { openWorkbook } from '../workbook.ts';
 
 const id = (key: string) => factId(stableId('man337', key));
@@ -54,10 +57,23 @@ async function fixture(db: Db) {
     await submit('first', paperId, answer, submittedAt);
     return id('first');
   };
+  const basisAnswer = async () => {
+    const material = id('basis-material'), target = id('basis-paper'), attempt = id('basis-attempt');
+    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+      seedStudioFact(tx, tick, material, 'activity.textMaterial', { title: topic, text: topic }, ['storage', 'teaching'])));
+    await savePaper('basis-paper', target, [{
+      ...question, intakeBasis: [{ id: material, type: 'activity.textMaterial', rev: 1, epoch: '0' }],
+    }]);
+    await displayPaperItems(workbook, target, 1, ['q1']);
+    await submit('basis-attempt', target, '1');
+    await workbook.setTeaching(target, attempt, { paperRev: 1, attemptRev: 1, enabled: true });
+    return { material, attempt };
+  };
   const evidence = (purpose = 'storage') => host.snapshot(tx =>
     readConceptAttemptEvidence(tx, host.read(tx, purpose), [], isFactUnavailable));
   return {
-    activity, content, plan, send, host, workbook, now, timeZone, question, paper, submit, firstAnswer, evidence, createConcept, savePaper, saveExam,
+    activity, content, plan, send, host, workbook, now, timeZone, question, paper, submit, firstAnswer, basisAnswer,
+    evidence, createConcept, savePaper, saveExam,
   };
 }
 
@@ -132,7 +148,38 @@ function linkSubject(db: Db, concept: string, subjectId: string, edgeId: string,
   }));
 }
 
+function checkPending(db: Db, paper: string, attempt: string) {
+  const overview = openTransparency(db);
+  return async (rev: number, ...items: string[]) => {
+    const [priority] = (await overview.memoryOverview()).weaknessSummary.priorityConcepts;
+    expect(priority).toMatchObject({
+      conceptId, uncorrectedErrorCount: items.length, nextAction: items.length ? 'review_mistake' : 'quick_paper',
+    });
+    expect(priority?.evidenceRefs.filter(ref => ref.itemId)).toEqual(
+      items.map(itemId => ({ id: attempt, rev, itemId, href: `/papers/${paper}` })),
+    );
+  };
+}
+
+async function checkBookmarkEpochs(db: Db, organizer: ReturnType<typeof openOrganizer>, params: URLSearchParams,
+  segmentId: string, sources: readonly string[], teachingSource?: string) {
+  const episode = await organizer.commuteAudio(params);
+  let bookmark = episode.bookmarks[segmentId]!;
+  for (const source of sources) {
+    if (teachingSource) {
+      const teaching = source === teachingSource;
+      await mutateFactAccess(db, source, { purpose: teaching ? ['storage'] : ['storage', 'teaching'], bumpEpoch: true });
+      await mutateFactAccess(db, source, { purpose: teaching ? ['storage', 'teaching'] : ['storage'], bumpEpoch: true });
+    } else await mutateFactAccess(db, source, { bumpEpoch: true });
+    const fresh = await organizer.commuteAudio(params);
+    expect(fresh.segments).toEqual(episode.segments);
+    await expect(organizer.note(bookmark, bookmark.deletionWatermark)).rejects.toMatchObject({ status: 410 });
+    bookmark = fresh.bookmarks[segmentId]!;
+  }
+  await expect(organizer.note(bookmark, bookmark.deletionWatermark)).resolves.toMatchObject({ rev: 1 });
+}
+
 export {
   id, paperId, conceptId, topic, fixture, weaknessFixture, scopedPython,
-  createPage, saveSource, linkSource, linkedQuestion, linkConfusable, linkSubject,
+  createPage, saveSource, linkSource, linkedQuestion, linkConfusable, linkSubject, checkPending, checkBookmarkEpochs,
 };

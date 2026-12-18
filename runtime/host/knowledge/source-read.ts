@@ -122,6 +122,7 @@ export type WorkspaceSourceRecipient = ExternalSourceRecipient;
 const vocabularyAccess = Symbol('vocabulary');
 export type SourceAccess = {
   track?: SourceTrack;
+  trackSubmissionOnly?: (fact: FactSnapshot) => void;
   trackWorkbookBasis?: (basis: NonNullable<Awaited<ReturnType<typeof openWorkbookQuestionSources>>>) => void;
   exactReadModes?: true;
   rootType?: string;
@@ -394,6 +395,7 @@ async function resolveSourceInner(
       if (!basis) {
         const answer = target.kind === 'answer-slot' ? project(fact, target, 'workspace') : undefined;
         if (target.kind !== 'whole' && !answer) return;
+        access.trackSubmissionOnly?.(fact);
         access.track?.(fact, reference ? mode : 'following');
         return {
           id: fact.ref.id, rev: fact.ref.rev, title: '本人作答', sourceRef: sourceReference(fact, target),

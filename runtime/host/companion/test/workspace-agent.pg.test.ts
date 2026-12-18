@@ -14,7 +14,7 @@ import { loadStudioTestModules } from './modules.ts';
 import { seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
 
 studioPgTest('MAN-516 交卷、批改和重答分开，少了试卷权限只读本人提交', async db => {
-  const { host, workbook, firstAnswer, submit, now } = await fixture(db);
+  const { host, workbook, firstAnswer, basisAnswer, submit, now } = await fixture(db);
   const first = id('first'), retry = id('retry');
   const open = (target: string, deny?: string) => host.snapshot(async tx => {
     const witnesses = new Set<string>();
@@ -51,6 +51,17 @@ studioPgTest('MAN-516 交卷、批改和重答分开，少了试卷权限只读�
   expect(JSON.parse(raw)).toEqual(data);
   const search = await tools.execute('search_workspace', { kind: 'attempt' }, 2);
   expect(JSON.parse(search).results).toContainEqual(expect.objectContaining({ id: first, excerpt: '' }));
+  const queried = await tools.execute('search_workspace', { kind: 'attempt', query: '解方程' }, 3);
+  expect(JSON.parse(queried).results).toEqual([]);
+  const { material, attempt } = await basisAnswer();
+  const basisTools = openWorkspaceTools({ db, turn: id('denied-material'), prior: [], authorize: async () => {},
+    maySend: fact => fact.ref.id !== material, track() {} });
+  const downgraded = JSON.parse(await basisTools.execute('read_workspace', { id: attempt }, 1));
+  expect(downgraded).toMatchObject({ scope: 'submission_only', id: attempt, content: JSON.stringify({ q1: '1' }) });
+  const opened = JSON.parse(await basisTools.execute('open_learning', { refs: [attempt] }, 2));
+  expect(opened).toMatchObject({ ok: true, items: [{ id: attempt, scope: 'submission_only' }] });
+  const listed = JSON.parse(await basisTools.execute('search_workspace', { kind: 'attempt' }, 3));
+  expect(listed.results).toContainEqual(expect.objectContaining({ id: attempt, excerpt: '' }));
 });
 
 studioPgTest('MAN-567 旧版作答读取回执失效，不重放题干摘录', async db => {
