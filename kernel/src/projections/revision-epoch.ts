@@ -30,6 +30,7 @@ export async function loadRevisionEpochs(tx: ReadTransaction, factIds: readonly 
     chains.set(row.fact_id, chain);
   }
   for (const [id, chain] of chains) {
+    if (chain.some((row, index) => row.rev !== index + 1)) continue;
     const steps: { rev: number; known: string | null; inferred: bigint }[] = [];
     let inferred = 0n;
     for (const [index, row] of chain.entries()) {

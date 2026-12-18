@@ -178,6 +178,8 @@ suite('kernel schema migrations', () => {
     expect((await catalogEdges(db, ids.legacy, 'activity.workbookPaper', ids.paperErased)).catalog?.entries.map(entry => entry.edge?.to.id)).toEqual([ids.live]);
     expect((await catalogParts(db, ids.legacy, 'content.asset', ids.edited, 1)).catalog?.entries.map(entry => entry.part?.id)).toEqual(['old']);
     expect((await catalogParts(db, ids.legacy, 'content.asset', ids.restricted, 1)).catalog).toMatchObject({ coverage: 'complete', entries: [] });
+    expect((await catalogParts(db, ids.legacy, 'content.asset', ids.ambiguous, 1)).catalog?.coverage).toBe('pending');
+    expect(await catalogObjects(db, ids.legacy, 'content.knowledgeEdge')).toMatchObject({ items: [], catalog: { coverage: 'pending' } });
     expect((await db.query(`SELECT object_rev,access_epoch::text FROM object_part WHERE learner_id=$1 AND object_id=$2 ORDER BY object_rev`, [ids.legacy, ids.restricted])).rows).toEqual([{ object_rev: 1, access_epoch: '0' }, { object_rev: 2, access_epoch: '1' }, { object_rev: 3, access_epoch: '2' }]);
     for (const table of ['object_edge', 'evidence_event']) expect(JSON.stringify((await db.query(`SELECT * FROM ${table} WHERE learner_id=$1`, [ids.legacy])).rows)).not.toContain(ids.erased);
   });

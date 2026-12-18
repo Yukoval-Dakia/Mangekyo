@@ -82,7 +82,10 @@ async function prepare(tx: ReadTransaction, rows: readonly RevisionRow[]) {
         continue;
       }
       const fromEpoch = from.epoch ?? a.epoch, toEpoch = to.epoch ?? b.epoch;
-      if (fromEpoch === null || toEpoch === null) continue;
+      if (fromEpoch === null || toEpoch === null) {
+        extracted.gap = true;
+        continue;
+      }
       edges.push({
         ...common, edge_id: explicit ? row.id : JSON.stringify([row.id, from.kind, from.part, relation, to.id, to.part]),
         edge_rev: row.rev, relation, edge_epoch: row.epoch, basis_ref: row.id, state: explicit ? 'explicit' : 'structural',
