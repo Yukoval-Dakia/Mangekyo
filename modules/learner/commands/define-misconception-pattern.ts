@@ -1,8 +1,8 @@
 import { defineCommand, factId, readable, type FactWrite } from '@mangekyo/kernel';
-import { arr, canonicalErrorStage, str } from '../views/mastery.ts';
+import { arr, canonicalErrorStage, rec, str } from '../views/mastery.ts';
 import {
-  misconceptionPatternId, misconceptionPatternType, openPatternSource, parseMisconceptionPattern,
-  type MisconceptionPatternSource,
+  effectiveMisconceptionPatternPurposes, isMisconceptionFactHeld, misconceptionPatternId, misconceptionPatternType,
+  openPatternSource, parseMisconceptionPattern, type MisconceptionPatternSource,
 } from '../views/misconception-pattern.ts';
 import { witness } from '../views/memory-evidence.ts';
 import { classifyPatternSource } from '../views/misconception-state.ts';
@@ -37,17 +37,22 @@ export default defineCommand({
   async write({ read }, { id, pattern, purpose }): Promise<readonly FactWrite[]> {
     const existing = await readable(() => read.fact(id, { mode: 'following' }));
     if (existing) throw new Error('错因模式已存在，请使用合并或撤回。');
-    await read.fact(pattern.conceptId, { mode: 'following', ...(purpose === 'teaching' ? { requirePurpose: 'teaching' } : {}) });
+    const concept = await read.fact(pattern.conceptId, { mode: 'following', ...(purpose === 'teaching' ? { requirePurpose: 'teaching' } : {}) });
+    const value = rec(concept.value);
+    if (concept.type !== 'content.asset' || value.kind !== 'concept' ||
+        value.merged_into !== undefined || value.mergedInto !== undefined) throw new Error('错因模式概念端点无效。');
+    if (await isMisconceptionFactHeld(read, id) || await isMisconceptionFactHeld(read, pattern.conceptId)) {
+      throw new Error('错因模式或概念已暂缓。');
+    }
     for (const ref of pattern.sourceRefs) {
+      if (await isMisconceptionFactHeld(read, factId(ref.id))) throw new Error('错因模式来源已暂缓。');
       const source = await openPatternSource(read, ref);
-      if (!source || !classifyPatternSource(pattern, ref, source) ||
-          (purpose === 'teaching' && !source.purpose.includes('teaching'))) {
+      if (!source || !await classifyPatternSource(read, pattern, ref, source)) {
         throw new Error('错因模式来源见证无效或未授权。');
       }
     }
-    return [{
-      kind: 'create', id, factType: misconceptionPatternType, data: pattern,
-      purpose: purpose === 'teaching' ? ['storage', 'teaching'] : ['storage'],
-    }];
+    const purposes = await effectiveMisconceptionPatternPurposes(read, pattern.conceptId, pattern.sourceRefs);
+    if (purpose === 'teaching' && !purposes.includes('teaching')) throw new Error('错因模式来源见证未授权教学用途。');
+    return [{ kind: 'create', id, factType: misconceptionPatternType, data: pattern, purpose: purposes }];
   },
 });

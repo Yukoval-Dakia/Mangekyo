@@ -1,6 +1,6 @@
 import {
   derivationId, factId, listLiveFactRows, parseManifest, readAvailable, readLearnerClock, readSlotDerivations, snapshotFactReaders,
-  revalidateManifest, type FactId, type FactSnapshot, type ReadTransaction, type Tick,
+  revalidateManifest, type FactId, type FactSnapshot, type ModelCompetitionOutputV1, type ReadTransaction, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { busWitnessOf } from '@mangekyo/module-activity/views/pre-submit-revision';
 import { formalItemOutcome } from '@mangekyo/module-activity/views/workbook';
@@ -140,8 +140,9 @@ async function attemptGrades(
   const formal = trackGrade
     ? await formalGrade(tx, attempt, fact, maySend, grades, use, allowStaleFormalFacts, formalRead) : undefined;
   const staleFormal = formalRead[0];
-  // Archived attempts can carry the original stage that pre-submit history reads from stored feedback.
-  const stages = new Map(arr(rec(fact.value).feedback).map(rec).map(row => [row.questionId, canonicalErrorStage(row.errorStage)]));
+  // Archived attempts can carry the original stage and help level that pre-submit history reads from stored feedback.
+  const rawFeedback = new Map(arr(rec(fact.value).feedback).map(rec).map(row => [String(row.questionId), row]));
+  const stages = new Map([...rawFeedback].map(([questionId, row]) => [questionId, canonicalErrorStage(row.errorStage)]));
   const wrong = feedback.flatMap(f => {
     const grade = assessed?.assessments.find(a => a.questionId === f.questionId);
     const appeal = appeals?.get(f.questionId);
@@ -152,10 +153,12 @@ async function attemptGrades(
       : projected ? projected.errorStage : f.errorStage ?? stages.get(f.questionId);
     const scored = formal?.result?.outcomes.find(o => o.itemId === f.questionId && o.state === 'scored' && o.misconceptionTag);
     const tag = scored?.state === 'scored' ? scored.misconceptionTag : undefined;
+    const helpLevel = rawFeedback.get(f.questionId)?.helpLevel ?? rec(f).helpLevel;
     return [{
       questionId: f.questionId, result, errorStage,
+      ...(typeof helpLevel === 'string' ? { helpLevel } : {}),
       gradeId: grade ? assessed?.gradeIds.get(f.questionId) : formal?.derivationId,
-      cause: assessmentCause({ stage: errorStage, tag, reason: rec(f).mistakeReason }),
+      cause: assessmentCause({ stage: errorStage, tag, reason: rawFeedback.get(f.questionId)?.mistakeReason }),
     }];
   });
   return { wrong, sources, grades, ...(staleFormal ? { staleFormal } : {}), paper };
@@ -309,15 +312,25 @@ async function observe(
   return {
     ...base, confirmed: true, ...loss.cause, evidence: [{
       ...event(result.paper.assessmentRelease ? 'formal' : 'workbook', 'support'),
+      ...(loss.result ? { result: loss.result } : {}),
+      ...(loss.errorStage ? { errorStage: loss.errorStage } : {}),
+      ...(loss.helpLevel ? { helpLevel: loss.helpLevel } : {}),
       ...(loss.gradeId && { derivationId: loss.gradeId }),
     }],
   };
 }
 
+function storedCompetitionOutput(value: unknown): ModelCompetitionOutputV1 | undefined {
+  if (isModelCompetitionOutput(value)) return value;
+  const row = rec(value);
+  return row.kind === 'value' && isModelCompetitionOutput(row.value) ? row.value : undefined;
+}
+
 async function competition(
   tx: ReadTransaction, slot: Awaited<ReturnType<typeof readSlotDerivations>>[number], open: Open, use: Use,
 ): Promise<Competition | undefined> {
-  if (!isModelCompetitionOutput(slot.value) || slot.value.state !== 'observed') return;
+  const output = storedCompetitionOutput(slot.value);
+  if (!output || output.state !== 'observed') return;
   const manifest = parseManifest(slot.manifest);
   if (!await manifestValidFor(tx, manifest, use, true)) return;
   const sources: FactSnapshot[] = [];
@@ -327,9 +340,9 @@ async function competition(
     if (!source || source.ref.rev !== input.rev || source.accessEpoch !== input.accessEpoch) return;
     sources.push(source);
   }
-  if (!sources.length || !slot.value.evidence_refs.length ||
-      !slot.value.evidence_refs.every(r => sources.some(s => s.ref.id === r.id && s.ref.rev === r.rev))) return;
-  return { output: slot.value, id: slot.id, gatherTick: slot.gatherTick, sources };
+  if (!sources.length || !output.evidence_refs.length ||
+      !output.evidence_refs.every(r => sources.some(s => s.ref.id === r.id && s.ref.rev === r.rev))) return;
+  return { output, id: slot.id, gatherTick: slot.gatherTick, sources };
 }
 
 async function misconceptionEvidence(tx: ReadTransaction, recipient: Recipient, use: Use = purpose) {
@@ -454,7 +467,7 @@ export async function readMisconceptions(
       if (resolved) {
         if (resolved.pattern.conceptId !== item.conceptId) continue;
         item.patternId = resolved.row.id;
-        item.pattern = resolved.pattern.patternKey;
+        if (resolved.pattern.patternKey !== 'unclassified' || !item.pattern) item.pattern = resolved.pattern.patternKey;
         if (resolved.pattern.errorStage) item.stage = resolved.pattern.errorStage;
       } else {
         item.patternId = inferred;
@@ -538,9 +551,11 @@ export async function readMisconceptions(
     const slot = stateByPattern.get(patternId);
     let state = liveState, stateRef: OpenedMisconception['value']['stateRef'];
     if (slot && isMisconceptionStateValue(slot.value)) {
-      const allowed = new Set(stateEvidence.map(ref => JSON.stringify([ref.id, ref.rev, ref.accessEpoch, ref.itemId, ref.direction])));
-      const matches = [...slot.value.support, ...slot.value.contradict, ...slot.value.context].every(ref =>
-        allowed.has(JSON.stringify([ref.id, ref.rev, ref.accessEpoch, ref.itemId, ref.direction])));
+      const evidenceKey = (ref: StateEvidence) =>
+        JSON.stringify([ref.id, ref.rev, ref.accessEpoch, ref.itemId, ref.origin, ref.kind, ref.direction]);
+      const liveKeys = stateEvidence.map(evidenceKey).sort();
+      const slotKeys = [...slot.value.support, ...slot.value.contradict, ...slot.value.context].map(evidenceKey).sort();
+      const matches = liveKeys.length === slotKeys.length && liveKeys.every((key, index) => key === slotKeys[index]);
       if (matches && slot.value.patternId === patternId) {
         state = { ...slot.value, status: item.value.status, competition };
         stateRef = { id: slot.id, gatherTick: slot.gatherTick as Tick };
@@ -580,8 +595,10 @@ export async function readMisconceptionPitfallContext(
 ) {
   const use = options.purpose ?? purpose;
   const { items: opened } = await readMisconceptions(tx, recipient, undefined, { purpose: use });
-  const held = await listMemoryHolds(tx);
-  const reader = snapshotFactReaders(tx)(use, fact => !held.has(fact.ref.id));
+  const policy = typeof recipient === 'function' ? await misconceptionEvidence(tx, recipient, use) : await recipient.evidence();
+  const { held, maySend } = policy;
+  const reader = snapshotFactReaders(tx)(use, maySend);
+  const openedPatternIds = new Set(opened.map(item => item.value.patternId));
   const links: MisconceptionPitfallLink[] = [];
   const rows = await listLiveFactRows(tx, {
     types: [knowledgeEdgeType], purpose: use, order: 'changed_desc', limit: 512,
@@ -595,6 +612,7 @@ export async function readMisconceptionPitfallContext(
       .catch(() => undefined);
     if (!projected || projected.edge.to.kind !== 'misconception') continue;
     const patternId = projected.edge.to.sourceUse.id;
+    if (!openedPatternIds.has(patternId)) continue;
     if (options.patternIds?.length && !options.patternIds.includes(patternId)) continue;
     links.push({
       edgeId: projected.snapshot.ref.id, rev: projected.snapshot.ref.rev, patternId,
@@ -611,13 +629,16 @@ export async function readMisconceptionPitfallContext(
       const question = arr(rec(data.paper).questions).map(rec).find(q => q.id === ref.itemId);
       const feedback = arr(data.feedback).map(rec).find(f => f.questionId === ref.itemId);
       const answer = feedback?.answer ?? rec(data.answers)[ref.itemId];
+      const result = ref.result ?? feedback?.result;
+      const errorStage = ref.errorStage ?? feedback?.errorStage;
+      const helpLevel = ref.helpLevel ?? feedback?.helpLevel;
       return {
         ...base, attemptId: fact.ref.id, attemptRev: fact.ref.rev, questionId: ref.itemId,
         ...(question && typeof question.prompt === 'string' ? { prompt: question.prompt } : {}),
         ...(answer !== undefined ? { answer } : {}),
-        ...(typeof feedback?.result === 'string' ? { result: feedback.result } : {}),
-        ...(typeof feedback?.errorStage === 'string' ? { errorStage: feedback.errorStage } : {}),
-        ...(typeof feedback?.helpLevel === 'string' ? { helpLevel: feedback.helpLevel } : {}),
+        ...(typeof result === 'string' ? { result } : {}),
+        ...(typeof errorStage === 'string' ? { errorStage } : {}),
+        ...(typeof helpLevel === 'string' ? { helpLevel } : {}),
         ...(ref.derivationId ? { gradingDerivationId: ref.derivationId } : {}),
       };
     }
@@ -658,7 +679,7 @@ export async function readMisconceptionPitfallContext(
         sources, links: links.filter(link => link.patternId === item.value.patternId),
       };
     });
-  return { items: contextItems, links };
+  return { items: contextItems, links: links.filter(link => openedPatternIds.has(link.patternId)) };
 }
 
 // Storage indexes identify a group locally. A teaching packet must be reopenable using its authorized evidence alone.

@@ -308,9 +308,10 @@ export const projectSource = (
     }
     if (fact.type === 'learner.misconceptionPattern') {
       const data = optionalRecord(fact.value);
+      if (!data || data.withdrawn === true || (data.mergedIntoId !== null && data.mergedIntoId !== undefined)) return undefined;
       return {
         kind: 'misconception', title: '错因模式',
-        content: typeof data?.patternKey === 'string' && data.patternKey ? data.patternKey : 'unclassified',
+        content: typeof data.patternKey === 'string' && data.patternKey ? data.patternKey : 'unclassified',
       };
     }
     if (fact.type === intakeFactType || (recipient === 'workspace' && fact.type === organizerNoteType)) {

@@ -1,7 +1,8 @@
 import { queryOne, queryRows } from '../db/insert.ts';
 import type { ReadTransaction } from '../db/types.ts';
 import { isJson, slotTypePattern } from '../declarations/define.ts';
-import { derivationId, type FactId, type LearnerId, type Revision, type Tick } from '../declarations/ids.ts';
+import { derivationId, factId, type FactId, type LearnerId, type Revision, type Tick } from '../declarations/ids.ts';
+import { stableId } from '../declarations/random.ts';
 import { FactNotFoundError, matchesMarkedError } from '../declarations/read-errors.ts';
 import type {
   DerivationSnapshot, FactReadOptions, FactSnapshot, Json, JsonObject, Outcome, RangeSnapshot, ReadContext, SlotRef,
@@ -11,10 +12,61 @@ import { manifestFactInputs, revalidateManifest } from '../derivations/revalidat
 import type { ExternalSourceCheck, ExternalSourceGuard, ExternalSourceRecipient } from '../external-source-guard.ts';
 import { canonicalJsonString } from './canonical.ts';
 import { listTombstonedIds, readLearnerRow } from './fact-queries.ts';
+import { revisionsOnlyChangeGrants } from './fact-collection.ts';
 import { markLearnerLocked } from '../db/learner.ts';
 import { followingRevisionFloor } from './purpose-witness.ts';
 
 const factIdPattern = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+
+const grantHistorySymbol = Symbol.for('@mangekyo/kernel.fact-grant-history.v1');
+type GrantHistoryReader = { readonly [grantHistorySymbol]?: (id: FactId, before: Revision, after: Revision) => Promise<boolean> };
+export async function verifyGrantOnlyRevisions(read: unknown, id: FactId, before: Revision, after: Revision): Promise<boolean> {
+  if (before === after) return true;
+  if (before > after) return false;
+  const check = typeof read === 'object' && read !== null ? (read as GrantHistoryReader)[grantHistorySymbol] : undefined;
+  return typeof check === 'function' ? check(id, before, after) : false;
+}
+export function bindFactGrantHistory<T extends object>(read: T, tx: ReadTransaction): T {
+  return Object.assign(read, {
+    [grantHistorySymbol]: (id: FactId, before: Revision, after: Revision) =>
+      revisionsOnlyChangeGrants(tx, id, before, after),
+  });
+}
+const memoryHoldSymbol = Symbol.for('@mangekyo/kernel.fact-memory-hold.v1');
+type MemoryHoldReader = { readonly [memoryHoldSymbol]?: (target: FactId) => Promise<boolean> };
+/** Hold markers are control facts; they suppress reads regardless of the reader's purpose. */
+export async function isFactMemoryHeld(read: unknown, target: FactId): Promise<boolean> {
+  if (typeof read === 'object' && read !== null) {
+    const check = (read as MemoryHoldReader)[memoryHoldSymbol];
+    if (typeof check === 'function') return check(target);
+    const fact = (read as Partial<ReadContext>).fact;
+    if (typeof fact === 'function') {
+      try {
+        const snapshot = await fact.call(read, factId(stableId('memory-hold', target)), { mode: 'following' });
+        const value = snapshot.value;
+        return typeof value === 'object' && value !== null &&
+          (value as Record<string, unknown>).held === true;
+      } catch { return false; }
+    }
+  }
+  return false;
+}
+export function bindFactMemoryHolds<T extends object>(read: T, tx: ReadTransaction): T {
+  return Object.assign(read, {
+    [memoryHoldSymbol]: async (target: FactId) => {
+      const id = factId(stableId('memory-hold', target));
+      const row = await queryOne<{ data: unknown }>(
+        tx,
+        `SELECT r.data FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+         WHERE f.learner_id=$1 AND f.id=$2 AND f.type='companion.memoryHold' AND f.retracted_rev IS NULL
+           AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)`,
+        [tx.learner, id],
+      );
+      const data = row?.data;
+      return typeof data === 'object' && data !== null && (data as Record<string, unknown>).held === true;
+    },
+  });
+}
 const tickPattern = /^(?:0|[1-9][0-9]*)$/;
 const deniedFact = Symbol.for('@mangekyo/kernel.read-error.fact-denied.v1');
 const slotReadErrorMarker = Symbol.for('@mangekyo/kernel.read-error.slot-read.v1');
@@ -259,7 +311,7 @@ export function createCommandReadContext(tx: ReadTransaction, purpose: string, o
   const actor = { purpose: checkedPurpose, maySend: () => true };
   const factReaderOptions = onRead
     ? { onRead: (snapshot: FactSnapshot, mode: FactReadOptions['mode']) => onRead({ kind: 'fact', snapshot, mode }) } : undefined;
-  return {
+  return bindFactMemoryHolds(bindFactGrantHistory({
     fact: <Value = Json>(id: FactId, readOptions: FactReadOptions) =>
       guardAccess(tx, { ...readOptions, id }, actor, factReaderOptions) as Promise<FactSnapshot<Value>>,
     slot: async <Value = Json>(ref: SlotRef, readOptions: { readonly mode: SlotReadMode }) => {
@@ -272,7 +324,7 @@ export function createCommandReadContext(tx: ReadTransaction, purpose: string, o
       onRead?.({ kind: 'range', slotType, scope, snapshot: snapshot as RangeSnapshot });
       return snapshot;
     },
-  };
+  }, tx), tx);
 }
 type FactWitness = {
   readonly id: FactId; readonly rev: number; readonly mode: FactReadOptions['mode'];
@@ -320,7 +372,7 @@ function authorizedFactReader(
   tx: ReadTransaction, purpose: string, maySend: ExternalSourceRecipient, load: typeof readFact, options?: AuthorizedFactReaderOptions,
 ) {
   const actor = { purpose: requirePurpose(purpose), maySend };
-  return {
+  return bindFactMemoryHolds(bindFactGrantHistory({
     fact: (id: FactId, readOptions: FactReadOptions) => guardFactAccess(tx, { ...readOptions, id }, actor, load, options),
     async reopen(witness: FactWitness) {
       if (witness.rev === undefined || witness.accessEpoch === undefined) {
@@ -328,7 +380,7 @@ function authorizedFactReader(
       }
       return guardFactAccess(tx, witness, actor, load, options);
     },
-  };
+  }, tx), tx);
 }
 export const createAuthorizedFactReader = (
   tx: ReadTransaction, purpose: string, maySend: ExternalSourceRecipient, options?: AuthorizedFactReaderOptions,

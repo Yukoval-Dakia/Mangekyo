@@ -1,5 +1,7 @@
 import {
-  canonicalJsonString, factId, stableId, type FactId, type FactSnapshot, type ReadContext, type Revision,
+  canonicalJsonString, factId, isFactMemoryHeld, stableId, verifyGrantOnlyRevisions, type FactId,
+  type FactSnapshot, type ReadContext,
+  type Revision,
 } from '@mangekyo/kernel';
 import { ulidPattern } from '@mangekyo/module-content/views/parse';
 import { arr, canonicalErrorStage, ERROR_STAGE_META, rec, str, type ErrorStage } from './mastery.ts';
@@ -67,9 +69,46 @@ export function parseMisconceptionPattern(input: unknown): MisconceptionPattern 
   };
 }
 
-const sameJson = (left: unknown, right: unknown) => canonicalJsonString(left) === canonicalJsonString(right);
-const samePurposes = (left: readonly string[], right: readonly string[]) =>
+export const samePurposeSet = (left: readonly string[], right: readonly string[]) =>
   left.length === right.length && left.every(value => right.includes(value));
+
+async function readOptional(read: Pick<ReadContext, 'fact'>, id: FactId, options: Parameters<ReadContext['fact']>[1]) {
+  try { return await read.fact(id, options); } catch { return undefined; }
+}
+
+export async function isMisconceptionFactHeld(read: Pick<ReadContext, 'fact'>, target: FactId): Promise<boolean> {
+  return isFactMemoryHeld(read, target);
+}
+
+/** Recompute pattern purposes from every currently effective source witness and the concept. */
+export async function effectiveMisconceptionPatternPurposes(
+  read: Pick<ReadContext, 'fact'>, conceptId: FactId, entries: readonly MisconceptionPatternSource[],
+): Promise<string[]> {
+  if (await isMisconceptionFactHeld(read, conceptId)) return ['storage'];
+  const concept = await readOptional(read, conceptId, { mode: 'following' });
+  if (!concept || concept.type !== 'content.asset' || rec(concept.value).kind !== 'concept' ||
+      rec(concept.value).merged_into !== undefined || rec(concept.value).mergedInto !== undefined) return ['storage'];
+  const valid: FactSnapshot[] = [];
+  for (const entry of entries) {
+    if (await isMisconceptionFactHeld(read, entry.id)) continue;
+    const snapshot = await openPatternSource(read, entry);
+    if (!snapshot || snapshot.type !== entry.origin) continue;
+    if (snapshot.type === 'activity.studyTurn' && (rec(snapshot.value).turnOnly === true ||
+        snapshot.purpose.some(use => use === 'turn-only' || use.startsWith('turn-only:')))) continue;
+    valid.push(snapshot);
+  }
+  if (!valid.length) return ['storage'];
+  const purposes = ['storage'];
+  for (const use of ['teaching', 'background-research']) {
+    if (!await readOptional(read, conceptId, { mode: 'following', requirePurpose: use })) continue;
+    let all = true;
+    for (const source of valid) {
+      if (!await readOptional(read, source.ref.id, { mode: 'following', requirePurpose: use })) { all = false; break; }
+    }
+    if (all) purposes.push(use);
+  }
+  return purposes;
+}
 
 function feedbackStage(attempt: Record<string, unknown>, conceptId: string, itemId?: string) {
   const questions = arr(rec(attempt.paper).questions).map(rec);
@@ -126,25 +165,18 @@ export async function resolveMisconceptionPattern(
   return;
 }
 
-/** Validate a following witness against a pattern source; workbook attempts admit pure grant continuations. */
+/** Validate a following witness against a pattern source; workbook attempts admit pure grant continuations only. */
 export async function openPatternSource(
   read: Pick<ReadContext, 'fact'>, entry: MisconceptionPatternSource,
 ): Promise<FactSnapshot | undefined> {
   let current: FactSnapshot;
   try { current = await read.fact(factId(entry.id), { mode: 'following' }); } catch { return undefined; }
   if (current.type !== entry.origin) return undefined;
-  if (current.ref.rev === entry.rev && current.accessEpoch === entry.accessEpoch) return current;
+  if (current.ref.rev === entry.rev) return current.accessEpoch === entry.accessEpoch ? current : undefined;
   if (entry.origin !== 'activity.workbookAttempt' || current.ref.rev < entry.rev ||
       BigInt(current.accessEpoch) - BigInt(entry.accessEpoch) !== BigInt(current.ref.rev - entry.rev)) return undefined;
-  let prior: FactSnapshot;
-  try { prior = await read.fact(factId(entry.id), { mode: 'pinned', rev: entry.rev as Revision }); } catch { return undefined; }
-  if (prior.type !== entry.origin) return undefined;
-  for (let rev: number = entry.rev; rev < current.ref.rev; rev += 1) {
-    const next = rev + 1 === current.ref.rev ? current : await read.fact(factId(entry.id), { mode: 'pinned', rev: (rev + 1) as Revision });
-    if (next.type !== current.type || !sameJson(prior.value, next.value) || samePurposes(prior.purpose, next.purpose)) return undefined;
-    prior = next;
-  }
-  return current;
+  const history = await verifyGrantOnlyRevisions(read, factId(entry.id), entry.rev as Revision, current.ref.rev);
+  return history ? current : undefined;
 }
 
 /** Add pattern witnesses while keeping the first identity revision stable and deduplicated. */

@@ -42,14 +42,23 @@ export function createLearnerHost(db: Db, learner: LearnerId, options: {
               turnUses = await extra?.verifyTurnUses?.(tx, source);
               if (!turnUses?.length) continue;
             } else if (factType !== 'activity.workbookCorrection' && !contributions(source).length) continue;
-            const handle = createCommandHandler(boundDb(tx), {
-              modules: [await options.learnerModule()], hooks: createPropagationHooks([]),
-            });
-            await handle({
+            const modules = [await options.learnerModule()];
+            const handle = createCommandHandler(boundDb(tx), { modules, hooks: createPropagationHooks([]) });
+            const receipt = await handle({
               learner, actor: 'companion', purpose: 'storage', type: appendMisconception,
               id: commandId(stableId(appendMisconception, ref.id, String(ref.rev), source.accessEpoch)),
               input: { id: ref.id, rev: ref.rev, accessEpoch: source.accessEpoch, ...(turnUses && { turnUses }) },
             });
+            const read = createCommandReadContext(tx, 'storage');
+            for (const written of receipt.wrote) {
+              const fact = await readAvailable(() => read.fact(written.id, { mode: 'following' }));
+              if (!fact || fact.type !== 'learner.misconceptionPattern') continue;
+              await handle({
+                learner, actor: 'companion', purpose: 'storage', type: 'learner.alignMisconceptionPatternPurpose',
+                id: commandId(stableId('learner.alignMisconceptionPatternPurpose', written.id, String(written.rev), source.accessEpoch)),
+                input: { id: written.id },
+              });
+            }
           }
           await syncMisconceptionStates(tx, tick, changes);
         },

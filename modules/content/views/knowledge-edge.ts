@@ -1,5 +1,7 @@
 import {
-  factId, isFactUnavailable, revisionsOnlyChangeGrants, type FactId, type FactSnapshot, type ReadTransaction, type Revision, type Tick,
+  factId, isFactMemoryHeld, isFactUnavailable, revisionsOnlyChangeGrants, verifyGrantOnlyRevisions, type FactId,
+  type FactSnapshot,
+  type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import {
   AssetBasisError, assetType, checkQuestionTeachingSources, checkSharedMaterialProvenance, checkTextbookBasis,
@@ -218,12 +220,86 @@ function misconceptionPatternShape(value: unknown): MisconceptionPatternShape {
   return { conceptId, patternKey, sourceRefs, mergedIntoId, withdrawn: data.withdrawn };
 }
 
+const patternFactHeld = (ctx: AssetReadContext, id: FactId) => isFactMemoryHeld(ctx.read, id);
+
+async function verifyPatternParentAttempt(
+  ctx: AssetReadContext, attemptId: string, conceptId: FactId, itemId: string | undefined,
+): Promise<void> {
+  let attempt: FactSnapshot;
+  try { attempt = await ctx.read.fact(factId(attemptId), { mode: 'following' }); }
+  catch { throw new KnowledgeEdgeBasisError('错因模式父作答已失效或未授权。'); }
+  if (attempt.type !== 'activity.workbookAttempt' || attempt.ref.learner !== ctx.learner) {
+    throw new KnowledgeEdgeBasisError('错因模式父作答类型不符。');
+  }
+  const questions = list(record(record(attempt.value).paper).questions).map(record);
+  const question = questions.find(row => typeof row.id === 'string' && (!itemId || row.id === itemId));
+  if (!question || !list(question.conceptIds).includes(conceptId)) {
+    throw new KnowledgeEdgeBasisError('错因模式来源与概念或题位不符。');
+  }
+}
+
+async function verifyPatternSourceEvidence(
+  ctx: AssetReadContext, pattern: MisconceptionPatternShape, origin: string, itemId: string,
+  source: FactSnapshot, use: KnowledgeSourceUse,
+): Promise<void> {
+  if (record(source.value).turnOnly === true ||
+      source.purpose.some(useName => useName === 'turn-only' || useName.startsWith('turn-only:'))) {
+    throw new KnowledgeEdgeBasisError('错因模式来源不能是仅本轮内容。');
+  }
+  if (source.ref.rev !== use.rev) {
+    const grantOnly = origin === 'activity.workbookAttempt' && source.ref.rev > use.rev &&
+      BigInt(source.accessEpoch) - BigInt(use.accessEpoch) === BigInt(source.ref.rev - use.rev) &&
+      await verifyGrantOnlyRevisions(ctx.read, source.ref.id, use.rev, source.ref.rev);
+    if (!grantOnly) throw new KnowledgeEdgeBasisError('错因模式来源授权历史异常。');
+  }
+  const data = record(source.value);
+  if (origin === 'activity.workbookAttempt') {
+    const questions = list(record(data.paper).questions).map(record);
+    const question = questions.find(row => row.id === itemId);
+    const feedback = list(data.feedback).map(record).find(row => row.questionId === itemId);
+    const result = feedback?.result;
+    if (!question || !list(question.conceptIds).includes(pattern.conceptId) || !feedback ||
+        (result !== 'incorrect' && result !== 'partial')) {
+      throw new KnowledgeEdgeBasisError('错因模式来源题位或概念已失效。');
+    }
+  } else if (origin === 'activity.interactiveCheck') {
+    if (!list(data.conceptIds).includes(pattern.conceptId) || data.evidenceTier === 'self_report' ||
+        !['incorrect', 'correct'].includes(String(data.outcome))) {
+      throw new KnowledgeEdgeBasisError('错因模式即时检查来源无效。');
+    }
+  } else if (origin === 'activity.workbookCorrection') {
+    const attemptId = String(record(data.attempt).id ?? '');
+    if (data.itemId !== itemId || !attemptId) throw new KnowledgeEdgeBasisError('错因模式订正来源无效。');
+    await verifyPatternParentAttempt(ctx, attemptId, pattern.conceptId, itemId);
+  } else if (origin === 'learner.cognitiveRebuttal') {
+    if (data.conceptId !== pattern.conceptId) throw new KnowledgeEdgeBasisError('错因模式反驳来源概念不符。');
+    if (typeof data.targetSubmissionId === 'string' && data.targetSubmissionId) {
+      try { await ctx.read.fact(factId(data.targetSubmissionId), { mode: 'following' }); }
+      catch { throw new KnowledgeEdgeBasisError('错因模式反驳来源已失效。'); }
+    }
+  } else if (origin === 'companion.memoryAssertion') {
+    const belief = record(data.belief);
+    if (data.kind !== 'observation' || record(data.scope).object !== pattern.conceptId ||
+        belief.forgotten === true || typeof belief.turn !== 'string' || !belief.turn) {
+      throw new KnowledgeEdgeBasisError('错因模式断言来源无效。');
+    }
+  } else if (origin === 'activity.studyTurn') {
+    const object = record(data.currentObject);
+    if (data.turnOnly === true || object.kind !== 'attempt' || object.itemId !== itemId ||
+        typeof object.basisDigest !== 'string' || !object.basisDigest || typeof object.id !== 'string') {
+      throw new KnowledgeEdgeBasisError('错因模式对话来源无效。');
+    }
+    await verifyPatternParentAttempt(ctx, object.id, pattern.conceptId, itemId);
+  }
+}
+
 async function verifyMisconceptionEndpoint(
   ctx: AssetReadContext, endpoint: KnowledgeEndpoint, fact: FactSnapshot, depth = 0, seen = new Set<string>(),
 ): Promise<void> {
   if (endpoint.blockId !== undefined) throw new KnowledgeEdgeBasisError('错因模式端点不能带教材块锚点。');
   if (depth > 16 || seen.has(fact.ref.id)) throw new KnowledgeEdgeBasisError('错因模式合并形成环路或链过长。');
   seen.add(fact.ref.id);
+  if (await patternFactHeld(ctx, fact.ref.id)) throw new KnowledgeEdgeBasisError('错因模式端点已暂缓。');
   const pinned = misconceptionPatternShape(fact.value);
   if (pinned.withdrawn) throw new KnowledgeEdgeBasisError('错因模式已撤回。');
   let current: FactSnapshot;
@@ -235,9 +311,12 @@ async function verifyMisconceptionEndpoint(
   const data = misconceptionPatternShape(current.value);
   if (data.withdrawn) throw new KnowledgeEdgeBasisError('错因模式已撤回。');
   if (data.conceptId !== pinned.conceptId) throw new KnowledgeEdgeBasisError('错因模式概念不可变更。');
+  if (await patternFactHeld(ctx, data.conceptId)) throw new KnowledgeEdgeBasisError('错因模式概念已暂缓。');
   try {
     const concept = await ctx.read.fact(data.conceptId, { mode: 'following' });
-    if (concept.ref.learner !== ctx.learner || knowledgeEndpointKind(concept) !== 'concept') throw new Error('concept');
+    const value = record(concept.value);
+    if (concept.ref.learner !== ctx.learner || knowledgeEndpointKind(concept) !== 'concept' ||
+        value.kind !== 'concept' || value.merged_into !== undefined || value.mergedInto !== undefined) throw new Error('concept');
   } catch { throw new KnowledgeEdgeBasisError('错因模式概念端点已失效或未授权。'); }
   for (const source of data.sourceRefs) {
     const origin = String(source.origin ?? '');
@@ -246,6 +325,7 @@ async function verifyMisconceptionEndpoint(
       throw new KnowledgeEdgeBasisError('错因模式来源见证无效。');
     }
     const use = sourceUse({ id: source.id, rev: source.rev, accessEpoch: source.accessEpoch });
+    if (await patternFactHeld(ctx, use.id)) throw new KnowledgeEdgeBasisError('错因模式来源已暂缓。');
     let opened: FactSnapshot;
     try { opened = await ctx.read.fact(use.id, { mode: 'following' }); }
     catch { throw new KnowledgeEdgeBasisError('错因模式来源已失效或未授权。'); }
@@ -258,8 +338,10 @@ async function verifyMisconceptionEndpoint(
         BigInt(opened.accessEpoch) - BigInt(use.accessEpoch) !== BigInt(opened.ref.rev - use.rev)) {
       throw new KnowledgeEdgeBasisError('错因模式来源已失效或未授权。');
     }
+    await verifyPatternSourceEvidence(ctx, data, origin, itemId, opened, use);
   }
   if (data.mergedIntoId !== null) {
+    if (await patternFactHeld(ctx, data.mergedIntoId)) throw new KnowledgeEdgeBasisError('错因模式重定向目标已暂缓。');
     let target: FactSnapshot;
     try { target = await ctx.read.fact(data.mergedIntoId, { mode: 'following' }); }
     catch { throw new KnowledgeEdgeBasisError('错因模式重定向目标不可用。'); }
@@ -497,6 +579,7 @@ async function projectKnowledgeEndpoint(ctx: AssetReadContext, endpoint: Knowled
     const seen = new Set<string>();
     for (let depth = 0; depth < 16; depth += 1) {
       if (seen.has(current.ref.id)) throw new KnowledgeEdgeBasisError('错因模式合并形成环路。');
+      if (await patternFactHeld(ctx, current.ref.id)) throw new KnowledgeEdgeBasisError('错因模式端点已暂缓。');
       seen.add(current.ref.id);
       if (current.ref.learner !== ctx.learner || knowledgeEndpointKind(current) !== 'misconception') {
         throw new KnowledgeEdgeBasisError('错因模式重定向目标类型不符。');

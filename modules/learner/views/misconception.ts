@@ -76,6 +76,7 @@ export type MisconceptionStatus = 'suspected' | 'active' | 'suppressed_low_load'
 export type Evidence = Contribution['source'] & {
   itemId: string; kind: 'workbook' | 'formal' | 'interactive' | 'dialogue' | 'correction' | 'rebuttal' | 'legacy' | 'competition';
   direction: 'support' | 'contradict' | 'context'; derivationId?: string; origin?: string;
+  result?: string; errorStage?: string; helpLevel?: string;
 };
 export type Observation = {
   fact: FactSnapshot; sources: FactSnapshot[]; conceptId: FactId; evidence: Evidence[];

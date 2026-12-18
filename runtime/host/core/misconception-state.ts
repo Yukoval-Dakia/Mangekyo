@@ -1,17 +1,25 @@
 import {
-  canonicalJsonString, createCommandReadContext, derivationId, factId, invalidateDerivationTree, listLiveFactRows,
-  MissingSlotInputs, parseManifest, readLearnerClock, readSlotDerivations, revalidateManifest, stableId, storeSettledValue,
-  type CommandHooks, type DbTransaction, type DerivationSnapshot, type FactReadOptions, type ManifestInput,
-  type ReadContext, type SlotRef, type Tick,
+  bindFactGrantHistory, bindFactMemoryHolds, canonicalJsonString, createCommandReadContext, derivationId, factId,
+  invalidateDerivationTree, listLiveFactRows,
+  manifestFactInputs, MissingSlotInputs, parseManifest, readLearnerClock, readSlotDerivations, revalidateManifest,
+  stableId, storeSettledValue, type CommandHooks, type DbTransaction, type DerivationSnapshot, type FactReadOptions,
+  type ManifestInput, type ReadContext, type SlotRef, type Tick,
 } from '@mangekyo/kernel/host-api';
-import { misconceptionEvidenceTypes, misconceptionPatternType, parseMisconceptionPattern } from '@mangekyo/module-learner/views/misconception-pattern';
+import {
+  misconceptionPatternType, parseMisconceptionPattern, type MisconceptionPattern,
+} from '@mangekyo/module-learner/views/misconception-pattern';
 import {
   collectMisconceptionState, misconceptionStateDeriver, misconceptionStateType,
 } from '@mangekyo/module-learner/views/misconception-state';
+import { isModelCompetitionOutput } from '@mangekyo/module-learner/views/model-competition';
+import { rec } from '@mangekyo/module-learner/views/mastery';
 import { listMemoryHolds } from './memory-holds.ts';
 
 const relevantTypes = new Set<string>([
-  misconceptionPatternType, 'learner.misconception', 'companion.memoryHold', ...misconceptionEvidenceTypes,
+  misconceptionPatternType, 'learner.misconception', 'companion.memoryHold', 'content.asset',
+  'learner.workbookAppealGrade', 'activity.workbookFormalAssessment', 'activity.workbookRubricAssessment',
+  'activity.workbookAttempt', 'activity.interactiveCheck', 'activity.workbookCorrection',
+  'learner.cognitiveRebuttal', 'companion.memoryAssertion', 'activity.studyTurn',
 ]);
 
 export async function syncMisconceptionStates(
@@ -24,28 +32,64 @@ export async function syncMisconceptionStates(
   const writeTick = ((await readLearnerClock(tx)) ?? tick) as Tick;
   const held = await listMemoryHolds(tx);
   const base = createCommandReadContext(tx, 'storage');
-  const invalidate = async (key: string, reason: string) => {
+  const invalidate = async (keys: readonly string[], reason: string) => {
+    if (!keys.length) return;
     const rows = await readSlotDerivations(tx, {
-      slotTypes: [misconceptionStateType], slotKey: key, derivers: [misconceptionStateDeriver],
-      lifecycles: ['effective', 'superseded'], onlyLive: true, limit: 16,
+      slotTypes: [misconceptionStateType], slotKeys: keys, derivers: [misconceptionStateDeriver],
+      lifecycles: ['effective', 'superseded'], onlyLive: true, limit: Math.min(512, keys.length * 16),
     });
-    if (rows.length) await invalidateDerivationTree(tx, writeTick, rows.map(row => derivationId(row.id)), reason);
-  };
-  for (const pattern of patterns) {
-    let parsed;
-    try { parsed = parseMisconceptionPattern(pattern.data); } catch { await invalidate(pattern.id, 'misconception-pattern-invalid'); continue; }
-    if (options.conceptIds?.length && !options.conceptIds.includes(parsed.conceptId)) continue;
-    if (held.has(pattern.id) || parsed.withdrawn || parsed.mergedIntoId !== null) {
-      await invalidate(pattern.id, 'misconception-pattern-unavailable');
-      continue;
+    if (rows.length) {
+      await invalidateDerivationTree(tx, writeTick, [...new Set(rows.map(row => derivationId(row.id)))], reason);
     }
+  };
+  const parsed = new Map<string, { pattern: MisconceptionPattern; invalid: boolean }>();
+  for (const row of patterns) {
+    try { parsed.set(row.id, { pattern: parseMisconceptionPattern(row.data), invalid: held.has(row.id) }); }
+    catch { parsed.set(row.id, { pattern: {} as MisconceptionPattern, invalid: true }); }
+  }
+  const resolveTarget = (id: string) => {
+    const seen = new Set<string>();
+    let current = id;
+    for (let depth = 0; depth < 16; depth += 1) {
+      if (seen.has(current) || held.has(current)) return undefined;
+      seen.add(current);
+      const found = parsed.get(current);
+      if (!found || found.invalid || found.pattern.withdrawn) return undefined;
+      if (found.pattern.mergedIntoId === null) return { id: current, pattern: found.pattern };
+      current = found.pattern.mergedIntoId;
+    }
+    return undefined;
+  };
+  const groups = new Map<string, Set<string>>();
+  const invalidKeys: string[] = [];
+  for (const row of patterns) {
+    const found = parsed.get(row.id);
+    if (!found || found.invalid || found.pattern.withdrawn) { invalidKeys.push(row.id); continue; }
+    if (found.pattern.mergedIntoId === null) groups.set(row.id, new Set([row.id]));
+  }
+  for (const row of patterns) {
+    const found = parsed.get(row.id);
+    if (!found || found.invalid || found.pattern.withdrawn || found.pattern.mergedIntoId === null) continue;
+    const target = resolveTarget(row.id);
+    if (!target) { invalidKeys.push(row.id); continue; }
+    const group = groups.get(target.id);
+    const targetPattern = parsed.get(target.id)?.pattern;
+    if (!group || !targetPattern || targetPattern.conceptId !== found.pattern.conceptId) { invalidKeys.push(row.id); continue; }
+    group.add(row.id);
+    invalidKeys.push(row.id);
+  }
+  if (invalidKeys.length) await invalidate([...new Set(invalidKeys)], 'misconception-pattern-unavailable');
+  for (const [targetId, group] of groups) {
+    const targetPattern = parsed.get(targetId)?.pattern;
+    if (!targetPattern) continue;
+    if (options.conceptIds?.length && !options.conceptIds.includes(targetPattern.conceptId)) continue;
     const inputs: ManifestInput[] = [];
     const keys = new Set<string>();
     const record = (input: ManifestInput) => {
       const key = canonicalJsonString(input);
       if (!keys.has(key)) { keys.add(key); inputs.push(input); }
     };
-    const read: Pick<ReadContext, 'fact' | 'slot'> = {
+    const read: Pick<ReadContext, 'fact' | 'slot'> = bindFactMemoryHolds(bindFactGrantHistory({
       async fact<Value = never>(id: Parameters<ReadContext['fact']>[0], readOptions: FactReadOptions) {
         if (held.has(id)) throw new Error('Fact is held');
         const snapshot = await base.fact<Value>(id, readOptions);
@@ -54,40 +98,48 @@ export async function syncMisconceptionStates(
       },
       async slot<Value = never>(ref: SlotRef, readOptions: Parameters<ReadContext['slot']>[1]): Promise<DerivationSnapshot<Value>> {
         if (held.has(ref.key)) throw new MissingSlotInputs([{ ref, changedTick: writeTick }]);
-        let snapshot: DerivationSnapshot<Value>;
-        try { snapshot = await base.slot<Value>(ref, readOptions); }
-        catch (error) {
-          if (!(error instanceof Error) || !error.message.includes('outcome does not match Outcome contract')) {
-            throw new MissingSlotInputs([{ ref, changedTick: writeTick }]);
-          }
+        if (ref.type !== 'learner.modelCompetition') throw new MissingSlotInputs([{ ref, changedTick: writeTick }]);
+        try {
           const rows = await readSlotDerivations(tx, {
             slotTypes: [ref.type], slotKeys: [ref.key], lifecycles: ['effective'], currentOnly: true, onlyLive: true, limit: 1,
           });
           const row = rows[0];
-          if (!row || row.value === null || row.value === undefined) throw new MissingSlotInputs([{ ref, changedTick: writeTick }]);
-          const verdict = await revalidateManifest(tx, parseManifest(row.manifest));
-          if (verdict.kind !== 'valid') throw new MissingSlotInputs([{ ref, changedTick: writeTick }]);
-          snapshot = {
+          if (!row || row.value === null || row.value === undefined) throw new Error('missing');
+          const manifest = parseManifest(row.manifest);
+          const verdict = await revalidateManifest(tx, manifest);
+          if (verdict.kind !== 'valid' || verdict.freshness !== 'current') throw new Error('stale');
+          const factInputs = await manifestFactInputs(tx, manifest.inputs);
+          if (factInputs.some(input => held.has(input.id))) throw new Error('held');
+          const raw = rec(row.value);
+          const value = raw.kind === 'value' && raw.value !== undefined ? raw.value : row.value;
+          if (!isModelCompetitionOutput(value)) throw new Error('invalid outcome');
+          record({ kind: 'slot', slotType: ref.type, slotKey: ref.key, derivationId: derivationId(row.id), mode: readOptions.mode });
+          return {
             id: derivationId(row.id), slot: { learner: tx.learner, type: ref.type, key: ref.key },
-            outcome: { kind: 'value', value: row.value as Value },
+            outcome: { kind: 'value', value: value as Value },
           };
+        } catch {
+          throw new MissingSlotInputs([{ ref, changedTick: writeTick }]);
         }
-        record({ kind: 'slot', slotType: ref.type, slotKey: ref.key, derivationId: snapshot.id, mode: readOptions.mode });
-        return snapshot;
       },
-    };
-    const collected = await collectMisconceptionState(read, tx.learner, factId(pattern.id), writeTick).catch(() => undefined);
+    }, tx), tx);
+    const sourceIds = [...group].sort((left, right) => left === targetId ? -1 : right === targetId ? 1 : left.localeCompare(right));
+    const collected = await collectMisconceptionState(read, tx.learner, factId(targetId), writeTick, sourceIds.map(factId))
+      .catch(() => undefined);
     if (!collected?.ok) {
-      await invalidate(pattern.id, collected?.reason ?? 'misconception-state-unavailable');
+      await invalidate([...group], collected?.reason ?? 'misconception-state-unavailable');
       continue;
     }
     const manifest = parseManifest({
       version: 1, learner: tx.learner, purpose: 'storage', gatherTick: writeTick, inputs,
     });
     const valid = await revalidateManifest(tx, manifest);
-    if (valid.kind !== 'valid') { await invalidate(pattern.id, 'misconception-state-input-invalid'); continue; }
+    if (valid.kind !== 'valid' || valid.freshness !== 'current') {
+      await invalidate([...group], 'misconception-state-input-invalid');
+      continue;
+    }
     const current = await readSlotDerivations(tx, {
-      slotTypes: [misconceptionStateType], slotKey: pattern.id, derivers: [misconceptionStateDeriver],
+      slotTypes: [misconceptionStateType], slotKey: targetId, derivers: [misconceptionStateDeriver],
       lifecycles: ['effective'], currentOnly: true, onlyLive: true, limit: 1,
     });
     const prev = current[0];
@@ -97,7 +149,8 @@ export async function syncMisconceptionStates(
         canonicalJsonString(prev.manifest) === canonicalJsonString(manifest)) continue;
     await storeSettledValue(tx, writeTick, {
       kind: 'publish', previous: prev ? derivationId(prev.id) : null, slotType: misconceptionStateType,
-      key: pattern.id, id: derivationId(stableId('misconception-state', pattern.id, writeTick, canonicalJsonString(manifest))),
+      key: targetId,
+      id: derivationId(stableId('misconception-state', targetId, writeTick, canonicalJsonString(manifest))),
       deriver: misconceptionStateDeriver,
       scope: { patternId: collected.patternId, conceptId: collected.value.conceptId, patternKey: collected.value.patternKey },
       value: storedValue, manifest,

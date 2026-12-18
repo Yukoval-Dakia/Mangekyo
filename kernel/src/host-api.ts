@@ -33,6 +33,7 @@ export {
   type AssembledLearnerContext, type AssembleLearnerContextInput, type BusWitness, cancelPendingWork, type CanonicalEvidenceSliceV1,
   canonicalizeJson, type CanonicalJsonOptions, canonicalJsonString, classifyKernelError, type CommandHooks, commandId, type CommandId,
   type CommandReceipt, type CommandRequest, type ConclusionTier, type ContextBlockId, type ContextSurface, createAuthorizedFactReader,
+  bindFactGrantHistory, bindFactMemoryHolds, isFactMemoryHeld,
   createBusScope, createCommandHandler, createCommandReadContext, createExternalSourceReadFence, createExternalSourceReadPlan, createHmac,
   createPropagationHooks, createToolError, type CriterionObservationV2, type DbQuery, type DbTransaction, type DeclarationSurface,
   defineModule, deleteTurnStreamByTurns, deleteWorkOutboxForWork, derivationId, type DerivationId, type DerivationSnapshot,

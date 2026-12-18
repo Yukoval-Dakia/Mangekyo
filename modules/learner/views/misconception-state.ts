@@ -1,13 +1,15 @@
 import {
-  MissingSlotInputs, type FactId, type FactSnapshot, type LearnerId, type ModelCompetitionOutputV1, type ReadContext, type Tick,
+  factId, type FactId, type FactSnapshot, type LearnerId, type ModelCompetitionOutputV1, type ReadContext, type Tick,
 } from '@mangekyo/kernel';
 import { arr, canonicalErrorStage, rec, str, type ErrorStage } from './mastery.ts';
 import type { MisconceptionStatus } from './misconception.ts';
 import {
-  misconceptionPatternType, openPatternSource, parseMisconceptionPattern, resolveMisconceptionPattern,
-  type MisconceptionPattern, type MisconceptionPatternSource,
+  isMisconceptionFactHeld, misconceptionPatternType, openPatternSource, parseMisconceptionPattern,
+  resolveMisconceptionPattern, type MisconceptionPattern, type MisconceptionPatternSource,
 } from './misconception-pattern.ts';
 import { isModelCompetitionOutput, modelCompetitionType } from './model-competition.ts';
+import { workbookAppealGradeId, workbookAppealGradeType } from './workbook-appeal-grade.ts';
+import { workbookAppealGrade } from '../facts/workbook/appeal.ts';
 import { competitionSignature } from './model-competition-engine.ts';
 
 export const misconceptionStateType = 'learner.misconceptionState';
@@ -43,39 +45,95 @@ function lossResult(value: unknown) {
   return result === 'incorrect' || result === 'partial';
 }
 
+function turnOnlySnapshot(snapshot: FactSnapshot) {
+  return rec(snapshot.value).turnOnly === true ||
+    snapshot.purpose.some(use => use === 'turn-only' || use.startsWith('turn-only:'));
+}
+
+async function openAttempt(read: Pick<ReadContext, 'fact'>, id: string): Promise<FactSnapshot | undefined> {
+  try {
+    const snapshot = await read.fact(factId(id), { mode: 'following' });
+    return snapshot.type === 'activity.workbookAttempt' ? snapshot : undefined;
+  } catch { return undefined; }
+}
+
+async function appealVerdict(
+  read: Pick<ReadContext, 'fact'>, snapshot: FactSnapshot, paperId: string, itemId: string,
+): Promise<string | undefined> {
+  const id = workbookAppealGradeId({ paperId: factId(paperId), attemptId: snapshot.ref.id, itemId }, snapshot.ref.rev);
+  const gradeFact = await (async () => { try { return await read.fact(id, { mode: 'following' }); } catch { return undefined; } })();
+  if (!gradeFact || gradeFact.type !== workbookAppealGradeType) return;
+  let grade: ReturnType<typeof workbookAppealGrade>;
+  try { grade = workbookAppealGrade(gradeFact.value); } catch { return; }
+  if (grade.paperId !== factId(paperId) || grade.attemptId !== snapshot.ref.id || grade.attemptRev !== snapshot.ref.rev ||
+      grade.itemId !== itemId) return;
+  for (const witness of grade.basis.inputs) {
+    if (witness.kind !== 'fact') return;
+    const source = await (async () => {
+      try {
+        return await read.fact(witness.id, witness.mode === 'pinned'
+          ? { mode: 'pinned', rev: witness.rev as never, requirePurpose: grade.basis.purpose } : { mode: 'following' });
+      } catch { return undefined; }
+    })();
+    if (!source || source.ref.rev !== witness.rev || source.accessEpoch !== witness.accessEpoch ||
+        (!source.purpose.includes(grade.basis.purpose) && !source.purpose.includes('all'))) return;
+  }
+  return grade.verdict;
+}
+
+async function attemptForItem(
+  read: Pick<ReadContext, 'fact'>, attemptId: string, conceptId: FactId, itemId: string,
+): Promise<FactSnapshot | undefined> {
+  const attempt = await openAttempt(read, attemptId);
+  if (!attempt) return;
+  const question = arr(rec(rec(attempt.value).paper).questions).map(rec).find(row => str(row.id) === itemId);
+  return question && arr(question.conceptIds).includes(conceptId) ? attempt : undefined;
+}
+
 function stageMatches(pattern: MisconceptionPattern, stage: ErrorStage | null) {
   if (pattern.errorStage && stage !== pattern.errorStage) return false;
   return !pattern.patternKey.startsWith('stage:') || pattern.patternKey === `stage:${stage}`;
 }
 
-export function classifyPatternSource(
-  pattern: MisconceptionPattern, entry: MisconceptionPatternSource, snapshot: FactSnapshot,
-): StateEvidence | undefined {
-  if (snapshot.type !== entry.origin) return;
+export async function classifyPatternSource(
+  read: Pick<ReadContext, 'fact'>, pattern: MisconceptionPattern, entry: MisconceptionPatternSource, snapshot: FactSnapshot,
+): Promise<StateEvidence | undefined> {
+  if (snapshot.type !== entry.origin || turnOnlySnapshot(snapshot) || await isMisconceptionFactHeld(read, snapshot.ref.id)) return;
   const data = rec(snapshot.value);
   let direction: StateEvidence['direction'] | undefined;
   if (entry.origin === 'activity.workbookAttempt') {
     const questions = arr(rec(data.paper).questions).map(rec);
-    const question = questions.find(q => q.id === entry.itemId);
+    const question = questions.find(q => str(q.id) === entry.itemId);
     const loss = arr(data.feedback).map(rec).find(row => row.questionId === entry.itemId);
-    if (!question || !arr(question.conceptIds).includes(pattern.conceptId) || !loss || !lossResult(loss) ||
+    if (!question || !arr(question.conceptIds).includes(pattern.conceptId) || !loss ||
         !stageMatches(pattern, canonicalErrorStage(loss.errorStage))) return;
+    const paperId = str(data.paperId);
+    const appeal = paperId ? await appealVerdict(read, snapshot, paperId, entry.itemId) : undefined;
+    if (appeal ? (appeal !== 'incorrect' && appeal !== 'partial') : !lossResult(loss)) return;
     direction = 'support';
   } else if (entry.origin === 'activity.interactiveCheck') {
-    if (!arr(data.conceptIds).includes(pattern.conceptId) || !['incorrect', 'correct'].includes(str(data.outcome)) ||
+    if (!arr(data.conceptIds).includes(pattern.conceptId) || data.evidenceTier === 'self_report' ||
+        !['incorrect', 'correct'].includes(str(data.outcome)) ||
         !stageMatches(pattern, canonicalErrorStage(data.errorStage))) return;
     direction = data.outcome === 'incorrect' ? 'support' : 'context';
   } else if (entry.origin === 'activity.workbookCorrection') {
-    if (str(data.itemId) !== entry.itemId) return;
+    if (str(data.itemId) !== entry.itemId ||
+        !await attemptForItem(read, str(rec(data.attempt).id), pattern.conceptId, entry.itemId)) return;
     direction = data.verdict === 'correct' ? 'contradict' : 'context';
   } else if (entry.origin === 'learner.cognitiveRebuttal') {
     if (str(data.conceptId) !== pattern.conceptId) return;
+    if (str(data.targetSubmissionId) && !await openAttempt(read, str(data.targetSubmissionId))) return;
     direction = 'contradict';
   } else if (entry.origin === 'companion.memoryAssertion') {
-    if (data.kind !== 'observation' || str(rec(data.scope).object) !== pattern.conceptId) return;
+    const belief = rec(data.belief);
+    if (data.kind !== 'observation' || str(rec(data.scope).object) !== pattern.conceptId ||
+        belief.forgotten === true || !str(belief.turn)) return;
     direction = 'context';
   } else if (entry.origin === 'activity.studyTurn') {
-    if (str(rec(data.currentObject).itemId) !== entry.itemId) return;
+    const object = rec(data.currentObject);
+    if (object.kind !== 'attempt' || str(object.itemId) !== entry.itemId || !str(object.basisDigest)) return;
+    const attempt = await attemptForItem(read, str(object.id), pattern.conceptId, entry.itemId);
+    if (!attempt || attempt.ref.rev < Number(object.rev)) return;
     direction = 'context';
   }
   if (!direction) return;
@@ -130,38 +188,58 @@ export type CollectedState =
 
 export async function collectMisconceptionState(
   read: Pick<ReadContext, 'fact' | 'slot'>, learner: LearnerId, patternId: FactId, watermark: Tick,
+  sourcePatternIds?: readonly FactId[],
 ): Promise<CollectedState> {
   const resolved = await resolveMisconceptionPattern(read, patternId);
   if (!resolved) return { ok: false, reason: 'misconception-pattern-unavailable' };
   const target = resolved.pattern;
-  const merged = [...resolved.chain].reverse();
-  const sources: MisconceptionPatternSource[] = [];
-  const seen = new Set<string>();
-  for (const snapshot of merged) {
-    let row: MisconceptionPattern;
-    try { row = parseMisconceptionPattern(snapshot.value); } catch { return { ok: false, reason: 'misconception-pattern-invalid' }; }
-    if (row.conceptId !== target.conceptId) return { ok: false, reason: 'misconception-pattern-concept-mismatch' };
-    for (const entry of row.sourceRefs) {
-      const key = JSON.stringify(entry);
-      if (!seen.has(key)) { seen.add(key); sources.push(entry); }
-    }
-  }
+  const targetId = resolved.id;
+  if (await isMisconceptionFactHeld(read, targetId)) return { ok: false, reason: 'misconception-pattern-unavailable' };
   try {
     const concept = await read.fact(target.conceptId, { mode: 'following' });
-    if (concept.ref.learner !== learner) return { ok: false, reason: 'misconception-concept-unavailable' };
+    const value = rec(concept.value);
+    if (concept.ref.learner !== learner || concept.type !== 'content.asset' || value.kind !== 'concept' ||
+        value.merged_into !== undefined || value.mergedInto !== undefined) {
+      return { ok: false, reason: 'misconception-concept-unavailable' };
+    }
   } catch { return { ok: false, reason: 'misconception-concept-unavailable' }; }
+  const requested = sourcePatternIds?.length
+    ? [targetId, ...sourcePatternIds.filter(id => id !== targetId)]
+    : [...resolved.chain].reverse().map(snapshot => snapshot.ref.id);
+  const patterns: { id: FactId; pattern: MisconceptionPattern }[] = [];
+  const seenPatterns = new Set<string>();
+  for (const id of requested) {
+    if (seenPatterns.has(id)) continue;
+    seenPatterns.add(id);
+    let snapshot: FactSnapshot;
+    try { snapshot = await read.fact(id, { mode: 'following' }); } catch { continue; }
+    if (snapshot.type !== misconceptionPatternType) continue;
+    let pattern: MisconceptionPattern;
+    try { pattern = parseMisconceptionPattern(snapshot.value); } catch { continue; }
+    if (pattern.withdrawn || pattern.conceptId !== target.conceptId) continue;
+    if (pattern.mergedIntoId !== null && id !== targetId) {
+      const resolvedSource = await resolveMisconceptionPattern(read, id);
+      if (!resolvedSource || resolvedSource.id !== targetId) continue;
+    }
+    patterns.push({ id: snapshot.ref.id, pattern });
+  }
+  if (!patterns.some(entry => entry.id === targetId)) return { ok: false, reason: 'misconception-pattern-unavailable' };
   const evidence: StateEvidence[] = [];
   const seenEvidence = new Set<string>();
-  for (const entry of sources) {
-    const snapshot = await openPatternSource(read, entry);
-    if (!snapshot) continue;
-    const item = classifyPatternSource(target, entry, snapshot);
-    if (!item) continue;
-    const key = JSON.stringify([item.id, item.rev, item.accessEpoch, item.itemId, item.direction, item.origin]);
-    if (seenEvidence.has(key)) continue;
-    seenEvidence.add(key);
-    evidence.push(item);
+  for (const sourcePattern of patterns) {
+    for (const entry of sourcePattern.pattern.sourceRefs) {
+      if (await isMisconceptionFactHeld(read, entry.id)) continue;
+      const snapshot = await openPatternSource(read, entry);
+      if (!snapshot) continue;
+      const item = await classifyPatternSource(read, sourcePattern.pattern, entry, snapshot);
+      if (!item) continue;
+      const key = JSON.stringify([item.id, item.rev, item.accessEpoch, item.itemId, item.direction, item.origin]);
+      if (seenEvidence.has(key)) continue;
+      seenEvidence.add(key);
+      evidence.push(item);
+    }
   }
+  if (!evidence.length) return { ok: false, reason: 'misconception-state-unavailable' };
   let competition: MisconceptionCompetition | null = null;
   try {
     const slot = await read.slot<ModelCompetitionOutputV1>({
@@ -179,9 +257,9 @@ export async function collectMisconceptionState(
         };
       }
     }
-  } catch (error) { if (!(error instanceof MissingSlotInputs)) throw error; }
-  const value = buildMisconceptionStateValue({ pattern: target, patternId: resolved.id, evidence, competition, watermark });
-  return { ok: true, value, pattern: target, patternId: resolved.id };
+  } catch { competition = null; }
+  const value = buildMisconceptionStateValue({ pattern: target, patternId: targetId, evidence, competition, watermark });
+  return { ok: true, value, pattern: target, patternId: targetId };
 }
 
 /** Build the same state shape from already-authorized host observations. */
@@ -192,4 +270,3 @@ export function liveMisconceptionState(input: {
   const value = buildMisconceptionStateValue(input);
   return { ...value, status: input.status };
 }
-

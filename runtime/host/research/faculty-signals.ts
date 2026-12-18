@@ -908,7 +908,7 @@ export function createModelCompetitionScheduler(db: Db, options: { readonly debo
             await storeSettledValue(tx, tick, {
               kind: 'publish', previous: prev ? derivationId(prev.id) : null, slotType: modelCompetitionType, key: conceptId,
               id: derivationId(stableId('model-competition', conceptId, tick)), deriver: modelCompetitionDeriver,
-              scope: { conceptId }, value: outcome.value, manifest,
+              scope: { conceptId }, value: { kind: 'value', value: outcome.value }, manifest,
             }, propagation);
             await syncMisconceptionStates(tx, tick, [], { force: true, conceptIds: [conceptId] });
           });

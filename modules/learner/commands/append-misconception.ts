@@ -2,14 +2,16 @@ import { ulidPattern } from '@mangekyo/module-content/views/parse';
 import { parseTextbookBasis } from '@mangekyo/module-content/views/asset-contract';
 import { currentIntakeBasis } from '@mangekyo/module-content/views/intake-question-bank';
 import {
-  defineCommand, isFactNotFound, readable, factId, stableId, type FactSnapshot, type FactWrite, type FactId,
+  defineCommand, isFactNotFound, readable, factId, type FactSnapshot, type FactWrite, type FactId,
 } from '@mangekyo/kernel';
 import { appendMisconception, contributionId, contributions, misconceptionType } from '../views/misconception.ts';
 import { arr, rec } from '../views/mastery.ts';
 import { witness } from '../views/memory-evidence.ts';
 import {
-  contributionPattern, mergePatternSources, misconceptionPatternId, misconceptionPatternType,
-  parseMisconceptionPattern, resolveMisconceptionPattern, type MisconceptionPatternSource,
+  contributionPattern, effectiveMisconceptionPatternPurposes, isMisconceptionFactHeld, mergePatternSources,
+  misconceptionPatternId,
+  misconceptionPatternType, parseMisconceptionPattern, resolveMisconceptionPattern, samePurposeSet,
+  type MisconceptionPatternSource,
 } from '../views/misconception-pattern.ts';
 
 type Row = ReturnType<typeof contributions>[number] & { patternId: FactId };
@@ -26,37 +28,22 @@ export default defineCommand({
     if (source.ref.rev !== ref.rev || source.accessEpoch !== ref.accessEpoch) throw new Error('错因来源已经变化。');
     // A submitted workbook is immutable. Further grants only align pattern purpose; no new pointer.
     if (source.type === 'activity.workbookAttempt' && source.ref.rev !== 1) {
-      const grantedUses = [];
-      for (const use of ['teaching', 'background-research']) {
-        if (await readable(() => read.fact(source.ref.id, { mode: 'following', requirePurpose: use }))) grantedUses.push(use);
-      }
-      if (!grantedUses.length) return [];
-      const purposes = new Map<string, { id: FactId; expectedRev: number; purpose: Set<string> }>();
+      const targets = new Map<string, FactId>();
       for (const row of contributions(source)) {
-        const granted = [];
-        for (const use of grantedUses) {
-          if (await readable(() => read.fact(row.conceptId, { mode: 'following', requirePurpose: use }))) granted.push(use);
-        }
-        if (!granted.length) continue;
         const cause = contributionPattern(source, undefined, row);
-        const canonical = await resolveMisconceptionPattern(read, misconceptionPatternId(row.conceptId, cause.patternKey));
-        if (!canonical || canonical.pattern.conceptId !== row.conceptId) continue;
-        const existing = purposes.get(canonical.id) ?? {
-          id: canonical.id, expectedRev: canonical.snapshot.ref.rev, purpose: new Set(canonical.snapshot.purpose),
-        };
-        for (const use of ['storage', ...granted]) existing.purpose.add(use);
-        purposes.set(canonical.id, existing);
+        const baseId = misconceptionPatternId(row.conceptId, cause.patternKey);
+        targets.set(baseId, baseId);
+        const canonical = await resolveMisconceptionPattern(read, baseId);
+        if (canonical?.pattern.conceptId === row.conceptId) targets.set(canonical.id, canonical.id);
       }
       const writes: FactWrite[] = [];
-      for (const target of purposes.values()) {
-        const purpose = [...target.purpose];
-        const held = await read.fact(factId(stableId('memory-hold', target.id)), { mode: 'following' }).catch(error => {
-          if (!isFactNotFound(error)) throw error;
-        });
-        if (held && rec(held.value).held) continue;
-        const current = await readable(() => read.fact(target.id, { mode: 'following' }));
-        if (!current || current.ref.rev !== target.expectedRev || current.purpose.length === purpose.length) continue;
-        writes.push({ kind: 'set_purpose', id: target.id, expectedRev: current.ref.rev, purpose });
+      for (const id of targets.values()) {
+        const current = await readable(() => read.fact(id, { mode: 'following' }));
+        if (!current || current.type !== misconceptionPatternType) continue;
+        const pattern = parseMisconceptionPattern(current.value);
+        const purpose = await effectiveMisconceptionPatternPurposes(read, pattern.conceptId, pattern.sourceRefs);
+        if (samePurposeSet(current.purpose, purpose)) continue;
+        writes.push({ kind: 'set_purpose', id, expectedRev: current.ref.rev, purpose });
       }
       return writes;
     }
@@ -149,10 +136,17 @@ export default defineCommand({
     for (const [patternId, target] of targets) {
       if (target.pattern && target.snapshot) {
         const merged = mergePatternSources(target.pattern, target.entries);
+        const purpose = await effectiveMisconceptionPatternPurposes(read, target.conceptId, merged.pattern.sourceRefs);
+        const purposeChanged = !samePurposeSet(target.snapshot.purpose, purpose);
         if (merged.changed) patternWrites.push({
           kind: 'revise', id: patternId, expectedRev: target.snapshot.ref.rev, data: merged.pattern,
+          ...(purposeChanged ? { purpose } : {}),
+        });
+        else if (purposeChanged) patternWrites.push({
+          kind: 'set_purpose', id: patternId, expectedRev: target.snapshot.ref.rev, purpose,
         });
       } else {
+        const purpose = await effectiveMisconceptionPatternPurposes(read, target.conceptId, target.entries);
         patternWrites.push({
           kind: 'create', id: patternId, factType: misconceptionPatternType,
           data: {
@@ -160,7 +154,7 @@ export default defineCommand({
             ...(target.errorStage ? { errorStage: target.errorStage } : {}),
             sourceRefs: target.entries, mergedIntoId: null, withdrawn: false,
           },
-          purpose: [...target.purpose],
+          purpose,
         });
       }
     }
@@ -178,11 +172,7 @@ export default defineCommand({
     const heldTargets = [source.ref.id, parent?.ref.id, ...rows.map(r => r.data.conceptId), ...basisSources,
       ...patterns.keys(), ...resolvedIds.values(), ...patternWrites.map(write => write.id)];
     for (const target of heldTargets) {
-      if (!target) continue;
-      const hold = await read.fact(factId(stableId('memory-hold', target)), { mode: 'following' }).catch(error => {
-        if (!isFactNotFound(error)) throw error;
-      });
-      if (hold && rec(hold.value).held) return [];
+      if (target && await isMisconceptionFactHeld(read, factId(target))) return [];
     }
     return [...patternWrites, ...writes];
   },

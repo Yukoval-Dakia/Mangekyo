@@ -16,7 +16,8 @@ export type { CommandHandler, CommandHooks, CommandRequest, CommandRuntimeOption
 export { createCommandHandler } from './commands/handle.ts';
 export {
   createAuthorizedFactReader, createCommandReadContext, FactReadDeniedError, SlotReadError,
-  snapshotFactReaders, type AuthorizedFactReaderOptions,
+  bindFactGrantHistory, bindFactMemoryHolds, isFactMemoryHeld, snapshotFactReaders, verifyGrantOnlyRevisions,
+  type AuthorizedFactReaderOptions,
 } from './commands/reads.ts';
 export { LifecycleError } from './lifecycle.ts';
 export type { DbQuery, DbTransaction, ReadTransaction } from './db/types.ts';
