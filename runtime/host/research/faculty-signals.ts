@@ -3,8 +3,9 @@ import { acceptHook, hooks } from './event-hooks.ts';
 import { composeConceptualSurgeryPrompt, shouldActivateConceptualSurgery } from '@mangekyo/teaching/teaching-skills';
 import { FACULTY_CHILD_JOB_KIND, reportActivityProgress } from '@mangekyo/temporal';
 import {
-  createAuthorizedFactReader, createPropagationHooks, derivationId, factId, gatherSnapshot, listLiveFactRows, readAvailable,
-  readEffectiveDerivation, revalidateManifest, snapshotFactReaders, storeSettledValue,
+  canonicalJsonString, createAuthorizedFactReader, createPropagationHooks, derivationId, factId, gatherSnapshot,
+  invalidateDerivationTree, listLiveFactRows, parseManifest, readAvailable, readFactRevHistory, readSlotDerivations,
+  readSlotStatus, revalidateManifest, snapshotFactReaders, storeSettledValue,
   type Db, type DbTransaction, type DurableJobManager, type LiveFactRow, type ModelCompetitionOutputV1, type ReadTransaction, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { isAssessmentErrorStage, type AssessmentErrorStage } from '@mangekyo/module-activity/views/assessment-values';
@@ -13,12 +14,18 @@ import { helpExposureType } from '@mangekyo/module-activity/views/help-exposure-
 import { storagePurpose } from '@mangekyo/module-activity/views/library-values';
 import { busWitnessOf } from '@mangekyo/module-activity/views/pre-submit-revision';
 import { asRecords, isNonEmptyString, optionalRecord, pushToMap, recordAt } from '@mangekyo/module-activity/views/validation';
-import { workbookAttempt, workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
+import { workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
+import { workbookAttempt, workbookAttemptType, workbookFormalAssessmentType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
+import { workspaceEntryType } from '@mangekyo/module-activity/views/workspace-entry-values';
+import { assetType } from '@mangekyo/module-content/views/asset-contract';
+import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import type { FlowGraphSnapshot } from '@mangekyo/module-learner/views/record-flow';
 import { claimType } from '@mangekyo/module-companion/views/claim';
-import { triggersModelCompetition, type ResearchChanges } from '@mangekyo/module-companion/views/maintenance-history';
+import { triggersModelCompetition } from '@mangekyo/module-companion/views/maintenance-history';
 import { memoryAssertionType } from '@mangekyo/module-companion/views/memory-assertion';
-import type { OpenedMisconception } from '@mangekyo/module-learner/views/misconception';
+import { memoryHoldType } from '@mangekyo/module-companion/views/memory-keypoints';
+import { mistakeCrystal, mistakeCrystalType } from '@mangekyo/module-companion/views/mistake-crystal-def';
+import { contribution, misconceptionType, type OpenedMisconception } from '@mangekyo/module-learner/views/misconception';
 import { misconceptionWitnesses, readMisconceptions } from '../knowledge/misconceptions.ts';
 import { researchPurpose } from '@mangekyo/module-companion/views/research';
 import { blackboardEntryType, recordBlackboardCommand } from '@mangekyo/module-companion/views/research-blackboard';
@@ -351,11 +358,26 @@ export function createStudioPreSubmitAuthority(): WorkbookPreSubmitAuthority {
   };
 }
 
-async function gatherCompetitionPlan(tx: ReadTransaction) {
-  const [attempts, crystals, edges, helps] = await Promise.all([
+async function readCompetitionConceptEdges(tx: ReadTransaction) {
+  const edges = await listLiveFacts(tx, { types: [knowledgeEdgeType], jsonField: ['kind', 'targets_concept'], limit: 200 });
+  const conceptsByQuestion = new Map<string, string[]>();
+  const endpoint = (edge: unknown, side: 'from' | 'to') => String(recordAt(edge, side, 'sourceUse')?.id ?? '');
+  for (const { value } of edges) {
+    const questionId = endpoint(value, 'from');
+    const conceptId = endpoint(value, 'to');
+    if (questionId && conceptId) pushToMap(conceptsByQuestion, questionId, conceptId);
+  }
+  return conceptsByQuestion;
+}
+
+async function gatherCompetitionPlan(
+  tx: ReadTransaction,
+  conceptsByQuestion: ReadonlyMap<string, readonly string[]>,
+  onlyConcepts?: ReadonlySet<string>,
+) {
+  const [attempts, crystals, helps] = await Promise.all([
     parseLiveFacts(tx, { types: [workbookAttemptType], purpose: storagePurpose, order: 'created_desc', limit: 80 }, workbookAttempt),
     readMisconceptions(tx, () => true, undefined, { includeResolved: true }),
-    listLiveFacts(tx, { types: ['content.knowledgeEdge'], jsonField: ['kind', 'targets_concept'], limit: 200 }),
     listLiveFacts(tx, { types: [helpExposureType], limit: 200 }),
   ]);
   const exposedKeys = new Set(helps.flatMap(({ value }) => {
@@ -364,16 +386,9 @@ async function gatherCompetitionPlan(tx: ReadTransaction) {
     const itemId = recordAt(mount, 'item')?.itemId;
     return typeof activityId === 'string' && activityId && typeof itemId === 'string' && itemId ? [`${activityId}:${itemId}`] : [];
   }));
-  const conceptsByQuestion = new Map<string, string[]>();
-  const endpoint = (edge: unknown, side: 'from' | 'to') => String(recordAt(edge, side, 'sourceUse')?.id ?? '');
-  for (const { value } of edges) {
-    const questionId = endpoint(value, 'from');
-    const conceptId = endpoint(value, 'to');
-    if (questionId && conceptId) pushToMap(conceptsByQuestion, questionId, conceptId);
-  }
-  const sources = crystals.items.flatMap(({ value: parsed }) => parsed.sourceRefs.map(ref => ({
-    ...ref, conceptId: parsed.conceptId, signature: parsed.patternKey, label: parsed.rule,
-  })));
+  const sources = crystals.items.flatMap(({ value: parsed }) => !onlyConcepts || onlyConcepts.has(parsed.conceptId)
+    ? parsed.sourceRefs.map(ref => ({ ...ref, conceptId: parsed.conceptId, signature: parsed.patternKey, label: parsed.rule }))
+    : []);
   const byAttempt = Map.groupBy(sources, ref => ref.id);
   const challengesByConcept = new Map<string, Map<string, string>>();
   const pass = competitionPassReader(tx);
@@ -407,6 +422,7 @@ async function gatherCompetitionPlan(tx: ReadTransaction) {
     const independentByItem: Record<string, boolean> = {};
     for (const { questionId } of parsed.feedback) independentByItem[questionId] = !exposedKeys.has(`${parsed.paperId}:${questionId}`);
     for (const cid of conceptIds) {
+      if (onlyConcepts && !onlyConcepts.has(cid)) continue;
       const items = signatures.get(cid);
       const signatureByItem = items && Object.fromEntries(
         items.map(({ itemId, signature, label }) => [itemId, { signature, label }]),
@@ -434,28 +450,262 @@ async function gatherCompetitionPlan(tx: ReadTransaction) {
   return byConcept;
 }
 
+export type ModelCompetitionChange = {
+  readonly factType: string;
+  readonly kind: string;
+  readonly ref?: { readonly id: string; readonly rev?: number };
+  readonly conceptIds?: readonly string[];
+  readonly full?: boolean;
+  readonly force?: boolean;
+};
+type ModelCompetitionScope = {
+  readonly full: boolean;
+  readonly conceptIds: ReadonlySet<string>;
+  readonly forcedConceptIds: ReadonlySet<string>;
+};
+type ModelCompetitionRunOptions = {
+  readonly full?: boolean;
+  readonly conceptIds?: readonly string[];
+  readonly force?: boolean;
+};
+type CompetitionSlotRow = Awaited<ReturnType<typeof readSlotDerivations>>[number];
+
+const modelCompetitionScopedTypes = new Set<string>([
+  workbookAttemptType, workbookCorrectionType, misconceptionType, mistakeCrystalType, memoryHoldType,
+]);
+const modelCompetitionFullTypes = new Set<string>([
+  knowledgeEdgeType, assetType, workspaceEntryType, 'content.knowledgeEntity', workbookFormalAssessmentType, 'learner.evaluation',
+]);
+const isModelCompetitionChange = (change: ModelCompetitionChange) =>
+  change.full === true || change.force === true || Boolean(change.conceptIds?.length) ||
+  modelCompetitionScopedTypes.has(change.factType) || modelCompetitionFullTypes.has(change.factType) ||
+  triggersModelCompetition([{ factType: change.factType, kind: change.kind }]);
+
+async function resolveModelCompetitionScope(
+  tx: ReadTransaction,
+  changes: readonly ModelCompetitionChange[],
+  edgesByQuestion: ReadonlyMap<string, readonly string[]>,
+): Promise<ModelCompetitionScope> {
+  const conceptIds = new Set<string>(), forcedConceptIds = new Set<string>();
+  const full = (): ModelCompetitionScope => ({ full: true, conceptIds, forcedConceptIds });
+  let slotConcepts: Promise<ReadonlyMap<string, readonly string[]>> | undefined;
+  const conceptsReferencingFact = () => slotConcepts ??= (async () => {
+    const rows = await readSlotDerivations(tx, {
+      slotTypes: [modelCompetitionType], derivers: [modelCompetitionDeriver],
+      lifecycles: ['effective', 'stale'], isShadow: false,
+    });
+    const references = new Map<string, string[]>();
+    for (const row of rows) {
+      const manifest = trySync(() => parseManifest(row.manifest));
+      if (!manifest) continue;
+      for (const input of manifest.inputs) {
+        if (input.kind === 'fact') pushToMap(references, input.id, row.slotKey);
+      }
+    }
+    return references;
+  })();
+  const latest = new Map<string, Promise<{ readonly factType: string; readonly data: unknown } | undefined>>();
+  const readLatest = (id: string) => {
+    let pending = latest.get(id);
+    if (!pending) {
+      pending = readFactRevHistory(tx, { factIds: [id], kind: 'value', order: 'rev_desc', limit: 1 })
+        .then(rows => rows[0] ? { factType: rows[0].factType, data: rows[0].data } : undefined);
+      latest.set(id, pending);
+    }
+    return pending;
+  };
+  const add = (conceptId: string, force: boolean) => {
+    if (!conceptId) return;
+    conceptIds.add(conceptId);
+    if (force) forcedConceptIds.add(conceptId);
+  };
+  const resolveAttempt = (data: unknown, force: boolean) => {
+    const attempt = trySync(() => workbookAttempt(data));
+    if (!attempt) return false;
+    for (const question of attempt.paper.questions) {
+      for (const id of question.conceptIds ?? []) add(String(id), force);
+      const sourceId = question.sourceQuestionRef?.id;
+      if (sourceId) for (const id of edgesByQuestion.get(sourceId) ?? []) add(id, force);
+    }
+    return true;
+  };
+  const resolveFact = async (id: string, force: boolean, depth: number): Promise<boolean> => {
+    if (depth > 3) return false;
+    const row = await readLatest(id);
+    if (!row) return false;
+    if (row.factType === workbookAttemptType) return resolveAttempt(row.data, force);
+    if (row.factType === misconceptionType) {
+      const parsed = trySync(() => contribution(row.data));
+      if (!parsed) return false;
+      add(String(parsed.conceptId), force);
+      return true;
+    }
+    if (row.factType === mistakeCrystalType) {
+      const parsed = trySync(() => mistakeCrystal(row.data));
+      if (!parsed) return false;
+      add(String(parsed.conceptId), force);
+      return true;
+    }
+    if (row.factType === workbookCorrectionType) {
+      const attemptId = recordAt(row.data, 'attempt')?.id;
+      if (typeof attemptId !== 'string') return false;
+      return resolveFact(attemptId, force, depth + 1);
+    }
+    if (row.factType === memoryHoldType) {
+      const target = optionalRecord(row.data)?.target;
+      if (typeof target !== 'string') return false;
+      const targetFact = await readLatest(target);
+      if (!targetFact) return false;
+      if ([workbookAttemptType, workbookCorrectionType, misconceptionType, mistakeCrystalType, memoryHoldType]
+        .includes(targetFact.factType)) return resolveFact(target, true, depth + 1);
+      if ([assetType, workspaceEntryType, 'content.knowledgeEntity'].includes(targetFact.factType)) {
+        add(target, true);
+        return true;
+      }
+      if (targetFact.factType === claimType || targetFact.factType === memoryAssertionType) {
+        const affected = collectRuleConcepts(optionalRecord(targetFact.data) ?? {});
+        if (!affected.length) return false;
+        for (const conceptId of affected) add(conceptId, true);
+        return true;
+      }
+      return false;
+    }
+    return false;
+  };
+
+  for (const change of changes) {
+    if (change.full === true || modelCompetitionFullTypes.has(change.factType)) return full();
+    const force = change.factType === memoryHoldType || change.force === true;
+    if (change.conceptIds?.length) {
+      for (const conceptId of change.conceptIds) add(String(conceptId), force);
+      continue;
+    }
+    const id = change.ref?.id;
+    if (typeof id !== 'string') return full();
+    if (await resolveFact(id, force, 0)) continue;
+    const referenced = (await conceptsReferencingFact()).get(id) ?? [];
+    if (!referenced.length) return full();
+    for (const conceptId of referenced) add(conceptId, force);
+  }
+  return { full: false, conceptIds, forcedConceptIds };
+}
+
+async function readCurrentCompetitionSlot(tx: ReadTransaction, conceptId: string) {
+  const [row] = await readSlotDerivations(tx, {
+    slotTypes: [modelCompetitionType], slotKeys: [conceptId],
+    lifecycles: ['effective'], currentOnly: true, onlyLive: true, limit: 1,
+  });
+  if (!row || row.slotCurrentId !== row.id || row.selectionEndedTick !== null || row.freshness !== 'current' ||
+      row.effectiveTick === null || BigInt(row.effectiveTick) < BigInt(row.gatherTick)) return;
+  const status = await readSlotStatus(tx, modelCompetitionType, conceptId);
+  if (!status || status.lastId !== row.id || status.lastError !== null) return;
+  return row;
+}
+
+async function currentManifestValid(tx: ReadTransaction, manifest: ReturnType<typeof parseManifest>) {
+  const valid = await revalidateManifest(tx, manifest);
+  return valid.kind === 'valid' && valid.freshness === 'current';
+}
+
+async function previousManifestValid(tx: ReadTransaction, prev: CompetitionSlotRow) {
+  const manifest = trySync(() => parseManifest(prev.manifest));
+  return manifest ? currentManifestValid(tx, manifest) : false;
+}
+
+function sameCompetitionBasis(prev: CompetitionSlotRow, next: ReturnType<typeof parseManifest>, conceptId: string) {
+  const previous = trySync(() => parseManifest(prev.manifest));
+  if (!previous || prev.deriver !== modelCompetitionDeriver || optionalRecord(prev.scopeKeys)?.conceptId !== conceptId) return false;
+  const normalize = (manifest: ReturnType<typeof parseManifest>) => canonicalJsonString({
+    version: manifest.version, learner: manifest.learner, purpose: manifest.purpose,
+    inputs: manifest.inputs.map(input => canonicalJsonString(input)).sort(),
+  });
+  return normalize(previous) === normalize(next);
+}
+
+function storedCompetitionValue(value: unknown) {
+  const row = optionalRecord(value);
+  return row?.kind === 'value' && isModelCompetitionOutput(row.value) ? row.value : value;
+}
+
+const sameCompetitionValue = (previous: unknown, next: unknown) =>
+  canonicalJsonString(storedCompetitionValue(previous)) === canonicalJsonString(next);
+
 export function createModelCompetitionScheduler(db: Db, options: { readonly debounceMs?: number } = {}) {
   const host = studioHost(db);
   const debounceMs = Math.max(20, options.debounceMs ?? 800);
   const propagation = createPropagationHooks([]);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let [inFlight, rerun, stopped] = [false, false, false];
+  let pendingChanges: ModelCompetitionChange[] = [];
+  let pendingFull = false;
 
-  async function runNow(): Promise<readonly string[]> {
-    if (stopped) return [];
-    if (inFlight) {
-      rerun = true;
-      return [];
-    }
+  const takePending = () => {
+    if (timer) clearTimeout(timer);
+    timer = undefined;
+    const changes = pendingChanges, full = pendingFull;
+    pendingChanges = [];
+    pendingFull = false;
+    return { changes, full };
+  };
+
+  async function execute(
+    runOptions: ModelCompetitionRunOptions | undefined,
+    changes: readonly ModelCompetitionChange[],
+    requestedFull: boolean,
+  ): Promise<readonly string[]> {
     inFlight = true;
     const derivedConcepts: string[] = [];
     try {
-      const plan = await host.snapshot(gatherCompetitionPlan);
-      if (stopped || !plan.size) return derivedConcepts;
+      const planned = await host.snapshot(async tx => {
+        const edgesByQuestion = await readCompetitionConceptEdges(tx);
+        const explicit = runOptions !== undefined && (runOptions.full !== undefined || runOptions.conceptIds !== undefined);
+        let scope: ModelCompetitionScope;
+        if (explicit) {
+          scope = {
+            full: runOptions.full === true || runOptions.conceptIds === undefined,
+            conceptIds: new Set(runOptions.conceptIds ?? []),
+            forcedConceptIds: new Set(runOptions.force ? runOptions.conceptIds ?? [] : []),
+          };
+        } else {
+          const resolved = await resolveModelCompetitionScope(tx, changes, edgesByQuestion);
+          scope = requestedFull || resolved.full || changes.some(change => change.full === true)
+            ? { ...resolved, full: true } : resolved;
+        }
+        if (scope.full) {
+          const plan = await gatherCompetitionPlan(tx, edgesByQuestion);
+          const active = await readSlotDerivations(tx, {
+            slotTypes: [modelCompetitionType], lifecycles: ['effective'], currentOnly: true, onlyLive: true,
+          });
+          return { scope, plan, missing: active.filter(row => !plan.has(row.slotKey)).map(row => row.slotKey) };
+        }
+        if (!scope.conceptIds.size) return { scope, plan: new Map<string, ModelCompetitionAttemptRef[]>(), missing: [] };
+        const plan = await gatherCompetitionPlan(tx, edgesByQuestion, scope.conceptIds);
+        const active = await readSlotDerivations(tx, {
+          slotTypes: [modelCompetitionType], slotKeys: [...scope.conceptIds],
+          lifecycles: ['effective'], currentOnly: true, onlyLive: true,
+        });
+        return { scope, plan, missing: active.filter(row => !plan.has(row.slotKey)).map(row => row.slotKey) };
+      });
+      if (stopped) return derivedConcepts;
+      if (planned.missing.length) {
+        const invalidated = await host.lockedTx(async tx => {
+          const current = await readSlotDerivations(tx, {
+            slotTypes: [modelCompetitionType], slotKeys: planned.missing,
+            lifecycles: ['effective'], currentOnly: true, onlyLive: true,
+          });
+          if (!current.length) return [];
+          await tx.withLearnerWrite(tick => invalidateDerivationTree(
+            tx, tick, current.map(row => derivationId(row.id)), 'model-competition-input-changed',
+          ));
+          return current.map(row => row.slotKey);
+        });
+        derivedConcepts.push(...invalidated);
+      }
+      if (!planned.plan.size) return [...new Set(derivedConcepts)];
       const competition = loadedDeriver<ModelCompetitionGatherKey, ModelCompetitionGatherData, ModelCompetitionValue>(
         await studioModule('learner'), modelCompetitionDeriver, modelCompetitionType,
       );
-      for (const [conceptId, attemptRefs] of plan) {
+      for (const [conceptId, attemptRefs] of planned.plan) {
         if (stopped) break;
         const { manifest, plan: gathered } = await gatherSnapshot(db, { learner: studioLearner, purpose: storagePurpose }, ctx =>
           competition.gather(ctx, { conceptId, attemptRefs }),
@@ -465,36 +715,82 @@ export function createModelCompetitionScheduler(db: Db, options: { readonly debo
         if (outcome.kind !== 'value') continue;
         const accepted = modelCompetitionSlot.accept?.({ learner: studioLearner }, outcome, null);
         if (accepted && !accepted.ok) continue;
-        const published = await host.lockedTx(async tx => {
-          const valid = await revalidateManifest(tx, manifest);
-          if (valid.kind !== 'valid' || valid.freshness !== 'current') return false;
-          const prev = await readEffectiveDerivation(tx, { slotType: modelCompetitionType, slotKey: conceptId, requireCurrent: true });
+        const force = planned.scope.forcedConceptIds.has(conceptId);
+        const unchanged = !force && await host.snapshot(async tx => {
+          if (!await currentManifestValid(tx, manifest)) return false;
+          const prev = await readCurrentCompetitionSlot(tx, conceptId);
+          if (!prev || !sameCompetitionBasis(prev, manifest, conceptId) || !sameCompetitionValue(prev.value, outcome.value)) return false;
+          return previousManifestValid(tx, prev);
+        });
+        if (unchanged) continue;
+        const result = await host.lockedTx(async tx => {
+          const valid = await currentManifestValid(tx, manifest);
+          const prev = await readCurrentCompetitionSlot(tx, conceptId);
+          if (!valid) {
+            if (!prev || await previousManifestValid(tx, prev)) return 'unchanged' as const;
+            await tx.withLearnerWrite(tick => invalidateDerivationTree(
+              tx, tick, [derivationId(prev.id)], 'model-competition-input-changed',
+            ));
+            return 'invalidated' as const;
+          }
+          if (!force && prev && sameCompetitionBasis(prev, manifest, conceptId) &&
+              sameCompetitionValue(prev.value, outcome.value) && await previousManifestValid(tx, prev)) return 'unchanged' as const;
           await tx.withLearnerWrite(tick => storeSettledValue(tx, tick, {
             kind: 'publish', previous: prev ? derivationId(prev.id) : null, slotType: modelCompetitionType, key: conceptId,
             id: derivationId(stableId('model-competition', conceptId, tick)), deriver: modelCompetitionDeriver,
             scope: { conceptId }, value: outcome.value, manifest,
           }, propagation));
-          return true;
+          return 'published' as const;
         });
-        if (published) derivedConcepts.push(conceptId);
+        if (result !== 'unchanged') derivedConcepts.push(conceptId);
       }
-      return derivedConcepts;
+      return [...new Set(derivedConcepts)];
     } finally {
       inFlight = false;
       if (rerun && !stopped) {
         rerun = false;
-        void runNow().catch(() => undefined);
+        void runPending().catch(() => undefined);
       }
     }
   }
 
+  async function runPending(): Promise<readonly string[]> {
+    if (stopped) return [];
+    if (inFlight) {
+      rerun = true;
+      return [];
+    }
+    const pending = takePending();
+    if (!pending.changes.length && !pending.full) return [];
+    return execute(undefined, pending.changes, pending.full);
+  }
+
+  async function runNow(runOptions?: ModelCompetitionRunOptions): Promise<readonly string[]> {
+    if (stopped) return [];
+    if (inFlight) {
+      rerun = true;
+      return [];
+    }
+    const pending = takePending();
+    if (runOptions !== undefined || pending.changes.length || pending.full) {
+      const explicit = runOptions !== undefined && (runOptions.full !== undefined || runOptions.conceptIds !== undefined);
+      if (explicit) return execute(runOptions, [], pending.full || runOptions.full === true);
+      return execute(undefined, pending.changes, pending.full);
+    }
+    return execute(undefined, [], true);
+  }
+
   return {
-    notifyFactsChanged(changes: ResearchChanges) {
-      if (stopped || !triggersModelCompetition(changes)) return false;
+    notifyFactsChanged(changes: readonly ModelCompetitionChange[], notifyOptions: { readonly full?: boolean } = {}) {
+      if (stopped) return false;
+      const relevant = changes.filter(isModelCompetitionChange);
+      if (!relevant.length && !notifyOptions.full) return false;
+      if (notifyOptions.full) pendingFull = true;
+      pendingChanges.push(...relevant);
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         timer = undefined;
-        void runNow().catch(() => undefined);
+        void runPending().catch(() => undefined);
       }, debounceMs);
       timer.unref?.();
       return true;
@@ -504,6 +800,8 @@ export function createModelCompetitionScheduler(db: Db, options: { readonly debo
       stopped = true;
       if (timer) clearTimeout(timer);
       timer = undefined;
+      pendingChanges = [];
+      pendingFull = false;
     },
   };
 }
