@@ -68,8 +68,7 @@ it.skipIf(!testDatabaseUrl)('keeps pinned parts, fences cursors and catches a co
     expect((await historical()).catalog?.coverage).toBe('pending');
     await backfillCatalog(db, { learner });
     await db.query('UPDATE fact_revs SET revision_epoch=NULL WHERE learner_id=$1 AND fact_id=$2 AND rev=1', [learner, asset]);
-    expect((await historical()).catalog?.coverage).toBe('complete');
-    expect((await historical()).catalog?.entries.map(entry => entry.part?.id)).toEqual(['a', 'b']);
+    expect((await historical()).catalog).toMatchObject({ coverage: 'complete', entries: [{ part: { id: 'a' } }, { part: { id: 'b' } }] });
     expect((await historical(factId(newUlid()))).catalog).toMatchObject({ coverage: 'complete', entries: [] });
     expect((await historical(asset, 3)).catalog).toMatchObject({ coverage: 'complete', entries: [] });
     expect((await historical(asset, 1, 'teaching')).catalog).toMatchObject({ coverage: 'complete', entries: [] });

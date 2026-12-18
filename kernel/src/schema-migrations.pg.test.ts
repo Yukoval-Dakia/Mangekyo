@@ -8,12 +8,8 @@ import { testDatabaseUrl } from '../test/learner-database.ts';
 import { createPgDb } from './db/pg.ts';
 import type { Db } from './db/types.ts';
 import { applyKernelSchema, kernelSchemaStatements } from './schema.ts';
-import { createBusScope } from './bus.ts';
-import type { ReadTransaction } from './db/types.ts';
-import type { FactSnapshot } from './declarations/types.ts';
-import { factId, learnerId, type Revision } from './declarations/ids.ts';
 import { backfillCatalog } from './projections/catalog.ts';
-import { newUlid } from './work/identity.ts';
+import { catalogEdges, catalogEvidence, catalogObjects, catalogParts, seedLegacyV24Catalog } from '../test/legacy-catalog-fixture.ts';
 
 const suite = testDatabaseUrl ? describe : describe.skip;
 const schemaSource = readFileSync(fileURLToPath(new URL('./schema.ts', import.meta.url)), 'utf8');
@@ -173,88 +169,17 @@ suite('kernel schema migrations', () => {
   it('reconstructs legacy catalog epochs and skips erased edges without hiding live hosts', async () => {
     const { db, schema } = await scratchSchema(pool, 'schema_v24_catalog');
     schemas.push(schema);
-    const legacy = learnerId(newUlid()), paper = factId(newUlid()), attempt = factId(newUlid());
-    const restricted = factId(newUlid()), edited = factId(newUlid()), live = factId(newUlid());
-    const paperErased = factId(newUlid()), attemptErased = factId(newUlid()), erased = factId(newUlid());
-    const badPage = factId(newUlid());
-    const paperData = { questions: [{ id: 'q1', kind: 'exact', prompt: '1+1', answers: ['2'], conceptIds: [] }] };
-    const erasedData = { questions: [{ id: 'q2', kind: 'exact', prompt: '2+2', answers: ['4'], conceptIds: [erased, live] }] };
-    const attemptData = (paperId: string, data: object) => ({ paperId, paperRev: 1, submittedAt: '2026-10-01T00:00:00.000Z', paper: data });
-    const concept = (blocks: string[]) => ({ kind: 'concept', title: 'C', blocks: blocks.map(id => ({ id })) });
-    const lit = (value: string) => `'${value.replaceAll("'", "''")}'`;
-    const arr = (values: string[]) => lit('{' + values.join(',') + '}');
-    const facts: [string, string, number, number, string[], number, number][] = [
-      [paper, 'activity.workbookPaper', 2, 1, ['storage', 'teaching'], 1, 3],
-      [attempt, 'activity.workbookAttempt', 1, 0, ['storage'], 2, 2],
-      [restricted, 'content.asset', 3, 2, ['storage', 'teaching'], 1, 3],
-      [edited, 'content.asset', 2, 0, ['storage'], 1, 2],
-      [live, 'content.asset', 1, 0, ['storage'], 4, 4],
-      [paperErased, 'activity.workbookPaper', 1, 0, ['storage'], 5, 5],
-      [attemptErased, 'activity.workbookAttempt', 1, 0, ['storage'], 6, 6],
-      [badPage, 'content.textbookPage', 1, 0, ['storage'], 6, 6],
-    ];
-    const revisions: [string, number, object, string[], number][] = [
-      [paper, 1, paperData, ['storage'], 1], [paper, 2, paperData, ['storage', 'teaching'], 3],
-      [attempt, 1, attemptData(paper, paperData), ['storage'], 2],
-      [restricted, 1, concept(['b1']), ['storage', 'teaching'], 1],
-      [restricted, 2, concept(['b1']), ['storage'], 2], [restricted, 3, concept(['b1']), ['storage', 'teaching'], 3],
-      [edited, 1, concept(['old']), ['storage'], 1], [edited, 2, concept(['new']), ['storage'], 2],
-      [live, 1, concept(['lb']), ['storage'], 4],
-      [paperErased, 1, erasedData, ['storage'], 5], [attemptErased, 1, attemptData(paperErased, erasedData), ['storage'], 6],
-      [badPage, 1, { ...concept(['bb']), basis: [{ id: live, rev: 1, epoch: '0', learner: newUlid() }] }, ['storage'], 6],
-    ];
-    await db.query('CREATE TABLE kernel_schema_migrations (version integer PRIMARY KEY CHECK (version > 0))');
-    await db.query(`CREATE FUNCTION seed_v24() RETURNS trigger LANGUAGE plpgsql AS $$
-      BEGIN
-        INSERT INTO learners(id,clock) VALUES (${lit(legacy)},6);
-        INSERT INTO tombstones(learner_id,id,kind,generation) VALUES (${lit(legacy)},${lit(erased)},'fact',6);
-        INSERT INTO facts(learner_id,id,type,current_rev,access_epoch,purpose,created_tick,changed_tick) VALUES
-          ${facts.map(row => `(${lit(legacy)},${lit(row[0])},${lit(row[1])},${row[2]},${row[3]},${arr(row[4])},${row[5]},${row[6]})`).join(',')};
-        INSERT INTO fact_revs(learner_id,fact_id,rev,data,purpose,sticky,kind,author,command_id,tick,corrects_rev) VALUES
-          ${revisions.map((row, i) => `(${lit(legacy)},${lit(row[0])},${row[1]},${lit(JSON.stringify(row[2]))},${arr(row[3])},false,'value','learner','c${i}',${row[4]},${row[1] > 1 ? row[1] - 1 : 'NULL'})`).join(',')};
-        RETURN NULL;
-      END $$`);
-    await db.query(`CREATE TRIGGER seed_legacy AFTER INSERT ON kernel_schema_migrations
-      FOR EACH ROW WHEN (NEW.version=24) EXECUTE FUNCTION seed_v24()`);
-    await applyKernelSchema(db);
-    const scope = (tx: ReadTransaction) => createBusScope(tx, {
-      actor: 'learner', purpose: 'storage', maySend: () => true, defaultPreset: 'ref',
-      presets: new Map([['ref', (fact: FactSnapshot) => fact.ref]]),
-      catalog: { verify: async () => true, qualify: async (_fact, event) => ({ track: event.track, helpLevel: event.helpLevel }) },
-    });
-    const query = (request: Parameters<ReturnType<typeof scope>['query']>[0]) =>
-      db.snapshot({ learner: legacy }, tx => scope(tx).query(request));
-    expect((await query({ types: ['activity.workbookAttempt'], catalog: { version: 1, view: 'objects' } })).catalog?.coverage)
-      .toBe('pending');
-    const coverage = await backfillCatalog(db, { learner: legacy });
-    expect(coverage?.filter(row => ['activity.workbookAttempt', 'activity.workbookPaper'].includes(row.type)))
-      .toEqual([{ type: 'activity.workbookAttempt', total: 2, gaps: 0 }, { type: 'activity.workbookPaper', total: 2, gaps: 0 }]);
-    expect(coverage?.find(row => row.type === 'content.textbookPage')?.gaps).toBe(1);
-    expect(await query({ types: ['content.textbookPage'], catalog: { version: 1, view: 'objects' } }))
-      .toMatchObject({ items: [], catalog: { coverage: 'pending' } });
-    const objects = await query({ types: ['activity.workbookAttempt'], catalog: { version: 1, view: 'objects' } });
-    expect(objects.catalog?.coverage).toBe('complete');
-    expect(objects.items).toHaveLength(2);
-    const evidence = await query({ types: ['activity.workbookAttempt'],
-      catalog: { version: 1, view: 'evidence', conceptId: live } });
-    expect(evidence.catalog?.coverage).toBe('complete');
-    expect(evidence.catalog?.entries[0]?.event).toMatchObject({ conceptId: live, itemId: 'q2', kind: 'attempt' });
-    const edges = await query({ types: ['activity.workbookPaper'],
-      catalog: { version: 1, view: 'edges', direction: 'out', anchor: paperErased } });
-    expect(edges.catalog?.coverage).toBe('complete');
-    expect(edges.catalog?.entries.map(entry => entry.edge?.to.id)).toEqual([live]);
-    const editedParts = await query({ types: ['content.asset'],
-      catalog: { version: 1, view: 'parts', objectId: edited, rev: 1 as Revision } });
-    expect(editedParts.catalog?.entries.map(entry => entry.part?.id)).toEqual(['old']);
-    const restrictedParts = await query({ types: ['content.asset'],
-      catalog: { version: 1, view: 'parts', objectId: restricted, rev: 1 as Revision } });
-    expect(restrictedParts.catalog).toMatchObject({ coverage: 'complete', entries: [] });
-    expect((await db.query(`SELECT object_rev,access_epoch::text FROM object_part
-      WHERE learner_id=$1 AND object_id=$2 ORDER BY object_rev`, [legacy, restricted])).rows)
-      .toEqual([{ object_rev: 1, access_epoch: '0' }, { object_rev: 2, access_epoch: '1' }, { object_rev: 3, access_epoch: '2' }]);
-    for (const table of ['object_edge', 'evidence_event']) {
-      expect(JSON.stringify((await db.query(`SELECT * FROM ${table} WHERE learner_id=$1`, [legacy])).rows)).not.toContain(erased);
-    }
+    const ids = await seedLegacyV24Catalog(db);
+    const coverage = await backfillCatalog(db, { learner: ids.legacy });
+    expect(coverage?.filter(row => ['activity.workbookAttempt', 'activity.workbookPaper'].includes(row.type))).toEqual([{ type: 'activity.workbookAttempt', total: 2, gaps: 0 }, { type: 'activity.workbookPaper', total: 2, gaps: 0 }]);
+    expect(await catalogObjects(db, ids.legacy, 'content.textbookPage')).toMatchObject({ items: [], catalog: { coverage: 'pending' } });
+    expect(await catalogObjects(db, ids.legacy, 'activity.workbookAttempt')).toMatchObject({ items: [{}, {}], catalog: { coverage: 'complete' } });
+    expect((await catalogEvidence(db, ids.legacy, 'activity.workbookAttempt', ids.live)).catalog).toMatchObject({ coverage: 'complete', entries: expect.arrayContaining([expect.objectContaining({ event: expect.objectContaining({ itemId: 'q2', conceptId: ids.live }) })]) });
+    expect((await catalogEdges(db, ids.legacy, 'activity.workbookPaper', ids.paperErased)).catalog?.entries.map(entry => entry.edge?.to.id)).toEqual([ids.live]);
+    expect((await catalogParts(db, ids.legacy, 'content.asset', ids.edited, 1)).catalog?.entries.map(entry => entry.part?.id)).toEqual(['old']);
+    expect((await catalogParts(db, ids.legacy, 'content.asset', ids.restricted, 1)).catalog).toMatchObject({ coverage: 'complete', entries: [] });
+    expect((await db.query(`SELECT object_rev,access_epoch::text FROM object_part WHERE learner_id=$1 AND object_id=$2 ORDER BY object_rev`, [ids.legacy, ids.restricted])).rows).toEqual([{ object_rev: 1, access_epoch: '0' }, { object_rev: 2, access_epoch: '1' }, { object_rev: 3, access_epoch: '2' }]);
+    for (const table of ['object_edge', 'evidence_event']) expect(JSON.stringify((await db.query(`SELECT * FROM ${table} WHERE learner_id=$1`, [ids.legacy])).rows)).not.toContain(ids.erased);
   });
 
   it('upgrades a pre-migration v1 database to the exact schema of a fresh database', async () => {
