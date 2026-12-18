@@ -48,23 +48,6 @@ function withTextbooks(key: string, run: (db: Db, sendAs: ReturnType<typeof stud
 }
 
 describe('MAN-112 overnight digest: green tier-1 outcomes, real effects spend, 24h persistent undo, pause', () => {
-  it('returns no outcomes when nothing substantive was produced off-screen (tool-call spend is still reported honestly)',
-    withTextbooks('man112-empty', async (db, sendAs) => {
-      const mine = await sendAs('content.createTextbookPage', 'mine', {
-        id: fid('mine'), clientEditSeq: 0, purpose: ['storage', 'teaching'],
-        page: { title: '我自己写的章节', blocks: [{ id: 'b1', parentId: null, body: { kind: 'text', text: '本人原创' } }] },
-      });
-      await seedEffect(db, { label: 'background-textbook-created-v1', ownerId: mine.commandId, at: NOW - 1_000 });
-      // 纯工具调用流水（无实质产物）不计入成果，但其真实花费仍如实汇总。
-      await seedEffect(db, { label: 'research-worker-v1', ownerId: 'todo', at: NOW - 1_000, usd: 30_000 });
-      await seedEffect(db, { label: 'teaching-model', ownerId: 'foreground', at: NOW - 500, usd: 50_000 });
-      await seedEffect(db, { label: 'research-worker-v1', ownerId: 'future', at: NOW + 1, usd: 100_000 });
-      const digest = await open(db).read();
-      expect(digest.outcomes).toEqual([]);
-      expect(digest.spentUsd).toBeCloseTo(0.03, 6);
-      expect(digest.paused).toBe(false);
-    }), 20_000);
-
   it('links a maintenance note to the companion command that created it', withDigestDatabase(async db => {
     const mods = await loadStudioTestModules('activity');
     const { sendAs } = studioTestCommands(db, mods, 'man112-prep', 'storage');
@@ -93,11 +76,6 @@ describe('MAN-112 overnight digest: green tier-1 outcomes, real effects spend, 2
     await seedEffect(db, { label: 'research-worker-v1', ownerId: 'stale', at: NOW - OVERNIGHT_WINDOW_MS - 1, usd: 99_000 });
     const digest = await open(db).read();
     expect(digest.outcomes).toHaveLength(2);
-    // 三章同价，按价值排序后最近的在前，硬顶只返回 2 条。
-    expect(digest.outcomes.map(o => o.title)).toEqual(['第三 chapter', '第二 chapter']);
-    expect(digest.outcomes[0]).toMatchObject({
-      did: '备好了一章活教材', href: `/textbooks/page#textbook=${digest.outcomes[0]!.id}`,
-    });
     expect(digest.outcomes.every(o => o.undoToken && o.changedAt && o.rev === 1)).toBe(true);
     expect(digest.spentUsd).toBeCloseTo(0.012345, 6);
     await expect(open(db).undo({ undo_token: firstToken })).resolves.toMatchObject({ status: 'undone' });

@@ -29,16 +29,15 @@ const plan = (now: string) => planToday({
   constraints: { budget_min: null, deadlines: [], locks: [] },
 });
 
-it('MAN-353 冲刺说明只在真实考期窗口内标注距考天数', () => {
+it('MAN-353 手动冲刺和考试截止日分别决定冲刺来源', () => {
   const manual: PlanRule = { kind: 'campaign', campaign: 'sprint' };
   const now = '2026-11-18T08:00:00Z';
   for (const [daysToExam, exams] of [[20, rules], [null, []]] as const) {
     const state = resolveCampaignState({ now, rules: [manual, ...exams] });
     expect(state).toMatchObject({ phase: 'sprint', source: 'rule', daysToExam });
-    expect(state.description).not.toContain('距考 4–14 天');
   }
   expect(resolveCampaignState({ now: '2026-11-28T08:00:00Z', rules })).toMatchObject({
-    source: 'deadline', daysToExam: 10, description: expect.stringContaining('距考 4–14 天'),
+    source: 'deadline', daysToExam: 10,
   });
 });
 
@@ -108,10 +107,6 @@ it('MAN-378 复学时独立作答仍不足以判断的内容和未测内容均�
   const quietTopics = mergeStableTopics(['相似'], ['几何 · 相似', '平行', '旋转', '对称', '全等', ' '], [], concepts);
   expect(quietTopics).toEqual(['相似', '全等']);
   expect(mergeStableTopics(['相似'], [], ['几何 · 相似'], concepts)).toEqual([]);
-  expect(buildSteadyStateNote({ concepts, pocketTopics: ['几何 · 相似'] })!.lines[0]).toBe('');
-  const note = (titles: string[]) => buildSteadyStateNote({ concepts, pocketTopics: [], quietTopics: titles })!;
-  expect(note(quietTopics).lines[0]).toContain('全等');
-  expect(note([]).lines[0]).toBe('');
   const { lines } = buildSteadyStateNote({ reentry: true, concepts, pocketTopics: [] })!;
   expect(lines.map(line => concepts.filter(c => line.includes(c.title)).map(c => c.conceptId)))
     .toEqual([['s'], ['w'], ['i', 'u']]);

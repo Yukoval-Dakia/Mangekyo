@@ -120,6 +120,10 @@ _避免_：Copilot、助手
 
 ## 结构
 
+**Kagami（镜心）**
+Mangekyō 的单机 PG18 统一计算与存储平台及去孤岛架构。各领域共享单一事实账本、八张可重建物理投影和统一的同步撤权屏障。
+见 [ADR-0051](docs/adr/0051-unified-compute-storage-platform.md)。
+
 **内核（Kernel）**
 保存事实与推导、执行生效协议、接收命令、调度推导器、承载会话的部分。
 

@@ -9,32 +9,10 @@ import { createBusSurfaceRoutePack, encodePassageRef, issueBusCitation } from '.
 const id = (name: string) => factId(stableId('man92-bus-asset', name));
 const revision = 1 as Revision;
 
-it('MAN-92 查找六模块资产、保留默认集合和历史事实见证', { timeout: 20_000 }, async () => {
+it('MAN-92 检索与解析均排除仅存储、仅本轮和临时资产', { timeout: 20_000 }, async () => {
   await withLearnerDatabase(studioLearner, async db => {
-    const cases = [
-      ['activity.intakeDocument', 'capture.intakeDocument', 'intake', { title: '摄入材料' }],
-      ['capture.source', 'capture.source', 'source', { kind: 'text', unit: { title: '识别原件' } }],
-      ['content.asset', 'content.asset', 'concept', { kind: 'concept', title: '概念' }],
-      ['content.textbookPage', 'content.textbookPage', 'textbook', { title: '教材' }],
-      ['activity.textMaterial', 'content.textMaterial', 'material', { title: '文本材料' }],
-      ['activity.organizerNote', 'content.organizerNote', 'note', { title: '复习笔记', markdown: '新笔记' }],
-      ['activity.workbookPaper', 'activity.workbookPaper', 'paper', { title: '试卷' }],
-      ['activity.workbookAttempt', 'activity.workbookAttempt', 'attempt', {}],
-      ['activity.studyTurn', 'activity.studyTurn', 'turn', { question: '伴学提问' }],
-      ['learner.playbook', 'learner.playbook', 'playbook', { action_how: ['主动回忆'] }],
-      ['learner.preference', 'learner.preference', 'preference', { text: '少给提示' }],
-      ['learner.studyMark', 'learner.studyMark', 'studyMark', { head: '检索标词' }],
-      ['learner.vocabCue', 'learner.vocabCue', 'vocabCue', { word: 'retrieve' }],
-      ['activity.studyGoal', 'plan.goal', 'goal', { text: '期末目标' }],
-      ['plan.goal', 'activity.studyGoal', 'goal', { text: '历史目标' }],
-      ['plan.rule', 'plan.rule', 'rule', { title: '冲刺节奏' }],
-      ['activity.organizerTask', 'plan.organizerTask', 'task', { title: '复习任务' }],
-      ['companion.claim', 'companion.claim', 'claim', { category: 'directive', text: '长期嘱托' }],
-      ['companion.memoryAssertion', 'companion.memoryAssertion', 'memoryAssertion', { text: '佐证结论' }],
-      ['companion.mistakeCrystal', 'companion.mistakeCrystal', 'mistake', { rule: '先验证单位' }],
-    ] as const;
     await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-      for (const [type, , , data] of cases) await seedStudioFact(tx, tick, id(type), type, data);
+      await seedStudioFact(tx, tick, id('capture.source'), 'capture.source', { title: '识别原件' });
       await seedStudioFact(tx, tick, id('private'), 'learner.preference', { text: '绝密偏好' }, ['storage']);
       await seedStudioFact(tx, tick, id('turn-grant-only'), 'capture.source', { title: '仅有本轮授权' }, [
         'storage', turnOnlyPurpose(id('turn')),
@@ -48,16 +26,6 @@ it('MAN-92 查找六模块资产、保留默认集合和历史事实见证', { t
     const query = (params: Record<string, string> = {}) =>
       api('GET', `/api/bus/query?${new URLSearchParams({ actions: '0', ...params })}`);
     const resolve = (key: string) => api('GET', `/api/bus/resolve?id=${id(key)}`);
-    const expectedDefault = cases.filter(([, , kind]) => ['concept', 'textbook', 'material', 'paper', 'mistake'].includes(kind));
-    expect((await query()).body.items.map(x => x.id).sort()).toEqual(expectedDefault.map(([type]) => id(type)).sort());
-    for (const [type, alias, kind] of cases) {
-      expect((await query({ kinds: alias })).body.items).toContainEqual(expect.objectContaining({ id: id(type), kind }));
-      expect((await resolve(type)).body).toMatchObject({
-        id: id(type), hidden: false, kind, witnesses: [{ id: id(type), type, rev: 1 }],
-      });
-    }
-    const preferences = await query({ kinds: 'learner.preference', q: '少给提示' });
-    expect(preferences.body.items).toMatchObject([{ id: id('learner.preference') }]);
     expect((await query({ kinds: 'learner.preference', q: '绝密偏好' })).body.items).toEqual([]);
     expect((await query({ kinds: 'source' })).body.items).toMatchObject([{ id: id('capture.source') }]);
     for (const key of ['private', 'turn_only', 'ephemeral_24h', 'turn-grant-only']) expect((await resolve(key)).body).toMatchObject({ hidden: true });

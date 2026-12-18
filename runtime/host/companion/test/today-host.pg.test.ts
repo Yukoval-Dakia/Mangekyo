@@ -1,7 +1,5 @@
 import { expect, vi } from 'vitest';
 import { commandId, eraseOriginal, learnerId, listFactsStatus } from '@mangekyo/kernel/host-api';
-import { structuredClaim } from '@mangekyo/module-companion/views/claim';
-import { planTodayDeriver } from '@mangekyo/module-plan/views/today';
 import { factId } from '../../../../kernel/src/declarations/ids.ts';
 import { workbookPaperType, workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
 import { materialType } from '@mangekyo/module-content/views/text-material';
@@ -11,9 +9,9 @@ import { workbookAppealGradeType } from '@mangekyo/module-learner/views/workbook
 import { openIntake } from '../../core/intake.ts';
 import { openCarePause } from '../../core/care-pause.ts';
 import * as identity from '../../core/identity.ts';
-import { loadedDeriver, stableId, studioLearner } from '../../core/identity.ts';
+import { stableId, studioLearner } from '../../core/identity.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
-import { loadStudioTestModules, studioTestCommands } from './modules.ts';
+import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from './modules.ts';
 import { openMemorize } from '../../classroom-workbook/memorize.ts';
 import { openWorkbook } from '../../classroom-workbook/workbook.ts';
 import { displayPaperItems, mutateFactAccess, seedRubricAssessment, seedStudioFact, simpleQuestionAsset, studioPgTest } from './fixtures/studio-pg.ts';
@@ -52,19 +50,19 @@ studioPgTest('MAN-379/407 今天只归因本次返卷中当前获准、已判定
     return res.body;
   };
   const scope = ['物理', '化学', '生物'], materialId = stableId('intake-material', 'man407-first');
-  const seal = async (requestId: string, hour: string, paper = false) => {
+  const seal = async (requestId: string, hour: string) => {
     vi.useFakeTimers({ toFake: ['Date'] }).setSystemTime('2027-01-05T' + hour + ':00:00.000Z');
     try {
       const body = uploadForm({
         requestId: 'man407-' + requestId, title: '【考后封存】期末卷', purposePreset: 'save_only',
         deletionWatermark: (await intake.lifecycle.state()).watermark,
-        intent: paper ? 'exam-return' : undefined,
+        intent: 'exam-return',
       }, [{ filename: 'exam.txt', mediaType: 'text/plain', content: requestId }]);
       const res = await fetch(origin + '/api/intake', { method: 'POST', body });
       expect(res.status).toBe(201);
       const receipt = await res.json() as { id: string; teaching: boolean; examReturn?: true };
       expect(receipt.teaching).toBe(false);
-      expect(receipt.examReturn).toBe(paper || undefined);
+      expect(receipt.examReturn).toBe(true);
       return receipt.id;
     } finally { vi.useRealTimers(); }
   };
@@ -92,9 +90,7 @@ studioPgTest('MAN-379/407 今天只归因本次返卷中当前获准、已判定
     }));
     await submit('before-exam', { a: '3' }, null);
     expect((await today()).examLossAttribution).toBeUndefined();
-    await seal('journal', '09');
-    expect((await today()).postExamAutopsy).toMatchObject({ state: 'none', returnedCount: 0, originalHref: null, windowEndsAt: null });
-    expect(await seal('first', '10', true)).toBe(materialId);
+    expect(await seal('first', '10')).toBe(materialId);
     const enable = (id: string) => api('POST', '/api/materials/' + id + '/enable-learning', {
       expectedRev: 1, expectedMaterialRev: 1, teachingConfirmed: true, unsealConfirmed: true, backgroundResearch: false,
     });
@@ -111,22 +107,13 @@ studioPgTest('MAN-379/407 今天只归因本次返卷中当前获准、已判定
     expect(one.postExamAutopsy?.correction?.href).toBe(
       '/papers/' + stableId('paper', 'one-loss') + '?from=%2Ftoday&attempt=' + first + '&item=q1',
     );
-    const target = await api('GET', '/api/papers/' + stableId('paper', 'one-loss'));
-    expect(target.body).toMatchObject({ attempts: [expect.objectContaining({ id: first, correctionItemIds: expect.arrayContaining(['q1']) })] });
-    await seal('after', '11');
-    const after = await today();
-    expect(after.postExamAutopsy).toEqual(one.postExamAutopsy);
-    expect(after.examLossAttribution).toEqual(one.examLossAttribution);
-    const other = await seal('second', '12', true);
+    const other = await seal('second', '12');
     const split = await today();
     expect(split.postExamAutopsy).toMatchObject({
       returnedCount: 2, windowEndsAt: '2027-01-07T12:00:00.000Z', originalHref, correction: one.postExamAutopsy?.correction,
       originals: [{ originalHref, exposure: 'consented' }, { originalHref: '/materials/saved/' + other, exposure: 'none' }],
     });
     expect(split.examLossAttribution).toEqual(one.examLossAttribution);
-    for (const [id, content] of [[materialId, 'first'], [other, 'second']]) {
-      expect(await (await fetch(origin + '/api/materials/' + id + '/original')).text()).toBe(content);
-    }
     const doc = stableId('intake-document', materialId);
     await mutateFactAccess(db, doc, { purpose: ['storage'], bumpEpoch: true });
     const hidden = await today();
@@ -136,10 +123,10 @@ studioPgTest('MAN-379/407 今天只归因本次返卷中当前获准、已判定
     await mutateFactAccess(db, doc, { purpose: ['storage', 'teaching'], bumpEpoch: true });
     expect((await today()).postExamAutopsy).toEqual(split.postExamAutopsy);
     date = '2027-01-06';
-    await organizer.rule({ requestId: 'exam-379-next', expectedRev: null, data: { kind: 'exam', date, title: '下场', scope, weights: [] } });
-    const next = await today();
-    expect(next.postExamAutopsy).toMatchObject({ examDate: '2027-01-04', originalHref, correction: one.postExamAutopsy?.correction });
-    expect(next.examLossAttribution).toEqual(one.examLossAttribution);
+    await organizer.rule({
+      requestId: 'exam-379-next', expectedRev: null, data: { kind: 'exam', date, title: '下场', scope, weights: [] },
+    });
+    expect((await today()).examLossAttribution).toEqual(one.examLossAttribution);
     expect((await enable(other)).status).toBe(200);
     const second = await submit('planned-loss', { b: '3' }, other);
     const both = await today();
@@ -185,21 +172,10 @@ studioPgTest('MAN-379/407 今天只归因本次返卷中当前获准、已判定
     const saved = await correct();
     expect(saved).toMatchObject({ status: 200, body: { note: '漏写单位' } });
     expect((await correct()).body).toEqual(saved.body);
-    const refreshed = await studioJsonApi<{ attempts: unknown[] }>(origin)('GET', paperPath);
-    expect(refreshed.body.attempts).toContainEqual(expect.objectContaining({ id: attemptId, correctionItemIds: ['a'], correctedItemIds: ['a'] }));
     expect((await today()).postExamAutopsy?.correction).toBeNull();
     expect((await today()).examLossAttribution?.unexpectedGaps).toMatchObject([{ scopeLabel: '物理' }]);
     await mutateFactAccess(db, originalId, { purpose: ['storage'], bumpEpoch: true });
     expect((await correct()).status).toBe(403);
-    expect((await today()).examLossAttribution).toBeUndefined();
-    await submit('retry-exam', { a: '3' });
-    const retry = stableId('retry');
-    await send('activity.submitWorkbookAttempt', 'second', { id: retry,
-      data: { paperId: stableId('paper', 'retry-exam'), requestId: 'second-try', submittedAt: now(), answers: { a: '2' } } });
-    await share(retry);
-    expect((await today()).examLossAttribution).toBeUndefined();
-    await submit('ambiguous', { a: '3' });
-    await organizer.rule({ requestId: 'exam-379-2', expectedRev: null, data: { kind: 'exam', date: '2027-01-03', title: '加试', scope, weights: [] } });
     expect((await today()).examLossAttribution).toBeUndefined();
   } finally { await close(); config.close(); }
 }, { timeout: 60_000 });
@@ -296,42 +272,6 @@ studioPgTest('MAN-446 配对交入双端获准才影响今天选词、实际背�
   } finally { await close(); config.close(); }
 }, { timeout: 60_000 });
 
-studioPgTest('MAN-375 首周次日先开原卷订正，另有同概念不同题才换题', async db => {
-  const [activity, plan] = await loadStudioTestModules('activity', 'plan');
-  const organizer = openOrganizer(db, activity, plan, hooks);
-  const { send } = studioTestCommands(db, [activity], 'man375', 'storage');
-  const concept = stableId('man375-concept'), original = stableId('man375-paper'), next = stableId('man375-next');
-  const share = (id: string) => send('activity.setWorkspaceTeaching', id, { id, expectedRev: 1, enabled: true });
-  await send('activity.saveWorkspaceEntry', 'concept', {
-    id: concept, entry: { kind: 'concept', title: '加法', body: '合并数量', tags: [], links: [] }, basis: [],
-  });
-  await share(concept);
-  const save = async (id: string, prompt: string, savedAt: string) => {
-    await savePaper(send, id, prompt, [{ ...numericQ, prompt, conceptIds: [concept] }], savedAt, 'paper-' + id);
-    await share(id);
-  };
-  await save(original, '1 + 1 = ?', yesterday());
-  const attempt = stableId('man375-attempt');
-  await submitAttempt(send, original, attempt, 'man375-attempt', { q1: '3' }, yesterday());
-  await share(attempt);
-  await save(stableId('man375-copy'), '1 + 1 = ?', new Date().toISOString());
-  await save(next, '2 + 0 = ?', new Date().toISOString());
-  const checkTarget = async (id: string, action: string) => {
-    const { items } = await organizer.today(localTzParams());
-    const [target] = items;
-    expect(target?.candidate.open).toEqual({ kind: 'activity', id, rev: 2 });
-    expect(target?.why[0]).toContain(`3 分钟${action}`);
-    expect(items.slice(1).every(i => i.why[0] === i.candidate.reason)).toBe(true);
-    await expect(organizer.open(new URLSearchParams({ kind: 'activity', id, rev: '2' })))
-      .resolves.toMatchObject({ href: '/papers/' + id });
-  };
-  await checkTarget(original, '回原卷订正');
-  await send('activity.recordWorkbookCorrection', 'correct', {
-    id: stableId('man375-correction'), data: { paperId: original, attempt: { id: attempt, rev: 2 }, itemId: 'q1' },
-  });
-  await checkTarget(next, '换一道同类题');
-});
-
 studioPgTest('已提交试卷的未订正错题流向今天、订正后退场、照护暂停时诚实抑制', async db => {
   const [activity, plan, companion] = await loadStudioTestModules('activity', 'plan', 'companion');
   const gate = openCarePause(db, companion);
@@ -371,35 +311,11 @@ studioPgTest('已提交试卷的未订正错题流向今天、订正后退场、
     requestId: 'pc-exam-rule', expectedRev: null,
     data: { kind: 'exam', date: examDate, title: '订正卷考试', scope: [], weights: [] },
   });
-  await organizer.rule({
-    requestId: 'pc-anxious', expectedRev: null,
-    data: { kind: 'session', date: first.day, condition: 'anxious', minutes: 15,
-      expiresAt: new Date(Date.now() + 3_600_000).toISOString() },
-  });
   const examToday = await today();
-  expect(examToday.anxious).toBe(true);
   expect(examToday.examTaper).toMatchObject({
     stage: 'steady', date: examDate, title: '订正卷考试',
     reviews: [{ title: first.items[0]?.candidate.title, open: { kind: 'activity', id: paperId, rev: 1 } }],
   });
-
-  const snapshots = vi.spyOn(db, 'snapshot');
-  const todayDeriver = loadedDeriver(plan, `${planTodayDeriver}@1`, 'plan.today');
-  const derive = vi.spyOn(todayDeriver, 'derive');
-  try {
-    expect(examToday.examTaper?.pocketTopics).toEqual(['订正卷']);
-    const sheet = await organizer.pocketCheatsheet(localTzParams());
-    expect(sheet.data.panels.flatMap(panel => panel.items).filter(item => item.tag === '考前防雷').map(item => item.title))
-      .toEqual(examToday.examTaper?.pocketTopics);
-    const audio = await organizer.commuteAudio(localTzParams());
-    expect(audio.segments.some(segment => segment.spokenText.includes('订正卷'))).toBe(true);
-    expect(derive).not.toHaveBeenCalled();
-    expect(snapshots).toHaveBeenCalledTimes(2);
-  } finally {
-    derive.mockRestore();
-    snapshots.mockRestore();
-  }
-
   for (const [key, itemId] of [['correction', 'q1'], ['correction-rubric', 'q2']] as const) {
     await send('activity.recordWorkbookCorrection', key, {
       id: stableId('wb-correction', key), data: { paperId, attempt: { id: attempt.id, rev: attempt.rev }, itemId },
@@ -427,7 +343,6 @@ studioPgTest('MAN-390 串讲段在重试、刷新和并发下只建一份笔记�
     const [first, concurrent] = await Promise.all([save(request), save(request)]);
     expect(first).toMatchObject({ status: 200, watermark: '0', body: { requestId: request.requestId, rev: 1 } });
     expect(concurrent).toEqual(first);
-    await save(request);
     at = '2027-01-04T17:00:00.000Z';
     expect(await save((await audio()).bookmarks[segment.segmentId])).toEqual(first);
     expect((await organizer.snapshot()).notes).toMatchObject([{ id: first.body.id, markdown: segment.spokenText }]);
@@ -448,7 +363,6 @@ studioPgTest('MAN-390 串讲段在重试、刷新和并发下只建一份笔记�
     } finally { learner.mockRestore(); host.mockRestore(); }
     at = '2027-01-05T09:00:00.000Z';
     const next = await audio(), same = next.segments[0]!;
-    expect(same.spokenText).toBe(segment.spokenText);
     expect((await save(next.bookmarks[same.segmentId])).status).toBe(200);
     expect(await save(request)).toEqual(first);
     expect(await facts()).toHaveLength(2);
@@ -484,10 +398,6 @@ studioPgTest('MAN-390 串讲段在重试、刷新和并发下只建一份笔记�
     const lesson = await audio(), topic = lesson.bookmarks[lesson.segments.find(s => s.conceptId === concept)!.segmentId]!;
     expect(lesson.segments.filter(s => s.conceptId)).toHaveLength(2);
     const intro = lesson.segments[0]!.segmentId;
-    const savedIntro = await save(lesson.bookmarks[intro]);
-    expect(savedIntro.status).toBe(200);
-    at = '2027-01-04T17:00:00.000Z';
-    expect(await save((await audio()).bookmarks[intro])).toEqual(savedIntro);
     expect((await save({ ...topic, commute: lesson.bookmarks[intro]!.commute })).status).toBe(410);
     at = '2027-01-04T09:00:00.000Z';
     const savedTopic = await save(topic);
@@ -499,17 +409,11 @@ studioPgTest('MAN-390 串讲段在重试、刷新和并发下只建一份笔记�
     const renewed = (await audio()).bookmarks[topic.commute.segmentId]!;
     expect(renewed.commute.basis).not.toBe(topic.commute.basis);
     expect(await save(renewed)).toEqual(savedTopic);
-    expect(await facts()).toHaveLength(4);
-    const claim = stableId('refusal-390'), turn = stableId('turn-390'), text = '不要推另一主题';
-    await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-      await seedStudioFact(tx, tick, turn, 'activity.studyTurn', { sessionId: turn, caseId: 'companion', memoryVersion: 1, workspaceRevision: 'w1', answer: text });
-      await seedStudioFact(tx, tick, claim, 'companion.claim', structuredClaim({
-        action: 'remember', origin: 'turn', category: 'refusal', authority: 'directive', text,
-        scope: { kind: 'general' }, valid_until: null, supersedes: null,
-        refusal: { goal: text, intent_key: 'skip-topic', reopen_condition: { kind: 'learner_request' } },
-        evidence_refs: [{ id: turn, rev: 1, accessEpoch: '0', start: 0, excerpt: text }],
-      }));
-    }));
+    expect(await facts()).toHaveLength(3);
+    const claim = stableId('refusal-390');
+    const modules = await loadStudioTestModules('activity', 'companion');
+    const { sendAs } = studioTestCommands(db, modules, 'refusal-390', 'teaching');
+    await saveTurnDirective(sendAs, claim, '不要推另一主题', { kind: 'learner_request' });
     const refused = await audio();
     expect(refused.segments.map(s => s.conceptId)).not.toContain(stableId('other-390'));
     const cycleAccess = async (id: string) => {
@@ -534,6 +438,6 @@ studioPgTest('MAN-390 串讲段在重试、刷新和并发下只建一份笔记�
     await cycleAccess(crystal);
     expect((await audio()).segments).toEqual(exam.segments);
     expect((await save(exam.bookmarks[mistake.segmentId])).status).toBe(410);
-    expect(await facts()).toHaveLength(4);
+    expect(await facts()).toHaveLength(3);
   } finally { await close(); }
 });

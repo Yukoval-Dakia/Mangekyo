@@ -71,7 +71,8 @@ packages/contracts              ← @mangekyo/contracts：零外部依赖的跨�
 
 ## 2. 内核数据模型、统一总线与生效协议
 
-[ADR-0051](adr/0051-unified-compute-storage-platform.md) 决定以单一事实账本和八张可重建物理投影支持长期档案。P0 仅建基准，P1 起经契约评审分阶段迁移。现行读写、授权与生效协议继续有效。
+[ADR-0051](adr/0051-unified-compute-storage-platform.md) 确立统一计算与存储平台 **Kagami（镜心）**，以单一事实账本和八张可重建物理投影支持长期档案。
+P0 仅建基准，P1 起经契约评审分阶段迁移。现行读写、授权与生效协议继续有效。
 
 ### 2.1 学习者串行时钟与核心表
 
@@ -204,7 +205,8 @@ Web 总线的资产注册表按六个模块的事实所有权分组。查询省�
 
 ## 5. 九大平台能力与复用地图（防重复造轮子权威清单）
 
-统一计算与存储平台按 [ADR-0051 §2、§7](adr/0051-unified-compute-storage-platform.md) 复用以下原语。各阶段接通生产入口时同步更新本表。
+统一计算与存储平台 **Kagami（镜心）** 按 [ADR-0051 §2、§7](adr/0051-unified-compute-storage-platform.md) 复用以下原语。
+各阶段接通生产入口时同步更新本表。
 
 沿一次实际教学回合检查这些原语如何协作，见 [Agent 验收指南](AGENT.md)。
 

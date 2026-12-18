@@ -8,7 +8,7 @@
   },
   "scripts": {
     "test": "node scripts/check-test-budget.mjs && vitest run",
-    "test:agent": "vitest run scripts/eval packages/presentation-runtime/mkx executors/llm-transport executors/agent-platform executors/teaching executors/memory-engine modules/companion modules/learner runtime/host/companion/test runtime/host/research/test half-step-chip.test.tsx interference.test.tsx man116-purpose-erasure.test.tsx",
+    "test:agent": "sh scripts/test-agent.sh",
     "test:agent:pg": "node -e \"if (!process.env.MANGEKYO_TEST_DATABASE_URL?.trim()) throw Error('请设置 MANGEKYO_TEST_DATABASE_URL 指向隔离测试库')\" && vitest run --config vitest.pg.config.ts executors/agent-platform executors/memory-engine agent-evidence assembled-witnesses memory-hold-zero-leak learning-retrieval workspace-agent interactive-check turn-only p0-privacy-erasure schedule-agent-job classroom-handout workbook-grant-evidence",
     "test:golden": "vitest run executors/teaching/golden-regression.test.ts runtime/host/companion/test/prd-counterexamples.test.ts",
     "test:pg": "node scripts/check-test-budget.mjs && vitest run --config vitest.pg.config.ts",
