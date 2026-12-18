@@ -14,8 +14,8 @@ it.skipIf(!testDatabaseUrl)('keeps pinned parts, fences cursors and catches a co
     const write = factWriter(db, { learner, purpose: 'storage' });
     const asset = factId(newUlid()), paper = factId(newUlid());
     const type = 'content.asset';
-    const scope = (tx: ReadTransaction, allow = true) => createBusScope(tx, {
-      actor: 'learner', purpose: 'storage', maySend: f => allow || f.ref.id !== asset,
+    const scope = (tx: ReadTransaction, allow = true, purpose = 'storage') => createBusScope(tx, {
+      actor: 'learner', purpose, maySend: f => allow || f.ref.id !== asset,
       defaultPreset: 'ref', presets: new Map([['ref', (f: FactSnapshot) => f.ref]]),
       catalog: { verify: async () => true },
     });
@@ -60,14 +60,19 @@ it.skipIf(!testDatabaseUrl)('keeps pinned parts, fences cursors and catches a co
     expect(coverage?.map(row => row.gaps)).toEqual([0, 0]);
     expect(await inspect()).toEqual(before);
     expect((await db.query('SELECT current_rev FROM object_head WHERE object_id=$1', [asset])).rows).toEqual([{ current_rev: 2 }]);
-    const historical = () => db.snapshot({ learner }, tx => scope(tx).query({
-      types: [type], catalog: { version: 1, view: 'parts', objectId: asset, rev: 1 as Revision },
-    }));
+    const historical = (objectId = asset, rev = 1, purpose = 'storage', allow = true) =>
+      db.snapshot({ learner }, tx => scope(tx, allow, purpose).query({
+        types: [type], catalog: { version: 1, view: 'parts', objectId, rev: rev as Revision },
+      }));
     await db.query("UPDATE work SET spec=spec-'catalog' WHERE learner_id=$1", [learner]);
     expect((await historical()).catalog?.coverage).toBe('pending');
     await backfillCatalog(db, { learner });
     await db.query('UPDATE fact_revs SET revision_epoch=NULL WHERE learner_id=$1 AND fact_id=$2 AND rev=1', [learner, asset]);
     expect((await historical()).catalog?.coverage).toBe('pending');
+    expect((await historical(factId(newUlid()))).catalog).toMatchObject({ coverage: 'complete', entries: [] });
+    expect((await historical(asset, 3)).catalog).toMatchObject({ coverage: 'complete', entries: [] });
+    expect((await historical(asset, 1, 'teaching')).catalog).toMatchObject({ coverage: 'complete', entries: [] });
+    expect((await historical(asset, 1, 'storage', false)).catalog).toMatchObject({ coverage: 'complete', entries: [] });
     const help = factId(newUlid()), correction = factId(newUlid());
     await write([
       { kind: 'create', id: help, factType: 'activity.helpExposure', purpose: ['storage'],

@@ -133,14 +133,19 @@ export function catalogReader<T>(tx: ReadTransaction, actor: FactAccessActor & {
          ON (h.learner_id,h.build_id,h.object_id,h.current_rev,h.access_epoch)=(l.id,l.shadow_build,f.id,f.current_rev,f.access_epoch)
          WHERE f.learner_id=l.id AND f.type=ANY($2) AND f.retracted_rev IS NULL AND h.lifecycle IS DISTINCT FROM 'indexed'
            AND f.purpose && ARRAY[$3,'all']::text[]) AS missing,
-         ($4::text IS NOT NULL AND NOT EXISTS (SELECT FROM facts f WHERE f.learner_id=l.id AND f.id=$4 AND
-           (f.current_rev=$5::int OR (EXISTS (SELECT FROM work w WHERE w.learner_id=l.id AND w.family='projection'
-               AND w.spec->'catalog'->>'build'=l.shadow_build::text AND w.spec->'catalog'->>'floor'=l.projection_floor::text)
-             AND EXISTS (SELECT FROM fact_revs r WHERE r.learner_id=l.id AND r.fact_id=f.id AND r.rev=$5::int
-               AND r.revision_epoch IS NOT NULL))))) AS "stalePart"
+         ($4::text IS NOT NULL AND EXISTS (SELECT FROM facts f JOIN fact_revs r
+             ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,$5::int)
+           WHERE f.learner_id=l.id AND f.id=$4 AND f.type=ANY($2) AND f.retracted_rev IS NULL
+             AND f.purpose && ARRAY[$3,'all']::text[]
+             AND r.kind='value' AND r.purpose && ARRAY[$3,'all']::text[]
+             AND f.current_rev>$5::int
+             AND (r.revision_epoch IS NULL OR NOT EXISTS (SELECT FROM work w
+               WHERE w.learner_id=l.id AND w.family='projection'
+                 AND w.spec->'catalog'->>'build'=l.shadow_build::text
+                 AND w.spec->'catalog'->>'floor'=l.projection_floor::text)))) AS "stalePart"
        FROM learners l WHERE l.id=$1`,
     [tx.learner, filter.types, actor.purpose, oldPart?.id ?? null, oldPart?.rev ?? null]);
-    if (!state || state.missing || state.stalePart) return finish('pending');
+    if (!state || state.missing) return finish('pending');
     const held = new Set((await queryRows<{ id: string }>(tx,
       `SELECT r.data->>'target' AS id FROM facts f JOIN fact_revs r
         ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
@@ -148,6 +153,13 @@ export function catalogReader<T>(tx: ReadTransaction, actor: FactAccessActor & {
     [tx.learner])).map(r => r.id));
     const verify = async (f: FactSnapshot, mode: BusWitness['mode']) =>
       !held.has(f.ref.id) && await policy.verify(f, mode);
+    if (state.stalePart) {
+      const reader = snapshotFactReaders(tx)(actor.purpose, actor.maySend);
+      const old = oldPart && await readAvailable(() =>
+        reader.fact(oldPart.id, { mode: 'pinned', rev: oldPart.rev }));
+      if (old && await readAvailable(() => verify(old, 'pinned'))) return finish('pending');
+      return finish('complete');
+    }
     let after = resume ? resume.after : '';
     const size = limit + 1;
     for (;;) {
