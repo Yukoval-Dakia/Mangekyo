@@ -1,7 +1,7 @@
 import { expect, vi } from 'vitest';
 import {
   commandId, eraseOriginal, factId, listEffectRows, listPendingProposals, listWorkRows, openDurableJobs, readWork, relayPending,
-  type Db, type FactChange, type Revision,
+  type Db, type FactChange, type FactId, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { AgentError } from '@mangekyo/executor-agent-platform';
 import { mapAgentErrorToTeachingError } from '@mangekyo/teaching/authoring-shared';
@@ -308,7 +308,7 @@ studioPgTest('MAN-300 再解读共用提议命令，重放保留原提议且不�
 
 studioPgTest('MAN-660 单题园艺非法引用隔离不中断维护记账与晨报', async db => {
   const [activity, content, companion] = await loadStudioTestModules('activity', 'content', 'companion');
-  const host = studioHost(db), q1 = factId(stableId('man660-q1')), q2 = factId(stableId('man660-q2')), c = factId(stableId('man660-c'));
+  const [q1, q2] = ([factId(stableId('man660-q1')), factId(stableId('man660-q2'))] as [FactId, FactId]).sort(), host = studioHost(db), c = factId(stableId('man660-c'));
   const badId = factId(stableId('man660-bad'));
   const ref = (id: string) => JSON.stringify({ v: 1, fact: { id, rev: 1, type: 'content.asset' }, anchor: { kind: 'block', blockId: 'prompt' } });
   await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
