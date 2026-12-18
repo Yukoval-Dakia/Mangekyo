@@ -46,7 +46,7 @@ export async function seedLegacyV24Catalog(db: Db) {
     [attemptErased, 'activity.workbookAttempt', 1, 0, ['storage'], 6, 6],
     [badPage, 'content.textbookPage', 1, 0, ['storage'], 6, 6],
     [ambiguous, 'content.asset', 2, 1, ['storage'], 1, 2],
-    [ambiguousEdge, 'content.knowledgeEdge', 1, 0, ['storage'], 3, 3],
+    [ambiguousEdge, 'content.knowledgeEdge', 1, 0, ['storage'], 5, 5],
   ];
   const revisions: [string, number, object, string[], number][] = [
     [paper, 1, paperData, ['storage'], 1], [paper, 2, paperData, ['storage', 'teaching'], 3],
@@ -58,7 +58,7 @@ export async function seedLegacyV24Catalog(db: Db) {
     [paperErased, 1, erasedData, ['storage'], 5], [attemptErased, 1, attemptData(paperErased, erasedData), ['storage'], 6],
     [badPage, 1, { ...concept(['bb']), basis: [{ id: live, rev: 1, epoch: '0', learner: newUlid() }] }, ['storage'], 6],
     [ambiguous, 1, concept(['amb1']), ['storage'], 1], [ambiguous, 2, concept(['amb2']), ['storage'], 2],
-    [ambiguousEdge, 1, { kind: 'targets_concept', from: { id: ambiguous, rev: 1 }, to: { id: live, rev: 1 } }, ['storage'], 3],
+    [ambiguousEdge, 1, { kind: 'targets_concept', from: { id: ambiguous, rev: 1 }, to: { id: live, rev: 1 } }, ['storage'], 5],
   ];
   await db.query('CREATE TABLE kernel_schema_migrations (version integer PRIMARY KEY CHECK (version > 0))');
   await db.query(`CREATE FUNCTION seed_v24() RETURNS trigger LANGUAGE plpgsql AS $$
