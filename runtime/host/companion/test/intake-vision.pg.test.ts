@@ -590,6 +590,31 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
     [{ filename: 'exam.txt', content: '试题', mediaType: 'text/plain' }]))).response.status).toBe(400);
   });
 
+  it('题库连带授权在单锁多命令中刷新读取并同步拍卷共用母题', async () => {
+    const [capture, content, activity] = await loadStudioTestModules('capture', 'content', 'activity');
+    const material = await intake.capture({ requestId: 'shared-parent-source', deletionWatermark: await watermark(),
+      title: '共用材料原件', filename: 'shared.txt', bytes: Buffer.from('一段共用材料'), purposePreset: 'save_only' });
+    if (!('id' in material)) throw Error();
+    const saved = await intake.confirmDrafts(material.id, {
+      mode: 'bank', requestId: 'shared-parent-confirm', confirmedByLearner: true, expectedMaterialRev: 1, linkConcepts: true,
+      items: [{ draftId: 'child', title: '子题', stem: '请解答', sharedMaterial: { title: '共用母题', text: '共用材料内容' } }],
+    });
+    if (saved.kind !== 'bank') throw Error();
+    const child = saved.questionIds[0]!;
+    const iqdb = openIqdb(db, false, async () => { throw Error(); }, content, createStudioCommandHooks(), activity, capture);
+    expect(await iqdb.setTeaching(child, { requestId: 'shared-parent-teach', expectedRev: 1, allowed: true,
+      includeSourceMaterial: true })).toMatchObject({ teachingAuthorized: true, sourceMaterialAuthorized: true });
+    const parent = (await db.query<{ id: string }>(`SELECT r.data#>>'{blocks,0,body,source,fact,id}' AS id
+      FROM facts f JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+      WHERE f.learner_id=$1 AND f.id=$2`, [studioLearner, child])).rows[0]!.id;
+    expect(parent).not.toBe(child);
+    const purposes = async (id: string) => (await db.query<{ purpose: string[] }>(
+      'SELECT purpose FROM facts WHERE learner_id=$1 AND id=$2', [studioLearner, id])).rows[0]!.purpose;
+    expect(await purposes(material.id)).toContain('teaching');
+    expect(await purposes(child)).toContain('teaching');
+    expect(await purposes(parent)).toContain('teaching');
+  });
+
   it('全局教研开启仍按封存件用途排队，撤回后旧授权重放不能重新开放', async () => {
     const [capture, content, activity, companion] = await loadStudioTestModules('capture', 'content', 'activity', 'companion');
     const research = openResearch(db, activity, companion, { route: 'isolated', cost: 0, async sample() { throw Error(); } });

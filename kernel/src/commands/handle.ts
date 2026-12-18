@@ -5,13 +5,13 @@ import {
   commandId, factId, learnerId, type CommandId, type FactId, type LearnerId, type Revision, type Tick,
 } from '../declarations/ids.ts';
 import type { CommandContext, CommandReceipt, FactWrite, Json, JsonObject, ValueSchema } from '../declarations/types.ts';
-import { assertDeletionWatermark, assertUnburned } from '../lifecycle.ts';
+import { LifecycleError, assertDeletionWatermark, assertUnburned } from '../lifecycle.ts';
 import type { LoadedModule } from '../loader.ts';
 import { canonicalJsonString } from './canonical.ts';
-import type { CommandRequest, CommandRuntimeOptions, FactWriteTarget } from './contracts.ts';
+import type { CommandRequest, CommandRuntimeOptions, FactChange, FactWriteTarget } from './contracts.ts';
 import { listFactsStatus } from './fact-queries.ts';
 import { createCommandReadContext, FactNotFoundError, FactReadDeniedError, guardAccess } from './reads.ts';
-import { applyFactWrites } from './writes.ts';
+import { applyFactWritesNextTick } from './writes.ts';
 
 type StoredCommand = { readonly type: string; readonly input: unknown; readonly state: CommandReceipt['state']; readonly receipt: unknown };
 type CommandDeclaration = {
@@ -86,9 +86,20 @@ const findStoredCommand = (query: Pick<Db, 'query'>, learner: LearnerId, id: Com
   queryOne<StoredCommand>(query, 'SELECT type, input, state, receipt FROM commands WHERE learner_id=$1 AND id=$2', [learner, id]);
 async function beginCommand(tx: DbTransaction, request: CommandRequest, declaration: CommandDeclaration) {
   await lockLearner(tx, request.learner);
-  await checkLifetime(tx, request);
-  const existing = await findStoredCommand(tx, request.learner, request.id);
-  if (existing) return checkReplay(existing, request);
+  const state = await queryOne<StoredCommand & { burned: boolean; watermark: string }>(
+    tx,
+    `SELECT c.type, c.input, c.state, c.receipt,
+       EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=$1 AND t.kind='command' AND t.id=$2) AS burned,
+       (SELECT COALESCE(max(generation),0)::text FROM erasure_requests e WHERE e.learner_id=$1) AS watermark
+     FROM learners l LEFT JOIN commands c ON c.learner_id=$1 AND c.id=$2 WHERE l.id=$1`,
+    [request.learner, request.id],
+  );
+  if (!state) throw new Error('Learner does not exist');
+  if (state.burned) throw new LifecycleError(410, '这项内容已永久删除。');
+  if (request.deletionWatermark !== undefined && state.watermark !== request.deletionWatermark) {
+    throw new LifecycleError(409, '删除状态已变化。请丢弃旧请求并同步设备。', 'deletion_watermark_stale');
+  }
+  if (state.type !== null) return checkReplay(state, request);
   if (declaration.requiredPurpose !== undefined && request.purpose !== declaration.requiredPurpose) {
     throw new Error(`Command ${request.type} requires purpose ${declaration.requiredPurpose}`);
   }
@@ -202,10 +213,8 @@ async function commitCommand(
   tx: DbTransaction, request: CommandRequest, options: CommandRuntimeOptions, writes: readonly FactWrite[],
   writeTarget: FactWriteTarget, decide?: { readonly proposalId: CommandId; readonly state: 'confirmed' | 'rejected' },
 ): Promise<CommandReceipt> {
-  return tx.withLearnerWrite(async tick => {
-    const rejected = decide?.state === 'rejected';
-    const changes = rejected ? []
-      : await applyFactWrites(tx, tick, writes, { actor: request.actor, purpose: request.purpose, commandId: request.id }, writeTarget);
+  const rejected = decide?.state === 'rejected';
+  const finish = async (tick: Tick, changes: readonly FactChange[]): Promise<CommandReceipt> => {
     const scopedPurposeChanges = changes.flatMap(({ ref, scopedPurpose }) =>
       scopedPurpose === undefined ? [] : [{ id: ref.id, rev: ref.rev, purpose: scopedPurpose }]);
     const receipt: CommandReceipt = {
@@ -220,7 +229,12 @@ async function commitCommand(
       ]);
     }
     return receipt;
-  });
+  };
+  if (rejected || !writes.length) return tx.withLearnerWrite(tick => finish(tick, []));
+  const { tick, changes } = await applyFactWritesNextTick(
+    tx, writes, { actor: request.actor, purpose: request.purpose, commandId: request.id }, writeTarget,
+  );
+  return finish(tick, changes);
 }
 export function createCommandHandler(db: Db, options: CommandRuntimeOptions) {
   const { commands, facts } = commandModules(options.modules);

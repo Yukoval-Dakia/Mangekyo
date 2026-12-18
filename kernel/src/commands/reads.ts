@@ -11,6 +11,7 @@ import { manifestFactInputs, revalidateManifest } from '../derivations/revalidat
 import type { ExternalSourceCheck, ExternalSourceGuard, ExternalSourceRecipient } from '../external-source-guard.ts';
 import { canonicalJsonString } from './canonical.ts';
 import { listTombstonedIds, readLearnerRow } from './fact-queries.ts';
+import { markLearnerLocked } from '../db/learner.ts';
 import { followingRevisionFloor } from './purpose-witness.ts';
 
 const factIdPattern = /^[0-9A-HJKMNP-TV-Z]{26}$/;
@@ -384,6 +385,25 @@ export function snapshotFactReaders(tx: ReadTransaction) {
       );
       for (const id of missing) cache.set(id, undefined);
       for (const row of rows) cache.set(row.id, row);
+    },
+    async preloadFollowingLocked(ids: readonly FactId[]) {
+      let cache = rowsByPurpose.get(purpose);
+      if (!cache) rowsByPurpose.set(purpose, cache = new Map());
+      const missing = [...new Set(ids.map(requireFactId))].filter(id => !cache.has(id));
+      const requested = missing.length ? missing : [requireFactId(ids[0] ?? ('0'.repeat(26) as FactId))];
+      const rows = await queryRows<FactRow & { id: FactId | null; learner_id: string }>(
+        tx,
+        `SELECT l.id AS learner_id, f.id, ${factColumns('$3::text')}, ${followingRevisionFloor('f', '$3::text')} AS equivalent_rev
+         FROM learners l
+         LEFT JOIN facts f ON f.learner_id=l.id AND f.id=ANY($2::text[]) AND ${factNotErased}
+         LEFT JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
+         WHERE l.id=$1 FOR UPDATE OF l`,
+        [tx.learner, requested, purpose],
+      );
+      if (!rows.length) throw new Error('Learner does not exist');
+      markLearnerLocked(tx, tx.learner);
+      for (const id of missing) cache.set(id, undefined);
+      for (const row of rows) if (row.id !== null) cache.set(row.id, row as FactRow & { id: FactId });
     },
   });
 }

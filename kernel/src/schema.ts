@@ -2,6 +2,7 @@ import { insertMigratedRows } from './db/insert.ts';
 import type { Db, DbQuery } from './db/types.ts';
 import { migrateDurableJobs } from './durable-jobs.ts';
 import { installErasureFence, migrateLifecycle } from './lifecycle.ts';
+import { migrateAuthorityProjections } from './projections/p3.ts';
 import { migrateProjections } from './projections/schema.ts';
 import { migrateRetrievalCognitiveV2, migrateRetrievalIndex } from './retrieval-index.ts';
 import { defineRetrievalTierFunctions, migrateGardeningJournal, migrateRetrievalTiers } from './retrieval-tiers.ts';
@@ -203,6 +204,10 @@ const migrations: readonly ((tx: DbQuery) => Promise<unknown>)[] = [
   async tx => {
     await migrateProjections(tx);
     await setMinWorkerSchema(tx, 25);
+  },
+  async tx => {
+    await migrateAuthorityProjections(tx);
+    await setMinWorkerSchema(tx, 26);
   },
 ];
 

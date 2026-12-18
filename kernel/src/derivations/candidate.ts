@@ -11,6 +11,7 @@ import { newUlid } from '../work/identity.ts';
 import type { GatherSnapshot } from './gather.ts';
 import { outcomeSchema, parseManifest, planSchema, type Manifest } from './manifest.ts';
 import { revalidateManifest } from './revalidate.ts';
+import { revalidateManifestBatch } from './batch-revalidate.ts';
 
 const acceptanceSchema = z.union([z.object({ ok: z.literal(true) }), z.object({ ok: z.literal(false), reason: z.string() })]);
 const submissionSchema = z.union([outcomeSchema, z.object({ kind: z.literal('failed'), reason: z.string() }).strict()]);
@@ -51,7 +52,7 @@ const readSeal = (work: ReadyWork): SealedCandidate | null =>
 async function validateInputs(tx: DbTransaction, work: ReadyWork, policy: CandidatePolicy, manifest: Manifest) {
   if (manifest.purpose !== policy.purpose) return { kind: 'invalid', reason: 'Gather purpose does not match the authorized computation purpose' } as const;
   if (BigInt(manifest.gatherTick) < BigInt(work.requested_tick)) return { kind: 'invalid', reason: 'Gather predates the current work generation' } as const;
-  return revalidateManifest(tx, manifest, policy.purpose);
+  return (await revalidateManifestBatch(tx, [{ manifest, purpose: policy.purpose }]))[0]!;
 }
 
 async function inspectSeal(tx: DbTransaction, work: ReadyWork, sealed: SealedCandidate) {

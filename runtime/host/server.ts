@@ -25,7 +25,8 @@ import { deriveDeclarationSurface } from '@mangekyo/kernel';
 import { refreshCatalog } from './core/catalog-recovery.ts';
 import { applyKernelSchema, ensureLearningRetrieval, workerStorage } from '@mangekyo/kernel/host-api';
 import {
-  acknowledgeStartedWork, ensureRoutedTodoTrigger, readWork, relayPending, type WorkRef,
+  acknowledgeStartedWork, authCleanupSlot, blockRoutedWork, ensureRoutedTodoTrigger, executeAuthCleanup,
+  finishWork, readWork, relayPending, type WorkRef,
 } from '@mangekyo/kernel/host-api';
 import { externalBlockDeriver } from '@mangekyo/module-capture/views/external-block-work';
 import { questionVerificationType } from '@mangekyo/module-content/views/question-verification';
@@ -511,6 +512,16 @@ async function runWorkerLoop(signal: AbortSignal) {
     ...(await cloudIntake.prepareMineruLane()
       ? [capLane('ocr-v1', cloudIntakeRoute.deriver, 'user-async', (ref, terminal) => pulse(() => cloudIntake.execute(ref, terminal)))]
       : []),
+    capLane('auth-cleanup-v1', authCleanupSlot, 'user-async',
+      async (ref, terminal) => {
+        if (terminal) {
+          await blockRoutedWork(db, ref, 'auth_cleanup_failed', 'Auth cleanup retries were exhausted.');
+          return;
+        }
+        const work = await readWork(db, ref);
+        if (work?.slotType !== authCleanupSlot) return;
+        await executeAuthCleanup(db, ref);
+      }),
     capLane('paper-return-vision-v1', paperVisionDeriver, 'user-async',
       (ref, terminal) => pulse(sig => capturePapers.executePageVision(ref, terminal, sig, currentWorkDelivery()))),
     capLane('vision-ocr-v1', visionIntakeRoute.deriver, 'user-async',

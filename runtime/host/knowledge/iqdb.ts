@@ -52,7 +52,7 @@ import {
 } from '@mangekyo/module-content/views/intake-question-bank';
 import { knowledgeEdgeType, parseKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
 import {
-  parseQuestionMetaDraft, parseQuestionVerificationKey, questionKey, questionMetaDraftId, readQuestionState,
+  parseQuestionMetaDraft, parseQuestionVerificationKey, questionKey, questionMetaDraftId, questionStateId, readQuestionState,
 } from '@mangekyo/module-content/views/question-state';
 import { getOrInit } from '@mangekyo/module-content/views/content-guard';
 import { compact, hasPurpose, jsonText, pageId } from '@mangekyo/module-content/views/parse';
@@ -608,47 +608,50 @@ export function openIqdb(
         parseSetQuestionTeachingInput(id, raw),
       );
       try {
-        const intent = await host.snapshot(async tx => {
-          const clock = await readLearnerClock(tx);
-          const read = host.read(tx, 'storage');
-          const question = await read.fact(questionId, { mode: 'following' });
-          if (question.type !== assetType || question.ref.rev !== expectedRev) throw requestError(409, questionRevisionChanged);
-          const metadata = await read.fact(await questionMetaDraftId(question.ref), { mode: 'following' });
-          const authorizeSources = allowed && includeSourceMaterial === true;
-          const shared = authorizeSources ? await intakeSharedParentSources(read, question) : undefined;
-          const materialIds = new Set([...questionSourceMaterialIds(question, metadata), ...(shared ? [shared.material.ref.id] : [])]);
-          const sources = await Promise.all(
-            [...materialIds].map(async materialId => {
-              const material = await read.fact(materialId, { mode: 'following' });
-              const intake = await host.readOrNull(tx, 'storage', intakeIdFor(materialId), { mode: 'following' });
-              return {
-                id: materialId, rev: material.ref.rev, intakeId: intake?.ref.id, witnesses: intake ? [material, intake] : [material],
-                teaching: hasTeaching(material.purpose),
-              };
-            }),
-          );
-          const pending = authorizeSources ? sources.filter(s => !s.teaching) : [];
-          if (pending.length && !(activity && capture)) throw requestError(409, sourcePermissionRequired);
-          return { clock, question, metadata, sources, pending, shared, authorizeSources };
-        });
-        return await host.lockedCommand(
-          modules,
-          hooks!,
-          async (tx, lockedExec) => {
-            const { clock, question, metadata, sources, pending, shared, authorizeSources } = intent;
-            const basis = [question, metadata, ...(shared ? [shared.parent, shared.material] : []), ...sources.flatMap(s => s.witnesses)];
-            const current = new Map((await listFactsStatus(tx, basis.map(f => f.ref.id))).map(row => [row.id, row]));
-            if (await readLearnerClock(tx) !== clock || basis.some(f => {
-              const row = current.get(f.ref.id);
-              return !row || row.currentRev !== f.ref.rev || row.accessEpoch !== f.accessEpoch || row.retractedRev !== null;
-            })) {
-              throw requestError(409, questionRevisionChanged);
-            }
-            const run = (type: string, cmdKey: string, input: Json) =>
-              lockedExec({ learner: tx.learner, actor: 'learner', purpose: 'storage', type, id: commandId(cmdKey), input });
-            for (const s of pending) {
-              await run(setWorkspaceTeachingCommand, stableId('iqdb-question-source-teaching', questionId, s.id, requestId), {
-                id: s.id, expectedRev: s.rev, enabled: true, ...(s.intakeId ? { intakeId: s.intakeId } : {}),
+        let commandReader: ReturnType<ReturnType<typeof snapshotFactReaders>> | undefined;
+        return await host.tx(async tx => {
+            const reader = snapshotFactReaders(tx)('storage', () => true);
+            commandReader = reader;
+            const stateId = await questionStateId(questionId);
+            const priorMetaId = await questionMetaDraftId({ learner: tx.learner, id: questionId, rev: expectedRev });
+            await reader.preloadFollowingLocked([questionId, stateId, priorMetaId]);
+            const lockedExec = host.boundHandler(modules, hooks!, tx, {
+              ...cross,
+              bindCommandRead: (_tx, _request, base) => ({
+                ...base,
+                fact: ((fact, options) => commandReader ? commandReader.fact(fact, options) : base.fact(fact, options)) as typeof base.fact,
+              }),
+            });
+            const baseRead = host.read(tx, 'storage');
+            const read = { ...baseRead, fact: reader.fact as typeof baseRead.fact };
+            const question = await read.fact(questionId, { mode: 'following' });
+            if (question.type !== assetType || question.ref.rev !== expectedRev) throw requestError(409, questionRevisionChanged);
+            const metadata = await read.fact(await questionMetaDraftId(question.ref), { mode: 'following' });
+            const authorizeSources = allowed && includeSourceMaterial === true;
+            const shared = authorizeSources ? await intakeSharedParentSources(read, question) : undefined;
+            const materialIds = new Set([...questionSourceMaterialIds(question, metadata), ...(shared ? [shared.material.ref.id] : [])]);
+            const sources = await Promise.all(
+              [...materialIds].map(async materialId => {
+                const material = await read.fact(materialId, { mode: 'following' });
+                const intake = await host.readOrNull(tx, 'storage', intakeIdFor(materialId), { mode: 'following' });
+                return {
+                  id: materialId, rev: material.ref.rev, intakeId: intake?.ref.id, witnesses: intake ? [material, intake] : [material],
+                  teaching: hasTeaching(material.purpose),
+                };
+              }),
+            );
+            const pending = authorizeSources ? sources.filter(source => !source.teaching) : [];
+            if (pending.length && !(activity && capture)) throw requestError(409, sourcePermissionRequired);
+            const run = async (type: string, cmdKey: string, input: Json) => {
+              const result = await lockedExec({
+                learner: tx.learner, actor: 'learner', purpose: 'storage', type, id: commandId(cmdKey), input,
+              });
+              if (result.wrote.length > 0) commandReader = undefined;
+              return result;
+            };
+            for (const source of pending) {
+              await run(setWorkspaceTeachingCommand, stableId('iqdb-question-source-teaching', questionId, source.id, requestId), {
+                id: source.id, expectedRev: source.rev, enabled: true, ...(source.intakeId ? { intakeId: source.intakeId } : {}),
               });
             }
             const execute = (type: string, target: FactId, rev: Revision, enable?: boolean) =>
@@ -684,11 +687,9 @@ export function openIqdb(
             return {
               id: questionId, rev, teachingAuthorized: allowed,
               changed: receipt.wrote.length > 0 || questionRev !== expectedRev,
-              sourceMaterialAuthorized: authorizeSources || sources.every(s => s.teaching),
+              sourceMaterialAuthorized: authorizeSources || sources.every(source => source.teaching),
             };
-          },
-          cross,
-        );
+        });
       } catch (error) {
         throw classifySetQuestionTeachingError(error);
       }

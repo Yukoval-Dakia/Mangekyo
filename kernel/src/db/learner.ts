@@ -1,9 +1,17 @@
 import { queryOne, scopedInsert } from './insert.ts';
 import { snapshotClock, type Db, type DbQuery, type DbTransaction, type LearnerId, type LearnerScope, type ReadTransaction, type Tick } from './types.ts';
 
+const learnerLocked = Symbol.for('@mangekyo.kernel.db.learnerLocked');
+type LearnerLockState = { [learnerLocked]?: string };
+
+export const markLearnerLocked = (tx: DbQuery, learner: LearnerId): void => {
+  (tx as LearnerLockState)[learnerLocked] = learner;
+};
 export async function lockLearner(tx: DbQuery, learner: LearnerId): Promise<void> {
+  if ((tx as LearnerLockState)[learnerLocked] === learner) return;
   const { rows } = await tx.query<{ id: string }>('SELECT id FROM learners WHERE id = $1 FOR UPDATE', [learner]);
   if (rows.length !== 1) throw new Error('Learner does not exist');
+  markLearnerLocked(tx, learner);
 }
 export const withLearnerLock = <T>(db: Db, scope: LearnerScope, run: (tx: DbTransaction) => Promise<T>): Promise<T> =>
   db.tx(scope, async tx => {

@@ -3,7 +3,7 @@ import { isJson } from '../declarations/define.ts';
 import { commandId, factId, type CommandId, type FactId, type Revision, type Tick } from '../declarations/ids.ts';
 import type { FactWrite, Json } from '../declarations/types.ts';
 import type { DbTransaction, ReadTransaction } from '../db/types.ts';
-import { assertUnburned } from '../lifecycle.ts';
+import { LifecycleError } from '../lifecycle.ts';
 import { canonicalJsonString } from './canonical.ts';
 import { ProtectedDraftError } from './errors.ts';
 import type { Actor, FactChange, FactWriteTarget, WriteOptions } from './contracts.ts';
@@ -45,31 +45,6 @@ const parseFactData = (declaration: Record<string, unknown>, factType: string, d
 const assertKnownFields = (write: Record<string, unknown>, allowed: readonly string[]): void => {
   if (Object.keys(write).some(key => !allowed.includes(key))) failWrite(`${write.kind} write has unknown fields`);
 };
-
-async function advanceFactRevision(
-  tx: DbTransaction,
-  spec: {
-    readonly id: FactId; readonly expectedRev: number; readonly purpose: readonly string[]; readonly sticky: boolean;
-    readonly kind: 'value' | 'retraction'; readonly data: Json; readonly author: Actor; readonly commandId: CommandId;
-    readonly tick: Tick; readonly operation: PreparedWrite['kind']; readonly ordinal: number;
-    readonly bumpEpoch: boolean; readonly requireRetracted?: boolean;
-  },
-): Promise<Revision | null> {
-  const nextRev = spec.expectedRev + 1;
-  const updated = await tx.query(
-    `UPDATE facts SET current_rev=$3, purpose=$4::text[], sticky=$5, retracted_rev=$6,
-       access_epoch=access_epoch + CASE WHEN $7 THEN 1 ELSE 0 END, changed_tick=$8
-     WHERE learner_id=$1 AND id=$2 AND current_rev=$9${spec.requireRetracted ? ' AND retracted_rev IS NOT NULL' : ''}`,
-    [tx.learner, spec.id, nextRev, [...spec.purpose], spec.sticky, spec.kind === 'retraction' ? nextRev : null, spec.bumpEpoch, spec.tick, spec.expectedRev],
-  );
-  if (updated.rowCount !== 1) return null;
-  await tx.insert('fact_revs', {
-    learner_id: tx.learner, fact_id: spec.id, rev: nextRev, data: JSON.stringify(spec.data), purpose: [...spec.purpose],
-    sticky: spec.sticky, source_derivation_id: null, kind: spec.kind, author: spec.author,
-    command_id: spec.commandId, write_kind: spec.operation, write_ordinal: spec.ordinal, tick: spec.tick, corrects_rev: spec.expectedRev,
-  });
-  return validatedRevision(nextRev);
-}
 
 function validateWrite(write: FactWrite, writeTarget: FactWriteTarget, options: WriteOptions): PreparedWrite {
   if (!isRecord(write)) throw new Error('Each fact write must be an object');
@@ -154,22 +129,22 @@ export async function isUneditedCompanionDraft(tx: ReadTransaction, id: FactId, 
   );
   return birth?.author === 'companion' && !birth.learnerEdited;
 }
-async function readCurrentData(tx: DbTransaction, id: FactId, rev: Revision): Promise<Json> {
-  const { rows: [row] } = await tx.query<{ data: unknown }>(
-    'SELECT data FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 AND rev=$3', [tx.learner, id, rev],
-  );
-  if (row === undefined) throw new Error('Current fact revision is missing');
-  if (!isJson(row.data)) throw new Error('Stored fact data is invalid');
-  return row.data;
-}
+type LoadedFactRow = FactRow & {
+  readonly id: FactId; readonly data: unknown; readonly burned: boolean;
+};
+type RevisionInsert = {
+  fact_id: FactId; rev: number; data: string; purpose: readonly string[]; sticky: boolean; kind: 'value' | 'retraction';
+  author: Actor; write_kind: PreparedWrite['kind']; write_ordinal: number; tick: Tick; corrects_rev: number | null;
+};
 function validateOptions(options: WriteOptions): CommandId {
   if (options.actor !== 'learner' && options.actor !== 'companion') throw new Error('Write actor is invalid');
   if (typeof options.purpose !== 'string' || !options.purpose.length) throw new Error('Write purpose must be a non-empty string');
   return commandId(options.commandId);
 }
-export async function applyFactWrites(
-  tx: DbTransaction, tick: Tick, writes: readonly FactWrite[], options: WriteOptions, writeTarget: FactWriteTarget,
-): Promise<readonly FactChange[]> {
+async function applyFactWritesCore(
+  tx: DbTransaction, tickInput: Tick | null, writes: readonly FactWrite[], options: WriteOptions,
+  writeTarget: FactWriteTarget, advanceTick: boolean,
+): Promise<{ readonly tick: Tick; readonly changes: readonly FactChange[] }> {
   const auditedCommandId = validateOptions(options);
   if (!Array.isArray(writes)) throw new Error('Command writes must be an array');
   const validated = writes.map(write => validateWrite(write, writeTarget, options));
@@ -178,10 +153,26 @@ export async function applyFactWrites(
     if (seenFactIds.has(write.id)) throw new Error('A command cannot write the same fact more than once');
     seenFactIds.add(write.id);
   }
-  await assertUnburned(tx, 'fact', [...seenFactIds]);
+  const columns = `w.id, f.type, f.current_rev, f.purpose, f.sticky, f.retracted_rev, r.data,
+       EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=$1 AND t.kind='fact' AND t.id=w.id) AS burned
+     FROM unnest($2::text[]) AS w(id)
+     LEFT JOIN facts f ON f.learner_id=$1 AND f.id=w.id
+     LEFT JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)`;
+  const loaded = await tx.query<LoadedFactRow & { next_tick: string | null }>(
+    advanceTick
+      ? `WITH ticked AS (UPDATE learners SET clock=clock+1 WHERE id=$1 RETURNING clock)
+         SELECT (SELECT clock::text FROM ticked) AS next_tick, ${columns}`
+      : `SELECT NULL::text AS next_tick, ${columns}`,
+    [tx.learner, [...seenFactIds]],
+  );
+  const tick = advanceTick ? loaded.rows[0]?.next_tick as Tick | undefined : tickInput;
+  if (tick === undefined || tick === null) throw new Error('Learner does not exist');
+  if (loaded.rows.some(row => row.burned)) throw new LifecycleError(410, '这项内容已永久删除。');
+  const loadedById = new Map(loaded.rows.map(row => [row.id, row]));
   const rows = new Map<string, FactRow>();
   for (const write of validated) {
-    const row = await readFactRow(tx, write.id);
+    const raw = loadedById.get(write.id);
+    const row = raw && raw.type !== null ? factRow(raw, write.id) : null;
     if (write.kind === 'create') {
       if (row === null) continue;
       if (write.recreateIfRetracted && row.retracted_rev !== null && row.type === write.factType) {
@@ -211,7 +202,9 @@ export async function applyFactWrites(
           write.purpose.some(use => use !== scopedPurpose && !row!.purpose.includes(use)))) {
         failWrite('A scoped purpose change must preserve all other purposes');
       }
-      write.data = await readCurrentData(tx, write.id, validatedRevision(row!.current_rev));
+      if (raw?.data === undefined) throw new Error('Current fact revision is missing');
+      if (!isJson(raw.data)) throw new Error('Stored fact data is invalid');
+      write.data = raw.data;
     }
     if (options.actor === 'companion' && row!.sticky && (write.kind === 'retract' || write.kind === 'set_purpose')) {
       const action = write.kind === 'retract' ? 'retract' : 'change purpose of';
@@ -225,28 +218,29 @@ export async function applyFactWrites(
     }
     rows.set(write.id, row!);
   }
-  const changes: FactChange[] = [];
+  const changes: FactChange[] = [], revisionRows: RevisionInsert[] = [];
+  const factUpdates: Record<string, unknown>[] = [], factCreates: Record<string, unknown>[] = [];
   for (const write of validated) {
     if (write.kind === 'create') {
       const priorRetracted = rows.get(write.id);
       if (priorRetracted) {
-        const rev = await advanceFactRevision(tx, {
-          id: write.id, expectedRev: priorRetracted.current_rev, purpose: write.purpose, sticky: write.sticky,
-          kind: 'value', data: write.data, author: options.actor, commandId: auditedCommandId, tick,
-          operation: 'restore', ordinal: changes.length, bumpEpoch: true, requireRetracted: true,
+        const rev = validatedRevision(priorRetracted.current_rev + 1);
+        factUpdates.push({
+          id: write.id, expected_rev: priorRetracted.current_rev, next_rev: rev, purpose: write.purpose,
+          sticky: write.sticky, retracted: null, bump: true, tick, require_retracted: true,
         });
-        if (rev === null) throw new Error('Fact update conflict');
+        revisionRows.push({
+          fact_id: write.id, rev, data: JSON.stringify(write.data), purpose: write.purpose, sticky: write.sticky,
+          kind: 'value', author: options.actor, write_kind: 'restore', write_ordinal: changes.length, tick,
+          corrects_rev: priorRetracted.current_rev,
+        });
         changes.push({ ref: { learner: tx.learner, id: write.id, rev }, factType: write.factType, kind: 'create' });
         continue;
       }
-      await tx.insert('facts', {
-        learner_id: tx.learner, id: write.id, type: write.factType, current_rev: 1, access_epoch: 0,
-        purpose: write.purpose, sticky: write.sticky, retracted_rev: null, created_tick: tick, changed_tick: tick,
-      });
-      await tx.insert('fact_revs', {
-        learner_id: tx.learner, fact_id: write.id, rev: 1, data: JSON.stringify(write.data), purpose: write.purpose,
-        sticky: write.sticky, source_derivation_id: null, kind: 'value', author: options.actor,
-        command_id: auditedCommandId, tick, corrects_rev: null, write_kind: 'create', write_ordinal: changes.length,
+      factCreates.push({ id: write.id, type: write.factType, purpose: write.purpose, sticky: write.sticky, tick });
+      revisionRows.push({
+        fact_id: write.id, rev: 1, data: JSON.stringify(write.data), purpose: write.purpose, sticky: write.sticky,
+        kind: 'value', author: options.actor, write_kind: 'create', write_ordinal: changes.length, tick, corrects_rev: null,
       });
       changes.push({ ref: { learner: tx.learner, id: write.id, rev: validatedRevision(1) }, factType: write.factType, kind: 'create' });
       continue;
@@ -256,19 +250,68 @@ export async function applyFactWrites(
     const purpose = write.kind === 'set_purpose' || write.kind === 'restore' ? write.purpose : row.purpose;
     const sticky = write.kind === 'restore' ? write.sticky
       : write.kind === 'correct' && options.actor === 'learner' && write.sticky === false ? false : write.kind === 'correct' || row.sticky;
-    const rev = await advanceFactRevision(tx, {
-      id: write.id, expectedRev: row.current_rev, purpose, sticky,
-      kind: write.kind === 'retract' ? 'retraction' : 'value', data: write.data,
-      author: options.actor, commandId: auditedCommandId, tick,
-      operation: write.kind, ordinal: changes.length,
-      bumpEpoch: write.kind === 'retract' || write.kind === 'set_purpose' || write.kind === 'restore',
+    const rev = validatedRevision(row.current_rev + 1);
+    const retraction = write.kind === 'retract';
+    factUpdates.push({
+      id: write.id, expected_rev: row.current_rev, next_rev: rev, purpose, sticky,
+      retracted: retraction ? rev : null, bump: retraction || write.kind === 'set_purpose' || write.kind === 'restore', tick,
+      require_retracted: false,
     });
-    if (rev === null) throw new Error('Fact update conflict');
+    revisionRows.push({
+      fact_id: write.id, rev, data: JSON.stringify(write.data), purpose, sticky,
+      kind: retraction ? 'retraction' : 'value', author: options.actor, write_kind: write.kind,
+      write_ordinal: changes.length, tick, corrects_rev: row.current_rev,
+    });
     changes.push({
       ref: { learner: tx.learner, id: write.id, rev }, factType: row.type, kind: write.kind,
       ...(write.kind === 'set_purpose' && write.scopedPurpose ? { scopedPurpose: write.scopedPurpose } : {}),
     });
   }
+  if (factUpdates.length || factCreates.length) {
+    const written = await tx.query<{ updated: number }>(
+      `WITH touched AS (
+         UPDATE facts f SET current_rev=v.next_rev, purpose=v.purpose, sticky=v.sticky, retracted_rev=v.retracted,
+           access_epoch=f.access_epoch + CASE WHEN v.bump THEN 1 ELSE 0 END, changed_tick=v.tick
+         FROM jsonb_to_recordset($2::jsonb) AS v(id text, expected_rev integer, next_rev integer, purpose text[],
+           sticky boolean, retracted integer, bump boolean, tick bigint, require_retracted boolean)
+         WHERE f.learner_id=$1 AND f.id=v.id AND f.current_rev=v.expected_rev
+           AND (NOT v.require_retracted OR f.retracted_rev IS NOT NULL)
+         RETURNING f.id),
+       created AS (
+         INSERT INTO facts (learner_id,id,type,current_rev,access_epoch,purpose,sticky,retracted_rev,created_tick,changed_tick)
+         SELECT $1,v.id,v.type,1,0,v.purpose,v.sticky,NULL,v.tick,v.tick
+         FROM jsonb_to_recordset($3::jsonb) AS v(id text, type text, purpose text[], sticky boolean, tick bigint)
+         RETURNING id)
+       SELECT (SELECT count(*)::int FROM touched) AS updated`,
+      [tx.learner, JSON.stringify(factUpdates), JSON.stringify(factCreates)],
+    );
+    if (written.rows[0]?.updated !== factUpdates.length) throw new Error('Fact update conflict');
+  }
+  const revisions = revisionRows.map(row => ({ ...row, command_id: auditedCommandId }));
+  await tx.query(
+    `INSERT INTO fact_revs (learner_id,fact_id,rev,data,purpose,sticky,source_derivation_id,kind,author,
+       command_id,write_kind,write_ordinal,tick,corrects_rev)
+     SELECT $1,v.fact_id,v.rev,v.data::jsonb,v.purpose,v.sticky,NULL,v.kind,v.author,$3,v.write_kind,v.write_ordinal,
+       v.tick,v.corrects_rev
+     FROM jsonb_to_recordset($2::jsonb) AS v(fact_id text, rev integer, data text, purpose text[], sticky boolean,
+       kind text, author text, write_kind text, write_ordinal integer, tick bigint, corrects_rev integer)
+     ORDER BY v.write_ordinal`,
+    [tx.learner, JSON.stringify(revisions), auditedCommandId],
+  );
   await indexFactWrites(tx, changes.map(change => change.ref.id));
-  return changes;
+  return { tick, changes };
+}
+export async function applyFactWrites(
+  tx: DbTransaction, tick: Tick, writes: readonly FactWrite[], options: WriteOptions, writeTarget: FactWriteTarget,
+): Promise<readonly FactChange[]> {
+  return (await applyFactWritesCore(tx, tick, writes, options, writeTarget, false)).changes;
+}
+/** Advance the learner clock in the same statement as write validation. The caller holds the learner lock. */
+export async function applyFactWritesNextTick(
+  tx: DbTransaction, writes: readonly FactWrite[], options: WriteOptions, writeTarget: FactWriteTarget,
+): Promise<{ readonly tick: Tick; readonly changes: readonly FactChange[] }> {
+  if (!writes.length) {
+    throw new Error('Fact writes must contain at least one write for next-tick application');
+  }
+  return applyFactWritesCore(tx, null, writes, options, writeTarget, true);
 }
