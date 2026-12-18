@@ -21,6 +21,7 @@ import * as workspace from '../../knowledge/workspace-read.ts';
 import { openStrategicAlignment } from '../../knowledge/strategic-alignment.ts';
 import { openTextbook } from '../../knowledge/textbook.ts';
 import { openTakeaway } from '../takeaway.ts';
+import { createStudioPreSubmitAuthority } from '../../research/faculty-signals.ts';
 import { openTransparency } from '../../research/transparency.ts';
 import { readAuthorizedKnowledgeGraph } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { readTodayRecoveryRhythm } from '../../knowledge/recovery-rhythm.ts';
@@ -372,6 +373,28 @@ studioPgTest('MAN-387 本人订正随授权往返保留，原卷、今天与总�
     expect(refs).toContainEqual({ id: attempt, rev, href: `/papers/${target}` });
     expect(refs.some(ref => ref.id === saved.id)).toBe(rev === 1);
   }
+});
+
+studioPgTest('MAN-627 两份获准历史卷的同概念错步触发交卷前提醒', async db => {
+  const base = await fixture(db);
+  const { workbook, savePaper, send } = base;
+  for (const key of ['first', 'second', 'current']) {
+    const target = id(key);
+    const prompt = key + base.question.prompt;
+    const source = await saveSource(send, prompt, key + '-source');
+    await linkSource(send, source, key + '-edge');
+    await savePaper(key, target, [{ ...base.question, prompt, sourceQuestionRef: { id: source.id, rev: 1 } }]);
+    if (key === 'current') break;
+    await displayPaperItems(workbook, target, 1, ['q1']);
+    const { attempts: [attempt] } = await workbook.submit(target, { requestId: target, answers: { q1: '1' } });
+    await db.query(`UPDATE fact_revs SET data=jsonb_set(data,'{feedback,0,errorStage}','"execution"')
+      WHERE learner_id=$1 AND fact_id=$2`, [studioLearner, attempt!.id]);
+    await workbook.setTeaching(target, attempt!.id, { paperRev: 1, attemptRev: 1, enabled: true });
+  }
+  const target = id('current');
+  await send('activity.setWorkspaceTeaching', 'grant', { id: target, expectedRev: 1, enabled: true });
+  const reminders = await workbook.preSubmitPitfalls(target, createStudioPreSubmitAuthority());
+  expect(reminders).toMatchObject([{ anchors: [{ itemId: 'q1', number: 1 }] }]);
 });
 
 studioPgTest('MAN-510 同卷错因共享评分，题源与接收限制逐项生效，撤权后重新核验', async db => {

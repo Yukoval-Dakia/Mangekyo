@@ -116,13 +116,16 @@ async function attemptGrades(
     ? await readWorkspaceAppealGrades(tx, fact, maySend, (...args) => { sources.push(args); })
     : undefined;
   const formal = trackGrade ? await formalGrade(tx, attempt, fact, maySend, grades, use) : undefined;
+  // Archived attempts can carry the original stage that pre-submit history reads from stored feedback.
+  const stages = new Map(arr(rec(fact.value).feedback).map(rec).map(row => [row.questionId, canonicalErrorStage(row.errorStage)]));
   const wrong = feedback.flatMap(f => {
     const grade = assessed?.assessments.find(a => a.questionId === f.questionId);
     const appeal = appeals?.get(f.questionId);
     const projected = formalItemOutcome(paper, f.questionId, formal);
     const result = grade?.verdict ?? appeal?.verdict ?? projected?.result ?? f.result;
     if (result !== 'incorrect' && result !== 'partial') return [];
-    const errorStage = grade ? canonicalErrorStage('errorStage' in grade && grade.errorStage) : projected?.errorStage ?? f.errorStage;
+    const errorStage = grade ? canonicalErrorStage('errorStage' in grade && grade.errorStage)
+      : projected ? projected.errorStage : f.errorStage ?? stages.get(f.questionId);
     const scored = formal?.result?.outcomes.find(o => o.itemId === f.questionId && o.state === 'scored' && o.misconceptionTag);
     const tag = scored?.state === 'scored' ? scored.misconceptionTag : undefined;
     return [{
@@ -371,7 +374,7 @@ export async function readMisconceptions(
     await indexReader.preloadFollowing(ids.filter(id => indexes.has(id)));
     const references = rows.flatMap(row => {
       const item = row.type === misconceptionType && trySync(() => contribution(row.data));
-      return item ? [factId(item.source.id)] : [];
+      return item ? [factId(item.source.id), item.conceptId] : [];
     });
     await reader.preloadFollowing(references);
     await options.preloadFollowing?.(ids);

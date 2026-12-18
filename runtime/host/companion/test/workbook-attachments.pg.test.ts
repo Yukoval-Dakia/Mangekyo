@@ -5,8 +5,8 @@ import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/le
 import type { WorkbookAttachmentEvidence } from '@mangekyo/module-activity/views/workbook-attachments';
 import { workbookTextEvaluator } from '@mangekyo/module-activity/views/workbook-assessment-values';
 import { workbookDraft } from '@mangekyo/module-activity/views/workbook-values';
-import { seedStudioFact } from './fixtures/studio-pg.ts';
-import { readMisconceptions } from '../../knowledge/misconceptions.ts';
+import { mutateFactAccess, seedStudioFact } from './fixtures/studio-pg.ts';
+import { misconceptionWitnesses, readMisconceptions } from '../../knowledge/misconceptions.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { openIntake } from '../../core/intake.ts';
 import { openResearch } from '../../research/research.ts';
@@ -30,7 +30,7 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
   const releaseRef = { id: factId(stableId('workbook-paper', 'paper-attach-001')), rev: 1 as Revision };
   const concept = factId(stableId('photo-concept'));
   const paperDraft = { requestId: 'paper-attach-001', title: '单题拍照综合卷', questions: [
-    { kind: 'numeric' as const, prompt: '求 6 × 7', answer: 42, tolerance: 0 },
+    { kind: 'numeric' as const, prompt: '求 6 × 7', answer: 42, tolerance: 0, conceptIds: [concept] },
     { kind: 'rubric' as const, prompt: '写推导', rubric: '写出关键步', conceptIds: [concept] },
   ] };
   const constraints = { moduleScope: '力学', requiredActor: '小球',
@@ -170,15 +170,26 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
       WHERE learner_id=$1 AND id=ANY($2) RETURNING id,current_rev,purpose)
       UPDATE fact_revs r SET purpose=g.purpose FROM granted g
       WHERE r.learner_id=$1 AND r.fact_id=g.id AND r.rev=g.current_rev`, [studioLearner, [paperId, only.id]]);
-    const mistakes = (purpose: 'teaching' | 'background-research') => host.snapshot(async tx =>
-      (await readMisconceptions(tx, () => true, [concept], { purpose })).items.flatMap(item => item.value.sourceRefs));
-    for (const use of ['teaching', 'background-research'] as const) {
-      expect(await mistakes(use)).toMatchObject([{ id: only.id, itemId: 'q2' }]);
-    }
+    const mistakes = async (visible: string[]) => {
+      for (const purpose of ['teaching', 'background-research'] as const) {
+        const { items } = await host.snapshot(tx => readMisconceptions(tx, () => true, [concept], { purpose }));
+        expect(items.flatMap(m => misconceptionWitnesses(m, purpose)).some(f => f.type === 'capture.source')).toBe(false);
+        expect(items.flatMap(m => m.value.sourceRefs.map(r => r.id + r.itemId)).sort()).toEqual(visible.toSorted());
+      }
+    };
+    const both = [attempt.id + 'q1', only.id + 'q2'];
+    await mistakes(both);
+    const hold = factId(stableId('memory-hold', jpeg.originalId));
+    await host.lockedTx(tx => tx.withLearnerWrite(tick =>
+      seedStudioFact(tx, tick, hold, 'companion.memoryHold', { target: jpeg.originalId, held: true }, ['storage'])));
+    await mistakes([only.id + 'q2']);
+    await mutateFactAccess(db, hold, { retract: true });
+    await mistakes(both);
     expect((await correctPhoto(only.id)).status).toBe(200);
 
     await db.query('UPDATE facts SET access_epoch = access_epoch + 1, purpose = ARRAY[]::text[] WHERE learner_id=$1 AND id=$2', [studioLearner, jpeg.originalId]);
     expect((await fetch(origin + jpeg.url)).status).toBe(404);
+    await mistakes([only.id + 'q2']);
     const revoked = await readAttempt();
     expect(revoked.questionAttachments?.q1?.map(i => i.originalId)).toEqual([png.originalId]);
     expect(JSON.stringify(revoked)).not.toContain(jpeg.originalId);
@@ -188,7 +199,7 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
     expect((await api('GET', `/api/papers/${paperId}/attempts/${attempt.id}/research/${wsId}/source`)).status).toBe(404);
     expect((await api('GET', `/api/papers/${paperId}/attempts/${attempt.id}/research`)).body.worksheet).toBeNull();
     expect((await api('POST', `/api/materials/${webp.originalId}/erasure`, { confirmation: 'permanently-delete-original', expectedRev: 1, requestId: 'erase-webp-001' })).status).toBe(200);
-    expect(await mistakes('teaching')).toEqual([]);
+    await mistakes([]);
     const erased = await readAttempt();
     expect(erased.questionAttachments).toBeUndefined();
     expect(erased.formalAssessment?.state).toBe('blocked');
