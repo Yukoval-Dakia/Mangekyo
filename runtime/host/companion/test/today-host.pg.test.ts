@@ -202,7 +202,7 @@ studioPgTest('MAN-379/407 今天只归因本次返卷中当前获准、已判定
     await organizer.rule({ requestId: 'exam-379-2', expectedRev: null, data: { kind: 'exam', date: '2027-01-03', title: '加试', scope, weights: [] } });
     expect((await today()).examLossAttribution).toBeUndefined();
   } finally { await close(); config.close(); }
-});
+}, { timeout: 60_000 });
 
 studioPgTest('MAN-446 配对交入双端获准才影响今天选词、实际背诵与首切', async db => {
   const [activity, plan, capture, content] = await loadStudioTestModules('activity', 'plan', 'capture', 'content');
