@@ -76,7 +76,7 @@ import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
 import type { LiftRecomputeResult } from './playbook-lift-runner.ts';
 import { readMisconceptions } from '../knowledge/misconceptions.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
-import { intakeFactType } from '@mangekyo/module-capture/views/intake-document';
+import { fragmentTypes } from '@mangekyo/module-content/views/recent-fragment-homing';
 import { isRecord, purposeAllows, recheckFactBasis } from './research-shared.ts';
 import { currentResearchSettings, initialResearchSettings } from '../knowledge/research-settings.ts';
 
@@ -338,24 +338,26 @@ export async function readMaintenanceGraph(
   tx: ReadTransaction, at: number, manual: boolean, recipient: ExternalSourceRecipient,
 ) {
   const held = await listMemoryHolds(tx);
-  const maySend = externalSourceRecipient(recipient.recipientId, fact => {
+  const eligible = externalSourceRecipient(recipient.recipientId, fact => {
     if (held.has(fact.ref.id)) return false;
     if (fact.type === workbookAttemptType && !(Date.parse(workbookAttempt(fact.value).submittedAt) <= at)) return false;
     if (fact.type === workbookCorrectionType && !(Date.parse(workbookCorrection(fact.value).correctedAt) <= at)) return false;
-    if (!manual && fact.type === intakeFactType && !fact.purpose.includes(researchPurpose) && !fact.purpose.includes('all')) return false;
+    if (!manual && (fragmentTypes.includes(fact.type) || fact.type === textbookPageType) &&
+        !purposeAllows(fact.purpose, researchPurpose)) return false;
     if (!manual && fact.type === 'activity.studyTurn' && !turnAllowsBackgroundUnderstanding(fact)) return false;
     if (!manual && fact.type === workbookAttemptType && !fact.purpose.includes(researchPurpose)) return false;
     return recipient(fact);
   });
-  const reader = createAuthorizedFactReader(tx, 'teaching', maySend);
   const graph = await loadAuthorizedRecordFlowSnapshot(tx, {
-    purpose: 'teaching', maySend, learningAsOfMs: at, excludedIds: held, questionLinkHolds: held, workbookEvidence: 'mastery',
-    include: async (_, fact) => {
+    purpose: 'teaching', maySend: eligible, learningAsOfMs: at, excludedIds: held, questionLinkHolds: held, workbookEvidence: 'mastery',
+    include: async (_, fact, reader) => {
       await verifyTeachingFact(reader, tx.learner, fact);
       return true;
     },
   });
-  return { ...graph, reader, maySend };
+  const maySend = externalSourceRecipient(recipient.recipientId, fact =>
+    (!fragmentTypes.includes(fact.type) || graph.snapshots.has(fact.ref.id)) && eligible(fact));
+  return { ...graph, reader: createAuthorizedFactReader(tx, 'teaching', maySend), maySend };
 }
 
 export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {

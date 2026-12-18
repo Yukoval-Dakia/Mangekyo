@@ -3,12 +3,65 @@ import { createRecoveryGuard } from '@mangekyo/executor-agent-platform';
 import { factId, type Tick } from '@mangekyo/kernel';
 import { commandId, learnerId } from '../../../../kernel/src/declarations/ids.ts';
 import { createCommandHandler } from '../../../../kernel/src/commands/handle.ts';
+import { recordLocalRead } from '../../../../kernel/src/work/effects.ts';
 import { studioLearner, stableId } from '../../core/identity.ts';
+import { fixture, id, paperId } from '../../classroom-workbook/test/workbook-evidence.ts';
+import { readWorkbookDiagnosis } from '../../classroom-workbook/workbook-diagnosis.ts';
 import { resolveSource } from '../../knowledge/source-read.ts';
 import { openWorkspaceAccess } from '../workspace-access.ts';
 import { openWorkspaceTools, type WorkspaceWitness } from '../workspace-agent.ts';
 import { loadStudioTestModules } from './modules.ts';
 import { seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
+
+studioPgTest('MAN-516 交卷、批改和重答分开，少了试卷权限只读本人提交', async db => {
+  const { host, workbook, firstAnswer, submit, now } = await fixture(db);
+  const first = id('first'), retry = id('retry');
+  const open = (target: string, deny?: string) => host.snapshot(async tx => {
+    const witnesses = new Set<string>();
+    const data = await readWorkbookDiagnosis(tx, target, {
+      maySend: fact => fact.ref.id !== deny, track: fact => { witnesses.add(fact.ref.id); },
+    });
+    return { data, witnesses };
+  });
+  await firstAnswer();
+  expect((await open(first)).data).toBeUndefined();
+  await workbook.setTeaching(paperId, first, { paperRev: 1, attemptRev: 1, enabled: true });
+  const original = { id: first, lens: 'diagnose', submittedAt: now,
+    questions: [{ id: 'q1', answerRole: 'learner_submission', answer: '1', independence: 'independent',
+      assessment: { verdict: 'incorrect', source: 'submission_feedback' } }] };
+  expect((await open(first)).data).toMatchObject(original);
+  await submit('retry', paperId, '2', new Date(Date.parse(now) + 1000).toISOString());
+  await workbook.setTeaching(paperId, retry, { paperRev: 2, attemptRev: 1, enabled: true });
+  expect((await open(retry)).data).toMatchObject({
+    id: retry, questions: [{ answer: '2', answerRole: 'learner_submission', independence: 'unknown', assessment: { verdict: 'correct' } }],
+  });
+  expect((await open(first)).data).toMatchObject(original);
+  const { data, witnesses } = await open(first, paperId);
+  expect(witnesses).toEqual(new Set([first]));
+  expect(data).toMatchObject({ scope: 'submission_only', answerRole: 'learner_submission',
+    assessment: 'unavailable', referenceAnswer: 'unavailable', independence: 'unknown' });
+  expect(data).not.toHaveProperty('questions');
+  expect(data && 'content' in data && JSON.parse(data.content)).toEqual({ q1: '1' });
+  expect((await open(first, first)).data).toBeUndefined();
+  const tracked = new Set<string>();
+  const tools = openWorkspaceTools({ db, turn: id('denied-paper'), prior: [], authorize: async () => {},
+    maySend: fact => fact.ref.id !== paperId, track: witness => tracked.add(witness.id) });
+  const raw = await tools.execute('read_workspace', { id: first }, 1);
+  expect(tracked).toEqual(new Set([first]));
+  expect(JSON.parse(raw)).toEqual(data);
+  const search = await tools.execute('search_workspace', { kind: 'attempt' }, 2);
+  expect(JSON.parse(search).results).toContainEqual(expect.objectContaining({ id: first, excerpt: '' }));
+});
+
+studioPgTest('MAN-567 旧版作答读取回执失效，不重放题干摘录', async db => {
+  const turn = stableId('legacy-workbook-read'), args = { kind: 'attempt' };
+  const w = { id: factId(stableId('legacy-attempt')), rev: 1, type: 'activity.workbookAttempt', epoch: '0' };
+  const cached = { text: JSON.stringify({ results: [{ id: w.id, excerpt: '题干' }] }), witnesses: [w], sourceProjection: 1 };
+  await recordLocalRead(db, { learner: studioLearner, ownerKind: 'session', ownerId: turn, stepKey: '1',
+    label: 'local:search_workspace', input: args }, async () => JSON.stringify(cached), async () => {});
+  const tools = openWorkspaceTools({ db, turn, prior: [], authorize: async () => {}, maySend: () => true, track() {} });
+  await expect(tools.execute('search_workspace', args, 1)).rejects.toMatchObject({ code: 'evidence_scope' });
+});
 
 studioPgTest('replays only a stored standalone interaction on the first record page', async db => {
   const [activity, capture, content, plan] = await loadStudioTestModules('activity', 'capture', 'content', 'plan');

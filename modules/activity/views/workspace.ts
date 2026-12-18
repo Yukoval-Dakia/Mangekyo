@@ -339,6 +339,7 @@ export function projectOpenedLearning(
 ): OpenedLearningRecord | undefined {
   const { sourceRef, question, nextOffset, ...body } = value;
   if (!sourceRef) return value;
+  if (value.scope === 'submission_only') return part.kind === 'whole' ? value : undefined;
   if (part.kind === 'block') {
     const block = sourceRef.anchor.kind === 'whole' ? textbookBlock(fact, part.blockId) : undefined;
     return block && {

@@ -4,26 +4,29 @@ import {
 } from './views/record-flow.ts';
 import { flowEdge, flowFact } from './test/evidence.ts';
 
-it('MAN-203 旧认知结果按清单中的作答版本核验，重复来源不增加证据数', () => {
-  const project = (rev: number, n_indep: number) => indexRecordFlowSnapshot([], [{
-    id: 'raw', slotType: 'learner.cognition', slotKey: 'snapshot', inputFacts: [{ id: 'answer', rev: 2 }],
-    value: { method_version: 'cognition@6.1', beliefs_v2: [{
-      kc_id: 'a', state: 'observed', probability: 0.9, control_state: { n_indep },
-      evidence_refs: [{ id: 'answer#item', rev }, { id: 'answer#item', rev }],
-    }] },
-  }]).masteryByConcept?.get('a');
-  expect(project(2, 2)).toMatchObject({ beliefState: 'observed', evidenceCount: 1 });
-  expect(project(2, 0)).toMatchObject({ level: 'unknown', evidenceCount: 0 });
-  expect(project(1, 2)).toMatchObject({ level: 'unknown', evidenceCount: 0 });
-  const legacy = (rev: number) => indexRecordFlowSnapshot([], [{
-    id: 'legacy', slotType: 'learner.cognition', slotKey: 'snapshot', inputFacts: [{ id: 'answer', rev: 2 }],
-    value: { method_version: 'cognition@6', state_vector: [{
-      concept_id: 'a', state: 'known', mastery_prob: 0.9, r_now: 0.9, effective_evidence: 3,
-      evidence_refs: [{ ref: 'answer#item', rev }, { ref: 'answer#item', rev }],
-    }] },
-  }]).masteryByConcept?.get('a');
-  expect(legacy(2)).toMatchObject({ beliefState: 'observed', evidenceCount: 1 });
-  expect(legacy(1)).toMatchObject({ level: 'unknown', evidenceCount: 0 });
+const submission = { id: 'answer', rev: 2, type: 'activity.workbookAttempt' };
+const independent = {
+  submission, itemId: 'item', conceptId: 'a', exposure: 'independent', helpLevel: 'independent', outcome: 'correct',
+};
+
+it.each(['beliefs_v2', 'state_vector'])('MAN-567 %s 只计清单中当前版次的独立已判题位', field => {
+  const project = (attempt = independent, rev = 2, n_indep = 2) => {
+    const ref = { ref: 'answer#item', rev }, row = field === 'beliefs_v2'
+      ? { kc_id: 'a', state: 'observed', probability: 0.9, control_state: { n_indep }, evidence_refs: [{ id: 'answer', rev }, ref] }
+      : { concept_id: 'a', state: 'known', r_now: 0.9, effective_evidence: 3, evidence_refs: [ref, ref] };
+    return indexRecordFlowSnapshot([], [{
+      id: 'raw', slotType: 'learner.cognition', slotKey: 'snapshot', inputFacts: [submission],
+      value: { method_version: field === 'beliefs_v2' ? 'cognition@6.1' : 'cognition@6', [field]: [row] },
+    }], [attempt]).masteryByConcept?.get('a');
+  };
+  expect(project()).toMatchObject({ beliefState: 'observed', independentCount: 1 });
+  const unknown = { level: 'unknown', evidenceCount: 0 };
+  expect(project(independent, 1)).toMatchObject(unknown);
+  if (field === 'beliefs_v2') expect(project(independent, 2, 0)).toMatchObject(unknown);
+  for (const change of [
+    { helpLevel: 'hinted' }, { exposure: 'exposed' }, { outcome: 'unknown' }, { conceptId: 'other' },
+    { evidenceKind: 'correction' }, { submission: { ...submission, type: 'activity.workbookPaper' } },
+  ]) expect(project({ ...independent, ...change })).toMatchObject(unknown);
 });
 
 it.each([
@@ -31,12 +34,12 @@ it.each([
   [0.39, 0.25, 'encoding'], [0.39, 0.24, undefined],
 ] as const)('MAN-349 实测与冻结预测采用相同干扰优先级 (%s, %s)', (i_ret, i_enc, expected) => {
   const control = { n_indep: 1, i_ret, i_enc };
-  const belief = { kc_id: 'a', state: 'observed', probability: 0.7, control_state: control };
+  const belief = { kc_id: 'a', state: 'observed', probability: 0.7, control_state: control, evidence_refs: [submission] };
   const estimate = { kind: 'probabilistic', probability: 0.7, bucket: { kcId: 'b' }, controlState: control };
   const { masteryByConcept } = indexRecordFlowSnapshot([], [
-    { id: 'a', slotType: 'learner.cognition', slotKey: 'a', value: { method_version: 'cognition@6.1', beliefs_v2: [belief] } },
+    { id: 'a', slotType: 'learner.cognition', slotKey: 'a', inputFacts: [submission], value: { method_version: 'cognition@6.1', beliefs_v2: [belief] } },
     { id: 'b', slotType: 'predict.forecast', slotKey: 'b', value: { method: { id: 'cognition', version: '6.1' }, estimate } },
-  ]);
+  ], [independent]);
   for (const id of ['a', 'b']) {
     const mastery = masteryByConcept?.get(id);
     expect(mastery?.beliefState).toBe('observed');

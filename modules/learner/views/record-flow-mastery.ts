@@ -1,6 +1,6 @@
 import { arr, num, parseProbInterval, parseTickOrZero, projectInterference, rec, str, wideMasteryInterval } from './mastery.ts';
 import type { RawFlowDerivation, RecordFlowMastery, RecordFlowMasteryLevel } from './record-flow.ts';
-import { forecastConceptId, summarizeTeachingObservations, teachingObservations, verifiedBeliefCount } from './retention.ts';
+import { forecastConceptId, summarizeTeachingObservations, teachingObservations, verifiedBeliefCount, type ReopenedAttempt } from './retention.ts';
 
 export const UNKNOWN_MASTERY: RecordFlowMastery = Object.freeze({ level: 'unknown', score: null, retrievability: null, evidenceCount: 0 });
 
@@ -19,7 +19,10 @@ export type RankedMastery = {
   readonly inputFactIds: readonly string[];
 };
 
-export function indexCognitionDerivation(val: Record<string, unknown>, deriv: RawFlowDerivation, out: Map<string, RankedMastery>) {
+export function indexCognitionDerivation(
+  val: Record<string, unknown>, deriv: RawFlowDerivation, out: Map<string, RankedMastery>,
+  attempts: ReadonlyMap<string, readonly ReopenedAttempt[]>,
+) {
   const tick = parseTickOrZero(deriv.effectiveTick);
   const put = (kcId: string, mastery: RecordFlowMastery, rank: number) => {
     if (!kcId || kcId.startsWith('frozen-item/')) return;
@@ -81,7 +84,7 @@ export function indexCognitionDerivation(val: Record<string, unknown>, deriv: Ra
     if (str(b.state) === 'prior_belief') putPrior(kcId, str(b.prior_reason), b);
     if (str(b.state) !== 'observed') continue;
     const [score, ctrl] = [num(b.probability), rec(b.control_state)];
-    const [ev, stab] = [verifiedBeliefCount(b, deriv.inputFacts), num(b.stability_days) ?? num(ctrl.s_long)];
+    const [ev, stab] = [verifiedBeliefCount(b, kcId, deriv.inputFacts, attempts), num(b.stability_days) ?? num(ctrl.s_long)];
     putObs(kcId, score, num(b.r_now) ?? score, ev, stab, ctrl, b.interval);
   }
   for (const raw of arr(val.state_vector)) {
@@ -89,8 +92,7 @@ export function indexCognitionDerivation(val: Record<string, unknown>, deriv: Ra
     const kcId = str(row.concept_id);
     if (seenKcs.has(kcId) || str(row.state) !== 'known') continue;
     const rNow = num(row.r_now);
-    const ev = deriv.inputFacts ? verifiedBeliefCount(row, deriv.inputFacts)
-      : arr(row.evidence_refs).length || Math.ceil(num(row.effective_evidence) ?? 0);
+    const ev = verifiedBeliefCount(row, kcId, deriv.inputFacts, attempts);
     const unc = rec(row.uncertainty);
     const interval = unc.kind === 'interval' ? [unc.low, unc.high] : undefined;
     putObs(kcId, num(row.mastery_prob) ?? rNow, rNow, ev, num(row.stability_days), {}, interval);

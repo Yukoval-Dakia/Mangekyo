@@ -61,7 +61,7 @@ import type { StudioDiagnosisAccess } from '@mangekyo/module-activity/views/diag
 import { currentIntakeBasis } from '@mangekyo/module-content/views/intake-question-bank';
 import { isWorkbookUnavailable } from '@mangekyo/module-activity/views/workbook-read-helpers';
 import { catchUnavailable, memoAsync, recordAt, tryOr } from '@mangekyo/module-activity/views/validation';
-import { projectSource as project } from '@mangekyo/module-activity/views/workspace';
+import { openedSubmission, projectSource as project } from '@mangekyo/module-activity/views/workspace';
 import {
   workspaceEntry, workspaceEntryType, WorkspaceInputError, workspaceShareableTypes,
 } from '@mangekyo/module-activity/views/workspace-entry-values';
@@ -122,6 +122,7 @@ export type WorkspaceSourceRecipient = ExternalSourceRecipient;
 const vocabularyAccess = Symbol('vocabulary');
 export type SourceAccess = {
   track?: SourceTrack;
+  trackWorkbookBasis?: (basis: NonNullable<Awaited<ReturnType<typeof openWorkbookQuestionSources>>>) => void;
   exactReadModes?: true;
   rootType?: string;
   readExternalWitness?: (fact: FactSnapshot) => Promise<FactSnapshot>;
@@ -300,6 +301,8 @@ function sourceTraversal(
     if (fact.type === workspaceEntryType) return visitEntry(fact);
     if (fact.type === textbookPageType || fact.type === assetType) return visitPage(fact, root);
     if (fact.type === workbookPaperType) return visitPaper(workbookPaper(fact.value));
+    // Root workspace submissions verify every paper source together before projection.
+    if (root && fact.type === workbookAttemptType && access.recipient === 'workspace' && !vocabulary) return true;
     if (fact.type === workbookAttemptType) return visitPaper(workbookAttempt(fact.value).paper);
     return true;
   }
@@ -383,6 +386,22 @@ async function resolveSourceInner(
     const target = mode === 'following' && anchor.kind === 'text' && body.type === intakeFactType
       ? { ...anchor, end: Math.min(anchor.end, intakeTextOf(body).text.length) }
       : anchor;
+    if (fact.type === workbookAttemptType && access.recipient === 'workspace' && !access[vocabularyAccess]) {
+      const basis = await openWorkbookQuestionSources(tx, fact, {
+        maySend: access.maySend, purpose: sourcePurpose(access), track: (...args) => questionSources.push(args),
+        ...(access.ownerExternalRead && { ownerExternalRead: true }),
+      });
+      if (!basis) {
+        const answer = target.kind === 'answer-slot' ? project(fact, target, 'workspace') : undefined;
+        if (target.kind !== 'whole' && !answer) return;
+        access.track?.(fact, reference ? mode : 'following');
+        return {
+          id: fact.ref.id, rev: fact.ref.rev, title: '本人作答', sourceRef: sourceReference(fact, target),
+          ...openedSubmission(fact, false), ...(answer && { content: answer.content }),
+        };
+      }
+      access.trackWorkbookBasis?.(basis);
+    }
     const { rootAsset } = traversal;
     const asset = rootAsset ? await projectAsset(reader, fact, rootAsset, target, pinnedQuestion) : undefined;
     const projection = rootAsset ? asset?.projection : project(body, target, access.recipient);
@@ -960,7 +979,7 @@ export function verifyPaperSources(
   return catchUnavailable(async () => {
     if (
       paper.materialId !== null &&
-      (await resolveSource(tx, paper.materialId, sourceAccess))?.sourceRef.fact.type !== materialType
+      (await resolveSource(tx, paper.materialId, { ...sourceAccess, rootType: materialType }))?.sourceRef.fact.type !== materialType
     )
       return;
     const questions = itemId === undefined ? paper.questions : paper.questions.filter(q => q.id === itemId);

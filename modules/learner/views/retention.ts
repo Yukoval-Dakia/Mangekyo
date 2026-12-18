@@ -370,21 +370,37 @@ export function summarizeTeachingObservations(observations: ReturnType<typeof te
   };
 }
 
-/** Raw cognition uses fact ids in beliefs_v2 and event refs in state_vector.
- * Both need a matching revision in the live manifest. */
-export function verifiedBeliefCount(belief: Record<string, unknown>, basis?: readonly { id: string; rev: number }[]) {
+export type ReopenedAttempt = {
+  submission: { id: string; rev: number; type: string };
+  conceptId: string; itemId?: string; evidenceKind?: 'attempt' | 'correction';
+  exposure: string; helpLevel: string; outcome: string;
+};
+
+/** Old beliefs cite a whole fact, while legacy vectors may cite a single item.
+ * Manifest membership proves access, not an independent outcome. */
+export function verifiedBeliefCount(
+  belief: Record<string, unknown>, kcId: string, basis: readonly { id: string; rev: number }[] | undefined,
+  attempts: ReadonlyMap<string, readonly ReopenedAttempt[]>,
+) {
   const declared = num(rec(belief.control_state).n_indep);
-  const refs = arr(belief.evidence_refs);
-  if (!basis) return declared ?? refs.length;
+  if (!basis || (declared !== null && (!Number.isInteger(declared) || declared < 1))) return 0;
   const unique = new Set<string>();
-  for (const raw of refs) {
+  for (const raw of arr(belief.evidence_refs)) {
     const ref = rec(raw);
-    const key = str(ref.id) || str(ref.ref);
-    const { baseId } = parseEventRefKey(key);
+    const { baseId, itemId } = parseEventRefKey(str(ref.id) || str(ref.ref));
     if (!basis.some(w => w.id === baseId && w.rev === ref.rev)) return 0;
-    unique.add(JSON.stringify([key, ref.rev]));
+    const rows = attempts.get(baseId)?.filter(row => row.conceptId === kcId && row.submission.rev === ref.rev &&
+      (itemId === null || row.itemId === itemId));
+    if (!rows?.length || rows.some(row =>
+      !['activity.workbookAttempt', 'activity.retentionPosttestSubmission'].includes(row.submission.type) ||
+      row.evidenceKind === 'correction' || row.exposure !== 'independent' || row.helpLevel !== 'independent' ||
+      eventKcOutcome(row, kcId) === 'unknown')) continue;
+    // A fact-only witness must resolve to one unambiguous item. Collapse aliases of that item.
+    const first = rows[0]!;
+    if (rows.every(row => row.itemId === first.itemId && eventKcOutcome(row, kcId) === eventKcOutcome(first, kcId)))
+      unique.add(JSON.stringify([baseId, ref.rev, first.itemId]));
   }
-  return declared !== null && (!Number.isInteger(declared) || declared < 1) ? 0 : Math.min(declared ?? unique.size, unique.size);
+  return Math.min(declared ?? unique.size, unique.size);
 }
 
 export function freezeCognition(input: RetentionInput, output: CognitionOutput): RetentionForecast {

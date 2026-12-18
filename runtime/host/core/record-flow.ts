@@ -69,7 +69,7 @@ export type RecordFlowOptions = {
   maySend?: ExternalSourceRecipient;
   excludedIds?: ReadonlySet<string>;
   questionLinkHolds?: ReadonlySet<string>;
-  include?: (tx: ReadTransaction, fact: FactSnapshot) => Promise<boolean>;
+  include?: (tx: ReadTransaction, fact: FactSnapshot, reader: ReturnType<typeof createAuthorizedFactReader>) => Promise<boolean>;
   sourceGuard?: Pick<ExternalSourceGuardPort, 'checkFact'>;
 };
 
@@ -122,8 +122,15 @@ async function loadRecordFlow(
   const suppressedErrorKeys = new Set<string>();
   const suppressedConceptIds = new Set<string>();
   const candidates: (typeof liveFacts)[number][] = [];
-  const materials = options.learningAsOfMs === undefined ? undefined
-    : await permittedMaterialIds(tx, liveFacts, options.learningAsOfMs, excludedIds);
+  const snapshotOf = (row: typeof liveFacts[number]): FactSnapshot => ({
+    ref: { learner: tx.learner, id: factId(row.id), rev: row.currentRev as Revision },
+    type: row.type, value: row.data as FactSnapshot['value'], purpose: [...row.purpose], accessEpoch: row.accessEpoch,
+  });
+  // A denied intake document must not leave its original readable as an unpaired material.
+  const materials = options.learningAsOfMs === undefined ? undefined : await permittedMaterialIds(
+    tx, liveFacts.filter(row => fragmentTypes.includes(row.type) && (options.maySend?.(snapshotOf(row)) ?? true)),
+    options.learningAsOfMs, excludedIds,
+  );
   for (const row of liveFacts) {
     if (materials && fragmentTypes.includes(row.type) && !materials.has(row.id)) continue;
     if (row.type === misconceptionType) {
@@ -160,10 +167,11 @@ async function loadRecordFlow(
   const authors = new Map((await listRevisionProvenance(tx, refs)).map(p => [p.id, p.author]));
   const snapshots = new Map<string, FactSnapshot>();
   let allowed: (RawFlowFact & Pick<FactSnapshot, 'accessEpoch'>)[] = [];
-  const permitted = (fact: FactSnapshot) => !excludedIds?.has(fact.ref.id) && (options.maySend?.(fact) ?? true);
+  const permitted = (fact: FactSnapshot) => !excludedIds?.has(fact.ref.id) &&
+    (!materials || !fragmentTypes.includes(fact.type) || materials.has(fact.ref.id)) && (options.maySend?.(fact) ?? true);
   const gradeReader = snapshotFactReaders(tx)(use, permitted);
   const authorize = async (fact: FactSnapshot) => {
-    if (options.include && !(await options.include(tx, fact).catch(() => false)))
+    if (options.include && !(await options.include(tx, fact, gradeReader).catch(() => false)))
       throw new FactReadDeniedError('recipient', '复核依据不可用。');
     await checkExternalFact(tx, fact, use, recipient, options.sourceGuard);
     return fact;
@@ -173,10 +181,7 @@ async function loadRecordFlow(
     fact: async (...args: Parameters<typeof gradeReader.fact>) => authorize(await gradeReader.fact(...args)),
   };
   for (const row of candidates) {
-    const snapshot: FactSnapshot = {
-      ref: { learner: tx.learner, id: factId(row.id), rev: row.currentRev as Revision },
-      type: row.type, value: row.data as FactSnapshot['value'], purpose: [...row.purpose], accessEpoch: row.accessEpoch,
-    };
+    const snapshot = snapshotOf(row);
     if (options.maySend && !options.maySend(snapshot)) continue;
     try {
       await authorize(snapshot);
@@ -212,7 +217,21 @@ async function loadRecordFlow(
   }
   const derivations = await authorizedDerivations(tx, rawDerivs, snapshots, use, revalidate);
   const workbookEvidence = new Map<string, { helpLevel: string; concepts: Set<string> }>();
-  const index = indexRecordFlowSnapshot(allowed, derivations);
+  const eligible = (type: string) => type === workbookAttemptType || (options.includePosttestEvidence && type === posttestSubmissionType);
+  const legacy = derivations.some(d => d.slotType === 'learner.cognition');
+  const evidence = (options.workbookEvidence || legacy) && allowed.some(fact => eligible(fact.type))
+    ? typeof options.workbookEvidence === 'object' ? options.workbookEvidence
+      : await readConceptAttemptEvidence(tx, basis, conceptLinksFromSnap({ factsById: new Map(allowed.map(f => [f.id, f])) }),
+          isFactUnavailable, { purpose: use, ...(excludedIds && { held: excludedIds }) })
+    : undefined;
+  const cutoff = options.learningAsOfMs ?? Date.now();
+  const reopened = legacy && evidence && !evidence.windowTruncated ? evidence.attempts.filter(row =>
+    eligible(row.submission.type) && !evidence.incompleteConceptIds.has(row.conceptId) && Date.parse(row.occurredAt) <= cutoff &&
+    [row.submission, ...row.basisRefs].every(ref => {
+      const source = snapshots.get(ref.id);
+      return source?.type === ref.type && source.ref.rev === ref.rev;
+    })) : [];
+  const index = indexRecordFlowSnapshot(allowed, derivations, reopened);
   if (heldAttempts.length) {
     const withHeld = new Map(snapshots);
     const heldFacts: RawFlowFact[] = [];
@@ -277,13 +296,8 @@ async function loadRecordFlow(
     ...(suppressedConceptIds.size ? { suppressedConceptIds } : {}),
     ...(suppressedConceptTitles.size ? { suppressedConceptTitles } : {}),
   };
-  const eligible = (type: string) => type === workbookAttemptType || (options.includePosttestEvidence && type === posttestSubmissionType);
-  if (!options.workbookEvidence || !allowed.some(fact => eligible(fact.type))) return { snap, snapshots };
-  const { attempts, incompleteConceptIds, unassistedRetries, windowTruncated } = typeof options.workbookEvidence !== 'object'
-    ? await readConceptAttemptEvidence(tx, basis, conceptLinksFromSnap(snap), isFactUnavailable, {
-        purpose: use, ...(excludedIds && { held: excludedIds }),
-      })
-    : options.workbookEvidence;
+  if (!evidence || !options.workbookEvidence) return { snap, snapshots };
+  const { attempts, incompleteConceptIds, unassistedRetries, windowTruncated } = evidence;
   for (const { submission, itemId, conceptId, helpLevel } of attempts) {
     if (!eligible(submission.type) || !itemId || incompleteConceptIds.has(conceptId)) continue;
     const key = `${submission.id}:${submission.rev}:${itemId}`;

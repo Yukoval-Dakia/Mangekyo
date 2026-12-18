@@ -316,6 +316,7 @@ export async function readWorkspaceReference(
       return openKnowledgeEdgeEvidence(tx, reference, { ...access, track });
     return;
   }
+  if (record.scope === 'submission_only') return record;
   const assessments =
     trackAssessment && attempt && attempt.ref.id === record.sourceRef.fact.id && record.sourceRef.anchor.kind === 'whole'
       ? (await readWorkspaceAttemptAssessments(tx, attempt, maySend, trackAssessment, track)).assessments

@@ -14,6 +14,7 @@ import {
   attemptHref, attemptItems, recordFlowAttemptQuestions, collectMisconceptions, summarizeAttempts, unassistedForReview, type AttemptItem,
 } from './record-flow-mistakes.ts';
 import { indexCognitionDerivation, UNKNOWN_MASTERY, type RankedMastery } from './record-flow-mastery.ts';
+import type { ReopenedAttempt } from './retention.ts';
 import { projectBatchConceptMastery, type ConceptAttemptEvidence } from './knowledge-mastery.ts';
 
 export { recordFlowAttemptQuestions } from './record-flow-mistakes.ts';
@@ -666,7 +667,10 @@ function indexFormalAssessment(state: FlowIndexState, val: Record<string, unknow
   indexFormalLegacyItems(state, attemptId, arr(result.items).length ? arr(result.items) : arr(val.items));
 }
 
-function indexFlowDerivations(state: FlowIndexState, derivations: readonly RawFlowDerivation[]): void {
+function indexFlowDerivations(
+  state: FlowIndexState, derivations: readonly RawFlowDerivation[], attempts: readonly ReopenedAttempt[],
+): void {
+  const bySubmission = Map.groupBy(attempts, row => row.submission.id);
   for (const deriv of derivations) {
     const rawVal = rec(deriv.value);
     const envelopeKind = str(rawVal.kind);
@@ -674,7 +678,7 @@ function indexFlowDerivations(state: FlowIndexState, derivations: readonly RawFl
     const val = envelopeKind === 'value' && rawVal.value !== null && typeof rawVal.value === 'object' && !Array.isArray(rawVal.value)
       ? rec(rawVal.value) : rawVal;
     if (deriv.slotType === 'predict.forecast' || deriv.slotType === 'learner.cognition')
-      indexCognitionDerivation(val, deriv, state.rankedMastery);
+      indexCognitionDerivation(val, deriv, state.rankedMastery, bySubmission);
     else if (deriv.slotType === 'activity.teachingFeedback') indexTeachingFeedback(state, deriv, val);
     else if (deriv.slotType === 'activity.workbookRubricAssessment') indexRubricAssessment(state, val);
     else if (deriv.slotType === 'activity.workbookFormalAssessment') indexFormalAssessment(state, val);
@@ -853,9 +857,11 @@ function indexFlowFacts(state: FlowIndexState, facts: readonly RawFlowFact[], cr
 }
 
 /** Index active facts and effective derivations into an in-memory multi-hop lookup graph. */
-export function indexRecordFlowSnapshot(facts: readonly RawFlowFact[], derivations: readonly RawFlowDerivation[]): FlowGraphSnapshot {
+export function indexRecordFlowSnapshot(
+  facts: readonly RawFlowFact[], derivations: readonly RawFlowDerivation[], attempts: readonly ReopenedAttempt[] = [],
+): FlowGraphSnapshot {
   const state = createFlowIndex(facts);
-  indexFlowDerivations(state, derivations);
+  indexFlowDerivations(state, derivations, attempts);
   indexAppealGrades(state, facts);
   const { rankedMastery, ...index } = state;
   const snapshot: FlowGraphSnapshot = {

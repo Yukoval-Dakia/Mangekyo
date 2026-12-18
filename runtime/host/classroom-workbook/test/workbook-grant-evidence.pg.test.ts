@@ -1,21 +1,19 @@
 import { expect, vi } from 'vitest';
 import {
-  commandId, deletionWatermark, eraseOriginal, factId, isFactUnavailable, learnerId, revisionsOnlyChangeGrants,
+  commandId, deletionWatermark, eraseOriginal, factId, learnerId, revisionsOnlyChangeGrants,
   type Db, type JsonObject, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { listWorkbookCorrectionIds } from '@mangekyo/module-activity/views/workbook-operations';
-import { readConceptAttemptEvidence } from '@mangekyo/module-activity/views/concept-evidence';
 import * as reader from '@mangekyo/module-activity/views/workbook-evidence-reader';
 import { WorkbookEvidenceError } from '@mangekyo/module-activity/views/workbook-read-helpers';
 import { workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
 import type { CrystalSourceRef } from '@mangekyo/module-companion/views/mistake-crystal-def';
 import * as mastery from '@mangekyo/module-learner/views/textbook-mastery';
-import { createPythonDeriverHost } from '@mangekyo/python-deriver';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
-import { displayPaperItems, mutateFactAccess, seedRubricAssessment, seedStudioFact, simpleQuestionAsset, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import { displayPaperItems, mutateFactAccess, seedRubricAssessment, seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from '../../companion/test/modules.ts';
-import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
+import { intakeIdFor, studioLearner } from '../../core/identity.ts';
 import { personalTakeaways } from '../../knowledge/personal-takeaways.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
 import { learnerMisconceptions, readMisconceptions } from '../../knowledge/misconceptions.ts';
@@ -27,106 +25,15 @@ import { openTransparency } from '../../research/transparency.ts';
 import { readAuthorizedKnowledgeGraph } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { readTodayRecoveryRhythm } from '../../knowledge/recovery-rhythm.ts';
 import { createKnowledgeGraphAccess } from '../../knowledge/source-read.ts';
+import {
+  id, paperId, conceptId, topic, fixture, weaknessFixture, scopedPython,
+  createPage, saveSource, linkSource, linkedQuestion, linkConfusable, linkSubject,
+} from './workbook-evidence.ts';
 import { resolveDiagnosisConcepts } from '../workbook-diagnosis.ts';
 import { buildAuthoringBasis } from '@mangekyo/module-learner/views/authoring-basis';
 import { extractMaintenanceInputFromFlow } from '@mangekyo/module-plan/views/maintenance-policy';
 import { readMaintenanceGraph } from '../../research/research-maintenance.ts';
 import { collectCalibration } from '../../companion/metacognitive-evidence.ts';
-import { readWorkbookDiagnosis } from '../workbook-diagnosis.ts';
-import { openWorkbook } from '../workbook.ts';
-
-const id = (key: string) => factId(stableId('man337', key));
-const paperId = id('paper');
-const conceptId = id('concept');
-const topic = '方程移项';
-
-function scopedPython() {
-  const python = createPythonDeriverHost();
-  return Object.assign(python, { [Symbol.asyncDispose]: python.close });
-}
-
-async function fixture(db: Db) {
-  const [activity, content, plan] = await loadStudioTestModules('activity', 'content', 'plan');
-  const { send } = studioTestCommands(db, [activity, content, plan], 'man337-command', 'storage');
-  const host = studioHost(db);
-  const workbook = openWorkbook(db, activity);
-  const now = new Date().toISOString();
-  // 保持与 UTC 考试日期同日，并给待订正任务留足当天的排程时间。
-  const timeZone = new Date(now).getUTCHours() >= 12 ? 'America/Los_Angeles' : 'Asia/Tokyo';
-  await send('activity.saveWorkspaceEntry', 'note', {
-    id: id('note'), entry: { kind: 'page', title: '代数笔记', body: topic, tags: [], links: [] }, basis: [],
-  }, 'teaching');
-  const createConcept = (key: string, target: string, canonicalName: string, source = id('note'), reason = '新概念') =>
-    send('content.createKnowledgeEntity', key, {
-      id: target, purpose: 'teaching', entity: { kind: 'concept', canonicalName, aliases: [], merged_into: null },
-      resolution: { decision: 'no-match', reason, candidates: [], sourceUses: [{ id: source, rev: 1, accessEpoch: '0' }] },
-    }, 'teaching');
-  await createConcept('concept', conceptId, topic);
-  const question = { id: 'q1', kind: 'exact', prompt: '解方程 x+4=6', answers: ['2'], selfCheck: false, conceptIds: [conceptId] };
-  const savedAt = new Date(Date.parse(now) - 600_000).toISOString();
-  const paper = { title: '代数练习', materialId: null, savedAt, questions: [question] };
-  const savePaper = (key: string, target: string, questions: object[], overrides: { title?: string; savedAt?: string; materialId?: string } = {}) =>
-    send('activity.saveWorkbookPaper', key, { id: target, data: { ...paper, questions, ...overrides } });
-  await savePaper('paper', paperId, [question]);
-  const submit = (key: string, target = paperId, answer: string | Record<string, string> = '1', submittedAt = now) => {
-    const answers = typeof answer === 'string' ? { q1: answer } : answer;
-    return send('activity.submitWorkbookAttempt', key, {
-      id: id(key), data: { paperId: target, requestId: id(key), submittedAt, answers },
-    });
-  };
-  const saveExam = (days: number, scope = [topic], key = 'exam', expectedRev: number | null = null) => {
-    const date = new Date(Date.parse(now) + days * 86_400_000).toISOString().slice(0, 10);
-    return send('plan.saveRule', key, { id: id('exam'), expectedRev, data: { kind: 'exam', date, scope, weights: [] } });
-  };
-  const evidence = (purpose = 'storage') => host.snapshot(tx =>
-    readConceptAttemptEvidence(tx, host.read(tx, purpose), [], isFactUnavailable));
-  return {
-    activity, content, plan, send, host, workbook, now, timeZone, question, paper, submit, evidence, createConcept, savePaper, saveExam,
-  };
-}
-
-async function createPage(send: Awaited<ReturnType<typeof fixture>>['send']) {
-  const page = { learner: studioLearner, id: id('page') };
-  await send('content.createTextbookPage', 'page', {
-    id: page.id, clientEditSeq: 0, purpose: ['storage', 'teaching'],
-    page: { title: topic, blocks: [{ id: 'b', parentId: null, body: { kind: 'text', text: topic } }] },
-  }, 'teaching');
-  return page;
-}
-
-type Send = Awaited<ReturnType<typeof fixture>>['send'];
-
-async function saveSource(send: Send, prompt: string) {
-  const source = { id: id('source'), rev: 1, accessEpoch: '0' };
-  await send('content.saveQuestion', 'source', {
-    id: source.id, purpose: 'teaching', asset: simpleQuestionAsset(topic, prompt),
-  }, 'teaching');
-  return source;
-}
-
-async function linkSource(send: Send, source: Awaited<ReturnType<typeof saveSource>>) {
-  const concept = { id: conceptId, rev: 1, accessEpoch: '0' };
-  await send('content.createKnowledgeEdge', 'target', { id: id('target'), purpose: 'teaching', edge: {
-    kind: 'targets_concept', scope: topic, sourceUses: [source, concept],
-    from: { kind: 'question', sourceUse: source }, to: { kind: 'concept', sourceUse: concept },
-  } }, 'teaching');
-}
-
-async function linkedQuestion({ send, question }: Awaited<ReturnType<typeof fixture>>) {
-  const source = await saveSource(send, question.prompt);
-  await linkSource(send, source);
-  return { ...question, sourceQuestionRef: { id: source.id, rev: 1 } };
-}
-
-async function linkConfusable(send: Send, key: string, edgeId: string, peer: string) {
-  const from = { id: conceptId, rev: 1, accessEpoch: '0' }, to = { id: peer, rev: 1, accessEpoch: '0' };
-  await send('content.createKnowledgeEdge', key, {
-    id: edgeId, purpose: 'teaching', edge: {
-      kind: 'confusable', scope: '代数方程', sourceUses: [from, to],
-      from: { kind: 'concept', sourceUse: from }, to: { kind: 'concept', sourceUse: to },
-    },
-  }, 'teaching');
-}
 
 studioPgTest('MAN-508 总览按题位合并题库边和直绑概念，只计可核验的独立终评', async db => {
   const base = await fixture(db);
@@ -390,10 +297,8 @@ studioPgTest('MAN-360 来源题仅沿本人可读的目标边绑定口诀，重�
 });
 
 studioPgTest('MAN-374 本人订正在试卷授权往返后仍可重开、去重并退出今天，反思不随卷授权', async db => {
-  const { activity, plan, host, workbook, submit, evidence, timeZone } = await fixture(db);
-  const attempt = id('first');
-  await displayPaperItems(workbook, paperId, 1, ['q1']);
-  await submit('first');
+  const { activity, plan, host, workbook, firstAnswer, evidence, timeZone } = await fixture(db);
+  const attempt = await firstAnswer();
   const watermark = await host.snapshot(deletionWatermark);
   const correct = (attemptRev: number, note: string, answer?: unknown) =>
     workbook.correct(paperId, attempt, { attemptRev, itemId: 'q1', note, answer }, watermark);
@@ -436,22 +341,6 @@ studioPgTest('MAN-374 本人订正在试卷授权往返后仍可重开、去重�
   expect((await toggle(6, false)).attempts[0]?.correctedItemIds).toBeUndefined();
   expect(await pending()).toBe(true);
 });
-
-// 两条独立错答达到总览的最低样本数，即使待检作答或其题源后来不可读。
-async function weaknessFixture(db: Db) {
-  const base = await fixture(db);
-  const { workbook, question, savePaper, submit, host } = base;
-  const target = id('baseline'), attempt = id('baseline-attempt');
-  const questions = [1, 2].map(i => ({ ...question, id: `b${i}`, prompt: `x+${i}=${i + 2}` }));
-  await savePaper('baseline', target, questions);
-  await displayPaperItems(workbook, target, 1, ['b1', 'b2']);
-  await submit('baseline-attempt', target, { b1: '0', b2: '1' });
-  const watermark = await host.snapshot(deletionWatermark);
-  const note = '仅我可见的移项反思';
-  await workbook.correct(target, attempt, { attemptRev: 1, itemId: 'b1', note }, watermark);
-  const saved = await workbook.correct(target, attempt, { attemptRev: 1, itemId: 'b2', answer: '2' }, watermark);
-  return { ...base, target, attempt, watermark, note, saved };
-}
 
 function checkPending(db: Db, paper: string, attempt: string) {
   const overview = openTransparency(db);
@@ -647,16 +536,6 @@ studioPgTest('MAN-388 未关联概念的待订正卷复核书签依据并按本�
   expect(JSON.stringify([await organizer.pocketCheatsheet(params), await organizer.commuteAudio(params)])).not.toContain(title);
 });
 
-function linkSubject(db: Db, concept: string, subjectId: string, edgeId: string, title: string, purposes = ['storage'], key?: string) {
-  return db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
-    await seedStudioFact(tx, tick, subjectId, 'content.asset', { kind: 'discipline', title, key, blocks: [] }, purposes);
-    const ref = (id: string) => ({ sourceUse: { id, rev: 1, accessEpoch: '0' } });
-    await seedStudioFact(tx, tick, edgeId, 'content.knowledgeEdge', {
-      kind: 'derived_from', from: ref(concept), to: ref(subjectId),
-    }, ['storage']);
-  }));
-}
-
 studioPgTest('MAN-388 暂缓同卷错题仍保留独立答对项，拒绝仅本人可读的上游学科后不再推荐它', async db => {
   const { activity, plan, send, workbook, createConcept, savePaper, saveExam, submit, question, now } = await fixture(db);
   const [companion] = await loadStudioTestModules('companion');
@@ -668,13 +547,13 @@ studioPgTest('MAN-388 暂缓同卷错题仍保留独立答对项，拒绝仅本�
   ]);
   await displayPaperItems(workbook, target, 1, ['q1', 'q2']);
   await submit('mixed-answer', target, { q1: '1', q2: '2' });
-  const python = createPythonDeriverHost();
   const params = new URLSearchParams({ timeZone: 'UTC', format: 'html' });
-  try {
+  {
+    await using python = scopedPython();
     const evaluated = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => now, python);
     const segment = (await evaluated.commuteAudio(params)).segments.find(s => s.conceptId === peer)!;
     await checkBookmarkEpochs(db, evaluated, params, segment.segmentId, [id('contrast')]);
-  } finally { await python.close(); }
+  }
   const organizer = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => now);
   const items = async () => (await organizer.pocketCheatsheet(params)).data.panels[1].items.map(i => [i.id, i.tag]);
   expect(await items()).toEqual([[conceptId, '薄弱概念'], [peer, '已稳要点']]);
@@ -881,7 +760,7 @@ studioPgTest('MAN-392 整卡按日、版次与授权核对，选项重试不重�
 });
 
 studioPgTest('MAN-388 同一概念从未测到独立错答，日常与考前的材料、今天、纸卡和串讲一致', async db => {
-  const { activity, plan, saveExam, workbook, now, submit, timeZone } = await fixture(db);
+  const { activity, plan, saveExam, now, firstAnswer, timeZone } = await fixture(db);
   await using python = scopedPython();
   const organizer = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => now, python);
   const transparency = openTransparency(db, { python, backtrace: () => async () => null });
@@ -908,50 +787,53 @@ studioPgTest('MAN-388 同一概念从未测到独立错答，日常与考前的�
   await mutateFactAccess(db, conceptId, { purpose: ['storage', 'teaching'] });
   await saveExam(1);
   await compare(false, true);
-  await displayPaperItems(workbook, paperId, 1, ['q1']);
-  await submit('first');
+  await firstAnswer();
   await compare(true, true);
   await saveExam(7, [topic], 'later', 1);
   await compare(true, false);
 });
 
-studioPgTest('MAN-516 交卷、批改和重答分开，少了试卷权限只读本人提交', async db => {
-  const { host, workbook, submit, now } = await fixture(db);
-  const first = id('first'), retry = id('retry');
-  const open = (target: string, deny?: string) => host.snapshot(async tx => {
-    const witnesses = new Set<string>();
-    const data = await readWorkbookDiagnosis(tx, target, {
-      maySend: fact => fact.ref.id !== deny, track: fact => { witnesses.add(fact.ref.id); },
+studioPgTest('MAN-567 仅撤回交入凭据的后台用途时，原件同步退出巡检与出题', async db => {
+  const { host } = await fixture(db);
+  const material = id('material'), doc = intakeIdFor(material);
+  const page = id('page'), linked = id('linked'), capture = id('capture');
+  const grants = ['storage', 'teaching', 'background-research'];
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    const blocks = [{ id: 'b', parentId: null, body: { kind: 'text', text: topic } }];
+    await seedStudioFact(tx, tick, page, 'content.textbookPage', { title: topic, blocks });
+    await seedStudioFact(tx, tick, capture, 'capture.source', {
+      kind: 'text', retentionPolicy: 'retained', originals: [], occurredAt: null, recordedAt: null,
+      unit: { kind: 'capture', title: topic, blocks: [] },
     });
-    return { data, witnesses };
+    await seedStudioFact(tx, tick, material, 'activity.textMaterial', { title: topic, text: topic }, grants);
+    await seedStudioFact(tx, tick, linked, 'content.textbookPage', {
+      title: topic, blocks, basis: [{ id: material, type: 'activity.textMaterial', rev: 1, epoch: '0' }],
+    }, grants);
+    await seedStudioFact(tx, tick, doc, 'activity.intakeDocument', { materialId: material, purposePreset: 'learning' }, grants);
+  }));
+  const inspect = (manual: boolean, expected: boolean) => host.snapshot(async tx => {
+    const nowMs = Date.now();
+    const { snap, snapshots } = await readMaintenanceGraph(tx, nowMs, manual, () => true);
+    const input = extractMaintenanceInputFromFlow(snap, { nowMs, currentDate: '2026-04-04' });
+    const authored = buildAuthoringBasis({
+      snap, conceptId, mode: 'concept_gap', heldFactIds: new Set(), prioritySourceIds: [material],
+    });
+    expect(snapshots.has(page)).toBe(manual);
+    expect(snapshots.has(capture)).toBe(manual);
+    expect(snapshots.has(linked)).toBe(expected);
+    expect(snapshots.has(doc)).toBe(expected);
+    expect(input.recentSignals.some(signal => signal.id === material)).toBe(expected);
+    expect(authored.sourceSnippets.some(source => source.id === material)).toBe(expected);
+    expect(authored.witnessFactIds.includes(material)).toBe(expected);
   });
-  await displayPaperItems(workbook, paperId, 1, ['q1']);
-  await submit('first');
-  expect((await open(first)).data).toBeUndefined();
-  await workbook.setTeaching(paperId, first, { paperRev: 1, attemptRev: 1, enabled: true });
-  const original = {
-    id: first, lens: 'diagnose', submittedAt: now,
-    questions: [{ id: 'q1', answerRole: 'learner_submission', answer: '1', independence: 'independent',
-      assessment: { verdict: 'incorrect', source: 'submission_feedback' } }],
-  };
-  expect((await open(first)).data).toMatchObject(original);
-  await submit('retry', paperId, '2', new Date(Date.parse(now) + 1000).toISOString());
-  await workbook.setTeaching(paperId, retry, { paperRev: 2, attemptRev: 1, enabled: true });
-  expect((await open(retry)).data).toMatchObject({
-    id: retry, questions: [{ answer: '2', answerRole: 'learner_submission', independence: 'unknown', assessment: { verdict: 'correct' } }],
-  });
-  expect((await open(first)).data).toMatchObject(original);
-  const { data, witnesses } = await open(first, paperId);
-  expect(witnesses).toEqual(new Set([first]));
-  expect(data).toMatchObject({ scope: 'submission_only', answerRole: 'learner_submission',
-    assessment: 'unavailable', referenceAnswer: 'unavailable', independence: 'unknown' });
-  expect(data).not.toHaveProperty('questions');
-  expect(data && 'content' in data && JSON.parse(data.content)).toEqual({ q1: '1' });
-  expect((await open(first, first)).data).toBeUndefined();
+  await inspect(false, true);
+  await mutateFactAccess(db, doc, { purpose: ['storage', 'teaching'], bumpEpoch: true });
+  await inspect(false, false);
+  await inspect(true, true);
 });
 
 studioPgTest('MAN-512 无认知槽时，巡检只按当前获准的独立证据选题', async db => {
-  const { host, workbook, send, submit, evidence } = await fixture(db);
+  const { host, workbook, send, firstAnswer, evidence } = await fixture(db);
   const attempt = id('first');
   const inspect = (manual: boolean, deny?: string) => host.snapshot(async tx => {
     const nowMs = Date.now();
@@ -970,8 +852,7 @@ studioPgTest('MAN-512 无认知槽时，巡检只按当前获准的独立证据�
   const outcome = (deny?: string, localHour = 12) => host.snapshot(async tx => (await collectCalibration(tx, {
     guard: { localHour }, focusId: attempt, maySend: fact => fact.ref.id !== deny,
   }))?.recentOutcome);
-  await displayPaperItems(workbook, paperId, 1, ['q1']);
-  await submit('first');
+  await firstAnswer();
   expect((await evidence()).attempts).toMatchObject([{ itemId: 'q1', exposure: 'independent', outcome: 'incorrect' }]);
   expect(await inspect(true)).toMatchObject(unknown);
   expect(await outcome()).toBeUndefined();
@@ -1005,11 +886,9 @@ studioPgTest('MAN-512 无认知槽时，巡检只按当前获准的独立证据�
 });
 
 studioPgTest('MAN-337 同伴授权开关和研究用途变更保留首次独立错答、概念脉络及考前留神盘', async db => {
-  const { activity, plan, send, saveExam, workbook, now, submit, evidence } = await fixture(db);
+  const { activity, plan, send, saveExam, workbook, now, firstAnswer, submit, evidence } = await fixture(db);
   await saveExam(1);
-  await displayPaperItems(workbook, paperId, 1, ['q1']);
-  await submit('first');
-  const attemptId = id('first');
+  const attemptId = await firstAnswer();
   await using python = scopedPython();
   const organizer = openOrganizer(db, activity, plan, undefined, undefined, undefined, () => now, python);
   const transparency = openTransparency(db, { python, backtrace: () => async () => null });
@@ -1052,10 +931,9 @@ studioPgTest('MAN-337 同伴授权开关和研究用途变更保留首次独立�
 }, { timeout: 30_000 });
 
 studioPgTest('MAN-337 同日错答后连续答对三卷，授权后仍提示集中突击风险', async db => {
-  const { workbook, question, savePaper, submit, now } = await fixture(db);
+  const { workbook, question, savePaper, firstAnswer, submit, now } = await fixture(db);
   const at = (index: number) => new Date(Date.parse(now) - (3 - index) * 60_000).toISOString();
-  await displayPaperItems(workbook, paperId, 1, ['q1']);
-  await submit('first', paperId, '1', at(0));
+  await firstAnswer('1', at(0));
   for (const i of [1, 2, 3]) {
     const target = id(`paper-${i}`);
     await savePaper(`paper-${i}`, target, [{ ...question, prompt: `解方程 x-${i}=${2 - i}` }]);
@@ -1109,13 +987,12 @@ studioPgTest('MAN-337 展示后改题再交卷，不能用旧版见证证明新�
 });
 
 studioPgTest('MAN-349 手动战役冷静护盾与考后休整同步静默图谱和我的干扰解释', async db => {
-  const { send, workbook, createConcept, savePaper, question, submit } = await fixture(db);
+  const { send, workbook, createConcept, savePaper, question, firstAnswer, submit } = await fixture(db);
   const peerId = id('peer-concept'), peerPaperId = id('peer-paper');
   await createConcept('peer-concept', peerId, '方程合并同类项');
   await linkConfusable(send, 'confusable', id('confusable-edge'), peerId);
   await savePaper('peer-paper', peerPaperId, [{ ...question, prompt: '解 2x+x=6', conceptIds: [peerId] }]);
-  await displayPaperItems(workbook, paperId, 1, ['q1']);
-  await submit('first', paperId, '2');
+  await firstAnswer('2');
   await displayPaperItems(workbook, peerPaperId, 1, ['q1']);
   await submit('peer', peerPaperId, '2');
   await using python = scopedPython();

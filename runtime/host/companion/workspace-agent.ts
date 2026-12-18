@@ -194,6 +194,7 @@ async function openLearningBatch(
     if (result.ok === false) return result;
     const pinnedPage = root?.type === textbookPageType;
     for (const [fact, mode] of witnesses) access.track(fact, fact === root && pinnedPage ? 'pinned' : mode);
+    if (value.scope === 'submission_only') return result;
     const flow = authorizedFlow(await getFlowSnap(), id, pinnedPage);
     const board = pinnedPage || root?.type === assetType ? await access.board?.(id) : undefined;
     return { ...result, ...(flow && { flow }), ...(board && { board }) };
@@ -443,6 +444,8 @@ type LocalReadPayload = {
   workbookProjection?: number; sourceProjection?: number; pythonAttemptsProjection?: number;
   retentionBasis?: RetentionBasis[]; intakeImage?: IntakeImage; todoBasis?: { source: { id: string } };
 };
+// Older receipts could contain embedded prompts without witnessing the original paper.
+const workbookProjectionVersion = 2;
 const readItems = (name: string, value: ReadValue) => name === 'open_learning' ? (value.items ?? []) : [value];
 
 function staleRead(name: string, args: Record<string, unknown>, payload: LocalReadPayload, legacyWorkbook: boolean) {
@@ -735,7 +738,7 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
         return JSON.stringify({
           text, witnesses: [...witnesses.values()], assessmentBasis, intakeImage, board, todoBasis, sourceProjection: 1,
           ...(pythonAttempts ? { pythonAttemptsProjection: 1 } : {}),
-          ...(name === 'read_workspace' ? { workbookProjection: 1 } : {}),
+          workbookProjection: workbookProjectionVersion,
           ...(name === 'read_learner_radar' ? { retentionBasis } : {}),
         });
       },
@@ -750,10 +753,12 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
     } = payload;
     let text = payload.text;
     let value = JSON.parse(text);
-    const legacyWorkbookRead =
-      name === 'read_workspace' && workbookProjection !== 1 && value.sourceRef?.anchor.kind === 'whole' &&
-      [workbookPaperType, workbookAttemptType].includes(value.sourceRef.fact.type);
     const workspaceReadout = name === 'read_workspace' || name === 'open_learning';
+    const legacyWorkbookRead = workbookProjection !== workbookProjectionVersion && (
+      ((workspaceReadout || name === 'search_workspace') && witnesses.some(w => w.type === workbookAttemptType)) ||
+      (name === 'read_workspace' && value.sourceRef?.anchor.kind === 'whole' &&
+        [workbookPaperType, workbookAttemptType].includes(value.sourceRef.fact.type))
+    );
     if (sourceProjection !== 1 && workspaceReadout && readItems(name, value).some(isWholeNoteItem))
       throw new TeachingError('evidence_scope', '笔记读取规则已变化，请重新发送。');
 

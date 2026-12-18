@@ -8,10 +8,8 @@ const ref = (id: string) => ({ id: factId(id.padStart(26, '0')), rev: 1 as Revis
 const learner = learnerId(ref('1').id);
 
 test('MAN-567 并列题位共用前史，换卷换编号不产生新情境', () => {
-  const first = {
-    submission: ref('1'), paperId: 'p', itemId: '1', sourceQuestionId: 'x', promptKey: 's1',
-    occurredAt: '2026-03-01T00:00:00Z', result: 'incorrect', helpLevel: 'hint_l1', concepts: ['a'],
-  } as const;
+  const first = { submission: ref('1'), paperId: 'p', itemId: '1', sourceQuestionId: 'x', promptKey: 's1',
+    occurredAt: '2026-03-01T00:00:00Z', result: 'incorrect', helpLevel: 'hint_l1', concepts: ['a'] } as const;
   const second = { ...first, itemId: '2', sourceQuestionId: 'y', promptKey: 's2', concepts: ['a', 'b'] };
   for (const [left, right] of [[first, second], [second, first]] as const) {
     for (const submission of [first.submission, ref('2')]) {

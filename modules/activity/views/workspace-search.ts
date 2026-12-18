@@ -24,6 +24,7 @@ export type SearchFilters = { kinds: readonly string[]; tags: readonly string[];
   exposureFilter: 'exposed' | 'unexposed' | 'unknown' | null };
 export type SearchQuery = SearchFilters & { query: string; related?: string; cursor?: string };
 export type SearchableWorkspaceSource<Ref> = {
+  readonly scope?: unknown;
   readonly kind?: string | undefined; readonly title: string; readonly content: string | number | null;
   readonly tags?: readonly string[] | undefined; readonly links?: readonly string[] | undefined; readonly sourceRef: Ref;
 };
@@ -142,7 +143,7 @@ export function projectWorkspaceSearchResult<Ref>(
       (filters.exposureFilter && (filters.exposureFilter !== 'unknown' || kind !== 'question'))) return;
   return {
     id: fact.ref.id, rev: fact.ref.rev, kind, title: source.title,
-    excerpt: fact.type === assetType && kind === 'question' && typeof source.content === 'string'
+    excerpt: source.scope === 'submission_only' ? '' : fact.type === assetType && kind === 'question' && typeof source.content === 'string'
       ? source.content.slice(0, 240).toWellFormed() : excerptOf(fact, source.content),
     occurredAt: time, tags, sourceRef: source.sourceRef, ...(kind === 'question' ? { exposure: 'unknown' as const } : {}),
   };
