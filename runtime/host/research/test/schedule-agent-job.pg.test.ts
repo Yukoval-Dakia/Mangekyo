@@ -1,12 +1,12 @@
 import { expect, vi } from 'vitest';
 import {
   commandId, eraseOriginal, factId, listEffectRows, listPendingProposals, listWorkRows, openDurableJobs, readWork, relayPending,
-  type Db, type FactChange, type Revision,
+  type Db, type FactChange, type FactId, type Revision,
 } from '@mangekyo/kernel/host-api';
 import { AgentError } from '@mangekyo/executor-agent-platform';
 import { mapAgentErrorToTeachingError } from '@mangekyo/teaching/authoring-shared';
 import { createLanePreemptionController } from '@mangekyo/temporal';
-import { mutateFactAccess, seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import { mutateFactAccess, seedStudioFact, simpleQuestionAsset, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
 import { mockProviderSettings } from '../../companion/test/fixtures/studio-config.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
@@ -15,7 +15,9 @@ import { stableId, studioHost, studioLearner, teachingRead } from '../../core/id
 import { acceptHook, hooks, hookSlot, observeExamTaper, onLearningChanges, onMasterySignals, relayHook } from '../event-hooks.ts';
 import { openFacultyBudget } from '../faculty-budget.ts';
 import { MAINTENANCE_CALL_LABEL, MAINTENANCE_LABEL, openKnowledgeMaintenance, saveLiveOverlays } from '../research-maintenance.ts';
+import { questionMetaDraftId, questionStateId } from '@mangekyo/module-content/views/question-state';
 import { openResearch } from '../research.ts';
+import { openTransparency } from '../transparency.ts';
 import { agentSources, schedule_agent_job } from '../schedule-agent-job.ts';
 
 const step = { skillId: 'maintenance', basisDigest: 'a', signal: new AbortController().signal };
@@ -302,4 +304,43 @@ studioPgTest('MAN-300 再解读共用提议命令，重放保留原提议且不�
   expect(await save(2_000)).toEqual(saved);
   const attempt = await host.snapshot(tx => teachingRead(tx).fact(attemptId, { mode: 'following' }));
   expect(attempt).toMatchObject({ ref: { rev: 1 }, value: { answers: { q: '3' } } });
+});
+
+studioPgTest('MAN-660 单题园艺非法引用隔离不中断维护记账与晨报', async db => {
+  const [activity, content, companion] = await loadStudioTestModules('activity', 'content', 'companion');
+  const [q1, q2] = ([factId(stableId('man660-q1')), factId(stableId('man660-q2'))] as [FactId, FactId]).sort(), host = studioHost(db), c = factId(stableId('man660-c'));
+  const badId = factId(stableId('man660-bad'));
+  const ref = (id: string) => JSON.stringify({ v: 1, fact: { id, rev: 1, type: 'content.asset' }, anchor: { kind: 'block', blockId: 'prompt' } });
+  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, c, 'content.asset', { kind: 'concept', title: '概念', blocks: [] }, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, q1, 'content.asset', simpleQuestionAsset('题一', '1+1'), ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, q2, 'content.asset', simpleQuestionAsset('题二', '2+2'), ['storage', 'teaching']);
+    for (const q of [q1, q2]) {
+      await seedStudioFact(tx, tick, await questionStateId(q), 'content.questionState',
+        { questionId: q, restrictions: [], last: null, recheck: 0 }, ['storage', 'teaching']);
+      await seedStudioFact(tx, tick, await questionMetaDraftId({ learner: studioLearner, id: q, rev: 1 as never }),
+        'content.questionMetaDraft', { id: q, expectedRev: 1, append_metadata: null, basis: [], sticky: false }, ['storage', 'teaching']);
+    }
+  }));
+  const usage = { model: 'fixture-model', durationMs: 1, inputTokens: 10, outputTokens: 5 };
+  const { run } = openKnowledgeMaintenance(db, {
+    activity, content, carePause: openCarePause(db, companion), loadProvider: async () => mockProviderSettings(),
+    agent: async () => ({ proposal: { shouldAct: true, rationale: '整理', suggestedEdges: [], suggestedPrepNote: {
+      title: '课前笔记', focusConceptIds: [c], summary: '回顾', actionSteps: ['先读题'] } }, usage }) as never,
+    gardenMeta: async input => ({ draft: { questionId: input.questionId, rationale: '园艺', solutions: [],
+      tags: input.questionId === q2 ? [{ kind: 'target_skill', term: '保留', scope: '题', source_ref: ref(q2) }]
+        : [{ kind: 'target_skill', term: '幻觉', scope: '题', source_ref: ref(badId) },
+          { kind: 'bad', term: '坏', scope: '题', source_ref: ref(q1) }] }, usage }) as never,
+  });
+  const result = await run({ force: true });
+  expect(result).toMatchObject({ ran: true, zeroOutputStreak: 0, failureCodes: [], gardenedQuestionMeta: 1,
+    nonFatalFailures: { count: 2, reasons: ['question_meta_tags_source_ref', 'question_meta_proposal_invalid'] } });
+  const pending = await host.snapshot(tx => listPendingProposals(tx, 10, ['content.proposeQuestionMeta']));
+  expect(pending.rows).toMatchObject([{ input: { id: q2, append_metadata: { tags: [{ term: '保留', source_ref: ref(q2) }] } } }]);
+  expect((await openTransparency(db).overnightDigest()).outcomes).toMatchObject([{ kind: 'prep_note', title: '课前笔记' }]);
+  const effects = await host.snapshot(tx => listEffectRows(tx, { label: MAINTENANCE_LABEL }));
+  expect(effects).toMatchObject([{ result: { inputTokens: 30, outputTokens: 15, zeroOutputStreak: 0 } }]);
+  expect(JSON.stringify([pending.rows, effects])).not.toContain(badId);
+  const metaRows = await host.snapshot(tx => tx.query("SELECT data FROM fact_revs WHERE fact_id IN (SELECT id FROM facts WHERE type='content.questionMetaDraft')"));
+  expect([metaRows.rows.length, JSON.stringify(metaRows.rows).includes(badId)]).toEqual([2, false]);
 });

@@ -1,7 +1,7 @@
 import type { FactId, JsonObject, QuestionMetaStickyFieldKeyWire, Revision } from '@mangekyo/kernel';
 import { assetType, type AssetBasis } from '@mangekyo/module-content/views/asset-contract';
 import { compareText, purposeAllowed } from '@mangekyo/module-content/views/content-guard';
-import { jsonDeepEqual } from '@mangekyo/module-content/views/parse';
+import { jsonDeepEqual, parseWireRef } from '@mangekyo/module-content/views/parse';
 import { parseQuestionMetaProposal } from '@mangekyo/module-content/views/question-authoring';
 import { questionSolutionKey, questionTagKey, validateQuestionMetaReferences, type QuestionMetaDraft } from '@mangekyo/module-content/views/question-state';
 
@@ -112,7 +112,10 @@ function listField(value: unknown, label: string): unknown[] {
 /** Build one idempotent append-only proposal. Sticky fields are never overwritten; exact repeats become a no-op. */
 export function buildQuestionMetaGardeningProposal(
   candidate: QuestionGardeningCandidate, suggestion: QuestionMetaGardeningSuggestion,
-  options: { readonly expectedMetaRev?: Revision; readonly minDurationSamples?: number } = {},
+  options: {
+    readonly expectedMetaRev?: Revision; readonly minDurationSamples?: number;
+    readonly onFilteredSourceRef?: (field: 'tags' | 'solutions' | 'hint_ladder') => void;
+  } = {},
 ): QuestionMetaGardeningProposal | null {
   const draft = candidate.metaDraft ?? null;
   const sticky = draft?.sticky === true;
@@ -122,6 +125,28 @@ export function buildQuestionMetaGardeningProposal(
     v: 1, fact: { id: candidate.id, rev: candidate.rev, type: assetType },
     anchor: { kind: 'block', blockId: candidate.promptBlockId ?? 'prompt' },
   });
+  const basis = [...new Map([
+    ...(suggestion.extraBasis ?? []),
+    { id: candidate.id, rev: candidate.rev, epoch: candidate.accessEpoch, type: assetType },
+  ].map(w => [`${w.id}:${w.rev}`, w])).values()];
+  const sourceRefAllowed = (ref: unknown): boolean => {
+    if (typeof ref !== 'string' || !ref.trim()) return false;
+    if (basis.some(u => u.id === ref)) return true;
+    const source = parseWireRef(ref)?.fact;
+    return Boolean(source && basis.some(u => u.id === source.id && u.rev === source.rev && u.type === source.type));
+  };
+  const keepItem = (item: unknown, field: 'tags' | 'solutions' | 'hint_ladder', optional = false): boolean => {
+    const entry = objectEntry(item);
+    if (!entry) return true;
+    if (!('source_ref' in entry) || entry.source_ref === undefined) {
+      if (optional) return true;
+      options.onFilteredSourceRef?.(field);
+      return false;
+    }
+    if (sourceRefAllowed(entry.source_ref)) return true;
+    options.onFilteredSourceRef?.(field);
+    return false;
+  };
   const skipped = new Set<QuestionMetaStickyFieldKeyWire>();
 
   const collect = <Entry>(
@@ -164,7 +189,10 @@ export function buildQuestionMetaGardeningProposal(
     return s && typeof s.method === 'string' ? questionSolutionKey({ method: s.method }) : null;
   };
 
-  const tags = collect('tag', listField(suggestion.tags, '标签'), existing?.tags ?? [], keyOfTag, questionTagKey, 16, v => v);
+  const tags = collect(
+    'tag', listField(suggestion.tags, '标签').filter(item => keepItem(item, 'tags')),
+    existing?.tags ?? [], keyOfTag, questionTagKey, 16, v => v,
+  );
   const durations = sortedDurations(candidate.attemptDurationsMs);
   const cal = suggestion.includeTimeCalibration !== false && durations.length >= (options.minDurationSamples ?? 3) &&
     !existing?.solutions.some(e => e.method.includes('作答耗时校准')) ? calibrateAttemptDurations(durations) : undefined;
@@ -174,14 +202,16 @@ export function buildQuestionMetaGardeningProposal(
   } : undefined;
   const solutions = collect(
     'solution',
-    [...listField(suggestion.solutions, '解法'), ...(calibrationSolution ? [calibrationSolution] : [])],
+    [...listField(suggestion.solutions, '解法').filter(item => keepItem(item, 'solutions', true)),
+      ...(calibrationSolution ? [calibrationSolution] : [])],
     existing?.solutions ?? [], keyOfSol, questionSolutionKey, 8, normalizedSolution,
   );
   const timeCalibration = calibrationSolution !== undefined && solutions.includes(calibrationSolution);
 
   let hintLadder = false;
   let ladder: unknown;
-  if (suggestion.hint_ladder !== undefined && purposeAllowed(candidate.purpose, 'teaching')) {
+  if (suggestion.hint_ladder !== undefined && purposeAllowed(candidate.purpose, 'teaching') &&
+      keepItem(suggestion.hint_ladder, 'hint_ladder')) {
     if (sticky && existing?.hint_ladder) skipped.add('hint_ladder');
     else if (!existing?.hint_ladder || (expectedMetaRev !== undefined && !jsonDeepEqual(existing.hint_ladder, suggestion.hint_ladder))) {
       ladder = suggestion.hint_ladder;
@@ -190,10 +220,6 @@ export function buildQuestionMetaGardeningProposal(
   }
   if (!tags.length && !solutions.length && !hintLadder) return null;
 
-  const basis = [...new Map([
-    ...(suggestion.extraBasis ?? []),
-    { id: candidate.id, rev: candidate.rev, epoch: candidate.accessEpoch, type: assetType },
-  ].map(w => [`${w.id}:${w.rev}`, w])).values()];
   const parsed = parseQuestionMetaProposal({
     id: candidate.id, expectedRev: candidate.rev,
     ...(expectedMetaRev === undefined ? {} : { expectedMetaRev }),
