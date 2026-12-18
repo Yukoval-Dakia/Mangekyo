@@ -15,7 +15,7 @@ import { noteModule } from '../../test/commands/fixture.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../test/learner-database.ts';
 import { acknowledgeStartedWork, type WorkRef } from '../work/index.ts';
 import { runEffect } from '../work/effects.ts';
-import { LifecycleError } from '../lifecycle.ts';
+import { eraseOriginal, LifecycleError } from '../lifecycle.ts';
 import { newUlid } from '../work/identity.ts';
 import type { Db, DbTransaction } from '../db/types.ts';
 import { assertManifestAuth, proveAuthDisjoint, verifyManifestAuth } from './barrier.ts';
@@ -439,4 +439,82 @@ it.skipIf(!testDatabaseUrl)('cleans nested dependency closure and indexes member
     expect((await db.query<{ slot_key: string }>(`SELECT slot_key FROM scope_member
       WHERE learner_id=$1 AND slot_type='p3.late' AND slot_key='z' AND valid_to_tick IS NULL`, [learner])).rows)
       .toEqual([{ slot_key: 'z' }]);
+  }));
+
+
+it.skipIf(!testDatabaseUrl)('erases real payloads and rebuilds shadow without resurrecting tombstoned dependency or scope members', () =>
+  withLearnerDatabase(learner, async db => {
+    const writer = write(db);
+    const source = factId(newUlid()), erased = factId(newUlid());
+    await writer([
+      { kind: 'create', id: source, factType: 'note.entry', data: { text: 'S' }, purpose: ['storage', 'teaching'] },
+      { kind: 'create', id: erased, factType: 'note.entry', data: { text: 'E' }, purpose: ['storage', 'teaching'] },
+    ], 1);
+    const grade = newUlid(), range = newUlid();
+    await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
+      await settle(tx, tick, 'p3.eraseGrade', erased, grade, { kp: 'K' }, 'E', manifest('storage', tick, [factInput(erased)]));
+      await tx.query("UPDATE slot_state SET evidence_eligible=true WHERE learner_id=$1 AND slot_type='p3.eraseGrade'", [learner]);
+      await settle(tx, tick, 'p3.eraseRange', 'r', range, {}, 'R',
+        manifest('storage', tick, [rangeInput('p3.eraseGrade', tick, [{ slotKey: erased, derivationId: grade }])]));
+    }));
+    const residue = async () => JSON.stringify([
+      ...(await db.query('SELECT * FROM dependency WHERE learner_id=$1', [learner])).rows,
+      ...(await db.query('SELECT * FROM scope_member WHERE learner_id=$1', [learner])).rows,
+    ]);
+    expect(await residue()).toContain(erased);
+    await eraseOriginal(db, { learner },
+      { actor: 'learner', root: erased, expectedRev: 1, requestId: commandId(newUlid()), confirmed: true },
+      async () => ({ ids: [erased], commandTypes: [] }), async () => {});
+    expect((await db.query('SELECT id FROM tombstones WHERE learner_id=$1 AND kind=$2', [learner, 'fact'])).rows)
+      .toEqual([{ id: erased }]);
+    expect(await residue()).not.toContain(erased);
+    const work = (await db.query<{ id: string; generation: string }>(
+      `SELECT id, generation::text FROM work WHERE learner_id=$1 AND slot_type='kernel.projectionShadow'
+       AND state='ready' ORDER BY generation DESC LIMIT 1`, [learner])).rows[0]!;
+    expect((await db.query<{ ok: boolean }>('SELECT rebuild_shadow($1,$2,$3) ok',
+      [learner, work.id, work.generation])).rows[0]!.ok).toBe(true);
+    expect(await residue()).not.toContain(erased);
+  }));
+
+it.skipIf(!testDatabaseUrl)('indexes fact source dependencies before retrieval refresh in one multi-write command', () =>
+  withLearnerDatabase(learner, async db => {
+    const writer = write(db);
+    const source = factId(newUlid()), dependent = factId(newUlid());
+    const data = (title: string, rev = 1, epoch = '0') => ({ kind: 'concept', title, aliases: [], blocks: [],
+      basis: [{ id: source, rev, epoch }] });
+    await writer([
+      { kind: 'create', id: source, factType: 'activity.textMaterial', data: { title: '材料', text: 'X' }, purpose: ['storage'] },
+      { kind: 'create', id: dependent, factType: 'content.asset', data: data('甲'), purpose: ['storage', 'teaching'] },
+    ], 1);
+    await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
+      await applyFactWrites(tx, tick, [
+        { kind: 'correct', id: dependent, expectedRev: 1 as Revision, data: data('乙', 2, '1') },
+        { kind: 'set_purpose', id: source, expectedRev: 1 as Revision, purpose: ['storage', 'teaching'] },
+      ], { actor: 'learner', purpose: 'storage', commandId: commandId(newUlid()) },
+      type => ({ type, schema: { parse: (value: unknown) => value } }));
+    }));
+    expect((await db.query<{ fact_id: string; fact_type: string; rev: number; source_ids: string[] }>(
+      'SELECT fact_id, fact_type, rev, source_ids FROM retrieval_index WHERE learner_id=$1 AND fact_id=$2',
+      [learner, dependent])).rows)
+      .toEqual([{ fact_id: dependent, fact_type: 'content.asset', rev: 2, source_ids: [source] }]);
+  }));
+
+it.skipIf(!testDatabaseUrl)('deletes same-tick scope members that stop matching through slot and range triggers', () =>
+  withLearnerDatabase(learner, async db => {
+    const scopeId = (await db.query<{ id: string }>(
+      `SELECT kernel_scope_id('p3.tick','storage','{"kp":"K"}'::jsonb) AS id`)).rows[0]!.id;
+    await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
+      await tx.insert('slot_state', { learner_id: learner, slot_type: 'p3.tick', slot_key: 'z', changed_tick: tick,
+        scope_keys: JSON.stringify({ kp: 'K' }), evidence_eligible: false });
+      const open = () => tx.insert('scope_member', { learner_id: learner, build_id: 1, extractor_version: 2,
+        changed_tick: tick, scope_id: scopeId, slot_type: 'p3.tick', slot_key: 'z', valid_from_tick: tick,
+        valid_to_tick: null, eligible: true, current_id: null, eligibility_tick: tick, member_changed_tick: tick,
+        scope_version: 1 });
+      await open();
+      await tx.query(`SELECT sync_range_scope_members($1,'p3.tick','storage','{"kp":"K"}'::jsonb,$2)`, [learner, tick]);
+      expect((await tx.query('SELECT 1 FROM scope_member WHERE learner_id=$1 AND slot_key=$2', [learner, 'z'])).rowCount).toBe(0);
+      await open();
+      await tx.query(`UPDATE slot_state SET changed_tick=changed_tick WHERE learner_id=$1 AND slot_type='p3.tick'`, [learner]);
+      expect((await tx.query('SELECT 1 FROM scope_member WHERE learner_id=$1 AND slot_key=$2', [learner, 'z'])).rowCount).toBe(0);
+    }));
   }));

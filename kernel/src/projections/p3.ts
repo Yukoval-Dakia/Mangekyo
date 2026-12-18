@@ -43,6 +43,7 @@ export const authorityProjectionSql = [
     FOR row_set IN
       SELECT slot_key, current_id FROM slot_state
       WHERE learner_id=who AND slot_type=range_type AND evidence_eligible AND scope_keys @> range_scope
+        AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=who AND t.kind='fact' AND t.id=slot_key)
       ORDER BY slot_key
     LOOP
       SELECT * INTO open_row FROM scope_member
@@ -74,10 +75,16 @@ export const authorityProjectionSql = [
       IF NOT EXISTS (
         SELECT 1 FROM slot_state s WHERE s.learner_id=who AND s.slot_type=range_type AND s.slot_key=open_row.slot_key
           AND s.evidence_eligible AND s.scope_keys @> range_scope
-      ) AND open_row.valid_from_tick < tick THEN
-        UPDATE scope_member SET valid_to_tick=tick, changed_tick=tick
-        WHERE learner_id=who AND build_id=b AND scope_id=sid AND slot_type=range_type
-          AND slot_key=open_row.slot_key AND valid_from_tick=open_row.valid_from_tick;
+          AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=who AND t.kind='fact' AND t.id=s.slot_key)
+      ) THEN
+        IF open_row.valid_from_tick < tick THEN
+          UPDATE scope_member SET valid_to_tick=tick, changed_tick=tick
+          WHERE learner_id=who AND build_id=b AND scope_id=sid AND slot_type=range_type
+            AND slot_key=open_row.slot_key AND valid_from_tick=open_row.valid_from_tick;
+        ELSE
+          DELETE FROM scope_member WHERE learner_id=who AND build_id=b AND scope_id=sid AND slot_type=range_type
+            AND slot_key=open_row.slot_key AND valid_from_tick=open_row.valid_from_tick;
+        END IF;
       END IF;
     END LOOP;
   END $$`,
@@ -106,7 +113,9 @@ export const authorityProjectionSql = [
       CASE WHEN input.item->>'kind'='range' THEN (input.item->>'watermark')::bigint ELSE NULL END,
       NULL,NULL,deriv_id
     FROM jsonb_array_elements(COALESCE(manifest->'inputs','[]'::jsonb)) WITH ORDINALITY AS input(item,ord)
-    CROSS JOIN LATERAL (VALUES ('evidence'),('access')) AS r(role);
+    CROSS JOIN LATERAL (VALUES ('evidence'),('access')) AS r(role)
+    WHERE input.item->>'kind'<>'fact' OR NOT EXISTS (
+      SELECT 1 FROM tombstones t WHERE t.learner_id=who AND t.kind='fact' AND t.id=input.item->>'id');
     INSERT INTO dependency(learner_id,build_id,extractor_version,changed_tick,output_kind,output_key,output_version,
       input_ordinal,member_ordinal,role,input_kind,input_key,input_version,mode,purpose,input_epoch,
       part_id,scope_id,watermark,recipient_scope,selection_epoch,basis_ref)
@@ -119,13 +128,17 @@ export const authorityProjectionSql = [
     CROSS JOIN LATERAL jsonb_array_elements(COALESCE(input.item->'members','[]'::jsonb))
       WITH ORDINALITY AS member(item,ord)
     CROSS JOIN LATERAL (VALUES ('evidence'),('access')) AS r(role)
-    WHERE input.item->>'kind'='range';
+    WHERE input.item->>'kind'='range'
+      AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=who AND t.kind='fact' AND t.id=member.item->>'slotKey');
   END $$`,
   `CREATE FUNCTION sync_derivation_authority() RETURNS trigger LANGUAGE plpgsql AS $$
   DECLARE b bigint; ts bigint; auth_tick bigint; floor_gen bigint; work_gen bigint; slot_scope text;
     range_input jsonb; init_auth bigint;
   BEGIN
     IF NEW.is_shadow THEN RETURN NULL; END IF;
+    IF (NEW.value IS NULL AND NEW.lifecycle='stale') OR EXISTS (
+      SELECT 1 FROM tombstones t WHERE t.learner_id=NEW.learner_id AND t.kind='fact' AND t.id=NEW.slot_key)
+    THEN RETURN NULL; END IF;
     SELECT shadow_build, auth_changed_tick, projection_floor INTO b, auth_tick, floor_gen
       FROM learners WHERE id=NEW.learner_id;
     ts := COALESCE(NEW.effective_tick, NEW.gather_tick);
@@ -196,6 +209,8 @@ export const authorityProjectionSql = [
   `CREATE FUNCTION sync_slot_scope_members() RETURNS trigger LANGUAGE plpgsql AS $$
   DECLARE b bigint; tick bigint; sm record; matches boolean;
   BEGIN
+    IF EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=NEW.learner_id AND t.kind='fact' AND t.id=NEW.slot_key)
+      THEN RETURN NULL; END IF;
     SELECT shadow_build INTO b FROM learners WHERE id=NEW.learner_id;
     SELECT GREATEST(GREATEST(NEW.changed_tick,0), COALESCE(max(COALESCE(valid_to_tick,valid_from_tick)),0)) INTO tick
       FROM scope_member WHERE learner_id=NEW.learner_id AND build_id=b;
@@ -223,6 +238,10 @@ export const authorityProjectionSql = [
         END IF;
       ELSIF sm.valid_from_tick < tick THEN
         UPDATE scope_member SET valid_to_tick=tick, changed_tick=tick
+        WHERE learner_id=NEW.learner_id AND build_id=b AND scope_id=sm.scope_id
+          AND slot_type=sm.slot_type AND slot_key=sm.slot_key AND valid_from_tick=sm.valid_from_tick;
+      ELSE
+        DELETE FROM scope_member
         WHERE learner_id=NEW.learner_id AND build_id=b AND scope_id=sm.scope_id
           AND slot_type=sm.slot_type AND slot_key=sm.slot_key AND valid_from_tick=sm.valid_from_tick;
       END IF;
@@ -308,27 +327,28 @@ export const authorityProjectionSql = [
   END $$`,
   `CREATE TRIGGER queue_auth_cleanup_erase AFTER INSERT ON erasure_requests
     FOR EACH ROW EXECUTE FUNCTION queue_auth_cleanup_erase()`,
-  // Fact revisions also keep a reverse source-reference index in the shared dependency table.
-  // One set-based statement trigger avoids a per-row scan during bulk seeding.
+  // Fact revisions keep a reverse source-reference index in the shared dependency table.
+  // Row-level so it runs before refresh_retrieval_revision in the same command.
   `CREATE FUNCTION sync_fact_source_dependencies() RETURNS trigger LANGUAGE plpgsql AS $$
   BEGIN
     INSERT INTO dependency(learner_id,build_id,extractor_version,changed_tick,output_kind,output_key,output_version,
       input_ordinal,member_ordinal,role,input_kind,input_key,input_version,mode,purpose,input_epoch,
       part_id,scope_id,watermark,recipient_scope,selection_epoch,basis_ref)
-    SELECT added.learner_id, l.shadow_build, 2, added.tick, 'fact', added.fact_id, added.rev::text,
+    SELECT NEW.learner_id, l.shadow_build, 2, NEW.tick, 'fact', NEW.fact_id, NEW.rev::text,
       (ref.ord-1)::int, 0, 'access', 'fact', ref.id, COALESCE(ref.rev,'0'), 'following', 'access',
       CASE WHEN COALESCE(ref.epoch,'') ~ '^[0-9]+$' THEN ref.epoch::bigint ELSE NULL END,
-      NULL,NULL,NULL,NULL,NULL,added.fact_id
-    FROM added
-    JOIN facts f ON f.learner_id=added.learner_id AND f.id=added.fact_id
-    JOIN learners l ON l.id=added.learner_id
-    CROSS JOIN LATERAL retrieval_source_refs(f.type, added.data) WITH ORDINALITY AS ref(id,rev,epoch,ord)
-    WHERE f.type NOT IN ('activity.interactiveCheck','activity.calcArtifact')
+      NULL,NULL,NULL,NULL,NULL,NEW.fact_id
+    FROM facts f
+    JOIN learners l ON l.id=NEW.learner_id
+    CROSS JOIN LATERAL retrieval_source_refs(f.type, NEW.data) WITH ORDINALITY AS ref(id,rev,epoch,ord)
+    WHERE f.learner_id=NEW.learner_id AND f.id=NEW.fact_id
+      AND f.type NOT IN ('activity.interactiveCheck','activity.calcArtifact')
+      AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=NEW.learner_id AND t.kind='fact' AND t.id=ref.id)
     ON CONFLICT DO NOTHING;
     RETURN NULL;
   END $$`,
   `CREATE TRIGGER index_fact_source_dependencies AFTER INSERT ON fact_revs
-    REFERENCING NEW TABLE AS added FOR EACH STATEMENT EXECUTE FUNCTION sync_fact_source_dependencies()`,
+    FOR EACH ROW EXECUTE FUNCTION sync_fact_source_dependencies()`,
   `INSERT INTO dependency(learner_id,build_id,extractor_version,changed_tick,output_kind,output_key,output_version,
       input_ordinal,member_ordinal,role,input_kind,input_key,input_version,mode,purpose,input_epoch,
       part_id,scope_id,watermark,recipient_scope,selection_epoch,basis_ref)
@@ -387,12 +407,16 @@ export const authorityProjectionSql = [
     JOIN learners l ON l.id=f.learner_id
     CROSS JOIN LATERAL retrieval_source_refs(f.type, r.data) WITH ORDINALITY AS ref(id,rev,epoch,ord)
     WHERE l.id=who AND f.retracted_rev IS NULL
-      AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=who AND t.kind='fact' AND t.id=f.id)
+      AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=who AND t.kind='fact' AND t.id IN (f.id,ref.id))
       AND f.type NOT IN ('activity.interactiveCheck','activity.calcArtifact')
     ON CONFLICT DO NOTHING;
     FOR d IN
       SELECT id, manifest, lifecycle, COALESCE(effective_tick, gather_tick, 0) AS ts, COALESCE(gather_tick, 0) AS gather
-      FROM derivations WHERE learner_id=who AND NOT is_shadow ORDER BY id
+      FROM derivations dv
+      WHERE dv.learner_id=who AND NOT dv.is_shadow
+        AND NOT (dv.value IS NULL AND dv.lifecycle='stale')
+        AND NOT EXISTS (SELECT 1 FROM tombstones t WHERE t.learner_id=who AND t.kind='fact' AND t.id=dv.slot_key)
+      ORDER BY dv.id
     LOOP
       PERFORM write_derivation_dependencies(who,b,d.id,COALESCE(d.manifest,'{}'::jsonb),d.lifecycle,d.ts);
       IF jsonb_typeof(COALESCE(d.manifest,'{}'::jsonb)->'inputs')='array' THEN
@@ -433,7 +457,11 @@ export const authorityProjectionSql = [
   BEGIN
     DELETE FROM dependency d USING added a
     WHERE a.learner_id=d.learner_id AND a.kind='fact'
-      AND ((d.output_kind='fact' AND d.output_key=a.id) OR (d.input_kind='fact' AND d.input_key=a.id));
+      AND ((d.output_kind='fact' AND d.output_key=a.id)
+        OR (d.input_kind='fact' AND d.input_key=a.id)
+        OR (d.input_kind='slot' AND CASE WHEN left(d.input_key,1)='[' THEN d.input_key::jsonb->>1 END=a.id)
+        OR (d.output_kind='derivation' AND EXISTS (
+          SELECT 1 FROM derivations x WHERE x.learner_id=d.learner_id AND x.id=d.output_key AND x.slot_key=a.id)));
     DELETE FROM scope_member sm USING added a
     WHERE a.learner_id=sm.learner_id AND a.kind='fact' AND sm.slot_key=a.id;
     RETURN NULL;
@@ -570,7 +598,7 @@ export async function runAuthCleanupBatch(
      WHERE learner_id=$1 AND build_id=$2 AND tick<=$5::bigint
        AND (tick,ordinal)>($3::bigint,$4::bigint)
        AND (source_kind IN ('selection','denial','lifecycle','coverage')
-         OR (source_kind='fact' AND change_kind IN ('revoke','grant','hold','release','restore','retract','epoch')))
+         OR (source_kind='fact' AND change_kind IN ('revoke','grant','hold','release','restore','retract','epoch','gap')))
      ORDER BY tick,ordinal LIMIT $6`,
     [tx.learner, learner.build, cursorTick, cursorOrdinal, barrier, limit],
   );
@@ -626,11 +654,10 @@ export async function runAuthCleanupBatch(
          FROM change_set c
          JOIN dependency dep ON dep.learner_id=c.learner_id AND dep.build_id=c.build_id
            AND dep.input_kind='fact'
-           AND dep.input_key=CASE WHEN c.change_kind IN ('hold','release') AND c.scope_key IS NOT NULL
-             THEN c.scope_key ELSE c.source_key END
+           AND (dep.input_key=c.source_key OR (c.change_kind IN ('hold','release') AND dep.input_key=c.scope_key))
          WHERE c.learner_id=$1 AND c.build_id=$2 AND c.tick<=$3::bigint
            AND c.source_kind='fact'
-           AND c.change_kind IN ('revoke','grant','hold','release','restore','retract','epoch')
+           AND c.change_kind IN ('revoke','grant','hold','release','restore','retract','epoch','gap')
        ), affected(id) AS (
          SELECT id FROM seed
          UNION

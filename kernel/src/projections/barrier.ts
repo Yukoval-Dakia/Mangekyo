@@ -71,11 +71,11 @@ export async function proveAuthDisjoint(
     `SELECT DISTINCT source_kind, source_key, scope_key, change_kind FROM change_set
      WHERE learner_id=$1 AND build_id=$2 AND tick>$3::bigint AND tick<=$4::bigint
        AND ((source_kind='fact'
-             AND change_kind IN ('revoke','grant','correction','restore','retract','hold','release','epoch','erase','receipt')
+             AND change_kind IN ('revoke','grant','correction','restore','retract','hold','release','epoch','erase','receipt','gap')
              AND (source_key=ANY($5::text[])
                OR (change_kind IN ('hold','release') AND scope_key=ANY($5::text[]))))
          OR (source_kind IN ('selection','denial')
-             AND change_kind IN ('revoke','grant','epoch','erase','receipt')
+             AND change_kind IN ('revoke','grant','epoch','erase','receipt','gap')
              AND source_key=ANY($6::text[]))
          OR source_kind IN ('lifecycle','coverage'))`,
     [tx.learner, learner.build, since, authChangedTick, witnessIds, selectionKeys]);

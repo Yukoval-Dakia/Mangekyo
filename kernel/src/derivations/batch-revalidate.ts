@@ -106,10 +106,10 @@ export async function revalidateManifestBatch(
       slots.set(`${row.slot_type}\0${row.slot_key}`, row);
     }
   }
-  const slotHistory = new Map<string, DerivationRow[]>();
+  const slotHistory = new Map<string, { effective_tick: string; scope_keys: unknown }[]>();
   if (rangeSlotTypes.size) {
-    for (const row of await queryRows<DerivationRow>(tx,
-      `SELECT id, slot_type, slot_key, lifecycle, invalidated_tick::text, effective_tick::text, is_shadow, manifest, scope_keys
+    for (const row of await queryRows<{ slot_type: string; effective_tick: string; scope_keys: unknown }>(tx,
+      `SELECT slot_type, effective_tick::text, scope_keys
        FROM derivations WHERE learner_id=$1 AND slot_type=ANY($2::text[]) AND NOT is_shadow
          AND effective_tick IS NOT NULL`, [tx.learner, [...rangeSlotTypes]])) {
       const bucket = slotHistory.get(row.slot_type) ?? [];
