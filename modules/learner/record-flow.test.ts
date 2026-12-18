@@ -4,6 +4,7 @@ import {
 } from './views/record-flow.ts';
 import { flowEdge, flowFact } from './test/evidence.ts';
 
+const slot = (id: string, slotType: string, slotKey: string, value: unknown) => ({ id, slotType, slotKey, value });
 const submission = { id: 'answer', rev: 2, type: 'activity.workbookAttempt' };
 const independent = {
   submission, itemId: 'item', conceptId: 'a', exposure: 'independent', helpLevel: 'independent', outcome: 'correct',
@@ -80,16 +81,9 @@ it('邻接概念不污染掌握度、独立卷面行不串入概念视图、冻�
         feedback: [{ questionId: 'qe1', result: 'correct' }],
       }),
     ],
-    [
-      {
-        id: 'fa1',
-        slotType: 'activity.workbookFormalAssessment',
-        slotKey: 'ae',
-        value: {
-          result: { submissionRef: { id: 'ae' }, outcomes: [{ questionId: 'qe1', verdict: 'incorrect', errorStage: 'execution' }] },
-        },
-      },
-    ],
+    [slot('fa1', 'activity.workbookFormalAssessment', 'ae', {
+      result: { submissionRef: { id: 'ae' }, outcomes: [{ questionId: 'qe1', verdict: 'incorrect', errorStage: 'execution' }] },
+    })],
   );
   const flow = projectRecordFlow('ca', snap2)!;
   expect([
@@ -155,19 +149,12 @@ it('N6.2 错因见证仅提取未订正单概念错题并排除多概念联合�
         },
       }),
     ],
-    [
-      {
-        id: 'fa-direct',
-        slotType: 'activity.workbookFormalAssessment',
-        slotKey: 'at1',
-        value: {
-          result: {
-            submissionRef: { id: 'at1' },
-            outcomes: [{ itemId: 'i2', criterionId: 'cr1', outcome: 'incorrect', earned: 0, maximum: 2, errorStage: 'execution' }],
-          },
-        },
+    [slot('fa-direct', 'activity.workbookFormalAssessment', 'at1', {
+      result: {
+        submissionRef: { id: 'at1' },
+        outcomes: [{ itemId: 'i2', criterionId: 'cr1', outcome: 'incorrect', earned: 0, maximum: 2, errorStage: 'execution' }],
       },
-    ],
+    })],
   );
   expect(collectSingleConceptFaultWitnesses(snapWithDirect, new Map([['at1', new Set(['i2'])]]))).toEqual([
     {
@@ -192,10 +179,9 @@ it('照护暂停不进入讨论、直接记录或同伴见证，同概念的普�
   const snap = indexRecordFlowSnapshot([
     flowFact(concept, 'content.asset', '1', { kind: 'concept', title: '力学' }),
     turn(normal, '2'), turn(paused, '3'),
-  ], [{
-    id: 'crisis', slotType: 'activity.teachingFeedback', slotKey: paused,
-    value: { message: '照护卡片', carePause: { active: true, scope: 'nudges_and_paid_background' } },
-  }]);
+  ], [slot('crisis', 'activity.teachingFeedback', paused, {
+    message: '照护卡片', carePause: { active: true, scope: 'nudges_and_paid_background' },
+  })]);
   expect(projectRecordFlow(paused, snap)).toBeNull();
   expect(projectRecordFlow(concept, snap)?.discussions.map(d => d.turnId)).toEqual([normal]);
   expect(projectAgentRecordFlow(concept, snap)?.witnessFactIds).not.toContain(paused);

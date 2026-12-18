@@ -19,6 +19,15 @@ const releaseRef = ref(30);
 const submissionRef = ref(31);
 const source = { kind: 'product-rubric' as const, ref: ref(32), path: '/rubric' };
 
+const check = (checkId: string, label: string, state: 'gap' | 'met' | 'unknown', observation: string,
+  anchor?: { quote: string }, followUpPrompt?: string) => ({
+  checkId, label, state, observation, ...(anchor && { anchor }), ...(followUpPrompt && { followUpPrompt }),
+});
+const dimension = (dimension: string, reason: string) => ({
+  dimension, state: 'unknown', countsTowardMastery: false, reason,
+});
+const critiqueOf = (value: unknown, draft: string) => openCritiqueValue(JSON.parse(JSON.stringify(value)), draft);
+
 // 人文史论开放论述（数据驱动，0 行学科硬编码）
 const humanitiesDraft = [
   '材料指出江南市镇在明代后期迅速兴起。我据此认为商品经济的发展是市镇繁荣的唯一原因，因为商人聚居于市镇。',
@@ -38,26 +47,20 @@ const humanitiesDraft = [
 ].join('\n');
 const humanities = {
   verifiableChecks: [
-    {
-      checkId: 'citation', label: '材料引用准确性', state: 'gap',
-      observation: '原稿把“商贾辐辏”直接当作“唯一原因”的证据，材料并未给出排他性结论。',
-      anchor: { quote: '这一判断主要来自材料中“商贾辐辏”的记载' },
-      followUpPrompt: '你能否补一条材料中同样存在的非经济因素，并说明为何它不足以推翻你的主线？',
-    },
-    {
-      checkId: 'causal-leap', label: '论证因果跳跃', state: 'gap',
-      observation: '“材料没有提到”被直接等同于“与市镇兴衰无关”，属于由缺证推出否定结论。',
-      anchor: { quote: '材料没有提到赋役制度改革，所以我认为赋役制度与市镇兴衰无关' },
-      followUpPrompt: '把这句改写成“材料未涉及”而不是“无关”，你还缺哪一条证据才能下否定结论？',
-    },
-    {
-      checkId: 'scope', label: '论点边界一致性', state: 'met',
-      observation: '结尾与首句的“唯一原因”表述一致，没有出现自相矛盾的收缩或扩张。',
-    },
+    check('citation', '材料引用准确性', 'gap',
+      '原稿把“商贾辐辏”直接当作“唯一原因”的证据，材料并未给出排他性结论。',
+      { quote: '这一判断主要来自材料中“商贾辐辏”的记载' },
+      '你能否补一条材料中同样存在的非经济因素，并说明为何它不足以推翻你的主线？'),
+    check('causal-leap', '论证因果跳跃', 'gap',
+      '“材料没有提到”被直接等同于“与市镇兴衰无关”，属于由缺证推出否定结论。',
+      { quote: '材料没有提到赋役制度改革，所以我认为赋役制度与市镇兴衰无关' },
+      '把这句改写成“材料未涉及”而不是“无关”，你还缺哪一条证据才能下否定结论？'),
+    check('scope', '论点边界一致性', 'met',
+      '结尾与首句的“唯一原因”表述一致，没有出现自相矛盾的收缩或扩张。'),
   ],
   ungradableDimensions: [
-    { dimension: '行文感染力', state: 'unknown', countsTowardMastery: false, reason: '行文感染力属于审美判断，无法客观判分，保持 unknown，不计入掌握度。' },
-    { dimension: '立意巧思', state: 'unknown', countsTowardMastery: false, reason: '立意巧思与翻案出奇没有可证伪的客观标准，保持 unknown，不计入掌握度。' },
+    dimension('行文感染力', '行文感染力属于审美判断，无法客观判分，保持 unknown，不计入掌握度。'),
+    dimension('立意巧思', '立意巧思与翻案出奇没有可证伪的客观标准，保持 unknown，不计入掌握度。'),
   ],
 };
 
@@ -82,29 +85,22 @@ const labDraft = [
 ].join('\n');
 const lab = {
   verifiableChecks: [
-    {
-      checkId: 'range', label: '器材量程与安全边界', state: 'gap',
-      observation: '3V 电源下预计 5A 电流已超出 0-0.6A 电流表量程，且滑动变阻器被短接缺少限流保护。',
-      anchor: { quote: '并预计电流约为 5A' },
-      followUpPrompt: '你打算把滑动变阻器接成限流还是分压？请给出使电流落回量程内的具体接法。',
-    },
-    {
-      checkId: 'control', label: '对照组缺失', state: 'gap',
-      observation: '方案只设置待测电阻一个组别，缺少可比较的对照或重复测量安排。',
-      anchor: { quote: '实验只设置待测电阻一个组别，没有设置对照组' },
-      followUpPrompt: '你准备增加哪一组对照或几次重复测量来排除偶然误差？',
-    },
-    {
-      checkId: 'variable', label: '控制变量冲突', state: 'unknown',
-      observation: '原稿未记录环境温度，温度对电阻的影响无法从文本中核验，保持 unknown。',
-    },
+    check('range', '器材量程与安全边界', 'gap',
+      '3V 电源下预计 5A 电流已超出 0-0.6A 电流表量程，且滑动变阻器被短接缺少限流保护。',
+      { quote: '并预计电流约为 5A' },
+      '你打算把滑动变阻器接成限流还是分压？请给出使电流落回量程内的具体接法。'),
+    check('control', '对照组缺失', 'gap',
+      '方案只设置待测电阻一个组别，缺少可比较的对照或重复测量安排。',
+      { quote: '实验只设置待测电阻一个组别，没有设置对照组' },
+      '你准备增加哪一组对照或几次重复测量来排除偶然误差？'),
+    check('variable', '控制变量冲突', 'unknown',
+      '原稿未记录环境温度，温度对电阻的影响无法从文本中核验，保持 unknown。'),
   ],
   ungradableDimensions: [
-    { dimension: '方案优雅度', state: 'unknown', countsTowardMastery: false, reason: '方案优雅度属于主观审美判断，无法客观判分，保持 unknown，不计入掌握度。' },
+    dimension('方案优雅度', '方案优雅度属于主观审美判断，无法客观判分，保持 unknown，不计入掌握度。'),
   ],
 };
 
-const critiqueOf = (value: unknown, draft: string) => openCritiqueValue(JSON.parse(JSON.stringify(value)), draft);
 
 describe('MAN-107 开放作答「可核验事实 × unknown 诚实分轨」契约', () => {
   it('主观维度若被写成可判分状态或计入掌握度则直接拒绝', () => {
