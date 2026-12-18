@@ -60,19 +60,29 @@ export async function proveAuthDisjoint(
   tx: ReadTransaction, since: Tick, witnessIds: readonly string[], selectionKeys: readonly string[] = [],
 ): Promise<{ disjoint: boolean; authChangedTick: Tick; facts: readonly string[]; selections: readonly string[] }> {
   const authChangedTick = await readAuthChangedTick(tx);
+  const learner = await queryOne<{ build: string; projectionFloor: string }>(tx,
+    'SELECT shadow_build::text AS build, projection_floor::text AS "projectionFloor" FROM learners WHERE id=$1', [tx.learner]);
+  if (!learner) throw new Error('Learner does not exist');
   if (BigInt(authChangedTick) <= BigInt(since)) return { disjoint: true, authChangedTick, facts: [], selections: [] };
-  const build = await queryOne<{ build: string }>(tx,
-    'SELECT shadow_build::text AS build FROM learners WHERE id=$1', [tx.learner]);
-  const hits = await queryRows<{ source_key: string; source_kind: string }>(tx,
-    `SELECT DISTINCT source_key, source_kind FROM change_set
+  if (BigInt(since) < BigInt(learner.projectionFloor)) {
+    return { disjoint: false, authChangedTick, facts: [], selections: [] };
+  }
+  const hits = await queryRows<{ source_kind: string; source_key: string; scope_key: string | null; change_kind: string }>(tx,
+    `SELECT DISTINCT source_kind, source_key, scope_key, change_kind FROM change_set
      WHERE learner_id=$1 AND build_id=$2 AND tick>$3::bigint AND tick<=$4::bigint
-       AND change_kind IN ('revoke','grant','correction','restore','retract','hold','release','epoch','erase','receipt')
-       AND ((source_kind='fact' AND source_key=ANY($5::text[]))
-         OR (source_kind IN ('selection','denial') AND source_key=ANY($6::text[])))`,
-    [tx.learner, build?.build ?? '0', since, authChangedTick, witnessIds, selectionKeys]);
+       AND ((source_kind='fact'
+             AND change_kind IN ('revoke','grant','correction','restore','retract','hold','release','epoch','erase','receipt')
+             AND (source_key=ANY($5::text[])
+               OR (change_kind IN ('hold','release') AND scope_key=ANY($5::text[]))))
+         OR (source_kind IN ('selection','denial')
+             AND change_kind IN ('revoke','grant','epoch','erase','receipt')
+             AND source_key=ANY($6::text[]))
+         OR source_kind IN ('lifecycle','coverage'))`,
+    [tx.learner, learner.build, since, authChangedTick, witnessIds, selectionKeys]);
   return {
     disjoint: hits.length === 0, authChangedTick,
-    facts: hits.filter(hit => hit.source_kind === 'fact').map(hit => hit.source_key),
-    selections: hits.filter(hit => hit.source_kind !== 'fact').map(hit => hit.source_key),
+    facts: [...new Set(hits.filter(hit => hit.source_kind === 'fact').map(hit =>
+      hit.change_kind === 'hold' || hit.change_kind === 'release' ? (hit.scope_key ?? hit.source_key) : hit.source_key))],
+    selections: [...new Set(hits.filter(hit => hit.source_kind !== 'fact').map(hit => hit.source_key))],
   };
 }

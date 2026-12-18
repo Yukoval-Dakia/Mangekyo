@@ -642,8 +642,13 @@ export function openIqdb(
             );
             const pending = authorizeSources ? sources.filter(source => !source.teaching) : [];
             if (pending.length && !(activity && capture)) throw requestError(409, sourcePermissionRequired);
-            const run = (type: string, cmdKey: string, input: Json) =>
-              lockedExec({ learner: tx.learner, actor: 'learner', purpose: 'storage', type, id: commandId(cmdKey), input });
+            const run = async (type: string, cmdKey: string, input: Json) => {
+              const result = await lockedExec({
+                learner: tx.learner, actor: 'learner', purpose: 'storage', type, id: commandId(cmdKey), input,
+              });
+              if (result.wrote.length > 0) commandReader = undefined;
+              return result;
+            };
             for (const source of pending) {
               await run(setWorkspaceTeachingCommand, stableId('iqdb-question-source-teaching', questionId, source.id, requestId), {
                 id: source.id, expectedRev: source.rev, enabled: true, ...(source.intakeId ? { intakeId: source.intakeId } : {}),

@@ -12,7 +12,7 @@ import { assertDeletionWatermark, assertUnburned, deletionWatermark, LifecycleEr
 import type { WorkRef, WorkRequest } from './demand.ts';
 import { newUlid } from './identity.ts';
 import { assertPayloadWork } from './payload.ts';
-import { assertManifestAuth } from '../projections/barrier.ts';
+import { assertManifestAuth, verifyManifestAuth } from '../projections/barrier.ts';
 
 type LocalAttempt = Readonly<{ scope: string; number: number }>;
 
@@ -348,8 +348,10 @@ export async function runEffect(
   }
   if (budget && encoded !== null) {
     const saved = await db.tx({ learner }, tx => tx.withLearnerWrite(async () => {
-      if (basis) await assertManifestAuth(tx, [{ manifest: basis.manifest }], basis.manifest.purpose);
       if (actual !== null) await settleActualAmount(tx, actual);
+      if (basis && !(await verifyManifestAuth(tx, [{ manifest: basis.manifest, purpose: basis.manifest.purpose }])).valid) {
+        return false;
+      }
       return (await tx.query(`UPDATE effects SET result=$6 WHERE ${BY_IDENTITY} AND state='started' AND started_tick=$7
         AND result IS NULL AND ${MAY_SETTLE}`, [...identity, encoded, reservation.tick])).rowCount === 1;
     }));

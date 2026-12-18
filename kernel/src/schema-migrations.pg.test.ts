@@ -122,6 +122,40 @@ suite('kernel schema migrations', () => {
     ]);
   });
 
+  it('upgrades a populated v25 database without advancing projection authority watermarks', async () => {
+    const { db, schema } = await scratchSchema(pool, 'schema_v25');
+    schemas.push(schema);
+    await db.query('CREATE TABLE kernel_schema_migrations (version integer PRIMARY KEY CHECK (version > 0))');
+    await db.query(`CREATE FUNCTION seed_v25() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        INSERT INTO learners(id,clock,shadow_build,auth_changed_tick) VALUES('legacy',5,1,5);
+        INSERT INTO facts(learner_id,id,type,current_rev,access_epoch,purpose,created_tick,changed_tick)
+          VALUES('legacy','old','note.entry',1,0,'{storage}',5,5);
+        INSERT INTO fact_revs(learner_id,fact_id,rev,data,purpose,sticky,kind,author,command_id,tick,write_kind)
+          VALUES('legacy','old',1,'{"text":"kept"}','{storage}',false,'value','learner','first',5,'create');
+        INSERT INTO derivations(learner_id,id,slot_type,slot_key,deriver,scope_keys,value,lifecycle,freshness,
+          gather_tick,effective_tick,manifest,is_shadow)
+          VALUES('legacy','derived','note.entry','k','note/v1','{}'::jsonb,'{"kind":"value","value":1}','effective',
+            'current',5,5,'{"version":1,"learner":"legacy","purpose":"storage","gatherTick":5,"inputs":[{"kind":"fact","id":"old","rev":1,"accessEpoch":"0","mode":"following"}]}'::jsonb,false);
+        INSERT INTO slot_state(learner_id,slot_type,slot_key,current_id,changed_tick,scope_keys,evidence_eligible)
+          VALUES('legacy','note.entry','k','derived',5,'{}'::jsonb,true);
+        RETURN NULL;
+      END $$`);
+    await db.query(`CREATE TRIGGER seed_legacy AFTER INSERT ON kernel_schema_migrations
+      FOR EACH ROW WHEN (NEW.version=25) EXECUTE FUNCTION seed_v25()`);
+    await applyKernelSchema(db);
+    expect((await db.query(`SELECT output_kind, input_kind, input_key, role FROM dependency
+      WHERE learner_id='legacy' AND output_key='derived' ORDER BY role`)).rows).toEqual([
+      { output_kind: 'derivation', input_kind: 'fact', input_key: 'old', role: 'access' },
+      { output_kind: 'derivation', input_kind: 'fact', input_key: 'old', role: 'evidence' },
+    ]);
+    expect((await db.query(`SELECT lifecycle, freshness, validated_auth_tick::text FROM projection_head
+      WHERE learner_id='legacy' AND derivation_id='derived'`)).rows).toEqual([
+      { lifecycle: 'effective', freshness: 'current', validated_auth_tick: '0' },
+    ]);
+    expect((await db.query(`SELECT count(*)::int AS n FROM kernel_schema_migrations`)).rows).toEqual([{ n: 26 }]);
+  });
+
   it('upgrades a pre-migration v1 database to the exact schema of a fresh database', async () => {
     const fresh = await scratchSchema(pool, 'schema_fresh');
     schemas.push(fresh.schema);

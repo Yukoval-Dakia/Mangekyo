@@ -395,7 +395,7 @@ export function snapshotFactReaders(tx: ReadTransaction) {
         tx,
         `SELECT l.id AS learner_id, f.id, ${factColumns('$3::text')}, ${followingRevisionFloor('f', '$3::text')} AS equivalent_rev
          FROM learners l
-         LEFT JOIN facts f ON f.learner_id=l.id AND f.id=ANY($2::text[])
+         LEFT JOIN facts f ON f.learner_id=l.id AND f.id=ANY($2::text[]) AND ${factNotErased}
          LEFT JOIN fact_revs r ON (r.learner_id,r.fact_id,r.rev)=(f.learner_id,f.id,f.current_rev)
          WHERE l.id=$1 FOR UPDATE OF l`,
         [tx.learner, requested, purpose],

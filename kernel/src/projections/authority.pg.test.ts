@@ -349,8 +349,94 @@ it.skipIf(!testDatabaseUrl)('fences effect dispatch, old handles and erasure cle
     await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
       await tx.insert('erasure_requests', { learner_id: learner, request_id: commandId(newUlid()), root_id: erased, expected_rev: 1, generation: tick });
     }));
-    const tables = ['dependency', 'scope_member', 'projection_head'];
-    for (const table of tables) {
+    for (const table of ['scope_member', 'projection_head']) {
       expect((await db.query(`SELECT count(*)::int AS n FROM ${table} WHERE learner_id=$1`, [learner])).rows).toEqual([{ n: 0 }]);
     }
+    expect((await db.query(`SELECT count(*)::int AS n FROM dependency
+      WHERE learner_id=$1 AND (output_key=$2 OR input_key=$2)`, [learner, erased])).rows).toEqual([{ n: 0 }]);
+    expect((await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM dependency WHERE learner_id=$1 AND input_key=$2`,
+      [learner, source])).rows[0]!.n).toBeGreaterThan(0);
+  }));
+
+
+it.skipIf(!testDatabaseUrl)('keeps behind watermarks and treats erase and memory holds as auth overlapping', () =>
+  withLearnerDatabase(learner, async db => {
+    const writer = write(db);
+    const source = factId(newUlid()), erased = factId(newUlid()), hold = factId(newUlid());
+    await writer([
+      { kind: 'create', id: source, factType: 'note.entry', data: { text: 'A' }, purpose: ['storage', 'teaching'] },
+      { kind: 'create', id: erased, factType: 'note.entry', data: { text: 'E' }, purpose: ['storage'] },
+    ], 1);
+    const derived = newUlid();
+    await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
+      await settle(tx, tick, 'p3.behind', 'h', derived, {}, 'V', manifest('storage', tick, [factInput(source)]));
+    }));
+    const head = () => db.snapshot({ learner }, tx => tx.query<{ lifecycle: string; freshness: string; validated_auth_tick: string }>(
+      `SELECT lifecycle, freshness, validated_auth_tick::text FROM projection_head
+       WHERE learner_id=$1 AND derivation_id=$2`, [learner, derived]));
+    expect((await head()).rows).toEqual([{ lifecycle: 'effective', freshness: 'current', validated_auth_tick: '0' }]);
+    await db.tx({ learner }, tx => tx.withLearnerWrite(async () => {
+      await tx.query("UPDATE derivations SET freshness='behind' WHERE learner_id=$1 AND id=$2", [learner, derived]);
+    }));
+    expect((await head()).rows).toEqual([{ lifecycle: 'effective', freshness: 'behind', validated_auth_tick: '0' }]);
+    const since = String((await db.snapshot({ learner }, tx => tx.query<{ clock: string }>(
+      'SELECT clock::text FROM learners WHERE id=$1', [learner]))).rows[0]!.clock);
+    await writer([{ kind: 'create', id: hold, factType: 'companion.memoryHold', data: { target: source, held: true },
+      purpose: ['storage'] }], 2);
+    expect(await db.snapshot({ learner }, tx => proveAuthDisjoint(tx, since as Tick, [source]))).toMatchObject({
+      disjoint: false, facts: [source],
+    });
+    expect(await db.snapshot({ learner }, tx => proveAuthDisjoint(tx, since as Tick, [erased]))).toMatchObject({ disjoint: true });
+    await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
+      await tx.insert('erasure_requests', { learner_id: learner, request_id: commandId(newUlid()), root_id: erased,
+        expected_rev: 1, generation: tick });
+    }));
+    expect(await db.snapshot({ learner }, tx => proveAuthDisjoint(tx, '0' as Tick, [source]))).toMatchObject({ disjoint: false });
+  }));
+
+it.skipIf(!testDatabaseUrl)('cleans nested dependency closure and indexes members added after an empty range', () =>
+  withLearnerDatabase(learner, async db => {
+    const writer = write(db);
+    const source = factId(newUlid()), other = factId(newUlid());
+    await writer([
+      { kind: 'create', id: source, factType: 'note.entry', data: { text: 'A' }, purpose: ['storage', 'teaching'] },
+      { kind: 'create', id: other, factType: 'note.entry', data: { text: 'B' }, purpose: ['storage', 'teaching'] },
+    ], 1);
+    const one = newUlid(), two = newUlid(), three = newUlid(), unrelated = newUlid();
+    await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
+      const slot = (type: string, key: string, id: string): ManifestInput => ({
+        kind: 'slot', slotType: type, slotKey: key, derivationId: derivationId(id), mode: 'following',
+      });
+      await settle(tx, tick, 'p3.chain', 'one', one, {}, '1', manifest('storage', tick, [factInput(source)]));
+      await settle(tx, tick, 'p3.chain', 'two', two, {}, '2', manifest('storage', tick, [slot('p3.chain', 'one', one)]));
+      await settle(tx, tick, 'p3.chain', 'three', three, {}, '3', manifest('storage', tick, [slot('p3.chain', 'two', two)]));
+      await settle(tx, tick, 'p3.other', 'u', unrelated, {}, 'U', manifest('storage', tick, [factInput(other)]));
+    }));
+    let revokeTick = '';
+    await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
+      revokeTick = String(tick);
+      await applyFactWrites(tx, tick, [{ kind: 'set_purpose', id: source, expectedRev: 1 as Revision, purpose: ['storage'] }],
+        { actor: 'learner', purpose: 'storage', commandId: commandId(newUlid()) },
+        type => ({ type, schema: { parse: (value: unknown) => value } }));
+    }));
+    const work = (await db.query<{ id: string; generation: string; execution_ref: string }>(
+      `SELECT id, generation::text, execution_ref FROM work WHERE learner_id=$1 AND slot_type=$2`, [learner, authCleanupSlot])).rows[0]!;
+    const ref: WorkRef & { executionRef: string } = {
+      learner, workId: work.id, generation: work.generation, executionRef: work.execution_ref,
+    };
+    await acknowledgeStartedWork(db, ref.executionRef, { deriver: authCleanupSlot });
+    expect(await executeAuthCleanup(db, ref, 2)).toMatchObject({ done: true });
+    const ticks = async () => Object.fromEntries((await db.query<{ derivation_id: string; validated_auth_tick: string }>(
+      `SELECT derivation_id, validated_auth_tick::text FROM projection_head WHERE learner_id=$1`, [learner])).rows
+      .map(row => [row.derivation_id, row.validated_auth_tick]));
+    expect(await ticks()).toEqual({ [one]: '0', [two]: '0', [three]: '0', [unrelated]: revokeTick });
+    const grade = newUlid(), range = newUlid();
+    await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
+      await settle(tx, tick, 'p3.late', 'k', range, { kp: 'K' }, 'R', manifest('storage', tick, [rangeInput('p3.late', tick, [])]));
+      await settle(tx, tick, 'p3.late', 'z', grade, { kp: 'K' }, 'Z', manifest('storage', tick, [factInput(source)]));
+      await tx.query("UPDATE slot_state SET evidence_eligible=true WHERE learner_id=$1 AND slot_type='p3.late' AND slot_key='z'", [learner]);
+    }));
+    expect((await db.query<{ slot_key: string }>(`SELECT slot_key FROM scope_member
+      WHERE learner_id=$1 AND slot_type='p3.late' AND slot_key='z' AND valid_to_tick IS NULL`, [learner])).rows)
+      .toEqual([{ slot_key: 'z' }]);
   }));

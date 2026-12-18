@@ -25,7 +25,8 @@ import { deriveDeclarationSurface } from '@mangekyo/kernel';
 import { refreshCatalog } from './core/catalog-recovery.ts';
 import { applyKernelSchema, ensureLearningRetrieval, workerStorage } from '@mangekyo/kernel/host-api';
 import {
-  acknowledgeStartedWork, authCleanupSlot, ensureRoutedTodoTrigger, executeAuthCleanup, finishWork, readWork, relayPending, type WorkRef,
+  acknowledgeStartedWork, authCleanupSlot, blockRoutedWork, ensureRoutedTodoTrigger, executeAuthCleanup,
+  finishWork, readWork, relayPending, type WorkRef,
 } from '@mangekyo/kernel/host-api';
 import { externalBlockDeriver } from '@mangekyo/module-capture/views/external-block-work';
 import { questionVerificationType } from '@mangekyo/module-content/views/question-verification';
@@ -511,10 +512,10 @@ async function runWorkerLoop(signal: AbortSignal) {
     ...(await cloudIntake.prepareMineruLane()
       ? [capLane('ocr-v1', cloudIntakeRoute.deriver, 'user-async', (ref, terminal) => pulse(() => cloudIntake.execute(ref, terminal)))]
       : []),
-    capLane('auth-cleanup-v1', authCleanupSlot, 'bg-staff-speculative',
+    capLane('auth-cleanup-v1', authCleanupSlot, 'user-async',
       async (ref, terminal) => {
         if (terminal) {
-          await finishWork(db, ref);
+          await blockRoutedWork(db, ref, 'auth_cleanup_failed', 'Auth cleanup retries were exhausted.');
           return;
         }
         const work = await readWork(db, ref);
