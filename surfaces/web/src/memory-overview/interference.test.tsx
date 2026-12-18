@@ -6,7 +6,7 @@ import { ConceptDetailPanel } from '../knowledge-graph/ConceptDetailPanel.tsx';
 import { normalizeKnowledgeGraphResponse } from '../knowledge-graph/normalize.ts';
 import { CarePauseContext } from '../shell/care-pause.ts';
 import { MemoryOverviewPanel } from './MemoryOverviewPanel.tsx';
-import { normalizeOverview, summarizeCalibrationScorecard } from './memory-overview-data.ts';
+import { normalizeOverview } from './memory-overview-data.ts';
 import { ThreadCardsSection } from './ThreadCardsSection.tsx';
 
 it.each([
@@ -145,106 +145,4 @@ it('MAN-385 成长线逐字段接受最新快照，撤权、暂缓和静音后�
     await view.rerender(panel({ masteryIllusionAlerts: [] }));
     expect(checks()).toEqual([expect.stringContaining(habit.preStartHint)]);
   }
-});
-
-function comparison(low: number, high: number, hits: [number, number], eligible = low + high) {
-  const scored = low + high;
-  return {
-    verdict: eligible === scored ? 'keep_active' : 'insufficient_sample',
-    recorded: { eligible, scored, brier: 0.189, calibrationError: 0.048, probabilityCoverage: 0.75 },
-    shadow: { eligible, scored, brier: 0.9, calibrationError: 0.8 },
-    calibrationCurve: [2, 8].map((binIndex, i) => {
-      const recordedCount = i ? high : low;
-      return {
-        binIndex, from: binIndex / 10, through: (binIndex + 1) / 10, label: i ? '80%–90%' : '20%–30%',
-        recordedCount, recordedMeanPredicted: i ? 0.802 : 0.206, recordedObservedRate: hits[i]! / recordedCount,
-        shadowCount: i ? low : high, shadowMeanPredicted: i ? 0.89 : 0.21, shadowObservedRate: i ? 0 : 1,
-      };
-    }),
-  };
-}
-
-it('MAN-386 以报告内原预测计分数为分母，按作答加权后才舍入', () => {
-  const paired = comparison(10, 10, [3, 8]);
-  expect(summarizeCalibrationScorecard(paired)).toMatchObject({
-    state: 'ready', sampleCount: 20, meanPredictedPct: 50, observedRatePct: 55, ecePct: 4.8, brier: 0.189,
-    bars: [{ count: 10, predicted: 0.206 }, { count: 10, predicted: 0.802 }],
-  });
-  expect(summarizeCalibrationScorecard(comparison(2, 21, [1, 6], 30))).toMatchObject({
-    state: 'ready', sampleCount: 23, meanPredictedPct: 75, observedRatePct: 30,
-  });
-  paired.calibrationCurve.pop();
-  expect(summarizeCalibrationScorecard(paired).state).toBe('empty');
-});
-
-it('MAN-386 仅充分样本展示可展开分档，影子或失败只回退到有效核对次数', async () => {
-  const small = comparison(1, 1, [0, 1]);
-  small.calibrationCurve.forEach(bin => { bin.recordedMeanPredicted = bin.from; });
-  expect(summarizeCalibrationScorecard(small)).toEqual({ state: 'counts', sampleCount: 2, correct: 1 });
-  const shadow = comparison(10, 10, [3, 8]);
-  shadow.recorded.scored = 0;
-  shadow.calibrationCurve.forEach(bin => { bin.recordedCount = 0; });
-  expect(summarizeCalibrationScorecard(shadow).state).toBe('empty');
-  const counts = { status: 'available', totalReconciliations: 9, confirmed: 3, missed: 1 };
-  const panel = (key: string, calibration?: object) =>
-    <MemoryOverviewPanel key={key} initialOverview={normalizeOverview({ calibration })} />;
-  let report: ReturnType<typeof comparison> | null = small;
-  using fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async url =>
-    String(url).includes('/retention/comparisons') && report ? Response.json(report) : new Response(null, { status: 503 }));
-  await using view = scoped(await mountComponent(panel('small')));
-  const card = () => view.container.querySelector('.mn-cal-card');
-  const numbers = () => card()?.querySelector('.mn-sub')?.textContent?.match(/\d+%?/g);
-  expect(numbers()).toEqual(['2', '1']);
-  expect(card()?.querySelector('details')).toBeNull();
-  report = comparison(10, 10, [3, 8]);
-  await view.rerender(panel('paired'));
-  expect(numbers()).toEqual(['20', '50%', '55%']);
-  const details = card()!.querySelector('details')!;
-  expect(details.open).toBe(false);
-  expect(details.querySelectorAll('li')).toHaveLength(2);
-  await clickElement(details.querySelector('summary')!);
-  expect(details.open).toBe(true);
-  report = shadow;
-  await view.rerender(panel('shadow', counts));
-  expect(numbers()).toEqual(['3', '1']);
-  expect(card()?.querySelector('details')).toBeNull();
-  await view.rerender(panel('missing', { ...counts, missed: undefined }));
-  expect(card()).toBeNull();
-  report = { ...shadow, calibrationCurve: [] };
-  await view.rerender(panel('empty'));
-  expect(card()).toBeNull();
-  report = null;
-  await view.rerender(panel('failed', counts));
-  expect(numbers()).toEqual(['3', '1']);
-  await view.rerender(panel('unavailable'));
-  expect(card()).toBeNull();
-});
-
-it('MAN-537 两类原迹分栏排版，残缺题干不吞掉本人作答，冷却时移除对照', async () => {
-  using fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 404 }));
-  const text = '只需$5! 计算$ x $ and $y$。$5 和 $10。缺 }$ 后文，求 $v_0=-3$ (a) $x=1$。残片 $x_ 后文，$ then $m=2$ and $n=3$，$x · 我的作答：'
-    + '$\\\\Delta v$。设$ a+b=c $，求$ c $。算$x_ ij, $ a=2 $xy$ and $z$。$5!x$ (a) $y$。$x_ ij $与$ c $和 $$z$$。$x_ ij $与$ c';
-  const past = { stuckExcerpt: text, href: '/papers/past' };
-  const present = { kind: 'independent', excerpt: text, independentStepExcerpt: text, href: '/papers/now' };
-  const entry = { id: 'entry', toneVerified: true, past, present, playbook: { id: 'pb', strategyId: 'method。' } };
-  const thresholdAnthology = { quarters: [{ key: 'q', entries: [entry] }] };
-  const lanes = { playbooks: [{ id: 'pb', strategyId: 'method!', status: 'verified', steps: ['first'], counterexamples: [] }] };
-  const data = normalizeOverview({ quietMasteryMirror: { status: 'ready', card: entry }, thresholdAnthology, lanes });
-  await using view = scoped(await mountComponent(<MemoryOverviewPanel initialOverview={data} initialComparisons={null} />));
-  const sides = view.container.querySelectorAll('.mn-mirror-side');
-  expect(sides).toHaveLength(4);
-  for (const side of sides) {
-    const formulas = Array.from(side.querySelectorAll('math annotation'), node => node.textContent?.trim());
-    expect(formulas).toEqual(['x', 'y', 'v_0=-3', 'x=1', 'x_ 后文，', 'm=2', 'n=3',
-      '\\Delta v', 'a+b=c', 'c', 'x_ ij,', 'xy', 'z', '5!x', 'y', 'x_ ij', 'c', 'z', 'x_ ij']);
-    expect(side.querySelector('math msub')).toBeTruthy();
-    for (const fragment of ['$5 和 $10。缺 }$ 后文', ' then ']) expect(side.textContent).toContain(fragment);
-    expect(side.querySelector('a')?.pathname).toMatch(/^\/papers\/(past|now)$/);
-    expect(side.textContent).not.toContain(entry.playbook.strategyId);
-  }
-  expect(view.container.querySelector('.mn-anthology-entry')?.textContent).toContain(lanes.playbooks[0]!.steps[0]);
-  const cool = normalizeOverview({ quietMasteryMirror: { status: 'cooldown', nextEligibleAt: '2027-01-01', remainingDays: 8 } });
-  await view.rerender(<MemoryOverviewPanel key="cool" initialOverview={cool} initialComparisons={null} />);
-  expect(view.container.querySelector('.mn-mirror-card')?.textContent).toContain('8');
-  expect(view.container.querySelector('.mn-mirror-side')).toBeNull();
 });

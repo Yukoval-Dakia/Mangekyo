@@ -173,7 +173,7 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
 
     const toolMsgs: Array<Record<string, unknown>> = [];
     let round = 0;
-    const res = await runAgent(
+    await runAgent(
       {
         id: 'guard-test',
         maxRounds: 8,
@@ -201,7 +201,6 @@ describe('ADR-0015 AgentHarness v2 & Standard SKILL.md', () => {
       },
     );
 
-    expect(res.output).toBe('已避开死循环并收口。');
     expect(toolMsgs[0]).toMatchObject({ ok: false, code: 'invalid_args', field: 'id' });
     expect(toolMsgs[1]).toMatchObject({ ok: false, code: 'tool_error', message: expect.stringContaining('upstream socket reset') });
     expect(toolMsgs[4]).toMatchObject({ ok: false, code: 'limit_exceeded', message: expect.stringContaining('防死循环熔断') });

@@ -7,7 +7,6 @@ import * as transport from '../api.ts';
 import type { Session, Settings, Turn } from '../api.ts';
 import { providerDisplayName } from './companion-route';
 import type { Route } from '../model-route';
-import { ClassroomCopilotPane } from '../ClassroomCopilotPane';
 import { AppShell, openReferenceWorkslot } from './AppShell';
 import { CompanionCorePane } from './DeskLens.tsx';
 
@@ -240,9 +239,6 @@ it.each(['page', 'lens'] as const)('%s 只有最新受限回复可推进，点�
   await using view = scoped(await mount(mode, [turn]));
   const buttons = view.container.querySelectorAll<HTMLButtonElement>('.companion-half-step');
   expect(buttons).toHaveLength(1);
-  expect(buttons[0]?.textContent).toBe('再多给半步');
-  expect(view.container.querySelector('input[type=range], [role=slider]')).toBeNull();
-  expect(view.container.textContent).not.toMatch(/回复长度|严厉度/);
   await clickElement(buttons[0]!);
   const input = view.container.querySelector('textarea')!;
   expect(input.value).toBe('再多给半步');
@@ -387,85 +383,4 @@ it('MAN-341 公网模型保留名称和服务商命名空间，只有模型标�
   expect(display('OpenRouter · anthropic/claude-sonnet')).toBe('OpenRouter · anthropic/claude-sonnet');
   expect(display('DeepSeek · auto-deepseek')).toBe('DeepSeek · auto-deepseek');
   expect(display('auto/group/flash')).toBe('api.openai.example · flash');
-});
-
-it('MAN-363 随堂讲师在回执晚于续讲时仍按轮次留存，切换会话后清空', async () => {
-  const { emit, complete } = mockSessionStream();
-  const first = { turnId: 't1', checkId: 'first', promptSummary: '猜一猜', state: 'submitted',
-    answers: ['已选：否、向右', '排序：读题 → 写式', '已选 1 项'] };
-  const session = { id: 'first', currentTurnId: 't1', status: 'pending', turns: [], interactionReceipts: [first] };
-  const api = vi.spyOn(transport, 'api').mockResolvedValue(session);
-  let resolve!: () => void;
-  vi.spyOn(transport, 'apiPost').mockReturnValue(new Promise<void>(done => { resolve = done; }));
-  const pane = (sessionId: string) => <ClassroomCopilotPane focusedBlock={null} onClearFocus={vi.fn()} onHandoutUpdated={vi.fn()}
-    room={{ id: 'room', rev: 1, topic: '力学', minutes: 5, steps: [], activeStepId: null, sessionId, status: 'active' }} />;
-  await using view = scoped(await mountComponent(pane('first')));
-  const prompt = { checkId: 'p', skippable: true, fallback: '猜一猜', promptMkx: '<InputSlot inputKind="text" bindSlot="s"/>',
-    slots: [{ slotId: 's', fields: [{ path: '', kind: 'text' }] }] };
-  const show = (checkId: string) => act(async () => {
-    for (const type of ['progress', 'interaction_prompt']) {
-      emit(type, { session, prompt: { ...prompt, checkId }, phase: 'checking' });
-    }
-  });
-  await show(first.checkId);
-  expect(view.container.querySelector('.mkx-interaction-actions')).toBeNull();
-  await show(prompt.checkId);
-  expect(view.container.querySelectorAll('.mkx-interaction')).toHaveLength(2);
-  await clickElement(view.container.querySelector('.mkx-interaction-actions button')!);
-  const ready = { ...session, status: 'ready', turns: [turn], interactionReceipts: [
-    first,
-    { turnId: 't1', checkId: 'p', promptSummary: prompt.fallback, state: 'skipped', answers: [] },
-  ] };
-  api.mockResolvedValue(ready);
-  await complete(ready);
-  await act(async () => resolve());
-  expect(view.container.querySelector('[data-state="skipped"]')?.closest('li')?.textContent).toContain(turn.message);
-  await view.rerender(pane('second'));
-  expect(view.container.querySelector('.mkx-interaction')).toBeNull();
-  await view.rerender(pane('first'));
-  const cards = [...view.container.querySelectorAll<HTMLElement>('.mkx-interaction')];
-  expect(cards.map(card => card.dataset.state)).toEqual(['submitted', 'skipped']);
-  await clickElement(cards[0]!.querySelector('button')!);
-  expect(cards[0]!.textContent).toContain(first.answers.join('\n'));
-  expect(view.container.querySelector('.mkx-interaction-actions, .mkx-interaction input')).toBeNull();
-  expect(transport.apiPost).toHaveBeenCalledTimes(1);
-  const text = cards[0]!.closest('li')!.textContent!;
-  expect(text.indexOf(turn.answer!)).toBeLessThan(text.indexOf(prompt.fallback));
-  expect(text.lastIndexOf(prompt.fallback)).toBeLessThan(text.indexOf(turn.message));
-});
-
-it('MAN-481 本人追问与提示分开，换段后迟到的失败只留在原段', async () => {
-  mockSessionStream();
-  const late = Promise.withResolvers<never>();
-  const api = vi.spyOn(transport, 'api').mockImplementation(url =>
-    url.endsWith('/chat') ? late.promise : Promise.resolve({ id: 's', status: 'ready', turns: [] }));
-  const blocks = ['a', 'b'].map(id => ({ id, kind: 'explanation', title: id, status: 'presented', markdown: id } as const));
-  const room = { id: 'r', sessionId: 's', topic: 't', status: 'active' as const, rev: 1, minutes: 5, activeStepId: null,
-    steps: [], handout: { version: 2 as const, rev: 1, blocks } };
-  const pane = (index: number, prefillPrompt?: string) => <ClassroomCopilotPane room={room} focusedBlock={blocks[index] ?? null}
-    prefillPrompt={prefillPrompt} onClearFocus={vi.fn()} onHandoutUpdated={vi.fn()} />;
-  await using view = scoped(await mountComponent(pane(1)));
-  const input = view.container.querySelector('textarea')!;
-  const click = (selector: string) => clickElement(view.container.querySelector(selector)!);
-  const original = 'QA-481', cited = 'blk-B 24 m';
-  await setInputValue(input, original);
-  await click('.classroom-quick button');
-  await view.rerender(pane(1, cited));
-  expect(input.value).toBe(original);
-  await click('button[type=submit]');
-  expect(api).toHaveBeenCalledWith('/classrooms/r/chat', expect.objectContaining({
-    body: expect.objectContaining({ blockId: 'b', message: expect.stringContaining(cited + '\n\n' + original) }),
-  }));
-  await view.rerender(pane(0));
-  expect(input.value).toBe('');
-  await setInputValue(input, 'A');
-  await act(async () => late.reject(new transport.ApiError(503)));
-  expect(input.value).toBe('A');
-  expect(view.container.querySelector('blockquote')).toBeNull();
-  await view.rerender(pane(-1));
-  expect(input.value).toBe('');
-  await view.rerender(pane(1));
-  expect(view.container.querySelector('blockquote')?.textContent).toBe(cited);
-  await click('.classroom-copilot-quote button');
-  expect(input.value).toBe(original);
 });

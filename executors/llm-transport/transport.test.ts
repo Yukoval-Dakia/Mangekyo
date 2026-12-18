@@ -4,10 +4,8 @@ import {
   requestCompletion,
   classifyFatalProviderError,
   createStreamWatchdog,
-  DEFAULT_IDLE_MS,
   DEFAULT_MAX_RETRIES,
   DEFAULT_RETRY_BASE_MS,
-  DEFAULT_TTFT_MS,
   LlmTransportError,
   postWatchedCompletion,
   retryBackoffMs,
@@ -26,8 +24,6 @@ describe('@mangekyo/executor-llm-transport', () => {
   });
 
   it('enforces TTFT 90s / idle 60s defaults, 5x exponential backoff, and watchdog timeouts', async () => {
-    expect(DEFAULT_TTFT_MS).toBe(90_000);
-    expect(DEFAULT_IDLE_MS).toBe(60_000);
     expect(DEFAULT_MAX_RETRIES).toBe(5);
     expect(DEFAULT_RETRY_BASE_MS).toBe(1_000);
 

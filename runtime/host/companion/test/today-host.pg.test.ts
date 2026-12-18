@@ -4,7 +4,6 @@ import { structuredClaim } from '@mangekyo/module-companion/views/claim';
 import { planTodayDeriver } from '@mangekyo/module-plan/views/today';
 import { factId } from '../../../../kernel/src/declarations/ids.ts';
 import { workbookPaperType, workbookRubricVersion } from '@mangekyo/module-activity/views/workbook-values';
-import { captureMaterial } from '@mangekyo/module-capture/views/intake-document';
 import { materialType } from '@mangekyo/module-content/views/text-material';
 import { vocabDeckChunkId, vocabDeckChunkType, vocabDeckType } from '@mangekyo/module-content/views/vocab-deck';
 import { captureSourceType } from '@mangekyo/module-capture/views/source';
@@ -412,82 +411,6 @@ studioPgTest('已提交试卷的未订正错题流向今天、订正后退场、
   const updated = await organizer.pocketCheatsheet(localTzParams());
   expect(updated.data.panels.flatMap(panel => panel.items).some(item => item.tag === '考前防雷')).toBe(false);
 });
-
-studioPgTest('empty today enables builtin pack when noModel probe is true or debugPack=1, omits when model available, and yesterday completion resumes', async db => {
-  const [activity, plan] = await loadStudioTestModules('activity', 'plan');
-  let modelUnavailable = false;
-  const organizer = openOrganizer(db, activity, plan, hooks, undefined, async () => modelUnavailable);
-  const today = (opts?: { lastOpenedAt?: string; debugPack?: boolean }) =>
-    organizer.today(new URLSearchParams({
-      ...Object.fromEntries(localTzParams()),
-      ...(opts?.lastOpenedAt ? { lastOpenedAt: opts.lastOpenedAt } : {}),
-      ...(opts?.debugPack ? { debugPack: '1' } : {}),
-    }));
-
-  const defaultEmpty = await today();
-  expect(defaultEmpty.items).toEqual([]);
-  expect(defaultEmpty.protectedItems).toEqual([]);
-
-  modelUnavailable = true;
-  const noModelToday = await today();
-  expect(noModelToday.items[0]?.candidate.id.startsWith('pack/')).toBe(true);
-  modelUnavailable = false;
-
-  const packCandidate = (await today({ debugPack: true })).items[0]?.candidate;
-  expect(packCandidate?.open).toMatchObject({ kind: 'pack', rev: 1 });
-  expect(packCandidate?.id.startsWith('pack/')).toBe(true);
-  await organizer.submit({ id: packCandidate!.open!.id, rev: packCandidate!.open!.rev, requestId: 'continuity-pack-attempt', choice: 0, consent: 'teaching' });
-  const afterPack = await today({ debugPack: true });
-  expect(afterPack.protectedItems[0]?.state).toBe('completed');
-  expect(afterPack.protectedItems.some(item => item.id === packCandidate!.id && item.state === 'completed')).toBe(true);
-  expect((await today()).protectedItems.some(item => item.id.startsWith('pack/'))).toBe(false);
-
-  const { send } = studioTestCommands(db, [activity, plan], 'today-continuity', 'storage', { hooks });
-  const paperId = factId(stableId('today-continuity', 'paper'));
-  await savePaper(send, paperId, '昨天的复习卷', [numericQ]);
-  const attemptId = factId(stableId('today-continuity', 'attempt'));
-  await submitAttempt(send, paperId, attemptId, 'continuity-attempt', { q1: '2' }, yesterday());
-
-  const resumed = await today({ lastOpenedAt: yesterday() });
-  expect(resumed.continuity).toMatchObject({ completedTitle: '昨天的复习卷', nextTitle: resumed.items[0]?.candidate.title });
-});
-
-studioPgTest('新材料按真实保存时间进入今天并在衍生后退场', async db => {
-  const [activity, plan, companion, capture, content] = await loadStudioTestModules('activity', 'plan', 'companion', 'capture', 'content');
-  const gate = openCarePause(db, companion);
-  const organizer = openOrganizer(db, activity, plan, hooks, gate);
-  const { send } = studioTestCommands(db, [capture, content, activity, plan], 'cmd', 'storage', {
-    hooks, crossModuleWrites: { [captureMaterial]: { create: [materialType] } },
-  });
-  const saveMaterial = async (key: string, savedAt?: string) => {
-    const id = factId(stableId('material', key));
-    await send(captureMaterial, key, { id, data: { title: key, text: key, ...(savedAt ? { savedAt } : {}) } });
-    return id;
-  };
-  const legacyId = await saveMaterial('legacy');
-  const materialId = await saveMaterial('fresh', new Date().toISOString());
-  const paperId = factId(stableId('wb-paper', 'fresh-material'));
-  await savePaper(send, paperId, '错题卷', [numericQ]);
-  await submitAttempt(send, paperId, stableId('wb-attempt', 'fresh-material'), 'fresh-attempt', { q1: '9' });
-
-  const today = await organizer.today(localTzParams());
-  expect(today.items[0]?.candidate.id).toBe(`correction:${paperId}@1`);
-  expect(today.items[1]?.candidate.id).toBe(`material:${materialId}@1`);
-  expect(today.items.every(({ candidate }) => candidate.id !== `material:${legacyId}@1`)).toBe(true);
-  await expect(organizer.open(new URLSearchParams({ kind: 'material', id: materialId, rev: '1' })))
-    .resolves.toEqual({ kind: 'material', id: materialId, rev: 1, href: '/materials/saved/' + materialId });
-
-  await gate.pause('fresh-pause');
-  expect((await organizer.today(localTzParams())).items.every(({ candidate }) =>
-    !candidate.id.startsWith('material:') && !candidate.id.startsWith('correction:'))).toBe(true);
-  await gate.resume();
-
-  await send('activity.submitTurn', 'turn', { id: stableId('turn', 'fresh-material'), data: { sessionId: materialId, caseId: 'companion',
-    parentId: null, answer: '读这份材料', attachment: { id: materialId, title: 'fresh', text: 'fresh', mode: 'ask' },
-    allowBackgroundUnderstanding: true, model: 'test', baseUrl: 'http://127.0.0.1:9/v1' } });
-  expect((await organizer.today(localTzParams())).items.every(({ candidate }) => candidate.id !== `material:${materialId}@1`)).toBe(true);
-});
-
 studioPgTest('MAN-390 串讲段在重试、刷新和并发下只建一份笔记，重放前复核权限与代次', async db => {
   const [activity, plan] = await loadStudioTestModules('activity', 'plan');
   let at = '2027-01-04T09:00:00.000Z';

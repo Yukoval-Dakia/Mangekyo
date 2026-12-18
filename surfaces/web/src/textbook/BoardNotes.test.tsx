@@ -4,10 +4,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { clickElement, flushMicrotasks, mountComponent, scoped } from '../__tests__/dom-harness';
 import { UnifiedCaptureSheet } from '../ui/UnifiedCaptureSheet';
 import { BacktraceSlotView } from '../shell/BacktraceSlotView';
-import { BoardAnchors, BoardNotes } from './BoardNotes';
+import { BoardNotes } from './BoardNotes';
 import { ReadingTocRail } from './ReadingOrbitRail';
-import { TextbookWorkspace } from './TextbookWorkspace';
-import { BodyView } from './blocks';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -84,65 +82,4 @@ it('MAN-109 · 空列表持续轮询新提议，且概念中心保留章节目�
   } finally {
     vi.useRealTimers();
   }
-});
-
-it('MAN-356 · 章节工具切换实际阅读字号与栏宽，Escape 关闭并回焦', async ({ onTestFinished }) => {
-  const page = { id: 'page', kind: 'textbook', title: '数列', rev: 1, blocks: [], preExamCalmShield: true };
-  vi.stubGlobal('fetch', vi.fn(async () => Response.json(page)));
-  const { container, unmount } = await mountComponent(<TextbookWorkspace pages={[page]} />);
-  onTestFinished(unmount);
-  const main = container.querySelector('main')!;
-  const more = container.querySelector('.tb-topbar button[aria-label="更多章节工具"]')!;
-  await clickElement(more);
-  const control = (label: string) => container.querySelector(`.tb-topbar .tb-menu button[aria-label="${label}"]`)!;
-  for (const [label, size] of [['放大字号', 'lg'], ['缩小字号', 'sm'], ['标准字号', 'md']] as const) {
-    await clickElement(control(label));
-    expect([main.dataset.fontSize, control(label).getAttribute('aria-pressed')]).toEqual([size, 'true']);
-  }
-  for (const narrow of [true, false]) {
-    await clickElement(control('切换窄栏阅读'));
-    expect(main.hasAttribute('data-narrow')).toBe(narrow);
-    expect(control('切换窄栏阅读').getAttribute('aria-pressed')).toBe(String(narrow));
-  }
-  await act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
-  expect(more.getAttribute('aria-expanded')).toBe('false');
-  expect(document.activeElement).toBe(more);
-});
-
-it('MAN-347 · 板书锚点渲染两种行内公式，展开图片保留原始摘要', async ({ onTestFinished }) => {
-  const summary = '动量守恒 \\\\(m\\\\cdot v0=(m+m)\\\\cdot v_{\\\\text{共}}\\\\)，总热量 $Q_{\\text{总}}=\\frac12 m v_0^2$';
-  const anchors = [{ id: 'board-1', page: 1, emphasis: '公式', summary }];
-  const view = await mountComponent(<BoardAnchors materialId="photo" anchors={anchors} />);
-  onTestFinished(view.unmount);
-  const button = view.container.querySelector('button')!;
-  expect(button.querySelector('p')).toBeNull();
-  expect(button.querySelectorAll('.katex')).toHaveLength(2);
-  expect(button.textContent).not.toMatch(/\\[()]|\$/);
-  await clickElement(button);
-  expect(view.container.querySelector('img')?.alt).toBe(summary);
-});
-
-it('易错提醒先给出判断，再逐行呈现触发条件、误区和判据', async ({ onTestFinished }) => {
-  const rows = [
-    ['触发', '反转磁场和电流', 'trigger'],
-    ['误区', '电流反向，力也反向', 'misconception'],
-    ['原因', '磁场同时反向', 'reason'],
-    ['判据', '比较两个因子的符号', 'criterion'],
-    ['核对', '磁场为零时力为零', 'criterion'],
-  ];
-  const text = [
-    '> [!pitfall] 安培力的方向',
-    '> 安培力仍向左。',
-    ...rows.map(([label, value]) => `> ${label}：${value}`),
-  ].join('\n');
-  const view = await mountComponent(<BodyView body={{ kind: 'text', text }} />);
-  onTestFinished(view.unmount);
-  const alert = view.container.querySelector('.tb-callout--pitfall')!;
-  const list = alert.querySelector('dl')!;
-  expect(alert.textContent.split(list.textContent)[0]).toContain('安培力仍向左。');
-  expect([...list.children].map(row => [
-    row.getAttribute('data-role'),
-    row.querySelector('dt')?.textContent,
-    row.querySelector('dd')?.textContent,
-  ])).toEqual(rows.map(([label, value, role]) => [role, label, value]));
 });

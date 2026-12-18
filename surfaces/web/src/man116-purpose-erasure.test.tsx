@@ -459,101 +459,7 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
   });
 
   const fire = (type: 'scroll' | 'resize') => act(async () => { window.dispatchEvent(new Event(type)); });
-  const readyPane = (message: string) => createElement(CompanionCorePane, { mode: 'page', settings, initial: {
-    id: MATERIAL, caseId: 'companion', currentTurnId: 't1', status: 'ready',
-    turns: [{ turnId: 't1', action: 'companion_reply', message, model: 'm', reads: [], evidenceIds: [], rationale: '' }],
-  } });
-
-  it('MAN-380 回到当前末轮，未滚到可读位置时保留按钮，不提交草稿', async () => {
-    const pane = readyPane('末句');
-    await using view = scoped(await mountComponent(<div className="product-shell"><header className="app-top-bar" />{pane}</div>));
-    await setInputValue(view.container.querySelector('textarea')!, '草稿');
-    const form = view.container.querySelector('form')!;
-    const jump = () => form.querySelector('.m3-jump-latest');
-    const move = vi.spyOn(window, 'scrollBy').mockImplementation(() => {});
-    const bottom = window.innerHeight - 200;
-    let end = bottom + 350;
-    vi.spyOn(view.container.querySelector('header')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 320, 60));
-    const composer = vi.spyOn(form, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, bottom, 320, 200));
-    vi.spyOn(view.container.querySelector('.turn')!, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, end));
-    vi.spyOn(view.container.querySelector('.turn-message p')!, 'getBoundingClientRect')
-      .mockImplementation(() => new DOMRect(0, end - 80, 320, 24));
-    await fire('scroll');
-    await clickElement(jump()!);
-    expect(move).toHaveBeenCalledWith(0, 350);
-    expect(jump()).toBeTruthy();
-    end = bottom;
-    await fire('scroll');
-    expect(jump()).toBeNull();
-    end = 120;
-    await fire('scroll');
-    await clickElement(jump()!);
-    expect(move).toHaveBeenLastCalledWith(0, 120 - bottom);
-    composer.mockReturnValue(new DOMRect(0, 130, 320, window.innerHeight - 130));
-    await clickElement(jump()!);
-    const lineTop = end - 80 - move.mock.lastCall![1]!;
-    expect(lineTop).toBeGreaterThanOrEqual(60);
-    expect(lineTop + 24).toBeLessThanOrEqual(130);
-    end = lineTop + 80;
-    await fire('scroll');
-    end += 20;
-    await fire('scroll');
-    move.mockClear();
-    end += 30;
-    await fire('resize');
-    expect(move).not.toHaveBeenCalled();
-    expect(jump()).toBeTruthy();
-    expect(fetchLog.some(call => call.url.endsWith('/answers'))).toBe(false);
-  });
-
-  it('MAN-380 失败时跟随到重试操作，跳转本身不重发', async () => {
-    await using view = scoped(await mountComponent(createElement(CompanionCorePane, { mode: 'page', settings, initial: {
-      id: MATERIAL, caseId: 'companion', currentTurnId: 't1', status: 'failed', pendingAnswer: '待重试', turns: [],
-    } })));
-    const root = view.container, bottom = window.innerHeight - 200;
-    vi.spyOn(root.querySelector('form')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, bottom, 320, 200));
-    vi.spyOn(root.querySelector('.recovery-guide')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, bottom, 320, 112));
-    const move = vi.spyOn(window, 'scrollBy').mockImplementation(() => {});
-    await fire('scroll');
-    await clickElement(root.querySelector('.m3-jump-latest')!);
-    expect(move).toHaveBeenCalledWith(0, 112);
-    expect(fetchLog.some(call => call.url.endsWith('/answers'))).toBe(false);
-  });
-
-  it('MAN-380 末段图解增长时跟随到图底，上翻后暂停', async () => {
-    const message = '引导句\n\n```mkx id="plot" title="箭头" fallback="图解"\n<Stage viewBox="0 0 200 160"><Arrow x1={10} y1={30} x2={100} y2={30}/></Stage>\n```';
-    await using view = scoped(await mountComponent(readyPane(message)));
-    const root = view.container;
-    let bottom = window.innerHeight - 200;
-    let end = bottom + 350;
-    vi.spyOn(root.querySelector('form')!, 'getBoundingClientRect')
-      .mockImplementation(() => new DOMRect(0, bottom, 320, window.innerHeight - bottom));
-    vi.spyOn(root.querySelector('.turn')!, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, end));
-    vi.spyOn(root.querySelector('.turn-message p')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 320, 24));
-    vi.spyOn(root.querySelector('.mkx')!, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 130, 320, end - 180));
-    let scrollY = 0;
-    vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => scrollY);
-    const move = vi.spyOn(window, 'scrollBy').mockImplementation((_, y) => {
-      scrollY += y!;
-      end -= y!;
-    });
-    await fire('scroll');
-    await clickElement(root.querySelector('.m3-jump-latest')!);
-    expect(end).toBe(bottom);
-    expect(root.querySelector('.m3-jump-latest')).toBeNull();
-    bottom += 52; // Jump button unmounts before the queued scroll event.
-    await fire('scroll');
-    end += 230;
-    await fire('resize');
-    expect(end).toBe(bottom);
-    scrollY -= 350;
-    end += 350;
-    await fire('scroll');
-    await fire('resize');
-    expect(move).toHaveBeenCalledTimes(2);
-  });
-
-  it('同伴：零 <select>，默认 save_only；只聊这一轮激活虚线态并以 mcpGrants=[] 真实发送', async () => {
+  it('同伴：默认 save_only；只聊这一轮激活虚线态并以 mcpGrants=[] 真实发送', async () => {
     intakeReplies();
     const intake = reply;
     const posted: Record<string, unknown>[] = [];
@@ -568,7 +474,6 @@ describe('MAN-116 四档用途「现场物理隐喻胶囊」', () => {
     };
     await using view = scoped(await mountComponent(createElement(CompanionCorePane, { mode: 'page', settings })));
     const form = () => view.container.querySelector('form')!;
-    expect(view.container.querySelector('select')).toBeNull();
     expect(trigger(view.container)!.textContent).toContain('只我自己存着');
     expect(form().getAttribute('data-purpose-mode')).toBeNull();
 

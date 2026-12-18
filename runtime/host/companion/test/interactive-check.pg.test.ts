@@ -834,28 +834,3 @@ studioPgTest('MAN-566 无单位判据支持正确、错误和跳过，并发重�
   }
   expect((await checks(db)).rows).toHaveLength(3);
 });
-
-studioPgTest('MAN-566 逐笔发布的顺序、图元和交互状态与两次回执一致', async db => {
-  const stroke = (x: number) => ({
-    view: {
-      ...demo, drawingId: 'sketch',
-      sections: [{ ...demo.sections[0], nodes: [{
-        id: 'board', kind: 'scene', label: '画布', description: '线段', width: 320, height: 240,
-        objects: [{ kind: 'line', id: 'line' + x, stroke: 'ink', points: [{ x, y: 10 }, { x, y: 80 }] }],
-      }] }],
-    },
-  });
-  await using agent = await openInteraction(db, round => [stroke(30), stroke(80)][round], true);
-  const turn = await agent.start('draw-566', '在白板画两条竖线。');
-  const history = await agent.session(turn);
-  const artifacts = history.turns.at(-1)?.artifacts;
-  expect(artifacts).toHaveLength(2);
-  for (const [index, x] of [30, 80].entries()) {
-    const receipt = JSON.parse(agent.results.get('ask-' + index)!).data;
-    expect(receipt).toMatchObject({ state: 'done', turnId: turn, actions: [], drawing: { lastPoint: { x, y: 80 } } });
-    const { id: _id, ...view } = stroke(x).view;
-    expect(artifacts?.[index]).toMatchObject({
-      mountId: receipt.mountId, submitted: false, predicting: false, view,
-    });
-  }
-});

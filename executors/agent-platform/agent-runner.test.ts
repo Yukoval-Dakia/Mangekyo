@@ -74,62 +74,41 @@ describe('@mangekyo/executor-agent-platform AgentRunner', () => {
     expect(toolCalls).toBe(1);
   });
 
-  it('trips the Doom-Loop fuse after 4 consecutive tool errors across rounds (MAN-226)', async () => {
+  it('trips the Doom-Loop fuse after consecutive tool errors across rounds', async () => {
     let execCount = 0;
-    const tools = new ToolRegistry({
-      specs: [{
-        name: 'flaky_lookup',
-        description: 'Flaky lookup',
-        parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
-        access: 'serial',
-        label: '不稳定查询',
-        async execute() {
-          execCount += 1;
-          throw new Error('upstream socket reset');
-        },
-      }],
-    });
-    const payloads: Array<{ tools?: unknown[]; messages: Array<{ role: string; content: unknown; cache?: string }> }> = [];
+    const tools = new ToolRegistry({ specs: [{
+      name: 'flaky_lookup', description: 'Flaky lookup', access: 'serial', label: '不稳定查询',
+      parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+      async execute() { execCount += 1; throw new Error('upstream socket reset'); },
+    }] });
+    const payloads: Array<{ tools?: unknown[] }> = [];
     let round = 0;
-    const res = await runAgent(
-      {
-        id: 'man226-consecutive-errors',
-        maxRounds: 8,
-        toolCallBudget: 12,
-        buildInitialMessages: () => [{ role: 'user', content: '查记录' }],
-        tools: () => tools,
-        finalize: s => s.lastText,
+    const res = await runAgent({
+      id: 'man226-consecutive-errors', maxRounds: 6, toolCallBudget: 12,
+      buildInitialMessages: () => [{ role: 'user', content: '查记录' }],
+      tools: () => tools, finalize: state => state.lastText,
+    }, null, {
+      provider: { baseUrl: 'https://api.example.com/v1', model: 'deepseek-v4.1-flash' },
+      doomLoop: { maxConsecutiveToolErrors: 2, maxTripsBeforeWrapUp: 1 },
+      transport: async (_endpoint, body) => {
+        payloads.push(JSON.parse(body) as (typeof payloads)[number]);
+        round += 1;
+        if (round <= 2) return {
+          model: 'deepseek-v4.1-flash',
+          toolCalls: [{
+            id: `e${round}`, type: 'function',
+            function: { name: 'flaky_lookup', arguments: JSON.stringify({ id: `e${round}` }) },
+          }],
+        };
+        return { model: 'deepseek-v4.1-flash', content: '连续失败，已停止调用并说明阻塞。' };
       },
-      null,
-      {
-        provider: { baseUrl: 'https://api.example.com/v1', model: 'deepseek-v4.1-flash' },
-        doomLoop: { maxConsecutiveToolErrors: 4, maxTripsBeforeWrapUp: 1 },
-        transport: async (_ep, body) => {
-          payloads.push(JSON.parse(body) as (typeof payloads)[number]);
-          round += 1;
-          if (round <= 4) {
-            return {
-              model: 'deepseek-v4.1-flash',
-              toolCalls: [{
-                id: `e${round}`, type: 'function',
-                function: { name: 'flaky_lookup', arguments: JSON.stringify({ id: `e${round}` }) },
-              }],
-            };
-          }
-          return { model: 'deepseek-v4.1-flash', content: '连续失败，已停止调用并说明阻塞。' };
-        },
-      },
-    );
-
-    expect(execCount).toBe(4);
-    expect(res.state.doomLoop?.consecutiveToolErrors).toBe(4);
+    });
+    expect(execCount).toBe(2);
+    expect(res.state.doomLoop?.consecutiveToolErrors).toBe(2);
     expect(res.state.doomLoop?.tripCount).toBe(1);
     expect(res.state.wrapUpReason).toBe('doom_loop');
     expect(res.state.toolsEnabled).toBe(false);
-    const wrapUpRequest = payloads[4]!;
-    expect(wrapUpRequest.tools).toBeUndefined();
-    expect(wrapUpRequest.messages.at(-1)).toMatchObject({
-      role: 'system', cache: 'dynamic', content: expect.any(String),
-    });
+    expect(payloads).toHaveLength(3);
+    expect(payloads[2]!.tools).toBeUndefined();
   });
 });
