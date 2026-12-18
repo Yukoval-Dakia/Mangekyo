@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mock } from 'node:test';
 import { cpus, totalmem } from 'node:os';
+import { backfillCatalog } from '../../../kernel/src/projections/catalog.ts';
 import { createPgDb } from '../../../kernel/src/db/pg.ts';
 import { ensureLearningRetrieval } from '../../../kernel/src/retrieval-learning.ts';
 import { applyKernelSchema } from '../../../kernel/src/schema.ts';
@@ -121,6 +122,8 @@ async function benchmark(size) {
         return;
       }
       source = await seedProfile(db, modules, size, tail);
+      const coverage = await backfillCatalog(db, scope);
+      print({ coverage });
     }
     remote = remoteBoundary(db, modules[3], source);
     if (real) {
@@ -152,6 +155,7 @@ async function benchmark(size) {
     print({ label, profile, setupMs: Math.round(performance.now() - started) });
     host = assemble(db, modules, python.host);
     const routes = paths(db, modules, python.host, anchors, host);
+    if (!real && process.env.P0_DIFF === '1') routes['workbook/list'] = () => host.workbook.list();
     if (selected) {
       assert(selected.every(key => Object.hasOwn(routes, key)));
       if (selected.includes('reconcile') && !selected.includes('pocket-cheatsheet')) await routes['pocket-cheatsheet']();
@@ -159,6 +163,12 @@ async function benchmark(size) {
     if (mode !== 'idle') stop = background(db, modules, mode, routes['learner-context'], host.hooks);
     for (const [name, invoke] of Object.entries(routes)) {
       if (selected && !selected.includes(name)) continue;
+      if (!real && process.env.P0_DIFF === '1') {
+        const readOnly = ['iqdb/questions', 'textbooks?shelf=1', 'pre-submit-pitfalls', 'memory/overview', 'workbook/list', 'neighborhood'];
+        assert(readOnly.includes(name));
+        const bytes = JSON.stringify(await invoke());
+        print({ path: name, digest: createHash('sha256').update(bytes).digest('hex'), bytes: Buffer.byteLength(bytes) });
+      }
       const result = await measurePath(db, name, invoke, python.cpu);
       if (result.failures || result.timeouts) process.exitCode = 1;
       print({ label, name, ...result });

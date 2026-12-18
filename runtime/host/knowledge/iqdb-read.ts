@@ -1,8 +1,10 @@
 import {
-  FactNotFoundError, readAvailable, readCurrentSlotOutcome,
+  listSlotStates, snapshotFactReaders, FactNotFoundError, readAvailable, readCurrentSlotOutcome,
   type FactId, type ReadContext, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { inspectTeachingBankQuestion, type QuestionRef } from '@mangekyo/module-activity/views/iqdb-selection';
+import { questionAsset } from '@mangekyo/module-content/views/asset-contract';
+import { questionStateId } from '@mangekyo/module-content/views/question-state';
 import { addSetValue } from '@mangekyo/module-content/views/content-guard';
 import { conceptLinksFromSnap } from '@mangekyo/module-content/views/knowledge-edge';
 import { questionVerificationDeriver, questionVerificationType } from '@mangekyo/module-content/views/question-verification';
@@ -47,4 +49,39 @@ function questionConceptIndex(links: ReturnType<typeof conceptLinksFromSnap>) {
   const linked = new Map<string, Set<string>>();
   for (const { questionId, conceptId } of links) addSetValue(linked, questionId, conceptId);
   return (id: string) => [...(linked.get(id) ?? [])];
+}
+
+// Negative slot hits are safe to share only in this snapshot. A positive hit still
+// goes through readCurrentSlotOutcome, including its manifest and purpose checks.
+export async function bankReaders(tx: ReadTransaction, ids: readonly FactId[]) {
+  const create = snapshotFactReaders(tx);
+  const local = create('storage', () => true);
+  const teach = create(purpose, () => true);
+  const storage = { ...storageRead(tx), fact: local.fact as ReadContext['fact'] };
+  const active = await listSlotStates(tx, { slotTypes: [questionVerificationType], onlyEffective: true });
+  const keys = new Set(active.map(row => row.slotKey));
+  const verify = readCurrentQuestionVerification(tx);
+  const teaching: ReadContext = {
+    ...teachingRead(tx), fact: teach.fact as ReadContext['fact'],
+    slot(ref, options) {
+      if (!keys.has(ref.key)) throw new FactNotFoundError('核验槽不可用。');
+      return verify(ref, options);
+    },
+  };
+  for (let i = 0; i < ids.length; i += 128) {
+    const batch = ids.slice(i, i + 128);
+    const all = batch.concat(await Promise.all(batch.map(questionStateId)));
+    await local.preloadFollowing(all);
+    await teach.preloadFollowing(all);
+    const basis = [];
+    for (const id of batch) {
+      const fact = await readAvailable(() => local.fact(id, { mode: 'following' }));
+      if (fact) basis.push(...questionAsset(fact.value).basis ?? []);
+    }
+    for (const reader of [local, teach]) {
+      await reader.preloadFollowing(basis.map(ref => ref.id));
+      await reader.preloadPinned(basis);
+    }
+  }
+  return { storage, teaching };
 }

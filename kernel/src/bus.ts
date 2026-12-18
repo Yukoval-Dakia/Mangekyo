@@ -15,11 +15,13 @@ import type {
   BusHandleEntry, BusHandleId, BusMutation, BusMutationOutcome, BusQuery, BusReadResult, BusRef,
   BusResolveOptions, BusWitness, PipelineBus, ToolError, ToolErrorCode,
 } from './pipeline-contracts.ts';
+import { catalogReader, type CatalogPolicy } from './projections/query.ts';
 import { detectPgVectorSupport, enableHnswIterativeScan, vectorLiteral } from './retrieval-store.ts';
 
 export { guardAccess } from './commands/reads.ts';
 type Project<T> = (snapshot: FactSnapshot) => T | undefined;
 type BusActor<T, Preset extends string> = FactAccessActor & {
+  readonly catalog?: CatalogPolicy;
   readonly actor: Actor; readonly defaultPreset: Preset; readonly presets: ReadonlyMap<Preset, Project<T>>;
 };
 type StoredHandle = { entry: BusHandleEntry; witness: BusWitness };
@@ -28,7 +30,7 @@ type EdgeHopSpec = {
   readonly edgeType?: string; readonly kinds?: readonly string[];
   readonly maxHops?: 1 | 2; readonly allows?: (fact: FactSnapshot) => boolean;
 };
-const ALLOWED_QUERY_KEYS = new Set(['types', 'limit', 'textQuery', 'vector', 'edgeHop', 'spoilerFilter']);
+const ALLOWED_QUERY_KEYS = new Set(['catalog', 'types', 'limit', 'textQuery', 'vector', 'edgeHop', 'spoilerFilter']);
 const DEFAULT_EDGE_TYPE = 'content.knowledgeEdge';
 const ULID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const EPOCH_RE = /^(0|[1-9][0-9]{0,18})$/;
@@ -258,6 +260,21 @@ async function traverseAuthorizedEdges<T, Preset extends string>(
     const nextFrontier = new Set<FactId>();
     const ids = await incidentEdgeIds(tx, edgeType, actor.purpose, [...frontier], options.kinds ?? []);
     await reader.preloadFollowing(ids);
+    const refs: EdgeWitnessRef[] = [];
+    const endpoints = new Set<FactId>();
+    for (const id of ids) {
+      const fact = await readAvailable(() => reader.fact(id, { mode: 'following' }));
+      const edge = fact && readTraversalEdge(fact);
+      if (!edge) continue;
+      endpoints.add(edge.fromId);
+      endpoints.add(edge.toId);
+      for (const ref of edge.witnesses) {
+        refs.push(ref);
+        endpoints.add(ref.id);
+      }
+    }
+    await reader.preloadFollowing([...endpoints]);
+    await reader.preloadPinned(refs);
     for (const id of ids) {
       await readAvailable(async () => {
         const snapshot = await reader.fact(id, { mode: 'following' });
@@ -311,9 +328,20 @@ function readScope<T, Preset extends string>(tx: ReadTransaction, actor: BusActo
     if (item === undefined) throw new FactReadDeniedError('recipient', 'Fact is unavailable in this preset');
     return { item, witness: { ...snapshot.ref, type: snapshot.type, accessEpoch: snapshot.accessEpoch, mode } as BusWitness, snapshot };
   };
-  const open = async (ref: BusRef, project: Project<T>, spoilerFilter?: BusQuery['spoilerFilter']) =>
-    projectFact(await guardAccess(tx, ref, actor), ref.mode, project, spoilerFilter);
+  const issued = new Set<string>();
+  const identity = (w: BusRef) => JSON.stringify([w.id, w.rev, w.accessEpoch, w.mode, w.type]);
+  const open = async (ref: BusRef, project: Project<T>, spoilerFilter?: BusQuery['spoilerFilter']) => {
+    if (actor.catalog && !issued.has(identity(ref))) throw new FactReadDeniedError('recipient', 'Missing catalog witness');
+    const fact = await guardAccess(tx, ref, actor);
+    if (actor.catalog && !await actor.catalog.verify(fact, ref.mode)) {
+      throw new FactReadDeniedError('recipient', 'Catalog source unavailable');
+    }
+    return projectFact(fact, ref.mode, project, spoilerFilter);
+  };
   async function resolve(refs: readonly BusRef[], preset: Preset, options?: BusResolveOptions): Promise<BusReadResult<T>> {
+    if (actor.catalog && (options?.expandEdges || options?.overlay)) {
+      throw new InvalidReadRequestError('Use a scoped catalog query to expand a witness');
+    }
     if (!Array.isArray(refs) || refs.length < 1 || refs.length > 8) {
       throw new InvalidReadRequestError('Resolve requires one to eight references');
     }
@@ -360,6 +388,7 @@ function readScope<T, Preset extends string>(tx: ReadTransaction, actor: BusActo
       ...(Object.keys(handles).length ? { handles } : {}),
     };
   }
+  const catalog = catalogReader<T>(tx, actor, readTraversalEdge);
   async function query(filter: BusQuery): Promise<BusReadResult<T>> {
     if (!filter || typeof filter !== 'object' || Object.keys(filter).some(key => !ALLOWED_QUERY_KEYS.has(key)) ||
         !Array.isArray(filter.types) || !filter.types.every(type => typeof type === 'string' && type.length > 0)) {
@@ -369,6 +398,19 @@ function readScope<T, Preset extends string>(tx: ReadTransaction, actor: BusActo
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
       throw new InvalidReadRequestError('Query limit must be between one and 100');
     }
+    if (filter.catalog !== undefined) {
+      const result = await catalog(filter, limit, projection(actor.defaultPreset));
+      for (const entry of result.catalog!.entries) {
+        issued.add(identity(entry.source));
+        if (entry.edge) {
+          issued.add(identity(entry.edge.from));
+          issued.add(identity(entry.edge.to));
+        }
+      }
+      for (const witness of result.expandedWitnesses ?? []) issued.add(identity(witness));
+      return result;
+    }
+    if (actor.catalog) throw new InvalidReadRequestError('Expected a scoped catalog request');
     const project = projection(actor.defaultPreset), candidateLimit = Math.min(800, Math.max(64, limit * 8));
     const reader = snapshotFactReaders(tx)(actor.purpose, fact => actor.maySend(fact)), text = filter.textQuery?.trim() ?? '';
     if (!text && !filter.vector?.length && !filter.edgeHop) {
@@ -443,6 +485,7 @@ export function createBusScope<T, Preset extends string>(
     return undefined;
   }
   if (!('db' in host)) return { ...readScope(host, actor, handleStore), openHandle: (id: BusHandleId) => openHandle(host, id) };
+  if (actor.catalog) throw new InvalidReadRequestError('Catalog cursors require a read snapshot');
   if (!handle) throw new Error('A writable bus requires the host command handler');
   const { db, learner } = host, scope = { learner };
   const propose = handle.propose;

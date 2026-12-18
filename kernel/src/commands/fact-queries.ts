@@ -91,6 +91,13 @@ export type CurrentSlotFactRow = Readonly<{
   settled: boolean; error: Readonly<{ status: 'failed' | 'unknown'; message: string; code?: string }> | null;
 }>;
 
+// A missing, stale or earlier extractor always falls back to the retained revision.
+const catalogKind = `coalesce((SELECT h.subkind FROM object_head h JOIN learners l
+  ON (l.id,l.shadow_build)=(h.learner_id,h.build_id)
+  WHERE (h.learner_id,h.object_id,h.current_rev,h.access_epoch)=(f.learner_id,f.id,f.current_rev,f.access_epoch)
+    AND h.fact_type=f.type AND h.extractor_version=2 AND h.lifecycle='indexed'
+    AND f.type IN ('content.asset','activity.workspaceEntry') AND h.subkind<>f.type),r.data->>'kind')`;
+
 function buildFactWhere(learner: string, q: FactsWithRevsQuery) {
   const b = buildWhere('f.learner_id', learner, {
     any: [['f.type', q.types], ['f.id', q.ids]],
@@ -100,7 +107,8 @@ function buildFactWhere(learner: string, q: FactsWithRevsQuery) {
   if (!b) return null;
   if (q.jsonField) {
     const [key, value] = q.jsonField;
-    b.where.push(`r.data->>$${b.params.push(key)}=$${b.params.push(value)}`);
+    const field = key === 'kind' ? catalogKind : `r.data->>$${b.params.push(key)}`;
+    b.where.push(`${field}=$${b.params.push(value)}`);
   }
   const purposes = q.purpose === undefined ? q.purposes : [q.purpose];
   if (purposes && (!purposes.length || purposes.some(p => !p))) return null;
@@ -111,7 +119,7 @@ export const listActiveFactsByTypes = (tx: ReadTransaction, q: ActiveFactsQuery)
   `SELECT f.id ${FACT_REV_JOIN} WHERE f.learner_id=$1 AND f.type=ANY($2::text[]) AND f.retracted_rev IS NULL
      AND r.kind='value' AND f.purpose && ARRAY[$3,'all']::text[] AND r.purpose && ARRAY[$3,'all']::text[]
      AND ${NOT_TOMBSTONED} AND ($4::text IS NULL OR f.id>$4)
-     AND ($6::text[] IS NULL OR r.data->>'kind'=ANY($6)) ORDER BY f.id LIMIT $5`,
+     AND ($6::text[] IS NULL OR ${catalogKind}=ANY($6)) ORDER BY f.id LIMIT $5`,
   [tx.learner, q.types, q.purpose, q.afterId ?? null, q.limit ?? 100, q.kinds ?? null],
 );
 export async function* activeFactBatches(tx: ReadTransaction, query: Omit<ActiveFactsQuery, 'afterId' | 'limit'>) {
@@ -124,10 +132,14 @@ export async function* activeFactBatches(tx: ReadTransaction, query: Omit<Active
     afterId = rows[rows.length - 1]!.id;
   }
 }
-export function listLiveFactRows(tx: ReadTransaction, q: LiveFactRowsQuery): Promise<readonly LiveFactRow[]> {
+type LiveIdentity = Pick<LiveFactRow, 'id' | 'purpose'>;
+export function listLiveFactRows(tx: ReadTransaction, q: LiveFactRowsQuery, identitiesOnly: true): Promise<readonly LiveIdentity[]>;
+export function listLiveFactRows(tx: ReadTransaction, q: LiveFactRowsQuery): Promise<readonly LiveFactRow[]>;
+export function listLiveFactRows(tx: ReadTransaction, q: LiveFactRowsQuery, identitiesOnly = false) {
   const built = buildFactWhere(tx.learner, { ...q, includeRetracted: false, includeTombstoned: false });
   if (!built) return Promise.resolve([]);
-  return queryRows<LiveFactRow>(tx, `SELECT ${FACT_BASE_COLS}, ${LIVE_PURPOSE} AS purpose ${FACT_REV_JOIN} ${built.tail}`, built.params);
+  const cols = identitiesOnly ? 'f.id' : FACT_BASE_COLS;
+  return queryRows<LiveIdentity>(tx, `SELECT ${cols}, ${LIVE_PURPOSE} AS purpose ${FACT_REV_JOIN} ${built.tail}`, built.params);
 }
 /** Count only. Neither identifiers nor JSON values cross the database boundary. */
 export async function countStorageOnlyFacts(tx: ReadTransaction, q: {

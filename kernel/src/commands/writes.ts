@@ -1,3 +1,4 @@
+import { indexFactWrites } from '../projections/catalog.ts';
 import { isJson } from '../declarations/define.ts';
 import { commandId, factId, type CommandId, type FactId, type Revision, type Tick } from '../declarations/ids.ts';
 import type { FactWrite, Json } from '../declarations/types.ts';
@@ -268,5 +269,6 @@ export async function applyFactWrites(
       ...(write.kind === 'set_purpose' && write.scopedPurpose ? { scopedPurpose: write.scopedPurpose } : {}),
     });
   }
+  await indexFactWrites(tx, changes.map(change => change.ref.id));
   return changes;
 }

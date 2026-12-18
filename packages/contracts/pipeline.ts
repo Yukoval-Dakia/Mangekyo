@@ -55,7 +55,46 @@ export type BusResolveOptions = {
   readonly overlay?: (snapshot: FactSnapshot) => Promise<JsonObject | undefined> | JsonObject | undefined;
 };
 
+export type CatalogPart = { readonly kind: 'block' | 'item' | 'region'; readonly id: string };
+export type CatalogRequest = {
+  readonly version: 1;
+  readonly cursor?: string;
+} & (
+  | { readonly view: 'objects'; readonly kinds?: readonly string[] }
+  | { readonly view: 'parts'; readonly objectId: FactId; readonly rev?: Revision; readonly part?: CatalogPart }
+  | { readonly view: 'edges'; readonly anchor: FactId; readonly direction: 'in' | 'out'; readonly relations?: readonly string[] }
+  | { readonly view: 'evidence'; readonly conceptId?: FactId; readonly activityId?: FactId;
+      readonly itemId?: string; readonly since?: string; readonly through?: string }
+);
+export type CatalogObservation = {
+  readonly kind: string; readonly activityId: FactId; readonly itemId: string;
+  readonly conceptId?: FactId; readonly occurredAt?: string;
+  readonly track: 'independent' | 'assisted' | 'context';
+  readonly outcome?: 'correct' | 'incorrect' | 'partial' | 'unknown';
+  readonly helpLevel: string;
+};
+export type CatalogEntry = {
+  readonly source: BusWitness;
+  readonly part?: CatalogPart;
+  readonly edge?: {
+    readonly relation: string;
+    readonly from: BusWitness & { readonly part?: CatalogPart };
+    readonly to: BusWitness & { readonly part?: CatalogPart };
+  };
+  readonly event?: CatalogObservation;
+  readonly availableActions: readonly ('resolve' | 'openEvidence')[];
+};
+export type CatalogPage = {
+  readonly version: 1;
+  readonly entries: readonly CatalogEntry[];
+  readonly nextCursor?: string;
+  readonly asOf: string;
+  readonly coverage: 'complete' | 'partial' | 'pending' | 'unverified';
+  readonly freshness: 'current' | 'waiting';
+};
+
 export type BusReadResult<T> = {
+  readonly catalog?: CatalogPage;
   readonly items: readonly T[];
   readonly witnesses: readonly BusWitness[];
   /** Traversed edges and their verified sources, plus neighbors opened by resolve. */
@@ -65,6 +104,7 @@ export type BusReadResult<T> = {
 };
 
 export type BusQuery = {
+  readonly catalog?: CatalogRequest;
   readonly types: readonly string[];
   readonly limit?: number;
   readonly textQuery?: string;

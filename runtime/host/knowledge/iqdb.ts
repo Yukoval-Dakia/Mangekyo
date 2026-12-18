@@ -10,13 +10,13 @@ import {
   failWork, readReadyWork, recordLocalRead, requestCatalogedWork, runEffect, type LoadedModule, type WorkRef,
   classifyKernelError, commandId, createPropagationHooks, factId, FactNotFoundError, guardAccess,
   listCompletedEffects, listFactsStatus, listLiveFactRows, readAvailable, readFactRevHistory, readFactsWithRevs, readLearnerClock,
-  readSlotStatus, revalidateManifest, stableId,
+  readSlotStatus, revalidateManifest, snapshotFactReaders, stableId,
   type CommandHooks, type Db, type DbTransaction, type FactId, type Json, type JsonObject,
   type ReadTransaction, type Revision, type Tick,
 } from '@mangekyo/kernel/host-api';
 import {
   bankProposalView, parsePaper, parseProposal, questionSourceMaterialIds,
-  recordedReferences, selectBankQuestions, storedIqdbQuestionView, type QuestionRef,
+  inspectTeachingBankQuestion, recordedReferences, selectBankQuestions, storedIqdbQuestionView, type QuestionRef,
 } from '@mangekyo/module-activity/views/iqdb-selection';
 import { isPositiveRevision } from '@mangekyo/module-activity/views/validation';
 import { setWorkspaceTeachingCommand } from '@mangekyo/module-activity/views/workspace-entry-values';
@@ -76,7 +76,7 @@ import { intakeIdFor } from '../core/intake-lifecycle.ts';
 import { trySync } from '../core/read-support.ts';
 import { authoringWitnesses } from '../core/record-flow.ts';
 import { listStoredQuestionIds } from '@mangekyo/module-content/views/question-bank';
-import { inspectQuestion, questionBankSnapshot } from './iqdb-read.ts';
+import { bankReaders, inspectQuestion, questionBankSnapshot } from './iqdb-read.ts';
 import { loadAuthoringBasis } from './learner-context.ts';
 
 export { inspectQuestion, questionBankSnapshot, readCurrentQuestionVerification } from './iqdb-read.ts';
@@ -353,12 +353,16 @@ export function openIqdb(
 
   async function listQuestions(tx: ReadTransaction, teachingOnly = false) {
     const { rows } = await listStoredQuestionIds(tx, assetType, purpose);
+    if (!rows.length) return [];
+    const readers = await bankReaders(tx, rows.map(row => row.id));
     const questions: (NonNullable<Awaited<ReturnType<typeof inspectQuestion>>>['public'] & { teachingAuthorized: boolean })[] = [];
     for (const { id, purpose: purposes } of rows) {
-      const strict = hasTeaching(purposes) ? await inspect(tx, id) : undefined;
+      const strict = hasTeaching(purposes) ? await readAvailable(() => inspectTeachingBankQuestion(
+        readers.teaching, readers.storage, id, undefined, verificationConfigured ? undefined : { allowUnverifiedPractice: true },
+      )) : undefined;
       const opened = strict
         ? { view: strict, teachingAuthorized: true }
-        : await storedIqdbQuestionView(tx, { id, purposes, teachingOnly, teachingPurpose: purpose });
+        : await storedIqdbQuestionView(readers, { id, purposes, teachingOnly });
       if (opened) questions.push({ ...opened.view.public, teachingAuthorized: opened.teachingAuthorized });
     }
     return questions;
@@ -988,13 +992,20 @@ export async function projectQuestionBankStructure(
   options: { readonly readAsset?: AuthorizedAssetReader } = {},
 ): Promise<{ readonly rows: readonly ProjectedBankEntry[]; readonly groupedIds: ReadonlySet<string> }> {
   if (!entries.length) return { rows: [], groupedIds: new Set() };
-  const sources = teachingRead(tx);
+  const snapshots = snapshotFactReaders(tx)(purpose, () => true);
+  const sources = { ...teachingRead(tx), fact: snapshots.fact as ReturnType<typeof teachingRead>['fact'] };
   const read: AuthorizedAssetReader = options.readAsset ?? (async (id, rev) =>
     tryParseQuestion(await sources.fact(factId(id), { mode: 'pinned', rev })));
   const allowed = new Map<string, {
     rev: Revision; structure: QuestionStructure; parent: StructureBankRow['sharedMaterialParent'];
   }>();
   const authorized = entries.filter(e => e.teachingAuthorized);
+  if (!options.readAsset) {
+    for (let i = 0; i < authorized.length; i += 128) {
+      const pins = authorized.slice(i, i + 128).map(entry => ({ id: factId(entry.id), rev: entry.rev }));
+      await snapshots.preloadPinned(pins);
+    }
+  }
   const partLinks = await loadPartOfLinks(tx, authorized.map(e => e.id));
   for (const entry of authorized) {
     const asset = await read(factId(entry.id), entry.rev).catch(() => null);
