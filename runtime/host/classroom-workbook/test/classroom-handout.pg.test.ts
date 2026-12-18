@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { factId } from '@mangekyo/kernel/host-api';
+import { factId, type Revision } from '@mangekyo/kernel/host-api';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
 import { classroomPaperId } from '@mangekyo/module-activity/views/classroom-handout';
 import { helpExposureType } from '@mangekyo/module-activity/views/help-exposure-values';
@@ -14,6 +14,7 @@ import { getSession } from '../../companion/sessions.ts';
 import { studioTestCommands } from '../../companion/test/modules.ts';
 import { classroomPrepSkill, isLearnerDay1FirstLesson, prepareClassroomHandout } from '../../knowledge/classroom-prep.ts';
 import { executeEditHandoutBlocksTool, openClassrooms } from '../classroom.ts';
+import { readClassroomFocus } from '../classroom-focus.ts';
 import { hasUnansweredClassroomQuestion, sealedAssessment } from '../sealed-practice.ts';
 
 const sampleArtifactView = {
@@ -289,6 +290,43 @@ it('MAN-72 classroom-prep expands dynamic input without retired V2 protocol, pre
   expect(parsed[1]?.kind).toBe('mkx');
   expect((parsed[2]?.snapshot as Record<string, unknown>)?.conceptId).toBeUndefined();
 });
+
+it('MAN-569 首课校验角色、复述与 MKX 编译并保留自由编排', () => {
+  const intro = { kind: 'explanation', title: 'a', markdown: 'inverse' }, question = { kind: 'question', title: 'b', snapshot: { kind: 'short-answer', prompt: 'x+4=7' }, gradingKey: { expected: '3', explanation: '3+4=7' } }, second = { ...question, snapshot: { kind: 'rubric', prompt: 'compare' }, gradingKey: { explanation: 'contrast' } };
+  const parse = (blocks: unknown[], extra = { teachBack: 'why?' }) => classroomPrepSkill.parse({ blocks, ...extra }, '', { topic: 'a', minutes: 3, isDay1FirstLesson: true });
+  expect([parse([intro, question]), parse([question, intro, second]), parse([intro, { ...intro, markdown: 'x' }, question])]).toMatchObject([[{ markdown: 'inverse', teachBack: 'why?' }, question], [question, { ...intro, teachBack: 'why?' }, second], { length: 3 }]);
+  for (const blocks of [[intro, intro], [intro, intro, intro, question], [{ ...intro, id: 'x' }, { ...question, id: 'x' }], [intro, question, { ...question, title: 'c' }], [intro, { ...question, gradingKey: {} }], [intro, { ...question, teachBack: 'x' }], [intro, { ...second, snapshot: { ...second.snapshot, prompt: 'why?' } }], [intro, { kind: 'mkx', title: 'm', source: '<Line points="0,0 1,1"/>', fallback: '图' }]]) expect(() => parse(blocks)).toThrow();
+});
+
+it('MAN-569 课堂追问只读当轮版本与既有作答', async () => {
+  await withClassroomDatabase(async db => {
+    const rooms = openClassrooms(db, await studioModule('activity'), createStudioCommandHooks()), q = (id: string, prompt: string, expected: string) => ({ id, kind: 'question', title: id, snapshot: { prompt, kind: 'short-answer' }, gradingKey: { expected, explanation: prompt + '解析' } });
+    const prep = (requestId: string, blocks: unknown[]) => rooms.prepInBackground({ requestId, topic: '同名', minutes: 10, blocks });
+    const [a, b] = await Promise.all([
+      prep('focus-room-a-001', [{ id: 'e1', kind: 'explanation', title: '讲解', markdown: '甲的讲解', teachBack: '请复述' }, q('q', '甲题', '1'), q('q2', '甲题2', '9'), { id: 'later', kind: 'explanation', title: '后文', markdown: '尚未展示' }]),
+      prep('focus-room-b-001', [{ id: 'e1', kind: 'explanation', title: '讲解', markdown: '乙的讲解' }, q('q', '乙题', '2')]),
+    ]);
+    const idA = factId(a.id), read = (session: string, id: string, rev: number) => studioHost(db).snapshot(tx => readClassroomFocus(tx, factId(session), id, rev as Revision));
+    const chat = async (id: ReturnType<typeof factId>, requestId: string, blockId: string) => {
+      const sent = await rooms.chat(id, { requestId, blockId, message: '提示' });
+      const row = await studioHost(db).snapshot(tx => tx.query<{ data: { classroom?: Record<string, unknown> } }>('SELECT data FROM fact_revs WHERE learner_id=$1 AND fact_id=$2 ORDER BY rev DESC LIMIT 1', [studioLearner, sent.turnId]));
+      return { sent, meta: row.rows[0]?.data.classroom };
+    };
+    expect([(await read(a.sessionId, 'e1', 1))?.data, (await read(b.sessionId, 'e1', 1))?.data, await read(a.sessionId, 'later', 1)]).toMatchObject([{ blockId: 'e1', handoutRev: 1, excerpt: '甲的讲解', teachBack: '请复述' }, { excerpt: '乙的讲解' }, undefined]);
+    const shown = await rooms.presentBlock(idA, 'q', { requestId: 'focus-present-q' }), opened = await chat(idA, 'focus-chat-before', 'q');
+    expect([opened.meta, (await read(a.sessionId, 'q', shown.rev))?.data]).toMatchObject([{ mode: 'chat', blockId: 'q', handoutRev: shown.rev }, { title: 'q', status: 'presented', prompt: '甲题' }]);
+    const submitted = await rooms.submitBlock(idA, 'q', { requestId: 'focus-submit', answer: '1' });
+    expect([(await read(a.sessionId, 'q', submitted.classroom.rev))?.data, (await read(a.sessionId, 'q', shown.rev))?.data]).toMatchObject([{ status: 'answered', submission: { answer: '1', outcome: 'correct' } }, { status: 'presented' }]);
+    const shown2 = await rooms.presentBlock(idA, 'q2', { requestId: 'focus-present-q2' }), submitted2 = await rooms.submitBlock(idA, 'q2', { requestId: 'focus-submit-q2', answer: '9' });
+    expect([(await read(a.sessionId, 'q2', shown2.rev))?.data, (await read(a.sessionId, 'q2', submitted2.classroom.rev))?.data, (await read(a.sessionId, 'q', submitted2.classroom.rev))?.data]).toMatchObject([{ status: 'presented' }, { submission: { answer: '9' } }, { submission: { answer: '1' } }]);
+    const patched = await rooms.patchHandout(idA, { requestId: 'focus-patch', expectedRev: (await rooms.get(idA)).rev, operations: [{ op: 'replace', targetBlockId: 'later', block: { kind: 'explanation', title: '后文', markdown: '改稿后的内容' } }] });
+    expect([await read(a.sessionId, 'later', patched.rev), (await read(a.sessionId, 'later', (await rooms.presentBlock(idA, 'later', { requestId: 'focus-show-later' })).rev))?.data]).toEqual([undefined, expect.objectContaining({ excerpt: '改稿后的内容' })]);
+    await factWriter(db, { learner: studioLearner, purpose: 'storage' })([{ kind: 'set_purpose', id: factId(submitted.checkId), expectedRev: 1 as Revision, purpose: ['storage'] }], 2);
+    expect((await read(a.sessionId, 'q', submitted.classroom.rev))?.data).toMatchObject({ submission: 'unavailable' });
+    await factWriter(db, { learner: studioLearner, purpose: 'storage' })([{ kind: 'create', id: factId(stableId('man569-focus-hold')), factType: 'companion.memoryHold', purpose: ['storage'], data: { target: a.id, held: true } }], 2);
+    expect((await read(a.sessionId, 'e1', 1))?.data).toBeUndefined();
+  });
+}, 30_000);
 
 it('MAN-140: auto-detects Day-1 first lesson, persists 3-min <=3-block micro-lesson into activity & cognition@6.1, and exits Day-1 mode after completion', async () => {
   await withClassroomDatabase(async db => {

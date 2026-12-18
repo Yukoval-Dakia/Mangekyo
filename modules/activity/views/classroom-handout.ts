@@ -27,6 +27,7 @@ export type HandoutQuestionAnswerState = {
 type HandoutQuestionRef = { readonly id: FactId; readonly rev: Revision; readonly source: 'iqdb' | 'work' | 'inline' };
 type HandoutBlockBase = {
   readonly id: string; readonly title: string; readonly status: HandoutBlockStatus;
+  readonly teachBack?: string;
   readonly frozenAtRev?: number; readonly updatedByAiRev?: number;
 };
 export type HandoutQuestionBlock = HandoutBlockBase & {
@@ -44,8 +45,11 @@ export type HandoutBlock =
       readonly bridgeState?: JsonObject; readonly distilledToPageId?: string;
     });
 type HandoutBlockDraft =
-  | (HandoutDiagram & { readonly id?: string })
-  | { readonly id?: string; readonly kind: 'explanation'; readonly title: string; readonly markdown: string; readonly conceptId?: string }
+  | (HandoutDiagram & { readonly id?: string; readonly teachBack?: string })
+  | {
+      readonly id?: string; readonly kind: 'explanation'; readonly title: string; readonly markdown: string;
+      readonly conceptId?: string; readonly teachBack?: string;
+    }
   | {
       readonly id?: string; readonly kind: 'question'; readonly title: string;
       readonly questionRef?: Partial<HandoutQuestionRef>; readonly snapshot: HandoutQuestionSnapshot; readonly gradingKey?: HandoutQuestionGradingKey;
@@ -137,7 +141,8 @@ function parseQuestionSnapshot(raw: unknown): HandoutQuestionSnapshot {
   const o = object(raw);
   const kind = o.kind ?? 'short-answer';
   if (typeof kind !== 'string' || !validQuestionKinds.has(kind)) throw new Error('题目块类型无效。');
-  const choices = Array.isArray(o.choices) ? o.choices.slice(0, 8).map(c => bounded(c, 240)) : undefined;
+  if (Array.isArray(o.choices) && o.choices.length > 8) throw new ClassroomValidationError('每题最多 8 个选项。');
+  const choices = Array.isArray(o.choices) ? o.choices.map(c => bounded(c, 240)) : undefined;
   const conceptId = optBounded(o.conceptId, 64);
   const masterFirst30s = parseMasterFirst30s(o.masterFirst30s);
   return {
@@ -159,16 +164,19 @@ function parseHandoutBlock(raw: unknown, fallbackId: string, status: HandoutBloc
   const o = object(raw);
   if (typeof o.kind !== 'string' || !validKinds.has(o.kind)) throw new Error('讲义块类别无效。');
   const id = typeof o.id === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(o.id.trim()) ? o.id.trim() : fallbackId;
+  const oral = o.teachBack === undefined ? {} : { teachBack: bounded(o.teachBack, 360) };
+  if (o.teachBack !== undefined && o.kind !== 'explanation' && o.kind !== 'mkx')
+    throw new ClassroomValidationError('口头复述应附在讲解或图解旁，不能放进答题块。');
   if (o.kind === 'mkx') {
-    const { id: _id, status: _status, frozenAtRev, updatedByAiRev, distilledToPageId, ...body } = o;
+    const { id: _id, status: _status, teachBack: _oral, frozenAtRev, updatedByAiRev, distilledToPageId, ...body } = o;
     const diagram = parseTextbookBlockBody(body);
     if (diagram.kind !== 'mkx') throw new ClassroomValidationError('讲义图解格式无效。');
-    return { ...diagram, id, status, title: diagram.title ?? '互动图解' };
+    return { ...diagram, ...oral, id, status, title: diagram.title ?? '互动图解' };
   }
   const title = bounded(o.title, 180);
   if (o.kind === 'explanation') {
     const conceptId = optBounded(o.conceptId, 64);
-    return { id, kind: 'explanation', title, markdown: bounded(o.markdown, 8000, true), ...(conceptId ? { conceptId } : {}), status };
+    return { id, kind: 'explanation', title, markdown: bounded(o.markdown, 8000, true), ...(conceptId ? { conceptId } : {}), status, ...oral };
   }
   if (o.kind === 'question') {
     const snapshot = parseQuestionSnapshot(o.snapshot ?? o);
@@ -261,12 +269,14 @@ export function buildHandoutFromDrafts(
   drafts: readonly unknown[],
   options: { readonly preparedByJobId?: string; readonly presentFirst?: boolean; readonly source?: HandoutDocument['source'] } = {},
 ): HandoutDocument {
-  const blocks = drafts.slice(0, 24).map((draft, idx) => {
+  if (drafts.length > 24) throw new ClassroomValidationError('活讲义超过 24 个块。');
+  const blocks = drafts.map((draft, idx) => {
     const status: HandoutBlockStatus = options.presentFirst && idx === 0 ? 'presented' : 'unpresented';
     const blk = normalizeHandoutBlockDraft(draft, `blk-${idx + 1}`, status);
     return status === 'presented' ? { ...blk, frozenAtRev: 1 } : blk;
   });
   if (!blocks.length) throw new Error('活讲义至少需要一个讲义块。');
+  if (new Set(blocks.map(b => b.id)).size !== blocks.length) throw new ClassroomValidationError('讲义块标识重复。');
   return {
     version: 2, rev: 1, blocks, ...(options.source ? { source: options.source } : {}),
     ...(options.preparedByJobId ? { preparedByJobId: options.preparedByJobId } : {}),

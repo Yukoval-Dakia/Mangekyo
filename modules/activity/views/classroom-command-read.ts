@@ -1,5 +1,6 @@
 import type { FactId, ReadContext, Revision } from '@mangekyo/kernel';
 import type { Classroom } from './classroom-values.ts';
+import type { HandoutReading } from './classroom-handout.ts';
 import type { studyTurn } from './turn-values.ts';
 
 export type StudyTurnData = ReturnType<typeof studyTurn>;
@@ -17,6 +18,7 @@ export type AuthorizedClassroomSnapshot =
       readonly origin: StudyTurnData;
       readonly generation?: 'pending' | 'ready' | 'failed' | undefined;
       readonly repreparedBlocks?: readonly Record<string, unknown>[];
+      readonly reading?: HandoutReading;
       readonly routeMatches?: boolean | undefined;
       readonly adjustMeta?:
         | {

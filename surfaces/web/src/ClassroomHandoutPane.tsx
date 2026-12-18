@@ -22,7 +22,7 @@ import { DignityPivotBar } from './workbook-v2/DignityPivotBar';
 import { InhibitionAnchorCard } from './workbook-v2/InhibitionAnchorCard';
 import { MasterCraftPanel } from './workbook-v2/MasterCraftPanel';
 
-const STATUS_LABEL: Record<HandoutBlockStatus, string> = { unpresented: '待学', presented: '已学', answered: '已作答', skipped: '已跳过' };
+const STATUS_LABEL: Record<HandoutBlockStatus, string> = { unpresented: '待查看', presented: '已展示', answered: '已作答', skipped: '已跳过' };
 const ASK_LABEL: Record<HandoutBlock['kind'], string> = {
   question: '就此题追问', artifact: '就此交互追问', mkx: '就此图解追问', explanation: '就此段追问',
 };
@@ -216,7 +216,9 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
     }, '无法跳过该讲义块。');
   }, [archived, onRoomUpdated, room.id, room.rev, runBlockAction]);
 
-  const doneCount = handout.blocks.filter(b => b.status === 'presented' || b.status === 'answered').length;
+  const shown = handout.blocks.filter(b => b.status === 'presented' || b.status === 'answered').length;
+  const checks = handout.blocks.filter(b => b.kind === 'question' && b.status !== 'skipped');
+  const submitted = checks.filter(b => b.status === 'answered').length;
   const retrying = retry === 'loading';
   const hasDraft = Object.values(draftAnswers).some(draft => draft.value.trim());
   const canRetry = !archived && room.status === 'active' && !room.carePause;
@@ -239,7 +241,10 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
       <nav className="classroom-outline-rail" aria-label="讲义大纲">
         <div className="classroom-outline-meta">
           <strong>本课讲义</strong>
-          <span>{doneCount}/{handout.blocks.length} 块已学{archived ? ' · 已归档' : ''}</span>
+          <span>
+            已展示 {shown}/{handout.blocks.length} 块
+            {checks.length > 0 && ` · 已作答 ${submitted}/${checks.length} 题`}{archived ? ' · 已归档' : ''}
+          </span>
         </div>
         <div
           ref={outlineChipsRef}
@@ -264,8 +269,22 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
       {room.material && (
         <details key={room.id} className="classroom-material">
           <summary>核对随课原文 · {room.material.title} · 第 {room.material.rev} 版</summary>
-          <p>下方是本版材料{room.material.truncated ? '的开头节选' : ''}。讲义中的改编题和自拟例仅供练习。</p>
-          <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{room.material.content}</div>
+          <p>{room.material.parts
+            ? '以下是备课时实际读到的片段。高亮标出讲义引用的原文，片段之间可能有省略。'
+            : '下方是本版材料' + (room.material.truncated ? '的开头节选' : '') + '。'}讲义中的改编题和自拟例仅供练习。</p>
+          <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+            {room.material.parts?.map(part => {
+              const { start, end, text } = part;
+              const quote = room.material?.quote;
+              return <section key={start}>
+                <small>原文位置 {start + 1}–{end} / {room.material?.totalChars}</small>
+                <p>{quote && quote.start >= start && quote.end <= end ? <>
+                  {text.slice(0, quote.start - start)}<mark>{text.slice(quote.start - start, quote.end - start)}</mark>
+                  {text.slice(quote.end - start)}
+                </> : text}</p>
+              </section>;
+            }) ?? room.material.content}
+          </div>
         </details>
       )}
       {room.handoutDegraded && (
@@ -383,6 +402,12 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
                     />
                   </div>
                 )}
+                {block.teachBack && !room.carePause && block.status !== 'skipped' && (
+                  <aside className="classroom-block-body">
+                    <strong>口头复述 · 不计分</strong>
+                    <MathText text={block.teachBack} />
+                  </aside>
+                )}
                 <footer className="classroom-block-actions">
                   {!archived && (
                     <Button variant="text" size="sm" onClick={() => onFocusBlock(block)}>{ASK_LABEL[block.kind]}</Button>
@@ -393,7 +418,7 @@ function HandoutBody({ room, focusedBlockId, onFocusBlock, onRoomUpdated, onArch
                     <Button variant="text" size="sm" loading={busyBlockId === block.id} disabled={busyBlockId !== null} onClick={() => void handleDistill(block)}>收进教材</Button>
                   )}
                   {!archived && block.status === 'unpresented' && (
-                    <Button variant="text" size="sm" disabled={busyBlockId !== null} onClick={() => void handleSkipUnpresented(block)}>已掌握 · 跳过</Button>
+                    <Button variant="text" size="sm" disabled={busyBlockId !== null} onClick={() => void handleSkipUnpresented(block)}>跳过此块</Button>
                   )}
                 </footer>
               </SurfaceCard>

@@ -2,8 +2,9 @@ import { listFactIds, type DerivationId, type FactId, type ReadTransaction } fro
 import type { StudyMethodPlanInstance } from '@mangekyo/module-content/views/study-method-template';
 import { classroomType, type Classroom, type classroomStart, type Step } from './classroom-values.ts';
 import {
-  buildFallbackHandout, buildHandoutFromDrafts, ClassroomConflict, type HandoutDocument,
+  buildFallbackHandout, buildHandoutFromDrafts, ClassroomConflict, ClassroomValidationError, type HandoutDocument,
 } from './classroom-handout.ts';
+import { validateMkxIllustration } from '@mangekyo/presentation-runtime/mkx';
 
 export { ClassroomConflict };
 
@@ -44,12 +45,15 @@ export function seedFirstLesson(
   state: Pick<Classroom, 'topic' | 'sessionId' | 'studyMethodPlan'>, blocks: readonly unknown[] = [],
   preparedByJobId?: string, source: HandoutDocument['source'] = 'model',
 ): Classroom {
-  const valid = blocks.filter((b): b is Record<string, unknown> => Boolean(b) && typeof b === 'object');
-  const trimmed = trimDay1Blocks(valid);
-  const drafts = trimmed.length ? trimmed : buildDegradedHandoutBlocks(state.topic, undefined, undefined, true);
-  const handout = buildHandoutFromDrafts(drafts, {
-    presentFirst: true, source: trimmed.length ? source : 'fallback', ...(preparedByJobId ? { preparedByJobId } : {}),
-  });
+  const options = { presentFirst: true, ...(preparedByJobId ? { preparedByJobId } : {}) };
+  let handout: HandoutDocument;
+  try {
+    handout = checkedLessonHandout(blocks, 3, { ...options, source });
+  } catch (error) {
+    if (!(error instanceof ClassroomValidationError)) throw error;
+    handout = buildHandoutFromDrafts(buildDegradedHandoutBlocks(state.topic, undefined, undefined, true),
+      { ...options, source: 'fallback' });
+  }
   return seedClassroom({ topic: state.topic, ...firstLessonSettings }, state.sessionId, state.studyMethodPlan, handout);
 }
 
@@ -92,13 +96,38 @@ export function classroomPrompt(mode: 'start' | 'adjust' | 'advance', state: Cla
   return `调整课堂 ${topic}。未呈现内容：${JSON.stringify(pending)}。学习者说明：${JSON.stringify(note ?? '')}`;
 }
 
-export function trimDay1Blocks<T extends { readonly kind?: unknown }>(blocks: readonly T[], maxBlocks = 3): T[] {
-  const explanation = blocks.find(b => b.kind === 'explanation');
-  const question = blocks.find(b => b.kind === 'question');
-  if (!explanation || !question) return [];
-  const artifact = maxBlocks >= 3 ? blocks.find(b => b.kind === 'artifact' || b.kind === 'mkx') : undefined;
-  if (!artifact) return [explanation, question];
-  return blocks.indexOf(artifact) < blocks.indexOf(question) ? [explanation, artifact, question] : [explanation, question, artifact];
+export function checkedLessonHandout(
+  drafts: readonly unknown[], limit: number, options?: Parameters<typeof buildHandoutFromDrafts>[1],
+) {
+  if (!Number.isInteger(limit) || limit < 2 || limit > 8 || drafts.length < 2 || drafts.length > limit)
+    throw new ClassroomValidationError(`讲义需要 2 至 ${limit} 个块，请在预算内重新安排，保留独立检验。`);
+  let doc: HandoutDocument;
+  try {
+    doc = buildHandoutFromDrafts(drafts, options);
+  } catch {
+    throw new ClassroomValidationError('有讲义块无法呈现。请核对块标识、题干与图解格式。');
+  }
+  const prompts = new Set<string>();
+  const oral = new Set(doc.blocks.flatMap(block => block.teachBack ? [block.teachBack.trim()] : []));
+  for (const [index, block] of doc.blocks.entries()) {
+    if (block.kind === 'mkx' && !validateMkxIllustration(block.source).ok)
+      throw new ClassroomValidationError(`blocks[${index}] 图解无法交互，请核对控件绑定。`);
+    if (block.kind !== 'question') continue;
+    const { snapshot, gradingKey } = block;
+    if (oral.has(snapshot.prompt.trim())) throw new ClassroomValidationError('口头复述不能兼作独立检验。');
+    const signature = JSON.stringify([snapshot.prompt.trim(), snapshot.choices ?? []]);
+    if (prompts.has(signature)) throw new ClassroomValidationError(`blocks[${index}] 重复了同一题，请更换情境。`);
+    prompts.add(signature);
+    if (!gradingKey?.explanation?.trim() || (snapshot.kind !== 'rubric' && !gradingKey.expected?.trim()))
+      throw new ClassroomValidationError(`blocks[${index}].gradingKey 需要核对依据，客观题还须提供 expected。`);
+    if (snapshot.kind === 'choice' && (!snapshot.choices || snapshot.choices.length < 2 ||
+        new Set(snapshot.choices).size !== snapshot.choices.length)) {
+      throw new ClassroomValidationError(`blocks[${index}].snapshot.choices 需要不同的备选项。`);
+    }
+  }
+  if (!doc.blocks.some(b => b.kind === 'explanation' || b.kind === 'mkx') || !prompts.size)
+    throw new ClassroomValidationError('讲义缺少讲解或独立检验。口头复述不占题位。');
+  return doc;
 }
 
 const expBlock = (id: string, title: string, markdown: string, cid: Record<string, string>) => ({

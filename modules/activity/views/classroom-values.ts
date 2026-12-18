@@ -101,7 +101,7 @@ export function classroomReply(raw: string) {
 }
 
 export function classroomTurn(value: unknown) {
-  const { mode, evidence, evidenceTurn, noteOnly, blockId } = object(value);
+  const { mode, evidence, evidenceTurn, noteOnly, blockId, handoutRev } = object(value);
   const parsedMode = parseEnum(mode, ['start', 'adjust', 'advance', 'chat', 'prepared'] as const, () => new Error('课堂回合无效。'));
   if (
     !Array.isArray(evidence) || evidence.length > 16 ||
@@ -110,7 +110,10 @@ export function classroomTurn(value: unknown) {
   ) throw new Error('课堂证据无效。');
   if (parsedMode === 'adjust' && typeof evidenceTurn !== 'string') throw new Error('缺少课堂证据回合。');
   const parsedBlockId = typeof blockId === 'string' && /^[A-Za-z0-9_.-]{1,64}$/.test(blockId) ? blockId : undefined;
+  if (handoutRev !== undefined && (!isPositiveRevision(handoutRev) || parsedMode !== 'chat' || !parsedBlockId))
+    throw new Error('课堂讲义版本无效。');
   return {
+    ...(isPositiveRevision(handoutRev) && { handoutRev }),
     mode: parsedMode, ...(noteOnly === true ? { noteOnly } : {}), ...(parsedBlockId ? { blockId: parsedBlockId } : {}),
     ...(typeof evidenceTurn === 'string' ? { evidenceTurn: factId(evidenceTurn) } : {}),
     evidence: evidence.map((item): ClassroomEvidence => {

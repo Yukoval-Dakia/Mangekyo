@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseMkx, splitMkxSegments, stripMkxToFallback, type MkxElement } from './index.ts';
+import { limitCompanionDiagrams, parseMkx, splitMkxSegments, stripMkxToFallback, validateMkxIllustration, type MkxElement } from './index.ts';
 
 const streaming = { streaming: true };
 const fence = '```';
@@ -7,6 +7,11 @@ const header = fence + 'mkx id="a" title="标题" fallback="斜率随角度变�
 const body = '<Stack><Label sym="a">斜率 {x > 0 ? x : -x}</Label><Toggle checked /></Stack>';
 
 describe('Markdown fence boundaries', () => {
+  it('MAN-569 recovers literal paints, recompiles, and requires writable control state', () => {
+    const render = (s: string) => 'α\n' + header + '\n' + s + '\n' + fence + '\nβ', source = '<Stage viewBox="0 0 10 10"><Rect width={8} height={4} fill="liquid" stroke="primary"/></Stage>';
+    expect([limitCompanionDiagrams(render(source)), limitCompanionDiagrams(render(source.replace('liquid', 'url(link)'))), validateMkxIllustration('<Slider bind="s"/>').ok, validateMkxIllustration('<State name="s" initial={1}/><Slider bind="s"/>').ok]).toEqual([render(source.replace('liquid', 'accent')), 'α\n斜率随角度变化\nβ', false, true]);
+  });
+
   it('keeps ordinary Markdown intact and separates consecutive complete and pending blocks', () => {
     const prefix = 'a < b List<T>\n```js\nconst n = 1\n```\n';
     const markdown = prefix + [header, body, fence, fence + 'mkx', '<Card', '``'].join('\n');

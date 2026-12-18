@@ -1,6 +1,6 @@
 import { hasInline, outsideCode, stripInline } from './inline.ts';
-import { rewriteMkxFences, splitMkxSegments } from './parser.ts';
-import { validateMkxSource } from './validator.ts';
+import { rewriteMkxFences, scanMkx, splitMkxSegments } from './parser.ts';
+import { validateMkxIllustration, validateMkxSource } from './validator.ts';
 
 export const MKX_SYM = /<Sym\s+id\s*=\s*(["'])([\w.:-]{1,64})\1\s*>([^<>\n]*)<\/Sym\s*>/g;
 export const MKX_SYM_VALUE = new RegExp(
@@ -32,11 +32,73 @@ export function mkxSummary(value?: string): string | undefined {
 
 export const MKX_MAX_BLOCKS = 2;
 
+// A decorative colour outside the palette should not discard a valid model.
+// Only touch parser-confirmed paint literals, never text, bindings, geometry,
+// references, expressions or executable content. Recompile the whole result.
+function recoverDiagramPaint(source: string, palette: readonly string[]) {
+  const patches: { start: number; end: number; paint: string }[] = [];
+  const reserved = new Set<string>();
+  const doc = scanMkx(source, {}, (_tag, key, attr, start, end) => {
+    if ((key !== 'fill' && key !== 'stroke') || typeof attr !== 'string') return;
+    if (palette.includes(attr)) reserved.add(attr);
+    else if (/^(?:[a-z][a-z-]{0,30}|#[0-9a-f]{3,8})$/iu.test(attr)) patches.push({ start, end, paint: attr });
+  });
+  if (!patches.length || !doc.complete || doc.errors.length || /<Sim\b/u.test(source)) return;
+  const available = ['primary', 'accent', 'muted'].filter(token => !reserved.has(token));
+  const paints = new Map<string, string>();
+  let repaired = '', cursor = 0;
+  for (const { start, end, paint } of patches) {
+    const token = paints.get(paint) ?? available.shift();
+    if (!token) return;
+    paints.set(paint, token);
+    repaired += source.slice(cursor, start) + JSON.stringify(token);
+    cursor = end;
+  }
+  repaired += source.slice(cursor);
+  return validateMkxIllustration(repaired).ok ? { source: repaired } : undefined;
+}
+
+// A model may revise only one failed illustration. Preserve the learner-visible
+// prose, header, and fallback. Never accept a replacement for a graded prompt.
+export function prepareDiagramRepair(markdown: string) {
+  if (markdown.length > 4000 || !/`{3,}\s*mkx/i.test(markdown)) return;
+  const parts = splitMkxSegments(markdown);
+  const diagrams = parts.filter(p => p.kind === 'mkx');
+  const diagram = diagrams[0];
+  if (diagrams.length !== 1 || !diagram?.closed || /<(?:Sim|InputSlot)\b|\bbindSlot\s*=/u.test(diagram.source)) return;
+  const validation = validateMkxIllustration(diagram.source);
+  if (validation.ok) return;
+  if (!validation.control && !/^(?:Unsupported mkx attribute|Invalid mkx attribute value): <[\w-]+ [\w-]+>$/u.test(validation.error)) return;
+  if (splitMkxSegments(limitCompanionDiagrams(markdown)).some(p => p.kind === 'mkx')) return;
+  const prefix = parts[0]?.kind === 'text' ? parts[0].text : '';
+  const explanation = mkxSummary(diagram.fallback) ?? mkxSummary(diagram.title);
+  const fallback = prefix + '图解暂时无法显示。' + (explanation ?? '');
+  return {
+    error: validation.error, fallback,
+    accept(candidate: string) {
+      if (candidate.length > 12_000) return fallback;
+      const blocks = splitMkxSegments(limitCompanionDiagrams(candidate)).filter(part => part.kind === 'mkx');
+      const revised = blocks[0];
+      if (blocks.length !== 1 || !revised?.closed || /<(?:Sim|InputSlot)\b|\bbindSlot\s*=|\x60{3}/u.test(revised.source)) return fallback;
+      if (/<Slider\b/u.test(diagram.source) && !/<Slider\b/u.test(revised.source)) return fallback;
+      const combined = rewriteMkxFences(markdown, () => ({ source: revised.source }));
+      return combined.length <= 12_000 && limitCompanionDiagrams(combined) === combined ? combined : fallback;
+    },
+  };
+}
+
 export function limitCompanionDiagrams(markdown: string) {
   if (!/`{3,}\s*mkx/i.test(markdown)) return markdown;
   let count = 0;
   return rewriteMkxFences(markdown, block => {
-    if (++count <= MKX_MAX_BLOCKS && block.closed && validateMkxSource(block.source).ok) return;
+    if (++count <= MKX_MAX_BLOCKS && block.closed) {
+      const result = validateMkxIllustration(block.source);
+      if (result.ok) return;
+      if (result.repair?.key === 'fill' || result.repair?.key === 'stroke') {
+        const repaired = recoverDiagramPaint(block.source, result.repair.values);
+        if (repaired) return repaired;
+      }
+    }
     return mkxSummary(block.fallback) ?? mkxSummary(block.title) ?? '（互动图解）';
   });
 }

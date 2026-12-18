@@ -35,6 +35,7 @@ import { catchUnavailable, optionalRecord, recordAt } from '@mangekyo/module-act
 import { readCarePause } from '@mangekyo/module-companion/views/care-pause';
 import { claimType, turnClaimWitness } from '@mangekyo/module-companion/views/claim';
 import { executeEditHandoutBlocksTool } from '../classroom-workbook/classroom.ts';
+import { readClassroomFocus } from '../classroom-workbook/classroom-focus.ts';
 import { readClassroomMountEvidence, type ReadArtifactAssessmentWitness } from '../classroom-workbook/presentation-store.ts';
 import { sealedAssessment } from '../classroom-workbook/sealed-practice.ts';
 import {
@@ -550,6 +551,17 @@ export async function teach(
             cancelled() ? undefined : publishSessionActivity(db, submission.sessionId, slotKey, activity).catch(() => {}),
         },
         {
+          loadClassroomFocus: async trial => {
+            const focus = submission.classroom;
+            if (!focus?.blockId || !focus.handoutRev) return;
+            const observed = await host.snapshot(tx =>
+              readClassroomFocus(tx, submission.sessionId, focus.blockId!, focus.handoutRev!, trial));
+            if (!observed) return;
+            ledger.markWorkspaceDispatch();
+            for (const fact of observed.pinned) ledger.trackFact(fact.ref.id, fact, 'pinned');
+            if (observed.receipt) ledger.trackFact(observed.receipt.ref.id, observed.receipt);
+            return observed.data;
+          },
           loadClassroomAdjust: async () => {
             const classroom = submission.classroom!;
             const observed = await confirmExternalSourceRead(db, learner, (tx, check) =>

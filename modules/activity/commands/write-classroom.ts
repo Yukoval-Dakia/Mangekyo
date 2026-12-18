@@ -170,7 +170,10 @@ export default defineCommand({
         if (state.status !== 'active' || state.pending || !state.handout || !repreparedBlocks?.length) {
           throw new ClassroomConflict('当前课堂无法重新准备讲义。');
         }
-        const handout = replaceDegradedHandout(parsed.id, state.handout, repreparedBlocks);
+        const handout = {
+          ...replaceDegradedHandout(parsed.id, state.handout, repreparedBlocks),
+          ...(snapshot.reading && { reading: snapshot.reading }),
+        };
         const steps: Classroom['steps'] = syncHandoutSteps(handout, state.lastTurnId);
         steps[0] = { ...steps[0]!, status: 'active', turnId: state.lastTurnId };
         const { prepRationale: _used, ...base } = state;
@@ -270,7 +273,11 @@ export default defineCommand({
         const prompt = composeClassroomChatPrompt(nextHandout, parsed.message, parsed.blockId, {
           sealed: Boolean(snapshot.sealed),
         });
-        const block = parsed.blockId ? { blockId: parsed.blockId } : {};
+        // Keep the question as it was when the learner asked. A queued hint must
+        // never acquire an answer submitted while its work is still pending.
+        const focus = state.handout?.blocks.find(b => b.id === parsed.blockId);
+        const visible = focus?.status === 'presented' || focus?.status === 'answered';
+        const block = parsed.blockId ? { blockId: parsed.blockId, ...(visible && { handoutRev: rev }) } : {};
         return [
           { kind: 'correct', id: parsed.id, expectedRev: rev, data: nextState },
           {

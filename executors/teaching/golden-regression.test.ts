@@ -7,11 +7,22 @@ import { createRecoveryGuard, ToolRegistry } from '@mangekyo/executor-agent-plat
 import { executeExternalSourceRead } from './external-source-read-tool.ts';
 import { adaptWorkspaceResult } from './learning-tools.ts';
 import { createMountGuard } from './mount-guard.ts';
+import { runCompanionTurn } from './skills/companion-skill.ts';
+import { deps, mockChat, stubCompanionPorts } from './test/chat.ts';
 import { expect, it } from 'vitest';
 import { goldenPassThreshold, runGoldenRegressions } from './golden-regression.ts';
 import { companionScenarios } from './test/golden/companion.ts';
 import { scoutScenarios } from './test/golden/scout.ts';
 import { toolScenarios } from './test/golden/tools.ts';
+
+it('MAN-569 损坏图解最多一次无工具自修，失败回落文字', async () => {
+  const fence = '```', diagram = (line: string) => [fence + 'mkx fallback="斜率变化"', '<State name="x" initial={2}/>', '<Stack><Stage viewBox="0 0 24 24"><Line ' + line + '/></Stage><Slider bind="x" min={0} max={5}/></Stack>', fence].join('\n');
+  const bad = diagram('points="0,0 1,2"'), fixed = diagram('x1={0} y1={0} x2={1} y2={x}'), calls = mockChat(({ tools }, round) => round === 0 ? '原文\n' + bad : round === 1 ? (expect(tools ?? []).toHaveLength(0), '替换原文\n' + fixed) : '前言\n' + bad);
+  const ok = await runCompanionTurn('给我一张斜率图', [], undefined, { ...deps, tools: { workspace: stubCompanionPorts().openWorkspace() } });
+  expect([calls.mock.calls.length, ok.message]).toEqual([2, '原文\n' + fixed]);
+  const failed = await runCompanionTurn('解释斜率', [], undefined, { ...deps, tools: { workspace: stubCompanionPorts().openWorkspace() } });
+  expect([failed.message, /<Line/.test(failed.message)]).toEqual(['前言\n图解暂时无法显示。斜率变化', false]);
+});
 
 it('MAN-566 never resends an unconfirmed external refresh after resume', async () => {
   const args = { source_id: 'source', refresh: true };

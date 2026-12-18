@@ -68,7 +68,9 @@ export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
   historyNotice?: string;
   metadataOnlyLearningMemory?: true;
   classroomEvidence?: string;
+  classroomQuotes?: ReadonlyMap<string, string>;
   readLesson?: ToolSpec;
+  validateLesson?: (message: string) => void;
   readonly classroomChat?: boolean;
   currentLearningObject?: string;
   learningMemory?: string;

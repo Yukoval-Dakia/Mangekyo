@@ -1,4 +1,7 @@
 import { limitCompanionDiagrams, stripArtifactAnchors } from '@mangekyo/presentation-runtime';
+import {
+  MKX_MAX_BLOCKS, splitMkxSegments, stripMkxToFallback, validateMkxIllustration, validateMkxSource, type MkxTrial,
+} from '@mangekyo/presentation-runtime/mkx';
 import type { AssembledLearnerContext } from '@mangekyo/kernel';
 import {
   AgentBudgets, globalTurnSteeringRegistry, runAgent, ToolRegistry,
@@ -27,7 +30,7 @@ import {
 } from '../learning-tools.ts';
 import { McpTurnConnections, type McpServer } from '../mcp-client.ts';
 import {
-  companionGenerativeUiGuidance, companionInlineCitationGuidance, companionText, companionVisualModeGuidance,
+  classroomFocusMessage, companionGenerativeUiGuidance, companionInlineCitationGuidance, companionText, companionVisualModeGuidance,
   companionRecallGuidance, DEFAULT_TEACHING_SKILL_REGISTRY, liveClassroomPrompt,
   stopCompanionQuestions, teachingDecision,
   type TeachingCraftSignals,
@@ -46,6 +49,7 @@ import type {
 import { createMountGuard } from '../mount-guard.ts';
 import { projectWorkspaceContext } from '../workspace-context.ts';
 import { classroomModelPrompt, parseClassroomTurnReply } from './classroom-skill.ts';
+import { lessonFocus, lessonQuotations, quoteLessonReply } from './lesson-reading.ts';
 
 export type {
   CompanionMemoryHandle, CompanionMemoryPacket, CompanionMessage, CompanionTurnHandle,
@@ -316,7 +320,7 @@ export async function runCompanionAgent(
         messages.splice(first === -1 ? messages.length : first, 0, { role: 'system', content });
         return messages;
       },
-      transformStreamText: v => cleanReply(stripPendingCiteTail(v)),
+      transformStreamText: v => cleanReply(stripPendingCiteTail(options.classroomChat ? quoteLessonReply(v, options.classroomQuotes) : v)),
       maxNudges: 1, nudgeAfterFollowUps: true,
       needsMoreWork: review.request,
       onModelAccepted(ctx, state) {
@@ -333,11 +337,13 @@ export async function runCompanionAgent(
         }
       },
       async finalize(state) {
-        if (state.lastTruncated) throw new TeachingError('provider_incomplete', '模型回复被长度限制截断，请缩小范围或继续提问。');
+        const repair = state.steeringMessageIndices?.length ? undefined : review.diagram;
+        if (state.lastTruncated && !repair) throw new TeachingError('provider_incomplete', '模型回复被长度限制截断，请缩小范围或继续提问。');
         const writes = options.learningTools?.writes() ?? workspace?.writes();
         activeCitations = new Set(sources());
         for (const w of writes ?? []) if (w.id !== options.turnId) collectAllowedCitationIds(w.id, activeCitations);
-        const msg = state.lastText ? cleanReply(state.lastText).trim() : '';
+        const answer = state.lastText ? cleanReply(state.lastText).trim() : '';
+        const msg = repair ? repair.accept(state.lastTruncated ? '' : answer) : answer;
         const savedTurnState = options.captureTurnState?.();
         const meta = {
           ...(state.reportedModel ? { reportedModel: state.reportedModel } : {}),
@@ -354,8 +360,9 @@ export async function runCompanionAgent(
         if (!msg || msg.length > 12_000) throw new TeachingError('provider_response', '模型没有返回可用的答复。');
         const stopped = mountGuard.capabilities([], Boolean(options.stopQuestions)).stopQuestions;
         const reply = !stopped && (options.useMkx || options.tools?.workspace?.presentationOnly)
-          ? limitCompanionDiagrams(msg) : msg;
+          ? limitCompanionDiagrams(msg) : stripMkxToFallback(msg, { preserveSymbols: true });
         const message = review.publish(streamReply ? checkCompanionReceipts(reply, receipts) : reply);
+        if (streamReply && review.tentative) await options.onTextDelta?.(message);
         return { message, ...meta, ...(state.trace.length ? { trace: state.trace } : {}) };
       },
     };
@@ -376,10 +383,10 @@ export async function runCompanionAgent(
       useRecoveryGuard: Boolean(options.learningTools || ask || workspace),
       sink: {
         ...forwardProgress(options.onProgress && (async progress => {
-          if (progress.phase !== 'replying' || !review.tentative) await options.onProgress?.(progress);
+          if (progress.phase !== 'replying' || (!review.diagram && !review.tentative)) await options.onProgress?.(progress);
         })),
         ...(streamReply && options.onTextDelta ? { onTextDelta: async (delta: string) => {
-          if (!review.tentative) await options.onTextDelta?.(delta);
+          if (!review.tentative && !review.diagram) await options.onTextDelta?.(delta);
         } } : {}),
         onThinking: delta => emit({ kind: 'thinking', delta }),
         onToolStart: info => emit({ kind: 'tool', step: { ...info, status: 'running' } }),
@@ -431,17 +438,32 @@ export async function runCompanionTurn(
   if (crisis) return { message: crisis.message, carePause: crisis.carePause };
   const { messages: turnMsgs, useMkx, stopQuestions, craft, signals } =
     planCompanionTurn(question, publicHistory, material, dependencies, prepare, preference);
-  // Never publish an unverified acknowledgement before the write receipt arrives.
-  let pending = '', released = 0;
+  // Progress replaces a draft and can preview valid partial geometry. A delta
+  // cannot be retracted. Publish a diagram there once the whole fence is valid.
+  const canDraw = !stopQuestions && (useMkx || dependencies.tools?.workspace?.presentationOnly);
+  let pending = '', released = 0, deliveredBlocks = 0;
+  const withhold = (text: string, preview: boolean) => {
+    if (pendingCompanionReceipt(text) || /`+\s*(?:m|mk)?$/i.test(text)) return true;
+    const opening = /`{3,}\s*mkx/i.exec(text);
+    if (!opening) return false;
+    if (!canDraw || (!preview && !text.includes('```', opening.index + opening[0].length))) return true;
+    const blocks = splitMkxSegments(text, { streaming: preview }).filter(p => p.kind === 'mkx');
+    const count = (preview ? 0 : deliveredBlocks) + blocks.length;
+    if (count > MKX_MAX_BLOCKS || blocks.some(b => b.closed
+      ? !validateMkxIllustration(b.source).ok
+      : !preview || !validateMkxSource(b.source, { streaming: true }).ok)) return true;
+    if (!preview) deliveredBlocks = count;
+    return false;
+  };
   const result = await runCompanionAgent(turnMsgs, {
     ...dependencies, useMkx, stopQuestions, craft, signals, discoverTools: true,
     learnerMessages: [...publicHistory.filter(m => m.role === 'user').map(m => m.content), question],
     async onProgress(progress) {
-      if (progress.phase !== 'replying' || !pendingCompanionReceipt(progress.message)) await dependencies.onProgress?.(progress);
+      if (progress.phase !== 'replying' || !withhold(progress.message, true)) await dependencies.onProgress?.(progress);
     },
     ...(dependencies.onTextDelta && { async onTextDelta(delta: string) {
       pending += delta;
-      if (pendingCompanionReceipt(pending)) return;
+      if (withhold(pending, false)) return;
       await dependencies.onTextDelta?.(pending);
       released += pending.length;
       pending = '';
@@ -494,6 +516,7 @@ export async function executeCompanionTurn<
   },
   ports: {
     loadClassroomAdjust: () => Promise<readonly ObservedClassroomItem<TWitness>[]>;
+    loadClassroomFocus?: (trial?: MkxTrial) => Promise<unknown>;
     getJitCounter: () => TCounter | undefined;
     prepareJit: (c: TCounter) => Promise<{ basis: readonly TWitness[]; context: FirstTurnJitContext } | undefined>;
     loadCurrentObject: () => Promise<{ view: unknown; basis: readonly TWitness[]; basisDigest: string } | undefined>;
@@ -580,6 +603,16 @@ export async function executeCompanionTurn<
   if (classroom?.mode === 'start' || classroom?.mode === 'adjust') answer = `${liveClassroomPrompt}\n${answer}`;
   let evidenceMessage: string | undefined;
   let readLesson: StudyAgentOptions['readLesson'];
+  let classroomQuotes: StudyAgentOptions['classroomQuotes'];
+  if (classroom?.mode === 'chat' && ports.loadClassroomFocus) {
+    const focus = await lessonFocus(ports.loadClassroomFocus);
+    if (focus.data) {
+      const selected = lessonQuotations(focus.data, slotKey);
+      evidenceMessage = classroomFocusMessage(selected.data);
+      classroomQuotes = selected.quotes;
+    }
+    readLesson = focus.read;
+  }
   if (classroom?.mode === 'adjust')
     ({ question: answer, evidenceMessage, read: readLesson } = await classroomModelPrompt(
       answer, async () => ledger.trackClassroomAdjust(await ports.loadClassroomAdjust())));
@@ -837,6 +870,9 @@ export async function executeCompanionTurn<
       ...(canFeynman && { recordFeynman: (state: FeynmanTurnMeta) => { feynman = state; } }),
       ...(classroom?.mode === 'chat' && { classroomChat: true }),
       structuredLesson: Boolean(classroom && classroom.mode !== 'chat'),
+      ...((classroom?.mode === 'start' || classroom?.mode === 'adjust') && {
+        validateLesson: message => { parseClassroomTurnReply(classroom.mode, message, ports.parseClassroomReply); },
+      }),
       provider: settings,
       runEffect,
       ...(params.signal ? { signal: params.signal } : {}),
@@ -866,6 +902,7 @@ export async function executeCompanionTurn<
       ...(history.historyNotice ? { historyNotice: history.historyNotice } : {}),
       ...(teachingCraft ? { teachingCraft } : {}),
       ...(evidenceMessage ? { classroomEvidence: evidenceMessage } : {}),
+      ...(classroomQuotes?.size && { classroomQuotes }),
       ...(readLesson && { readLesson }),
       ...(jit ? { jitContext: jit.context, noteDelivery }
         : currentObject ? { currentLearningObject: JSON.stringify(currentObject.view) } : {}),

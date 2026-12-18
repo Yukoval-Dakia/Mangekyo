@@ -11,6 +11,7 @@ import {
 } from './assessment.ts';
 import { simBindings } from './sim.ts';
 import { sanitizeStreamingSvgPath } from './svg-path.ts';
+import { raw } from './values.ts';
 
 export { MKX_SYM_KEY_RE };
 export const MKX_TOKENS = {
@@ -372,7 +373,10 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string, options
       }
       const failure = check(node);
       if (typeof failure === 'string') return { ok: false, error: failure };
-      if (failure) return mode === 'prompt' ? { ok: false, ...failure } : { ok: false, error: failure.error };
+      if (failure) {
+        const paintMismatch = !capture && (failure.repair.key === 'fill' || failure.repair.key === 'stroke');
+        return mode === 'prompt' || paintMismatch ? { ok: false, ...failure } : { ok: false, error: failure.error };
+      }
       for (const child of node.children) pending.push({ node: child, depth: next });
     } else if (node.kind === 'expr' && !isMathExpr(node.expr)) {
       return { ok: false, error: 'Invalid interpolation' };
@@ -387,4 +391,36 @@ export function validateMkxDocument(doc: MkxDocument, rawSource: string, options
 
 export function validateMkxSource(source: string, options?: MkxOptions): ValidationResult {
   return validateMkxDocument(parseMkx(source, options), source, options);
+}
+
+/** Extra preflight for newly authored illustrations. The wire format also
+ * carries fragments, captured answers and old pages. It remains readable
+ * independently of whether a new model answer may promise interactivity. */
+export function validateMkxIllustration(source: string, doc = parseMkx(source)):
+  ValidationResult & { control?: 'Slider' | 'Toggle' } {
+  const checked = validateMkxDocument(doc, source);
+  if (!checked.ok) return checked;
+  const writable = new Map<string, boolean>();
+  const controls: MkxElement[] = [];
+  function collect(children: readonly MkxNode[]) {
+    for (const node of children) {
+      if (node.kind !== 'element') continue;
+      if (node.tag === 'State' || node.tag === 'Derive' || node.tag === 'Clock') {
+        const name = raw(node.attrs.name ?? node.attrs.id);
+        writable.set(name, !writable.has(name) && node.tag === 'State');
+      } else if (node.tag === 'Slider' || node.tag === 'Toggle') controls.push(node);
+      collect(node.children);
+    }
+  }
+  collect(doc.children);
+  // Declaration order is immaterial. Match the block-local State check
+  // used by the renderer when applying changes to a plain control.
+  for (const { attrs, tag } of controls) {
+    const key = raw(attrs.bind);
+    if (validKey(key) && writable.get(key)) continue;
+    const target = validKey(key) ? ' ' + key : '';
+    const control = tag === 'Slider' ? 'Slider' : 'Toggle';
+    return { ok: false, control, error: `<${control} bind> requires one writable State${target}` };
+  }
+  return checked;
 }

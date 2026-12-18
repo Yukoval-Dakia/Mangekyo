@@ -4,10 +4,11 @@ import {
   type EvidenceWindow, type EvidenceLocator, type StructuredSkillSpec, type StructuredRunOptions, type StructuredReceipt,
 } from '@mangekyo/executor-agent-platform';
 import { isLocalZeroCostProvider, type BackgroundLlmTransport } from '@mangekyo/teaching/authoring-shared';
+import { validateMkxIllustration } from '@mangekyo/presentation-runtime/mkx';
 import { withActivityProgressPulse } from '@mangekyo/temporal';
 import type { Db } from '@mangekyo/kernel/host-api';
 import {
-  buildDegradedHandoutBlocks, firstLessonSettings, isFirstClassroom, trimDay1Blocks,
+  buildDegradedHandoutBlocks, checkedLessonHandout, firstLessonSettings, isFirstClassroom,
 } from '@mangekyo/module-activity/views/classroom';
 import { normalizeHandoutBlockDraft } from '@mangekyo/module-activity/views/classroom-handout';
 import { resolveAuthorizedProvider, type Settings } from '../core/endpoint-kit.ts';
@@ -41,18 +42,31 @@ export const validConceptId = (raw: unknown): string | undefined =>
 const clampInt = (raw: unknown, lo: number, hi: number, fallback: number): number =>
   typeof raw === 'number' && Number.isInteger(raw) ? Math.max(lo, Math.min(hi, raw)) : fallback;
 class DraftIssue extends Error {
-  constructor(readonly code: 'layout' | 'evidence', message: string) {
+  constructor(readonly code: 'block' | 'diagram' | 'question' | 'oral' | 'layout' | 'evidence', message: string) {
     super(message);
   }
 }
 
-function toDraftBlock(raw: unknown, fallbackId: string, conceptId?: string): Record<string, unknown> | null {
-  if (!isRecord(raw)) return null;
+// JSON numbers are unambiguous here only for a safe integer in a short
+// answer key. Never coerce units, choice indices, fractions or rubric text.
+function normalizeObjectiveKey(raw: Record<string, unknown>) {
+  if (raw.kind !== 'question' || !isRecord(raw.snapshot) || raw.snapshot.kind !== 'short-answer' ||
+    !isRecord(raw.gradingKey) || typeof raw.gradingKey.expected !== 'number') return raw;
+  if (!Number.isSafeInteger(raw.gradingKey.expected)) throw new Error('invalid_numeric_key');
+  return { ...raw, gradingKey: { ...raw.gradingKey, expected: String(raw.gradingKey.expected) } };
+}
+
+function toDraftBlock(raw: unknown, index: number, conceptId?: string): Record<string, unknown> {
+  const fallbackId = 'blk-' + (index + 1);
+  if (!isRecord(raw)) throw new DraftIssue('block', `blocks[${index}] 需要一个完整的讲义块。`);
+  if (raw.id !== undefined && (typeof raw.id !== 'string' || !/^[A-Za-z0-9_.-]{1,64}$/.test(raw.id)))
+    throw new DraftIssue('block', `blocks[${index}].id 请使用唯一的短标识，或省略 id。`);
   try {
-    const n = normalizeHandoutBlockDraft(raw, fallbackId);
+    const n = normalizeHandoutBlockDraft(normalizeObjectiveKey(raw), fallbackId);
+    const oral = n.teachBack ? { teachBack: n.teachBack } : {};
     if (n.kind === 'explanation') {
       const cid = validConceptId(n.conceptId) ?? conceptId;
-      return { id: n.id, kind: 'explanation', title: n.title, markdown: n.markdown, ...(cid ? { conceptId: cid } : {}) };
+      return { id: n.id, kind: 'explanation', title: n.title, markdown: n.markdown, ...oral, ...(cid ? { conceptId: cid } : {}) };
     }
     if (n.kind === 'question') {
       const cid = validConceptId(n.snapshot.conceptId) ?? conceptId;
@@ -60,11 +74,32 @@ function toDraftBlock(raw: unknown, fallbackId: string, conceptId?: string): Rec
       const snapshot = cid ? { ...snapRest, conceptId: cid } : snapRest;
       return { id: n.id, kind: 'question', title: n.title, snapshot, ...(n.gradingKey ? { gradingKey: n.gradingKey } : {}) };
     }
-    if (n.kind === 'mkx') return { id: n.id, kind: n.kind, title: n.title, source: n.source, fallback: n.fallback };
-    return null;
+    if (n.kind === 'mkx') {
+      const illustrated = validateMkxIllustration(n.source);
+      if (!illustrated.ok) throw new Error(illustrated.error);
+      return { id: n.id, kind: n.kind, title: n.title, source: n.source, fallback: n.fallback, ...oral };
+    }
+    throw new Error('unsupported');
   } catch {
-    return null;
+    const field = raw.kind === 'mkx' ? 'source 或 fallback 无法呈现，修复图解或改为完整文字讲解。'
+      : raw.kind === 'question' ? '请核对 snapshot、选项与 gradingKey。' : '请核对 kind、title 和 markdown。';
+    const code = raw.kind === 'mkx' ? 'diagram' : raw.kind === 'question' ? 'question' : 'block';
+    throw new DraftIssue(code, `blocks[${index}] ${field}`);
   }
+}
+
+function attachOralPrompt(parsed: Record<string, unknown>[], teachBack: unknown, after: unknown) {
+  const positioned = parsed.filter(b => b.teachBack !== undefined);
+  if (positioned.length) {
+    if (positioned.length === 1 && teachBack === undefined && after === undefined) return parsed;
+    throw new DraftIssue('oral', '请只保留一次口头复述，标明它对应的讲解或图解。');
+  }
+  if (typeof teachBack !== 'string' || !teachBack.trim() || teachBack.length > 360)
+    throw new DraftIssue('oral', '请单独给出一句口头复述邀请 teachBack。');
+  const anchor = parsed.find(block => (block.kind === 'explanation' || block.kind === 'mkx') &&
+    (after === undefined || after === block.id));
+  if (!anchor) throw new DraftIssue('oral', 'teachBackAfter 必须指向讲解或图解块。');
+  return parsed.map(block => block === anchor ? { ...block, teachBack: teachBack.trim() } : block);
 }
 
 export const classroomPrepSkill: StructuredSkillSpec<ClassroomPrepSkillInput, readonly Record<string, unknown>[]> = {
@@ -82,14 +117,16 @@ export const classroomPrepSkill: StructuredSkillSpec<ClassroomPrepSkillInput, re
     const maxBlocks = input.isDay1FirstLesson
       ? Math.max(2, Math.min(3, input.maxBlocks ?? 3))
       : Math.max(2, Math.min(8, input.maxBlocks ?? 8));
-    const parsed = extracted.blocks.slice(0, 8)
-      .map((item, idx) => toDraftBlock(item, `blk-${idx + 1}`, input.conceptId))
-      .filter((b): b is Record<string, unknown> => b !== null);
-    const blocks = input.isDay1FirstLesson ? trimDay1Blocks(parsed, maxBlocks) : parsed.slice(0, maxBlocks);
-    if (blocks.length < 2 || !blocks.some(b => b.kind === 'explanation') || !blocks.some(b => b.kind === 'question')) {
-      throw new DraftIssue('layout', '备课讲义至少需要一个讲解块与一个随堂检验题块。');
+    if (extracted.blocks.length > maxBlocks) throw new DraftIssue('layout', `请在 ${maxBlocks} 块内重新安排，保留独立检验。`);
+    const parsed = extracted.blocks.map((item, idx) => toDraftBlock(item, idx, input.conceptId));
+    const needsOral = input.isDay1FirstLesson || extracted.teachBack !== undefined || extracted.teachBackAfter !== undefined;
+    const blocks = needsOral || parsed.some(b => b.teachBack !== undefined)
+      ? attachOralPrompt(parsed, extracted.teachBack, extracted.teachBackAfter) : parsed;
+    try {
+      checkedLessonHandout(blocks, maxBlocks);
+    } catch (error) {
+      throw new DraftIssue('layout', error instanceof Error ? error.message : '请核对讲义结构。');
     }
-    if (new Set(blocks.map(b => b.id)).size !== blocks.length) throw new DraftIssue('layout', '讲义块标识重复。');
     return blocks;
   },
 };

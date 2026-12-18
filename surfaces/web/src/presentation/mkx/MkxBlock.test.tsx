@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
+import { parseMkx, sampleMkxMetrics } from '@mangekyo/presentation-runtime/mkx';
 import { connectSim } from '../../__tests__/sim-harness.ts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clickElement, mountComponent, pressKey, setInputValue, type MountedHarness } from '../../__tests__/dom-harness.ts';
@@ -31,6 +32,12 @@ async function diagram(source: string) {
   );
   return store;
 }
+
+it('MAN-569 samples match rendered derived values, precision and lattice', async () => {
+  const body = '<Stack><Slider bind="x" min={0} max={11} step={0.25}/><Metric value={F/3} precision={2}/></Stack>', parsed = parseMkx(state + derived + body), table = sampleMkxMetrics(parsed, { vary: 'x', at: [0, 8] });
+  await diagram(body);
+  expect([find('.mkx-Metric strong').textContent?.trim(), table?.baseline[0]?.value, table?.rows?.[1]?.metrics[0]?.value, sampleMkxMetrics(parsed, { vary: 'x', at: [12] })]).toEqual(['7.33', '7.33', '6.00', undefined]);
+});
 
 async function pointer(el: Element, type: string, x: number, y: number, pointerId = 1) {
   await act(async () => {
