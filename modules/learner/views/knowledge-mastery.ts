@@ -1,4 +1,4 @@
-import type { CriterionObservationV2, FactId, Revision, Tick } from '@mangekyo/kernel';
+import type { BusWitness, CriterionObservationV2, FactId, Revision, Tick } from '@mangekyo/kernel';
 import { eventAttributedKcIds, eventKcIsWeak, eventKcOutcome, eventKcPartialScore } from './evidence-refs.ts';
 import {
   classifyMasteryState, DAY_MS, MASTERY_CROSSING_PROBABILITY, summarizeCorrectionMastery, toConceptMasteryStatus,
@@ -37,6 +37,7 @@ export type ConceptForecastSignal = {
   readonly interval?: readonly [number, number];
   readonly conceptId: FactId; readonly effectiveTick: Tick; readonly observedThrough: Tick;
   readonly probability: number; readonly crossingAt?: string; readonly basisRefs: readonly ConceptMasteryBasisRef[];
+  readonly basisWitnesses?: readonly BusWitness[];
   readonly fitStatus?: ParameterFitStatus;
 };
 

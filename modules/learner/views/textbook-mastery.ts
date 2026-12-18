@@ -483,16 +483,28 @@ export async function readConceptMastery(
       : { ...event, concept_ids, criteria: [buildFallbackCriterion(event, concept_ids, 1 / originalCount)] };
   });
   const retained = new Set<string>();
+  const addCriteriaConcepts = (criteria?: readonly CriterionObservationV2[]) => {
+    for (const criterion of criteria ?? []) for (const link of criterion.kc_links) retained.add(link.kc_id);
+  };
   for (const event of batch?.slice.events ?? []) {
     for (const id of event.concept_ids) retained.add(id);
     for (const id of eventAttributedKcIds(event) ?? []) retained.add(id);
+    addCriteriaConcepts((event as { readonly criteria?: readonly CriterionObservationV2[] }).criteria);
+  }
+  for (const candidate of batchV2?.candidate_pool ?? []) {
+    for (const id of candidate.concept_ids) retained.add(id);
+    for (const link of candidate.criteria ?? []) retained.add(link.kc_id);
   }
   for (const [event, linked] of events) {
     for (const id of event.concept_ids) retained.add(id);
     for (const id of linked) retained.add(id);
+    addCriteriaConcepts((event as { readonly criteria?: readonly CriterionObservationV2[] }).criteria);
   }
   for (const { data } of rebuttals) retained.add(data.conceptId);
-  for (const { event } of batch?.auxiliaryEvidence ?? []) for (const id of event.concept_ids) retained.add(id);
+  for (const { event } of batch?.auxiliaryEvidence ?? []) {
+    for (const id of event.concept_ids) retained.add(id);
+    for (const id of eventAttributedKcIds(event) ?? []) retained.add(id);
+  }
   const conceptGraph = batchV2?.concept_graph ? trimConceptGraphNodes(batchV2.concept_graph, retained) : undefined;
   const wireSlice = buildCanonicalEvidenceSliceV2({
     as_of_at: scope.asOf, clock_watermark: scope.clockWatermark,
@@ -506,20 +518,39 @@ export async function readConceptMastery(
   const result = evaluation?.kind === 'value' ? evaluation.output : null;
   const derivationUnavailable = evaluation?.kind === 'failed';
   const beliefsByKc = indexBeliefsByKc(result);
-  const witnesses = uniqueWitnesses([...displayWitnesses, ...calculationWitnesses, ...stabilityWitnesses]);
+  const forecastWitnesses = derivationUnavailable
+    ? (fallback?.forecasts ?? []).flatMap(signal => signal.basisWitnesses ?? [])
+    : [];
+  const witnesses = uniqueWitnesses([
+    ...displayWitnesses, ...calculationWitnesses, ...stabilityWitnesses, ...forecastWitnesses,
+  ]);
   const current = new Set((witnesses.length ? await evaluator.reopen(witnesses) : []).map(witnessKey));
   const allowed = (ref: BusWitness) => current.has(witnessKey(ref));
+  const allowedRefKeys = new Set<string>();
+  for (const ref of witnesses) if (allowed(ref)) allowedRefKeys.add(`${ref.id}:${ref.rev}:${ref.type ?? ''}`);
+  const fallbackAuthorized = rebuttals.every(({ witness }) => allowed(witness)) &&
+    auxiliaryWitnesses.every(allowed);
 
   const projections = new Map<string, Projection>();
-  if (derivationUnavailable) {
+  if (derivationUnavailable && !fallbackAuthorized) {
+    // Rebuttal or auxiliary witnesses revoked: refuse fallback entirely instead of resurrecting evidence.
+  } else if (derivationUnavailable) {
     const fallbackAttempts: ConceptAttemptEvidence[] = [];
     const attemptsByConcept = new Map<string, Attempt[]>();
+    const incompleteConceptIds = new Set<string>();
     for (const [concept, byDimension] of buckets) {
-      if (!byDimension) continue;
-      const attempts: Attempt[] = [];
-      for (const bucket of byDimension.values()) for (const attempt of bucket.attempts.values()) {
-        if (!attemptWitnesses(attempt).every(allowed)) continue;
-        attempts.push(attempt);
+      if (!byDimension) {
+        incompleteConceptIds.add(concept);
+        continue;
+      }
+      const attempts = [...byDimension.values()].flatMap(bucket => [...bucket.attempts.values()]);
+      if (!attempts.length) continue;
+      if (!attempts.every(attempt => attemptWitnesses(attempt).every(allowed))) {
+        incompleteConceptIds.add(concept);
+        continue;
+      }
+      attemptsByConcept.set(concept, attempts);
+      for (const attempt of attempts) {
         const event = attempt.event as ScoredEvent & { readonly criteria?: readonly CriterionObservationV2[] };
         const criteria = Array.isArray(event.criteria) ? event.criteria : undefined;
         fallbackAttempts.push({
@@ -542,13 +573,22 @@ export async function readConceptMastery(
           ...(criteria ? { criteria } : {}),
         });
       }
-      if (attempts.length) attemptsByConcept.set(concept, attempts);
     }
-    const incompleteConceptIds = new Set<string>();
-    for (const [concept, byDimension] of buckets) if (byDimension === null) incompleteConceptIds.add(concept);
+    const allowedForecasts = (fallback?.forecasts ?? []).filter(signal => {
+      if (!DECIMAL_TICK_RE.test(signal.observedThrough)) return false;
+      if (!(signal.basisWitnesses ?? []).every(allowed)) return false;
+      const attempts = attemptsByConcept.get(signal.conceptId);
+      if (!attempts?.length) return false;
+      const coverage = attempts.reduce((max, attempt) => {
+        const tick = BigInt(attempt.anchor.recordedAt);
+        return tick > max ? tick : max;
+      }, 0n);
+      if (BigInt(signal.observedThrough) > coverage) return false;
+      return signal.basisRefs.every(ref => allowedRefKeys.has(`${ref.id}:${ref.rev}:${ref.type}`));
+    });
     const fallbackMastery = projectBatchConceptMastery({
       asOf: scope.asOf, conceptIds: [...conceptIds].map(id => id as FactId), attempts: fallbackAttempts, incompleteConceptIds,
-      ...(fallback?.forecasts ? { forecasts: fallback.forecasts } : {}),
+      ...(allowedForecasts.length ? { forecasts: allowedForecasts } : {}),
       ...(fallback?.activeMisconceptionConceptIds
         ? { activeMisconceptionConceptIds: fallback.activeMisconceptionConceptIds } : {}),
     });

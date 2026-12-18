@@ -18,16 +18,24 @@ export function masteryEvaluator(
     methodVersion: defaultRetentionMethod,
     reopen,
     async evaluate(slice, refs): Promise<TextbookMasteryEvaluation> {
-      if (!method) return { kind: 'failed', reason: 'retention method unavailable' };
+      const revokedOrFailed = async (reason: string): Promise<TextbookMasteryEvaluation> => {
+        try {
+          if (!await allCurrent(refs)) return { kind: 'revoked' };
+        } catch {
+          return { kind: 'revoked' };
+        }
+        return { kind: 'failed', reason };
+      };
+      if (!method) return revokedOrFailed('retention method unavailable');
       if (!await allCurrent(refs)) return { kind: 'revoked' };
       let result;
       try {
         result = await python.derive(method.deriver, slice);
       } catch {
-        return { kind: 'failed', reason: 'python deriver invocation failed' };
+        return revokedOrFailed('python deriver invocation failed');
       }
-      if (result.kind !== 'ok') return { kind: 'failed', reason: result.reason };
-      if (result.outcome.kind !== 'value') return { kind: 'failed', reason: result.outcome.reason };
+      if (result.kind !== 'ok') return revokedOrFailed(result.reason);
+      if (result.outcome.kind !== 'value') return revokedOrFailed(result.outcome.reason);
       // 两处投影都会逐概念重开见证，教材还要求整批计算依据在返回时仍可读。
       if (surface === 'textbook' && !await allCurrent(refs)) return { kind: 'revoked' };
       return { kind: 'value', output: result.outcome.value as CognitionOutput };

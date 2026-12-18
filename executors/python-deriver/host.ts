@@ -1,5 +1,4 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createInterface, type Interface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { getMethodVersion, isCanonicalEvidenceSlice, isCognitionResult } from './schema.ts';
 import { examTimeValueMethod, isExamPacingInput, isExamPacingResult, isExamTimeValueInput, isExamTimeValueResult } from './exam-pacing-schema.ts';
@@ -26,7 +25,25 @@ type Pending = {
   settled?: boolean;
 };
 
-type WorkerSlot = { readonly child: ChildProcess; readonly reader: Interface; active?: Pending | undefined; dead: boolean };
+type WorkerSlot = {
+  readonly child: ChildProcess;
+  active?: Pending | undefined;
+  dead: boolean;
+  lineParts: Buffer[];
+  lineBytes: number;
+};
+
+const KNOWN_WORKER_ERRORS = new Set([
+  'invalid request', 'invalid JSON', 'invalid intervention-lift@2 input', 'invalid exam pacing input',
+  'invalid exam time-value input', 'invalid CanonicalEvidenceSlice@v1', 'invalid cognition output',
+  'unsupported deriver',
+]);
+
+function sanitizeWorkerError(error: string): string {
+  if (KNOWN_WORKER_ERRORS.has(error)) return error;
+  const typeName = error.split(':')[0]?.trim() ?? '';
+  return /^[A-Za-z_][A-Za-z0-9_]{0,64}$/.test(typeName) ? typeName : 'worker error';
+}
 
 function acceptsOutcome(request: Pending, outcome: unknown): outcome is DeriveOutcome {
   const { methodVersion, frozenInput } = request;
@@ -58,6 +75,7 @@ export type PythonDeriverOptions = {
   readonly timeoutMs?: number;
   readonly restartDelayMs?: number;
   readonly maxInputBytes?: number;
+  readonly maxOutputBytes?: number;
   readonly maxWorkers?: number;
   readonly spawnProcess?: (command: string, args: readonly string[]) => ChildProcess;
 };
@@ -67,6 +85,7 @@ export type PythonDeriverOptions = {
  * a single timed-out or crashed request recycles ONLY its own slot, never failing peers.
  */
 const DEFAULT_MAX_INPUT_BYTES = 8 * 1024 * 1024;
+const DEFAULT_MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
 const WARNING_FIELD_LIMIT = 400;
 
 function logDeriverFailure(
@@ -82,6 +101,7 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
   const timeoutMs = options.timeoutMs ?? 30_000;
   const restartDelayMs = options.restartDelayMs ?? 250;
   const maxInputBytes = options.maxInputBytes ?? DEFAULT_MAX_INPUT_BYTES;
+  const maxOutputBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
   const maxWorkers = Math.max(1, Math.min(8, Math.floor(options.maxWorkers ?? 2)));
   const spawnProcess = options.spawnProcess ?? ((command: string, args: readonly string[]) =>
     spawn(command, [...args], { stdio: ['pipe', 'pipe', 'ignore'], env: {} }));
@@ -106,7 +126,10 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
     if (slot.dead) return;
     slot.dead = true;
     workers.delete(slot);
-    slot.reader.close();
+    slot.lineParts = [];
+    slot.lineBytes = 0;
+    slot.child.stdout?.removeAllListeners('data');
+    slot.child.stdout?.destroy();
     slot.child.kill('SIGKILL');
     const active = slot.active;
     slot.active = undefined;
@@ -143,10 +166,7 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
     if (!request || request.id !== response.id) return;
     slot.active = undefined;
     if ('error' in response && typeof response.error === 'string' && !('value' in response)) {
-      const detail = 'detail' in response && typeof response.detail === 'string' && response.detail
-        ? `${response.error}: ${response.detail}`
-        : response.error;
-      settle(request, { kind: 'failed', reason: 'python deriver error: ' + detail.slice(0, 400) });
+      settle(request, { kind: 'failed', reason: 'python deriver error: ' + sanitizeWorkerError(response.error) });
     } else if ('value' in response && !('error' in response) && acceptsOutcome(request, response.value)) {
       settle(request, { kind: 'ok', outcome: response.value });
     } else {
@@ -161,10 +181,39 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
       child.kill('SIGKILL');
       throw new Error('python deriver requires piped stdin and stdout');
     }
-    const reader = createInterface({ input: child.stdout, crlfDelay: Infinity });
-    const slot: WorkerSlot = { child, reader, dead: false };
+    const output = child.stdout;
+    const slot: WorkerSlot = { child, dead: false, lineParts: [], lineBytes: 0 };
     workers.add(slot);
-    reader.on('line', line => onLine(slot, line));
+    output.on('data', (chunk: Buffer | string) => {
+      if (slot.dead) return;
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      let start = 0;
+      while (start < buffer.length && !slot.dead) {
+        const newline = buffer.indexOf(0x0a, start);
+        const end = newline < 0 ? buffer.length : newline;
+        const segment = buffer.subarray(start, end);
+        if (slot.lineBytes + segment.length > maxOutputBytes) {
+          teardownSlot(slot, 'python deriver output exceeds the protocol limit');
+          return;
+        }
+        if (segment.length) {
+          slot.lineParts.push(segment);
+          slot.lineBytes += segment.length;
+        }
+        if (newline < 0) break;
+        let lineBuffer = slot.lineParts.length === 1
+          ? slot.lineParts[0]! : Buffer.concat(slot.lineParts, slot.lineBytes);
+        if (lineBuffer.length && lineBuffer[lineBuffer.length - 1] === 0x0d) {
+          lineBuffer = lineBuffer.subarray(0, lineBuffer.length - 1);
+        }
+        const line = lineBuffer.toString('utf8');
+        slot.lineParts = [];
+        slot.lineBytes = 0;
+        start = newline + 1;
+        onLine(slot, line);
+      }
+    });
+    output.on('error', () => teardownSlot(slot, 'python deriver worker output failed'));
     child.once('error', () => teardownSlot(slot, 'python deriver worker failed to start'));
     child.once('close', () => teardownSlot(slot, 'python deriver worker exited'));
     child.stdin.on('error', () => teardownSlot(slot, 'python deriver worker write failed'));
@@ -208,13 +257,14 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
 
   async function derive(deriver: string, input: unknown, deriveOptions?: PythonDeriveOptions): Promise<DeriveResult> {
     const startedAt = Date.now();
+    const methodVersion = getMethodVersion(deriver);
+    const warningDeriver = methodVersion ? deriver : 'unsupported';
     let payloadBytes = 0;
     const fail = (reason: string): DeriveResult => {
-      logDeriverFailure(deriver, payloadBytes, maxInputBytes, reason, Date.now() - startedAt);
+      logDeriverFailure(warningDeriver, payloadBytes, maxInputBytes, reason, Date.now() - startedAt);
       return { kind: 'failed', reason };
     };
     if (closed) return fail('python deriver host is closed');
-    const methodVersion = getMethodVersion(deriver);
     if (!methodVersion) return fail('unsupported deriver');
     if (deriveOptions?.priorBundle !== undefined && (
       (deriveOptions.priorBundle !== 'shipped' && deriveOptions.priorBundle !== 'builtin')
@@ -238,7 +288,9 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
       return fail('deriver input is not JSON serializable');
     }
     return new Promise<DeriveResult>(resolve => {
-      const request: Pending = { id, deriver, payload, payloadBytes, startedAt, resolve, methodVersion, frozenInput };
+      const request: Pending = {
+        id, deriver: warningDeriver, payload, payloadBytes, startedAt, resolve, methodVersion, frozenInput,
+      };
       request.timer = setTimeout(() => {
         const idx = waitQueue.indexOf(request);
         if (idx >= 0) waitQueue.splice(idx, 1);
@@ -263,7 +315,10 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
     workers.clear();
     await Promise.all(current.map(slot => new Promise<void>(resolve => {
       slot.dead = true;
-      slot.reader.close();
+      slot.lineParts = [];
+      slot.lineBytes = 0;
+      slot.child.stdout?.removeAllListeners('data');
+      slot.child.stdout?.destroy();
       if (slot.active) {
         const active = slot.active;
         slot.active = undefined;

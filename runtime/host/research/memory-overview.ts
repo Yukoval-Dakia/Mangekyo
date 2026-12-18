@@ -189,11 +189,40 @@ async function readGlassBoxInputs(tx: ReadTransaction, asOf: string, { graph, re
 
 type GlassBoxInputs = Awaited<ReturnType<typeof readGlassBoxInputs>>;
 
-type OverviewForecast = Pick<ConceptBeliefProfile,
+export type OverviewForecast = Pick<ConceptBeliefProfile,
   'beliefState' | 'priorBelief' | 'retrievability' | 'stabilityDays' | 'crossingAt' |
   'masteryInterval' | 'fitStatus' | 'crammingRisk' | 'interferenceKind'> & {
   readonly fallbackStatus?: 'steady' | 'fading' | 'fragile';
 };
+
+type CognitionForecastNode = import('@mangekyo/module-learner/views/graph-mastery').GraphConceptMasteryNode;
+
+export function mergeCognitionOverviewForecast(
+  existing: OverviewForecast | undefined,
+  node: CognitionForecastNode,
+  derivationUnavailable: boolean,
+): OverviewForecast {
+  const fallbackStatus = node.status === 'solid' ? 'steady' as const
+    : node.status === 'fading' ? 'fading' as const : 'fragile' as const;
+  if (derivationUnavailable && existing?.beliefState === 'observed') {
+    return {
+      ...existing,
+      fallbackStatus,
+      ...(existing.crammingRisk === undefined && node.crammingRisk === true ? { crammingRisk: true } : {}),
+      ...(existing.interferenceKind === undefined && node.beliefState === 'observed' && node.interferenceKind
+        ? { interferenceKind: node.interferenceKind } : {}),
+    };
+  }
+  return {
+    beliefState: 'observed', priorBelief: null, retrievability: node.retrievability,
+    ...(node.crammingRisk === true ? { crammingRisk: true } : {}),
+    ...(node.beliefState === 'observed' && node.interferenceKind ? { interferenceKind: node.interferenceKind } : {}),
+    fallbackStatus,
+    stabilityDays: node.stabilityDays ?? null, crossingAt: node.masteryCrossingAt ?? null,
+    ...(node.masteryInterval ? { masteryInterval: node.masteryInterval } : {}),
+    ...(node.fitStatus ? { fitStatus: node.fitStatus } : {}),
+  };
+}
 
 async function readOverviewForecasts(
   tx: ReadTransaction, { concepts, derivations }: GlassBoxInputs, { readTeaching, cognition }: OverviewOptions,
@@ -228,19 +257,11 @@ async function readOverviewForecasts(
     }
   }
 
+  const derivationUnavailable = cognition?.derivationUnavailable === true;
   for (const node of cognition?.concepts ?? []) {
     if (node.status === 'unknown') continue;
-    forecasts.set(factId(node.conceptId), {
-      beliefState: 'observed', priorBelief: null, retrievability: node.retrievability,
-      ...(node.crammingRisk === true ? { crammingRisk: true } : {}),
-      ...(node.beliefState === 'observed' && node.interferenceKind ? { interferenceKind: node.interferenceKind } : {}),
-      ...(node.status === 'solid' ? { fallbackStatus: 'steady' as const }
-        : node.status === 'fading' ? { fallbackStatus: 'fading' as const }
-        : { fallbackStatus: 'fragile' as const }),
-      stabilityDays: node.stabilityDays ?? null, crossingAt: node.masteryCrossingAt ?? null,
-      ...(node.masteryInterval ? { masteryInterval: node.masteryInterval } : {}),
-      ...(node.fitStatus ? { fitStatus: node.fitStatus } : {}),
-    });
+    const id = factId(node.conceptId);
+    forecasts.set(id, mergeCognitionOverviewForecast(forecasts.get(id), node, derivationUnavailable));
   }
   return forecasts;
 }

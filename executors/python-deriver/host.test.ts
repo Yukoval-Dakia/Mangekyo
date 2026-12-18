@@ -122,3 +122,50 @@ it('accepts >256KB payloads by default and warns with redacted metadata on failu
   expect(warnings[0]).not.toContain('fixture-attempt');
   expect(warnings[0]).not.toContain('kc-0');
 });
+
+it('redacts worker error details and enforces the maxOutputBytes line limit', async ({ onTestFinished }) => {
+  const warnings: string[] = [];
+  const warn = vi.spyOn(console, 'warn').mockImplementation(line => { warnings.push(String(line)); });
+  const script = [
+    'import sys, json',
+    'for line in sys.stdin:',
+    '    req = json.loads(line)',
+    '    out = {"id": req.get("id"), "error": "ValueError", "detail": "secret-kc-fact_ref"}',
+    '    sys.stdout.write(json.dumps(out) + "\\n")',
+    '    sys.stdout.flush()',
+  ].join('\n');
+  const noisy = createPythonDeriverHost({
+    restartDelayMs: 0,
+    spawnProcess: (py, args) => spawn(py, ['-c', script], { stdio: ['pipe', 'pipe', 'ignore'], env: {} }),
+  });
+  onTestFinished(noisy.close);
+  const output = createPythonDeriverHost({ maxOutputBytes: 64 });
+  onTestFinished(output.close);
+  try {
+    expect(await noisy.derive(cognition, sample)).toEqual({
+      kind: 'failed', reason: 'python deriver error: ValueError',
+    });
+    expect(await noisy.derive('secret/unknown-deriver', sample)).toEqual({
+      kind: 'failed', reason: 'unsupported deriver',
+    });
+    expect(await output.derive(cognition, sample)).toEqual({
+      kind: 'failed', reason: 'python deriver output exceeds the protocol limit',
+    });
+    const logs = warnings.map(line => JSON.parse(line) as Record<string, unknown>);
+    expect(logs).toHaveLength(3);
+    expect(logs[0]).toMatchObject({ deriver: cognition, reason: 'python deriver error: ValueError' });
+    expect(logs[1]).toMatchObject({ deriver: 'unsupported', reason: 'unsupported deriver' });
+    expect(logs[2]).toMatchObject({
+      deriver: cognition, maxInputBytes: 8 * 1024 * 1024,
+      reason: 'python deriver output exceeds the protocol limit',
+    });
+    for (const line of warnings) {
+      expect(Object.keys(JSON.parse(line) as Record<string, unknown>).sort())
+        .toEqual(['deriver', 'elapsedMs', 'maxInputBytes', 'payloadBytes', 'reason']);
+      expect(line).not.toContain('secret-kc-fact_ref');
+      expect(line).not.toContain('secret/unknown-deriver');
+    }
+  } finally {
+    warn.mockRestore();
+  }
+});

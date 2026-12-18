@@ -131,9 +131,11 @@ export async function readMasterySnapshot(
     });
     return { ...row, criteria };
   });
-  const retention = await readAuthorizedRetention(tx, { callerPurpose: retentionUse, maySend: () => true }, async fact =>
-    Boolean(await readable(() => verifyExternalSourceFact(tx, fact, retentionUse, check, true))),
-  );
+  const retentionMaySend = (fact: FactSnapshot) => !held.has(fact.ref.id) && (permits?.(fact) ?? true);
+  const retention = await readAuthorizedRetention(tx, {
+    callerPurpose: retentionUse, maySend: retentionMaySend,
+  }, async fact => Boolean(retentionMaySend(fact) &&
+    await readable(() => verifyExternalSourceFact(tx, fact, retentionUse, check, true))));
   const shadowEvidence = await readShadowEvidence(tx, asOf, { check, forCognition: Boolean(python) });
   const auxiliaryEvidence = shadowEvidence.flatMap(({ evidence, fact, mount, concept }) =>
     concept && conceptSet.has(concept.ref.id) && ![fact, mount.source, mount.turn].some(item => held.has(item.ref.id)) ? [{
@@ -168,7 +170,9 @@ export async function readMasterySnapshot(
   ]);
   for (const { event } of auxiliaryEvidence) for (const id of event.concept_ids) evidenceConceptIds.add(id);
   const conceptGraph = python && graphMasteryConceptGraph(conceptIds, graph.edges, evidenceConceptIds);
-  const allForecasts = conceptForecastSignals(retention.forecasts, graph.questionConceptLinks, conceptIds);
+  const allForecasts = conceptForecastSignals(retention.forecasts, graph.questionConceptLinks, conceptIds)
+    .filter(signal => !held.has(signal.conceptId) && !suppressedConcepts?.has(signal.conceptId) &&
+      signal.basisRefs.every(ref => !held.has(ref.id) && !suppressedConcepts?.has(ref.id)));
   const cognition = python
     ? await projectGraphMastery({
         tx, links: graph.questionConceptLinks, read, isUnavailable: isFactUnavailable,

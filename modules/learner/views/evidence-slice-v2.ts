@@ -213,7 +213,7 @@ export function trimConceptGraphNodes(
   const known = new Set(graph.nodes.map(node => node.kc_id));
   const keep = new Set<string>();
   for (const id of evidenceConceptIds) if (known.has(id)) keep.add(id);
-  const edges = graph.edges.filter(edge => known.has(edge.from_kc_id) && known.has(edge.to_kc_id));
+  const edges = graph.edges;
   for (const edge of edges) {
     keep.add(edge.from_kc_id);
     keep.add(edge.to_kc_id);

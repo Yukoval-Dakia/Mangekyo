@@ -5,6 +5,7 @@ import type {
   CanonicalEvidenceSliceV1,
   CanonicalEvidenceSliceV2,
   EvidenceEventV1,
+  EvidenceEventV2,
   FactId,
   LearnerId,
   Revision,
@@ -17,7 +18,7 @@ import { createPythonDeriverHost } from '../../executors/python-deriver/host.ts'
 import { id, learner, seed, use } from './test/facts.ts';
 import { graphMasteryConceptGraph, projectGraphConceptMastery } from './views/graph-mastery.ts';
 import { trimConceptGraphNodes } from './views/evidence-slice-v2.ts';
-import { mkEv, mkSlice } from './test/evidence.ts';
+import { mkCrit, mkEv, mkSlice } from './test/evidence.ts';
 import {
   projectTextbookMastery, type TextbookMasteryEvidenceAnchor, type TextbookMasteryScope,
 } from './views/textbook-mastery.ts';
@@ -399,4 +400,148 @@ it('textbook mastery falls back on deriver failure while revoked evidence stays 
   expect(allowed.blocks[0]?.concepts[0]?.state).not.toBe('unknown');
   const denied = await projectTextbookMastery(request, evidence, evaluator);
   expect(denied.blocks[0]?.concepts[0]).toMatchObject({ conceptId, state: 'unknown' });
+});
+
+it('trim keeps implicit edge endpoints and candidate, criteria and auxiliary concepts', async () => {
+  const implicit = {
+    nodes: [{ kc_id: 'a', kli_profile: 'procedural_fluency' as const }],
+    edges: [{ from_kc_id: 'ghost-a', to_kc_id: 'ghost-b', kind: 'prereq_of' as const,
+      weight: 0.5, verified: true, ref: { id: 'e9', rev: 1 } }],
+  };
+  expect(trimConceptGraphNodes(implicit, [])).toEqual({ nodes: [], edges: implicit.edges });
+  const nodes = ['e0', 'e1', 'cand', 'crit', 'aux-kc', 'aux-crit'].map(kc_id => ({
+    kc_id, kli_profile: 'procedural_fluency' as const,
+  }));
+  const main = { ...event('crit', 41, 'correct'), criteria: [mkCrit('c1', ['crit'])] };
+  const aux = {
+    ...event('aux-kc', 42, 'correct', 'hinted'), fact_ref: { id: id(42), rev: 1 },
+    attribution_status: 'single_kc_fallback', criteria: [mkCrit('ac1', ['aux-crit'])],
+  } as unknown as EvidenceEventV2;
+  const batch = {
+    completeConceptIds: nodes.map(node => node.kc_id),
+    anchors: [anchor(main as EvidenceEventV1)],
+    slice: mkSlice({
+      concept_graph: { nodes, edges: [] },
+      events: [main as never],
+      candidate_pool: [{ ref: 'cand', concept_ids: ['cand'], item_novelty: 'same', est_min: 1 } as never],
+    }) as unknown as CanonicalEvidenceSliceV2,
+    auxiliaryEvidence: [{
+      event: aux, witnesses: [use(91, 'activity.interactiveCheck'), use(92, 'activity.studyTurn')],
+    }],
+  };
+  let captured: CanonicalEvidenceSliceV2 | undefined;
+  await projectGraphConceptMastery(
+    { ...scope, concepts: nodes.map(node => ({ conceptId: node.kc_id })) },
+    batch,
+    { methodVersion: defaultRetentionMethod, reopen: async refs => refs,
+      evaluate: async slice => { captured = slice; return { kind: 'failed', reason: 'timeout' }; } },
+  );
+  expect(captured?.concept_graph?.nodes.map(node => node.kc_id)).toEqual(['aux-crit', 'aux-kc', 'cand', 'crit']);
+});
+
+it('fallback drops every attempt of a partially revoked concept and reports unavailable', async () => {
+  const concept = 'c-partial';
+  const first = event(concept, 51, 'correct');
+  const second = event(concept, 52, 'correct');
+  const batch = {
+    completeConceptIds: [concept], anchors: [anchor(first), anchor(second)],
+    slice: sliceOf(scope, [first, second]),
+  };
+  const view = await projectGraphConceptMastery(
+    { ...scope, concepts: [{ conceptId: concept }] },
+    batch,
+    {
+      methodVersion: defaultRetentionMethod,
+      evaluate: async () => ({ kind: 'failed', reason: 'timeout' }),
+      reopen: async refs => refs.filter(ref => ref.id !== second.ref),
+    },
+  );
+  expect(view.concepts[0]).toMatchObject({
+    conceptId: concept, status: 'unknown', retrievability: null, independentAttempts: 0,
+    recentEvidenceRefs: [], reason: 'unavailable',
+  });
+});
+
+it('fallback refuses when auxiliary witnesses are revoked', async () => {
+  const concept = 'c-aux';
+  const main = event(concept, 53, 'correct');
+  const aux = {
+    ...event(concept, 54, 'correct', 'hinted'), fact_ref: { id: id(54), rev: 1 },
+    attribution_status: 'single_kc_fallback',
+  } as unknown as EvidenceEventV2;
+  const witnesses = [use(91, 'activity.interactiveCheck'), use(92, 'activity.studyTurn')];
+  const batch = {
+    completeConceptIds: [concept], anchors: [anchor(main)], slice: sliceOf(scope, [main]),
+    auxiliaryEvidence: [{ event: aux, witnesses }],
+  };
+  const view = await projectGraphConceptMastery(
+    { ...scope, concepts: [{ conceptId: concept }] },
+    batch,
+    {
+      methodVersion: defaultRetentionMethod,
+      evaluate: async () => ({ kind: 'failed', reason: 'timeout' }),
+      reopen: async refs => refs.filter(ref => ref.id !== witnesses[1]!.id),
+    },
+  );
+  expect(view.concepts[0]).toMatchObject({
+    conceptId: concept, status: 'unknown', independentAttempts: 0, recentEvidenceRefs: [],
+  });
+});
+
+it('fallback rejects forecasts outside authorized attempt coverage or with denied basis refs', async () => {
+  const [a, b, c] = ['c-a', 'c-b', 'c-c'];
+  const ea = event(a, 61, 'correct');
+  const eb = event(b, 62, 'correct');
+  const ec = event(c, 63, 'correct');
+  const batch = {
+    completeConceptIds: [a, b, c], anchors: [anchor(ea), anchor(eb), anchor(ec)],
+    slice: sliceOf(scope, [ea, eb, ec]),
+  };
+  const view = await projectGraphConceptMastery(
+    {
+      ...scope,
+      concepts: [{ conceptId: a }, { conceptId: b }, { conceptId: c }],
+      fallback: { forecasts: [
+        { conceptId: a as FactId, effectiveTick: watermark, observedThrough: '20' as Tick,
+          probability: 0.55, basisRefs: [] },
+        { conceptId: b as FactId, effectiveTick: watermark, observedThrough: watermark,
+          probability: 0.55, basisRefs: [{ id: id(999), rev: 1 as Revision, type: 'activity.workbookAttempt' }] },
+        { conceptId: c as FactId, effectiveTick: watermark, observedThrough: watermark,
+          probability: 0.55, basisRefs: [{ id: id(63), rev: 1 as Revision, type: 'activity.workbookAttempt' }] },
+      ] },
+    },
+    batch,
+    {
+      methodVersion: defaultRetentionMethod,
+      evaluate: async () => ({ kind: 'failed', reason: 'timeout' }),
+      reopen: async refs => refs,
+    },
+  );
+  expect(view.concepts.find(node => node.conceptId === a)?.retrievability).toBeNull();
+  expect(view.concepts.find(node => node.conceptId === b)?.retrievability).toBeNull();
+  expect(view.concepts.find(node => node.conceptId === c)?.retrievability).toBe(0.55);
+});
+
+it('textbook fallback drops all attempts when one witness is revoked', async () => {
+  const conceptId = id(83);
+  const first = event(conceptId, 71, 'correct');
+  const second = event(conceptId, 72, 'correct');
+  const request = {
+    ...scope,
+    blocks: [{
+      blockId: 'b',
+      page: use(80, 'content.textbookPage'),
+      concepts: [{ conceptId, edge: use(81, 'content.knowledgeEdge'), basis: [use(83, 'content.asset')] }],
+    }],
+  };
+  const evidence = {
+    completeConceptIds: [conceptId], anchors: [anchor(first), anchor(second)],
+    slice: sliceOf(scope, [first, second]),
+  };
+  const view = await projectTextbookMastery(request, evidence, {
+    methodVersion: defaultRetentionMethod,
+    evaluate: async () => ({ kind: 'failed', reason: 'timeout' }),
+    reopen: async refs => refs.filter(ref => ref.id !== second.ref),
+  });
+  expect(view.blocks[0]?.concepts[0]).toMatchObject({ conceptId, state: 'unknown' });
 });

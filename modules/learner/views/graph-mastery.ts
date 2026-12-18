@@ -123,7 +123,8 @@ export async function projectGraphConceptMastery(
       if (!witnesses?.every(read.allowed)) return emptyNode(conceptId);
       const projection = read.concept(conceptId);
       const detail = read.detail(conceptId);
-      if (!detail) return emptyNode(conceptId);
+      if (!detail) return projection.state === 'unknown'
+        ? { ...emptyNode(conceptId), reason: projection.reason } : emptyNode(conceptId);
       const crossingAt = masteryCrossing(detail.crossingAt, detail.controlState?.r_mrr) ?? detail.masteryCrossingAt;
       const attempts = [...detail.attempts].sort((a, b) =>
         evidenceTime(b.event.occurred_at) - evidenceTime(a.event.occurred_at) || a.event.ref.localeCompare(b.event.ref));
