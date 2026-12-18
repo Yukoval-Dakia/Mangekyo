@@ -9,7 +9,18 @@ export type MaintenanceBasis = readonly FactSnapshot[];
 
 export const maintenanceBasisFacts = (
   snapshots: ReadonlyMap<string, FactSnapshot>, ids: Iterable<string>,
-): MaintenanceBasis => [...new Set(ids)].map(id => snapshots.get(id)).filter((fact): fact is FactSnapshot => fact !== undefined);
+): MaintenanceBasis => {
+  const unique = [...new Set(ids)];
+  const facts = unique.map(id => snapshots.get(id)).filter((fact): fact is FactSnapshot => fact !== undefined);
+  if (facts.length !== unique.length) throw new RequestError(409, '学习依据已变更。', 'basis_stale');
+  return facts;
+};
+
+export const mergeBasisFacts = (...groups: readonly MaintenanceBasis[]): MaintenanceBasis => {
+  const facts = new Map<string, FactSnapshot>();
+  for (const group of groups) for (const fact of group) facts.set(`${fact.ref.id}:${fact.ref.rev}:${fact.accessEpoch}`, fact);
+  return [...facts.values()];
+};
 
 export const publishErrorCode = (error: unknown) =>
   error instanceof RequestError && error.responseCode ? error.responseCode : error instanceof Error ? error.name : 'unknown';
