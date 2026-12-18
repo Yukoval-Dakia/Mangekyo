@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { listMemoryHolds } from './memory-holds.ts';
 import { gradeAttachmentIds } from '../core/workbook-assessment-read.ts';
 import { recallStudy } from '@mangekyo/executor-memory-engine/facade';
@@ -20,6 +21,7 @@ import { workbookWitnessesBy } from '@mangekyo/module-activity/views/evidence-re
 import { readTeachingAttemptAssessments } from '@mangekyo/module-activity/views/learning-attempt-read';
 import { readLearningOverview } from '@mangekyo/module-activity/views/learning-overview';
 import { isSourceFactId, parseLearningReference, sourceRefV1, type SourceRefV1 } from '@mangekyo/module-activity/views/source-values';
+import { workbookGrantHistory } from '@mangekyo/module-activity/views/workbook-bank';
 import {
   workbookAssessmentPurpose,
   workbookAttempt,
@@ -48,7 +50,7 @@ import {
 } from '@mangekyo/module-content/views/workspace-slice';
 import { readWorkbookAppealGrades } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { createExternalSourceReader } from '../core/external-source-host.ts';
-import { purpose, syntheticStudyRecords } from '../core/identity.ts';
+import { purpose, storageRead, syntheticStudyRecords } from '../core/identity.ts';
 import {
   openKnowledgeEdge,
   openKnowledgeEdgeEvidence,
@@ -123,10 +125,25 @@ export async function workspaceAssessmentBasis(
   use: string = purpose,
 ): Promise<WorkspaceAssessmentBasis | undefined> {
   if (!isWorkspaceAssessmentSlot(slot.slotType) || slot.mode !== 'following') return;
-  const [current] = await readSlotDerivations(tx, {
+  const [live] = await readSlotDerivations(tx, {
     slotTypes: [slot.slotType], slotKey: slot.slotKey, id: slot.derivationId,
     lifecycles: ['effective'], currentOnly: true, onlyLive: true, limit: 1,
   });
+  let current = live;
+  let stale = false;
+  if (!current && slot.slotType === workbookFormalAssessmentType) {
+    const [archived] = await readSlotDerivations(tx, {
+      slotTypes: [slot.slotType], slotKey: slot.slotKey, id: slot.derivationId,
+      lifecycles: ['stale'], isShadow: false, limit: 1,
+    });
+    if (!archived || archived.slotCurrentId !== null || archived.slotLastId !== archived.id ||
+        archived.invalidatedTick === null || archived.selectionEndedTick !== null || archived.effectiveTick === null ||
+        BigInt(archived.effectiveTick) < BigInt(archived.gatherTick) ||
+        (archived.error as { reason?: unknown } | null)?.reason !== 'fact-access-changed' ||
+        !isDeepStrictEqual(archived.scopeKeys, archived.slotScopeKeys)) return undefined;
+    current = archived;
+    stale = true;
+  }
   if (!current || current.selectionEndedTick !== null || current.effectiveTick === null) return undefined;
   if (BigInt(current.effectiveTick) < BigInt(current.gatherTick)) return undefined;
   const scope = optionalRecord(current.scopeKeys);
@@ -137,6 +154,19 @@ export async function workspaceAssessmentBasis(
   const paperId = String(paper);
   const manifest = trySync(() => parseManifest(current.manifest));
   if (manifest?.learner !== tx.learner) return;
+  if (stale) {
+    const slotScope = optionalRecord(current.slotScopeKeys);
+    const releaseRef = recordAt(slotScope, 'releaseRef'), submissionRef = recordAt(slotScope, 'submissionRef');
+    const releaseEpoch = scope?.releaseEpoch, submissionEpoch = scope?.submissionEpoch;
+    if (manifest.purpose !== workbookAssessmentPurpose ||
+        releaseRef?.id !== paperId || submissionRef?.id !== attemptId ||
+        typeof releaseRef.rev !== 'number' || typeof submissionRef.rev !== 'number' ||
+        typeof releaseEpoch !== 'string' || typeof submissionEpoch !== 'string' ||
+        !manifest.inputs.some(input => input.kind === 'fact' && input.id === paperId && input.mode === 'pinned' &&
+          input.rev === releaseRef.rev && input.accessEpoch === releaseEpoch) ||
+        !manifest.inputs.some(input => input.kind === 'fact' && input.id === attemptId && input.mode === 'following' &&
+          input.rev === submissionRef.rev && input.accessEpoch === submissionEpoch)) return;
+  }
   const facts = extractAssessmentManifestFacts(manifest.inputs, attemptId, syntheticStudyRecords);
   if (!facts || !facts.some(f => f.id === attemptId) || !facts.some(f => f.id === paperId)) return;
   return readAvailable(async () => {
@@ -144,11 +174,31 @@ export async function workspaceAssessmentBasis(
     if (slot.slotType === workbookRubricAssessmentType && typeof question !== 'string') return;
     const local = await gradeAttachmentIds(tx, attemptId, paperId, typeof question === 'string' ? question : undefined);
     if (!local) return;
+    const storage = storageRead(tx);
     const authorized: WorkspaceAssessmentBasis['facts'] = [];
     for (const ref of facts) {
       if (local.delete(ref.id)) {
         if (ref.mode !== 'following') return;
-        await guardAccess(tx, ref, { purpose: workbookAssessmentPurpose, maySend: () => true });
+        if (stale) {
+          const photo = await guardAccess(tx, { id: ref.id, mode: 'following' }, {
+            purpose: workbookAssessmentPurpose, maySend: () => true,
+          });
+          if (!await workbookGrantHistory(tx, storage, photo, 1, '0')) return;
+        } else {
+          await guardAccess(tx, ref, { purpose: workbookAssessmentPurpose, maySend: () => true });
+        }
+        continue;
+      }
+      if (stale) {
+        if (ref.id !== attemptId && ref.id !== paperId) return;
+        const fact = await guardAccess(tx, { id: ref.id, mode: 'following' }, { purpose: use, maySend });
+        if (!fact.purpose.includes(workbookAssessmentPurpose)) return;
+        if (!await workbookGrantHistory(tx, storage, fact, 1, '0')) return;
+        if (!await revisionsOnlyChangeGrants(tx, ref.id, revision(ref.rev), fact.ref.rev)) return;
+        if (BigInt(ref.accessEpoch) > BigInt(fact.accessEpoch)) return;
+        if (ref.id === attemptId && fact.type !== workbookAttemptType) return;
+        if (ref.id === paperId && fact.type !== workbookPaperType) return;
+        authorized.push({ ...ref, mode: 'following', rev: fact.ref.rev, accessEpoch: fact.accessEpoch });
         continue;
       }
       // A frozen release can predate its teaching grant. Keep the manifest epoch and verify the entire revision interval.

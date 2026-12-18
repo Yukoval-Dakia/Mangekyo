@@ -1,4 +1,5 @@
 import { aroundAll, describe, expect, it } from 'vitest';
+import { commandId } from '@mangekyo/kernel/host-api';
 import { acknowledgeStartedWork, finishWork, readWork, relayPending, type WorkRef } from '../../../../kernel/src/work/index.ts';
 import { factId, type Revision } from '../../../../kernel/src/declarations/ids.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
@@ -6,8 +7,10 @@ import type { WorkbookAttachmentEvidence } from '@mangekyo/module-activity/views
 import { workbookTextEvaluator } from '@mangekyo/module-activity/views/workbook-assessment-values';
 import { workbookDraft } from '@mangekyo/module-activity/views/workbook-values';
 import { mutateFactAccess, seedStudioFact } from './fixtures/studio-pg.ts';
+import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { misconceptionWitnesses, readMisconceptions } from '../../knowledge/misconceptions.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
+import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { openIntake } from '../../core/intake.ts';
 import { openResearch } from '../../research/research.ts';
 import { saveLearnerSettings } from '../../core/settings.ts';
@@ -24,6 +27,7 @@ const webpBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x10, 0, 0, 0, 0x57, 0
 describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Studio HTTP)', () => {
   let db: Parameters<typeof openWorkbook>[0], origin: string, config: ReturnType<typeof openStudioTestConfig>;
   let research: ReturnType<typeof openResearch>, assessment: ReturnType<typeof openWorkbookAssessment>;
+  let workbook: ReturnType<typeof openWorkbook>, activityModule: Parameters<typeof openWorkbook>[1];
   let api: ReturnType<typeof studioJsonApi<Record<string, unknown>>>;
   let earned = 5;
   const seenResearch: { attachments?: WorkbookAttachmentEvidence[] }[] = [], seenGrading: (readonly WorkbookAttachmentEvidence[] | undefined)[] = [];
@@ -52,6 +56,7 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
     });
     await saveLearnerSettings(db, { baseUrl: `${llm.origin}/v1`, apiKey: 'test-key', model: 'test-vision', protocol: 'openai' });
     const [activity, capture, content, companion] = await loadStudioTestModules('activity', 'capture', 'content', 'companion');
+    activityModule = activity;
     research = openResearch(db, activity, companion);
     assessment = openWorkbookAssessment(db, {
       readVerifiedEvidence: target => target.releaseRef.id === releaseRef.id && target.itemId === 'q2' ? {
@@ -64,7 +69,8 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
         return { state: 'scored', earned, feedback: '手写推导已评。', quote: '关键步骤正确', reportedModel: 'vision-v1' };
       } } : null,
     });
-    const studio = await startStudioHttp(db, { workbook: openWorkbook(db, activity, { capture, assessment, onResearchFactsChanged: research.workbookChanged }), intake: openIntake(db, capture, content), research });
+    workbook = openWorkbook(db, activity, { capture, assessment, onResearchFactsChanged: research.workbookChanged });
+    const studio = await startStudioHttp(db, { workbook, intake: openIntake(db, capture, content), research });
     origin = studio.origin; api = studioJsonApi<Record<string, unknown>>(origin);
     try { await run(); } finally { await studio.close(); await llm.close(); config.close(); }
   }));
@@ -122,15 +128,20 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
     expect(legacy.status).toBe(200);
     expect((legacy.body.attempts as Record<string, unknown>[])[0]).not.toHaveProperty('questionAttachments');
     expect((await api('POST', `/api/papers/${paperId}/attempts`, { requestId: 'attempt-bad-item', answers: { q1: '42' }, questionAttachments: { q2: [{ originalId: png.originalId, rev: 1 }] } })).status).toBe(409);
+    // An inherited photo can be readable for teaching; keep its upload revision basis consistent.
+    await factWriter(db, { learner: studioLearner, purpose: 'storage' })([{
+      kind: 'set_purpose', id: factId(png.originalId), expectedRev: 1 as Revision,
+      purpose: ['storage', 'workbook-assessment', 'background-research', 'teaching'],
+    }], 1);
 
     const submitted = await api('POST', `/api/papers/${paperId}/attempts`, {
       requestId: 'attempt-photo-01', answers: { q1: '41', q2: null }, assessmentConsent: 'send-question-answer-rubric',
-      questionAttachments: { q1: [{ originalId: png.originalId, rev: 1 }, { originalId: jpeg.originalId, rev: 1 }], q2: [{ originalId: webp.originalId, rev: 1 }] },
+      questionAttachments: { q1: [{ originalId: png.originalId, rev: 2 }, { originalId: jpeg.originalId, rev: 1 }], q2: [{ originalId: webp.originalId, rev: 1 }] },
     });
     expect(submitted.status).toBe(200);
     const attempt = (submitted.body.attempts as { id: string; requestId: string; questionAttachments?: Record<string, unknown[]> }[]).find(i => i.requestId === 'attempt-photo-01')!;
     expect(attempt.questionAttachments).toEqual({
-      q1: [{ originalId: png.originalId, rev: 1, url: png.url, available: true }, { originalId: jpeg.originalId, rev: 1, url: jpeg.url, available: true }],
+      q1: [{ originalId: png.originalId, rev: 2, url: png.url, available: true }, { originalId: jpeg.originalId, rev: 1, url: jpeg.url, available: true }],
       q2: [{ originalId: webp.originalId, rev: 1, url: webp.url, available: true }],
     });
     expect((await api('POST', `/api/papers/${paperId}/attempts`, { requestId: 'attempt-reuse-01', answers: { q1: '42' }, questionAttachments: { q1: [{ originalId: jpeg.originalId, rev: 1 }] } })).status).toBe(409);
@@ -139,23 +150,28 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
     expect(seenGrading).toEqual([[{ originalId: webp.originalId, rev: 1, url: webp.url, mimeType: 'image/webp' }]]);
     expect((await api('GET', '/api/research/settings')).body).toMatchObject({ enabled: true, revision: 0 });
     await research.reconcile();
-    await db.query(`WITH granted AS (UPDATE facts SET purpose=array_append(purpose,'teaching')
-      WHERE learner_id=$1 AND id=ANY($2) AND NOT 'teaching'=ANY(purpose) RETURNING id,current_rev)
-      UPDATE fact_revs r SET purpose=array_append(r.purpose,'teaching') FROM granted g WHERE r.learner_id=$1 AND r.fact_id=g.id AND r.rev=g.current_rev`, [studioLearner, [attempt.id, png.originalId]]);
-    expect((await api('PUT', `/api/papers/${paperId}/attempts/${attempt.id}/research-permission`, { requestId: 'res-perm-001', revision: 1, allowed: true })).status).toBe(200);
+    await workbook.setTeaching(paperId, attempt.id, { paperRev: 1, attemptRev: 1, enabled: true });
+    const firstPermission = await research.permission(paperId, attempt.id);
+    expect(firstPermission).toMatchObject({ teaching: true, allowed: false, revision: 2, paperRev: 2 });
+    expect((await api('PUT', `/api/papers/${paperId}/attempts/${attempt.id}/research-permission`, {
+      requestId: 'res-perm-001', revision: firstPermission.revision, allowed: true,
+    })).status).toBe(200);
     await drainWork();
     const readAttempt = async () => ((await api('GET', `/api/papers/${paperId}`)).body.attempts as { id: string; formalAssessment?: { state: string }; questionAttachments?: Record<string, { originalId: string }[]> }[]).find(i => i.id === attempt.id)!;
     expect((await readAttempt()).formalAssessment).toMatchObject({ state: 'complete', criteria: [
       { itemId: 'q2', materialAnchors: [{ criterionRef: 'steps', paragraphId: 'p1', charSpan: [1, 3], excerpt: '推导' }] },
     ] });
     expect(seenResearch).toHaveLength(1);
-    expect(seenResearch[0]?.attachments).toEqual([{ originalId: png.originalId, rev: 1, url: png.url, mimeType: 'image/png' }]);
+    expect(seenResearch[0]?.attachments).toEqual([{ originalId: png.originalId, rev: 2, url: png.url, mimeType: 'image/png' }]);
     const wsId = ((await api('GET', `/api/papers/${paperId}/attempts/${attempt.id}/research`)).body.worksheet as { id: string }).id;
-    expect((await api('GET', `/api/papers/${paperId}/attempts/${attempt.id}/research/${wsId}/source`)).body.attachments).toEqual([{ originalId: png.originalId, rev: 1, url: png.url, mimeType: 'image/png' }]);
+    expect((await api('GET', `/api/papers/${paperId}/attempts/${attempt.id}/research/${wsId}/source`)).body.attachments).toEqual([{ originalId: png.originalId, rev: 2, url: png.url, mimeType: 'image/png' }]);
 
-    const correctPhoto = (id: string, deletionWatermark = '0') => api('POST', `/api/papers/${paperId}/attempts/${id}/corrections`, {
-      itemId: 'q2', attemptRev: 1, requestId: 'photo-correction', note: '重写推导', deletionWatermark,
-    });
+    const correctPhoto = async (id: string, deletionWatermark = '0') => {
+      const permission = await research.permission(paperId, id);
+      return api('POST', `/api/papers/${paperId}/attempts/${id}/corrections`, {
+        itemId: 'q2', attemptRev: permission.revision, requestId: 'photo-correction', note: '重写推导', deletionWatermark,
+      });
+    };
     expect(await readAttempt()).toMatchObject({ correctionItemIds: ['q1'] });
     expect((await correctPhoto(attempt.id)).status).toBe(403);
     earned = 3;
@@ -166,18 +182,42 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
     const only = (photo.body.attempts as { id: string; requestId: string }[]).find(a => a.requestId === 'only-photo-02')!;
     await drainWork();
     expect((await api('GET', `/api/papers/${paperId}`)).body.attempts).toContainEqual(expect.objectContaining({ id: only.id, correctionItemIds: ['q2'] }));
-    await db.query(`WITH granted AS (UPDATE facts SET purpose=purpose || ARRAY['teaching','background-research']
-      WHERE learner_id=$1 AND id=ANY($2) RETURNING id,current_rev,purpose)
-      UPDATE fact_revs r SET purpose=g.purpose FROM granted g
-      WHERE r.learner_id=$1 AND r.fact_id=g.id AND r.rev=g.current_rev`, [studioLearner, [paperId, only.id]]);
+    const run = host.boundHandler([activityModule], createStudioCommandHooks());
+    const setOnlyTeaching = async (enabled: boolean) => {
+      const permission = await research.permission(paperId, only.id);
+      await workbook.setTeaching(paperId, only.id, { paperRev: permission.paperRev!, attemptRev: permission.revision, enabled });
+    };
+    const setOnlyResearch = async (enabled: boolean) => {
+      const permission = await research.permission(paperId, only.id);
+      await research.allow(paperId, only.id, {
+        requestId: `res-only-${permission.revision}-${String(enabled)}`, revision: permission.revision, allowed: enabled,
+      });
+    };
+    const setPaperResearch = async (enabled: boolean) => {
+      const permission = await research.permission(paperId, only.id);
+      await run({
+        actor: 'learner', purpose: 'storage', type: 'activity.setWorkspaceTeaching',
+        id: commandId(stableId('workspace-paper-research', paperId, String(permission.paperRev), String(enabled))),
+        input: { id: paperId, expectedRev: permission.paperRev!, enabled, use: 'background-research' },
+      });
+    };
+    await setOnlyTeaching(true);
+    await setPaperResearch(true);
+    await setOnlyResearch(true);
+    const sources = async (purpose: 'teaching' | 'background-research') => {
+      const { items } = await host.snapshot(tx => readMisconceptions(tx, () => true, [concept], { purpose }));
+      expect(items.flatMap(m => misconceptionWitnesses(m, purpose)).some(f => f.type === 'capture.source')).toBe(false);
+      return items.flatMap(m => m.value.sourceRefs.map(r => r.id + r.itemId)).sort();
+    };
     const mistakes = async (visible: string[]) => {
-      for (const purpose of ['teaching', 'background-research'] as const) {
-        const { items } = await host.snapshot(tx => readMisconceptions(tx, () => true, [concept], { purpose }));
-        expect(items.flatMap(m => misconceptionWitnesses(m, purpose)).some(f => f.type === 'capture.source')).toBe(false);
-        expect(items.flatMap(m => m.value.sourceRefs.map(r => r.id + r.itemId)).sort()).toEqual(visible.toSorted());
-      }
+      for (const purpose of ['teaching', 'background-research'] as const) expect(await sources(purpose)).toEqual(visible.toSorted());
     };
     const both = [attempt.id + 'q1', only.id + 'q2'];
+    await mistakes(both);
+    await setOnlyTeaching(false);
+    expect(await sources('teaching')).toEqual([attempt.id + 'q1']);
+    expect(await sources('background-research')).toEqual(both.toSorted());
+    await setOnlyTeaching(true);
     await mistakes(both);
     const hold = factId(stableId('memory-hold', jpeg.originalId));
     await host.lockedTx(tx => tx.withLearnerWrite(tick =>
@@ -187,14 +227,14 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
     await mistakes(both);
     expect((await correctPhoto(only.id)).status).toBe(200);
 
-    await db.query('UPDATE facts SET access_epoch = access_epoch + 1, purpose = ARRAY[]::text[] WHERE learner_id=$1 AND id=$2', [studioLearner, jpeg.originalId]);
+    await mutateFactAccess(db, jpeg.originalId, { purpose: [], bumpEpoch: true });
     expect((await fetch(origin + jpeg.url)).status).toBe(404);
     await mistakes([only.id + 'q2']);
     const revoked = await readAttempt();
     expect(revoked.questionAttachments?.q1?.map(i => i.originalId)).toEqual([png.originalId]);
     expect(JSON.stringify(revoked)).not.toContain(jpeg.originalId);
 
-    expect((await api('POST', `/api/materials/${png.originalId}/erasure`, { confirmation: 'permanently-delete-original', expectedRev: 1, requestId: 'erase-png-001' })).body.original).toBe('removed');
+    expect((await api('POST', `/api/materials/${png.originalId}/erasure`, { confirmation: 'permanently-delete-original', expectedRev: 2, requestId: 'erase-png-001' })).body.original).toBe('removed');
     expect((await fetch(origin + png.url)).status).toBe(404);
     expect((await api('GET', `/api/papers/${paperId}/attempts/${attempt.id}/research/${wsId}/source`)).status).toBe(404);
     expect((await api('GET', `/api/papers/${paperId}/attempts/${attempt.id}/research`)).body.worksheet).toBeNull();
