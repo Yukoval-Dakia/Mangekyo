@@ -118,55 +118,20 @@ const workspaceSourceUnavailable = workspaceToolError('not_found', 'id', '未找
   why: '查询当前已授权的学习记录。',
 });
 
-export async function workspaceAssessmentBasis(
+type AssessmentDerivation = Awaited<ReturnType<typeof readSlotDerivations>>[number];
+
+async function authorizedAssessmentFacts(
   tx: ReadTransaction,
   slot: AssessmentSlot,
+  current: AssessmentDerivation,
+  stale: boolean,
+  attemptId: string,
+  paperId: string,
+  manifest: ReturnType<typeof parseManifest>,
   maySend: WorkspaceSourceRecipient,
-  use: string = purpose,
-): Promise<WorkspaceAssessmentBasis | undefined> {
-  if (!isWorkspaceAssessmentSlot(slot.slotType) || slot.mode !== 'following') return;
-  const [live] = await readSlotDerivations(tx, {
-    slotTypes: [slot.slotType], slotKey: slot.slotKey, id: slot.derivationId,
-    lifecycles: ['effective'], currentOnly: true, onlyLive: true, limit: 1,
-  });
-  let current = live;
-  let stale = false;
-  if (!current && slot.slotType === workbookFormalAssessmentType) {
-    const [archived] = await readSlotDerivations(tx, {
-      slotTypes: [slot.slotType], slotKey: slot.slotKey, id: slot.derivationId,
-      lifecycles: ['stale'], isShadow: false, limit: 1,
-    });
-    if (!archived || archived.slotCurrentId !== null || archived.slotLastId !== archived.id ||
-        archived.invalidatedTick === null || archived.selectionEndedTick !== null || archived.effectiveTick === null ||
-        BigInt(archived.effectiveTick) < BigInt(archived.gatherTick) ||
-        (archived.error as { reason?: unknown } | null)?.reason !== 'fact-access-changed' ||
-        !isDeepStrictEqual(archived.scopeKeys, archived.slotScopeKeys)) return undefined;
-    current = archived;
-    stale = true;
-  }
-  if (!current || current.selectionEndedTick !== null || current.effectiveTick === null) return undefined;
-  if (BigInt(current.effectiveTick) < BigInt(current.gatherTick)) return undefined;
-  const scope = optionalRecord(current.scopeKeys);
-  const attempt = scope?.attemptId ?? recordAt(current.slotScopeKeys, 'submissionRef')?.id;
-  const paper = scope?.paperId ?? recordAt(current.slotScopeKeys, 'releaseRef')?.id;
-  if (attempt == null || paper == null) return;
-  const attemptId = String(attempt);
-  const paperId = String(paper);
-  const manifest = trySync(() => parseManifest(current.manifest));
-  if (manifest?.learner !== tx.learner) return;
-  if (stale) {
-    const slotScope = optionalRecord(current.slotScopeKeys);
-    const releaseRef = recordAt(slotScope, 'releaseRef'), submissionRef = recordAt(slotScope, 'submissionRef');
-    const releaseEpoch = scope?.releaseEpoch, submissionEpoch = scope?.submissionEpoch;
-    if (manifest.purpose !== workbookAssessmentPurpose ||
-        releaseRef?.id !== paperId || submissionRef?.id !== attemptId ||
-        typeof releaseRef.rev !== 'number' || typeof submissionRef.rev !== 'number' ||
-        typeof releaseEpoch !== 'string' || typeof submissionEpoch !== 'string' ||
-        !manifest.inputs.some(input => input.kind === 'fact' && input.id === paperId && input.mode === 'pinned' &&
-          input.rev === releaseRef.rev && input.accessEpoch === releaseEpoch) ||
-        !manifest.inputs.some(input => input.kind === 'fact' && input.id === attemptId && input.mode === 'following' &&
-          input.rev === submissionRef.rev && input.accessEpoch === submissionEpoch)) return;
-  }
+  use: string,
+): Promise<WorkspaceAssessmentBasis['facts'] | undefined> {
+  if (stale && manifest.purpose !== workbookAssessmentPurpose) return;
   const facts = extractAssessmentManifestFacts(manifest.inputs, attemptId, syntheticStudyRecords);
   if (!facts || !facts.some(f => f.id === attemptId) || !facts.some(f => f.id === paperId)) return;
   return readAvailable(async () => {
@@ -211,8 +176,71 @@ export async function workspaceAssessmentBasis(
       if (ref.id === paperId && fact.type !== workbookPaperType) return;
     }
     if (local.size) return;
-    return { slot, facts: authorized };
+    return authorized;
   });
+}
+
+export async function workspaceAssessmentBasis(
+  tx: ReadTransaction,
+  slot: AssessmentSlot,
+  maySend: WorkspaceSourceRecipient,
+  use: string = purpose,
+): Promise<WorkspaceAssessmentBasis | undefined> {
+  if (!isWorkspaceAssessmentSlot(slot.slotType) || slot.mode !== 'following') return;
+  const [current] = await readSlotDerivations(tx, {
+    slotTypes: [slot.slotType], slotKey: slot.slotKey, id: slot.derivationId,
+    lifecycles: ['effective'], currentOnly: true, onlyLive: true, limit: 1,
+  });
+  if (!current || current.selectionEndedTick !== null || current.effectiveTick === null) return undefined;
+  if (BigInt(current.effectiveTick) < BigInt(current.gatherTick)) return undefined;
+  const scope = optionalRecord(current.scopeKeys);
+  const attempt = scope?.attemptId ?? recordAt(current.slotScopeKeys, 'submissionRef')?.id;
+  const paper = scope?.paperId ?? recordAt(current.slotScopeKeys, 'releaseRef')?.id;
+  if (attempt == null || paper == null) return;
+  const attemptId = String(attempt);
+  const paperId = String(paper);
+  const manifest = trySync(() => parseManifest(current.manifest));
+  if (!manifest || manifest.learner !== tx.learner) return;
+  const facts = await authorizedAssessmentFacts(tx, slot, current, false, attemptId, paperId, manifest, maySend, use);
+  return facts ? { slot, facts } : undefined;
+}
+
+/** Read-only review of a stale formal assessment after pure grant changes; never returns a slot manifest input. */
+export async function staleFormalAssessmentFacts(
+  tx: ReadTransaction,
+  slot: AssessmentSlot,
+  maySend: WorkspaceSourceRecipient,
+  use: string = purpose,
+): Promise<WorkspaceAssessmentBasis['facts'] | undefined> {
+  if (slot.slotType !== workbookFormalAssessmentType || slot.mode !== 'following') return;
+  const [archived] = await readSlotDerivations(tx, {
+    slotTypes: [slot.slotType], slotKey: slot.slotKey, id: slot.derivationId,
+    lifecycles: ['stale'], isShadow: false, limit: 1,
+  });
+  if (!archived || archived.slotCurrentId !== null || archived.slotLastId !== archived.id ||
+      archived.invalidatedTick === null || archived.selectionEndedTick !== null || archived.effectiveTick === null ||
+      BigInt(archived.effectiveTick) < BigInt(archived.gatherTick) ||
+      (archived.error as { reason?: unknown } | null)?.reason !== 'fact-access-changed' ||
+      !isDeepStrictEqual(archived.scopeKeys, archived.slotScopeKeys)) return undefined;
+  const paperId = recordAt(archived.slotScopeKeys, 'releaseRef')?.id;
+  const attemptId = recordAt(archived.slotScopeKeys, 'submissionRef')?.id;
+  if (paperId == null || attemptId == null) return;
+  const scope = optionalRecord(archived.scopeKeys);
+  const releaseRef = recordAt(archived.slotScopeKeys, 'releaseRef');
+  const submissionRef = recordAt(archived.slotScopeKeys, 'submissionRef');
+  const releaseEpoch = scope?.releaseEpoch, submissionEpoch = scope?.submissionEpoch;
+  const manifest = trySync(() => parseManifest(archived.manifest));
+  if (!manifest || manifest.learner !== tx.learner || manifest.purpose !== workbookAssessmentPurpose ||
+      releaseRef?.id !== paperId || submissionRef?.id !== attemptId ||
+      typeof releaseRef.rev !== 'number' || typeof submissionRef.rev !== 'number' ||
+      typeof releaseEpoch !== 'string' || typeof submissionEpoch !== 'string' ||
+      !manifest.inputs.some(input => input.kind === 'fact' && input.id === paperId && input.mode === 'pinned' &&
+        input.rev === releaseRef.rev && input.accessEpoch === releaseEpoch) ||
+      !manifest.inputs.some(input => input.kind === 'fact' && input.id === attemptId && input.mode === 'following' &&
+        input.rev === submissionRef.rev && input.accessEpoch === submissionEpoch)) return undefined;
+  return authorizedAssessmentFacts(
+    tx, slot, archived, true, String(attemptId), String(paperId), manifest, maySend, use,
+  );
 }
 
 export function readWorkspaceAppealGrades(

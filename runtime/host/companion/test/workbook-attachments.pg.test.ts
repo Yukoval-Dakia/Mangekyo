@@ -1,5 +1,5 @@
 import { aroundAll, describe, expect, it } from 'vitest';
-import { commandId } from '@mangekyo/kernel/host-api';
+import { commandId, parseManifest, readLearnerClock, revalidateManifest } from '@mangekyo/kernel/host-api';
 import { acknowledgeStartedWork, finishWork, readWork, relayPending, type WorkRef } from '../../../../kernel/src/work/index.ts';
 import { factId, type Revision } from '../../../../kernel/src/declarations/ids.ts';
 import { testDatabaseUrl, withLearnerDatabase } from '../../../../kernel/test/learner-database.ts';
@@ -8,7 +8,10 @@ import { workbookTextEvaluator } from '@mangekyo/module-activity/views/workbook-
 import { workbookDraft } from '@mangekyo/module-activity/views/workbook-values';
 import { mutateFactAccess, seedStudioFact } from './fixtures/studio-pg.ts';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
+import { companionProfile, readCompanionInventory } from '../../knowledge/companion-inventory.ts';
 import { misconceptionWitnesses, readMisconceptions } from '../../knowledge/misconceptions.ts';
+import type { WorkspaceAssessmentBasis } from '../../knowledge/workspace-read.ts';
+import { workspaceInput } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
 import { openIntake } from '../../core/intake.ts';
@@ -219,6 +222,22 @@ describe.skipIf(!testDatabaseUrl)('workbook question photo attachments (PG + Stu
     expect(await sources('background-research')).toEqual(both.toSorted());
     await setOnlyTeaching(true);
     await mistakes(both);
+    const inventory = await host.snapshot(tx => readCompanionInventory(tx, () => true, Date.now(), () => {}));
+    expect(inventory.items.length).toBeGreaterThan(0);
+    const grades: WorkspaceAssessmentBasis[] = [];
+    const profile = companionProfile(inventory, undefined, undefined, grade => grades.push(grade));
+    expect(grades).toEqual([]);
+    expect(profile.basis?.length ?? 0).toBeGreaterThan(0);
+    const manifest = await host.snapshot(async tx => {
+      const inputs = new Map(
+        [...(profile.basis ?? []).map(workspaceInput), ...grades.flatMap(grade => [grade.slot, ...grade.facts])]
+          .map(input => [JSON.stringify(input), input]),
+      );
+      return parseManifest({
+        version: 1, learner: studioLearner, purpose: 'teaching', gatherTick: await readLearnerClock(tx), inputs: [...inputs.values()],
+      });
+    });
+    expect(await host.snapshot(tx => revalidateManifest(tx, manifest))).toMatchObject({ kind: 'valid' });
     const hold = factId(stableId('memory-hold', jpeg.originalId));
     await host.lockedTx(tx => tx.withLearnerWrite(tick =>
       seedStudioFact(tx, tick, hold, 'companion.memoryHold', { target: jpeg.originalId, held: true }, ['storage'])));

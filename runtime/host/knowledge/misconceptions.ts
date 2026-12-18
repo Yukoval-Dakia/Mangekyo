@@ -22,7 +22,8 @@ import { grantsPurpose, manifestValidFor, trySync } from '../core/read-support.t
 import { purpose, storageRead } from '../core/identity.ts';
 import { openWorkbookQuestionSources, workbookQuestionReader, type SourceTrack, type WorkspaceSourceRecipient } from './source-read.ts';
 import {
-  readWorkspaceAppealGrades, readWorkspaceAttemptAssessments, workspaceAssessmentBasis, type WorkspaceAssessmentBasis,
+  readWorkspaceAppealGrades, readWorkspaceAttemptAssessments, staleFormalAssessmentFacts, workspaceAssessmentBasis,
+  type WorkspaceAssessmentBasis,
 } from './workspace-read.ts';
 import { boundAssessmentPhotos, formalAssessmentSlotKey, readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
 import { assertionSupport } from './assertion-evidence.ts';
@@ -84,9 +85,11 @@ async function legacyAssertion(tx: ReadTransaction, fact: FactSnapshot, open: Op
   return { fact, sources, conceptId, rule: str(d.text), pattern: str(d.text), evidence };
 }
 
+type StaleFormalGrade = { derivationId: string; facts: WorkspaceAssessmentBasis['facts'] };
+
 async function formalGrade(
   tx: ReadTransaction, attempt: ReturnType<typeof workbookAttempt>, fact: FactSnapshot, maySend: WorkspaceSourceRecipient,
-  grades: WorkspaceAssessmentBasis[], use: Use,
+  grades: WorkspaceAssessmentBasis[], use: Use, allowStaleFormalFacts: boolean, staleFormal: StaleFormalGrade[],
 ) {
   const release = attempt.paper.assessmentRelease;
   if (!release) return;
@@ -94,17 +97,24 @@ async function formalGrade(
   if (grade.state !== 'complete' || !('derivationId' in grade) || !grade.derivationId) return;
   const slotType = workbookFormalAssessmentType;
   const slotKey = formalAssessmentSlotKey(slotType, grade.releaseRef, grade.submissionRef);
-  const basis = await workspaceAssessmentBasis(tx, {
-    kind: 'slot', mode: 'following', slotType, slotKey, derivationId: derivationId(grade.derivationId),
-  }, maySend, use);
-  if (!basis) return;
-  grades.push(basis);
+  const slot = {
+    kind: 'slot' as const, mode: 'following' as const, slotType, slotKey, derivationId: derivationId(grade.derivationId),
+  };
+  const basis = await workspaceAssessmentBasis(tx, slot, maySend, use);
+  if (basis) {
+    grades.push(basis);
+    return grade;
+  }
+  if (!allowStaleFormalFacts) return;
+  const facts = await staleFormalAssessmentFacts(tx, slot, maySend, use);
+  if (!facts) return;
+  staleFormal.push({ derivationId: grade.derivationId, facts });
   return grade;
 }
 
 async function attemptGrades(
   tx: ReadTransaction, fact: FactSnapshot, attempt: ReturnType<typeof workbookAttempt>, maySend: WorkspaceSourceRecipient,
-  trackGrade: boolean, use: Use,
+  trackGrade: boolean, use: Use, allowStaleFormalFacts: boolean,
 ) {
   const sources: Parameters<SourceTrack>[] = [];
   const { paper, feedback } = attempt;
@@ -115,7 +125,10 @@ async function attemptGrades(
   const appeals = !trackGrade
     ? await readWorkspaceAppealGrades(tx, fact, maySend, (...args) => { sources.push(args); })
     : undefined;
-  const formal = trackGrade ? await formalGrade(tx, attempt, fact, maySend, grades, use) : undefined;
+  const formalRead: StaleFormalGrade[] = [];
+  const formal = trackGrade
+    ? await formalGrade(tx, attempt, fact, maySend, grades, use, allowStaleFormalFacts, formalRead) : undefined;
+  const staleFormal = formalRead[0];
   // Archived attempts can carry the original stage that pre-submit history reads from stored feedback.
   const stages = new Map(arr(rec(fact.value).feedback).map(rec).map(row => [row.questionId, canonicalErrorStage(row.errorStage)]));
   const wrong = feedback.flatMap(f => {
@@ -134,17 +147,20 @@ async function attemptGrades(
       cause: assessmentCause({ stage: errorStage, tag, reason: rec(f).mistakeReason }),
     }];
   });
-  return { wrong, sources, grades, paper };
+  return { wrong, sources, grades, ...(staleFormal ? { staleFormal } : {}), paper };
 }
 
-function gradedMistakeReader(tx: ReadTransaction, maySend: Recipient, trackGrade: boolean, use: Use = purpose) {
+function gradedMistakeReader(
+  tx: ReadTransaction, maySend: Recipient, trackGrade: boolean, use: Use = purpose, allowStaleFormalFacts = false,
+) {
   async function prepare(fact: FactSnapshot) {
     const attempt = trySync(() => workbookAttempt(fact.value));
     if (!attempt) return;
     const common: Parameters<SourceTrack>[] = [[fact, 'following']];
     const open = await workbookQuestionReader(tx, fact, { purpose: use, maySend, track: (...args) => common.push(args) });
     if (!open) return;
-    const grades = memoAsync(() => attemptGrades(tx, fact, attempt, maySend, trackGrade, use));
+    const grades = memoAsync(() =>
+      attemptGrades(tx, fact, attempt, maySend, trackGrade, use, allowStaleFormalFacts));
     return async (itemId?: string) => {
       const sources = [...common];
       if (!await open(itemId, (...args) => sources.push(args))) return;
@@ -264,19 +280,20 @@ async function observe(
   if (!result || !loss) return;
   const question = result.paper.questions.find(q => q.id === itemId);
   if (!question?.conceptIds?.includes(conceptId)) return;
-  const { attempt } = result;
+  const { attempt, staleFormal } = result;
   const paper = await open(attempt.paperId);
   if (paper?.type !== workbookPaperType || !await grants(paper)) return;
   // Validate the attachment binding locally. The image is never a teaching or research packet witness.
   if (!await boundAssessmentPhotos(tx, attempt, [itemId], held)) return;
   sources.push(...result.sources.slice(1).map(([s]) => s.ref.id === paper.ref.id ? paper : s));
-  for (const { facts, slot } of result.grades) {
-    if (slot.derivationId !== loss.gradeId) continue;
-    for (const w of facts) {
-      const opened = await open(w.id);
-      if (!opened || opened.ref.rev !== w.rev || opened.accessEpoch !== w.accessEpoch) return;
-      sources.push(opened);
-    }
+  const gradeFacts = [
+    ...result.grades.filter(g => g.slot.derivationId === loss.gradeId).flatMap(g => g.facts),
+    ...(staleFormal && staleFormal.derivationId === loss.gradeId ? staleFormal.facts : []),
+  ];
+  for (const w of gradeFacts) {
+    const opened = await open(w.id);
+    if (!opened || opened.ref.rev !== w.rev || opened.accessEpoch !== w.accessEpoch) return;
+    sources.push(opened);
   }
   return {
     ...base, confirmed: true, ...loss.cause, evidence: [{
@@ -314,7 +331,7 @@ async function misconceptionEvidence(tx: ReadTransaction, recipient: Recipient, 
   const rootReader = readers(use, rootAllowed);
   const indexReader = readers('storage', fact => !held.has(fact.ref.id) && persistent(fact));
   const reader = readers(use, maySend);
-  const readMistakes = gradedMistakeReader(tx, maySend, true, use);
+  const readMistakes = gradedMistakeReader(tx, maySend, true, use, true);
   const grants = attemptGrantReader(tx);
   const live = await listLiveFactRows(tx, {
     types: [misconceptionType, mistakeCrystalType, 'companion.memoryAssertion'], order: 'changed_desc',
