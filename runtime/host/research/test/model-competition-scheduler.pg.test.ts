@@ -1,25 +1,31 @@
 import { expect, vi } from 'vitest';
 import { commandId, eraseOriginal, factId, readSlotDerivations, type Revision } from '@mangekyo/kernel/host-api';
-import { workbookAttemptType, workbookGradingVersion } from '@mangekyo/module-activity/views/workbook-values';
+import { helpExposureType } from '@mangekyo/module-activity/views/help-exposure-values';
+import { workbookAttemptType, workbookGradingVersion, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
+import { assetType } from '@mangekyo/module-content/views/asset-contract';
+import { knowledgeEdgeType } from '@mangekyo/module-content/views/knowledge-edge';
 import { memoryHoldType } from '@mangekyo/module-companion/views/memory-keypoints';
 import { modelCompetitionType } from '@mangekyo/module-learner/views/model-competition';
+import { misconceptionType } from '@mangekyo/module-learner/views/misconception';
+import { workbookAppealGradeType } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
-import { mutateFactAccess, seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import { mutateFactAccess, seedStudioFact, seedStudioRevisions, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { createModelCompetitionScheduler, type ModelCompetitionChange } from '../faculty-signals.ts';
 
 const conceptId = (index: number) => factId(stableId('man659-concept', String(index)));
 const attemptId = (index: number) => factId(stableId('man659-attempt', String(index)));
+const paperId = (index: number) => factId(stableId('man659-paper', String(index)));
 const timestamp = (index: number) => new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString();
 
 function attemptData(index: number, conceptIds: readonly string[]) {
-  const paperId = factId(stableId('man659-paper', String(index)));
+  const paperIdValue = paperId(index);
   const questions = conceptIds.map((concept, item) => ({
     id: `q${item + 1}`, kind: 'numeric' as const, prompt: `第${item + 1}题`, answer: item + 1, tolerance: 0, unit: null,
     conceptIds: [concept],
   }));
   return {
-    requestId: `req-man659-${index}`, submittedAt: timestamp(index), gradingVersion: workbookGradingVersion, paperId,
+    requestId: `req-man659-${index}`, submittedAt: timestamp(index), gradingVersion: workbookGradingVersion, paperId: paperIdValue,
     paper: { title: `练习${index}`, materialId: null, savedAt: timestamp(index), questions },
     answers: Object.fromEntries(questions.map(question => [question.id, 0])),
     feedback: questions.map(question => ({
@@ -125,8 +131,10 @@ studioPgTest('MAN-659 模型竞争只重算受影响概念，无变化短路并�
     expect(await slotEvents()).toBe(before.events + targets.length * 2);
     expect(BigInt(await clock()) - BigInt(beforeRunClock)).toBe(BigInt(targets.length));
     for (const [position, target] of targets.entries()) {
-      expect((await slots(target)).find(row => row.id === previous[position]!.id)).toMatchObject({ lifecycle: 'superseded' });
+      const rows = await slots(target);
+      expect(rows.find(row => row.id === previous[position]!.id)).toMatchObject({ lifecycle: 'superseded' });
       expect((await current(target))!.id).not.toBe(previous[position]!.id);
+      expect(rows.filter(row => row.lifecycle === 'effective')).toHaveLength(1);
     }
   };
   const group = (index: number) => concepts.slice(index * 4, index * 4 + 4);
@@ -147,6 +155,98 @@ studioPgTest('MAN-659 模型竞争只重算受影响概念，无变化短路并�
       seedStudioFact(tx, tick, holdId, memoryHoldType, { target: historical[71]!.id, held: true }, ['storage'])));
     scheduler.notifyFactsChanged([change(memoryHoldType, 'create', holdId)]);
   });
+
+  const helpPaper = paperId(75);
+  const helpId = factId(stableId('man659-help', '0'));
+  await host.lockedTx(tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, helpPaper, workbookPaperType, historical[75]!.data.paper, ['storage'])));
+  await assertRecomputed([group(75)[0]!], async () => {
+    await host.lockedTx(tx => tx.withLearnerWrite(tick =>
+      seedStudioFact(tx, tick, helpId, helpExposureType, { mount: { activityId: helpPaper, item: { itemId: 'q1' } } }, ['storage'])));
+    scheduler.notifyFactsChanged([change(helpExposureType, 'create', helpId)]);
+  });
+
+  const paperFactId = factId(stableId('man659-new-paper', '0'));
+  const paperTargets = [concepts[264]!, concepts[265]!];
+  await assertRecomputed(paperTargets, async () => {
+    await host.lockedTx(tx => tx.withLearnerWrite(tick =>
+      seedStudioFact(tx, tick, paperFactId, workbookPaperType, attemptData(83, paperTargets).paper, ['storage'])));
+    scheduler.notifyFactsChanged([{ ...change(workbookPaperType, 'create', paperFactId), force: true }]);
+  });
+
+  const gradeId = factId(stableId('man659-appeal', '0'));
+  await assertRecomputed(group(67), async () => {
+    await host.lockedTx(tx => tx.withLearnerWrite(tick =>
+      seedStudioFact(tx, tick, gradeId, workbookAppealGradeType, {
+        paperId: paperId(67), attemptId: historical[67]!.id, attemptRev: 1, itemId: 'q1',
+      }, ['storage'])));
+    scheduler.notifyFactsChanged([{ ...change(workbookAppealGradeType, 'create', gradeId), force: true }]);
+  });
+
+  const misId = factId(stableId('man659-misconception', '0'));
+  const misTargets = [concepts[252]!, concepts[256]!];
+  const contributionData = (concept: string) => ({
+    source: { id: historical[0]!.id, rev: 1, accessEpoch: '0' }, origin: workbookAttemptType, itemId: 'q1', conceptId: concept,
+  });
+  await assertRecomputed(misTargets, async () => {
+    await host.lockedTx(tx => tx.withLearnerWrite(tick =>
+      seedStudioRevisions(tx, tick, misId, misconceptionType, [
+        contributionData(misTargets[0]!), contributionData(misTargets[1]!),
+      ], ['storage'])));
+    scheduler.notifyFactsChanged([{ ...change(misconceptionType, 'correct', misId), force: true }]);
+  });
+
+  const questionAsset = factId(stableId('man659-question-asset', '0'));
+  const conceptEdge = factId(stableId('man659-concept-edge', '0'));
+  const questionHold = factId(stableId('man659-question-hold', '0'));
+  const questionTarget = concepts[250]!;
+  await assertRecomputed([questionTarget], async () => {
+    await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, questionAsset, assetType, {
+        kind: 'question', title: '模型竞争题', promptBlockId: 'p',
+        blocks: [{ id: 'p', parentId: null, body: { kind: 'text', text: '题面' } }],
+      }, ['storage', 'teaching']);
+      await seedStudioFact(tx, tick, conceptEdge, knowledgeEdgeType, {
+        kind: 'targets_concept', scope: 'man659',
+        sourceUses: [{ id: questionAsset, rev: 1, accessEpoch: '0' }, { id: questionTarget, rev: 1, accessEpoch: '0' }],
+        from: { kind: 'question', sourceUse: { id: questionAsset, rev: 1, accessEpoch: '0' } },
+        to: { kind: 'concept', sourceUse: { id: questionTarget, rev: 1, accessEpoch: '0' } },
+      }, ['storage', 'teaching']);
+      await seedStudioFact(tx, tick, questionHold, memoryHoldType, { target: questionAsset, held: true }, ['storage']);
+    }));
+    scheduler.notifyFactsChanged([change(memoryHoldType, 'create', questionHold)]);
+  });
+
+  await assertRecomputed(group(72), async () => {
+    await db.query(
+      `UPDATE derivations SET freshness='behind' WHERE learner_id=$1 AND slot_type=$2
+        AND slot_key=ANY($3::text[]) AND lifecycle='effective'`,
+      [studioLearner, modelCompetitionType, group(72)],
+    );
+    await factWriter(db, { learner: studioLearner, purpose: 'storage' })([{
+      kind: 'correct', id: historical[72]!.id, expectedRev: 1 as Revision, data: historical[72]!.data,
+    }], 660);
+    scheduler.notifyFactsChanged([change(workbookAttemptType, 'correct', historical[72]!.id)]);
+  });
+
+  const failTargets = group(76);
+  const failBefore = { derived: await derivedCount(), superseded: await supersededCount(), events: await slotEvents() };
+  const failPrevious = await Promise.all(failTargets.map(current));
+  await factWriter(db, { learner: studioLearner, purpose: 'storage' })([{
+    kind: 'correct', id: historical[76]!.id, expectedRev: 1 as Revision, data: historical[76]!.data,
+  }], 661);
+  scheduler.notifyFactsChanged([change(workbookAttemptType, 'correct', historical[76]!.id)]);
+  const failOnce = vi.spyOn(db, 'snapshot').mockRejectedValueOnce(new Error('model-competition-failure'));
+  await expect(scheduler.runNow()).rejects.toThrow('model-competition-failure');
+  failOnce.mockRestore();
+  expect(new Set(await scheduler.runNow())).toEqual(new Set(failTargets));
+  expect(await derivedCount()).toBe(failBefore.derived + failTargets.length);
+  expect(await supersededCount()).toBe(failBefore.superseded + failTargets.length);
+  expect(await slotEvents()).toBe(failBefore.events + failTargets.length * 2);
+  for (const [position, target] of failTargets.entries()) {
+    expect((await slots(target)).find(row => row.id === failPrevious[position]!.id)).toMatchObject({ lifecycle: 'superseded' });
+    expect((await current(target))!.id).not.toBe(failPrevious[position]!.id);
+  }
 
   const revoked = group(74);
   const revokedPrevious = await Promise.all(revoked.map(current));
@@ -191,7 +291,7 @@ studioPgTest('MAN-659 模型竞争只重算受影响概念，无变化短路并�
   const beforeConcurrent = await derivedCount();
   const running = scheduler.runNow({ conceptIds: [concepts[316]!] });
   await new Promise(resolve => setTimeout(resolve, 5));
-  scheduler.notifyFactsChanged([change(workbookAttemptType, 'create', interaction[0]!)]);
+  expect(await scheduler.runNow({ conceptIds: [concurrentConcepts[0]!] })).toEqual([]);
   scheduler.notifyFactsChanged([change(workbookAttemptType, 'create', interaction[1]!)]);
   await running;
   for (let attempt = 0; attempt < 100 && await derivedCount() < beforeConcurrent + 2; attempt += 1) {
