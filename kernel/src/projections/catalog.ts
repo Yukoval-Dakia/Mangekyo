@@ -14,7 +14,57 @@ const revisionSql = `SELECT f.id,f.type,r.rev,f.current_rev AS current,r.tick,f.
     (SELECT FROM tombstones t WHERE t.learner_id=f.learner_id AND t.kind='fact' AND t.id=f.id)`;
 
 const address = (a: Anchor, tick: Tick) => JSON.stringify([a.id, a.rev, tick]);
-type Located = { key: string; rev: number; epoch: string };
+type Located = { key: string; rev: number; epoch: string | null };
+type EpochHistoryRow = {
+  fact_id: string; rev: number; kind: string; purpose: string[] | null; write_kind: string | null;
+  revision_epoch: string | null; current_rev: number; access_epoch: string;
+};
+const samePurposes = (a: readonly string[] | null, b: readonly string[] | null) =>
+  a !== null && b !== null && a.length === b.length && a.every((value, index) => value === b[index]);
+
+// Legacy revisions predate revision_epoch. Only derive an epoch when the recorded
+// purpose/retraction/restore transitions up to the nearest known anchor sum exactly to it.
+async function loadRevisionEpochs(tx: ReadTransaction, factIds: readonly string[]) {
+  const result = new Map<string, Map<number, Tick | null>>();
+  if (!factIds.length) return result;
+  const rows = await queryRows<EpochHistoryRow>(tx,
+    `SELECT r.fact_id,r.rev,r.kind,r.purpose,r.write_kind,r.revision_epoch::text,
+       f.current_rev,f.access_epoch::text
+     FROM fact_revs r JOIN facts f ON (f.learner_id,f.id)=(r.learner_id,r.fact_id)
+     WHERE r.learner_id=$1 AND r.fact_id=ANY($2::text[]) ORDER BY r.fact_id,r.rev`,
+    [tx.learner, [...new Set(factIds)]]);
+  const chains = new Map<string, EpochHistoryRow[]>();
+  for (const row of rows) {
+    const chain = chains.get(row.fact_id) ?? [];
+    chain.push(row);
+    chains.set(row.fact_id, chain);
+  }
+  for (const [id, chain] of chains) {
+    const steps: { rev: number; known: string | null; inferred: bigint }[] = [];
+    let inferred = 0n;
+    for (const [index, row] of chain.entries()) {
+      if (index > 0) {
+        const prior = chain[index - 1]!;
+        if (row.kind === 'retraction' || prior.kind === 'retraction' ||
+            row.write_kind === 'restore' || row.write_kind === 'set_purpose' || row.write_kind === 'retract' ||
+            !samePurposes(row.purpose, prior.purpose)) inferred += 1n;
+      }
+      const known = row.revision_epoch ?? (row.rev === row.current_rev ? row.access_epoch : null);
+      steps.push({ rev: row.rev, known, inferred });
+    }
+    const epochs = new Map<number, Tick | null>();
+    for (const [index, step] of steps.entries()) {
+      let epoch = step.known;
+      if (epoch === null) {
+        const anchor = steps.slice(index + 1).find(entry => entry.known !== null);
+        if (anchor && BigInt(anchor.known!) === anchor.inferred) epoch = step.inferred.toString();
+      }
+      epochs.set(step.rev, epoch as Tick | null);
+    }
+    result.set(id, epochs);
+  }
+  return result;
+}
 async function locate(tx: ReadTransaction, rows: readonly RevisionRow[], extracts: ReturnType<typeof extractRevision>[]) {
   const requested = new Map<string, { key: string; id: string; rev: number | null; tick: Tick }>();
   for (const [i, row] of rows.entries()) {
@@ -36,14 +86,28 @@ async function locate(tx: ReadTransaction, rows: readonly RevisionRow[], extract
       ORDER BY v.rev DESC LIMIT 1) r
     WHERE NOT EXISTS (SELECT FROM tombstones t WHERE t.learner_id=$1 AND t.kind='fact' AND t.id=a.id)`,
   [tx.learner, JSON.stringify([...requested.values()])]);
+  const unresolved = refs.filter(ref => ref.epoch === null);
+  if (unresolved.length) {
+    const idByKey = new Map([...requested.values()].map(entry => [entry.key, entry.id]));
+    const epochs = await loadRevisionEpochs(tx, unresolved.map(ref => idByKey.get(ref.key)!));
+    for (const ref of unresolved) ref.epoch = epochs.get(idByKey.get(ref.key)!)?.get(ref.rev) ?? null;
+  }
   return new Map(refs.map(r => [r.key, r]));
 }
 
 async function prepare(tx: ReadTransaction, rows: readonly RevisionRow[]) {
+  const missing = rows.filter(row => row.epoch === null).map(row => row.id);
+  if (missing.length) {
+    const epochs = await loadRevisionEpochs(tx, missing);
+    for (const row of rows) if (row.epoch === null) row.epoch = epochs.get(row.id)?.get(row.rev) ?? null;
+  }
   const extracts = rows.map(extractRevision);
   const refs = await locate(tx, rows, extracts);
   const heads: InsertRow[] = [], edges: InsertRow[] = [], parts: InsertRow[] = [], events: InsertRow[] = [];
-  const referenced = extracts.flatMap(e => e.events.flatMap(o => [o.concept, o.attempt, o.activity])).filter(x => x !== null);
+  const referenced = extracts.flatMap(e => [
+    ...e.links.flatMap(link => [link.from.id, link.to.id]),
+    ...e.events.flatMap(o => [o.concept, o.attempt, o.activity]),
+  ]).filter(x => x !== null);
   const erased = new Set(referenced.length ? (await queryRows<{ id: string }>(tx,
     "SELECT id FROM tombstones WHERE learner_id=$1 AND kind='fact' AND id=ANY($2::text[])",
     [tx.learner, [...new Set(referenced)]])).map(r => r.id) : []);
@@ -56,27 +120,30 @@ async function prepare(tx: ReadTransaction, rows: readonly RevisionRow[]) {
       ordinal: p.ordinal, parent_part_id: p.parent, locator: p.locator, format_version: 1,
     });
     for (const { from, to, relation, explicit } of extracted.links) {
-      const a = refs.get(address(from, row.tick)), b = refs.get(address(to, row.tick));
-      if ((from.learner && from.learner !== tx.learner) || (to.learner && to.learner !== tx.learner) ||
-          !a || !b || (from.epoch ?? a.epoch) == null || (to.epoch ?? b.epoch) == null) {
+      if ((from.learner && from.learner !== tx.learner) || (to.learner && to.learner !== tx.learner)) {
         extracted.gap = true;
         continue;
       }
+      if (erased.has(from.id) || erased.has(to.id)) continue;
+      const a = refs.get(address(from, row.tick)), b = refs.get(address(to, row.tick));
+      if (!a || !b) {
+        extracted.gap = true;
+        continue;
+      }
+      const fromEpoch = from.epoch ?? a.epoch, toEpoch = to.epoch ?? b.epoch;
+      if (fromEpoch === null || toEpoch === null) continue;
       edges.push({
         ...common, edge_id: explicit ? row.id : JSON.stringify([row.id, from.kind, from.part, relation, to.id, to.part]),
         edge_rev: row.rev, relation, edge_epoch: row.epoch, basis_ref: row.id, state: explicit ? 'explicit' : 'structural',
         valid_from_tick: row.tick, valid_to_tick: row.until,
-        from_id: from.id, from_rev: a.rev, from_epoch: from.epoch ?? a.epoch, from_mode: from.mode,
+        from_id: from.id, from_rev: a.rev, from_epoch: fromEpoch, from_mode: from.mode,
         from_part: from.part, from_part_kind: from.kind,
-        to_id: to.id, to_rev: b.rev, to_epoch: to.epoch ?? b.epoch, to_mode: relation === 'submission' ? 'pinned' : to.mode,
+        to_id: to.id, to_rev: b.rev, to_epoch: toEpoch, to_mode: relation === 'submission' ? 'pinned' : to.mode,
         to_part: to.part, to_part_kind: to.kind,
       });
     }
     for (const e of extracted.events) {
-      if ([e.activity, e.concept, e.attempt].some(v => v && erased.has(v))) {
-        extracted.gap = true;
-        continue;
-      }
+      if ([e.activity, e.concept, e.attempt].some(v => v && erased.has(v))) continue;
       events.push({
         ...common, event_id: JSON.stringify([row.type, row.id, row.rev, row.epoch, e.item, e.concept, e.kind]),
         source_id: row.id, source_rev: row.rev, source_epoch: row.epoch, activity_id: e.activity, item_id: e.item,

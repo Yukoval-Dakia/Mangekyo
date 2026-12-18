@@ -139,10 +139,10 @@ export function catalogReader<T>(tx: ReadTransaction, actor: FactAccessActor & {
              AND f.purpose && ARRAY[$3,'all']::text[]
              AND r.kind='value' AND r.purpose && ARRAY[$3,'all']::text[]
              AND f.current_rev>$5::int
-             AND (r.revision_epoch IS NULL OR NOT EXISTS (SELECT FROM work w
+             AND NOT EXISTS (SELECT FROM work w
                WHERE w.learner_id=l.id AND w.family='projection'
                  AND w.spec->'catalog'->>'build'=l.shadow_build::text
-                 AND w.spec->'catalog'->>'floor'=l.projection_floor::text)))) AS "stalePart"
+                 AND w.spec->'catalog'->>'floor'=l.projection_floor::text))) AS "stalePart"
        FROM learners l WHERE l.id=$1`,
     [tx.learner, filter.types, actor.purpose, oldPart?.id ?? null, oldPart?.rev ?? null]);
     if (!state || state.missing) return finish('pending');
