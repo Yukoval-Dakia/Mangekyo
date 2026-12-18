@@ -45,7 +45,7 @@ import {
 import { checkQuestionTeachingSources, questionSolutionFields } from '@mangekyo/module-content/views/asset-contract';
 import { parseKnowledgeEdge, verifyKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
 import {
-  parseQuestionMetaDraft, questionMetaDraftId, questionVerificationKey, questionVerificationType, readQuestionState,
+  parseQuestionMetaDraft, QuestionMetaConflict, questionMetaDraftId, questionVerificationKey, questionVerificationType, readQuestionState,
 } from '@mangekyo/module-content/views/question-state';
 import { textbookPageFrom, textbookPageType } from '@mangekyo/module-content/views/textbook-page';
 import { buildAuthoringBasis } from '@mangekyo/module-learner/views/authoring-basis';
@@ -479,7 +479,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
 
   async function gardenQuestions(
     candidates: readonly GardenCandidateWithSol[], requireTeaching: boolean, provider: ProviderSettings, modelCall: ModelCallFn,
-    recordAction: RecordMaintenanceAction, commit: typeof runCmd,
+    recordAction: RecordMaintenanceAction, commit: typeof runCmd, recordNonFatal: (reason: string) => void,
   ) {
     let proposed = 0;
     const gardenMeta = deps.gardenMeta ?? gardenQuestionMetadataWithModel;
@@ -504,7 +504,15 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       ).catch(() => undefined);
       if (eff?.outcome !== 'ok') continue;
       const suggestion = eff.value as Awaited<ReturnType<typeof gardenMeta>>;
-      const prop = buildQuestionMetaGardeningProposal(candidate, suggestion.draft);
+      let prop;
+      try {
+        prop = buildQuestionMetaGardeningProposal(candidate, suggestion.draft, {
+          onFilteredSourceRef: field => recordNonFatal(`question_meta_${field}_source_ref`),
+        });
+      } catch (error) {
+        recordNonFatal(error instanceof QuestionMetaConflict ? 'question_meta_reference_invalid' : 'question_meta_proposal_invalid');
+        continue;
+      }
       const res =
         prop && (await commit('content.proposeQuestionMeta', commandId(stableId(key, prop.key)), prop.input).catch(() => undefined));
       if (res?.state === 'proposed') {
@@ -613,6 +621,11 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       snapshots, stickyIds, gardenCandidates, snap, settingsRevision, maySend, generation,
     } = prepared;
     const failureCodes: string[] = [];
+    const nonFatalFailures = { count: 0, reasons: [] as string[] };
+    const recordNonFatal = (reason: string) => {
+      nonFatalFailures.count += 1;
+      if (!nonFatalFailures.reasons.includes(reason)) nonFatalFailures.reasons.push(reason);
+    };
     const silentActions: SilentMaintenanceAction[] = [];
     let revisedChapter: { commandId: string; sourceIds: string[] } | undefined;
     const recordAction: RecordMaintenanceAction = (kind, key, basis) => {
@@ -1003,7 +1016,9 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     }
     const progress = { compressedEmergencyCards, reinterpretedAttempts: completedAttempts.size };
 
-    counts.gardenedQuestionMeta = await gardenQuestions(gardenCandidates, force, provider, modelCall, recordAction, commit);
+    counts.gardenedQuestionMeta = await gardenQuestions(
+      gardenCandidates, force, provider, modelCall, recordAction, commit, recordNonFatal,
+    );
     const durableOutputs =
       counts.proposedEdges + counts.proposedTextbookUpdates +
       counts.authoredTextbookPages + counts.authoredQuestions + counts.gardenedQuestionMeta +
@@ -1013,7 +1028,9 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     const totalUsage = new UsageAggregator(result.usage.model, 0);
     for (const receipt of receipts) totalUsage.addRaw(receipt);
     const usage = totalUsage.finish(receipts.reduce((sum, item) => sum + item.durationMs, 0));
-    const outcome = { basisDigest: context.basisDigest, zeroOutputStreak, failureCodes, ...counts, ...progress };
+    const outcome = {
+      basisDigest: context.basisDigest, zeroOutputStreak, failureCodes, nonFatalFailures, ...counts, ...progress,
+    };
     const failureReason = failureCodes[0] ? { failureReason: failureCodes[0] } : {};
     await recordRun({ ...usage, ...outcome, ...failureReason, ...(revisedChapter && { revisedChapter }) });
     return { ran: true as const, reason: context.trigger, rationale: plan.rationale, ...outcome };
