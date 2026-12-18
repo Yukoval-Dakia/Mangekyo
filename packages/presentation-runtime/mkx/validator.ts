@@ -400,6 +400,7 @@ export function validateMkxIllustration(source: string, doc = parseMkx(source)):
   ValidationResult & { control?: 'Slider' | 'Toggle' } {
   const checked = validateMkxDocument(doc, source);
   if (!checked.ok) return checked;
+  if (!doc.children.some(isMkxRoot)) return { ok: false, error: 'mkx illustration requires a visible root element' };
   const writable = new Map<string, boolean>();
   const controls: MkxElement[] = [];
   function collect(children: readonly MkxNode[]) {

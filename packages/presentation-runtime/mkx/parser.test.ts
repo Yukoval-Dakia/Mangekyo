@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { limitCompanionDiagrams, parseMkx, splitMkxSegments, stripMkxToFallback, validateMkxIllustration, type MkxElement } from './index.ts';
+import { limitCompanionDiagrams, parseMkx, prepareDiagramRepair, splitMkxSegments, stripMkxToFallback, validateMkxIllustration, type MkxElement } from './index.ts';
 
 const streaming = { streaming: true };
 const fence = '```';
@@ -10,6 +10,7 @@ describe('Markdown fence boundaries', () => {
   it('MAN-569 recovers literal paints, recompiles, and requires writable control state', () => {
     const render = (s: string) => 'α\n' + header + '\n' + s + '\n' + fence + '\nβ', source = '<Stage viewBox="0 0 10 10"><Rect width={8} height={4} fill="liquid" stroke="primary"/></Stage>';
     expect([limitCompanionDiagrams(render(source)), limitCompanionDiagrams(render(source.replace('liquid', 'url(link)'))), validateMkxIllustration('<Slider bind="s"/>').ok, validateMkxIllustration('<State name="s" initial={1}/><Slider bind="s"/>').ok]).toEqual([render(source.replace('liquid', 'accent')), 'α\n斜率随角度变化\nβ', false, true]);
+    expect([validateMkxIllustration('').ok, validateMkxIllustration('<State name="x" initial={1}/>').ok, validateMkxIllustration('<Line x1={0} y1={0} x2={1} y2={1}/>').ok, prepareDiagramRepair('```mkx fallback="斜率变化"\n<Line points="0,0 1,2"/>\n```')!.accept('```mkx\n```')]).toEqual([false, false, false, '图解暂时无法显示。斜率变化']);
   });
 
   it('keeps ordinary Markdown intact and separates consecutive complete and pending blocks', () => {
