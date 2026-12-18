@@ -45,10 +45,12 @@ export function utilizationPrior(hits: number, misses: number, missStreak: numbe
 }
 
 /** Cold-pool relative marginal puncture threshold: max(0.65, cos_top3 - 0.03). */
+export const MIN_SEMANTIC_SIMILARITY = 0.65;
+
 export function coldPoolPunctureThreshold(topActiveCosines: readonly number[]): number {
   const sorted = [...topActiveCosines].filter(Number.isFinite).sort((a, b) => b - a);
   const cosTop3 = sorted[2] ?? sorted.at(-1);
-  return cosTop3 === undefined ? 0.65 : Math.max(0.65, cosTop3 - 0.03);
+  return cosTop3 === undefined ? MIN_SEMANTIC_SIMILARITY : Math.max(MIN_SEMANTIC_SIMILARITY, cosTop3 - 0.03);
 }
 
 const day = 86_400_000;

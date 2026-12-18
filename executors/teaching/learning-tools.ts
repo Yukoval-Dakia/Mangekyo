@@ -11,7 +11,7 @@ import { pythonReads, sandboxFields, type PythonRead, type PythonReadValue } fro
 import { createGuidedToolError, formatToolErrorMessage, learningToolError, TOOL_ERROR_CODES, type ToolError } from './tool-error.ts';
 import { nameTool, posIntSchema, resolveToolHandles, stringListSchema, textSchema, toolDef, unexpectedToolField } from './tool-input.ts';
 import {
-  artifactExamples, diagramSavePageTool, workspaceDefinitions,
+  artifactExamples, diagramSavePageTool, modelWriteReceipt, workspaceDefinitions,
   type ReceiveStudyImage, type StudyImage, type WorkspaceWriteReceipt,
 } from './workspace-tools.ts';
 
@@ -65,6 +65,40 @@ export function standingDirectiveSpec(offer: (draft: StandingDirectiveDraft) => 
 }
 
 export type MotifReport = { learnerQuote: string; checkId?: string };
+
+// The private receipt points at an immutable learner revision. Neither this
+// receipt nor an accepted textbook edit stores a second copy of the words.
+type ReflectionSource = { sourceId: string; sourceRev: number; accessEpoch: string };
+export type ReflectionOffer = ReflectionSource & { quoteRange: { start: number; end: number } };
+
+export function reflectionSpec(source: ReflectionSource, original: string, record: (ref: ReflectionOffer) => void): ToolSpec {
+  const tool = 'propose_reflection';
+  return defineToolSpec(toolDef(tool,
+    '教材边注候选。若本轮学习者完整说出自己得到的新理解，可逐字提议，留待本人审阅。' +
+    '未理解、否定、复述他人、普通求助、拒绝记录或语义不明时放弃。不可改写或截掉限定。' +
+    'sourceId 用 ' + source.sourceId + '。learnerQuote 为连续逐字的一段，保留原标点，不含教材引文或保存指令。',
+    {
+      sourceId: { type: 'string', const: source.sourceId },
+      learnerQuote: { type: 'string', minLength: 1, maxLength: 1200 },
+    }, ['sourceId', 'learnerQuote']), {
+    access: 'serial', journaled: false, maxCallsPerTurn: 2, label: '核对教材边注原话',
+    async execute(args) {
+      const quote = typeof args.learnerQuote === 'string' ? args.learnerQuote : '';
+      const start = original.indexOf(quote);
+      if (args.sourceId !== source.sourceId || start < 0 || start !== original.lastIndexOf(quote) ||
+          !quote.trim() || quote.length > 1200 || !quote.isWellFormed()) {
+        return teachingToolResult(formatLearningResult(toolFailure(
+          'invalid_args', '本次追问里找不到唯一的逐字原话。核对标点，不能改写，不确定请放弃。', { tool, args: {} }, 'learnerQuote',
+        )), { summary: '未核实边注原话' });
+      }
+      record({ ...source, quoteRange: { start, end: start + quote.length } });
+      return teachingToolResult({
+        ok: true, state: 'candidate', level: 2, published: false, learnerQuote: quote,
+        confirmation: '只在教材原段旁点「钉在段旁」才能采纳，聊天里不能保存或确认。勿改写原话，继续回应学习内容。',
+      }, { summary: '边注待本人确认' });
+    },
+  });
+}
 
 export function motifReportSpec(record: (report: MotifReport) => void, source: (quote: string) => MotifReport | undefined) {
   const tool = 'report_motif_counterexample';
@@ -343,7 +377,7 @@ type WorkspaceFailure = {
 };
 const PASSTHROUGH_CODES = new Set<ToolErrorCode>(TOOL_ERROR_CODES);
 const RETRYABLE_TOOLS = new Set([
-  'open_learning', 'search_learning', 'search_workspace', 'save_page', 'save_edge', 'save_belief', 'mount_artifact',
+  'open_learning', 'search_learning', 'search_workspace', 'read_context', 'save_page', 'save_edge', 'save_belief', 'mount_artifact',
 ]);
 
 function adaptWorkspaceError(value: WorkspaceFailure, name: HostedTool, catalog?: 'workspace-v2'): LearningError {
@@ -381,6 +415,41 @@ function adaptWorkspaceError(value: WorkspaceFailure, name: HostedTool, catalog?
 
 export function adaptWorkspaceResult(raw: string, name: HostedTool, catalog?: 'workspace-v2'): LearningResult {
   const value = JSON.parse(raw);
+  if (name === 'search_learning' && value?.ok !== false && Array.isArray(value?.results)) {
+    let concept = false, columns = false;
+    const named = Array.isArray(value.namedPages) && value.namedPages.length > 0;
+    for (const hit of value.results) {
+      if (!isRecord(hit) || typeof hit.id !== 'string') continue;
+      if (hit.kind === 'page' && hit.sourceRef) hit.open = { refs: JSON.stringify(hit.sourceRef), lens: 'raw' };
+      if (hit.kind === 'concept') {
+        concept = true;
+        hit.compare = { refs: hit.id, lens: 'trajectory' };
+      }
+      if (hit.kind === 'attempt') {
+        if (hit.fields) columns = true;
+        hit.submission = { refs: hit.id, lens: 'raw' };
+        hit.wholeSubmission = { refs: hit.id, lens: 'raw', part: 'submission' };
+        hit.withFeedback = { refs: hit.id, lens: 'diagnose' };
+      }
+    }
+    if (named) value.next = {
+      tool: 'open_learning', choices: 'namedPages[].open',
+      why: '点名笔记已找到。直接用对应的 open 作为完整参数。不要用来源作答、操作摘要或保存回执代替正文。',
+    };
+    if (columns) value.readField = '此列表不是交卷次序。按知识点数第几次或跨次对照先查 kind:concept。' +
+      '交卷包含两位作者。只查一栏时，用 submission 加 part:{number,requested,field,query}。' +
+      'requested 逐字摘录用户指定的栏目。原题用 question，本人填写的内容用 answer。先核对 submittedAt，版本不符不打开。';
+    if (concept) {
+      value.practice = {
+        order: '用对应概念的 compare 调 open_learning。同名练习不证明关联。先按这次要解决的问题挑视图。',
+        contrasts: '核对独立作答可直接给 compare 加 part:{contrast,field}。锚定最新一组，latest 只取这一组，' +
+          'previous 再取前一组，same 或 opposite 再取最近的同判定或相反判定。可用 minDays 限两组最少间隔的整天数。' +
+          '看本人填了什么只要 field:"answer"，已含日期、原答、出处及判定。看原题选 question，比较两栏才选 both。保留并列。',
+        select: '按日期或次序查特定一次，给 compare 加 part="catalog"，看 positions，复制题项 part 再加 field 精读。' +
+          '省略 part 只取目录。要找受助、订正等多种作答可明确选 part:"mixed"。',
+      };
+    }
+  }
   if (value?.ok !== false) return { ok: true, data: value };
   if (name !== 'open_learning' || !Array.isArray(value.items)) return adaptWorkspaceError(value, name, catalog);
   const warnings: LearningError[] = [];
@@ -392,7 +461,7 @@ export function adaptWorkspaceResult(raw: string, name: HostedTool, catalog?: 'w
   });
   return value.code === 'partial_success'
     ? { ok: true, data: { code: value.code, items }, warnings }
-    : { ...adaptWorkspaceError(value, name, catalog), items };
+    : { ...(items.length === 1 && warnings[0] ? warnings[0] : adaptWorkspaceError(value, name, catalog)), items };
 }
 
 const saveQuestionDefinition = toolDef(
@@ -487,31 +556,41 @@ export function learningHostDefinitions(
   artifact?: ToolDefinition,
   externalSourceRead?: ToolDefinition,
   methodTemplates?: boolean,
+  sections?: readonly string[],
 ): LearningTools['definitions'] {
   return {
     search_learning: renamed('search_learning'),
     open_learning: renamed('open_learning'),
     read_context: toolDef(
       'read_context',
-      '读取已授权学习上下文。intent=tutoring/conversation 读当前辅导上下文（无需额外参数）；planning/execution 读计划或执行情况；history 按科列原件和近45天批改错题；' +
+      '读取已授权学习上下文。tutoring 深读当前材料、学情和依据，可用 query 聚焦某个概念。planning/execution 读计划或执行情况。history 按科列原件和近45天批改错题。' +
+      '回看同页或本卷对话选 history。prior_question.visibleText 是可引用的学习者原话，保留其中的题号和名称。id 只用于引用标记。' +
+      'shadow 查朗读练习的原句和自评，query 可选原句片段。visibleText 是学习者看到的原文。没有声音分析。' +
       'radar 读学情雷达（仅 radar 支持 horizon_hours）；从返回的 omitted.expand 可打开更多已授权内容。' +
         (manageBeliefs ? '更正或忘记记忆前，用 intent="management" 与可选 query 查找原条目。' : ''),
       {
         intent: {
           type: 'string',
-          enum: ['radar', 'conversation', ...allowedIntents],
-          description: '要读取的上下文视点；日常答疑只需传 { intent: "tutoring" }。',
+          enum: ['radar', 'shadow', ...allowedIntents],
+          description: '答疑选 tutoring。以前在这页或本卷的对话、原件和错题选 history。找不到原话要说明记录的范围。',
         },
-        ...(manageBeliefs
-          ? {
-              query: {
-                type: 'string',
-                minLength: 1,
-                maxLength: 120,
-                description: '仅当 intent="management" 时有效，用于按关键词查找记忆条目；tutoring 等其他 intent 请勿传。',
-              },
-            }
-          : {}),
+        ...(sections?.length && { section: {
+          type: 'string', enum: sections,
+          description: '只读所需区域。history 的 discussion 取同页旧提问，inventory 取原件和错题。其余配 tutoring。应用当前偏好选 preferences，不传 query。',
+        } }),
+        query: {
+          type: 'string', minLength: 1, maxLength: 120,
+          description: '查以前的会话时留空。history 的 query 会按字面限制学科、概念、标题和原文，翻页自动沿用。辅导时可传概念或题目片段。' +
+            (manageBeliefs ? '管理记忆时可按原文查找。' : ''),
+        },
+        methodRef: {
+          type: 'string', pattern: '^m[1-9][0-9]{0,2}$',
+          description: '只读目录中相符的一项。传 intent=tutoring、methodRef 和 methodUse。无关或不在目录时勿展开。',
+        },
+        methodUse: {
+          type: 'string', enum: ['quote', 'paraphrase', 'apply'],
+          description: '随 methodRef 按本轮意愿选择。逐字引用用 quote，要求换说法或不要照抄用 paraphrase，仅需要示范用 apply。',
+        },
         horizon_hours: {
           type: 'integer',
           minimum: 1,
@@ -681,7 +760,16 @@ const TARGET_FIELDS: Record<string, readonly string[]> = {
 const learningTarget = (tool: string, args: Record<string, unknown>): string => {
   if (tool === 'open_learning') {
     const refs = typeof args.refs === 'string' ? [args.refs] : Array.isArray(args.refs) ? args.refs : [];
-    return [...new Set(refs.map(canonicalRef).filter(Boolean))].sort().join(',');
+    const targets = [...new Set(refs.map(canonicalRef).filter(Boolean))].sort();
+    if (!targets.length) return '';
+    const lens = args.lens === 'diagnose' || args.lens === 'trajectory' ? args.lens : 'raw';
+    const part = typeof args.part === 'string' ? args.part : 'whole';
+    return JSON.stringify([targets, lens, part]);
+  }
+  if (tool === 'read_context') {
+    if (!args.intent) return '';
+    const scope = [args.intent, args.query, args.expand, args.horizon_hours, args.methodRef, args.section];
+    return createHash('sha256').update(JSON.stringify(scope)).digest('hex');
   }
   if (tool === 'save_edge' || tool === 'save_relation') return [args.from, args.to].map(canonicalRef).filter(Boolean).join('->');
   if (tool === 'run_sandbox' || tool === 'mount_artifact') return '';
@@ -732,7 +820,7 @@ export function publishLearningWithArchive(
     /* ignore */
   }
   const d = isRecord(parsed?.data) ? parsed.data : {};
-  const header = { status: d.status, ref: d.ref, rev: d.rev, undo_token: d.undo_token, proposal_id: d.proposal_id, cursor: d.cursor };
+  const header = { status: d.status, ref: d.ref, rev: d.rev, undoable: d.undoable, proposal_id: d.proposal_id, cursor: d.cursor };
   const head = safeSlice(output, 600);
   let tailStart = Math.max(head.length, output.length - 300);
   if (tailStart < output.length && output.charCodeAt(tailStart) >= 0xdc00 && output.charCodeAt(tailStart) <= 0xdfff) tailStart++;
@@ -910,7 +998,7 @@ export function buildLearningToolSpecs(
         const val = await host.execute(name, args, {
           step: ctx.step, handles: accessRes.handles, priorRead: ctx.priorRead, receiveImage: img => { image = img; },
         });
-        const output = formatLearningResult(val);
+        const output = formatLearningResult(val.ok ? { ...val, data: modelWriteReceipt(val.data) } : val);
         if (!val.ok) {
           onMeta?.(ctx.callId, { isError: true });
           return failOut(val, `学习工具 · ${name}`);

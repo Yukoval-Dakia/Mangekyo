@@ -1,4 +1,6 @@
 import { offeringTools } from '../research/offering-tools.ts';
+import { createToolError } from '@mangekyo/contracts/tool-error';
+import { readShadowRecollection } from '../knowledge/shadow-observations.ts';
 import { queryLearnerModel } from '@mangekyo/executor-memory-engine/dialectic';
 import {
   executeExternalSourceRead, externalSourceReadDefinition, externalSourceReadToolName, externalSourceReadWriteKeys,
@@ -22,7 +24,9 @@ import { captureSourceType } from '@mangekyo/module-capture/views/source';
 import { memoryRetrieveQuery } from '@mangekyo/module-companion/views/belief';
 import { ClaimInputError } from '@mangekyo/module-companion/views/claim';
 import { truncateCodepoints } from '@mangekyo/module-companion/views/recall-budget';
-import { recallRegions, type ContextBundle, type MemoryIntent, type RegionPage } from '@mangekyo/module-companion/views/recall-packet';
+import {
+  recallSections, type ContextBundle, type MemoryIntent, type RecallSection, type RegionPage,
+} from '@mangekyo/module-companion/views/recall-packet';
 import { isCuriosityIsolated } from '@mangekyo/module-learner/views/curiosity-isolation';
 import rule from '@mangekyo/module-plan/facts/rule';
 import { examClock } from '@mangekyo/module-plan/views/campaign-and-micro';
@@ -44,6 +48,7 @@ import { purpose, stableId, storageRead, studioHost, studioLearner, studioModule
 import { readTeachingTurn } from '../core/reading.ts';
 import { executeStudyMethodTool } from '../core/study-method.ts';
 import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
+import { teachingRecipient } from '../knowledge/context-focus.ts';
 import { questionReceiptsCurrent, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
 import { verifyRetentionBases, type RetentionBasis } from '../knowledge/learner-radar.ts';
 import { openStudioRetrieval } from '../knowledge/studio-retrieval.ts';
@@ -51,10 +56,19 @@ import { readLearningSdk } from './learning-sdk.ts';
 import type { openWorkspaceTools } from './workspace-agent.ts';
 
 const intents = ['tutoring', 'planning', 'execution', 'history'] as const satisfies readonly MemoryIntent[];
+const pausedRecall = () => createToolError('not_found',
+  '本轮已暂停个人学习记忆。请直接说明暂时无法查阅，不再尝试从其他工具或材料拼出旧记录。');
 const contextRetry = (intent: MemoryIntent | 'radar', query?: string) => ({
   tool: 'read_context', args: { intent, ...(query ? { query } : {}) },
 });
-const allowedReadKeys = new Set(['intent', 'horizon_hours', 'expand', 'query']);
+const allowedReadKeys = new Set(['intent', 'horizon_hours', 'expand', 'query', 'methodRef', 'methodUse', 'section']);
+const sectionNames = Object.keys(recallSections) as RecallSection[];
+
+function preferenceResult(context: ContextBundle) {
+  const partial = context.omitted.some(entry => entry.region === 'preferences' && entry.reason === 'budget');
+  if (partial) return 'partial';
+  return context.data.preferences?.length ? 'available' : 'unavailable';
+}
 
 const trimmedText = (value: unknown) => typeof value === 'string' ? value.trim() : '';
 
@@ -134,7 +148,10 @@ export function openLearningTools(options: {
   workspace: ReturnType<typeof openWorkspaceTools>; maySend: WorkspaceSourceRecipient;
   authorize(tx: ReadTransaction): Promise<void>; authorizeRemote(): Promise<boolean>;
   track(witness: WorkspaceWitness): void; trackRetention(basis: RetentionBasis): void;
-  readContext(intent: MemoryIntent, step: number, expand?: RegionPage, query?: string): Promise<ContextBundle | undefined>;
+  admitPersonalRecall?(): boolean;
+  readContext(
+    intent: MemoryIntent, step: number, expand?: RegionPage, query?: string, methodRef?: string, section?: RecallSection,
+  ): Promise<ContextBundle | undefined>;
   onDelivered: NonNullable<LearningTools['onDelivered']>;
   saveBelief(args: Record<string, unknown>, step: number): Promise<string>;
   externalSources?: Pick<ExternalSourceHost, 'readTool'>;
@@ -142,7 +159,7 @@ export function openLearningTools(options: {
   const { db, turn, workspace, maySend, authorize } = options;
   const allowedIntents: readonly MemoryIntent[] = options.manageBeliefs ? [...intents, 'management'] : intents;
   const artifact = workspace.presentationTool;
-  const pages = new Map<string, RegionPage>();
+  const pages = new Map<string, { page: RegionPage; intent: MemoryIntent; query?: string; section?: RecallSection }>();
   const calcArtifacts = new Map<string, PersistedCalcArtifact>();
   const externalReadHost = options.externalSources?.readTool && {
     read: (input: Parameters<NonNullable<ExternalSourceHost['readTool']>>[0], { step }: { step: number }) =>
@@ -239,9 +256,11 @@ export function openLearningTools(options: {
     if (name === 'manage_activity' && (action === 'reconcile_schoolwork' || action === 'report_overload')) {
       return executeSchoolCopilot(action, work, step);
     }
+    // Old in-flight calls can still reach the same mounting path. New
+    // declarations only advertise mounting on the dedicated tool.
     if (!artifact || (name === 'manage_activity' && action !== 'mount_artifact'))
       return toolFailure(
-        'invalid_args', 'manage_activity 支持 mount_artifact、reconcile_schoolwork 或 report_overload。', learningToolFallback(name),
+        'invalid_args', '请使用已提供的学习活动，校内作业用 reconcile_schoolwork，过载用 report_overload。', learningToolFallback(name),
       );
     const mount = enrichMountArgsWithCalcBindings(name === 'manage_activity' ? work : args, calcArtifacts);
     return adaptWorkspaceResult(await workspace.execute('mount_artifact', mount, step), name);
@@ -253,10 +272,12 @@ export function openLearningTools(options: {
       return toolFailure('invalid_args', '请提供 1–400 字的认知查询问题。', learningToolFallback(name), 'question');
     const depth = args.depth === 'deep' || args.depth === 'dialectic' ? 'deep' : 'quick';
     await priorRead;
+    if (options.admitPersonalRecall?.() === false) return pausedRecall();
     const result = await studioHost(db).snapshot(async tx => {
       await authorize(tx);
-      const retrieval = await openStudioRetrieval(tx, [], maySend);
-      return queryLearnerModel(tx, { question: truncateCodepoints(question, 320), depth, anchors: [] }, retrieval);
+      const retrieval = await openStudioRetrieval(tx, [], teachingRecipient(maySend), new Date(), undefined, undefined, turn);
+      return queryLearnerModel(tx, { question: truncateCodepoints(question, 320), depth, anchors: [] },
+        { ...retrieval, requireRelevance: true });
     });
     result.witnesses.forEach(w => options.track({ id: w.id, rev: w.rev, epoch: w.epoch, type: w.type, mode: w.mode ?? 'following' }));
     return { ok: true, data: result };
@@ -268,15 +289,42 @@ export function openLearningTools(options: {
     if (unknownKeys.length) {
       return toolFailure(
         'invalid_args',
-        `不支持的参数：${unknownKeys.join('、')}。仅支持 intent（及 radar 的 horizon_hours、management 的 query、分页 expand）。`,
+        `不支持的参数：${unknownKeys.join('、')}。可传 intent、雷达时长 horizon_hours、辅导或记忆检索 query、分页 expand。`,
         contextRetry('tutoring'),
       );
     }
+    const method = args.methodRef;
+    const use = args.methodUse;
+    let section = sectionNames.find(value => value === args.section);
+    if (args.section !== undefined && (!section || args.intent !== recallSections[section][0] ||
+        method !== undefined || args.horizon_hours !== undefined || (section === 'preferences' && args.query !== undefined))) {
+      const suggested = section ? recallSections[section][0] : 'tutoring';
+      return toolFailure('invalid_args', '检查视点和区域。单独读偏好时不传检索词。', contextRetry(suggested), 'section');
+    }
+    if (use !== undefined && (!method || (use !== 'quote' && use !== 'paraphrase' && use !== 'apply')))
+      return toolFailure('invalid_args', 'methodUse 仅用于点读教法。', contextRetry('tutoring'), 'methodUse');
+    if (method !== undefined && (args.intent !== 'tutoring' || args.expand !== undefined || args.query !== undefined ||
+        args.horizon_hours !== undefined || typeof method !== 'string' || !/^m[1-9][0-9]{0,2}$/u.test(method))) {
+      return toolFailure('invalid_args', '仅传 tutoring 和一个目录中的 methodRef。', contextRetry('tutoring'), 'methodRef');
+    }
+    if (args.intent === 'shadow') {
+      if (args.expand !== undefined || args.horizon_hours !== undefined ||
+          (args.query !== undefined && (typeof args.query !== 'string' || !args.query.trim() || args.query.length > 140)))
+        return toolFailure('invalid_args', '只传 shadow 和可选的一小段原句。', { tool: name, args: { intent: 'shadow' } });
+      const query = typeof args.query === 'string' ? args.query : undefined;
+      if (options.admitPersonalRecall?.() === false) return pausedRecall();
+      const recalled = await confirmExternalSourceRead(db, studioLearner, async (tx, check) => {
+        await authorize(tx);
+        return readShadowRecollection(tx, check, async fact => maySend(fact), query);
+      });
+      if (!recalled) return toolFailure('not_found', '没有可核对的跟读自评。', learningToolFallback(name));
+      for (const w of recalled.basis) options.track({ ...w, mode: w.mode ?? 'following' });
+      return { ok: true, data: recalled.observation };
+    }
     if (args.intent === 'radar') {
-      if (args.expand !== undefined)
+      if (args.expand !== undefined || args.query !== undefined)
         return toolFailure(
-          'invalid_args', 'radar 视点不支持 expand，请直接传 { intent: "radar" }。',
-          contextRetry('radar'), 'expand',
+          'invalid_args', '雷达只支持可选的时间范围。', contextRetry('radar'), args.query !== undefined ? 'query' : 'expand',
         );
       const horizon = args.horizon_hours === undefined ? {} : { horizon_hours: args.horizon_hours };
       return adaptWorkspaceResult(await workspace.execute('read_learner_radar', horizon, step), name);
@@ -286,29 +334,53 @@ export function openLearningTools(options: {
       return toolFailure('not_found', '此上下文意图尚无授权的生产读取。', contextRetry('tutoring'));
     let query: string | undefined;
     try {
-      if (intent === 'management') query = memoryRetrieveQuery({ query: args.query });
+      if (intent === 'management' || intent === 'tutoring' || intent === 'history') query = memoryRetrieveQuery({ query: args.query });
+      else if (args.query !== undefined) return toolFailure('invalid_args', '这个视点不支持检索词。', contextRetry(intent), 'query');
     } catch (error) {
       if (!(error instanceof ClaimInputError)) throw error;
       return toolFailure('invalid_args', error.message, contextRetry(intent), 'query');
     }
-    const next = contextRetry(intent, query);
     let expand: RegionPage | undefined;
     if (args.expand !== undefined) {
-      expand = pages.get(canonicalJsonString(args.expand));
-      if (!expand) return toolFailure('not_found', '请传本轮已返回的展开位置。', next, 'expand');
-      try {
-        recallRegions(intent, 8192, expand);
-      } catch {
-        return toolFailure('invalid_args', '展开位置与所选意图不符。', next, 'expand');
-      }
+      const saved = pages.get(canonicalJsonString(args.expand));
+      if (!saved) return toolFailure('not_found', '请传本轮已返回的展开位置。', contextRetry(intent, query), 'expand');
+      if (saved.intent !== intent || (query !== undefined && saved.query !== query) ||
+          (section !== undefined && saved.section !== section))
+        return toolFailure('invalid_args', '请沿用此前的视点和检索词。', contextRetry(intent, query), 'expand');
+      expand = saved.page;
+      query = saved.query;
+      section = saved.section;
     }
-    const context = await options.readContext(intent, step, expand, query);
+    if ((intent === 'tutoring' || intent === 'history') && options.admitPersonalRecall?.() === false) return pausedRecall();
+    const context = await options.readContext(intent, step, expand, query, method, section);
     if (!context || context.omitted.some(item => item.reason === 'basis_stale'))
-      return toolFailure('basis_stale', '上下文见证已变化。', next);
+      return toolFailure('basis_stale', '上下文见证已变化。', contextRetry(intent, query));
+    if (method && !context.data.verified_playbooks?.length)
+      return toolFailure('not_found', '本轮没有可打开的对应教法。', contextRetry('tutoring'), 'methodRef');
+    if (intent === 'history' && query && !expand && !context.data.chronicle?.length &&
+      context.omitted.some(item => item.region === 'chronicle' && item.reason === 'unknown')) {
+      return toolFailure('not_found', '检索词没有命中。若要找当前对象上的旧会话，请只传 history，不带检索词。',
+        contextRetry('history'), 'query');
+    }
     context.omitted.forEach(item => {
-      if (item.reason === 'budget') pages.set(canonicalJsonString(item.expand), item.expand);
+      if (item.reason === 'budget') pages.set(canonicalJsonString(item.expand), {
+        page: item.expand, intent, ...(query && { query }), ...(section && { section }),
+      });
     });
-    return { ok: true, data: context };
+    if (!use) {
+      const preferences = intent === 'tutoring' && !method && (!section || section === 'preferences') &&
+        (!expand || expand.region === 'preferences') && !query;
+      return {
+        ok: true, data: context, ...(section && { section }),
+        ...(preferences && { preferenceScope: preferenceResult(context) }),
+      };
+    }
+    // The model chose a presentation, not a new purpose or an assertion of
+    // adoption. Keep the gateway packet and its digest exactly as delivered.
+    const presentation = use === 'quote' ? '如合用，连续照录，出处紧贴右引号，标点在出处之后。' :
+      use === 'paraphrase' ? '用自己的话解释并注明出处。不要在正文任何位置复写原句，包括开场。' :
+        '直接从当前问题的具体一步开始示范。省去原句和原文介绍。';
+    return { ok: true, data: context, methodUse: use, presentation: presentation + '可用教法名称配引用标记，勿显示内部代号。' };
   };
 
   return {
@@ -324,6 +396,7 @@ export function openLearningTools(options: {
     },
     definitions: learningHostDefinitions(
       options.manageBeliefs, allowedIntents, artifact, externalReadHost && externalSourceReadDefinition, options.methodTemplates,
+      sectionNames.filter(name => allowedIntents.includes(recallSections[name][0])),
     ),
     async execute(name, args, context) {
       const { step, receiveImage, priorRead } = context;
@@ -430,7 +503,10 @@ export function openLearningTools(options: {
       }
       if (Array.isArray(state.pages)) {
         for (const entry of state.pages) {
-          if (Array.isArray(entry) && typeof entry[0] === 'string') pages.set(entry[0], entry[1] as RegionPage);
+          if (!Array.isArray(entry) || typeof entry[0] !== 'string') continue;
+          const saved = entry[1];
+          if (saved?.page && allowedIntents.includes(saved.intent) && entry[0] === canonicalJsonString(saved.page))
+            pages.set(entry[0], saved);
         }
       }
     },

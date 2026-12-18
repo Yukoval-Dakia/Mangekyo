@@ -34,7 +34,7 @@ async function classroomStartRoute(tx: k.ReadTransaction, route: Route, currentO
   if (!recipient || !confirmed) throw new hc.RequestError(403, '请确认模型账户与工作区教学授权。');
   await assertCurrentLessonSource(tx, currentObject);
   const maySend = hc.externalSourceRecipient(recipient);
-  const source = await readCurrentLearningObject(tx, currentObject, maySend);
+  const source = await readCurrentLearningObject(tx, currentObject, maySend, undefined, hc.purpose, 'preview');
   if (!source?.view.content.trim()) throw unavailable();
   extra.currentObject = { ...currentObject, basisDigest: source.basisDigest };
   const resources = await hc.externalSourceSendBasis(tx, source.basis, maySend);
@@ -130,8 +130,22 @@ export async function prepareLesson(
     if (snapshot.resources.length) await hc.confirmExternalSourceDispatch(db, snapshot.resources).catch(hc.rethrowEndpointError);
   };
   const channel = hc.authorizedFetchChannel(hc.studioHost(db), authorize, signal, fetch, confirm);
+  const window = source?.reading;
+  const selection = start.currentObject;
   const prepare = (id: string) => prepareClassroomHandout(input, {
     requestId: id, ...channel, loadProvider: async () => revision ? settings : null,
+    ...(selection && window && { material: {
+      window,
+      expand: async locator => {
+        await confirm();
+        return hc.studioHost(db).snapshot(async tx => {
+          await check(tx);
+          const current = await readCurrentLearningObject(tx, selection, maySend, undefined, hc.purpose, { window, locator });
+          if (!current?.reading || current.basisDigest !== source.basisDigest) throw unavailable();
+          return current.reading;
+        });
+      },
+    } }),
   });
   const lesson = revision ? await hc.runConfirmedEndpointEffect(db, {
     scope: retry ? 'classroom-reprepare' : backgroundBinding ? 'classroom-prep' : 'classroom-start',

@@ -177,14 +177,19 @@ export function foldMisconceptions(rows: Observation[], signals = new Map<string
 
 // A slot may describe two competing patterns. Never borrow the stronger one's label for the other pattern.
 type ExampleCause = Pick<OpenedMisconception['value'], 'competition' | 'patternKey' | 'status' | 'inhibitionAnchor' | 'errorStage'>;
-export function competingIntuition(value: ExampleCause) {
-  const { competition, patternKey, status, inhibitionAnchor, errorStage } = value;
+export function matchingCompetition({ competition, patternKey, status }: Pick<ExampleCause, 'competition' | 'patternKey' | 'status'>) {
   if (status === 'resolved' || competition?.state !== 'observed' || !competition.evidence_refs.length) return;
   const signature = competitionSignature(patternKey);
-  const model = projectModelCompetitionView({
-    ...competition, competing_models: competition.competing_models.filter(m => m.model_id === signature),
-  }).activeModel;
-  if (!model || !model.evidence_count || !Number.isFinite(model.log_likelihood_ratio)) return;
+  const matching = competition.competing_models.filter(m => m.model_id === signature && m.evidence_count > 0 &&
+    Number.isFinite(m.log_likelihood_ratio));
+  if (matching.length) return { ...competition, competing_models: matching };
+  return;
+}
+export function competingIntuition(value: ExampleCause) {
+  const { inhibitionAnchor, errorStage } = value;
+  const competition = matchingCompetition(value);
+  const model = competition && projectModelCompetitionView(competition).activeModel;
+  if (!model) return;
   return { ...inhibitionAnchor, errorStage, strength: model.log_likelihood_ratio };
 }
 

@@ -27,6 +27,8 @@ export type ContextCandidateItem = {
   readonly isAntiPattern?: boolean;
   readonly isLocalRubricOverlay?: boolean;
   readonly priority?: number;
+  /** Opaque to the view. Returned only for candidates that survived all masks and budgets. */
+  readonly selectionKey?: string;
   readonly regionMaxTokens?: number;
   readonly surfacesVisible?: readonly ContextSurface[];
 };
@@ -218,12 +220,12 @@ function groupCandidates(
   return Map.groupBy(admitted, item => item.blockId);
 }
 
-export function applySurfaceMask(
+export function selectSurfaceContext(
   surface: ContextSurface,
   privacyProfile: PrivacyProfile,
   candidates: readonly ContextCandidateItem[],
   options: AssembleBlockOptions,
-): AssembledLearnerContext {
+): { context: AssembledLearnerContext; selected: readonly string[]; recalledIds: readonly string[] } {
   const mask = SURFACE_BLOCK_MASKS[surface];
   const stripPersona = mask.stripPersona || options.blindRehearsal === true;
   const pacing = stripPersona ? undefined : options.pacing;
@@ -244,13 +246,23 @@ export function applySurfaceMask(
   const b9Reserve = hasLedger ? Math.min(mask.blockBudgets.B9 ?? total, total) : 0;
   let remainingTotal = Math.max(0, total - b9Reserve);
   const blocks: AssembledContextBlock[] = [];
+  const selected: string[] = [];
+  const recalledIds = new Set<string>();
   const witnessMap = new Map<string, ContextWitness>();
+  const include = (ref: ContextWitness) => {
+    const key = JSON.stringify([ref.id, ref.rev, ref.epoch, ref.mode]);
+    witnessMap.set(key, ref);
+  };
   const assembleItem = (item: ContextCandidateItem) => {
     const { factId, rev, epoch, factType, text, sourceLabel, conclusionTier, fatigue_kind } = item;
-    for (const ref of item.basis ?? []) witnessMap.set(`${ref.id}:${ref.rev}:${ref.epoch}`, ref);
+    if (item.selectionKey) selected.push(item.selectionKey);
+    if (item.blockId === 'B5' || item.blockId === 'B6' || item.blockId === 'B7') {
+      if (factId) recalledIds.add(factId);
+      for (const ref of item.basis ?? []) recalledIds.add(ref.id);
+    }
+    for (const ref of item.basis ?? []) include(ref);
     if (factId && rev !== undefined && epoch !== undefined && factType) {
-      const key = `${factId}:${rev}:${epoch}`;
-      witnessMap.set(key, witnessMap.get(key) ?? { id: factId, rev, epoch, type: factType, mode: item.mode ?? 'following' });
+      include({ id: factId, rev, epoch, type: factType, mode: item.mode ?? 'following' });
     }
     return {
       ...(factId ? { factId } : {}),
@@ -268,7 +280,8 @@ export function applySurfaceMask(
     if (!rawItems?.length) continue;
     rawItems.sort((a, b) => (a.priority ?? 50) - (b.priority ?? 50)
       || (a.factId ?? '').localeCompare(b.factId ?? '') || a.text.localeCompare(b.text));
-    const deduped = dedupeByKey(rawItems, item => item.text);
+    const deduped = dedupeByKey(rawItems, item => blockId === 'B6' || blockId === 'B7'
+      ? JSON.stringify([item.factId, item.rev, item.selectionKey, item.text]) : item.text);
     const budget = total === 0 ? undefined : Math.min(mask.blockBudgets[blockId] ?? remainingTotal, remainingTotal);
     const { kept, renderedText, estimatedTokens } = fitBlock(blockId, deduped, budget, pacing);
     recordOmission('budget', blockId, deduped.length - kept.length, OMISSION_LABELS.budget);
@@ -301,7 +314,7 @@ export function applySurfaceMask(
   }
 
   const watermark = options.watermark ?? [];
-  return {
+  const context: AssembledLearnerContext = {
     version: 1, surface, privacyProfile, blocks, witnesses: [...witnessMap.values()], omissions,
     staleFallbackUsed: options.staleFallbackUsed === true, watermark,
     digest: computeFnv1aDigest(
@@ -316,6 +329,11 @@ export function applySurfaceMask(
     ),
     totalEstimatedTokens: blocks.reduce((sum, b) => sum + b.estimatedTokens, 0),
   };
+  return { context, selected, recalledIds: [...recalledIds] };
+}
+
+export function applySurfaceMask(...args: Parameters<typeof selectSurfaceContext>): AssembledLearnerContext {
+  return selectSurfaceContext(...args).context;
 }
 
 export const assembleLearnerContextBlocks = applySurfaceMask;

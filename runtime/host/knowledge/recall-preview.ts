@@ -1,4 +1,5 @@
-import { listLiveFactRows, snapshotFactReaders, type FactId, type FactSnapshot, type ReadTransaction } from '@mangekyo/kernel/host-api';
+import { listLiveFactRows, readFactOrigin, snapshotFactReaders,
+  type FactId, type FactSnapshot, type ReadTransaction } from '@mangekyo/kernel/host-api';
 import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
 import { MEMORY_TYPES, claimBlock } from '@mangekyo/module-companion/views/learner-context-assembler';
 import { admittedActivityFragments } from '@mangekyo/module-companion/views/activity-evidence';
@@ -7,7 +8,12 @@ import { arr, rec, str } from '@mangekyo/module-learner/views/mastery';
 import { teachingRead } from '../core/identity.ts';
 import { trySync } from '../core/read-support.ts';
 import { openClaimBasis, openFactWith, parseStoredClaim } from './claim-evidence.ts';
-import { cleanRecallExcerpt, isStudyRecollection, permitsCompanionRecall, recallText } from './companion-recall.ts';
+import { cleanRecallExcerpt, studyRecollection, permitsCompanionRecall, permitsRecallFact, recallText } from './companion-recall.ts';
+import { reopenDiscussionObject } from './discussion-history.ts';
+import { completedCompanionTurn } from './companion-turn-reads.ts';
+import { readPlaybookRecall } from './context-playbooks.ts';
+import { teachingRecipient } from './context-focus.ts';
+import { openStudioRetrieval } from './studio-retrieval.ts';
 import { memoryBasis, openAuthorizedWorkbookRecall } from './learner-context.ts';
 import { misconceptionWitnesses, readMisconceptions } from './misconceptions.ts';
 import { listMemoryHolds } from './memory-holds.ts';
@@ -51,7 +57,25 @@ export async function readRecallPreview(
   const sources: FactSnapshot[] = [];
   const itemIds = new Map<string, string>();
   let claimExcerpt: string | undefined;
-  if (root.type === 'learner.misconception' || root.type === 'companion.mistakeCrystal' || data.kind === 'misconception') {
+  if (root.type === 'learner.playbook') {
+    const read = teachingRead(tx);
+    const concepts = arr(rec(data.scope).triggerConcepts).map(str);
+    if (concepts.some(id => held.has(id))) return;
+    const pick = await readPlaybookRecall(root, now.getTime(), async ref => {
+      if (held.has(ref.id)) return;
+      const source = await openFactWith(read, ref.id);
+      return source && permitsRecallFact(source) ? source : undefined;
+    }, tx, concepts);
+    if (!pick) return;
+    claimExcerpt = (pick.antiPattern && pick.counters.length ? pick.counters : pick.steps).slice(0, 3).join('。');
+  } else if (['learner.studyMark', 'activity.interactiveCheck', 'content.asset', 'activity.workspaceEntry',
+    'content.knowledgeName'].includes(root.type)) {
+    const reader = await openStudioRetrieval(tx, [], teachingRecipient(() => true), now, held);
+    const concepts = root.type === 'content.knowledgeName' && str(data.entityId) ? [str(data.entityId)] : [];
+    const candidate = await reader.openCandidate({ id, rev, epoch, type: root.type, concepts, basis: concepts, examId: null });
+    if (!candidate) return;
+    claimExcerpt = candidate.point.text;
+  } else if (root.type === 'learner.misconception' || root.type === 'companion.mistakeCrystal' || data.kind === 'misconception') {
     const { items } = await readMisconceptions(tx, f => permitsCompanionRecall(f.type, f.value, f.purpose));
     const cause = items.find(item => item.fact.ref.id === id);
     if (!cause) return;
@@ -85,12 +109,18 @@ export async function readRecallPreview(
       claimExcerpt = opened.excerpt;
     }
   } else if (root.type === 'activity.studyTurn') {
-    if (!isStudyRecollection(recallText(data.answer))) return;
+    const quote = studyRecollection(data);
+    if (!quote || (await readFactOrigin(tx, root.ref.id, root.ref.rev))?.author !== 'learner') return;
+    if (quote.object) {
+      if (!(await completedCompanionTurn(tx, id))) return;
+      if (!(await reopenDiscussionObject(tx, quote.object, held, () => true))) return;
+    }
     sources.push(root);
   } else if (root.type === 'activity.workbookAttempt') {
     sources.push(root);
   }
   if (claimExcerpt !== undefined) {
+    if (!permitsCompanionRecall(root.type, root.value, root.purpose, claimExcerpt)) return;
     const excerpt = cleanRecallExcerpt(claimExcerpt);
     return excerpt ? { excerpt: [...excerpt].slice(0, 360).join('') } : undefined;
   }

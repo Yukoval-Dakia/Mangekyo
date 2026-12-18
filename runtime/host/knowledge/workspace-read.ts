@@ -1,10 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
-import { listMemoryHolds } from './memory-holds.ts';
 import { gradeAttachmentIds } from '../core/workbook-assessment-read.ts';
 import { recallStudy } from '@mangekyo/executor-memory-engine/facade';
 import { learningToolError } from '@mangekyo/teaching/tool-error';
+import { submissionFields } from '@mangekyo/teaching/workspace-tools';
 import {
   guardAccess,
+  listFactIds,
   readAvailable,
   parseManifest,
   readSlotDerivations,
@@ -15,6 +16,7 @@ import {
   type Tick,
 } from '@mangekyo/kernel';
 import { revision } from '@mangekyo/module-content/views/parse';
+import { textbookPageType } from '@mangekyo/module-content/views/asset-contract';
 import { revisionsOnlyChangeGrants } from '@mangekyo/kernel/host-api';
 import { optionalRecord, recordAt } from '@mangekyo/module-activity/views/validation';
 import { workbookWitnessesBy } from '@mangekyo/module-activity/views/evidence-read';
@@ -27,6 +29,7 @@ import {
   workbookAttempt,
   workbookAttemptType,
   workbookFormalAssessmentType,
+  workbookPaper,
   workbookPaperType,
   workbookRubricAssessmentType,
 } from '@mangekyo/module-activity/views/workbook-values';
@@ -64,6 +67,7 @@ import {
 } from '../knowledge/source-read.ts';
 import { trySync } from '../core/read-support.ts';
 import { openStudioRetrieval } from './studio-retrieval.ts';
+import { listMemoryHolds } from './memory-holds.ts';
 
 export { parseWorkspaceSearch, projectWorkspaceSearchResult as workspaceResult };
 
@@ -102,7 +106,51 @@ export async function searchWorkspaceRecords(
   if (!searched) return undefined;
   const { witnesses, ...page } = searched;
   witnesses.forEach(w => access.track?.(...w));
-  return page;
+  if (access.recipient !== 'workspace') return page;
+  const concepts = new Set(page.results.filter(hit => hit.kind === 'concept').map(hit => hit.id));
+  const roots = new Map(witnesses.map(([fact]) => [`${fact.ref.id}@${fact.ref.rev}`, fact]));
+  const attempts = new Map<string, ReturnType<typeof workbookAttempt>>();
+  const catalogs = new Map<string, { refs: string; lens: 'raw'; part: 'catalog' }>();
+  for (const hit of page.results) {
+    const fact = roots.get(`${hit.id}@${hit.rev}`);
+    if (hit.kind === 'attempt' && fact?.type === workbookAttemptType && fact.ref.rev === hit.rev) {
+      attempts.set(hit.id, workbookAttempt(fact.value));
+      if (hit.sourceRef) catalogs.set(hit.id, { refs: JSON.stringify(hit.sourceRef), lens: 'raw', part: 'catalog' });
+    }
+  }
+  // Only compare two records already present on this result page. In
+  // particular, never report a count of links to held or unshared topics.
+  const results = page.results.map(hit => {
+    if (hit.kind !== 'attempt' && hit.kind !== 'paper') return hit;
+    // Search excerpts concatenate several prompts. Keep the locator and
+    // ranking, then choose one item and one field before reading.
+    const directory = { ...hit, excerpt: '', scope: 'directory' };
+    const attempt = attempts.get(hit.id), root = roots.get(`${hit.id}@${hit.rev}`);
+    const paper = attempt?.paper ?? (hit.kind === 'paper' && root?.type === workbookPaperType && root.ref.rev === hit.rev
+      ? workbookPaper(root.value) : undefined);
+    if (!paper) return directory;
+    const entry = {
+      ...directory, items: paper.questions.length,
+      ...(attempt ? {
+        edition: '交卷快照，含交卷时的卷面和本人原答。核对当时版本选这一项。',
+        submittedAt: attempt.submittedAt, open: catalogs.get(hit.id), fields: submissionFields,
+      } : {
+        edition: '发卷原件，不能证明某次交卷时看到什么。交卷副本按 submittedAt 区分，打开目录不取正文。',
+        savedAt: paper.savedAt,
+        submissionsOnPage: [...attempts].filter(([, a]) => a.paperId === hit.id).map(([id, a]) => ({
+          id, submittedAt: a.submittedAt, open: catalogs.get(id),
+        })),
+        findSubmissions: { kind: 'attempt', query: hit.title },
+      }),
+    };
+    if (!concepts.size) return entry;
+    const topics = paper.questions.flatMap(q => q.conceptIds?.filter(id => concepts.has(id)) ?? []);
+    return {
+      ...entry, directTopics: [...new Set(topics)],
+      relation: topics.length ? '有题目直接关联本页概念，独立性另查' : '检索命中，未证实与本页概念关联',
+    };
+  });
+  return { ...page, results };
 }
 
 type Arguments = Record<string, unknown>;
@@ -337,11 +385,18 @@ export async function workspaceQuery(tx: ReadTransaction, args: Arguments, acces
   }
 }
 
+function pagesWithTitle(tx: ReadTransaction, title: string, limit: number) {
+  return listFactIds(tx, {
+    types: [textbookPageType], purpose: 'teaching', jsonField: ['title', title], order: 'changed_desc', limit,
+  });
+}
+
 export async function workspaceSearch(
   tx: ReadTransaction,
   args: Arguments,
   track: SourceTrack,
   maySend: WorkspaceSourceRecipient,
+  learnerRequest?: string,
 ): Promise<string> {
   const result = await workspaceQuery(tx, args, { recipient: 'workspace', track, maySend });
   if (result && 'error' in result && result.code) {
@@ -352,6 +407,26 @@ export async function workspaceSearch(
       result.error,
       result.code === 'basis_stale' ? { tool: 'search_learning', args: query, why: '去掉旧分页位置，重新查询。' } : undefined,
     );
+  }
+  // An explicitly named page can still be openable when it isn't eligible
+  // for ambient indexing. Return handles only. Opening the page remains a
+  // separate, witnessed read, with a second check of every source.
+  if (learnerRequest && result && 'results' in result && Object.keys(args).every(k => ['query', 'kind', 'kinds'].includes(k))) {
+    const { query, kinds } = parseWorkspaceSearch(args);
+    if (query && learnerRequest.includes(query) && (!kinds.length || kinds.includes('page'))) {
+      const ids = await pagesWithTitle(tx, query, 8);
+      const held = ids.length ? await listMemoryHolds(tx) : undefined;
+      const namedPages = [];
+      for (const id of ids) {
+        if (result.results.some(r => r.id === id)) continue;
+        const opened: Parameters<SourceTrack>[] = [];
+        const page = await resolveSource(tx, id, { recipient: 'workspace', maySend, track: (...w) => opened.push(w) });
+        if (page?.kind !== 'page' || page.title !== query || opened.some(([f]) => held?.has(f.ref.id))) continue;
+        opened.forEach(w => track(...w));
+        namedPages.push({ id, title: page.title, rev: page.rev, open: { refs: JSON.stringify(page.sourceRef), lens: 'raw' } });
+      }
+      if (namedPages.length) return JSON.stringify({ ...result, namedPages });
+    }
   }
   return result ? JSON.stringify(result) : workspaceSourceUnavailable;
 }

@@ -1,4 +1,10 @@
 import { readSlotDerivations, type ReadTransaction } from '@mangekyo/kernel';
+import { confirmedTeachingMethod, learningToolsMethod, methodName, slotType } from '../core/identity.ts';
+
+export async function completedCompanionTurn(tx: ReadTransaction, id: string) {
+  const methods = [methodName, confirmedTeachingMethod, learningToolsMethod];
+  return (await listCompletedCompanionTurns(tx, slotType, methods, id))[0];
+}
 
 export async function listCompletedCompanionTurns(
   tx: ReadTransaction, slotType: string, teachingMethods: readonly string[], slotKey?: string,

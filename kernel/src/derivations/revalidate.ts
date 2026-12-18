@@ -21,17 +21,25 @@ const invalid = (reason: string): ManifestVerdict => ({ kind: 'invalid', reason 
 const valid = (behind = false): ManifestVerdict => ({ kind: 'valid', freshness: behind ? 'behind' : 'current' });
 
 export async function readCurrentValueDerivations<Value>(
-  tx: ReadTransaction, type: string, limit: number, id?: string, key?: string, deriverPrefix?: string,
+  tx: ReadTransaction, type: string,
+  window: number | { limit: number; valuePath: readonly string[]; oneOf: readonly string[] },
+  id?: string, key?: string, deriverPrefix?: string,
 ) {
+  // A dimension resolved during gather is only present in the published value.
+  // Select the latest current derivation per requested dimension, before LIMIT.
+  const { limit, valuePath, oneOf } = typeof window === 'number' ? { limit: window, valuePath: null, oneOf: null } : window;
+  const path = valuePath && ['value', ...valuePath];
   return (await tx.query<CurrentValueDerivation<Value>>(
-    `SELECT d.id, d.slot_type, d.slot_key, d.deriver, d.effective_tick::text, d.value, d.manifest
+    `SELECT ${path ? 'DISTINCT ON (d.value #>> $7::text[])' : ''}
+       d.id, d.slot_type, d.slot_key, d.deriver, d.effective_tick::text, d.value, d.manifest
      FROM slot_state s JOIN derivations d ON (d.learner_id,d.slot_type,d.slot_key,d.id)=(s.learner_id,s.slot_type,s.slot_key,s.current_id)
      WHERE s.learner_id=$1 AND s.slot_type=$2 AND ($3::text IS NULL OR d.id=$3)
        AND ($5::text IS NULL OR d.slot_key=$5) AND ($6::text IS NULL OR starts_with(d.deriver,$6))
+       AND ($7::text[] IS NULL OR (d.value #>> $7::text[]) = ANY($8::text[]))
        AND d.lifecycle='effective' AND d.selection_ended_tick IS NULL AND d.invalidated_tick IS NULL
        AND NOT d.is_shadow AND d.effective_tick >= d.gather_tick AND d.value->>'kind'='value'
-     ORDER BY d.effective_tick DESC, d.id LIMIT $4`,
-    [tx.learner, type, id ?? null, limit, key ?? null, deriverPrefix ?? null],
+     ORDER BY ${path ? 'd.value #>> $7::text[],' : ''} d.effective_tick DESC, d.id LIMIT $4`,
+    [tx.learner, type, id ?? null, limit, key ?? null, deriverPrefix ?? null, path, oneOf],
   )).rows;
 }
 

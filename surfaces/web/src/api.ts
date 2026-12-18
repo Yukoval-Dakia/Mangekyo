@@ -42,6 +42,7 @@ export type SettingsUpdate = Partial<
 > & { providers?: ProviderProfileInput[]; mcpServers?: McpServerInput[]; exaApiKey?: string };
 export type StudyAttachment = {
   id: string; title: string; text: string; mode: 'ask' | 'prepare';
+  exploration?: true;
   selection?: { materialRev: number; intakeRev: number; once?: true };
 };
 export type RelationWrite =

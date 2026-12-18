@@ -15,6 +15,8 @@ import { claimDeadline, parseStoredClaim } from './claim-evidence.ts';
 import { slotType, storageRead } from '../core/identity.ts';
 import { openHypothesisObject } from './current-learning-object.ts';
 import { listMemoryHolds } from './memory-holds.ts';
+import { playbookPolicy } from './context-playbooks.ts';
+import { playbookTriggers } from './context-focus.ts';
 import { readRadarTodo } from './understanding-read.ts';
 import type { WorkspaceSourceRecipient } from './source-read.ts';
 
@@ -53,6 +55,7 @@ export async function teachingMemoryBasis(
     if (type === slotType) turns.add(key);
   });
   const auto = await readLocalReceiptBases<readonly { id: string }[]>(tx, [...turns], 'local:learning-memory', 'refs');
+  const recalled = await readLocalReceiptBases<readonly string[]>(tx, [...turns], 'local:agent-context', 'recalledIds');
   type TodoBasis = NonNullable<Awaited<ReturnType<typeof readRadarTodo>>>['basis'];
   const receipts = await readLocalReceiptBases<TodoBasis>(tx, [...turns], 'local:read_learner_radar', 'todoBasis');
   for (const basis of receipts) if (!basis?.id || !isDeepStrictEqual(basis, (await readRadarTodo(tx, maySend, basis.id))?.basis)) return;
@@ -61,14 +64,14 @@ export async function teachingMemoryBasis(
   const uniqueIds = new Set(uniquePairs.map(f => f.id));
   const statuses = await listFactsStatus(tx, [...uniqueIds]);
   const statusByAllId = new Map(statuses.map(s => [s.id, s]));
-  const memory = statuses.filter(s => s.type === claimType || s.type === memoryAssertionType);
+  const memory = statuses.filter(s => s.type === claimType || s.type === memoryAssertionType || s.type === 'learner.playbook');
   const statusById = new Map(memory.map(s => [s.id, s]));
   // Superseding rows may be outside the manifest, but must have the same type as their predecessor.
   const live = memory.length ? await listLiveFactRows(tx, { types: [...new Set(memory.map(s => s.type))] }) : [];
   const liveById = new Map(live.map(row => [row.id, row]));
   const storage = storageRead(tx);
   const held = await listMemoryHolds(tx);
-  if (auto.some(refs => refs?.some(({ id }) => held.has(id)))) return;
+  if (auto.some(refs => refs?.some(({ id }) => held.has(id))) || recalled.some(ids => ids.some(id => held.has(id)))) return;
   for (const id of uniqueIds) {
     if (!held.has(id) || explicit?.ids?.has(id)) continue;
     if (explicit?.sessionId && statusByAllId.get(id)?.type === studyTurnType) {
@@ -94,6 +97,10 @@ export async function teachingMemoryBasis(
         ? liveRow.data
         : (await readAvailable(() => storage.fact(input.id, { mode: 'pinned', rev: input.rev as Revision })))?.value;
     const obj = asRecord(data);
+    if (status.type === 'learner.playbook') {
+      if (!obj || !playbookPolicy(obj, Date.now()) || playbookTriggers(obj).some(id => held.has(id))) return;
+      continue;
+    }
     const claim = status.type === claimType ? parseStoredClaim(data) : undefined;
     const deadline = claim ? claimDeadline(claim) : obj?.ttl ?? asRecord(obj?.scope)?.validUntil;
     if (typeof deadline === 'string' && Date.parse(deadline) <= Date.now()) return;

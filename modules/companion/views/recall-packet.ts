@@ -13,6 +13,18 @@ const REGIONS_BY_INTENT = {
 } as const;
 
 export type MemoryRegion = typeof REGIONS_BY_INTENT[MemoryIntent][number];
+// Named projections can only narrow the regions of their parent intent.
+// Page receipts remain bound to that projection across subsequent reads.
+export const recallSections = {
+  preferences: ['tutoring', 'preferences'],
+  keypoints: ['tutoring', 'keypoints'],
+  learner_model: ['tutoring', 'learner_model'],
+  current_answer: ['tutoring', 'current_answer'],
+  memory: ['tutoring', 'memory'],
+  discussion: ['history', 'chronicle'],
+  inventory: ['history', 'chronicle'],
+} as const satisfies Record<string, readonly [MemoryIntent, MemoryRegion]>;
+export type RecallSection = keyof typeof recallSections;
 export type RegionPage = { region: MemoryRegion; start: number; basisDigest: string };
 type Omission =
   | { region: MemoryRegion; reason: 'unknown' | 'basis_stale'; cause?: string; count?: number }
@@ -39,7 +51,7 @@ export function recallRegions(intent: MemoryIntent, maxBytes: number, expand?: R
 export function recallPacket<W extends RecallWitness>(
   intent: MemoryIntent, regions: readonly MemoryRegion[], results: RecallRegions<W>, maxBytes: number, digest: Digest,
   page?: RegionPage, extraOmissions?: readonly { cause: string; count: number }[], automatic = false,
-  inventoryNotice?: InventoryNotice,
+  inventoryNotice?: InventoryNotice, toolRead = false,
 ) {
   const metadata = (extraOmissions ?? []).map(({ cause, count }): Omission => ({ region: 'keypoints', reason: 'unknown', cause, count }));
   const packMax = maxBytes - (automatic && metadata.length ? Buffer.byteLength(JSON.stringify(metadata)) : 0);
@@ -49,7 +61,8 @@ export function recallPacket<W extends RecallWitness>(
   const digests = new Map<MemoryRegion, string>();
   const regionPage = (region: MemoryRegion, start: number): RegionPage => {
     if (!digests.has(region)) {
-      const witnesses = (results.get(region) ?? []).map(item => [item.sent, item.basis ?? []]);
+      const witnesses = (results.get(region) ?? []).map(item =>
+        toolRead ? [item.sent, item.basis ?? [], item.value] : [item.sent, item.basis ?? []]);
       digests.set(region, digest(JSON.stringify(witnesses)));
     }
     return { region, start, basisDigest: digests.get(region)! };
@@ -83,9 +96,10 @@ export function recallPacket<W extends RecallWitness>(
   }
 
   for (const entry of metadata) {
-    if (!automatic || Buffer.byteLength(JSON.stringify({ ...bundle, omitted: [...bundle.omitted, entry] })) <= maxBytes) bundle.omitted.push(entry);
+    if ((!automatic && !toolRead) || Buffer.byteLength(JSON.stringify({ ...bundle, omitted: [...bundle.omitted, entry] })) <= maxBytes)
+      bundle.omitted.push(entry);
   }
-  if (automatic) {
+  if (automatic || toolRead) {
     while (Buffer.byteLength(JSON.stringify(bundle)) > maxBytes && bundle.omitted.length) bundle.omitted.pop();
   }
   const context = JSON.stringify(bundle);
@@ -104,6 +118,8 @@ export function recallPacket<W extends RecallWitness>(
   };
   return {
     bundle, context, receipt,
-    audit: automatic ? { digest: receipt.digest, refs: basis, omitted: bundle.omitted, bytes: receipt.bytes, bulletCount } : receipt,
+    audit: automatic || toolRead
+      ? { digest: receipt.digest, refs: basis, omitted: bundle.omitted, bytes: receipt.bytes, bulletCount }
+      : receipt,
   };
 }

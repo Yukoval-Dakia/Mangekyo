@@ -130,6 +130,7 @@ export async function openStudioRetrieval(
     const { concept, label } = info;
     const witnesses = [witness(fact)];
     if (concept && !await access.openSource(id, basis => witnesses.push(witness(basis)))) return;
+    if (witnesses.some(ref => held.has(ref.id))) return;
     return { id, concept, witnesses, ...(label ? { label } : {}) };
   });
   async function openMatching(ref: Pick<GatewayWitness, 'id' | 'type' | 'rev' | 'epoch'>) {
@@ -200,7 +201,7 @@ export async function openStudioRetrieval(
     }
     const { value } = item;
     return {
-      topic: 'misconception', text: short(value.rule, CRYSTAL_RULE_CHARS), state: 'observed',
+      topic: 'misconception', text: short(value.rule, CRYSTAL_RULE_CHARS), state: value.status === 'suspected' ? 'tentative' : 'observed',
       why: '依据已授权的学习记录。', pedagogy: 0.98, cluster: value.conceptId,
     };
   }
@@ -241,9 +242,10 @@ export async function openStudioRetrieval(
     }
     if (!['content.asset', 'activity.workspaceEntry', 'content.knowledgeName'].includes(fact.type)) return;
     const id = fact.type === 'content.knowledgeName' ? concept : fact.ref.id;
-    const entity = id && await open(id);
-    const label = entity && conceptInfo(entity)?.label;
-    if (!label || !basis.some(ref => ref.id === entity.ref.id)) return;
+    const node = id && await openNode(id);
+    if (!node || !node.concept || !node.label || !basis.some(ref => ref.id === id)) return;
+    const { label, witnesses } = node;
+    basis.push(...witnesses);
     return {
       topic: 'context', state: 'context', text: `相关知识点：${label}`, why: '和本轮主题或知识关系相关。', pedagogy: 0.4,
     };
@@ -273,15 +275,39 @@ export async function openStudioRetrieval(
     return softPoint(fact, basis, held, signal);
   }
 
-  return { held, now, openNode, openEdge, openCandidate, loadExtraCandidates };
+  return { held, now, openNode, openEdge, openCandidate, loadExtraCandidates, allCauses };
 }
 
 export async function retrieveStudioContext(
-  tx: ReadTransaction, input: RetrievalInput, recipient: WorkspaceSourceRecipient | 'learner' | RetrievalAccessOverride, driver: Driver,
+  tx: ReadTransaction, input: RetrievalInput & {
+    requireRelevance?: boolean;
+    acceptsBasis?: (refs: readonly GatewayWitness[]) => Promise<boolean>;
+  },
+  recipient: WorkspaceSourceRecipient | 'learner' | RetrievalAccessOverride, driver: Driver,
   hard?: readonly HardStudyPoint[], now = new Date(), heldTargets?: ReadonlySet<string>, ownTurn?: string,
   causes?: LearnerMisconceptions,
 ) {
-  const ports = await openStudioRetrieval(tx, input.anchors, recipient, now, heldTargets, undefined, ownTurn, causes);
+  const retrieval = await openStudioRetrieval(tx, input.anchors, recipient, now, heldTargets, undefined, ownTurn, causes);
+  // Check before graph expansion and ranking. Dropping a refused source only at rendering
+  // would still let its neighbors change the lesson and consume the context budget.
+  const { acceptsBasis } = input;
+  const ports: typeof retrieval & { requireRelevance: boolean } = {
+    ...retrieval, requireRelevance: input.requireRelevance === true,
+    ...(acceptsBasis && {
+      async openNode(id) {
+        const node = await retrieval.openNode(id);
+        return node && await acceptsBasis(node.witnesses) ? node : undefined;
+      },
+      async openEdge(id) {
+        const edge = await retrieval.openEdge(id);
+        return edge && await acceptsBasis(edge) ? edge : undefined;
+      },
+      async openCandidate(row) {
+        const candidate = await retrieval.openCandidate(row);
+        return candidate && await acceptsBasis(candidate.witnesses) ? candidate : undefined;
+      },
+    }),
+  };
   let packet: RecallPacket | undefined;
   let graph = { nodeCount: 0, edgeCount: 0, capped: false };
   const result = await retrieveStudyContext(
@@ -294,7 +320,7 @@ export async function retrieveStudioContext(
     },
     ports.held, hard,
   );
-  return { ...result, graph, packet };
+  return { ...result, graph, packet, allCauses: ports.allCauses, openNode: ports.openNode };
 }
 
 export function retrievalContentOrder(

@@ -834,3 +834,35 @@ studioPgTest('MAN-566 无单位判据支持正确、错误和跳过，并发重�
   }
   expect((await checks(db)).rows).toHaveLength(3);
 });
+
+
+studioPgTest('MAN-568 跨预览边界引文展开建课且重开不插入伪省略符', async db => {
+  const id = stableId('man568-boundary-page'), title = '边界材料';
+  const prefix = '甲'.repeat(590), quote = '乙'.repeat(20), text = prefix + quote + '丙'.repeat(3001 - 610);
+  const seen: string[] = [];
+  await using interaction = await openInteraction(db, (_, __, messages) => {
+    seen.push(JSON.stringify(messages));
+    if (seen.length === 1) return JSON.stringify({ open: { ref: id, rev: 1, start: 600 } });
+    return JSON.stringify({ evidence: { ref: id, rev: 1, quote }, blocks: [
+      { kind: 'explanation', title: '条件', markdown: quote },
+      { kind: 'question', title: '验证', snapshot: { kind: 'short-answer', prompt: '再加一句呢？' },
+        gradingKey: { expected: '边界', explanation: '核对边界' } },
+    ] });
+  }, true);
+  const { send } = studioTestCommands(db, [interaction.activity], 'man568-boundary', 'teaching');
+  await send('activity.saveWorkspaceEntry', 'page', {
+    id, entry: { kind: 'page', title, body: text, tags: [], links: [] }, basis: [],
+  });
+  const rooms = openClassrooms(db, interaction.activity, createStudioCommandHooks());
+  const start = () => rooms.start({
+    requestId: 'boundary-568', topic: title, minutes: 10, route: interaction.route,
+    currentObject: { id, kind: 'page', rev: 1 },
+  });
+  const room = await start();
+  expect(room.material?.quote).toEqual({ start: 590, end: 610 });
+  expect(room.material?.content.slice(590, 610)).toBe(quote);
+  expect(room.material?.content.indexOf('\n[…]\n')).toBe(2400);
+  expect(seen).toHaveLength(2);
+  expect(seen[0]).not.toContain(quote);
+  expect((await start()).material).toEqual(room.material);
+});

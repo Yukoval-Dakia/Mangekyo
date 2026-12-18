@@ -99,6 +99,7 @@ export function localHourAt(nowMs: number, timeZone: string) {
 export function resolveTurnPacing(input: {
   nowMs: number; timeZone: string; hoursToExam: number | null; consecutiveFailures: number;
   carePaused: boolean; sameProblemStuckRounds: number; overriddenByLearner: boolean;
+  exploration?: boolean;
 }, question: string) {
   const { sameProblemStuckRounds, overriddenByLearner, hoursToExam, consecutiveFailures, carePaused } = input;
   const guard = {
@@ -109,7 +110,7 @@ export function resolveTurnPacing(input: {
   const decision = deriveDialoguePacingMode(
     { safetyFallbackReason, overriddenByLearner },
     { frustrationCue: question, sameProblemStuckRounds },
-    question.startsWith('【好奇心旷野】') || isHypothesisBoundaryQuestion(question),
+    input.exploration === true || question.startsWith('【好奇心旷野】') || isHypothesisBoundaryQuestion(question),
   );
   return { ...decision, guard };
 }

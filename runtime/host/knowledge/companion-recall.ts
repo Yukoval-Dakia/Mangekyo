@@ -1,4 +1,6 @@
+import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { DAY_MS, arr, rec } from '@mangekyo/module-learner/views/mastery';
+import { trySync } from '../core/read-support.ts';
 
 const privatePresets = new Set(['save_only', 'turn_only', 'ephemeral_24h']);
 const personalDistress = [
@@ -34,9 +36,19 @@ export function permitsCompanionRecall(type: string, value: unknown, purpose: re
   return !fields.some(value => personalDistress.some(pattern => pattern.test(recallText(value))));
 }
 
-export function isStudyRecollection(text: string): boolean {
-  return /(?:这|那|上次|上回|昨天).{0,12}(?:题|作业)|做(?:过|错|对)了?|学过|练过|复盘|错因|解题|举例|类比|比喻/u.test(text) ||
-    /(?:公式|函数|方程|向量|数轴|分数|几何|导数|积分|惯性|动量|受力|电路|语法|单词|定理|反应式|化学键)/u.test(text);
+// A topical word cannot make an ordinary chat a learning record. A quotation
+// from an opted-in page discussion still needs the same live object and basis.
+export function studyRecollection(value: unknown) {
+  const turn = trySync(() => studyTurn(value));
+  if (!turn?.answer?.trim() || turn.turnOnly || turn.attachment || turn.classroom || turn.textbookAsk) return;
+  if (turn.caseId === 'companion') {
+    if (turn.allowBackgroundUnderstanding && turn.currentObject) {
+      return { text: turn.answer, object: turn.currentObject, sessionId: turn.sessionId };
+    }
+  } else if ((turn.caseId === 'independent' || turn.caseId === 'workedExample') && !turn.currentObject) {
+    return { text: turn.answer };
+  }
+  return;
 }
 
 export const permitsRecallFact = (fact: { type: string; value: unknown; purpose: readonly string[] }) =>
@@ -87,17 +99,16 @@ export function createRecallTimeHorizon(nowMs: number, timeZone: string) {
     if (days < 0) return '之后';
     if (days === 0) return '今天';
     if (days < 7) return '前几天';
-    if (days < 14) return '上周';
-    if (days < 21) return '两周前';
+    if (days < 11) return '约一周前';
+    if (days < 18) return '约两周前';
+    if (days < 25) return '约三周前';
     if (months(today) - months(day) === 1) return '上个月';
     if (days < 32) return '几周前';
+    if (days >= 366) return '一年多前';
+    if (days >= 330) return '约一年前';
     return '几个月前';
   };
-  return (input: string, occurredAt?: string | number) => {
-    const clean = cleanRecallExcerpt(input);
-    const softened = clean.replace(isoDate, horizon);
-    return clean && clean === softened && occurredAt !== undefined ? `${horizon(occurredAt)}，${softened}` : softened;
-  };
+  return Object.assign((input: string) => cleanRecallExcerpt(input).replace(isoDate, horizon), { occurred: horizon });
 }
 
 export function conversationOrigin(

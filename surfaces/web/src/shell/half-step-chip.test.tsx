@@ -9,6 +9,7 @@ import { providerDisplayName } from './companion-route';
 import type { Route } from '../model-route';
 import { AppShell, openReferenceWorkslot } from './AppShell';
 import { CompanionCorePane } from './DeskLens.tsx';
+import { resolveTurnCitations } from './inline-citations';
 
 const provider = {
   protocol: 'openai' as const, model: 'gpt-4o', reasoningEffort: 'low' as const, baseUrl: 'http://127.0.0.1/v1',
@@ -26,6 +27,38 @@ function mount(mode: 'page' | 'lens', turns: Turn[], status: Session['status'] =
   const initial: Session = { id: 'session', currentTurnId: turns.at(-1)!.turnId!, caseId: 'companion', status, turns };
   return mountComponent(<CompanionCorePane mode={mode} settings={settings} initial={initial} active={false} />);
 }
+
+it.each(['page', 'lens'] as const)('MAN-429 %s 只给本轮实际引用编号，同名异源可分别打开', async mode => {
+  const a = 'A'.repeat(26), b = 'B'.repeat(26), raw = 'C'.repeat(26), prior = 'D'.repeat(26), missing = 'E'.repeat(26);
+  const material = { id: a, title: '同名笔记', type: 'activity.textMaterial', rev: 1, epoch: '1' };
+  const basis = [material, { ...material, id: b }, { ...material, id: raw, type: 'activity.intakeDocument', materialId: a },
+    { ...material, id: prior, title: '仅供参考' }];
+  const cite = (id: string) => '[[cite:' + id + ']]';
+  const first = { ...turn, workspaceBasis: basis, message: [missing, raw, a, b, b].map(cite).join(' ') };
+  const second = { ...turn, workspaceBasis: basis, turnId: 't2', message: '新话题 ' + cite(missing) };
+  await using view = scoped(await mount(mode, [first, second]));
+  const [current, next] = view.container.querySelectorAll('.companion-footnote');
+  expect(next!.querySelectorAll('.companion-footnote-entry')).toHaveLength(0);
+  const chips = current!.querySelectorAll('.companion-footnote-entry button');
+  expect(chips).toHaveLength(2);
+  for (const [i, id] of [a, b].entries()) {
+    await clickElement(chips[i]!);
+    const tabs = current!.querySelectorAll('.companion-footnote-tabs button');
+    expect(tabs).toHaveLength(2);
+    expect(tabs[i]!.textContent).toBe(chips[i]!.textContent);
+    expect(current!.querySelector('a.companion-footnote-jump')!.getAttribute('href')).toBe('/materials/saved/' + id);
+    expect(current!.textContent).not.toContain('仅供参考');
+  }
+  const mixed = resolveTurnCitations({ ...first, workspaceBasis: [material, { ...material, rev: 2 }] });
+  expect([mixed.cited.length, mixed.background.length]).toEqual([0, 2]);
+  const repeated = resolveTurnCitations({ ...first, workspaceBasis: [...basis, material] });
+  expect(repeated.cited.map(item => item.id)).toEqual([a, b]);
+  const revoked = resolveTurnCitations({ ...first, workspaceBasis: [material, { ...material, epoch: '2' }] });
+  expect(revoked.cited).toEqual([]);
+  expect(resolveTurnCitations({ ...first, carePause: { active: true } }).all).toEqual([]);
+  expect(resolveTurnCitations({ ...first, action: 'reply_unavailable' }).all).toEqual([]);
+});
+
 
 afterEach(() => {
   vi.unstubAllGlobals();

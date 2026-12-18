@@ -15,7 +15,7 @@ import { companionCrisisGuidance } from './crisis-support.ts';
 import { firstTurnJitMessages, type FirstTurnJitContext, type selectedNoteDelivery } from './first-turn-jit.ts';
 import type { TeachingDependencies } from './index.ts';
 import { stripMkxToFallback } from '@mangekyo/presentation-runtime/mkx';
-import { collectAllowedCitationIds } from '@mangekyo/presentation-runtime/inline-citations';
+import { collectAllowedCitationIds, EXACT_ULID_PATTERN } from '@mangekyo/presentation-runtime/inline-citations';
 import {
   adaptWorkspaceResult, buildLearningToolSpecs, feynmanProgressSpec, sandboxSpec, narrowWorkspaceDefinitions, residentTaskHints,
   saveBeliefDefinition, standingDirectiveSpec, toolCallSummary, toolDisplayLabel,
@@ -23,15 +23,15 @@ import {
 } from './learning-tools.ts';
 import { callMcpTool, discoverMcpTools, type McpServer, type McpTurnConnections } from './mcp-client.ts';
 import {
-  companionRecallGuidance, companionText, companionToolDiscipline,
+  companionText, companionToolDiscipline,
   composeCompanionDynamicPrompt, composeCompanionStaticSystemPrompt, resolveProactivityMode, stopCompanionQuestions,
   DEFAULT_TEACHING_SKILL_REGISTRY, inferTeachingCraftSignals, teachCompanionMarker, type TeachingCraftSignals,
 } from './teaching-skills.ts';
 import { pinPublicSearchArgs } from './tool-input.ts';
 import { learningToolError } from './tool-error.ts';
-import type { TurnWorkspaceWitness } from './turn-witness.ts';
+import { methodLocator, type PreparedRecall, type TurnWorkspaceWitness } from './turn-witness.ts';
 import {
-  editHandoutBlocksTool, retrieveMemoryDefinition, workspaceDefinitions, workspaceToolResult,
+  editHandoutBlocksTool, modelWriteOutput, retrieveMemoryDefinition, workspaceDefinitions, workspaceToolResult,
   type ReceiveStudyImage, type WorkspaceTools,
 } from './workspace-tools.ts';
 
@@ -46,6 +46,7 @@ export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
   } | undefined;
   initialReceipts?: { draft?: boolean; memory?: boolean };
   initialCitations?: readonly string[];
+  citationBasis?: () => readonly { id: string; rev: number; epoch: string }[];
   initialDeliveries?: readonly (readonly [string, DeliveredToolRange])[];
   bindAgentState?: (capture: () => {
     readonly citations: readonly string[];
@@ -56,6 +57,7 @@ export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
   onRound?: (telemetry: import('@mangekyo/contracts/agent-harness').AgentRoundTelemetry) => void;
   learningTools?: LearningTools;
   offerDirective?: Parameters<typeof standingDirectiveSpec>[0];
+  reflectionTool?: ToolSpec;
   motifAnswer?: string;
   recordMotif?: (report: import('./learning-tools.ts').MotifReport) => void;
   recordFeynman?: (state: FeynmanTurnMeta) => void;
@@ -66,10 +68,14 @@ export type StudyAgentOptions = Omit<TeachingDependencies, 'readEvidence'> & {
   historyNotice?: string;
   metadataOnlyLearningMemory?: true;
   classroomEvidence?: string;
+  readLesson?: ToolSpec;
+  readonly classroomChat?: boolean;
   currentLearningObject?: string;
   learningMemory?: string;
   memoryTools?: (name: string, args: Record<string, unknown>, step: number) => Promise<string>;
   onMemoryDelivered?: (range: DeliveredToolRange) => void;
+  prepareMemorySend?: (messages: readonly AgentTurnMessage[]) => PreparedRecall | void;
+  acceptMemorySend?: (messages: readonly AgentTurnMessage[]) => void;
   openMemoryRegion?: (input: Record<string, unknown>, step: number) => Promise<string>;
   editHandoutBlocks?: (args: Record<string, unknown>) => Promise<string>;
   maxCompletionTokens?: number;
@@ -90,7 +96,6 @@ export type CompanionTurnOptions = StudyAgentOptions & {
   readonly teachingCraft?: TeachingCraftSignals;
   readonly teachCompanion?: true;
   readonly structuredLesson?: boolean;
-  readonly classroomChat?: boolean;
   readonly mkxCanary?: boolean;
 };
 export type CompanionTurnHandle<TWitness extends TurnWorkspaceWitness, TWrite> = NonNullable<
@@ -142,7 +147,7 @@ export type PreparedPythonAttempts =
 export type CompanionToolsConfig = Readonly<
   Pick<
     StudyAgentOptions,
-    'offerDirective' | 'recordFeynman' | 'provider' | 'runEffect' | 'learningTools' | 'memoryTools' | 'openMemoryRegion'
+    'offerDirective' | 'reflectionTool' | 'recordFeynman' | 'provider' | 'runEffect' | 'learningTools' | 'memoryTools' | 'openMemoryRegion'
     | 'editHandoutBlocks' | 'beliefTools' | 'tools'
   >
 > & {
@@ -398,6 +403,7 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
     : [];
 
   const draftSpecs = [
+    ...(cfg.reflectionTool ? [cfg.reflectionTool] : []),
     ...(cfg.offerDirective ? [standingDirectiveSpec(cfg.offerDirective)] : []),
     ...(cfg.recordFeynman ? [feynmanProgressSpec(cfg.recordFeynman, cfg.learnerTexts ?? (() => []))] : []),
   ];
@@ -457,7 +463,8 @@ export async function buildCompanionSpecs(cfg: CompanionToolsConfig) {
   const memSpecs: ToolSpec[] = cfg.memoryTools
     ? [retrieveMemoryDefinition, saveBeliefDefinition].map(d =>
         specFromDef(d, {}, async (args, ctx) => {
-          const output = await cfg.memoryTools!(d.function.name, args, ctx.step);
+          const result = await cfg.memoryTools!(d.function.name, args, ctx.step);
+          const output = d.function.name === 'save_belief' ? modelWriteOutput(result) : result;
           const delivery = d.function.name === 'retrieve_memory' ? { step: ctx.step, output, start: 0, end: output.length } : undefined;
           return publishTool(ctx, d.function.name, output, summarise(d.function.name, args, output), delivery ? { delivery } : undefined);
         }),
@@ -510,19 +517,38 @@ export function collectToolCitations(allowedCitationIds: Set<string>, content: s
   collectAllowedCitationIds(preview, allowedCitationIds);
 }
 
+// Text (including copied notes and tool previews) supplies candidates only.
+// The wire carries just an ID, so a second revision or grant makes it ambiguous.
+export function witnessedCitations(
+  candidates: ReadonlySet<string>, basis: readonly { id: string; rev: number; epoch: string }[],
+) {
+  const versions = new Map<string, string | null>();
+  for (const { id, rev, epoch } of basis) {
+    if (!candidates.has(id)) continue;
+    const key = String(rev) + '/' + epoch;
+    const previous = versions.get(id);
+    versions.set(id, previous === undefined || previous === key ? key : null);
+  }
+  return new Set([...versions].filter(([, version]) => version !== null).map(([id]) => id));
+}
+
 const RECALL_CITATION_TYPES = new Set([
   'companion.claim', 'companion.memoryAssertion', 'companion.mistakeCrystal', 'learner.misconception', 'activity.studyTurn', 'activity.workbookAttempt',
+  'learner.studyMark', 'activity.interactiveCheck', 'learner.playbook', 'content.asset', 'activity.workspaceEntry', 'content.knowledgeName',
 ]);
 
-export function companionRecallCitations(context: AssembledLearnerContext | undefined, turnId?: string) {
+export function companionRecallCitations(
+  context: AssembledLearnerContext & { readonly methodRefs?: readonly string[] } | undefined, turnId?: string,
+) {
   const refs = new Map(context?.witnesses.map(witness => [`${witness.id}:${witness.rev}`, witness]));
   return (context?.blocks ?? []).flatMap(block => {
-    if ((block.id !== 'B6' && block.id !== 'B7') || !block.renderedText) return [];
+    if (!['B5', 'B6', 'B7'].includes(block.id) || !block.renderedText) return [];
     return block.items.flatMap((item, index) => {
       const witness = refs.get(`${item.factId}:${item.rev}`);
       if (!witness || witness.id === turnId || !RECALL_CITATION_TYPES.has(witness.type)) return [];
-      if (!/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(witness.id)) return [];
-      return [{ witness, block: block.id, index: index + 1 }];
+      if (!EXACT_ULID_PATTERN.test(witness.id)) return [];
+      const catalog = block.id === 'B5' && witness.type === 'learner.playbook' && methodLocator(context?.methodRefs, witness.id);
+      return [{ witness, block: block.id, index: index + 1, excerpt: item.text, envelope: block.renderedText, catalog }];
     });
   });
 }
@@ -595,6 +621,12 @@ export function planCompanionTurn(
   const systemMessages: AgentTurnMessage[] = [
     sys(staticHead, 'static'),
     sys(formatCurrentDatePrompt(), 'dynamic'),
+    ...(deps.reflectionTool ? [sys(
+      '这是一次教材段旁追问。先判断学习者有没有用自己的解释、类比或重新推导说清一个值得下次回看的理解。' +
+      '即使没有请求保存，也可用 propose_reflection 把这一小段逐字留待本人审阅。若仍困惑、仅引述、否定或不愿记录，放弃提议。' +
+      '不另建笔记，不在聊天里索要确认。没有成功回执就不宣称已提议。',
+      'dynamic',
+    )] : []),
     ...(deps.offerDirective ? [sys(
       'propose_standing_directive 是本轮常驻工具。仅当学习者在本轮明确要求今后持续跟踪错题、交卷或考前复核时，直接调用一次。' +
       '按原话选择事件和关键词，考前需明确日期，不能猜测。不要用 save_belief 代存，不承诺已经生效，不追问旧草案。',
@@ -603,15 +635,21 @@ export function planCompanionTurn(
       '共同拟定具名学法时先与学习者核对名称与步骤。请对方用单独一行「请保存学法〈名称〉」或「请修订学法〈名称〉」确认后，用 find_tools 查找 save_method_template 并用 call_discovered_tool 调用。',
     )] : []),
     ...(unified ? [sys(
-      '需要历史依据时用 search_learning，再用 open_learning 打开版本并引用原答和帮助条件。' +
-      '依据不足用 read_context 按任务查询（日常答疑直接传 { intent: "tutoring" }，无需附加多余字段）。' +
+      '查指定卷的原答用 open_learning，照抄该作答的 submission 参数就够。要核对判定才用 withFeedback。撤回部分不能换入口追查。' +
+      '比较知识点表现用 open_learning 的 trajectory。refs 选 current_attempt 或 search_learning 找到的概念。' +
+      '按问题选择独立对照的 part，如 {contrast:"previous",field:"answer"}。latest 只看最新一组；previous 加上前一组，' +
+      'same 或 opposite 加上最近的同判定或相反判定。minDays 限最少整天数。省略 part 只读目录，part:"mixed" 混合抽样看受助和订正。' +
+      'observations 已逐题核对原答、时间、是否独立和判定来源，逐条引用 id。缺什么再补什么，无须换入口核对相同内容。' +
+      '用篇名、题序和当时写下的话说明出处，省去字段、链接和机器标签。样本里没看到不等于从未发生。只见结果就保留可能解释，找一个能区分它们的检查。' +
+      '有具体疑点时用 read_context 的 tutoring 视点，将要核对的概念放入 query。独立作答和受助表现分开看，先验、未知或缺项都不能用来断言能力。' +
       '学习者明确表达记住、更正或撤回时用 save_belief。工具使用要精炼：save_belief、save_page、search_learning、open_learning、read_context' +
       (deps.offerDirective ? '、propose_standing_directive' : '') +
-      '、find_tools 都是本轮常驻工具，优先直接调用；连续两次 find_tools 找不到立即用已开放工具答复。',
+      '、find_tools 是常驻工具。先看 remainingToolCalls。按 find_tools 的目录选一个主题，可同时取回关联步骤。' +
+      'discovered 中已有的工具直接用 call_discovered_tool，别重复搜索。需要登记时留出最后一次调用，核对成功回执再告知学习者。',
     )] : []),
     sys(toolsOpen
       ? companionToolDiscipline
-      : '本轮未挂载任何长期记忆或教材写入工具。绝不能声称「已记住」「已保存进长期记忆」「已建笔记」或「会记住」；请诚实说明当前未开启工作区记忆写入权限，这次约定只在当前对话有效，并指引其前往「我」→ 数据自主/设置开启。'),
+      : '本轮没有长期记忆或教材写入工具。仅在请求保存时说明这次约定只在当前对话有效，不能声称已保存。可照常使用这次给你的资料和对话。'),
     ...(deps.editHandoutBlocks ? [sys(
       '随堂讲义可以用 find_tools 查找 edit_handout_blocks，再经 call_discovered_tool 调整尚未呈现的后续讲义块。严禁改写已呈现或已作答的冻结块、强塞变式题或多余微探针。',
       'dynamic',
@@ -629,10 +667,15 @@ export function planCompanionTurn(
   const recallCitations = companionRecallCitations(deps.assembledContext, deps.turnId);
   if (recallCitations.length || deps.learningMemory || jitContext || toolsOpen) {
     const markers = recallCitations.length ? [
-      '引述下列学习依据时，在那一句的句末标点前附一个对应标记。标记只用于静默溯源，勿把定位信息写进正文。',
-      ...recallCitations.map(({ block, index, witness }) => `${block} 第 ${index} 条 [[cite:${witness.id}]]`),
+      '引用学习依据时可用“原文短句”紧接对应标记。只引用确有必要且适合复述的片段。转述保留出处即可，不要为了加引文抄写私人信息。',
+      ...recallCitations.map(({ block, index, witness, catalog, excerpt }) =>
+        catalog
+          ? JSON.stringify({ title: excerpt, methodRef: catalog })
+          : `${block} 第 ${index} 条 [[cite:${witness.id}]]`),
     ] : [];
-    assembledMessages.push(sys([companionRecallGuidance, ...markers].join('\n'), 'dynamic'));
+    const reading = [companionText('memory-use')];
+    if (recallCitations.some(item => item.catalog)) reading.push(companionText('method-catalog'));
+    assembledMessages.push(sys([...reading, ...markers].join('\n'), 'dynamic'));
   }
   const hasAssembledB2 = Boolean(deps.assembledContext?.blocks.some(b => b.id === 'B2' && b.renderedText.trim()));
   const usr = (content: string): AgentTurnMessage => ({ role: 'user', content });
@@ -650,5 +693,5 @@ export function planCompanionTurn(
     ...(deps.classroomEvidence ? [usr(deps.classroomEvidence)] : []),
     usr(question),
   ];
-  return { messages, useMkx: Boolean(useMkx), stopQuestions, craft } as const;
+  return { messages, useMkx: Boolean(useMkx), stopQuestions, craft, signals: inferred } as const;
 }

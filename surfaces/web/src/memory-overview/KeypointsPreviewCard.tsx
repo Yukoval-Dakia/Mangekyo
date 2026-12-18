@@ -83,11 +83,6 @@ const PREVIEW_SURFACES: { value: SurfaceId; label: string }[] = [
 
 type LiveContextPreview = Pick<AssembledLearnerContext, 'surface' | 'blocks' | 'omissions' | 'totalEstimatedTokens'>;
 
-function approximateLength({ blocks }: LiveContextPreview) {
-  const length = blocks.reduce((n, block) => n + Array.from(block.renderedText.replace(/\s/g, '')).length, 0);
-  return length < 100 ? length : Math.round(length / 50) * 50;
-}
-
 const BACKGROUND_LABELS: Record<ContextBlockId, string> = {
   B0: '安全与边界', B1: '同伴的说话方式', B2: '我的偏好', B3: '学习目标', B4: '当前材料',
   B5: '学习方法', B6: '掌握情况', B7: '过往学习记录', B8: '参考资料', B9: '未带入说明',
@@ -120,14 +115,24 @@ function projectPreview(preview: LiveContextPreview, points: readonly NetworkKey
   for (const point of points) if (point.factRef) byId.set(point.factRef.id, point);
   const selected: PreviewPoint[] = [];
   const categories = new Set<string>();
+  const included = new Set<ContextBlockId>();
+  let length = 0;
+  let hasText = true;
   for (const block of preview.blocks) {
     if (block.id === 'B9') continue;
     for (const item of block.items) {
       const { factId, rev } = item;
-      if (!item.surfacesVisible.includes(preview.surface) || (factId && held.has(factId))) continue;
+      if (!item.surfacesVisible.includes(preview.surface) || (factId && held.has(factId)) || !item.text.trim()) continue;
+      // Only unversioned background may omit both fields. A stale version
+      // must not contribute a category, a character count or a label.
+      if ((factId !== undefined || rev !== undefined) && (typeof factId !== 'string' || !factId.trim() ||
+          !Number.isSafeInteger(rev) || !rev || rev < 1)) continue;
       const point = factId && byId.get(factId);
-      if (!point || !rev || !Number.isSafeInteger(rev) || rev < 1 || point.factRef?.rev !== rev ||
-          point.sourceRefs.some(ref => held.has(ref.id)) || !item.text.trim()) {
+      if (point && (point.factRef?.rev !== rev || point.sourceRefs.some(ref => held.has(ref.id)))) continue;
+      included.add(block.id);
+      if (!block.renderedText.trim()) hasText = false;
+      length += Array.from(item.text.replace(/\s/g, '')).length;
+      if (!point) {
         categories.add(BACKGROUND_LABELS[block.id]);
         continue;
       }
@@ -137,7 +142,8 @@ function projectPreview(preview: LiveContextPreview, points: readonly NetworkKey
       });
     }
   }
-  return { selected, categories };
+  const approx = length < 100 ? length : Math.round(length / 50) * 50;
+  return { selected, categories, count: included.size, length: hasText && approx > 0 ? approx : undefined };
 }
 
 function KeypointRow({ point, handlers }: { point: PreviewPoint; handlers: KeypointHandlers }) {
@@ -228,8 +234,8 @@ export function KeypointsPreviewCard({ keypoints, expanded, onExpand, refreshKey
   const omissions = livePreview?.omissions.flatMap(o => o.cause === 'stale_fallback' ? [] : [{
     ...o, label: OMISSION_CAUSE_LABELS[o.cause] ?? '本次未参考',
   }]) ?? [];
-  const { selected, categories } = livePreview ? projectPreview(livePreview, keypoints, handlers.heldIds)
-    : { selected: [], categories: new Set<string>() };
+  const { selected, categories, count, length } = livePreview ? projectPreview(livePreview, keypoints, handlers.heldIds)
+    : { selected: [], categories: new Set<string>(), count: 0, length: undefined };
   const hard = selected.filter(p => p.lane === 'hard');
   const soft = selected.filter(p => p.lane === 'soft');
   const visible = [...hard, ...soft].slice(0, 2);
@@ -279,7 +285,7 @@ export function KeypointsPreviewCard({ keypoints, expanded, onExpand, refreshKey
       {livePreview && (
         <div className="mn-surface-matrix">
           <div className="mn-surface-meta">
-            <Chip tone="sage">带入 {livePreview.blocks.length} 项背景 · 约 {approximateLength(livePreview)} 字</Chip>
+            <Chip tone="sage">带入 {count} 类背景{length !== undefined && ` · 约 ${length} 字`}</Chip>
             {omissions.length > 0 && (
               <button type="button" className="mn-collapse-toggle" aria-expanded={omissionsOpen} onClick={() => setOmissionsOpen(v => !v)}>
                 <span>本次未带入说明（{omissions.reduce((s, o) => s + o.count, 0)} 项）</span>

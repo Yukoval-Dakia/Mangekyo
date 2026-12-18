@@ -1,4 +1,6 @@
-import { derivationId, type DerivationId, type FactId, type Json, type JsonObject, type ManifestInput, type Tick } from '@mangekyo/kernel';
+import { createHash } from 'node:crypto';
+import type { AgentTurnMessage } from '@mangekyo/executor-agent-platform';
+import { derivationId, isRecord, type DerivationId, type FactId, type Json, type JsonObject, type ManifestInput, type Tick } from '@mangekyo/kernel';
 import type { ClassroomModelEvidence } from './skills/classroom-skill.ts';
 import type { TeachingModelStep } from './index.ts';
 
@@ -22,10 +24,68 @@ export type TurnWorkspaceWitness = {
   writeBasis?: true;
   jitBasis?: true;
 };
+
+export type TurnContextReceipt = {
+  digest: string;
+  refs: readonly TurnWorkspaceWitness[];
+  fragments: readonly TurnWorkspaceWitness[];
+  /** Only primary B5 titles rendered without their steps. Absence on older receipts grants nothing. */
+  methodRefs?: readonly string[];
+  recalledIds: readonly string[];
+  stopQuestions?: true;
+};
+/** Turn-local names are bound to the original receipt order, including after a checkpoint. */
+export function methodLocator(refs: TurnContextReceipt['methodRefs'], id: string) {
+  const index = refs?.indexOf(id) ?? -1;
+  return index < 0 ? undefined : 'm' + (index + 1);
+}
+
+type MethodUse = 'quote' | 'paraphrase' | 'apply';
+export type PreparedRecall = {
+  excerpts: ReadonlyMap<string, readonly string[]>;
+  uses: ReadonlyMap<string, MethodUse>;
+  titles: ReadonlyMap<string, string>;
+};
+
+function deliveredBundle(output: string) {
+  try {
+    const result: unknown = JSON.parse(output);
+    if (isRecord(result) && result.ok === true && isRecord(result.data) && typeof result.data.intent === 'string' &&
+        isRecord(result.data.data)) return { context: result.data, use: result.methodUse };
+  } catch {
+    // Archive fragments and unrelated tools have no complete, verifiable context packet.
+  }
+  return;
+}
+
+const bundleDigest = (context: string) => createHash('sha256').update(context).digest('hex');
+export type TurnMemoryRead = readonly [string, readonly TurnWorkspaceWitness[]];
+type RecallDelivery = (w: TurnWorkspaceWitness, excerpts?: readonly string[], title?: string) => void;
+
+/** Match only primary items in the delivered packet. A shared supporting witness is not another recommendation. */
+export function exposeRecalledItems(
+  data: Record<string, unknown>, basis: readonly TurnWorkspaceWitness[], expose: RecallDelivery,
+) {
+  const entries = (value: unknown) => Array.isArray(value) ? value.filter(isRecord) : [];
+  const remember = (ref: unknown, ...values: unknown[]) => {
+    if (!isRecord(ref)) return;
+    const texts = values.flat().filter((v): v is string => typeof v === 'string' && !!v.trim());
+    for (const root of basis) if (root.id === ref.id && root.rev === ref.rev) {
+      if (root.type === 'learner.playbook' && typeof ref.title === 'string') expose(root, texts, ref.title);
+      else if (texts.length) expose(root, texts);
+      else expose(root);
+    }
+  };
+  for (const group of entries(data.keypoints)) {
+    for (const point of entries(group.keypoints)) if (point.lane === 'soft') remember(point.factRef, point.text);
+  }
+  for (const item of entries(data.verified_playbooks)) remember(item, item.steps, item.counters);
+  for (const item of entries(data.memory)) if (item.kind === 'misconception') remember(item.factRef, item.text);
+}
 export type TurnSlotBasis<TSlot extends TurnSlotInput = TurnSlotInput> = { slot: TSlot; facts: readonly TurnFactInput[] };
 export type TurnMemoryPacket<TWitness extends TurnWorkspaceWitness = TurnWorkspaceWitness> = {
   context?: string | undefined;
-  receipt: { digest: string; expiresAt?: string | null | undefined; basis: readonly TWitness[]; sent: readonly { id: string }[] };
+  receipt: { digest: string; expiresAt?: string | null | undefined; basis: readonly TWitness[]; sent: readonly TWitness[] };
 };
 export type TurnTrackedReply<TWitness extends TurnWorkspaceWitness = TurnWorkspaceWitness> = {
   id: string;
@@ -61,7 +121,10 @@ export function createTurnWitnessLedger<
     externalWitnesses = new Map<string, TWitness>();
   const memoryPackets: TMemoryPacket[] = [],
     learningReadBasis = new Map<string, TWitness>();
+  const reads = new Map<string, readonly TurnWorkspaceWitness[]>();
+  const visible = new Set<string>();
   let protectWorkspaceDispatch = false;
+  let context: TurnContextReceipt | undefined;
 
   const trackExternal = (w: TWitness) => {
     if (w.type === 'capture.source') externalWitnesses.set(`${w.id}:${w.rev}`, w);
@@ -97,7 +160,42 @@ export function createTurnWitnessLedger<
   };
   const trackMemory = (packet: TMemoryPacket) => {
     memoryPackets.push(packet);
-    for (const e of packet.receipt.basis) trackWitness(`learning-memory:${e.id}:${e.rev}`, e);
+    if (packet.context) reads.set(bundleDigest(packet.context), packet.receipt.sent);
+    for (const e of packet.receipt.basis) trackWitness('learning-memory:' + canonicalKey(toInput(e)), e);
+  };
+  // The committed window can omit or truncate earlier tools. Only an intact payload
+  // previously opened by the memory gateway proves delivery of that packet.
+  const prepareMemorySend = (messages: readonly AgentTurnMessage[]) => {
+    visible.clear();
+    if (!reads.size) return;
+    const excerpts = new Map<string, string[]>();
+    const uses = new Map<string, MethodUse>();
+    const titles = new Map<string, string>();
+    for (const message of messages) {
+      if (message.role !== 'tool' || message.is_error || typeof message.content !== 'string') continue;
+      const packet = deliveredBundle(message.content);
+      if (!packet) continue;
+      const { context: data, use } = packet;
+      const digest = bundleDigest(JSON.stringify(data));
+      const basis = reads.get(digest);
+      if (!basis || visible.has(digest)) continue;
+      visible.add(digest);
+      if (data.intent !== 'tutoring' || !isRecord(data.data)) continue;
+      // Only for checking drafts against this exact provider window. Do
+      // not promote a planned send to an exposure or checkpoint the text.
+      exposeRecalledItems(data.data, basis, ({ id, type }, strings, title) => {
+        if (strings?.length) excerpts.set(id, [...excerpts.get(id) ?? [], ...strings]);
+        if (title) titles.set(id, title);
+        if (type === 'learner.playbook' && (use === 'quote' || use === 'paraphrase' || use === 'apply')) uses.set(id, use);
+      });
+    }
+    return excerpts.size ? { excerpts, uses, titles } : undefined;
+  };
+  const exposeDeliveredRead = (output: string, expose: RecallDelivery) => {
+    const data = deliveredBundle(output)?.context;
+    if (data?.intent !== 'tutoring' || !isRecord(data.data)) return;
+    const digest = bundleDigest(JSON.stringify(data));
+    if (visible.has(digest)) exposeRecalledItems(data.data, reads.get(digest) ?? [], expose);
   };
   const trackJitBasis = (basis: readonly TWitness[]) => {
     for (const item of basis) {
@@ -169,7 +267,7 @@ export function createTurnWitnessLedger<
   }): JsonObject => ({
     ...(step.jitContext && jitReceipt !== undefined ? { jitBasis: jitReceipt } : {}),
     ...(selectionReceipt.length ? { externalBasis: [...selectionReceipt] } : {}),
-    ...(hasMemorySend ? { memoryBasis: memoryPackets.flatMap(p => p.receipt.basis) as unknown as Json } : {}),
+    ...(hasMemorySend ? { memoryBasis: [...context?.refs ?? [], ...memoryPackets.flatMap(p => p.receipt.basis)] as Json } : {}),
     ...(assessments.size ? { assessmentBasis: [...assessments.values()] as unknown as Json } : {}),
     ...(retention.size ? { retentionBasis: [...retention.values()] as unknown as Json } : {}),
   });
@@ -188,13 +286,17 @@ export function createTurnWitnessLedger<
     protocol: string;
     workspaceRevision?: string | undefined;
   }): JsonObject | undefined =>
-    !step.learningMemory || !learningMemoryContext
+    step.provider.startsWith('tool:') || step.provider.startsWith('turn:') ||
+      (!context && (!step.learningMemory || !learningMemoryContext))
       ? undefined
       : {
           purpose,
           recipient: { id: providerId, endpoint: step.provider, protocol, model: step.model, workspaceRevision: workspaceRevision! },
           requestDigest: step.requestDigest,
-          fragments: memoryPackets.flatMap(p => p.receipt.sent) as unknown as Json,
+          ...(context && { contextDigest: context.digest }),
+          fragments: context
+            ? [...context.fragments, ...[...visible].flatMap(digest => reads.get(digest) ?? [])] as Json
+            : memoryPackets.flatMap(p => p.receipt.sent) as unknown as Json,
         };
 
   return {
@@ -213,12 +315,22 @@ export function createTurnWitnessLedger<
     needsFreshEvidence: (hasJit: boolean, hasMemorySend: boolean) =>
       Boolean(hasJit || externalWitnesses.size || protectWorkspaceDispatch || assessments.size || retention.size || hasMemorySend),
     trackExternal,
+    trackContext(receipt: TurnContextReceipt) {
+      context = receipt;
+      protectWorkspaceDispatch = true;
+    },
     trackAssessment,
     trackRetention,
     trackFact,
     trackFeedback,
     trackWorkspace,
     trackMemory,
+    prepareMemorySend,
+    exposeDeliveredRead,
+    memoryReads: (): TurnMemoryRead[] => [...reads],
+    restoreMemoryReads(saved: readonly TurnMemoryRead[]) {
+      for (const [digest, sent] of saved) reads.set(digest, sent);
+    },
     trackJitBasis,
     trackClassroomSources,
     trackClassroomAdjust,

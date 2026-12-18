@@ -33,9 +33,12 @@ import { resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
 import { misconceptionWitnesses, readMisconceptions } from './misconceptions.ts';
 import { inventoryWitnesses, readCompanionInventory } from './companion-inventory.ts';
 import { conversationOrigin, permitsRecallFact } from './companion-recall.ts';
+import { priorDiscussion } from './discussion-history.ts';
 import { openUnderstandingCitations } from './understanding-read.ts';
 import { queryCurrentMemoryClaims, claimDeadline, openClaimBasis, parseStoredClaim } from './claim-evidence.ts';
 import { retrieveStudioContext } from './studio-retrieval.ts';
+import { playbookTriggers, relevantPlaybook, teachingFocus, teachingRecipient } from './context-focus.ts';
+import { readPlaybookRecall } from './context-playbooks.ts';
 
 const asObj = (v: unknown) => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
 
@@ -77,15 +80,15 @@ export function hardKeypoint({ source, id, rev, text, declared }: HardMemoryInpu
   };
 }
 
-function keypointRequest({ scope, scene, retrievalAnchors, retrievalQuery, query }: MemoryRequest, automatic: boolean) {
+function keypointRequest({ scope, scene, retrievalAnchors, retrievalQuery, query, toolRead }: MemoryRequest, automatic: boolean) {
   const anchors = new Set<string>();
   if (scope.attempt) anchors.add(scope.attempt.id);
   for (const link of scope.links) anchors.add(String(link.id));
   if (scope.preference.context) anchors.add(scope.preference.context);
-  if (automatic) for (const id of retrievalAnchors ?? []) anchors.add(id);
+  if (automatic || toolRead) for (const id of retrievalAnchors ?? []) anchors.add(id);
   return {
-    scene: automatic && scene ? scene : 'companion_turn', query: automatic ? retrievalQuery ?? '' : query ?? '',
-    anchors: [...anchors], maxBytes: 2130,
+    scene: scene ?? 'companion_turn', query: query ?? retrievalQuery ?? '',
+    anchors: toolRead && query ? [] : [...anchors], maxBytes: 2130, requireRelevance: Boolean(toolRead),
   } as const;
 }
 
@@ -95,11 +98,12 @@ export async function collectRecallRegions(
   const { scope, maySend, intent, ownTurn, query } = options;
   const management = intent === 'management';
   const tutoring = intent === 'tutoring';
-  const filter = { management, ...(ownTurn && { ownTurn }), ...(query && { query }) };
+  const filter = { management, ...(ownTurn && { ownTurn }), ...(management && query && { query }) };
   const at = new Date().toISOString();
   const results: RecallRegions<GatewayWitness> = new Map();
   const add = (region: MemoryRegion, entry: RecallItem<GatewayWitness>) => pushToMap(results, region, entry);
-  const read = readers(purpose, maySend);
+  const canRecall = tutoring ? teachingRecipient(maySend) : maySend;
+  const read = readers(purpose, options.toolRead ? canRecall : maySend);
   const witness = (fact: FactSnapshot): GatewayWitness => toWitness(fact, 'following');
   const wants = (region: MemoryRegion) => requested.includes(region);
   const wantsKeypoints = wants('keypoints');
@@ -108,10 +112,19 @@ export async function collectRecallRegions(
   const wantsScopedMemory = wantsMemory || wantsPreferences;
   const wantsCourse = wants('course_knowledge');
   const wantsAnswer = wants('current_answer');
-  const canRecall: WorkspaceSourceRecipient = Object.assign(
-    (fact: FactSnapshot) => maySend(fact) && (!tutoring || permitsRecallFact(fact)),
-    maySend.recipientId ? { recipientId: maySend.recipientId } : {},
-  );
+  const request = keypointRequest(options, automatic);
+  const focus = teachingFocus(request.query, request.anchors);
+  const targeted = options.toolRead && focus.scoped;
+  const conceptIds = new Set(request.anchors);
+  const named = new Map<string, GatewayWitness>();
+  const conceptBasis = (ids: readonly string[]) => {
+    if (ids.some(id => focus.direct.has(id))) return [];
+    for (const id of ids) {
+      const source = named.get(id);
+      if (source) return [source];
+    }
+    return [...ranked.supportFor(ids)];
+  };
   const dropped = new Map<OmissionCause, number>();
   const drop = (cause: OmissionCause) => {
     if (wantsKeypoints || cause === 'held') dropped.set(cause, (dropped.get(cause) ?? 0) + 1);
@@ -182,21 +195,74 @@ export async function collectRecallRegions(
   }
 
   async function collectLearnerModel() {
-    const focusIds = [
-      scope.attempt?.id, ...scope.links.map(l => l.id),
-      isSourceFactId(scope.preference.context) ? scope.preference.context : undefined,
-    ].filter((id): id is string => Boolean(id));
+    const includeMastery = tutoring && wants('learner_model');
     const { snap, snapshots } = await loadAuthorizedRecordFlowSnapshot(tx, {
-      purpose, maySend, excludedIds: held, workbookEvidence: true,
+      purpose, maySend: canRecall, excludedIds: held, workbookEvidence: includeMastery ? 'mastery' : true,
+      ...(includeMastery && { learningAsOfMs: Date.parse(at) }),
     });
-    for (const { witnessFactIds, ...signal } of projectLearnerModelFlowSignals(focusIds, snap)) {
+    if (targeted) for (const [id, fact] of snapshots) {
+      const data = asObj(fact.value);
+      if (['concept', 'method', 'archetype'].includes(String(data?.kind)) &&
+          focus.matches(String(data?.title ?? data?.canonicalName ?? ''))) {
+        conceptIds.add(id);
+        named.set(id, witness(fact));
+      }
+    }
+    if (!wants('learner_model')) return;
+    for (const { witnessFactIds, ...signal } of projectLearnerModelFlowSignals([...conceptIds], snap, 3, targeted)) {
       if (witnessFactIds.some(id => held.has(id))) {
         drop('held');
         continue;
       }
       const facts = witnessFactIds.map(id => snapshots.get(id));
-      if (facts.length && facts.every(f => f != null)) add('learner_model', { value: signal, sent: facts.map(witness) });
+      if (!facts.length || !facts.every(f => f != null)) continue;
+      const visible = new Set([
+        signal.id, ...signal.misconceptions.map(m => m.id), ...signal.graphNeighbors.map(n => n.id),
+        ...signal.recentAttempts.flatMap(a => [a.attemptId, a.paperId]), ...signal.relatedDiscussions.map(d => d.turnId),
+        ...signal.provenance.map(p => p.id),
+      ]);
+      add('learner_model', {
+        value: signal, sent: facts.filter(f => visible.has(f.ref.id)).map(witness),
+        basis: [...facts.filter(f => !visible.has(f.ref.id)).map(witness), ...conceptBasis([signal.id])],
+      });
     }
+  }
+
+  async function collectPlaybooks() {
+    const method = options.method;
+    // In a catalog-backed conversation the first pass is a title index.
+    // An unrelated concept search must not implicitly open every method.
+    if (options.methodCatalog && !method) return;
+    async function collect(fact: FactSnapshot) {
+      if (playbookTriggers(fact.value).some(id => held.has(id))) return drop('held');
+      if (!permitsRecallFact(fact)) return;
+      const pick = await readPlaybookRecall(fact, Date.parse(at), async ref => {
+        if (held.has(ref.id)) return;
+        return read.reopen({ ...ref, mode: 'following' });
+      }, tx);
+      if (!pick?.verified || (pick.legacy && !method) || pick.antiPattern) return;
+      const { title, triggers, steps, counters } = pick;
+      const governance = asObj(asObj(fact.value)?.governance);
+      const expiresAt = governance?.sticky === true ? undefined : governance?.ttlUntil;
+      add('verified_playbooks', {
+        value: { id: fact.ref.id, rev: fact.ref.rev, title, triggers, steps, counters },
+        sent: [witness(fact)], basis: [...pick.basis.map(witness), ...conceptBasis(playbookTriggers(fact.value))],
+        ...(typeof expiresAt === 'string' && !pick.pinned && { expiresAt }),
+      });
+    }
+    if (method) {
+      if (held.has(method.id)) return drop('held');
+      const fact = await open(method.id);
+      if (!fact || fact.type !== 'learner.playbook') return;
+      if (playbookTriggers(fact.value).some(id => held.has(id))) return drop('held');
+      if (!permitsRecallFact(fact)) return;
+      const current = witness(fact);
+      if (current.rev === method.rev && current.epoch === method.epoch) await collect(fact);
+      return;
+    }
+    const rows = await listLiveFactRows(tx, { types: ['learner.playbook'], purpose, order: 'changed_desc' });
+    const eligible = rows.filter(row => !held.has(row.id) && relevantPlaybook(row.data, conceptIds));
+    await collectCandidates(eligible.slice(0, 32), 'skip', collect);
   }
 
   async function collectClaim(fact: FactSnapshot, row: { tick: string }) {
@@ -267,6 +333,8 @@ export async function collectRecallRegions(
       recordHard(root, 'preference', value.text, { support, expiresAt: value.ttl });
     }
     if (object && object !== scope.preference.context) return;
+    if (targeted && spec.region === 'memory' &&
+        focus.relevance(fact.ref.id, value.text, object, support.map(w => w.id)) === undefined) return;
     add(spec.region, {
       value: { ...spec.value, ...conversationTag(fact, sources.map(s => s.fact)) }, sent: [root, ...sources.map(s => s.basis[0]!)],
       basis: sources.flatMap(s => s.basis.slice(1)),
@@ -330,7 +398,9 @@ export async function collectRecallRegions(
       const { text, scope: s, kind, ttl, sticky, evidence_refs } = understandingProjection(fact)!;
       if (text === null || heldBlocked(fact, evidence_refs)) return;
       const root = witness(fact);
-      recordHard(root, 'preference', text, { declared: true });
+      // The on-demand packet already has a preferences region, including scope.
+      // Reserve keypoint space for the actual question and keep later pages stable.
+      if (!options.toolRead) recordHard(root, 'preference', text, { declared: true });
       add('preferences', {
         value: { id, rev: fact.ref.rev, text: textSlice(text, 0, 600).content, scope: s, kind, ttl, sticky, evidence_refs },
         sent: [root],
@@ -343,6 +413,7 @@ export async function collectRecallRegions(
     const match = memory.links.find(link => matched.has(linkKey(link)));
     if (!match) return;
     const { basis } = matched.get(linkKey(match))!;
+    if (targeted && focus.relevance(id, memory.text, match.id, memory.evidence.map(e => e.id)) === undefined) return;
     if (heldBlocked(fact, memory.links, memory.evidence, basis)) return;
     if (!canRecall(fact)) return;
     const reviewed = await openReviewedMemory(tx, fact, memory, canRecall);
@@ -380,10 +451,19 @@ export async function collectRecallRegions(
       add('experience', { value: { turn: turn.ref.id, outcome: status }, sent: [witness(turn)] });
   }
 
-  const inventory = wants('chronicle') && intent === 'history'
+  const history = wants('chronicle') && intent === 'history';
+  const objectId = scope.preference.context;
+  if (history && options.section !== 'inventory' && objectId && options.toolRead && options.owner.kind === 'session') {
+    const prior = await priorDiscussion(tx, options.owner.id, objectId, held, maySend, query ? focus.matches : undefined);
+    for (const quote of prior) add('chronicle', quote);
+  }
+  const inventory = history && options.section !== 'discussion'
     ? await readCompanionInventory(tx, maySend, Date.parse(at), options.trackGrade, held) : undefined;
   if (inventory) {
     for (const item of inventory.items) {
+      const { id, title, subject, concepts, excerpt } = item.value;
+      const labels = [title, subject, excerpt, ...concepts?.map(c => c.title) ?? []];
+      if (query && id !== query && !concepts?.some(c => c.id === query) && !labels.some(text => focus.matches(text))) continue;
       if (options.trackGrade) item.grades.forEach(options.trackGrade);
       const witnesses = inventoryWitnesses(item);
       const sent = witnesses.filter(w => w.id === item.value.id);
@@ -392,7 +472,6 @@ export async function collectRecallRegions(
   }
   if (wants('goal') || wantsKeypoints) await collectGoal();
   if (wants('scheduled_tasks')) await collectTasks();
-  if (wants('learner_model') && !automatic) await collectLearnerModel();
   if (wants('experience') && isSourceFactId(scope.experienceTurn)) await collectExperience(scope.experienceTurn);
   if (wants('claims') || wantsPreferences) await collectCandidates(await queryCurrentMemoryClaims(tx, filter), 'revoked', collectClaim);
   if (management && options.beliefTools) {
@@ -404,27 +483,38 @@ export async function collectRecallRegions(
     await collectCandidates(rows, 'skip', collectUnderstanding);
   }
   if (wantsScopedMemory || wantsCourse || wantsAnswer) await collectLinkedMemory();
+  const retrieved = wantsKeypoints || (targeted && (wants('learner_model') || wants('verified_playbooks') || wantsMemory))
+    ? await retrieveStudioContext(tx, request, canRecall, recallStudy, hard, new Date(at), held, ownTurn) : undefined;
+  const ranked = teachingFocus(request.query, request.anchors, retrieved?.packet);
+  if (targeted) for (const id of ranked.related) conceptIds.add(id);
+  // An expansion must resolve the same named concepts as the original multi-region read.
+  if (!automatic && (wants('learner_model') || (targeted && (wantsMemory || wants('verified_playbooks')))))
+    await collectLearnerModel();
+  if (wants('verified_playbooks') && options.toolRead) await collectPlaybooks();
   if (wantsMemory && !management) {
-    const anchors = [...scope.links.map(link => String(link.id)), ...(options.retrievalAnchors ?? [])];
-    const { items } = await readMisconceptions(tx, canRecall);
+    const items = retrieved ? await retrieved.allCauses() : (await readMisconceptions(tx, canRecall)).items;
     for (const item of items) {
       const { value } = item;
       const [fact, ...sources] = misconceptionWitnesses(item);
       if (!fact) continue;
-      if (anchors.length && !anchors.includes(value.conceptId) && !item.sources.some(s => anchors.includes(s.ref.id))) continue;
-      if (ownTurn && item.sources.some(s => s.ref.id === ownTurn)) continue;
+      if (targeted || request.anchors.length) {
+        if (!conceptIds.has(value.conceptId) &&
+            ranked.relevance(fact.ref.id, value.rule, value.conceptId, sources.map(s => s.ref.id)) === undefined) continue;
+      }
+      if (ownTurn && sources.some(s => s.ref.id === ownTurn)) continue;
       add('memory', {
-        value: { kind: 'misconception', id: value.id, text: value.rule, status: value.status, conceptId: value.conceptId },
-        sent: [witness(fact)], basis: sources.map(witness),
+        value: {
+          kind: 'misconception', id: value.id, text: value.rule, status: value.status, conceptId: value.conceptId,
+          factRef: { id: fact.ref.id, rev: fact.ref.rev },
+        },
+        sent: [witness(fact)], basis: [...sources.map(witness), ...conceptBasis([value.conceptId])],
       });
     }
   }
 
   const omissions: { cause: string; count: number }[] = [...dropped].map(([cause, count]) => ({ cause, count }));
-  if (!wantsKeypoints) return { results, omissions, inventoryNotice: inventory?.notice };
-  const { keypoints, graph, witnesses, bytes, expiresAt, packet } = await retrieveStudioContext(
-    tx, keypointRequest(options, automatic), canRecall, recallStudy, hard, new Date(at), held, ownTurn,
-  );
+  if (!wantsKeypoints || !retrieved) return { results, omissions, inventoryNotice: inventory?.notice };
+  const { keypoints, graph, witnesses, bytes, expiresAt, packet } = retrieved;
   omissions.push(...(packet?.omissions ?? []).map(({ cause, count, reason }) => ({ cause: reason ?? cause, count })));
   const hardCount = keypoints.filter(p => p.lane === 'hard').length;
   add('keypoints', {
@@ -435,7 +525,8 @@ export async function collectRecallRegions(
       }),
       graph, stats: { hardCount, softCount: keypoints.length - hardCount, bytes },
     },
-    sent: [...witnesses], ...(expiresAt ? { expiresAt } : {}),
+    sent: witnesses.filter(w => keypoints.some(k => k.factRef?.id === w.id && k.factRef.rev === w.rev)),
+    basis: [...witnesses], ...(expiresAt ? { expiresAt } : {}),
   });
   return { results, omissions, packet, keypoints };
 }

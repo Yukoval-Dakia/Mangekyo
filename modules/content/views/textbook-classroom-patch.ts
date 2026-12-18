@@ -161,7 +161,7 @@ export type LearnerReflection = Omit<ReflectionDecision, 'kind' | 'decision'> & 
   readonly tombstoned: boolean;
 } & (
   | { readonly origin: 'workbook'; readonly note: string; readonly questionLabel: string; readonly corrected: boolean }
-  | { readonly origin: 'companion'; readonly question: string; readonly answer: string }
+  | { readonly origin: 'companion'; readonly question: string; readonly answer: string; readonly proposed: boolean }
 );
 
 export type ReflectionPatch = Omit<ReflectionDecision, 'decision'> & {
@@ -172,12 +172,14 @@ export type ReflectionPatch = Omit<ReflectionDecision, 'decision'> & {
 function learnerWords(source: LearnerReflection) {
   if (source.author !== 'learner' || source.tombstoned || !allowsPersonalSediments(source.purposes)) return;
   if (source.origin === 'workbook') return source.corrected && source.note.trim() ? source.note : undefined;
-  const { question, answer } = source;
-  if (!(answer.trim() === question || answer.trim().endsWith('\n\n' + question)) || /[?？]/u.test(question)) return;
-  const insight = /^(?:啊[，！! ]*)?(?:我(?:现在|终于|好像|突然)?(?:明白了|懂了|想通了|悟了)|原来|顿悟[：:])/u;
-  const text = question.trim();
-  if (insight.test(text) && text.replace(insight, '').replace(/[\s\p{P}]/gu, '').length >= 2) return question;
-  return undefined;
+  const { question, answer, quoteRange } = source;
+  if (!source.proposed || !(answer.trim() === question || answer.trim().endsWith('\n\n' + question))) return;
+  if (!quoteRange) return question.trim() ? question : undefined; // previously confirmed, full quotation
+  const { start, end } = quoteRange;
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start ||
+      end > question.length || end - start > 1200) return;
+  const quote = question.slice(start, end);
+  return quote.trim() && quote.isWellFormed() ? quote : undefined;
 }
 
 export function projectReflectionPins(page: TextbookPage, sources: readonly LearnerReflection[]) {
@@ -191,6 +193,8 @@ export function projectReflectionPins(page: TextbookPage, sources: readonly Lear
     const { sourceId, sourceRev, accessEpoch, blockId, conceptId } = source;
     if (!conceptId || !blocks.has(blockId) || seen.has(sourceId)) continue;
     const decision = decisions.get(sourceId);
+    if (decision && (decision.quoteRange?.start !== source.quoteRange?.start ||
+        decision.quoteRange?.end !== source.quoteRange?.end)) continue;
     if (decision && (decision.decision !== 'accept' || decision.sourceRev !== sourceRev ||
         decision.accessEpoch !== accessEpoch || decision.conceptId !== conceptId || decision.blockId !== blockId)) continue;
     const thoughtPin = learnerWords(source);
@@ -201,6 +205,7 @@ export function projectReflectionPins(page: TextbookPage, sources: readonly Lear
     const patch: ReflectionPatch = {
       kind: 'learner_reflection_pin', level: 2, badgeCount: 0, sourceId, sourceRev, accessEpoch,
       blockId, conceptId, thoughtPin, sourceLabel, sticky: Boolean(decision),
+      ...(source.quoteRange && { quoteRange: source.quoteRange }),
     };
     if (decision) pinned.push(patch);
     else if (pending.length < MAX_L2_PARKED_PER_PAGE) pending.push(patch);

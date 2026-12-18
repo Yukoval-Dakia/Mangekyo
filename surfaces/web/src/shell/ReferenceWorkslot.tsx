@@ -271,7 +271,7 @@ export function ReferenceWorkslot({ open, request, onClose, onNavigate, onNaviga
 }) {
   const [result, setResult] = useState<ResolveResult | null>(null);
   const [error, setError] = useState(false);
-  const key = request?.ref ?? request?.id ?? "";
+  const key = request?.recall || request?.readingAid ? "" : request?.ref ?? request?.id ?? "";
 
   useEffect(() => {
     if (!open || !key) return;

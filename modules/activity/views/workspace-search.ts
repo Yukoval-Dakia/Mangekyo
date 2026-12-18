@@ -13,14 +13,19 @@ import type { LearningOverviewWitness } from './workspace-values.ts';
 
 export { workspaceOccurredAt, workspaceRecordKind, workspaceRecordKinds } from './workspace.ts';
 export const candidateLimit = 256;
-const searchableTypes = new Set([...workspaceShareableTypes, assetType, textbookPageType, intakeFactType]);
+// A learning "page" can be a native entry, a textbook asset or a saved textbook
+// page. Both recall channels must consider the same eligible source types.
+const additionalTypes: Readonly<Record<string, readonly string[]>> = {
+  page: [textbookPageType, assetType], question: [assetType], concept: [assetType], material: [intakeFactType],
+};
+const searchableTypes = new Set([...workspaceShareableTypes, ...Object.values(additionalTypes).flat()]);
 
 export type WorkspaceCandidate = { learner: string } & LearningOverviewWitness;
 export type WorkspaceCandidateChannel = { matched: 'semantic'; candidates: readonly WorkspaceCandidate[] };
 type WorkspaceRecall = WorkspaceCandidateChannel & { recall: Pick<RecallPacket, 'receipt' | 'degraded' | 'omissions'> };
 type LexicalCandidate = WorkspaceCandidate & { fts: boolean; trgm: boolean };
 type Match = 'fts' | 'trgm' | 'semantic';
-export type SearchFilters = { kinds: readonly string[]; tags: readonly string[]; since: string | null;
+export type SearchFilters = { kinds: readonly string[]; tags: readonly string[]; since: string | null; before?: string;
   exposureFilter: 'exposed' | 'unexposed' | 'unknown' | null };
 export type SearchQuery = SearchFilters & { query: string; related?: string; cursor?: string };
 export type SearchableWorkspaceSource<Ref> = {
@@ -54,6 +59,16 @@ function parseSince(value: unknown) {
   return time.toISOString();
 }
 
+function submissionDay(value: unknown, kinds: readonly string[]) {
+  const date = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(value) ? new Date(value) : undefined;
+  if (!date || !Number.isFinite(date.valueOf()) || value !== date.toISOString().slice(0, 10) ||
+      date.getUTCFullYear() < 1 || date.getUTCFullYear() >= 9999 || kinds.some(k => k !== 'attempt'))
+    throw new WorkspaceSearchError('submittedOn 仅用于交卷，传 UTC 日 YYYY-MM-DD。', 'submittedOn');
+  const since = date.toISOString();
+  date.setUTCDate(date.getUTCDate() + 1);
+  return { kinds: ['attempt'], since, before: date.toISOString() };
+}
+
 export function parseWorkspaceSearch(args: Record<string, unknown>): SearchQuery {
   const { query = '', related, cursor, exposureFilter = null } = args;
   if (typeof query !== 'string' || query.length > 300 || !isStorable(query)) throw new WorkspaceSearchError('query 请传不超过 300 字的纯文本关键词。');
@@ -65,8 +80,11 @@ export function parseWorkspaceSearch(args: Record<string, unknown>): SearchQuery
   if (exposureFilter !== null && exposureFilter !== 'exposed' && exposureFilter !== 'unexposed' && exposureFilter !== 'unknown') {
     throw new WorkspaceSearchError('exposureFilter 只能是 exposed、unexposed 或 unknown。');
   }
+  if (args.submittedOn !== undefined && (args.since !== undefined || args.conceptId !== undefined))
+    throw new WorkspaceSearchError('submittedOn 不能与 since 或概念图查询混用。', 'submittedOn');
+  const period = args.submittedOn === undefined ? { kinds, since: parseSince(args.since) } : submissionDay(args.submittedOn, kinds);
   return {
-    query: query.trim(), kinds, tags: queryStrings(args.tags, 'tags'), since: parseSince(args.since), exposureFilter,
+    query: query.trim(), ...period, tags: queryStrings(args.tags, 'tags'), exposureFilter,
     ...(related ? { related } : {}), ...(cursor ? { cursor } : {}),
   };
 }
@@ -83,14 +101,18 @@ export async function lexicalCandidates(
 ) {
   const native = workspaceEntryKinds.filter(kind => criteria.kinds.includes(kind));
   const types = criteria.kinds.length
-    ? [...criteria.kinds.flatMap(kind => legacyWorkspaceKinds[kind] ?? []), ...(native.length ? [workspaceEntryType] : [])]
-    : workspaceShareableTypes;
+    ? new Set(criteria.kinds.flatMap(kind => [...(legacyWorkspaceKinds[kind] ?? []), ...(additionalTypes[kind] ?? [])]))
+    : new Set(searchableTypes);
+  if (native.length) types.add(workspaceEntryType);
   return searchFactsLexical(asReadTx(tx), {
-    types, query: criteria.query, purpose, excludedIds: excluded, limit: candidateLimit + 1,
+    types: [...types], query: criteria.query, purpose, excludedIds: excluded, limit: candidateLimit + 1,
     ...(native.length ? { entryKindFilter: { type: workspaceEntryType, kinds: native } } : {}),
     ...(criteria.tags.length ? { tags: criteria.tags } : {}),
     ...(criteria.related ? { related: { id: criteria.related, outgoingIds: outgoing } } : {}),
-    ...(criteria.since ? { since: { iso: criteria.since, attemptType: workbookAttemptType, paperType: workbookPaperType } } : {}),
+    ...(criteria.since ? { since: {
+      iso: criteria.since, ...(criteria.before && { before: criteria.before }),
+      attemptType: workbookAttemptType, paperType: workbookPaperType,
+    } } : {}),
   });
 }
 
@@ -139,7 +161,7 @@ export function projectWorkspaceSearchResult<Ref>(
   const tags = source.tags ?? [];
   const time = workspaceOccurredAt(fact);
   if ((filters.kinds.length && !filters.kinds.includes(kind)) || !filters.tags.every(tag => tags.includes(tag)) ||
-      (filters.since && (!time || time < filters.since)) ||
+      (filters.since && (!time || time < filters.since)) || (filters.before && (!time || time >= filters.before)) ||
       (filters.exposureFilter && (filters.exposureFilter !== 'unknown' || kind !== 'question'))) return;
   return {
     id: fact.ref.id, rev: fact.ref.rev, kind, title: source.title,

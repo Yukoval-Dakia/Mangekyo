@@ -5,7 +5,7 @@ import {
 import { readActivitySubmissionBirth } from '@mangekyo/module-activity/views/evidence-read';
 import { pulseDimensions } from '@mangekyo/module-activity/views/textbook-pulse-evidence';
 import { studyTurn, studyTurnType } from '@mangekyo/module-activity/views/turn-values';
-import { catchUnavailable, tryOr } from '@mangekyo/module-activity/views/validation';
+import { catchUnavailable, sameJsonValue, tryOr } from '@mangekyo/module-activity/views/validation';
 import { workbookCorrection, workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
 import { readWorkbookCorrectionHistory } from '@mangekyo/module-activity/views/workbook-operations';
 import { openWorkbookStudySource } from '@mangekyo/module-activity/views/workbook-study-source';
@@ -18,17 +18,23 @@ import { chapterConceptPair } from '@mangekyo/module-content/views/textbook-mast
 import { allowsPersonalSediments, readBlockAnnotations, resolveDerivationOrigin } from '@mangekyo/module-content/views/textbook-elastic';
 import { projectReflectionPins, type LearnerReflection } from '@mangekyo/module-content/views/textbook-classroom-patch';
 import { checkTextbookBasis, textbookPageFrom, textbookPageType } from '@mangekyo/module-content/views/textbook-page';
+import { readCurrentTeachingFeedback } from '@mangekyo/module-companion/views/teaching-feedback';
+import type { TeachingFeedback } from '@mangekyo/teaching/session-feedback';
 import {
   selectWarmStartAnchor, type LongBreakReentryPlan, type TextbookAnchor,
 } from '@mangekyo/module-plan/views/exam-pacing-and-reentry';
 import { createExternalSourceReader } from '../core/external-source-host.ts';
+import { workspaceGrantChecker } from '../core/harness.ts';
+import { slotType } from '../core/identity.ts';
 import { isAssessmentReadFailure, readWorkbookAssessment } from '../core/workbook-assessment-read.ts';
+import { listMemoryHolds } from './memory-holds.ts';
+import { resolveTurnAuthority } from './session-history.ts';
 
 const unavailable = (error: unknown) => isKnowledgeUnavailable({ isUnavailable: isFactUnavailable }, error);
 
-function teachingReader(tx: ReadTransaction, check?: ExternalSourceCheck) {
+function teachingReader(tx: ReadTransaction, check?: ExternalSourceCheck, held?: ReadonlySet<string>) {
   const base = snapshotFactReaders(tx)('teaching', fact =>
-    fact.ref.learner === tx.learner && allowsPersonalSediments(fact.purpose));
+    !held?.has(fact.ref.id) && fact.ref.learner === tx.learner && allowsPersonalSediments(fact.purpose));
   return createExternalSourceReader(tx, { base, purpose: 'teaching', ...(check && { check }) });
 }
 
@@ -72,7 +78,9 @@ export async function readReflectionPins(
   const page = textbookPageFrom(fact);
   const empty = { pending: [], pinned: [] };
   if (page.archived || !allowsPersonalSediments(fact.purpose)) return empty;
-  const read = teachingReader(tx, check);
+  const held = await listMemoryHolds(tx);
+  if (held.has(fact.ref.id)) return empty;
+  const read = teachingReader(tx, check, held);
   const storage = storageReader(tx);
   const formalResult = async (paper: WorkbookPaper, ref: { id: FactId; rev: Revision }) => {
     if (!paper.assessmentRelease) return;
@@ -84,7 +92,7 @@ export async function readReflectionPins(
       throw error;
     }
   };
-  const links = acceptedLinks ?? await teachingLinks(tx, read, { pageId: fact.ref.id });
+  const links = (acceptedLinks ?? await teachingLinks(tx, read, { pageId: fact.ref.id })).filter(l => !held.has(l.conceptId));
   if (!links.length) return empty;
   const valid = await catchUnavailable(async () => {
     await checkTextbookBasis(read, page.basis ?? []);
@@ -107,8 +115,9 @@ export async function readReflectionPins(
   const own = new Set(authors.filter(row => row.author === 'learner').map(row => row.id));
   const sources: LearnerReflection[] = [];
   const fallback = coreBlock(page);
+  const grants = workspaceGrantChecker(tx);
   for (const row of rows) {
-    if (!own.has(row.id) || !allowsPersonalSediments(row.purpose)) continue;
+    if (held.has(row.id) || !own.has(row.id) || !allowsPersonalSediments(row.purpose)) continue;
     const prior = decisions.get(row.id);
     const availableLinks = prior ? links.filter(item => item.conceptId === prior.conceptId &&
       (!item.blockId || item.blockId === prior.blockId)) : links;
@@ -123,10 +132,28 @@ export async function readReflectionPins(
       const ask = turn?.textbookAsk;
       if (!ask || !turn.answer || turn.turnOnly || turn.attachment || turn.caseId !== 'companion' ||
           ask.pageId !== fact.ref.id || ask.accessEpoch !== fact.accessEpoch || ask.rev > fact.ref.rev) continue;
+      if (ask.rev !== fact.ref.rev) {
+        const earlier = await catchUnavailable(() => read.fact(fact.ref.id, { mode: 'pinned', rev: ask.rev }), unavailable);
+        const block = earlier && textbookPageFrom(earlier).blocks.find(b => b.id === ask.blockId);
+        if (!block || !sameJsonValue(block, page.blocks.find(b => b.id === ask.blockId))) continue;
+      }
       const link = availableLinks.find(item => item.blockId === ask.blockId) ?? availableLinks.find(item => !item.blockId);
-      const question = ask.question ?? (ask.kind === 'ink_ask' ? turn.answer : undefined);
-      if (link && question) sources.push({
-        ...source, blockId: ask.blockId, conceptId: link.conceptId, origin: 'companion', answer: turn.answer, question,
+      const question = ask.question ?? (ask.kind === 'ink_ask' ? turn.answer.trim() : undefined);
+      if (!link || !question) continue;
+      // The confirmed reference survives the page revision made by acceptance.
+      // Before acceptance the original, still effective teaching reply is mandatory.
+      let quoteRange = prior?.quoteRange;
+      if (!prior) {
+        const { rows: [reply] } = await readCurrentTeachingFeedback<TeachingFeedback>(tx, slotType, row.id);
+        const offer = reply?.value?.reflection;
+        if (!reply?.manifest || !offer?.quoteRange || offer.sourceId !== row.id || offer.sourceRev !== sourceRev ||
+            offer.accessEpoch !== row.accessEpoch) continue;
+        if (await resolveTurnAuthority(tx, row.id, turn, reply.manifest, true, grants, check) !== 'authorized') continue;
+        quoteRange = offer.quoteRange;
+      }
+      sources.push({
+        ...source, blockId: ask.blockId, conceptId: link.conceptId, origin: 'companion', answer: turn.answer, question, proposed: true,
+        ...(quoteRange && { quoteRange }),
       });
     } else if (row.type === workbookCorrectionType) {
       const data = tryOr(() => workbookCorrection(row.data));
@@ -167,7 +194,7 @@ export async function readWarmStartAnchor(
 ) {
   const ranked = [...buckets.likelyFaded, ...buckets.uncertainNeedsProbe, ...buckets.likelyStillSolid];
   if (!ranked.length) return selectWarmStartAnchor(buckets, []);
-  const read = teachingReader(tx, check);
+  const read = teachingReader(tx, check, await listMemoryHolds(tx));
   const links = await teachingLinks(tx, read, { conceptIds: new Set(ranked.map(item => item.conceptId)) });
   const anchors: TextbookAnchor[] = [];
   for (const { conceptId } of ranked) {

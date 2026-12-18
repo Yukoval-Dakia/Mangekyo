@@ -8,6 +8,8 @@ import type { StudioDiagnosisAccess } from '@mangekyo/module-activity/views/diag
 import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
 import { workbookAnswerText } from '@mangekyo/module-activity/views/workspace';
 import { textSlice } from '@mangekyo/module-activity/views/workspace';
+import type { HandoutReading } from '@mangekyo/module-activity/views/classroom-handout';
+import { expandEvidence, previewEvidence, type EvidenceLocator, type EvidenceWindow } from '@mangekyo/executor-agent-platform';
 import { workspaceEntry, workspaceEntryType } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { originalHypothesisObject } from '@mangekyo/module-companion/views/belief';
 import { claimRef } from '@mangekyo/module-companion/views/claim';
@@ -65,6 +67,7 @@ export async function verifyTurnUses(tx: ReadTransaction, source: FactSnapshot) 
 export function readCurrentLearningObject(
   tx: ReadTransaction, selection: StudyCurrentObjectSelection, maySend: StudioDiagnosisAccess['maySend'], ownerExternalRead?: true,
   use: 'teaching' | 'background-research' = purpose,
+  lesson?: 'preview' | { window: EvidenceWindow; locator: EvidenceLocator } | { receipt: HandoutReading },
 ) {
   return readable(async () => {
     const { kind, id, rev } = selection;
@@ -104,11 +107,42 @@ export function readCurrentLearningObject(
       if (!page || typeof page.content !== 'string') return;
       title = page.title;
       original = page.content;
+      // The workspace projection includes catalog metadata before the body.
+      // Anchor classroom ranges in the authorized author text, not the header.
+      if (lesson && fact.type === workspaceEntryType) {
+        const { body } = workspaceEntry(fact.value);
+        if (!body || !original.includes(body)) return;
+        if (body.length > 3000) original = body;
+      }
     }
     const root = witnesses.get(`${id}:${rev}`);
     if (!root) return;
-    const basis = sortStudyObjectBasis(witnesses.values()), basisDigest = await studyObjectBasisDigest(basis), { content, nextOffset } = textSlice(original, 0, 3000);
-    return { root, basis, basisDigest, answerSlot, openedAnswer: hasAnswer && nextOffset === null, view: { alias: currentObjectAlias(kind), sourceRef, title, content, truncated: nextOffset !== null } };
+    const basis = sortStudyObjectBasis(witnesses.values()), basisDigest = await studyObjectBasisDigest(basis);
+    const { content, nextOffset } = textSlice(original, 0, 3000);
+    let reading: EvidenceWindow | undefined;
+    if (lesson === 'preview' && nextOffset !== null) reading = previewEvidence({ ref: root.id, rev: root.rev }, original, 1200);
+    if (lesson && lesson !== 'preview') {
+      const source = 'receipt' in lesson ? lesson.receipt : lesson.window;
+      if (source.ref !== root.id || source.rev !== root.rev || source.totalChars !== original.length) return;
+      if ('receipt' in lesson) {
+        const parts = lesson.receipt.parts.map(({ start, end }) => ({ start, end, text: original.slice(start, end) }));
+        if (parts.some(p => !p.text.isWellFormed() || p.text.length !== p.end - p.start)) return;
+        const { quote } = lesson.receipt;
+        const excerpt = original.slice(quote.start, quote.end);
+        if (!excerpt.trim() || !excerpt.isWellFormed()) return;
+        reading = { ...lesson.receipt, parts, omitted: parts.flatMap((p, i) => {
+          const previous = parts[i - 1]?.end ?? 0;
+          return previous === p.start ? [] : [{ start: previous, end: p.start }];
+        }) };
+      } else {
+        reading = expandEvidence(lesson.window, original, lesson.locator, 3000);
+      }
+    }
+    return {
+      root, basis, basisDigest, answerSlot, openedAnswer: hasAnswer && nextOffset === null,
+      ...(reading && { reading }),
+      view: { alias: currentObjectAlias(kind), sourceRef, title, content, truncated: nextOffset !== null },
+    };
   });
 }
 

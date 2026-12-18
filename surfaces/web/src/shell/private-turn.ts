@@ -10,7 +10,7 @@ export const isTurnOnlySession = (input: { source?: unknown; attachment?: unknow
     return Boolean(o?.turnOnly || o?.privacyProfile === 'turn_only' || o?.purposePreset === 'turn_only' || o?.selection?.once);
   });
 
-export function usePrivateTurn(start: ReturnType<typeof useConversation>['start']) {
+export function usePrivateTurn(start: ReturnType<typeof useConversation>['start'], exploration = false) {
   const [binding, setBinding] = useState(false);
   const [bindingError, setBindingError] = useState('');
   const bindingRequest = useRef<{ text: string; id: string; controller: AbortController } | null>(null);
@@ -35,7 +35,9 @@ export function usePrivateTurn(start: ReturnType<typeof useConversation>['start'
       });
       if (controller.signal.aborted) return false;
       if (saved.purposePreset !== 'turn_only' || !saved.fullText) throw new Error('未确认仅本轮材料，问题没有发送。');
-      const bound: StudyAttachment = { id: saved.id, title: saved.title, text: saved.fullText, mode: 'ask' };
+      const bound: StudyAttachment = {
+        id: saved.id, title: saved.title, text: saved.fullText, mode: 'ask', ...(exploration && { exploration: true }),
+      };
       const sent = await start(text, bound, [], route);
       if (sent) bindingRequest.current = null;
       return sent;

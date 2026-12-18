@@ -1,47 +1,52 @@
 import { createHash } from 'node:crypto';
 import {
-  factId, isFactUnavailable, listFactIds, readFactOrigin, readLearnerClock, recordLocalRead, readCurrentSlotOutcome,
-  readCurrentValueDerivations,
-  listLiveFactRows, manifestFactInputs, parseManifest, readAvailable, revalidateManifest, snapshotFactReaders,
+  factId, isFactUnavailable, listFactIds, readFactOrigin, readLearnerClock, recordLocalRead,
+  listLiveFactRows, readAvailable, snapshotFactReaders,
   SURFACE_BLOCK_MASKS, type AssembleLearnerContextInput, type AssembledLearnerContext, type ContextBlockId,
-  type ContextSurface, type Db, type ExternalSourceCheck, type FactId, type FactSnapshot, type Json, type LearnerContextAssemblerPort,
+  type ContextSurface, type Db, type FactId, type FactSnapshot, type Json, type LearnerContextAssemblerPort,
   type LiveFactRow, type OmissionLedgerEntry, type PrivacyProfile, type ReadTransaction, type Revision,
   type StalenessWatermarkCheck, type Tick,
 } from '@mangekyo/kernel/host-api';
 import {
-  compareAscii, compareTicksDesc, sameRevisionRef, isNonEmptyString, memoAsync, recordAt,
+  compareAscii, compareTicksDesc, sameRevisionRef, isNonEmptyString, memoAsync,
 } from '@mangekyo/module-activity/views/validation';
 import { workspaceInput } from '@mangekyo/module-activity/views/workspace-entry-values';
 import { organizerNoteType } from '@mangekyo/module-activity/views/organizer-note';
 import {
-  applySurfaceMask, ASSEMBLY_TYPES, CONTEXT_FACT_TYPES, createOmissionLedger, MEMORY_TYPES,
+  selectSurfaceContext, ASSEMBLY_TYPES, CONTEXT_FACT_TYPES, createOmissionLedger, MEMORY_TYPES,
   STATIC_BLOCKS, WATERMARK_CONSOLIDATED_TYPES, WATERMARK_RAW_TYPES, claimBlock, type ContextCandidateItem,
 } from '@mangekyo/module-companion/views/learner-context-assembler';
+import { recallStudy } from '@mangekyo/executor-memory-engine/facade';
+import { retrieveStudioContext } from './studio-retrieval.ts';
+import { firstForPurpose, playbookTriggers, recallCandidates, relevantPlaybook, teachingFocus, teachingRecipient } from './context-focus.ts';
+import { collectCognitionB6Signals, conceptLookup } from './context-cognition.ts';
+import { shouldActivateConceptualSurgery, type TeachingCraftSignals } from '@mangekyo/teaching/teaching-skills';
 import { misconceptionWitnesses, readMisconceptions, type LearnerMisconceptions } from './misconceptions.ts';
+import { matchingCompetition } from '@mangekyo/module-learner/views/misconception';
 import { resolveTurnPacing } from '../core/dialogue-pacing.ts';
 import { formatPersonaPrompt, isTemporaryFullSupportActive, PERSONA_REDLINE_SUFFIX } from '@mangekyo/module-companion/views/persona';
 import { inferConclusionTier } from '@mangekyo/module-companion/views/understanding';
 import {
-  interventionLiftType, pickPlaybookRecall, playbookLiftMethod, playbookLiftSlotKey, statusFromLift,
+  pickPlaybookRecall,
 } from '@mangekyo/module-learner/views/playbook';
 import {
   buildAuthoringBasis, recentFlowFragments, textbookQuestionLimit, type AuthoringBasisInput, type AuthoringCandidateQuestion,
 } from '@mangekyo/module-learner/views/authoring-basis';
-import { witness } from '@mangekyo/module-learner/views/memory-evidence';
+import { readPlaybookRecall } from './context-playbooks.ts';
+export { readPlaybookRecall, readPlaybookEvidence } from './context-playbooks.ts';
 import { arr as asList, DAY_MS, rec as asRec, str } from '@mangekyo/module-learner/views/mastery';
 import { collectSupersededClaimIds } from '@mangekyo/module-companion/views/memory-claims';
 import { assertionSupport } from './assertion-evidence.ts';
-import { activeClaimSupport, matchesRef, openFactWith } from './claim-evidence.ts';
+import { activeClaimSupport, openFactWith } from './claim-evidence.ts';
 import { purpose as teachingPurpose, studioLearner, toWitness, ulidExact, purposeReader } from '../core/identity.ts';
 import { purposeAllows, trySync } from '../core/read-support.ts';
 import { companionOriginalTypes, companionProfile, readCompanionInventory, type TrackGrade } from './companion-inventory.ts';
 import { AssetBasisError, assetType, checkQuestionTeachingSources, questionAsset } from '@mangekyo/module-content/views/asset-contract';
 import { inspectQuestion, questionBankSnapshot } from './iqdb-read.ts';
 import { listMemoryHolds } from './memory-holds.ts';
-import { readShadowEvidence, shadowCarePaused, shadowContextBasis } from './shadow-observations.ts';
 import { openWorkbookQuestionSources, type WorkspaceSourceRecipient } from './source-read.ts';
 import {
-  cleanRecallExcerpt, conversationOrigin, createRecallTimeHorizon, isStudyRecollection, permitsCompanionRecall, permitsRecallFact,
+  cleanRecallExcerpt, conversationOrigin, createRecallTimeHorizon, studyRecollection, permitsCompanionRecall, permitsRecallFact,
   recallDate, workbookRecallExcerpt, workbookRecallItemId,
 } from './companion-recall.ts';
 
@@ -58,7 +63,9 @@ import { studioWorkbookEvidence } from './posttest-reads.ts';
 import { readCurrentLearningObject } from './current-learning-object.ts';
 
 import type { StudioMemoryScope } from '@mangekyo/module-activity/views/current-object';
-import { recallPacket, recallRegions, type MemoryIntent, type RegionPage } from '@mangekyo/module-companion/views/recall-packet';
+import {
+  recallPacket, recallRegions, recallSections, type MemoryIntent, type RecallSection, type RegionPage,
+} from '@mangekyo/module-companion/views/recall-packet';
 import { collectRecallRegions } from './context-regions.ts';
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -211,13 +218,15 @@ async function contextRows(tx: ReadTransaction, purposes: readonly string[], typ
   ]);
   // A private correction must still suppress its predecessor. Use the current revision's tick, not its birth.
   const replaced = collectSupersededClaimIds(allLive);
-  const rows: LiveFactRow[] = [];
-  for (const row of authorized) {
-    if (before !== undefined && BigInt(row.changedTick) >= before) continue;
-    if (CONTEXT_FACT_TYPES.has(row.type) && !replaced.get(row.type)?.has(row.id)) rows.push(row);
-    if (rows.length === (before === undefined ? 160 : 24)) break;
-  }
-  return { rows, authorized, allLive };
+  const rows = authorized.filter(row => (before === undefined || BigInt(row.changedTick) < before) &&
+    CONTEXT_FACT_TYPES.has(row.type) && !replaced.get(row.type)?.has(row.id));
+  // Keep the original recency ordering within each class. A backlog cannot evict an active refusal.
+  const priority = (row: LiveFactRow) => {
+    const block = row.type === 'companion.claim' ? claimBlock(asRec(row.data)) : STATIC_BLOCKS[row.type];
+    return row.type === 'companion.carePause' || block === 'B0' ? 0 : block === 'B1' || block === 'B2' ? 1 : 2;
+  };
+  rows.sort((a, b) => priority(a) - priority(b));
+  return { rows: before === undefined ? rows : rows.slice(0, 24), authorized, allLive };
 }
 
 function contextWindow(
@@ -287,14 +296,6 @@ export async function memoryBasis(
     const opened = await Promise.all(basis.map(ref => readAvailable(() => reader.reopen({ ...workspaceInput(ref), type: ref.type }))));
     return await accepted(opened) ? basis : undefined;
   });
-}
-
-async function firstForPurpose<T>(purposes: readonly string[], read: (purpose: string) => Promise<T | undefined>) {
-  for (const purpose of purposes) {
-    const result = await read(purpose);
-    if (result !== undefined) return result;
-  }
-  return undefined;
 }
 
 export async function openAuthorizedWorkbookRecall(
@@ -379,16 +380,18 @@ function contextPlaybook(
 }
 
 type PlaybookRecall = NonNullable<Awaited<ReturnType<typeof readPlaybookRecall>>>;
-function playbookCandidate(row: LiveFactRow, recall: PlaybookRecall) {
+function playbookCandidate(row: LiveFactRow, recall: PlaybookRecall, support: ContextBasis, canOpen: boolean) {
   const { title, steps, counters, basis, antiPattern, pinned, legacy, verified } = recall;
+  const catalog = canOpen && verified && !pinned && !antiPattern && !!title && !ulidExact.test(title);
   const caution = counters.length ? `反例注意：${counters.slice(0, 2).join('；')}` : '';
   return {
     blockId: 'B5', factId: row.id, rev: row.currentRev, epoch: String(row.accessEpoch), factType: row.type,
     provenance: 'system_inferred', conclusionTier: 'deductive', isAntiPattern: antiPattern, priority: antiPattern ? 23 : 28,
-    basis: basis.map(f => toWitness(f, 'following')),
-    text: [asStr(title, 64), steps.slice(0, 3).join('；'), caution].filter(Boolean).join(' · '),
+    basis: [...basis.map(f => toWitness(f, 'following')), ...support],
+    text: catalog ? asStr(title, 64)
+      : [asStr(title, 64), steps.slice(0, 3).join('；'), caution].filter(Boolean).join(' · '),
     sourceLabel: pinned ? '你的偏好' : antiPattern ? '避坑经验' : verified ? '已验证学法' : recall.trial ? '试用教法' : '历史学法',
-    antiPattern, pinned, legacy, trial: recall.trial,
+    antiPattern, pinned, legacy, trial: recall.trial, catalog,
   } as const;
 }
 
@@ -398,12 +401,14 @@ export function createLearnerContextAssembler(
     readonly suppressedConceptIds?: ReadonlySet<string>;
     readonly candidates?: readonly ContextCandidateItem[];
     readonly companionRecall?: {
+      readonly methodCatalog?: boolean;
       readonly carePaused: boolean; readonly maySend?: WorkspaceSourceRecipient;
       readonly sessionId?: string; readonly turnId?: string; readonly workspace?: boolean;
+      readonly scene?: 'companion_turn' | 'classroom_prep';
+      readonly concepts?: readonly string[];
       readonly trackGrade?: TrackGrade;
     };
-    readonly pacing?: { readonly carePaused: boolean; readonly sameProblemStuckRounds: number };
-    readonly externalCheck?: ExternalSourceCheck;
+    readonly pacing?: { readonly carePaused: boolean; readonly sameProblemStuckRounds: number; readonly exploration?: boolean };
     readonly alreadyInPrompt?: readonly (AssembledLearnerContext['witnesses'][number] & { readonly text: string })[];
   } = {},
 ) {
@@ -429,14 +434,40 @@ export function createLearnerContextAssembler(
       const types = profile ? [...ASSEMBLY_TYPES, ...companionOriginalTypes] : ASSEMBLY_TYPES;
       const { authorized, allLive, rows } = await contextRows(tx, effectivePurposeMask, types);
       const recallPaused = companion && (companion.carePaused || input.privacyProfile === 'ephemeral_24h');
+      const question = input.query?.replace(/^(?:\[[^\n]*\]\n)+/, '').trim() ?? '';
+      const anchors = [...new Set([...(input.currentObject ? [input.currentObject.id] : []),
+        ...input.anchorIds ?? [], ...companion?.concepts ?? []])].filter(id => !heldFactIds.has(id));
+      const accepts = memoAsync(async (ref: ContextBasis[number]) => {
+        if (heldFactIds.has(ref.id)) return false;
+        const reader = factReaders(teachingPurpose, () => true);
+        const snapshot = await readAvailable(() => reader.reopen({ ...workspaceInput(ref), type: ref.type }));
+        if (!snapshot || !permitsRecallFact(snapshot) || (companion?.maySend && !companion.maySend(snapshot))) return false;
+        return input.recipientCheck(snapshot);
+      });
+      const recall = companion?.scene && companion.workspace && !recallPaused && companion.maySend &&
+        input.privacyProfile === 'standard' && effectivePurposeMask.includes('teaching') && !input.blindRehearsal
+        ? await retrieveStudioContext(tx, {
+            scene: companion.scene, query: question, anchors, maxBytes: 4096, requireRelevance: true,
+            acceptsBasis: async refs => (await Promise.all(refs.map(accepts))).every(Boolean),
+          }, teachingRecipient(companion.maySend), recallStudy, [], new Date(nowMs), heldFactIds, companion.turnId)
+        : undefined;
+      const focus = teachingFocus(question, anchors, recall?.packet);
+      const concepts = new Set([...focus.direct, ...focus.related]);
+      const signals = new Map<string, { concept?: string; craft: TeachingCraftSignals }>();
       const soften = companion ? createRecallTimeHorizon(nowMs, input.timeZone) : undefined;
       const occurredAt = new Map<string, string | number>();
       const { watermark, freshRaw, preOmissions } = contextWindow(authorized, allLive, nowMs, row => {
         if (!companion) return true;
-        if (recallPaused || heldFactIds.has(row.id) || !permitsCompanionRecall(row.type, row.data, row.purpose)) return false;
-        return row.type === 'activity.studyTurn'
-          ? isStudyRecollection(rawEvidenceText(row))
-          : Boolean(workbookRecallExcerpt(row.data));
+        if (recallPaused || row.id === companion.turnId || heldFactIds.has(row.id) ||
+            !permitsCompanionRecall(row.type, row.data, row.purpose)) return false;
+        if (row.type === 'activity.studyTurn') {
+          if (!profile) return false;
+          const quote = studyRecollection(row.data);
+          // Cross-session discussion is only opened by an explicit history read.
+          return !!quote && !quote.object && Boolean(question) && focus.relevance(row.id, quote.text) !== undefined;
+        }
+        return (!recall || focus.relevance(row.id, rawEvidenceText(row)) !== undefined) &&
+          Boolean(workbookRecallExcerpt(row.data));
       }, companion ? heldFactIds : undefined);
       const candidates: ContextCandidateItem[] = [];
       const turns = new Map(authorized.filter(r => r.type === 'activity.studyTurn').map(r => [String(r.id), r]));
@@ -489,18 +520,29 @@ export function createLearnerContextAssembler(
           }
         }
         if (row.type === 'learner.playbook') {
-          if (heldFactIds.has(row.id)) return omit('held');
+          if (heldFactIds.has(row.id) || playbookTriggers(row.data).some(id => heldFactIds.has(id))) return omit('held');
+          if (!permitsRecallFact(snapshot)) return;
+          if (companion && (recallPaused || !relevantPlaybook(row.data, concepts))) return;
           const recall = await contextPlaybook(
-            tx, snapshot, nowMs, effectivePurposeMask, heldFactIds, input.recipientCheck, factReaders,
+            tx, snapshot, nowMs, effectivePurposeMask, heldFactIds,
+            async f => permitsRecallFact(f) && await input.recipientCheck(f), factReaders, [...concepts],
           );
           if (!recall) return omit('purpose_denied');
-          playbooks.push(playbookCandidate(row, recall));
+          playbooks.push(playbookCandidate(row, recall, focus.supportFor(playbookTriggers(row.data)), !!companion?.methodCatalog));
           return;
         }
-        const candidate = companion && row.type === 'companion.carePause'
+        let candidate = companion && row.type === 'companion.carePause'
           ? candidateFromFact({ ...row, data: {} }, blockId)
           : candidateFromFact(row, blockId);
         if (!candidate && row.type !== 'companion.claim') return;
+        let support: ContextBasis = [];
+        if (candidate && history && recall) {
+          const concept = str(asRec(asRec(row.data).scope).object);
+          const relevance = focus.relevance(row.id, candidate.text, concept);
+          if (relevance === undefined) return;
+          if (relevance === 4) support = focus.supportFor([concept, row.id]);
+          candidate = { ...candidate, priority: 30 + relevance };
+        }
         let date = history ? recallDate(row.data) : undefined;
         const recallSupport = history ? (fact: FactSnapshot) => {
           date ??= recallDate(fact.value);
@@ -518,13 +560,17 @@ export function createLearnerContextAssembler(
             const source = toSnapshot(tx, origin);
             if (heldFactIds.has(origin.id) || !permitsRecallFact(source) || !await input.recipientCheck(source) ||
                 (companion.maySend && !companion.maySend(source))) return;
-            candidates.push({ ...candidate, basis: [...basis, toWitness(source, 'following')] });
+            candidates.push({ ...candidate, basis: [...basis, ...support, toWitness(source, 'following')] });
             return;
           }
         }
-        if (candidate) candidates.push({ ...candidate, basis });
+        if (candidate) candidates.push({ ...candidate, basis: [...basis, ...support] });
       }
-      for (const row of rows) {
+      const rankedRows = recall ? rows.toSorted((a, b) =>
+        (focus.rank.get(a.id) ?? 10) - (focus.rank.get(b.id) ?? 10)) : rows;
+      const guards = rankedRows.filter(r => ['companion.carePause', 'companion.persona'].includes(r.type) ||
+        (r.type === 'companion.claim' && claimBlock(asRec(r.data)) === 'B0'));
+      for (const row of new Set([...guards, ...rankedRows.slice(0, 160)])) {
         const blockId = activeBlock(row.type, asRec(row.data), nowMs, true);
         if (blockId) await includeFact(row, blockId);
       }
@@ -537,6 +583,9 @@ export function createLearnerContextAssembler(
         if (heldFactIds.has(row.id) || !(await input.recipientCheck(snapshot))) continue;
         let text = rawEvidenceText(row);
         let basis: ContextBasis = [];
+        if (companion?.maySend && !companion.maySend(snapshot)) continue;
+        if (companion && row.type === 'activity.studyTurn' &&
+            (await readFactOrigin(tx, snapshot.ref.id, snapshot.ref.rev))?.author !== 'learner') continue;
         if (companion && row.type === 'activity.workbookAttempt') {
           const verified = await openAuthorizedWorkbookRecall(
             tx, snapshot, undefined, effectivePurposeMask, heldFactIds, input.recipientCheck, companion.maySend,
@@ -559,51 +608,60 @@ export function createLearnerContextAssembler(
 
       let consecutiveFailures = 0;
       if (input.privacyProfile !== 'turn_only' && !recallPaused) {
-        if (input.surface === 'copilot' && options.externalCheck && effectivePurposeMask.includes('teaching') &&
-            /跟读|连播|回听/u.test(input.query ?? '') && !options.pacing?.carePaused && !await shadowCarePaused(tx, nowMs)) {
-          const observations = await readShadowEvidence(tx, input.now, { check: options.externalCheck, held: heldFactIds });
-          for (const item of observations) {
-            const basis = await shadowContextBasis(tx, item, input.recipientCheck);
-            if (!basis) continue;
-            const { evidence, fact } = item;
-            candidates.push({
-              blockId: 'B7', provenance: 'learner_declared', conclusionTier: 'explicit', priority: 31,
-              factId: fact.ref.id, rev: fact.ref.rev, epoch: fact.accessEpoch, factType: fact.type, mode: 'following',
-              sourceLabel: evidence.sourceLabel,
-              text: `你上次跟读「${asStr(evidence.sentence, 140)}」时自评「${evidence.ratingLabel}」。`,
-              basis,
-            });
-            break;
-          }
-        }
-        if (effectivePurposeMask.includes('teaching') && allLive.some(r => r.type === 'learner.misconception' ||
-            (r.type === 'companion.mistakeCrystal' && asRec(r.data).conceptId) || asRec(r.data).kind === 'misconception')) {
-          const { items } = await readMisconceptions(tx,
-            companion ? f => permitsRecallFact(f) && (!companion.maySend || companion.maySend(f)) : options.causes ?? (() => true),
-            undefined, { check: async f => input.recipientCheck(f) });
-          for (const item of items) {
-            const [fact, ...sources] = misconceptionWitnesses(item);
-            if (!fact || heldFactIds.has(item.value.conceptId)) continue;
-            candidates.push({
-              blockId: 'B6', provenance: 'system_inferred', conclusionTier: 'inductive', priority: 32,
-              factId: fact.ref.id, rev: fact.ref.rev, epoch: fact.accessEpoch, factType: fact.type, mode: 'following',
-              text: item.value.rule, sourceLabel: '错因结晶', basis: sources.map(s => toWitness(s, 'pinned')),
-            });
-          }
-        }
-        const cog = await collectCognitionB6Signals(tx, {
+        const access = {
           effectivePurposeMask, heldFactIds, factReaders, recipientCheck: input.recipientCheck,
-          ...(companion && { allowRecall: permitsRecallFact }),
-          focusIds: new Set([...(input.currentObject ? [input.currentObject.id] : []), ...(input.anchorIds ?? [])]),
-        });
+          ...(companion && { allowRecall: companion.maySend ? teachingRecipient(companion.maySend) : permitsRecallFact }),
+          ...(recall && { openNode: recall.openNode }),
+        };
+        const lookup = conceptLookup(access);
+        if (effectivePurposeMask.includes('teaching') && authorized.some(r => r.type === 'learner.misconception' ||
+            (r.type === 'companion.mistakeCrystal' && asRec(r.data).conceptId) || asRec(r.data).kind === 'misconception')) {
+          const items = recall ? await recall.allCauses() : (await readMisconceptions(tx,
+            companion ? f => permitsRecallFact(f) && (!companion.maySend || companion.maySend(f)) : options.causes ?? (() => true),
+            undefined, { check: async f => input.recipientCheck(f) })).items;
+          for (const item of items) {
+            const { value } = item;
+            const [fact, ...sources] = misconceptionWitnesses(item);
+            if (!fact || heldFactIds.has(value.conceptId) || sources.some(s => s.ref.id === companion?.turnId)) continue;
+            if (recall && !(await Promise.all([fact, ...sources].map(f => input.recipientCheck(f)))).every(Boolean)) continue;
+            const concept = await lookup(value.conceptId);
+            const relevance = focus.relevance(fact.ref.id, value.rule, value.conceptId, sources.map(s => s.ref.id))
+              ?? (concept && focus.matches(concept.label) ? 2 : undefined);
+            if ((focus.scoped && relevance === undefined) || (recall && !concept && ulidExact.test(value.conceptId))) continue;
+            const selectionKey = 'cause/' + value.id;
+            const competition = matchingCompetition(value);
+            const active = competition && shouldActivateConceptualSurgery(competition);
+            signals.set(selectionKey, {
+              concept: value.conceptId, craft: {
+                ...(value.status !== 'suspected' && { hasMisconception: true, hasOldMistake: true }),
+                ...(active && { hasCompetingModel: true, conceptualSurgery: {
+                  conceptTitle: concept?.label ?? '当前概念', competition, anchor: value.inhibitionAnchor.check,
+                } }),
+              },
+            });
+            candidates.push({
+              blockId: 'B6', provenance: 'system_inferred', conclusionTier: 'inductive', priority: 26 + (relevance ?? 5),
+              factId: fact.ref.id, rev: fact.ref.rev, epoch: fact.accessEpoch, factType: fact.type, mode: 'following',
+              text: companion && concept ? concept.label + ' · ' + value.rule : value.rule,
+              sourceLabel: value.status === 'suspected' ? '待核对的错因' : '错因结晶', selectionKey,
+              basis: [
+                ...sources.map(s => toWitness(s, 'pinned')), ...concept?.basis ?? [],
+                ...relevance === 4 ? focus.supportFor([value.conceptId]) : [],
+              ],
+            });
+          }
+        }
+        const cog = await collectCognitionB6Signals(tx, access, focus, lookup, nowMs);
+        for (const [key, cue] of cog.signals) signals.set(key, cue);
         preOmissions.push(...cog.omissions);
         candidates.push(...cog.items);
-        if (cog.failures.length === 2) {
+        if (cog.failureBasis) {
           consecutiveFailures = 2;
-          pacingBasis.push(...cog.failures.flat());
+          pacingBasis.push(...cog.failureBasis);
         }
       }
 
+      if (recall) candidates.push(...recallCandidates(focus, candidates));
       candidates.push(...(options.candidates ?? []));
 
       // Compare whole entries before budgeting. A shared phrase, stale revision, or supporting witness is insufficient.
@@ -614,7 +672,6 @@ export function createLearnerContextAssembler(
           w.type === item.factType && w.mode === 'following' && w.text === item.text,
         );
       });
-      const question = input.query?.replace(/^(?:\[[^\n]*\]\n)+/, '').trim() ?? '';
       const pacing = options.pacing && !input.blindRehearsal && !SURFACE_BLOCK_MASKS[input.surface].stripPersona
         ? resolveTurnPacing({
             ...options.pacing, nowMs, timeZone: input.timeZone, hoursToExam, consecutiveFailures, overriddenByLearner,
@@ -629,17 +686,32 @@ export function createLearnerContextAssembler(
           return row ? [{ id: row.id, sessionId: asRec(row.data).sessionId }] : [];
         }));
         const date = !origin || origin === '历史会话' ? occurredAt.get(item.factId ?? '') : undefined;
-        const sourceLabel = (origin ? origin + '·' : '') + soften(item.sourceLabel);
-        return [{ ...item, text: soften(item.text, date), sourceLabel }];
+        const recorded = date === undefined ? undefined : soften.occurred(date) + '记录';
+        const sourceLabel = [origin, recorded, soften(item.sourceLabel)].filter(Boolean).join('·');
+        return [{ ...item, text: soften(item.text), sourceLabel }];
       }) : unique;
-      const assembled = applySurfaceMask(input.surface, input.privacyProfile, visible, {
+      const { context: assembled, selected: kept, recalledIds } = selectSurfaceContext(input.surface, input.privacyProfile, visible, {
         ...(pacing && { pacing, pacingBasis }),
         heldFactIds, preOmissions, watermark: [watermark], staleFallbackUsed: watermark.stale, hashFn: sha256,
         ...(input.tokenBudgetOverride !== undefined ? { tokenBudgetOverride: input.tokenBudgetOverride } : {}),
         ...(input.blindRehearsal !== undefined ? { blindRehearsal: input.blindRehearsal } : {}),
       });
-      if (!pacing || pacing.mode === 'leave_space' || !assembled.blocks.some(block => block.id === 'B1')) return assembled;
-      return { ...assembled, dialoguePacing: pacing.mode, guard: pacing.guard };
+      const chosen = kept.flatMap(key => signals.get(key) ?? []);
+      const first = chosen.find(cue => cue.concept)?.concept;
+      const craft = chosen.filter(cue => !cue.concept || cue.concept === first)
+        .reduce<TeachingCraftSignals>((acc, cue) => ({ ...cue.craft, ...acc }), {});
+      const packet = recall?.packet;
+      const listed = new Set<string>(playbooks.filter(p => p.catalog).map(p => p.factId));
+      const methodRefs = assembled.blocks.filter(b => b.id === 'B5' && b.renderedText)
+        .flatMap(b => b.items.flatMap(item => item.factId && listed.has(item.factId) ? [item.factId] : []));
+      return {
+        ...assembled,
+        ...(methodRefs.length && { methodRefs }),
+        ...(companion && { craft }),
+        ...(packet && { recalledIds, recall: { receipt: packet.receipt, degraded: packet.degraded, omissions: packet.omissions } }),
+        ...(pacing && pacing.mode !== 'leave_space' && assembled.blocks.some(block => block.id === 'B1') &&
+          { dialoguePacing: pacing.mode, guard: pacing.guard }),
+      };
     },
   };
   return assembler satisfies LearnerContextAssemblerPort;
@@ -740,78 +812,6 @@ export async function loadAuthoringBasis(
   };
 }
 
-export async function readPlaybookEvidence(tx: ReadTransaction, snapshot: FactSnapshot, teaching = false) {
-  const data = asRec(snapshot.value);
-  if (typeof data.version !== 'number') return;
-  const key = playbookLiftSlotKey(snapshot.ref.id, data.version);
-  const load = (purpose: string) => readCurrentSlotOutcome<{
-    playbookId: string; version: number; strategyId: string; polarity: unknown; summary?: unknown; verificationRefs?: unknown;
-  }>(
-    tx, { learner: tx.learner, type: interventionLiftType, key },
-    playbookLiftMethod, purpose,
-  );
-  const slot = (teaching ? await load(teachingPurpose) : undefined) ?? await load('background-research');
-  if (slot?.outcome.kind !== 'value') return;
-  const v = slot.outcome.value;
-  if (v.playbookId !== snapshot.ref.id || v.version !== data.version) return;
-  if (v.strategyId !== data.strategyId || v.polarity !== data.polarity) return;
-  if (!v.summary || !Array.isArray(v.verificationRefs) || !v.verificationRefs.length) return;
-  return { id: slot.id, summary: asRec(v.summary), verificationRefs: v.verificationRefs.map(witness) };
-}
-
-function playbookPolicy(data: Record<string, unknown>, nowMs: number) {
-  const { polarity, status } = data;
-  if (polarity !== undefined && polarity !== 'effective' && polarity !== 'anti_pattern') return;
-  const legacy = polarity === undefined;
-  if (data.withdrawn === true || status === 'disputed' || status === 'retired' || (legacy && status === 'demoted')) return;
-  const { learnerPin, sticky, ttlUntil } = asRec(data.governance);
-  const pinned = learnerPin === true;
-  const expires = typeof ttlUntil === 'string' ? Date.parse(ttlUntil) : Infinity;
-  if (!pinned && sticky !== true && !(expires > nowMs)) return;
-  const counters = recallTextList(data.counterexamples);
-  const steps = recallTextList(data.action_how ?? data.strategy_steps);
-  const antiPattern = polarity === 'anti_pattern' || (legacy && counters.length > 0);
-  return { polarity, legacy, pinned, antiPattern, steps, counters } as const;
-}
-
-function matchesTrial(data: Record<string, unknown>, concepts: readonly string[], provisional: boolean) {
-  if (!recallTextList(asRec(data.scope).triggerConcepts).some(concept => concepts.includes(concept))) return false;
-  if (provisional) return true;
-  if (data.status !== 'candidate' && data.status !== undefined) return false;
-  return ['system_distilled', 'merged'].includes(String(asRec(data.dedup_meta).origin));
-}
-
-export async function readPlaybookRecall(
-  snapshot: FactSnapshot, nowMs: number,
-  reopen: (ref: ReturnType<typeof witness>) => Promise<FactSnapshot | undefined>,
-  tx?: ReadTransaction, trialConcepts: readonly string[] = [], teaching = true,
-) {
-  const data = asRec(snapshot.value);
-  const policy = playbookPolicy(data, nowMs);
-  if (!policy) return;
-  const { polarity, legacy, pinned, antiPattern, steps, counters } = policy;
-  const evidence = !legacy && tx ? await readPlaybookEvidence(tx, snapshot, teaching) : undefined;
-  const status = polarity === undefined ? data.status : statusFromLift(polarity, evidence?.summary.verdict);
-  const verified = status === 'verified';
-  const provisional = status === 'provisional_effective';
-  const trial = !antiPattern && (status === 'candidate' || provisional) && matchesTrial(data, trialConcepts, provisional);
-  if (!legacy && !pinned && !verified && !trial) return;
-  if (!steps.length && !counters.length) return;
-  const refs = asList(asRec(data.reflection).evidence_refs ?? data.evidence_refs);
-  if (!legacy && !refs.length) return;
-  const basis: FactSnapshot[] = [];
-  for (const raw of [...refs, ...(evidence?.verificationRefs ?? [])]) {
-    const ref = trySync(() => witness(raw));
-    if (!ref) return;
-    const fact = await readAvailable(() => reopen(ref));
-    if (!fact || !matchesRef(fact, ref)) return;
-    basis.push(fact);
-  }
-  const title = str(data.strategyId);
-  const triggers = recallTextList(data.trigger_when);
-  return { title, triggers, steps, counters, basis, antiPattern, verified, pinned, legacy, status, trial: trial && !pinned };
-}
-
 export async function collectCraftPlaybookSignals(
   tx: ReadTransaction, purpose: string, maySend: (fact: FactSnapshot) => boolean, trialConcepts: readonly string[] = [],
 ) {
@@ -837,161 +837,7 @@ export async function collectCraftPlaybookSignals(
   };
 }
 
-const ENV_ACTION_PRIORITY: Readonly<Record<string, number>> = {
-  counterexample: 5, representation_shift: 4, retrieval_cue: 3, micro_etude: 2, neutral_probe: 1, silent: 0,
-};
-
 type ContextBasis = NonNullable<ContextCandidateItem['basis']>;
-
-function stoppingSignal(raw: unknown, basis: ContextBasis) {
-  const s = asRec(raw);
-  const reason = asStr(s.reason, 40);
-  if (typeof s.stop_recommended !== 'boolean' || !reason) return;
-  if (!s.stop_recommended && reason === 'no_observed_kcs') return { text: '', basis };
-  const fatigueKind: ContextCandidateItem['fatigue_kind'] = s.stop_recommended && reason === 'fatigue_early_stop'
-    && (s.fatigue_kind === 'rush' || s.fatigue_kind === 'slow') ? s.fatigue_kind : null;
-  const counts = `(d=${Number(s.due_count) || 0} u=${Number(s.high_uncertainty_count) || 0} e=${Number(s.exam_urgent_count) || 0})`;
-  const message = reason === 'fatigue_early_stop' ? 'fatigue_early_stop 疲惫早停: 建议收工'
-    : s.stop_recommended ? `建议收工(${reason})` : `节奏(${reason})`;
-  return { text: `${message} ${counts}`, basis, fatigueKind };
-}
-
-function interactionPolicy(raw: unknown) {
-  const env = asRec(raw);
-  const action = asStr(env.action, 28);
-  const scale = asStr(env.local_scale, 20);
-  const micro = asStr(env.micro_response, 20);
-  if (!action && !scale && !micro) return;
-  const parts = [action || 'neutral_probe', scale || 'expanded', micro || 'fast_lane', asStr(env.explanation_depth, 24)] as const;
-  return { action: parts[0], text: parts.filter(Boolean).join('/') + (env.representation_shift === true ? ' shift=1' : '') };
-}
-
-async function collectCognitionB6Signals(
-  tx: ReadTransaction,
-  ctx: {
-    readonly effectivePurposeMask: readonly string[]; readonly heldFactIds: ReadonlySet<string>;
-    readonly factReaders: FactReaders;
-    readonly recipientCheck: AssembleLearnerContextInput['recipientCheck']; readonly focusIds: ReadonlySet<string>;
-    readonly allowRecall?: (fact: FactSnapshot) => boolean;
-  },
-): Promise<{
-  readonly items: readonly ContextCandidateItem[];
-  readonly omissions: readonly OmissionLedgerEntry[];
-  readonly failures: ContextBasis[];
-}> {
-  const [forecasts, rawCognition] = await Promise.all([
-    readCurrentValueDerivations<unknown>(tx, 'predict.forecast', 24).catch(() => []),
-    readCurrentValueDerivations<unknown>(tx, 'learner.cognition', 8).catch(() => []),
-  ]);
-  const merged = [...forecasts, ...rawCognition].sort(
-    (a, b) => compareTicksDesc(a.effective_tick, b.effective_tick) || compareAscii(a.id, b.id),
-  );
-  if (!merged.length) return { items: [], omissions: [], failures: [] };
-  const observations = new Map<string, { at: string; failed: boolean; basis: ContextBasis }>();
-  const omissions: OmissionLedgerEntry[] = [];
-  async function openBasis(manifest: ReturnType<typeof parseManifest>) {
-    const purpose = await firstForPurpose(ctx.effectivePurposeMask, async p =>
-      (await revalidateManifest(tx, manifest, p)).kind === 'valid' ? p : undefined);
-    if (!purpose) return 'purpose_denied';
-    const inputs = await manifestFactInputs(tx, manifest.inputs);
-    if (inputs.some(bi => ctx.heldFactIds.has(bi.id))) return 'held';
-    const basis: ContextBasis[number][] = [];
-    for (const { id, rev, accessEpoch, mode } of inputs) {
-      const opened = await readAvailable(() => ctx.factReaders(purpose, () => true).reopen({ id, rev, accessEpoch, mode }));
-      if (!opened || ctx.allowRecall?.(opened) === false || !await ctx.recipientCheck(opened)) return 'purpose_denied';
-      basis.push(toWitness(opened, mode));
-    }
-    return basis;
-  }
-  let stopping: ReturnType<typeof stoppingSignal>;
-  type Kc = { kcId: string; basis: ContextBasis };
-  const cramming: Kc[] = [];
-  const stages: (Kc & { stage: string })[] = [];
-  const policies: (Kc & { action: string; text: string })[] = [];
-  const seenKc = new Set<string>();
-  const recordKc = (kcId: string, ctrlRaw: unknown, envRaw: unknown, basis: ContextBasis) => {
-    if (!kcId || seenKc.has(kcId)) return;
-    if (ctx.heldFactIds.has(kcId)) {
-      omissions.push({ cause: 'held', blockId: 'B6', count: 1 });
-      return;
-    }
-    seenKc.add(kcId);
-    const ctrl = asRec(ctrlRaw);
-    if (cramming.length < 3 && ctrl.cramming_risk === true) cramming.push({ kcId, basis });
-    const stage = asStr(ctrl.dominant_error_stage, 24);
-    if (stages.length < 3 && stage) stages.push({ kcId, stage, basis });
-    const policy = interactionPolicy(envRaw);
-    if (policy) policies.push({ kcId, ...policy, basis });
-  };
-  for (const row of merged) {
-    if (row.value.kind !== 'value') continue;
-    const val = asRec(row.value.value);
-    const method = asRec(val.method);
-    const isProjected = method.id === 'cognition' && (method.version === '6.1' || method.version === '6');
-    const isRaw = val.method_version === 'cognition@6.1' || val.method_version === 'cognition@6';
-    if (!isProjected && !isRaw) continue;
-    const manifest = trySync(() => parseManifest(row.manifest));
-    if (!manifest) continue;
-    const basis = await openBasis(manifest);
-    if (typeof basis === 'string') {
-      omissions.push({ cause: basis, blockId: 'B6', count: 1 });
-      continue;
-    }
-    if (isProjected) {
-      const input = asRec(val.input);
-      for (const raw of asList(input.observations)) {
-        const obs = asRec(raw);
-        if (asRec(obs.exposure).kind !== 'independent' || !['correct', 'incorrect'].includes(asStr(obs.result))) continue;
-        const submission = asRec(obs.submission);
-        const key = JSON.stringify([submission.id, submission.rev, asRec(input.target).itemId]);
-        observations.set(key, { at: asStr(obs.submittedAt), failed: obs.result === 'incorrect', basis });
-      }
-      const est = asRec(val.estimate);
-      stopping ??= stoppingSignal(est.stoppingSignal, basis);
-      const dimKc = asStr(recordAt(val, 'input', 'target', 'dimensions')?.kcId);
-      recordKc(dimKc || asStr(asRec(est.bucket).kcId), est.controlState, est.envPolicy, basis);
-      continue;
-    }
-    stopping ??= stoppingSignal(val.stopping_signal, basis);
-    for (const raw of asList(val.beliefs_v2)) {
-      const b = asRec(raw);
-      recordKc(asStr(b.kc_id, 64), b.control_state, b.env_policy, basis);
-    }
-  }
-  const resolveLabel = memoAsync(async (kcId: string) => {
-    const fallback = ctx.allowRecall ? '这个知识点' : kcId.slice(0, 12);
-    if (!ulidExact.test(kcId) || ctx.heldFactIds.has(kcId)) return fallback;
-    const snap = await firstForPurpose(ctx.effectivePurposeMask, async p => {
-      const fact = await openFactWith(ctx.factReaders(p, () => true), kcId as FactId);
-      return fact && await ctx.recipientCheck(fact) ? fact : undefined;
-    });
-    const data = asRec(snap?.value);
-    return asStr(data.title, 20) || asStr(data.canonicalName, 20) || fallback;
-  });
-  const items: ContextCandidateItem[] = [];
-  const pushB6 = (
-    sourceLabel: string, priority: number, text: string, basis: ContextBasis, fatigueKind?: ContextCandidateItem['fatigue_kind'],
-  ) => items.push({
-    blockId: 'B6', provenance: 'system_inferred', sourceLabel, conclusionTier: 'deductive', priority, text, basis,
-    ...(fatigueKind !== undefined ? { fatigue_kind: fatigueKind } : {}),
-  });
-  if (stopping?.text) pushB6('早停信号', 25, stopping.text, stopping.basis, stopping.fatigueKind);
-  if (cramming[0]) {
-    const names = await Promise.all(cramming.map(kc => resolveLabel(kc.kcId)));
-    pushB6('防伪熟练', 26, `cramming_risk: ${names.join('、')} 伪熟练,换表征/复测`, cramming[0].basis);
-  }
-  if (stages[0]) {
-    const pairs = await Promise.all(stages.map(async kc => `${await resolveLabel(kc.kcId)}=${kc.stage}`));
-    pushB6('主错因', 27, `dominant_error_stage: ${pairs.join(';')}`, stages[0].basis);
-  }
-  const chosen = policies.sort((a, b) =>
-    (Number(ctx.focusIds.has(b.kcId)) - Number(ctx.focusIds.has(a.kcId)))
-    || ((ENV_ACTION_PRIORITY[b.action] ?? 0) - (ENV_ACTION_PRIORITY[a.action] ?? 0)) || compareAscii(a.kcId, b.kcId),
-  )[0];
-  if (chosen) pushB6('交互策略', 28, `env_policy(${await resolveLabel(chosen.kcId)}): ${chosen.text}`, chosen.basis);
-  const recent = [...observations.values()].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 2);
-  return { items, omissions, failures: recent.filter(o => o.failed).map(o => o.basis) };
-}
 
 export type ContextRead = { tx: ReadTransaction; held: ReadonlySet<string>; readers: FactReaders };
 
@@ -1019,9 +865,13 @@ export type StudioJitCounter = FirstTurnJitRoute & {
 };
 type RouteSettings = TeachingProvider & { activeProviderId: string; protocol: FirstTurnJitRoute['protocol']; model: string };
 type Turn = ReturnType<typeof studyTurn>;
-type Access = { maySend: WorkspaceSourceRecipient; authorize(tx: ReadTransaction): Promise<void> };
+type Access = {
+  maySend: WorkspaceSourceRecipient; authorize(tx: ReadTransaction): Promise<void>;
+  assembled?: boolean; carePaused?: boolean;
+};
 type FirstTurnRequest = {
   turn: string; submission: Turn; settings: RouteSettings; counter: StudioJitCounter; maySend: WorkspaceSourceRecipient;
+  assembled?: boolean; carePaused?: boolean;
 };
 
 const boundTokens = (t: string) => Math.max(1, Math.ceil([...t].reduce((n, c) => n + (c.charCodeAt(0) > 0x7f ? 1.5 : 0.35), 0)));
@@ -1092,7 +942,7 @@ async function oldMistake(
 const textLimits = { misconception: 36, refusal: 24, claimRule: 28, prefRule: 28 };
 
 async function firstTurnSlots(
-  { tx, readers, held }: ContextRead, { turn, submission, settings, counter, maySend }: FirstTurnRequest,
+  { tx, readers, held }: ContextRead, { turn, submission, settings, counter, maySend, assembled, carePaused }: FirstTurnRequest,
 ) {
   const selection = submission.currentObject;
   const current = selection && await readCurrentLearningObject(tx, selection, maySend);
@@ -1120,7 +970,7 @@ async function firstTurnSlots(
     }
     return older;
   }
-  const older = current && selection?.kind === 'attempt' ? await collectAttempt(current.root) : undefined;
+  const older = current && !carePaused && selection?.kind === 'attempt' ? await collectAttempt(current.root) : undefined;
   const rows = turnTick === undefined ? [] : (await contextRows(tx, [teachingPurpose], jitCandidateTypes, turnTick)).rows;
   const nowMs = Date.now();
   const input = {
@@ -1136,7 +986,10 @@ async function firstTurnSlots(
     if (!block || (block !== 'B0' && held.has(row.id)) || !maySend(fact)) continue;
     // A source can be much larger than the slot. Keep only its witness between candidates.
     if (row.type === 'learner.playbook') {
-      const recall = await contextPlaybook(tx, fact, nowMs, [teachingPurpose], held, maySend, snapshotFactReaders(tx), [...concepts]);
+      if (assembled || carePaused || playbookTriggers(data).some(id => held.has(id)) || !permitsRecallFact(fact) ||
+          !relevantPlaybook(data, concepts)) continue;
+      const recall = await contextPlaybook(tx, fact, nowMs, [teachingPurpose], held,
+        async f => permitsRecallFact(f) && await teachingRecipient(maySend)(f), snapshotFactReaders(tx), [...concepts]);
       if (recall) playbookCandidates.push({
         ...recall, root: toWitness(fact, 'following'), basis: recall.basis.map(s => toWitness(s, 'following')),
       });
@@ -1153,7 +1006,7 @@ async function firstTurnSlots(
     extraBasis.push(...support, toWitness(fact, 'following'));
     captured[slot] = { ref: row.id, rev: fact.ref.rev, text: textSlice(raw, 0, textLimits[slot]).content };
   }
-  if (turnTick !== undefined) {
+  if (!assembled && !carePaused && concepts.size && turnTick !== undefined) {
     const { items } = await readMisconceptions(tx, f => permitsRecallFact(f) && maySend(f), undefined, { before: turnTick });
     const hit = items.find(m => concepts.has(m.value.conceptId)) ?? items[0];
     const [root, ...sources] = hit ? misconceptionWitnesses(hit) : [];
@@ -1200,7 +1053,7 @@ async function firstTurnSlots(
   const messages = firstTurnJitMessages(context, settings);
   const digest = sha256(canonicalJsonString(messages));
   return {
-    context, sentPreferences,
+    context, sentPreferences, concepts: [...concepts],
     receipt: JSON.stringify({ digest, basis }),
     basis,
     current,
@@ -1231,7 +1084,7 @@ export async function prepareFirstTurnJit(
       counter: counter.id,
     },
   }, access.authorize, assembler =>
-    assembler.firstTurn({ turn, submission, settings, counter, maySend: access.maySend }), jit => jit.receipt);
+    assembler.firstTurn({ turn, submission, settings, counter, ...access }), jit => jit.receipt);
 }
 
 export const jitWitnessesCurrent = (tx: ReadTransaction, basis: readonly WorkspaceWitness[], maySend: WorkspaceSourceRecipient) =>
@@ -1250,6 +1103,10 @@ export type MemoryRequest = {
   trackGrade?: TrackGrade | undefined; sessionId?: string; ownTurn?: string; query?: string; beliefTools?: boolean;
   scene?: 'companion_turn' | 'classroom_prep';
   retrievalQuery?: string; retrievalAnchors?: readonly string[];
+  method?: Pick<WorkspaceWitness, 'id' | 'rev' | 'epoch'>;
+  methodCatalog?: boolean;
+  toolRead?: boolean;
+  section?: RecallSection;
 };
 
 const memoryQuery = ({ beliefTools, ownTurn, query }: MemoryRequest) => ({
@@ -1262,6 +1119,9 @@ export function recallLearnerMemory(options: MemoryRequest) {
     learner: studioLearner, ownerKind: owner.kind, ownerId: owner.id, stepKey: owner.step, label: 'local:learning-memory',
     input: {
       purpose: teachingPurpose, intent, maxBytes, scope, ...memoryQuery(options),
+      ...(options.toolRead && { toolRead: true, queryDigest: sha256(options.retrievalQuery ?? '') }),
+      ...(options.section && { section: options.section }),
+      ...(options.methodCatalog && { methodCatalog: true }), ...(options.method && { method: options.method }),
       ...(options.scene ? { scene: options.scene, anchors: options.retrievalAnchors ?? [] } : {}),
       ...(expand ? { expand } : {}),
     },
@@ -1270,12 +1130,21 @@ export function recallLearnerMemory(options: MemoryRequest) {
 
 async function assembleRecall(snapshot: ContextRead, options: MemoryRequest) {
   const { intent, maxBytes, expand } = options;
-  const regions = recallRegions(intent, maxBytes, expand);
-  const automatic = !expand && intent === 'tutoring';
+  const target = options.section && recallSections[options.section];
+  if (target && (!options.toolRead || options.method || intent !== target[0] || (expand && expand.region !== target[1])))
+    throw new Error('所选区域与读取方式不匹配。');
+  const regions = recallRegions(intent, maxBytes, expand)
+    .filter(region => !target || region === target[1])
+    .filter(region => options.method ? region === 'verified_playbooks'
+      : intent !== 'history' || !options.query || region === 'chronicle');
+  const automatic = !options.toolRead && !expand && intent === 'tutoring';
   const collected = await collectRecallRegions(snapshot, options, regions, automatic);
   const assembled = recallPacket(
     intent, regions, collected.results, automatic ? Math.min(3200, maxBytes) : maxBytes,
-    sha256, expand, collected.omissions, automatic, collected.inventoryNotice,
+    options.toolRead ? text => sha256(JSON.stringify([
+      intent, options.query, options.retrievalQuery, ...(options.section ? [options.section] : []), text,
+    ])) : sha256,
+    expand, collected.omissions, automatic, collected.inventoryNotice, options.toolRead,
   );
   const packet = collected.packet;
   // Only the single keypoint group that survived packing will be visible in the automatic user message.
