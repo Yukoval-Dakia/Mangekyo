@@ -1,12 +1,18 @@
-import type { BusWitness, CanonicalEvidenceSliceV1, CanonicalEvidenceSliceV2, EvidenceEventV1, LearnerId, Tick } from '@mangekyo/kernel';
+import type {
+  BusWitness, CanonicalEvidenceSliceV1, CanonicalEvidenceSliceV2, CriterionObservationV2, EvidenceEventV1, FactId,
+  LearnerId, Tick,
+} from '@mangekyo/kernel';
 import type { EvidenceEventV2 } from '@mangekyo/kernel';
-import { buildCanonicalEvidenceSliceV2 } from './evidence-slice-v2.ts';
+import { buildCanonicalEvidenceSliceV2, trimConceptGraphNodes } from './evidence-slice-v2.ts';
 import { cognitiveRebuttalType, type CognitiveRebuttalRecord } from './cognitive-rebuttal-values.ts';
 import { busWitnessKey as witnessKey, isAttemptEvidenceType } from './memory-evidence.ts';
 import {
-  eventAttributedKcIds, eventHasPositiveKcLink, eventHasScoredKcOutcome, eventIsOmitted, eventKcIsWeak,
+  eventAttributedKcIds, eventHasPositiveKcLink, eventHasScoredKcOutcome, eventIsOmitted, eventKcIsWeak, eventKcOutcome,
   omissionMatchesEvent, type SliceOmission,
 } from './evidence-refs.ts';
+import {
+  projectBatchConceptMastery, type ConceptAttemptEvidence, type ConceptForecastSignal,
+} from './knowledge-mastery.ts';
 import {
   readParameterFitStatus, type CognitionBeliefSummary, type CognitionControlState, type CognitionEnvPolicy,
   type CognitionOutput, type CognitionPriorBeliefMeta, type ParameterFitStatus,
@@ -43,10 +49,20 @@ export type TextbookMasteryEvidenceBatch = {
     readonly event: EvidenceEventV2; readonly witnesses: readonly BusWitness[];
   }[];
 };
+export type TextbookMasteryEvaluation =
+  | { readonly kind: 'value'; readonly output: CognitionOutput }
+  | { readonly kind: 'failed'; readonly reason: string }
+  | { readonly kind: 'revoked' };
 export type TextbookMasteryEvaluator = {
   readonly methodVersion: string;
-  evaluate(slice: CanonicalEvidenceSliceV2, witnesses: readonly BusWitness[]): Promise<CognitionOutput | null>;
+  evaluate(
+    slice: CanonicalEvidenceSliceV2, witnesses: readonly BusWitness[],
+  ): Promise<TextbookMasteryEvaluation | CognitionOutput | null>;
   reopen(witnesses: readonly BusWitness[]): Promise<readonly BusWitness[]>;
+};
+export type TextbookMasteryFallback = {
+  readonly forecasts?: readonly ConceptForecastSignal[];
+  readonly activeMisconceptionConceptIds?: ReadonlySet<string>;
 };
 export type TextbookMasteryAnchor = {
   readonly kind: 'recent-error' | 'prior-stable'; readonly submissionId: string; readonly submissionRev: number;
@@ -70,13 +86,16 @@ export type TextbookMasteryView = {
 };
 export type VerifiedConceptMasteryDetail = {
   readonly beliefState?: CognitionBeliefSummary['state'];
-  readonly retrievability: number; readonly crossingAt?: string; readonly attempts: readonly Attempt[];
+  readonly retrievability: number | null; readonly crossingAt?: string; readonly attempts: readonly Attempt[];
   readonly envPolicy?: CognitionEnvPolicy; readonly controlState?: CognitionControlState;
   readonly priorBelief?: CognitionPriorBeliefMeta;
   readonly masteryProbability?: number;
   readonly masteryInterval?: readonly [number, number];
   readonly stabilityDays?: number;
   readonly fitStatus?: ParameterFitStatus;
+  readonly masteryCrossingAt?: string;
+  readonly interferenceKind?: 'retrieval' | 'encoding';
+  readonly crammingRisk?: boolean;
 };
 
 type ScoredEvent = Exclude<EvidenceEventV1, { readonly help_level: 'unknown' }>;
@@ -434,11 +453,18 @@ function calculationEvidence(scope: TextbookMasteryScope, buckets: ReadonlyMap<s
   };
 }
 
+function normalizeEvaluation(raw: TextbookMasteryEvaluation | CognitionOutput | null): TextbookMasteryEvaluation | null {
+  if (raw === null) return null;
+  if ('kind' in raw && (raw.kind === 'value' || raw.kind === 'failed' || raw.kind === 'revoked')) return raw;
+  return { kind: 'value', output: raw };
+}
+
 export async function readConceptMastery(
   scope: TextbookMasteryScope, conceptIds: ReadonlySet<string>,
   displayWitnesses: readonly BusWitness[],
   evidence: TextbookMasteryEvidenceBatch | null,
   evaluator: TextbookMasteryEvaluator,
+  fallback?: TextbookMasteryFallback,
 ) {
   const batch = conceptIds.size ? evidence : null;
   const coveredBuckets = batch ? evidenceBuckets(batch, scope, conceptIds) : null;
@@ -456,32 +482,114 @@ export async function readConceptMastery(
       ? { ...event, concept_ids }
       : { ...event, concept_ids, criteria: [buildFallbackCriterion(event, concept_ids, 1 / originalCount)] };
   });
+  const retained = new Set<string>();
+  for (const event of batch?.slice.events ?? []) {
+    for (const id of event.concept_ids) retained.add(id);
+    for (const id of eventAttributedKcIds(event) ?? []) retained.add(id);
+  }
+  for (const [event, linked] of events) {
+    for (const id of event.concept_ids) retained.add(id);
+    for (const id of linked) retained.add(id);
+  }
+  for (const { data } of rebuttals) retained.add(data.conceptId);
+  for (const { event } of batch?.auxiliaryEvidence ?? []) for (const id of event.concept_ids) retained.add(id);
+  const conceptGraph = batchV2?.concept_graph ? trimConceptGraphNodes(batchV2.concept_graph, retained) : undefined;
   const wireSlice = buildCanonicalEvidenceSliceV2({
     as_of_at: scope.asOf, clock_watermark: scope.clockWatermark,
     authorization: batchV2?.authorization ?? { purpose: [scope.purpose], recipient_id: scope.recipientId, inputs: [] },
-    ...(batchV2?.concept_graph ? { concept_graph: batchV2.concept_graph } : {}),
+    ...(conceptGraph ? { concept_graph: conceptGraph } : {}),
     events: projectedEvents, rebuttals,
     constraints: batch?.slice.constraints ?? { budget_min: null, locks: [], deadlines: [] },
     candidate_pool: batch?.slice.candidate_pool ?? [],
   });
-  const result = events.length ? await evaluator.evaluate(wireSlice, calculationWitnesses) : null;
+  const evaluation = events.length ? normalizeEvaluation(await evaluator.evaluate(wireSlice, calculationWitnesses)) : null;
+  const result = evaluation?.kind === 'value' ? evaluation.output : null;
+  const derivationUnavailable = evaluation?.kind === 'failed';
   const beliefsByKc = indexBeliefsByKc(result);
   const witnesses = uniqueWitnesses([...displayWitnesses, ...calculationWitnesses, ...stabilityWitnesses]);
   const current = new Set((witnesses.length ? await evaluator.reopen(witnesses) : []).map(witnessKey));
   const allowed = (ref: BusWitness) => current.has(witnessKey(ref));
 
   const projections = new Map<string, Projection>();
-  const currentResult = rebuttals.every(({ witness }) => allowed(witness)) &&
-    auxiliaryWitnesses.every(allowed) ? result : null;
-  for (const [concept, entries] of verifiedRows(currentResult, evaluator.methodVersion, buckets, assistedDimensions)) {
-    const belief = beliefsByKc.get(concept);
-    const history = conceptHistory(concept, entries, scope, allowed, belief);
-    if (history) projections.set(concept, projectConcept(history, belief));
+  if (derivationUnavailable) {
+    const fallbackAttempts: ConceptAttemptEvidence[] = [];
+    const attemptsByConcept = new Map<string, Attempt[]>();
+    for (const [concept, byDimension] of buckets) {
+      if (!byDimension) continue;
+      const attempts: Attempt[] = [];
+      for (const bucket of byDimension.values()) for (const attempt of bucket.attempts.values()) {
+        if (!attemptWitnesses(attempt).every(allowed)) continue;
+        attempts.push(attempt);
+        const event = attempt.event as ScoredEvent & { readonly criteria?: readonly CriterionObservationV2[] };
+        const criteria = Array.isArray(event.criteria) ? event.criteria : undefined;
+        fallbackAttempts.push({
+          conceptId: concept as FactId,
+          submission: {
+            id: attempt.anchor.submission.id, rev: attempt.anchor.submission.rev,
+            type: attempt.anchor.submission.type ?? '',
+          },
+          questionId: attempt.anchor.question.id,
+          itemId: attempt.anchor.itemId,
+          occurredAt: attempt.event.occurred_at,
+          recordedTick: attempt.anchor.recordedAt,
+          outcome: eventKcOutcome(attempt.event, concept),
+          ...(attempt.event.score_norm !== undefined ? { scoreNorm: attempt.event.score_norm } : {}),
+          exposure: attempt.event.help_level === 'independent' ? 'independent' : 'exposed',
+          ...(attempt.anchor.submission.type === 'activity.workbookCorrection' ? { evidenceKind: 'correction' as const } : {}),
+          basisRefs: [attempt.anchor.submission, attempt.anchor.question, ...attempt.anchor.basis].map(ref => ({
+            id: ref.id, rev: ref.rev, type: ref.type ?? '',
+          })),
+          ...(criteria ? { criteria } : {}),
+        });
+      }
+      if (attempts.length) attemptsByConcept.set(concept, attempts);
+    }
+    const incompleteConceptIds = new Set<string>();
+    for (const [concept, byDimension] of buckets) if (byDimension === null) incompleteConceptIds.add(concept);
+    const fallbackMastery = projectBatchConceptMastery({
+      asOf: scope.asOf, conceptIds: [...conceptIds].map(id => id as FactId), attempts: fallbackAttempts, incompleteConceptIds,
+      ...(fallback?.forecasts ? { forecasts: fallback.forecasts } : {}),
+      ...(fallback?.activeMisconceptionConceptIds
+        ? { activeMisconceptionConceptIds: fallback.activeMisconceptionConceptIds } : {}),
+    });
+    for (const [concept, view] of fallbackMastery) {
+      if (!conceptIds.has(concept)) continue;
+      const attempts = attemptsByConcept.get(concept) ?? [];
+      if (view.status === 'unknown' && !attempts.length) continue;
+      const conceptProjection: TextbookMasteryConcept = view.status === 'unknown'
+        ? { conceptId: concept, state: 'unknown',
+            reason: view.reason === 'incomplete-coverage' ? 'unavailable' : 'no-independent-evidence' }
+        : {
+            conceptId: concept, state: view.status === 'fading' ? 'decaying' : view.status,
+            ...(view.retrievability !== null ? { retrievability: view.retrievability } : {}),
+            ...(view.masteryCrossingAt ? { crossingAt: view.masteryCrossingAt } : {}),
+            ...(view.masteryInterval ? { masteryInterval: view.masteryInterval } : {}),
+          };
+      const detail: VerifiedConceptMasteryDetail = {
+        retrievability: view.retrievability, attempts,
+        ...(view.beliefState ? { beliefState: view.beliefState } : {}),
+        ...(view.masteryCrossingAt ? { crossingAt: view.masteryCrossingAt, masteryCrossingAt: view.masteryCrossingAt } : {}),
+        ...(view.masteryInterval ? { masteryInterval: view.masteryInterval } : {}),
+        ...(view.fitStatus ? { fitStatus: view.fitStatus } : {}),
+        ...(view.interferenceKind ? { interferenceKind: view.interferenceKind } : {}),
+        ...(view.crammingRisk === true ? { crammingRisk: true } : {}),
+      };
+      projections.set(concept, { concept: conceptProjection, detail });
+    }
+  } else {
+    const currentResult = rebuttals.every(({ witness }) => allowed(witness)) &&
+      auxiliaryWitnesses.every(allowed) ? result : null;
+    for (const [concept, entries] of verifiedRows(currentResult, evaluator.methodVersion, buckets, assistedDimensions)) {
+      const belief = beliefsByKc.get(concept);
+      const history = conceptHistory(concept, entries, scope, allowed, belief);
+      if (history) projections.set(concept, projectConcept(history, belief));
+    }
   }
 
   return {
     allowed,
     calculationWitnesses,
+    derivationUnavailable,
     detail: (conceptId: string): VerifiedConceptMasteryDetail | undefined => projections.get(conceptId)?.detail,
     concept: (conceptId: string): TextbookMasteryConcept => projections.get(conceptId)?.concept ?? {
       conceptId, state: 'unknown',

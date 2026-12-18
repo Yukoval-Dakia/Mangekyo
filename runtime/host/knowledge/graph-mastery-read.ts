@@ -161,13 +161,20 @@ export async function readMasterySnapshot(
     }
   }
   const auxiliaryKeys = new Set(auxiliaryEvidence.flatMap(({ witnesses }) => witnesses.map(busWitnessKey)));
-  const conceptGraph = python && graphMasteryConceptGraph(conceptIds, graph.edges);
+  const evidenceConceptIds = new Set<string>([
+    ...attempts.map(row => row.conceptId),
+    ...incompleteConceptIds,
+    ...misconceptions,
+  ]);
+  for (const { event } of auxiliaryEvidence) for (const id of event.concept_ids) evidenceConceptIds.add(id);
+  const conceptGraph = python && graphMasteryConceptGraph(conceptIds, graph.edges, evidenceConceptIds);
+  const allForecasts = conceptForecastSignals(retention.forecasts, graph.questionConceptLinks, conceptIds);
   const cognition = python
     ? await projectGraphMastery({
         tx, links: graph.questionConceptLinks, read, isUnavailable: isFactUnavailable,
         conceptGraph,
         evidence: { attempts, incompleteConceptIds, ...(windowTruncated ? { windowTruncated } : {}) },
-        auxiliaryEvidence,
+        auxiliaryEvidence, forecasts: allForecasts,
         scope: { learner: tx.learner, purpose: use, recipientId: tx.learner, asOf, clockWatermark: await readLearnerClock(tx) },
         concepts: conceptIds, activeMisconceptionConceptIds: misconceptions,
       }, masteryEvaluator('graph', python, async refs => {
@@ -183,7 +190,6 @@ export async function readMasterySnapshot(
         return opened;
       }))
     : undefined;
-  const allForecasts = conceptForecastSignals(retention.forecasts, graph.questionConceptLinks, conceptIds);
   const latestTickByConcept = new Map<string, bigint>();
   for (const row of attempts) {
     if (row.exposure !== 'independent') continue;

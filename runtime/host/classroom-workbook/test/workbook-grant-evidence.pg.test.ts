@@ -13,7 +13,7 @@ import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import { displayPaperItems, mutateFactAccess, seedRubricAssessment, seedStudioFact, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
 import { loadStudioTestModules, saveTurnDirective, studioTestCommands } from '../../companion/test/modules.ts';
-import { intakeIdFor, studioLearner } from '../../core/identity.ts';
+import { intakeIdFor, stableId, studioLearner } from '../../core/identity.ts';
 import { personalTakeaways } from '../../knowledge/personal-takeaways.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
 import { learnerMisconceptions, readMisconceptions } from '../../knowledge/misconceptions.ts';
@@ -23,6 +23,7 @@ import { openTextbook } from '../../knowledge/textbook.ts';
 import { openTakeaway } from '../takeaway.ts';
 import { createStudioPreSubmitAuthority } from '../../research/faculty-signals.ts';
 import { openTransparency } from '../../research/transparency.ts';
+import { createPythonDeriverHost } from '@mangekyo/python-deriver';
 import { readAuthorizedKnowledgeGraph } from '@mangekyo/module-content/views/knowledge-graph-overview';
 import { readTodayRecoveryRhythm } from '../../knowledge/recovery-rhythm.ts';
 import { createKnowledgeGraphAccess } from '../../knowledge/source-read.ts';
@@ -1135,3 +1136,74 @@ studioPgTest('MAN-607 题库撤权再授权后，存储诊断和今天按冻结�
     expect(rhythm?.review).toBeTruthy();
   });
 });
+
+studioPgTest('MAN-666 重度概念档案在推导器超限失败后安全兜底且不复活受限内容', async db => {
+  const { workbook, savePaper, submit } = await fixture(db);
+  const total = 3000;
+  const conceptIds = Array.from({ length: total }, (_, i) => factId(stableId('man666-concept', String(i))));
+  const learned = conceptIds.slice(0, 269);
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    for (const [i, cid] of conceptIds.entries()) {
+      const title = i === 0 ? '机密概念标题' : `概念 ${i}`;
+      await seedStudioFact(tx, tick, cid, 'content.asset', {
+        kind: 'concept', title, blocks: [{ id: 'a', parentId: null, body: { kind: 'text', text: title } }],
+      }, ['storage', 'teaching']);
+    }
+  }));
+  const groups = [learned.slice(0, 90), learned.slice(90, 180), learned.slice(180)];
+  for (const [index, group] of groups.entries()) {
+    const paper = factId(stableId('man666-paper', String(index)));
+    const questions = group.map((cid, i) => ({
+      id: `q${i}`, kind: 'exact', prompt: `解方程 ${i}+1=2`, answers: ['1'], selfCheck: false, conceptIds: [cid],
+    }));
+    await savePaper(`man666-${index}`, paper, questions);
+    const items = questions.map(question => question.id);
+    await displayPaperItems(workbook, paper, 1, items);
+    await submit(`man666-attempt-${index}`, paper, Object.fromEntries(items.map(item => [item, '1'])));
+  }
+  await using python = scopedPython();
+  const healthy = openTransparency(db, { python, backtrace: () => async () => null });
+  const healthyGraph = await healthy.knowledgeGraph();
+  expect(healthyGraph.nodes.filter(node => learned.includes(node.id) && node.mastery.status !== 'unknown'))
+    .toHaveLength(learned.length);
+
+  const warnings: string[] = [];
+  const warn = vi.spyOn(console, 'warn').mockImplementation(line => { warnings.push(String(line)); });
+  const failing = createPythonDeriverHost({ maxInputBytes: 1024 });
+  try {
+    const degraded = openTransparency(db, { python: failing, backtrace: () => async () => null });
+    const graph = await degraded.knowledgeGraph();
+    const overview = await degraded.memoryOverview();
+    const mastered = graph.nodes.filter(node => learned.includes(node.id) && node.mastery.status !== 'unknown');
+    expect(mastered).toHaveLength(learned.length);
+    expect(mastered.every(node => node.mastery.independentCount > 0)).toBe(true);
+    expect(graph.nodes.find(node => node.id === learned[0]!)?.mastery.status).not.toBe('unknown');
+    expect(overview.conceptProfiles.filter(p => learned.includes(p.conceptId) && p.independentCount > 0))
+      .toHaveLength(learned.length);
+    expect(overview.memoryNetwork).toMatchObject({ threads: expect.any(Array) });
+    expect(warnings.length).toBeGreaterThan(0);
+    const records = warnings.map(line => JSON.parse(line) as Record<string, unknown>);
+    for (const record of records) {
+      expect(Object.keys(record).sort()).toEqual(['deriver', 'elapsedMs', 'maxInputBytes', 'payloadBytes', 'reason']);
+    }
+    expect(records.every(record => record.maxInputBytes === 1024 &&
+      record.reason === 'deriver input exceeds the protocol limit' && Number(record.payloadBytes) > 1024)).toBe(true);
+    expect(warnings.join('\n')).not.toContain('机密概念标题');
+    expect(warnings.join('\n')).not.toContain(learned[0]!);
+
+    const [companion] = await loadStudioTestModules('companion');
+    const claims = studioTestCommands(db, [companion], id, 'storage');
+    await claims.send('companion.setMemoryHold', 'man666-hold', { target: learned[0]!, held: true });
+    const heldGraph = await degraded.knowledgeGraph();
+    const heldNode = heldGraph.nodes.find(node => node.id === learned[0]!);
+    expect(heldNode === undefined || (heldNode.mastery.status === 'unknown' && heldNode.mastery.independentCount === 0))
+      .toBe(true);
+    const heldOverview = await degraded.memoryOverview();
+    const heldProfile = heldOverview.conceptProfiles.find(profile => profile.conceptId === learned[0]!);
+    expect(heldProfile === undefined || heldProfile.independentCount === 0).toBe(true);
+    expect(heldGraph.nodes.find(node => node.id === learned[1]!)?.mastery.status).not.toBe('unknown');
+  } finally {
+    await failing.close();
+    warn.mockRestore();
+  }
+}, { timeout: 120_000 });

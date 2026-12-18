@@ -15,7 +15,10 @@ export type DeriveResult =
 
 type Pending = {
   readonly id: string;
+  readonly deriver: string;
   readonly payload: string;
+  readonly payloadBytes: number;
+  readonly startedAt: number;
   readonly resolve: (result: DeriveResult) => void;
   readonly methodVersion: string;
   readonly frozenInput?: unknown;
@@ -63,12 +66,22 @@ export type PythonDeriverOptions = {
  * Isolated worker-slot Python deriver host: each worker runs one request at a time so
  * a single timed-out or crashed request recycles ONLY its own slot, never failing peers.
  */
+const DEFAULT_MAX_INPUT_BYTES = 8 * 1024 * 1024;
+const WARNING_FIELD_LIMIT = 400;
+
+function logDeriverFailure(
+  deriver: string, payloadBytes: number, maxInputBytes: number, reason: string, elapsedMs: number,
+) {
+  const sanitizedReason = reason.replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, WARNING_FIELD_LIMIT);
+  console.warn(JSON.stringify({ deriver, payloadBytes, maxInputBytes, reason: sanitizedReason, elapsedMs: Math.max(0, elapsedMs) }));
+}
+
 export function createPythonDeriverHost(options: PythonDeriverOptions = {}): PythonDeriverHost {
   const python = options.python ?? process.env.MANGEKYO_PYTHON ?? 'python3';
   const workerPath = options.workerPath ?? fileURLToPath(new URL('./worker.py', import.meta.url));
   const timeoutMs = options.timeoutMs ?? 30_000;
   const restartDelayMs = options.restartDelayMs ?? 250;
-  const maxInputBytes = options.maxInputBytes ?? 256 * 1024;
+  const maxInputBytes = options.maxInputBytes ?? DEFAULT_MAX_INPUT_BYTES;
   const maxWorkers = Math.max(1, Math.min(8, Math.floor(options.maxWorkers ?? 2)));
   const spawnProcess = options.spawnProcess ?? ((command: string, args: readonly string[]) =>
     spawn(command, [...args], { stdio: ['pipe', 'pipe', 'ignore'], env: {} }));
@@ -83,6 +96,9 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
     if (request.settled) return;
     request.settled = true;
     if (request.timer) clearTimeout(request.timer);
+    if (result.kind === 'failed') {
+      logDeriverFailure(request.deriver, request.payloadBytes, maxInputBytes, result.reason, Date.now() - request.startedAt);
+    }
     request.resolve(result);
   };
 
@@ -191,31 +207,38 @@ export function createPythonDeriverHost(options: PythonDeriverOptions = {}): Pyt
   }
 
   async function derive(deriver: string, input: unknown, deriveOptions?: PythonDeriveOptions): Promise<DeriveResult> {
-    if (closed) return { kind: 'failed', reason: 'python deriver host is closed' };
+    const startedAt = Date.now();
+    let payloadBytes = 0;
+    const fail = (reason: string): DeriveResult => {
+      logDeriverFailure(deriver, payloadBytes, maxInputBytes, reason, Date.now() - startedAt);
+      return { kind: 'failed', reason };
+    };
+    if (closed) return fail('python deriver host is closed');
     const methodVersion = getMethodVersion(deriver);
-    if (!methodVersion) return { kind: 'failed', reason: 'unsupported deriver' };
+    if (!methodVersion) return fail('unsupported deriver');
     if (deriveOptions?.priorBundle !== undefined && (
       (deriveOptions.priorBundle !== 'shipped' && deriveOptions.priorBundle !== 'builtin')
       || (methodVersion !== 'cognition@6' && methodVersion !== 'cognition@6.1')
     )) {
-      return { kind: 'failed', reason: 'priorBundle option is only supported for cognition@6 and cognition@6.1' };
+      return fail('priorBundle option is only supported for cognition@6 and cognition@6.1');
     }
     let payload: string;
     let frozenInput: unknown;
     const id = `req-${++nextId}`;
     try {
       const invalid = validateInput(methodVersion, input);
-      if (invalid) return { kind: 'failed', reason: invalid };
+      if (invalid) return fail(invalid);
       payload = JSON.stringify(
         deriveOptions?.priorBundle !== undefined ? { id, deriver, input, priorBundle: deriveOptions.priorBundle } : { id, deriver, input },
       );
-      if (Buffer.byteLength(payload) > maxInputBytes) return { kind: 'failed', reason: 'deriver input exceeds the protocol limit' };
+      payloadBytes = Buffer.byteLength(payload);
+      if (payloadBytes > maxInputBytes) return fail('deriver input exceeds the protocol limit');
       if (methodVersion !== 'cognition@6' && methodVersion !== 'cognition@6.1') frozenInput = JSON.parse(payload).input;
     } catch {
-      return { kind: 'failed', reason: 'deriver input is not JSON serializable' };
+      return fail('deriver input is not JSON serializable');
     }
     return new Promise<DeriveResult>(resolve => {
-      const request: Pending = { id, payload, resolve, methodVersion, frozenInput };
+      const request: Pending = { id, deriver, payload, payloadBytes, startedAt, resolve, methodVersion, frozenInput };
       request.timer = setTimeout(() => {
         const idx = waitQueue.indexOf(request);
         if (idx >= 0) waitQueue.splice(idx, 1);

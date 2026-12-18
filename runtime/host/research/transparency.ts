@@ -255,7 +255,8 @@ export async function gatherExamScoreForecast(
   const conceptIds = new Set(scope.filter(r => weightedTopics.has(r.topic)).flatMap(r => r.conceptIds));
   const witnesses: ManifestInput[] = [factBasis(fact, 'following')];
   const mastery: ExamScoreForecastInput['mastery'][number][] = [];
-  const cognitionByConcept = evidence.cognition && new Map(evidence.cognition.concepts.map(node => [node.conceptId, node]));
+  const cognitionByConcept = evidence.cognition && !evidence.cognition.derivationUnavailable
+    ? new Map(evidence.cognition.concepts.map(node => [node.conceptId, node])) : undefined;
   const byConcept = Map.groupBy(evidence.attempts, row => row.conceptId);
   const cutoff = Date.parse(asOf);
   for (const id of conceptIds) {

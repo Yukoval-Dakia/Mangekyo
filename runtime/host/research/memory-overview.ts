@@ -189,12 +189,16 @@ async function readGlassBoxInputs(tx: ReadTransaction, asOf: string, { graph, re
 
 type GlassBoxInputs = Awaited<ReturnType<typeof readGlassBoxInputs>>;
 
+type OverviewForecast = Pick<ConceptBeliefProfile,
+  'beliefState' | 'priorBelief' | 'retrievability' | 'stabilityDays' | 'crossingAt' |
+  'masteryInterval' | 'fitStatus' | 'crammingRisk' | 'interferenceKind'> & {
+  readonly fallbackStatus?: 'steady' | 'fading' | 'fragile';
+};
+
 async function readOverviewForecasts(
   tx: ReadTransaction, { concepts, derivations }: GlassBoxInputs, { readTeaching, cognition }: OverviewOptions,
 ) {
-  const forecasts = new Map<FactId, Pick<ConceptBeliefProfile,
-    'beliefState' | 'priorBelief' | 'retrievability' | 'stabilityDays' | 'crossingAt' |
-    'masteryInterval' | 'fitStatus' | 'crammingRisk' | 'interferenceKind'>>();
+  const forecasts = new Map<FactId, OverviewForecast>();
   for (const row of derivations) {
     if (row.value.kind !== 'value') continue;
     const m = trySync(() => parseManifest(row.manifest));
@@ -230,6 +234,9 @@ async function readOverviewForecasts(
       beliefState: 'observed', priorBelief: null, retrievability: node.retrievability,
       ...(node.crammingRisk === true ? { crammingRisk: true } : {}),
       ...(node.beliefState === 'observed' && node.interferenceKind ? { interferenceKind: node.interferenceKind } : {}),
+      ...(node.status === 'solid' ? { fallbackStatus: 'steady' as const }
+        : node.status === 'fading' ? { fallbackStatus: 'fading' as const }
+        : { fallbackStatus: 'fragile' as const }),
       stabilityDays: node.stabilityDays ?? null, crossingAt: node.masteryCrossingAt ?? null,
       ...(node.masteryInterval ? { masteryInterval: node.masteryInterval } : {}),
       ...(node.fitStatus ? { fitStatus: node.fitStatus } : {}),
@@ -361,10 +368,11 @@ async function readGlassBoxOverview(tx: ReadTransaction, asOf: string, nowMs: nu
     const priorBelief = observed ? null : fc?.priorBelief ?? null;
     const beliefState: ConceptBeliefState = observed ? 'observed' : priorBelief ? 'prior_belief' : 'unknown';
     const { retrievability = null, stabilityDays = null, crossingAt = null } = fc ?? {};
-    const status = retrievability === null ? 'unknown' : toConceptMasteryStatus(classifyMasteryState({
-      isWeak: st?.latestOutcome === 'incorrect', retrievability, nowMs, crossingAt: crossingAt ?? undefined,
-      interval: fc?.masteryInterval,
-    }));
+    const status = retrievability === null ? (fc?.fallbackStatus ?? 'unknown')
+      : toConceptMasteryStatus(classifyMasteryState({
+        isWeak: st?.latestOutcome === 'incorrect', retrievability, nowMs, crossingAt: crossingAt ?? undefined,
+        interval: fc?.masteryInterval,
+      }));
     const { title = id, entityKind = 'concept' } = concepts.get(id) ?? {};
     const mastery = { title, status, retrievability, stabilityDays, crossingAt };
     decayInputs.push({ id, entityKind, ...mastery });

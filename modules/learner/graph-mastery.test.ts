@@ -5,6 +5,7 @@ import type {
   CanonicalEvidenceSliceV1,
   CanonicalEvidenceSliceV2,
   EvidenceEventV1,
+  FactId,
   LearnerId,
   Revision,
   Tick,
@@ -15,7 +16,11 @@ import { testDatabaseUrl, withLearnerDatabase } from '../../kernel/test/learner-
 import { createPythonDeriverHost } from '../../executors/python-deriver/host.ts';
 import { id, learner, seed, use } from './test/facts.ts';
 import { graphMasteryConceptGraph, projectGraphConceptMastery } from './views/graph-mastery.ts';
-import type { TextbookMasteryEvidenceAnchor, TextbookMasteryScope } from './views/textbook-mastery.ts';
+import { trimConceptGraphNodes } from './views/evidence-slice-v2.ts';
+import { mkEv, mkSlice } from './test/evidence.ts';
+import {
+  projectTextbookMastery, type TextbookMasteryEvidenceAnchor, type TextbookMasteryScope,
+} from './views/textbook-mastery.ts';
 import { defaultRetentionMethod, readPythonRetentionMethod, type CognitionOutput } from './views/retention.ts';
 
 const asOf = '2026-01-02T00:00:00.000Z',
@@ -270,3 +275,128 @@ it('projects real Python cognition@6.1 mastery on Postgres and hides revoked nod
     { postgres: Boolean(testDatabaseUrl) },
   ),
 );
+
+it('trim keeps evidence and edge components with identical cognition propagation', { timeout: 20_000 }, async () => {
+  const ids = Array.from({ length: 1500 }, (_, i) => `c-${i}`);
+  const evidence = new Set(ids.slice(0, 20));
+  const edges = [
+    { from_kc_id: ids[0]!, to_kc_id: ids[1]!, kind: 'confuses_with' as const, weight: 0.8, verified: true,
+      ref: { id: 'e0', rev: 1 } },
+    { from_kc_id: ids[21]!, to_kc_id: ids[2]!, kind: 'subskill_of' as const, weight: 0.8, verified: true,
+      ref: { id: 'e1', rev: 1 } },
+    { from_kc_id: ids[21]!, to_kc_id: ids[22]!, kind: 'prereq_of' as const, weight: 0.8, verified: true,
+      ref: { id: 'e2', rev: 1 } },
+  ];
+  const full = { nodes: ids.map(kc_id => ({ kc_id, kli_profile: 'procedural_fluency' as const })), edges };
+  const trimmed = trimConceptGraphNodes(full, evidence);
+  expect(trimmed.nodes.map(node => node.kc_id)).toEqual([...evidence, ids[21], ids[22]]);
+  expect(Buffer.byteLength(JSON.stringify(trimmed)))
+    .toBeLessThan(Buffer.byteLength(JSON.stringify(full)) / 10);
+  const fiveK = { nodes: Array.from({ length: 5000 }, (_, i) => ({
+    kc_id: `b-${i}`, kli_profile: 'procedural_fluency' as const,
+  })), edges: [] };
+  const cutFiveK = trimConceptGraphNodes(fiveK, new Set(['b-0']));
+  expect(cutFiveK.nodes).toEqual([{ kc_id: 'b-0', kli_profile: 'procedural_fluency' }]);
+  expect(Buffer.byteLength(JSON.stringify(cutFiveK)))
+    .toBeLessThan(Buffer.byteLength(JSON.stringify(fiveK)) / 20);
+  const events = [mkEv('a0', [ids[0]!]), mkEv('a1', [ids[1]!]), mkEv('a2', [ids[2]!])];
+  const derived = graphMasteryConceptGraph(ids, [{
+    id: id(80), rev: use(80, 'content.knowledgeEdge').rev, kind: 'confusable' as const,
+    fromId: ids[0]! as FactId, toId: ids[1]! as FactId, confidence: 1, verified: true,
+    verificationMethod: 'manual', scope: 'study', sourceRefs: [],
+  }], evidence);
+  expect(derived.nodes).toHaveLength(20);
+  const python = createPythonDeriverHost();
+  try {
+    const run = async (graph: NonNullable<CanonicalEvidenceSliceV2['concept_graph']>) => {
+      const out = await python.derive('learner/cognition@6.1', mkSlice({ concept_graph: graph, events }));
+      expect(out.kind).toBe('ok');
+      if (out.kind !== 'ok' || out.outcome.kind !== 'value') throw new Error('missing value');
+      return out.outcome.value as CognitionOutput;
+    };
+    const [fullOut, cutOut] = await Promise.all([run(full), run(trimmed)]);
+    const byKc = (out: CognitionOutput) => new Map((out.beliefs_v2 ?? []).map(b => [b.kc_id, b]));
+    const fullBeliefs = byKc(fullOut);
+    const cutBeliefs = byKc(cutOut);
+    expect(cutBeliefs.size).toBe(trimmed.nodes.length);
+    for (const node of trimmed.nodes) expect(cutBeliefs.get(node.kc_id)).toEqual(fullBeliefs.get(node.kc_id));
+    expect(cutBeliefs.get(ids[21]!)).toMatchObject({ state: 'prior_belief' });
+    expect(cutOut.state_vector).toEqual(fullOut.state_vector);
+  } finally { await python.close(); }
+});
+
+it('derives full non-unknown mastery beyond 256KB with the default host', { timeout: 20_000 }, async () => {
+  const python = createPythonDeriverHost();
+  try {
+    const concepts = Array.from({ length: 5000 }, (_, i) => `kc-${i}`);
+    const events = concepts.slice(0, 5).map((kc, i) => mkEv(`m${i}`, [kc]));
+    const slice = mkSlice({
+      concept_graph: { nodes: concepts.map(kc_id => ({ kc_id, kli_profile: 'procedural_fluency' })), edges: [] },
+      events,
+    });
+    expect(Buffer.byteLength(JSON.stringify(slice))).toBeGreaterThan(256 * 1024);
+    const result = await python.derive('learner/cognition@6.1', slice);
+    expect(result.kind).toBe('ok');
+    if (result.kind !== 'ok' || result.outcome.kind !== 'value') throw new Error('missing value');
+    expect((result.outcome.value as CognitionOutput).beliefs_v2?.filter(b => b.state !== 'unknown')).toHaveLength(5);
+  } finally { await python.close(); }
+});
+
+it('falls back safely when the deriver fails and never resurrects revoked evidence', async () => {
+  const [allowedId, revokedId] = ['c-allowed', 'c-revoked'];
+  const allowedEvent = event(allowedId, 21, 'correct');
+  const revokedEvent = event(revokedId, 22, 'correct');
+  const batch = {
+    completeConceptIds: [allowedId, revokedId],
+    anchors: [anchor(allowedEvent), anchor(revokedEvent)],
+    slice: sliceOf(scope, [allowedEvent, revokedEvent]),
+  };
+  const view = await projectGraphConceptMastery(
+    {
+      ...scope,
+      concepts: [{ conceptId: allowedId }, { conceptId: revokedId }],
+      fallback: { forecasts: [
+        { conceptId: allowedId as FactId, effectiveTick: watermark, observedThrough: watermark,
+          probability: 0.77, basisRefs: [] },
+        { conceptId: revokedId as FactId, effectiveTick: watermark, observedThrough: watermark,
+          probability: 0.99, basisRefs: [] },
+      ] },
+    },
+    batch,
+    {
+      methodVersion: defaultRetentionMethod,
+      evaluate: async () => ({ kind: 'failed', reason: 'deriver input exceeds the protocol limit' }),
+      reopen: async refs => refs.filter(ref => ref.id !== revokedEvent.ref),
+    },
+  );
+  expect(view.derivationUnavailable).toBe(true);
+  expect(view.concepts.find(c => c.conceptId === allowedId)).toMatchObject({
+    status: 'solid', retrievability: 0.77, independentAttempts: 1,
+  });
+  expect(view.concepts.find(c => c.conceptId === revokedId)).toMatchObject({
+    status: 'unknown', retrievability: null, independentAttempts: 0, recentEvidenceRefs: [],
+  });
+});
+
+it('textbook mastery falls back on deriver failure while revoked evidence stays unknown', async () => {
+  const conceptId = id(82);
+  const ev = event(conceptId, 31, 'correct');
+  const request = {
+    ...scope,
+    blocks: [{
+      blockId: 'b',
+      page: use(80, 'content.textbookPage'),
+      concepts: [{ conceptId, edge: use(81, 'content.knowledgeEdge'), basis: [use(82, 'content.asset')] }],
+    }],
+  };
+  const evidence = { completeConceptIds: [conceptId], anchors: [anchor(ev)], slice: sliceOf(scope, [ev]) };
+  const evaluator = {
+    methodVersion: defaultRetentionMethod,
+    evaluate: async () => ({ kind: 'failed' as const, reason: 'python deriver timed out' }),
+    reopen: async (refs: readonly BusWitness[]) => refs.filter(ref => ref.id !== ev.ref),
+  };
+  const allowed = await projectTextbookMastery(request, evidence, { ...evaluator, reopen: async refs => refs });
+  expect(allowed.blocks[0]?.concepts[0]?.state).not.toBe('unknown');
+  const denied = await projectTextbookMastery(request, evidence, evaluator);
+  expect(denied.blocks[0]?.concepts[0]).toMatchObject({ conceptId, state: 'unknown' });
+});
