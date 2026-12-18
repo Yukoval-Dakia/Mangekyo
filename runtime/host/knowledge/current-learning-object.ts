@@ -64,11 +64,12 @@ export function readCurrentLearningObject(
     if (kind === 'attempt') {
       if (fact.type !== workbookAttemptType) return;
       const opened = await openWorkbookDiagnosisSource(tx, sourceRef, access);
-      if (!opened) return;
+      if (!opened?.basis) return;
+      const { attempt } = opened.basis;
       title = opened.source.title;
-      original = workbookAnswerText(opened.attempt, true);
-      if (opened.attempt.paper.questions.length === 1) answerSlot = opened.attempt.paper.questions[0]?.id;
-      hasAnswer = hasAttemptAnswerContent(opened.attempt.answers);
+      original = workbookAnswerText(attempt, true);
+      if (attempt.paper.questions.length === 1) answerSlot = attempt.paper.questions[0]?.id;
+      hasAnswer = hasAttemptAnswerContent(attempt.answers);
     } else if (fact.type === organizerNoteType) {
       if ((await listMemoryHolds(tx)).has(id)) return;
       if ((await reader.fact(fact.ref.id, { mode: 'following' })).ref.rev !== rev) return;

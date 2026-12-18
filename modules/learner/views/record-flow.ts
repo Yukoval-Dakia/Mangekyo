@@ -7,12 +7,15 @@ import type {
 } from '@mangekyo/kernel';
 import { eventAttributedKcIds, eventKcOutcome, formalItemCriteriaV2, type FormalCriterionOutcomeLike } from './evidence-slice-v2.ts';
 import {
-  arr, clip, cognitionEdgeWeight, DAY_MS, extractReleaseCriteriaByItem, num, parseCriterionMeta, parseProbInterval,
-  parseScoreText, parseTickOrZero, projectInterference, rec, str, summarizeCriteriaScore, ULID_RE, wideMasteryInterval,
+  arr, clip, cognitionEdgeWeight, DAY_MS, extractReleaseCriteriaByItem, num, parseCriterionMeta,
+  parseScoreText, parseTickOrZero, rec, str, summarizeCriteriaScore, ULID_RE,
 } from './mastery.ts';
 import {
   attemptHref, attemptItems, recordFlowAttemptQuestions, collectMisconceptions, summarizeAttempts, unassistedForReview, type AttemptItem,
 } from './record-flow-mistakes.ts';
+import { indexCognitionDerivation, UNKNOWN_MASTERY, type RankedMastery } from './record-flow-mastery.ts';
+import type { ReopenedAttempt } from './retention.ts';
+import { projectBatchConceptMastery, type ConceptAttemptEvidence } from './knowledge-mastery.ts';
 
 export { recordFlowAttemptQuestions } from './record-flow-mistakes.ts';
 export { formatErrorStageLabel } from './mastery.ts';
@@ -28,7 +31,9 @@ export type RecordFlowPriorBelief = {
 export type RecordFlowMastery = {
   readonly level: RecordFlowMasteryLevel; readonly score: number | null;
   readonly retrievability: number | null; readonly evidenceCount: number;
+  readonly independentCount?: number;
   readonly beliefState?: 'observed' | 'prior_belief' | 'unknown';
+  readonly observedPerformance?: ReturnType<typeof import('./retention.ts').summarizeTeachingObservations>;
   readonly crammingRisk?: boolean;
   readonly interferenceKind?: 'retrieval' | 'encoding';
   readonly stabilityDays?: number | null; readonly priorBelief?: RecordFlowPriorBelief;
@@ -101,6 +106,7 @@ export type RawFlowFact = {
 };
 export type RawFlowDerivation = {
   readonly id: string; readonly slotType: string; readonly slotKey: string;
+  readonly inputFacts?: readonly { id: string; rev: number }[];
   readonly value: unknown; readonly manifest?: unknown; readonly effectiveTick?: string
 };
 export type IndexedAssessmentCriterion = FormalCriterionOutcomeLike & {
@@ -151,7 +157,44 @@ export type FlowGraphSnapshot = {
   readonly paperIdsByQuestion: ReadonlyMap<string, readonly string[]>;
   readonly paperIdsByMaterial: ReadonlyMap<string, readonly string[]>;
   readonly masteryByConcept?: ReadonlyMap<string, RecordFlowMastery>;
+  readonly masteryBasisByConcept?: ReadonlyMap<string, readonly string[]>;
 };
+
+/** Fallback for an authorized snapshot without a current observed cognition slot.
+ * A correct exercise alone cannot establish long-term retention. */
+export function withAttemptMastery(
+  snap: FlowGraphSnapshot,
+  observations: readonly ConceptAttemptEvidence[],
+  incomplete: ReadonlySet<string>,
+  asOf: string,
+): FlowGraphSnapshot {
+  const eligible = observations.filter(row => snap.factsById.has(row.conceptId) &&
+    !snap.suppressedConceptIds?.has(row.conceptId) && row.submission.type === 'activity.workbookAttempt');
+  const conceptIds = [...new Set(eligible.map(row => row.conceptId))];
+  if (!conceptIds.length) return snap;
+  const incompleteConceptIds = new Set(incomplete);
+  const attempts = eligible.filter(row => {
+    const current = [row.submission, ...row.basisRefs].every(ref => {
+      const fact = snap.factsById.get(ref.id);
+      return fact?.type === ref.type && fact.rev === ref.rev;
+    });
+    if (!current) incompleteConceptIds.add(row.conceptId);
+    return current;
+  });
+  const projected = projectBatchConceptMastery({ asOf, conceptIds, attempts, incompleteConceptIds });
+  const masteryByConcept = new Map(snap.masteryByConcept);
+  const masteryBasisByConcept = new Map(snap.masteryBasisByConcept);
+  for (const [id, value] of projected) {
+    const existing = masteryByConcept.get(id);
+    if (existing?.beliefState === 'observed' || value.status === 'unknown' || !value.independentCount) continue;
+    masteryBasisByConcept.set(id, [...new Set(value.basisRefs.map(ref => ref.id))]);
+    masteryByConcept.set(id, {
+      level: value.status === 'fragile' ? 'fragile' : 'developing', beliefState: 'observed',
+      independentCount: value.independentCount, evidenceCount: value.independentCount, score: null, retrievability: null,
+    });
+  }
+  return { ...snap, masteryByConcept, masteryBasisByConcept };
+}
 
 export const FLOW_FACT_TYPES = [
   'content.asset', 'content.knowledgeEdge', 'content.textbookPage', 'activity.workspaceEntry',
@@ -179,7 +222,6 @@ type AssertWire<T extends U, U> = T;
 type _AssessmentRevisionRefWireCheck = AssertWire<AssessmentRevisionRefWire, { readonly id: string; readonly rev: number }>;
 type _FormalAssessmentWireCheck = AssertWire<FormalAssessmentForFlow, FormalAssessmentWire>;
 
-const UNKNOWN_MASTERY: RecordFlowMastery = Object.freeze({ level: 'unknown', score: null, retrievability: null, evidenceCount: 0 });
 const CAPTURE_LOCAL_KINDS = new Set(['photo', 'pdf', 'text', 'document', 'url', 'voice', 'anki', 'paper-return']);
 const TYPE_TO_KIND: Readonly<Record<string, string>> = {
   'activity.workbookPaper': 'paper', 'activity.workbookAttempt': 'attempt', 'content.textbookPage': 'textbook',
@@ -379,81 +421,10 @@ const COGNITION_EDGES: Readonly<Record<string, CognitionConceptEdgeKind>> = {
   prerequisite: 'prereq_of', confuses_with: 'confuses_with', confusable: 'confuses_with', contrasts_with: 'contrasts_with',
 };
 const edgeEndpoint = (raw: unknown) => str(rec(rec(raw).sourceUse).id) || str(rec(raw).id) || str(raw);
-function classifyFlowMastery(score: number, rNow: number, cram: boolean, interval: unknown): RecordFlowMasteryLevel {
-  if (score < 0.55 || rNow < 0.55) return 'fragile';
-  return score >= 0.80 && rNow >= 0.75 && !cram && !wideMasteryInterval(parseProbInterval(interval)) ? 'solid' : 'developing';
-}
 const mkAssessment = (verdict?: string, errorStage?: string, scoreText?: string, assessedAt?: string): IndexedAssessment => ({
   ...(verdict ? { verdict } : {}), ...(errorStage ? { errorStage } : {}),
   ...(scoreText ? { scoreText } : {}), ...(assessedAt ? { assessedAt } : {}),
 });
-type RankedMastery = { readonly mastery: RecordFlowMastery; readonly tick: bigint; readonly rank: number; readonly id: string };
-function indexCognitionDerivation(val: Record<string, unknown>, deriv: RawFlowDerivation, out: Map<string, RankedMastery>) {
-  const tick = parseTickOrZero(deriv.effectiveTick);
-  const put = (kcId: string, mastery: RecordFlowMastery, rank: number) => {
-    if (!kcId || kcId.startsWith('frozen-item/')) return;
-    const prev = out.get(kcId);
-    if (!prev || tick > prev.tick || (tick === prev.tick && (rank > prev.rank || (rank === prev.rank && deriv.id > prev.id)))) {
-      out.set(kcId, { mastery, tick, rank, id: deriv.id });
-    }
-  };
-  const putObs = (
-    kcId: string, score: number | null, rNow: number | null, ev: number, stab: number | null,
-    ctrl: Record<string, unknown>, interval: unknown,
-  ) => {
-    if (score === null || rNow === null || score < 0 || score > 1 || rNow < 0 || rNow > 1 || ev <= 0) return;
-    const cram = ctrl.cramming_risk === true;
-    put(kcId, {
-      level: classifyFlowMastery(score, rNow, cram, interval), score, retrievability: rNow, evidenceCount: ev,
-      beliefState: 'observed', ...(stab !== null ? { stabilityDays: stab } : {}),
-      ...(cram ? { crammingRisk: true } : {}),
-      ...projectInterference(ctrl),
-    }, 2);
-  };
-  const putPrior = (kcId: string, reason: string, prior: Record<string, unknown>) => {
-    const probability = num(prior.probability);
-    const interval = parseProbInterval(prior.interval);
-    put(kcId, {
-      ...UNKNOWN_MASTERY, beliefState: 'prior_belief',
-      priorBelief: { priorReason: reason || 'graph', ...(probability !== null && { probability }), ...(interval && { interval }) },
-    }, 1);
-  };
-  const putEstimate = (est: Record<string, unknown>) => {
-    const kcId = str(rec(rec(rec(val.input).target).dimensions).kcId) || str(rec(est.bucket).kcId);
-    const prior = rec(est.priorBelief);
-    if (str(est.kind) === 'unknown' && str(prior.priorReason)) return putPrior(kcId, str(prior.priorReason), prior);
-    if (str(est.kind) !== 'probabilistic') return;
-    const rNow = num(est.probability);
-    const ctrl = rec(est.controlState);
-    const ev = num(ctrl.n_indep) ?? (arr(est.evidenceRefs).length || Math.ceil(num(est.effectiveEvidence) ?? 0));
-    return putObs(
-      kcId, num(est.masteryProb) ?? rNow, rNow, ev, num(est.stabilityDays) ?? num(ctrl.s_long), ctrl, est.interval,
-    );
-  };
-  const method = rec(val.method);
-  if (str(method.id) === 'cognition' && ['6.1', '6'].includes(str(method.version))) return putEstimate(rec(val.estimate));
-  if (!['cognition@6.1', 'cognition@6'].includes(str(val.method_version))) return;
-  const seenKcs = new Set<string>();
-  for (const raw of arr(val.beliefs_v2)) {
-    const b = rec(raw);
-    const kcId = str(b.kc_id);
-    seenKcs.add(kcId);
-    if (str(b.state) === 'prior_belief') putPrior(kcId, str(b.prior_reason), b);
-    if (str(b.state) !== 'observed') continue;
-    const [score, ctrl] = [num(b.probability), rec(b.control_state)];
-    const [ev, stab] = [num(ctrl.n_indep) ?? arr(b.evidence_refs).length, num(b.stability_days) ?? num(ctrl.s_long)];
-    putObs(kcId, score, num(b.r_now) ?? score, ev, stab, ctrl, b.interval);
-  }
-  for (const raw of arr(val.state_vector)) {
-    const row = rec(raw);
-    const kcId = str(row.concept_id);
-    if (seenKcs.has(kcId) || str(row.state) !== 'known') continue;
-    const [rNow, ev] = [num(row.r_now), arr(row.evidence_refs).length || Math.ceil(num(row.effective_evidence) ?? 0)];
-    const unc = rec(row.uncertainty);
-    const interval = unc.kind === 'interval' ? [unc.low, unc.high] : undefined;
-    putObs(kcId, num(row.mastery_prob) ?? rNow, rNow, ev, num(row.stability_days), {}, interval);
-  }
-}
 export function inferConceptKliProfile(fact: RawFlowFact | undefined, snap?: FlowGraphSnapshot): KliProfileV2 {
   const explicit = str(rec(fact?.data).kli_profile) || str(rec(fact?.data).kliProfile);
   if (KLI_PROFILES.has(explicit as KliProfileV2)) return explicit as KliProfileV2;
@@ -696,7 +667,10 @@ function indexFormalAssessment(state: FlowIndexState, val: Record<string, unknow
   indexFormalLegacyItems(state, attemptId, arr(result.items).length ? arr(result.items) : arr(val.items));
 }
 
-function indexFlowDerivations(state: FlowIndexState, derivations: readonly RawFlowDerivation[]): void {
+function indexFlowDerivations(
+  state: FlowIndexState, derivations: readonly RawFlowDerivation[], attempts: readonly ReopenedAttempt[],
+): void {
+  const bySubmission = Map.groupBy(attempts, row => row.submission.id);
   for (const deriv of derivations) {
     const rawVal = rec(deriv.value);
     const envelopeKind = str(rawVal.kind);
@@ -704,7 +678,7 @@ function indexFlowDerivations(state: FlowIndexState, derivations: readonly RawFl
     const val = envelopeKind === 'value' && rawVal.value !== null && typeof rawVal.value === 'object' && !Array.isArray(rawVal.value)
       ? rec(rawVal.value) : rawVal;
     if (deriv.slotType === 'predict.forecast' || deriv.slotType === 'learner.cognition')
-      indexCognitionDerivation(val, deriv, state.rankedMastery);
+      indexCognitionDerivation(val, deriv, state.rankedMastery, bySubmission);
     else if (deriv.slotType === 'activity.teachingFeedback') indexTeachingFeedback(state, deriv, val);
     else if (deriv.slotType === 'activity.workbookRubricAssessment') indexRubricAssessment(state, val);
     else if (deriv.slotType === 'activity.workbookFormalAssessment') indexFormalAssessment(state, val);
@@ -883,13 +857,16 @@ function indexFlowFacts(state: FlowIndexState, facts: readonly RawFlowFact[], cr
 }
 
 /** Index active facts and effective derivations into an in-memory multi-hop lookup graph. */
-export function indexRecordFlowSnapshot(facts: readonly RawFlowFact[], derivations: readonly RawFlowDerivation[]): FlowGraphSnapshot {
+export function indexRecordFlowSnapshot(
+  facts: readonly RawFlowFact[], derivations: readonly RawFlowDerivation[], attempts: readonly ReopenedAttempt[] = [],
+): FlowGraphSnapshot {
   const state = createFlowIndex(facts);
-  indexFlowDerivations(state, derivations);
+  indexFlowDerivations(state, derivations, attempts);
   indexAppealGrades(state, facts);
   const { rankedMastery, ...index } = state;
   const snapshot: FlowGraphSnapshot = {
     ...index, masteryByConcept: new Map([...rankedMastery].map(([id, entry]) => [id, entry.mastery])),
+    masteryBasisByConcept: new Map([...rankedMastery].map(([id, entry]) => [id, entry.inputFactIds])),
   };
   indexFlowFacts(state, facts, crisisScopeFromSnap(snapshot).sessionIds);
   return snapshot;
@@ -1189,7 +1166,7 @@ function sliceAgentFlow(
   const graphNeighbors = flow.graphNeighbors.slice(0, caps.neighbors);
   const relatedDiscussions = flow.discussions.slice(0, caps.discussions);
   const provenance = flow.provenance.slice(0, caps.provenance);
-  const ids = new Set<string>([flow.identity.id]);
+  const ids = new Set([flow.identity.id, ...snap.masteryBasisByConcept?.get(flow.identity.id) ?? []]);
   const addIfPresent = (id: string | undefined) => { if (id && snap.factsById.has(id)) ids.add(id); };
   const addEdges = (links: readonly IndexedProvenanceLink[] | undefined, targets: ReadonlySet<string>) => {
     for (const link of links ?? []) if (targets.has(link.targetId)) addIfPresent(link.edgeFactId);
@@ -1223,10 +1200,10 @@ export function projectAgentRecordFlow(targetId: string, snap: FlowGraphSnapshot
 }
 
 export function projectLearnerModelFlowSignals(
-  focusIds: readonly string[], snap: FlowGraphSnapshot, limit = 3
+  focusIds: readonly string[], snap: FlowGraphSnapshot, limit = 3, focusedOnly = false,
 ): readonly LearnerModelFlowSignal[] {
   const orderedIds = [...new Set(focusIds.filter(id => Boolean(id) && snap.factsById.has(id)))];
-  if (orderedIds.length < limit) {
+  if (!focusedOnly && orderedIds.length < limit) {
     const seen = new Set(orderedIds);
     const ranked = [...snap.factsById.values()]
       .filter(f => !seen.has(f.id) && CONCEPTUAL_KINDS.has(factKind(f)))
@@ -1243,7 +1220,8 @@ export function projectLearnerModelFlowSignals(
   const signals: LearnerModelFlowSignal[] = [];
   for (const id of orderedIds) {
     const flow = projectEvidence(id, snap);
-    if (!flow || !(flow.misconceptions.length || flow.attempts.length
+    if (!flow || !(flow.mastery.beliefState === 'observed' || flow.mastery.beliefState === 'prior_belief' ||
+      flow.misconceptions.length || flow.attempts.length
       || flow.graphNeighbors.length || flow.discussions.length || flow.provenance.length)) continue;
     signals.push({
       id: flow.identity.id, kind: flow.identity.kind, title: flow.identity.title,

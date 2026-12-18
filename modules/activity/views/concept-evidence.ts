@@ -2,12 +2,13 @@ import {
   preloadWorkbookAppeals, readWorkbookAppealGrade, workbookAppealGradeType,
 } from '@mangekyo/module-learner/views/workbook-appeal-grade';
 import {
-  activeFactBatches, factId, listFactIds, listRevisionProvenance, parseManifest, readCurrentFactValues, revisionsOnlyChangeGrants, stableId,
+  activeFactBatches, derivationId, factId, listFactIds, listRevisionProvenance, parseManifest,
+  readCurrentFactValues, revisionsOnlyChangeGrants, stableId,
   type CriterionObservationV2, type EvidenceEventV1, type FactId, type FactSnapshot, type Revision, type Tick,
 } from '@mangekyo/kernel';
 import { currentIntakeBasis } from '@mangekyo/module-content/views/intake-question-bank';
 import { paperMaterialReadable, type AuthorizedKnowledgeGraph, type QuestionConceptLink } from '@mangekyo/module-content/views/knowledge-graph-overview';
-import { indexLinksByQuestionRev } from '@mangekyo/module-learner/views/diagnosis-slice';
+import { independentObservation, indexLinksByQuestionRev } from '@mangekyo/module-learner/views/diagnosis-slice';
 import { eventAttributedKcIds, eventKcOutcome, formalItemCriteriaV2 } from '@mangekyo/module-learner/views/evidence-slice-v2';
 import { countsTowardWorkbookMastery } from './workbook-grading-rules.ts';
 import { extractConceptForecastSignals } from '@mangekyo/module-learner/views/knowledge-mastery';
@@ -30,7 +31,7 @@ import {
   optionalRecord, pushToMap, tryOr,
 } from './validation.ts';
 import { activityEvidenceEventRef, type ActivityEvidenceObservation } from './evidence.ts';
-import { matchingRubricAssessment, sameAssessmentRef } from './workbook-assessment-values.ts';
+import { matchingRubricAssessment, rubricAssessmentIdentity, sameAssessmentRef } from './workbook-assessment-values.ts';
 import { feedbackOutcome, questionOf } from './workbook-read-helpers.ts';
 import {
   sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookFormalAssessmentType, type WorkbookQuestion,
@@ -50,6 +51,7 @@ export type ConceptEvidenceRow = {
   readonly evidenceKind?: 'attempt' | 'correction';
   readonly scoreNorm?: number; readonly errorStage?: EvidenceEventV1['error_stage'];
   readonly criteria?: readonly CriterionObservationV2[];
+  readonly assessment?: { slotType: string; slotKey: string; derivationId: ReturnType<typeof derivationId> };
   readonly basisRefs: readonly { readonly id: FactId; readonly rev: Revision; readonly type: string }[];
 };
 
@@ -73,7 +75,7 @@ export function latestReadingEvidence(attempts: readonly ConceptEvidenceRow[], e
   const latest = new Map<FactId, ConceptEvidenceRow>();
   for (const row of attempts) {
     if (!eligible.has(row.conceptId) || !row.itemId || row.occurredAt > asOf) continue;
-    if (row.exposure !== 'independent' || row.outcome === 'unknown') continue;
+    if (!independentObservation(row)) continue;
     const prev = latest.get(row.conceptId);
     const order = prev && (row.occurredAt.localeCompare(prev.occurredAt) ||
       compareTicks(row.recordedTick, prev.recordedTick) || row.submission.id.localeCompare(prev.submission.id));
@@ -152,7 +154,7 @@ async function verifiedFormalItems(
     if (!await verifyPinnedManifestInputs(read, row.manifest, unavailable)) continue;
     const byItem = Map.groupBy(val.result.outcomes, entry => entry.itemId);
     const metadata = Map.groupBy(val.criteria ?? [], c => c.itemId);
-    return (id: string, criteria: Parameters<typeof formalItemCriteriaV2>[1]) => {
+    const project = (id: string, criteria: Parameters<typeof formalItemCriteriaV2>[1]) => {
       const entries = byItem.get(id);
       if (!entries) return;
       const meta = new Map(metadata.get(id)?.map(c => [c.criterionId, c]));
@@ -167,6 +169,7 @@ async function verifiedFormalItems(
         };
       }), criteria);
     };
+    return { project, ref: { slotType: workbookFormalAssessmentType, slotKey: row.slot_key, derivationId: derivationId(row.id) } };
   }
   return undefined;
 }
@@ -240,7 +243,10 @@ function attemptIntakeHolds(tx: ActivityEvidenceReadScope, held?: ReadonlySet<st
 export async function readConceptAttemptEvidence(
   tx: ActivityEvidenceReadScope, read: ActivityFactReader, links: readonly QuestionConceptLink[],
   isUnavailable: (error: unknown) => boolean,
-  window?: { readonly purpose: string; readonly limit?: number; readonly held?: ReadonlySet<string> },
+  window?: {
+    readonly purpose: string; readonly limit?: number;
+    readonly concepts?: ReadonlySet<FactId>; readonly held?: ReadonlySet<string>;
+  },
 ): Promise<{
   readonly attempts: readonly ConceptEvidenceRow[];
   readonly incompleteConceptIds: ReadonlySet<string>;
@@ -285,6 +291,9 @@ export async function readConceptAttemptEvidence(
       const releaseCriteria = releases.get(question.id)?.[0]?.criteria;
       const masteryCriteria = releaseCriteria?.filter(countsTowardWorkbookMastery);
       if (masteryCriteria?.length === 0) continue;
+      const topics = window?.concepts;
+      if (topics && !matched.some(c => topics.has(c.conceptId)) && !question.conceptIds?.some(id => topics.has(id)) &&
+          !masteryCriteria?.some(c => c.kcLinks?.some(link => topics.has(link.kcId)))) continue;
       if (matched.length || question.conceptIds?.length || masteryCriteria?.some(c => c.kcLinks?.length)) {
         const excluded = releaseCriteria?.length !== masteryCriteria?.length;
         questions.push({ question, matched, releaseCriteria: masteryCriteria, excluded });
@@ -342,15 +351,22 @@ export async function readConceptAttemptEvidence(
     if (paperFact?.type !== workbookPaperType || !sameWorkbookJson(workbookPaper(paperFact.value), attempt.paper)) return;
     const paperBirth = await paperTick(paperFact.ref.id);
     if (!paperBirth) return;
-    const formal = await verifiedFormalItems(tx, read, submission, attempt.paper.assessmentRelease?.releaseRef, unavailable);
+    const assessments = new Map<string, NonNullable<ConceptEvidenceRow['assessment']>>();
+    const formal = window?.concepts && !attempt.paper.assessmentRelease ? undefined :
+      await verifiedFormalItems(tx, read, submission, attempt.paper.assessmentRelease?.releaseRef, unavailable);
     const rubricRows = memoAsync(() => querySlotDerivations(tx, {
       mode: 'effective', slotType: workbookRubricAssessmentType, attemptId: submission.ref.id, paperId: attempt.paperId,
+      ...(window?.concepts && { slotKeys: questions.flatMap(({ question }) => question.kind === 'rubric'
+        ? [stableId(...rubricAssessmentIdentity(submission.ref.id, question))] : []) }),
     }));
     const rubricOutcome = async (question: WorkbookRubricQuestion) => {
       for (const row of await rubricRows()) {
         const assessment = tryOr(() => workbookRubricAssessment(row.value));
         if (!assessment || !matchingRubricAssessment(attempt, question, assessment, submission.ref.id) ||
             !await verifyPinnedManifestInputs(read, row.manifest, unavailable, 2)) continue;
+        assessments.set(question.id, {
+          slotType: workbookRubricAssessmentType, slotKey: row.slot_key, derivationId: derivationId(row.id),
+        });
         return assessment.verdict === 'correct' ? 'correct' : 'incorrect';
       }
       return 'unknown';
@@ -364,7 +380,8 @@ export async function readConceptAttemptEvidence(
         const scoreNorm = appeal.score && appeal.score.earned / appeal.score.maximum;
         return { outcome: appeal.verdict, scoreNorm, projected: undefined, appeal };
       }
-      const projected = formal?.(question.id, releaseCriteria);
+      const projected = formal?.project(question.id, releaseCriteria);
+      if (projected && formal) assessments.set(question.id, formal.ref);
       let outcome = projected?.outcome ?? feedbackOutcome(attempt, question.id);
       if (!projected && outcome === 'unknown' && question.kind === 'rubric') outcome = await rubricOutcome(question);
       return { outcome, scoreNorm: projected?.scoreNorm, projected, appeal };
@@ -372,7 +389,9 @@ export async function readConceptAttemptEvidence(
     await preloadWorkbookAppeals(read, attempt.paperId, submission.ref, questions.filter(q => !q.excluded).map(q => q.question));
     for (const item of questions) {
       const { question, matched } = item;
-      const { process, unassistedRetry } = await readItem(submission.ref, paperFact.ref, question.id, birth.tick, paperBirth);
+      const { process, unassistedRetry } = await readItem(
+        submission.ref, paperFact.ref, question.id, birth.tick, paperBirth, window?.concepts ? question : undefined,
+      );
       if (unassistedRetry) unassistedRetries.add(`${submission.ref.id}:${submission.ref.rev}:${question.id}`);
       if (process.exposure.kind === 'unknown') continue;
       const { outcome, scoreNorm, projected, appeal } = await itemGrade(item);
@@ -389,6 +408,7 @@ export async function readConceptAttemptEvidence(
       if (appeal) basisRefs.push({ ...appeal.ref, type: workbookAppealGradeType }, ...appeal.basisRefs);
       appendEvidence(attempts, targets, {
         ...original, itemId: question.id, outcome, exposure: process.exposure.kind, helpLevel: process.helpLevel, basisRefs,
+        ...(assessments.has(question.id) && { assessment: assessments.get(question.id)! }),
         ...(scoreNorm != null && { scoreNorm }),
         ...(projected?.errorStage && { errorStage: projected.errorStage }),
         ...(authorizedCriteria?.length && { criteria: authorizedCriteria }),

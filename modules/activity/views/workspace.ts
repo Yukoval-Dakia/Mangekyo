@@ -117,6 +117,16 @@ export function openedQuestionText(fact: FactSnapshot) {
   return formatQuestions(questionSet(fact)?.questions ?? [], false);
 }
 
+export function openedSubmission(fact: FactSnapshot, includePrompt = true) {
+  const attempt = workbookAttempt(fact.value);
+  return {
+    kind: 'attempt', lens: 'raw', scope: 'submission_only', submittedAt: attempt.submittedAt,
+    content: includePrompt ? workbookAnswerText(attempt) : JSON.stringify(attempt.answers),
+    answerRole: 'learner_submission',
+    assessment: 'unavailable', referenceAnswer: 'unavailable', independence: 'unknown',
+  } as const;
+}
+
 function formatAttemptQuestions(attempt: WorkbookAttempt, detailed: boolean): string {
   const indent = detailed ? '   ' : '';
   return attempt.paper.questions
@@ -329,6 +339,7 @@ export function projectOpenedLearning(
 ): OpenedLearningRecord | undefined {
   const { sourceRef, question, nextOffset, ...body } = value;
   if (!sourceRef) return value;
+  if (value.scope === 'submission_only') return part.kind === 'whole' ? value : undefined;
   if (part.kind === 'block') {
     const block = sourceRef.anchor.kind === 'whole' ? textbookBlock(fact, part.blockId) : undefined;
     return block && {
@@ -347,8 +358,11 @@ export function projectOpenedLearning(
   }
   if (sourceRef.anchor.kind === 'whole') {
     if (question && fact.type === workspaceEntryType) return { ...body, sourceRef, content: question.prompt };
-    if (question || fact.type === workbookPaperType || fact.type === workbookAttemptType)
-      return { ...body, sourceRef, content: openedQuestionText(fact) };
+    if (fact.type === workbookAttemptType) {
+      const { assessments: _assessments, ...record } = body;
+      return { ...record, sourceRef, ...openedSubmission(fact) };
+    }
+    if (question || fact.type === workbookPaperType) return { ...body, sourceRef, content: openedQuestionText(fact) };
   }
   return { ...body, sourceRef, ...(nextOffset !== undefined ? { nextOffset } : {}) };
 }

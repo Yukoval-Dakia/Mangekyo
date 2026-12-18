@@ -223,7 +223,8 @@ export async function loadTeachingCraft(
   return {
     ...(calibration?.needed && { epistemicCheckNeeded: true }),
     ...(calibration?.targetConceptState && { targetConceptState: calibration.targetConceptState }),
-    ...(calibration?.independentTransferSolved && { independentTransferSolved: true }),
+    ...(calibration?.practice && { practice: calibration.practice }),
+    ...(calibration?.recentIndependentSuccess && { recentIndependentSuccess: true }),
     ...(carePaused ? { carePaused: true } : {}),
     ...(sealed ? { sealedAssessment: true } : {}),
     ...(refusal ? { hasActiveRefusal: true } : {}),
@@ -649,7 +650,7 @@ export async function teach(
                   (!submission.classroom || submission.classroom.mode === 'chat') && submission.attachment?.mode !== 'prepare' && {
                     closure: {
                       guard, maySend, focusId: submission.currentObject?.id ?? context.focusId,
-                      submittedAtMs: submission.submittedAtMs,
+                      submittedAtMs: submission.submittedAtMs, trackAssessment: ledger.trackAssessment,
                     },
                   }),
                 ...context, slotKey, sessionId: submission.sessionId, classroom: Boolean(submission.classroom),

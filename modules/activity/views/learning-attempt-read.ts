@@ -36,7 +36,7 @@ export type SlotDerivationRow = {
 type SlotDerivationQuery =
   | { mode: 'archived'; slotType: string; ids: readonly string[] }
   | { mode: 'all'; slotType: string; paperId?: string; slotKey?: string }
-  | { mode: 'effective'; slotType: string; attemptId: string; paperId: string }
+  | { mode: 'effective'; slotType: string; attemptId: string; paperId: string; slotKeys?: readonly string[] }
   | { mode: 'formal'; slotType: string; submissionId: string };
 
 type SlotDeriv = Awaited<ReturnType<typeof readSlotDerivations>>[number];
@@ -80,6 +80,7 @@ export async function querySlotDerivations(tx: ActivityEvidenceReadScope, q: Slo
   }
   const rows = await readSlotDerivations(readTx, {
     slotTypes: [q.slotType], currentOnly: true, lifecycles: ['effective'], isShadow: false,
+    ...(q.mode === 'effective' && q.slotKeys && { slotKeys: q.slotKeys }),
     order: q.mode === 'effective' ? 'slot_key' : 'effective_desc',
   });
   if (q.mode === 'effective') {

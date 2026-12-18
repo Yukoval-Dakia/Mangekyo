@@ -40,6 +40,8 @@ export type TensionForkKind = 'general_vs_clever' | 'principle_vs_stoploss';
 export type TeachingCraftSignals = {
   readonly targetConceptState?: 'fragile' | 'untested';
   readonly independentTransferSolved?: boolean;
+  readonly recentIndependentSuccess?: boolean;
+  readonly practice?: { differingOutcomes: boolean; limited?: boolean };
   readonly epistemicCheckNeeded?: boolean | undefined;
   readonly carePaused?: boolean | undefined; readonly hasActiveRefusal?: boolean | undefined;
   readonly sealedAssessment?: boolean | undefined; readonly prefersBrief?: boolean | undefined;
@@ -311,7 +313,8 @@ export function composeCompanionDynamicPrompt(input: CompanionPromptInput & { re
   const parts = [explore && selection.mode !== 'quiet' ? companionText('coexplore') : layer1For(selection.mode, signals, toolsOpen)];
   if (selection.mode !== 'quiet' && !explore) {
     if (signals.independentTransferSolved) parts.push(companionText('transfer-solved'));
-    else if (signals.epistemicCheckNeeded || signals.targetConceptState) parts.push(companionText('interactive-probe'));
+    else if (!signals.recentIndependentSuccess && (signals.epistemicCheckNeeded || signals.targetConceptState ||
+      (signals.practice?.differingOutcomes && !signals.practice.limited))) parts.push(companionText('interactive-probe'));
   }
   const surgeryPrompt = selection.skills.some(s => s.id === 'conceptual-surgery') && signals.conceptualSurgery
     ? composeConceptualSurgeryPrompt(signals.conceptualSurgery) : null;

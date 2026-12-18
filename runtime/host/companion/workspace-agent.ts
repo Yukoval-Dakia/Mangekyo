@@ -96,17 +96,17 @@ async function planIntakeImage(
   if (!ref || (typeof ref !== 'string' && (ref.fact.type !== materialType || ref.anchor.kind !== 'whole')))
     return learningToolError('invalid_args', 'refs', '请使用交入材料 id 或其整份 sourceRef。');
   const id = refId(ref);
-  const witnesses: FactSnapshot[] = [];
-  const source = await resolveSource(tx, ref, { recipient: 'workspace', maySend: access.maySend, track: f => witnesses.push(f) });
+  const witnesses: Parameters<SourceTrack>[] = [];
+  const source = await resolveSource(tx, ref, { recipient: 'workspace', maySend: access.maySend, track: (...w) => witnesses.push(w) });
   if (!source) return unreadable(tx, id, access.known(id), access.maySend);
   const { sourceRef, title } = source;
-  const document = witnesses.find(f => f.type === intakeFactType && f.ref.id === sourceRef.textFact?.id);
+  const document = witnesses.find(([fact]) => fact.type === intakeFactType && fact.ref.id === sourceRef.textFact?.id)?.[0];
   if (sourceRef.fact.type !== materialType || !document)
     return learningToolError('image_unavailable', 'refs', '请使用带 PNG 或 JPEG 原件的交入材料。');
   const { mediaType, size, sha256 } = intakeTextOf(document).original;
   if (mediaType !== 'image/png' && mediaType !== 'image/jpeg')
     return learningToolError('image_unavailable', 'refs', '原图裁剪目前支持 PNG 和 JPEG。');
-  witnesses.forEach(w => access.track(w, 'pinned'));
+  witnesses.forEach(([fact, , submissionOnly]) => access.track(fact, 'pinned', submissionOnly));
   return { sourceRef, title, original: { mediaType, size, sha256 }, ...(crop && { crop }) } satisfies IntakeImage;
 }
 
@@ -193,7 +193,9 @@ async function openLearningBatch(
       : value;
     if (result.ok === false) return result;
     const pinnedPage = root?.type === textbookPageType;
-    for (const [fact, mode] of witnesses) access.track(fact, fact === root && pinnedPage ? 'pinned' : mode);
+    for (const [fact, mode, submissionOnly] of witnesses)
+      access.track(fact, fact === root && pinnedPage ? 'pinned' : mode, submissionOnly);
+    if (value.scope === 'submission_only') return result;
     const flow = authorizedFlow(await getFlowSnap(), id, pinnedPage);
     const board = pinnedPage || root?.type === assetType ? await access.board?.(id) : undefined;
     return { ...result, ...(flow && { flow }), ...(board && { board }) };
@@ -358,6 +360,7 @@ function openWorkspaceQuestion(
 
 export async function reopenWorkspaceBasis(
   host: LearnerHost, tx: ReadTransaction, witnesses: readonly WorkspaceWitness[], maySend: ExternalSourceRecipient,
+  submissionOnlyKeys: ReadonlySet<string> = new Set(),
 ) {
   const reader = createExternalSourceReader(tx, {
     purpose, recipient: maySend, base: host.trackingReader(tx, purpose, maySend),
@@ -366,6 +369,7 @@ export async function reopenWorkspaceBasis(
   let derivedSource = false;
   for (const witness of witnesses) {
     const fact = await reader.reopen({ ...workspaceInput(witness), type: witness.type });
+    if (fact.type === workbookAttemptType && submissionOnlyKeys.has(revKey(fact.ref))) continue;
     await readFrozenWorkbookRecord(reader, fact, (source, mode) => bankWitnesses.push(toWitness(source, mode)));
     if (fact.type === workspaceEntryType && ['observation', 'annotation'].includes(workspaceEntry(fact.value).kind)) derivedSource = true;
   }
@@ -440,9 +444,11 @@ type BoardEvidence = { sourceRef: SourceRefV1; anchorId: string; summary: string
 type LocalReadPayload = {
   board?: BoardEvidence;
   text: string; witnesses: WorkspaceWitness[]; assessmentBasis?: WorkspaceAssessmentBasis[];
-  workbookProjection?: number; sourceProjection?: number; pythonAttemptsProjection?: number;
+  workbookProjection?: number; sourceProjection?: number; pythonAttemptsProjection?: number; submissionOnlyKeys?: string[];
   retentionBasis?: RetentionBasis[]; intakeImage?: IntakeImage; todoBasis?: { source: { id: string } };
 };
+// Older receipts could contain embedded prompts without witnessing the original paper.
+const workbookProjectionVersion = 2;
 const readItems = (name: string, value: ReadValue) => name === 'open_learning' ? (value.items ?? []) : [value];
 
 function staleRead(name: string, args: Record<string, unknown>, payload: LocalReadPayload, legacyWorkbook: boolean) {
@@ -683,9 +689,15 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
       { learner: studioLearner, ownerKind: 'session', ownerId: turn, stepKey: String(step), label: 'local:' + name, input: args as Json },
       async tx => {
         const witnesses = new Map<string, WorkspaceWitness>();
-        const track = (fact: FactSnapshot, mode?: 'pinned' | 'following') => {
+        const submissionOnlyKeys = new Set<string>();
+        const fullAttemptKeys = new Set<string>();
+        const track: SourceTrack = (fact, mode, submissionOnly) => {
           const k = revKey(fact.ref);
           if (!(mode === 'pinned' && witnesses.has(k))) witnesses.set(k, toWitness(fact, mode));
+          if (fact.type === workbookAttemptType) {
+            if (submissionOnly === true) submissionOnlyKeys.add(k);
+            else fullAttemptKeys.add(k);
+          }
         };
         const assessmentBasis: WorkspaceAssessmentBasis[] = [];
         const retentionBasis: RetentionBasis[] = [];
@@ -732,10 +744,12 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
         } else if (pythonAttempts) text = JSON.stringify(await readPythonAttempts(tx, args, access));
         else if (args.subject !== undefined) text = await searchCompanionSubject(tx, args, track, maySend, trackAssessment);
         else text = await workspaceSearch(tx, args, track, maySend);
+        const onlyKeys = [...submissionOnlyKeys].filter(k => !fullAttemptKeys.has(k) && witnesses.get(k)?.type === workbookAttemptType);
         return JSON.stringify({
           text, witnesses: [...witnesses.values()], assessmentBasis, intakeImage, board, todoBasis, sourceProjection: 1,
           ...(pythonAttempts ? { pythonAttemptsProjection: 1 } : {}),
-          ...(name === 'read_workspace' ? { workbookProjection: 1 } : {}),
+          workbookProjection: workbookProjectionVersion,
+          ...(onlyKeys.length ? { submissionOnlyKeys: onlyKeys } : {}),
           ...(name === 'read_learner_radar' ? { retentionBasis } : {}),
         });
       },
@@ -746,20 +760,24 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
     const payload = JSON.parse(raw) as LocalReadPayload;
     const {
       witnesses, assessmentBasis = [], workbookProjection, sourceProjection,
-      pythonAttemptsProjection, retentionBasis = [], intakeImage,
+      pythonAttemptsProjection, retentionBasis = [], intakeImage, submissionOnlyKeys = [],
     } = payload;
+    const submissionOnlyBasis = new Set(submissionOnlyKeys);
     let text = payload.text;
     let value = JSON.parse(text);
-    const legacyWorkbookRead =
-      name === 'read_workspace' && workbookProjection !== 1 && value.sourceRef?.anchor.kind === 'whole' &&
-      [workbookPaperType, workbookAttemptType].includes(value.sourceRef.fact.type);
     const workspaceReadout = name === 'read_workspace' || name === 'open_learning';
+    const legacyWorkbookRead = workbookProjection !== workbookProjectionVersion && (
+      ((workspaceReadout || name === 'search_workspace') && witnesses.some(w => w.type === workbookAttemptType)) ||
+      (name === 'read_workspace' && value.sourceRef?.anchor.kind === 'whole' &&
+        [workbookPaperType, workbookAttemptType].includes(value.sourceRef.fact.type))
+    );
     if (sourceProjection !== 1 && workspaceReadout && readItems(name, value).some(isWholeNoteItem))
       throw new TeachingError('evidence_scope', '笔记读取规则已变化，请重新发送。');
 
     const current = await host.snapshot(async tx => {
       if (legacyWorkbookRead || (pythonAttempts && pythonAttemptsProjection !== 1)) return false;
-      const reopened = await catchUnavailable(() => reopenWorkspaceBasis(host, tx, witnesses, maySend), isWorkbookUnavailable);
+      const reopened = await catchUnavailable(
+        () => reopenWorkspaceBasis(host, tx, witnesses, maySend, submissionOnlyBasis), isWorkbookUnavailable);
       if (!reopened) return false;
       if (reopened.derivedSource && sourceProjection !== 1) throw new TeachingError('evidence_scope', '观察的题源须重新核对，请重新发送。');
       if ((assessmentBasis.length && !options.trackAssessment) || (retentionBasis.length && !options.trackRetention)) return false;
@@ -779,7 +797,7 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
       const { sourceRef, anchorId } = payload.board;
       const image = await host.lockedTx(async tx => {
         await authorize(tx);
-        await reopenWorkspaceBasis(host, tx, witnesses, maySend);
+        await reopenWorkspaceBasis(host, tx, witnesses, maySend, submissionOnlyBasis);
         // 本地回执可能重放，固定见证本身不能证明附加概念没有被暂缓。
         const [link] = await readBoardLinks(tx, sourceRef.fact.id, maySend);
         if (!link || canonicalJsonString(link.sourceRef) !== canonicalJsonString(sourceRef)) return;

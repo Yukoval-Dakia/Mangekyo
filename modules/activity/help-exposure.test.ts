@@ -1,11 +1,30 @@
 import { factId, learnerId, type Revision, type Tick } from '@mangekyo/kernel';
 import { expect, test } from 'vitest';
-import { activityEvidenceSlice, activityHelpProcess } from './views/evidence.ts';
+import { activityEvidenceSlice, activityHelpProcess, classifyEvidenceNovelty } from './views/evidence.ts';
 import { HELP_SCAFFOLD_TIERS, projectHelpExposure, shouldScheduleDeferredTransfer } from './views/help-exposure.ts';
 import { helpExposure } from './views/help-exposure-values.ts';
 
 const ref = (id: string) => ({ id: factId(id.padStart(26, '0')), rev: 1 as Revision });
 const learner = learnerId(ref('1').id);
+
+test('MAN-567 并列题位共用前史，换卷换编号不产生新情境', () => {
+  const first = { submission: ref('1'), paperId: 'p', itemId: '1', sourceQuestionId: 'x', promptKey: 's1',
+    occurredAt: '2026-03-01T00:00:00Z', result: 'incorrect', helpLevel: 'hint_l1', concepts: ['a'] } as const;
+  const second = { ...first, itemId: '2', sourceQuestionId: 'y', promptKey: 's2', concepts: ['a', 'b'] };
+  for (const [left, right] of [[first, second], [second, first]] as const) {
+    for (const submission of [first.submission, ref('2')]) {
+      const simultaneous = [{ ...right, itemId: '1', submission }, { ...left, itemId: '2' }];
+      expect(classifyEvidenceNovelty(simultaneous).map(row => row.novelty)).toEqual(['isomorphic', 'isomorphic']);
+    }
+  }
+  const later = { ...second, submission: ref('3'), paperId: 'q', occurredAt: '2026-03-08T00:00:00Z' };
+  const classify = (prior: Parameters<typeof classifyEvidenceNovelty>[0][number]) =>
+    classifyEvidenceNovelty([later, prior]).at(-1)?.novelty;
+  expect(classify(first)).toBe('transfer');
+  expect(classify({ ...first, helpLevel: 'unknown' })).toBe('isomorphic');
+  expect(classify({ ...first, promptKey: later.promptKey })).toBe('same');
+  expect(classify({ ...first, sourceQuestionId: later.sourceQuestionId })).toBe('same');
+});
 const mount = { activityId: ref('2').id, issuance: ref('3'), item: { itemId: 'first' } };
 const target = { ...mount, item: { itemId: 'second' } };
 const submission = { ref: { learner, ...ref('4') }, target, cutoff: '10' as Tick };

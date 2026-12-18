@@ -13,6 +13,7 @@ import {
 
 export type KnowledgeMaintenanceConcept = Readonly<{
   id: string; title: string; summary?: string | null; masteryLevel?: string;
+  beliefState?: 'observed' | 'prior_belief' | 'unknown'; independentCount?: number;
   attemptCount?: number; errorStages?: readonly string[]; linkedQuestionCount?: number;
 }>;
 export type KnowledgeMaintenanceEdge = Readonly<{ fromId: string; toId: string; kind: string }>;
@@ -60,6 +61,8 @@ function focusSnapshot(context: KnowledgeMaintenanceContext, reduced = false): K
     .map(c => ({
       id: c.id, title: c.title, summary: cleanText(c.summary, reduced ? 96 : 240) || null,
       ...(c.masteryLevel ? { masteryLevel: c.masteryLevel } : {}),
+      ...(c.beliefState && { beliefState: c.beliefState }),
+      ...(c.independentCount !== undefined && { independentCount: c.independentCount }),
       ...(c.attemptCount !== undefined ? { attemptCount: c.attemptCount } : {}),
       ...(c.errorStages?.length ? { errorStages: c.errorStages.slice(0, reduced ? 2 : 4) } : {}),
       ...(c.linkedQuestionCount !== undefined ? { linkedQuestionCount: c.linkedQuestionCount } : {}),

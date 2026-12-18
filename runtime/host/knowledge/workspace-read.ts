@@ -306,8 +306,8 @@ export async function readWorkspaceReference(
   let attempt: FactSnapshot | undefined;
   const record = await resolveSource(tx, reference, {
     ...access,
-    track(fact, mode) {
-      track(fact, mode);
+    track(fact, mode, submissionOnly) {
+      track(fact, mode, submissionOnly);
       if (fact.type === workbookAttemptType) attempt = fact;
     },
   });
@@ -316,6 +316,7 @@ export async function readWorkspaceReference(
       return openKnowledgeEdgeEvidence(tx, reference, { ...access, track });
     return;
   }
+  if (record.scope === 'submission_only') return record;
   const assessments =
     trackAssessment && attempt && attempt.ref.id === record.sourceRef.fact.id && record.sourceRef.anchor.kind === 'whole'
       ? (await readWorkspaceAttemptAssessments(tx, attempt, maySend, trackAssessment, track)).assessments

@@ -14,6 +14,7 @@ import { agentSources, schedule_agent_job } from './schedule-agent-job.ts';
 import type { ExternalSourceGuardPort, ExternalSourceRecipient } from '../core/context.ts';
 import { RequestError, runConfirmedEndpointEffect } from '../core/endpoint-kit.ts';
 import { stableId, studioHost } from '../core/identity.ts';
+import { listMemoryHolds } from '../knowledge/memory-holds.ts';
 import { trySync } from '../core/read-support.ts';
 import { resolveSource } from '../knowledge/source-read.ts';
 import { facultyModelBudget } from '../core/faculty-model-budget.ts';
@@ -80,9 +81,10 @@ export async function recheckFactBasis(
   },
 ) {
   const read = createAuthorizedFactReader(tx, purpose, maySend);
+  const held = await listMemoryHolds(tx);
   for (const original of facts) {
     const current = await read.fact(original.ref.id, { mode: 'following' });
-    if (current.ref.rev !== original.ref.rev || current.accessEpoch !== original.accessEpoch) {
+    if (held.has(current.ref.id) || current.ref.rev !== original.ref.rev || current.accessEpoch !== original.accessEpoch) {
       throw new RequestError(409, options?.message ?? '教研依据已变更。', 'basis_stale');
     }
     if (options?.check) await options.check(read, current);

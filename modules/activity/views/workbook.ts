@@ -29,6 +29,7 @@ export type ReviewEntry = {
 };
 export type DiagnosisValue = { readonly state: 'available' | 'unavailable' | 'observed' | 'unknown' } & Record<string, unknown>;
 export type WorkbookDiagnosisContext = {
+  readonly independentItems?: ReadonlySet<string>;
   readonly imageCrop: DiagnosisValue; readonly conceptHistory: DiagnosisValue;
   readonly mastery: DiagnosisValue; readonly retention: DiagnosisValue;
 };
@@ -259,6 +260,11 @@ export function formalDiagnosisSummary(
   };
 }
 
+const diagnosisVerdicts = new Map([
+  ['correct', '正确'], ['partial', '部分正确'], ['incorrect', '错误'],
+  ['pending', '待判'], ['unanswered', '未作答'], ['self-check', '自行核对'],
+]);
+
 export function workbookDiagnosisView<Formal>(
   source: { id: string; rev: number; title: string; sourceRef: SourceRefV1 },
   attempt: WorkbookAttempt, paper: { id: FactId; rev: Revision },
@@ -281,7 +287,9 @@ export function workbookDiagnosisView<Formal>(
   const questions = attempt.paper.questions.map((question, index) => {
     const { id, prompt, kind } = question;
     const observed = projectHelpExposure({ submission: { ref, target: targets[index]!, cutoff }, events, coverage: null });
+    const independent = observed.kind !== 'exposed' && diagnosisContext.independentItems?.has(id);
     const assessment = byQuestion.get(id) ?? { verdict: feedback[index]!.result };
+    const reviewed = byQuestion.has(id) || feedback[index]!.result !== attempt.feedback[index]!.result;
     const stage =
       'errorStage' in assessment
         ? assessment.errorStage
@@ -289,19 +297,25 @@ export function workbookDiagnosisView<Formal>(
           ? formalItemErrorStage(formalStages, id)
           : undefined;
     return {
-      id, prompt, answer: attempt.answers[id], kind,
-      assessment: stage ? { ...assessment, errorStage: stage } : assessment,
+      id, prompt, answer: attempt.answers[id], answerRole: 'learner_submission', referenceAnswer: 'unavailable', kind,
+      assessment: {
+        ...assessment, ...(stage ? { errorStage: stage } : {}),
+        verdictLabel: diagnosisVerdicts.get(assessment.verdict),
+        source: reviewed ? 'review' : 'submission_feedback',
+        sourceLabel: reviewed ? '后续批改记录' : '交卷时的反馈',
+      },
       ...(kind === 'numeric' ? { unit: question.unit } : {}),
-      independence: observed.kind === 'exposed' ? 'exposed' : 'unknown',
+      independence: observed.kind === 'exposed' ? 'exposed' : independent ? 'independent' : 'unknown',
       help_exposure:
         observed.kind === 'exposed'
           ? { state: 'exposed', evidenceRefs: observed.evidenceRefs.map(({ id, rev }) => ({ id, rev })) }
+          : independent ? { state: 'independent' }
           : { state: 'unknown', reason: observed.kind === 'unknown' ? observed.reason : 'incomplete-observation' },
     };
   });
   return {
     id: source.id, rev: source.rev, title: source.title, kind: 'attempt', lens: 'diagnose',
-    sourceRef: source.sourceRef, frozenPaper: paper, questions,
+    sourceRef: source.sourceRef, submittedAt: attempt.submittedAt, frozenPaper: paper, questions,
     ...(formalAssessment ? { formalAssessment } : {}),
     image_crop: diagnosisContext.imageCrop, concept_history: diagnosisContext.conceptHistory,
     mastery: diagnosisContext.mastery, retention: diagnosisContext.retention,

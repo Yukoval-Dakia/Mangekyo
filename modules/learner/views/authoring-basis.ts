@@ -68,6 +68,7 @@ export type ConceptAuthoringContext = {
   readonly conceptIds: readonly string[];
   readonly mastery: {
     readonly level: RecordFlowMasteryLevel; readonly score: number | null; readonly retrievability: number | null;
+    readonly beliefState?: 'observed' | 'prior_belief' | 'unknown'; readonly independentCount?: number;
     readonly evidenceCount: number; readonly forgettingTrend: AuthoringForgettingTrend;
   };
   readonly relatedConcepts: readonly { readonly id: string; readonly title: string; readonly relation: string }[];
@@ -550,12 +551,17 @@ function directAuthoringBasis(request: AuthoringBasisRequest): ConceptAuthoringC
     ]);
     witnessFactIds = witnesses.toSorted((a, b) => Number(primary.has(b)) - Number(primary.has(a))).slice(0, limit);
   }
+  const masteryBasis = concept && snap.masteryBasisByConcept?.get(concept.id);
+  const supported = !masteryBasis || masteryBasis.every(id => witnessFactIds.includes(id));
   const discipline = mode === 'concept_gap' || mode === 'mistake_variant'
     ? questionDiscipline(witnessFlows, snap, witnessFactIds) : undefined;
   return assessAuthoringBasis(mode, hasGoalSkeleton, {
     ...(discipline && { discipline_context: discipline }),
     topic: topic || concept?.title || mistake?.questionPrompt?.slice(0, 120) || '', ...(concept ? { concept } : {}), conceptIds,
-    mastery, relatedConcepts, mistakes, stickingPoints, ...materials, ...(sourceQuestion ? { sourceQuestion } : {}), witnessFactIds,
+    mastery: supported ? mastery : {
+      level: 'unknown', score: null, retrievability: null, evidenceCount: 0, forgettingTrend: 'unknown',
+    },
+    relatedConcepts, mistakes, stickingPoints, ...materials, ...(sourceQuestion ? { sourceQuestion } : {}), witnessFactIds,
     ...(assembled.value ? { assembledContext: assembled.value } : {}),
   });
 }

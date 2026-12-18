@@ -30,7 +30,7 @@ import {
 
 type Edge = Parameters<typeof workbookVariantItem>[2][number];
 export type OpenedWorkbookEdge = {
-  value: Edge; opened: readonly (readonly [FactSnapshot, ('pinned' | 'following' | undefined)?])[];
+  value: Edge; opened: readonly (readonly [FactSnapshot, ('pinned' | 'following' | undefined)?, (true | undefined)?])[];
 };
 export type WorkbookSourceTarget =
   | { readonly kind: 'source'; readonly ref: string | SourceRefV1 }

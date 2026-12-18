@@ -19,14 +19,19 @@ import { canSaveAuthoredQuestion, verifyAuthoredQuestionDraft } from '@mangekyo/
 import { authorTextbookWithModel } from '@mangekyo/teaching/skills/textbook-author-skill';
 import { PREEMPTED_REASON, withActivityProgressPulse } from '@mangekyo/temporal';
 import {
-  commandId, createAuthorizedFactReader, EffectIdentityMismatch, expireResearchAnalysis, factId, isFactNotFound,
+  commandId, createAuthorizedFactReader, deletionWatermark, EffectIdentityMismatch, expireResearchAnalysis, factId, isFactNotFound,
   isUneditedCompanionDraft, listEffectRows, listFactIds, listLiveFactRows, readActiveEffectStatus,
   readRecordedCommand, recordCompletedEffect, runEffect, stableId, type CommandHooks, type Db, type DbTransaction,
-  type DurableJobHandler, type FactSnapshot, type Json, type JsonObject, type LearnerId, type LoadedModule, type ReadTransaction,
+  type DurableJobHandler, type ExternalSourceRecipient, type FactSnapshot, type Json, type JsonObject, type LearnerId,
+  type LoadedModule, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import { turnAllowsBackgroundUnderstanding } from '@mangekyo/module-activity/views/study-values';
 import { pushToMap, recordAt } from '@mangekyo/module-activity/views/validation';
-import { workbookAttemptType } from '@mangekyo/module-activity/views/workbook-values';
+import {
+  sameWorkbookJson, workbookAttempt, workbookAttemptType, workbookPaper, workbookPaperType,
+} from '@mangekyo/module-activity/views/workbook-values';
+import { sameWorkbookCorrectionAttempt } from '@mangekyo/module-activity/views/workbook-correction';
+import { workbookCorrection, workbookCorrectionType } from '@mangekyo/module-activity/views/workbook-correction-values';
 import {
   projectCompressionCandidates, type KbCompressionCandidate, type KbMistakeNoteInput,
 } from '@mangekyo/module-companion/views/kb-gardening';
@@ -62,7 +67,7 @@ import {
 import { silentFactRef } from '../core/silent-action-effects.ts';
 import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { confirmedEndpointCall, RequestError, resolveAuthorizedProvider, type EndpointFailure } from '../core/endpoint-kit.ts';
-import { createStudioExternalSourceGuard } from '../core/external-source-host.ts';
+import { createStudioExternalSourceGuard, externalSourceRecipient } from '../core/external-source-host.ts';
 import { dispatchLockedEffect } from '../core/http-kit.ts';
 import { storageRead, studioHost, studioModule } from '../core/identity.ts';
 import { authoringWitnesses, loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
@@ -71,6 +76,7 @@ import { createLearnerContextAssembler } from '../knowledge/learner-context.ts';
 import type { LiftRecomputeResult } from './playbook-lift-runner.ts';
 import { readMisconceptions } from '../knowledge/misconceptions.ts';
 import { listMemoryHolds } from '../knowledge/memory-holds.ts';
+import { fragmentTypes } from '@mangekyo/module-content/views/recent-fragment-homing';
 import { isRecord, purposeAllows, recheckFactBasis } from './research-shared.ts';
 import { currentResearchSettings, initialResearchSettings } from '../knowledge/research-settings.ts';
 
@@ -303,6 +309,57 @@ type MaintenanceDeps = {
   runLift?: (asOf: string, signal: AbortSignal) => Promise<readonly LiftRecomputeResult[]>;
 };
 
+async function verifyTeachingFact(read: ReturnType<typeof createAuthorizedFactReader>, learner: LearnerId, fact: FactSnapshot) {
+  // A submission-only read never authorizes a maintenance signal. Reopen the
+  // parent even when the frozen questions have no separate material witnesses.
+  if (fact.type === workbookCorrectionType) {
+    const correction = workbookCorrection(fact.value);
+    const parent = await read.fact(correction.attempt.id, { mode: 'following' });
+    if (parent.type !== workbookAttemptType || !sameWorkbookCorrectionAttempt({ ...correction, id: fact.ref.id }, parent))
+      throw new RequestError(409, '订正依据已变更。', 'basis_stale');
+    await verifyTeachingFact(read, learner, parent);
+  }
+  if (fact.type === workbookAttemptType) {
+    const attempt = workbookAttempt(fact.value);
+    const paper = await read.fact(factId(attempt.paperId), { mode: 'following' });
+    if (paper.type !== workbookPaperType || !sameWorkbookJson(workbookPaper(paper.value), attempt.paper))
+      throw new RequestError(409, '原卷依据已变更。', 'basis_stale');
+  }
+  if (fact.type === 'content.knowledgeEdge') await verifyKnowledgeEdge({ learner, read }, parseKnowledgeEdge(fact.value));
+  else {
+    const basis = [{ id: fact.ref.id, rev: fact.ref.rev, epoch: fact.accessEpoch, type: fact.type }];
+    await checkQuestionTeachingSources(read, { basis });
+  }
+}
+
+/** Source chains, candidate selection and dispatch use the same recipient. A
+ * teaching grant on a dependent page cannot elevate its underlying submission. */
+export async function readMaintenanceGraph(
+  tx: ReadTransaction, at: number, manual: boolean, recipient: ExternalSourceRecipient,
+) {
+  const held = await listMemoryHolds(tx);
+  const eligible = externalSourceRecipient(recipient.recipientId, fact => {
+    if (held.has(fact.ref.id)) return false;
+    if (fact.type === workbookAttemptType && !(Date.parse(workbookAttempt(fact.value).submittedAt) <= at)) return false;
+    if (fact.type === workbookCorrectionType && !(Date.parse(workbookCorrection(fact.value).correctedAt) <= at)) return false;
+    if (!manual && (fragmentTypes.includes(fact.type) || fact.type === textbookPageType) &&
+        !purposeAllows(fact.purpose, researchPurpose)) return false;
+    if (!manual && fact.type === 'activity.studyTurn' && !turnAllowsBackgroundUnderstanding(fact)) return false;
+    if (!manual && fact.type === workbookAttemptType && !fact.purpose.includes(researchPurpose)) return false;
+    return recipient(fact);
+  });
+  const graph = await loadAuthorizedRecordFlowSnapshot(tx, {
+    purpose: 'teaching', maySend: eligible, learningAsOfMs: at, excludedIds: held, questionLinkHolds: held, workbookEvidence: 'mastery',
+    include: async (_, fact, reader) => {
+      await verifyTeachingFact(reader, tx.learner, fact);
+      return true;
+    },
+  });
+  const maySend = externalSourceRecipient(recipient.recipientId, fact =>
+    (!fragmentTypes.includes(fact.type) || graph.snapshots.has(fact.ref.id)) && eligible(fact));
+  return { ...graph, reader: createAuthorizedFactReader(tx, 'teaching', maySend), maySend };
+}
+
 export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
   const host = studioHost(db);
   const now = deps.now ?? (() => new Date());
@@ -346,14 +403,6 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
   const live = async (tx: ReadTransaction, force: boolean, at: number, revision?: number, signal?: AbortSignal) => {
     const { blocked } = await gateStatus(tx, force, at, revision, signal);
     if (blocked) throw new RequestError(409, GATE_MESSAGES[blocked] ?? '后台状态已变更。', blocked);
-  };
-
-  const verifyTeachingFact = async (read: ReturnType<typeof createAuthorizedFactReader>, learner: LearnerId, fact: FactSnapshot) => {
-    if (fact.type === 'content.knowledgeEdge') await verifyKnowledgeEdge({ learner, read }, parseKnowledgeEdge(fact.value));
-    else {
-      const basis = [{ id: fact.ref.id, rev: fact.ref.rev, epoch: fact.accessEpoch, type: fact.type }];
-      await checkQuestionTeachingSources(read, { basis });
-    }
   };
 
   const recheckFacts = (tx: ReadTransaction, facts: Iterable<FactSnapshot>, maySend: (fact: FactSnapshot) => boolean) =>
@@ -496,23 +545,14 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     const resolution = await resolve(force);
     const providerStamp = stamp(resolution);
     if (!resolution) return skipMaintenance('model_unavailable');
-    const { provider, maySend } = resolution;
+    const { provider } = resolution;
 
     const prepared = await host.snapshot(async tx => {
       const { blocked, settings } = await gateStatus(tx, force, nowMs, undefined, signal);
       if (blocked) return skipMaintenance(blocked);
-      const held = await listMemoryHolds(tx);
       const stickyIds = await scanStickyFactIds(tx, readPurpose);
-      const reader = createAuthorizedFactReader(tx, readPurpose, fact => !held.has(fact.ref.id) && maySend(fact));
-      const { snap, snapshots: authorized } = await loadAuthorizedRecordFlowSnapshot(tx, {
-        purpose: readPurpose, maySend, learningAsOfMs: nowMs, excludedIds: held,
-        include: async (_, fact) => {
-          if (!force && fact.type === 'activity.studyTurn' && !turnAllowsBackgroundUnderstanding(fact)) return false;
-          if (!force && fact.type === workbookAttemptType && !fact.purpose.includes(researchPurpose)) return false;
-          await verifyTeachingFact(reader, tx.learner, fact);
-          return true;
-        },
-      });
+      const { snap, snapshots: authorized, maySend, reader } =
+        await readMaintenanceGraph(tx, nowMs, force, resolution.maySend);
       const snapshots = new Map(authorized);
       const { items } = await readMisconceptions(tx, maySend, undefined, {
         check: async fact => authorized.has(fact.ref.id) ||
@@ -556,7 +596,8 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       const context = buildMaintenanceContext(buildInput, maintenanceIntervals(force || retryBootstrap, settings?.pace));
       if (!context) return skipMaintenance('no_maintenance_needed');
       return {
-        ran: true as const, context, goal, conceptUses, teachingIds, snapshots, snap,
+        ran: true as const, context, goal, conceptUses, teachingIds, snapshots, snap, maySend,
+        generation: await deletionWatermark(tx),
         stickyIds,
         gardenCandidates: retryBootstrap ? [] : await collectGardenCandidates(tx, snapshots, reader, force ? teachingIds : undefined),
         lastBasisDigest: history.lastBasisDigest, lastZeroOutputStreak: history.zeroOutputStreak,
@@ -567,7 +608,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     if (prepared.ran === false) return prepared;
     const {
       context, goal, lastBasisDigest, lastZeroOutputStreak, conceptUses, teachingIds,
-      snapshots, stickyIds, gardenCandidates, snap, settingsRevision,
+      snapshots, stickyIds, gardenCandidates, snap, settingsRevision, maySend, generation,
     } = prepared;
     const failureCodes: string[] = [];
     const silentActions: SilentMaintenanceAction[] = [];
@@ -590,6 +631,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
     let preparing = context.textbookTarget;
     const authorize = async (tx: ReadTransaction) => {
       await live(tx, force, clock().getTime(), settingsRevision, signal);
+      if (generation !== await deletionWatermark(tx)) throw new RequestError(409, '学习依据已变更。', 'basis_stale');
       await checkAgentSources(tx, sources);
       const held = await listMemoryHolds(tx);
       if (sources.some(s => held.has(s.id))) throw new RequestError(409, '学习依据已变更。', 'basis_stale');
