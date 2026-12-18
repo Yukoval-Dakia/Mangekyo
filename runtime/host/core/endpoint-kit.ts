@@ -103,8 +103,12 @@ export function openStudioEndpointHost(
     readGuarded: <Result>(run: GuardedEndpoint<ReadTransaction, Result>) =>
       guardFor(db, sourceGuard).readScope(studioLearner, { readOnly: true }).read(run).catch(reject),
     async preparedWrite<P, Result>(watermark: string, prepare: GuardedEndpoint<ReadTransaction, P>,
-      publish: (tx: DbTransaction, prepared: P) => Promise<Result>) {
+      publish: (tx: DbTransaction, prepared: P) => Promise<Result>,
+      options: { readonly conflict?: { readonly code: string; readonly message: string } } = {}) {
       const changed = Symbol('snapshot changed');
+      const conflict = options.conflict ?? {
+        code: 'pocket_sheet_stale', message: '依据已变化，请重新核对。',
+      };
       for (let attempt = 0; ; attempt++) {
         const scope = guardFor(db, sourceGuard).readScope(studioLearner);
         if (!scope.prepareWrite) throw requestError(503, '来源核验不可用。');
@@ -119,7 +123,7 @@ export function openStudioEndpointHost(
           });
         } catch (error) {
           if (error !== changed) return reject(error);
-          if (attempt >= 2) throw requestError(409, '依据已变化，请重新核对。', 'pocket_sheet_stale');
+          if (attempt >= 2) throw requestError(409, conflict.message, conflict.code);
         }
       }
     },
