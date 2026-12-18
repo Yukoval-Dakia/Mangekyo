@@ -1,7 +1,7 @@
 import type { PythonDeriverHost } from '@mangekyo/python-deriver';
 import {
-  factId, isFactUnavailable, listFactIds, listLiveFactRows, readable, readLearnerClock, snapshotFactReaders, stableId, type FactSnapshot,
-  type BusWitness, type ExternalSourceCheck, type ReadTransaction,
+  createBusScope, factId, isFactUnavailable, listFactIds, listLiveFactRows, readable, readLearnerClock, snapshotFactReaders, stableId,
+  type FactSnapshot, type BusWitness, type ExternalSourceCheck, type ReadTransaction,
 } from '@mangekyo/kernel/host-api';
 import {
   conceptForecastSignals, visibleConceptEvidence, readPaperConceptQuestions, readConceptAttemptEvidence, type ConceptEvidenceRow,
@@ -144,7 +144,8 @@ export async function readMasterySnapshot(
   );
   const auxiliaryRead = graphEvidenceReader(tx, readers, purpose, check);
   if (python) {
-    const ids = await listFactIds(tx, { types: [interactiveCheckType], purpose, order: 'changed_desc', limit: 256 });
+    const ids = await listFactIds(tx, { types: [interactiveCheckType], purpose, order: 'changed_desc' });
+    for (let i = 0; i < ids.length; i += 256) await auxiliaryRead.preloadFollowing(ids.slice(i, i + 256));
     for (const id of ids) {
       if (held.has(id)) continue;
       const fact = await readable(() => auxiliaryRead.fact(id, { mode: 'following' }));
@@ -194,6 +195,7 @@ export async function readMasterySnapshot(
     asOf, conceptIds, attempts, forecasts: allForecasts, incompleteConceptIds, activeMisconceptionConceptIds: misconceptions,
   });
   return {
+    openEvidence: () => openMasteryEvidence(tx, use, attempts, permits),
     readers, read, graph, paperCandidates, attempts, incompleteConceptIds, unassistedRetries,
     masteryEdges: conceptGraph?.edges ?? [],
     attemptsWindowTruncated: windowTruncated, retention, shadowEvidence, forecasts: currentForecasts,
@@ -304,4 +306,33 @@ export async function projectInterleavedDiscriminationCandidate(
     reason: '和同伴一起辨析易混的旧题，只选第一步。', evidence: pack.items.map(item => item.questionId),
     durationBasis: '两道题，只辨起手式。', delayImpact: '可以留到下次再辨析。',
   } satisfies PlanCandidate;
+}
+
+// Bind the catalog to the already authorized, effective observations of this snapshot.
+// Neither a stored "eligible" flag nor a matching concept identifier proves attribution.
+export function openMasteryEvidence(
+  tx: ReadTransaction, use: string, attempts: readonly ConceptEvidenceRow[], permits: (f: FactSnapshot) => boolean = () => true,
+) {
+  const key = (id: string, rev: number, item: string, concept: string) => JSON.stringify([id, rev, item, concept]);
+  const rows = new Map(attempts.map(row => [
+    key(row.submission.id, row.submission.rev, row.itemId ?? row.questionId, row.conceptId), row,
+  ]));
+  const authorized = new Set(attempts.flatMap(r => [r.submission.id, r.conceptId, r.questionId, ...r.basisRefs.map(b => b.id)]));
+  const bus = createBusScope(tx, {
+    actor: 'learner', purpose: use, maySend: permits, defaultPreset: 'source',
+    presets: new Map([['source', (fact: FactSnapshot) => fact.ref]]),
+    catalog: {
+      verify: async fact => authorized.has(fact.ref.id),
+      async qualify(fact, event) {
+        if (!event.conceptId) return;
+        const row = rows.get(key(fact.ref.id, fact.ref.rev, event.itemId, event.conceptId));
+        if (!row || row.submission.type !== fact.type || (row.evidenceKind ?? 'attempt') !== event.kind) return;
+        const track = row.exposure === 'independent' ? 'independent' : row.exposure === 'exposed' ? 'assisted' : 'context';
+        return { track, outcome: row.outcome, helpLevel: row.helpLevel };
+      },
+    },
+  });
+  const types = [...new Set(attempts.map(row => row.submission.type))];
+  return (conceptId: ConceptEvidenceRow['conceptId'], limit = 50, cursor?: string) =>
+    bus.query({ types, limit, catalog: { version: 1, view: 'evidence', conceptId, ...(cursor && { cursor }) } });
 }

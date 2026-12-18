@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-import { isFactUnavailable, deletionWatermark } from '../../../kernel/src/host-api.ts';
+import { backfillCatalog, createBusScope, isFactUnavailable, deletionWatermark } from '../../../kernel/src/host-api.ts';
 import { factWriter } from '../../../kernel/test/fact-writer.ts';
 import { readConceptAttemptEvidence } from '../../../modules/activity/views/concept-evidence.ts';
 import { readAuthorizedKnowledgeGraph } from '../../../modules/content/views/knowledge-graph-overview.ts';
 import { openWorkbook } from '../../../runtime/host/classroom-workbook/workbook.ts';
 import { studioTestCommands } from '../../../runtime/host/companion/test/modules.ts';
 import { studioHost } from '../../../runtime/host/core/identity.ts';
+import { openMasteryEvidence } from '../../../runtime/host/knowledge/graph-mastery-read.ts';
 import { createKnowledgeGraphAccess } from '../../../runtime/host/knowledge/source-read.ts';
+import { exerciseCatalogRecovery } from './catalog-recovery.mjs';
 import { asOf, id, scope, seed } from './profile.mjs';
 
 const purpose = ['storage', 'teaching'];
@@ -40,6 +42,21 @@ async function graphFixture(db) {
 
 // Independent, exhaustive join over the two sources and every concept in this closed world.
 // No cursor, retrieval score or production candidate window determines the expected set.
+async function pages(next) {
+  const results = [];
+  let cursor;
+  let asOf;
+  do {
+    const { catalog } = await next(cursor);
+    asOf ??= catalog.asOf;
+    assert.equal(catalog.asOf, asOf);
+    assert.equal(catalog.coverage, catalog.nextCursor ? 'partial' : 'complete');
+    results.push(...catalog.entries);
+    cursor = catalog.nextCursor;
+  } while (cursor);
+  return results;
+}
+
 async function compareGraph(host, phase, allowed, held = new Set()) {
   return host.snapshot(async tx => {
     const read = host.read(tx, 'teaching');
@@ -57,6 +74,23 @@ async function compareGraph(host, phase, allowed, held = new Set()) {
     const byEdge = (a, b) => order(a[3], b[3]);
     assert.deepEqual(actual.sort(byEdge), expected.sort(byEdge));
     assert.deepEqual(graph.nodes.map(n => n.id).sort(), concepts.filter(c => !held.has(c)).sort());
+    const bus = createBusScope(tx, {
+      actor: 'learner', purpose: 'teaching', maySend: f => !held.has(f.ref.id),
+      defaultPreset: 'ref', presets: new Map([['ref', f => f.ref]]),
+      catalog: { verify: async f => ['content.asset', 'content.knowledgeEdge'].includes(f.type) },
+    });
+    const scan = (types, query) => pages(cursor => bus.query({
+      types, limit: 73, catalog: { version: 1, ...query, ...(cursor && { cursor }) },
+    }));
+    const nodes = await scan(['content.asset'], { view: 'objects', kinds: ['concept'] });
+    assert.deepEqual(nodes.map(n => n.source.id), graph.nodes.map(n => n.id).sort());
+    const links = (anchor, direction) => scan(['content.knowledgeEdge'], { view: 'edges', anchor, direction });
+    const outbound = [];
+    for (const q of sources) outbound.push(...await links(q, 'out'));
+    const tuple = ({ source, edge }) => [edge.from.id, edge.from.rev, edge.to.id, source.id, source.rev];
+    assert.deepEqual(outbound.map(tuple).sort(byEdge), expected);
+    const incoming = await links(concept(512), 'in');
+    assert.deepEqual(incoming.map(tuple).sort(byEdge), expected.filter(row => row[2] === concept(512)));
     const candidates = graph.nodes.map((node, ordinal) => {
       const links = graph.questionConceptLinks.filter(link => link.conceptId === node.id);
       const actions = node.questions.map(q => ({ kind: 'openQuestion', id: q.id }));
@@ -116,6 +150,14 @@ async function checkHistory(db, modules, host) {
       tx, host.read(tx, purpose), [], isFactUnavailable, { purpose, limit },
     );
     const all = await evidence('storage', n);
+    assert.deepEqual((await evidence('storage')).attempts, all.attempts);
+    const query = openMasteryEvidence(tx, 'storage', all.attempts);
+    const indexed = await pages(cursor => query(target, 1, cursor));
+    assert.deepEqual(indexed.map(({ source, event }) =>
+      [source.id, source.rev, event.kind, event.itemId, event.conceptId, event.track, event.outcome]).sort(), [
+      [attempt, 1, 'attempt', itemId, target, 'independent', 'incorrect'],
+      [correction.id, 1, 'correction', itemId, target, 'assisted', 'correct'],
+    ].sort());
     const limited = await evidence('storage', 256);
     const denied = await evidence('teaching', n);
     const actual = all.attempts.map(row => [
@@ -176,14 +218,22 @@ export async function reference(db, modules) {
   const host = studioHost(db);
   const grant = await graphFixture(db);
   const shared = await compareGraph(host, 'initial', sources);
+  for (const table of ['object_head', 'object_edge', 'object_part', 'evidence_event']) {
+    await db.query('DELETE FROM ' + table + ' WHERE learner_id=$1', [scope.learner]);
+  }
+  const coverage = await backfillCatalog(db, scope, 97);
+  assert(coverage.every(row => row.gaps === 0));
+  assert.deepEqual(await compareGraph(host, 'initial', sources), shared);
   const held = await compareGraph(host, 'held', sources, new Set([hot]));
   await grant(1, ['storage']);
   const revoked = await compareGraph(host, 'revoked', [other]);
   await grant(2, purpose);
   const regranted = await compareGraph(host, 'stale-after-regrant', [other]);
   const history = await checkHistory(db, modules, host);
+  const recovered = await recovery(db, modules, host);
+  await exerciseCatalogRecovery(db);
   return {
     version: 1, seed, asOf, subject: scope.learner, recipient: scope.learner,
-    graph: [shared, held, revoked, regranted], history, recovery: await recovery(db, modules, host),
+    graph: [shared, held, revoked, regranted], history, recovery: recovered,
   };
 }

@@ -22,6 +22,7 @@ import {
   getDbNotificationBus, openDurableJobs, type DurableJobManager, WORK_OUTBOX_CHANNEL,
 } from '@mangekyo/kernel/host-api';
 import { deriveDeclarationSurface } from '@mangekyo/kernel';
+import { refreshCatalog } from './core/catalog-recovery.ts';
 import { applyKernelSchema, ensureLearningRetrieval, workerStorage } from '@mangekyo/kernel/host-api';
 import {
   acknowledgeStartedWork, ensureRoutedTodoTrigger, readWork, relayPending, type WorkRef,
@@ -377,6 +378,7 @@ async function openWeb() {
 }
 
 const server = mode === 'worker' ? undefined : await openWeb();
+if (server) refreshCatalog(db, { learner: studioLearner });
 embeddingSync.trigger(true);
 const signalStop = (fn: () => void) => {
   (['SIGTERM', 'SIGINT'] as const).forEach(sig => process.once(sig, fn));

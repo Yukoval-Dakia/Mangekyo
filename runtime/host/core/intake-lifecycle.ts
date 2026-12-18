@@ -1,3 +1,4 @@
+import { refreshCatalog } from './catalog-recovery.ts';
 import { join } from 'node:path';
 import { openOwnedOriginalFiles, resolveIntakeDataDir } from '@mangekyo/executor-document-extraction/original';
 import { learningPythonReadLabel } from '@mangekyo/teaching/question-read-receipts';
@@ -349,6 +350,7 @@ export function openIntakeLifecycle(db: Db, removeObject: (id: FactId) => Promis
         () => removeObject(root).catch(err => { if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err; }),
         teachingErasure,
       );
+      refreshCatalog(db, host.scope);
       await purgeTtsCache();
       return receipt;
     },

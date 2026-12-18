@@ -1,3 +1,4 @@
+import { refreshCatalog } from '../core/catalog-recovery.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import * as anki from '@mangekyo/executor-document-extraction/anki';
 import { resolveIntakeDataDir } from '@mangekyo/executor-document-extraction/original';
@@ -423,11 +424,11 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
         ...(typeof input.title === 'string' ? { title: input.title } : {}),
       };
     });
-  const eraseDeck = (deckId: string, input: Record<string, unknown>) => {
+  const eraseDeck = async (deckId: string, input: Record<string, unknown>) => {
     const { expectedRev } = input;
     if (!isPositiveInt(expectedRev) || input.confirmed !== true) throw fail(400, '删除确认无效。');
     let hasMedia = true;
-    return eraseOriginal(
+    const receipt = await eraseOriginal(
       db,
       host.scope,
       {
@@ -449,6 +450,8 @@ export function openMemorize(db: Db, hooks: CommandHooks = hc.createStudioComman
       },
       hc.teachingErasure,
     );
+    refreshCatalog(db, host.scope);
+    return receipt;
   };
   const readMedia = async (
     deckId: string,

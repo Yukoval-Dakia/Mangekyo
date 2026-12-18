@@ -1,6 +1,6 @@
 import {
-  createCommandReadContext, factId, FactNotFoundError, isFactUnavailable, isRecord,
-  type FactId, type FactSnapshot, type ReadContext, type ReadTransaction,
+  factId, FactNotFoundError, isFactUnavailable, isRecord,
+  type FactId, type FactSnapshot, type ReadContext,
 } from '@mangekyo/kernel';
 import {
   assetType, checkQuestionTeachingSources, freezeQuestionAssessment, questionAsset, questionPrompt,
@@ -196,15 +196,15 @@ export async function inspectTeachingBankQuestion(
 }
 
 export async function storedIqdbQuestionView(
-  tx: ReadTransaction, { id, purposes, teachingOnly, teachingPurpose }: { id: FactId; purposes: readonly string[]; teachingOnly: boolean; teachingPurpose: string },
+  { storage, teaching }: { storage: ReadContext; teaching: ReadContext },
+  { id, purposes, teachingOnly }: { id: FactId; purposes: readonly string[]; teachingOnly: boolean },
 ) {
-  const storage = createCommandReadContext(tx, 'storage');
   const fact = await openFactOrNull(storage, id);
   const stored = fact ? await catchUnavailable(() => inspectStoredBankQuestion(storage, fact), isFactUnavailable) : undefined;
   if (!fact || !stored) return;
   if (!allowsPurpose(purposes, 'teaching')) return teachingOnly ? undefined : { view: stored, teachingAuthorized: false };
   const opened = await catchUnavailable(
-    () => inspectPurposeGrantedBankQuestion(storage, createCommandReadContext(tx, teachingPurpose), fact), isGrantUnavailable,
+    () => inspectPurposeGrantedBankQuestion(storage, teaching, fact), isGrantUnavailable,
   );
   return opened ? { view: opened, teachingAuthorized: true } : teachingOnly ? undefined : { view: stored, teachingAuthorized: false };
 }

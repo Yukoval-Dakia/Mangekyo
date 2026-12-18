@@ -252,17 +252,18 @@ export async function readConceptAttemptEvidence(
   const match = matchConceptLinks(read, links, unavailable, window?.purpose === 'storage' ? tx : undefined);
   const following = (id: string) => openFactOrNull(read, factId(id), { mode: 'following' }, unavailable);
   const paperTick = memoAsync((id: FactId) => factBirthTick(tx, id));
-  const limit = window?.limit ?? 256;
+  const limit = window?.limit;
   const recent = (types: string[], max = limit) => listFactIds(asReadTx(tx), {
-    types, order: 'created_desc', limit: max, ...(window && { purpose: window.purpose }),
+    types, order: 'created_desc', ...(max !== undefined && { limit: max }), ...(window && { purpose: window.purpose }),
   });
   const [rawSubmissionIds, correctionIds] = await Promise.all([
-    recent(links.length ? [posttestSubmissionType, workbookAttemptType] : [workbookAttemptType], limit + 1),
-    recent([workbookCorrectionType]),
+    recent(links.length ? [posttestSubmissionType, workbookAttemptType] : [workbookAttemptType],
+      limit === undefined ? undefined : limit + 1),
+    listFactIds(asReadTx(tx), { types: [workbookCorrectionType], order: 'created_desc', ...(window && { purpose: window.purpose }) }),
   ]);
-  const windowTruncated = rawSubmissionIds.length > limit;
+  const windowTruncated = limit !== undefined && rawSubmissionIds.length > limit;
   const submissionIds = windowTruncated ? rawSubmissionIds.slice(0, limit) : rawSubmissionIds;
-  await read.preloadFollowing?.([...submissionIds, ...correctionIds]);
+  for (const batch of factIdBatches([...submissionIds, ...correctionIds])) await read.preloadFollowing?.(batch);
   const correctionsByItem = await gradedCorrections(correctionIds, following);
   const readItem = openMountedWorkbookItems(tx, read, unavailable);
   const attempts: ConceptEvidenceRow[] = [];
@@ -420,8 +421,7 @@ type PaperSlot = {
 type PaperCandidate = { rev: Revision; title: string; materialId: string | null; slots: PaperSlot[] };
 export type PaperCandidates = ReadonlyMap<FactId, PaperCandidate>;
 
-function* candidateBatches(candidates: PaperCandidates) {
-  const ids = [...candidates.keys()];
+function* factIdBatches(ids: readonly FactId[]) {
   for (let i = 0; i < ids.length; i += 256) yield ids.slice(i, i + 256);
 }
 
@@ -436,7 +436,8 @@ export async function readPaperConceptQuestions(
   const byConcept = new Map<FactId, { id: string; title: string; paperId: string }[]>();
   const selected = new Map<FactId, PaperCandidate>();
   if (!concepts.size) return { byConcept, selected };
-  const batches = candidates ? candidateBatches(candidates) : activeFactBatches(asReadTx(tx), { types: [workbookPaperType], purpose });
+  const batches = candidates ? factIdBatches([...candidates.keys()])
+    : activeFactBatches(asReadTx(tx), { types: [workbookPaperType], purpose });
   for await (const paperIds of batches) {
     await read.preloadFollowing?.(paperIds);
     const batch = new Map<FactId, PaperCandidate>();

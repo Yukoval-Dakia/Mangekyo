@@ -13,6 +13,7 @@ import { eraseOriginal } from '../lifecycle.ts';
 import { recordLocalRead } from '../work/effects.ts';
 import { newUlid } from '../work/identity.ts';
 import { relayPending, type WorkRef } from '../work/index.ts';
+import { backfillCatalog } from './catalog.ts';
 import { shadowSlot, tables } from './capture.ts';
 
 const learner = learnerId(newUlid());
@@ -97,6 +98,7 @@ it.skipIf(!testDatabaseUrl)('replays the retained ledger once, fences stale deli
     await eraseOriginal(db, { learner }, { actor: 'learner', root: id, expectedRev: 5, requestId: commandId(newUlid()), confirmed: true },
       async () => ({ ids: [id], commandTypes: [] }), async () => {});
     expect(await rebuild(db, await pending(db))).toBe(true);
+    await backfillCatalog(db, { learner });
     expect((await changes()).map(row => row.change_kind)).toEqual(['erase', 'gap']);
     for (const table of tables) expect(JSON.stringify((await db.query('SELECT * FROM ' + table)).rows)).not.toContain(id);
     await expect(run({ ...record, id: commandId(newUlid()) })).rejects.toThrow();

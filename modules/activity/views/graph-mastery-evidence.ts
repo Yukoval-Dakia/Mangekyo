@@ -26,7 +26,7 @@ export async function withCapturedPaperReview(
   tx: ReadTransaction, read: ReadContext, purpose: string, links: GraphMasteryEvidenceInput['links'], mastery: ReadonlyMap<FactId, KnowledgeGraphMastery>,
 ) {
   if (!links.length) return mastery;
-  const documents = await listFactIds(tx, { types: [intakeFactType], purpose, order: 'changed_desc', limit: 100 });
+  const documents = await listFactIds(tx, { types: [intakeFactType], purpose, order: 'changed_desc' });
   const byQuestion = new Map<string, Set<FactId>>();
   const questionIds = new Set<FactId>();
   for (const { conceptId, questionId, questionRev } of links) {
