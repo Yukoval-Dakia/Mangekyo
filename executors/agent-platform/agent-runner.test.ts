@@ -108,6 +108,7 @@ describe('@mangekyo/executor-agent-platform AgentRunner', () => {
     expect(res.state.doomLoop?.tripCount).toBe(1);
     expect(res.state.wrapUpReason).toBe('doom_loop');
     expect(res.state.toolsEnabled).toBe(false);
-    expect(payloads[2]?.tools).toBeUndefined();
+    expect(payloads).toHaveLength(3);
+    expect(payloads[2]!.tools).toBeUndefined();
   });
 });

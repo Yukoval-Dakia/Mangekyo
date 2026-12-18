@@ -138,12 +138,6 @@ async function mountPlan() {
   return { ...scoped(view), onNavigate, click };
 }
 
-function mountMaterial(overrides: Partial<TodayCandidate>) {
-  const item = candidate({ id: 'material:m1@1', ...overrides });
-  state.plan = plan({ items: [{ candidate: item, why: [], actions: [] }], reentryPlan: undefined });
-  return mountPlan();
-}
-
 describe('MAN-103 Today authoring target', () => {
   afterEach(async () => {
     state.author.mockReset();
