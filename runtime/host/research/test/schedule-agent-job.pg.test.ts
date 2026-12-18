@@ -487,6 +487,71 @@ for (const mode of ['ocr', 'retract', 'hold', 'erase'] as const) {
   });
 }
 
+for (const mode of ['hold', 'epoch'] as const) {
+  const name = `MAN-662 传递上游依赖在途 ${mode === 'hold' ? '暂缓' : '访问代次变更'} 时拦截发布`;
+  studioPgTest(name, async db => {
+    const [activity, content, companion] = await loadStudioTestModules('activity', 'content', 'companion');
+    const host = studioHost(db);
+    const q = factId(stableId('man662-transitive-q'));
+    const m = factId(stableId('man662-transitive-m'));
+    const ref = (id: string) => JSON.stringify({
+      v: 1, fact: { id, rev: 1, type: 'content.asset' }, anchor: { kind: 'block', blockId: 'prompt' },
+    });
+    const usage = { model: 'fixture-model', durationMs: 1, inputTokens: 10, outputTokens: 5 };
+    await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+      await seedStudioFact(tx, tick, m, 'content.asset',
+        { kind: 'concept', title: '上游材料', blocks: [] }, ['storage', 'teaching']);
+      await seedStudioFact(tx, tick, q, 'content.asset', {
+        ...simpleQuestionAsset('依赖上游的题目', '1+1'),
+        basis: [{ id: m, rev: 1, epoch: '0', type: 'content.asset' }],
+      }, ['storage', 'teaching']);
+      await seedStudioFact(tx, tick, await questionStateId(q), 'content.questionState',
+        { questionId: q, restrictions: [], last: null, recheck: 0 }, ['storage', 'teaching']);
+      await seedStudioFact(tx, tick, await questionMetaDraftId({ learner: studioLearner, id: q, rev: 1 as never }),
+        'content.questionMetaDraft',
+        { id: q, expectedRev: 1, append_metadata: null, basis: [], sticky: false }, ['storage', 'teaching']);
+    }));
+    const { run } = openKnowledgeMaintenance(db, {
+      activity,
+      content,
+      carePause: openCarePause(db, companion),
+      loadProvider: async () => mockProviderSettings(),
+      agent: async () => ({ proposal: { shouldAct: false, rationale: '巡查' }, usage }) as never,
+      gardenMeta: async input => {
+        if (mode === 'hold') {
+          const { send } = studioTestCommands(db, [companion], 'man662-transitive-hold', 'storage');
+          await send('companion.setMemoryHold', 'hold-upstream', { target: m, held: true });
+        } else {
+          await mutateFactAccess(db, m, { bumpEpoch: true });
+        }
+        return {
+          draft: {
+            questionId: input.questionId,
+            rationale: '园艺',
+            solutions: [],
+            tags: [{ kind: 'target_skill', term: '受限', scope: '题', source_ref: ref(input.questionId) }],
+          },
+          usage,
+        } as never;
+      },
+    });
+    const result = await run({ force: true });
+    const callRows = await host.snapshot(tx => listEffectRows(tx, { label: MAINTENANCE_CALL_LABEL }));
+    const runRows = await host.snapshot(tx => listEffectRows(tx, { label: MAINTENANCE_LABEL }));
+    const pending = await host.snapshot(tx => listPendingProposals(tx, 10, ['content.proposeQuestionMeta']));
+    const rejected = callRows.filter(row => row.state === 'unknown');
+    expect(result).toMatchObject({ ran: true, failureCodes: ['basis_stale'], gardenedQuestionMeta: 0 });
+    expect(callRows.some(row => row.state === 'started')).toBe(false);
+    expect(rejected).toMatchObject([{ result: { rejected: true, status: 409, code: 'basis_stale' } }]);
+    expect(JSON.stringify([rejected, pending.rows, runRows])).not.toContain('受限');
+    expect(runRows).toMatchObject([{
+      result: { inputTokens: 20, outputTokens: 10, failureCodes: ['basis_stale'] },
+    }]);
+    expect(pending.rows).toHaveLength(0);
+  });
+}
+
+
 studioPgTest('MAN-662 多题园艺撞 basis_stale 后立即早退，不再调用第二题', async db => {
   const [activity, content, companion] = await loadStudioTestModules('activity', 'content', 'companion');
   const host = studioHost(db);

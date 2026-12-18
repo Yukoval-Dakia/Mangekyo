@@ -19,7 +19,8 @@ import { canSaveAuthoredQuestion, verifyAuthoredQuestionDraft } from '@mangekyo/
 import { authorTextbookWithModel } from '@mangekyo/teaching/skills/textbook-author-skill';
 import { PREEMPTED_REASON, withActivityProgressPulse } from '@mangekyo/temporal';
 import {
-  commandId, createAuthorizedFactReader, deletionWatermark, EffectIdentityMismatch, expireResearchAnalysis, factId, isFactNotFound,
+  commandId, createAuthorizedFactReader, deletionWatermark, EffectIdentityMismatch, expireResearchAnalysis, factId,
+  isFactNotFound, isFactUnavailable,
   isUneditedCompanionDraft, LifecycleError, listEffectRows, listFactIds, listLiveFactRows, patchEffectResult, readActiveEffectStatus,
   readRecordedCommand, recordCompletedEffect, runEffect, stableId, type CommandHooks, type Db, type DbTransaction,
   type DurableJobHandler, type ExternalSourceRecipient, type FactSnapshot, type Json, type JsonObject, type LearnerId,
@@ -42,8 +43,10 @@ import { researchPurpose } from '@mangekyo/module-companion/views/research';
 import {
   buildAuthoredQuestionCommands, buildCompanionTextbookRevisionProposal,
 } from '../knowledge/authoring.ts';
-import { checkQuestionTeachingSources, questionSolutionFields } from '@mangekyo/module-content/views/asset-contract';
-import { parseKnowledgeEdge, verifyKnowledgeEdge } from '@mangekyo/module-content/views/knowledge-edge';
+import { AssetBasisError, checkQuestionTeachingSources, questionSolutionFields } from '@mangekyo/module-content/views/asset-contract';
+import {
+  KnowledgeEdgeBasisError, parseKnowledgeEdge, verifyKnowledgeEdge,
+} from '@mangekyo/module-content/views/knowledge-edge';
 import {
   parseQuestionMetaDraft, QuestionMetaConflict, questionMetaDraftId, questionVerificationKey, questionVerificationType, readQuestionState,
 } from '@mangekyo/module-content/views/question-state';
@@ -317,25 +320,33 @@ type MaintenanceDeps = {
 };
 
 async function verifyTeachingFact(read: ReturnType<typeof createAuthorizedFactReader>, learner: LearnerId, fact: FactSnapshot) {
-  // A submission-only read never authorizes a maintenance signal. Reopen the
-  // parent even when the frozen questions have no separate material witnesses.
-  if (fact.type === workbookCorrectionType) {
-    const correction = workbookCorrection(fact.value);
-    const parent = await read.fact(correction.attempt.id, { mode: 'following' });
-    if (parent.type !== workbookAttemptType || !sameWorkbookCorrectionAttempt({ ...correction, id: fact.ref.id }, parent))
-      throw new RequestError(409, '订正依据已变更。', 'basis_stale');
-    await verifyTeachingFact(read, learner, parent);
-  }
-  if (fact.type === workbookAttemptType) {
-    const attempt = workbookAttempt(fact.value);
-    const paper = await read.fact(factId(attempt.paperId), { mode: 'following' });
-    if (paper.type !== workbookPaperType || !sameWorkbookJson(workbookPaper(paper.value), attempt.paper))
-      throw new RequestError(409, '原卷依据已变更。', 'basis_stale');
-  }
-  if (fact.type === 'content.knowledgeEdge') await verifyKnowledgeEdge({ learner, read }, parseKnowledgeEdge(fact.value));
-  else {
-    const basis = [{ id: fact.ref.id, rev: fact.ref.rev, epoch: fact.accessEpoch, type: fact.type }];
-    await checkQuestionTeachingSources(read, { basis });
+  try {
+    // A submission-only read never authorizes a maintenance signal. Reopen the
+    // parent even when the frozen questions have no separate material witnesses.
+    if (fact.type === workbookCorrectionType) {
+      const correction = workbookCorrection(fact.value);
+      const parent = await read.fact(correction.attempt.id, { mode: 'following' });
+      if (parent.type !== workbookAttemptType || !sameWorkbookCorrectionAttempt({ ...correction, id: fact.ref.id }, parent))
+        throw new RequestError(409, '订正依据已变更。', 'basis_stale');
+      await verifyTeachingFact(read, learner, parent);
+    }
+    if (fact.type === workbookAttemptType) {
+      const attempt = workbookAttempt(fact.value);
+      const paper = await read.fact(factId(attempt.paperId), { mode: 'following' });
+      if (paper.type !== workbookPaperType || !sameWorkbookJson(workbookPaper(paper.value), attempt.paper))
+        throw new RequestError(409, '原卷依据已变更。', 'basis_stale');
+    }
+    if (fact.type === 'content.knowledgeEdge') await verifyKnowledgeEdge({ learner, read }, parseKnowledgeEdge(fact.value));
+    else {
+      const basis = [{ id: fact.ref.id, rev: fact.ref.rev, epoch: fact.accessEpoch, type: fact.type }];
+      await checkQuestionTeachingSources(read, { basis });
+    }
+  } catch (error) {
+    if (error instanceof RequestError) throw error;
+    if (error instanceof AssetBasisError || error instanceof KnowledgeEdgeBasisError || isFactUnavailable(error)) {
+      throw new RequestError(409, error instanceof Error && error.message ? error.message : '学习依据已变更。', 'basis_stale');
+    }
+    throw error;
   }
 }
 
@@ -687,7 +698,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       if (covered.some(s => held.has(s.id))) throw new RequestError(409, '学习依据已变更。', 'basis_stale');
       if (providerStamp !== stamp(await resolve(force)))
         throw new RequestError(409, '模型接收方已变更。', 'provider_not_authorized');
-      await recheckFacts(tx, basis.filter(fact => snapshots.has(fact.ref.id)), maySend);
+      await recheckFacts(tx, basis.filter(fact => snapshots.has(fact.ref.id)), fact => !held.has(fact.ref.id) && maySend(fact));
     };
     const outputs: string[] = [];
     const guard = createStudioExternalSourceGuard(db);
@@ -880,7 +891,7 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
       if (state.stopped) return false;
       const conceptId = creation.conceptIds[0];
       const topic = { topic: creation.title, ...(conceptId ? { conceptId } : {}) };
-      const contextInputs = await host.snapshot(async tx => {
+      const loadInputs = () => host.snapshot(async tx => {
         const heldFactIds = await listMemoryHolds(tx);
         const assembledContext = await createLearnerContextAssembler(tx).assemble({
           surface: 'faculty_orchestrator', privacyProfile: 'standard', purposeMask: ['background-research'],
@@ -900,8 +911,10 @@ export function openKnowledgeMaintenance(db: Db, deps: MaintenanceDeps) {
         }));
         return { heldFactIds, assembledContext, witnessFacts };
       });
+      let contextInputs: Awaited<ReturnType<typeof loadInputs>>;
       let authorBasis: MaintenanceBasis;
       try {
+        contextInputs = await loadInputs();
         authorBasis = mergeBasisFacts(
           fullFacts, contextInputs.witnessFacts, factsForIds([...creation.conceptIds, ...creation.target.sourceIds]),
         );
