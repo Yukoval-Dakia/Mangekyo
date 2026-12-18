@@ -28,6 +28,7 @@ export const companionOriginalTypes = [materialType, organizerNoteType];
 
 type StudyEntry = {
   id: string; rev: number; subject: string; title: string;
+  concepts?: { id: string; title: string }[];
   kind: 'material' | 'note' | 'attempt'; mistakes: number; excerpt: string;
 };
 type Item = { value: StudyEntry; sources: Parameters<SourceTrack>[]; grades: WorkspaceAssessmentBasis[] };
@@ -71,8 +72,8 @@ export async function readCompanionInventory(
     if (concept?.kind !== 'concept') return;
     const root = sources.find(([fact]) => fact.ref.id === id)?.[0];
     const subject = discipline(root?.value);
-    if (!subject || !root || (check && !await check(root))) return;
-    return { subject, sources };
+    if (!root || (check && !await check(root))) return;
+    return { subject, sources, title: truncateCodepoints(cleanRecallExcerpt(concept.title), 48) };
   });
   const items: Item[] = [];
   const materials = candidates.filter(row => companionOriginalTypes.includes(row.type) && !held.has(row.id));
@@ -114,23 +115,24 @@ export async function readCompanionInventory(
     const title = truncateCodepoints(cleanRecallExcerpt(paper.title), 48);
     const fallback = discipline(paper) ?? subjectFromTitle(title) ??
       (paper.materialId && subjects.get(paper.materialId)) ?? '未分类';
-    const bySubject = new Map<string, { excerpts: string[]; concepts: Set<string>; sources: Item['sources'] }>();
+    const bySubject = new Map<string, { excerpts: string[]; concepts: Map<string, string>; sources: Item['sources'] }>();
     for (const f of wrong) {
       const index = paper.questions.findIndex(q => q.id === f.questionId);
       const question = paper.questions[index];
       if (!question) continue;
-      let linked;
+      const concepts = [];
       for (const id of question.conceptIds ?? []) {
         const match = await conceptSubject(id);
-        if (match) { linked = { id, ...match }; break; }
+        if (match) concepts.push({ id, ...match });
       }
       const bank = question.kind === 'bank' && sources.find(([fact]) =>
         fact.ref.id === question.sourceQuestionRef.id && fact.ref.rev === question.sourceQuestionRef.rev);
-      const subject = linked?.subject ?? (bank ? discipline(bank[0].value) : undefined) ?? fallback;
-      const group = bySubject.get(subject) ?? { excerpts: [], concepts: new Set<string>(), sources: [...sources] };
-      if (linked && !group.concepts.has(linked.id)) {
+      const subject = concepts.find(c => c.subject)?.subject ?? (bank ? discipline(bank[0].value) : undefined) ?? fallback;
+      const group = bySubject.get(subject) ?? { excerpts: [], concepts: new Map<string, string>(), sources: [...sources] };
+      for (const linked of concepts) {
+        if (group.concepts.has(linked.id) || group.concepts.size >= 8) continue;
         group.sources.push(...linked.sources);
-        group.concepts.add(linked.id);
+        group.concepts.set(linked.id, linked.title);
       }
       const cause = causes.find(c => c.value.sourceRefs.some(r => r.id === fact.ref.id && r.itemId === f.questionId));
       if (cause) for (const s of misconceptionWitnesses(cause)) group.sources.push([s, 'following']);
@@ -142,6 +144,7 @@ export async function readCompanionInventory(
     for (const [subject, group] of bySubject) {
       await add({
         id: row.id, rev: row.currentRev, title, subject, kind: 'attempt',
+        ...(group.concepts.size && { concepts: [...group.concepts].map(([id, title]) => ({ id, title })) }),
         mistakes: group.excerpts.length, excerpt: group.excerpts.slice(0, 4).join('、'),
       }, group.sources, grades);
     }

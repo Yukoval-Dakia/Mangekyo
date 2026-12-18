@@ -4,6 +4,7 @@ export type TeachingFeedback = {
   classroomPlan?: string[]; studyKit?: unknown; trace?: string[]; completion?: 'receipts_only';
   repliedAtMs?: number;
   standingDirectiveDraft?: import('./learning-tools.ts').StandingDirectiveDraft;
+  reflection?: import('./learning-tools.ts').ReflectionOffer;
   motif?: import('./learning-tools.ts').MotifReport;
   feynman?: import('./learning-tools.ts').FeynmanTurnMeta;
   epistemicOutcome?: 'skipped_probe' | 'confirmed' | 'stuck';
@@ -20,7 +21,7 @@ export const unavailableReply = (model: string, unconfirmed = false): TeachingFe
 });
 
 export function projectTeachingFeedback<T extends TeachingFeedback>(
-  { studyKit: _kit, classroomPlan: _plan, repliedAtMs: _time, epistemicOutcome: _outcome, trace, ...feedback }: T,
+  { studyKit: _kit, classroomPlan: _plan, repliedAtMs: _time, epistemicOutcome: _outcome, reflection: _offer, trace, ...feedback }: T,
 ) {
   return { ...feedback, ...(trace && { trace: trace.map(projectArtifactMountTrace) }) };
 }

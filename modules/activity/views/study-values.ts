@@ -38,7 +38,8 @@ export const matchesStudyTurnReplay = (existing: ReturnType<typeof studyTurn>, r
   existing.currentObject?.kind === r.currentObject?.kind && existing.currentObject?.id === r.currentObject?.id &&
   existing.currentObject?.rev === r.currentObject?.rev && existing.currentObject?.itemId === r.currentObject?.itemId &&
   (existing.turnOnly && r.attachment && !('text' in r.attachment)
-    ? existing.attachment?.id === r.attachment.id && existing.attachment.mode === r.attachment.mode
+    ? existing.attachment?.id === r.attachment.id && existing.attachment.mode === r.attachment.mode &&
+      existing.attachment.exploration === r.attachment.exploration
     : JSON.stringify(existing.attachment) === JSON.stringify(r.attachment)) &&
   (existing.allowBackgroundUnderstanding ?? false) === r.allowBackgroundUnderstanding;
 

@@ -1,29 +1,26 @@
-import { readMisconceptions } from '../knowledge/misconceptions.ts';
 import { collectCalibration, type CalibrationBasis, type ClosureContext } from './metacognitive-evidence.ts';
-import { readTurnHints, type EphemeralScratchDraft } from '../core/dialogue-pacing.ts';
+import { readTurnHints, resolveTurnPacing, type EphemeralScratchDraft } from '../core/dialogue-pacing.ts';
 import { TeachingError } from '@mangekyo/executor-llm-transport';
 import { turnTask } from '@mangekyo/executor-llm-transport/routes';
 import classroomDeclaration from '@mangekyo/module-activity/facts/classroom';
 import type { StudyMethodPlanInstance } from '@mangekyo/module-content/views/study-method-template';
 import { embedTextsLocal } from '@mangekyo/executor-memory-engine/embedding-client';
-import { recordMemoryUtilization, recordTeachingMemoryUse } from '@mangekyo/executor-memory-engine/utilization';
+import { recordMemoryUtilization, teachingMemoryUse } from '@mangekyo/executor-memory-engine/utilization';
 import { learnerInteraction } from './interactions.ts';
 import { executeCompanionTurn, InteractionSuspended } from '@mangekyo/teaching/skills/companion-skill';
 import { runIntroTeachingTurn } from '@mangekyo/teaching/intro-diagnostic';
-import {
-  shouldActivateConceptualSurgery, type ConceptualSurgeryInput, type TeachingCraftSignals,
-} from '@mangekyo/teaching/teaching-skills';
+import type { TeachingCraftSignals } from '@mangekyo/teaching/teaching-skills';
 import {
   companionForegroundSummary, createTurnProgressHandler, prepareTeachingTurn, type HistoryReply,
 } from '@mangekyo/teaching/turn-context';
 import { createTeachingModelEffect } from '@mangekyo/teaching/turn-effect';
 import { ChangedEvidence, classifyTeachingFailure, terminalRecoveryFailure } from '@mangekyo/teaching/turn-errors';
-import { createTurnWitnessLedger } from '@mangekyo/teaching/turn-witness';
+import { createTurnWitnessLedger, methodLocator, type TurnContextReceipt } from '@mangekyo/teaching/turn-witness';
 import { canonicalJsonString, manifestFactInputs, storeSettledValue } from '@mangekyo/kernel';
 import {
   bindSessionPayloadSources, derivationId, factId, failWork, finishWork, isFactReadDenied, isFactUnavailable, learnerId, LifecycleError,
-  listEffectLabels, listFactIds, listLiveFactRows, parseManifest, readDerivationSlot, readFactOrigin,
-  readReadyWork, readTurnStreamEvents, readWork, recordLocalRead, runEffect, snapshotFactReaders, type WorkRef,
+  listEffectLabels, listEffectRows, listFactIds, listLiveFactRows, parseManifest, readDerivationSlot, readFactOrigin,
+  readReadyWork, readTurnStreamEvents, readWork, recordLocalRead, runEffect, type WorkRef,
   recipientId as makeRecipientId, stableId, turnOnlyPurpose, type Db, type DbTransaction,
   type ExternalSourceCheck, type ExternalSourceRecipient, type FactId, type Json, type Manifest, type ReadTransaction,
   type StudyMethodTemplateWire, type Tick,
@@ -85,6 +82,7 @@ async function readPaused(tx: ReadTransaction, id: string, port?: { paused?: (tx
 }
 export type TeachingCraftHostInput = {
   readonly closure?: ClosureContext;
+  readonly evidence?: TeachingCraftSignals;
   readonly slotKey: string; readonly sessionId: string; readonly classroom: boolean;
   readonly referenceIds: readonly string[]; readonly carePaused?: boolean | undefined;
   readonly carePauseId: string; readonly classroomId: string; readonly historyLength: number;
@@ -167,63 +165,31 @@ async function classroomTemplate(
   }, isUnavailable);
 }
 
-async function loadCraftEvidence(tx: ReadTransaction, referenceIds: readonly string[]): Promise<TeachingCraftSignals> {
-  const ids = [...new Set(referenceIds)].slice(0, 16);
-  if (!ids.length) return {};
-  const read = snapshotFactReaders(tx)(purpose, () => true);
-  await read.preloadFollowing(ids.map(id => factId(id)));
-  const open = (id: string) => catchUnavailable(() => read.fact(factId(id), { mode: 'following' }), isUnavailable);
-  const facts = (await Promise.all(ids.map(open))).filter((f): f is NonNullable<typeof f> => Boolean(f));
-  const conceptIds = new Set<string>(ids.slice(0, 8));
-  const out: {
-    hasCompetingModel?: true; conceptualSurgery?: ConceptualSurgeryInput; hasMisconception?: true;
-    hasOldMistake?: true; hasBridgeEvidence?: true;
-  } = {};
-  for (const fact of facts) {
-    if (fact.type === 'activity.workbookCorrection') out.hasOldMistake = true;
-    else if (fact.type === 'activity.organizerNote') out.hasBridgeEvidence = true;
-    else if (fact.type === 'content.asset') conceptIds.add(fact.ref.id);
-  }
-  const { items } = await readMisconceptions(tx, () => true);
-  let best: { conceptId: string; competition: ConceptualSurgeryInput['competition']; score: number } | undefined;
-  for (const { fact, value, sources } of items) {
-    if (!ids.includes(fact.ref.id) && !conceptIds.has(value.conceptId) && !sources.some(s => ids.includes(s.ref.id))) continue;
-    out.hasMisconception = true;
-    out.hasOldMistake = true;
-    const { competition } = value;
-    if (!competition || !shouldActivateConceptualSurgery(competition)) continue;
-    const score = Math.max(...competition.competing_models.map(m => m.log_likelihood_ratio), 0);
-    if (!best || score > best.score) best = { conceptId: value.conceptId, competition, score };
-  }
-  if (best) {
-    const concept = optionalRecord((await open(best.conceptId))?.value);
-    const conceptTitle = asStr(concept?.title)?.trim() || asStr(concept?.canonicalName)?.trim() || '当前核心概念';
-    out.hasCompetingModel = true;
-    out.conceptualSurgery = { conceptTitle, competition: best.competition };
-  }
-  return out;
-}
-
 export async function loadTeachingCraft(
   tx: ReadTransaction, input: TeachingCraftHostInput, basis: CalibrationBasis[] = [],
 ): Promise<TeachingCraftSignals> {
   const now = Date.now();
   const carePaused = input.carePaused ?? await readPaused(tx, input.carePauseId);
   const mayStartCold = input.historyLength === 0 && !input.hasCurrentObject && !input.hasContextMaterial && !input.hasJitEvidence;
-  const [sealed, refusal, returned, noHistory, studyMethodTemplate, evidence] = await Promise.all([
+  const [sealed, refusal, returned, noHistory, studyMethodTemplate] = await Promise.all([
     sealedAssessment(tx, input.referenceIds, { includeClassroom: false, filterUlids: false }),
     activeRefusal(tx, input.hasJitRefusal, now),
     carePaused ? false : reentry(tx, input.slotKey, input.historyLength, now),
     mayStartCold && emptyHistory(tx, input.slotKey),
     input.classroom ? classroomTemplate(tx, input.classroomId, input.sessionId) : undefined,
-    carePaused ? {} : loadCraftEvidence(tx, input.referenceIds),
   ]);
-  const calibration = input.closure && !carePaused && !sealed && !refusal ? await collectCalibration(tx, input.closure) : undefined;
+  const calibration = input.closure && !carePaused && !sealed && !refusal && !input.evidence?.independentTransferSolved
+    ? await collectCalibration(tx, input.closure) : undefined;
   if (calibration) basis.push(...calibration.basis);
   return {
+    ...(!carePaused && !sealed && !refusal && input.evidence),
     ...(calibration?.needed && { epistemicCheckNeeded: true }),
     ...(calibration?.targetConceptState && { targetConceptState: calibration.targetConceptState }),
     ...(calibration?.practice && { practice: calibration.practice }),
+    ...(calibration?.recentOutcome && {
+      beliefState: 'observed', recentOutcome: calibration.recentOutcome,
+      recentIndependentSuccess: calibration.recentOutcome === 'correct',
+    }),
     ...(calibration?.recentIndependentSuccess && { recentIndependentSuccess: true }),
     ...(carePaused ? { carePaused: true } : {}),
     ...(sealed ? { sealedAssessment: true } : {}),
@@ -231,7 +197,6 @@ export async function loadTeachingCraft(
     ...(returned ? { reentryTriggered: true } : {}),
     coldStartEmpty: noHistory, hasCurrentObject: input.hasCurrentObject, historyTurnCount: input.historyLength,
     ...(studyMethodTemplate ? { studyMethodTemplate } : {}),
-    ...evidence,
   };
 }
 
@@ -293,12 +258,13 @@ export async function teach(
   let currentObject: OpenedCurrentLearningObject | undefined;
   let jit: Awaited<ReturnType<typeof prepareFirstTurnJit>>;
   let learningMemory: MemoryPacket | undefined;
+  let exposures: Parameters<typeof teachingMemoryUse>[0] = [];
   // Rendered context is evidence for this reply, never an implicit source for a learner-requested write.
   let contextInputs: readonly ReturnType<typeof workspaceInput>[] = [];
   let checkpointInputs: Manifest['inputs'] = [];
   let answered = false;
   let visibleDraft = '';
-  let contextIncludesShadow = false;
+  let usesPersonalRecall = false;
   let memoryScene: 'companion_turn' | 'classroom_prep' = 'companion_turn';
   let checkTurnAccount: (() => Promise<boolean>) | undefined;
   let attachmentOrigin: Submission | undefined;
@@ -346,7 +312,7 @@ export async function teach(
   async function revalidateInputs(tx: ReadTransaction, use: 'publish' | 'dispatch' = 'publish') {
     if ((checkTurnAccount && !(await checkTurnAccount())) || (attachmentOrigin && !(await attachmentCurrent(tx, attachmentOrigin))))
       stale();
-    if (contextIncludesShadow && await readPaused(tx, stableId('care-pause', learner), carePause)) stale();
+    if (usesPersonalRecall && await readPaused(tx, stableId('care-pause', learner), carePause)) stale();
     const resources = await externalSourceSendBasis(tx, ledger.externalWitnesses.values(), maySend).catch(stale);
     if (ledger.hasExpiredMemory(new Date().toISOString())) stale();
     if (authorizeWorkspaceRecipient || jit || currentObject || ledger.assessments.size || ledger.retention.size)
@@ -410,9 +376,9 @@ export async function teach(
         { async onSlotChanged() {} },
       );
       await completeTurnStream(tx, slotKey);
-      if (learningMemory) await recordTeachingMemoryUse(tx, memoryScene, slotKey, learningMemory, feedback);
-      if (!feedback.carePause && typeof feedback.message === 'string') {
-        const items = (jit?.exposedPlaybooks ?? []).map(p => ({ fact: { id: p.ref, rev: p.rev }, feedback: 'used' as const }));
+      if (turnPurpose === purpose && exposures.length && !feedback.carePause && !feedback.completion &&
+          typeof feedback.message === 'string' && feedback.message.trim()) {
+        const items = teachingMemoryUse(exposures, feedback.message);
         await recordMemoryUtilization(tx, memoryScene, slotKey, items);
       }
       if (optedIn) await onTurnCompleted?.(tx, tick, slotKey);
@@ -505,6 +471,30 @@ export async function teach(
     let feedback: TeachFeedback;
     const companion = isAgentCase(submission.caseId);
     if (companion) {
+      memoryScene = submission.classroom?.mode === 'start' ? 'classroom_prep' : 'companion_turn';
+      let craftEvidence: TeachingCraftSignals = {};
+      // A retry of a turn started on the packet path must still replay its original input.
+      const resuming = answered && checkpointInputs.length > 0;
+      const priorContext = learningV1 ? await host.snapshot(tx => listEffectRows(tx, {
+        ownerKind: 'session', ownerId: slotKey,
+        ...resuming ? { labels: ['local:learning-memory', 'local:agent-context'] } : { stepKey: 'memory', label: 'local:learning-memory' },
+      })) : [];
+      // A checkpoint can contain a tutoring read even if no personal item made the initial budget.
+      usesPersonalRecall ||= priorContext.some(row => row.state === 'done' && optionalRecord(row.input)?.toolRead === true);
+      const assembled = learningV1 && !priorContext.some(row => row.stepKey === 'memory');
+      const methodShelf = new Map<string, Pick<WorkspaceWitness, 'id' | 'rev' | 'epoch'>>();
+      const previous = priorContext.find(row => row.label === 'local:agent-context' && row.state === 'done');
+      const bindContext = (receipt: TurnContextReceipt) => {
+        methodShelf.clear();
+        for (const { id, rev, epoch, type } of receipt.fragments) {
+          const locator = type === 'learner.playbook' && methodLocator(receipt.methodRefs, id);
+          if (locator) methodShelf.set(locator, { id, rev, epoch });
+        }
+        contextInputs = receipt.refs.map(workspaceInput);
+        usesPersonalRecall ||= receipt.recalledIds.length > 0;
+        receipt.refs.forEach(ledger.trackExternal);
+        ledger.trackContext(receipt);
+      };
       const authorizeMemory = async (tx: ReadTransaction) => {
         await validWorkInputs(tx);
         await authorizeWorkspace();
@@ -517,10 +507,11 @@ export async function teach(
       const memoryTurn = submission.memoryVersion === 1 ? slotKey : undefined;
       let expandedMemoryRegion = false;
       type MemoryOptions = Partial<Pick<Parameters<typeof recallLearnerMemory>[0],
-        'intent' | 'expand' | 'query' | 'beliefTools' | 'scene' | 'retrievalQuery' | 'retrievalAnchors'>>;
+        'intent' | 'expand' | 'query' | 'beliefTools' | 'scene' | 'retrievalQuery' | 'retrievalAnchors' |
+        'toolRead' | 'method' | 'methodCatalog' | 'section'>>;
       const memoryGateway = async (step: string, overrides: MemoryOptions, required = true) => {
-        if (overrides.expand && expandedMemoryRegion) return undefined;
-        expandedMemoryRegion ||= Boolean(overrides.expand);
+        if (!overrides.toolRead && overrides.expand && expandedMemoryRegion) return undefined;
+        if (!overrides.toolRead) expandedMemoryRegion ||= Boolean(overrides.expand);
         const packet = await recallLearnerMemory({
           db, scope: memoryScopeForObject(currentObject), intent: 'tutoring', maySend, sessionId: submission.sessionId,
           owner: { kind: 'session', id: slotKey, step }, maxBytes: overrides.expand ? 16_384 : 8192,
@@ -537,6 +528,7 @@ export async function teach(
       const pausedForTurn = async (tx: ReadTransaction) => carePaused ??= await readPaused(tx, carePauseId, carePause);
       feedback = await executeCompanionTurn(
         {
+          onRecallExposure: items => { exposures = items; },
           slotKey, slotType, submission, learningV1, ...(memoryTurn && { memoryTurn }), ledger,
           ...(!submission.turnOnly && submission.caseId === 'companion' &&
             (!submission.classroom || submission.classroom.mode === 'chat') && {
@@ -586,7 +578,9 @@ export async function teach(
           },
           getJitCounter: () => studioJitCounter(jitCounters, settings),
           prepareJit: async counter => {
-            jit = await prepareFirstTurnJit(db, learner, slotKey, submission, settings, counter, { maySend, authorize: authorizeMemory });
+            jit = await prepareFirstTurnJit(db, learner, slotKey, submission, settings, counter, {
+              maySend, authorize: authorizeMemory, assembled, carePaused: await host.snapshot(pausedForTurn),
+            });
             currentObject = jit?.current;
             return jit;
           },
@@ -598,9 +592,9 @@ export async function teach(
           },
           loadPreference: async () => undefined,
           loadLearningMemory: async () => {
+            if (assembled) return;
             const labels = await host.snapshot(tx => listEffectLabels(tx, 'session', slotKey));
             if (((jit && learningV1) || labels.has('teaching-model')) && !labels.has('local:learning-memory')) return undefined;
-            memoryScene = submission.classroom?.mode === 'start' ? 'classroom_prep' : 'companion_turn';
             learningMemory = await memoryGateway('memory', {
               scene: memoryScene, retrievalQuery: submission.answer ?? '',
               retrievalAnchors: currentObject?.basis.filter(r => r.type === 'content.asset').map(r => r.id) ?? [],
@@ -608,22 +602,39 @@ export async function teach(
             return learningMemory;
           },
           assembleContext: async () => {
+            // The checkpoint already contains the original messages. Reopen their dependencies,
+            // without adding new memories or crediting a second selection for the same turn.
+            if (resuming && previous) {
+              if (typeof previous.result !== 'string') return stale();
+              const receipt = JSON.parse(previous.result) as TurnContextReceipt;
+              bindContext(receipt);
+              const pacing = await host.snapshot(async tx => resolveTurnPacing({
+                nowMs: Date.now(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
+                sameProblemStuckRounds: (await readTurnHints(tx, slotKey, submission.parentId)).rounds,
+                carePaused: await pausedForTurn(tx), consecutiveFailures: 0, hoursToExam: null, overriddenByLearner: false,
+              }, submission.answer ?? ''));
+              if (receipt.stopQuestions) return { restored: true as const, dialoguePacing: 'stop_grilling_anchor' as const };
+              return { restored: true as const, ...(pacing.mode !== 'leave_space' && { dialoguePacing: pacing.mode }) };
+            }
             const { classroom, answer, currentObject: focus } = submission;
             const preferences = jit?.sentPreferences ?? learningMemory?.sentPreferences ?? [];
-            const context = await confirmExternalSourceRead(db, learner, async (tx, check) => {
+            const context = await host.snapshot(async tx => {
               const carePaused = await pausedForTurn(tx);
               const hints = await readTurnHints(tx, slotKey, submission.parentId);
               const candidates = scratchCandidates(classroom ? undefined : hints.scratch);
               const pacing = !classroom || classroom.mode === 'chat' ? {
                 sameProblemStuckRounds: hints.rounds,
+                ...(submission.turnOnly && submission.attachment?.exploration && { exploration: true }),
                 carePaused,
               } : undefined;
               return createLearnerContextAssembler(tx, {
                 ...(pacing && { pacing }),
-                externalCheck: check,
                 companionRecall: {
+                  methodCatalog: assembled && !!submission.workspaceRevision,
                   carePaused, maySend, sessionId: submission.sessionId, turnId: slotKey,
                   workspace: Boolean(submission.workspaceRevision), trackGrade: ledger.trackAssessment,
+                  ...(assembled && { scene: memoryScene }),
+                  concepts: jit?.concepts ?? currentObject?.basis.map(w => w.id) ?? [],
                 },
                 alreadyInPrompt: [...preferences, ...(!classroom && answer ? [{ ...toWitness(turn, 'following'), text: answer }] : [])],
                 candidates,
@@ -635,9 +646,30 @@ export async function teach(
                 timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
               });
             });
-            if ('guard' in context && context.dialoguePacing === 'gentle_probe') guard = context.guard;
+            if (context.dialoguePacing === 'gentle_probe') guard = context.guard;
+            craftEvidence = {
+              ...context.craft,
+              ...(currentObject?.root.type === 'activity.organizerNote' && { hasBridgeEvidence: true }),
+              ...(jit?.context.slots.bridge?.oldMistake && { hasOldMistake: true }),
+            };
+            if (context.recall) {
+              const keys = new Set(context.blocks.filter(b => b.renderedText && b.id !== 'B9')
+                .flatMap(b => b.items.map(item => `${item.factId}:${item.rev}`)));
+              const receipt = {
+                ...(context.methodRefs && { methodRefs: context.methodRefs }),
+                digest: context.digest, refs: context.witnesses, recalledIds: context.recalledIds ?? [],
+                fragments: context.witnesses.filter(w => keys.has(`${w.id}:${w.rev}`)), recall: context.recall,
+                ...(context.dialoguePacing === 'stop_grilling_anchor' && { stopQuestions: true as const }),
+              };
+              const summary = JSON.stringify(receipt);
+              const saved = await localRead('agent-context', 'local:agent-context', { scene: memoryScene },
+                async () => summary, authorizeMemory);
+              if (saved !== summary) stale();
+              bindContext(receipt);
+              return context;
+            }
             contextInputs = context.witnesses.map(workspaceInput);
-            contextIncludesShadow = context.witnesses.some(witness => witness.type === shadowObservationType);
+            usesPersonalRecall ||= context.witnesses.some(witness => witness.type === shadowObservationType);
             if (contextInputs.length) ledger.markWorkspaceDispatch();
             context.witnesses.forEach(ledger.trackExternal);
             return context;
@@ -653,7 +685,7 @@ export async function teach(
                       submittedAtMs: submission.submittedAtMs, trackAssessment: ledger.trackAssessment,
                     },
                   }),
-                ...context, slotKey, sessionId: submission.sessionId, classroom: Boolean(submission.classroom),
+                ...context, evidence: craftEvidence, slotKey, sessionId: submission.sessionId, classroom: Boolean(submission.classroom),
                 carePauseId, carePaused: await pausedForTurn(tx),
                 classroomId: factId(stableId('classroom', submission.sessionId)),
                 referenceIds: [
@@ -724,6 +756,11 @@ export async function teach(
           openLearningTools: ({ workspace, turnMemory, manageBeliefs, methodTemplates }) =>
             openLearningTools({
               db, turn: slotKey, workspace, maySend, manageBeliefs, methodTemplates, authorize: authorizeLearning,
+              admitPersonalRecall() {
+                if (carePaused) return false;
+                usesPersonalRecall = true;
+                return true;
+              },
               trackRetention: ledger.trackRetention, ...(externalSources ? { externalSources } : {}),
               track: w => {
                 ledger.keepLearningBasis(w);
@@ -739,9 +776,17 @@ export async function teach(
                     ? false : Promise.reject(e),
                 ),
               onDelivered: turnMemory.onDelivered, saveBelief: (args, step) => turnMemory.execute('save_belief', args, step),
-              async readContext(intent, step, expand, query) {
+              async readContext(intent, step, expand, query, methodRef, section) {
+                const method = methodRef && methodShelf.get(methodRef);
+                if (methodRef && !method) return;
                 const packet = await memoryGateway(`context-v1:${step}`, {
-                  intent, beliefTools: true, ...(expand && { expand }), ...(query && { query }),
+                  intent, beliefTools: true, ...(expand && { expand }), ...(query && { query }), ...(section && { section }),
+                  ...(intent === 'history' && { toolRead: true }),
+                  ...(intent === 'tutoring' && {
+                    ...(assembled && { methodCatalog: true }), ...(method && { method }),
+                    toolRead: true, scene: memoryScene, retrievalQuery: query ?? submission.answer ?? '',
+                    retrievalAnchors: jit?.concepts ?? currentObject?.basis.filter(w => w.type === 'content.asset').map(w => w.id) ?? [],
+                  }),
                 }, false);
                 if (!packet) return;
                 if (intent === 'management') turnMemory.offerManagement(step, packet);

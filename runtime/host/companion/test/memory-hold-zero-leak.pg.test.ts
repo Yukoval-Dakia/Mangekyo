@@ -4,6 +4,8 @@ import { parseManifest } from '@mangekyo/kernel';
 import { readLearnerClock } from '@mangekyo/kernel/host-api';
 import { teachingMemoryBasis } from '../../knowledge/teaching-memory-basis.ts';
 import { workspaceInput } from '../workspace-agent.ts';
+import { openTurnMemory } from '../memory-management.ts';
+import { adaptWorkspaceResult } from '@mangekyo/teaching/learning-tools';
 import { factId } from '../../../../kernel/src/declarations/ids.ts';
 import { structuredClaim } from '@mangekyo/module-companion/views/claim';
 import { memoryHoldType } from '@mangekyo/module-companion/views/memory-keypoints';
@@ -69,7 +71,7 @@ studioPgTest('memory gateway memoryHold zero-leak covers management, history, pl
     });
     const directive = (held: boolean, key: string, category: 'preference' | 'claim', text: string) =>
       seed(id(key), 'companion.claim', structuredClaim({
-        action: 'remember', category, origin: 'turn', authority: 'directive', text,
+        action: 'remember', category, origin: 'turn', authority: 'directive', text, sticky: text === openClaim,
         scope: { kind: 'general' }, valid_until: null, supersedes: null, evidence_refs: [turnEvidence(text)],
       }), ['storage', 'teaching']);
     await directive(false, 'pref-claim-open', 'preference', openPrefClaim);
@@ -141,6 +143,30 @@ studioPgTest('memory gateway memoryHold zero-leak covers management, history, pl
   expect(regionText(management, 'claims')).not.toContain(heldHypothesis);
   noHeldText(management, heldHypothesis);
   heldOmission(management);
+  const locked = id('claim-open');
+  expect(management.data.claims).toContainEqual(expect.objectContaining({ id: locked, edit: 'learner_only' }));
+  const answer = '请撤回这条记录';
+  const turnMemory = openTurnMemory({
+    db, answer, turn: turnId, source: { rev: 1, accessEpoch: '0' },
+    authorize: async () => {}, belief: { opened: () => false, maySend: () => true },
+    retrieve: async () => { throw new Error('Already delivered'); },
+  });
+  const unseen = await turnMemory.execute('save_belief', {
+    action: 'forget', category: 'directive', supersedes: locked, quote_excerpt: answer,
+  }, 0);
+  expect(JSON.parse(unseen)).toMatchObject({
+    code: 'evidence_not_opened', next: { tool: 'read_context', args: { intent: 'management' } },
+  });
+  expect(turnMemory.hasPending()).toBe(false);
+  turnMemory.restore({ candidates: [{ id: locked, type: 'companion.claim', rev: 1, epoch: '0' }] });
+  const raw = await turnMemory.execute('save_belief', {
+    action: 'forget', category: 'directive', supersedes: locked, quote_excerpt: answer,
+  }, 2);
+  expect(adaptWorkspaceResult(raw, 'save_belief')).toMatchObject({
+    ok: false, code: 'access_revoked', field: 'supersedes', selfHeal: { code: 'learner_confirmation' },
+    next: { tool: 'read_context', args: { intent: 'management' } },
+  });
+  expect(turnMemory.hasPending()).toBe(false);
 
   const history = bundleOf(await gateway('history'));
   expect(regionText(history, 'memory')).toContain(openMemory);

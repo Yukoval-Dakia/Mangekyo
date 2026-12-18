@@ -17,9 +17,15 @@ export function structuredClaim(input: unknown) {
 }
 export type ClaimScope = ReturnType<typeof structuredClaim>['scope'];
 
+export class ClaimConfirmationRequired extends ClaimInputError {
+  constructor() {
+    super('这条记忆仅本人可改。请在「我 → 记忆」确认更正或撤回，本轮没有修改。');
+  }
+}
+
 export function editableTurnDirective(value: unknown, kind: unknown) {
   const data = structuredClaim(value);
-  if (data.sticky) throw new ClaimInputError('请在「我 → 记忆」确认更正或撤回这条规则。');
+  if (data.sticky) throw new ClaimConfirmationRequired();
   if (data.authority !== 'directive' || data.action === 'forget' || (kind !== undefined && kind !== data.category)) {
     throw new ClaimInputError('请选择同类、仍生效的主权规则。');
   }

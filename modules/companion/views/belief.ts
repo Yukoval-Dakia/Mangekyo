@@ -4,7 +4,7 @@ import type { FactId, FactSnapshot, Json, ReadContext, ToolError } from '@mangek
 import { stateClaimTtlMs } from '../facts/memory/claim.ts';
 import { activityEvidence } from './activity-evidence.ts';
 import {
-  claimExpiry, claimId, ClaimInputError, claimText, claimType,
+  claimExpiry, claimId, ClaimConfirmationRequired, ClaimInputError, claimText, claimType,
   claimValue, requirePreservedObjectScope, structuredClaim, type ClaimRef,
 } from './claim.ts';
 import { memoryAssertionType, type memoryAssertion } from './memory-assertion.ts';
@@ -168,7 +168,8 @@ export async function originalHypothesisObject(read: ReadContext, data: Extracte
 
 export function checkedHypothesis(value: unknown, text: unknown) {
   const data = extractedUnderstanding(value);
-  if (!data.belief || data.belief.forgotten || data.sticky || (text !== undefined && text !== data.text)) {
+  if (data.sticky) throw new ClaimConfirmationRequired();
+  if (!data.belief || data.belief.forgotten || (text !== undefined && text !== data.text)) {
     throw new ClaimInputError('核验只能追加证据，原假设文字保持不变。');
   }
   return data;
@@ -179,6 +180,7 @@ export function claimRecallValue(fact: FactSnapshot, claim: ReturnType<typeof cl
   const u = claimUnderstanding(claim);
   return {
     id: fact.ref.id, rev: fact.ref.rev, text: legacy ? null : claim.text,
+    ...(explicit && u.sticky && { edit: 'learner_only' }),
     ...(!legacy && claim.authority && { authority: claim.authority, ...(explicit && { category: claim.authority }), ...(claim.refusal && { refusal: claim.refusal }) }),
     quote_excerpt: excerpt, kind: legacy ? 'legacy' : claim.category,
     scope: legacy ? { kind: 'unknown' } : claim.scope.kind === 'object' ? { kind: 'object', id: claim.scope.object } : claim.scope,
@@ -262,15 +264,22 @@ export function memoryRetrieveQuery(args: Record<string, unknown>) {
   return args.query === undefined ? undefined : claimText(args.query, 120).trim();
 }
 
+export class ClaimLookupRequired extends ClaimInputError {
+  constructor() {
+    super('先通过 read_context 的 management 读取本轮可修改的条目，再用该条目的 id。');
+  }
+}
+
 export function directiveTarget<Witness extends { id: string; type: string }>(
   args: Record<string, unknown>, candidates: ReadonlyMap<string, Witness>, staged: ReadonlySet<string>,
 ) {
   if (args.supersedes === undefined) {
-    if (args.action !== 'remember') throw new ClaimInputError('先用 retrieve_memory 确定一条旧记忆。');
+    if (args.action !== 'remember') throw new ClaimLookupRequired();
     return;
   }
   const target = candidates.get(claimId(args.supersedes));
-  if (!target || target.type !== claimType || staged.has(target.id) || args.action === 'remember') {
+  if (!target) throw new ClaimLookupRequired();
+  if (target.type !== claimType || staged.has(target.id) || args.action === 'remember') {
     throw new ClaimInputError('使用本轮检索到且尚未变更的记忆。');
   }
   return target;

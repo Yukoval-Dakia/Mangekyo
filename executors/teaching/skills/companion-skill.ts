@@ -8,12 +8,13 @@ import { providerProtocol, TeachingError, type CompletionUsage } from '@mangekyo
 import type { ProviderSettings } from '@mangekyo/executor-llm-transport/settings';
 import { forwardProgress, mapAgentErrorToTeachingError, turnUsage } from '../authoring-shared.ts';
 import {
-  buildCompanionSpecs, companionSynonyms, planCompanionTurn, collectToolCitations, companionRecallCitations,
+  buildCompanionSpecs, companionSynonyms, planCompanionTurn, collectToolCitations, companionRecallCitations, witnessedCitations,
   ledgerFromRunEffect, mergeTeachingCraft,
   type CompanionMemoryHandle, type CompanionMemoryPacket, type CompanionMessage, type CompanionTurnHandle,
   type CompanionTurnOptions, type PreparedPythonAttempts, type StudyAgentOptions,
 } from '../companion-tools.ts';
 import { checkCompanionReceipts, pendingCompanionReceipt } from '../companion-receipts.ts';
+import { createCompanionReview } from '../companion-review.ts';
 import { evaluateCrisisSupport, type CarePauseSignal } from '../crisis-support.ts';
 import { selectedNoteDelivery, selectedNoteReply, type FirstTurnJitContext } from '../first-turn-jit.ts';
 import type { TeachingActivity, TeachingDependencies } from '../index.ts';
@@ -21,12 +22,14 @@ import {
   collectAllowedCitationIds, extractCitedIds, sanitizeInlineCitations, stripPendingCiteTail,
 } from '@mangekyo/presentation-runtime/inline-citations';
 import {
-  motifReportSpec, type MotifReport, type FeynmanTurnMeta, type LearningTools, type StandingDirectiveDraft,
+  motifReportSpec, reflectionSpec, type ReflectionOffer, type MotifReport,
+  type FeynmanTurnMeta, type LearningTools, type StandingDirectiveDraft,
 } from '../learning-tools.ts';
 import { McpTurnConnections, type McpServer } from '../mcp-client.ts';
 import {
   companionGenerativeUiGuidance, companionInlineCitationGuidance, companionText, companionVisualModeGuidance,
-  DEFAULT_TEACHING_SKILL_REGISTRY, liveClassroomPrompt, stopCompanionQuestions,
+  companionRecallGuidance, DEFAULT_TEACHING_SKILL_REGISTRY, liveClassroomPrompt,
+  stopCompanionQuestions, teachingDecision,
   type TeachingCraftSignals,
 } from '../teaching-skills.ts';
 import {
@@ -35,6 +38,8 @@ import {
   type GuardableTurn, type HistoryReply,
 } from '../turn-context.ts';
 import { ChangedEvidence } from '../turn-errors.ts';
+import { exposeRecalledItems, type TurnMemoryRead } from '../turn-witness.ts';
+import { recalledEvidence, type RecallExposure } from '../recall-evidence.ts';
 import type {
   ObservedClassroomItem, TurnFactWitness, TurnMemoryPacket, TurnSlotBasis, TurnSlotInput, TurnWitnessLedger, TurnWorkspaceWitness,
 } from '../turn-witness.ts';
@@ -47,6 +52,7 @@ export type {
   CompanionTurnOptions, PreparedPythonAttempts, StudyAgentOptions,
 };
 const nonCitationTools = new Set([
+  'propose_reflection',
   'report_motif_counterexample',
   'exa_search', 'read_file', 'write_file', 'find_tools', 'run_sandbox', 'read_skill', 'read_skill_resource', 'report_feynman_progress',
 ]);
@@ -125,6 +131,7 @@ export async function runCompanionAgent(
   initial: AgentTurnMessage[],
   options: CompanionTurnOptions & {
     discoverTools?: boolean; metadataOnlyMessage?: AgentTurnMessage; useMkx?: boolean; stopQuestions?: boolean; craft?: string;
+    signals?: TeachingCraftSignals;
     learnerMessages?: readonly string[];
   },
   streamReply = false,
@@ -138,12 +145,17 @@ export async function runCompanionAgent(
     );
     const allowedCitationIds = new Set<string>(options.initialCitations ?? []);
     const receipts = { draft: Boolean(options.initialReceipts?.draft), memory: Boolean(options.initialReceipts?.memory) };
-    if (streamReply) {
-      for (const { witness } of companionRecallCitations(options.assembledContext, options.turnId)) allowedCitationIds.add(witness.id);
+    // On resume the journal, including an empty allowlist, owns the conversation's source set.
+    const restored = options.initialCitations !== undefined;
+    if (streamReply && !restored) {
+      for (const { witness, catalog } of companionRecallCitations(options.assembledContext, options.turnId)) {
+        if (catalog) continue;
+        allowedCitationIds.add(witness.id);
+      }
     }
     const hasCitationTools = Boolean((workspace && !workspace.presentationOnly) || options.learningTools || options.memoryTools);
     const jit = options.jitContext?.slots;
-    if (jit) {
+    if (jit && !restored) {
       const { anchor, bridge, misconception, pedagogy, rules } = jit;
       for (const item of [
         anchor?.noteRead ? undefined : anchor?.version, anchor?.draftDiff, anchor?.uiState, anchor?.shownHints,
@@ -151,10 +163,10 @@ export async function runCompanionAgent(
         ...(pedagogy?.playbooks ?? []), pedagogy?.refusal, rules?.rule, rules?.unpresentedSteps,
       ]) if (item) allowedCitationIds.add(item.ref);
     }
-    for (const src of [
+    if (!restored) for (const src of [
       options.learningMemory,
       options.currentLearningObject,
-      options.classroomEvidence,
+      options.classroomChat ? undefined : options.classroomEvidence,
     ]) {
       collectAllowedCitationIds(src, allowedCitationIds);
     }
@@ -186,6 +198,7 @@ export async function runCompanionAgent(
     const { residentHints } = built;
     const ask = options.stopQuestions ? undefined : options.interaction?.tool;
     const specs = ask ? [...built.specs, ask] : built.specs;
+    if (options.readLesson) specs.push(options.readLesson);
     if (options.recordMotif) specs.push(motifReportSpec(options.recordMotif, learnerQuote => {
       const probes = new Map<string, string>();
       extractLearnerUtterances(liveMessages, probes);
@@ -205,17 +218,24 @@ export async function runCompanionAgent(
       ...(residentHints ? { residentHints, maxEmptyFindTools: 2 } : {}),
     });
     const mountGuard = createMountGuard(registry, options.turnId, options.useMkx);
+    const sources = () => {
+      if (options.turnId) allowedCitationIds.delete(options.turnId);
+      return options.citationBasis ? witnessedCitations(allowedCitationIds, options.citationBasis()) : allowedCitationIds;
+    };
+    let activeCitations = sources();
     options.bindAgentState?.(() => ({
-      citations: [...allowedCitationIds],
+      citations: [...sources()],
       deliveries: [...deliveries],
     }));
     const cleanReply = (text: string) => {
-      // JIT, read results and write receipts can independently reintroduce the current turn.
-      if (options.turnId) allowedCitationIds.delete(options.turnId);
-      const cited = sanitizeInlineCitations(text, allowedCitationIds);
+      const cited = sanitizeInlineCitations(text, activeCitations);
       return streamReply ? stripArtifactAnchors(cited) : cited;
     };
     const { toolCallBudget } = options;
+    const budget = workspace || options.learningTools ? AgentBudgets.full : AgentBudgets.brief;
+    const rounds = toolCallBudget === undefined ? budget.maxRounds : Math.floor(toolCallBudget) + 1;
+    const review = createCompanionReview(options, rounds, cleanReply);
+    let checkPrediction: boolean | 'joint' = false;
     const confirmDelivery = options.learningTools?.onDelivered ?? options.onMemoryDelivered;
     const spec: AgentSpec<
       AgentTurnMessage[],
@@ -227,6 +247,11 @@ export async function runCompanionAgent(
       id: 'companion',
       ...(skills ? { skills } : {}),
       hooks: {
+        beforeModelCall: ({ messages, state }) => {
+          const excerpts = options.prepareMemorySend?.(messages);
+          activeCitations = sources();
+          review.prepare(state, messages, activeCitations, excerpts);
+        },
         beforeToolCall: input => {
           // On resume the rebuilt prompt can differ from the saved journal.
           // Keep the ask/answer pairs, but only accept journaled steering as new user text.
@@ -247,30 +272,43 @@ export async function runCompanionAgent(
       toolRecovery: mountGuard.recovery,
       transformToolResult: mountGuard.transformToolResult,
       cacheTtl: '1h',
-      ...(workspace || options.learningTools ? AgentBudgets.full : AgentBudgets.brief),
-      ...(toolCallBudget !== undefined ? { toolCallBudget, maxRounds: Math.floor(toolCallBudget) + 1 } : {}),
+      ...budget,
+      ...(toolCallBudget !== undefined ? { toolCallBudget, maxRounds: rounds } : {}),
       ...(options.maxCompletionTokens !== undefined ? { maxTokens: options.maxCompletionTokens } : {}),
       verifyModelFamily: true,
       parallelToolCalls: Boolean(options.learningTools || (workspace?.executeRead && providerProtocol(options.provider) !== 'anthropic')),
       buildInitialMessages: m => m,
       ...(registry.definitions().length ? { tools: () => registry } : {}),
-      transformContext(ctx, _state, tools) {
+      transformContext(ctx, state, tools) {
+        activeCitations = sources();
         const messages = projectWorkspaceContext(ctx, { get: m => previews.get(m.tool_call_id) }, 60_000);
         const capabilities = mountGuard.capabilities(tools, Boolean(options.stopQuestions));
+        const decision = teachingDecision(options.signals ?? {}, capabilities);
+        checkPrediction = false;
         const planning = !capabilities.stopQuestions && capabilities.latestMount === 'none' && capabilities.latestAsk === 'none';
         const visual = planning && capabilities.canMount && options.provider.visualMode !== 'simple';
         const content = [
           // Recompute pacing after a checkpoint. Do not replay tool-dependent suggestions on fallback or after a response.
           options.stopQuestions || (planning && tools.length) ? options.craft : undefined,
+          companionRecallGuidance(messages, tools),
           ...(visual ? [options.useMkx ? companionText('mkx') : companionGenerativeUiGuidance] : []),
           ...(!options.useMkx && (visual || options.provider.visualMode === 'simple')
             ? [companionVisualModeGuidance(options.provider.visualMode)] : []),
-          ...(capabilities.canAsk ? [companionText('interactions')] : []),
+          ...(decision.canProbe ? [companionText('interactions')] : []),
+          decision.canReviewReceipt ? companionText('review-response') : undefined,
+          capabilities.latestAsk === 'failed' && !decision.canProbe ? companionText('failed-card') : undefined,
           companionText('response-capabilities'),
           options.classroomChat && companionText('classroom-chat'),
           capabilities.stopQuestions ? companionText('stop-response')
             : capabilities.latestMount === 'actionable' ? companionText('mounted-response') : companionText('standalone-response'),
-          JSON.stringify(capabilities),
+          decision.evidence.recentOutcome ? companionText('recent-performance') : undefined,
+          decision.evidence.practice ? companionText('practice-contrasts') : undefined,
+          companionText('teaching-decision'),
+          JSON.stringify({
+            ...capabilities, decision,
+            remainingToolCalls: tools.length ? Math.max(0, (toolCallBudget ?? budget.toolCallBudget) - state.toolCallCount) : 0,
+            ...(tools.includes('call_discovered_tool') && { discovered: state.activeDiscoveredTools }),
+          }),
           capabilities.latestAsk === 'skipped' ? companionText('skipped-response') : undefined,
         ].filter(Boolean).join('\n');
         const first = messages.findIndex(m => m.role !== 'system');
@@ -279,22 +317,26 @@ export async function runCompanionAgent(
         return messages;
       },
       transformStreamText: v => cleanReply(stripPendingCiteTail(v)),
+      maxNudges: 1, nudgeAfterFollowUps: true,
+      needsMoreWork: review.request,
       onModelAccepted(ctx, state) {
         options.noteDelivery?.remember(ctx, state);
+        options.acceptMemorySend?.(ctx);
         if (!confirmDelivery) return;
         for (const m of ctx) {
           if (m.role !== 'tool') continue;
           const d = deliveries.get(m.tool_call_id);
-          if (d) {
+          if (d && !m.is_error) {
             confirmDelivery(d);
             deliveries.delete(m.tool_call_id);
           }
         }
       },
-      finalize(state) {
+      async finalize(state) {
         if (state.lastTruncated) throw new TeachingError('provider_incomplete', '模型回复被长度限制截断，请缩小范围或继续提问。');
         const writes = options.learningTools?.writes() ?? workspace?.writes();
-        for (const w of writes ?? []) collectAllowedCitationIds(w.id, allowedCitationIds);
+        activeCitations = new Set(sources());
+        for (const w of writes ?? []) if (w.id !== options.turnId) collectAllowedCitationIds(w.id, activeCitations);
         const msg = state.lastText ? cleanReply(state.lastText).trim() : '';
         const savedTurnState = options.captureTurnState?.();
         const meta = {
@@ -310,8 +352,10 @@ export async function runCompanionAgent(
             ...meta,
           };
         if (!msg || msg.length > 12_000) throw new TeachingError('provider_response', '模型没有返回可用的答复。');
-        const reply = options.useMkx || options.tools?.workspace?.presentationOnly ? limitCompanionDiagrams(msg) : msg;
-        const message = streamReply ? checkCompanionReceipts(reply, receipts) : reply;
+        const stopped = mountGuard.capabilities([], Boolean(options.stopQuestions)).stopQuestions;
+        const reply = !stopped && (options.useMkx || options.tools?.workspace?.presentationOnly)
+          ? limitCompanionDiagrams(msg) : msg;
+        const message = review.publish(streamReply ? checkCompanionReceipts(reply, receipts) : reply);
         return { message, ...meta, ...(state.trace.length ? { trace: state.trace } : {}) };
       },
     };
@@ -331,8 +375,12 @@ export async function runCompanionAgent(
       ...(options.turnTimeoutMs !== undefined ? { turnTimeoutMs: options.turnTimeoutMs } : {}),
       useRecoveryGuard: Boolean(options.learningTools || ask || workspace),
       sink: {
-        ...forwardProgress(options.onProgress),
-        ...(streamReply && options.onTextDelta ? { onTextDelta: options.onTextDelta } : {}),
+        ...forwardProgress(options.onProgress && (async progress => {
+          if (progress.phase !== 'replying' || !review.tentative) await options.onProgress?.(progress);
+        })),
+        ...(streamReply && options.onTextDelta ? { onTextDelta: async (delta: string) => {
+          if (!review.tentative) await options.onTextDelta?.(delta);
+        } } : {}),
         onThinking: delta => emit({ kind: 'thinking', delta }),
         onToolStart: info => emit({ kind: 'tool', step: { ...info, status: 'running' } }),
         onToolEnd: info => {
@@ -371,6 +419,7 @@ export async function runCompanionTurn(
 ): Promise<{
   message: string;
   reportedModel?: string;
+  usage?: CompletionUsage;
   trace?: string[];
   completion?: 'receipts_only';
   carePause?: CarePauseSignal;
@@ -380,12 +429,12 @@ export async function runCompanionTurn(
     throw new TeachingError('invalid_input', '请输入有效的学习问题。');
   const crisis = evaluateCrisisSupport(question);
   if (crisis) return { message: crisis.message, carePause: crisis.carePause };
-  const { messages: turnMsgs, useMkx, stopQuestions, craft } =
+  const { messages: turnMsgs, useMkx, stopQuestions, craft, signals } =
     planCompanionTurn(question, publicHistory, material, dependencies, prepare, preference);
   // Never publish an unverified acknowledgement before the write receipt arrives.
   let pending = '', released = 0;
   const result = await runCompanionAgent(turnMsgs, {
-    ...dependencies, useMkx, stopQuestions, craft, discoverTools: true,
+    ...dependencies, useMkx, stopQuestions, craft, signals, discoverTools: true,
     learnerMessages: [...publicHistory.filter(m => m.role === 'user').map(m => m.content), question],
     async onProgress(progress) {
       if (progress.phase !== 'replying' || !pendingCompanionReceipt(progress.message)) await dependencies.onProgress?.(progress);
@@ -404,6 +453,7 @@ export async function runCompanionTurn(
 
 export async function executeCompanionTurn<
   TTurn extends GuardableTurn & {
+    readonly textbookAsk?: { readonly kind: string; readonly question?: string } | undefined;
     readonly classroom?: { readonly mode: string };
     readonly currentObject?: { readonly basisDigest: string };
   },
@@ -439,6 +489,7 @@ export async function executeCompanionTurn<
     onActivity?: TeachingDependencies['onActivity'];
     embedTexts?: StudyAgentOptions['embedTexts'];
     runEffect: TeachingDependencies['runEffect'];
+    onRecallExposure?: (witnesses: readonly RecallExposure[]) => void;
     ledger: TurnWitnessLedger<TWitness, TAssessment, TRetention, TMemoryPacket>;
   },
   ports: {
@@ -448,7 +499,8 @@ export async function executeCompanionTurn<
     loadCurrentObject: () => Promise<{ view: unknown; basis: readonly TWitness[]; basisDigest: string } | undefined>;
     loadPreference: () => Promise<{ text: string; witness?: TWitness } | undefined>;
     loadLearningMemory: () => Promise<CompanionMemoryPacket<TWitness, TExpand> | undefined>;
-    assembleContext?: () => Promise<(AssembledLearnerContext & Pick<TeachingCraftSignals, 'dialoguePacing'>) | undefined>;
+    assembleContext?: () => Promise<((AssembledLearnerContext | { restored: true }) &
+      Pick<TeachingCraftSignals, 'dialoguePacing'>) | undefined>;
     loadTeachingCraft?: (ctx: {
       historyLength: number;
       hasCurrentObject: boolean;
@@ -511,6 +563,7 @@ export async function executeCompanionTurn<
   if (submission.turnOnly) {
     if (!attachment) throw new ChangedEvidence();
     const assembledContext = await ports.assembleContext?.();
+    if (assembledContext && 'restored' in assembledContext) throw new ChangedEvidence();
     await onProgress({ phase: 'thinking' });
     const result = await runCompanionTurn(
       answer, [], composeCompanionMaterial({ attachment }),
@@ -526,8 +579,10 @@ export async function executeCompanionTurn<
   const classroom = submission.classroom;
   if (classroom?.mode === 'start' || classroom?.mode === 'adjust') answer = `${liveClassroomPrompt}\n${answer}`;
   let evidenceMessage: string | undefined;
+  let readLesson: StudyAgentOptions['readLesson'];
   if (classroom?.mode === 'adjust')
-    ({ question: answer, evidenceMessage } = classroomModelPrompt(answer, ledger.trackClassroomAdjust(await ports.loadClassroomAdjust())));
+    ({ question: answer, evidenceMessage, read: readLesson } = await classroomModelPrompt(
+      answer, async () => ledger.trackClassroomAdjust(await ports.loadClassroomAdjust())));
   const jit =
     submission.jitContextVersion === 1
       ? await ports.prepareJit(validateFirstTurnJitConfig(submission, ports.getJitCounter(), grants))
@@ -543,7 +598,8 @@ export async function executeCompanionTurn<
   }
   const pref = submission.caseId === 'companion' && !jit ? await ports.loadPreference() : undefined;
   const learningMemory = submission.caseId === 'companion' && submission.workspaceRevision ? await ports.loadLearningMemory() : undefined;
-  const assembledContext = submission.caseId === 'companion' ? await ports.assembleContext?.() : undefined;
+  const context = submission.caseId === 'companion' ? await ports.assembleContext?.() : undefined;
+  const assembledContext = context && 'blocks' in context ? context : undefined;
   const inherited = new Map<string, TWitness>();
   const history = await ports.withHistoryRead(reader =>
     walkCompanionHistory(
@@ -573,8 +629,8 @@ export async function executeCompanionTurn<
     hasJitEvidence: Boolean(jit?.context.slots.anchor || jit?.context.slots.bridge || jit?.context.slots.misconception),
     priorReferenceIds: [...inherited.values()].map(w => w.id),
   });
-  const teachingCraft = mergeTeachingCraft(params.teachingCraft, assembledContext?.dialoguePacing
-    ? { ...hostCraft, dialoguePacing: assembledContext.dialoguePacing } : hostCraft);
+  const teachingCraft = mergeTeachingCraft(params.teachingCraft, context?.dialoguePacing
+    ? { ...hostCraft, dialoguePacing: context.dialoguePacing } : hostCraft);
   if (pref?.witness) inherited.set(`${pref.witness.id}:${pref.witness.rev}`, pref.witness);
   const hasTurnInput = ledger.inputs.get(slotKey)?.kind === 'fact';
   const beliefTools =
@@ -600,7 +656,7 @@ export async function executeCompanionTurn<
       : undefined;
   const agentWorkspace = workspace ?? conceptualPresentation;
   const turnMemory =
-    memoryTurn && (learningMemory || jit || Boolean(assembledContext)) && hasTurnInput
+    memoryTurn && (learningMemory || jit || context) && hasTurnInput
       ? ports.openTurnMemory({ answer, beliefTools, workspace })
       : undefined;
   if (learningV1 && (!workspace || !turnMemory)) throw new ChangedEvidence();
@@ -627,9 +683,30 @@ export async function executeCompanionTurn<
       })
     : undefined;
   let standingDirectiveDraft: StandingDirectiveDraft | undefined;
+  let reflection: ReflectionOffer | undefined;
   let feynman: FeynmanTurnMeta | undefined;
   let motif: MotifReport | undefined;
-  let restoredCitations: string[] = [];
+  let restoredCitations: string[] | undefined;
+  const evidence = recalledEvidence(slotKey);
+  const recall = evidence.sent;
+  for (const { witness, excerpt, envelope, catalog } of companionRecallCitations(assembledContext, slotKey)) {
+    if (catalog) continue;
+    if (envelope.includes(excerpt)) evidence.stage(witness, [excerpt], envelope);
+  }
+  if (learningMemory?.context && !jit) {
+    const body = learningMemory.context;
+    exposeRecalledItems(learningMemory.bundle.data, learningMemory.receipt.basis, (w, texts, title) => {
+      evidence.stage(w, texts ?? [], body, title);
+    });
+  }
+  if (jit) {
+    const roots = [jit.context.slots.misconception, ...jit.context.slots.pedagogy?.playbooks ?? []];
+    for (const w of jit.basis) for (const item of roots) {
+      if (!item || item.ref !== w.id || item.rev !== w.rev) continue;
+      const envelope = JSON.stringify({ ref: item.ref, rev: item.rev, text: item.text }).slice(0, -1);
+      evidence.stage(w, [item.text], envelope);
+    }
+  }
   type SavedDelivery = readonly [string, Parameters<NonNullable<StudyAgentOptions['onMemoryDelivered']>>[0]];
   let restoredDeliveries: SavedDelivery[] = [];
   let readAgentState: (() => {
@@ -642,10 +719,13 @@ export async function executeCompanionTurn<
     readonly noteMessages?: readonly number[];
     readonly memory?: unknown;
     readonly directive?: StandingDirectiveDraft;
+    readonly reflection?: ReflectionOffer;
     readonly feynman?: FeynmanTurnMeta;
     readonly workspace?: unknown;
     readonly learningTools?: unknown;
     readonly citations?: readonly string[];
+    readonly recall?: readonly TurnWorkspaceWitness[];
+    readonly reads?: readonly TurnMemoryRead[];
     readonly deliveries?: readonly SavedDelivery[];
   };
   // Keep the pending checkpoint when pacing changes between submission and continuation.
@@ -654,15 +734,18 @@ export async function executeCompanionTurn<
     if (!saved || typeof saved !== 'object') return;
     const {
       memory, directive, feynman: savedFeynman, workspace: savedWorkspace, learningTools: savedTools,
-      citations, deliveries, noteMessages,
+      citations, deliveries, noteMessages, recall: savedRecall, reads,
     } = saved as SuspendedTurnState;
     noteDelivery?.restore(noteMessages);
     if (memory !== undefined) turnMemory?.restore?.(memory);
     if (directive) standingDirectiveDraft = directive;
+    reflection = (saved as SuspendedTurnState).reflection;
     if (savedFeynman) feynman = savedFeynman;
     if (savedWorkspace !== undefined) workspace?.restore?.(savedWorkspace);
     if (savedTools !== undefined) toolsV1?.restore?.(savedTools);
-    if (Array.isArray(citations)) restoredCitations = citations.filter((id): id is string => typeof id === 'string');
+    evidence.restore(Array.isArray(savedRecall) ? savedRecall : []);
+    if (Array.isArray(reads)) ledger.restoreMemoryReads(reads);
+    restoredCitations = Array.isArray(citations) ? citations.filter((id): id is string => typeof id === 'string') : [];
     if (Array.isArray(deliveries)) {
       restoredDeliveries = deliveries.filter((entry): entry is SavedDelivery =>
         Array.isArray(entry) && typeof entry[0] === 'string' && Boolean(entry[1]) && typeof entry[1] === 'object');
@@ -674,20 +757,25 @@ export async function executeCompanionTurn<
     const savedWorkspace = workspace?.snapshot?.();
     const savedTools = toolsV1?.snapshot?.();
     const agent = readAgentState?.();
-    const citations = agent?.citations.length ? agent.citations : restoredCitations.length ? restoredCitations : undefined;
-    const deliveries = agent?.deliveries.length ? agent.deliveries : restoredDeliveries.length ? restoredDeliveries : undefined;
+    const citations = agent?.citations ?? restoredCitations;
+    const pending = agent?.deliveries ?? restoredDeliveries;
+    const deliveries = pending.length ? pending : undefined;
+    const reads = ledger.memoryReads();
     if (
-      memory === undefined && !standingDirectiveDraft && !feynman && savedWorkspace === undefined &&
-      savedTools === undefined && !citations && !deliveries && !noteMessages
+      memory === undefined && !standingDirectiveDraft && !reflection && !feynman && savedWorkspace === undefined &&
+      savedTools === undefined && !citations && !deliveries && !noteMessages && !recall.size
     ) return undefined;
     return {
       ...(noteMessages && { noteMessages }),
       ...(memory !== undefined && { memory }),
       ...(standingDirectiveDraft && { directive: standingDirectiveDraft }),
+      ...(reflection && { reflection }),
       ...(feynman && { feynman }),
       ...(savedWorkspace !== undefined && { workspace: savedWorkspace }),
       ...(savedTools !== undefined && { learningTools: savedTools }),
       ...(citations && { citations }),
+      ...(recall.size && { recall: [...recall.values()] }),
+      ...(reads.length && { reads }),
       ...(deliveries && { deliveries }),
     };
   };
@@ -710,17 +798,27 @@ export async function executeCompanionTurn<
   const canReportMotif = interaction && canFeynman && !attachment && !submission.attachment &&
     (answer.startsWith(motifAnchor) || history.messages.some(m => m.role === 'user' && m.content.startsWith(motifAnchor)));
   const canOffer = params.allowDirectiveDraft && canFeynman && Boolean(submission.agentVersion);
+  const location = submission.textbookAsk;
+  const words = location?.question ?? (location?.kind === 'ink_ask' ? submission.answer?.trim() : undefined);
+  const submitted = submission.answer?.trim();
+  const revision = location && ledger.draftBasis().find(w => w.id === slotKey);
+  const canReflect = canFeynman && !attachment && !submission.attachment && revision && words && words.length <= 4000 &&
+    (submitted === words || submitted?.endsWith('\n\n' + words));
   const { savedTurnState, ...result } = await runCompanionTurn(
     answer,
     history.messages,
     material,
     {
       turnId: slotKey,
+      citationBasis: () => [
+        ...ledger.draftBasis(), ...evidence.citationBasis(), ...workspace?.basis() ?? [],
+        ...currentObject?.basis ?? [], ...jit?.basis ?? [],
+      ],
       interaction,
       ...(interaction && {
         captureTurnState,
         initialReceipts: { draft: Boolean(standingDirectiveDraft), memory: Boolean(turnMemory?.hasPending()) },
-        initialCitations: restoredCitations,
+        ...(restoredCitations && { initialCitations: restoredCitations }),
         initialDeliveries: restoredDeliveries,
         bindAgentState: fn => { readAgentState = fn; },
       }),
@@ -728,6 +826,10 @@ export async function executeCompanionTurn<
         attachment?.mode !== 'prepare' && submission.attachment?.mode !== 'prepare' &&
         (params.mkxCanary ?? process.env.MANGEKYO_COMPANION_MKX !== '0'),
       ...(canOffer && { offerDirective: (draft: StandingDirectiveDraft) => { standingDirectiveDraft = draft; } }),
+      ...(canReflect && {
+        reflectionTool: reflectionSpec({ sourceId: slotKey, sourceRev: revision.rev, accessEpoch: revision.epoch },
+          words, offer => { reflection = offer; }),
+      }),
       ...(canReportMotif && {
         motifAnswer: answer.startsWith(motifAnchor) ? answer.split('\n\n').slice(1).join('\n\n') : answer,
         recordMotif: (report: MotifReport) => { motif = report; },
@@ -739,7 +841,19 @@ export async function executeCompanionTurn<
       runEffect,
       ...(params.signal ? { signal: params.signal } : {}),
       ...(learningMemory && isMetadataOnlyLearningMemory(learningMemory.bundle) ? { metadataOnlyLearningMemory: true } : {}),
-      ...(toolsV1 ? { learningTools: toolsV1 } : {}),
+      acceptMemorySend: evidence.accept,
+      prepareMemorySend(messages) {
+        evidence.prepare(messages);
+        return toolsV1 ? ledger.prepareMemorySend(messages) : undefined;
+      },
+      ...(toolsV1 && { learningTools: {
+        ...toolsV1,
+        onDelivered(range) {
+          toolsV1.onDelivered?.(range);
+          if (range.start !== 0 || range.end !== range.output.length) return;
+          ledger.exposeDeliveredRead(range.output, evidence.deliver);
+        },
+      } }),
       async onProgress(p) {
         const holdReply = suppressDelta || classroom || workspace?.publishedFormalArtifact() || turnMemory?.hasPending();
         if (shouldForwardCompanionProgress(p, Boolean(holdReply))) await onProgress(p);
@@ -752,6 +866,7 @@ export async function executeCompanionTurn<
       ...(history.historyNotice ? { historyNotice: history.historyNotice } : {}),
       ...(teachingCraft ? { teachingCraft } : {}),
       ...(evidenceMessage ? { classroomEvidence: evidenceMessage } : {}),
+      ...(readLesson && { readLesson }),
       ...(jit ? { jitContext: jit.context, noteDelivery }
         : currentObject ? { currentLearningObject: JSON.stringify(currentObject.view) } : {}),
       ...(learningMemory?.context ? { learningMemory: learningMemory.context } : {}),
@@ -795,14 +910,20 @@ export async function executeCompanionTurn<
   const message = !jitSlots?.anchor?.noteRead || result.carePause || result.completion ? reply
     : selectedNoteReply(jitSlots, delivered, reply);
   const citedIds = new Set(extractCitedIds(message));
-  const citedRecall = companionRecallCitations(assembledContext, slotKey)
-    .filter(({ witness }) => citedIds.has(witness.id))
-    .map(({ witness }) => ({ ...witness, kind: 'memory', title: '过往学习' }));
   const workspaceBasis = ledger.mergedWorkspaceBasis(workspace?.basis())?.filter(w => w.id !== slotKey);
+  // The citation wire has no revision or access epoch. A second version in either
+  // the workspace or the recall packet makes the reference ambiguous for both display and learning.
+  const exposures = evidence.settle(message, [...workspaceBasis ?? [], ...ledger.draftBasis()]);
+  params.onRecallExposure?.(exposures);
+  const citedRecall = exposures
+    .filter(w => citedIds.has(w.id))
+    .filter(w => !workspaceBasis?.some(ref => ref.id === w.id && ref.rev === w.rev && ref.epoch === w.epoch))
+    .map(({ quotation: _proof, ...witness }) => ({ ...witness, kind: 'memory', title: '过往学习' }));
   return assembleCompanionFeedback({
     result: {
       ...result, message,
       ...(standingDirectiveDraft && !result.carePause && !result.completion && { standingDirectiveDraft }),
+      ...(canReflect && reflection && !result.carePause && !result.completion && { reflection }),
       ...(motif && !result.carePause && !result.completion && { motif }),
       ...(feynman && !result.carePause && !result.completion && { feynman }),
     },
@@ -812,9 +933,7 @@ export async function executeCompanionTurn<
     expandedMemoryDigest: expandedMemory?.receipt.digest,
     writes: [...(workspace?.writes() ?? []), ...memoryWrites],
     memoryManagement: Boolean(turnMemory?.used()),
-    workspaceBasis: citedRecall.length
-      ? [...workspaceBasis?.filter(w => !citedRecall.some(ref => ref.id === w.id && ref.rev === w.rev)) ?? [], ...citedRecall]
-      : workspaceBasis,
+    workspaceBasis: citedRecall.length ? [...workspaceBasis ?? [], ...citedRecall] : workspaceBasis,
     workspaceReads, jitAnchor: jitSlots?.anchor, jitBridge: jitSlots?.bridge,
     preference: pref?.text, memoryId, settings,
   });

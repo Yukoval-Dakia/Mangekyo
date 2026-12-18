@@ -7,7 +7,8 @@ import { parseMkxBlock } from './mkx-block.ts';
 import { bindQuestionAssessment } from './assessment.ts';
 import { parseKnowledgeEntity, type KnowledgeEntityKind } from './knowledge-entity.ts';
 import {
-  choice, compact, dedupeBy, fields, hasPurpose, jsonDeepEqual, key, list, opt, optionalKey, pageId, record, revision, text, tick,
+  choice, compact, dedupeBy, fields, hasPurpose, intInRange, jsonDeepEqual, key, list,
+  opt, optionalKey, pageId, record, revision, text, tick,
 } from './parse.ts';
 import { publicQuestionBlocks } from './asset-display.ts';
 
@@ -64,13 +65,22 @@ export type DisciplineContext = {
   readonly assessment: readonly string[];
   readonly boundaries: readonly string[];
 };
+function reflectionRange(input: unknown) {
+  const range = record(input);
+  fields(range, 'start', 'end');
+  const start = intInRange(range.start, 0, 3999, '引文起点');
+  const end = intInRange(range.end, start + 1, Math.min(4000, start + 1200), '引文终点');
+  return { start, end };
+}
+
 export function parseReflectionDecision(input: unknown) {
   const value = record(input);
-  fields(value, 'kind', 'blockId', 'sourceId', 'sourceRev', 'accessEpoch', 'conceptId', 'decision');
+  fields(value, 'kind', 'blockId', 'sourceId', 'sourceRev', 'accessEpoch', 'conceptId', 'decision', 'quoteRange');
   if (value.kind !== 'learner_reflection_pin') throw new Error('教材边注类型无效。');
   return {
     kind: value.kind, blockId: key(value.blockId), sourceId: pageId(value.sourceId),
     sourceRev: revision(value.sourceRev), accessEpoch: tick(value.accessEpoch), conceptId: pageId(value.conceptId),
+    ...(value.quoteRange !== undefined && { quoteRange: reflectionRange(value.quoteRange) }),
     decision: choice(value.decision, ['accept', 'dismiss'] as const, '教材边注决定'),
   } as const;
 }

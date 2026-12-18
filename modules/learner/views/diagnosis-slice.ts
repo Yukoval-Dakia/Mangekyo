@@ -65,6 +65,35 @@ export function selectPracticeContrasts<T extends PracticeEvent>(
   return { selected: [...keep].sort(byTime), truncated: keep.size < rows.length, eligible: rows };
 }
 
+// The requester chooses the comparison. Work on the deduplicated, as-of
+// window and keep simultaneous attempts together. Ticks are not dates.
+export function compareIndependentMoments<T extends PracticeEvent>(
+  eligible: readonly T[], contrast: 'latest' | 'previous' | 'same' | 'opposite', minDays = 0,
+) {
+  const independent = eligible.filter(independentObservation).sort(byTime);
+  const moments = Map.groupBy(independent, eventTime);
+  const latest = independent.at(-1);
+  if (!latest) return { status: 'no_independent' as const, rows: [] };
+  const now = eventTime(latest);
+  const current = moments.get(now)!;
+  if (contrast === 'latest') return { status: 'latest' as const, rows: current };
+  const outcomes = new Set(current.map(row => row.outcome));
+  if (contrast !== 'previous' && (outcomes.size !== 1 || (contrast === 'opposite' && outcomes.has('partial')))) {
+    return { status: 'ambiguous_anchor' as const, rows: current };
+  }
+  const matches = (row: T) => {
+    if (contrast === 'previous') return true;
+    if (contrast === 'same') return row.outcome === latest.outcome;
+    return row.outcome === (latest.outcome === 'correct' ? 'incorrect' : 'correct');
+  };
+  for (const [at, group] of [...moments].reverse()) {
+    if (at >= now || now - at < minDays * 86_400_000) continue;
+    const earlier = group.filter(matches);
+    if (earlier.length) return { status: 'paired' as const, rows: earlier.concat(current) };
+  }
+  return { status: 'no_earlier_match' as const, rows: current };
+}
+
 export function describePracticeContrasts(rows: readonly PracticeEvent[]) {
   const independent = rows.filter(independentObservation).sort(byTime);
   const windows = [...Map.groupBy(independent, eventTime)].map(([time, group]) => ({

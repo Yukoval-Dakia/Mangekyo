@@ -4,7 +4,7 @@ import {
 } from '@mangekyo/kernel';
 import { normalizeVector } from './embedding-client.ts';
 import {
-  coldPoolPunctureThreshold, cosineSimilarity, dice, ngrams, rankRetrieval, type RankingCandidate, type Tier,
+  coldPoolPunctureThreshold, cosineSimilarity, dice, MIN_SEMANTIC_SIMILARITY, ngrams, rankRetrieval, type RankingCandidate, type Tier,
 } from './ranking.ts';
 import { deriveCognitivePprWeights, recallGraph, type GraphPorts } from './retrieval-graph.ts';
 import {
@@ -43,7 +43,24 @@ export type RetrievalPorts = GraphPorts & {
   readonly embedding?: { model: string; vector: readonly number[] };
   readonly now?: Date;
   readonly held: ReadonlySet<string>;
+  /** Automatic teaching context needs topical support. Recency alone is useful for history only. */
+  readonly requireRelevance?: boolean;
 };
+
+export function recallTextMatch(query: string) {
+  const normal = (text: string) => text.normalize('NFKC').toLowerCase().trim();
+  const needle = normal(query);
+  const terms = ngrams(needle);
+  return (value: string) => {
+    const text = normal(value);
+    if (!terms.size || !text || text.length < 2) return false;
+    if (needle.length >= 2 && (text.includes(needle) || needle.includes(text))) return true;
+    const grams = ngrams(text);
+    // A single common bigram in two long passages is not evidence of a shared topic.
+    const shared = [...terms].filter(token => token.length > 1 && grams.has(token));
+    return shared.length >= 2 && (shared.length >= 3 || dice(terms, grams) >= 0.2);
+  };
+}
 
 export function queryTerms(query: string) {
   const words = query.normalize('NFKC').toLowerCase().match(/[a-z0-9_]+/gu) ?? [];
@@ -178,9 +195,9 @@ async function checkStalenessAndRawFallback(
 async function resolveCognitiveWeights(
   tx: RetrievalTransaction,
   slots: readonly RawCognitionSlot[],
-  held: ReadonlySet<string>,
-  overrides?: ReadonlyMap<string, number>,
+  ports: RetrievalPorts,
 ): Promise<ReadonlyMap<string, number> | undefined> {
+  const { held, cognitiveWeights: overrides } = ports;
   const authorized: unknown[] = [];
   const readTx = asReadTx(tx);
   for (const row of slots) {
@@ -190,6 +207,13 @@ async function resolveCognitiveWeights(
       if (verdict.kind !== 'valid') continue;
       const inputs = await manifestFactInputs(readTx, m.inputs);
       if (inputs.some(bi => held.has(bi.id))) continue;
+      if (ports.requireRelevance) {
+        const readable = await Promise.all(inputs.map(async input => {
+          const node = await ports.openNode(input.id);
+          return node?.witnesses.some(w => w.id === input.id && w.rev === input.rev && w.epoch === input.accessEpoch);
+        }));
+        if (!readable.length || !readable.every(Boolean)) continue;
+      }
       authorized.push(row.value);
     } catch { /* fail-closed on malformed manifests */ }
   }
@@ -252,9 +276,14 @@ export async function recallStudyCandidates(
         .map(entry => entry.row)
     : [];
 
+  const focused = ports.requireRelevance && Boolean(input.query.trim() || input.anchors.length);
+  const matches = recallTextMatch(input.query);
+  const anchors = new Set(input.anchors);
+  const related = (row: IndexCandidate) => !focused || anchors.has(row.id) || row.concepts.some(id => anchors.has(id))
+    || row.basis.some(id => anchors.has(id)) || matches(row.terms);
   const [semanticRows, lexicalRows, temporalRows, freshRawRows] = await Promise.all([
-    filterCorrectedAttempts(tx, semanticRes.rows),
-    filterCorrectedAttempts(tx, lexicalRaw),
+    filterCorrectedAttempts(tx, semanticRes.rows.filter(row => related(row) || (row.cosine ?? 0) >= MIN_SEMANTIC_SIMILARITY)),
+    filterCorrectedAttempts(tx, lexicalRaw.filter(related)),
     filterCorrectedAttempts(tx, temporalRaw),
     filterCorrectedAttempts(tx, staleness.rawRows),
   ]);
@@ -315,19 +344,22 @@ export async function recallStudyCandidates(
   };
 
   // Lane B (R2): Lexical
-  const r2 = await openList(dedupeRows(lexicalRows, extraLexical), 10);
+  const r2 = await openList(dedupeRows(lexicalRows, extraLexical.filter(related)), 10);
 
   // Lane G (R1): Strictly Row-Stochastic 15-Step Cognitive PPR
+  // An index hit cannot seed the graph until its source has passed the same
+  // recipient and lifecycle checks as a visible candidate. Hydration is memoized.
+  const semanticSeeds = await openList(semanticRows, 4);
   const seeds = new Set(
     input.anchors.length
       ? input.anchors
-      : [...new Set([...r2.flatMap(c => c.concepts), ...semanticRows.slice(0, 4).flatMap(r => r.concepts)])].slice(0, 4),
+      : [...new Set([...r2, ...semanticSeeds].flatMap(c => c.concepts))].slice(0, 4),
   );
-  const cognitiveWeights = await resolveCognitiveWeights(tx, staleness.cognitionSlots, ports.held, ports.cognitiveWeights);
+  const cognitiveWeights = seeds.size ? await resolveCognitiveWeights(tx, staleness.cognitionSlots, ports) : undefined;
   const graph = await recallGraph(tx, [...seeds].slice(0, input.anchors.length ? 12 : 4), {
     ...ports, ...(cognitiveWeights ? { cognitiveWeights } : {}),
   });
-  const graphIds = new Set([...seeds, ...graph.nodeIds]);
+  const graphIds = new Set(graph.nodeIds);
   const explained = new Set(graph.clues.flatMap(clue => clue.concepts));
   const hasUnexplainedSignal = (row: IndexCandidate) =>
     Boolean(input.query) || !row.concepts.some(id => explained.has(id)) || !names.has(row.type);
@@ -353,7 +385,7 @@ export async function recallStudyCandidates(
 
   // Lane S (R3): Semantic Filtered HNSW (or ngram fallback when no embedding was provided)
   let r3Candidates: IndexCandidate[];
-  if (semanticRows.length > 0) {
+  if (semanticSeeds.length > 0) {
     r3Candidates = semanticRows.filter(hasUnexplainedSignal);
   } else {
     const grams = ngrams(input.query);
@@ -361,6 +393,7 @@ export async function recallStudyCandidates(
       .map(r => [rowKey(r), r])).values()];
     r3Candidates = pool
       .filter(hasUnexplainedSignal)
+      .filter(row => related(row) || row.concepts.some(id => graphIds.has(id)))
       .map(row => ({ row, score: positiveFallbackScore(row, grams, graphIds) }))
       .filter(entry => entry.score >= 0.07)
       .sort((a, b) => b.score - a.score || b.row.lexical - a.row.lexical || a.row.id.localeCompare(b.row.id))
@@ -377,7 +410,7 @@ export async function recallStudyCandidates(
   });
 
   // Lane T (R4): Stratified Temporal Window + Staleness-Aware Fresh Raw Facts
-  const r4 = await openList(dedupeRows([...freshRawRows, ...temporalRows], extraCandidates), 10);
+  const r4 = await openList(dedupeRows([...freshRawRows, ...temporalRows], extraCandidates).filter(related), 10);
 
   const lanes: Record<RetrievalChannel, Candidate[]> = { R1: r1, R2: r2, R3: r3, R4: r4 };
   const ranked = rankRetrieval(lanes, !!input.anchors.length, now.getTime(), 12, {

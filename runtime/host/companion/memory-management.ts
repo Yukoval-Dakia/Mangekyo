@@ -26,6 +26,7 @@ import {
   beliefReceiptAction,
   beliefToolFailure,
   checkedHypothesis,
+  ClaimLookupRequired,
   directiveTarget,
   hypothesisRequest,
   managedUnderstanding,
@@ -44,6 +45,7 @@ import {
 import {
   claimEvidence,
   claimId,
+  ClaimConfirmationRequired,
   ClaimInputError,
   claimRef,
   claimText,
@@ -503,6 +505,19 @@ export function openTurnMemory(options: {
       return pendingMemoryReply(action);
     } catch (error) {
       if (!(error instanceof ClaimInputError)) throw error;
+      if (error instanceof ClaimLookupRequired && options.belief) {
+        return JSON.stringify({
+          ok: false, code: 'evidence_not_opened', field: 'supersedes', message: error.message,
+          next: { tool: 'read_context', args: { intent: 'management' } },
+        });
+      }
+      if (error instanceof ClaimConfirmationRequired) {
+        return JSON.stringify({
+          ok: false, code: 'access_revoked', field: 'supersedes', message: error.message,
+          selfHeal: { code: 'learner_confirmation' },
+          next: { tool: 'read_context', args: { intent: 'management' } },
+        });
+      }
       return JSON.stringify(
         options.belief ? beliefToolFailure(name, error.message) : learningToolError('invalid_memory', undefined, error.message),
       );

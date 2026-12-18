@@ -81,6 +81,7 @@ function studyTurnAccess(value: Record<string, unknown>) {
   if (optedIn !== undefined && (optedIn !== true || !companionAnswer)) throw new Error('本轮后台理解授权无效。');
   const accountRevision = opt(value.accountRevision, accountRevisionOf);
   const attachment = opt(value.attachment, studyAttachment);
+  if (attachment?.exploration && value.turnOnly !== true) throw new Error('共探仅限本轮。');
   if (attachment?.selection?.once && value.turnOnly !== true) throw new Error('选段只可用于本轮。');
   if (value.turnOnly !== undefined && (
     value.turnOnly !== true || !companionAnswer || value.parentId !== null || attachment?.mode !== 'ask' ||
@@ -121,6 +122,12 @@ export function studyTurn(input: unknown) {
   });
 }
 
+function explorationIntent(value: Record<string, unknown>) {
+  if (value.exploration === undefined) return {};
+  if (value.exploration !== true || value.mode !== 'ask') throw new Error('共探需要仅本轮提问。');
+  return { exploration: true as const };
+}
+
 export function studyAttachment(input: unknown) {
   const value = object(input);
   if (value.mode !== 'ask' && value.mode !== 'prepare') throw new Error('材料使用方式无效');
@@ -130,6 +137,7 @@ export function studyAttachment(input: unknown) {
   }
   return {
     id: factId(field(value, 'id')), title: field(value, 'title', 240), text: field(value, 'text', 16_000), mode: value.mode as 'ask' | 'prepare',
+    ...explorationIntent(value),
     ...(selection ? { selection: { materialRev: selection.materialRev as number, intakeRev: selection.intakeRev as number, ...(selection.once === true ? { once: true as const } : {}) } } : {}),
   };
 }
@@ -138,7 +146,7 @@ export function studyAttachmentRequest(input: unknown) {
   const value = object(input);
   if (value.mode !== 'ask' && value.mode !== 'prepare') throw new Error('材料使用方式无效');
   return value.title === undefined && value.text === undefined
-    ? { id: factId(field(value, 'id')), mode: value.mode as 'ask' | 'prepare' }
+    ? { id: factId(field(value, 'id')), mode: value.mode as 'ask' | 'prepare', ...explorationIntent(value) }
     : studyAttachment(input);
 }
 

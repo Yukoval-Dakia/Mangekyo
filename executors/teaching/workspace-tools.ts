@@ -16,7 +16,24 @@ export type StudyImage = { mediaType: 'image/png'; data: string };
 export type ReceiveStudyImage = (image: StudyImage) => void;
 export const openLearningSearchNext = { tool: 'search_learning' as const, args: {}, why: '从当前可读结果选择引用。' };
 type Part = { kind: 'whole' | 'assessment' } | { kind: 'question'; index: number } | { kind: 'block'; blockId: string };
-export type OpenLearningArgs = { refs: string[]; part: Part; lens: 'raw' | 'diagnose' };
+export const submissionFields = {
+  question: '出题者写的原题、题干、原始材料或给出的条件',
+  answer: '学习者填写的原答、回答、计算过程或草稿',
+} as const;
+type PracticeField = keyof typeof submissionFields;
+type Contrast = 'latest' | 'previous' | 'same' | 'opposite';
+type PracticeTarget =
+  | { sample: string; number?: never; samples?: never; field?: PracticeField | 'both' }
+  | { samples: readonly string[]; number?: never; sample?: never; field: PracticeField | 'both' }
+  | { number: number; sample?: string; samples?: never; field: PracticeField }
+  | { contrast: Contrast; number?: never; sample?: never; samples?: never; field: PracticeField | 'both' };
+export type PracticeSelection = 'catalog' | (PracticeTarget & {
+  requested?: string; start?: number; query?: string; contrast?: Contrast; minDays?: number;
+});
+export type OpenLearningArgs = {
+  refs: string[]; part: Part; lens: 'raw' | 'diagnose' | 'trajectory'; selection?: PracticeSelection;
+  wholeSubmission?: true;
+};
 type OpenImageArgs = { refs: [string]; part: { kind: 'image_crop'; crop?: ImageCrop }; lens: 'raw' };
 
 function imageCrop(value: unknown): ImageCrop | undefined {
@@ -43,7 +60,58 @@ function learningRefs(args: Record<string, unknown>): unknown {
   }
 }
 
-export function parseOpenLearningArgs(args: Record<string, unknown>) {
+function practiceSelection(raw: unknown): PracticeSelection | undefined {
+  if (raw === 'catalog') return raw;
+  // Some providers choose the string arm of the union for a JSON object.
+  // Decode once, then apply precisely the same closed field and size checks.
+  if (typeof raw === 'string') {
+    if (raw.length > 2048 || !raw.trimStart().startsWith('{')) return;
+    try { raw = JSON.parse(raw); } catch { return; }
+  }
+  if (isRecord(raw) && Object.hasOwn(raw, 'contrast')) {
+    if (Object.keys(raw).some(k => !['contrast', 'minDays', 'field'].includes(k))) return;
+    const { contrast, minDays, field } = raw;
+    if (contrast !== 'latest' && contrast !== 'previous' && contrast !== 'same' && contrast !== 'opposite') return;
+    if (field !== 'answer' && field !== 'question' && field !== 'both') return;
+    if (minDays === undefined) return { contrast, field };
+    if (contrast === 'latest' || typeof minDays !== 'number' || !Number.isSafeInteger(minDays) || minDays < 1 || minDays > 3650) return;
+    return { contrast, minDays, field };
+  }
+  const supported = ['sample', 'samples', 'number', 'requested', 'field', 'start', 'query'];
+  if (!isRecord(raw) || Object.keys(raw).some(key => !supported.includes(key))) return;
+  const { sample, samples, number, requested, field, start, query } = raw;
+  if (samples !== undefined) {
+    if (!Array.isArray(samples) || samples.length < 2 || samples.length > 3 || new Set(samples).size !== samples.length ||
+        !samples.every(id => typeof id === 'string' && /^[a-f0-9]{16}$/u.test(id)) ||
+        (field !== 'answer' && field !== 'question' && field !== 'both') || Object.keys(raw).length !== 2) return;
+    return { samples, field };
+  }
+  if (requested !== undefined && (typeof requested !== 'string' || !requested.trim() ||
+    !requested.isWellFormed() || requested.length > 128)) return;
+  let target: PracticeTarget;
+  if (number !== undefined) {
+    if (!Number.isSafeInteger(number) || typeof number !== 'number' || number < 1) return;
+    if (sample !== undefined && (typeof sample !== 'string' || !/^q[a-f0-9]{16}$/u.test(sample))) return;
+    if (field !== 'answer' && field !== 'question') return;
+    target = { number, field, ...(sample !== undefined && { sample }) };
+  } else {
+    if (typeof sample !== 'string' || !/^q?[a-f0-9]{16}$/u.test(sample)) return;
+    if (field === undefined && start === undefined && query === undefined && requested === undefined)
+      return sample.startsWith('q') ? { sample } : { sample, field: 'answer' };
+    if (!sample.startsWith('q') && field === 'both' && Object.keys(raw).length === 2) return { sample, field };
+    if (field !== 'answer' && field !== 'question') return;
+    target = { sample, field };
+  }
+  const address = { ...target, ...(requested && { requested }) };
+  if (start === undefined && query === undefined) return address;
+  if (query === undefined && typeof start === 'number' && Number.isSafeInteger(start) && start >= 0)
+    return { ...address, start };
+  if (start === undefined && typeof query === 'string' && query.trim() && query.isWellFormed() && query.length <= 200)
+    return { ...address, query };
+  return undefined;
+}
+
+export function parseOpenLearningArgs(args: Record<string, unknown>, learnerRequest?: string) {
   const refs = learningRefs(args);
   if (!Array.isArray(refs) || !refs.length || !refs.every(ref => typeof ref === 'string' && ref.trim() && ref.length <= 4096)) {
     return learningToolError('invalid_args', 'refs', `refs 须为 1–${openLearningLimit} 个可打开的引用。`, openLearningSearchNext);
@@ -53,9 +121,43 @@ export function parseOpenLearningArgs(args: Record<string, unknown>) {
       tool: 'open_learning', args: { ...args, refs: refs.slice(0, openLearningLimit) }, why: '缩小范围后重试。',
     });
   }
-  const lens = args.lens === undefined ? 'raw' : args.lens;
-  if (lens !== 'raw' && lens !== 'diagnose') {
-    return learningToolError('invalid_args', 'lens', 'lens 须为 raw 或 diagnose。', { tool: 'open_learning', args: { refs }, why: '打开原记录。' });
+  const selection = practiceSelection(args.part);
+  const submission = selection && selection !== 'catalog' && (selection.number !== undefined || selection.sample?.startsWith('q'));
+  const lens = args.lens === undefined ? selection && !submission ? 'trajectory' : 'raw' : args.lens;
+  if (lens !== 'raw' && lens !== 'diagnose' && lens !== 'trajectory') {
+    return learningToolError('invalid_args', 'lens', '请选 raw、diagnose 或 trajectory。', { tool: 'open_learning', args: { refs } });
+  }
+  if ((lens === 'trajectory' || (lens === 'raw' && selection)) && refs.length !== 1) {
+    return learningToolError('invalid_args', 'refs', '每次指定一个概念或已交作答。', {
+      tool: 'open_learning', args: { refs: refs.slice(0, 1), lens },
+    });
+  }
+  if (args.part === 'submission') {
+    if (refs.length !== 1 || lens !== 'raw' || args.crop !== undefined)
+      return learningToolError('invalid_args', 'part', 'submission 只能用于一份已核对的 raw 交卷。');
+    return { refs: [refs[0].trim()], part: { kind: 'whole' }, lens, wholeSubmission: true } satisfies OpenLearningArgs;
+  }
+  if (lens === 'raw' && submission && !selection.field)
+    return learningToolError('invalid_args', 'part.field', '请先确定来源。要题目本身选 question，要学习者交上的内容选 answer。');
+  if (lens === 'raw' && submission && learnerRequest &&
+    (!selection.requested || !learnerRequest.includes(selection.requested)))
+    return learningToolError('invalid_args', 'part.requested',
+      '尚未读取。把本轮指定作者或栏目的一小段原话逐字填入 requested。再据此选原题 question 或本人作答 answer。');
+  if (lens === 'raw' && selection && (submission || selection === 'catalog') && args.crop === undefined)
+    return { refs: [refs[0].trim()], part: { kind: 'whole' }, lens, selection } satisfies OpenLearningArgs;
+  if (lens === 'trajectory') {
+    // A concept hit identifies a record set, not the contents to send.
+    // Even mixed sampling of past answers requires a positive choice.
+    if (args.crop === undefined && (args.part === undefined || args.part === 'mixed')) return {
+      refs: [refs[0].trim()], part: { kind: 'whole' }, lens,
+      ...(args.part === undefined && { selection: 'catalog' as const }),
+    } satisfies OpenLearningArgs;
+    if (submission) return learningToolError('invalid_args', 'lens', '按题号或单卷目录读一栏时，请用 raw。');
+    if (isRecord(args.part) && args.part.number !== undefined)
+      return learningToolError('invalid_args', 'part.number', '历史目录用 sample 定位，无需卷内题号。跨次只传 samples 和 field。');
+    if (!selection || args.crop !== undefined) return learningToolError('invalid_args', 'part',
+      '先省略 part，或用 catalog 找到样本。传回 part 对象定位原题或原答，不能同时裁图。');
+    return { refs: [refs[0].trim()], part: { kind: 'whole' }, lens, selection } satisfies OpenLearningArgs;
   }
   if (lens === 'diagnose' && args.part !== undefined) {
     return learningToolError('invalid_args', 'part', 'diagnose 读取整份已交卷作答。', {
@@ -72,7 +174,7 @@ export function parseOpenLearningArgs(args: Record<string, unknown>) {
   }
   if (args.crop !== undefined) return learningToolError('invalid_args', 'crop', 'crop 仅可用于 part: image_crop。');
   let part: Part;
-  if (args.part === undefined || args.part === 'assessment') {
+  if (args.part === undefined || args.part === 'whole' || args.part === 'assessment') {
     part = { kind: args.part ?? 'whole' };
   } else {
     const question = typeof args.part === 'string' && /^question:([1-9]\d?)$/.exec(args.part);
@@ -143,10 +245,37 @@ export const workspaceDefinitions: ReturnType<typeof toolDef<string>>[] = [
     horizon_hours: { type: 'integer', minimum: 1, maximum: 168, description: '只看观察窗口在未来指定小时内截止的保持记录。' },
   }),
   toolDef('open_learning', '打开 1–8 个已获准的学习对象。refs 可传 id、sourceRef JSON 字符串或这些引用的数组。' +
-    '已交卷作答用 lens: diagnose 读取题面、原答、评估和帮助曝光。' +
+    '重读笔记直接传 refs:"page:用户本轮写出的精确标题" 或 "previous_page"（本会话上一轮唯一保存的页）。只用 raw 整页。' +
+    '交卷分栏读取用交卷 id、lens:raw、part:{number,requested,field,query}。number 从1开始。' +
+    '先在 requested 逐字摘录用户指定作者或栏目的短语，再据此选 field。' +
+    '原题、材料条件选 question；本人交的内容选 answer。query 可按原句找，可换 start 或省略。题序未知先用 raw 和 part:"catalog"。' +
+    '按知识点对比表现用 lens:trajectory 和单个概念或作答 id。省略 part 或用 catalog 只读时间目录。' +
+    '独立作答用 part:{contrast,field}，latest 取最新一组，previous、same、opposite 另取最近的前一次、同判定、相反判定，' +
+    'minDays 为两组之间至少相隔的整天数。field 指定 question、answer 或 both。明确需要混合抽样看帮助和订正才用 part:"mixed"。' +
+    '跨次并读用同一 refs 和 trajectory，part:{samples:[两个或三个样本码],field}。单项用 {sample,field,query}。都不传 number。交卷默认只列目录。' +
+    '核对日期和版本后确需整份题面与原答，单份 raw 加 part:"submission"。查批改或比较重答用 diagnose。' +
+    'scope=submission_only 表示只可见题面与原答，' +
+    '不得当成参考、批改或独立完成的证明。完整诊断另列评估和帮助曝光。' +
     'part 支持 question:<题号>、block:<教材块标识>、assessment，或从单个交入材料读 PNG/JPEG 原图的 image_crop。省略 crop 时先查原图尺寸。', {
-    refs: { anyOf: [text, { type: 'array', minItems: 1, maxItems: openLearningLimit, items: text }] }, part: text,
-    lens: { type: 'string', enum: ['raw', 'diagnose'] },
+    refs: { anyOf: [text, { type: 'array', minItems: 1, maxItems: openLearningLimit, items: text }] },
+    part: { anyOf: [text, {
+      type: 'object', additionalProperties: false, required: ['contrast', 'field'],
+      properties: {
+        contrast: { type: 'string', enum: ['latest', 'previous', 'same', 'opposite'] },
+        minDays: { type: 'integer', minimum: 1, maximum: 3650 },
+        field: { type: 'string', enum: ['question', 'answer', 'both'] },
+      },
+    }, {
+      type: 'object', additionalProperties: false,
+      anyOf: [{ required: ['sample'] }, { required: ['number', 'field'] }, { required: ['samples', 'field'] }],
+      properties: { sample: text, number: { type: 'integer', minimum: 1 },
+        samples: { type: 'array', minItems: 2, maxItems: 3, items: text },
+        requested: { ...text, maxLength: 128, description: '用户原话里要看的栏目或作者。和要在该栏中找的 query 分开。' },
+        field: { type: 'string', enum: ['question', 'answer', 'both'],
+          description: 'answer 看本人填写的原答，已含时间线判定和出处。question 看原题。仅 trajectory 核对两栏时可用 both，无定位参数。' },
+        start: { type: 'integer', minimum: 0 }, query: { ...text, maxLength: 200 } },
+    }] },
+    lens: { type: 'string', enum: ['raw', 'diagnose', 'trajectory'] },
     crop: {
       type: 'object', additionalProperties: false, required: ['left', 'top', 'width', 'height'],
       description: '仅用于 image_crop。以原件编码像素左上角为 (0,0)，按右下开区间选区，坐标不应用 EXIF 旋转。',
@@ -156,10 +285,15 @@ export const workspaceDefinitions: ReturnType<typeof toolDef<string>>[] = [
       },
     },
   }, ['refs']),
-  toolDef('search_workspace', '找学习记录、题或笔记。用 conceptId 查有向知识边，用 sourceRef 重开版本。', {
+  toolDef('search_workspace', '找学习记录、题或笔记。笔记用原题名和 page；不确定类型可省略 kind。' +
+    '查知识点的作答，传 kind:concept 和知识点名，按 compare 选独立对照或时间目录。检索次序不能给交卷编号。' +
+    '指定某日交卷用 submittedOn 精确限定 UTC 日，query 只传卷名。缺失就停，不引用别日记录。' +
+    '学习者点名的笔记用 query 传精确标题和 kind:page，按 namedPages 的 open 参数打开后再引用。' +
+    '用 conceptId 查有向知识边，用 sourceRef 重开版本。', {
     subject: { ...text, description: '单独传学科名或「全部」，按科列出授权原件和近45天已批改错题。' },
     query: text, kind: { enum: ['attempt', 'paper', 'material', 'note', 'goal', 'task', ...workspaceKinds], type: 'string' },
     kinds: strings, tags: strings, since: text, related: text, cursor: text,
+    submittedOn: { ...text, description: 'UTC 交卷日 YYYY-MM-DD，仅查 attempt。不可和 since 或 subject 混传。' },
     conceptId: text, hops: { type: 'integer', minimum: 0, maximum: 2 }, edgeKinds: strings,
     direction: { type: 'string', enum: ['inbound', 'outbound', 'both'] },
     exposureFilter: { type: 'string', enum: ['exposed', 'unexposed', 'unknown'] },
@@ -290,10 +424,26 @@ export function presentationTool(schema: object, bindings: string) {
   );
 }
 
+// The learner keeps the original write receipt. Model tools (including
+// their expandable archives) only need the resulting reference and state.
+export function modelWriteReceipt(value: unknown): unknown {
+  if (!isRecord(value) || typeof value.undo_token !== 'string') return value;
+  const { undo_token, ...result } = value;
+  return { ...result, undoable: Boolean(undo_token) };
+}
+
+export function modelWriteOutput(raw: string) {
+  if (!raw.includes('"undo_token"')) return raw;
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch { return raw; }
+  const projected = modelWriteReceipt(value);
+  return projected === value ? raw : JSON.stringify(projected);
+}
+
 export function workspaceToolResult(
   output: string, summary: string, publish: Parameters<typeof teachingToolResult>[2], image?: StudyImage,
 ) {
-  return teachingToolResult(output, { summary, ...(image ? { image } : {}) }, publish);
+  return teachingToolResult(modelWriteOutput(output), { summary, ...(image ? { image } : {}) }, publish);
 }
 
 export const workspaceWriteResult = (

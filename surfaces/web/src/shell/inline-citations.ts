@@ -4,7 +4,7 @@ import {
   stripPendingCiteTail,
   transformCitationsToMarkdown,
 } from '@mangekyo/presentation-runtime/inline-citations';
-import type { Turn, TurnWorkspaceWitness } from '../api';
+import { isCarePauseTurn, type Turn, type TurnWorkspaceWitness } from '../api';
 import { isUlid } from '../shared/safe-values';
 
 export { stripCitationsText, stripPendingCiteTail, transformCitationsToMarkdown };
@@ -109,13 +109,18 @@ export interface ResolvedTurnCitations {
 }
 
 function buildTurnBasisChips(turn: Turn) {
-  const basis = turn.workspaceBasis ?? [];
+  const basis = (turn.workspaceBasis ?? []).filter(w => isUlid(w.id) && w.id !== turn.turnId &&
+    Number.isSafeInteger(w.rev) && w.rev > 0 && /^\d+$/.test(w.epoch));
   const titles = new Map<string, string>();
   for (const item of [...turn.reads, ...(turn.writes ?? [])]) {
     if (item.title?.trim() && !titles.has(item.id)) titles.set(item.id, item.title.trim());
   }
-  // 旧会话没有 materialId。只在标题唯一时把交入记录归到对应原件，保留同名的不同笔记。
-  const materialByTitle = new Map<string, string | null>();
+  const versions = new Map<string, Map<string, TurnWorkspaceWitness>>();
+  for (const w of basis) {
+    const seen = versions.get(w.id) ?? new Map<string, TurnWorkspaceWitness>();
+    seen.set(JSON.stringify([w.rev, w.epoch]), w);
+    versions.set(w.id, seen);
+  }
   for (const w of basis) {
     if (!w.id || w.kind === 'memory') continue;
     const title = w.title?.trim() || titles.get(w.id);
@@ -126,13 +131,16 @@ function buildTurnBasisChips(turn: Turn) {
     }
     if (!isTextMaterial(w.type) || !isUlid(w.id)) continue;
     titles.set(w.id, title);
-    const prior = materialByTitle.get(title);
-    materialByTitle.set(title, prior === undefined || prior === w.id ? w.id : null);
   }
 
   const chips = new Map<string, TurnBasisChip>();
   const readIdsByKey = new Map<string, string[]>();
-  const keyById = new Map<string, string>();
+  const keyById = new Map<string, string | null>();
+  const bind = (id: string, key: string) => {
+    const previous = keyById.get(id);
+    // The wire citation only identifies an id. Never guess which of two visible versions was used.
+    keyById.set(id, previous === undefined || previous === key ? key : null);
+  };
   const trackReadId = (key: string, candidateId: string) => {
     const list = readIdsByKey.get(key) ?? [];
     if (!list.includes(candidateId)) list.push(candidateId);
@@ -145,16 +153,19 @@ function buildTurnBasisChips(turn: Turn) {
     if (!w.id || (!recall && SKIP_WITNESS_TYPES.has(w.type))) continue;
     const title = w.title?.trim() || titles.get(w.id);
     const material = !recall && (isIntake(w.type) || isTextMaterial(w.type));
-    const resolvedMaterialId = material && isIntake(w.type)
-      ? (isUlid(w.materialId) ? w.materialId : (title && materialByTitle.get(title)) || undefined)
-      : undefined;
+    const alias = material && isIntake(w.type) && isUlid(w.materialId) ? w.materialId : undefined;
+    const linked = alias && versions.get(alias);
+    const resolvedMaterialId = alias && versions.get(w.id)?.size === 1 &&
+      (!linked || (linked.size === 1 && [...linked.values()].every(item => isTextMaterial(item.type)))) ? alias : undefined;
     const id = resolvedMaterialId ?? w.id;
     const savedMaterial = isTextMaterial(w.type) || resolvedMaterialId !== undefined;
-    const key = material ? `material:${id}` : `${w.id}:${w.rev ?? 0}`;
-    if (!keyById.has(w.id)) keyById.set(w.id, key);
+    const identity = resolvedMaterialId && linked ? [...linked.values()][0]! : w;
+    const key = JSON.stringify([material ? 'material' : 'fact', id, identity.rev, identity.epoch]);
+    bind(w.id, key);
+    if (resolvedMaterialId) bind(resolvedMaterialId, key);
     trackReadId(key, id);
     const readIds = trackReadId(key, w.id);
-    if (chips.has(key)) continue;
+    if (chips.has(key) && !recall) continue;
     chips.set(key, {
       key, id, badge: material ? typeLabel(w.type) : witnessBadge(w),
       label: (material && titles.get(id)) || title || typeLabel(w.type),
@@ -165,13 +176,8 @@ function buildTurnBasisChips(turn: Turn) {
   }
 
   for (const item of turn.reads) {
-    if (!item.title?.trim() || !isUlid(item.id) || keyById.has(item.id)) continue;
-    const materialKey = `material:${item.id}`;
-    if (chips.has(materialKey)) {
-      keyById.set(item.id, materialKey);
-      trackReadId(materialKey, item.id);
-      continue;
-    }
+    if (!item.title?.trim() || !isUlid(item.id) || item.id === turn.turnId || keyById.has(item.id) ||
+        turn.workspaceBasis?.some(w => w.id === item.id)) continue;
     const key = `read:${item.id}`;
     keyById.set(item.id, key);
     chips.set(key, {
@@ -182,6 +188,7 @@ function buildTurnBasisChips(turn: Turn) {
 }
 
 export function resolveTurnCitations(turn: Turn): ResolvedTurnCitations {
+  if (turn.action === 'reply_unavailable' || isCarePauseTurn(turn)) return { byId: new Map(), cited: [], background: [], all: [] };
   const { chips, keyById } = buildTurnBasisChips(turn);
   const all = [...chips.values()];
   const byId = new Map<string, IndexedCitation>();
@@ -191,9 +198,9 @@ export function resolveTurnCitations(turn: Turn): ResolvedTurnCitations {
     const key = keyById.get(id);
     const chip = key && chips.get(key);
     if (!chip) continue;
-    const indexed = cited.get(chip.id) ?? { ...chip, index: cited.size + 1 };
+    const indexed = cited.get(chip.key) ?? { ...chip, index: cited.size + 1 };
     byId.set(id, indexed);
-    cited.set(chip.id, indexed);
+    cited.set(chip.key, indexed);
   }
-  return { byId, cited: [...cited.values()], background: all.filter(chip => !cited.has(chip.id)), all };
+  return { byId, cited: [...cited.values()], background: all.filter(chip => !cited.has(chip.key)), all };
 }

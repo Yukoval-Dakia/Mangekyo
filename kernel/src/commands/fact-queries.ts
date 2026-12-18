@@ -77,7 +77,7 @@ export type LexicalFactsSearchQuery = Readonly<{
   entryKindFilter?: Readonly<{ type: string; kinds: readonly string[] }>;
   kindFilter?: Readonly<{ types: readonly string[]; kind: string }>;
   tags?: readonly string[]; related?: Readonly<{ id: string; outgoingIds: readonly string[] }>;
-  since?: Readonly<{ iso: string; attemptType: string; paperType: string }>;
+  since?: Readonly<{ iso: string; before?: string; attemptType: string; paperType: string }>;
   cursor?: Readonly<{ tick: string; id: string }>; includeOriginAuthor?: boolean;
   order?: 'relevance' | 'created_desc'; limit: number;
 }>;
@@ -481,10 +481,11 @@ export async function searchFactsLexical(tx: ReadTransaction, q: LexicalFactsSea
   }
   if (q.since) {
     const [iso, at, pt] = [params.push(q.since.iso), params.push(q.since.attemptType), params.push(q.since.paperType)];
-    where.push(`CASE WHEN f.type=$${at} AND pg_input_is_valid(r.data->>'submittedAt','timestamptz') ` +
-      `THEN (r.data->>'submittedAt')::timestamptz>=$${iso}::timestamptz WHEN f.type=$${pt} ` +
-      `AND pg_input_is_valid(r.data->>'savedAt','timestamptz') THEN (r.data->>'savedAt')::timestamptz>=$${iso}::timestamptz ` +
-      'ELSE false END');
+    const time = `(CASE WHEN f.type=$${at} AND pg_input_is_valid(r.data->>'submittedAt','timestamptz') ` +
+      `THEN (r.data->>'submittedAt')::timestamptz WHEN f.type=$${pt} ` +
+      `AND pg_input_is_valid(r.data->>'savedAt','timestamptz') THEN (r.data->>'savedAt')::timestamptz END)`;
+    where.push(`${time}>=$${iso}::timestamptz`);
+    if (q.since.before) where.push(`${time}<$${params.push(q.since.before)}::timestamptz`);
   }
   if (q.cursor) where.push(`(f.created_tick, f.id) < ($${params.push(q.cursor.tick)}::bigint, $${params.push(q.cursor.id)}::text)`);
   const bornJoin = q.includeOriginAuthor ? 'JOIN fact_revs born ON (born.learner_id,born.fact_id,born.rev)=(f.learner_id,f.id,1)' : '';

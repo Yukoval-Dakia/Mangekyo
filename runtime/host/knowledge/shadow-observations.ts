@@ -15,6 +15,7 @@ import { workspaceGrantChecker } from '../core/harness.ts';
 import { purpose, slotType, storageRead, teachingRead, toWitness } from '../core/identity.ts';
 import { readTeachingTurn } from '../core/reading.ts';
 import { listMemoryHolds } from './memory-holds.ts';
+import { createRecallTimeHorizon, permitsCompanionRecall } from './companion-recall.ts';
 import { teachingResultAuthority } from './source-read.ts';
 
 export async function readShadowMount(
@@ -90,7 +91,7 @@ export async function readShadowEvidence(
 
 export type AuthorizedShadowEvidence = Awaited<ReturnType<typeof readShadowEvidence>>[number];
 
-export async function shadowContextBasis(
+async function shadowContextBasis(
   tx: ReadTransaction, item: AuthorizedShadowEvidence, recipientCheck: (fact: FactSnapshot) => Promise<boolean>,
 ) {
   const { fact, mount } = item;
@@ -104,6 +105,38 @@ export async function shadowContextBasis(
     basis.push(toWitness(source, mode));
   }
   return basis;
+}
+
+// Self assessment is testimony about one exercise. Audio and inferred
+// pronunciation errors are not part of this projection.
+export async function readShadowRecollection(
+  tx: ReadTransaction, check: ExternalSourceCheck, recipient: (fact: FactSnapshot) => Promise<boolean>,
+  query?: string,
+) {
+  const now = Date.now();
+  if (await shadowCarePaused(tx, now)) return;
+  const held = await listMemoryHolds(tx);
+  const horizon = createRecallTimeHorizon(now, Intl.DateTimeFormat().resolvedOptions().timeZone);
+  const literal = query?.trim().normalize('NFC').toLowerCase();
+  for (const item of await readShadowEvidence(tx, new Date(now).toISOString(), { check, held })) {
+    const { evidence, fact } = item;
+    if (literal && !evidence.sentence.normalize('NFC').toLowerCase().includes(literal)) continue;
+    if (!permitsCompanionRecall(fact.type, fact.value, fact.purpose, evidence.sentence)) continue;
+    const basis = await shadowContextBasis(tx, item, recipient);
+    if (!basis || basis.some(b => held.has(b.id))) continue;
+    const text = horizon(evidence.sentence);
+    if (!text) continue;
+    const characters = Array.from(text);
+    return {
+      basis: [toWitness(fact, 'following'), ...basis],
+      observation: {
+        source: 'learner_self_assessment', when: horizon(evidence.recordedAt),
+        material: { visibleText: characters.slice(0, 140).join(''), truncated: characters.length > 140 },
+        rating: evidence.ratingLabel, audioReviewed: false,
+      },
+    };
+  }
+  return;
 }
 
 function shadowHref(

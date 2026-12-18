@@ -11,7 +11,7 @@ export { assetType, isPlainObject };
 export const ulidFactPattern = ulidPattern;
 const wholeAnchor = { kind: 'whole' } as const;
 export const workspaceQueryAllowedFields = [
-  'query', 'kind', 'kinds', 'tags', 'since', 'exposureFilter',
+  'query', 'kind', 'kinds', 'tags', 'since', 'submittedOn', 'exposureFilter',
   'related', 'cursor', 'conceptId', 'hops', 'direction', 'edgeKinds',
 ] as const;
 

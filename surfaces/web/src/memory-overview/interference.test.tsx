@@ -40,16 +40,21 @@ it.each([
   }
 });
 
-it('MAN-418 场景预览逐条核对版本，切换、暂缓和读取失败时隔离全局偏好', async () => {
+it('MAN-418 / MAN-419 预览按版本和可见类别计数，暂缓、结构化结果和读取失败互相隔离', async () => {
   const late = Promise.withResolvers<Response>();
   using fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async path => {
     const surface = new URL(String(path), location.href).searchParams.get('surface');
     if (!surface) return new Response(null, { status: 404 });
     if (surface === 'textbook') return late.promise;
     const item = (factId: string, rev: number, text: string) => ({ factId, rev, text, sourceLabel: '偏好', surfacesVisible: [surface] });
-    const items = surface === 'today' ? [item('a', 2, '选中正文'), item('b', 1, '失效正文')] : [];
+    const block = (id: string, ...items: ReturnType<typeof item>[]) => ({ id, items, renderedText: items.map(i => i.text).join(' ') });
+    const omitted = { ...block('B9', item('x', 1, '未选正文')), renderedText: '未选正文' };
+    const blocks = surface === 'today'
+      ? [block('B2', item('a', 2, '选中正文'), item('b', 1, '失效正文'), item('z', 0, '无效版次')), block('B6', item('c', 1, '学情')),
+        block('B7', item('d', 1, '作答')), omitted]
+      : surface === 'faculty_orchestrator' ? [block('B7', item('d', 1, '作答')), omitted] : [omitted];
     const causes = surface === 'faculty_orchestrator' ? ['purpose_denied', 'save_only'] : ['budget'];
-    return Response.json({ surface, totalEstimatedTokens: items.length, blocks: items.length ? [{ id: 'B2', items, renderedText: '预览' }] : [],
+    return Response.json({ surface, totalEstimatedTokens: 0, blocks,
       omissions: causes.map(cause => ({ blockId: 'B2', cause, count: 1, reason: '未选正文' })) });
   });
   const panel = (rev: number, heldIds: string[] = []) => {
@@ -62,8 +67,11 @@ it('MAN-418 场景预览逐条核对版本，切换、暂缓和读取失败时�
   const card = view.container.querySelector('.mn-preview')!;
   const select = (i: number) => clickElement(card.querySelectorAll('[role=radio]')[i]!);
   const rows = () => Array.from(card.querySelectorAll('.mn-keypoint-text'), el => el.textContent);
+  const counts = () => card.querySelector('.mn-surface-meta')?.firstElementChild?.textContent?.match(/\d+/g);
+  expect(counts()).toEqual(['0']);
   expect(rows()).toEqual([]);
   await select(4);
+  expect(counts()).toEqual(['1', '2']);
   await clickElement(card.querySelector('.mn-collapse-toggle')!);
   expect(card.querySelectorAll('.mn-omission-ledger li')).toHaveLength(2);
   expect(card.textContent).not.toMatch(/全局正文|未选正文/);
@@ -71,12 +79,16 @@ it('MAN-418 场景预览逐条核对版本，切换、暂缓和读取失败时�
   await select(3);
   await act(async () => late.resolve(Response.json({ surface: 'textbook', blocks: [], omissions: [], totalEstimatedTokens: 0 })));
   expect(rows()).toEqual(['选中正文']);
-  await view.rerender(panel(2, ['a']));
+  expect(counts()).toEqual(['3', '8']);
+  await view.rerender(panel(2, ['a', 'b']));
+  expect(counts()).toEqual(['2', '4']);
   expect(rows()).toEqual([]);
   await view.rerender(panel(2, ['b']));
+  expect(counts()).toEqual(['3', '8']);
   expect(rows()).toEqual(['选中正文']);
   await view.rerender(panel(3, ['b']));
-  expect(card.textContent).toContain('我的偏好');
+  expect(card.textContent).not.toContain('我的偏好');
+  expect(counts()).toEqual(['2', '4']);
   expect(rows()).toEqual([]);
   fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
   await select(1);
@@ -145,4 +157,33 @@ it('MAN-385 成长线逐字段接受最新快照，撤权、暂缓和静音后�
     await view.rerender(panel({ masteryIllusionAlerts: [] }));
     expect(checks()).toEqual([expect.stringContaining(habit.preStartHint)]);
   }
+});
+
+it('MAN-537 两类原迹分栏排版，残缺题干不吞掉本人作答，冷却时移除对照', async () => {
+  using fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 404 }));
+  const text = '只需$5! 计算$ x $ and $y$。$5 和 $10。缺 }$ 后文，求 $v_0=-3$ (a) $x=1$。残片 $x_ 后文，$ then $m=2$ and $n=3$，$x · 我的作答：'
+    + '$\\\\Delta v$。设$ a+b=c $，求$ c $。算$x_ ij, $ a=2 $xy$ and $z$。$5!x$ (a) $y$。$x_ ij $与$ c $和 $$z$$。$x_ ij $与$ c';
+  const past = { stuckExcerpt: text, href: '/papers/past' };
+  const present = { kind: 'independent', excerpt: text, independentStepExcerpt: text, href: '/papers/now' };
+  const entry = { id: 'entry', toneVerified: true, past, present, playbook: { id: 'pb', strategyId: 'method。' } };
+  const thresholdAnthology = { quarters: [{ key: 'q', entries: [entry] }] };
+  const lanes = { playbooks: [{ id: 'pb', strategyId: 'method!', status: 'verified', steps: ['first'], counterexamples: [] }] };
+  const data = normalizeOverview({ quietMasteryMirror: { status: 'ready', card: entry }, thresholdAnthology, lanes });
+  await using view = scoped(await mountComponent(<MemoryOverviewPanel initialOverview={data} initialComparisons={null} />));
+  const sides = view.container.querySelectorAll('.mn-mirror-side');
+  expect(sides).toHaveLength(4);
+  for (const side of sides) {
+    const formulas = Array.from(side.querySelectorAll('math annotation'), node => node.textContent?.trim());
+    expect(formulas).toEqual(['x', 'y', 'v_0=-3', 'x=1', 'x_ 后文，', 'm=2', 'n=3',
+      '\\Delta v', 'a+b=c', 'c', 'x_ ij,', 'xy', 'z', '5!x', 'y', 'x_ ij', 'c', 'z', 'x_ ij']);
+    expect(side.querySelector('math msub')).toBeTruthy();
+    for (const fragment of ['$5 和 $10。缺 }$ 后文', ' then ']) expect(side.textContent).toContain(fragment);
+    expect(side.querySelector('a')?.pathname).toMatch(/^\/papers\/(past|now)$/);
+    expect(side.textContent).not.toContain(entry.playbook.strategyId);
+  }
+  expect(view.container.querySelector('.mn-anthology-entry')?.textContent).toContain(lanes.playbooks[0]!.steps[0]);
+  const cool = normalizeOverview({ quietMasteryMirror: { status: 'cooldown', nextEligibleAt: '2027-01-01', remainingDays: 8 } });
+  await view.rerender(<MemoryOverviewPanel key="cool" initialOverview={cool} initialComparisons={null} />);
+  expect(view.container.querySelector('.mn-mirror-card')?.textContent).toContain('8');
+  expect(view.container.querySelector('.mn-mirror-side')).toBeNull();
 });

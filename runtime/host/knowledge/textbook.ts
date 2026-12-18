@@ -988,7 +988,8 @@ export function openTextbook(
             const { fact } = await readTextbookHead(tx, originalEdit.id);
             const { pending } = await readReflectionPins(tx, fact);
             if (purpose !== STORAGE || !pending.some(item => item.sourceId === edit.sourceId && item.sourceRev === edit.sourceRev &&
-                item.accessEpoch === edit.accessEpoch && item.conceptId === edit.conceptId && item.blockId === edit.blockId)) {
+                item.accessEpoch === edit.accessEpoch && item.conceptId === edit.conceptId && item.blockId === edit.blockId &&
+                item.quoteRange?.start === edit.quoteRange?.start && item.quoteRange?.end === edit.quoteRange?.end)) {
               throw requestError(409, '原话或授权已变化，请刷新教材。');
             }
           }

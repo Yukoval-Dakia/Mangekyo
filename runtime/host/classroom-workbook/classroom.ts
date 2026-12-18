@@ -27,6 +27,11 @@ export const factId = k.factId;
 const conflict = (msg: string) => new hc.RequestError(409, msg);
 const classroomId = (session: string) => k.factId(k.stableId('classroom', session));
 const classroomSession = (request: string) => k.factId(k.stableId('classroom-session', request));
+function includeReading(state: cls.Classroom, lesson?: PreparedClassroomHandout): cls.Classroom {
+  if (!lesson?.reading || state.handout?.source !== 'model') return state;
+  return { ...state, handout: { ...state.handout, reading: lesson.reading } };
+}
+
 const prepAttempt = (request: string, retryOf?: string) =>
   retryOf ? k.stableId('classroom-prep-retry', request, retryOf) : request;
 
@@ -413,12 +418,13 @@ export function openClassrooms(
         }));
         signal?.throwIfAborted();
         const plan = context?.plan;
-        const state = lesson.isDay1FirstLesson
+        const seed = lesson.isDay1FirstLesson
           ? clsView.seedFirstLesson(
               { topic: start.topic, sessionId, ...(plan && { studyMethodPlan: plan }) }, lesson.blocks, jobTag, lesson.source,
             )
           : clsView.seedClassroom(start, sessionId, plan,
             ho.buildHandoutFromDrafts(lesson.blocks, { presentFirst: true, preparedByJobId: jobTag, source: lesson.source }));
+        const state = includeReading(seed, lesson);
         const data = startTurnData(sessionId, state, settings, context?.extra, 'prepared');
         return { kind: 'create', state, turn: { id: sessionId, data } };
       },
@@ -472,11 +478,12 @@ export function openClassrooms(
         async (tx, sessionId, start) => {
           const { settings, extra, plan } = lesson ? await lesson.check(tx) : await resolveLesson(tx, sessionId, start, route);
           const first = lesson && await clsView.isFirstClassroom(tx);
-          const state = first
+          const seed = first
             ? clsView.seedFirstLesson(
                 { topic: start.topic, sessionId, ...(plan ? { studyMethodPlan: plan } : {}) }, lesson.blocks, undefined, lesson.source,
               )
             : clsView.seedClassroom(start, sessionId, plan, customHandout);
+          const state = includeReading(seed, first ? lesson : undefined);
           const data = startTurnData(sessionId, state, settings, extra, state.handout ? 'prepared' : 'start', start.rationale);
           return { kind: 'create', state, turn: { id: sessionId, data } };
         },
@@ -548,6 +555,7 @@ export function openClassrooms(
         await lesson.check(tx);
         return {
           kind: 'existing', rev: loaded.fact.ref.rev, state: loaded.state, origin: loaded.origin, repreparedBlocks: lesson.blocks,
+          ...(lesson.reading && { reading: lesson.reading }),
         };
       });
     }),

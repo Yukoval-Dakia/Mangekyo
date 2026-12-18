@@ -6,7 +6,7 @@ import { handleInternalLinkClick } from '../shared/safe-navigation';
 import { isRecord } from '../shared/safe-values';
 import { isImeComposing } from '../ui/ime';
 import { openReferenceWorkslot } from './AppShell';
-import { resolveTurnCitations, type TurnBasisChip } from './inline-citations';
+import { resolveTurnCitations, type IndexedCitation } from './inline-citations';
 
 export interface LiveToolStep {
   readonly id: string;
@@ -104,18 +104,18 @@ export const AgentThinkingSteps = memo(function AgentThinkingSteps({ chat, progr
   );
 });
 
-/** 1 行淡尾注（替代正文 [1][2] 学术角标）：点击原位预览摘录与依据，不直接跳页。 */
+function citationLabel(chip: IndexedCitation) {
+  const title = chip.badge === chip.label ? chip.label : chip.badge + ' · ' + chip.label;
+  return chip.index + '. ' + title;
+}
+
+/** 摘要和展开列表都只使用这条回复中已解析的引用。 */
 export const TurnFootnote = memo(function TurnFootnote({ turn, onNavigate, extra }: {
   turn: Turn; onNavigate?: ((href: string) => void) | undefined; extra?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const resolved = useMemo(() => resolveTurnCitations(turn), [turn]);
-  const cited = resolved.cited.filter(chip => !chip.recall);
-  const allItems = cited.length > 0
-    ? [...cited, ...resolved.background.filter(chip => !chip.recall)]
-    : resolved.all.filter(chip => !chip.recall);
-  const basisItems: readonly TurnBasisChip[] = cited.length > 0 ? cited : allItems;
+  const cited = useMemo(() => resolveTurnCitations(turn).cited, [turn]);
   const rationale = useMemo(() => turn.reads.reduce((acc, item) => acc.replaceAll(item.id, item.title), turn.rationale).trim(), [turn.reads, turn.rationale]);
 
   useEffect(() => {
@@ -132,11 +132,11 @@ export const TurnFootnote = memo(function TurnFootnote({ turn, onNavigate, extra
 
   const trace = turn.trace ?? [];
   const modelName = turn.reportedModel || turn.model;
-  if (!allItems.length && !rationale && !trace.length && !modelName && !extra) return null;
+  if (!cited.length && !rationale && !trace.length && !modelName && !extra) return null;
 
-  const previewChips = basisItems.slice(0, 2);
-  const activeItem = allItems.find((item) => item.key === selectedKey) ?? allItems[0];
-  const rawExcerpt = activeItem
+  const previewChips = cited.slice(0, 2);
+  const activeItem = cited.find((item) => item.key === selectedKey) ?? cited[0];
+  const rawExcerpt = activeItem && !activeItem.recall
     ? turn.reads.find((item) => (item.id === activeItem.id || activeItem.readIds?.includes(item.id)) && item.text.trim())?.text.trim()
     : undefined;
   const excerpt = rawExcerpt && stripMkxToFallback(rawExcerpt);
@@ -151,18 +151,18 @@ export const TurnFootnote = memo(function TurnFootnote({ turn, onNavigate, extra
       <div className="companion-footnote-line">
         {previewChips.length > 0 ? (
           <>
-            <span className="companion-footnote-prefix">依据：</span>
+            <span className="companion-footnote-prefix">本轮引用</span>
             {previewChips.map((chip, index) => (
               <span key={chip.key} className="companion-footnote-entry">
                 {index > 0 && <span aria-hidden="true"> · </span>}
                 <button type="button" className="companion-footnote-trigger" aria-expanded={open && activeItem?.key === chip.key} onClick={() => inspectChip(chip.key)}>
-                  {chip.badge}·{chip.label}
+                  {citationLabel(chip)}
                 </button>
               </span>
             ))}
-            {basisItems.length > previewChips.length && (
+            {cited.length > previewChips.length && (
               <button type="button" className="companion-footnote-trigger" aria-expanded={open} onClick={() => setOpen(v => !v)}>
-                等 {basisItems.length} 项
+                共 {cited.length} 项
               </button>
             )}
             <button type="button" className="companion-footnote-more" aria-expanded={open} onClick={() => setOpen(v => !v)}>
@@ -171,18 +171,18 @@ export const TurnFootnote = memo(function TurnFootnote({ turn, onNavigate, extra
           </>
         ) : (
           <button type="button" className="companion-footnote-trigger" aria-expanded={open} onClick={() => setOpen(v => !v)}>
-            {trace.length > 0 ? `已参考 ${trace.length} 步过程 · 依据与详情` : '本轮依据与详情'}
+            {trace.length > 0 ? `本轮详情 · ${trace.length} 步` : '本轮详情'}
           </button>
         )}
       </div>
 
       {open && (
-        <div className="companion-footnote-panel" role="region" aria-label="本轮依据原位预览">
-          {allItems.length > 1 && (
-            <div className="companion-footnote-tabs" role="list" aria-label="参考来源">
-              {allItems.map(chip => (
+        <div className="companion-footnote-panel" role="region" aria-label="本轮详情">
+          {cited.length > 1 && (
+            <div className="companion-footnote-tabs" role="group" aria-label="引用来源">
+              {cited.map(chip => (
                 <button key={chip.key} type="button" className="m3-cite" aria-pressed={activeItem?.key === chip.key} onClick={() => setSelectedKey(chip.key)}>
-                  {chip.badge} · {chip.label}
+                  {citationLabel(chip)}
                 </button>
               ))}
             </div>
@@ -190,9 +190,10 @@ export const TurnFootnote = memo(function TurnFootnote({ turn, onNavigate, extra
           {activeItem && (
             <div className="companion-footnote-preview">
               <div className="companion-footnote-preview-head">
-                <strong>{activeItem.badge} · {activeItem.label}</strong>
+                <strong>{citationLabel(activeItem)}</strong>
                 <button type="button" className="companion-footnote-jump" onClick={() => openReferenceWorkslot({
-                  id: activeItem.id, title: `${activeItem.badge} · ${activeItem.label}`,
+                  id: activeItem.id, title: citationLabel(activeItem),
+                  ...(activeItem.recall && { recall: activeItem.recall }),
                   returnAnchor: { route: window.location.pathname + window.location.search + window.location.hash, scrollY: window.scrollY },
                 })}>工作位查看</button>
                 {activeItem.href && (

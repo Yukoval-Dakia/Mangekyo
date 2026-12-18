@@ -1,5 +1,6 @@
 import type { PlaybookSkillInput } from '@mangekyo/contracts/skill-spec';
-import { estimateTokens, SkillRegistry } from '@mangekyo/executor-agent-platform';
+import type { EnvPolicyV6 } from '@mangekyo/contracts/wire';
+import { estimateTokens, SkillRegistry, type AgentTurnMessage } from '@mangekyo/executor-agent-platform';
 import type { ModelCompetitionOutputV1, StudyMethodTemplateWire } from '@mangekyo/kernel';
 import { registerCompanionSkills, teachingSkillBody, teachingSkillSections } from './skill-content.ts';
 import { clipText } from './authoring-shared.ts';
@@ -38,10 +39,18 @@ export type MaintenanceAssetTemplateId = 'prereq_bridge_note' | 'confusion_contr
 export type TensionForkKind = 'general_vs_clever' | 'principle_vs_stoploss';
 /** Host-authoritative safety flags (carePaused/hasActiveRefusal/sealedAssessment) cannot be cleared by learner text. */
 export type TeachingCraftSignals = {
+  readonly beliefState?: 'observed' | 'prior_belief' | 'unknown';
+  readonly suggestedAction?: EnvPolicyV6['action'];
+  readonly recentIndependentSuccess?: boolean;
+  readonly recentOutcome?: 'correct' | 'partial' | 'incorrect';
+  readonly practice?: {
+    independentItems: number; independentMoments: number; latestOutcomes: readonly string[];
+    previousOutcomes?: readonly string[]; elapsedMinutes?: number; mixedAtSameTime: boolean; differingOutcomes: boolean;
+    anchor?: { readonly id: string; readonly rev: number }; limited?: boolean;
+  };
+  readonly fatigueStop?: boolean;
   readonly targetConceptState?: 'fragile' | 'untested';
   readonly independentTransferSolved?: boolean;
-  readonly recentIndependentSuccess?: boolean;
-  readonly practice?: { differingOutcomes: boolean; limited?: boolean };
   readonly epistemicCheckNeeded?: boolean | undefined;
   readonly carePaused?: boolean | undefined; readonly hasActiveRefusal?: boolean | undefined;
   readonly sealedAssessment?: boolean | undefined; readonly prefersBrief?: boolean | undefined;
@@ -63,8 +72,9 @@ export type TeachingSkill = {
   readonly role: 'primary' | 'secondary' | 'background'; readonly estimatedTokens: number; readonly prompt: string;
 };
 export type TeachingSkillSelection = {
-  readonly mode: ProactivityMode; readonly primary?: TeachingSkill | undefined; readonly secondary?: TeachingSkill | undefined;
-  readonly skills: readonly TeachingSkill[]; readonly estimatedTokens: number; readonly tensionContrast?: string | undefined;
+  readonly mode: ProactivityMode;
+  readonly skills: readonly (TeachingSkill & { readonly reasons: readonly string[] })[];
+  readonly estimatedTokens: number; readonly tensionContrast?: string | undefined;
 };
 export type MaintenanceAssetTemplate = {
   readonly id: MaintenanceAssetTemplateId; readonly title: string; readonly scenario: string;
@@ -75,11 +85,12 @@ export const sessionTitlePrompt = teachingSkillBody('session-title');
 export const playbookDistillerPrompt = teachingSkillBody('playbook-distiller');
 const prepText = teachingSkillSections('classroom-prep');
 const classroomEvidence = prepText('evidence');
+export const classroomFocusMessage = (focus: unknown) => prepText('focused-handout') + '\n' + JSON.stringify(focus);
 export const liveClassroomPrompt = [prepText('live'), classroomEvidence].join('\n');
-export function classroomPrepPrompt(firstLesson: boolean | undefined) {
+export function classroomPrepPrompt(firstLesson: boolean | undefined, windowed = false) {
   const protocol = firstLesson ? prepText('day-one')
     : prepText('standard').replace('{{genui}}', () => teachingSkillSections('textbook-author-skill')('mkx'));
-  return [protocol, classroomEvidence].join('\n');
+  return [protocol, classroomEvidence, ...(windowed ? [prepText('reading')] : [])].join('\n');
 }
 
 export const companionText = teachingSkillSections('companion', 'guidance');
@@ -113,15 +124,52 @@ export function inferTeachingCraftSignals(input: TeachingCraftInferenceInput): T
   };
 }
 
-const isQuietBlock = (s: TeachingCraftSignals) =>
-  s.carePaused === true || s.hasActiveRefusal === true || s.prefersBrief === true;
+const shouldPause = (s: TeachingCraftSignals) =>
+  s.carePaused === true || s.hasActiveRefusal === true || s.fatigueStop === true ||
+  (s.beliefState === 'observed' && s.suggestedAction === 'silent');
 
 export function stopCompanionQuestions(s: TeachingCraftSignals = {}) {
-  return Boolean(s.carePaused || s.hasActiveRefusal || s.sealedAssessment || s.dialoguePacing === 'stop_grilling_anchor');
+  return Boolean(shouldPause(s) || s.sealedAssessment || s.dialoguePacing === 'stop_grilling_anchor');
+}
+
+// Keep the evidence boundary independent of tool availability and of the
+// optional skill cards. Recompute the action from the live receipt on resume.
+export function teachingDecision(
+  signals: TeachingCraftSignals,
+  receipt: { latestAsk: 'none' | 'answered' | 'skipped' | 'failed'; stopQuestions: boolean; canAsk: boolean },
+) {
+  const sealed = signals.sealedAssessment === true;
+  const stop = receipt.stopQuestions || receipt.latestAsk === 'skipped' || stopCompanionQuestions(signals);
+  const observed = signals.beliefState === 'observed';
+  const answered = receipt.latestAsk === 'answered' || receipt.latestAsk === 'skipped';
+  const move = sealed ? 'protect_assessment'
+    : receipt.latestAsk === 'skipped' ? 'move_on'
+    : receipt.latestAsk === 'answered' ? 'review_receipt'
+    : stop || signals.prefersBrief ? 'anchor_only'
+    : signals.dialoguePacing === 'free_coexplore' ? 'explore'
+    : observed && signals.suggestedAction ? signals.suggestedAction : 'meet_request';
+  return {
+    move, belief: answered ? 'unknown' : signals.beliefState ?? 'unknown',
+    ...(!sealed && !signals.carePaused && !signals.hasActiveRefusal && signals.practice?.anchor && receipt.latestAsk !== 'skipped' && {
+      earlierWork: { ...signals.practice.anchor, inspect: { refs: [signals.practice.anchor.id], lens: 'trajectory' } },
+    }),
+    evidence: {
+      independentSuccess: !answered && observed && signals.recentIndependentSuccess === true,
+      ...(!answered && {
+        earlierMistake: signals.hasOldMistake === true,
+        relatedWork: signals.hasBridgeEvidence === true,
+        ...(observed && signals.recentOutcome && { recentOutcome: signals.recentOutcome }),
+        ...(!sealed && !signals.carePaused && !signals.hasActiveRefusal && signals.practice && { practice: signals.practice }),
+        ...(observed && signals.independentTransferSolved && { independentTransfer: true }),
+      }),
+    },
+    canProbe: !stop && !signals.prefersBrief && (receipt.latestAsk === 'none' || receipt.latestAsk === 'failed') && receipt.canAsk,
+    canReviewReceipt: !sealed && receipt.latestAsk === 'answered',
+  };
 }
 
 export function resolveProactivityMode(signals: TeachingCraftSignals): ProactivityMode {
-  if (isQuietBlock(signals) || signals.sealedAssessment === true) return 'quiet';
+  if (shouldPause(signals) || signals.sealedAssessment || signals.prefersBrief) return 'quiet';
   return signals.coldStartEmpty === true || signals.reentryTriggered === true || signals.learnerLostOrExploring === true
     ? 'navigator' : 'balanced';
 }
@@ -167,50 +215,47 @@ function resolveTensionContrastPrompt(signals: TeachingCraftSignals): string | u
   return raw ? clipText(raw, 180, false) : undefined;
 }
 
+// Suggestions are independent evidence-backed affordances. They are not a
+// sequence to execute. The model may load one, combine several or ignore all.
 export function selectTeachingSkills(signals: TeachingCraftSignals): TeachingSkillSelection {
   const mode = resolveProactivityMode(signals);
-  if (signals.dialoguePacing === 'stop_grilling_anchor' && mode !== 'quiet') {
-    const primary = skillById.get('master-teacher-craft')!;
-    return { mode, primary, skills: [primary], estimatedTokens: primary.estimatedTokens };
-  }
-  if (mode === 'quiet' || signals.dialoguePacing === 'free_coexplore') return { mode, skills: [], estimatedTokens: 0 };
-  const canCrystallize = signals.hasWriteTools === true && (signals.historyTurnCount ?? 0) >= 4;
-  let primary: TeachingSkillId;
-  let secondary: TeachingSkillId | undefined;
-  const wantsMaster = signals.wantsLateralIntuition === true || signals.wantsMasterFirst30s === true;
-  const hasMistake = signals.hasOldMistake === true || signals.hasMisconception === true;
-  const hasBridge = signals.hasBridgeEvidence === true || signals.hasMasteredAnchor === true;
-  if (mode === 'navigator') {
-    primary = 'micro-sprint-guide';
-    secondary = hasMistake ? 'gap-scout' : 'curiosity-seeder';
-  } else if (signals.hasCompetingModel === true) {
-    primary = 'conceptual-surgery';
-    secondary = wantsMaster ? 'master-teacher-craft' : 'boundary-probe';
-  } else if (wantsMaster) {
-    primary = 'master-teacher-craft';
-    secondary = hasBridge ? 'knowledge-bridge' : 'boundary-probe';
-  } else if (hasMistake) {
-    primary = 'spiral-revisit';
-    secondary = 'boundary-probe';
-  } else if (hasBridge) {
-    primary = 'knowledge-bridge';
-    secondary = canCrystallize ? 'concept-crystallizer'
-      : signals.hasCurrentObject === true || typeof signals.question === 'string' ? 'boundary-probe' : 'curiosity-seeder';
+  const none = { mode, skills: [], estimatedTokens: 0 };
+  if (mode === 'quiet' || signals.dialoguePacing === 'free_coexplore' || signals.prefersBrief) return none;
+  const candidates = new Map<TeachingSkillId, Set<string>>();
+  const offer = (id: TeachingSkillId, reason: string) => {
+    const reasons = candidates.get(id) ?? new Set<string>();
+    reasons.add(reason);
+    candidates.set(id, reasons);
+  };
+  if (signals.dialoguePacing === 'stop_grilling_anchor') {
+    offer('master-teacher-craft', 'stop_grilling_anchor');
   } else {
-    primary = signals.hasCurrentObject === true ? 'gap-scout' : 'boundary-probe';
-    secondary = canCrystallize ? 'concept-crystallizer' : 'curiosity-seeder';
+    const solved = signals.independentTransferSolved || signals.recentIndependentSuccess;
+    const mixed = signals.practice?.differingOutcomes;
+    const action = signals.beliefState === 'observed' && !solved ? signals.suggestedAction : undefined;
+    if (signals.independentTransferSolved) offer('master-teacher-craft', 'independent_transfer');
+    if (signals.hasCompetingModel && !solved) offer('conceptual-surgery', 'competing_explanations');
+    if (mixed && !signals.independentTransferSolved) offer('boundary-probe', 'contrasting_independent_answers');
+    if (action === 'counterexample') offer('boundary-probe', action);
+    if (action === 'representation_shift') offer('master-teacher-craft', action);
+    if (action === 'retrieval_cue') offer('spiral-revisit', action);
+    if (action === 'micro_etude') offer('micro-sprint-guide', action);
+    if (action === 'neutral_probe') offer('gap-scout', action);
+    if (signals.wantsLateralIntuition || signals.wantsMasterFirst30s) offer('master-teacher-craft', 'requested_intuition');
+    if (signals.beliefState === 'prior_belief' || signals.beliefState === 'unknown') offer('gap-scout', signals.beliefState);
+    if (!solved && (signals.hasOldMistake || signals.hasMisconception)) offer('spiral-revisit', 'past_difficulty');
+    if (signals.hasBridgeEvidence || signals.hasMasteredAnchor) offer('knowledge-bridge', 'related_work');
+    if (mode === 'navigator') offer('micro-sprint-guide', 'needs_orientation');
+    if (signals.hasWriteTools && (signals.historyTurnCount ?? 0) >= 4) offer('concept-crystallizer', 'extended_dialogue');
+    if (signals.hasCurrentObject && !solved && !candidates.size) offer('gap-scout', 'current_object');
   }
-  const chosen: TeachingSkill[] = [skillById.get(primary)!];
-  if (secondary && secondary !== primary) chosen.push(skillById.get(secondary)!);
-  let total = chosen.reduce((sum, entry) => sum + entry.estimatedTokens, 0);
-  if (total > 450) {
-    chosen.length = 1;
-    total = chosen[0]!.estimatedTokens;
-  }
+  const skills = [...candidates]
+    .sort((a, b) => b[1].size - a[1].size)
+    .slice(0, 4)
+    .map(([id, reasons]) => ({ ...skillById.get(id)!, reasons: [...reasons] }));
   const tensionContrast = resolveTensionContrastPrompt(signals);
   return {
-    mode, primary: chosen[0], ...(chosen[1] ? { secondary: chosen[1] } : {}),
-    skills: Object.freeze(chosen.slice()), estimatedTokens: total,
+    mode, skills, estimatedTokens: skills.reduce((sum, entry) => sum + entry.estimatedTokens, 0),
     ...(tensionContrast ? { tensionContrast } : {}),
   };
 }
@@ -285,7 +330,46 @@ function layer1For(mode: ProactivityMode, signals: TeachingCraftSignals, toolsOp
   ].join('\n');
 }
 
-export const companionRecallGuidance = companionText('recall');
+// A projected tool result can survive after a checkpoint or on a closed
+// review turn. Match actual completed calls, not names in user material.
+export function companionRecallGuidance(messages: readonly AgentTurnMessage[], available: readonly string[]) {
+  const reads = new Map<string, { name: string; sections: string[] }>();
+  const selected = new Set<string>();
+  for (const m of messages) {
+    if (m.role === 'assistant') for (const call of m.tool_calls ?? []) {
+      const { name, arguments: args } = call.function;
+      const mark = (...sections: string[]) => reads.set(call.id, { name, sections });
+      if (name === 'open_learning') mark('read-work');
+      if (name !== 'read_context' && name !== 'search_learning') continue;
+      try {
+        const request = JSON.parse(args);
+        if (name === 'read_context' && request?.intent === 'history') {
+          if (request.section === 'discussion') mark('read-history');
+          else if (request.section === 'inventory') mark('read-inventory');
+          else mark('read-history', 'read-inventory');
+        }
+        if (name === 'read_context' && request?.intent === 'tutoring') mark();
+        if (name === 'search_learning' && request?.subject) mark('read-inventory');
+      } catch { /* An incomplete call supplies no evidence. */ }
+    }
+    if (m.role === 'tool' && !m.is_error) {
+      const read = reads.get(m.tool_call_id);
+      if (!read || (m.name && m.name !== read.name)) continue;
+      for (const section of read.sections) selected.add(section);
+      if (read.name === 'read_context') {
+        try {
+          const result = JSON.parse(m.content);
+          if (result?.ok && result.preferenceScope) selected.add('read-preferences');
+        } catch { /* Archive previews do not prove that the scope was visible. */ }
+      }
+    }
+  }
+  const canSearch = available.includes('search_learning') && available.includes('read_context');
+  if (!canSearch && !selected.size) return;
+  return [
+    canSearch && companionText('recall'), ...[...selected].map(companionText),
+  ].filter(Boolean).join('\n');
+}
 
 const buildLayer0 = (hasWorkspace?: boolean, toolsOpen?: boolean) =>
   layer0Base + (toolsOpen || hasWorkspace ? '' : layer0NoToolsGuard) + (hasWorkspace ? layer0Workspace : '');
@@ -304,7 +388,7 @@ export function composeCompanionDynamicPrompt(input: CompanionPromptInput & { re
   const signals = input.signals ?? {};
   const toolsOpen = input.toolsOpen === true || input.hasWorkspace === true || signals.hasLearningTools === true;
   const selection = selectTeachingSkills(signals);
-  const stop = signals.carePaused || signals.hasActiveRefusal || signals.dialoguePacing === 'stop_grilling_anchor';
+  const stop = shouldPause(signals) || signals.dialoguePacing === 'stop_grilling_anchor';
   const explore = signals.dialoguePacing === 'free_coexplore';
   if (stop) return [
     ...(signals.sealedAssessment ? [companionText('stop-sealed')] : []),
@@ -318,17 +402,18 @@ export function composeCompanionDynamicPrompt(input: CompanionPromptInput & { re
   }
   const surgeryPrompt = selection.skills.some(s => s.id === 'conceptual-surgery') && signals.conceptualSurgery
     ? composeConceptualSurgeryPrompt(signals.conceptualSurgery) : null;
-  const cards: string[] = input.progressiveSkillTools
-    ? [
-        ...(selection.skills.length ? [`本轮候选技能建议（按需调用 read_skill 加载细则）：${selection.skills.map(s => `${s.id}（${s.title}）`).join('、')}`] : []),
-        ...(surgeryPrompt ? [surgeryPrompt] : []),
-      ]
-    : selection.skills.map(entry =>
-        !toolsOpen && entry.id === 'micro-sprint-guide'
-          ? `教学技能·${entry.title}：冷启动、长空白归来或明确迷茫时：拿出 1 条主线加 2 个轻量分支的微冲刺路线，每条都说明第一步做什么。不堆课程表，让学习者自己选。`
-          : entry.id === 'conceptual-surgery' && surgeryPrompt ? `教学技能·${entry.title}：${entry.prompt}\n${surgeryPrompt}` : `教学技能·${entry.title}：${entry.prompt}`,
-      );
-  if (!explore && !isQuietBlock(signals) &&
+  const cards: string[] = [];
+  if (selection.skills.length) {
+    const options = selection.skills.map(({ id, title, reasons, estimatedTokens }) =>
+      input.progressiveSkillTools ? { id, title, reasons, estimatedTokens } : { title, reasons });
+    cards.push(
+      '从当前请求和证据自行选教法，简答可以全部跳过。可组合或更换，历史建议不能替代眼前作答。' +
+      (input.progressiveSkillTools ? '需要具体做法时只读相关 read_skill。' : ''),
+      JSON.stringify(options),
+    );
+  }
+  if (surgeryPrompt) cards.push(surgeryPrompt);
+  if (!explore && !signals.prefersBrief &&
       (selection.mode !== 'quiet' || signals.sealedAssessment === true) && signals.studyMethodTemplate) {
     cards.push(renderStudyMethodSkill(signals.studyMethodTemplate, signals.sealedAssessment !== undefined ? { sealedAssessment: signals.sealedAssessment } : undefined));
   }

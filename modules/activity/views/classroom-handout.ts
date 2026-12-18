@@ -56,10 +56,37 @@ export type HandoutPatchOp =
   | { readonly op: 'replace'; readonly targetBlockId: string; readonly block: HandoutBlockDraft }
   | { readonly op: 'delete' | 'skip' | 'present'; readonly targetBlockId: string };
 export type HandoutDocument = {
+  readonly reading?: HandoutReading;
   readonly source?: 'caller' | 'model' | 'fallback';
   readonly version: 2; readonly rev: number; readonly preparedByJobId?: string;
   readonly blocks: readonly HandoutBlock[]; readonly archivedSnapshot?: { readonly frozenAt: string; readonly rev: number };
 };
+
+// Keep positions on the teaching fact. Text is projected afresh under the
+// original classroom authority. It is never duplicated into these receipts.
+type Range = { readonly start: number; readonly end: number };
+export type HandoutReading = {
+  readonly ref: string; readonly rev: number; readonly totalChars: number;
+  readonly parts: readonly Range[]; readonly quote: Range;
+};
+
+function handoutReading(input: unknown): HandoutReading {
+  const raw = optionalRecord(input);
+  if (!raw || typeof raw.totalChars !== 'number' || !Number.isSafeInteger(raw.totalChars) || raw.totalChars <= 3000 ||
+      !Array.isArray(raw.parts) || raw.parts.length < 2 || raw.parts.length > 3) throw new Error('无效的原文阅读记录。');
+  const totalChars = raw.totalChars;
+  const range = (input: unknown) => {
+    const r = optionalRecord(input);
+    if (!r || typeof r.start !== 'number' || !Number.isSafeInteger(r.start) || typeof r.end !== 'number' ||
+        !Number.isSafeInteger(r.end) || r.start < 0 || r.end > totalChars || r.start >= r.end) throw new Error('无效原文区间。');
+    return { start: r.start, end: r.end };
+  };
+  const parts = raw.parts.map(range), quote = range(raw.quote);
+  if (parts.some((part, i) => i > 0 && parts[i - 1]!.end > part.start) ||
+      parts.reduce((n, p) => n + p.end - p.start, 0) > 3000 || quote.end - quote.start > 320 ||
+      !parts.some(p => p.start <= quote.start && quote.end <= p.end)) throw new Error('无法核对原文位置。');
+  return { ref: idField(raw.ref), rev: parseRev(raw.rev), totalChars, parts, quote };
+}
 
 const idField = factIdParser(() => new Error('课堂讲义引用无效。'));
 const validStatuses = new Set<HandoutBlockStatus>(['unpresented', 'presented', 'answered', 'skipped']);
@@ -199,6 +226,7 @@ export function parseHandoutDocument(input: unknown): HandoutDocument {
   const preparedByJobId = optBounded(raw.preparedByJobId, 80);
   return {
     version: 2, rev, blocks, ...(source ? { source } : {}),
+    ...(raw.reading !== undefined && { reading: handoutReading(raw.reading) }),
     ...(preparedByJobId ? { preparedByJobId } : {}),
     ...(archRaw ? { archivedSnapshot: { frozenAt: bounded(archRaw.frozenAt, 64), rev: parseRev(archRaw.rev) } } : {}),
   };

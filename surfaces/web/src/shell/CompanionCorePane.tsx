@@ -96,7 +96,7 @@ export function CompanionCorePane({
   const isTurnOnly = isTurnOnlySession({ source, attachment: attachment ?? shared, session: session ?? initial });
   const [turnPurpose, setTurnPurpose] = useState<IntakePurpose>(startWithReading ? 'learning' : 'save_only');
   const turnScoped = Boolean(curiosity) || isTurnOnly || turnPurpose === 'turn_only';
-  const { binding, setBinding, bindingError, setBindingError, startPrivateTurn } = usePrivateTurn(chat.start);
+  const { binding, setBinding, bindingError, setBindingError, startPrivateTurn } = usePrivateTurn(chat.start, curiosity);
   const permitted = useMemo(() => (turnScoped ? [] : (allSettings?.mcpServers ?? [])
     .filter(s => s.enabled && s.allowedTools.length)
     .map(({ id, url, allowedTools }) => ({ id, url, allowedTools }))), [allSettings?.mcpServers, turnScoped]);

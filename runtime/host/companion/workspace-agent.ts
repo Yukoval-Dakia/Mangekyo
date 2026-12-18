@@ -25,7 +25,7 @@ import { parseLearningReference, sourceReference, sourceRefV1, type SourceRefV1 
 import { catchUnavailable, isUlid, optionalRecord, recordAt, tryFactId } from '@mangekyo/module-activity/views/validation';
 import { posttestSubmissionType } from '@mangekyo/module-activity/views/retention-posttest';
 import { isWorkbookUnavailable } from '@mangekyo/module-activity/views/workbook-read-helpers';
-import { workbookAttemptType, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
+import { workbookAttemptType, workbookPaper, workbookPaperType } from '@mangekyo/module-activity/views/workbook-values';
 import { readFrozenWorkbookRecord } from '@mangekyo/module-activity/views/workbook-bank';
 import { projectOpenedLearning, type OpenedLearningRecord } from '@mangekyo/module-activity/views/workspace';
 import {
@@ -56,6 +56,7 @@ import { intakeTextOf } from '../core/reading.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { openObjectiveActivity } from '@mangekyo/module-companion/views/objective-evidence';
 import { readBoardLinks } from '../knowledge/board-notes.ts';
+import { practiceDirectoryEntry, readPracticeHistory, readSubmissionPart } from '../knowledge/practice-history.ts';
 import { readIntakeDiagramPng } from '../knowledge/routes.ts';
 import { openWorkspaceRelation } from '../knowledge/organizer.ts';
 import { resolveSource, type SourceTrack, type WorkspaceSourceRecipient } from '../knowledge/source-read.ts';
@@ -152,7 +153,7 @@ async function openLearningBatch(
 ) {
   let flowSnapPromise: ReturnType<typeof loadAuthorizedRecordFlowSnapshot> | undefined;
   const getFlowSnap = () => (flowSnapPromise ??= loadAuthorizedRecordFlowSnapshot(tx, {
-    purpose, maySend: access.maySend, workbookEvidence: true,
+    purpose, maySend: access.maySend, workbookEvidence: args.lens !== 'trajectory',
   }));
   function authorizedFlow({ snap, snapshots }: Awaited<ReturnType<typeof getFlowSnap>>, id: string, pinnedPage: boolean) {
     const projection = projectAgentRecordFlow(id, snap);
@@ -184,9 +185,53 @@ async function openLearningBatch(
       for (const witness of witnesses) access.track(...witness);
       return { ok: true as const, ...diagnosis };
     }
+    // A search catalog describes the currently shared submission. Reopening
+    // its columns must not carry an earlier grant into a new one. A classroom
+    // object explicitly bound to the historical turn has its own authority.
+    if (!current && typeof ref !== 'string' && ref.fact.type === workbookAttemptType &&
+        args.lens === 'raw' && (args.selection || args.wholeSubmission)) {
+      const latest = await readable(() => teachingRead(tx).fact(factId(id), { mode: 'following' }));
+      if (!latest || latest.ref.rev !== ref.fact.rev || !access.maySend(latest))
+        return unreadable(tx, id, access.known(id), access.maySend);
+      track(latest, 'following');
+    }
     const value = await read(ref, track);
     if (!value?.sourceRef || value.error) return unreadable(tx, id, access.known(id), access.maySend);
     const root = witnesses.find(([fact]) => fact.ref.id === id && fact.ref.rev === value.sourceRef?.fact.rev)?.[0];
+    const submission = root?.type === workbookAttemptType && value.sourceRef.anchor.kind === 'whole';
+    if (args.wholeSubmission && !submission)
+      return learningToolError('invalid_args', 'refs', '请指定交卷快照的 attempt id。', openLearningSearchNext);
+    if (args.lens === 'raw' && args.selection) {
+      if (root?.type === workbookPaperType && value.sourceRef.anchor.kind === 'whole') {
+        for (const witness of witnesses) access.track(...witness);
+        return learningToolError('invalid_args', 'refs', '此引用是发卷原件。要读交卷时的原题或原答，请选 attempt 的 id。', {
+          tool: 'search_learning', args: { kind: 'attempt', query: workbookPaper(root.value).title },
+          why: '按交卷时间选对应版本，保留选定的题号和栏目。',
+        });
+      }
+      const item = submission && readSubmissionPart(root, args.selection);
+      if (!item) return learningToolError('not_found', 'part', '题序不在当前授权的这版交卷中。', openLearningSearchNext);
+      for (const witness of witnesses) access.track(...witness);
+      return { ok: true as const, ...item };
+    }
+    if (args.lens === 'trajectory') {
+      const history = root && await readPracticeHistory(tx, root, (await getFlowSnap()).snap, { ...access, track }, args.selection);
+      if (!history && args.selection && args.selection !== 'catalog') return learningToolError('not_found',
+        args.selection.contrast ? 'part.contrast' : args.selection.samples ? 'part.samples' : 'part.sample',
+        '当前无法核准完整选择。请重读目录后再挑选。', {
+          tool: 'open_learning', args: { refs: input, lens: 'trajectory', part: 'catalog' }, why: '重新确认时间与可读版次。',
+        });
+      if (!history && submission) return learningToolError('not_found', 'refs', '这里没有可用的知识点对照。可改查指定的原始交卷。', {
+        tool: 'open_learning', args: { refs: input, lens: 'raw', part: 'submission' }, why: '确需整份时取这一版作答。',
+      });
+      if (!history) return learningToolError('not_found', 'refs', '请聚焦一个可读的概念，或含一至三个知识点的已交作答。', openLearningSearchNext);
+      for (const witness of witnesses) access.track(...witness);
+      return { ok: true as const, ...history };
+    }
+    if (submission && value.scope !== 'submission_only' && !args.wholeSubmission && args.part.kind === 'whole') {
+      for (const witness of witnesses) access.track(...witness);
+      return practiceDirectoryEntry(root);
+    }
     const result = root
       ? (projectOpenedLearning(value, root, args.part) ??
         learningToolError('not_found', 'part', args.part.kind === 'block' ? '未找到所选教材块。' : '没有找到所选题项。', openLearningSearchNext))
@@ -594,7 +639,8 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
 
   function admitRead(name: string, args: Record<string, unknown>, value: ReadValue, { witnesses, todoBasis }: LocalReadPayload) {
     const items = readItems(name, value);
-    const diagnosed = name === 'open_learning' && args.lens === 'diagnose' && items.some(i => i.lens === 'diagnose');
+    const diagnosed = name === 'open_learning' && (args.lens === 'diagnose' || args.lens === 'trajectory') &&
+      items.some(i => i.lens === args.lens);
     if (diagnosed) options.trackDiagnosis?.();
     const direct = new Set([value.id, args.related]);
     for (const item of items) {

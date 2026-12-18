@@ -412,10 +412,11 @@ async function bindAttachment(tx: ReadTransaction, requested: NonNullable<TurnRe
   else {
     const source = await readMaterialText(tx, requested.id);
     if (!source) throw invalidSelection();
-    attachment = { id: requested.id, title: source.title, text: textSlice(source.text, 0, 16_000).content, mode: requested.mode };
+    attachment = { ...requested, title: source.title, text: textSlice(source.text, 0, 16_000).content };
   }
   const basis = await attachmentSources(tx, attachment, bindId && { id: bindId, phase: 'bind' });
   if (!basis) throw invalidSelection();
+  if (attachment.exploration && !basis.turnOnly) throw new RequestError(400, '共探需要仅本轮材料。');
   if (basis.turnOnly && attachment.mode !== 'ask') throw new RequestError(400, '仅本轮材料只可用于本轮提问，暂不支持备课模式。');
   return { attachment, attachmentBasis: basis.digest, ...(basis.turnOnly && { turnOnly: true }) };
 }

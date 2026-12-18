@@ -518,9 +518,9 @@ export function BlockTree({
             <aside className="tb-reflection-pin" aria-label="我的思维图钉" key={pin.sourceId}>{pin.thoughtPin}</aside>
           ))}
           {editable && onQuickCommit && page.reflections?.pending.filter(item => item.blockId === block.id).map(item => {
-            const { kind, blockId, sourceId, sourceRev, accessEpoch, conceptId } = item;
+            const { kind, blockId, sourceId, sourceRev, accessEpoch, conceptId, quoteRange } = item;
             const decide = (decision: 'accept' | 'dismiss') => void onQuickCommit(
-              { kind, blockId, sourceId, sourceRev, accessEpoch, conceptId, decision }, null,
+              { kind, blockId, sourceId, sourceRev, accessEpoch, conceptId, decision, ...(quoteRange && { quoteRange }) }, null,
             );
             return (
               <aside key={sourceId} className="tb-reflection-row">

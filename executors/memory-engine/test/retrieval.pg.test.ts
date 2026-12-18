@@ -54,6 +54,15 @@ it.skipIf(!testDatabaseUrl)('clears direct and transitive retrieval rows in the 
         expect(await count('retrieval_index')).toBe(2);
         expect(await count('retrieval_embeddings')).toBe(1);
         if (change === 'save_only') {
+          const opened: string[] = [], expanded: string[] = [];
+          await recallStudyCandidates(tx, { query: '微分', anchors: [] }, {
+            held: new Set(), requireRelevance: true, embedding: { model: 'fixture', vector: [0.25, 0.75] },
+            async openCandidate(row) { opened.push(row.id); return undefined; },
+            async openNode(id) { expanded.push(id); return undefined; },
+            async openEdge() { return undefined; },
+          });
+          expect(opened).toContain(conceptId);
+          expect(expanded).toEqual([]);
           const write = (event: string, feedback: string) => tx.query('SELECT record_retrieval_use($1,$2,1,$3,$4,$5,NULL)',
             [learner, conceptId, event, 'companion_turn', feedback]);
           for (let index = 0; index < 5; index++) await write(String(index), 'unused');

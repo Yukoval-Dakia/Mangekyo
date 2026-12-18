@@ -4,6 +4,7 @@ export * from './json-repair.ts';
 export * from './sanitize-kit.ts';
 export * from './prompt-composer.ts';
 export * from './tool-registry.ts';
+export * from './evidence-window.ts';
 export * from './skill-registry.ts';
 export * from './agent-runner.ts';
 export * from './subagent.ts';

@@ -168,6 +168,8 @@ export type AgentSpec<TInput, TOutput> = {
     context: readonly AgentTurnMessage[], state: AgentTurnState, completion: Pick<Completion, 'model' | 'usage'>,
   ) => void | Promise<void>;
   readonly needsMoreWork?: (state: AgentTurnState, input: TInput) => string | null | Promise<string | null>;
+  /** Optional quality improvements yield to an already queued learner follow-up. */
+  readonly nudgeAfterFollowUps?: boolean;
   readonly isComplete?: (state: AgentTurnState, input: TInput) => boolean;
   readonly finalize: (state: AgentTurnState, input: TInput) => TOutput | Promise<TOutput>;
 };
@@ -900,16 +902,18 @@ async function runLoop<TInput, TOutput>(
           assistant: safeSlice(turn.content, 16_000),
         };
       } else {
-        const polled = await pollSteerWithLedger(roundBase, round, 0, !spec.needsMoreWork);
-        if (polled.steers.length > 0) {
-          nextTurn = { steering: true, texts: polled.steers.map(s => s.text), ...(turn.content.trim() ? { assistant: turn.content } : {}) };
+        const combined = !spec.needsMoreWork || spec.nudgeAfterFollowUps === true;
+        const polled = await pollSteerWithLedger(roundBase, round, 0, combined);
+        const queued = spec.nudgeAfterFollowUps ? [...polled.steers, ...polled.followUps] : polled.steers;
+        if (queued.length > 0) {
+          nextTurn = { steering: true, texts: queued.map(s => s.text), ...(turn.content.trim() ? { assistant: turn.content } : {}) };
         } else {
           const nudge = state.nudges < maxNudges ? ((await spec.needsMoreWork?.(state, input)) ?? null) : null;
           if (nudge) {
             state.nudges += 1;
             nextTurn = { texts: [nudge], ...(turn.content.trim() ? { assistant: safeSlice(turn.content, 4_000) } : {}) };
           } else {
-            const followUps = spec.needsMoreWork ? await pollFollowUpWithLedger(roundBase, round) : polled.followUps;
+            const followUps = combined ? polled.followUps : await pollFollowUpWithLedger(roundBase, round);
             if (followUps.length > 0) {
               nextTurn = { steering: true, texts: followUps.map(e => e.text), ...(turn.content.trim() ? { assistant: turn.content } : {}) };
             }
