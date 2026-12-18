@@ -32,7 +32,7 @@ import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { resolveSource, type WorkspaceSourceRecipient } from './source-read.ts';
 import { misconceptionWitnesses, readMisconceptions } from './misconceptions.ts';
 import { inventoryWitnesses, readCompanionInventory } from './companion-inventory.ts';
-import { conversationOrigin } from './companion-recall.ts';
+import { conversationOrigin, permitsRecallFact } from './companion-recall.ts';
 import { priorDiscussion } from './discussion-history.ts';
 import { openUnderstandingCitations } from './understanding-read.ts';
 import { queryCurrentMemoryClaims, claimDeadline, openClaimBasis, parseStoredClaim } from './claim-evidence.ts';
@@ -234,6 +234,8 @@ export async function collectRecallRegions(
     // An unrelated concept search must not implicitly open every method.
     if (options.methodCatalog && !method) return;
     async function collect(fact: FactSnapshot) {
+      if (playbookTriggers(fact.value).some(id => held.has(id))) return drop('held');
+      if (!permitsRecallFact(fact)) return;
       const pick = await readPlaybookRecall(fact, Date.parse(at), async ref => {
         if (held.has(ref.id)) return;
         return read.reopen({ ...ref, mode: 'following' });
@@ -249,9 +251,11 @@ export async function collectRecallRegions(
       });
     }
     if (method) {
-      if (held.has(method.id)) return;
+      if (held.has(method.id)) return drop('held');
       const fact = await open(method.id);
       if (!fact || fact.type !== 'learner.playbook') return;
+      if (playbookTriggers(fact.value).some(id => held.has(id))) return drop('held');
+      if (!permitsRecallFact(fact)) return;
       const current = witness(fact);
       if (current.rev === method.rev && current.epoch === method.epoch) await collect(fact);
       return;

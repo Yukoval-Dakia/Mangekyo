@@ -10,7 +10,7 @@ import { factId } from '../../../../kernel/src/declarations/ids.ts';
 import { structuredClaim } from '@mangekyo/module-companion/views/claim';
 import { memoryHoldType } from '@mangekyo/module-companion/views/memory-keypoints';
 import { stableId, studioLearner } from '../../core/identity.ts';
-import { previewLearnerContext } from '../../knowledge/learner-context.ts';
+import { createLearnerContextAssembler, previewLearnerContext } from '../../knowledge/learner-context.ts';
 import { recallLearnerMemory, type MemoryIntent, type RegionPage } from '../../knowledge/learner-context.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
 import { seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
@@ -238,4 +238,71 @@ studioPgTest('memory gateway memoryHold zero-leak covers management, history, pl
   expect(remaining).not.toContain(openMemory);
   expect(remaining).toContain(openClaim);
   expect(before.witnesses).toContainEqual(expect.objectContaining({ id: attemptId, rev: 2, epoch: '1' }));
+});
+
+
+studioPgTest('MAN-568 教法触发概念暂缓后装配、点读与发送依据均拒绝', async db => {
+  const concept = factId(stableId('pb-hold-concept')), book = factId(stableId('pb-hold-book')), turn = factId(stableId('pb-hold-turn'));
+  const sensitiveConcept = factId(stableId('pb-hold-sensitive-concept')), sensitiveBook = factId(stableId('pb-hold-sensitive-book'));
+  const methodText = '受控教法步骤不应泄漏', sensitiveText = '高敏教法步骤不应泄漏';
+  const expires = new Date(Date.now() + 86_400_000).toISOString();
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    const seed = seedStudioFact.bind(null, tx, tick);
+    await seed(turn, 'activity.studyTurn', {
+      sessionId: turn, caseId: 'companion', parentId: null, answer: '请用折射法', memoryVersion: 1,
+      workspaceRevision: 'w1', model: 'm', baseUrl: 'http://127.0.0.1:4000/v1',
+    }, ['storage', 'teaching']);
+    await seed(concept, 'activity.workspaceEntry', {
+      kind: 'concept', title: '折射', body: '光的折射', tags: [], links: [], basis: [],
+    }, ['storage', 'teaching']);
+    await seed(book, 'learner.playbook', {
+      status: 'verified', strategyId: '折射法', strategy_steps: [methodText],
+      scope: { triggerConcepts: [concept] }, governance: { ttlUntil: expires },
+    }, ['storage', 'teaching']);
+    await seed(sensitiveConcept, 'activity.workspaceEntry', {
+      kind: 'concept', title: '光谱', body: '光的色散', tags: [], links: [], basis: [],
+    }, ['storage', 'teaching']);
+    await seed(sensitiveBook, 'learner.playbook', {
+      status: 'verified', strategyId: '光谱法', strategy_steps: [sensitiveText], sensitivity: 'high',
+      scope: { triggerConcepts: [sensitiveConcept] }, governance: { ttlUntil: expires },
+    }, ['storage', 'teaching']);
+  }));
+  const assemble = () => db.snapshot({ learner: studioLearner }, tx => createLearnerContextAssembler(tx, {
+    companionRecall: { carePaused: false, maySend: () => true, scene: 'companion_turn', turnId: turn },
+  }).assemble({
+    surface: 'copilot', privacyProfile: 'standard', purposeMask: ['teaching'], anchorIds: [concept],
+    recipientCheck: async () => true, now: new Date().toISOString(), timeZone: 'UTC',
+  }));
+  const before = await assemble();
+  expect(before.blocks.map(block => block.renderedText).join('\n')).toContain(methodText);
+  const sensitive = await db.snapshot({ learner: studioLearner }, tx => createLearnerContextAssembler(tx, {
+    companionRecall: { carePaused: false, maySend: () => true, scene: 'companion_turn', turnId: turn },
+  }).assemble({
+    surface: 'copilot', privacyProfile: 'standard', purposeMask: ['teaching'], anchorIds: [sensitiveConcept],
+    recipientCheck: async () => true, now: new Date().toISOString(), timeZone: 'UTC',
+  }));
+  expect(JSON.stringify(sensitive)).not.toContain(sensitiveText);
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+    seedStudioFact(tx, tick, stableId('pb-hold-hold'), memoryHoldType, { target: concept, held: true }, ['storage']),
+  ));
+  const after = await assemble();
+  expect(JSON.stringify(after)).not.toContain(methodText);
+  expect(after.omissions).toContainEqual(expect.objectContaining({ blockId: 'B5', cause: 'held' }));
+  const packet = await recallLearnerMemory({
+    db, owner: { kind: 'session', id: stableId('pb-hold-read'), step: 'memory' },
+    scope: { preference: {}, links: [], conditions: [] }, intent: 'tutoring', maxBytes: 8192,
+    maySend: () => true, authorize: async () => {}, toolRead: true, scene: 'companion_turn',
+    retrievalQuery: '折射', retrievalAnchors: [concept], method: { id: book, rev: 1, epoch: '0' },
+  });
+  expect(packet).toBeDefined();
+  expect(JSON.stringify(packet!.bundle)).not.toContain(methodText);
+  expect(JSON.stringify(packet!.bundle.omitted)).toContain('held');
+  await db.snapshot({ learner: studioLearner }, async tx => {
+    const gatherTick = await readLearnerClock(tx);
+    const manifest = parseManifest({
+      version: 1, learner: tx.learner, purpose: 'teaching', gatherTick,
+      inputs: [workspaceInput({ id: book, rev: 1, epoch: '0', type: 'learner.playbook' })],
+    });
+    expect(await teachingMemoryBasis(tx, manifest, turn)).toBeUndefined();
+  });
 });

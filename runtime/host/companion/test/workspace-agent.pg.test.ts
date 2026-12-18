@@ -319,3 +319,26 @@ studioPgTest('reopens authorized workspace versions and searches directed knowle
   await save('更名');
   expect(writes).toBe(1);
 });
+
+
+studioPgTest('MAN-568 点名笔记直达通道按本轮原话返回 namedPages', async db => {
+  const pageId = stableId('named-568-page'), turnId = stableId('named-568-turn'), title = '潮汐记录';
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(async tick => {
+    await seedStudioFact(tx, tick, pageId, 'content.textbookPage', {
+      title, archived: true, basis: [], tags: [],
+      blocks: [{ id: 'b', parentId: null, body: { kind: 'text', text: '月相与潮汐' } }],
+    }, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, turnId, 'activity.studyTurn', {
+      sessionId: turnId, caseId: 'companion', parentId: null, answer: `请打开「${title}」`, memoryVersion: 1,
+      workspaceRevision: 'w1', model: 'm', baseUrl: 'http://127.0.0.1:4000/v1',
+    }, ['storage', 'teaching']);
+  }));
+  const tools = openWorkspaceTools({
+    db, turn: turnId, prior: [], authorize: async () => {}, maySend: () => true, track() {},
+  });
+  const found = JSON.parse(await tools.execute('search_workspace', { query: title, kind: 'page' }, 1));
+  expect(found.results).toEqual([]);
+  expect(found.namedPages).toEqual([expect.objectContaining({ id: pageId, title, rev: 1 })]);
+  const opened = JSON.parse(await tools.execute('open_learning', found.namedPages[0].open, 2));
+  expect(opened).toMatchObject({ ok: true, items: [expect.objectContaining({ id: pageId, title })] });
+});

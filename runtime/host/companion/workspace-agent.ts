@@ -20,6 +20,7 @@ import {
 import type { LearnerHost } from '../core/learner-host.ts';
 import { validateInteractiveArtifactV1 } from '@mangekyo/presentation-runtime';
 import { materialType } from '@mangekyo/module-activity/views/library-values';
+import { studyTurn } from '@mangekyo/module-activity/views/turn-values';
 import { organizerNoteType } from '@mangekyo/module-activity/views/organizer-note';
 import { parseLearningReference, sourceReference, sourceRefV1, type SourceRefV1 } from '@mangekyo/module-activity/views/source-values';
 import { catchUnavailable, isUlid, optionalRecord, recordAt, tryFactId } from '@mangekyo/module-activity/views/validation';
@@ -52,7 +53,7 @@ import { createStudioCommandHooks } from '../core/command-hooks.ts';
 import { confirmExternalSourceRead, createExternalSourceReader } from '../core/external-source-host.ts';
 import { purpose, studioHost, studioLearner, studioModule, teachingRead, toWitness } from '../core/identity.ts';
 import { openIntakeObjects } from '../core/intake-lifecycle.ts';
-import { intakeTextOf } from '../core/reading.ts';
+import { intakeTextOf, readOwnStudyTurn } from '../core/reading.ts';
 import { loadAuthorizedRecordFlowSnapshot } from '../core/record-flow.ts';
 import { openObjectiveActivity } from '@mangekyo/module-companion/views/objective-evidence';
 import { readBoardLinks } from '../knowledge/board-notes.ts';
@@ -789,7 +790,11 @@ export function openWorkspaceTools(options: WorkspaceToolsOptions) {
           todoBasis = radar.todoBasis;
         } else if (pythonAttempts) text = JSON.stringify(await readPythonAttempts(tx, args, access));
         else if (args.subject !== undefined) text = await searchCompanionSubject(tx, args, track, maySend, trackAssessment);
-        else text = await workspaceSearch(tx, args, track, maySend);
+        else {
+          const current = await readable(() => readOwnStudyTurn(tx, turn));
+          const learnerRequest = current ? trySync(() => studyTurn(current.value).answer) ?? undefined : undefined;
+          text = await workspaceSearch(tx, args, track, maySend, learnerRequest);
+        }
         const onlyKeys = [...submissionOnlyKeys].filter(k => !fullAttemptKeys.has(k) && witnesses.get(k)?.type === workbookAttemptType);
         return JSON.stringify({
           text, witnesses: [...witnesses.values()], assessmentBasis, intakeImage, board, todoBasis, sourceProjection: 1,

@@ -110,8 +110,14 @@ async function prepareFromMaterial(
     const quote = verifyEvidenceQuote(reading, evidence);
     if (!quote) throw new Error('请核对引文。');
     const { ref, rev, totalChars } = reading;
+    const parts: { start: number; end: number }[] = [];
+    for (const { start, end } of reading.parts) {
+      const last = parts.at(-1);
+      if (last && last.end === start) last.end = end;
+      else parts.push({ start, end });
+    }
     return {
-      ref, rev, totalChars, parts: reading.parts.map(({ start, end }) => ({ start, end })),
+      ref, rev, totalChars, parts,
       quote: { start: quote.start, end: quote.end },
     };
   };

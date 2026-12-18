@@ -77,8 +77,10 @@ export async function authorizedOrigin(tx: k.ReadTransaction, state: cls.Classro
     await hc.externalSourceSendBasis(tx, opened.basis, recipient, check);
     const { title, content, truncated } = opened.view;
     const parts = opened.reading?.parts;
+    const rendered = parts?.map((part, i) =>
+      (i > 0 && parts[i - 1]!.end < part.start ? '\n[…]\n' : '') + part.text).join('');
     return { origin, material: {
-      title, content: parts ? parts.map(part => part.text).join('\n[…]\n') : content, truncated, rev: origin.currentObject.rev,
+      title, content: rendered ?? content, truncated, rev: origin.currentObject.rev,
       ...(parts && receipt && { parts, quote: receipt.quote, totalChars: receipt.totalChars }),
     } };
   } catch (error) {

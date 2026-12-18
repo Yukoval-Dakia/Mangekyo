@@ -81,11 +81,17 @@ function handoutReading(input: unknown): HandoutReading {
         !Number.isSafeInteger(r.end) || r.start < 0 || r.end > totalChars || r.start >= r.end) throw new Error('无效原文区间。');
     return { start: r.start, end: r.end };
   };
-  const parts = raw.parts.map(range), quote = range(raw.quote);
-  if (parts.some((part, i) => i > 0 && parts[i - 1]!.end > part.start) ||
-      parts.reduce((n, p) => n + p.end - p.start, 0) > 3000 || quote.end - quote.start > 320 ||
-      !parts.some(p => p.start <= quote.start && quote.end <= p.end)) throw new Error('无法核对原文位置。');
-  return { ref: idField(raw.ref), rev: parseRev(raw.rev), totalChars, parts, quote };
+  const merged: Range[] = [];
+  for (const part of raw.parts.map(range)) {
+    const last = merged.at(-1);
+    if (last && last.end === part.start) merged[merged.length - 1] = { start: last.start, end: part.end };
+    else merged.push(part);
+  }
+  const quote = range(raw.quote);
+  if (merged.some((part, i) => i > 0 && merged[i - 1]!.end > part.start) ||
+      merged.reduce((n, p) => n + p.end - p.start, 0) > 3000 || quote.end - quote.start > 320 ||
+      !merged.some(p => p.start <= quote.start && quote.end <= p.end)) throw new Error('无法核对原文位置。');
+  return { ref: idField(raw.ref), rev: parseRev(raw.rev), totalChars, parts: merged, quote };
 }
 
 const idField = factIdParser(() => new Error('课堂讲义引用无效。'));

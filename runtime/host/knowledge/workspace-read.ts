@@ -391,14 +391,6 @@ function pagesWithTitle(tx: ReadTransaction, title: string, limit: number) {
   });
 }
 
-// Only an exact title present in the current request can replace the catalog
-// step. Ambiguity must not silently select the most recently modified page.
-export async function namedPageId(tx: ReadTransaction, title: string, request?: string) {
-  if (!title.trim() || !request?.includes(title)) return;
-  const ids = await pagesWithTitle(tx, title, 2);
-  return ids.length === 1 ? ids[0] : undefined;
-}
-
 export async function workspaceSearch(
   tx: ReadTransaction,
   args: Arguments,

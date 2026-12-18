@@ -16,6 +16,7 @@ import { slotType, storageRead } from '../core/identity.ts';
 import { openHypothesisObject } from './current-learning-object.ts';
 import { listMemoryHolds } from './memory-holds.ts';
 import { playbookPolicy } from './context-playbooks.ts';
+import { playbookTriggers } from './context-focus.ts';
 import { readRadarTodo } from './understanding-read.ts';
 import type { WorkspaceSourceRecipient } from './source-read.ts';
 
@@ -97,7 +98,7 @@ export async function teachingMemoryBasis(
         : (await readAvailable(() => storage.fact(input.id, { mode: 'pinned', rev: input.rev as Revision })))?.value;
     const obj = asRecord(data);
     if (status.type === 'learner.playbook') {
-      if (!obj || !playbookPolicy(obj, Date.now())) return;
+      if (!obj || !playbookPolicy(obj, Date.now()) || playbookTriggers(obj).some(id => held.has(id))) return;
       continue;
     }
     const claim = status.type === claimType ? parseStoredClaim(data) : undefined;

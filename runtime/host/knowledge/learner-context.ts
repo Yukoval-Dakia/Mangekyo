@@ -520,10 +520,12 @@ export function createLearnerContextAssembler(
           }
         }
         if (row.type === 'learner.playbook') {
-          if (heldFactIds.has(row.id)) return omit('held');
+          if (heldFactIds.has(row.id) || playbookTriggers(row.data).some(id => heldFactIds.has(id))) return omit('held');
+          if (!permitsRecallFact(snapshot)) return;
           if (companion && (recallPaused || !relevantPlaybook(row.data, concepts))) return;
           const recall = await contextPlaybook(
-            tx, snapshot, nowMs, effectivePurposeMask, heldFactIds, input.recipientCheck, factReaders, [...concepts],
+            tx, snapshot, nowMs, effectivePurposeMask, heldFactIds,
+            async f => permitsRecallFact(f) && await input.recipientCheck(f), factReaders, [...concepts],
           );
           if (!recall) return omit('purpose_denied');
           playbooks.push(playbookCandidate(row, recall, focus.supportFor(playbookTriggers(row.data)), !!companion?.methodCatalog));
@@ -984,8 +986,10 @@ async function firstTurnSlots(
     if (!block || (block !== 'B0' && held.has(row.id)) || !maySend(fact)) continue;
     // A source can be much larger than the slot. Keep only its witness between candidates.
     if (row.type === 'learner.playbook') {
-      if (assembled || carePaused || !relevantPlaybook(data, concepts)) continue;
-      const recall = await contextPlaybook(tx, fact, nowMs, [teachingPurpose], held, maySend, snapshotFactReaders(tx), [...concepts]);
+      if (assembled || carePaused || playbookTriggers(data).some(id => held.has(id)) || !permitsRecallFact(fact) ||
+          !relevantPlaybook(data, concepts)) continue;
+      const recall = await contextPlaybook(tx, fact, nowMs, [teachingPurpose], held,
+        async f => permitsRecallFact(f) && await teachingRecipient(maySend)(f), snapshotFactReaders(tx), [...concepts]);
       if (recall) playbookCandidates.push({
         ...recall, root: toWitness(fact, 'following'), basis: recall.basis.map(s => toWitness(s, 'following')),
       });
