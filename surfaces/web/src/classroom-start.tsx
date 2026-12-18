@@ -569,7 +569,7 @@ export function ClassroomStart({
                       {room.handoutDegraded
                         ? '可以先做自查，也可以重新准备讲义。'
                         : room.blockCount
-                          ? `共 ${room.blockCount} 块活讲义 · 已学 ${done}/${room.blockCount} 块`
+                          ? `活讲义 · 已展示 ${done}/${room.blockCount} 块`
                           : <MathLabel text={`当前进度：${room.activeStepTitle ?? '进行中'}`} />}
                     </p>
                     {total > 0 && <div className="classroom-card-track" aria-hidden="true"><span style={{ width: `${pct}%` }} /></div>}

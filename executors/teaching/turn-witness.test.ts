@@ -1,6 +1,15 @@
 import { expect, it, vi } from 'vitest';
 import { createTurnWitnessLedger } from './turn-witness.ts';
 import { checkQuotations, recalledEvidence } from './recall-evidence.ts';
+import { lessonFocus, lessonQuotations, quoteLessonReply } from './skills/lesson-reading.ts';
+
+it('MAN-569 lesson copy tokens stay field/turn bound and experiments reopen same view', async () => {
+  const source = { teachBack: '1.2e-6 米。', diagram: 'initial_definition', excerpt: 'script' }, result = lessonQuotations(source, 'first'), quotes = result.quotes, token = [...quotes.keys()][0]!;
+  expect([quoteLessonReply(token.slice(0, -1), quotes), quoteLessonReply(token, quotes), quoteLessonReply(token, lessonQuotations(source, 'next').quotes)]).toEqual(['', source.teachBack, '']);
+  const data = { diagram: 'initial_definition', excerpt: 'axis', blockId: 'v', handoutRev: 4 }, trial = { vary: 'hours', at: [1, 3] }, measurements = { vary: 'hours', rows: [{ value: 1 }] }, args = { ref: 'v', rev: 4, ...trial };
+  const read = async (load: Parameters<typeof lessonFocus>[0]) => JSON.parse((await (await lessonFocus(load)).read!.execute(args)).content);
+  expect([await read(async () => ({ ...data, measurements })), await read(async next => next ? { ...data, measurements, handoutRev: 5 } : { ...data, measurements })]).toEqual([{ hypothetical: true, measurements }, { available: false }]);
+});
 
 it('MAN-568 a linked method name may be quoted but earns no step credit even if the step contains it', () => {
   const w = { id: '01ARZ3NDEKTSV4RRFFQ69G5FAV', rev: 2, epoch: '3', type: 'learner.playbook' };

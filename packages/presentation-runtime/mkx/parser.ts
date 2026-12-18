@@ -32,23 +32,30 @@ export function splitMkxSegments(markdown: string, { streaming = false }: MkxOpt
 
 type Block = Extract<MkxSegment, { kind: 'mkx' }>;
 
-export function rewriteMkxFences(markdown: string, replace: (block: Block) => string | undefined) {
+export function rewriteMkxFences(markdown: string, replace: (block: Block) => string | { source: string } | undefined) {
   let result = '';
   let cursor = 0;
-  scanMarkdown(markdown, false, (block, start, end) => {
+  scanMarkdown(markdown, false, (block, start, end, sourceStart) => {
     const text = replace(block);
     if (text === undefined) return;
+    if (typeof text !== 'string') {
+      result += markdown.slice(cursor, sourceStart) + text.source;
+      cursor = sourceStart + block.source.length;
+      return;
+    }
     result += markdown.slice(cursor, start) + text;
     cursor = end;
   });
   return result + markdown.slice(cursor);
 }
 
-function scanMarkdown(markdown: string, streaming: boolean, visit?: (block: Block, start: number, end: number) => void) {
+function scanMarkdown(
+  markdown: string, streaming: boolean, visit?: (block: Block, start: number, end: number, sourceStart: number) => void,
+) {
   const segments: MkxSegment[] = [];
   let openingStart = 0;
   function emit(block: Block, end: number) {
-    visit?.(block, openingStart, end);
+    visit?.(block, openingStart, end, fence!.start);
     segments.push(block);
   }
   let textStart = 0;
@@ -120,7 +127,14 @@ function delimitedEnd(source: string, start: number): number {
   return -1;
 }
 
-export function parseMkx(source: string, { streaming = false, mode }: MkxOptions = {}): MkxDocument {
+export function parseMkx(source: string, options: MkxOptions = {}): MkxDocument {
+  return scanMkx(source, options);
+}
+
+export function scanMkx(
+  source: string, { streaming = false, mode }: MkxOptions,
+  attribute?: (tag: string, key: string, attr: MkxAttribute, start: number, end: number) => void,
+): MkxDocument {
   const doc: MkxDocument = { protocol: 'mkx', version: MKX_VERSION, children: [], complete: false, errors: [] };
   const stack: MkxElement[] = [];
   let pos = 0;
@@ -231,6 +245,7 @@ export function parseMkx(source: string, { streaming = false, mode }: MkxOptions
           return stopTag('Invalid attribute value');
         }
         attrs[key] = attr;
+        attribute?.(tag, key, attr, start, pos);
         skipSpace();
       } else {
         attrs[key] = true;

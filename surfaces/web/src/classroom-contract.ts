@@ -24,6 +24,7 @@ export interface HandoutQuestionAnswerState {
 
 type HandoutBlockBase = {
   id: string; title: string; status: HandoutBlockStatus; frozenAtRev?: number; updatedByAiRev?: number;
+  teachBack?: string;
 };
 
 export type HandoutBlock =
@@ -75,7 +76,11 @@ export const handoutReady = (room: HandoutStatus) => room.handoutReady === true 
 export const DRAFT_LABEL = '自查草稿 · 可重新备讲义';
 
 export interface Classroom extends HandoutStatus {
-  material?: { title: string; rev: number; content: string; truncated: boolean };
+  material?: {
+    title: string; rev: number; content: string; truncated: boolean;
+    parts?: readonly { start: number; end: number; text: string }[];
+    quote?: { start: number; end: number }; totalChars?: number;
+  };
   readonly exampleContrasts?: ExampleContrasts;
   isDay1FirstLesson?: true;
   curiosityEcho?: import('./CuriosityEcho').Echo | null;

@@ -731,9 +731,9 @@ studioPgTest('MAN-424 同一原件与学法在直开、后台交付和撤权后�
     const text = String(messages.find(m => m.role === 'user')!.content);
     const input = JSON.parse(text.slice(text.indexOf('{')));
     seen.push(input);
-    return JSON.stringify({ blocks: [
+    return JSON.stringify({ teachBack: '请口述速度变化量如何计算。', blocks: [
       { kind: 'explanation', title: '条件', markdown: input.currentLearningObject?.content ?? '20 m/s' },
-      { kind: 'question', title: '自拟例', snapshot: { kind: 'short-answer', prompt: '改成 8 秒呢？' } },
+      { kind: 'question', title: '自拟例', snapshot: { kind: 'short-answer', prompt: '改成 8 秒，平均加速度是多少？' }, gradingKey: { expected: '-1.5 m/s²', explanation: '(0 − 12) ÷ 8 = −1.5 m/s²' } },
     ] });
   }, true);
   const { send } = studioTestCommands(db, [interaction.activity], 'man424', 'teaching');
@@ -758,7 +758,7 @@ studioPgTest('MAN-424 同一原件与学法在直开、后台交付和撤权后�
   expect(JSON.stringify([queued.job.input, done?.result])).not.toContain('12 m/s');
   const room = await rooms.prepInBackground(next.job.input);
   expect(room.material).toMatchObject({ rev: 1, content: expect.stringContaining(body) });
-  expect(room.handout?.blocks[0]).toMatchObject({ markdown: room.material!.content, conceptId: prep.conceptId });
+  expect(room.handout?.blocks[0]).toMatchObject({ markdown: room.material!.content, teachBack: '请口述速度变化量如何计算。', conceptId: prep.conceptId });
   expect(room.studyMethodPlan?.steps).toEqual(direct.studyMethodPlan!.steps);
   expect(seen.map(request => request.conceptId)).toEqual([undefined, prep.conceptId]);
   for (const request of seen) expect(request).toMatchObject({
@@ -770,9 +770,9 @@ studioPgTest('MAN-424 同一原件与学法在直开、后台交付和撤权后�
 });
 
 studioPgTest('MAN-474 教学课堂手写卷冻结已学块，教材换版后拒绝发行和复读', async db => {
-  await using interaction = await openInteraction(db, () => JSON.stringify({ blocks: [
+  await using interaction = await openInteraction(db, () => JSON.stringify({ teachBack: '请口述矩形面积的算法。', blocks: [
     { id: 'shown', kind: 'explanation', title: '面积', markdown: '长乘宽' },
-    { id: 'later', kind: 'question', title: '随堂题', snapshot: { kind: 'short-answer', prompt: '长三宽二呢？' } },
+    { id: 'later', kind: 'question', title: '随堂题', snapshot: { kind: 'short-answer', prompt: '长三宽二呢？' }, gradingKey: { expected: '6', explanation: '3 × 2 = 6' } },
   ] }), true);
   const [content, capture] = await loadStudioTestModules('content', 'capture');
   const { send } = studioTestCommands(db, [content], 'man474', 'teaching');
@@ -843,7 +843,7 @@ studioPgTest('MAN-568 跨预览边界引文展开建课且重开不插入伪省�
   await using interaction = await openInteraction(db, (_, __, messages) => {
     seen.push(JSON.stringify(messages));
     if (seen.length === 1) return JSON.stringify({ open: { ref: id, rev: 1, start: 600 } });
-    return JSON.stringify({ evidence: { ref: id, rev: 1, quote }, blocks: [
+    return JSON.stringify({ evidence: { ref: id, rev: 1, quote }, teachBack: '请口述边界。', blocks: [
       { kind: 'explanation', title: '条件', markdown: quote },
       { kind: 'question', title: '验证', snapshot: { kind: 'short-answer', prompt: '再加一句呢？' },
         gradingKey: { expected: '边界', explanation: '核对边界' } },

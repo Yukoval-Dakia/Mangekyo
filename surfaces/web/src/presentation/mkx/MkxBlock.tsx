@@ -3,7 +3,7 @@ import type {
   SymRoleTone, InlineNode, MkxOptions, MkxElement, MkxNode, MkxMetadata, ArtifactVisualMode,
 } from '@mangekyo/contracts/presentation';
 import {
-  hasInline, isMkxRoot, isSymRoleTone, mkxSummary,
+  hasInline, isMkxRoot, isSymRoleTone, mkxSummary, resolveMkxValues,
   stripMkxToFallback, parseInline, parseMkx, validateMkxDocument,
 } from '@mangekyo/presentation-runtime/mkx';
 import { isRecord } from '../../shared/safe-values.ts';
@@ -74,21 +74,7 @@ function prepare(source: string, options: MkxOptions) {
 type Model = NonNullable<ReturnType<typeof prepare>>;
 
 function compute(model: Model, values: Readonly<Record<string, SymValue>>, clocks?: Clocks) {
-  const vars: Values = Object.create(null);
-  const pending = new Map(model.declarations);
-  // Resolve forward references too. A cycle or undefined expression cannot keep the loop alive.
-  while (pending.size) {
-    const previous = pending.size;
-    for (const [name, { tag, attrs }] of pending) {
-      const current = tag === 'State' ? values[name] : clocks?.get(name)?.value;
-      const expr = tag === 'State' ? attrs.initial ?? attrs.value ?? '0' : tag === 'Derive' ? attrs.expr ?? attrs.value : undefined;
-      const value = typeof current === 'number' || typeof current === 'boolean' ? Number(current) : numeric(expr, vars, NaN);
-      if (!Number.isFinite(value)) continue;
-      vars[name] = value;
-      pending.delete(name);
-    }
-    if (pending.size === previous) break;
-  }
+  const { vars, pending } = resolveMkxValues(model.declarations, values, clocks);
   const display: Record<string, SymValue> = { ...vars };
   for (const [name, node] of model.declarations) {
     const value = values[name];

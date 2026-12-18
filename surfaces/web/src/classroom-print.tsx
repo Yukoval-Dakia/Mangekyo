@@ -60,6 +60,7 @@ function Paper({ value, presentedOnly = false }: { value: Sheet; presentedOnly?:
               </>
             )}
             {block.kind === 'mkx' && <p>{block.fallback}</p>}
+            {block.teachBack && !room.carePause && block.status !== 'skipped' && <p>口头复述 · 不计分　{block.teachBack}</p>}
             {block.kind === 'artifact' && (
               <p>{typeof block.view.fallback === 'string' ? stripMkxToFallback(block.view.fallback) : '交互图解（打印回退）'}</p>
             )}

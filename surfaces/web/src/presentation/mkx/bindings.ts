@@ -1,12 +1,11 @@
 import type { KeyboardEvent, PointerEvent, SyntheticEvent } from 'react';
-import { evaluateMathExpr } from '@mangekyo/presentation-runtime/math-expr';
 import type { InlineNode, MkxAttribute, MkxElement, MkxNode } from '@mangekyo/contracts/presentation';
-import { mapDollarMath, stripInline } from '@mangekyo/presentation-runtime/mkx';
+import { numeric, raw, shown, sliderSettings, stripInline, text, type Values } from '@mangekyo/presentation-runtime/mkx';
 import { sanitizeSymKey, type SymRoleTone, type SymValue } from '../page-doc-state.ts';
 import type { useClocks } from './clock.tsx';
 
 type Attr = MkxAttribute | undefined;
-export type Values = Record<string, number>;
+export { format, numeric, raw, shown, sliderSettings, text, type Values } from '@mangekyo/presentation-runtime/mkx';
 export interface Scene extends ReturnType<typeof useClocks> {
   repeats: Map<MkxElement, Scene[]>;
   branches: Map<MkxElement, Branch>;
@@ -32,44 +31,6 @@ export interface NodeProps {
   scene: Scene;
 }
 
-export function raw(a: Attr): string {
-  return typeof a === 'object' ? a.expr : a === true ? 'true' : a ?? '';
-}
-
-export function numeric(a: Attr, vars: Values, fallback = 0): number {
-  const expr = raw(a).trim();
-  if (!expr) return fallback;
-  if (expr === 'true' || expr === 'false') return Number(expr === 'true');
-  const n = evaluateMathExpr(expr, vars);
-  return Number.isFinite(n) ? n : fallback;
-}
-
-export function format(n: number) {
-  return Number.isFinite(n) ? String(Number(n.toPrecision(10))) : '—';
-}
-
-export function sliderSettings({ attrs }: MkxElement, vars: Values, limits?: [number, number]) {
-  const start = numeric(attrs.min, vars);
-  const end = Math.max(start, numeric(attrs.max, vars, 100));
-  const rawStep = numeric(attrs.step, vars, 1);
-  const step = rawStep > 0 ? rawStep : 1;
-  if (!limits) return { min: start, max: end, step, empty: false };
-  const [lo, hi] = limits;
-  // HTML range steps start at min. Keep the original lattice when a drag narrows the interval.
-  const index = Math.ceil(Number(((lo - start) / step).toPrecision(15)));
-  const first = index === 0 ? start : Number((start + index * step).toPrecision(15));
-  const min = Math.max(lo, first);
-  if (!Number.isFinite(min) || min > hi) return { min: start, max: end, step, empty: true };
-  return { min, max: hi, step, empty: false };
-}
-
-export function text(a: Attr, vars: Values): string {
-  if (typeof a === 'object') return format(numeric(a, vars, NaN));
-  const value = raw(a);
-  const interpolate = (part: string) => part.replace(/\{([^{}]+)\}/g, (_, expr) => format(evaluateMathExpr(expr, vars)));
-  return value.includes('$') ? mapDollarMath(value, interpolate, span => span).join('') : interpolate(value);
-}
-
 export function content(nodes: MkxNode[], vars: Values) {
   return nodes.map(n => n.kind === 'text' ? stripInline(n.text, true) : n.kind === 'expr' ? text(n, vars) : '').join('');
 }
@@ -77,10 +38,6 @@ export function content(nodes: MkxNode[], vars: Values) {
 export function numbers(a: Attr, vars: Values) {
   const items = raw(a).split(/[\s,[\]"]+/).filter(Boolean).map(v => numeric(v, vars, NaN));
   return items.every(Number.isFinite) ? items : [];
-}
-
-export function shown(node: MkxElement, vars: Values) {
-  return node.attrs.visible === undefined || Boolean(numeric(node.attrs.visible, vars));
 }
 
 export function brush(node: MkxElement, scene: Scene, key = sanitizeSymKey(node.attrs.sym)) {

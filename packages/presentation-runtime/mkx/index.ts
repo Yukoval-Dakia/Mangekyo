@@ -9,9 +9,11 @@ export * from './validator.ts';
 export * from './inline.ts';
 export { dollarMathPattern, mapDollarMath, splitMathExcerpt } from './dollar-math.ts';
 export {
-  companionMarkdown, splitCompanionTurn, stripArtifactAnchors,
+  companionMarkdown, splitCompanionTurn, stripArtifactAnchors, prepareDiagramRepair,
   MKX_MAX_BLOCKS, limitCompanionDiagrams, MKX_SYM, MKX_SYM_VALUE, mkxSummary, stripMkxToFallback, stripPendingSymTail,
 } from './fallback.ts';
 export { SIM_CHANNEL, simBindings, simPatch } from './sim.ts';
 export { SIM_SHELL } from './sim-shell.ts';
 export { forbiddenMkxAssessmentText, mkxPromptSlots, validateMkxAssessmentBindings } from './assessment.ts';
+export { format, metricDisplay, numeric, raw, resolveMkxValues, shown, sliderSettings, text, type Values } from './values.ts';
+export { sampleMkxMetrics, type MkxTrial } from './measurements.ts';

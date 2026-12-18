@@ -15,7 +15,7 @@ import type { LoadedModule } from '@mangekyo/kernel/host-api';
 import { assertCurrentLessonSource, resolveLesson, prepareLesson, classroomCommandId } from './classroom-start.ts';
 import { prepareClassroomHandout, validConceptId, type PreparedClassroomHandout } from '../knowledge/classroom-prep.ts';
 import * as hc from '../core/index.ts';
-import { readClassroomCarePause } from '@mangekyo/module-activity/views/classroom-care-pause';
+import { handoutCare } from './classroom-focus.ts';
 import { readSessionHistory } from '../knowledge/session-history.ts';
 import { authorizedOrigin, authorizedReply, readTurn, unavailable } from '../knowledge/classroom-authority.ts';
 import type { openTextbook } from '../knowledge/textbook.ts';
@@ -114,7 +114,7 @@ const classroomListSummary = (id: k.FactId, rev: k.Revision, state: cls.Classroo
   return {
     id, rev, sessionId: state.sessionId, topic: state.topic, minutes: state.minutes,
     stepCount: state.steps.length,
-    completedSteps: state.steps.filter(s => s.status === 'presented' || s.status === 'skipped').length,
+    completedSteps: state.steps.filter(s => s.status === 'presented').length,
     ...ho.projectHandoutStatus(state.handout),
     ...(state.handout ? { blockCount: state.handout.blocks.length, completedBlocks } : {}),
     ...(state.handout?.preparedByJobId ? { preparedByJobId: state.handout.preparedByJobId } : {}),
@@ -179,12 +179,11 @@ async function readClassroom(tx: k.ReadTransaction, id: k.FactId, check: k.Exter
   const intro = clsView.isIntroLesson(fact.value) && (await clsView.day1Classrooms(tx)).includes(fact.ref.id);
   const plan = await resolvePendingPlan(tx, fact.value, check, intro);
   let state: cls.Classroom = plan.state;
-  const { rows: [pauseRow] } = await readClassroomCarePause(tx, hc.slotType, state.sessionId);
-  const topicCrisis = evaluateCrisisSupport(state.topic) !== undefined;
-  if (topicCrisis || pauseRow?.start || plan.startCrisis) state = { ...state, topic: '安全支持对话' };
+  const care = await handoutCare(tx, state.sessionId, state.topic);
+  if (care.hideTopic || plan.startCrisis) state = { ...state, topic: '安全支持对话' };
   const active = clsView.activeClassroomStep(state);
   const step = active?.turnId && !state.handout ? await authorizedReply(tx, active.turnId, check) : undefined;
-  const carePause = Boolean(plan.carePause || (step?.status === 'ready' && step.carePause) || pauseRow?.any || topicCrisis);
+  const carePause = Boolean(plan.carePause || (step?.status === 'ready' && step.carePause) || care.paused);
   const generation = plan.startCrisis || (state.handout && !state.pending) ? ('ready' as const) : (plan.generation ?? step?.status);
   return { fact, state, origin, material, generation, intro, adjustmentFailed: plan.adjustmentFailed ?? false, carePause };
 }
