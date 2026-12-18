@@ -196,7 +196,9 @@ async function applyFactWritesCore(
       const action = write.kind === 'retract' ? 'retract' : 'change purpose of';
       failWrite(`Companion cannot ${action} sticky fact: ${write.id}`);
     }
-    if (write.kind === 'revise' && !(await isUneditedCompanionDraft(tx, write.id, row!.sticky))) {
+    if (write.kind === 'revise' && !(await isUneditedCompanionDraft(tx, write.id, {
+      purpose: options.purpose, sticky: row!.sticky,
+    }))) {
       throw new ProtectedDraftError('Only an unedited companion draft can be revised');
     }
     if (write.kind === 'correct' || write.kind === 'restore' || write.kind === 'revise') {

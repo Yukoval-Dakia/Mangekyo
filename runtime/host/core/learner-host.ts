@@ -114,6 +114,23 @@ export function createLearnerHost(db: Db, learner: LearnerId, options: {
                 const target = typeof value.target === 'string' ? value.target : '';
                 if (target) {
                   const key = stableId('hold', ref.id, kind, String(ref.rev), target);
+                  let livePattern = false;
+                  try {
+                    const rows = await listLiveFactRows(tx, {
+                      types: [misconceptionPatternType], ids: [factId(target)], limit: 1,
+                    });
+                    if (rows[0]) {
+                      const pattern = parseMisconceptionPattern(rows[0].data);
+                      livePattern = !pattern.withdrawn && pattern.mergedIntoId === null;
+                    }
+                  } catch {
+                    livePattern = false;
+                  }
+                  if (livePattern) {
+                    await alignPattern(
+                      target, stableId('hold-pattern', ref.id, kind, String(ref.rev), target), originActor,
+                    );
+                  }
                   await alignReferencing(target, 'concept', key, originActor);
                   await alignReferencing(target, 'source', key, originActor);
                 }

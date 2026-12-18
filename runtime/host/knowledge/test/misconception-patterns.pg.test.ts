@@ -888,3 +888,125 @@ studioPgTest('MAN-644 R3 拍卷图谱不为暂缓错因模式授予教学边', a
   expect((await sync('unheld-644')).state).toBe('done');
   expect(await edgePurpose()).toEqual(expect.arrayContaining(['storage', 'teaching']));
 });
+
+studioPgTest('MAN-644 R4 来源暂缓或撤回时模式用途 fail-closed', async db => {
+  const f = await fixture(db);
+  const a1 = await f.submit('attempt-644-r4-f1');
+  const a2 = await f.submit('attempt-644-r4-f2');
+  await f.teachCurrent(a1, true);
+  const [ref1, ref2] = await f.host.snapshot(tx => Promise.all([
+    f.host.read(tx, 'storage').fact(a1, { mode: 'following' }),
+    f.host.read(tx, 'storage').fact(a2, { mode: 'following' }),
+  ]));
+  const patternId = misconceptionPatternId(f.concept, 'tag:fail-closed');
+  const def = await f.define('fail-closed', {
+    id: patternId, conceptId: f.concept, patternKey: 'tag:fail-closed',
+    sourceRefs: [
+      {
+        id: a1, rev: ref1.ref.rev, accessEpoch: ref1.accessEpoch,
+        origin: 'activity.workbookAttempt', itemId: f.item,
+      },
+      {
+        id: a2, rev: ref2.ref.rev, accessEpoch: ref2.accessEpoch,
+        origin: 'activity.workbookAttempt', itemId: f.item,
+      },
+    ],
+    purpose: 'storage',
+  });
+  expect((await f.decide(def.proposals[0]!)).wrote).toHaveLength(1);
+  expect((await f.patternRow(patternId))?.purpose).toEqual(['storage']);
+  await f.hold(a2, true);
+  expect((await f.patternRow(patternId))?.purpose).toEqual(['storage']);
+  await f.hold(a2, false);
+  await db.query(
+    'UPDATE facts SET retracted_rev=current_rev WHERE learner_id=$1 AND id=$2',
+    [studioLearner, a2],
+  );
+  const align = await f.run({
+    requestId: 'align-r4-retracted-644',
+    type: 'learner.alignMisconceptionPatternPurpose',
+    purpose: 'storage',
+    actor: 'learner',
+    input: { id: patternId },
+  });
+  expect(align.state).toBe('done');
+  expect((await f.patternRow(patternId))?.purpose).toEqual(['storage']);
+});
+
+studioPgTest('MAN-644 R4 解除模式本体暂缓后校准用途', async db => {
+  const f = await fixture(db);
+  const a1 = await f.submit('attempt-644-r4-t1');
+  await f.teachCurrent(a1, true);
+  const patternId = (await f.patterns())[0]!.id as FactId;
+  expect((await f.patternRow(patternId))?.purpose).toEqual(['storage', 'teaching']);
+  await f.hold(patternId, true);
+  await f.teachCurrent(a1, false);
+  expect((await f.patternRow(patternId))?.purpose).toEqual(['storage', 'teaching']);
+  await f.hold(patternId, false);
+  expect((await f.patternRow(patternId))?.purpose).toEqual(['storage']);
+});
+
+studioPgTest('MAN-644 R4 指针检索按概念与模式族隔离', async db => {
+  const f = await fixture(db);
+  const checkId = id('r4-check');
+  await f.seed(checkId, 'activity.interactiveCheck', {
+    checkId,
+    conceptIds: [f.concept],
+    intent: 'diagnose',
+    promptSummary: 'r4',
+    response: { answers: [] },
+    outcome: 'incorrect',
+    errorStage: 'execution',
+    occurredAt: new Date().toISOString(),
+  });
+  const patternId = misconceptionPatternId(f.concept, 'tag:r4-state');
+  const def = await f.define('r4-state', {
+    id: patternId,
+    conceptId: f.concept,
+    patternKey: 'tag:r4-state',
+    sourceRefs: [{
+      id: checkId, rev: 1, accessEpoch: '0',
+      origin: 'activity.interactiveCheck', itemId: checkId,
+    }],
+    purpose: 'teaching',
+  }, 'teaching');
+  expect((await f.decide(def.proposals[0]!)).wrote).toHaveLength(1);
+  expect((await f.patternRow(patternId))?.purpose).toEqual(['storage', 'teaching']);
+  const c2 = id('r4-concept-2');
+  const c2Asset = parseAsset({
+    kind: 'concept', title: '无关概念', aliases: [], blocks: [], basis: [],
+  });
+  await f.seed(c2, 'content.asset', c2Asset);
+  const m2 = id('r4-pointer-m2');
+  await f.seed(m2, misconceptionType, {
+    source: { id: checkId, rev: 1, accessEpoch: '0' },
+    origin: 'activity.interactiveCheck',
+    itemId: checkId,
+    conceptId: c2,
+    patternId: misconceptionPatternId(c2, 'unclassified'),
+  }, ['storage']);
+  await f.host.lockedTx(tx => tx.withLearnerWrite(async tick => {
+    await syncMisconceptionStates(tx, tick, [], { force: true, conceptIds: [f.concept] });
+  }));
+  const [state] = await f.states([patternId]);
+  expect(state).toBeDefined();
+  const manifest = state?.manifest as { inputs?: { kind: string; id?: string }[] };
+  expect(manifest.inputs?.some(input => input.id === m2)).toBe(false);
+  const slotRef = {
+    learner: studioLearner, type: misconceptionStateType, key: patternId,
+  };
+  const teachingSlot = await f.host.snapshot(tx =>
+    f.host.read(tx, 'teaching').slot(slotRef, { mode: 'following' }));
+  expect(teachingSlot.outcome.kind).toBe('value');
+  await eraseOriginal(db, f.host.scope, {
+    actor: 'learner',
+    confirmed: true,
+    requestId: commandId(id('erase-r4-m2')),
+    root: m2,
+    expectedRev: 1,
+  }, async () => ({ ids: [m2], commandTypes: [], hasObject: false }), async () => {});
+  expect(await f.states([patternId])).toHaveLength(1);
+  const afterErase = await f.host.snapshot(tx =>
+    f.host.read(tx, 'teaching').slot(slotRef, { mode: 'following' }));
+  expect(afterErase.outcome.kind).toBe('value');
+});

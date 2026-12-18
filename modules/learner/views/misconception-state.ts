@@ -6,8 +6,9 @@ import { resolveMisconceptionParent } from '@mangekyo/module-content/views/misco
 import { arr, canonicalErrorStage, rec, str, type ErrorStage } from './mastery.ts';
 import { contribution, type MisconceptionStatus } from './misconception.ts';
 import {
-  isMisconceptionFactHeld, misconceptionPatternType, openPatternSource, parseMisconceptionPattern,
-  resolveMisconceptionPattern, type MisconceptionPattern, type MisconceptionPatternSource,
+  isMisconceptionFactHeld, misconceptionPatternId, misconceptionPatternType, openPatternSource,
+  parseMisconceptionPattern, resolveMisconceptionPattern, type MisconceptionPattern,
+  type MisconceptionPatternSource,
 } from './misconception-pattern.ts';
 import { isModelCompetitionOutput, modelCompetitionType } from './model-competition.ts';
 import { workbookAppealGradeId, workbookAppealGradeType } from './workbook-appeal-grade.ts';
@@ -230,7 +231,9 @@ export async function collectMisconceptionState(
   for (const sourcePattern of patterns) {
     for (const entry of sourcePattern.pattern.sourceRefs) await addEvidence(sourcePattern.pattern, entry);
   }
-  const pointerRefs = await listReadableFactRefs(read, ['learner.misconception'], 512);
+  const pointerRefs = await listReadableFactRefs(read, ['learner.misconception'], 512, {
+    conceptId: target.conceptId, patternIds: patterns.map(entry => entry.id),
+  });
   for (const ref of pointerRefs) {
     let fact: FactSnapshot;
     try { fact = await read.fact(ref.id, { mode: 'following' }); } catch { continue; }
@@ -238,11 +241,12 @@ export async function collectMisconceptionState(
         await isMisconceptionFactHeld(read, fact.ref.id)) continue;
     let pointer;
     try { pointer = contribution(fact.value); } catch { continue; }
-    if (!pointer.patternId || pointer.conceptId !== target.conceptId) continue;
-    const resolvedPointer = await resolveMisconceptionPattern(read, pointer.patternId);
+    if (pointer.conceptId !== target.conceptId) continue;
+    const pointerPatternId = pointer.patternId ?? misconceptionPatternId(target.conceptId, 'unclassified');
+    const resolvedPointer = await resolveMisconceptionPattern(read, pointerPatternId);
     if (!resolvedPointer || resolvedPointer.id !== targetId) continue;
-    const sourceSnapshot = resolvedPointer.chain.find(snapshot => snapshot.ref.id === pointer.patternId);
-    let sourcePattern = patterns.find(entry => entry.id === pointer.patternId)?.pattern;
+    const sourceSnapshot = resolvedPointer.chain.find(snapshot => snapshot.ref.id === pointerPatternId);
+    let sourcePattern = patterns.find(entry => entry.id === pointerPatternId)?.pattern;
     if (!sourcePattern && sourceSnapshot) {
       try { sourcePattern = parseMisconceptionPattern(sourceSnapshot.value); } catch { sourcePattern = undefined; }
     }

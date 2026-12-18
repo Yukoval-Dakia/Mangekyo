@@ -20,7 +20,9 @@ it('MAN-644 用途计算受父作答、turnUses 与暂缓约束且读取拒绝 f
   const allUses = ['storage', 'teaching', 'background-research'];
   const facts = new Map([
     [conceptId, snapshot(conceptId, 'content.asset', { kind: 'concept', merged_into: null }, allUses)],
-    [attemptId, snapshot(attemptId, 'activity.workbookAttempt', {}, ['storage', 'teaching'])],
+    [attemptId, snapshot(attemptId, 'activity.workbookAttempt', {
+      paper: { questions: [{ id: 'q1', conceptIds: [conceptId] }] },
+    }, ['storage', 'teaching'])],
     [correctionId, snapshot(correctionId, 'activity.workbookCorrection', {
       attempt: { id: attemptId }, itemId: 'q1',
     }, allUses)],
@@ -53,6 +55,24 @@ it('MAN-644 用途计算受父作答、turnUses 与暂缓约束且读取拒绝 f
   } as Pick<ReadContext, 'fact'>;
   expect(await effectiveMisconceptionPatternPurposes(heldRead, conceptId, [{
     id: correctionId, rev: 1, accessEpoch: '0', origin: 'activity.workbookCorrection', itemId: 'q1',
+  } as never])).toEqual(['storage']);
+  expect(await effectiveMisconceptionPatternPurposes(read, conceptId, [{
+    id: correctionId, rev: 1, accessEpoch: '0', origin: 'activity.workbookCorrection', itemId: 'q1',
+  } as never, {
+    id: id('missing-correction'), rev: 1, accessEpoch: '0',
+    origin: 'activity.workbookCorrection', itemId: 'q1',
+  } as never])).toEqual(['storage']);
+  const invalidAttemptId = id('invalid-attempt');
+  const invalidCorrectionId = id('invalid-correction');
+  facts.set(invalidAttemptId, snapshot(invalidAttemptId, 'activity.workbookAttempt', {
+    paper: { questions: [{ id: 'q1', conceptIds: [id('another-concept')] }] },
+  }, ['storage', 'teaching']));
+  facts.set(invalidCorrectionId, snapshot(invalidCorrectionId, 'activity.workbookCorrection', {
+    attempt: { id: invalidAttemptId }, itemId: 'q1',
+  }, allUses));
+  expect(await effectiveMisconceptionPatternPurposes(read, conceptId, [{
+    id: invalidCorrectionId, rev: 1, accessEpoch: '0',
+    origin: 'activity.workbookCorrection', itemId: 'q1',
   } as never])).toEqual(['storage']);
   const denied = {
     fact: async () => {

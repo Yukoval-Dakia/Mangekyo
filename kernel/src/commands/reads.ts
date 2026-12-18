@@ -11,7 +11,7 @@ import { parseManifest } from '../derivations/manifest.ts';
 import { manifestFactInputs, revalidateManifest } from '../derivations/revalidate.ts';
 import type { ExternalSourceCheck, ExternalSourceGuard, ExternalSourceRecipient } from '../external-source-guard.ts';
 import { canonicalJsonString } from './canonical.ts';
-import { listLiveFactRows, listTombstonedIds, readLearnerRow } from './fact-queries.ts';
+import { listLiveFactRows, listTombstonedIds, readLearnerRow, type JsonFilterClause } from './fact-queries.ts';
 import { isUneditedCompanionDraft } from './draft-state.ts';
 import { revisionsOnlyChangeGrants } from './fact-collection.ts';
 import { markLearnerLocked } from '../db/learner.ts';
@@ -76,28 +76,69 @@ export async function isFactUneditedCompanionDraft(read: unknown, id: FactId): P
   const check = typeof read === 'object' && read !== null ? (read as DraftReader)[draftSymbol] : undefined;
   return typeof check === 'function' ? check(id) : false;
 }
-export function bindFactDraftState<T extends object>(read: T, tx: ReadTransaction): T {
-  return Object.assign(read, { [draftSymbol]: (id: FactId) => isUneditedCompanionDraft(tx, id) });
+export function bindFactDraftState<T extends object>(
+  read: T, tx: ReadTransaction, purpose: string, maySend?: (fact: FactSnapshot) => boolean,
+): T {
+  const checkedPurpose = requirePurpose(purpose);
+  return Object.assign(read, {
+    [draftSymbol]: (id: FactId) => isUneditedCompanionDraft(tx, id, {
+      purpose: checkedPurpose, ...(maySend ? { maySend } : {}),
+    }),
+  });
 }
 export type ReadableFactRef = {
   readonly id: FactId; readonly rev: Revision; readonly type: string;
   readonly accessEpoch: Tick; readonly purpose: readonly string[];
 };
+export type ReadableFactFilter = {
+  readonly conceptId?: FactId;
+  readonly patternIds?: readonly FactId[];
+};
+const MAX_FACT_INDEX_LIMIT = 1024;
+function requireFactIndexLimit(limit: number): number {
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_FACT_INDEX_LIMIT) {
+    throw new InvalidReadRequestError(`Fact index limit must be an integer from 1 to ${MAX_FACT_INDEX_LIMIT}`);
+  }
+  return limit;
+}
 const factIndexSymbol = Symbol.for('@mangekyo/kernel.fact-index.v1');
 type FactIndexReader = {
-  readonly [factIndexSymbol]?: (types: readonly string[], limit: number) => Promise<readonly ReadableFactRef[]>;
+  readonly [factIndexSymbol]?: (
+    types: readonly string[], limit: number, filter?: ReadableFactFilter,
+  ) => Promise<readonly ReadableFactRef[]>;
 };
 export async function listReadableFactRefs(
-  read: unknown, types: readonly string[], limit = 512,
+  read: unknown, types: readonly string[], limit = 512, filter?: ReadableFactFilter,
 ): Promise<readonly ReadableFactRef[]> {
+  const checkedLimit = requireFactIndexLimit(limit);
   const check = typeof read === 'object' && read !== null ? (read as FactIndexReader)[factIndexSymbol] : undefined;
-  return typeof check === 'function' ? check(types, limit) : [];
+  return typeof check === 'function' ? check(types, checkedLimit, filter) : [];
 }
-export function bindFactIndex<T extends object>(read: T, tx: ReadTransaction, purpose: string): T {
+export function bindFactIndex<T extends object>(
+  read: T, tx: ReadTransaction, purpose: string, maySend?: (fact: FactSnapshot) => boolean,
+): T {
   return Object.assign(read, {
-    [factIndexSymbol]: async (types: readonly string[], limit = 512) => {
-      const rows = await listLiveFactRows(tx, { types, purpose, order: 'changed_desc', limit });
-      return rows.map(row => ({
+    [factIndexSymbol]: async (types: readonly string[], limit = 512, filter?: ReadableFactFilter) => {
+      const checkedLimit = requireFactIndexLimit(limit);
+      const clauses: JsonFilterClause[] = [];
+      if (filter?.conceptId !== undefined) {
+        clauses.push({ field: 'conceptId', op: 'eq', value: filter.conceptId });
+      }
+      if (filter?.patternIds !== undefined) {
+        clauses.push({ field: 'patternId', op: 'inOrMissing', values: filter.patternIds });
+      }
+      const rows = await listLiveFactRows(tx, {
+        types, purpose, order: 'changed_desc', limit: checkedLimit,
+        ...(clauses.length ? { jsonClauses: clauses } : {}),
+      });
+      const visible = maySend ? rows.filter(row => {
+        const snapshot: FactSnapshot = {
+          ref: { learner: tx.learner, id: row.id, rev: row.currentRev as Revision },
+          type: row.type, accessEpoch: row.accessEpoch, value: row.data as Json, purpose: row.purpose,
+        };
+        try { return maySend(snapshot) === true; } catch { return false; }
+      }) : rows;
+      return visible.map(row => ({
         id: row.id, rev: row.currentRev as Revision, type: row.type,
         accessEpoch: row.accessEpoch, purpose: row.purpose,
       }));
@@ -361,7 +402,7 @@ export function createCommandReadContext(tx: ReadTransaction, purpose: string, o
       onRead?.({ kind: 'range', slotType, scope, snapshot: snapshot as RangeSnapshot });
       return snapshot;
     },
-  }, tx), tx), tx), tx, checkedPurpose);
+  }, tx), tx), tx, checkedPurpose), tx, checkedPurpose);
 }
 type FactWitness = {
   readonly id: FactId; readonly rev: number; readonly mode: FactReadOptions['mode'];
@@ -417,7 +458,7 @@ function authorizedFactReader(
       }
       return guardFactAccess(tx, witness, actor, load, options);
     },
-  }, tx), tx), tx), tx, actor.purpose);
+  }, tx), tx), tx, actor.purpose, actor.maySend), tx, actor.purpose, actor.maySend);
 }
 export const createAuthorizedFactReader = (
   tx: ReadTransaction, purpose: string, maySend: ExternalSourceRecipient, options?: AuthorizedFactReaderOptions,

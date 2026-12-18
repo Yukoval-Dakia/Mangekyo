@@ -109,7 +109,10 @@ export async function gatherSnapshot(
     };
     const ctx: GatherContext = {
       learner: tx.learner, snapshotTick: manifest.gatherTick,
-      read: bindFactIndex(bindFactDraftState(bindFactMemoryHolds(bindFactGrantHistory(gatherRead, tx), tx), tx), tx, scope.purpose),
+      read: bindFactIndex(
+        bindFactDraftState(bindFactMemoryHolds(bindFactGrantHistory(gatherRead, tx), tx), tx, scope.purpose),
+        tx, scope.purpose,
+      ),
     };
     let plan: GatherInput<Json> | Waiting;
     try {

@@ -99,14 +99,16 @@ export async function effectiveMisconceptionPatternPurposes(
     snapshot: FactSnapshot; parent?: FactSnapshot; turnUses?: readonly string[];
   }[] = [];
   for (const entry of entries) {
-    if (await isMisconceptionFactHeld(read, entry.id)) continue;
+    if (await isMisconceptionFactHeld(read, entry.id)) return ['storage'];
     const snapshot = await openPatternSource(read, entry);
-    if (!snapshot || snapshot.type !== entry.origin) continue;
+    if (!snapshot || snapshot.type !== entry.origin) return ['storage'];
     if (snapshot.type === 'activity.studyTurn' && (rec(snapshot.value).turnOnly === true ||
-        snapshot.purpose.some(use => use === 'turn-only' || use.startsWith('turn-only:')))) continue;
-    if (snapshot.type === 'activity.studyTurn' && !entry.turnUses?.length) continue;
-    const parent = await resolveMisconceptionParent(read, entry.origin, snapshot);
-    if (!parent.ok) continue;
+        snapshot.purpose.some(use => use === 'turn-only' || use.startsWith('turn-only:')))) return ['storage'];
+    if (snapshot.type === 'activity.studyTurn' && !entry.turnUses?.length) return ['storage'];
+    const parent = await resolveMisconceptionParent(read, entry.origin, snapshot,
+      entry.origin === 'activity.workbookCorrection' || entry.origin === 'activity.studyTurn'
+        ? { item: { conceptId, itemId: entry.itemId } } : {});
+    if (!parent.ok) return ['storage'];
     valid.push({
       snapshot, ...(parent.parent ? { parent: parent.parent } : {}),
       ...(entry.turnUses ? { turnUses: entry.turnUses } : {}),

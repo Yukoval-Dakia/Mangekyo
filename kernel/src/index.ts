@@ -18,7 +18,7 @@ export {
   createAuthorizedFactReader, createCommandReadContext, FactReadDeniedError, SlotReadError,
   bindFactDraftState, bindFactGrantHistory, bindFactIndex, bindFactMemoryHolds, isFactMemoryHeld,
   isFactUneditedCompanionDraft, listReadableFactRefs, snapshotFactReaders, verifyGrantOnlyRevisions,
-  type ReadableFactRef,
+  type ReadableFactFilter, type ReadableFactRef,
   type AuthorizedFactReaderOptions,
 } from './commands/reads.ts';
 export { LifecycleError } from './lifecycle.ts';
