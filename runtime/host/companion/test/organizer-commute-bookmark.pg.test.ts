@@ -1,7 +1,12 @@
 import { expect, vi } from 'vitest';
-import { commandId, eraseOriginal, factId, type DbTransaction } from '@mangekyo/kernel/host-api';
+import {
+  commandId, eraseOriginal, ExternalSourceUncheckedError, factId,
+  type DbTransaction, type ExternalSourceCheck, type ReadTransaction,
+} from '@mangekyo/kernel/host-api';
+import type { ExternalSourceGuardPort } from '../../core/context.ts';
 import * as identity from '../../core/identity.ts';
 import { stableId, studioLearner } from '../../core/identity.ts';
+import { openStudioEndpointHost } from '../../core/endpoint-kit.ts';
 import * as planning from '../../knowledge/organizer-planning.ts';
 import { openOrganizer } from '../../knowledge/organizer.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
@@ -221,4 +226,36 @@ studioPgTest('MAN-663 通勤书签幂等重试保留编辑并拒绝已撤回笔�
     [studioLearner, factId(first.id)],
   );
   await expect(organizer.note(request, request.deletionWatermark)).rejects.toMatchObject({ status: 410 });
+});
+
+studioPgTest('MAN-663 preparedWrite 重试外源未核验错误后收敛为删除水位冲突', async db => {
+  const root = factId(stableId('man663-unchecked-root'));
+  await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick => seedStudioFact(
+    tx, tick, root, 'activity.organizerNote', { title: '临时', markdown: '临时', source: null }, ['storage'],
+  )));
+  let attempts = 0;
+  const guard = {
+    readScope: () => ({
+      async prepareWrite(
+        project: (tx: ReadTransaction, check: ExternalSourceCheck) => Promise<{ clock: string; value: unknown }>,
+        publish: (tx: DbTransaction, prepared: unknown) => Promise<unknown>,
+      ) {
+        attempts += 1;
+        const prepared = await db.snapshot({ learner: studioLearner }, tx =>
+          project(tx, async () => {}));
+        if (attempts === 1) {
+          await eraseOriginal(db, { learner: studioLearner }, {
+            actor: 'learner', confirmed: true, requestId: commandId(stableId('man663-unchecked-erase')),
+            root, expectedRev: 1,
+          }, async () => ({ ids: [root], commandTypes: [], hasObject: false }), async () => {});
+          throw new ExternalSourceUncheckedError('selection epoch changed');
+        }
+        return db.tx({ learner: studioLearner }, tx => publish(tx, prepared.value));
+      },
+    }),
+  } as unknown as ExternalSourceGuardPort;
+  const host = openStudioEndpointHost(db, undefined, guard);
+  await expect(host.preparedWrite('0', async () => ({ ok: true }), async () => ({ saved: true })))
+    .rejects.toMatchObject({ status: 409, code: 'deletion_watermark_stale' });
+  expect(attempts).toBe(2);
 });

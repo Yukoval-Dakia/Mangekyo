@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { assertDeletionWatermark } from '@mangekyo/kernel/host-api';
+import { ExternalSourceUncheckedError } from '@mangekyo/kernel';
 import {
   canonicalJsonString, readLearnerClock,
   commandId,
@@ -122,7 +123,7 @@ export function openStudioEndpointHost(
             return publish(tx, prepared.value);
           });
         } catch (error) {
-          if (error !== changed) return reject(error);
+          if (error !== changed && !(error instanceof ExternalSourceUncheckedError)) return reject(error);
           if (attempt >= 2) throw requestError(409, conflict.message, conflict.code);
         }
       }
