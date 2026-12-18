@@ -119,6 +119,7 @@ export function invariants(postgres = false) {
         expect(await isFactUneditedCompanionDraft(allowed, draft)).toBe(true);
         expect((await listReadableFactRefs(denied, ['note.entry'])).map(ref => ref.id)).toEqual([other]);
         expect(await listReadableFactRefs(teaching, ['note.entry'])).toEqual([]);
+        expect(await listReadableFactRefs(storage, ['note.entry'], 512, { patternIds: [] })).toEqual([]);
         await expect(listReadableFactRefs(storage, ['note.entry'], 0)).rejects.toThrow();
         await expect(listReadableFactRefs(storage, ['note.entry'], 1025)).rejects.toThrow();
       });

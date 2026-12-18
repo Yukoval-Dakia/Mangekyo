@@ -118,12 +118,12 @@ function buildFactWhere(learner: string, q: FactsWithRevsQuery) {
     b.where.push(`${field}=$${b.params.push(value)}`);
   }
   for (const clause of q.jsonClauses ?? []) {
+    if (clause.op === 'in' && !clause.values.length) return null;
     const field = `r.data->>$${b.params.push(clause.field)}`;
     if (clause.op === 'eq') {
       b.where.push(`${field}=$${b.params.push(clause.value)}`);
     } else if (clause.op === 'in') {
-      b.where.push(clause.values.length
-        ? `${field}=ANY($${b.params.push([...clause.values])}::text[])` : 'FALSE');
+      b.where.push(`${field}=ANY($${b.params.push([...clause.values])}::text[])`);
     } else if (!clause.values.length) {
       b.where.push(`${field} IS NULL`);
     } else {
