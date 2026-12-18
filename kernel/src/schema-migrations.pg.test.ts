@@ -8,8 +8,7 @@ import { testDatabaseUrl } from '../test/learner-database.ts';
 import { createPgDb } from './db/pg.ts';
 import type { Db } from './db/types.ts';
 import { applyKernelSchema, kernelSchemaStatements } from './schema.ts';
-import { backfillCatalog } from './projections/catalog.ts';
-import { catalogEdges, catalogEvidence, catalogObjects, catalogParts, seedLegacyV24Catalog } from '../test/legacy-catalog-fixture.ts';
+import { catalogEdges, catalogEvidence, catalogObjects, catalogParts, seedAndBackfillLegacyCatalog } from '../test/legacy-catalog-fixture.ts';
 
 const suite = testDatabaseUrl ? describe : describe.skip;
 const schemaSource = readFileSync(fileURLToPath(new URL('./schema.ts', import.meta.url)), 'utf8');
@@ -169,8 +168,7 @@ suite('kernel schema migrations', () => {
   it('reconstructs legacy catalog epochs and skips erased edges without hiding live hosts', async () => {
     const { db, schema } = await scratchSchema(pool, 'schema_v24_catalog');
     schemas.push(schema);
-    const ids = await seedLegacyV24Catalog(db);
-    const coverage = await backfillCatalog(db, { learner: ids.legacy });
+    const { ids, coverage } = await seedAndBackfillLegacyCatalog(db);
     expect(coverage?.filter(row => ['activity.workbookAttempt', 'activity.workbookPaper'].includes(row.type))).toEqual([{ type: 'activity.workbookAttempt', total: 2, gaps: 0 }, { type: 'activity.workbookPaper', total: 2, gaps: 0 }]);
     expect(await catalogObjects(db, ids.legacy, 'content.textbookPage')).toMatchObject({ items: [], catalog: { coverage: 'pending' } });
     expect(await catalogObjects(db, ids.legacy, 'activity.workbookAttempt')).toMatchObject({ items: [{}, {}], catalog: { coverage: 'complete' } });

@@ -3,6 +3,7 @@ import type { Db, ReadTransaction } from '../src/db/types.ts';
 import { factId, learnerId, type LearnerId, type Revision } from '../src/declarations/ids.ts';
 import type { FactSnapshot } from '../src/declarations/types.ts';
 import { applyKernelSchema } from '../src/schema.ts';
+import { backfillCatalog } from '../src/projections/catalog.ts';
 import { newUlid } from '../src/work/identity.ts';
 
 function catalogScope(tx: ReadTransaction) {
@@ -75,4 +76,10 @@ export async function seedLegacyV24Catalog(db: Db) {
     FOR EACH ROW WHEN (NEW.version=24) EXECUTE FUNCTION seed_v24()`);
   await applyKernelSchema(db);
   return { legacy, live, edited, restricted, paperErased, erased, ambiguous, ambiguousEdge };
+}
+
+export async function seedAndBackfillLegacyCatalog(db: Db) {
+  const ids = await seedLegacyV24Catalog(db);
+  const coverage = await backfillCatalog(db, { learner: ids.legacy });
+  return { ids, coverage };
 }
