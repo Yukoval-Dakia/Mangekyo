@@ -1,4 +1,4 @@
-import { expect } from 'vitest';
+import { expect, vi } from 'vitest';
 import {
   derivationId, factId, parseManifest, stableId, storeSettledValue, type Revision,
 } from '@mangekyo/kernel/host-api';
@@ -12,12 +12,14 @@ import {
 import { frozenWorkbookSubmission } from '@mangekyo/module-activity/views/question-assessment';
 import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
+import { selectedSource } from '../../companion/test/fixtures/selected-source.ts';
 import { mockProviderSettings, openStudioTestConfig } from '../../companion/test/fixtures/studio-config.ts';
 import { startMockServer, startStudioHttp, studioJsonApi } from '../../companion/test/fixtures/studio-http.ts';
 import {
   mutateFactAccess, seedStudioFact, simpleQuestionAsset, studioPgTest,
 } from '../../companion/test/fixtures/studio-pg.ts';
 import { storageRead, studioHost, studioLearner } from '../../core/identity.ts';
+import { externalTeachingRecipients } from '../../core/settings.ts';
 import { formalAssessmentSlotKey } from '../../core/workbook-assessment-read.ts';
 import { openWorkbook } from '../workbook.ts';
 import { w5RoutePack } from '../routes.ts';
@@ -212,11 +214,13 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
     expectPending(await appeal(revoked.paperId, revoked.attemptId, 'revoke'));
     expect(calls).toBe(before);
 
-    for (const mode of ['revoke', 'drift'] as const) {
+    for (const mode of ['revoke', 'drift', 'hold'] as const) {
       const raced = await freshGraded(`race-${mode}`);
       beforeReply = async () => {
         if (mode === 'revoke') await setTeaching(raced.paperId, raced.attemptId, 2, false);
-        else {
+        else if (mode === 'hold') {
+          await holds.send('companion.setMemoryHold', 'race-hold', { target: raced.attemptId, held: true });
+        } else {
           const fact = await studioHost(db).snapshot(tx =>
             storageRead(tx).fact(factId(raced.paperId), { mode: 'following' }));
           await writes([{
@@ -231,25 +235,70 @@ studioPgTest('MAN-661 授权后主观申诉与附件依据纯扩权延续', asyn
       expect(beforeReply).toBeUndefined();
     }
 
+    const gradeWithMaterial = async (id: string, tag: string) => {
+      const paperId = await createPaper(fresh(`paper-${tag}`), [{
+        ...rubricItem('q1', '结合材料说明推理'),
+        sharedMaterials: [{
+          source: { id, type: 'capture.source', rev: 1, epoch: '0' }, pieces: [{ text: '材料' }],
+        }],
+      }]);
+      const attemptId = await submitAttempt(paperId, fresh(`attempt-${tag}`));
+      await setTeaching(paperId, attemptId, 1, true);
+      await grade(paperId, attemptId, tag);
+      return { paperId, attemptId };
+    };
+    for (const tag of ['late-grant', 'regrant'] as const) {
+      const id = factId(stableId('man661-material', tag));
+      const teaching = ['storage', 'teaching'];
+      const initial = tag === 'late-grant' ? ['storage'] : teaching;
+      await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
+        seedStudioFact(tx, tick, id, 'capture.source', { kind: 'text' }, initial)));
+      const { paperId, attemptId } = await gradeWithMaterial(id, tag);
+      const change = (rev: number, purpose: string[]) => writes([
+        { kind: 'set_purpose', id, expectedRev: rev as Revision, purpose },
+      ], ++writeSeq);
+      before = calls;
+      if (tag === 'late-grant') {
+        const saved = await appeal(paperId, attemptId, tag, false);
+        expectPending(saved);
+        expect(saved.body.priorAssessmentSnapshot).toMatchObject({ source: 'rubric', verdict: 'incorrect' });
+        await change(1, teaching);
+        const reviewed = await retry(paperId, attemptId, tag);
+        expectResolved(reviewed);
+        expect(reviewed.body.priorAssessmentSnapshot).toEqual(saved.body.priorAssessmentSnapshot);
+        expect(calls).toBe(before + 1);
+      } else {
+        await change(1, ['storage']);
+        await change(2, teaching);
+        expectPending(await appeal(paperId, attemptId, tag));
+        expect(calls).toBe(before);
+      }
+    }
+
     const externalId = factId(stableId('man661-external', 'source'));
     await db.tx({ learner: studioLearner }, tx => tx.withLearnerWrite(tick =>
       seedStudioFact(tx, tick, externalId, 'capture.source', {
         kind: 'external', connectorId: 'notion', externalId: 'missing', sourceSelectionId: 'missing',
       }, ['storage'])));
-    const externalPaper = await createPaper(fresh('paper-external'), [{
-      ...rubricItem('q1', '结合材料说明推理'),
-      sharedMaterials: [{
-        source: { id: externalId, type: 'capture.source', rev: 1, epoch: '0' }, pieces: [{ text: '材料' }],
-      }],
-    }]);
-    const externalAttempt = await submitAttempt(externalPaper, fresh('attempt-external'));
-    await setTeaching(externalPaper, externalAttempt, 1, true);
-    await grade(externalPaper, externalAttempt, 'external');
+    const { paperId: externalPaper, attemptId: externalAttempt } = await gradeWithMaterial(externalId, 'external');
     await writes([
       { kind: 'set_purpose', id: externalId, expectedRev: 1 as Revision, purpose: ['storage', 'teaching'] },
     ], ++writeSeq);
     before = calls;
     expectPending(await appeal(externalPaper, externalAttempt, 'external'));
+    expect(calls).toBe(before);
+
+    const { connector, ingest, pageId } = await selectedSource(db, (await externalTeachingRecipients())[0]!.id);
+    using access = vi.spyOn(connector, 'confirmResourceAccess').mockResolvedValue('authorized');
+    const allowed = await gradeWithMaterial(ingest.id, 'authorized');
+    expectResolved(await appeal(allowed.paperId, allowed.attemptId, 'authorized'));
+    const selected = await gradeWithMaterial(ingest.id, 'selected');
+    access.mockClear().mockResolvedValue('withdrawn');
+    before = calls;
+    const denied = await appeal(selected.paperId, selected.attemptId, 'withdrawn');
+    expectPending(denied);
+    expect(denied.body.priorAssessmentSnapshot).toMatchObject({ source: 'rubric' });
+    expect(access).toHaveBeenCalledWith(expect.objectContaining({ resourceId: pageId }));
     expect(calls).toBe(before);
   } finally {
     config.close();

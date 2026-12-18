@@ -62,6 +62,7 @@ const continuationStepLimit = 16;
 export async function equivalentGrantRevision(
   tx: k.ReadTransaction, id: k.FactId, pinnedRev: k.Revision, current: k.FactSnapshot,
 ) {
+  if (current.ref.id !== id || current.ref.learner !== tx.learner) return false;
   if (current.ref.rev <= pinnedRev) return false;
   const steps = current.ref.rev - pinnedRev;
   if (steps > continuationStepLimit || BigInt(current.accessEpoch) < BigInt(steps)) return false;

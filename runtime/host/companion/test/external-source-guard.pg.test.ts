@@ -1,62 +1,24 @@
 import { expect, vi } from 'vitest';
 import {
-  EXTERNAL_SOURCE_DENIAL_LABEL, externalSourceDenialOwner, snapshotFactReaders, type Db, type Json, type Tick,
+  EXTERNAL_SOURCE_DENIAL_LABEL, externalSourceDenialOwner, snapshotFactReaders, type Json, type Tick,
 } from '@mangekyo/kernel/host-api';
 import { recordLocalRead } from '../../../../kernel/src/work/effects.ts';
-import { externalLearningReader, externalSelectionFactId, externalSelectionWitness } from '@mangekyo/module-capture/views/external-selection';
+import { externalSelectionFactId, externalSelectionWitness } from '@mangekyo/module-capture/views/external-selection';
 import { prepareExternalIngest } from '@mangekyo/module-capture/views/external-source';
 import { captureSourceCommand, captureSourceType } from '@mangekyo/module-capture/views/source';
 import { externalSourceRecipient } from '../../core/endpoint-kit.ts';
 import {
-  createExternalSourceReader, externalSourceSendBasis, openStudioExternalSourceHost,
+  createExternalSourceReader, externalSourceSendBasis,
 } from '../../core/external-source-host.ts';
 import { stableId, studioHost, studioLearner } from '../../core/identity.ts';
 import { externalTeachingRecipients, syncWorkspaceRouteAuthorization } from '../../core/settings.ts';
 import { gardeningRoutePack, readGardeningEffects } from '../../knowledge/kb-gardening.ts';
 import { openKnowledgeMaintenance } from '../../research/research-maintenance.ts';
 import { loadStudioTestModules, studioTestCommands } from './modules.ts';
+import { selectedSource } from './fixtures/selected-source.ts';
 import { mockProviderSettings, openStudioTestConfig } from './fixtures/studio-config.ts';
 import { startStudioHttp, studioJsonApi } from './fixtures/studio-http.ts';
 import { mutateFactAccess, seedLegacySelection, seedStudioFact, studioPgTest } from './fixtures/studio-pg.ts';
-
-async function selectedSource(db: Db, model?: string) {
-  const mods = await loadStudioTestModules('capture', 'companion', 'content');
-  const [capture] = mods;
-  const externalHost = openStudioExternalSourceHost(db, capture);
-  const connector = externalHost.registry.list().find(c => c.descriptor.kind === 'source')!;
-  const connectorId = connector.descriptor.id;
-  const { sendAs } = studioTestCommands(db, mods, 'ext-guard', 'storage');
-  const pageId = '11111111-1111-1111-1111-111111111111';
-  const blockId = '22222222-2222-2222-2222-222222222222';
-  const recipientA = externalLearningReader.id;
-
-  const sel = {
-    learner: studioLearner,
-    id: 'ext-sel-1',
-    connectorId,
-    selectionEpoch: '1',
-    active: true,
-    root: { kind: 'page' as const, id: pageId },
-    preset: 'learning' as const,
-    recipients: [{ id: recipientA, purpose: 'learning' }, ...(model ? [{ id: model, purpose: 'teaching' }] : [])],
-    continuity: [{ id: studioLearner, purpose: 'storage', sinceEpoch: '1' }, { id: recipientA, purpose: 'learning', sinceEpoch: '1' }],
-  };
-  const grant = (expectedEpoch: string, selection = sel) => externalHost.mutate!(connectorId, 'grant', {
-    requestId: `grant-${selection.id}-${expectedEpoch}`, deletionWatermark: '0', selectionId: selection.id, expectedEpoch,
-    root: selection.root, preset: selection.preset, recipients: selection.recipients,
-  });
-  await grant('0');
-  const ingest = await prepareExternalIngest(sel, {
-    root: sel.root,
-    dispatch: externalSelectionWitness(sel),
-    resourceId: pageId,
-    title: '外部受控笔记',
-    lastEditedTime: '2026-12-01T08:00:00.000Z',
-    blocks: [{ id: blockId, parentId: null, text: '保密公式 E=mc^2', body: { type: 'paragraph', data: {} } }],
-  }, '2026-12-01T08:00:00.000Z', connectorId);
-  await sendAs(captureSourceCommand, 'ingest-1', ingest as unknown as Json, 'learner', 'storage');
-  return { externalHost, connector, connectorId, grant, sendAs, pageId, blockId, recipientA, sel, ingest };
-}
 
 for (const [after, access] of [[2, 'withdrawn'], [3, 'unconfirmed'], [3, 'authorized']] as const) {
   studioPgTest(`MAN-545 自动编书在模型第 ${after} 次响应后复核外部摘录 ${access}`, async db => {

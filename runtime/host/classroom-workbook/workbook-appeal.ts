@@ -126,8 +126,10 @@ export function openWorkbookAppealHost(
         : tracked.fact(id, options),
     };
     const { attempt, question, rule } = await loadItem(read, target);
-    const grantOnly = (id: k.FactId, before: k.Revision, after: k.Revision) =>
-      k.revisionsOnlyChangeGrants(tx, id, before, after);
+    const grantOnly = async (id: k.FactId, before: k.Revision, after: k.Revision) => {
+      const current = await read.fact(id, { mode: 'following', requirePurpose: 'teaching' });
+      return current.ref.rev === after && equivalentGrantRevision(tx, id, before, current);
+    };
 
     const isSubmissionOrPaper = (id: k.FactId) => id === target.paperId || id === target.attemptId;
     const checkUpstream = async (source: k.FactSnapshot) => {
@@ -179,6 +181,7 @@ export function openWorkbookAppealHost(
       if (!(await manifestValid(tx, original, paperPurpose))) {
         if (original.inputs.some(input => input.kind !== 'fact')) throw new Error(teachingPending);
         const inputs: Extract<k.ManifestInput, { kind: 'fact' }>[] = [];
+        let advanced = false;
         for (const input of original.inputs) {
           if (input.kind !== 'fact') throw new Error(teachingPending);
           const fact = await read.fact(input.id, input.mode === 'following'
@@ -190,11 +193,15 @@ export function openWorkbookAppealHost(
               : BigInt(fact.accessEpoch) >= BigInt(input.accessEpoch)) &&
             await equivalentGrantRevision(tx, input.id, input.rev as k.Revision, fact);
           if (!exact && !continued) throw new Error(teachingPending);
+          advanced ||= continued;
           inputs.push(exact ? input : {
             ...input, rev: fact.ref.rev, accessEpoch: fact.accessEpoch, mode: 'following',
           });
         }
-        resolved = k.parseManifest({ ...original, inputs });
+        if (!advanced) throw new Error(teachingPending);
+        const gatherTick = await host.clock(tx);
+        if (BigInt(original.gatherTick) > BigInt(gatherTick)) throw new Error(teachingPending);
+        resolved = k.parseManifest({ ...original, gatherTick, inputs });
         if (!(await manifestValid(tx, resolved, paperPurpose))) throw new Error(teachingPending);
         priorCheck = { original, resolved, slotKey: slot.slotKey, derivationId: id, slotType: expectedType };
       }
