@@ -7,6 +7,7 @@ import { AgentError } from '@mangekyo/executor-agent-platform';
 import { mapAgentErrorToTeachingError } from '@mangekyo/teaching/authoring-shared';
 import { createLanePreemptionController } from '@mangekyo/temporal';
 import { mutateFactAccess, seedStudioFact, simpleQuestionAsset, studioPgTest } from '../../companion/test/fixtures/studio-pg.ts';
+import { factWriter } from '../../../../kernel/test/fact-writer.ts';
 import { mockProviderSettings } from '../../companion/test/fixtures/studio-config.ts';
 import { loadStudioTestModules, studioTestCommands } from '../../companion/test/modules.ts';
 import { createStudioCommandHooks } from '../../core/command-hooks.ts';
@@ -311,8 +312,7 @@ studioPgTest('MAN-660 单题园艺非法引用隔离不中断维护记账与晨�
   const [q1, q2] = ([factId(stableId('man660-q1')), factId(stableId('man660-q2'))] as [FactId, FactId]).sort(), host = studioHost(db), c = factId(stableId('man660-c'));
   const badId = factId(stableId('man660-bad'));
   const ref = (id: string) => JSON.stringify({ v: 1, fact: { id, rev: 1, type: 'content.asset' }, anchor: { kind: 'block', blockId: 'prompt' } });
-  await host.lockedTx(tx => tx.withLearnerWrite(async tick => {
-    await seedStudioFact(tx, tick, c, 'content.asset', { kind: 'concept', title: '概念', blocks: [] }, ['storage', 'teaching']);
+  await host.lockedTx(tx => tx.withLearnerWrite(async tick => { await seedStudioFact(tx, tick, c, 'content.asset', { kind: 'concept', title: '概念', blocks: [] }, ['storage', 'teaching']);
     await seedStudioFact(tx, tick, q1, 'content.asset', simpleQuestionAsset('题一', '1+1'), ['storage', 'teaching']);
     await seedStudioFact(tx, tick, q2, 'content.asset', simpleQuestionAsset('题二', '2+2'), ['storage', 'teaching']);
     for (const q of [q1, q2]) {
@@ -343,4 +343,20 @@ studioPgTest('MAN-660 单题园艺非法引用隔离不中断维护记账与晨�
   expect(JSON.stringify([pending.rows, effects])).not.toContain(badId);
   const metaRows = await host.snapshot(tx => tx.query("SELECT data FROM fact_revs WHERE fact_id IN (SELECT id FROM facts WHERE type='content.questionMetaDraft')"));
   expect([metaRows.rows.length, JSON.stringify(metaRows.rows).includes(badId)]).toEqual([2, false]);
+});
+
+
+for (const mode of ['ocr', 'retract', 'hold'] as const) studioPgTest(`MAN-662 维护并发 ${mode}：步骤依据收窄、结算拒绝可审计、用量诚实`, async db => {
+  const [activity, content, companion] = await loadStudioTestModules('activity', 'content', 'companion'), host = studioHost(db), q = factId(stableId('man662-q')), c = factId(stableId('man662-c')), ocrMat = factId(stableId('man662-ocr-material')), ocrDoc = factId(stableId('intake-document', ocrMat));
+  const ref = (id: string) => JSON.stringify({ v: 1, fact: { id, rev: 1, type: 'content.asset' }, anchor: { kind: 'block', blockId: 'prompt' } }), usage = { model: 'fixture-model', durationMs: 1, inputTokens: 10, outputTokens: 5 }, writer = factWriter(db, { learner: studioLearner, purpose: 'teaching' }), pendingDoc = { materialId: ocrMat, title: '在途拍卷', purposePreset: 'learning', requestedExtraction: 'vision_llm', original: { name: 'paper.png', mediaType: 'image/png', size: 8, sha256: '0'.repeat(64) }, extraction: { status: 'pending', method: 'vision_llm', text: '', error: null, warnings: [], pages: null, truncated: false, characterCount: 0, stage: 'queued' } };
+  await host.lockedTx(tx => tx.withLearnerWrite(async tick => { await seedStudioFact(tx, tick, c, 'content.asset', { kind: 'concept', title: '概念', blocks: [] }, ['storage', 'teaching']); await seedStudioFact(tx, tick, q, 'content.asset', simpleQuestionAsset('题一', '1+1'), ['storage', 'teaching']); await seedStudioFact(tx, tick, await questionStateId(q), 'content.questionState', { questionId: q, restrictions: [], last: null, recheck: 0 }, ['storage', 'teaching']);
+    await seedStudioFact(tx, tick, await questionMetaDraftId({ learner: studioLearner, id: q, rev: 1 as never }), 'content.questionMetaDraft', { id: q, expectedRev: 1, append_metadata: null, basis: [], sticky: false }, ['storage', 'teaching']); await seedStudioFact(tx, tick, ocrMat, 'activity.textMaterial', { title: '在途拍卷', text: '正在识别' }, ['storage', 'teaching']); await seedStudioFact(tx, tick, ocrDoc, 'activity.intakeDocument', pendingDoc, ['storage', 'teaching']); }));
+  let calls = 0, upgraded = false; const { run } = openKnowledgeMaintenance(db, { activity, content, carePause: openCarePause(db, companion), loadProvider: async () => mockProviderSettings(),
+    agent: async context => { calls += 1; expect(JSON.stringify(context)).not.toContain('在途拍卷'); return { proposal: { shouldAct: false, rationale: '巡查' }, usage } as never; },
+    gardenMeta: async input => { calls += 1; if (mode === 'ocr' && !upgraded) { upgraded = true; await writer([{ kind: 'correct', id: ocrMat, expectedRev: 1 as Revision, data: { title: '在途拍卷', text: 'OCR 完成', savedAt: new Date().toISOString() } }, { kind: 'correct', id: ocrDoc, expectedRev: 1 as Revision, data: { ...pendingDoc, extraction: { status: 'ok', method: 'vision_llm', text: 'OCR 完成', error: null, warnings: [], pages: 1, truncated: false, characterCount: 6, stage: 'ready' } } }], 1); }
+      if (mode === 'retract') await mutateFactAccess(db, q, { retract: true }); if (mode === 'hold') await host.lockedTx(tx => tx.withLearnerWrite(tick => seedStudioFact(tx, tick, stableId('man662-hold'), 'companion.memoryHold', { target: q, held: true }, ['storage'])));
+      return { draft: { questionId: input.questionId, rationale: '园艺', solutions: [], tags: [{ kind: 'target_skill', term: mode === 'ocr' ? '保留' : '受限', scope: '题', source_ref: ref(q) }] }, usage } as never; } });
+  const result = await run({ force: true }), callRows = await host.snapshot(tx => listEffectRows(tx, { label: MAINTENANCE_CALL_LABEL })), runRows = await host.snapshot(tx => listEffectRows(tx, { label: MAINTENANCE_LABEL })), pending = await host.snapshot(tx => listPendingProposals(tx, 10, ['content.proposeQuestionMeta'])), rejected = callRows.filter(row => row.state === 'unknown'); expect([calls, callRows.some(row => row.state === 'started')]).toEqual([2, false]);
+  if (mode === 'ocr') expect([result, runRows, pending.rows.length, (await db.query('SELECT current_rev FROM facts WHERE id=ANY($1)', [[ocrMat, ocrDoc]])).rows]).toMatchObject([{ ran: true, failureCodes: [], gardenedQuestionMeta: 1 }, [{ result: { inputTokens: 20, outputTokens: 10, failureCodes: [] } }], 1, [{ current_rev: 2 }, { current_rev: 2 }]]);
+  else { expect([result.ran, result.failureCodes, result.gardenedQuestionMeta, pending.rows.length]).toEqual([true, ['basis_stale'], 0, 0]); expect(rejected).toMatchObject([{ result: { rejected: true, status: 409, code: 'basis_stale' } }]); expect(JSON.stringify([rejected, pending.rows, runRows])).not.toContain('受限'); expect(runRows).toMatchObject([{ result: { inputTokens: 20, outputTokens: 10, failureCodes: ['basis_stale'] } }]); }
 });

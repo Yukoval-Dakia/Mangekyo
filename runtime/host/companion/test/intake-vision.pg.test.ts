@@ -655,5 +655,10 @@ describe.skipIf(!testDatabaseUrl)('async vision intake in PostgreSQL', () => {
         expect(await queue()).toEqual(pending);
       }
     }
+    const hooks = async () => (await db.query<{ slot_key: string }>("SELECT slot_key FROM work WHERE slot_type='companion.agentHook' ORDER BY requested_tick, id")).rows, beforeHooks = (await hooks()).length;
+    const photo = await host.capture({ requestId: 'man662-ocr-race', deletionWatermark: await watermark(), purposePreset: 'learning', filename: 'paper.png', bytes: Buffer.from(png) });
+    if (!('id' in photo)) throw Error(); expect((await hooks()).length).toBe(beforeHooks);
+    await openVisionIntakeWork(db, host, { resolveVisionConfig: () => ({ baseUrl: modelOrigin, model: 'vision-strong' }), fetch: async () => Response.json({ choices: [{ message: { content: JSON.stringify(ocr) } }] }) }).execute(await workFor());
+    expect((await hooks()).slice(beforeHooks).map(row => JSON.parse(row.slot_key).sources.map((source: { rev: number }) => source.rev))).toEqual([[2, 2]]);
   });
 });

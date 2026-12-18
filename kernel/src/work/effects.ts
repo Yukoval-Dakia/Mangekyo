@@ -56,6 +56,13 @@ const BY_OWNER_LABEL = 'learner_id=$1 AND owner_kind=$2 AND owner_id=$3 AND labe
 const BY_IDENTITY = 'learner_id=$1 AND owner_kind=$2 AND owner_id=$3 AND step_key=$4 AND label=$5';
 const MAY_SETTLE = 'effect_may_settle(learner_id, owner_id, started_tick, input_basis)';
 const IDENTITY_COLS = ['learner_id', 'owner_kind', 'owner_id', 'step_key', 'label'] as const;
+const rejectionAudit = (error: unknown) => {
+  const value = error as { status?: unknown; responseCode?: unknown; code?: unknown; name?: unknown } | null;
+  const code = typeof value?.responseCode === 'string' ? value.responseCode
+    : typeof value?.code === 'string' ? value.code
+      : typeof value?.name === 'string' ? value.name : 'rejected';
+  return JSON.stringify({ rejected: true, ...(typeof value?.status === 'number' ? { status: value.status } : {}), code });
+};
 const hashJson = (value: unknown) => createHash('sha256').update(canonicalJsonString(value)).digest('hex');
 const samePrice = (row: Pick<EffectRow, 'budget_route' | 'reserved_usd_micros'>, budget?: EffectBudget) =>
   row.budget_route === (budget?.route ?? null) && row.reserved_usd_micros === (budget ? String(budget.reserveUsdMicros) : null);
@@ -358,13 +365,60 @@ export async function runEffect(
     if (!saved) return { kind: 'unknown', providerEffectId: reservation.providerEffectId };
     return db.tx({ learner }, tx => publishPricedReceipt(tx, identity, reservation.providerEffectId));
   }
+  if (!budget) {
+    let rejection: { error: unknown } | undefined;
+    try {
+      return await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
+        try {
+          await assertUnburned(tx, 'fact', [ownerId]);
+          if (!basis) await assertDeletionWatermark(tx, reservation.deletionWatermark);
+          await authorize?.(tx);
+          await recheckBasis(tx);
+        } catch (error) {
+          rejection = { error };
+          throw error;
+        }
+        const updated = await tx.query(`UPDATE effects SET state=$6, result=$7, ended_tick=$8, input=input-'status'
+          WHERE ${BY_IDENTITY} AND state='started' AND started_tick=$9`, [...identity, outcome.kind, encoded, tick, reservation.tick])
+          .catch(error => { rejection = { error }; throw error; });
+        if (updated.rowCount !== 1) {
+          if (localAttempt) return { kind: 'unknown', providerEffectId: reservation.providerEffectId, superseded: true } as const;
+          throw new Error('Effect reservation no longer active');
+        }
+        return outcome;
+      }));
+    } catch (error) {
+      // Close the abandoned reservation as an auditable rejection without publishing any result body.
+      if (rejection?.error === error) {
+        const audit = rejectionAudit(error);
+        await db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
+          const updated = await tx.query(
+            `UPDATE effects SET state='unknown', result=$6, ended_tick=$7, input=input-'status'
+              WHERE ${BY_IDENTITY} AND state='started' AND started_tick=$8 AND provider_effect_id=$9
+                AND result IS NULL AND ${MAY_SETTLE}`,
+            [...identity, audit, tick, reservation.tick, reservation.providerEffectId],
+          );
+          if (updated.rowCount === 1) return 1;
+          // A frozen/erased reservation cannot be updated; move it to the unknown receipt ledger instead of resurrecting it.
+          const deleted = await tx.query(
+            `DELETE FROM effects WHERE ${BY_IDENTITY} AND state='started' AND started_tick=$6
+              AND provider_effect_id=$7 AND result IS NULL AND NOT ${MAY_SETTLE}`,
+            [...identity, reservation.tick, reservation.providerEffectId],
+          );
+          if (deleted.rowCount !== 1) return 0;
+          await tx.insert('erased_effect_receipts', {
+            learner_id: learner, provider_effect_id: reservation.providerEffectId, owner_id: ownerId,
+            started_tick: reservation.tick, erased_tick: tick, settlement: 'unknown',
+            owner_kind: ownerKind, step_key: stepKey, label,
+          });
+          return 1;
+        })).catch(() => {});
+      }
+      throw error;
+    }
+  }
   return db.tx({ learner }, tx => tx.withLearnerWrite(async tick => {
-    if (!budget) {
-      await assertUnburned(tx, 'fact', [ownerId]);
-      if (!basis) await assertDeletionWatermark(tx, reservation.deletionWatermark);
-      await authorize?.(tx);
-      await recheckBasis(tx);
-    } else if (!(await queryOne(tx, `SELECT 1 FROM effects WHERE ${BY_IDENTITY} AND state='started' AND started_tick=$6
+    if (!(await queryOne(tx, `SELECT 1 FROM effects WHERE ${BY_IDENTITY} AND state='started' AND started_tick=$6
       AND ${MAY_SETTLE}`, [...identity, reservation.tick]))) {
       return { kind: 'unknown', providerEffectId: reservation.providerEffectId };
     }
